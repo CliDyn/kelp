@@ -53,7 +53,10 @@ from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 import numpy as np
 
 from ..api import Preflight, PreflightContext, RunSubsteps
-from ..core.config import var_az_refusal
+from ..core.config import az_kick_runs, check_az_step_keys, var_az_refusal
+from ..core.particles import ParticleStatus
+from ..numerics.az_substeps import (DEFAULT_AZ_GUARD_F, az_curvature_bound, az_sub_steps,
+                                    az_warning_text)
 from .registry import ResolvedModules, column_active
 
 __all__ = ["CORE_ATTRIBUTES", "ColumnPlan", "DEFAULT_AZ_GUARD_F", "RESERVED_ATTRIBUTE_PREFIXES",
@@ -62,8 +65,6 @@ __all__ = ["CORE_ATTRIBUTES", "ColumnPlan", "DEFAULT_AZ_GUARD_F", "RESERVED_ATTR
            "preflight_modules", "preflight_realizations", "primary_depths", "primary_units",
            "realization_lines", "resolve_generated_dir", "run_folder_of"]
 
-#: the factor of the A_z curvature bound when numerics.diffusion.az_guard_f is not set
-DEFAULT_AZ_GUARD_F = 0.01
 #: the refusal of a column term that reads n_j2000 on a time axis without a calendar epoch
 NO_EPOCH_TEXT = ("the solar time argument n_j2000 needs a time axis with a calendar epoch "
                  "(units 'seconds since …')")
@@ -94,7 +95,7 @@ _INT_LIMIT = 2 ** 53
 CORE_ATTRIBUTES = frozenset({
     "Conventions", "backward_frozen_modules", "beaching_criteria", "beaching_depth_min",
     "beaching_enabled", "beaching_realization_id", "beaching_resuspension", "beaching_seed", "beaching_use_eta",
-    "diffusion_az_const", "diffusion_az_enabled", "diffusion_composition", "diffusion_enabled",
+    "diffusion_az_const", "diffusion_az_enabled", "diffusion_az_n_sub", "diffusion_composition", "diffusion_enabled",
     "diffusion_kh_meridional", "diffusion_kh_zonal", "diffusion_realization_id",
     "diffusion_scheme", "diffusion_seed", "diffusion_var_az", "dt", "edge_leastsq_bc",
     "elem_search", "exact_nearest", "featureType", "grid_hash_cell", "grid_hash_cell_rule",
@@ -242,65 +243,6 @@ def resolve_generated_dir(run_folder: Optional[Path]) -> Optional[Path]:
 # ---------------------------------------------------------------------------
 
 
-def az_curvature_bound(az: np.ndarray, z_levels: np.ndarray, depth: np.ndarray, f: float,
-                       dt_sub: Optional[float] = None) -> Tuple[float, float, float]:
-    """The stability bound of the ``A_z`` kick from the curvature of ``A_z``.
-
-    ``A_z`` is piecewise linear between the interfaces, so its second
-    derivative is the slope change at an interface ``k``:
-    ``A'' = (s_k - s_{k-1}) / (0.5·(Δz_k + Δz_{k-1}))`` with ``s_j = (A[j+1] -
-    A[j]) / Δz_j``.  Only interior interfaces (``1 <= k <= K-2``) whose two
-    adjacent segments are wet at node ``n`` (``z_levels[k+1] <= depth[n]``)
-    and whose ``A''`` is finite enter.
-
-    Parameters
-    ----------
-    az : ndarray (K, N)
-        ``A_z`` at the interfaces of every node, m² s⁻¹.
-    z_levels : ndarray (K,)
-        The interface depths, m, positive down.
-    depth : ndarray (N,)
-        The bed depth of every node, m.
-    f : float
-        The factor of the bound.
-    dt_sub : float, optional
-        The sub-step whose violations are counted.
-
-    Returns
-    -------
-    (min_timescale, bound, violating_share) : three floats
-        ``min 1/|A''|`` over the finite non-zero entries (``inf`` when there
-        is none), ``f`` times it, and the share of the entries with
-        ``dt_sub·|A''| > f`` (0.0 without ``dt_sub`` or without a finite
-        non-zero entry).
-    """
-    az = np.asarray(az, dtype=np.float64)
-    z = np.asarray(z_levels, dtype=np.float64)
-    depth = np.asarray(depth, dtype=np.float64)
-    if az.ndim != 2 or az.shape[0] != z.shape[0] or az.shape[1] != depth.shape[0]:
-        raise ValueError(f"az_curvature_bound: A_z of shape {az.shape} for {z.shape[0]} "
-                         f"interfaces and {depth.shape[0]} nodes; valid: (interfaces, nodes)")
-    if z.shape[0] < 3:
-        return math.inf, math.inf, 0.0
-    dz = np.diff(z)
-    with np.errstate(divide="ignore", invalid="ignore", over="ignore"):
-        slopes = np.diff(az, axis=0) / dz[:, None]                       # (K-1, N)
-        curv = (slopes[1:] - slopes[:-1]) / (0.5 * (dz[1:] + dz[:-1]))[:, None]   # k = 1..K-2
-    wet = z[2:][:, None] <= depth[None, :]
-    entries = wet & np.isfinite(curv)
-    magnitude = np.abs(np.where(entries, curv, 0.0))
-    largest = float(magnitude.max()) if magnitude.size else 0.0
-    if largest == 0.0:
-        return math.inf, math.inf, 0.0
-    min_timescale = 1.0 / largest
-    bound = f * min_timescale
-    if dt_sub is None:
-        return min_timescale, bound, 0.0
-    n_entries = int(np.count_nonzero(entries))
-    violating = int(np.count_nonzero(entries & (float(dt_sub) * magnitude > f)))
-    return min_timescale, bound, violating / n_entries
-
-
 def dz_min(mesh_kind: str, z_levels, depth, z_lo: float, z_hi: float, *, sigma=None) -> float:
     """The smallest full layer thickness between the depths ``z_lo`` and ``z_hi``, m.
 
@@ -337,13 +279,6 @@ def dz_min(mesh_kind: str, z_levels, depth, z_lo: float, z_hi: float, *, sigma=N
 # ---------------------------------------------------------------------------
 # The context
 # ---------------------------------------------------------------------------
-
-
-def _kick_runs(diffusion) -> bool:
-    """The A_z kick runs: diffusion and its A_z kick enabled, with a field or ``az_const > 0``."""
-    return bool(getattr(diffusion, "enabled", False) and getattr(diffusion, "az_enabled", False)
-                and (bool(getattr(diffusion, "var_az", None))
-                     or float(getattr(diffusion, "az_const", 0.0)) > 0.0))
 
 
 def preflight_clock(*, temporal_interp: bool, sim_time_start: Optional[float], start_idx: int,
@@ -433,6 +368,7 @@ def build_context(config, mesh, *, dt, time_dir, integrator, time_units, calenda
     facts = capabilities.run_facts(config)
     numerics = config.numerics
     diffusion = numerics.diffusion
+    beaching = getattr(numerics, "beaching", None)
     has_seeds = bool(seed_path) and os.path.isfile(str(seed_path))
     if not has_seeds:
         n_particles = 0
@@ -492,7 +428,7 @@ def build_context(config, mesh, *, dt, time_dir, integrator, time_units, calenda
         z_levels=z_levels, depth=depth, Dmin=float(numerics.Dmin),
         z0b_min=float(numerics.z0b_min), dt=float(dt), time_dir=float(time_dir),
         integrator=str(integrator), time_units=str(time_units), calendar=calendar,
-        t_first=float(t_first), t_last=float(t_last), az_enabled=_kick_runs(diffusion),
+        t_first=float(t_first), t_last=float(t_last), az_enabled=az_kick_runs(diffusion),
         az_const=float(diffusion.az_const), var_az=diffusion.var_az,
         n_particles=n_particles, particle_offset=int(particle_offset),
         release_step=np.asarray(release_step, dtype=np.int64), modules={},
@@ -500,6 +436,8 @@ def build_context(config, mesh, *, dt, time_dir, integrator, time_units, calenda
         _dz_min=layer, stream_fields=dict(stream_fields or {}),
         _seed_weights=seed_weights, _primary_units=dict(primary_units or {}),
         ts_convention=str(config.data.ts_convention),
+        resuspension=(str(beaching.resuspension) if getattr(beaching, "enabled", False)
+                      else "never"),
         release_z=np.asarray(release_z, dtype=np.float64), _statistics_weights=stat_weights,
         _primary_depths=dict(primary_depths or {}))
 
@@ -716,18 +654,6 @@ def _check_attributes(name: str, attrs) -> Dict[str, object]:
     return out
 
 
-def _check_keys(diffusion) -> None:
-    """The ranges of the two sub-step keys of the vertical diffusion (finiteness first)."""
-    sub = getattr(diffusion, "az_dt_sub_max", None)
-    if sub is not None and not (math.isfinite(sub) and sub > 0.0):
-        raise ValueError(f"numerics.diffusion.az_dt_sub_max: {sub!r}; valid: a finite number > 0 "
-                         "(s), or null")
-    f = getattr(diffusion, "az_guard_f", None)
-    if f is not None and not (math.isfinite(f) and 0.0 < f <= 1.0):
-        raise ValueError(f"numerics.diffusion.az_guard_f: {f!r}; valid: a finite number in "
-                         "(0, 1], or null")
-
-
 # ---------------------------------------------------------------------------
 # The preflight
 # ---------------------------------------------------------------------------
@@ -759,9 +685,32 @@ def _render(kernels, hook: str, kind: str, properties=()):
     return source, fingerprint_from_walk(source, walked), layout, tuple(kernels)
 
 
-def _warn(text: str, lines: List[str]) -> None:
-    warnings.warn(text, UserWarning, stacklevel=3)
-    lines.append(f"  warning: {text}")
+#: the start of a warning's line among the preflight lines
+_WARNING_LINE = "  warning: "
+
+
+def _warn(text: str, lines: List[str], told: Optional[set]) -> None:
+    """The line of a warning; issued as a UserWarning unless ``told`` (the texts already
+    issued; None: issue nothing) holds it."""
+    if told is not None and text not in told:
+        told.add(text)
+        warnings.warn(text, UserWarning, stacklevel=3)
+    lines.append(f"{_WARNING_LINE}{text}")
+
+
+def _module_preflight(method, context: PreflightContext) -> Tuple[Preflight, List[str]]:
+    """``method(context)`` and the texts of the UserWarnings the module gives in it (each
+    once); any other warning passes on."""
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        pf = method(context)
+    texts: List[str] = []
+    for w in caught:
+        if w.category is not UserWarning:
+            warnings.warn_explicit(w.message, w.category, w.filename, w.lineno)
+        elif str(w.message) not in texts:
+            texts.append(str(w.message))
+    return pf, texts
 
 
 def _beyond(bounds, step: float, label: str) -> str:
@@ -800,7 +749,8 @@ def _value_text(value) -> str:
 
 
 def preflight_modules(resolved: Optional[ResolvedModules], context: PreflightContext, *,
-                      diffusion=None) -> Optional[ResolvedModules]:
+                      diffusion=None, warn: bool = True,
+                      told: Optional[set] = None) -> Optional[ResolvedModules]:
     """The preflight of the modules of a run: a new ``ResolvedModules`` with each module's
     ``preflight`` and the run's ``plan`` (a :class:`ColumnPlan`).
 
@@ -816,6 +766,12 @@ def preflight_modules(resolved: Optional[ResolvedModules], context: PreflightCon
     diffusion : DiffusionConfig, optional
         ``numerics.diffusion``: the keys ``az_dt_sub_max`` and
         ``az_guard_f`` (unset without it).
+    warn : bool
+        Issue the warnings (the guards' and the modules' own) as UserWarnings;
+        False (``kelp info``, which prints the lines): only their lines
+        ``  warning: ...`` in ``plan.lines``.
+    told : set, optional
+        The warning texts already issued (updated): none is issued twice.
 
     Raises
     ------
@@ -856,7 +812,7 @@ def preflight_modules(resolved: Optional[ResolvedModules], context: PreflightCon
     sub_key = getattr(diffusion, "az_dt_sub_max", None)
     f_key = getattr(diffusion, "az_guard_f", None)
     if active:
-        _check_keys(diffusion)
+        check_az_step_keys(diffusion)
     if kick and context.vertical == "sigma" and context.var_az:
         raise ValueError(f"numerics.diffusion.var_az: {context.var_az!r}: an A_z field is not "
                          "supported on sigma meshes; valid: the constant az_const")
@@ -868,16 +824,21 @@ def preflight_modules(resolved: Optional[ResolvedModules], context: PreflightCon
         if refusal is not None:
             raise ValueError(refusal)
     context = dataclasses.replace(
-        context, modules={m.name: m.config for m in resolved.modules})
+        context, modules={m.name: m.config for m in resolved.modules},
+        statuses=frozenset(ParticleStatus(c).name for c in resolved.declared.statuses))
 
+    told = (set() if told is None else told) if warn else None
     results: Dict[str, Preflight] = {}
+    module_warnings: Dict[str, List[str]] = {}
     constants: Dict[str, Dict[str, float]] = {}
     for m in resolved.modules:
         method = getattr(m.module, "preflight", None)
         try:
-            pf = (method(dataclasses.replace(context, _field_units=_bind_field_units(m, context),
-                                             _field_has_depth=_bind_field_has_depth(m, context)))
-                  if method is not None else Preflight())
+            pf, module_warnings[m.name] = (
+                _module_preflight(method, dataclasses.replace(
+                    context, _field_units=_bind_field_units(m, context),
+                    _field_has_depth=_bind_field_has_depth(m, context)))
+                if method is not None else (Preflight(), []))
         except ValueError as exc:
             raise _module_error(m.name, exc) from exc
         constants[m.name] = _check_result(m.name, pf)
@@ -965,7 +926,7 @@ def preflight_modules(resolved: Optional[ResolvedModules], context: PreflightCon
     # the number of sub-steps
     n_sub = 1
     if kick and sub_key is not None:
-        n_sub = max(n_sub, math.ceil(dt / sub_key))
+        n_sub = max(n_sub, az_sub_steps(dt, sub_key))
     for pf in results.values():
         n_sub = max(n_sub, pf.n_sub)
         for g in pf.substep_guards:
@@ -987,7 +948,7 @@ def preflight_modules(resolved: Optional[ResolvedModules], context: PreflightCon
         lines.append(f"  {'Solar time:':<19}calendar {context.calendar}, mapping {solar_mapping}")
     if active and not kick and (sub_key is not None or f_key is not None):
         _warn("numerics.diffusion.az_dt_sub_max / az_guard_f: no effect in this run (the A_z "
-              "kick is off)", lines)
+              "kick is off)", lines, told)
     # the sub-step guards only when sub-steps run; the outer guards always
     for m in resolved.modules:
         pf = results[m.name]
@@ -999,14 +960,16 @@ def preflight_modules(resolved: Optional[ResolvedModules], context: PreflightCon
                     _warn(f"modules.{m.name}: the sub-step guard {g.name!r}{detail} needs dt_sub "
                           f"<= {float(g.dt_sub_max):g} s; the run's dt_sub is {dt_sub:g} s; "
                           f"N_sub = {need} satisfies it"
-                          + _beyond(g.particle_bounds, dt_sub, "dt_sub"), lines)
+                          + _beyond(g.particle_bounds, dt_sub, "dt_sub"), lines, told)
         for g in pf.outer_guards:
             if dt > float(g.dt_max):
                 detail = f" ({g.detail})" if g.detail else ""
                 _warn(f"modules.{m.name}: the outer-step guard {g.name!r}{detail} needs "
                       f"|dt| <= {float(g.dt_max):g} s; the run's dt is {dt:g} s; "
                       f"dt = {float(g.dt_max):g} s satisfies it (more sub-steps do not)"
-                      + _beyond(g.particle_bounds, dt, "dt"), lines)
+                      + _beyond(g.particle_bounds, dt, "dt"), lines, told)
+        for text in module_warnings[m.name]:
+            _warn(text, lines, told)
         # the module's own lines (Preflight.notes), after its guard lines
         label = f"modules.{m.name}:"
         label = f"{label:<19}" if len(label) < 19 else f"{label} "
@@ -1027,9 +990,8 @@ def preflight_modules(resolved: Optional[ResolvedModules], context: PreflightCon
                 lines.append(f"  {'A_z curvature:':<19}min 1/|A_z''| {min_timescale:g} s, "
                              f"bound {bound:g} s (f {f:g}, first record)")
             if share > 0.0:
-                _warn(f"the A_z kick: dt_sub {dt_sub:g} s exceeds f·min 1/|A_z''| = {bound:g} s "
-                      f"(f {f:g}) at {share:.3%} of the wet interior interfaces of the first "
-                      f"record; N_sub = {math.ceil(dt / bound)} satisfies it", lines)
+                _warn(az_warning_text(dt, dt_sub, bound, f, share, "the first record"),
+                      lines, told)
 
     # the attributes
     attributes: Dict[str, object] = {}
@@ -1123,7 +1085,7 @@ def _driver_names(resolved: ResolvedModules) -> Tuple[Optional[str], ...]:
 
 def preflight_realizations(resolved: Optional[ResolvedModules], starts: Sequence[Any],
                            context_of: Callable[[Any], PreflightContext], *,
-                           diffusion=None) -> Tuple[Optional[ResolvedModules], ...]:
+                           diffusion=None, warn: bool = True) -> Tuple[Optional[ResolvedModules], ...]:
     """The preflight of every realization of a run (``time.num_runs``), in order.
 
     Each realization starts at its own record, so each gets its own
@@ -1146,6 +1108,9 @@ def preflight_realizations(resolved: Optional[ResolvedModules], starts: Sequence
         :func:`preflight_clock` at that start).
     diffusion : DiffusionConfig, optional
         As for :func:`preflight_modules`.
+    warn : bool
+        As for :func:`preflight_modules`; a text several realizations give is
+        issued once.
 
     Raises
     ------
@@ -1158,10 +1123,12 @@ def preflight_realizations(resolved: Optional[ResolvedModules], starts: Sequence
     if resolved is None:
         return tuple(None for _ in starts)
     done: Dict[Any, ResolvedModules] = {}
+    told: set = set()
     out: List[ResolvedModules] = []
     for start in starts:
         if start not in done:
-            done[start] = preflight_modules(resolved, context_of(start), diffusion=diffusion)
+            done[start] = preflight_modules(resolved, context_of(start), diffusion=diffusion,
+                                            warn=warn, told=told)
         out.append(done[start])
     first = _driver_names(out[0])
     for n, r in enumerate(out[1:], 1):
@@ -1174,22 +1141,27 @@ def preflight_realizations(resolved: Optional[ResolvedModules], starts: Sequence
 
 
 def realization_lines(preflighted: Sequence[Optional[ResolvedModules]], *,
-                      run_folder: Optional[Path] = None,
-                      folder_line: bool = False) -> Tuple[str, ...]:
+                      run_folder: Optional[Path] = None, folder_line: bool = False,
+                      with_warnings: bool = True) -> Tuple[str, ...]:
     """The preflight lines of the realizations of a run (:func:`preflight_realizations`).
 
     Realization 0's :func:`preflight_lines` (with ``run_folder`` and
     ``folder_line``), then, for each later realization whose lines differ
     from realization 0's, its lines, each prefixed ``Realization <n>:``.
     One realization, or realizations with one start: realization 0's lines
-    alone, as a single run prints them.
+    alone, as a single run prints them.  ``with_warnings`` False (the run, which
+    issues them) leaves the ``warning:`` lines out.
     """
     if not preflighted:
         return ()
-    lines = list(preflight_lines(preflighted[0], run_folder=run_folder, folder_line=folder_line))
-    base = preflight_lines(preflighted[0])
+    def shown(resolved, **kw):
+        return tuple(x for x in preflight_lines(resolved, **kw)
+                     if with_warnings or not x.startswith(_WARNING_LINE))
+
+    lines = list(shown(preflighted[0], run_folder=run_folder, folder_line=folder_line))
+    base = shown(preflighted[0])
     for n, r in enumerate(preflighted[1:], 1):
-        own = preflight_lines(r)
+        own = shown(r)
         if own != base:
             lines.extend(f"  Realization {n}: {line.lstrip()}" for line in own)
     return tuple(lines)

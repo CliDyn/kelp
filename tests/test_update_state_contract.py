@@ -125,12 +125,13 @@ _REFUSALS = {
         "and needs source_var (the variable's name in the run's dataset)"),
     "unconfigured_stream": (
         dict(fields=(_CHL,)), (ATMOS,),
-        f"modules.f: field requirement {_CHL!r} requires data.aux_streams.ocean, which the "
-        "configuration does not have"),
+        "modules.f: the configuration has no data.aux_streams.ocean, from which the module "
+        "reads the role 'chl'; valid: add that stream entry (configured: atmos)"),
     "missing_role": (
         dict(fields=(_req("atmos", "t2m", "passive_step"),)), (ATMOS,),
-        f"modules.f: field requirement {_req('atmos', 't2m', 'passive_step')!r} reads the role "
-        "'t2m' of data.aux_streams.atmos, which has no such variable; valid: u10, v10"),
+        "modules.f: data.aux_streams.atmos has no variable for the role 't2m', which the "
+        "module reads; valid: add 't2m' under data.aux_streams.atmos.variables (it has u10, "
+        "v10)"),
     "units_differ": (
         dict(fields=(_req("atmos", "u10", "passive_step", units="m s-1"),
                      _req("atmos", "u10", "active_stage", units="km h-1"))), (ATMOS,),
@@ -163,7 +164,8 @@ _REFUSALS = {
         "modules.f: kernel kern: reads layer; layer and layer_dz need a 3-D z-level run"),
     "statuses_on_post_step": (
         dict(writes=("status.proposal",), kernels=(_post(statuses=("BEACHED",)),)), (),
-        "modules.f: kernel kern: statuses are driven for update_state kernels only; valid: "
+        "modules.f: kernel kern: statuses are driven for update_state and field-kind "
+        "velocity_lock kernels only; valid: "
         "statuses=('ALIVE',) on a post_step kernel"),
     "statuses_unknown": (
         dict(fields=(_CHL,), props=(_P,), kernels=(_update(statuses=("FROZEN",)),)), (OCEAN,),
@@ -210,8 +212,8 @@ _REFUSALS = {
     "restart_free_trajectory": (
         dict(props=(PropertySpec("p", "float64", initial=0.0, restart=False,
                                  scope="trajectory"),)), (),
-        "modules.f: property 'p': restart=False needs scope 'record' and to_write=True (a value "
-        "per record, not continued after a restart)"),
+        "modules.f: property 'p': restart=False needs scope 'record' (a value "
+        "per record or per step, not continued after a restart)"),
     "field_of_another_module": (
         dict(fields=(_CHL,), props=(_P,),
              kernels=(_update(inputs=("field.chl", "field_ok.chl", "field.x",
@@ -305,14 +307,17 @@ def test_update_probe_resolves_with_its_records(sandbox):
 
 
 def test_layer_inputs_in_3d_z_level(sandbox):
-    """``layer`` and ``layer_dz`` are inputs of a 3-D z-level run, refused on sigma.
-    Mutant: the z-level condition dropped -> red (sigma accepted)."""
+    """``layer`` and ``layer_dz`` are inputs of a 3-D z-level run, refused in 2-D; on sigma the
+    capability row of the run is told first.  Mutants: the z-level condition dropped -> red (2-D
+    accepted); the layer input refused before the capability matrix -> red."""
     registry.register_module(UpdateProbe)
     raw = {"update_probe": {"phase_dtype": "float64", "layers": True, "post": False}}
     got = _resolve(raw, _facts(streams=(OCEAN,), vertical="z_level"))
     assert "layer_dz" in got.modules[0].kernels[0].inputs
-    with pytest.raises(ValueError, match="layer and layer_dz need a 3-D z-level run"):
+    with pytest.raises(ValueError, match="row 'fesomc_sigma'"):
         _resolve(raw, _facts(streams=(OCEAN,), vertical="sigma", mesh="fesomc"))
+    with pytest.raises(ValueError, match="layer and layer_dz need a 3-D z-level run"):
+        _resolve(raw, _facts(streams=(OCEAN,), vertical="2d"))
 
 
 def test_passive_field_read_by_velocity_add_and_post_step(sandbox):
@@ -364,20 +369,19 @@ def test_field_ok_only_reader_counts(sandbox):
 # --- 4. stream use ---------------------------------------------------------------------------
 
 def test_unused_stream_and_role(sandbox):
-    """A stream no module names is refused; a role no module names draws one warning and is
-    left out of stream_fields.  Mutants: the stream check dropped -> red (accepted); the
-    warning dropped -> red."""
+    """A stream no module names is refused; a role no module names is left out of
+    stream_fields without a word here (the warning comes once, where the run opens its
+    streams).  Mutants: the stream check dropped -> red (accepted); a warning at every
+    resolution -> red."""
     registry.register_module(UpdateProbe)
     raw = {"update_probe": {"phase_dtype": "float64"}}
     with pytest.raises(ValueError) as exc:
         _resolve(raw, _facts(streams=(OCEAN, ATMOS)))
     assert str(exc.value) == "data.aux_streams.atmos is read by no module; remove it"
     ocean = ("ocean", "fesom2", ("chl", "temp"))
-    with pytest.warns(UserWarning) as record:
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
         got = registry.resolve_modules(raw, _facts(streams=(ocean,)))
-    messages = [str(w.message) for w in record if issubclass(w.category, UserWarning)]
-    assert messages == ["data.aux_streams.ocean.variables.temp is read by no module and is not "
-                        "opened"]
     assert [f.role for f in got.stream_fields] == ["chl"]
 
 
@@ -417,13 +421,15 @@ def test_evaluator_forms_expand_then_refuse(sandbox):
     with pytest.raises(ValueError) as exc:
         _resolve({"ice_mod": {}}, _facts(streams=(("ice", "fesom2", ("u", "a_ice", "m_ice")),)))
     assert str(exc.value) == (
-        f"modules.ice_mod: field requirement {_ICE_MASKED!r} reads the role 'v' of "
-        "data.aux_streams.ice, which has no such variable; valid: a_ice, m_ice, u")
+        "modules.ice_mod: data.aux_streams.ice has no variable for the role 'v', which the "
+        "module reads; valid: add 'v' under data.aux_streams.ice.variables (it has a_ice, "
+        "m_ice, u)")
     with pytest.raises(ValueError) as exc:
         _resolve({"ice_mod": {}}, _facts(streams=(("ice", "cf_latlon", ICE[2]),)))
     assert str(exc.value) == (
-        f"modules.ice_mod: field requirement {_ICE_MASKED!r}: the ice velocity must be on the "
-        "run's own mesh; valid: an aux stream with reader fesom2 or healpix")
+        "modules.ice_mod: the ice velocity (roles 'u', 'v', 'a_ice') of data.aux_streams.ice "
+        "must be on the run's own mesh, and the stream has the reader cf_latlon; valid: an aux "
+        "stream with reader fesom2 or healpix")
     foo = dataclasses.replace(_ICE_MASKED, evaluator="foo")
     registry.register_module(make_module("other", 51, fields=(foo,)))
     with pytest.raises(ValueError) as exc:
@@ -445,7 +451,8 @@ def test_driven_hooks_and_inputs():
     assert not {"base_velocity"} & registry.DRIVEN_HOOKS
     assert api.HOOK_INPUTS["update_state"] == (
         "t", "age", "dt", "time_dir", "g", "z", "lon", "lat", "lon_geo", "lat_geo", "n_j2000",
-        "status", "layer", "layer_dz", "pid", "release_g", "seed", "real_id", "module_id")
+        "status", "reason", "layer", "layer_dz", "pid", "release_g", "seed", "real_id",
+        "module_id")
     assert api.HOOK_INPUTS["velocity_add"] == (
         "t", "age", "dt", "time_dir", "stage", "c_stage", "lon", "lat", "z", "lon_geo",
         "lat_geo", "u_base", "v_base", "status")

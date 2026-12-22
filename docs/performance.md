@@ -191,14 +191,41 @@ synthetic element-layout velocities, RK4 leastsq, reference
 `rk4_2d_ls_tinterp`). Set `NUMBA_NUM_THREADS` at least as large as the largest
 `--threads` value.
 
-**[Measured rows to come: the compute-node timing jobs for the table below have
-not run yet.]**
+Measured 2026-12-21 at commit `b15ddb5`, one compute node with two AMD EPYC 7763
+(128 cores), 1e6 particles, Numba 0.65.1, `rotation: fesom2`, median of 20 steps,
+in ms per step:
 
-| row | mesh & integrator | reference family | seeds | threads | `today` (ms) | `unfused` (ms) | `generic_zero` (ms) | `generic_term` (ms) |
-|---|---|---|---|---|---|---|---|---|
-| `3d_rk2_fused` | synthetic 3-D HEALPix zoom 9, RK2 barycentric | `rk2_3d_bary_tinterp` | sorted / random | 8 / 32 / full | *(to come)* | *(to come)* | *(to come)* | *(to come)* |
-| `3d_rk4_unfused` | synthetic 3-D HEALPix zoom 9, RK4 barycentric | `unfused` | sorted / random | 8 / 32 / full | *(to come)* | *(to come)* | *(to come)* | *(to come)* |
-| `fesom2_rk4_fused` | CORE2 FESOM2 mesh, synthetic element u/v, RK4 leastsq | `rk4_2d_ls_tinterp` | sorted / random | 8 / 32 / full | *(to come)* | *(to come)* | *(to come)* | *(to come)* |
+| row | seeds | threads | `today` | `unfused` | `generic_zero` | `generic_term` |
+|---|---|---|---|---|---|---|
+| `3d_rk2_fused` | sorted | 8 | 974 | 1543 | 1017 | 1125 |
+| `3d_rk2_fused` | sorted | 32 | 264 | 715 | 339 | 377 |
+| `3d_rk2_fused` | sorted | 128 | 131 | 510 | 230 | 268 |
+| `3d_rk2_fused` | random | 8 | 1702 | 2982 | 2046 | 2279 |
+| `3d_rk2_fused` | random | 32 | 451 | 1115 | 544 | 644 |
+| `3d_rk2_fused` | random | 128 | 288 | 885 | 423 | 517 |
+| `3d_rk4_unfused` | sorted | 8 | 2850 | 2852 | 2941 | 3112 |
+| `3d_rk4_unfused` | sorted | 32 | 1357 | 1355 | 1454 | 1525 |
+| `3d_rk4_unfused` | sorted | 128 | 917 | 919 | 1004 | 1051 |
+| `3d_rk4_unfused` | random | 8 | 5391 | 5395 | 5458 | 5830 |
+| `3d_rk4_unfused` | random | 32 | 2040 | 2039 | 2146 | 2282 |
+| `3d_rk4_unfused` | random | 128 | 1580 | 1584 | 1699 | 1883 |
+| `fesom2_rk4_fused` | sorted | 8 | 575 | 755 | 583 | 756 |
+| `fesom2_rk4_fused` | sorted | 32 | 164 | 393 | 231 | 289 |
+| `fesom2_rk4_fused` | sorted | 128 | 55 | 306 | 180 | 223 |
+| `fesom2_rk4_fused` | random | 8 | 583 | 935 | 867 | 1206 |
+| `fesom2_rk4_fused` | random | 32 | 160 | 468 | 313 | 423 |
+| `fesom2_rk4_fused` | random | 128 | 72 | 361 | 251 | 340 |
+
+What the rows say:
+
+- A velocity term is not free on a fused family. With the term, the CORE2 row takes
+  1.3 times the direct step at 8 threads and 4.1 times at 128 (sorted seeds); the 3-D
+  RK2 row takes 1.2 and 2.0 times.
+- On the fused rows the generic driver with the term is as fast as the unfused
+  integrator without it, or faster, except for random seeds at 8 threads on the CORE2
+  mesh (1.3 times slower).
+- On the unfused row the term adds 8 to 19 % to the step.
+- With the term, sorted seeds beat random ones 1.5 to 2 times on every row.
 
 Not covered by `benchmarks/generic_driver.py`: Euler, `edge_leastsq`,
 `elem_search: walk`, 2-D unfused paths, PCHIP (refused with velocity terms),

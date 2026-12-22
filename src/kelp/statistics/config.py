@@ -3757,6 +3757,34 @@ def module_statuses(declared) -> Tuple[int, ...]:
     return tuple(sorted({int(s) for s in declared.statuses if int(s) in MODULE_STATUSES}))
 
 
+def alive_only_lines(stats, declared: Sequence[int]) -> List[str]:
+    """The line of the run log and of ``kelp info`` that names the items without the
+    particles a module of the run brings to the sea surface or to the bed.
+
+    ``declared`` are the module status codes of the run (:func:`module_statuses`).
+    Named are the ``counts`` and ``snapshots`` items whose ``status`` holds neither
+    ``surfaced`` nor ``settled`` while the run declares one of them, with the key that
+    includes them, and the ``sums`` items, which read alive particles only.  Empty
+    without such a status or such an item.
+    """
+    from ..core.particles import ParticleStatus, status_to_string
+    held = [status_to_string(c) for c in declared
+            if c in (int(ParticleStatus.SURFACED), int(ParticleStatus.SETTLED))]
+    if not held:
+        return []
+    keyed = [it.name for it in stats.items if it.type in ("counts", "snapshots")
+             and not set(held) & set(status_names(it.options.get("status", "alive")))]
+    sums = [it.name for it in stats.items if it.type == "sums"]
+    parts = []
+    if keyed:
+        parts.append(f"{', '.join(keyed)} (status: [{', '.join(['alive'] + held)}] includes them)")
+    if sums:
+        parts.append(f"{', '.join(sums)} (sums: alive particles only, no such key)")
+    if not parts:
+        return []
+    return [f"    without the {' and '.join(held)} particles: " + "; ".join(parts)]
+
+
 def _quoted_names(names: Sequence[str]) -> str:
     """``'settled' is`` / ``'surfaced', 'retired' are``."""
     return ", ".join(repr(n) for n in names) + (" is" if len(names) == 1 else " are")
@@ -4641,6 +4669,7 @@ def info_lines(config, ds) -> List[str]:
     else:
         out.append("    peak memory: printed by the run (with the per-particle state and the "
                    "buffers of every realization)")
+    out.extend(alive_only_lines(stats, declared_codes))
     return out
 
 

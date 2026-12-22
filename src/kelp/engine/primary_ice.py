@@ -623,11 +623,22 @@ def _at(scan: UnitsScan, label: str, stamps) -> str:
     return f"record {k}{when} of {label}"
 
 
+def declared_units(text: Optional[str]) -> Optional[str]:
+    """``"fraction"`` or ``"percent"`` of a units text of the configuration (the tokens of
+    :func:`attribute_disagrees`); None for no text or another word."""
+    t = (text or "").strip().lower()
+    if t in _PERCENT_TOKENS:
+        return "percent"
+    return "fraction" if t and t in _FRACTION_TOKENS else None
+
+
 def units_recheck(scans: Sequence[UnitsScan], labels: Sequence[str], *,
-                  stamps: Optional[Sequence[Sequence[str]]] = None) -> str:
+                  stamps: Optional[Sequence[Sequence[str]]] = None,
+                  declared: Optional[str] = None, key: Optional[str] = None) -> str:
     """The decision across the segments a run reads, in travel order.
 
-    The first segment must decide fraction or percent.  A later segment is
+    The first segment must decide fraction or percent; one without any ice takes the units the
+    configuration declares (as does an ambiguous one declared in percent).  A later segment is
     accepted when it decides the same units, when it holds no ice (``none``:
     no ice is 0 in both units, e.g. an ice-free year in a regional crop), or
     when it is ambiguous and the run is percent (a file with little ice);
@@ -642,6 +653,11 @@ def units_recheck(scans: Sequence[UnitsScan], labels: Sequence[str], *,
         The segments' names (file or store paths).
     stamps : sequence of sequences of str, optional
         Per segment the text of each record's time, for the messages.
+    declared : str, optional
+        ``"fraction"`` or ``"percent"``: the units the configuration declares
+        (:func:`declared_units`), used only where the values cannot decide.
+    key : str, optional
+        The setting that declares them, for the refusal.
 
     Returns
     -------
@@ -664,6 +680,9 @@ def units_recheck(scans: Sequence[UnitsScan], labels: Sequence[str], *,
                 f"is above {_num(PERCENT_MAX)}: neither a fraction nor a percentage")
 
     first = scans[0]
+    way_out = f"; valid: {key}" if key else ""
+    if first.kind == "none" or (first.kind == "ambiguous" and declared == "percent"):
+        first = UnitsScan(declared or first.kind, None, None)
     if first.kind == "refused":
         raise ValueError(refused(first, 0))
     if first.kind == "ambiguous":
@@ -672,14 +691,15 @@ def units_recheck(scans: Sequence[UnitsScan], labels: Sequence[str], *,
             f"of {labels[0]}, from the first record the run reads to the end of the file, has a "
             f"maximum in ({_num(FRACTION_MAX)}, {_num(AMBIGUOUS_MAX)}] (largest "
             f"{_num(first.m)}): neither a fraction nor a percentage with ice above "
-            f"{_num(AMBIGUOUS_MAX)}")
+            f"{_num(AMBIGUOUS_MAX)}{way_out}")
     if first.kind == "none":
         raise ValueError(
             f"the concentration units cannot be decided from the values: {labels[0]} has no "
             "record with ice (a finite maximum above 0) from the first record the run reads to "
-            "the end of the file")
+            f"the end of the file{way_out}")
     kind = first.kind
-    decided = f"decided {kind} (maximum {_num(first.m)} at {_at(first, labels[0], st(0))})"
+    decided = (f"is declared as {kind}" if first.m is None else
+               f"decided {kind} (maximum {_num(first.m)} at {_at(first, labels[0], st(0))})")
     for i in range(1, len(scans)):
         sc = scans[i]
         if (sc.kind in (kind, "none")
@@ -711,6 +731,33 @@ def attribute_disagrees(units_attr: Optional[str], kind: str) -> bool:
     if kind == "percent":
         return attr != "" and attr in _FRACTION_TOKENS
     return False
+
+
+def _units_words(kind: str, first: UnitsScan, label: str) -> str:
+    """The decision in words: the deciding record of the first segment, or the declaration."""
+    if first.kind == kind:
+        return f"{kind} (max {_num(first.m)} at record {int(first.index)} of {label})"
+    return f"{kind} (declared; no record of {label} decides it)"
+
+
+def _units_warning(units: Optional[str], declared: Optional[str], name: str, kind: str,
+                   text: str, first: UnitsScan, key: Optional[str] = None) -> Optional[str]:
+    """The warning where the ``units`` attribute, or the units the configuration declares, say
+    the other units than the values.  Where the first segment (``first``) decided nothing the
+    declaration holds: then the attribute is compared with the setting ``key`` (None: whoever
+    read the declaration has compared them, :func:`kelp.engine.units.check_units`)."""
+    if first.kind != kind:
+        if key is None or not attribute_disagrees(units, kind):
+            return None
+        return (f"the units attribute {units!r} of {name} disagrees with {key}: {declared!r}; "
+                f"using {text}")
+    if declared is not None and attribute_disagrees(declared, kind):
+        what = f"the units {declared!r} the configuration declares for {name} disagree"
+    elif attribute_disagrees(units, kind):
+        what = f"the units attribute {units!r} of {name} disagrees"
+    else:
+        return None
+    return f"{what} with the values; using {text} (the units are decided from the values)"
 
 
 def units_attribute(ds, conc_var: str) -> Optional[str]:
@@ -868,7 +915,8 @@ class _RecordMaxima:
 
 
 def decide_units(reader, ds, mesh, config, conc_var: str, indices: np.ndarray,
-                 time_dir: int) -> Tuple[float, str, Optional[str]]:
+                 time_dir: int, declared: Optional[str] = None
+                 ) -> Tuple[float, str, Optional[str]]:
     """The units of the concentration, decided from the values.
 
     Per segment (:func:`conc_segments`) the maxima over the run's nodes of
@@ -891,13 +939,15 @@ def decide_units(reader, ds, mesh, config, conc_var: str, indices: np.ndarray,
     indices : int array
         The merged records the run reads, in travel order.
     time_dir : int
+    declared : str, optional
+        ``modules.sea_ice.conc_units``: the units where no record holds ice.
 
     Returns
     -------
     (float, str, str or None)
         ``scale`` (1.0 fraction, 0.01 percent); the decision text
         ``"<fraction|percent> (max <M> at record <k> of <segment>)"``; the
-        warning when the ``units`` attribute disagrees, else None.
+        warning when the ``units`` attribute or ``declared`` disagrees, else None.
 
     Raises
     ------
@@ -912,14 +962,12 @@ def decide_units(reader, ds, mesh, config, conc_var: str, indices: np.ndarray,
     scans = [units_scan(_RecordMaxima(reader, ds, mesh, config.mode, conc_var, s.merged,
                                       read_kw), s.start, direction) for s in segs]
     labels = [s.label for s in segs]
-    kind = units_recheck(scans, labels, stamps=[s.stamps for s in segs])
-    first = scans[0]
-    text = f"{kind} (max {_num(first.m)} at record {int(first.index)} of {labels[0]})"
-    attr = units_attribute(ds, conc_var)
-    warning = None
-    if attribute_disagrees(attr, kind):
-        warning = (f"the units attribute {attr!r} of {conc_var} disagrees with the values; "
-                   f"using {text} (the units are decided from the values)")
+    kind = units_recheck(scans, labels, stamps=[s.stamps for s in segs],
+                         declared=declared_units(declared),
+                         key='modules.sea_ice.conc_units: "1" (fraction) or "%"')
+    text = _units_words(kind, scans[0], labels[0])
+    warning = _units_warning(units_attribute(ds, conc_var), declared, conc_var, kind, text,
+                             scans[0], "modules.sea_ice.conc_units")
     return (1.0 if kind == "fraction" else 0.01), text, warning
 
 
@@ -950,7 +998,7 @@ class _StreamMaxima:
 
 
 def stream_units(reader, ds, grid, mode, source, role: str, indices, *, direction: int,
-                 names=None, level=None):
+                 names=None, level=None, declared: Optional[str] = None):
     """The units of an ice stream's concentration role, decided from the values.
 
     The rule of :func:`decide_units` on a stream: one segment per file of the role's
@@ -983,6 +1031,8 @@ def stream_units(reader, ds, grid, mode, source, role: str, indices, *, directio
         The role's source variables (summed); default ``(source.name,)``.
     level : str or None
         The role's level.
+    declared : str, optional
+        The role's ``units:`` entry: the units where no record holds ice.
 
     Returns
     -------
@@ -1015,19 +1065,18 @@ def stream_units(reader, ds, grid, mode, source, role: str, indices, *, directio
     scans = [units_scan(_StreamMaxima(reader, ds, grid, mode, role, names, level, f0, n),
                         start, step) for _pos, _path, f0, n, start, _st in found]
     labels = [path for _pos, path, _f0, _n, _start, _st in found]
-    kind = units_recheck(scans, labels, stamps=[st for *_rest, st in found])
-    first_scan = scans[0]
-    where = f"{kind} (max {_num(first_scan.m)} at record {int(first_scan.index)} of "
-    text = f"{where}{labels[0]})"
+    kind = units_recheck(scans, labels, stamps=[st for *_rest, st in found],
+                         declared=declared_units(declared),
+                         key=f'the units in the stream\'s variables, {role}: {{name: '
+                             f'{source.name}, units: "1"}} (fraction) or "%"')
+    text = _units_words(kind, scans[0], labels[0])
     attr = source.units_attr
-    warning = None
-    if attribute_disagrees(attr, kind):
-        warning = (f"the units attribute {attr!r} of {source.name} disagrees with the values; "
-                   f"using {text} (the units are decided from the values)")
+    warning = _units_warning(attr, declared, source.name, kind, text, scans[0])
     # the attribute names the file by its base name, as the aux_stream_<name> attributes
     # do, so shards and resumed legs whose data sit in another folder compare equal
     return StreamIce(role=str(role), scale=1.0 if kind == "fraction" else 0.01,
-                     units_text=f"{where}{Path(str(labels[0])).name})", units_warning=warning,
+                     units_text=_units_words(kind, scans[0], Path(str(labels[0])).name),
+                     units_warning=warning,
                      units_attribute=None if attr is None else str(attr))
 
 
@@ -1235,7 +1284,8 @@ def _thick_what(thick_is_volume: bool) -> str:
 def _decide(config, mesh, reader, ds, conc_var: str, floor: float, module: str, *,
             start_idx: int, sim_time_start: Optional[float], file_times, n_steps: int,
             dt: float, time_dir: int, temporal_interp: bool,
-            thick_var: Optional[str] = None, thick_is_volume: bool = False) -> IceDecision:
+            thick_var: Optional[str] = None, thick_is_volume: bool = False,
+            conc_units: Optional[str] = None) -> IceDecision:
     import warnings
     reader_name = str(config.mesh.type)
     if thick_var is not None and thick_var not in ds.variables:
@@ -1272,7 +1322,7 @@ def _decide(config, mesh, reader, ds, conc_var: str, floor: float, module: str, 
         check_discrete_clock(file_times, axis.labels, start_idx=int(start_idx),
                              n_steps=int(n_steps), dt=float(dt), time_dir=direction)
     scale, units_text, units_warning = decide_units(reader, ds, mesh, config, conc_var,
-                                                    indices, direction)
+                                                    indices, direction, declared=conc_units)
     if units_warning is not None:
         warnings.warn(units_warning, UserWarning, stacklevel=3)
     wet_mask_text = None
@@ -1366,12 +1416,15 @@ def preflight_ice(config, mesh, reader, ds, resolved, *, start_idx: int,
     src = getattr(resolved, "ice_source", None)
     thick = (str(src.thick) if src is not None and src.kind == "primary"
              and src.thick is not None else None)
+    conc_units = next((m.config.get("conc_units") for m in resolved.modules
+                       if m.name == str(module)), None)
     try:
         return _decide(config, mesh, reader, ds, str(conc_var), float(floor), str(module),
                        start_idx=start_idx, sim_time_start=sim_time_start,
                        file_times=file_times, n_steps=n_steps, dt=dt, time_dir=time_dir,
                        temporal_interp=temporal_interp, thick_var=thick,
-                       thick_is_volume=bool(thick is not None and src.thick_is_volume))
+                       thick_is_volume=bool(thick is not None and src.thick_is_volume),
+                       conc_units=conc_units)
     except ValueError as exc:
         text = str(exc)
         if int(getattr(config.time, "num_runs", 1) or 1) > 1:

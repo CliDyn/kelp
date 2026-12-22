@@ -53,7 +53,7 @@ modules:
 
 ## 2. Physical laws, equations, and caveats
 
-At the start of each step (Stage 2, `update_state`), for every `ALIVE` particle, DIN is sampled once at the step-start position and time (`d = DIN * din_f` in `mmol m-3`) and held constant over the step of length `dt = |numerics.dt|`. Both laws integrate analytically over `dt` for constant DIN, so the index `rs_s` needs no inner sub-stepping and is independent of `dt` when DIN is constant. The updated `rs_w` from the end-of-step `rs_s` is then held constant across Stage 5 (the vertical column step).
+At the start of each step (Stage 2, `update_state`), for every `ALIVE` particle, DIN is sampled once at the step-start position and time (`d = DIN * din_f` in `mmol m-3`) and held constant over the step of length `dt = |numerics.dt|`. Both laws integrate analytically over `dt` for constant DIN, so the index `rs_s` needs no inner sub-stepping and is independent of `dt` when DIN is constant. The updated `rs_w` from the end-of-step `rs_s` is then held constant across the vertical column step.
 
 ### 2.1 Relaxation law (`law: relax`, default)
 
@@ -78,7 +78,7 @@ else:            # nitrate-replete (d >= n_dep, including d == n_dep)
     s_new = s_floor + (s_pos - s_floor) * exp(-dt / tau_r)
 ```
 
-With the defaults `s_floor = 1 / 101` (matching `1 / (1 + 100)` at depletion in Richardson and Cullen's Eq. 3), `tau = 25 h`, and `s0 = 0` (clamped up to `s_floor` on the first depleted step), `rs_s` reaches `10 %` at `tau * ln(100 / 9) = 60.2 h` and `50 %` at `tau * ln(100) = 115.1 h`, reproducing Richardson and Cullen's reported ~`62 h` and `115 h`. Recovery uses `tau_r = 24 h` (based on Richardson and Cullen's observation that cellular ratios recover within `1`–`2 d` of nitrate resupply). The depletion threshold `n_dep = 0.5 mmol m-3` is a configuration threshold rather than a published constant from that study.
+With the defaults `s_floor = 1 / 101` (matching `1 / (1 + 100)` at depletion in Richardson and Cullen's Eq. 3), `tau = 25 h`, and `s0 = 0` (raised to `s_floor` on the first step with a valid DIN sample, in depleted and in replete water), `rs_s` reaches `10 %` at `tau * ln(100 / 9) = 60.2 h` and `50 %` at `tau * ln(100) = 115.1 h`, reproducing Richardson and Cullen's reported ~`62 h` and `115 h`. Recovery uses `tau_r = 24 h` (based on Richardson and Cullen's observation that cellular ratios recover within `1`–`2 d` of nitrate resupply). The depletion threshold `n_dep = 0.5 mmol m-3` is a configuration threshold rather than a published constant from that study.
 
 ### 2.3 Parameter-synthesis caveat and what the model leaves out
 
@@ -146,6 +146,8 @@ All keys live under `modules.regulated_sinking`. Unknown keys, keys belonging to
 
 When the step-start DIN sample is non-finite (`din_ok == 0`), `rs_s` is held at its value from the previous step, `rs_w` is computed from that held index (`w_min + (w_max - w_min) * rs_s`), and `rs_invalid_din_steps` increments by `1`. Layer crossing (`rs_layer_cross_steps`) is still tested on `rs_w` for that step.
 
+Near the bed no sample is lost: below the mid-depth of a node's last wet layer the value of that layer holds, whatever the store has below the bed (`docs/field_sampling.md` §2, "The scalars a module reads"), with `din_var` as with `bgc_stream`. A wet layer without data stays missing and is counted.
+
 `regulated_sinking` declares two record-scope `float64` properties (`to_write=True`, `restart=True`, written as `float32` under `numerics.output_float32: true`) and two 1-D `(trajectory,)` `int32` trajectory-scope counters (`to_write=True`, `restart=True`, unaffected by `output_float32`):
 
 - **Record variables:** `rs_s` (`1`, initial `s0`) and `rs_w` (`m s-1`, positive down, initial `w_min + (w_max - w_min) * s0`), finite wherever the recorded position is finite and `NaN` when `NOT_RELEASED` or past `EXPIRED`.
@@ -163,7 +165,7 @@ Total per-particle state is `24` bytes (all carried in restarts; no random draws
 ## 8. Supported setups, module combinations, and backward runs
 
 - **3-D z-level only:** requires `mode.Fdrift3D: true` on `fesom2`, `fesom14`, or `healpix` (`mesh.healpix_geometry: dual`) with `euler`, `rk2`, or `rk4`.
-  - Refused in 2-D, on FESOM-C sigma meshes, and on HEALPix `pixel` geometry (the `update_state` kernel reads `layer_dz`, requiring a 3-D z-level run; capability rows `regulated_sinking_2d` and `fesomc_sigma` backstop the same rule).
+  - Refused in 2-D, on FESOM-C sigma meshes, (capability rows `regulated_sinking_2d` and `fesomc_sigma`; the `update_state` kernel reads `layer_dz`, requiring a 3-D z-level run), and on HEALPix `pixel` geometry: it is 2-D only, so a 2-D run is refused for that reason, and a 3-D configuration asking for it is refused because a once-per-step sample of the run's own output, or a `healpix` stream, needs the dual geometry.
   - Refused with `numerics.integrator: rk45` (row `rk45`) and `mesh.nemo_grid: cgrid` in 3-D (row `nemo_cgrid_3d`).
   - When reading `din_var` from the primary dataset, `numerics.temporal_reconstruction: pchip` is refused and `time.on_exhausted: cycle` is allowed (checking the cycle seam); when reading `din` from `bgc_stream`, auxiliary streams never cycle (`time.on_exhausted: cycle` is refused).
 - **Incompatible modules:**
@@ -188,6 +190,6 @@ In `kelp info`, the `Modules:` block lists `output: rs_s, rs_w`, `per trajectory
 
 ## 10. References
 
-- Gemmell, B. J., Oh, G., Buskey, E. J., and Villareal, T. A. (2016). Dynamic sinking behaviour in marine phytoplankton: rapid changes in buoyancy may aid in nutrient uptake. *Proceedings of the Royal Society B*, 283, 20161126.
-- Richardson, T. L., and Cullen, J. J. (1995). Changes in buoyancy and chemical composition during growth of a coastal marine diatom: ecological and biogeochemical consequences. *Marine Ecology Progress Series*, 128, 77–90.
-- White, A. E., Spitz, Y. H., and Letelier, R. M. (2006). Modeling carbohydrate ballasting by *Trichodesmium* spp. *Marine Ecology Progress Series*, 323, 35–45.
+- Gemmell, B. J., Oh, G., Buskey, E. J., & Villareal, T. A. (2016). Dynamic sinking behaviour in marine phytoplankton: rapid changes in buoyancy may aid in nutrient uptake. *Proceedings of the Royal Society B: Biological Sciences*, 283, 20161126. https://doi.org/10.1098/rspb.2016.1126
+- Richardson, T. L., & Cullen, J. J. (1995). Changes in buoyancy and chemical composition during growth of a coastal marine diatom: ecological and biogeochemical consequences. *Marine Ecology Progress Series*, 128, 77-90. https://doi.org/10.3354/meps128077
+- White, A. E., Spitz, Y. H., & Letelier, R. M. (2006). Modeling carbohydrate ballasting by *Trichodesmium* spp. *Marine Ecology Progress Series*, 323, 35-45. https://doi.org/10.3354/meps323035

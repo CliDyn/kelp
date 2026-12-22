@@ -206,7 +206,9 @@ The rule at one column `c` (a vertex or an element) and particle depth `z`:
   when point 1 coincides with it, e.g. `p = [0, 0, 10]`, `z = 0` reads point
   0);
 - points below `last_c` are **never read**, not even multiplied by zero, so
-  dry or fill values there are harmless. Points `<= last_c` must be finite: the
+  dry or fill values there are harmless (FESOM2: a bottom layer the bed cuts is
+  still water, and the reader refuses a NaN in it; `io_and_time.md` §2). Points
+  `<= last_c` must be finite: the
   record check (`check_depth_linear_record`) refuses a record with a
   non-finite `u` or `v` there, naming the component, node or element, point
   and record. A run checks every record once, where it stores the record it
@@ -244,14 +246,15 @@ treats the coast:
 
 With every member wet the result is exactly the layer interpolator's
 arithmetic (metric, summation order, singular guard) on the depth-linear
-values, so a fit that is singular with every member wet (a coastal ring) still
-fails the particle, as in layer mode. Only when at least one member is dry
-does a fallback apply:
+values, and a `leastsq` fit that is singular with every member wet (a coast node
+with one or two elements) gives way to the containing element as in layer mode,
+read at the particle's depth (`velocity_interpolation.md` §2). When at least one
+member is dry:
 
 - the wet members cannot support the interpolator: their **area-weighted mean**
   (element areas, `build_elem_areas`) for `leastsq` (fewer than three wet
   elements, or a singular fit over them — one or two wet elements in a narrow
-  trench, where the fit would otherwise fail and freeze the particle) and for
+  trench, where no plane can be fitted) and for
   `edge_leastsq` (a singular fit: the own element and its wet neighbours);
   the **equal-weight mean** of the remaining vertex values for node and
   element `barycentric` when their weights sum below 1e-12 (the particle on a

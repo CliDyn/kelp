@@ -46,7 +46,6 @@ import keyword
 import math
 import numbers
 import re
-import warnings
 from dataclasses import dataclass
 from pathlib import Path
 from types import MappingProxyType
@@ -226,7 +225,8 @@ _PASSIVE_PRIMARY = ("primary", "passive_step", None)
 _VOLUME_REFUSAL = 'conc_at needs params {"volume": 0 or 1}'
 #: the refusal of a conc_at requirement without a masked_uv one on its source
 _SAME_SOURCE_REFUSAL = "conc_at needs a masked_uv requirement on the same source"
-#: kernel inputs that need the failure reasons tracked
+#: kernel inputs that need the failure reasons tracked (not of an update_state kernel: without
+#: them no module of the run gives a reason, and that of a particle with a live position is 0)
 REASON_INPUTS: FrozenSet[str] = frozenset({"reason0", "reason", "reason_base"})
 #: the one rule of the readers of a restart=False property (both patterns)
 RESTART_FREE_RULE = ("a restart=False property is read only in the step that writes it; valid: "
@@ -640,7 +640,7 @@ def _pairs(name: str, method: str, props) -> Tuple[Tuple[int, int], ...]:
     """The (status, reason) pairs ``props`` that the method ``method`` of module ``name`` returned,
     as the sorted tuple of unique int pairs.  TypeError: not a tuple or list, an item not a
     2-tuple, an element not an integer or a bool; ValueError: a status not in PROPOSABLE, a reason
-    not in 0-10 (every StatusReason)."""
+    not in 0-11 (every StatusReason)."""
     if not isinstance(props, (tuple, list)):
         raise TypeError(f"modules.{name}: {method} must return a tuple of (status, reason) "
                         f"pairs, got {_type_name(props)}")
@@ -877,7 +877,8 @@ def _check_write_when(where: str, kernel: KernelSpec, props: List[str], masks: L
         for e in ww)
     if kernel.hook not in _WRITE_HOOKS:
         if not shaped or len(ww) > 0:
-            raise ValueError(f"{where}: write_when is driven for post_step kernels only; valid: "
+            raise ValueError(f"{where}: write_when is driven for post_step, update_state and "
+                             "post_resolve kernels only; valid: "
                              f"write_when=() on {_article(kernel.hook)} {kernel.hook} kernel")
         return
     if not shaped:
@@ -942,7 +943,8 @@ def _check_statuses(where: str, kernel: KernelSpec) -> None:
     valid = ", ".join(_STATUS_NAMES)
     if kernel.hook not in _STATUS_HOOKS:
         if not (isinstance(st, (tuple, list)) and tuple(st) == _DEFAULT_STATUSES):
-            raise ValueError(f"{where}: statuses are driven for update_state kernels only; valid: "
+            raise ValueError(f"{where}: statuses are driven for update_state and field-kind "
+                             "velocity_lock kernels only; valid: "
                              f"statuses={_DEFAULT_STATUSES!r} on {_article(kernel.hook)} "
                              f"{kernel.hook} kernel")
         return
@@ -1102,7 +1104,8 @@ def _check_kernels(names, parts, properties: Tuple[PropertySpec, ...],
     writers of ``velocity.add``, ``velocity.lock``,
     ``diffusion.kh_scale`` and ``status.initial``, the writers of its ``restart=False``
     properties and the readers of its field requirements.  Refuses (ValueError) naming the
-    module, the kernel and the rule."""
+    module, the kernel and the rule; a layer input in a run without 3-D z-levels is refused by
+    the capability matrix instead where that refuses the run too."""
     by_name = {p.name: p for p in properties}
     owners = {s.name: n for n in names for s in parts[n]["specs"]}
     init_writers: Dict[str, Tuple[str, str]] = {}
@@ -1137,8 +1140,9 @@ def _check_kernels(names, parts, properties: Tuple[PropertySpec, ...],
                 raise ValueError(f"{where}: needs_geo_pos {geo!r}; valid: True or False")
             geo = bool(geo)
             if geo and hook not in _GEO_HOOKS:
-                raise ValueError(f"{where}: needs_geo_pos is driven for vertical_velocity and "
-                                 "post_step kernels only in this version of KELP")
+                raise ValueError(f"{where}: needs_geo_pos is driven for vertical_velocity, "
+                                 "post_step, update_state, velocity_add and post_resolve "
+                                 "kernels only in this version of KELP")
             for x in kernel.inputs:
                 if isinstance(x, str) and x in by_name:
                     why = _property_input_refusal(by_name[x], hook, owners.get(x) == name)
@@ -1179,6 +1183,10 @@ def _check_kernels(names, parts, properties: Tuple[PropertySpec, ...],
                     if why is not None:
                         raise ValueError(f"{where}: {why}")
                 if hook == "update_state" and x in _LAYER_INPUTS and vertical != "z_level":
+                    if facts is not None:
+                        # a run the capability matrix refuses is told so first
+                        capabilities.check_capabilities(facts, names, capability_names={
+                            n: parts[n].get("capability_name", n) for n in names})
                     raise ValueError(f"{where}: reads {x}; layer and layer_dz need a 3-D z-level "
                                      "run")
             for x in kernel.inputs:
@@ -1401,43 +1409,53 @@ def _check_stream_requirement(name: str, req: FieldRequirement,
     """A requirement on an auxiliary stream: a role of FIELD_ROLES, a configured stream, the
     evaluator forms (masked_uv / conc_at on a stream of the run's mesh), the roles it reads
     among the stream's variables.  Refuses (ValueError) naming the module, the stream, the
-    role."""
+    role; what a configuration can cause (no such stream, a role the stream does not have, the
+    ice velocity off the run's mesh) is said in words, without the requirement's repr."""
     head = f"modules.{name}: field requirement {req!r}"
     if req.role not in FIELD_ROLES:
         raise ValueError(f"{head}: role {req.role!r}; valid: {', '.join(FIELD_ROLES)}")
+    if req.evaluator == "masked_uv":
+        needed = ("u", "v", req.var)
+    elif req.evaluator is None and req.north is not None:
+        needed = (req.var, req.north)
+    else:
+        needed = (req.var,)
+    named = f"{'role' if len(needed) == 1 else 'roles'} {', '.join(map(repr, needed))}"
     if req.stream not in streams:
-        raise ValueError(f"{head} requires data.aux_streams.{req.stream}, which the "
-                         "configuration does not have")
+        raise ValueError(f"modules.{name}: the configuration has no data.aux_streams."
+                         f"{req.stream}, from which the module reads the {named}; valid: add "
+                         f"that stream entry (configured: {_listed(streams)})")
     reader, roles = streams[req.stream]
     if req.evaluator is None:
         if req.params is not None:
             raise ValueError(f"{head}: params are read by an evaluator; valid: params=None "
                              "without one")
-        needed = (req.var,) + ((req.north,) if req.north is not None else ())
     else:
         if req.evaluator not in _STREAM_EVALUATORS:
             raise ValueError(f"{head}: evaluator {req.evaluator!r} on stream {req.stream!r} "
                              "arrives in a later version of KELP")
         if reader not in _MESH_STREAM_READERS:
-            raise ValueError(f"{head}: the ice velocity must be on the run's own mesh; valid: an "
-                             "aux stream with reader fesom2 or healpix")
+            raise ValueError(f"modules.{name}: the ice velocity ({named}) of data.aux_streams."
+                             f"{req.stream} must be on the run's own mesh, and the stream has the "
+                             f"reader {reader}; valid: an aux stream with reader fesom2 or "
+                             "healpix")
         params = req.params
         if req.evaluator == "masked_uv":
             shaped = (req.role == "active_stage" and params is not None
                       and set(params) == {"floor"} and 0.0 < params["floor"] < 1.0
                       and req.north is None)
-            needed = ("u", "v", req.var)
         else:
             shaped = req.role == "passive_step" and req.north is None
-            needed = (req.var,)
         if not shaped:
             raise ValueError(f"{head} arrives in a later version of KELP")
         if req.evaluator == "conc_at" and not _is_volume_params(params):
             raise ValueError(f"{head}: {_VOLUME_REFUSAL}")
     for role in needed:
         if role not in roles:
-            raise ValueError(f"{head} reads the role {role!r} of data.aux_streams.{req.stream}, "
-                             f"which has no such variable; valid: {_listed(roles)}")
+            raise ValueError(f"modules.{name}: data.aux_streams.{req.stream} has no variable "
+                             f"for the role {role!r}, which the module reads; valid: add "
+                             f"{role!r} under data.aux_streams.{req.stream}.variables (it has "
+                             f"{_listed(roles)})")
 
 
 def _check_fields(name: str, fields, module_id: int = 0,
@@ -1597,22 +1615,12 @@ def _check_module_roles(name: str, requirements: List[FieldRequirement]) -> None
 
 def _check_stream_use(fields: List[StreamField], facts: RunFacts) -> None:
     """Every configured stream is named by a requirement (else ValueError "data.aux_streams.<s>
-    is read by no module; remove it"); a role of a stream no requirement names draws one
-    UserWarning ("... is read by no module and is not opened")."""
-    named: Dict[str, set] = {}
-    for f in fields:
-        roles = named.setdefault(f.stream, set())
-        roles.add(f.role)
-        if f.north is not None:
-            roles.add(f.north)
+    is read by no module; remove it").  The roles no requirement names are told where the streams
+    are opened (:func:`kelp.engine.streams.resolve_streams`), once per run."""
+    named = {f.stream for f in fields}
     for stream, _reader, _roles in facts.aux_streams:
         if stream not in named:
             raise ValueError(f"data.aux_streams.{stream} is read by no module; remove it")
-    for stream, _reader, roles in facts.aux_streams:
-        for role in roles:
-            if role not in named[stream]:
-                warnings.warn(f"data.aux_streams.{stream}.variables.{role} is read by no module "
-                              "and is not opened", UserWarning, stacklevel=3)
 
 
 #: the meshes a run with velocity terms runs on (the generic RK driver's twins)
@@ -1737,20 +1745,18 @@ def resolve_modules(raw: Mapping[str, Any], facts: RunFacts) -> Optional[Resolve
     3. per module, in name order: its config, the canonical config (exactly
        JSON values), its ``for_run`` (:func:`_apply_for_run`: the instance
        every later step reads), its properties (a property written to the trajectory
-       output at every record, ``to_write`` with scope ``"record"``, has a
-       float dtype; a written property of either scope has a name not in
-       ``mode.sample_vars``, ``facts.sample_vars``; a trajectory-scope property
-       may have any dtype; an unwritten property passes both), its field
-       requirements (none, or one masked primary field: ``stream="primary"``,
-       ``role="active_stage"``, ``evaluator="masked_uv"``,
-       ``params={"floor": f}`` with ``0 < f < 1``; any other "arrives in a
-       later version of KELP"), its kernels (KernelSpec
+       output, at every record (``to_write`` with scope ``"record"``) or once per
+       trajectory, has a name not in ``mode.sample_vars``, ``facts.sample_vars``;
+       both may be float or integer; an unwritten property passes), its field
+       requirements (:func:`_check_fields`: the masked primary field, the
+       concentration beside it, scalars of the run's own output, roles of
+       auxiliary streams), its kernels (KernelSpec
        items of a known hook the version drives; stored), its random streams,
        its backward policy, its resources, the optional methods: the boundaries
        (a Boundaries of Outcome members, each accepted at its side, a
        non-default outcome exactly with the side's resource), then the
        proposals (integer (status, reason) pairs, a proposable status, a reason
-       in 0-10, non-empty exactly with ``status.proposal``), then the
+       in 0-11, non-empty exactly with ``status.proposal``), then the
        backward proposals (``backward_proposals()``, default none: pairs of
        the proposals); then the backward rules of a backward run: none but
        ``clamp_alive`` at both boundaries in 3-D, no proposal outside the
@@ -1789,7 +1795,9 @@ def resolve_modules(raw: Mapping[str, Any], facts: RunFacts) -> Optional[Resolve
        ``SETTLED`` one not at ``z_bot``); ``KernelSpec.needs_geo_pos`` is a
        bool (``numpy.bool_`` accepted), true only on a ``vertical_velocity``
        or ``post_step`` kernel, and true exactly when the kernel reads
-       ``lon_geo`` or ``lat_geo`` (``n_j2000`` needs no flag);
+       ``lon_geo`` or ``lat_geo`` (``n_j2000`` needs no flag); an ``update_state`` kernel
+       reads ``layer`` or ``layer_dz`` only in a 3-D z-level run, and where the capability
+       matrix refuses such a run too, its text is the one raised;
     5. the capability matrix of the run, then, with a masked primary field
        (``ResolvedModules.primary_mask``), the run facts it needs
        (``numerics.uv_interp: barycentric``, no ``elem_search: walk``, no PCHIP,
@@ -1926,7 +1934,8 @@ def resolve_modules(raw: Mapping[str, Any], facts: RunFacts) -> Optional[Resolve
                     if o is not Outcome.CLAMP_ALIVE]
         statuses += [s for s, _ in props] + [s for s, _ in initial]
         needs = (bounds != Boundaries() or bool(props)
-                 or any(REASON_INPUTS & set(k.inputs) for k in kernels)
+                 or any(REASON_INPUTS & set(k.inputs) for k in kernels
+                        if k.hook != "update_state")
                  or any(r != 0 for _, r in initial))
         parts[name] = dict(cls=cls, inst=inst, config=config, specs=specs, writes=writes,
                            reads=frozenset(declared.reads), backward=backward, streams=streams,
@@ -2074,6 +2083,45 @@ def resolve_module_paths(raw, config_dir: Path) -> None:
             if not path.is_absolute():
                 path = (Path(config_dir) / path).resolve()
             raw[name] = {**raw[name], key: str(path)}
+
+
+#: what the ``velocity_add`` kernels of a built-in module add to the current
+_ADDED_VELOCITY = {"windage": "windage", "stokes": "Stokes drift", "oil": "wind drift"}
+
+
+def velocity_long_names(resolved: Optional[ResolvedModules]) -> Dict[str, str]:
+    """The ``long_name`` of ``vel_u``, ``vel_v`` and ``vel_w`` in a run whose modules change
+    what they hold; empty for a module set that leaves them the velocity of the water.
+
+    ``vel_u`` and ``vel_v`` are the velocity that moved the particle: the current plus the
+    ``velocity_add`` terms, the ice velocity under a ``velocity_lock`` or in a pure-ice run.
+    ``vel_w`` stays the velocity of the water: the ``vertical_velocity`` terms (sinking,
+    rising, swimming) act beside it."""
+    if resolved is None:
+        return {}
+    out: Dict[str, str] = {}
+    hooks = {m.name: {k.hook for k in m.kernels} for m in resolved.modules}
+    added = [_ADDED_VELOCITY.get(m, f"the velocity of modules.{m}")
+             for m, hs in hooks.items() if "velocity_add" in hs]
+    text = None
+    if resolved.primary_mask is not None:
+        text = "sea-ice velocity at the particle (geographic)"
+    elif added or resolved.lock_writer is not None:
+        text = ("velocity of the particle (geographic): "
+                + " plus ".join(["ocean current"] + added))
+        if resolved.lock_writer is not None:
+            text += ("; in sea ice " + ("blended with " if resolved.field_lock else "")
+                     + "the ice velocity" + ("" if resolved.field_lock else " in its place"))
+    if text is not None:
+        out["vel_u"], out["vel_v"] = "eastward " + text, "northward " + text
+    if any("vertical_velocity" in hs for hs in hooks.values()):
+        written = {p.name for p in resolved.properties if p.to_write and p.scope == "record"}
+        own = [name for m in resolved.modules for k in m.kernels if k.hook == "vertical_velocity"
+               for name in ([x for x in k.inputs if x in written] or [f"modules.{m.name}"])]
+        out["vel_w"] = ("vertical velocity of the water at the particle, positive down (sigma "
+                        "meshes: the dia-sigma flux), without the particle's own speed ("
+                        + ", ".join(dict.fromkeys(own)) + ")")
+    return out
 
 
 def column_active(resolved: Optional[ResolvedModules]) -> bool:

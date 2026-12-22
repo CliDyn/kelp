@@ -27,7 +27,7 @@ The topic documentation for users is one level up, in `docs/` (entry point
 | [engine.md](engine.md) | `engine/status.py`, `engine/registry.py`, `engine/resources.py`, `engine/capabilities.py`, `engine/solar_time.py`, `engine/preflight.py`, `engine/column.py`, `engine/streams.py`, `engine/units.py`, `engine/velocity_terms.py`, `engine/primary_cadence.py`, `engine/primary_ice.py`, `api/` (`__init__.py`, `ids.py`, `specs.py`, `preflight.py`, `module.py`, `seawater.py`), `modules/buoyancy.py`, `modules/dvm.py`, `modules/sea_ice.py`, `modules/windage.py`, `modules/stokes.py`, `modules/bgc_traits.py`, `modules/biofouling.py`, `modules/regulated_sinking.py` |
 | [backends.md](backends.md) | `api/ops.py`, `backends/numba/ops_numba.py`, `backends/numba/fingerprint.py`, `backends/numba/driver_gen.py`, `backends/numba/hook_drivers.py`, `backends/numba/rk_driver.py` |
 | [writers.md](writers.md) | `writers.py` |
-| [numerics.md](numerics.md) | `numerics/interpolate.py`, `numerics/vertical_uv.py`, `numerics/vertical.py`, `numerics/vertical_sigma.py`, `numerics/rng.py`, `numerics/diffusion.py`, `numerics/beaching.py`, `numerics/sampling.py`, `numerics/stream_sampling.py`, `numerics/nemo_cgrid.py`, `numerics/ice_drift.py` (masked interpolation, end-of-step evaluation), `w_reconstruct.py`, `w_reconstruct_healpix.py` |
+| [numerics.md](numerics.md) | `numerics/interpolate.py`, `numerics/vertical_uv.py`, `numerics/vertical.py`, `numerics/vertical_sigma.py`, `numerics/rng.py`, `numerics/diffusion.py`, `numerics/az_substeps.py`, `numerics/beaching.py`, `numerics/sampling.py`, `numerics/stream_sampling.py`, `numerics/nemo_cgrid.py`, `numerics/ice_drift.py` (masked interpolation, end-of-step evaluation), `w_reconstruct.py`, `w_reconstruct_healpix.py` |
 | [integrators.md](integrators.md) | `numerics/integrators.py`, `numerics/temporal_reconstruct.py`, `backends/numba/rk_driver.py`; the 3-D step of `numerics/nemo_cgrid.py`; the ice step of `numerics/ice_drift.py` |
 | [tracking.md](tracking.md) | `tracking.py`, `resume.py`, `cli/main.py` |
 | [readers.md](readers.md) | `readers/` |
@@ -148,7 +148,8 @@ Paths are below `src/kelp/`.
 
 - **`core/config.py`** — YAML → `AppConfig` (sections `mode`, `numerics`, `mesh`,
   `data`, `time`, plus optional `statistics` and `modules`), validated at load;
-  unknown keys in the five required sections are ignored silently, while
+  unknown keys at the top level and in the five required sections have no effect and are
+  listed in one warning (`unknown_keys`), while
   `statistics` is strict and `modules` is validated by `engine/registry.py`
   (imported lazily only when non-empty). Also defines `resolve_composition`
   (moved verbatim from `tracking.py`, where `_resolve_composition` delegates to
@@ -297,8 +298,8 @@ Paths are below `src/kelp/`.
   `cftime` lazily inside functions; imports nothing from `kelp`. Notes:
   [engine.md](engine.md).
 - **`engine/preflight.py`** — data-aware preflight of resolved physics modules
-  (`ColumnPlan`, `CORE_ATTRIBUTES`, `DEFAULT_AZ_GUARD_F`, `run_folder_of`,
-  `resolve_generated_dir`, `az_curvature_bound`, `dz_min`, `preflight_clock`,
+  (`ColumnPlan`, `CORE_ATTRIBUTES`, `run_folder_of`,
+  `resolve_generated_dir`, `dz_min`, `preflight_clock`,
   `primary_depths`, `build_context`, `preflight_modules`, `preflight_realizations`, `preflight_lines`,
   `realization_lines`, `check_preflighted`):
   computes `N_sub`, evaluates guards and the first-record `A_z` curvature bound,
@@ -443,7 +444,8 @@ Paths are below `src/kelp/`.
   `min_ice_free_steps` ice-free step ends or on an all-masked stage, anchors
   slow packed ice in a gate as `BEACHED` / `LANDFAST` and releases it when the
   ice moves (`landfast: true`), and counts `year_class` (`year_class: true`);
-  optional `diagnostics: true` adds a `post_resolve` kernel recording
+  `sea_ice_pure_book` (`post_resolve`) books `ice_end_*` and `landfast_*` from
+  the resolved status, with `diagnostics: true` also
   `ice_time_in`, `ice_conc_min`, and optional thickness/volume summaries. In
   `mode: two_state`, particles switch between `ALIVE` (water) and `SURFACED` /
   `FROZEN_IN` (11; sea ice, moving at the `data.aux_streams` ice velocity via
@@ -484,9 +486,9 @@ Paths are below `src/kelp/`.
   Uses `for_run(RunShape)` to choose among nine `velocity_add` kernels and
   refuse 2-D `sigma_layer != 0` or `sigma_mean: true`. With `source: waves`
   and `on_missing: zero`, missing `ust0`/`vst0` yields `+0.0` drift and counts
-  step-start misses for `ALIVE`/`SURFACED` particles via `update_state`
-  (`count_missing`) into the 1-D trajectory summary `stokes_missing_steps`
-  (`int32`). Trap: calm sea (`|u_s0| = 0`) never fails even with missing
+  step-start misses for `ALIVE`/`SURFACED` particles, except those frozen in
+  (`SURFACED` / `FROZEN_IN`), via `update_state` (`count_missing`) into the
+  1-D trajectory summary `stokes_missing_steps` (`int32`). Trap: calm sea (`|u_s0| = 0`) never fails even with missing
   `hs`/`T`, whereas finite `|u_s0| > 0` with invalid `hs`/`T` or `V_s = 0`
   fails under both `on_missing` forms; `period_kind: tm02 | tp` names the
   period role and is recorded without conversion; refused with `modules.sea_ice`
@@ -617,6 +619,10 @@ Paths are below `src/kelp/`.
   the Kh and Az fields are read in [readers.md](readers.md) and carried in
   [core.md](core.md) (`VelocityField`); the `--seed` override in
   [tracking.md](tracking.md) (`cli/main.py`).
+- **`numerics/az_substeps.py`** — the step of the vertical Az kick: its bound from the
+  curvature of `A_z`, the number of sub-steps under `az_dt_sub_max`, the warning text and
+  the record monitor, shared by the column step of the physics modules and the core kick.
+  Imports nothing of Numba at import. Notes: [numerics.md](numerics.md).
 - **`numerics/beaching.py`** — beaching decisions (four combinable criteria,
   resuspension): criteria masks are NumPy, and the two stochastic draws
   (stranding and resuspension) run in one compiled Numba kernel
@@ -695,7 +701,8 @@ Paths are below `src/kelp/`.
   or the file's CF metadata say otherwise (e.g. a reconstructed W, stamped
   `positive="down"`); the element bottoms (`nlevels` / `zbar_e_bottom`, `ulevels`)
   of a mesh diagnostic are declared in `mesh.metadata` for depth-linear element
-  u/v; a check-only `prepare(mesh, ds, *, mode_cfg=None)` hook refuses a 3-D run
+  u/v; a missing u, v or w below the last wet layer is read as zero, one inside
+  the water refused at the read; a check-only `prepare(mesh, ds, *, mode_cfg=None)` hook refuses a 3-D run
   whose W is not found before any output and in `kelp info` (and `read_velocities`
   repeats the refusal as the last guard). Notes: [readers.md](readers.md); the sign precedence and how
   `mesh.rotation` is resolved in [config.md](config.md) (`ModeConfig.w_positive`,
@@ -762,6 +769,11 @@ Paths are below `src/kelp/`.
 
 ### Top level
 
+- **`seedcheck.py`** — the seeds of a run against its mesh, one set of functions for
+  `kelp run` and `kelp info`: the refusal of negative depths, the `Seeds:` line and its
+  warnings. `run_tracking` hands the nearest nodes it found to
+  `run_single_realization(start_nodes=)`, so a run searches them once. Notes:
+  [tracking.md](tracking.md).
 - **`tracking.py`** — orchestration: `run_tracking` (config → mesh → reader →
   realizations → writer), `run_single_realization`, `track_particles`; the record
   clock, the lazy temporal-interp payload, the beaching, sampling, rotation and
@@ -832,7 +844,8 @@ importing the polynomials and constants from `kelp.api.seawater`),
 `budget.py` (particles by status at every sampled step
 end), `along_path.py` (table-only: per-particle path length, extrema, exposure,
 contact), `records.py` (`SetRecords`: the end record and release columns of the
-`_set` table), `groups.py`, `weights.py`, `pairs.py`, `pair_separation.py`,
+`_set` table), `flags.py` (`table_flags`: `flag_values` / `flag_meanings` of the coded
+table columns, written by the store and added by the reader), `groups.py`, `weights.py`, `pairs.py`, `pair_separation.py`,
 `face_walk.py` (`find_face_crossings`: the lon-lat grid faces a step crosses, in
 order), `face_transports.py` (`face_transports`: signed crossings of grid faces),
 `velocity.py` (`sample_velocity`, `FlowSampler`: the velocity a configured run
@@ -930,6 +943,7 @@ numerics/vertical.py      ← mesh, temporal_reconstruct
 numerics/vertical_sigma.py ← mesh
 numerics/rng.py           ← standalone (numba optional)
 numerics/diffusion.py     ← geometry, mesh, interpolate
+numerics/az_substeps.py   ← standalone (lazy: diffusion)
 numerics/beaching.py      ← particles, diffusion
 numerics/sampling.py      ← mesh, vertical, vertical_sigma
 numerics/stream_sampling.py ← core.rotation (numpy, numba)
@@ -940,7 +954,7 @@ numerics/ice_drift.py     ← geometry, mesh, particles, integrators
 readers/__init__.py       ← standalone (registry + shared helpers)
 readers/streams.py        ← readers.fesom14._timeaxis (numpy, xarray)
 readers/cf_latlon.py      ← readers helpers, readers.streams (numpy, xarray; lazy: fsspec for kerchunk)
-readers/fesom2.py, fesomc.py ← config, io, mesh, readers helpers (fesom2 lazy: rotation, readers.streams)
+readers/fesom2.py, fesomc.py ← config, io, mesh, readers helpers (fesom2 lazy: rotation, readers.streams, numerics.sampling)
 readers/fesom14/          ← reader.py: io, mesh, rotation, readers helpers, fesom2 (mesh helpers), _ascii_mesh,
                             _layout, _polygons (geometry; scipy), _timeaxis (cftime)
 readers/healpix.py        ← geometry, mesh, readers helpers (lazy: io, rotation, Kh name helpers,

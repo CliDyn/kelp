@@ -73,7 +73,8 @@ RUN_RECORD_DROP_IF_NONE: Dict[str, Tuple[str, ...]] = {
 #: Keys of ``numerics.diffusion`` that :func:`run_sections` leaves out of the
 #: run section of both records when the vertical column step is not active
 #: (``kelp.engine.registry.column_active_config``), and while ``None`` when
-#: it is: a run without the column step keeps its records whatever they say.
+#: it is.  Without the column step ``az_dt_sub_max`` counts in a 3-D run with
+#: the ``A_z`` kick alone, ``az_guard_f`` (the factor of a warning) never.
 _COLUMN_DIFFUSION_KEYS: Tuple[str, ...] = ("az_dt_sub_max", "az_guard_f")
 #: The configuration sections of the ``run`` section, in this order.
 _RUN_SECTIONS = ("mode", "numerics", "mesh", "data", "time")
@@ -208,7 +209,9 @@ def run_sections(config, mesh=None, *, temporal_interp: Optional[bool] = None,
           (``dataclasses.asdict``) without the ``skip`` keys, and without
           ``numerics.diffusion.az_dt_sub_max`` / ``az_guard_f`` unless the
           vertical column step is active and they are set (the registry is
-          imported only when ``config.modules`` is non-empty);
+          imported only when ``config.modules`` is non-empty); a set
+          ``az_dt_sub_max`` also in any 3-D run with the ``A_z`` kick, whose
+          sub-steps it gives;
           ``data.ts_convention`` only as ``teos10`` with a module that reads it;
         - ``resolved``: ``dt``, ``integrator``, ``temporal_interp``, the
           diffusion composition, the time averaging, ``uv_interp``,
@@ -248,8 +251,14 @@ def run_sections(config, mesh=None, *, temporal_interp: Optional[bool] = None,
         if getattr(config, "modules", None):
             from .engine.registry import column_active_config
             active = column_active_config(config)
-        for key in _COLUMN_DIFFUSION_KEYS:
-            if not active or diffusion.get(key) is None:
+        from .core.config import az_kick_runs
+        acts = {key: active for key in _COLUMN_DIFFUSION_KEYS}
+        # the sub-steps of the kick also without the column step (az_guard_f
+        # is then the factor of a warning only)
+        if config.mode.Fdrift3D and az_kick_runs(config.numerics.diffusion):
+            acts["az_dt_sub_max"] = True
+        for key, acting in acts.items():
+            if not acting or diffusion.get(key) is None:
                 diffusion.pop(key, None)
     # The meaning of temperature and salinity: only as teos10, and only when a
     # module's physics reads it.

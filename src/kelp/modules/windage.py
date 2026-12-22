@@ -59,6 +59,7 @@ from __future__ import annotations
 
 import math
 import numbers
+import warnings
 from typing import Any, Dict, Mapping, Optional, Tuple
 
 import numpy as np
@@ -252,6 +253,21 @@ def _parse_depth(raw) -> Any:
     return depth
 
 
+#: the modules that never lift a particle
+_NO_LIFT = ("windage", "stokes", "sea_ice", "bgc_traits", "regulated_sinking")
+
+
+def _brought_up(modules: Mapping[str, Mapping[str, Any]]) -> bool:
+    """A module of the run may bring the particles to the surface or keep them there: any but
+    :data:`_NO_LIFT` and a ``buoyancy`` whose one speed is not upward."""
+    for name, settings in modules.items():
+        w = settings.get("w_sink") if name == "buoyancy" else None
+        sinks = w is not None and w.get("source") == "constant" and w["value"] >= 0.0
+        if name not in _NO_LIFT and not sinks:
+            return True
+    return False
+
+
 # ---------------------------------------------------------------------------
 # The module
 # ---------------------------------------------------------------------------
@@ -421,7 +437,32 @@ class Windage:
             constants["alpha"] = float(self.factor)
         if self.form == "taper":
             constants["depth_m"] = float(self.depth)
+        self._warn_below(context)
         return Preflight(constants=constants)
+
+    def _warn_below(self, context) -> None:
+        """Warn in a 3-D run in which nothing brings or keeps the particles at the surface and
+        the seeds lie below the wind's depth, or the vertical mixing takes them down."""
+        if self.form == "surface" or _brought_up(context.modules):
+            return
+        z = np.asarray(context.release_z, dtype=np.float64)
+        surface_only = self.form == "surface_only"
+        below = int(np.count_nonzero(z > 0.0 if surface_only else z >= float(self.depth)))
+        reach = "at the surface (z = 0)" if surface_only else f"in the top {self.depth:g} m"
+        if below:
+            warnings.warn(f"modules.windage: {below} of {z.size} seeds lie below the reach of the "
+                          f"wind, which acts only {reach}, and no module of the run lifts them: "
+                          "they drift with the current alone; valid: seeds at z = 0, "
+                          "modules.buoyancy with a w_sink below 0 and surface_outcome: "
+                          "to_surfaced, or a 2-D run", UserWarning,
+                          stacklevel=3)
+        if context.az_enabled:
+            warnings.warn("modules.windage: the vertical diffusion mixes the particles down and "
+                          f"the wind acts only {reach}, so the objects do not float and feel "
+                          "little wind; valid: modules.buoyancy with a w_sink below 0 and "
+                          "surface_outcome: to_surfaced, numerics.diffusion.az_enabled: false, or "
+                          "a 2-D run", UserWarning,
+                          stacklevel=3)
 
     def attributes(self, preflight, run) -> Dict[str, Any]:
         """The global attributes: the stream, the wind factor and its source, the depth form (and

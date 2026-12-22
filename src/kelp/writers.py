@@ -96,14 +96,14 @@ the inner dimension so each track is contiguous per particle.  Files without
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Dict, Optional, Sequence, Tuple
+from typing import Dict, Mapping, Optional, Sequence, Tuple
 
 import numbers
 import os
 
 import numpy as np
 
-from .core.particles import (ParticleState, ParticleStatus, StatusReason,
+from .core.particles import (MODULE_STATUSES, ParticleState, ParticleStatus, StatusReason,
                              failure_reason_to_string, status_to_string)
 from .core.properties import (CORE_RESTART_NAMES, NC_FILL, PROPERTY_DTYPES,
                               RESTART_EXTRA_PREFIX, Extras, PropertySpec,
@@ -149,10 +149,15 @@ _VEL_COMMENT = ("flow velocity (the same sign in forward and backward runs) "
                 "that the integrator evaluated for the step ending at this "
                 "record, at the step's start position and time (rk45: at its "
                 "end); NaN unless the particle was ALIVE through the step")
-#: the comment of ``vel_u`` and ``vel_v`` in a run that declares SURFACED (a
-#: surfaced particle drifts with the flow; ``vel_w`` keeps the ALIVE text)
-_VEL_COMMENT_MOBILE = _VEL_COMMENT.replace(
-    "was ALIVE through the step", "was ALIVE or SURFACED through the step")
+
+
+def _mobile_comment(comment: str) -> str:
+    """The comment of ``vel_u`` and ``vel_v`` in a run that declares SURFACED (a
+    surfaced particle drifts with the flow; ``vel_w`` keeps the ALIVE text)."""
+    return comment.replace("was ALIVE through the step", "was ALIVE or SURFACED through the step")
+
+
+_VEL_COMMENT_MOBILE = _mobile_comment(_VEL_COMMENT)
 _VEL_ATTRS = {
     "vel_u": {"long_name": "eastward flow velocity at the particle "
                            "(geographic)",
@@ -164,6 +169,19 @@ _VEL_ATTRS = {
                            "down (sigma meshes: the dia-sigma flux)",
               "units": "m s-1", "comment": _VEL_COMMENT},
 }
+
+
+def _vel_attrs(long_names):
+    """:data:`_VEL_ATTRS` with the ``long_names`` of a run whose modules change what a
+    velocity holds; the comment of ``vel_u`` / ``vel_v`` then no longer says "flow"."""
+    out = {name: dict(attrs) for name, attrs in _VEL_ATTRS.items()}
+    for name, text in (long_names or {}).items():
+        out[name]["long_name"] = text
+        if name != "vel_w":
+            out[name]["comment"] = _VEL_COMMENT.replace("flow velocity", "velocity", 1)
+    return out
+
+
 _REL_ATTRS = {
     "release_lon": {"long_name": "release longitude", "units": "degrees_east"},
     "release_lat": {"long_name": "release latitude", "units": "degrees_north"},
@@ -227,6 +245,17 @@ _FAILURE_ATTRS = {
                       "surface_hit bottom_hit"),
     "coordinates": _COORDS,
 }
+
+
+#: ``long_name`` of ``failure_reason`` in a run whose modules declare a status 6-8: a
+#: particle that settled or surfaced has a reason and no failure.
+_STATUS_REASON_LONG_NAME = "reason of the particle's status"
+
+
+def _reason_long_name(status_codes) -> str:
+    """The ``long_name`` of ``failure_reason`` for the declared status codes."""
+    module = any(int(k) in MODULE_STATUSES for k in status_codes or ())
+    return _STATUS_REASON_LONG_NAME if module else _FAILURE_ATTRS["long_name"]
 
 
 def _checked_reason_codes(codes) -> Tuple[int, ...]:
@@ -707,8 +736,10 @@ class _NetCDF4Backend:
         self._obs_idx = 0
         self._has_uv = False   # vel_u/vel_v created?
         self._has_w = False    # vel_w created? (independent: none in 2-D)
+        self._vel_attrs = _VEL_ATTRS
         self._surfaced_declared = False   # SURFACED among the status flags?
         self._reason_codes = None         # failure_reason flags (None: 0-4)
+        self._status_codes = None         # declared status codes (None: no module status)
         self._sample_attrs = dict(sample_var_attrs or {})
         self._sampled_names = []  # sampled-field variables created so far
         self._int_fill = {}       # integer record properties -> their fill
@@ -772,6 +803,7 @@ class _NetCDF4Backend:
         self._has_w = False
         self._surfaced_declared = False
         self._reason_codes = None
+        self._status_codes = None         # declared status codes (None: no module status)
         self._sampled_names = []
         self._int_fill = {}
         self._time_units = ("seconds", None, None)
@@ -835,6 +867,7 @@ class _NetCDF4Backend:
         self._has_w = "vel_w" in rec
         self._surfaced_declared = False
         self._reason_codes = None
+        self._status_codes = None         # declared status codes (None: no module status)
         self._sampled_names = [k for k in rec if k not in _REC_SCHEMA
                                and not k.startswith("restart_")]
         self._int_fill = int_fill
@@ -923,7 +956,7 @@ class _NetCDF4Backend:
         v = self._ds.createVariable(name, self._rec_dtype,
                                     ("trajectory", "time"),
                                     zlib=True, complevel=4, fill_value=np.nan)
-        for k, val in _VEL_ATTRS[name].items():
+        for k, val in self._vel_attrs[name].items():
             v.setncattr(k, val)
 
     def _ensure_uv_vars(self):
@@ -934,7 +967,8 @@ class _NetCDF4Backend:
             if name not in self._ds.variables:
                 self._create_vel_var(name)
                 if self._surfaced_declared:
-                    self._ds.variables[name].setncattr("comment", _VEL_COMMENT_MOBILE)
+                    v = self._ds.variables[name]
+                    v.setncattr("comment", _mobile_comment(v.getncattr("comment")))
         self._has_uv = True
 
     def _ensure_w_var(self):
@@ -960,7 +994,7 @@ class _NetCDF4Backend:
             zlib=True, complevel=4,
         )
         values, meanings = _reason_flags(self._reason_codes)
-        v.long_name = _FAILURE_ATTRS["long_name"]
+        v.long_name = _reason_long_name(self._status_codes)
         v.flag_values = np.array(values, dtype=np.int8)
         v.flag_meanings = meanings
         v.coordinates = _FAILURE_ATTRS["coordinates"]
@@ -1293,8 +1327,9 @@ class _NetCDF4Backend:
         finally:
             self._end_write()
 
-    def declare_velocity(self, w):
+    def declare_velocity(self, w, long_names=None):
         """Create ``vel_u``/``vel_v`` (and ``vel_w`` when ``w``) now."""
+        self._vel_attrs = _vel_attrs(long_names)
         if self._flush_every > 0:
             self._flush()
         self._begin_write()
@@ -1417,6 +1452,9 @@ class _NetCDF4Backend:
             sv = self._ds.variables["status"]
             sv.flag_values = np.array(c, dtype=np.int32)
             sv.flag_meanings = " ".join(status_to_string(k) for k in c)
+            self._status_codes = c
+            if "failure_reason" in self._ds.variables:
+                self._ds.variables["failure_reason"].long_name = _reason_long_name(c)
             # SURFACED that a particle can reach: u and v are kept over the
             # mobile set; the variables created later take the comment from
             # _ensure_uv_vars
@@ -1424,7 +1462,8 @@ class _NetCDF4Backend:
             if self._surfaced_declared:
                 for name in ("vel_u", "vel_v"):
                     if name in self._ds.variables:
-                        self._ds.variables[name].setncattr("comment", _VEL_COMMENT_MOBILE)
+                        v = self._ds.variables[name]
+                        v.setncattr("comment", _mobile_comment(v.getncattr("comment")))
         finally:
             self._end_write()
 
@@ -1514,8 +1553,10 @@ class _ZarrBackend:
         self._obs_idx = 0          # total appended (flushed + buffered)
         self._has_uv = False       # vel_u/vel_v created?
         self._has_w = False        # vel_w created? (independent: none in 2-D)
+        self._vel_attrs = _VEL_ATTRS
         self._surfaced_declared = False   # SURFACED among the status flags?
         self._reason_codes = None         # failure_reason flags (None: 0-4)
+        self._status_codes = None         # declared status codes (None: no module status)
         # (units, calendar, origin note) of `time`
         self._time_units = ("seconds", None, None)
         self._sample_attrs = dict(sample_var_attrs or {})
@@ -1597,6 +1638,7 @@ class _ZarrBackend:
         self._has_w = False
         self._surfaced_declared = False
         self._reason_codes = None
+        self._status_codes = None         # declared status codes (None: no module status)
         self._time_units = ("seconds", None, None)
         self._sampled_names = []
         self._int_fill = {}
@@ -1682,6 +1724,7 @@ class _ZarrBackend:
         self._has_w = "vel_w" in rec
         self._surfaced_declared = False
         self._reason_codes = None
+        self._status_codes = None         # declared status codes (None: no module status)
         self._sampled_names = [k for k in rec if k not in _REC_SCHEMA
                                and not k.startswith("restart_")]
         self._int_fill = {k: self._store[k].fill_value.item()
@@ -1721,9 +1764,9 @@ class _ZarrBackend:
             return
         for name in ("vel_u", "vel_v"):
             if name not in self._store:
-                attrs = dict(_VEL_ATTRS[name])
+                attrs = dict(self._vel_attrs[name])
                 if self._surfaced_declared:
-                    attrs["comment"] = _VEL_COMMENT_MOBILE
+                    attrs["comment"] = _mobile_comment(attrs["comment"])
                 self._create_rec_array(name, self._rec_dtype, np.nan, attrs)
         self._has_uv = True
 
@@ -1734,7 +1777,7 @@ class _ZarrBackend:
             return
         if "vel_w" not in self._store:
             self._create_rec_array("vel_w", self._rec_dtype, np.nan,
-                                   _VEL_ATTRS["vel_w"])
+                                   self._vel_attrs["vel_w"])
         self._has_w = True
 
     def _ensure_failure_reason_var(self):
@@ -1743,7 +1786,7 @@ class _ZarrBackend:
         if "failure_reason" in self._store:
             return
         values, meanings = _reason_flags(self._reason_codes)
-        attrs = dict(_FAILURE_ATTRS)
+        attrs = {**_FAILURE_ATTRS, "long_name": _reason_long_name(self._status_codes)}
         attrs["flag_meanings"] = meanings
         attrs["flag_values"] = list(values)
         self._create_rec_array("failure_reason", "i1", None, attrs)
@@ -2009,8 +2052,9 @@ class _ZarrBackend:
         """Overwrite the ``trajectory`` coordinate values."""
         self._store["trajectory"][:] = np.asarray(ids, dtype=np.int32)
 
-    def declare_velocity(self, w):
+    def declare_velocity(self, w, long_names=None):
         """Create ``vel_u``/``vel_v`` (and ``vel_w`` when ``w``) now."""
+        self._vel_attrs = _vel_attrs(long_names)
         self._ensure_uv_vars()
         if w:
             self._ensure_w_var()
@@ -2109,6 +2153,9 @@ class _ZarrBackend:
             "flag_values": list(c),
             "flag_meanings": " ".join(status_to_string(k) for k in c),
         })
+        self._status_codes = c
+        if "failure_reason" in self._store:
+            self._store["failure_reason"].attrs.update({"long_name": _reason_long_name(c)})
         # SURFACED that a particle can reach: u and v are kept over the
         # mobile set; the arrays created later take the comment from
         # _ensure_uv_vars
@@ -2116,7 +2163,8 @@ class _ZarrBackend:
         if self._surfaced_declared:
             for name in ("vel_u", "vel_v"):
                 if name in self._store:
-                    self._store[name].attrs["comment"] = _VEL_COMMENT_MOBILE
+                    attrs = self._store[name].attrs
+                    attrs["comment"] = _mobile_comment(attrs["comment"])
 
     def declare_reasons(self, codes):
         """Set the ``failure_reason`` flag attributes to exactly ``codes``
@@ -2375,7 +2423,8 @@ class TrajectoryWriter:
                 "units a NaN decodes to the epoch, not to a missing value")
         self._backend.write_release(*arrs)
 
-    def declare_velocity(self, w: bool = False) -> None:
+    def declare_velocity(self, w: bool = False,
+                         long_names: Optional[Mapping[str, str]] = None) -> None:
         """Create ``vel_u``/``vel_v`` (and ``vel_w`` when ``w``) now,
         NaN-filled, instead of at the first record that carries a velocity.
 
@@ -2383,9 +2432,13 @@ class TrajectoryWriter:
         file of a run — each chain segment, each shard — has the same
         variable set: a segment resumed when every particle is already dead
         records no velocity and, created lazily, would lack the variables.
-        Records without a velocity read NaN either way.
+        Records without a velocity read NaN either way.  ``long_names``
+        (variable -> text) replaces the ``long_name`` where the modules of the
+        run change what a velocity holds
+        (:func:`kelp.engine.registry.velocity_long_names`); without it every
+        attribute is that of a run without modules.
         """
-        self._backend.declare_velocity(bool(w))
+        self._backend.declare_velocity(bool(w), long_names)
 
     def declare_properties(self, specs: Sequence[PropertySpec]) -> None:
         """Create one ``(trajectory, time)`` variable per module property
@@ -2480,7 +2533,9 @@ class TrajectoryWriter:
         ``ValueError`` before any attribute is written: a ``bool`` or
         ``numpy.bool_``, a value that is not an integer, a code that is not a
         ``ParticleStatus`` value, codes without one of 1-4.  Leaves
-        ``long_name`` and ``coordinates`` unchanged.  ``(1, 2, 3, 4, 5)``
+        ``long_name`` and ``coordinates`` of ``status`` unchanged; with a
+        status 6-8 the ``long_name`` of ``failure_reason`` is "reason of the
+        particle's status", since such a particle has a reason and no failure.  ``(1, 2, 3, 4, 5)``
         writes what :meth:`declare_expired_status` writes.
         ``run_single_realization`` calls it, after
         :meth:`declare_expired_status`, only when the run's modules declare

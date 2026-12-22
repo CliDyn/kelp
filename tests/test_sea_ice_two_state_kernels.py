@@ -595,6 +595,29 @@ def test_booking_follows_the_outcome(folder):
         assert (run.pair, run.counts()) == (DEAD, counts), step
 
 
+@pytest.mark.parametrize("vertical", ["2d", "z_level"])
+def test_waiting_switch_needs_its_state(folder, vertical):
+    """An entry (and a release) that waits for a residence of 9 steps counts in the steps 1 and 2;
+    in step 3 a death or a stranding is the outcome, and the count stays 2.  An entry that waits
+    while the particle surfaces for another reason still waits in the water: 3.  The flag of the
+    waiting switch is 0 after every step.
+
+    Mutants: the wait counted when proposed -> red (3); the slick not taken for water -> red."""
+    waits = _two(N_res_water=9, N_res_ice=9)
+    for start, conc, name, end in ((WATER, 0.9, "ice_deferred_entries", "water_to_other"),
+                                   (FROZEN, 0.1, "ice_deferred_releases", "ice_to_other")):
+        for other in (DEAD, STRANDED):
+            run = Steps(folder, waits, start=start, vertical=vertical)
+            for k in (1, 2, 3):
+                run.step(conc=conc, others=[other + (None,)] if k == 3 else [])
+                assert run["ice_deferred"] == 0
+            assert (run.pair, run.counts()) == (other, {name: 2, end: 1})
+    run = Steps(folder, waits, vertical=vertical)
+    for k in (1, 2, 3):
+        run.step(conc=0.9, hook=SLICK if k == 3 else None)
+    assert (run.pair, run.counts()) == (SLICK, {"ice_deferred_entries": 3})
+
+
 @pytest.mark.parametrize("initial,begin,hook,conc,end,counts", [
     ("water", WATER, None, 0.0, WATER, {}),
     ("water", WATER, None, 0.9, FROZEN, {"ice_entries": 1}),

@@ -4,10 +4,13 @@ the oil module derives from it.
 :func:`read_record` reads the file, :func:`derive` applies the rules of ``adios_db`` 1.2.7 to its
 content.  Temperatures ``T`` are in K below, a 15 at a symbol means 15 degC (288.15 K):
 
-- density ``rho(T) = a + b T``, the least-squares line of the densities (9a);
+- density ``rho(T) = a + b T``, the least-squares line of the densities (9a); with densities at
+  one temperature only, the line through them with the slope ``adios_db`` takes there
+  (:func:`default_density_slope`);
 - viscosity ``nu(T) = A exp(k/T)``, the least-squares line of ``ln nu`` over ``1/T`` (9b), from the
   kinematic viscosities, or from the dynamic ones divided by (9a) where the record lists more of
-  those; their mean per temperature has to fall with temperature;
+  those; their mean per temperature has to fall with temperature; with viscosities at one
+  temperature only, ``k`` from the density and the product type (:data:`KVIS_SLOPES`);
 - ``rho15``, interpolated between the densities, and ``mu15 = rho15 nu(288.15 K)`` (9c);
 - ``y_max``, the largest water content of an emulsion: the largest measured one of a stable,
   mesostable or entrained emulsion, else for crude oil and bitumen a correlation with ``mu15``,
@@ -19,12 +22,12 @@ content.  Temperatures ``T`` are in K below, a 15 at a symbol means 15 degC (288
   temperature), else the oil-water one, else a correlation with the API gravity (9f);
 - ``pct_d``, the percentage of the mass distilled at 180 degC, interpolated between the cuts (9g).
 
-Two rules are stricter than ``adios_db``: ``y_max`` is never below 0, and a record from which a
-line cannot be fitted is refused where ``adios_db`` falls back on a default.  Every refusal is a
-``ValueError`` that names the record and the field.
+One rule is stricter than ``adios_db``: ``y_max`` is never below 0.  Every refusal is a
+``ValueError`` that names the record and the field.  A measurement without a value is left out, as
+in ``adios_db``; a record without a pour point has ``pour_c = nan``.
 
 The record is read as measured: a value in a unit that is not in :data:`UNIT_FACTORS` is refused,
-not guessed.
+not guessed.  The spellings are those of the ADIOS Oil Database.
 """
 from __future__ import annotations
 
@@ -45,12 +48,14 @@ __all__ = ["OilRecord", "UNIT_FACTORS", "derive", "read_record"]
 #: quantity -> unit in the record -> factor to the unit used here: kg m-3, m2 s-1, Pa s, N m-1, a
 #: fraction, mg kg-1
 UNIT_FACTORS: Mapping[str, Mapping[str, float]] = MappingProxyType({
-    "density": MappingProxyType({"kg/m^3": 1.0, "g/cm^3": 1000.0}),
+    "density": MappingProxyType({"kg/m^3": 1.0, "g/cm^3": 1000.0, "g/cm\u00b3": 1000.0,
+                                 "g/mL": 1000.0}),
     "kinematic viscosity": MappingProxyType({"cSt": 1e-6, "mm^2/s": 1e-6, "m^2/s": 1.0}),
-    "dynamic viscosity": MappingProxyType({"cP": 1e-3, "mPa.s": 1e-3, "Pa.s": 1.0}),
+    "dynamic viscosity": MappingProxyType({"cP": 1e-3, "mPa.s": 1e-3, "mPa s": 1e-3, "mPas": 1e-3,
+                                           "Pa.s": 1.0, "Pa s": 1.0, "kg/(m s)": 1.0}),
     "tension": MappingProxyType({"N/m": 1.0, "mN/m": 1e-3, "dyne/cm": 1e-3}),
-    "fraction": MappingProxyType({"fraction": 1.0, "%": 0.01}),
-    "metal": MappingProxyType({"ppm": 1.0, "mg/kg": 1.0}),
+    "fraction": MappingProxyType({"fraction": 1.0, "1": 1.0, "%": 0.01}),
+    "metal": MappingProxyType({"ppm": 1.0, "mg/kg": 1.0, "\u00b5g/g": 1.0, "\u03bcg/g": 1.0}),
 })
 ZERO_CELSIUS = 273.15       # K
 #: the units of a temperature -> degC
@@ -64,6 +69,22 @@ T15_K = 288.15
 T_CUT = 180.0
 #: the product types with the correlations of crude oil
 CRUDE_TYPES = ("Crude Oil NOS", "Bitumen Blend")
+
+#: product type -> ``(slope, intercept, least value)`` of ``k = slope rho15 + intercept`` in K, the
+#: temperature coefficient of a viscosity measured at one temperature: the fits of ``adios_db`` to
+#: the oils of the database (``computation/physical_properties.py``, 2025-09-19), as given there
+KVIS_SLOPES: Mapping[str, Tuple[float, float, float]] = MappingProxyType({
+    "Bio-fuel Oil": (-35.38083731539273, 33221.861943825446, 1864.6319412651287),
+    "Bitumen Blend": (57.0098013105482, -46883.25794309046, 4975.3797142363555),
+    "Condensate": (113.85627373625817, -80982.84503070948, 578.8245147092716),
+    "Crude Oil NOS": (23.991510744131457, -15357.265090333929, 148.70771832267968),
+    "Dielectric Oil": (14.291295675366111, -8598.1815248434, 3287.232879657373),
+    "Distillate Fuel Oil": (46.447713038535895, -35221.68741027304, 19.364150795627832),
+    "Lube Oil": (0.0, 4806.966168072863, 4806.966168072863),
+    "Residual Fuel Oil": (73.48177044619234, -59654.198920653376, 7963.306900940253),
+    "Solvent": (0.0, 2389.0485403857015, 2389.0485403857015),
+    "Tight Oil": (23.991510744131457, -15357.265090333929, 148.70771832267968),
+})
 
 #: ``(value, degC)`` of one measurement
 Point = Tuple[float, float]
@@ -88,9 +109,11 @@ class OilRecord:
     y_max_source: str           # emulsion | correlation | product_type
     f_bull: Optional[float]     # None where it was not asked for
     f_bull_source: Optional[str]    # emulsion | correlation | product_type
-    pour_c: float               # degC
+    pour_c: float               # degC, nan where the record gives none
     pct_d: Optional[float]      # %, None where it was not asked for
     cuts_type: Optional[str]    # as the record writes it
+    rho_b_source: str = "densities"     # densities | default (measured at one temperature)
+    nu_k_source: str = "viscosities"    # viscosities | default (measured at one temperature)
 
 
 # --- the fields of the file -------------------------------------------------------------------
@@ -146,24 +169,31 @@ def _celsius(node, path: str, key: str = "value") -> float:
 
 
 def _points(properties: Mapping[str, Any], block: str, item: str, quantity: str) -> List[Point]:
-    """The measurements of the list ``block`` with their reference temperatures."""
+    """The measurements of the list ``block`` with their reference temperatures; an entry whose
+    measurement has no value is left out."""
     return [(_measured(row.get(item), f"{block}[{i}].{item}", quantity),
              _celsius(row.get("ref_temp"), f"{block}[{i}].ref_temp"))
-            for i, row in enumerate(_items(properties.get(block), block))]
+            for i, row in enumerate(_items(properties.get(block), block))
+            if _object(row.get(item), f"{block}[{i}].{item}").get("value") is not None]
 
 
 def _pour_point(properties: Mapping[str, Any]) -> float:
-    """degC; the upper bound where the record gives the pour point as a range."""
+    """degC; the upper bound where the record gives the pour point as a range, the lower one where it
+    gives that alone, nan where it gives none (the pour point is only counted, never used in a
+    rate)."""
     path = "pour_point.measurement"
     node = _object(_object(properties.get("pour_point"), "pour_point").get("measurement"), path)
-    ranged = node.get("value") is None and node.get("max_value") is not None
-    return _celsius(node, path, "max_value" if ranged else "value")
+    for key in ("value", "max_value", "min_value"):
+        if node.get(key) is not None:
+            return _celsius(node, path, key)
+    return math.nan
 
 
 def _metal(sample: Mapping[str, Any], name: str) -> float:
     """mg kg-1 of the metal ``name`` (in any case of letters), 0 where the record has none."""
     for i, row in enumerate(_items(sample.get("bulk_composition"), "bulk_composition")):
-        if str(row.get("name")).lower() == name:
+        given = _object(row.get("measurement"), f"bulk_composition[{i}].measurement")
+        if str(row.get("name")).lower() == name and given.get("value") is not None:
             return _measured(row.get("measurement"), f"bulk_composition[{i}].measurement", "metal")
     return 0.0
 
@@ -196,13 +226,25 @@ def _emulsions(samples: Sequence[Mapping[str, Any]]) -> List[Emulsion]:
 
 # --- the rules ----------------------------------------------------------------------------------
 
-def _check_distinct(points: Sequence[Point], one: str, many: str) -> None:
-    """A line needs values at two temperatures."""
+_NO_RECORD = "rho_kgm3, mu_pas and sigma_ow without a record"
+
+
+def _temperatures(points: Sequence[Point], what: str) -> int:
+    """The number of distinct temperatures of ``points``, at least one."""
     n = len({t for _value, t in points})
-    if n < 2:
-        raise ValueError(f"{'one' if n else 'no'} {one} at distinct temperatures; a linear fit "
-                         f"needs two; valid: a record with {many} at two temperatures, or "
-                         "rho_kgm3, mu_pas and sigma_ow without a record")
+    if n == 0:
+        raise ValueError(f"no {what}; valid: a record with a {what}, or {_NO_RECORD}")
+    return n
+
+
+def default_density_slope(rho: float, temp_c: float) -> float:
+    """``d rho / d T`` in kg m-3 K-1 of an oil measured at one temperature, by the rule of
+    ``adios_db``: -0.9 for a light oil (below 875 kg m-3) and -0.8 for a heavier one measured within
+    5 K of 15 degC, -0.85 at another temperature.  (``adios_db`` writes 0.0009, 0.0008 and 0.00085,
+    the values in g cm-3 K-1, and adds them to densities in kg m-3.)"""
+    if abs(temp_c + ZERO_CELSIUS - T15_K) < 5.0:
+        return -0.9 if rho < 875.0 else -0.8
+    return -0.85
 
 
 def _line(x: np.ndarray, y: np.ndarray) -> Tuple[float, float]:
@@ -221,8 +263,12 @@ def _means(points: Sequence[Point]) -> List[Point]:
 
 
 def record_density_fit(densities: Sequence[Point]) -> Tuple[float, float]:
-    """``(a, b)`` of ``rho = a + b T`` (Eq. 9a)."""
-    _check_distinct(densities, "density", "densities")
+    """``(a, b)`` of ``rho = a + b T`` (Eq. 9a); from densities at one temperature with
+    :func:`default_density_slope`."""
+    if _temperatures(densities, "density") == 1:
+        rho, t = _means(densities)[0]
+        slope = default_density_slope(rho, t)
+        return rho - slope * (t + ZERO_CELSIUS), slope
     return _line(np.array([t + ZERO_CELSIUS for _rho, t in densities]),
                  np.array([rho for rho, _t in densities]))
 
@@ -239,13 +285,28 @@ def record_density_at(densities: Sequence[Point], temp_k: float, slope: float) -
     return float(rho[nearest] + slope * (temp_k - t[nearest]))
 
 
-def record_kvis_fit(viscosities: Sequence[Point]) -> Tuple[float, float]:
+def default_kvis_slope(rho15: float, product_type: str) -> float:
+    """``k`` in K of ``nu = A exp(k/T)`` of an oil measured at one temperature (:data:`KVIS_SLOPES`)."""
+    if product_type not in KVIS_SLOPES:
+        raise ValueError(f"viscosities at one temperature only, and no usual fall with temperature is "
+                         f"known for the product type {product_type!r}; valid: a record with "
+                         f"viscosities at two temperatures, or {_NO_RECORD}")
+    slope, intercept, least = KVIS_SLOPES[product_type]
+    return max(slope * rho15 + intercept, least)
+
+
+def record_kvis_fit(viscosities: Sequence[Point], rho15: float,
+                    product_type: str) -> Tuple[float, float]:
     """``(A, k)`` of ``nu = A exp(k/T)`` (Eq. 9b) from kinematic viscosities in m2 s-1.  The line
     is fitted through every measurement; the mean of the measurements of a temperature has to fall
-    from each temperature to the next."""
+    from each temperature to the next.  From viscosities at one temperature: their mean, with
+    :func:`default_kvis_slope`."""
+    if _temperatures(viscosities, "viscosity") == 1:
+        nu, t = _means(viscosities)[0]
+        k = default_kvis_slope(rho15, product_type)
+        return nu * math.exp(-k / (t + ZERO_CELSIUS)), k
     # by temperature, and at one temperature by value: the order of the file does not count
     ordered = sorted(viscosities, key=lambda p: (p[1], -p[0]))
-    _check_distinct(ordered, "viscosity", "viscosities")
     means = _means(ordered)
     for (nu, t), (nu_next, t_next) in zip(means, means[1:]):
         if nu_next >= nu:
@@ -343,8 +404,10 @@ def record_pct_d(distillation: Mapping[str, Any]) -> float:
 def _viscosities(properties: Mapping[str, Any], rho_a: float, rho_b: float) -> List[Point]:
     """The kinematic viscosities, or the dynamic ones over the density of Eq. 9a where the record
     has more of those (the choice of ``adios_db``); the list not chosen is not read."""
-    n = {kind: len(properties.get(f"{kind}_viscosities") or ()) for kind in ("kinematic",
-                                                                             "dynamic")}
+    n = {kind: sum(_object(row.get("viscosity"), f"{kind}_viscosities[{i}].viscosity").get("value")
+                   is not None for i, row in enumerate(_items(properties.get(f"{kind}_viscosities"),
+                                                              f"{kind}_viscosities")))
+         for kind in ("kinematic", "dynamic")}
     kind = "kinematic" if n["kinematic"] >= n["dynamic"] else "dynamic"
     block = f"{kind}_viscosities"
     points = _points(properties, block, "viscosity", f"{kind} viscosity")
@@ -390,8 +453,9 @@ def _derive(raw: Mapping[str, Any], name: str, sha256: str, with_pct_d: bool,
 
     densities = _points(properties, "densities", "density", "density")
     rho_a, rho_b = record_density_fit(densities)
-    nu_a, nu_k = record_kvis_fit(_viscosities(properties, rho_a, rho_b))
     rho15 = record_density_at(densities, T15_K, rho_b)
+    viscosities = _viscosities(properties, rho_a, rho_b)
+    nu_a, nu_k = record_kvis_fit(viscosities, rho15, product_type)
     mu15 = rho15 * nu_a * math.exp(nu_k / T15_K)
     sigma_ow, sigma_ow_source = record_sigma_ow(
         *(_points(properties, f"interfacial_tension_{water}", "tension", "tension")
@@ -401,6 +465,8 @@ def _derive(raw: Mapping[str, Any], name: str, sha256: str, with_pct_d: bool,
     f_bull = f_bull_source = None
     if with_f_bull:
         asphaltenes = _object(fresh.get("SARA"), "SARA").get("asphaltenes")
+        if _object(asphaltenes, "SARA.asphaltenes").get("value") is None:
+            asphaltenes = None
         f_bull, f_bull_source = record_f_bull(
             product_type, api,
             0.0 if asphaltenes is None else _measured(asphaltenes, "SARA.asphaltenes",
@@ -413,7 +479,9 @@ def _derive(raw: Mapping[str, Any], name: str, sha256: str, with_pct_d: bool,
         sigma_ow_source=sigma_ow_source, y_max=y_max, y_max_source=y_max_source, f_bull=f_bull,
         f_bull_source=f_bull_source, pour_c=_pour_point(properties),
         pct_d=record_pct_d(distillation) if with_pct_d else None,
-        cuts_type=distillation.get("type"))
+        cuts_type=distillation.get("type"),
+        rho_b_source="default" if len({t for _v, t in densities}) == 1 else "densities",
+        nu_k_source="default" if len({t for _v, t in viscosities}) == 1 else "viscosities")
 
 
 def read_record(path: Union[str, Path], *, with_pct_d: bool = True,

@@ -390,14 +390,18 @@ def _const_cols(n, n_rec):
 
 def _const_field(mesh, layout, bed, n_rec):
     """Per-column constants (:func:`_const_cols`), the same at every usable
-    point of a column, NaN below it."""
+    point of a column, NaN below the last wet layer.  A bottom layer the bed
+    cuts below its mid-depth is wet but not usable: 1e30 there, so that a
+    read of it shows (a NaN in a wet layer is refused by the reader)."""
     n = mesh.n_nodes if layout == "node" else mesh.n_elements
     cu, cv = _const_cols(n, n_rec)
     last = _hand_last(LEVELS_C, bed)
     n_lay = len(LEVELS_C) - 1
     usable = np.arange(n_lay)[:, None] <= last[None, :]
-    u = np.where(usable[None], cu[:, None, :], np.nan)
-    v = np.where(usable[None], cv[:, None, :], np.nan)
+    mids = 0.5 * (np.asarray(LEVELS_C)[:-1] + np.asarray(LEVELS_C)[1:])
+    rest = np.where(mids[:, None] < np.asarray(bed)[None, :], 1e30, np.nan)
+    u = np.where(usable[None], cu[:, None, :], rest[None])
+    v = np.where(usable[None], cv[:, None, :], rest[None])
     return u, v
 
 
@@ -464,7 +468,7 @@ def test_depth_constant_same_as_layer(tmp_path, layout, uv_interp,
     # every constant in one binade: the ulp of any stencil's max|c|
     ulp = np.spacing(C_BINADE[0])
     for c in (u, v):
-        mag = np.abs(c[np.isfinite(c)])
+        mag = np.abs(c[np.abs(c) < 1.0])
         assert C_BINADE[0] <= mag.min() and mag.max() < C_BINADE[1]
         assert np.spacing(mag.min()) == np.spacing(mag.max()) == ulp
     tol = VEL_ULP[key] * ulp

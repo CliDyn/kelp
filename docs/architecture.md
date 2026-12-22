@@ -286,9 +286,9 @@ and retire the particles whose maximum age is reached (`expire_aged`: ALIVE or
 SURFACED, or BEACHED when resuspension is possible or its reason is `LANDFAST`,
 → EXPIRED; only with `time.max_age_days`, after `prev_state` is kept and before
 the integrator, so an expired particle does not move in that step), run Stage 2
-for auxiliary-stream passive sampling and `update_state` kernels (only when a
-run has `passive_step` fields without an evaluator or active `update_state`
-kernels, see below), run Stage 3's state velocity lock (`LockStep.run`, when a
+for passive sampling (auxiliary streams and primary passive scalars) and
+`update_state` kernels (only when a run has `passive_step` fields without an
+evaluator or active `update_state` kernels, see below), run Stage 3's state velocity lock (`LockStep.run`, when a
 state-kind `velocity_lock` kernel exists, setting per-particle `alpha` and
 optional `kh_scale` from the step-start `(status, reason)`; a field-kind
 `velocity_lock` kernel runs instead inside `VelocityTerms.stage` at each RK
@@ -341,12 +341,15 @@ the payload also carries the *next* snapshot the step is moving toward
 integrators use to evaluate velocity at their intermediate substep times.
 Details of the time bracketing and lazy blending live in `io_and_time.md`.
 
-**Stage 2: passive auxiliary-stream sampling and `update_state` kernels.**
-When a run has a `passive_step` auxiliary-stream requirement (`aux_streams.md`)
-or an `update_state` kernel (not frozen backward under `FREEZE_STATE`), Stage 2
+**Stage 2: passive sampling and `update_state` kernels.**
+When a run has a `passive_step` auxiliary-stream requirement (`aux_streams.md`),
+a primary passive scalar (a variable of the run's own output,
+`aux_streams.md` §10) or an `update_state` kernel (not frozen backward under `FREEZE_STATE`), Stage 2
 runs right after activation, expiry, and `init_particles`, and before the
 integrator (`kelp.engine.velocity_terms.sample_passive` and
-`kelp.engine.column.UpdateStep`). Passive stream fields are sampled once at the
+`kelp.engine.column.UpdateStep`). Primary passive scalars are sampled by
+`kelp.numerics.stream_sampling.sample_primary` from the step's velocity payload
+(the records and time weight of the step-start velocity). Passive stream fields are sampled once at the
 step-start time `t_start` and step-start positions for particles with a live
 position (`ALIVE`, `SURFACED`, `SETTLED`, `BEACHED`), then held for the whole
 step so `update_state`, every sub-step of `vertical_velocity`, `post_step`, and
@@ -354,8 +357,8 @@ any `velocity_add` kernel reading a passive role see the same values. Each
 `update_state` kernel runs on particles whose step-start status is in its
 `statuses` tuple (default `("ALIVE",)`) and writes its declared properties
 (tracking which particles were stored this step for `restart=False` record
-masking). Runs without passive stream fields and without active `update_state`
-kernels skip Stage 2 completely.
+masking). Runs without passive stream fields, primary passive scalars and active
+`update_state` kernels skip Stage 2 completely.
 
 **Stepping the particles (and the generic RK driver).** The velocity payload is handed to the integrator
 chosen in the config (`step_fn`, one of euler / rk2 / rk4 / rk45). A single call does
@@ -498,8 +501,8 @@ sequenceDiagram
         L->>V: velocity for this time (break if forcing exhausted)
         V-->>L: VelocityField or LazyLerpField (+vel_next, dt_to_next)
         L->>L: capture prev_state, then expire_aged (time.max_age_days only)
-        opt Stage 2: passive auxiliary streams and update_state kernels
-            L->>L: sample_passive (t_start, held over step) + UpdateStep.run
+        opt Stage 2: passive streams and primary scalars, update_state kernels
+            L->>L: sample_passive, sample_primary (t_start, held over step) + UpdateStep.run
         end
         opt Stage 3 lock: state velocity_lock kernel
             L->>L: LockStep.run (alpha, kh_scale from step-start status/reason)
@@ -610,7 +613,7 @@ particle is in.
 | `sigma` | `(K,)` | vertical interfaces — physical depths for z-level meshes, sigma values for sigma meshes; empty for 2D |
 | `vertical_coord` | `"zlevel"` / `"sigma"` | selects the vertical-geometry backend |
 | `rotation_angles` | `(α,β,γ)` or `None` | the Euler frame the coordinates live in; `None` = geographic |
-| `metadata` | `dict` | reader and run facts: e.g. the u/v data prefix `uv_data_last` (int `(N,)`; HEALPix, and FESOM 1.4's last wet level per column), the FESOM2 element bottoms `uv_data_last_elem` (int `(E,)`, each element's last wet layer) and `elem_bed` (float `(E,)`) from the mesh diagnostic's `nlevels` / `zbar_e_bottom` (with `elem_ulevels` when it has `ulevels`), the uncut level table `sigma_full`; shared by shallow copies of the mesh |
+| `metadata` | `dict` | reader and run facts: e.g. the u/v data prefix `uv_data_last` (int `(N,)`; HEALPix, and FESOM 1.4's last wet level per column), the FESOM2 element bottoms `uv_data_last_elem` (int `(E,)`, each element's last wet layer) and `elem_bed` (float `(E,)`) from the mesh diagnostic's `nlevels` / `zbar_e_bottom` (with `elem_ulevels` when it has `ulevels`), the last wet layer of FESOM2's nodes and elements, `node_last_layer` (int `(N,)`, from `nlevels_nod2D`) and `elem_last_layer` (int `(E,)`, from `nlevels`), below which a missing velocity is zero (`io_and_time.md` §2), and `scalars_filled_down` (HEALPix, FESOM 1.4), which the module scalars read near the bed (`field_sampling.md` §2), the uncut level table `sigma_full`; shared by shallow copies of the mesh |
 
 The spatial search index (grid hash with its `(N, 3)` node coordinate table
 `_node_xyz`, plus a lazily built KD-tree) is attached to the mesh by
@@ -748,3 +751,8 @@ names the boundaries; the depth lives there.
   interpolation method, keyed by config option.
 - **`configuration.md`** *(exists)* — the full YAML configuration reference:
   every option, the file-discovery rules, and the common pitfalls.
+
+## 5. References
+
+- De Dominicis, M., Pinardi, N., Zodiatis, G., & Lardner, R. (2013). MEDSLIK-II, a Lagrangian marine surface oil spill model for short-term forecasting – Part 1: Theory. *Geoscientific Model Development*, 6(6), 1851-1869. https://doi.org/10.5194/gmd-6-1851-2013
+- Fingas, M. F. (2004). Modeling evaporation using models that are not boundary-layer regulated. *Journal of Hazardous Materials*, 107(1-2), 27-36. https://doi.org/10.1016/j.jhazmat.2003.11.007

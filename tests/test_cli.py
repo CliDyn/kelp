@@ -139,6 +139,31 @@ class TestCliInfo:
         assert "grid hash: cell" in text
         assert "(reader auto)" not in text
 
+    @pytest.mark.parametrize("on_exhausted", ["stop", "cycle"])
+    def test_info_refuses_steps_that_miss_the_records(self, tmp_path, capsys, on_exhausted):
+        """A time-interpolated RK2 run whose steps do not land on the records
+        is refused by ``kelp info`` with the message of the run, also without
+        auxiliary streams or a masked primary field."""
+        nc_path = _make_fesomc_minimal(tmp_path)
+        cfg = _write_config(tmp_path / "cfg.yaml", nc_path,
+                            _write_particles(tmp_path / "p.dat"), tmp_path / "out.nc")
+        text = cfg.read_text()
+        text = text.replace("integrator: euler", "integrator: rk2\n  temporal_interp: true")
+        text = text.replace("n_steps: 3", f"n_steps: 3\n  on_exhausted: {on_exhausted}")
+        with xr.open_dataset(nc_path) as ds:
+            timed = ds.load()
+        timed["time"] = ("time", np.arange(3) * 100.0, {"units": "seconds since 2000-01-01"})
+        timed.to_netcdf(nc_path)
+
+        cfg.write_text(text.replace("dt: 100.0", "dt: 50.0"))
+        assert cli_main(["info", str(cfg)]) == 0
+        capsys.readouterr()
+
+        cfg.write_text(text.replace("dt: 100.0", "dt: 60.0"))
+        assert cli_main(["info", str(cfg)]) == 1
+        told = capsys.readouterr().err
+        assert told.startswith("error: numerics.dt = 60 s does not land on the records"), told
+
     def test_info_imports_no_tracking_loop(self, tmp_path):
         """``kelp info`` takes what it shares with a run (the reader hook
         ``prepare``, the stamp options, the record-times line) from the

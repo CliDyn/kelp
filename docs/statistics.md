@@ -75,6 +75,25 @@ count = ds["count"]                        # int64 (cell, depth, window): partic
 mean_particles = count / ds["steps_in_window"]   # mean number of particles per cell and month
 ```
 
+**Particles at the surface or on the bed.** `counts` counts `alive` particles. In a run
+whose modules bring particles to the surface (`surfaced`: floating litter, oil, ice) or to
+the bed (`settled`), those are left out, and the map of a floating object stays empty. Name
+the statuses then:
+
+```yaml
+    - name: presence
+      type: counts
+      by: [cell, window]
+      grid: hp64
+      window: month
+      status: [alive, surfaced]        # needs a module that declares surfaced
+```
+
+The run and `kelp info` name every `counts` and `snapshots` item without these particles in
+one line, with the `status:` to set; `sums` items hold alive particles only and are named
+too. A status no module of the run declares is refused (§4). Deposits on the bed are better
+counted once, on arrival (§6.21).
+
 `count` holds particle-steps: one particle counted at the end of one step. Divided
 by the number of steps that ended in each window (`steps_in_window`, §9), it is the
 mean number of particles per cell, layer and month.
@@ -712,10 +731,12 @@ Attributes: `status` (`"alive"`, `"alive_and_beached"`, or a list of names),
 `"particle-samples"`).
 
 **`failures`** — status changes, one count per transition (`measure =
-"transitions"`), with the extra dim `transition` (`alive_to_beached`,
+"transitions"`): strandings, exits, and also every arrival at the bed or at the
+surface, so a map of where particles settled is this item (§6.21). It has the extra dim `transition` (`alive_to_beached`,
 `alive_to_outside`, `beached_to_alive`, in a run with `time.max_age_days`
 also `alive_to_expired` and `beached_to_expired`, and in a run whose modules
-declare `surfaced`, `settled` or `retired` also the module transitions of §4)
+declare `surfaced`, `settled` or `retired` also the module transitions of §4,
+such as `alive_to_settled`)
 and, when the run tracks failure reasons
 (`mode.track_failure_reason`), the dim `reason`: the run's declared `StatusReason` / `FailureReason` codes in code order, `0 … 4` in every run whose modules declare no other reason, `0 1 2 3 4 5 9` in a pure-ice run with `landfast: true` (`ICE_ABSENT` and `LANDFAST`), `0 1 2 3 4 11` in a two-state sea-ice run (`FROZEN_IN`), or `0 1 2 3 4 9 11` in a two-state run with `landfast: true`. The coordinate holds codes, not indices: a reason is binned at the position of its code in the coordinate. Stores whose `reason` coordinates differ are not merged.
 Binned at the post-step position and the step end (§4).
@@ -2434,7 +2455,8 @@ geographic `lon` and `lat`, the depth `z` in 3-D runs (float64) and `state` (int
 with `time.max_age_days`, then every declared module status `surfaced`, `settled`,
 `retired` in code order; item attribute `position_states`). The code of a state
 is its position in `position_states` — for example, `surfaced` is 4 without
-`time.max_age_days` and 5 with it — so read codes by name from `position_states`.
+`time.max_age_days` and 5 with it — so read codes by name from `position_states`, or
+from `flag_values` and `flag_meanings` on the column (§6.12).
 It is written at the item's own event: at the end of the global
 step `g` with `g − r + 1 = n_k`, every particle that reaches the age gets its
 post-step position and its status after the beaching hook, whatever that status and
@@ -2512,10 +2534,29 @@ belongs to the set, not to an item, and is written as columns of the `_set` tabl
 | Column | Type | Meaning |
 |---|---|---|
 | `end_n` | int64 | the step end of the standing outcome; −1 for none |
-| `end_status` | int8 | 0 `none`, 1 `beached`, 2 `outside`, `expired` in a run with `time.max_age_days`, then `settled` and `retired` where declared by the run's modules (in code order; never `surfaced`); read codes by name from the `end_status_codes` attribute |
-| `end_reason` | int8 | the failure-reason code, only when the run tracks failure reasons |
+| `end_status` | int8 | 0 `none`, 1 `beached`, 2 `outside`, `expired` in a run with `time.max_age_days`, then `settled` and `retired` where declared by the run's modules (in code order; never `surfaced`); **not the codes of `status` in the trajectory file**; `flag_values` and `flag_meanings` name them |
+| `end_reason` | int8 | the reason code (the codes of `failure_reason` in the trajectory file; `flag_values`, `flag_meanings`), only when the run tracks failure reasons |
 | `end_lon`, `end_lat`, `end_z` | float64 | the geographic position (NaN for none); `end_z` is 0 in a 2-D run |
 | `resuspensions` | int32 | the number of resuspensions |
+
+**Read the codes by name.** `end_status` counts the ends of this run (0, 1, 2, ...),
+the trajectory file has one fixed code for every status, so the same number means
+different things: 3 is `settled` here in a run with a settling module and no maximum
+age, and `outside` in the trajectory file, where `settled` is 7. The names stand on the
+column itself, as the CF attributes `flag_values` and `flag_meanings`:
+
+```python
+end = open_statistics("tracks_stats.zarr").table("_set")["end_status"]
+names = dict(zip(end.attrs["flag_values"].tolist(), end.attrs["flag_meanings"].split()))
+```
+
+The same two attributes are on every coded column of the tables: `state` of a
+`snapshots` table (§6.11), `first_cause` of `regions` (§6.6), `cause` of
+`pair_separation` (§6.14), and on the coordinate `reason` of a `failures` item as
+`open_statistics` returns it. They are written into the store by a run and by a merge
+(on the arrays under `gen_<n>/tables/`); for a store written without them
+`open_statistics` adds what the store itself records. The names of `end_status` are also
+the list `end_status_codes`, an attribute of the store (`open_statistics(...).attrs`).
 
 **The rule.** In every executed step `g`, the record classifies statuses into
 the mobile set (`ALIVE`, `SURFACED`) and the immobile set (`BEACHED`, `SETTLED`),
@@ -3489,6 +3530,98 @@ crossing and then a stranding), which is the headroom multiplicity of
 end an interval in the step (at most `52 × 2 K × P` bytes). The item is refused
 with `numerics.periodic_lon` or `periodic_lat`, with a field on a HEALPix grid and
 with derived labels, as `field_events` is.
+
+### 6.21 Recipes: settled where, and the fate of each release
+
+Two questions of every run with sinking particles, on a small example: a shelf 60 m
+deep west of 1° E that falls to 400 m, a current of 0.1 m/s to the east, grains
+that sink at 0.5 mm/s (`modules.buoyancy` with `bed_outcome: to_settled`), and 15
+surface seeds between 0.25 and 0.95° E released twice, two days apart
+(`time.n_pulses: 2`). The run ends after 3.5 days.
+
+```yaml
+statistics:
+  output_path: fate_stats.zarr
+  end_record: true                    # the outcome of every particle (§6.12)
+  cohorts: {by: [release_time]}       # one cohort per release
+  grids:
+    boxes: {lonlat: {lon: [0.0, 2.0, 0.5], lat: [60.0, 60.4, 0.4]}}
+  items:
+    - name: deposits                  # each arrival at the bed, once
+      type: failures
+      by: [cell]
+      grid: boxes
+    - name: shelf_edge                # who left the shelf
+      type: crossings
+      by: [line, direction]
+      per_particle: true
+      lines:
+        inline:
+          - {name: edge, coords: [[1.0, 60.5], [1.0, 59.9]]}   # north to south: direction 0 is eastward
+```
+
+**Settled where.** A map of the deposit is a `failures` item: it counts the change
+into `settled` once, in the cell where the particle landed. A `counts` item with
+`status: [settled]` is something else, particle-steps: a grain that landed early is
+counted again at every later step and weighs more than one that landed late.
+
+```python
+from kelp.statistics import open_statistics
+
+res = open_statistics("fate_stats.zarr")
+ds = res.items["deposits"]
+settled = ds["count"].sel(transition="alive_to_settled").sum("reason")
+for lon, n in zip(ds["cell_lon"].values, settled.values):
+    print(f"box around {lon:.2f} E: {n:2d} settled")
+```
+
+```text
+box around 0.25 E:  2 settled
+box around 0.75 E: 18 settled
+box around 1.25 E:  1 settled
+box around 1.75 E:  0 settled
+```
+
+In a run whose particles can also float (`surfaced`), add the transition
+`surfaced_to_settled`. A presence map of such a run needs `status: [alive, surfaced]`
+(§2). With `by: [cell, cohort]` every release gets its own map. The
+places themselves are in the end record: `end_lon`, `end_lat` and `end_z` of the
+rows whose `end_status` is `settled`.
+
+**Exported, settled, still in the water.** The table `_set` has one row per particle
+with its cohort and its end, the table of the `crossings` item the crossings of the
+edge by the same particles (`net` > 0: across it to the east and not back).
+
+```python
+import numpy as np
+from kelp.statistics import open_statistics
+
+res = open_statistics("fate_stats.zarr")
+particles = res.table("_set")
+code = particles["end_status"].attrs["flag_meanings"].split().index("settled")
+settled = particles["end_status"].values == code
+exported = res.table("shelf_edge")["net"].values[:, 0] > 0
+drifting = particles["end_status"].values == 0          # no end: still in the water
+cohort = particles["cohort"].values
+
+print("release  particles  exported  settled on the shelf  in the water on the shelf")
+for k, step in enumerate(particles["release_step"].values):
+    c = cohort == k
+    print(f"step {step:2d} {c.sum():10d} {(c & exported).sum():9d} "
+          f"{(c & settled & ~exported).sum():21d} {(c & drifting & ~exported).sum():26d}")
+```
+
+```text
+release  particles  exported  settled on the shelf  in the water on the shelf
+step  0         15         5                    10                          0
+step 48         15         4                    10                          1
+```
+
+Each row adds up to its particles as long as every end is `settled`; count `outside`
+and `beached` the same way where they occur (in a regional mesh `outside` holds what
+left through the open boundary, §4). A particle that is not released yet has no end
+either. Without a section line the split by `end_status` alone needs only
+`end_record`.
 
 ## §7 The store, checkpoints and restarts
 
@@ -4616,3 +4749,22 @@ convention line.
   faces of the model's own grid, faces of HEALPix grids, a mode that stops
   particles at a line, and module-status handling in the six refused item types
   and in `sums` above.
+
+## §13 References
+
+- Aurell, E., Boffetta, G., Crisanti, A., Paladin, G., & Vulpiani, A. (1997). Predictability in the large: an extension of the concept of Lyapunov exponent. *Journal of Physics A: Mathematical and General*, 30(1), 1-26. https://doi.org/10.1088/0305-4470/30/1/003
+- Blanke, B., & Raynaud, S. (1997). Kinematics of the Pacific Equatorial Undercurrent: an Eulerian and Lagrangian approach from GCM results. *Journal of Physical Oceanography*, 27(6), 1038-1053. https://doi.org/10.1175/1520-0485(1997)027<1038:KOTPEU>2.0.CO;2
+- Davis, R. E. (1991). Observing the general circulation with floats. *Deep-Sea Research Part A. Oceanographic Research Papers*, 38(Suppl. 1), S531-S571.
+- Delhez, É. J. M. (2013). On the concept of exposure time. *Continental Shelf Research*, 71, 27-36. https://doi.org/10.1016/j.csr.2013.09.026
+- Döös, K. (1995). Interocean exchange of water masses. *Journal of Geophysical Research: Oceans*, 100(C7), 13499-13514. https://doi.org/10.1029/95JC00337
+- Froyland, G., Stuart, R. M., & van Sebille, E. (2014). How well-connected is the surface of the global ocean? *Chaos*, 24(3), 033126. https://doi.org/10.1063/1.4892530
+- Gill, A. E. (1982). *Atmosphere-Ocean Dynamics*. Academic Press. https://doi.org/10.1016/s0074-6142(08)x6002-4
+- Haller, G. (2015). Lagrangian coherent structures. *Annual Review of Fluid Mechanics*, 47, 137-162. https://doi.org/10.1146/annurev-fluid-010313-141322
+- Haza, A. C., Özgökmen, T. M., Griffa, A., Poje, A. C., & Lelong, M.-P. (2014). How does drifter position uncertainty affect ocean dispersion estimates? *Journal of Atmospheric and Oceanic Technology*, 31(12), 2809-2828. https://doi.org/10.1175/JTECH-D-14-00107.1
+- Kaplan, E. L., & Meier, P. (1958). Nonparametric estimation from incomplete observations. *Journal of the American Statistical Association*, 53(282), 457-481. https://doi.org/10.1080/01621459.1958.10501452
+- Lacorata, G., Aurell, E., & Vulpiani, A. (2001). Drifter dispersion in the Adriatic Sea: Lagrangian data and chaotic model. *Annales Geophysicae*, 19(1), 121-129. https://doi.org/10.5194/angeo-19-121-2001
+- Lumpkin, R., & Elipot, S. (2010). Surface drifter pair spreading in the North Atlantic. *Journal of Geophysical Research: Oceans*, 115(C12), C12017. https://doi.org/10.1029/2010JC006338
+- McDougall, T. J., & Barker, P. M. (2011). *Getting started with TEOS-10 and the Gibbs Seawater (GSW) Oceanographic Toolbox*. SCOR/IAPSO WG127.
+- Mitarai, S., Siegel, D. A., Watson, J. R., Dong, C., & McWilliams, J. C. (2009). Quantifying connectivity in the coastal ocean with application to the Southern California Bight. *Journal of Geophysical Research: Oceans*, 114, C10026. https://doi.org/10.1029/2008JC005166
+- Roquet, F., Madec, G., McDougall, T. J., & Barker, P. M. (2015). Accurate polynomial expressions for the density and specific volume of seawater using the TEOS-10 standard. *Ocean Modelling*, 90, 29-43. https://doi.org/10.1016/j.ocemod.2015.04.002
+- Vallis, G. K. (2017). *Atmospheric and Oceanic Fluid Dynamics: Fundamentals and Large-Scale Circulation* (2nd ed.). Cambridge University Press. https://doi.org/10.1017/9781107588417

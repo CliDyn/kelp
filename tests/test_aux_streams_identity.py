@@ -229,7 +229,7 @@ DVM_CENTER = (4.95, 60.05)
 DVM_SOLAR = {"rule": "solar_switch", "w_down": 0.01, "night_band": [0.0, 30.0],
              "day_band": [100.0, 150.0]}
 DVM_ISOLUME = {"rule": "isolume", "w_down": 0.01, "i_pref": 5.0e-3,
-               "light": {"source": "solar", "i_zen": 1.0}}
+               "light": {"source": "solar", "i_zen": 1.0, "epsilon": 1.0e-3}}
 DVM_FIXED = {"rule": "fixed_band", "w_down": 0.01, "band": [50.0, 80.0]}
 #: The statistics section of the column runs.
 DVM_STATS = {
@@ -313,10 +313,13 @@ _ELAPSED = re.compile(r"\(\d+(?:\.\d+)?s\)")
 
 def info_text(cfg: Path) -> str:
     """The standard output of ``kelp info <cfg>`` (exit status 0), the work folder written as
-    ``<work>`` and the elapsed times of the mesh reader as ``(<s>)``."""
+    ``<work>`` and the elapsed times of the mesh reader as ``(<s>)``; without the ``Seeds:``
+    line, which 63ed0ab did not print."""
     from kelp.cli.main import main
     rc, out = _quiet(main, ["info", str(cfg)])
     assert rc == 0, out
+    out, n_seeds = re.subn(r"^  Seeds: .*\n", "", out, flags=re.MULTILINE)
+    assert n_seeds == 1
     return _ELAPSED.sub("(<s>)", _sub_work(out, Path(cfg).parent))
 
 
@@ -346,6 +349,21 @@ def normalised_tag(cfg: Path) -> str:
         tracking._kelp_version = real_version
 
 
+#: the ``long_name`` of ``vel_w`` in a run whose module moves the particle up or down, and the
+#: text 63ed0ab wrote for every run
+_VEL_W_NOW = ("vertical velocity of the water at the particle, positive down (sigma meshes: the "
+              "dia-sigma flux), without the particle's own speed (")
+_VEL_W_63ED0AB = ("vertical flow velocity at the particle, positive down (sigma meshes: the "
+                  "dia-sigma flux)")
+
+
+def _vel_w_of_63ed0ab(meta):
+    """``meta`` of a trajectory store with the ``long_name`` of ``vel_w`` as 63ed0ab wrote it."""
+    text = json.dumps(meta)
+    return json.loads(re.sub(re.escape(json.dumps(_VEL_W_NOW)[1:-1]) + r"[^)]*\)",
+                             _VEL_W_63ED0AB, text))
+
+
 def store_digests(paths: Dict[str, Path], workdir: Path) -> Dict[str, str]:
     """``<role>.meta`` and ``<role>.data`` of the trajectory store, the restart and the
     statistics store (``tests/_gen_golden_stores.describe``), ``run_record`` and ``compat``."""
@@ -354,7 +372,7 @@ def store_digests(paths: Dict[str, Path], workdir: Path) -> Dict[str, str]:
     out: Dict[str, str] = {}
     for role in ("traj", "restart"):
         meta = json.loads(str(desc[f"{role}/meta"]))
-        out[f"{role}.meta"] = _sha_json(meta)
+        out[f"{role}.meta"] = _sha_json(_vel_w_of_63ed0ab(meta) if role == "traj" else meta)
         h = hashlib.sha256()
         for key in sorted(k for k in desc if k.startswith(f"{role}/data__")):
             h.update(key.encode("utf-8"))
@@ -564,7 +582,7 @@ FINGERPRINT_VERSIONS: Tuple[str, ...] = (
 DIGESTS: Dict[str, Dict[str, str]] = {
     'dvm_isolume': {
         'compat': 'bfc0c7bd41f6f48a9ac4d776108c0846a363aebad2903916d1fe7523422771f4',
-        'info': 'e13a558274229aa22b6cf9ff7e076f6874b6ac8a4d4992e2de0e63eedb3f9619',
+        'info': '3cda4e70e8593558f46040f4849a6b9b53f24df9ad5679cc46e839ac9376a9b4',
         'restart.meta': 'a0ef3120c2d9109ee374f61bf20cbd60635b658e0bac1677427f4ce5c9b5fba1',
         'run_record': '82b9bad81e9af47a75689b2fbbdd411a873b742288f524272716eaf606ab78ca',
         'stats.meta': '4e821153cbfffa3126834745bf9be7a7cbaede7a70577d6632056d5a1f559821',
@@ -667,7 +685,7 @@ DRIVERS: Dict[str, Dict[str, Any]] = {
         "other": [],
     },
     'dvm_isolume': {
-        'column': ['10dce7c2ee27c52d8cc6c52c96b06f6f',
+        'column': ['6c96c678a23863b1fca4b0c2746b2926',
                      '4ca998512ff34731a6bf1999818776bb12c02eea35da9f247210e0ce7803785f'],
         "other": [],
     },
@@ -678,13 +696,13 @@ DRIVERS: Dict[str, Dict[str, Any]] = {
     },
     'sea_ice_landfast_year_class': {
         "other": [],
-        'post': ['f7562b56bd5911eb9eeb5052644e7dc7',
-                   'b1fccd590eec5cb98bb5cae006941b98866225913781e1081c691b3366b67f7b'],
+        'post': ['e347ad5e0ae4af510c5a2a7b36cff6b2',
+                   'f4229e753fcf963687fee2ab8fd3e86410dc23291eccf8b46feab532d9a7facc'],
     },
     'sea_ice_pure': {
         "other": [],
-        'post': ['f7562b56bd5911eb9eeb5052644e7dc7',
-                   'b1fccd590eec5cb98bb5cae006941b98866225913781e1081c691b3366b67f7b'],
+        'post': ['e347ad5e0ae4af510c5a2a7b36cff6b2',
+                   'f4229e753fcf963687fee2ab8fd3e86410dc23291eccf8b46feab532d9a7facc'],
     },
 }
 
@@ -734,7 +752,7 @@ def test_identity_runs(name, tmp_path):
     _check(got, _expected(name))
 
 
-def test_checkpoint_of_previous_version_resumes(tmp_path):
+def test_checkpoint_of_previous_version_resumes(tmp_path, monkeypatch):
     """The checkpoint of the ``fesom2_3d`` run cut after global step 5 on 63ed0ab (the
     committed inputs, configuration, partial trajectory store, statistics store and
     standalone restart, the work folder moved to ``tmp_path``) resumes with ``kelp run
@@ -744,6 +762,9 @@ def test_checkpoint_of_previous_version_resumes(tmp_path):
     Mutant: the run record of a run without streams given an ``aux_streams`` key -> red
     (the resume is refused: the run differs from the checkpoint)."""
     from tests import _resume_helpers as rh
+    import kelp
+    # a run is continued by the version that began it only; the arrays are what is compared here
+    monkeypatch.setattr(kelp, "__version__", "1.3.1")
     work = tmp_path / "run"
     work.mkdir()
     for name in CHECKPOINT_FILES:
@@ -779,7 +800,8 @@ def test_driver_fingerprints_unchanged(name, tmp_path, monkeypatch):
     """The drivers the preflight renders for case ``name`` have the texts of 63ed0ab and,
     with :data:`FINGERPRINT_VERSIONS` and the JIT on, its fingerprints; no update or velocity
     driver is planned.  The fingerprints are compared without the root ``rint``, which came
-    later and is in every one.
+    later and is in every one.  The two sea-ice cases hold the digests of the post-step driver
+    without the ice ends and landfast entries, which are booked after the resolution.
 
     Mutants: a line added to every rendered column driver -> red (the text); a constant of
     a DVM kernel changed -> red (the fingerprint); a velocity driver slot filled for a run

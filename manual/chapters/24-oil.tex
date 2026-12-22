@@ -1,0 +1,1415 @@
+\chapter{Oil Spills}\label{ch:oil}
+
+Surface oil spills differ from passive water parcels and from simple settling tracers in two respects:
+their mass changes over time through evaporation while remaining conserved across surface, subsurface,
+stranded, and evaporated compartments, and their transport switches between two distinct physical regimes.
+At the sea surface, an oil parcel drifts as part of a floating slick driven by surface currents, direct
+wind drag, surface Stokes drift, and sea ice; when breaking waves mix the slick downward, the same parcel
+becomes a submerged droplet that loses direct wind and ice forcing, rises buoyantly through the water column
+according to its size and excess density, and rejoins the surface slick upon reaching $z = 0$.
+
+The built-in \conf{oil} physics module (\srcfile{modules/oil.py},
+\srcfile{modules/oil\_record.py}) implements this coupled surface-slick and subsurface-droplet system
+(class \fn{Oil}, \code{module\_id = 37}, \code{version = "1"}) inside KELP's physics-module layer
+(\cref{ch:modules}). It supports two oil
+descriptions: prescribed constant properties (\conf{rho\_kgm3}, \conf{mu\_pas}, \conf{sigma\_ow}) or an
+external \code{adios\_db}-schema JSON oil record (\conf{record}) supplying temperature-dependent density
+and viscosity fits, evaporative viscosity growth, and water-in-oil emulsification. Mass is tracked in exact
+integer multiples of a configured mass quantum so that particle-by-particle and compartment totals close
+exactly across threads, particle shards, and resumed legs, and pair directly with dynamic weights in the
+in-run statistics (\cref{ch:stats}).
+
+This chapter documents the physical models, discrete equations, step ordering, mass accounting, random-draw
+structure, oil-record derivations, counters, compatibility limits, and test coverage directly from the
+implementation. Throughout, we specify what the engine computes and where its approximations lie; the full
+table of configuration keys resides in \cref{app:config}.
+
+% =====================================================================
+\section{Representation of an Oil Parcel and Lifecycle}\label{sec:oil-lifecycle}
+
+Each tracked particle represents a Lagrangian parcel of oil carrying a remaining mass \code{oil\_mass}
+(\si{\kilogram}) and an evaporated mass \code{oil\_mass\_evap} (\si{\kilogram}). Every release must start
+at the sea surface ($z = 0$): in both 2-D and 3-D runs, \fn{Oil.\_check\_column} inspects
+\code{context.release\_z} during preflight and refuses any seed row with $z \ne 0$, naming the 1-based row
+index before any output is created. In 3-D runs with \conf{vertical: true}, preflight likewise requires the
+mesh's top vertical interface to sit at the sea surface (\code{z\_levels[0] == 0}).
+
+When a particle activates --- either at step~$0$ or on its delayed release step $g_{\mathrm{rel}}$ --- the
+\code{init\_particles} kernel \fn{oil\_init\_status} initializes it directly into \code{SURFACED}~(6) with
+reason \code{SURFACE\_HIT}~(3) at $z = 0$, declaring \code{status.initial} with \fn{initial\_pairs()}
+$= ((6, 3),)$. From that point onward, the pair $(\text{status}, \text{failure\_reason})$ identifies the
+physical compartment of the parcel (\cref{tab:oil-statuses}).
+
+\begin{table}[htbp]
+\centering
+\caption{Physical meaning, active transport, weathering, and budget treatment of each status occupied by an
+oil parcel (\srcfile{modules/oil.py}, \srcfile{core/particles.py}).}
+\label{tab:oil-statuses}
+\footnotesize
+\begin{tabularx}{\linewidth}{@{}l>{\raggedright\arraybackslash}p{0.23\linewidth}>{\raggedright\arraybackslash}X@{}}
+\toprule
+Status (code) & Reason (code) & Physical role and behaviour \\
+\midrule
+\code{NOT\_RELEASED} (4) & \code{NONE} (0) &
+  Preallocated before its delayed release step; holds its seed mass (or initial \code{oil\_mass}) in the
+  mass budget without moving or weathering. \\
+\addlinespace
+\code{SURFACED} (6) & \code{SURFACE\_HIT} (3) &
+  Surface slick at $z = 0$. Experiences surface current, wind drag, surface Stokes drift, sea-ice velocity
+  ramp (\conf{ice\_ramp: true}), evaporation, emulsification (with a record), breaking-wave entrainment
+  (3-D), and coastal beaching. \\
+\addlinespace
+\code{ALIVE} (1) & \code{NONE} (0) &
+  Submerged droplet in the water column (3-D with \conf{entrainment: true} only). Carries diameter
+  \code{oil\_d} $\in [\SI{1e-6}{\metre}, d_o]$, rises by buoyancy, moves with 3-D currents, $A_z$, $K_h$,
+  and depth-profiled Stokes drift, and feels neither wind drag nor sea ice. Crossing $z = 0$ returns it to
+  \code{SURFACED} / \code{SURFACE\_HIT}. \\
+\addlinespace
+\code{BEACHED} (2) & \code{NONE} (0) &
+  Stranded at the coast from either \code{SURFACED} or \code{ALIVE} (with the beaching criterion
+  \code{on\_failure} also after a failed step near the coast). Immobile, stops weathering, and retains its
+  last \code{oil\_mass}. Resuspension is refused while beaching is enabled. \\
+\addlinespace
+\code{OUTSIDE} (3) & \code{OUT\_OF\_BOUNDS} (2) or \code{INTERPOLATION\_\allowbreak FAILED} (1) &
+  Exited the mesh or failed interpolation (including missing wind on an unlocked slick). Terminal; retains
+  its last \code{oil\_mass}. \\
+\addlinespace
+\code{EXPIRED} (5) & \code{NONE} (0) &
+  Retired at \conf{time.max\_age\_days} when configured. Terminal; retains its last \code{oil\_mass}. \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+Coastal resuspension is explicitly incompatible with oil parcels. \fn{Oil.refuses\_resuspension()} returns
+a non-empty reason string, causing \fn{registry.\_check\_resuspension} (\srcfile{engine/registry.py}) to
+refuse any configuration with \conf{numerics.beaching.enabled: true} and \conf{resuspension} other than
+\code{never}: core resuspension returns a \code{BEACHED} particle to \code{ALIVE}, which in an oil run
+would place a stranded parcel into the water column without a droplet diameter. Stranded oil is therefore
+permanently immobilized (and consequently also exempt from \conf{time.max\_age\_days} expiry, as
+\code{BEACHED} particles under \conf{resuspension: never} are final; \cref{sec:life-maxage}).
+
+\Cref{fig:oil-lifecycle} depicts the complete state machine of an oil parcel, showing the transitions,
+governing processes in each compartment, and resolver priority when breaking-wave entrainment competes with
+coastal beaching or lateral exit during the same step.
+
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}[x=1cm,y=1cm]
+  % Nodes on an explicit grid so no transition arrow crosses any text label
+  \node[statebox,fill=gray!12,text width=23mm] (NR) at (-6.4,0)
+    {\code{NOT\_RELEASED}\\{\scriptsize code 4, $z=0$}\\{\scriptsize release mass}};
+  \node[statebox,fill=lagblue!14,text width=36mm] (SU) at (0,0)
+    {\code{SURFACED} / \code{SURFACE\_HIT}\\{\scriptsize code 6 / 3, $z=0$}\\{\scriptsize evap., emuls., wind, Stokes, ice}};
+  \node[statebox,fill=kelp!14,text width=24mm] (OUT) at (6.4,0)
+    {\code{OUTSIDE}\\{\scriptsize code 3 (rank 7)}\\{\scriptsize exit / wind fail}};
+
+  \node[statebox,fill=gray!28,text width=23mm] (EX) at (-6.4,-4.6)
+    {\code{EXPIRED}\\{\scriptsize code 5 (rank 6)}\\{\scriptsize \conf{max\_age\_days}}};
+  \node[statebox,fill=laggreen!14,text width=36mm] (AL) at (0,-4.6)
+    {\code{ALIVE} / \code{NONE}\\{\scriptsize code 1 / 0, $z \in [0, z_{\mathrm{bot}}]$}\\{\scriptsize 3-D flow, $A_z$, $K_h$, Stokes, rise $w$}};
+  \node[statebox,fill=lagelem!16,text width=24mm] (BE) at (6.4,-4.6)
+    {\code{BEACHED}\\{\scriptsize code 2 (rank 4)}\\{\scriptsize final (no resusp.)}};
+
+  % Horizontal primary transitions
+  \draw[trans] (NR.east) -- (SU.west)
+    node[midway,above,font=\scriptsize,align=center]{release\\($g = g_{\mathrm{rel}}$)};
+  \draw[trans] (SU.east) -- (OUT.west)
+    node[midway,above,font=\scriptsize,align=center]{lateral exit /\\wind fail ($\alpha < 1$)};
+  \draw[trans] (AL.east) -- (BE.west)
+    node[midway,below,font=\scriptsize]{coastal beaching};
+  \draw[trans,densely dotted] (AL.west) -- (EX.east)
+    node[midway,below,font=\scriptsize]{max age};
+
+  % Vertical entrainment / resurfacing cycle anchored strictly to box borders
+  \draw[trans] ([xshift=-3.5mm]SU.south) -- ([xshift=-3.5mm]AL.north)
+    node[midway,left=2pt,font=\scriptsize,align=right]{breaking waves\\(\code{post\_step}):\\$u_1 < 1 - e^{-Q\omega\dt}$,\\$g > g_{\mathrm{rel}}$;\\new \code{oil\_d}};
+  \draw[trans] ([xshift=3.5mm]AL.north) -- ([xshift=3.5mm]SU.south)
+    node[midway,right=2pt,font=\scriptsize,align=left]{buoyant rise\\(column step):\\$z_{\mathrm{next}} < 0$;\\\code{oil\_d} $\to 0$};
+
+  % Expiry from SURFACED routed cleanly well left of the vertical labels
+  \draw[trans,densely dotted] ([yshift=-4mm]SU.west) -- (-4.5,-0.40) |- ([yshift=4mm]EX.east);
+  \node[font=\scriptsize,left=2pt,align=right] at (-4.5,-2.30) {max age\\(\code{SURFACED})};
+
+  % Beaching from SURFACED and lateral exit from ALIVE routed well right of buoyant rise
+  \draw[trans] ([yshift=-5mm]SU.east) -- (4.6,-0.50) |- ([yshift=5.5mm]BE.west);
+  \node[font=\scriptsize,right=2pt,align=left] at (4.6,-3.15) {beaching\\(wins over\\entrain)};
+
+  \draw[trans,dashed] ([yshift=5mm]AL.east) -- (4.2,-4.10) |- ([yshift=-5.5mm]OUT.west);
+  \node[font=\scriptsize,right=2pt,align=left] at (4.6,-1.30) {lateral exit\\(\code{ALIVE})};
+\end{tikzpicture}
+\caption[Lifecycle of an oil parcel]{Lifecycle of an oil parcel in \conf{modules.oil}
+(\srcfile{modules/oil.py}). Parcels release directly into \code{SURFACED} / \code{SURFACE\_HIT} at $z = 0$.
+In 3-D runs with \conf{entrainment: true}, breaking waves entrain slick parcels into \code{ALIVE} droplets
+that rise back to $z = 0$ through the vertical column step; in 2-D runs or with \conf{entrainment: false},
+the \code{ALIVE} compartment is never entered. \code{BEACHED}, \code{OUTSIDE}, and \code{EXPIRED} retain
+the parcel's remaining mass without further weathering.}
+\label{fig:oil-lifecycle}
+\end{figure}
+
+Every per-particle property declared by \fn{Oil.properties()} has \code{restart=True} so that checkpoints
+and resumed runs reproduce uncut runs bit for bit. The property set adapts to the active processes:
+\begin{itemize}[leftmargin=1.5em]
+  \item \emph{Always declared (68~bytes per particle):} written \code{float64} record properties
+    \code{oil\_mass} (\si{\kilogram}, initialized via \code{initial\_from="seed\_weight"}),
+    \code{oil\_mass\_evap} (\si{\kilogram}), and \code{oil\_f\_evap} ($1$); internal \code{int64}
+    \code{oil\_q0} (\code{to\_write=False}); and the nine \code{int32} trajectory-scope counters
+    (\cref{sec:oil-counters}).
+  \item \emph{Added with \conf{entrainment: true} (+49~bytes, total 117~bytes):} written \code{float64}
+    \code{oil\_d} (\si{\metre}); internal \code{float64} \code{oil\_w} (\si{\metre\per\second}),
+    \code{oil\_q\_ent} (\si{\per\second}), \code{oil\_hs} (\si{\metre}), \code{oil\_d50} (\si{\metre}),
+    \code{oil\_d\_o} (\si{\metre}); and internal \code{int8} \code{oil\_sea\_ok} (initial~$1$).
+  \item \emph{Added with \conf{record} (+24~bytes, total 92 or 141~bytes):} written \code{float64}
+    \code{oil\_y} ($1$), \code{oil\_rho} (\si{\kilogram\per\cubic\metre}), and \code{oil\_mu}
+    (\si{\pascal\second}).
+\end{itemize}
+
+\codeanchor{\fn{Oil}, \fn{MODULE\_ID}, \fn{oil\_init\_status}, \fn{Oil.properties}, \fn{Oil.initial\_pairs},
+\fn{Oil.refuses\_resuspension}, \fn{Oil.\_check\_column} (\srcfile{modules/oil.py});
+\fn{\_check\_resuspension} (\srcfile{engine/registry.py}); \fn{ParticleStatus}, \fn{StatusReason}
+(\srcfile{core/particles.py}).}
+
+% =====================================================================
+\section{Order of Operations within One Time Step}\label{sec:oil-step-order}
+
+The oil module hooks into six stages of the per-step solver (\srcfile{tracking.py},
+\srcfile{engine/column.py}, \srcfile{engine/velocity\_terms.py}): \code{init\_particles}, Stage~2
+(\code{update\_state}), Stage~3 (\code{velocity\_add} and field-kind \code{velocity\_lock}), Stage~5
+(\code{vertical\_velocity} inside the sub-stepped column step), Stage~6 (\code{post\_step}), and Stage~7b
+(\code{post\_resolve}). \Cref{fig:oil-step-order} maps the exact data dependencies across one outer step
+of length $\dt = \lvert\conf{numerics.dt}\rvert$ from $t_n$ to $t_{n+1} = t_n + \tdir\,\dt$.
+
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}[node distance=4.5mm and 9mm]
+  \node[flowbox,text width=68mm] (s0)
+    {\textbf{Release \& \code{init\_particles}} (step $g = g_{\mathrm{rel}}$)\\
+     {\scriptsize \fn{oil\_init\_status} $\to (6,3)$ at $z=0$; \fn{oil\_init\_q0}, \fn{oil\_init\_mass};
+     with record: \fn{oil\_init\_rho}, \fn{oil\_init\_mu} ($\rho_{15}, \mu_{15}$)}};
+
+  \node[flowbox,text width=68mm,fill=kelp!10,draw=kelp!75!black,below=of s0] (s2)
+    {\textbf{Stage 2: passive samples \& \code{update\_state}} (at $t_n$, \code{ALIVE}, \code{SURFACED})\\
+     {\scriptsize Sample primary $T,S$ (+ step-start wind, waves) $\to$ $\rho_w, \nu$; with record:
+     $\rho, \mu$ from step-start $(F_n, Y_n)$ and updated $Y_{n+1}$; compute $(Q, H_s, d_{V50}, d_o)$
+     and $w$; update $F_{n+1}$, $(m, m_{\mathrm{evap}})$, and 4 Stage-2 counters}};
+
+  \node[flowbox,text width=68mm,fill=lagblue!12,draw=lagblue!80!black,below=of s2] (s3)
+    {\textbf{Stage 3: RK integrator (\fn{generic\_step})} (per RK stage $k$)\\
+     {\scriptsize Ocean $(U,V,W)$ + \fn{oil\_wind\_drag} (\code{SURFACED}) + \conf{stokes};
+     with \conf{ice\_ramp}: \fn{oil\_ice\_lock} blends $(1-\alpha)\mathbf{u}_w + \alpha\mathbf{u}_{\mathrm{ice}}$
+     on \code{SURFACED}; split $K_h$ ($K_h$ unscaled in ice)}};
+
+  \node[flowbox,text width=68mm,fill=kelp!10,draw=kelp!75!black,below=of s3] (s5)
+    {\textbf{Stage 5: vertical column step} (\code{ALIVE} droplets, $N_{\mathrm{sub}}$ sub-steps)\\
+     {\scriptsize Reflected $A_z$ kick + \fn{oil\_w\_term} ($w\,\tdir$); $z_{\mathrm{next}} < 0 \to$
+     propose \code{SURFACED} / \code{SURFACE\_HIT} and stop; bed clamps \code{ALIVE}}};
+
+  \node[flowbox,text width=68mm,below=of s5] (s6a)
+    {\textbf{Periodic fold \& coastal beaching hook}\\
+     {\scriptsize Wraps mobile particles; tests beaching on \code{ALIVE} and \code{SURFACED}
+     (\conf{resuspension: never})}};
+
+  \node[flowbox,text width=68mm,fill=kelp!10,draw=kelp!75!black,below=of s6a] (s6b)
+    {\textbf{Stage 6: \code{post\_step} entrainment} (if \conf{entrainment: true})\\
+     {\scriptsize \fn{oil\_entrain} / \fn{oil\_entrain\_ice}: on $(s_0,r_0)=(6,3)$ with $g > g_{\mathrm{rel}}$,
+     draw $(u_1,u_2)$ using $Q$ and step-end $A$; propose \code{ALIVE} at $z_{\mathrm{new}} \in [d_1', d_2']$}};
+
+  \node[flowbox,text width=68mm,fill=laggreen!12,draw=laggreen!75!black,below=of s6b] (s7)
+    {\textbf{Stage 7: \fn{resolve\_state} \& Stage 7b \code{post\_resolve}}\\
+     {\scriptsize Resolves column + entrainment proposals against beaching; \fn{oil\_book\_*} draws
+     \code{oil\_d} on won entrainment, resets \code{oil\_d} off \code{ALIVE}, increments 5 counters}};
+
+  \node[flowbox,text width=68mm,below=of s7] (s8)
+    {\textbf{Clock advance, statistics \& trajectory output}\\
+     {\scriptsize Quantises \code{oil\_mass} for dynamic \conf{statistics.weights}; writes records and
+     checkpoints}};
+
+  \node[sidebox,text width=44mm,right=8mm of s2] (note_lag)
+    {\textbf{Weathering order}\\With a record, $\rho$ and $\mu$ use step-start $(F_n, Y_n)$ and current
+    water $T(t_n)$ so they feed $Q$ and $w$ in step $g$; new $(F_{n+1}, Y_{n+1})$ act on $Q$ and $w$ in
+    step $g+1$.};
+
+  \node[sidebox,text width=44mm,right=8mm of s6b] (note_res)
+    {\textbf{One-step surface floor}\\Because \fn{oil\_entrain} tests step-start $(s_0, r_0)=(6,3)$ and
+    $g > g_{\mathrm{rel}}$, neither a freshly released slick nor a droplet resurfacing in Stage~5 can
+    entrain in the same step.};
+
+  \draw[flowarrow] (s0) -- (s2);
+  \draw[flowarrow] (s2) -- (s3);
+  \draw[flowarrow] (s3) -- (s5);
+  \draw[flowarrow] (s5) -- (s6a);
+  \draw[flowarrow] (s6a) -- (s6b);
+  \draw[flowarrow] (s6b) -- (s7);
+  \draw[flowarrow] (s7) -- (s8);
+  \draw[flowarrow,dashed,kelp!75!black] (s2.west) -- ++(-4.5mm,0) |- (s5.west);
+  \draw[flowarrow,dashed,kelp!75!black] (s2.west) -- ++(-4.5mm,0) |- (s6b.west);
+  \draw[flowarrow,dashed,kelp!75!black] (s2.west) -- ++(-4.5mm,0) |- (s7.west);
+  \node[font=\scriptsize,kelp!75!black,rotate=90,above] at ($(s3.west)+(-5.5mm,0)$)
+    {\code{oil\_w}, \code{oil\_q\_ent}, \code{oil\_hs}, \code{oil\_d50}, \code{oil\_d\_o}, \code{oil\_sea\_ok}};
+\end{tikzpicture}
+\caption[Per-step execution order of the oil module]{Execution order and inter-stage data flow of
+\conf{modules.oil} during one time step of length $\dt$ (\srcfile{modules/oil.py}, \srcfile{tracking.py}).
+Dashed red arrows show internal per-particle properties written in Stage~2 and consumed later in the same
+step by Stage~5, Stage~6, and Stage~7b.}
+\label{fig:oil-step-order}
+\end{figure}
+
+Three ordering properties govern how the discrete scheme behaves:
+\begin{enumerate}[leftmargin=1.5em]
+  \item \emph{Step-start seawater and weathering state.} Temperature, salinity, step-start wind (when
+    needed by entrainment, MEDSLIK evaporation, or emulsification), and wave height and period are sampled
+    once at the step-start position and time $t_n$. In runs with an oil record, \fn{\_stage2\_v2} evaluates
+    $\rho$ and $\mu$ at the current water temperature $T(t_n)$ using the step-start evaporated fraction
+    $F_n$ and emulsion water content $Y_n$, so even step~$0$ uses in-situ temperature rather than the
+    release value at \SI{15}{\celsius}. Those $\rho$ and $\mu$ values immediately enter the entrainment rate
+    $Q$, the droplet scales $(d_{V50}, d_o)$, and the rise speed $w$ of the same step, whereas the updated
+    $F_{n+1}$ and $Y_{n+1}$ computed later in Stage~2 act on entrainment and rise starting on step $g+1$.
+  \item \emph{Per-stage horizontal drift versus step-end entrainment.} Wind drag, Stokes drift, and the
+    sea-ice velocity ramp are evaluated at every Runge--Kutta stage at the stage's own position and time
+    $t_k = t_n + c_k\,\tdir\,\dt$. By contrast, breaking-wave entrainment runs once after horizontal
+    advection and beaching, using the step-start rate $Q$ and wave height $H_s$ together with the step-end
+    ice concentration $A(t_{n+1})$ and the step-end water-column bounds $[z_{\mathrm{top}}, z_{\mathrm{bot}}]$.
+  \item \emph{Deferred droplet sizing.} A droplet diameter \code{oil\_d} is drawn in \code{post\_resolve}
+    only when an entrainment proposal survives \fn{resolve\_state}. If coastal beaching or lateral exit
+    outranks entrainment on that step, the parcel strands or exits with \code{oil\_d} $= 0$ and
+    \code{oil\_n\_entrained} does not increment.
+\end{enumerate}
+
+\codeanchor{\fn{Oil.kernels}, \fn{Oil.\_stage2}, \fn{Oil.\_column\_kernels}, \fn{Oil.\_booking}
+(\srcfile{modules/oil.py}); \fn{InitStep}, \fn{UpdateStep}, \fn{FieldLock}, \fn{ColumnStep}, \fn{PostStep},
+\fn{ResolveStep} (\srcfile{engine/column.py}); \fn{VelocityTerms.stage} (\srcfile{engine/velocity\_terms.py}).}
+
+% =====================================================================
+\section{Physical Processes and Discrete Equations}\label{sec:oil-processes}
+
+All internal equations use SI units with gravitational acceleration $g = \SI{9.81}{\metre\per\second\squared}$
+(\code{seawater.G}), depth $z$ positive downward, vertical velocity $w$ positive downward (so rising
+droplets have $w < 0$), and water temperature $T$ in degrees Celsius ($T_K = T + 273.15$ in kelvin).
+Every kernel obeys KELP's scalar \fn{ops} rules (\cref{sec:mod-ops}): both branches of every
+\fn{ops.select} remain finite so that Python execution and compiled Numba code match bit for bit.
+
+% ---------------------------------------------------------------------
+\subsection{Seawater density and viscosity}\label{sec:oil-seawater}
+
+At step start, the primary passive sampler (\srcfile{numerics/stream\_sampling.py:sample\_primary})
+evaluates \conf{temp\_var} and \conf{salt\_var} from the run's own ocean dataset at each \code{ALIVE} or
+\code{SURFACED} particle's position ($z = 0$ for slicks, $z$ for droplets). Preflight inspects the
+\code{units} attribute of \conf{temp\_var} through \fn{seawater.temp\_offset} (\srcfile{api/seawater.py}),
+accepting only the three kelvin spellings (\code{K}, \code{kelvin}, \code{Kelvin}, offset
+$\Delta T_{\mathrm{off}} = \SI{273.15}{\kelvin}$) and eight Celsius spellings (\code{degC}, \code{deg\_C},
+\code{degree\_C}, \code{degree\_Celsius}, \code{degrees\_Celsius}, \code{celsius}, \code{Celsius}, \code{C},
+offset $\Delta T_{\mathrm{off}} = 0$) and refusing missing or unrecognized units.
+
+A sample is declared usable by \fn{seawater.ts\_valid} when both variables were sampled validly and
+salinity is non-negative:
+\begin{equation}\label{eq:oil-tsvalid}
+  \mathrm{ts\_ok} = (\text{temp\_ok} \ne 0) \;\land\; (\text{salt\_ok} \ne 0) \;\land\; (S \ge 0).
+\end{equation}
+On usable samples, $T = T_{\mathrm{raw}} - \Delta T_{\mathrm{off}}$ and $S$ enter \fn{seawater.state},
+which computes in-situ seawater density $\rho_w$ (\si{\kilogram\per\cubic\metre}) and kinematic viscosity
+$\nu$ (\si{\metre\squared\per\second}) under \conf{data.ts\_convention}:
+\begin{itemize}[leftmargin=1.5em]
+  \item Under \code{eos80} (default), $T$ is potential temperature $\theta$ and $S$ is practical salinity,
+    converted to Reference Salinity $S_A = \max(S \cdot 35.16504/35,\, 0)$ and Conservative Temperature
+    $\Theta = \mathrm{ct\_from\_pt}(S_A, \theta)$.
+  \item Under \code{teos10}, $T$ is Conservative Temperature $\Theta$ and $S$ is Absolute Salinity
+    $S_A = \max(S, 0)$; potential temperature $\theta$ is recovered for the viscosity correlation by two
+    fixed-point iterations from $\theta^{(0)} = \Theta$ (maximum error $\SI{4.4e-3}{\kelvin}$).
+\end{itemize}
+In both branches, specific volume $v(S_A, \Theta, p)$ is evaluated by the 75-term TEOS-10 polynomial of
+\citet{roquet2015accurate} with Boussinesq hydrostatic pressure $p\;[\mathrm{dbar}] = z\;[\si{\metre}]$,
+giving $\rho_w = 1/v$, and dynamic viscosity $\mu_w(\theta, S_A)$ follows \citet[Eqs.~22--23]{sharqawy2010thermophysical}
+(fitted on \SIrange{0}{180}{\celsius} and extrapolated smoothly below \SI{0}{\celsius}), giving
+$\nu = \mu_w / \rho_w$.
+
+For a droplet near the bed the sample ends at the last wet layer (\cref{sec:samp-modules}).
+When $\mathrm{ts\_ok}$ is false, \fn{\_water} substitutes finite stand-in values ($T_{\mathrm{safe}} =
+\SI{10}{\celsius}$, $S_{\mathrm{safe}} = 35$) solely to keep arithmetic finite; the caller then sets the
+entrainment rate $Q = 0$ and droplet rise speed $w = 0$, keeps \code{oil\_f\_evap}, \code{oil\_rho}, and
+\code{oil\_mu} unchanged bit for bit, and increments \code{oil\_n\_ts\_invalid} by~$1$ for every
+\code{SURFACED} or \code{ALIVE} particle. Because \fn{Oil.reads\_ts\_convention()} returns \code{True},
+changing \conf{data.ts\_convention} between \code{eos80} and \code{teos10} across resumed legs or merged
+statistics stores is refused.
+
+% ---------------------------------------------------------------------
+\subsection{Evaporation}\label{sec:oil-evap}
+
+Evaporation acts exclusively on \code{SURFACED} slicks with a usable temperature and salinity sample;
+submerged \code{ALIVE} droplets and all immobile or terminal particles retain \code{oil\_f\_evap} bit for
+bit. Whenever \conf{evaporation} is not \code{none}, the maximum evaporable mass fraction
+$f_{\max} \in (0, 1]$ (\conf{f\_max}) is mandatory because it has no universal default across oil types.
+
+\paragraph{Logarithmic law (\code{fingas\_log}, default).}
+Following \citet{fingas2004modeling}, oil evaporation is treated
+as non-boundary-layer-regulated and therefore independent of wind speed, governed by water temperature
+$T$ (\si{\celsius}) and the mass percentage distilled at \SI{180}{\celsius}, $\%D \in [0, 100]$
+(\conf{pct\_d}, or derived from an oil record's mass-fraction distillation cuts):
+\begin{equation}\label{eq:oil-fingas-B}
+  B(T) = \frac{0.165\,\%D + 0.045\,(T - 15)}{100}.
+\end{equation}
+The law at constant temperature is $F(t) = B\ln(1 + t/\SI{60}{\second})$. The form below, in which each
+step continues from the present evaporated fraction $F_n$ without an exposure clock, is KELP's own choice
+and not part of the published law; it also handles a changing temperature without unphysical condensation
+(\fn{\_fingas}):
+\begin{equation}\label{eq:oil-fingas-step}
+  F_{n+1} = \begin{cases}
+    \min\!\left(\,F_n + B(T)\ln\!\left(1 + \dfrac{\dt}{60}\exp\!\left(-\dfrac{F_n}{B(T)}\right)\right),\; f_{\max}\right), & B(T) > 0, \\[2ex]
+    F_n, & B(T) \le 0,
+  \end{cases}
+\end{equation}
+where $\dt$ is in seconds. At constant temperature with $B > 0$ and $F < f_{\max}$, successive steps of
+\cref{eq:oil-fingas-step} telescope algebraically to the exact analytical solution
+$F(t) = B\ln(1 + t/60)$ regardless of step size $\dt$ or intermediate pauses while the parcel is submerged.
+When water cools enough that $B(T) \le 0$ (for example, heavy oil with $\%D = 5$ at $T = \SI{-4}{\celsius}$),
+$F$ stays constant without advancing an artificial age.
+
+\paragraph{Wind-driven law (\code{medslik}).}
+Following MEDSLIK-II \citep[Eqs.~B2--B4 and Table~2]{dedominicis2013medslik}, after
+\citet{mackay1973evaporation} and \citet{reed1989physical}, evaporation obeys the ordinary differential equation
+\begin{equation}\label{eq:oil-medslik-ode}
+  \frac{\dd F}{\dd t} = k\,(1 - F)\,e^{-12 F},
+\end{equation}
+with rate constant $k$ (\si{\per\second}) determined by the 10-m wind speed $U_{10} = \sqrt{u_{10}^2 +
+v_{10}^2}$ (\si{\metre\per\second}, converted to \si{\kilo\metre\per\hour} via $3.6\,U_{10}$), initial
+vapour pressure $p_0 > 0$ ($\mathrm{bar}$, \conf{p0\_bar}), and slick thickness $h_{\mathrm{film}} > 0$
+(\si{\metre}, \conf{film\_m}):
+\begin{equation}\label{eq:oil-medslik-k}
+  k = \frac{8\times 10^{-4}\,(3.6\,U_{10})^{0.78}}{h_{\mathrm{film}}}\;
+      \frac{p_0\,V_{\mathrm{mol}}}{R\,(T + 273.15)},
+\end{equation}
+where $V_{\mathrm{mol}} = \SI{2.0e-4}{\cubic\metre\per\mole}$ (\code{MED\_VMOL}) and
+$R = 8.2\times 10^{-5}\,\mathrm{bar\,m^3\,mol^{-1}\,K^{-1}}$ (\code{MED\_R}).
+
+Because \cref{eq:oil-medslik-ode} is stiff for thin sheens (large $k$), \fn{\_medslik} transforms to
+$y = \exp(12 F)$, for which $\dd y/\dd t = k\,(12 - \ln y)$, and integrates four fixed classic RK4
+sub-steps of length $h = \dt / 4$ (\code{MEDSLIK\_N\_SUB = 4}) with non-negative clamped slopes
+$k_j = k\,\max(12 - \ln y_j, 0)$, then updates
+\begin{equation}\label{eq:oil-medslik-step}
+  F_{n+1} = \min\!\left(F_n + \frac{\ln y^{(4)} - \ln y^{(0)}}{12},\; f_{\max}\right).
+\end{equation}
+Clamping each stage slope at zero guarantees monotonicity and ensures that even extreme rates ($k \sim
+10^{300}\,\si{\per\second}$) terminate cleanly at $f_{\max}$ without overshooting or producing NaN.
+Unlike \cref{eq:oil-fingas-step}, \cref{eq:oil-medslik-step} is a fourth-order numerical approximation to
+the exact solution (in terms of the exponential integral $E_1$) of \cref{eq:oil-medslik-ode}; at $\dt =
+\SI{3600}{\second}$ over five days at $U_{10} = \SI{5}{\metre\per\second}$, $T = \SI{15}{\celsius}$,
+$p_0 = 0.05\,\mathrm{bar}$, and $h_{\mathrm{film}} = \SI{0.02}{\metre}$, the maximum error is $2.923\times
+10^{-6}$ (\cref{sec:oil-validation}). In calm wind ($U_{10} = 0$) or when either wind component is missing,
+$F$ keeps its exact bits.
+
+\paragraph{Disabled evaporation (\code{none}).}
+Both \code{oil\_f\_evap} and \code{oil\_mass\_evap} remain~$0$, and \conf{f\_max} is not required.
+
+% ---------------------------------------------------------------------
+\subsection{Sea state from wave forcing or wind and fetch}\label{sec:oil-seastate}
+
+Breaking-wave entrainment requires the significant wave height $H_s$ (\si{\metre}) and a wave period $T_p$
+(\si{\second}) at step start. Two sources are selected by \conf{sea\_state}:
+\begin{itemize}[leftmargin=1.5em]
+  \item \code{waves} (default): reads \code{hs} and the period role named by \conf{period\_kind}
+    (\code{tp} default, \code{tm02}, or \code{tm01}, recorded in \code{oil\_wave\_period\_role} without
+    period conversion) from \conf{waves\_stream} at $t_n$. A sample is accepted by \fn{\_sea\_state} only
+    when both flags are non-zero, both values are finite, $0 \le H_s \le \SI{100}{\metre}$, and
+    $T_p \ge \SI{0.1}{\second}$. Invalid samples set \code{oil\_sea\_ok} $= 0$ and substitute the calm pair
+    $(0\,\si{\metre}, 1\,\si{\second})$.
+  \item \code{jonswap\_from\_wind}: computes a fetch-limited sea state from the step-start wind speed
+    $U_{10}$ and configured fetch $X = \conf{fetch\_m}$ (default \SI{170000}{\metre}) using the
+    \citet{carter1982prediction} JONSWAP relations as adopted by \citet{nordam2019random}:
+    \begin{equation}\label{eq:oil-jonswap}
+      x = \frac{g X}{U^2}, \qquad
+      H_s = \min\!\left(0.243,\; 0.0016\sqrt{x}\right)\frac{U^2}{g}, \qquad
+      T_p = \min\!\left(8.134,\; 0.286\,x^{1/3}\right)\frac{U}{g},
+    \end{equation}
+    where $U = \max(U_{10}, \SI{1e-3}{\metre\per\second})$ for $U_{10} > 0$, and $(H_s, T_p) =
+    (0\,\si{\metre}, 1\,\si{\second})$ for $U_{10} \le 0$. The caps $0.243$ and $8.134$ represent the fully
+    developed Pierson--Moskowitz limit. When the wind sample itself is missing under
+    \code{jonswap\_from\_wind}, \fn{\_step} sets $U_{10} = 0$, so \fn{\_sea\_state} returns the calm
+    pair with \code{oil\_sea\_ok} $= 1$; the missing wind is recorded solely in \code{oil\_n\_wind\_invalid}
+    (not double-counted in \code{oil\_n\_sea\_state\_invalid}), while the gate \code{wind\_ok} sets $Q = 0$.
+    The limit $T_p \ge \SI{0.1}{\second}$ holds for the computed sea too: in a wind above zero but below about
+    \SI{0.12}{\metre\per\second} the period is shorter, so the calm pair is used and the step counts as one
+    without a usable sea state ($Q$ is~$0$ in either case).
+\end{itemize}
+The \code{jonswap\_from\_wind} sea-state option feeds entrainment only; it never supplies wave forcing to
+\conf{modules.stokes}.
+
+% ---------------------------------------------------------------------
+\subsection{Breaking-wave entrainment, intrusion depth, and droplet size}\label{sec:oil-entrainment}
+
+In 3-D runs with \conf{vertical: true} and \conf{entrainment: true}, breaking waves entrain \code{SURFACED}
+slicks into subsurface \code{ALIVE} droplets in three linked steps.
+
+\paragraph{Entrainment rate and characteristic diameters (Stage~2).}
+Following \citet{li2017algorithm} as cast in \citet[Eqs.~1--6 and 12]{rohrs2018effect}, for oil lighter
+than seawater ($\rho_w > \rho_o$) with usable seawater, wind, and sea-state samples, \fn{\_li\_rate}
+evaluates the Rayleigh--Taylor maximum stable droplet diameter $d_o$ (\si{\metre}), the Weber number
+$\mathrm{We}$, the Ohnesorge number $\mathrm{Oh}$, the breaking-wave frequency $F_{\mathrm{bw}}$
+(\si{\per\second}), the entrainment rate $Q$ (\si{\per\second}), and the volume median droplet diameter
+$d_{V50}$ (\si{\metre}):
+\begin{align}
+  d_o &= 4\sqrt{\frac{\sigma_{ow}}{(\rho_w - \rho_o)\,g}}, \qquad
+  \mathrm{We} = \frac{\rho_w g H_s d_o}{\sigma_{ow}}, \qquad
+  \mathrm{Oh} = \frac{\mu_o}{\sqrt{\rho_o \sigma_{ow} d_o}}, \label{eq:oil-li-dimless} \\
+  F_{\mathrm{bw}} &= \begin{cases}
+    0.032\,\dfrac{U_{10} - 5}{T_p}, & U_{10} > \SI{5}{\metre\per\second}, \\[1.5ex]
+    0, & U_{10} \le \SI{5}{\metre\per\second},
+  \end{cases} \label{eq:oil-fbw} \\
+  Q &= 4.604\times 10^{-10}\,\mathrm{We}^{1.805}\,\mathrm{Oh}^{-1.023}\,F_{\mathrm{bw}}, \label{eq:oil-Q} \\
+  d_{V50} &= \begin{cases}
+    d_o \cdot 1.791\,(1 + 10\,\mathrm{Oh})^{0.460}\,\mathrm{We}^{-0.518}, & \mathrm{We} > 0, \\
+    d_o, & \mathrm{We} = 0.
+  \end{cases} \label{eq:oil-d50}
+\end{align}
+Here $\sigma_{ow}$ (\si{\newton\per\metre}) is the oil--water interfacial tension and $(\rho_o, \mu_o)$ are
+either the fixed properties or the step-start weathered properties from the oil record. If $\rho_o \ge
+\rho_w$ on a \code{SURFACED} particle with usable $T$ and $S$, $Q$ is set to~$0$, finite stand-in diameters
+are stored, and \code{oil\_n\_not\_lighter} increments by~$1$. Notice that \cref{eq:oil-fbw} yields zero
+entrainment at or below $U_{10} = \SI{5}{\metre\per\second}$ (the whitecapping threshold), and that
+\cref{eq:oil-li-dimless} uses seawater density $\rho_w$ in $\mathrm{We}$ and oil density $\rho_o$ in
+$\mathrm{Oh}$.
+
+\paragraph{Stochastic event and intrusion depth (Stage~6, \code{post\_step}).}
+After horizontal advection, vertical column motion, periodic folding, and the beaching hook,
+\fn{oil\_entrain} (or \fn{oil\_entrain\_ice} when \conf{ice\_ramp: true}) tests positive ownership and
+post-release eligibility,
+\begin{equation}\label{eq:oil-owned}
+  \mathrm{owned} = (s_0 = 6) \;\land\; (r_0 = 3) \;\land\; (g > g_{\mathrm{rel}}),
+\end{equation}
+and computes the per-step entrainment probability from the constant-hazard Poisson survival law over
+$\dt$ \citep[Eq.~6]{rohrs2018effect}:
+\begin{equation}\label{eq:oil-entrain-p}
+  p = 1 - \exp(-Q\,\omega\,\dt), \qquad
+  \omega = \begin{cases}
+    1, & \conf{ice\_ramp: false} \text{ or } \text{ice\_conc\_ok} = 0, \\
+    \operatorname{clip}(1 - A_{\mathrm{end}}, 0, 1), & \conf{ice\_ramp: true} \text{ and } \text{ice\_conc\_ok} \ne 0,
+  \end{cases}
+\end{equation}
+where $A_{\mathrm{end}}$ is the step-end ice concentration at the particle's post-step position. Placing
+the open-water factor $\omega = 1 - A_{\mathrm{end}}$ inside the exponential reduces the hazard rate $Q$
+linearly with ice cover (rather than scaling $p$ directly), ensuring $p \to 0$ continuously under full ice
+and matching the continuous-time rate $\omega Q$ exactly when $Q$ and $A$ are constant over the step.
+
+Drawing $(u_1, u_2)$ from stream \code{entrain} (\cref{sec:oil-rng}), the kernel proposes
+$(\code{ALIVE}, \code{NONE}, z_{\mathrm{new}})$ wherever $\mathrm{owned} \land (u_1 < p)$ (strict
+inequality; $u_1 = p$ does not fire) and \code{NO\_CHANGE} otherwise. The intrusion depth is drawn
+uniformly across the \citet{delvigne1988natural} wave-intrusion band $[1.15\,H_s, 1.85\,H_s]$
+\citep[Eq.~19]{nordam2023comparison}, clipped to the end-of-step wet column $[z_{\mathrm{top}},
+z_{\mathrm{bot}}]$:
+\begin{equation}\label{eq:oil-intrusion}
+  d_1' = \operatorname{clip}(1.15\,H_s,\, z_{\mathrm{top}},\, z_{\mathrm{bot}}), \qquad
+  d_2' = \operatorname{clip}(1.85\,H_s,\, d_1',\, z_{\mathrm{bot}}), \qquad
+  z_{\mathrm{new}} = d_1' + (d_2' - d_1')\,u_2.
+\end{equation}
+In water shallower than $1.15\,H_s$, both endpoints clip to $z_{\mathrm{bot}}$ and the droplet enters at
+the bed. Because \fn{resolve\_state} ranks \code{BEACHED}~(rank~4) and \code{OUTSIDE}~(rank~7) above
+\code{ALIVE}~(rank~1), a slick that beaches or exits during the same step never entrains.
+
+\paragraph{Droplet diameter (Stage~7b, \code{post\_resolve}).}
+Whenever a slick parcel's entrainment proposal wins --- i.e., $(s_0 = 6) \land (r_0 = 3) \land
+(s_{\mathrm{res}} = 1)$ --- \fn{\_droplet} draws one standard normal variate $Z$ from the independent
+stream \code{droplet\_d} and assigns a log-normal droplet diameter \citep{rohrs2018effect,nordam2019random}:
+\begin{equation}\label{eq:oil-droplet-d}
+  d = \operatorname{clip}\!\bigl(\exp(\ln d_{V50} + \sigma_{\ln} Z),\; \SI{1e-6}{\metre},\; d_o\bigr),
+  \qquad \sigma_{\ln} = \sigma_{\log 10}\ln 10,
+\end{equation}
+where $\sigma_{\log 10} = \conf{sigma\_log10} \in [0.1, 1]$ (default~$0.4$). While the droplet remains
+\code{ALIVE}, \code{oil\_d} is preserved unchanged; whenever the resolved status is not \code{ALIVE}
+(including resurfacing, stranding, or exit), \code{oil\_d} is reset to~$0$.
+
+\paragraph{Outer-step residence bias.}
+Because entrainment is decided once per outer step $\dt$ rather than inside the vertical sub-step loop, and
+because \cref{eq:oil-owned} enforces at least one step-start in \code{SURFACED} before entrainment can
+fire, the physical time a parcel spends in the surface slick is biased high relative to the continuous-time
+exponential lifetime $\tau = 1/Q$. A droplet that resurfaces partway through an outer step --- leaving an
+average remaining fraction $\bar{\theta} \in [0, 1]$ of that step at the surface --- cannot entrain until
+at least the end of the next step, and geometric waiting with probability $p = 1 - e^{-\dt/\tau}$ has mean
+$1/p = \tau/\dt + \tfrac{1}{2} + O(\dt/\tau)$ steps. The total relative surface-residence bias is therefore
+approximately
+\begin{equation}\label{eq:oil-res-bias}
+  \frac{\mathbb{E}[T_{\mathrm{surf}}] - \tau}{\tau} \approx
+  \left(\tfrac{1}{2} + \bar{\theta}\right)\frac{\dt}{\tau} \in
+  \left[\tfrac{1}{2},\; \tfrac{3}{2}\right]\frac{\dt}{\tau}.
+\end{equation}
+Shortening \conf{dt\_vert\_s} refines droplet rise but does not reduce \cref{eq:oil-res-bias}. For a slick in a
+wind of \SI{10}{m\,s^{-1}} and waves of \SI{2}{m} ($\tau = \SI{220}{s}$) the oil evaporated after one day exceeds that
+of $\dt = 0.03\,\tau$ by \SI{5}{\percent} at $\dt = 0.3\,\tau$, by \SI{16}{\percent} at $\tau$, by
+\SI{22}{\percent} at $1.4\,\tau$ and by \SI{47}{\percent} at $4\,\tau$. Users should therefore keep
+$\dt \le 0.3\,\tau$ at the highest wind speeds of interest. The run prints the smallest $\tau$ it met beside $\dt$ at
+its end and warns when more than \SI{1}{\percent} of the steps with entrainment were longer
+(\fn{\_EntrainmentWatch}); with \conf{ice\_ramp} it is the scale under the ice, $1/(Q\,(1-A))$, and a slick in full
+ice has none; the global attribute \code{oil\_entrainment\_caveat} states the rule.
+
+% ---------------------------------------------------------------------
+\subsection{Buoyant droplet rise}\label{sec:oil-rise}
+
+For each \code{ALIVE} droplet with usable $T$ and $S$, Stage~2 computes the vertical velocity
+\code{oil\_w} (\si{\metre\per\second}, positive down) from the relative excess density
+$\Delta = (\rho_o - \rho_w)/\rho_w$ (\fn{seawater.excess\_density}), the Stokes terminal velocity
+$w_S = \Delta g d^2 / (18\nu)$ (\fn{seawater.w\_stokes}), and the Stokes Reynolds number
+$\mathrm{Re}_S = d\lvert w_S\rvert / \nu$:
+\begin{itemize}[leftmargin=1.5em]
+  \item \code{tkalich} \citep[Eq.~13]{tkalich2002vertical} (default; also \citealp[Eq.~7]{rohrs2018effect}):
+    \begin{equation}\label{eq:oil-tkalich}
+      w = \begin{cases}
+        w_S, & \mathrm{Re}_S \le 50, \\[1ex]
+        \operatorname{sgn}(\Delta)\sqrt{\dfrac{8}{3}\,g\,\lvert\Delta\rvert\,d}, & \mathrm{Re}_S > 50,
+      \end{cases}
+    \end{equation}
+    which switches from Stokes drag to a constant drag coefficient $C_D = 0.5$ at $\mathrm{Re}_S = 50$
+    (producing a slight velocity step ratio of $\sqrt{2400}/50 = 2\sqrt{6}/5 \approx 0.979796$ across the
+    switch; see \cref{sec:oil-validation}).
+  \item \code{johansen2000} \citep{johansen2000deepblow} (as written in
+    \citealp[Eqs.~8a--8b]{nordam2019random}): smooth harmonic combination of $w_1 = \lvert w_S\rvert$ and
+    the high-Reynolds asymptote $w_2 = 1.054\sqrt{d g\lvert\Delta\rvert}$,
+    \begin{equation}\label{eq:oil-johansen}
+      w = \begin{cases}
+        \operatorname{sgn}(\Delta)\,\dfrac{w_1 w_2}{w_1 + w_2}, & w_1 + w_2 > 0, \\[1.5ex]
+        0, & w_1 + w_2 = 0.
+      \end{cases}
+    \end{equation}
+\end{itemize}
+Both laws return exact~$0$ when $d = 0$ or $\rho_o = \rho_w$ without division by zero, and both return
+$w > 0$ (sinking) if a weathered or heavy oil exceeds $\rho_w$.
+
+In Stage~5, \fn{oil\_w\_term} supplies $\Delta w = \code{oil\_w}\cdot\tdir$ inside the vertical column step
+(\cref{sec:mod-column}) over at least $\max(1, \lceil\dt/\conf{dt\_vert\_s}\rceil)$
+sub-steps (the $A_z$ limits of the column step can ask for more; default $\conf{dt\_vert\_s} = \SI{60}{\second}$, combining with reflected $A_z$ kicks when
+vertical diffusion is enabled). Because \fn{Oil.boundaries()} declares \code{surface=Outcome.TO\_SURFACED}
+and \code{bottom=Outcome.CLAMP\_ALIVE} when \conf{vertical: true}, any sub-step whose unreflected vertical
+advection crosses $z_{\mathrm{top}} = 0$ clamps the droplet to $z = 0$, proposes
+(\code{SURFACED}, \code{SURFACE\_HIT}), and halts remaining sub-steps; crossing the bed clamps the droplet
+\code{ALIVE} at $z_{\mathrm{bot}}$. Holding \code{oil\_w} constant over the $N_{\mathrm{sub}}$ sub-steps
+of one outer step is exact in uniform water and a first-order splitting approximation across vertical
+stratification.
+
+% ---------------------------------------------------------------------
+\subsection{Weathering and emulsification with an oil record}\label{sec:oil-weathering}
+
+Without a record the density, viscosity and interfacial tension stay constant, while a real crude thickens
+within hours to days. For a run longer than about a day, \conf{rho\_kgm3} and \conf{mu\_pas} should therefore
+be those of the weathered oil: a thin fresh oil is kept in the water as small droplets by every sea, and it then
+evaporates too little.
+
+When \conf{record} is supplied, \fn{oil\_stage2\_v2\_surface} or \fn{oil\_stage2\_v2\_column} replaces the
+constant oil properties with temperature-, evaporation-, and emulsion-dependent density and viscosity
+(\fn{\_oil\_state}) using the record's fitted parameters $(\rho_a, \rho_b, \nu_a, \nu_k)$
+(\cref{sec:oil-records}). For \code{ALIVE} and \code{SURFACED} particles with usable $T$ and $S$, using
+$T_K = T + 273.15$ and step-start $(F_n, Y_n)$:
+\begin{align}
+  \rho_{\mathrm{oil}}(T_K) &= \rho_a + \rho_b\,T_K, \qquad
+  \mu_{\mathrm{oil}}(T_K) = \rho_{\mathrm{oil}}(T_K)\,\nu_a\exp\!\left(\frac{\nu_k}{T_K}\right), \label{eq:oil-fit-state} \\
+  \mu &= \mu_{\mathrm{oil}}(T_K)\,\exp(4\,F_n)\,\exp\!\left(\frac{2.5\,Y_n}{1 - 0.65\,Y_n}\right), \label{eq:oil-mu-weath} \\
+  \rho &= (1 - Y_n)\,\rho_{\mathrm{oil}}(T_K) + Y_n\,\rho_w. \label{eq:oil-rho-weath}
+\end{align}
+The evaporative viscosity factor $\exp(4 F)$ follows \citet[Eq.~B7]{dedominicis2013medslik} and the
+emulsion viscosity factor follows \citet{mooney1951viscosity} as written in
+\citet[Eq.~B14]{dedominicis2013medslik}. Density does not depend directly on $F_n$, changing only through
+temperature and water uptake $Y_n$. On an unusable $T$ or $S$ sample, \code{oil\_rho} and \code{oil\_mu}
+keep their previous bits unchanged.
+
+Water-in-oil emulsification (\conf{emulsification: true}, the default with a record) models water uptake
+by \code{SURFACED} slicks according to \citet{mackay1980oil} as formulated in
+\citet[Eq.~B15]{dedominicis2013medslik}:
+\begin{equation}\label{eq:oil-emul-ode}
+  \frac{\dd Y}{\dd t} = K_e\,(U_{10} + 1)^2\left(1 - \frac{Y}{y_{\max}}\right), \qquad
+  K_e = \SI{1.6e-6}{\per\second}.
+\end{equation}
+Whenever \conf{emulsification: true}, the particle is \code{SURFACED}, the step-start wind sample is usable,
+$y_{\max} > 0$, and $F_n \ge f_{\mathrm{bull}}$ (onset evaporated fraction), \fn{\_emulsify} advances $Y$
+over $\dt$ by the exact constant-wind solution of \cref{eq:oil-emul-ode}:
+\begin{equation}\label{eq:oil-emul-step}
+  Y_{n+1} = y_{\max} - (y_{\max} - Y_n)\exp\!\left(-\frac{K_e\,(U_{10} + 1)^2\,\dt}{y_{\max}}\right).
+\end{equation}
+Otherwise $Y$ keeps its exact bits. Because \cref{eq:oil-emul-step} tests step-start $F_n \ge
+f_{\mathrm{bull}}$, emulsification begins on the step after $F$ first reaches $f_{\mathrm{bull}}$.
+
+Emulsification needs a usable wind but no usable temperature or salinity: past its onset, a slick on
+a step with an unusable $T$ or $S$ sample still takes up water by \cref{eq:oil-emul-step}, while
+\code{oil\_rho}, \code{oil\_mu}, and \code{oil\_f\_evap} keep their values.
+
+The oil record's pour point $T_{\mathrm{pour}}$ (\si{\celsius}) acts purely as a diagnostic: every
+\code{SURFACED} step with usable $T$ and $S$ where $T < T_{\mathrm{pour}}$ increments
+\code{oil\_n\_below\_pour\_point} by~$1$ without arresting drift, evaporation, or entrainment.
+
+% ---------------------------------------------------------------------
+\subsection{Horizontal drift: wind drag, Stokes drift, and sea-ice field lock}\label{sec:oil-drift}
+
+Horizontal advection of oil parcels passes through the generic Runge--Kutta driver
+(\fn{generic\_step} in \srcfile{backends/numba/rk\_driver.py}), which combines ocean velocity,
+\code{velocity\_add} terms, and the field-kind sea-ice \code{velocity\_lock} at every RK stage $k$
+(\cref{tab:oil-drift}).
+
+\begin{table}[htbp]
+\centering
+\caption{Horizontal velocities that act at each RK stage by parcel status (a backward run moves with their
+negative; \srcfile{modules/oil.py},
+\srcfile{engine/velocity\_terms.py}, \srcfile{numerics/ice\_drift.py}).}
+\label{tab:oil-drift}
+\footnotesize
+\begin{tabularx}{\linewidth}{@{}l>{\raggedright\arraybackslash}p{0.15\linewidth}>{\raggedright\arraybackslash}p{0.22\linewidth}>{\raggedright\arraybackslash}p{0.16\linewidth}>{\raggedright\arraybackslash}X@{}}
+\toprule
+Status & Ocean current & Wind drag (\conf{oil}) & Stokes (\conf{stokes}) & Ice lock (\conf{ice\_ramp: true}) \\
+\midrule
+\code{SURFACED} & $\mathbf{u}_{\mathrm{oc}}(z=0)$ & $\alpha_w\,\mathbf{U}_{10}$ & $\mathbf{u}_s(z=0)$ & $\alpha = \operatorname{clip}((A - 0.3)/0.5, 0, 1)$ \\
+\code{ALIVE} & $\mathbf{u}_{\mathrm{oc}}(z)$ & $+0.0$ & $\mathbf{u}_s(z)$ & none ($\alpha = 0$) \\
+\code{BEACHED}, terminal & none & none & none & none \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\paragraph{Wind drag (\code{velocity\_add}).}
+Whenever the effective windage $\alpha_w > 0$, \fn{oil\_wind\_drag} adds
+\begin{equation}\label{eq:oil-wind-drag}
+  (\Delta u, \Delta v) = \begin{cases}
+    \tdir\,\alpha_w\,(u_{10}, v_{10}), & \text{status} = 6 \;\land\; \text{u10\_ok} \ne 0 \;\land\; \text{v10\_ok} \ne 0, \\
+    (+0.0, +0.0), & \text{otherwise},
+  \end{cases}
+\end{equation}
+and returns $\mathrm{fail} = 1$ solely when $\text{status} = 6$ and either wind component is missing.
+Because \fn{stage\_guard} (\srcfile{numerics/stream\_sampling.py}) preserves the ocean velocity bit for bit
+whenever the summed additive term equals~$0$, droplets (\code{ALIVE}) suffer zero floating-point
+perturbation and never fail on missing wind. When \conf{windage} is omitted, \fn{Oil.\_drag} selects
+$\alpha_w = 0.02$ if \conf{modules.stokes} is active and $\alpha_w = 0.03$ otherwise
+\citetext{\citealp[pp.~1585--1586]{rohrs2018effect}; \citealp{reed1994role}}. Pairing \conf{oil} with \conf{stokes}
+(\conf{source: waves}) and an explicit \conf{windage} requires \conf{stokes\_attribution}
+(\code{fitted\_with\_stokes}, \code{fitted\_without\_stokes}, or \code{unknown}) to document whether the
+chosen empirical drag already absorbs Stokes drift; setting \conf{stokes\_attribution} without \conf{stokes}
+is refused, as is \conf{stokes} with \conf{source: wind\_fraction}.
+
+\paragraph{Sea-ice velocity ramp (\code{velocity\_lock}, \code{vel\_lock\_kind = "field"}).}
+When \conf{ice\_ramp: true}, \conf{oil} declares a field-kind velocity lock (\fn{oil\_ice\_lock}) on
+\code{statuses = ("SURFACED",)} driven by a mesh-native \conf{ice\_stream} (\code{fesom2} or
+\code{healpix}). At every RK stage $k$, \fn{stage\_field\_lock} (\srcfile{engine/velocity\_terms.py}) calls
+\fn{\_stream\_masked\_stage} (\srcfile{numerics/ice\_drift.py}) for every active \code{SURFACED} particle
+regardless of the ocean verdict: one mesh containment evaluates both the barycentric ice concentration $A_k$
+(over nodes with finite concentration) and the concentration-masked barycentric ice velocity
+$\mathbf{u}_{\mathrm{ice},k}$ (over nodes with $A \ge 0.01$, renormalised). \fn{oil\_ice\_lock} then
+computes the ice-drift share of \citet{nordam2019arctic}:
+\begin{equation}\label{eq:oil-ice-alpha}
+  \alpha_k = \begin{cases}
+    \operatorname{clip}\!\left(\dfrac{A_k - 0.3}{0.5},\; 0,\; 1\right), &
+      \text{conc\_ok} \ne 0 \;\land\; \text{uv\_ok} \ne 0, \\[1.5ex]
+    +0.0, & \text{otherwise}.
+  \end{cases}
+\end{equation}
+Free drift holds up to $A = 0.3$, linear blending spans $0.3 < A < 0.8$, and full ice lock holds for
+$A \ge 0.8$. Letting $\mathbf{u}_w = \mathbf{u}_{\mathrm{oc}} + \Delta\mathbf{u}_{\mathrm{wind}} +
+\Delta\mathbf{u}_{\mathrm{Stokes}}$ denote the post-guard water-side stage velocity with verdict
+$\mathrm{ok}_w$, \fn{\_field\_lock\_select} (\srcfile{numerics/ice\_drift.py}) forms the stage velocity
+and verdict as
+\begin{equation}\label{eq:oil-ice-blend}
+  (\mathbf{u}_{\mathrm{stage}}, \mathrm{ok}_{\mathrm{stage}}) = \begin{cases}
+    (\mathbf{u}_w,\; \mathrm{ok}_w), & \alpha_k = 0 \quad (\text{bit for bit}), \\
+    \bigl((1 - \alpha_k)\,\mathbf{u}_w + \alpha_k\,\mathbf{u}_{\mathrm{ice},k},\;
+      \mathrm{ok}_w \land \mathrm{ok}_{\mathrm{lock}}\bigr), & 0 < \alpha_k < 1, \\
+    (\mathbf{u}_{\mathrm{ice},k},\; \mathrm{ok}_{\mathrm{lock}}), & \alpha_k = 1.
+  \end{cases}
+\end{equation}
+Two physical consequences follow directly from \cref{eq:oil-ice-blend}. First, wind drag and Stokes drift
+both sit inside the open-water factor $(1 - \alpha_k)$ and vanish smoothly as ice cover approaches $80\%$.
+Second, at $\alpha_k = 1$, the slick moves purely with the ice velocity and neither a dry ocean mask nor a
+missing wind sample fails the stage, whereas at $\alpha_k = 0$ (including missing ice samples or an
+all-masked ice velocity stencil) the water-side velocity survives bit for bit. Horizontal turbulent
+diffusivity $K_h$ is left unscaled in ice (\code{oil\_kh\_scale = 1.0}): multiplying $K_h$ by a spatially
+varying factor $(1 - \alpha)$ without adding the corresponding $K_h\nabla(1 - \alpha)$ drift would violate
+the well-mixed condition, and KELP does not compute gradients of a field-lock share.
+
+% ---------------------------------------------------------------------
+\subsection{Processes omitted from this version}\label{sec:oil-omitted}
+
+Oceanographers evaluating model scope should note that \conf{modules.oil} deliberately omits:
+\begin{itemize}[leftmargin=1.5em]
+  \item multi-component or pseudo-component evaporation, boiling-point cuts during weathering, and direct
+    changes in oil density caused by evaporation;
+  \item subsurface releases and blowout plume dynamics (all seed rows must have $z = 0$);
+  \item slick spreading, dynamic slick-thickness evolution, and thickness-dependent droplet-size laws;
+  \item shoreline oil-holding capacity and tidal refloating of stranded oil;
+  \item dissolution, biodegradation, photo-oxidation, oil--mineral aggregation, and encapsulation into
+    growing sea ice;
+  \item the hindrance of evaporation by sea ice or snow: neither evaporation law reads the ice concentration, so
+    the evaporated mass of a slick in closed ice is an upper limit;
+  \item mechanical solidification below the pour point (diagnostic counter only).
+\end{itemize}
+
+\codeanchor{\fn{\_water}, \fn{\_fingas}, \fn{\_medslik\_rate}, \fn{\_medslik}, \fn{\_evaporation},
+\fn{\_sea\_state}, \fn{\_li\_rate}, \fn{\_rise}, \fn{\_step}, \fn{\_stage2\_v1}, \fn{\_stage2\_v2}, \fn{oil\_wind\_drag},
+\fn{oil\_ice\_lock}, \fn{oil\_w\_term}, \fn{\_entrain}, \fn{\_droplet}, \fn{\_oil\_state}, \fn{\_emulsify}
+(\srcfile{modules/oil.py}); \fn{state}, \fn{ts\_valid}, \fn{excess\_density}, \fn{w\_stokes},
+\fn{temp\_offset} (\srcfile{api/seawater.py}); \fn{stage\_terms}, \fn{stage\_field\_lock}
+(\srcfile{engine/velocity\_terms.py}); \fn{\_stream\_masked\_stage}, \fn{\_field\_alpha\_rule},
+\fn{\_field\_lock\_select} (\srcfile{numerics/ice\_drift.py}).}
+
+% =====================================================================
+\section{Integer-Quanta Mass Budget and Statistics Weights}\label{sec:oil-mass}
+
+Floating-point summation over millions of particles is non-associative, so naive \code{float64} mass sums
+vary slightly with thread scheduling, shard splitting, and reduction order, while independent per-step
+rounding of small evaporative losses drifts systematically over long runs. KELP eliminates both errors by
+representing every oil parcel's mass as an exact integer multiple of a configured mass quantum
+$q = \conf{mass\_quantum\_kg}$ (\si{\kilogram}, defaulting to $M_{\max}\cdot 2^{-24}$ where
+$M_{\max} = \conf{mass\_max\_kg}$).
+
+\subsection{Quantised release, evaporation, and exact round-trip bounds}\label{sec:oil-quanta}
+
+Mass tracking proceeds through three steps:
+\begin{enumerate}[leftmargin=1.5em]
+  \item \emph{Pre-release allocation.} Because \code{oil\_mass} declares
+    \code{initial\_from="seed\_weight"}, every slot (including \code{NOT\_RELEASED} particles) receives its
+    fifth-column release mass $m_0$ from \conf{data.inicloud} when a weight column is present (requiring
+    explicit \conf{mass\_max\_kg} so every shard uses the same default quantum $q$), or
+    $\min(\conf{particle\_mass\_kg}, M_{\max})$ otherwise (where $M_{\max}$ defaults to
+    \conf{particle\_mass\_kg}). Preflight (\fn{Oil.\_check\_masses}) refuses any release mass that is
+    non-finite, $\le 0$, greater than $M_{\max}$, rounds to $0$ quanta, or exceeds $M_{\max}$ after
+    rounding to whole quanta.
+  \item \emph{Release quantisation (\code{init\_particles}).} At release, \fn{oil\_init\_q0} computes
+    \begin{equation}\label{eq:oil-q0}
+      Q_0 = \operatorname{rint}\!\left(\frac{m_0}{q}\right) \in \mathbb{Z}_{>0}, \qquad
+      m_{\mathrm{rel}} = Q_0\,q,
+    \end{equation}
+    where \fn{ops.rint} performs IEEE~754 round-to-nearest-even (matching \fn{np.rint} bit for bit;
+    \cref{sec:oil-validation}). \fn{InitStep.\_cast\_int64} verifies on the host that every released value
+    is integral with $\lvert Q_0\rvert \le 2^{53}$ before casting into the internal \code{int64} array
+    \code{oil\_q0}, and \fn{oil\_init\_mass} sets \code{oil\_mass} $= Q_0\,q$ bit for bit.
+  \item \emph{Per-step evaporated quanta (Stage~2, \code{SURFACED} only).} After updating $F_{n+1}$,
+    \fn{\_masses} computes the cumulative evaporated quanta directly from $F_{n+1}$:
+    \begin{equation}\label{eq:oil-masses}
+      E_{n+1} = \min\!\left(\lfloor Q_0\,F_{n+1} + \tfrac{1}{2}\rfloor,\; Q_0\right), \qquad
+      m_{n+1} = (Q_0 - E_{n+1})\,q, \qquad
+      m_{\mathrm{evap},n+1} = E_{n+1}\,q.
+    \end{equation}
+    Computing $E_{n+1}$ from the cumulative fraction $F_{n+1}$ rather than summing rounded per-step
+    increments prevents stagnation during slow late-stage evaporation (for example, over 500 steps of
+    \SI{600}{\second} with $\%D = 5$, \SI{15}{\celsius}, and $Q_0 = 1\,000$, cumulative quantisation reaches 70~quanta whereas
+    summing rounded increments stalls at 43~quanta; \fn{test\_slow\_late\_stage} in
+    \srcfile{tests/test\_oil\_mass.py}).
+    The upper guard $\min(\dots, Q_0)$ prevents $E_{n+1} = Q_0 + 1$ when $Q_0 = 2^{52} + 1$ and $F = 1$
+    (where float64 rounds $Q_0 + 0.5$ up to $Q_0 + 1$), ensuring $m_{n+1} \ge 0$. The remaining
+    and the evaporated mass add up to the released mass on every particle at every step.
+\end{enumerate}
+
+For the integer quantum count to survive conversion through a \code{float64} mass and back without losing
+a unit --- i.e., $\operatorname{rint}((n\,q)/q) = n$ for every $0 \le n \le N_{\max} =
+\operatorname{rint}(M_{\max}/q)$ --- \fn{Oil.\_check\_quantum} enforces $q \ge \text{\code{sys.float\_info.min}}$
+($\approx 2.225\times 10^{-308}\,\si{\kilogram}$) and
+\begin{equation}\label{eq:oil-qbound}
+  N_{\max} < \begin{cases}
+    2^{53}, & \text{if } q \text{ is an exact power of two } (\fn{math.frexp}(q)[0] = 0.5), \\
+    2^{51}, & \text{otherwise}.
+  \end{cases}
+\end{equation}
+The bound keeps the rounding of $n\,q$ and of the division below half a quantum (\fn{test\_quantum\_bound} in
+\srcfile{tests/test\_oil\_mass.py}).
+
+\subsection{Dynamic statistics weights and computing totals from output}\label{sec:oil-stats-weights}
+
+Pairing \conf{modules.oil} with dynamic \conf{statistics.weights} (\cref{sec:stats-weights}) on
+\code{property: oil\_mass} and a weighted \code{budget} item (\cref{sec:stats-budget}) accumulates the
+exact remaining mass in every status bin (\code{not\_released}, \code{alive}, \code{beached},
+\code{outside}, \code{surfaced}, and \code{expired} when \conf{time.max\_age\_days} is set) inside the run.
+At each step end, \fn{quantise\_dynamic} (\srcfile{statistics/weights\_kernel.py}) recovers
+$q_p = \operatorname{rint}(\code{oil\_mass}_p / q)$ in \code{int64}. Preflight
+(\fn{Oil.\_check\_statistics\_weights}) refuses any run with \conf{statistics.weights.property: oil\_mass}
+whose \conf{quantum} differs from $q$, whose \conf{max} differs from $M_{\max}$, or whose \conf{units} is
+not \code{"kg"}.
+
+Because dynamic weights do not store the initial total $M_{\mathrm{tot}}$ inside the statistics store, the
+total spill mass in quanta is computed once from the seed file (or \conf{particle\_mass\_kg}):
+\begin{equation}\label{eq:oil-mtot}
+  Q_{\mathrm{tot}} = \begin{cases}
+    n_{\mathrm{pulses}} \sum_{i=1}^{P_0} \operatorname{rint}\!\left(\dfrac{w_i}{q}\right), &
+      \text{with seed weight column } w_i, \\[2ex]
+    P \cdot \operatorname{rint}\!\left(\dfrac{\conf{particle\_mass\_kg}}{q}\right), &
+      \text{without seed weight column},
+  \end{cases}
+  \qquad M_{\mathrm{tot}} = Q_{\mathrm{tot}}\,q,
+\end{equation}
+where $P_0$ is the number of rows in \conf{data.inicloud} and $P = n_{\mathrm{pulses}} P_0$ is the total
+particle count. Because \code{NOT\_RELEASED} particles carry their raw seed mass $m_0$ before release and
+\fn{quantise\_dynamic} rounds with the exact same ties-to-even rule \fn{rint}, every unreleased slot
+contributes its exact future $Q_0$ to the \code{not\_released} bin from step~$0$. For any statistics
+window $w$ covering $S_w = \code{steps\_in\_window}[w]$ sampled step ends, dividing the decoded
+\code{weight} array by $S_w$ gives the window-mean remaining oil mass per status, and the window-mean
+evaporated and released masses are
+\begin{align}
+  M_{\mathrm{evap}}(w) &= M_{\mathrm{tot}} - \frac{1}{S_w}\sum_{s} \text{weight}(w, s), \label{eq:oil-mevap-win}\\
+  M_{\mathrm{rel}}(w)  &= M_{\mathrm{tot}} - \frac{1}{S_w}\,\text{weight}(w, \text{not\_released}). \label{eq:oil-mrel-win}
+\end{align}
+In raw \code{int64} quanta from \fn{read\_generation}, $S_w Q_{\mathrm{tot}} - \sum_s \text{weight\_raw}(w, s)$
+equals the exact integer sum of evaporated quanta across all particles and sampled steps, invariant under
+thread count, shard layout, and leg restarts.
+
+With the default quantum $q = M_{\max}\cdot 2^{-24}$, the per-particle weight bound is
+$\text{max\_term} = 2^{24} = 16\,777\,216$, which gives a 64-bit overflow headroom factor of $12.726$ in a
+weighted \code{budget} for $10^7$ particles over 30~days at $\dt = \SI{600}{\second}$ (4\,320 steps) and
+$8.484$ for $3\times 10^6$ particles over 12~h at $\dt = \SI{2}{\second}$. Weighted \code{sums} items
+multiply $\text{max\_term}$ by the summed quantity's bound (for example, $6\,000\,\si{\metre}$ depth pushes
+$10^7$ particles over 10~steps to headroom $0.916$ and is refused) and may therefore require a coarser
+\conf{mass\_quantum\_kg}. Under \conf{numerics.output\_float32: true}, trajectory records store
+\code{oil\_mass} and \code{oil\_mass\_evap} in \code{float32}, whereas the simulation state, checkpoints,
+and statistics always operate in \code{float64}.
+
+\codeanchor{\fn{oil\_init\_q0}, \fn{oil\_init\_mass}, \fn{\_masses}, \fn{Oil.\_check\_quantum},
+\fn{Oil.\_check\_masses}, \fn{Oil.\_check\_statistics\_weights} (\srcfile{modules/oil.py});
+\fn{InitStep.\_cast\_int64} (\srcfile{engine/column.py}); \fn{ops.rint} (\srcfile{api/ops.py},
+\srcfile{backends/numba/ops\_numba.py}); \fn{quantise\_dynamic} (\srcfile{statistics/weights\_kernel.py}).}
+
+% =====================================================================
+\section{Counter-Based Random Draws and Reproducibility}\label{sec:oil-rng}
+
+When \conf{entrainment: true}, \conf{modules.oil} declares two independent counter-based RNG streams
+(\fn{Oil.rng\_streams()}) under \code{module\_id = 37}, evaluated through the stateless SplitMix64 hash
+chain of \srcfile{api/ops.py} (\cref{sec:mod-ops,sec:diff-rng}; \citealp{salmon2011philox,steele2014fast}):
+\begin{itemize}[leftmargin=1.5em]
+  \item \code{entrain} (stream~1, component code $\fn{comp\_code}(0, 1, 37) = 65\,573$): called inside
+    \fn{\_entrain} (\code{post\_step}) via \fn{ops.rng\_uniform\_pair} to produce the two independent
+    32-bit midpoint uniforms $(u_1, u_2) \in (0, 1)^2$ for the entrainment decision ($u_1 < p$) and the
+    uniform intrusion depth (\cref{eq:oil-intrusion}).
+  \item \code{droplet\_d} (stream~2, component code $\fn{comp\_code}(0, 2, 37) = 131\,109$): called inside
+    \fn{\_droplet} (\code{post\_resolve}) via \fn{ops.rng\_normal} (Box--Muller cosine half) to produce the
+    standard normal variate $Z$ for \cref{eq:oil-droplet-d}.
+\end{itemize}
+Using a separate stream for \code{droplet\_d} rather than reusing the hash of \code{entrain} is essential:
+Box--Muller's radius $\sqrt{-2\ln u_1}$ is a monotone function of $u_1$, so sharing one stream between the
+entrainment test $u_1 < p$ and the droplet draw would couple entrainment probability to $Z^2$ and skew the
+droplet size distribution whenever $p < 1$.
+
+Every draw is keyed on $(\text{seed}, \text{real\_id}, \text{pid}, g, \text{code})$: here
+\code{seed} is \conf{modules.oil.seed} when set (an integer in $[0, 2^{64})$) and
+\conf{numerics.diffusion.seed} otherwise, \code{real\_id} is the realization index,
+$\text{pid} = \text{particle\_offset} + i$ is the particle's global index across all shards, and $g$ is
+the global step index. Because no mutable generator state is carried between particles, threads, or steps,
+and because both component codes lie in the module-id range $\ge 32$ (strictly disjoint from
+\fn{CORE\_COMPONENTS} $\{0, 1, 10, 11\}$), the sequence of entrainments, depths, and droplet diameters is
+bit-for-bit identical across thread counts, across shards split with \srcfile{utils/split\_seeds.py}, and
+across resumed legs cut with \code{-{}-stop-every} or \code{-{}-max-wall}, while leaving horizontal and
+vertical diffusion kicks completely unaltered.
+
+\codeanchor{\fn{Oil.rng\_streams}, \fn{\_entrain}, \fn{\_droplet} (\srcfile{modules/oil.py});
+\fn{comp\_code} (\srcfile{numerics/rng.py}); \fn{rng\_uniform\_pair}, \fn{rng\_normal}
+(\srcfile{api/ops.py}, \srcfile{backends/numba/ops\_numba.py}).}
+
+% =====================================================================
+\section{Oil Record Files and Derived Parameters}\label{sec:oil-records}
+
+Rather than supplying fixed bulk constants (\conf{rho\_kgm3}, \conf{mu\_pas}, \conf{sigma\_ow}), a user
+may point \conf{modules.oil.record} at a JSON file conforming to the NOAA \code{adios\_db} schema.
+KELP does not bundle any oil record files because the redistribution licence of the public generic oil data
+collection is not settled; users must obtain an \code{adios\_db}-schema JSON record independently from the
+NOAA ADIOS Oil Database and verify its licence before use.
+
+Path resolution is handled at configuration load via \code{Oil.PATH\_KEYS = ("record",)}: a relative path
+resolves against the configuration file's directory, and a leading tilde is expanded.
+\srcfile{modules/oil\_record.py:read\_record} parses the file once with the Python standard library (no
+\code{adios\_db} installation is needed) and hashes its raw bytes with SHA-256. \fn{Oil.canonical\_config()}
+records only the base filename (\code{record}) and the 64-hex-digit digest (\code{record\_sha256}), never
+the directory path. Consequently, moving an unchanged record file to another directory resumes cleanly,
+whereas altering even a single byte of the file refuses \code{-{}-resume} with a mismatch on
+\code{modules.oil.config.record\_sha256}.
+
+\subsection{Required fields and accepted units}\label{sec:oil-rec-units}
+
+Every measurement read by \fn{derive} (\srcfile{modules/oil\_record.py}) is converted to SI units using
+the strict lookup tables \fn{UNIT\_FACTORS} and \fn{\_TO\_CELSIUS} (\cref{tab:oil-rec-units}); an
+unrecognized unit string, a non-finite value, a missing required field, or a failed fit raises
+\code{ValueError} naming the record file and the field or quantity. Values without a physical meaning are
+refused as well: a temperature at or below absolute zero, a viscosity that is not above~$0$, a fitted density
+that is not above~$0$ at the temperature of a dynamic viscosity, and an API gravity that is not above~$0$
+where the correlation for the emulsion onset needs it.
+
+\begin{table}[htbp]
+\centering
+\caption{Units accepted in an \code{adios\_db}-schema JSON oil record (\fn{UNIT\_FACTORS} and
+\fn{\_TO\_CELSIUS} in \srcfile{modules/oil\_record.py}). Unlisted units are refused.}
+\label{tab:oil-rec-units}
+\footnotesize
+\begin{tabularx}{\linewidth}{@{}l>{\raggedright\arraybackslash}p{0.22\linewidth}>{\raggedright\arraybackslash}X@{}}
+\toprule
+Quantity & Internal unit & Accepted record units and conversion \\
+\midrule
+Density & \si{\kilogram\per\cubic\metre} & \code{kg/m\textasciicircum 3} ($\times 1$), \code{g/cm\textasciicircum 3} (also with a superscript~3), \code{g/mL} ($\times 1000$). \\
+Kinematic viscosity & \si{\metre\squared\per\second} & \code{cSt} ($\times 10^{-6}$), \code{mm\textasciicircum 2/s} ($\times 10^{-6}$), \code{m\textasciicircum 2/s} ($\times 1$). \\
+Dynamic viscosity & \si{\pascal\second} & \code{cP} ($\times 10^{-3}$), \code{mPa.s}, \code{mPa s}, \code{mPas} ($\times 10^{-3}$), \code{Pa.s}, \code{Pa s}, \code{kg/(m s)} ($\times 1$). \\
+Interfacial tension & \si{\newton\per\metre} & \code{N/m} ($\times 1$), \code{mN/m} ($\times 10^{-3}$), \code{dyne/cm} ($\times 10^{-3}$). \\
+Mass / water fraction & $1$ & \code{fraction}, \code{1} ($\times 1$), \code{\%} ($\times 0.01$). \\
+Metals (Ni, V) & \si{\milli\gram\per\kilogram} & \code{ppm}, \code{mg/kg}, \si{\micro\gram\per\gram} ($\times 1$). \\
+Temperature & \si{\celsius} (fits in \si{\kelvin}) & \code{C} ($T$), \code{K} ($T - 273.15$), \code{F} ($(T - 32)/1.8$). \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\subsection{Derivation rules (\texorpdfstring{\texttt{oil\_record.py}}{oil\_record.py})}\label{sec:oil-rec-rules}
+
+Let $T_{15} = \SI{288.15}{\kelvin}$ (\SI{15}{\celsius}) and let \code{fresh = sub\_samples[0]} be the
+unweathered oil sample. From \code{metadata} (\code{product\_type}, finite \code{API}) and
+\code{fresh.physical\_properties}, \fn{derive} computes the fields of \fn{OilRecord} following the rules
+of \code{adios\_db}~1.2.7, with the stricter rule noted below:
+\begin{enumerate}[leftmargin=1.5em]
+  \item \emph{Density fit and $\rho_{15}$ (\fn{record\_density\_fit}, \fn{record\_density\_at}).}
+    With entries in \code{densities} at two or more temperatures, ordinary least squares over
+    $T_K$ gives $(\rho_a, \rho_b)$ in $\rho_{\mathrm{oil}}(T_K) = \rho_a + \rho_b T_K$. The release
+    density $\rho_{15}$ is obtained by piecewise-linear interpolation (\fn{np.interp}) across the
+    temperature-sorted density measurements at $T_{15}$, extrapolating outside the measured range from the
+    nearest endpoint with slope $\rho_b$. Most records give the density at one temperature only. The line then
+    passes through that value (the mean of several) with a usual slope by the rule of \code{adios\_db}
+    (\fn{default\_density\_slope}): $\rho_b = \SI{-0.9}{\kilogram\per\cubic\metre\per\kelvin}$ below
+    \SI{875}{\kilogram\per\cubic\metre} and $-0.8$ above for a measurement within \SI{5}{\kelvin} of
+    \SI{15}{\celsius}, and $-0.85$ for one at another temperature.
+  \item \emph{Viscosity fit and $\mu_{15}$ (\fn{\_viscosities}, \fn{record\_kvis\_fit}).}
+    If \code{dynamic\_viscosities} has strictly more entries than \code{kinematic\_viscosities}, dynamic
+    entries are divided by $\rho_a + \rho_b T_K$ at each measurement's temperature; otherwise
+    \code{kinematic\_viscosities} is used (the unused list is never parsed). Several viscosities at one temperature (for example at two shear
+    rates) are allowed: the mean per temperature must decrease from each temperature to the next, and the
+    order in the file does not matter. Least squares of $\ln\nu$ against $1/T_K$ through all measurements gives $(\ln\nu_a, \nu_k)$ in
+    $\nu(T_K) = \nu_a\exp(\nu_k/T_K)$, and $\mu_{15} = \rho_{15}\,\nu(T_{15})$. From viscosities at one
+    temperature, $\nu_k = \max(s\,\rho_{15} + i,\; m)$ with the coefficients that \code{adios\_db} fitted to the
+    oils of its database for each product type (\code{KVIS\_SLOPES}); a product type without them is refused.
+  \item \emph{Interfacial tension (\fn{record\_sigma\_ow}).}
+    Selects the entry of \code{interfacial\_tension\_seawater} nearest \SI{15}{\celsius} (a tie goes to
+    the lower temperature, the distances compared after rounding to nine decimals so that a tie in \code{F} or
+    \code{K} is one too; source \code{"oil-seawater"}); if absent, repeats on
+    \code{interfacial\_tension\_water} (\code{"oil-water"}); otherwise applies the API correlation
+    \begin{equation}\label{eq:oil-rec-sigma}
+      \sigma_{ow} = 0.001\,(39.0 - 0.2571\,\mathrm{API}) \qquad (\text{source \code{"correlation"}}).
+    \end{equation}
+  \item \emph{Maximum emulsion water content} (\fn{record\_y\_max}).
+    Across \emph{all} \code{sub\_samples}, this rule inspects \code{environmental\_behavior} for
+    \code{emulsions} entries whose
+    \code{visual\_stability} is \code{"Stable"}, \code{"Mesostable"}, or \code{"Entrained"} (ignoring
+    entries of unknown stability). If any qualifying entry provides \code{water\_content}, $y_{\max}$ is
+    their maximum (\code{"emulsion"}). Otherwise, for \code{product\_type} in
+    \code{("Crude Oil NOS", "Bitumen Blend")},
+    \begin{equation}\label{eq:oil-rec-ymax}
+      y_{\max} = \begin{cases}
+        0.9, & \mu_{15} \le \SI{0.05}{\pascal\second}, \\
+        \max\!\bigl(0.9 - 0.0952\,\ln(\mu_{15}/0.05),\; 0\bigr), & \mu_{15} > \SI{0.05}{\pascal\second},
+      \end{cases}
+      \qquad (\text{source \code{"correlation"}}),
+    \end{equation}
+    clamped strictly at~$0$ (stricter than \code{adios\_db}, which can yield negative values for very
+    viscous oils); all other product types receive $y_{\max} = 0$ (\code{"product\_type"}).
+  \item \emph{Emulsion onset fraction (\fn{record\_f\_bull}).}
+    Evaluated only when \conf{f\_bull} is omitted; with a configured \conf{f\_bull} the record's asphaltenes
+    and metals are not read. Takes the minimum \code{fraction\_evaporated} (defaulting to $0$ on \code{sub\_samples[0]} when
+    omitted) across \code{"Stable"} and \code{"Mesostable"} emulsions (\code{"emulsion"}). Otherwise,
+    non-crude product types receive $f_{\mathrm{bull}} = 1$ (\code{"product\_type"}), while crudes and
+    bitumen blends evaluate the correlation (\code{"correlation"}) from nickel and vanadium concentrations
+    $\mathrm{Ni}, \mathrm{V}$ (\si{\milli\gram\per\kilogram} in \code{bulk\_composition}), asphaltene
+    fraction $f_{\mathrm{asph}}$ (\code{SARA.asphaltenes}; a missing value counts as~$0$, as for the metals),
+    and API gravity, which must be above~$0$ here:
+    \begin{align}
+      b_0 &= \begin{cases}
+        0, & \mathrm{Ni} > 0 \;\land\; \mathrm{V} > 0 \;\land\; \mathrm{Ni} + \mathrm{V} > 15, \\
+        \operatorname{clip}\!\bigl(0.20219 - 0.168\log_{10} f_{\mathrm{asph}},\; 0,\; 0.303\bigr), & \text{else if } f_{\mathrm{asph}} > 0, \\
+        0.08, & \text{else if } \mathrm{API} < 26, \\
+        0.303, & \text{else if } \mathrm{API} > 50, \\
+        -1.038 - 0.78935\log_{10}(1/\mathrm{API}), & \text{otherwise},
+      \end{cases} \label{eq:oil-rec-b0} \\
+      T_b &= 532.98 - 3.1295\,\mathrm{API}, \qquad
+      b_1 = \operatorname{clip}\!\left(\frac{483.0 - T_b}{1356.7 - 247.36\ln\mathrm{API}},\; 0,\; 0.4\right), \label{eq:oil-rec-b1} \\
+      f_{\mathrm{bull}} &= \frac{b_0 + b_1}{2}. \label{eq:oil-rec-fbull}
+    \end{align}
+  \item \emph{Pour point (\fn{\_pour\_point}).}
+    Reads \code{pour\_point.measurement.value} in \si{\celsius}, \code{max\_value} when the record gives
+    a range without \code{value}, or \code{min\_value} alone. A record without a pour point is read; its counter stays~$0$.
+  \item \emph{Distillation percentage at \SI{180}{\celsius}.}
+    Evaluated by \fn{record\_pct\_d} \emph{only} when \conf{evaporation: fingas\_log} and \conf{pct\_d} is
+    omitted (so records with
+    volume cuts or missing cuts load cleanly whenever \conf{pct\_d} is set explicitly or another
+    evaporation law is chosen). The \code{type} field of \code{distillation\_data} must equal
+    \code{"mass fraction"} (case-insensitive; \code{"volume fraction"} is refused), and the sorted
+    $(\text{vapor\_temp}, \text{fraction})$ cuts are linearly interpolated at \SI{180}{\celsius} and
+    multiplied by $100$. If
+    \SI{180}{\celsius} lies below the first cut (above the last cut), it returns $0\%$ ($100\%$) only when
+    that endpoint fraction equals $0$ ($1$), and refuses otherwise.
+\end{enumerate}
+
+The configuration keys \conf{y\_max}, \conf{f\_bull}, and \conf{pct\_d} override the corresponding record
+values when set, recording \code{"configured"} in their \code{oil\_*\_source} global attributes.
+
+At release \code{oil\_rho} is the interpolated density $\rho_{15}$, whereas every step evaluates the
+fitted line $\rho_a + \rho_b T_K$. With three or more densities that do not lie on one line, the first step at
+\SI{15}{\celsius} therefore changes \code{oil\_rho} slightly.
+
+\codeanchor{\fn{OilRecord}, \fn{UNIT\_FACTORS}, \fn{read\_record}, \fn{derive}, \fn{record\_density\_fit},
+\fn{record\_density\_at}, \fn{record\_kvis\_fit}, \fn{record\_sigma\_ow}, \fn{record\_y\_max},
+\fn{record\_f\_bull}, \fn{record\_pct\_d} (\srcfile{modules/oil\_record.py}); \fn{Oil.PATH\_KEYS},
+\fn{Oil.canonical\_config} (\srcfile{modules/oil.py}).}
+
+% =====================================================================
+\section{Trajectory Counters, Sample Validity, and Diagnostics}\label{sec:oil-counters}
+
+Every \conf{oil} run declares nine 1-D \code{(trajectory,)} \code{int32} summary variables
+(\cref{tab:oil-counters}). They are unaffected by \conf{numerics.output\_float32: true}, persisted in
+restarts, concatenated across shards by \srcfile{utils/concat\_trajectories.py}, and summed in 64-bit
+integers by \fn{Oil.leg\_summary} for the per-leg run-log line. Counters belonging to inactive processes
+remain~$0$.
+
+\begin{table}[htbp]
+\centering
+\caption{The nine per-trajectory \code{int32} counters of \conf{modules.oil} (\srcfile{modules/oil.py}).
+Each counts particle-steps satisfying the stated condition.}
+\label{tab:oil-counters}
+\footnotesize
+\begin{tabularx}{\linewidth}{@{}l>{\raggedright\arraybackslash}p{0.14\linewidth}>{\raggedright\arraybackslash}X@{}}
+\toprule
+Variable & Hook & Increment condition (per particle-step) \\
+\midrule
+\code{oil\_n\_entrained} & \code{post\_resolve} &
+  $(s_0, r_0) = (6, 3)$ resolved to \code{ALIVE}~(1); proposals lost to beaching or exit are not counted. \\
+\code{oil\_n\_surfaced} & \code{post\_resolve} &
+  $s_0 = 1$ (\code{ALIVE}) resolved to \code{SURFACED}~(6) with \code{SURFACE\_HIT}~(3). \\
+\code{oil\_n\_beached} & \code{post\_resolve} &
+  $s_0 \in \{1, 6\}$ resolved to \code{BEACHED}~(2). \\
+\code{oil\_n\_ts\_invalid} & \code{update\_state} &
+  $s_0 \in \{1, 6\}$ with unusable primary temperature or salinity ($\neg\mathrm{ts\_ok}$). \\
+\code{oil\_n\_wind\_invalid} & \code{update\_state} &
+  $s_0 = 6$ with unusable step-start wind while a Stage-2 wind process is active (entrainment, MEDSLIK, or
+  emulsification). \\
+\code{oil\_n\_sea\_state\_invalid} & \code{post\_resolve} &
+  $s_0 = 6$ with entrainment on and \code{oil\_sea\_ok} $= 0$, subject to the ice and exit rules below. \\
+\code{oil\_n\_ice\_invalid} & \code{post\_resolve} &
+  $s_0 = 6$ with \conf{ice\_ramp: true}, resolved status $\ne \code{OUTSIDE}$, and either no valid
+  step-end ice concentration (\code{ice\_conc\_ok} $= 0$) or $A_{\mathrm{end}} > 0.3$ with an all-masked
+  step-end ice velocity stencil (\code{ice\_end\_all\_masked} $\ne 0$). \\
+\code{oil\_n\_not\_lighter} & \code{update\_state} &
+  $s_0 = 6$ with entrainment on, usable $T/S$, and $\rho_o \ge \rho_w$. \\
+\code{oil\_n\_below\_pour\_point} & \code{update\_state} &
+  $s_0 = 6$ with an oil record, usable $T/S$, and $T < T_{\mathrm{pour}}$. \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+Two diagnostic conventions in \fn{\_ice\_missing} and \fn{\_sea\_missing} (\srcfile{modules/oil.py}) are
+critical when interpreting non-zero counts in sea-ice regions:
+\begin{itemize}[leftmargin=1.5em]
+  \item \emph{Step-end ice sampling.} Both \code{oil\_n\_ice\_invalid} and \code{oil\_n\_sea\_state\_invalid}
+    inspect the ice sample evaluated at the particle's \emph{step-end} position (whereas the velocity lock
+    evaluates ice at each RK stage). In open water ($A_{\mathrm{end}} \le 0.3$), a masked ice velocity
+    stencil is normal and does not increment \code{oil\_n\_ice\_invalid}. Under sea ice
+    ($\text{ice\_conc\_ok} \ne 0$ and $A_{\mathrm{end}} > 0$), wave archives routinely mask wave height and
+    period; missing sea-state samples under ice are expected and are excluded from
+    \code{oil\_n\_sea\_state\_invalid}.
+  \item \emph{Exiting slicks with an unusable sea state.} When a slick leaves the domain
+    ($s_{\mathrm{res}} = \code{OUTSIDE}$) on a step whose step-start sea state was unusable,
+    \fn{oil\_book\_column} (without \conf{ice\_ramp}) counts the step in \code{oil\_n\_sea\_state\_invalid},
+    whereas \fn{oil\_book\_column\_ice} (with \conf{ice\_ramp: true}) gates on $s_{\mathrm{res}} \ne 3$
+    and does not count it, because an exited particle has no in-domain end position at which to test
+    whether it was in open water or under ice.
+\end{itemize}
+
+When inspected with \code{kelp info}, preflight prints a \code{modules.oil:} block summarizing the oil
+properties or derived record values and their sources, the mass quantum and maximum (in \si{\kilogram}
+and quanta, plus seed-mass range when present), active processes, and vertical sub-steps. The trajectory
+writer records the corresponding shard-invariant global attributes prefixed by \code{oil\_} (with boolean
+switches written as \code{"on"} or \code{"off"}), grouped in \cref{tab:oil-attrs}.
+
+\begin{table}[htbp]
+\centering
+\caption{Global trajectory attributes written by \fn{Oil.attributes} (\srcfile{modules/oil.py}). Boolean
+switches are written as \code{"on"} or \code{"off"}. Note that \conf{ice\_max\_interval\_d} has no
+dedicated \code{oil\_*} attribute.}
+\label{tab:oil-attrs}
+\footnotesize
+\begin{tabularx}{\linewidth}{@{}l>{\raggedright\arraybackslash}X@{}}
+\toprule
+Group & Global attributes \\
+\midrule
+Form \& evaporation &
+  \code{oil\_form}, \code{oil\_evaporation}, \code{oil\_f\_max}, \code{oil\_pct\_d},
+  \code{oil\_pct\_d\_source} (Fingas), \code{oil\_p0\_bar}, \code{oil\_film\_m} (MEDSLIK),
+  \code{oil\_temp\_offset}, \code{oil\_ts\_convention} (\code{teos10} only), \code{oil\_sigma\_ow}. \\
+\addlinespace
+Properties / record &
+  Without a record: \code{oil\_rho\_kgm3}, \code{oil\_mu\_pas}. With a record: \code{oil\_record},
+  \code{oil\_record\_sha256}, \code{oil\_record\_product\_type}, \code{oil\_record\_api},
+  \code{oil\_density\_fit}, \code{oil\_viscosity\_fit}, \code{oil\_density\_fit\_source},
+  \code{oil\_viscosity\_fit\_source}, \code{oil\_rho15}, \code{oil\_mu15},
+  \code{oil\_y\_max}, \code{oil\_y\_max\_source}, \code{oil\_f\_bull}, \code{oil\_f\_bull\_source},
+  \code{oil\_pour\_point\_c} (when the record gives one), \code{oil\_emulsification}. \\
+\addlinespace
+Column \& entrainment &
+  \code{oil\_vertical}, \code{oil\_entrainment}, \code{oil\_sea\_state}, \code{oil\_fetch\_m} or
+  \code{oil\_wave\_period\_role}, \code{oil\_sigma\_log10}, \code{oil\_rise\_law},
+  \code{oil\_dt\_vert\_s}, \code{oil\_n\_sub}, \code{oil\_entrainment\_caveat}. \\
+\addlinespace
+Drift, ice \& mass &
+  \code{oil\_windage}, \code{oil\_windage\_stokes\_attribution}, \code{oil\_ice\_ramp},
+  \code{oil\_ice\_ramp\_limits} $= (0.3, 0.8)$ and \code{oil\_kh\_scale} $= 1.0$ (with \conf{ice\_ramp}),
+  \code{oil\_mass\_quantum\_kg}, \code{oil\_mass\_max\_kg}, \code{oil\_particle\_mass\_kg} (without seed
+  weights), \code{oil\_max\_forcing\_interval\_s} (when reading wind or waves). \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\codeanchor{\fn{\_book}, \fn{\_ice\_missing}, \fn{\_sea\_missing}, \fn{oil\_book\_surface},
+\fn{oil\_book\_surface\_ice}, \fn{oil\_book\_column}, \fn{oil\_book\_column\_ice}, \fn{Oil.preflight},
+\fn{Oil.attributes}, \fn{Oil.leg\_summary} (\srcfile{modules/oil.py}).}
+
+% =====================================================================
+\section{Worked Configuration}\label{sec:oil-example}
+
+\Cref{lst:oil-config} reproduces the 3-D oil-spill template from
+\srcfile{examples/config\_oil\_3d.yaml}, which loads without an external oil record and is checked at
+load time in \srcfile{tests/test\_config\_modules.py}. It couples \conf{modules.oil}
+with \conf{modules.stokes} (\conf{source: waves}, \conf{profile: phillips}, \conf{on\_missing: zero} so
+masked waves under sea ice yield zero Stokes drift rather than failing the particle), three auxiliary
+streams (hourly \code{cf\_latlon} wind and waves plus daily \code{fesom2} sea ice), coastal beaching with
+\conf{resuspension: never}, and a daily weighted \code{budget} item tracking remaining oil mass by status.
+
+\begin{lstlisting}[style=cfg,basicstyle=\ttfamily\footnotesize,caption={Complete loadable 3-D oil-spill configuration with evaporation,
+breaking-wave entrainment, buoyant droplet rise, Stokes drift, sea-ice drift ramp, and a daily exact mass
+budget (\srcfile{examples/config\_oil\_3d.yaml}). Every key of \conf{modules.oil} is documented in
+\cref{app:config}.},label={lst:oil-config}]
+mode:
+  Fdrift2D: false
+  Fdrift3D: true
+  time_dir: 1.0
+  var_u: unod
+  var_v: vnod
+  var_w: w
+  var_eta: ssh
+  track_failure_reason: true
+
+numerics:
+  dt: 300.0
+  integrator: rk2
+  uv_interp: barycentric
+  w_interp: barycentric
+  temporal_interp: true
+  temporal_reconstruction: linear
+  output_freq: 12
+  checkpoint_freq: 288
+  beaching:
+    enabled: true
+    criteria: [coastal_element]
+    resuspension: never
+
+mesh:
+  type: fesom2
+  meshpath: path/to/fesom2_mesh/fesom.mesh.diag.nc
+  rotation: fesom2
+
+data:
+  ncinput: path/to/fesom2_output
+  inicloud: path/to/spill_seeds.dat
+  output_path: tracks_oil_3d.zarr
+  time_averaging: mean
+  aux_streams:
+    atmos:
+      reader: cf_latlon
+      path: path/to/forcing/wind_10m_2010_*.nc
+      variables: {u10: u10, v10: v10}
+      time_averaging: instant
+    waves:
+      reader: cf_latlon
+      path: path/to/forcing/waves_2010_*.nc
+      variables: {hs: swh, tp: pp1d, tm01: mp1, ust0: ust, vst0: vst}
+      time_averaging: instant
+    ice:
+      reader: fesom2
+      path: path/to/fesom2_output
+      variables: {conc: a_ice, u: uice, v: vice}
+      time_averaging: mean
+
+time:
+  start_time_idx: 0
+  n_steps: 2880
+  on_exhausted: stop
+  num_runs: 1
+
+modules:
+  oil:
+    rho_kgm3: 880
+    mu_pas: 0.05
+    sigma_ow: 0.022
+    temp_var: temp
+    salt_var: salt
+    evaporation: fingas_log
+    pct_d: 15.0
+    f_max: 0.6
+    atmos_stream: atmos
+    waves_stream: waves
+    ice_stream: ice
+    ice_ramp: true
+    mass_max_kg: 2.0
+  stokes:
+    source: waves
+    stream: waves
+    profile: phillips
+    on_missing: zero
+
+statistics:
+  output_path: spill_statistics.zarr
+  weights:
+    property: oil_mass
+    quantum: 1.1920928955078125e-07
+    max: 2.0
+    units: kg
+  windows:
+    day: {every: 1D}
+  items:
+    - name: fate
+      type: budget
+      by: [window]
+      window: day
+      weighted: true
+\end{lstlisting}
+
+Because \conf{oil.windage} is omitted alongside \conf{modules.stokes}, preflight automatically selects
+$\alpha_w = 0.02$ with \code{oil\_windage\_stokes\_attribution = "fitted\_with\_stokes"}. The wave stream
+supplies \code{tp} to \conf{oil} (\conf{period\_kind: tp}) and \code{tm01}, \code{ust0}, \code{vst0},
+\code{hs} to \conf{stokes} from one shared stream cache, while \conf{statistics.weights.quantum} matches
+$2.0 \times 2^{-24} = 1.1920928955078125\times 10^{-7}\,\si{\kilogram}$. To switch from fixed properties
+to an oil record, replace \conf{rho\_kgm3}, \conf{mu\_pas}, and \conf{sigma\_ow} (and optionally
+\conf{pct\_d}) with \conf{record: path/to/record.json}.
+
+% =====================================================================
+\section{Scope, Compatibility, and Refusals}\label{sec:oil-limits}
+
+The operational envelope of \conf{modules.oil} is enforced before any trajectory file or statistics store
+is opened by the capability matrix (\srcfile{engine/capabilities.py}), the pair-rule table
+(\srcfile{engine/resources.py}), \fn{Oil.for\_run}, registry checks, and preflight:
+\begin{itemize}[leftmargin=1.5em]
+  \item \emph{Meshes and dimensions:} allowed by rows \code{oil\_fesom2\_2d}, \code{oil\_fesom2\_z},
+    \code{oil\_healpix\_2d}, and \code{oil\_healpix\_z} on \code{fesom2} and \code{healpix}
+    (\conf{mesh.healpix\_geometry: dual}) in 2-D and 3-D z-level runs. Refused by \code{oil\_other} on
+    \code{fesomc} (2-D and sigma), \code{fesom14}, \code{nemo} (\code{tpoint} and \code{cgrid}), and by
+    registry checks on HEALPix \code{pixel} geometry.
+  \item \emph{Vertical placement and 2-D layer selection:} \fn{Oil.for\_run} refuses
+    \conf{mode.uv\_vertical: linear} (must be \code{layer}), \conf{oil.vertical: true} in 2-D,
+    \conf{oil.entrainment: true} with \conf{oil.vertical: false}, and in 2-D any \conf{mode.sigma\_layer}
+    other than \code{null} or \code{0} or \conf{mode.sigma\_mean: true}.
+  \item \emph{Integrators, time reconstruction, and diffusion:} allowed with \code{euler}, \code{rk2}, and
+    \code{rk4}, linear temporal reconstruction (\conf{numerics.temporal\_\allowbreak reconstruction: linear}),
+    and horizontal diffusion off or with composition \code{split} or \code{split\_rk}. Refused with
+    \code{rk45} (row \code{rk45}), \code{pchip} (registry primary-passive and velocity-term checks), and
+    \code{combined} diffusion (pair rule \code{oil\_combined}, even when wind drag and ice lock are off).
+  \item \emph{Forcing cadence limits:} because breaking-wave entrainment $(U_{10} - 5)_+$ and
+    emulsification $(U_{10} + 1)^2$ are nonlinear in wind speed, daily-mean winds systematically
+    underpredict both processes. By default, \conf{atmos\_stream} and \conf{waves\_stream} are refused when
+    unshifted source-stamp intervals exceed \conf{max\_forcing\_interval\_h} $= \SI{6}{\hour}$, and
+    \conf{ice\_stream} when intervals exceed \conf{ice\_max\_interval\_d} $= \SI{1}{\day}$. Coarser
+    forcing is accepted only by raising those keys explicitly.
+  \item \emph{Backward runs} (\conf{mode.time\_dir} $< 0$): configurations with \conf{vertical: true} are
+    refused through \fn{Oil.backward\_policy()} ($= \code{REFUSE}$) and custom \fn{Oil.backward\_refusal()}. With
+    \conf{vertical: false} (2-D or surface-slick 3-D), \conf{oil} runs under
+    \code{BackwardPolicy.FREEZE\_STATE}: Stage~2 weathering is omitted (\code{backward\_frozen\_modules}
+    records \code{"oil"}), wind drag and ice velocity reverse sign with $\tdir$ while $\alpha$ is unchanged,
+    and \code{post\_resolve} continues to book strandings and ice validity.
+  \item \emph{Statistics restrictions:} declaring \code{SURFACED}~(6) refuses the six interval, path, and
+    pair items (\code{field\_events}, \code{field\_\allowbreak excursions}, \code{regions},
+    \code{age\_moments}, \code{along\_path}, \code{pair\_separation}; \cref{sec:mod-status-out-stats});
+    whenever \conf{oil} declares wind drag or the ice lock, horizontal-velocity statistics (\code{sums} on
+    \code{u}/\code{v}, \code{age\_moments} velocity, \fn{FlowSampler}) are also refused.
+\end{itemize}
+
+\begin{table}[htbp]
+\centering
+\caption{Compatibility of \conf{modules.oil} with other built-in physics modules
+(\srcfile{engine/resources.py:PAIR\_RULES}, \srcfile{modules/oil.py:\_drag},
+\srcfile{core/properties.py}).}
+\label{tab:oil-partners}
+\footnotesize
+\begin{tabularx}{\linewidth}{@{}ll>{\raggedright\arraybackslash}X@{}}
+\toprule
+Partner module & Verdict & Enforcement and physical reason \\
+\midrule
+\conf{stokes} (\code{source: waves}) & allowed &
+  Supplies surface and depth-profiled Stokes drift; sets default \conf{oil.windage} to $0.02$ and requires
+  \conf{stokes\_attribution} when \conf{windage} is explicit. \\
+\conf{stokes} (\code{source: wind\_fraction}) & refused &
+  \fn{Oil.\_drag}: adds a second wind-parallel drift term duplicating slick wind drag. \\
+\conf{bgc\_traits} & refused &
+  \fn{check\_property\_specs} (\srcfile{core/properties.py}): both modules start a property from the seed
+  file's one weight column. \\
+\conf{buoyancy} & refused &
+  Pair rule \code{oil\_buoyancy}: conflicting vertical dynamics on the same particles. \\
+\conf{dvm} & refused &
+  Pair rule \code{oil\_dvm}: conflicting vertical dynamics on the same particles. \\
+\conf{biofouling}, \conf{regulated\_sinking} & refused &
+  Pair rules \code{oil\_biofouling}, \code{oil\_regulated}: other particle types, defined only in the water
+  column. \\
+\conf{windage} & refused &
+  Pair rule \code{oil\_windage}: \conf{oil} carries its own slick wind drag (\conf{oil.windage}). \\
+\conf{sea\_ice} (\code{pure} or \code{two\_state}) & refused &
+  Pair rule \code{oil\_sea\_ice}: different particle type; oil in ice uses \conf{oil.ice\_ramp}. \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+A run that reads any auxiliary stream refuses \conf{time.on\_exhausted: cycle} (\fn{resolve\_streams}). This
+holds for \conf{oil} with wind drag, entrainment, MEDSLIK evaporation, emulsification, or the ice ramp; an
+\conf{oil} run without any stream can cycle its ocean records.
+
+\codeanchor{\fn{ROWS} (\srcfile{engine/capabilities.py}); \fn{PAIR\_RULES} (\srcfile{engine/resources.py});
+\fn{\_check\_primary\_passive\_facts}, \fn{\_check\_velocity\_terms}, \fn{\_check\_resuspension}
+(\srcfile{engine/registry.py}); \fn{resolve\_streams} (\srcfile{engine/streams.py}); \fn{Oil.for\_run},
+\fn{Oil.\_drag}, \fn{Oil.backward\_policy}, \fn{Oil.backward\_refusal} (\srcfile{modules/oil.py}).}
+
+% =====================================================================
+\section{Verification and Validation}\label{sec:oil-validation}
+
+The oil module and the core engine mechanisms it exercises are verified in eleven test files against
+independent reference modules (\srcfile{tests/\_oil\_reference.py},
+\srcfile{tests/\_seawater\_\allowbreak reference.py}), analytical solutions, and end-to-end configured runs:
+\begin{itemize}[leftmargin=1.5em]
+  \item \emph{Evaporation, sea state, entrainment rate, and rise kernels}
+    (\srcfile{tests/test\_oil\_kernels.py}): verifies the state-form Fingas law at $\dt = \SI{600}{\second}$
+    ($F = 0.092495, 0.1325, 0.163645, 0.199844$ at steps $6, 36, 144, 720$ at \SI{10}{\celsius}, matching
+    $B\ln(1 + 7200)$ within $2\times 10^{-5}$ relative; zero evaporation at \SI{-4}{\celsius} for
+    $\%D = 5$); verifies the 4-substep RK4 MEDSLIK integrator over 5~days at $\dt = \SI{3600}{\second}$
+    against the exact exponential-integral solution (maximum absolute error $2.923\times 10^{-6}$, and
+    exact termination at $f_{\max}$ up to $k = 10^{300}\,\si{\per\second}$); checks the Carter JONSWAP sea
+    state ($H_s = \SI{1.8956}{\metre}$, $T_p = \SI{7.1915}{\second}$ at $U_{10} = \SI{9}{\metre\per\second}$
+    and $X = \SI{170}{\kilo\metre}$) and, for a viscous weathered oil in that sea, the Li entrainment rate and
+    droplet diameters against values worked out apart from the kernels; verifies the Tkalich switch ratio $0.979796$ at $\mathrm{Re}_S = 50$ and
+    the Johansen harmonic formula within $10^{-13}$ relative; and compares both Stage-2 wrappers across
+    5\,000 random inputs in Python and compiled Numba to within $10^{-12}$ relative.
+  \item \emph{Integer-quanta mass conservation:} bit-for-bit parity of \fn{ops.rint} with \fn{np.rint}
+    over more than $2\times 10^5$ inputs (including ties to even and $-0.0$) and 64-bit budget closure are
+    verified in \srcfile{tests/test\_ops\_rint\_int64.py} and \srcfile{tests/test\_oil\_mass.py}. In a
+    30\,000-particle, 500-step driver test spanning delayed releases and all six statuses
+    ($Q_{\mathrm{tot}} = 315\,448\,975\,360$~quanta at $q = 2\times 2^{-24}\,\si{\kilogram}$),
+    $Q_{\mathrm{tot}} - \sum_s \text{weight}(s) = E$ holds identically at every step (final evaporated mass
+    $\SI{5824.538110852}{\kilogram}$ versus $\sum m_0 F = \SI{5824.538113518}{\kilogram}$, within
+    $\SI{0.0036}{\kilogram}$); the suite also confirms bit-for-bit equivalence across four permuted shards,
+    tests the $2^{51}$ and $2^{53}$ round-trip bounds and the $2^{52}+1$ clamp, and checks weighted
+    \code{budget} closure with delayed releases in full runs.
+  \item \emph{Stochastic entrainment, droplet sizing, and bookkeeping}
+    (\srcfile{tests/test\_oil\_entrainment.py}): verifies 200\,000 slick draws against
+    $p = 1 - \exp(-Q\,\dt) = 0.276082$ (empirical $0.275475$), intrusion band $[\SI{2.18}{\metre}, \SI{3.5069}{\metre}]$
+    (mean \SI{2.8432}{\metre}), log-normal droplet quantiles, and zero correlation ($r = -0.00031$ between
+    $u_1$ and $Z^2$); verifies 100\,000 slicks under growing ice ($20\% \to 60\%$: $p = 0.121229$,
+    $11\,969$ entrained using step-end ice inside the exponent); tests all 14 resolver competition cases and
+    16 ice/sea-state sample combinations; and replays a 24-particle, 12-step 3-D run bit for bit across
+    shards, \code{-{}-stop-every} resumed legs (exit codes $75, 75, 0$), and against a no-entrainment control
+    whose horizontal positions match bit for bit.
+  \item \emph{Wind drag and sea-ice field lock:} the 11-row ice ramp, an open-water triangle stencil
+    ($A = 0.56$, $\alpha = 0.52$, $u_{\mathrm{ice}} = \SI{0.2}{\metre\per\second}$), 24-step RK4 runs of
+    1\,002 particles forward and backward (125 slicks failing on missing wind east of $15^{\circ}\text{E}$,
+    droplets matching the unforced control bit for bit including $-0.0$), and configured 2-D wind-plus-ice
+    runs (eastward speeds \SI{0.25}{\metre\per\second} at $20\%$ ice, \SI{0.275}{\metre\per\second} at
+    $55\%$, and \SI{0.3}{\metre\per\second} at $90\%$ even with missing wind, on both fused and edge-walk
+    paths) are verified in \srcfile{tests/test\_oil\_drag\_lock.py} and
+    \srcfile{tests/test\_velocity\_lock\_field.py}.
+  \item \emph{Oil records, weathering, and emulsification:} the suites in
+    \srcfile{tests/test\_oil\_records.py} and \srcfile{tests/test\_oil\_v2.py} test seven synthetic JSON
+    records exercising every unit in \cref{tab:oil-rec-units} to $2\times 10^{-8}$ relative and the
+    refusals; verify a 5-day weathering integration (step-0 rate
+    $3.298\times 10^{-3}\,\si{\per\second}$ at \SI{10}{\celsius} falling to $0.02215$ of its initial value
+    after emulsification onset at step~85); verifies the exact emulsification update within $10^{-12}$ over
+    720 steps and Mooney's factor $24.8041$ at $Y = 0.7$; compares both record Stage-2 wrappers against the
+    reference across 5\,000 random inputs to $10^{-12}$ relative; and confirms clean resume after moving an
+    unchanged record file versus refusal on a single-byte edit.
+  \item \emph{Configuration, core hooks, and AST compliance}
+    (\srcfile{tests/test\_oil\_config.py}, \srcfile{tests/test\_\allowbreak core\_widenings.py},
+    \srcfile{tests/test\_physics\_ast.py}): validates the 34 keys, legacy-key refusals, capability rows,
+    pair rules, \conf{resuspension} refusal, backward policy, forcing cadence refusals, global attributes,
+    64-bit \fn{leg\_summary} sums, and scalar AST/finite-branch compliance of all 18 functions in
+    \fn{KERNEL\_FUNCTIONS}.
+\end{itemize}
+
+\codeanchor{\srcfile{tests/test\_oil\_config.py}, \srcfile{tests/test\_oil\_kernels.py},
+\srcfile{tests/test\_oil\_mass.py}, \srcfile{tests/test\_oil\_entrainment.py},
+\srcfile{tests/test\_oil\_drag\_lock.py}, \srcfile{tests/test\_oil\_records.py},
+\srcfile{tests/test\_oil\_v2.py}, \srcfile{tests/test\_ops\_rint\_int64.py},
+\srcfile{tests/test\_velocity\_lock\_field.py}, \srcfile{tests/test\_core\_widenings.py},
+\srcfile{tests/test\_physics\_ast.py}.}

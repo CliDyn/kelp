@@ -7,10 +7,12 @@ statuses are ``ALIVE``, ``BEACHED``, ``OUTSIDE`` and ``NOT_RELEASED``, plus
 ``BOTTOM_HIT``.  The module status codes of :class:`~kelp.core.particles.ParticleStatus`
 (6-8) are declared only by a run whose modules state a boundary outcome or a
 proposal that produces them (:func:`kelp.engine.registry.resolve_modules`
-passes them as extras); the reserved :class:`~kelp.core.particles.StatusReason`
-codes (5-10) are declared by no part of this version.  The declared sets equal the flag tables the trajectory writer puts on the
-``status`` and ``failure_reason`` variables, and the declared reasons are
-the coordinate of the ``reason`` dim of a ``failures`` statistics item.
+passes them as extras); the module reason codes of
+:class:`~kelp.core.particles.StatusReason` (5-11) are declared, in the same way,
+only by a run whose modules propose them or give them as an initial state.  The
+declared sets equal the flag tables the trajectory writer puts on the
+``status`` and ``failure_reason`` variables, and the declared reasons are the
+coordinate of the ``reason`` dim of a ``failures`` statistics item.
 
 The resolver (:func:`resolve`, :func:`resolve_state`) settles every status
 change after the start of the step, after release and expiry: the beaching

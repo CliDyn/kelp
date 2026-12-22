@@ -241,3 +241,7 @@ library with DAP support (ORCA2). See `utils/README.md`.
 - A halo-free F-pivot layout has synthetic tests only.
 - Cost: ORCA05 global 3-D with 8926 particles ~ 14 ms per RK4 step on 4
   threads; about 45 % of the step is containment and nearest-node searches.
+
+## 9. References
+
+- Delandmeter, P., & van Sebille, E. (2019). The Parcels v2.0 Lagrangian framework: new field interpolation schemes. *Geoscientific Model Development*, 12(8), 3571-3584. https://doi.org/10.5194/gmd-12-3571-2019

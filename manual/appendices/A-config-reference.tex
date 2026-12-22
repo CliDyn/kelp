@@ -9,9 +9,10 @@ defaults follow the engine's configuration module.
 (\conf{mode}, \conf{numerics}, \conf{mesh}, \conf{data}, \conf{time}); a section that is
 present but empty must be written as \code{\{\}}. An optional sixth section, \conf{statistics}, configures the
 in-run statistics, and an optional \conf{modules} section configures physics modules; both follow their own,
-strict load rules (below). Keys that are misspelled or of the wrong
-case are silently ignored and the default is used --- there is no typographic protection ---
-so a key that appears to have no effect should be checked against this table. Relative paths of the mesh,
+strict load rules (below). Keys that are misspelled, misplaced or of the wrong
+case have no effect and the default is used; one warning at load lists them all, each with its section and the
+likely name (\code{module}: \code{modules}). Keys of the user, such as a YAML anchor, start with \code{x-} at any
+level and give no warning. Relative paths of the mesh,
 data, seed and output files are resolved against the directory of the configuration file;
 \conf{numerics.shared\_fields\_dir} is taken as written. Many values are validated when the file is
 loaded --- the integrator, the interpolation methods \conf{uv\_interp}, \conf{w\_interp} and
@@ -20,7 +21,7 @@ and HEALPix keys, \conf{w\_positive}, \conf{uv\_vertical}, \conf{input\_rotation
 \conf{data} --- and an invalid value there raises an error immediately; others, such as
 \conf{max\_levels}, \conf{time\_averaging} and the \conf{time} values, are checked when the run starts or
 when first used. Unknown keys inside the diffusion and
-beaching blocks are ignored like any other.
+beaching blocks are listed in the same warning.
 
 \setlength{\tabcolsep}{4pt}
 
@@ -91,7 +92,7 @@ beaching & map & off & Beaching sub-configuration (below). \\
 \midrule \endhead
 enabled & bool & \code{false} & Master switch; when off, byte-identical to no diffusion. \\
 scheme & str & \code{uniform} & \code{uniform} / \code{em} (Euler--Maruyama) / \code{m1} (Milstein). Only \code{uniform} for the horizontal kick in 3-D. \\
-kh\_zonal, kh\_meridional & float & \code{0.0} & Constant diffusivities (\code{uniform} only), m$^2$/s. \\
+kh\_zonal, kh\_meridional & float & \code{0.0} & Constant diffusivities (\code{uniform} only), m$^2$/s. Every coast absorbs the random walk unless beaching closes it (\cref{sec:diff-sphere}). \\
 var\_kh\_zonal, var\_kh\_meridional & str & auto & Dataset diffusivity variable names (\code{em}/\code{m1}). \\
 dres\_m & float (m) & auto & Central-difference offset for the diffusivity gradient. \\
 seed & int & \code{0} & Counter-based RNG seed (\cref{sec:diff-rng}); restart-safe. \\
@@ -100,8 +101,8 @@ kh\_eval\_position & str & \code{end} & \code{split\_rk} only: sample diffusivit
 az\_enabled & bool & \code{false} & Vertical random walk (\cref{sec:diff-vertical}); needs \conf{enabled} and the \code{uniform} scheme. \\
 az\_const & float & \code{0.0} & Constant vertical diffusivity, m$^2$/s, $\ge 0$. \\
 var\_az & str & \code{null} & Vertical diffusivity variable on the interfaces (FESOM2 z-level). \\
-az\_dt\_sub\_max & float (s) & \code{null} & Maximum sub-step length for the vertical $A_z$ kick inside the vertical column step of physics modules ($N_{\mathrm{sub}} \ge \lceil|\dt|/\text{\conf{az\_dt\_sub\_max}}\rceil$ when the kick runs; \cref{sec:diff-vertical,sec:mod-column}). Must be a real number (booleans refused); when the column step is active, preflight refuses non-finite values or values $\le 0$, and warns of no effect if the $A_z$ kick is off. Ignored and omitted from run records when the column step is inactive. \\
-az\_guard\_f & float & \code{null} (\code{0.01}) & Dimensionless factor $f$ in the $A_z$ curvature bound $\dt_{\mathrm{sub}} \le f\,\min 1/|A_z''|$ evaluated when the vertical column step runs with \conf{var\_az} (\cref{sec:diff-vertical,sec:mod-column}). Must be a real number (booleans refused); when the column step is active, preflight refuses non-finite values or values outside $(0,1]$, and warns of no effect if the $A_z$ kick is off. Ignored and omitted from run records when the column step is inactive. \\
+az\_dt\_sub\_max & float (s) & \code{null} & Longest sub-step of the vertical $A_z$ kick, with and without physics modules ($N_{\mathrm{sub}} \ge \lceil|\dt|/\text{\conf{az\_dt\_sub\_max}}\rceil$; \cref{sec:diff-vertical,sec:mod-column}). Must be a finite number $>0$ (booleans refused; the range is checked in runs with the kick, before any output). With modules that move particles vertically and the kick off, a warning of no effect. In the run records when set and the kick runs. \\
+az\_guard\_f & float & \code{null} (\code{0.01}) & Factor $f$ of the bound $f\,\min 1/|A_z''|$ of the kick's step, checked on every record of \conf{var\_az}; a longer step draws one warning per run (\cref{sec:diff-vertical,sec:mod-column}). A finite number in $(0,1]$. In the run records only when the vertical column step is active. \\
 \bottomrule
 \end{longtable}
 
@@ -164,7 +165,33 @@ time\_averaging & str & guess & \code{mean} (means stamped at the window end; sh
 time\_stamp & str & \code{null} & Any mesh type: where a stamp sits in its window, \code{start}, \code{centre} or \code{end}, or \code{instant} for snapshots; given together with \conf{time\_window} or not at all. Each record then represents the centre of its window (a mean) or its stamp (a snapshot). Other types than \code{fesom14}: in place of \conf{time\_averaging}, for stamps that are not the window end (e.g.\ means stamped at the window start); the opened dataset's axis is resolved once, with no midpoint shift. \code{fesom14}: needed only for files that do not say what their stamps mean; overrides the files' time bounds or output schedule with a warning. \\
 time\_window & str & \code{null} & Any mesh type: the averaging window (with \code{instant}, the snapshot cadence): \code{calendar\_month}, \code{calendar\_year}, \code{calendar\_day} or a duration \code{"<number> <s|min|h|d>"}, computed exactly in the calendar of the time axis. With \conf{time.on\_exhausted: cycle}, means over \code{calendar\_month} or \code{calendar\_year} windows repeat after the sum of their windows (365~days for twelve months, not 364.5); snapshots (\code{instant}) on such a cadence are refused for every mesh type. \\
 time\_offset & str & \code{null} & Any mesh type: a shift \code{"<$\pm$number> <s|min|h|d>"} added to the stamps first, for stamps that sit early or late by a fixed amount. Other types than \code{fesom14}: only with \conf{time\_stamp} and \conf{time\_window}. \code{fesom14}: also added to the bounds and epoch of every file, for raw output of a job that started after midnight; allowed alone. \\
-ts\_convention & str & \code{eos80} & Any mesh type: what the model's temperature and salinity variables are --- \code{eos80} (potential temperature and practical salinity: FESOM2, FESOM~1.4, FESOM-C, NEMO with \code{ln\_eos80}) or \code{teos10} (Conservative Temperature and Absolute Salinity: NEMO with \code{ln\_teos10}). Exact case-sensitive match; any other value is refused at load. Set from the model run's namelist or documentation (file labels cannot decide it). Read only by \conf{statistics.derived}; enters the compatibility record and run record only as \code{teos10} when \conf{statistics.derived} is configured (\cref{sec:stats-derived}). \\
+ts\_convention & str & \code{eos80} & Any mesh type: what the model's temperature and salinity variables are --- \code{eos80} (potential temperature and practical salinity: FESOM2, FESOM~1.4, FESOM-C, NEMO with \code{ln\_eos80}) or \code{teos10} (Conservative Temperature and Absolute Salinity: NEMO with \code{ln\_teos10}). Exact case-sensitive match; any other value is refused at load. Set from the model run's namelist or documentation (file labels cannot decide it). Read by \conf{statistics.derived} (\cref{sec:stats-derived}) and by the physics modules that declare \fn{reads\_ts\_}\allowbreak\fn{convention} (such as \conf{modules.buoyancy} with a settling \conf{law}, \conf{modules.biofouling} and \conf{modules.oil}). Only \code{teos10} is recorded: in the statistics record inside each \conf{derived} entry, and, when a module reads the key, as \code{data.ts\_convention} in the run record and the statistics compatibility record. \\
+aux\_streams & map & \code{null} & Auxiliary forcing streams read on their own grid, files, and clock by physics modules (below; \cref{sec:surf-streams}). Empty mapping treated as \code{null}. \\
+\bottomrule
+\end{longtable}
+
+\section*{\texttt{data.aux\_streams} --- auxiliary forcing streams}
+Maps each stream name (matching \code{[a-z][a-z0-9\_]\{0,31\}}, never \code{primary}, and never both \code{x} and
+\code{x\_time}, whose \code{aux\_stream\_x\_time} attributes would collide) to its settings (\cref{sec:surf-streams}).
+The parser is strict: unknown keys are refused naming the valid keys, and every refusal begins
+\code{data.aux\_streams.<name>:}. Streams read by no active module are refused at load, in \code{kelp info}, and
+before any output exists (even when \conf{modules} is absent or empty); unused roles draw one warning and are not
+opened.
+
+\begin{longtable}{@{}>{\ttfamily\footnotesize\raggedright\arraybackslash}p{0.23\linewidth} >{\footnotesize\raggedright\arraybackslash}p{0.10\linewidth} >{\footnotesize\raggedright\arraybackslash}p{0.11\linewidth} >{\footnotesize\raggedright\arraybackslash}p{0.46\linewidth}@{}}
+\toprule
+\normalfont Key & Type & Default & Description \\
+\midrule \endhead
+reader & str & required & Stream reader: \code{cf\_latlon} (CF rectilinear latitude--longitude files, stream-only), \code{fesom2} (node fields on the run's FESOM2 mesh), or \code{healpix} (dual-mesh fields at the run's \code{nside} and pixel ordering). \\
+path & str or list & required & File, directory, glob pattern, Zarr store, kerchunk reference (\code{.json}, \code{.parq}, \code{.parquet}), or list of these. Relative paths resolve against the configuration directory; leading home-directory shorthand expands. GRIB files (by suffix or leading bytes \code{GRIB}) are refused. \\
+variables & map & required & Non-empty mapping from role name (\code{[a-z][a-z0-9\_]*}) to a variable name string, a non-empty list of variable name strings (summed elementwise at load, NaN where any member is NaN), or \code{\{name: <str or list>, units: <str>\}}. \\
+time\_averaging & str & --- & Stream clock: \code{mean} (end-stamped means shifted to consecutive-stamp midpoints) or \code{instant}. Exactly one clock form is required; refused next to \conf{time\_stamp}, \conf{time\_window}, or \conf{time\_offset}, and as \code{none}. \\
+time\_stamp & str & --- & Stream clock: where each stamp sits in its window (\code{start}, \code{centre}, \code{end}, or \code{instant}); required together with \conf{time\_window} and refused next to \conf{time\_averaging}. \\
+time\_window & str & --- & Averaging window (or snapshot cadence with \code{instant}): \code{calendar\_month}, \code{calendar\_year}, \code{calendar\_day}, or \code{"<number> <s|min|h|d>"}; required with \conf{time\_stamp}. \\
+time\_offset & str & \code{null} & Optional fixed shift \code{"<$\pm$number> <s|min|h|d>"} added to decoded timestamps before window placement; requires \conf{time\_stamp} and \conf{time\_window}. \\
+vector\_frame & str & \code{geographic} & Vector-component frame; only \code{geographic} is accepted (\code{grid} is refused). \\
+lon\_name, lat\_name, time\_name & str & \code{null} & Explicit coordinate variable names; accepted with \code{reader: cf\_latlon} only (refused with \code{fesom2} or \code{healpix}). \\
+healpix\_zoom & int & \code{null} & Non-negative integer zoom level ($\text{nside}=2^{\text{zoom}}$) when a HEALPix store lacks a \code{crs} variable; accepted with \code{reader: healpix} only. \\
 \bottomrule
 \end{longtable}
 
@@ -214,7 +241,7 @@ depth\_bins & map & --- & Named lists of depth edges in metres, positive down, s
 age\_bins & map & --- & Named age bins \code{\{every\_days: d, max\_days: m\}}, $m$ a whole multiple of $d$ to $10^{-9}$ relative; age counted from each particle's release. \\
 windows & map & --- & Named windows: \code{\{every: 1D\}}, \code{\{every: 1M\}} (calendar days and months; need a calendar axis) or \code{\{every\_days: N\}} with an optional \code{origin} (default: the start of the run's first step). \\
 cohorts & map & --- & \code{by}: a non-empty list of \code{release\_time}, \code{release\_depth}, \code{release\_label}, and the definition of each listed key: \code{release\_time: \{bins\_days, origin\}} (without it one cohort per release step), \code{release\_depth: \{edges\_m\}} (without it one cohort per distinct depth; 3-D only), \code{release\_label: \{labels, layer\}} (required with that key). \\
-weights & map & --- & \code{\{quantum: q, units: text\}}: particle weights from the fifth seed column, summed as integer multiples $\operatorname{rint}(w/q)$ of the quantum $q$ (a finite number $>0$); \code{units} optional. Needs an item with \conf{weighted: true}, and that item needs it (\cref{sec:stats-weights}). \\
+weights & map & --- & \code{\{quantum: q, units: text\}} (static weights from the fifth seed column) or \code{\{property: name, quantum: q, max: M, units: text\}} (dynamic weights read every step end from a \code{float64} record-scope \code{restart=True} property of an active module, such as \code{bgc\_n} of \conf{modules.bgc\_traits}), summed as integer multiples $\operatorname{rint}(w/q)$ of the quantum $q$ (a finite number $>0$); \code{units} optional. \conf{max} is required with \conf{property} and refused without it (finite, $\text{\conf{max}}\ge q$, $\operatorname{rint}(\text{\conf{max}}/q)<2^{53}$); headroom uses $\max(1,\operatorname{rint}(\text{\conf{max}}/q))$, start and in-run values are checked against $\lvert w\rvert\le\text{\conf{max}}$, and \code{regions}, \code{field\_events} and \code{field\_excursions} refuse \conf{weighted: true} with \conf{property}. Needs an item with \conf{weighted: true}, and that item needs it (\cref{sec:stats-weights,sec:col-bgc-weights}). \\
 variables & list & \code{[]} & Forcing scalar variable names read into every snapshot for statistics items (\code{sums}, \conf{log\_properties}) without writing them to trajectories; each name once, distinct from built-in quantities (\cref{sec:stats-sampler}). \\
 derived & map & --- & Up to 16 derived scalars \code{\{<name>: \{formula: sigma2\_teos10, theta: name, salinity: name\}\}}: TEOS-10 potential density anomaly at \SI{2000}{dbar} (\si{kg\,m^{-3}}) from two different names of \conf{variables}, interpreted by \conf{data.ts\_convention} (\code{eos80}: potential temperature and practical salinity via Reference Salinity; \code{teos10}: Conservative Temperature and Absolute Salinity directly); the name is not that of a built-in quantity, a variable or a field. The \code{units} attribute of \conf{theta} must be \code{K}, \code{kelvin}, \code{Kelvin} (minus 273.15) or \code{degC}, \code{deg\_C}, \code{degree\_C}, \code{degree\_Celsius}, \code{degrees\_Celsius}, \code{celsius}, \code{Celsius}, \code{C}; the salinity's units are not read. A derived name is taken wherever an item takes a name of \conf{variables}, and is never read from the dataset (\cref{sec:stats-derived}). \\
 quantities & map & built-in defaults & \code{\{<name>: \{quantum: q, max: m\}\}} (either or both, finite $>0$) setting the fixed-point rule $I(x)=\operatorname{rint}(x/q)$ with $1 \le I_{\max} < 2^{53}$ for \code{u}, \code{v}, \code{w}, \code{z}, \code{dx}, \code{dy} (\code{age\_moments} displacement only), \code{separation} (\code{pair\_separation} moments; \SI{100}{m} and \SI{2.1e7}{m} by default), \code{u\_eddy}/\code{v\_eddy} (\code{max} only; quantum locked to \code{u}/\code{v}), \code{change\_<p>} and \code{delta\_<name>} (\code{max} only, default twice the \code{max} of \code{<p>} or \code{<name>}, quantum locked to it), scalars of \conf{variables} and \conf{derived} (both required when used in \code{sums}, \conf{change\_sums} or a \code{delta\_<name>}) and fields of \conf{fields} named by \conf{across} or \conf{along} in \code{age\_moments} (both required; in the file's units); \code{age} takes no entry (\cref{sec:stats-quantities}). \\
@@ -341,8 +368,8 @@ the sixth column, a cluster id that is not a whole number from 0 to $2^{53}-1$, 
 with its seed row) or with more than \conf{max\_cluster} members, members of a cluster with different release
 steps, cohorts or groups, a particle count that is not a multiple of \conf{time.n\_pulses}, a shard whose
 \code{shards\_meta.npz} does not list it or was written without \code{split\_seeds.py --keep-pairs}, and a resume
-with another cluster column; with \conf{weights}, a seed row without the fifth column, a weight that is not finite, a
-weight of $2^{53}$ quanta or more, non-zero weights that round to zero, and a resume with another weight column;
+with another cluster column; with \conf{weights}, a seed row without the fifth column (static weights), a weight that is not finite, a
+weight of $2^{53}$ quanta or more, non-zero static weights that round to zero, a resume with another static weight column, or (with \conf{property}) a property that is not a \code{float64} record-scope \code{restart=True} property of an active module, a start value non-finite or beyond \conf{max}, \conf{weighted: true} on \code{regions}, \code{field\_events} or \code{field\_excursions}, or a merge mixing static and dynamic weights or differing \conf{property}/\conf{max};
 with \conf{groups}, a missing or duplicate \code{(job, particle)} row, negative or non-int32 group values, a
 differing \code{trajectory\_key}, missing job entry, mismatched particle count, differing \code{t\_g0\_hex},
 differing \code{release\_fingerprint} (which covers the seed columns the run's modules read) or, in a run that
@@ -369,42 +396,47 @@ Unlike the five core sections, \conf{modules} is validated strictly at load (in 
 \code{kelp info}) and again before any output is created: unknown module names, unknown keys, wrong types,
 non-finite numbers, conflicting single-writer resources, resource cycles, disallowed capability-matrix rows
 (such as \code{rk45}, NEMO C-grid 3-D, or 2-D runs for \code{buoyancy} and \code{dvm}), absorbing boundary
-outcomes in backward 3-D runs, status proposals of a module with a \code{post\_step} kernel in backward runs,
-and written properties that are integer-typed or collide with \conf{mode.sample\_vars} are all refused before
-any output exists. Compiled drivers are written into \code{\$KELP\_GENERATED\_DIR}, else
+outcomes in backward 3-D runs, status proposals of a \code{post\_step} kernel in backward runs that the module
+does not declare reversible, and written properties whose name is also in \conf{mode.sample\_vars} are all refused
+before any output exists. Compiled drivers are written into \code{\$KELP\_GENERATED\_DIR}, else
 \code{<run\_folder>/kelp\_generated}, else \code{\$NUMBA\_CACHE\_DIR/kelp\_generated} (\cref{sec:mod-drivers}).
 
 \subsection*{\texttt{modules.buoyancy} --- settling and rising particles}
-Built-in module id~32 (\cref{sec:mod-buoyancy}); 3-D z-level meshes and FESOM-C sigma meshes only (an $A_z$ field
-\conf{var\_az} is read on FESOM2 only). Assigns each particle a fixed settling velocity \code{w\_sink} (m/s,
-positive down; negative rises) once at release, carried in restarts as \code{restart\_extra\_w\_sink} and
+Built-in module id~32 (\cref{sec:mod-buoyancy,sec:col-buoyancy}); 3-D z-level meshes and (in prescribed-speed mode only) FESOM-C sigma meshes (an $A_z$ field
+\conf{var\_az} is read on FESOM2 only). Either assigns each particle a fixed settling velocity \code{w\_sink} (m/s,
+positive down; negative rises) once at release, or computes \code{w\_sink} once per step from a published settling law (\conf{law}) and local seawater density and viscosity (3-D z-level meshes only; capability name \code{buoyancy/v3}; reads \conf{data.ts\_convention}); \code{w\_sink} is carried in restarts as \code{restart\_extra\_w\_sink} and
 written as a trajectory record variable.
 
 \begin{longtable}{@{}>{\ttfamily\footnotesize\raggedright\arraybackslash}p{0.22\linewidth} >{\footnotesize\raggedright\arraybackslash}p{0.09\linewidth} >{\footnotesize\raggedright\arraybackslash}p{0.14\linewidth} >{\footnotesize\raggedright\arraybackslash}p{0.45\linewidth}@{}}
 \toprule
 \normalfont Key & Type & Default & Description \\
 \midrule \endhead
-w\_sink & map & required & Mapping with \conf{source} and that source's parameters (all speeds in m/s, positive down). \\
+w\_sink & map & required unless \conf{law} & Mapping with \conf{source} and that source's parameters (all speeds in m/s, positive down); mutually exclusive with \conf{law}. \\
 w\_sink.source & str & required & One of \code{constant}, \code{seed\_column}, \code{uniform}, \code{normal}, \code{lognormal} (\code{per\_group} is refused). \\
 w\_sink.value & float & for \code{constant} & Finite real number (m/s, positive down); every particle receives this speed. \\
 w\_sink.column & int & for \code{seed\_column} & 1-based column of \conf{data.inicloud}, integer $\ge 7$ (columns 1--6 are the seed file's own; tiled across pulses). \\
 w\_sink.low, w\_sink.high & float & for \code{uniform} & Finite real numbers with $\text{\conf{high}} \ge \text{\conf{low}}$; draws $\text{low} + (\text{high}-\text{low})\,u$, $u\in[0,1)$. \\
 w\_sink.mean, w\_sink.sd & float & for \code{normal} & Finite real numbers with $\text{\conf{sd}} \ge 0$; draws $\text{mean} + \text{sd}\,\xi$, $\xi\sim\mathcal{N}(0,1)$. \\
 w\_sink.median, w\_sink.sigma\_ln & float & for \code{lognormal} & Finite real numbers with $\text{\conf{sigma\_ln}} \ge 0$; draws $\text{median}\cdot\exp(\text{sigma\_ln}\,\xi)$, keeping the sign of \conf{median}. \\
+law & str & \code{null} & Settling law in place of \conf{w\_sink}: \code{stokes}, \code{cheng1997}, \code{cheng2009}, \code{zhiyao2008}, \code{dietrich1982}, \code{francalanci2021}, \code{maggi2013}, \code{waldschlager2019\_symmetric}, or \code{waldschlager2019\_original} (\cref{sec:col-buoyancy}); mutually exclusive with \conf{w\_sink} and \conf{reentrain}. \\
+temp\_var, salt\_var & str & req.\ with \conf{law} unless \conf{fixed\_water} & Non-empty primary dataset temperature and salinity variable names sampled once per step at step start for \code{ALIVE} particles; \conf{temp\_var} needs kelvin or Celsius \code{units}; interpreted by \conf{data.ts\_convention}; declares 1-D \code{int32} counters \code{buoyancy\_invalid\_ts\_steps} and \code{buoyancy\_layer\_cross\_steps}. \\
+fixed\_water & map & \code{null} & \code{\{temp: T, salt: S\}} (finite \code{temp} in $^{\circ}$C, finite \code{salt} $\ge 0$) used with \conf{data.ts\_convention} and $p\,[\text{dbar}]=z\,[\text{m}]$ in place of \conf{temp\_var}/\conf{salt\_var}; declares no counters. \\
+particle.<p> & map & per \conf{law} & \code{\{source: constant, value: v\}} or \code{\{source: seed\_column, column: k\}} ($k\ge 7$, stored in \code{buoyancy\_<p>}). Every law needs \code{a}, \code{b}, \code{c} (m, $a\ge b\ge c>0$) and \code{rho\_p} (\si{kg\,m^{-3}}, $>0$); \code{dietrich1982} adds \code{powers} ($[0,6]$, $\text{CSF}>0.2$); \code{maggi2013} adds \code{l\_p} ($0<l_p\le d_n$), \code{delta\_f} ($[1,3]$), \code{gamma\_f} ($[-0.2,0]$), with $1\le d_f\le 3$; \code{waldschlager2019\_*} adds \code{is\_fibre} ($0$ or $1$) and \code{powers} ($0<P\le 6$ where \code{is\_fibre} $=0$; optional when \code{is\_fibre} is constant $1$). \\
 surface\_outcome & str & required & \code{clamp\_alive} or \code{to\_surfaced} (needs \code{z\_levels[0] == 0} on z-level meshes; refused in backward 3-D runs). \\
 bed\_outcome & str & required & \code{clamp\_alive}, \code{to\_settled} or \code{to\_retired} (non-default outcomes refused in backward 3-D runs). \\
-reentrain & map & \code{null} & Optional surface-slick re-entrainment \code{\{tau, depth\}} (\code{null} = off); requires \code{surface\_outcome: to\_surfaced} and a forward run. \\
+reentrain & map & \code{null} & Optional surface-slick re-entrainment \code{\{tau, depth\}} (\code{null} = off); requires \code{surface\_outcome: to\_surfaced}, prescribed \conf{w\_sink} (refused with \conf{law}), and a forward run. \\
 reentrain.tau & float (s) & for \code{reentrain} & Finite real number $>0$; mean re-entrainment timescale $\tau$ (per-step probability $1-\exp(-|\dt|/\tau)$; keep $|\dt|\ll\tau$). \\
 reentrain.depth & [d1, d2] & for \code{reentrain} & Two finite real numbers in metres (positive down) with $0 \le d_1 < d_2$; uniform re-entry depth clipped to the end-of-step column. \\
-guard.layer\_fraction & float & \code{0.5} & Finite real number $c_w\in(0,1]$ in the layer-crossing guards $c_w\,\Delta z_{\min}/\max|w_{\text{sink}}|$ (\code{guard.f} and \code{dt\_vert} are refused: use \conf{numerics.diffusion.az\_guard\_f} and \conf{az\_dt\_sub\_max}). \\
+guard.layer\_fraction & float & \code{0.5} & Finite real number $c_w\in(0,1]$ in the layer-crossing guards $c_w\,\Delta z_{\min}/\max|w_{\text{sink}}|$ (prescribed mode) or the \code{buoyancy\_layer\_cross\_steps} test $|w_{\text{sink}}||\dt|>c_w\,\Delta z$ (settling-law mode); \code{guard.f} and \code{dt\_vert} are refused. \\
 seed & int & \code{null} & Optional RNG seed in $[0,2^{64})$ (booleans refused); defaults to \conf{numerics.diffusion.seed} (0). \\
 \bottomrule
 \end{longtable}
 
 \subsection*{\texttt{modules.dvm} --- diel vertical migration}
 Built-in module id~33 (\cref{sec:mod-dvm}); 3-D z-level meshes and FESOM-C sigma meshes only, forward runs only
-(\code{mode.time\_dir < 0} refused). Stateless (no per-particle property, no random draws). Keys belonging to
-another rule are refused at load.
+(\code{mode.time\_dir < 0} refused). The swimming keeps no state and draws no random numbers; the only
+per-particle output is the diagnostic \code{dvm\_phase} of \conf{write\_phase}. Keys belonging to another rule are
+refused at load.
 
 \begin{longtable}{@{}>{\ttfamily\footnotesize\raggedright\arraybackslash}p{0.20\linewidth} >{\footnotesize\raggedright\arraybackslash}p{0.10\linewidth} >{\footnotesize\raggedright\arraybackslash}p{0.17\linewidth} >{\footnotesize\raggedright\arraybackslash}p{0.43\linewidth}@{}}
 \toprule
@@ -414,14 +446,252 @@ rule & str & \code{solar\_switch} (all) & Target-band rule: \code{solar\_switch}
 w\_down, w\_up & float (m/s) & at least one req.\ (all) & Maximum descent and ascent speeds in $[10^{-5}, 0.3]$ m/s; if only one is given, the other defaults to it. \\
 day\_band, night\_band & [z\_t, z\_b] & required (\code{solar\_switch}) & Target depth bands in metres with $0 \le z_t \le z_b$ (the two bands are not compared, allowing classical or reverse migration). \\
 h\_c & float (deg) & \code{0.0} (\code{solar\_switch}) & Solar elevation switch threshold in $[-18, 10]$ degrees (0 geometric horizon; $-6$ and $-12$ nautical and astronomical twilight). \\
-i\_pref & float & required (\code{isolume}) & Preferred irradiance $>0$, in the units of \conf{light.i\_zen}. \\
-light & map & required (\code{isolume}) & Clear-sky surface light: \conf{source} (\code{solar} only; \code{swr} and \code{par0} refused), \conf{i\_zen} ($>0$), \conf{i\_s} (default \code{1.0e-6}, in $[0,1)$), \conf{epsilon} (default \code{1.0e-3}, $>0$). \\
-attenuation & map & \code{\{kind: constant, k\_c: 0.04\}} (\code{isolume}) & Light attenuation: \conf{kind} (\code{constant} only; \code{chl} refused) and \conf{k\_c} (default \code{0.04}, in $[0.02, 2]$ \si{m^{-1}}). \\
+i\_pref & float & required (\code{isolume}) & Preferred irradiance $>0$, in the units of the light (\conf{light.i\_zen} or \conf{light.units}). \\
+light & map & required (\code{isolume}) & Surface light: \conf{source} \code{solar} (clear sky) takes \conf{i\_zen} ($>0$), \conf{i\_s} (default \code{1.0e-6}, in $[0,1)$), \conf{epsilon} (default not set: the twilight of \cref{eq:mod-dvm-tau}; $>0$ takes the smoothing of \citealp{richards1996diel}); \code{swr} takes \conf{stream}, \conf{units} (\code{W m-2}) and \conf{f\_par} (default \code{0.43}, in $[0.4, 0.5]$); \code{par0} takes \conf{stream} and \conf{units} (\code{W m-2} or \code{umol m-2 s-1}). \conf{stream} names an entry of \conf{data.aux\_streams} with the role \code{swr} or \code{par}; its records may be at most \SI{3}{h} apart (a warning above \SI{1}{h}). \\
+attenuation & map & \code{\{kind: constant, k\_c: 0.04\}} (\code{isolume}) & Light attenuation: \conf{kind} \code{constant} takes \conf{k\_c} (default \code{0.04}, in $[0.02, 2]$ \si{m^{-1}}); \code{chl} takes \conf{stream} (role \code{chl}, \code{mg m-3}), \conf{k\_w} (default \code{0.04} \si{m^{-1}}, $>0$) and \conf{a\_chl} (default \code{0.03} \si{m^{2}.mg^{-1}}, $\ge 0$). \\
 deadband & float (m) & \code{0.0} (\code{isolume}) & Half-width $\ge 0$ around the isolume depth $z^\ast$. \\
 z\_min & float (m) & \code{0.0} (\code{isolume}) & Shallow migration limit $\ge 0$. \\
 z\_max & float (m) & \code{null} (\code{isolume}) & Deep migration limit: \code{null} (local bed) or finite $\ge \text{\conf{z\_min}}$. \\
 band & [z\_t, z\_b] & required (\code{fixed\_band}) & Constant target band in metres with $0 \le z_t \le z_b$; needs neither solar time nor geographic un-rotation. \\
-dt\_switch & float (s) & \code{600.0} (\code{solar\_switch}, \code{isolume}) & Largest column sub-step $\dt_{\mathrm{sub}}$ for switch timing, $\ge 1$ s (refused for \code{fixed\_band}). \\
+dt\_switch & float (s) & \code{600.0} (\code{solar\_switch}, \code{isolume}) & Largest column sub-step $\dt_{\mathrm{sub}}$ for switch timing, $\ge 1$ s (refused for \code{fixed\_band}); with \code{swr} or \code{par0}, whose light is held over the step, it sets no sub-steps and a warning names a longer $|\dt|$. \\
+write\_phase & bool & \code{false} (\code{solar\_switch}) & Writes the \code{uint8} record variable \code{dvm\_phase} (0 night, 1 day, at the step start); not carried in restarts; \code{true} is refused with the other rules. \\
+\bottomrule
+\end{longtable}
+
+\subsection*{\texttt{modules.sea\_ice} --- sea-ice drift and two-state ocean/ice switching}
+Built-in module id~34, version~\code{"3"} (\cref{ch:seaice}); FESOM2 node meshes and HEALPix dual meshes
+(\conf{mesh.healpix\_geometry: dual}) only, with Euler, RK2, or RK4 time stepping (\code{rk45} and
+\conf{temporal\_reconstruction: pchip} are refused). All concentration thresholds are fractions of~1
+regardless of whether the input files store fractions or percentages; concentration units are decided from
+the values at preflight. Strict parser: unknown keys, keys belonging to the other mode, booleans passed as
+numbers, and non-finite numbers are refused with \code{"modules.sea\_ice: ..."} before any output and in
+\code{kelp info}.
+
+\noindent\textit{Keys of \code{mode: pure}} (2-D only, horizontal diffusion off, \conf{mode.var\_u} and
+\conf{mode.var\_v} explicitly set, \conf{uv\_interp: barycentric}, \conf{elem\_search: local},
+declared time clock, \conf{on\_exhausted: stop}, and \conf{wet\_mask\_vars} on HEALPix):
+
+\begin{longtable}{@{}>{\ttfamily\footnotesize\raggedright\arraybackslash}p{0.21\linewidth} >{\footnotesize\raggedright\arraybackslash}p{0.10\linewidth} >{\footnotesize\raggedright\arraybackslash}p{0.18\linewidth} >{\footnotesize\raggedright\arraybackslash}p{0.41\linewidth}@{}}
+\toprule
+\normalfont Key & Type & Default & Description \\
+\midrule \endhead
+mode & str & \code{pure} & Selects pure sea-ice drift (\code{pure}) or two-state ocean/ice switching (\code{two\_state}). \\
+conc\_var & str & required & Non-empty name of the primary sea-ice concentration variable (e.g.\ \code{a\_ice}, \code{avg\_siconc}). \\
+conc\_units & str & not set & \code{"1"} or \code{"\%"}: the units of \conf{conc\_var}, read only where the files hold no ice. \\
+conc\_floor & float & \code{0.01} & Inclusive stencil mask threshold (fraction), $0 < \text{\conf{conc\_floor}} \le \text{\conf{conc\_min}}$. \\
+conc\_min & float & \code{0.15} & Ice-end threshold (fraction), $\text{\conf{conc\_floor}} \le \text{\conf{conc\_min}} < 1$. \\
+min\_ice\_free\_steps & int & \code{1} & Consecutive ice-free step ends ($\ge 1$) required to propose \code{RETIRED} / \code{ICE\_ABSENT}; bypassed by an all-masked stage. \\
+landfast & bool & \code{false} & Enables reversible coastal \code{LANDFAST} anchoring (\code{BEACHED} / \code{LANDFAST}). \\
+u\_fast & float (m/s) & \code{0.01} & Slow-ice speed threshold ($> 0$) for \code{LANDFAST} entry ($|\tilde{\velvec}_{\mathrm{ice}}| < u_{\mathrm{fast}}$) and release ($\ge u_{\mathrm{fast}}$); refused with \code{landfast: false}. \\
+A\_fast & float & \code{0.85} & Packed-ice concentration threshold ($\text{\conf{conc\_min}} \le A_{\mathrm{fast}} < 1$) for \code{LANDFAST} entry; refused with \code{landfast: false}. \\
+n\_fast & int & \code{null} & Consecutive slow, packed steps inside the gate ($\ge 1$); \code{null} resolves at preflight to $\lceil 7\,\mathrm{d} / |\dt| \rceil$. Refused with \code{landfast: false}. \\
+release\_steps & int & \code{1} & Consecutive steps ($\ge 1$) with anchor ice speed $\ge u_{\mathrm{fast}}$ to release \code{LANDFAST} to \code{ALIVE}; refused with \code{landfast: false}. \\
+landfast\_gate & str & \code{coastal\_element} & Spatial gate for \code{LANDFAST} entry: \code{coastal\_element}, \code{depth}, or \code{none}; refused with \code{landfast: false}. \\
+depth\_max & float (m) & \code{25.0} & Maximum nearest-node bed depth ($> 0$) for \code{landfast\_gate: depth}; refused without \code{landfast: true} and \code{landfast\_gate: depth}, or without mesh bathymetry. \\
+year\_class & bool & \code{false} & Counts survived summer minima (15~September north, 15~March south) in forward runs; stays~0 in backward runs. \\
+diagnostics & bool & \code{false} & Enables 1-D trajectory diagnostics (\code{ice\_time\_in}, \code{ice\_conc\_min}, \code{ice\_conc\_release}, plus thickness summaries when a thickness or volume variable is set). \\
+thickness\_var & str & \code{null} & Primary-dataset sea-ice thickness variable in metres; refused without \code{diagnostics: true} or alongside \conf{volume\_var}. \\
+volume\_var & str & \code{null} & Primary-dataset ice volume per unit area in metres, converted as $m / \max(A, 0.001)$; refused without \code{diagnostics: true} or alongside \conf{thickness\_var}. \\
+\bottomrule
+\end{longtable}
+
+\noindent\textit{Keys of \code{mode: two\_state}} (2-D or 3-D z-level with \conf{mode.uv\_vertical: layer},
+horizontal diffusion off or \code{uniform} with \code{split}, in 2-D RK2/RK4 also \code{em} or \code{m1}
+with \code{split\_rk}, \conf{time.on\_exhausted: stop}; in 2-D \conf{mode.sigma\_layer} null or~0 and
+\conf{mode.sigma\_mean: false}; in 3-D \code{mesh.z\_levels[0] == 0}):
+
+\begin{longtable}{@{}>{\ttfamily\footnotesize\raggedright\arraybackslash}p{0.21\linewidth} >{\footnotesize\raggedright\arraybackslash}p{0.10\linewidth} >{\footnotesize\raggedright\arraybackslash}p{0.15\linewidth} >{\footnotesize\raggedright\arraybackslash}p{0.44\linewidth}@{}}
+\toprule
+\normalfont Key & Type & Default & Description \\
+\midrule \endhead
+mode & str & required (\code{two\_state}) & Must be \code{two\_state}; pure-mode keys (\conf{conc\_var}, \conf{conc\_min}, \conf{min\_ice\_free\_steps}, \conf{year\_class}, \conf{thickness\_var}, \conf{volume\_var}) are refused. \\
+stream & str & required & Name of a \conf{data.aux\_streams} entry (\code{reader: fesom2} or \code{healpix}) carrying roles \code{u}, \code{v}, and \code{conc}. \\
+conc\_floor & float & \code{0.01} & Inclusive stencil mask threshold (fraction), $0 < \text{\conf{conc\_floor}} \le A_{\mathrm{out}}$. \\
+A\_in & float & \code{0.40} & Freeze-in threshold (fraction), $A_{\mathrm{out}} \le A_{\mathrm{in}} < 1$; setting $A_{\mathrm{in}} = A_{\mathrm{out}}$ emits a parse-time warning. \\
+A\_out & float & \code{0.15} & Release threshold (fraction), $\text{\conf{conc\_floor}} \le A_{\mathrm{out}} \le A_{\mathrm{in}}$. \\
+n\_in, N\_out & int & \code{1} & Consecutive step ends ($\ge 1$) meeting the entry ($A_p \ge A_{\mathrm{in}}$) or release ($A_p < A_{\mathrm{out}}$ or invalid) test before proposing a switch. \\
+N\_res\_water, N\_res\_ice & int & \code{1} & Minimum residence in steps ($\ge 1$, duration $N_{\mathrm{res}}|\dt|$) in water before entry or in ice before concentration release. \\
+z\_entrain & float (m) & \code{null} (\code{z\_levels[1]} in 3-D) & Deepest depth ($\ge 0$, positive down) eligible to freeze in ($z \le z_{\mathrm{entrain}}$); \code{null} resolves to \code{mesh.z\_levels[1]} in 3-D. Refused in 2-D when set. \\
+H\_entrain & float (m) & \code{null} & Optional nearest-node bed-depth gate ($> 0$, entry requires $H_p \le H_{\mathrm{entrain}}$); refused at preflight if the mesh has no bathymetry. \\
+z\_release & float (m) & \code{0.0} & Target depth upon release from ice in 3-D ($0 \le z_{\mathrm{release}} \le z_{\mathrm{entrain}}$, clamped to $\min(z_{\mathrm{release}}, z_{\mathrm{bot}})$); refused in 2-D when explicitly set. \\
+initial\_state & str & \code{water} & State at particle activation: \code{water} (\code{ALIVE}) or \code{ice} (\code{SURFACED} / \code{FROZEN\_IN} at $z = 0$; \code{release\_z} retains the seed depth). \\
+backward & str & \code{refuse} & Backward-tracking policy (\conf{mode.time\_dir} $< 0$): \code{refuse} or \code{symmetric} (same thresholds in reverse time; \code{freeze\_state} is refused). \\
+landfast, u\_fast, A\_fast, n\_fast, release\_steps, landfast\_gate, depth\_max & as in \code{pure} & as in \code{pure} & Reversible \code{LANDFAST} anchoring inside the ICE state (requiring $A_{\mathrm{out}} \le A_{\mathrm{fast}} < 1$); breakout returns to \code{SURFACED} / \code{FROZEN\_IN} at $z = 0$. \\
+diagnostics & bool & \code{false} & Enables 1-D trajectory diagnostics (\code{ice\_time\_in}, \code{ice\_conc\_min}, and with \conf{thickness\_source} also \code{ice\_thick\_max}). \\
+thickness\_source & str & \code{null} & Stream role read for thickness diagnostics: \code{thickness} (m) or \code{volume} (m, divided by $\max(A, 0.001)$); refused without \code{diagnostics: true}. \\
+counts & bool & \code{false} & Writes nine \code{int32} per-particle switch counts (\code{ice\_entries}, \code{ice\_releases}, \code{ice\_forced\_releases}, \code{ice\_deferred\_entries}, \code{ice\_deferred\_releases}, \code{landfast\_exits}, \code{water\_to\_other}, \code{ice\_to\_other}, \code{other\_to\_water}) and prints a leg summary line. \\
+\bottomrule
+\end{longtable}
+
+\subsection*{\texttt{modules.windage} --- direct wind drag}
+Built-in module id~35 (\cref{sec:surf-windage}); adds horizontal wind drag at every Runge--Kutta stage through
+\code{velocity\_add}. Supported on FESOM2 and HEALPix (\code{dual}) meshes in 2-D (surface only:
+\conf{mode.sigma\_layer} null or 0, \conf{mode.sigma\_mean: false}) or 3-D z-level with \conf{mode.uv\_vertical:
+layer}, fixed-step \code{euler}, \code{rk2}, or \code{rk4}, \conf{numerics.temporal\_reconstruction: linear},
+diffusion off or \code{split}/\code{split\_rk}, and \conf{time.on\_exhausted: stop}. Backward runs are allowed
+(\code{BackwardPolicy.ALLOW}). A boolean or a non-finite number given for a numeric key is refused at load.
+
+\begin{longtable}{@{}>{\ttfamily\footnotesize\raggedright\arraybackslash}p{0.23\linewidth} >{\footnotesize\raggedright\arraybackslash}p{0.10\linewidth} >{\footnotesize\raggedright\arraybackslash}p{0.11\linewidth} >{\footnotesize\raggedright\arraybackslash}p{0.46\linewidth}@{}}
+\toprule
+\normalfont Key & Type & Default & Description \\
+\midrule \endhead
+stream & str & required & Non-empty name of a \conf{data.aux\_streams} entry supplying vector roles \code{u10} and \code{v10} in \si{\metre\per\second} (\code{active\_stage}). \\
+wind\_factor & float or map & required & Dimensionless fraction $\alpha \in [0, 0.1]$ (not percent; \code{0.03} is 3\,\%), or \code{\{source: seed\_column, column: k\}} with integer $k \ge 7$ (per-particle fraction from \conf{data.inicloud}, checked in preflight against $[0, 0.1]$, stored as non-written \code{wind\_factor} and persisted in restarts). \\
+depth & float (m) or str & \code{0.1} & Finite taper depth $D \in (0, 10]$~m giving $w(d)=\operatorname{clip}(1-d/D,0,1)$ in 3-D, or \code{surface\_only} ($w(d)=1$ for $d \le 0$, else $0$). In 2-D runs, $w = 1$ unconditionally and particle depth is not read. \\
+relative\_wind & bool & \code{false} & When \code{false}, uses absolute 10-m wind; when \code{true}, subtracts the stage's physical ocean velocity $(\code{u\_base}, \code{v\_base})$ before multiplying by $\alpha\,w(d)\,\tdir$. \\
+stokes\_attribution & str & unset & One of \code{fitted\_with\_stokes}, \code{fitted\_without\_stokes}, or \code{unknown}. Required when \conf{modules.stokes} (\code{source: waves}) is active in the same run; refused without \conf{modules.stokes}. \\
+max\_forcing\_\allowbreak interval\_h & float (h) & \code{6.0} & Finite positive maximum interval (hours) between consecutive unshifted wind records; mapped to \code{max\_interval\_s} $= 3600\times$ this value on the stream requirement. \\
+\bottomrule
+\end{longtable}
+
+\subsection*{\texttt{modules.stokes} --- wave-induced Stokes drift}
+Built-in module id~36 (\cref{sec:surf-stokes}); adds horizontal wave-induced Stokes drift at every Runge--Kutta
+stage through \code{velocity\_add}. Inherits the \code{velocity\_add} scope of \conf{modules.windage};
+\code{source: wind\_fraction} is refused in 3-D runs and alongside \conf{modules.windage}. Backward runs are
+allowed (\code{BackwardPolicy.ALLOW}). Keys belonging to the unselected source are refused at load.
+
+\begin{longtable}{@{}>{\ttfamily\footnotesize\raggedright\arraybackslash}p{0.23\linewidth} >{\footnotesize\raggedright\arraybackslash}p{0.10\linewidth} >{\footnotesize\raggedright\arraybackslash}p{0.14\linewidth} >{\footnotesize\raggedright\arraybackslash}p{0.43\linewidth}@{}}
+\toprule
+\normalfont Key & Type & Default (sources) & Description \\
+\midrule \endhead
+source & str & \code{waves} (all) & Forcing source: \code{waves} (wave stream with depth profile in 3-D, surface vector alone in 2-D) or \code{wind\_fraction} (fixed fraction of 10-m wind, 2-D only). \\
+stream & str & required (all) & Non-empty name of a \conf{data.aux\_streams} entry providing \code{ust0}, \code{vst0} (\si{\metre\per\second}) plus \code{hs} (\si{\metre}) and \code{<period\_kind>} (\si{\second}) in 3-D for \code{waves}, or \code{u10}, \code{v10} (\si{\metre\per\second}) for \code{wind\_fraction}. \\
+profile & str & \code{phillips} (\code{waves}) & Unidirectional 3-D depth profile: \code{phillips}, \code{exponential}, or \code{monochromatic}. All three preserve transport $V_s$; ignored in 2-D ($F(0)=1$). \\
+transport\_factor & float & \code{0.86} (\code{waves}) & Directional-spreading reduction factor $c_V \in (0, 1]$ in $V_s = c_V\,(2\pi/T)\,H_s^2/16$. \\
+period\_kind & str & \code{tm01} (\code{waves}) & Names the 3-D period role: \code{tm01} (first-moment mean period), \code{tm02}, or \code{tp}. Recorded in output attributes without conversion. \\
+on\_missing & str & \code{zero} (\code{waves}) & Action when \code{ust0}/\code{vst0} is missing: \code{zero} (adds $+0.0$ and counts step-start missingness in trajectory-scope \code{int32} \code{stokes\_missing\_steps}) or \code{fail} (triggers failed-stage reversion). \\
+wind\_fraction & float & required (\code{wind\_}\allowbreak\code{fraction}) & Dimensionless fraction $c_s \in (0, 0.03]$ (not percent) of 10-m wind; refused with \code{source: waves}. \\
+max\_forcing\_\allowbreak interval\_h & float (h) & \code{6.0} (all) & Finite positive maximum interval (hours) between consecutive unshifted wave or wind records; mapped to \code{max\_interval\_s} $= 3600\times$ this value. \\
+\bottomrule
+\end{longtable}
+
+\subsection*{\texttt{modules.oil} --- oil spill drift, weathering, and wave entrainment}
+Built-in module id~37 (\cref{ch:oil}); FESOM2 and HEALPix dual-mesh runs in 2-D and 3-D z-levels
+(\conf{mode.uv\_vertical: layer}, \conf{euler}, \conf{rk2}, or \conf{rk4}, linear time reconstruction,
+diffusion off or \code{split}, \code{split\_rk}). Unknown keys, booleans for numbers, and non-finite values
+are refused; \code{null} counts as unset; legacy keys \conf{medslik\_n\_sub} and \conf{dt\_vert} are refused.
+Every seed row must start at $z = 0$, and \conf{numerics.beaching.resuspension} must be \code{never} while
+beaching is enabled.
+
+\begin{longtable}{@{}>{\ttfamily\footnotesize\raggedright\arraybackslash}p{0.23\linewidth} >{\footnotesize\raggedright\arraybackslash}p{0.09\linewidth} >{\footnotesize\raggedright\arraybackslash}p{0.20\linewidth} >{\footnotesize\raggedright\arraybackslash}p{0.38\linewidth}@{}}
+\toprule
+\normalfont Key & Type & Default & Description \\
+\midrule \endhead
+record & str & \code{null} & Path to an \code{adios\_db}-schema JSON oil record file (resolved relative to the configuration folder; leading tilde expanded). Mutually exclusive with \conf{rho\_kgm3}, \conf{mu\_pas}, and \conf{sigma\_ow}. \\
+rho\_kgm3 & float (\si{kg\,m^{-3}}) & req.\ without \conf{record} & Fixed oil density in $(600, 1100)$. Refused with \conf{record}. \\
+mu\_pas & float (\si{Pa\,s}) & req.\ without \conf{record} & Fixed dynamic viscosity $> 0$. Refused with \conf{record}. \\
+sigma\_ow & float (\si{N\,m^{-1}}) & req.\ without \conf{record} & Fixed oil--water interfacial tension in $(0.001, 0.1)$. Refused with \conf{record}. \\
+temp\_var & str & required & Temperature variable in the run's own ocean dataset (kelvin or Celsius \code{units} attribute required). \\
+salt\_var & str & required & Salinity variable in the run's own ocean dataset (respects \conf{data.ts\_convention}). \\
+evaporation & str & \code{fingas\_log} & Evaporation law: \code{fingas\_log}, \code{medslik}, or \code{none}. \\
+pct\_d & float (\%) & from \conf{record} (req.\ for \code{fingas\_log} without \conf{record}) & Mass percentage distilled at \SI{180}{\celsius}, in $[0, 100]$. Overrides a record's distillation cuts when set. \\
+f\_max & float (1) & req.\ unless \code{none} & Maximum evaporable mass fraction, in $(0, 1]$. \\
+p0\_bar & float (bar) & req.\ with \code{medslik} & Initial vapour pressure $> 0$ for MEDSLIK evaporation. \\
+film\_m & float (m) & req.\ with \code{medslik} & Slick thickness $> 0$ for MEDSLIK evaporation. \\
+vertical & bool & \code{true} (3-D), \code{false} (2-D) & Enables 3-D droplet column (\code{z\_levels[0] == 0} required); \code{true} refused in 2-D and in backward runs. \\
+entrainment & bool & same as \conf{vertical} & Breaking-wave entrainment into droplets; \code{true} requires \conf{vertical: true}, \conf{atmos\_stream}, and either \conf{waves\_stream} or \conf{sea\_state: jonswap\_from\_wind}. \\
+sea\_state & str & \code{waves} & Sea-state source for entrainment: \code{waves} or \code{jonswap\_from\_wind}. \\
+fetch\_m & float (m) & \code{170000.0} & Fetch $> 0$ for \code{jonswap\_from\_wind} (Carter JONSWAP relations). \\
+period\_kind & str & \code{tp} & Wave period role read from \conf{waves\_stream}: \code{tp}, \code{tm02}, or \code{tm01} (recorded without conversion). \\
+sigma\_log10 & float (1) & \code{0.4} & Log10 standard deviation of the droplet diameter distribution, in $[0.1, 1]$. \\
+rise\_law & str & \code{tkalich} & Droplet rise law: \code{tkalich} or \code{johansen2000}. \\
+windage & float (1) & \code{0.02} with \conf{stokes}, \code{0.03} without & Slick 10-m wind drag fraction in $[0, 0.1]$ (fraction, not percent); \code{0} turns wind drag off. \\
+stokes\_attribution & str & \code{fitted\_with\_\allowbreak stokes} (with \conf{stokes}, omitted \conf{windage}) & \code{fitted\_with\_stokes}, \code{fitted\_without\_stokes}, or \code{unknown}. Required with \conf{stokes} (\code{waves}) and explicit \conf{windage}; refused without \conf{stokes}. \\
+ice\_ramp & bool & \code{false} & Enables per-stage field velocity lock $\alpha = \operatorname{clip}((A - 0.3)/0.5, 0, 1)$ on \code{SURFACED} oil and $(1-A)$ wave damping; requires \conf{ice\_stream}. \\
+emulsification & bool & \code{true} with \conf{record}, \code{false} without & Water-in-oil emulsification; \code{true} requires both \conf{record} and \conf{atmos\_stream}. \\
+y\_max & float (1) & from \conf{record} & Maximum emulsion water content override in $[0, 1)$; refused without \conf{record}. \\
+f\_bull & float (1) & from \conf{record} & Emulsion onset evaporated fraction override in $[0, 1]$ (the record's asphaltenes and metals are then not read); refused without \conf{record}. \\
+particle\_mass\_kg & float (kg) & \code{1.0} & Release mass per particle $> 0$ when \conf{data.inicloud} has no fifth weight column (unused when seed weights are present). \\
+mass\_max\_kg & float (kg) & \code{particle\_\allowbreak mass\_kg} (req.\ with seed weights) & Upper bound $> 0$ on release mass; fixes the default mass quantum across shards. \\
+mass\_quantum\_kg & float (kg) & $\text{\conf{mass\_max\_kg}}\cdot 2^{-24}$ & Mass quantum $\ge \text{\code{sys.float\_info.min}}$; $\operatorname{rint}(\text{\conf{mass\_max\_kg}}/q)$ must be $< 2^{53}$ (power of two) or $< 2^{51}$ (otherwise). \\
+atmos\_stream & str & \code{null} & Entry of \conf{data.aux\_streams} supplying vector roles \code{u10}, \code{v10} (\si{m\,s^{-1}}). \\
+waves\_stream & str & \code{null} & Entry of \conf{data.aux\_streams} supplying roles \code{hs} (m) and \code{<period\_kind>} (s). \\
+ice\_stream & str & \code{null} & Entry of \conf{data.aux\_streams} (\code{fesom2} or \code{healpix}) supplying roles \code{conc}, \code{u}, \code{v}. \\
+dt\_vert\_s & float (s) & \code{60.0} & Target vertical sub-step $> 0$ for droplet rise ($N_{\mathrm{sub}} = \max(1, \lceil|\dt|/\text{\conf{dt\_vert\_s}}\rceil)$). \\
+max\_forcing\_\allowbreak interval\_h & float (h) & \code{6.0} & Maximum accepted interval $> 0$ between consecutive \conf{atmos\_stream} or \conf{waves\_stream} records. \\
+ice\_max\_interval\_d & float (d) & \code{1.0} & Maximum accepted interval $> 0$ between consecutive \conf{ice\_stream} records. \\
+seed & int & \code{numerics.\allowbreak diffusion.seed} & Unsigned integer seed in $[0, 2^{64})$ for entrainment and droplet-size draws. \\
+\bottomrule
+\end{longtable}
+
+\subsection*{\texttt{modules.bgc\_traits} --- super-individual weight and mortality}
+Built-in module id~38 (\cref{sec:col-bgc-traits}); 2-D and 3-D runs on the default capability row (refused on FESOM-C sigma, 3-D NEMO C-grid, and \code{rk45}; primary scalars also refuse \code{pchip}, NEMO C-grid, and HEALPix \code{pixel}). Carries per-particle weight \code{bgc\_n} (initialized on all slots from the fifth seed column or \conf{n0}) decaying exponentially on \code{ALIVE} particles; exactly one mortality source (\conf{m0}, \conf{m0\_median}/\conf{m0\_sigma\_ln}, or a rate field) is required. Keys given as \code{null} count as unset.
+
+\begin{longtable}{@{}>{\ttfamily\footnotesize\raggedright\arraybackslash}p{0.20\linewidth} >{\footnotesize\raggedright\arraybackslash}p{0.10\linewidth} >{\footnotesize\raggedright\arraybackslash}p{0.15\linewidth} >{\footnotesize\raggedright\arraybackslash}p{0.45\linewidth}@{}}
+\toprule
+\normalfont Key & Type & Default & Description \\
+\midrule \endhead
+m0 & float (\si{s^{-1}}) & unset & Finite real $\ge 0$: constant mortality rate (mutually exclusive with \conf{m0\_median} and a rate field). \\
+m0\_median, m0\_sigma\_ln & float & unset & Log-normal per-particle draw (\conf{m0\_median} $>0$ in \si{s^{-1}}, \conf{m0\_sigma\_ln} $\ge 0$, both or neither), stored in internal \code{bgc\_m0} (stream \code{init\_draw}, id 0). \\
+seed & int & \conf{diffusion.}\allowbreak\conf{seed} & Optional uint64 RNG seed in $[0,2^{64})$; valid only with \conf{m0\_median}. \\
+rate\_var & str & unset & Non-empty primary dataset mortality variable (selects field mode); refused beside an auxiliary \conf{rate\_stream}. \\
+rate\_stream & str & \code{primary} & \code{primary} or a \conf{data.aux\_streams} entry with role \code{rate} (an auxiliary name selects field mode; explicit \code{primary} without \conf{rate\_var} is refused). \\
+rate\_units & str & unset & \code{s-1} (factor $1$) or \code{d-1} (factor $1/86400$); required in field mode, refused outside it (contradicting field \code{units} attribute warns). \\
+q10 & float & \code{1.0} & Finite real $>0$: multiplies baseline rate by $Q_{10}^{(T-T_{\mathrm{ref}})/10}$ when $\ne 1$; refused $\ne 1$ in field mode. \\
+t\_ref & float ($^{\circ}$C) & unset & Finite reference temperature; required when $\text{\conf{q10}}\ne 1$. \\
+temp\_var & str & \code{temp} & Non-empty primary temperature variable (read when $\text{\conf{q10}}\ne 1$; kelvin or Celsius \code{units} required); refused explicitly beside an auxiliary \conf{temp\_stream}. \\
+temp\_stream & str & \code{primary} & \code{primary} or a \conf{data.aux\_streams} entry with role \code{temp}. \\
+n0 & float & \code{1.0} & Finite real $>0$: initial \code{bgc\_n} on every slot when the seed file has no fifth column. \\
+retire\_below & float & unset & Finite real $>0$: proposes \code{(RETIRED, MORTALITY)} in \code{post\_step} for step-start \code{ALIVE} particles with $\text{\code{bgc\_n}}<\text{\conf{retire\_below}}$; refused in backward runs. \\
+\bottomrule
+\end{longtable}
+
+\subsection*{\texttt{modules.biofouling} --- algal biofouling of microplastic spheres}
+Built-in module id~39 (\cref{sec:col-biofouling}); 3-D z-level forward runs only (\code{fesom2}, \code{fesom14}, \code{healpix} \code{dual}; \code{euler}/\code{rk2}/\code{rk4}; \code{linear} temporal reconstruction; refused backward, with \conf{modules.oil}, and with any other writer of \code{velocity.vertical}). Advances \code{bf\_a}, \code{bf\_r\_tot}, \code{bf\_rho\_tot}, and \code{bf\_w} in \code{update\_state} with exponential sub-steps; declares 1-D \code{int32} counters \code{bf\_invalid\_ts\_steps}, \code{bf\_invalid\_bgc\_steps}, and \code{bf\_layer\_cross\_steps}; reads \conf{data.ts\_convention}.
+
+\begin{longtable}{@{}>{\ttfamily\footnotesize\raggedright\arraybackslash}p{0.21\linewidth} >{\footnotesize\raggedright\arraybackslash}p{0.10\linewidth} >{\footnotesize\raggedright\arraybackslash}p{0.15\linewidth} >{\footnotesize\raggedright\arraybackslash}p{0.44\linewidth}@{}}
+\toprule
+\normalfont Key & Type & Default & Description \\
+\midrule \endhead
+r\_pl & float (m) & required & Clean sphere radius in $[10^{-7},10^{-3}]$ (one value per run). \\
+rho\_pl & float (\si{kg\,m^{-3}}) & required & Clean polymer density in $(0,2000]$. \\
+law & str & \code{dietrich1982} & Settling law for the fouled sphere: \code{dietrich1982} ($\text{CSF}=1,P=6$), \code{stokes}, or \code{cheng2009}. \\
+rho\_bf & float (\si{kg\,m^{-3}}) & \code{1388.0} & Biofilm density in $(1000,2000]$. \\
+v\_a & float (\si{m^3}) & \code{2.0e-16} & Volume of one algal cell in $(0,10^{-12}]$. \\
+a0 & float (\si{m^{-2}}) & \code{0.0} & Initial attached algal cell density $\ge 0$ at release. \\
+m\_a, r20, mu\_max & float (\si{d^{-1}}) & \code{0.39}, \code{0.1}, \code{1.85} & Grazing mortality, respiration at \SI{20}{\degreeCelsius}, and maximum growth rate cap (all $\ge 0$; converted to \si{s^{-1}}). \\
+q10 & float & \code{2.0} & Respiration temperature factor $>0$. \\
+gamma & float (\si{s^{-1}}) & \code{2.0} & Advective shear rate $\ge 0$ in the encounter kernel. \\
+collision\_eff & float & \code{1.0} & Collision attachment efficiency $\varepsilon\in[0,1]$. \\
+dt\_ode & float (s) & \code{3600.0} & Maximum biofilm sub-step in $(0,86400]$; $n_{\mathrm{ode}}=\max(1,\lceil|\dt|/\dt_{\mathrm{ode}}\rceil)\le 2^{31}$. \\
+basis & str & \code{carbon} & Concentration-to-cell conversion: \code{carbon} or \code{nitrogen}. \\
+growth & str & \code{npp} & \code{npp} (host production over denominator, capped at \conf{mu\_max}) or \code{none} (collision only; production keys ignored without \conf{bgc\_stream}). \\
+algae\_vars, npp\_vars, npp\_denom\_vars & list[str] & req.\ without \conf{bgc\_stream} & Lists of one 3-D primary variable each (\conf{npp\_denom\_vars} optional, defaults to \conf{algae\_vars}); multi-variable lists require \conf{bgc\_stream}; any presence beside \conf{bgc\_stream} is refused. \\
+bgc\_stream & str & \code{null} & \conf{data.aux\_streams} entry (not \code{"primary"}) providing 3-D roles \code{algae}, \code{npp} (\code{growth: npp}), and \code{npp\_denom} (\conf{npp\_denom: true}). \\
+npp\_denom & bool & \code{false} & Use stream role \code{npp\_denom} in place of \code{algae} (valid only with \conf{bgc\_stream} and \code{growth: npp}). \\
+algae\_units & str & \code{null} & Optional override \code{mmol\_m3} or \code{mol\_m3} for \code{algae} and \code{npp\_denom} (auto-recognises \code{mmol/m3}, \code{mmol m-3}, \code{mol/m3}, \code{mol m-3}). \\
+npp\_units & str & \code{null} & Optional override \code{mmol\_m3\_d}, \code{mmol\_m3\_s}, \code{mol\_m3\_s}, \code{mol\_m3\_d}, or (\code{basis: carbon}) \code{mgC\_m3\_d} (auto-recognises \code{mmol/m3/s}, \code{mol/m3/s}, \code{molC/m3/s}). \\
+temp\_var, salt\_var & str & \code{temp}, \code{salt} & 3-D primary dataset temperature (kelvin or Celsius \code{units} required) and salinity names. \\
+guard.w\_max & float (\si{m\,s^{-1}}) & \code{null} & Optional bound $>0$ for outer-step and $A_z$ sub-step layer-crossing warnings. \\
+guard.layer\_fraction & float & \code{0.5} & Fraction $c_w\in(0,1]$ for \code{bf\_layer\_cross\_steps} and layer guards. \\
+surface\_outcome & str & required & \code{clamp\_alive} only (\code{to\_surfaced} is refused). \\
+bed\_outcome & str & required & \code{clamp\_alive}, \code{to\_settled}, or \code{to\_retired}. \\
+max\_bgc\_interval\_s & float (s) & \code{432000.0} & Largest allowed BGC record interval $>0$ (5~days default, plus \SI{60}{s} tolerance), checked on unshifted source stamps. \\
+\bottomrule
+\end{longtable}
+
+\subsection*{\texttt{modules.regulated\_sinking} --- nutrient-regulated phytoplankton sinking}
+Built-in module id~40 (\cref{sec:col-regulated}); 3-D z-level forward runs only (\code{fesom2}, \code{fesom14}, \code{healpix} \code{dual}; \code{euler}/\code{rk2}/\code{rk4}; refused backward, with \conf{modules.oil}, and with any other writer of \code{velocity.vertical}). Advances sinking index \code{rs\_s} in $[0,1]$ and velocity \code{rs\_w} (\si{m\,s^{-1}}, positive down) from 3-D DIN; declares 1-D \code{int32} counters \code{rs\_invalid\_din\_steps} and \code{rs\_layer\_\allowbreak cross\_steps}. Keys belonging to the other law are refused.
+
+\begin{longtable}{@{}>{\ttfamily\footnotesize\raggedright\arraybackslash}p{0.20\linewidth} >{\footnotesize\raggedright\arraybackslash}p{0.12\linewidth} >{\footnotesize\raggedright\arraybackslash}p{0.14\linewidth} >{\footnotesize\raggedright\arraybackslash}p{0.44\linewidth}@{}}
+\toprule
+\normalfont Key & Type & Default & Description \\
+\midrule \endhead
+law & str & \code{relax} & Sinking-index law: \code{relax} or \code{logistic}. \\
+w\_min, w\_max & float (\si{m\,d^{-1}}) & \code{0.0}, \code{1.1} & Nitrate-replete and nitrate-starved sinking speeds ($\text{\conf{w\_min}}\le\text{\conf{w\_max}}$, positive down, negative rises; converted to \si{m\,s^{-1}}). \\
+tau & float (h) & \code{25.0} & Relaxation (\code{relax}) or depletion (\code{logistic}) timescale $>0$ (converted to s). \\
+k\_n & float (\si{mmol\,m^{-3}}) & \code{1.95} & Monod half-saturation $>0$ (\code{relax} only). \\
+n\_dep & float (\si{mmol\,m^{-3}}) & \code{0.5} & Depletion threshold $>0$ (\code{logistic} only). \\
+tau\_r & float (h) & \code{24.0} & Replete recovery timescale $>0$, converted to s (\code{logistic} only). \\
+s\_floor & float & $1/101$ & Minimum logistic index in $(0,1)$ (\code{logistic} only). \\
+s0 & float & \code{0.0} & Initial sinking index at release in $[0,1]$. \\
+din\_var & str & \code{DIN} & 3-D primary DIN variable name; refused when present beside \conf{bgc\_stream}. \\
+bgc\_stream & str & \code{null} & \conf{data.aux\_streams} entry (not \code{"primary"}) providing 3-D role \code{din}. \\
+din\_units & str & \code{null} & Optional override \code{mmol\_m3} or \code{mol\_m3} (auto-recognises \code{mmol/m3}, \code{mmol m-3}, \code{mol/m3}, \code{mol m-3}). \\
+guard.\allowbreak layer\_fraction & float & \code{0.5} & Fraction $c_w\in(0,1]$ for \code{rs\_layer\_cross\_steps} and automatic layer guards from $\max(|w_{\min}|,|w_{\max}|)$ (\code{guard.w\_max} is refused). \\
+surface\_outcome & str & required & \code{clamp\_alive} only (\code{to\_surfaced} is refused). \\
+bed\_outcome & str & required & \code{clamp\_alive}, \code{to\_settled}, or \code{to\_retired}. \\
+max\_bgc\_interval\_s & float (s) & \code{432000.0} & Largest allowed DIN record interval $>0$ (5~days default, plus \SI{60}{s} tolerance), checked on unshifted source stamps. \\
 \bottomrule
 \end{longtable}
 

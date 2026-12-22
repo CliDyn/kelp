@@ -177,8 +177,8 @@ def _module(hook, inputs, flag, *, outputs=("dw",), props=(), writes=("velocity.
     ("vertical_velocity", ("z_refl", "lat_geo"), False,
      "modules.g: kernel kern: reads lat_geo, which needs KernelSpec(..., needs_geo_pos=True)"),
     ("init_particles", ("lon",), True,
-     "modules.g: kernel kern: needs_geo_pos is driven for vertical_velocity and post_step "
-     "kernels only in this version of KELP"),
+     "modules.g: kernel kern: needs_geo_pos is driven for vertical_velocity, post_step, "
+     "update_state, velocity_add and post_resolve kernels only in this version of KELP"),
     ("post_step", ("status",), True,
      "modules.g: kernel kern: needs_geo_pos=True, but the kernel reads neither lon_geo nor "
      "lat_geo; valid: needs_geo_pos=False, or the inputs lon_geo, lat_geo"),
@@ -439,7 +439,7 @@ def test_n_j2000_refusals(sandbox, tmp_path, capsys, axis, want):
     assert str(exc.value) == message
     assert sorted(p.name for p in (tmp_path / "run").iterdir()) == ["config.yaml", "seeds.dat"]
     rc, out, err = _info(cfg, capsys)
-    assert rc == 1 and err.strip() == f"error: modules: {message}"
+    assert rc == 1 and err.strip() == f"error: {message}"
     geo = _config(tmp_path, data, {"solar_probe": {"read": "geo", "c": 1e-6}}, name="geo")
     _run(geo)
     assert (tmp_path / "geo" / "out.nc").exists()

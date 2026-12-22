@@ -62,8 +62,8 @@ from kelp.core.particles import ParticleStatus
 from kelp.core.rotation import euler_matrix
 from kelp.engine.streams import stage_times, stream_records
 
-__all__ = ["PASSIVE_STATUSES", "ActiveSource", "VelocityTerms", "passive_mask", "sample_passive",
-           "stage_field_lock", "stage_terms"]
+__all__ = ["PASSIVE_STATUSES", "ActiveSource", "VelocityTerms", "StreamStops", "outside_grid",
+           "passive_mask", "sample_passive", "stage_field_lock", "stage_terms"]
 
 _EMPTY: Mapping = MappingProxyType({})
 
@@ -102,6 +102,49 @@ class ActiveSource:
     band: float
     fields: Tuple[Tuple[int, str, Optional[str]], ...]
     method: str = "leastsq"
+
+
+def outside_grid(grid, lon, lat) -> np.ndarray:
+    """Which geographic points lie outside a latitude-longitude grid (bool); a grid of the run's
+    mesh has no outside."""
+    if getattr(grid, "mesh", None) is not None:
+        return np.zeros(len(lon), dtype=bool)
+    from kelp.numerics.stream_sampling import latlon_locate
+    ok = latlon_locate(_float(lon), _float(lat), np.ascontiguousarray(grid.lon, dtype=np.float64),
+                       np.ascontiguousarray(grid.lat, dtype=np.float64), bool(grid.periodic))[-1]
+    return np.asarray(ok) == 0
+
+
+class StreamStops:
+    """The particles a velocity term stopped in this leg because a stream gave no value where
+    they were: outside the area of its grid, or at a missing value inside it.  In memory only."""
+    OUTSIDE, MISSING = 1, 2
+
+    def __init__(self, n: int) -> None:
+        self.n = int(n)
+        #: stream name -> per particle 0, OUTSIDE or MISSING
+        self.why: Dict[str, np.ndarray] = {}
+
+    def note(self, terms: "VelocityTerms", module_id: int, fail, fields, lon, lat,
+             sl: Optional[slice]) -> None:
+        """Book the failures ``fail`` of the term of module ``module_id`` at one stage
+        (``fields`` its samples, ``lon`` and ``lat`` its tracking-frame positions) on the
+        streams this module reads."""
+        idx = np.flatnonzero(fail)
+        for src in terms.active:
+            read = [f"field_ok:{mid}:{role}" for mid, role, _north in src.fields
+                    if mid == module_id]
+            if not read:
+                continue
+            gone = idx[np.any([fields[key][idx] == 0 for key in read], axis=0)]
+            if not gone.size:
+                continue
+            x, y = lon[gone], lat[gone]
+            if terms.angles is not None:
+                x, y = _geographic(x, y, terms.angles)
+            why = self.why.setdefault(src.stream, np.zeros(self.n, dtype=np.uint8))
+            why[gone + (0 if sl is None else int(sl.start))] = np.where(
+                outside_grid(src.grid, x, y), self.OUTSIDE, self.MISSING)
 
 
 @dataclass(frozen=True, eq=False)
@@ -146,6 +189,9 @@ class VelocityTerms:
         the generic RK driver applies it after the terms and their guard at
         every stage; a lock of kind ``field`` (``lock.field``) is applied by
         :meth:`stage` itself; None: no lock.
+    stops : StreamStops or None
+        Books the particles a term fails for want of a stream's value; None: not
+        booked.
     """
     adds: Tuple[Any, ...] = ()
     active: Tuple[ActiveSource, ...] = ()
@@ -160,6 +206,7 @@ class VelocityTerms:
     angles: Optional[Tuple[float, float, float]] = None
     on_family: Optional[Callable[[str], None]] = None
     lock: Optional[Any] = None
+    stops: Optional[StreamStops] = None
 
     def __post_init__(self):
         object.__setattr__(self, "adds", tuple(self.adds))
@@ -221,7 +268,7 @@ def _sample_source(src: ActiveSource, t_k: float, lon, lat, z, sel, n,
     """``(role, north) -> (values..., ok)`` of every field of ``src`` at the
     slots of the bool mask ``sel`` (length-``n`` float64 arrays, 0 elsewhere).
     ``vertical_args`` (the mesh path only) are further keywords of the mesh
-    sampler (``eta_a``, ``eta_b``, ``Dmin`` of a sigma mesh).
+    sampler (``eta_a``, ``eta_b``, ``Dmin`` of a sigma mesh; ``hold_bed``).
 
     A latitude-longitude field is one compiled pass over the ``n`` slots
     (:func:`kelp.numerics.stream_sampling.sample_latlon_stage`,
@@ -332,7 +379,8 @@ def sample_passive(plan, cache, mesh, state, t_start: float, band: float, *,
     (the tracking frame; the step-start depth for 3-D mesh fields), on one record or two
     (:func:`kelp.engine.streams.stream_records` with ``band``), exactly as an active source
     samples a stage: a mesh stream through ``sample_scalars_bracketed_compact`` with
-    ``method=sample_interp`` and ``alpha_snap=0`` (``vertical_args`` passed on), a
+    ``method=sample_interp`` and ``alpha_snap=0`` (``vertical_args`` passed on; near the bed
+    with the rule of the primary module scalars, ``hold_bed``), a
     latitude-longitude stream at the geographic position (a vector rotated into the
     tracking frame there).  Where a sample is not finite, and for every other particle,
     the field is 0 and its ``ok`` 0; both components of a vector share one ``ok``.
@@ -367,7 +415,8 @@ def sample_passive(plan, cache, mesh, state, t_start: float, band: float, *,
     n = int(state.n_particles)
     got = _sample_source(src, float(t_start), state.lon, state.lat, state.z,
                          passive_mask(state.status), n,
-                         getattr(mesh, "rotation_angles", None), vertical_args)
+                         getattr(mesh, "rotation_angles", None),
+                         {**(vertical_args or {}), "hold_bed": True})
     out: Dict[Tuple[str, int, str], Tuple[np.ndarray, np.ndarray]] = {}
     for mid, role, north in fields:
         vals = got[(role, north)]
@@ -467,6 +516,8 @@ def stage_terms(terms: VelocityTerms, k: int, lon, lat, z, U, V, ok, mask, step_
                            stage=int(k), c_stage=c_k, lon=lon, lat=lat, z=z, lon_geo=lon_geo,
                            lat_geo=lat_geo, u_base=u_base, v_base=v_base, status=status,
                            fields=fields, properties=properties, consts=consts)
+        if terms.stops is not None and f.any():
+            terms.stops.note(terms, driver.module_id, f, fields, lon, lat, sl)
         if S_u is None:
             S_u, S_v, fail = du, dv, f
         else:

@@ -1,0 +1,1336 @@
+\chapter{External Forcing, Wind Drag, and Stokes Drift}\label{ch:surface}
+
+An Eulerian-mean ocean velocity field captures the resolved circulation of water parcels, yet many surface
+transport problems depend on forcing fields that do not reside in the ocean velocity archive and on horizontal
+drift terms that act alongside the ambient current. Floating debris, surface drifters, and buoyant slicks
+experience direct aerodynamic drag from the 10-m wind on their emerged portion, and wave-induced Stokes drift
+transports surface and near-surface water parcels in excess of the Eulerian mean \citep{vansebille2018lagrangian}.
+Other physics modules --- such as light- and chlorophyll-driven diel vertical migration or two-state sea-ice
+drift --- similarly require atmospheric, wave, biogeochemical, or ice fields stored on grids, cadences, and
+file layouts distinct from the primary ocean dataset.
+
+KELP addresses both needs through two coupled extensions of the physics-module layer (\cref{ch:modules}):
+\emph{auxiliary forcing streams} (\conf{data.aux\_streams}), which open, time-place, validate, cache, and sample
+external forcing archives without altering the primary velocity pipeline; and the \emph{generic Runge--Kutta
+driver} (\srcfile{backends/numba/rk\_driver.py}), which evaluates horizontal \code{velocity\_add} terms at every
+stage of the fixed-step Euler, RK2, and RK4 integrators. Built on these two mechanisms, two built-in physics
+modules represent surface drift: \conf{modules.windage} (direct 10-m wind drag, built-in id~35) and
+\conf{modules.stokes} (wave-induced Stokes drift, built-in id~36). As with the rest of the physics-module
+architecture, strict non-interference holds: a configuration without \conf{data.aux\_streams} and without
+\code{velocity\_add}, \code{velocity\_lock}, or \code{update\_state} kernels imports none of the stream or generic-driver machinery and
+remains bit-for-bit identical to the passive engine.
+
+This chapter documents external forcing streams, velocity-term integration, and the two surface-drift modules
+directly from the source code. \Cref{sec:surf-streams} presents the auxiliary-stream configuration, the three
+stream readers, record clocks and calendar classes, spatial and temporal sampling, vector-frame rotation, and
+preflight checks. \Cref{sec:surf-rkdriver} details how \code{velocity\_add} terms enter the Runge--Kutta stages
+through blocked fused twins and unfused dispatch, together with the zero-term bit-identity guard and the
+benchmark structure. \Cref{sec:surf-windage,sec:surf-stokes} develop the governing equations, discrete
+single-step behaviour, exactness bounds, omissions, and worked configurations of \conf{modules.windage} and
+\conf{modules.stokes}. \Cref{sec:surf-limits} summarizes compatibility, scope refusals, and backward tracking,
+and \cref{sec:surf-validation} records the verification tests and the quantitative bounds they hold.
+
+% =====================================================================
+\section{Auxiliary Forcing Streams}\label{sec:surf-streams}
+
+An auxiliary stream is a named external data source under \conf{data.aux\_streams} with its own files, spatial
+grid, record clock, and cadence. Physics modules remain independent of file layouts and variable naming
+conventions by requesting fields through abstract \emph{role} names (such as \code{u10}, \code{v10},
+\code{ust0}, \code{vst0}, \code{hs}, \code{tm01}, \code{swr}, or \code{chl}), while the user maps each role to
+the source variable or variables present in the external archive. Switching between atmospheric reanalyses or
+wave products therefore requires editing only the YAML mapping, not module code.
+
+\subsection{Configuration rules and pre-output use checks}\label{sec:surf-stream-cfg}
+
+When \conf{data.aux\_streams} is omitted, \code{null}, or an empty mapping \code{\{\}}, no stream code runs and
+neither run records nor trajectory attributes carry any stream metadata. When populated,
+\fn{parse\_aux\_streams} (\srcfile{core/config.py}) validates every entry strictly (the full key list appears in
+\cref{app:config}):
+\begin{itemize}[leftmargin=1.5em]
+  \item \emph{Stream names.} Each stream name must match \code{[a-z][a-z0-9\_]\{0,31\}}, cannot be
+    \code{"primary"} (reserved for the run's own ocean dataset), and cannot coexist with a sibling named
+    \code{<name>\_time} because the trajectory global attribute \code{aux\_stream\_<name>\_time} would hold both
+    the settings of \code{<name>\_time} and the clock summary of \code{<name>}.
+  \item \emph{Paths and GRIB refusal.} Each \conf{path} entry may be a single file, a directory, a glob pattern,
+    a Zarr store, a kerchunk reference (\code{.json}, \code{.parq}, \code{.parquet}), or a list of these;
+    relative paths resolve against the configuration directory. GRIB archives are refused both by filename suffix
+    and by inspecting the first four bytes (\code{b"GRIB"}) of existing regular files, instructing the user to
+    convert to NetCDF or Zarr first.
+  \item \emph{Role mappings.} \conf{variables} is a non-empty mapping from role names (\code{[a-z][a-z0-9\_]*})
+    to a variable name string, a non-empty list of variable names (summed elementwise at record load, yielding
+    NaN wherever any member is NaN), or \code{\{name: <str or list>, units: <str>\}}.
+  \item \emph{Use checks before output.} Every entry point (\fn{load\_config}, \code{kelp info}, and
+    \code{kelp run}) enforces three consistency checks before any output file is opened: any stream read by no
+    active module is refused (\code{data.aux\_streams.<name> is read by no module; remove it}), including when
+    \conf{modules:} is absent or empty; the roles listed under \conf{variables} that no module requests are never
+    opened, and one \code{UserWarning} per stream names them; and any stream or role required by a module that is absent from
+    \conf{data.aux\_streams} is refused naming the module, stream, and role.
+\end{itemize}
+
+\subsection{The three stream readers and common file combining}\label{sec:surf-stream-readers}
+
+Streams reuse the reader registry (\cref{sec:input-reader}) via a three-method protocol
+(\srcfile{readers/}\allowbreak\srcfile{streams.py}): \fn{open\_stream} opens and combines the files (given the
+stream specification, the run mesh, the mode configuration, and the vector roles), \fn{stream\_grid} describes the
+grid the values sit on, and \fn{read\_stream\_record} reads one record on that grid. Three readers implement this protocol: \code{cf\_latlon},
+\code{fesom2}, and \code{healpix}. Any other registered reader is refused as not a stream reader, and
+\code{cf\_latlon} sets \code{stream\_only = True} so \conf{mesh.type: cf\_latlon} is refused.
+
+All three stream readers share a common file-combining function,
+\fn{combine\_}\allowbreak\fn{source\_variables} (\srcfile{readers/}\allowbreak\srcfile{streams.py}),
+rather than \fn{xarray.open\_}\allowbreak\fn{mfdataset}:
+\begin{enumerate}[leftmargin=1.5em]
+  \item \emph{Header pass.} Every path is opened lazily with \code{decode\_times=False}; files containing none of
+    the requested source variables (such as static land-mask or orography files in a forcing directory) are
+    skipped without further reads. A requested variable absent from all files is refused, listing the variables
+    present.
+  \item \emph{Per-file time decoding and calendar unification.} Each file's raw numeric time coordinate is
+    decoded independently via \fn{cftime} using that file's own \code{units} and \code{calendar} attributes
+    (allowing multi-file series whose epochs differ, and never reading CF bounds or output schedules). All
+    source variables of a stream are then unified onto a single calendar before ordering or differencing
+    (files that mix \code{standard}/\code{gregorian} with \code{proleptic\_gregorian} are promoted to
+    \code{proleptic\_gregorian} when all dates lie on or after 1582-10-15; any other mix is refused), while leaving file epochs unchecked so pre-1582 epochs such as \code{days since 0001-01-01} do
+    not reject modern timestamps.
+  \item \emph{Strict concatenation by position.} Each variable's files are sorted by first timestamp, verified
+    strictly increasing with no overlap or duplicate (within the \SI{1}{\milli\second} tolerance of
+    \srcfile{readers/fesom14/\_timeaxis.py}), checked for identical non-time coordinates across files, and
+    concatenated along \code{time} by position (\code{join="override"}). No outer join is performed, so a
+    missing record is never silently filled with NaN.
+  \item \emph{Single time axis per stream.} Every variable in a stream must hold the exact same resolved instants
+    (within \SI{1}{\milli\second}) and averaging windows as the first variable; any discrepancy is refused
+    naming the variable and first differing instant. Variables at distinct cadences belong in separate streams.
+  \item \emph{Precision.} Stream records are always returned and cached as \code{float64} arrays; the option
+    \conf{numerics.velocity\_}\allowbreak\conf{float32} does not apply to auxiliary streams.
+\end{enumerate}
+
+The three readers differ in how they discover grids, handle vertical axes, and check vector frames:
+\begin{itemize}[leftmargin=1.5em]
+  \item \emph{\code{cf\_latlon} (\srcfile{readers/cf\_latlon.py}).} Reads NetCDF, Zarr, and kerchunk reference
+    stores on rectilinear grids with 1-D coordinates (CF conventions \S4.1, \S4.2, \S5.1). Longitude is located
+    from \conf{lon\_name}, else by \code{standard\_name: longitude} or any of the six CF degree-east unit
+    spellings (\code{degrees\_east}, \code{degree\_east}, \code{degree\_E}, \code{degrees\_E}, \code{degreeE},
+    \code{degreesE}), preferring 1-D dimension coordinates and excluding CF bounds variables; latitude is located
+    analogously. Time is located from \conf{time\_name}, else dimension \code{time} or \code{valid\_time}, else a
+    1-D coordinate with \code{axis: T} or \code{standard\_name: time}. Coordinates in radians, 2-D curvilinear
+    coordinates, any \code{grid\_mapping\_name} other than \code{latitude\_longitude} (rotated poles or
+    projections), non-monotonic axes, and axes with fewer than two points are refused. Fill values,
+    \code{missing\_value}, \code{scale\_factor}, and \code{add\_offset} are decoded by xarray; extraneous size-1
+    dimensions (such as \code{number} or \code{expver}) are squeezed. Descending latitude or longitude axes
+    (for example $90^{\circ} \to -90^{\circ}$) are flipped once alongside the records. A duplicated cyclic
+    longitude column satisfying $\lvert(\lonx_{n-1} - \lonx_0) - 360^{\circ}\rvert \le 10^{-9}\cdot 360^{\circ}$
+    is dropped; the remaining grid of $n_{\lonx}$ longitudes is classified as periodic when
+    \begin{equation}\label{eq:surf-periodic-test}
+      \lonx_0 + 360^{\circ} - \lonx_{n_{\lonx}-1} \le (1 + 10^{-9})\,\max_{0 \le i < n_{\lonx}-1}
+      (\lonx_{i+1} - \lonx_i),
+    \end{equation}
+    forming one wrap cell from column $n_{\lonx}-1$ to column $0$ at $\lonx_0 + 360^{\circ}$, and regional
+    otherwise. A 3-D variable (vertical dimension named \code{depth}, \code{lev}, \code{level}, \code{z},
+    \code{deptht}, \code{plev}, \code{height}, or carrying \code{axis: Z} or \code{positive}) is accepted only
+    when the module requests \code{level="top"}, selecting $\arg\min_k \lvert z_k\rvert$ (requiring a numeric
+    vertical coordinate); full 3-D sampling on \code{cf\_latlon} is refused.
+  \item \emph{\code{fesom2} (\srcfile{readers/fesom2.py}).} Allowed only in \conf{mesh.type: fesom2} runs. Every
+    source variable must live on the mesh nodes (one horizontal dimension of length
+    \code{mesh.n\_nodes}); element-layout
+    (\code{elem}) stream fields are refused. Yearly \code{<var>.fesom.<YYYY>.nc} (or \code{.zarr}) directories
+    and explicit file lists are supported. In 3-D runs, each 3-D variable's vertical dimension (\code{nz1},
+    \code{nz}, \code{depth}, \code{level}) is validated against the mesh's \emph{full} interface table ($K$
+    entries, prior to \conf{mode.max\_levels}): \code{nz1} must have $K - 1$ layers, \code{nz} must have $K$
+    interfaces, and \code{depth}/\code{level} must have $K - 1$ or $K$; records are then read via
+    \fn{Fesom2Reader.read\_scalar\_fields} and trimmed to \conf{mode.max\_levels}. In 2-D runs, index
+    \conf{mode.sigma\_layer} (default 0) is read; \code{level="top"} always reads source index~0. Every file
+    carrying a variable of a vector role passes \fn{readers.check\_fesom\_frame}.
+  \item \emph{\code{healpix} (\srcfile{readers/healpix.py}).} Allowed only in \conf{mesh.type: healpix} runs
+    with dual geometry (\conf{mesh.healpix\_}\allowbreak\conf{geometry: dual}). The stream's \code{nside} and
+    pixel ordering (from \code{crs}, or
+    \conf{healpix\_zoom} when \code{crs} is absent) must match the primary run's mesh and store ordering, and
+    every pixel belonging to the run's mesh nodes must be present in the stream store. Multiple stores may be
+    listed provided each source variable resides in exactly one store (HEALPix stores are not concatenated in
+    time) and all stores share one grid and one time axis. In 3-D runs, each 3-D variable's level axis is
+    checked against the full interface table ($K - 1$ layers, or $K$ with an empty last plane verified by
+    reading the first needed record during preflight), trimmed to \conf{mode.max\_levels}, and forward-filled
+    downward while preserving surface NaN and keeping non-finite values unzeroed. Vector roles in stores carrying
+    \code{FESOM\_*} attributes pass \fn{check\_fesom\_}\allowbreak\fn{frame}. Atmospheric or wave archives stored on a different
+    HEALPix \code{nside} than the ocean mesh cannot be read directly by \code{healpix} and must be remapped
+    offline onto a regular latitude--longitude NetCDF or Zarr grid for \code{cf\_latlon}.
+\end{itemize}
+
+\subsection{Stream clocks, calendar classes, and record selection}\label{sec:surf-stream-clocks}
+
+Every auxiliary stream must declare its own record clock; the primary run's \conf{data.time\_*} settings never
+apply to streams. Exactly one of two forms is required (\srcfile{core/config.py}, \srcfile{engine/streams.py}),
+covering the three conventions encountered in ocean and atmospheric archives:
+\begin{enumerate}[leftmargin=1.5em]
+  \item \emph{Means stamped at the window end.} Fixed-cadence means may set \conf{time\_averaging: mean} (which
+    shifts each timestamp to the midpoint between consecutive stamps, placing record~0 half an interval before
+    its stamp via \fn{readers.\_shift\_to\_midpoints}) or declare the exact window with \conf{time\_stamp: end}
+    and \conf{time\_window: 1 h} (or \code{6 h}, \code{1 d}, and so on). For calendar monthly or yearly means,
+    \conf{time\_stamp: end} with \conf{time\_window: calendar\_month} or \code{calendar\_year} (plus an optional
+    \conf{time\_offset} when stamps sit at the final model step rather than midnight) places every record at its
+    exact calendar window centre and refuses missing months; \conf{time\_averaging: mean} accepts regular
+    calendar months or years with a warning because its extrapolated first-record midpoint can differ from the
+    true calendar centre by up to \SI{1.5}{\day}.
+  \item \emph{Means stamped at the window start.} Archives converted from GRIB often carry the reference time at
+    the start of each averaging window; setting \conf{time\_stamp: start} with \conf{time\_window} places each
+    record at its window centre (whereas \conf{time\_averaging: mean} would place every record a full window
+    early).
+  \item \emph{Instantaneous snapshots.} Hourly analyses and instantaneous wave fields set
+    \conf{time\_averaging: instant} (or \conf{time\_stamp: instant} with \conf{time\_window}), keeping each
+    record at its decoded timestamp.
+\end{enumerate}
+
+\fn{place\_stream} (\srcfile{engine/streams.py}) converts the stream's resolved instants to seconds $T_0 < T_1 <
+\dots < T_{n-1}$ on the primary run clock (\code{seconds since} the primary dataset's first raw record). Both
+the primary run and every auxiliary stream must carry a calendar epoch (epoch-less axes are refused), and their
+calendars must belong to the same CF~\S4.4.1 calendar class (\cref{tab:surf-calendars}). Within the Gregorian
+class, mixing \code{standard}/\code{gregorian} with \code{proleptic\_gregorian} is permitted only when the run
+origin and every stream record lie on or after 1582-10-15 (the Gregorian reform date). A file in another class is converted once
+before the run, for example with \code{xarray}, \code{ds.convert\_calendar("noleap")}; the refusal names the call. A run the
+stream does not cover is refused with the first possible start and the last possible end of a run with its records.
+
+\begin{table}[htbp]
+\centering
+\caption{CF~\S4.4.1 calendar classes enforced by \fn{calendar\_class} and \fn{place\_stream}
+(\srcfile{engine/streams.py}). Calendars from different classes are refused before any output.}
+\label{tab:surf-calendars}
+\footnotesize
+\begin{tabularx}{\linewidth}{@{}l>{\raggedright\arraybackslash}p{0.34\linewidth}>{\raggedright\arraybackslash}X@{}}
+\toprule
+Class & Accepted calendar names & Cross-label rule \\
+\midrule
+Gregorian & \code{standard}, \code{gregorian}, \code{proleptic\_gregorian} & Unified when the run origin and all stream records lie on or after 1582-10-15; refused before 1582-10-15. \\
+No-leap & \code{noleap}, \code{365\_day} & Interchangeable within the class. \\
+All-leap & \code{all\_leap}, \code{366\_day} & Interchangeable within the class. \\
+360-day & \code{360\_day} & Exact match only. \\
+Julian & \code{julian} & Exact match only. \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+All stream sample times come from the loop's own step-clock sequence $(t_{\text{start}}, L_{\text{step}})$,
+replayed without field reads by \fn{planned\_steps} (\srcfile{engine/streams.py}). Here $L_{\text{step}} > 0$ is
+the step length (either $\lvert\dt\rvert$, or the snapped distance to the next primary record when a
+time-interpolated RK2 or RK4 step ends within the snapshot band). Fields declared with \code{role="passive\_step"} are
+sampled once at $t_{\text{start}}$ and held for the step; fields declared with \code{role="active\_stage"} are
+sampled at every Runge--Kutta stage time (\fn{stage\_times}; the ice velocity and concentration of
+\cref{ch:seaice} also at the step end):
+\begin{equation}\label{eq:surf-stage-times}
+  t_k = t_{\text{start}} + (\tdir\,c_k)\,L_{\text{step}},
+  \qquad
+  c = \begin{cases}
+    (0) & \text{Euler}, \\
+    (0,\;\tfrac{1}{2}) & \text{RK2}, \\
+    (0,\;\tfrac{1}{2},\;\tfrac{1}{2},\;1) & \text{RK4},
+  \end{cases}
+\end{equation}
+where $\tdir = \pm 1$ is \conf{mode.time\_dir}.
+
+For any sample time $s$ and snapshot tolerance band
+\begin{equation}\label{eq:surf-band}
+  b = 10^{-5}\,\max(\lvert\dt\rvert,\; \SI{1}{\second}),
+\end{equation}
+\fn{stream\_records} selects either one record or a linear time bracket:
+\begin{equation}\label{eq:surf-rec-rule}
+  (i_a,\,i_b,\,\alpha_t) =
+  \begin{cases}
+    (k,\,k,\,0) & \text{if } \lvert s - T_k\rvert \le b \text{ for the nearest } k, \\
+    \Bigl(a,\;a+1,\;\dfrac{s - T_a}{T_{a+1} - T_a}\Bigr) & \text{if } T_a + b < s < T_{a+1} - b.
+  \end{cases}
+\end{equation}
+Because an on-record sample returns $i_a = i_b = k$ with $\alpha_t = 0$, the adjacent record is never touched,
+preventing a NaN in a neighbouring record from leaking through a $0\cdot\text{NaN}$ product and allowing a
+sample on the final record $T_{n-1}$ without requiring a record beyond it. Between records, each record is
+sampled in space first and the two spatial values are blended linearly as
+\begin{equation}\label{eq:surf-time-blend}
+  f(s) = (1 - \alpha_t)\,f_a + \alpha_t\,f_b,
+\end{equation}
+with validity $\text{ok} = \text{ok}_a \land \text{ok}_b$. Auxiliary streams always interpolate linearly in time
+between records regardless of whether the primary run uses \conf{numerics.temporal\_interp} or discrete mode,
+and stream records need not align with the primary step grid.
+
+\subsection{Spatial sampling, vector frames, and rotated runs}\label{sec:surf-stream-space}
+
+On a mesh stream (\code{fesom2} or \code{healpix}), scalar fields are sampled on the run's mesh using the core
+scalar sampler (\fn{sample\_scalars\_bracketed\_compact} with \conf{numerics.sample\_interp},
+\cref{ch:sampling}). On a rectilinear \code{cf\_latlon} grid with strictly increasing longitudes
+$\lonx_0 < \dots < \lonx_{n_{\lonx}-1}$ ($n_{\lonx} \ge 2$) and latitudes $\latx_0 < \dots < \latx_{n_{\latx}-1}$
+($n_{\latx} \ge 2$), \fn{latlon\_locate} and \fn{latlon\_value} (\srcfile{numerics/stream\_sampling.py}) perform
+exact binary-search localization and bilinear interpolation in degrees:
+\begin{enumerate}[leftmargin=1.5em]
+  \item \emph{Longitude wrap and column bracket.} Any non-finite $(\lonx, \latx)$ or latitude outside
+    $[\latx_0, \latx_{n_{\latx}-1}]$ returns $\text{ok} = 0$. Otherwise, longitude is wrapped to
+    \begin{equation}\label{eq:surf-lon-wrap}
+      \lonx' = \begin{cases}
+        \lonx & \text{if } \lonx_0 \le \lonx < \lonx_0 + 360^{\circ}, \\
+        \lonx_0 + \bigl((\lonx - \lonx_0) \bmod 360^{\circ}\bigr) & \text{otherwise},
+      \end{cases}
+    \end{equation}
+    keeping the exact bits of points already inside $[\lonx_0, \lonx_0 + 360^{\circ})$ so that the closed east
+    edge of a regional domain across $0^{\circ}$ never rounds out of range. Binary search (\fn{\_last\_le})
+    locates the largest $i$ with $\lonx_i \le \lonx'$, supporting uneven grids such as Gaussian latitudes without
+    assuming uniform spacing:
+    \begin{itemize}[leftmargin=1.2em]
+      \item if $i < n_{\lonx} - 1$: $i_1 = i + 1$ and $x_1 = \lonx_{i+1}$;
+      \item if $i = n_{\lonx} - 1$ on a periodic grid: the wrap cell $i_1 = 0$ and $x_1 = \lonx_0 + 360^{\circ}$;
+      \item if $i = n_{\lonx} - 1$ on a regional grid and $\lonx' = \lonx_{n_{\lonx}-1}$ exactly: the closed
+        upper endpoint shifts to $i = n_{\lonx} - 2$, $i_1 = n_{\lonx} - 1$, $x_1 = \lonx_{n_{\lonx}-1}$ (so
+        $w_x = 1$); if $\lonx' > \lonx_{n_{\lonx}-1}$, $\text{ok} = 0$.
+    \end{itemize}
+  \item \emph{Latitude bracket and weights.} Latitude is never periodic (points poleward of the outermost rows
+    of a Gaussian grid have $\text{ok} = 0$ and are not extrapolated). Binary search locates the largest $j$ with
+    $\latx_j \le \latx$; on the closed upper boundary $\latx = \latx_{n_{\latx}-1}$, $j$ shifts to $n_{\latx}-2$
+    so $j_1 = j + 1$ never exceeds $n_{\latx}-1$. The fractional weights are
+    \begin{equation}\label{eq:surf-bilin-weights}
+      w_x = \frac{\lonx' - \lonx_i}{x_1 - \lonx_i} \in [0, 1],
+      \qquad
+      w_y = \frac{\latx - \latx_j}{\latx_{j_1} - \latx_j} \in [0, 1].
+    \end{equation}
+  \item \emph{Bilinear evaluation and four-corner finiteness.} If and only if all four cell corners
+    $c_{00} = f_{j,i}$, $c_{01} = f_{j,i_1}$, $c_{10} = f_{j_1,i}$, and $c_{11} = f_{j_1,i_1}$ are finite,
+    \fn{\_value\_point} evaluates
+    \begin{equation}\label{eq:surf-bilin-val}
+      f(\lonx, \latx) = (1 - w_y)\bigl((1 - w_x)\,c_{00} + w_x\,c_{01}\bigr)
+                      + w_y\bigl((1 - w_x)\,c_{10} + w_x\,c_{11}\bigr)
+    \end{equation}
+    with $\text{ok} = 1$. If any corner is non-finite --- even a corner whose weight is zero --- the function
+    returns $(0.0, 0)$ without renormalizing over the remaining finite corners.
+\end{enumerate}
+
+Every vector requirement pairs an east role and a north role from the same stream. Only
+\conf{vector\_frame: geographic} (geographic east and north components on the sphere) is accepted;
+\conf{vector\_frame: grid} is refused. Every physics module receives vector components already expressed in the
+\emph{tracking frame} (\cref{ch:frame}):
+\begin{itemize}[leftmargin=1.5em]
+  \item \emph{Unrotated runs} (\conf{mesh.rotation: null}): arrays pass through unchanged.
+  \item \emph{Rotated mesh streams} (\code{fesom2}, \code{healpix}): \fn{rotate\_record\_vectors} rotates each
+    record once upon loading into the stream cache, node by node, using the precomputed tangent-plane factors
+    $(c_n, s_n) = \code{mesh.\_vec\_rot\_factors["node"]}$:
+    \begin{equation}\label{eq:surf-node-rot}
+      u'_n = c_n\,u_n - s_n\,v_n, \qquad v'_n = s_n\,u_n + c_n\,v_n,
+    \end{equation}
+    matching the primary readers' node-velocity rotation bit for bit. Subsequent spatial sampling runs directly
+    in tracking-frame coordinates.
+  \item \emph{Rotated \code{cf\_latlon} streams:} inside \fn{sample\_latlon\_vector\_stage} (one compiled
+    \code{prange} pass per field and stage, with no gather/scatter temporaries), each active particle's
+    tracking-frame position $(\lonx_r, \latx_r)$ is un-rotated to geographic $(\lonx_g, \latx_g)$ via the Euler
+    matrix $\mathbf{R}$, both components are bilinearly sampled and time-blended at $(\lonx_g, \latx_g)$, and
+    the resulting geographic vector $(u_g, v_g)$ is rotated into the tracking-frame tangent plane at
+    $(\lonx_g, \latx_g)$. To stay bit-identical to \srcfile{core/rotation.py}, \fn{\_sin\_cos} prevents LLVM
+    from fusing \code{sin}/\code{cos} into glibc \code{sincos} and \fn{\_fma} uses fused multiply--add chains
+    matching BLAS \code{dgemm}.
+\end{itemize}
+Whenever a sample is invalid ($\text{ok} = 0$), the driver sets both the field value and \code{field\_ok} to
+$0.0$; both components of a vector share a single joint validity flag (1 only when both east and north
+components are valid in every record read). \Cref{fig:surf-latlon-bilinear} illustrates the cell stencil, the
+periodic wrap seam, and the rotated-frame sampling flow.
+
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}[scale=0.95]
+  % Left panel: bilinear cell + periodic wrap seam
+  \begin{scope}
+    \node[font=\small\bfseries,anchor=west] at (-0.2,4.45) {(a) Bilinear cell and wrap cell};
+    % Grid lines
+    \draw[gray!40,line width=0.5pt] (0,0.4) -- (5.2,0.4);
+    \draw[gray!40,line width=0.5pt] (0,2.8) -- (5.2,2.8);
+    \draw[gray!40,line width=0.5pt] (0.5,0) -- (0.5,3.5);
+    \draw[gray!40,line width=0.5pt] (3.3,0) -- (3.3,3.5);
+    \draw[gray!40,dashed,line width=0.7pt] (4.8,0) -- (4.8,3.5);
+    % Highlighted cell
+    \fill[lagblue!10] (0.5,0.4) rectangle (3.3,2.8);
+    \draw[lagblue,line width=0.9pt] (0.5,0.4) rectangle (3.3,2.8);
+    % Wrap cell shading
+    \fill[lagelem!10] (3.3,0.4) rectangle (4.8,2.8);
+    \draw[lagelem!80!black,dashed,line width=0.8pt] (3.3,0.4) rectangle (4.8,2.8);
+    % Four corners
+    \node[meshnode] (c00) at (0.5,0.4) {};
+    \node[meshnode] (c01) at (3.3,0.4) {};
+    \node[meshnode] (c10) at (0.5,2.8) {};
+    \node[meshnode] (c11) at (3.3,2.8) {};
+    \node[meshnodeopen] (w0) at (4.8,0.4) {};
+    \node[meshnodeopen] (w1) at (4.8,2.8) {};
+    \node[nodelbl,below left=1pt of c00] {$c_{00}$};
+    \node[nodelbl,below left=1pt of c01] {$c_{01}$};
+    \node[nodelbl,above left=1pt of c10] {$c_{10}$};
+    \node[nodelbl,above left=1pt of c11] {$c_{11}$};
+    \node[font=\scriptsize,lagelem!75!black,align=center] at (4.05,1.6) {wrap\\cell\\$i_1=0$};
+    % Axis labels
+    \node[font=\scriptsize,below=13pt of c00] {$\lonx_i$};
+    \node[font=\scriptsize,below=13pt of c01] {$x_1=\lonx_{i_1}$};
+    \node[font=\scriptsize,below=13pt of w0] {$\lonx_0+360^{\circ}$};
+    \node[font=\scriptsize,left=12pt of c00] {$\latx_j$};
+    \node[font=\scriptsize,left=12pt of c10] {$\latx_{j_1}$};
+    % Drifter inside cell
+    \node[drifter] (p) at (2.25,1.95) {};
+    \draw[dotted,kelp!80!black] (0.5,1.95) -- (2.25,1.95) -- (2.25,0.4);
+    \node[font=\scriptsize,kelp!80!black] at (1.38,2.15) {$w_x$};
+    \node[font=\scriptsize,kelp!80!black] at (2.52,1.15) {$w_y$};
+    % Note
+    \node[font=\scriptsize,align=left,anchor=north west,text width=5.4cm] at (-0.2,-0.75)
+      {All four corners must be finite ($\text{ok}=1$); any NaN corner yields $(0,0)$ without weight renormalization.};
+  \end{scope}
+
+  % Right panel: rotated-frame vector sampling pipeline
+  \begin{scope}[xshift=7.2cm]
+    \node[font=\small\bfseries,anchor=west] at (-0.2,4.45) {(b) Rotated-run vector sampling};
+    \node[flowbox,text width=52mm,minimum height=7mm] (r1) at (2.8,3.65)
+      {Tracking position $(\lonx_r,\latx_r)$\\{\scriptsize un-rotate via $\mathbf{R}$ $\to$ geographic $(\lonx_g,\latx_g)$}};
+    \node[flowbox,text width=52mm,minimum height=7mm] (r2) at (2.8,2.1)
+      {Bilinear spatial sample ($i_a$, $i_b$)\\{\scriptsize $u_g$, $v_g$; both need four finite corners}};
+    \node[flowbox,text width=52mm,minimum height=7mm] (r3) at (2.8,0.55)
+      {Linear time blend $(1-\alpha_t)f_a + \alpha_t f_b$\\{\scriptsize skipped if $\lvert s-T_k\rvert \le b$ ($i_a=i_b=k$)}};
+    \node[flowbox,fill=laggreen!12,draw=laggreen!75!black,text width=52mm,minimum height=7mm] (r4) at (2.8,-0.85)
+      {Rotate vector at $(\lonx_g,\latx_g)$ via $\mathbf{R}$\\{\scriptsize tracking-frame $(u,v)$ + joint \code{ok}}};
+    \draw[flowarrow] (r1) -- (r2);
+    \draw[flowarrow] (r2) -- (r3);
+    \draw[flowarrow] (r3) -- (r4);
+  \end{scope}
+\end{tikzpicture}
+\caption[Bilinear sampling stencil and rotated-frame vector pass]{(a) Rectilinear \code{cf\_latlon} cell stencil
+(\srcfile{numerics/stream\_sampling.py:latlon\_locate}, \fn{latlon\_value}): four corners $c_{00}, c_{01},
+c_{10}, c_{11}$ with weights $(w_x, w_y)$, plus the longitude wrap cell connecting column $n_{\lonx}-1$ to column
+$0$ at $\lonx_0 + 360^{\circ}$ on periodic grids. (b) Single-pass rotated-frame vector sampling
+(\fn{sample\_latlon\_vector\_stage}), delivering tracking-frame vectors and joint validity to every module.}
+\label{fig:surf-latlon-bilinear}
+\end{figure}
+
+\subsection{Preflight checks: coverage, cadence, units, and cache memory}\label{sec:surf-stream-checks}
+
+Before any trajectory store or statistics store is opened, \fn{resolve\_streams} (\srcfile{engine/streams.py})
+checks every active stream across every realization (\conf{time.num\_runs}, staggered starts included):
+\begin{itemize}[leftmargin=1.5em]
+  \item \emph{No forcing cycling.} Any run with auxiliary streams refuses \conf{time.on\_exhausted: cycle}
+    (streams are never cycled).
+  \item \emph{Closed-span coverage.} Every planned sample time $s$ (step starts for \code{passive\_step}, all
+    stage times for \code{active\_stage}, step ends for an ice stream) must satisfy $T_0 - s \le b$ and $s - T_{n-1} \le b$
+    (\fn{check\_coverage}, using the exact subtractions of \fn{stream\_records} so coverage and record selection
+    agree to the last bit).
+  \item \emph{Mean regularity and module cadence on unshifted source stamps.} Both regularity and cadence are
+    evaluated on the decoded source timestamps \emph{prior} to any midpoint shift or window placement, over the
+    index span \fn{cadence\_range} touched by the run (starting one record earlier under \conf{time\_averaging:
+    mean} when available, and checking adjacent intervals if every sample hits one record). Under
+    \conf{time\_averaging: mean}, \fn{check\_mean\_stamps} verifies that all source intervals in range follow a
+    single regular pattern determined by the first interval --- fixed ($< 28\,\si{\day} - \SI{60}{\second}$,
+    all intervals within $\pm\SI{60}{\second}$), consecutive calendar months ($28\text{--}31\,\si{\day} \pm
+    \SI{60}{\second}$), or consecutive calendar years ($360\text{--}366\,\si{\day} \pm \SI{60}{\second}$) ---
+    refusing any gap. Independently, \fn{check\_cadence} enforces each module requirement's
+    \code{max\_interval\_s} and \code{warn\_interval\_s} with a \SI{60}{\second} tolerance: any source interval
+    exceeding $\code{max\_interval\_s} + \SI{60}{\second}$ is refused (naming \code{modules.<m>} and
+    its key \code{max\_forcing\_interval\_h} or \code{max\_bgc\_interval\_s} when the module has one), and a one-record stream is
+    refused whenever a cadence limit is active.
+  \item \emph{Strict units without conversion.} \fn{check\_units} (\srcfile{engine/units.py}) checks each role
+    against the module's required units class (\cref{tab:surf-units}). KELP converts no units. The units come
+    from \conf{variables.<role>.units} when set, otherwise from the source variable's \code{units} attribute
+    (requiring identical stripped text across all variables of a list role). An override that differs from the
+    file attribute wins with a warning naming both. Accumulated energies per unit area (\code{J m-2},
+    \code{J m**-2}, \code{J m\^{}-2}, \code{J/m2}, \code{J/m\^{}2}, \code{J.m-2}) are refused with guidance to
+    divide by the accumulation period or use the mean-rate variable.
+\end{itemize}
+
+\begin{table}[htbp]
+\centering
+\caption{Units classes accepted by \fn{check\_units} (\srcfile{engine/units.py}). Matching is exact after
+stripping whitespace; only the leading \code{W}/\code{w} of the \code{W m-2} class is case-insensitive. KELP
+performs no unit conversions.}
+\label{tab:surf-units}
+\footnotesize
+\begin{tabularx}{\linewidth}{@{}l>{\raggedright\arraybackslash}X@{}}
+\toprule
+Units class & Accepted spellings \\
+\midrule
+\code{W m-2} & \code{W m-2}, \code{W m**-2}, \code{W m\^{}-2}, \code{W/m2}, \code{W/m\^{}2}, \code{W.m-2}, \code{watt m-2} \\
+\code{umol m-2 s-1} & \code{umol m-2 s-1}, \code{\textmu mol m-2 s-1}, \code{umol/m2/s}, \code{micromol m-2 s-1}, \code{uE m-2 s-1}, \code{\textmu E m-2 s-1}, \code{umol photons m-2 s-1} \\
+\code{mg m-3} & \code{mg m-3}, \code{mg/m3}, \code{mg m**-3}, \code{mg m\^{}-3}, \code{mg Chl m-3}, \code{mg chl m-3}, \code{mg Chl/m3} \\
+\code{m s-1} & \code{m s-1}, \code{m/s}, \code{m s**-1}, \code{m s\^{}-1}, \code{m.s-1} \\
+\code{m} & \code{m}, \code{meter}, \code{metre}, \code{meters}, \code{metres} \\
+\code{s} & \code{s}, \code{second}, \code{seconds}, \code{sec} \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+At runtime, each stream holds its active records in a dedicated \fn{\_StreamCache} (\srcfile{tracking.py}) that,
+at each step, drops the records the step does not read before reading new ones, and shares the primary's single background read-ahead thread
+under \conf{numerics.prefetch\_background} (1 or 2 steps ahead, fencing NetCDF appends and checkpoints unless
+both the primary dataset and all streams are HDF5-free). Streams never enter \conf{numerics.shared\_fields\_dir}
+and are excluded from \conf{statistics.max\_memory\_gb}. For a stream of $n$ records with shortest placed
+interval $I = \min_k(T_{k+1} - T_k)$, distinct step sample offsets $\mathcal{O} \subseteq [0, 1]$, and
+$S = 1 + \min(d_{\text{ahead}}, n_{\text{planned}} - 1)$ steps resident at once, \fn{records\_bound} bounds the
+resident record count by
+\begin{equation}\label{eq:surf-rec-bound}
+  R_{\max} = \min\!\Bigl(n,\;\bigl\lceil L / I - 10^{-9}\bigr\rceil + 2,\;
+             2\,\lvert\mathcal{O}\rvert\,S\Bigr),
+  \qquad
+  L = \bigl((S - 1) + \max\mathcal{O}\bigr)\,\lvert\dt\rvert.
+\end{equation}
+For example, an RK4 step ($\mathcal{O} = \{0, \tfrac{1}{2}, 1\}$) whose $\dt$ spans three stream intervals holds
+at most $5$ records synchronously ($S = 1$) or $8$ records with \conf{prefetch\_background: 1} ($S = 2$).
+
+Global trajectory attributes stamp \code{aux\_stream\_<name>} (canonical JSON with each \conf{path} reduced to
+its basename so shards and legs reading identical files from different directories compare equal in
+\code{utils/concat\_trajectories.py}) and \code{aux\_stream\_<name>\_time}. Both \code{kelp\_run\_record} and
+the statistics compatibility record store full resolved stream settings and per-file \code{data\_stat} metadata
+(names, sizes, modification times), refusing \code{--resume} if stream settings or files change; no stream cache
+state is written into restart files. Running \code{kelp info <config>} executes the full stream open, grid,
+calendar, unit, coverage, and cadence checks and prints the \code{Auxiliary streams (data.aux\_streams):} block
+with grid summary, clock, calendar, coverage span, variable-to-role bindings, resident record bound in decimal
+MB ($10^6$ bytes), and warnings; where a latitude--longitude grid does not hold every node of the ocean mesh,
+an \code{area:} line gives its extent and the share of the mesh and the seeds outside it.
+
+\codeanchor{Configuration parsing and unread-stream refusal: \fn{AuxStreamConfig}, \fn{parse\_aux\_streams},
+\fn{refuse\_unread\_streams} (\srcfile{core/config.py}). Stream protocol and file combining: \fn{SourceVar},
+\fn{MeshGrid}, \fn{LatLonGrid}, \fn{stream\_paths}, \fn{combine\_source\_variables}
+(\srcfile{readers/streams.py}). Readers: \fn{CfLatLonReader} (\srcfile{readers/cf\_latlon.py});
+\fn{Fesom2Reader.open\_stream}, \fn{stream\_grid}, \fn{read\_stream\_record} (\srcfile{readers/fesom2.py});
+\fn{HealpixReader.open\_stream}, \fn{stream\_grid}, \fn{read\_stream\_record} (\srcfile{readers/healpix.py}).
+Placement, coverage, regularity, cadence, attributes, and \code{kelp info}: \fn{place\_stream},
+\fn{stream\_records}, \fn{planned\_steps}, \fn{records\_bound}, \fn{check\_coverage}, \fn{check\_mean\_stamps},
+\fn{check\_cadence}, \fn{resolve\_streams}, \fn{stream\_attributes}, \fn{info\_lines}
+(\srcfile{engine/streams.py}). Units: \fn{UNIT\_CLASSES}, \fn{ACCUMULATED\_SPELLINGS}, \fn{check\_units}
+(\srcfile{engine/units.py}). Spatial sampling and vector rotation: \fn{latlon\_locate}, \fn{latlon\_value},
+\fn{sample\_latlon}, \fn{sample\_latlon\_vector}, \fn{sample\_latlon\_stage}, \fn{sample\_latlon\_vector\_stage},
+\fn{rotate\_record\_vectors} (\srcfile{numerics/stream\_sampling.py}). Runtime cache: \fn{\_StreamCache}
+(\srcfile{tracking.py}).}
+
+% =====================================================================
+\section{Velocity Terms and the Generic RK Driver}\label{sec:surf-rkdriver}
+
+Horizontal surface-drift models act continuously along each step rather than as a post-advection operator split.
+Evaluating wind drag or Stokes drift only at the step start would degrade second- and fourth-order Runge--Kutta
+accuracy in spatially varying winds, wave fields, or vertical shear (for instance, when a particle sinks across a
+shallow windage taper depth during a step, or when relative wind depends on a time-varying current). KELP
+therefore evaluates all \code{velocity\_add} kernels at every stage $k$ of the fixed-step Euler, RK2, and RK4
+integrators through a dedicated \emph{generic RK driver}.
+
+\subsection{Stage evaluation, velocity sum, and the zero-term guard}\label{sec:surf-rk-stages}
+
+Each active module writing the multi-writer resource \code{velocity.add} registers one \code{velocity\_add}
+kernel returning \code{(du, dv)} or \code{(du, dv, fail)}, which is compiled into a generated \fn{AddDriver}
+(\srcfile{backends/}\allowbreak\srcfile{numba/}\allowbreak\srcfile{hook\_drivers.py}). Before the step begins, the loop packs all
+\fn{AddDriver} instances (in module run order), their run constants, the step's active stream sources
+(\fn{ActiveSource}), held \code{passive\_step} samples, read properties, stage fractions $c$, step-start time
+$t_{\text{start}}$, step-start ages $\text{age}_0$, real statuses (preserving \code{SURFACED}), and mesh Euler
+angles into an immutable \fn{VelocityTerms} object (\srcfile{engine/}\allowbreak\srcfile{velocity\_terms.py}).
+
+At stage $k \in \{0, \dots, s-1\}$ of a step of length $L_{\text{step}} > 0$ and direction $\tdir = \pm 1$, let
+$(U, V)$ denote the signed horizontal ocean velocity returned by the ocean interpolation ($\tdir\,\mathbf{u}_{\text{ocean}}$),
+\code{ok} its boolean/uint8 validity verdict, and \code{mask} the integrator's active-slot mask.
+\fn{stage\_terms} (\srcfile{engine/velocity\_terms.py}) executes three sub-steps for every slot with
+$\text{sel} = \code{mask} \land \code{ok}$ (and no other slot):
+\begin{enumerate}[leftmargin=1.5em]
+  \item \emph{Stage inputs and active sampling.} In one compiled pass (\fn{stage\_inputs}), the driver forms
+    $\text{sel}$, the stage age $\text{age}_k = \text{age}_0 + c_k\,L_{\text{step}}$, and the \emph{physical}
+    ocean velocity
+    \begin{equation}\label{eq:surf-ubase}
+      u_{\text{base}} = \tdir\,U, \qquad v_{\text{base}} = \tdir\,V.
+    \end{equation}
+    Every \fn{ActiveSource} samples its fields at the stage position $(\lonx_k, \latx_k)$ (and stage depth $z_k$
+    for 3-D mesh fields) and stage time $t_k$ (\cref{eq:surf-stage-times}), delivering tracking-frame vectors
+    and finite zero-filled arrays with \code{field\_ok} in $\{0, 1\}$. If any kernel sets
+    \code{needs\_geo\_pos=True} in a rotated run, $(\lonx_k, \latx_k)$ is un-rotated once via
+    \fn{unrotate\_points}.
+  \item \emph{Ordered term summation.} Each \fn{AddDriver} $m = 1, \dots, M$ executes in module run order
+    (alphabetical for independent writers of \code{velocity.add}, e.g.\ \code{stokes} then \code{windage}),
+    returning signed horizontal increments $(\Delta u_m, \Delta v_m) = \tdir\,\Delta\mathbf{u}_{\text{phys},m}$
+    and an integer failure flag $\text{fail}_m \in \{0, 1\}$. The stage sum accumulates in run order:
+    \begin{equation}\label{eq:surf-term-sum}
+      S_u = \sum_{m=1}^{M} \Delta u_m, \qquad
+      S_v = \sum_{m=1}^{M} \Delta v_m, \qquad
+      \text{fail} = \bigvee_{m=1}^{M} \text{fail}_m.
+    \end{equation}
+  \item \emph{Zero-term guard and failure propagation.} In one compiled pass (\fn{stage\_guard}), the effective
+    stage velocity and verdict are formed as
+    \begin{equation}\label{eq:surf-stage-guard}
+      U_{\text{eff}} = \begin{cases} U & \text{if } S_u = 0, \\ U + S_u & \text{otherwise}, \end{cases}
+      \qquad
+      V_{\text{eff}} = \begin{cases} V & \text{if } S_v = 0, \\ V + S_v & \text{otherwise}, \end{cases}
+      \qquad
+      \text{ok}_{\text{eff}} = \begin{cases} 0 & \text{if } \text{fail} \ne 0, \\ \text{ok} & \text{otherwise}. \end{cases}
+    \end{equation}
+\end{enumerate}
+The explicit branch $S_u = 0$ (which in IEEE~754 holds for both $+0.0$ and $-0.0$) is essential for backward
+bit-identity: in a backward run on a stagnant ocean, $U = -0.0$ while a zero term adds $+0.0$; plain IEEE
+addition $(-0.0) + (+0.0)$ would flip the sign bit to $+0.0$, whereas \cref{eq:surf-stage-guard} leaves $U$
+untouched bit for bit. When $\text{ok}_{\text{eff}}$ is cleared by $\text{fail} \ne 0$, the integrator executes
+its standard failed-stage path --- reverting the particle to its step-start position as \code{OUTSIDE} with
+reason \code{INTERPOLATION\_FAILED}, subject to any configured \conf{beaching.criteria: [on\_failure]} remap and
+subsequent resuspension. Stage~0's effective velocity $(U_{\text{eff}}, V_{\text{eff}})$ (converted to physical
+sign when the loop forms the record, as for ocean-only runs) is written to the trajectory variables \code{vel\_u} and
+\code{vel\_v}.
+
+\subsection{Blocked fused twins, unfused dispatch, and zero-overhead bypass}\label{sec:surf-rk-twins}
+
+When a run has no \code{velocity\_add} (or \code{velocity\_lock}) module, the step functions (\fn{euler\_step},
+\fn{rk2\_step}, \fn{rk4\_step} in \srcfile{numerics/}\allowbreak\srcfile{integrators.py}) receive
+\code{terms=None}, never import \srcfile{backends/}\allowbreak\srcfile{numba/rk\_driver.py}, and run the
+unmodified reference kernels (\cref{ch:fused}).
+
+When \code{terms} is supplied, the step function queries \fn{\_fused\_choice}
+(\srcfile{numerics/integrators.py}) on the step's actual arguments and dispatches to
+\fn{rk\_driver.generic\_step}:
+\begin{itemize}[leftmargin=1.5em]
+  \item \emph{Ten fused twin families} (\fn{FUSED\_TWIN\_}\allowbreak\fn{FAMILIES}): three Euler families
+    (\code{euler\_2d\_ls}, \code{euler\_2d\_}\allowbreak\code{ls\_pair}, \code{euler\_3d}), four RK2 families
+    (\code{rk2\_2d\_ls}, \code{rk2\_2d\_}\allowbreak\code{ls\_tinterp},
+    \code{rk2\_2d\_}\allowbreak\code{bary\_tinterp}, \code{rk2\_3d\_}\allowbreak\code{bary\_tinterp}), and
+    three RK4 families (\code{rk4\_2d\_ls}, \code{rk4\_2d\_}\allowbreak\code{ls\_tinterp},
+    \code{rk4\_2d\_}\allowbreak\code{bary\_tinterp}). Because \fn{\_fused\_choice} evaluates
+    per-step state (such as whether \code{vel} is a \fn{LazyLerpField} or a plain record), a single run may
+    switch families between steps (for instance, \code{euler\_2d\_ls} on a record and \code{euler\_2d\_ls\_pair}
+    between records); family transitions are logged (\code{velocity terms: step <g>: family <f>}) and never
+    persisted.
+  \item \emph{Blocked execution.} Each fused twin partitions the $P$ particle slots into contiguous blocks of
+    \fn{DEFAULT\_BLOCK} $= 16\,384$ slots (\cref{fig:surf-rk-driver}). Splitting into blocks keeps per-stage
+    temporary arrays ($U, V, W, \text{ok}$, stage coordinates, sampled stream fields, and RK4 increments)
+    bounded and cache-resident instead of allocating $O(P)$ whole-array temporaries. Within each block, the
+    ocean pass (\fn{\_ocean\_2d}, \fn{\_ocean\_euler\_3d}, or \fn{\_ocean\_rk2\_3d}), \fn{terms.stage}, the
+    combine pass (\fn{\_combine}), and the final arrival/clamp pass (\fn{\_final}) repeat the reference fused
+    kernel's exact expression order with \code{fastmath} off, so zero velocity terms reproduce the reference
+    kernel bit for bit independent of block size and thread count. The \code{rk2\_3d\_}\allowbreak\code{bary\_tinterp}
+    twin retains the reference anchor-heal handshake (\fn{\_run\_fused\_3d\_}\allowbreak\fn{with\_heal}) and
+    splices any remaining flagged particles through the unfused RK2 step with \code{stage\_hook = terms.stage}.
+  \item \emph{Unfused path (\code{"unfused"}).} Supported combinations that have no fused kernel (such as 3-D
+    RK4, \code{edge\_leastsq}, or \code{barycentric} with \code{elem\_search: walk}) invoke the matching unfused integrator whole-array
+    with \code{stage\_hook = terms.stage}.
+  \item \emph{Refused families (\fn{REFUSED\_FAMILIES}).} The eight families without a generic twin
+    (\code{nemo\_cgrid}, \code{euler\_}\allowbreak\code{combined\_em}, \code{euler\_3d\_dl},
+    \code{pchip\_rk2\_2d}, \code{pchip\_rk4\_2d}, \code{pchip\_}\allowbreak\code{rk2\_3d\_bary},
+    \code{pchip\_}\allowbreak\code{rk2\_3d\_bary\_dl}, and
+    \code{rk2\_3d\_}\allowbreak\code{bary\_tinterp\_dl}) are refused both statically at module resolution
+    (\cref{sec:surf-limits}) and dynamically inside \fn{generic\_step}.
+\end{itemize}
+
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}[node distance=5mm and 7mm,scale=0.92,transform shape]
+  \node[flowbox,text width=52mm] (disp)
+    {\fn{\_fused\_choice} per step\\{\scriptsize 10 fused twins (blocks of $16\,384$) or \code{"unfused"} (whole array)}};
+
+  % Block container
+  \node[flowbox,text width=52mm,below=7mm of disp] (oc)
+    {1.\ Ocean pass (\fn{\_ocean\_*})\\{\scriptsize stage anchor, $(U, V[, W])$, verdict \code{ok}}};
+  \node[flowbox,fill=kelp!10,draw=kelp!75!black,text width=52mm,below=5mm of oc] (st)
+    {2.\ \fn{VelocityTerms.stage}\\{\scriptsize active aux sample $\to$ \fn{AddDriver} sum $S$ $\to$ \fn{stage\_guard}}};
+  \node[flowbox,text width=52mm,below=5mm of st] (cb)
+    {3.\ Combine pass (\fn{\_combine})\\{\scriptsize stage-0 \code{vel\_u/v}, fail check, next stage position}};
+  \node[flowbox,fill=laggreen!12,draw=laggreen!75!black,text width=52mm,below=7mm of cb] (fnl)
+    {4.\ Final pass (\fn{\_final})\\{\scriptsize RK sum, arrival containment, 3-D clamp, \code{OUTSIDE} revert}};
+
+  % Stage loop arrow
+  \draw[looparrow] (cb.east) -- ++(7mm,0) |- (oc.east)
+    node[pos=0.25,right,font=\scriptsize,align=left,lagblue!80!black] {stages\\$k=0,\dots,s-1$};
+
+  % Block frame
+  \begin{pgfonlayer}{background}
+    \node[draw=gray!65,dashed,rounded corners=3pt,fill=gray!4,inner sep=7pt,
+          fit=(oc) (st) (cb) (fnl),
+          label={[font=\scriptsize\bfseries,gray!70!black]above left:For each block of $16\,384$ slots}] (blk) {};
+  \end{pgfonlayer}
+
+  % Side annotations
+  \node[sidebox,text width=44mm,right=18mm of oc] (s_zero)
+    {\textbf{Zero-term guard}\\$U_{\text{eff}} = \text{select}(S_u = 0,\, U,\, U + S_u)$ preserves $-0.0$ and keeps every zero-term run bit-identical to the reference kernel.};
+  \node[sidebox,text width=44mm,right=18mm of fnl] (s_meta)
+    {\textbf{Output \& bypass}\\Runs without \code{velocity\_add} never enter \fn{generic\_step}. Active runs stamp \code{velocity\_add\_modules} and log family changes.};
+
+  \draw[flowarrow] (disp) -- (oc);
+  \draw[flowarrow] (oc) -- (st);
+  \draw[flowarrow] (st) -- (cb);
+  \draw[flowarrow] (cb) -- (fnl);
+\end{tikzpicture}
+\caption[Blocked stage execution in the generic RK driver]{Blocked stage execution of a fused twin inside
+\fn{generic\_step} (\srcfile{backends/numba/rk\_driver.py}). For each contiguous block of $16\,384$ particle
+slots, stages $k = 0, \dots, s-1$ loop through the ocean pass, \fn{VelocityTerms.stage} (active stream sampling,
+ordered \fn{AddDriver} sum, and \fn{stage\_guard}), and the combine pass before the final arrival and vertical
+clamp pass.}
+\label{fig:surf-rk-driver}
+\end{figure}
+
+\subsection{Computational cost and benchmark layout}\label{sec:surf-rk-cost}
+
+Because a run without velocity terms bypasses \fn{generic\_step}, it incurs zero overhead. For runs with
+\code{velocity\_add} kernels, per-step cost adds the blocked loop boundaries, active auxiliary-stream sampling
+at every stage, and the compiled \fn{AddDriver} evaluation. Spatial seed sorting with
+\srcfile{utils/sort\_seeds.py} (by HEALPix NEST cell at \code{nside = 64} and depth) is recommended prior to
+running so consecutive particles inside each $16\,384$-slot block share cache lines in both the ocean mesh and
+the auxiliary-stream arrays.
+
+\srcfile{benchmarks/generic\_}\allowbreak\srcfile{driver.py} measures one-step timings across four variants ---
+\code{today} (direct reference step without velocity terms), \code{unfused} (forced unfused integrator on the
+same state), \code{generic\_zero} (generic driver with a zero term, verified bit-identical to \code{today}), and
+\code{generic\_term} (generic driver with a relative windage-like term $\alpha = 0.03$ read from a global
+$0.25^{\circ}$ \code{cf\_latlon} stream) --- over sorted and random seed orders and thread counts
+$8, 32, \text{full}$. \Cref{tab:surf-bench} gives the times for sorted seeds; \code{docs/performance.md}
+(\emph{Generic RK driver}) also lists the random ones.
+
+\begin{table}[htbp]
+\centering
+\caption{Time per step in ms of the rows of \srcfile{benchmarks/generic\_driver.py}, sorted seeds, $10^6$ particles, median
+of 20 steps, rotated frame, on one node with two AMD EPYC~7763 processors (128 cores). \texttt{3d\_rk2\_fused} and
+\texttt{3d\_rk4\_unfused}: synthetic 3-D HEALPix fields at zoom~9, barycentric interpolation;
+\texttt{fesom2\_rk4\_fused}: the CORE2 mesh with synthetic element velocities, RK4, least squares.}
+\label{tab:surf-bench}
+\small
+\begin{tabular}{@{}lrrrrr@{}}
+\toprule
+Row & Threads & \texttt{today} & \texttt{unfused} & \texttt{generic\_zero} & \texttt{generic\_term} \\
+\midrule
+\texttt{3d\_rk2\_fused}     &   8 &  974 & 1543 & 1017 & 1125 \\
+                            &  32 &  264 &  715 &  339 &  377 \\
+                            & 128 &  131 &  510 &  230 &  268 \\
+\texttt{3d\_rk4\_unfused}   &   8 & 2850 & 2852 & 2941 & 3112 \\
+                            &  32 & 1357 & 1355 & 1454 & 1525 \\
+                            & 128 &  917 &  919 & 1004 & 1051 \\
+\texttt{fesom2\_rk4\_fused} &   8 &  575 &  755 &  583 &  756 \\
+                            &  32 &  164 &  393 &  231 &  289 \\
+                            & 128 &   55 &  306 &  180 &  223 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+A velocity term is not free where a fused kernel exists. With the term, a step on the CORE2 mesh takes 1.3 times
+the direct step at 8 threads and 4.1 times at 128; the 3-D RK2 row takes 1.2 and 2.0 times. Where the direct step
+is unfused already, the term adds 8 to 19\,\%, random seeds included.
+
+\codeanchor{Velocity terms and stage evaluation: \fn{ActiveSource}, \fn{VelocityTerms}, \fn{sample\_passive},
+\fn{stage\_terms} (\srcfile{engine/velocity\_terms.py}); \fn{stage\_inputs}, \fn{stage\_guard}
+(\srcfile{numerics/stream\_sampling.py}). Generic RK driver and dispatch: \fn{DEFAULT\_BLOCK}, \fn{FAMILIES},
+\fn{generic\_step}, \fn{\_ocean\_2d}, \fn{\_ocean\_euler\_3d}, \fn{\_ocean\_rk2\_3d}, \fn{\_combine},
+\fn{\_final} (\srcfile{backends/numba/rk\_driver.py}); \fn{FUSED\_TWIN\_FAMILIES}, \fn{REFUSED\_FAMILIES},
+\fn{\_fused\_choice}, \fn{\_run\_generic} (\srcfile{numerics/integrators.py}). Benchmark harness:
+\srcfile{benchmarks/generic\_driver.py}.}
+
+% =====================================================================
+\section{Direct Wind Drag (\texorpdfstring{\texttt{modules.windage}}{modules.windage})}\label{sec:surf-windage}
+
+The built-in \conf{windage} module (\srcfile{modules/windage.py}, \fn{Windage}, \code{version = "1"},
+\code{module\_id = 35}) parameterizes direct aerodynamic drag exerted by the 10-m wind on the emerged portion of
+a floating object. An ocean general circulation model's surface velocity represents the wind-driven movement of
+seawater (Ekman and geostrophic currents), not the direct push of air on an object protruding above the air--sea
+interface; \conf{modules.windage} adds this extra horizontal velocity at every Runge--Kutta stage through
+\code{velocity\_add}.
+
+\subsection{Governing equations, wind factor, and depth taper}\label{sec:surf-wind-eq}
+
+From a steady balance of quadratic air and water drag on a floating object \citep[Eq.~6]{wagner2022winds}, the
+added horizontal drift velocity (in the tracking frame) at any Runge--Kutta stage is
+\begin{equation}\label{eq:surf-windage}
+  \Delta\mathbf{u}_w = \tdir\,\alpha\,w(d)\,\bigl(\mathbf{U}_{10} - \mathbf{u}_{\text{rel}}\bigr)
+  \qquad [\si{\metre\per\second}],
+\end{equation}
+where every symbol has the following definition and unit:
+\begin{itemize}[leftmargin=1.5em]
+  \item $\tdir \in \{+1, -1\}$ (dimensionless) is the integration direction (\conf{mode.time\_dir});
+  \item $\mathbf{U}_{10} = (u_{10}, v_{10})$ (\si{\metre\per\second}) is the 10-m wind vector in the tracking
+    frame, sampled from the auxiliary stream named by \conf{stream} via vector roles \code{u10} and \code{v10}
+    (required units class \code{m s-1}, \code{active\_stage});
+  \item $\alpha \in [0, 0.1]$ (dimensionless fraction, not percent: \code{0.03} represents 3\,\%) is the windage
+    factor (\conf{wind\_factor}), supplied either as a single constant for all particles or per particle from
+    column $k \ge 7$ of \conf{data.inicloud} (\conf{wind\_factor: \{source: seed\_column, column: k\}}). In the
+    \code{seed\_column} form, \fn{init\_wind\_factor} copies the column into a non-written \code{float64}
+    property \code{wind\_factor} (\code{to\_write=False}, persisted in restarts as
+    \code{restart\_extra\_wind\_factor} and tiled across release pulses), and preflight refuses any finite entry
+    outside $[0, 0.1]$ (non-finite entries are refused by the seed reader);
+  \item $\mathbf{u}_{\text{rel}}$ (\si{\metre\per\second}) is the reference water velocity selected by
+    \conf{relative\_wind}:
+    \begin{equation}\label{eq:surf-urel}
+      \mathbf{u}_{\text{rel}} = \begin{cases}
+        (0, 0) & \text{when \conf{relative\_wind: false} (default, absolute wind)}, \\
+        (u_{\text{base}}, v_{\text{base}}) & \text{when \conf{relative\_wind: true} (relative wind)},
+      \end{cases}
+    \end{equation}
+    where $(u_{\text{base}}, v_{\text{base}}) = \tdir\,(U, V)$ is the stage's physical ocean velocity prior to
+    any added velocity terms (following the relative-wind convention of OpenDrift,
+    \citealp{dagestad2018opendrift}). Other added terms, such as Stokes drift, are not subtracted;
+  \item $d \ge 0$ (\si{\metre}) is the particle depth below the sea surface, defined as $d = 0$ in 2-D runs and
+    for \code{SURFACED} (status~6) particles in 3-D runs, and $d = \max(z, 0)$ for \code{ALIVE} particles in 3-D
+    runs (the mesh's first interface $z_{\text{levels}}[0]$ is never subtracted);
+  \item $w(d) \in [0, 1]$ (dimensionless) is the vertical weighting function determined once per run by
+    \fn{Windage.for\_run} from the run dimensionality and \conf{depth} (default $D = \SI{0.1}{\metre}$,
+    following OpenDrift's wind-drift depth; \citealp{dagestad2018opendrift}):
+    \begin{equation}\label{eq:surf-wind-weight}
+      w(d) = \begin{cases}
+        1 & \text{2-D run (\code{surface}; $z$ and status not read)}, \\
+        \operatorname{clip}\!\left(1 - \dfrac{d}{D},\, 0,\, 1\right) & \text{3-D with numeric } D \in (0, 10]\,\si{\metre} \text{ (\code{taper})}, \\
+        \mathbf{1}_{d \le 0} & \text{3-D with \conf{depth: surface\_only}}.
+      \end{cases}
+    \end{equation}
+\end{itemize}
+
+Empirical windage factors in the oceanographic literature typically span $\alpha \in [0.01, 0.05]$
+\citep{dedominicis2013medslik,onink2019role,wagner2022winds}; \citet{wagner2022winds} report roughly 3\,\% for
+thin surface objects, 1.8\,\% for icebergs, and 7.4\,\% for a cork-density block. Importantly, a windage factor
+fitted to observed drifter tracks depends both on the ocean model's top-layer thickness and on whether Stokes
+drift was included explicitly: \citet{dagestad2019prediction} obtained 3\,\% for iSphere drifters with Stokes
+drift included versus 4\,\% without it (and 1\,\% in more controlled experiments; see also
+\citealp{vandermheen2020depth}). Adding explicit Stokes drift on top of a windage factor that already absorbed
+wave drift double-counts wave transport. To make this choice explicit, preflight requires
+\conf{stokes\_attribution} (\code{fitted\_with\_stokes}, \code{fitted\_without\_stokes}, or \code{unknown})
+whenever \conf{modules.windage} is paired with \conf{modules.stokes} (\code{source: waves}), and refuses
+\conf{stokes\_attribution} when \conf{modules.stokes} is absent.
+
+\subsection{Discrete single-step behaviour, exactness, and omissions}\label{sec:surf-wind-disc}
+
+The run dimensionality, \conf{depth}, and \conf{relative\_wind} select one of six specialized scalar kernels once
+per run (\fn{windage\_2d\_}\allowbreak\fn{absolute},
+\fn{windage\_2d\_}\allowbreak\fn{relative}, \fn{windage\_taper\_}\allowbreak\fn{absolute},
+\fn{windage\_taper\_}\allowbreak\fn{relative}, \fn{windage\_surface\_}\allowbreak\fn{only\_absolute},
+\fn{windage\_surface\_}\allowbreak\fn{only\_relative}), avoiding runtime branching over
+depth mode or wind convention. Inside a single RK step, the kernel runs at every stage $k$ on the stage
+position $(\lonx_k, \latx_k)$, stage depth $z_k$, stage physical ocean current $(u_{\text{base}},
+v_{\text{base}})$, and stage wind sample $\mathbf{U}_{10}(\lonx_k, \latx_k, t_k)$, returning the failure flag
+\begin{equation}\label{eq:surf-wind-fail}
+  \text{fail} = \begin{cases}
+    1 & \text{if } (\text{ok}_{u_{10}} = 0 \lor \text{ok}_{v_{10}} = 0) \;\land\; (\alpha\,w(d) > 0), \\
+    0 & \text{otherwise}.
+  \end{cases}
+\end{equation}
+Thus a particle with $\alpha = 0$, a 3-D particle at or below the taper depth ($d \ge D$), or a submerged
+particle under \code{surface\_only} ($d > 0$) experiences zero wind drag and never fails even if the wind field
+is masked at its horizontal location; where $\alpha\,w(d) > 0$ and either wind component is missing, the stage
+fails and reverts the particle to the step start (\code{OUTSIDE} / \code{INTERPOLATION\_FAILED}, or
+\code{BEACHED} if \conf{beaching.criteria: [on\_failure]} applies). In backward runs ($\tdir = -1$),
+\cref{eq:surf-windage} reverses the physical drift after subtracting the physical current
+$\mathbf{u}_{\text{rel}}$, so a backward trajectory retraces the forward one to within the truncation error of the
+integrator.
+
+\paragraph{The edge of the wind file.} A wind file smaller than the ocean mesh stops the particles that leave its
+area in the middle of the ocean, with the status \code{OUTSIDE} of a particle that left the mesh. The start of the
+run names such a file and warns of seeds outside it; the end of the run counts the particles stopped there, apart
+from those that left the mesh.
+
+\paragraph{Floating objects in 3-D.} The wind acts only within the depth $D$, and \conf{windage} lifts nothing: seeds
+below $D$, or particles that vertical diffusion mixes down, drift with the current alone (the run warns). A
+floating object needs \conf{buoyancy} beside \conf{windage}, with a small upward speed (\SI{4}{mm\,s^{-1}} is
+enough) and \conf{surface\_outcome: to\_surfaced}, or a 2-D run.
+
+\paragraph{Exactness versus approximation.} With a spatially uniform, constant wind, a spatially uniform zonal ocean
+velocity at most linear in time, and a particle on the equator ($\cos\latx = 1$) at $w(d) = 1$, RK2 and RK4
+reproduce the analytic displacement to floating-point round-off: $\int (\mathbf{u}_o + \alpha\mathbf{U}_{10})\,\dd
+t$ for absolute wind and $\int \bigl((1-\alpha)\mathbf{u}_o + \alpha\mathbf{U}_{10}\bigr)\,\dd t$ for relative
+wind. Euler does so only when the ocean velocity is also constant in time. In general runs, the step is an approximation limited by: (1)
+bilinear spatial and linear temporal truncation of $\mathbf{U}_{10}$ between auxiliary-stream grid points and
+records; (2) finite-step metric truncation on the sphere at non-zero latitude; and (3) quadrature error across
+the slope discontinuity at $d = D$ (or jump discontinuity at $d = 0$ under \code{surface\_only}) whenever
+vertical advection carries a particle across that interface within a single step.
+
+\paragraph{What the model leaves out.} \Cref{eq:surf-windage} acts strictly downwind with a scalar factor
+$\alpha$: it omits cross-wind leeway deflection and jibing, anisotropic object geometry and aspect-ratio drag
+tensors, wave sheltering, unresolved near-surface current shear within the ocean model's top layer, and sea-ice
+modulation of aerodynamic drag (in ocean runs without \conf{modules.sea\_ice}, open-water windage continues
+unchanged under ice-covered cells). In coastal zones, an ocean-only wind archive that masks land fails windage
+particles within one wind grid cell of the mask whenever $\alpha\,w(d) > 0$; land-filled atmospheric reanalyses
+avoid this coastal gap.
+
+\subsection{Configuration example and global attributes}\label{sec:surf-wind-cfg}
+
+\Cref{lst:surf-windage-cfg} gives a minimal complete 2-D configuration loading hourly 10-m wind from a
+\code{cf\_latlon} auxiliary stream on a FESOM2 mesh (adapted from \code{docs/surface\_drift.md} and
+\srcfile{examples/config\_}\allowbreak\srcfile{surface\_drift.yaml}). Every trajectory store stamps the shard-
+and leg-invariant global attributes \code{windage\_stream}, \code{windage\_}\allowbreak\code{wind\_factor\_source}
+(\code{"constant"} or \code{"seed\_column"}), \code{windage\_}\allowbreak\code{wind\_factor} (float $\alpha$ or
+integer column index), \code{windage\_}\allowbreak\code{depth\_form} (\code{"surface"}, \code{"taper"}, or
+\code{"surface\_only"}), \code{windage\_}\allowbreak\code{taper\_depth\_m} (3-D \code{taper} only),
+\code{windage\_}\allowbreak\code{relative\_wind} (\code{0} or \code{1}),
+\code{windage\_}\allowbreak\code{max\_forcing\_}\allowbreak\code{interval\_s}
+($3600 \times \conf{max\_forcing\_}\allowbreak\conf{interval\_h}$), and
+\code{windage\_}\allowbreak\code{stokes\_attribution} (when set).
+
+\begin{lstlisting}[style=cfg,caption={Minimal runnable configuration for \conf{modules.windage} driven by an hourly \code{cf\_latlon} 10-m wind stream on a FESOM2 mesh.},label={lst:surf-windage-cfg}]
+mode: {Fdrift2D: true, Fdrift3D: false, time_dir: 1.0, var_u: unod, var_v: vnod, track_failure_reason: true}
+numerics: {dt: 600.0, integrator: rk4, uv_interp: barycentric, temporal_interp: true, temporal_reconstruction: linear, output_freq: 6}
+mesh: {type: fesom2, meshpath: path/to/fesom2_mesh/fesom.mesh.diag.nc, rotation: fesom2}
+data:
+  ncinput: path/to/fesom2_output
+  inicloud: path/to/seeds_2d.dat
+  output_path: tracks_windage.zarr
+  time_averaging: mean
+  aux_streams:
+    atmos:
+      reader: cf_latlon
+      path: path/to/forcing/wind_10m_2005_*.nc
+      variables: {u10: u10, v10: v10}
+      time_averaging: instant
+time: {start_time_idx: 0, n_steps: 1440, on_exhausted: stop, num_runs: 1}
+modules:
+  windage:
+    stream: atmos
+    wind_factor: 0.03
+    depth: 0.1
+    relative_wind: false
+    max_forcing_interval_h: 6.0
+\end{lstlisting}
+
+\codeanchor{\fn{Windage}, \fn{MODULE\_ID}, \fn{\_depth}, \fn{\_taper}, \fn{\_surface\_only}, \fn{\_term},
+\fn{windage\_2d\_absolute}, \fn{windage\_2d\_relative}, \fn{windage\_taper\_absolute},
+\fn{windage\_taper\_relative}, \fn{windage\_surface\_only\_absolute}, \fn{windage\_surface\_only\_relative},
+\fn{init\_wind\_factor} (\srcfile{modules/windage.py}).}
+
+% =====================================================================
+\section{Wave-Induced Stokes Drift (\texorpdfstring{\texttt{modules.stokes}}{modules.stokes})}\label{sec:surf-stokes}
+
+Surface gravity waves induce a net Lagrangian drift in the direction of wave propagation --- the Stokes drift
+--- that is absent from the Eulerian-mean velocity field of an ocean model \citep{vansebille2018lagrangian}. The
+built-in \conf{stokes} module (\srcfile{modules/stokes.py}, \fn{Stokes}, \code{version = "1"},
+\code{module\_id = 36}) adds this horizontal drift at every Runge--Kutta stage through \code{velocity\_add},
+either from a spectral wave archive (\conf{source: waves}, default) or, in 2-D runs when no wave archive is
+available, as an explicit fraction of the 10-m wind (\conf{source: wind\_fraction}).
+
+\subsection{Stokes transport and the three depth profiles}\label{sec:surf-stokes-profiles}
+
+Under \conf{source: waves}, the wave stream provides the surface Stokes drift vector
+$\mathbf{u}_{s0} = (u_{s0}, v_{s0})$ (\si{\metre\per\second}, roles \code{ust0}, \code{vst0}, units class
+\code{m s-1}) and, in 3-D runs, the significant wave height $H_s$ (\si{\metre}, role \code{hs}, units class
+\code{m}) and a mean wave period $T$ (\si{\second}, role named by \conf{period\_kind}, default \code{tm01},
+units class \code{s}). Following \citet[Eq.~35 and Sect.~7]{breivik2014approximate} (see also
+\citealp{breivik2020combined}), the depth-integrated Stokes transport magnitude is approximated from integrated
+wave parameters as
+\begin{equation}\label{eq:surf-stokes-vs}
+  V_s = c_V\,\frac{2\pi}{T}\,\frac{H_s^2}{16} \qquad [\si{\square\metre\per\second}],
+\end{equation}
+where $c_V \in (0, 1]$ (\conf{transport\_factor}, default $0.86$) is the directional-spreading reduction factor.
+At depth $d \ge 0$ below the sea surface ($d = 0$ in 2-D and for \code{SURFACED} particles, $d = \max(z, 0)$ for
+\code{ALIVE} particles in 3-D; note that \citealp{breivik2014approximate,breivik2016stokes} define $z \le 0$
+upward, so $d = -z$), the added horizontal drift velocity is
+\begin{equation}\label{eq:surf-stokes-vel}
+  \Delta\mathbf{u}_s = \tdir\,\mathbf{u}_{s0}\,F(d) \qquad [\si{\metre\per\second}].
+\end{equation}
+Three unidirectional dimensionless profiles $F(d) \in [0, 1]$ with $F(0) = 1$ are implemented (\conf{profile}).
+Each sets its inverse decay scale $k$ (\si{\per\metre}) so that $\int_0^{\infty} F(d)\,\dd d =
+V_s / \lvert\mathbf{u}_{s0}\rvert$, ensuring all three profiles share the exact same surface value
+$\mathbf{u}_{s0}$ and the exact same depth-integrated transport $V_s$ while differing in vertical shear
+(\cref{fig:surf-stokes-profiles}):
+\begin{enumerate}[leftmargin=1.5em]
+  \item \emph{Phillips profile} (\conf{profile: phillips}, default; \citealp[Eqs.~19, 22--23 and
+    Sect.~5]{breivik2016stokes}, with $\beta = 1$, matching OpenDrift's default):
+    \begin{align}
+      k &= \frac{\lvert\mathbf{u}_{s0}\rvert\,(1 - 2\beta/3)}{2\,V_s} = \frac{\lvert\mathbf{u}_{s0}\rvert}{6\,V_s},
+      \qquad
+      x = \min(2 k d,\; 700), \label{eq:surf-stokes-phillips-k} \\
+      F(d) &= \max\!\Bigl(e^{-x} - \beta\sqrt{\pi x}\,\operatorname{erfc}\!\bigl(\sqrt{x}\bigr),\; 0\Bigr).
+      \label{eq:surf-stokes-phillips}
+    \end{align}
+    Capping $x$ at $700$ keeps $F$ finite and non-negative in \code{float64} ($F(700) \approx 7.03 \times
+    10^{-308}$, still a normal double-precision float); as documented in \code{docs/surface\_drift.md}, the
+    closed \code{float64} expression agrees with arbitrary-precision evaluation to $8.1 \times 10^{-13}$
+    relative for $2 k d \le 60$ and $1.3 \times 10^{-10}$ up to $700$.
+  \item \emph{Exponential-integral profile} (\conf{profile: exponential};
+    \citealp[Eqs.~16, 18--19]{breivik2014approximate}):
+    \begin{equation}\label{eq:surf-stokes-exp}
+      k_e = C_E\,\frac{\lvert\mathbf{u}_{s0}\rvert}{V_s},
+      \qquad
+      C_E = \frac{e^{1/4}\,E_1(1/4)}{8} \approx 0.16761068060392414,
+      \qquad
+      F(d) = \frac{\exp(-2 k_e d)}{1 + 8 k_e d},
+    \end{equation}
+    where $E_1$ is the exponential integral.
+  \item \emph{Monochromatic profile} (\conf{profile: monochromatic};
+    \citealp[Eqs.~7--8]{breivik2014approximate}):
+    \begin{equation}\label{eq:surf-stokes-mono}
+      k_m = \frac{\lvert\mathbf{u}_{s0}\rvert}{2\,V_s},
+      \qquad
+      F(d) = \exp(-2 k_m d).
+    \end{equation}
+\end{enumerate}
+
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}
+  % Left panel: 0..20 m full profile
+  \begin{axis}[
+    name=fullplot,
+    width=0.49\linewidth,
+    height=6.8cm,
+    y dir=reverse,
+    xmin=0, xmax=0.105,
+    ymin=0, ymax=20,
+    xtick={0,0.02,0.04,0.06,0.08,0.1},
+    xticklabel={\pgfmathprintnumber[fixed]{\tick}},
+    scaled x ticks=false,
+    xlabel={Stokes drift speed $\lvert\Delta\mathbf{u}_s\rvert$ (\si{\metre\per\second})},
+    ylabel={Depth $d$ (\si{\metre})},
+    grid=both,
+    grid style={gray!20},
+    legend pos=south east,
+    legend style={font=\scriptsize,draw=gray!50},
+    tick label style={font=\footnotesize},
+    label style={font=\small},
+    title={(a) Full profile ($0\text{--}\SI{20}{\metre}$)},
+    title style={font=\small\bfseries},
+  ]
+    \addplot[kelp,line width=1.2pt] coordinates {
+      (0.10000,0) (0.09663,0.0025) (0.09525,0.005) (0.09333,0.01) (0.09065,0.02) (0.08776,0.035)
+      (0.08549,0.05) (0.07991,0.1) (0.07245,0.2) (0.06479,0.35)
+      (0.05909,0.5) (0.05184,0.75) (0.04625,1) (0.03789,1.5) (0.03178,2)
+      (0.02327,3) (0.01760,4) (0.01359,5) (0.00842,7) (0.00436,10)
+      (0.00236,13) (0.00131,16) (0.00062,20)
+    };
+    \addlegendentry{Phillips ($\beta=1$)}
+    \addplot[lagblue,line width=1.1pt,dashed] coordinates {
+      (0.10000,0) (0.09639,0.05) (0.09298,0.1) (0.08673,0.2) (0.07855,0.35)
+      (0.07153,0.5) (0.06182,0.75) (0.05400,1) (0.04225,1.5) (0.03389,2)
+      (0.02296,3) (0.01630,4) (0.01194,5) (0.00682,7) (0.00324,10)
+      (0.00165,13) (0.00088,16) (0.00039,20)
+    };
+    \addlegendentry{Exponential}
+    \addplot[lagelem,line width=1.1pt,dotted] coordinates {
+      (0.10000,0) (0.09780,0.05) (0.09566,0.1) (0.09150,0.2) (0.08560,0.35)
+      (0.08009,0.5) (0.07167,0.75) (0.06414,1) (0.05136,1.5) (0.04114,2)
+      (0.02638,3) (0.01692,4) (0.01085,5) (0.00446,7) (0.00118,10)
+      (0.00031,13) (0.00008,16) (0.00001,20)
+    };
+    \addlegendentry{Monochromatic}
+  \end{axis}
+
+  % Right panel: 0..1 m near-surface zoom + windage taper
+  \begin{axis}[
+    at={(fullplot.east)},
+    anchor=west,
+    xshift=1.4cm,
+    width=0.45\linewidth,
+    height=6.8cm,
+    y dir=reverse,
+    xmin=0, xmax=1.05,
+    ymin=0, ymax=1.0,
+    xlabel={Normalized weight $F(d)$ or $w(d)$},
+    ylabel={Depth $d$ (\si{\metre})},
+    grid=both,
+    grid style={gray!20},
+    legend style={at={(rel axis cs:0.04,0.78)},anchor=north west},
+    legend style={font=\scriptsize,draw=gray!50},
+    tick label style={font=\footnotesize},
+    label style={font=\small},
+    title={(b) Upper metre ($0\text{--}\SI{1}{\metre}$)},
+    title style={font=\small\bfseries},
+  ]
+    \addplot[forget plot,kelp,line width=1.2pt] coordinates {
+      (1.0000,0) (0.9663,0.0025) (0.9525,0.005) (0.9333,0.01) (0.9065,0.02) (0.8776,0.035)
+      (0.8549,0.05) (0.7991,0.1) (0.7245,0.2) (0.6479,0.35)
+      (0.5909,0.5) (0.5184,0.75) (0.4625,1.0)
+    };
+    \addplot[forget plot,lagblue,line width=1.1pt,dashed] coordinates {
+      (1.0000,0) (0.9639,0.05) (0.9298,0.1) (0.8673,0.2) (0.7855,0.35)
+      (0.7153,0.5) (0.6182,0.75) (0.5400,1.0)
+    };
+    \addplot[forget plot,lagelem,line width=1.1pt,dotted] coordinates {
+      (1.0000,0) (0.9780,0.05) (0.9566,0.1) (0.9150,0.2) (0.8560,0.35)
+      (0.8009,0.5) (0.7167,0.75) (0.6414,1.0)
+    };
+    \addplot[laggreen!80!black,line width=1.2pt,dashdotted] coordinates {
+      (1.0,0.0) (0.5,0.05) (0.0,0.1) (0.0,1.0)
+    };
+    \addlegendentry{Windage $w(d)$}
+  \end{axis}
+\end{tikzpicture}
+\caption[Stokes drift depth profiles and near-surface windage taper]{(a) The three Stokes drift profiles of
+\conf{modules.stokes} (\srcfile{modules/stokes.py}) for the canonical test sea state
+$\lvert\mathbf{u}_{s0}\rvert = \SI{0.1}{\metre\per\second}$, $H_s = \SI{2}{\metre}$, $T = \SI{6}{\second}$,
+$c_V = 0.86$ ($V_s = \SI{0.22515}{\square\metre\per\second}$): all three enclose the exact same transport $V_s$,
+while the Phillips profile exhibits the sharpest near-surface shear and deepest tail. (b) Upper-metre detail
+comparing the normalized Stokes weights $F(d)$ (line styles as in (a)) with the default linear windage taper $w(d)$ for
+$D = \SI{0.1}{\metre}$.}
+\label{fig:surf-stokes-profiles}
+\end{figure}
+
+\paragraph{2-D height-free archives.} In a 2-D run, $d = 0$ and every profile gives $F(0) = 1$, so
+\fn{Stokes.for\_run} selects the surface form (\fn{stokes\_surface\_zero} or \fn{stokes\_surface\_fail}) and
+requests \emph{only} \code{ust0} and \code{vst0}. A 2-D wave archive containing only the surface Stokes vector
+therefore runs directly without wave height or period (any \code{hs} or period role listed in the stream mapping
+triggers one unused-role warning and is never opened).
+
+\paragraph{Choice of mean wave period (\conf{period\_kind}).} \Cref{eq:surf-stokes-vs} is formulated for the
+first-moment mean period $T_{m01} = m_0 / m_1$ (role \code{tm01}). When a wave archive lacks $T_{m01}$, the user
+may set \conf{period\_kind: tm02} (zero-crossing period $T_{m02} = \sqrt{m_0/m_2}$) or \conf{period\_kind: tp}
+(peak period). This renames the required 3-D stream role to \code{tm02} or \code{tp} and records
+\code{stokes\_period\_kind} in output attributes \emph{without converting the period}. By the Cauchy--Schwarz
+inequality ($m_1^2 \le m_0 m_2$), $T_{m02} \le T_{m01}$ for every non-negative wave spectrum, so substituting
+$T_{m02}$ yields an equal or larger transport $V_s \propto 1/T$ and slower vertical decay; substituting $T_p$
+introduces an error of no fixed sign.
+
+\subsection{Wind-fraction parameterization}\label{sec:surf-stokes-windfrac}
+
+In 2-D runs when no wave model output is available, \conf{source: wind\_fraction} estimates surface Stokes drift
+as a fixed fraction of the 10-m wind (roles \code{u10}, \code{v10}, units class \code{m s-1}):
+\begin{equation}\label{eq:surf-stokes-wf}
+  \Delta\mathbf{u}_s = \tdir\,c_s\,\mathbf{U}_{10} \qquad [\si{\metre\per\second}],
+  \qquad
+  0 < c_s \le 0.03,
+\end{equation}
+where $c_s$ is \conf{wind\_fraction} (dimensionless fraction, not percent). Typical local-equilibrium values are
+$0.01\text{--}0.02$ ($1.25\text{--}1.5\,\%$ in \citealp[p.~11]{durgadoo2019strategies}). Because
+\cref{eq:surf-stokes-wf} assumes waves in equilibrium with the local wind, it omits remote swell and
+fetch-limited seas --- an approximation whose errors are largest in the $30^{\circ}\text{--}60^{\circ}$ bands
+and near the poles \citep[Sect.~3.4]{onink2019role}. Because it supplies no vertical decay scale,
+\fn{Stokes.for\_run} refuses \conf{source: wind\_fraction} in 3-D runs; preflight also refuses pairing it with
+\conf{modules.windage} because both add a fixed fraction of $\mathbf{U}_{10}$ along the wind.
+
+\subsection{Transport guards, missing wave data, and the missing-step counter}\label{sec:surf-stokes-missing}
+
+With \conf{source: waves}, \srcfile{modules/stokes.py} separates two failure conditions, the first of them in 3-D
+runs only (with \conf{source: wind\_fraction} a missing wind sample always fails the stage):
+\begin{itemize}[leftmargin=1.5em]
+  \item \emph{Calm sea and transport validity.} A calm sea ($\lvert\mathbf{u}_{s0}\rvert = 0$) produces zero
+    drift and never fails, even if $H_s$ or $T$ is missing. Where $\mathbf{u}_{s0}$ is valid and
+    $\lvert\mathbf{u}_{s0}\rvert > 0$, \fn{\_transport} requires both $H_s$ and $T$ valid,
+    $0 \le H_s \le \SI{100}{\metre}$, $T \ge \SI{0.1}{\second}$ (chosen sanity bounds against unphysical values),
+    and $V_s > 0$ (thus $H_s = 0$ with $\lvert\mathbf{u}_{s0}\rvert > 0$ is also invalid). An invalid transport
+    falls back to the $k \to \infty$ limit ($F = 1$ at $d \le 0$, $F = 0$ below) and sets $\text{fail} = 1$ under
+    \emph{both} \conf{on\_missing: zero} and \conf{on\_missing: fail}.
+  \item \emph{Missing surface Stokes vector.} Spectral wave products mask land and often mask sea ice above a
+    model-dependent ice-concentration threshold. Because \code{cf\_latlon} requires all four cell corners to be
+    finite (\cref{sec:surf-stream-space}), surface Stokes samples are missing within roughly one wave grid cell
+    of the product's coast (about \SI{55}{\kilo\metre} at $0.5^{\circ}$ resolution, \SI{28}{\kilo\metre} at
+    $0.25^{\circ}$). Under \conf{on\_missing: fail}, any missing stage sample sets $\text{fail} = 1$ and reverts
+    the particle as \code{OUTSIDE} / \code{INTERPOLATION\_FAILED} (subject to \conf{beaching.on\_failure}). Under
+    \conf{on\_missing: zero} (default, recommended for coastal and ice-margin runs), a missing stage sample
+    contributes exact $+0.0$ (both forward and backward) with $\text{fail} = 0$, allowing the ocean current and
+    any windage term to continue.
+\end{itemize}
+
+When \conf{source: waves} and \conf{on\_missing: zero} are active, \conf{modules.stokes} declares a
+trajectory-scope \code{int32} summary property \code{stokes\_missing\_steps} (\code{initial=0},
+\code{to\_write=True}, \code{units="1"}, unaffected by \conf{numerics.output\_float32: true}), updated once per
+step before the integrator by the \code{update\_state} kernel \fn{count\_missing} for particles whose step-start
+status is \code{ALIVE} or \code{SURFACED}, except those frozen into sea ice (\code{SURFACED} /
+\code{FROZEN\_IN}, \cref{sec:ice-two-state-lock}), which move with the ice for the whole step and take no Stokes
+drift; an oil slick is counted also in ice. \fn{count\_missing} reads \code{field\_ok.ust0} from a
+\code{passive\_step} vector requirement on \code{ust0}/\code{vst0}, which carries the joint validity of both
+components at $t_{\text{start}}$, and increments the counter by~1 whenever that step-start sample is missing.
+\code{BEACHED} and \code{SETTLED} particles are not counted; a step that starts in valid wave water and enters a
+masked coastal cell at an interior RK stage receives zero Stokes drift at that stage without incrementing the
+counter until the next step. The counter persists across restarts in \code{restart\_extra\_stokes\_missing\_steps}
+(even when \conf{statistics.trajectories: none} writes no trajectory file) and is concatenated along
+\code{trajectory} by \code{utils/concat\_trajectories.py}. Users should distinguish \code{stokes\_missing\_steps}
+(per-trajectory, whole-run, \code{ALIVE} and \code{SURFACED} particles that are not frozen in) from the generic end-of-leg auxiliary-stream
+log line (summed over one leg across all four passive statuses).
+
+\subsection{Double counting, wave--ocean coupling, and model omissions}\label{sec:surf-stokes-caveats}
+
+Two physical caveats govern the scientific interpretation of trajectories run with \conf{modules.stokes}:
+\begin{enumerate}[leftmargin=1.5em]
+  \item \emph{Double counting with windage.} Pairing \conf{modules.stokes} (\code{source: waves}) with a windage
+    factor that was tuned without explicit Stokes drift double-counts wave-induced drift
+    \citep{dagestad2019prediction,vandermheen2020depth}. KELP enforces explicit declaration through
+    \conf{modules.windage.stokes\_attribution}.
+  \item \emph{Coupled versus uncoupled ocean models.} An ocean model's Eulerian-mean current does not include the
+    Stokes drift added by \conf{modules.stokes}. When the ocean model was \emph{coupled} to a wave model
+    (incorporating Stokes--Coriolis and wave-stress forcing), its Eulerian velocity already contains the
+    wave-driven Eulerian return flow that partly opposes the Stokes drift; when the ocean model was
+    \emph{uncoupled}, that opposing response is absent and adding Stokes drift overstates the net wave-induced
+    transport. Every trajectory store written with \conf{modules.stokes} stamps this caveat permanently in the
+    global attribute \code{stokes\_velocity\_caveat}.
+\end{enumerate}
+
+\paragraph{Discrete single-step behaviour, exactness, and omissions.} In one RK step, the kernel evaluates
+$\mathbf{u}_{s0}$, $H_s$, $T$, and $d_k$ at every stage $k$, so a steady uniform wave field at constant depth is
+integrated exactly to floating-point precision for zonal drift along the equator and within spherical metric truncation elsewhere,
+whereas spatially or temporally varying wave fields and vertical motion through the strong near-surface shear
+incur standard RK truncation error (and the negligible $x \le 700$ cap at extreme depth). Physically, all three
+3-D profiles assume a unidirectional Stokes vector aligned with $\mathbf{u}_{s0}$ at all depths, omitting the
+turning of drift with depth under crossing wind sea and swell \citep{breivik2020combined}; apply the full surface
+value $F(0) = 1$ at $d = 0$, although roughly one-third of surface Stokes drift arises from the high-frequency
+tail and decays within \SIrange{0.1}{0.5}{\metre} (\citealp[Sect.~5.1]{breivik2014approximate};
+\citealp[p.~6]{durgadoo2019strategies});
+and omit finite-depth shoaling and wave-breaking turbulence.
+
+\subsection{Configuration example and global attributes}\label{sec:surf-stokes-cfg}
+
+\Cref{lst:surf-stokes-cfg} shows a complete 3-D configuration combining \conf{modules.stokes} (Phillips profile)
+and \conf{modules.windage} from hourly \code{cf\_latlon} streams on a FESOM2 mesh (from
+\srcfile{examples/config\_}\allowbreak\srcfile{surface\_drift.yaml}). Global attributes stamped on trajectory
+stores are \code{stokes\_source}, \code{stokes\_stream}, \code{stokes\_}\allowbreak\code{depth\_form}
+(\code{"profile"} in 3-D \code{waves}, or \code{"surface"} in 2-D \code{waves} and \code{wind\_fraction}),
+\code{stokes\_}\allowbreak\code{max\_forcing\_}\allowbreak\code{interval\_s}, and
+\code{stokes\_}\allowbreak\code{velocity\_caveat}, together with \code{stokes\_profile},
+\code{stokes\_}\allowbreak\code{transport\_factor}, and \code{stokes\_}\allowbreak\code{period\_kind} (3-D
+\code{waves}), \code{stokes\_}\allowbreak\code{on\_}\allowbreak\code{missing} (\code{waves}), and
+\code{stokes\_}\allowbreak\code{wind\_fraction} (\code{wind\_fraction}).
+
+\begin{lstlisting}[style=cfg,caption={Complete 3-D configuration combining \conf{modules.stokes} (Phillips profile) and \conf{modules.windage} from hourly \code{cf\_latlon} streams (adapted from \srcfile{examples/config\_surface\_drift.yaml}).},label={lst:surf-stokes-cfg}]
+mode: {Fdrift2D: false, Fdrift3D: true, time_dir: 1.0, var_u: unod, var_v: vnod, var_w: w, var_eta: ssh, track_failure_reason: true}
+numerics: {dt: 600.0, integrator: rk4, uv_interp: barycentric, w_interp: barycentric, temporal_interp: true, temporal_reconstruction: linear, output_freq: 6}
+mesh: {type: fesom2, meshpath: path/to/fesom2_mesh/fesom.mesh.diag.nc, rotation: fesom2}
+data:
+  ncinput: path/to/fesom2_output
+  inicloud: path/to/seeds_3d.dat
+  output_path: tracks_surface_drift.zarr
+  time_averaging: mean
+  aux_streams:
+    atmos:
+      reader: cf_latlon
+      path: path/to/forcing/wind_10m_2005_*.nc
+      variables: {u10: u10, v10: v10}
+      time_averaging: instant
+    waves:
+      reader: cf_latlon
+      path: path/to/forcing/waves_2005_*.nc
+      variables: {ust0: ust, vst0: vst, hs: swh, tm01: mp1}
+      time_averaging: instant
+time: {start_time_idx: 0, n_steps: 1440, on_exhausted: stop, num_runs: 1}
+modules:
+  windage:
+    stream: atmos
+    wind_factor: 0.03
+    depth: 0.1
+    relative_wind: false
+    stokes_attribution: fitted_without_stokes
+    max_forcing_interval_h: 6.0
+  stokes:
+    source: waves
+    stream: waves
+    profile: phillips
+    transport_factor: 0.86
+    period_kind: tm01
+    on_missing: zero
+    max_forcing_interval_h: 6.0
+\end{lstlisting}
+
+\codeanchor{\fn{Stokes}, \fn{MODULE\_ID}, \fn{PHILLIPS\_BETA}, \fn{PHILLIPS\_X\_CAP}, \fn{C\_E},
+\fn{HS\_MAX\_M}, \fn{PERIOD\_MIN\_S}, \fn{\_phillips}, \fn{\_exponential}, \fn{\_monochromatic},
+\fn{\_transport}, \fn{stokes\_phillips\_zero}, \fn{stokes\_phillips\_fail}, \fn{stokes\_exponential\_zero},
+\fn{stokes\_exponential\_fail}, \fn{stokes\_monochromatic\_zero}, \fn{stokes\_monochromatic\_fail},
+\fn{stokes\_surface\_zero}, \fn{stokes\_surface\_fail}, \fn{stokes\_wind\_fraction}, \fn{count\_missing},
+\fn{CAVEAT\_WAVES}, \fn{CAVEAT\_WIND\_FRACTION} (\srcfile{modules/stokes.py}).}
+
+% =====================================================================
+\section{Compatibility, Scope Limits, and Backward Tracking}\label{sec:surf-limits}
+
+Because \conf{modules.windage} and \conf{modules.stokes} write \code{velocity.add} and read auxiliary forcing
+streams, every run carrying either module is checked statically at configuration load (\fn{resolve\_modules},
+\fn{\_check\_velocity\_}\allowbreak\fn{terms}, and \fn{check\_pair\_rules} in \srcfile{engine/registry.py} and
+\srcfile{engine/resources.py}) and checked against in-run statistics (\fn{check\_}\allowbreak\fn{velocity\_terms}
+in \srcfile{statistics/}\allowbreak\srcfile{config.py}) before any output file is opened. \Cref{tab:surf-scope}
+summarizes every allowed and refused axis.
+
+\begin{table}[htbp]
+\centering
+\caption{Run compatibility and scope refusals for \conf{modules.windage} and \conf{modules.stokes}
+(\srcfile{engine/registry.py:\_check\_velocity\_terms}, \srcfile{engine/resources.py:PAIR\_RULES},
+\srcfile{statistics/config.py:check\_velocity\_terms}, \fn{Windage.for\_run}, \fn{Stokes.for\_run}).}
+\label{tab:surf-scope}
+\footnotesize
+\begin{tabularx}{\linewidth}{@{}l>{\raggedright\arraybackslash}p{0.36\linewidth}>{\raggedright\arraybackslash}X@{}}
+\toprule
+Axis & Allowed & Refused before output \\
+\midrule
+Mesh & \code{fesom2}, \code{healpix} (\code{healpix\_geometry: dual}); any \conf{mesh.rotation} & \code{fesomc}, \code{fesom14}, \code{nemo}, HEALPix \code{pixel} geometry. \\
+Dimension / vertical & 2-D surface (\conf{sigma\_layer} null or 0, \conf{sigma\_mean: false}); 3-D z-level with \conf{uv\_vertical: layer} & 2-D with \conf{sigma\_layer} $> 0$ or \conf{sigma\_mean: true}; 3-D with \conf{uv\_vertical: linear}; \code{stokes} \code{wind\_fraction} in 3-D. \\
+Integrator / time & \code{euler}, \code{rk2}, \code{rk4}; \conf{temporal\_reconstruction: linear}; \conf{on\_exhausted: stop}; forward or backward & \code{rk45}; \code{pchip}; \conf{time.on\_exhausted: cycle}. \\
+Diffusion & Off, \code{split} (\code{uniform}), \code{split\_rk} (2-D RK2/RK4 \code{em}/\code{m1}), vertical $A_z$ kick & \code{composition: combined}. \\
+Other modules & \code{stokes (waves)} + \code{windage} (with \conf{stokes\_attribution}), \code{buoyancy}, \code{dvm}, \code{sea\_ice (two\_state)}, \code{bgc\_traits}, \code{biofouling}, \code{regulated\_sinking} & \code{windage} + \code{stokes (wind\_fraction)}; either with \code{sea\_ice (pure)} (\code{masked\_primary\_add}); \code{windage} + \code{oil} (\code{oil\_windage}). \\
+In-run statistics & All position-based items (\code{counts}, \code{crossings}, \code{regions}, \code{snapshots}, \code{face\_transports}, \code{budget}, \code{failures}, and \code{w}) & Every consumer of horizontal velocity (\code{u}, \code{v}, \code{u\_eddy}, \code{v\_eddy}, \code{delta\_u/v}, \code{change\_u/v}, \conf{references}, \code{age\_moments} \code{velocity}/\code{davis}, \conf{log\_properties} or \conf{along\_path.extrema} naming \code{u}/\code{v}, and \fn{FlowSampler}/\fn{sample\_velocity}). \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\paragraph{Module interactions.} When \conf{modules.windage} and \conf{modules.stokes} (\code{source: waves})
+run together (reading either separate streams or one shared stream holding both wind and wave variables), the
+registry orders them alphabetically (\code{stokes}, then \code{windage}), sums their increments at every stage,
+and writes \code{velocity\_add\_modules = "stokes windage"}. With \conf{modules.buoyancy}, \code{SURFACED}
+particles receive full surface windage and surface Stokes drift ($d = 0$), \code{ALIVE} particles follow their
+depth weights, and \code{SETTLED} particles receive neither drift nor missing-step counts. With
+\conf{modules.sea\_ice} in \code{mode: two\_state}, open-water particles (\code{ALIVE}) receive ocean current
+plus windage and Stokes drift, whereas particles locked in sea ice (\code{SURFACED} with reason
+\code{FROZEN\_IN}) move at the sea-ice stream velocity alone and discard any windage or Stokes terms while
+locked.
+
+\paragraph{Backward tracking and particle densities.} Both \conf{windage} and \conf{stokes} declare
+\code{BackwardPolicy.}\allowbreak\code{ALLOW}. In backward runs ($\tdir = -1$), every velocity increment is multiplied by $\tdir$,
+relative wind subtracts the physical ocean velocity before negation, auxiliary streams are sampled at the
+physical stage times \cref{eq:surf-stage-times} with coverage checked over the full backward window, and
+\code{stokes\_missing\_}\allowbreak\code{steps} counts backward steps identically to forward steps. Individual
+trajectories on smooth fields are time-reversible; however, because combined surface currents and wind or wave
+drift are generally horizontally divergent ($\nabla_h \cdot (\mathbf{u}_{\text{ocean}} + \Delta\mathbf{u}) \ne 0$),
+a backward-tracked particle density differs from the normalized forward density by the Jacobian factor
+$\exp\!\bigl(\int \nabla_h \cdot \mathbf{u}\,\dd t\bigr)$.
+
+\codeanchor{\fn{\_check\_velocity\_terms}, \fn{velocity\_terms\_line} (\srcfile{engine/registry.py});
+\fn{PAIR\_RULES} (\srcfile{engine/resources.py}); \fn{ROWS} (\srcfile{engine/capabilities.py});
+\fn{check\_velocity\_terms} (\srcfile{statistics/config.py}); \srcfile{statistics/velocity.py}.}
+
+% =====================================================================
+\section{Verification and Validation}\label{sec:surf-validation}
+
+Every component documented in this chapter is verified on synthetic datasets against closed-form analytical
+solutions, independent float64 quadrature or recurrence formulas, and bit-for-bit regression checks (no external
+data archives are required):
+\begin{enumerate}[leftmargin=1.5em]
+  \item \emph{Auxiliary streams and vector frames.} \srcfile{tests/test\_cf\_latlon.py} verifies exact
+    reproduction of affine fields $f = 2 + 0.3\lonx - 0.7\latx$ to $10^{-12}$ at 200 random interior points on
+    both a uniform $1^{\circ}$ regional grid and a 32-point periodic Gaussian latitude grid, exact midpoint
+    interpolation ($3.0$ at $w_x = 0.5$) across the periodic longitude seam, closed upper-endpoint handling,
+    descending-latitude flipping, cyclic-column dropping, and strict refusal of invalid grids, calendars, or
+    missing values. \srcfile{tests/test\_aux\_streams\_frames.py} verifies bit-for-bit equality between the
+    compiled rotation kernels (\fn{unrotate\_points}, \fn{rotate\_vectors\_points}, \fn{sample\_latlon\_stage},
+    \fn{sample\_latlon\_vector\_stage}) and \srcfile{core/rotation.py}, as well as bit-for-bit parity between
+    rotated FESOM2/HEALPix stream vectors and primary node velocities. Clocks, coverage, cadence, units, and
+    cache/read-ahead parity are checked in \srcfile{tests/test\_aux\_streams\_time.py},
+    \srcfile{tests/test\_aux\_streams\_units.py}, and \srcfile{tests/test\_aux\_streams\_cache.py}.
+  \item \emph{Generic RK driver parity.} \srcfile{tests/test\_generic\_driver\_parity.py} compares every state
+    array (\code{lon}, \code{lat}, \code{z}, \code{u}, \code{v}, \code{w}, \code{status},
+    \code{failure\_reason}, \code{nearest\_node}, \code{elem}) as raw \code{uint8} byte views across all ten
+    fused twin families, on a $201 \times 41$ 2-D strip (2\,000 particles including
+    \code{BEACHED}, \code{NOT\_RELEASED}, and boundary exits) and a 3-D HEALPix \code{nside = 8} band (including
+    \conf{mesh.rotation: fesom2}), and for the unfused paths on a $7 \times 7$ node patch, confirming bit-for-bit equality with the direct reference step whenever all
+    velocity terms vanish. Configured \code{velocity\_add} runs and scope refusals are verified in
+    \srcfile{tests/test\_velocity\_add.py}.
+  \item \emph{Windage and Stokes unit and driver checks.} \srcfile{tests/test\_windage.py} verifies all six
+    kernel variants against analytical values ($\alpha = 0.03$, $D = \SI{0.1}{\metre}$, \SI{10}{\metre\per\second}
+    wind) to $10^{-15}$ (including zero sign bits, \code{SURFACED} $d = 0$, relative wind forward/backward, and
+    the taper-edge missing-wind boundary at $z = \SI{0.1}{\metre}$ versus $z = \SI{0.0999999}{\metre}$), plus
+    bit-for-bit host-versus-driver parity. \srcfile{tests/test\_stokes.py} verifies the canonical sea state
+    ($\mathbf{u}_{s0} = (0.08, 0.06)\,\si{\metre\per\second}$, $H_s = \SI{2}{\metre}$, $T = \SI{6}{\second}$,
+    $c_V = 0.86$): transport $V_s = \SI{0.2251474735072685}{\square\metre\per\second}$, wavenumbers
+    $k = \SI{0.07402555492646297}{\per\metre}$ (Phillips), $k_e = \SI{0.07444484185984576}{\per\metre}$
+    (exponential, $C_E = 0.16761068060392414$), and $k_m = \SI{0.22207666477938887}{\per\metre}$ (monochromatic)
+    to $10^{-12}$ relative; profile speeds at eight depths from $0$ to \SI{20}{\metre} to $10^{-12}$ relative;
+    16-point Gauss--Legendre transport quadrature over 80 panels matching $V_s$ to $10^{-8}$ relative; Phillips
+    deep values $F(100) = 1.832811561255662 \times 10^{-46}$ and capped $F(700) = 7.027588390646534 \times
+    10^{-308}$ to $10^{-9}$ relative; finite-output stress sweeps over more than 1\,000 valid combinations; and
+    bit-for-bit host-versus-driver parity.
+  \item \emph{Configured surface-drift physics runs.} \srcfile{tests/test\_surface\_drift\_runs.py} runs full
+    YAML-configured simulations:
+    \begin{itemize}[leftmargin=1.2em]
+      \item \emph{Uniform wind on FESOM2 and HEALPix (\code{nside = 16}):} $\alpha = 0.03$,
+        $\mathbf{U}_{10} = (8, -6)\,\si{\metre\per\second}$, 36 RK4 steps of \SI{600}{\second} from
+        $(10^{\circ}\,\mathrm{E}, 40^{\circ}\,\mathrm{N})$ end within $10^{-9\circ}$ of the exact float64
+        solution $(10.060884616383674^{\circ}\,\mathrm{E},\allowbreak 39.96501079913607^{\circ}\,\mathrm{N})$
+        and return to the start under backward RK4 within $10^{-9\circ}$. The FESOM2 case also checks the
+        displacement $(\SI{5184}{\metre}, \SI{-3888}{\metre})$ to \SI{0.01}{\metre} and matches independent Euler
+        and RK2 recurrences within $10^{-12\circ}$.
+      \item \emph{3-D Stokes depth profile:} 36 RK4 steps of \SI{600}{\second} at $d = 0, 0.5, 2,
+        \SI{10}{\metre}$ match analytical displacements $(1728.0, 1296.0)$, $(1021.045, 765.784)$,
+        $(549.202, 411.902)$, and $(75.292, 56.469)\,\si{\metre}$ within $10^{-9\circ}$ with $z$ unchanged bit
+        for bit; 2-D height-free runs match $(1728.0, 1296.0)\,\si{\metre}$.
+      \item \emph{Rotated frame:} under \conf{mesh.rotation: fesom2} across four patches from $60^{\circ}\,
+        \mathrm{S}$ to $65^{\circ}\,\mathrm{N}$, both \conf{windage} and \conf{stokes} agree with direct
+        geographic RK4 integration within \SI{e-3}{\metre} over a \SI{823.058}{\metre} displacement.
+      \item \emph{Zero-term bit-identity:} over 1\,002 particles (including $(-0.0, -0.0)$ and $(0.0, 0.0)$)
+        forward and backward in 2-D and 3-D, zero windage ($\alpha = 0$ with NaN wind east of $15^{\circ}\,
+        \mathrm{E}$), zero Stokes ($\mathbf{u}_{s0} = 0$, in 3-D with NaN period east of $15^{\circ}\,\mathrm{E}$), and both together reproduce the
+        ocean-only run bit for bit as \code{uint64} views; raising $\alpha$ to $10^{-12}$ fails exactly the 122
+        (2-D) or 57 (3-D above $D = \SI{0.1}{\metre}$) particles east of $15^{\circ}\,\mathrm{E}$.
+      \item \emph{Backward reversibility on analytic streams:} 100 particles integrated 144 RK4 steps
+        (\SI{24}{\hour}) forward then backward over time- and space-varying ocean, wind, and wave fields (2-D
+        and 3-D, absolute and relative wind, every particle moving $> \SI{3}{\kilo\metre}$) return within a
+        measured maximum miss of \SI{1.12e-8}{\metre} (pinned at $10\times$ that bound).
+      \item \emph{Stage-varying relative wind and vertical taper quadrature:} linear-in-time equatorial ocean
+        current with \conf{relative\_wind: true} matches the exact integral to $10^{-12}$ relative forward and
+        backward; sinking across the \SI{0.1}{\metre} taper in one \SI{600}{\second} RK4 step matches stage-depth
+        RK4 quadrature to $10^{-9}$ relative.
+    \end{itemize}
+  \item \emph{Failures, missing-step counter, resume, and sharding.}
+    \srcfile{tests/test\_surface\_drift\_plumbing.py} verifies missing-wind failure and
+    \conf{beaching.on\_failure} remapping, joint vector validity in \code{stokes\_missing\_}\allowbreak\code{steps}
+    (\code{[0, 1, 1, 1]}), forward/backward missing counts (\code{47/48} mobile, \code{0/0} unmasked,
+    \code{0/1} depth-stranded, \code{1/1} failed-stencil corner), bit-for-bit parity across
+    \code{kelp run --resume --stop-every 20} and 2-shard \srcfile{split\_seeds.py} /
+    \srcfile{concat\_trajectories.py} merges, thinned (\code{every\_nth: 2}) and \code{trajectories: none}
+    stores, \code{seed\_column} sharding and 3-pulse tiling, \code{SURFACED}/\code{SETTLED} interactions with
+    \conf{buoyancy}, shared-stream runs, cadence/scope/statistics refusals, and \code{kelp info} output.
+\end{enumerate}
+
+\codeanchor{Stream and frame tests: \srcfile{tests/test\_cf\_latlon.py},
+\srcfile{tests/test\_aux\_streams\_frames.py}, \srcfile{tests/test\_aux\_streams\_time.py},
+\srcfile{tests/test\_aux\_streams\_units.py}, \srcfile{tests/test\_aux\_streams\_cache.py}. Generic RK driver
+and velocity-term tests: \srcfile{tests/test\_generic\_driver\_parity.py}, \srcfile{tests/test\_velocity\_add.py}.
+Surface-drift tests: \srcfile{tests/test\_windage.py}, \srcfile{tests/test\_stokes.py},
+\srcfile{tests/test\_surface\_drift\_runs.py}, \srcfile{tests/test\_surface\_drift\_plumbing.py}.}

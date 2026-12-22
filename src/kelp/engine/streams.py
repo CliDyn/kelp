@@ -99,6 +99,12 @@ def _canonical(name: Optional[str]) -> str:
     return _canonical_calendar(name or "standard")
 
 
+def _convert_arguments(source: str, target: str) -> str:
+    """The arguments of xarray's ``convert_calendar`` from one calendar to another (a 360-day
+    calendar on either side needs ``align_on``)."""
+    return repr(target) + (", align_on='date'" if "360_day" in (source, target) else "")
+
+
 @dataclass(frozen=True, eq=False)
 class PlacedAxis:
     """The records of one stream on the run clock.
@@ -207,7 +213,10 @@ def place_stream(name: str, spec, var, origin: Optional[str],
     if cls_stream != cls_run:
         raise ValueError(f"{where}: the stream's calendar {var.calendar} and the run's "
                          f"calendar {origin_calendar} are of different classes; a stream is "
-                         "placed on the run clock in the run's calendar class only")
+                         "placed on the run clock in the run's calendar class only: convert the "
+                         "file to the run's calendar first, for example with xarray, "
+                         f"ds.convert_calendar({_convert_arguments(stream_cal, run_cal)}) "
+                         "(docs/aux_streams.md §4)")
     o = cftime.num2date(0.0, origin, calendar=run_cal)
     units = origin
     if stream_cal != run_cal:
@@ -489,11 +498,13 @@ def records_bound(T: np.ndarray, dt: float, offsets: Sequence[float], *,
 # coverage, regularity, cadence
 # ---------------------------------------------------------------------------
 
-def check_coverage(axis: PlacedAxis, times: np.ndarray, band: float, *, where: str) -> None:
+def check_coverage(axis: PlacedAxis, times: np.ndarray, band: float, *, where: str,
+                   direction: int = 1) -> None:
     """Refuse sample times outside the closed span ``[T[0] − band, T[-1] + band]``.
 
-    The message names the stream, its first and last placed instants and the
-    span the run needs.
+    The message names the stream, its first and last placed instants, the
+    span the run needs, and the first possible start and last possible end
+    of a run in the time direction ``direction``.
     """
     times = np.asarray(times, dtype=np.float64)
     if times.size == 0:
@@ -504,8 +515,12 @@ def check_coverage(axis: PlacedAxis, times: np.ndarray, band: float, *, where: s
         return
     raise ValueError(f"{where}: the stream {axis.name} does not cover the run: its records lie "
                      f"at {axis.iso(T[0])} .. {axis.iso(T[-1])} (placed), the run samples it at "
-                     f"{axis.iso(lo)} .. {axis.iso(hi)}; give the stream records over the "
-                     "whole run or shorten the run")
+                     f"{axis.iso(lo)} .. {axis.iso(hi)}; "
+                     + (f"with these records a run starts at {axis.iso(T[0])} at the earliest and "
+                        f"ends at {axis.iso(T[-1])} at the latest" if direction >= 0 else
+                        f"with these records a backward run starts at {axis.iso(T[-1])} at the "
+                        f"latest and ends at {axis.iso(T[0])} at the earliest")
+                     + " (time.start_date, time.duration_days); a longer run needs more records")
 
 
 def cadence_range(axis: PlacedAxis, times: np.ndarray, band: float, *,
@@ -771,6 +786,9 @@ class StreamPlan:
     ice : StreamIce or None
         The concentration's units decision of a stream holding a
         ``masked_uv`` requirement; None otherwise.
+    area : str or None
+        The area of a latitude-longitude stream that does not cover the run's mesh,
+        and what happens outside it; None where it covers the mesh.
     """
     axis: PlacedAxis
     grid: Any
@@ -785,6 +803,7 @@ class StreamPlan:
     coverage: str = ""
     warnings: Tuple[str, ...] = ()
     ice: Optional[StreamIce] = None
+    area: Optional[str] = None
 
 
 def _roles(fields) -> List[Tuple[str, Any]]:
@@ -893,8 +912,55 @@ def _ahead_depth(numerics) -> int:
     return int(value)
 
 
+def area_text(grid) -> str:
+    """The area of a latitude-longitude grid, e.g. ``longitude -9 .. -7.5, latitude 49 .. 53``."""
+    lon = "all longitudes" if grid.periodic else (f"longitude {float(grid.lon[0]):g} .. "
+                                                  f"{float(grid.lon[-1]):g}")
+    return f"{lon}, latitude {float(grid.lat[0]):g} .. {float(grid.lat[-1]):g}"
+
+
+def _stopping_modules(resolved, name: str) -> List[str]:
+    """The modules whose velocity term stops a particle where the stream has no value."""
+    active = {f.module for f in resolved.stream_fields
+              if f.stream == name and f.kind == "active_stage" and f.evaluator is None}
+    return [m.name for m in resolved.modules
+            if m.name in active and m.config.get("on_missing") != "zero"
+            and any(k.hook == "velocity_add" and "fail" in k.outputs for k in m.kernels)]
+
+
+def _area(grid, mesh, particles, stopping: List[str]) -> Tuple[Optional[str], Optional[str]]:
+    """``(area line, warning)`` of a stream: None and None where its grid covers the mesh;
+    the warning where particles start outside it and are stopped for that."""
+    from .velocity_terms import _geographic, outside_grid
+    lon, lat = np.asarray(mesh.nodes_lon), np.asarray(mesh.nodes_lat)
+    if getattr(mesh, "rotation_angles", None) is not None:
+        lon, lat = _geographic(lon, lat, mesh.rotation_angles)
+    out = outside_grid(grid, lon, lat)
+    if not out.any():
+        return None, None
+    text = (f"{area_text(grid)}: smaller than the ocean mesh ({100.0 * float(out.mean()):.3g} % of "
+            "the mesh nodes lie outside")
+    n = total = 0
+    if particles is not None and len(particles[0]):
+        total = len(particles[0])
+        n = int(np.count_nonzero(outside_grid(grid, *particles)))
+        text += f", {n} of {total} particles start outside"
+    text += ")"
+    who = " and ".join(stopping)
+    if stopping:
+        text += (f"; a particle that leaves the area is stopped by {who} and gets the status "
+                 "'outside'")
+    if not (n and stopping):
+        return text, None
+    return text, (f"{n} of {total} particles start outside the area of the stream "
+                  f"({area_text(grid)}); {who} stops them in their first step (status 'outside'): "
+                  "take a forcing file that covers the seeds")
+
+
 def resolve_streams(config, mesh, resolved, ds_primary, *, starts,
-                    clock: Optional[StreamClock], warn: bool = True) -> Dict[str, StreamPlan]:
+                    clock: Optional[StreamClock], warn: bool = True,
+                    particles: Optional[Tuple[np.ndarray, np.ndarray]] = None
+                    ) -> Dict[str, StreamPlan]:
     """Open, place and check every stream the run's modules read, before any output.
 
     Called by the run (``tracking._preflight_run_modules``) and by ``kelp
@@ -925,6 +991,8 @@ def resolve_streams(config, mesh, resolved, ds_primary, *, starts,
     warn : bool
         Issue the stream's warnings (``kelp info`` prints them in its block
         instead).
+    particles : (lon, lat), optional
+        The geographic positions the particles start at (the area of a stream).
 
     Returns
     -------
@@ -934,7 +1002,7 @@ def resolve_streams(config, mesh, resolved, ds_primary, *, starts,
     Warns
     -----
     UserWarning
-        Units, regularity and cadence warnings (also kept in
+        Unread roles, units, regularity and cadence warnings (also kept in
         ``StreamPlan.warnings``).
     """
     streams = getattr(config.data, "aux_streams", None) or {}
@@ -970,6 +1038,10 @@ def resolve_streams(config, mesh, resolved, ds_primary, *, starts,
         first = next(iter(svars.values()))
         axis = place_stream(name, spec, first, origin, origin_cal)
         notes: List[str] = []
+        unread = [v.role for v in spec.variables if v.role not in roles]
+        if unread:
+            notes.append(f"{where}: no module reads the variables {', '.join(unread)}; they are "
+                         "not opened")
 
         # units, per requirement (a role read by two modules is checked for each)
         units: Dict[str, Optional[str]] = {}
@@ -1024,7 +1096,8 @@ def resolve_streams(config, mesh, resolved, ds_primary, *, starts,
                 if times.size == 0:
                     continue
                 label = f"{where} (realization {k})" if len(starts) > 1 else where
-                check_coverage(axis, times, band, where=label)
+                check_coverage(axis, times, band, where=label,
+                               direction=clock.direction)
                 spans.append((float(times.min()), float(times.max())))
                 n_rec = int(axis.seconds.size)
                 if spec.time_averaging == "mean":
@@ -1073,6 +1146,11 @@ def resolve_streams(config, mesh, resolved, ds_primary, *, starts,
                                                   config.mode)
                     except ValueError as exc:
                         raise ValueError(f"{where}: {exc}") from None
+        area = None
+        if isinstance(grid, LatLonGrid):
+            area, text = _area(grid, mesh, particles, _stopping_modules(resolved, name))
+            if text is not None:
+                notes.append(f"{where}: {text}")
         ice = None
         masked = [f for f in fields if f.evaluator == "masked_uv" and f.north is None]
         if masked:
@@ -1086,7 +1164,7 @@ def resolve_streams(config, mesh, resolved, ds_primary, *, starts,
         plans[name] = StreamPlan(
             axis=axis, grid=grid, fields=fields, resident_records=int(resident[0]),
             resident_bytes=int(resident[1]), plan_end=plan_end, spec=spec_run, ds=ds,
-            units=units, has_depth=depth, coverage=coverage, warnings=tuple(notes), ice=ice)
+            units=units, has_depth=depth, coverage=coverage, warnings=tuple(notes), ice=ice, area=area)
     return plans
 
 
@@ -1110,7 +1188,8 @@ def _ice_units(name, reader, ds, grid, mode_cfg, svars, names_of, field, read_re
             indices = indices[::-1]
     try:
         return stream_units(reader, ds, grid, mode_cfg, source, role, indices,
-                            direction=direction, names=tuple(v.names), level=field.level)
+                            direction=direction, names=tuple(v.names), level=field.level,
+                            declared=v.units)
     except ValueError as exc:
         raise ValueError(f"{_prefix(name)}: variables.{role}: {exc}") from None
 
@@ -1203,6 +1282,8 @@ def info_lines(plans: Mapping[str, StreamPlan], mode_cfg=None, *,
         lines.append(f"  {name}: {spec.reader}, {shown} ({len(files)} file"
                      f"{'s' if len(files) != 1 else ''})")
         lines.append(f"    {'grid:':<11}{_grid_text(plan, mode_cfg)}")
+        if plan.area is not None:
+            lines.append(f"    {'area:':<11}{plan.area}")
         T = axis.seconds
         lines.append(f"    {'clock:':<11}{axis.clock_text}; {T.size} record"
                      f"{'s' if T.size != 1 else ''}, {axis.iso(T[0])} .. {axis.iso(T[-1])}, "

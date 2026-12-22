@@ -27,16 +27,18 @@ import numpy as np
 
 from .core.config import (
     AppConfig, ModeConfig, NumericsConfig, DiffusionConfig, TimeConfig,
-    diffusion_3d_refusal, refuse_unread_streams, resolve_composition, resolve_n_steps,
-    resolve_time_params, var_az_refusal,
+    az_kick_runs, check_az_step_keys, diffusion_3d_refusal, refuse_unread_streams,
+    resolve_composition, resolve_n_steps, resolve_time_params, var_az_refusal,
 )
+from . import seedcheck
 from .numerics.diffusion import DiffusionStepArgs
 from .numerics.integrators import _DL_ELEMENT_UV_INTERP, get_integrator
 from .core.geometry import DEG2RAD
 from .core.io import LazyLerpField, VelocityField
 from .core.mesh import Mesh, find_containing_elements, find_nearest_nodes
-from .core.particles import (COASTAL_STATUSES, MOBILE_STATUSES, MODULE_STATUSES, ParticleState,
-                             ParticleStatus, count_by_status, in_set, make_state)
+from .core.particles import (COASTAL_STATUSES, IMMOBILE_STATUSES, MOBILE_STATUSES,
+                             MODULE_STATUSES, ParticleState, ParticleStatus, count_by_status,
+                             describe_statuses, in_set, make_state)
 from .core.properties import (INT64_EXACT, NC_FILL, WET_STREAK, Extras, PropertySpec, build_extras,
                               check_property_specs, trajectory_properties,
                               written_properties)
@@ -257,9 +259,10 @@ def _apply_beaching_hook(state, prev_status, mesh, vel, run_cfg, wet_streak,
          this step (in the coastal set before the step, ALIVE or SURFACED,
          and OUTSIDE after it; position already reverted = frozen anchor)
          becomes BEACHED when its anchor sits in coastal CONTEXT
-         (``H_raw < zone_depth`` OR the anchor's containing element is
-         coastal when topology is built).  Deep, non-coastal exits (open
-         boundary) stay OUTSIDE.
+         (``H_raw < zone_depth`` OR the anchor's containing element
+         touches the edge of the mesh with an edge or a corner,
+         ``run_cfg.elem_touches``).  A failed step that began further
+         inside stays OUTSIDE.
       2. ``evaluate_beaching`` on the (possibly remapped) state: depth /
          coastal_element / stochastic criteria for the coastal set
          (``numerics.beaching.coastal_set``: ALIVE and SURFACED, but not a
@@ -284,6 +287,9 @@ def _apply_beaching_hook(state, prev_status, mesh, vel, run_cfg, wet_streak,
     crit = run_cfg.crit
     elem_coastal = run_cfg.elem_coastal
     need_topo = run_cfg.need_topo
+    # the elements a failed step ends in at a coast
+    elem_touches = (elem_coastal if run_cfg.elem_touches is None
+                    else run_cfg.elem_touches)
     beach_seed = run_cfg.seed
     beach_zone = run_cfg.zone
 
@@ -325,15 +331,17 @@ def _apply_beaching_hook(state, prev_status, mesh, vel, run_cfg, wet_streak,
     # the in-domain anchor element).  Computed once when topology is built,
     # and ONLY for the particles that actually use it: the coastal set
     # (criteria + zone-OR), BEACHED (resuspension), and newly-failed
-    # (on_failure remap).
+    # (on_failure remap); with on_failure alone for the newly failed only.
     # Skipping the dead-and-settled majority avoids the measured ~8.8x
     # containment waste at high mortality (reviewer perf gate).  Non-subset
     # rows stay -1 so the downstream ``inside`` guards treat them as
     # out-of-domain.
     containing = None
-    if need_topo:
+    if need_topo or elem_touches is not None:
         containing = np.full(P, -1, dtype=np.int32)
-        sub = coastal_mask | beached_mask | newly_failed_mask
+        sub = newly_failed_mask
+        if need_topo:
+            sub = sub | coastal_mask | beached_mask
         if sub.any():
             idx = np.nonzero(sub)[0]
             ce, _ = find_containing_elements(
@@ -352,10 +360,10 @@ def _apply_beaching_hook(state, prev_status, mesh, vel, run_cfg, wet_streak,
             if use_eta:
                 h_f[valid] = h_f[valid] + vel.eta[nn[valid]]
             context = h_f < beach_zone
-            if containing is not None and elem_coastal is not None:
+            if containing is not None and elem_touches is not None:
                 inside = containing >= 0
                 cc = np.zeros(P, dtype=np.bool_)
-                cc[inside] = elem_coastal[containing[inside]]
+                cc[inside] = elem_touches[containing[inside]]
                 context = context | cc
             remap = newly & context
             if remap.any():
@@ -1397,13 +1405,24 @@ class _StreamCache:
         self._ahead_errors.clear()
 
 
-def _velocity_terms_setup(add_drivers, stream_caches, integrator: str) -> Dict[str, Any]:
+def _module_arrays(module, state) -> Dict[str, np.ndarray]:
+    """What a module's ``leg_summary`` and ``leg_monitor`` read: the live arrays of its
+    properties and the ``status`` of every particle (the monitor also gets ``status0`` and
+    the ice samples of the step)."""
+    return {**{p.name: state.extras[p.name] for p in module.properties},
+            "status": state.status}
+
+
+def _velocity_terms_setup(add_drivers, stream_caches, integrator: str,
+                          n_particles: int) -> Dict[str, Any]:
     """What the velocity terms of every step share: the ``velocity_add`` drivers and
     their constants (``engine.column.make_add_drivers``), the stage fractions of the
     integrator, the properties the drivers read, whether a driver reads the geographic
     position, and the ``active_stage`` fields of each stream cache (its name, plan,
-    fields ``(module_id, role, north)`` and placed times)."""
+    fields ``(module_id, role, north)`` and placed times), and the book of the particles
+    the terms stop (``engine.velocity_terms.StreamStops``)."""
     from .engine.streams import STAGE_C
+    from .engine.velocity_terms import StreamStops
     names = []
     geo = False
     for drv, _consts in add_drivers:
@@ -1423,7 +1442,30 @@ def _velocity_terms_setup(add_drivers, stream_caches, integrator: str) -> Dict[s
     return {"adds": tuple(d for d, _c in add_drivers),
             "constants": tuple(c for _d, c in add_drivers),
             "c": STAGE_C.get(integrator, (0.0,)), "properties": tuple(names),
-            "needs_geo_pos": geo, "active": tuple(active)}
+            "needs_geo_pos": geo, "active": tuple(active), "stops": StreamStops(n_particles)}
+
+
+def _stream_stop_lines(stops, plans, status) -> List[str]:
+    """The closing lines of a leg on the particles stopped for want of a stream's value
+    (``stops``: ``StreamStops``; ``plans``: ``{stream: StreamPlan}``): how many left the area
+    of the stream's files, how many met a missing value inside it."""
+    from .core.particles import status_to_string
+    from .engine.streams import area_text
+    lines = []
+    gone = ~in_set(status, MOBILE_STATUSES)
+    for name, why in stops.why.items():
+        for code in (stops.OUTSIDE, stops.MISSING):
+            rows = (why == code) & gone
+            n = int(np.count_nonzero(rows))
+            if n:
+                # only a latitude-longitude grid has an area to leave
+                text = ("at a place where the stream has no value" if code == stops.MISSING else
+                        f"because they left the area of the stream ({area_text(plans[name].grid)})")
+                now = " or ".join(status_to_string(int(s)) for s in np.unique(status[rows]))
+                lines.append(f"  {f'Stream {name}:':<19}{n} of {status.size} particles were "
+                             f"stopped {text}; their status is '{now}' although they are still "
+                             "inside the ocean mesh")
+    return lines
 
 
 def _step_velocity_terms(setup, state, *, t_start: float, g: int, dt: float, records,
@@ -1452,7 +1494,7 @@ def _step_velocity_terms(setup, state, *, t_start: float, g: int, dt: float, rec
                          status=np.asarray(state.status).astype(np.float64),
                          needs_geo_pos=setup["needs_geo_pos"],
                          angles=getattr(mesh, "rotation_angles", None), on_family=on_family,
-                         lock=lock)
+                         lock=lock, stops=setup["stops"])
 
 
 class _FamilyLog:
@@ -1973,6 +2015,7 @@ def _refuse_run_options(config, reader, mesh, ds) -> None:
                 "diffusion.az_enabled requires 3-D tracking "
                 "(mode.Fdrift3D: true): the vertical Az kick is "
                 "meaningless in 2-D")
+        check_az_step_keys(_diff_pre)
         if _diff_pre.var_az:
             if _diff_pre.var_az not in ds:
                 raise ValueError(
@@ -2300,6 +2343,22 @@ def _step_mobile(step_fn, state, *args, **kwargs):
     z = out.z.copy()
     z[kept] = 0.0
     return out.replace(status=status, z=z)
+
+
+def _check_release_depths(z, name: str, *, continued: bool = False) -> None:
+    """Refuse negative release depths of a 3-D run (``name``: where they come from).
+
+    A run that goes on from its checkpoint (``continued``) started these particles at the
+    surface long ago: it is warned and goes on as it began.
+    """
+    text = seedcheck.negative_depth_text(z)
+    if text is None:
+        return
+    if continued:
+        warnings.warn(f"{name}: {text}; this run started them there and goes on from its "
+                      "checkpoint", UserWarning, stacklevel=3)
+        return
+    raise ValueError(f"{name}: {text}")
 
 
 def _maybe_rotate_seeds(state, mesh):
@@ -2690,6 +2749,7 @@ def _run_single_realization(
     module_seed_columns: Optional[Mapping[int, np.ndarray]] = None,
     aux_streams: Optional[Mapping[str, object]] = None,
     seed_weights: Optional[np.ndarray] = None,
+    start_nodes: Optional[np.ndarray] = None,
     _resources: ExitStack,
 ) -> TrajectoryRecord:
     """Run one realization of particle tracking.
@@ -2943,6 +3003,10 @@ def _run_single_realization(
         where given (a resumed call: the restart's values).  None: the
         property starts at its ``initial`` in every slot, also for a direct
         caller whose seed file has the column.
+    start_nodes : int32 array (P,), optional
+        ``find_nearest_nodes`` of the initial positions on this mesh, when the
+        caller has them already (``run_tracking``, from the check of the
+        seeds); None: searched here.
 
     Returns
     -------
@@ -2988,8 +3052,8 @@ def _run_single_realization(
     if modules is not None:
         # modules that need a preflight (an init kernel, or a column step that
         # runs) and have none are refused: there is no recompute path
-        from .engine.preflight import _kick_runs, check_preflighted
-        check_preflighted(modules, kick_runs=_kick_runs(numerics.diffusion))
+        from .engine.preflight import check_preflighted
+        check_preflighted(modules, kick_runs=az_kick_runs(numerics.diffusion))
         # a passive field is sampled at Stage 2 from its stream's plan: a
         # direct call without that plan is refused (nothing is opened here)
         for _f in getattr(modules, "stream_fields", ()):
@@ -3274,11 +3338,15 @@ def _run_single_realization(
         # criterion is active (the stochastic zone-OR keys on topology
         # data availability — Task-3 contract).
         need_topo = bool({"coastal_element", "stochastic"} & beach_crit)
-        elem_coastal = None
-        if need_topo:
+        elem_coastal = elem_touches = None
+        # on_failure looks the element of a failed step up in the same flags
+        if need_topo or "on_failure" in beach_crit:
             from .core.mesh import build_boundary_info
             build_boundary_info(mesh)
-            elem_coastal = mesh._elem_is_coastal
+            if need_topo:
+                elem_coastal = mesh._elem_is_coastal
+            if "on_failure" in beach_crit:
+                elem_touches = mesh._elem_touches_coast
         # seed falls back to the diffusion seed when unset (spec).
         beach_seed = (beach_cfg.seed if beach_cfg.seed is not None
                       else numerics.diffusion.seed)
@@ -3289,7 +3357,7 @@ def _run_single_realization(
         beach_run_cfg = BeachRunConfig(
             cfg=beach_cfg, crit=beach_crit, need_topo=need_topo,
             elem_coastal=elem_coastal, seed=beach_seed, zone=beach_zone,
-            pid_offset=int(particle_offset),
+            pid_offset=int(particle_offset), elem_touches=elem_touches,
         )
     # the maximum particle age also retires stranded particles when they can
     # be resuspended (BEACHED is final under resuspension: never)
@@ -3504,6 +3572,21 @@ def _run_single_realization(
             init_step, column_step = make_steps(
                 modules, mesh, numerics, generated_folder, file_times=file_times,
                 seed_columns=module_seed_columns, epoch=time_axis_epoch(ds))
+    # The A_z kick of the step function (no active column step): its sub-steps under
+    # numerics.diffusion.az_dt_sub_max, and the check of its step against every record
+    # of an A_z field (the column step brings its own monitor)
+    az_n_sub = 1
+    az_monitor = None if column_step is None else column_step.az_monitor
+    if (column_hand_over is None and getattr(mode, "Fdrift3D", False)
+            and az_kick_runs(numerics.diffusion)):
+        from .numerics.az_substeps import AzRecordMonitor, az_sub_steps
+        check_az_step_keys(numerics.diffusion)
+        az_n_sub = az_sub_steps(dt, numerics.diffusion.az_dt_sub_max)
+        if numerics.diffusion.var_az and mesh.vertical_coord != "sigma":
+            az_monitor = AzRecordMonitor(
+                mesh.z_levels, mesh.depth, dt=dt, dt_sub=abs(float(dt)) / az_n_sub,
+                f=numerics.diffusion.az_guard_f, file_times=file_times,
+                epoch=time_axis_epoch(ds))
     # The post_step kernels of the modules: after the beaching hook, before the
     # resolver (None without a post_step kernel: the loop is unchanged)
     post_step = None
@@ -3541,6 +3624,12 @@ def _run_single_realization(
         prop for _m, prop in (getattr(modules, "restart_free", ()) if modules is not None
                               else ()))
     stage2_missing: Dict[Tuple[str, int, str], List[int]] = {}
+    # the observers of this leg (modules with leg_monitor), in memory only
+    leg_monitors = []
+    for _m in (modules.modules if modules is not None else ()):
+        _monitor = getattr(_m.module, "leg_monitor", lambda _dt: None)(float(dt))
+        if _monitor is not None:
+            leg_monitors.append((_m, _monitor))
     # The velocity terms (velocity_add kernels): their drivers and run constants, built
     # once; every step then hands the step function its VelocityTerms (the generic RK
     # driver).  Nothing of it exists without such a kernel (the loop is unchanged).
@@ -3571,7 +3660,8 @@ def _run_single_realization(
             raise ValueError("modules: a velocity_lock kernel needs the ice velocity of a "
                              "masked_uv field requirement on an auxiliary stream")
     if add_drivers or lock_step is not None or field_lock is not None:
-        terms_setup = _velocity_terms_setup(add_drivers, stream_caches, numerics.integrator)
+        terms_setup = _velocity_terms_setup(add_drivers, stream_caches, numerics.integrator,
+                                            init_state.n_particles)
 
     # Copy initial state
     state = init_state.replace(
@@ -3589,7 +3679,9 @@ def _run_single_realization(
         alive0 = np.flatnonzero(in_set(state.status, MOBILE_STATUSES))
         if alive0.size:
             nn0 = state.nearest_node.copy()
-            nn0[alive0] = find_nearest_nodes(mesh, state.lon[alive0], state.lat[alive0])
+            nn0[alive0] = (
+                find_nearest_nodes(mesh, state.lon[alive0], state.lat[alive0])
+                if start_nodes is None else np.asarray(start_nodes)[alive0])
             state = state.replace(nearest_node=nn0)
 
     # -- Periodic boundary windows (idealized channel domains) --
@@ -3752,7 +3844,12 @@ def _run_single_realization(
             writer.write_release(*release)
         # every segment and shard gets the same variables, even one whose
         # particles are all dead and so never record a velocity
-        writer.declare_velocity(w=bool(getattr(mode, "Fdrift3D", False)))
+        if modules is None:
+            writer.declare_velocity(w=bool(getattr(mode, "Fdrift3D", False)))
+        else:
+            from .engine.registry import velocity_long_names
+            writer.declare_velocity(w=bool(getattr(mode, "Fdrift3D", False)),
+                                    long_names=velocity_long_names(modules))
         if written:
             # the written module properties: declared up front, so every
             # segment and shard holds them even without a record; found again
@@ -4156,6 +4253,7 @@ def _run_single_realization(
                 az_const=getattr(diff_cfg, "az_const", 0.0),
                 az_requires_field=bool(getattr(diff_cfg, "var_az", None)),
                 pid_offset=int(particle_offset),
+                az_n_sub=az_n_sub,
             )
 
         # Snapshot of pre-step status for the on_failure remap (the
@@ -4335,10 +4433,12 @@ def _run_single_realization(
         # function, before the periodic fold; its outcomes are the
         # resolver's proposal.  None without a running column step.
         module_proposals = ()
+        if az_monitor is not None:
+            _az_text = az_monitor.visit(_az_records(
+                vel, bracket if use_tinterp else None, file_idx))
+            if _az_text is not None:
+                warnings.warn(_az_text, RuntimeWarning, stacklevel=2)
         if column_step is not None:
-            if column_step.monitoring:
-                column_step.visit_records(_az_records(
-                    vel, bracket if use_tinterp else None, file_idx))
             state, _proposal = column_step.step(
                 state_pre, state, vel=vel, vel_next=vel_next, dt_to_next=dt_to_next,
                 recon=recon, step_len=step_len, sigma_eta_start=sigma_eta_start,
@@ -4366,6 +4466,7 @@ def _run_single_realization(
                 state.extras["wet_streak"], realization_id, global_step_i, dt,
             )
             state = state.with_extras(wet_streak=wet_streak)
+        ice_in = None
         # The post_step kernels of the modules: one proposal each, for the
         # particles the resolver does not ignore, at the folded position
         # (and the properties they write, put into the state before the resolver)
@@ -4374,7 +4475,6 @@ def _run_single_realization(
             # flag at the post-hook position and the step end, with the step's
             # scratch (the pure-ice inputs of the post_step and post_resolve
             # kernels; zero with the validity 0 where the evaluation did not run)
-            ice_in = None
             if ice_args is not None:
                 from .engine.primary_ice import ice_inputs, post_eval
                 end_fields = (vel, vel_next, dt_to_next)
@@ -4415,6 +4515,9 @@ def _run_single_realization(
                     state, mesh, _recs, _step_start() + direction * step_len, time_dir,
                     ~np.isin(state.status, _IGNORE_PROPOSALS),
                     all_masked=None if lock_terms is None else lock_terms.all_masked)
+        for _module, _monitor in leg_monitors:
+            _monitor.update({**_module_arrays(_module, state), "status0": status_after_activation,
+                             **(ice_in or {})})
         if post_step is not None:
             post_proposals, post_writes = post_step.step(
                 state, status_after_activation, reason_after_activation, vel=vel,
@@ -4700,6 +4803,9 @@ def _run_single_realization(
         # activation, the diffusion RNG, and wet_streak.
         last_global_step_i = global_step_i
         last_file_idx = file_idx if use_tinterp else ckpt_file_idx
+        if global_step_i == 0:
+            _warn_nothing_moves(init_state, state,
+                                _statuses_that_return(modules, resuspends=expire_beached))
 
         # Step-boundary stop checks: never after the last step of the call
         # (it completes the run).  SIGTERM stops immediately; stop_every stops
@@ -4764,10 +4870,16 @@ def _run_single_realization(
             print(f"  {'Stage-2 samples:':<19}{_stream}.{_role} "
                   f"({_names.get(int(_mid), _mid)}): {_miss} of {_total} "
                   "particle steps without a value")
-    if column_step is not None:
-        _az_line = column_step.summary_line()
+    if terms_setup is not None:
+        for _line in _stream_stop_lines(terms_setup["stops"], aux_streams, state.status):
+            print(_line)
+    if az_monitor is not None:
+        _az_line = az_monitor.summary_line()
         if _az_line is not None:
             print(_az_line)
+        _az_text = az_monitor.end_warning()
+        if _az_text is not None:
+            warnings.warn(_az_text, RuntimeWarning, stacklevel=2)
     # the leg's line of each module with a leg_summary method, from the live
     # arrays of its properties (every particle, whatever the records keep)
     if modules is not None:
@@ -4775,9 +4887,20 @@ def _run_single_realization(
             _leg_summary = getattr(_m.module, "leg_summary", None)
             if _leg_summary is None:
                 continue
-            _text = _leg_summary({p.name: state.extras[p.name] for p in _m.properties})
+            _text = _leg_summary(_module_arrays(_m, state))
             if _text is not None:
                 print(_text)
+        for _m, _monitor in leg_monitors:
+            _text = _monitor.summary()
+            if _text is not None:
+                print(_text)
+    # where the particles are at the end of this call.  On the NEMO C-grid no flow
+    # crosses a coast: outside is the open edge there
+    for _line in _end_lines(
+            state, 0 if last_global_step_i is None else last_global_step_i + 1,
+            int(start_step_i) + int(n_steps),
+            coast=not beach_enabled and not getattr(mesh, "_nemo_cgrid", False)):
+        print(_line)
 
     # Time-aware downgrade summary
     if _downgrade_count > 0 and verbose and _is_multistage:
@@ -4930,6 +5053,51 @@ def run_single_realization(*args, **kwargs) -> TrajectoryRecord:
     # Join the reader before the caller can close a writer or dataset.
     with ExitStack() as resources:
         return _run_single_realization(*args, _resources=resources, **kwargs)
+
+
+def _statuses_that_return(modules, *, resuspends: bool) -> Tuple[int, ...]:
+    """The immobile statuses a particle of the run may leave again: ``BEACHED`` with
+    resuspension (``resuspends``), and ``BEACHED`` and ``SETTLED`` where a module proposes a
+    status that moves (landfast ice that breaks up; from which status the kernel takes the
+    particle is not declared).  ``SURFACED``, the particles in drifting ice among them, moves
+    by itself; ``OUTSIDE``, ``EXPIRED`` and ``RETIRED`` are final."""
+    for m in getattr(modules, "modules", ()):
+        if any(status in MOBILE_STATUSES for status, _reason in m.optional.get("proposals", ())):
+            return IMMOBILE_STATUSES
+    return (int(ParticleStatus.BEACHED),) if resuspends else ()
+
+
+def _warn_nothing_moves(before, after, returning: Tuple[int, ...] = ()) -> None:
+    """Warn when the first step of a run left none of its particles moving and none waits
+    for its release or can move again (``before``: the initial state, ``after``: the state
+    after the step, ``returning``: :func:`_statuses_that_return`)."""
+    waiting = MOBILE_STATUSES + (int(ParticleStatus.NOT_RELEASED),)
+    if (np.any(in_set(before.status, waiting))
+            and not np.any(in_set(after.status, waiting + tuple(returning)))):
+        warnings.warn(
+            "no particle is left moving after the first step "
+            f"({describe_statuses(after.status, after.failure_reason)}); check the release "
+            "positions, the depths and the start date", RuntimeWarning, stacklevel=2)
+
+
+def _end_lines(state, done: int, planned: int, *, coast: bool) -> List[str]:
+    """The lines that say where the particles are at the end of a call: how many in each
+    status, with the reason where the run tracks it; and, when particles left the mesh in a
+    run where the coast cannot be told from an open boundary (``coast``), what ``outside``
+    holds."""
+    line = f"  {'Particles at end:':<19}{describe_statuses(state.status, state.failure_reason)}"
+    if done < planned:
+        line += f" (after step {done} of {planned})"
+    lines = [line]
+    left = np.asarray(state.status) == ParticleStatus.OUTSIDE
+    if state.release_lon is not None:       # not the seeds that lay outside the mesh
+        left &= (state.lon != state.release_lon) | (state.lat != state.release_lat)
+    if coast and left.any():
+        lines.append("    outside also holds the particles that reached the coast; "
+                     "numerics.beaching (enabled: true) tells the two apart by its criteria: "
+                     "coastal_element and on_failure strand at every edge of the mesh, depth in "
+                     "shallow water")
+    return lines
 
 
 def _write_summaries(writer, state, specs, traj_sel) -> None:
@@ -5495,6 +5663,21 @@ def _activate_and_init(state, global_step_i, init_step, t, dt, direction, real_i
     return state
 
 
+def _az_sub_steps_of(config, run_modules, dt) -> int:
+    """The sub-steps of the ``A_z`` kick in the step function of a configured run: 1 without
+    ``numerics.diffusion.az_dt_sub_max``, without the kick, in 2-D, and when the column step of
+    the run's modules takes the kick over."""
+    d = config.numerics.diffusion
+    if (d.az_dt_sub_max is None or not config.mode.Fdrift3D or not az_kick_runs(d)):
+        return 1
+    if run_modules is not None:
+        from .engine.registry import column_active
+        if column_active(run_modules):
+            return 1
+    from .numerics.az_substeps import az_sub_steps
+    return az_sub_steps(dt, d.az_dt_sub_max)
+
+
 def _az_records(vel, bracket, file_idx):
     """The ``(record index, payload)`` pairs of the records a step reads, for
     the ``A_z`` record monitor: time-interpolated (``bracket`` given), a
@@ -5587,6 +5770,16 @@ def _draws_random_numbers(numerics, modules=None, *, column_runs: bool = False) 
     return False
 
 
+def _starting_positions(state, mesh):
+    """The geographic ``(lon, lat)`` of the particles that drift or are still to be released."""
+    rows = in_set(state.status, MOBILE_STATUSES + (int(ParticleStatus.NOT_RELEASED),))
+    lon, lat = (np.asarray(a, dtype=np.float64)[rows] for a in (state.lon, state.lat))
+    if getattr(mesh, "rotation_angles", None) is not None:
+        from .core.rotation import euler_matrix, unrotate_lonlat
+        lon, lat = unrotate_lonlat(lon, lat, euler_matrix(*mesh.rotation_angles))
+    return lon, lat
+
+
 def _preflight_run_modules(config, mesh, reader, ds, run_modules, *, init_state,
                            particle_offset, temporal_interp, starts, file_times,
                            n_time_total, on_exhausted, cyc, n_steps, dt,
@@ -5628,7 +5821,8 @@ def _preflight_run_modules(config, mesh, reader, ds, run_modules, *, init_state,
                               integrator=config.numerics.integrator, file_times=file_times,
                               n_time_total=n_time_total, on_exhausted=on_exhausted,
                               cycle=cyc, dt=float(dt), direction=direction,
-                              n_steps=int(n_steps)))
+                              n_steps=int(n_steps)),
+            particles=_starting_positions(init_state, mesh))
         stream_fields = stream_field_infos(stream_plans)
         for line in stream_info_lines(stream_plans, config.mode, with_warnings=False):
             print(line)
@@ -5694,7 +5888,7 @@ def _preflight_run_modules(config, mesh, reader, ds, run_modules, *, init_state,
         # every realization's pure-ice decisions, before any output
         plans = tuple(_dc_replace(p, primary_ice=decision_of(start, k))
                       for k, (p, start) in enumerate(zip(plans, starts)))
-    for line in realization_lines(plans):
+    for line in realization_lines(plans, with_warnings=False):
         print(line)
     columns = None
     plan = plans[0].plan
@@ -6223,6 +6417,7 @@ def _run_tracking(config, verbose, output_path, checkpoint_freq, temporal_interp
     from . import resume as _resume
     resume_on = _resume.resume_mode(config.numerics)
     resume_dests = None
+    continued = False            # a checkpoint of the run exists: its seeds are placed already
     # the CONFIGURED dt (None when unset): the run record keeps it, the
     # resolved value goes to its "resolved" section
     configured_dt = config.numerics.dt
@@ -6251,6 +6446,7 @@ def _run_tracking(config, verbose, output_path, checkpoint_freq, temporal_interp
             budget = _resume.WallBudget(config.numerics.max_wall_minutes)
         if config.numerics.resume == "auto":
             ref0 = _resume.find_checkpoint([resume_dests.restart])
+            continued = ref0 is not None
             if ref0 is not None and ref0.run_complete:
                 try:
                     _resume.verify_checkpoint(ref0, resume_dests)
@@ -6382,6 +6578,9 @@ def _run_tracking(config, verbose, output_path, checkpoint_freq, temporal_interp
     if verbose:
         print(f"Loaded {_seed_lon.shape[0]} seed location(s) "
               f"from {config.data.inicloud}")
+    three_d = bool(getattr(config.mode, "Fdrift3D", False))
+    if three_d:
+        _check_release_depths(_seed_z, "data.inicloud", continued=continued)
 
     n_time_total = ds.sizes["time"]
 
@@ -6643,6 +6842,23 @@ def _run_tracking(config, verbose, output_path, checkpoint_freq, temporal_interp
         print("  Release dates:     " + ", ".join(
             f"{d} (step {row[2]})" for d, row in zip(release_dates, rows)))
     init_state = _maybe_rotate_seeds(init_state, mesh)
+    # the seeds against the mesh: one line, and a warning for seeds that cannot
+    # start where the file puts them.  A continued run placed them at its first start.
+    start_nodes = None
+    n_pulses = int(config.time.n_pulses)
+    if continued:
+        print(seedcheck.unchecked_seeds_line(
+            _seed_lon.size, "the run goes on from its checkpoint", n_pulses))
+    else:
+        windows = (config.numerics.periodic_lon, config.numerics.periodic_lat)
+        seeds = seedcheck.check_seeds(
+            mesh, _seed_lon, _seed_lat, _seed_z, three_d=three_d, dmin=config.numerics.Dmin,
+            periodic_lon=windows[0], periodic_lat=windows[1])
+        print(seedcheck.seeds_line(seeds, n_pulses))
+        for text in seedcheck.seed_warnings(seeds, _seed_lon, _seed_lat, _seed_z):
+            warnings.warn(text, UserWarning, stacklevel=2)
+        if windows == (None, None):
+            start_nodes = np.tile(seeds.nearest, n_pulses)     # the run needs the same search
     # failure_reason: under mode.track_failure_reason, or when the run's modules need reasons
     # (allocate the int8 array on the seed state — every integrator path stamps it,
     # the writer lazily creates the output variable, checkpoints carry it)
@@ -6685,6 +6901,9 @@ def _run_tracking(config, verbose, output_path, checkpoint_freq, temporal_interp
             az_src = (f"var {d.var_az!r}" if getattr(d, "var_az", None)
                       else f"const {d.az_const} m^2/s")
             line += f", Az={az_src}"
+            az_n = _az_sub_steps_of(config, run_modules, dt)
+            if az_n > 1:
+                line += f" in {az_n} sub-steps of {abs(float(dt)) / az_n:g} s"
         print(line)
 
     # -- Physics modules: the preflight (pure: no file), before any output;
@@ -6925,7 +7144,7 @@ def _run_tracking(config, verbose, output_path, checkpoint_freq, temporal_interp
 
     for ire in range(config.time.num_runs):
         start_idx, sim_time_start = starts[ire]
-        if verbose:
+        if verbose or config.time.num_runs > 1:
             print(f"Realization {ire + 1}/{config.time.num_runs}")
 
         # Open writer if output_path given.  statistics.trajectories: the
@@ -7054,6 +7273,10 @@ def _run_tracking(config, verbose, output_path, checkpoint_freq, temporal_interp
                     meta["diffusion_az_const"] = d.az_const
                     if getattr(d, "var_az", None):
                         meta["diffusion_var_az"] = d.var_az
+                    # only with az_dt_sub_max in a run without the column step
+                    # (which writes column_n_sub)
+                    if _az_sub_steps_of(config, run_modules, dt) > 1:
+                        meta["diffusion_az_n_sub"] = _az_sub_steps_of(config, run_modules, dt)
             # Beaching metadata ONLY when enabled (dormant files carry no
             # new attrs — the byte-identity test compares global attrs too).
             if beach_cfg is not None and beach_cfg.enabled:
@@ -7189,6 +7412,7 @@ def _run_tracking(config, verbose, output_path, checkpoint_freq, temporal_interp
                 generated_folder=generated_folder,
                 module_seed_columns=module_seed_columns,
                 seed_weights=(start_weights if resume_from is None else None),
+                start_nodes=(start_nodes if resume_from is None else None),
                 **({"aux_streams": stream_plans} if stream_plans else {}),
                 **({"start_step_i": call_g0, "start_wet_streak": call_wet,
                     "record_t_g0": resume_from["t_g0"]} if resume_from is not None else {}),
@@ -7386,6 +7610,8 @@ def track_particles(
         if getattr(mesh, "_gh_offsets", None) is not None:
             apply_grid_hash_cell_rule(mesh, grid_hash_cell_rule)
 
+    if mode is not None and mode.Fdrift3D and z0 is not None:
+        _check_release_depths(z0, "z0")
     init_state = make_state(lon0, lat0, z0)
     # USER/geographic seeds enter the rotated frame here (no-op on a
     # geographic mesh) — the second of the two user/geographic entry

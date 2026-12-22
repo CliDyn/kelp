@@ -7,7 +7,7 @@ attributes of the trajectory store and the step-length warning.
   ``units`` attribute agrees), the FESOM2 vector frame, the declared clock and
   the time mode, the record cadence on the source stamps, the HEALPix wet
   mask, the ice end, LANDFAST and the year class; warnings print as
-  ``warning: ...`` and refusals as ``error: modules: ...`` with exit 1.  A
+  ``warning: ...`` and refusals as ``error: modules...`` with exit 1.  A
   run without ``sea_ice`` prints what it printed before.
 - The core writes the ``ice_*`` global attributes (NetCDF and Zarr; the
   meaning of the ice end per time direction); each is a core attribute name,
@@ -268,13 +268,14 @@ far_rows 4, 32 centres \u2014 keep the legacy cell: the cheapest eligible candid
 predicts only 1.17x (< 2.75x) on the scan cost (38.0 vs 44.5 nodes/query)
   Time range: 12 steps
     2005-01-01T23:15:00.000000000  \u2192  2005-01-12T23:15:00.000000000
+  Seeds:             1, of them 0 outside the mesh
 """
 
 
 def test_kelp_info_without_ice_unchanged(tmp_path):
     """A FESOM2 ocean configuration (node ``unod``, ``vnod`` of 2005 with the
     geographic frame attributes, no ``modules:`` section) prints exactly the
-    text of the code before pure ice: no block, no ``ice`` line, nothing on
+    text of the code before pure ice, with the ``Seeds:`` line of every run: no block, no ``ice`` line, nothing on
     stderr.
 
     Mutant: the block printed for every run with a modules section or the
@@ -426,7 +427,7 @@ def test_speed_warning(tmp_path):
     ("two_day_records", 0.9, 2, "more than one day apart"),
 ])
 def test_info_refusal_exit_code(tmp_path, case, a_ice, every, gist):
-    """Each data refusal of a pure-ice run prints ``error: modules:
+    """Each data refusal of a pure-ice run prints ``error: modules.sea_ice:
     modules.sea_ice: <message>`` on stderr, no block on stdout, and ``kelp
     info`` exits 1: concentration maxima of 5 (neither a fraction nor surely
     percent), of 150 (above 101 %), no ice in any record, and records two days
@@ -455,7 +456,7 @@ def test_info_refusal_exit_code(tmp_path, case, a_ice, every, gist):
     assert rc == 1, out + err
     assert "Sea ice (pure-ice mode" not in out
     errors = [ln for ln in err.splitlines() if ln.startswith("error:")]
-    assert len(errors) == 1 and errors[0].startswith("error: modules: modules.sea_ice: "), err
+    assert len(errors) == 1 and errors[0].startswith("error: modules.sea_ice: "), err
     assert gist in errors[0], err
 
 

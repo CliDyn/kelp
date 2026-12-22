@@ -102,6 +102,11 @@ barycentric kernels remove the per-stage materialisation of the whole node field
 four-million-node mesh an RK4 step fell from \SI{83}{ms} to \SI{9}{ms} at eight threads, independent of
 the mesh size.
 
+When configured physics modules attach \code{velocity\_add} or \code{velocity\_lock} kernels, the fixed-step
+integrators dispatch instead through the generic Runge--Kutta driver (\fn{generic\_step} in
+\srcfile{backends/numba/rk\_driver.py}), which mirrors ten fused twin families in contiguous particle blocks
+and falls back to unfused passes elsewhere (\cref{sec:surf-rk-twins}).
+
 \section{Bit-identity}\label{sec:fused-identity}
 
 Where a fused and an unfused implementation of the same configuration both exist, they produce

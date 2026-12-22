@@ -105,6 +105,51 @@ windage factor (a fraction: `0.03` is 3 %):
   - 2-D run: `w = 1` unconditionally (`depth` is parsed and recorded, and the
     2-D surface kernel reads neither `z` nor `status`).
 
+#### What a floating object needs in 3-D
+
+An object that floats needs two modules in a 3-D run: `windage` pushes only what
+is in its top `D` metres and does not lift anything. `modules.buoyancy` brings the
+object up and keeps it there:
+
+```yaml
+modules:
+  buoyancy:
+    w_sink: {source: constant, value: -0.004}   # rises 4 mm/s
+    surface_outcome: to_surfaced                # stays at z = 0 with the full wind
+    bed_outcome: clamp_alive
+  windage:
+    stream: atmos
+    wind_factor: 0.03
+```
+
+Without it, seeds at 1 m depth drift with the current alone, and vertical
+diffusion mixes the objects down: with `A_z` = 0.01 m2 s-1, 3 % of a 10 m/s wind
+over a current of 0.1 m/s moved them 14 km in two days in place of 69 km (68 km
+with the block above). `surface_outcome: clamp_alive` lets the mixing take them
+down again and gives the full wind only from about `|w_sink|` = 0.05 m/s on. The
+run and `kelp info` warn when seeds lie below the reach of the wind (`N of N
+seeds`) or vertical diffusion is on, and no module lifts the particles. A 2-D run
+needs none of this: every particle is at the surface.
+
+An object at the surface has the status `surfaced`, not `alive`. **In-run statistics count
+`alive` particles by default, so the presence map of such a run stays empty** unless its
+item names the status:
+
+```yaml
+statistics:
+  grids:
+    boxes: {lonlat: {lon: [-10.0, 10.0, 0.25], lat: [50.0, 60.0, 0.25]}}
+  items:
+    - name: presence
+      type: counts
+      by: [cell]
+      grid: boxes
+      status: [alive, surfaced]                 # without it: 0 in every cell
+```
+
+The run and `kelp info` name the items that leave surfaced particles out (`without the
+surfaced particles: presence (status: [alive, surfaced] includes them)`).
+
 Typical windage factors in the literature span `0.01–0.05` (Onink et al.
 2019; De Dominicis et al. 2013; Wagner et al. 2022: ~3 % for thin objects,
 1.8 % for icebergs, 7.4 % for a cork-density block). A fitted windage factor
@@ -376,7 +421,7 @@ a boolean is never accepted as a number. Parse and run-shape (`for_run`)
 refusals are raised during `load_config` (printed by `kelp info` as
 `error: modules.<name>: ...`, exit status `1`). Preflight refusals are raised
 after loading the mesh, dataset, and seeds (printed by `kelp info` as
-`error: modules: modules.<name>: ...`, exit status `1`). The messages below
+`error: modules.<name>: ...` as well, exit status `1`). The messages below
 show the text after the `modules.<name>: ` prefix.
 
 ### 3.1 `modules.windage`
@@ -500,11 +545,30 @@ Because both modules declare `velocity_add` kernels, they inherit the
 | Stream or required role absent from `data.aux_streams` | Refused before any output (and by `kelp info`). |
 | `u10`/`v10` missing where `α · w(d) > 0` | Stage fails: particle reverts to step start as `OUTSIDE` (`INTERPOLATION_FAILED`), subject to any configured `beaching.on_failure` remap and resuspension. |
 | `u10`/`v10` missing where `α · w(d) = 0` (e.g. `α = 0`, below taper `d >= D`, or `surface_only` at `d > 0`) | No added term and no failure. |
-| `ust0`/`vst0` missing, `on_missing: zero` (default) | `Δu_s = +0.0` (exact positive zero, also backward), no failure; step counted in `stokes_missing_steps` when the step-start sample is missing. A stage sample missing while the step-start sample is valid gives zero drift at that stage and is not counted. |
+| `ust0`/`vst0` missing, `on_missing: zero` (default) | `Δu_s = +0.0` (exact positive zero, also backward), no failure; step counted in `stokes_missing_steps` when the step-start sample is missing (not for a particle that starts the step frozen in, see below). A stage sample missing while the step-start sample is valid gives zero drift at that stage and is not counted. |
 | `ust0`/`vst0` missing, `on_missing: fail` | Stage fails (`OUTSIDE` / `INTERPOLATION_FAILED`, subject to `beaching.on_failure`). |
 | Finite `u_s0 != 0` with missing or out-of-range `hs` or period, or `V_s = 0` (3-D) | Stage fails under both `on_missing: zero` and `on_missing: fail`. |
 | Calm sea (`u_s0 = 0`) with missing `hs` or period (3-D) | No added term and no failure. |
 | `u10`/`v10` missing under `source: wind_fraction` | Stage fails (`c_s > 0` always). |
+
+**Beyond the edge of the wind file.** A wind file smaller than the ocean mesh
+has no value outside its area, so a particle that drifts out of it is stopped in
+the middle of the ocean, with the status `outside`, the one of a particle that
+left the ocean mesh (and `failure_reason` `interpolation_failed` where that is
+written). Statistics count it as `outside` too: do not read these particles as
+exported. The start of the run and `kelp info` give the area of such a file, the
+share of the mesh and the number of seeds outside it (`area:` in the block of
+the stream), and warn when seeds lie outside; the end of the run counts them:
+
+    Stream atmos:      12 of 50 particles were stopped because they left the area of the stream (longitude -9 .. -7.5, latitude 50.5 .. 51.5); their status is 'outside' although they are still inside the ocean mesh
+
+A second line counts the particles stopped at a missing value inside the area; for a
+stream on the run's own mesh (`fesom2`, `healpix`) it is the only one. A particle counts
+for the streams of the module that stopped it: a wave field with `on_missing: zero` stops
+none.
+The remedy is a forcing file that covers the region the particles can reach. The
+same holds for the wind drag of `modules.oil` and for `on_missing: fail`; Stokes
+drift with `on_missing: zero` is absent out there and the particle goes on.
 
 **Two missing-sample numbers, two meanings.** With `source: waves` and
 `on_missing: zero`, KELP produces two different missing-sample diagnostics:
@@ -516,7 +580,12 @@ Because both modules declare `velocity_add` kernels, they inherit the
    particle was `ALIVE` or `SURFACED` (the particles Stokes drift moves;
    `BEACHED` and `SETTLED` particles are not counted) and its step-start
    surface Stokes sample (`ust0`/`vst0`, one joint validity for both
-   components) was missing. A trajectory store holds the counts of the
+   components) was missing. A particle that starts the step frozen in
+   (`SURFACED` / `FROZEN_IN`, `modules.sea_ice` with `mode: two_state`) moves
+   with the ice for the whole step, takes no Stokes drift and is not counted.
+   An oil slick (`SURFACED` / `SURFACE_HIT`) is counted wherever its wave
+   sample is missing, also in ice that moves it in part or alone
+   (`modules.oil` with `ice_ramp: true`). A trajectory store holds the counts of the
    trajectories written to that file (`statistics.trajectories`); with
    `statistics.trajectories: none` no trajectory file is written, while the
    standalone restart file still carries `restart_extra_stokes_missing_steps`
@@ -526,7 +595,7 @@ Because both modules declare `velocity_add` kernels, they inherit the
    step-start samples over all passive statuses (`ALIVE`, `SURFACED`,
    `SETTLED`, `BEACHED`) for **that leg alone**.
 
-In a resumed, thinned, stranding, or settling run, the sum of
+In a resumed, thinned, stranding, settling, or two-state sea-ice run, the sum of
 `stokes_missing_steps` over a trajectory file and the per-leg log line will
 differ because they measure different sets of particles and steps. Use
 `stokes_missing_steps` when analysing how many steps each tracked particle
@@ -578,7 +647,7 @@ coasts and the core's beaching and resuspension rules apply unchanged.
   the ocean velocity plus windage and Stokes drift; particles locked in sea ice
   (`SURFACED` with reason `FROZEN_IN`) move at the sea-ice stream velocity
   alone and discard any windage or Stokes terms while locked (`sea_ice.md`
-  §10).
+  §10); a wave sample missing there is not counted in `stokes_missing_steps`.
 
 ### 4.4 Combining with other modules
 
@@ -594,6 +663,9 @@ coasts and the core's beaching and resuspension rules apply unchanged.
   get neither term and are not counted in `stokes_missing_steps`.
 - **`dvm`:** allowed; both horizontal terms act at each particle's current
   depth.
+- **`oil`:** `windage` + `oil` is refused (rule `oil_windage`: `oil` carries its
+  own wind drag on the slick, `oil.windage`). `stokes` with `source: waves` is
+  allowed with `oil`; `source: wind_fraction` is refused (`oil.md` §6.3).
 
 ---
 
@@ -624,7 +696,9 @@ density by the Jacobian `exp(∫ ∇_h · u dt)`.
 ### 6.1 Trajectory store, restarts, and sharding
 
 - **Velocities:** the trajectory store's `vel_u` and `vel_v` record stage 1's
-  effective physical velocity `U_eff` (ocean plus added surface-drift terms).
+  effective physical velocity `U_eff` (ocean plus added surface-drift terms), not the
+  current; their `long_name` names the terms (`eastward velocity of the particle
+  (geographic): ocean current plus windage plus Stokes drift`; `io_and_time.md` §5.4).
 - **`stokes_missing_steps`:** present when `source: waves` and `on_missing:
   zero` as a 1-D `(trajectory,)` `int32` variable (`units = "1"`,
   `long_name = "steps without a surface Stokes drift sample (drift set to
@@ -711,4 +785,19 @@ prints the `Modules:`, `Auxiliary streams`, `Velocity terms:`, and
 
 Parse and run-shape refusals exit with status `1` and print
 `error: modules.<name>: <message>` on stderr; preflight refusals exit with
-status `1` and print `error: modules: modules.<name>: <message>` on stderr.
+status `1` and print the same form.
+
+## 7. References
+
+- Breivik, Ø., & Christensen, K. H. (2020). A combined Stokes drift profile under swell and wind sea. *Journal of Physical Oceanography*, 50(10), 2819-2833. https://doi.org/10.1175/JPO-D-20-0087.1
+- Breivik, Ø., Bidlot, J.-R., & Janssen, P. A. E. M. (2016). A Stokes drift approximation based on the Phillips spectrum. *Ocean Modelling*, 100, 49-56. https://doi.org/10.1016/j.ocemod.2016.01.005
+- Breivik, Ø., Janssen, P. A. E. M., & Bidlot, J.-R. (2014). Approximate Stokes drift profiles in deep water. *Journal of Physical Oceanography*, 44(9), 2433-2445. https://doi.org/10.1175/JPO-D-14-0020.1
+- Dagestad, K.-F., & Röhrs, J. (2019). Prediction of ocean surface trajectories using satellite derived vs. modeled ocean currents. *Remote Sensing of Environment*, 223, 130-142. https://doi.org/10.1016/j.rse.2019.01.001
+- Dagestad, K.-F., Röhrs, J., Breivik, Ø., & Ådlandsvik, B. (2018). OpenDrift v1.0: a generic framework for trajectory modelling. *Geoscientific Model Development*, 11(4), 1405-1420. https://doi.org/10.5194/gmd-11-1405-2018
+- De Dominicis, M., Pinardi, N., Zodiatis, G., & Lardner, R. (2013). MEDSLIK-II, a Lagrangian marine surface oil spill model for short-term forecasting – Part 1: Theory. *Geoscientific Model Development*, 6(6), 1851-1869. https://doi.org/10.5194/gmd-6-1851-2013
+- Durgadoo, J. V., Biastoch, A., New, A. L., Rühs, S., Nurser, A. J. G., Drillet, Y., & Bidlot, J.-R. (2021). Strategies for simulating the drift of marine debris. *Journal of Operational Oceanography*, 14(1), 1-12. https://doi.org/10.1080/1755876X.2019.1602102
+- Onink, V., Wichmann, D., Delandmeter, P., & van Sebille, E. (2019). The role of Ekman currents, geostrophy, and Stokes drift in the accumulation of floating microplastic. *Journal of Geophysical Research: Oceans*, 124(3), 1474-1490. https://doi.org/10.1029/2018JC014547
+- Rühs, S., van den Bremer, T., Clementi, E., Denes, M. C., Moulin, A., & van Sebille, E. (2025). Non-negligible impact of Stokes drift and wave-driven Eulerian currents on simulated surface particle dispersal in the Mediterranean Sea. *Ocean Science*, 21(1), 217-240. https://doi.org/10.5194/os-21-217-2025
+- Sutherland, G., Chang, K.-H., & Pestieau, P. (2024). Revisiting the leeway of shipping containers: a case study of the M/V Zim Kingston incident. *Ocean Dynamics*, 74(3), 237-249. https://doi.org/10.1007/s10236-024-01600-3
+- van der Mheen, M., Pattiaratchi, C., Cosoli, S., & Wandres, M. (2020). Depth-dependent correction for wind-driven drift current in particle tracking applications. *Frontiers in Marine Science*, 7, 305. https://doi.org/10.3389/fmars.2020.00305
+- Wagner, T. J. W., Eisenman, I., Ceroli, A. M., & Constantinou, N. C. (2022). How winds and ocean currents influence the drift of floating objects. *Journal of Physical Oceanography*, 52(5), 907-916. https://doi.org/10.1175/JPO-D-20-0275.1

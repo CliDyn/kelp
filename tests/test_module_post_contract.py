@@ -263,7 +263,8 @@ _OTHER = make_post2d(props=("q_other",), name="other", module_id=69)
     (_HEAD + ("p_nan", "mask.m"), (("p_nan",),), "post_step",
      "write_when (('p_nan',),); valid: a tuple of (property, mask) pairs of str"),
     (("p_f32",), (("p_f32", "mask.m"),), "init_particles",
-     "write_when is driven for post_step kernels only; valid: write_when=() on an "
+     "write_when is driven for post_step, update_state and "
+     "post_resolve kernels only; valid: write_when=() on an "
      "init_particles kernel"),
 ], ids=["unknown_mask", "unused_mask", "property_twice", "entry_not_output", "other_module",
         "core_property", "mask_name_digit", "mask_name_empty", "output_twice",

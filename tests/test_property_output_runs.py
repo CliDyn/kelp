@@ -310,6 +310,9 @@ def test_buoyancy_run_gains_only_w_sink(ext, sandbox, tmp_path):
         assert names.index("w_sink") >= 0
         assert [n for n in names if n != "w_sink"] == list(vb), (names, list(vb))
     assert set(va) == set(vb) | {"w_sink"}, (sorted(va), sorted(vb))
+    # the long name of vel_w says where the particle's own speed stands: in w_sink, if written
+    named = {k: v["vel_w"][0].pop("long_name") for k, v in (("written", va), ("quiet", vb))}
+    assert named["written"].endswith("(w_sink)") and "w_sink" not in named["quiet"], named
     for name in vb:
         assert va[name][0] == vb[name][0], f"attributes of {name} differ"
         assert va[name][2] == vb[name][2], f"dimensions of {name} differ"

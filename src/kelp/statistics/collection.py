@@ -42,9 +42,9 @@ from .base import (ITEM_TYPES, LOCAL_QUANTITIES, Accumulator, DenseArray, Resolv
 from .clock import AgeBins, StatsClock
 from .config import (ItemSpec, StatisticsConfig, TrajectorySelection,
                      _check_along_path_extrema_names, _pair_item_body, added_read_vars,
-                     band_label_definition, check_statuses, declared_of, derived_label_lines,
-                     derived_line, format_bytes, item_bins, lock_writer_of, memory_estimate,
-                     module_statuses,
+                     alive_only_lines, band_label_definition, check_statuses, declared_of,
+                     derived_label_lines, derived_line, format_bytes, item_bins, lock_writer_of,
+                     memory_estimate, module_statuses,
                      primary_mask_of, primary_scalars_of, properties_of,
                      property_modules_of, resolve_destination, run_reasons,
                      store_format, velocity_writers_of)
@@ -1269,6 +1269,7 @@ class StatisticsSet:
                                              self.variable_units.get(theta),
                                              self.ts_convention))
         out.extend("    " + line for line in derived_label_lines(self.cfg))
+        out.extend(alive_only_lines(self.cfg, self.declared))
         if self.weights is not None:
             out.append("    " + self.weights.summary_line())
         if self.pairs is not None:

@@ -46,7 +46,7 @@ A run whose modules have an ``update_state`` kernel runs Stage 2 of the step
 (:class:`UpdateStep`) after activation, expiry and the init pass, before the
 integrator: each kernel, in module order, for the particles of its
 ``KernelSpec.statuses``, with the step-start inputs (``t``, ``age``, the
-position, ``status``, ``layer``/``layer_dz`` of a 3-D z-level run, the solar
+position, ``status``, ``reason``, ``layer``/``layer_dz`` of a 3-D z-level run, the solar
 time ``n_j2000`` at ``t``) and the held samples of the passive fields
 (:func:`kelp.engine.velocity_terms.sample_passive`); its property writes come
 back as arrays the loop puts into the state, with one "stored this step"
@@ -71,8 +71,6 @@ bytes of the uncut run.
 """
 from __future__ import annotations
 
-import math
-import warnings
 from pathlib import Path
 from typing import Dict, Mapping, Optional, Sequence, Tuple
 
@@ -80,8 +78,8 @@ import numpy as np
 
 from ..api import HOOK_INPUTS, Boundaries, Outcome
 from ..core.particles import ParticleState, ParticleStatus, StatusReason
-from .preflight import (DEFAULT_AZ_GUARD_F, NO_CALENDAR_EPOCH_TEXT, NO_EPOCH_TEXT, ColumnPlan,
-                        az_curvature_bound)
+from ..numerics.az_substeps import AzRecordMonitor
+from .preflight import NO_CALENDAR_EPOCH_TEXT, NO_EPOCH_TEXT, ColumnPlan
 from .status import IGNORE_PROPOSALS, NO_CHANGE, StatusProposal
 
 __all__ = ["ColumnStep", "FieldLock", "InitStep", "LockStep", "PostStep", "ResolveStep",
@@ -251,7 +249,7 @@ def _particle_arrays(names: Sequence[str], state: ParticleState,
                      samples=None) -> Dict[str, np.ndarray]:
     """The float64 arrays of the layout ``names``: positions, the geographic position
     (``geo``), seed columns, the arrays of ``extra`` (``depth_nn``, the pure-ice arrays of
-    the post step, ``layer``/``layer_dz`` of the update step), the field samples of
+    the post step, ``reason`` and ``layer``/``layer_dz`` of the update step), the field samples of
     ``samples`` (``(stream, module_id, role) -> (field, ok)``, the held Stage-2 samples,
     under ``field:<mid>:<role>`` / ``field_ok:<mid>:<role>``) and properties (a float64 copy
     of any dtype).
@@ -500,7 +498,8 @@ class ColumnStep:
     epoch : (str, str) or None
         ``(units, calendar)`` of the forcing time axis
         (:func:`kelp.readers.time_axis_epoch`): the run clock is seconds since
-        that epoch.  Read only when a term reads ``n_j2000``.
+        that epoch.  Read when a term reads ``n_j2000``, and for the dates in
+        the texts of the ``A_z`` record monitor.
 
     Raises
     ------
@@ -543,15 +542,14 @@ class ColumnStep:
         self._dt = abs(float(numerics.dt))
         self._multistage = numerics.integrator in ("rk2", "rk4")
         diffusion = numerics.diffusion
-        f = getattr(diffusion, "az_guard_f", None)
-        self._f = DEFAULT_AZ_GUARD_F if f is None else float(f)
-        #: the A_z record monitor runs with the kick and an A_z field (z-level meshes)
-        self.monitoring = bool(plan.kick and getattr(diffusion, "var_az", None)
-                               and not self._sigma)
-        self._file_times = None if file_times is None else np.asarray(file_times)
-        self._checked: set = set()
-        self._min_bound = math.inf
-        self._max_share = 0.0
+        #: the A_z record monitor of a run with the kick and an A_z field (z-level meshes);
+        #: the preflight warned of the first record
+        self.az_monitor: Optional[AzRecordMonitor] = None
+        if plan.kick and getattr(diffusion, "var_az", None) and not self._sigma:
+            self.az_monitor = AzRecordMonitor(
+                self._z_levels, self._depth, dt=self._dt, dt_sub=plan.dt_sub,
+                f=getattr(diffusion, "az_guard_f", None), file_times=file_times, epoch=epoch,
+                warned=plan.curvature is not None and plan.curvature[2] > 0.0)
 
     def _kick(self, diff_args, vel):
         """``(kick, az_field, az_const)`` as the 1.3.1 kick decides them."""
@@ -652,53 +650,6 @@ class ColumnStep:
         if not self._geo:
             return None
         return _geo_position(state, self._rotation)
-
-    # -- the A_z record monitor -------------------------------------------
-
-    def _record_name(self, index: int) -> str:
-        if self._file_times is not None and 0 <= index < len(self._file_times):
-            return f"the record at t = {float(self._file_times[index]):g} s"
-        return f"record {index}"
-
-    def visit_records(self, records: Sequence[Tuple[int, object]]) -> None:
-        """Check the ``A_z`` field of each record not checked before.
-
-        ``records`` are ``(record index, payload)`` pairs: the payloads of
-        the records a step reads (never a blend of two).  Each record's
-        bound (:func:`~kelp.engine.preflight.az_curvature_bound` with the
-        nominal ``dt_sub``) is computed once; the first violation of a
-        record warns (``RuntimeWarning``).  Never refuses, never changes
-        ``N_sub``.
-        """
-        if not self.monitoring:
-            return
-        for index, payload in records:
-            index = int(index)
-            if index in self._checked:
-                continue
-            az = getattr(payload, "az", None)
-            if az is None:
-                continue
-            self._checked.add(index)
-            _timescale, bound, share = az_curvature_bound(az, self._z_levels, self._depth,
-                                                          self._f, self.plan.dt_sub)
-            self._min_bound = min(self._min_bound, bound)
-            self._max_share = max(self._max_share, share)
-            if share > 0.0:
-                warnings.warn(
-                    f"the A_z kick: dt_sub {self.plan.dt_sub:g} s exceeds f·min 1/|A_z''| = "
-                    f"{bound:g} s (f {self._f:g}) at {share:.3%} of the wet interior "
-                    f"interfaces of {self._record_name(index)}", RuntimeWarning, stacklevel=2)
-
-    def summary_line(self) -> Optional[str]:
-        """The end-of-run line of the ``A_z`` record monitor: the smallest bound and the
-        largest share over the records checked (None when it checked none)."""
-        if not self.monitoring or not self._checked:
-            return None
-        bound = f"{self._min_bound:g} s" if math.isfinite(self._min_bound) else "none (A_z linear)"
-        return (f"  {'A_z records:':<19}{len(self._checked)} checked, min bound {bound} "
-                f"(f {self._f:g}), largest share above it {self._max_share:.3%} "
-                f"(dt_sub {self.plan.dt_sub:g} s)")
 
 
 def _rotation_of(mesh, reads_geo: bool):
@@ -1106,6 +1057,7 @@ class UpdateStep:
         self._geo = any(name in layout.particle for name in _GEO)
         self._rotation = _rotation_of(mesh, self._geo)
         self._layers = any(name in layout.particle for name in _LAYERS)
+        self._reason = "reason" in layout.particle
         self._mesh = mesh
         #: the status codes some kernel runs on (the layer is found for these particles)
         self._codes = tuple(sorted({int(ParticleStatus[name]) for k in self.driver.kernels
@@ -1175,7 +1127,11 @@ class UpdateStep:
         writes = {name: np.array(state.extras[name], dtype=np.dtype(dtype), copy=True, order="C")
                   for name, dtype in self.driver.written}
         stored = {name: np.zeros(n, dtype=np.uint8) for name in self.driver.stored}
-        extra = self._layer_arrays(state) if self._layers else None
+        extra = self._layer_arrays(state) if self._layers else {}
+        if self._reason:
+            # untracked reasons (no module of the run gives one): 0
+            extra["reason"] = (np.zeros(n) if state.failure_reason is None else
+                               np.ascontiguousarray(state.failure_reason, dtype=np.float64))
         geo = _geo_position(state, self._rotation) if self._geo else None
         n_j2000 = None
         ep = self._epoch if epoch is None or self._epoch is None else (str(epoch[0]),

@@ -175,7 +175,8 @@ class TestTimeAwareCoresSeam:
             nn, marrs = self._core_args(m, q_lon, q_lat)
             out[tag] = _interp_leastsq_core_tinterp(
                 q_lon, q_lat, nn, 1.0, 0.3, 0.2,
-                *marrs, u_a, 2 * u_a, u_b, 2 * u_b, u_b, 2 * u_b)
+                *marrs, u_a, 2 * u_a, u_b, 2 * u_b, u_b, 2 * u_b,
+                m.elem_nodes, m.nodes_lon, m.nodes_lat)
         assert out["s"][2] and out["o"][2]
         assert out["s"][0] == pytest.approx(out["o"][0], rel=1e-9)
         assert out["s"][1] == pytest.approx(out["o"][1], rel=1e-9)
@@ -194,7 +195,8 @@ class TestTimeAwareCoresSeam:
                 0.0, 1.0, 2.0, 3.0, 1.5,
                 *marrs,
                 snaps[0], 2 * snaps[0], snaps[1], 2 * snaps[1],
-                snaps[2], 2 * snaps[2], snaps[3], 2 * snaps[3])
+                snaps[2], 2 * snaps[2], snaps[3], 2 * snaps[3],
+                m.elem_nodes, m.nodes_lon, m.nodes_lat)
         assert out["s"][2] and out["o"][2]
         assert out["s"][0] == pytest.approx(out["o"][0], rel=1e-9)
         assert out["s"][1] == pytest.approx(out["o"][1], rel=1e-9)

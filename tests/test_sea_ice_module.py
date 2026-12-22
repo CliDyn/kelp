@@ -1,5 +1,6 @@
 """The sea-ice module (``modules.sea_ice``): its configuration, its declaration,
-its run constants and its ``post_step`` kernel ``sea_ice_post`` (the Python
+its run constants, its ``post_step`` kernel ``sea_ice_post`` and the booking of its
+``post_resolve`` kernel ``sea_ice_pure_book`` (the Python
 reference through :mod:`kelp.api.ops`).
 
 The kernel's rules, per particle at the step end:
@@ -26,7 +27,7 @@ import pytest
 
 from kelp.core.particles import ParticleStatus, StatusReason
 from kelp.modules import sea_ice
-from kelp.modules.sea_ice import SeaIce, sea_ice_post
+from kelp.modules.sea_ice import SeaIce, sea_ice_post, sea_ice_pure_book
 
 ALIVE = int(ParticleStatus.ALIVE)
 BEACHED = int(ParticleStatus.BEACHED)
@@ -38,10 +39,11 @@ ICE_ABSENT = int(StatusReason.ICE_ABSENT)
 LANDFAST = int(StatusReason.LANDFAST)
 
 #: the outputs of sea_ice_post, in order
-OUT = ("status", "reason", "ice_free_streak", "landfast_streak", "release_streak",
-       "landfast_entries", "year_class", "mask.end", "ice_end_n", "ice_end_kind",
-       "mask.end_conc", "ice_end_conc", "mask.first", "landfast_first_n",
-       "landfast_first_lon", "landfast_first_lat")
+OUT = ("status", "reason", "ice_free_streak", "landfast_streak", "release_streak", "year_class")
+#: the outputs of sea_ice_pure_book, in order
+BOOKED = ("mask.end", "ice_end_n", "ice_end_kind", "mask.end_conc", "ice_end_conc",
+          "landfast_entries", "mask.first", "landfast_first_n", "landfast_first_lon",
+          "landfast_first_lat")
 
 #: a particle ALIVE in thick, moving ice, mid-step on 2005-06-01; the defaults of the constants
 BASE = dict(g=7.0, time_dir=1.0, status0=ALIVE, status=ALIVE, reason=NONE, ice_conc=0.9,
@@ -63,14 +65,25 @@ def _facts():
                     wet_mask_vars_set=False)
 
 
-def post(**kw):
-    """``sea_ice_post`` on :data:`BASE` updated by ``kw``, as a dict of the outputs."""
+def _call(kernel, names, args):
+    given = kernel.__code__.co_varnames[:kernel.__code__.co_argcount]
+    return dict(zip(names, kernel(*(args[n] for n in given))))
+
+
+def post(settled=None, **kw):
+    """``sea_ice_post`` on :data:`BASE` updated by ``kw`` and, for the pair the step is settled to
+    (``settled``; default: the kernel's proposal, or the pair after the hook without one),
+    ``sea_ice_pure_book``, as one dict of their outputs."""
     args = dict(BASE)
     unknown = set(kw) - set(args)
     assert not unknown, unknown
     args.update(kw)
-    names = sea_ice_post.__code__.co_varnames[:sea_ice_post.__code__.co_argcount]
-    return dict(zip(OUT, sea_ice_post(*(args[n] for n in names))))
+    out = _call(sea_ice_post, OUT, args)
+    now = args["status"], args["reason"]
+    base = args["status0"], args["reason"] if args["status0"] == args["status"] else NONE
+    settled = settled or ((out["status"], out["reason"]) if out["status"] else now)
+    args.update(status_base=base[0], reason_base=base[1], status=settled[0], reason=settled[1])
+    return {**out, **_call(sea_ice_pure_book, BOOKED, args)}
 
 
 # ---------------------------------------------------------------------------
@@ -177,8 +190,8 @@ def test_declaration():
     entry; one requirement ``masked_uv`` on ``conc_var`` with ``params ==
     {"floor": conc_floor}``; proposals ``(RETIRED, ICE_ABSENT)`` and, with
     ``landfast``, ``(BEACHED, LANDFAST)`` and ``(ALIVE, NONE)``; the backward
-    proposals the same; ``ALLOW``; no draws; one ``post_step`` kernel with
-    the geographic position and the six write masks; every property in
+    proposals the same; ``ALLOW``; no draws; one ``post_step`` kernel and one
+    ``post_resolve`` kernel, which has the six write masks, both with the geographic position; every property in
     every configuration, the summaries of a feature that is off kept but not
     written; the comment of ``ice_end_n`` and ``landfast_first_n``; the
     flags of ``ice_end_kind``.
@@ -203,10 +216,12 @@ def test_declaration():
     assert m.backward_policy() is BackwardPolicy.ALLOW
     assert m.rng_streams() == {}
     assert tuple(m.resources().writes) == ("status.proposal",)
-    (k,) = m.kernels()
+    k, book = m.kernels()
     assert (k.hook, k.function, k.needs_geo_pos) == ("post_step", sea_ice_post, True)
-    assert k.outputs == OUT
-    assert dict(k.write_when) == {"ice_end_n": "mask.end", "ice_end_kind": "mask.end",
+    assert (book.hook, book.function, book.needs_geo_pos) == ("post_resolve", sea_ice_pure_book,
+                                                              True)
+    assert (k.outputs, book.outputs, k.write_when) == (OUT, BOOKED, ())
+    assert dict(book.write_when) == {"ice_end_n": "mask.end", "ice_end_kind": "mask.end",
                                   "ice_end_conc": "mask.end_conc",
                                   "landfast_first_n": "mask.first",
                                   "landfast_first_lon": "mask.first",
@@ -497,6 +512,25 @@ def test_end_writes_under_masks():
     none = post()
     assert (none["status"], none["mask.end"], none["mask.end_conc"], none["mask.first"]) == (
         0, 0.0, 0.0, 0.0)
+
+
+def test_booking_follows_the_settled_pair():
+    """An ice end, an all-masked end and a ``LANDFAST`` entry are proposed in a step that is settled
+    to a mortality, an exit or a stranding: nothing is booked, and the count of entries stays.  A
+    ``LANDFAST`` particle that stays at its anchor is no new entry.
+
+    Mutants: the end booked for every ``RETIRED`` particle -> red (the mortality); the entry booked
+    for every ``BEACHED`` one -> red; the pair of the previous step not read -> red (the anchor)."""
+    for proposed in (dict(ice_conc=0.10), dict(ice_all_masked=1.0),
+                     dict(ice_speed=0.004, ice_conc=0.95, coastal=1.0, c=6.0)):
+        for settled in ((RETIRED, int(StatusReason.MORTALITY)), (OUTSIDE, OUT_OF_BOUNDS),
+                        (BEACHED, NONE)):
+            out = post(settled=settled, **proposed)
+            assert out["status"] != 0
+            assert (out["mask.end"], out["mask.end_conc"], out["mask.first"],
+                    out["landfast_entries"]) == (0.0, 0.0, 0.0, 0.0), (proposed, settled)
+    held = post(status0=BEACHED, status=BEACHED, reason=LANDFAST, ice_speed=0.004, e=2.0)
+    assert (held["landfast_entries"], held["mask.first"]) == (2.0, 0.0)
 
 
 def test_stop_test_threshold_inclusive():

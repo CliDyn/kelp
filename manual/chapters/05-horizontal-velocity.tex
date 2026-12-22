@@ -170,13 +170,18 @@ the constant term, $U=\tdir\,a_0^{(u)}$ and $V=\tdir\,a_0^{(v)}$. The minimizati
 reduces to a symmetric $3\times3$ system of normal equations, solved directly by
 Cramer's rule. Centring the coordinates on the particle is not cosmetic: it avoids the
 catastrophic cancellation that would arise from forming the normal equations with
-raw longitude and latitude values. The system is declared singular, and the interpolation fails, when
+raw longitude and latitude values. The system is declared singular when
 \begin{equation}\label{eq:leastsq-guard}
   |\det A|<10^{-30}\quad\text{or}\quad |\det A|<10^{-12}\,|a_{11}a_{22}a_{33}| ,
 \end{equation}
 the second test being relative to the scale of the metric entries: a stencil of fewer than three
 non-collinear centres --- a coastal node with only two elements, for instance --- has a determinant
-of pure rounding noise, which an absolute test alone would pass. The same guard protects the
+of pure rounding noise, which an absolute test alone would pass. The particle there lies in the water, up
+to half a cell from the coast, and takes the velocity of the element that contains it, constant in the
+element and in the layer of the particle; the element is searched in this case only. The interpolation
+fails only when no element contains the point either. A fit that passes the test is used as it is, also
+when its centres lie almost on one line and the plane extrapolates: with three elements at a coast node of
+an irregular mesh the absolute weights add up to 5--10 at worst, against 1 for a plain mean. The same guard protects the
 plane fits of the vertical velocity, the column height and the diffusivity; the scalar-sampling fit uses
 an absolute threshold of $10^{-12}$ with the same relative test. The scheme is
 exact for fields varying linearly over the stencil. Its stencil is the one-ring of the \emph{nearest
@@ -400,7 +405,34 @@ layout.
 element or vertex they read, before the unchanged spatial formula (\cref{ch:temporal,ch:fused}); with a
 depth-linear field the order is time, then depth, then the horizontal combination.
 
-\paragraph{Failure.} A scheme that cannot interpolate --- a singular fit, no containing element, a
+\paragraph{Beside a coast.} The schemes differ in the last cell before the coast. The least-squares scheme
+takes the containing element where a coast node has too few elements for a plane, the barycentric scheme
+averages the elements of each vertex, and the edge least-squares scheme mirrors the element across the
+coast. \Cref{tab:hvel-coast} compares them in a channel two cells wide with a flow that nowhere crosses
+the coast. Every end is a step, or a stage of one, that crosses the coast; none of the schemes keeps the flow strictly
+tangential in the last half cell. In a uniform current along a straight coast all of them but \conf{noslip} carry a
+particle the full way at any distance from it. For element velocities near a coast the default loses the fewest
+particles; \conf{edge\_leastsq} is the choice where the flow has to turn along the coast in every coast
+element, with \conf{noslip} where it has to slow down there.
+
+\begin{table}[t]
+\centering
+\caption{Particles that end at the coast in a channel two cells (11~km) wide: 100 particles across the
+inflow, element velocities, RK4 with 1800~s, 58 days. The last column is the drift across the streamlines of
+the particles that passed, median and largest, in per cent of the transport.}\label{tab:hvel-coast}
+\begin{tabular}{@{}lrr@{}}
+\toprule
+scheme & ended at the coast & drift (\%) \\
+\midrule
+\conf{leastsq} & 5 & 0.4 / 6 \\
+\conf{barycentric} & 30 & 0.01 / 0.06 \\
+\conf{edge\_leastsq}, \conf{freeslip} & 18 & 0.8 / 11 \\
+\conf{edge\_leastsq}, \conf{noslip} & 11 & 0.9 / 12 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\paragraph{Failure.} A scheme that cannot interpolate --- no containing element, a
 degenerate triangle --- reports failure; the particle's step is undone, its status set to
 \code{OUTSIDE} and its failure reason to an interpolation failure (\cref{ch:lifecycle}).
 

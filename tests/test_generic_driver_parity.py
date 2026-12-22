@@ -14,8 +14,8 @@ The cases:
 
 - **2-D**: a strip of 201 x 41 nodes over 10 x 2 degrees (triangles
   alternating by cell parity), sixteen-plus hourly snapshots of a flow that
-  crosses the strip's edges (out-of-bounds arrivals) and fails the
-  interpolation near them, 2 000 particles of which a twentieth are
+  crosses the strip's edges (out-of-bounds arrivals; stages beyond an edge fail the
+  interpolation, and so do twenty particles that start just off it), 2 000 particles of which a twentieth are
   ``BEACHED`` or ``NOT_RELEASED``; time-interpolated steps of a third of the
   record interval (steps enter at ``alpha0 = 0, 1/3, 2/3``);
 - **3-D**: a HEALPix dual mesh (nside 8) over a wet band with a dry gap and
@@ -245,6 +245,9 @@ def _strip_state(n=2000, seed=1):
     lon = rng.uniform(0.3, 9.7, n)
     lat = rng.uniform(0.03, 0.97, n)
     lat[: n // 20] = rng.uniform(0.0, 0.004, n // 20)     # on the southern edge
+    # just off the mesh: half of the edge nodes have two elements, no plane, and no element
+    # contains the particle, so the interpolation fails at the step start
+    lat[n // 20 : n // 20 + 20] = -0.003
     st = make_state(lon, lat)
     status = st.status.copy()
     status[::40] = BEACHED

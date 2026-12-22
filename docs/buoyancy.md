@@ -74,11 +74,11 @@ Every law except `waldschlager2019_original` is evaluated from `|delta|` and giv
 | `cheng2009` | Smooth spheres across viscous to turbulent regimes | `d_n` | `1` | Cheng (2009), Eq. 2; valid for `Re < 2e5`. |
 | `cheng1997` | Natural sand grains | `d_n` | `0.748` | Cheng (1997), Eq. 9; full Reynolds-number range for natural sand. |
 | `zhiyao2008` | Natural sediment grains | `d_n` | `0.745` | Zhiyao et al. (2008), Eq. 11; valid for `Re < 2e5`. |
-| `dietrich1982` | Natural mineral grains with known shape and roundness | `d_n` | `1` | Dietrich (1982), Eqs. 8, 9, 16, 18, 19; `CSF > 0.2`, `0 <= powers <= 6`, `0.05 <= D* <= 5e9`. |
+| `dietrich1982` | Natural mineral grains with known shape and roundness | `d_n` | `1` for a sphere (`CSF = 1`, `P = 6`) only | Dietrich (1982), Eqs. 8, 9, 16, 18, 19; `CSF > 0.2`, `0 <= powers <= 6`, `0.05 <= D* <= 5e9`. |
 | `francalanci2021` | Microplastics of any shape (fragments, films, pellets, fibres) | `D_g = a CSF^0.34 (b/a)^0.5` | `18 / C_1` | Francalanci et al. (2021), Eqs. 16–21 (using Janke's shortest-axis shape factor `E = c / sqrt((a^2 + b^2 + c^2)/3)` after Dietrich 1982, p. 1620); fitted on 1.68–5.44 mm, 1040–1370 kg m⁻³. |
-| `maggi2013` | Porous fractal aggregates (flocs, marine snow) and compact particles | `L = d_n` (aggregate) and `l_p` (primary particle) | `1` (compact particle) | Maggi (2013), Eqs. 7, 9, 11, 13; `Re` from `10^-7` to `10^2`. Here `rho_p` is the density of the primary solid particles; porosity enters through `(d_n / l_p)^(d_f - 3)`. Reduces to Rubey's drag law for a compact grain (`l_p = d_n` or `delta_f = 3, gamma_f = 0`). |
-| `waldschlager2019_symmetric` | Microplastic fragments and fibres (recommended Waldschläger option) | `d_n` for non-fibres (`is_fibre = 0`); shortest axis `c` (fibre diameter) for fibres (`is_fibre = 1`) | `1.2` (`CSF = 1, P = 6`) | Waldschläger and Schüttrumpf (2019), Eqs. 7–9, 12–14, applying the rising-particle drag laws (Eqs. 12 and 13) symmetrically in both directions (Nordam et al. 2023, Appendix B4). Solved implicitly with 6 Newton iterations on `sqrt(Re)`. |
-| `waldschlager2019_original` | Microplastic fragments and fibres (reproducing the original published pairs) | Same as `waldschlager2019_symmetric` | Sinking non-fibres: no Stokes limit (see note below) | Waldschläger and Schüttrumpf (2019), Eqs. 10 and 11 when sinking, Eqs. 12 and 13 when rising. Not antisymmetric under sign reversal of `delta`. |
+| `maggi2013` | Porous fractal aggregates (flocs, marine snow) and compact particles | `L = d_n` (aggregate) and `l_p` (primary particle) | `1` for a compact particle (`d_f = 3`, see right) | Maggi (2013), Eqs. 7, 9, 11, 13; `Re` from `10^-7` to `10^2`. Here `rho_p` is the density of the primary solid particles; porosity enters through `(d_n / l_p)^(d_f - 3)`. Reduces to Rubey's drag law, with the Stokes limit, for a compact grain: `delta_f = 3` with `gamma_f = 0` or with `l_p = d_n`. `l_p = d_n` alone is not enough (`delta_f = 2.4` gives about 1.9 times Stokes' speed at 0.1 mm). |
+| `waldschlager2019_symmetric` | Microplastic fragments and fibres (recommended Waldschläger option) | `d_n` for non-fibres (`is_fibre = 0`); shortest axis `c` (fibre diameter) for fibres (`is_fibre = 1`) | `1.2` (`CSF = 1, P = 6`); fibres: no Stokes limit | Waldschläger and Schüttrumpf (2019), Eqs. 7–9, 12–14, applying the rising-particle drag laws (Eqs. 12 and 13) symmetrically in both directions (Nordam et al. 2023, Appendix B4). Solved implicitly with 6 Newton iterations on `sqrt(Re)`. |
+| `waldschlager2019_original` | Microplastic fragments and fibres (reproducing the original published pairs) | Same as `waldschlager2019_symmetric` | Fibres and sinking non-fibres: no Stokes limit (see note below) | Waldschläger and Schüttrumpf (2019), Eqs. 10 and 11 when sinking, Eqs. 12 and 13 when rising. Not antisymmetric under sign reversal of `delta`. |
 
 **Guidance on choosing between laws:**
 
@@ -157,9 +157,13 @@ When reading `temp_var` and `salt_var`, a particle's step-start water sample is 
 - the particle's counter `buoyancy_invalid_ts_steps` increments by `1`;
 - `buoyancy_layer_cross_steps` is **not** incremented on that step.
 
-When temperature or salinity is stored at layer mid-depths, vertical linear interpolation combines both bracketing mid-depths (`(1 - alpha) * v_k + alpha * v_{k+1}`). If a deeper layer is missing (`NaN`), every depth from the last valid layer midpoint downward (inclusive) produces no valid sample — for example, in a column of 10-m layers whose valid temperature ends at `300 m` (last valid midpoint at `295 m`, next midpoint at `305 m` missing), particles receive `w_sink = 0` and increment `buoyancy_invalid_ts_steps` from `295 m` downward.
+When temperature or salinity is stored at layer mid-depths, vertical linear interpolation combines both bracketing mid-depths (`(1 - alpha) * v_k + alpha * v_{k+1}`).
 
-**HEALPix stores are the exception.** The HEALPix reader fills every sampled 3-D scalar downward (`docs/healpix.md`): below the last level with a value, a column takes the value of the nearest level above. If the temperature or salinity of a column ends above its last velocity level (the two can carry different masks near the bed), the law therefore works with the water from just above, `w_sink` is not set to `0` and `buoyancy_invalid_ts_steps` does not count the step. Levels above the first value of a column stay missing. On FESOM2 and FESOM 1.4 meshes nothing is filled and the rule above holds.
+**Near the bed the last wet layer holds.** Below the mid-depth of a node's last wet layer the law works with the temperature and salinity of that layer, on every mesh, whatever the store holds below the bed (no data, a fill value or zero). A sinking particle therefore keeps its settling speed through the lower half of the bottom layer and reaches `bed_outcome`, and `buoyancy_invalid_ts_steps` does not count these steps. The last wet layer comes from the mesh (`docs/field_sampling.md` §2, "The scalars a module reads"). Temperature and salinity listed in `mode.sample_vars` keep the rule of the output there and can be missing in the same place.
+
+**A wet layer without data stays missing.** If the mesh has water in a layer and the store holds no value there, every depth from the last valid layer midpoint downward (inclusive) to the next valid midpoint produces no valid sample — for example, in a 2000 m deep column of 10-m layers whose valid temperature ends at `300 m` (last valid midpoint at `295 m`, next midpoint at `305 m` missing), particles receive `w_sink = 0` and increment `buoyancy_invalid_ts_steps` from `295 m` downward.
+
+**HEALPix and FESOM 1.4 stores** have no missing value below the first one of a column: their readers fill every sampled 3-D scalar downward (`docs/healpix.md`), below the last level with a value from the nearest level above. If the temperature or salinity of a HEALPix column ends above its last velocity level (the two can carry different masks near the bed), the law works with the water from just above, `w_sink` is not set to `0` and `buoyancy_invalid_ts_steps` does not count the step. Levels above the first value of a column stay missing.
 
 **Where to read the counts:** both `buoyancy_invalid_ts_steps` and `buoyancy_layer_cross_steps` are 1-D `(trajectory,)` `int32` summary variables in the trajectory output file or Zarr store (unaffected by `numerics.output_float32: true`, persisted in checkpoints as `restart_extra_buoyancy_invalid_ts_steps` and `restart_extra_buoyancy_layer_cross_steps`, and concatenated across shards by `utils/concat_trajectories.py`). Across `--stop-every` / `--resume` legs, both counters continue accumulating from their checkpointed values rather than resetting, and at the end of every leg the run log prints one summary line showing the running total of the run so far, summed in 64-bit integers over the leg's particles:
 
@@ -195,11 +199,36 @@ If `buoyancy_layer_cross_steps` is large in the trajectory store or leg summary,
 ## 7. Boundary outcomes, backward runs, and supported setups
 
 - **Boundary outcomes:** `surface_outcome` (`clamp_alive` or `to_surfaced`; `to_surfaced` requires `z_levels[0] == 0`) and `bed_outcome` (`clamp_alive`, `to_settled`, or `to_retired`) behave as in prescribed-speed mode (`configuration.md` §8.1). For near-neutral particles, `clamp_alive` is recommended at both boundaries so a particle held at the surface can sink again if it enters lighter water. Absorbing outcomes (`to_surfaced`, `to_settled`, `to_retired`) have no re-entry in settling-law mode.
+- **Where the particles settled:** a map with every landing counted once, and the split of each release into exported, settled and still in the water, are worked out in `statistics.md` §6.21 ("Recipes: settled where, and the fate of each release").
+- **`to_surfaced` with vertical diffusion:** a particle that reaches the surface stays there for good, and the mixing no longer acts on it. In nature a rise of 1 mm/s against `A_z` = 0.01 m2 s-1 gives a layer of `A_z / |w|` = 10 m; `clamp_alive` gives it (mean depth 9-11 m), `to_surfaced` puts every particle at `z = 0`. The run and `kelp info` say so in one line. For an exchange with the water below take `surface_outcome: clamp_alive`, or, with `w_sink`, `reentrain`; `to_surfaced` alone is right for what stays afloat, such as litter (`surface_drift.md` §1.1).
 - **Backward runs (`mode.time_dir < 0`):** allowed only when both `surface_outcome` and `bed_outcome` are `clamp_alive` (refused with any absorbing outcome). In a backward run, `update_state` still runs every step (it is not frozen), evaluating `w_sink` from the water at the step start (the later end of the step in physical time) and applying `time_dir * w_sink`. Near a neutral depth, because each step uses the water at its own start (and forward convergence removes information while backward tracking diverges from `z_n`), a forward-then-backward round trip does not return to the starting depth; in linear theory, `N` forward steps followed by `N` backward steps retain fraction `(1 - (lambda * dt)^2)^N` of the initial offset.
+- **Where a sinking particle left the surface (backward runs):** a grain caught in a trap and followed backward rises to `z = 0` and then stays `alive` there, drifting on with the surface water to the end of the run. Its last position is therefore *not* its source. The source is the first record at `z = 0`:
+
+  ```python
+  import xarray as xr
+
+  ds = xr.open_dataset("trap_backward.nc")
+  at_surface = (ds.z <= 0.0) & (ds.status == 1)
+  first = at_surface.argmax("time")                      # the first record at the surface
+  reached = at_surface.any("time")                       # false: still below it at the end
+  lon0 = ds.lon.isel(time=first).where(reached)
+  lat0 = ds.lat.isel(time=first).where(reached)
+  t0 = ds.time.isel(time=first).where(reached)
+  ```
+
+  Its precision is one output interval. To the step, and without a trajectory file, a statistics item gives one row per crossing of a depth just below the surface (`statistics.md` §5.5), with `particle`, `lon`, `lat` and the step `g`:
+
+  ```yaml
+  statistics:
+    items:
+      - {name: left_surface, type: horizon_crossings, depth: 0.5, by: [direction], log: true}
+  ```
+
+  `open_statistics("trap_backward_stats.zarr").rows("left_surface")` reads the rows; with vertical diffusion a particle may cross more than once, and the row with the smallest `g` is the one nearest to the trap.
 - **Supported meshes and integrators:**
   - Settling laws require a **3-D z-level run** (`mode.Fdrift3D: true` on FESOM2, FESOM 1.4, or HEALPix) with Euler, RK2, or RK4 (`rk45` and NEMO C-grid 3-D are refused).
   - With sampled `temp_var`/`salt_var`, `numerics.temporal_reconstruction: pchip` and `mesh.healpix_geometry: pixel` are also refused (primary passive-scalar rules); with `fixed_water`, no primary scalar is sampled, so PCHIP and HEALPix pixel geometry are accepted.
-  - Refusal order in 2-D and on FESOM-C sigma meshes: with `temp_var`/`salt_var`, the settling kernel reads `layer_dz` and is refused at the kernel-input check (`reads layer_dz; layer and layer_dz need a 3-D z-level run`); with `fixed_water`, the kernel does not read `layer_dz`, so capability row `buoyancy_v3_2d` refuses 2-D runs and row `fesomc_sigma` refuses FESOM-C sigma runs (matched via `capability_name = "buoyancy/v3"`, leaving prescribed-speed `w_sink` runs on FESOM-C sigma unchanged).
+  - Refusals in 2-D and on FESOM-C sigma meshes, with sampled water or `fixed_water` alike: capability row `buoyancy_v3_2d` refuses 2-D runs and row `fesomc_sigma` refuses FESOM-C sigma runs (matched via `capability_name = "buoyancy/v3"`, leaving prescribed-speed `w_sink` runs on FESOM-C sigma unchanged). The capability rows come before the check of the `layer_dz` that the sampled-water settling kernel reads.
 
 ---
 
@@ -237,13 +266,14 @@ With `fixed_water`, the water phrase reads `water fixed at temp <T> C, salt <S> 
 
 ## 9. References
 
-- Cheng, N.-S. (1997). Simplified settling velocity formula for sediment particle. *Journal of Hydraulic Engineering*, 123(2), 149–152.
-- Cheng, N.-S. (2009). Comparison of formulas for drag coefficient and settling velocity of spherical particles. *Powder Technology*, 189, 395–398.
-- Dietrich, W. E. (1982). Settling velocity of natural particles. *Water Resources Research*, 18(6), 1615–1626.
-- Francalanci, S., Paris, E., and Solari, L. (2021). On the prediction of settling velocity for plastic particles of different shapes. *Environmental Pollution*, 290, 118068.
-- Maggi, F. (2013). The settling velocity of mineral, biomineral, and biological particles and aggregates in water. *Journal of Geophysical Research: Oceans*, 118, 2118–2132.
-- Nordam, T., Kristiansen, R., Nepstad, R., van Sebille, E., and Booth, A. M. (2023). A comparison of Eulerian and Lagrangian methods for vertical particle transport in the water column. *Geoscientific Model Development*, 16, 5339–5363.
-- Roquet, F., Madec, G., McDougall, T. J., and Barker, P. M. (2015). Accurate polynomial expressions for the density and specific volume of seawater using the TEOS-10 standard. *Ocean Modelling*, 90, 29–43.
-- Sharqawy, M. H., Lienhard, J. H., and Zubair, S. M. (2010). Thermophysical properties of seawater: a review of existing correlations and data. *Desalination and Water Treatment*, 16, 354–380.
-- Waldschläger, K., and Schüttrumpf, H. (2019). Effects of particle properties on the settling and rise velocities of microplastics in freshwater under laboratory conditions. *Environmental Science & Technology*, 53, 1958–1966.
-- Zhiyao, S., Tingting, W., Fumin, X., and Ruijie, L. (2008). A simple formula for predicting settling velocity of sediment particles. *Water Science and Engineering*, 1(1), 37–43.
+- Cheng, N.-S. (1997). Simplified settling velocity formula for sediment particle. *Journal of Hydraulic Engineering*, 123(2), 149-152. https://doi.org/10.1061/(ASCE)0733-9429(1997)123:2(149)
+- Cheng, N.-S. (2009). Comparison of formulas for drag coefficient and settling velocity of spherical particles. *Powder Technology*, 189, 395-398. https://doi.org/10.1016/j.powtec.2008.07.006
+- Dietrich, W. E. (1982). Settling velocity of natural particles. *Water Resources Research*, 18(6), 1615-1626. https://doi.org/10.1029/WR018i006p01615
+- Francalanci, S., Paris, E., & Solari, L. (2021). On the prediction of settling velocity for plastic particles of different shapes. *Environmental Pollution*, 290, 118068. https://doi.org/10.1016/j.envpol.2021.118068
+- Maggi, F. (2013). The settling velocity of mineral, biomineral, and biological particles and aggregates in water. *Journal of Geophysical Research: Oceans*, 118, 2118-2132. https://doi.org/10.1002/jgrc.20086
+- McDougall, T. J., & Barker, P. M. (2011). *Getting started with TEOS-10 and the Gibbs Seawater (GSW) Oceanographic Toolbox*. SCOR/IAPSO WG127.
+- Nordam, T., Kristiansen, R., Nepstad, R., van Sebille, E., & Booth, A. M. (2023). A comparison of Eulerian and Lagrangian methods for vertical particle transport in the water column. *Geoscientific Model Development*, 16, 5339-5363. https://doi.org/10.5194/gmd-16-5339-2023
+- Roquet, F., Madec, G., McDougall, T. J., & Barker, P. M. (2015). Accurate polynomial expressions for the density and specific volume of seawater using the TEOS-10 standard. *Ocean Modelling*, 90, 29-43. https://doi.org/10.1016/j.ocemod.2015.04.002
+- Sharqawy, M. H., Lienhard, J. H., & Zubair, S. M. (2010). Thermophysical properties of seawater: a review of existing correlations and data. *Desalination and Water Treatment*, 16, 354-380. https://doi.org/10.5004/dwt.2010.1079
+- Waldschläger, K., & Schüttrumpf, H. (2019). Effects of particle properties on the settling and rise velocities of microplastics in freshwater under laboratory conditions. *Environmental Science & Technology*, 53, 1958-1966. https://doi.org/10.1021/acs.est.8b06794
+- Zhiyao, S., Tingting, W., Fumin, X., & Ruijie, L. (2008). A simple formula for predicting settling velocity of sediment particles. *Water Science and Engineering*, 1(1), 37-43. https://doi.org/10.1016/S1674-2370(15)30017-X

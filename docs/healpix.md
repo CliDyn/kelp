@@ -69,11 +69,10 @@ mesh, **coastal corners survive** (a corner adjacent to land is still a
 vertex of its wet pixel), so the tracked domain extends to the physical
 pixel edge. The flip side (2026-08 review): a corner with **< 3 incident
 wet pixels** (isolated cells, 1–2-pixel channels — ~3 % of z7 corner
-nodes) gives the default `leastsq` a rank-deficient stencil; since the
-scale-relative singularity guard those anchors fail CLEANLY (previously
-they could return non-physical velocities), so under plain `leastsq`
-particles die there — **use `edge_leastsq` for coastal-heavy domains**
-(mirror ghosts keep the fit well-posed; exact on the analytic tests).
+nodes) has too few pixels for the plane of the default `leastsq`; the
+velocity there is that of the pixel that contains the particle.
+`edge_leastsq` turns the flow along the coast (mirror ghosts; exact on the
+analytic tests) and is the other choice for coastal-heavy domains.
 `eta` and `depth` are aggregated centre→corner (mean over incident wet
 pixels).
 
@@ -98,7 +97,9 @@ bias): `pixel+leastsq` is statistically equal to `dual+barycentric` in
 accuracy against the native truth (year medians 5.21 vs 4.94 km, +5 %)
 at ~1.8× the speed (fused PCHIP kernels apply on the element layout:
 182 vs 326 ms/step at 160k particles) and better coastal coverage
-(85.3 % vs 82.6 % alive after a year). `pixel+edge_leastsq` keeps the
+(85.3 % vs 82.6 % alive after a year). These numbers are from before
+`leastsq` took the containing pixel at thin corners and ended the particles
+there. `pixel+edge_leastsq` kept the
 MOST particles alive (86.3 %) but pays a real accuracy price on rough
 real fields — year median 8.37 km, ~70 % above the other two — despite
 being the most accurate on the smooth analytic flow (40 m vs 46 m over
@@ -311,7 +312,8 @@ bathymetry while truncating the interfaces (particles below the last
 kept interface ride the deepest kept layer — the same semantics as
 FESOM2 `max_levels`); sampled 3-D scalars are **forward-filled** down
 each column so the sampler's bottom clamp reads bottom-water properties,
-never NaN.
+never NaN (the mesh says so in `metadata["scalars_filled_down"]`; the scalars a
+module reads get the same near the bed on FESOM2, `field_sampling.md` §2).
 T/S sampling: `mode.sample_vars: [avg_thetao, avg_so]` — **thetao is in
 Kelvin** (ng5 GRIB convention), written through unchanged.
 
@@ -708,3 +710,7 @@ built-mesh cache (zoom-9 direct build is 12 s; the extractor removes
 the main cost driver), and multi-year concatenated stores
 (one-year stores + the concatenation recipe are documented in the twin
 dataset's AGENTS.md).
+
+## 6. References
+
+- Górski, K. M., Hivon, E., Banday, A. J., Wandelt, B. D., Hansen, F. K., Reinecke, M., & Bartelmann, M. (2005). HEALPix: a framework for high-resolution discretization and fast analysis of data distributed on the sphere. *The Astrophysical Journal*, 622(2), 759-771. https://doi.org/10.1086/427976

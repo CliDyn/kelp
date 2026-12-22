@@ -74,7 +74,7 @@ class PropertySpec:
         Descriptive attributes.
     to_write : bool
         ``True``: written to the trajectory output; with ``scope="record"``
-        at every record (float dtypes only in this version), with
+        at every record (float or integer dtype), with
         ``scope="trajectory"`` as one value per trajectory.
     scope : str
         ``"record"`` (default): a value per record, written as a
@@ -229,7 +229,7 @@ def _check_flags(spec: PropertySpec, where: str) -> None:
     if dt.kind not in "iu" or not (spec.scope == "trajectory" or _record_integer(spec)):
         # an integer written per record takes flags too (PropertySpec.flags)
         raise ValueError(f"{where}: flags are allowed only on an integer property of scope "
-                         "'trajectory'")
+                         "'trajectory', or of scope 'record' with to_write=True")
     flags = spec.flags
     pairs = isinstance(flags, tuple) and len(flags) > 0 and all(
         isinstance(f, tuple) and len(f) == 2 and _is_int(f[0]) and isinstance(f[1], str)
@@ -338,8 +338,8 @@ def check_property_specs(specs: Iterable[PropertySpec]) -> Tuple[PropertySpec, .
         if not isinstance(spec.restart, (bool, np.bool_)):
             raise ValueError(f"{where}: restart {spec.restart!r}; valid: True or False")
         if not spec.restart and spec.scope != "record":
-            raise ValueError(f"{where}: restart=False needs scope 'record' and to_write=True (a "
-                             "value per record, not continued after a restart)")
+            raise ValueError(f"{where}: restart=False needs scope 'record' (a value per record or "
+                             "per step, not continued after a restart)")
         if _record_integer(spec) and int(spec.initial) == fill_value(spec):
             raise ValueError(f"{where}: initial equals the fill {fill_value(spec)} of a "
                              f"{spec.dtype} record (the value where a record has none); valid: "

@@ -660,7 +660,9 @@ class TestFused3DEulerExact:
         vel = VelocityField(u=0.3 * rng.standard_normal((K - 1, E)), v=0.3 * rng.standard_normal((K - 1, E)),
                             eta=np.zeros(N), w=1e-3 * rng.standard_normal((K, N)), uv_layout="element")
         n = 600
-        lon = rng.uniform(0.0005, 0.05, n); lat = rng.uniform(80.2, 87.8, n)       # west edge: many fail
+        # the west edge, a third of the particles beyond it: many of those have no velocity (no plane
+        # around the nearest node, no element that contains them)
+        lon = rng.uniform(-0.025, 0.05, n); lat = rng.uniform(80.2, 87.8, n)
         st = make_state(lon, lat, rng.uniform(5.0, 200.0, n)).replace(failure_reason=np.zeros(n, dtype=np.int8))
         st = st.replace(nearest_node=find_nearest_nodes(m, lon, lat))
         got = I._run_fused_euler_3d(st, vel, m, 3600.0, 1.0, w_interp="nearest")

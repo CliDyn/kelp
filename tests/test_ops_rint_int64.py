@@ -526,7 +526,7 @@ _VERSIONS = ("3.13.13 | packaged by conda-forge | (main, Apr  8 2026, 02:00:33) 
              "0.65.1", "0.47.0", "2.4.6")
 #: driver -> (sha256 of its source, its fingerprint), of every driver of the configurations of
 #: ``identity_drivers``, computed by it on the version before ``ops.rint`` and the ``int64``
-#: outputs existed (``#k``: another source of the same kernels)
+#: outputs existed, or, for a kernel changed since, without the root ``rint`` (``#k``: another source of the same kernels)
 IDENTITY = {
     "init init_w_constant": (
         "cb276004f6d4e2b622ab11c80a3f0c8b7ba7ef1e386ce65951b17ee77c1459da",
@@ -571,14 +571,17 @@ IDENTITY = {
         "79c7fb3092e11f082a6bb4c31657f8b521bf04aea6c39456b1a2c2a43cb9245e",
         "3f3b80b5b3aad05105b465e0d62ce33e"),
     "post sea_ice_post": (
-        "b1fccd590eec5cb98bb5cae006941b98866225913781e1081c691b3366b67f7b",
-        "f7562b56bd5911eb9eeb5052644e7dc7"),
+        "f4229e753fcf963687fee2ab8fd3e86410dc23291eccf8b46feab532d9a7facc",
+        "e347ad5e0ae4af510c5a2a7b36cff6b2"),
     "resolve sea_ice_pure_book": (
-        "19d8b3b7c646698dfb7d09a4130554cd03ca5d8caea8e84fbc7aba38a8e34919",
-        "44f29d95c9fac5e98a1e039ac752dd89"),
-    "resolve sea_ice_pure_book_thick": (
-        "28cbb0732ad530d0fe423cace233e824cfb0e341e11a884f4c6695b896cebb1b",
-        "5afc62ab65848f8ac0b48ffa462824e5"),
+        "64f56f5c647c35b71b8ce715596c2faa599e5c3f4a949400b4bb10dbdc2a5673",
+        "5e5da52acba713685b3442d823bedba7"),
+    "resolve sea_ice_pure_book_diag": (
+        "72e5a7d6b52712bc61368ec44c9babcae50c6c79329f7d17bd38001a469c5dfa",
+        "7fb462383ee416c51a42f75982dfad33"),
+    "resolve sea_ice_pure_book_diag_thick": (
+        "4247649a762dc989133cddc780b041ed6d8d00ab737d571c9307c36d2c84c642",
+        "644fef5ebea73f69090ceaff7a9b220e"),
     "post sea_ice_two_state_post_2d": (
         "67672a1deea9d05471f57676f6f115597a597798d38b7acc51451e4233de0c5f",
         "cf62415f309261db454904db4603b108"),
@@ -598,23 +601,23 @@ IDENTITY = {
         "fb1881d32995dd118031c9a421600f489bcc0818343d8af73538ca951562a615",
         "4b13eedf947943fbae31d3a02f305982"),
     "post sea_ice_two_state_post_2d_counts": (
-        "45acb319a71fc3b8893f2cbed1be31ff76d73b1e722fc7f896752549ffc82df3",
-        "4c50d8cd547b6545077dd71cf25390b4"),
+        "3a830f55f4534dd86ffce5ce76e84fd19b559b3251084129a73a1ab38765bd8e",
+        "a7d2492f136d86c93cfa036338c67dc7"),
     "resolve sea_ice_two_state_book_counts": (
-        "123747a4565d0ba1780fdd225c14acfb215303470af93e6362ff3d0108b999b5",
-        "a1a0c26ec2b36fa99815b41c750b6fd3"),
+        "55cc9f27dd3157a8fd815cc6936f80667755bc99fb0b71e38df13bbb6f9e23c1",
+        "3d23e1daf8d170d2cacc054dea3a022c"),
     "resolve sea_ice_two_state_book_counts_diag": (
-        "f5a84ff4a5d1b3f92fcfc305c3dd3d5b49e13bf7a79cf27a30565408ddb1cc79",
-        "698e71fc2d6a45256c9c99472fedec62"),
+        "80adaa4a6a25d487e62bf987c0db446cf6cf1965e32e5496c8f49c223766369f",
+        "daf1d1de562ff8d9f2fd12898a3e769f"),
     "resolve sea_ice_two_state_book_counts_diag_thick": (
-        "8f4a132166b3f99dd6504eec7c93e1d826275efe539522e3e0b610f5fe7080c4",
-        "a82fdb25ea646cdaa2f436a5c8de29ba"),
+        "c7b221115da9456c7ea488ce695d5a0f408106015bb932783688ae3f4115fd85",
+        "3d4678dd067505d66032f62edcbb53c5"),
     "post sea_ice_two_state_post_3d": (
         "792137512ac60da4dd5006975cc7cecc8f0c8016fd40ce5fcfe05e5c06c542f7",
         "e28237026e65a4928bde3b68e6dd5d13"),
     "post sea_ice_two_state_post_3d_counts": (
-        "8faab565b3d479b6a8820bbd8248000b06534bdb12e6dab759bdd762acc6870b",
-        "acfda78e7d182bcffc5417b8ba0cb1fb"),
+        "9a6d75cc6d4fd5a71fd91853a7a9d29eca321817851f8cb6c5f756f077931d6d",
+        "9e878a2228a9b97db36fbee8b46b8ad6"),
     "column w_solar_switch": (
         "7379614bd0e1cbdee4fd8d4e2958023b0ab45cefce64197b1ce557bb33e44816",
         "0ecba363a46bff38bcab9a83a493977a"),
@@ -626,10 +629,10 @@ IDENTITY = {
         "1e7d23eee19860a2c1b5400b0c077446"),
     "column w_isolume": (
         "4ca998512ff34731a6bf1999818776bb12c02eea35da9f247210e0ce7803785f",
-        "10dce7c2ee27c52d8cc6c52c96b06f6f"),
+        "6c96c678a23863b1fca4b0c2746b2926"),
     "column w_isolume_solar_chl": (
         "b7f99a3ac4fa7f3e8740b60988f2d955017ace9fd3b2506bf9c7cef7717a156c",
-        "f6a3c984960ff87f612229b350d64713"),
+        "24b740f789954d65e7a23559db7c873b"),
     "column w_isolume_field": (
         "182ec47ca628388d78d18b878e7aa5b0d7e127f82ec24f003dfe936968dbb2ea",
         "3bcf9a6b950d1780f01eb59ed7693a7a"),
@@ -679,8 +682,8 @@ IDENTITY = {
         "0a809386f91e7a33af3352afb4bd69b486375f6903eed2437d86be5baf1f5477",
         "37c845cdf57613b1c0d76b23b5618c6c"),
     "update count_missing": (
-        "3c0af5893efead19e42197da82ee9b0bc27f24630c63bd6c7b9db4251afdd21e",
-        "6eb9721580c871cc6ac7b8edd4adce47"),
+        "30909ef6bcb4c75e1d4bccc5e395de1c872ab7ef7259de090d5e7a09804e4603",
+        "21e3301596b9ce4977bdb8391de5ed7a"),
     "add stokes_phillips_fail": (
         "119a1ae855fbf80284792a4d8a6e59c6530154495775316409d0acb7443e4a62",
         "954a0325b7db62fc388bf80c02fabe7c"),

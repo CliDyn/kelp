@@ -307,11 +307,12 @@ element out of each vertex's area-weighted mean, and a vertex without a wet elem
 weights of the others renormalised as in \cref{eq:vert-uv-bary}.
 
 When every member is wet, the result is exactly the layer interpolator's arithmetic --- metric, summation
-order and singular guard --- applied to the depth-linear values $f_c(z)$; a fit that is singular with every
-member wet, such as a coastal ring, still fails the particle as in layer mode. Fallbacks apply only when
-at least one member is dry, and only in three situations. First, when the wet members cannot support the
+order and singular guard --- applied to the depth-linear values $f_c(z)$; a least-squares fit that is singular
+with every member wet, at a coast node with one or two elements, gives way to the containing element as in
+layer mode (\cref{sec:hvel-leastsq}), read at $z$. Three further rules apply when
+at least one member is dry. First, when the wet members cannot support the
 interpolator, the least-squares scheme (fewer than three wet elements, or a singular fit over them --- one
-or two wet elements in a narrow trench, where the fit would otherwise fail and freeze the particle) and
+or two wet elements in a narrow trench, where no plane can be fitted) and
 the edge least-squares scheme (a singular fit over the own element and its wet neighbours) take the
 area-weighted mean of the wet members, $\sum_e A_e f_e(z)/\sum_e A_e$, with the element areas of
 \cref{sec:hvel-quad}; the barycentric scheme, in either layout, takes the equal-weight mean of the

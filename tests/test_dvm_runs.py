@@ -271,7 +271,8 @@ ISOLUME_NOON, ISOLUME_Z_NOON = 41842.0, 12.3883
 
 
 def test_isolume_following(tmp_path):
-    """Richards et al. (1996, Table I) with the solar source at 60° N, 5° E on 2009-05-01:
+    """Richards et al. (1996, Table I) with the solar source at 60° N, 5° E on 2009-05-01,
+    their smoothing at the horizon set by hand (``epsilon = 1e-3``):
     a 20 m column, ``k_c = 0.4`` /m, ``I_pref = 5e-3·I_zen``, ``w = 2`` mm/s, no deadband,
     start at the surface, 24 h.  From consecutive records, a chase starts where the limiter
     saturates (``|w| ≥ w(1 - 1e-12)``) and a catch where it stops saturating: the four events
@@ -282,7 +283,7 @@ def test_isolume_following(tmp_path):
     sign of the isolume depth) -> red."""
     n_steps, w = 24 * 60, 2.0e-3
     modules = {"dvm": {"rule": "isolume", "w_down": w, "i_pref": 5.0e-3,
-                       "light": {"source": "solar", "i_zen": 1.0},
+                       "light": {"source": "solar", "i_zen": 1.0, "epsilon": 1.0e-3},
                        "attenuation": {"kind": "constant", "k_c": 0.4}}}
     t = _run(_case(tmp_path, "run", lon=5.0, lat=60.0, z0=[0.0], modules=modules,
                    n_steps=n_steps, z_levels=(0.0, 5.0, 10.0, 15.0, 20.0)))

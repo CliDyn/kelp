@@ -423,7 +423,11 @@ def _elem_level_metadata(get_var, sigma_abs, n_elem: int, *,
           (``-1``: the bed is above the first layer's lower level; a
           bottom layer the bed cuts — a partial cell — is not counted);
         - ``"elem_ulevels"`` — int32 ``(E,)``, when ``ulevels`` is present;
-        - ``"elem_levels_source"`` — ``"zbar_e_bottom"`` or ``"nlevels"``.
+        - ``"elem_levels_source"`` — ``"zbar_e_bottom"`` or ``"nlevels"``;
+        - ``"elem_last_layer"`` — int32 ``(E,)``, ``nlevels - 2``: the last
+          wet layer (0-based), partial bottom cells included, when
+          ``nlevels`` holds a level ``1..K`` at every element
+          (:func:`_wet_layers`).
 
     Raises
     ------
@@ -493,7 +497,233 @@ def _elem_level_metadata(get_var, sigma_abs, n_elem: int, *,
     ulevels = levels("ulevels")
     if ulevels is not None:
         meta["elem_ulevels"] = ulevels
+    counts = _level_column(get_var, "nlevels", n_elem, 1, n_levels)
+    if counts is not None:
+        meta["elem_last_layer"] = counts - np.int32(2)
     return meta
+
+
+def _level_column(get_var, name: str, n: int, lowest: int, highest: int):
+    """The variable ``name`` as int32 ``(n,)``; None when the file has none,
+    or one that is not a level ``lowest..highest`` everywhere."""
+    raw = get_var(name)
+    if raw is None:
+        return None
+    levels = np.ma.filled(np.ma.asarray(raw, dtype=np.float64), np.nan)
+    if levels.shape != (n,) or not np.all((levels >= lowest) & (levels <= highest)):
+        return None
+    return levels.astype(np.int32)
+
+
+def _node_level_metadata(get_var, n_levels: int, n_nodes: int) -> dict:
+    """The first and last wet layer of every node, as mesh metadata.
+
+    FESOM2 writes per node ``nlevels_nod2D`` (1-based levels: the node has
+    ``nlevels_nod2D - 1`` wet layers).  The scalars a module reads end at that
+    layer (:func:`kelp.numerics.sampling._bed_columns`), and a missing
+    velocity below it counts as zero (:func:`_zero_in_the_ground`).
+    ``ulevels_nod2D`` is the first level of the node, 1-based, above 1 under
+    an ice-shelf cavity.
+
+    Parameters
+    ----------
+    get_var : callable
+        As in :func:`_elem_level_metadata`.
+    n_levels : int
+        K, the size of the level table.
+    n_nodes : int
+
+    Returns
+    -------
+    dict
+        ``{"node_last_layer": int32 (N,)}`` (0-based).  Empty when the file
+        has no such variable, or one that is not a level ``2..K`` at every
+        node (the sampler then takes the layer from the bed depth).  With
+        cavities also ``"node_first_layer"``, int32 ``(N,)`` (0-based).
+    """
+    if n_levels < 2:
+        return {}
+    meta = {}
+    last = _level_column(get_var, "nlevels_nod2D", n_nodes, 2, n_levels)
+    if last is not None:
+        meta["node_last_layer"] = last - np.int32(2)
+    first = _level_column(get_var, "ulevels_nod2D", n_nodes, 1, n_levels)
+    if first is not None and (first > 1).any():
+        meta["node_first_layer"] = first - np.int32(1)
+    return meta
+
+
+def _full_table(mesh) -> np.ndarray:
+    """The mesh's FULL interface table, positive down: the one before
+    ``mode.max_levels`` (``mesh.metadata["sigma_full"]``), else
+    ``mesh.sigma``."""
+    full = (getattr(mesh, "metadata", None) or {}).get("sigma_full")
+    return np.abs(np.asarray(mesh.sigma if full is None else full, dtype=np.float64))
+
+
+def _wet_layers(mesh, layout: str):
+    """The first and last wet layer of every node or element.
+
+    The levels in the mesh file decide.  A node without them is as deep as
+    the deepest element around it (FESOM2 builds its levels so), or else its
+    last wet layer is the deepest one whose mid-depth lies above the bed (the
+    rule of :func:`kelp.numerics.sampling._bed_columns`, which also places
+    FESOM2's partial bottom cells).  An element without a bed of its own ends
+    at the latest with the shallowest of its nodes.
+
+    Parameters
+    ----------
+    mesh : Mesh
+    layout : str
+        ``"node"`` or ``"element"``.
+
+    Returns
+    -------
+    first : ndarray or None
+        0-based; None: the surface layer everywhere (no cavities declared).
+    last : ndarray or None
+        0-based, counted on the full table; None: the mesh tells nothing.
+    missing : str
+        The variables whose absence made the result a guess (``""``: the
+        file declares the levels).
+    """
+    from ..numerics.sampling import _FLOOR_RTOL
+    md = getattr(mesh, "metadata", None) or {}
+    z = _full_table(mesh)
+    mids = 0.5 * (z[:-1] + z[1:])
+
+    def above(bed):
+        last = np.searchsorted(mids * (1.0 + _FLOOR_RTOL), bed, side="left") - 1
+        return np.maximum(last, 0)
+
+    if layout == "element":
+        first = md.get("elem_ulevels")
+        first = None if first is None else first - 1
+        last = md.get("elem_last_layer")
+        if last is not None:
+            return first, last, ""
+        if md.get("elem_levels_source") == "zbar_e_bottom":
+            return first, above(md["elem_bed"]), ""
+        last = _wet_layers(mesh, "node")[1]
+        if last is not None:
+            nodes = np.asarray(mesh.elem_nodes)
+            last = np.where(nodes >= 0, last[nodes], mids.size).min(axis=1)
+        return first, last, "nlevels"
+    first, last = md.get("node_first_layer"), md.get("node_last_layer")
+    if last is not None:
+        return first, last, ""
+    if md.get("elem_last_layer") is not None:
+        nodes = np.asarray(mesh.elem_nodes)
+        last = np.zeros(mesh.n_nodes, dtype=np.int64)
+        np.maximum.at(last, nodes.ravel(), np.repeat(md["elem_last_layer"], nodes.shape[1]))
+        return first, last, ""
+    depth = np.asarray(mesh.depth, dtype=np.float64)
+    if mids.size == 0 or not (depth > 0.0).any():
+        return first, None, "nlevels_nod2D (and no zbar_n_bottom with levels)"
+    return first, above(depth), "nlevels_nod2D"
+
+
+def _source_layer(var, dim: str, index: int, mesh) -> int:
+    """The layer of the mesh that entry ``index`` of ``var`` on ``dim`` is:
+    ``index`` itself, except in a file cut to some levels whose coordinate
+    names the mid-depth of a layer."""
+    n = int(var.sizes[dim])
+    index = int(index) % n
+    z = _full_table(mesh)
+    if z.size < 2 or n in (z.size - 1, z.size) or dim not in var.coords:
+        return index
+    mids = 0.5 * (z[:-1] + z[1:])
+    try:
+        depth = abs(float(var.coords[dim].values[index]))
+    except (TypeError, ValueError):
+        return index
+    k = int(np.argmin(np.abs(mids - depth)))
+    return k if abs(mids[k] - depth) <= 1e-3 * max(1.0, depth) else index
+
+
+def _record_text(ds, timestep: int) -> str:
+    """The record in a message: by its time, since a reader of a prefetch
+    window counts from the start of the window."""
+    if "time" in ds.coords:
+        t = ds["time"].values[timestep]
+        if np.issubdtype(np.asarray(t).dtype, np.datetime64):
+            return f"the record of {np.datetime_as_string(t, unit='s')}"
+        return f"the record of time {t}"
+    return f"record {timestep}"
+
+
+def _has_nan(a: np.ndarray) -> bool:
+    """Whether the contiguous array ``a`` holds a NaN: one vectorised pass
+    (``min`` hands a NaN on), in four threads for a large field, where it
+    waits for the memory."""
+    flat = a.reshape(-1)
+    if flat.size < 1 << 22:
+        return flat.size > 0 and bool(np.isnan(flat.min()))
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(4) as pool:
+        return bool(np.isnan(list(pool.map(np.min, np.array_split(flat, 16)))).any())
+
+
+def _zero_in_the_ground(a: np.ndarray, name: str, mesh, layout: str, layers,
+                        ds, timestep: int, *, interfaces: bool = False) -> np.ndarray:
+    """``a`` with zero for the missing values (NaN) outside the water.
+
+    Many stores mark the ground below the last wet layer (and the ice above
+    a cavity) with a fill value, which arrives here as NaN; FESOM2 itself
+    writes zeros there.  Both give the same field.  A missing value inside
+    the water is refused.
+
+    Parameters
+    ----------
+    a : ndarray, ``(L, X)`` or ``(X,)``
+        One record of a velocity component as read, returned as it is when
+        it holds no NaN; never written to (it may be a view of the store).
+    name : str
+        The variable, for the message.
+    layout : str
+        ``"node"`` or ``"element"``: the carrier of ``a``.
+    layers : sequence of int
+        The layer of the full table each row of ``a`` holds; interfaces
+        (``interfaces=True``): the interface.  The bed itself, the lower
+        interface of the last wet layer, counts as ground: no flow crosses
+        it.
+    """
+    if not _has_nan(a):
+        return a
+    first, last, missing = _wet_layers(mesh, layout)
+    out = np.array(a, copy=True)
+    rows = out.reshape(-1, a.shape[-1])
+    hole = np.full(a.shape[-1], -1, dtype=np.int64)     # the first one per column
+    for row, k in zip(rows, layers):
+        gap = np.isnan(row)
+        if not gap.any():
+            continue
+        np.copyto(row, 0.0, where=gap)
+        if last is not None:
+            gap &= k <= last
+            if first is not None:
+                gap &= ((k > first) | (first == 0)) if interfaces else (k >= first)
+        if gap.any():
+            hole[gap & (hole < 0)] = k
+    where = np.flatnonzero(hole >= 0)
+    if where.size == 0:
+        return out
+    i, k = int(where[0]), int(hole[where[0]])
+    noun = "node" if layout == "node" else "element"
+    level = f"{'interface' if interfaces else 'layer'} {k} (both counted from 0"
+    if last is not None:
+        level += f"; the mesh has {int(last[i]) + 1} wet layers there"
+    level += ")"
+    text = (f"velocity {name!r} has no value inside the water at {where.size} "
+            f"{noun}{'s' if where.size > 1 else ''} in {_record_text(ds, timestep)}, the "
+            f"first at {noun} {i}, {level}. Missing values are read as zero in "
+            "the ground only; fill the gap in the file, or leave this record out of the run.")
+    if missing:
+        text += (f" The mesh file has no {missing}, so the wet layers of the {noun}s are "
+                 "not known exactly: if these values lie below the bed, use the run's full "
+                 "fesom.mesh.diag.nc, or extract the region again with "
+                 "utils/extract_fesom_region.py.")
+    raise ValueError(text)
 
 
 def _print_elem_levels(meta: dict) -> None:
@@ -520,6 +750,9 @@ def _load_mesh_nc(nc_path: Path, r_earth: float = 6_367_500.0,
                                           — element levels and bed (optional;
                                             declared in ``mesh.metadata`` by
                                             :func:`_elem_level_metadata`)
+        nlevels_nod2D(nod2), ulevels_nod2D(nod2)
+                                          — node levels (optional; declared by
+                                            :func:`_node_level_metadata`)
 
     Parameters
     ----------
@@ -594,6 +827,9 @@ def _load_mesh_nc(nc_path: Path, r_earth: float = 6_367_500.0,
         elem_levels = _elem_level_metadata(
             lambda name: variables[name][:] if name in variables else None,
             sigma, n_elems, meshpath=str(nc_path))
+        node_levels = _node_level_metadata(
+            lambda name: variables[name][:] if name in variables else None,
+            sigma.size, n_nodes)
     except ValueError:
         ds.close()
         raise
@@ -632,7 +868,7 @@ def _load_mesh_nc(nc_path: Path, r_earth: float = 6_367_500.0,
         r_earth=r_earth,
         rotation_angles=rotation_angles,
         metadata={"meshpath": str(nc_path), "source": "netcdf",
-                  **elem_levels},
+                  **elem_levels, **node_levels},
     )
     if elem_areas is not None:
         mesh._elem_areas = elem_areas
@@ -746,6 +982,9 @@ def _load_mesh_zarr(zarr_path: Path, r_earth: float = 6_367_500.0,
         elem_levels = _elem_level_metadata(
             lambda name: ds[name].values if name in ds.variables else None,
             sigma, n_elems, meshpath=str(zarr_path))
+        node_levels = _node_level_metadata(
+            lambda name: ds[name].values if name in ds.variables else None,
+            sigma.size, n_nodes)
     except ValueError:
         ds.close()
         raise
@@ -781,7 +1020,7 @@ def _load_mesh_zarr(zarr_path: Path, r_earth: float = 6_367_500.0,
         r_earth=r_earth,
         rotation_angles=rotation_angles,
         metadata={"meshpath": str(zarr_path), "source": "zarr",
-                  **elem_levels},
+                  **elem_levels, **node_levels},
     )
     if elem_areas is not None:
         mesh._elem_areas = elem_areas
@@ -1198,8 +1437,7 @@ def _full_interfaces(mesh) -> int:
     """K: the size of the mesh's FULL interface table (the one before
     ``mode.max_levels``, ``mesh.metadata["sigma_full"]``), else of
     ``mesh.sigma``."""
-    full = (getattr(mesh, "metadata", None) or {}).get("sigma_full")
-    return int(np.asarray(mesh.sigma if full is None else full).size)
+    return int(_full_table(mesh).size)
 
 
 # ---------------------------------------------------------------------------
@@ -1712,6 +1950,13 @@ class Fesom2Reader:
         Returns
         -------
         VelocityField
+            Missing values of ``u``, ``v`` and ``w`` below the last wet layer
+            are zero (:func:`_zero_in_the_ground`).
+
+        Raises
+        ------
+        ValueError
+            Among others: a missing value inside the water.
         """
         u_name, v_name = _resolve_uv_names(ds, mode_cfg)
         u_var = ds[u_name].isel(time=timestep)
@@ -1740,7 +1985,9 @@ class Fesom2Reader:
             if mesh.sigma.size > 0:
                 sigma_keep = min(sigma_keep, mesh.sigma.size)
 
-        # Handle depth dimension
+        # Handle depth dimension; layers_u/v: the layer(s) read, None for a
+        # field without a vertical dimension (of unknown depth: taken as is)
+        layers_u = layers_v = None
         if not is_3d:
             # 2D: select a single depth level
             depth_idx = 0
@@ -1748,8 +1995,10 @@ class Fesom2Reader:
                 depth_idx = mode_cfg.sigma_layer
             for dim in ("nz1", "nz", "depth", "level"):
                 if dim in u_var.dims:
+                    layers_u = (_source_layer(u_var, dim, depth_idx, mesh),)
                     u_var = u_var.isel({dim: depth_idx})
                 if dim in v_var.dims:
+                    layers_v = (_source_layer(v_var, dim, depth_idx, mesh),)
                     v_var = v_var.isel({dim: depth_idx})
         elif sigma_keep is not None:
             # 3D with interface-count limit: keep K interfaces => K-1 layers
@@ -1780,6 +2029,15 @@ class Fesom2Reader:
         # time blends to their serial numpy fallback (2026-08 review).
         u = np.ascontiguousarray(np.asarray(u_var.values, dtype=vd))
         v = np.ascontiguousarray(np.asarray(v_var.values, dtype=vd))
+        if is_3d:
+            layers_u = range(u.shape[0]) if u.ndim == 2 else None
+            layers_v = range(v.shape[0]) if v.ndim == 2 else None
+        # Before the rotation, which would carry a NaN into the other
+        # component.
+        if layers_u is not None:
+            u = _zero_in_the_ground(u, u_name, mesh, uv_layout, layers_u, ds, timestep)
+        if layers_v is not None:
+            v = _zero_in_the_ground(v, v_name, mesh, uv_layout, layers_v, ds, timestep)
 
         # Rotate u/v into the mesh frame when the mesh carries a rotation.
         # The tangent-plane image of a proper rotation is a pure 2D rotation:
@@ -1850,6 +2108,10 @@ class Fesom2Reader:
                             "records, or keep the run inside the W file's "
                             "time range with a margin: a step reads the next "
                             "record as well (PCHIP the next two)")
+                    if w.ndim == 2 and w.shape[1] == mesh.n_nodes:
+                        w = _zero_in_the_ground(w, w_name, mesh, "node",
+                                                range(w.shape[0]), ds, timestep,
+                                                interfaces=True)
                     # FESOM2 writes w positive UP (oce_ale.F90,
                     # vert_vel_ale); the tracker integrates a positive-
                     # DOWN depth.  zstar: w is the velocity through the

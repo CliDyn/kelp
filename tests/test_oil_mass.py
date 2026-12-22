@@ -490,7 +490,7 @@ def test_statistics_weights_of_a_run(tmp_path):
         weights = {k: v for k, v in {**good, **change}.items() if v is not None}
         cfg = _slick_run(tmp_path / str(i), seeds=seeds, weights=weights, mass_max_kg=2.0)
         text = "modules.oil: statistics.weights." + text
-        assert info_error(cfg) == f"modules: {text}"
+        assert info_error(cfg) == text
         assert refused(run_tracking, load_config(str(cfg))) == text
         assert not (tmp_path / str(i) / "out.nc").exists()
 
@@ -504,12 +504,12 @@ def test_seed_masses_of_a_run(tmp_path):
     cfg = _slick_run(tmp_path / "a", seeds=seeds, mass_max_kg=1.0)
     text = ("modules.oil: release mass 2.0 kg at seed row 2 (1 of 2 release masses) is above "
             "mass_max_kg 1.0; valid: at most mass_max_kg")
-    assert info_error(cfg) == f"modules: {text}"
+    assert info_error(cfg) == text
     assert refused(run_tracking, load_config(str(cfg))) == text
     assert not (tmp_path / "a" / "out.nc").exists()
     cfg = _slick_run(tmp_path / "b", seeds=seeds, mass_max_kg=1.0, particle_mass_kg=2.0)
     (tmp_path / "b" / "seeds.dat").unlink()
-    assert info_error(cfg).startswith("modules: modules.oil: particle_mass_kg 2.0 is above")
+    assert info_error(cfg).startswith("modules.oil: particle_mass_kg 2.0 is above")
 
 
 def test_delayed_release_masses(tmp_path):

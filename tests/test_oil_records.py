@@ -108,7 +108,8 @@ def test_invented_records(tmp_path, name):
 
 
 def test_every_unit_is_used():
-    """The oils above use every unit of :data:`UNIT_FACTORS`: a changed factor cannot pass."""
+    """The oils above use a unit of every factor of :data:`UNIT_FACTORS` (its other spellings:
+    :func:`test_spellings_of_one_unit`): a changed factor cannot pass."""
     def units(node):
         if isinstance(node, dict):
             if "unit" in node:
@@ -117,8 +118,10 @@ def test_every_unit_is_used():
         if isinstance(node, list):
             for item in node:
                 yield from units(item)
-    assert set(units(list(rec.OILS.values()))) == {
-        unit for factors in UNIT_FACTORS.values() for unit in factors} | {"C", "K", "F"}
+    used = set(units(list(rec.OILS.values())))
+    assert {"C", "K", "F"} <= used
+    for quantity, factors in UNIT_FACTORS.items():
+        assert {factors[unit] for unit in used if unit in factors} >= set(factors.values()), quantity
 
 
 #: an oil with a viscosity of 0.04 Pa s, and one of 1000 Pa s, at 15 degC
@@ -360,6 +363,81 @@ def test_dynamic_viscosity_rule(tmp_path):
 
 
 # ---------------------------------------------------------------------------
+# what the records of the ADIOS Oil Database are like
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize("quantity, same", [
+    ("density", {"g/cm^3", "g/cm\u00b3", "g/mL"}),
+    ("dynamic viscosity", {"cP", "mPa.s", "mPa s", "mPas"}),
+    ("dynamic viscosity", {"Pa.s", "Pa s", "kg/(m s)"}),
+    ("fraction", {"fraction", "1"}),
+    ("metal", {"ppm", "mg/kg", "\u00b5g/g", "\u03bcg/g"})])
+def test_spellings_of_one_unit(quantity, same):
+    """The spellings of the database for one unit have one factor."""
+    assert len({UNIT_FACTORS[quantity][unit] for unit in same}) == 1
+
+
+@pytest.mark.parametrize("rho, temp, slope", [
+    (850.0, 15.6, -0.9), (874.9, 11.0, -0.9), (875.0, 15.0, -0.8), (920.0, 19.0, -0.8),
+    (850.0, 25.0, -0.85), (920.0, 0.0, -0.85)])
+def test_density_at_one_temperature(tmp_path, rho, temp, slope):
+    """Most records give one density.  The line goes through it with the slope of ``adios_db``:
+    -0.9 kg m-3 K-1 below 875 kg m-3 and -0.8 above within 5 K of 15 degC, else -0.85; a second
+    value at the same temperature counts with its mean.
+
+    Mutants: the threshold 875 moved by 0.2 -> red; the line through 0 degC -> red."""
+    for rows in ([(rho, temp)], [(rho - 1.0, temp), (rho + 1.0, temp)]):
+        got = read_record(rec.write(tmp_path, rec.changed(densities=densities(*rows))))
+        np.testing.assert_allclose(got.rho_a + got.rho_b * (temp + 273.15), rho, rtol=1e-12)
+        np.testing.assert_allclose(got.rho_b, slope, rtol=1e-12)
+        np.testing.assert_allclose(got.rho15, rho + slope * (15.0 - temp), rtol=1e-12)
+        assert got.rho_b_source == "default"
+    assert read_record(rec.write(tmp_path, rec.OILS["medium.json"])).rho_b_source == "densities"
+
+
+def test_viscosity_at_one_temperature(tmp_path):
+    """One viscosity: ``nu = A exp(k/T)`` through it, ``k`` from the density at 15 degC and the
+    product type (crude oil: 23.991510744131457 rho15 - 15357.265090333929 K, at least
+    148.70771832267968 K).  A product type without such a fit is refused with the way out.
+
+    Mutant: ``k`` from the density at the temperature of the viscosity -> red."""
+    one = dict(densities=densities((880.0, 15.0), (873.0, 25.0)), dynamic_viscosities=None,
+               kinematic_viscosities=viscosities((40.0, 25.0)))
+    got = read_record(rec.write(tmp_path, rec.changed(**one)))
+    k = 23.991510744131457 * 880.0 - 15357.265090333929
+    np.testing.assert_allclose(got.nu_k, k, rtol=1e-12)
+    np.testing.assert_allclose(got.nu_a * np.exp(got.nu_k / 298.15), 40e-6, rtol=1e-12)
+    np.testing.assert_allclose(got.mu15, 880.0 * 40e-6 * np.exp(k * (1 / 288.15 - 1 / 298.15)), rtol=1e-12)
+    assert got.nu_k_source == "default"
+    light = read_record(rec.write(tmp_path, rec.changed(**{**one, "densities": densities((640.0, 15.0))})))
+    np.testing.assert_allclose(light.nu_k, 148.70771832267968, rtol=1e-12)
+    raw = rec.changed(**one)
+    raw["metadata"]["product_type"] = "Other"
+    msg = refused(read_record, rec.write(tmp_path, raw))
+    assert "viscosities at one temperature only" in msg and "'Other'" in msg and FIX_FIT in msg
+
+
+def test_measurements_without_a_value(tmp_path):
+    """A record without a pour point is read (``pour_c`` nan: nothing is counted), and an entry
+    whose value is empty is left out, as is a metal without one."""
+    base = read_record(rec.write(tmp_path, rec.OILS["medium.json"]))
+    empty = {"measurement": {"unit": "C", "unit_type": "temperature"}}
+    for pour in (None, empty):
+        assert np.isnan(read_record(rec.write(tmp_path, rec.changed(pour_point=pour))).pour_c)
+    low = {"measurement": {"min_value": 9.0, "unit": "C"}}
+    assert read_record(rec.write(tmp_path, rec.changed(pour_point=low))).pour_c == 9.0
+    raw = rec.changed()
+    fresh = raw["sub_samples"][0]
+    fresh["SARA"] = {"asphaltenes": {"value": None, "unit": "%"}}
+    fresh["physical_properties"].setdefault("interfacial_tension_seawater", []).append(
+        {"tension": {"unit": "mN/m"}, "ref_temp": {"value": 15.0, "unit": "C"}})
+    fresh.setdefault("bulk_composition", []).insert(
+        0, {"name": "Nickel", "measurement": {"value": None, "unit": "ppm"}})
+    got = read_record(rec.write(tmp_path, raw))
+    assert (got.sigma_ow, got.rho15, got.mu15) == (base.sigma_ow, base.rho15, base.mu15)
+
+
+# ---------------------------------------------------------------------------
 # the refusals
 # ---------------------------------------------------------------------------
 
@@ -370,22 +448,12 @@ def _cuts(*rows, kind="mass fraction"):
 
 FIX_CUTS = "valid: set oil.pct_d"
 REFUSED = {
-    "one density": (
-        dict(densities=densities((880.0, 15.0))),
-        "one density at distinct temperatures; a linear fit needs two; valid: a record with "
-        "densities at two temperatures, " + FIX_FIT),
-    "two densities at one temperature": (
-        dict(densities=densities((880.0, 15.0), (881.0, 15.0))),
-        "one density at distinct temperatures; a linear fit needs two; valid: a record with "
-        "densities at two temperatures, " + FIX_FIT),
     "no density": (
         dict(densities=None),
-        "no density at distinct temperatures; a linear fit needs two; valid: a record with "
-        "densities at two temperatures, " + FIX_FIT),
-    "one viscosity": (
-        dict(kinematic_viscosities=viscosities((40.0, 15.0))),
-        "one viscosity at distinct temperatures; a linear fit needs two; valid: a record with "
-        "viscosities at two temperatures, " + FIX_FIT),
+        "no density; valid: a record with a density, " + FIX_FIT),
+    "no viscosity": (
+        dict(kinematic_viscosities=None, dynamic_viscosities=None),
+        "no viscosity; valid: a record with a viscosity, " + FIX_FIT),
     "viscosity not decreasing": (
         dict(kinematic_viscosities=viscosities((20.0, 25.0), (40.0, 0.0), (40.0, 15.0))),
         "the viscosity does not decrease from 0 to 15 degC; valid: a record whose viscosities "
@@ -433,18 +501,16 @@ REFUSED = {
         "180 degC lies above the last distillation cut (150 degC); " + FIX_CUTS),
     "density unit": (
         dict(densities=densities((886.0, 14.0)) + densities((55.0, 27.0), unit="lb/ft^3")),
-        "densities[1].density.unit 'lb/ft^3'; valid: kg/m^3, g/cm^3"),
+        "densities[1].density.unit 'lb/ft^3'; valid: kg/m^3, g/cm^3, g/cm\u00b3, g/mL"),
     "viscosity unit": (
         dict(kinematic_viscosities=viscosities((131.0, 2.0), (24.8, 27.0), unit="SUS")),
         "kinematic_viscosities[0].viscosity.unit 'SUS'; valid: cSt, mm^2/s, m^2/s"),
     "temperature unit": (
         dict(interfacial_tension_water=tensions((0.03, 520.0), t_unit="R")),
         "interfacial_tension_water[0].ref_temp.unit 'R'; valid: C, K, F"),
-    "density without a value": (
-        dict(densities=densities((None, 2.0), (877.1, 27.0))),
-        "densities[0].density.value None; valid: a finite number"),
-    "no pour point": (dict(pour_point=None),
-                      "pour_point.measurement.value None; valid: a finite number"),
+    "density that is no number": (
+        dict(densities=densities(("880", 2.0), (877.1, 27.0))),
+        "densities[0].density.value '880'; valid: a finite number"),
     "no API gravity": (dict(API=None), "metadata.API None; valid: a finite number"),
     "no product type": (dict(product_type=None),
                         "metadata.product_type None; valid: the product type of the oil, e.g. "
@@ -633,9 +699,9 @@ def test_missing_record_of_a_run(tmp_path):
     cfg = _run_config(tmp_path / "cfg", section("none.json"))
     text = f"modules.oil: record {tmp_path / 'cfg' / 'none.json'}: no such file"
     assert refused(load_config, str(cfg)) == text and info_error(cfg) == text
-    rec.write(tmp_path / "cfg", rec.changed(**REFUSED["one density"][0]), "none.json")
+    rec.write(tmp_path / "cfg", rec.changed(**REFUSED["no density"][0]), "none.json")
     assert refused(load_config, str(cfg)) == (
-        "modules.oil: record none.json: " + REFUSED["one density"][1])
+        "modules.oil: record none.json: " + REFUSED["no density"][1])
 
 
 def test_resolved_configuration_reads_the_record(tmp_path):

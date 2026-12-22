@@ -1805,8 +1805,7 @@ def refuse_step_grid_starts(config, *, start_idx: int, sim_time_start: Optional[
     (its record time, or with ``time.start_date`` the start time shifted by
     the record times between the indices).  ``run_tracking`` (through its
     ``_refuse_run_starts``) calls it before any output exists, and ``kelp
-    info`` for a run with a masked primary field (pure sea ice), so both
-    refuse with one message.  Euler, discrete mode and a run without a time
+    info`` for every run, so both refuse with one message.  Euler, discrete mode and a run without a time
     axis are not checked.
 
     Raises

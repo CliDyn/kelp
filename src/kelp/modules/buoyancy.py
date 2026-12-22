@@ -952,6 +952,17 @@ class Buoyancy:
                              f"{float(z_levels[0]):g} m; valid: clamp_alive, or a mesh whose "
                              "first interface is 0")
 
+    def _absorbed_note(self, context) -> Tuple[str, ...]:
+        """The log line of a run whose vertical diffusion never brings a surfaced particle
+        back."""
+        if (self.surface_outcome != "to_surfaced" or self.reentrain is not None
+                or not context.az_enabled):
+            return ()
+        back = ("surface_outcome: clamp_alive" if self.settling is not None
+                else "surface_outcome: clamp_alive, or reentrain")
+        return ("a particle that reaches the surface stays there for good: the vertical diffusion "
+                f"does not act on it any more; for an exchange with the water below: {back}",)
+
     @staticmethod
     def _mesh_dz_min(context) -> float:
         """The smallest layer thickness of the mesh, m."""
@@ -1036,7 +1047,7 @@ class Buoyancy:
                   if law.law.startswith(_WALDSCHLAGER) else "")
         note = (f"law: {law.law}{newton}; {water} ({context.ts_convention}); particle: "
                 f"{law.described(' ', units=True)}")
-        return Preflight(constants=constants, notes=(note,))
+        return Preflight(constants=constants, notes=(note,) + self._absorbed_note(context))
 
     def leg_summary(self, arrays: Mapping[str, np.ndarray]) -> Optional[str]:
         """The totals of the two counters for the run log; None without them."""
@@ -1086,7 +1097,7 @@ class Buoyancy:
                                         particle_bounds=per_particle),)
             outer = (OuterGuard("layer crossing", bound, detail, particle_bounds=per_particle),)
         return Preflight(n_sub=1, substep_guards=substep, outer_guards=outer,
-                         constants=self._constants())
+                         constants=self._constants(), notes=self._absorbed_note(context))
 
     def attributes(self, preflight, run) -> Dict[str, Any]:
         """The global attributes: the outcomes, the source and its parameters, with

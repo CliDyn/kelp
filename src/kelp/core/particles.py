@@ -262,6 +262,36 @@ def count_failure_reasons(failure_reason: Optional[np.ndarray]) -> dict:
     return counts
 
 
+#: The reason a status always has: not named beside it.
+_PLAIN_REASON = {int(ParticleStatus.SURFACED): int(StatusReason.SURFACE_HIT),
+                 int(ParticleStatus.SETTLED): int(StatusReason.BOTTOM_HIT)}
+
+
+def describe_statuses(status: np.ndarray, failure_reason: Optional[np.ndarray] = None) -> str:
+    """The particles in each status, in words: ``alive 812, settled 96, retired (ice_absent) 32``.
+
+    ``alive`` always, the other statuses in code order when they occur.  With
+    ``failure_reason`` every reason of a status has its own count; the reason a
+    status always has (``surface_hit`` of ``surfaced``, ``bottom_hit`` of
+    ``settled``) is not named.
+    """
+    status = np.asarray(status)
+    n_alive = int(np.count_nonzero(status == ParticleStatus.ALIVE))
+    if failure_reason is None:
+        pairs = [(int(s), 0, int(n)) for s, n in zip(*np.unique(status, return_counts=True))]
+    else:
+        reason = np.array(failure_reason, dtype=np.int64)
+        for code, plain in _PLAIN_REASON.items():
+            reason[(status == code) & (reason == plain)] = 0
+        keys, counts = np.unique(status.astype(np.int64) * 256 + reason, return_counts=True)
+        pairs = [(int(k) // 256, int(k) % 256, int(n)) for k, n in zip(keys, counts)]
+    parts = [] if n_alive else ["alive 0"]
+    for code, why, n in pairs:
+        parts.append(status_to_string(code)
+                     + (f" ({failure_reason_to_string(why)})" if why else "") + f" {n}")
+    return ", ".join(parts)
+
+
 # ---------------------------------------------------------------------------
 # Particle state
 # ---------------------------------------------------------------------------
@@ -611,6 +641,7 @@ __all__ = [
     "failure_reason_to_string",
     "count_by_status",
     "count_failure_reasons",
+    "describe_statuses",
     "MOBILE_STATUSES",
     "COLUMN_STATUSES",
     "COASTAL_STATUSES",

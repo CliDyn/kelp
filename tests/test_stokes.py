@@ -245,13 +245,16 @@ def test_stokes_surface_and_wind_fraction():
 
 
 def test_count_missing_kernel():
-    """The counter adds 1 where the step-start sample is missing: ``count_missing(5, 1) == 5``,
-    ``count_missing(5, 0) == 6``, integral.
+    """The counter adds 1 where the step-start sample is missing (5 -> 6) and nothing where there
+    is one, integral; of the particles of its statuses, ``ALIVE``, an oil slick (``SURFACED`` with
+    the reason 3) and a frozen-in one (reason 11), the last is never counted.
 
-    Mutant: the flag test inverted -> red."""
-    assert count_missing(5.0, 1.0) == 5.0
-    assert count_missing(5.0, 0.0) == 6.0
-    assert float(count_missing(0.0, 0.0)).is_integer()
+    Mutants: the flag test inverted -> red; every ``SURFACED`` particle left out -> red (the
+    slick); the status not tested -> red (``ALIVE`` with a reason left from before)."""
+    for status, reason, missing in ((1, 0, 6.0), (6, 3, 6.0), (6, 11, 5.0), (1, 11, 6.0)):
+        assert count_missing(5.0, status, reason, 1.0) == 5.0
+        assert count_missing(5.0, status, reason, 0.0) == missing
+    assert float(count_missing(0.0, 1.0, 0.0, 0.0)).is_integer()
 
 
 # --- through the generated driver ----------------------------------------------------------
@@ -510,12 +513,13 @@ PROFILE_INPUTS = ("time_dir", "z", "status", "field.ust0", "field.vst0", "field_
 def test_stokes_kernel_inputs_exact():
     """Every configuration's ``velocity_add`` inputs and outputs are exactly the declared tuples
     (the period role after ``hs``, ``const.c_v`` last; the 2-D form reads neither ``z`` nor
-    ``status``); the counter reads exactly ``("stokes_missing_steps", "field_ok.ust0")`` on
+    ``status``); the counter reads exactly itself, the step-start pair and ``field_ok.ust0`` on
     ``ALIVE`` and ``SURFACED``, an ``int32`` trajectory-scope property written to the output;
     ``on_missing: fail`` and the wind fraction have no counter and no property.
 
     Mutant: an extra input of the profile kernels (the depth of the top interface) -> red."""
-    counter = ("update_state", "count_missing", ("stokes_missing_steps", "field_ok.ust0"),
+    counter = ("update_state", "count_missing",
+               ("stokes_missing_steps", "status", "reason", "field_ok.ust0"),
                ("stokes_missing_steps",), ("ALIVE", "SURFACED"))
     vector = ("time_dir", "field.ust0", "field.vst0", "field_ok.ust0", "field_ok.vst0")
 

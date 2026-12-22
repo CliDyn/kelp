@@ -126,17 +126,70 @@ is computed accurately. The centered kernel above is the one actually used; the
 absolute-coordinate variant is retained only as a documented reference and is
 never called in a tracking run.
 
+### Beside a coast: the containing element
+
+A node on a convex piece of coast can have only one or two elements around it,
+or elements whose centres lie on one line. No plane goes through so few points:
+the normal matrix is singular (`|det| < 1e-30`, or the scale-relative
+`|det| < 1e-12 · |a11·a22·a33|`, which is the test that fires on a
+rank-deficient ring; `interpolation.md` §1). On a regular triangulation every
+second node of a straight coast is of this kind.
+
+A particle beside such a node lies in the water, up to half a cell from the
+coast. It takes the velocity of the **element that contains it**, constant in
+the element, in the layer the particle is in (zero where the element's bed lies
+above that layer; with depth-linear velocities the element is read at the depth
+of the particle, §7). The element is searched in this case only, so a normal
+step costs what it did, and always from the nearest node, so that
+`elem_search: local` and `walk` give the same result. In FESOM-C a particle in
+an element that has fallen dry reads the velocity the file holds there; where that is
+zero, it lies still until the water comes back.
+
+The rule has the same shape in every variant of the method: the steady field,
+the blend of two records, PCHIP in time (the containing element's value is
+formed in time as the elements of the fit are), layers on z-levels and sigma,
+RK45, and the velocities the statistics sample. RK45 takes the containing
+element only where the step would otherwise end the particle: a trial substep
+that runs into such a node is first repeated with a smaller one.
+
+The fit is used wherever it can be made, also when its element centres lie
+almost on one line. Such a fit extrapolates: with three elements at a coast
+node of an irregular mesh the weights add up to 5 to 10 in absolute value at
+worst (1 is a plain mean), and three centres that deviate from a line by 1 % of
+a cell give about 70. Unusually large velocities beside a single coast node can
+come from there; `barycentric` never extrapolates.
+
+**The methods in a narrow channel.** A flow without divergence, tangential to
+the coast everywhere, through a gap of two cells (11 km); 100 particles across
+the inflow, RK4 with 1800 s, 58 days, element velocities. By the stream function
+none should touch the coast:
+
+| `uv_interp` | ended at the coast | where | drift across the streamlines, median / largest |
+|---|---|---|---|
+| `leastsq` | 5 of 100 | 4 within 12 m of the straight coasts, 1 at the end of the wall | 0.4 % / 6 % of the transport |
+| `barycentric` | 30 | the corners before the channel | 0.01 % / 0.06 % |
+| `edge_leastsq`, `freeslip` | 18 | the corners and the entrance | 0.8 % / 11 % |
+| `edge_leastsq`, `noslip` | 11 | the same, slower beside the coast | 0.9 % / 12 % |
+
+Every end there is a step, or a stage of one, that crosses the coast. None of the methods keeps the
+flow strictly tangential in the last half cell. For runs near a coast the
+default `leastsq` loses the fewest particles; `barycentric` follows the flow
+most closely away from corners; `edge_leastsq` with `freeslip` turns the flow
+along the coast in every coast element, and `noslip` slows it there (its side
+effects: `interpolation.md` §1.2). In a uniform current along a straight coast
+all of them but `noslip` carry a particle the full way at any distance from the
+coast. What
+happens to a particle that does reach the coast is the choice of the beaching
+criteria (`beaching.md`).
+
 ### Success flag and failure
 
-`_interp_leastsq_core` returns `(u, v, ok)`. The `ok` flag is `False` in two
-cases: the nearest node has fewer than one adjacent element (no samples to fit),
-or the normal matrix is effectively singular — `|det| < 1e-30`, or the
-scale-relative `|det| < 1e-12 · |a11·a22·a33|`, which is the test that actually
-fires on a rank-deficient ring (the Gram entries are in metres², so roundoff
-alone gives determinants of 1e6 and more; `interpolation.md` §2). When `ok` is `False`, the
-caller treats the particle as having left the usable domain: its position is
-reverted to the pre-step value and its status is set to OUTSIDE (the same
-handling localization applies on a containment miss). A successful fit returns
+`_interp_leastsq_core` returns `(u, v, ok)`. The `ok` flag is `False` only where
+the fit cannot be made **and** no element contains the point: a stage of the
+integrator that crossed the coast beside such a node. The caller then treats the
+particle as having left the domain: its position is reverted to the pre-step
+value and its status is set to OUTSIDE (the same handling localization applies
+on a containment miss). A successful fit returns
 the velocity already multiplied by the `time_dir` sign, so backward tracking
 (`time_dir = -1`) reverses the flow with no extra branching.
 
@@ -244,10 +297,10 @@ substep, per alive particle (dead particles are skipped — see `localization.md
 §6). The call-flow depends on whether a fused Numba kernel is in play:
 
 - **Fused 2-D kernels** (Euler / RK2 / RK4 for 2-D tracking, and the fused 3-D
-  Euler kernel) **inline** `_interp_leastsq_core` directly (a depth-linear
-  element field: the 3-D Euler twin `_fused_euler_step_3d_dl` inlines
+  Euler kernel) call `_interp_leastsq_core` directly (a depth-linear
+  element field: the 3-D Euler twin `_fused_euler_step_3d_dl` calls
   `_interp_leastsq_core_dl`, §7). Two time-aware
-  variants inline a sibling core that fits the same least-squares plane but
+  variants call a sibling core that fits the same least-squares plane but
   blends the per-element value in time first: `_interp_leastsq_core_tinterp` (the
   two-snapshot linear blend) and `_interp_leastsq_core_pchip4` (the four-snapshot
   monotone-cubic PCHIP blend; see `time_integration.md` §4). The leastsq kernel
@@ -431,3 +484,8 @@ the north face), `VelocityField.u` has the length `ny*nx` (3-D: per layer).
 
 Fused kernels compare `uv_interp` by name, so `nemo_cgrid` always takes the unfused
 registry path (`nemo_cgrid3d_step` in 3-D).
+
+## 9. References
+
+- Delandmeter, P., & van Sebille, E. (2019). The Parcels v2.0 Lagrangian framework: new field interpolation schemes. *Geoscientific Model Development*, 12(8), 3571-3584. https://doi.org/10.5194/gmd-12-3571-2019
+- Fritsch, F. N., & Carlson, R. E. (1980). Monotone Piecewise Cubic Interpolation. *SIAM Journal on Numerical Analysis*, 17(2), 238-246. https://doi.org/10.1137/0717021

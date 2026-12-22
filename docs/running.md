@@ -179,6 +179,56 @@ and a date or an age that the run would refuse is refused there too
 the seed file: a shard header or `data.particle_offset` next to more than one
 pulse is refused, shard 0 included (`configuration.md` §5).
 
+## What the run says about its particles
+
+`kelp run` and `kelp info` print one line about the seeds before the run:
+
+```text
+  Seeds:             500, of them 3 outside the mesh, 12 below the bed, 85 at the surface, 415 under it (5 to 380 m)
+```
+
+- **Outside the mesh:** no element contains the point (land, or beyond the edge of
+  the mesh). These particles get the status `outside` and never move. A warning gives
+  the number and the first row; swapped `lon lat` columns show up here.
+- **Below the bed:** deeper than the mesh is at the nearest node. The particle is
+  moved up to the bed (a tolerance of 1 cm); a warning gives the number, the largest
+  excess and the first row. The bed of a z-level mesh is a staircase, so a seed at the
+  true depth of a slope can lie some metres under it. On a sigma mesh (FESOM-C) the line
+  says "deeper than the still-water depth" and gives no warning, because the sea surface
+  may stand higher; on the NEMO C-grid path it says "on land or below the floor", where
+  the velocity is zero and a particle never moves.
+- **A line that is no numbers** (a header line, commas between the columns) is refused with
+  the file, the line and the way out: `remove the header line or start it with #`.
+- **A negative depth** is refused (`configuration.md` §5, `inicloud`), except when a
+  run begun before this rule continues from its checkpoint: it goes on with a warning.
+
+With pulses the line reads `500 x 12 pulses = 6000 particles`; a shard counts the seeds
+of its own file. A leg that continues from a checkpoint does not compare the seeds again,
+and `kelp info` skips the comparison above 2 million seeds and says so.
+
+At the end of every run, realization and leg one line says where the particles are, with
+the reason where the run tracks it (`mode.track_failure_reason: true`, or a module that
+needs it):
+
+```text
+  Particles at end:  alive 812, outside 60, settled 96, retired (ice_absent) 32
+```
+
+A leg that stopped early adds `(after step 120 of 480)`. Every particle of the run is
+counted, whatever the trajectory file keeps. When no particle is left moving after the
+first step (seeds on land, no ice at the start date, all on the bed), a warning says so at
+once, not after the run. It does not come where the particles can move again: stranded ones
+with `numerics.beaching.resuspension` other than `never`, and stranded or settled ones in a
+run with a module that can set particles moving again, such as `sea_ice` with `landfast`.
+
+**`outside` and the coast.** Without the beaching model a particle that reaches the coast
+leaves the mesh like one that drifts out through an open boundary, and both are
+`outside`; the log then says so under the last line. `numerics.beaching` (`enabled:
+true`) tells them apart by its `criteria`: `coastal_element` and `on_failure` strand a
+particle at every edge of the mesh, at any depth, so the open boundary of a regional mesh
+counts as coast too, `depth` in water shallower than `depth_min` (`beaching.md`). On the NEMO
+C-grid path no flow crosses a coast, so `outside` is the open edge and the note is absent.
+
 ## Optional subsystems
 
 Each is off by default and byte-identical when off. Keys and defaults are in the
@@ -290,7 +340,7 @@ A budget or `--stop-every` exit follows at least one executed step (a run can st
 **What a user meets in practice.**
 
 - **Same-run contract.** A resumed job must be the same run. Before writing any byte, KELP compares the canonical run record stored in the restart and on the trajectory store (`kelp_run_record`) and refuses any mismatch, naming the first differing key. Run-defining keys include `mode`, `mesh` (with `mesh.wet_mask_vars` entering the
-record only when set), `time`, `numerics` (including `dt`, `output_freq`, `diffusion.seed`, `temporal_interp`; the column-step keys `diffusion.az_dt_sub_max` and `diffusion.az_guard_f` only when the vertical column step is active and the key is set, so configs without them keep their records), the `data.ncinput*` / `data.inicloud` / `mesh.meshpath` fingerprints (file names, sizes and mtimes), `data.particle_offset`, `n_particles`, the resolved settings (including `kelp_version`), the `modules` section when physics modules are configured (module names, versions, ids and canonical settings), and the `statistics` compatibility dict (which carries `derived.<name>.ts_convention: "teos10"` inside `outputs.statistics` only when `data.ts_convention: teos10` and `statistics.derived` is configured; in `run.data`, `data.ts_convention` is recorded as `"teos10"` only when a configured physics module reads it — such as `modules.buoyancy` with `law` — and omitted otherwise, so omitting it and setting `eos80` explicitly share one run record, and changing it without `statistics.derived` or a reading module changes no record), `trajectories` selection, trajectory format and, when set, the trajectory precision (`numerics.output_float32`, recorded as `trajectory_dtype`). Keys free to change between jobs are `numerics.resume`, `numerics.max_wall_minutes`, `numerics.stop_every`, `numerics.checkpoint_freq`, `numerics.output_flush_every`, `numerics.prefetch_size`, `numerics.prefetch_background`, `numerics.shared_fields_dir`, `numerics.shared_fields_generation`, `-v`, and the statistics keys already excluded from compatibility (e.g. `statistics.max_memory_gb`, `field_events` `pending_capacity`). Checkpoint discovery follows the restart path: without statistics that path is derived from `-o` / `data.output_path`, so changing `-o` points at a different destination with no checkpoint and starts fresh at step 0; with a `statistics:` section, the statistics destination (`statistics.output_path`, or `<trajectory stem>_stats.zarr` when omitted) controls checkpoint discovery (`<store>_restart.nc`), so if `statistics.output_path` is explicit and only `-o` changes, `--resume` still finds the existing checkpoint and refuses the missing or incompatible trajectory store — change the statistics destination as well when starting a separate run.
+record only when set), `time`, `numerics` (including `dt`, `output_freq`, `diffusion.seed`, `temporal_interp`; the keys `diffusion.az_dt_sub_max` (a 3-D run with the `A_z` kick) and `diffusion.az_guard_f` (only when the vertical column step is active) only when set, so configs without them keep their records), the `data.ncinput*` / `data.inicloud` / `mesh.meshpath` fingerprints (file names, sizes and mtimes), `data.particle_offset`, `n_particles`, the resolved settings (including `kelp_version`), the `modules` section when physics modules are configured (module names, versions, ids and canonical settings), and the `statistics` compatibility dict (which carries `derived.<name>.ts_convention: "teos10"` inside `outputs.statistics` only when `data.ts_convention: teos10` and `statistics.derived` is configured; in `run.data`, `data.ts_convention` is recorded as `"teos10"` only when a configured physics module reads it — such as `modules.buoyancy` with `law` — and omitted otherwise, so omitting it and setting `eos80` explicitly share one run record, and changing it without `statistics.derived` or a reading module changes no record), `trajectories` selection, trajectory format and, when set, the trajectory precision (`numerics.output_float32`, recorded as `trajectory_dtype`). Keys free to change between jobs are `numerics.resume`, `numerics.max_wall_minutes`, `numerics.stop_every`, `numerics.checkpoint_freq`, `numerics.output_flush_every`, `numerics.prefetch_size`, `numerics.prefetch_background`, `numerics.shared_fields_dir`, `numerics.shared_fields_generation`, `-v`, and the statistics keys already excluded from compatibility (e.g. `statistics.max_memory_gb`, `field_events` `pending_capacity`). Checkpoint discovery follows the restart path: without statistics that path is derived from `-o` / `data.output_path`, so changing `-o` points at a different destination with no checkpoint and starts fresh at step 0; with a `statistics:` section, the statistics destination (`statistics.output_path`, or `<trajectory stem>_stats.zarr` when omitted) controls checkpoint discovery (`<store>_restart.nc`), so if `statistics.output_path` is explicit and only `-o` changes, `--resume` still finds the existing checkpoint and refuses the missing or incompatible trajectory store — change the statistics destination as well when starting a separate run.
 - **Kills and recovery.** A process kill (`SIGKILL`, scheduler timeout) with a valid checkpoint and surviving stores falls back to the previous complete checkpoint. The next `--resume` job removes any `.tmp*` restart siblings, truncates any extra trajectory records written past the checkpoint (in-place for Zarr; one-time same-directory copy-truncate for NetCDF when the file holds more records than the checkpoint — see [`io_and_time.md`](io_and_time.md) §6), and reopens the statistics store at the checkpoint's generation, removing any uncommitted or later generations and unreferenced row parts. After a node crash or filesystem loss where a store holds fewer records than the checkpoint names, or when a restart file under its final name is incomplete or disagrees with its stores, resume always refuses rather than silently skipping or overwriting.
 - **Pulses at the end of forcing.** In resume mode, delayed-release activation runs after the forcing-availability check: a pulse due on a step without forcing (under `on_exhausted: stop`) is not released, so an uncut run and a run cut right before that step end with identical states.
 - **Module seed columns and counters on resume.** In runs whose physics modules read extra seed-file columns (such as `modules.buoyancy` with a settling `law` and `particle.<p>.source: seed_column`), preflight still reads and validates the seed columns on every leg, but particles already released take their parameter values from the restart file rather than re-running init kernels; delayed particles released during a later leg take their values from the seed columns. Trajectory-scope module counters (such as `buoyancy_invalid_ts_steps` and `buoyancy_layer_cross_steps`) continue accumulating from their checkpointed values across resumed legs, and each leg's summary line in the run log prints the running total of the run so far.

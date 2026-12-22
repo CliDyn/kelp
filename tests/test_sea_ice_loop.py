@@ -690,10 +690,8 @@ def test_info_refuses_the_run_step_grid(tmp_path, masked):
       stamps with record 4 shifted by 20 s (the cadence passes, 86 420 /
       86 380 s): realization 0 (records 0-2) is on the step grid, realization
       1 (records 3-5) is not: both refuse with the same text;
-    - the 1.5-day RK4 configuration without modules (an ocean run): ``kelp
-      info`` unchanged (exit 0, no error).
-
-    Red on the old source: ``kelp info`` exits 0 in the first two cases."""
+    - the 1.5-day RK4 configuration without modules (an ocean run): refused
+      by ``kelp info`` in the same words."""
     mesh = _patch()
     fields = {"uice": 0.02, "vice": 0.0, "a_ice": 0.9}
     inst = {"time_averaging": "instant"}
@@ -719,7 +717,7 @@ def test_info_refuses_the_run_step_grid(tmp_path, masked):
                 numerics={"integrator": "rk4", "dt": 1.5 * DAY},
                 time={"start_time_idx": 0, "n_steps": 2}, modules={})
     rc, out, err = _info(cfg)
-    assert rc == 0 and "error:" not in err, err
+    assert rc == 1 and "numerics.dt = 129600 s does not land on the records" in err, err
 
 
 def _decision_of(cfg, monkeypatch):

@@ -46,19 +46,24 @@ release time. The identifier is the particle's index in the whole release, so a 
 (\cref{sec:out-merge}) numbers its particles from its first global index. Several further variables are
 written when they are present: the velocity as \code{vel\_u}, \code{vel\_v} and, in three dimensions only,
 \code{vel\_w} (described below), the failure reason (\cref{sec:life-reason}), one array per
-sampled scalar field (\cref{ch:sampling}), and one array per written float property of a configured physics
-module (such as \code{w\_sink} from \code{modules.buoyancy}; \cref{sec:mod-output}). Positions, release positions and horizontal velocities are always
+sampled scalar field (\cref{ch:sampling}), and one variable per written property of a configured physics
+module, per record (such as \code{w\_sink} from \code{modules.buoyancy}) or once per trajectory
+(\cref{sec:mod-output}). Positions, release positions and horizontal velocities are always
 written in geographic coordinates, un-rotated from any computational frame (\cref{ch:frame}). Where nothing
 applies the arrays hold a fill value: a missing value (NaN) for positions, velocities, sampled fields, written
-module properties and
-release variables, and zero (no failure) for the failure reason; the rows of particles not yet released are
+floating-point module properties and
+release variables, the netCDF default fill for integer module properties, and zero (no failure) for the failure reason; the rows of particles not yet released are
 missing values, and so are those of an expired particle after the one record that shows its final position.
 Unlike sampled forcing fields (which are finite only for mobile \code{ALIVE} or \code{SURFACED} particles), a
-written float module property (\code{PropertySpec.to\_write=True}, declared up front before the first record
+written per-record module property (\code{PropertySpec.to\_write=True}, declared up front before the first record
 by \fn{TrajectoryWriter.declare\_properties} with \code{comment = "per-particle module property"} and the
 spec's \code{units}, \code{standard\_name} and \code{long\_name}) holds the particle's current value wherever
 the record's position is finite --- including \code{BEACHED}, \code{OUTSIDE}, \code{SETTLED}, \code{RETIRED}
 and the final-position record of \code{EXPIRED} --- and is unchanged in backward runs (\cref{sec:mod-output}).
+Integer properties keep their own integer dtype, with optional CF flags. A property of
+\code{scope="trajectory"} is written once per trajectory, as a one-dimensional summary in its own dtype declared by
+\fn{TrajectoryWriter.declare\_summaries}; neither integers nor summaries are ever cast to \code{float32}
+(\cref{sec:mod-output,sec:ice-two-state-book,sec:oil-counters}).
 Positions carry the CF names and units (\code{longitude}, \code{latitude}, and
 \code{depth} with \code{positive = "down"}), the status, failure reason, sampled fields and written module
 properties name the
@@ -126,8 +131,11 @@ writes the same values; they are missing only for a run resumed from a checkpoin
 \paragraph{Velocities.} The velocity of a record is the one the integrator evaluated for
 the step that ends at the record, at the step's start position and time (for RK45, at its end); it therefore
 names no coordinates. \code{vel\_w} is the rate of depth change, positive down, and on a sigma mesh the
-dia-sigma flux (\cref{ch:vertical}). All components are flow velocities, with the same sign in forward and
-backward runs (the integrators carry $\tdir$ times the velocity; the record removes the factor). A velocity component is
+dia-sigma flux (\cref{ch:vertical}). All components have the same sign in forward and
+backward runs (the integrators carry $\tdir$ times the velocity; the record removes the factor). Without physics modules they are
+the velocity of the water. With windage, Stokes drift or an ice velocity, \code{vel\_u} and \code{vel\_v} are the velocity that moved
+the particle, and \code{vel\_w} never holds its own sinking, rising or swimming speed; the \code{long\_name} of each variable says
+which of these it is. A velocity component is
 written only where the particle moved with it through the whole step: \code{vel\_u} and \code{vel\_v} where
 the particle was in the mobile set (\code{ALIVE} or \code{SURFACED}) after the release activation and before
 the step and still in the mobile set after the step and the beaching hook, and \code{vel\_w} where it was in
@@ -159,14 +167,14 @@ resuspended during the step hold missing values. A two-dimensional run writes no
 one such array per stored variable, with the time and the trajectory identifier as one-dimensional coordinate
 variables and the release position and time as one-dimensional arrays over the particles. The position and
 status are always present, and so are the velocities of a tracking run (NaN where none was evaluated);
-failure reasons, sampled scalars and written float module properties (such as \code{w\_sink}) are added when
-configured. In a Zarr store each array is split into chunks of \cref{eq:out-chunks}.}
+failure reasons, sampled scalars and written module properties (such as \code{w\_sink}) are added when
+configured, and per-trajectory summaries of modules as further one-dimensional arrays. In a Zarr store each array is split into chunks of \cref{eq:out-chunks}.}
 \label{fig:output}
 \end{figure}
 
 \paragraph{Single-precision records.} With \conf{numerics.output\_float32: true} the per-record floating-point
 variables --- \code{lon}, \code{lat}, \code{z}, \code{vel\_u}, \code{vel\_v}, \code{vel\_w}, every sampled field
-and every written module property ---
+and every written per-record module property of a float dtype ---
 are written as float32, half the bytes of the default float64. The run computes in float64 exactly as without the
 key; only the written values are rounded, to the nearest float32 of the computed value (NaN stays NaN). As rounding
 bounds of the stored value, a longitude beyond $\pm128^\circ$ is off by at most \SI{0.85}{m}, a latitude beyond
@@ -176,7 +184,7 @@ sub-metre level, such as the separation of twin runs or a forward--backward roun
 The record \code{time}, the \code{release\_*} variables, the embedded restart block (including
 \code{restart\_extra\_*} in each property's own declared dtype) and the standalone restart file
 stay at full precision, so a resumed run continues exactly, and the statistics store is unchanged, because the statistics
-read the float64 state in memory; the integer variables are unchanged too. The global attribute
+read the float64 state in memory; the integer variables and the per-trajectory summaries are unchanged too. The global attribute
 \code{output\_float32 = 1} is written only with the key, and the Zarr chunk shapes are those of the float64 store
 (\cref{eq:out-chunks}), so a chunk holds about \SI{2}{MB}. The key is independent of \conf{velocity\_float32}, which
 sets the precision in which the forcing snapshots are held in memory and so changes what the run reads. It is part
@@ -198,8 +206,8 @@ from these attributes; the recorded grid-hash cell, for instance, can be pinned 
 an earlier run. Two of them concern the additions of \cref{sec:vert-uvdepth,sec:input-timeavg}. A run with
 \conf{mode.uv\_vertical: linear} has the global attribute \code{uv\_vertical = "linear"}, and a run in
 the default layer mode has no such attribute, so its output is unchanged. The attribute is the proof that
-the option was on: a misspelled key is ignored silently, like every unknown key, and leaves no attribute
-behind. A FESOM~1.4 run, whose velocities are always depth-linear and which refuses the option, has no
+the option was on: a misspelled key has no effect, like every unknown key (a warning at load lists it), and
+leaves no attribute behind. A FESOM~1.4 run, whose velocities are always depth-linear and which refuses the option, has no
 \code{uv\_vertical} attribute; its time averaging reads \code{"resolved\_by\_reader"}. A run with the
 stamp options writes each of \conf{data.time\_stamp}, \conf{data.time\_window} and
 \conf{data.time\_offset} that is set as a string attribute without the \code{data.} prefix
@@ -335,7 +343,7 @@ invocation without \code{--resume} removes the old restart and starts fresh from
     jobs. For runs with physics modules, resume preparation also verifies that the checkpoint's carried module
     properties match the run's declared names and dtypes before reopening any store, and
     \fn{TrajectoryWriter.reopen} refuses a trajectory store that already holds records but lacks a declared
-    written module property before modifying or truncating anything (\cref{sec:mod-output}). After a process kill with a valid checkpoint and surviving stores, the next \code{--resume} removes
+    written per-record module property before modifying or truncating anything (\cref{sec:mod-output}). After a process kill with a valid checkpoint and surviving stores, the next \code{--resume} removes
     partial \code{.tmp*} siblings, truncates trajectory records past the checkpoint's record count (in place for
     Zarr, filling the boundary chunk tail with fill values before resizing; via a one-time same-directory
     copy-truncate for NetCDF only when extra records exist past the checkpoint), and continues the statistics store
@@ -388,8 +396,8 @@ draw is keyed to the global step, the result equals one uninterrupted run.}
 \label{fig:out-chain}
 \end{figure}
 
-\paragraph{Generated driver folder (\code{kelp\_generated}).} Runs whose physics modules provide
-\code{init\_}\allowbreak\code{particles} or \code{post\_step} kernels or activate a running vertical column step write compiled
+\paragraph{Generated driver folder (\code{kelp\_generated}).} Runs whose physics modules provide a kernel for any
+hook, or in which the vertical column step runs, write compiled
 Numba driver modules (\code{kelp\_gen\_drv\_}\allowbreak\code{<32 hex>.py}, fingerprinted from the in-memory code Numba compiles)
 beside the run rather than into the home directory or source tree (\cref{sec:mod-drivers}). The folder is
 resolved in order: \code{\$KELP\_GENERATED\_DIR} when set and non-empty; else

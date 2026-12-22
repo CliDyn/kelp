@@ -343,7 +343,7 @@ def test_curvature_keys_refused_when_active(sandbox, tmp_path, key, value):
 def test_curvature_in_preflight(sandbox, tmp_path):
     """With the kick and an ``A_z`` field the first record is read once: the attributes carry its
     ``min_timescale`` and ``bound``, ``f`` defaults to 0.01, and a violated bound warns naming the
-    ``N_sub`` that satisfies it; ``az_const`` computes nothing and prints no curvature line."""
+    ``az_dt_sub_max`` and the ``N_sub`` that keep it; ``az_const`` computes nothing and prints no curvature line."""
     calls = []
 
     def first():
@@ -359,8 +359,8 @@ def test_curvature_in_preflight(sandbox, tmp_path):
     assert plan.attributes["column_az_curvature_timescale_s"] == ts
     assert plan.attributes["column_az_dt_sub_bound_s"] == bound
     assert plan.attributes["column_az_guard_f"] == 0.01
-    need = math.ceil(600.0 / bound)
-    assert len(warned) == 1 and warned[0].endswith(f"N_sub = {need} satisfies it")
+    # the step to take, two digits of the bound (2.4187 s)
+    assert len(warned) == 1 and "numerics.diffusion.az_dt_sub_max: 2.4 (N_sub = 250 " in warned[0]
     assert any(line.startswith("  A_z curvature:") for line in plan.lines)
     got, warned = _preflight(tmp_path, {"sinker": {}}, diffusion=KICK, first_record=first)
     assert got.plan.curvature is None and calls == [1] and warned == []
@@ -882,9 +882,11 @@ class GuardOnly(Echo):
 
 def test_outer_guard_warns_without_the_column_step(sandbox, tmp_path, capsys):
     """An outer-step guard warns whenever ``|dt| > dt_max``, also in a 2-D run where no column
-    step runs: one warning in ``kelp info`` (and its line) and one in the run.
+    step runs: once in ``kelp info`` (its line) and once in the run (a UserWarning, not in
+    the log again).
 
-    Mutant: the outer guards gated on the column step running -> red (no warning)."""
+    Mutants: the outer guards gated on the column step running -> red (no warning); the line
+    printed beside the UserWarning -> red."""
     from kelp.cli.main import main as cli_main
     from kelp.tracking import run_tracking
     from tests import _column_runs as cr
@@ -895,12 +897,13 @@ def test_outer_guard_warns_without_the_column_step(sandbox, tmp_path, capsys):
     mesh_path, data_path = cr.zlevel_case(tmp_path / "data")
     path = cr.config(tmp_path / "run", mesh_path, data_path, n_steps=2,
                      mode={"Fdrift2D": True, "Fdrift3D": False}, modules={"guard_only": {}})
-    for call in (lambda: cli_main(["info", str(path)]),
-                 lambda: run_tracking(load_config(str(path)))):
+    for call, where in ((lambda: cli_main(["info", str(path)]), "line"),
+                        (lambda: run_tracking(load_config(str(path))), "warning")):
         capsys.readouterr()
         with warnings.catch_warnings(record=True) as caught:
             warnings.simplefilter("always")
             call()
         assert [str(w.message) for w in caught if w.category is UserWarning
-                and "outer-step guard" in str(w.message)] == [text]
-        assert f"  warning: {text}" in capsys.readouterr().out.splitlines()
+                and "outer-step guard" in str(w.message)] == [text] * (where == "warning")
+        assert (capsys.readouterr().out.splitlines().count(f"  warning: {text}")
+                == (where == "line"))

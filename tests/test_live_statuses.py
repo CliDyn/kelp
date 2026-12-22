@@ -311,13 +311,12 @@ def test_loop_coastal_element_surfaced(sandbox, tmp_path):
 def test_loop_on_failure_surfaced(sandbox, tmp_path):
     """A direct run with SURFACED declared and only the ``on_failure``
     criterion: an eastward flow pushes two SURFACED particles out of the
-    mesh in the first step.  The one whose anchor sits in shallow water
-    (0.5 m, below the zone 0.6 m) is recorded BEACHED with the reason 0, the
-    one in deep water OUTSIDE with the reason OUT_OF_BOUNDS; both have NaN
+    mesh in the first step.  Both, in shallow (0.5 m, below the zone 0.6 m)
+    and in deep water, are recorded BEACHED with the reason 0 and have NaN
     ``vel_u`` in that record.
 
-    Mutant: the newly failed mask on ``prev_status == ALIVE`` (the shallow
-    particle stays OUTSIDE): red."""
+    Mutant: the newly failed mask on ``prev_status == ALIVE`` (they stay
+    OUTSIDE): red."""
     def depth(lon, lat):
         return np.where(np.asarray(lat) < 2.0, 0.5, 5.0)
 
@@ -330,8 +329,7 @@ def test_loop_on_failure_surfaced(sandbox, tmp_path):
         mesh, ds, init, beach, n_steps=3, path=tmp_path / "f.nc",
         modules=outcomes_resolved(surface="to_surfaced"), with_vel_u=True)
     assert status[0, 0] == S.BEACHED and reason[0, 0] == 0
-    assert status[1, 0] == S.OUTSIDE
-    assert reason[1, 0] == int(StatusReason.OUT_OF_BOUNDS)
+    assert status[1, 0] == S.BEACHED and reason[1, 0] == 0
     assert np.isnan(vel_u[0, 0]) and np.isnan(vel_u[1, 0])
 
 

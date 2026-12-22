@@ -107,15 +107,16 @@ records already sit at their window centres, placed there when the forcing was o
 or by the stamp keys \conf{data.time\_stamp} and \conf{data.time\_window} (\cref{sec:input-timeavg}). Only then is
 the release schedule built, since release steps are offsets divided by the step; it pre-allocates the full
 particle array and freezes not-yet-released particles (\cref{ch:lifecycle}). The seeds are rotated into the
-computational frame (\cref{ch:frame}). When physics modules are configured, data-aware module preflight
-(\fn{preflight\_realizations}) then runs once per distinct realization start: it checks diffusion and
-calendar constraints, selects the vertical column sub-step count $N_{\mathrm{sub}}$, emits guard warnings,
-collects shard-invariant global attributes, and renders the compiled drivers in memory without writing files
+computational frame (\cref{ch:frame}). When physics modules are configured, any auxiliary forcing streams
+(\conf{data.aux\_streams}; \cref{sec:surf-streams}) are placed on the run's clock, the scalars that modules read from
+the primary dataset are checked, and data-aware module preflight (\fn{preflight\_realizations}) then runs once per
+distinct realization start: it checks diffusion, calendar, stream, and primary-ice constraints, selects the
+vertical column sub-step count $N_{\mathrm{sub}}$, emits guard warnings, collects shard-invariant global
+attributes, and renders the compiled hook drivers in memory without writing files
 (\cref{sec:mod-column,sec:mod-drivers}). A set of probes then checks, before any output file exists, the
 combinations that would fail later --- the sampled fields, the velocity layout against the interpolation scheme,
 the diffusion, beaching, periodic and adaptive-scheme settings --- so that a misconfigured run fails in
-seconds; a few remain for the first step (spatially varying diffusion in three dimensions, the adaptive
-scheme on a pixel mesh with the exact guard off). With a \conf{statistics} section the in-run statistics of every
+seconds; one remains for the first step (the adaptive scheme on a pixel mesh with the exact guard off). With a \conf{statistics} section the in-run statistics of every
 realization are then built and checked --- their destinations, the memory estimate against
 \conf{statistics.max\_memory\_gb}, the overflow headroom and the refusals that need the run --- before the first
 writer of any realization is opened, so that a refusal leaves no output (\cref{sec:stats-memory}). Only after
@@ -128,13 +129,16 @@ the shared snapshot cache is attached when configured (\cref{sec:input-shared}),
 in-run statistics (\srcfile{statistics/}), output writers (\srcfile{writers.py}), resume management
 (\srcfile{resume.py}), and orchestration (\srcfile{tracking.py}, \srcfile{cli/}). Physics modules add four
 packages with strict one-way import boundaries (\cref{sec:mod-layer,app:codemap}): \srcfile{api/} defines the
-public \fn{Module} protocol, hook and preflight specifications, permanent module identifiers, and the pure-Python
-scalar kernel operations (\srcfile{api/ops.py}); \srcfile{engine/} holds the status resolver, module registry,
-resource graph, capability matrix, host solar-time conversion, data-aware preflight, and runtime hook runners;
-\srcfile{backends/} holds the Numba lowering of kernel operations, in-memory code fingerprinting, and generated
-hook drivers (loaded lazily only when a run has module kernels or a running column step); and \srcfile{modules/}
-holds the built-in physics modules (\code{buoyancy} and \code{dvm}), imported lazily only when named under
-\conf{modules}.
+public \fn{Module} protocol, hook and preflight specifications, permanent module identifiers, pure-Python
+scalar kernel operations (\srcfile{api/ops.py}), and the shared seawater equation of state and settling laws
+(\srcfile{api/seawater.py}); \srcfile{engine/} holds the status resolver, module registry, resource graph,
+capability matrix, auxiliary-stream resolution and unit checks, horizontal velocity-term orchestration,
+primary-ice and primary-cadence preflight, host solar-time conversion, data-aware preflight, and runtime hook
+runners; \srcfile{backends/} holds the Numba lowering of kernel operations, in-memory code fingerprinting,
+generated hook drivers, and the generic Runge--Kutta driver (loaded lazily only when a run has module
+kernels or a running column step); and \srcfile{modules/} holds the nine built-in physics modules
+(\code{buoyancy}, \code{dvm}, \code{sea\_ice}, \code{windage}, \code{stokes}, \code{oil}, \code{bgc\_traits},
+\code{biofouling}, and \code{regulated\_sinking}), imported lazily only when named under \conf{modules}.
 
 \codeanchor{The assembly order is implemented in \fn{run\_tracking}
 (\srcfile{tracking.py}), the statistics preflight in \fn{\_build\_run\_statistics} there, module resolution in
@@ -147,15 +151,15 @@ time loop is \fn{run\_single\_realization} (\srcfile{tracking.py}).}
 \begin{figure}[t]
 \centering
 \begin{tikzpicture}[node distance=2.6mm and 16mm,flowbox/.append style={text width=56mm,minimum height=7mm,inner sep=3.2pt},sidebox/.append style={text width=54mm}]
-  \node[flowbox] (act)   {Activate due releases \& \code{init\_particles}\\[1pt]\footnotesize \code{activate\_released}, \code{InitStep}, then \code{expire\_aged}};
-  \node[flowbox,below=of act]   (vel)   {Build velocity payload\\[1pt]\footnotesize bracket $\rightarrow$ stencil $\rightarrow$ cache $\rightarrow$ lazy view};
-  \node[flowbox,below=of vel]   (int)   {Integrate one step: \code{step\_fn}\\[1pt]\footnotesize Euler\,/\,RK2\,/\,RK4\,/\,RK45 (mobile wrapper if \code{SURFACED})};
+  \node[flowbox] (act)   {Activate due releases \& \code{init\_particles}\\[1pt]\footnotesize baseline, \code{activate\_released}, \code{InitStep}};
+  \node[flowbox,below=of act]   (vel)   {Velocity payload \& Stage~2 \code{update\_state}\\[1pt]\footnotesize bracket, cache; \code{expire\_aged}; passive samples, \code{UpdateStep}};
+  \node[flowbox,below=of vel]   (int)   {Integrate one step: \code{step\_fn}\\[1pt]\footnotesize Euler\,/\,RK2\,/\,RK4\,/\,RK45 (generic RK driver, locks, or pure ice)};
   \node[flowbox,below=of int]   (col)   {Vertical column step (3-D modules)\\[1pt]\footnotesize \code{ColumnStep}: $A_z$ kick, \code{vertical\_velocity}, boundary outcomes};
   \node[flowbox,below=of col]   (fold)  {Periodic fold (if set)};
   \node[flowbox,below=of fold]  (beach) {Beaching hook (if enabled)};
-  \node[flowbox,below=of beach] (post)  {Post-step hook \& status resolver\\[1pt]\footnotesize \code{PostStep} proposals (3-D), then \code{resolve\_state}};
+  \node[flowbox,below=of beach] (post)  {Post-step, resolver \& \code{post\_resolve}\\[1pt]\footnotesize \code{PostStep} (2-D/3-D), \code{resolve\_state}, \code{ResolveStep}};
   \node[flowbox,below=of post]  (clock) {Advance clock\\[1pt]\footnotesize interpolated mode: $t\leftarrow t+\tdir\,\dt$};
-  \node[flowbox,below=of clock] (stat)  {In-run statistics (if set)\\[1pt]\footnotesize state before $\to$ state after};
+  \node[flowbox,below=of clock] (stat)  {In-run statistics (if set)\\[1pt]\footnotesize state before $\to$ state after (incl.\ dynamic weights)};
   \node[flowbox,below=of stat]  (rec)   {Record \& checkpoint\\[1pt]\footnotesize global step $g$: $(g{+}1)$ multiple of the cadence};
 
   \draw[flowarrow] (act)--(vel);
@@ -185,31 +189,42 @@ time loop is \fn{run\_single\_realization} (\srcfile{tracking.py}).}
     \phantom{9.\ }\emph{when the column step is active)}};
   \draw[-{Stealth[length=4pt]},gray] (sub.west) -- (int.east);
 \end{tikzpicture}
-\caption{The per-step pipeline executed by \fn{run\_single\_realization}. The main loop (left) activates any
-particles whose release time has arrived (running module \code{init\_particles} kernels on newly released
-particles, then \code{expire\_aged} when \conf{time.max\_age\_days} is set), assembles the velocity for the
-step, integrates, runs the optional vertical column step, folds mobile particles back into periodic windows,
-applies the optional beaching hook, runs any module \code{post\_step} kernels and the status resolver,
-advances the clock, hands the states before and after the step to the optional in-run statistics, and records
-and checkpoints at the configured cadence. The side panel lists the operations performed for each particle
-inside the integration step; stages marked \emph{(3-D)} are present only in three-dimensional runs.}
+\caption{The per-step pipeline executed by \fn{run\_single\_realization}. The main loop (left) captures the
+step-start baseline when needed, activates due releases (running module \code{init\_particles} kernels),
+assembles the velocity payload, retires particles at their maximum age (\code{expire\_aged}), runs Stage~2 passive sampling and \code{update\_state}
+kernels, evaluates any state-kind \code{velocity\_lock} and integrates (through the generic RK driver or
+pure-ice kernel when required), runs the optional vertical column step, folds mobile particles back into
+periodic windows, applies the optional beaching hook, runs any 2-D or 3-D \code{post\_step} kernels, the status
+resolver, and Stage~7b \code{post\_resolve} kernels, advances the clock, hands the states before and after the
+step to the optional in-run statistics, and records and checkpoints at the configured cadence. The side panel
+lists the operations performed for each particle inside the integration step; stages marked \emph{(3-D)} are
+present only in three-dimensional runs.}
 \label{fig:pipeline}
 \end{figure}
 
 At each step the engine performs the sequence shown in \cref{fig:pipeline}. It first activates any particles
 whose scheduled release time has arrived, so that they are advected during the same step
 (\cref{ch:lifecycle}); in a run whose modules declare \code{init\_particles} kernels, \fn{InitStep} assigns
-those newly activated particles their initial property values (particles already released at global step~0 are
+those newly activated particles their initial property values and, for a module writing \code{status.initial},
+their initial status and reason (particles already released at global step~0 are
 initialized once before the loop on a fresh start, and resumed runs keep the values loaded from the restart).
-When \conf{time.max\_age\_days} is set, \fn{expire\_aged} then retires particles whose maximum age has been
-reached before the integrator runs (\cref{sec:life-maxage}). The loop next assembles the velocity payload for the step: the stored snapshots that bracket
+The loop next assembles the velocity payload for the step: the stored snapshots that bracket
 the current time are identified, the reconstruction stencil is resolved (two snapshots for linear
 reconstruction, four for monotone piecewise-cubic), the snapshots are taken from the cache or read, and the
 step receives either a snapshot or a lazy view that blends a field only when it is read, together with the
 target snapshot for the Runge--Kutta stages (\cref{sec:temp-linear,sec:input-payload}). On a sigma mesh the
-surface elevation at the start and the end of the step is supplied as well (\cref{sec:vert-sigma-step}). The
+surface elevation at the start and the end of the step is supplied as well (\cref{sec:vert-sigma-step}).
+When \conf{time.max\_age\_days} is set, \fn{expire\_aged} then retires the particles whose maximum age has been
+reached (\cref{sec:life-maxage}). When configured modules read passive forcing fields or declare \code{update\_state} kernels, Stage~2 next
+samples the step-start passive fields (from auxiliary streams or the primary dataset, held over the step) and
+executes \fn{UpdateStep} before integration; if a state-kind \code{velocity\_lock} kernel is active,
+\fn{LockStep} computes its per-particle lock and diffusivity-scale flags from the step-start state
+(\cref{sec:mod-hooks}). The
 integration step is invoked once --- through the mobile-set wrapper \fn{\_step\_mobile} when configured modules
-declare \code{SURFACED}, so that surfaced particles drift horizontally at $\depx=0$ --- and the operations it
+declare \code{SURFACED}, so that surfaced particles drift horizontally at $\depx=0$; through the
+generic Runge--Kutta driver when \code{velocity\_add} or \code{velocity\_lock} kernels are active
+(\cref{sec:surf-rkdriver}), restoring any suppressed horizontal diffusion kick afterwards; or through the
+concentration-masked pure-ice stepper in pure sea-ice mode (\cref{sec:ice-pure-step}) --- and the operations it
 performs for each particle are listed in the side panel of \cref{fig:pipeline} and are the subject of
 \crefrange{ch:localization}{ch:integration}. In a three-dimensional run whose physics modules activate the
 vertical column step and give it work (at least one \code{vertical\_velocity} kernel or the vertical $A_z$
@@ -218,22 +233,27 @@ from \code{step\_fn}, advances \code{ALIVE} particles through $N_{\mathrm{sub}}$
 summed module vertical velocities, and records any surface or bed boundary outcome as a status proposal
 (\cref{sec:mod-column}). Mobile particles that left
 a periodic window are folded back, and if beaching is enabled a post-step hook evaluates the stranding and
-resuspension criteria (\cref{ch:lifecycle}). In a three-dimensional run with module \code{post\_step} kernels
-(such as buoyancy surface re-entrainment), \fn{PostStep} next evaluates those kernels on non-terminal,
-non-dormant particles at their post-fold column bounds, and \fn{resolve\_state} settles the column step's and
+resuspension criteria (\cref{ch:lifecycle}). In a two- or three-dimensional run with module \code{post\_step} kernels
+(such as buoyancy surface re-entrainment, sea-ice rules, super-individual retirement, or oil entrainment),
+\fn{PostStep} next evaluates those kernels on non-terminal,
+non-dormant particles (with post-fold column bounds in 3-D and end-of-step ice evaluations where configured),
+and \fn{resolve\_state} settles the column step's and
 \code{post\_step}'s status proposals against the post-hook state (\cref{sec:mod-statuses}). Without proposals
-the resolver returns the state unchanged. In the interpolated mode the clock advances by $\tdir\,\dt$; in the
+the resolver returns the state unchanged. Stage~7b (\fn{ResolveStep}) then runs any \code{post\_resolve}
+kernels on non-terminal particles against the pre-activation baseline to book outcome counters and diagnostics
+(\cref{sec:mod-hooks}). In the interpolated mode the clock advances by $\tdir\,\dt$; in the
 discrete mode the snapshot index advances by $\tdir$, one record forward or backward. With a \conf{statistics}
 section the statistics then receive the state before the step --- taken after the release activation and
 before \fn{expire\_aged} --- and the
-state after the fold, the beaching hook and status resolution, together with the global step index (and, when any item samples
-forcing quantities, a read-only record of the step's start and end forcing brackets), and accumulate from them
+state after the fold, the beaching hook, status resolution and \code{post\_resolve}, together with the global step index (and, when any item samples
+forcing quantities, a read-only record of the step's start and end forcing brackets; dynamic weights are
+re-quantised from the configured module property before accumulation), and accumulate from them
 without changing either (\cref{ch:stats}). The state is recorded, and checkpointed, after every step
 whose global index $g$ satisfies that $g+1$ is a multiple of \conf{output\_freq}, respectively
 \conf{checkpoint\_freq}, so that a resumed run records the same steps as an uninterrupted one
 (\cref{ch:output}); one more checkpoint follows the last executed step. A record is labelled with the time at
 the end of its step, samples the requested scalars at that time, un-rotates positions and velocities to
-geographic coordinates, writes the rows of not-yet-released particles (and hidden expired particles) as missing values, includes any written float module properties wherever the position is finite, and writes the
+geographic coordinates, writes the rows of not-yet-released particles (and hidden expired particles) as missing values, includes any written record-scope module properties (float or integer) wherever the position is finite, updates any one-dimensional per-trajectory summary properties at checkpoints and run end, and writes the
 velocity as missing wherever the particle did not move with that component through the whole step.
 
 The boundary conditions are applied inside the step, immediately after the position is advanced. The
@@ -251,8 +271,10 @@ standalone restart beside the store (\cref{sec:stats-store,sec:stats-restart}).
 
 \codeanchor{The step sequence is the loop body of \fn{run\_single\_realization}
 (\srcfile{tracking.py}); the per-particle operations are implemented in the
-integration kernels of \srcfile{numerics/integrators.py}; the module hooks are \fn{InitStep}, \fn{ColumnStep}
-and \fn{PostStep} (\srcfile{engine/column.py}), status resolution is \fn{resolve\_state}
+integration kernels of \srcfile{numerics/integrators.py}; the module hooks are \fn{InitStep}, \fn{UpdateStep}, \fn{LockStep}, \fn{FieldLock}, \fn{ColumnStep},
+\fn{PostStep} and \fn{ResolveStep} (\srcfile{engine/column.py}) together with \fn{VelocityTerms}
+(\srcfile{engine/velocity\_terms.py}) and \fn{generic\_step} (\srcfile{backends/numba/rk\_driver.py}),
+status resolution is \fn{resolve\_state}
 (\srcfile{engine/status.py}), and the statistics hook is \fn{StatisticsSet.update}
 (\srcfile{statistics/collection.py}).}
 
@@ -283,4 +305,7 @@ three-dimensional RK2 with node-layout barycentric velocities when the vertical 
 \conf{nearest} or \conf{barycentric}. An \emph{unfused} path performs the same operations as separate parallel
 passes over all particles and covers every other configuration. Where both exist they produce bit-for-bit
 identical trajectories, statuses and failure reasons under the default exact anchor guard
-(\conf{mesh.exact\_nearest}); the details are in \cref{ch:fused}.
+(\conf{mesh.exact\_nearest}); the details are in \cref{ch:fused}. When physics modules add horizontal velocity
+terms or a velocity lock, the fixed-step integrators dispatch instead through the generic Runge--Kutta
+driver (\cref{sec:surf-rkdriver}), which mirrors ten fused twin families in contiguous particle blocks and
+falls back to unfused passes elsewhere.

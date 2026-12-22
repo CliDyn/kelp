@@ -8,10 +8,14 @@ own package, NumPy and the standard library.
 - :mod:`kelp.modules.buoyancy` -- settling and rising particles: a
   per-particle vertical speed ``w_sink`` set at release and the outcomes at
   the sea surface and the bed.
+- :mod:`kelp.modules.dvm` -- diel vertical migration: particles swim towards a
+  target depth band.
 - :mod:`kelp.modules.sea_ice` -- particles carried by sea ice.  Pure ice: the
   end of the ice after a number of ice-free step ends, optional LANDFAST
   anchoring at the coast and an optional year class.  Two-state: particles of
   an ocean run that freeze into the ice, move with it and are released.
+- :mod:`kelp.modules.windage` -- the direct wind drag on floating objects.
+- :mod:`kelp.modules.stokes` -- the Stokes drift of surface waves.
 - :mod:`kelp.modules.bgc_traits` -- super-individuals: a number of individuals
   per particle that decays by mortality along the path, optionally scaled with
   temperature, and optional retirement below a threshold.

@@ -132,7 +132,9 @@ DAY, HOUR = 86400.0, 3600.0
 MAX_BGC_INTERVAL_S = 432000.0
 DEFAULT_LAYER_FRACTION = 0.5
 #: the ``units`` attributes known without a key -> the factor to mmol m-3
-CONC_UNITS = MappingProxyType({"mmol/m3": 1.0, "mmol m-3": 1.0, "mol/m3": 1e3, "mol m-3": 1e3})
+CONC_UNITS = MappingProxyType({"mmol/m3": 1.0, "mmol m-3": 1.0, "mmol m**-3": 1.0,
+                               "mmol m^-3": 1.0, "mol/m3": 1e3, "mol m-3": 1e3, "mol m**-3": 1e3,
+                               "mol m^-3": 1e3})
 #: din_units -> the factor to mmol m-3
 EXPLICIT_CONC = MappingProxyType({"mmol_m3": 1.0, "mol_m3": 1e3})
 #: the stream name of the run's own output

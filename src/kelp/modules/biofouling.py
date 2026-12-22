@@ -539,9 +539,13 @@ DEFAULT_LAYER_FRACTION = 0.5
 #: (radius, limit): the longest outer step (s) without a warning for a sphere larger than radius (m)
 OUTER_STEP_LIMITS = ((1e-4, 120.0), (1e-5, 600.0), (0.0, 3600.0))
 #: the ``units`` attributes known without a key -> the factor to mmol m-3
-CONC_UNITS = MappingProxyType({"mmol/m3": 1.0, "mmol m-3": 1.0, "mol/m3": 1e3, "mol m-3": 1e3})
+CONC_UNITS = MappingProxyType({"mmol/m3": 1.0, "mmol m-3": 1.0, "mmol m**-3": 1.0,
+                               "mmol m^-3": 1.0, "mol/m3": 1e3, "mol m-3": 1e3, "mol m**-3": 1e3,
+                               "mol m^-3": 1e3})
 #: the ``units`` attributes known without a key -> the factor to mmol m-3 s-1
-RATE_UNITS = MappingProxyType({"molC/m3/s": 1e3, "mol/m3/s": 1e3, "mmol/m3/s": 1.0})
+RATE_UNITS = MappingProxyType({"molC/m3/s": 1e3, "mol/m3/s": 1e3, "mol m-3 s-1": 1e3,
+                               "mol m**-3 s**-1": 1e3, "mmol/m3/s": 1.0, "mmol m-3 s-1": 1.0,
+                               "mmol m**-3 s**-1": 1.0})
 #: algae_units -> the factor to mmol m-3
 EXPLICIT_CONC = MappingProxyType({"mmol_m3": 1.0, "mol_m3": 1e3})
 #: npp_units -> the factor to mmol m-3 s-1

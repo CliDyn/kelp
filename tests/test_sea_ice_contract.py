@@ -148,9 +148,11 @@ def test_other_field_requirements_refused(sandbox, fields):
         registry.resolve_modules({"f": {}}, _good())
     bad = fields[-1]
     if bad.stream != "primary":
-        assert str(exc.value) == (f"modules.f: field requirement {bad!r} requires "
-                                  f"data.aux_streams.{bad.stream}, which the configuration "
-                                  "does not have")
+        roles = {"aux": "roles 'u', 'v', 'a_ice'", "ocean": "role 'temp'"}[bad.stream]
+        assert str(exc.value) == (f"modules.f: the configuration has no "
+                                  f"data.aux_streams.{bad.stream}, from which the module reads "
+                                  f"the {roles}; valid: add that stream entry "
+                                  "(configured: none)")
         return
     assert str(exc.value) == (f"modules.f: field requirement {bad!r} arrives in a later "
                               "version of KELP")

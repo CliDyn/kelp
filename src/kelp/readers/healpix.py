@@ -341,7 +341,9 @@ def build_healpix_dual_mesh(nside: int, *,
                   "n_quads": int(rows.shape[0]) - n_triangles,
                   "healpix_nside": nside,
                   "healpix_npix": npix,
-                  "healpix_order": "nest"},
+                  "healpix_order": "nest",
+                  # read_scalar_fields fills every 3-D scalar downward
+                  "scalars_filled_down": True},
         **kw)
     # Stash the pixel mapping for the reader-side data compaction
     # (node i carries pixel _healpix_node_pix[i], NEST at _healpix_nside).
@@ -551,16 +553,17 @@ def build_healpix_pixel_mesh(nside: int, *,
     n2e, n2e_count = build_node_to_elems(n_nodes, elem_nodes)
     # Thin-corner diagnostic (2026-08 review): a corner with < 3 incident
     # wet pixels (isolated cells, 1-2-pixel-wide channels) gives the
-    # default 'leastsq' interpolation a SINGULAR plane-fit stencil — a
-    # particle whose nearest corner is thin dies as an interpolation
-    # failure.  'edge_leastsq' stays well-posed there (mirror ghosts).
+    # default 'leastsq' interpolation a SINGULAR plane-fit stencil; the
+    # velocity there is that of the containing pixel, constant in the
+    # pixel.  'edge_leastsq' stays well-posed there (mirror ghosts).
     n_thin = int((n2e_count < 3).sum())
     if n_thin:
         warnings.warn(
             f"healpix pixel mesh '{name}': {n_thin} corner node(s) have "
             "< 3 incident wet pixels (isolated cells / narrow channels) — "
-            "uv_interp 'leastsq' has a singular stencil at those corners "
-            "and kills particles there; use 'edge_leastsq' for "
+            "uv_interp 'leastsq' cannot fit a plane at those corners and "
+            "takes the velocity of the containing pixel there; "
+            "'edge_leastsq' turns the flow along the coast and suits "
             "coastal-heavy domains.",
             RuntimeWarning, stacklevel=2)
     sigma = (np.abs(np.asarray(z_levels, dtype=np.float64))
@@ -577,6 +580,7 @@ def build_healpix_pixel_mesh(nside: int, *,
                   "healpix_nside": nside,
                   "healpix_npix": npix,
                   "healpix_order": "nest",
+                  "scalars_filled_down": True,
                   "healpix_geometry": "pixel",
                   "healpix_elem_pix": wet_pix,
                   "healpix_thin_corners": n_thin,

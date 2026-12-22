@@ -180,15 +180,15 @@ def test_restarted_step_count_shows(tmp_path, monkeypatch, cloud):
 
 
 def test_forced_flag_is_not_checkpointed(cloud):
-    """The checkpoint holds every property of the module but ``ice_forced``, which each step
-    writes before it reads it.
+    """The checkpoint holds every property of the module but ``ice_forced`` and
+    ``ice_deferred``, which each step writes before it reads them.
 
-    Red when: ``ice_forced`` is declared with ``restart=True``."""
+    Red when: one of them is declared with ``restart=True``."""
     held = rh.read_store(cloud.folder / "out_stats_restart.nc")[1]
     names = {n[len("restart_extra_"):] for n in held if n.startswith("restart_extra_")}
     assert {"ice_res_steps", "ice_entry_streak", "ice_free_streak", "landfast_streak",
             "release_streak", *COUNTS} <= names
-    assert not any("ice_forced" == n for n in names)
+    assert not {"ice_forced", "ice_deferred"} & names
 
 
 @pytest.mark.filterwarnings("ignore:sharded runs reproduce")

@@ -11,7 +11,7 @@ the isolume band of Richards et al. (1996, Eqs. 9-10) with a deadband.
 
 Parse refusals are tested through ``load_config`` on a YAML config, ``kelp info`` and ``kelp
 run`` (each raises the ``ValueError``); preflight refusals through ``run_tracking`` (no
-output) and ``kelp info`` (``error: modules:``, exit 1).  Only synthetic data written into
+output) and ``kelp info`` (``error: modules.dvm:``, exit 1).  Only synthetic data written into
 ``tmp_path``.  Each test names in its docstring the mutant of the source that turns it red.
 """
 from __future__ import annotations
@@ -417,6 +417,64 @@ def test_isolume_band_rows():
     assert abs(dvm.richards_tau(-1.0, 1e-6, 1e-3) - 1e-6) < 1e-9
 
 
+def test_twilight_of_the_solar_light():
+    """The clear-sky light falls through the twilight as measured: with 1.2e5 lux at the zenith
+    and no night light, 2-5.2 lux at -6 degrees (3.5-2 lux in the Glossary of Meteorology, 5.2
+    lux measured by others) and 0.008 lux at -12 degrees, both within a factor of 1.3; ``sin h``
+    within 1 % above 5 degrees; the night value ``i_s = 1e-6`` within 1 % from -15 degrees down;
+    never a jump: at the equator (15 degrees an hour) the depth of an isolume moves by less than
+    70 m in 10 minutes at ``k = 0.04`` 1/m (187 m with ``richards_tau`` at ``eps = 1e-6``).  With ``eps`` above 0 the light is that of
+    ``richards_tau`` bit for bit.  Mutants: the twilight falling twice as slowly -> red (the
+    lux); ``richards_tau`` with ``eps = 1e-3`` or ``1e-6`` in its place -> red (the lux);
+    ``eps`` not read -> red (the last lines)."""
+    def tau(h, i_s=1e-6, eps=0.0):
+        return dvm.solar_tau(math.sin(math.radians(h)), i_s, eps)
+    assert 2.0 / 1.3 < 1.2e5 * tau(-6.0, 0.0) < 5.2 * 1.3
+    assert 0.008 / 1.3 < 1.2e5 * tau(-12.0, 0.0) < 0.008 * 1.3
+    for h in (5.0, 20.0, 60.0, 90.0):
+        assert abs(tau(h) / math.sin(math.radians(h)) - 1.0) < 0.01, h
+    for h in (-15.0, -18.0, -30.0, -90.0):
+        assert 1e-6 <= tau(h) < 1.01e-6, h
+    depth = [math.log(tau(0.25 * i)) / 0.04 for i in range(-120, 121)]
+    assert (np.diff(depth) >= 0.0).all()
+    assert max(b - a for a, b in zip(depth, depth[10:])) < 70.0
+    for h in (-90.0, -12.0, 0.0, 45.0):
+        s = math.sin(math.radians(h))
+        assert dvm.solar_tau(s, 1e-6, 1e-3) == dvm.richards_tau(s, 1e-6, 1e-3)
+
+
+def test_night_at_the_equator_is_night(tmp_path):
+    """An animal that follows 1e-6 of the zenith light (about half the full moon) at the
+    equator, equinox, swimming at 5 cm/s with ``k_c = 0.06`` 1/m: in the upper metre from an hour
+    after sunset to an hour before sunrise, below 100 m from 8 to 16 h local time.  The log lines
+    name ``i_s``, the twilight and the depths of the isolume; with ``epsilon: 1e-3`` they name
+    ``epsilon``.  Mutants: ``eps = 1e-3`` in the kernel call, the former default -> red (91 m at
+    20 h); the notes left out -> red."""
+    n0 = _n_at("2010-03-21T12:00:00")
+    z, track = 50.0, {}
+    for i in range(24 * 6 * 2):
+        t = i * 600.0
+        for j in range(12):
+            z += 50.0 * dvm.w_isolume(z, 50.0, 0.0, 300.0, 0.0, 0.0, n0 + (t + 50.0 * j) / 86400.0,
+                                      0.05, 0.05, 1e-3, 1000.0, 1e-6, 0.0, 0.06, 0.0, 0.0, 1e9)
+        track[12.0 + (t + 600.0) / 3600.0] = z
+    # sunset at 18:07 and sunrise at 06:07 (the equation of time is 7 minutes)
+    night = [v for h, v in track.items() if 19.2 <= h <= 29.0]
+    assert len(night) > 55 and max(night) < 1.0, max(night)
+    assert min(v for h, v in track.items() if 32.0 <= h <= 40.0) > 100.0
+    for eps, words in (({}, "falling by a factor e per 0.017 of sin h in the twilight"),
+                       ({"epsilon": 1e-3}, "smoothed at the horizon with epsilon 0.001")):
+        section = {"rule": "isolume", "w_down": 0.05, "i_pref": 1e-3,
+                   "light": {"source": "solar", "i_zen": 1000.0, **eps},
+                   "attenuation": {"kind": "constant", "k_c": 0.06}}
+        got, _ = _preflight(tmp_path, {"dvm": section})
+        out = [x for x in got.plan.lines if x.startswith("  modules.dvm:       ")]
+        assert out[0] == ("  modules.dvm:       light solar: i_zen 1000, night fraction i_s 1e-06, "
+                          + words)
+        assert out[1].endswith("1 m at -12 and 0 m at -18 degrees" if not eps else
+                               "114 m at -12 and 105 m at -18 degrees"), out
+
+
 # ---------------------------------------------------------------------------
 # 3. the configuration
 # ---------------------------------------------------------------------------
@@ -519,7 +577,7 @@ def test_config_refusals(name, build, message, tmp_path):
 
 def test_config_canonical(tmp_path):
     """Each rule's canonical config fills its defaults (``w_up = w_down``, ``h_c = 0``,
-    ``dt_switch = 600``, ``i_s = 1e-6``, ``epsilon = 1e-3``, ``attenuation = {kind: constant,
+    ``dt_switch = 600``, ``i_s = 1e-6``, ``epsilon`` not set, ``attenuation = {kind: constant,
     k_c: 0.04}``, ``deadband = 0``, ``z_min = 0``, ``z_max = None``), as JSON values (floats,
     lists); ``w_down`` alone sets ``w_up`` and ``w_up`` alone sets ``w_down``; ``attenuation``
     null or without ``k_c`` takes the defaults; reverse migration (a day band above the night
@@ -540,7 +598,7 @@ def test_config_canonical(tmp_path):
     assert (got["w_down"], got["w_up"]) == (0.03, 0.03)
     assert canonical({**ISOLUME, "w_down": 0.004}, "c.yaml") == {
         "rule": "isolume", "w_down": 0.004, "w_up": 0.004, "i_pref": 5.0e-3,
-        "light": {"source": "solar", "i_zen": 1.0, "i_s": 1.0e-6, "epsilon": 1.0e-3},
+        "light": {"source": "solar", "i_zen": 1.0, "i_s": 1.0e-6, "epsilon": None},
         "attenuation": {"kind": "constant", "k_c": 0.04}, "deadband": 0.0, "z_min": 0.0,
         "z_max": None, "dt_switch": 600.0}
     for attenuation in (None, {"kind": "constant"}, {"k_c": 0.04}):
@@ -800,7 +858,7 @@ def test_calendar_refusals(rule, axis, tmp_path, capsys):
     assert sorted(p.name for p in (tmp_path / "run").iterdir()) == ["config.yaml", "seeds.dat"]
     rc, out, err = _info(cfg, capsys)
     assert rc == 1, (out, err)
-    assert err.strip() == f"error: modules: {want}", err
+    assert err.strip() == f"error: {want}", err
 
 
 # ---------------------------------------------------------------------------

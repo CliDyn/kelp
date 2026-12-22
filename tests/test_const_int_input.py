@@ -81,7 +81,7 @@ def test_const_int_refusals(tmp_path, settings, text):
     cfg = _config(tmp_path, **settings)
     want = f"modules.const_int_probe: kernel cip_kernel: {text}"
     # ``kelp info`` first: it never starts a loop of ``2**53`` passes
-    assert info_error(cfg) == f"modules: {want}"
+    assert info_error(cfg) == want
     with pytest.raises(ValueError) as exc:
         _run(cfg)
     assert str(exc.value) == want

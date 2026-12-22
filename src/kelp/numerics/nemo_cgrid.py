@@ -402,6 +402,18 @@ def _cell_thickness(mesh, e, ok, k):
     return k, e3
 
 
+def cell_floor(mesh, e, ok):
+    """Floor (m) of the T cell ``e`` (``ok``: found): the depth of the fractional
+    level coordinate ``s = nlev``, at and below which the velocity is zero; 0 in a
+    dry cell, NaN where no cell was found."""
+    ok = np.asarray(ok, dtype=bool)
+    e = np.where(ok, e, 0)
+    nl = np.asarray(mesh._nemo_cgrid_nlev, dtype=np.int64)[e]
+    k, e3 = _cell_thickness(mesh, e, ok, np.maximum(nl - 1, 0))
+    floor = np.asarray(mesh._nemo_cgrid_zw, dtype=np.float64)[k] + e3
+    return np.where(ok, np.where(nl > 0, floor, 0.0), np.nan).astype(np.float64)
+
+
 def _level_coord(mesh, e, ok, z=None, s=None):
     """Metres <-> fractional level in the cell ``e`` (``ok``: found):
     ``z -> s`` (given ``z``) or ``s -> z`` (given ``s``), measured with the

@@ -100,7 +100,7 @@ from ..readers import (_open_run_dataset, _prepare_dataset, _record_time_mode,
 from ..core.config import resolve_n_steps
 from ..core.release import resolve_max_age_steps
 from ..numerics.integrators import _sigma_col_H, _sigma_stage_field
-from ..numerics.nemo_cgrid import _cell_thickness
+from ..numerics.nemo_cgrid import cell_floor
 from ..tracking import (_apply_periodic_wrap, _build_vel_payload, _check_discrete_dt,
                         _check_uv_vertical_option, _eta_at_time, _index_to_sim_time,
                         _maybe_rotate_seeds, _probe_scalars, _refuse_beaching_inputs,
@@ -613,15 +613,8 @@ class FlowSampler:
                                      include_dormant=True)
         nn = find_nearest_nodes(mesh, state.lon, state.lat)
         if getattr(mesh, "_nemo_cgrid", False):
-            # the floor of the containing T cell: s = nlev on the run's level
-            # coordinate (nemo_cgrid._level_coord, the velocity is zero for s >= nlev)
-            e, ok = find_containing_elements(mesh, state.lon, state.lat, nn)
-            ok = np.asarray(ok, dtype=bool)
-            e = np.where(ok, e, 0)
-            nl = np.asarray(mesh._nemo_cgrid_nlev, dtype=np.int64)[e]
-            k, e3 = _cell_thickness(mesh, e, ok, np.maximum(nl - 1, 0))
-            floor = np.asarray(mesh._nemo_cgrid_zw, dtype=np.float64)[k] + e3
-            return np.where(ok, np.where(nl > 0, floor, 0.0), np.nan).astype(np.float64)
+            # the floor of the containing T cell
+            return cell_floor(mesh, *find_containing_elements(mesh, state.lon, state.lat, nn))
         if self._sigma:
             # the column the run's sigma step clamps a particle to, at the instant
             snap = self._bracket(r, t).a

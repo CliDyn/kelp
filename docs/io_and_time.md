@@ -145,6 +145,30 @@ Two newer capabilities extend the directory case:
   levels `nlevels` or `zbar_e_bottom` (and `ulevels`), both loaders declare
   each element's bed and last wet layer in `mesh.metadata` — what
   `mode.uv_vertical: linear` needs on element u/v (`vertical.md` §2.1).
+- **Missing values below the bed are fine.** FESOM2 writes zeros below the last
+  wet layer; many stores made from its output hold a fill value there, which is
+  read as NaN. KELP reads both the same way: below the last wet layer of a node
+  or an element (and in the ice above a cavity) a missing `u`, `v` or `w` counts
+  as zero, so the two stores give the same run bit for bit. For `w` this starts
+  at the bed itself, the lower interface of the last wet layer. The wet layers
+  come from the mesh file: `nlevels_nod2D` for node velocities and `w`,
+  `nlevels` or `zbar_e_bottom` for element velocities, `ulevels_nod2D` and
+  `ulevels` under ice shelves.
+  - A value missing **inside the water** is never replaced. The run stops at the
+    read of that record with a message that names the variable, the time of the
+    record, the number of nodes or elements and the first of them. Fill the gap
+    in the file or leave the record out.
+  - Without `nlevels_nod2D` a node is as deep as the deepest element around it,
+    and without `nlevels` too its last wet layer is the deepest one whose
+    mid-depth lies above its bed (`zbar_n_bottom`; a bottom cell the bed cuts
+    below its middle is water, as in FESOM2). An element without levels and bed
+    ends at the latest with the shallowest of its nodes. Where this is
+    not enough to place a missing value, the run is refused in the same way and
+    the message says which variable the mesh file lacks; use the run's full
+    `fesom.mesh.diag.nc`, or extract the region again.
+  - A velocity without a vertical dimension (one level, sea ice) is taken as it
+    is stored: nothing in the file tells its depth. If one level is cut out for a
+    2-D run, keep the vertical dimension and its depth coordinate.
 
 NEMO (`mesh.type: nemo`) has its own file rules (the grid_T token swap,
 `ncinput_u`/`ncinput_v`, globs and lists per grid): `nemo.md` §3 and
@@ -243,7 +267,7 @@ accepted while small cumulative drift is refused; a resumed run is checked on
 the start record and the boundaries of the uncut run; see `sea_ice.md` §3).
 In temporal-interpolation mode RK2, RK4 and RK45 refuse a `dt` that does not
 put every record the run reaches on the step grid (`readers._check_step_grid`,
-shared with `kelp info` for pure-ice runs via `readers.refuse_step_grid_starts`;
+shared with `kelp info` via `readers.refuse_step_grid_starts`;
 a step that straddled a snapshot ran on a steady velocity), and a step that
 reaches a snapshot to within `1e-5·dt`, the roundoff of the run clock, ends
 exactly on it and sets the clock to it (`time_integration.md`).
@@ -537,9 +561,9 @@ axis.
 | `lon` | `(trajectory, time)` | float64 | always | `standard_name = "longitude"`, `units = "degrees_east"`; fill NaN |
 | `lat` | `(trajectory, time)` | float64 | always | `standard_name = "latitude"`, `units = "degrees_north"`; fill NaN |
 | `z` | `(trajectory, time)` | float64 | always | `standard_name = "depth"`, `units = "m"`, `positive = "down"`; 0 in 2-D; fill NaN |
-| `status` | `(trajectory, time)` | int32 | always | `flag_values = 1 2 3 4`, `flag_meanings = "alive beached outside not_released"`, `coordinates = "lat lon z"`; with `time.max_age_days`, `5` (`expired`) is added; in a run whose modules declare `surfaced` (`6`), `settled` (`7`) or `retired` (`8`), `flag_values` and `flag_meanings` list exactly the run's declared codes in sorted order (`TrajectoryWriter.declare_statuses`) |
-| `failure_reason` | `(trajectory, time)` | int8 | `mode.track_failure_reason: true`, or when the run's modules need failure reasons | `flag_values = 0 … 4` (`none interpolation_failed out_of_bounds surface_hit bottom_hit`), plus any codes in 5–11 declared by the run's modules in sorted order (`TrajectoryWriter.declare_reasons`, e.g. `5` `ice_absent`, `9` `landfast`, and `11` `frozen_in` for `modules.sea_ice`), `coordinates = "lat lon z"`; fill 0 (none) in Zarr, while NetCDF omits `_FillValue` and writes explicit zeros so xarray does not mask `NONE` (0) |
-| `vel_u`, `vel_v` | `(trajectory, time)` | float64 | when a record carries velocities (from the first record of a tracking run) | `units = "m s-1"`, a `comment` on their meaning (§5.4), no `coordinates`; fill NaN |
+| `status` | `(trajectory, time)` | int32 | always | `flag_values = 1 2 3 4`, `flag_meanings = "alive beached outside not_released"` (`outside`: left the ocean mesh, or left the area of a forcing file its drift needs, `surface_drift.md` §4.1), `coordinates = "lat lon z"`; with `time.max_age_days`, `5` (`expired`) is added; in a run whose modules declare `surfaced` (`6`), `settled` (`7`) or `retired` (`8`), `flag_values` and `flag_meanings` list exactly the run's declared codes in sorted order (`TrajectoryWriter.declare_statuses`) |
+| `failure_reason` | `(trajectory, time)` | int8 | `mode.track_failure_reason: true`, or when the run's modules need failure reasons | `flag_values = 0 … 4` (`none interpolation_failed out_of_bounds surface_hit bottom_hit`), plus any codes in 5–11 declared by the run's modules in sorted order (`TrajectoryWriter.declare_reasons`, e.g. `5` `ice_absent`, `9` `landfast`, and `11` `frozen_in` for `modules.sea_ice`), `coordinates = "lat lon z"`; `long_name` is `particle failure reason`, and `reason of the particle's status` in a run whose modules declare `surfaced`, `settled` or `retired` (there a reason need not be a failure: `settled` has `bottom_hit`); fill 0 (none) in Zarr, while NetCDF omits `_FillValue` and writes explicit zeros so xarray does not mask `NONE` (0) |
+| `vel_u`, `vel_v` | `(trajectory, time)` | float64 | when a record carries velocities (from the first record of a tracking run) | `units = "m s-1"`, a `long_name` that says what they hold in this run and a `comment` on the instant (§5.4), no `coordinates`; fill NaN |
 | `vel_w` | `(trajectory, time)` | float64 | 3-D runs only | as `vel_u`; positive down |
 | sampled fields (`temp`, …) | `(trajectory, time)` | float64 | `mode.sample_vars` | the source variable's `units` and `long_name`, `coordinates = "lat lon z"`, a `comment` on the sampling instant (§5.5); fill NaN |
 | module properties (`w_sink`, …) | `(trajectory, time)` | float64 | when a configured module declares a record-scope float property with `to_write=True` (the default; e.g. `w_sink` from `modules.buoyancy`) | the spec's `units`, `standard_name` and `long_name` when set, `comment = "per-particle module property"`, `coordinates = "lat lon z"`; fill NaN; declared up front (`TrajectoryWriter.declare_properties`) and masked to NaN for dormant and hidden-expired rows by `mask_dormant_for_record` (§5.5) |
@@ -771,10 +795,27 @@ have no `coordinates` attribute. `vel_u` and
 `vel_v` are east and north components in m/s, un-rotated to geographic on a
 rotated mesh. `vel_w` is the depth rate in m/s, positive down; on a sigma mesh
 it is the dia-sigma flux, positive down, not the rate of `z`
-(`vertical.md` §3). All three are FLOW velocities, with the same sign in
+(`vertical.md` §3). All three have the same sign in
 forward and backward runs: the integrators carry `time_dir` times the velocity
 (the direction the particle moves), and the record path removes that factor.
 Format 1 wrote the time-reversed value in backward runs.
+
+**What they hold.** Without physics modules, the velocity of the water. Modules change
+that, and the `long_name` says so:
+
+| run | `vel_u`, `vel_v` | `vel_w` |
+|---|---|---|
+| no module, or only modules without a velocity | the current | the vertical velocity of the water |
+| `windage`, `stokes`, `oil` | the velocity that moved the particle: **current plus windage plus Stokes drift** | the water |
+| `sea_ice` in `mode: two_state`, `oil` with `ice_ramp` | as above; in the ice the ice velocity (blended with it for oil) | the water |
+| `sea_ice` in `mode: pure` (2-D) | the ice velocity | — |
+| `buoyancy`, `biofouling`, `regulated_sinking`, `dvm`, `oil` in 3-D | the current (plus the terms above) | the water **without the particle's own sinking, rising or swimming speed** |
+
+So with 3 % windage in 10 m/s of wind, `vel_u` exceeds the current by 0.3 m/s; for the
+current alone run without the module, or sample the current. The particle's own vertical
+speed is a variable of its own where the module writes one (`w_sink`, `bf_w`, `rs_w`,
+`oil_w`; the `long_name` of `vel_w` names it): the depth changes by
+`vel_w` plus that speed, plus the vertical diffusion.
 
 **The NaN rule.** Each velocity component is written only where the particle
 moved with it **through the whole step**: `vel_u` and `vel_v` where the particle

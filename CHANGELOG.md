@@ -7,7 +7,156 @@ the tracker was developed privately from 2026-06.
 
 ## [Unreleased]
 
+### Changed
+
+- **Particles near a coast go on with `uv_interp: leastsq`** (the default) on element
+  velocities. Beside a coast node with one or two elements, where no plane can be
+  fitted, a particle used to end as `outside` (`interpolation_failed`), though it lay
+  in the water up to half a cell from the coast; now it takes the velocity of the
+  element that contains it. In a current along a straight coast every particle goes the
+  full way; in a channel two cells wide 5 of 100 particles end at the coast, 46 before.
+  The same rule holds for `Kh` on elements (`em` / `m1`). **Whose results change:** runs
+  on element velocities with `leastsq` (FESOM2 `u`/`v`, FESOM-C, HEALPix pixel meshes),
+  2-D and 3-D, with every integrator, and `em` / `m1` runs with `Kh` on elements. More
+  particles stay alive near coasts, and with `beaching.criteria: [on_failure]` fewer
+  strand there. A particle that did not end that way keeps its path bit for bit. The
+  velocity statistics find a value beside such a node where they counted the sample as
+  invalid. A run begun earlier can be resumed: the particles still alive follow the new
+  rule from there, those that had ended stay ended.
+- **`modules.dvm`, `light.source: solar`:** the clear-sky light falls through the
+  twilight as measured (by a factor e per 0.017 of `sin h`; 4 lux at -6 degrees
+  and 0.01 lux at -12 degrees for 1.2e5 lux at the zenith) down to the night
+  value `i_s`, so an animal that follows a dim isolume reaches the surface soon
+  after dusk. `light.epsilon` is not set by default; set, it takes the smoothing of
+  Richards et al. (1996), the former default with `1e-3`, bit for bit. The log
+  prints `i_s`, the form of the twilight and the depth of the isolume by the
+  height of the sun.
+- **`modules.oil`:** a run with entrainment prints at its end the smallest time scale
+  of the mixing into the water beside `dt`, and warns when more than 1 % of the
+  steps with mixing were longer than 0.3 of it, with the step to take (with `ice_ramp`
+  the scale is that under the ice, and there is none in full ice); the measured
+  error of the evaporation by `dt / tau` is in `docs/oil.md` §2.3;
+  `examples/config_oil_3d.yaml` runs with 60 s.
+- **An ice concentration without any ice** (a warm year, a summer start, a small
+  region) is accepted when the configuration declares its units: `units:` of the
+  role `conc` of the ice stream, `modules.sea_ice.conc_units` for pure ice. The
+  refusal without them names the setting.
+- **Messages.** Warnings of a run with modules are told once: a run issues them as
+  warnings, `kelp info` prints them as lines; the variables of a stream no module
+  reads are named in one sentence. New at the start: `bgc_traits` when particles can
+  surface, settle or strand and keep their weight there; `windage` in 3-D when
+  seeds lie below its reach or vertical diffusion mixes the particles down and no
+  module lifts them; `buoyancy` with `to_surfaced` that the vertical diffusion acts
+  no more on surfaced particles; a wind or wave file smaller than the ocean mesh, with
+  the seeds outside it. New at the end: the particles stopped because they left the
+  area of a stream, and the particles and weight of `bgc_traits` that stand still.
+- **Module interface:** `leg_summary` also gets the final `status`; the optional
+  `leg_monitor(dt)` observes the steps of a leg; `PreflightContext` has `statuses`
+  and `resuspension`.
+- A 3-D run with a negative release depth (depth is positive downward) is refused
+  before any output and by `kelp info`; it used to start those particles at the surface.
+  A run begun earlier continues from its checkpoint with a warning. 2-D runs are not
+  affected.
+- In runs whose modules declare `surfaced`, `settled` or `retired` the long name of
+  `failure_reason` in the trajectory file is "reason of the particle's status": a
+  particle that settled has a reason and no failure. Other runs keep the old text.
+- Generated drivers for physics modules are now fingerprinted from the
+  in-memory code objects, global/attribute values, closure cells, fixed
+  `ops_numba` roots, template roots, and library versions that Numba compiles
+  (`kelp.backends.numba.fingerprint`), never reading `.py` source files from
+  disk (bytecode-only modules are accepted; moving comments or lines keeps the
+  driver name; an array value enters with its dtype, shape, strides and
+  values, so another layout gives another driver; unhashable values,
+  `NamedTuple`s, object/structured/void NumPy
+  dtypes, foreign Numba registrations, and any Numba dispatcher outside `kelp.`
+  are refused). Before every compilation, `driver_gen.before_compile` re-walks
+  the kernels, refuses physics changed in memory since the build, and calls
+  `ops_numba.forget_compiled_physics()` to drop in-process compiled forms of
+  registered physics functions and `kelp.api.ops` overloads (`fori_loop`
+  included) so stale code is never linked or cached.
+- Generated drivers are now written beside the run rather than in the home
+  folder: `$KELP_GENERATED_DIR`, else `<run_folder>/kelp_generated` (the parent
+  of `data.output_path`, or of `statistics.output_path` when trajectories are
+  off or unset), else `$NUMBA_CACHE_DIR/kelp_generated`, else refused
+  (`RuntimeError`). Drivers are written only after every refusal and after the
+  resume check (`kelp.engine.column.build_drivers`); `clean_generated()` now
+  requires an explicit folder or `$KELP_GENERATED_DIR`.
+- The stochastic stranding and resuspension draws in `kelp.numerics.beaching`
+  are now evaluated by one compiled Numba kernel (`_bernoulli_draws`) with the
+  same keys, 53-bit uniform construction and results as before, independent of
+  the number of threads. A `BEACHED` particle whose failure reason is
+  `StatusReason.LANDFAST` (when failure reasons are tracked) never resuspends
+  and keeps a zero `wet_streak`. Runs remain byte-identical to 1.3.0.
+- KELP refuses FESOM2 output whose vectors are in the model's rotated frame
+  (`FESOM_autorotate_back_to_geo = 0` with `FESOM_force_rotation ≠ 0`); earlier
+  versions tracked them as geographic. The rule
+  (`kelp.readers.check_fesom_frame`) reads the global attributes of every
+  source file of `u` and `v` in the FESOM2 reader (single file or store, a
+  separate `v` file, every yearly file, the `u*`/`v*` directory files) and of
+  the main and `v` stores in the HEALPix reader when they carry them; it
+  compares both flags with `≠ 0`, so older (−1) and newer (1) FESOM2 output
+  are both read as written. Runs on files with the vectors rotated back
+  (autorotate on), on an unrotated mesh, or without the attributes are
+  unchanged, `kelp info` text included (docs/io_and_time.md §2).
+- **`numerics.diffusion.az_dt_sub_max` works without physics modules:** a 3-D run with the
+  vertical `A_z` kick splits it into sub-steps when the key is set, with the numbers of the
+  column step of the modules. Before, the key was ignored there. Runs that do not set it
+  are unchanged. The key is in the run record of such a run, its range is checked, and the
+  trajectory stores `diffusion_az_n_sub`.
+- **`vel_u`, `vel_v`, `vel_w` say what they hold** in runs whose modules add to the velocity
+  (current plus windage plus Stokes drift, the ice velocity) or move the particle
+  vertically (the velocity of the water without the sinking speed): `long_name`, and for
+  the first two the `comment`. The numbers, and the attributes of every other run, are
+  unchanged (a table in `docs/io_and_time.md` §5.4).
+- **Units** written with `**`, `^` or either micro sign are the same units: an entry
+  `units: W m-2` for a file with `W m**-2` draws no warning.
+- **Messages.** A stream that does not cover the run: the first possible start and the last
+  possible end. A stream in another calendar: the call that converts the file. A seed file
+  with a header line or commas: the file, the line and what to do, from `kelp run` and
+  `kelp info`.
+
 ### Added
+
+- **The step of the vertical kick is checked in every run with an `A_z` field**, not only
+  with physics modules: one warning per run when it is too long for the curvature of `A_z`,
+  with the `az_dt_sub_max` to set (before, one warning per record in runs with modules,
+  none without). `docs/diffusion.md` §7 has the measured error by step.
+- `kelp info` refuses every time-interpolated RK2, RK4 or RK45 run whose steps do not
+  land on the records, with the message of the run (before, only runs with auxiliary
+  streams or pure sea ice; the others were refused by `kelp run` alone).
+- One line at the start of a run and in `kelp info` names the statistics items that leave
+  out the particles its modules bring to the surface or to the bed, and the `status:` that
+  includes them.
+- `docs/diffusion.md` §3: what a random walk loses at a coast, and how to close it.
+
+- What a run says about its particles (`docs/running.md`): `kelp run` and `kelp info`
+  count the seeds outside the mesh, below the bed, at the surface and under it, with a
+  warning for the first two; every run, realization and leg ends with the number of
+  particles in each status and its reason; a warning after the first step when it left no
+  particle moving and none that can float again or be released; a note under the last
+  line that `outside` also holds what reached the coast when beaching is off.
+- Unknown keys of a configuration (misspelt, misplaced or of the wrong case) are listed
+  in one warning with the likely name; keys that start with `x-` belong to the user.
+- `flag_values` and `flag_meanings` on the coded columns of the statistics tables
+  (`end_status`, `end_reason`, `state`, `first_cause`, `cause`), in the store after runs
+  and merges and from `open_statistics` also for older stores.
+- Worked examples that print what they show: settled where and the fate of each release
+  (`docs/statistics.md` §6.21), the mass budget of an oil spill as a table
+  (`docs/oil.md` §3).
+
+- Biofilm module **`biofouling`** (`kelp.modules.biofouling`, id `39`) and
+  nutrient-regulated sinking **`regulated_sinking`**
+  (`kelp.modules.regulated_sinking`, id `40`), both for forward 3-D z-level runs
+  (`docs/biofouling.md`, `docs/regulated_sinking.md`,
+  `examples/config_biofouling.yaml`):
+  - `modules.biofouling`: a plastic sphere collects algae, grows a biofilm (Kooi
+    et al., 2017), sinks and may rise again; growth from the primary production of
+    the host model or none, the speed from one of three settling laws, the
+    concentrations from the run's own output or an auxiliary stream.
+  - `modules.regulated_sinking`: the sinking speed of a cell follows the nitrate it
+    meets, by a relaxation or a logistic law.
+  - Records of these fields rarer than `max_bgc_interval_s` (5 days) are refused
+    before any output, also for the run's own files.
 
 - Oil spill module **`oil`** (`kelp.modules.oil`, `kelp.modules.oil_record`,
   id `37`, version `"1"`), `ops.rint` and guarded `int64` kernel properties,
@@ -34,8 +183,8 @@ the tracker was developed privately from 2026-06.
     emulsification, and pour-point counting. Backward runs require
     `vertical: false` (`BackwardPolicy.FREEZE_STATE`); beaching requires
     `resuspension: never`; runs on `fesom2` and `healpix` dual meshes in 2-D
-    and 3-D z-level (`mode.uv_vertical: layer`), refusing `buoyancy`, `dvm`,
-    `windage`, `sea_ice`, and `stokes` (`source: wind_fraction`).
+    and 3-D z-level (`mode.uv_vertical: layer`), refusing every other
+    built-in module except `stokes` with `source: waves`.
   - `kelp.api.ops.rint` and guarded `int64` properties
     (`backends/numba/hook_drivers.py:check_int64_flags`, `int64_refused`,
     `INT64_GUARD`; `core/properties.py:INT64_EXACT = 2**53`): kernels may read
@@ -110,6 +259,11 @@ the tracker was developed privately from 2026-06.
     fifth seed column (or `initial`), enters `release_fingerprint` for
     two-pass `statistics.groups`, and leaves runs without the new options
     byte-identical.
+- The scalars a physics module reads end at the last wet layer of each node: on
+  FESOM2 meshes nothing stored below the bed (no data, a fill value, zero) enters,
+  so particles that sink by a settling law reach `bed_outcome` instead of stopping
+  in the lower half of the bottom layer; `mode.sample_vars` and the statistics
+  sample as before (`docs/field_sampling.md` §2).
 - Seawater kernel library (`kelp.api.seawater`) and water-dependent settling
   laws in `modules.buoyancy` (`docs/buoyancy.md`, `docs/configuration.md`
   §8.1):
@@ -682,46 +836,25 @@ the tracker was developed privately from 2026-06.
     `beached_to_retired` transition, plus pure-ice refusals of unmasked `u`/`v`
     statistics quantities, `statistics.references`, and `FlowSampler`).
 
-### Changed
+### Fixed
 
-- Generated drivers for physics modules are now fingerprinted from the
-  in-memory code objects, global/attribute values, closure cells, fixed
-  `ops_numba` roots, template roots, and library versions that Numba compiles
-  (`kelp.backends.numba.fingerprint`), never reading `.py` source files from
-  disk (bytecode-only modules are accepted; moving comments or lines keeps the
-  driver name; an array value enters with its dtype, shape, strides and
-  values, so another layout gives another driver; unhashable values,
-  `NamedTuple`s, object/structured/void NumPy
-  dtypes, foreign Numba registrations, and any Numba dispatcher outside `kelp.`
-  are refused). Before every compilation, `driver_gen.before_compile` re-walks
-  the kernels, refuses physics changed in memory since the build, and calls
-  `ops_numba.forget_compiled_physics()` to drop in-process compiled forms of
-  registered physics functions and `kelp.api.ops` overloads (`fori_loop`
-  included) so stale code is never linked or cached.
-- Generated drivers are now written beside the run rather than in the home
-  folder: `$KELP_GENERATED_DIR`, else `<run_folder>/kelp_generated` (the parent
-  of `data.output_path`, or of `statistics.output_path` when trajectories are
-  off or unset), else `$NUMBA_CACHE_DIR/kelp_generated`, else refused
-  (`RuntimeError`). Drivers are written only after every refusal and after the
-  resume check (`kelp.engine.column.build_drivers`); `clean_generated()` now
-  requires an explicit folder or `$KELP_GENERATED_DIR`.
-- The stochastic stranding and resuspension draws in `kelp.numerics.beaching`
-  are now evaluated by one compiled Numba kernel (`_bernoulli_draws`) with the
-  same keys, 53-bit uniform construction and results as before, independent of
-  the number of threads. A `BEACHED` particle whose failure reason is
-  `StatusReason.LANDFAST` (when failure reasons are tracked) never resuspends
-  and keeps a zero `wet_streak`. Runs remain byte-identical to 1.3.0.
-- KELP refuses FESOM2 output whose vectors are in the model's rotated frame
-  (`FESOM_autorotate_back_to_geo = 0` with `FESOM_force_rotation ≠ 0`); earlier
-  versions tracked them as geographic. The rule
-  (`kelp.readers.check_fesom_frame`) reads the global attributes of every
-  source file of `u` and `v` in the FESOM2 reader (single file or store, a
-  separate `v` file, every yearly file, the `u*`/`v*` directory files) and of
-  the main and `v` stores in the HEALPix reader when they carry them; it
-  compares both flags with `≠ 0`, so older (−1) and newer (1) FESOM2 output
-  are both read as written. Runs on files with the vectors rotated back
-  (autorotate on), on an unrotated mesh, or without the attributes are
-  unchanged, `kelp info` text included (docs/io_and_time.md §2).
+- **`numerics.beaching.criteria` with `on_failure`, alone or with `depth`:** a particle
+  whose step leaves the mesh over deep water now becomes `beached`, as the documents
+  said. Before, it stranded only in water shallower than `zone_depth` (default 0.6 m) and was
+  `outside` elsewhere. With `on_failure` next to `coastal_element` or `stochastic` the
+  particles that left from an element with only a corner on the coast are `beached` now
+  too. **Whose results change:** runs with `on_failure` in which particles were lost over
+  water deeper than `zone_depth`; with a resuspension policy those particles go on.
+  Runs without `on_failure` are unchanged. An open boundary of a regional mesh counts as
+  edge (`docs/beaching.md` §2).
+- FESOM2 stores with fill values (NaN) below the bed: a particle drifting up a
+  slope stopped the whole run with a SciPy error, or went on without a depth.
+  A missing `u`, `v` or `w` below the last wet layer of a node or an element now
+  counts as zero, as in the model's own files, in 2-D and 3-D runs. A value
+  missing inside the water stops the run at that record with a message that
+  names the variable, the time and the first node or element. Runs on files
+  without missing values are unchanged. `utils/extract_fesom_region.py` also
+  keeps `ulevels_nod2D` (docs/io_and_time.md §2).
 
 ## [1.3.1] - 2026-12-14
 

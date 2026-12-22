@@ -137,8 +137,9 @@ PRIMARY = "primary"
 RATE_FACTORS = MappingProxyType({"s-1": 1.0, "d-1": 1.0 / 86400.0})
 #: the ``units`` spellings of a rate field recognised as per second or per day
 RATE_SPELLINGS = MappingProxyType({
-    **dict.fromkeys(("s-1", "1/s", "s^-1"), "s-1"),
-    **dict.fromkeys(("d-1", "1/d", "day-1", "1/day", "d^-1"), "d-1")})
+    **dict.fromkeys(("s-1", "1/s", "s^-1", "s**-1"), "s-1"),
+    **dict.fromkeys(("d-1", "1/d", "day-1", "1/day", "d^-1", "d**-1",
+                    "day**-1"), "d-1")})
 #: the accepted ``units`` spellings of a temperature in kelvin (273.15 is subtracted)
 KELVIN_UNITS = ("K", "kelvin", "Kelvin")
 #: the accepted ``units`` spellings of a temperature in degrees Celsius, the ones KELP's derived
@@ -151,6 +152,8 @@ _UNITS_VALID = "valid: " + ", ".join(dict.fromkeys(("K", "degC", "C") + KELVIN_U
 _SEED_LIMIT = 2 ** 64
 #: the one status proposal of retirement: (RETIRED, MORTALITY)
 _RETIRE_PROPOSALS = ((8, 7),)
+#: the statuses that may last for days in which a weight does not decay
+_STANDING = (("surfaced", 6), ("settled", 7), ("beached", 2))
 _DRAW_INPUTS = ("seed", "real_id", "pid", "release_g", "module_id", "const.m0_median",
                 "const.sigma_ln")
 _SOURCES_TEXT = ("give exactly one mortality source: m0, m0_median, or a rate field (rate_var, "
@@ -428,8 +431,25 @@ class BgcTraits:
                 raise ValueError(f"seed weight {float(weights[i])!r} of particle "
                                  f"{int(context.particle_offset) + i} is not > 0; valid: a number "
                                  "of individuals > 0 in the fifth column")
+        self._warn_standing(context)
         return Preflight(constants=constants, notes=self._notes(context, weights, units),
                          metadata={"n_init": "n0" if weights is None else "seed_weight"})
+
+    @staticmethod
+    def _warn_standing(context) -> None:
+        """Warn when the run can bring particles into a status in which they no longer decay
+        (a backward run decays nothing at all)."""
+        where = [name.lower() for name in ("SURFACED", "SETTLED") if name in context.statuses]
+        if context.resuspension != "never":
+            where.append("beached")
+        if not where or context.time_dir < 0:
+            return
+        warnings.warn("modules.bgc_traits: a particle that becomes "
+                      f"{' or '.join(where)} in this run keeps its weight as long as it is so "
+                      "(no mortality), and the total comes out too high for anything that goes on decaying there, such as a radionuclide or a "
+                      "virus; keep such particles alive (clamp_alive as the outcome at the "
+                      "surface and the bed), or, with a constant rate, take the weight as the "
+                      "start weight times exp(-rate * age)", UserWarning, stacklevel=3)
 
     def _check_rate_units(self, found: Optional[str]) -> None:
         """Warn when the rate field declares the other time unit than ``rate_units``; the
@@ -486,13 +506,25 @@ class BgcTraits:
         return tuple(out)
 
     def leg_summary(self, arrays: Mapping[str, np.ndarray]) -> Optional[str]:
-        """The run-log line with the total of ``bgc_invalid_rate_steps`` so far; None without a
-        sampled field."""
-        if not self._sampled:
-            return None
-        total = int(np.sum(arrays["bgc_invalid_rate_steps"], dtype=np.int64))
-        return (f"bgc_traits: {total} particle-steps with an invalid {self._sample_word} sample so "
-                "far, mortality 0 for them")
+        """The run-log lines: with a sampled field the total of ``bgc_invalid_rate_steps`` so
+        far; the particles whose weight stands still at the end (surfaced, settled or beached).
+        None without either."""
+        lines = []
+        if self._sampled:
+            total = int(np.sum(arrays["bgc_invalid_rate_steps"], dtype=np.int64))
+            lines.append(f"bgc_traits: {total} particle-steps with an invalid "
+                         f"{self._sample_word} sample so far, mortality 0 for them")
+        status = np.asarray(arrays.get("status", ()))
+        counts = {name: int(np.count_nonzero(status == code)) for name, code in _STANDING}
+        if any(counts.values()):
+            stands = np.isin(status, [code for _name, code in _STANDING])
+            weight = np.asarray(arrays["bgc_n"], dtype=np.float64)
+            lines.append(f"bgc_traits: the weight of {sum(counts.values())} of {status.size} "
+                         "particles stands still at the end ("
+                         + ", ".join(f"{n} {name}" for name, n in counts.items() if n)
+                         + f"): {float(weight[stands].sum()):.6g} of "
+                         f"{float(weight.sum()):.6g} individuals")
+        return "\n".join(lines) or None
 
     def attributes(self, preflight, run) -> Dict[str, Any]:
         """The global attributes: the mode, the rate and where it comes from, the temperature

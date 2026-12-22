@@ -438,7 +438,7 @@ def test_calendar_inputs_need_epoch(sandbox, tmp_path, capsys):
     assert str(exc.value) == CAL_REFUSAL
     assert sorted(p.name for p in run.iterdir()) == before
     rc, _out, err = _info(cfg, capsys)
-    assert rc == 1 and err.strip() == f"error: modules: {CAL_REFUSAL}"
+    assert rc == 1 and err.strip() == f"error: {CAL_REFUSAL}"
 
     from kelp.core.config import load_config
     from kelp.engine.column import make_post_step

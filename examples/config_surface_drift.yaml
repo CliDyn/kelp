@@ -34,7 +34,7 @@ mesh:
 
 data:
   ncinput: path/to/fesom2_output          # directory of <var>.fesom.<YYYY>.nc files
-  inicloud: path/to/seeds_3d.dat          # geographic "lon lat depth" per row
+  inicloud: path/to/seeds_3d.dat          # geographic "lon lat depth" per row; depth 0 for floating objects
   output_path: tracks_surface_drift.zarr
   time_averaging: mean                    # end-stamped daily means
   aux_streams:
@@ -62,6 +62,13 @@ time:
   num_runs: 1
 
 modules:
+  # A floating object: windage acts only within `depth` of the surface and lifts nothing.  Seeds
+  # at depth 0 without vertical diffusion stay there; with seeds deeper, or with
+  # numerics.diffusion.az_enabled, take this block as well (docs/surface_drift.md 1.1):
+  # buoyancy:
+  #   w_sink: {source: constant, value: -0.004}   # rises 4 mm/s
+  #   surface_outcome: to_surfaced                # stays at z = 0 with the full wind
+  #   bed_outcome: clamp_alive
   windage:
     stream: atmos
     wind_factor: 0.03                     # fraction: 0.03 is 3 % of the 10-m wind

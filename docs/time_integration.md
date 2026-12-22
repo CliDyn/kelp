@@ -205,7 +205,7 @@ realization rather than extrapolating beyond the bracket. A step that crosses
 a snapshot without ending on it would lose the time interpolation this way, so
 for RK2, RK4 and RK45 the run refuses, when it starts, a `dt` that does not put
 the snapshots on the step grid (`readers._check_step_grid`, shared with
-`kelp info` for pure-ice runs via `readers.refuse_step_grid_starts` and
+`kelp info` via `readers.refuse_step_grid_starts` and
 re-imported by `tracking`; called in `run_tracking` before any output and in
 `run_single_realization` for direct callers): every
 snapshot the run reaches must be a whole number of steps from the run's start
@@ -537,3 +537,9 @@ integrator-dependent (as it always was). The output's NaN rule for particles
 not alive through the step applies to both (`io_and_time.md` §5.4). Authoritative code:
 `src/kelp/numerics/integrators.py:rk45_step` (kernel
 `_rk45_kernel_2d`); tests: `tests/test_rk45.py`.
+
+## 8. References
+
+- Dormand, J. R., & Prince, P. J. (1980). A family of embedded Runge–Kutta formulae. *Journal of Computational and Applied Mathematics*, 6(1), 19-26. https://doi.org/10.1016/0771-050X(80)90013-3
+- Fritsch, F. N., & Butland, J. (1984). A method for constructing local monotone piecewise cubic interpolants. *SIAM Journal on Scientific and Statistical Computing*, 5(2), 300-304. https://doi.org/10.1137/0905021
+- Fritsch, F. N., & Carlson, R. E. (1980). Monotone Piecewise Cubic Interpolation. *SIAM Journal on Numerical Analysis*, 17(2), 238-246. https://doi.org/10.1137/0717021

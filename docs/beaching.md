@@ -36,6 +36,9 @@ is eligible for beaching as part of `COASTAL_STATUSES`, whereas `SETTLED` and
   it is not gone and may re-float later.
 - **OUTSIDE** — the particle has left the model domain (for example, it crossed an
   open boundary or the velocity interpolation failed); it is permanently dead.
+  A particle in the middle of the ocean gets this status too when it leaves the
+  area of a wind or wave file its drift needs; the end of the run log counts
+  those (`surface_drift.md` §4.1).
 
 OUTSIDE is *sticky*: once a particle goes OUTSIDE it never comes back.
 Within the core statuses, **BEACHED is the reversible stranding state** — a
@@ -122,10 +125,17 @@ water there happens to be.
 **`on_failure`** — reinterpret a death as a stranding. When the integrator kills a
 particle this step (from `COASTAL_STATUSES` — `ALIVE` or `SURFACED` — to
 `OUTSIDE`) because it left the domain or the interpolation
-failed, this criterion asks: did it die *at the shore* rather than out in the open?
-If the dead particle's frozen anchor sits in shallow water or in a coastal element,
-it is reclassified as BEACHED instead of lost. A particle that left through a deep,
-open boundary stays OUTSIDE. The exact context test is described in §5.
+failed, this criterion asks: did it die *at the edge of the mesh* rather than further
+inside? If the dead particle's frozen anchor, the point where the step began, sits in
+shallow water or in an element that touches the edge of the mesh, with a side or with a
+corner only, it is reclassified as BEACHED instead of lost, **whatever the depth**: a
+particle that a current or a random kick carries over a steep coast strands there. The
+exact context test is described in §5.
+A mesh does not say which of its edges are coast: on a regional mesh the cut edge
+counts as coast too, so a particle that leaves through an open boundary is
+also reported as BEACHED. There, tell the two apart by position afterwards.
+A step longer than an element can begin further inside and cross the coast; such a
+particle stays OUTSIDE (shorten `numerics.dt`).
 
 **`stochastic`** — strand the particle *probabilistically* while it is anywhere
 within a near-shore zone, even if it has not yet run aground. This represents the
@@ -148,6 +158,13 @@ where `zone_depth` defaults to twice `depth_min` if not set. The coastal half of
 zone is active whenever the mesh coastal-flag topology has been built — which means
 probabilistic stranding *near the coast* works even if the hard `coastal_element`
 criterion is itself switched off.
+
+**With a random walk.** Under `numerics.diffusion` every coast swallows particles: a third of a
+tracer within 30 km of a coast after ten days with 100 m²/s (`diffusion.md` §3, *A coast
+loses particles*). `criteria: [on_failure]` with `resuspension: never` counts them as
+stranded; with `resuspension: auto` and `min_wet_steps: 1` it closes the coast: every
+one goes back into the water where its step began, and the density stays even up to the
+shore.
 
 
 ## 3. Resuspension (re-floating)
@@ -302,15 +319,18 @@ reverted their position to a frozen in-domain anchor). For each such particle it
 checks the *context* of that anchor:
 
 ```
-H_raw < zone_depth        OR        the anchor's containing element is coastal
+H_raw < zone_depth        OR        the anchor's containing element touches the edge
+                                    of the mesh (a side or a corner on it)
 ```
 
-If the context is coastal — shallow or in a boundary element — the particle is
-remapped OUTSIDE → BEACHED. Otherwise it stays OUTSIDE. The test is on anchor
+If the context is coastal — shallow or in an element at the edge — the particle is
+remapped OUTSIDE → BEACHED. Otherwise it stays OUTSIDE. The elements with a corner on the
+coast count because half of the water next to a coast lies in them; `coastal_element` and
+`stochastic` keep to the elements with a side on it. The test is on anchor
 *context* rather than on the failure code by design: the gate predates the failure
 codes of the fused kernels (every path records them since 2026-08, and they are
-opt-in), and the shoreline context is what distinguishes a wash-up from a genuine
-exit through an open boundary, whatever the code.
+opt-in). On a global mesh every edge is a shore; on a regional mesh the elements along
+the open boundary are boundary elements as well, and an exit there is remapped too.
 
 **Phase 2 — criteria and resuspension.** The hook then calls `evaluate_beaching` on
 the (possibly remapped) state. That function applies the remaining three stranding
@@ -338,10 +358,13 @@ state unchanged (the resolution rules live in [dev/engine.md](dev/engine.md)).
 
 Two practical notes:
 
-- **The coastal-flag topology is built only when it is needed** — that is, only when
-  `coastal_element` or `stochastic` is among the chosen criteria. The containing-element
+- **The coastal-flag topology is built only when it is needed** — that is, when
+  `coastal_element`, `stochastic` or `on_failure` is among the chosen criteria (before
+  version 1.4.0 not for `on_failure`, alone or with `depth`, which therefore stranded
+  particles in water shallower than `zone_depth` only). The containing-element
   lookup that the criteria need is, in turn, computed only for the particles that
-  actually consume it (the ALIVE, BEACHED, and just-failed ones), so a run with most
+  actually consume it (the ALIVE, BEACHED, and just-failed ones; with `on_failure` alone
+  the just-failed ones), so a run with most
   particles long dead does not pay to re-locate them.
 - **Same-step flicker is accepted.** A particle remapped OUTSIDE → BEACHED in Phase 1
   enters Phase 2 already BEACHED, and if its anchor is wet and `min_wet_steps` is 1 it

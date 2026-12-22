@@ -151,15 +151,15 @@ x = lambda * h
 A_new = A * exp(min(x, 30)) + C * h * phi1(x),      phi1(x) = (exp(x) - 1) / x
 ```
 
-`phi1(x)` is evaluated without cancellation (`1 + x/2` for `|x| < 1e-8`, `2 tanh(x/2) / ((1 - tanh(x/2)) x)` for `1e-8 <= |x| <= 0.5`, and `(exp(x) - 1) / x` above `0.5`, with `x` capped at `30`). After all `n_ode` sub-steps finish, `(bf_r_tot, bf_rho_tot, bf_w)` are recomputed from the final `A`, and `bf_w` is held constant across Stage 5 (the vertical column step).
+`phi1(x)` is evaluated without cancellation (`1 + x/2` for `|x| < 1e-8`, `2 tanh(x/2) / ((1 - tanh(x/2)) x)` for `1e-8 <= |x| <= 0.5`, and `(exp(x) - 1) / x` above `0.5`, with `x` capped at `30`). After all `n_ode` sub-steps finish, `(bf_r_tot, bf_rho_tot, bf_w)` are recomputed from the final `A`, and `bf_w` is held constant across the vertical column step.
 
-Because the linear term is integrated exactly, `A_new >= 0` for every positive `h` (unlike plain explicit Euler, which turns `A` negative for `h > 1 / loss`, about `2 d` at `20 °C`). Only the collision feedback `dC/dA` is explicit; its stability limit is `h < 2 / (kappa c)` with `kappa <= 7.06e-6 s-1` per `mmol C m-3` across the entire valid size range — about `7.9 h` at `10 mmol C m-3` and `1.6 h` at `50 mmol C m-3`. The default `dt_ode = 3600 s` is therefore stable and keeps the sinking onset within about `2 min` of a high-resolution reference over a `27 d` onset.
+Because the linear term is integrated exactly, `A_new >= 0` for every positive `h` (unlike plain explicit Euler, which turns `A` negative for `h > 1 / loss`, about `2 d` at `20 °C`). Only the collision feedback `dC/dA` is explicit; its stability limit is `h < 2 / (kappa c)` with `kappa <= 8.2e-6 s-1` per `mmol C m-3` for the default biofilm parameters across the valid sphere radii, water temperatures from `-2` to `30 °C` and salinities from `0` to `42` (the largest value is in the warmest, freshest water; it grows to `9.3e-6` at `35 °C`; KELP does not limit the temperature itself) — about `6.7 h` at `10 mmol C m-3` and `1.3 h` at `50 mmol C m-3`. With `basis: nitrogen` a `mmol N` holds about nine times as many cells, so the limit per `mmol m-3` is about nine times shorter. The default `dt_ode = 3600 s` is therefore stable up to about `60 mmol C m-3` and keeps the sinking onset within about `2 min` of a high-resolution reference over a `27 d` onset.
 
 **When to make `dt_ode` smaller:** reduce `dt_ode` (for example to `600 s` or `60 s`) in intense blooms exceeding several tens of `mmol C m-3` (especially for sub-micron spheres where Brownian collision feedback is strongest), or when exact sub-minute timing of the sinking onset matters.
 
 ### 4.2 Outer-step coupling limit (`numerics.dt`)
 
-What normally limits accuracy is not `dt_ode`, but the outer step `numerics.dt`: the biofilm and `bf_w` are updated once per outer step at the step-start depth and held fixed while the particle moves vertically through Stage 5. Raising vertical column sub-steps `N_sub` (for example via `numerics.diffusion.az_dt_sub_max`) does **not** re-sample the water column or re-evaluate the biofilm inside a step, so only a smaller `numerics.dt` reduces this splitting error.
+What normally limits accuracy is not `dt_ode`, but the outer step `numerics.dt`: the biofilm and `bf_w` are updated once per outer step at the step-start depth and held fixed while the particle moves vertically through the vertical column step. Raising vertical column sub-steps `N_sub` (for example via `numerics.diffusion.az_dt_sub_max`) does **not** re-sample the water column or re-evaluate the biofilm inside a step, so only a smaller `numerics.dt` reduces this splitting error.
 
 In an idealised stratified column (`100 m` euphotic zone, `1 mmol C m-3` algae, `mu_A = 0.8 d-1`, LDPE), the relative error of the first dive's amplitude below the euphotic zone (`z_max - z_eu`) and duration below `z_eu` against a `60 s` reference is:
 
@@ -288,11 +288,13 @@ Under `growth: none` without `bgc_stream`, `npp_vars`, `npp_denom_vars`, `npp_de
 | Valid `T`/`S`, and `algae`, `npp`, or `npp_denom` non-finite | `A_A = 0` and `mu_A = 0`: biofilm decays by grazing and respiration only; `bf_w` is computed from the decayed biofilm | `bf_invalid_bgc_steps` |
 | `algae < 0` or `npp < 0` (finite) | Clipped to `0` (`c = max(algae, 0)`, `mu_A >= 0`) | None |
 
+Near the bed no sample is lost: below the mid-depth of a node's last wet layer the value of that layer holds, whatever the store has below the bed (`docs/field_sampling.md` §2, "The scalars a module reads") — for temperature and salinity as for `algae`, `npp` and `npp_denom`, from the run's own output or from `bgc_stream`. A wet layer without data stays missing and is counted.
+
 ### 7.2 Output variables and where to read counts
 
 `biofouling` declares four record-scope `float64` properties (`to_write=True`, `restart=True`, written as `(trajectory, time)` variables wherever the recorded position is finite and `NaN` when `NOT_RELEASED` or past `EXPIRED`, written as `float32` under `numerics.output_float32: true`) and three 1-D `(trajectory,)` `int32` trajectory-scope counters (`to_write=True`, `restart=True`, unaffected by `numerics.output_float32: true`):
 
-- **Record variables:** `bf_a` (`m-2`, initial `a0`), `bf_r_tot` (`m`, initial from `biofilm_geometry(a0, ...)` — equals `r_pl` when `a0 = 0`), `bf_rho_tot` (`kg m-3`, initial from `biofilm_geometry(a0, ...)` — equals `rho_pl` when `a0 = 0`), `bf_w` (`m s-1`, positive down, initial `0.0` at release and updated on the first `ALIVE` step before Stage 5).
+- **Record variables:** `bf_a` (`m-2`, initial `a0`), `bf_r_tot` (`m`, initial from `biofilm_geometry(a0, ...)` — equals `r_pl` when `a0 = 0`), `bf_rho_tot` (`kg m-3`, initial from `biofilm_geometry(a0, ...)` — equals `rho_pl` when `a0 = 0`), `bf_w` (`m s-1`, positive down, initial `0.0` at release and updated on the first `ALIVE` step before the vertical column step).
 - **1-D trajectory counters:** `bf_invalid_ts_steps`, `bf_invalid_bgc_steps`, `bf_layer_cross_steps` (all initial `0`, units `"1"`). They are stored in the trajectory NetCDF or Zarr store alongside each trajectory, persisted in checkpoints (`restart_extra_*`), continued across `--stop-every` / `--resume` legs, and concatenated across particle shards by `utils/concat_trajectories.py`.
 - **Run-log summary:** at the end of every leg, the run log prints one line with the 64-bit cumulative sums across particles so far:
 
@@ -307,7 +309,7 @@ Total per-particle state is `44` bytes (all carried in restarts; the module make
 ## 8. Supported setups, module combinations, and backward runs
 
 - **3-D z-level only:** requires `mode.Fdrift3D: true` on `fesom2`, `fesom14`, or `healpix` (`mesh.healpix_geometry: dual`) with `euler`, `rk2`, or `rk4` and `numerics.temporal_reconstruction: linear`.
-  - Refused in 2-D, on FESOM-C sigma meshes, and on HEALPix `pixel` geometry (the `update_state` kernel reads `layer_dz`, which requires a 3-D z-level run; capability rows `biofouling_2d` and `fesomc_sigma` backstop the same rule).
+  - Refused in 2-D, on FESOM-C sigma meshes, (capability rows `biofouling_2d` and `fesomc_sigma`; the `update_state` kernel reads `layer_dz`, which requires a 3-D z-level run), and on HEALPix `pixel` geometry: it is 2-D only, so a 2-D run is refused for that reason, and a 3-D configuration asking for it is refused because a once-per-step sample of the run's own output, or a `healpix` stream, needs the dual geometry.
   - Refused with `numerics.integrator: rk45` (row `rk45`), `mesh.nemo_grid: cgrid` in 3-D (row `nemo_cgrid_3d`), and `numerics.temporal_reconstruction: pchip` (because primary passive `temp`/`salt` sampling is not defined with PCHIP).
   - `time.on_exhausted: cycle` is allowed when BGC fields come from the primary dataset (with the seam checked by cadence preflight) and refused when `bgc_stream` is used (auxiliary streams never cycle).
 - **Incompatible modules:**
@@ -332,17 +334,17 @@ In `kelp info`, the `Modules:` block lists `output: bf_a, bf_r_tot, bf_rho_tot, 
 
 ## 10. References
 
-- Amaral-Zettler, L. A., Zettler, E. R., Mincer, T. J., Klaassen, M. A., and Gallager, S. M. (2021). Biofouling impacts on polyethylene density and sinking in coastal waters: a macro/micro tipping point? *Water Research*, 201, 117289.
-- Benner, I., and Passow, U. (2024). Why biofouling cannot contribute to the vertical transport of small microplastic. *Microplastics and Nanoplastics*, 4, 19.
-- Bernard, O., and Rémond, B. (2012). Validation of a simple model accounting for light and temperature effect on microalgal growth. *Bioresource Technology*, 123, 520–527.
-- Cheng, N.-S. (2009). Comparison of formulas for drag coefficient and settling velocity of spherical particles. *Powder Technology*, 189, 395–398.
-- Dietrich, W. E. (1982). Settling velocity of natural particles. *Water Resources Research*, 18(6), 1615–1626.
-- Fischer, R., Lobelle, D., Kooi, M., Koelmans, A., Onink, V., Laufkötter, C., Amaral-Zettler, L., Yool, A., and van Sebille, E. (2022). Modelling submerged biofouled microplastics and their vertical trajectories. *Biogeosciences*, 19, 2211–2234.
-- Gürses, Ö., Oziel, L., Karakuş, O., Sidorenko, D., Völker, C., Ye, Y., Zeising, M., Butzin, M., and Hauck, J. (2023). Ocean biogeochemistry in the coupled ocean–sea ice–biogeochemistry model FESOM2.1–REcoM3. *Geoscientific Model Development*, 16, 4883–4936.
-- Kooi, M., van Nes, E. H., Scheffer, M., and Koelmans, A. A. (2017). Ups and downs in the ocean: effects of biofouling on vertical transport of microplastics. *Environmental Science & Technology*, 51, 7963–7971.
-- Kreczak, H., Willmott, A. J., and Baggaley, A. W. (2021). Subsurface dynamics of buoyant microplastics subject to algal biofouling. *Limnology and Oceanography*, 66, 3287–3299.
-- Lobelle, D., Kooi, M., Koelmans, A. A., Laufkötter, C., Jongedijk, C. E., Kehl, C., and van Sebille, E. (2021). Global modeled sinking characteristics of biofouled microplastic. *Journal of Geophysical Research: Oceans*, 126, e2020JC017098.
-- Menden-Deuer, S., and Lessard, E. J. (2000). Carbon to volume relationships for dinoflagellates, diatoms, and other protist plankton. *Limnology and Oceanography*, 45, 569–579.
-- Michels, J., Stippkugel, A., Lenz, M., Wirtz, K., and Engel, A. (2018). Rapid aggregation of biofilm-covered microplastics with marine biogenic particles. *Proceedings of the Royal Society B*, 285, 20181203.
-- Roquet, F., Madec, G., McDougall, T. J., and Barker, P. M. (2015). Accurate polynomial expressions for the density and specific volume of seawater using the TEOS-10 standard. *Ocean Modelling*, 90, 29–43.
-- Sharqawy, M. H., Lienhard, J. H., and Zubair, S. M. (2010). Thermophysical properties of seawater: a review of existing correlations and data. *Desalination and Water Treatment*, 16, 354–380.
+- Amaral-Zettler, L. A., Zettler, E. R., Mincer, T. J., Klaassen, M. A., & Gallager, S. M. (2021). Biofouling impacts on polyethylene density and sinking in coastal waters: a macro/micro tipping point? *Water Research*, 201, 117289. https://doi.org/10.1016/j.watres.2021.117289
+- Benner, I., & Passow, U. (2024). Why biofouling cannot contribute to the vertical transport of small microplastic. *Microplastics and Nanoplastics*, 4, 19. https://doi.org/10.1186/s43591-024-00098-2
+- Bernard, O., & Rémond, B. (2012). Validation of a simple model accounting for light and temperature effect on microalgal growth. *Bioresource Technology*, 123, 520-527. https://doi.org/10.1016/j.biortech.2012.07.022
+- Cheng, N.-S. (2009). Comparison of formulas for drag coefficient and settling velocity of spherical particles. *Powder Technology*, 189, 395-398. https://doi.org/10.1016/j.powtec.2008.07.006
+- Dietrich, W. E. (1982). Settling velocity of natural particles. *Water Resources Research*, 18(6), 1615-1626. https://doi.org/10.1029/WR018i006p01615
+- Fischer, R., Lobelle, D., Kooi, M., Koelmans, A., Onink, V., Laufkötter, C., Amaral-Zettler, L., Yool, A., & van Sebille, E. (2022). Modelling submerged biofouled microplastics and their vertical trajectories. *Biogeosciences*, 19, 2211-2234. https://doi.org/10.5194/bg-19-2211-2022
+- Gürses, Ö., Oziel, L., Karakuş, O., Sidorenko, D., Völker, C., Ye, Y., Zeising, M., Butzin, M., & Hauck, J. (2023). Ocean biogeochemistry in the coupled ocean–sea ice–biogeochemistry model FESOM2.1–REcoM3. *Geoscientific Model Development*, 16, 4883-4936. https://doi.org/10.5194/gmd-16-4883-2023
+- Kooi, M., van Nes, E. H., Scheffer, M., & Koelmans, A. A. (2017). Ups and downs in the ocean: effects of biofouling on vertical transport of microplastics. *Environmental Science & Technology*, 51, 7963-7971. https://doi.org/10.1021/acs.est.6b04702
+- Kreczak, H., Willmott, A. J., & Baggaley, A. W. (2021). Subsurface dynamics of buoyant microplastics subject to algal biofouling. *Limnology and Oceanography*, 66, 3287-3299. https://doi.org/10.1002/lno.11879
+- Lobelle, D., Kooi, M., Koelmans, A. A., Laufkötter, C., Jongedijk, C. E., Kehl, C., & van Sebille, E. (2021). Global modeled sinking characteristics of biofouled microplastic. *Journal of Geophysical Research: Oceans*, 126, e2020JC017098. https://doi.org/10.1029/2020JC017098
+- Menden-Deuer, S., & Lessard, E. J. (2000). Carbon to volume relationships for dinoflagellates, diatoms, and other protist plankton. *Limnology and Oceanography*, 45(3), 569-579. https://doi.org/10.4319/lo.2000.45.3.0569
+- Michels, J., Stippkugel, A., Lenz, M., Wirtz, K., & Engel, A. (2018). Rapid aggregation of biofilm-covered microplastics with marine biogenic particles. *Proceedings of the Royal Society B: Biological Sciences*, 285, 20181203. https://doi.org/10.1098/rspb.2018.1203
+- Roquet, F., Madec, G., McDougall, T. J., & Barker, P. M. (2015). Accurate polynomial expressions for the density and specific volume of seawater using the TEOS-10 standard. *Ocean Modelling*, 90, 29-43. https://doi.org/10.1016/j.ocemod.2015.04.002
+- Sharqawy, M. H., Lienhard, J. H., & Zubair, S. M. (2010). Thermophysical properties of seawater: a review of existing correlations and data. *Desalination and Water Treatment*, 16, 354-380. https://doi.org/10.5004/dwt.2010.1079

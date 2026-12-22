@@ -65,6 +65,13 @@ is the number of vertical *interfaces* (the layer boundaries), so there are
   vertical resolve does the horizontal blend (§3) run on the resulting node
   values.
 
+  The value stored below a node's bed still takes part in one place: between the
+  mid-depth of the last wet layer and the sea floor the bracket reaches the layer
+  below the bed. There a FESOM2 sample is missing where the file holds no data,
+  and a blend with zeros where it holds zeros. Scalars sampled for the output and
+  by the statistics keep this rule; the scalars a physics module reads do not
+  (below).
+
 - **`(K, N)` — interface field.** One value per *interface* per node, located at
   the layer boundaries — the same vertical layout as the vertical velocity `W`.
   This case is delegated to the existing `W` interface-interpolation machinery
@@ -96,6 +103,34 @@ then computed per neighbour node as `H = max(depth + eta, Dmin)` — `Dmin` is a
 follow from the sigma levels. See
 `vertical.md` for the sigma column geometry and `project_vertical_coords` for
 which model uses which.
+
+**The scalars a module reads** (`modules:`; once per step, from the run's own
+output or from a stream on the run's mesh) end at the bed (`hold_bed=True` of
+`sample_scalars_bracketed_compact`, `_bed_columns`). On a z-level mesh, below the
+mid-depth of a neighbour node's last wet layer the value of that layer holds, so
+nothing the file stores below the bed (no data, a fill value, zero) enters, and a
+particle that sinks to the bed has a sample all the way. Above that mid-depth the
+two rules are the same bit for bit. A wet layer without data stays missing and is
+counted by the module.
+
+- *The last wet layer* comes from the mesh: `nlevels_nod2D` of the FESOM2 mesh
+  file (`mesh.metadata["node_last_layer"]`), cut to `mode.max_levels`. A file
+  without it leaves the bed depth: the deepest layer whose mid-depth lies above
+  the bed. That is the layer that ends at the bed on full cells, and the right one
+  on FESOM2's partial cells, whose bed lies between the mid-depth of the last wet
+  layer and the mid-depth of the dry layer below. For a bed exactly on a mid-depth
+  the depth cannot decide, and the upper layer is taken.
+- *A bed above the mid-depth of the last wet layer* ends the column there, between
+  two wet mid-depths.
+- *Interface fields* `(K, N)` hold a value on the bed itself: they are read down to
+  the lower interface of the last wet layer (or to the bed, if that is shallower),
+  and that value holds below it.
+- *HEALPix and FESOM 1.4* need no rule: their readers continue every 3-D scalar
+  downward from the column's last value. On *FESOM-C sigma meshes* the layers end
+  at the bed of each column; nothing lies below.
+
+So on a FESOM2 mesh a variable listed in `mode.sample_vars` can be missing in the
+output near the bed while the module beside it had a value.
 
 ## §3 Horizontal combine — the four methods
 

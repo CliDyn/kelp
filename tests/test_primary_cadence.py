@@ -70,7 +70,7 @@ def _refusal(cfg) -> str:
         warnings.simplefilter("ignore")
         with pytest.raises(ValueError) as exc:
             _run(cfg)
-        assert info_error(cfg) == f"modules: {exc.value}"
+        assert info_error(cfg) == f"{exc.value}"
     assert not list(Path(cfg).parent.glob("out*"))
     return str(exc.value)
 

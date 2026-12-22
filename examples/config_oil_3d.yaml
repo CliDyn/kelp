@@ -24,14 +24,16 @@ mode:
   track_failure_reason: true
 
 numerics:
-  dt: 300.0                     # 5 min step; keep dt <= 0.03 * tau at peak winds for entrainment
+  dt: 60.0                      # 0.3 of the time (220 s) in which waves of 2 m and a wind of 10 m/s mix
+                                # this oil into the water: about 5 % too much evaporation; 300 s gives 22 %
+                                # (docs/oil.md 2.3).  Stronger wind: a shorter step; the end of the run tells
   integrator: rk2
   uv_interp: barycentric        # required for node-layout unod/vnod
   w_interp: barycentric         # engages the fused 3-D RK2 kernel
   temporal_interp: true
   temporal_reconstruction: linear
-  output_freq: 12               # hourly trajectory output
-  checkpoint_freq: 288
+  output_freq: 60               # hourly trajectory output
+  checkpoint_freq: 1440
   beaching:
     enabled: true
     criteria: [coastal_element]
@@ -77,7 +79,7 @@ data:
 
 time:
   start_time_idx: 0
-  n_steps: 2880                           # 10 days at 300 s
+  n_steps: 14400                          # 10 days at 60 s
   on_exhausted: stop                      # cycle is refused in runs with auxiliary streams
   num_runs: 1
 

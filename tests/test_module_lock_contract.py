@@ -191,7 +191,8 @@ _LOCK_CASES = [
      "modules.lk: kernel kern: statuses (); valid: a non-empty set of ALIVE, SURFACED for "
      "vel_lock_kind field"),
     ("state_statuses", lambda: (_lock(statuses=("SURFACED",)),), ("velocity.lock",),
-     "modules.lk: kernel kern: statuses are driven for update_state kernels only; valid: "
+     "modules.lk: kernel kern: statuses are driven for update_state and field-kind "
+     "velocity_lock kernels only; valid: "
      "statuses=('ALIVE',) on a velocity_lock kernel"),
     *((f"state_reads_{x}", lambda x=x: (_lock(inputs=("status", x)),), ("velocity.lock",),
        f"modules.lk: kernel kern: input {x} is read only by a velocity lock of kind field; "
@@ -223,7 +224,8 @@ _LOCK_CASES = [
     ("two_locks", lambda: (_lock(), _lock(fn=kern2)), ("velocity.lock",),
      "modules.lk: two velocity_lock kernels (kern, kern2); valid: at most one per module"),
     ("write_when", lambda: (_lock(write_when=(("a", "mask.a"),)),), ("velocity.lock",),
-     "modules.lk: kernel kern: write_when is driven for post_step kernels only; valid: "
+     "modules.lk: kernel kern: write_when is driven for post_step, update_state and "
+     "post_resolve kernels only; valid: "
      "write_when=() on a velocity_lock kernel"),
 ]
 

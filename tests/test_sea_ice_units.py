@@ -258,6 +258,29 @@ def test_units_recheck_later_file_without_ice(tmp_path):
         assert got[1].endswith(f"at record 2 of {case.data_dir / 'a_ice.fesom.2005.nc'})")
 
 
+def test_units_declared_without_ice():
+    """A first file without any ice takes the units the configuration declares, and every later
+    file with ice is held to them; without a declaration it is refused as before, the message
+    ending with the setting.  Values that decide win over the declaration.  A little ice alone
+    (maxima up to 15) passes as declared percent, not as a fraction.  Mutants: the declaration
+    taken before the values -> red (the second block); the later files not compared -> red."""
+    from kelp.engine.primary_ice import declared_units, units_recheck
+    assert [declared_units(u) for u in ("1", "fraction", "%", " Percent ", "", None, "m")] == [
+        "fraction", "fraction", "percent", "percent", None, None, None]
+    none, frac, pct, little = _scan([0.0, 0.0]), _scan([0.9]), _scan([90.0]), _scan([0.0, 6.0])
+    labels = ["y0.nc", "y1.nc"]
+    for kind, agrees, differs in (("fraction", frac, pct), ("percent", pct, frac)):
+        assert units_recheck([none], labels[:1], declared=kind) == kind
+        assert units_recheck([none, agrees], labels, declared=kind) == kind
+        with pytest.raises(ValueError, match=f"y1.nc decides .*; the run is declared as {kind}"):
+            units_recheck([none, differs], labels, declared=kind)
+        assert units_recheck([differs], labels[:1], declared=kind) != kind
+    assert units_recheck([little], labels[:1], declared="percent") == "percent"
+    for scan, declared in ((little, "fraction"), (little, None), (none, None)):
+        with pytest.raises(ValueError, match="cannot be decided from the values.*; valid: KEY$"):
+            units_recheck([scan], labels[:1], declared=declared, key="KEY")
+
+
 def test_units_recheck_messages_carry_the_record_time():
     """With the record stamps of each segment the messages name the record's
     time too (``record 1 (2006-01-02T23:15:00) of a_ice.fesom.2006.nc``): on

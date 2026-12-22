@@ -25,8 +25,13 @@ The rules (``modules.dvm.rule``):
   ``z* = ln(max(I0, 1e-12·i_pref)/i_pref)/k_c`` where the light of a
   clear-sky solar source ``I0 = i_zen·tau(sin h)`` with the constant
   attenuation ``k_c`` equals the preferred irradiance ``i_pref``, clipped to
-  ``[z_min, z_max]`` and then to the column (Richards et al. 1996, Eqs. 8-10,
-  with ``sin h`` in place of their clock argument);
+  ``[z_min, z_max]`` and then to the column (Richards et al. 1996, Eqs. 9-10).
+  ``tau`` is ``sin h`` by day and falls through the twilight by a factor e per
+  0.017 of ``sin h`` (:data:`TWILIGHT_S`), so that it is at the night value
+  ``i_s = 1e-6`` when the sun is about 10 degrees below the horizon; with
+  ``light.epsilon`` set it is the smoothing of Richards et al. (Eq. 8, with
+  ``sin h`` in place of their clock argument), whose night light stays near
+  ``epsilon/4·(1/|sin h| - 1)``;
 - ``fixed_band``: one band.
 
 The solar elevation is the low-precision formula set of the Astronomical
@@ -49,7 +54,8 @@ Configuration (``modules.dvm``)::
     # band: [50.0, 80.0]          # m, [z_t, z_b], required for fixed_band, 0 <= z_t <= z_b
     # isolume:
     # i_pref: 5.0e-3              # in the irradiance unit of i_zen (solar) or light.units
-    # light: {source: solar, i_zen: 1.0, i_s: 1.0e-6, epsilon: 1.0e-3}   # source required
+    # light: {source: solar, i_zen: 1.0, i_s: 1.0e-6}                    # source required
+    #        # epsilon: 1.0e-3 in it takes the smoothing of Richards et al. (1996) instead
     # light: {source: swr, stream: atmos, units: W m-2, f_par: 0.43}     # light from a field
     # light: {source: par0, stream: atmos, units: umol m-2 s-1}          # surface PAR
     # attenuation: {kind: constant, k_c: 0.04}
@@ -118,7 +124,8 @@ from kelp.api import (BackwardPolicy, FieldRequirement, KernelSpec, OuterGuard, 
 
 __all__ = ["CALENDAR_MAPPINGS", "D2R", "DielMigration", "GAMMA", "KERNEL_FUNCTIONS",
            "MODULE_ID", "TWO_PI", "band_velocity", "chl_attenuation", "dvm_phase_of",
-           "isolume_band", "richards_tau", "sin_solar_elevation", "w_fixed_band", "w_isolume",
+           "isolume_band", "richards_tau", "sin_solar_elevation", "solar_tau", "twilight_tau",
+           "w_fixed_band", "w_isolume",
            "w_isolume_field", "w_isolume_field_chl", "w_isolume_solar_chl", "w_solar_switch"]
 
 #: the module id (kelp.api.ids.BUILTIN_MODULE_IDS["dvm"]); the module draws nothing
@@ -130,6 +137,10 @@ D2R = PI / 180.0
 TWO_PI = 2.0 * PI
 #: 1 - 2·eps of float64: the rounded step stops short of a band edge
 GAMMA = 1.0 - 2.0 ** -51
+#: the fall of the twilight: the light drops by a factor e per this much of sin h.  With 1.2e5 lux
+#: at the zenith the light is 4 lux at -6 degrees and 0.01 lux at -12 degrees; the Glossary of
+#: Meteorology (American Meteorological Society) gives 3.5-2 lux and 0.008 lux for a clear sky
+TWILIGHT_S = 0.017
 
 
 # ---------------------------------------------------------------------------
@@ -170,6 +181,20 @@ def richards_tau(s, i_s, eps):
     return i_s + 0.5 * (1.0 - i_s) * (1.0 + s + ops.sqrt(eps + s * s) - ops.sqrt(eps + 1.0))
 
 
+def twilight_tau(s, i_s):
+    """The surface light of the solar source as a fraction of its zenith value at ``s = sin
+    h``: ``s`` by day, falling by a factor e per :data:`TWILIGHT_S` of ``s`` below the horizon,
+    down to ``i_s`` at night."""
+    return i_s + (1.0 - i_s) * (ops.maximum(s, 0.0) + TWILIGHT_S * ops.log(
+        1.0 + ops.exp(-ops.abs(s) / TWILIGHT_S)))
+
+
+def solar_tau(s, i_s, eps):
+    """:func:`twilight_tau`, or with ``eps`` above 0 :func:`richards_tau`."""
+    return ops.select(eps > 0.0, richards_tau(s, i_s, ops.maximum(eps, 0.0)),
+                      twilight_tau(s, i_s))
+
+
 def isolume_band(i0, i_pref, k, delta, z_min, z_max, z_top, z_bot):
     """``(zt, zb)``: the band ``[z* - delta, z* + delta]`` around the isolume of ``i_pref``
     under the surface light ``i0`` and the attenuation ``k``, clipped to ``[z_min, z_max]``
@@ -193,9 +218,9 @@ def w_solar_switch(z_refl, dt_sub, z_top, z_bot, lon_geo, lat_geo, n_j2000,
 def w_isolume(z_refl, dt_sub, z_top, z_bot, lon_geo, lat_geo, n_j2000,
               w_down, w_up, i_pref, i_zen, i_s, eps, k_c, deadband, z_min, z_max):
     """The term of ``isolume``: towards the band around the depth where the clear-sky solar
-    light ``i_zen·tau(sin h)`` attenuated by ``k_c`` equals ``i_pref``."""
+    light ``i_zen·tau(sin h)`` (:func:`solar_tau`) attenuated by ``k_c`` equals ``i_pref``."""
     s = sin_solar_elevation(n_j2000, lon_geo, lat_geo)
-    i0 = i_zen * richards_tau(s, i_s, eps)
+    i0 = i_zen * solar_tau(s, i_s, eps)
     zt, zb = isolume_band(i0, i_pref, k_c, deadband, z_min, z_max, z_top, z_bot)
     return band_velocity(z_refl, zt, zb, w_down, w_up, dt_sub)
 
@@ -237,7 +262,7 @@ def w_isolume_solar_chl(z_refl, dt_sub, z_top, z_bot, lon_geo, lat_geo, n_j2000,
     """:func:`w_isolume` (the clear-sky solar light of each sub-step) with the attenuation
     :func:`chl_attenuation` of the step-start chlorophyll sample."""
     s = sin_solar_elevation(n_j2000, lon_geo, lat_geo)
-    i0 = i_zen * richards_tau(s, i_s, eps)
+    i0 = i_zen * solar_tau(s, i_s, eps)
     k = chl_attenuation(chl, chl_ok, k_w, a_chl)
     zt, zb = isolume_band(i0, i_pref, k, deadband, z_min, z_max, z_top, z_bot)
     return band_velocity(z_refl, zt, zb, w_down, w_up, dt_sub)
@@ -288,7 +313,6 @@ K_C_RANGE = (0.02, 2.0)
 DEFAULT_H_C = 0.0
 DEFAULT_DT_SWITCH = 600.0
 DEFAULT_I_S = 1.0e-6
-DEFAULT_EPSILON = 1.0e-3
 DEFAULT_K_C = 0.04
 #: the fraction of the thinnest layer a particle may swim in one sub-step
 LAYER_FRACTION = 0.5
@@ -456,7 +480,7 @@ def _parse_light(raw) -> Dict[str, Any]:
             i_s = _real("light.i_s", raw["i_s"], valid)
             if not 0.0 <= i_s < 1.0:
                 raise ValueError(f"light.i_s: {i_s!r}; {valid}")
-        epsilon = DEFAULT_EPSILON
+        epsilon = None
         if raw.get("epsilon") is not None:
             epsilon = _positive("light.epsilon", raw["epsilon"])
         return {"source": source, "i_zen": i_zen, "i_s": i_s, "epsilon": epsilon}
@@ -711,7 +735,8 @@ class DielMigration:
             light, att = p["light"], p["attenuation"]
             out.update(i_pref=p["i_pref"])
             if light["source"] == "solar":
-                out.update(i_zen=light["i_zen"], i_s=light["i_s"], eps=light["epsilon"])
+                out.update(i_zen=light["i_zen"], i_s=light["i_s"],
+                           eps=light["epsilon"] or 0.0)
             else:
                 out.update(f_light=light["f_par"] if light["source"] == "swr" else 1.0)
             if att["kind"] == "chl":
@@ -781,7 +806,7 @@ class DielMigration:
             outer.append(OuterGuard("switch timing", dt_switch,
                                     f"dt_switch = {dt_switch:g} s; the light field is held "
                                     "over the step"))
-        parts, metadata, notes = [], {}, []
+        parts, metadata, notes = [], {}, self._solar_light_notes()
         if self._field_light():
             light = self.params["light"]
             role = LIGHT_ROLES[light["source"]]
@@ -803,6 +828,29 @@ class DielMigration:
             notes.insert(0, "; ".join(parts))
         return Preflight(n_sub=1, substep_guards=tuple(substep), outer_guards=tuple(outer),
                          constants=constants, notes=tuple(notes), metadata=metadata)
+
+    def _solar_light_notes(self) -> list:
+        """The log lines of the clear-sky light: its settings and, with a constant attenuation,
+        the depth of the isolume by day, at the horizon and at night."""
+        light, att = self._light(), self._attenuation()
+        if light is None or self._field_light():
+            return []
+        eps = light["epsilon"]
+        form = (f"falling by a factor e per {TWILIGHT_S:g} of sin h in the twilight"
+                if eps is None else f"smoothed at the horizon with epsilon {eps:g}")
+        out = [f"light solar: i_zen {light['i_zen']:g}, night fraction i_s {light['i_s']:g}, {form}"]
+        if att["kind"] == "constant":
+            p = self.params
+            top, bed = p["z_min"], math.inf if p["z_max"] is None else p["z_max"]
+
+            def depth(h):
+                i0 = light["i_zen"] * solar_tau(math.sin(h * D2R), light["i_s"], eps or 0.0)
+                return isolume_band(i0, p["i_pref"], att["k_c"], 0.0, top, bed, 0.0, bed)[0]
+            out.append(f"isolume of i_pref {p['i_pref']:g}: {depth(45.0):.0f} m deep with the sun "
+                       f"45 degrees high, {depth(0.0):.0f} m at the horizon, {depth(-6.0):.0f} m "
+                       f"at -6, {depth(-12.0):.0f} m at -12 and {depth(-18.0):.0f} m at -18 "
+                       "degrees")
+        return out
 
     def attributes(self, preflight, run) -> Dict[str, Any]:
         """The global attributes: the rule, the run's sub-steps and, with the solar time, the

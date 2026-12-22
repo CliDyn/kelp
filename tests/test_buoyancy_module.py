@@ -449,7 +449,7 @@ def test_kernels_match_the_spec(tmp_path):
 def test_preflight_surface_needs_a_top_at_zero(tmp_path, capsys):
     """``surface_outcome: to_surfaced`` on a z-level mesh whose first interface is 0.5 m is
     refused: through ``preflight_modules``, by ``run_tracking`` before any output and by ``kelp
-    info`` (``error: modules:``, exit 1); with the top at 0 m, or with ``clamp_alive``, accepted.
+    info`` (``error: modules.buoyancy:``, exit 1); with the top at 0 m, or with ``clamp_alive``, accepted.
 
     Mutant: the refusal tests ``z_levels[0] > 1`` -> red."""
     message = ("modules.buoyancy: surface_outcome: to_surfaced needs the sea surface at the top "
@@ -473,7 +473,7 @@ def test_preflight_surface_needs_a_top_at_zero(tmp_path, capsys):
     assert sorted(p.name for p in (tmp_path / "run").iterdir()) == ["config.yaml", "seeds.dat"]
     rc, out, err = _info(cfg, capsys)
     assert rc == 1, (out, err)
-    assert err.strip() == f"error: modules: {message}", err
+    assert err.strip() == f"error: {message}", err
     assert not (tmp_path / "run" / "kelp_generated").exists()
 
 
@@ -536,11 +536,9 @@ def test_preflight_speed_warning_without_particles(value, tmp_path, capsys):
     doc = yaml.safe_load(cfg.read_text())
     doc["data"]["inicloud"] = ""
     cfg.write_text(yaml.safe_dump(doc))
-    with warnings.catch_warnings(record=True) as caught:
-        warnings.simplefilter("always")
-        rc, out, err = _info(cfg, capsys)
+    rc, out, err = _info(cfg, capsys)
     assert rc == 0, (out, err)
-    assert [str(w.message) for w in caught if "|w_sink| > 0.1" in str(w.message)] == [want]
+    assert [x for x in out.splitlines() if "|w_sink| > 0.1" in x] == [f"  warning: {want}"]
 
 
 @pytest.mark.parametrize("w, need, outer", [(0.01, 3, True), (0.25, 60, True),
@@ -692,7 +690,7 @@ def test_preflight_seed_column_and_sources(tmp_path, capsys):
             rc, out, err = _info(cfg, capsys)
         assert rc == rc_want, (out, err)
         if rc_want:
-            assert err.strip() == f"error: modules: {message}", err
+            assert err.strip() == f"error: {message}", err
         else:
             assert "Column step:       N_sub 1, dt_sub 600 s, 1 vertical velocity term" in out
             assert ("warning: modules.buoyancy: the outer-step guard 'layer crossing' "

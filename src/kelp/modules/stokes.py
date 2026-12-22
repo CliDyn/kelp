@@ -56,7 +56,9 @@ example, masks its output under ice above a concentration threshold,
 missing surface sample gives no Stokes drift (``+0.0``); with ``on_missing:
 zero`` the particle goes on and the step is counted in the trajectory-scope
 ``int32`` property ``stokes_missing_steps`` (from the step-start sample, for
-the ``ALIVE`` and ``SURFACED`` particles, the ones Stokes drift moves); with
+the ``ALIVE`` and ``SURFACED`` particles, the ones Stokes drift moves, but
+not for a particle that starts the step frozen in, ``SURFACED`` /
+``FROZEN_IN``: it moves with the ice); with
 ``on_missing: fail`` the particle fails.  A calm sea (``u_s0 = 0``) gives no
 drift and no failure, also with a missing height or period.  A finite
 ``u_s0 ≠ 0`` without a valid transport (a missing ``H_s`` or ``T``, ``H_s``
@@ -90,6 +92,10 @@ __all__ = ["CAVEAT_WAVES", "CAVEAT_WIND_FRACTION", "KERNEL_FUNCTIONS", "MODULE_I
 
 #: the module id (kelp.api.ids.BUILTIN_MODULE_IDS["stokes"])
 MODULE_ID = 36
+
+# the status and the reason of a particle frozen in (kelp.api.ParticleStatus, StatusReason)
+SURFACED = 6
+FROZEN_IN = 11
 
 PI = 3.141592653589793
 #: β of the Phillips profile (Breivik et al. 2016, Sect. 5)
@@ -262,10 +268,13 @@ def stokes_wind_fraction(time_dir, u10, v10, u10_ok, v10_ok, c_s):
     return (time_dir * c_s * u10, time_dir * c_s * v10, ops.select(ok, 0, 1))
 
 
-def count_missing(stokes_missing_steps, ust0_ok):
+def count_missing(stokes_missing_steps, status, reason, ust0_ok):
     """``stokes_missing_steps + 1`` where the step-start surface sample is missing (one validity
-    for both components of the vector)."""
-    return stokes_missing_steps + ops.select(ust0_ok != 0, 0.0, 1.0)
+    for both components of the vector).  A particle frozen in at the step start (``SURFACED`` /
+    ``FROZEN_IN``) moves with the ice for the whole step and takes no Stokes drift: it is not
+    counted."""
+    f_frozen = (status == SURFACED) & (reason == FROZEN_IN)
+    return stokes_missing_steps + ops.select((ust0_ok != 0) | f_frozen, 0.0, 1.0)
 
 
 #: every function a KernelSpec of this module may hold
@@ -532,8 +541,9 @@ class Stokes:
                              ("time_dir",) + vector, outputs)
         if not self._counts():
             return (add,)
-        return (add, KernelSpec("update_state", count_missing, (_PROPERTY, "field_ok.ust0"),
-                                (_PROPERTY,), statuses=("ALIVE", "SURFACED")))
+        return (add, KernelSpec("update_state", count_missing,
+                                (_PROPERTY, "status", "reason", "field_ok.ust0"), (_PROPERTY,),
+                                statuses=("ALIVE", "SURFACED")))
 
     # --- before the run --------------------------------------------------------------------------
 

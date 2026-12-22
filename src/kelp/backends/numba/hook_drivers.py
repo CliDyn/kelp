@@ -98,8 +98,8 @@ of its hook, a float64 per-particle array named in the layout (a property;
 ``lat``, ``lon_geo`` and ``lat_geo`` of the column hook; ``z``, ``lon``,
 ``lat``, ``lon_geo``, ``lat_geo``, the pure-ice arrays ``ice_*`` and
 ``coastal``, and ``depth_nn`` of the post_step hook; ``z``, ``lon``, ``lat``,
-``lon_geo``, ``lat_geo``, ``layer`` and ``layer_dz`` of the update_state
-hook; ``lon``, ``lat``, ``lon_geo``, ``lat_geo`` and the ice arrays ``ice_*``
+``lon_geo``, ``lat_geo``, ``reason``, ``layer`` and ``layer_dz`` of the
+update_state hook; ``lon``, ``lat``, ``lon_geo``, ``lat_geo`` and the ice arrays ``ice_*``
 of the post_resolve hook; a field sample ``field.<v>`` / ``field_ok.<v>`` of the kernel's own
 module, under :func:`field_key` / :func:`field_ok_key`, in every hook but
 ``init_particles``) and
@@ -166,7 +166,8 @@ _ARRAY_INPUTS = {_INIT: ("z", "lon", "lat"), _COLUMN: ("lon", "lat", "lon_geo", 
                         "ice_thick", "ice_thick_ok", "ice_thick0", "ice_thick0_ok"),
                  # every fixed input of velocity_add is an argument of the driver's signature
                  _ADD: (),
-                 _UPDATE: ("z", "lon", "lat", "lon_geo", "lat_geo", "layer", "layer_dz"),
+                 _UPDATE: ("z", "lon", "lat", "lon_geo", "lat_geo", "reason", "layer",
+                           "layer_dz"),
                  # the position after the step and the ice arrays of the step end
                  _RESOLVE: ("lon", "lat", "lon_geo", "lat_geo")
                  + tuple(name for name in HOOK_INPUTS[_RESOLVE] if name.startswith("ice_")),

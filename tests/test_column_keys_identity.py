@@ -1,13 +1,11 @@
 """The two sub-step keys of the vertical diffusion, ``numerics.diffusion.az_dt_sub_max``
-and ``az_guard_f``, change nothing in a run without the vertical column step.
+and ``az_guard_f``, in the records of a run.
 
-The keys belong to the vertical column step of physics modules: they bound the
-sub-step of the ``A_z`` kick when the column step takes the kick over. A run
-without modules has no column step, so the keys must leave it exactly as it is:
-the same trajectory and restart files byte for byte, the same run record
-(``kelp_run_record``), the same compatibility record of the statistics store and
-the same printed text. The run records drop the keys whenever the column step is
-not active, so setting them never makes a later ``--resume`` refuse the run.
+``az_dt_sub_max`` gives the sub-steps of the ``A_z`` kick, in the vertical column step
+of physics modules and without it (``tests/test_az_substeps.py``); ``az_guard_f`` is the
+factor of a warning. A run without modules must therefore stay exactly as it is with
+``az_guard_f``: the same trajectory and restart files, the same compatibility record of the
+statistics store and the same printed text.
 """
 from __future__ import annotations
 
@@ -21,8 +19,8 @@ import numpy as np
 import pytest
 import yaml
 
-#: the two keys and the values a run without the column step sets
-KEYS = {"az_dt_sub_max": 7.0, "az_guard_f": 0.5}
+#: the key a run without the column step does not read into its results
+KEYS = {"az_guard_f": 0.5}
 #: the diffusion block of the run: the constant vertical ``A_z`` kick, no horizontal diffusion
 DIFFUSION = {"enabled": True, "az_enabled": True, "az_const": 1.0e-3}
 #: a statistics section of one ``counts`` item (its store carries the compatibility record)
@@ -71,9 +69,9 @@ def _compat(store: Path) -> dict:
 def test_keys_without_the_column_step_change_nothing(tmp_path, monkeypatch, capsys):
     """A 3-D run without modules, with the constant ``A_z`` kick, a statistics
     store of one ``counts`` item and a standalone restart, run once without and
-    once with ``az_dt_sub_max: 7.0`` and ``az_guard_f: 0.5``: the run record,
+    once with ``az_guard_f: 0.5``: the run record,
     the statistics compatibility record and the printed text are the same,
-    neither record names the keys, and the trajectory and restart files are
+    neither record names the key, and the trajectory and restart files are
     equal byte for byte.
 
     Both runs use the same inputs (one mesh, data and seed file, so the
@@ -82,10 +80,9 @@ def test_keys_without_the_column_step_change_nothing(tmp_path, monkeypatch, caps
     before the second), and the statistics store's ``store_uuid`` is fixed so
     the restarts can be compared byte for byte.
 
-    Mutant: ``run_sections`` not stripping the two keys when the column step
+    Mutant: ``run_sections`` not stripping the key when the column step
     is not active -> red (the run record and the compatibility record carry
-    ``"az_dt_sub_max": 7.0`` against ``null``). Stood in for by the two keys
-    added to ``DiffusionConfig`` as fields, with no strip anywhere.
+    ``"az_guard_f": 0.5`` against ``null``).
     """
     import kelp.statistics.store as store
     from tests._gen_golden_stores import _assert_kicked, _deep, _seed_text, _traj, _zlevel_files

@@ -264,8 +264,11 @@ after \code{expired} when \conf{time.max\_age\_days} is set):
     (with a maximum age) \code{surfaced\_to\_}\allowbreak\code{expired} (binned under reason 0);
     for \code{settled}, \code{alive\_to\_}\allowbreak\code{settled} and (when \code{surfaced} is declared)
     \code{surfaced\_to\_}\allowbreak\code{settled}; for \code{retired}, \code{alive\_to\_}\allowbreak\code{retired}
-    and (when \code{surfaced} is declared) \code{surfaced\_to\_}\allowbreak\code{retired}. The \code{reason}
-    coordinate stays 0--4 (which already includes \code{SURFACE\_HIT} $=3$ and \code{BOTTOM\_HIT} $=4$).
+    and (when \code{surfaced} is declared) \code{surfaced\_to\_}\allowbreak\code{retired}; last,
+    \code{beached\_to\_}\allowbreak\code{retired} when \code{retired} and the reason \code{ICE\_ABSENT} are declared,
+    and \code{beached\_to\_}\allowbreak\code{surfaced} when \code{surfaced} and the reasons \code{LANDFAST} and
+    \code{FROZEN\_IN} are declared. The \code{reason} coordinate holds the reason codes the run declares: 0--4,
+    and those of 5--11 that its modules list (\cref{sec:mod-ownership}).
   \item \code{counts} and \code{snapshots} accept in \conf{status} either the strings \code{alive} or
     \code{alive\_and\_beached} or a non-empty list of distinct names from \code{alive}, \code{beached},
     \code{expired}, \code{surfaced}, \code{settled} and \code{retired} (sorted to code order; \code{[alive]}
@@ -720,7 +723,8 @@ minus 273.15 in \code{float64} (applied to potential temperature and Conservativ
 \code{degrees\_Celsius}, \code{celsius}, \code{Celsius} and \code{C} are taken as they are. Any other spelling, or no
 attribute, is refused before any output exists, and by \code{kelp info}, with a message such as
 \code{statistics.derived.sigma2.theta: variable thetao has units 'F'} followed by the valid spellings and
-\code{(a temperature in kelvin or in degrees Celsius: potential temperature, or Conservative Temperature with data.ts\_convention: teos10)}.
+\code{(a temperature in kelvin or in degrees Celsius:} \code{potential temperature, or Conservative Temperature}
+\code{with data.ts\_}\allowbreak\code{convention: teos10)}.
 The units of \conf{salinity} are not checked: under \code{eos80} it is taken as practical salinity, and under
 \code{teos10} it is taken as Absolute Salinity in \si{g\,kg^{-1}}.
 
@@ -785,10 +789,14 @@ same bits. A row property at a fraction $f$ of a step interpolates $\sigma_2$ li
 values (\cref{eq:stats-row-prop}). The memory estimate counts the two inputs of every derived name among the
 sampled names of the sampler scratch, and both \code{kelp info} and the run's statistics summary print one line
 per derived scalar, such as
-\code{derived: sigma2 = TEOS-10 sigma2 (75-term polynomial, 2000 dbar, Reference Salinity) of thetao [K] and so, kg m-3; inputs: potential temperature and practical salinity (data.ts\_convention: eos80)}
-or, with \conf{data.ts\_convention: teos10},
-\code{derived: sigma2 = TEOS-10 sigma2 (75-term polynomial, 2000 dbar) of thetao [K] and so, kg m-3; inputs: Conservative Temperature and Absolute Salinity (data.ts\_convention: teos10)}
-(the units of theta in brackets appear in \code{kelp info} only when it has opened the dataset; without
+
+\begin{lstlisting}[style=cfg]
+derived: sigma2 = TEOS-10 sigma2 (75-term polynomial, 2000 dbar,
+  Reference Salinity) of thetao [K] and so, kg m-3; inputs: potential
+  temperature and practical salinity (data.ts_convention: eos80)
+\end{lstlisting}
+(one line in the output; with \conf{data.ts\_convention: teos10} the words ``Reference Salinity'' are absent and the
+inputs read \code{Conservative Temperature and Absolute Salinity (data.ts\_}\allowbreak\code{convention: teos10)}; the units of theta in brackets appear in \code{kelp info} only when it has opened the dataset; without
 \conf{statistics.derived} neither output prints a derived or convention line).
 
 \codeanchor{\raggedright \fn{sigma2\_teos10}, \fn{sigma2\_teos10\_ct\_sa} and their constants in \srcfile{statistics/eos.py};
@@ -1069,8 +1077,9 @@ attributes \code{status}, \code{every\_steps}, \code{sample\_phase}, \code{min\_
 \code{failures} & as \code{counts}; adds \code{transition} and, when the run tracks failure reasons, \code{reason} &
 a transition &
 \code{transition} = \code{alive\_to\_beached}, \code{alive\_to\_outside}, \code{beached\_to\_alive} (with a
-maximum age also \code{alive\_to\_expired}, \code{beached\_to\_expired});
-\code{reason} = the failure-reason code 0--4 (\cref{sec:life-reason}) \\
+maximum age also \code{alive\_to\_expired}, \code{beached\_to\_expired}; with module statuses the transitions of
+\cref{sec:mod-status-out-stats});
+\code{reason} = the run's declared reason codes, 0--4 and any of 5--11 (\cref{sec:life-reason}) \\
 \code{crossings} & \code{line}, \code{line\_segment}, \code{direction}, \code{depth}, \code{window},
 \code{cohort}, \code{age}, \code{group} & a crossing of a line &
 \conf{per\_particle}: per particle and line \code{count}, \code{net}, \code{first\_g}, \code{first\_frac},
@@ -1218,7 +1227,7 @@ and \fn{\_EventItem.\_by\_flat} in \srcfile{statistics/items.py}; pinned by
 
 Every item that writes event rows (\code{crossings} with \conf{log: true}, \code{horizon\_crossings} with
 \conf{log: true}, \code{field\_events} with \conf{log: true} or \conf{stream}, and \code{regions} with
-\conf{log: true}) accepts \conf{log\_properties: [<names>]} drawn without duplicates from \code{u}, \code{v},
+\conf{log: true}) accepts \conf{log\_}\allowbreak\conf{properties: [<names>]} drawn without duplicates from \code{u}, \code{v},
 \code{w}, \conf{statistics.variables} and \conf{statistics.derived} (giving \conf{log\_properties} without a row
 stream is refused, except on a \code{field\_events} item with \conf{change\_sums}, where the list also names the
 properties whose changes are summed). Each
@@ -1316,7 +1325,7 @@ domain the position at which it was kept. A particle that does not reach an age 
 \code{state} $= 0$ and \code{NaN} positions there; this is the censoring of \cref{eq:stats-rowsum}, written per
 particle.
 
-The table is per-particle state: it rides the standalone restart (\code{restart\_stats\_\_<item>\_\_pos\_lon},
+The table is per-particle state: it rides the standalone restart (as \code{restart\_stats\_\_<item>\_\_} followed by \code{pos\_lon},
 \code{pos\_lat}, \code{pos\_z}, \code{pos\_state}; a restart without one of them is refused), it costs
 \SI{25}{B} per particle and age in three dimensions and \SI{17}{B} in two, plus the checkpoint copy, and a merge
 keeps the last leg's table and concatenates the tables of shards and jobs along \code{particle}. With such an item
@@ -1949,7 +1958,7 @@ with its own \code{*\_outside (region)} array for events whose window, age, coho
   \item \code{entries (region, source, <by>)}: every entry, binned by the window and age of the entry instant
     $(g, f)$;
   \item \code{first\_entries (region, source, <by>)} (when \conf{first\_entries: true}, the default): the first
-    entry of each particle into each region, binned at the entry instant. When \conf{first\_entry\_ages\_days}
+    entry of each particle into each region, binned at the entry instant. When \conf{first\_entry\_}\allowbreak\conf{ages\_days}
     \code{[lo, hi]} ($0 \le \text{lo} < \text{hi}$; refused with \conf{first\_entries: false}) is set, only entries
     satisfying $\text{lo}\cdot 86400 \le a(g, f) < \text{hi}\cdot 86400$ count and set the particle's visited bit;
     a particle that entered before \code{lo}, left and re-entered inside $[\text{lo}, \text{hi})$ is therefore
@@ -2172,7 +2181,8 @@ to \code{count}. Hence for every window $w$
 where $S_w$ is \code{steps\_in\_window}, the number of sampled step ends of the window that the store covers
 (\cref{sec:stats-read}), and over the whole run the sums of \code{count}, \code{no\_cohort} and \code{outside} are
 $P$ times the sampled step ends. A weighted item adds $q_p$ to the twins \code{weight}, \code{no\_cohort\_weight}
-and \code{outside\_weight} at the same places, so its row sum is $\sum_p q_p$ times $S_w$. The status is the one
+and \code{outside\_weight} at the same places, so its row sum is $\sum_p q_p$ times $S_w$ (with a dynamic weight,
+$\sum_p q_p$ summed over the $S_w$ sampled step ends). The status is the one
 the trajectory file records: a particle that the hook strands and resuspends within one call is counted alive. The
 item keeps no per-particle state and merges by addition; its overflow bound per particle and bin is the step bound
 of its window and, with \conf{every\_steps}, of the sampling (\cref{sec:stats-memory}). Its attributes are
@@ -2323,7 +2333,14 @@ particle index. They are never written into a checkpoint: every leg reads the se
 compatibility record (\cref{sec:stats-restart}) holds the quantum, the units, the particle count, the exact sum
 $\sum_p q_p$ and the SHA-256 digest of the $q_p$, so that a resume with another weight column is refused. Each
 shard reads the column of its own seed file; the seed tools keep it with its particle. A run with several
-realizations forms the integer weights once and shares them.
+realizations forms the integer weights once and shares them. Instead of static seed-file weights,
+\conf{statistics.weights} may name a \code{float64} record-scope physics-module property (\conf{property},
+\conf{quantum}, \conf{max}, \conf{units}): a dynamic weight, re-quantised at every step end into exact integer
+quanta for weighted non-interval items (\cref{sec:col-bgc-weights,sec:oil-stats-weights}). The seed column is then
+read only where the property starts from it, the headroom term is $\max(1, \operatorname{rint}(\text{max}/q))$, the
+\code{weights:} line names the property and \conf{max}, the item attributes add \code{weight\_property} and
+\code{weight\_max}, and the compatibility record holds \conf{property}, \conf{quantum}, \conf{max}, the units and
+the particle count, but no sum and no digest.
 
 \codeanchor{\raggedright \fn{Counts}, \fn{Failures}, \fn{Crossings} (with \code{SUMMARY\_COLUMNS} and
 \code{ROW\_COLUMNS}), \fn{HorizonCrossings} and \fn{Snapshots} (with \code{END\_STATES}; the twins
@@ -2357,8 +2374,8 @@ per-group row sum of \cref{eq:stats-rowsum} holds. A fate per particle for the f
 record (\cref{sec:stats-end-record}).
 
 \paragraph{Writing a groups file and verifying the two passes.} The post-run helper
-\fn{kelp.statistics.analysis.}\allowbreak\fn{write\_groups}\code{(path,} \code{result,} \code{values,}
-\code{var="group")} pairs each row of \code{result.table("\_set")} (one row per particle, or per
+\fn{kelp.}\allowbreak\fn{statistics.}\allowbreak\fn{analysis.}\allowbreak\fn{write\_groups}\code{(path,} \code{result,} \code{values,}
+\code{var="group")} pairs each row of \code{table("\_set")} of the opened store (one row per particle, or per
 \code{(job, particle)} in a jobs-merged store) with its caller-supplied non-negative integer group value and
 writes five verification attributes into the NetCDF file:
 \begin{itemize}[nosep]
@@ -2449,6 +2466,21 @@ without the reason) and its checkpoint copy; it rides the standalone restart as
 without one of its columns is refused. A merge keeps the last leg's columns and concatenates those of shards and
 jobs, and a jobs merge rebases \code{end\_n} where it is $\ge 0$. The summary and \code{kelp info} print
 \code{end record: 38 B per particle}.
+
+\paragraph{The codes by name.} The codes of \code{end\_status} count the ends of the run and are not those of
+\code{status} in the trajectory file: 3 is \code{settled} in a run with a settling module and no maximum age, where the
+trajectory file has 7, and \code{outside} there. Both \code{end\_status} and \code{end\_reason} carry the attributes
+\code{flag\_values} and \code{flag\_meanings}, as do \code{state} of a \code{snapshots} table, \code{first\_cause} of
+\code{regions} and \code{cause} of \code{pair\_separation}; a merge writes them too, and for a store written without
+them \fn{open\_statistics} adds what the store itself records (\code{end\_status\_codes}, \code{position\_states}).
+\codeanchor{\fn{table\_flags} in \srcfile{statistics/flags.py}.}
+
+\paragraph{Settled where, and the fate of each release.} A map of the deposit is a \code{failures} item binned by
+\code{cell}: its transition \code{alive\_to\_settled} counts every arrival at the bed once, in the cell of the landing,
+while a \code{counts} item with \code{status: [settled]} counts particle-steps, so that early arrivals weigh more. The
+split of each release into exported, settled and still drifting comes from the cohort and the end status in
+\code{tables/\_set} together with the per-particle \code{net} of a \code{crossings} item along the boundary of
+interest; \code{docs/statistics.md} \S6.21 works both out on a small run.
 
 \paragraph{A fate split in two passes.} The end status is a ready group value for the two-pass workflow of
 \cref{sec:stats-groups}: \fn{write\_groups}\code{(path, result, result.table("\_set")["end\_status"])} writes
@@ -3148,7 +3180,8 @@ steps would be lost. Before the resumed leg opens any output it compares, in thi
     refused naming \code{statistics.derived.<name>.ts\_convention}),
     \code{provenance} (the SHA-256 of every statistics input, including \conf{fields}, \conf{references} and
     \conf{groups}), and the conditional sections present only when configured: \code{weights} (the quantum, the units, the particle count, the
-    exact sum $\sum_p q_p$ and the SHA-256 digest of the $q_p$; \cref{sec:stats-weights}), \code{pairs} (the
+    exact sum $\sum_p q_p$ and the SHA-256 digest of the $q_p$; for a dynamic weight \conf{property} and \conf{max}
+    in place of the sum and the digest; \cref{sec:stats-weights}), \code{pairs} (the
     cluster digest; \cref{sec:stats-pairs}), and \code{modules} (each physics module's name, identifier, version
     and canonical settings; \cref{sec:mod-layer}, also included in the two-pass \code{trajectory\_key});
   \item the job key, the realization, the particle range and the planned steps, so the planned length of the
@@ -3222,7 +3255,8 @@ Every check runs before anything is written, and a refusal names the kind, the i
     twice and two legs that start at the same step are refused. The merged store equals the store of the uncut
     run bit for bit.
   \item[shards] The particle shards of one run (\cref{sec:perf-shard}). They must agree in every section of
-    the compatibility record (of the \code{weights} section only the quantum and the units), the job key, the realization, the clock and the covered steps, so a killed shard and its resumed leg are
+    the compatibility record (of the \code{weights} section only the quantum, the units and, for a dynamic weight,
+    \conf{property} and \conf{max}), the job key, the realization, the clock and the covered steps, so a killed shard and its resumed leg are
     merged as legs first. Their particle ranges must be disjoint and together form the expected range, taken
     from the stores themselves, from \code{--expected-particles N} or from the \code{shards\_meta.npz} manifest
     of the splitting tool (every source given must agree); a missing shard is refused. The merged store equals
@@ -3231,7 +3265,7 @@ Every check runs before anything is written, and a refusal names the kind, the i
     different batch sizes.
   \item[jobs] Independent runs of one experiment, such as releases in different years. They must agree in
     every section of the compatibility record except the time window --- the release pulses and release dates
-    included --- (and, of the \code{weights} section, in the quantum and the units only), in the realization, $\dt$, the direction, the time units and the
+    included --- (and, of the \code{weights} section, only in the keys that \code{shards} compares), in the realization, $\dt$, the direction, the time units and the
     calendar; \conf{time.max\_age\_days} may differ between jobs when every job sets it, because the layout
     of the end states (the \code{expired} entries, the fifth status of \code{budget}, end code 3) depends only
     on whether the key is set, while a job with the key and one without it are refused with a message naming
@@ -3300,7 +3334,8 @@ the \code{weights} record it compared whole. A \code{shards} or \code{jobs} merg
 particle counts and the sums $\sum_p q_p$ of the inputs added as exact integers, and as digest, for
 \code{shards}, the SHA-256 of the inputs' (particle offset, particle count, digest) triples in particle order,
 so that a later \code{legs} merge of shard-merged stores still compares the weights of every shard; a jobs
-merge, which cannot be merged further, writes no digest. The shards digest depends on how the shards are
+merge, which cannot be merged further, writes no digest. The merged record of a dynamic weight keeps
+\conf{property}, \conf{quantum}, \conf{max} and the units and adds only the particle counts. The shards digest depends on how the shards are
 grouped: merging four shards at once gives a different digest from merging two pairs and then the two results,
 so the shards of every leg must be merged the same way.
 
@@ -3352,7 +3387,8 @@ and \code{depth\_hi} (metres, positive down); \code{window} carries the window k
 \code{window\_end} (seconds on the clock axis); \code{age} carries the bin edges \code{age\_lo\_days} and
 \code{age\_hi\_days}; \code{cohort} carries the columns of the cohort table; \code{group} carries the sorted
 distinct \code{int32} values of the groups file; \code{class} carries $0,\dots,K_{\mathrm{c}}-1$; on a
-\code{budget} item \code{status} carries the four status names (five with a maximum age). In an \code{along\_path} table
+\code{budget} item \code{status} carries the four base status names, then \code{expired} with a maximum age and the
+module statuses the run declares. In an \code{along\_path} table
 \code{exposure\_s} has the dimensions \code{(particle, region, decay)} with the coordinates \code{region},
 \code{region\_name} and \code{decay\_per\_day}; a positions table has \code{(particle, snapshot\_age)} with
 \code{ages\_days}. On a \code{regions} item, \code{region} carries
@@ -3532,7 +3568,7 @@ each track's \code{last\_covered\_step} $+ 1$ (per job in a jobs-merged store):
     \code{n\_exited} (all tracks with at least one exit of \code{origin}); tracks with no arrival are right-censored
     and returned under \code{not\_arrived} with their lower-bound elapsed time to \code{last\_covered\_step} $+ 1$,
     alongside \code{censored\_fraction}.
-  \item \fn{connectivity}\code{(result,} \code{item,} \code{kind="first\_entry",} \code{counts\_item=None,}
+  \item \fn{connectivity}\code{(result,} \code{item,} \code{kind="first\_entry",} \code{counts\_item=None,}\linebreak
     \code{snapshots\_item=None)}: returns a float64 \code{xarray.DataArray} for three connectivity definitions:
     \code{kind="first\_entry"} divides $\sum_{\text{source}}\code{first\_entries}$ of a \code{regions} item by the
     cohort sizes from \code{tables/\_set} (dimensionless); \code{kind="time"} returns
@@ -3677,7 +3713,7 @@ verifies that they share the same statistical definitions, aligns each item data
 absent from a store with \code{NaN}), and stacks them along a new \code{run} dimension (keeping each run's own
 \code{steps\_in\_window} and censoring). It compares \conf{items} (including inline lines, with \conf{pending\_capacity} stripped),
 \conf{grids}, \conf{labels}, \conf{depth\_bins}, \conf{age\_bins}, \conf{windows}, \conf{cohorts},
-\conf{weights} (\code{quantum} and \code{units}), \conf{quantities}, \conf{beyond\_max}, \conf{fields},
+\conf{weights} (\code{quantum}, \code{units} and \code{property}, not \code{max}), \conf{quantities}, \conf{beyond\_max}, \conf{fields},
 \conf{references}, \conf{classes} (\code{count} and \code{seed}), and the SHA-256 provenance of every file-backed input (ignoring the file paths themselves).
 It never compares \conf{output\_path}, \conf{max\_memory\_gb}, \conf{trajectories}, \conf{job}, \conf{headroom},
 \conf{pending\_capacity}, \conf{groups} (the groups file path and SHA-256; differing \code{group} coordinate values
@@ -3840,7 +3876,8 @@ have the multiplicity 1; for
 \code{direction} omitted from \conf{by}, times label layers unless \conf{label\_per\_entry: true}, and
 $2 \times H \times E \times K$ for its \code{*\_outside} arrays; otherwise one), and $c_{\max}$ is the largest
 absolute term of one contribution: 1 for counts, $I_{\max,q}$ for \code{sum\_<q>}, $I_{\max,a}\,I_{\max,b}$ for
-\code{sum\_<a>\_\_<b>}, multiplied by $\max(1, \max_p |q_p|)$ for a weighted array. When an accumulator with
+\code{sum\_<a>\_\_<b>}, multiplied by $\max(1, \max_p |q_p|)$ for a weighted array (for a dynamic weight by
+$\max(1, \operatorname{rint}(\text{max}/q))$, from the configuration alone). When an accumulator with
 quantities fails \cref{eq:stats-headroom}, the refusal names a passing quantum (of the quantity whose quantum it
 follows: \code{u} or \code{v} for \code{u\_eddy} or \code{v\_eddy}, $p$ for \code{change\_<p>}, \code{<name>} for
 \code{delta\_<name>}; \cref{sec:stats-quantities}), a bounding axis, a smaller scope or a coarser weights quantum.
@@ -3852,7 +3889,7 @@ and \code{change\_outside} the multiplicity $2HEK$; \code{returned} and \code{re
 \cref{sec:stats-field-excursions}. A run that will be merged
 into a larger store declares the merged scope in every run. \code{kelp info} makes the same check, with the same
 message and exit status 1, when it knows the scope: \conf{statistics.headroom}, or the seed file's particles times
-\conf{time.n\_pulses} and the planned steps; it takes the weight term from the seed file's fifth column (1
+\conf{time.n\_pulses} and the planned steps; it takes a static weight term from the seed file's fifth column (1
 without the file) and the step bounds of windows and age bins on whole-second window edges, the smallest bound a
 run can have, so what it refuses every run refuses. Without a known scope or step length the run checks it at its
 start.
@@ -3903,7 +3940,8 @@ ages of a \code{snapshots} or \code{age\_moments} item (including the upper edge
 finite number greater than zero; with a time step taken from the dataset the run checks them. With
 \conf{statistics.weights}, \code{kelp info} reads the fifth column of the seed file as the run does, refuses what
 the run would refuse and prints the run's \code{weights:} line; without a seed file it prints the quantum and the
-units and says that the weight column is known at run start.
+units and says that the weight column is known at run start. For a dynamic weight it prints the property, the
+quantum and \conf{max}, then the values the particles start with.
 
 \codeanchor{\raggedright \fn{\_build\_run\_statistics} (\srcfile{tracking.py}); \fn{inputs\_estimate}, \fn{memory\_estimate}
 and \fn{info\_lines} (\srcfile{statistics/config.py}); \fn{\_config\_refusals}, \fn{resolve\_inputs},
@@ -4119,6 +4157,6 @@ Five groups of tests carry the claims of this chapter:
   \item The six item types \code{field\_events}, \code{field\_excursions}, \code{regions}, \code{age\_moments},
     \code{along\_path} and \code{pair\_separation} handle statuses 1--5 only and are refused when a run's physics
     modules declare \code{surfaced}, \code{settled} or \code{retired}; \code{sums} sums \code{ALIVE} particles
-    only, and per-particle module properties cannot yet be named in \conf{statistics.variables} or
-    \conf{log\_properties}.
+    only. A per-particle module property can enter the statistics only as a dynamic weight (\conf{property} of
+    \conf{statistics.weights}); neither \conf{statistics.variables} nor \conf{log\_properties} can name it yet.
 \end{itemize}

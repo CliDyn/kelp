@@ -61,7 +61,7 @@ Each tracked particle is a parcel of oil carrying a mass `oil_mass` (kg). Its
 | `NOT_RELEASED` (`4`) | `NONE` (`0`) | Allocated before its delayed release step; holds its release `oil_mass` in the budget and does not move or weather. |
 | `SURFACED` (`6`) | `SURFACE_HIT` (`3`) | Part of the surface slick at depth `z = 0`. Subject to evaporation, emulsification (with a record), wind drag, Stokes drift at `z = 0`, sea-ice drift (`ice_ramp: true`), breaking-wave entrainment (3-D), and coastal beaching. |
 | `ALIVE` (`1`) | `NONE` (`0`) | A submerged oil droplet in the water column (3-D runs with `entrainment: true` only). Carries a droplet diameter `oil_d` in `[1e-6 m, d_o]`, rises by buoyancy, moves with the 3-D current, vertical diffusion (`A_z`), horizontal diffusion, and Stokes drift at depth `z`, and feels neither wind drag nor sea ice. Reaches `z = 0` to rejoin the slick (`SURFACED` / `SURFACE_HIT`). |
-| `BEACHED` (`2`) | core beaching reason | Stranded at the coast (from either `SURFACED` or `ALIVE`). Immobile and no longer weathers; keeps its remaining `oil_mass`. Core resuspension is refused while beaching is enabled (`numerics.beaching.resuspension` must be `never`), because resuspending a stranded slick would return it to `ALIVE` without a droplet diameter. |
+| `BEACHED` (`2`) | `NONE` (`0`) | Stranded at the coast (from either `SURFACED` or `ALIVE`). Immobile and no longer weathers; keeps its remaining `oil_mass`. Core resuspension is refused while beaching is enabled (`numerics.beaching.resuspension` must be `never`), because resuspending a stranded slick would return it to `ALIVE` without a droplet diameter. |
 | `OUTSIDE` (`3`) | `OUT_OF_BOUNDS` (`2`) or `INTERPOLATION_FAILED` (`1`) | Left the mesh domain or failed velocity/wind interpolation. Keeps its last `oil_mass`. |
 | `EXPIRED` (`5`) | `NONE` (`0`) | Retired at `time.max_age_days` (when configured). Keeps its last `oil_mass`. |
 
@@ -101,6 +101,9 @@ al., 2015) with pressure `p [dbar] = z [m]` and dynamic viscosity `mu_w`
   `Q` and rise speed `oil_w` are set to `0`, density and viscosity (with a
   record) keep their previous values bit for bit, and `oil_n_ts_invalid`
   increments by `1`.
+- A droplet near the bed keeps a usable sample: below the mid-depth of a node's
+  last wet layer the temperature and salinity of that layer hold, whatever the
+  store has below the bed (`field_sampling.md` §2, "The scalars a module reads").
 
 ### 2.2 Evaporation (`SURFACED` slicks only)
 
@@ -139,6 +142,12 @@ default.
 
 - **`none`:** evaporation is disabled (`oil_f_evap` and `oil_mass_evap` stay
   `0`).
+
+Sea ice does not slow the evaporation down: neither law reads the ice concentration,
+with `ice_ramp: true` neither. A slick in closed pack ice therefore evaporates here
+like one in open water, which is too much where ice or snow covers the oil. Read the
+evaporated mass of such a run as an upper limit; a second run with `evaporation: none`
+gives the lower one.
 
 ### 2.3 Breaking-wave entrainment (3-D, `vertical: true`, `entrainment: true`)
 
@@ -206,9 +215,37 @@ a slick spends at the surface is biased high by roughly `(1/2 + theta_bar) *
 dt / tau` (between `1/2` and `3/2` of `dt / tau`, where `tau = 1 / Q` is the
 entrainment timescale and `theta_bar` is the mean fraction of the step
 remaining after a droplet resurfaces). Shortening `dt_vert_s` does not remove
-this bias. Keep `numerics.dt` at or below 3 % of `tau` at the strongest winds
-of interest; runs with entrainment record this warning in the global attribute
-`oil_entrainment_caveat`.
+this bias.
+
+What it does to a result (a slick of 880 kg m-3 and 0.05 Pa s in a 10 m/s wind
+and waves of 2 m and 6 s, so that `tau = 220 s`; 4 000 particles, one day,
+`A_z` 0.01 m2 s-1, Fingas evaporation with 30 % distilled at 180 degC):
+
+| `dt / tau` | `dt` | time at the surface, mean of the day | evaporated after 1 day | against the first row |
+|---|---|---|---|---|
+| 0.03 | 6.75 s | 2.2 % | 15.9 % | |
+| 0.14 | 30 s | 2.2 % | 16.2 % | + 1.5 % |
+| 0.3 | 67.5 s | 2.4 % | 16.8 % | + 5 % |
+| 1 | 216 s | 3.5 % | 18.5 % | + 16 % |
+| 1.4 | 300 s | 4.1 % | 19.5 % | + 22 % |
+| 4 | 900 s | 8.5 % | 23.4 % | + 47 % |
+
+**The rule:** choose `numerics.dt` at or below `0.3 * tau` for the strongest
+wind that matters (about 5 % too much evaporation), and `0.1 * tau` where the
+evaporated mass is the result. `tau` need not be computed by hand: at its end
+the run prints the smallest one it met beside the step,
+
+    oil: smallest time scale of the mixing into the water 220 s; dt = 300 s, 1.4 of it (this job)
+
+and it warns when `dt` was longer than `0.3 * tau` in more than 1 % of the
+particle steps in which waves mix oil in, with the step to take. A test over
+the stormiest day therefore gives the step of the whole run. Typical values for
+this oil: 220 s at 10 m/s and 2 m waves; `tau` falls with the wave height to the
+power 1.8 and with the wind above 5 m/s. With `ice_ramp: true` it is the time
+scale under the ice, `1 / (Q (1 - A))` with the concentration `A` where the slick
+lies; a slick that never leaves full ice has none, and the run prints neither the
+line nor the warning. The line belongs to one job (a resumed run prints one for
+each of its jobs). The global attribute `oil_entrainment_caveat` states the rule in the store.
 
 ### 2.4 Droplet diameter (`post_resolve`)
 
@@ -248,12 +285,21 @@ density `Delta = (rho_o - rho_w) / rho_w`, Stokes velocity
 
       w = sign(Delta) * (w_1 * w_2) / (w_1 + w_2)     (0 when w_1 + w_2 == 0)
 
-In the vertical column step (Stage 5), `oil_w * time_dir` is integrated over
+In the vertical column step, `oil_w * time_dir` is integrated over
 `n_sub = max(1, ceil(|dt| / dt_vert_s))` sub-steps (`dt_vert_s` default `60 s`;
 combined with the vertical `A_z` kick when enabled). Crossing `z_top = 0` turns
 the droplet into `SURFACED` (`SURFACE_HIT`); crossing the bed clamps it `ALIVE`.
 
 ### 2.6 Oil records, density, viscosity, and emulsification
+
+**Without a record: give the properties of the weathered oil.** `rho_kgm3`, `mu_pas`
+and `sigma_ow` stay the same for the whole run, while a real crude thickens within hours
+to days, as its light part evaporates and it takes up water. A thin fresh oil kept for
+weeks is beaten into small droplets by every sea and hardly comes up again: in a month
+of North Sea weather almost all of an oil of 0.01 Pa s was under water, while an
+oil of 1 Pa s was mostly at the surface. For a run longer than about a day set the density
+and viscosity the oil has after the first day or two, or use a record, which computes
+them.
 
 When `oil.record` is set, the module replaces the fixed properties (`rho_kgm3`,
 `mu_pas`, `sigma_ow`) with temperature-dependent fits and emulsification
@@ -275,18 +321,29 @@ reference temperature 288.15 K):
 - `metadata.product_type` (non-empty string) and `metadata.API` (finite API
   gravity);
 - `sub_samples[0].physical_properties.pour_point.measurement` (`value`, or
-  `max_value` when given as a range, in `C`, `K`, or `F`);
-- `sub_samples[0].physical_properties.densities`: at least two densities at
-  distinct temperatures (`kg/m^3` or `g/cm^3`), fitted by least squares to
+  `max_value` when given as a range, or `min_value` alone, in `C`, `K`, or `F`);
+  optional: without it
+  the counter of particles below the pour point stays 0;
+- `sub_samples[0].physical_properties.densities` (`kg/m^3`, `g/cm^3`, `g/cm³`,
+  `g/mL`):
+  values at two or more temperatures are fitted by least squares to
   `rho_oil(T_K) = rho_a + rho_b * T_K`; `rho15` is interpolated linearly at
-  288.15 K (extrapolated with `rho_b` outside the data);
+  288.15 K (extrapolated with `rho_b` outside the data), several densities at
+  one temperature being averaged first. Most records give the density at one
+  temperature only; the line then has a usual slope by the rule of `adios_db`: `rho_b = -0.9`
+  kg m-3 K-1 below 875 kg m-3 and `-0.8` above for a value within 5 K of 15 °C,
+  `-0.85` for one at another temperature;
 - `kinematic_viscosities` (`cSt`, `mm^2/s`, `m^2/s`) or `dynamic_viscosities`
-  (`cP`, `mPa.s`, `Pa.s`, divided by `rho_oil(T_K)` when more dynamic entries
-  than kinematic entries are present): values at two or more
-  temperatures, all fitted by least squares to
+  (`cP`, `mPa.s`, `mPa s`, `mPas`, `Pa.s`, `Pa s`, `kg/(m s)`, divided by `rho_oil(T_K)` when more dynamic
+  entries than kinematic entries are present): values at two or more
+  temperatures are all fitted by least squares to
   `ln(nu(T_K)) = ln(nu_a) + nu_k / T_K`; `mu15 = rho15 * nu(288.15 K)`. Several
   values at one temperature are allowed; their mean must decrease from each
-  temperature to the next;
+  temperature to the next. From one temperature only, `nu_k = max(s * rho15 + i,
+  m)` with the fits of `adios_db` to the oils of its database by product type
+  (`KVIS_SLOPES`; crude oil: `s = 23.99`, `i = -15357`, `m = 149` K); a product
+  type without such a fit (`Refinery Intermediate`, `Refined Product NOS`,
+  `Other`, `Bitumen`, ...) needs two temperatures;
 - interfacial tension `sigma_ow`: `interfacial_tension_seawater` nearest 15 °C
   (ties to the lower temperature), else `interfacial_tension_water`, else the
   API correlation `0.001 * (39 - 0.2571 * API)` (`N/m`, `mN/m`, `dyne/cm`);
@@ -309,8 +366,17 @@ reference temperature 288.15 K):
   (unless fixed at 0 % below or 100 % above) are refused with instructions to
   set `oil.pct_d`.
 
+The run log and `oil_density_fit_source` / `oil_viscosity_fit_source` (`densities` /
+`viscosities`, or `default`) say where the two slopes come from. A measurement
+without a value is left out. Of the 1460 records of the database (December 2026)
+1347 are read when `oil.pct_d` is set; most of them give no distillation cuts by
+mass, so set `oil.pct_d` or choose another evaporation law for these.
+
 Any unrecognised unit string or failed fit is refused at load, naming the
-record file and field. At release, `oil_rho` and `oil_mu` start at `rho15` and
+record file and field. So are a temperature at or below absolute zero, a
+viscosity not above 0, a fitted density not above 0 at the temperature of a
+dynamic viscosity, and an API gravity not above 0 where the onset correlation
+for `f_bull` needs it. At release, `oil_rho` and `oil_mu` start at `rho15` and
 `mu15`.
 
 **Weathering update of density, viscosity, and emulsion.** At step start (for
@@ -363,7 +429,9 @@ without stopping the slick.
   replaces the velocity.
 - **Stokes drift:** supplied by `modules.stokes` (`source: waves`,
   `surface_drift.md`). `stokes` with `source: wind_fraction` is refused beside
-  `oil` because it adds a second wind-parallel surface term.
+  `oil` because it adds a second wind-parallel surface term. Its counter
+  `stokes_missing_steps` counts every step a slick starts without a wave sample,
+  also in ice (`ice_ramp: true`), whatever `alpha` is.
 - **Sea ice (`ice_ramp: true`):** uses a field-kind velocity lock
   (`vel_lock_kind = "field"`) re-evaluated at every RK stage on `SURFACED`
   particles from `ice_stream` using concentration-masked barycentric
@@ -394,6 +462,7 @@ This version does not model:
 - shoreline holding capacity or refloating of stranded oil;
 - dissolution, biodegradation, photo-oxidation, oil–sediment aggregation, or
   encapsulation in growing sea ice;
+- a cover of sea ice or snow that hinders evaporation (§2.2);
 - mechanical solidification at the pour point (diagnostic counter only).
 
 ---
@@ -424,8 +493,8 @@ holds exactly in any summation order across threads, shards, and restarts.
    All non-`SURFACED` statuses keep their bits unchanged. Because `E` is
    computed from the cumulative fraction `oil_f_evap` rather than summing
    rounded per-step increments, slow late evaporation continues to advance
-   accurately, and `oil_mass + oil_mass_evap == oil_q0 * q` holds exactly on
-   every particle at every step.
+   accurately, and `oil_mass + oil_mass_evap == oil_q0 * q` on every particle
+   at every step.
 4. **Exact round-trip bound.** Preflight requires `N_max = rint(mass_max_kg /
    q)` to be `< 2^53` when `q` is an exact power of two (`math.frexp(q)[0] ==
    0.5`) and `< 2^51` otherwise, and `q >= sys.float_info.min`. This guarantees
@@ -492,6 +561,79 @@ items multiply `max_term` by the summed quantity's bound and may require a
 coarser `mass_quantum_kg`. Under `numerics.output_float32: true`, trajectory
 records store `oil_mass` in `float32`, whereas the simulation state and
 statistics always compute and quantise from `float64`.
+
+### The mass budget as a table
+
+Where is the oil, and how much has evaporated? The trajectory file and the
+statistics store both answer, and the two snippets below print the answer. The
+example is a small spill of 100 kg in 50 particles, followed for 3 days at
+`dt = 600` s with a record at every step, in a wind of 8 m/s and waves of 1.2 m
+near a coast to the east (`beaching: {enabled: true, criteria: [coastal_element],
+resuspension: never}`).
+
+**From the trajectory file, at an instant.** The file must hold every particle
+(`statistics.trajectories: all`, the default). Particles not released yet have no
+mass in it and are missing from the total.
+
+```python
+import numpy as np
+import xarray as xr
+
+ds = xr.open_dataset("tracks_oil.nc")                 # of a Zarr store: xr.open_zarr
+flags = ds["status"].attrs
+code = dict(zip(flags["flag_meanings"].split(), np.atleast_1d(flags["flag_values"])))
+where = ["surfaced", "alive", "beached", "outside"]   # slick, droplets, ashore, left the mesh
+
+print("kg at the end of" + "".join(f"{w:>10s}" for w in where) + "  evaporated   total")
+for day in (1, 2, 3):
+    now = ds.isel(time=day * 144 - 1)                 # 144 records a day
+    mass, status = now["oil_mass"].values, now["status"].values
+    kg = [np.nansum(mass[status == code[w]]) for w in where]
+    evaporated = np.nansum(now["oil_mass_evap"].values)
+    print(f"day {day}           " + "".join(f"{x:10.2f}" for x in kg)
+          + f"{evaporated:12.2f}{sum(kg) + evaporated:8.2f}")
+```
+
+```text
+kg at the end of  surfaced     alive   beached   outside  evaporated   total
+day 1                25.61     60.06      0.00      0.00       14.33  100.00
+day 2                28.46     41.90     13.54      0.00       16.10  100.00
+day 3                23.11     29.80     30.16      0.00       16.93  100.00
+```
+
+**From the statistics store, as daily means.** This needs no trajectories. The item
+sums the mass at every step end of a day, so it is divided by the number of step ends;
+what is missing from the mass of the seed file has evaporated:
+
+```python
+import numpy as np
+from kelp.statistics import open_statistics
+
+fate = open_statistics("spill_statistics.zarr").items["fate"]
+quantum = fate.attrs["weight_quantum"]
+seeds = np.loadtxt("seeds.dat", ndmin=2)[:, 4]        # the release masses, kg
+total = np.rint(seeds / quantum).sum() * quantum      # times time.n_pulses in a pulsed release
+mean = fate["weight"] / fate["steps_in_window"]       # kg, mean over the step ends of the day
+where = ["not_released", "surfaced", "alive", "beached", "outside"]
+
+print("kg, mean of" + "".join(f"{w:>13s}" for w in where) + "  evaporated   total")
+for day in mean["window"].values:
+    kg = [float(mean.sel(window=day, status=w)) for w in where]
+    print(f"{day}   " + "".join(f"{x:13.2f}" for x in kg)
+          + f"{total - sum(kg):12.2f}{total:8.2f}")
+```
+
+```text
+kg, mean of not_released     surfaced        alive      beached      outside  evaporated   total
+20050101            0.00        35.39        52.36         0.00         0.00       12.25  100.00
+20050102            0.00        32.80        46.76         5.10         0.00       15.34  100.00
+20050103            0.00        24.89        36.25        22.30         0.00       16.55  100.00
+20050104            0.00        23.11        29.80        30.16         0.00       16.93  100.00
+```
+
+The last line is the single step end at midnight that closes the third day: there the
+mean is the value itself, the same as in the first table. Shorter fixed
+windows (`day: {every_days: 0.25}`) come closer to instants.
 
 ---
 
@@ -650,18 +792,23 @@ The per-leg summary line printed to the run log has the form:
 |---|---|---|
 | `stokes` (`source: waves`) | Yes | Recommended for surface and droplet Stokes drift; sets default `oil.windage` to `0.02` and requires `oil.stokes_attribution` if `oil.windage` is explicit. |
 | `stokes` (`source: wind_fraction`) | Refused | Duplicates the oil slick's wind-parallel drag term. |
-| `bgc_traits` | Yes | Writes no velocity or surface boundary; combines freely. |
+| `bgc_traits` | Refused | Both modules start a property (`bgc_n`, `oil_mass`) from the fifth seed column, of which there is one; refused with or without that column (`both declare initial_from 'seed_weight'`). |
 | `buoyancy` | Refused | Both move particles vertically by incompatible rules. |
 | `dvm` | Refused | Both move particles vertically by incompatible rules. |
 | `windage` | Refused | `oil` carries its own slick wind drag (`oil.windage`). |
 | `sea_ice` (`pure` or `two_state`) | Refused | Different particle type; oil in ice uses `oil.ice_ramp` with `ice_stream`. |
+| `biofouling` | Refused | An oil slick is not a plastic sphere (rule `oil_biofouling`). |
+| `regulated_sinking` | Refused | An oil slick is not a cell (rule `oil_regulated`). |
 
 ### 6.4 2-D and 3-D scope
 
 `oil` runs on `fesom2` and `healpix` (`mesh.healpix_geometry: dual`) meshes in
 2-D and 3-D z-level runs (`mode.uv_vertical: layer`), with `euler`, `rk2`, or
 `rk4`, `numerics.temporal_reconstruction: linear`, horizontal diffusion off or
-`split`/`split_rk`, and `time.on_exhausted: stop`. The following are refused
+`split`/`split_rk`. A run that reads an auxiliary stream (`atmos_stream`,
+`waves_stream`, `ice_stream`, or one of the `stokes` module) also needs
+`time.on_exhausted: stop`; without any stream `cycle` is allowed. The following
+are refused
 before any output and in `kelp info`:
 
 - `fesomc`, `fesom14`, `nemo` (`tpoint` or `cgrid`), and HEALPix `pixel`
@@ -713,64 +860,32 @@ with `ice_ramp`), `oil_mass_quantum_kg`, `oil_mass_max_kg`,
 `oil_sigma_ow`, `oil_entrainment_caveat` (with entrainment); without a record
 `oil_rho_kgm3` and `oil_mu_pas`; with a record `oil_record`,
 `oil_record_sha256`, `oil_record_product_type`, `oil_record_api`,
-`oil_density_fit`, `oil_viscosity_fit`, `oil_rho15`, `oil_mu15`, `oil_y_max`,
-`oil_y_max_source`, `oil_f_bull`, `oil_f_bull_source`, `oil_pour_point_c`, and
+`oil_density_fit`, `oil_viscosity_fit`, `oil_density_fit_source`, `oil_viscosity_fit_source`, `oil_rho15`, `oil_mu15`, `oil_y_max`,
+`oil_y_max_source`, `oil_f_bull`, `oil_f_bull_source`, `oil_pour_point_c` (when the record gives one), and
 `oil_emulsification`.
 
 ---
 
-## References
+## 8. References
 
-- Carter, D. J. T. (1982). Prediction of wave height and period for a constant
-  wind velocity using the JONSWAP results. *Ocean Engineering*, 9(1), 17–33.
-- De Dominicis, M., Pinardi, N., Zodiatis, G., & Lardner, R. (2013).
-  MEDSLIK-II, a Lagrangian marine surface oil spill model for short-term
-  forecasting – Part 1: Theory. *Geoscientific Model Development*, 6,
-  1851–1869.
-- Delvigne, G. A. L., & Sweeney, C. E. (1988). Natural dispersion of oil.
-  *Oil and Chemical Pollution*, 4(4), 281–310.
-- Fingas, M. F. (2004). Modeling evaporation using models that are not
-  boundary-layer regulated. *Journal of Hazardous Materials*, 107(1–2), 27–36.
-- Johansen, Ø. (2000). DeepBlow – a Lagrangian plume model for deep water
-  blowouts. *Spill Science & Technology Bulletin*, 6(2), 103–111.
-- Li, Z., Spaulding, M. L., & French-McCay, D. (2017). An algorithm for
-  modeling entrainment and naturally and chemically dispersed oil droplet size
-  distribution under surface breaking wave conditions. *Marine Pollution
-  Bulletin*, 119(1), 145–152.
-- Li, Z., Spaulding, M., French-McCay, D., Crowley, D., & Payne, J. R. (2017).
-  Development of a unified oil droplet size distribution model with application
-  to surface breaking waves and subsea blowout releases considering dispersant
-  effects. *Marine Pollution Bulletin*, 114(1), 247–257.
-- Mackay, D. (1980). Oil spill processes and models. Environment Canada Report
-  EE-8.
-- Mackay, D., & Matsugu, R. S. (1973). Evaporation rates of liquid hydrocarbon
-  spills on land and water. *Canadian Journal of Chemical Engineering*, 51(4),
-  434–439.
-- Mooney, M. (1951). The viscosity of a concentrated suspension of spherical
-  particles. *Journal of Colloid Science*, 6(2), 162–170.
-- Nordam, T., Beegle-Krause, C. J., Skancke, J., Nepstad, R., & Reed, M.
-  (2019a). Improving oil spill trajectory modelling in the Arctic. *Marine
-  Pollution Bulletin*, 140, 65–74.
-- Nordam, T., Nepstad, R., Litzler, E., & Röhrs, J. (2019b). On the use of
-  random walk schemes in oil spill modelling. *Marine Pollution Bulletin*, 146,
-  631–638.
-- Nordam, T., Kristiansen, R., Nepstad, R., van Sebille, E., & Booth, A. M.
-  (2023). A comparison of Eulerian and Lagrangian methods for vertical particle
-  transport in the water column. *Geoscientific Model Development*, 16,
-  5339–5363.
-- Reed, M. (1989). The physical fates component of the natural resource damage
-  assessment model system. *Oil and Chemical Pollution*, 5(2–3), 99–123.
-- Reed, M., Turner, C., & Odulo, A. (1994). The role of wind and emulsification
-  in modelling oil spill and surface drifter trajectories. *Spill Science &
-  Technology Bulletin*, 1(2), 143–157.
-- Röhrs, J., Dagestad, K.-F., Asbjørnsen, H., Nordam, T., Skancke, J., Jones,
-  C. E., & Brekke, C. (2018). The effect of vertical mixing on the horizontal
-  drift of oil spills. *Ocean Science*, 14, 1581–1601.
-- Roquet, F., Madec, G., McDougall, T. J., & Barker, P. M. (2015). Accurate
-  polynomial expressions for the density and specific volume of seawater using
-  the TEOS-10 standard. *Ocean Modelling*, 90, 29–43.
-- Sharqawy, M. H., Lienhard, J. H., & Zubair, S. M. (2010). Thermophysical
-  properties of seawater: a review of existing correlations and data.
-  *Desalination and Water Treatment*, 16(1–3), 354–380.
-- Tkalich, P., & Chan, E. S. (2002). Vertical mixing of oil droplets by
-  breaking waves. *Marine Pollution Bulletin*, 44(11), 1219–1229.
+- ADIOS Oil Database (`adios_db` schema), NOAA Office of Response and Restoration. https://adios.orr.noaa.gov/
+- Carter, D. J. T. (1982). Prediction of wave height and period for a constant wind velocity using the JONSWAP results. *Ocean Engineering*, 9(1), 17-33. https://doi.org/10.1016/0029-8018(82)90042-7
+- De Dominicis, M., Pinardi, N., Zodiatis, G., & Lardner, R. (2013). MEDSLIK-II, a Lagrangian marine surface oil spill model for short-term forecasting – Part 1: Theory. *Geoscientific Model Development*, 6(6), 1851-1869. https://doi.org/10.5194/gmd-6-1851-2013
+- Delvigne, G. A. L., & Sweeney, C. E. (1988). Natural dispersion of oil. *Oil and Chemical Pollution*, 4(4), 281-310. https://doi.org/10.1016/S0269-8579(88)80003-0
+- Fingas, M. F. (2004). Modeling evaporation using models that are not boundary-layer regulated. *Journal of Hazardous Materials*, 107(1-2), 27-36. https://doi.org/10.1016/j.jhazmat.2003.11.007
+- Johansen, Ø. (2000). DeepBlow – a Lagrangian plume model for deep water blowouts. *Spill Science & Technology Bulletin*, 6(2), 103-111. https://doi.org/10.1016/S1353-2561(00)00042-6
+- Johansen, Ø., Reed, M., & Bodsberg, N. R. (2015). Natural dispersion revisited. *Marine Pollution Bulletin*, 93(1-2), 20-26. https://doi.org/10.1016/j.marpolbul.2015.02.026
+- Li, Z., Spaulding, M. L., & French-McCay, D. (2017). An algorithm for modeling entrainment and naturally and chemically dispersed oil droplet size distribution under surface breaking wave conditions. *Marine Pollution Bulletin*, 119(1), 145-152. https://doi.org/10.1016/j.marpolbul.2017.03.048
+- Li, Z., Spaulding, M., French McCay, D., Crowley, D., & Payne, J. R. (2017). Development of a unified oil droplet size distribution model with application to surface breaking waves and subsea blowout releases considering dispersant effects. *Marine Pollution Bulletin*, 114(1), 247-257. https://doi.org/10.1016/j.marpolbul.2016.09.008
+- Mackay, D. (1980). Oil spill processes and models. Environment Canada Report EE-8.
+- Mackay, D., & Matsugu, R. S. (1973). Evaporation rates of liquid hydrocarbon spills on land and water. *The Canadian Journal of Chemical Engineering*, 51(4), 434-439. https://doi.org/10.1002/cjce.5450510407
+- Mooney, M. (1951). The viscosity of a concentrated suspension of spherical particles. *Journal of Colloid Science*, 6(2), 162-170. https://doi.org/10.1016/0095-8522(51)90036-0
+- Nordam, T., Beegle-Krause, C. J., Skancke, J., Nepstad, R., & Reed, M. (2019a). Improving oil spill trajectory modelling in the Arctic. *Marine Pollution Bulletin*, 140, 65-74. https://doi.org/10.1016/j.marpolbul.2019.01.019
+- Nordam, T., Kristiansen, R., Nepstad, R., van Sebille, E., & Booth, A. M. (2023). A comparison of Eulerian and Lagrangian methods for vertical particle transport in the water column. *Geoscientific Model Development*, 16, 5339-5363. https://doi.org/10.5194/gmd-16-5339-2023
+- Nordam, T., Nepstad, R., Litzler, E., & Röhrs, J. (2019b). On the use of random walk schemes in oil spill modelling. *Marine Pollution Bulletin*, 146, 631-638. https://doi.org/10.1016/j.marpolbul.2019.07.002
+- Reed, M. (1989). The physical fates component of the natural resource damage assessment model system. *Oil and Chemical Pollution*, 5(2-3), 99-123. https://doi.org/10.1016/S0269-8579(89)80009-7
+- Reed, M., Turner, C., & Odulo, A. (1994). The role of wind and emulsification in modelling oil spill and surface drifter trajectories. *Spill Science & Technology Bulletin*, 1(2), 143-157. https://doi.org/10.1016/1353-2561(94)90022-1
+- Röhrs, J., Dagestad, K.-F., Asbjørnsen, H., Nordam, T., Skancke, J., Jones, C. E., & Brekke, C. (2018). The effect of vertical mixing on the horizontal drift of oil spills. *Ocean Science*, 14(6), 1581-1601. https://doi.org/10.5194/os-14-1581-2018
+- Roquet, F., Madec, G., McDougall, T. J., & Barker, P. M. (2015). Accurate polynomial expressions for the density and specific volume of seawater using the TEOS-10 standard. *Ocean Modelling*, 90, 29-43. https://doi.org/10.1016/j.ocemod.2015.04.002
+- Sharqawy, M. H., Lienhard, J. H., & Zubair, S. M. (2010). Thermophysical properties of seawater: a review of existing correlations and data. *Desalination and Water Treatment*, 16, 354-380. https://doi.org/10.5004/dwt.2010.1079
+- Tkalich, P., & Chan, E. S. (2002). Vertical mixing of oil droplets by breaking waves. *Marine Pollution Bulletin*, 44(11), 1219-1229. https://doi.org/10.1016/S0025-326X(02)00178-9

@@ -65,7 +65,7 @@ data: { ncinput: path/to/output_subset }
 
 The subset mesh keeps the level variables of the source diagnostic when it has
 them: `nlevels`, `ulevels` and `zbar_e_bottom` for the kept elements and
-`nlevels_nod2D` for the kept nodes, values and signs as in the source, and the
+`nlevels_nod2D` and `ulevels_nod2D` for the kept nodes, values and signs as in the source, and the
 model's element areas `elem_area` for the kept elements (the FESOM2 reader uses them
 in place of its own spherical areas; a subset written before the tool kept them
 falls back to those). The FESOM2

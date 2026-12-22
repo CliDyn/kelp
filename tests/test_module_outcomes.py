@@ -12,7 +12,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from kelp.api import Boundaries, KernelSpec, Outcome, ParticleStatus
+from kelp.api import Boundaries, KernelSpec, Outcome, ParticleStatus, PropertySpec
 from kelp.core.config import AppConfig, MeshConfig, ModeConfig, NumericsConfig, TimeConfig
 from kelp.engine import registry
 from kelp.engine.capabilities import RunFacts, run_facts
@@ -433,6 +433,17 @@ def test_needs_reasons_kernel_inputs(sandbox, inputs, expected):
     got = registry.resolve_modules({"k": {}}, _facts())
     assert got.needs_reasons is expected
     assert got.declared == declared_codes(False)
+
+
+def test_reason_of_update_state_tracks_nothing(sandbox):
+    """An ``update_state`` kernel may read ``reason`` in a run that tracks no reasons: no module
+    gives one there, so the run stays without the ``failure_reason`` output.
+
+    Mutant: the exception of the hook removed -> red."""
+    book = KernelSpec("update_state", print, inputs=("reason", "n"), outputs=("n",))
+    registry.register_module(make_module("k", 50, kernels=(book,),
+                                         props=(PropertySpec("n", "int32"),)))
+    assert registry.resolve_modules({"k": {}}, _facts()).needs_reasons is False
 
 
 # --- run facts ---------------------------------------------------------------------------------

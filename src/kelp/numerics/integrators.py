@@ -50,6 +50,7 @@ from .interpolate import (
     interp_leastsq, interp_leastsq_single, VelocityField,
     _interp_leastsq_core, _interp_leastsq_core_tinterp,
     _interp_leastsq_core_pchip4,
+    _leastsq_plane_tinterp,
     _interp_barycentric_core_tinterp,
     _interp_barycentric_core_tinterp_3d, _interp_barycentric_core_pchip4_3d,
     _interp_barycentric_core_tinterp_dl, _interp_barycentric_core_pchip4_dl,
@@ -80,7 +81,7 @@ from .vertical import (
 from .diffusion import (
     _fill_uniform_kicks, DiffusionStepArgs,
     _loop_em_combined_2d, _loop_em_split_rk_2d,
-    _loop_az_kick_zlevel, _loop_az_kick_sigma,
+    _loop_az_kick_zlevel, _loop_az_kick_sigma, _loop_az_kick_sub_steps,
     _scheme_to_int, _layout_to_int,
     SCHEME_EM, SCHEME_M1,
     sphere_displace_arrays, R_METRIC, _ANISO_LAT_CAP,
@@ -971,7 +972,9 @@ def _apply_split_az_kick(pre_state: ParticleState,
 
     Byte-identity short-circuits: ``diffusion is None``, ``az_enabled``
     false, or a zero source (no field and ``az_const == 0``) return
-    ``post_det`` unchanged (same object).
+    ``post_det`` unchanged (same object).  ``az_n_sub > 1`` (the key
+    ``numerics.diffusion.az_dt_sub_max``) splits the kick into that many
+    equal parts, Az read again at the depth of each; 1 is the single kick.
     """
     if diffusion is None or not getattr(diffusion, "az_enabled", False):
         return post_det
@@ -1007,6 +1010,7 @@ def _apply_split_az_kick(pre_state: ParticleState,
     # the diffusion — review 2026-09-22).
     sdt = float(time_dir) * float(dt)
     z_out = np.empty(post_det.n_particles, dtype=np.float64)
+    n_sub = int(getattr(diffusion, "az_n_sub", 1))
     if mesh.vertical_coord == "sigma":
         if az_field is not None:
             raise ValueError(
@@ -1022,6 +1026,10 @@ def _apply_split_az_kick(pre_state: ParticleState,
             nn_c = np.clip(post_det.nearest_node, 0, mesh.n_nodes - 1)
             H_col = np.asarray(mesh.depth, dtype=np.float64)[nn_c] + \
                 np.asarray(vel.eta, dtype=np.float64)[nn_c]
+        if n_sub > 1:
+            bed = np.maximum(np.maximum(H_col, float(Dmin)) - float(z0b_min), 0.0)
+            return post_det.replace(z=_az_sub_steps(post_det, alive, bed, 0.0, None, az_const,
+                                                    mesh, abs(sdt), n_sub, diffusion, z_out))
         _loop_az_kick_sigma(
             post_det.z, alive, np.ascontiguousarray(H_col, dtype=np.float64),
             az_const, float(Dmin), float(z0b_min), sdt,
@@ -1032,6 +1040,13 @@ def _apply_split_az_kick(pre_state: ParticleState,
     else:
         has_field = az_field is not None
         field = az_field if has_field else _AZ_DUMMY_FIELD
+        if n_sub > 1:
+            top = float(_get_z_levels(mesh)[0])
+            bed = np.full(post_det.n_particles, top)
+            bed[alive] = np.maximum(
+                np.asarray(mesh.depth, dtype=np.float64)[post_det.nearest_node[alive]], top)
+            return post_det.replace(z=_az_sub_steps(post_det, alive, bed, top, az_field, az_const,
+                                                    mesh, abs(sdt), n_sub, diffusion, z_out))
         _loop_az_kick_zlevel(
             post_det.z, alive, post_det.nearest_node, has_field,
             np.ascontiguousarray(field), az_const,
@@ -1041,6 +1056,24 @@ def _apply_split_az_kick(pre_state: ParticleState,
             np.uint64(diffusion.pid_offset),
         )
     return post_det.replace(z=z_out)
+
+
+def _az_sub_steps(state, alive, bed, top, az_field, az_const, mesh, dt, n_sub, diffusion, z_out):
+    """The kick of :func:`_apply_split_az_kick` in ``n_sub`` equal parts of ``dt`` seconds
+    (``numerics.diffusion.az_dt_sub_max``): the new depths, written into ``z_out``."""
+    has_field = az_field is not None
+    _loop_az_kick_sub_steps(
+        np.ascontiguousarray(state.z, dtype=np.float64), alive,
+        np.ascontiguousarray(bed, dtype=np.float64), float(top),
+        np.ascontiguousarray(state.nearest_node), has_field,
+        np.ascontiguousarray(az_field if has_field else _AZ_DUMMY_FIELD, dtype=np.float64),
+        float(az_const),
+        np.ascontiguousarray(_get_z_levels(mesh) if has_field else _AZ_DUMMY_FIELD[0],
+                             dtype=np.float64),
+        np.ascontiguousarray(mesh.depth, dtype=np.float64), dt / n_sub, int(n_sub),
+        np.uint64(diffusion.seed), np.uint64(diffusion.real_id), np.uint64(diffusion.step_i),
+        z_out, np.uint64(diffusion.pid_offset))
+    return z_out
 
 
 # ---------------------------------------------------------------------------
@@ -1624,6 +1657,7 @@ def _fused_euler_step_2d(
             node_to_elems_count, node_to_elems,
             elem_center_lon, elem_center_lat,
             u_fi, v_fi,
+            elem_nodes, nodes_lon, nodes_lat,
         )
         U_out[i] = UU
         V_out[i] = VV
@@ -1720,6 +1754,7 @@ def _fused_euler_step_2d_tinterp(
             node_to_elems_count, node_to_elems,
             elem_center_lon, elem_center_lat,
             u_a, v_a, u_b, v_b, u_b, v_b,
+            elem_nodes, nodes_lon, nodes_lat,
         )
         U_out[i] = UU
         V_out[i] = VV
@@ -1814,6 +1849,7 @@ def _fused_euler_step_3d(
             node_to_elems_count, node_to_elems,
             elem_center_lon, elem_center_lat,
             u_fi, v_fi,
+            elem_nodes, nodes_lon, nodes_lat,
         )
         U_out[i] = UU
         V_out[i] = VV
@@ -2048,6 +2084,7 @@ def _fused_rk2_step_2d(
             node_to_elems_count, node_to_elems,
             elem_center_lon, elem_center_lat,
             u_fi, v_fi,
+            elem_nodes, nodes_lon, nodes_lat,
         )
         U_out[i] = U1
         V_out[i] = V1
@@ -2084,6 +2121,7 @@ def _fused_rk2_step_2d(
             node_to_elems_count, node_to_elems,
             elem_center_lon, elem_center_lat,
             u_fi, v_fi,
+            elem_nodes, nodes_lon, nodes_lat,
         )
 
         if not ok2:
@@ -2179,6 +2217,7 @@ def _fused_rk2_step_2d_tinterp(
             node_to_elems_count, node_to_elems,
             elem_center_lon, elem_center_lat,
             u_a, v_a, u_b, v_b, u_t, v_t,
+            elem_nodes, nodes_lon, nodes_lat,
         )
         U_out[i] = U1
         V_out[i] = V1
@@ -2216,6 +2255,7 @@ def _fused_rk2_step_2d_tinterp(
             node_to_elems_count, node_to_elems,
             elem_center_lon, elem_center_lat,
             u_a, v_a, u_b, v_b, u_t, v_t,
+            elem_nodes, nodes_lon, nodes_lat,
         )
 
         if not ok2:
@@ -2303,6 +2343,7 @@ def _fused_rk4_step_2d(
             node_to_elems_count, node_to_elems,
             elem_center_lon, elem_center_lat,
             u_fi, v_fi,
+            elem_nodes, nodes_lon, nodes_lat,
         )
         U_out[i] = U1
         V_out[i] = V1
@@ -2337,6 +2378,7 @@ def _fused_rk4_step_2d(
             lon2, lat2, nn2, time_dir,
             node_to_elems_count, node_to_elems,
             elem_center_lon, elem_center_lat, u_fi, v_fi,
+            elem_nodes, nodes_lon, nodes_lat,
         )
         if not ok2:
             lon_out[i] = lon0; lat_out[i] = lat0
@@ -2362,6 +2404,7 @@ def _fused_rk4_step_2d(
             lon3, lat3, nn3, time_dir,
             node_to_elems_count, node_to_elems,
             elem_center_lon, elem_center_lat, u_fi, v_fi,
+            elem_nodes, nodes_lon, nodes_lat,
         )
         if not ok3:
             lon_out[i] = lon0; lat_out[i] = lat0
@@ -2387,6 +2430,7 @@ def _fused_rk4_step_2d(
             lon4, lat4, nn4, time_dir,
             node_to_elems_count, node_to_elems,
             elem_center_lon, elem_center_lat, u_fi, v_fi,
+            elem_nodes, nodes_lon, nodes_lat,
         )
         if not ok4:
             lon_out[i] = lon0; lat_out[i] = lat0
@@ -2480,6 +2524,7 @@ def _fused_rk4_step_2d_tinterp(
             node_to_elems_count, node_to_elems,
             elem_center_lon, elem_center_lat,
             u_a, v_a, u_b, v_b, u_t, v_t,
+            elem_nodes, nodes_lon, nodes_lat,
         )
         U_out[i] = U1
         V_out[i] = V1
@@ -2513,6 +2558,7 @@ def _fused_rk4_step_2d_tinterp(
             node_to_elems_count, node_to_elems,
             elem_center_lon, elem_center_lat,
             u_a, v_a, u_b, v_b, u_t, v_t,
+            elem_nodes, nodes_lon, nodes_lat,
         )
         if not ok2:
             lon_out[i] = lon0; lat_out[i] = lat0
@@ -2539,6 +2585,7 @@ def _fused_rk4_step_2d_tinterp(
             node_to_elems_count, node_to_elems,
             elem_center_lon, elem_center_lat,
             u_a, v_a, u_b, v_b, u_t, v_t,
+            elem_nodes, nodes_lon, nodes_lat,
         )
         if not ok3:
             lon_out[i] = lon0; lat_out[i] = lat0
@@ -2565,6 +2612,7 @@ def _fused_rk4_step_2d_tinterp(
             node_to_elems_count, node_to_elems,
             elem_center_lon, elem_center_lat,
             u_a, v_a, u_b, v_b, u_t, v_t,
+            elem_nodes, nodes_lon, nodes_lat,
         )
         if not ok4:
             lon_out[i] = lon0; lat_out[i] = lat0
@@ -2960,6 +3008,7 @@ def _fused_rk2_step_2d_pchip(
             node_to_elems_count, node_to_elems,
             elem_center_lon, elem_center_lat,
             u0, v0, u1, v1, u2, v2, u3, v3,
+            elem_nodes, nodes_lon, nodes_lat,
         )
         U_out[i] = U1
         V_out[i] = V1
@@ -2997,6 +3046,7 @@ def _fused_rk2_step_2d_pchip(
             node_to_elems_count, node_to_elems,
             elem_center_lon, elem_center_lat,
             u0, v0, u1, v1, u2, v2, u3, v3,
+            elem_nodes, nodes_lon, nodes_lat,
         )
 
         if not ok2:
@@ -3087,6 +3137,7 @@ def _fused_rk4_step_2d_pchip(
             node_to_elems_count, node_to_elems,
             elem_center_lon, elem_center_lat,
             u0, v0, u1, v1, u2, v2, u3, v3,
+            elem_nodes, nodes_lon, nodes_lat,
         )
         U_out[i] = U1
         V_out[i] = V1
@@ -3120,6 +3171,7 @@ def _fused_rk4_step_2d_pchip(
             node_to_elems_count, node_to_elems,
             elem_center_lon, elem_center_lat,
             u0, v0, u1, v1, u2, v2, u3, v3,
+            elem_nodes, nodes_lon, nodes_lat,
         )
         if not ok2:
             lon_out[i] = lon0; lat_out[i] = lat0
@@ -3146,6 +3198,7 @@ def _fused_rk4_step_2d_pchip(
             node_to_elems_count, node_to_elems,
             elem_center_lon, elem_center_lat,
             u0, v0, u1, v1, u2, v2, u3, v3,
+            elem_nodes, nodes_lon, nodes_lat,
         )
         if not ok3:
             lon_out[i] = lon0; lat_out[i] = lat0
@@ -3172,6 +3225,7 @@ def _fused_rk4_step_2d_pchip(
             node_to_elems_count, node_to_elems,
             elem_center_lon, elem_center_lat,
             u0, v0, u1, v1, u2, v2, u3, v3,
+            elem_nodes, nodes_lon, nodes_lat,
         )
         if not ok4:
             lon_out[i] = lon0; lat_out[i] = lat0
@@ -6661,7 +6715,8 @@ def _rk45_eval(lon, lat, alpha, time_dir,
                gh_offsets, gh_node_ids, gh_cell_size, gh_lon_min,
                gh_lat_min, gh_nx, gh_ny, gh_wrap_lon,
                n2e_count, n2e, ec_lon, ec_lat, nodes_lon, nodes_lat, node_xyz,
-               u_a, v_a, u_b, v_b, u_t, v_t, alpha0, exact, far_rows):
+               u_a, v_a, u_b, v_b, u_t, v_t, alpha0, exact, far_rows,
+               elem_nodes, own):
     """One RK45 stage: velocity (m/s) and degree-rates at (lon, lat).
 
     Returns ``(U, V, dlon_dt, dlat_dt, ok)``: raw signed velocity for
@@ -6669,6 +6724,8 @@ def _rk45_eval(lon, lat, alpha, time_dir,
     pole-guarded metric.  Time enters through the nested tinterp blend
     (``alpha0`` = bracket fraction at step start, ``alpha`` = stage
     fraction toward ``u_t``; both 0 → plain leastsq bitwise).
+    ``own`` False: the plane fit alone, ``ok`` False where it is singular;
+    True: the containing element there (:func:`_interp_leastsq_core_tinterp`).
     """
     # the same per-site anchor as the fused kernels: the widened window
     # search, or under mesh.exact_nearest the in-kernel exact search
@@ -6680,10 +6737,17 @@ def _rk45_eval(lon, lat, alpha, time_dir,
         # defensive: both searches return -1 only when the whole hash is
         # empty (the widened one ring-heals ordinary misses since 2026-08)
         return 0.0, 0.0, 0.0, 0.0, False
-    U, V, ok = _interp_leastsq_core_tinterp(
-        lon, lat, nn, time_dir, alpha0, alpha,
-        n2e_count, n2e, ec_lon, ec_lat,
-        u_a, v_a, u_b, v_b, u_t, v_t)
+    if own:
+        U, V, ok = _interp_leastsq_core_tinterp(
+            lon, lat, nn, time_dir, alpha0, alpha,
+            n2e_count, n2e, ec_lon, ec_lat,
+            u_a, v_a, u_b, v_b, u_t, v_t,
+            elem_nodes, nodes_lon, nodes_lat)
+    else:
+        U, V, ok = _leastsq_plane_tinterp(
+            lon, lat, nn, time_dir, alpha0, alpha,
+            n2e_count, n2e, ec_lon, ec_lat,
+            u_a, v_a, u_b, v_b, u_t, v_t)
     if not ok:
         return 0.0, 0.0, 0.0, 0.0, False
     z0 = np.cos(lat * 0.017453292519943295) * _SLM
@@ -6700,7 +6764,7 @@ def _rk45_kernel_2d(P, lons, lats, alive,
                     u_a, v_a, u_b, v_b, u_t, v_t, alpha0, inv_dtn,
                     dt, time_dir, tol_m, h_min, max_sub,
                     lon_out, lat_out, ok_out, U_out, V_out,
-                    nsub_out, clamp_out, exact, far_rows):
+                    nsub_out, clamp_out, exact, far_rows, elem_nodes):
     """Per-particle adaptive DP54 integration over exactly ``dt`` seconds.
 
     Classic controller: reject when the embedded-error estimate (metres)
@@ -6713,6 +6777,12 @@ def _rk45_kernel_2d(P, lons, lats, alive,
     by construction) only backstops pathological inputs.  A FAILED stage
     is a rejected attempt retried at ``h·0.2`` — terminal only at the
     ``h_min`` floor or the cap → ``ok_out=False`` (wrapper reverts).
+
+    A singular fit at a coast node counts as a failed stage at first
+    (``own`` False), so a particle that gets round it with smaller substeps
+    keeps its path.  Where the step would end there, it goes on from the
+    last accepted substep with the containing element's velocity in place
+    of the fit (``own`` True) to the end of the step.
     """
     for i in prange(P):
         lon_out[i] = lons[i]
@@ -6734,7 +6804,18 @@ def _rk45_kernel_2d(P, lons, lats, alive,
             gh_offsets, gh_node_ids, gh_cell_size, gh_lon_min,
             gh_lat_min, gh_nx, gh_ny, gh_wrap_lon,
             n2e_count, n2e, ec_lon, ec_lat, nodes_lon, nodes_lat, node_xyz,
-            u_a, v_a, u_b, v_b, u_t, v_t, alpha0, exact, far_rows)
+            u_a, v_a, u_b, v_b, u_t, v_t, alpha0, exact, far_rows,
+            elem_nodes, False)
+        own = False
+        if not ok:
+            own = True
+            Uv, Vv, k1x, k1y, ok = _rk45_eval(
+                y0, y1, a_now, time_dir,
+                gh_offsets, gh_node_ids, gh_cell_size, gh_lon_min,
+                gh_lat_min, gh_nx, gh_ny, gh_wrap_lon,
+                n2e_count, n2e, ec_lon, ec_lat, nodes_lon, nodes_lat, node_xyz,
+                u_a, v_a, u_b, v_b, u_t, v_t, alpha0, exact, far_rows,
+                elem_nodes, own)
         if not ok:
             ok_out[i] = False
             continue
@@ -6767,7 +6848,8 @@ def _rk45_kernel_2d(P, lons, lats, alive,
                 gh_offsets, gh_node_ids, gh_cell_size, gh_lon_min,
                 gh_lat_min, gh_nx, gh_ny, gh_wrap_lon,
                 n2e_count, n2e, ec_lon, ec_lat, nodes_lon, nodes_lat, node_xyz,
-                u_a, v_a, u_b, v_b, u_t, v_t, alpha0, exact, far_rows)
+                u_a, v_a, u_b, v_b, u_t, v_t, alpha0, exact, far_rows,
+                elem_nodes, own)
             okst = okst and ok
             if okst:
                 a3 = (t + _DP_C3 * h) * inv_dtn
@@ -6781,7 +6863,8 @@ def _rk45_kernel_2d(P, lons, lats, alive,
                     gh_offsets, gh_node_ids, gh_cell_size, gh_lon_min,
                     gh_lat_min, gh_nx, gh_ny, gh_wrap_lon,
                     n2e_count, n2e, ec_lon, ec_lat, nodes_lon, nodes_lat, node_xyz,
-                    u_a, v_a, u_b, v_b, u_t, v_t, alpha0, exact, far_rows)
+                    u_a, v_a, u_b, v_b, u_t, v_t, alpha0, exact, far_rows,
+                    elem_nodes, own)
                 okst = okst and ok
             if okst:
                 a4 = (t + _DP_C4 * h) * inv_dtn
@@ -6795,7 +6878,8 @@ def _rk45_kernel_2d(P, lons, lats, alive,
                     gh_offsets, gh_node_ids, gh_cell_size, gh_lon_min,
                     gh_lat_min, gh_nx, gh_ny, gh_wrap_lon,
                     n2e_count, n2e, ec_lon, ec_lat, nodes_lon, nodes_lat, node_xyz,
-                    u_a, v_a, u_b, v_b, u_t, v_t, alpha0, exact, far_rows)
+                    u_a, v_a, u_b, v_b, u_t, v_t, alpha0, exact, far_rows,
+                    elem_nodes, own)
                 okst = okst and ok
             if okst:
                 a5 = (t + _DP_C5 * h) * inv_dtn
@@ -6811,7 +6895,8 @@ def _rk45_kernel_2d(P, lons, lats, alive,
                     gh_offsets, gh_node_ids, gh_cell_size, gh_lon_min,
                     gh_lat_min, gh_nx, gh_ny, gh_wrap_lon,
                     n2e_count, n2e, ec_lon, ec_lat, nodes_lon, nodes_lat, node_xyz,
-                    u_a, v_a, u_b, v_b, u_t, v_t, alpha0, exact, far_rows)
+                    u_a, v_a, u_b, v_b, u_t, v_t, alpha0, exact, far_rows,
+                    elem_nodes, own)
                 okst = okst and ok
             a6 = (t + h) * inv_dtn
             if a6 > 1.0:
@@ -6827,7 +6912,8 @@ def _rk45_kernel_2d(P, lons, lats, alive,
                     gh_offsets, gh_node_ids, gh_cell_size, gh_lon_min,
                     gh_lat_min, gh_nx, gh_ny, gh_wrap_lon,
                     n2e_count, n2e, ec_lon, ec_lat, nodes_lon, nodes_lat, node_xyz,
-                    u_a, v_a, u_b, v_b, u_t, v_t, alpha0, exact, far_rows)
+                    u_a, v_a, u_b, v_b, u_t, v_t, alpha0, exact, far_rows,
+                    elem_nodes, own)
                 okst = okst and ok
 
             # -- 5th-order solution, NORMALIZED, then FSAL stage 7 there --
@@ -6842,7 +6928,8 @@ def _rk45_kernel_2d(P, lons, lats, alive,
                     gh_offsets, gh_node_ids, gh_cell_size, gh_lon_min,
                     gh_lat_min, gh_nx, gh_ny, gh_wrap_lon,
                     n2e_count, n2e, ec_lon, ec_lat, nodes_lon, nodes_lat, node_xyz,
-                    u_a, v_a, u_b, v_b, u_t, v_t, alpha0, exact, far_rows)
+                    u_a, v_a, u_b, v_b, u_t, v_t, alpha0, exact, far_rows,
+                    elem_nodes, own)
                 okst = okst and ok
 
             nsub += 1
@@ -6851,9 +6938,16 @@ def _rk45_kernel_2d(P, lons, lats, alive,
                 # too-large trial can probe past a concave coast where a
                 # smaller substep stays valid (review 2026-08-16).  Only
                 # a failure at the h_min floor (or the cap) is terminal.
-                if nsub > max_sub or h <= h_min * (1.0 + 1e-12):
+                if nsub > max_sub:
                     ok_out[i] = False
                     break
+                if h <= h_min * (1.0 + 1e-12):
+                    if own:
+                        ok_out[i] = False
+                        break
+                    own = True
+                    h = dt - t
+                    continue
                 h = h * 0.2
                 if h < h_min:
                     h = h_min
@@ -7041,7 +7135,7 @@ def rk45_step(
         u_a, v_a, u_b, v_b, u_t, v_t, alpha0, inv_dtn,
         float(dt), float(time_dir), tol_m, h_min, max_sub,
         lon_out, lat_out, ok_out, U_out, V_out, nsub_out, clamp_out,
-        _exact_nearest_on(mesh), int(mesh._gh_far_rows),
+        _exact_nearest_on(mesh), int(mesh._gh_far_rows), mesh.elem_nodes,
     )
 
     clamp_total = int(clamp_out.sum())

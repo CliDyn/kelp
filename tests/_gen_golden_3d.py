@@ -4,7 +4,11 @@ Each case runs a small synthetic 3-D experiment through one engine path and
 returns its trajectories.  ``tests/test_golden_3d_runs.py`` re-runs every case
 and compares the result with the stored ``.npz`` bit for bit (dtype, shape,
 raw bytes), so a change that moves an existing 3-D run by one bit fails there.
-The files were generated once on ``main`` (3607596), before any engine change.
+The files were generated once on ``main`` (3607596), before any engine change;
+the three element-layout cases (``fesom2_elem_*``) were written again when
+least squares took the containing element's velocity where its fit is singular:
+only the particles that had ended with ``INTERPOLATION_FAILED`` differ (26 and
+31, backward also 5), from the step of that failure on.
 Bits hold only in the generating environment: each directory carries its
 ``ENV.json`` fingerprint (``tests/_bitwise.py``), and elsewhere the test
 compares floats to a tight tolerance (integers and strings stay exact).

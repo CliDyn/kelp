@@ -48,8 +48,16 @@ class Module(Protocol):
       module that runs in several modes may name its mode, e.g. ``"sea_ice/pure"``); default
       the module's ``name``.
     - ``leg_summary(arrays) -> Optional[str]``: one line for the run log at the end of each leg,
-      from the live arrays of the module's properties (``arrays``: name -> array), or None for
-      no line; default: no line.
+      from the live arrays of the module's properties (``arrays``: name -> array) and
+      ``arrays["status"]``, the final status of every particle, or None for no line; a
+      ``warnings.warn`` in it is the run's closing warning; default: no line.
+    - ``leg_monitor(dt) -> object or None``: a fresh observer of one leg of a run with the step
+      ``dt`` (s): its ``update(arrays)`` runs once per step, before the ``post_step`` kernels,
+      and gets the live properties, ``arrays["status0"]`` (the status at the step start),
+      ``arrays["status"]`` (after stranding) and, where the run samples ice at the step end, the
+      samples those kernels read (``ice_conc``, ``ice_conc_ok``, ...); its ``summary() ->
+      Optional[str]`` gives a line after the one of ``leg_summary``.  It lives in memory only
+      (never in a restart: a resumed run observes its own leg); default: none.
     - ``refuses_resuspension() -> Optional[str]``: a reason (a non-empty text) why a beached
       particle of the module must not return to the water, or None.  With a reason, a run with
       ``numerics.beaching.enabled: true`` and ``numerics.beaching.resuspension`` other than
@@ -113,8 +121,12 @@ class Module(Protocol):
       or int64 property>)``, exactly one;
       the pairs it gives are among ``initial_pairs()``.
 
-    - **Velocity conventions.** A ``vertical_velocity`` kernel returns a physical ``w`` (as in
-      forward time); the core multiplies it by ``time_dir``.  A ``velocity_add`` kernel gets
+    - **Velocity conventions.** A ``vertical_velocity`` kernel returns the ``w`` of the column
+      step (m/s, positive down), and the core uses it as it is: ``z_next = z_refl + w * dt_sub``
+      with ``dt_sub > 0`` in both directions.  The core does not multiply it by ``time_dir``: the
+      kernel returns ``time_dir * w_phys`` for a physical velocity that reverses with time (a
+      settling speed, say), and a term that cannot be reversed states ``BackwardPolicy.REFUSE``.
+      A ``velocity_add`` kernel gets
       physical inputs (``u_base``, ``v_base`` the ocean velocity of the stage as in forward
       time, the stream fields as read and rotated, ``time_dir``) and returns ``du = time_dir *
       du_phys`` (and ``dv`` likewise): the module does the time reversal, because only it
@@ -145,7 +157,7 @@ class Module(Protocol):
 
     def properties(self) -> Sequence[PropertySpec]:
         """The module's per-particle properties; one with ``to_write`` (the default) is written
-        to the trajectory output at every record (float dtypes only).  A ``restart=False``
+        to the trajectory output at every record (float or integer dtype).  A ``restart=False``
         property (scope ``"record"``) is not continued after a restart: written to the output,
         its one writer is the module's ``update_state`` kernel and no kernel reads it; not
         written, the module's ``post_step`` kernel writes it without a mask and its

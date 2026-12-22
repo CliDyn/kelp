@@ -751,15 +751,46 @@ def resolve_particle_offset(
     return offset
 
 
+def _not_a_table(path, exc: Exception) -> ValueError:
+    """What is wrong with a seed file NumPy cannot read as a table of numbers: its first line
+    that is not numbers, with the way out for a header line and for commas."""
+    def number(token):
+        try:
+            float(token)
+        except ValueError:
+            return False
+        return True
+
+    with open(path, encoding="utf-8-sig") as fh:
+        rows = [(n, text.split("#", 1)[0].strip()) for n, text in enumerate(fh, start=1)]
+    rows = [(n, text) for n, text in rows if text]
+    bad = next(((n, text) for n, text in rows if not all(map(number, text.split()))), None)
+    if bad is None:
+        return ValueError(f"seed file {path!r}: {exc}")
+    n, text = bad
+    shown = text if len(text) <= 60 else text[:57] + "..."
+    out = f"seed file {path!r}: line {n} holds text where numbers are expected ({shown!r})"
+    if n == rows[0][0] and not any(map(number, text.replace(",", " ").split())):
+        out += ": remove the header line or start it with #"
+    if any("," in t for _n, t in rows):
+        out += "; the columns are separated by blanks, not by commas"
+    return ValueError(out)
+
+
 def read_seeds_with_release(path: str):
     """Read a seed file ``lon lat [depth] [release_sec]`` (``#`` comments).
 
     Returns ``(lon, lat, z, release_sec)`` as float64 arrays; ``z`` is zeros and
     ``release_sec`` is zeros when their columns are absent.  This is the
     delayed-release-aware companion to :meth:`ParticleState.load` (which reads
-    only ``lon lat [depth]``).
+    only ``lon lat [depth]``).  A line that is not numbers (a header without
+    ``#``, commas between the columns) is refused with the file and the line
+    named.
     """
-    data = np.loadtxt(path, comments="#", dtype=np.float64)
+    try:
+        data = np.loadtxt(path, comments="#", dtype=np.float64)
+    except ValueError as exc:
+        raise _not_a_table(path, exc) from None
     if data.ndim == 1:
         data = data.reshape(1, -1)
     if data.shape[1] < 2:

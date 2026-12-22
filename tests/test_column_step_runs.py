@@ -642,7 +642,7 @@ def _info(cfg, capsys, old=False):
     block as it was before the preflight (the resolution's lines only)."""
     from kelp.cli import main as cli
 
-    def old_lines(config, reader, mesh, ds):
+    def old_lines(config, reader, mesh, ds, seeds=None):
         return registry.info_lines(registry.resolve_config(config))
 
     with pytest.MonkeyPatch.context() as mp:
@@ -849,7 +849,7 @@ def test_kelp_info_az_keys_without_the_kick(sandbox, tmp_path, capsys):
         run_tracking(load_config(str(cfg)))
     rc, out, err = _info(cfg, capsys)
     assert rc == 1, (out, err)
-    assert err.startswith("error: modules: ") and message in err, err
+    assert err.startswith("error: modules") and message in err, err
 
     no_effect = "numerics.diffusion.az_dt_sub_max / az_guard_f: no effect in this run"
     cfg = cr.config(tmp_path / "ok", mesh, data, modules=modules,
@@ -908,7 +908,7 @@ def _monitor_run(workdir, mesh, data, *, n_steps, on_exhausted="stop", dt=1200.0
 def test_az_record_monitor(on_exhausted, n_steps, sandbox, tmp_path, capsys):
     """Three hourly records of ``Av``, the last one curved (its bound
     violated), ``dt`` 1200 s (steps on a record and between two): one
-    ``RuntimeWarning`` naming that record's time (7200 s), the bound and the
+    ``RuntimeWarning`` naming that record's date (02:00), the bound and the
     share; the end line with the run's minimum bound and largest share; each
     record checked once, also when ``on_exhausted: cycle`` brings the
     records back (three evaluations in twelve steps).  The first record is
@@ -919,17 +919,17 @@ def test_az_record_monitor(on_exhausted, n_steps, sandbox, tmp_path, capsys):
     never checked: no warning); every pair checked (no once-per-record) ->
     red (the count)."""
     import warnings
-    from kelp.engine import column
+    from kelp.numerics import az_substeps
     from tests._module_column import Sinker
     _register(Sinker)
     calls = []
-    bound = column.az_curvature_bound
+    bound = az_substeps.az_curvature_bound
 
     def counted(az, *args, **kw):
         calls.append(np.array(az))
         return bound(az, *args, **kw)
 
-    sandbox.setattr(column, "az_curvature_bound", counted)
+    sandbox.setattr(az_substeps, "az_curvature_bound", counted)
     mesh, data = _monitor_case(tmp_path / "data")
     cfg = _monitor_run(tmp_path / "run", mesh, data, n_steps=n_steps, on_exhausted=on_exhausted)
     capsys.readouterr()
@@ -941,11 +941,12 @@ def test_az_record_monitor(on_exhausted, n_steps, sandbox, tmp_path, capsys):
     assert len(mine) == 1, [str(w.message) for w in caught]
     assert issubclass(mine[0].category, RuntimeWarning)
     text = str(mine[0].message)
-    assert "the record at t = 7200 s" in text and "1000 s" in text and "100.000%" in text, text
+    assert "the record of 2001-01-31 02:00" in text and "1/|A_z''|, 1000 s," in text and "100.000%" in text, text
     assert len(calls) == 3, len(calls)
     line = [x for x in out.splitlines() if "A_z records:" in x]
-    assert line == ["  A_z records:       3 checked, min bound 1000 s (f 0.01), largest share "
-                    "above it 100.000% (dt_sub 1200 s)"], out
+    assert line == ["  A_z records:       3 checked, min bound 1000 s at the record of 2001-01-31 "
+                    "02:00 (f 0.01), largest share above it 100.000% (dt_sub 1200 s); "
+                    "numerics.diffusion.az_dt_sub_max: 1000 keeps it"], out
 
 
 def test_az_monitor_snapped_record(sandbox, tmp_path):
@@ -962,7 +963,7 @@ def test_az_monitor_snapped_record(sandbox, tmp_path):
     ``(file_idx, vel)``) -> red (record 0 with record 1's field)."""
     from kelp import tracking
     from kelp.core.config import load_config
-    from kelp.engine import column
+    from kelp.numerics.az_substeps import AzRecordMonitor
     from kelp.readers import _open_run_dataset, get_reader
     from tests._module_column import Sinker
     _register(Sinker)
@@ -988,13 +989,13 @@ def test_az_monitor_snapped_record(sandbox, tmp_path):
     np.testing.assert_array_equal(np.asarray(records[0][1].az), av[1])
 
     pairs = []
-    visit = column.ColumnStep.visit_records
+    visit = AzRecordMonitor.visit
 
     def spy(self, records):
         pairs.append([(int(i), np.array(p.az)) for i, p in records])
         return visit(self, records)
 
-    sandbox.setattr(column.ColumnStep, "visit_records", spy)
+    sandbox.setattr(AzRecordMonitor, "visit", spy)
     import warnings
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
@@ -1075,7 +1076,7 @@ def test_preflight_refusals_from_the_configured_entry(name, change, message, san
     ``const.<name>`` the module does not give; a seed column the seed file
     lacks) is a ``ValueError`` of ``run_tracking`` before any output (no
     trajectory store, no ``kelp_generated/``) and, through ``kelp info``,
-    one line ``error: modules: <message>`` with exit code 1 and no
+    one line ``error: <message>`` with one ``modules`` prefix, exit code 1 and no
     traceback.  (An ``A_z`` field on a sigma mesh cannot reach a configured
     run with a test module: the ``fesomc_sigma`` capability row refuses the
     module first.)
@@ -1096,7 +1097,7 @@ def test_preflight_refusals_from_the_configured_entry(name, change, message, san
     assert sorted(p.name for p in run.iterdir()) == ["config.yaml", "seeds.dat"], list(run.iterdir())
     rc, out, err = _info(cfg, capsys)
     assert rc == 1, (out, err)
-    assert err.startswith("error: modules: ") and message in err, err
+    assert err.startswith("error: modules") and message in err, err
     assert "Traceback" not in err
     assert not (run / "kelp_generated").exists()
 
@@ -1517,7 +1518,7 @@ def test_later_realization_refusal_writes_nothing(sandbox, tmp_path, capsys):
         list((tmp_path / "multi").iterdir())
     rc, out, err = _info(cfg, capsys)
     assert rc == 1, (out, err)
-    assert err.startswith("error: modules: ") and message in err, err
+    assert err.startswith("error: modules") and message in err, err
 
 
 def test_realizations_with_one_start(sandbox, tmp_path, capsys):
@@ -1585,7 +1586,8 @@ def test_cycle_start_preflights_the_wrapped_record(sandbox, tmp_path, capsys):
     ``var_az: Av`` (curved at record 0 only) and ``sinker``: started at
     index 4 it reads record 0 first, so its curvature line and the attribute
     ``column_az_curvature_timescale_s`` equal those of the run started at
-    index 0, in the run and in ``kelp info``; ``t_first`` (the module
+    index 0, in the run and in ``kelp info`` (whose lines hold the warnings the run
+    issues); ``t_first`` (the module
     ``clocked``) is the unwrapped run time: 0 s at index 0, 14400 s (one
     period of four hours) at index 4.
 
@@ -1611,7 +1613,8 @@ def test_cycle_start_preflights_the_wrapped_record(sandbox, tmp_path, capsys):
             warnings.simplefilter("ignore")
             assert main(["run", str(cfg)]) == 0
         run_lines = _module_block(capsys.readouterr().out)
-        assert _module_block(info_out) == run_lines, (_module_block(info_out), run_lines)
+        info_lines = [x for x in _module_block(info_out) if not x.startswith("  warning: ")]
+        assert info_lines == run_lines, (info_lines, run_lines)
         attrs = _attrs(cfg.parent / "out.nc")
         out[i] = (run_lines, attrs.get("column_az_curvature_timescale_s"),
                   attrs["clocked_t_first"])

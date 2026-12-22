@@ -146,6 +146,7 @@ def _ocean_2d(core, n, act, lon_k, lat_k, alpha0, alpha_k, time_dir,
                 node_to_elems_count, node_to_elems,
                 elem_center_lon, elem_center_lat,
                 u_a, v_a,
+                elem_nodes, nodes_lon, nodes_lat,
             )
         elif core == 1:
             uu, vv, o = _interp_leastsq_core_tinterp(
@@ -153,6 +154,7 @@ def _ocean_2d(core, n, act, lon_k, lat_k, alpha0, alpha_k, time_dir,
                 node_to_elems_count, node_to_elems,
                 elem_center_lon, elem_center_lat,
                 u_a, v_a, u_b, v_b, u_t, v_t,
+                elem_nodes, nodes_lon, nodes_lat,
             )
         else:
             uu, vv, o = _interp_barycentric_core_tinterp(
@@ -193,6 +195,7 @@ def _ocean_euler_3d(n, act, lon_k, lat_k, z_k, time_dir,
             node_to_elems_count, node_to_elems,
             elem_center_lon, elem_center_lat,
             u_fi, v_fi,
+            elem_nodes, nodes_lon, nodes_lat,
         )
         U[i] = uu
         V[i] = vv

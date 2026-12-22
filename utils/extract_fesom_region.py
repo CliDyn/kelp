@@ -1289,7 +1289,8 @@ def build_subset_mesh_dataset(
             ("nlevels", "elem", elem_ids, mesh.n_elements),
             ("ulevels", "elem", elem_ids, mesh.n_elements),
             ("zbar_e_bottom", "elem", elem_ids, mesh.n_elements),
-            ("nlevels_nod2D", "nod2", node_ids, mesh.n_nodes)):
+            ("nlevels_nod2D", "nod2", node_ids, mesh.n_nodes),
+            ("ulevels_nod2D", "nod2", node_ids, mesh.n_nodes)):
         if name not in mesh.ds.variables:
             continue
         source = mesh.ds[name]

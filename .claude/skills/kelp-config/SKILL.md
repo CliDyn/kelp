@@ -410,13 +410,13 @@ for 2-D or 3-D z-level runs on FESOM2 or HEALPix dual meshes, read
 run together or alongside `buoyancy`, `dvm`, `biofouling`,
 `regulated_sinking`, and `sea_ice` (`mode: two_state`; refused with
 `mode: pure`). **`bgc_traits`** (super-individual weight `bgc_n` decaying
-exponentially by mortality, in 2-D or 3-D) combines with the other modules and
-pairs with dynamic `statistics.weights`. **`oil`** (surface
+exponentially by mortality, in 2-D or 3-D) combines with the other modules
+except `oil` and pairs with dynamic `statistics.weights`. **`oil`** (surface
 oil slicks with evaporation, integer-quanta mass budgets, slick wind drag,
 optional per-stage sea-ice drift ramp, 3-D breaking-wave entrainment and
 droplet rise, and optional `adios_db`-schema oil-record weathering and
-emulsification; combines with `stokes` (`source: waves`) and `bgc_traits`,
-refuses `buoyancy`, `dvm`, `windage`, `sea_ice`, `biofouling`,
+emulsification; combines with `stokes` (`source: waves`),
+refuses `bgc_traits`, `buoyancy`, `dvm`, `windage`, `sea_ice`, `biofouling`,
 `regulated_sinking`, and `stokes` with `wind_fraction`).
 
 ```yaml
@@ -452,7 +452,7 @@ modules:
     # write_phase: false          # solar_switch only: write uint8 dvm_phase per record (0 night, 1 day; restart=False)
     # band: [50.0, 80.0]          # fixed_band only (no dt_switch, no h_c)
     # i_pref: 5.0e-3              # isolume: > 0, same units as light.i_zen (solar) or light.units (swr/par0)
-    # light: {source: solar, i_zen: 1.0, i_s: 1.0e-6, epsilon: 1.0e-3}   # isolume: solar | swr {stream, units: W m-2, f_par} | par0 {stream, units}
+    # light: {source: solar, i_zen: 1.0, i_s: 1.0e-6}                    # isolume: solar | swr {stream, units: W m-2, f_par} | par0 {stream, units}
     # attenuation: {kind: constant, k_c: 0.04}                            # isolume: constant {k_c in [0.02, 2.0]} | chl {stream, k_w, a_chl}
     # deadband: 0.0               # isolume: >= 0 m
     # z_min: 0.0                  # isolume: >= 0 m
@@ -461,6 +461,7 @@ modules:
   # sea_ice:                      # mode: pure (2-D) or two_state (2-D / 3-D z-level, fesom2 or healpix dual)
   #   mode: pure                  # pure (default) | two_state
   #   conc_var: a_ice             # mode: pure: concentration variable (e.g. a_ice, avg_siconc)
+  #   conc_units: "1"             # mode: pure: "1" | "%", only where the files hold no ice at all (ice stream: conc: {name: a_ice, units: "1"})
   #   conc_floor: 0.01            # stencil mask floor (fraction of 1)
   #   conc_min: 0.15              # mode: pure: ice-end threshold (fraction of 1)
   #   min_ice_free_steps: 1       # mode: pure: consecutive ice-free step ends to retire
@@ -579,7 +580,8 @@ modules:
   control and the `A_z`
   curvature guard live on the core keys `numerics.diffusion.az_dt_sub_max` and
   `numerics.diffusion.az_guard_f` (not under `modules.buoyancy`; `dt_vert` and
-  `guard.f` are refused). On FESOM-C sigma meshes (prescribed `w_sink` only)
+  `guard.f` are refused); both also act in runs without modules, and an `A_z` field with a
+  mixed layer needs `az_dt_sub_max` at the usual `dt` (docs/diffusion.md §7). On FESOM-C sigma meshes (prescribed `w_sink` only)
   use `az_const` (or no `A_z`), never `var_az`. Check `kelp info config.yaml`
   before launching to inspect `N_sub`, layer-crossing guard warnings (including
   fast-particle counts for non-constant `w_sink` sources) or the settling-law
@@ -637,7 +639,9 @@ modules:
     or `uniform` with `split`, in 2-D RK2/RK4 runs also `em`/`m1` with `split_rk`
     (suppressed while locked via `kh_scale = 0`, `combined`
     refused); `windage` and `stokes` are allowed (discarded while locked);
-    `buoyancy` and `dvm` are refused in this version. Backward runs require
+    `buoyancy` and `dvm` are allowed in 3-D z-level runs (skipped while locked
+    in ice; in water they act from `min(z_release, z_bot)`; `buoyancy`
+    `reentrain` owns `SURFACE_HIT` only). Backward runs require
     `backward: symmetric`. Particles switch between `ALIVE` (water) and
     `SURFACED` with `StatusReason.FROZEN_IN` (11; ice), skipping 3-D vertical
     motion and coastal beaching criteria while locked (in 3-D, only particles at
@@ -674,7 +678,10 @@ modules:
   not written to trajectory output); pairing `windage` with `stokes` (`waves`)
   requires `windage.stokes_attribution` (`fitted_with_stokes`,
   `fitted_without_stokes`, or `unknown`), and pairing `windage` with
-  `stokes` (`source: wind_fraction`) is refused. In 2-D, `stokes` (`waves`)
+  `stokes` (`source: wind_fraction`) is refused. In 3-D the wind acts only in the
+  top `depth` metres and lifts nothing: a floating object with seeds deeper, or
+  with vertical diffusion, also needs `buoyancy` (`w_sink` below 0, e.g. -0.004,
+  `surface_outcome: to_surfaced`), else the run warns. In 2-D, `stokes` (`waves`)
   requests only `ust0`/`vst0` (no `hs` or period needed); in 3-D, `hs` and
   `<period_kind>` (`tm01` default; `tm02`/`tp` recorded without conversion)
   are required. Default `on_missing: zero` sets missing `ust0`/`vst0` (coastal
@@ -703,7 +710,7 @@ modules:
 - **Key rules (`oil`):** 2-D or 3-D z-level (`mode.uv_vertical: layer`) on
   `fesom2` or `healpix` (`dual`), `euler`/`rk2`/`rk4`, linear time
   reconstruction, diffusion off or `split`/`split_rk` (`combined` refused),
-  `time.on_exhausted: stop`. Refused on `fesomc`, `fesom14`, `nemo`, HEALPix
+  `time.on_exhausted: stop` when the run reads an auxiliary stream. Refused on `fesomc`, `fesom14`, `nemo`, HEALPix
   `pixel`, `rk45`, and `pchip`, and in 2-D with `vertical: true`, `sigma_layer`
   not null/0, or `sigma_mean: true`. Every seed row must have depth `0`;
   `vertical: true` needs `z_levels[0] == 0`; beaching with `enabled: true`
@@ -719,8 +726,9 @@ modules:
   `regulated_sinking`, and `stokes` (`source: wind_fraction`). With `statistics.weights.property: oil_mass`, `quantum` and
   `max` must equal `oil`'s effective `mass_quantum_kg` and `mass_max_kg`
   (`kelp info` prints both) and `units` must be `kg`. For 3-D entrainment, keep
-  `numerics.dt <= 0.03 * tau` at peak winds to limit the outer-step slick
-  residence bias. Template: `examples/config_oil_3d.yaml`. Full guide:
+  `numerics.dt <= 0.3 * tau` at peak winds (about 5 % too much evaporation; at
+  `dt = tau` 16 %); a short test run prints the smallest `tau` at its end and
+  warns with the step to take. Template: `examples/config_oil_3d.yaml`. Full guide:
   `docs/oil.md`, `docs/configuration.md` §8.7.
 - **Key rules (`biofouling` and `regulated_sinking`):** 3-D z-level **forward
   only** (`fesom2`, `fesom14`, `healpix` `dual`; refused in 2-D, on FESOM-C
@@ -810,8 +818,10 @@ Counting strandings (which criterion can fire on this mesh, the default block, c
 
 ## Review checklist (when checking an existing config)
 
-- Every key spelled exactly as in `docs/configuration.md`? (silent-drop risk in
-  the five core sections; `statistics:` and `modules:` refuse unknown keys instead)
+- Every key spelled exactly as in `docs/configuration.md`? In the five core sections and at
+  the top level an unknown key has no effect and `kelp info` / `load_config` list it in one
+  warning with the likely name (keys of your own start with `x-`); `statistics:` and
+  `modules:` refuse unknown keys instead
 - All five sections present, empty ones as `{}`?
 - Files pinned explicitly, or is directory discovery intentional and the
   directory clean?

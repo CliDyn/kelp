@@ -486,8 +486,8 @@ def test_option_survives_shared_cache(tmp_path, monkeypatch):
 
 def test_record_check_refuses_nan_in_prefix_fesom2(tmp_path):
     """A NaN above the bed (node 1, layer 0) in record 2 refuses the run;
-    the message names the node, the point and ``time index 2`` — with and
-    without prefetch windows."""
+    the message of the reader names the node, the layer and the time of the
+    record — with and without prefetch windows."""
     def u_vals(year, k):
         out = np.full((3, 4), _u_layer(year, k))
         if year == 1958 and k == 0:
@@ -497,7 +497,7 @@ def test_record_check_refuses_nan_in_prefix_fesom2(tmp_path):
         cfg = _fesom2_cfg(tmp_path / f"p{prefetch}", u_values=u_vals,
                           prefetch=prefetch)
         with pytest.raises(ValueError,
-                           match=r"node 1, point 0 .*time index 2"):
+                           match=r"record of 1958-01-03T23:15:00.* node 1, layer 0 "):
             _run(cfg)
 
 

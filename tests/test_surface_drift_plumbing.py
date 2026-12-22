@@ -307,9 +307,10 @@ PATCH_A = (0.95, 2.05, 0.45, 1.55)
 PATCH_B = (3.45, 4.55, -0.55, 0.55)
 #: the shallow nodes (0.1 m deep; every other node 100 m)
 SHALLOW = (1.45, 1.75, 1.35, 1.65)
-#: the south-east corner node (one adjacent element) and the particle beside it
+#: the south-east corner node (one adjacent element) and the particle beside it, outside
+#: the mesh
 CORNER = (4.0, 0.0)
-CORNER_SEED = (3.99, 0.003)
+CORNER_SEED = (4.003, -0.003)
 #: (count forward, count backward) of each group, from the masked records
 COUNTER_COUNTS = {"mobile": (47, 48), "outside": (0, 0), "shallow": (0, 1), "corner": (1, 1)}
 
@@ -370,8 +371,8 @@ def _counter_config(tmp, mesh, flow, streams, direction, *, stokes=None, statist
 
 
 def _corner_stencil_fails(mesh_path):
-    """The least-squares interpolation at :data:`CORNER_SEED` from the corner node's
-    elements: no value (``ok`` false) with every element velocity finite (zero)."""
+    """The least-squares interpolation at :data:`CORNER_SEED` (outside the mesh) from the
+    corner node's one element: no value (``ok`` false) with every element velocity finite (zero)."""
     from types import SimpleNamespace
     from kelp.numerics.interpolate import _interp_leastsq_core
     from kelp.readers import get_reader
@@ -382,7 +383,8 @@ def _corner_stencil_fails(mesh_path):
     zero = np.zeros(np.asarray(mesh.elem_center_lon).size)
     u, v, ok = _interp_leastsq_core(CORNER_SEED[0], CORNER_SEED[1], node, 1.0,
                                     mesh.node_to_elems_count, mesh.node_to_elems,
-                                    mesh.elem_center_lon, mesh.elem_center_lat, zero, zero)
+                                    mesh.elem_center_lon, mesh.elem_center_lat, zero, zero,
+                                    mesh.elem_nodes, mesh.nodes_lon, mesh.nodes_lat)
     return bool(ok), (u, v)
 
 
@@ -398,8 +400,9 @@ def test_missing_sample_counter(tmp_path, direction):
     - ten outside both patches: 0 / 0;
     - three patch-A particles over 0.1-m nodes, stranded by the depth criterion at the end
       of step 0 and ``BEACHED`` from then on: 0 / 1;
-    - one patch-B particle beside the south-east corner node, whose one-element stencil
-      gives the least-squares interpolation no value with every velocity finite (checked
+    - one patch-B particle outside the mesh beside the south-east corner node, whose
+      one-element stencil supports no plane and which lies in no element, so that the
+      least-squares interpolation has no value with every velocity finite (checked
       first): ``OUTSIDE`` with ``INTERPOLATION_FAILED`` after step 0, 1 / 1 (the step-start
       sample counted before the step fails).
 
@@ -802,7 +805,7 @@ def test_surface_drift_attributes_and_info(tmp_path):
     rc, _out, err = _info(plain)
     assert rc == 1
     assert err.strip().splitlines()[-1] == (
-        "error: modules: modules.windage: stokes_attribution is required with the stokes "
+        "error: modules.windage: stokes_attribution is required with the stokes "
         "module: a wind factor fitted to drifter tracks may already contain the Stokes drift; "
         "valid: fitted_with_stokes, fitted_without_stokes, unknown"), err
 
@@ -846,12 +849,39 @@ def _shape_refused(cfg, text):
 
 
 def _pair_refused(cfg, text):
-    """Loaded by ``load_config``; refused by ``kelp info`` (exit 1, behind ``modules: ``) and
+    """Loaded by ``load_config``; refused by ``kelp info`` (exit 1, one ``modules`` prefix) and
     by the run before any output."""
     _load(cfg)
     rc, _out, err = _info(cfg)
-    assert rc == 1 and err.strip().splitlines()[-1] == f"error: modules: {text}", err
+    assert rc == 1 and err.strip().splitlines()[-1] == f"error: {text}", err
     assert _refused_by_run(cfg).endswith(text)
+
+
+@pytest.mark.parametrize("message, printed", [
+    ("modules.windage: refused late", "error: modules.windage: refused late"),
+    ("modules: refused late", "error: modules: refused late"),
+    ("refused late", "error: modules: refused late"),
+])
+def test_info_resolution_refusal_has_one_prefix(tmp_path, monkeypatch, message, printed):
+    """The resolution ``kelp info`` makes before it reads the mesh prints a refusal with one
+    ``modules`` prefix.  The refusal is injected behind ``load_config``'s own resolution.
+
+    Mutant: ``modules: `` always prepended -> red."""
+    from kelp.engine import registry
+    mesh, flow, wind, _waves = _surface_files(tmp_path / "data")
+    cfg = sd.config(tmp_path / "run", mesh, flow, n_steps=1, seeds=[(0.0, 0.0)],
+                    streams={"atmos": sd.stream(wind, sd.WIND_ROLES)}, modules=_windage())
+    real, calls = registry.resolve_config, []
+
+    def second_refuses(config):
+        calls.append(None)
+        if len(calls) == 1:
+            return real(config)
+        raise ValueError(message)
+
+    monkeypatch.setattr(registry, "resolve_config", second_refuses)
+    rc, _out, err = _info(cfg)
+    assert rc == 1 and err.strip().splitlines()[-1] == printed, err
 
 
 def test_cross_module_rules_resolved(tmp_path):
@@ -911,7 +941,7 @@ def test_cross_module_rules_resolved(tmp_path):
 def test_wave_archive_without_height_runs_in_2d(tmp_path):
     """A wave file holding only ``ust0`` and ``vst0``: a 2-D run moves the particle by the
     surface value (0.08, 0.06) m/s over 600 s; the same with ``hs`` also mapped gives one
-    unused-role warning at the load, naming ``hs``; the file without ``hs`` in a 3-D run is
+    unused-role warning in the run, naming ``hs``, and none at the load; the file without ``hs`` in a 3-D run is
     refused naming the role ``hs`` and the stream's variables; ``period_kind: tp`` on a
     stream mapping ``tm01`` is refused naming ``tp``; a stream whose ``hs`` is in ``cm``
     (its ``units:`` entry) is refused naming the role and the units.  Mutants: the height
@@ -936,9 +966,9 @@ def test_wave_archive_without_height_runs_in_2d(tmp_path):
     with redirect_stdout(io.StringIO()), warnings.catch_warnings(record=True) as got:
         warnings.simplefilter("always")
         load_config(str(cfg))
-    texts = [str(w.message) for w in got if "aux_streams" in str(w.message)]
-    assert texts == ["data.aux_streams.waves.variables.hs is read by no module and is not "
-                     "opened"], [str(w.message) for w in got]
+    assert not [w for w in got if "aux_streams" in str(w.message)]
+    assert [t for t in _tracking(cfg) if "aux_streams" in t] == [
+        "data.aux_streams.waves: no module reads the variables hs; they are not opened"]
 
     def three(name, roles, **module):
         return sd.config(tmp_path / name, mesh3, flow3, three_d=True,
@@ -947,12 +977,15 @@ def test_wave_archive_without_height_runs_in_2d(tmp_path):
                          seeds=[(0.0, 0.0, 0.5)])
 
     msg = _refused_by_run(three("no_hs", uv))
-    assert msg.startswith("modules.stokes: field requirement ") and (
-        "reads the role 'hs' of data.aux_streams.waves, which has no such variable; valid: "
-        "ust0, vst0") in msg, msg
+    assert msg == (
+        "modules.stokes: data.aux_streams.waves has no variable for the role 'hs', which the "
+        "module reads; valid: add 'hs' under data.aux_streams.waves.variables (it has ust0, "
+        "vst0)"), msg
     msg = _refused_by_run(three("tp", sd.WAVE_ROLES, period_kind="tp"))
-    assert ("reads the role 'tp' of data.aux_streams.waves, which has no such variable; "
-            "valid: hs, tm01, ust0, vst0") in msg, msg
+    assert msg == (
+        "modules.stokes: data.aux_streams.waves has no variable for the role 'tp', which the "
+        "module reads; valid: add 'tp' under data.aux_streams.waves.variables (it has hs, "
+        "tm01, ust0, vst0)"), msg
     msg = _refused_by_run(three("cm", {**sd.WAVE_ROLES, "hs": {"name": "hs", "units": "cm"}}))
     assert msg == ("data.aux_streams.waves: variables.hs: the role has the units 'cm' (its "
                    "units: entry), not a spelling KELP knows; the module needs m (valid: m, "

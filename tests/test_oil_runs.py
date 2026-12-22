@@ -62,7 +62,7 @@ def _plain(**kw):
     return {**COMMON, **PLAIN, **kw}
 
 
-def _refused(cfg, where="modules: ") -> str:
+def _refused(cfg, where="") -> str:
     """The refusal of a run, the same as that of ``kelp info``, before any output."""
     from kelp.core.config import load_config
     from kelp.tracking import run_tracking
@@ -405,7 +405,7 @@ def test_daily_forcing_refused(tmp_path):
     for name, every in (("wind", {"wind_every": 24.0}), ("waves", {"waves_every": 24.0})):
         files = oc.box(tmp_path / name / "files", hours=48, **every)
         cfg = _storm_config(tmp_path / name / "refused", files, n=2, n_steps=2)
-        text = _refused(cfg, where="")
+        text = _refused(cfg)
         assert "longer than the limit of 21600 s of modules.oil" in text
         assert text.endswith("or raise modules.oil.max_forcing_interval_h")
         cfg = _storm_config(tmp_path / name / "run", files, n=2, n_steps=2,

@@ -56,5 +56,39 @@ $E_{\rho,d},\ \gamma_d,\ a_n$ & Exposure time in region $\rho$ at decay rate $\g
 $z_c,\ h$ & Contact depth and sampled mixed-layer depth of \conf{surface\_contact} (\cref{eq:stats-contact}). \\
 $\mathsf{F},\ \mathsf{C},\ \mu_{\max}$ & Flow-map gradient on the seed lattice, the Cauchy--Green tensor $\mathsf{F}^{\mathsf{T}}\mathsf{F}$ and its largest eigenvalue (\cref{eq:stats-ftle}). \\
 $\Lambda,\ \tau$ & Finite-time Lyapunov exponent (s$^{-1}$) and its integration time, the age (\cref{eq:stats-ftle}). \\
+$N_{\text{sub}},\ \Delta t_{\text{sub}}$ & Vertical column sub-step count and nominal sub-step $|\dt|/N_{\text{sub}}$ (s; \cref{eq:mod-nsub}). \\
+$\Delta z_{\min}$ & Mesh-wide minimum wet layer thickness used by preflight guards (m; \cref{sec:mod-dzmin}). \\
+$w_{\text{sink}},\ \gamma$ & Settling velocity (m\,s$^{-1}$, positive down) and DVM band-velocity limiter $1-2^{-51}$ (\cref{sec:mod-buoyancy,sec:mod-dvm-vel}). \\
+$n_{\text{J2000}},\ h,\ h_c$ & Solar time in days since 2000-01-01 12:00~UT, solar elevation angle, and switch threshold (\cref{sec:mod-dvm-solar,sec:mod-dvm-rules}). \\
+$I_0,\ i_{\text{pref}},\ k,\ z^*$ & Surface irradiance, preferred isolume irradiance, diffuse attenuation (m$^{-1}$; $k_c$ when constant), and target isolume depth (m; \cref{sec:mod-dvm-rules}). \\
+$\velvec_{\mathrm{ice}},\ \tilde{\velvec}_{\mathrm{ice}}$ & Sea-ice velocity at nodes and concentration-masked interpolated ice velocity (m\,s$^{-1}$; \cref{sec:ice-stencil}). \\
+$A,\ A_p,\ A_{\mathrm{floor}},\ A_{\min}$ & Sea-ice concentration fraction, local interpolated value, masking floor, and pure-mode ice-end threshold (\cref{sec:ice-stencil,sec:ice-pure-end}). \\
+$s_{\mathrm{free}},\ N_{\mathrm{free}}$ & Consecutive ice-free step streak and retirement threshold in pure sea-ice mode (\cref{sec:ice-pure-end}). \\
+$u_{\mathrm{fast}},\ A_{\mathrm{fast}},\ d_{\max}$ & Landfast-ice speed ceiling (m\,s$^{-1}$), concentration floor, and bathymetry gate depth (m; \cref{sec:ice-pure-landfast}). \\
+$A_{\mathrm{in}},\ A_{\mathrm{out}},\ n_{\mathrm{in}},\ N_{\mathrm{out}}$ & Two-state freeze-in and release concentration thresholds and required consecutive step streaks (\cref{sec:ice-two-state-rules}). \\
+$z_{\mathrm{entrain}},\ H_{\mathrm{entrain}},\ z_{\mathrm{release}}$ & Three-dimensional two-state entrainment depth window, bed-depth gate, and release depth (m; \cref{sec:ice-two-state-3d}). \\
+$\alpha,\ k_h$ & Velocity-lock share ($\{0,1\}$ in state lock, $[0,1]$ in field lock) and horizontal diffusivity scale factor (\cref{sec:ice-two-state-lock,sec:oil-drift}). \\
+$h_p,\ m_p$ & Effective sea-ice thickness and grid-cell mean ice volume per unit area (m; \cref{sec:ice-diagnostics}). \\
+$T_k,\ b,\ R_{\max}$ & Placed auxiliary-stream record timestamp (s), snapshot tolerance band (s), and cached-record bound (\cref{sec:surf-stream-clocks,sec:surf-stream-checks}). \\
+$S_u,\ S_v,\ U_{\text{eff}},\ V_{\text{eff}}$ & Summed horizontal \code{velocity\_add} increments and guarded effective stage velocity (m\,s$^{-1}$; \cref{sec:surf-rk-stages}). \\
+$\mathbf{U}_{10},\ \alpha_w,\ D$ & 10-m wind vector (m\,s$^{-1}$), windage factor, and windage vertical taper depth (m; \cref{sec:surf-wind-eq,sec:oil-drift}). \\
+$\mathbf{u}_{s0},\ V_s,\ H_s,\ T$ & Surface Stokes drift (m\,s$^{-1}$), depth-integrated Stokes transport (m$^2$\,s$^{-1}$), significant wave height (m), and wave period (s; \cref{sec:surf-stokes-profiles,sec:oil-seastate}). \\
+$c_V,\ k_e,\ k_m,\ c_s$ & Stokes transport factor, exponential and monochromatic inverse decay scales (m$^{-1}$), and wind-fraction coefficient (\cref{sec:surf-stokes-profiles,sec:surf-stokes-windfrac}). \\
+$\rho_w,\ S_A,\ S_P,\ \Theta,\ \theta,\ p$ & Seawater density (kg\,m$^{-3}$), Absolute and practical salinity, Conservative and potential temperature ($^{\circ}$C), and pressure (dbar; \cref{sec:col-seawater}). \\
+$\mu_{\text{sw}},\ \nu,\ g$ & Seawater dynamic viscosity (kg\,m$^{-1}$\,s$^{-1}$), kinematic viscosity (m$^2$\,s$^{-1}$), and gravitational acceleration (\SI{9.81}{m\,s^{-2}}; \cref{sec:col-sw-eos}). \\
+$a, b, c,\ d_n,\ \mathrm{CSF},\ \rho_p$ & Particle principal axes (m), equivalent spherical diameter (m), Corey shape factor, and solid density (kg\,m$^{-3}$; \cref{sec:col-buoy-geom}). \\
+$d_*,\ D_*,\ \mathrm{Re},\ C_D$ & Dimensionless particle diameter ($D_*=d_*^3$), Reynolds number, and drag coefficient (\cref{sec:col-buoy-geom,sec:oil-rise}). \\
+$z_n,\ \lambda$ & Neutral buoyancy depth (m) and linear depth-relaxation rate $|\dd w_{\text{sink}}/\dd z|_{z_n}$ (s$^{-1}$; \cref{sec:col-buoy-neutral}). \\
+$N,\ m,\ Q_{10},\ T_{\text{ref}},\ N_{\min}$ & Super-individual weight (\code{bgc\_n}), mortality rate (s$^{-1}$), temperature factor, reference temperature ($^{\circ}$C), and retirement threshold (\cref{sec:col-bgc-model,sec:col-bgc-retire}). \\
+$M,\ q,\ I_w,\ q_p(g)$ & Dynamic statistics weight ceiling, quantum, integer bound $\operatorname{rint}(M/q)<2^{53}$, and quantised per-step weight (\cref{sec:col-bgc-weights,sec:oil-stats-weights}). \\
+$A_A,\ r_{\text{pl}},\ r_{\text{tot}},\ \rho_{\text{tot}}$ & Ambient algal density (cells\,m$^{-3}$), clean and fouled sphere radii (m), and fouled density (kg\,m$^{-3}$; \cref{sec:col-bf-model}). \\
+$\beta_A,\ \varphi_1(x),\ n_{\text{ode}}$ & Biofouling encounter kernel (m$^3$\,s$^{-1}$), exponential-Euler factor $(e^x-1)/x$, and ODE sub-step count (\cref{sec:col-biofouling}). \\
+$s,\ w_{\min},\ w_{\max}$ & Nutrient-regulated sinking index (\code{rs\_s}) and speed bounds (\cref{sec:col-regulated}). \\
+$D,\ K_N,\ \tau_r$ & Dissolved inorganic nitrogen concentration, half-saturation (mmol\,m$^{-3}$), and recovery timescale (\cref{sec:col-rs-laws}). \\
+$F,\ f_{\max},\ Y,\ y_{\max},\ f_{\mathrm{bull}}$ & Evaporated oil mass fraction (\code{oil\_f\_evap}), maximum evaporable fraction, emulsion water content (\code{oil\_y}), maximum water content, and emulsification onset (\cref{sec:oil-evap,sec:oil-weathering}). \\
+$\rho_o,\ \mu_o,\ \sigma_{ow}$ & Oil density (kg\,m$^{-3}$), dynamic viscosity (Pa\,s), and oil--water interfacial tension (N\,m$^{-1}$; \cref{sec:oil-entrainment,sec:oil-weathering}). \\
+$d_o,\ \mathrm{We},\ \mathrm{Oh},\ F_{\mathrm{bw}}$ & Rayleigh--Taylor droplet diameter (m), Weber and Ohnesorge numbers, and breaking-wave frequency (s$^{-1}$; \cref{sec:oil-entrainment}). \\
+$Q,\ d_{V50}$ & Breaking-wave entrainment rate (s$^{-1}$) and volume median droplet diameter (m; \cref{sec:oil-entrainment}). \\
+$Q_0,\ E_{n+1},\ M_{\max},\ N_{\max}$ & Initial and cumulatively evaporated oil mass quanta, per-particle mass cap (kg), and quantum bound (\cref{sec:oil-quanta}). \\
 \bottomrule
 \end{longtable}

@@ -104,16 +104,21 @@ stage found no fit or no containing element), \code{OUT\_OF\_BOUNDS} (2; the fin
 \code{SURFACE\_HIT} (3) and \code{BOTTOM\_HIT} (4). In passive runs without absorbing module outcomes, codes 3
 and 4 never occur because vertical clamping does not change status (\cref{sec:life-bc}); in runs with physics
 modules, an absorbing surface outcome sets \code{SURFACE\_HIT} (for \code{SURFACED} or surface \code{RETIRED})
-and an absorbing bed outcome sets \code{BOTTOM\_HIT} (for \code{SETTLED} or bed \code{RETIRED}). Six further
-codes --- \code{ICE\_ABSENT} (5), \code{MELTED} (6), \code{MORTALITY} (7), \code{TRAPPED} (8), \code{LANDFAST}
-(9) and \code{GROUNDED} (10) --- are reserved for future modules and are never declared or set in this version.
+and an absorbing bed outcome sets \code{BOTTOM\_HIT} (for \code{SETTLED} or bed \code{RETIRED}). Seven
+further codes --- \code{ICE\_ABSENT} (5), \code{MELTED} (6), \code{MORTALITY} (7), \code{TRAPPED} (8),
+\code{LANDFAST} (9), \code{GROUNDED} (10), and \code{FROZEN\_IN} (11) --- are declared only when an active
+physics module lists them in its status proposals or initial states: \code{modules.sea\_ice} sets
+\code{ICE\_ABSENT}, \code{LANDFAST}, and \code{FROZEN\_IN}, \code{modules.bgc\_traits} sets \code{MORTALITY}, and
+no built-in module sets \code{MELTED}, \code{TRAPPED}, or \code{GROUNDED}
+(\cref{sec:mod-statuses,ch:seaice,sec:col-bgc-retire}).
 
 The field has sticky cause-of-death semantics inside the integrators: once set on removal it is never
 overwritten by later steps, and every integration path records it, fused and unfused alike (\cref{ch:fused}).
 A beaching \conf{on\_failure} remap, stranding of a \code{SURFACED} particle, resuspension, or maximum-age
 expiry of a \code{SURFACED} particle clears the reason to \code{NONE} (an \code{ALIVE} particle that beaches
 under the criteria keeps its reason, and a winning module status proposal replaces it). The array is written to
-the trajectory output under the variable name \code{failure\_reason} (flag table 0--4) and to checkpoints.
+the trajectory output under the variable name \code{failure\_reason} (flag table 0--4, extended with any
+declared codes from 5--11) and to checkpoints.
 
 \section{Lateral removal versus vertical limits}\label{sec:life-bc}
 
@@ -164,9 +169,9 @@ hide tidal drying; $\eta$ comes from the step's own velocity payload.
   \item[coastal\_element] the particle's containing element has an edge on the coast (an edge owned by one
     element only).
   \item[on\_failure] a coastal particle the integrator has just removed is reclassified as \code{BEACHED} if its
-    reverted anchor has $H$ below the zone depth or lies in a coastal element (the coastal test needs the
-    coastal flags, built only when \conf{coastal\_element} or \conf{stochastic} is also a criterion); a removal in deep water at an
-    open boundary stays \code{OUTSIDE}.
+    reverted anchor has $H$ below the zone depth or lies in an element that touches the edge of the mesh with a side or a
+    corner, at any depth. The open boundary of a regional mesh counts as edge; a failed step that began further inside stays
+    \code{OUTSIDE}.
   \item[stochastic] within a near-shore zone --- $H<$ \conf{zone\_depth} (default twice \conf{depth\_min}), or
     coastal contact whenever the coastal flags exist --- a coastal particle strands with probability
     $1-\exp(-\lvert\dt\rvert/t_{\text{beach}})$ per step.
@@ -176,8 +181,8 @@ not marked dry; the hysteresis suppresses flicker between the two states. The re
 \conf{never}; \conf{auto}, which refloats a particle after \conf{min\_wet\_steps} consecutive re-wetted steps;
 \conf{stochastic}, which refloats a re-wetted particle with probability $1-\exp(-\lvert\dt\rvert/t_{\text{resuspend}})$;
 and \conf{auto\_or\_stochastic}. Resuspension always returns a particle to \code{ALIVE} (never \code{SURFACED})
-with reason \code{NONE}; a \code{BEACHED} particle carrying the reserved reason \code{LANDFAST} never
-resuspends and keeps a zero wet-step count. The random draws are evaluated by a single compiled kernel
+with reason \code{NONE}; a \code{BEACHED} particle with the reason \code{LANDFAST}, which only
+\code{modules.sea\_ice} sets and releases, never resuspends and keeps a zero wet-step count. The random draws are evaluated by a single compiled kernel
 (\fn{\_bernoulli\_draws}) using the counter-based generator of \cref{sec:diff-rng} with dedicated component
 slots, keyed by the original particle index and the global step, and the count of re-wetted steps rides in
 \code{ParticleState.extras["wet\_streak"]} and is written to checkpoints as \code{restart\_wet\_streak}, so a
@@ -236,6 +241,17 @@ mesh extent, shrunk inward by a margin and filtered to points inside the mesh, a
 in a circle of given radius around a centre, scaled by $\cos\latx$ so that the circle is round in metres.
 Both work in the mesh's own coordinates: on a rotated mesh the caller rotates the centre into the mesh
 frame and the kept points back to geographic before saving them as seeds.
+
+Depth is positive downward. A three-dimensional run with a negative release depth (below \SI{-1e-6}{\metre}) is
+refused before any output, because those particles would start at the surface; a two-dimensional run does not use the
+column to choose its layer and accepts either sign. Before the first step one line of the log counts the seeds outside
+the mesh, below the bed, at the surface and under it, with a warning for the first two: a seed outside the mesh gets the
+status \code{OUTSIDE} and never moves, a seed below the bed starts at the bed. On a sigma mesh the count is made against
+the still-water depth, without a warning, since the sea surface may stand higher; on the NEMO C-grid it holds the seeds
+on land or below the floor of their cell, which never move. The last line of a run, realization or leg gives the number
+of particles in each status, with the reason where the run tracks it, and a warning follows the first step when it left
+no particle moving and none that resuspension or a module can bring back. Without the beaching model \code{OUTSIDE} also holds the particles that reached the coast, and the
+log says so. \codeanchor{\fn{check\_seeds} in \srcfile{seedcheck.py}; \fn{\_end\_lines} in \srcfile{tracking.py}.}
 
 Particles need not all enter at the start of the run. A per-particle release offset (a fourth column of the
 seed file, in seconds from the start) and a pulse schedule that re-releases the whole seed set at a fixed

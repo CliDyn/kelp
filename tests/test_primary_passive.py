@@ -489,7 +489,7 @@ def test_missing_variable_refused_before_preflight(tmp_path, monkeypatch, mesh):
     with pytest.raises(ValueError) as exc:
         _run(cfg)
     assert str(exc.value) == _missing("temp")
-    assert info_error(cfg) == "modules: " + _missing("temp")
+    assert info_error(cfg) == _missing("temp")
     assert called == []
     assert not Path(load_config(str(cfg)).data.output_path).exists()
 
@@ -758,7 +758,7 @@ def test_units_class_refused_before_output(tmp_path, monkeypatch):
     cfg = _fesom2(tmp_path, units={"temp": "K"})
     head = ("modules.primary_probe: the variable 'temp' of the run's dataset has the units 'K'; "
             "temp needs m s-1, ")
-    assert info_error(cfg).startswith("modules: " + head)
+    assert info_error(cfg).startswith(head)
     with pytest.raises(ValueError) as exc:
         _run(cfg)
     assert str(exc.value).startswith(head)

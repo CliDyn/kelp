@@ -21,8 +21,11 @@ piecewise-cubic reconstruction); advancing the position with an explicit or adap
 scheme; and applying boundary conditions. Stochastic diffusion, the particle lifecycle, the
 forcing reader, trajectory output, the configuration surface, verification, and
 computational cost --- measured across thread layouts, mesh sizes, particle counts and node counts ---
-are each treated in turn, and a final part describes the in-run statistics, counted at every step into a
-store beside the trajectories, and the agent skills through which experiments are set up, run and analysed. We point to the engine's
+are each treated in turn. A subsequent part describes the in-run statistics, counted at every step into a
+store beside the trajectories, and the agent skills through which experiments are set up, run and analysed,
+and a final part documents the physics-module layer together with its built-in modules for buoyancy, diel
+vertical migration, sea-ice drift, wind drag and Stokes drift from auxiliary forcing streams, water-column
+biology and settling laws, and oil spills. We point to the engine's
 physics-validation tests --- the analytic-flow benchmarks, the vertical streamfunction
 (continuity) conservation tests, the reversibility round-trip, and the checks against real model
 output --- by name, as evidence that the

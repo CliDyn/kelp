@@ -170,14 +170,14 @@ def _reason_attrs(path) -> dict:
         return {k: v.getncattr(k) for k in v.ncattrs()}
 
 
-def _assert_reason_flags(attrs, codes, ext):
+def _assert_reason_flags(attrs, codes, ext, long_name="particle failure reason"):
     assert [int(c) for c in attrs["flag_values"]] == list(codes)
     if ext == ".nc":
         assert np.asarray(attrs["flag_values"]).dtype == np.int8
     else:
         assert isinstance(attrs["flag_values"], list)
     assert attrs["flag_meanings"] == " ".join(failure_reason_to_string(c) for c in codes)
-    assert attrs["long_name"] == "particle failure reason"
+    assert attrs["long_name"] == long_name
     assert attrs["coordinates"] == "lat lon z"
 
 
@@ -482,11 +482,13 @@ def test_writer_reason_flags(tmp_path, sandbox, ext):
 
     Red on the old source (the flags list 0-4).  Mutant: ``declare_reasons``
     not called by the loop -> red."""
-    _assert_reason_flags(_flags_after_run(tmp_path / "ice", ICE_LIKE, ext), ICE_REASONS, ext)
+    declared = "reason of the particle's status"             # a run with module statuses
+    _assert_reason_flags(_flags_after_run(tmp_path / "ice", ICE_LIKE, ext), ICE_REASONS, ext,
+                         declared)
     _assert_reason_flags(_flags_after_run(tmp_path / "ice_resumed", ICE_LIKE, ext,
-                                          resume=True), ICE_REASONS, ext)
+                                          resume=True), ICE_REASONS, ext, declared)
     _assert_reason_flags(_flags_after_run(tmp_path / "three", ALL_THREE, ext), BASE_REASONS,
-                         ext)
+                         ext, declared)
     _assert_reason_flags(_flags_after_run(tmp_path / "plain", {"outcomes": {}}, ext),
                          BASE_REASONS, ext)
 

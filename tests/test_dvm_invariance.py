@@ -616,7 +616,7 @@ def test_info_and_refusals_from_the_entry(tmp_path, capsys):
     ``Column step:`` line, the ``Solar time:`` line (the two solar rules only) and the
     ``Attributes:`` line; a backward config and a 2-D config are refused by ``load_config``,
     ``kelp info`` and ``kelp run`` (``ValueError``); a ``solar_switch`` run on a ``julian``
-    axis is refused by ``kelp info`` (exit 1, ``error: modules:`` on stderr) and by
+    axis is refused by ``kelp info`` (exit 1, ``error: modules.dvm:`` on stderr) and by
     ``run_tracking``; nothing is written into a refused run's folder.
 
     Mutants: ``BackwardPolicy.ALLOW`` -> red (the backward config loads); the row
@@ -660,7 +660,7 @@ def test_info_and_refusals_from_the_entry(tmp_path, capsys):
             "solar time; valid: a time axis in standard, gregorian, proleptic_gregorian, "
             "noleap, 365_day, 360_day, all_leap, 366_day, or rule: fixed_band")
     rc, out, err = _info(cfg, capsys)
-    assert rc == 1 and err.strip() == f"error: modules: {want}", (out, err)
+    assert rc == 1 and err.strip() == f"error: {want}", (out, err)
     with pytest.raises(ValueError) as exc:
         _run(cfg)
     assert str(exc.value) == want

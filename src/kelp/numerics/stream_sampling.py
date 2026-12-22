@@ -868,6 +868,11 @@ def sample_primary(fields, payload, mesh, state, *, sample_interp: str, Dmin: fl
     in discrete mode, the one snapshot it is.  On a sigma mesh each snapshot's
     column takes that snapshot's own surface elevation.
 
+    **Near the bed** of a z-level mesh the value of a node's last wet layer
+    holds below the mid-depth of that layer; what the store holds below the bed
+    never enters (``hold_bed``, :func:`kelp.numerics.sampling._bed_columns`).
+    A missing value in a wet layer stays missing.
+
     **In space** the run's scalar sampler
     (:func:`kelp.numerics.sampling.sample_scalars_bracketed_compact`, one call
     for all distinct variables) at the positions of ``state``, for the
@@ -942,6 +947,6 @@ def sample_primary(fields, payload, mesh, state, *, sample_interp: str, Dmin: fl
         scalars(snap_a), None if snap_b is None else scalars(snap_b), alpha, mesh, state.lon,
         state.lat, rows, state.z if three_d else None, nearest=nearest, eta_a=snap_a.eta,
         eta_b=None if snap_b is None else snap_b.eta, method=sample_interp, Dmin=float(Dmin),
-        alpha_snap=0.0)
+        alpha_snap=0.0, hold_bed=True)
     got = {name: _to_slots(v, rows, n) for name, v in zip(names, values)}
     return {("primary", int(f.module_id), f.role): got[f.source_var] for f in fields}

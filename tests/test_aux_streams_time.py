@@ -351,6 +351,12 @@ def test_coverage_closed_span():
     assert msg.startswith("data.aux_streams.ocean: the stream ocean does not cover the run")
     assert "2005-01-01T00:00:00 .. 2005-01-01T03:00:00 (placed)" in msg
     assert "the run samples it at 2005-01-01T00:00:00 .. 2005-01-01T03:00:00.07" in msg
+    # the dates a run with these records can have, in either direction
+    assert ("a run starts at 2005-01-01T00:00:00 at the earliest and ends at 2005-01-01T03:00:00 "
+            "at the latest (time.start_date, time.duration_days)") in msg
+    with pytest.raises(ValueError, match="a backward run starts at 2005-01-01T03:00:00 at the "
+                                         "latest and ends at 2005-01-01T00:00:00 at the earliest"):
+        st.check_coverage(ax, np.array([0.0, 5 * H]), band, where="w", direction=-1)
     steps = np.array([[k * H, H] for k in range(4)])          # the last stage at 4 h
     times = st.planned_sample_times(steps, st.STAGE_C["rk4"], passive=True, active=True,
                                     plan_end=False, time_dir=1.0)
@@ -1020,7 +1026,8 @@ def _norm(text, tmp_path):
 
 def test_info_without_streams_unchanged(tmp_path, capsys, monkeypatch):
     """``kelp info`` of a run with a module and no stream prints, byte for byte, what the
-    version before the auxiliary streams printed (a stored literal).  Mutant: the stream block printed without streams (its
+    version before the auxiliary streams printed (a stored literal), but for the ``Seeds:``
+    line, which it did not have.  Mutant: the stream block printed without streams (its
     header always) -> red."""
     import yaml
     from tests import test_uv_vertical_elements_run as elem_run
@@ -1045,7 +1052,9 @@ def test_info_without_streams_unchanged(tmp_path, capsys, monkeypatch):
     cfg.write_text(yaml.safe_dump(doc, sort_keys=False))
     rc, out, _err = _info(cfg, capsys)
     assert rc == 0
-    got = _norm(out.replace(str(gen), "<gen>"), tmp_path)
+    seed_lines = [ln for ln in out.splitlines(True) if ln.startswith("  Seeds:")]
+    assert len(seed_lines) == 1
+    got = _norm(out.replace(seed_lines[0], "").replace(str(gen), "<gen>"), tmp_path)
     assert got == "".join(INFO_WITHOUT_STREAMS)
 
 
@@ -1183,9 +1192,8 @@ def test_info_step_grid_before_coverage(tmp_path, capsys, probe):
     """An RK4 run on hourly records with ``dt: 1700`` and a stream: ``kelp info`` refuses
     it with the run's step-grid message and exit 1, before the stream block reports a
     coverage, as ``run_tracking`` refuses it before any output.  The same run without
-    streams and modules keeps its ``kelp info`` (exit 0, no step-grid check).  Mutant:
-    ``kelp info`` checks the step grid only for a masked primary field -> red (exit 0,
-    ``coverage: covered``)."""
+    streams and modules is refused with the same message.  Mutant: ``kelp info`` checks
+    the step grid only for a masked primary field -> red (exit 0, ``coverage: covered``)."""
     mp, data, seeds = _primary(tmp_path, 24)
     f = _cf_stream(tmp_path / "s.nc", {"PhyChl": 2}, list(range(24)))
     msg = "numerics.dt = 1700 s does not land on the records"
@@ -1202,8 +1210,8 @@ def test_info_step_grid_before_coverage(tmp_path, capsys, probe):
     base = _yaml(tmp_path / "base", mp, data, seeds, numerics={"dt": 1700.0},
                  time={"n_steps": 4})
     rc, out, err = _info(base, capsys)
-    assert rc == 0, (out, err)
-    assert msg not in out + err
+    assert rc == 1, (out, err)
+    assert err.startswith(f"error: {msg}"), err
 
 
 def test_colliding_stream_names_no_output(tmp_path, capsys, probe):

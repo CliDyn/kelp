@@ -410,7 +410,8 @@ def test_record_constants_and_attributes(record_file):
     names = list(got)
     assert names[names.index("oil_temp_offset") + 1:] == [
         "oil_record", "oil_record_sha256", "oil_record_product_type", "oil_record_api",
-        "oil_density_fit", "oil_viscosity_fit", "oil_rho15", "oil_mu15", "oil_sigma_ow",
+        "oil_density_fit", "oil_viscosity_fit", "oil_density_fit_source",
+        "oil_viscosity_fit_source", "oil_rho15", "oil_mu15", "oil_sigma_ow",
         "oil_y_max", "oil_y_max_source", "oil_f_bull", "oil_f_bull_source", "oil_pour_point_c",
         "oil_emulsification", "oil_entrainment_caveat"]
     c = pf.constants

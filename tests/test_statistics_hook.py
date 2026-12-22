@@ -120,12 +120,26 @@ def _canon(obj):
 # Without statistics: the run of the source before the hook
 # ---------------------------------------------------------------------------
 
+#: the lines a run prints about its particles since the baseline, and how often in one call
+#: of ``runs`` realizations
+_SINCE = {"  Seeds:             6, of them 0 outside the mesh\n": lambda runs: 1,
+          "  Particles at end:  alive 6\n": lambda runs: runs}
+
+
+def _without_the_later_lines(text, runs):
+    """``text`` without the lines of :data:`_SINCE`, each found as often as it must be."""
+    lines = text.splitlines(keepends=True)
+    for line, times in _SINCE.items():
+        assert lines.count(line) == times(runs), (line, text)
+    return "".join(x for x in lines if x not in _SINCE)
+
+
 @pytest.mark.parametrize("name", sorted(gen.CASES))
 def test_dormant_matches_the_base_baseline(name, tmp_path):
     base = json.loads(BASELINE.read_text())
     want = base["cases"][name]
     got = json.loads(json.dumps(gen.run_case(name, str(tmp_path))))
-    assert got["stdout"] == want["stdout"]
+    assert _without_the_later_lines(got["stdout"], gen.CASES[name][1]) == want["stdout"]
     assert sorted(got["files"]) == sorted(want["files"])
     for fname, w in want["files"].items():
         g = got["files"][fname]

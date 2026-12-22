@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import inspect
 import math
+import re
 
 import numpy as np
 import pytest
@@ -542,8 +543,9 @@ def test_stream_list_units(tmp_path):
     from tests.test_primary_passive import _info
     cfg = column_run(tmp_path / "c", "biofouling", without(BF_STREAM, "npp_units"), units=units,
                      stream={"algae": "DiaC", "npp": {"name": npp, "units": "mmol/m3/s"}})
-    with pytest.warns(UserWarning):
-        assert "npp stream bgc role npp (factor 1.0)" in _info(cfg)
+    text = _info(cfg)
+    assert "npp stream bgc role npp (factor 1.0)" in text
+    assert "warning: data.aux_streams.bgc: variables.npp: the units: entry 'mmol/m3/s' wins" in text
 
 
 def test_stream_roles(tmp_path):
@@ -551,8 +553,9 @@ def test_stream_roles(tmp_path):
     the stream's denominator is not requested."""
     text = load_refusal(tmp_path, "biofouling", {**BF_STREAM, "npp_denom": True},
                         streams=("algae", "npp"))
-    assert "reads the role 'npp_denom' of data.aux_streams.bgc, which has no such variable" in text
-    assert "requires data.aux_streams.bgc" in load_refusal(tmp_path, "biofouling", BF_STREAM)
+    assert "data.aux_streams.bgc has no variable for the role 'npp_denom'" in text
+    assert "the configuration has no data.aux_streams.bgc" in load_refusal(tmp_path, "biofouling",
+                                                                           BF_STREAM)
 
 
 def test_record_interval(tmp_path):
@@ -567,8 +570,8 @@ def test_record_interval(tmp_path):
                          "modules.biofouling.max_bgc_interval_s")
     from tests.test_primary_passive import _info
     raised = {**BF, "max_bgc_interval_s": 6 * DAY}
-    with pytest.warns(UserWarning, match="biofilm-depth coupling"):
-        text = _info(column_run(tmp_path / "b", "biofouling", raised, **kw))
+    text = _info(column_run(tmp_path / "b", "biofouling", raised, **kw))
+    assert re.search("  warning: modules.biofouling: .*biofilm-depth coupling", text)
     assert "biofouling_max_bgc_interval_s = 518400" in text
 
 
@@ -576,26 +579,28 @@ def test_record_interval(tmp_path):
 # where the modules run
 # ---------------------------------------------------------------------------
 
-LAYER = "kernel {}: reads layer_dz; layer and layer_dz need a 3-D z-level run"
 VARIABLE = {"biofouling": "temp", "regulated_sinking": "DIN"}
 KERNEL = {"biofouling": "bf_dietrich1982_npp", "regulated_sinking": "rs_relax"}
 
 
 @pytest.mark.parametrize("module", ["biofouling", "regulated_sinking"])
 def test_mesh_and_integrator_scope(module, tmp_path):
-    """A 2-D run, a sigma mesh and the HEALPix pixel geometry (2-D only) are refused by the layer
-    the kernel reads, the NEMO C-grid and RK45 by their capability rows, PCHIP by the sample from
-    the run's own output; a 3-D HEALPix run on the dual geometry resolves.
+    """A 2-D run and the HEALPix pixel geometry (2-D only) are refused by the module's 2-D
+    capability row, a sigma mesh by the sigma row (not by the layer the kernel reads), the NEMO
+    C-grid and RK45 by their capability rows, PCHIP by the sample from the run's own output; a 3-D
+    HEALPix run on the dual geometry resolves.
 
-    Mutant: ``layer_dz`` left out of the kernel's inputs -> red (the 2-D run reaches the module's
-    own capability row, whose text is checked last)."""
+    Mutant: the layer input refused before the capability matrix -> red."""
     def refusal(**kw):
         return load_refusal(tmp_path, module, SECTIONS[module], **kw)
 
-    layer = LAYER.format(KERNEL[module])
-    assert refusal(three_d=False) == layer
-    assert refusal(mesh={"type": "fesomc"}) == layer
-    assert refusal(three_d=False, mesh={"type": "healpix", "healpix_geometry": "pixel"}) == layer
+    flat = (f"row '{module}_2d': the module moves particles in the vertical and needs a 3-D "
+            "run; valid: mode.Fdrift3D true")
+    assert refusal(head="modules: ", three_d=False).endswith(flat)
+    assert refusal(head="modules: ", mesh={"type": "fesomc"}).endswith(
+        "row 'fesomc_sigma': no other module supports sigma coordinates in this version")
+    pixel = {"type": "healpix", "healpix_geometry": "pixel"}
+    assert refusal(head="modules: ", three_d=False, mesh=pixel).endswith(flat)
     pchip = refusal(numerics={"temporal_reconstruction": "pchip"})
     assert pchip == (f"a once-per-step sample of '{VARIABLE[module]}' from the run's own output is "
                      "not defined with temporal_reconstruction: pchip in this version; valid: "

@@ -565,7 +565,7 @@ def _case3d(tmp, *, integrator, module, n_rec=12, seeds, uv_interp="barycentric"
             w_interp="barycentric", ice=None, depth=None, n_steps=10):
     """A 3-D z-level run on the equator patch (90 m deep unless ``depth`` gives the bed of
     each node, levels 0/10/25/50/100 m): ocean ``unod = 0.05``, ``vnod = 0`` (with
-    ``uv_interp: leastsq`` element ``u = 0.05``, ``v = 0``), ``w = 1e-3`` m/s (NaN at the
+    ``uv_interp: leastsq`` element ``u = 0.05``, ``v = 0``), ``w = 1e-3`` m/s (1 m/s at the
     node nearest the origin), hourly; ``uv_interp`` and ``w_interp`` as given; the ice
     stream ``ice`` (the keywords of :func:`_ice_file`; default ``u = -0.10``,
     ``A = 0.9``); ``n_steps`` steps."""
@@ -585,7 +585,7 @@ def _case3d(tmp, *, integrator, module, n_rec=12, seeds, uv_interp="barycentric"
     secs = np.arange(n_rec) * H
     w = np.full((n_rec, K, N), 1e-3)
     origin = int(np.argmin(np.hypot(mesh.nodes_lon, mesh.nodes_lat)))
-    w[:, :, origin] = np.nan
+    w[:, :, origin] = 1.0
     if uv_interp == "leastsq":
         E = mesh.n_elements
         names = ("u", "v")
@@ -627,17 +627,16 @@ def _case3d(tmp, *, integrator, module, n_rec=12, seeds, uv_interp="barycentric"
     ("rk2", "barycentric", "barycentric", "rk2_3d_bary_tinterp"),
     ("euler", "leastsq", "leastsq", "euler_3d")])
 def test_locked_w_zero_3d(tmp_path, mods, integrator, uv_interp, w_interp, family):
-    """3-D, ``w = 1e-3`` m/s everywhere and NaN at the node of the origin: the particle the
+    """3-D, ``w = 1e-3`` m/s everywhere and 1 m/s at the node of the origin: the particle the
     probe locks (``pid = 0``, ``ALIVE`` at 20 m on the origin) keeps ``z = 20`` m over 10
-    steps and moves with the ice (-0.10 m/s); a water particle away from the NaN node has
+    steps and moves with the ice (-0.10 m/s); a water particle away from that node has
     the trajectory and depth of the run without the module, bit for bit (its depth moves
     with ``w``); on the unfused functions (Euler, RK2 with ``w_interp: leastsq``, RK4) and
     on the two fused 3-D twins.  The depth every stage hands to the velocity terms is 20 m
     for the locked particle (its ``w`` is 0 at every stage, also at a stage whose ``w``
     only moves the next stage's depth, as RK2's first).  Mutants: ``w_hold`` ignored (each
     unfused function, also on RK2's first stage alone), the fused twins' ``W`` not zeroed
-    -> red (the locked particle's depth moves, at a stage or at the step end, or it is lost
-    to the NaN)."""
+    -> red (the locked particle's depth moves, at a stage or at the step end)."""
     import kelp.engine.velocity_terms as vt
     stage_z = []
     real_stage = vt.VelocityTerms.stage

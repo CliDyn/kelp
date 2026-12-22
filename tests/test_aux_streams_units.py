@@ -90,6 +90,28 @@ def test_override_wins_with_warning():
         assert check_units(None, [("x", None)], None, WHERE, role="t") is None
 
 
+def test_the_same_unit_written_otherwise():
+    """``W m**-2``, the spelling of GRIB-derived files, beside an entry ``W m-2`` is the same unit:
+    no warning; two variables of a list role may differ so; exponents with ``**`` or ``^`` and
+    either micro sign are known in every class; an accumulated energy stays refused.
+
+    Red before: a warning that the entry wins over the attribute.  Mutant: ``**`` dropped
+    without its class check (``W m**-3`` accepted) -> red."""
+    from kelp.engine.units import plain_units
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        assert check_units("W m-2", [("ssr", "W m**-2")], "W m-2", WHERE, role="swr") == "W m-2"
+        assert check_units("m s-1", [("u10", "m s**-1")], "m s-1", WHERE, role="u10") == "m s-1"
+        assert check_units("mg m-3", [("a", "mg m**-3"), ("b", "mg m-3")], None, WHERE,
+                           role="chl") == "mg m**-3"
+        assert check_units(None, [("rho", "kg m**-3")], "kg m-3", WHERE, role="rho") == "kg m-3"
+    assert units_class("umol m**-2 s**-1") == units_class("\u03bcmol m-2 s-1") == "umol m-2 s-1"
+    assert units_class("W/m**2") == "W m-2" and units_class("W m**-3") is None
+    assert plain_units(" W  m^-2 ") == "W m-2" and plain_units("m/s") != plain_units("m s-1")
+    with pytest.raises(ValueError, match="accumulated energy"):
+        check_units("W m-2", [("ssr", "J/m**2")], None, WHERE, role="swr")
+
+
 def test_units_refusals():
     """Refused: an unknown spelling (``set variables.<role>.units``), no units with a
     class, another class (no conversion), an accumulated energy (``J m**-2``: divide by

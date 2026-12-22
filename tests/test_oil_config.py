@@ -53,7 +53,8 @@ UNITS_VALID = ("valid: K, kelvin, Kelvin, degC, deg_C, degree_C, degree_Celsius,
                "celsius, Celsius, C")
 CAVEAT = ("Wave entrainment is decided once per time step; the time a slick stays at the surface is "
           "biased by about (1/2 to 3/2) dt/tau, tau = 1/Q the entrainment time scale. Keep dt at or "
-          "below 3 % of tau at the strongest wind of interest.")
+          "below 0.3 tau at the strongest wind of interest: about 5 % too much evaporation in a "
+          "day.")
 NO_WAVES = ("entrainment needs the significant wave height and period: set oil.waves_stream, or "
             "oil.sea_state: jonswap_from_wind (a fetch-limited sea from the 10-m wind)")
 
@@ -1017,7 +1018,7 @@ def test_release_depth_of_a_seed_file(tmp_path, three_d):
     cfg = _run_config(tmp_path / "a", section(), seeds=seeds, three_d=three_d)
     text = ("modules.oil: release depth 12.5 m at seed row 3; valid: 0 (a surface release; "
             "subsurface releases arrive in a later version)")
-    assert info_error(cfg) == f"modules: {text}"
+    assert info_error(cfg) == text
     from kelp.tracking import run_tracking
     assert refused(run_tracking, load_config(str(cfg))) == text
     assert not (tmp_path / "a" / "out.nc").exists()

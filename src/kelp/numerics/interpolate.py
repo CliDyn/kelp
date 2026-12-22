@@ -49,7 +49,7 @@ from .vertical_uv import (
 # ---------------------------------------------------------------------------
 
 @njit(cache=True)
-def _interp_leastsq_core(
+def _leastsq_plane(
     xp: float,
     yp: float,
     node_idx: int,
@@ -62,6 +62,9 @@ def _interp_leastsq_core(
     v_field: np.ndarray,
 ) -> tuple[float, float, bool]:
     """Least-squares linear velocity fit at a single particle position.
+
+    The fit alone: ``ok`` is False where it cannot be made.
+    :func:`_interp_leastsq_core` adds the containing element there.
 
     Fits a plane ``f = a0 + a1*x + a2*y`` through element-centre velocities
     around the nearest mesh node, using Cramer's rule on the 3x3 normal matrix.
@@ -83,7 +86,8 @@ def _interp_leastsq_core(
     UU, VV : float
         Interpolated velocity components (m/s) at the particle position.
     ok : bool
-        False if the normal matrix is singular (particle frozen).
+        False if the normal matrix is singular (one or two elements around
+        the node, or element centres on one line) or the node has no element.
     """
     count = int(node_to_elems_count[node_idx])
     if count < 1:
@@ -204,7 +208,7 @@ def _interp_leastsq_core(
 
 
 @njit(cache=True)
-def _interp_leastsq_core_tinterp(
+def _leastsq_plane_tinterp(
     xp: float,
     yp: float,
     node_idx: int,
@@ -222,7 +226,7 @@ def _interp_leastsq_core_tinterp(
     u_t: np.ndarray,
     v_t: np.ndarray,
 ) -> tuple[float, float, bool]:
-    """Same as _interp_leastsq_core but with time-interpolation of velocity.
+    """Same as _leastsq_plane but with time-interpolation of velocity.
 
     Velocity at each element is blended inline with a NESTED two-level
     blend so the raw-pair fast path is bit-identical to the historical
@@ -240,8 +244,8 @@ def _interp_leastsq_core_tinterp(
     first line to ``u_a[e]``) with ``u_t`` = the old ``vel_next`` array.
 
     Used by time-aware fused Numba kernels.  When alpha0=alpha=0 the
-    result is the same as _interp_leastsq_core(u_a, v_a); when alpha=1 it
-    is _interp_leastsq_core(u_t, v_t).
+    result is the same as _leastsq_plane(u_a, v_a); when alpha=1 it
+    is _leastsq_plane(u_t, v_t).
     """
     count = int(node_to_elems_count[node_idx])
     if count < 1:
@@ -352,7 +356,7 @@ def _interp_leastsq_core_tinterp(
 
 
 @njit(cache=True)
-def _interp_leastsq_core_pchip4(
+def _leastsq_plane_pchip4(
     xp: float,
     yp: float,
     node_idx: int,
@@ -375,7 +379,7 @@ def _interp_leastsq_core_pchip4(
     u3: np.ndarray,
     v3: np.ndarray,
 ) -> tuple[float, float, bool]:
-    """Same as :func:`_interp_leastsq_core` but with 4-snapshot PCHIP-in-time.
+    """Same as :func:`_leastsq_plane` but with 4-snapshot PCHIP-in-time.
 
     The per-element velocity is the monotone-cubic (Fritsch-Carlson) value at
     query time ``tq`` reconstructed inline from the four snapshots at scalar
@@ -384,7 +388,7 @@ def _interp_leastsq_core_pchip4(
     — metric scaling, centered coordinates, the 3×3 normal system and Cramer
     solve for the constant term ``a0`` — is identical to the steady/linear
     cores, so the result equals the unfused
-    ``reconstruct_pchip`` → ``_interp_leastsq_core`` path element-for-element.
+    ``reconstruct_pchip`` → ``_leastsq_plane`` path element-for-element.
 
     Kh is not reconstructed (velocity/eta/scalars only, per the v1 contract);
     this core handles ``u``/``v`` only.  Used by the fused PCHIP kernels.
@@ -469,6 +473,169 @@ def _interp_leastsq_core_pchip4(
     a0V = (b11 * fVn + b12 * f1Vn + b13 * f2Vn) * inv
 
     return a0U, a0V, True
+
+
+# ---------------------------------------------------------------------------
+# The least-squares u/v of a run: the plane fit, or the containing element
+#
+# A coast node with one or two elements, or with element centres on one
+# line, supports no plane, though a particle beside it lies in the water.
+# There, and only there, the velocity is that of the element that contains
+# the point (constant in the element).  The element is searched in this case
+# only, from the nearest node the caller has, never taken from an edge-walk
+# hint: on an edge shared by two elements a hint may name the other one, and
+# the result has to be the same with elem_search "scan" and "walk", fused and
+# unfused.  A point in no element gives ok = False.
+#
+# inline="always": the caller then calls the plane fit with the plane's own
+# arguments, and the mesh geometry of the rare branch costs a normal step
+# nothing (as ordinary functions: +3.5 % on a 2-D RK4 step).
+# ---------------------------------------------------------------------------
+
+@njit(cache=True, inline="always")
+def _interp_leastsq_core(
+    xp: float,
+    yp: float,
+    node_idx: int,
+    time_dir: float,
+    node_to_elems_count: np.ndarray,
+    node_to_elems: np.ndarray,
+    elem_center_lon: np.ndarray,
+    elem_center_lat: np.ndarray,
+    u_field: np.ndarray,
+    v_field: np.ndarray,
+    elem_nodes: np.ndarray,
+    nodes_lon: np.ndarray,
+    nodes_lat: np.ndarray,
+) -> tuple[float, float, bool]:
+    """Least-squares ``u, v`` at one point (``uv_interp: leastsq``).
+
+    The plane fit of :func:`_leastsq_plane`; where the fit cannot be made
+    (its ``ok`` False), the velocity of the element that contains the point.
+    ``u_field``/``v_field`` are the layer's element values: an element whose
+    bed lies above the layer holds zero there.  Returns ``(U, V, ok)``;
+    ``ok`` is False only where the fit fails and no element contains the
+    point.
+    """
+    UU, VV, ok = _leastsq_plane(
+        xp, yp, node_idx, time_dir,
+        node_to_elems_count, node_to_elems,
+        elem_center_lon, elem_center_lat,
+        u_field, v_field)
+    if ok:
+        return UU, VV, True
+    own, in_dom = _find_containing_element_local(
+        xp, yp, node_idx, node_to_elems, node_to_elems_count,
+        elem_nodes, nodes_lon, nodes_lat)
+    if not in_dom:
+        return 0.0, 0.0, False
+    return time_dir * u_field[own], time_dir * v_field[own], True
+
+
+@njit(cache=True, inline="always")
+def _interp_leastsq_core_tinterp(
+    xp: float,
+    yp: float,
+    node_idx: int,
+    time_dir: float,
+    alpha0: float,
+    alpha: float,
+    node_to_elems_count: np.ndarray,
+    node_to_elems: np.ndarray,
+    elem_center_lon: np.ndarray,
+    elem_center_lat: np.ndarray,
+    u_a: np.ndarray,
+    v_a: np.ndarray,
+    u_b: np.ndarray,
+    v_b: np.ndarray,
+    u_t: np.ndarray,
+    v_t: np.ndarray,
+    elem_nodes: np.ndarray,
+    nodes_lon: np.ndarray,
+    nodes_lat: np.ndarray,
+) -> tuple[float, float, bool]:
+    """:func:`_interp_leastsq_core` on the time blend of
+    :func:`_leastsq_plane_tinterp`: the containing element's value is blended
+    with the same expressions, so the result equals the core on the blended
+    field."""
+    UU, VV, ok = _leastsq_plane_tinterp(
+        xp, yp, node_idx, time_dir, alpha0, alpha,
+        node_to_elems_count, node_to_elems,
+        elem_center_lon, elem_center_lat,
+        u_a, v_a, u_b, v_b, u_t, v_t)
+    if ok:
+        return UU, VV, True
+    own, in_dom = _find_containing_element_local(
+        xp, yp, node_idx, node_to_elems, node_to_elems_count,
+        elem_nodes, nodes_lon, nodes_lat)
+    if not in_dom:
+        return 0.0, 0.0, False
+    # the element blend of _leastsq_plane_tinterp (change both together)
+    beta0 = 1.0 - alpha0
+    beta = 1.0 - alpha
+    if alpha > 1.0 - 1e-12:
+        u_val = u_t[own]
+        v_val = v_t[own]
+        return time_dir * u_val, time_dir * v_val, True
+    if alpha0 == 0.0:
+        ua0 = 1.0 * u_a[own]
+        va0 = 1.0 * v_a[own]
+    else:
+        ua0 = beta0 * u_a[own] + alpha0 * u_b[own]
+        va0 = beta0 * v_a[own] + alpha0 * v_b[own]
+    if alpha < 1e-12:
+        return time_dir * ua0, time_dir * va0, True
+    return (time_dir * (beta * ua0 + alpha * u_t[own]),
+            time_dir * (beta * va0 + alpha * v_t[own]), True)
+
+
+@njit(cache=True, inline="always")
+def _interp_leastsq_core_pchip4(
+    xp: float,
+    yp: float,
+    node_idx: int,
+    time_dir: float,
+    t0: float,
+    t1: float,
+    t2: float,
+    t3: float,
+    tq: float,
+    node_to_elems_count: np.ndarray,
+    node_to_elems: np.ndarray,
+    elem_center_lon: np.ndarray,
+    elem_center_lat: np.ndarray,
+    u0: np.ndarray,
+    v0: np.ndarray,
+    u1: np.ndarray,
+    v1: np.ndarray,
+    u2: np.ndarray,
+    v2: np.ndarray,
+    u3: np.ndarray,
+    v3: np.ndarray,
+    elem_nodes: np.ndarray,
+    nodes_lon: np.ndarray,
+    nodes_lat: np.ndarray,
+) -> tuple[float, float, bool]:
+    """:func:`_interp_leastsq_core` on the PCHIP value in time of
+    :func:`_leastsq_plane_pchip4`: the containing element is read with the
+    same reconstruction."""
+    UU, VV, ok = _leastsq_plane_pchip4(
+        xp, yp, node_idx, time_dir, t0, t1, t2, t3, tq,
+        node_to_elems_count, node_to_elems,
+        elem_center_lon, elem_center_lat,
+        u0, v0, u1, v1, u2, v2, u3, v3)
+    if ok:
+        return UU, VV, True
+    own, in_dom = _find_containing_element_local(
+        xp, yp, node_idx, node_to_elems, node_to_elems_count,
+        elem_nodes, nodes_lon, nodes_lat)
+    if not in_dom:
+        return 0.0, 0.0, False
+    u_val = _pchip_value_scalar(u0[own], u1[own], u2[own], u3[own],
+                                t0, t1, t2, t3, tq)
+    v_val = _pchip_value_scalar(v0[own], v1[own], v2[own], v3[own],
+                                t0, t1, t2, t3, tq)
+    return time_dir * u_val, time_dir * v_val, True
 
 
 @njit(cache=True)
@@ -633,7 +800,8 @@ def interp_leastsq_single(
         xp, yp, node_idx, time_dir,
         mesh.node_to_elems_count, mesh.node_to_elems,
         mesh.elem_center_lon, mesh.elem_center_lat,
-        u_fi, v_fi
+        u_fi, v_fi,
+        mesh.elem_nodes, mesh.nodes_lon, mesh.nodes_lat
     )
 
 
@@ -711,7 +879,9 @@ def interp_leastsq(
                 layers, time_dir,
                 mesh.node_to_elems_count, mesh.node_to_elems,
                 mesh.elem_center_lon, mesh.elem_center_lat,
-                vel.u, vel.v, U, V, ok
+                vel.u, vel.v,
+                mesh.elem_nodes, mesh.nodes_lon, mesh.nodes_lat,
+                U, V, ok
             )
         else:
             for i in range(P):
@@ -724,7 +894,8 @@ def interp_leastsq(
                     int(nn_nodes[i]), time_dir,
                     mesh.node_to_elems_count, mesh.node_to_elems,
                     mesh.elem_center_lon, mesh.elem_center_lat,
-                    u_fi_i, v_fi_i
+                    u_fi_i, v_fi_i,
+                    mesh.elem_nodes, mesh.nodes_lon, mesh.nodes_lat
                 )
                 U[i] = u
                 V[i] = v
@@ -736,7 +907,9 @@ def interp_leastsq(
                 P, state.alive_mask, state.lon, state.lat, nn_nodes, time_dir,
                 mesh.node_to_elems_count, mesh.node_to_elems,
                 mesh.elem_center_lon, mesh.elem_center_lat,
-                u_fi, v_fi, U, V, ok
+                u_fi, v_fi,
+                mesh.elem_nodes, mesh.nodes_lon, mesh.nodes_lat,
+                U, V, ok
             )
         else:
             for i in range(P):
@@ -747,7 +920,8 @@ def interp_leastsq(
                     int(nn_nodes[i]), time_dir,
                     mesh.node_to_elems_count, mesh.node_to_elems,
                     mesh.elem_center_lon, mesh.elem_center_lat,
-                    u_fi, v_fi
+                    u_fi, v_fi,
+                    mesh.elem_nodes, mesh.nodes_lon, mesh.nodes_lat
                 )
                 U[i] = u
                 V[i] = v
@@ -762,6 +936,7 @@ def _loop_interp_leastsq(
     node_to_elems_count: np.ndarray, node_to_elems: np.ndarray,
     elem_center_lon: np.ndarray, elem_center_lat: np.ndarray,
     u_fi: np.ndarray, v_fi: np.ndarray,
+    elem_nodes: np.ndarray, nodes_lon: np.ndarray, nodes_lat: np.ndarray,
     U: np.ndarray, V: np.ndarray, ok: np.ndarray
 ):
     for i in prange(P):
@@ -771,7 +946,8 @@ def _loop_interp_leastsq(
             lons[i], lats[i], int(nn_nodes[i]), time_dir,
             node_to_elems_count, node_to_elems,
             elem_center_lon, elem_center_lat,
-            u_fi, v_fi
+            u_fi, v_fi,
+            elem_nodes, nodes_lon, nodes_lat
         )
         U[i] = u
         V[i] = v
@@ -785,6 +961,7 @@ def _loop_interp_leastsq_3d(
     node_to_elems_count: np.ndarray, node_to_elems: np.ndarray,
     elem_center_lon: np.ndarray, elem_center_lat: np.ndarray,
     u_2d: np.ndarray, v_2d: np.ndarray,
+    elem_nodes: np.ndarray, nodes_lon: np.ndarray, nodes_lat: np.ndarray,
     U: np.ndarray, V: np.ndarray, ok: np.ndarray
 ):
     """Per-particle layer interpolation for 3D tracking.
@@ -801,7 +978,8 @@ def _loop_interp_leastsq_3d(
             lons[i], lats[i], int(nn_nodes[i]), time_dir,
             node_to_elems_count, node_to_elems,
             elem_center_lon, elem_center_lat,
-            u_fi, v_fi
+            u_fi, v_fi,
+            elem_nodes, nodes_lon, nodes_lat
         )
         U[i] = u
         V[i] = v
@@ -901,6 +1079,24 @@ def _dl_elem_wet_mean(members, n, zq, own, time_dir, p, last, bed,
 
 
 @njit(cache=True)
+def _dl_containing_elem(xp, yp, node_idx, zq, time_dir,
+                        node_to_elems, node_to_elems_count,
+                        elem_nodes, nodes_lon, nodes_lat,
+                        p, last, u_f, v_f):
+    """u/v of the element that contains ``(xp, yp)``, read at depth ``zq``
+    (its last usable point where it is dry there).  Returns ``(U, V, ok)``;
+    no containing element: ``ok = False``."""
+    own, in_dom = _find_containing_element_local(
+        xp, yp, node_idx, node_to_elems, node_to_elems_count,
+        elem_nodes, nodes_lon, nodes_lat)
+    if not in_dom:
+        return 0.0, 0.0, False
+    kb, ab = uv_bracket(p, last[own], zq)
+    return (time_dir * uv_at(u_f, own, kb, ab),
+            time_dir * uv_at(v_f, own, kb, ab), True)
+
+
+@njit(cache=True)
 def _interp_leastsq_core_dl(
     xp: float,
     yp: float,
@@ -935,13 +1131,14 @@ def _interp_leastsq_core_dl(
     Walls at depth: an element whose bed lies above ``z``
     (``z > bed[e]``) is dry and left out of the fit, as elements beyond a
     coast are absent from a coastal node's ring.  Every element wet: the
-    layer core's arithmetic, so a singular all-wet fit stays
-    ``ok = False``.  Some dry and the wet ones too few for the fit (fewer
+    layer core's arithmetic, and as there a singular all-wet fit gives way
+    to the element that contains the point, read at ``z``; no containing
+    element: ``ok = False``.  Some dry and the wet ones too few for the fit (fewer
     than three, or a singular fit): their area-weighted mean
     (:func:`_dl_elem_wet_mean`).  None wet (the particle below every bed
     of the ring): the containing element
     (:func:`~kelp.core.mesh._find_containing_element_local`, searched in
-    this case only) read at ``z`` — its last usable point, since it is dry
+    these two cases only) read at ``z`` — its last usable point, since it is dry
     too unless the 2-ring search found it outside the ring; outside the
     mesh ``ok = False``.  A wet element below ``p[last[e]]`` (a partial bottom
     layer, a ``max_levels`` cut, a declared prefix) reads its last usable
@@ -972,14 +1169,10 @@ def _interp_leastsq_core_dl(
         # below every bed of the ring: the containing element, read at z
         # (its last usable point, unless the 2-ring search found it
         # outside the ring and wet)
-        own, in_dom = _find_containing_element_local(
-            xp, yp, node_idx, node_to_elems, node_to_elems_count,
-            elem_nodes, nodes_lon, nodes_lat)
-        if not in_dom:
-            return 0.0, 0.0, False
-        kb, ab = uv_bracket(p, last[own], zq)
-        return (time_dir * uv_at(u_f, own, kb, ab),
-                time_dir * uv_at(v_f, own, kb, ab), True)
+        return _dl_containing_elem(
+            xp, yp, node_idx, zq, time_dir,
+            node_to_elems, node_to_elems_count,
+            elem_nodes, nodes_lon, nodes_lat, p, last, u_f, v_f)
     if n_wet < count and n_wet < 3:
         # too few wet elements for a plane
         U, V, ok, _ = _dl_elem_wet_mean(elem_ids, count, zq, -1, time_dir,
@@ -1047,7 +1240,12 @@ def _interp_leastsq_core_dl(
     # the scale-relative singular guard of _interp_leastsq_core
     if abs(det) < 1e-30 or abs(det) < 1e-12 * abs(a11 * a22 * a33):
         if n_wet == count:
-            return 0.0, 0.0, False
+            # a coast, not a wall at depth: the containing element, as in
+            # _interp_leastsq_core
+            return _dl_containing_elem(
+                xp, yp, node_idx, zq, time_dir,
+                node_to_elems, node_to_elems_count,
+                elem_nodes, nodes_lon, nodes_lat, p, last, u_f, v_f)
         # a wall left a singular fit: the wet elements' area mean
         U, V, ok, _ = _dl_elem_wet_mean(elem_ids, count, zq, -1, time_dir,
                                         p, last, bed, elem_areas, u_f, v_f)

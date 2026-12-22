@@ -59,13 +59,24 @@ Rules enforced by `load_config` (verified against the code):
 2. **A present-but-empty section must be written `{}`.** Writing a bare
    `mode:` with nothing under it parses to `None` and crashes with
    `AttributeError` — write `mode: {}` instead.
-3. **Unknown keys are silently ignored — including misspelled or
-   wrong-case keys.** `Fdrift2d: true` (lowercase `d`) is *not* an error; it is
-   dropped and the default `Fdrift2D: true` is used. There is no typo
-   protection: double-check key spelling against this document. The exceptions
-   are the `statistics` section, which refuses every unknown key (§7), and the
-   `modules` section, which refuses unknown module names and lets each module
-   refuse unknown settings (§8).
+3. **Unknown keys have no effect, and one warning lists them all** — misspelled,
+   wrong-case or misplaced keys, each with its section and the likely name:
+   `run.yaml: 3 unknown keys have no effect: module (did you mean modules?);
+   numerics.diffusion.az_enable (did you mean az_enabled?); time.dt (it belongs
+   at numerics.dt). ...`. The run goes on with the defaults, so read the warning:
+   `module:` for `modules:` is a run without physics modules. `kelp run`,
+   `kelp info` and `load_config` give it. **Keys of your own** — a YAML anchor to
+   reuse, a note — start with `x-`, at any level, and give no warning:
+
+   ```yaml
+   x-mixing: &mixing {enabled: true, az_enabled: true, az_const: 1.0e-2}
+   numerics:
+     diffusion: {<<: *mixing, seed: 3}
+   ```
+
+   The `statistics` section (§7) refuses every unknown key instead, and so do
+   `data.aux_streams` and the `modules` section, which refuses unknown module names
+   and lets each module refuse unknown settings (§8).
 4. **Relative paths are resolved relative to the config file's directory**,
    not the current working directory. `~` is expanded. Applies to
    `mesh.meshpath`, `mesh.levels` (when it is a path), `data.ncinput`,
@@ -134,7 +145,7 @@ Rules enforced by `load_config` (verified against the code):
 | `max_wall_minutes` | `null` (off) | Wall-clock budget in **minutes** (finite float > 0; booleans refused; CLI `--max-wall` accepts `<N>m`, `<N>h` or plain minutes, e.g. `55m`, `1.5h`, `40`). The clock starts when `kelp run` begins (mesh reading and JIT are inside the budget). At every step boundary (except the last step), when `elapsed + margin > budget` (with `margin` covering the next step, 1.5× checkpoint duration, the longest background read in the job, and 10 s) or `SIGTERM` has been received, the run writes a complete standalone checkpoint, closes the stores and exits with status **75** (run again with `--resume` to continue). When paired with `stop_every`, `max_wall_minutes` acts as an emergency stop only (printing an off-grid warning if it stops before the `stop_every` multiple; the next job realigns). Setting `max_wall_minutes` alone enables resume mode (writes the resumable layout and stops on the budget), but a subsequent job continues only with `resume: auto` or `--resume`; without it a second job starts fresh from step 0. Excluded from the run record and statistics compatibility record (`running.md`, `performance.md`). |
 | `stop_every` | `null` (off) | **Fixed-length leg stop** (integer ≥ 1; booleans and non-integers refused; CLI `--stop-every N`). Each job stops at the **first global step `g > start_step_i` with `g % stop_every == 0`** (writing a complete standalone checkpoint and exiting with status **75**), so every shard of a run stops at the exact same global step and subsequent legs stay aligned (preserving `shared_fields_dir` reuse instead of drifting apart and mapping disjoint windows into node-local tmpfs). Enables resume mode on its own (`time.num_runs: 1`, a destination required) and does **not** require `max_wall_minutes` or `resume: auto` (a subsequent job still needs `--resume` / `resume: auto` to continue). `SIGTERM` stops immediately even without `max_wall_minutes` (via `resume.StopFlag`, cancelling background reader / shared-cache lock waits). When paired with `max_wall_minutes`, the wall budget is an emergency stop only; if an emergency budget or `SIGTERM` stop lands off the grid (`c % N != 0`), the exit line warns and names the next multiple `((c + 1) // N + 1) * N` where the following job realigns. Does not alter `checkpoint_freq` or the natural end (if forcing is exhausted on the step that hits the grid under `on_exhausted: stop`, the run finishes naturally with exit `0`). Operational key excluded from the run record and statistics compatibility record (`running.md`). |
 | `output_flush_every` | `0` (off) | **NetCDF only.** Buffer N record points in memory, then open the file in append mode, write the batch, and close it — so the file holds no HDF5 write lock between flushes and another process can open it read-only **mid-run**. `0` (default) keeps the file open the whole run with `sync()` per record (the original behaviour — on-disk but locked, unreadable until close). Output is **byte-identical** either way; only the on-disk flush cadence differs. `N=1` closes after every record; larger N amortises the open/close cost (cheaper on Lustre). The **Zarr** backend ignores this — Zarr is lock-free and readable mid-run, but it buffers records in memory and writes them a whole chunk at a time (up to 256 records), so a reader sees, and a killed run keeps, only the flushed chunks. CLI flag `--flush-every` overrides. |
-| `uv_interp` | `leastsq` | Horizontal u/v interpolation: `leastsq` (least-squares fit over the elements around the nearest node — the default, fastest, fused Numba kernels), `barycentric` (containing-element vertex blend) or `edge_leastsq` (FESOM-style fit over the containing element + its edge-sharing neighbors, boundary ghosts per `edge_leastsq_bc`). **`barycentric` on node-layout velocity gets its own fused RK2/RK4 kernels** whenever a next snapshot is available (discrete and `temporal_interp` runs alike; 2-D, no `walk`, no PCHIP; with `mesh.exact_nearest: false` the mesh must also pass the grid-hash density certificate — HEALPix polar meshes then fall back with a one-time warning); 3-D RK2 on z-level meshes has a fused barycentric kernel too (`w_interp` nearest/barycentric, linear or PCHIP in time); other non-default combinations take the slower unfused path. **`leastsq` and `edge_leastsq` are element-centre math**: combining them with node-layout velocities (`unod`/`vnod`) fails at startup with `ValueError` — use `barycentric` there. Formulas: `docs/interpolation.md` §1; fused-bary details: `docs/time_integration.md` §5. `nemo_cgrid` = exact Arakawa C-grid (set by `mesh.nemo_grid: cgrid`, see that key). |
+| `uv_interp` | `leastsq` | Horizontal u/v interpolation: `leastsq` (least-squares fit over the elements around the nearest node — the default, fastest, fused Numba kernels), `barycentric` (containing-element vertex blend) or `edge_leastsq` (FESOM-style fit over the containing element + its edge-sharing neighbors, boundary ghosts per `edge_leastsq_bc`). **Beside a coast**: `leastsq` takes the velocity of the containing element where a coast node has too few elements for a plane; `barycentric` averages the elements of each vertex; `edge_leastsq` mirrors the element across the coast. In a channel two cells wide (100 particles, 58 days, a flow that nowhere crosses the coast) 5 particles ended at the coast with `leastsq`, 30 with `barycentric`, 18 with `edge_leastsq` `freeslip` and 11 with `noslip`; along a straight coast all of them but `noslip` carry every particle the full way. Element velocities near a coast: keep `leastsq`; take `edge_leastsq` where the flow has to turn along the coast in every coast element, `noslip` where it has to slow down there (`docs/velocity_interpolation.md` §2). **`barycentric` on node-layout velocity gets its own fused RK2/RK4 kernels** whenever a next snapshot is available (discrete and `temporal_interp` runs alike; 2-D, no `walk`, no PCHIP; with `mesh.exact_nearest: false` the mesh must also pass the grid-hash density certificate — HEALPix polar meshes then fall back with a one-time warning); 3-D RK2 on z-level meshes has a fused barycentric kernel too (`w_interp` nearest/barycentric, linear or PCHIP in time); other non-default combinations take the slower unfused path. **`leastsq` and `edge_leastsq` are element-centre math**: combining them with node-layout velocities (`unod`/`vnod`) fails at startup with `ValueError` — use `barycentric` there. Formulas: `docs/interpolation.md` §1; fused-bary details: `docs/time_integration.md` §5. `nemo_cgrid` = exact Arakawa C-grid (set by `mesh.nemo_grid: cgrid`, see that key). |
 | `edge_leastsq_bc` | `freeslip` | Boundary ghost value for `uv_interp: edge_leastsq` only (inert otherwise): a boundary edge contributes the element centroid mirrored across it, carrying `freeslip` (the mirror image of the element's velocity — tangential component kept, normal component reversed; flow along the coast stays exact, flow into it is damped) or `noslip` (−u_own — fitted velocity ~0 at the coast edge). **`noslip` caveat**: the tilted plane overshoots the ambient speed on the interior side of wall elements (~+60 %) and reverses sign near two-wall corners — see `docs/interpolation.md` §1.2. |
 | `elem_search` | `local` | Containing-element search: `local` (per-step nearest-node scan, the default) or `walk` (search **once at release**, then track the element by crossing edges — FESOM-style; carried on `ParticleState.elem`, checkpoint-safe). Verdicts identical to `local` (any non-contained walk falls back to the global machinery; near-edge accepts re-verified with the exact local predicate); measured ~3.6× faster containment, ~1.3× faster rk2+barycentric steps. **Unfused paths only**: combining with `uv_interp: leastsq` warns once (the fused kernels keep the grid-hash search). **Trade-off on 2-D node-layout runs**: carried elems also disable the fused barycentric kernels (≈×9 on big meshes vs walk's ~×1.3) — there, prefer `local`; `walk` still pays off for element-layout `barycentric`/`edge_leastsq` and 3-D. Details: `docs/localization.md` §7. |
 | `w_interp` | `leastsq` | 3-D only: horizontal combination of vertical velocity W: `nearest` / `leastsq` / `barycentric` / `idw` (validated at load, also in 2-D). The fast fused 3-D Euler kernel supports `nearest`/`leastsq` only; the other methods fall back to the unfused path. |
@@ -155,7 +166,7 @@ Rules enforced by `load_config` (verified against the code):
 |---|---|---|
 | `enabled` | `false` | Master switch. |
 | `scheme` | `uniform` | `uniform` (constant Kh from this config), `em` (Euler–Maruyama with Itô drift correction, spatial Kh from the dataset), `m1` (Milstein; on spatially varying Kh it warns once — cross-derivative terms are not implemented, `em` is safer for general 2-D Kh). |
-| `kh_zonal`, `kh_meridional` | `0.0` | Diffusivities in m²/s, **`uniform` scheme only**. Must be ≥ 0. |
+| `kh_zonal`, `kh_meridional` | `0.0` | Diffusivities in m²/s, **`uniform` scheme only**. Must be ≥ 0. A kick over a coast ends the particle: every coast is a sink (with 100 m²/s a third of a tracer within 30 km of a coast is gone after ten days) unless `beaching` closes it with `criteria: [on_failure]`, `resuspension: auto`, `min_wet_steps: 1` (`diffusion.md` §3). |
 | `var_kh_zonal`, `var_kh_meridional` | `null` (auto) | Dataset variable names for spatial Kh (`em`/`m1`). Auto-detection tries, in order: `Kh_zonal`, `kh_zonal`, `kh_x`, `Kh` (zonal) and `Kh_meridional`, `kh_meridional`, `kh_y` (meridional). An explicitly set name that is missing raises `KeyError`; with auto-detection and no match, diffusion Kh is simply absent. Node or element layout is auto-detected from dim names; both components must agree. NaN/Inf or negative values are rejected. **HEALPix carve-out**: the variables live on the FULL pixel axis of the same store and are compacted onto the wet nodes like u/v (`kh_layout` is always `node`); non-finite Kh at wet nodes is ZEROED with a one-time warning (it also perturbs the surrounding LSQ stencil — see docs/healpix.md §5b) instead of raising; negative Kh is rejected as everywhere. Under `mesh.rotation` use ISOTROPIC Kh (equal fields) — an unequal pair is applied along the ROTATED axes and warns once (docs/coordinate_frame.md §3). |
 | `dres_m` | `null` (auto) | Central-difference offset in metres for Kh gradients. `null` → mesh-derived default (median element edge length, clipped to [100 m, 50 km]). |
 | `seed` | `0` | Counter-based RNG seed, range `[0, 2⁶⁴)`. Fully deterministic and restart-safe. CLI `--seed` overrides. |
@@ -164,8 +175,8 @@ Rules enforced by `load_config` (verified against the code):
 | `az_enabled` | `false` | Vertical Az diffusion (TODO 2.2b): a split kick `Δz = ∂Az/∂z·|dt| + √(2·Az·|dt|)·ξ` with the mandatory Itô drift (kept in backward runs: the adjoint process) and **reflective** surface/bottom boundaries, applied after the deterministic step. Requires `enabled: true`, and is rejected together with `scheme: em`/`m1` — both checked at config load regardless of source (v1; for a vertical-only run leave the Kh values at 0). **3-D runs only** (2-D raises at startup when a source is set). Uses its own counter-RNG component, so results stay thread- and restart-independent. See `diffusion.md` §7. |
 | `az_const` | `0.0` | Constant vertical diffusivity in m²/s (≥ 0), used when `var_az` is unset. Works with every reader and both vertical coordinate systems. `az_enabled: true` with `az_const: 0` and no `var_az` is fully dormant — byte-identical output, no guards, no extra attrs. |
 | `var_az` | `null` | Dataset variable name for a 3-D Az field (e.g. FESOM2 `Av`). **FESOM2 z-level runs only (v1)** — other readers and sigma meshes raise at startup. Read node-based at the nz interfaces (same layout and `max_levels` trim as `w`); non-finite entries are zeroed; a mid-layer (`nz1`) variable is rejected from metadata before the output file is created. Multi-year exact-layout directories assemble `<var_az>.fesom.<year>.nc` into the family (unlike the em/m1 Kh variables, which still need single-year/pre-concatenated input). |
-| `az_dt_sub_max` | `null` | Maximum sub-step length in seconds for the vertical `A_z` kick inside the vertical column step of physics modules (`N_sub >= ceil(\|dt\| / az_dt_sub_max)` when the column step runs with the `A_z` kick). Must be a real number (not a boolean; stored as `float`) at load; when the column step is active, preflight refuses non-finite values or values `<= 0` before any output, and warns `"no effect"` if the `A_z` kick is off. Ignored and omitted from run and compatibility records when the column step is not active (including all runs without `modules:`). See `diffusion.md` §7. |
-| `az_guard_f` | `null` → `0.01` | Dimensionless factor `f` for the `A_z` curvature stability bound `dt_sub <= f · min 1/\|A_z''\|` evaluated when the vertical column step runs with an `A_z` field (`var_az`). Must be a real number (not a boolean; stored as `float`) at load; when the column step is active, preflight refuses non-finite values or values outside `(0, 1]` before any output, and warns `"no effect"` if the `A_z` kick is off. Ignored and omitted from run and compatibility records when the column step is not active. See `diffusion.md` §7. |
+| `az_dt_sub_max` | `null` | The longest sub-step in seconds of the vertical `A_z` kick: `N_sub = ceil(\|dt\| / az_dt_sub_max)` kicks per step, in every 3-D run with the kick (inside the vertical column step when physics modules move particles vertically, where a module may ask for more). `null`: one kick per step. An `A_z` field with a mixed layer needs it at the usual `dt`: with 3600 s and no sub-steps four fifths of the particles left the upper 20 m of a test column, with 30 s it stayed even. Must be a real number (not a boolean; stored as `float`) at load; a run that reads it refuses non-finite values or values `<= 0` before any output. With modules that move particles vertically and the kick off it warns `"no effect"`. Part of the run and compatibility records when set and the kick runs. See `diffusion.md` §7. |
+| `az_guard_f` | `null` → `0.01` | Factor `f` of the bound `f · min 1/\|A_z''\|` of the kick's step, checked on every `A_z` record (`var_az`) a run reads; a longer step draws one warning with the `az_dt_sub_max` to set. `0.01` leaves an error of about 1 % in a mixed layer, `0.1` 4 to 10 %. It changes the warning only. Must be a real number (not a boolean; stored as `float`) at load; a run that reads it refuses non-finite values or values outside `(0, 1]` before any output. Part of the run and compatibility records only when the vertical column step is active. See `diffusion.md` §7. |
 
 3-D limitation: the `em` and `m1` schemes (compositions `combined` and
 `split_rk`) are 2-D only; a 3-D run with either is refused before any output
@@ -180,7 +191,7 @@ the remaining keys are not even validated.
 | Key | Default | Meaning |
 |---|---|---|
 | `enabled` | `false` | Master switch. |
-| `criteria` | `[depth]` | Non-empty subset of `depth`, `coastal_element`, `on_failure`, `stochastic`; OR-combined. A single string is coerced to a list. |
+| `criteria` | `[depth]` | Non-empty subset of `depth`, `coastal_element`, `on_failure`, `stochastic`; OR-combined. A single string is coerced to a list. `on_failure` strands a particle whose step left the mesh or failed beside its edge, at any depth; an open boundary of a regional mesh counts as edge (`beaching.md` §2). |
 | `depth_min` | `0.3` | Metres: beach a particle when the raw (unclamped) column height `H` drops below this. Must be > 0. |
 | `use_eta` | `false` | Include the per-timestep sea level in `H = depth + eta` (tidal drying). **Requires an ssh/eta/zos (or `mode.var_eta`) variable in the dataset** — otherwise startup fails with `ValueError` (the FESOM2 reader would silently substitute zeros and hide all drying; for `fesom14` the message names the `zos` files to add to `data.ncinput`). |
 | `dry_mask_var` | `null` | Node variable name: value > 0.5 means dry, ORed into the depth criterion. Probe-read at startup (missing → `ValueError`). Read internally each step; appears in output only if also listed in `mode.sample_vars`. With `mesh.type: fesom14` (whose reader opens only the variables a run consumes) the mask is opened as one more of them, like a sampled variable (2-D, or 3-D like the velocities) with the records of u; a mask no file holds is refused when the data are opened, naming this key. With `mesh.type: healpix` the mask may come from a store of `data.ncinput_scalars` (healpix.md §2). |
@@ -222,7 +233,7 @@ the remaining keys are not even validated.
 | `ncinput_w` | `""` | Separate vertical-velocity file (3-D). Empty = no W or W is in `ncinput`. FESOM 1.4: as `ncinput_v`. HEALPix: the one store that holds w, checked like `ncinput_v`, not opened in a 2-D run (one warning); for a store without w, `utils/reconstruct_w_healpix.py` writes one (docs/w_reconstruction.md §6). |
 | `ncinput_eta` | `""` | **healpix only** (other readers reject it). Separate ssh store for products whose velocity store carries no sea-surface height — the ng5 recipe: u/v from the 3-D store, `avg_zos` from the 2-D store. Empty = ssh is in `ncinput`, or a `3D`→`2D` filename sibling is auto-derived; if neither exists the run proceeds with eta = 0 (one warning). Both stores must share the exact same time axis (validated). |
 | `ncinput_scalars` | `""` | **healpix only** (refused for every other mesh type when the data are opened). One store or a list of stores searched for the variables the run reads as scalars — `mode.sample_vars`, `statistics.variables`, scalars of the run's own output requested once per step by physics modules (such as `modules.bgc_traits`'s `temp_var` or `rate_var`), a pure-ice run's `conc_var`, and, with beaching enabled, `beaching.dry_mask_var`: each comes from the first of these stores that holds it, else from `ncinput`, else the run is refused naming every store searched. Only those variables are joined; every listed store is checked like `ncinput_v` (§5.1), and none is opened when the run reads no scalar (one warning). An empty entry in the list is refused. Empty (default) = scalars from `ncinput`. |
-| `inicloud` | `""` (required) | Initial particle positions: whitespace-separated text, one particle per row, `lon lat [depth] [release_sec] [weight] [cluster] [extra ...]` in degrees (+ metres positive down; + seconds; + the particle's weight; + cluster id; + optional extra columns from column 7 onward), `#` comments allowed. Depth column is optional (0 when absent). The optional 4th column is a **delayed-release offset in seconds** from the run start (default 0 = released immediately); see `time.n_pulses` / `time.pulse_interval`. The optional 5th column is the particle's **weight**, required with static `statistics.weights` (§7.1; depth and release offset must then be written, 0 allowed), optionally read at setup on every row (or none; mixed rows refused) by a module property declaring `initial_from="seed_weight"` such as `modules.bgc_traits`'s `bgc_n` (§8.6), and ignored otherwise. The optional 6th column is the **cluster id**, read only with `statistics.pairs`. Columns 7 and beyond (1-based) carry per-particle `float64` values read by physics modules whose `init_particles` kernels take `seed_column_<k>` (such as `modules.buoyancy` with `w_sink.source: seed_column` or `particle.<p>.source: seed_column`, §8.1; columns 1–6 must be present on each row, 0 allowed for unused columns). Coordinates are geographic even for rotated-frame runs. |
+| `inicloud` | `""` (required) | Initial particle positions: whitespace-separated text, one particle per row, `lon lat [depth] [release_sec] [weight] [cluster] [extra ...]` in degrees (+ metres positive down; + seconds; + the particle's weight; + cluster id; + optional extra columns from column 7 onward), `#` comments allowed. Depth column is optional (0 when absent). **Depth is positive downward:** a 3-D run with a negative depth (below −1e-6 m) is refused before any output and by `kelp info`; the particles would start at the surface. A 2-D run accepts either sign, since the depth column does not choose its layer. How the seeds lie on the mesh is printed at the start (`running.md`, "What the run says about its particles"). The optional 4th column is a **delayed-release offset in seconds** from the run start (default 0 = released immediately); see `time.n_pulses` / `time.pulse_interval`. The optional 5th column is the particle's **weight**, required with static `statistics.weights` (§7.1; depth and release offset must then be written, 0 allowed), optionally read at setup on every row (or none; mixed rows refused) by a module property declaring `initial_from="seed_weight"` such as `modules.bgc_traits`'s `bgc_n` (§8.6), and ignored otherwise. The optional 6th column is the **cluster id**, read only with `statistics.pairs`. Columns 7 and beyond (1-based) carry per-particle `float64` values read by physics modules whose `init_particles` kernels take `seed_column_<k>` (such as `modules.buoyancy` with `w_sink.source: seed_column` or `particle.<p>.source: seed_column`, §8.1; columns 1–6 must be present on each row, 0 allowed for unused columns). Coordinates are geographic even for rotated-frame runs. |
 | `particle_offset` | `null` | Global index of the seed file's first particle in the full release, for a run over one SHARD of it (2026-10-04). Every random draw (diffusion, the vertical Az kick, stochastic beaching and resuspension) is keyed by `particle_offset + i`, so a sharded run with ONE common seed merges into exactly the unsharded run. `null` = the `# kelp particle_offset N` header that `utils/split_seeds.py` writes into every shard file, else 0. A value that disagrees with the header is refused. A pulsed release (`time.n_pulses > 1`, or `time.release_dates` with more than one date) is refused whenever a shard header or `data.particle_offset` is present, offset 0 included: it replicates the seed set, so the particles of a shard are not a block of the full release and their random draws would not be keyed as in the unsharded run. Run a pulsed release unsharded; `utils/split_seeds.py` reads only the seed file and cannot refuse it, but `kelp run` and `kelp info` do (`kelp info` prints `error: time: …` and exits with 1). An integer in [0, 2⁶³). Any comment before the data that mentions `particle_offset` or `particle-offset` (any case) must be exactly that header with ASCII digits (a near miss such as `particle_offset: 5` is refused, never read as 0; prose like "particle offset from the coast" is not affected). Stamped as the output attribute `particle_offset`, next to `random_draws` (0/1: whether the run draws random numbers at all). |
 | `output_path` | `""` (in-memory) | Trajectory output. Backend chosen **by extension**: `.zarr` → Zarr v3, anything else → NetCDF4 (use `.nc`; a wrong extension is not rejected, it just writes NetCDF). Empty = keep trajectories in memory only (returned as `TrajectoryRecord` objects). The file follows output format 2 (`kelp_output_format = 2`: dimensions `trajectory`/`time`, CF calendar time, `release_*` variables) — layout in `io_and_time.md` §5. With `time.num_runs > 1`, each realization gets a suffixed file: `name_r0.nc`, `name_r1.nc`, … CLI `-o/--output` overrides. **Reading output mid-run:** a NetCDF4 file is HDF5-locked and unreadable by other processes until the run closes it (and a hard-killed run leaves it un-closed) — use `.zarr` (lock-free, readable as it grows) or `numerics.output_flush_every` (buffered NetCDF) to inspect partial results during a long run. |
 | `time_averaging` | `null` (warn + guess) | Whether velocity records are time-averages (`"mean"`, e.g. FESOM2 monthly means) or instantaneous snapshots (`"instant"`, typical FESOM-C). `"mean"` shifts every file timestamp from the *end* of its averaging window to the window *midpoint* before any time interpolation, so it fits only means stamped at the window end; for means stamped anywhere else (e.g. at the window start) use `time_stamp` + `time_window` instead (next rows). **Always set this explicitly** — when omitted, KELP warns and guesses (`fesom2` and `healpix` → `mean`, otherwise `instant`). Any other value raises `ValueError`. It is never set together with the stamp options: when any of `time_stamp`, `time_window` or `time_offset` is set, a set `time_averaging` is refused when the run starts (the options already place every record at the time it represents, and nothing shifts the axis again), and the output records `time_averaging = "resolved_from_options"`. **`fesom14`: leave it unset** — that reader resolves what time each record represents itself (next rows), nothing shifts its time axis again, and a set value is refused when the run starts; the output then records `time_averaging = "resolved_by_reader"`. |
@@ -375,6 +386,11 @@ never by their names:
   carried relative seconds — came out all-NaN; such W files must be
   regenerated (the tool now writes its source's own time coordinate).
 
+**FESOM2, missing values** — zeros and fill values (NaN) below the bed are both
+fine and give the same run; a value of `u`, `v` or `w` missing inside the water
+stops the run at that record, with the variable, the time and the first node or
+element in the message (`io_and_time.md` §2).
+
 **FESOM2, `ncinput` is a directory** — automatic discovery, in this order:
 
 1. `u*.nc` (else `u*.zarr`) and `v*.nc` (else `v*.zarr`), each list sorted
@@ -494,7 +510,7 @@ The parser is strict: an unknown key is refused naming the valid keys, and every
 | Key | Default | Meaning |
 |---|---|---|
 | `reader` | required | `cf_latlon` (a CF latitude-longitude grid), `fesom2` or `healpix` (on the run's own mesh). Another registered reader is refused as "not a stream reader in this version"; an unknown name with the reader registry's message. |
-| `path` | required | A file, a directory, a glob, a Zarr store, a kerchunk reference, or a list of these; `~` is expanded and relative paths are taken against the folder of the configuration file. A GRIB file (suffix `.grib`, `.grb`, `.grib2`, or a file whose first four bytes are `GRIB`) is refused: convert it to NetCDF or Zarr first. |
+| `path` | required | A file, a directory, a glob, a Zarr store, a kerchunk reference, or a list of these; `~` is expanded and relative paths are taken against the folder of the configuration file. A GRIB file (suffix `.grib`, `.grb`, `.grib2`, `.grb2`, or a file whose first four bytes are `GRIB`) is refused: convert it to NetCDF or Zarr first. |
 | `variables` | required | A mapping from a role name (`[a-z][a-z0-9_]*`) to a variable name, a list of variable names (summed elementwise at load), or `{name: <name or list>, units: <units>}`. An empty mapping, an empty list or a name that is not a string is refused. |
 | `time_averaging` | – | `mean` (end-stamped means moved to the midpoints between stamps) or `instant`; refused next to any of the three keys below, and as `none`. |
 | `time_stamp`, `time_window`, `time_offset` | – | As `data.time_stamp` etc. (§5): each record at the exact centre of its window. `time_stamp` and `time_window` come together; the offset needs them. |
@@ -1280,19 +1296,21 @@ modules:
     `KernelSpec(..., needs_geo_pos=True)`) on `update_state`, `velocity_add`,
     `vertical_velocity`, `post_step`, and `post_resolve` kernels, and solar
     time inputs (`n_j2000`) on `update_state` and `vertical_velocity` kernels:
-    - `lon_geo` and `lat_geo` give each particle's geographic position at the
-      end of the step (un-rotated from the mesh frame via
+    - `lon_geo` and `lat_geo` give each particle's geographic position, at the
+      step start for `update_state`, at the stage for `velocity_add` and at the
+      end of the step for `vertical_velocity`, `post_step` and `post_resolve`
+      (un-rotated from the mesh frame via
       `kelp.core.rotation.unrotate_lonlat` when `mesh.rotation` is set, or the
       mesh-frame coordinates themselves on a geographic mesh; formed once per
-      step only when a term reads them). A `vertical_velocity` or `post_step`
-      kernel that reads `lon_geo` or `lat_geo` must declare
+      only when a term reads them). A kernel of any of these five hooks that
+      reads `lon_geo` or `lat_geo` must declare
       `KernelSpec(..., needs_geo_pos=True)`. Module resolution refuses
       (naming module and kernel):
       - `needs_geo_pos` not a Python `bool` or `numpy.bool_` (`int` `0`/`1`
         refused): `"modules.<m>: kernel <fn>: needs_geo_pos <v>; valid: True or False"`;
-      - `needs_geo_pos=True` on any hook other than `vertical_velocity` and
-        `post_step`:
-        `"modules.<m>: kernel <fn>: needs_geo_pos is driven for vertical_velocity and post_step kernels only in this version of KELP"`;
+      - `needs_geo_pos=True` on any hook other than `vertical_velocity`,
+        `post_step`, `update_state`, `velocity_add` and `post_resolve`:
+        `"modules.<m>: kernel <fn>: needs_geo_pos is driven for vertical_velocity, post_step, update_state, velocity_add and post_resolve kernels only in this version of KELP"`;
       - reading `lon_geo` or `lat_geo` with `needs_geo_pos=False`:
         `"modules.<m>: kernel <fn>: reads <lon_geo|lat_geo>, which needs KernelSpec(..., needs_geo_pos=True)"`;
       - `needs_geo_pos=True` when the kernel reads neither `lon_geo` nor
@@ -1303,9 +1321,10 @@ modules:
       the host by `kelp.engine.solar_time.days_since_j2000` at the sub-step
       run-clock instants `t_n + (k * dt_sub) * time_dir` on the forcing time
       axis's epoch and calendar (`kelp.readers.time_axis_epoch(ds)`, `units`
-      starting with `"seconds since "`). It requires no `needs_geo_pos` flag.
+      starting with `"seconds since "`). An `update_state` kernel gets the value
+      at the step start. It requires no `needs_geo_pos` flag.
       After the modules' own preflights, if any running `vertical_velocity`
-      term reads `n_j2000`, core preflight refuses an axis without a calendar
+      term or active `update_state` kernel reads `n_j2000`, core preflight refuses an axis without a calendar
       epoch (`"modules.<m>: kernel <fn>: the solar time argument n_j2000 needs a time axis with a calendar epoch (units 'seconds since …')"`)
       or a calendar outside `kelp.engine.solar_time.CALENDAR_MAPPINGS`
       (`"modules.<m>: kernel <fn>: time axis calendar <cal>: the solar time argument n_j2000 supports standard, gregorian, proleptic_gregorian, noleap, 365_day, 360_day, all_leap, 366_day"`),
@@ -1347,7 +1366,9 @@ modules:
   when `dt` is unknown and preflight lines would print); a module-resolution
   refusal (like every configuration refusal of `load_config`) prints
   `error: <message>` on stderr, and a preflight refusal prints
-  `error: modules: <message>`; both exit with code 1 and no traceback.
+  `error: <message>`, with `modules: ` in front of a message that does not
+  start with `modules` or `data.aux_streams`; both exit with code 1 and no
+  traceback.
   Direct Python callers of `run_single_realization` with modules that have an
   `init_particles`, `update_state`, `velocity_add`, `velocity_lock`,
   `post_step`, or `post_resolve` kernel, a
@@ -1382,7 +1403,8 @@ modules:
   run with modules carries `modules_record` (the canonical JSON of each
   module's config, id and version, the run record's `modules` section without
   the configs' `seed`), and when a module draws random numbers (an
-  `init_particles`, `post_step`, or `post_resolve` kernel, or a
+  `init_particles`, `post_step`, or `post_resolve` kernel, an `update_state`
+  kernel (not one frozen in a backward run), or a
   `vertical_velocity` kernel in a running column step, of a module with random
   streams) also `modules_seeds`
   (`"<name>:<seed> ..."`, the seed each such module draws with: its own `seed`,
@@ -1726,6 +1748,8 @@ modules:
   and are re-entrained by waves, pair a negative `w_sink` with
   `surface_outcome: to_surfaced`, `bed_outcome: clamp_alive`, and
   `reentrain: {tau: 3600.0, depth: [2.0, 3.2]}` (keeping `|dt| ≪ tau`).
+  `to_surfaced` without `reentrain` keeps a particle at the surface for good,
+  whatever the vertical diffusion (one line of the run log says so).
 
 - **Validation:** unit, configuration, preflight, and capability checks live in
   `tests/test_buoyancy_module.py`; default-tier configured column runs
@@ -1785,7 +1809,7 @@ runs reproduce the uncut run bit for bit.
     night (`sin h <= sin h_c` throughout), no switching occurs and particles
     stay in the active band. The default `h_c = 0°` is the geometric horizon
     (without atmospheric refraction; the reference used for scattering-layer
-    timing by Bianchi & Mislan 2015); `h_c = -6°` and `h_c = -12°` mark the
+    timing by Bianchi & Mislan 2016); `h_c = -6°` and `h_c = -12°` mark the
     starts of nautical and astronomical twilight — at high latitudes such as
     Kongsfjorden (79° N), classical migration continues into twilight until
     early December and restarts in early January (Last et al. 2016), which
@@ -1793,10 +1817,9 @@ runs reproduce the uncut run bit for bit.
   - `isolume`: follows the depth
     `z* = ln(max(I_0, 1e-12 · i_pref) / i_pref) / k` where the surface light
     `I_0` attenuated by the coefficient `k` equals the preferred irradiance
-    `i_pref` (Richards et al. 1996, Eqs. 8–10). The surface light is, by
-    `light.source`, the clear-sky `I_0 = i_zen · tau(sin h)` (`solar`, with
-    `sin h` in place of their clock argument and
-    `tau(s) = i_s + 0.5 · (1 - i_s) · (1 + s + sqrt(epsilon + s^2) - sqrt(epsilon + 1))`),
+    `i_pref` (Richards et al. 1996, Eqs. 9–10). The surface light is, by
+    `light.source`, the clear-sky `I_0 = i_zen · tau(sin h)` (`solar`; `tau` is
+    `sin h` by day and falls through the twilight to `i_s`, see below),
     the photosynthetically available part of a shortwave flux field
     `I_0 = f_par · swr` (`swr`), or a surface PAR field `I_0 = PAR_0` (`par0`);
     the attenuation is, by `attenuation.kind`, the constant `k = k_c`
@@ -1818,7 +1841,7 @@ runs reproduce the uncut run bit for bit.
 | Key | Default | Rules | Valid values and meaning |
 |---|---|---|---|
 | `rule` | `solar_switch` | all | `solar_switch`, `isolume`, or `fixed_band`. |
-| `w_down`, `w_up` | *(at least one required; the other equals it)* | all | Finite real numbers in `[1e-5, 0.3]` m/s (maximum descent and ascent speeds; typical values range from ~0.5 mm/s for copepod nauplii (Johnsen et al. 2014) and ~2 mm/s for small zooplankton (Richards et al. 1996) through ~10–16 mm/s in ADCP zooplankton communities (Cisewski et al. 2010) to 6.5–7.6 cm/s for sound-scattering layers (Bianchi & Mislan 2015)). |
+| `w_down`, `w_up` | *(at least one required; the other equals it)* | all | Finite real numbers in `[1e-5, 0.3]` m/s (maximum descent and ascent speeds; typical values range from ~0.5 mm/s for copepod nauplii (Johnsen et al. 2014) and ~2 mm/s for small zooplankton (Richards et al. 1996) through ~10–16 mm/s in ADCP zooplankton communities (Cisewski et al. 2010) to 6.5–7.6 cm/s for sound-scattering layers (Bianchi & Mislan 2016)). |
 | `day_band` | *(required)* | `solar_switch` | Two-element list or tuple `[z_t, z_b]` in m with `0 <= z_t <= z_b` (not compared with `night_band`). |
 | `night_band` | *(required)* | `solar_switch` | Two-element list or tuple `[z_t, z_b]` in m with `0 <= z_t <= z_b`. |
 | `h_c` | `0.0` | `solar_switch` | Finite real number in `[-18, 10]` degrees (solar elevation threshold). |
@@ -1826,8 +1849,8 @@ runs reproduce the uncut run bit for bit.
 | `light` | *(required)* | `isolume` | Mapping with `source` and the keys of that source: `solar` takes `i_zen` and optional `i_s`, `epsilon`; `swr` takes `stream`, `units` and optional `f_par`; `par0` takes `stream` and `units`. |
 | `light.source` | *(required)* | `isolume` | `solar` (clear sky), `swr` (a shortwave flux field), or `par0` (a surface PAR field). |
 | `light.i_zen` | *(required)* | `isolume`, `solar` | Finite real number `> 0` (clear-sky surface irradiance with the sun at zenith, in the units of `i_pref`). |
-| `light.i_s` | `1.0e-6` | `isolume`, `solar` | Finite real number in `[0, 1)` (night irradiance fraction of `tau`). |
-| `light.epsilon` | `1.0e-3` | `isolume`, `solar` | Finite real number `> 0` (sunrise/sunset smoothing parameter of `tau`). |
+| `light.i_s` | `1.0e-6` | `isolume`, `solar` | Finite real number in `[0, 1)`: the light of the night as a fraction of `i_zen` (the full moon gives about `2e-6`). |
+| `light.epsilon` | *(not set)* | `isolume`, `solar` | Finite real number `> 0`: takes the smoothing at the horizon of Richards et al. (1996, Eq. 8) in place of the twilight. Their `1.0e-3` leaves far too much light at night (below). |
 | `light.stream` | *(required)* | `isolume`, `swr`/`par0` | The name of an entry of `data.aux_streams` (§5.2) whose role `swr` (source `swr`) or `par` (source `par0`) gives the light. |
 | `light.units` | *(required)* | `isolume`, `swr`/`par0` | `W m-2` or `umol m-2 s-1`: the units of `i_pref` and of the light field (checked against the field's `units`; KELP converts no units). `swr` is in `W m-2` only (`umol m-2 s-1` is refused: there is no conversion). |
 | `light.f_par` | `0.43` | `isolume`, `swr` | Finite real number in `[0.4, 0.5]` (the photosynthetically available fraction of the shortwave flux). |
@@ -1853,11 +1876,24 @@ runs reproduce the uncut run bit for bit.
     The elevation error is at most about 0.03° for years 1950–2050 (no
     atmospheric refraction, geocentric latitude, `h = 0°` geometric horizon;
     error outside 1950–2050 is not bounded).
+  - *Twilight and night:* with `s = sin h`,
+    `tau(s) = i_s + (1 - i_s) · (max(s, 0) + 0.017 · ln(1 + exp(-|s| / 0.017)))`:
+    `s` by day, and below the horizon a fall by a factor e per 0.017 of `s`.
+    With 1.2·10⁵ lux for the sun in the zenith this is 4 lux at `h = −6°` and
+    0.01 lux at `−12°`; the Glossary of Meteorology of the American
+    Meteorological Society gives 3.5–2 lux and 0.008 lux for a clear sky. At the
+    horizon it is 1 400 lux, two to three times the 585–410 lux given there,
+    which puts an isolume about 25 m too deep at `k = 0.04` for that moment. The
+    night value `i_s = 1e-6` is reached at about `h = −10°`, some 40 minutes
+    after sunset at the equator. With `epsilon` set, `tau(s) = i_s + 0.5 · (1 -
+    i_s) · (1 + s + sqrt(epsilon + s²) - sqrt(epsilon + 1))` instead: its light
+    at night stays near `epsilon/4 · (1/|s| - 1)`, with `epsilon = 1e-3` 250 times
+    `i_s` at `−30°`, so an animal that follows a dim isolume stays tens of metres
+    below the surface all night. The run log and `kelp info` print `i_s`, the form
+    in use and, with a constant attenuation, the depth of the isolume for the sun
+    at 45°, 0°, −6°, −12° and −18°.
   - *Clear-sky limits:* `light.source: solar` represents clear-sky solar
-    geometry only — there is no cloud cover, no sea-ice shading, and no
-    twilight irradiance model (`tau(sin h)` reaches `i_s` smoothly at night
-    rather than reproducing the multi-order drop of real twilight irradiance
-    between 0° and −12°).
+    geometry only: no clouds, no sea-ice shading, no phases of the moon.
   - *Light and chlorophyll fields:* `light.source: swr | par0` and
     `attenuation.kind: chl` read a field of a stream of `data.aux_streams`
     (§5.2): the role `swr` (in `W m-2`), `par` (in `light.units`; read at the
@@ -2065,7 +2101,7 @@ modules:
 ```
 
   For isolume following, set `rule: isolume` with `i_pref`,
-  `light: {source: solar, i_zen: 1.0, i_s: 1.0e-6, epsilon: 1.0e-3}` (or
+  `light: {source: solar, i_zen: 1.0, i_s: 1.0e-6}` (or
   `light: {source: swr | par0, stream: <name>, units: ...}` from
   `data.aux_streams`, see `docs/aux_streams.md` and
   `examples/config_dvm_field_light.yaml`), and
@@ -2130,6 +2166,7 @@ modules:
   sea_ice:
     mode: pure
     conc_var: a_ice          # concentration variable (fraction or percent)
+    # conc_units: "1"        # "1" | "%", needed only where the files hold no ice at all
     conc_min: 0.15
     min_ice_free_steps: 1
     landfast: true           # optional
@@ -2172,6 +2209,7 @@ and in `kelp info`.
 |---|---|---|---|
 | `mode` | `pure` | `pure`, `two_state` | other values: `mode: '<x>'; valid: pure, two_state` |
 | `conc_var` | required | non-empty string | missing: `conc_var is required: name the concentration variable (e.g. a_ice, avg_siconc)` |
+| `conc_units` | *(not set)* | `"1"` (fraction), `"%"` | `conc_units: <v>; valid: "1" (a fraction) or "%"`. Read only where the first file holds no ice; otherwise the values decide and a contradiction warns. |
 | `conc_floor` | `0.01` | `0 < conc_floor <= conc_min` | the range, with both values |
 | `conc_min` | `0.15` | `conc_floor <= conc_min < 1` | the range, with both values |
 | `min_ice_free_steps` | `1` | integer `>= 1` | `an integer >= 1` |
@@ -2267,29 +2305,32 @@ refuses any changed setting.
 - **Backward runs.** Refused by default (`backward: refuse`). With
   `backward: symmetric`, the same thresholds run in reverse time: an entry
   marks a possible melt-out site and a release/exit marks formation.
-- **Ice stream checks.** The first file of the ice stream must contain some
-  ice so its units (fraction or percent) can be decided from the values, else
-  the run is refused; source-stamp cadence must be `<= 1 d` (+60 s), coverage
+- **Ice stream checks.** The units (fraction or percent) are decided from the
+  values of the first file of the ice stream; where it holds no ice at all, they
+  must be declared, `conc: {name: a_ice, units: "1"}` or `units: "%"` in the
+  stream's `variables` (else the run is refused); source-stamp cadence must be `<= 1 d` (+60 s), coverage
   includes every step end `t_end`, and HEALPix streams apply the open-water
   rule and the 5 % non-finite guard over ice pixels (`sea_ice.md` §10.5).
 
 **Output and `kelp info`.** All per-particle summaries are 1-D `(trajectory,)`
 variables in their own dtypes (unaffected by `numerics.output_float32: true`)
 and are checkpointed in restarts (along with internal streaks and
-`ice_res_steps`; two-state `ice_forced` is `restart=False` and omitted from
-checkpoints):
+`ice_res_steps`; two-state `ice_forced` and `ice_deferred` are `restart=False`
+and omitted from checkpoints):
 
 - *Pure mode:* `ice_end_n` (`int32`, −1 none), `ice_end_conc` (`float64`,
   NaN), `ice_end_kind` (`uint8`: `0 none`, `1 threshold`, `2 all_masked`); with
   `landfast: true`, `landfast_entries`, `landfast_first_n`,
-  `landfast_first_lon`, `landfast_first_lat`; with `year_class: true`,
-  `year_class` (`int8`).
+  `landfast_first_lon`, `landfast_first_lat`, each written only where the
+  resolved status of the step is that end or that entry; with
+  `year_class: true`, `year_class` (`int8`).
 - *Two-state mode:* `ice_entry_n`, `ice_entry_lon`, `ice_entry_lat`,
   `ice_exit_n`, `ice_exit_lon`, `ice_exit_lat` (last entry and exit,
   geographic, booked in `post_resolve`); with `landfast: true`,
   `landfast_entries` and `landfast_first_*` (resolved entries); with
   `counts: true`, `ice_entries`, `ice_releases`, `ice_forced_releases`,
-  `ice_deferred_entries`, `ice_deferred_releases`, `landfast_exits`,
+  `ice_deferred_entries`, `ice_deferred_releases` (steps a switch waited and
+  the particle stayed in the water or in the ice), `landfast_exits`,
   `water_to_other`, `ice_to_other`, `other_to_water`, plus a per-leg summary
   line in the run log (`sea_ice: entries ..., releases ..., forced ...,
   deferred in ..., deferred out ...`).
@@ -2470,8 +2511,8 @@ modules:
   `on_missing: zero`, declares the 1-D `(trajectory,)` `int32` summary
   property `stokes_missing_steps` (incremented via `update_state` from the
   step-start `passive_step` sample of `ust0`/`vst0` for `ALIVE` and
-  `SURFACED` particles; persisted in restarts as
-  `restart_extra_stokes_missing_steps`, unaffected by `output_float32`,
+  `SURFACED` particles, but not for a particle that starts the step frozen in;
+  persisted in restarts as `restart_extra_stokes_missing_steps`, unaffected by `output_float32`,
   joined by `utils/concat_trajectories.py`). Global attributes:
   `stokes_source`, `stokes_stream`, `stokes_depth_form` (`profile` |
   `surface`), `stokes_max_forcing_interval_s`, `stokes_velocity_caveat`
@@ -2578,6 +2619,10 @@ modules:
 - **Tests:** `tests/test_bgc_traits.py`, `tests/test_property_initial_from.py`,
   `tests/test_primary_passive.py`, and `tests/test_statistics_dynamic_weights.py`.
 
+- **Module combinations:** not allowed with `modules.oil` (`bgc_n` and
+  `oil_mass` both start from the seed file's one weight column; the run is
+  refused).
+
 ### 8.7 `modules.oil` — oil spill drift, weathering, and wave entrainment
 
 `oil` (`kelp.modules.oil`, built-in module id `37`, version `"1"`) models oil
@@ -2669,17 +2714,18 @@ modules:
   - Runs on `fesom2` and `healpix` (`dual` geometry) in 2-D (`vertical: false`,
     `mode.sigma_layer` null or `0`, `mode.sigma_mean: false`) and 3-D z-levels
     (`mode.uv_vertical: layer`), with `euler`/`rk2`/`rk4`, linear time
-    reconstruction, diffusion off or `split`/`split_rk` (`combined` refused),
-    and `time.on_exhausted: stop`. Refused on `fesomc`, `fesom14`, `nemo`,
+    reconstruction, diffusion off or `split`/`split_rk` (`combined` refused);
+    `time.on_exhausted: stop` is required when the run reads an auxiliary
+    stream (without one, `cycle` is allowed). Refused on `fesomc`, `fesom14`, `nemo`,
     HEALPix `pixel`, `rk45`, and `pchip`.
   - Release depth must be `0` on every seed row. With `numerics.beaching.enabled:
     true`, `resuspension` must be `never` (refused at load otherwise).
   - Backward runs require `vertical: false` (weathering frozen via
     `BackwardPolicy.FREEZE_STATE`; `vertical: true` refused).
   - Refused alongside `buoyancy`, `dvm`, `windage`, `sea_ice` (both modes),
-    `biofouling`, `regulated_sinking`, and `stokes` (`source: wind_fraction`);
-    allowed with `stokes` (`source: waves`)
-    and `bgc_traits`.
+    `biofouling`, `regulated_sinking`, `bgc_traits` (both modules start a
+    property from the one weight column of the seed file), and `stokes`
+    (`source: wind_fraction`); allowed with `stokes` (`source: waves`).
   - With `statistics.weights.property: oil_mass`, `quantum` and `max` must
     match `oil`'s effective `mass_quantum_kg` and `mass_max_kg` and `units`
     must be `kg` (`docs/oil.md` §3, `docs/statistics.md` §6.2).
@@ -2692,8 +2738,8 @@ modules:
     `oil_n_not_lighter`, `oil_n_below_pour_point`).
 - **Tests:** `tests/test_oil_config.py`, `tests/test_oil_kernels.py`,
   `tests/test_oil_mass.py`, `tests/test_oil_entrainment.py`,
-  `tests/test_oil_drag_lock.py`, `tests/test_oil_records.py`, and
-  `tests/test_oil_v2.py`.
+  `tests/test_oil_drag_lock.py`, `tests/test_oil_records.py`,
+  `tests/test_oil_v2.py`, and `tests/test_oil_runs.py`.
 
 ### 8.8 `modules.biofouling` — algal biofouling of microplastic spheres
 
@@ -2934,3 +2980,38 @@ modules:
 10. Verify with `kelp info config.yaml` (mesh loads, dataset opens, time
    range is what you expect, the statistics items and their sizes), then a short
    `n_steps` smoke run with `--verbose`.
+
+## 11. References
+
+- ADIOS Oil Database (`adios_db` schema), NOAA Office of Response and Restoration. https://adios.orr.noaa.gov/
+- Bandara, K., Varpe, Ø., Wijewardene, L., Tverberg, V., & Eiane, K. (2021). Two hundred years of zooplankton vertical migration research. *Biological Reviews*, 96, 1547-1589. https://doi.org/10.1111/brv.12715
+- Bianchi, D., & Mislan, K. A. S. (2016). Global patterns of diel vertical migration times and velocities from acoustic data. *Limnology and Oceanography*, 61, 353-364. https://doi.org/10.1002/lno.10219
+- Breivik, Ø., Bidlot, J.-R., & Janssen, P. A. E. M. (2016). A Stokes drift approximation based on the Phillips spectrum. *Ocean Modelling*, 100, 49-56. https://doi.org/10.1016/j.ocemod.2016.01.005
+- Breivik, Ø., Janssen, P. A. E. M., & Bidlot, J.-R. (2014). Approximate Stokes drift profiles in deep water. *Journal of Physical Oceanography*, 44(9), 2433-2445. https://doi.org/10.1175/JPO-D-14-0020.1
+- Carter, D. J. T. (1982). Prediction of wave height and period for a constant wind velocity using the JONSWAP results. *Ocean Engineering*, 9(1), 17-33. https://doi.org/10.1016/0029-8018(82)90042-7
+- Cisewski, B., Strass, V. H., Rhein, M., & Krägefsky, S. (2010). Seasonal variation of diel vertical migration of zooplankton from ADCP backscatter time series data in the Lazarev Sea, Antarctica. *Deep-Sea Research Part I: Oceanographic Research Papers*, 57, 78-94. https://doi.org/10.1016/j.dsr.2009.10.005
+- Dagestad, K.-F., Röhrs, J., Breivik, Ø., & Ådlandsvik, B. (2018). OpenDrift v1.0: a generic framework for trajectory modelling. *Geoscientific Model Development*, 11(4), 1405-1420. https://doi.org/10.5194/gmd-11-1405-2018
+- De Dominicis, M., Pinardi, N., Zodiatis, G., & Lardner, R. (2013). MEDSLIK-II, a Lagrangian marine surface oil spill model for short-term forecasting – Part 1: Theory. *Geoscientific Model Development*, 6(6), 1851-1869. https://doi.org/10.5194/gmd-6-1851-2013
+- Delandmeter, P., & van Sebille, E. (2019). The Parcels v2.0 Lagrangian framework: new field interpolation schemes. *Geoscientific Model Development*, 12(8), 3571-3584. https://doi.org/10.5194/gmd-12-3571-2019
+- Dormand, J. R., & Prince, P. J. (1980). A family of embedded Runge–Kutta formulae. *Journal of Computational and Applied Mathematics*, 6(1), 19-26. https://doi.org/10.1016/0771-050X(80)90013-3
+- Durgadoo, J. V., Biastoch, A., New, A. L., Rühs, S., Nurser, A. J. G., Drillet, Y., & Bidlot, J.-R. (2021). Strategies for simulating the drift of marine debris. *Journal of Operational Oceanography*, 14(1), 1-12. https://doi.org/10.1080/1755876X.2019.1602102
+- Fingas, M. F. (2004). Modeling evaporation using models that are not boundary-layer regulated. *Journal of Hazardous Materials*, 107(1-2), 27-36. https://doi.org/10.1016/j.jhazmat.2003.11.007
+- Fischer, R., Lobelle, D., Kooi, M., Koelmans, A., Onink, V., Laufkötter, C., Amaral-Zettler, L., Yool, A., & van Sebille, E. (2022). Modelling submerged biofouled microplastics and their vertical trajectories. *Biogeosciences*, 19, 2211-2234. https://doi.org/10.5194/bg-19-2211-2022
+- Fritsch, F. N., & Carlson, R. E. (1980). Monotone Piecewise Cubic Interpolation. *SIAM Journal on Numerical Analysis*, 17(2), 238-246. https://doi.org/10.1137/0717021
+- Johansen, Ø. (2000). DeepBlow – a Lagrangian plume model for deep water blowouts. *Spill Science & Technology Bulletin*, 6(2), 103-111. https://doi.org/10.1016/S1353-2561(00)00042-6
+- Johnsen, I. A., Fiksen, Ø., Sandvik, A. D., & Asplin, L. (2014). Vertical salmon lice behaviour as a response to environmental conditions and its influence on regional dispersion in a fjord system. *Aquaculture Environment Interactions*, 5(2), 127-141. https://doi.org/10.3354/aei00098
+- Kooi, M., van Nes, E. H., Scheffer, M., & Koelmans, A. A. (2017). Ups and downs in the ocean: effects of biofouling on vertical transport of microplastics. *Environmental Science & Technology*, 51, 7963-7971. https://doi.org/10.1021/acs.est.6b04702
+- Last, K. S., Hobbs, L., Berge, J., Brierley, A. S., & Cottier, F. (2016). Moonlight drives ocean-scale mass vertical migration of zooplankton during the Arctic winter. *Current Biology*, 26, 244-251. https://doi.org/10.1016/j.cub.2015.11.038
+- Lobelle, D., Kooi, M., Koelmans, A. A., Laufkötter, C., Jongedijk, C. E., Kehl, C., & van Sebille, E. (2021). Global modeled sinking characteristics of biofouled microplastic. *Journal of Geophysical Research: Oceans*, 126, e2020JC017098. https://doi.org/10.1029/2020JC017098
+- Mackay, D., & Matsugu, R. S. (1973). Evaporation rates of liquid hydrocarbon spills on land and water. *The Canadian Journal of Chemical Engineering*, 51(4), 434-439. https://doi.org/10.1002/cjce.5450510407
+- McDougall, T. J., & Barker, P. M. (2011). *Getting started with TEOS-10 and the Gibbs Seawater (GSW) Oceanographic Toolbox*. SCOR/IAPSO WG127.
+- Michalsky, J. J. (1988). The Astronomical Almanac's algorithm for approximate solar position (1950–2050). *Solar Energy*, 40, 227-235. https://doi.org/10.1016/0038-092X(88)90045-X
+- Nordam, T., Kristiansen, R., Nepstad, R., van Sebille, E., & Booth, A. M. (2023). A comparison of Eulerian and Lagrangian methods for vertical particle transport in the water column. *Geoscientific Model Development*, 16, 5339-5363. https://doi.org/10.5194/gmd-16-5339-2023
+- Richards, S. A., Possingham, H. P., & Noye, J. (1996). Diel vertical migration: modelling light-mediated mechanisms. *Journal of Plankton Research*, 18, 2199-2222. https://doi.org/10.1093/plankt/18.12.2199
+- Richardson, T. L., & Cullen, J. J. (1995). Changes in buoyancy and chemical composition during growth of a coastal marine diatom: ecological and biogeochemical consequences. *Marine Ecology Progress Series*, 128, 77-90. https://doi.org/10.3354/meps128077
+- Scheffer, M., Baveco, J. M., DeAngelis, D. L., Rose, K. A., & van Nes, E. H. (1995). Super-individuals a simple solution for modelling large populations on an individual basis. *Ecological Modelling*, 80(2-3), 161-170. https://doi.org/10.1016/0304-3800(94)00055-M
+- Steidle, L., & Vennell, R. (2024). Phytoplankton retention mechanisms in estuaries: a case study of the Elbe estuary. *Nonlinear Processes in Geophysics*, 31(1), 151-164. https://doi.org/10.5194/npg-31-151-2024
+- Sutherland, G., Chang, K.-H., & Pestieau, P. (2024). Revisiting the leeway of shipping containers: a case study of the M/V Zim Kingston incident. *Ocean Dynamics*, 74(3), 237-249. https://doi.org/10.1007/s10236-024-01600-3
+- Tkalich, P., & Chan, E. S. (2002). Vertical mixing of oil droplets by breaking waves. *Marine Pollution Bulletin*, 44(11), 1219-1229. https://doi.org/10.1016/S0025-326X(02)00178-9
+- Wagner, T. J. W., Eisenman, I., Ceroli, A. M., & Constantinou, N. C. (2022). How winds and ocean currents influence the drift of floating objects. *Journal of Physical Oceanography*, 52(5), 907-916. https://doi.org/10.1175/JPO-D-20-0275.1
+- Zhang, T., Stackhouse, P. W., Macpherson, B., & Mikovitz, J. C. (2021). A solar azimuth formula that renders circumstantial treatment unnecessary without compromising mathematical rigor: Mathematical setup, application and extension of a formula based on the subsolar point and atan2 function. *Renewable Energy*, 172, 1333-1340. https://doi.org/10.1016/j.renene.2021.03.047

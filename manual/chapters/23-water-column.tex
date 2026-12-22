@@ -1,0 +1,1318 @@
+\chapter{Particles in the Water Column}\label{ch:column}
+
+A prescribed constant settling velocity (\cref{sec:mod-buoyancy}) suffices when a particle's buoyancy is
+fixed and the surrounding water column is treated as uniform. Many ocean-column processes, however, depend
+directly on the ambient fluid and biogeochemical state encountered along a trajectory: mineral grains and
+microplastic fragments settle at speeds set by local seawater density and viscosity; larval or planktonic
+cohorts represented as super-individuals lose population weight through temperature- or field-dependent
+mortality; buoyant plastic spheres accumulate an algal biofilm in sunlit surface waters, sink into the
+interior, and defoul in dark cold water; and phytoplankton cells modulate their sinking speed in response
+to ambient dissolved inorganic nitrogen.
+
+KELP implements these four water-column capabilities through one shared seawater library
+(\srcfile{api/seawater.py}) and four physics-module modes: settling laws in \conf{modules.buoyancy}
+(\srcfile{modules/buoyancy.py}, id~32), super-individual mortality in \conf{modules.\allowbreak bgc\_traits}
+(\srcfile{modules/\allowbreak bgc\_\allowbreak traits.py}, id~38) paired with dynamic weights in
+\conf{statistics.weights} (\srcfile{statistics/weights.py},
+\srcfile{statistics/\allowbreak weights\_\allowbreak kernel.py}), algal biofouling in
+\conf{modules.biofouling} (\srcfile{modules/\allowbreak biofouling.py}, id~39), and nutrient-regulated sinking in
+\conf{modules.\allowbreak regulated\_\allowbreak sinking}
+(\srcfile{modules/\allowbreak regulated\_\allowbreak sinking.py}, id~40). Every one of these
+modules advances its per-particle state once per outer step in its \code{update\_state} kernel, at the
+start of the step and before the horizontal advection (Stage~2 below), using
+ambient fields sampled at the particle's step-start position, depth, and time, and hands any resulting
+vertical speed to the sub-stepped vertical column step of \cref{sec:mod-column}.
+
+We document the physical equations, discrete single-step updates, exact versus approximate regimes,
+omitted processes, compatibility limits, and numerical verification of each model directly from the
+source code. \Cref{sec:col-seawater} presents the shared seawater equation of state, dynamic viscosity,
+and temperature--salinity conventions. \Cref{sec:col-buoyancy} develops the nine settling laws of
+\conf{modules.buoyancy}, neutral-depth step stability, and the layer-crossing monitor.
+\Cref{sec:col-bgc-traits} covers super-individual weight decay, retirement, and dynamic fixed-point
+statistics weights. \Cref{sec:col-biofouling,sec:col-regulated} detail \conf{modules.biofouling} and
+\conf{modules.regulated\_sinking}. \Cref{sec:col-limits} summarizes mesh, integrator, and module
+compatibility, and \cref{sec:col-validation} records the verification suites and benchmark numbers held
+by the tests. Complete key-by-key option tables live in \cref{app:config}.
+
+% =====================================================================
+\section{Seawater Density, Viscosity, and Conventions}\label{sec:col-seawater}
+
+Both settling-law \conf{buoyancy} and \conf{biofouling} evaluate local seawater density $\rho_w$
+(\si{kg\,m^{-3}}) and kinematic viscosity $\nu$ (\si{m^2\,s^{-1}}) through \fn{kelp.api.seawater.state}
+(\srcfile{api/seawater.py}). Because this library imports only \fn{kelp.api.ops}, the identical scalar
+functions execute in Python and compile into Numba drivers without duplicating thermodynamic polynomials.
+
+\subsection{Equation of state and dynamic viscosity}\label{sec:col-sw-eos}
+
+In-situ seawater density is computed from the 75-term TEOS-10 specific-volume polynomial $v(S_A, \Theta, p)$
+of \citet{roquet2015accurate}, transcribed operation for operation from GSW-C 3.05.0-3
+(\fn{gsw\_ct\_from\_pt} and \fn{gsw\_specvol}):
+\begin{equation}\label{eq:col-rhow}
+  \rho_w(S_A, \Theta, z) = \frac{1}{v\!\left(x_s,\, y_s,\, p_*\right)}, \qquad
+  x_s = \sqrt{c_S\,S_{A,0} + c_0}, \quad
+  y_s = 0.025\,\Theta, \quad
+  p_* = 10^{-4}\,p,
+\end{equation}
+where $S_{A,0} = \max(S_A, 0)$ is clamped non-negative Absolute Salinity (\si{g\,kg^{-1}}), $\Theta$ is
+Conservative Temperature ($^{\circ}$C), $c_S = \num{0.0248826675584615}$ (\fn{SFAC}),
+$c_0 = \num{0.5971840214030754}$ (\fn{OFFSET}), and the pressure $p$ (\si{dbar}) follows the Boussinesq
+ocean-model convention
+\begin{equation}\label{eq:col-pressure}
+  p\;[\si{dbar}] = z\;[\si{m}],
+\end{equation}
+with $z$ positive downward. The shared functions \fn{pot\_enthalpy} and \fn{specvol\_poly} are the exact
+same callables used by \srcfile{statistics/eos.py} for derived $\sigma_2$ (\cref{sec:stats-derived}),
+preserving the floating-point bit pattern of both subsystems on a given platform. Gravitational
+acceleration is fixed at $g = \SI{9.81}{m\,s^{-2}}$ (\fn{G}) in every settling law.
+
+Dynamic viscosity $\mu_{\text{sw}}$ (\si{kg\,m^{-1}\,s^{-1}}) follows \citet[Eqs.~22--23]{sharqawy2010thermophysical},
+evaluated at potential temperature $\theta$ ($^{\circ}$C) and mass-fraction salinity
+$S_{\text{kg}} = 10^{-3}\,S_{A,0}$ (\si{kg\,kg^{-1}}):
+\begin{align}
+  \mu_w(\theta) &= \num{4.2844e-5}
+    + \frac{1}{0.157\,(\theta + 64.993)^2 - 91.296}, \label{eq:col-muw}\\
+  A_{\mu}(\theta) &= 1.541 + \num{1.998e-2}\,\theta - \num{9.52e-5}\,\theta^2, \label{eq:col-mua}\\
+  B_{\mu}(\theta) &= 7.974 - \num{7.561e-2}\,\theta + \num{4.724e-4}\,\theta^2, \label{eq:col-mub}\\
+  \mu_{\text{sw}}(\theta, S_{\text{kg}}) &= \mu_w(\theta)\bigl(1 + A_{\mu}(\theta)\,S_{\text{kg}}
+    + B_{\mu}(\theta)\,S_{\text{kg}}^2\bigr), \qquad
+  \nu = \frac{\mu_{\text{sw}}}{\rho_w}. \label{eq:col-nu}
+\end{align}
+Because $S_{\text{kg}}$ uses $S_{A,0}$, practical salinity under \code{eos80} is converted to Reference
+Salinity before entering \cref{eq:col-nu}. Over typical ocean temperatures from \SI{0}{\degreeCelsius} to
+\SI{30}{\degreeCelsius} at $S_A = \SI{35}{g\,kg^{-1}}$ and $z = \SI{0}{m}$, $\nu$ drops by a factor of
+$2.2004$ (from \SI{1.8537e-6}{m^2\,s^{-1}} to \SI{8.4245e-7}{m^2\,s^{-1}}), doubling Stokes settling
+speeds in warm surface waters relative to polar or deep water.
+
+\subsection{The two temperature--salinity conventions and units}\label{sec:col-sw-conv}
+
+NetCDF variable names and attributes cannot reliably distinguish EOS-80 potential temperature and
+practical salinity from TEOS-10 Conservative Temperature and Absolute Salinity. The top-level key
+\conf{data.ts\_convention} (default \code{eos80}) therefore specifies how the model's temperature $T$
+($^{\circ}$C after unit offset) and salinity $S$ are interpreted inside \fn{seawater.state}:
+\begin{itemize}[leftmargin=1.5em]
+  \item \code{eos80} (\code{teos = 0.0}, default; FESOM2, FESOM~1.4, FESOM-C, NEMO with \code{ln\_eos80}):
+    $T$ is potential temperature $\theta$ and $S$ is practical salinity $S_P$. Reference Salinity
+    $S_A = (35.16504 / 35)\,S_P$ stands in for Absolute Salinity, $\Theta = \fn{ct\_from\_pt}(S_{A,0}, \theta)$
+    enters \cref{eq:col-rhow}, and $\theta$ enters \cref{eq:col-muw,eq:col-mua,eq:col-mub} directly.
+  \item \code{teos10} (\code{teos = 1.0}; NEMO with \code{ln\_teos10}): $T$ is Conservative Temperature
+    $\Theta$ and $S$ is Absolute Salinity $S_A$ (\si{g\,kg^{-1}}), both entering \cref{eq:col-rhow}
+    directly. Potential temperature for Sharqawy's viscosity is recovered by two fixed-point iterations
+    (\fn{THETA\_FROM\_CT\_ITERS} $= 2$) starting from $\theta^{(0)} = \Theta$:
+    \begin{equation}\label{eq:col-theta-fp}
+      \theta^{(m+1)} = \theta^{(m)} - \bigl(\fn{ct\_from\_pt}(S_{A,0}, \theta^{(m)}) - \Theta\bigr),
+      \qquad m = 0, 1.
+    \end{equation}
+    Across temperatures $\theta \in [-2.5, 40]\,^{\circ}\text{C}$ and salinities
+    $S_A \in [0, 42]\,\si{g\,kg^{-1}}$, two iterations recover $\theta$ to within \SI{4.395e-3}{K}. In
+    brackish water ($S_A = \SI{5}{g\,kg^{-1}}$, $\theta$ from \num{-2} to \SI{30}{\degreeCelsius}) the relative
+    viscosity error stays below $4.48\times 10^{-5}$, whereas passing $\Theta$ directly to \cref{eq:col-muw}
+    would bias the viscosity by up to $2.7\%$. Given the same water in either convention, \cref{eq:col-rhow} returns
+    bit-identical $\rho_w$.
+\end{itemize}
+
+Any module that calls \fn{seawater.state} declares \fn{reads\_ts\_convention() = True} (currently
+settling-law \conf{buoyancy} and \conf{biofouling}). When \conf{data.ts\_convention: teos10} is active
+with such a module, the trajectory store records \code{<module>\_ts\_convention = "teos10"} and both
+\code{kelp\_run\_record} and the statistics compatibility record store \code{data.ts\_convention =
+"teos10"}, refusing any convention flip across resumed legs or merged shards. When \code{eos80} is used
+(explicitly or by default), the attribute and the record field are omitted, so writing the default into the
+configuration changes no output or record.
+
+For sampled ocean temperature variables, \fn{seawater.temp\_offset} inspects the NetCDF \code{units}
+attribute at preflight and never guesses: \code{K}, \code{kelvin}, and \code{Kelvin} (\fn{TEMP\_KELVIN})
+subtract \SI{273.15}{K}; \code{degC}, \code{deg\_C}, \code{degree\_C}, \code{degree\_Celsius},
+\code{degrees\_Celsius}, \code{celsius}, \code{Celsius}, and \code{C} (\fn{TEMP\_CELSIUS}) subtract
+\SI{0.0}{K}; any missing or unrecognised attribute is refused before output and in \code{kelp info}.
+Salinity \code{units} attributes are not checked. Inside compiled kernels, \fn{ts\_valid} requires both
+validity flags to be non-zero and $S \ge 0$ (fresh water $S = 0$ is valid); invalid samples are replaced
+by harmless placeholder water (\fn{T\_SAFE} $= \SI{10.0}{\degreeCelsius}$, \fn{S\_SAFE} $= 35.0$) so both
+branches of \fn{ops.select} stay finite, and the caller discards the resulting state.
+
+\paragraph{What the seawater model leaves out.} The specific-volume polynomial is evaluated outside its
+fitted oceanographic funnel without warning or clamping; Sharqawy's correlation is fitted for
+\SIrange{0}{180}{\degreeCelsius} and \SIrange{0}{0.15}{kg\,kg^{-1}} at near-atmospheric pressure and is
+extrapolated below \SI{0}{\degreeCelsius} without clamping or pressure dependence of viscosity. Tracked
+particles themselves are treated as incompressible ($\rho_p$ independent of $p$), whereas seawater density
+increases by roughly \SIrange{4.1}{4.7}{kg\,m^{-3}} per \SI{1000}{m} from compression alone.
+
+\codeanchor{\fn{pot\_enthalpy}, \fn{specvol\_poly}, \fn{ct\_from\_pt}, \fn{theta\_from\_ct},
+\fn{mu\_water}, \fn{mu\_seawater}, \fn{state}, \fn{ts\_valid}, \fn{temp\_offset}, \fn{TEMP\_KELVIN},
+\fn{TEMP\_CELSIUS} (\srcfile{api/seawater.py}); \fn{reads\_ts\_convention\_config}
+(\srcfile{engine/registry.py}).}
+
+% =====================================================================
+\section{Buoyancy with a Settling Law}\label{sec:col-buoyancy}
+
+Prescribed-speed \conf{modules.buoyancy} (\cref{sec:mod-buoyancy}) fixes \code{w\_sink} once at release.
+Setting \conf{modules.\allowbreak buoyancy.law} selects a mutually exclusive settling-law mode (capability name
+\code{buoyancy/v3}; refused alongside \conf{w\_sink} or \conf{reentrain}) in which \code{w\_sink}
+(\si{m\,s^{-1}}, positive down) is recomputed once at the start of every step for each \code{ALIVE}
+particle in Stage~2 (\code{update\_state}) from particle geometry, particle density, and local seawater
+$(\rho_w, \nu)$. Particles in \code{SURFACED}, \code{SETTLED}, \code{RETIRED}, or \code{BEACHED} keep
+their last \code{w\_sink}. The computed \code{w\_sink} is held fixed across all sub-steps of the vertical
+column step and written as a \code{(trajectory, time)} variable wherever the recorded position is finite.
+
+\subsection{Particle geometry and dimensionless groups}\label{sec:col-buoy-geom}
+
+Every particle is described by its three principal axes $a \ge b \ge c > 0$ (\si{m}; a sphere has
+$a = b = c = d$) and its solid density $\rho_p > 0$ (\si{kg\,m^{-3}}), each supplied under
+\conf{particle.<p>} either as a run constant (\code{source: constant}) or per particle from a seed-file
+column $k \ge 7$ (\code{source: seed\_column}, stored in internal \code{float64} properties
+\code{buoyancy\_<p>} persisted in restarts). From $(a, b, c, \rho_p)$ and local $(\rho_w, \nu)$,
+\srcfile{api/seawater.py} forms the equivalent spherical diameter $d_n$, Corey shape factor $\mathrm{CSF}$,
+relative excess density $\delta$, dimensionless diameter $d_*$ ($D_* = d_*^3$), and Stokes velocity scale
+$w_0$:
+\begin{align}
+  d_n &= (a b c)^{1/3}, \qquad
+  \mathrm{CSF} = \frac{c}{\sqrt{a b}} \in (0, 1], \qquad
+  \delta = \frac{\rho_p - \rho_w}{\rho_w}, \label{eq:col-geom}\\
+  d_* &= d\!\left(\frac{\lvert\delta\rvert\,g}{\nu^2}\right)^{1/3}, \qquad
+  D_* = d_*^3 = \frac{\lvert\delta\rvert\,g\,d^3}{\nu^2}, \qquad
+  w_0 = \frac{\lvert\delta\rvert\,g\,d^2}{\nu}, \label{eq:col-dstar}
+\end{align}
+where $d$ is the law's characteristic size ($d_n$ for most laws, $D_g$ for \code{francalanci2021}, and
+$c$ for fibres in \code{waldschlager2019\_*}). Positive $\delta$ sinks ($w > 0$), negative $\delta$ rises
+($w < 0$), and $\delta = 0$ yields $+0.0$. The laws \code{stokes}, \code{cheng2009}, \code{cheng1997},
+\code{zhiyao2008}, and \code{francalanci2021} are written as $w_0$ times a finite function of $d_*$, and no
+law divides by $d_*$ or $\mathrm{Re}$, so none fails as $\delta \to 0$. In every law except
+\code{waldschlager2019\_original}, the magnitude of $w$ depends only on $\lvert\delta\rvert$ and its sign is
+that of $\delta$, so $w(-\delta) = -w(\delta)$ holds exactly \citep[Appendix~B4]{nordam2023comparison}.
+
+\subsection{The nine settling laws}\label{sec:col-buoy-laws}
+
+\begin{enumerate}[leftmargin=1.5em]
+  \item \emph{Stokes' law (\code{stokes}).} Exact creeping-flow settling of a sphere ($d = d_n$; valid for
+    $\mathrm{Re} \le 1$, \citealp{cheng1997simplified}):
+    \begin{equation}\label{eq:col-stokes}
+      w = \frac{\delta\,g\,d_n^2}{18\,\nu}.
+    \end{equation}
+  \item \emph{Smooth spheres (\code{cheng2009}).} \citet[Eq.~2]{cheng2009comparison} for smooth spheres
+    over $\mathrm{Re} < 2\times 10^5$ ($d = d_n$), written with $q = C_D D_*$ to avoid dividing by $D_*$:
+    \begin{equation}\label{eq:col-cheng2009}
+      q = 432\,(1 + 0.022\,D_*)^{0.54} + 0.47\,D_*\bigl(1 - \exp(-0.15\,d_*^{0.45})\bigr), \qquad
+      w = \operatorname{sign}(\delta)\,w_0\sqrt{\frac{4}{3\,q}}.
+    \end{equation}
+    As $d_* \to 0$, $q \to 432$ and $\sqrt{4/(3\cdot 432)} = 1/18$, recovering \cref{eq:col-stokes} exactly.
+  \item \emph{Natural sand (\code{cheng1997}).} \citet[Eq.~9]{cheng1997simplified},
+    $\mathrm{Re} = (\sqrt{25 + 1.2\,d_*^2} - 5)^{3/2}$, rationalized to eliminate subtractive cancellation
+    at small $d_*$ ($d = d_n$):
+    \begin{equation}\label{eq:col-cheng1997}
+      w = \operatorname{sign}(\delta)\,w_0
+      \left(\frac{1.2}{\sqrt{25 + 1.2\,d_*^2} + 5}\right)^{3/2}.
+    \end{equation}
+    Its small-$\mathrm{Re}$ limit is $18\times 0.12^{3/2} \approx 0.7482$ times Stokes' speed.
+  \item \emph{Natural sediment (\code{zhiyao2008}).} \citet[Eq.~11]{zhiyao2008simple} for natural
+    sediment grains over $\mathrm{Re} < 2\times 10^5$ ($d = d_n$):
+    \begin{equation}\label{eq:col-zhiyao2008}
+      w = \operatorname{sign}(\delta)\,w_0\bigl(38.1 + 0.93\,d_*^{12/7}\bigr)^{-7/8},
+    \end{equation}
+    with small-$\mathrm{Re}$ limit $18\times 38.1^{-7/8} \approx 0.7447$ times Stokes' speed.
+  \item \emph{Shaped natural grains (\code{dietrich1982}).} \citet[Eqs.~5, 6, 8, 9, 16, 18, 19]{dietrich1982settling}
+    for grains with $\mathrm{CSF} > 0.2$ and Powers roundness $P \in [0, 6]$ ($d = d_n$). Defining the
+    clipped logarithmic diameter $\ell = \operatorname{clip}\bigl(\log_{10}(\max(D_*, 0.05)),$
+    $\log_{10}(0.05),$ $\log_{10}(5\times 10^9)\bigr)$:
+    \begin{align}
+      R_1 &= -3.76715 + 1.92944\,\ell - 0.09815\,\ell^2 - 0.00575\,\ell^3 + 0.00056\,\ell^4, \label{eq:col-diet-r1}\\
+      R_2 &= \log_{10}\!\left(1 - \frac{1 - \mathrm{CSF}}{0.85}\right)
+             - (1 - \mathrm{CSF})^{2.3}\tanh(\ell - 4.6) \nonumber\\
+          &\quad + 0.3\,(0.5 - \mathrm{CSF})(1 - \mathrm{CSF})^2(\ell - 4.6), \label{eq:col-diet-r2}\\
+      R_3 &= \left(0.65 - \frac{\mathrm{CSF}}{2.83}\tanh(\ell - 4.6)\right)^{1 + (3.5 - P)/2.5}, \label{eq:col-diet-r3}\\
+      W_* &= R_3\,10^{R_2}\cdot
+        \begin{cases}
+          D_*^2 / 5832 & \text{if } D_* < 0.05,\\
+          10^{R_1} & \text{if } D_* \ge 0.05,
+        \end{cases}
+      \qquad
+      w = \operatorname{sign}(\delta)\bigl(W_*\,\lvert\delta\rvert\,g\,\nu\bigr)^{1/3}. \label{eq:col-diet-w}
+    \end{align}
+    For $D_* < 0.05$, $R_2$ and $R_3$ remain frozen at $D_* = 0.05$ while the sphere term switches to
+    Stokes' $D_*^2/5832$; this keeps $w \propto \delta$ near neutral buoyancy, at the price of a $4.60\%$
+    drop in speed as $D_*$ rises through $0.05$. Above $D_* = 5\times 10^9$, $\ell$ clips at
+    $\log_{10}(5\times 10^9)$.
+  \item \emph{Arbitrary-shape microplastics (\code{francalanci2021}).} \citet[Eqs.~16--21]{francalanci2021prediction},
+    fitted on \SIrange{1.68}{5.44}{mm} plastics of \SIrange{1040}{1370}{kg\,m^{-3}}, defines an effective
+    diameter $D_g$ and Janke's shortest-axis shape factor $E$ \citep[p.~1620]{dietrich1982settling}:
+    \begin{align}
+      D_g &= a\,\mathrm{CSF}^{0.34}\sqrt{b/a}, \qquad
+      E = \frac{c}{\sqrt{(a^2 + b^2 + c^2)/3}}, \label{eq:col-franc-dg}\\
+      C_1 &= 18\,E^{-0.38}, \qquad
+      C_2 = 0.3708\,\mathrm{CSF}^{-0.1602}, \qquad
+      n_F = 0.4942\,\mathrm{CSF}^{-0.059}, \label{eq:col-franc-c}\\
+      w &= \operatorname{sign}(\delta)\,\frac{w_0(D_g)}{C_1 + \bigl(0.75\,C_2\,d_*(D_g)^3\bigr)^{n_F}}. \label{eq:col-franc-w}
+    \end{align}
+    Note that \citet[Eq.~17]{francalanci2021prediction} printed $a$ in the numerator of $E$, which Fig.~4
+    of that article contradicts; the implementation uses the shortest axis $c$ so that $E = 1$ for a sphere
+    and $C_1 = 18$ recovers Stokes' law at small $d_*$. Preflight warns if $\mathrm{CSF} < 0.068$, where
+    \citet{francalanci2021prediction} noted up to twofold overprediction for very flat films.
+  \item \emph{Porous fractal aggregates (\code{maggi2013}).} \citet[Eqs.~7, 9, 11, 13]{maggi2013settling}
+    models aggregates of size $d = d_n$ built from primary solid particles of size $l_p \le d_n$ (\si{m})
+    and density $\rho_p$, with multifractal dimension $d_f = \delta_f\,(d_n/l_p)^{\gamma_f} \in [1, 3]$
+    ($\delta_f \in [1, 3]$, $\gamma_f \in [-0.2, 0]$, valid for $\mathrm{Re} \in [10^{-7}, 10^2]$).
+    Setting $d_p = \tfrac{9}{8}\,d_f^{-2} + \tfrac{7}{8}$,
+    $h = \tfrac{1}{3}\sqrt{\pi}\,(\tfrac{\pi}{4}d_n^2)^{d_p/2}$,
+    $k_M = \tfrac{\pi}{6}d_n$, and $\zeta^2 = \tfrac{\pi^2}{36}\,d_n^2\,(d_n/l_p)^{d_f - 3}$,
+    rationalizing Eq.~11 removes cancellation as $\delta \to 0$:
+    \begin{equation}\label{eq:col-maggi}
+      w = \frac{2\,g\,d_n^2\,\delta\,\zeta^2}{k_M\!\left(18\,\nu\,h
+        + \sqrt{324\,\nu^2 h^2 + 6\,g\,d_n^3\,\lvert\delta\rvert\,\zeta^2}\right)}.
+    \end{equation}
+    The formula is explicitly dimensional (lengths in \si{m}). For a compact particle ($\delta_f = 3$,
+    $\gamma_f = 0$), $d_f = 3$, $d_p = 1$, and \cref{eq:col-maggi} reduces to Rubey's drag
+    law with exact Stokes small-$\mathrm{Re}$ limit. Setting $l_p = d_n$ alone is not enough: $d_f$ then
+    equals $\delta_f$, and with $\delta_f = 2.4$ a small \SI{0.1}{mm} grain settles at $1.93$ times Stokes'
+    speed.
+  \item \emph{Microplastic fragments and fibres, symmetric (\code{waldschlager2019\_symmetric}).}
+    \citet[Eqs.~7--9, 12--14]{waldschlager2019effects}, applying the rising-particle drag laws
+    symmetrically to both sinking and rising particles \citep[Appendix~B4]{nordam2023comparison}. The
+    characteristic size is $d = d_n$ for non-fibres (\code{is\_fibre} $= 0$) and the shortest axis $d = c$
+    (fibre diameter) for fibres (\code{is\_fibre} $= 1$). With $x = \sqrt{\mathrm{Re}}$ and
+    $k = C_D \mathrm{Re}^2 = \tfrac{4}{3}D_*$, the implicit drag relation takes the quartic polynomial
+    form
+    \begin{equation}\label{eq:col-wald-poly}
+      a_W\,x^2 + b_W\,x^3 + c_W\,x^4 = k, \qquad
+      w = \operatorname{sign}(\delta)\,\frac{\nu\,x^2}{d},
+    \end{equation}
+    with coefficients $(a_W, b_W, c_W) = (20 f,\, 10 f,\, f\sqrt{1.195 - \mathrm{CSF}})$,
+    $f = (6/P)^{1 - \mathrm{CSF}}$ for non-fibres (Eq.~12; roundness $P \in (0, 6]$), and
+    $(a_W, b_W, c_W) = (0,\, 10,\, \sqrt{\mathrm{CSF}})$ for fibres (Eq.~13; $P$ unused and optional when
+    \code{is\_fibre} is constant $1$). Because $g(x) = a_W x^2 + b_W x^3 + c_W x^4 - k$ is strictly
+    increasing and convex on $x > 0$, the single-term upper bound
+    $x_0 = \min\bigl(\sqrt{k/a_W},\,(k/b_W)^{1/3},\,(k/c_W)^{1/4}\bigr)$ (omitting the first term when
+    $a_W = 0$) satisfies $x^* \le x_0 \le \sqrt{3}\,x^*$, and six unbranched Newton steps
+    (\fn{WALD\_NEWTON\_ITERS} $= 6$), $x_{m+1} = x_m - g(x_m)/g'(x_m)$, descend monotonically to machine
+    precision across $D_* \in [10^{-12}, 10^{10}]$. For a smooth sphere ($\mathrm{CSF}=1, P=6$),
+    $a_W = 20$ gives $w / w_{\text{Stokes}} = 24/20 = 1.2$ at small $\mathrm{Re}$. The fibre law has no
+    viscous term ($a_W = 0$) and therefore no Stokes limit: it increasingly exceeds Stokes' speed for the
+    diameter $c$ as fibres become thinner (\cref{fig:col-law-curves}b).
+  \item \emph{Microplastic fragments and fibres, original (\code{waldschlager2019\_original}).} Reproduces
+    the published sinking--rising pairs of \citet{waldschlager2019effects}: rising particles ($\delta < 0$)
+    use Eqs.~12--13 as above; sinking fibres ($\delta > 0, \text{is\_fibre} = 1$) solve
+    \cref{eq:col-wald-poly} with Eq.~11 coefficients $(0,\, 4.7,\, \sqrt{\mathrm{CSF}})$; and sinking
+    non-fibres ($\delta > 0, \text{is\_fibre} = 0$) use explicit Eq.~10 ($C_D = 3/(\mathrm{CSF}\,\mathrm{Re}^{1/3})$):
+    \begin{equation}\label{eq:col-wald-eq10}
+      \mathrm{Re} = \left(\frac{k\,\mathrm{CSF}}{3}\right)^{3/5}, \qquad
+      w = \frac{\nu\,\mathrm{Re}}{d_n}.
+    \end{equation}
+    Because \cref{eq:col-wald-eq10} has no viscous Stokes limit, it overpredicts small-grain sinking
+    speeds by a factor of $34$ to $87$ at \SI{20}{\micro\metre} \citep{nordam2023comparison} and breaks
+    antisymmetry under sign reversal of $\delta$. Use \code{waldschlager2019\_symmetric} unless
+    specifically reproducing the original equations.
+\end{enumerate}
+
+\Cref{tab:col-laws} summarizes the nine laws, their particle parameters, release checks, and recommended
+domains, and \cref{fig:col-law-curves} plots their settling speeds across three decades of size.
+
+\begin{table}[htbp]
+\centering
+\caption{Settling laws of \conf{modules.buoyancy.law} (\srcfile{api/seawater.py},
+\srcfile{modules/buoyancy.py}). Every law requires \code{a}, \code{b}, \code{c} ($a \ge b \ge c > 0$) and
+\code{rho\_p} ($> 0$); \code{maggi2013} allows a $10^{-12}$ relative round-off margin on $l_p \le d_n$ and
+$1 \le d_f \le 3$.}
+\label{tab:col-laws}
+\footnotesize
+\begin{tabularx}{\linewidth}{@{}>{\raggedright\arraybackslash}p{0.21\linewidth}>{\raggedright\arraybackslash}p{0.09\linewidth}>{\raggedright\arraybackslash}p{0.11\linewidth}>{\raggedright\arraybackslash}p{0.16\linewidth}>{\raggedright\arraybackslash}X@{}}
+\toprule
+\conf{law} & Size $d$ & $w/w_{\text{St}}$ ($\mathrm{Re}\!\ll\!1$) & Extra \conf{particle} keys & Domain, hard checks, and guidance \\
+\midrule
+\code{stokes} & $d_n$ & $1$ & --- & Small spheres ($\mathrm{Re} \le 1$); far too fast at larger sizes. \\
+\code{cheng2009} & $d_n$ & $1$ & --- & Smooth spheres ($\mathrm{Re} < 2\times 10^5$); the usual choice for spheres. \\
+\code{cheng1997} & $d_n$ & $0.748$ & --- & Natural sand grains; full $\mathrm{Re}$ range. \\
+\code{zhiyao2008} & $d_n$ & $0.745$ & --- & Natural sediment ($\mathrm{Re} < 2\times 10^5$). \\
+\code{dietrich1982} & $d_n$ & $1$ (sphere, $P = 6$) & \code{powers} & Mineral grains; checks $\mathrm{CSF} > 0.2$, $P \in [0,6]$; $D_* \in [0.05, 5\times 10^9]$. \\
+\code{francalanci2021} & $D_g$ & $18/C_1$ (Stokes at $D_g$) & --- & Any-shape microplastics; warns if $\mathrm{CSF} < 0.068$. \\
+\code{maggi2013} & $d_n$, $l_p$ & $1$ ($\delta_f = 3$, $\gamma_f = 0$) & \code{l\_p}, \code{delta\_f}, \code{gamma\_f} & Porous fractal flocs ($\mathrm{Re}\in[10^{-7},10^2]$); checks $0 < l_p \le d_n$, $\delta_f\in[1,3]$, $\gamma_f\in[-0.2,0]$, $d_f\in[1,3]$. \\
+\code{waldschlager2019\_}\allowbreak\code{symmetric} & $d_n$ or $c$ & $1.2$ (sphere); none (fibre) & \code{is\_fibre}, \code{powers} (opt.\ if fibre) & Recommended microplastic fragment and fibre law; antisymmetric; checks \code{is\_fibre} $\in\{0,1\}$, $P\in(0,6]$ if non-fibre. \\
+\code{waldschlager2019\_}\allowbreak\code{original} & $d_n$ or $c$ & none (sinking; fibre) & \code{is\_fibre}, \code{powers} (opt.\ if fibre) & Published sinking and rising pairs only; not antisymmetric; overpredicts small sinking fragments. \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}
+\begin{axis}[
+  name=axA,
+  width=0.47\linewidth, height=6.4cm,
+  xmode=log, ymode=log,
+  xmin=0.01, xmax=10, ymin=1e-5, ymax=2,
+  xlabel={Size $d_n$ (\si{mm})},
+  ylabel={Settling speed $w$ (\si{m\,s^{-1}})},
+  title style={align=center, font=\small},
+  title={(a) Mineral grains and flocs\\($\rho_p = \SI{2650}{kg\,m^{-3}}$)},
+  grid=major, grid style={gray!22},
+  legend columns=1, legend cell align=left,
+  legend style={at={(0.5,-0.27)}, anchor=north, font=\scriptsize, draw=gray!50, inner sep=2pt},
+  tick label style={font=\footnotesize}, label style={font=\small},
+]
+  \addplot[black, densely dotted, line width=0.9pt] coordinates {
+    (0.01,6.3307e-5) (0.01585,1.5902e-4) (0.02512,3.9944e-4) (0.03981,1.0034e-3)
+    (0.0631,2.5203e-3) (0.1,6.3307e-3) (0.1585,1.5902e-2) (0.2512,3.9944e-2)
+    (0.3981,1.0034e-1) (0.631,2.5203e-1) (1,6.3307e-1) (1.585,1.5902e0)
+  }; \addlegendentry{\code{stokes}}
+  \addplot[lagblue, solid, line width=1.0pt] coordinates {
+    (0.01,6.3304e-5) (0.01585,1.5899e-4) (0.02512,3.9912e-4) (0.03981,1.0002e-3)
+    (0.0631,2.4893e-3) (0.1,6.0435e-3) (0.1585,1.3666e-2) (0.2512,2.7370e-2)
+    (0.3981,4.9456e-2) (0.631,8.4551e-2) (1,1.3884e-1) (1.585,2.1675e-1)
+    (2.512,3.1688e-1) (3.981,4.3297e-1) (6.31,5.6140e-1) (10,7.0605e-1)
+  }; \addlegendentry{\code{cheng2009}}
+  \addplot[lagelem, dashed, line width=0.9pt] coordinates {
+    (0.01,4.7334e-5) (0.01585,1.1877e-4) (0.02512,2.9749e-4) (0.03981,7.4207e-4)
+    (0.0631,1.8324e-3) (0.1,4.4200e-3) (0.1585,1.0150e-2) (0.2512,2.1390e-2)
+    (0.3981,4.0179e-2) (0.631,6.7174e-2) (1,1.0219e-1) (1.585,1.4539e-1)
+    (2.512,1.9788e-1) (3.981,2.6173e-1) (6.31,3.3995e-1) (10,4.3649e-1)
+  }; \addlegendentry{\code{cheng1997}}
+  \addplot[kelp, dashdotted, line width=0.9pt] coordinates {
+    (0.01,4.7078e-5) (0.01585,1.1806e-4) (0.02512,2.9546e-4) (0.03981,7.3625e-4)
+    (0.0631,1.8176e-3) (0.1,4.3994e-3) (0.1585,1.0237e-2) (0.2512,2.2177e-2)
+    (0.3981,4.3043e-2) (0.631,7.3183e-2) (1,1.1032e-1) (1.585,1.5286e-1)
+    (2.512,2.0176e-1) (3.981,2.5974e-1) (6.31,3.3039e-1) (10,4.1791e-1)
+  }; \addlegendentry{\code{zhiyao2008}}
+  \addplot[laggreen, solid, line width=1.0pt] coordinates {
+    (0.01,5.6791e-5) (0.01585,1.4265e-4) (0.02512,3.5476e-4) (0.03981,9.0372e-4)
+    (0.0631,2.1868e-3) (0.1,4.9981e-3) (0.1585,1.0740e-2) (0.2512,2.1621e-2)
+    (0.3981,4.0619e-2) (0.631,7.0734e-2) (1,1.1251e-1) (1.585,1.6093e-1)
+    (2.512,2.1241e-1) (3.981,2.7433e-1) (6.31,3.5163e-1) (10,4.4182e-1)
+  }; \addlegendentry{\code{dietrich1982} (sand)}
+  \addplot[purple!80!black, densely dashed, line width=1.0pt] coordinates {
+    (0.01,3.5364e-5) (0.01585,6.2797e-5) (0.02512,1.1024e-4) (0.03981,1.9126e-4)
+    (0.0631,3.2776e-4) (0.1,5.5379e-4) (0.1585,9.1864e-4) (0.2512,1.4819e-3)
+    (0.3981,2.2839e-3) (0.631,3.2856e-3) (1,4.3439e-3) (1.585,5.2954e-3)
+    (2.512,6.0511e-3) (3.981,6.6006e-3) (6.31,6.9715e-3) (10,7.2002e-3)
+  }; \addlegendentry{\code{maggi2013} (floc)}
+\end{axis}
+
+\begin{axis}[
+  at={(axA.south east)}, anchor=south west, xshift=1.1cm,
+  width=0.47\linewidth, height=6.4cm,
+  xmode=log, ymode=log,
+  xmin=0.01, xmax=10, ymin=5e-6, ymax=2,
+  xlabel={Size $d_n$ (frag.) or $c$ (fibre) (\si{mm})},
+  title style={align=center, font=\small},
+  title={(b) PET microplastics\\($\rho_p = \SI{1380}{kg\,m^{-3}}$)},
+  grid=major, grid style={gray!22},
+  legend columns=1, legend cell align=left,
+  legend style={at={(0.5,-0.27)}, anchor=north, font=\scriptsize, draw=gray!50, inner sep=2pt},
+  tick label style={font=\footnotesize}, label style={font=\small},
+]
+  \addplot[black, densely dotted, line width=0.9pt] coordinates {
+    (0.01,1.3771e-5) (0.01585,3.4590e-5) (0.02512,8.6887e-5) (0.03981,2.1825e-4)
+    (0.0631,5.4822e-4) (0.1,1.3771e-3) (0.1585,3.4590e-3) (0.2512,8.6887e-3)
+    (0.3981,2.1825e-2) (0.631,5.4822e-2) (1,1.3771e-1) (1.585,3.4590e-1)
+    (2.512,8.6887e-1) (3.981,2.1825e0)
+  }; \addlegendentry{\code{stokes} (sphere)}
+  \addplot[lagblue, solid, line width=1.0pt] coordinates {
+    (0.01,1.3770e-5) (0.01585,3.4589e-5) (0.02512,8.6872e-5) (0.03981,2.1810e-4)
+    (0.0631,5.4672e-4) (0.1,1.3623e-3) (0.1585,3.3213e-3) (0.2512,7.5882e-3)
+    (0.3981,1.5399e-2) (0.631,2.8054e-2) (1,4.8176e-2) (1.585,7.9461e-2)
+    (2.512,1.2480e-1) (3.981,1.8378e-1) (6.31,2.5277e-1) (10,3.2920e-1)
+  }; \addlegendentry{\code{cheng2009} (sphere)}
+  \addplot[laggreen, solid, line width=1.0pt] coordinates {
+    (0.01,9.3763e-6) (0.01585,2.3533e-5) (0.02512,5.9012e-5) (0.03981,1.4772e-4)
+    (0.0631,3.6840e-4) (0.1,9.1191e-4) (0.1585,2.2238e-3) (0.2512,5.2682e-3)
+    (0.3981,1.1841e-2) (0.631,2.4433e-2) (1,4.4831e-2) (1.585,7.2322e-2)
+    (2.512,1.0444e-1) (3.981,1.3965e-1) (6.31,1.7838e-1) (10,2.2228e-1)
+  }; \addlegendentry{\code{francalanci2021} (frag.)}
+  \addplot[lagelem, solid, line width=1.0pt] coordinates {
+    (0.01,9.3444e-6) (0.01585,2.3376e-5) (0.02512,5.8246e-5) (0.03981,1.4401e-4)
+    (0.0631,3.5091e-4) (0.1,8.3293e-4) (0.1585,1.8932e-3) (0.2512,4.0386e-3)
+    (0.3981,7.9545e-3) (0.631,1.4383e-2) (1,2.4003e-2) (1.585,3.7413e-2)
+    (2.512,5.5211e-2) (3.981,7.8104e-2) (6.31,1.0703e-1) (10,1.4324e-1)
+  }; \addlegendentry{\code{wald.\_sym.} (frag.)}
+  \addplot[kelp, dashed, line width=1.0pt] coordinates {
+    (0.01,1.0181e-3) (0.01585,1.4716e-3) (0.02512,2.1271e-3) (0.03981,3.0746e-3)
+    (0.0631,4.4441e-3) (0.1,6.4237e-3) (0.1585,9.2851e-3) (0.2512,1.3421e-2)
+    (0.3981,1.9399e-2) (0.631,2.8041e-2) (1,4.0531e-2) (1.585,5.8585e-2)
+    (2.512,8.4681e-2) (3.981,1.2240e-1) (6.31,1.7692e-1) (10,2.5573e-1)
+  }; \addlegendentry{\code{wald.\_orig.} (frag.)}
+  \addplot[purple!80!black, dashdotted, line width=0.9pt] coordinates {
+    (0.01,5.2865e-4) (0.01585,8.3689e-4) (0.02512,1.3240e-3) (0.03981,2.0924e-3)
+    (0.0631,3.3015e-3) (0.1,5.1961e-3) (0.1585,8.1466e-3) (0.2512,1.2699e-2)
+    (0.3981,1.9631e-2) (0.631,2.9991e-2) (1,4.5112e-2) (1.585,6.6563e-2)
+    (2.512,9.6073e-2) (3.981,1.3549e-1) (6.31,1.8686e-1) (10,2.5256e-1)
+  }; \addlegendentry{\code{wald.\_sym.} (fibre)}
+  \addplot[gray!75!black, densely dashed, line width=0.9pt] coordinates {
+    (0.01,8.7156e-4) (0.01585,1.3771e-3) (0.02512,2.1719e-3) (0.03981,3.4163e-3)
+    (0.0631,5.3513e-3) (0.1,8.3306e-3) (0.1585,1.2853e-2) (0.2512,1.9585e-2)
+    (0.3981,2.9363e-2) (0.631,4.3154e-2) (1,6.2021e-2) (1.585,8.7096e-2)
+    (2.512,1.1964e-1) (3.981,1.6115e-1) (6.31,2.1354e-1) (10,2.7926e-1)
+  }; \addlegendentry{\code{wald.\_orig.} (fibre)}
+\end{axis}
+\end{tikzpicture}
+\caption[Settling speed versus particle size for the nine laws]{Settling speed $w$ versus particle size in surface seawater ($\theta = \SI{10}{\degreeCelsius}$,
+$S_P = 35$, $z = \SI{0}{m}$; $\rho_w = \SI{1026.95}{kg\,m^{-3}}$, $\nu = \SI{1.3606e-6}{m^2\,s^{-1}}$),
+evaluated directly from \srcfile{api/seawater.py}. (a) Mineral particles ($\rho_p = \SI{2650}{kg\,m^{-3}}$):
+\code{dietrich1982} uses natural sand ($\mathrm{CSF} = 0.7$, $P = 3.5$), and \code{maggi2013} shows a
+porous mineral floc ($l_p = \SI{1}{\micro\metre}$, $\delta_f = 2.4$, $\gamma_f = -0.01$). (b) PET
+microplastics ($\rho_p = \SI{1380}{kg\,m^{-3}}$): fragments have axes $a : b : c = 2 : 1 : 0.5$
+($\mathrm{CSF} = 0.354$, $P = 2.5$), and fibres have $a = 20 c$, $b = c$ ($\mathrm{CSF} = 0.224$) plotted
+against fibre diameter $c$. At small sizes, sinking fragments of \code{waldschlager2019\_original}
+(\cref{eq:col-wald-eq10}) and the fibres of both variants do not approach Stokes' law.}
+\label{fig:col-law-curves}
+\end{figure}
+
+\subsection{Neutral depth, step limit, invalid samples, and layer crossings}\label{sec:col-buoy-neutral}
+
+Near a neutral depth $z_n$ where $\rho_w(z_n) = \rho_p$, a particle sinks from above $z_n$ and rises from
+below. Because \code{w\_sink} is evaluated once at step start $z_k$ and held over the outer step $\dt$,
+depth evolution in still water obeys explicit Euler relaxation,
+$z_{k+1} - z_n \approx (1 - \lambda\lvert\dt\rvert)(z_k - z_n)$, with linear rate
+$\lambda = \lvert\dd w_{\text{sink}}/\dd z\rvert_{z_n}$. In the Stokes regime,
+\begin{equation}\label{eq:col-neutral-lambda}
+  \lambda = \frac{\dd\rho_w}{\dd z}\,\frac{g\,d^2}{18\,\mu_{\text{sw}}}.
+\end{equation}
+Convergence to $z_n$ is monotone for $\lambda\lvert\dt\rvert \le 1$, damped oscillatory for
+$1 < \lambda\lvert\dt\rvert < 2$, constant-amplitude oscillatory at $\lambda\lvert\dt\rvert = 2$, and
+divergent (until bounded by the density profile or column boundaries) for $\lambda\lvert\dt\rvert > 2$.
+For Stokes spheres at $\mu_{\text{sw}} = \SI{1.5e-3}{kg\,m^{-1}\,s^{-1}}$, the relaxation timescale
+$1/\lambda$ falls from \SI{1.7e4}{h} ($d = \SI{0.1}{mm}$, deep compression gradient
+$\dd\rho_w/\dd z = \SI{0.0045}{kg\,m^{-4}}$) to \SI{15}{h} ($d = \SI{1}{mm}$) and \SI{0.61}{h}
+($d = \SI{5}{mm}$) in a strong pycnocline ($\SI{0.05}{kg\,m^{-4}}$). Thus only near-neutral
+particles several millimetres across in a sharp pycnocline approach $\lambda\lvert\dt\rvert = 1$ at hourly steps; this
+limit is not enforced at runtime and requires shortening \conf{numerics.dt}. In backward tracking
+(allowed only with \code{clamp\_alive} at both boundaries), Stage~2 still evaluates \code{w\_sink} at
+step start and applies $w_{\text{sink}}\,\tdir$; because forward convergence erases initial offsets and
+backward steps diverge from $z_n$, $N$ forward steps followed by $N$ backward steps retain only fraction
+$(1 - (\lambda\lvert\dt\rvert)^2)^N$ of the starting offset in linear theory.
+
+With sampled \conf{temp\_var} and \conf{salt\_var}, an invalid water sample (either field non-finite, or
+$S < 0$) sets $w_{\text{sink}} = 0.0$ for that step (ocean $w$ and $A_z$ still act), increments the 1-D
+\code{int32} trajectory counter \code{buoyancy\_invalid\_ts\_steps}, and skips the layer-crossing check.
+Below the mid-depth of a node's last wet layer the $T$ and $S$ of that layer hold, whatever the store has
+below the bed (\cref{sec:samp-modules}), so a particle settles through the lower half of the bottom layer
+at its own speed and reaches the bed. On FESOM2 meshes a layer that is wet by the mesh but has no data
+still gives an invalid sample from the deepest valid layer midpoint downward; by contrast, the HEALPix and
+FESOM~1.4 readers fill 3-D scalars downward below the deepest finite level, so columns whose $T/S$ mask is
+shallower than velocity reuse the nearest level above without setting $w_{\text{sink}} = 0$.
+
+Whenever an \code{ALIVE} particle has a valid water sample, the kernel tests
+\begin{equation}\label{eq:col-buoy-layercross}
+  \lvert w_{\text{sink}}\rvert\,\lvert\dt\rvert > c_w\,\Delta z_{\text{layer}},
+\end{equation}
+where $c_w = \conf{guard.layer\_fraction}$ (default $0.5$) and $\Delta z_{\text{layer}}$ (\code{layer\_dz})
+is the thickness of the model z-level layer holding the particle at step start. Each strict exceedance
+increments \code{buoyancy\_layer\_cross\_steps}. Both counters persist in restarts, continue accumulating
+across \code{-{}-resume} legs, and are summed in 64-bit integers in the leg summary log. Because
+\code{w\_sink} is not re-sampled inside column sub-steps, a large \code{buoyancy\_layer\_cross\_steps}
+count is reduced only by shortening \conf{numerics.dt}, never by raising $N_{\text{sub}}$. Under
+\conf{fixed\_water}, no ocean scalar is sampled and neither counter is declared.
+
+\subsection{Configuration example}\label{sec:col-buoy-cfg}
+
+The following complete configuration tracks settling PET microplastic fibres on FESOM2 using
+\code{waldschlager2019\_symmetric} with per-particle fibre diameter read from seed column~7 (the full
+option reference is in \cref{app:config}):
+
+\begin{lstlisting}[style=cfg]
+mode:
+  Fdrift2D: false
+  Fdrift3D: true
+  time_dir: 1.0
+  var_u: unod
+  var_v: vnod
+  var_w: w
+numerics:
+  dt: 3600.0
+  integrator: rk2
+  uv_interp: barycentric
+  w_interp: barycentric
+  temporal_interp: true
+mesh:
+  type: fesom2
+  meshpath: path/to/fesom.mesh.diag.nc
+data:
+  ncinput: path/to/ocean_output
+  inicloud: path/to/fibres.dat
+  output_path: tracks_fibres.zarr
+  time_averaging: mean
+  ts_convention: eos80
+time:
+  start_time_idx: 0
+  n_steps: 720
+  on_exhausted: stop
+modules:
+  buoyancy:
+    law: waldschlager2019_symmetric
+    temp_var: temp
+    salt_var: salt
+    particle:
+      a: {source: constant, value: 2.0e-3}
+      b: {source: constant, value: 1.0e-4}
+      c: {source: seed_column, column: 7}
+      rho_p: {source: constant, value: 1380.0}
+      is_fibre: {source: constant, value: 1}
+    surface_outcome: clamp_alive
+    bed_outcome: to_settled
+\end{lstlisting}
+
+\codeanchor{\fn{w\_stokes}, \fn{w\_cheng1997}, \fn{w\_cheng2009}, \fn{w\_zhiyao2008},
+\fn{w\_dietrich1982}, \fn{w\_francalanci2021}, \fn{w\_maggi2013}, \fn{w\_waldschlager2019\_symmetric},
+\fn{w\_waldschlager2019\_original}, \fn{\_wald\_guess}, \fn{\_wald\_newton} (\srcfile{api/seawater.py});
+\fn{Buoyancy}, \fn{SettlingLaw}, \fn{\_water}, \fn{\_counted}, \fn{settle\_*}, \fn{\_check\_particles},
+\fn{\_settling\_preflight}, \fn{leg\_summary} (\srcfile{modules/buoyancy.py}).}
+
+% =====================================================================
+\section{Super-Individuals and Dynamic Weights}\label{sec:col-bgc-traits}
+
+In recruitment, larval dispersal, and population-connectivity studies, a single tracked particle commonly
+represents a large cohort of organisms --- a \emph{super-individual} \citep{scheffer1995super} --- whose
+abundance decays continuously along the trajectory while the ensemble size stays fixed. The
+\conf{bgc\_traits} module (\srcfile{modules/bgc\_traits.py}, \fn{BgcTraits}, \code{version = "1"},
+\code{module\_id = 38}) tracks that per-particle weight \code{bgc\_n}, and dynamic weights in
+\conf{statistics.weights} (\srcfile{statistics/weights.py}, \srcfile{statistics/weights\_kernel.py})
+book its step-end value directly into exact fixed-point statistics.
+
+\subsection{Super-individual weight, exact decay, and mortality sources}\label{sec:col-bgc-model}
+
+The module declares a record-scope \code{float64} property \code{bgc\_n} (\code{units = "1"},
+\code{initial\_from = "seed\_weight"}, written to trajectory output and checkpoints). Before step~0 of a
+fresh run, every particle slot --- including delayed particles in \code{NOT\_RELEASED} --- is initialized
+from the fifth column of \conf{data.inicloud} if every data row carries one (strictly $> 0$, tiled across
+pulses; partial fifth columns are refused), or from \conf{n0} (default $1.0$, $> 0$) when no fifth column
+is present.
+
+At Stage~2 of every step (after activation and maximum-age expiry, before advection), each \code{ALIVE}
+particle updates its weight $N$ over $\dt_{\text{abs}} = \lvert\dt\rvert$ (\si{s}) by the exact analytical
+solution of $\dd N/\dd t = -m\,N$ for step-constant mortality rate $m \ge 0$ (\si{s^{-1}}):
+\begin{equation}\label{eq:col-bgc-decay}
+  N_{n+1} = N_n\,\exp\!\bigl(-\min(m\,\dt_{\text{abs}},\, 800.0)\bigr).
+\end{equation}
+Particles in any status other than \code{ALIVE} (\code{NOT\_RELEASED}, \code{BEACHED}, \code{SURFACED},
+\code{SETTLED}, \code{RETIRED}, \code{OUTSIDE}, \code{EXPIRED}) keep $N$ unchanged; a beached or surfaced
+particle that returns to \code{ALIVE} resumes decaying from its preserved weight. This suits organisms whose drift
+ends there; for anything that decays wherever it is (radionuclides, viruses) the total comes out too high, unless the
+outcomes at the surface and the bed are \conf{clamp\_alive}. The run warns at its start and counts such particles
+and their weight at its end. Because
+\cref{eq:col-bgc-decay} is exact for constant $m$ over each step, $N$ never turns negative and over $k$
+steps equals $N_0\exp(-\sum_{j=0}^{k-1} m_j\dt_{\text{abs}})$ to floating-point rounding. The upper cap
+at $800.0$ keeps intermediates finite without changing any output, since $\exp(-x)$ already underflows to
+$+0.0$ in \code{float64} above $x \approx 745.13$; an underflowed particle remains \code{ALIVE} with
+$N = +0.0$.
+
+Every configuration selects exactly one of three mutually exclusive mortality sources:
+\begin{enumerate}[leftmargin=1.5em]
+  \item \emph{Constant (\conf{m0}):} $m_0 \ge 0$ (\si{s^{-1}}) shared by all particles. Setting
+    \conf{m0: 0.0} leaves $N$ equal to its initial value and trajectories bit-identical to a run without
+    the module.
+  \item \emph{Per-particle log-normal trait (\conf{m0\_median} $> 0$, \conf{m0\_sigma\_ln} $\ge 0$):} at
+    each particle's release (\code{init\_particles}), \fn{bgc\_draw\_m0} draws one standard normal variate
+    $Z$ from stream \code{"init\_draw": 0} of module~38 keyed by
+    $(\text{seed}, \text{real\_id}, \text{pid}, \max(g_{\text{rel}}, 0))$ and stores
+    \begin{equation}\label{eq:col-bgc-draw}
+      m_{0,p} = m_{0,\text{med}}\,\exp(\sigma_{\ln}\,Z)
+    \end{equation}
+    in the unwritten, checkpointed property \code{bgc\_m0} (\si{s^{-1}}). Keying by global particle id
+    and release step guarantees shard, restart, and thread invariance.
+  \item \emph{Sampled rate field (\conf{rate\_var} or \conf{rate\_stream}, with required
+    \conf{rate\_units}):} reads a time-varying mortality field from the primary dataset (\conf{rate\_var})
+    or an auxiliary stream role \code{rate} (\conf{rate\_stream}), multiplying by $1.0$ (\code{s-1}) or
+    $1/86400$ (\code{d-1}). The configured \conf{rate\_units} always governs; if the variable's NetCDF
+    \code{units} attribute names the opposite time unit (\code{s-1}, \code{1/s}, \code{s\^{}-1} versus
+    \code{d-1}, \code{1/d}, \code{day-1}, \code{1/day}, \code{d\^{}-1}), \code{kelp run} and
+    \code{kelp info} emit a \code{UserWarning} without refusing.
+\end{enumerate}
+
+In constant and drawn modes, setting \conf{q10} $\ne 1$ ($> 0$, with required \conf{t\_ref} in
+$^{\circ}$C; refused in field mode) scales $m_0$ with ambient step-start temperature $T$ ($^{\circ}$C,
+from primary \conf{temp\_var} or auxiliary \conf{temp\_stream} role \code{temp}):
+\begin{equation}\label{eq:col-bgc-q10}
+  m = m_0\,Q_{10}^{\operatorname{clip}\!\left((T - T_{\text{ref}})/10,\,-x_{\max},\,x_{\max}\right)},
+  \qquad
+  x_{\max} = \frac{700.0}{\lvert\ln Q_{10}\rvert}.
+\end{equation}
+The exponent clip $x_{\max}$ prevents overflow in $Q_{10}^x$ (for $Q_{10} = 2$, $x_{\max} \approx 1010$,
+far outside ocean temperatures). Temperature \code{units} must match the same 11 kelvin or Celsius
+spellings as \srcfile{api/seawater.py} (offset \SI{273.15}{K} or \SI{0.0}{K}; missing or other units are
+refused). Primary scalars are sampled once at step start (position, 3-D depth, and linear time blend
+matching the step-start velocity, or the single step record in discrete mode).
+Near the bed the sample ends at the last wet layer (\cref{sec:samp-modules}). Where a temperature sample
+is non-finite, or a rate-field sample is non-finite or strictly negative ($m = 0$ is valid), the kernel
+applies $m = 0$ and increments the 1-D \code{int32} trajectory counter \code{bgc\_invalid\_rate\_steps}.
+
+\subsection{Retirement and backward tracking}\label{sec:col-bgc-retire}
+
+When \conf{retire\_below} ($N_{\min} > 0$) is configured, the \code{post\_step} kernel \fn{bgc\_retire}
+tests step-start status $s_0 = \code{ALIVE}$ and strict post-decay $N < N_{\min}$ (equality stays
+\code{ALIVE}) and proposes \code{(RETIRED, MORTALITY)} (status~8, reason~7). In the status resolver's
+rank order (\cref{tab:mod-statuses}), \code{RETIRED} (rank~5) outranks \code{BEACHED}~(4),
+\code{SETTLED}~(3), and \code{SURFACED}~(2), while yielding to \code{OUTSIDE}~(7) and \code{EXPIRED}~(6).
+Consequently, a particle that beaches on the same step its weight falls below $N_{\min}$ resolves to
+\code{RETIRED} at its stranded position, freezes permanently, and stops sampling forcing fields.
+
+Because mortality is irreversible, \fn{backward\_policy()} returns \code{BackwardPolicy.FREEZE\_STATE}:
+in backward runs without \conf{retire\_below}, Stage~2 is skipped, \code{bgc\_n} stays at its initial
+value, and \code{backward\_frozen\_modules} records \code{bgc\_traits}; backward runs with
+\conf{retire\_below} are refused before output. The module writes no velocity and leaves out reproduction,
+growth, size-structured traits, and feedback onto host fields.
+
+\subsection{Dynamic statistics weights and the exact-integer argument}\label{sec:col-bgc-weights}
+
+Configuring \conf{statistics.weights} with \conf{property} and \conf{max} couples a changing per-particle
+property such as \code{bgc\_n} directly to weighted in-run statistics (\cref{ch:stats}). At load time,
+\fn{check\_weights\_\allowbreak property} requires \conf{property} to name a \code{float64}, record-scope,
+\code{restart=True} property of an active module, and \fn{\_parse\_weights} requires finite
+$M = \conf{max} \ge q = \conf{quantum} > 0$ satisfying
+\begin{equation}\label{eq:col-dyn-bound}
+  I_w = \operatorname{rint}\!\left(\frac{M}{q}\right) < 2^{53}.
+\end{equation}
+At the end of every step (after status resolution and \code{post\_resolve}), before any statistics item
+updates, \fn{quantise\_dynamic} (\srcfile{statistics/weights\_kernel.py}) refreshes the shared
+\code{int64} vector \code{RunContext.weight\_q} in place from \code{state.extras[property]}:
+\begin{equation}\label{eq:col-dyn-q}
+  q_p(g) = \operatorname{int64}\!\left(\operatorname{rint}\!\left(\frac{w_p(g)}{q}\right)\right),
+\end{equation}
+using IEEE-754 ties-to-even rounding (\fn{np.rint}).
+
+\paragraph{Why the integer sum is exact and invariant.} Because every IEEE-754 \code{float64} integer in
+$(-2^{53}, 2^{53})$ is represented without gap, \cref{eq:col-dyn-bound} guarantees that for every valid
+value $\lvert w_p\rvert \le M$, the rounded quotient $\operatorname{rint}(w_p / q)$ is an exact
+\code{float64} integer whose cast to \code{int64} is lossless. Each slot performs one correctly rounded
+division, one \fn{rint}, and one cast, so $q_p(g)$ depends solely on the bit patterns of $w_p(g)$ and $q$
+and is strictly identical across Numba thread counts, particle shards, and resumed legs. Signed weights
+and $q_p = 0$ (such as an underflowed \code{bgc\_n}) are accepted without the static refusal on non-zero
+weights rounding to zero. Because every slot holds its initial weight from step~0 and a weighted
+\code{budget} item sums every status at each sampled step end, mortality loss closes identically in
+integer quanta:
+\begin{equation}\label{eq:col-bgc-closure}
+  \text{removed quanta}(g) = \sum_{p=0}^{P-1} q_p^{\text{setup}} - \sum_{s} W_s(g).
+\end{equation}
+
+Start values (the seed weight column, property \code{initial}, or restart array) are checked for
+finiteness and $\lvert w_p\rvert \le M$ before output (\fn{check\_start\_values}); during the run, any
+non-finite value or $\lvert w_p\rvert > M$ aborts the step with a \code{ValueError} naming the smallest
+failing global particle index (thread-invariant), the step, and the failing count while leaving earlier
+checkpoints intact. The \code{int64} overflow check (\cref{sec:stats-memory}) uses the
+configuration-fixed headroom term $\text{wt} = \max(1, I_w)$ from \fn{DynamicWeights.max\_term} --- never
+the live or initial values --- so every leg, shard, and job computes the same bound. For example, for
+$10^7$ particles over $8760$ hourly steps with $M = 10^6$, a weighted \code{budget} admits
+$\text{wt} \le \num{105289635}$ ($q \ge 0.0095$), whereas a weighted \code{sums} item on $z$ (default
+$i_{\max} = 6000$) admits $\text{wt} \le \num{17548}$ ($q \ge 57$).
+
+Every point-in-time and flux item (\code{counts}, \code{failures}, \code{snapshots}, \code{budget},
+\code{crossings}, \code{horizon\_\allowbreak crossings}, \code{face\_\allowbreak transports}, \code{sums}, and
+\code{age\_\allowbreak moments} when no module statuses 6--8 are declared) accepts \conf{weighted: true} with
+dynamic weights. The three interval items --- \code{regions}, \code{field\_events}, and
+\code{field\_\allowbreak excursions} --- refuse \conf{weighted: true} with \conf{property}, because an
+interval booked at its exit has no single well-defined weight when weight evolves during the stay. Under
+\conf{numerics.\allowbreak output\_float32: true}, trajectory records store \code{bgc\_n} in \code{float32},
+whereas statistics always quantise from the \code{float64} state. The compatibility record stores only the
+static tuple \code{\{property, quantum, max, units, particles\}} so resumed legs stay compatible; merges
+refuse mixing static and dynamic stores or differing \conf{property}/\conf{max}, while
+\fn{compare\_\allowbreak statistics} compares \conf{property} and ignores \conf{max}.
+
+\subsection{Configuration example}\label{sec:col-bgc-cfg}
+
+Adapted from \srcfile{examples/config\_bgc\_traits.yaml}, the following configuration tracks 3-D larvae
+with drawn $Q_{10}$-scaled mortality, retirement below 1\,000 larvae, and a weighted monthly budget:
+
+\begin{lstlisting}[style=cfg]
+mode:
+  Fdrift2D: false
+  Fdrift3D: true
+  time_dir: 1.0
+  var_u: unod
+  var_v: vnod
+  var_w: w
+  var_eta: ssh
+numerics:
+  dt: 3600.0
+  integrator: rk2
+  uv_interp: barycentric
+  w_interp: barycentric
+  temporal_interp: true
+  output_freq: 24
+mesh:
+  type: fesom2
+  meshpath: path/to/fesom.mesh.diag.nc
+  rotation: fesom2
+data:
+  ncinput: path/to/fesom2_output
+  inicloud: path/to/larvae.dat
+  output_path: tracks_larvae.zarr
+  time_averaging: mean
+time:
+  start_time_idx: 0
+  n_steps: 720
+  on_exhausted: stop
+modules:
+  bgc_traits:
+    m0_median: 1.1574e-6
+    m0_sigma_ln: 0.5
+    q10: 2.0
+    t_ref: 10.0
+    temp_var: temp
+    retire_below: 1000.0
+statistics:
+  output_path: larvae_statistics.zarr
+  weights:
+    property: bgc_n
+    quantum: 1.0
+    max: 1.0e+6
+    units: larvae
+  windows:
+    month: {every: 1M}
+  items:
+    - name: survivors
+      type: budget
+      by: [window]
+      window: month
+      weighted: true
+\end{lstlisting}
+
+\codeanchor{\fn{BgcTraits}, \fn{bgc\_draw\_m0}, \fn{bgc\_decay\_plain}, \fn{bgc\_decay\_q10},
+\fn{bgc\_decay\_field}, \fn{bgc\_retire} (\srcfile{modules/bgc\_traits.py}); \fn{DynamicWeights},
+\fn{check\_start\_values}, \fn{failing\_value}, \fn{merged\_record} (\srcfile{statistics/weights.py});
+\fn{quantise\_dynamic} (\srcfile{statistics/weights\_kernel.py}); \fn{\_parse\_weights},
+\fn{check\_weights\_property} (\srcfile{statistics/config.py}).}
+
+% =====================================================================
+\section{Algal Biofouling of Microplastic Spheres}\label{sec:col-biofouling}
+
+Buoyant plastic spheres ($\rho_{\text{pl}} < \rho_w$) float until algal colonization raises their bulk
+density above seawater, after which they sink into darker, colder waters where grazing and respiration
+erode the biofilm and can restore buoyancy. The \conf{biofouling} module
+(\srcfile{modules/biofouling.py}, \fn{Biofouling}, \code{version = "1"}, \code{module\_id = 39})
+implements the biofilm model of \citet{kooi2017ups} in the 3-D host-model forcing formulation of
+\citet{lobelle2021global} and \citet{fischer2022modelling}. It carries four record-scope \code{float64}
+properties --- attached algal cell density \code{bf\_a} ($A$, \si{cells\,m^{-2}} of clean plastic area),
+fouled radius \code{bf\_r\_tot} (\si{m}), fouled bulk density \code{bf\_rho\_tot} (\si{kg\,m^{-3}}), and
+settling speed \code{bf\_w} (\si{m\,s^{-1}}, positive down, initialized to \SI{0.0}{m\,s^{-1}} at release)
+--- plus three 1-D \code{int32} trajectory counters (\SI{44}{B} per particle in total, all checkpointed).
+
+\subsection{Biofilm geometry, encounter kernel, and growth}\label{sec:col-bf-model}
+
+Treating the biofilm as a uniform spherical shell of density $\rho_{\text{bf}}$ (default
+\SI{1388}{kg\,m^{-3}}, \citealp{kooi2017ups}; \citealp{fischer2022modelling} used \SI{1170}{kg\,m^{-3}})
+and single-cell volume $v_a$ (default \SI{2.0e-16}{m^3}, cell radius
+$r_a = (3 v_a / (4\pi))^{1/3} = \SI{3.628}{\micro\metre}$) around a clean sphere of radius
+$r_{\text{pl}} \in [10^{-7}, 10^{-3}]\,\si{m}$, surface area $\theta = 4\pi r_{\text{pl}}^2$, and density
+$\rho_{\text{pl}} \in (0, 2000]\,\si{kg\,m^{-3}}$, \citet[Eqs.~5--10]{kooi2017ups} reduce via the
+biofilm-to-plastic volume ratio $\phi$ to (\fn{biofilm\_geometry}):
+\begin{equation}\label{eq:col-bf-geom}
+  \phi = \frac{3\,v_a\,A}{r_{\text{pl}}}, \qquad
+  r_{\text{tot}} = r_{\text{pl}}\,(1 + \phi)^{1/3}, \qquad
+  \rho_{\text{tot}} = \frac{\rho_{\text{pl}} + \phi\,\rho_{\text{bf}}}{1 + \phi}.
+\end{equation}
+The settling velocity $w(r_{\text{tot}}, \rho_{\text{tot}}, \rho_w, \nu)$ is evaluated at diameter
+$d = 2 r_{\text{tot}}$ and excess density $\delta = (\rho_{\text{tot}} - \rho_w)/\rho_w$ using
+\code{dietrich1982} (default, sphere $\mathrm{CSF} = 1, P = 6$, matching \citealp{kooi2017ups} Eqs.~2--4
+with Dietrich's exact low-$\mathrm{Re}$ coefficient $1/5832$), \code{stokes}, or \code{cheng2009}
+(\cref{sec:col-buoy-laws}).
+
+With temperature $T$ ($^{\circ}$C), salinity $S$, ambient algae concentration $c$, and (under
+\code{growth: npp}) primary production $\mathrm{NPP}$ and growth denominator $D$ sampled once at step
+start and held over the outer step, $A$ obeys \citet[Eqs.~11, 14--15]{kooi2017ups}:
+\begin{align}
+  \frac{\dd A}{\dd t} &= C(A) + \lambda A, \qquad
+  \lambda = \mu_A - \left(m_a + r_{20}\,Q_{10}^{(T - 20)/10}\right), \label{eq:col-bf-ode}\\
+  C(A) &= \frac{\varepsilon\,\beta_A(r_{\text{tot}}, u_{\text{set}})\,A_A}{\theta}, \qquad
+  D_x = \frac{k_B\,(T + 273.16)}{6\pi\,\mu_{\text{sw}}\,r_x}, \label{eq:col-bf-coll}\\
+  \beta_A &= 4\pi\,(D_{\text{pl}} + D_a)(r_{\text{tot}} + r_a)
+    + \tfrac{1}{2}\pi\,r_{\text{tot}}^2\,u_{\text{set}}
+    + 1.3\,\gamma\,(r_{\text{tot}} + r_a)^3, \label{eq:col-bf-beta}
+\end{align}
+where $k_B = \SI{1.380649e-23}{J\,K^{-1}}$ is the Boltzmann constant (\fn{K\_BOLTZMANN}),
+$\mu_{\text{sw}} = \nu\rho_w$ (\si{kg\,m^{-1}\,s^{-1}}), $\varepsilon = \conf{collision\_eff} \in [0, 1]$, $\gamma$ (\si{s^{-1}},
+default \SI{2.0}{s^{-1}}) is advective shear, $m_a$ (default \SI{0.39}{d^{-1}}) is grazing loss,
+$r_{20}$ (default \SI{0.1}{d^{-1}}) and $Q_{10}$ (default $2.0$) control respiration, and the
+\SI{273.16}{K} offset in $D_x$ follows \citet{lobelle2021global} and \citet{fischer2022modelling}. The
+three terms of $\beta_A$ (\si{m^3\,s^{-1}}) represent Brownian motion, differential settling at relative
+speed $u_{\text{set}}$, and shear encounter.
+
+Ambient concentration $c$ (converted to \si{mmol\,m^{-3}} and clipped to $\max(c, 0)$) maps to ambient
+cell density $A_A$ (\si{cells\,m^{-3}}) by \conf{basis} \citep{mendendeuer2000carbon,kooi2017ups,lobelle2021global}:
+$A_A = c\cdot(12.011 / \num{2726e-9}) \approx \num{4.4060895e6}\,c$ for \code{carbon} (default), or
+$c\cdot(14.007 / \num{356.04e-9}) \approx \num{3.9341085e7}\,c$ for \code{nitrogen}. Attached algal growth
+$\mu_A$ (\si{s^{-1}}) comes from one of two modes:
+\begin{itemize}[leftmargin=1.5em]
+  \item \emph{Host-model primary production (\code{growth: npp}, default;
+    \citealp{lobelle2021global,fischer2022modelling}):} $\mu_A = \operatorname{clip}(\mathrm{NPP}/D,\, 0,\,
+    \mu_{\max})$ where $D > 0$, else $0$, capped at $\mu_{\max}$ (default \SI{1.85}{d^{-1}},
+    \citealp{bernard2012validation}). The denominator $D$ defaults to the \code{algae} field or reads a
+    separate \code{npp\_denom} field (for instance, diatom collision with total-phytoplankton growth rate
+    as in \citealp{fischer2022modelling}, or summed REcoM variables on \conf{bgc\_stream},
+    \citealp{gurses2023ocean}); pairing total NPP with a single phytoplankton group without setting
+    \code{npp\_denom} overstates $\mu_A$.
+  \item \emph{Collision-only fallback (\code{growth: none}):} no production field is read and $\mu_A = 0$;
+    biofilm increases by collision alone and decays by grazing and respiration.
+\end{itemize}
+
+\subsection{Exponential sub-steps, surface held rule, and outer-step coupling}\label{sec:col-bf-num}
+
+Over each outer step $\dt_{\text{abs}} = \lvert\dt\rvert$, \fn{Biofouling.preflight} sets the integer
+sub-step count $n_{\text{ode}} = \max\bigl(1, \lceil\dt_{\text{abs}} / \dt_{\text{ode}}\rceil\bigr)
+\le 2^{31}$ (default $\dt_{\text{ode}} = \SI{3600}{s}$) and uniform sub-step $h = \dt_{\text{abs}}/n_{\text{ode}}$.
+Within \fn{ops.fori\_loop}, each sub-step evaluates $(r_{\text{tot}}, \rho_{\text{tot}}, w)$ and $C(A_j)$
+at the sub-step start and integrates the linear growth--loss term $\lambda A$ exactly with an exponential
+Euler (integrating-factor) step (\fn{biofilm\_substep}):
+\begin{equation}\label{eq:col-bf-exp}
+  x = \lambda h, \qquad
+  A_{j+1} = A_j\,\exp\bigl(\min(x, 30)\bigr) + C(A_j)\,h\,\varphi_1(x),
+\end{equation}
+where $\varphi_1(x) = (e^x - 1)/x$ is evaluated without cancellation in three branches on
+$x_c = \min(x, 30)$ (\fn{phi1}):
+\begin{equation}\label{eq:col-bf-phi1}
+  \varphi_1(x) =
+  \begin{cases}
+    1 + \tfrac{1}{2}x_c & \text{if } \lvert x_c\rvert < 10^{-8},\\[3pt]
+    \dfrac{2\tanh(x_c/2)}{(1 - \tanh(x_c/2))\,x_c} & \text{if } 10^{-8} \le \lvert x_c\rvert \le 0.5,\\[6pt]
+    \dfrac{\exp(x_c) - 1}{x_c} & \text{if } \lvert x_c\rvert > 0.5.
+  \end{cases}
+\end{equation}
+After $n_{\text{ode}}$ sub-steps, \code{bf\_r\_tot}, \code{bf\_rho\_tot}, and \code{bf\_w} are recomputed
+from the final $A_{n_{\text{ode}}}$, and \code{bf\_w} enters the vertical column step. \Cref{fig:col-bf-step} diagrams the
+complete per-step flow including invalid-sample branches.
+
+Because \cref{eq:col-bf-exp} integrates $\lambda A$ analytically, $A_{j+1} \ge 0$ unconditionally for all
+$h > 0$ (unlike explicit Euler, which turns negative for $h > 1/\text{loss} \approx \SI{2}{d}$ at
+\SI{20}{\degreeCelsius}), and it is exact whenever $C$ and $\lambda$ are constant. Only the collision
+feedback $\dd C/\dd A$ is explicit, imposing a stability bound $h < 2/(\kappa c)$. With the default
+parameters, $\kappa \le \SI{8.2e-6}{s^{-1}}$ per \si{mmol\,C\,m^{-3}} for radii in
+$[10^{-7}, 10^{-3}]\,\si{m}$, temperatures from $-2$ to \SI{30}{\degreeCelsius} and salinities from $0$ to
+$42$ (largest for the smallest sphere in the warmest and freshest water), which allows $h$ up to about
+\SI{6.7}{h} at \SI{10}{mmol\,C\,m^{-3}} and \SI{1.3}{h} at \SI{50}{mmol\,C\,m^{-3}}. The default
+$\dt_{\text{ode}} = \SI{3600}{s}$ stays inside this range and reproduces high-resolution
+sinking onsets within about \SI{2}{min} over \SI{27}{d}.
+
+\paragraph{Surface held rule and boundary outcomes.} A floating plastic sphere must remain \code{ALIVE}
+at the sea surface so Stage~2 keeps accumulating biofilm until $\rho_{\text{tot}} > \rho_w$;
+\conf{surface\_outcome: to\_surfaced} is therefore refused and only \code{clamp\_alive} is accepted. When
+a particle starts a step at or above the top interface ($z \le z_{\text{top}}$) and its instantaneous
+sub-step velocity is upward ($w < 0$), the kernel sets $u_{\text{set}} = 0$ in \cref{eq:col-bf-beta}
+\citep{lobelle2021global,fischer2022modelling}: a sphere held motionless against the surface does not
+sweep up algae by rising through water, though Brownian and shear encounters continue. Once
+$w \ge 0$ (or whenever $z > z_{\text{top}}$), $u_{\text{set}} = \lvert w\rvert$ is restored. Omitting
+this held rule causes a clean LDPE sphere of \SI{1}{mm} radius at \SI{25}{\degreeCelsius} and
+\SI{1}{mmol\,C\,m^{-3}} to sink in \SI{14.94}{d} instead of \SI{27.45}{d}. At the bed, \code{clamp\_alive}
+keeps particles \code{ALIVE} and able to defoul and re-float \citep{kreczak2021subsurface}, while
+\code{to\_settled} and \code{to\_retired} freeze or terminate them at $z_{\text{bot}}$.
+
+\paragraph{Outer-step biofilm--depth coupling.} In a stratified water column, holding step-start $(T, S, c,
+\mathrm{NPP})$ and end-of-step \code{bf\_w} constant over the outer step $\dt$ introduces a splitting
+error that column sub-stepping $N_{\text{sub}}$ does not reduce. In an idealised column with a \SI{100}{m}
+euphotic zone (\SI{1}{mmol\,C\,m^{-3}}, $\mu_A = \SI{0.8}{d^{-1}}$, LDPE), relative error of the first
+dive's amplitude below the euphotic zone ($z_{\max} - z_{\text{eu}}$) and duration below $z_{\text{eu}}$
+against a \SI{60}{s} reference reaches $23.7\%$ / $9.09\%$ at $\dt = \SI{3600}{s}$ and $5.73\%$ /
+$1.30\%$ at $\dt = \SI{600}{s}$ for $r_{\text{pl}} = \SI{1}{mm}$, dropping to $0.04\%$ / $-0.26\%$ at
+$\dt = \SI{120}{s}$, whereas $r_{\text{pl}} = \SI{0.1}{mm}$ stays within $0.91\%$ / $0.44\%$ at
+\SI{600}{s} and $r_{\text{pl}} = \SI{10}{\micro\metre}$ within $0.70\%$ / $0.60\%$ at \SI{3600}{s}.
+Preflight therefore emits an advisory \fn{OuterGuard("biofilm-depth coupling")} whenever $\lvert\dt\rvert$
+exceeds \SI{120}{s} ($r_{\text{pl}} > \SI{e-4}{m}$), \SI{600}{s} ($\SI{e-5}{m} < r_{\text{pl}} \le
+\SI{e-4}{m}$), or \SI{3600}{s} ($r_{\text{pl}} \le \SI{e-5}{m}$).
+
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}[node distance=5mm and 8mm]
+  \node[flowbox,text width=64mm] (samp)
+    {Stage 2 step-start sample (\code{ALIVE})\\{\scriptsize primary $T, S$; primary or \conf{bgc\_stream} $c, \mathrm{NPP}, D$}};
+  \node[flowbox,text width=64mm,below=of samp] (ts)
+    {Check \fn{ts\_valid} ($T, S$ finite, $S \ge 0$)\\{\scriptsize compute $(\rho_w, \nu, \mu_{\text{sw}})$ at $(T, S, z)$}};
+  \node[flowbox,text width=64mm,fill=kelp!10,draw=kelp!75!black,below=of ts] (ode)
+    {Loop $j = 0, \dots, n_{\text{ode}} - 1$ ($h = |\dt|/n_{\text{ode}}$)\\{\scriptsize $(r_{\text{tot}}, \rho_{\text{tot}}, w)$;\; $u_{\text{set}} = 0$ if $z \le z_{\text{top}} \land w < 0$;\\$A \leftarrow A e^{\min(\lambda h, 30)} + C h \varphi_1(\lambda h)$}};
+  \node[flowbox,text width=64mm,below=of ode] (fin)
+    {Recompute $(\code{bf\_r\_tot}, \code{bf\_rho\_tot}, \code{bf\_w})$\\{\scriptsize count \code{bf\_layer\_cross\_steps} if $|\code{bf\_w}||\dt| > c_w\Delta z$}};
+  \node[flowbox,text width=64mm,fill=laggreen!12,draw=laggreen!75!black,below=of fin] (col)
+    {Vertical column step\\{\scriptsize hold \code{bf\_w} over $N_{\text{sub}}$ sub-steps; \code{clamp\_alive} at $z_{\text{top}}$}};
+
+  \node[sidebox,text width=52mm,right=12mm of ts,yshift=7mm] (badts)
+    {\textbf{Invalid $T$ or $S$:}\\keep $(\code{bf\_a}, \code{bf\_r\_tot}, \code{bf\_rho\_tot})$ unchanged; set $\code{bf\_w} = 0$; increment \code{bf\_invalid\_ts\_steps} only.};
+  \node[sidebox,text width=52mm,right=12mm of ode,yshift=-4mm] (badbgc)
+    {\textbf{Valid $T, S$; invalid BGC:}\\set $A_A = 0$, $\mu_A = 0$ (decay only); increment \code{bf\_invalid\_bgc\_steps}; compute \code{bf\_w} and test layer crossing.};
+
+  \draw[flowarrow] (samp) -- (ts);
+  \draw[flowarrow] (ts) -- node[right,font=\scriptsize]{valid} (ode);
+  \draw[flowarrow] (ode) -- (fin);
+  \draw[flowarrow] (fin) -- (col);
+  \draw[flowarrow,dashed,lagelem!80!black] (ts.east) -- node[above,font=\scriptsize]{invalid} (ts.east -| badts.west);
+  \draw[flowarrow,dashed,lagelem!80!black] (badts.east) -- ++(4mm,0) |- (col.east);
+  \draw[flowarrow,dotted,lagelem!80!black] (ode.east) -- (ode.east -| badbgc.west);
+\end{tikzpicture}
+\caption[One outer step of the biofouling module]{Per-step data flow of \conf{modules.biofouling}
+(\srcfile{modules/biofouling.py}). Step-start fields are sampled once, integrated across $n_{\text{ode}}$
+exponential biofilm sub-steps subject to the surface held rule ($z \le z_{\text{top}} \land w < 0$), and
+converted to \code{bf\_w} for the vertical column step. Side boxes show the two invalid-sample paths.}
+\label{fig:col-bf-step}
+\end{figure}
+
+\subsection{Forcing rules, invalid samples, caveats, and configuration}\label{sec:col-bf-forcing}
+
+Every forcing variable of \conf{biofouling} must carry a vertical dimension
+(\fn{PreflightContext.\allowbreak field\_has\_depth}); 2-D column integrals (such as \code{NPPd}) and
+\code{cf\_latlon} stream roles are refused before output.
+Biogeochemical units are recognised from \code{units} attributes (\code{mmol/m3}, \code{mmol m-3},
+\code{mol/m3}, \code{mol m-3} for concentrations; \code{mmol/m3/s}, \code{mol/m3/s}, \code{molC/m3/s} for
+production) or overridden explicitly via \conf{algae\_units} and \conf{npp\_units} (required for per-day
+production such as REcoM \code{mmol\_m3\_d}); members of a summed stream list must share one \code{units}
+attribute unless overridden on the stream role. Every biogeochemical role enforces a record-interval limit
+\conf{max\_bgc\_interval\_s} (default \SI{432000}{s} $= \SI{5}{d}$ plus \SI{60}{s} tolerance) on
+unshifted source timestamps via \srcfile{engine/primary\_cadence.py} or stream cadence checks (single-record
+archives are refused; monthly output requires raising \conf{max\_bgc\_interval\_s}).
+
+Invalid $T/S$ freezes $(\code{bf\_a}, \code{bf\_r\_tot}, \code{bf\_rho\_tot})$, sets $\code{bf\_w} = 0$,
+and increments only \code{bf\_invalid\_ts\_steps}. Valid $T/S$ with any non-finite \code{algae},
+\code{npp}, or \code{npp\_denom} sets $A_A = 0$ and $\mu_A = 0$ (decay only), increments
+\code{bf\_invalid\_bgc\_steps}, computes \code{bf\_w}, and still tests
+$\lvert\code{bf\_w}\rvert\,\lvert\dt\rvert > c_w\,\Delta z_{\text{layer}}$ for
+\code{bf\_layer\_cross\_steps}. Near the bed the sample ends at the last wet layer (\cref{sec:samp-modules}), for $T/S$ and for the
+biogeochemical fields alike, so the lower half of the bottom layer counts as neither. Finite negative algae or production values clip to $0$ without incrementing
+any counter. Optional \conf{guard.w\_max} adds static outer-step and (with $A_z$) sub-step layer-crossing
+warnings.
+
+\paragraph{What the biofouling model leaves out.} Open-ocean sinking--resurfacing oscillations remain an
+unobserved hypothesis, and biofilm densities above seawater have been measured mostly in coastal waters
+\citep{amaralzettler2021biofouling,fischer2022modelling}. For particles of at most \SI{100}{\micro\metre},
+\citet{benner2024why} argue that \SI{3}{\micro\metre} diatoms cannot coat micrometre spheres as a dense
+shell, so runs near \SI{0.1}{\micro\metre} lie outside the shell-geometry assumption. The module models
+monodisperse spheres (one $r_{\text{pl}}$ and $\rho_{\text{pl}}$ per run) and omits non-spherical shapes,
+fragmentation, marine-snow aggregation \citep{michels2018rapid}, explicit 3-D PAR light limitation
+\citep{kooi2017ups}, host grazing fields, and two-way biogeochemical feedback.
+
+The following configuration (adapted from \srcfile{examples/config\_biofouling.yaml}) tracks
+LDPE spheres of \SI{1}{mm} radius on FESOM2 forced by a 5-day REcoM auxiliary stream with total-phytoplankton growth
+denominator (\cref{app:config} lists all keys):
+
+\begin{lstlisting}[style=cfg]
+mode:
+  Fdrift2D: false
+  Fdrift3D: true
+  time_dir: 1.0
+  var_u: unod
+  var_v: vnod
+  var_w: w
+numerics:
+  dt: 120.0
+  integrator: rk4
+  uv_interp: barycentric
+  w_interp: barycentric
+  temporal_interp: true
+  output_freq: 30
+mesh:
+  type: fesom2
+  meshpath: path/to/fesom.mesh.diag.nc
+  rotation: fesom2
+data:
+  ncinput: path/to/ocean_output
+  inicloud: path/to/ldpe_surface.dat
+  output_path: tracks_biofouling.zarr
+  time_averaging: mean
+  ts_convention: eos80
+  aux_streams:
+    bgc:
+      reader: fesom2
+      path: path/to/bgc_output
+      time_averaging: mean
+      variables:
+        algae: DiaC
+        npp: [NPPd3D, NPPn3D]
+        npp_denom: [DiaC, PhyC]
+time:
+  start_time_idx: 0
+  n_steps: 21600
+  on_exhausted: stop
+modules:
+  biofouling:
+    r_pl: 1.0e-3
+    rho_pl: 920.0
+    law: dietrich1982
+    basis: carbon
+    growth: npp
+    bgc_stream: bgc
+    npp_denom: true
+    algae_units: mmol_m3
+    npp_units: mmol_m3_d
+    temp_var: temp
+    salt_var: salt
+    surface_outcome: clamp_alive
+    bed_outcome: to_settled
+    guard:
+      w_max: 0.05
+\end{lstlisting}
+
+\codeanchor{\fn{Biofouling}, \fn{biofilm\_geometry}, \fn{encounter\_kernel}, \fn{loss\_rate},
+\fn{phi1}, \fn{biofilm\_substep}, \fn{\_rates\_none}, \fn{\_rates\_npp}, \fn{\_finish},
+\fn{bf\_*}, \fn{bf\_w\_term}, \fn{OUTER\_STEP\_LIMITS} (\srcfile{modules/biofouling.py});
+\fn{check\_primary\_cadence} (\srcfile{engine/primary\_cadence.py}).}
+
+% =====================================================================
+\section{Nutrient-Regulated Sinking}\label{sec:col-regulated}
+
+Large diatoms and other phytoplankton regulate their buoyancy in response to ambient nutrient depletion
+\citep{richardson1995changes}. The \conf{regulated\_sinking} module
+(\srcfile{modules/\allowbreak regulated\_sinking.py}, \fn{RegulatedSinking}, \code{version = "1"},
+\code{module\_id = 40}) carries a dimensionless sinking index \code{rs\_s} ($s \in [0, 1]$, initialized to
+\conf{s0}) and its linear sinking velocity \code{rs\_w} (\si{m\,s^{-1}}, positive down, initialized at
+release to $w_{\min} + (w_{\max} - w_{\min})\,s_0$), plus two 1-D \code{int32} trajectory counters
+(\SI{24}{B} per particle, all checkpointed):
+\begin{equation}\label{eq:col-rs-w}
+  w = w_{\min} + (w_{\max} - w_{\min})\,s, \qquad w_{\min} \le w_{\max},
+\end{equation}
+where $w_{\min}$ (default \SI{0.0}{m\,d^{-1}}, negative values rise) and $w_{\max}$ (default
+\SI{1.1}{m\,d^{-1}}) are given in \si{m\,d^{-1}} and converted to \si{m\,s^{-1}}. The module does not
+read temperature, salinity, or \conf{data.ts\_convention}.
+
+\subsection{The two laws and their exact steps}\label{sec:col-rs-laws}
+
+At Stage~2 of each step, ambient dissolved inorganic nitrogen $D = \mathrm{DIN}\cdot f_{\text{DIN}}$
+(\si{mmol\,m^{-3}}) is sampled once at step start from 3-D primary \conf{din\_var} or auxiliary
+\conf{bgc\_stream} role \code{din} and held over $\dt_{\text{abs}} = \lvert\dt\rvert$. Both laws admit
+exact analytical single-step updates for constant $D$, requiring no inner ODE sub-steps and remaining
+independent of $\dt$ in constant DIN:
+\begin{enumerate}[leftmargin=1.5em]
+  \item \emph{Relaxation law (\code{law: relax}, default; \fn{rs\_relax}).} The index obeys
+    $\dd s/\dd t = (s_{\text{eq}} - s)/\tau$ with timescale $\tau > 0$ (default \SI{25}{h}, converted to
+    \si{s}) toward a Monod-form equilibrium target with half-saturation $K_N > 0$ (default
+    \SI{1.95}{mmol\,m^{-3}}, matching the growth $K_s$ of \citealp{richardson1995changes}):
+    \begin{equation}\label{eq:col-rs-relax}
+      s_{\text{eq}} = \frac{K_N}{K_N + \max(D, 0)}, \qquad
+      s_{n+1} = s_{\text{eq}} + (s_n - s_{\text{eq}})\,\exp\!\left(-\frac{\dt_{\text{abs}}}{\tau}\right).
+    \end{equation}
+    Finite negative $D$ is treated as $0$ ($s_{\text{eq}} = 1$).
+  \item \emph{Logistic law (\code{law: logistic}; \fn{rs\_logistic}).} Below the depletion threshold
+    $n_{\text{dep}} > 0$ (default \SI{0.5}{mmol\,m^{-3}}), the index obeys the logistic ODE
+    $\dd s/\dd t = s(1 - s)/\tau$ \citep[Eq.~3]{richardson1995changes}; at or above $n_{\text{dep}}$,
+    it recovers exponentially toward the positive floor $s_{\text{floor}} \in (0, 1)$ (default $1/101$)
+    with timescale $\tau_r > 0$ (default \SI{24}{h}):
+    \begin{equation}\label{eq:col-rs-logistic}
+      \begin{aligned}
+      s_+ &= \max(s_n, s_{\text{floor}}), \\
+      s_{n+1} &=
+      \begin{cases}
+        \dfrac{1}{1 + \dfrac{1 - s_+}{s_+}\exp(-\dt_{\text{abs}}/\tau)} & \text{if } D < n_{\text{dep}},\\[9pt]
+        s_{\text{floor}} + (s_+ - s_{\text{floor}})\,\exp(-\dt_{\text{abs}}/\tau_r) & \text{if } D \ge n_{\text{dep}}.
+      \end{cases}
+      \end{aligned}
+    \end{equation}
+    Starting from $s_{\text{floor}} = 1/101$ in depleted water with $\tau = \SI{25}{h}$, \cref{eq:col-rs-logistic}
+    reaches $s = 0.1$ at $\tau\ln(100/9) = \SI{60.2}{h}$ and $s = 0.5$ at $\tau\ln 100 = \SI{115.1}{h}$,
+    reproducing the $\sim\SI{62}{h}$ and \SI{115}{h} timescales reported by \citet{richardson1995changes}.
+    A release value $s_0 < s_{\text{floor}}$ (such as the default $0$) is raised to $s_{\text{floor}}$ on the
+    first step with a valid DIN sample, in depleted and in replete water.
+\end{enumerate}
+
+\subsection{Boundaries, invalid DIN, guards, caveats, and configuration}\label{sec:col-rs-detail}
+
+As in \conf{biofouling}, \conf{surface\_outcome} must be \code{clamp\_alive} (\code{to\_surfaced} is
+refused so rising cells with $w_{\min} < 0$ remain \code{ALIVE} at the surface and sink again once
+nitrate depletes), \conf{bed\_outcome} may be \code{clamp\_alive}, \code{to\_settled}, or
+\code{to\_retired}, DIN must be a 3-D field with recognised concentration units (or \conf{din\_units}),
+and \conf{max\_bgc\_interval\_s} defaults to \SI{432000}{s} (\SI{5}{d}). Near the bed the sample ends at the last wet layer (\cref{sec:samp-modules}). When DIN is non-finite, $s$ is
+held at $s_n$, $w$ is evaluated from that held index via \cref{eq:col-rs-w},
+\code{rs\_invalid\_din\_steps} increments by $1$, and \code{rs\_layer\_cross\_steps} is still tested for
+$\lvert w\rvert\,\dt_{\text{abs}} > c_w\,\Delta z_{\text{layer}}$. Because $w$ is bounded a priori by
+$w_{\text{bound}} = \max(\lvert w_{\min}\rvert, \lvert w_{\max}\rvert)$, preflight automatically emits
+outer-step and (with $A_z$) sub-step layer-crossing guards from $c_w\Delta z_{\min}/w_{\text{bound}}$
+whenever $w_{\text{bound}} > 0$ (\conf{guard.w\_max} is refused).
+
+\paragraph{Parameter-synthesis caveat and omitted processes.} \citet{richardson1995changes} fitted
+$T_s = \SI{25}{h}$ to chlorophyll loss from a tank surface layer ($W_s = \SI{0.22}{d^{-1}}$), whereas
+$w_{\max} = \SI{1.1}{m\,d^{-1}}$ was a batch-culture Stokes estimate that those authors cautioned should
+be read as a relative change; the defaults therefore synthesize two distinct quantities and should be
+calibrated per species. Furthermore, \code{rs\_w} represents a step-averaged speed rather than the
+sub-second sinking bursts observed in large centric diatoms \citep{gemmell2016dynamic}, and the module
+leaves out light-history carbohydrate ballasting \citep{white2006modeling}, cell division, grazing,
+aggregation, and feedback onto DIN.
+
+The following complete configuration tracks diatoms in a 3-D FESOM2--REcoM run with \code{law: relax}:
+
+\begin{lstlisting}[style=cfg]
+mode:
+  Fdrift2D: false
+  Fdrift3D: true
+  time_dir: 1.0
+  var_u: unod
+  var_v: vnod
+  var_w: w
+numerics:
+  dt: 3600.0
+  integrator: rk2
+  uv_interp: barycentric
+  w_interp: barycentric
+  temporal_interp: true
+mesh:
+  type: fesom2
+  meshpath: path/to/fesom.mesh.diag.nc
+data:
+  ncinput: path/to/ocean_bgc_output
+  inicloud: path/to/diatoms.dat
+  output_path: tracks_diatoms.zarr
+  time_averaging: mean
+time:
+  start_time_idx: 0
+  n_steps: 720
+  on_exhausted: stop
+modules:
+  regulated_sinking:
+    law: relax
+    w_min: 0.0
+    w_max: 1.1
+    tau: 25.0
+    k_n: 1.95
+    s0: 0.0
+    din_var: DIN
+    surface_outcome: clamp_alive
+    bed_outcome: to_retired
+\end{lstlisting}
+
+\codeanchor{\fn{RegulatedSinking}, \fn{rs\_relax}, \fn{rs\_logistic}, \fn{rs\_w\_term}, \fn{\_finish}
+(\srcfile{modules/regulated\_sinking.py}); \fn{check\_primary\_cadence}
+(\srcfile{engine/primary\_cadence.py}).}
+
+% =====================================================================
+\section{Scope, Compatibility, and Approximations}\label{sec:col-limits}
+
+\Cref{tab:col-compat} collects the supported meshes, dimensions, integrators, forcing options, backward
+policies, and module-pair rules enforced by \srcfile{engine/capabilities.py},
+\srcfile{engine/resources.py}, and \srcfile{engine/registry.py}. All four modules refuse \conf{rk45} and
+3-D NEMO C-grid (\code{mesh.nemo\_grid: cgrid}). Reading any primary passive scalar refuses
+\conf{numerics.\allowbreak temporal\_reconstruction: pchip}, NEMO C-grid, and HEALPix \code{pixel}
+geometry; reading an auxiliary stream refuses \conf{time.\allowbreak on\_exhausted: cycle}. In 2-D runs and on
+FESOM-C sigma meshes, \conf{biofouling}, \conf{regulated\_\allowbreak sinking}, and \conf{buoyancy} with a settling
+law are refused by the capability rows.
+
+Two sets of pair rules in \fn{PAIR\_RULES} (\srcfile{engine/resources.py}) enforce physical exclusivity:
+\conf{biofouling} and \conf{regulated\_sinking} are both refused alongside \conf{modules.oil}
+(\code{oil\_biofouling}, \code{oil\_regulated}) and alongside any other writer of \code{velocity.vertical}
+--- namely \conf{buoyancy}, \conf{dvm}, and each other (\code{vertical\_biofouling},
+\code{vertical\_regulated}) --- because each computes the complete vertical velocity of its particle from
+its own internal state. By contrast, \conf{bgc\_traits} writes no velocity and combines freely with
+\conf{buoyancy}, \conf{dvm}, \conf{biofouling}, \conf{regulated\_sinking}, \conf{sea\_ice},
+\conf{windage}, and \conf{stokes}, but not with \conf{oil} (both start a property from the seed file's one
+weight column); \conf{biofouling} and \conf{regulated\_sinking} also combine with
+horizontal \code{velocity\_add} modules (\conf{windage}, \conf{stokes}) within their common 3-D z-level
+scope.
+
+\begin{table}[htbp]
+\centering
+\caption{Run scope, forcing compatibility, backward policy, state size, and exclusions of the four
+water-column modules (\srcfile{engine/capabilities.py}, \srcfile{engine/resources.py}).}
+\label{tab:col-compat}
+\footnotesize
+\begin{tabularx}{\linewidth}{@{}>{\raggedright\arraybackslash}p{0.16\linewidth}>{\raggedright\arraybackslash}p{0.20\linewidth}>{\raggedright\arraybackslash}p{0.19\linewidth}>{\raggedright\arraybackslash}p{0.20\linewidth}>{\raggedright\arraybackslash}X@{}}
+\toprule
+Property & \code{buoyancy} (\conf{law}) & \code{bgc\_traits} & \code{biofouling} & \code{regulated\_}\allowbreak\code{sinking} \\
+\midrule
+Dimensions & 3-D z-level only & 2-D and 3-D z-level & 3-D z-level only & 3-D z-level only \\
+Meshes & FESOM2, FESOM~1.4, HEALPix (\code{dual}; \code{pixel} if \conf{fixed\_water}) & FESOM2, FESOM~1.4, HEALPix \code{dual}, 2-D NEMO T-point, 2-D FESOM-C; without a primary scalar also HEALPix \code{pixel} and 2-D NEMO C-grid & FESOM2, FESOM~1.4, HEALPix \code{dual} & FESOM2, FESOM~1.4, HEALPix \code{dual} \\
+Refused setups & 2-D, sigma, \code{rk45}, NEMO C-grid 3-D, \code{pchip} (if sampled) & sigma, \code{rk45}, NEMO C-grid 3-D; with a primary scalar also \code{pchip}, \code{pixel}, NEMO C-grid 2-D & 2-D, sigma, \code{rk45}, NEMO C-grid 3-D, \code{pchip}, \code{pixel}, 2-D fields & 2-D, sigma, \code{rk45}, NEMO C-grid 3-D, \code{pchip} (primary), \code{pixel}, 2-D fields \\
+\conf{on\_exhausted:}\allowbreak\code{ cycle} & Allowed & Allowed (refused with aux stream) & Primary only (seam checked); refused with \conf{bgc\_stream} & Primary only (seam checked); refused with \conf{bgc\_stream} \\
+Backward (\code{time\_dir} $<0$) & Allowed only if both outcomes \code{clamp\_alive} & \code{FREEZE\_STATE} (refused with \conf{retire\_below}) & Refused & Refused \\
+\fn{reads\_ts\_}\allowbreak\fn{convention} & \code{True} & \code{False} & \code{True} & \code{False} \\
+State / particle & \SI{8}{B} $+$ \SI{8}{B}/seed col $+$ \SI{8}{B} counters (if sampled) & \SI{8}{B} (\code{bgc\_n}) $+$ \SI{8}{B} (drawn) $+$ \SI{4}{B} (sampled) & \SI{44}{B} (4 \code{float64}, 3 \code{int32}) & \SI{24}{B} (2 \code{float64}, 2 \code{int32}) \\
+Pair exclusions & \code{oil}, \code{biofouling}, \code{regulated\_}\allowbreak\code{sinking} & \code{oil} (one seed weight column) & \code{oil}, \code{buoyancy}, \code{dvm}, \code{regulated\_}\allowbreak\code{sinking} & \code{oil}, \code{buoyancy}, \code{dvm}, \code{biofouling} \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\paragraph{Exactness versus approximation.} Across all four modules, the single-step updates of
+\conf{bgc\_traits} (\cref{eq:col-bgc-decay}), \conf{regulated\_sinking}
+(\cref{eq:col-rs-relax,eq:col-rs-logistic}), and the linear part of \conf{biofouling}
+(\cref{eq:col-bf-exp}) are analytically exact whenever the step-start ambient fields remain constant over
+$\dt$ (and collision rate $C$ is constant in \conf{biofouling}), and dynamic fixed-point weights
+(\cref{eq:col-dyn-q}) preserve exact integer arithmetic across threads, shards, and restarts. The
+principal numerical approximation shared by all four modules is \emph{step-start operator splitting}:
+ambient ocean and biogeochemical fields are sampled once at $(x_n, y_n, z_n, t_n)$ and held constant over
+the outer step $\dt$ while advection and vertical column sub-steps move the particle. When particles cross
+sharp vertical gradients (pycnoclines, euphotic-zone bases, or nutriclines), accuracy is controlled by
+shortening \conf{numerics.dt} --- monitored directly by the \code{*\_layer\_cross\_steps} counters and
+the \code{biofilm-depth coupling} guard --- rather than by increasing vertical column sub-steps $N_{\text{sub}}$.
+
+\codeanchor{\fn{ROWS}, \fn{check\_capabilities} (\srcfile{engine/capabilities.py}); \fn{PAIR\_RULES},
+\fn{check\_pair\_rules} (\srcfile{engine/resources.py}); \fn{resolve\_modules}
+(\srcfile{engine/registry.py}).}
+
+% =====================================================================
+\section{Verification and Validation}\label{sec:col-validation}
+
+Every component in this chapter is verified against independent NumPy references, published check values,
+and analytical solutions across dedicated test suites; we report only numbers explicitly asserted by
+those tests.
+
+\paragraph{Seawater state.}
+In \srcfile{tests/test\_seawater.py}, \fn{test\_sigma2\_\allowbreak bits\_unchanged} and
+\fn{test\_eos\_\allowbreak uses\_the\_library} verify that sharing \fn{pot\_enthalpy} and \fn{specvol\_poly} with \srcfile{statistics/eos.py} preserves
+all $1006$ pinned bit patterns of \code{sigma2} and the SHA-256 digests over $10^5$ random draws across
+both conventions, both compiled and in NumPy. \fn{test\_roquet\_check\_value} reproduces the published
+check value $v = \SI{9.732819628e-4}{m^3\,kg^{-1}}$ at $S_A = \SI{30}{g\,kg^{-1}}$,
+$\Theta = \SI{10}{\degreeCelsius}$, and $p = \SI{1000}{dbar}$ \citep[Appendix~C.3]{roquet2015accurate}
+to $\le 5\times 10^{-14}$. \fn{test\_viscosity} confirms pure-water
+$\mu_w(\SI{20}{\degreeCelsius}) = \SI{1.00176187e-3}{kg\,m^{-1}\,s^{-1}}$ and surface seawater $\nu$ at
+\SI{0}{\degreeCelsius} (\SI{1.853708e-6}{m^2\,s^{-1}}) and \SI{30}{\degreeCelsius}
+(\SI{8.424501e-7}{m^2\,s^{-1}}) to $4.5\times 10^{-16}$ relative. \fn{test\_theta\_from\_ct} bounds the
+two-iteration error at \SI{4.3942e-3}{K} over
+$[-2.5, 40]\,^{\circ}\text{C} \times [0, 42]\,\si{g\,kg^{-1}}$ and the brackish viscosity error at
+$4.48\times 10^{-5}$; \fn{test\_conventions\_agree} confirms bit-identical $\rho_w$ across 200 states
+and $\nu$ agreement within $4.33\times 10^{-5}$. Compiled Numba kernels match the Python reference within
+$10^{-12}$ relative (\fn{test\_seawater\_\allowbreak registered\_\allowbreak and\_\allowbreak eos\_\allowbreak in\_one\_process}).
+
+\paragraph{Nine settling laws.}
+In \srcfile{tests/test\_seawater\_laws.py}, \fn{test\_conformance} verifies all nine laws, $d_n$,
+$\mathrm{CSF}$, and $(\rho_w, \nu)$ across $10^4$ random particles in both Python and compiled Numba
+within $10^{-12}$ relative of an independent NumPy reference. \fn{test\_stokes\_limits} confirms the
+small-$d_*$ ($d_* = 10^{-4}$) ratios to Stokes' speed ($1.0$ for sphere laws, $0.748246$ for
+\code{cheng1997}, $0.744669$ for \code{zhiyao2008}, and $1.200000$ for
+\code{waldschlager2019\_\allowbreak symmetric}). Published checks verify \code{maggi2013}
+(\SI{58.966}{m\,d^{-1}} for $d_n = \SI{100}{\micro\metre}$, $l_p = \SI{1}{\micro\metre}$,
+$\delta_f = 2.4$, $\gamma_f = -0.01$, $\rho_p = \SI{2500}{kg\,m^{-3}}$), \code{dietrich1982}
+(grain-to-sphere ratio $0.685349$ at $D_* = 1.265\times 10^5$, \citealp[p.~1623]{dietrich1982settling}),
+\code{francalanci2021}, and \code{waldschlager2019\_*} (its implicit equations solved by bisection), each
+within $10^{-12}$ of values computed from the printed equations.
+\fn{test\_newton\_six\_steps} confirms that six Newton steps match bisection within $10^{-13}$ over 22
+decades of $D_*$ with initial guess ratio $\le 1.3602 < \sqrt{3}$. In configured 2\,000-m column runs
+(\srcfile{tests/\allowbreak test\_buoyancy\_v3\_runs.py}), a \SI{1}{mm} sphere of \SI{1028}{kg\,m^{-3}}
+released from five depths converges within \SI{1}{cm} of $z_n = \SI{173.1835}{m}$ across all nine laws,
+with Stokes linear relaxation matching $\lambda = \SI{3.5777e-6}{s^{-1}}$ within $1\%$; a 50-step
+forward/backward round trip of a \SI{3}{mm} sphere retains fraction $0.5082$ of its initial \SI{0.5}{m}
+offset; missing temperature below \SI{295}{m} freezes a sinking sphere at \SI{295.1239}{m} with $27$
+counted steps; and sharded, \code{-{}-stop-every}, and delayed-release resumed runs reproduce the uncut run
+bit for bit.
+
+\paragraph{Super-individuals and dynamic weights.}
+In \srcfile{tests/\allowbreak test\_bgc\_traits\_runs.py}, a 1\,000-particle ensemble carrying
+$599\,600\,000$ initial individuals over 240 hourly steps matches an independent reference in exact whole
+individuals: at step 239, $244\,735\,648$ individuals remain alive and $354\,864\,352$ have been lost to
+mortality (\fn{test\_w1\_drawn\_budget}); with \conf{retire\_below: 1.5e5}, $213\,389\,072$ remain alive
+across 666 particles, $49\,938\,044$ are retired across 334 particles (first retirement at step 30), and
+$336\,272\,884$ are removed (\fn{test\_w2\_retirement}). Same-step stranding versus retirement is verified
+at step 166 (\fn{test\_w2b\_same\_step\_stranding}); primary and auxiliary rate fields match bit for bit
+across 47 missing steps (\fn{test\_f1\_rate\_field}); three-pulse runs close \cref{eq:col-bgc-closure}
+identically at every step; and three-shard merges, \code{-{}-stop-every 120} resumes, and 3-D z-level runs
+agree bit for bit. In \srcfile{tests/\allowbreak test\_statistics\_dynamic\_weights.py}, the suite
+verifies ties-to-even rounding, integers up to $\pm(2^{53} - 1)$, agreement of the compiled pass with
+\fn{np.rint} on 20\,000 signed values for the quanta $0.3$, $0.25$, and $0.007$, exact headroom bounds ($105\,289\,635$ accepted vs $105\,289\,636$
+refused for \code{budget}; $17\,548$ vs $17\,549$ for \code{sums} on $z$), refusal of \code{regions},
+\code{field\_events}, and \code{field\_excursions}, and thread-invariant mid-run failure reporting.
+
+\paragraph{Biofouling.}
+In \srcfile{tests/\allowbreak test\_biofouling\_kernels.py}, \fn{test\_conformance\_table} checks all
+nine law-by-growth kernels across $10^4$ random states within $10^{-12}$ relative
+($10^{-15}\,\si{m\,s^{-1}}$ absolute for $w$) and exact counters. \fn{test\_onsets} reproduces 300-s
+fourth-order Runge--Kutta sinking onsets for five radii, one per decade from $10^{-7}$ to $10^{-3}\,\si{m}$:
+at \SI{1}{mm} radius, the held onset is \SI{27.4519}{d} (hourly error \SI{-122.1}{s}) versus \SI{14.9398}{d} without
+the held rule. \fn{test\_positivity\_and\_exactness} confirms non-negativity over $10^5$ random sub-steps,
+$\varphi_1$ accuracy within $5\times 10^{-15}$ up to $x = 30$, and a 3-day dark decay ratio of $0.229925$
+at \SI{20}{\degreeCelsius}. Configured 100-m column runs (\srcfile{tests/\allowbreak test\_biofouling\_runs.py})
+verify sinking onset at step 4 and bed settlement at step 10 ($r_{\text{tot}} = \SI{1.0929}{mm}$,
+$\rho_{\text{tot}} = \SI{1029.50}{kg\,m^{-3}}$, $10$ layer-crossing steps), \SI{0.1}{\micro\metre}
+Brownian onset at step 9, invalid-temperature freeze and invalid-algae decay, TEOS-10 shift, auxiliary
+stream and separate \code{npp\_denom} in \si{mol\,m^{-3}}, a \SI{7200}{s} step whose two biofilm sub-steps
+give the biofilm of two hourly steps (one sub-step gives a slightly different one), and
+shard and \code{-{}-stop-every 5} bitwise identity.
+
+\paragraph{Regulated sinking.}
+In \srcfile{tests/\allowbreak test\_regulated\_\allowbreak sinking\_kernels.py}, \fn{test\_conformance}
+checks both laws across $10^4$ random states in Python and Numba within $10^{-14}$ relative.
+\fn{test\_relax\_\allowbreak closed\_form} and \fn{test\_logistic} verify closed-form agreement to
+$4.45\times 10^{-16}$ (\code{relax}) and $1.34\times 10^{-15}$ (\code{logistic}), logistic depletion
+milestones (\SI{60.199}{h} for $10\%$, \SI{115.129}{h} for $50\%$, hourly steps 61 and 116), and 4-day
+step-size independence within $10^{-15}$ ($s = 0.982805$ for \code{relax}, $0.920832$ for
+\code{logistic}). Configured column runs (\srcfile{tests/\allowbreak test\_regulated\_sinking\_runs.py})
+verify 48-h zero-DIN sinking depths (\SI{1.2416}{m} for \code{relax}, \SI{0.06545}{m} for
+\code{logistic}), half-hour linear DIN interpolation reading \SI{2.5}{mmol\,m^{-3}} at step 47, index
+holding on missing DIN at step 10, and 19-leg \code{-{}-stop-every 5} resume bitwise identity.
+
+\codeanchor{Validation suites: \srcfile{tests/test\_seawater.py}, \srcfile{tests/test\_seawater\_laws.py},
+\srcfile{tests/test\_buoyancy\_v3.py}, \srcfile{tests/test\_buoyancy\_v3\_runs.py},
+\srcfile{tests/test\_bgc\_traits.py}, \srcfile{tests/test\_bgc\_traits\_runs.py},
+\srcfile{tests/test\_statistics\_dynamic\_weights.py}, \srcfile{tests/test\_biofouling\_kernels.py},
+\srcfile{tests/test\_biofouling\_config.py}, \srcfile{tests/test\_biofouling\_runs.py},
+\srcfile{tests/test\_regulated\_sinking\_kernels.py}, \srcfile{tests/test\_regulated\_sinking\_config.py},
+\srcfile{tests/test\_regulated\_sinking\_runs.py}.}

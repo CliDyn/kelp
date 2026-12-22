@@ -802,9 +802,12 @@ def _dvm_solar_switch_rows() -> List[Tuple[Any, ...]]:
 
 
 def _dvm_isolume_rows() -> List[Tuple[Any, ...]]:
-    """The column rows with the default light, attenuation and limits, and with no night light
+    """The column rows with both forms of the twilight (``eps`` 0 the default one), the default
+    attenuation and limits, and with no night light
     (``i_s = 0``), the largest attenuation, a deadband and limits below the column."""
     light = ((0.01, 0.01, 5e-3, 1.0, 1e-6, 1e-3, 0.04, 0.0, 0.0, 1.7976931348623157e308),
+             (0.01, 0.01, 5e-3, 1.0, 1e-6, 0.0, 0.04, 0.0, 0.0, 1.7976931348623157e308),
+             (0.3, 1e-5, 1e-3, 1500.0, 0.0, 0.0, 2.0, 5.0, 350.0, 400.0),
              (0.3, 1e-5, 1e-3, 1500.0, 0.0, 1e-9, 2.0, 5.0, 350.0, 400.0))
     return [row + b for row in _dvm_column_rows() for b in light]
 
@@ -849,6 +852,7 @@ def _dvm_field_rows(chl: bool) -> List[Tuple[Any, ...]]:
 def _dvm_solar_chl_rows() -> List[Tuple[Any, ...]]:
     """The column rows with every Chl row, the default light and the extreme one."""
     light = ((0.01, 0.01, 5e-3, 1.0, 1e-6, 1e-3, 0.04, 0.03, 0.0, 0.0, 1.7976931348623157e308),
+             (0.01, 0.01, 5e-3, 1.0, 1e-6, 0.0, 0.04, 0.03, 0.0, 0.0, 1.7976931348623157e308),
              (0.3, 1e-5, 1e-3, 1500.0, 0.0, 1e-9, 2.0, 0.0, 5.0, 350.0, 400.0))
     return [row + c + b for row in _dvm_column_rows() for c in _chl_rows() for b in light]
 
@@ -886,41 +890,38 @@ def _reentrain_rows() -> List[Tuple[Any, ...]]:
 
 
 def _sea_ice_rows() -> List[Tuple[Any, ...]]:
-    """The 34 inputs of ``sea_ice_post``: every (step-start, post-hook status, reason) pair the
+    """The 29 inputs of ``sea_ice_post``: every (step-start, post-hook status, reason) pair the
     kernel meets (ALIVE, stranded in the step, LANDFAST, a remapped exit, SURFACED, the int8
     edges); ice, ``conc_min`` itself, ice-free and not valid (0, as the evaluation gives it);
     clean, all-masked, exit and both steps; the five constant sets (no LANDFAST, each gate, longer
     streak limits, no year class); and cycled through them: the ice speed, the coastal flag and
     the nearest-node depth, both hemispheres and the equator, the year-class calendar rows with
-    ``cal_dyear`` 0, 1 and 2, both time directions, the step index and the counters at the edges
-    their integer outputs can reach (``g + 1`` and ``e + 1`` at the int32 top, ``y + 1`` at the
-    int8 top)."""
+    ``cal_dyear`` 0, 1 and 2, both time directions, and the counters at the edges their integer
+    outputs can reach (``y + 1`` at the int8 top)."""
     import itertools
     codes = ((1, 1, 0), (1, 2, 0), (1, 2, 9), (2, 2, 9), (2, 2, 0), (1, 3, 2), (6, 6, 3),
              (-128, 127, 127))
-    concs = ((0.9, 1.0, 0.9, 1.0), (0.15, 1.0, 0.9, 1.0), (0.10, 1.0, 0.0, 0.0),
-             (0.0, 0.0, 0.0, 0.0), (0.95, 1.0, 0.95, 1.0))
+    concs = ((0.9, 1.0), (0.15, 1.0), (0.10, 1.0), (0.0, 0.0), (0.95, 1.0))
     flags = ((0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0))
     consts = ((0.15, 1.0, 1.0, 0.01, 0.85, 7.0, 1.0, 1.0, 25.0, 1.0),
               (0.15, 1.0, 0.0, 0.01, 0.85, 7.0, 1.0, 1.0, 25.0, 0.0),
               (0.4, 3.0, 1.0, 0.02, 0.9, 1.0, 2.0, 0.0, 25.0, 1.0),
               (0.15, 1.0, 1.0, 0.01, 0.85, 1008.0, 1.0, 2.0, 10.0, 1.0),
               (0.01, 2.0, 1.0, 1e-9, 0.99, 1.0, 1.0, 1.0, 1e-3, 1.0))
-    places = ((0.0, 1000.0, 10.0, 75.0), (1.0, 10.0, -180.0, 0.0), (1.0, 0.0, 179.9, -1e-9),
-              (0.0, -5.0, 0.0, -70.0), (1.0, 25.0, 30.0, 89.9))
+    places = ((0.0, 1000.0, 75.0), (1.0, 10.0, 0.0), (1.0, 0.0, -1e-9), (0.0, -5.0, -70.0),
+              (1.0, 25.0, 89.9))
     speeds = (0.0, 0.004, 0.0275, 1e-12)
     dates = ((601.0, 602.0, 0.0), (914.5, 915.0, 0.0), (915.0, 916.0, 0.0), (314.5, 315.0, 0.0),
              (1231.5, 101.5, 1.0), (800.0, 101.0, 1.0), (1231.0, 401.0, 1.0),
              (1231.0, 101.0, 2.0))
-    counters = ((0.0, 0.0, 0.0, 0.0, 0.0), (2.0, 6.0, 0.0, 1.0, 5.0), (0.0, 0.0, 1.0, 0.0, 0.0),
-                (4.0, 1007.0, 3.0, 2.0 ** 31 - 2.0, 126.0), (1.0, 0.0, 0.0, 0.0, -128.0))
-    steps = (0.0, 7.0, 2.0 ** 31 - 2.0)
+    counters = ((0.0, 0.0, 0.0, 0.0), (2.0, 6.0, 0.0, 5.0), (0.0, 0.0, 1.0, 0.0),
+                (4.0, 1007.0, 3.0, 126.0), (1.0, 0.0, 0.0, -128.0))
     rows = []
     for n, (code, conc, flag, const) in enumerate(itertools.product(codes, concs, flags, consts)):
-        coastal, depth, lon, lat = places[n % len(places)]
+        coastal, depth, lat = places[n % len(places)]
         md0, md, dyear = dates[n % len(dates)]
-        rows.append((steps[n % len(steps)], (1.0, -1.0)[n % 2]) + code + conc
-                    + (speeds[n % len(speeds)],) + flag + (coastal, depth, lon, lat, md0, md, dyear)
+        rows.append(((1.0, -1.0)[n % 2],) + code + conc
+                    + (speeds[n % len(speeds)],) + flag + (coastal, depth, lat, md0, md, dyear)
                     + counters[n % len(counters)] + const)
     return rows
 
@@ -934,7 +935,7 @@ def _below(x: float) -> float:
 _COUNT_TOP = 2.0 ** 31 - 2.0
 
 
-def _two_state_post_rows(two_d: bool, counts: bool) -> List[Tuple[Any, ...]]:
+def _two_state_post_rows(two_d: bool) -> List[Tuple[Any, ...]]:
     """The inputs of a two-state ``post_step`` kernel: every step-start and post-hook pair (water,
     a slick, frozen in, LANDFAST, stranded, stranded in the step, the int8 edges); the concentration
     at ``A_in``, ``A_out``, ``conc_floor``, ``A_fast`` and one ulp below each, and not valid (0);
@@ -960,7 +961,6 @@ def _two_state_post_rows(two_d: bool, counts: bool) -> List[Tuple[Any, ...]]:
     places = ((0.0, 1000.0), (1.0, 30.0), (1.0, 25.0), (0.0, -5.0), (1.0, 0.0), (0.0, 30.5))
     counters = ((0.0,) * 5, (2.0, 2.0, 3.0, 2.0, 1.0), (7.0, 0.0, 0.0, 6.0, 0.0),
                 (99.0, 1.0, 1.0, 0.0, 8.0), (_COUNT_TOP,) * 5)
-    deferred = ((0.0, 0.0), (5.0, 7.0), (_COUNT_TOP, _COUNT_TOP))
     columns = ((0.0, 0.0, 4000.0), (10.0, 0.0, 12.0), (math.nextafter(10.0, 11.0), 0.0, 12.0),
                (0.5, 0.0, 6.0), (0.0, 0.0, 0.0))
     depths = ((10.0, 0.0), (10.0, 8.0), (0.0, 0.0))
@@ -971,8 +971,6 @@ def _two_state_post_rows(two_d: bool, counts: bool) -> List[Tuple[Any, ...]]:
             row += columns[n % len(columns)]
         row += conc + (speeds[n % len(speeds)],) + am + places[n % len(places)]
         row += counters[(n // 3) % len(counters)]
-        if counts:
-            row += deferred[n % len(deferred)]
         row += const
         if not two_d:
             row += depths[n % len(depths)]
@@ -983,7 +981,8 @@ def _two_state_post_rows(two_d: bool, counts: bool) -> List[Tuple[Any, ...]]:
 def _two_state_book_rows(counts: bool, diag: bool, thick: bool) -> List[Tuple[Any, ...]]:
     """The inputs of a two-state ``post_resolve`` kernel: every pair of the previous step (not
     yet released, water, a slick, frozen in, LANDFAST, stranded) with every resolved pair
-    (terminal ones too), both initial states and the forced flag; cycled: the counters at 0,
+    (terminal ones too), both initial states, the forced flag and the three values of the deferred
+    one; cycled: the counters at 0,
     inside and at the int32 top, valid and invalid samples with none and one before."""
     import itertools
     base = ((4, 0), (1, 0), (6, 3), (6, 11), (2, 9), (2, 0))
@@ -998,7 +997,7 @@ def _two_state_book_rows(counts: bool, diag: bool, thick: bool) -> List[Tuple[An
         row = (float((0, 7, _COUNT_TOP)[n % 3]),) + b + a + ((10.0, 75.0), (-180.0, -90.0))[n % 2]
         row += (res, e)
         if counts:
-            row += (forced,) + (counters[(n // 2) % len(counters)][1],) * 7
+            row += (forced, float((n // 4) % 3)) + (counters[(n // 2) % len(counters)][1],) * 9
         if diag:
             conc, ok, t_in, a_min = samples[(n // 5) % len(samples)]
             start = b if b[0] != 4 else ((6, 11) if init_ice else (1, 0))
@@ -1009,19 +1008,23 @@ def _two_state_book_rows(counts: bool, diag: bool, thick: bool) -> List[Tuple[An
     return rows
 
 
-def _pure_book_rows(thick: bool) -> List[Tuple[Any, ...]]:
+def _pure_book_rows(diag: bool, thick: bool) -> List[Tuple[Any, ...]]:
     """The inputs of a pure-ice ``post_resolve`` kernel: the release step and a later one, the
-    pairs a pure-ice step starts and ends with (an ice end, an exit, a stranding, LANDFAST), the
-    all-masked and outside flags, valid and invalid samples at both ends of the step."""
+    pairs a pure-ice step starts and ends with (an ice end, an exit, a stranding, LANDFAST, a
+    mortality), the all-masked and outside flags, valid and invalid samples at both ends of the
+    step, none and one LANDFAST entry before and the count at the int32 top."""
     import itertools
     pairs = ((1, 0, 1, 0), (1, 0, 8, 5), (1, 0, 3, 2), (1, 0, 2, 0), (1, 0, 2, 9), (2, 9, 2, 9),
-             (2, 9, 1, 0), (2, 0, 2, 0), (2, 0, 8, 5))
+             (2, 9, 1, 0), (2, 0, 2, 0), (2, 0, 8, 5), (1, 0, 8, 7))
     concs = ((0.9, 1.0, 0.8, 1.0), (0.0, 0.0, 0.8, 1.0), (0.1, 1.0, 0.0, 0.0),
              (0.0, 0.0, 0.0, 0.0))
     rows = []
     for n, (pair, conc, am, out, (g, rel)) in enumerate(itertools.product(
             pairs, concs, (0.0, 1.0), (0.0, 1.0), ((0.0, 0.0), (_COUNT_TOP, 5.0)))):
-        row = (g, rel, 600.0) + pair + (am, out) + conc + ((0.0, -1.0), (1.0e6, 0.3))[n % 2]
+        row = (g,) + pair + (am,) + conc + ((10.0, 75.0), (-180.0, -90.0))[n % 2]
+        row += ((0.0, 1.0, _COUNT_TOP)[n % 3],)
+        if diag:
+            row += (rel, 600.0) + pair[:2] + (out,) + ((0.0, -1.0), (1.0e6, 0.3))[n % 2]
         if thick:
             row += (2.0 * conc[1], conc[1], 1.2 * conc[3], conc[3], (-1.0, 1.7)[n % 2])
         rows.append(tuple(float(x) for x in row))
@@ -1415,13 +1418,14 @@ RULE3_INPUTS: Dict[str, List[Tuple[Any, ...]]] = {
                                           for r in (-128, 0, 3, 9, 11, 127)],
     "kelp.modules.sea_ice.sea_ice_init_state": [(0.0,), (7.0,), (2.0 ** 31 - 2.0,)],
     **{f"kelp.modules.sea_ice.sea_ice_two_state_post_{dim}{'_counts' if counts else ''}":
-       _two_state_post_rows(dim == "2d", counts) for dim in ("2d", "3d")
+       _two_state_post_rows(dim == "2d") for dim in ("2d", "3d")
        for counts in (False, True)},
     **{f"kelp.modules.sea_ice.sea_ice_two_state_book{'_counts' if counts else ''}{tail}":
        _two_state_book_rows(counts, bool(tail), tail == "_diag_thick")
        for counts in (False, True) for tail in ("", "_diag", "_diag_thick")},
-    "kelp.modules.sea_ice.sea_ice_pure_book": _pure_book_rows(False),
-    "kelp.modules.sea_ice.sea_ice_pure_book_thick": _pure_book_rows(True),
+    "kelp.modules.sea_ice.sea_ice_pure_book": _pure_book_rows(False, False),
+    "kelp.modules.sea_ice.sea_ice_pure_book_diag": _pure_book_rows(True, False),
+    "kelp.modules.sea_ice.sea_ice_pure_book_diag_thick": _pure_book_rows(True, True),
     "kelp.modules.dvm.w_fixed_band": [row[:4] + b for row in _dvm_column_rows()[::4]
                                       for b in ((0.01, 0.005, 50.0, 80.0),
                                                 (1e-5, 0.3, 400.0, 400.0))],
@@ -1480,8 +1484,10 @@ RULE3_INPUTS: Dict[str, List[Tuple[Any, ...]]] = {
     "kelp.modules.oil.oil_book_column_ice": _oil_book_rows(True, True),
     "kelp.modules.oil.oil_stage2_v2_surface": _oil_record_rows(False),
     "kelp.modules.oil.oil_stage2_v2_column": _oil_record_rows(True),
-    "kelp.modules.stokes.count_missing": [(n, ok) for n in (0.0, 5.0, 2.0 ** 31 - 2.0)
-                                          for ok in (0.0, 1.0)],
+    "kelp.modules.stokes.count_missing": [
+        (n, status, reason, ok) for n in (0.0, 5.0, 2.0 ** 31 - 2.0)
+        for status, reason in ((1.0, 0.0), (6.0, 3.0), (6.0, 11.0), (-128.0, 127.0))
+        for ok in (0.0, 1.0)],
     "kelp.modules.regulated_sinking.rs_relax": _regulated_sinking_rows("relax"),
     "kelp.modules.regulated_sinking.rs_logistic": _regulated_sinking_rows("logistic"),
     "kelp.modules.regulated_sinking.rs_w_term": [(w, d) for (w,) in _speed_rows()

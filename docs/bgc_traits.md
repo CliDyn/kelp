@@ -188,6 +188,9 @@ auxiliary stream. `bgc_traits` uses this path by default for `temp_var` (when
   **step-start depth** `state.z` (on sigma meshes each snapshot uses its own
   surface elevation `eta` and `numerics.Dmin`); in a 2-D run, fields are read
   at the tracked level. Horizontal interpolation uses `numerics.sample_interp`.
+  Below the mid-depth of a node's last wet layer the value of that layer holds,
+  whatever the store has below the bed (`field_sampling.md` §2, "The scalars a
+  module reads"); a wet layer without data is an invalid sample.
 - **Time:** sampled at the **step-start time** `t_start`, using the exact same
   record snapshots and time weight as the step-start velocity:
   - with `numerics.temporal_interp: true` between two forcing records, each
@@ -250,6 +253,26 @@ Only `ALIVE` particles decay in Stage 2. Particles that are `NOT_RELEASED`,
 `SETTLED`, `RETIRED`, `OUTSIDE`, or `EXPIRED` keep their current `bgc_n`
 unchanged. A beached or surfaced particle that later returns to `ALIVE` resumes
 decaying from its preserved weight.
+
+This is meant for organisms whose drift ends when they strand, settle or freeze
+in. **It is wrong for everything that goes on decaying wherever it is:
+radionuclides, also on grains that lie on the bed, viruses and bacteria, or eggs
+that float at the surface.** In a run of 50 000 individuals with 0.1 per day,
+18 394 are left after 10 days when the particles stay in the water; 45 620 are
+left when they settle after a day and 48 765 when they float up within hours.
+
+- *At the start* the run and `kelp info` warn when particles can become
+  `surfaced`, `settled` or, with `numerics.beaching.resuspension` other than
+  `never`, `beached`, and name the statuses.
+- *At the end* the run prints how many particles stand still, by status, and
+  how much of the weight they carry: `bgc_traits: the weight of 50 of 50
+  particles stands still at the end (50 settled): 45620.5 of 45620.5
+  individuals`.
+- *What to do:* keep the particles alive, with `surface_outcome: clamp_alive`
+  and `bed_outcome: clamp_alive` in `modules.buoyancy`: they stay at the surface
+  or on the bed as long as their speed holds them there, and they decay. With a constant rate
+  (`m0`, no temperature) the weight of every particle is also known without the
+  run: its start weight times `exp(-m0 * age)`.
 
 ### 5.2 Retirement (`retire_below`)
 
@@ -363,7 +386,8 @@ are refused). Unknown keys are refused; keys given as `null` count as unset.
 - **Module combinations:** `bgc_traits` writes no velocity (only its own
   properties, plus `status.proposal` when `retire_below` is set), so it
   combines with `buoyancy`, `dvm`, `sea_ice` (both modes), `windage`, and
-  `stokes`.
+  `stokes`. It does not combine with `oil`: `bgc_n` and `oil_mass` both start
+  from the seed file's one weight column, so the run is refused.
 - **Properties:**
   - `bgc_n` (`float64`, `scope="record"`, `to_write=True`, `restart=True`,
     `initial_from="seed_weight"`, `units="1"`): written per record wherever the
@@ -396,8 +420,6 @@ are refused). Unknown keys are refused; keys given as `null` count as unset.
 
 ---
 
-## References
+## 8. References
 
-- Scheffer, M., Baveco, J. M., DeAngelis, D. L., Rose, K. A., & van Nes, E. H.
-  (1995). Super-individuals a simple solution for modelling large populations
-  on an individual basis. *Ecological Modelling*, 80(2–3), 161–170.
+- Scheffer, M., Baveco, J. M., DeAngelis, D. L., Rose, K. A., & van Nes, E. H. (1995). Super-individuals a simple solution for modelling large populations on an individual basis. *Ecological Modelling*, 80(2-3), 161-170. https://doi.org/10.1016/0304-3800(94)00055-M

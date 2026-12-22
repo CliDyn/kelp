@@ -16,6 +16,7 @@ turns it red.
 from __future__ import annotations
 
 import importlib
+import importlib.util
 import json
 import os
 import re
@@ -70,6 +71,9 @@ def pkg_root(tmp_path, monkeypatch):
 def _write(path: Path, text: str) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(text)
+    # bytecode is judged by the second and the size of its source: a text of the same
+    # length written within one second would leave the old bytecode in use
+    Path(importlib.util.cache_from_source(path)).unlink(missing_ok=True)
     return path
 
 
@@ -149,7 +153,7 @@ def test_value_changed_in_memory_recompiles(pkg_root, generated_folder, tmp_path
     assert second.fingerprint != first.fingerprint and second.created
     in_process = float(_call(second, np.ones(3))[0])
 
-    path.write_text(SCALE_MODULE.format(scale="5.0"))
+    _write(path, SCALE_MODULE.format(scale="5.0"))
     script = _write(tmp_path / "child.py", CHILD_SCRIPT.format(module="rc_scale_mod"))
     env = _child_env(KELP_GENERATED_DIR=generated_folder,
                      NUMBA_CACHE_DIR=numba.config.CACHE_DIR or (tmp_path / "numba"))
@@ -187,7 +191,7 @@ def test_loop_body_value_changed_in_memory_recompiles(pkg_root, generated_folder
     assert second.fingerprint != first.fingerprint and second.created
     in_process = float(_call(second, np.ones(3))[0])
 
-    path.write_text(LOOP_MODULE.format(scale="5.0"))
+    _write(path, LOOP_MODULE.format(scale="5.0"))
     script = _write(tmp_path / "child.py", CHILD_SCRIPT.format(module="rc_loop_mod"))
     env = _child_env(KELP_GENERATED_DIR=generated_folder,
                      NUMBA_CACHE_DIR=numba.config.CACHE_DIR or (tmp_path / "numba"))

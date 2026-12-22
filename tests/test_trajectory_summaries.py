@@ -175,7 +175,8 @@ def test_property_spec_scope_flags_rules():
         assert check_property_specs([spec]) == (spec,)
     flagged = PropertySpec("p", "uint8", scope="trajectory", flags=FLAGS)
     assert check_property_specs([flagged]) == (flagged,)
-    only = "property 'p': flags are allowed only on an integer property of scope 'trajectory'"
+    only = ("property 'p': flags are allowed only on an integer property of scope "
+            "'trajectory', or of scope 'record' with to_write=True")
     assert _refusal(PropertySpec("p", "float64", scope="trajectory", flags=FLAGS)) == only
     assert _refusal(PropertySpec("p", "int32", to_write=False, flags=FLAGS)) == only
     for bad in ((), ((0, "none", 1),), ((True, "yes"),), (("0", "none"),), ((0, 1),)):

@@ -324,13 +324,14 @@ def test_alpha0_zero_branch_in_real_kernel_ignores_bracket_b():
     node = int(mesh.n_nodes // 2)        # interior node, rich stencil
     args = (mesh.node_to_elems_count, mesh.node_to_elems,
             mesh.elem_center_lon, mesh.elem_center_lat)
+    geo = (mesh.elem_nodes, mesh.nodes_lon, mesh.nodes_lat)
 
     U_inf_b, V_inf_b, ok1 = _interp_leastsq_core_tinterp(
         0.0, 0.0, node, 1.0, 0.0, 0.5, *args,
-        u_a, v_a, u_inf, u_inf, u_t, v_t)
+        u_a, v_a, u_inf, u_inf, u_t, v_t, *geo)
     U_ref, V_ref, ok2 = _interp_leastsq_core_tinterp(
         0.0, 0.0, node, 1.0, 0.0, 0.5, *args,
-        u_a, v_a, u_a, v_a, u_t, v_t)
+        u_a, v_a, u_a, v_a, u_t, v_t, *geo)
 
     assert ok1 and ok2
     assert np.isfinite(U_inf_b) and np.isfinite(V_inf_b)

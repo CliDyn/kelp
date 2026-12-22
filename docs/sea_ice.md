@@ -138,8 +138,12 @@ All stages of Euler, RK2, or RK4 are always evaluated:
 In the step loop, `ice_step_2d` runs in place of the ocean step function,
 followed by periodic wrap (if set), the beaching hook (if enabled), the
 end-of-step evaluation (`ice_post_eval` at the post-hook position — the anchor
-for a `BEACHED` particle), the `post_step` kernel `sea_ice_post`, and the
-status resolver (`OUTSIDE > EXPIRED > RETIRED > BEACHED > ALIVE`).
+for a `BEACHED` particle), the `post_step` kernel `sea_ice_post`, the status
+resolver (`OUTSIDE > EXPIRED > RETIRED > BEACHED > ALIVE`), and the
+`post_resolve` kernel `sea_ice_pure_book`, which writes the summaries of an ice
+end and of a `LANDFAST` entry (§8) only where the resolved status is that end or
+that entry. A particle that `modules.bgc_traits` retires in the same step
+(`RETIRED` / `MORTALITY`) has neither.
 
 The end-of-step evaluation (concentration and ice speed for the ice end and
 `LANDFAST`) reads the field at the step-end time from the records around the
@@ -194,6 +198,7 @@ numbers are refused before any output and in `kelp info`.
 |---|---|---|---|
 | `mode` | `"pure"` | `"pure"`, `"two_state"` | Pure-ice mode (§§1–9) or two-state ocean/ice mode (§10). |
 | `conc_var` | *(required)* | non-empty string | Sea-ice concentration variable name (e.g., `a_ice`, `avg_siconc`). |
+| `conc_units` | *(not set)* | `"1"`, `"%"` | Units of `conc_var`, used only where the files hold no ice (see "Concentration units"). |
 | `conc_floor` | `0.01` | `0 < conc_floor <= conc_min` | Inclusive stencil mask threshold (fraction). Nodes below this floor do not contribute to the interpolated ice velocity. |
 | `conc_min` | `0.15` | `conc_floor <= conc_min < 1` | Ice-end threshold (fraction). The default 0.15 follows the 15 % sea-ice extent convention (Notz 2014; Tschudi et al. 2020; Sumata et al. 2023); literature values also include 0.05 (Ning et al. 2024), 0.25 (Belter et al. 2021), and 0.40 (Krumpen et al. 2020). |
 | `min_ice_free_steps` | `1` | integer `>= 1` | Consecutive ice-free step ends required to retire a particle. Values `> 1` damp short-lived flicker at the ice edge. |
@@ -330,13 +335,13 @@ it):
    `ice_free_streak`; `A_p >= conc_min` (inclusive) resets it to 0. When the
    streak reaches `min_ice_free_steps`, the particle proposes
    `RETIRED` (`8`) / `ICE_ABSENT` (`5`), keeps its end-of-step position
-   (repeated on later records), and records `ice_end_n = g + 1`,
+   (repeated on later records), and, once resolved, records `ice_end_n = g + 1`,
    `ice_end_conc = A_p` (`NaN` if invalid), and `ice_end_kind = 1`.
 2. **All-masked end (`ice_end_kind = 2`).** If any RK stage of step `g` had no
    valid stencil node (and no stage went outside the mesh), the particle
    proposes `RETIRED` / `ICE_ABSENT` **immediately**, regardless of
-   `min_ice_free_steps`. Its position stays reverted to the step start, and it
-   records `ice_end_n = g`, `ice_end_conc = A_p(step start)` (which can be
+   `min_ice_free_steps`. Its position stays reverted to the step start, and, once
+   resolved, it records `ice_end_n = g`, `ice_end_conc = A_p(step start)` (which can be
    `>= conc_min` if the ice disappeared between the step start and a stage),
    and `ice_end_kind = 2`.
 3. **Exit step (`ice_outside = 1`).** A step whose advection left the mesh
@@ -370,8 +375,8 @@ concentration above 85 % and speed below 1 cm s⁻¹):
   end-of-step `|ũ_ice| < u_fast` and `A_p >= A_fast` increments
   `landfast_streak` (otherwise reset to 0). At `n_fast` consecutive steps
   (default `ceil(7 d / |dt|)`), it proposes `BEACHED` (`2`) / `LANDFAST` (`9`)
-  at its post-step position (the anchor), increments `landfast_entries`, and
-  on its first entry records `landfast_first_n = g + 1` and geographic
+  at its post-step position (the anchor); where that is the resolved outcome,
+  `landfast_entries` is incremented, and the first entry records `landfast_first_n = g + 1` and geographic
   `landfast_first_lon`, `landfast_first_lat`. On a same-step coastal stranding
   tie (`BEACHED` / `NONE` vs `BEACHED` / `LANDFAST`), the larger reason
   `LANDFAST` wins.
@@ -383,6 +388,11 @@ concentration above 85 % and speed below 1 cm s⁻¹):
     et al. 2015). Refused at preflight if the mesh has no bathymetry (every
     `mesh.depth <= 0`, such as a 2-D HEALPix store without a depth variable).
   - `none`: no spatial gate.
+
+  When particles stand still in fast ice and `landfast_entries` stays 0, the gate is
+  the usual reason: the default admits only the elements along the coastline, and a
+  belt of fast ice is often many elements wide. Set `landfast_gate: depth` (with
+  `depth_max`) or `landfast_gate: none`.
 - **Release.** Only `sea_ice_post` releases `LANDFAST` particles: coastal
   resuspension in `numerics.beaching` skips particles with reason `LANDFAST`.
   At the anchor, consecutive steps with `|ũ_ice| >= u_fast` increment
@@ -451,15 +461,24 @@ past the run's last record), stopping at the first deciding record:
 - Values in `(1.01, 15]` open an **ambiguous band**: the scan continues to the
   end of the file, and the first later maximum `> 15` decides (`<= 101` →
   percent, `> 101` → refused); if none appears, the segment is `"ambiguous"`.
+- **No ice at all:** a warm year, a summer start or a small region may leave no
+  ice from the first record the run reads to the end of the file. A field that is
+  zero everywhere decides no units, so the run is refused and names the setting
+  that solves it: `conc_units: "1"` (fraction) or `"%"` in `modules.sea_ice` for
+  pure ice, `conc: {name: a_ice, units: "1"}` or `"%"` in the `variables` of the
+  ice stream. With it the run is accepted (one file without ice in a series of
+  start dates needs no other set-up), and the files that do hold ice must agree
+  with it.
 - **Across files (multi-year FESOM2):** the first file must decide fraction or
-  percent (`"ambiguous"` or `"none"` there is refused). Every later file the
+  percent (`"ambiguous"` or, without declared units, `"none"` there is refused). Every later file the
   run reaches is checked too: it passes when it decides the same units, when
   it holds no ice (`"none"`, valid in both fraction and percent runs — e.g. an
   ice-free year in a regional crop), or when it is `"ambiguous"` in a percent
   run (a file with only low concentrations); a change of units, an ambiguous
   later file in a fraction run, or `M > 101` is refused, naming the file,
   record, time, and `M`.
-- If the variable's `units` attribute disagrees with the value-based decision,
+- If the variable's `units` attribute, or the declared units, disagree with the
+  value-based decision,
   KELP emits a `UserWarning` (printed as `warning: ...` on stderr by
   `kelp info`) and proceeds with the value-based decision.
 
@@ -509,6 +528,16 @@ On HEALPix (`healpix.md` §2):
   `A · scale >= conc_floor`) is refused at the read of that record, which for
   a record inside the run's window happens after the output has been opened.
 
+**More ice reaches the edge of the mesh than on the native mesh.** In FESOM2 output the
+ice at a coast node is at rest, so a particle does not cross the coast. In a HEALPix
+remap the outermost wet pixels mix this node with moving ones: on the 51 km remap of
+the CORE2 output 87 % of them move. Particles then drift over the edge and end as
+`outside`, or as `beached` with `beaching.criteria: [on_failure]` (two-state mode). In
+a pair of runs over the Arctic in 2005 (3000 particles, the same settings) the open ice
+agreed within 3 km after 150 days, while 10 % of the particles were stranded on the
+remap and 1 % on the native mesh. Count the particles lost at coasts on a finer remap
+or on the native output.
+
 ### Step-length speed warning
 
 On the start record of each realization, preflight computes
@@ -532,14 +561,15 @@ embedded checkpoint, on resume reopen (restored from the checkpoint after
 truncating any tail records), and at every clean finish of the loop (including
 budget/`--stop-every`/`SIGTERM` stops and runs with `checkpoint_freq: 0`).
 `utils/concat_trajectories.py` joins them along `trajectory` across shards
-(thinned shards included).
+(thinned shards included). `ice_end_*` and `landfast_*` are booked in
+`post_resolve`, from the resolved status of the step.
 
 | Variable | dtype | Initial | Present | Meaning |
 |---|---|---|---|---|
 | `ice_end_n` | `int32` | `-1` | always | Global step-boundary index of the ice end (`g + 1` threshold, `g` all-masked; `-1` none). |
 | `ice_end_conc` | `float64` | `NaN` | always | Concentration `A_p` at the ice end (step end for threshold, step start for all-masked; `NaN` if invalid or no end). |
 | `ice_end_kind` | `uint8` | `0` | always | CF flags `0 none`, `1 threshold`, `2 all_masked`. |
-| `landfast_entries` | `int32` | `0` | `landfast: true` | Number of `LANDFAST` entries. |
+| `landfast_entries` | `int32` | `0` | `landfast: true` | Number of resolved `LANDFAST` entries. |
 | `landfast_first_n` | `int32` | `-1` | `landfast: true` | Global step-boundary index `g + 1` of the first `LANDFAST` entry (`-1` none). |
 | `landfast_first_lon`, `landfast_first_lat` | `float64` | `NaN` | `landfast: true` | Geographic position (`degrees_east`, `degrees_north`) of the first `LANDFAST` entry. |
 | `year_class` | `int8` | `0` | `year_class: true` | Summer minima survived (`0` = first-year ice at release). |
@@ -577,7 +607,7 @@ prints to stderr as `warning: ...`; any refusal prints `error: ...` and exits
 with status 1.
 
 When `diagnostics: true` is paired with `thickness_var` or `volume_var` in pure
-mode, preflight probes the thickness or volume variable on record 0 alongside
+mode, preflight probes the thickness or volume variable on the start record of the run alongside
 `conc_var` (with open-water reads allowed on HEALPix), refusing a missing
 variable, an element-layout variable, or a non-node shape before any output is
 opened and in `kelp info`.
@@ -755,8 +785,10 @@ For example, a 1-day minimum residence requires `N_res = 4` at `dt = 21600 s`
   release streak reached its threshold (`s_in >= n_in` or `s_out >= N_out`),
   but the particle has not yet spent enough steps in its current state
   (`res < N_res_water` or `res < N_res_ice`). No switch is proposed on that
-  step, the streak continues counting, and the deferral is recorded in
-  `ice_deferred_entries` or `ice_deferred_releases` when `counts: true`.
+  step, the streak continues counting, and with `counts: true` the deferral is
+  recorded in `ice_deferred_entries` or `ice_deferred_releases` if the particle
+  is still in the water (or in the ice) once the step is resolved: a step that
+  strands or retires it is not one it waited.
 
 **States.** Two-state mode reads the resolved `(status, reason)` pair directly
 instead of keeping a separate boolean flag:
@@ -806,6 +838,7 @@ step-end time `t_end`:
      steps proposes `(BEACHED, LANDFAST)`. A `LANDFAST` particle whose anchor
      ice speed stays `>= u_fast` for `release_steps` consecutive steps proposes
      `(SURFACED, FROZEN_IN)` at `z = 0` — returning to drifting ice, not water.
+     No entries in a wide belt of fast ice: see the note on `landfast_gate` in §5.
      Moving between `FROZEN_IN` and `LANDFAST` stays in the ICE state, so
      `ice_res_steps` keeps counting.
 
@@ -922,7 +955,7 @@ and appears on that step's output record.
 | `ice_entry_lon`, `ice_entry_lat`, `ice_exit_lon`, `ice_exit_lat` | `float64` | `NaN` | always | Geographic position (`degrees_east`, `degrees_north`) of the last entry / exit. |
 | `landfast_entries` | `int32` | `0` | `landfast: true` | Number of resolved `LANDFAST` entries. |
 | `landfast_first_n`, `landfast_first_lon`, `landfast_first_lat` | `int32` / `float64` | `-1` / `NaN` | `landfast: true` | Global step-boundary index `g + 1` and geographic position of the first resolved `LANDFAST` entry. |
-| `ice_entries`, `ice_releases`, `ice_forced_releases`, `ice_deferred_entries`, `ice_deferred_releases`, `landfast_exits`, `water_to_other`, `ice_to_other`, `other_to_water` | `int32` | `0` | `counts: true` | Per-particle switch counts. Deferred counts are incremented in `post_step`; all other counts are booked in `post_resolve` from the resolved pair. |
+| `ice_entries`, `ice_releases`, `ice_forced_releases`, `ice_deferred_entries`, `ice_deferred_releases`, `landfast_exits`, `water_to_other`, `ice_to_other`, `other_to_water` | `int32` | `0` | `counts: true` | Per-particle switch counts, all booked in `post_resolve` from the resolved pair; a deferred entry counts only while the particle is still in WATER, a deferred release only while it is still in ICE. |
 
 With `counts: true`, the run log prints one leg summary line at the end of each
 leg over all particles in the run (regardless of trajectory thinning):
@@ -947,10 +980,11 @@ N_LANDFAST = sum(landfast_entries) - sum(landfast_exits)
 Internal properties (`ice_res_steps`, `ice_entry_streak`, `ice_free_streak`,
 `landfast_streak`, `release_streak`) are checkpointed in restarts as
 `restart_extra_<name>` and never written as trajectory variables. The transient
-flag `ice_forced` (`uint8`, `restart=False`) is written by `post_step`, read
-and cleared by `post_resolve` in the same step, and omitted from checkpoints.
+flags `ice_forced` and, with `counts: true`, `ice_deferred` (1 entry, 2 release;
+both `uint8`, `restart=False`) are written by `post_step`, read and cleared by
+`post_resolve` in the same step, and omitted from checkpoints.
 Per-particle memory is **85 B** (checkpoint **84 B**) with default options,
-**121 B** (checkpoint **120 B**) with `counts: true`, plus **16 B** with
+**122 B** (checkpoint **120 B**) with `counts: true`, plus **16 B** with
 `diagnostics: true` (**24 B** with `thickness_source`).
 
 **`status`, `failure_reason`, and `kelp info`:** `status` flags include `6`
@@ -1021,7 +1055,7 @@ samples evaluated with the NaN-aware `conc_at` stencil:
 
 | Variable | Units | Initial | Modes | Rule |
 |---|---|---|---|---|
-| `ice_time_in` | `s` | `0.0` | both | Adds `dt` for each step that began in ice (`ALIVE` or `LANDFAST` in pure mode; `FROZEN_IN` or `LANDFAST` in two-state mode), had no all-masked stage (`ice_all_masked == 0`), and did not end outside or stranded (`ice_outside == 0` in pure mode; resolved state in `{WATER, ICE}` in two-state mode). A release step (ICE → WATER) and a pure-mode threshold end (`RETIRED / ICE_ABSENT`) count their time. |
+| `ice_time_in` | `s` | `0.0` | both | Adds `dt` for each step that began in ice (`ALIVE` or `LANDFAST` in pure mode; `FROZEN_IN` or `LANDFAST` in two-state mode), had no all-masked stage (`ice_all_masked == 0`), and, in pure mode, did not leave the mesh (`ice_outside == 0`; a step stranded by depth, coastal element or chance adds its time) or, in two-state mode, resolved to `{WATER, ICE}` (so not outside or stranded). A release step (ICE → WATER) and a pure-mode threshold end (`RETIRED / ICE_ABSENT`) count their time. |
 | `ice_conc_min` | `1` | `-1.0` | both | Smallest valid concentration `A_p` met at step ends where the particle is resolved in ice. The finite sentinel `-1.0` means "no sample in ice"; mask values `< 0` in analysis. |
 | `ice_thick_max` | `m` | `-1.0` | both (with thickness or volume) | Largest valid sea-ice thickness `h_p` met at step ends where the particle is resolved in ice. Sentinel `-1.0` means "no sample in ice". |
 | `ice_conc_release` | `1` | `NaN` | `pure` only | Concentration `A_p` at the release point and time (recorded in the particle's first step `g == release_g` when valid). |
@@ -1062,3 +1096,21 @@ ends is slightly nonlinear in time.
 | Stream open / preflight (`resolve_streams`, `preflight`) | Stream grid mismatch or rotated FESOM2 vector frame; missing coverage at any stage time or step end `t_end`; source-stamp cadence `> 86 460 s`; first stream file holds no ice (or ambiguous `(1.01, 15]`) or units change across files; 3-D mesh with `z_levels[0] != 0`; resolved `z_release > z_entrain`; `H_entrain` or `landfast_gate: depth` on a mesh without bathymetry; backward run with `backward: refuse` | Refused before any output and in `kelp info` (exit 1). |
 | Record read (HEALPix stream) | More than 5 % non-finite `u` or `v` over wet pixels with `A * scale >= conc_floor` | Refused at that record's read naming `data.aux_streams.<name>` and the record. |
 
+## 13. References
+
+- Belter, H. J., Krumpen, T., von Albedyll, L., Alekseeva, T. A., Birnbaum, G., Frolov, S. V., Hendricks, S., Herber, A., Polyakov, I., Raphael, I., Ricker, R., Serovetnikov, S. S., Webster, M., & Haas, C. (2021). Interannual variability in Transpolar Drift summer sea ice thickness and potential impact of Atlantification. *The Cryosphere*, 15(6), 2575-2591. https://doi.org/10.5194/tc-15-2575-2021
+- Danilov, S., Wang, Q., Timmermann, R., Iakovlev, N., Sidorenko, D., Kimmritz, M., Jung, T., & Schröter, J. (2015). Finite-Element Sea Ice Model (FESIM), version 2. *Geoscientific Model Development*, 8(6), 1747-1761. https://doi.org/10.5194/gmd-8-1747-2015
+- Docquier, D., Massonnet, F., Barthélemy, A., Tandon, N. F., Lecomte, O., & Fichefet, T. (2017). Relationships between Arctic sea ice drift and strength modelled by NEMO-LIM3.6. *The Cryosphere*, 11(6), 2829-2846. https://doi.org/10.5194/tc-11-2829-2017
+- Harms, I. H., Karcher, M. J., & Dethleff, D. (2000). Modelling Siberian river runoff – implications for contaminant transport in the Arctic Ocean. *Journal of Marine Systems*, 27(1-3), 95-115. https://doi.org/10.1016/S0924-7963(00)00062-2
+- Krumpen, T., Belter, H. J., Boetius, A., Damm, E., Haas, C., Hendricks, S., Nicolaus, M., Nöthig, E.-M., Paul, S., Peeken, I., Ricker, R., & Stein, R. (2019). Arctic warming interrupts the Transpolar Drift and affects long-range transport of sea ice and ice-rafted matter. *Scientific Reports*, 9, 5459. https://doi.org/10.1038/s41598-019-41456-y
+- Krumpen, T., Birrien, F., Kauker, F., Rackow, T., von Albedyll, L., Angelopoulos, M., Belter, H. J., Bessonov, V., Damm, E., Dethloff, K., Haapala, J., Haas, C., Harris, C., Hendricks, S., Hoelemann, J., Hoppmann, M., Kaleschke, L., Karcher, M., Kolabutin, N., Lei, R., Lenz, J., Morgenstern, A., Nicolaus, M., Nixdorf, U., Petrovsky, T., Rabe, B., Rabenstein, L., Rex, M., Ricker, R., Rohde, J., Shimanchuk, E., Singha, S., Smolyanitsky, V., Sokolov, V., Stanton, T., Timofeeva, A., Tsamados, M., & Watkins, D. (2020). The MOSAiC ice floe: sediment-laden survivor from the Siberian shelf. *The Cryosphere*, 14(7), 2173-2187. https://doi.org/10.5194/tc-14-2173-2020
+- Laliberté, F., Howell, S. E. L., Lemieux, J.-F., Dupont, F., & Lei, J. (2018). What historical landfast ice observations tell us about projected ice conditions in Arctic archipelagoes and marginal seas under anthropogenic forcing. *The Cryosphere*, 12(11), 3577-3588. https://doi.org/10.5194/tc-12-3577-2018
+- Mountford, A. S., & Morales Maqueda, M. A. (2021). Modeling the accumulation and transport of microplastics by sea ice. *Journal of Geophysical Research: Oceans*, 126(2), e2020JC016826. https://doi.org/10.1029/2020JC016826
+- Ning, C., Xu, S., Zhang, Y., Wang, X., Fan, Z., & Liu, J. (2024). Lagrangian tracking of sea ice in Community Ice CodE (CICE; version 5). *Geoscientific Model Development*, 17(17), 6847-6866. https://doi.org/10.5194/gmd-17-6847-2024
+- Notz, D. (2014). Sea-ice extent and its trend provide limited metrics of model performance. *The Cryosphere*, 8(1), 229-243. https://doi.org/10.5194/tc-8-229-2014
+- Peeken, I., Primpke, S., Beyer, B., Gütermann, J., Katlein, C., Krumpen, T., Bergmann, M., Hehemann, L., & Gerdts, G. (2018). Arctic sea ice is an important temporal sink and means of transport for microplastic. *Nature Communications*, 9, 1505. https://doi.org/10.1038/s41467-018-03825-5
+- Pfirman, S. L., Colony, R., Nürnberg, D., Eicken, H., & Rigor, I. (1997). Reconstructing the origin and trajectory of drifting Arctic sea ice. *Journal of Geophysical Research: Oceans*, 102(C6), 12575-12586. https://doi.org/10.1029/96JC03980
+- Selyuzhenok, V., Krumpen, T., Mahoney, A., Janout, M., & Gerdes, R. (2015). Seasonal and interannual variability of fast ice extent in the southeastern Laptev Sea between 1999 and 2013. *Journal of Geophysical Research: Oceans*, 120(12), 7791-7806. https://doi.org/10.1002/2015JC011135
+- Sumata, H., de Steur, L., Divine, D. V., Granskog, M. A., & Gerland, S. (2023). Regime shift in Arctic Ocean sea ice thickness. *Nature*, 615(7952), 443-449. https://doi.org/10.1038/s41586-022-05686-x
+- Tschudi, M. A., Meier, W. N., & Stewart, J. S. (2020). An enhancement to sea ice motion and age products at the National Snow and Ice Data Center (NSIDC). *The Cryosphere*, 14(5), 1519-1536. https://doi.org/10.5194/tc-14-1519-2020
+- Wang, S., Bailey, D., Lindsay, K., Moore, J. K., & Holland, M. (2014). Impact of sea ice on the marine iron cycle and phytoplankton productivity. *Biogeosciences*, 11(17), 4713-4731. https://doi.org/10.5194/bg-11-4713-2014

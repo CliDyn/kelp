@@ -23,7 +23,7 @@ import enum
 import numbers
 from dataclasses import dataclass, field
 from types import MappingProxyType
-from typing import Any, Callable, Mapping, Optional, Tuple, Union
+from typing import Any, Callable, FrozenSet, Mapping, Optional, Tuple, Union
 
 import numpy as np
 
@@ -306,6 +306,12 @@ class PreflightContext:
         The release depth of each particle, m (float64): column 3 of the seed
         file (0 without one), in 2-D runs too, repeated as the release repeats
         the seeds; the same on a resumed leg.  Empty without a seed file.
+    statuses : frozenset of str
+        The names (:class:`kelp.core.particles.ParticleStatus`) of the statuses the
+        run declares: ``SURFACED``, ``SETTLED`` and ``RETIRED`` only where a module
+        of the run gives them.
+    resuspension : str
+        ``numerics.beaching.resuspension``; ``"never"`` without beaching.
 
     :meth:`statistics_weights` gives the settings of ``statistics.weights``.
     Six methods call what the engine supplied: :meth:`seed_column`
@@ -356,6 +362,8 @@ class PreflightContext:
     _field_has_depth: Callable[[str, str], bool] = field(default=_unbound_field_has_depth,
                                                          repr=False)
     _primary_depths: Mapping[str, bool] = field(default_factory=dict, repr=False)
+    statuses: FrozenSet[str] = frozenset()
+    resuspension: str = "never"
 
     def __post_init__(self) -> None:
         for name in ("z_levels", "depth", "release_step", "release_z"):

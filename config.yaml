@@ -6,8 +6,9 @@
 #
 # Fields marked [REQUIRED] must be set.  Everything else has a default.
 # Gotchas (details in docs/configuration.md §1):
-#   - unknown/misspelled keys are SILENTLY IGNORED (no typo protection),
-#     except in the optional statistics: section, which refuses them;
+#   - unknown/misspelled keys have no effect; one warning lists them all with
+#     the likely name (keys that start with x- are yours: no warning).
+#     statistics:, modules: and data.aux_streams refuse unknown keys;
 #   - all five sections must be present; an empty one must be `section: {}`;
 #   - relative paths resolve relative to THIS file's directory, ~ expands.
 # ==========================================================================

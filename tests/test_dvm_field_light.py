@@ -585,20 +585,18 @@ def test_units_and_parse_refusals(name, modules, message, tmp_path):
 
 
 def test_stream_refusals(tmp_path, capsys):
-    """A light stream that the configuration does not have is refused with the module's
-    requirement (``load_config``, ``kelp info``, ``kelp run``); ``par0`` in ``umol m-2 s-1``
+    """A light stream that the configuration does not have is refused naming the stream and
+    the role (``load_config``, ``kelp info``, ``kelp run``); ``par0`` in ``umol m-2 s-1``
     on a stream whose PAR is in W m-2 is refused before any output by ``kelp info`` (exit 1)
     and ``run_tracking`` (KELP converts no units).
 
     Mutant: the ``par0`` requirement without ``units`` -> red (the run starts)."""
     from tests.test_dvm_module import _refused
-    req = ("FieldRequirement(stream='atmos', var='swr', role='passive_step', evaluator=None, "
-           "params=None, north=None, level=None, units='W m-2', max_interval_s=10800.0, "
-           "warn_interval_s=3600.0, source_var=None)")
     (tmp_path / "missing").mkdir()
     for text in _refused(tmp_path / "missing", _isolume(_SWR)):
-        assert text == (f"modules.dvm: field requirement {req} requires data.aux_streams.atmos, "
-                        "which the configuration does not have"), text
+        assert text == ("modules.dvm: the configuration has no data.aux_streams.atmos, from "
+                        "which the module reads the role 'swr'; valid: add that stream entry "
+                        "(configured: none)"), text
 
     path = _hourly_light(tmp_path / "par.nc", var="PAR", units="W m-2")
     cfg = _case(tmp_path / "run", modules_cfg=_isolume(_PAR0),
@@ -818,13 +816,13 @@ V1_CASES = {
         {"rule": "isolume", "w_down": 0.01, "i_pref": 5.0e-3,
          "light": {"source": "solar", "i_zen": 1.0}},
         {"rule": "isolume", "w_down": 0.01, "w_up": 0.01, "i_pref": 0.005,
-         "light": {"source": "solar", "i_zen": 1.0, "i_s": 1e-06, "epsilon": 0.001},
+         "light": {"source": "solar", "i_zen": 1.0, "i_s": 1e-06, "epsilon": None},
          "attenuation": {"kind": "constant", "k_c": 0.04}, "deadband": 0.0, "z_min": 0.0,
          "z_max": None, "dt_switch": 600.0},
         {"w_down": 0.01, "w_up": 0.01, "i_pref": 0.005, "i_zen": 1.0, "i_s": 1e-06,
-         "eps": 0.001, "k_c": 0.04, "deadband": 0.0, "z_min": 0.0,
+         "eps": 0.0, "k_c": 0.04, "deadband": 0.0, "z_min": 0.0,
          "z_max": sys.float_info.max},
-        _ISOLUME_SHA, "10dce7c2ee27c52d8cc6c52c96b06f6f",
+        _ISOLUME_SHA, "6c96c678a23863b1fca4b0c2746b2926",
         {"dvm_rule": "isolume", "dvm_n_sub": 15, "dvm_light_source": "solar",
          "dvm_attenuation": "constant", "dvm_calendar_mapping": "labels"}),
     "isolume_full": (
@@ -838,7 +836,7 @@ V1_CASES = {
          "z_max": 400.0, "dt_switch": 600.0},
         {"w_down": 0.004, "w_up": 0.004, "i_pref": 0.001, "i_zen": 1500.0, "i_s": 0.0,
          "eps": 0.0001, "k_c": 0.1, "deadband": 2.0, "z_min": 10.0, "z_max": 400.0},
-        _ISOLUME_SHA, "10dce7c2ee27c52d8cc6c52c96b06f6f",
+        _ISOLUME_SHA, "6c96c678a23863b1fca4b0c2746b2926",
         {"dvm_rule": "isolume", "dvm_n_sub": 15, "dvm_light_source": "solar",
          "dvm_attenuation": "constant", "dvm_calendar_mapping": "labels"}),
     "fixed_band": (

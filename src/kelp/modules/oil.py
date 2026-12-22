@@ -86,6 +86,7 @@ from __future__ import annotations
 import math
 import numbers
 import sys
+import warnings
 from types import MappingProxyType
 from typing import Any, Callable, Dict, Mapping, Optional, Tuple
 
@@ -656,10 +657,12 @@ _ICE_RAMP_TEXT = "alpha = clip((A - 0.3)/0.5, 0, 1)"
 _SEED_LIMIT = 2 ** 64
 #: the smallest normal float64: a quantum below it loses digits
 _TINY = sys.float_info.min
+#: the longest step, in time scales of the entrainment, that the closing line of a run accepts
+DT_OVER_TAU_MAX = 0.3
 ENTRAINMENT_CAVEAT = (
     "Wave entrainment is decided once per time step; the time a slick stays at the surface is "
     "biased by about (1/2 to 3/2) dt/tau, tau = 1/Q the entrainment time scale. Keep dt at or "
-    "below 3 % of tau at the strongest wind of interest.")
+    "below 0.3 tau at the strongest wind of interest: about 5 % too much evaporation in a day.")
 _RESUSPENSION = ("a beached oil particle would return to the water as a neutral particle without "
                  "a droplet diameter")
 _BACKWARD = ("a backward oil run is defined for the surface slick only; valid: oil.vertical: "
@@ -893,6 +896,51 @@ def _float(name: str, units: str, long_name: str, *, initial: float = 0.0, to_wr
            initial_from: Optional[str] = None) -> PropertySpec:
     return PropertySpec(name, "float64", initial=initial, units=units, long_name=long_name,
                         to_write=to_write, initial_from=initial_from)
+
+
+class _EntrainmentWatch:
+    """The time step of one leg beside the time scale of the entrainment, the inverse of its rate
+    (``oil_q_ent``, times the open-water fraction with ``ice_ramp``, as the entrainment kernel
+    takes it): the largest rate met, and how many of the particle steps in which waves mix the
+    slick in are longer than :data:`DT_OVER_TAU_MAX` of it.  In memory only."""
+
+    def __init__(self, dt: float, evaporates: bool) -> None:
+        self.dt = abs(float(dt))
+        self.evaporates = evaporates
+        self.rate = 0.0
+        self.steps = self.coarse = 0
+
+    def update(self, arrays: Mapping[str, np.ndarray]) -> None:
+        # the rate of this step is that of the slick; other statuses may keep an old one, and
+        # a particle that strands or leaves the mesh in the step is not entrained in it
+        slick = (arrays["status0"] == 6) & (arrays["status"] == 6)
+        rate = np.where(slick, arrays["oil_q_ent"], 0.0)
+        if "ice_conc" in arrays:
+            rate = rate * np.where(arrays["ice_conc_ok"] != 0.0,
+                                   np.clip(1.0 - arrays["ice_conc"], 0.0, 1.0), 1.0)
+        self.rate = max(self.rate, float(rate.max(initial=0.0)))
+        self.steps += int(np.count_nonzero(rate > 0.0))
+        self.coarse += int(np.count_nonzero(rate * self.dt > DT_OVER_TAU_MAX))
+
+    def summary(self) -> Optional[str]:
+        """The line of the smallest time scale; warns when more than 1 % of the steps are too
+        long.  None when no wave mixed oil in."""
+        if self.rate <= 0.0:
+            return None
+        tau = 1.0 / self.rate
+        share = self.coarse / self.steps
+        if share > 0.01:
+            warnings.warn(
+                f"modules.oil: the time step is too long for the mixing of the slick into the "
+                f"water, whose time scale tau fell to {tau:.3g} s: dt = {self.dt:g} s is "
+                f"{self.dt / tau:.2g} tau there, and above {DT_OVER_TAU_MAX:g} tau in {share:.0%} "
+                "of the steps with mixing, so the oil stays at the surface too long"
+                + (" and too much of it evaporates (in the first day about 5 % too much at 0.3 "
+                   "tau, 16 % at 1 tau, 47 % at 4 tau); " if self.evaporates else "; ") +
+                f"valid: numerics.dt of {DT_OVER_TAU_MAX * tau:.2g} s or less", UserWarning,
+                stacklevel=2)
+        return (f"oil: smallest time scale of the mixing into the water {tau:.3g} s; "
+                f"dt = {self.dt:g} s, {self.dt / tau:.2g} of it (this job)")
 
 
 def _switch(on: float) -> str:
@@ -1369,7 +1417,9 @@ class Oil:
             out.update(rho_a=oil.rho_a, rho_b=oil.rho_b, nu_a=oil.nu_a, nu_k=oil.nu_k,
                        rho15=oil.rho15, mu15=oil.mu15, sigma_ow=oil.sigma_ow,
                        y_max=self._record_value("y_max")[0],
-                       f_bull=self._record_value("f_bull")[0], pour_c=oil.pour_c)
+                       f_bull=self._record_value("f_bull")[0], 
+                       # without a pour point no temperature lies below it
+                       pour_c=-ZERO_CELSIUS if math.isnan(oil.pour_c) else oil.pour_c)
         return {name: float(value) for name, value in out.items()}
 
     def preflight(self, context) -> Preflight:
@@ -1408,6 +1458,7 @@ class Oil:
             metadata.update(
                 record=self.record.name, record_sha256=self.record.sha256,
                 record_product_type=self.record.product_type, record_api=self.record.api,
+                rho_b_source=self.record.rho_b_source, nu_k_source=self.record.nu_k_source,
                 **{f"{key}_source": self._record_value(key)[1]
                    for key in ("pct_d", "y_max", "f_bull")})
         notes = (self._oil_note(), self._mass_note(weights),
@@ -1427,7 +1478,12 @@ class Oil:
             return f"{label} {value:.4g}" + (" (configured)" if source == "configured" else "")
         parts = [f"rho15 {oil.rho15:.6g} kg m-3", f"mu15 {oil.mu15:.4g} Pa s",
                  f"sigma_ow {oil.sigma_ow:.4g} N m-1", effective("Y_max", "y_max"),
-                 effective("F_bull", "f_bull"), f"pour point {oil.pour_c:g} degC"]
+                 effective("F_bull", "f_bull"),
+                 "no pour point" if math.isnan(oil.pour_c) else f"pour point {oil.pour_c:g} degC"]
+        if oil.rho_b_source == "default":
+            parts.append("density measured at one temperature: usual change with temperature")
+        if oil.nu_k_source == "default":
+            parts.append("viscosity measured at one temperature: usual change with temperature")
         if cfg["evaporation"] == "fingas_log":
             value, source = self._record_value("pct_d")
             parts.append(f"%D {value:.4g} ({source})")
@@ -1506,6 +1562,8 @@ class Oil:
                 out[f"oil_{name}"] = facts[name]
             out["oil_density_fit"] = (const["rho_a"], const["rho_b"])
             out["oil_viscosity_fit"] = (const["nu_a"], const["nu_k"])
+            out["oil_density_fit_source"] = facts["rho_b_source"]
+            out["oil_viscosity_fit_source"] = facts["nu_k_source"]
             out["oil_rho15"] = const["rho15"]
             out["oil_mu15"] = const["mu15"]
         else:
@@ -1516,11 +1574,17 @@ class Oil:
             for name in ("y_max", "f_bull"):
                 out[f"oil_{name}"] = const[name]
                 out[f"oil_{name}_source"] = facts[f"{name}_source"]
-            out["oil_pour_point_c"] = const["pour_c"]
+            if const["pour_c"] > -ZERO_CELSIUS:         # absent where the record gives none
+                out["oil_pour_point_c"] = const["pour_c"]
             out["oil_emulsification"] = _switch(const["emulsify"])
         if const["entrain"]:
             out["oil_entrainment_caveat"] = ENTRAINMENT_CAVEAT
         return out
+
+    def leg_monitor(self, dt: float) -> Optional[_EntrainmentWatch]:
+        """With entrainment the watch on the time step (:class:`_EntrainmentWatch`)."""
+        return (_EntrainmentWatch(dt, self.settings["evaporation"] != "none")
+                if self._entrainment else None)
 
     def leg_summary(self, arrays: Mapping[str, np.ndarray]) -> str:
         """The run-log line with the totals of the nine counters, summed in 64 bits."""

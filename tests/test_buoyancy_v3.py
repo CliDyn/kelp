@@ -684,18 +684,19 @@ def test_to_surfaced_needs_the_sea_surface(tmp_path, monkeypatch):
 # ---------------------------------------------------------------------------
 
 def test_capability(tmp_path):
-    """A settling law needs a 3-D z-level run.  With sampled water the kernel's own input (the
-    layer thickness) refuses 2-D and sigma, with ``fixed_water`` the rows of the matrix; PCHIP is
+    """A settling law needs a 3-D z-level run.  The rows of the matrix refuse 2-D and sigma, with
+    sampled water (before the layer thickness the kernel reads) as with ``fixed_water``; PCHIP is
     refused where a field is sampled; ``w_sink`` on sigma keeps its row.
 
     Mutant: a settling law under the capability name ``buoyancy`` -> red (``fixed_water`` passes on
     FESOM-C sigma)."""
-    layer = ("modules.buoyancy: kernel settle_stokes: reads layer_dz; layer and layer_dz need a "
-             "3-D z-level run")
-    for kw in ({"three_d": False}, {"mesh_type": "fesomc"}):
+    for kw, row in (({"three_d": False}, "row 'buoyancy_v3_2d': buoyancy with a settling law "
+                                         "needs a 3-D run (mode.Fdrift3D: true)"),
+                    ({"mesh_type": "fesomc"}, "row 'fesomc_sigma': no other module supports "
+                                              "sigma coordinates in this version")):
         with pytest.raises(ValueError) as exc:
             _load(tmp_path, _section(), **kw)
-        assert str(exc.value).endswith(layer), str(exc.value)
+        assert str(exc.value).endswith(row), str(exc.value)
     with pytest.raises(ValueError) as exc:
         _load(tmp_path, _section(water=FIXED), three_d=False)
     assert str(exc.value).endswith("row 'buoyancy_v3_2d': buoyancy with a settling law needs a "

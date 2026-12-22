@@ -4,10 +4,12 @@ Parameters mirror the legacy Fortran tracker's namelist.
 """
 from __future__ import annotations
 
+import difflib
 import glob
 import math
 import numbers
 import re
+import warnings
 from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -165,11 +167,10 @@ class DiffusionConfig:
     az_enabled: bool = False                # vertical Az kick on/off
     az_const: float = 0.0                   # m²/s, used when var_az unset
     var_az: Optional[str] = None            # dataset Az variable (FESOM2 z-level, v1)
-    # The sub-steps of the Az kick inside the vertical column step of
-    # physics modules: the largest sub-step (s) and the factor of the
-    # stability bound of an Az field.  Read only when the column step is
-    # active (its range is checked there, before any output); in the run
-    # records only then.
+    # The sub-steps of the Az kick: the largest sub-step (s) and the factor
+    # of the stability bound of an Az field (the warning only).  Their range
+    # is checked in a run that reads them (check_az_step_keys), before any
+    # output; the run records hold them only there.
     az_dt_sub_max: Optional[float] = None
     az_guard_f: Optional[float] = None
 
@@ -212,8 +213,8 @@ class DiffusionConfig:
                 "composes with the uniform/split path only"
             )
         # A real number (bool refused, NumPy numbers accepted), stored as a
-        # Python float so the run record writes a number; the range is the
-        # column step's check.
+        # Python float so the run record writes a number; the range is
+        # check_az_step_keys.
         for key in ("az_dt_sub_max", "az_guard_f"):
             val = getattr(self, key)
             if val is None:
@@ -238,6 +239,26 @@ class DiffusionConfig:
 
 #: the readers that read an A_z field (``diffusion.var_az``)
 VAR_AZ_READERS = ("fesom2",)
+
+
+def az_kick_runs(diffusion) -> bool:
+    """The vertical ``A_z`` kick runs: diffusion and its ``A_z`` kick enabled, with a field or
+    ``az_const > 0``."""
+    return bool(getattr(diffusion, "enabled", False) and getattr(diffusion, "az_enabled", False)
+                and (bool(getattr(diffusion, "var_az", None))
+                     or float(getattr(diffusion, "az_const", 0.0)) > 0.0))
+
+
+def check_az_step_keys(diffusion) -> None:
+    """The ranges of the two sub-step keys of the vertical diffusion (finiteness first)."""
+    sub = getattr(diffusion, "az_dt_sub_max", None)
+    if sub is not None and not (math.isfinite(sub) and sub > 0.0):
+        raise ValueError(f"numerics.diffusion.az_dt_sub_max: {sub!r}; valid: a finite number > 0 "
+                         "(s), or null")
+    f = getattr(diffusion, "az_guard_f", None)
+    if f is not None and not (math.isfinite(f) and 0.0 < f <= 1.0):
+        raise ValueError(f"numerics.diffusion.az_guard_f: {f!r}; valid: a finite number in "
+                         "(0, 1], or null")
 
 
 def var_az_refusal(mesh_type: str) -> Optional[str]:
@@ -1464,6 +1485,78 @@ def _load_yaml(path: Path) -> dict:
         raise FileNotFoundError(f"Config file not found: {path}") from exc
 
 
+#: Where a configuration holds which keys: dotted section -> its dataclass.
+_SECTION_CLASSES = {
+    "mode": ModeConfig, "numerics": NumericsConfig, "numerics.diffusion": DiffusionConfig,
+    "numerics.beaching": BeachingConfig, "mesh": MeshConfig, "data": DataConfig,
+    "time": TimeConfig,
+}
+
+#: A key that starts with this belongs to the user: ignored without a word.
+_USER_KEY_PREFIX = "x-"
+
+
+def unknown_keys(data: Any) -> List[Tuple[str, str]]:
+    """The keys of a configuration that nothing reads, each with the likely name.
+
+    Covers the top level, ``mode``, ``numerics`` with ``diffusion`` and
+    ``beaching``, ``mesh``, ``data`` and ``time``; ``statistics``, ``modules``
+    and ``data.aux_streams`` refuse unknown keys themselves.  A key that starts
+    with ``x-`` is the user's own and never listed.
+
+    Parameters
+    ----------
+    data : dict
+        The parsed YAML mapping.
+
+    Returns
+    -------
+    list of (str, str)
+        The dotted key and a hint (``""`` when no known name is near).
+    """
+    if not isinstance(data, Mapping):
+        return []
+    names = {"": tuple(f for f in AppConfig.__dataclass_fields__)}
+    names.update({sec: tuple(cls.__dataclass_fields__) for sec, cls in _SECTION_CLASSES.items()})
+    out = []
+    for section, known in names.items():
+        block: Any = data
+        for part in section.split(".") if section else ():
+            block = block.get(part) if isinstance(block, Mapping) else None
+        if not isinstance(block, Mapping):
+            continue
+        lower = {k.lower(): k for k in known}
+        for key in block:
+            text = str(key)
+            if text in known or text.startswith(_USER_KEY_PREFIX):
+                continue
+            homes = [f"{sec}.{text}" if sec else text for sec, ks in names.items()
+                     if sec != section and text in ks]
+            near = difflib.get_close_matches(text.lower(), list(lower), n=1, cutoff=0.6)
+            if homes:
+                hint = "it belongs at " + " or ".join(homes)
+            elif near:
+                hint = f"did you mean {lower[near[0]]}?"
+            else:
+                hint = ""
+            out.append((f"{section}.{text}" if section else text, hint))
+    return out
+
+
+def _warn_unknown_keys(data: Any, path: Path) -> None:
+    """One warning that lists every key of the file nothing reads."""
+    found = unknown_keys(data)
+    if not found:
+        return
+    many = len(found) > 1
+    listed = "; ".join(key + (f" ({hint})" if hint else "") for key, hint in found)
+    warnings.warn(
+        f"{path.name}: {len(found)} unknown key{'s have' if many else ' has'} no effect: "
+        f"{listed}. The run uses the defaults instead; correct or remove "
+        f"{'them' if many else 'it'} (a key that starts with {_USER_KEY_PREFIX} is ignored "
+        "without this warning)", UserWarning, stacklevel=3)
+
+
 def _validate_config_dict(data: dict) -> dict:
     """Check that required sections are present."""
     required = {"mode", "numerics", "mesh", "data", "time"}
@@ -1474,7 +1567,8 @@ def _validate_config_dict(data: dict) -> dict:
 
 
 def _build_section(cls, data: dict, section: str):
-    """Create a dataclass instance from a config section, ignoring unknown keys."""
+    """Create a dataclass instance from a config section, dropping the keys
+    :func:`unknown_keys` has listed."""
     valid_keys = {f.name for f in cls.__dataclass_fields__.values()}
     # An empty YAML block (`mode:` with nothing under it) is null: defaults.
     # Anything else that is not a mapping is a malformed section.
@@ -1532,7 +1626,8 @@ def load_config(path: str) -> AppConfig:
 
     Relative paths in the config are resolved relative to the config
     file's directory (not the current working directory).  ``~`` is
-    expanded.
+    expanded.  Keys nothing reads are ignored and listed in one warning
+    (:func:`unknown_keys`).
 
     Parameters
     ----------
@@ -1558,7 +1653,10 @@ def load_config(path: str) -> AppConfig:
         modules (:func:`refuse_unread_streams`).
     """
     config_path = Path(path).resolve()
-    data = _validate_config_dict(_load_yaml(config_path))
+    data = _load_yaml(config_path)
+    # before the sections are read: the misspelt name may be why one is missing or refused
+    _warn_unknown_keys(data, config_path)
+    data = _validate_config_dict(data)
     # AppConfig cannot tell an explicit ``uv_interp: leastsq`` from the default,
     # so the contradiction with ``nemo_grid: cgrid`` is refused on the raw dict
     named = (data.get("numerics") or {}).get("uv_interp")
@@ -1711,5 +1809,6 @@ __all__ = [
     "load_config",
     "resolve_time_params",
     "resolve_n_steps",
+    "unknown_keys",
     "var_az_refusal",
 ]

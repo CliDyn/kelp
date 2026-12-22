@@ -155,6 +155,9 @@ class BeachRunConfig(NamedTuple):
     seed: int                           # resolved (fallback to diffusion.seed)
     zone: float                         # resolved (None -> 2*depth_min)
     pid_offset: int = 0                 # global index of particle 0 (shards)
+    # mesh._elem_touches_coast with the on_failure criterion: the elements a
+    # failed step ends in at a coast (None: the elem_coastal flags, if any)
+    elem_touches: Optional[np.ndarray] = None
 
 
 def coastal_set(status: np.ndarray, reason: Optional[np.ndarray]) -> np.ndarray:

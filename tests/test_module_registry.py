@@ -290,11 +290,9 @@ def test_required_fields_refused(sandbox):
         "g", 51, fields=(FieldRequirement("ocean", "temp", "passive_step"),)))
     with pytest.raises(ValueError) as exc:
         registry.resolve_modules({"g": {}}, _facts())
-    assert str(exc.value) == ("modules.g: field requirement FieldRequirement(stream='ocean', "
-                              "var='temp', role='passive_step', evaluator=None, params=None, "
-                              "north=None, level=None, units=None, max_interval_s=None, "
-                              "warn_interval_s=None, source_var=None) requires "
-                              "data.aux_streams.ocean, which the configuration does not have")
+    assert str(exc.value) == ("modules.g: the configuration has no data.aux_streams.ocean, from "
+                              "which the module reads the role 'temp'; valid: add that stream "
+                              "entry (configured: none)")
 
 
 @pytest.mark.parametrize("hook", sorted(set(KNOWN_HOOKS) - registry.DRIVEN_HOOKS))

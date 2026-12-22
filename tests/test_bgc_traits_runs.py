@@ -502,7 +502,7 @@ def test_f1_rate_field(tmp_path):
 @pytest.mark.parametrize("source", ["primary", "stream"])
 def test_rate_units_warning_in_run_and_info(tmp_path, source):
     """A rate of 0.2 per day declared as such, configured as s-1: ``kelp run`` and ``kelp info``
-    each warn once, and the masses are those of the same rate without a units attribute."""
+    each warn once (the run by a warning, ``kelp info`` by a line), and the masses are those of the same rate without a units attribute."""
     from kelp.cli.main import main
     seeds = [(4.6, 5.1, 0.0, 0.0, 1e6)]
     masses = {}
@@ -520,11 +520,13 @@ def test_rate_units_warning_in_run_and_info(tmp_path, source):
             cfg = _case(folder, {"rate_stream": "bgc", "rate_units": "s-1"}, seeds, n_steps=2,
                         data={"aux_streams": {"bgc": stream}})
         for command in ("info", "run"):
-            with contextlib.redirect_stdout(io.StringIO()), \
+            with contextlib.redirect_stdout(io.StringIO()) as text, \
                     warnings.catch_warnings(record=True) as caught:
                 warnings.simplefilter("always")
                 assert not main([command, str(cfg)])
             found = [str(w.message) for w in caught if "rate_units" in str(w.message)]
+            found += [x for x in text.getvalue().splitlines()
+                      if x.startswith("  warning: ") and "rate_units" in x]
             assert len(found) == (1 if units else 0), (command, found)
         masses[name] = _outputs(folder).traj["bgc_n"]
     assert_bitwise(masses["declared"], masses["silent"], "bgc_n")

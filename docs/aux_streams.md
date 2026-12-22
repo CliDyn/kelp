@@ -89,7 +89,7 @@ data:
 |---|---|---|
 | *(stream name)* | — | `[a-z][a-z0-9_]{0,31}`, never `primary` (reserved for the run's own velocity data); never both `x` and `x_time` (their trajectory attributes `aux_stream_x_time` would collide; refused naming both). |
 | `reader` | *(required)* | `cf_latlon` (CF rectilinear latitude-longitude files), `fesom2`, or `healpix` (both on the run's own mesh). Another registered reader is refused as `"not a stream reader in this version"`; an unknown name raises the reader registry's error. |
-| `path` | *(required)* | A file, a directory, a glob pattern, a Zarr store, a kerchunk reference (`.json`, `.parq`, `.parquet`), or a list of these. Relative paths resolve against the configuration file's directory and a leading tilde expands. GRIB files (`.grib`, `.grb`, `.grib2`, or regular files starting with the four bytes `GRIB`) are refused: convert to NetCDF or Zarr first. |
+| `path` | *(required)* | A file, a directory, a glob pattern, a Zarr store, a kerchunk reference (`.json`, `.parq`, `.parquet`), or a list of these. Relative paths resolve against the configuration file's directory and a leading tilde expands. GRIB files (`.grib`, `.grb`, `.grib2`, `.grb2`, or regular files starting with the four bytes `GRIB`) are refused: convert to NetCDF or Zarr first. |
 | `variables` | *(required)* | A non-empty mapping from a role name (`[a-z][a-z0-9_]*`) to: a variable name string, a non-empty list of variable name strings (summed elementwise at load, `NaN` where any member is `NaN`), or `{name: <str or list>, units: <str>}`. |
 | `time_averaging` | — | `mean` (end-stamped means shifted to window midpoints) or `instant`. Refused next to `time_stamp`, `time_window`, or `time_offset`, and `none` is refused. |
 | `time_stamp`, `time_window`, `time_offset` | — | Same syntax and rules as `data.time_stamp`, `data.time_window`, and `data.time_offset` (`configuration.md` §5): places each record at its exact window centre. `time_stamp` and `time_window` come together; `time_offset` requires them. Refused next to `time_averaging`. |
@@ -105,8 +105,10 @@ is created:
 - **Unused stream:** a stream no module requests is refused
   (`data.aux_streams.<name> is read by no module; remove it`), including when
   `modules:` is absent or empty, so unused inputs never enter run records.
-- **Unused role:** a role listed under `variables:` that no module requests
-  draws one warning and is never opened.
+- **Unused role:** the roles listed under `variables:` that no module requests
+  are never opened; one warning per stream names them, once per run
+  (`data.aux_streams.<name>: no module reads the variables <roles>; they are not
+  opened`).
 - **Missing stream or role:** a stream or role requested by a module that is
   absent from `data.aux_streams` is refused naming the module, stream, and
   role.
@@ -255,6 +257,11 @@ share one file-combining path (`readers/streams.py:combine_source_variables`):
   run no vertical table is checked and index `mode.sigma_layer` (default `0`)
   is read. When a module requests `level="top"`, source index `0` (surface) is
   read regardless of `mode.sigma_layer` or `mode.max_levels`.
+- **Near the bed (3-D `passive_step` fields):** below the mid-depth of a node's
+  last wet layer the value of that layer holds, as for the scalars of the run's
+  own output; nothing stored below the bed enters (`field_sampling.md` §2, "The
+  scalars a module reads"). `active_stage` fields keep the plain sampler; no
+  built-in module reads a 3-D field at the stages.
 - Vector roles pass `check_fesom_frame` on every source file before bare
   variables are extracted.
 
@@ -304,13 +311,35 @@ Mixing calendars from different classes (for example `noleap` and `standard`),
 or mixing `standard`/`gregorian` with `proleptic_gregorian` across an origin or
 record before `1582-10-15`, is refused naming both calendars.
 
+**A no-leap ocean with a standard reanalysis** is a common pair. Convert the stream to the
+calendar of the run once, for example with xarray, and give the run the new file:
+
+```python
+import xarray as xr
+
+wind = xr.open_dataset("wind_2004.nc")
+wind.convert_calendar("noleap").to_netcdf("wind_2004_noleap.nc")
+```
+
+The dates stay, 29 February is dropped, and the run blends from the last record of
+28 February to the first of 1 March. The other way round (a no-leap wind for a standard
+ocean) leaves 29 February without records in leap years, a gap longer than the 6 h
+`windage` and `stokes` accept: add that day to the converted file, for example as the mean
+of the two days beside it. A `360_day` calendar on either side needs `align_on`
+(`convert_calendar("360_day", align_on="date")`; see the xarray documentation for what is
+dropped or repeated).
+
 ### Coverage
 
 For every realization (`time.num_runs`, staggered starts included), every
 planned sample time (`t_start` for `passive_step`; every stage time `t_k` for
 `active_stage`) must fall in the closed span `[T[0] - band, T[n-1] + band]`.
-Otherwise the run is refused before any output, naming the stream, its span,
-and the needed span. **`time.on_exhausted: cycle` is refused in any run with
+Otherwise the run is refused before any output, naming the stream, its span, the needed
+span, and the first possible start and last possible end of a run with these records. Means
+count from the middle of their window: a stream of 5-day means that begins on 1 January
+gives 3 January 12:00, monthly means 16 January 12:00; for a run of a whole calendar year
+add the last file of the year before and the first of the year after.
+**`time.on_exhausted: cycle` is refused in any run with
 auxiliary streams.**
 
 ### Regularity and cadence
@@ -352,9 +381,9 @@ one record earlier under `time_averaging: mean` when that record exists):
 ## 5. Units
 
 **KELP converts no units.** When a module requirement names a units class, the
-role's units must match one of the accepted spellings for that class (exact
-after stripping whitespace; the leading `W`/`w` in `W m-2` is
-case-insensitive):
+role's units must match one of the accepted spellings for that class. Exponents may be
+written `m**-2`, `m^-2` or `m-2` and the micro sign in either form everywhere; the leading
+`W`/`w` in `W m-2` is case-insensitive:
 
 | Units class | Accepted spellings |
 |---|---|
@@ -371,9 +400,10 @@ Rules:
   from the source variable's `units` attribute.
 - For a list role (summed variables such as `chl: [PhyChl, DiaChl]`), without a
   `units:` override every listed variable must carry the same `units` attribute
-  text (refused unconditionally if they differ).
+  (refused unconditionally if they differ).
 - When `units:` is set and differs from a source variable's `units` attribute,
-  the override wins and emits a warning naming both.
+  the override wins and emits a warning naming both. `W m-2` for `W m**-2` is the same
+  unit and draws none.
 - An accumulated energy per area (`J m-2`, `J m**-2`, `J m^-2`, `J/m2`,
   `J/m^2`, `J.m-2`, such as ERA5 accumulated radiation) is refused with a
   message to divide by the accumulation period first or use the mean-rate
@@ -451,6 +481,20 @@ step-grid message (`error: numerics.dt = ... does not land on the records`,
 exit `1`), as `kelp run` refuses it. Without `numerics.dt` or a step count, `kelp info`
 still validates files, grids, calendars, and units, and notes that coverage and
 cadence need `dt` and the step count.
+
+### A latitude-longitude file smaller than the ocean mesh
+
+Where the grid of a `cf_latlon` stream does not hold every node of the ocean
+mesh, the block has one more line:
+
+```text
+    area:      longitude -9 .. -7.5, latitude 50.5 .. 51.5: smaller than the ocean mesh (79.6 % of the mesh nodes lie outside, 12 of 50 particles start outside); a particle that leaves the area is stopped by windage and gets the status 'outside'
+```
+
+The last part stands only where a module of the run stops a particle without a
+value (`windage`, the wind drag of `oil`, `stokes` with `on_missing: fail` or
+`source: wind_fraction`); then seeds outside the area draw a warning, and the end
+of the run counts the particles stopped (`surface_drift.md` §4.1).
 
 ### Output attributes, run records, and restarts
 
@@ -563,8 +607,8 @@ and [`docs/dev/readers.md`](dev/readers.md)):
   status is in `KernelSpec.statuses` (default `("ALIVE",)`). Writes the
   module's own properties (record-scope float or integer, or trajectory-scope,
   with optional `write_when` masks); supports counter-based random draws keyed
-  by `(seed, real_id, pid, g)`, step-start `n_j2000`, `lon_geo`/`lat_geo`
-  (with `needs_geo_pos=True`), and `layer`/`layer_dz` on 3-D z-level runs.
+  by `(seed, real_id, pid, g)`, the step-start `status` and `reason`,
+  `n_j2000`, `lon_geo`/`lat_geo` (with `needs_geo_pos=True`), and `layer`/`layer_dz` on 3-D z-level runs.
   Diagnostic record properties that need not persist across restarts can set
   `PropertySpec(..., restart=False)` (e.g. `dvm_phase` in `modules.dvm`): they
   are omitted from checkpoints and hold the record fill wherever the kernel did

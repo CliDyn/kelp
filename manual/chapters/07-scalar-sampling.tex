@@ -65,6 +65,23 @@ handled by delegating to the vertical-velocity machinery of \cref{sec:vert-wprof
 including its sigma-following evaluation. In that delegation the integration-direction
 factor is fixed to $+1$, for the reason given in \cref{sec:samp-direction}.
 
+\section{Scalars read by a physics module}\label{sec:samp-modules}
+
+On a FESOM2 mesh a mid-layer sample taken for the output between the mid-depth of the last wet layer and
+the sea floor still brackets the layer below the bed: it is missing where the file holds no data there,
+and a blend with zeros where the file holds zeros. The scalars that a physics module reads once per step
+(\cref{ch:modules}), from the run's own output or from an auxiliary stream on the mesh of the run, follow
+another rule: below the mid-depth of a node's last wet layer the value of that layer holds, and nothing
+stored below the bed enters. A grain that sinks through the bottom layer thus keeps the water of that
+layer until it reaches the bed. Above that mid-depth both rules give the same value bit for bit, and a wet
+layer without data stays missing in both.
+
+The last wet layer of a node is read from the mesh file (\code{nlevels\_nod2D}). Without that variable it
+is the deepest layer whose mid-depth lies above the bed, which also holds for the partial bottom cells of
+FESOM2, whose bed may reach down to the mid-depth of the next, dry layer. An interface field is read down
+to the lower interface of the last wet layer. HEALPix and FESOM~1.4 fields need no such rule, since their
+readers continue every column downward from its last value, and on a sigma mesh the layers end at the bed.
+
 \section{Horizontal combination and element type}\label{sec:samp-horiz}
 
 The horizontal combination offers the same four methods as the vertical velocity ---

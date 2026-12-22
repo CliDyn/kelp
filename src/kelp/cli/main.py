@@ -213,6 +213,111 @@ def _release_lines(config, ds) -> list:
     return lines
 
 
+def _read_seeds(config):
+    """``(lon, lat, z, release_sec)`` of the seed file, or ``None`` when there is none.
+
+    Raises
+    ------
+    ValueError
+        The run's refusal of a file that is not a table of numbers.
+    """
+    import os
+
+    path = config.data.inicloud
+    if not path or not os.path.isfile(path):
+        return None
+    from ..core.release import read_seeds_with_release
+    try:
+        return read_seeds_with_release(path)
+    except OSError:
+        return None
+
+
+def _goes_on(config, resume: bool) -> bool:
+    """Whether the next run (``resume``: with ``--resume``) goes on from a checkpoint."""
+    if not resume and config.numerics.resume != "auto":
+        return False
+    from .. import resume as R
+    writes_traj = config.statistics is None or config.statistics.trajectories.kind != "none"
+    try:
+        dests = R.run_destinations(config, config.data.output_path or None,
+                                   trajectories=writes_traj)
+        return R.find_checkpoint([dests.restart]) is not None
+    except ValueError:
+        return False                    # the Resume: block says why
+
+
+def _print_seeds(config, mesh, seeds, goes_on: bool) -> None:
+    """The ``Seeds:`` line of the run (or why the seeds are not compared with the mesh)
+    and, on stderr, the run's warnings about them."""
+    from .. import seedcheck
+
+    lon, lat, z = seeds[:3]
+    n_pulses = int(config.time.n_pulses)
+    why = None
+    if goes_on:
+        why = "the run goes on from its checkpoint"
+    elif lon.size > seedcheck.INFO_MAX_SEEDS:
+        why = f"more than {seedcheck.INFO_MAX_SEEDS:,} seeds; kelp run compares them"
+    if why is not None:
+        print(seedcheck.unchecked_seeds_line(lon.size, why, n_pulses))
+        return
+    num = config.numerics
+    check = seedcheck.check_seeds(
+        mesh, lon, lat, z, three_d=bool(config.mode.Fdrift3D), dmin=num.Dmin,
+        periodic_lon=num.periodic_lon, periodic_lat=num.periodic_lat)
+    print(seedcheck.seeds_line(check, n_pulses))
+    for text in seedcheck.seed_warnings(check, lon, lat, z):
+        print(f"warning: {text}", file=sys.stderr)
+
+
+def _az_lines(config, reader, mesh, ds, resolved) -> list:
+    """The ``A_z kick:`` lines of a 3-D run whose step function makes the kick (no column step
+    of physics modules): its sub-steps under ``numerics.diffusion.az_dt_sub_max`` and, with an
+    ``A_z`` field, its step against the curvature of the first record, as the run checks it.
+
+    Raises
+    ------
+    ValueError
+        The run's refusal of ``az_dt_sub_max`` or ``az_guard_f``.
+    """
+    from ..core.config import az_kick_runs, check_az_step_keys, var_az_refusal
+    diffusion = config.numerics.diffusion
+    if not config.mode.Fdrift3D or not az_kick_runs(diffusion):
+        return []
+    if resolved is not None:
+        from ..engine.registry import column_active
+        if column_active(resolved):
+            return []                           # the modules' preflight says it
+    check_az_step_keys(diffusion)
+    from ..numerics.az_substeps import (DEFAULT_AZ_GUARD_F, az_curvature_bound, az_sub_steps,
+                                        az_warning_text)
+    from ..readers import run_clock_start
+    from ..statistics.config import _info_steps
+    n_steps, dt = _info_steps(config, ds)
+    if not dt:
+        return []
+    dt = abs(float(dt))
+    n_sub = az_sub_steps(dt, diffusion.az_dt_sub_max)
+    lines = []
+    if n_sub > 1:
+        lines.append(f"  {'A_z kick:':<19}{n_sub} sub-steps of {dt / n_sub:g} s in each step")
+    if not diffusion.var_az or var_az_refusal(config.mesh.type) is not None:
+        return lines
+    start = (run_clock_start(config, ds, dt=dt)[1] if n_steps is not None
+             else getattr(config.time, "start_time_idx", 0) or 0)
+    n_time = int(ds.sizes["time"]) if "time" in ds.dims else 1
+    first = (int(start) % n_time if config.time.on_exhausted == "cycle"
+             else max(0, min(int(start), n_time - 1)))
+    az = reader.read_velocities(ds, first, mesh, config.mode, diffusion=diffusion).az
+    f = DEFAULT_AZ_GUARD_F if diffusion.az_guard_f is None else diffusion.az_guard_f
+    _ts, bound, share = az_curvature_bound(az, mesh.z_levels, mesh.depth, f, dt / n_sub)
+    if share > 0.0:
+        lines.append("  warning: " + az_warning_text(dt, dt / n_sub, bound, f, share,
+                                                     "the first record"))
+    return lines
+
+
 def _needs_preflight_lines(resolved, diffusion) -> bool:
     """Whether the preflight of ``resolved`` can print anything: an init,
     a ``post_step``, an ``update_state``, a ``velocity_add``, a ``post_resolve`` or a
@@ -224,7 +329,7 @@ def _needs_preflight_lines(resolved, diffusion) -> bool:
     without effect), or a module with its own ``preflight`` or
     ``attributes``; or a masked primary field (pure ice: the data checks of
     its preflight); or a scalar of the run's own output read once per step."""
-    from ..engine.preflight import _kick_runs
+    from ..core.config import az_kick_runs
     from ..engine.registry import column_active
 
     if getattr(resolved, "primary_mask", None) is not None:
@@ -237,7 +342,7 @@ def _needs_preflight_lines(resolved, diffusion) -> bool:
     if getattr(resolved, "stream_fields", ()) or getattr(resolved, "primary_fields", ()):
         return True
     if column_active(resolved) and (
-            "vertical_velocity" in hooks or _kick_runs(diffusion)
+            "vertical_velocity" in hooks or az_kick_runs(diffusion)
             or getattr(diffusion, "az_dt_sub_max", None) is not None
             or getattr(diffusion, "az_guard_f", None) is not None):
         return True
@@ -245,7 +350,7 @@ def _needs_preflight_lines(resolved, diffusion) -> bool:
                for m in resolved.modules)
 
 
-def _stream_lines(config, mesh, resolved, ds):
+def _stream_lines(config, mesh, resolved, ds, seeds=None):
     """The ``Auxiliary streams`` block of ``kelp info`` (a generator whose
     return value is ``stream_field_infos`` of the streams): the streams
     resolved as the run resolves them (``engine.streams.resolve_streams`` on
@@ -257,6 +362,10 @@ def _stream_lines(config, mesh, resolved, ds):
     ValueError
         The run's refusals, each beginning ``data.aux_streams.<name>:``.
     """
+    import os
+
+    import numpy as np
+
     from ..engine.streams import StreamClock, resolve_streams, stream_field_infos
     from ..engine.streams import info_lines as stream_info_lines
     from ..readers import _realization_starts, exact_cycle, run_clock_start
@@ -279,17 +388,26 @@ def _stream_lines(config, mesh, resolved, ds):
                             integrator=config.numerics.integrator, file_times=times,
                             n_time_total=n_time, on_exhausted=on_exhausted, cycle=cyc,
                             dt=dt, direction=direction, n_steps=int(n_clock))
-    plans = resolve_streams(config, mesh, resolved, ds, starts=starts, clock=clock, warn=False)
+    particles = None
+    path = config.data.inicloud
+    if path and os.path.isfile(path):
+        if seeds is None:
+            from ..core.release import read_seeds_with_release
+            seeds = read_seeds_with_release(path)
+        particles = tuple(np.tile(a, int(config.time.n_pulses)) for a in seeds[:2])
+    plans = resolve_streams(config, mesh, resolved, ds, starts=starts, clock=clock, warn=False,
+                            particles=particles)
     yield from stream_info_lines(plans, config.mode)
     return stream_field_infos(plans)
 
 
-def _module_lines(config, reader, mesh, ds, primary_units=None):
+def _module_lines(config, reader, mesh, ds, primary_units=None, seeds=None):
     """The ``Modules:`` block of ``kelp info`` and the preflight lines of the
     run's modules, one by one (the resolution's lines come before a refusal
     of the preflight); without a known step the preflight lines are the one
     line ``preflight: needs numerics.dt``.  No folder is created, no driver
-    written.  ``primary_units``: the units of the scalars of the run's own
+    written.  ``seeds``: the columns of the seed file the caller has read
+    (None: read here).  ``primary_units``: the units of the scalars of the run's own
     output the modules read (``engine.preflight.primary_units``); a limit on
     their record interval is checked as the run checks it, or, without a step
     count, named as not checked (``engine.primary_cadence``).
@@ -316,7 +434,7 @@ def _module_lines(config, reader, mesh, ds, primary_units=None):
     # before their preflight (whose context carries the streams' roles)
     stream_fields = {}
     if getattr(config.data, "aux_streams", None):
-        stream_fields = yield from _stream_lines(config, mesh, resolved, ds)
+        stream_fields = yield from _stream_lines(config, mesh, resolved, ds, seeds)
     # the velocity terms (only with a velocity_add kernel)
     terms_line = velocity_terms_line(resolved)
     if terms_line is not None:
@@ -340,7 +458,7 @@ def _module_lines(config, reader, mesh, ds, primary_units=None):
     if path and os.path.isfile(path):
         from ..core.release import (build_release_state, read_seeds_with_release,
                                     resolve_particle_offset)
-        lon, lat, z, sec = read_seeds_with_release(path)
+        lon, lat, z, sec = read_seeds_with_release(path) if seeds is None else seeds
         offsets = info_release_offsets(config, ds, dt=dt)
         state = build_release_state(
             lon, lat, z, sec, n_pulses=int(config.time.n_pulses),
@@ -449,7 +567,7 @@ def _module_lines(config, reader, mesh, ds, primary_units=None):
         def context_of(start):
             return context(idx0, t_first, t_last)
 
-    plans = preflight_realizations(resolved, starts, context_of, diffusion=diffusion)
+    plans = preflight_realizations(resolved, starts, context_of, diffusion=diffusion, warn=False)
     if resolved.primary_mask is not None and ice_clock:
         # every realization start the run preflights (a refusal: exit 1)
         for k, start in enumerate(starts):
@@ -479,42 +597,23 @@ def _ice_lines(config, resolved, decisions, dt):
         yield from block[1:]
 
 
-def _masked_primary(config) -> bool:
-    """Whether the run's modules mask its primary velocity (pure sea ice);
-    False without modules or when they do not resolve (the ``Modules:``
-    block reports that)."""
-    if not config.modules:
-        return False
-    from ..engine.registry import resolve_config
-    try:
-        resolved = resolve_config(config)
-    except Exception:
-        return False
-    return resolved is not None and resolved.primary_mask is not None
-
-
 def _check_realization_starts(config, ds) -> None:
     """The run's refusals of the realizations' starts, on the start
     :func:`kelp.readers.run_clock_start` resolves, with the functions the run
     calls: under ``on_exhausted: stop`` a realization that starts outside the
-    records (:func:`kelp.readers.refuse_realization_starts`), and, in a run
-    whose modules mask the primary velocity (pure sea ice) or that reads
-    auxiliary streams (``data.aux_streams``: checked before the stream block
-    reports a coverage), a time-interpolated RK step grid that misses the
-    records at any realization's start
-    (:func:`kelp.readers.refuse_step_grid_starts`; other runs keep their
-    ``kelp info`` as it was).  Nothing is checked when the step or the step
-    count is unknown or the start does not resolve (the run reports those).
+    records (:func:`kelp.readers.refuse_realization_starts`), and a
+    time-interpolated RK step grid that misses the records at any
+    realization's start (:func:`kelp.readers.refuse_step_grid_starts`; with
+    auxiliary streams before the stream block reports a coverage).  Nothing
+    is checked when the step or the step count is unknown or the start does
+    not resolve (the run reports those).
 
     Raises
     ------
     ValueError
         The run's message.
     """
-    masked = bool(getattr(config.data, "aux_streams", None)) or _masked_primary(config)
     on_exhausted = config.time.on_exhausted
-    if on_exhausted != "stop" and not masked:
-        return
     from ..readers import (exact_cycle, refuse_realization_starts, refuse_step_grid_starts,
                            run_clock_start)
     from ..statistics.config import _info_steps
@@ -534,12 +633,11 @@ def _check_realization_starts(config, ds) -> None:
             config, start_idx=start_idx, sim_time_start=sim_time_start, file_times=times,
             n_time_total=n_time, on_exhausted="stop", temporal_interp=temporal_interp,
             dt=abs(float(dt)), cyc=None)
-    if masked:
-        cyc = exact_cycle(ds, times, n_time) if on_exhausted == "cycle" else None
-        refuse_step_grid_starts(
-            config, start_idx=start_idx, sim_time_start=sim_time_start, file_times=times,
-            n_time_total=n_time, on_exhausted=on_exhausted, temporal_interp=temporal_interp,
-            dt=abs(float(dt)), cyc=cyc, n_steps=n_clock)
+    cyc = exact_cycle(ds, times, n_time) if on_exhausted == "cycle" else None
+    refuse_step_grid_starts(
+        config, start_idx=start_idx, sim_time_start=sim_time_start, file_times=times,
+        n_time_total=n_time, on_exhausted=on_exhausted, temporal_interp=temporal_interp,
+        dt=abs(float(dt)), cyc=cyc, n_steps=n_clock)
 
 
 def _seed_release_column(config) -> bool:
@@ -775,12 +873,14 @@ def _cmd_info(args: argparse.Namespace) -> int:
     # concentration with the dataset, and scalars of the run's own output the
     # modules read once per step are opened with it too
     extra_vars = passive_vars = ()
+    resolved = None
     if config.modules:
         try:
             from ..engine.registry import resolve_config
             resolved = resolve_config(config)
         except ValueError as exc:
-            print(f"error: modules: {exc}", file=sys.stderr)
+            head = "" if str(exc).startswith(("modules.", "modules:")) else "modules: "
+            print(f"error: {head}{exc}", file=sys.stderr)
             return 1
         passive_vars = resolved.primary_scalars
         if resolved.primary_mask is not None:
@@ -789,6 +889,21 @@ def _cmd_info(args: argparse.Namespace) -> int:
             src = getattr(resolved, "ice_source", None)
             if src is not None and src.kind == "primary" and src.thick is not None:
                 extra_vars += (str(src.thick),)
+
+    # the release depths, refused as the run refuses them; a run that goes on from
+    # its checkpoint placed its seeds at its first start
+    try:
+        seeds = _read_seeds(config)
+    except ValueError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    goes_on = seeds is not None and _goes_on(config, args.resume)
+    if seeds is not None and config.mode.Fdrift3D and not goes_on:
+        from ..seedcheck import negative_depth_text
+        text = negative_depth_text(seeds[2])
+        if text is not None:
+            print(f"error: data.inicloud: {text}", file=sys.stderr)
+            return 1
 
     print(f"Config: {config_path}")
     print(f"  Mesh type: {config.mesh.type}")
@@ -871,6 +986,9 @@ def _cmd_info(args: argparse.Namespace) -> int:
             record_times = _describe_record_times(ds, config.data)
             if record_times is not None:
                 print(f"    record times {record_times}")
+        # the seeds against the mesh, as the run counts them
+        if seeds is not None:
+            _print_seeds(config, mesh, seeds, goes_on)
         # the maximum age and the release pulses as the run resolves them
         # (refused here as the run refuses them)
         try:
@@ -881,9 +999,8 @@ def _cmd_info(args: argparse.Namespace) -> int:
             return 1
         for line in lines:
             print(line)
-        # every realization's start on the records under on_exhausted: stop
-        # (and, with a masked primary field or auxiliary streams, on an RK
-        # run's step grid),
+        # every realization's start on the records under on_exhausted: stop,
+        # and the records on an RK run's step grid,
         # refused as the run refuses it (one function with the run)
         try:
             _check_realization_starts(config, ds)
@@ -908,13 +1025,21 @@ def _cmd_info(args: argparse.Namespace) -> int:
                     # refused here as the run refuses it, before the modules' preflight
                     from ..engine.preflight import primary_units
                     units = {"primary_units": primary_units(resolved, ds)}
-                for line in _module_lines(config, reader, mesh, ds, **units):
+                for line in _module_lines(config, reader, mesh, ds, seeds=seeds, **units):
                     print(line)
             except ValueError as exc:
                 # a stream's refusal names its stream (data.aux_streams.<name>: ...)
-                head = "" if str(exc).startswith("data.aux_streams.") else "modules: "
+                own = ("data.aux_streams.", "modules.", "modules:")
+                head = "" if str(exc).startswith(own) else "modules: "
                 print(f"error: {head}{exc}", file=sys.stderr)
                 return 1
+        # the vertical A_z kick of a run without a vertical module
+        try:
+            for line in _az_lines(config, reader, mesh, ds, resolved):
+                print(line)
+        except ValueError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 1
         # only when a trajectory store is written (not with
         # statistics.trajectories: none; the path may still come from -o)
         if getattr(config.numerics, "output_float32", False) and (

@@ -293,12 +293,13 @@ def _bytes(specs, kept=False):
 
 def test_properties_two_state():
     """The properties per option with their type, initial value, scope and restart flag, and the
-    bytes per particle in memory and in a checkpoint: 85 / 84; with ``counts`` 121 / 120; with
+    bytes per particle in memory and in a checkpoint: 85 / 84; with ``counts`` 122 / 120; with
     ``diagnostics`` 16 more, with a thickness 24.  The ``LANDFAST`` summaries are written with
-    ``landfast`` only; ``ice_forced`` alone is not checkpointed.
+    ``landfast`` only; ``ice_forced`` and ``ice_deferred`` are not checkpointed.
 
-    Mutants: ``ice_forced`` checkpointed -> red; the counts declared without ``counts`` -> red."""
-    counts = {name: ("int32", 0) + _SUMMARY for name in _COUNTS}
+    Mutants: one of the two flags checkpointed -> red; the counts declared without ``counts`` -> red."""
+    counts = {"ice_deferred": ("uint8", 0, "record", False, False),
+              **{name: ("int32", 0) + _SUMMARY for name in _COUNTS}}
     samples = {"ice_time_in": ("float64", 0.0) + _SUMMARY,
                "ice_conc_min": ("float64", -1.0) + _SUMMARY}
     thick = {"ice_thick_max": ("float64", -1.0) + _SUMMARY}
@@ -306,16 +307,17 @@ def test_properties_two_state():
                                             "landfast_first_lon", "landfast_first_lat") else v
                for k, v in _BASE.items()}
     for settings, want, total in (
-            ({}, _BASE, 85), ({"counts": True}, {**_BASE, **counts}, 121),
+            ({}, _BASE, 85), ({"counts": True}, {**_BASE, **counts}, 122),
             ({"landfast": True}, written, 85),
             ({"diagnostics": True}, {**_BASE, **samples}, 101),
             ({"diagnostics": True, "thickness_source": "thickness"},
              {**_BASE, **samples, **thick}, 109),
             ({"diagnostics": True, "thickness_source": "volume", "counts": True},
-             {**_BASE, **counts, **samples, **thick}, 145)):
+             {**_BASE, **counts, **samples, **thick}, 146)):
         specs = _parse(**settings).properties()
         assert _table(specs) == want, settings
-        assert (_bytes(specs), _bytes(specs, kept=True)) == (total, total - 1), settings
+        assert (_bytes(specs), _bytes(specs, kept=True)) == (
+            total, total - 1 - ("counts" in settings)), settings
     by_name = {p.name: p for p in _parse(diagnostics=True, thickness_source="volume").properties()}
     assert by_name["ice_entry_n"].comment == sea_ice._END_COMMENT == by_name["ice_exit_n"].comment
     assert by_name["ice_conc_min"].comment == "-1: no sample in ice"
@@ -403,10 +405,12 @@ def _options():
                         names["init_particles"] = "sea_ice_init_state"
                     yield (vertical, {"counts": counts, "initial_state": initial, **diagnostics},
                            names)
-    for extra, name in (({}, None), ({"diagnostics": True}, "sea_ice_pure_book"),
-                        ({"diagnostics": True, "volume_var": "m"}, "sea_ice_pure_book_thick")):
+    for extra, name in (({}, "sea_ice_pure_book"),
+                        ({"diagnostics": True}, "sea_ice_pure_book_diag"),
+                        ({"diagnostics": True, "volume_var": "m"},
+                         "sea_ice_pure_book_diag_thick")):
         yield "2d", {"conc_var": "a_ice", **extra}, {
-            "post_step": "sea_ice_post", **({"post_resolve": name} if name else {})}
+            "post_step": "sea_ice_post", "post_resolve": name}
 
 
 def test_kernel_variant_per_option():
@@ -442,7 +446,7 @@ def test_kernel_variant_per_option():
             assert ("z" in post.outputs) == (vertical != "2d")
         seen |= {k.function for k in module.kernels}
     assert seen == set(sea_ice.KERNEL_FUNCTIONS)
-    assert len(sea_ice.KERNEL_FUNCTIONS) == 15
+    assert len(sea_ice.KERNEL_FUNCTIONS) == 16
 
 
 @pytest.mark.parametrize("mesh", ["fesom2", "healpix"])
@@ -564,7 +568,7 @@ def test_info_lines():
         "per particle: 85 bytes (checkpoint 84)")]
     flat = _notes(_preflight({"counts": True}))
     assert flat[2] == head + "entrainment window: every particle (2-D run); no bed-depth gate"
-    assert flat[5] == head + "per particle: 121 bytes (checkpoint 120)"
+    assert flat[5] == head + "per particle: 122 bytes (checkpoint 120)"
     other = _notes(_preflight(
         {"A_in": 0.405, "n_in": 2, "N_out": 3, "N_res_water": 4, "N_res_ice": 5,
          "H_entrain": 30.0, "initial_state": "ice", "backward": "symmetric"}, time_dir=-1.0,
@@ -657,13 +661,15 @@ def test_pure_info_row():
 
 
 def test_pure_driver_unchanged():
-    """Pure mode without ``diagnostics``: one kernel, no driver of another hook, and the text of
-    the generated ``post_step`` driver byte for byte (its SHA-256 before the two-state mode);
-    with ``diagnostics`` the same text beside a ``post_resolve`` driver."""
-    want = "b1fccd590eec5cb98bb5cae006941b98866225913781e1081c691b3366b67f7b"
+    """Pure mode: the ``post_step`` driver has one text (its SHA-256) for every option, beside one
+    ``post_resolve`` driver and no driver of another hook; the text of that one changes with
+    ``diagnostics`` only."""
+    want = "f4229e753fcf963687fee2ab8fd3e86410dc23291eccf8b46feab532d9a7facc"
+    booked = []
     for extra in ({}, {"landfast": True, "year_class": True}, {"diagnostics": True}):
         plan = _preflight({"conc_var": "a_ice", **extra}).plan
         assert hashlib.sha256(plan.post[0].encode()).hexdigest() == want
         assert plan.init is None and plan.lock is None
-        assert (plan.resolve is None) == ("diagnostics" not in extra)
+        booked.append(plan.resolve[0])
         assert not [line for line in plan.lines if "modules.sea_ice" in line]
+    assert booked[0] == booked[1] != booked[2]

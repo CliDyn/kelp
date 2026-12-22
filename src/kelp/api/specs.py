@@ -23,7 +23,7 @@ __all__ = ["FIELD_ROLES", "HOOK_INPUTS", "KNOWN_HOOKS", "BackwardPolicy", "Field
 KNOWN_HOOKS = ("init_particles", "update_state", "velocity_add", "velocity_lock",
                "base_velocity", "vertical_velocity", "post_step", "post_resolve")
 #: fixed input names of each driven hook; besides them: "<property>" (a property of the run of the
-#: dtype float64, float32, int32, int8 or uint8 with a finite initial value, passed as float64; a
+#: dtype float64, float32, int64, int32, int8 or uint8 with a finite initial value, passed as float64; a
 #: restart=False property is an input only of its own module's post_resolve kernel, when it is not
 #: written to the trajectory output), "const.<identifier>" (a run constant from
 #: the module's Preflight.constants), "const_int.<identifier>" (the same constant as an int64, for
@@ -57,8 +57,9 @@ KNOWN_HOOKS = ("init_particles", "update_state", "velocity_add", "velocity_lock"
 #: argument of the sub-step, the days since 2000-01-01 12:00 UT (JD(UT) - 2451545.0) on the calendar
 #: of the forcing time axis.
 #: update_state (once per step, before the integrator, at the step start): "t", "age", "lon", "lat",
-#: "z", "status" the step-start values ("status" the particle's status, one of the kernel's
-#: KernelSpec.statuses); "dt" the configured step |numerics.dt|; "g" the global index of the step;
+#: "z", "status", "reason" the step-start values (after release and expiry; "status" is one of the
+#: kernel's KernelSpec.statuses, "reason" 0 in a run whose modules give no reasons); "dt" the
+#: configured step |numerics.dt|; "g" the global index of the step;
 #: "lon_geo", "lat_geo" the geographic step-start position (with needs_geo_pos); "n_j2000" the solar
 #: time argument at "t"; "layer", "layer_dz" the step-start layer index of the run's 3-D step and the
 #: full thickness of that layer (3-D z-level runs only); "pid", "release_g", "seed", "real_id",
@@ -96,10 +97,11 @@ KNOWN_HOOKS = ("init_particles", "update_state", "velocity_add", "velocity_lock"
 #: draw keys "pid", "release_g", "seed", "real_id", "module_id"; the ice inputs as in post_step
 #: (zero, with their validity 0, where the evaluation did not run).  Outputs: properties of the
 #: module and write masks (KernelSpec.write_when); no status, reason or z.
-#: The two velocity conventions differ: a vertical_velocity kernel returns a physical w, which
-#: the core multiplies by time_dir; a velocity_add kernel gets physical inputs and returns
-#: du = time_dir * (its physical velocity), because only the module knows which part of its
-#: term reverses with time.
+#: In both velocity hooks the kernel does the time reversal, because only the module knows which
+#: part of its term reverses with time: a vertical_velocity kernel returns the w of the column
+#: step, which the core uses as it is (z_next = z_refl + w * dt_sub, dt_sub > 0 in both
+#: directions), so a physical w_phys is returned as time_dir * w_phys; a velocity_add kernel gets
+#: physical inputs and returns du = time_dir * (its physical velocity).
 HOOK_INPUTS: Mapping[str, Tuple[str, ...]] = MappingProxyType({
     "init_particles": ("t", "age", "dt", "time_dir", "z", "lon", "lat", "pid", "release_g", "g",
                        "seed", "real_id", "module_id"),
@@ -112,7 +114,7 @@ HOOK_INPUTS: Mapping[str, Tuple[str, ...]] = MappingProxyType({
                   "cal_md0", "cal_md", "cal_dyear", "ice_end_all_masked", "ice_thick",
                   "ice_thick_ok", "ice_thick0", "ice_thick0_ok"),
     "update_state": ("t", "age", "dt", "time_dir", "g", "z", "lon", "lat", "lon_geo", "lat_geo",
-                     "n_j2000", "status", "layer", "layer_dz", "pid", "release_g", "seed",
+                     "n_j2000", "status", "reason", "layer", "layer_dz", "pid", "release_g", "seed",
                      "real_id", "module_id"),
     "velocity_add": ("t", "age", "dt", "time_dir", "stage", "c_stage", "lon", "lat", "z",
                      "lon_geo", "lat_geo", "u_base", "v_base", "status"),

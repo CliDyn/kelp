@@ -77,7 +77,10 @@ In three dimensions on a z-level mesh the depth is advanced by the same stage st
 $\Delta\depx_k=\Wvel_k\,\dt$ (for RK2, $\depx_{\text{mid}}=\depx_n+\Wvel_1\dt/2$ and
 $\depx_{n+1}=\depx_n+\Wvel_2\dt$), without clamping between stages, and the depth is clamped to the
 column after the step (\cref{sec:vert-clamp}). On a sigma mesh the stages advance the particle's
-fraction of the water column instead (\cref{sec:vert-sigma-step}).
+fraction of the water column instead (\cref{sec:vert-sigma-step}). When physics modules are configured on
+Euler, RK2, or RK4, horizontal \code{velocity\_add} terms are evaluated and added at every stage and a
+\code{velocity\_lock} kernel replaces or blends the stage velocity with an ice velocity
+(\cref{sec:mod-hooks,sec:surf-rk-stages,sec:ice-two-state-lock,sec:oil-drift}).
 
 \begin{figure}[t]
 \centering

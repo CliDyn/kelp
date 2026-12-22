@@ -15,12 +15,17 @@ that ended outside the mesh (``ice_outside``), and evaluates, after the
 beaching hook, the concentration ``A_p`` and the ice speed at the
 particle's end-of-step position.  This mode's one ``post_step`` kernel,
 :func:`sea_ice_post`, then applies the rules below and proposes the status
-changes, which the core settles with every other proposal of the step.
+changes, which the core settles with every other proposal of the step.  The
+summaries of an ice end and of a ``LANDFAST`` entry are written after that,
+by the ``post_resolve`` kernel (:func:`sea_ice_pure_book`), only where that
+end or that entry is the outcome of the step.
 
 Configuration (``modules.sea_ice``)::
 
     mode: pure                  # the default
     conc_var: a_ice             # required: the concentration variable
+    # conc_units: "1"           # "1" | "%": its units, read only where no record of the files
+    #                           # holds ice (else the values decide)
     conc_floor: 0.01            # mask floor, 0 < conc_floor <= conc_min
     conc_min: 0.15              # ice end threshold, conc_floor <= conc_min < 1
     min_ice_free_steps: 1       # N, an integer >= 1
@@ -44,7 +49,9 @@ stage found no ice node ends the particle at once, at its step-start
 position (``ice_end_kind`` 2), whatever ``min_ice_free_steps`` is.  A step
 that ended outside the mesh (also when ``beaching.on_failure`` then strands
 the particle) neither counts nor resets the streak: an exit and an ice end
-stay apart.  The end is recorded once per trajectory: ``ice_end_n`` (the
+stay apart.  The end is recorded once per trajectory, where it is the
+outcome of the step (a particle another module retires in the same step has
+none): ``ice_end_n`` (the
 step-boundary index of the end, on the run's global step grid: ``g + 1``
 for an end after the stop test in step ``g``, ``g`` for an all-masked
 end), ``ice_end_kind`` (1 threshold, 2 all-masked) and ``ice_end_conc``
@@ -66,7 +73,8 @@ in the same step enters too (``BEACHED`` / ``NONE`` becomes ``LANDFAST``).
 A ``LANDFAST`` particle is released (``ALIVE``) once the ice at its anchor
 moves at ``u_fast`` or faster for ``release_steps`` consecutive steps;
 coastal resuspension does not release it, and the ice end applies at the
-anchor.  ``landfast_entries`` counts the entries; ``landfast_first_n``,
+anchor.  ``landfast_entries`` counts the entries that are the outcome of
+their step; ``landfast_first_n``,
 ``landfast_first_lon`` and ``landfast_first_lat`` hold the first (the
 geographic position).
 
@@ -134,15 +142,17 @@ status changes of the step are settled: ``ice_entry_n``, ``ice_entry_lon``,
 ``ice_entry_lat`` and ``ice_exit_n``, ``ice_exit_lon``, ``ice_exit_lat`` (the
 last entry and exit, geographic), ``landfast_entries`` and
 ``landfast_first_*``, and with ``counts: true`` the number of switches of
-each kind.  Backward (``symmetric``: the same thresholds in backward time) an
+each kind and of the steps a switch waited (``ice_deferred_entries`` for a
+particle still in the water, ``ice_deferred_releases`` for one still in the ice).  Backward (``symmetric``: the same thresholds in backward time) an
 entry is a possible melt-out site and an exit a formation.
 
 Diagnostics
 ===========
 
 ``diagnostics: true`` writes per trajectory ``ice_time_in`` (s; steps that
-began in ice, except an all-masked step and one that ended outside or
-stranded) and ``ice_conc_min``; with a thickness (``thickness_var``,
+began in ice, except an all-masked step and, in pure mode, one that left
+the mesh (a step stranded by depth, coastal element or chance counts), in
+two-state mode one that ended outside or stranded) and ``ice_conc_min``; with a thickness (``thickness_var``,
 ``thickness_source: thickness``) or a volume per area (``volume_var``,
 ``thickness_source: volume``; divided by ``max(A, 0.001)``) also
 ``ice_thick_max``.  In pure mode also ``ice_conc_release`` and
@@ -188,21 +198,19 @@ YEAR_CLASS_SOUTH = 315.0
 # Pure-ice mode: the kernel
 # ---------------------------------------------------------------------------
 
-def sea_ice_post(g, time_dir, status0, status, reason, ice_conc, ice_conc_ok, ice_conc0,
-                 ice_conc0_ok, ice_speed, ice_all_masked, ice_outside, coastal, depth_nn,
-                 lon_geo, lat_geo, cal_md0, cal_md, cal_dyear, s, c, r, e, y, conc_min, n_free,
-                 landfast, u_fast, a_fast, n_fast, n_release, gate, depth_max, yc_on):
+def sea_ice_post(time_dir, status0, status, reason, ice_conc, ice_conc_ok, ice_speed,
+                 ice_all_masked, ice_outside, coastal, depth_nn, lat_geo, cal_md0, cal_md,
+                 cal_dyear, s, c, r, y, conc_min, n_free, landfast, u_fast, a_fast, n_fast,
+                 n_release, gate, depth_max, yc_on):
     """The ``post_step`` rules of one particle: the ice end, LANDFAST entry and release,
     and the year class.
 
-    ``s``, ``c``, ``r``, ``e``, ``y`` are ``ice_free_streak``,
-    ``landfast_streak``, ``release_streak``, ``landfast_entries`` and
-    ``year_class``; the constants are those of :meth:`SeaIce.preflight`
-    (``gate``: 0 none, 1 coastal element, 2 depth).  Returns the proposal
-    ``(status, reason)`` and the writes, in the order of the kernel's
-    outputs: the five properties above, ``mask.end``, ``ice_end_n``,
-    ``ice_end_kind``, ``mask.end_conc``, ``ice_end_conc``, ``mask.first``,
-    ``landfast_first_n``, ``landfast_first_lon``, ``landfast_first_lat``.
+    ``s``, ``c``, ``r``, ``y`` are ``ice_free_streak``, ``landfast_streak``,
+    ``release_streak`` and ``year_class``; the constants are those of
+    :meth:`SeaIce.preflight` (``gate``: 0 none, 1 coastal element, 2 depth).
+    Returns the proposal ``(status, reason)`` and the four properties above.
+    The summaries of an end and of an entry are booked once the status is
+    settled (:func:`_pure_events`).
     """
     f_act = ops.select((status == ALIVE) | (status == BEACHED), 1.0, 0.0)
     f_am = f_act * ops.select(ice_all_masked > 0.5, 1.0, 0.0)
@@ -242,22 +250,11 @@ def sea_ice_post(g, time_dir, status0, status, reason, ice_conc, ice_conc_ok, ic
                                        ops.select(f_rel > 0.5, ALIVE, NO_CHANGE)))
     reason_out = ops.select(f_end > 0.5, ICE_ABSENT,
                             ops.select(f_ent > 0.5, LANDFAST, REASON_NONE))
-    end_conc_ok = ops.select(f_am > 0.5, ice_conc0_ok, ice_conc_ok)
     return (status_out, reason_out,
             s1,                                               # ice_free_streak
             ops.select(f_ent > 0.5, 0.0, c1),                 # landfast_streak
             ops.select(f_rel > 0.5, 0.0, r1),                 # release_streak
-            e + f_ent,                                        # landfast_entries
-            y1,                                               # year_class
-            f_end,                                            # mask.end
-            ops.select(f_am > 0.5, g, g + 1.0),               # ice_end_n
-            ops.select(f_am > 0.5, 2.0, 1.0),                 # ice_end_kind
-            f_end * end_conc_ok,                              # mask.end_conc
-            ops.select(f_am > 0.5, ice_conc0, ice_conc),      # ice_end_conc
-            f_ent * ops.select(e < 0.5, 1.0, 0.0),            # mask.first
-            g + 1.0,                                          # landfast_first_n
-            lon_geo,                                          # landfast_first_lon
-            lat_geo)                                          # landfast_first_lat
+            y1)                                               # year_class
 
 
 # ---------------------------------------------------------------------------
@@ -399,14 +396,43 @@ def _book(g, status_base, reason_base, status, reason, lon_geo, lat_geo, res, e,
             0.0)                                              # ice_forced
 
 
-def _count_switches(status_base, reason_base, status, reason, forced, n_in, n_out, n_forced,
-                    n_go, n_wo, n_io, n_ow, init_ice):
+def _count_switches(status_base, reason_base, status, reason, forced, deferred, n_in, n_out,
+                    n_forced, n_def_in, n_def_out, n_go, n_wo, n_io, n_ow, init_ice):
     """The switch counts of ``counts: true``, from the resolved pair, in the order of
-    ``_COUNT_OUTPUTS``; a forced release counts only when it was the outcome."""
+    ``_COUNT_OUTPUTS``, and ``ice_deferred`` cleared.  A forced release counts only when it was
+    the outcome; a deferred entry (``deferred`` 1) or release (2) only when the particle is
+    still in the water or in the ice, waiting."""
     w_i, i_w, w_o, i_o, o_w, f_any, f_stop, f_go = _switches(status_base, reason_base, status,
                                                             reason, init_ice)
+    f_def_in = _is_water(status, reason) * ops.select(deferred == 1.0, 1.0, 0.0)
+    f_def_out = _is_ice(status, reason) * ops.select(deferred == 2.0, 1.0, 0.0)
     return (n_in + w_i, n_out + i_w, n_forced + i_w * ops.select(forced > 0.5, 1.0, 0.0),
-            n_go + f_go, n_wo + w_o, n_io + i_o, n_ow + o_w)
+            n_def_in + f_def_in, n_def_out + f_def_out,
+            n_go + f_go, n_wo + w_o, n_io + i_o, n_ow + o_w,
+            0.0)                                              # ice_deferred
+
+
+# ---------------------------------------------------------------------------
+# Pure-ice mode: the bookings of the settled step
+# ---------------------------------------------------------------------------
+
+def _pure_events(g, status_base, reason_base, status, reason, ice_all_masked, ice_conc,
+                 ice_conc_ok, ice_conc0, ice_conc0_ok, lon_geo, lat_geo, e):
+    """The ice end and the ``LANDFAST`` entry of a step, where they are its outcome, in the
+    order of ``_PURE_EVENT_OUTPUTS``.  The end is stamped at the step end (boundary ``g + 1``,
+    kind 1), or at the step start after an all-masked stage (``g``, kind 2); an entry is a
+    ``LANDFAST`` pair the previous step did not end with (``e`` entries so far)."""
+    f_end = ops.select((status == RETIRED) & (reason == ICE_ABSENT), 1.0, 0.0)
+    f_am = ops.select(ice_all_masked > 0.5, 1.0, 0.0)
+    f_stop = ops.select((status == BEACHED) & (reason == LANDFAST)
+                        & ((status_base != BEACHED) | (reason_base != LANDFAST)), 1.0, 0.0)
+    return (f_end, g + 1.0 - f_am,                            # mask.end, ice_end_n
+            1.0 + f_am,                                       # ice_end_kind
+            f_end * ops.select(f_am > 0.5, ice_conc0_ok, ice_conc_ok),    # mask.end_conc
+            ops.select(f_am > 0.5, ice_conc0, ice_conc),      # ice_end_conc
+            e + f_stop,                                       # landfast_entries
+            f_stop * ops.select(e < 0.5, 1.0, 0.0),           # mask.first
+            g + 1.0, lon_geo, lat_geo)                        # landfast_first_*
 
 
 # ---------------------------------------------------------------------------
@@ -461,8 +487,8 @@ def _at_release(g, release_g, ok):
 
 def _pure_samples(g, release_g, dt, status0, reason0, status, reason, ice_all_masked,
                   ice_outside, ice_conc, ice_conc_ok, ice_conc0, ice_conc0_ok, t_in, a_min):
-    """The pure-ice diagnostics without a thickness, in the order of ``_PURE_BOOK_OUTPUTS``: a
-    step that ended outside the mesh adds no time, also where the particle was then
+    """The pure-ice diagnostics without a thickness, in the order of ``_PURE_SAMPLE_OUTPUTS``:
+    a step that ended outside the mesh adds no time, also where the particle was then
     stranded."""
     return (_in_state_time(t_in, dt, _rides(status0, reason0),
                            ops.select(ice_outside < 0.5, 1.0, 0.0), ice_all_masked),
@@ -515,16 +541,16 @@ def sea_ice_two_state_post_2d(status0, reason0, status, reason, ice_conc, ice_co
 
 def sea_ice_two_state_post_2d_counts(status0, reason0, status, reason, ice_conc, ice_conc_ok,
                                      ice_speed, ice_all_masked, ice_end_all_masked, coastal,
-                                     depth_nn, res, s_in, s_out, c, r, n_def_in, n_def_out, a_in,
-                                     a_out, n_in, n_out, n_res_water, n_res_ice, h_gate, h_entrain,
-                                     landfast, u_fast, a_fast, n_fast, n_release, gate, depth_max):
+                                     depth_nn, res, s_in, s_out, c, r, a_in, a_out, n_in,
+                                     n_out, n_res_water, n_res_ice, h_gate, h_entrain, landfast,
+                                     u_fast, a_fast, n_fast, n_release, gate, depth_max):
     """``post_step`` in a 2-D run (every particle is in the depth window), with the deferred
-    switches counted: :func:`_two_state_rules`."""
+    switch of the step (``ice_deferred``: 1 entry, 2 release): :func:`_two_state_rules`."""
     p = _two_state_rules(status0, reason0, status, reason, 1.0, ice_conc, ice_conc_ok, ice_speed,
                          ice_all_masked, ice_end_all_masked, coastal, depth_nn, res, s_in, s_out,
                          c, r, a_in, a_out, n_in, n_out, n_res_water, n_res_ice, h_gate, h_entrain,
                          landfast, u_fast, a_fast, n_fast, n_release, gate, depth_max)
-    return (p[0], p[1], p[2], p[3], p[4], p[5], p[6], p[7], n_def_in + p[8], n_def_out + p[9])
+    return (p[0], p[1], p[2], p[3], p[4], p[5], p[6], p[7], p[8] + 2.0 * p[9])
 
 
 def sea_ice_two_state_post_3d(status0, reason0, status, reason, z, z_top, z_bot, ice_conc,
@@ -544,19 +570,20 @@ def sea_ice_two_state_post_3d(status0, reason0, status, reason, z, z_top, z_bot,
 
 def sea_ice_two_state_post_3d_counts(status0, reason0, status, reason, z, z_top, z_bot, ice_conc,
                                      ice_conc_ok, ice_speed, ice_all_masked, ice_end_all_masked,
-                                     coastal, depth_nn, res, s_in, s_out, c, r, n_def_in,
-                                     n_def_out, a_in, a_out, n_in, n_out, n_res_water, n_res_ice,
-                                     h_gate, h_entrain, landfast, u_fast, a_fast, n_fast,
-                                     n_release, gate, depth_max, z_entrain, z_release):
-    """``post_step`` in a 3-D run, with the deferred switches counted:
-    :func:`_two_state_rules`."""
+                                     coastal, depth_nn, res, s_in, s_out, c, r, a_in, a_out,
+                                     n_in, n_out, n_res_water, n_res_ice, h_gate, h_entrain,
+                                     landfast, u_fast, a_fast, n_fast, n_release, gate,
+                                     depth_max, z_entrain, z_release):
+    """``post_step`` in a 3-D run, with the deferred switch of the step (``ice_deferred``: 1 entry,
+    2 release): :func:`_two_state_rules`."""
     p = _two_state_rules(status0, reason0, status, reason, _in_window(z, z_entrain), ice_conc,
                          ice_conc_ok, ice_speed, ice_all_masked, ice_end_all_masked, coastal,
                          depth_nn, res, s_in, s_out, c, r, a_in, a_out, n_in, n_out, n_res_water,
                          n_res_ice, h_gate, h_entrain, landfast, u_fast, a_fast, n_fast, n_release,
                          gate, depth_max)
     return (p[0], p[1], _proposal_depth(p[0], z, z_top, z_bot, z_release), p[2], p[3], p[4], p[5],
-            p[6], p[7], n_def_in + p[8], n_def_out + p[9])
+            p[6], p[7], p[8] + 2.0 * p[9])
+
 
 def sea_ice_two_state_book(g, status_base, reason_base, status, reason, lon_geo, lat_geo, res, e,
                            init_ice):
@@ -567,14 +594,14 @@ def sea_ice_two_state_book(g, status_base, reason_base, status, reason, lon_geo,
 
 
 def sea_ice_two_state_book_counts(g, status_base, reason_base, status, reason, lon_geo, lat_geo,
-                                  res, e, forced, n_ent, n_rel, n_forced, n_go, n_wo, n_io, n_ow,
-                                  init_ice):
+                                  res, e, forced, deferred, n_ent, n_rel, n_forced, n_def_in,
+                                  n_def_out, n_go, n_wo, n_io, n_ow, init_ice):
     """``post_resolve``: :func:`_book`, the switch counts."""
     b = _book(g, status_base, reason_base, status, reason, lon_geo, lat_geo, res, e, init_ice)
-    n = _count_switches(status_base, reason_base, status, reason, forced, n_ent, n_rel, n_forced,
-                        n_go, n_wo, n_io, n_ow, init_ice)
+    n = _count_switches(status_base, reason_base, status, reason, forced, deferred, n_ent, n_rel,
+                        n_forced, n_def_in, n_def_out, n_go, n_wo, n_io, n_ow, init_ice)
     return (b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7], b[8], b[9], b[10], b[11], b[12], b[13],
-            b[14], n[0], n[1], n[2], n[3], n[4], n[5], n[6])
+            b[14], n[0], n[1], n[2], n[3], n[4], n[5], n[6], n[7], n[8], n[9])
 
 
 def sea_ice_two_state_book_diag(g, status_base, reason_base, status, reason, lon_geo, lat_geo, res,
@@ -589,17 +616,18 @@ def sea_ice_two_state_book_diag(g, status_base, reason_base, status, reason, lon
 
 
 def sea_ice_two_state_book_counts_diag(g, status_base, reason_base, status, reason, lon_geo,
-                                       lat_geo, res, e, forced, n_ent, n_rel, n_forced, n_go, n_wo,
-                                       n_io, n_ow, dt, status0, reason0, ice_all_masked, ice_conc,
-                                       ice_conc_ok, t_in, a_min, init_ice):
+                                       lat_geo, res, e, forced, deferred, n_ent, n_rel, n_forced,
+                                       n_def_in, n_def_out, n_go, n_wo, n_io, n_ow, dt, status0,
+                                       reason0, ice_all_masked, ice_conc, ice_conc_ok, t_in,
+                                       a_min, init_ice):
     """``post_resolve``: :func:`_book`, the switch counts and the diagnostics."""
     b = _book(g, status_base, reason_base, status, reason, lon_geo, lat_geo, res, e, init_ice)
-    n = _count_switches(status_base, reason_base, status, reason, forced, n_ent, n_rel, n_forced,
-                        n_go, n_wo, n_io, n_ow, init_ice)
+    n = _count_switches(status_base, reason_base, status, reason, forced, deferred, n_ent, n_rel,
+                        n_forced, n_def_in, n_def_out, n_go, n_wo, n_io, n_ow, init_ice)
     d = _two_state_samples(dt, status0, reason0, status, reason, ice_all_masked, ice_conc,
                            ice_conc_ok, t_in, a_min)
     return (b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7], b[8], b[9], b[10], b[11], b[12], b[13],
-            b[14], n[0], n[1], n[2], n[3], n[4], n[5], n[6], d[0], d[1])
+            b[14], n[0], n[1], n[2], n[3], n[4], n[5], n[6], n[7], n[8], n[9], d[0], d[1])
 
 
 def sea_ice_two_state_book_diag_thick(g, status_base, reason_base, status, reason, lon_geo,
@@ -616,39 +644,59 @@ def sea_ice_two_state_book_diag_thick(g, status_base, reason_base, status, reaso
 
 
 def sea_ice_two_state_book_counts_diag_thick(g, status_base, reason_base, status, reason, lon_geo,
-                                             lat_geo, res, e, forced, n_ent, n_rel, n_forced, n_go,
-                                             n_wo, n_io, n_ow, dt, status0, reason0,
-                                             ice_all_masked, ice_conc, ice_conc_ok, t_in, a_min,
-                                             ice_thick, ice_thick_ok, h_max, init_ice):
+                                             lat_geo, res, e, forced, deferred, n_ent, n_rel,
+                                             n_forced, n_def_in, n_def_out, n_go, n_wo, n_io,
+                                             n_ow, dt, status0, reason0, ice_all_masked,
+                                             ice_conc, ice_conc_ok, t_in, a_min, ice_thick,
+                                             ice_thick_ok, h_max, init_ice):
     """``post_resolve``: :func:`_book`, the switch counts and the diagnostics with a thickness."""
     b = _book(g, status_base, reason_base, status, reason, lon_geo, lat_geo, res, e, init_ice)
-    n = _count_switches(status_base, reason_base, status, reason, forced, n_ent, n_rel, n_forced,
-                        n_go, n_wo, n_io, n_ow, init_ice)
+    n = _count_switches(status_base, reason_base, status, reason, forced, deferred, n_ent, n_rel,
+                        n_forced, n_def_in, n_def_out, n_go, n_wo, n_io, n_ow, init_ice)
     d = _two_state_samples(dt, status0, reason0, status, reason, ice_all_masked, ice_conc,
                            ice_conc_ok, t_in, a_min)
     return (b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7], b[8], b[9], b[10], b[11], b[12], b[13],
-            b[14], n[0], n[1], n[2], n[3], n[4], n[5], n[6], d[0], d[1],
+            b[14], n[0], n[1], n[2], n[3], n[4], n[5], n[6], n[7], n[8], n[9], d[0], d[1],
             _two_state_thickness(status, reason, ice_thick, ice_thick_ok, h_max))
 
-def sea_ice_pure_book(g, release_g, dt, status0, reason0, status, reason, ice_all_masked,
-                      ice_outside, ice_conc, ice_conc_ok, ice_conc0, ice_conc0_ok, t_in, a_min):
-    """``post_resolve`` of pure mode with ``diagnostics``."""
+
+def sea_ice_pure_book(g, status_base, reason_base, status, reason, ice_all_masked, ice_conc,
+                      ice_conc_ok, ice_conc0, ice_conc0_ok, lon_geo, lat_geo, e):
+    """``post_resolve`` of pure mode: :func:`_pure_events`."""
+    b = _pure_events(g, status_base, reason_base, status, reason, ice_all_masked, ice_conc,
+                     ice_conc_ok, ice_conc0, ice_conc0_ok, lon_geo, lat_geo, e)
+    return (b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7], b[8], b[9])
+
+
+def sea_ice_pure_book_diag(g, status_base, reason_base, status, reason, ice_all_masked, ice_conc,
+                           ice_conc_ok, ice_conc0, ice_conc0_ok, lon_geo, lat_geo, e, release_g,
+                           dt, status0, reason0, ice_outside, t_in, a_min):
+    """``post_resolve`` of pure mode: :func:`_pure_events`, the diagnostics."""
+    b = _pure_events(g, status_base, reason_base, status, reason, ice_all_masked, ice_conc,
+                     ice_conc_ok, ice_conc0, ice_conc0_ok, lon_geo, lat_geo, e)
     p = _pure_samples(g, release_g, dt, status0, reason0, status, reason, ice_all_masked,
                       ice_outside, ice_conc, ice_conc_ok, ice_conc0, ice_conc0_ok, t_in, a_min)
-    return (p[0], p[1], p[2], p[3])
+    return (b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7], b[8], b[9], p[0], p[1], p[2], p[3])
 
 
-def sea_ice_pure_book_thick(g, release_g, dt, status0, reason0, status, reason, ice_all_masked,
-                            ice_outside, ice_conc, ice_conc_ok, ice_conc0, ice_conc0_ok, t_in,
-                            a_min, ice_thick, ice_thick_ok, ice_thick0, ice_thick0_ok, h_max):
-    """``post_resolve`` of pure mode with ``diagnostics`` and a thickness."""
+def sea_ice_pure_book_diag_thick(g, status_base, reason_base, status, reason, ice_all_masked,
+                                 ice_conc, ice_conc_ok, ice_conc0, ice_conc0_ok, lon_geo, lat_geo,
+                                 e, release_g, dt, status0, reason0, ice_outside, t_in, a_min,
+                                 ice_thick, ice_thick_ok, ice_thick0, ice_thick0_ok, h_max):
+    """``post_resolve`` of pure mode: :func:`_pure_events`, the diagnostics with a thickness."""
+    b = _pure_events(g, status_base, reason_base, status, reason, ice_all_masked, ice_conc,
+                     ice_conc_ok, ice_conc0, ice_conc0_ok, lon_geo, lat_geo, e)
     p = _pure_samples(g, release_g, dt, status0, reason0, status, reason, ice_all_masked,
                       ice_outside, ice_conc, ice_conc_ok, ice_conc0, ice_conc0_ok, t_in, a_min)
     h = _pure_thickness(g, release_g, status, reason, ice_all_masked, ice_thick, ice_thick_ok,
                         ice_thick0, ice_thick0_ok, h_max)
-    return (p[0], p[1], p[2], p[3], h[0], h[1], h[2], h[3], h[4])
+    return (b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7], b[8], b[9], p[0], p[1], p[2], p[3],
+            h[0], h[1], h[2], h[3], h[4])
 
 
+#: the pure-mode post_resolve kernels by (diagnostics, thickness)
+_PURE_BOOK = {(False, False): sea_ice_pure_book, (True, False): sea_ice_pure_book_diag,
+              (True, True): sea_ice_pure_book_diag_thick}
 #: the two-state post_step kernels by (2-D run, counts)
 _TWO_STATE_POST = {
     (True, False): sea_ice_two_state_post_2d, (True, True): sea_ice_two_state_post_2d_counts,
@@ -664,28 +712,21 @@ _TWO_STATE_BOOK = {
 #: every function a KernelSpec of this module may hold
 KERNEL_FUNCTIONS = ((sea_ice_post, sea_ice_lock, sea_ice_init_state)
                     + tuple(_TWO_STATE_POST.values()) + tuple(_TWO_STATE_BOOK.values())
-                    + (sea_ice_pure_book, sea_ice_pure_book_thick))
+                    + tuple(_PURE_BOOK.values()))
 
-_POST_INPUTS = ("g", "time_dir", "status0", "status", "reason", "ice_conc", "ice_conc_ok",
-                "ice_conc0", "ice_conc0_ok", "ice_speed", "ice_all_masked", "ice_outside",
-                "coastal", "depth_nn", "lon_geo", "lat_geo", "cal_md0", "cal_md", "cal_dyear",
-                "ice_free_streak", "landfast_streak", "release_streak", "landfast_entries",
-                "year_class", "const.conc_min", "const.n_free", "const.landfast",
-                "const.u_fast", "const.a_fast", "const.n_fast", "const.n_release", "const.gate",
-                "const.depth_max", "const.yc_on")
+_POST_INPUTS = ("time_dir", "status0", "status", "reason", "ice_conc", "ice_conc_ok",
+                "ice_speed", "ice_all_masked", "ice_outside", "coastal", "depth_nn", "lat_geo",
+                "cal_md0", "cal_md", "cal_dyear", "ice_free_streak", "landfast_streak",
+                "release_streak", "year_class", "const.conc_min", "const.n_free",
+                "const.landfast", "const.u_fast", "const.a_fast", "const.n_fast",
+                "const.n_release", "const.gate", "const.depth_max", "const.yc_on")
 _POST_OUTPUTS = ("status", "reason", "ice_free_streak", "landfast_streak", "release_streak",
-                 "landfast_entries", "year_class", "mask.end", "ice_end_n", "ice_end_kind",
-                 "mask.end_conc", "ice_end_conc", "mask.first", "landfast_first_n",
-                 "landfast_first_lon", "landfast_first_lat")
-_WRITE_WHEN = (("ice_end_n", "mask.end"), ("ice_end_kind", "mask.end"),
-               ("ice_end_conc", "mask.end_conc"), ("landfast_first_n", "mask.first"),
-               ("landfast_first_lon", "mask.first"), ("landfast_first_lat", "mask.first"))
+                 "year_class")
 
 # the inputs, outputs and masks of the two-state kernels, in the order of their functions
 _RULE_INPUTS = ("ice_conc", "ice_conc_ok", "ice_speed", "ice_all_masked", "ice_end_all_masked",
                 "coastal", "depth_nn", "ice_res_steps", "ice_entry_streak", "ice_free_streak",
                 "landfast_streak", "release_streak")
-_DEFERRED = ("ice_deferred_entries", "ice_deferred_releases")
 _RULE_CONSTANTS = ("const.a_in", "const.a_out", "const.n_in", "const.n_out",
                    "const.n_res_water", "const.n_res_ice", "const.h_gate", "const.h_entrain",
                    "const.landfast", "const.u_fast", "const.a_fast", "const.n_fast",
@@ -704,18 +745,29 @@ _BOOK_WHEN = (("ice_entry_n", "mask.entry"), ("ice_entry_lon", "mask.entry"),
               ("ice_exit_lon", "mask.exit"), ("ice_exit_lat", "mask.exit"),
               ("landfast_first_n", "mask.first"), ("landfast_first_lon", "mask.first"),
               ("landfast_first_lat", "mask.first"))
-_COUNT_OUTPUTS = ("ice_entries", "ice_releases", "ice_forced_releases", "landfast_exits",
-                  "water_to_other", "ice_to_other", "other_to_water")
+_COUNTS = ("ice_entries", "ice_releases", "ice_forced_releases", "ice_deferred_entries",
+           "ice_deferred_releases", "landfast_exits", "water_to_other", "ice_to_other",
+           "other_to_water")
+_COUNT_OUTPUTS = _COUNTS + ("ice_deferred",)
 _SAMPLE_INPUTS = ("dt", "status0", "reason0", "ice_all_masked", "ice_conc", "ice_conc_ok",
                   "ice_time_in", "ice_conc_min")
 _SAMPLE_OUTPUTS = ("ice_time_in", "ice_conc_min")
 _THICK_INPUTS = ("ice_thick", "ice_thick_ok", "ice_thick_max")
-# the inputs, outputs and masks of the post_resolve kernels of pure mode with diagnostics
-_PURE_BOOK_INPUTS = ("g", "release_g", "dt", "status0", "reason0", "status", "reason",
-                     "ice_all_masked", "ice_outside", "ice_conc", "ice_conc_ok", "ice_conc0",
-                     "ice_conc0_ok", "ice_time_in", "ice_conc_min")
-_PURE_BOOK_OUTPUTS = ("ice_time_in", "ice_conc_min", "mask.conc_release", "ice_conc_release")
-_PURE_BOOK_WHEN = (("ice_conc_release", "mask.conc_release"),)
+# the inputs, outputs and masks of the post_resolve kernels of pure mode: the end and the entry,
+# then with diagnostics the samples and the thickness
+_PURE_EVENT_INPUTS = ("g", "status_base", "reason_base", "status", "reason", "ice_all_masked",
+                      "ice_conc", "ice_conc_ok", "ice_conc0", "ice_conc0_ok", "lon_geo",
+                      "lat_geo", "landfast_entries")
+_PURE_EVENT_OUTPUTS = ("mask.end", "ice_end_n", "ice_end_kind", "mask.end_conc", "ice_end_conc",
+                       "landfast_entries", "mask.first", "landfast_first_n",
+                       "landfast_first_lon", "landfast_first_lat")
+_PURE_EVENT_WHEN = (("ice_end_n", "mask.end"), ("ice_end_kind", "mask.end"),
+                    ("ice_end_conc", "mask.end_conc"), ("landfast_first_n", "mask.first"),
+                    ("landfast_first_lon", "mask.first"), ("landfast_first_lat", "mask.first"))
+_PURE_SAMPLE_INPUTS = ("release_g", "dt", "status0", "reason0", "ice_outside", "ice_time_in",
+                       "ice_conc_min")
+_PURE_SAMPLE_OUTPUTS = ("ice_time_in", "ice_conc_min", "mask.conc_release", "ice_conc_release")
+_PURE_SAMPLE_WHEN = (("ice_conc_release", "mask.conc_release"),)
 _PURE_THICK_INPUTS = ("ice_thick", "ice_thick_ok", "ice_thick0", "ice_thick0_ok",
                       "ice_thick_max")
 _PURE_THICK_OUTPUTS = ("ice_thick_max", "mask.thick_release", "ice_thick_release",
@@ -734,6 +786,10 @@ KEYS = ("mode", "conc_var", "conc_floor", "conc_min", "min_ice_free_steps", "lan
         "year_class")
 #: the keys that act only with landfast: true
 LANDFAST_KEYS = ("u_fast", "A_fast", "n_fast", "release_steps", "landfast_gate", "depth_max")
+#: a key of mode: pure in canonical_config only when set: the units of conc_var where no record
+#: holds ice
+PURE_UNITS_KEY = "conc_units"
+CONC_UNITS = ("1", "%")
 #: the diagnostics keys of mode: pure (in canonical_config with diagnostics: true only)
 PURE_DIAGNOSTIC_KEYS = ("diagnostics", "thickness_var", "volume_var")
 #: the keys of mode: two_state, in the order of canonical_config
@@ -846,7 +902,7 @@ def _parse_pure(raw: Mapping[str, Any]) -> Dict[str, Any]:
     if given:
         raise ValueError(f"{given[0]} belongs to mode: two_state; valid: mode: two_state, or "
                          "leave the key out")
-    _refuse_unknown(raw, KEYS + PURE_DIAGNOSTIC_KEYS)
+    _refuse_unknown(raw, KEYS + (PURE_UNITS_KEY,) + PURE_DIAGNOSTIC_KEYS)
     out: Dict[str, Any] = dict(DEFAULTS)
     if "conc_var" not in raw:
         raise ValueError("conc_var is required: name the concentration variable (e.g. "
@@ -856,6 +912,11 @@ def _parse_pure(raw: Mapping[str, Any]) -> Dict[str, Any]:
         raise ValueError(f"conc_var: {conc_var!r}; valid: the name of the concentration "
                          "variable (e.g. a_ice, avg_siconc)")
     out["conc_var"] = conc_var
+    units = raw.get(PURE_UNITS_KEY)
+    if units is not None:
+        out[PURE_UNITS_KEY] = str(units)
+        if _is_bool(units) or str(units) not in CONC_UNITS:
+            raise ValueError(f'conc_units: {units!r}; valid: "1" (a fraction) or "%"')
     for key in ("conc_floor", "conc_min", "u_fast", "A_fast", "depth_max"):
         if key in raw:
             out[key] = _number(key, raw[key], "a finite number")
@@ -896,12 +957,14 @@ def _parse_pure(raw: Mapping[str, Any]) -> Dict[str, Any]:
         raise ValueError("thickness_var and volume_var are both given; valid: at most one (a "
                          "thickness in m, or a volume per area in m)")
     out.update(thick, diagnostics=diagnostics)
-    return {k: out[k] for k in KEYS + (PURE_DIAGNOSTIC_KEYS if diagnostics else ())}
+    return {k: out[k] for k in KEYS + ((PURE_UNITS_KEY,) if units is not None else ())
+            + (PURE_DIAGNOSTIC_KEYS if diagnostics else ())}
 
 
 def _parse_two_state(raw: Mapping[str, Any]) -> Dict[str, Any]:
     """The settings of ``mode: two_state``."""
-    given = [k for k in KEYS + PURE_DIAGNOSTIC_KEYS if k in raw and k not in TWO_STATE_KEYS]
+    given = [k for k in KEYS + (PURE_UNITS_KEY,) + PURE_DIAGNOSTIC_KEYS
+             if k in raw and k not in TWO_STATE_KEYS]
     if given:
         raise ValueError(f"{given[0]} belongs to mode: pure; in mode: two_state the stream's "
                          "roles name the variables")
@@ -1157,6 +1220,9 @@ class SeaIce:
         out += (PropertySpec("ice_forced", "uint8", initial=0, to_write=False, restart=False,
                              long_name="a release without ice to ride was proposed in this step"),)
         if self.counts:
+            out += (PropertySpec("ice_deferred", "uint8", initial=0, to_write=False,
+                                 restart=False, long_name="a switch waited for the residence "
+                                 "time in this step (1: entry, 2: release)"),)
             out += tuple(PropertySpec(name, "int32", initial=0, scope="trajectory",
                                       long_name=text) for name, text in (
                 ("ice_entries", "number of switches from water to ice"),
@@ -1242,18 +1308,18 @@ class SeaIce:
         return self._two_state_kernels()
 
     def _pure_kernels(self) -> Tuple[KernelSpec, ...]:
-        """:func:`sea_ice_post`; with ``diagnostics`` also the ``post_resolve`` booking."""
-        out = (KernelSpec("post_step", sea_ice_post, _POST_INPUTS, _POST_OUTPUTS,
-                          needs_geo_pos=True, write_when=_WRITE_WHEN),)
-        if not self.diagnostics:
-            return out
-        if self._thickness() is None:
-            return out + (KernelSpec("post_resolve", sea_ice_pure_book, _PURE_BOOK_INPUTS,
-                                     _PURE_BOOK_OUTPUTS, write_when=_PURE_BOOK_WHEN),)
-        return out + (KernelSpec("post_resolve", sea_ice_pure_book_thick,
-                                 _PURE_BOOK_INPUTS + _PURE_THICK_INPUTS,
-                                 _PURE_BOOK_OUTPUTS + _PURE_THICK_OUTPUTS,
-                                 write_when=_PURE_BOOK_WHEN + _PURE_THICK_WHEN),)
+        """:func:`sea_ice_post` and the ``post_resolve`` booking, with ``diagnostics`` also the
+        samples of the step."""
+        thick = self._thickness() is not None
+        inputs, outputs, when = _PURE_EVENT_INPUTS, _PURE_EVENT_OUTPUTS, _PURE_EVENT_WHEN
+        if self.diagnostics:
+            inputs += _PURE_SAMPLE_INPUTS + (_PURE_THICK_INPUTS if thick else ())
+            outputs += _PURE_SAMPLE_OUTPUTS + (_PURE_THICK_OUTPUTS if thick else ())
+            when += _PURE_SAMPLE_WHEN + (_PURE_THICK_WHEN if thick else ())
+        return (KernelSpec("post_step", sea_ice_post, _POST_INPUTS, _POST_OUTPUTS,
+                           needs_geo_pos=True),
+                KernelSpec("post_resolve", _PURE_BOOK[(bool(self.diagnostics), thick)], inputs,
+                           outputs, needs_geo_pos=True, write_when=when))
 
     def _two_state_kernels(self) -> Tuple[KernelSpec, ...]:
         """The lock, the ``post_step`` rules for the run's dimension, the ``post_resolve``
@@ -1266,13 +1332,13 @@ class SeaIce:
         if not two_d:
             inputs += ("z", "z_top", "z_bot")
             outputs += ("z",)
-        inputs += _RULE_INPUTS + (_DEFERRED if counts else ()) + _RULE_CONSTANTS
-        outputs += _RULE_OUTPUTS + (_DEFERRED if counts else ())
+        inputs += _RULE_INPUTS + _RULE_CONSTANTS
+        outputs += _RULE_OUTPUTS + (("ice_deferred",) if counts else ())
         if not two_d:
             inputs += ("const.z_entrain", "const.z_release")
         book_in, book_out = _BOOK_INPUTS, _BOOK_OUTPUTS
         if counts:
-            book_in += ("ice_forced",) + _COUNT_OUTPUTS
+            book_in += ("ice_forced", "ice_deferred") + _COUNTS
             book_out += _COUNT_OUTPUTS
         if self.diagnostics:
             book_in += _SAMPLE_INPUTS + (_THICK_INPUTS if thick else ())
