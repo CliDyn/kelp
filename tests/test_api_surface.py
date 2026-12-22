@@ -1,0 +1,127 @@
+"""The public surface of physics modules: ``kelp.api``.
+
+Each test names the mutant of the source that turns it red.
+"""
+from __future__ import annotations
+
+import dataclasses
+import os
+import subprocess
+import sys
+
+import pytest
+
+import kelp.api as api
+from kelp.api import BackwardPolicy, FieldRequirement, KernelSpec, Resources
+
+EXPECTED_NAMES = sorted([
+    "BUILTIN_MODULE_IDS", "BackwardPolicy", "FIELD_ROLES", "FailureReason", "FieldRequirement",
+    "KNOWN_HOOKS", "KernelSpec", "MODULE_ID_MIN", "Module", "Observer", "ParticleStatus",
+    "PropertySpec", "REQUIRED_ATTRIBUTES", "REQUIRED_METHODS", "Resources", "StatusReason",
+    "comp_code",
+])
+
+
+def test_public_names():
+    """The names of ``kelp.api`` and their sources: a re-export is the same object.
+
+    Red on a source without the package (``ModuleNotFoundError``) and on a
+    name added or dropped from ``__all__``."""
+    from kelp.core import particles, properties
+    from kelp.numerics import rng
+    assert api.__all__ == EXPECTED_NAMES
+    for name in api.__all__:
+        assert hasattr(api, name), name
+    assert api.PropertySpec is properties.PropertySpec
+    assert api.comp_code is rng.comp_code
+    assert api.MODULE_ID_MIN is rng.MODULE_ID_MIN
+    assert api.ParticleStatus is particles.ParticleStatus
+    assert api.StatusReason is particles.StatusReason
+    assert api.FailureReason is particles.FailureReason
+
+
+def test_known_hooks_and_roles():
+    """The hook vocabulary and the field roles, exactly. Mutant: a hook renamed."""
+    assert api.KNOWN_HOOKS == ("init_particles", "update_state", "velocity_add", "velocity_lock",
+                               "base_velocity", "vertical_velocity", "post_step", "post_resolve")
+    assert api.FIELD_ROLES == ("active_stage", "passive_step")
+
+
+def test_backward_policy_values():
+    """Mutant: the member ``reversible`` in place of ``allow``."""
+    assert [p.value for p in BackwardPolicy] == ["allow", "freeze_state", "refuse"]
+    assert BackwardPolicy("allow") is BackwardPolicy.ALLOW
+    assert BackwardPolicy("freeze_state") is BackwardPolicy.FREEZE_STATE
+    assert BackwardPolicy("refuse") is BackwardPolicy.REFUSE
+
+
+def test_resources_normalise_and_refuse():
+    """An iterable becomes a frozenset; a str or bytes is refused.
+
+    Mutants: the str guard removed (a str becomes a set of its characters);
+    a guard of ``str`` alone (``b""`` becomes an empty set)."""
+    r = Resources(writes=["a", "b"], reads=("c",))
+    assert r.writes == frozenset({"a", "b"})
+    assert r.reads == frozenset({"c"})
+    assert type(r.writes) is frozenset and type(r.reads) is frozenset
+    assert Resources() == Resources(writes=frozenset(), reads=frozenset())
+    with pytest.raises(TypeError, match="writes"):
+        Resources(writes="velocity.add")
+    with pytest.raises(TypeError, match="writes"):
+        Resources(writes=b"")
+    with pytest.raises(TypeError, match="reads"):
+        Resources(reads=b"velocity.add")
+    with pytest.raises(TypeError, match="reads"):
+        Resources(reads=[1])
+
+
+def test_specs_are_frozen():
+    """Mutant: ``frozen=True`` dropped from one of the three dataclasses."""
+    fr = FieldRequirement("ocean", "temp", "passive_step")
+    ks = KernelSpec("post_step", print)
+    rs = Resources()
+    for obj, field in ((fr, "var"), (ks, "hook"), (rs, "writes")):
+        with pytest.raises(dataclasses.FrozenInstanceError):
+            setattr(obj, field, "x")
+    assert fr.evaluator is None
+    assert ks.inputs == () and ks.outputs == ()
+
+
+def test_builtin_ids_in_range_and_unique():
+    """Every built-in id is an int (not a bool) in ``[MODULE_ID_MIN, 2**16)``, all
+    different; the table is read-only. Empty in this version, so only a mutant
+    that adds a bad id (``{"x": 3}``) turns it red."""
+    ids = api.BUILTIN_MODULE_IDS
+    for name, mid in ids.items():
+        assert isinstance(name, str)
+        assert type(mid) is int, (name, mid)
+        assert api.MODULE_ID_MIN <= mid < 2 ** 16, (name, mid)
+    assert len(set(ids.values())) == len(ids)
+    with pytest.raises(TypeError):
+        ids["x"] = 40
+
+
+def test_required_members():
+    """Mutant: a member dropped from either tuple."""
+    assert api.REQUIRED_ATTRIBUTES == ("name", "version", "module_id")
+    assert api.REQUIRED_METHODS == ("parse_config", "canonical_config", "properties",
+                                    "required_fields", "resources", "backward_policy",
+                                    "rng_streams", "kernels")
+
+
+def test_import_is_light():
+    """In a fresh interpreter ``import kelp.api`` loads none of the run, the
+    writers, the statistics, the readers or the engine (Numba through the
+    random-draw codes is accepted). Mutant: ``api/__init__.py`` imports
+    ``kelp.engine.status``."""
+    code = ("import sys\n"
+            "import kelp.api\n"
+            "heavy = sorted(m for m in sys.modules if any(m == p or m.startswith(p + '.') "
+            "for p in ('kelp.tracking', 'kelp.writers', 'kelp.statistics', 'kelp.readers', "
+            "'kelp.engine')))\n"
+            "print('IMPORTED', heavy)\n")
+    out = subprocess.run(
+        [sys.executable, "-c", code], capture_output=True, text=True,
+        env={**os.environ, "PYTHONPATH": os.pathsep.join(sys.path)})
+    assert out.returncode == 0, out.stderr
+    assert "IMPORTED []" in out.stdout, (out.stdout, out.stderr)

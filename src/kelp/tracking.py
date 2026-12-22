@@ -21,13 +21,13 @@ from contextlib import ExitStack
 from dataclasses import dataclass, field
 from threading import Event, Thread
 from dataclasses import replace as _dc_replace
-from typing import Dict, List, Optional, Sequence, Tuple
+from typing import Dict, List, Mapping, Optional, Sequence, Tuple
 
 import numpy as np
 
 from .core.config import (
     AppConfig, ModeConfig, NumericsConfig, DiffusionConfig, TimeConfig,
-    resolve_n_steps, resolve_time_params,
+    resolve_composition, resolve_n_steps, resolve_time_params,
 )
 from .numerics.diffusion import DiffusionStepArgs
 from .numerics.integrators import _DL_ELEMENT_UV_INTERP, get_integrator
@@ -2040,65 +2040,8 @@ def _validate_restart_max_age(restart_value: Optional[int],
 
 
 def _resolve_composition(diff_cfg, integrator_name: str) -> str:
-    """Resolve ``DiffusionConfig.composition`` against the integrator.
-
-    Implements the composition rules of docs/diffusion.md §5:
-
-    * uniform + any integrator → ``"split"``
-    * em/m1   + Euler          → ``"combined"``
-    * em/m1   + RK2 / RK4      → ``"split_rk"`` opt-in; any
-      other composition value rejected.
-
-    The user may override ``composition`` only when the override matches
-    the auto-resolved value (uniform + any, em/m1 + Euler) or when it
-    is the ``"split_rk"`` opt-in (em/m1 + RK).  Any other
-    override is rejected with a clear NotImplementedError.
-
-    Returns the resolved composition string.  Callers should record
-    *this* value in writer metadata, not ``diff_cfg.composition``.
-    """
-    if not getattr(diff_cfg, "enabled", False):
-        return diff_cfg.composition
-
-    user_set = diff_cfg.composition != "split"
-
-    if diff_cfg.scheme == "uniform":
-        if user_set and diff_cfg.composition != "split":
-            raise NotImplementedError(
-                f"diffusion.composition={diff_cfg.composition!r} on "
-                "scheme='uniform' is not supported; uniform always uses "
-                "'split'."
-            )
-        return "split"
-
-    # scheme is "em" or "m1"
-    if integrator_name == "euler":
-        if user_set and diff_cfg.composition != "combined":
-            raise NotImplementedError(
-                f"diffusion.composition={diff_cfg.composition!r} on "
-                f"scheme={diff_cfg.scheme!r} + Euler is not "
-                "supported; em/m1 + Euler must use 'combined'."
-            )
-        return "combined"
-
-    # em/m1 + rk45: the adaptive path implements no variable-Kh kick at
-    # all (v1) — reject before the split_rk opt-in can accept it.
-    if integrator_name == "rk45":
-        raise NotImplementedError(
-            f"diffusion.scheme={diff_cfg.scheme!r} is not supported with "
-            "integrator 'rk45' (v1); use scheme='uniform' or rk2/rk4 with "
-            "composition='split_rk'."
-        )
-
-    # em/m1 + RK2/RK4: only "split_rk" is allowed, as an explicit opt-in.
-    if diff_cfg.composition == "split_rk":
-        return "split_rk"
-    raise NotImplementedError(
-        f"diffusion.scheme={diff_cfg.scheme!r} on integrator "
-        f"{integrator_name!r} requires composition='split_rk' "
-        "(an explicit opt-in).  Variable-Kh schemes compose with Euler via "
-        "'combined' or with RK2/RK4 via 'split_rk'."
-    )
+    """The resolved diffusion composition (kelp.core.config.resolve_composition)."""
+    return resolve_composition(diff_cfg, integrator_name)
 
 
 def _compute_default_dres_m(mesh) -> float:
@@ -4759,9 +4702,14 @@ def _short(value, n: int = 160) -> str:
     return text if len(text) <= n else text[:n - 3] + "..."
 
 
+def _props(dtypes: Mapping[str, str]) -> str:
+    """``"none"`` or ``"name dtype, ..."`` sorted by name."""
+    return ", ".join(f"{k} {dtypes[k]}" for k in sorted(dtypes)) or "none"
+
+
 def _resume_prepare(config, mesh, *, dests, output_path, temporal_interp, time_avg,
                     configured_dt, init_state, particle_offset, max_age_steps, n_steps,
-                    starts, dt):
+                    starts, dt, properties=()):
     """The run record of a run in resume mode and the checkpoint it continues.
 
     Returns ``(run_record, resume_from)``: ``resume_from`` is ``None`` for a
@@ -4776,7 +4724,9 @@ def _resume_prepare(config, mesh, *, dests, output_path, temporal_interp, time_a
     Every refusal comes before any output: an incomplete restart, stores
     that do not agree with it (``kelp.resume.verify_checkpoint``), the first
     key where the run records differ, the frame, ``uv_vertical``, the
-    maximum age, the particle count, ``particle_offset``, an interpolated
+    maximum age, the particle count, ``particle_offset``, the module
+    properties the checkpoint carries against ``properties`` (the run's
+    declared ``PropertySpec`` list, names and dtypes), an interpolated
     resume without the stored ``sim_time``, a discrete start index that is
     not the one after the restart's, and a record clock origin that differs
     from the statistics clock of the restart.
@@ -4819,6 +4769,14 @@ def _resume_prepare(config, mesh, *, dests, output_path, temporal_interp, time_a
     if off_r != int(particle_offset):
         raise ValueError(f"resume: the checkpoint {path} was written with particle_offset "
                          f"{off_r}, the run has {particle_offset}{tail}")
+    # the module properties: checked here, before the trajectory store is
+    # reopened (the realization would refuse them only after it)
+    have = {k: np.asarray(v).dtype.name for k, v in r["state"].extras.items()
+            if k != WET_STREAK.name}
+    want = {s.name: s.dtype for s in properties}
+    if have != want:
+        raise ValueError(f"resume: the checkpoint {path} carries the properties {_props(have)}, "
+                         f"the run declares {_props(want)}{tail}")
     step = int(r["step_i"])
     if r["run_complete"]:
         # a copy left by a job killed inside its completion mark goes
@@ -4923,7 +4881,7 @@ def run_tracking(
     ``resume: auto``:
 
     - a complete checkpoint marked ``run complete`` whose ``run``,
-      ``data_stat`` and ``outputs`` sections equal this run's is found before
+      ``data_stat``, ``outputs`` and ``modules`` sections equal this run's is found before
       the mesh is read: one line, ``[]``, the stores untouched (only
       partly written ``<restart>.tmp*`` files are removed);
     - after the setup, the latest complete checkpoint
@@ -4959,6 +4917,13 @@ def _run_tracking(config, verbose, output_path, checkpoint_freq, temporal_interp
         checkpoint_freq = config.numerics.checkpoint_freq
     if temporal_interp is None:
         temporal_interp = config.numerics.temporal_interp
+
+    # physics modules: validated before any output (also for a config built in Python or
+    # changed after loading); None = no module
+    run_modules = None
+    if config.modules:
+        from .engine.registry import resolve_config
+        run_modules = resolve_config(config)
 
     # -- Resume mode (kelp.resume): one realization, a destination, the
     # budget clock from here, and a complete run found before the mesh --
@@ -5004,7 +4969,7 @@ def _run_tracking(config, verbose, output_path, checkpoint_freq, temporal_interp
                             temporal_interp=bool(temporal_interp)))
                     same = _resume.first_difference(
                         ref0.run_record, quick,
-                        sections=("run", "data_stat", "outputs")) is None
+                        sections=("run", "data_stat", "outputs", "modules")) is None
                 except ValueError:
                     same = False        # refused below, with the full record
                 if same:
@@ -5517,7 +5482,8 @@ def _run_tracking(config, verbose, output_path, checkpoint_freq, temporal_interp
             temporal_interp=bool(temporal_interp), time_avg=time_avg,
             configured_dt=configured_dt, init_state=init_state,
             particle_offset=particle_offset, max_age_steps=max_age_steps,
-            n_steps=n_steps, starts=starts, dt=dt)
+            n_steps=n_steps, starts=starts, dt=dt,
+            properties=(run_modules.properties if run_modules is not None else ()))
         if resume_from == "done":
             return []
 
@@ -5638,6 +5604,10 @@ def _run_tracking(config, verbose, output_path, checkpoint_freq, temporal_interp
                 # sharding concat tool can refuse such stores (per-shard
                 # replication reorders particles; 2026-08 review).
                 meta["n_pulses"] = int(config.time.n_pulses)
+            # the physics modules in run order, ONLY with a modules: section
+            # (runs without one carry no new attribute)
+            if run_modules is not None:
+                meta["modules"] = run_modules.attribute
             # the maximum age and the release dates ONLY when set (runs
             # without them carry no new attributes); max_age_steps is set by
             # run_single_realization with the expired status flag
@@ -5799,6 +5769,7 @@ def _run_tracking(config, verbose, output_path, checkpoint_freq, temporal_interp
                 restart_path=(resume_dests.restart if resume_on else
                               stat_dests[ire].restart if stat_dests is not None else None),
                 max_age_steps=max_age_steps,
+                properties=(run_modules.properties if run_modules is not None else ()),
                 **({"start_step_i": call_g0, "start_wet_streak": call_wet,
                     "record_t_g0": resume_from["t_g0"]} if resume_from is not None else {}),
                 **({"run_record": run_rec, "budget": budget,

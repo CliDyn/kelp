@@ -3493,6 +3493,10 @@ What the claims mean:
   no digest. The pair tables concatenate for shards and jobs and take the last leg on
   a legs merge; in a `jobs` merge `a` and `b` stay the indices of their own job and
   `last_g`, `closed_n` are rebased where ≥ 0.
+- **modules** (only for stores of runs with a `modules:` section, `configuration.md`
+  §8): every merge, of any kind, compares the `modules` section of the compatibility
+  record whole (each module's name, id, version and settings) and keeps it; stores of
+  runs with other modules or other module settings are refused.
 - **face transports** (§6.15): the face arrays, `outside` and their weight twins
   are dense and add like the counts, windows on the union of their keys; the cell
   identity holds in the merged store for every cell, because it holds in every

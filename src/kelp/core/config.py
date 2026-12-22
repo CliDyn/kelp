@@ -6,9 +6,10 @@ from __future__ import annotations
 
 import math
 import numbers
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING, List, Optional, Tuple, Union
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple, Union
 
 import yaml
 
@@ -213,6 +214,68 @@ class DiffusionConfig:
             raise ValueError(
                 f"DiffusionConfig.seed must be in [0, 2**64), got {self.seed}"
             )
+
+
+def resolve_composition(diff_cfg, integrator_name: str) -> str:
+    """Resolve ``DiffusionConfig.composition`` against the integrator.
+
+    Implements the composition rules of docs/diffusion.md §5:
+
+    * uniform + any integrator → ``"split"``
+    * em/m1   + Euler          → ``"combined"``
+    * em/m1   + RK2 / RK4      → ``"split_rk"`` opt-in; any
+      other composition value rejected.
+
+    The user may override ``composition`` only when the override matches
+    the auto-resolved value (uniform + any, em/m1 + Euler) or when it
+    is the ``"split_rk"`` opt-in (em/m1 + RK).  Any other
+    override is rejected with a clear NotImplementedError.
+
+    Returns the resolved composition string.  Callers should record
+    *this* value in writer metadata, not ``diff_cfg.composition``.
+    """
+    if not getattr(diff_cfg, "enabled", False):
+        return diff_cfg.composition
+
+    user_set = diff_cfg.composition != "split"
+
+    if diff_cfg.scheme == "uniform":
+        if user_set and diff_cfg.composition != "split":
+            raise NotImplementedError(
+                f"diffusion.composition={diff_cfg.composition!r} on "
+                "scheme='uniform' is not supported; uniform always uses "
+                "'split'."
+            )
+        return "split"
+
+    # scheme is "em" or "m1"
+    if integrator_name == "euler":
+        if user_set and diff_cfg.composition != "combined":
+            raise NotImplementedError(
+                f"diffusion.composition={diff_cfg.composition!r} on "
+                f"scheme={diff_cfg.scheme!r} + Euler is not "
+                "supported; em/m1 + Euler must use 'combined'."
+            )
+        return "combined"
+
+    # em/m1 + rk45: the adaptive path implements no variable-Kh kick at
+    # all (v1) — reject before the split_rk opt-in can accept it.
+    if integrator_name == "rk45":
+        raise NotImplementedError(
+            f"diffusion.scheme={diff_cfg.scheme!r} is not supported with "
+            "integrator 'rk45' (v1); use scheme='uniform' or rk2/rk4 with "
+            "composition='split_rk'."
+        )
+
+    # em/m1 + RK2/RK4: only "split_rk" is allowed, as an explicit opt-in.
+    if diff_cfg.composition == "split_rk":
+        return "split_rk"
+    raise NotImplementedError(
+        f"diffusion.scheme={diff_cfg.scheme!r} on integrator "
+        f"{integrator_name!r} requires composition='split_rk' "
+        "(an explicit opt-in).  Variable-Kh schemes compose with Euler via "
+        "'combined' or with RK2/RK4 via 'split_rk'."
+    )
 
 
 @dataclass
@@ -934,6 +997,9 @@ class AppConfig:
     # the optional ``statistics:`` section (strictly validated by
     # ``kelp.statistics.config.parse_statistics``); None = no in-run statistics
     statistics: Optional[StatisticsConfig] = None
+    # the optional ``modules:`` section, raw: module name -> its settings (validated by the module registry
+    # at load and again when a run starts); {} = no module
+    modules: Dict[str, Any] = field(default_factory=dict)
 
     def __post_init__(self):
         # the exact C-grid scheme needs its own interpolator: ``mesh.nemo_grid:
@@ -946,6 +1012,13 @@ class AppConfig:
                 raise ValueError(
                     "mesh.nemo_grid: cgrid uses numerics.uv_interp: nemo_cgrid (set "
                     f"automatically); got {self.numerics.uv_interp!r}")
+        # the one place that turns an absent or null ``modules:`` section into {}
+        if self.modules is None:
+            self.modules = {}
+        if not isinstance(self.modules, Mapping):
+            raise ValueError(
+                "config section 'modules' must be a mapping of module names to their settings "
+                f"(or empty), got {type(self.modules).__name__} {self.modules!r}")
 
 
 def _load_yaml(path: Path) -> dict:
@@ -1073,8 +1146,12 @@ def load_config(path: str) -> AppConfig:
         data=_build_section(DataConfig, data, "data"),
         time=_build_section(TimeConfig, data, "time"),
         statistics=statistics,
+        modules=data.get("modules"),
     )
     _resolve_paths(cfg, config_path.parent)
+    if cfg.modules:  # the registry, imported only when the section is there
+        from ..engine.registry import resolve_config
+        resolve_config(cfg)
     return cfg
 
 

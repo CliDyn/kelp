@@ -124,6 +124,10 @@ kelp/                     ← repo root
 ├── .claude/skills/kelp-*/    ← agent skills (run, config, experiment, analysis, visualize,
 │                                diagnose, bench, nemo)
 ├── src/kelp/
+│   ├── api/                  ← public surface a physics module is written against
+│   │   ├── ids.py            ← BUILTIN_MODULE_IDS (permanent 16-bit module ids; none yet)
+│   │   ├── specs.py          ← KNOWN_HOOKS, FIELD_ROLES, FieldRequirement, KernelSpec, BackwardPolicy, Resources
+│   │   └── module.py         ← Module and Observer protocols, REQUIRED_ATTRIBUTES, REQUIRED_METHODS
 │   ├── core/                 ← primitives, no domain logic
 │   │   ├── geometry.py       ← spherical math, physical constants
 │   │   ├── mesh.py           ← Mesh dataclass, grid-hash/KD-tree search, containment, edge walk
@@ -135,9 +139,12 @@ kelp/                     ← repo root
 │   │   ├── io.py             ← VelocityField container + lerp, LazyLerpField
 │   │   ├── rotation.py       ← Euler rotated-frame primitives (pole-safe tracking)
 │   │   ├── shared_fields.py  ← node-shared snapshot cache (TODO 6.9)
-│   │   └── config.py         ← YAML → AppConfig
-│   ├── engine/               ← the status resolver and the declared status and reason codes
-│   │   └── status.py         ← declared_codes, resolve, resolve_state
+│   │   └── config.py         ← YAML → AppConfig (incl. modules:, resolve_composition)
+│   ├── engine/               ← status resolution, module registry, resource graph and capability matrix
+│   │   ├── status.py         ← declared_codes, resolve, resolve_state
+│   │   ├── resources.py      ← resource vocabulary, writer/reader checks, topological run order, pair rules
+│   │   ├── capabilities.py   ← RunFacts, run_facts, capability matrix ROWS, check_capabilities, render_markdown
+│   │   └── registry.py       ← register_module, BUILTIN_MODULES, resolve_modules, resolve_config, info_lines
 │   ├── numerics/             ← math kernels (Numba hot paths)
 │   │   ├── interpolate.py    ← u/v interpolation: leastsq, barycentric, edge_leastsq
 │   │   ├── nemo_cgrid.py     ← NEMO exact C-grid: flux interpolator, 3-D Euler/RK step
@@ -244,7 +251,7 @@ this file:
 | [`docs/dev/config.md`](docs/dev/config.md) | `core/config.py`; also the grid-hash cell rule and the exact nearest-node guard (internals of `core/mesh.py` and the fused kernels) and `core/shared_fields.py` |
 | [`docs/dev/mesh.md`](docs/dev/mesh.md) | `core/geometry.py`, `core/mesh.py` |
 | [`docs/dev/core.md`](docs/dev/core.md) | `core/particles.py`, `core/properties.py`, `core/release.py`, `core/particles_gen.py`, `core/io.py`, `core/rotation.py` |
-| [`docs/dev/engine.md`](docs/dev/engine.md) | `engine/status.py` |
+| [`docs/dev/engine.md`](docs/dev/engine.md) | `engine/status.py`, `engine/registry.py`, `engine/resources.py`, `engine/capabilities.py`, `api/` (`__init__.py`, `ids.py`, `specs.py`, `module.py`) |
 | [`docs/dev/writers.md`](docs/dev/writers.md) | `writers.py` |
 | [`docs/dev/numerics.md`](docs/dev/numerics.md) | `numerics/interpolate.py`, `numerics/vertical_uv.py`, `numerics/vertical.py`, `numerics/vertical_sigma.py`, `numerics/rng.py`, `numerics/diffusion.py`, `numerics/beaching.py`, `numerics/sampling.py`, `numerics/nemo_cgrid.py`, `w_reconstruct.py`, `w_reconstruct_healpix.py` |
 | [`docs/dev/integrators.md`](docs/dev/integrators.md) | `numerics/integrators.py`, `numerics/temporal_reconstruct.py`; the 3-D step of `numerics/nemo_cgrid.py` |

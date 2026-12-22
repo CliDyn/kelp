@@ -42,6 +42,35 @@ the tracker was developed privately from 2026-06.
 - `kelp.numerics.rng.comp_code` (with checked Python entry `comp_code_py`,
   `CORE_COMPONENTS` and `MODULE_ID_MIN = 32`): 64-bit component codes for the
   counter-based random draws.
+- Public physics-module surface (`kelp.api`: `Module` and `Observer` structural
+  protocols, `REQUIRED_ATTRIBUTES`, `REQUIRED_METHODS`, `BUILTIN_MODULE_IDS`,
+  `KNOWN_HOOKS`, `FIELD_ROLES`, `FieldRequirement`, `KernelSpec`,
+  `BackwardPolicy`, `Resources`, plus re-exports of `PropertySpec`, the status
+  and reason enums, `MODULE_ID_MIN` and `comp_code`), module registry
+  (`kelp.engine.registry`: lazy `BUILTIN_MODULES`, runtime `register_module`,
+  `resolve_modules`, `resolve_config`, `OPTIONAL_METHODS` defaults, strict JSON
+  validation of canonical configs, and `info_lines`), resource graph and pair
+  rules (`kelp.engine.resources`: single- and multi-writer resources, implicit
+  `extras.<property>` ownership, deterministic writer-before-reader topological
+  ordering with cycle-member reporting, and data-driven `PAIR_RULES` starting
+  with `lock_combined`), and capability matrix (`kelp.engine.capabilities`:
+  `RunFacts`, `run_facts`, first-match `ROWS` refusing `rk45`, `nemo_cgrid_3d`
+  and `fesomc_sigma`, and `render_markdown` pinned against
+  `docs/architecture.md`).
+- Optional `modules:` configuration section (`AppConfig.modules`, raw mapping
+  validated at `load_config` and again in `run_tracking` before any output;
+  `resolve_composition` moved verbatim to `kelp.core.config` with
+  `tracking._resolve_composition` delegating): configured modules pass their
+  declared properties to every realization (fresh and resumed, checked in
+  `_resume_prepare` before reopening stores), attach a conditional `modules`
+  section (name, id, version, canonical config) to the run record and the
+  statistics compatibility record (compared on resume, in the fast complete-run
+  check, in `kelp info --resume`, and in `concat_statistics`), write the
+  `modules = "<name>:<version> ..."` global trajectory attribute in run order
+  (compared by `utils/concat_trajectories.py`), and print a `Modules:` block in
+  `kelp info` without importing `kelp.tracking`. No built-in module ships and
+  no hook is driven in this version; runs without modules remain byte-identical
+  to 1.3.0.
 
 ### Changed
 

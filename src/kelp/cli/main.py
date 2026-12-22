@@ -256,7 +256,7 @@ def _info_resume(config, ds) -> list:
     work)``, ``no checkpoint: the next run starts at step 0`` and ``not
     resumable: <reason>`` (a refusal of resume mode, an incomplete
     checkpoint, stores that do not agree with it, or the first key of the
-    ``run``, ``data_stat`` and ``outputs`` sections of the run record that
+    ``run``, ``data_stat``, ``outputs`` and ``modules`` sections of the run record that
     differs from the checkpoint's; it wins over ``run complete``).  The step
     count is the one of :func:`kelp.statistics.config._info_steps`.  Nothing
     is written and the tracking loop is not imported.
@@ -368,7 +368,7 @@ def _info_resume(config, ds) -> list:
     except ValueError as exc:
         return state(f"not resumable: {exc}")
     diff = R.first_difference(ref.run_record, record,
-                              sections=("run", "data_stat", "outputs"))
+                              sections=("run", "data_stat", "outputs", "modules"))
     if diff is not None:
         key, then, now = diff
         return state(f"not resumable: {key} is {then!r} at the checkpoint, "
@@ -496,6 +496,12 @@ def _cmd_info(args: argparse.Namespace) -> int:
             return 1
         for line in lines:
             print(line)
+        # the physics modules of the run (only with a modules: section; the
+        # registry, never the tracking loop)
+        if config.modules:
+            from ..engine.registry import info_lines, resolve_config
+            for line in info_lines(resolve_config(config)):
+                print(line)
         # only when a trajectory store is written (not with
         # statistics.trajectories: none; the path may still come from -o)
         if getattr(config.numerics, "output_float32", False) and (

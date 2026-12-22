@@ -82,10 +82,10 @@ KINDS = ("shards", "legs", "jobs")
 #: The ``time`` keys of the ``run`` section that may differ between jobs.
 JOB_TIME_KEYS = ("start_time_idx", "start_date", "n_steps", "end_time_idx", "duration_days",
                  "n_pulses", "pulse_interval", "release_dates")
-#: The sections of the compatibility record (``weights`` and ``pairs`` only
-#: when configured; a section missing in every input is equal).
+#: The sections of the compatibility record (``weights``, ``pairs`` and
+#: ``modules`` only when configured; a section missing in every input is equal).
 _COMPAT_SECTIONS = ("run", "resolved", "data_stat", "statistics", "provenance", "weights",
-                    "pairs")
+                    "pairs", "modules")
 #: The keys of the ``weights`` record a shards or jobs merge compares (the
 #: particles, the sum and the digest differ between shards and jobs).
 _WEIGHTS_COMPARED = ("quantum", "units")

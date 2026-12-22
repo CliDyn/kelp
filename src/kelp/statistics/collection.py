@@ -372,9 +372,10 @@ def _tables_equal(a: Optional[Dict[str, np.ndarray]], b: Optional[Dict[str, np.n
 
 
 #: The sections of the compatibility record, in the order a resume compares them
-#: (``weights`` and ``pairs`` only when configured; a section missing on both sides is equal).
+#: (``weights``, ``pairs`` and ``modules`` only when configured; a section missing on both
+#: sides is equal).
 _COMPAT_SECTIONS = ("run", "resolved", "data_stat", "statistics", "provenance", "weights",
-                    "pairs")
+                    "pairs", "modules")
 #: Prefix of the cohort table columns among the set's restart arrays.
 _COHORT_TABLE = "cohort_table__"
 #: Largest difference (seconds) between a resumed call's own clock origin and
@@ -1885,7 +1886,8 @@ def compat_record(config, mesh, *, temporal_interp: bool, composition: Optional[
                   pairs: Optional[ParticlePairs] = None) -> Dict[str, dict]:
     """The compatibility record of a statistics store.
 
-    Five sections, a sixth with ``weights`` and a seventh with ``pairs``,
+    Five sections, a sixth with ``weights``, a seventh with ``pairs`` and an
+    eighth with a configured physics module,
     each kept as its canonical JSON text (mapping keys sorted, every list in its order) with the
     SHA-256 of that text:
 
@@ -1912,7 +1914,10 @@ def compat_record(config, mesh, *, temporal_interp: bool, composition: Optional[
       integer) and the SHA-256 of the ``q_p`` bytes;
     - ``pairs`` (only with ``pairs``): ``record_section(pairs.record())`` —
       ``max_cluster``, the pair count ``pairs`` and the SHA-256 of the
-      int64 cluster ids of the run's particles (tiled by ``time.n_pulses``).
+      int64 cluster ids of the run's particles (tiled by ``time.n_pulses``);
+    - ``modules`` (only when ``config.modules`` is not empty):
+      ``resume.modules_section(config)`` — per module its canonical config,
+      its id and its version.
 
     Parameters
     ----------
@@ -1935,7 +1940,7 @@ def compat_record(config, mesh, *, temporal_interp: bool, composition: Optional[
     dict
         ``{section: {"text": str, "sha256": str}}``.
     """
-    from ..resume import run_sections
+    from ..resume import modules_section, run_sections
 
     # a run without a mesh object resolves no rotation and no cell (None)
     sections = run_sections(config, mesh if mesh is not None else object(),
@@ -1953,6 +1958,9 @@ def compat_record(config, mesh, *, temporal_interp: bool, composition: Optional[
         record["weights"] = record_section(weights.record())
     if pairs is not None:
         record["pairs"] = record_section(pairs.record())
+    mods = modules_section(config)
+    if mods is not None:
+        record["modules"] = _section(mods)
     return record
 
 

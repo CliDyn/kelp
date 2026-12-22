@@ -11,14 +11,16 @@ needs no tracking loop:
 - the run record (:func:`run_record`): the canonical JSON that makes two jobs
   the same run, compared section by section with :func:`first_difference`;
   :func:`run_sections` builds the ``run``, ``resolved`` and ``data_stat``
-  sections the statistics compatibility record shares;
+  sections the statistics compatibility record shares, :func:`modules_section`
+  the ``modules`` section both records carry for a run with physics modules;
 - the destinations of a run (:class:`RunDestinations`) and the discovery and
   check of the latest complete checkpoint (:func:`find_checkpoint`,
   :func:`read_checkpoint_header`, :func:`verify_checkpoint`,
   :func:`remove_partial_files`).
 
 The module is import-light (standard library and numpy; ``netCDF4``,
-``zarr`` and ``kelp.statistics`` only inside functions): ``kelp info``
+``zarr`` and ``kelp.statistics`` only inside functions, the module registry
+only for a run with a ``modules:`` section): ``kelp info``
 imports it, and it never imports ``kelp.tracking``, the numerics or
 ``kelp.statistics.collection``.
 """
@@ -314,6 +316,20 @@ def outputs_section(config, *, output_path: Optional[str], particle_offset: int,
 _KEEP = object()
 
 
+def modules_section(config) -> Optional[Dict[str, Any]]:
+    """The ``modules`` section of the run record and the statistics compatibility record, or None
+    when the run has no module (``config.modules`` empty or missing): the registry is imported only then.
+
+    ``{name: {"config": <canonical config>, "id": <module id>, "version": <version>}}``
+    (``kelp.engine.registry.ResolvedModules.record``).
+    """
+    raw = getattr(config, "modules", None)
+    if not raw:
+        return None
+    from .engine.registry import resolve_config
+    return resolve_config(config).record
+
+
 def run_record(config, mesh, *, temporal_interp: Optional[bool] = None,
                composition: Optional[str] = None, time_averaging: Optional[str] = None,
                selection: Mapping[str, object], outputs: Mapping[str, object],
@@ -325,7 +341,8 @@ def run_record(config, mesh, *, temporal_interp: Optional[bool] = None,
     :func:`run_sections` with :data:`RUN_RECORD_SKIP` and
     :data:`RUN_RECORD_DROP_IF_NONE` (``data_stat`` also fingerprints
     ``data.inicloud``, the seed file), ``selection`` and ``outputs``
-    (:func:`outputs_section`) as given.
+    (:func:`outputs_section`) as given, and ``modules``
+    (:func:`modules_section`) only when the run configures a module.
 
     Parameters
     ----------
@@ -359,10 +376,14 @@ def run_record(config, mesh, *, temporal_interp: Optional[bool] = None,
         sections["data_stat"]["data.inicloud"] = path_fingerprint(inicloud)
     sections["selection"] = dict(selection)
     sections["outputs"] = dict(outputs)
+    mods = modules_section(config)
+    if mods is not None:
+        sections["modules"] = mods
     return _canonical_json(sections)
 
 
-def _first_diff(a: Any, b: Any, path: str) -> Optional[Tuple[str, Any, Any]]:
+def _first_diff(a: Any, b: Any, path: str, *, exact: bool = False
+                ) -> Optional[Tuple[str, Any, Any]]:
     if isinstance(a, dict) and isinstance(b, dict):
         for key in sorted(set(a) | set(b)):
             sub = f"{path}.{key}" if path else str(key)
@@ -370,9 +391,14 @@ def _first_diff(a: Any, b: Any, path: str) -> Optional[Tuple[str, Any, Any]]:
                 return sub, ABSENT, b[key]
             if key not in b:
                 return sub, a[key], ABSENT
-            found = _first_diff(a[key], b[key], sub)
+            found = _first_diff(a[key], b[key], sub, exact=exact)
             if found is not None:
                 return found
+        return None
+    if exact:
+        # a module's settings: as the record's text (1 and 1.0, true and 1 differ, also in a list)
+        if _canonical_json(a) != _canonical_json(b):
+            return path, a, b
         return None
     if a != b or isinstance(a, bool) != isinstance(b, bool):
         return path, a, b
@@ -398,6 +424,10 @@ def first_difference(a_text: str, b_text: str, *, sections: Optional[Sequence[st
         ``(dotted path, value in a, value in b)`` of the first difference
         (sections in the order above, keys within a section sorted) (a list counts as one value; a key present on one
         side only gives :data:`ABSENT` on the other); ``None`` when equal.
+        A value under ``modules`` is compared as canonical JSON text (``1`` and
+        ``1.0``, ``true`` and ``1`` differ, also inside a list), as the record
+        itself is; the other sections compare values by Python equality, a
+        bool never equal to a number.
     """
     a, b = json.loads(a_text), json.loads(b_text)
     names = list(sections) if sections is not None else (
@@ -407,7 +437,8 @@ def first_difference(a_text: str, b_text: str, *, sections: Optional[Sequence[st
         if name not in a and name not in b:
             continue
         found = _first_diff({name: a[name]} if name in a else {},
-                            {name: b[name]} if name in b else {}, "")
+                            {name: b[name]} if name in b else {}, "",
+                            exact=name == "modules")
         if found is not None:
             return found
     return None

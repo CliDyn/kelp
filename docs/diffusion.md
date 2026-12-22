@@ -261,7 +261,7 @@ kicks, same reproducible recipe).
 Diffusion does not run on its own; its kick has to be combined with the
 deterministic step from the integrator (`time_integration.md`). How they combine
 is the *composition*, set by `numerics.diffusion.composition` but normally left to
-auto-resolution by `_resolve_composition` in `tracking.py`. There are three modes,
+auto-resolution by `resolve_composition` in `core/config.py`. There are three modes,
 each matched to a scheme/integrator pairing:
 
 - **`split`** — used for the `uniform` scheme with *any* integrator. The
@@ -284,7 +284,7 @@ each matched to a scheme/integrator pairing:
   scheme, so it emits a one-time `RuntimeWarning` per realization; it is also 2D
   only and **raises `NotImplementedError` in 3D**.
 
-`_resolve_composition` enforces these pairings automatically: `uniform → split`;
+`resolve_composition` enforces these pairings automatically: `uniform → split`;
 `em`/`m1` + Euler → `combined`; `em`/`m1` + RK → the user must set `split_rk`. The
 resolved value (not the raw config value) is what gets recorded in the output
 metadata. The configuration keys are documented in `configuration.md` §3.1.

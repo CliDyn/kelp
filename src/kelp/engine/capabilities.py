@@ -1,0 +1,171 @@
+"""The capability matrix of physics modules: which runs a module may join.
+
+:func:`run_facts` reads the facts of a run from its configuration
+(backend, mesh, vertical coordinate, integrator, diffusion scheme and its
+resolved composition, time direction); :data:`ROWS` is the table of
+verdicts, the first matching row decides.  :func:`render_markdown` prints
+the table that ``docs/architecture.md`` carries.
+
+This module imports only the standard library and ``kelp.core.config``.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Dict, Iterable, Optional, Tuple
+
+from ..core.config import resolve_composition
+
+__all__ = ["ROWS", "CapabilityRow", "RunFacts", "check_capabilities", "render_markdown",
+           "run_facts", "verdict"]
+
+
+@dataclass(frozen=True)
+class RunFacts:
+    """The facts of a run the module checks read.
+
+    Attributes
+    ----------
+    backend : str
+        ``"numba"``.
+    mesh : str
+        ``mesh.type``, with NEMO split into ``"nemo_cgrid"`` and ``"nemo_tpoint"``.
+    vertical : str
+        ``"2d"``, ``"z_level"`` or ``"sigma"`` (FESOM-C in 3-D).
+    integrator : str
+        ``numerics.integrator``.
+    diffusion : str
+        ``"off"`` or the diffusion scheme.
+    composition : str or None
+        The resolved diffusion composition; None when diffusion is off or the
+        combination of scheme and integrator is one the run refuses.
+    time_dir : float
+        ``mode.time_dir``.
+    """
+    backend: str
+    mesh: str
+    vertical: str
+    integrator: str
+    diffusion: str
+    composition: Optional[str]
+    time_dir: float
+
+    def describe(self) -> str:
+        """``"backend numba, mesh fesom2, vertical 2d, integrator rk2, diffusion off"``."""
+        return (f"backend {self.backend}, mesh {self.mesh}, vertical {self.vertical}, "
+                f"integrator {self.integrator}, diffusion {self.diffusion}")
+
+
+def run_facts(config) -> RunFacts:
+    """The facts of the run of ``config`` (an ``AppConfig`` or any object with
+    its ``mode``, ``mesh`` and ``numerics`` attributes).
+
+    A combination of diffusion scheme and integrator that the run refuses
+    (``NotImplementedError`` of :func:`kelp.core.config.resolve_composition`)
+    gives ``composition = None`` here; the run refuses it itself, before any
+    output.
+    """
+    mesh_type = config.mesh.type
+    if mesh_type == "nemo":
+        mesh_type = ("nemo_cgrid" if getattr(config.mesh, "nemo_grid", "tpoint") == "cgrid"
+                     else "nemo_tpoint")
+    if not config.mode.Fdrift3D:
+        vertical = "2d"
+    elif config.mesh.type == "fesomc":
+        vertical = "sigma"
+    else:
+        vertical = "z_level"
+    integrator = config.numerics.integrator
+    diff_cfg = config.numerics.diffusion
+    if getattr(diff_cfg, "enabled", False):
+        diffusion = diff_cfg.scheme
+        try:
+            composition = resolve_composition(diff_cfg, integrator)
+        except NotImplementedError:
+            composition = None
+    else:
+        diffusion = "off"
+        composition = None
+    return RunFacts(backend="numba", mesh=mesh_type, vertical=vertical, integrator=integrator,
+                    diffusion=diffusion, composition=composition,
+                    time_dir=float(config.mode.time_dir))
+
+
+@dataclass(frozen=True)
+class CapabilityRow:
+    """One row of the capability matrix; ``"*"`` matches any value."""
+    row_id: str
+    backend: str
+    mesh: str
+    vertical: str
+    integrator: str
+    diffusion: str
+    module: str
+    allowed: bool
+    reason: str
+
+    def matches(self, facts: RunFacts, module_name: str) -> bool:
+        """Whether every column of the row matches the run and the module."""
+        pairs = ((self.backend, facts.backend), (self.mesh, facts.mesh),
+                 (self.vertical, facts.vertical), (self.integrator, facts.integrator),
+                 (self.diffusion, facts.diffusion), (self.module, module_name))
+        return all(want == "*" or want == got for want, got in pairs)
+
+
+ROWS: Tuple[CapabilityRow, ...] = (
+    CapabilityRow("rk45", "numba", "*", "*", "rk45", "*", "*", False,
+                  "the adaptive RK45 step has no module hooks"),
+    CapabilityRow("nemo_cgrid_3d", "numba", "nemo_cgrid", "z_level", "*", "*", "*", False,
+                  "the NEMO C-grid 3-D step is its own kernel, without module hooks"),
+    CapabilityRow("fesomc_sigma", "numba", "fesomc", "sigma", "*", "*", "*", False,
+                  "no module supports sigma coordinates in this version"),
+    CapabilityRow("default", "*", "*", "*", "*", "*", "*", True,
+                  "the fixed-step Euler, RK2 and RK4 paths"),
+)
+
+
+def verdict(facts: RunFacts, module_name: str, rows=None) -> CapabilityRow:
+    """The first row of ``rows`` (default :data:`ROWS`) that matches."""
+    if rows is None:
+        rows = ROWS
+    for row in rows:
+        if row.matches(facts, module_name):
+            return row
+    raise ValueError(f"modules: no capability row matches module {module_name!r} with "
+                     f"{facts.describe()}")
+
+
+def check_capabilities(facts: RunFacts, module_names: Iterable[str],
+                       rows=None) -> Dict[str, CapabilityRow]:
+    """Refuses (ValueError) the first module (by name) whose row refuses:
+    "modules: module 'x' is not supported with <facts.describe()>: row 'rk45': <reason>".
+
+    Returns the allowing row of every module, keyed by name in name order."""
+    out: Dict[str, CapabilityRow] = {}
+    for name in sorted(module_names):
+        row = verdict(facts, name, rows)
+        if not row.allowed:
+            raise ValueError(f"modules: module {name!r} is not supported with "
+                             f"{facts.describe()}: row {row.row_id!r}: {row.reason}")
+        out[name] = row
+    return out
+
+
+def render_markdown(rows=None) -> str:
+    """The Markdown table of docs/architecture.md: columns Row, Backend, Mesh, Vertical, Integrator,
+    Diffusion, Module, Allowed, Reason; "*" printed as "any", allowed as "yes" / "no"; one row per
+    CapabilityRow in table order; a final line "The first matching row decides." """
+    if rows is None:
+        rows = ROWS
+
+    def cell(v: str) -> str:
+        return "any" if v == "*" else v
+
+    lines = ["| Row | Backend | Mesh | Vertical | Integrator | Diffusion | Module | Allowed | Reason |",
+             "|---|---|---|---|---|---|---|---|---|"]
+    for r in rows:
+        lines.append(f"| {r.row_id} | {cell(r.backend)} | {cell(r.mesh)} | {cell(r.vertical)} | "
+                     f"{cell(r.integrator)} | {cell(r.diffusion)} | {cell(r.module)} | "
+                     f"{'yes' if r.allowed else 'no'} | {r.reason} |")
+    lines.append("")
+    lines.append("The first matching row decides.")
+    return "\n".join(lines) + "\n"

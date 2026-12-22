@@ -24,7 +24,7 @@ The topic documentation for users is one level up, in `docs/` (entry point
 | [config.md](config.md) | `core/config.py`; also the grid-hash cell rule and the exact nearest-node guard (internals of `core/mesh.py` and the fused kernels) and `core/shared_fields.py` |
 | [mesh.md](mesh.md) | `core/geometry.py`, `core/mesh.py` |
 | [core.md](core.md) | `core/particles.py`, `core/properties.py`, `core/release.py`, `core/particles_gen.py`, `core/io.py`, `core/rotation.py` |
-| [engine.md](engine.md) | `engine/status.py` |
+| [engine.md](engine.md) | `engine/status.py`, `engine/registry.py`, `engine/resources.py`, `engine/capabilities.py`, `api/` (`__init__.py`, `ids.py`, `specs.py`, `module.py`) |
 | [writers.md](writers.md) | `writers.py` |
 | [numerics.md](numerics.md) | `numerics/interpolate.py`, `numerics/vertical_uv.py`, `numerics/vertical.py`, `numerics/vertical_sigma.py`, `numerics/rng.py`, `numerics/diffusion.py`, `numerics/beaching.py`, `numerics/sampling.py`, `numerics/nemo_cgrid.py`, `w_reconstruct.py`, `w_reconstruct_healpix.py` |
 | [integrators.md](integrators.md) | `numerics/integrators.py`, `numerics/temporal_reconstruct.py`; the 3-D step of `numerics/nemo_cgrid.py` |
@@ -37,12 +37,35 @@ The topic documentation for users is one level up, in `docs/` (entry point
 
 Paths are below `src/kelp/`.
 
+### api/
+
+- **`api/__init__.py`** — public surface a physics module is written against:
+  re-exports `Module`, `Observer`, `REQUIRED_ATTRIBUTES`, `REQUIRED_METHODS`,
+  `BUILTIN_MODULE_IDS`, `KNOWN_HOOKS`, `FIELD_ROLES`, `FieldRequirement`,
+  `KernelSpec`, `BackwardPolicy`, `Resources`, `PropertySpec`, `ParticleStatus`,
+  `StatusReason`, `FailureReason`, `MODULE_ID_MIN`, and `comp_code`. Imports
+  only the standard library, NumPy, and those core/rng sources (`numerics.rng`
+  loads Numba when installed). Notes: [engine.md](engine.md).
+- **`api/ids.py`** — read-only `BUILTIN_MODULE_IDS` mapping built-in module
+  names to permanent 16-bit module ids (empty in this version); standard library
+  only. Notes: [engine.md](engine.md).
+- **`api/specs.py`** — plain frozen data types (`FieldRequirement`,
+  `KernelSpec`, `Resources`), `BackwardPolicy` enum (`allow`, `freeze_state`,
+  `refuse`), and vocabularies `KNOWN_HOOKS` / `FIELD_ROLES`; standard library
+  only. Notes: [engine.md](engine.md).
+- **`api/module.py`** — `Module` and `Observer` structural protocols, plus
+  `REQUIRED_ATTRIBUTES` and `REQUIRED_METHODS`. Notes: [engine.md](engine.md).
+
 ### core/
 
 - **`core/config.py`** — YAML → `AppConfig` (sections `mode`, `numerics`, `mesh`,
-  `data`, `time`), validated at load; unknown keys are ignored silently. Several
-  keys reach far beyond parsing: the grid-hash cell rule and the exact
-  nearest-node guard are applied by `run_tracking`, so a driver that calls
+  `data`, `time`, plus optional `statistics` and `modules`), validated at load;
+  unknown keys in the five required sections are ignored silently, while
+  `statistics` is strict and `modules` is validated by `engine/registry.py`
+  (imported lazily only when non-empty). Also defines `resolve_composition`
+  (moved verbatim from `tracking.py`, where `_resolve_composition` delegates to
+  it). Several keys reach far beyond parsing: the grid-hash cell rule and the
+  exact nearest-node guard are applied by `run_tracking`, so a driver that calls
   `load_mesh` directly applies them itself. Notes: [config.md](config.md).
 - **`core/geometry.py`** — constants and spherical helpers. `METERS_PER_DEG_LAT =
   111120.0` (Parcels' convention, deliberately not Fortran's 111 300);
@@ -121,6 +144,28 @@ Paths are below `src/kelp/`.
   imports nothing. Notes: [engine.md](engine.md); loop call in
   [tracking.md](tracking.md); `failures` reason coordinate in
   [statistics.md](statistics.md).
+- **`engine/resources.py`** — module resource vocabulary (`SINGLE_WRITER`,
+  `MULTI_WRITER`, `RESOURCE_DOCS`, `CORE_PROPERTIES`, `extras.<property>`),
+  writer/reader checks (`module_writes`, `check_writers_and_reads`),
+  topological run order (`order_modules`, ties by name, Tarjan cycle members),
+  and data-driven pair rules (`PairRule`, `ModuleSel`, `WriterSel`, `FactSel`,
+  `PAIR_RULES`, `check_pair_rules`). Standard library only. Notes:
+  [engine.md](engine.md).
+- **`engine/capabilities.py`** — capability matrix of physics modules:
+  `RunFacts`, `run_facts` (maps unsupported diffusion compositions to `None`),
+  `CapabilityRow`, `ROWS` (first match decides), `verdict`,
+  `check_capabilities`, and `render_markdown` (generates the table in
+  [../architecture.md](../architecture.md)). Imports only the standard library
+  and `core/config.py:resolve_composition`. Notes: [engine.md](engine.md).
+- **`engine/registry.py`** — built-in module table (`BUILTIN_MODULES`, empty
+  in this version, lazy import via `_load_builtin`), runtime registration
+  (`register_module`, `known_modules`), full section resolution
+  (`resolve_modules`, `resolve_config` → `ResolvedModules` with run order,
+  properties, canonical JSON record, and trajectory attribute), optional
+  method defaults (`OPTIONAL_METHODS`), and `info_lines` for `kelp info`.
+  Imports only the standard library, `api/`, `core/properties.py`,
+  `engine/resources.py`, and `engine/capabilities.py`. Notes:
+  [engine.md](engine.md); run setup in [tracking.md](tracking.md).
 
 ### numerics/
 
@@ -406,7 +451,8 @@ function. Third-party: numpy everywhere, numba optional in the kernels, xarray
 in the readers, netCDF4/zarr in the writer.
 
 ```
-core/config.py            ← standalone (yaml; lazy: release, readers.fesom14._timeaxis when a data.time_* key is set)
+core/config.py            ← standalone (yaml; lazy: release, readers.fesom14._timeaxis when a data.time_* key is set,
+                            statistics.config when statistics is present, engine.registry when modules is non-empty)
 core/geometry.py          ← standalone
 core/io.py                ← standalone (VelocityField, LazyLerpField)
 core/rotation.py          ← standalone
@@ -416,7 +462,15 @@ core/particles.py         ← properties (lazy: particles_gen)
 core/mesh.py              ← geometry
 core/particles_gen.py     ← geometry, mesh, particles
 core/release.py           ← particles
+api/ids.py                ← standalone
+api/specs.py              ← standalone
+api/module.py             ← core.properties, api.specs
+api/__init__.py           ← core.particles, core.properties, numerics.rng, api.{ids,module,specs}
 engine/status.py          ← particles
+engine/resources.py       ← standalone
+engine/capabilities.py    ← core.config (resolve_composition)
+engine/registry.py        ← api, core.properties, engine.resources, engine.capabilities
+resume.py                 ← standalone (lazy: netCDF4, zarr, statistics.*, engine.registry via modules_section when modules is non-empty)
 writers.py                ← particles, properties (netCDF4 / zarr)
 w_reconstruct.py          ← geometry (refuses FESOM 1.4 meshes by their metadata, no import)
 w_reconstruct_healpix.py  ← geometry (lazy: readers.healpix for healpy); numba optional
@@ -444,10 +498,11 @@ readers/nemo/             ← reader.py: io, mesh, readers helpers, structured, 
 tracking.py               ← config, geometry, io, mesh, particles, properties, release, engine.status,
                             diffusion, integrators, vertical_uv, readers (lazy: writers, shared_fields,
                             beaching, sampling, nemo_cgrid, temporal_reconstruct, rotation, readers.fesom2,
-                            __version__)
+                            engine.registry, resume, __version__)
+statistics/collection.py  ← statistics.*, resume (run_sections, modules_section → lazy engine.registry when modules is non-empty)
 statistics/items.py       ← particles, engine.status, statistics.*
 visualization/*           ← core.geometry, core.mesh, core.particles (lazy: rotation)
-cli/main.py               ← __version__ (lazy per subcommand: run → config, tracking; info → config, mesh, readers)
+cli/main.py               ← __version__ (lazy per subcommand: run → config, tracking; info → config, mesh, readers, resume, engine.registry)
 ```
 
 `interpolate.py` re-exports `VelocityField` from `core.io` (some tests import it

@@ -1,15 +1,17 @@
 # KELP configuration reference
 
 > **Covers:** every option of the run-config YAML (all five sections plus the
-> `diffusion`/`beaching` sub-configs and the optional `statistics` section), the
-> input-file discovery rules, and the common pitfalls.
+> `diffusion`/`beaching` sub-configs, the optional `statistics` section, and
+> the optional `modules` section), the input-file discovery rules, and the
+> common pitfalls.
 > **Does not cover:** how the options are consumed at run time (see
 > `io_and_time.md`, `time_integration.md`, and the subsystem docs); writing a
 > config from a task description (see the `kelp-config` agent skill); what the
 > in-run statistics count and how their store is read (see `statistics.md`).
 > **Code:** `src/kelp/core/config.py:load_config`,
 > `src/kelp/core/config.py:AppConfig`,
-> `src/kelp/statistics/config.py:parse_statistics`.
+> `src/kelp/statistics/config.py:parse_statistics`,
+> `src/kelp/engine/registry.py:resolve_config`.
 > **Verified at:** see `docs/doc_map.yaml` (stamped via check_doc_sync --bless).
 
 This document describes **every option** of the YAML configuration file consumed by
@@ -35,21 +37,24 @@ mesh:     { ... }   # mesh type and path
 data:     { ... }   # input/output files
 time:     { ... }   # time window, realizations
 # statistics: { ... }  # optional sixth section: in-run statistics (§7)
+# modules:    { ... }  # optional: physics modules (§8)
 ```
 
 Rules enforced by `load_config` (verified against the code):
 
 1. **All five sections must be present.** A missing section raises
-   `ValueError: Config missing sections: [...]`. The sixth, `statistics`, is
-   optional (§7).
+   `ValueError: Config missing sections: [...]`. The `statistics` (§7) and
+   `modules` (§8) sections are optional.
 2. **A present-but-empty section must be written `{}`.** Writing a bare
    `mode:` with nothing under it parses to `None` and crashes with
    `AttributeError` — write `mode: {}` instead.
 3. **Unknown keys are silently ignored — including misspelled or
    wrong-case keys.** `Fdrift2d: true` (lowercase `d`) is *not* an error; it is
    dropped and the default `Fdrift2D: true` is used. There is no typo
-   protection: double-check key spelling against this document. The exception
-   is the `statistics` section, which refuses every unknown key (§7).
+   protection: double-check key spelling against this document. The exceptions
+   are the `statistics` section, which refuses every unknown key (§7), and the
+   `modules` section, which refuses unknown module names and lets each module
+   refuse unknown settings (§8).
 4. **Relative paths are resolved relative to the config file's directory**,
    not the current working directory. `~` is expanded. Applies to
    `mesh.meshpath`, `mesh.levels` (when it is a path), `data.ncinput`,
@@ -1014,7 +1019,70 @@ The CLI's `-o / --output` moves the default store with the trajectory file
 (`kelp run c.yaml -o other.zarr` writes `other_stats.zarr`); a given
 `statistics.output_path` stays where it is.
 
-## 8. Command-line overrides
+## 8. `modules` — physics modules
+
+The optional `modules` section configures physics modules registered against
+`kelp.api.Module`. It is a YAML mapping from module name to that module's
+settings mapping (or an empty/null value to use the module's defaults):
+
+```yaml
+modules:
+  example_module:
+    parameter: 0.5
+```
+
+- **Optional and dormant when empty.** Omitting `modules`, writing `modules: {}`,
+  or writing `modules:` (YAML null) configures no modules, imports nothing from
+  the module registry, and leaves every output file, restart file, and record
+  byte-identical to a run without the section. Any non-mapping value (such as
+  `modules: []`, `modules: false`, or a string) is refused at load with
+  `ValueError`.
+- **Strict module names and per-module validation.** Every key in `modules` must
+  be the name of a known (built-in or runtime-registered) module; unknown names
+  are refused immediately with a list of known modules. Each module parses its
+  own settings dictionary and refuses unknown keys or invalid values.
+- **Checks at load and at run start.** When `modules` is non-empty, `load_config`
+  validates the whole section through `kelp.engine.registry.resolve_config`
+  (stopping `kelp info` as well as `kelp run` on any invalid configuration), and
+  `run_tracking` validates it again before any output is opened (covering
+  configurations built or modified in Python). Validation checks:
+  - each module's settings and canonical JSON representation (only plain JSON
+    builtins and finite numbers are accepted; NumPy scalars, arrays, `NaN`, and
+    infinities are refused);
+  - declared per-particle properties (valid dtypes, unique names, no reserved
+    names such as `wet_streak`);
+  - declared resources (no unknown names, at most one writer per single-writer
+    resource or property, every read `extras.<property>` declared by an active
+    module or a core property, deterministic topological run order with ties
+    broken by name, and cycle refusal naming the cycle members);
+  - pairwise module and run rules (such as refusing a writer of `velocity.lock`
+    under `combined` diffusion composition);
+  - the capability matrix for the run's backend, mesh, vertical coordinate,
+    integrator, and diffusion scheme (`architecture.md` §1);
+  - each module's backward-tracking policy when `mode.time_dir < 0`.
+- **Run record, attributes, and resume refusal.** When modules are configured,
+  KELP records every module's name, id, version, and canonical settings under
+  the `modules` section of the run record (`kelp_run_record` and
+  `restart_run_record`) and of the statistics compatibility record, and stamps
+  the trajectory store with the global attribute `modules = "<name>:<version> ..."`
+  in run order. Any change to a module's settings, version, id, or presence
+  (adding or removing the section) is refused before any output is touched by
+  `kelp run --resume`, by statistics leg resumes and by
+  `utils/concat_statistics.py`, and `kelp info --resume` reports the run as not
+  resumable, naming the first difference; resume also checks that the checkpoint's carried
+  module properties match the run's declared properties before reopening stores,
+  and `utils/concat_trajectories.py` refuses shards whose `modules` attribute
+  differs. KELP compares a module's version, not its code: a module changes its
+  version whenever its declared properties, their initial values or its behaviour
+  change.
+- **No built-in modules ship with this version.** No built-in physics module is
+  included in this version of KELP and no module hook is driven yet, so any
+  module name in a plain YAML file is refused unless registered at run time with
+  `kelp.engine.registry.register_module`. Runtime-registered modules may declare
+  per-particle properties, which are carried through the run, checkpointed, and
+  resumed.
+
+## 9. Command-line overrides
 
 `kelp run config.yaml` accepts overrides that win over the YAML values:
 
@@ -1027,7 +1095,7 @@ The CLI's `-o / --output` moves the default store with the trajectory file
 | `--flush-every N` | `numerics.output_flush_every` (NetCDF only; re-validated) |
 | `-v / --verbose` | progress + per-step timing |
 
-## 9. Quick checklist for writing a config
+## 10. Quick checklist for writing a config
 
 1. Pick `mesh.type` (`fesom2`, `fesom14`, `fesomc`, `healpix` or `nemo`) — this fixes the
    vertical coordinate, the default variable names, and the file-discovery rules.

@@ -1,0 +1,64 @@
+"""The protocols a physics module and an observer follow.
+
+A module is any class with the members below (structural typing: no KELP
+base class is needed).  ``parse_config`` is a classmethod that returns a
+configured instance; every other method is evaluated on that instance.
+Methods added in later versions of KELP are optional, each with a
+documented default, so a module written against this version stays valid.
+"""
+from __future__ import annotations
+
+from typing import Any, ClassVar, Mapping, Protocol, Sequence
+
+from ..core.properties import PropertySpec
+from .specs import BackwardPolicy, FieldRequirement, KernelSpec, Resources
+
+__all__ = ["REQUIRED_ATTRIBUTES", "REQUIRED_METHODS", "Module", "Observer"]
+
+#: class attributes every module has
+REQUIRED_ATTRIBUTES = ("name", "version", "module_id")
+#: methods every module has
+REQUIRED_METHODS = ("parse_config", "canonical_config", "properties", "required_fields",
+                    "resources", "backward_policy", "rng_streams", "kernels")
+
+
+class Module(Protocol):
+    """A physics module. parse_config returns a configured instance; every other method is evaluated
+    on that instance. Methods added in later versions are optional, each with a documented default.
+
+    ``version`` names the module's code: change it whenever the module's declarations (properties
+    and their initial values, resources, hooks) or its behaviour change. Runs record and compare
+    the version and the canonical settings, never the code."""
+    name: ClassVar[str]
+    version: ClassVar[str]
+    module_id: ClassVar[int]
+
+    @classmethod
+    def parse_config(cls, raw: Mapping[str, Any]) -> "Module": ...
+
+    def canonical_config(self) -> Mapping[str, Any]: ...
+
+    def properties(self) -> Sequence[PropertySpec]: ...
+
+    def required_fields(self) -> Sequence[FieldRequirement]: ...
+
+    def resources(self) -> Resources: ...
+
+    def backward_policy(self) -> BackwardPolicy: ...
+
+    def rng_streams(self) -> Mapping[str, int]: ...
+
+    def kernels(self) -> Sequence[KernelSpec]: ...
+
+
+class Observer(Protocol):
+    """Documented only: no code of this version calls it. It is the shape planned for
+    observers; the trajectory writer and the in-run statistics do not implement it yet."""
+
+    def update(self, prev, state, step, fields=None) -> None: ...
+
+    def checkpoint(self) -> Mapping[str, Any]: ...
+
+    def restore(self, saved: Mapping[str, Any]) -> None: ...
+
+    def merge(self, others: Sequence["Observer"]) -> "Observer": ...

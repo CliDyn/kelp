@@ -129,7 +129,7 @@ campaign order-of-operations and the setup pitfalls.
      need `meshpath` = the `fesom.mesh.diag.nc` FILE (its `nlevels`/`zbar_e_bottom`; a mesh directory loads the
      ASCII mesh and is refused); `fesom14` refuses `linear` — leave the key unset there (its u/v are always linear on the levels). Assert it in
      `validate.py`; after a run the output attribute `uv_vertical = "linear"` proves it. Rules:
-     `docs/configuration.md` (`uv_vertical` row, §9 item 5).
+     `docs/configuration.md` (`uv_vertical` row, §10 item 5).
    - `max_levels` is a RAM lever that inserts an artificial bottom; a depth
      study keeps it `null` (full column).
    - Multi-year exact layout works for `.zarr` stores too (the tail must be

@@ -846,7 +846,9 @@ only when the option is on. A pulsed release writes `n_pulses` (when above 1),
 a run with `time.max_age_days` writes `max_age_days` (float, days) and
 `max_age_steps` (int, the resolved number of steps), and a run with
 `time.release_dates` writes `release_dates` (the dates as configured, joined by
-commas); runs without these keys carry none of them. A run in resume mode
+commas), and a run with a `modules:` section writes `modules` (each module's
+`name:version` in run order, joined by spaces; `configuration.md` §8); runs without
+these keys carry none of them. A run in resume mode
 (`numerics.resume: auto` or `numerics.max_wall_minutes` set) writes `kelp_run_record`
 (canonical JSON of the run-defining settings, §6); `utils/concat_trajectories.py`
 ignores `kelp_run_record` when comparing shards (each shard has its own seed file and
