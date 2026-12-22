@@ -855,6 +855,10 @@ the tracker was developed privately from 2026-06.
   names the variable, the time and the first node or element. Runs on files
   without missing values are unchanged. `utils/extract_fesom_region.py` also
   keeps `ulevels_nod2D` (docs/io_and_time.md §2).
+- Restart files, and checkpoints in a NetCDF trajectory, with netCDF4 1.7.6: this
+  version refuses the way KELP wrote three single numbers, and the run stopped at its
+  first checkpoint with an `IndexError`. Zarr trajectories without a restart file were
+  not affected. The files are the same as before.
 
 ## [1.3.1] - 2026-12-14
 
