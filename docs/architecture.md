@@ -245,7 +245,13 @@ rows are evaluated from top to bottom and the first matching row decides.
 | Row | Backend | Mesh | Vertical | Integrator | Diffusion | Module | Allowed | Reason |
 |---|---|---|---|---|---|---|---|---|
 | rk45 | numba | any | any | rk45 | any | any | no | the adaptive RK45 step has no module hooks |
-| side_3d | numba | side | z_level | any | any | any | no | the 3-D step of velocities on the cell sides is its own kernel, without module hooks |
+| side_3d_buoyancy | numba | side | z_level | any | any | buoyancy | yes | the bed, the layer and the fields of the containing cell |
+| side_3d_buoyancy_v3 | numba | side | z_level | any | any | buoyancy/v3 | yes | the bed, the layer and the fields of the containing cell |
+| side_3d_dvm | numba | side | z_level | any | any | dvm | yes | the bed, the layer and the fields of the containing cell |
+| side_3d_biofouling | numba | side | z_level | any | any | biofouling | yes | the bed, the layer and the fields of the containing cell |
+| side_3d_regulated_sinking | numba | side | z_level | any | any | regulated_sinking | yes | the bed, the layer and the fields of the containing cell |
+| side_3d_bgc_traits | numba | side | z_level | any | any | bgc_traits | yes | the bed, the layer and the fields of the containing cell |
+| side_3d | numba | side | z_level | any | any | any | no | with velocities on the cell sides a 3-D run takes buoyancy, dvm, biofouling, regulated_sinking and bgc_traits |
 | buoyancy_2d | any | any | 2d | any | any | buoyancy | no | buoyancy needs a 3-D run (mode.Fdrift3D: true) |
 | buoyancy_sigma | numba | fesomc | sigma | any | any | buoyancy | yes | the vertical column step on the end-of-step sigma column |
 | dvm_2d | any | any | 2d | any | any | dvm | no | diel migration needs a 3-D run (mode.Fdrift3D: true) |

@@ -534,8 +534,10 @@ def test_seeds_by_transport(rotation_3d, monkeypatch):
 # ---------------------------------------------------------------------------
 
 @pytest.mark.parametrize("more,kind,text", [
-    ({"modules": {"buoyancy": {"w_sink": {"source": "constant", "value": 0.001},
-                               "surface_outcome": "clamp_alive", "bed_outcome": "clamp_alive"}}},
+    ({"modules": {"windage": {"stream": "wind", "wind_factor": 0.02}},
+      "data": {"aux_streams": {"wind": {"reader": "cf_latlon", "path": "wind.nc",
+                                        "time_averaging": "instant",
+                                        "variables": {"u10": "u10", "v10": "v10"}}}}},
      ValueError, "side_3d"),
     ({"numerics": {"dt": 3600, "beaching": {"enabled": True, "criteria": ["coastal_element"]}}},
      NotImplementedError, "beaching")], ids=["module", "beaching"])

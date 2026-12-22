@@ -13,6 +13,8 @@ speed per side (``uv_layout="side"``).
 - **Sampling** ``sample_side_cells``: the value of a scalar in the containing
   cell (3-D: NaN at or below the cell's floor, where the velocity is zero;
   for the scalars a module reads the lowest wet layer holds there).
+- **The column of a physics module** ``module_bed`` / ``module_layer``: the bed,
+  the layer and its thickness in the containing cell.
 
 The 3-D step runs in the fractional level coordinate ``s = k + zeta`` (level ``k``,
 ``zeta`` the fraction within the containing cell's own thickness; the porous /
@@ -523,6 +525,72 @@ def side_step_3d(state: ParticleState, vel, mesh, dt: float, time_dir: float,
 
 
 # ---------------------------------------------------------------------------
+# The column of a physics module
+# ---------------------------------------------------------------------------
+#: how far above the floor of its cell a module holds a particle (m).  At the floor
+#: itself (``s = cell_levels``) the velocity is zero, and rounding would decide on which
+#: side of it a particle lies; 1 mm above, it moves with the bottom current.
+BED_GAP = 1e-3
+
+
+def module_bed(mesh, lon, lat, nearest, mask, z_top) -> np.ndarray:
+    """The bed (m) at which the modules hold a particle: :data:`BED_GAP` above the floor of
+    the cell that contains it, not above ``z_top``.
+
+    Parameters
+    ----------
+    mesh : Mesh
+        A mesh with ``sides`` and ``sides.vertical``.
+    lon, lat : ndarray (P,)
+        Positions (deg).
+    nearest : ndarray of int (P,)
+        Nearest-node hints for the containment search.
+    mask : ndarray of bool (P,)
+        Particles to evaluate.
+    z_top : float
+        The depth of the sea surface (m).
+
+    Returns
+    -------
+    ndarray (P,)
+        Depths, float64; ``z_top`` outside ``mask``, in a dry cell and outside every cell.
+    """
+    bed = np.full(len(lon), float(z_top))
+    idx = np.flatnonzero(mask)
+    if idx.size:
+        e, ok = find_containing_elements(mesh, lon[idx], lat[idx], nearest[idx])
+        bed[idx] = np.fmax(cell_floor(mesh, e, ok) - BED_GAP, z_top)
+    return bed
+
+
+def module_layer(mesh, lon, lat, z, nearest, mask) -> Tuple[np.ndarray, np.ndarray]:
+    """The layer a particle is in and the thickness (m) of that layer in its own cell
+    (:func:`cell_thickness`); at and below the floor of the cell its lowest wet layer.
+
+    Parameters
+    ----------
+    mesh, lon, lat, nearest, mask
+        As for :func:`module_bed`.
+    z : ndarray (P,)
+        Depths (m).
+
+    Returns
+    -------
+    layer, layer_dz : ndarray (P,)
+        Both float64; layer 0 and its reference thickness outside ``mask``.
+    """
+    zw = mesh.sides.vertical.zw
+    layer, layer_dz = np.zeros(len(lon)), np.full(len(lon), zw[1] - zw[0])
+    idx = np.flatnonzero(mask)
+    if idx.size:
+        e, ok = find_containing_elements(mesh, lon[idx], lat[idx], nearest[idx])
+        k = np.floor(level_coord(mesh, e, ok, z=z[idx])).astype(int)
+        lowest = mesh.sides.cell_levels[np.where(ok, e, 0)] - 1
+        layer[idx], layer_dz[idx] = cell_thickness(mesh, e, ok, np.minimum(k, lowest))
+    return layer, layer_dz
+
+
+# ---------------------------------------------------------------------------
 # Sampling
 # ---------------------------------------------------------------------------
 def sample_side_cells(values, mesh, lons, lats, zs=None, *, alive=None,
@@ -598,12 +666,15 @@ def sample_side_cells(values, mesh, lons, lats, zs=None, *, alive=None,
 
 
 __all__ = [
+    "BED_GAP",
     "cell_floor",
     "cell_thickness",
     "interp_side_single",
     "interp_side_velocity",
     "interp_side_velocity_3d",
     "level_coord",
+    "module_bed",
+    "module_layer",
     "sample_side_cells",
     "side_step_3d",
 ]

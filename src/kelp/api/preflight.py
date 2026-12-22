@@ -272,7 +272,8 @@ class PreflightContext:
         The interface depths on z-level and HEALPix meshes; None on sigma
         meshes.
     depth : ndarray
-        The bed depth per node.
+        The bed depth per node; with velocities on the cell sides in 3-D the floors of the
+        wet cells.
     Dmin, z0b_min : float
         The run's minimum water depth and minimum bed roughness length, m.
     dt, time_dir : float

@@ -688,7 +688,8 @@ def test_declaration_and_capability(rule, tmp_path):
     facts = capabilities.RunFacts(backend="numba", mesh="side", vertical="z_level",
                                   integrator="rk2", diffusion="off", composition=None,
                                   time_dir=1.0)
-    assert capabilities.verdict(facts, "dvm").row_id == "side_3d"
+    row = capabilities.verdict(facts, "dvm")
+    assert row.row_id == "side_3d_dvm" and row.allowed
     for mesh in ("fesom2", "fesom14", "healpix"):
         row = capabilities.verdict(
             capabilities.RunFacts(backend="numba", mesh=mesh, vertical="z_level",

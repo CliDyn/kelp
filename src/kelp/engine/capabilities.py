@@ -197,12 +197,27 @@ class CapabilityRow:
         return all(want == "*" or want == got for want, got in pairs)
 
 
+#: the reason of the rows that allow a module with velocities on the cell sides in 3-D
+_SIDE_3D = "the bed, the layer and the fields of the containing cell"
+
 ROWS: Tuple[CapabilityRow, ...] = (
     CapabilityRow("rk45", "numba", "*", "*", "rk45", "*", "*", False,
                   "the adaptive RK45 step has no module hooks"),
+    CapabilityRow("side_3d_buoyancy", "numba", "side", "z_level", "*", "*",
+                  "buoyancy", True, _SIDE_3D),
+    CapabilityRow("side_3d_buoyancy_v3", "numba", "side", "z_level", "*", "*",
+                  "buoyancy/v3", True, _SIDE_3D),
+    CapabilityRow("side_3d_dvm", "numba", "side", "z_level", "*", "*",
+                  "dvm", True, _SIDE_3D),
+    CapabilityRow("side_3d_biofouling", "numba", "side", "z_level", "*", "*",
+                  "biofouling", True, _SIDE_3D),
+    CapabilityRow("side_3d_regulated_sinking", "numba", "side", "z_level", "*", "*",
+                  "regulated_sinking", True, _SIDE_3D),
+    CapabilityRow("side_3d_bgc_traits", "numba", "side", "z_level", "*", "*",
+                  "bgc_traits", True, _SIDE_3D),
     CapabilityRow("side_3d", "numba", "side", "z_level", "*", "*", "*", False,
-                  "the 3-D step of velocities on the cell sides is its own kernel, without "
-                  "module hooks"),
+                  "with velocities on the cell sides a 3-D run takes buoyancy, dvm, biofouling, "
+                  "regulated_sinking and bgc_traits"),
     CapabilityRow("buoyancy_2d", "*", "*", "2d", "*", "*", "buoyancy", False,
                   "buoyancy needs a 3-D run (mode.Fdrift3D: true)"),
     CapabilityRow("buoyancy_sigma", "numba", "fesomc", "sigma", "*", "*", "buoyancy", True,

@@ -276,6 +276,21 @@ def dz_min(mesh_kind: str, z_levels, depth, z_lo: float, z_hi: float, *, sigma=N
     return float((bottom - top)[keep].min())
 
 
+def _dz_min_sides(mesh, z_lo: float, z_hi: float) -> float:
+    """:func:`dz_min` with velocities on the cell sides: the smallest thickness of the layers
+    of the wet cells that overlap ``[z_lo, z_hi]``, the lowest layer of each cell with its own
+    thickness (:func:`kelp.numerics.side_velocity.cell_thickness`)."""
+    from ..numerics.side_velocity import cell_thickness
+    n, zw = mesh.sides.n_wet, mesh.sides.vertical.zw
+    lowest, own = cell_thickness(mesh, np.arange(n), np.ones(n, dtype=bool),
+                                 mesh.sides.cell_levels[:n] - 1)
+    above = int(lowest.max())           # reference layers with a wet layer below them
+    top = np.concatenate([zw[lowest], zw[:above]])
+    thick = np.concatenate([own, np.diff(zw)[:above]])
+    keep = (top < z_hi) & (top + thick > z_lo)
+    return float(thick[keep].min()) if keep.any() else math.inf
+
+
 # ---------------------------------------------------------------------------
 # The context
 # ---------------------------------------------------------------------------
@@ -331,7 +346,8 @@ def build_context(config, mesh, *, dt, time_dir, integrator, time_units, calenda
     config : AppConfig
     mesh : Mesh
         ``z_levels`` is ``mesh.z_levels`` on z-level and HEALPix meshes and
-        None on sigma meshes, where ``dz_min`` reads ``mesh.sigma``.
+        None on sigma meshes, where ``dz_min`` reads ``mesh.sigma``.  With
+        velocities on the cell sides ``depth`` holds the floors of the wet cells.
     dt, time_dir, integrator, time_units, calendar, t_first, t_last
         As the run resolved them.
     n_particles, particle_offset : int
@@ -390,6 +406,12 @@ def build_context(config, mesh, *, dt, time_dir, integrator, time_units, calenda
     depth = np.asarray(mesh.depth, dtype=np.float64)
     sigma = np.asarray(mesh.sigma, dtype=np.float64) if sigma_mesh else None
     kind = "sigma" if sigma_mesh else "z_level"
+    on_sides = mesh.sides is not None and mesh.sides.vertical is not None
+    if on_sides:
+        # the bottom belongs to the cells: a node says nothing about it
+        from ..numerics.side_velocity import cell_floor
+        n_wet = mesh.sides.n_wet
+        depth = cell_floor(mesh, np.arange(n_wet), np.ones(n_wet, dtype=bool))
 
     def seed_column(k: int) -> np.ndarray:
         if not has_seeds:
@@ -421,6 +443,8 @@ def build_context(config, mesh, *, dt, time_dir, integrator, time_units, calenda
         return cache[0]
 
     def layer(z_lo: float, z_hi: float) -> float:
+        if on_sides:
+            return _dz_min_sides(mesh, z_lo, z_hi)
         return dz_min(kind, z_levels, depth, z_lo, z_hi, sigma=sigma)
 
     return PreflightContext(
