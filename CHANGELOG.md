@@ -5,6 +5,16 @@ All notable changes to KELP are recorded here. The format follows
 [Semantic Versioning](https://semver.org/). Public history starts with 0.9.0;
 the tracker was developed privately from 2026-06.
 
+## [Unreleased]
+
+### Fixed
+
+- **Generated seeds on an exact C-grid stay in the water.** Without a seed file,
+  the seeds of a grid or around a point also fell into the ring of dry cells around
+  the water, where the velocity is zero, and stayed there for the whole run.
+  **Whose results change:** NEMO runs with `mesh.nemo_grid: cgrid` and generated
+  seeds have fewer particles; seed files are not touched.
+
 ## [1.4.0] - 2026-12-22
 
 ### Changed
