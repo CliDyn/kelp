@@ -40,6 +40,7 @@ from __future__ import annotations
 import datetime as _dt
 import math
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Mapping, Optional, Sequence, Tuple
 
 import numpy as np
@@ -922,6 +923,114 @@ def decide_units(reader, ds, mesh, config, conc_var: str, indices: np.ndarray,
     return (1.0 if kind == "fraction" else 0.01), text, warning
 
 
+class _StreamMaxima:
+    """The maximum over the run's nodes of each record of one file of a stream
+    role, read on first access through the stream reader's record read (open
+    water allowed, no guard)."""
+
+    def __init__(self, reader, ds, grid, mode, role, names, level, first, n):
+        self._args = (reader, ds, grid, mode, role, names, level)
+        self._first = int(first)
+        self._n = int(n)
+        self._cache = {}
+
+    def __len__(self):
+        return self._n
+
+    def __getitem__(self, k):
+        k = int(k)
+        if k not in self._cache:
+            reader, ds, grid, mode, role, names, level = self._args
+            arr = reader.read_stream_record(ds, self._first + k, grid, {role: names}, level,
+                                            mode, open_water_ok=(role,), ice_guard=None)[role]
+            a = np.asarray(arr, dtype=np.float64)
+            a = a[np.isfinite(a)]
+            self._cache[k] = float(a.max()) if a.size else math.nan
+        return self._cache[k]
+
+
+def stream_units(reader, ds, grid, mode, source, role: str, indices, *, direction: int,
+                 names=None, level=None):
+    """The units of an ice stream's concentration role, decided from the values.
+
+    The rule of :func:`decide_units` on a stream: one segment per file of the role's
+    source variable (``source.files``, ``source.file_counts``: file ``j`` holds the
+    records ``sum(file_counts[:j]) .. + file_counts[j] - 1``) that ``indices`` meet,
+    in the order the run reads them; each scanned by :func:`units_scan` from the first
+    record the run reads there to the end of the file in the travel direction, the
+    maxima read lazily through ``reader.read_stream_record(..., open_water_ok=(role,),
+    ice_guard=None)``; the segments decided together by :func:`units_recheck`.  Never
+    from the ``units`` attribute: one that disagrees gives the warning of :func:`decide_units`.
+    The decision text (``units_text``, the ``ice_conc_units_decision`` attribute) names
+    the file by its base name; the refusals and the warning keep the full path.
+
+    Parameters
+    ----------
+    reader : stream reader class
+    ds : xarray.Dataset
+        The opened stream.
+    grid : MeshGrid
+    mode : the run's mode settings
+    source : SourceVar
+        The time axis and files of the role's (first) source variable.
+    role : str
+        The concentration role.
+    indices : int array
+        The stream records the run reads, in travel order.
+    direction : int
+        +1 forward, -1 backward.
+    names : tuple of str, optional
+        The role's source variables (summed); default ``(source.name,)``.
+    level : str or None
+        The role's level.
+
+    Returns
+    -------
+    kelp.engine.streams.StreamIce
+
+    Raises
+    ------
+    ValueError
+        The refusals of :func:`units_recheck`.
+    """
+    from .streams import StreamIce
+    names = tuple(names) if names else (str(source.name),)
+    counts = tuple(int(n) for n in (getattr(source, "file_counts", ()) or ()))
+    files = tuple(source.files)
+    if not counts:
+        counts = (int(len(source.source_labels)),)
+        files = files[:1] or ("?",)
+    idx = np.asarray(indices, dtype=np.int64).ravel()
+    found = []
+    first = 0
+    for path, n in zip(files, counts):
+        inside = np.nonzero((idx >= first) & (idx < first + n))[0]
+        if inside.size:
+            pos = int(inside[0])
+            found.append((pos, str(path), first, n, int(idx[pos]) - first,
+                          tuple(source.source_labels[first:first + n])))
+        first += n
+    found.sort(key=lambda t: t[0])
+    step = 1 if direction >= 0 else -1
+    scans = [units_scan(_StreamMaxima(reader, ds, grid, mode, role, names, level, f0, n),
+                        start, step) for _pos, _path, f0, n, start, _st in found]
+    labels = [path for _pos, path, _f0, _n, _start, _st in found]
+    kind = units_recheck(scans, labels, stamps=[st for *_rest, st in found])
+    first_scan = scans[0]
+    where = f"{kind} (max {_num(first_scan.m)} at record {int(first_scan.index)} of "
+    text = f"{where}{labels[0]})"
+    attr = source.units_attr
+    warning = None
+    if attribute_disagrees(attr, kind):
+        warning = (f"the units attribute {attr!r} of {source.name} disagrees with the values; "
+                   f"using {text} (the units are decided from the values)")
+    # the attribute names the file by its base name, as the aux_stream_<name> attributes
+    # do, so shards and resumed legs whose data sit in another folder compare equal
+    return StreamIce(role=str(role), scale=1.0 if kind == "fraction" else 0.01,
+                     units_text=f"{where}{Path(str(labels[0])).name})", units_warning=warning,
+                     units_attribute=None if attr is None else str(attr))
+
+
 # ---------------------------------------------------------------------------
 # The run-level decision: the preflight of every realization
 # ---------------------------------------------------------------------------
@@ -1118,11 +1227,20 @@ def _snap_band(integrator: str, temporal_interp: bool, dt: float) -> float:
     return 5e-10 * max(abs(float(dt)), 1.0)
 
 
+def _thick_what(thick_is_volume: bool) -> str:
+    """The words of a refusal about the ``conc_at`` variable of a pure-ice run."""
+    return "ice volume variable" if thick_is_volume else "ice thickness variable"
+
+
 def _decide(config, mesh, reader, ds, conc_var: str, floor: float, module: str, *,
             start_idx: int, sim_time_start: Optional[float], file_times, n_steps: int,
-            dt: float, time_dir: int, temporal_interp: bool) -> IceDecision:
+            dt: float, time_dir: int, temporal_interp: bool,
+            thick_var: Optional[str] = None, thick_is_volume: bool = False) -> IceDecision:
     import warnings
     reader_name = str(config.mesh.type)
+    if thick_var is not None and thick_var not in ds.variables:
+        raise ValueError(f"the {_thick_what(thick_is_volume)} {thick_var!r} (the conc_at "
+                         "field requirement) is not in the dataset")
     # the velocity layout: FESIM writes its velocities on the nodes
     probe = getattr(reader, "probe_uv_layout", None)
     if probe is not None and probe(ds, config.mode, mesh) != "node":
@@ -1165,11 +1283,24 @@ def _decide(config, mesh, reader, ds, conc_var: str, floor: float, module: str, 
     # (and on HEALPix as the steps read it: open water allowed, no zeroing)
     n_time = int(np.asarray(file_times).size)
     k0 = max(0, min(int(start_idx), n_time - 1))
-    read_kw = {"sample_vars": [conc_var]}
+    # the thickness or volume (conc_at) is probed in the same read: present and on the nodes
+    read_kw = {"sample_vars": [conc_var] + ([thick_var] if thick_var is not None else [])}
     if reader_name == "healpix":
         from kelp.readers.healpix import IceReadArgs
-        read_kw["ice"] = IceReadArgs(conc_var=conc_var, floor=float(floor), scale=float(scale))
-    rec = reader.read_velocities(ds, k0, mesh, config.mode, **read_kw)
+        read_kw["ice"] = IceReadArgs(conc_var=conc_var, floor=float(floor), scale=float(scale),
+                                     thick_var=thick_var)
+    try:
+        rec = reader.read_velocities(ds, k0, mesh, config.mode, **read_kw)
+    except ValueError as exc:
+        if thick_var is None or repr(thick_var) not in str(exc):
+            raise
+        raise ValueError(f"the {_thick_what(thick_is_volume)} {thick_var!r}: {exc}") from exc
+    if thick_var is not None:
+        h = np.asarray((rec.scalars or {}).get(thick_var))
+        if h.ndim != 1 or h.size != int(mesh.n_nodes):
+            raise ValueError(f"the {_thick_what(thick_is_volume)} {thick_var!r} is not a node "
+                             f"field: shape {h.shape} at record {k0}, expected "
+                             f"({int(mesh.n_nodes)},)")
     text = speed_warning(mesh, rec.u, rec.v, (rec.scalars or {})[conc_var], scale, floor, dt)
     if text is not None:
         warnings.warn(text, UserWarning, stacklevel=3)
@@ -1195,7 +1326,10 @@ def preflight_ice(config, mesh, reader, ds, resolved, *, start_idx: int,
     the vector frame (:func:`frame_summary`); the wet-mask text (HEALPix);
     the step-length warning (:func:`speed_warning`) on the start record,
     read with the concentration (and, on HEALPix, the pure-ice read
-    ``ice=``).  Nothing is written.
+    ``ice=``).  With a ``conc_at`` thickness or volume on the primary
+    stream (``resolved.ice_source.thick``) the variable is probed in the
+    same read: missing from the dataset, or not a node field, it is refused
+    with its name.  Nothing is written.
 
     Parameters
     ----------
@@ -1229,11 +1363,15 @@ def preflight_ice(config, mesh, reader, ds, resolved, *, start_idx: int,
     """
     from .preflight import _module_error
     module, conc_var, floor = resolved.primary_mask
+    src = getattr(resolved, "ice_source", None)
+    thick = (str(src.thick) if src is not None and src.kind == "primary"
+             and src.thick is not None else None)
     try:
         return _decide(config, mesh, reader, ds, str(conc_var), float(floor), str(module),
                        start_idx=start_idx, sim_time_start=sim_time_start,
                        file_times=file_times, n_steps=n_steps, dt=dt, time_dir=time_dir,
-                       temporal_interp=temporal_interp)
+                       temporal_interp=temporal_interp, thick_var=thick,
+                       thick_is_volume=bool(thick is not None and src.thick_is_volume))
     except ValueError as exc:
         text = str(exc)
         if int(getattr(config.time, "num_runs", 1) or 1) > 1:
@@ -1273,14 +1411,25 @@ def post_eval(state, mesh, vel, vel_next, dt_to_next, dt, time_dir, ice, run_mas
     Returns
     -------
     dict
-        ``ice_conc``, ``ice_conc_ok``, ``ice_speed``, ``coastal``: float64
-        arrays of length ``P``, zeros outside ``run_mask`` (and where no
-        element contains the position).
+        ``ice_conc``, ``ice_conc_ok``, ``ice_speed``, ``coastal`` and
+        ``ice_end_all_masked`` (the stencil has no valid node), with a
+        thickness variable (``ice.thick_name``) also ``ice_thick``,
+        ``ice_thick_ok``: float64 arrays of length ``P``, zeros outside
+        ``run_mask`` (and where no element contains the position).  The first
+        four are those of :func:`kelp.numerics.ice_drift.ice_post_eval`, bit
+        for bit.
     """
     from kelp.core.mesh import build_boundary_info
-    from kelp.numerics.ice_drift import _ice_fields, ice_post_eval
+    from kelp.numerics import ice_drift
+    from kelp.numerics.ice_drift import _ice_fields, _thick_fields
     (u_a, v_a, A_a, u_b, v_b, A_b, u_t, v_t, A_t,
      alpha0) = _ice_fields(vel, vel_next, ice.conc_name, discrete=ice.discrete, start=False)
+    thick_name = getattr(ice, "thick_name", None)
+    if thick_name is not None:
+        H_a, H_b, H_t = _thick_fields(vel, vel_next, thick_name, discrete=ice.discrete,
+                                      start=False)
+    else:
+        H_a = H_b = H_t = A_a
     if ice.discrete:
         alpha = 1.0
     elif vel_next is None or not dt_to_next:
@@ -1293,29 +1442,139 @@ def post_eval(state, mesh, vel, vel_next, dt_to_next, dt, time_dir, ice, run_mas
     out_ok = np.zeros(P, dtype=np.uint8)
     out_speed = np.zeros(P, dtype=np.float64)
     out_coastal = np.zeros(P, dtype=np.uint8)
-    ice_post_eval(P, np.ascontiguousarray(state.lon, dtype=np.float64),
-                  np.ascontiguousarray(state.lat, dtype=np.float64),
-                  np.ascontiguousarray(state.nearest_node),
-                  np.ascontiguousarray(run_mask, dtype=np.bool_),
-                  mesh.node_to_elems, mesh.node_to_elems_count, mesh.elem_nodes,
-                  mesh.nodes_lon, mesh.nodes_lat,
-                  u_a, v_a, u_b, v_b, u_t, v_t, A_a, A_b, A_t,
-                  float(alpha0), float(alpha), float(ice.scale), float(ice.floor),
-                  float(time_dir), float(mesh.r_earth), mesh._elem_is_coastal,
-                  out_conc, out_ok, out_speed, out_coastal)
-    return {"ice_conc": out_conc, "ice_conc_ok": out_ok.astype(np.float64),
-            "ice_speed": out_speed, "coastal": out_coastal.astype(np.float64)}
+    out_end = np.zeros(P, dtype=np.uint8)
+    out_thick = np.zeros(P, dtype=np.float64)
+    out_thick_ok = np.zeros(P, dtype=np.uint8)
+    ice_drift.ice_post_eval(P, np.ascontiguousarray(state.lon, dtype=np.float64),
+                            np.ascontiguousarray(state.lat, dtype=np.float64),
+                            np.ascontiguousarray(state.nearest_node),
+                            np.ascontiguousarray(run_mask, dtype=np.bool_),
+                            mesh.node_to_elems, mesh.node_to_elems_count, mesh.elem_nodes,
+                            mesh.nodes_lon, mesh.nodes_lat,
+                            u_a, v_a, u_b, v_b, u_t, v_t, A_a, A_b, A_t,
+                            float(alpha0), float(alpha), float(ice.scale), float(ice.floor),
+                            float(time_dir), float(mesh.r_earth), mesh._elem_is_coastal,
+                            out_conc, out_ok, out_speed, out_coastal,
+                            H_a, H_b, H_t, thick_name is not None,
+                            bool(getattr(ice, "thick_is_volume", False)),
+                            out_end, out_thick, out_thick_ok)
+    out = {"ice_conc": out_conc, "ice_conc_ok": out_ok.astype(np.float64),
+           "ice_speed": out_speed, "coastal": out_coastal.astype(np.float64),
+           "ice_end_all_masked": out_end.astype(np.float64)}
+    if thick_name is not None:
+        out["ice_thick"] = out_thick
+        out["ice_thick_ok"] = out_thick_ok.astype(np.float64)
+    return out
 
 
 def ice_inputs(post: dict, ice) -> dict:
-    """The eight pure-ice inputs of the ``post_step`` kernels: the end-of-step
+    """The pure-ice inputs of the ``post_step`` kernels: the end-of-step
     values of :func:`post_eval` and the step's scratch of ``ice`` (``ice_conc0``,
-    ``ice_conc0_ok``, ``ice_all_masked``, ``ice_outside``), all float64."""
+    ``ice_conc0_ok``, ``ice_all_masked``, ``ice_outside``; with a thickness
+    variable also ``ice_thick0``, ``ice_thick0_ok``), all float64."""
     out = dict(post)
     out["ice_conc0"] = np.asarray(ice.conc0, dtype=np.float64)
     out["ice_conc0_ok"] = np.asarray(ice.conc0_ok, dtype=np.float64)
     out["ice_all_masked"] = np.asarray(ice.all_masked, dtype=np.float64)
     out["ice_outside"] = np.asarray(ice.outside, dtype=np.float64)
+    if getattr(ice, "thick_name", None) is not None:
+        out["ice_thick0"] = np.asarray(ice.thick0, dtype=np.float64)
+        out["ice_thick0_ok"] = np.asarray(ice.thick0_ok, dtype=np.float64)
+    return out
+
+
+def ice_stream_records(step_records, times, ice_source, scale: float, band: float):
+    """The :class:`kelp.numerics.ice_drift.IceStreamRecords` of one step of an ice stream.
+
+    Parameters
+    ----------
+    step_records : mapping of int to dict
+        ``{record index: {role: float64 node array}}``: the records the step reads (the
+        stream cache's records of the step; ``u``, ``v`` in the tracking frame).
+    times : float64 array
+        The stream's placed record times on the run clock (``StreamPlan.axis.seconds``).
+    ice_source : kelp.engine.registry.IceSource
+        The run's ice source (``conc`` the concentration role, ``thick`` the thickness or
+        volume role or None, ``floor``).
+    scale : float
+        The concentration's units scale (``StreamPlan.ice.scale``).
+    band : float
+        The band within which a sample time is on a record (``streams.stream_band``).
+
+    Returns
+    -------
+    IceStreamRecords
+        The records in ascending index order: their times and ``(R, N)`` stacks.  The
+        record rule on this subset gives the records of the full axis for every sample
+        time of the step (each such time's records are in the subset).
+    """
+    from kelp.numerics.ice_drift import IceStreamRecords
+    keys = sorted(int(k) for k in step_records)
+    T = np.asarray(times, dtype=np.float64)
+    recs = [step_records[k] for k in keys]
+
+    def stack(role):
+        return np.ascontiguousarray(np.stack([np.asarray(r[role], dtype=np.float64)
+                                              for r in recs]))
+    thick = ice_source.thick
+    return IceStreamRecords(
+        times=np.ascontiguousarray(T[keys]), u=stack("u"), v=stack("v"),
+        conc=stack(ice_source.conc), thick=stack(thick) if thick is not None else None,
+        thick_is_volume=bool(ice_source.thick_is_volume), scale=float(scale),
+        floor=float(ice_source.floor), band=float(band))
+
+
+def stream_ice_inputs(state, mesh, records, t_end: float, time_dir, run_mask,
+                      all_masked=None) -> dict:
+    """The ice inputs of the ``post_step`` kernels of a run whose ice source is a stream.
+
+    The end-of-step evaluation (:func:`kelp.numerics.ice_drift.ice_post_eval_stream`) at
+    the post-hook positions and the step end ``t_end`` on ``records``
+    (:class:`kelp.numerics.ice_drift.IceStreamRecords`), for the particles of
+    ``run_mask``.
+
+    Returns
+    -------
+    dict
+        ``ice_conc``, ``ice_conc_ok``, ``ice_speed``, ``coastal``, ``ice_end_all_masked``,
+        ``ice_all_masked`` (``all_masked``, the scratch of the step's ice lock; zeros
+        without one) and, with a thickness role, ``ice_thick``, ``ice_thick_ok``: float64
+        arrays of length ``P``.  ``ice_conc0*``, ``ice_outside``, ``ice_thick0*`` are
+        pure-ice inputs and absent.
+    """
+    from kelp.core.mesh import build_boundary_info
+    from kelp.numerics.ice_drift import ice_post_eval_stream
+    build_boundary_info(mesh)
+    P = int(state.n_particles)
+    out_conc = np.zeros(P, dtype=np.float64)
+    out_ok = np.zeros(P, dtype=np.uint8)
+    out_speed = np.zeros(P, dtype=np.float64)
+    out_coastal = np.zeros(P, dtype=np.uint8)
+    out_end = np.zeros(P, dtype=np.uint8)
+    out_thick = np.zeros(P, dtype=np.float64)
+    out_thick_ok = np.zeros(P, dtype=np.uint8)
+    has_h = records.thick is not None
+    ice_post_eval_stream(P, np.ascontiguousarray(state.lon, dtype=np.float64),
+                         np.ascontiguousarray(state.lat, dtype=np.float64),
+                         np.ascontiguousarray(state.nearest_node),
+                         np.ascontiguousarray(run_mask, dtype=np.bool_), float(t_end),
+                         mesh.node_to_elems, mesh.node_to_elems_count, mesh.elem_nodes,
+                         mesh.nodes_lon, mesh.nodes_lat,
+                         records.times, records.u, records.v, records.conc,
+                         records.thick if has_h else records.conc, has_h,
+                         bool(records.thick_is_volume), float(records.scale),
+                         float(records.floor), float(records.band), float(time_dir),
+                         float(mesh.r_earth), mesh._elem_is_coastal,
+                         out_conc, out_ok, out_speed, out_coastal,
+                         out_end, out_thick, out_thick_ok)
+    am = (np.zeros(P, dtype=np.float64) if all_masked is None
+          else np.asarray(all_masked, dtype=np.float64))
+    out = {"ice_conc": out_conc, "ice_conc_ok": out_ok.astype(np.float64),
+           "ice_speed": out_speed, "coastal": out_coastal.astype(np.float64),
+           "ice_all_masked": am, "ice_end_all_masked": out_end.astype(np.float64)}
+    if has_h:
+        out["ice_thick"] = out_thick
+        out["ice_thick_ok"] = out_thick_ok.astype(np.float64)
     return out
 
 
@@ -1380,7 +1639,8 @@ def info_block(decision: IceDecision, config, module_cfg, *,
         settings as a dict
         ``conc_min``, ``min_ice_free_steps``, ``landfast`` (with ``u_fast``,
         ``A_fast``, ``n_fast``, ``release_steps``, ``landfast_gate``,
-        ``depth_max``) and ``year_class`` are read where the module has them;
+        ``depth_max``), ``year_class`` and ``diagnostics`` (with ``thickness_var``,
+        ``volume_var``) are read where the module has them;
         a line whose settings the module lacks is left out.
     dt : float, optional
         The run's step (s), for the resolved ``n_fast``; default
@@ -1391,8 +1651,9 @@ def info_block(decision: IceDecision, config, module_cfg, *,
     list of str
         ``Sea ice (pure-ice mode, modules.<m>):`` and the lines ``velocity``,
         ``concentration``, ``vector frame``, ``clock``, ``cadence``, ``wet
-        mask`` (HEALPix only), ``end``, ``landfast``, ``year class``, each
-        label padded so that the values start at column 17.
+        mask`` (HEALPix only), ``end``, ``landfast``, ``year class``,
+        ``diagnostics`` (only with ``diagnostics: true``), each label padded
+        so that the values start at column 17.
     """
     if dt is None:
         dt = getattr(config.numerics, "dt", None)
@@ -1441,6 +1702,13 @@ def info_block(decision: IceDecision, config, module_cfg, *,
     year_class = _setting(module_cfg, "year_class")
     if year_class is not None:
         row("year class", "on" if year_class else "off")
+    if _setting(module_cfg, "diagnostics"):
+        text = "time in ice, smallest concentration"
+        for key, word in (("thickness_var", "thickness"), ("volume_var", "volume")):
+            name = _setting(module_cfg, key)
+            if name is not None:
+                text += f", {word} '{name}'"
+        row("diagnostics", text)
     return lines
 
 

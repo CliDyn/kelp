@@ -175,11 +175,12 @@ def _resolve(monkeypatch, name, section, facts):
 
 @pytest.mark.parametrize("label,name,section,facts", _CASES, ids=[c[0] for c in _CASES])
 def test_modules_without_for_run_unchanged(monkeypatch, label, name, section, facts):
-    """A built-in module without ``for_run`` resolves to the very instance ``parse_config``
-    returned, and the resolution is the one with the ``for_run`` step replaced by the identity,
-    field by field (every ``KernelSpec`` included). Mutant: a default step that re-parses the
+    """A built-in module without ``for_run``, and pure sea ice, whose ``for_run`` is the module
+    itself, resolves to the very instance ``parse_config`` returned, and the resolution is the
+    one with the ``for_run`` step replaced by the identity, field by field (every ``KernelSpec``
+    included). Mutant: a default step that re-parses the
     canonical configuration for modules without ``for_run`` -> red (``is`` fails)."""
-    assert not hasattr(registry._module_class(name), "for_run")
+    assert hasattr(registry._module_class(name), "for_run") == (name == "sea_ice")
     got, parsed = _resolve(monkeypatch, name, section, facts())
     assert len(parsed) == 1 and got.modules[0].module is parsed[0]
     monkeypatch.setattr(registry, "_apply_for_run",

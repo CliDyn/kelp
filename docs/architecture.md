@@ -186,32 +186,37 @@ optional `modules:` section (`configuration.md` §8) declares its per-particle
 properties (record-scope or 1-D trajectory-scope), the resources it writes and
 reads, its random-stream identifiers, its backward-tracking policy, its
 boundary outcomes, its status proposals (and optional `backward_proposals`),
-any primary-field mask requirement (`FieldRequirement` with
-`evaluator="masked_uv"`) or auxiliary-stream field requirements (`passive_step`
-or `active_stage`, `aux_streams.md`), and kernels on the five hooks this
-version drives: `init_particles`, `update_state` (Stage 2, step-start state
-updates), `velocity_add` (Stage 3, horizontal velocity terms added at every RK
-stage through the generic RK driver), `vertical_velocity` (the vertical column
-step; `configuration.md` §8, `dev/engine.md`), and `post_step` (in 2-D and
-3-D). Five built-in physics modules ship: `buoyancy` (`kelp.modules.buoyancy`,
-id `32`: per-particle settling or rise velocity with sea-surface and bed
-outcomes and optional surface re-entrainment), `dvm` (`kelp.modules.dvm`, id
-`33`: diel vertical migration toward a depth band set by the sun or by an
-isolume of clear-sky or auxiliary-stream light with constant or chlorophyll
-attenuation, plus optional `dvm_phase` diagnostic via `update_state`; with
-`buoyancy` the two speeds add), `sea_ice` (`kelp.modules.sea_ice`, id `34`,
-version `"2"`: 2-D pure sea-ice drift with a concentration-masked primary
-velocity stencil, ice-end retirement, optional `LANDFAST` anchoring, and
-optional year class; `sea_ice.md`), `windage` (`kelp.modules.windage`, id `35`:
-horizontal air drag on floating objects from a 10-m wind auxiliary stream,
-tapered with depth and optionally relative to the ocean velocity;
-`surface_drift.md`), and `stokes` (`kelp.modules.stokes`, id `36`: horizontal
-wave-induced Stokes drift with Phillips, exponential, or monochromatic depth
-profiles from a wave stream, or an explicit 2-D wind fraction, with per-trajectory
-missing-sample counting; `surface_drift.md`). Properties are carried, checkpointed
-(except `restart=False` diagnostics), and resumed, and runs without modules
-remain byte-identical (except for the FESOM2 rotated-frame vector refusal,
-`io_and_time.md` §2).
+any primary-field or auxiliary-stream mask requirement (`FieldRequirement` with
+`evaluator="masked_uv"` or `"conc_at"`) or auxiliary-stream field requirements
+(`passive_step` or `active_stage`, `aux_streams.md`), and kernels on the seven
+hooks this version drives: `init_particles` (optionally writing
+`status.initial`), `update_state` (Stage 2, step-start state updates),
+`velocity_add` (Stage 3, horizontal velocity terms added at every RK stage
+through the generic RK driver), `velocity_lock` (Stage 3, state-kind lock to
+the masked ice stream velocity and horizontal-diffusion `kh_scale` restore),
+`vertical_velocity` (the vertical column step; `configuration.md` §8,
+`dev/engine.md`), `post_step` (in 2-D and 3-D), and `post_resolve` (Stage 7b,
+booking outcomes after status resolution against the pre-activation baseline).
+Five built-in physics modules ship: `buoyancy` (`kelp.modules.buoyancy`, id
+`32`: per-particle settling or rise velocity with sea-surface and bed outcomes
+and optional surface re-entrainment), `dvm` (`kelp.modules.dvm`, id `33`: diel
+vertical migration toward a depth band set by the sun or by an isolume of
+clear-sky or auxiliary-stream light with constant or chlorophyll attenuation,
+plus optional `dvm_phase` diagnostic via `update_state`; with `buoyancy` the
+two speeds add), `sea_ice` (`kelp.modules.sea_ice`, id `34`, version `"3"`:
+2-D pure sea-ice drift and 2-D/3-D deterministic two-state ocean/ice switching
+with a concentration-masked velocity stencil, velocity lock, `LANDFAST`
+anchoring, year class, switch counts, and sampled diagnostics; `sea_ice.md`),
+`windage` (`kelp.modules.windage`, id `35`: horizontal air drag on floating
+objects from a 10-m wind auxiliary stream, tapered with depth and optionally
+relative to the ocean velocity; `surface_drift.md`), and `stokes`
+(`kelp.modules.stokes`, id `36`: horizontal wave-induced Stokes drift with
+Phillips, exponential, or monochromatic depth profiles from a wave stream, or
+an explicit 2-D wind fraction, with per-trajectory missing-sample counting;
+`surface_drift.md`). Properties are carried, checkpointed (except
+`restart=False` diagnostics and transient flags), and resumed, and runs without
+modules remain byte-identical (except for the FESOM2 rotated-frame vector
+refusal, `io_and_time.md` §2).
 
 Before any output is opened, the module registry checks every configured module
 against the facts of the run (backend, mesh family, vertical coordinate,
@@ -230,9 +235,12 @@ rows are evaluated from top to bottom and the first matching row decides.
 | dvm_2d | any | any | 2d | any | any | dvm | no | diel migration needs a 3-D run (mode.Fdrift3D: true) |
 | dvm_sigma | numba | fesomc | sigma | any | any | dvm | yes | the vertical column step on the end-of-step sigma column |
 | fesomc_sigma | numba | fesomc | sigma | any | any | any | no | no other module supports sigma coordinates in this version |
-| sea_ice_fesom2 | numba | fesom2 | 2d | any | off | sea_ice | yes | pure-ice mode on the FESOM2 node mesh |
-| sea_ice_healpix | numba | healpix | 2d | any | off | sea_ice | yes | pure-ice mode on the HEALPix dual mesh |
-| sea_ice_other | any | any | any | any | any | sea_ice | no | pure-ice mode runs 2-D on fesom2 or healpix with horizontal diffusion off in this version |
+| sea_ice_two_state_fesom2 | numba | fesom2 | any | any | any | sea_ice/two_state | yes | two-state ice on the FESOM2 node mesh |
+| sea_ice_two_state_healpix | numba | healpix | any | any | any | sea_ice/two_state | yes | two-state ice on the HEALPix dual mesh |
+| sea_ice_two_state_other | any | any | any | any | any | sea_ice/two_state | no | two-state ice runs on fesom2 or healpix (z-levels in 3-D) in this version |
+| sea_ice_fesom2 | numba | fesom2 | 2d | any | off | sea_ice/pure | yes | pure-ice mode on the FESOM2 node mesh |
+| sea_ice_healpix | numba | healpix | 2d | any | off | sea_ice/pure | yes | pure-ice mode on the HEALPix dual mesh |
+| sea_ice_other | any | any | any | any | any | sea_ice/pure | no | pure-ice mode runs 2-D on fesom2 or healpix with horizontal diffusion off in this version |
 | default | any | any | any | any | any | any | yes | the fixed-step Euler, RK2 and RK4 paths |
 
 The first matching row decides.
@@ -241,10 +249,13 @@ The first matching row decides.
 ## 2. Per-step call sequence
 
 `run_single_realization` advances the particle state one tracking step at a
-time. Every step does the same things in order: release the particles whose
-delayed-release step has come (`activate_released`: NOT_RELEASED → ALIVE;
-in a run whose modules have `init_particles` kernels, the init pass then sets
-the new particles' properties — in resume mode this activation runs right after
+time. Every step does the same things in order: capture the step-start baseline
+`(status_base, reason_base)` (only when a `post_resolve` kernel exists, before
+any activation or expiry), release the particles whose delayed-release step has
+come (`activate_released`: NOT_RELEASED → ALIVE; in a run whose modules have
+`init_particles` kernels, `InitStep.run` then sets the new particles'
+properties and, for a `status.initial` writer, their initial `(status, reason)`
+and surface depth `z = z_top` — in resume mode this activation runs right after
 the forcing-exhaustion check so a step without forcing does not alter the
 state), get the velocity for this moment, keep the pre-step state (`prev_state`)
 and retire the particles whose maximum age is reached (`expire_aged`: ALIVE or
@@ -252,15 +263,21 @@ SURFACED, or BEACHED when resuspension is possible or its reason is `LANDFAST`,
 → EXPIRED; only with `time.max_age_days`, after `prev_state` is kept and before
 the integrator, so an expired particle does not move in that step), run Stage 2
 for auxiliary-stream passive sampling and `update_state` kernels (only when a
-run has `passive_step` fields or active `update_state` kernels, see below),
-move the particles, run the
-vertical column step (only when it runs, see below), fold them back into the
-periodic window (when configured), optionally apply the beaching rules, run any
-`post_step` module kernels (`PostStep.step`), settle all status proposals via
-the status resolver (`resolve_state`), advance the simulation clock (`sim_time`
-in temporal-interpolation mode), hand the step to the in-run statistics (when
-configured), and — on output steps — sample any requested scalar fields and
-append the snapshot to the writer
+run has `passive_step` fields without an evaluator or active `update_state`
+kernels, see below), run Stage 3's state velocity lock (`LockStep.run`, when a
+`velocity_lock` kernel exists, setting per-particle `alpha` and optional
+`kh_scale` from the step-start `(status, reason)`), move the particles (with
+the `kh_scale` horizontal-diffusion restore after the split/`split_rk` kick and
+before any `A_z` kick), run the vertical column step (only when it runs, see
+below), fold them back into the periodic window (when configured), optionally
+apply the beaching rules (coastal criteria skipping `SURFACED / FROZEN_IN`),
+run any `post_step` module kernels (`PostStep.step`), settle all status
+proposals via the status resolver (`resolve_state`), run Stage 7b
+`post_resolve` kernels (`ResolveStep.run`, booking resolved switches and
+diagnostics against the pre-activation baseline at geographic positions),
+advance the simulation clock (`sim_time` in temporal-interpolation mode), hand
+the step to the in-run statistics (when configured), and — on output steps —
+sample any requested scalar fields and append the snapshot to the writer
 (still-dormant particles, and expired particles after their last record,
 written as NaN positions, `mask_dormant_for_record` with `expired_hidden`;
 velocities of particles that did not move with them through the whole
@@ -323,23 +340,29 @@ old one (every integrator builds the result with `.replace()`; states are
 immutable). Particles that leave the domain or fail interpolation are reverted
 to their pre-step position and marked OUTSIDE.
 
-- Without `velocity_add` modules (`terms=None`), `euler_step`, `rk2_step`, and
-  `rk4_step` dispatch directly through `_fused_choice` to their existing fused
-  Numba kernels or unfused paths, untouched.
-- When one or more configured modules declare a `velocity_add` kernel, the loop
-  passes `terms=VelocityTerms(...)` (`engine/velocity_terms.py`), and the step
-  function selects the **generic RK driver**
-  (`src/kelp/backends/numba/rk_driver.py:generic_step`) instead of the direct
-  fused kernels. At every step `_fused_choice` picks the same integrator family
-  that the run would use without terms: for the 10 supported fused families,
-  the generic driver runs the family's fused twin in contiguous blocks of
-  `16384` particle slots (ocean pass, active auxiliary-stream sampling and
-  rotation, `velocity_add` drivers in module order, guarded combine
-  `select(S == 0, U, U + S)`, and final arrival check); for families that
-  dispatch to `"unfused"`, it calls the unfused integrator on the whole array
-  with a `stage_hook` evaluating the same terms at each stage. When every
-  velocity term is zero, the generic driver reproduces the reference step bit
-  for bit. Unsupported families (`pchip_*`, `*_dl` depth-linear, `nemo_cgrid`,
+- Without `velocity_add` or `velocity_lock` modules (`terms=None`),
+  `euler_step`, `rk2_step`, and `rk4_step` dispatch directly through
+  `_fused_choice` to their existing fused Numba kernels or unfused paths,
+  untouched.
+- When one or more configured modules declare a `velocity_add` or
+  `velocity_lock` kernel, the loop passes `terms=VelocityTerms(...)`
+  (`engine/velocity_terms.py`, carrying `adds` and optional `lock=LockTerms(...)`
+  populated by `LockStep.run`), and the step function selects the **generic RK
+  driver** (`src/kelp/backends/numba/rk_driver.py:generic_step`) instead of the
+  direct fused kernels. At every step `_fused_choice` picks the same integrator
+  family that the run would use without terms: for the 10 supported fused
+  families, the generic driver runs the family's fused twin in contiguous
+  blocks of `16384` particle slots (ocean pass, active auxiliary-stream
+  sampling and rotation, `velocity_add` drivers in module order, guarded
+  combine `select(S == 0, U, U + S)`, optional lock pass on `alpha != 0` with
+  3-D `W` zeroing and `select` replacement, final arrival check, and all-masked
+  hold/revert); for families that dispatch to `"unfused"`, it calls the unfused
+  integrator on the whole array with `stage_hook`, `final_hook`, and `w_hold`.
+  When horizontal diffusion runs (`split` or `split_rk`), `_restore_locked_kick`
+  restores every kicked array where `kh_scale == 0` right after the horizontal
+  kick and before any `A_z` kick. When every velocity term is zero and
+  `alpha == 0`, the generic driver reproduces the reference step bit for bit.
+  Unsupported families (`pchip_*`, `*_dl` depth-linear, `nemo_cgrid`,
   `euler_combined_em`, and `rk45`) are refused before any output.
 - In a pure sea-ice run
   (`ResolvedModules.primary_mask` set by `modules.sea_ice`), `euler_step` /
@@ -373,27 +396,36 @@ in-window positions. The mesh must carry a ghost band past the window (the fold
 adds no seam connectivity); in-window particles are bitwise untouched, and the
 feature off is byte-identical. See `configuration.md`.
 
-**Beaching hook, `post_step` kernels, and status resolution.** If beaching is
-enabled, a post-step hook (`_apply_beaching_hook`) runs after the integrator
-and periodic fold and before the time clock advances. It may turn particles
-that contacted the coast or shallow water into BEACHED, and may release
-previously beached particles back to ALIVE (skipping particles with reason
-`LANDFAST`). When beaching is disabled the hook
-is skipped entirely and the path is unchanged. See `beaching.md`. Immediately
-after the beaching hook, in a pure sea-ice run `engine/primary_ice.py:post_eval`
-evaluates the end-of-step concentration, masked ice speed, and coastal flag at
-the post-hook positions (anchors for `BEACHED` particles). Then any `post_step`
-kernels of configured 2-D or 3-D physics modules run on the folded end-of-step
-state (`kelp.engine.column.PostStep`; buoyancy re-entrainment in 3-D and
-`sea_ice_post` in 2-D), returning their status proposals and any property
-writes (applied via `state.with_extras` before resolution) and appending their
+**Beaching hook, `post_step` kernels, status resolution, and Stage 7b
+`post_resolve`.** If beaching is enabled, a post-step hook
+(`_apply_beaching_hook`) runs after the integrator and periodic fold and before
+the time clock advances. It may turn particles that contacted the coast or
+shallow water into BEACHED (criteria skipping `SURFACED / FROZEN_IN`, while
+`on_failure` still remaps stage failures), and may release previously beached
+particles back to ALIVE (skipping particles with reason `LANDFAST`). When
+beaching is disabled the hook is skipped entirely and the path is unchanged.
+See `beaching.md`. Immediately after the beaching hook, when the run has an ice
+source (`primary_mask` or a `masked_uv` ice stream) and either a `post_step` or
+`post_resolve` kernel, `engine/primary_ice.py:post_eval` (pure mode) or
+`stream_ice_inputs` (two-state mode) evaluates the end-of-step concentration,
+masked ice speed, coastal flag, `ice_end_all_masked`, and any `conc_at`
+thickness at the post-hook positions (anchors for `BEACHED` particles). Then
+any `post_step` kernels of configured 2-D or 3-D physics modules run on the
+folded end-of-step state (`kelp.engine.column.PostStep`; buoyancy
+re-entrainment in 3-D, `sea_ice_post` in pure mode, or two-state switching
+rules in 2-D/3-D), returning their status proposals and any property writes
+(applied via `state.with_extras` before resolution) and appending their
 proposals to the column step's proposal when it ran. Every step then passes the
-state through the status
-resolver (`resolve_state` in `src/kelp/engine/status.py`) with the beaching
-outcome as its base and those proposals, before the simulation clock advances
-and `stats.update` runs; without proposals the resolver returns the state
-unchanged (the resolution rules and declared codes are documented in
-`docs/dev/engine.md`).
+state through the status resolver (`resolve_state` in
+`src/kelp/engine/status.py`) with the beaching outcome as its base and those
+proposals (without proposals the resolver returns the state unchanged; the
+resolution rules and declared codes are documented in `docs/dev/engine.md`).
+Immediately after `resolve_state` and before the clock advance and
+`stats.update`, Stage 7b runs any `post_resolve` kernels
+(`kelp.engine.column.ResolveStep`) on slots whose pre-activation baseline was
+not terminal and whose resolved status is not `NOT_RELEASED`, booking switch
+positions, counters, and diagnostics at geographic coordinates and clearing any
+per-step transient flags (`ice_forced`).
 
 **In-run statistics.** With a `statistics:` section the loop keeps the state
 of each step before the integrator (after the delayed releases of that step,
@@ -435,30 +467,37 @@ sequenceDiagram
     participant P as _sample_record_fields
     participant W as TrajectoryWriter
     loop each step
-        L->>L: _activate_and_init (delayed release + init_particles; deferred after forcing check in resume mode)
+        L->>L: capture status_base/reason_base (when post_resolve exists)
+        L->>L: _activate_and_init (delayed release + init_particles/status.initial; deferred after forcing check in resume mode)
         L->>V: velocity for this time (break if forcing exhausted)
         V-->>L: VelocityField or LazyLerpField (+vel_next, dt_to_next)
         L->>L: capture prev_state, then expire_aged (time.max_age_days only)
         opt Stage 2: passive auxiliary streams and update_state kernels
             L->>L: sample_passive (t_start, held over step) + UpdateStep.run
         end
+        opt Stage 3 lock: state velocity_lock kernel
+            L->>L: LockStep.run (alpha, kh_scale from step-start status/reason)
+        end
         L->>S: step(state, vel, mesh, dt, time_dir[, terms=VelocityTerms | ice=IceStepArgs], ...)
-        S-->>L: new ParticleState (direct kernel, generic RK driver when terms set, or ice_step_2d)
+        S-->>L: new ParticleState (direct kernel, generic RK driver with adds/lock + kh_scale restore, or ice_step_2d)
         opt vertical column step (3-D runs with physics modules)
             L->>L: ColumnStep.step (A_z kick, vertical_velocity terms, boundary outcomes)
         end
         opt periodic fold (numerics.periodic_lon / periodic_lat)
             L->>L: _apply_periodic_wrap
         end
-        L->>B: beaching hook (if enabled)
+        L->>B: beaching hook (if enabled; coastal criteria skip SURFACED/FROZEN_IN)
         B-->>L: state, wet_streak (stored in state.extras via with_extras)
-        opt pure-ice end-of-step evaluation (modules.sea_ice)
-            L->>L: primary_ice.post_eval (ice_conc, ice_speed, coastal)
+        opt ice end-of-step evaluation (primary_mask or masked_uv stream)
+            L->>L: primary_ice.post_eval / stream_ice_inputs (ice_conc, ice_speed, coastal, ice_thick)
         end
         opt post_step kernels (2-D or 3-D runs with physics modules)
-            L->>L: PostStep.step (status proposals + property writes, e.g. re-entrainment, sea_ice_post)
+            L->>L: PostStep.step (status proposals + property writes, e.g. re-entrainment, sea_ice)
         end
         L->>L: resolve_state (status changes after the hook)
+        opt Stage 7b: post_resolve kernels
+            L->>L: ResolveStep.run (outcome booking and diagnostics against step-start baseline)
+        end
         L->>L: advance sim_time clock (temporal_interp mode)
         opt statistics section
             L->>L: stats.update(state before, state after, global step[, fields])
@@ -510,8 +549,10 @@ directly.
   re-anchor on resume, and `_sample_record_fields`: **mobile**.
 - `_apply_beaching_hook` (`on_failure` remap, containment subset, and
   `evaluate_beaching` criteria): **coastal** (`SETTLED` and `RETIRED` never
-  beach; a `SURFACED` particle that beaches clears its reason to `0`, and
-  resuspension always returns to `ALIVE`).
+  beach; coastal criteria also skip `SURFACED / FROZEN_IN` via
+  `numerics/beaching.py:coastal_set`, while `on_failure` still remaps stage
+  failures; a `SURFACED` particle that beaches clears its reason to `0`, and
+  resuspension skips `LANDFAST` and always returns to `ALIVE`).
 - `expire_aged`: **mobile** (`ALIVE`, `SURFACED`), plus `BEACHED` when
   resuspension is enabled (`SETTLED` and `RETIRED` never expire in this
   version).
@@ -612,7 +653,7 @@ is what lets the beaching hook compare against the pre-step status cheaply).
 | `status` | `(P,)` int32 | `ParticleStatus`: ALIVE (1) / BEACHED (2) / OUTSIDE (3) / NOT_RELEASED (4, delayed release — frozen until its step, written as a gap) / EXPIRED (5, only with `time.max_age_days` — maximum age reached, irreversible; its final position is written once, then a gap) / SURFACED (6), SETTLED (7) and RETIRED (8) (declared only in a run whose modules state a boundary outcome or status proposal producing them; emitted by the absorbing boundary outcomes of the vertical column step and by `post_step` status proposals; output flag tables list them only when declared) |
 | `nearest_node` | `(P,)` int | cached nearest mesh node (-1 = unknown) |
 | `u`, `v`, `w` | `(P,)` or `None` | last interpolated velocity at the particle (flows to output as `vel_*`, NaN where the particle did not move with that component through the step: mobile set for `u`/`v`, column set for `w`; no `w` in 2-D) |
-| `failure_reason` | `(P,)` int8 or `None` | per-particle `StatusReason` (also named `FailureReason`) code explaining why a particle changed status or died (0–4 always declared; 5–10 proposable by physics modules and declared when a module proposes them, e.g. `ICE_ABSENT` = 5 and `LANDFAST` = 9 for `modules.sea_ice`; allocated under `mode.track_failure_reason` or when the run's modules need reasons; populated by all integrator paths — fused kernels included since 2026-08; output variable keeps its name `failure_reason` and lists the run's declared codes in `flag_values`/`flag_meanings`) |
+| `failure_reason` | `(P,)` int8 or `None` | per-particle `StatusReason` (also named `FailureReason`) code explaining why a particle changed status or died (0–4 always declared; 5–11 proposable by physics modules and declared when a module proposes or initializes them, e.g. `ICE_ABSENT` = 5, `LANDFAST` = 9, and `FROZEN_IN` = 11 for `modules.sea_ice`; allocated under `mode.track_failure_reason` or when the run's modules need reasons; populated by all integrator paths — fused kernels included since 2026-08; output variable keeps its name `failure_reason` and lists the run's declared codes in `flag_values`/`flag_meanings`) |
 | `elem` | `(P,)` int32 or `None` | carried containing element (`elem_search: walk`); `None` otherwise |
 | `release_step` | `(P,)` int32 or `None` | delayed-release activation step; `None` without a delayed release |
 | `release_lon`, `release_lat`, `release_z` | `(P,)` float64 or `None` | release position in the mesh frame, set when the run starts at global step 0, checkpointed; written (geographic) as the output's `release_*` variables. `None` only for a state resumed from a restart older than output format 2 |
@@ -649,9 +690,11 @@ names the boundaries; the depth lives there.
   crossings, snapshots, fixed-point sums and products, level-set crossings with
   holds and row properties accumulated at every step into a statistics store; its
   merges, reading and post-run analysis helpers.
-- **`sea_ice.md`** — pure sea-ice drift (`modules.sea_ice`): concentration-masked
-  velocity interpolation, ice-end and `LANDFAST` rules, year class, clock and
-  cadence checks, concentration units, FESOM2 vector frame, HEALPix wet mask,
+- **`sea_ice.md`** — sea-ice drift (`modules.sea_ice`, pure and two-state
+  modes): concentration-masked velocity interpolation, velocity lock and
+  horizontal-diffusion restore, ice-end, freeze-in, release, and `LANDFAST`
+  rules, year class, sampled diagnostics, clock and cadence checks,
+  concentration units, FESOM2 vector frame, HEALPix wet mask and open water,
   and 1-D trajectory summaries.
 - **`aux_streams.md`** — auxiliary forcing streams (`data.aux_streams`):
   configuration, stream clocks, the `cf_latlon`, `fesom2`, and `healpix` stream

@@ -39,6 +39,20 @@ terms as the stage hook.
 :mod:`kelp.numerics.integrators` with ``stage_hook = terms.stage`` (whole
 arrays) and no ``final_hook``.
 
+**The velocity lock** (``terms.lock``, a
+:class:`kelp.numerics.ice_drift.LockTerms`; None: none of what follows
+runs).  At every stage, after the terms and their guard, the **lock pass**
+(:func:`kelp.numerics.ice_drift.lock_stage`) gives a particle with
+``alpha != 0`` of the stage's mask the ice velocity at the stage position
+and time (``alpha == 1``: ``U_eff = U_lock`` and ``ok_eff = ok_lock``,
+whatever the ocean's verdict) and records an all-masked stencil; in 3-D
+``W`` is 0 where ``alpha == 1`` (the fused twins before the combine pass,
+the unfused functions by their ``w_hold``).  After the last stage, a slot
+with an all-masked stage and no failed stage is held at the step start
+(position, depth, anchor, status; the arrival check skipped) and
+``lock.all_masked`` is 1 there.  The unfused functions run the lock in
+their ``stage_hook`` and the hold in their ``final_hook``.
+
 **Refused**: the families of
 :data:`kelp.numerics.integrators.REFUSED_FAMILIES` (``ValueError`` naming
 the family).
@@ -51,6 +65,7 @@ import math
 import numpy as np
 from numba import njit, prange
 
+from kelp.numerics import ice_drift as _ice
 from kelp.numerics import integrators as _ig
 from kelp.numerics.integrators import (
     _FR_INTERP, _FR_OOB, _SLM, DEG2RAD, _find_containing_element_local, _fused_site_anchor,
@@ -543,6 +558,7 @@ def _run_twin(family, state, vel, mesh, dt, time_dir, layer, terms, alive, block
     node_depths = np.asarray(mesh.depth, dtype=np.float64) if three_d else _NO_ARRAY
     if rk2_3d:
         exact = bool((mesh.metadata or {}).get("exact_nearest", False))
+    lock = getattr(terms, "lock", None)
     for sl in _blocks(state.n_particles, block):
         n = sl.stop - sl.start
         al = np.ascontiguousarray(alive[sl])
@@ -554,6 +570,9 @@ def _run_twin(family, state, vel, mesh, dt, time_dir, layer, terms, alive, block
         lon_c, lat_c, z_c = lon0.copy(), lat0.copy(), zs.copy()
         sc = _block_scratch(n)
         nn0 = None
+        if lock is not None:
+            am = np.zeros(n, dtype=np.uint8)
+            w_hold = lock.alpha[sl] == 1.0
         for k in range(n_stage):
             if geometry == "2d":
                 _ocean_2d(core, n, act, lon_k, lat_k, kw["alpha0"], kw["alphas"][k], time_dir,
@@ -581,6 +600,12 @@ def _run_twin(family, state, vel, mesh, dt, time_dir, layer, terms, alive, block
             if k == 0:
                 nn0 = sc["nn_k"].copy()
             U_w, V_w, ok_w = _stage_call(terms, k, lon_k, lat_k, z_k, sc, act, dt, time_dir, sl)
+            if lock is not None:
+                U_w, V_w, ok_w = _ice.lock_stage(
+                    lock, mesh, _ice.lock_stage_time(terms.t_start, dt, time_dir, terms.c, k),
+                    time_dir, lon_k, lat_k, U_w, V_w, ok_w, act, am=am, sl=sl)
+                if three_d:
+                    sc["W"][w_hold] = 0.0
             _combine(kind, k, n, act, U_w, V_w, ok_w, sc["W"], three_d, lon0, lat0, zs, lat_k,
                      dt, sc["dl"], sc["da"], lon_c, lat_c, z_c, outs["U"][sl], outs["V"][sl],
                      outs["W"][sl], sc["failed"])
@@ -596,16 +621,53 @@ def _run_twin(family, state, vel, mesh, dt, time_dir, layer, terms, alive, block
                outs["lon"][sl], outs["lat"][sl], outs["z"][sl], outs["status"][sl],
                outs["nn"][sl], outs["fr"][sl], outs["need_exact"][sl], outs["flag_lon"][sl],
                outs["flag_lat"][sl], outs["flag_site"][sl])
+        if lock is not None:
+            _hold_block(outs, sl, am, al, sc, lon0, lat0, zs, state.status[sl], nn0, three_d)
 
 
-def _fresh_outs(state):
+def _hold_block(outs, sl, am, al, sc, lon0, lat0, zs, status_in, nn0, three_d):
+    """The lock's hold of one block after the final pass: a slot with an all-masked stage,
+    no failed stage and no flag gets its step-start position (and depth), status and anchor
+    back, no failure code and no end-anchor flag; ``outs["am"]`` is 1 there."""
+    hold = (am != 0) & al & (sc["failed"] == 0) & (sc["flagged"] == 0)
+    if hold.any():
+        outs["lon"][sl][hold] = lon0[hold]
+        outs["lat"][sl][hold] = lat0[hold]
+        if three_d:
+            outs["z"][sl][hold] = zs[hold]
+        outs["status"][sl][hold] = status_in[hold]
+        outs["nn"][sl][hold] = nn0[hold]
+        outs["fr"][sl][hold] = 0
+        end_flag = hold & (outs["flag_site"][sl] == 2)
+        outs["need_exact"][sl][end_flag] = 0
+        outs["flag_site"][sl][end_flag] = 0
+        outs["flag_lon"][sl][end_flag] = 0.0
+        outs["flag_lat"][sl][end_flag] = 0.0
+    outs["am"][sl] = hold
+
+
+def _fresh_outs(state, lock=None):
     P = state.n_particles
-    return {"lon": state.lon.copy(), "lat": state.lat.copy(), "z": state.z.copy(),
+    outs = {"lon": state.lon.copy(), "lat": state.lat.copy(), "z": state.z.copy(),
             "status": state.status.copy(), "nn": state.nearest_node.copy(),
             "U": np.zeros(P), "V": np.zeros(P), "W": np.zeros(P),
             "fr": np.zeros(P, dtype=np.int8), "need_exact": np.zeros(P, dtype=np.int8),
             "flag_lon": np.zeros(P), "flag_lat": np.zeros(P),
             "flag_site": np.zeros(P, dtype=np.int8)}
+    if lock is not None:
+        outs["am"] = np.zeros(P, dtype=np.uint8)
+    return outs
+
+
+def _lock_of(terms):
+    return getattr(terms, "lock", None)
+
+
+def _set_all_masked(terms, outs):
+    """``lock.all_masked`` from the held slots of a fused twin (nothing without a lock)."""
+    lock = _lock_of(terms)
+    if lock is not None:
+        lock.all_masked[:] = outs["am"]
 
 
 def _fused_2d(family, state, vel, mesh, dt, time_dir, layer, terms, block, kwargs):
@@ -614,9 +676,10 @@ def _fused_2d(family, state, vel, mesh, dt, time_dir, layer, terms, block, kwarg
                                         kwargs.get("vel_next"), kwargs.get("dt_to_next"))
     kw = {"alpha0": alpha0, "alphas": alphas, "arrays": arrays,
           "r_earth": float(mesh.r_earth) if core == _CORE_BARY else 0.0}
-    outs = _fresh_outs(state)
+    outs = _fresh_outs(state, _lock_of(terms))
     _run_twin(family, state, vel, mesh, dt, time_dir, layer, terms, state.alive_mask, block,
               kw, outs)
+    _set_all_masked(terms, outs)
     return state.replace(
         lon=outs["lon"], lat=outs["lat"], z=state.z.copy(),
         status=outs["status"], nearest_node=outs["nn"],
@@ -629,9 +692,10 @@ def _fused_euler_3d(family, state, vel, mesh, dt, time_dir, layer, terms, block,
     w_interp = kwargs.get("w_interp", "leastsq")
     kw = {"u": vel.u, "v": vel.v, "w": vel.w,
           "w_method": _ig._W_METHOD_MAP.get(w_interp, _ig.W_LEASTSQ)}
-    outs = _fresh_outs(state)
+    outs = _fresh_outs(state, _lock_of(terms))
     _run_twin(family, state, vel, mesh, dt, time_dir, layer, terms, state.alive_mask, block,
               kw, outs)
+    _set_all_masked(terms, outs)
     return state.replace(
         lon=outs["lon"], lat=outs["lat"], z=outs["z"],
         status=outs["status"], nearest_node=outs["nn"],
@@ -716,12 +780,13 @@ def _fused_rk2_3d(family, state, vel, mesh, dt, time_dir, layer, terms, block, k
                                                 state.lat[alive_idx])
 
     def run_kernel(alive_arr, ov_mid, ov_new):
-        outs = _fresh_outs(state)
+        outs = _fresh_outs(state, _lock_of(terms))
         _run_twin(family, state, vel, mesh, dt, time_dir, layer, terms, alive_arr, block, kw,
                   outs, nn1=nn1, ov_mid=ov_mid, ov_new=ov_new)
         return outs
 
     outs, flagged = _ig._run_fused_3d_with_heal(run_kernel, state, mesh, state.n_particles)
+    _set_all_masked(terms, outs)
     result = state.replace(
         lon=outs["lon"], lat=outs["lat"], z=outs["z"],
         status=outs["status"], nearest_node=outs["nn"],
@@ -730,20 +795,62 @@ def _fused_rk2_3d(family, state, vel, mesh, dt, time_dir, layer, terms, block, k
     )
     if flagged.any():
         hook = functools.partial(terms.stage, step_len=dt, time_dir=time_dir)
+        lock_kw = {}
+        if _lock_of(terms) is not None:
+            hooks = _LockHooks(terms, mesh, dt, time_dir, flagged & state.alive_mask)
+            hook = hooks.stage
+            lock_kw = hooks.keywords()
         result = _ig._splice_exact_rerun(
             result, state, flagged,
             lambda sub: _ig._rk2_step_unfused(
                 sub, vel, mesh, dt, time_dir, 0, True,
                 w_interp=_ig._W_CODE_NAME[int(w_code)],
                 vel_next=vel_next, dt_to_next=dt_to_next,
-                uv_interp="barycentric", stage_hook=hook))
+                uv_interp="barycentric", stage_hook=hook, **lock_kw))
     return result
+
+
+class _LockHooks:
+    """The lock of an unfused step: :meth:`stage` (the terms, then
+    :func:`kelp.numerics.ice_drift.lock_stage` on the stage's mask) and :meth:`final`
+    (the hold: an all-masked stage and no failed one; ``lock.all_masked`` is written for
+    the particles of ``alive``)."""
+
+    def __init__(self, terms, mesh, dt, time_dir, alive):
+        self.terms = terms
+        self.lock = terms.lock
+        self.mesh = mesh
+        self.dt = dt
+        self.time_dir = time_dir
+        self.alive = np.asarray(alive, dtype=bool)
+        self.am = np.zeros(self.alive.shape[0], dtype=np.uint8)
+
+    def stage(self, k, lon, lat, z, U, V, ok, mask):
+        U, V, ok = self.terms.stage(k, lon, lat, z, U, V, ok, mask, step_len=self.dt,
+                                    time_dir=self.time_dir)
+        s = _ice.lock_stage_time(self.terms.t_start, self.dt, self.time_dir, self.terms.c, k)
+        return _ice.lock_stage(self.lock, self.mesh, s, self.time_dir, lon, lat, U, V, ok,
+                               mask, am=self.am)
+
+    def final(self, lon_new, lat_new, z_new, any_failed):
+        hold = (self.am != 0) & self.alive & ~np.asarray(any_failed, dtype=bool)
+        self.lock.all_masked[self.alive] = hold[self.alive]
+        return hold
+
+    def keywords(self):
+        """The keywords of the unfused functions: ``final_hook`` and ``w_hold``."""
+        return {"final_hook": self.final, "w_hold": self.lock.alpha == 1.0}
 
 
 def _unfused(kind, state, vel, mesh, dt, time_dir, layer, terms, kwargs):
     """The unfused function of ``kind`` with the terms as its stage hook, called with
     the step function's own arguments."""
     hook = functools.partial(terms.stage, step_len=dt, time_dir=time_dir)
+    lock_kw = {}
+    if _lock_of(terms) is not None:
+        hooks = _LockHooks(terms, mesh, dt, time_dir, state.alive_mask)
+        hook = hooks.stage
+        lock_kw = hooks.keywords()
     w_interp = kwargs.get("w_interp", "leastsq")
     uv_interp = kwargs.get("uv_interp", "leastsq")
     edge_leastsq_bc = kwargs.get("edge_leastsq_bc", "freeslip")
@@ -759,20 +866,22 @@ def _unfused(kind, state, vel, mesh, dt, time_dir, layer, terms, kwargs):
             return _ig._euler_step_unfused(state, vel, mesh, dt, time_dir, layer, is3d,
                                            w_interp=w_interp, Dmin=Dmin, z0b_min=z0b_min,
                                            uv_interp=uv_interp,
-                                           edge_leastsq_bc=edge_leastsq_bc, stage_hook=hook)
+                                           edge_leastsq_bc=edge_leastsq_bc, stage_hook=hook,
+                                           **lock_kw)
         return _ig._euler_step_unfused(state, vel, mesh, dt, time_dir, layer, is3d,
                                        w_interp=w_interp, vel_next=vel_next,
                                        dt_to_next=dt_to_next, Dmin=Dmin, z0b_min=z0b_min,
                                        uv_interp=uv_interp, edge_leastsq_bc=edge_leastsq_bc,
                                        sigma_eta_end=sigma_eta_end,
-                                       sigma_eta_start=sigma_eta_start, stage_hook=hook)
+                                       sigma_eta_start=sigma_eta_start, stage_hook=hook,
+                                       **lock_kw)
     fn = _ig._rk2_step_unfused if kind == _RK2 else _ig._rk4_step_unfused
     return fn(state, vel, mesh, dt, time_dir, layer, is3d,
               w_interp=w_interp, vel_next=vel_next, dt_to_next=dt_to_next,
               Dmin=Dmin, z0b_min=z0b_min, uv_interp=uv_interp,
               recon=kwargs.get("recon", None), edge_leastsq_bc=edge_leastsq_bc,
               sigma_eta_end=sigma_eta_end, sigma_eta_start=sigma_eta_start,
-              stage_hook=hook)
+              stage_hook=hook, **lock_kw)
 
 
 def _kind_of_terms(terms):
@@ -798,7 +907,9 @@ def generic_step(family: str, state, vel, mesh, dt: float, time_dir: float, laye
         The step function's arguments (``dt`` the step length, > 0).
     terms : VelocityTerms
         Read by attribute: ``c`` (the stage fractions; their count gives the
-        integrator) and the method ``stage`` (the aux, term and guard steps).
+        integrator), the method ``stage`` (the aux, term and guard steps),
+        ``t_start`` and ``lock`` (the velocity lock, or None; its
+        ``all_masked`` is zeroed and filled by the step).
     block : int
         Particle slots per block of a fused twin (> 0); the result does not
         depend on it.
@@ -819,12 +930,22 @@ def generic_step(family: str, state, vel, mesh, dt: float, time_dir: float, laye
     ------
     ValueError
         A refused or unknown family, a block size below 1, stage fractions of
-        another integrator.
+        another integrator, a lock of another particle count or another
+        ``time_dir`` than the step's.
     """
     block = int(block)
     if block < 1:
         raise ValueError(f"block must be >= 1, got {block}")
     kind = _kind_of_terms(terms)
+    lock = _lock_of(terms)
+    if lock is not None:
+        if lock.alpha.shape[0] != state.n_particles:
+            raise ValueError(f"the velocity lock has {lock.alpha.shape[0]} particles, the "
+                             f"state {state.n_particles}")
+        if float(lock.time_dir) != float(time_dir):
+            raise ValueError(f"the velocity lock's time_dir {float(lock.time_dir):+g} is not "
+                             f"the step's time_dir {float(time_dir):+g}")
+        lock.all_masked[:] = 0
     named = kwargs.pop("integrator", None)
     if named is not None and _KIND_OF.get(named) != kind:
         raise ValueError(f"the velocity terms' stage fractions c = {tuple(terms.c)} are not "

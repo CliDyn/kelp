@@ -27,7 +27,8 @@ from typing import (Any, Dict, FrozenSet, Iterable, List, Mapping, Optional, Seq
                     Tuple, Union)
 
 __all__ = ["CORE_PROPERTIES", "MULTI_WRITER", "PAIR_RULES", "PROPERTY_PREFIX", "RESOURCE_DOCS",
-           "SINGLE_WRITER", "FactSel", "MASKED_PRIMARY_ADD_REASON", "ModuleSel", "PairRule",
+           "SINGLE_WRITER", "FactSel", "MASKED_PRIMARY_ADD_REASON", "MASKED_PRIMARY_LOCK_REASON",
+           "ModuleSel", "PairRule",
            "PrimaryMaskSel", "WriterSel",
            "check_pair_rules", "check_writers_and_reads", "matching_pair_rules", "module_writes",
            "order_modules"]
@@ -99,12 +100,19 @@ class PairRule:
 MASKED_PRIMARY_ADD_REASON = ("velocity terms would be added to a masked ice velocity, a "
                              "combination this version does not define")
 
+#: the reason of the rule ``masked_primary_lock`` (also the refusal of one module that holds
+#: the masked primary field and writes ``velocity.lock``)
+MASKED_PRIMARY_LOCK_REASON = ("a velocity lock would replace a masked ice velocity, a "
+                              "combination this version does not define")
+
 PAIR_RULES: Tuple[PairRule, ...] = (
     PairRule("lock_combined", WriterSel("velocity.lock"), FactSel("composition", ("combined",)),
              "the combined composition adds the diffusion kick inside the Euler step, where a "
              "velocity lock cannot scale it"),
     PairRule("masked_primary_add", PrimaryMaskSel(), WriterSel("velocity.add"),
              MASKED_PRIMARY_ADD_REASON),
+    PairRule("masked_primary_lock", PrimaryMaskSel(), WriterSel("velocity.lock"),
+             MASKED_PRIMARY_LOCK_REASON),
 )
 
 

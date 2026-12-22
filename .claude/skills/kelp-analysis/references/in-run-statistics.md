@@ -352,13 +352,16 @@ it adds no path length and no crossing. Where each item puts it:
   second when `beaching.resuspension` is other than `never`, or for a `LANDFAST`
   particle of `modules.sea_ice`), counted in the step
   after the last step of motion; a stranding in the last step of motion stays an
-  `alive_to_beached`. In a pure sea-ice run (`modules.sea_ice`), `failures` also
-  appends `beached_to_retired` last (ice melting under a beached or landfast
-  particle), and its `reason` coordinate holds the run's declared `StatusReason`
-  codes in sorted order (`0 1 2 3 4 5` or `0 1 2 3 4 5 9` — codes, not dense
-  0-based indices): select reasons by code (`ds.sel(reason=9)` for `LANDFAST`),
-  never by positional index (`isel(reason=9)`). Stores with different `reason`
-  coordinates cannot be merged.
+  `alive_to_beached`. In a sea-ice run (`modules.sea_ice`), `failures` appends
+  `beached_to_retired` in `mode: pure` (ice melting under a beached or landfast
+  particle) and `beached_to_surfaced` last in `mode: two_state` with
+  `landfast: true` (a landfast particle released back into mobile sea ice); its
+  `reason` coordinate holds the run's declared `StatusReason` codes in sorted
+  order (`0 1 2 3 4 5` / `0 1 2 3 4 5 9` in pure mode; `0 1 2 3 4 11` /
+  `0 1 2 3 4 9 11` in two-state mode — codes, not dense 0-based indices): select
+  reasons by code (`ds.sel(reason=9)` for `LANDFAST`, `ds.sel(reason=11)` for
+  `FROZEN_IN`), never by positional index (`isel(reason=9)`). Stores with
+  different `reason` coordinates cannot be merged.
 - `snapshots`: `ended` gains `expired`; `position_states` puts `expired` at code 4 (before any declared module statuses).
 - `budget`: the `status` coordinate gains `expired`.
 - The end record: `end_status` 3 (`expired`, before any declared `settled`/`retired` codes in `end_status_codes`), `end_n` the step end of the expiry step, the final

@@ -98,12 +98,15 @@ Paths are below `src/kelp/`.
   `Generated`, `RUN_FOLDER_NAME`); beside-the-run folder chain (never the home
   folder), atomic create-if-absent, separate `.used` stamp, pre-compile
   re-walk/reset, explicit cleanup only. Notes: [backends.md](backends.md).
-- **`backends/numba/hook_drivers.py`** — generated drivers for the five driven
+- **`backends/numba/hook_drivers.py`** — generated drivers for the seven driven
   hooks (`TEMPLATE_ROOTS`, `HookLayout`, `constant_key`, `field_key`,
   `field_ok_key`, `layout_of`, `render_init_driver`, `render_column_driver`,
   `render_post_driver`, `render_update_driver`, `render_add_driver`,
-  `InitDriver`, `ColumnDriver`, `PostDriver`, `UpdateDriver`, `AddDriver`):
-  per-particle `init_particles` passes, Stage-2 `update_state` passes (with
+  `render_lock_driver`, `render_resolve_driver`,
+  `InitDriver`, `ColumnDriver`, `PostDriver`, `UpdateDriver`, `AddDriver`,
+  `LockDriver`, `ResolveDriver`):
+  per-particle `init_particles` passes (with conditional `status_kernel` for
+  `status.initial`), Stage-2 `update_state` passes (with
   `statuses` masks, `write_when` masks, and per-step `stored` flags for
   `restart=False` properties), the sub-stepped vertical column step (`A_z` kick
   + `vertical_velocity` terms + strict boundary outcomes, with conditional
@@ -111,15 +114,19 @@ Paths are below `src/kelp/`.
   read), `post_step` status proposals with property writes (cast to the
   property dtype, under a `mask.<name>` output when `write_when` gives one;
   calendar scalars and write arrays rendered only when used, so the older
-  drivers keep their text), and one `velocity_add` driver per module kernel.
+  drivers keep their text), `velocity_add` drivers, the `velocity_lock` driver
+  (returning `(alpha, kh_scale)` per particle), and the `post_resolve` driver
+  (post-resolution property writes with pre-activation baseline inputs).
   Notes: [backends.md](backends.md).
 - **`backends/numba/rk_driver.py`** — the generic RK driver (`generic_step`,
-  `DEFAULT_BLOCK`, `FAMILIES`): one integrator step with the `velocity_add`
-  terms of a `VelocityTerms` object (read by attribute, `kelp.engine` never
-  imported): the fused twin of each family of `FUSED_TWIN_FAMILIES` in blocks
-  of particle slots (ocean, terms, combine and final passes repeating the
-  reference kernel's expressions, bit for bit with zero terms), the unfused
-  function with the terms as its stage hook, refusals for the other families.
+  `DEFAULT_BLOCK`, `FAMILIES`): one integrator step with `velocity_add` terms
+  and/or `velocity_lock` (`LockTerms`) on a `VelocityTerms` object (read by
+  attribute, `kelp.engine` never imported): the fused twin of each family of
+  `FUSED_TWIN_FAMILIES` in blocks of particle slots (ocean, terms, optional
+  lock pass and 3-D `W` zeroing, combine, final, and optional `_hold_block`
+  passes repeating the reference kernel's expressions, bit for bit with zero
+  terms and unlocked particles), the unfused function with the terms (and
+  `_LockHooks` when locked) as hooks, refusals for the other families.
   Imported only by `numerics/integrators.py:_run_generic`. Notes:
   [integrators.md](integrators.md), [backends.md](backends.md).
 
@@ -158,9 +165,9 @@ Paths are below `src/kelp/`.
   absorbing outcomes fire), status sets (`MOBILE_STATUSES`, `COLUMN_STATUSES`,
   `COASTAL_STATUSES`, `IMMOBILE_STATUSES`, `TERMINAL_STATUSES`,
   `MODULE_STATUSES`) and `in_set`,
-  `StatusReason` (0–4 plus codes 5–10 declared when proposed by a run's modules,
-  such as `ICE_ABSENT` = 5 and `LANDFAST` = 9 for `modules.sea_ice`;
-  `FailureReason` kept as an alias for the same class). A new optional per-particle array goes into
+  `StatusReason` (0–4 plus codes 5–11 declared when proposed or initialised by a
+  run's modules, such as `ICE_ABSENT` = 5, `LANDFAST` = 9, and `FROZEN_IN` = 11
+  for `modules.sea_ice`; `FailureReason` kept as an alias for the same class). A new optional per-particle array goes into
   `_OPTIONAL_ARRAYS`; per-particle properties live in `extras` (`Extras`
   mapping, carried by `replace`/`subset`/`snapshot`); split a state with
   `.subset()`, never field by field. Notes: [core.md](core.md); declared codes
@@ -242,20 +249,23 @@ Paths are below `src/kelp/`.
   `for_run(RunShape)` right after parsing and canonical config, requiring the
   exact class and unchanged canonical JSON),
   driven hooks (`DRIVEN_HOOKS = {"init_particles", "update_state",
-  "velocity_add", "vertical_velocity", "post_step"}`), `VELOCITY_WRITER_HOOKS`,
+  "velocity_add", "velocity_lock", "vertical_velocity", "post_step",
+  "post_resolve"}`), `VELOCITY_WRITER_HOOKS`,
   `POST_STEP_OUTPUTS`, `column_active` / `column_active_config`,
   full section resolution (`resolve_modules`, `resolve_config` →
   `ResolvedModules` with run order, kernels, properties, canonical JSON record,
   trajectory attribute, `declared` codes, `needs_reasons`, `primary_mask`,
-  `stream_fields`, `velocity_writers`, `frozen_backward`),
+  `ice_source`, `stream_fields`, `velocity_writers`, `lock_writer`, `initial`,
+  `frozen_backward`),
   written-property rules (record-scope float or integer dtypes with netCDF
   fills, trajectory-scope summaries in any property dtype, `restart=False`
-  diagnostic rules, no clash with `mode.sample_vars`), kernel
-  input/output, `field.<v>`/`field_ok.<v>`, `statuses`, and `needs_geo_pos` checks (property inputs of the kernel dtypes, `post_step` writes
-  under `KernelSpec.write_when` masks, the pure-ice inputs), backward absorbing-outcome and
+  diagnostic rules — pattern 1 via `update_state` and pattern 2 via `post_resolve` —
+  no clash with `mode.sample_vars`), kernel
+  input/output, `field.<v>`/`field_ok.<v>`, `statuses`, `vel_lock_kind`, and `needs_geo_pos` checks (property inputs of the kernel dtypes, `post_step` and `post_resolve` writes
+  under `KernelSpec.write_when` masks, the sea-ice inputs), backward absorbing-outcome and
   status-proposal refusals (`backward_proposals()` exempts pairs), the 2-D `post_step` rule (no
-  `z_top`, `z_bot`, `z`), reasons 0-10 on proposals, optional method defaults (`OPTIONAL_METHODS`:
-  `boundaries`, `proposals`, `backward_proposals`) with validation and resource coupling, and
+  `z_top`, `z_bot`, `z`; `SURFACED` proposals allowed when `status.initial` or `velocity.lock` is held), reasons 0-11 on proposals and `status.initial`, optional method defaults (`OPTIONAL_METHODS`:
+  `boundaries`, `proposals`, `backward_proposals`, `initial_pairs`, `capability_name`) with validation and resource coupling, and
   `info_lines` for `kelp info` (including `output:` for written record properties
   and `per trajectory:` for trajectory-scope summaries). Imports only the standard library, NumPy,
   `api/`, `core/properties.py`, `core/particles.py`, `engine/resources.py`,
@@ -284,25 +294,27 @@ Paths are below `src/kelp/`.
   without writing files, and refuses unpreflighted direct-API modules. Imports
   `kelp.backends` lazily inside functions only. Notes: [engine.md](engine.md);
   run and `kelp info` integration in [tracking.md](tracking.md).
-- **`engine/column.py`** — runtime execution of the `init_particles` passes,
-  Stage 2 (`UpdateStep`, `make_update_step`), the vertical column step, and the
-  `post_step` hook (`build_drivers`, `InitStep`, `UpdateStep`, `ColumnStep`,
-  `PostStep`, `hand_over_kick`, `make_steps`, `make_update_step`,
-  `make_post_step`, `make_add_drivers`, `run_constants`, `kernel_seeds`,
-  `run_outcomes`): writes driver files after all refusals, hands the `A_z` kick
-  out of the integrator step functions when active, passes held passive stream
-  samples into Stage-2 `update_state`, `vertical_velocity`, and `post_step`,
-  forms per-sub-step `n_j2000` (from `epoch`) and un-rotated
-  `lon_geo`/`lat_geo` only when a term reads them, updates `ALIVE` depths (and
-  `SETTLED` depths on sigma meshes) with boundary outcomes, monitors reached
-  `A_z` records against the curvature bound, and runs `post_step` kernels after
-  the periodic fold and beaching hook, in 2-D and 3-D (checking declared
-  proposal pairs; forming `lon_geo`/`lat_geo`, `depth_nn`, the pure-ice arrays
-  and the calendar inputs when read; returning the written properties, which
-  the loop puts into the state before the resolver). Imports `kelp.backends`
-  and `kelp.numerics.integrators` lazily inside functions/classes. Notes:
-  [engine.md](engine.md), [integrators.md](integrators.md),
-  [tracking.md](tracking.md).
+- **`engine/column.py`** — runtime execution of the `init_particles` passes
+  (including `status.initial`), Stage 2 (`UpdateStep`, `make_update_step`),
+  Stage 3 velocity lock (`LockStep`, `make_lock_step`), the vertical column
+  step, `post_step` (`PostStep`, `make_post_step`), and `post_resolve`
+  (`ResolveStep`, `make_resolve_step`): `build_drivers`, `InitStep`,
+  `UpdateStep`, `LockStep`, `ColumnStep`, `PostStep`, `ResolveStep`,
+  `hand_over_kick`, `make_steps`, `make_update_step`, `make_lock_step`,
+  `make_post_step`, `make_resolve_step`, `make_add_drivers`, `run_constants`,
+  `kernel_seeds`, `run_outcomes`: writes driver files after all refusals, hands
+  the `A_z` kick out of the integrator step functions when active, passes held
+  passive stream samples into Stage-2 `update_state`, `vertical_velocity`, and
+  `post_step`, evaluates `velocity_lock` (`alpha`, `kh_scale`) before Stage 3,
+  forms per-sub-step `n_j2000` (from `epoch`) and un-rotated `lon_geo`/`lat_geo`
+  only when a term reads them, updates `ALIVE` depths (and `SETTLED` depths on
+  sigma meshes) with boundary outcomes, monitors reached `A_z` records against
+  the curvature bound, runs `post_step` kernels after the periodic fold and
+  beaching hook in 2-D and 3-D, and runs `post_resolve` kernels after
+  `resolve_state` with pre-activation baseline inputs and end-of-step ice
+  samples. Imports `kelp.backends` and `kelp.numerics.integrators` lazily
+  inside functions/classes. Notes: [engine.md](engine.md),
+  [integrators.md](integrators.md), [tracking.md](tracking.md).
 - **`engine/streams.py`** — auxiliary streams on the run clock (`PlacedAxis`,
   `StreamClock`, `StreamPlan`, `STAGE_C`, `calendar_class`, `place_stream`,
   `stream_records`, `stage_times`, `stage_ages`, `planned_steps`,
@@ -332,25 +344,29 @@ Paths are below `src/kelp/`.
   held passive samples, `AddDriver`s in module order with physical `u_base`,
   and the guard `select(S == 0, U, U + S)` and failure rule. Notes:
   [engine.md](engine.md).
-- **`engine/primary_ice.py`** — the clock of a pure-ice run, decided from the
-  data before any output (`clock_text`, `SourceAxis`, `source_axis`,
+- **`engine/primary_ice.py`** — the clock and units of sea-ice runs, decided
+  from the data before any output (`clock_text`, `SourceAxis`, `source_axis`,
   `records_read`, `cadence_decision`, `bounds_check`, `check_discrete_clock`):
   the cadence is measured on the decoded source stamps (before the midpoint
   shift or the stamp options) in the axis' own calendar, over the records the
   run reads; the discrete clock is checked cumulatively over the records the
   run reads only. The concentration units from the values (`units_scan`,
-  `units_recheck`, `conc_segments`, `decide_units`): every source file the run
-  reads is scanned at preflight from the run's first record there to the end
-  of the file; the `units` attribute only warns. `preflight_ice` makes every
-  decision of one realization (`IceDecision`, attached as
-  `ResolvedModules.primary_ice`; `check_preflighted` refuses a masked primary
-  field without it), `speed_warning` warns on the start record, `post_eval` /
-  `ice_inputs` form the eight pure-ice inputs of the `post_step` kernels at
-  the end of each step; `info_block` and `ice_attributes` give the `kelp info`
-  block and the `ice_*` global attributes of a decision. Main trap: the
-  midpoint-shifted axis hides a missing source record, so never measure the
-  cadence on the resolved axis. Imports
-  `kelp.readers` and `cftime` lazily. Notes: [engine.md](engine.md).
+  `units_recheck`, `conc_segments`, `decide_units`, `stream_units`): pure mode
+  scans every source file the run reads from the run's first record there to the
+  end of the file; stream mode (`stream_units`) scans the first source file the
+  run reads (which must hold some ice) and re-checks later files on read; the
+  `units` attribute only warns. `preflight_ice` makes every decision of one
+  realization (`IceDecision`, attached as `ResolvedModules.primary_ice`;
+  probing pure-mode `thickness_var`/`volume_var` on record 0; `check_preflighted`
+  refuses a masked primary field without it), `speed_warning` warns on the start
+  record, `post_eval` / `ice_inputs` (pure mode) and `ice_stream_records` /
+  `stream_ice_inputs` (stream mode) form the end-of-step ice arrays for
+  `post_step` and `post_resolve` kernels; `info_block` and `ice_attributes` give
+  the `kelp info` block (including the `diagnostics:` row when pure-mode
+  `diagnostics: true`) and the `ice_*` global attributes of a decision. Main
+  trap: the midpoint-shifted axis hides a missing source record, so never
+  measure the cadence on the resolved axis. Imports `kelp.readers` and `cftime`
+  lazily. Notes: [engine.md](engine.md).
 
 ### modules/
 
@@ -392,16 +408,25 @@ Paths are below `src/kelp/`.
   [engine.md](engine.md); user reference [../configuration.md](../configuration.md) §8.2,
   [../aux_streams.md](../aux_streams.md).
 - **`modules/sea_ice.py`** — built-in physics module (`SeaIce`, id `34`,
-  version `"2"`): particles carried by pure sea ice in a 2-D run; one
-  `post_step` kernel `sea_ice_post` ends a particle `RETIRED` / `ICE_ABSENT`
-  after `min_ice_free_steps` ice-free step ends or at once on an all-masked
-  stage, anchors slow packed ice in a gate as `BEACHED` / `LANDFAST` and
-  releases it when the ice moves (`landfast: true`), and counts the year class
-  (`year_class: true`). Trap: an exit step (advection ended outside, e.g. the
-  `on_failure` remap) neither counts nor ends; the entry also fires in the step
-  a beaching criterion strands the particle; the year class reads the
-  geographic latitude and counts forward only; every sea-ice run needs a time
-  axis with a calendar epoch. Notes: [engine.md](engine.md); user reference
+  version `"3"`): two modes selected by `mode: pure | two_state` (default
+  `pure`). In `mode: pure`, particles ride primary sea-ice fields in a 2-D run:
+  `sea_ice_post` (`post_step`) ends a particle `RETIRED` / `ICE_ABSENT` after
+  `min_ice_free_steps` ice-free step ends or on an all-masked stage, anchors
+  slow packed ice in a gate as `BEACHED` / `LANDFAST` and releases it when the
+  ice moves (`landfast: true`), and counts `year_class` (`year_class: true`);
+  optional `diagnostics: true` adds a `post_resolve` kernel recording
+  `ice_time_in`, `ice_conc_min`, and optional thickness/volume summaries. In
+  `mode: two_state`, particles switch between `ALIVE` (water) and `SURFACED` /
+  `FROZEN_IN` (11; sea ice, moving at the `data.aux_streams` ice velocity via
+  `velocity_lock` with `kh_scale = 0`, skipping 3-D vertical motion, coastal
+  beaching criteria, and `windage`/`stokes`), with optional `landfast: true`,
+  `counts: true`, `diagnostics: true`, `thickness_source: thickness | volume`,
+  and symmetric backward runs (`backward: symmetric`). Trap: `KERNEL_FUNCTIONS`
+  holds 15 functions on shared helpers so every kernel writes only its declared
+  properties; every sea-ice run needs a time axis with a calendar epoch; in
+  `mode: two_state`, `thickness_source: volume` divides by `max(A, 0.001)` and
+  `windage`/`stokes` are allowed (discarded while locked). Notes:
+  [engine.md](engine.md); user guide [../sea_ice.md](../sea_ice.md),
   [../configuration.md](../configuration.md) §8.3.
 - **`modules/windage.py`** — built-in physics module (`Windage`, id `35`,
   version `"1"`): horizontal air drag `time_dir · alpha · w(d) · (U10 - u_rel)`
@@ -415,7 +440,9 @@ Paths are below `src/kelp/`.
   kernels and refuse 2-D `sigma_layer != 0` or `sigma_mean: true`. Trap:
   missing wind fails only where `alpha · w(d) > 0`; `stokes_attribution` is
   required with `modules.stokes` (`source: waves`) and refused without it;
-  refused with `stokes` (`source: wind_fraction`) and with `modules.sea_ice`.
+  refused with `stokes` (`source: wind_fraction`) and with `modules.sea_ice`
+  in `mode: pure` (allowed with `mode: two_state`, where locked particles
+  discard the term).
   Notes: [engine.md](engine.md); user guide [../surface_drift.md](../surface_drift.md),
   [../configuration.md](../configuration.md) §8.4.
 - **`modules/stokes.py`** — built-in physics module (`Stokes`, id `36`,
@@ -433,7 +460,8 @@ Paths are below `src/kelp/`.
   (`int32`). Trap: calm sea (`|u_s0| = 0`) never fails even with missing
   `hs`/`T`, whereas finite `|u_s0| > 0` with invalid `hs`/`T` or `V_s = 0`
   fails under both `on_missing` forms; `period_kind: tm02 | tp` names the
-  period role and is recorded without conversion. Notes: [engine.md](engine.md);
+  period role and is recorded without conversion; refused with `modules.sea_ice`
+  in `mode: pure`, allowed with `mode: two_state` (discarded while locked). Notes: [engine.md](engine.md);
   user guide [../surface_drift.md](../surface_drift.md),
   [../configuration.md](../configuration.md) §8.5.
 

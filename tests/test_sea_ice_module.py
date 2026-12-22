@@ -86,7 +86,7 @@ def test_parse_config_table():
     conc_min`` and ``conc_min = 0.4`` accepted; each refusal names its key
     and the valid values; the landfast keys refused without ``landfast:
     true`` ("has no effect without landfast: true"), ``depth_max`` without
-    ``landfast_gate: depth``; ``mode: two_state`` arrives later; a boolean
+    ``landfast_gate: depth``; a key of pure mode refused in ``mode: two_state``; a boolean
     for a number and a non-finite number refused; through the registry the
     message carries the ``modules.sea_ice:`` prefix.  ``conc_min`` above the
     default ``A_fast`` (0.9) is accepted without LANDFAST and refused with it.
@@ -117,7 +117,8 @@ def test_parse_config_table():
         "n_fast": 3, "release_steps": 2, "landfast_gate": "depth", "depth_max": 10.0,
         "year_class": True}
     refusals = [
-        ({"mode": "two_state"}, "mode: two_state arrives in a later version of KELP; valid: pure"),
+        ({"mode": "two_state"}, "conc_var belongs to mode: pure; in mode: two_state the stream's "
+                                "roles name the variables"),
         ({"mode": "drift"}, "mode: 'drift'; valid: pure"),
         ({"conc_var": None}, "conc_var: None; valid: the name of the concentration variable"),
         ({"conc_var": ""}, "conc_var: ''; valid: the name"),
@@ -172,7 +173,7 @@ def test_parse_config_table():
 # ---------------------------------------------------------------------------
 
 def test_declaration():
-    """Name ``sea_ice``, version "2", id 34 (``kelp.api.ids``), the built-in
+    """Name ``sea_ice``, version "3", id 34 (``kelp.api.ids``), the built-in
     entry; one requirement ``masked_uv`` on ``conc_var`` with ``params ==
     {"floor": conc_floor}``; proposals ``(RETIRED, ICE_ABSENT)`` and, with
     ``landfast``, ``(BEACHED, LANDFAST)`` and ``(ALIVE, NONE)``; the backward
@@ -189,7 +190,7 @@ def test_declaration():
     assert BUILTIN_MODULE_IDS["sea_ice"] == 34 == sea_ice.MODULE_ID
     assert registry.BUILTIN_MODULES["sea_ice"] == "kelp.modules.sea_ice:SeaIce"
     m = SeaIce.parse_config({"conc_var": "avg_siconc", "conc_floor": 0.02})
-    assert (m.name, m.version, m.module_id) == ("sea_ice", "2", 34)
+    assert (m.name, m.version, m.module_id) == ("sea_ice", "3", 34)
     (req,) = m.required_fields()
     assert (req.stream, req.var, req.role, req.evaluator) == ("primary", "avg_siconc",
                                                               "active_stage", "masked_uv")

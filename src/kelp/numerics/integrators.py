@@ -857,6 +857,66 @@ def _apply_split_diffusion_kick(pre_state: ParticleState,
     )
 
 
+def _lock_kh_scale(terms) -> Optional[np.ndarray]:
+    """The ``kh_scale`` of the velocity lock ``terms.lock`` (read by attribute, so this
+    module imports no engine), or None: no terms, no lock, or a lock without one."""
+    lock = getattr(terms, "lock", None) if terms is not None else None
+    return None if lock is None else getattr(lock, "kh_scale", None)
+
+
+def _restore_locked_kick(post_det: ParticleState, kicked: ParticleState,
+                         kh_scale: np.ndarray) -> ParticleState:
+    """Take the horizontal diffusion kick back where ``kh_scale == 0``.
+
+    The kick (``_apply_split_diffusion_kick`` / ``_apply_split_rk_em_kick``) has run on
+    every moving particle as without a velocity lock (its draws are keyed per particle, so
+    the others keep their bits); for the particles a lock module gives ``kh_scale = 0``,
+    every array the kick may change — ``lon``, ``lat``, ``z`` (the 3-D kick re-clamps it),
+    ``nearest_node``, ``elem``, ``status``, ``failure_reason`` — is selected from
+    ``post_det``, the state of the deterministic step before the kick.  A select, never
+    arithmetic, so a ``-0.0`` survives.  ``kh_scale`` is 0.0 or 1.0 per particle (the lock
+    step checks it).  The vertical ``A_z`` kick runs afterwards on the result.
+
+    Parameters
+    ----------
+    post_det : ParticleState
+        The state after the deterministic step, before the kick.
+    kicked : ParticleState
+        The state after the kick.
+    kh_scale : float64 array (P,)
+        The lock's diffusivity factor of every particle.
+
+    Returns
+    -------
+    ParticleState
+        ``kicked`` with the arrays above selected from ``post_det`` where
+        ``kh_scale == 0``; ``kicked`` itself when the kick returned ``post_det`` or no
+        particle has ``kh_scale == 0``.
+
+    Raises
+    ------
+    ValueError
+        A ``kh_scale`` value other than 0 or 1 (NaN included), whether or not there is
+        anything to restore.
+    """
+    kh = np.asarray(kh_scale)
+    keep = kh == 0.0
+    bad = ~(keep | (kh == 1.0))
+    if bad.any():
+        raise ValueError(f"kh_scale must be 0 or 1, got {float(kh[bad][0])!r}")
+    if kicked is post_det:
+        return kicked
+    if not keep.any():
+        return kicked
+    out = {name: np.where(keep, getattr(post_det, name), getattr(kicked, name))
+           for name in ("lon", "lat", "z", "status", "nearest_node")}
+    for name in ("elem", "failure_reason"):
+        a, b = getattr(post_det, name), getattr(kicked, name)
+        if a is not None and b is not None:
+            out[name] = np.where(keep, a, b)
+    return kicked.replace(**out)
+
+
 #: dummy (1, 1) field handed to the z-level Az loop when the run uses a
 #: constant Az — keeps the Numba signature stable (always a 2-D array).
 _AZ_DUMMY_FIELD = np.zeros((1, 1), dtype=np.float64)
@@ -5061,7 +5121,7 @@ def _euler_step_unfused(state, vel, mesh, dt, time_dir, layer, is3d,
                         Dmin=0.5, z0b_min=0.1, uv_interp="leastsq",
                         edge_leastsq_bc="freeslip", sigma_eta_end=None,
                         sigma_eta_start=None, stage_hook=None,
-                        final_hook=None):
+                        final_hook=None, w_hold=None):
     """Original multi-pass Euler implementation (fallback).
 
     Forward Euler is a single-stage method evaluating velocity at t_step.
@@ -5077,7 +5137,7 @@ def _euler_step_unfused(state, vel, mesh, dt, time_dir, layer, is3d,
     ``stage_hook`` and ``final_hook`` (``None``: the step is unchanged, bit
     for bit) are the hook points of the generic RK driver, described in
     :func:`_rk4_step_unfused`; Euler's one stage is ``k = 0`` at the start
-    position with ``mask_k = alive``.
+    position with ``mask_k = alive``.  ``w_hold`` as there.
     """
     interp_fn = get_interpolator(uv_interp, edge_leastsq_bc)
     alive = state.alive_mask
@@ -5142,6 +5202,8 @@ def _euler_step_unfused(state, vel, mesh, dt, time_dir, layer, is3d,
         W = _compute_w(vel_w, mesh, state.z, nn_full, alive, time_dir,
                        w_interp=w_interp, lons=state.lon, lats=state.lat,
                        Dmin=Dmin, z0b_min=z0b_min)
+        if w_hold is not None:
+            W = np.where(w_hold, 0.0, W)
         if sig3d:
             # ds/dt = W / H_p; the depth follows the end-of-step column
             s_new = (state.z + W * dt) / H0
@@ -5411,6 +5473,12 @@ def euler_step(
         refused); ``vel_next`` / ``dt_to_next`` as for the ocean step.  No
         alive particle: the scratch flags are zeroed and the state returned
         with its velocities zeroed.  ``None`` (the default) changes nothing.
+    terms : VelocityTerms, optional (keyword)
+        The step's velocity terms: the generic RK driver runs the family's twin
+        (:func:`kelp.backends.numba.rk_driver.generic_step`).  With a velocity
+        lock whose ``kh_scale`` is set (``terms.lock.kh_scale``), the horizontal
+        diffusion kick runs on every moving particle and is then taken back where
+        ``kh_scale == 0`` (:func:`_restore_locked_kick`), before the ``A_z`` kick.
 
     Returns
     -------
@@ -5527,10 +5595,15 @@ def euler_step(
         sigma_col = _sigma_kick_col(state, vel, mesh, dt, is3d, w_interp,
                                     vel_next, dt_to_next, None,
                                     sigma_eta_end, sigma_eta_start)
+        post_det = result
         result = _apply_split_diffusion_kick(
             state, result, mesh, dt, diffusion, vel,
             Dmin=Dmin, z0b_min=z0b_min, sigma_col=sigma_col,
         )
+        kh_scale = _lock_kh_scale(terms)
+        if kh_scale is not None:
+            # a velocity lock's kh_scale = 0 takes the horizontal kick back
+            result = _restore_locked_kick(post_det, result, kh_scale)
         result = _apply_split_az_kick(
             state, result, mesh, dt, diffusion, vel,
             time_dir=time_dir, Dmin=Dmin, z0b_min=z0b_min,
@@ -5618,7 +5691,8 @@ def _rk2_step_unfused(state, vel, mesh, dt, time_dir, layer, is3d,
                       w_interp="nearest", vel_next=None, dt_to_next=None,
                       Dmin=0.5, z0b_min=0.1, uv_interp="leastsq", recon=None,
                       edge_leastsq_bc="freeslip", sigma_eta_end=None,
-                      sigma_eta_start=None, stage_hook=None, final_hook=None):
+                      sigma_eta_start=None, stage_hook=None, final_hook=None,
+                      w_hold=None):
     """Original multi-pass RK2 (midpoint) implementation (fallback).
 
     Time-aware mode: stages use vel_k = lerp(vel, vel_next, c_k * dt / dt_to_next)
@@ -5631,7 +5705,7 @@ def _rk2_step_unfused(state, vel, mesh, dt, time_dir, layer, is3d,
     for bit) are the hook points of the generic RK driver, described in
     :func:`_rk4_step_unfused`; stage 0 is at the start position with
     ``mask_k = alive``, stage 1 at the midpoint ``lon_mid, lat_mid, z_mid``
-    with ``mask_k = moves1`` (``alive & ok_0``).
+    with ``mask_k = moves1`` (``alive & ok_0``).  ``w_hold`` as there.
     """
     interp_fn = get_interpolator(uv_interp, edge_leastsq_bc)
     alive = state.alive_mask
@@ -5718,6 +5792,8 @@ def _rk2_step_unfused(state, vel, mesh, dt, time_dir, layer, is3d,
         W1 = _compute_w(vel_k1, mesh, state.z, nn1, alive, time_dir,
                         w_interp=w_interp, lons=state.lon, lats=state.lat,
                         Dmin=Dmin, z0b_min=z0b_min)
+        if w_hold is not None:
+            W1 = np.where(w_hold, 0.0, W1)
         if sig3d:
             s_mid = (state.z + W1 * 0.5 * dt) / H1
         else:
@@ -5776,6 +5852,8 @@ def _rk2_step_unfused(state, vel, mesh, dt, time_dir, layer, is3d,
             W2 = _compute_w(vel_k2_w, mesh, z_mid, nn_mid_full, moves1, time_dir,
                             w_interp=w_interp, lons=lon_mid, lats=lat_mid,
                             Dmin=Dmin, z0b_min=z0b_min)
+            if w_hold is not None:
+                W2 = np.where(w_hold, 0.0, W2)
     if stage_hook is not None:
         # every stage reaches the hook, also when no particle moved to it
         U2, V2, ok2 = stage_hook(1, lon_mid, lat_mid, z_mid, U2, V2, ok2,
@@ -5889,6 +5967,8 @@ def rk2_step(
 
     ``ice=`` (an ``IceStepArgs``): the masked pure-ice step of order 2
     instead, as in :func:`euler_step`.
+    ``terms=`` (velocity terms, a velocity lock's ``kh_scale`` restore after the
+    horizontal kick) as in :func:`euler_step`.
     """
     ice = kwargs.pop("ice", None)
     terms = kwargs.pop("terms", None)
@@ -6010,18 +6090,28 @@ def rk2_step(
                 vel, vel_next, dt_to_next, dt,
                 diffusion.kh_eval_position,
             )
+            post_det = result
             result = _apply_split_rk_em_kick(
                 state, result, mesh, dt, time_dir, diffusion, vel_kick,
                 Dmin=Dmin, z0b_min=z0b_min,
             )
+            kh_scale = _lock_kh_scale(terms)
+            if kh_scale is not None:
+                # a velocity lock's kh_scale = 0 takes the horizontal kick back
+                result = _restore_locked_kick(post_det, result, kh_scale)
         else:
             sigma_col = _sigma_kick_col(state, vel, mesh, dt, is3d, w_interp,
                                         vel_next, dt_to_next, recon,
                                         sigma_eta_end, sigma_eta_start)
+            post_det = result
             result = _apply_split_diffusion_kick(
                 state, result, mesh, dt, diffusion, vel,
                 Dmin=Dmin, z0b_min=z0b_min, sigma_col=sigma_col,
             )
+            kh_scale = _lock_kh_scale(terms)
+            if kh_scale is not None:
+                # a velocity lock's kh_scale = 0 takes the horizontal kick back
+                result = _restore_locked_kick(post_det, result, kh_scale)
             result = _apply_split_az_kick(
                 state, result, mesh, dt, diffusion, vel,
                 time_dir=time_dir, Dmin=Dmin, z0b_min=z0b_min,
@@ -6038,7 +6128,8 @@ def _rk4_step_unfused(state, vel, mesh, dt, time_dir, layer, is3d,
                       w_interp="nearest", vel_next=None, dt_to_next=None,
                       Dmin=0.5, z0b_min=0.1, uv_interp="leastsq", recon=None,
                       edge_leastsq_bc="freeslip", sigma_eta_end=None,
-                      sigma_eta_start=None, stage_hook=None, final_hook=None):
+                      sigma_eta_start=None, stage_hook=None, final_hook=None,
+                      w_hold=None):
     """Original multi-pass RK4 implementation (fallback).
 
     Time-aware mode (vel_next + dt_to_next given): each RK4 stage materializes
@@ -6081,6 +6172,10 @@ def _rk4_step_unfused(state, vel, mesh, dt, time_dir, layer, is3d,
         the arrival check is skipped, its status and failure reason are kept
         (a stage failure included) and its depth is not clamped; ``u``, ``v``,
         ``w`` are the stage-0 values as for every particle.
+    ``w_hold`` (bool ``(P,)`` or ``None``)
+        In 3-D, where it is true the ``W`` of every stage is 0.0 from the
+        moment it is formed, before any stage depth or displacement uses it
+        (a non-finite ``W`` included); ``None``: no select runs.  2-D: ignored.
     """
     interp_fn = get_interpolator(uv_interp, edge_leastsq_bc)
     alive = state.alive_mask
@@ -6171,6 +6266,8 @@ def _rk4_step_unfused(state, vel, mesh, dt, time_dir, layer, is3d,
             W_out = _compute_w(vel_at_stage, mesh, z, nn_full_local, mask, time_dir,
                               w_interp=w_interp, lons=lon, lats=lat,
                               Dmin=Dmin, z0b_min=z0b_min)
+            if w_hold is not None:
+                W_out = np.where(w_hold, 0.0, W_out)
         return U_out, V_out, W_out, ok_out, stage_elems, H_out
 
     et = stage_etas if sig3d else [None] * 4
@@ -6364,6 +6461,8 @@ def rk4_step(
 
     ``ice=`` (an ``IceStepArgs``): the masked pure-ice step of order 4
     instead, as in :func:`euler_step`.
+    ``terms=`` (velocity terms, a velocity lock's ``kh_scale`` restore after the
+    horizontal kick) as in :func:`euler_step`.
     """
     ice = kwargs.pop("ice", None)
     terms = kwargs.pop("terms", None)
@@ -6464,18 +6563,28 @@ def rk4_step(
                 vel, vel_next, dt_to_next, dt,
                 diffusion.kh_eval_position,
             )
+            post_det = result
             result = _apply_split_rk_em_kick(
                 state, result, mesh, dt, time_dir, diffusion, vel_kick,
                 Dmin=Dmin, z0b_min=z0b_min,
             )
+            kh_scale = _lock_kh_scale(terms)
+            if kh_scale is not None:
+                # a velocity lock's kh_scale = 0 takes the horizontal kick back
+                result = _restore_locked_kick(post_det, result, kh_scale)
         else:
             sigma_col = _sigma_kick_col(state, vel, mesh, dt, is3d, w_interp,
                                         vel_next, dt_to_next, recon,
                                         sigma_eta_end, sigma_eta_start)
+            post_det = result
             result = _apply_split_diffusion_kick(
                 state, result, mesh, dt, diffusion, vel,
                 Dmin=Dmin, z0b_min=z0b_min, sigma_col=sigma_col,
             )
+            kh_scale = _lock_kh_scale(terms)
+            if kh_scale is not None:
+                # a velocity lock's kh_scale = 0 takes the horizontal kick back
+                result = _restore_locked_kick(post_det, result, kh_scale)
             result = _apply_split_az_kick(
                 state, result, mesh, dt, diffusion, vel,
                 time_dir=time_dir, Dmin=Dmin, z0b_min=z0b_min,

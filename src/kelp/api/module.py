@@ -38,12 +38,23 @@ class Module(Protocol):
       reads the instance it returns.  It returns an instance of exactly the module's class with
       the same canonical configuration (anything else is refused, ``TypeError``) and may refuse
       the run with a ``ValueError``; default: the parsed instance itself.
+    - ``initial_pairs() -> Sequence[Tuple[int, int]]``: the ``(status, reason)`` pairs the
+      module's ``init_particles`` kernel may give a particle at its release, each of ``ALIVE``
+      or ``SURFACED`` with a reason 0-11; non-empty exactly when the module writes the resource
+      ``status.initial``.  The pairs join the run's declared statuses and reasons as the
+      proposals do; default ``()``.
+    - ``capability_name() -> str``: the name the capability matrix matches the module by (a
+      module that runs in several modes may name its mode, e.g. ``"sea_ice/pure"``); default
+      the module's ``name``.
+    - ``leg_summary(arrays) -> Optional[str]``: one line for the run log at the end of each leg,
+      from the live arrays of the module's properties (``arrays``: name -> array), or None for
+      no line; default: no line.
 
     - ``boundaries() -> Boundaries``: the outcomes at the sea surface and the bed, checked
       against ``boundary.surface`` and ``boundary.bottom`` in ``resources().writes``; default
       ``Boundaries()`` (both ``CLAMP_ALIVE``).
     - ``proposals() -> Sequence[Tuple[int, int]]``: the ``(status, reason)`` pairs the module
-      may propose (any reason 0-10), checked against ``status.proposal`` in
+      may propose (any reason 0-11), checked against ``status.proposal`` in
       ``resources().writes``; default ``()``.
     - ``backward_proposals() -> Sequence[Tuple[int, int]]``: the pairs of ``proposals()`` the
       module's ``post_step`` kernel may propose in a backward run (``mode.time_dir < 0``); a
@@ -57,7 +68,24 @@ class Module(Protocol):
       A name the core writes, a ``restart_`` name or another module's name is refused.
 
     Kernels (``kernels()``) attach to the driven hooks of ``kelp.api.HOOK_INPUTS``; at most one
-    ``update_state`` and one ``velocity_add`` kernel per module.
+    ``update_state``, one ``velocity_add``, one ``velocity_lock`` and one ``post_resolve`` kernel
+    per module.
+
+    - **Velocity lock.** A ``velocity_lock`` kernel (``KernelSpec(..., vel_lock_kind="state")``)
+      returns per particle ``alpha`` (0 or 1) and optionally ``kh_scale`` (0 or 1) from the
+      particle's state at the step start; ``alpha = 1`` moves the particle with the ice velocity
+      of the run's ``masked_uv`` requirement, ``kh_scale = 0`` takes its horizontal diffusion kick
+      back.  Its module writes ``velocity.lock`` (and ``diffusion.kh_scale`` exactly when the
+      kernel has the output ``kh_scale``); the run needs a ``masked_uv`` field requirement.
+    - **After the resolution.** A ``post_resolve`` kernel runs once per step after the status
+      resolution and writes properties of its module (under write masks); it reads the pair of
+      the previous step (``status_base``, ``reason_base``), of the step start and the resolved
+      one.  A ``restart=False`` property with ``to_write=False`` is written by the module's
+      ``post_step`` kernel without a mask and read and written (without a mask) by its
+      ``post_resolve`` kernel: a value of one step, never continued after a restart.
+    - **Initial state.** A module that writes ``status.initial`` has an ``init_particles``
+      kernel with the outputs ``(status, reason)`` or ``(status, reason, <float64 property>)``;
+      the pairs it gives are among ``initial_pairs()``.
 
     - **Velocity conventions.** A ``vertical_velocity`` kernel returns a physical ``w`` (as in
       forward time); the core multiplies it by ``time_dir``.  A ``velocity_add`` kernel gets
@@ -92,8 +120,10 @@ class Module(Protocol):
     def properties(self) -> Sequence[PropertySpec]:
         """The module's per-particle properties; one with ``to_write`` (the default) is written
         to the trajectory output at every record (float dtypes only).  A ``restart=False``
-        property (scope ``"record"``, written) is not continued after a restart; its one
-        writer is the module's ``update_state`` kernel, and no kernel reads it."""
+        property (scope ``"record"``) is not continued after a restart: written to the output,
+        its one writer is the module's ``update_state`` kernel and no kernel reads it; not
+        written, the module's ``post_step`` kernel writes it without a mask and its
+        ``post_resolve`` kernel reads it and writes it without a mask."""
         ...
 
     def required_fields(self) -> Sequence[FieldRequirement]: ...

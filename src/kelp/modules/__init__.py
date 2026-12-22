@@ -8,7 +8,8 @@ own package, NumPy and the standard library.
 - :mod:`kelp.modules.buoyancy` -- settling and rising particles: a
   per-particle vertical speed ``w_sink`` set at release and the outcomes at
   the sea surface and the bed.
-- :mod:`kelp.modules.sea_ice` -- particles carried by pure sea ice: the end
-  of the ice after a number of ice-free step ends, optional LANDFAST
-  anchoring at the coast and an optional year class.
+- :mod:`kelp.modules.sea_ice` -- particles carried by sea ice.  Pure ice: the
+  end of the ice after a number of ice-free step ends, optional LANDFAST
+  anchoring at the coast and an optional year class.  Two-state: particles of
+  an ocean run that freeze into the ice, move with it and are released.
 """

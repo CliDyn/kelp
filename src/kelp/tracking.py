@@ -21,7 +21,7 @@ from contextlib import ExitStack
 from dataclasses import dataclass, field
 from threading import Event, Thread
 from dataclasses import replace as _dc_replace
-from typing import Dict, List, Mapping, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 import numpy as np
 
@@ -262,7 +262,8 @@ def _apply_beaching_hook(state, prev_status, mesh, vel, run_cfg, wet_streak,
          boundary) stay OUTSIDE.
       2. ``evaluate_beaching`` on the (possibly remapped) state: depth /
          coastal_element / stochastic criteria for the coastal set
-         (``COASTAL_STATUSES``: ALIVE and SURFACED; SETTLED and RETIRED
+         (``numerics.beaching.coastal_set``: ALIVE and SURFACED, but not a
+         SURFACED particle with the reason FROZEN_IN; SETTLED and RETIRED
          never beach) + resuspension; the kernel returns boolean decisions
          which are applied here.  A SURFACED particle that beaches loses
          its reason (0): a stranding is not a surface arrival; an ALIVE one
@@ -276,7 +277,7 @@ def _apply_beaching_hook(state, prev_status, mesh, vel, run_cfg, wet_streak,
     Returns ``(state, wet_streak)`` (immutable update via ``.replace``).
     """
     from .numerics.beaching import (
-        BeachingStepArgs, evaluate_beaching, _RESUSP_CODES,
+        BeachingStepArgs, coastal_set, evaluate_beaching, _RESUSP_CODES,
     )
 
     beach_cfg = run_cfg.cfg
@@ -293,7 +294,8 @@ def _apply_beaching_hook(state, prev_status, mesh, vel, run_cfg, wet_streak,
     # Masks that drive both the containment subset and the two phases
     # below.  Computed up front so the containing-element lookup can run
     # on only the particles that consume it (perf gate — see below).
-    coastal_mask = in_set(state.status, COASTAL_STATUSES)
+    # the coastal set of the criteria (a SURFACED particle frozen into the ice is not in it)
+    coastal_mask = coastal_set(state.status, state.failure_reason)
     beached_mask = state.status == ParticleStatus.BEACHED
     # Newly killed by the integrator this step (coastal set -> OUTSIDE,
     # position already reverted to a frozen in-domain anchor) — the
@@ -1180,6 +1182,13 @@ class _StreamCache:
     helper read raises its original exception when the record is needed.
     Streams never enter the shared-fields cache: each process reads its own.
 
+    ``ice`` (the stream of the run's ice source: ``(conc_role, thick_role or
+    None, scale, floor)``): every read passes ``open_water_ok`` (``u``, ``v``,
+    the concentration and the thickness role) and the read holding ``u``,
+    ``v`` and the concentration the reader's ice guard ``(conc, "u", "v",
+    scale, floor)``; a ``conc_at`` field plans no step-start time (the core
+    evaluates it at the step end).
+
     Attributes (diagnostics): ``n_reads`` (records read), ``n_ahead_used``
     (records taken from helper reads), ``peak`` (the most records held at
     once, the helper's included).
@@ -1187,7 +1196,7 @@ class _StreamCache:
 
     def __init__(self, plan, reader, ds, mesh, mode, *, band: float,
                  background: int = 0, queue: "Optional[_ReadQueue]" = None,
-                 budget=None, stop_flag=None):
+                 budget=None, stop_flag=None, ice=None):
         self.plan = plan
         self.name = plan.axis.name
         self.ds = ds
@@ -1198,7 +1207,8 @@ class _StreamCache:
         self._T = np.asarray(plan.axis.seconds, dtype=np.float64)
         self._band = float(band)
         fields = tuple(plan.fields)
-        self._passive = any(f.kind == "passive_step" for f in fields)
+        self._passive = any(f.kind == "passive_step" and getattr(f, "evaluator", None) is None
+                            for f in fields)
         self._active = any(f.kind == "active_stage" for f in fields)
         self._plan_end = bool(plan.plan_end)
         # the roles read, grouped by level (one reader call per level): each
@@ -1213,6 +1223,16 @@ class _StreamCache:
                     groups.setdefault(f.level, {})[role] = names_of[role]
         self._groups = tuple(groups.items())
         self._pairs = tuple(dict.fromkeys((f.role, f.north) for f in fields if f.north))
+        # the reads of the ice roles: open water allowed, the guard on the read of u, v, conc
+        self._read_kw: Dict[Optional[str], Dict[str, Any]] = {}
+        if ice is not None:
+            conc, thick, scale, floor = ice
+            open_ok = ("u", "v", conc) + ((thick,) if thick is not None else ())
+            for level, names in self._groups:
+                kw: Dict[str, Any] = {"open_water_ok": open_ok}
+                if {"u", "v", conc} <= set(names):
+                    kw["ice_guard"] = (conc, "u", "v", float(scale), float(floor))
+                self._read_kw[level] = kw
         self._depth = int(background) if background else 0
         self._queue = queue
         self._budget = budget
@@ -1277,7 +1297,8 @@ class _StreamCache:
             if cancel is not None and cancel.is_set():
                 return {}
             got = self._reader.read_stream_record(self.ds, int(index), self._grid, names,
-                                                  level, self._mode)
+                                                  level, self._mode,
+                                                  **self._read_kw.get(level, {}))
             for key, arr in got.items():
                 rec[key] = np.asarray(arr, dtype=np.float64)
         if self._pairs:
@@ -1406,13 +1427,14 @@ def _velocity_terms_setup(add_drivers, stream_caches, integrator: str) -> Dict[s
 
 
 def _step_velocity_terms(setup, state, *, t_start: float, g: int, dt: float, records,
-                         samples, mesh, sample_interp: str, on_family):
+                         samples, mesh, sample_interp: str, on_family, lock=None):
     """The ``VelocityTerms`` of one step (``engine.velocity_terms``): the active sources
     over the step's stream records (``records``: ``{stream: {index: record}}``), the held
     Stage-2 samples, the properties of ``state`` (after Stage 2) as float64, the stage
     clock from ``t_start``, the step-start age ``(g - max(release step, 0))·dt`` of every
-    particle, its real status (``SURFACED`` included) and ``on_family``, told the
-    family the step function takes."""
+    particle, its real status (``SURFACED`` included), ``on_family``, told the
+    family the step function takes, and the step's velocity lock ``lock``
+    (``numerics.ice_drift.LockTerms`` or None)."""
     from .engine.column import _release_g
     from .engine.streams import stream_band
     from .engine.velocity_terms import ActiveSource, VelocityTerms
@@ -1429,7 +1451,8 @@ def _step_velocity_terms(setup, state, *, t_start: float, g: int, dt: float, rec
                          age0=age0, c=setup["c"],
                          status=np.asarray(state.status).astype(np.float64),
                          needs_geo_pos=setup["needs_geo_pos"],
-                         angles=getattr(mesh, "rotation_angles", None), on_family=on_family)
+                         angles=getattr(mesh, "rotation_angles", None), on_family=on_family,
+                         lock=lock)
 
 
 class _FamilyLog:
@@ -1593,7 +1616,7 @@ def _shared_fields_generation(numerics) -> Optional[str]:
     return f"slurm:{job}" + (f".{step}" if step else "")
 
 
-def _shared_fields_tag(config, primary_mask=None) -> str:
+def _shared_fields_tag(config, primary_mask=None, ice_thick=None) -> str:
     """Shared-cache namespace tag for a run configuration.
 
     Particle shards of one run differ ONLY in seed file and output path
@@ -1608,7 +1631,9 @@ def _shared_fields_tag(config, primary_mask=None) -> str:
     concentration variable, floor) or None: with it the tag carries
     ``ice_conc`` and, on HEALPix (whose reads with ``ice`` keep non-finite
     u, v), ``ice_no_zero``; ``mesh.wet_mask_vars`` enters only when set, so
-    every other configuration keeps the tag it had before.
+    every other configuration keeps the tag it had before.  ``ice_thick``
+    (the thickness or volume variable a pure-ice run reads with the
+    concentration) enters as ``ice_thick`` only when set.
     """
     import hashlib
     import json
@@ -1656,6 +1681,8 @@ def _shared_fields_tag(config, primary_mask=None) -> str:
         ident["ice_conc"] = str(primary_mask[1])
         if config.mesh.type == "healpix":
             ident["ice_no_zero"] = 1
+    if ice_thick is not None:
+        ident["ice_thick"] = str(ice_thick)
     # Identity of what is READ, not just where: a store rewritten at the
     # same path, a changed file set in a data directory, or a new engine
     # must get a fresh namespace (review 2026-09-22, F08).  Stat-based —
@@ -1688,22 +1715,38 @@ def _shared_fields_tag(config, primary_mask=None) -> str:
     return hashlib.sha1(payload.encode()).hexdigest()[:16]
 
 
+def _primary_thick(modules) -> Optional[str]:
+    """The thickness or volume variable of a pure-ice run's ``conc_at`` requirement (the
+    run's ice source on the primary stream), None without one."""
+    src = getattr(modules, "ice_source", None) if modules is not None else None
+    if src is None or src.kind != "primary":
+        return None
+    return src.thick
+
+
+#: the post_step inputs every pure-ice step passes (the end flag and the thickness only
+#: when a kernel reads them)
+_PURE_ICE_INPUTS = frozenset(("ice_conc", "ice_conc_ok", "ice_conc0", "ice_conc0_ok",
+                              "ice_speed", "ice_all_masked", "ice_outside", "coastal"))
+
+
 # The stat-based identity of an input path lives in kelp.resume (light, no
 # tracking import: `kelp info` and the statistics compatibility record use it);
 # the old name stays for callers of this module.
 from .resume import path_fingerprint as _path_fingerprint  # noqa: E402
 
 
-def _open_shared_cache(config, primary_mask=None):
+def _open_shared_cache(config, primary_mask=None, ice_thick=None):
     """The node-shared snapshot cache of a run (``numerics.shared_fields_dir``),
     or None when the key is unset or the cache cannot open.  ``primary_mask``
-    as in :func:`_shared_fields_tag`."""
+    and ``ice_thick`` as in :func:`_shared_fields_tag`."""
     shared_dir = getattr(config.numerics, "shared_fields_dir", None)
     if not shared_dir:
         return None
     try:
         from .core.shared_fields import SharedFieldCache
-        return SharedFieldCache(shared_dir, _shared_fields_tag(config, primary_mask))
+        return SharedFieldCache(shared_dir, _shared_fields_tag(config, primary_mask,
+                                                              ice_thick))
     except Exception as exc:
         warnings.warn(f"shared_fields disabled: {exc!r} — local reads.",
                       RuntimeWarning)
@@ -3017,7 +3060,9 @@ def _run_single_realization(
                        expiry=max_age_steps is not None,
                        primary_mask=(modules.primary_mask if modules is not None else None),
                        velocity_writers=(tuple(getattr(modules, "velocity_writers", ()))
-                                         if modules is not None else ()))
+                                         if modules is not None else ()),
+                       lock_writer=(getattr(modules, "lock_writer", None)
+                                    if modules is not None else None))
     # the step function is wrapped only when the modules declare SURFACED
     wrap_mobile = int(ParticleStatus.SURFACED) in module_statuses
     # the standalone statistics restart: refused or required before the
@@ -3245,8 +3290,10 @@ def _run_single_realization(
     if beach_enabled:
         stats_only.discard(beach_cfg.dry_mask_var)
     if getattr(modules, "primary_mask", None) is not None:
-        # the ice step reads the concentration from the payload
+        # the ice step reads the concentration (and a thickness) from the payload
         stats_only.discard(modules.primary_mask[1])
+        if _primary_thick(modules) is not None:
+            stats_only.discard(_primary_thick(modules))
 
     # Temporal interpolation setup — file_dt is not required, file_times suffice.
     # Requested interpolation WITHOUT a physical axis is an error: the old
@@ -3326,9 +3373,11 @@ def _run_single_realization(
     if ice_decision is not None:
         from .numerics.ice_drift import IceStepArgs
         from .core.mesh import build_boundary_info
-        ice_args = IceStepArgs.make(init_state.n_particles, ice_decision.conc_var,
-                                    ice_decision.floor, ice_decision.scale,
-                                    discrete=not use_tinterp)
+        _thick = _primary_thick(modules)
+        ice_args = IceStepArgs.make(
+            init_state.n_particles, ice_decision.conc_var, ice_decision.floor,
+            ice_decision.scale, discrete=not use_tinterp, thick_name=_thick,
+            thick_is_volume=(_thick is not None and modules.ice_source.thick_is_volume))
         # the coastal flags of the post-step evaluation, built once
         build_boundary_info(mesh)
         from .readers import _READERS
@@ -3336,7 +3385,8 @@ def _run_single_realization(
             from .readers.healpix import IceReadArgs
             ice_read_kwargs = {"ice": IceReadArgs(conc_var=ice_decision.conc_var,
                                                   floor=ice_decision.floor,
-                                                  scale=ice_decision.scale)}
+                                                  scale=ice_decision.scale,
+                                                  thick_var=_primary_thick(modules))}
     # auxiliary streams (data.aux_streams): their reads share the primary's
     # single background reader (one queue), so reader calls never overlap
     _stream_queue = _ReadQueue() if aux_streams else None
@@ -3356,11 +3406,17 @@ def _run_single_realization(
     if aux_streams:
         from .engine.streams import STAGE_C, stream_band
         _stream_c = STAGE_C.get(numerics.integrator, (0.0,))
+        _src = getattr(modules, "ice_source", None) if modules is not None else None
         for _plan in aux_streams.values():
+            _ice = None
+            if (_src is not None and _src.kind == "stream" and _src.stream == _plan.axis.name
+                    and _plan.ice is not None):
+                _ice = (_src.conc, _src.thick, _plan.ice.scale, _src.floor)
             _sc = _StreamCache(_plan, get_reader(_plan.spec.reader), _plan.ds, mesh, mode,
                                band=stream_band(dt),
                                background=(vel_cache._depth if vel_cache._background else 0),
-                               queue=_stream_queue, budget=budget, stop_flag=stop_flag)
+                               queue=_stream_queue, budget=budget, stop_flag=stop_flag,
+                               ice=_ice)
             _resources.callback(_sc.close)
             stream_caches.append(_sc)
     # a NetCDF file written by the loop (a trajectory record, a checkpoint)
@@ -3432,6 +3488,13 @@ def _run_single_realization(
         # the epoch of the forcing axis: the calendar inputs of a post_step kernel
         post_step = make_post_step(modules, mesh, numerics, generated_folder,
                                    epoch=time_axis_epoch(ds))
+    # Stage 7b, the post_resolve kernels of the modules: after the resolver, before
+    # the clock advance, the statistics and the record (None without such a kernel:
+    # the loop is unchanged)
+    resolve_step = None
+    if module_plan is not None and getattr(module_plan, "resolve", None) is not None:
+        from .engine.column import make_resolve_step
+        resolve_step = make_resolve_step(modules, mesh, numerics, generated_folder)
     # Stage 2 of the step (after activation, expiry and the init pass, before
     # the integrator): the passive stream samples at the step start and the
     # update_state kernels; neither exists without them (the loop is unchanged)
@@ -3461,7 +3524,25 @@ def _run_single_realization(
         add_drivers = make_add_drivers(modules, generated_folder)
     terms_setup = None
     family_log = _FamilyLog()
-    if add_drivers:
+    # the run's ice source on an auxiliary stream: the end-of-step evaluation of the
+    # post_step kernels reads it (None for every other run: the loop is unchanged)
+    ice_stream = None
+    _isrc = getattr(modules, "ice_source", None) if modules is not None else None
+    if _isrc is not None and _isrc.kind == "stream" and aux_streams:
+        from .core.mesh import build_boundary_info
+        build_boundary_info(mesh)
+        ice_stream = (_isrc, aux_streams[_isrc.stream])
+    # The velocity lock (a velocity_lock kernel): the lock of every particle from the
+    # step-start state, then the ice velocity of the locked ones at every stage (the
+    # generic RK driver); nothing of it exists without such a kernel
+    lock_step = None
+    if module_plan is not None and getattr(module_plan, "lock", None) is not None:
+        from .engine.column import make_lock_step
+        lock_step = make_lock_step(modules, generated_folder)
+        if ice_stream is None:
+            raise ValueError("modules: a velocity_lock kernel needs the ice velocity of a "
+                             "masked_uv field requirement on an auxiliary stream")
+    if add_drivers or lock_step is not None:
         terms_setup = _velocity_terms_setup(add_drivers, stream_caches, numerics.integrator)
 
     # Copy initial state
@@ -3671,6 +3752,9 @@ def _run_single_realization(
             # u and v are finite in the records of the steps that move it)
             surfaced_moves = column_step is not None or (
                 post_step is not None and int(ParticleStatus.SURFACED) in post_step.statuses)
+            # or a module gives SURFACED as the initial status (status.initial)
+            surfaced_moves = surfaced_moves or int(ParticleStatus.SURFACED) in {
+                s for s, _r in getattr(modules, "initial", ())}
             writer.declare_statuses(declared_codes(max_age_steps is not None, module_statuses).statuses,
                                     surfaced_moves=surfaced_moves)
         if modules is not None:
@@ -3783,6 +3867,13 @@ def _run_single_realization(
         # bookkeeping so a checkpoint→resume run reproduces the
         # continuous run bit-for-bit (the counter-RNG keying rule).
         global_step_i = start_step_i + step_i
+        # The baseline of the post_resolve kernels: the resolved pair of the
+        # previous step (a resumed run's first step: the checkpointed pair), taken
+        # before the release and the expiry of either branch (references: both
+        # return new arrays)
+        if resolve_step is not None:
+            status_base = state.status
+            reason_base = state.failure_reason
 
         # -- Delayed release (TODO 2.5): activate particles whose release step
         #    has arrived (NOT_RELEASED -> ALIVE) BEFORE the step, so they advect
@@ -4058,9 +4149,9 @@ def _run_single_realization(
         # reference: the integrators and the beaching hook return new
         # arrays, as ``prev_status`` above relies on).
         status_after_activation = state.status
-        # ... and its reason, read by the post_step kernels (a reference, as
-        # the status: every later stage returns a new reason array)
-        if post_step is not None:
+        # ... and its reason, read by the post_step and post_resolve kernels (a
+        # reference, as the status: every later stage returns a new reason array)
+        if post_step is not None or resolve_step is not None or lock_step is not None:
             reason_after_activation = state.failure_reason
         # Stage 2: the passive samples of the step start (held over the step,
         # read by update_state, every column sub-step and post_step), then the
@@ -4136,6 +4227,25 @@ def _run_single_realization(
         if ice_args is not None:
             # the pure-ice step (numerics.ice_drift), scratch zeroed every step
             _sig_kw["ice"] = ice_args
+        lock_terms = None
+        if lock_step is not None:
+            # the velocity lock of this step: from the real step-start pair (after
+            # activation, expiry and Stage 2), on the ice stream's records of the step
+            from .engine.primary_ice import ice_stream_records
+            from .engine.streams import stream_band
+            from .numerics.ice_drift import LockTerms
+            _lk_alpha, _lk_kh = lock_step.run(
+                state, status_after_activation, reason_after_activation, t=_step_start(),
+                g=global_step_i, dt=dt, time_dir=direction, real_id=realization_id,
+                particle_offset=particle_offset)
+            _lsrc, _lplan = ice_stream
+            lock_terms = LockTerms(
+                alpha=_lk_alpha, kh_scale=_lk_kh,
+                records=ice_stream_records(
+                    stream_step_records[_lplan.axis.name], _lplan.axis.seconds, _lsrc,
+                    _lplan.ice.scale, stream_band(dt)),
+                all_masked=np.zeros(state.n_particles, dtype=np.uint8),
+                time_dir=float(time_dir))
         if terms_setup is not None:
             # the velocity terms of this step: the stage clock of the step start and
             # step_len, the step's stream records, the held Stage-2 samples, the
@@ -4144,7 +4254,7 @@ def _run_single_realization(
                 terms_setup, state, t_start=_step_start(), g=global_step_i, dt=dt,
                 records=stream_step_records, samples=step_samples, mesh=mesh,
                 sample_interp=sample_interp,
-                on_family=family_log.at(global_step_i))
+                on_family=family_log.at(global_step_i), lock=lock_terms)
         _step_call = _step_mobile if wrap_mobile else _step_direct
         state = _step_call(
             step_fn, state, vel, mesh, step_len, time_dir, layer=0, **_sig_kw,
@@ -4201,10 +4311,11 @@ def _run_single_realization(
         # The post_step kernels of the modules: one proposal each, for the
         # particles the resolver does not ignore, at the folded position
         # (and the properties they write, put into the state before the resolver)
-        if post_step is not None:
+        if post_step is not None or resolve_step is not None:
             # a pure-ice run: the concentration, the ice speed and the coastal
             # flag at the post-hook position and the step end, with the step's
-            # scratch (the eight pure-ice inputs of the kernels)
+            # scratch (the pure-ice inputs of the post_step and post_resolve
+            # kernels; zero with the validity 0 where the evaluation did not run)
             ice_in = None
             if ice_args is not None:
                 from .engine.primary_ice import ice_inputs, post_eval
@@ -4225,6 +4336,28 @@ def _run_single_realization(
                 ice_in = ice_inputs(post_eval(
                     state, mesh, *end_fields, step_len, time_dir, ice_args,
                     ~np.isin(state.status, _IGNORE_PROPOSALS)), ice_args)
+                # the eight pure-ice inputs always; the end flag and the thickness
+                # only where a kernel reads them
+                _read = set(post_step.ice_names if post_step is not None else ())
+                _read |= set(resolve_step.ice_names if resolve_step is not None else ())
+                ice_in = {k: v for k, v in ice_in.items() if k in _PURE_ICE_INPUTS or k in _read}
+            elif ice_stream is not None:
+                # the ice on a stream: its records of this step at the step end
+                from .engine.primary_ice import ice_stream_records, stream_ice_inputs
+                from .engine.streams import stream_band
+                _src, _iplan = ice_stream
+                if lock_terms is not None:
+                    _recs = lock_terms.records
+                else:
+                    _recs = ice_stream_records(
+                        stream_step_records[_iplan.axis.name], _iplan.axis.seconds, _src,
+                        _iplan.ice.scale, stream_band(dt))
+                # the all-masked flag of the step's lock (zeros without a lock)
+                ice_in = stream_ice_inputs(
+                    state, mesh, _recs, _step_start() + direction * step_len, time_dir,
+                    ~np.isin(state.status, _IGNORE_PROPOSALS),
+                    all_masked=None if lock_terms is None else lock_terms.all_masked)
+        if post_step is not None:
             post_proposals, post_writes = post_step.step(
                 state, status_after_activation, reason_after_activation, vel=vel,
                 vel_next=vel_next, dt_to_next=dt_to_next, recon=recon, step_len=step_len,
@@ -4240,6 +4373,17 @@ def _run_single_realization(
         # and the post_step kernels' are the proposals (none without them:
         # the same state comes back).
         state = resolve_state(state, status_after_activation, module_proposals)
+        # Stage 7b: the post_resolve kernels book the step from the baseline, the
+        # step-start pair and the resolved pair; their writes go into the state
+        # before the clock advance, the statistics and the record
+        if resolve_step is not None:
+            resolve_writes = resolve_step.run(
+                state, status_base, reason_base, status_after_activation,
+                reason_after_activation, t_end=_step_start() + direction * step_len,
+                g=global_step_i, dt=dt, time_dir=direction, real_id=realization_id,
+                particle_offset=particle_offset, ice=ice_in)
+            if resolve_writes:
+                state = state.with_extras(**resolve_writes)
         _t_beach_end = _time.perf_counter() if verbose else 0.0
 
         # Advance simulation time (temporal interp path)
@@ -4566,6 +4710,16 @@ def _run_single_realization(
         _az_line = column_step.summary_line()
         if _az_line is not None:
             print(_az_line)
+    # the leg's line of each module with a leg_summary method, from the live
+    # arrays of its properties (every particle, whatever the records keep)
+    if modules is not None:
+        for _m in modules.modules:
+            _leg_summary = getattr(_m.module, "leg_summary", None)
+            if _leg_summary is None:
+                continue
+            _text = _leg_summary({p.name: state.extras[p.name] for p in _m.properties})
+            if _text is not None:
+                print(_text)
 
     # Time-aware downgrade summary
     if _downgrade_count > 0 and verbose and _is_multistage:
@@ -5283,14 +5437,16 @@ def _az_records(vel, bracket, file_idx):
 def _drawing_modules(modules, *, column_runs: bool = False) -> list:
     """The resolved modules (``modules.modules``, run order) that draw random
     numbers in this run: random streams and an ``init_particles``, a
-    ``post_step`` or an ``update_state`` kernel (not of a module frozen in this
-    backward run), or a ``vertical_velocity`` kernel when the column step runs
-    (``column_runs``); empty without modules."""
+    ``post_step``, a ``post_resolve`` or an ``update_state`` kernel (the last
+    not of a module frozen in this backward run), or a ``vertical_velocity``
+    kernel when the column step runs (``column_runs``); empty without
+    modules."""
     if modules is None:
         return []
     frozen = set(getattr(modules, "frozen_backward", ()) or ())
     return [m for m in modules.modules
-            if m.rng_streams and any(spec.hook in ("init_particles", "post_step")
+            if m.rng_streams and any(spec.hook in ("init_particles", "post_step",
+                                                   "post_resolve")
                                      or (spec.hook == "update_state" and m.name not in frozen)
                                      or (column_runs and spec.hook == "vertical_velocity")
                                      for spec in m.kernels)]
@@ -5330,9 +5486,11 @@ def _draws_random_numbers(numerics, modules=None, *, column_runs: bool = False) 
     (horizontal or vertical), stochastic stranding / resuspension, or a
     physics module with random streams (``modules``, the resolved modules)
     and a kernel that runs in this run: an ``init_particles`` kernel, a
-    ``post_step`` kernel (it runs in every step of the 3-D runs it is
-    allowed in), or a ``vertical_velocity`` kernel when the column step runs
-    (``column_runs``).  A module that only declares streams draws nothing."""
+    ``post_step`` or ``post_resolve`` kernel (they run in every step of the
+    runs they are allowed in), an ``update_state`` kernel of a module not
+    frozen in this backward run, or a ``vertical_velocity`` kernel when the
+    column step runs (``column_runs``).  A module that only declares streams
+    draws nothing."""
     if _drawing_modules(modules, column_runs=column_runs):
         return True
     diff = getattr(numerics, "diffusion", None)
@@ -5419,7 +5577,8 @@ def _preflight_run_modules(config, mesh, reader, ds, run_modules, *, init_state,
             if run_modules.primary_mask is not None and config.mesh.type == "healpix":
                 from .readers.healpix import IceReadArgs
                 d = decision_of(start, starts.index(start))
-                kw["ice"] = IceReadArgs(conc_var=d.conc_var, floor=d.floor, scale=d.scale)
+                kw["ice"] = IceReadArgs(conc_var=d.conc_var, floor=d.floor, scale=d.scale,
+                                        thick_var=_primary_thick(run_modules))
             return reader.read_velocities(ds, idx0, mesh, config.mode,
                                           diffusion=config.numerics.diffusion, **kw)
 
@@ -5602,7 +5761,8 @@ def _build_run_statistics(config, mesh, ds, *, output_path, checkpoint_freq, ini
         declared=_stats_config.declared_of(config),
         expiry=getattr(config.time, "max_age_days", None) is not None,
         primary_mask=_stats_config.primary_mask_of(config),
-        velocity_writers=_stats_config.velocity_writers_of(config))
+        velocity_writers=_stats_config.velocity_writers_of(config),
+        lock_writer=_stats_config.lock_writer_of(config))
     cap = float(stats.max_memory_gb) * 2 ** 30
     stage1 = _stats_config.inputs_estimate(stats)
     need = sum(v for _, v in stage1)
@@ -5908,7 +6068,9 @@ def _run_tracking(config, verbose, output_path, checkpoint_freq, temporal_interp
                        primary_mask=(run_modules.primary_mask if run_modules is not None
                                      else None),
                        velocity_writers=(run_modules.velocity_writers if run_modules is not None
-                                         else ()))
+                                         else ()),
+                       lock_writer=(run_modules.lock_writer if run_modules is not None
+                                    else None))
 
     # -- Resume mode (kelp.resume): one realization, a destination, the
     # budget clock from here, and a complete run found before the mesh --
@@ -6039,7 +6201,11 @@ def _run_tracking(config, verbose, output_path, checkpoint_freq, temporal_interp
     # rule on HEALPix, kept in every step's payload
     primary_mask = run_modules.primary_mask if run_modules is not None else None
     conc_vars = (str(primary_mask[1]),) if primary_mask is not None else ()
-    open_water = open_water_kwargs(config.mesh.type, primary_mask)
+    # the thickness or volume of a conc_at requirement joins the concentration
+    primary_thick = _primary_thick(run_modules)
+    if primary_mask is not None and primary_thick is not None:
+        conc_vars += (str(primary_thick),)
+    open_water = open_water_kwargs(config.mesh.type, primary_mask, thick=primary_thick)
     ds = _open_run_dataset(reader, mesh, config, verbose, extra_vars=conc_vars)
     resources.callback(ds.close)
     # the reader's optional mesh-relative dataset hook, before anything
@@ -6470,7 +6636,9 @@ def _run_tracking(config, verbose, output_path, checkpoint_freq, temporal_interp
     # trajectories (not in user_sample_vars).  The bytes of one snapshot of
     # each go to the statistics' memory estimate (the run holds two).
     stats_added = _added_read_vars(config)
-    shared_cache = _open_shared_cache(config, primary_mask)
+    shared_cache = _open_shared_cache(
+        config, primary_mask,
+        **({"ice_thick": primary_thick} if primary_thick is not None else {}))
     if shared_cache is not None:
         resources.callback(shared_cache.close)
     variable_bytes = {}

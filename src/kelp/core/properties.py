@@ -88,7 +88,11 @@ class PropertySpec:
         ``True`` (default): checkpointed and continued after a restart.
         ``False``: not in the embedded checkpoint or the standalone restart;
         the property starts at ``initial`` after a restart.  Needs
-        ``scope="record"`` and ``to_write=True``.
+        ``scope="record"``; written to the output (``to_write=True``) it has
+        one writer, the module's ``update_state`` kernel; not written, it is
+        the value of one step that the module's ``post_step`` kernel writes
+        and its ``post_resolve`` kernel reads (the module registry checks
+        both patterns).
     """
     name: str
     dtype: str
@@ -259,7 +263,7 @@ def check_property_specs(specs: Iterable[PropertySpec]) -> Tuple[PropertySpec, .
     value given twice or outside the dtype's range, a flag meaning not
     matching ``[a-z0-9_]+``; a ``comment`` that is not a str or None; a
     ``restart`` that is not a bool; ``restart=False`` without scope
-    ``"record"`` and ``to_write``; on an integer property written per record,
+    ``"record"``; on an integer property written per record,
     an ``initial`` value or a flag value equal to the dtype's fill
     (:data:`NC_FILL`).
     """
@@ -300,7 +304,7 @@ def check_property_specs(specs: Iterable[PropertySpec]) -> Tuple[PropertySpec, .
                              "per trajectory written to the output)")
         if not isinstance(spec.restart, (bool, np.bool_)):
             raise ValueError(f"{where}: restart {spec.restart!r}; valid: True or False")
-        if not spec.restart and (spec.scope != "record" or not spec.to_write):
+        if not spec.restart and spec.scope != "record":
             raise ValueError(f"{where}: restart=False needs scope 'record' and to_write=True (a "
                              "value per record, not continued after a restart)")
         if _record_integer(spec) and int(spec.initial) == fill_value(spec):

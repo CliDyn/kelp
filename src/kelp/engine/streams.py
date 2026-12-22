@@ -41,7 +41,7 @@ from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 import numpy as np
 
 __all__ = [
-    "PlacedAxis", "STAGE_C", "StreamClock", "StreamPlan", "calendar_class", "cadence_range",
+    "PlacedAxis", "STAGE_C", "StreamClock", "StreamIce", "StreamPlan", "calendar_class", "cadence_range",
     "check_cadence", "check_coverage", "check_mean_stamps", "info_lines", "place_stream",
     "planned_sample_times", "planned_steps", "records_bound", "resolve_streams",
     "sample_offsets", "stage_ages", "stage_times", "stream_attributes", "stream_band",
@@ -692,6 +692,39 @@ class StreamClock:
     n_steps: int
 
 
+@dataclass(frozen=True)
+class StreamIce:
+    """The ice of a stream holding a ``masked_uv`` requirement: the units of
+    its concentration role, decided from the values
+    (:func:`kelp.engine.primary_ice.stream_units`).
+
+    Attributes
+    ----------
+    role : str
+        The concentration role.
+    scale : float
+        1.0 for a fraction, 0.01 for percent.
+    units_text : str
+        The decision in words (the ``ice_conc_units_decision`` attribute; the file
+        named by its base name, as in the ``aux_stream_<name>`` attributes).
+    units_warning : str or None
+        The warning when the variable's ``units`` attribute disagrees with the
+        values.
+    units_attribute : str or None
+        The variable's ``units`` attribute, None when it has none.
+    """
+    role: str
+    scale: float
+    units_text: str
+    units_warning: Optional[str]
+    units_attribute: Optional[str]
+
+    @property
+    def units_word(self) -> str:
+        """``"fraction"`` or ``"percent"``."""
+        return "fraction" if self.scale == 1.0 else "percent"
+
+
 @dataclass(frozen=True, eq=False)
 class StreamPlan:
     """One stream of a run, checked before any output.
@@ -720,6 +753,9 @@ class StreamPlan:
         The coverage verdict printed by ``kelp info``.
     warnings : tuple of str
         The stream's warnings (units, regularity, cadence).
+    ice : StreamIce or None
+        The concentration's units decision of a stream holding a
+        ``masked_uv`` requirement; None otherwise.
     """
     axis: PlacedAxis
     grid: Any
@@ -733,6 +769,7 @@ class StreamPlan:
     has_depth: Mapping[str, bool] = field(default_factory=dict)
     coverage: str = ""
     warnings: Tuple[str, ...] = ()
+    ice: Optional[StreamIce] = None
 
 
 def _roles(fields) -> List[Tuple[str, Any]]:
@@ -943,11 +980,14 @@ def resolve_streams(config, mesh, resolved, ds_primary, *, starts,
                      for r in units}
 
         plan_end = any(f.evaluator == "masked_uv" for f in fields)
-        passive = any(f.kind == "passive_step" for f in fields)
+        # a conc_at field is evaluated by the core at the step end: no step-start time
+        passive = any(f.kind == "passive_step" and f.evaluator is None for f in fields)
         active = any(f.kind == "active_stage" for f in fields)
         steps_list: List[np.ndarray] = []
         coverage = "not checked (kelp info needs numerics.dt and the step count)"
         first_record = 0
+        # the records every realization reads (the units scan of an ice concentration)
+        read_records: List[np.ndarray] = []
         if clock is not None:
             band = stream_band(clock.dt)
             c = STAGE_C.get(clock.integrator, (0.0,))
@@ -982,6 +1022,7 @@ def resolve_streams(config, mesh, resolved, ds_primary, *, starts,
                     if text is not None and text not in notes:
                         notes.append(text)
                 rng = cadence_range(axis, times, band, mean=spec.time_averaging == "mean")
+                read_records.append(cadence_range(axis, times, band, mean=False))
                 if k == 0:
                     first_record = int(rng[0])
                 for f in fields:
@@ -1019,26 +1060,62 @@ def resolve_streams(config, mesh, resolved, ds_primary, *, starts,
                                                   config.mode)
                     except ValueError as exc:
                         raise ValueError(f"{where}: {exc}") from None
+        ice = None
+        masked = [f for f in fields if f.evaluator == "masked_uv" and f.north is None]
+        if masked:
+            ice = _ice_units(name, reader, ds, grid, config.mode, svars, names_of,
+                             masked[0], read_records, clock, int(axis.seconds.size))
+            if ice.units_warning is not None and ice.units_warning not in notes:
+                notes.append(ice.units_warning)
         if warn:
             for text in notes:
                 warnings.warn(text, UserWarning, stacklevel=2)
         plans[name] = StreamPlan(
             axis=axis, grid=grid, fields=fields, resident_records=int(resident[0]),
             resident_bytes=int(resident[1]), plan_end=plan_end, spec=spec_run, ds=ds,
-            units=units, has_depth=depth, coverage=coverage, warnings=tuple(notes))
+            units=units, has_depth=depth, coverage=coverage, warnings=tuple(notes), ice=ice)
     return plans
 
 
+def _ice_units(name, reader, ds, grid, mode_cfg, svars, names_of, field, read_records,
+               clock, n_records: int) -> StreamIce:
+    """The units decision of the concentration role of a stream's ``masked_uv`` field
+    (:func:`kelp.engine.primary_ice.stream_units`): over the union of every
+    realization's records in travel order, or every record of the stream forward
+    without a clock; refusals name the stream and the role."""
+    from .primary_ice import stream_units
+    role = field.role
+    v = names_of[role]
+    source = svars[v.names[0]]
+    if clock is None or not read_records:
+        indices = np.arange(n_records, dtype=np.int64)
+        direction = 1
+    else:
+        indices = np.unique(np.concatenate(read_records)).astype(np.int64)
+        direction = 1 if clock.direction >= 0 else -1
+        if direction < 0:
+            indices = indices[::-1]
+    try:
+        return stream_units(reader, ds, grid, mode_cfg, source, role, indices,
+                            direction=direction, names=tuple(v.names), level=field.level)
+    except ValueError as exc:
+        raise ValueError(f"{_prefix(name)}: variables.{role}: {exc}") from None
+
+
 def stream_field_infos(plans: Mapping[str, StreamPlan]) -> Mapping[Tuple[str, str], Any]:
-    """``{(stream, role): StreamFieldInfo}`` of every role the run reads (read-only)."""
+    """``{(stream, role): StreamFieldInfo}`` of every role the run reads (read-only);
+    ``ice_units`` (``"fraction"`` / ``"percent"``) on the concentration role of a
+    ``masked_uv`` requirement."""
     from ..api.preflight import StreamFieldInfo
     out = {}
     for name, plan in plans.items():
         names_of = {v.role: v.names for v in plan.spec.variables}
         for role, units in plan.units.items():
+            ice = plan.ice
             out[(name, role)] = StreamFieldInfo(
                 stream=name, role=role, source_names=tuple(names_of[role]), units=units,
-                has_depth=bool(plan.has_depth.get(role, False)))
+                has_depth=bool(plan.has_depth.get(role, False)),
+                ice_units=(ice.units_word if ice is not None and ice.role == role else None))
     return MappingProxyType(out)
 
 
@@ -1058,7 +1135,9 @@ def stream_attributes(plans: Mapping[str, StreamPlan]) -> Dict[str, str]:
     its file name — a glob to its base name as written — so shards and resumed legs
     whose data sit in another folder compare equal, while the names keep the
     provenance) and ``aux_stream_<name>_time``
-    (``"<clock>; <first> .. <last>; <interval>"``)."""
+    (``"<clock>; <first> .. <last>; <interval>"``); for a stream holding a ``masked_uv``
+    requirement also ``ice_conc_units_decision`` and, when its concentration variable
+    has a ``units`` attribute, ``ice_conc_units_attribute``."""
     out: Dict[str, str] = {}
     for name, plan in plans.items():
         canonical = dict(plan.spec.canonical())
@@ -1068,6 +1147,11 @@ def stream_attributes(plans: Mapping[str, StreamPlan]) -> Dict[str, str]:
         T = plan.axis.seconds
         out[f"aux_stream_{name}_time"] = (f"{plan.axis.clock_text}; {plan.axis.iso(T[0])} .. "
                                           f"{plan.axis.iso(T[-1])}; {_intervals_text(plan.axis)}")
+        if plan.ice is not None:
+            # the units decision of the ice concentration, under the core's names
+            out["ice_conc_units_decision"] = str(plan.ice.units_text)
+            if plan.ice.units_attribute is not None:
+                out["ice_conc_units_attribute"] = str(plan.ice.units_attribute)
     return out
 
 

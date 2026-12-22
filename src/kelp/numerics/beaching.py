@@ -25,6 +25,13 @@ inlined callee.  A change of the hash therefore needs a cache-bust line in
 this module too (as ``diffusion.py`` carries one for the callees its own
 kernels inline).
 
+A ``SURFACED`` particle whose reason is ``StatusReason.FROZEN_IN`` (frozen
+into the sea ice) is left out of the coastal set of the criteria
+(:func:`coastal_set`): the depth, coastal-element and stochastic criteria
+never beach it; a failed step can still strand it (the tracking layer's
+``on_failure`` remap).  Without that reason in a run the set is
+``COASTAL_STATUSES`` itself.
+
 A ``BEACHED`` particle whose reason is ``StatusReason.LANDFAST`` (tracked
 reasons only) is left out of the whole resuspension block: it never
 resuspends and its wet-step counter is 0.  No part of this version sets
@@ -150,6 +157,19 @@ class BeachRunConfig(NamedTuple):
     pid_offset: int = 0                 # global index of particle 0 (shards)
 
 
+def coastal_set(status: np.ndarray, reason: Optional[np.ndarray]) -> np.ndarray:
+    """The particles the beaching criteria apply to: ``COASTAL_STATUSES`` (ALIVE and
+    SURFACED) without a ``SURFACED`` particle whose reason is ``FROZEN_IN`` (ice holds it
+    off the coast).  ``reason`` None (reasons not tracked): ``COASTAL_STATUSES`` alone."""
+    out = in_set(status, COASTAL_STATUSES)
+    if reason is None:
+        return out
+    frozen = (status == ParticleStatus.SURFACED) & (reason == StatusReason.FROZEN_IN)
+    if frozen.any():
+        out = out & ~frozen
+    return out
+
+
 def evaluate_beaching(state, mesh, vel, args: BeachingStepArgs, *,
                       dry_mask: Optional[np.ndarray] = None,
                       elem_is_coastal: Optional[np.ndarray] = None,
@@ -159,15 +179,15 @@ def evaluate_beaching(state, mesh, vel, args: BeachingStepArgs, *,
 
     Returns ``(to_beach, to_release, wet_streak_updated)``; the caller
     applies status transitions.  The criteria (depth, coastal element,
-    stochastic) apply to the coastal set (``COASTAL_STATUSES``: ALIVE and
-    SURFACED, the stochastic draw of each keyed by its own index), so
+    stochastic) apply to the coastal set (:func:`coastal_set`: ALIVE and
+    SURFACED but not frozen in, the stochastic draw of each keyed by its own index), so
     ``to_beach`` holds only particles of that set; SETTLED and RETIRED
     particles never beach.  ``wet_streak`` counts consecutive wet steps for
     BEACHED particles (int32, carried by the tracking loop; zeros when
     None).
     """
     P = state.lon.shape[0]
-    alive = in_set(state.status, COASTAL_STATUSES)       # the coastal set: ALIVE and SURFACED
+    alive = coastal_set(state.status, state.failure_reason)   # ALIVE, SURFACED not frozen in
     beached = state.status == ParticleStatus.BEACHED
     nn = state.nearest_node
     valid_nn = nn >= 0
@@ -243,7 +263,7 @@ def evaluate_beaching(state, mesh, vel, args: BeachingStepArgs, *,
     return to_beach, to_release, wet_streak
 
 
-__all__ = ["BeachingStepArgs", "BeachRunConfig", "evaluate_beaching",
+__all__ = ["BeachingStepArgs", "BeachRunConfig", "coastal_set", "evaluate_beaching",
            "COMP_BEACH", "COMP_RESUSP", "_u01", "_bernoulli_draws",
            "RESUSP_NEVER", "RESUSP_AUTO", "RESUSP_STOCH", "RESUSP_BOTH",
            "_RESUSP_CODES"]

@@ -147,14 +147,16 @@ class FlowSampler:
     ------
     ValueError
         A configuration whose modules mask the primary velocity (pure ice,
-        ``ResolvedModules.primary_mask``) or add velocity terms
-        (``ResolvedModules.velocity_writers``); ``numerics.dt`` missing; ``time.start_date`` missing; the time
-        coordinate cannot be decoded; every refusal a run makes before its
-        first step, with the run's functions and messages (the stamp options,
-        ``time.start_date`` off the records, the discrete cycle and ``dt``, the
-        realizations' starts and the step grid, ``time.max_age_days``,
-        ``time.release_dates``, the scalar probes, the velocity layout,
-        ``mode.uv_vertical``, the periodic windows, the beaching inputs, ...).
+        ``ResolvedModules.primary_mask``), add velocity terms
+        (``ResolvedModules.velocity_writers``) or lock the particles to the ice
+        velocity (``ResolvedModules.lock_writer``); ``numerics.dt`` missing;
+        ``time.start_date`` missing; the time coordinate cannot be decoded;
+        every refusal a run makes before its first step, with the run's
+        functions and messages (the stamp options, ``time.start_date`` off the
+        records, the discrete cycle and ``dt``, the realizations' starts and the
+        step grid, ``time.max_age_days``, ``time.release_dates``, the scalar
+        probes, the velocity layout, ``mode.uv_vertical``, the periodic
+        windows, the beaching inputs, ...).
     NotImplementedError
         The run's refusals of that kind: the options the exact C-grid does
         not support, NEMO in 3-D off the C-grid path, rk45 in 3-D or off
@@ -182,6 +184,12 @@ class FlowSampler:
                     "unmasked primary velocity, not the velocity the run moves with; not "
                     "available with pure ice in this version")
             writers = tuple(resolved.velocity_writers)
+            if writers and getattr(resolved, "lock_writer", None) is not None:
+                from .config import LOCK_VELOCITY_TEXT
+                raise ValueError(
+                    f"FlowSampler: {LOCK_VELOCITY_TEXT.format(item='u and v')} (modules: "
+                    f"{', '.join(writers)}); not available with a velocity lock in this "
+                    "version")
             if writers:
                 raise ValueError(
                     "FlowSampler: u and v are the primary velocity sample, not the particle's "

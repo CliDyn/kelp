@@ -2075,8 +2075,13 @@ class Fesom2Reader:
 
     @staticmethod
     def read_stream_record(ds: xr.Dataset, index: int, grid: "MeshGrid", names, level,
-                           mode_cfg):
+                           mode_cfg, *, open_water_ok=(), ice_guard=None):
         """One record of a FESOM2 stream as node arrays, float64.
+
+        ``open_water_ok`` and ``ice_guard`` (the ice roles of a stream holding a
+        ``masked_uv`` requirement) are accepted and change nothing: FESOM2 writes
+        its open water as values, and its read keeps the FESOM2 primary's
+        behaviour (the non-finite guard is the HEALPix reader's).
 
         Each source variable is read by :meth:`read_scalar_fields` with the
         run's mode (``layer_names``: the variables whose source axis holds

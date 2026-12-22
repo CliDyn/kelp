@@ -72,6 +72,8 @@ _SURFACED = int(ParticleStatus.SURFACED)
 _SETTLED = int(ParticleStatus.SETTLED)
 _RETIRED = int(ParticleStatus.RETIRED)
 _ICE_ABSENT = int(StatusReason.ICE_ABSENT)
+_LANDFAST = int(StatusReason.LANDFAST)
+_FROZEN_IN = int(StatusReason.FROZEN_IN)
 _NO_SEGMENT_LABELS = np.empty((0, 0), dtype=np.int32)
 
 #: The observable transitions a ``failures`` item counts, in the order of its
@@ -103,7 +105,10 @@ def failure_transitions(expiry: bool, declared: Tuple[int, ...],
     other transition, ``beached_to_retired`` when RETIRED is declared and
     ``ICE_ABSENT`` (5) is among ``reasons`` (ice melting under a beached or
     landfast particle; a run whose RETIRED comes from a boundary outcome
-    keeps the list without it).
+    keeps the list without it); after it ``beached_to_surfaced`` when
+    SURFACED is declared and both ``LANDFAST`` (9) and ``FROZEN_IN`` (11)
+    are among ``reasons`` (a landfast particle that breaks out back into
+    the drifting ice).
 
     Parameters
     ----------
@@ -136,8 +141,11 @@ def failure_transitions(expiry: bool, declared: Tuple[int, ...],
         else:
             raise ValueError(f"failure_transitions: {c} is not a module status; valid: "
                              f"{_SURFACED}, {_SETTLED}, {_RETIRED}")
-    if _RETIRED in codes and _ICE_ABSENT in {int(r) for r in reasons}:
+    held = {int(r) for r in reasons}
+    if _RETIRED in codes and _ICE_ABSENT in held:
         out.append(("beached_to_retired", _BEACHED, _RETIRED))
+    if surfaced and _LANDFAST in held and _FROZEN_IN in held:
+        out.append(("beached_to_surfaced", _BEACHED, _SURFACED))
     return tuple(out)
 
 

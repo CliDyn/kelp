@@ -43,7 +43,8 @@ from .clock import AgeBins, StatsClock
 from .config import (ItemSpec, StatisticsConfig, TrajectorySelection,
                      _check_along_path_extrema_names, _pair_item_body, added_read_vars,
                      band_label_definition, check_statuses, declared_of, derived_label_lines,
-                     derived_line, format_bytes, item_bins, memory_estimate, module_statuses,
+                     derived_line, format_bytes, item_bins, lock_writer_of, memory_estimate,
+                     module_statuses,
                      primary_mask_of, resolve_destination, run_reasons, store_format,
                      velocity_writers_of)
 from .fields import _check_int32, load_field, load_reference
@@ -2108,7 +2109,7 @@ def _check_seed_grid(seed_grid: Optional[Tuple[int, ...]],
 
 def _config_refusals(stats: StatisticsConfig, mode, numerics, ds, *, mesh=None,
                      mesh_type=None, declared=None, expiry: bool = False,
-                     primary_mask=None, velocity_writers=()) -> None:
+                     primary_mask=None, velocity_writers=(), lock_writer=None) -> None:
     """The refusals that need the configuration alone (no input is read).
 
     ``mesh`` (the run) or ``mesh_type`` (``kelp info``, which has no mesh)
@@ -2124,12 +2125,14 @@ def _config_refusals(stats: StatisticsConfig, mode, numerics, ds, *, mesh=None,
     (:func:`~kelp.statistics.config.check_pure_ice`), and with
     ``velocity_writers`` (``ResolvedModules.velocity_writers``, empty without
     velocity terms) every consumer of the horizontal velocity sample
-    (:func:`~kelp.statistics.config.horizontal_velocity_uses`).
+    (:func:`~kelp.statistics.config.horizontal_velocity_uses`), with the text
+    of a velocity lock when ``lock_writer`` (``ResolvedModules.lock_writer``)
+    is set.
     """
     from ..readers import time_axis_epoch
 
     check_statuses(stats, declared=declared, expiry=expiry, primary_mask=primary_mask,
-                   velocity_writers=velocity_writers)
+                   velocity_writers=velocity_writers, lock_writer=lock_writer)
 
     three_d = bool(getattr(mode, "Fdrift3D", False))
     if mesh is not None:
@@ -2649,7 +2652,8 @@ def build_statistics_set(config, mesh, ds, *, n_particles: int, particle_offset:
     expiry = getattr(config.time, "max_age_days", None) is not None
     _config_refusals(stats, mode, numerics, ds, mesh=mesh, declared=run_declared,
                      expiry=expiry, primary_mask=primary_mask_of(config),
-                     velocity_writers=velocity_writers_of(config))
+                     velocity_writers=velocity_writers_of(config),
+                     lock_writer=lock_writer_of(config))
     derived = _resolve_derived(stats, ds) if stats.derived else {}
     expected = _expected_particles(config, particle_offset, n_particles)
     _check_seed_grid(stats.seed_grid, expected, int(config.time.n_pulses))

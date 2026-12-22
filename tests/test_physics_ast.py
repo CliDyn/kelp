@@ -24,8 +24,8 @@ evaluate alike:
    edge values (``RULE3_INPUTS``), with ``ops.select`` replaced by a version
    that asserts it.  A domain error in an unselected branch raises in the
    Python reference before ``select`` is reached, which fails as well.
-   A ``post_step`` or ``update_state`` kernel that writes an integer property returns, for that
-   output, an integral value inside the dtype's range on every row
+   A ``post_step``, ``update_state`` or ``post_resolve`` kernel that writes an integer property
+   returns, for that output, an integral value inside the dtype's range on every row
    (``check_integer_outputs``; the driver casts it to the property's dtype as
    it casts the status and reason codes); its mask outputs are finite (the
    check above).
@@ -645,10 +645,10 @@ _INTEGER_WRITE_DTYPES = ("int32", "int8", "uint8")
 
 
 def integer_output_positions(spec, properties) -> Dict[int, str]:
-    """``{index in the returned tuple: dtype}`` of each output of the ``post_step`` or
-    ``update_state`` kernel ``spec`` that is an integer property of ``properties`` (the module's
-    ``PropertySpec``s)."""
-    if spec.hook not in ("post_step", "update_state"):
+    """``{index in the returned tuple: dtype}`` of each output of the ``post_step``,
+    ``update_state`` or ``post_resolve`` kernel ``spec`` that is an integer property of
+    ``properties`` (the module's ``PropertySpec``s)."""
+    if spec.hook not in ("post_step", "update_state", "post_resolve"):
         return {}
     dtypes = {p.name: p.dtype for p in properties}
     return {i: dtypes[o] for i, o in enumerate(spec.outputs)
@@ -888,6 +888,109 @@ def _sea_ice_rows() -> List[Tuple[Any, ...]]:
     return rows
 
 
+#: the last double below x (one ulp)
+def _below(x: float) -> float:
+    return math.nextafter(x, -math.inf)
+
+
+#: the last count an int32 property takes one more step from
+_COUNT_TOP = 2.0 ** 31 - 2.0
+
+
+def _two_state_post_rows(two_d: bool, counts: bool) -> List[Tuple[Any, ...]]:
+    """The inputs of a two-state ``post_step`` kernel: every step-start and post-hook pair (water,
+    a slick, frozen in, LANDFAST, stranded, stranded in the step, the int8 edges); the concentration
+    at ``A_in``, ``A_out``, ``conc_floor``, ``A_fast`` and one ulp below each, and not valid (0);
+    the all-masked flags of the step and of its end; the residence, streak and gate constants of
+    six runs; and cycled through them: the ice speed at ``u_fast`` and one ulp below, the coastal
+    flag, the bed depth at ``H_entrain`` and ``depth_max`` and beside them, the counters at 0,
+    inside and at the int32 top, and in 3-D the depth at ``z_entrain`` and beside it over beds
+    above and below ``z_release``."""
+    import itertools
+    codes = ((1, 0, 1, 0), (6, 3, 6, 3), (6, 11, 6, 11), (2, 9, 2, 9), (2, 0, 2, 0),
+             (6, 11, 2, 0), (1, 0, 2, 0), (7, 4, 7, 4), (-128, 127, 127, -128))
+    concs = [(x, 1.0) for a in (0.40, 0.15, 0.01, 0.85) for x in (a, _below(a))] + [(0.0, 0.0),
+                                                                                    (0.95, 1.0)]
+    masked = ((0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0))
+    # a_in a_out n_in n_out n_res_water n_res_ice h_gate h_entrain landfast u_fast a_fast n_fast
+    # n_release gate depth_max
+    consts = ((0.40, 0.15, 1.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.01, 0.85, 7.0, 1.0, 1.0, 25.0),
+              (0.40, 0.15, 3.0, 4.0, 8.0, 8.0, 1.0, 30.0, 1.0, 0.01, 0.85, 3.0, 2.0, 0.0, 25.0),
+              (0.40, 0.40, 1.0, 1.0, 1.0, 100.0, 1.0, 30.0, 1.0, 0.01, 0.85, 1.0, 1.0, 1.0, 25.0),
+              (0.40, 0.15, 1.0, 1.0, 1.0, 100.0, 0.0, 0.0, 1.0, 0.01, 0.85, 1.0, 1.0, 2.0, 25.0),
+              (0.01, 0.01, 1.0, 1.0, 1.0, 1.0, 1.0, 1e-3, 1.0, 1e-9, 0.99, 1008.0, 9.0, 2.0, 1e-3))
+    speeds = (0.0, 0.01, _below(0.01), 0.3)
+    places = ((0.0, 1000.0), (1.0, 30.0), (1.0, 25.0), (0.0, -5.0), (1.0, 0.0), (0.0, 30.5))
+    counters = ((0.0,) * 5, (2.0, 2.0, 3.0, 2.0, 1.0), (7.0, 0.0, 0.0, 6.0, 0.0),
+                (99.0, 1.0, 1.0, 0.0, 8.0), (_COUNT_TOP,) * 5)
+    deferred = ((0.0, 0.0), (5.0, 7.0), (_COUNT_TOP, _COUNT_TOP))
+    columns = ((0.0, 0.0, 4000.0), (10.0, 0.0, 12.0), (math.nextafter(10.0, 11.0), 0.0, 12.0),
+               (0.5, 0.0, 6.0), (0.0, 0.0, 0.0))
+    depths = ((10.0, 0.0), (10.0, 8.0), (0.0, 0.0))
+    rows = []
+    for n, (code, conc, am, const) in enumerate(itertools.product(codes, concs, masked, consts)):
+        row = tuple(float(c) for c in code)
+        if not two_d:
+            row += columns[n % len(columns)]
+        row += conc + (speeds[n % len(speeds)],) + am + places[n % len(places)]
+        row += counters[(n // 3) % len(counters)]
+        if counts:
+            row += deferred[n % len(deferred)]
+        row += const
+        if not two_d:
+            row += depths[n % len(depths)]
+        rows.append(row)
+    return rows
+
+
+def _two_state_book_rows(counts: bool, diag: bool, thick: bool) -> List[Tuple[Any, ...]]:
+    """The inputs of a two-state ``post_resolve`` kernel: every pair of the previous step (not
+    yet released, water, a slick, frozen in, LANDFAST, stranded) with every resolved pair
+    (terminal ones too), both initial states and the forced flag; cycled: the counters at 0,
+    inside and at the int32 top, valid and invalid samples with none and one before."""
+    import itertools
+    base = ((4, 0), (1, 0), (6, 3), (6, 11), (2, 9), (2, 0))
+    after = ((1, 0), (6, 3), (6, 11), (2, 9), (2, 0), (3, 2), (5, 0), (8, 5), (7, 4))
+    counters = ((0.0, 0.0), (3.0, 1.0), (_COUNT_TOP, _COUNT_TOP))
+    samples = ((0.9, 1.0, 0.0, -1.0), (0.0, 0.0, 21600.0, -1.0), (0.15, 1.0, 3.0e9, 0.3),
+               (0.0, 0.0, 0.0, 0.4))
+    rows = []
+    for n, (b, a, init_ice, forced) in enumerate(itertools.product(base, after, (0.0, 1.0),
+                                                                   (0.0, 1.0))):
+        res, e = counters[n % len(counters)]
+        row = (float((0, 7, _COUNT_TOP)[n % 3]),) + b + a + ((10.0, 75.0), (-180.0, -90.0))[n % 2]
+        row += (res, e)
+        if counts:
+            row += (forced,) + (counters[(n // 2) % len(counters)][1],) * 7
+        if diag:
+            conc, ok, t_in, a_min = samples[(n // 5) % len(samples)]
+            start = b if b[0] != 4 else ((6, 11) if init_ice else (1, 0))
+            row += (21600.0,) + start + (float(n % 2), conc, ok, t_in, a_min)
+        if thick:
+            row += (1.5 * ok, ok, (-1.0, 2.0)[n % 2])
+        rows.append(tuple(float(x) for x in row) + (init_ice,))
+    return rows
+
+
+def _pure_book_rows(thick: bool) -> List[Tuple[Any, ...]]:
+    """The inputs of a pure-ice ``post_resolve`` kernel: the release step and a later one, the
+    pairs a pure-ice step starts and ends with (an ice end, an exit, a stranding, LANDFAST), the
+    all-masked and outside flags, valid and invalid samples at both ends of the step."""
+    import itertools
+    pairs = ((1, 0, 1, 0), (1, 0, 8, 5), (1, 0, 3, 2), (1, 0, 2, 0), (1, 0, 2, 9), (2, 9, 2, 9),
+             (2, 9, 1, 0), (2, 0, 2, 0), (2, 0, 8, 5))
+    concs = ((0.9, 1.0, 0.8, 1.0), (0.0, 0.0, 0.8, 1.0), (0.1, 1.0, 0.0, 0.0),
+             (0.0, 0.0, 0.0, 0.0))
+    rows = []
+    for n, (pair, conc, am, out, (g, rel)) in enumerate(itertools.product(
+            pairs, concs, (0.0, 1.0), (0.0, 1.0), ((0.0, 0.0), (_COUNT_TOP, 5.0)))):
+        row = (g, rel, 600.0) + pair + (am, out) + conc + ((0.0, -1.0), (1.0e6, 0.3))[n % 2]
+        if thick:
+            row += (2.0 * conc[1], conc[1], 1.2 * conc[3], conc[3], (-1.0, 1.7)[n % 2])
+        rows.append(tuple(float(x) for x in row))
+    return rows
+
+
 def _windage_rows(form: str, relative: bool) -> List[Tuple[Any, ...]]:
     """The inputs of a windage ``velocity_add`` kernel (``form``: ``surface`` (2-D), ``taper`` or
     ``surface_only``): both time directions; depths at and above the surface, inside the taper,
@@ -997,6 +1100,17 @@ RULE3_INPUTS: Dict[str, List[Tuple[Any, ...]]] = {
     "kelp.modules.dvm.w_solar_switch": _dvm_solar_switch_rows(),
     "kelp.modules.dvm.w_isolume": _dvm_isolume_rows(),
     "kelp.modules.sea_ice.sea_ice_post": _sea_ice_rows(),
+    "kelp.modules.sea_ice.sea_ice_lock": [(float(s), float(r)) for s in (-128, 1, 2, 4, 6, 8, 127)
+                                          for r in (-128, 0, 3, 9, 11, 127)],
+    "kelp.modules.sea_ice.sea_ice_init_state": [(0.0,), (7.0,), (2.0 ** 31 - 2.0,)],
+    **{f"kelp.modules.sea_ice.sea_ice_two_state_post_{dim}{'_counts' if counts else ''}":
+       _two_state_post_rows(dim == "2d", counts) for dim in ("2d", "3d")
+       for counts in (False, True)},
+    **{f"kelp.modules.sea_ice.sea_ice_two_state_book{'_counts' if counts else ''}{tail}":
+       _two_state_book_rows(counts, bool(tail), tail == "_diag_thick")
+       for counts in (False, True) for tail in ("", "_diag", "_diag_thick")},
+    "kelp.modules.sea_ice.sea_ice_pure_book": _pure_book_rows(False),
+    "kelp.modules.sea_ice.sea_ice_pure_book_thick": _pure_book_rows(True),
     "kelp.modules.dvm.w_fixed_band": [row[:4] + b for row in _dvm_column_rows()[::4]
                                       for b in ((0.01, 0.005, 50.0, 80.0),
                                                 (1e-5, 0.3, 400.0, 400.0))],
@@ -1430,8 +1544,10 @@ def _configured_modules():
     """``(kernel module, configured module)`` of every module class whose kernels an enrolled
     physics module holds: the buoyancy module in each source and outcome pair and with
     re-entrainment, the test modules
-    in each kernel choice, the sea-ice module with LANDFAST off and on (each gate) and with the
-    year class, the windage module in every depth form, wind form and source of a 2-D and a
+    in each kernel choice, the sea-ice module with LANDFAST off and on (each gate), with the
+    year class and with the diagnostics (with and without a thickness), and in two-state mode in
+    2-D and 3-D with every choice of counts, diagnostics and thickness, LANDFAST on and the
+    initial state ice, the windage module in every depth form, wind form and source of a 2-D and a
     3-D run, the Stokes module in each profile and ``on_missing`` form of a 3-D run, in both
     forms of a 2-D run and with the wind fraction (each after its ``for_run``)."""
     from kelp.modules import buoyancy
@@ -1455,8 +1571,19 @@ def _configured_modules():
     from kelp.modules import sea_ice
     for raw in ({}, {"year_class": True}, {"landfast": True},
                 {"landfast": True, "landfast_gate": "none", "year_class": True},
-                {"landfast": True, "landfast_gate": "depth", "depth_max": 10.0, "n_fast": 3}):
+                {"landfast": True, "landfast_gate": "depth", "depth_max": 10.0, "n_fast": 3},
+                {"diagnostics": True}, {"diagnostics": True, "thickness_var": "h_ice"},
+                {"diagnostics": True, "volume_var": "m_ice", "landfast": True}):
         out.append((sea_ice, sea_ice.SeaIce.parse_config(dict({"conc_var": "a_ice"}, **raw))))
+    from kelp.api import RunShape
+    for vertical in ("2d", "z_level"):
+        for counts in (False, True):
+            for diagnostics in ({}, {"diagnostics": True},
+                                {"diagnostics": True, "thickness_source": "volume"}):
+                out.append((sea_ice, sea_ice.SeaIce.parse_config(
+                    {"mode": "two_state", "stream": "ice", "counts": counts, "landfast": counts,
+                     "initial_state": "ice" if counts else "water", **diagnostics}).for_run(
+                         RunShape(vertical))))
     from kelp.modules import dvm
     switch = {"rule": "solar_switch", "w_down": 0.01, "day_band": [100.0, 150.0],
               "night_band": [0.0, 30.0]}
@@ -1473,7 +1600,6 @@ def _configured_modules():
             out.append((dvm, dvm.DielMigration.parse_config(
                 {"rule": "isolume", "w_down": 0.01, "i_pref": 1e-3, "light": light,
                  "attenuation": attenuation})))
-    from kelp.api import RunShape
     from kelp.modules import windage
     for vertical in ("2d", "z_level"):
         for depth in (0.1, "surface_only"):
@@ -1557,18 +1683,22 @@ def test_kernel_functions_entries_checked(tmp_path):
 
 
 def test_integer_property_outputs_integral_and_in_range():
-    """Every ``post_step`` and ``update_state`` kernel of a configured module
+    """Every ``post_step``, ``update_state`` and ``post_resolve`` kernel of a configured module
     (``_configured_modules``) that writes an integer property returns, on every row of its
-    ``RULE3_INPUTS`` table, an integral value inside the property's dtype for that output.
+    ``RULE3_INPUTS`` table, an integral value inside the property's dtype for that output; kernels
+    of each of the three hooks are checked.
 
-    Mutant: a kernel returning a half-integer for such an output -> red (pinned on a fixture by
-    ``test_ast_rules_integer_outputs``)."""
+    Mutants: a kernel returning a half-integer for such an output -> red (pinned on a fixture by
+    ``test_ast_rules_integer_outputs``); a hook left out of ``integer_output_positions`` -> red."""
+    hooks = set()
     for physics, module in _configured_modules():
         for spec in module.kernels():
             positions = integer_output_positions(spec, tuple(module.properties()))
             if positions:
+                hooks.add(spec.hook)
                 key = f"{physics.__name__}.{spec.function.__name__}"
                 check_integer_outputs(spec.function, RULE3_INPUTS[key], positions)
+    assert hooks == {"post_step", "update_state", "post_resolve"}
 
 
 _INTEGER_KERNEL = """from kelp.api import ops

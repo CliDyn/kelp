@@ -31,13 +31,13 @@ def test_status_and_reason_values():
     assert [int(s) for s in ParticleStatus] == [1, 2, 3, 4, 5, 6, 7, 8]
     want = {"NONE": 0, "INTERPOLATION_FAILED": 1, "OUT_OF_BOUNDS": 2, "SURFACE_HIT": 3,
             "BOTTOM_HIT": 4, "ICE_ABSENT": 5, "MELTED": 6, "MORTALITY": 7, "TRAPPED": 8,
-            "LANDFAST": 9, "GROUNDED": 10}
+            "LANDFAST": 9, "GROUNDED": 10, "FROZEN_IN": 11}
     assert {r.name: int(r) for r in StatusReason} == want
     assert FailureReason is StatusReason
     assert FailureReason.OUT_OF_BOUNDS is StatusReason.OUT_OF_BOUNDS
     info = np.iinfo(np.int8)
     assert all(info.min <= int(r) <= info.max for r in StatusReason)
-    assert np.array([int(r) for r in StatusReason], dtype=np.int8).tolist() == list(range(11))
+    assert np.array([int(r) for r in StatusReason], dtype=np.int8).tolist() == list(range(12))
 
 
 def test_strings():
@@ -104,8 +104,8 @@ def test_declared_codes():
     assert declared_codes(False, extra_statuses=(np.int64(8),)).statuses == (1, 2, 3, 4, 8)
     with pytest.raises(ValueError, match="extra_statuses.*99"):
         declared_codes(False, extra_statuses=(99,))
-    with pytest.raises(ValueError, match="extra_reasons.*11"):
-        declared_codes(False, extra_reasons=(11,))
+    with pytest.raises(ValueError, match="extra_reasons.*12"):
+        declared_codes(False, extra_reasons=(12,))
     with pytest.raises(ValueError, match="extra_statuses.*0"):
         declared_codes(False, extra_statuses=(0,))
 

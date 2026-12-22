@@ -1624,7 +1624,8 @@ def load_config(path: str) -> AppConfig:
                        expiry=cfg.time.max_age_days is not None,
                        primary_mask=(resolved.primary_mask if resolved is not None else None),
                        velocity_writers=(resolved.velocity_writers if resolved is not None
-                                         else ()))
+                                         else ()),
+                       lock_writer=(resolved.lock_writer if resolved is not None else None))
     return cfg
 
 

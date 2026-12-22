@@ -131,6 +131,10 @@ class VelocityTerms:
         Called with the family name of the step (``"euler_2d_ls"``, ...,
         ``"unfused"``) when a step function hands the step to the generic
         driver (the run's family log); None: not told.
+    lock : LockTerms or None
+        The velocity lock of the step (:class:`kelp.numerics.ice_drift.LockTerms`):
+        the generic RK driver applies it after the terms and their guard at
+        every stage; None: no lock.
     """
     adds: Tuple[Any, ...] = ()
     active: Tuple[ActiveSource, ...] = ()
@@ -144,6 +148,7 @@ class VelocityTerms:
     needs_geo_pos: bool = False
     angles: Optional[Tuple[float, float, float]] = None
     on_family: Optional[Callable[[str], None]] = None
+    lock: Optional[Any] = None
 
     def __post_init__(self):
         object.__setattr__(self, "adds", tuple(self.adds))

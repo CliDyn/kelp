@@ -223,12 +223,16 @@ class StreamFieldInfo:
         common ``units`` attribute; None when neither exists.
     has_depth : bool
         The source variable has a vertical dimension.
+    ice_units : str or None
+        The concentration role of a ``masked_uv`` requirement: ``"fraction"`` or
+        ``"percent"``, decided from the values; None for every other role.
     """
     stream: str
     role: str
     source_names: Tuple[str, ...]
     units: Optional[str]
     has_depth: bool
+    ice_units: Optional[str] = None
 
 
 def _read_only(array):

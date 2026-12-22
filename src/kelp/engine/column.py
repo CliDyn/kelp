@@ -48,6 +48,16 @@ flag per ``restart=False`` property.  The same samples reach every sub-step of
 the column step and the ``post_step`` kernels (``samples=`` of
 :meth:`ColumnStep.step` and :meth:`PostStep.step`).
 
+A run whose modules have a ``post_resolve`` kernel runs Stage 7b of the step
+(:class:`ResolveStep`) right after the status resolution, before the clock
+advance, the in-run statistics and the record: each kernel, in module order,
+for every particle whose resolved pair of the previous step (the baseline,
+taken at the top of the step body, before release and expiry) is not
+``OUTSIDE``, ``EXPIRED`` or ``RETIRED`` and whose resolved status of this step
+is not ``NOT_RELEASED``; it reads the baseline, the step-start pair and the
+resolved pair, and its property writes come back as arrays the loop puts into
+the state.
+
 The column step keeps nothing between steps except the record monitor of the
 ``A_z`` field (which records it has checked), and the post-step hook and the
 update step keep nothing, so a resumed, sharded or threaded run gives the
@@ -62,15 +72,16 @@ from typing import Dict, Mapping, Optional, Sequence, Tuple
 
 import numpy as np
 
-from ..api import Boundaries, Outcome
+from ..api import HOOK_INPUTS, Boundaries, Outcome
 from ..core.particles import ParticleState, ParticleStatus, StatusReason
 from .preflight import (DEFAULT_AZ_GUARD_F, NO_CALENDAR_EPOCH_TEXT, NO_EPOCH_TEXT, ColumnPlan,
                         az_curvature_bound)
 from .status import IGNORE_PROPOSALS, NO_CHANGE, StatusProposal
 
-__all__ = ["ColumnStep", "InitStep", "PostStep", "UpdateStep", "build_drivers", "hand_over_kick",
-           "kernel_seeds", "make_add_drivers", "make_post_step", "make_steps", "make_update_step",
-           "run_constants", "run_outcomes"]
+__all__ = ["ColumnStep", "InitStep", "LockStep", "PostStep", "ResolveStep", "UpdateStep",
+           "build_drivers", "hand_over_kick", "kernel_seeds", "make_add_drivers",
+           "make_lock_step", "make_post_step", "make_resolve_step", "make_steps",
+           "make_update_step", "run_constants", "run_outcomes"]
 
 _INIT = "init_particles"
 _COLUMN = "vertical_velocity"
@@ -81,9 +92,16 @@ _FIELD_PREFIXES = ("field:", "field_ok:")
 _LAYERS = ("layer", "layer_dz")
 #: the column inputs of the geographic position (the post-step position, un-rotated)
 _GEO = ("lon_geo", "lat_geo")
-#: the post_step inputs of the pure-ice mode (from the ``ice`` mapping of PostStep.step)
+#: the post_step ice inputs (from the ``ice`` mapping of PostStep.step): the pure-ice eight,
+#: the end-of-step all-masked flag and the thickness
 _ICE = ("ice_conc", "ice_conc_ok", "ice_conc0", "ice_conc0_ok", "ice_speed", "ice_all_masked",
-        "ice_outside", "coastal")
+        "ice_outside", "coastal", "ice_end_all_masked", "ice_thick", "ice_thick_ok",
+        "ice_thick0", "ice_thick0_ok")
+#: the post_resolve inputs of the ice source (the ``ice`` mapping of ResolveStep.run)
+_RESOLVE_ICE = tuple(name for name in HOOK_INPUTS["post_resolve"] if name.startswith("ice_"))
+#: the statuses whose particle a post_resolve kernel no longer books (the baseline's)
+_RESOLVE_DONE = (int(ParticleStatus.OUTSIDE), int(ParticleStatus.EXPIRED),
+                 int(ParticleStatus.RETIRED))
 #: the post_step calendar inputs
 _CALENDAR = ("cal_md0", "cal_md", "cal_dyear")
 #: the status of each non-default outcome (CLAMP_ALIVE keeps the particle ALIVE)
@@ -95,11 +113,12 @@ _OUTCOME_STATUS = {
 
 
 def build_drivers(resolved, run_folder: Optional[Path]) -> Optional[Path]:
-    """Write the init, column, post-step, update and velocity_add driver files of a preflighted
-    run.
+    """Write the init, column, post-step, update, velocity_add, post_resolve and velocity_lock
+    driver files of a preflighted run.
 
     The files of ``resolved.plan.init``, ``resolved.plan.column``,
-    ``resolved.plan.post``, ``resolved.plan.update`` and each of ``resolved.plan.add`` go into
+    ``resolved.plan.post``, ``resolved.plan.update``, ``resolved.plan.resolve``,
+    ``resolved.plan.lock`` and each of ``resolved.plan.add`` go into
     :func:`~kelp.backends.numba.driver_gen.generated_dir` of ``run_folder``
     (``KELP_GENERATED_DIR``, else ``<run_folder>/kelp_generated``, else
     ``NUMBA_CACHE_DIR/kelp_generated``), created if absent; nothing is
@@ -109,8 +128,8 @@ def build_drivers(resolved, run_folder: Optional[Path]) -> Optional[Path]:
     -------
     Path or None
         That folder; None (and nothing touched) when the run has no init
-        driver, no running column step, no ``post_step``, no ``update_state``
-        and no ``velocity_add`` kernel.
+        driver, no running column step, no ``post_step``, no ``update_state``,
+        no ``velocity_add``, no ``post_resolve`` and no ``velocity_lock`` kernel.
 
     Raises
     ------
@@ -120,7 +139,9 @@ def build_drivers(resolved, run_folder: Optional[Path]) -> Optional[Path]:
     plan = getattr(resolved, "plan", None)
     drivers = () if plan is None else ((plan.init, plan.column, plan.post)
                                        + tuple(getattr(plan, "add", None) or ())
-                                       + (getattr(plan, "update", None),))
+                                       + (getattr(plan, "update", None),
+                                          getattr(plan, "resolve", None),
+                                          getattr(plan, "lock", None)))
     if all(driver is None for driver in drivers):
         return None
     from kelp.backends.numba import driver_gen
@@ -279,13 +300,38 @@ class InitStep:
         The run constants of the layout (:func:`run_constants`).
     seeds : tuple of int
         One seed per kernel (:func:`kernel_seeds`).
+    z_top : float
+        The depth of the sea surface (0.0 in 2-D, ``mesh.z_levels[0]`` on a
+        z-level mesh): the depth of a particle given the initial status
+        ``SURFACED``.  Read only with a kernel that gives the initial status.
+    initial : tuple of (int, int)
+        The ``(status, reason)`` pairs of the modules' ``initial_pairs()``
+        (``ResolvedModules.initial``); every pair the kernel gives must be
+        among them.
+    writer : str
+        The name of the module whose kernel gives the initial status (named by
+        the refusal of a pair outside ``initial``).
+
+    With a kernel that gives the initial status (a module that writes
+    ``status.initial``), :meth:`run` sets ``status`` and ``failure_reason``
+    of the ``ALIVE`` particles of its mask from the kernel's codes and puts
+    those it makes ``SURFACED`` on ``z_top``; the release variables keep
+    the seed's values.  Without one, :meth:`run` writes properties only.
     """
 
     def __init__(self, plan: ColumnPlan, folder: Optional[Path], *, seed_columns, constants,
-                 seeds) -> None:
+                 seeds, z_top: float = 0.0, initial: Sequence[Tuple[int, int]] = (),
+                 writer: str = "") -> None:
         from kelp.backends.numba.hook_drivers import InitDriver
         _source, _fp, layout, kernels = plan.init
         self.driver = InitDriver(kernels, layout, folder=folder)
+        self._z_top = float(z_top)
+        self._initial = tuple((int(s), int(r)) for s, r in initial)
+        self._writer = str(writer)
+        k = self.driver.status_kernel
+        self._status_fn = (None if k is None else
+                           getattr(self.driver.kernels[k].spec.function, "__name__",
+                                   repr(self.driver.kernels[k].spec.function)))
         self._layout = layout
         self._seed_columns = dict(seed_columns or {})
         for name in layout.particle:
@@ -300,7 +346,17 @@ class InitStep:
     def run(self, state: ParticleState, mask: np.ndarray, *, g: int, t: float, dt: float,
             time_dir: float, real_id: int, particle_offset: int) -> ParticleState:
         """``state`` with each init property written for the particles of ``mask``
-        (the other particles keep their values); the same object when ``mask`` is empty."""
+        (the other particles keep their values) and, with a kernel that gives the
+        initial status, the status, reason and depth of the ``ALIVE`` particles of
+        ``mask`` set (see the class); the same object when ``mask`` is empty.  The
+        input state's arrays are never written (convention 4).
+
+        Raises
+        ------
+        ValueError
+            The kernel gave a ``(status, reason)`` pair that is not among the
+            modules' ``initial_pairs()``, naming the module, the kernel and the pair.
+        """
         mask = np.ascontiguousarray(mask, dtype=np.bool_)
         if not mask.any():
             return state
@@ -312,12 +368,43 @@ class InitStep:
         out = {name: np.array(state.extras[name], dtype=np.float64, copy=True)
                for name in self.driver.outputs}
         particle = _particle_arrays(self._layout.particle, state, self._seed_columns)
-        self.driver(mask, pid_offset=int(particle_offset), release_g=_release_g(state), g=int(g),
-                    real_id=int(real_id), t=float(t), dt=abs(float(dt)),
-                    time_dir=float(time_dir), seeds=self._seeds or None,
-                    consts=self._constants if self._constants.size else None,
-                    particle=particle, out=out)
-        return state.with_extras(**out)
+        codes = self.driver(mask, pid_offset=int(particle_offset), release_g=_release_g(state),
+                            g=int(g), real_id=int(real_id), t=float(t), dt=abs(float(dt)),
+                            time_dir=float(time_dir), seeds=self._seeds or None,
+                            consts=self._constants if self._constants.size else None,
+                            particle=particle, out=out)
+        state = state.with_extras(**out)
+        if codes is None:
+            return state
+        return self._initial_state(state, mask, *codes)
+
+    def _initial_state(self, state: ParticleState, mask: np.ndarray, out_status: np.ndarray,
+                       out_reason: np.ndarray) -> ParticleState:
+        """``state`` with the kernel's codes applied to the ``ALIVE`` particles of ``mask``
+        (a particle the start pass finds in another status keeps it) and ``z = z_top``
+        where the new status is ``SURFACED``; new arrays, the input's unchanged."""
+        apply = mask & (np.asarray(state.status) == ParticleStatus.ALIVE)
+        if not apply.any():
+            return state
+        given = np.unique(np.stack([out_status[apply], out_reason[apply]], axis=1)
+                          .astype(np.int64), axis=0)
+        allowed = set(self._initial)
+        for s, r in given.tolist():
+            if (s, r) not in allowed:
+                raise ValueError(f"modules.{self._writer}: kernel {self._status_fn} gave the "
+                                 f"initial state ({s}, {r}), which is not among the module's "
+                                 f"initial_pairs(); valid: {_pairs_text(self._initial)}")
+        status = np.array(state.status, copy=True)
+        status[apply] = out_status[apply].astype(status.dtype)
+        reason = (np.zeros(state.n_particles, dtype=np.int8) if state.failure_reason is None
+                  else np.array(state.failure_reason, copy=True))
+        reason[apply] = out_reason[apply].astype(reason.dtype)
+        changes = {"status": status, "failure_reason": reason}
+        if state.z is not None:
+            z = np.array(state.z, dtype=np.float64, copy=True)
+            z[apply & (status == ParticleStatus.SURFACED)] = self._z_top
+            changes["z"] = z
+        return state.replace(**changes)
 
 
 # ---------------------------------------------------------------------------
@@ -600,13 +687,31 @@ def _geo_position(state: ParticleState, rotation) -> Dict[str, np.ndarray]:
     return {"lon_geo": lon, "lat_geo": lat}
 
 
+def _initial_status(resolved, mesh, kernels) -> dict:
+    """The keywords of :class:`InitStep` for a kernel that gives the initial status:
+    ``z_top`` (0.0 in a 2-D or sigma run, ``mesh.z_levels[0]`` on z-levels), the
+    modules' ``initial`` pairs and the ``writer`` module's name; empty without such a
+    kernel (``mesh`` is then not read)."""
+    setter = next((k for k in kernels if tuple(k.spec.outputs[:2]) == ("status", "reason")),
+                  None)
+    if setter is None:
+        return {}
+    vertical = getattr(getattr(resolved, "facts", None), "vertical", "2d")
+    z_top = 0.0 if vertical in ("2d", "sigma") else float(mesh.z_levels[0])
+    by_id = {m.module_id: m.name for m in resolved.modules}
+    return {"z_top": z_top, "initial": tuple(getattr(resolved, "initial", ())),
+            "writer": by_id.get(setter.module_id, "")}
+
+
 def make_steps(resolved, mesh, numerics, folder: Optional[Path], *, file_times,
                seed_columns, epoch: Optional[Tuple[str, str]] = None
                ) -> Tuple[Optional[InitStep], Optional[ColumnStep]]:
     """The :class:`InitStep` and :class:`ColumnStep` of a preflighted run (None for
     the one it does not have); ``epoch`` is ``(units, calendar)`` of the forcing time
     axis (:func:`kelp.readers.time_axis_epoch`), read by the column step only when a
-    term reads ``n_j2000``."""
+    term reads ``n_j2000``.  A kernel that gives the initial status gets the
+    surface depth (0.0 in 2-D and on sigma meshes, ``mesh.z_levels[0]`` on
+    z-levels) and the run's ``initial_pairs()``."""
     plan = resolved.plan
     default_seed = int(numerics.diffusion.seed)
     init = column = None
@@ -614,7 +719,8 @@ def make_steps(resolved, mesh, numerics, folder: Optional[Path], *, file_times,
         layout, kernels = plan.init[2], plan.init[3]
         init = InitStep(plan, folder, seed_columns=seed_columns,
                         constants=run_constants(resolved, layout),
-                        seeds=kernel_seeds(resolved, kernels, default_seed))
+                        seeds=kernel_seeds(resolved, kernels, default_seed),
+                        **_initial_status(resolved, mesh, kernels))
     if plan.column is not None:
         column = ColumnStep(plan, mesh, numerics, folder, file_times=file_times,
                             constants=run_constants(resolved, plan.column[2]),
@@ -741,9 +847,10 @@ class PostStep:
     def _check(self, k: int, status: np.ndarray, reason: np.ndarray, z: Optional[np.ndarray],
                z_bot: np.ndarray) -> None:
         """Refuse a pair kernel ``k`` proposed that its module's ``proposals()`` does not list,
-        then a fired ``SURFACED`` proposal whose depth is not ``z_top`` or a fired ``SETTLED``
-        one whose depth is not the particle's ``z_bot`` (exactly the bound the kernel was
-        given; no depth, ``z`` None or NaN, is refused too)."""
+        then a fired ``SURFACED`` proposal whose depth is not ``z_top`` (3-D only: a 2-D run
+        has no column, its kernels output no depth and the particle stays at z 0) or a fired
+        ``SETTLED`` one whose depth is not the particle's ``z_bot`` (exactly the bound the
+        kernel was given; no depth, ``z`` None or NaN, is refused too)."""
         fired = status != NO_CHANGE
         if not fired.any():
             return
@@ -761,6 +868,8 @@ class PostStep:
                    "the sea surface z_top", "", "z_top"),
                   (int(ParticleStatus.SETTLED), z_bot, "the bed z_bot", " of the particle",
                    "z_bot"))
+        if self._two_d:
+            bounds = bounds[1:]
         for code, bound, where, whose, given in bounds:
             off = np.flatnonzero((status == code) & ~(depth == bound))
             if off.size:
@@ -806,6 +915,11 @@ class PostStep:
         md0, year0 = calendar_md(float(t_n), *self._epoch)
         md1, year1 = calendar_md(float(t_n) + float(step_len) * float(time_dir), *self._epoch)
         return (md0, md1, float(year1 - year0))
+
+    @property
+    def ice_names(self) -> Tuple[str, ...]:
+        """The ice inputs the kernels read (names of :data:`_ICE`, in layout order)."""
+        return self._ice
 
     def step(self, state: ParticleState, status0: np.ndarray, reason0: Optional[np.ndarray], *,
              vel, vel_next, dt_to_next, recon, step_len: float, sigma_eta_start, sigma_eta_end,
@@ -1048,3 +1162,235 @@ def make_update_step(resolved, mesh, numerics, folder: Optional[Path], *,
     return UpdateStep(plan, mesh, folder, constants=run_constants(resolved, layout),
                       seeds=kernel_seeds(resolved, kernels, int(numerics.diffusion.seed)),
                       epoch=epoch)
+
+
+# ---------------------------------------------------------------------------
+# The velocity lock of the step
+# ---------------------------------------------------------------------------
+
+#: the statuses the velocity_lock kernel runs for (the particles the integrator moves)
+_LOCK_STATUSES = (int(ParticleStatus.ALIVE), int(ParticleStatus.SURFACED))
+
+
+class LockStep:
+    """The ``velocity_lock`` kernel of a run (kind ``state``): the lock of every particle
+    for one step, from the step-start state.
+
+    Parameters
+    ----------
+    plan : ColumnPlan
+        The run's preflight (``plan.lock`` is not None).
+    folder : Path or None
+        The folder of the generated drivers (None: ``generated_dir()``).
+    constants : float64 array
+        The run constants of the layout (:func:`run_constants`).
+    module_name : str
+        The name of the module of the kernel (the refusals name it).
+    """
+
+    def __init__(self, plan: ColumnPlan, folder: Optional[Path], *, constants,
+                 module_name: str) -> None:
+        from kelp.backends.numba.hook_drivers import LockDriver
+        _source, _fp, layout, kernels = plan.lock
+        self.driver = LockDriver(kernels, layout, folder=folder)
+        self._layout = layout
+        self._constants = np.asarray(constants, dtype=np.float64)
+        self.module_name = str(module_name)
+        self._name = getattr(self.driver.kernels[0].spec.function, "__name__",
+                             str(self.driver.kernels[0].spec.function))
+        #: the kernel writes kh_scale
+        self.writes_kh = bool(self.driver.writes_kh)
+
+    def _check(self, output: str, values: np.ndarray) -> None:
+        bad = ~((values == 0.0) | (values == 1.0))
+        if bad.any():
+            value = float(values[np.flatnonzero(bad)[0]])
+            raise ValueError(f"modules.{self.module_name}: kernel {self._name} returned "
+                             f"{output} {value!r}; valid: 0 or 1 for vel_lock_kind state")
+
+    def run(self, state: ParticleState, status0: np.ndarray, reason0: Optional[np.ndarray], *,
+            t: float, g: int, dt: float, time_dir: float, real_id: int,
+            particle_offset: int) -> Tuple[np.ndarray, Optional[np.ndarray]]:
+        """The lock of step ``g`` (start ``t``) for the particles whose step-start status
+        ``status0`` is ``ALIVE`` or ``SURFACED``.
+
+        Parameters
+        ----------
+        state : ParticleState
+            The step-start state (its properties are the kernel's layout arrays).
+        status0, reason0 : arrays of length ``P``
+            The status and reason at the step start (``reason0`` None: zeros).
+        t : float
+            The step's start on the run clock (s).
+        dt : float
+            The configured step (its magnitude is passed).
+        time_dir : float
+            +1 or -1.
+        real_id, particle_offset : int
+            The realization and the global id of particle 0.
+
+        Returns
+        -------
+        (alpha, kh_scale)
+            float64 arrays of length ``P``, 0.0 outside the mask; ``kh_scale``
+            None when the kernel writes none.
+
+        Raises
+        ------
+        ValueError
+            A value other than exactly 0.0 or 1.0: "modules.<m>: kernel <fn>
+            returned alpha <value>; valid: 0 or 1 for vel_lock_kind state" (the
+            same for ``kh_scale``).
+        """
+        n = state.n_particles
+        status0 = np.ascontiguousarray(status0, dtype=np.int8)
+        reason0 = (np.zeros(n, dtype=np.int8) if reason0 is None
+                   else np.ascontiguousarray(reason0, dtype=np.int8))
+        mask = np.ascontiguousarray(np.isin(status0, _LOCK_STATUSES))
+        alpha, kh = self.driver(
+            mask, t=float(t), g=int(g), dt=abs(float(dt)), time_dir=float(time_dir),
+            status=status0, reason=reason0, pid_offset=int(particle_offset),
+            release_g=_release_g(state), real_id=int(real_id),
+            consts=self._constants if self._constants.size else None,
+            particle=_particle_arrays(self._layout.particle, state, {}))
+        self._check("alpha", alpha)
+        if kh is not None:
+            self._check("kh_scale", kh)
+        return alpha, kh
+
+
+def make_lock_step(resolved, folder: Optional[Path]) -> Optional[LockStep]:
+    """The :class:`LockStep` of a preflighted run; None when its plan has no
+    ``velocity_lock`` driver."""
+    plan = getattr(resolved, "plan", None)
+    if plan is None or getattr(plan, "lock", None) is None:
+        return None
+    layout, kernels = plan.lock[2], plan.lock[3]
+    names = {m.module_id: m.name for m in resolved.modules}
+    return LockStep(plan, folder, constants=run_constants(resolved, layout),
+                    module_name=names[int(kernels[0].module_id)])
+
+
+# ---------------------------------------------------------------------------
+# Stage 7b: the post_resolve step
+# ---------------------------------------------------------------------------
+
+
+class ResolveStep:
+    """The ``post_resolve`` kernels of a run: Stage 7b of every step.
+
+    Parameters
+    ----------
+    plan : ColumnPlan
+        The run's preflight (``plan.resolve`` is not None).
+    mesh : Mesh
+        The run's mesh: the rotation of ``lon_geo`` / ``lat_geo``.
+    folder : Path or None
+        The folder of the generated drivers (None: ``generated_dir()``).
+    constants : float64 array
+        The run constants of the layout (:func:`run_constants`).
+    seeds : tuple of int
+        One seed per kernel (:func:`kernel_seeds`).
+    """
+
+    def __init__(self, plan: ColumnPlan, mesh, folder: Optional[Path], *, constants,
+                 seeds: Tuple[int, ...]) -> None:
+        from kelp.backends.numba.hook_drivers import ResolveDriver
+        _source, _fp, layout, kernels = plan.resolve
+        self.driver = ResolveDriver(kernels, layout, folder=folder)
+        self._layout = layout
+        self._constants = np.asarray(constants, dtype=np.float64)
+        self._seeds = tuple(seeds)
+        self._geo = any(name in layout.particle for name in _GEO)
+        self._rotation = _rotation_of(mesh, self._geo)
+        #: the ice inputs the kernels read (the ``ice`` mapping of :meth:`run` gives them)
+        self.ice_names = tuple(name for name in layout.particle if name in _RESOLVE_ICE)
+        self._done = np.array(_RESOLVE_DONE)
+
+    def slots(self, status_base: np.ndarray, status: np.ndarray) -> np.ndarray:
+        """The particles the kernels run for: the baseline status is not ``OUTSIDE``,
+        ``EXPIRED`` or ``RETIRED`` and the resolved status is not ``NOT_RELEASED`` (a
+        particle released and lost in one step is one of them)."""
+        return np.ascontiguousarray(~np.isin(status_base, self._done)
+                                    & (np.asarray(status) != int(ParticleStatus.NOT_RELEASED)))
+
+    def run(self, state: ParticleState, status_base: np.ndarray,
+            reason_base: Optional[np.ndarray], status0: np.ndarray,
+            reason0: Optional[np.ndarray], *, t_end: float, g: int, dt: float, time_dir: float,
+            real_id: int, particle_offset: int,
+            ice: Optional[Mapping[str, np.ndarray]] = None) -> Dict[str, np.ndarray]:
+        """The properties the kernels write for the resolved ``state`` of step ``g``.
+
+        Parameters
+        ----------
+        state : ParticleState
+            The state after the status resolution (its status and reason are
+            the resolved pair, its position the post-hook position).
+        status_base, reason_base : arrays of length ``P``
+            The resolved pair of the previous step, taken before release and
+            expiry (``reason_base`` None: zeros).
+        status0, reason0 : arrays of length ``P``
+            The pair at the step start, after release and expiry
+            (``reason0`` None: zeros).
+        t_end : float
+            The step's end on the run clock (``t_start + time_dir·step_len``).
+        dt : float
+            The configured step (its magnitude is passed).
+        ice : mapping or None
+            The ice inputs of the step (``ice_*``, float64 arrays of length
+            ``P``); required when a kernel reads one.
+
+        Returns
+        -------
+        dict
+            Each written property to a new array in its own dtype (the value
+            of ``state`` where no kernel stored one); empty without written
+            properties.  ``state`` itself is not changed.
+
+        Raises
+        ------
+        ValueError
+            A kernel reads an ice input that ``ice`` does not give.
+        """
+        n = state.n_particles
+        zeros = np.zeros(n, dtype=np.int8)
+
+        def codes(a):
+            return zeros if a is None else np.ascontiguousarray(a, dtype=np.int8)
+
+        mask = self.slots(np.asarray(status_base), state.status)
+        extra = None
+        if self.ice_names:
+            if ice is None:
+                raise ValueError(f"ice: the post_resolve kernels read {', '.join(self.ice_names)}; "
+                                 "valid: the mapping of the ice inputs of the step")
+            extra = {}
+            for name in self.ice_names:
+                if name not in ice:
+                    raise ValueError(f"ice: the array {name!r} is missing; the post_resolve "
+                                     f"kernels read {', '.join(self.ice_names)}")
+                extra[name] = np.ascontiguousarray(ice[name], dtype=np.float64)
+        geo = _geo_position(state, self._rotation) if self._geo else None
+        writes = {name: np.array(state.extras[name], dtype=np.dtype(dtype), copy=True, order="C")
+                  for name, dtype in self.driver.written}
+        self.driver(
+            mask, status_base=codes(status_base), reason_base=codes(reason_base),
+            status0=codes(status0), reason0=codes(reason0), status=codes(state.status),
+            reason=codes(state.failure_reason), t=float(t_end), g=int(g), dt=abs(float(dt)),
+            time_dir=float(time_dir), release_g=_release_g(state),
+            pid_offset=int(particle_offset), seeds=self._seeds or None, real_id=int(real_id),
+            consts=self._constants if self._constants.size else None,
+            particle=_particle_arrays(self._layout.particle, state, {}, geo, extra),
+            written=writes or None)
+        return writes
+
+
+def make_resolve_step(resolved, mesh, numerics, folder: Optional[Path]) -> Optional[ResolveStep]:
+    """The :class:`ResolveStep` of a preflighted run; None when its plan has no
+    ``post_resolve`` driver (no module has a ``post_resolve`` kernel)."""
+    plan = getattr(resolved, "plan", None)
+    if plan is None or getattr(plan, "resolve", None) is None:
+        return None
+    layout, kernels = plan.resolve[2], plan.resolve[3]
+    return ResolveStep(plan, mesh, folder, constants=run_constants(resolved, layout),
+                       seeds=kernel_seeds(resolved, kernels, int(numerics.diffusion.seed)))

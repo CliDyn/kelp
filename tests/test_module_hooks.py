@@ -33,7 +33,8 @@ POST_FIXED = ("t", "age", "dt", "time_dir", "z", "lon", "lat", "pid", "release_g
               "real_id", "module_id", "z_top", "z_bot", "status0", "reason0", "status", "reason",
               "ice_conc", "ice_conc_ok", "ice_conc0", "ice_conc0_ok", "ice_speed",
               "ice_all_masked", "ice_outside", "coastal", "depth_nn", "lon_geo", "lat_geo",
-              "cal_md0", "cal_md", "cal_dyear")
+              "cal_md0", "cal_md", "cal_dyear", "ice_end_all_masked", "ice_thick",
+              "ice_thick_ok", "ice_thick0", "ice_thick0_ok")
 #: the post_step inputs a run without a masked primary field, without needs_geo_pos, may read
 POST_PLAIN = tuple(x for x in POST_FIXED
                    if not x.startswith("ice_") and x not in ("coastal", "lon_geo", "lat_geo"))
@@ -114,7 +115,9 @@ def test_hook_inputs_table():
                                      "vertical_velocity": VERTICAL_FIXED,
                                      "post_step": POST_FIXED,
                                      "update_state": api.HOOK_INPUTS["update_state"],
-                                     "velocity_add": api.HOOK_INPUTS["velocity_add"]}
+                                     "velocity_add": api.HOOK_INPUTS["velocity_add"],
+                                     "velocity_lock": api.HOOK_INPUTS["velocity_lock"],
+                                     "post_resolve": api.HOOK_INPUTS["post_resolve"]}
     with pytest.raises(TypeError):
         api.HOOK_INPUTS["post_resolve"] = ()
 
@@ -267,14 +270,15 @@ def test_test_modules_resolve(sandbox, tmp_path):
 # --- the driven hooks ------------------------------------------------------------------------
 
 def test_driven_hooks(sandbox, tmp_path):
-    """``init_particles``, ``vertical_velocity``, ``post_step``, ``update_state`` and
-    ``velocity_add`` are driven and resolve; every other known hook stays refused
-    (``tests/test_module_registry.py::test_hooks``; the two later hooks:
-    ``tests/test_update_state_contract.py``).
+    """``init_particles``, ``vertical_velocity``, ``post_step``, ``update_state``,
+    ``velocity_add``, ``velocity_lock`` and ``post_resolve`` are driven and resolve; every other
+    known hook stays refused (``tests/test_module_registry.py::test_hooks``; the two later
+    hooks: ``tests/test_update_state_contract.py``, ``tests/test_module_lock_contract.py``).
 
     Mutant: ``DRIVEN_HOOKS`` left empty -> red."""
     assert registry.DRIVEN_HOOKS == frozenset({"init_particles", "vertical_velocity", "post_step",
-                                               "update_state", "velocity_add"})
+                                               "update_state", "velocity_add", "velocity_lock",
+                                               "post_resolve"})
     assert registry.DRIVEN_HOOKS == frozenset(api.HOOK_INPUTS)
     assert registry.DRIVEN_HOOKS < frozenset(KNOWN_HOOKS)
     registry.register_module(make_module("k", 50, props=("k_a",), writes=("velocity.vertical",),

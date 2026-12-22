@@ -94,6 +94,23 @@ def test_3d_uniform_diffusion_still_runs(tmp_path, capsys):
     assert (tmp_path / "run" / "out.nc").exists()
 
 
+def test_composition_refused_by_info_as_by_the_run(tmp_path, capsys):
+    """``uniform`` with ``split_rk``: ``kelp info`` gives the run's refusal and exit code 1.
+
+    Mutant: ``kelp info`` without the composition rules -> red (exit code 0)."""
+    mesh, data = _case(tmp_path)
+    work = tmp_path / "run"
+    cfg = _config(work, mesh, data, "rk2", {"enabled": True, "scheme": "uniform",
+                                            "kh_zonal": 1.0, "kh_meridional": 1.0,
+                                            "composition": "split_rk"})
+    with pytest.raises(NotImplementedError) as exc:
+        run_tracking(load_config(str(cfg)))
+    capsys.readouterr()
+    assert main(["info", str(cfg)]) == 1
+    assert f"error: {exc.value}" in capsys.readouterr().err
+    assert {p.name for p in work.iterdir()} == _INPUTS
+
+
 def test_helper_refuses_exactly_3d_spatial_kh():
     """The refusal is the set the 3-D integrator rejects: em / m1 in 3-D;
     never in 2-D, never with the uniform scheme or diffusion off."""

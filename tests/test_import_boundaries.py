@@ -271,6 +271,8 @@ EXCEPTIONS: Dict[Tuple[str, str, str], str] = {
         "backends/numba/rk_driver.py (the interpolation cores of the twins)",
     ("kelp.backends.numba.rk_driver", "<module>", "kelp.numerics.vertical"):
         "backends/numba/rk_driver.py (the layer and w helpers of the 3-D twins)",
+    ("kelp.backends.numba.rk_driver", "<module>", "kelp.numerics.ice_drift"):
+        "backends/numba/rk_driver.py (the lock pass: the masked ice velocity at a stage)",
 }
 
 

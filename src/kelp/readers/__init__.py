@@ -625,19 +625,21 @@ def _scalar_names(config, extra: Sequence[str] = ()) -> list:
     return names
 
 
-def open_water_kwargs(mesh_type: str, primary_mask) -> Dict[str, Tuple[str, ...]]:
+def open_water_kwargs(mesh_type: str, primary_mask, thick=None) -> Dict[str, Tuple[str, ...]]:
     """The keyword of every read of a pure-ice run's concentration through
     ``read_scalar_fields``: ``{"open_water_ok": (conc_var,)}`` on
     ``mesh.type: healpix`` when ``primary_mask`` (the run's
     ``ResolvedModules.primary_mask``: module, concentration variable, floor)
     is set — a record with no finite concentration in the crop is open water
     there, not a joined store without data — else ``{}``, so the other
-    readers never see the keyword.
+    readers never see the keyword.  ``thick`` (the thickness or volume
+    variable of the run's ``conc_at`` requirement) is listed after it.
 
     Parameters
     ----------
     mesh_type : str
     primary_mask : tuple or None
+    thick : str or None
 
     Returns
     -------
@@ -645,7 +647,10 @@ def open_water_kwargs(mesh_type: str, primary_mask) -> Dict[str, Tuple[str, ...]
     """
     if primary_mask is None or mesh_type != "healpix":
         return {}
-    return {"open_water_ok": (str(primary_mask[1]),)}
+    names = (str(primary_mask[1]),)
+    if thick is not None:
+        names += (str(thick),)
+    return {"open_water_ok": names}
 
 
 def _added_read_vars(config) -> list:

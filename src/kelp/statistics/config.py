@@ -3642,7 +3642,8 @@ def _quoted_names(names: Sequence[str]) -> str:
 
 
 def check_statuses(stats, *, declared, expiry, primary_mask=None,
-                   velocity_writers: Sequence[str] = ()) -> None:
+                   velocity_writers: Sequence[str] = (),
+                   lock_writer: Optional[str] = None) -> None:
     """Refuse what the statistics section cannot hold next to the run's statuses.
 
     One pass over ``stats.items`` in order; the first offending item is
@@ -3657,8 +3658,10 @@ def check_statuses(stats, *, declared, expiry, primary_mask=None,
 
     Then, with ``primary_mask`` (pure ice), :func:`check_pure_ice`; then, with
     ``velocity_writers`` (``ResolvedModules.velocity_writers``: the modules
-    whose kernels add to the particle's horizontal velocity), every
-    consumer of the horizontal velocity sample (:func:`horizontal_velocity_uses`).
+    whose kernels add to the particle's horizontal velocity or lock it to the
+    ice velocity), every consumer of the horizontal velocity sample
+    (:func:`horizontal_velocity_uses`), with the lock's text when
+    ``lock_writer`` is set.
 
     Every section of a run without modules and without these names passes.
     The check is pure: nothing is read and ``kelp.engine`` is not imported.
@@ -3678,6 +3681,10 @@ def check_statuses(stats, *, declared, expiry, primary_mask=None,
     velocity_writers : sequence of str
         ``ResolvedModules.velocity_writers`` of the run (empty: no velocity
         terms).
+    lock_writer : str or None
+        ``ResolvedModules.lock_writer`` of the run (None: no velocity lock):
+        the refusal of the velocity consumers says that the run locks
+        particles to the ice velocity.
 
     Raises
     ------
@@ -3711,7 +3718,7 @@ def check_statuses(stats, *, declared, expiry, primary_mask=None,
     if primary_mask is not None:
         check_pure_ice(stats, primary_mask)
     if velocity_writers:
-        check_velocity_terms(stats, velocity_writers)
+        check_velocity_terms(stats, velocity_writers, lock_writer=lock_writer)
 
 
 #: The quantities that interpolate the primary velocity without a concentration mask.
@@ -3802,6 +3809,12 @@ def _velocity_uses(stats) -> List[Tuple[str, str]]:
     return out
 
 
+#: The sentence of a refused horizontal-velocity consumer in a run with a velocity lock
+#: (``item`` the consumer: ``u``, ``v``, ``u and v``, ...).
+LOCK_VELOCITY_TEXT = ("the run locks particles to the ice velocity, so {item} would report "
+                      "another velocity than the run's")
+
+
 def horizontal_velocity_uses(stats) -> Tuple[str, ...]:
     """Every key path of ``stats`` that consumes the horizontal velocity sample, in
     configuration order (the items in order, then ``statistics.references``, then the
@@ -3821,17 +3834,21 @@ def horizontal_velocity_uses(stats) -> Tuple[str, ...]:
     return tuple(path for path, _name in _velocity_uses(stats))
 
 
-def check_velocity_terms(stats, velocity_writers: Sequence[str]) -> None:
+def check_velocity_terms(stats, velocity_writers: Sequence[str], *,
+                         lock_writer: Optional[str] = None) -> None:
     """Refuse the statistics of :func:`horizontal_velocity_uses` in a run with velocity
-    terms (``velocity_writers``, the modules that write them; nothing is refused when
-    empty).
+    terms or a velocity lock (``velocity_writers``, the modules that write them; nothing is
+    refused when empty).
 
     Raises
     ------
     ValueError
         ``<path>: <u|v> is the primary velocity sample, not the particle's velocity,
         in a run with velocity terms (modules: <writers>); remove u and v here[; <n> more
-        uses: <paths>]`` naming the first use and the count and paths of the others.
+        uses: <paths>]`` naming the first use and the count and paths of the others; with
+        ``lock_writer`` (a module with a ``velocity_lock`` kernel): ``<path>: the run locks
+        particles to the ice velocity, so <u|v> would report another velocity than the
+        run's (modules: <writers>); remove u and v here[; ...]``.
     """
     if not velocity_writers:
         return
@@ -3839,15 +3856,31 @@ def check_velocity_terms(stats, velocity_writers: Sequence[str]) -> None:
     if not uses:
         return
     path, name = uses[0]
-    verb = "are" if " and " in name else "is"
-    text = (f"{path}: {name} {verb} the primary velocity sample, not the particle's velocity, "
-            f"in a run with velocity terms (modules: {', '.join(velocity_writers)}); remove u "
-            "and v here")
+    writers = ", ".join(velocity_writers)
+    if lock_writer is not None:
+        text = (f"{path}: {LOCK_VELOCITY_TEXT.format(item=name)} (modules: {writers}); "
+                "remove u and v here")
+    else:
+        verb = "are" if " and " in name else "is"
+        text = (f"{path}: {name} {verb} the primary velocity sample, not the particle's "
+                f"velocity, in a run with velocity terms (modules: {writers}); remove u "
+                "and v here")
     rest = [p for p, _n in uses[1:]]
     if rest:
         text += (f"; {len(rest)} more use{'s' if len(rest) > 1 else ''}: "
                  + ", ".join(rest))
     raise ValueError(text)
+
+
+def lock_writer_of(config) -> Optional[str]:
+    """``ResolvedModules.lock_writer`` of the config's modules (the module with a
+    ``velocity_lock`` kernel); None without a modules section (the registry not imported)
+    or without a lock."""
+    if not getattr(config, "modules", None):
+        return None
+    from ..engine.registry import resolve_config
+    resolved = resolve_config(config)
+    return getattr(resolved, "lock_writer", None) if resolved is not None else None
 
 
 def velocity_writers_of(config) -> Tuple[str, ...]:
@@ -3950,7 +3983,8 @@ def info_lines(config, ds) -> List[str]:
                      mesh_type=getattr(config.mesh, "type", None),
                      declared=run_declared, expiry=run_expiry,
                      primary_mask=primary_mask_of(config),
-                     velocity_writers=velocity_writers_of(config))
+                     velocity_writers=velocity_writers_of(config),
+                     lock_writer=lock_writer_of(config))
     declared_codes = module_statuses(run_declared)
     # the reasons the run declares: the reason dim of failures as in the run
     reason_codes = run_reasons(run_declared)

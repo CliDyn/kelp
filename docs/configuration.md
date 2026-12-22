@@ -1017,14 +1017,16 @@ scope and the step length (`statistics.headroom` or the seed file, `statistics.m
   likewise a `references` entry without `depth_bins` in a 3-D run;
 - `w` in `sums`, `log_properties` or `extrema` on a sigma mesh (`mesh.type: fesomc`,
   where vertical velocity is a dia-sigma flux);
-- in a pure sea-ice run (`modules.sea_ice`), any item type not extended for
-  module statuses (`field_events`, `field_excursions`, `regions`,
-  `age_moments`, `along_path`, `pair_separation`), and any unmasked
-  primary-velocity quantity (`u`, `v`, `u_eddy`, `v_eddy` and their
+- in a sea-ice run (`modules.sea_ice`, pure or two-state mode), any item type
+  not extended for module statuses (`field_events`, `field_excursions`,
+  `regions`, `age_moments`, `along_path`, `pair_separation`), and any
+  horizontal-velocity quantity (`u`, `v`, `u_eddy`, `v_eddy` and their
   `delta_`/`change_` forms in `sums`, `log_properties` or `along_path`
-  `extrema`, `age_moments` with `velocity` or `davis`, and
-  `statistics.references` — refused at `load_config`, `kelp info` and run
-  start; `sea_ice.md` §8);
+  `extrema`, `age_moments` with `velocity` or `davis`, `statistics.references`,
+  and `statistics.quantities.change_u`/`change_v` — refused at `load_config`,
+  `kelp info` and run start; in a run with a `velocity_lock` writer the
+  refusal states `the run locks particles to the ice velocity, so <item> would
+  report another velocity than the run's`; `sea_ice.md` §8, §10.6);
 - `change_sums` without `log_properties` or `z` in `change_sums.products`, and
   `delta_z` in `sums`, in a 2-D run;
 - a `crossings`, `horizon_crossings`, `field_events`, `regions`, `age_moments`,
@@ -1194,39 +1196,53 @@ modules:
     backward, and a pair there that `proposals()` does not give is refused in
     either direction; a module that only declares proposals, with no
     `post_step` kernel to issue them, runs backward);
-  - kernel inputs and outputs for the five driven hooks (`init_particles`,
-    `update_state`, `velocity_add`, `vertical_velocity`, and `post_step`: fixed
-    names from `kelp.api.HOOK_INPUTS`, run properties of the dtype `float64`,
-    `float32`, `int32`, `int8` or `uint8` with a finite initial value and
-    `restart=True` (`int64`, NaN initial values, and `restart=False` properties
-    are refused as inputs naming the property), `const.<identifier>`,
+  - kernel inputs and outputs for the seven driven hooks (`init_particles`,
+    `update_state`, `velocity_add`, `velocity_lock`, `vertical_velocity`,
+    `post_step`, and `post_resolve`: fixed names from `kelp.api.HOOK_INPUTS`,
+    run properties of the dtype `float64`, `float32`, `int32`, `int8` or
+    `uint8` with a finite initial value and `restart=True` — `int64` and NaN
+    initial values are refused as inputs, and `restart=False` properties are
+    accepted only in two patterns: record output written by one `update_state`
+    kernel and read by none, or non-written record scope written without a mask
+    by the module's `post_step` kernel and read and cleared without a mask by
+    its `post_resolve` kernel in the same step — `const.<identifier>`,
     `field.<role>` / `field_ok.<role>` for declared auxiliary-stream
-    requirements (`docs/aux_streams.md` §10), and
-    `seed_column_<k>` with `k >= 7` for `init_particles`; `update_state` runs
-    at Stage 2 on particles whose step-start status is in `KernelSpec.statuses`
-    (default `("ALIVE",)`) and may write `restart=False` diagnostic record
-    properties; `velocity_add` runs at every RK stage inside the generic RK
-    driver and returns signed `(du, dv)` and optional `fail`; the `post_step`
-    inputs `ice_*` and `coastal` exist only in a run with a `masked_uv` field
-    requirement; `post_step` kernels
-    have outputs `(status, reason, z)` or `(status, reason)`, then optionally
-    written properties of their own module and write masks `mask.<name>`
-    (`KernelSpec.write_when` pairs each masked property with one mask; every
-    mask is used), and require
-    `status.proposal` in `resources().writes`; in a 2-D run a `post_step`
-    kernel may not read `z_top` or `z_bot` nor output `z`
+    requirements without an evaluator (`docs/aux_streams.md` §10), and
+    `seed_column_<k>` with `k >= 7` for `init_particles`; an `init_particles`
+    kernel of a module writing `status.initial` outputs `(status, reason)` or
+    `(status, reason, <float64 property>)` restricted to `initial_pairs()`;
+    `update_state` runs at Stage 2 on particles whose step-start status is in
+    `KernelSpec.statuses` (default `("ALIVE",)`); `velocity_add` runs at every
+    RK stage inside the generic RK driver and returns signed `(du, dv)` and
+    optional `fail`; `velocity_lock` (`vel_lock_kind="state"`) runs once at
+    step start on mobile particles and returns `("alpha",)` or
+    `("alpha", "kh_scale")` in `{0, 1}` for the run's `masked_uv` ice stream
+    and horizontal-diffusion restore; the `post_step` and `post_resolve` inputs
+    `ice_*` and `coastal` require an ice source (`masked_uv` primary or stream,
+    with `ice_thick*` requiring a `conc_at` requirement beside it); `post_step`
+    kernels have outputs `(status, reason, z)` or `(status, reason)`, then
+    optionally written properties of their own module and write masks
+    `mask.<name>` (`KernelSpec.write_when` pairs each masked property with one
+    mask; every mask is used), and require `status.proposal` in
+    `resources().writes`; `post_resolve` runs right after status resolution
+    against the pre-activation step-start baseline (`status_base`,
+    `reason_base`) and outputs properties of its own module and optional write
+    masks only; in a 2-D run a `post_step` kernel may not read `z_top` or
+    `z_bot` nor output `z`
     (`"modules.<m>: kernel <fn>: a post_step kernel in a 2-D run cannot read z_top or z_bot or write z; valid: mode.Fdrift3D: true, or a kernel without them"`);
-    a proposal may carry any reason 0-10; in a
-    module whose `proposals()` include `SURFACED` or `SETTLED` every
-    `post_step` kernel has the depth output `(status, reason, z)`, and during
-    the run a fired `SURFACED` proposal whose depth is not the `z_top` the
-    kernel was given, or a fired `SETTLED` one not at the particle's `z_bot`,
-    refuses the run; `ALIVE`, `BEACHED`, `OUTSIDE` and `RETIRED` proposals
-    keep the kernel's depth); any kernel on another hook is refused.
+    a proposal may carry any reason 0–11; in a 3-D run whose module's
+    `proposals()` include `SURFACED` or `SETTLED` (and in any run for
+    `SETTLED`), every `post_step` kernel has the depth output
+    `(status, reason, z)` (in 2-D, `SURFACED` needs no depth output), and
+    during a 3-D run a fired `SURFACED` proposal whose depth is not the `z_top`
+    the kernel was given, or a fired `SETTLED` one not at the particle's
+    `z_bot`, refuses the run; `ALIVE`, `BEACHED`, `OUTSIDE` and `RETIRED`
+    proposals keep the kernel's depth); any kernel on another hook
+    (`base_velocity`) is refused.
   - geographic position inputs (`lon_geo`, `lat_geo`, requiring
     `KernelSpec(..., needs_geo_pos=True)`) on `update_state`, `velocity_add`,
-    `vertical_velocity`, and `post_step` kernels, and solar time inputs
-    (`n_j2000`) on `update_state` and `vertical_velocity` kernels:
+    `vertical_velocity`, `post_step`, and `post_resolve` kernels, and solar
+    time inputs (`n_j2000`) on `update_state` and `vertical_velocity` kernels:
     - `lon_geo` and `lat_geo` give each particle's geographic position at the
       end of the step (un-rotated from the mesh frame via
       `kelp.core.rotation.unrotate_lonlat` when `mesh.rotation` is set, or the
@@ -1296,7 +1312,8 @@ modules:
   `error: <message>` on stderr, and a preflight refusal prints
   `error: modules: <message>`; both exit with code 1 and no traceback.
   Direct Python callers of `run_single_realization` with modules that have an
-  `init_particles`, `update_state`, `velocity_add`, or `post_step` kernel, a
+  `init_particles`, `update_state`, `velocity_add`, `velocity_lock`,
+  `post_step`, or `post_resolve` kernel, a
   stream field requirement, or a running column step must
   pass preflighted modules from `kelp.engine.preflight.preflight_modules`
   (otherwise refused before any output); modules preflighted for another
@@ -1328,8 +1345,9 @@ modules:
   run with modules carries `modules_record` (the canonical JSON of each
   module's config, id and version, the run record's `modules` section without
   the configs' `seed`), and when a module draws random numbers (an
-  `init_particles` or `post_step` kernel, or a `vertical_velocity` kernel in a
-  running column step, of a module with random streams) also `modules_seeds`
+  `init_particles`, `post_step`, or `post_resolve` kernel, or a
+  `vertical_velocity` kernel in a running column step, of a module with random
+  streams) also `modules_seeds`
   (`"<name>:<seed> ..."`, the seed each such module draws with: its own `seed`,
   else `numerics.diffusion.seed`) and `modules_realization_id` (the
   realization). Two buoyancy shards with other `seed` values, two DVM shards
@@ -1343,8 +1361,9 @@ modules:
   these attributes. KELP compares a module's version, not its code: a module changes its
   version whenever its declared properties, their initial values or its behaviour
   change.
-- **Generated drivers and `KELP_GENERATED_DIR`.** Runs with `init_particles`
-  kernels, `post_step` kernels, or a running vertical column step write
+- **Generated drivers and `KELP_GENERATED_DIR`.** Runs with `init_particles`,
+  `update_state`, `velocity_add`, `velocity_lock`, `post_step`, or
+  `post_resolve` kernels, or a running vertical column step write
   generated Python driver files
   (`kelp_gen_drv_<32 hex digits>.py`, named by a hash of the in-memory code
   Numba compiles) after every refusal and after the resume check (a refused run
@@ -1378,8 +1397,9 @@ modules:
   and may declare per-particle properties, auxiliary-stream field requirements
   (`docs/aux_streams.md`), boundary outcomes, status proposals, optional
   run-shape specialisation (`for_run(shape)`), and kernels on
-  any of the five driven hooks (`init_particles`, `update_state`,
-  `velocity_add`, `vertical_velocity`, and `post_step`).
+  any of the seven driven hooks (`init_particles`, `update_state`,
+  `velocity_add`, `velocity_lock`, `vertical_velocity`, `post_step`, and
+  `post_resolve`).
 
 ### 8.1 `modules.buoyancy` — settling and rising particles
 
@@ -2022,129 +2042,238 @@ modules:
 
 ### 8.3 `modules.sea_ice` — particles carried by sea ice
 
-Full guide (masked interpolation, clock and cadence rules, concentration units,
-vector frame, HEALPix wet mask, caveats, and refusals): `docs/sea_ice.md`.
-Ready templates: `examples/config_sea_ice_fesom2.yaml` and
-`examples/config_sea_ice_healpix.yaml`.
+Full guide (masked interpolation, two-state rules and velocity lock, clock and
+cadence rules, concentration units, vector frame, HEALPix wet mask and open
+water, diagnostics, caveats, and refusals): `docs/sea_ice.md`.
+Ready templates: `examples/config_sea_ice_fesom2.yaml`,
+`examples/config_sea_ice_healpix.yaml`, and
+`examples/config_sea_ice_two_state.yaml`.
 
-`sea_ice` (`kelp.modules.sea_ice`, built-in module id `34`, version `"2"`)
-turns a 2-D run into a pure-ice run: the particles drift with the sea-ice
-velocity (`mode.var_u` / `mode.var_v` name it, for example `uice` / `vice`),
-which is used only where the ice concentration `conc_var` reaches
-`conc_floor` at an element node, and each particle ends when the ice under it
-is gone. Optional rules anchor slow, packed ice at the coast (LANDFAST) and
-count the September (north) or March (south) minima a particle has drifted
-through (the year class).
+`sea_ice` (`kelp.modules.sea_ice`, built-in module id `34`, version `"3"`)
+supports two modes:
+
+- **`mode: pure`** (default; 2-D only, horizontal diffusion off, `fesom2` node
+  mesh or `healpix` dual mesh): particles drift with the primary sea-ice
+  velocity (`mode.var_u` / `mode.var_v`, e.g. `uice` / `vice`), masked where
+  `conc_var < conc_floor`, and retire when the ice under them disappears, with
+  optional coastal `LANDFAST` anchoring, `year_class`, and `diagnostics: true`.
+- **`mode: two_state`** (2-D or 3-D z-level, `mode.uv_vertical: layer`,
+  `fesom2` or `healpix` dual mesh, diffusion off or `uniform` with `split`; in
+  2-D RK2/RK4 runs also `em`/`m1` with `split_rk`):
+  ocean velocity is the primary field and sea-ice velocity (`u`, `v`) and
+  concentration (`conc`) come from a `data.aux_streams` mesh stream on the
+  run's own mesh. Particles drift with the ocean in water, freeze into the ice
+  when concentration reaches `A_in` (moving with the masked ice velocity at
+  every integrator stage with no horizontal diffusion, staying at the surface,
+  and discarding windage/Stokes terms), and release back into the ocean when
+  concentration falls below `A_out`.
 
 ```yaml
+# Pure sea-ice mode (2-D)
 modules:
   sea_ice:
     mode: pure
-    conc_var: a_ice          # the concentration variable (a fraction or a percentage)
+    conc_var: a_ice          # concentration variable (fraction or percent)
     conc_min: 0.15
     min_ice_free_steps: 1
     landfast: true           # optional
     year_class: true         # optional
+    # diagnostics: true      # optional (+ thickness_var or volume_var)
 ```
 
-All fractions are fractions of 1, whatever the units of the store. Keys
-(strict: an unknown key, a wrong type, a `bool` for a number or a non-finite
-number is refused with `"modules.sea_ice: <key>: <value>; valid: ..."` before
-any output and in `kelp info`):
+```yaml
+# Two-state sea-ice mode (2-D or 3-D z-level; requires data.aux_streams.ice)
+modules:
+  sea_ice:
+    mode: two_state
+    stream: ice              # data.aux_streams entry (reader: fesom2 | healpix; u, v, conc)
+    conc_floor: 0.01
+    A_in: 0.40
+    A_out: 0.15
+    n_in: 1
+    N_out: 1
+    N_res_water: 1           # residence in steps: T_res = N_res * |dt|
+    N_res_ice: 1
+    # z_entrain: null        # 3-D only: deepest entry (m); null = first layer interface
+    # H_entrain: null        # optional bed-depth gate (m)
+    # z_release: 0.0         # 3-D only: release depth (m), clamped to local bed
+    initial_state: water     # water | ice
+    backward: refuse         # refuse | symmetric
+    # landfast: true
+    # diagnostics: true      # optional (+ thickness_source: thickness | volume)
+    # counts: true           # optional: per-particle switch counts
+```
+
+All concentration thresholds are fractions of 1 regardless of whether the
+input files store fractions or percentages. Strict parser: an unknown key, a
+key belonging to the other mode, a wrong type, a `bool` for a number, or a
+non-finite number is refused with `"modules.sea_ice: ..."` before any output
+and in `kelp info`.
+
+**Keys of `mode: pure`:**
 
 | Key | Default | Valid | Refusal |
 |---|---|---|---|
-| `mode` | `pure` | `pure` | `two_state` "arrives in a later version of KELP"; anything else lists `pure` |
-| `conc_var` | required | non-empty string | missing: "conc_var is required: name the concentration variable (e.g. a_ice, avg_siconc)" |
-| `conc_floor` | 0.01 | `0 < conc_floor <= conc_min` | the range, with both values (the floor below which the ice model computes no ice velocity) |
-| `conc_min` | 0.15 | `conc_floor <= conc_min < 1` | the range, with both values |
-| `min_ice_free_steps` | 1 | integer >= 1 | an integer >= 1 |
+| `mode` | `pure` | `pure`, `two_state` | other values: `mode: '<x>'; valid: pure, two_state` |
+| `conc_var` | required | non-empty string | missing: `conc_var is required: name the concentration variable (e.g. a_ice, avg_siconc)` |
+| `conc_floor` | `0.01` | `0 < conc_floor <= conc_min` | the range, with both values |
+| `conc_min` | `0.15` | `conc_floor <= conc_min < 1` | the range, with both values |
+| `min_ice_free_steps` | `1` | integer `>= 1` | `an integer >= 1` |
 | `landfast` | `false` | `true` / `false` | - |
-| `u_fast` | 0.01 m/s | finite, > 0 | set with `landfast: false`: "has no effect without landfast: true" |
-| `A_fast` | 0.85 | `conc_min <= A_fast < 1` | the same |
-| `n_fast` | `null`: `ceil(7 d / \|dt\|)` | integer >= 1 or `null` | the same |
-| `release_steps` | 1 | integer >= 1 | the same |
-| `landfast_gate` | `coastal_element` | `coastal_element`, `depth`, `none` | the same; `depth` on a mesh without bathymetry (every depth <= 0) refused at the run start |
-| `depth_max` | 25 m | finite, > 0 | the same; set without `landfast_gate: depth` refused |
+| `u_fast` | `0.01` m/s | finite, `> 0` | set with `landfast: false`: `has no effect without landfast: true` |
+| `A_fast` | `0.85` | `conc_min <= A_fast < 1` | the same |
+| `n_fast` | `null`: `ceil(7 d / \|dt\|)` | integer `>= 1` or `null` | the same |
+| `release_steps` | `1` | integer `>= 1` | the same |
+| `landfast_gate` | `coastal_element` | `coastal_element`, `depth`, `none` | the same; `depth` on a mesh without bathymetry (every depth `<= 0`) refused at preflight |
+| `depth_max` | `25.0` m | finite, `> 0` | the same; set without `landfast_gate: depth` refused |
 | `year_class` | `false` | `true` / `false` | - |
+| `diagnostics` | `false` | `true` / `false` | - |
+| `thickness_var` | `null` | non-empty string or `null` | set without `diagnostics: true`: `thickness_var has no effect without diagnostics: true`; set with `volume_var` refused |
+| `volume_var` | `null` | non-empty string or `null` | set without `diagnostics: true`: `volume_var has no effect without diagnostics: true`; set with `thickness_var` refused |
+
+**Keys of `mode: two_state`:**
+
+| Key | Default | Valid | Refusal |
+|---|---|---|---|
+| `stream` | required | name of a `data.aux_streams` entry (`fesom2` or `healpix`) with roles `u`, `v`, `conc` | missing: `stream is required in mode: two_state; valid: the name of a data.aux_streams entry with the roles u, v and conc` |
+| `conc_floor` | `0.01` | `0 < conc_floor <= A_out` | `conc_floor <v> is above A_out <v>; valid: 0 < conc_floor <= A_out` |
+| `A_in` | `0.40` | `A_out <= A_in < 1` | `A_in <v> is below A_out <v>; valid: conc_floor <= A_out <= A_in < 1`; `A_in == A_out` emits a `UserWarning` |
+| `A_out` | `0.15` | `conc_floor <= A_out <= A_in` | see `conc_floor` and `A_in` |
+| `n_in`, `N_out`, `N_res_water`, `N_res_ice` | `1` | integer `>= 1` (in steps; `T = N * \|dt\|`) | `<key>: <v>; valid: an integer >= 1` |
+| `z_entrain` | `null` (`mesh.z_levels[1]` in 3-D) | finite `>= 0` (m, positive down) or `null` | refused in 2-D: `z_entrain is a depth and this run is 2-D; valid: leave it out (every particle is in the entrainment window)` |
+| `H_entrain` | `null` | finite `> 0` (m) or `null` | refused at preflight on a mesh with every depth `<= 0` |
+| `z_release` | `0.0` | `0 <= z_release <= z_entrain` (m, clamped to bed `min(z_release, z_bot)`) | deeper than `z_entrain`: `z_release <v> is deeper than z_entrain <v>; valid: 0 <= z_release <= z_entrain (metres, positive down)`; refused in 2-D when explicitly set |
+| `initial_state` | `water` | `water`, `ice` | `initial_state: '<v>'; valid: water, ice` |
+| `backward` | `refuse` | `refuse`, `symmetric` | other values: `backward: '<v>'; valid: refuse, symmetric (a frozen state is an ocean-only or pure-ice run)`; backward run with `refuse` refused at preflight |
+| `landfast`, `u_fast`, `A_fast`, `n_fast`, `release_steps`, `landfast_gate`, `depth_max` | as in `pure` | as in `pure`, with `A_out <= A_fast < 1` | as in `pure` |
+| `diagnostics` | `false` | `true` / `false` | - |
+| `thickness_source` | `null` | `thickness`, `volume`, or `null` | set without `diagnostics: true`: `thickness_source has no effect without diagnostics: true` |
+| `counts` | `false` | `true` / `false` | - |
+
+Pure-mode keys given under `mode: two_state` are refused with `"<key> belongs
+to mode: pure; in mode: two_state the stream's roles name the variables"`, and
+two-state keys given under `mode: pure` are refused with `"<key> belongs to
+mode: two_state; valid: mode: two_state, or leave the key out"`. In 2-D
+two-state runs, `mode.sigma_layer` other than null/`0` or `mode.sigma_mean:
+true` is refused (`for_run`), and in 3-D two-state runs `mesh.z_levels[0] != 0`
+is refused at preflight.
 
 The bounds of `u_fast` and `A_fast` (and of `depth_max`, with
-`landfast_gate: depth`) are checked only with `landfast: true`, so without
-LANDFAST `conc_min` may lie above the default `A_fast` (0.85); with LANDFAST
-`conc_min <= A_fast` must hold, so a `conc_min` above 0.85 needs `A_fast` set.
-Every key enters the run record (defaults filled, `n_fast` as given), so a
-resumed run refuses a changed value. The rules, evaluated for each particle at
-every step end:
+`landfast_gate: depth`) are checked only with `landfast: true`. Every key of
+the active mode enters the canonical run record (in pure mode, the three
+diagnostics keys enter only when `diagnostics: true`), so `kelp run --resume`
+refuses any changed setting.
+
+**Pure-mode rules:**
 
 - **The ice end.** A step end at which the concentration at the particle is
   below `conc_min` or not valid (`conc_min` itself counts as ice) adds one to
-  an ice-free streak, ice resets it; at `min_ice_free_steps` consecutive
+  `ice_free_streak`, ice resets it; at `min_ice_free_steps` consecutive
   ice-free step ends the particle ends `RETIRED` / `ICE_ABSENT` at its step-end
-  position. A step in which a stage finds no ice node in its element
-  (all-masked) ends the particle at once at its step-start position, whatever
-  `min_ice_free_steps`. `BEACHED` particles of any reason are tested too (ice
-  melting under a beached or landfast particle ends it), except in the step
-  whose advection ended outside the mesh: an exit (`OUTSIDE`, or `BEACHED` /
-  `NONE` from the `on_failure` remap) neither counts nor resets the streak and
-  never ends the particle, so an exit and an ice end stay distinct.
+  position. An all-masked stage ends the particle at once at its step-start
+  position. `BEACHED` particles of any reason are tested too, except in a step
+  whose advection ended outside the mesh (`ice_outside = 1`).
 - **LANDFAST** (`landfast: true`). A particle `ALIVE` at the step start whose
   step ended inside the mesh with a valid stencil, now `ALIVE` or stranded in
-  this step by a beaching criterion, inside the gate (`coastal_element`: its
-  element owns a coastline edge; `depth`: the depth of its nearest node is
-  `<= depth_max`; `none`: anywhere), on ice slower than `u_fast` with a
-  concentration `>= A_fast`, counts one step; at `n_fast` consecutive such
-  steps it becomes `BEACHED` / `LANDFAST` at its position (the anchor). The
-  beaching layer never resuspends a `LANDFAST` particle; the module releases it
-  (`ALIVE` / `NONE`) after `release_steps` consecutive steps with the ice at the
-  anchor moving at `>= u_fast`. At `time.max_age_days` a `LANDFAST` particle
+  this step (`BEACHED` / `NONE`), inside `landfast_gate`, with `|ũ_ice| <
+  u_fast` and valid `A_p >= A_fast` for `n_fast` consecutive steps becomes
+  `BEACHED` / `LANDFAST` at its position; coastal resuspension skips it, and
+  `sea_ice` releases it (`ALIVE` / `NONE`) after `release_steps` consecutive
+  steps with `|ũ_ice| >= u_fast`. At `time.max_age_days` a `LANDFAST` particle
   expires (`EXPIRED` / `NONE`) whatever `beaching.resuspension` is.
-- **The year class** (`year_class: true`, forward runs only). The step whose
-  interval `(t_start, t_end]` holds 15 September 00:00 (particles at geographic
-  latitude >= 0) or 15 March 00:00 (south) adds one, also in the step the
-  particle's ice ends by the threshold, not on an all-masked end.
+- **The year class** (`year_class: true`, forward runs only). Adds one on each
+  step whose `(t_start, t_end]` holds 15 September 00:00 (`lat_geo >= 0`) or
+  15 March 00:00 (`lat_geo < 0`), not on an all-masked end. Backward runs leave
+  it at 0 (every pure-ice run requires a time axis with a calendar epoch).
 
-Backward runs are allowed: the rules run unchanged (an `ICE_ABSENT` end then
-marks the formation of the ice), the year class stays 0. Every sea-ice run
-needs a time axis with a calendar epoch (`units: "seconds since <date>"`),
-since the rules read the calendar date of each step.
+**Two-state rules:**
 
-**Output.** Per-particle summaries `(trajectory,)` in the trajectory store:
-`ice_end_n` (the step boundary of the end on the run's global step grid, −1
-none: `g + 1`, the step end, for a threshold end in the 0-based step `g`; `g`,
-the step start, for an all-masked end in that step), `ice_end_conc` (the
-concentration of the end, step end or step start; NaN when not valid or no
-end), `ice_end_kind` (`0 none, 1 threshold, 2 all_masked`); with
-`landfast: true` also `landfast_entries`, `landfast_first_n` (−1 none),
-`landfast_first_lon`, `landfast_first_lat` (the geographic position of the
-first entry, NaN none); with `year_class: true` also `year_class`. The streaks
-are restart state, not output. Global attributes: `sea_ice_mode`,
-`sea_ice_conc_var`, `sea_ice_conc_floor`, `sea_ice_conc_min`,
-`sea_ice_min_ice_free_steps`, `sea_ice_landfast` (0/1), `sea_ice_year_class`
-(0/1); with LANDFAST also `sea_ice_u_fast`, `sea_ice_A_fast`, `sea_ice_n_fast`
-(resolved), `sea_ice_release_steps`, `sea_ice_landfast_gate`, and
-`sea_ice_depth_max` with the depth gate. The core adds the data decisions of
-the run: `ice_conc_var`, `ice_conc_min`, `ice_conc_floor`,
-`ice_conc_units_decision` (the units decided from the values, with the
-deciding file, record and maximum), `ice_conc_units_attribute` (the
-variable's `units` attribute, when it has one), `ice_conc_interp`
-(`masked_barycentric`), `ice_vector_frame`, `ice_wet_mask_source` (HEALPix),
-`ice_clock` (the declared clock) and `ice_end_meaning` (forward: melt,
-divergence or drift into open water; backward: formation). `kelp info` prints
-the same decisions in a `Sea ice (pure-ice mode, modules.sea_ice):` block
-after the `Modules:` block, with the record cadence, the ice end, LANDFAST
-(with the resolved `n_fast`) and the year class; the warnings (a `units`
-attribute that disagrees with the values, an ice step longer than half the
-shortest incident edge at more than 1 % of the ice nodes) print as
-`warning: ...`.
+- **Velocity lock and diffusion.** A frozen-in particle (`SURFACED` /
+  `FROZEN_IN`, code `6` / reason `11`) is locked for the entire step to the
+  ice stream's concentration-masked velocity at every integrator stage, stays
+  at `z = 0` (3-D `w` zeroed, column step and `A_z` skip `SURFACED`), receives
+  no horizontal diffusion (`kh_scale = 0`; `composition: combined` is refused),
+  and discards `windage`/`stokes` velocity terms. Water particles (`ALIVE`, or
+  `SURFACED` with another reason such as `SURFACE_HIT`) drift with the ocean
+  and any `velocity_add` terms with full horizontal diffusion.
+- **Switches and residence.** Water → ice (**entry**): `A_p >= A_in` for `n_in`
+  consecutive step ends inside `z <= z_entrain` (3-D) and `H_p <= H_entrain`
+  (when set), once `ice_res_steps >= N_res_water`. Ice → water (**release**):
+  `A_p < A_out` or invalid for `N_out` consecutive step ends once
+  `ice_res_steps >= N_res_ice`, releasing at `min(z_release, z_bot)` in 3-D.
+  When a streak is satisfied before the residence count is reached, the switch
+  is **deferred**. A **forced release** releases a `FROZEN_IN` particle after
+  an all-masked stage (reverted to step start) or a `LANDFAST` particle whose
+  anchor has no ice at the step end without waiting for `N_res_ice` or `N_out`.
+  Residence counts are in steps (`T_res = N_res * |dt|`). With `landfast: true`,
+  `LANDFAST` operates inside the ICE state and breaks out back to `SURFACED` /
+  `FROZEN_IN` at `z = 0`.
+- **Backward runs.** Refused by default (`backward: refuse`). With
+  `backward: symmetric`, the same thresholds run in reverse time: an entry
+  marks a possible melt-out site and a release/exit marks formation.
+- **Ice stream checks.** The first file of the ice stream must contain some
+  ice so its units (fraction or percent) can be decided from the values, else
+  the run is refused; source-stamp cadence must be `<= 1 d` (+60 s), coverage
+  includes every step end `t_end`, and HEALPix streams apply the open-water
+  rule and the 5 % non-finite guard over ice pixels (`sea_ice.md` §10.5).
 
-- **Tests:** the configuration table, the declaration, the run constants and
-  the rules on single particles (with the status resolver) live in
-  `tests/test_sea_ice_module.py`; configured runs on equator strips against
-  reference numbers (the stop steps in both clock modes, `--stop-every`
-  resume, the exit step, the all-masked end, LANDFAST break-out, anchoring
-  without break-out and without a gate, backward runs, same-step stranding,
-  the year class, maximum age, rotated frames, pulsed release, the calendar
-  refusal) live in `tests/test_sea_ice_v2_runs.py`.
+**Output and `kelp info`.** All per-particle summaries are 1-D `(trajectory,)`
+variables in their own dtypes (unaffected by `numerics.output_float32: true`)
+and are checkpointed in restarts (along with internal streaks and
+`ice_res_steps`; two-state `ice_forced` is `restart=False` and omitted from
+checkpoints):
+
+- *Pure mode:* `ice_end_n` (`int32`, −1 none), `ice_end_conc` (`float64`,
+  NaN), `ice_end_kind` (`uint8`: `0 none`, `1 threshold`, `2 all_masked`); with
+  `landfast: true`, `landfast_entries`, `landfast_first_n`,
+  `landfast_first_lon`, `landfast_first_lat`; with `year_class: true`,
+  `year_class` (`int8`).
+- *Two-state mode:* `ice_entry_n`, `ice_entry_lon`, `ice_entry_lat`,
+  `ice_exit_n`, `ice_exit_lon`, `ice_exit_lat` (last entry and exit,
+  geographic, booked in `post_resolve`); with `landfast: true`,
+  `landfast_entries` and `landfast_first_*` (resolved entries); with
+  `counts: true`, `ice_entries`, `ice_releases`, `ice_forced_releases`,
+  `ice_deferred_entries`, `ice_deferred_releases`, `landfast_exits`,
+  `water_to_other`, `ice_to_other`, `other_to_water`, plus a per-leg summary
+  line in the run log (`sea_ice: entries ..., releases ..., forced ...,
+  deferred in ..., deferred out ...`).
+- *Diagnostics (`diagnostics: true`, both modes):* `ice_time_in` (s),
+  `ice_conc_min` (fraction, `-1.0` sentinel when no sample in ice), and with a
+  thickness or volume source `ice_thick_max` (m, `-1.0` sentinel; volume per
+  area divided by `max(A, 0.001)`). Pure mode also writes `ice_conc_release`,
+  and with a thickness/volume variable `ice_thick_release` and `ice_thick_end`
+  (on `RETIRED / ICE_ABSENT` only). In pure mode with `diagnostics: true`, the
+  per-trajectory variable `ice_conc_min` (smallest concentration met in ice) is
+  distinct from the core global attribute `ice_conc_min` (the configured
+  ice-end threshold).
+
+Global attributes include `sea_ice_*` (mode settings, resolved `sea_ice_n_fast`
+when `landfast: true`, and in two-state mode resolved `sea_ice_z_entrain` in
+3-D plus `sea_ice_entry_meaning` and `sea_ice_exit_meaning`) and the core
+`ice_conc_units_decision` and `ice_conc_units_attribute` (when the variable has
+a `units` attribute; pure mode adds the full `ice_*` data-decision block,
+`sea_ice.md` §8). In `kelp info`, pure mode prints the `Sea ice (pure-ice mode,
+modules.sea_ice):` block (with a `diagnostics:` row when `diagnostics: true`),
+and two-state mode prints six `modules.sea_ice:` note lines summarizing
+thresholds, stream and units, entrainment window, lock rule, initial/backward
+settings, and per-particle bytes.
+
+**In-run statistics.** Two-state mode adds `FROZEN_IN` (`11`) to the `reason`
+coordinate of `failures`, appends `beached_to_surfaced` last when `landfast:
+true`, keeps ice particles and surface slicks together under `budget`'s
+`surfaced`, and refuses all horizontal-velocity statistics items and
+`FlowSampler` / `sample_velocity` with the velocity-lock message (`sea_ice.md`
+§10.6).
+
+- **Tests:** pure-mode unit and run tests live in `tests/test_sea_ice_module.py`
+  and `tests/test_sea_ice_v2_runs.py`; two-state module, kernel, stream, lock,
+  `kh_scale`, `post_resolve`, `status.initial`, and core-rule tests live in
+  `tests/test_sea_ice_two_state_module.py`,
+  `tests/test_sea_ice_two_state_kernels.py`, `tests/test_ice_stream_eval.py`,
+  `tests/test_velocity_lock.py`, `tests/test_kh_scale_restore.py`,
+  `tests/test_post_resolve.py`, `tests/test_status_initial.py`,
+  `tests/test_module_lock_contract.py`, and
+  `tests/test_two_state_core_rules.py`.
 
 ### 8.4 `modules.windage` — direct wind drag on floating objects
 
@@ -2196,12 +2325,15 @@ modules:
   - Refused in 2-D runs with `mode.sigma_layer` not null and not `0`, or with
     `mode.sigma_mean: true` (surface-only drag).
   - Refused alongside `modules.stokes` with `source: wind_fraction` (both add
-    a fraction of `U10` along the wind) and alongside `modules.sea_ice`
-    (`masked_primary_add`).
+    a fraction of `U10` along the wind) and alongside pure sea-ice mode
+    (`modules.sea_ice` with `mode: pure`, `masked_primary_add`). Allowed
+    alongside two-state sea ice (`mode: two_state`), where water particles
+    receive windage and frozen-in particles discard it.
   - Inherits the `velocity_add` run scope (`docs/aux_streams.md` §9):
     `fesom2` and `healpix` (`dual`), 2-D or 3-D z-level with
     `mode.uv_vertical: layer`, `euler`/`rk2`/`rk4`, linear time
-    reconstruction, diffusion off or `split`/`split_rk`, any `mesh.rotation`,
+    reconstruction, diffusion off or `uniform` with `split` (in 2-D RK2/RK4 runs
+    also `em`/`m1` with `split_rk`), any `mesh.rotation`,
     `time.on_exhausted: stop`, and no horizontal-velocity statistics
     consumers. Backward runs are allowed (`BackwardPolicy.ALLOW`).
   - A missing wind sample fails the particle (`OUTSIDE` /
@@ -2274,8 +2406,10 @@ modules:
     (`not in [0, 100] m`), invalid period (`< 0.1 s`), or `V_s = 0` fails the
     particle under both `on_missing` settings.
   - Inherits the `velocity_add` run scope (`docs/aux_streams.md` §9) and is
-    refused with `modules.sea_ice` (`masked_primary_add`). Backward runs are
-    allowed (`BackwardPolicy.ALLOW`).
+    refused with pure sea-ice mode (`modules.sea_ice` with `mode: pure`,
+    `masked_primary_add`); allowed alongside two-state sea ice
+    (`mode: two_state`), where frozen-in particles discard the Stokes term.
+    Backward runs are allowed (`BackwardPolicy.ALLOW`).
 - **Properties and global attributes:** with `source: waves` and
   `on_missing: zero`, declares the 1-D `(trajectory,)` `int32` summary
   property `stokes_missing_steps` (incremented via `update_state` from the

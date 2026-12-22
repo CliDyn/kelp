@@ -115,7 +115,11 @@ def test_preflight_field_lists():
         "az_const", "var_az", "n_particles", "particle_offset", "release_step", "modules",
         "diffusion_seed", "_seed_column", "_first_record", "_dz_min", "stream_fields"]
     assert [f.name for f in dataclasses.fields(StreamFieldInfo)] == [
-        "stream", "role", "source_names", "units", "has_depth"]
+        "stream", "role", "source_names", "units", "has_depth", "ice_units"]
+    assert dataclasses.fields(StreamFieldInfo)[-1].default is None
+    from kelp.readers.streams import SourceVar
+    assert [f.name for f in dataclasses.fields(SourceVar)][-1] == "file_counts"
+    assert dataclasses.fields(SourceVar)[-1].default == ()
     pf = api.Preflight()
     assert pf.notes == () and dict(pf.metadata) == {}
     with pytest.raises(TypeError):

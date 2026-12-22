@@ -79,8 +79,11 @@ class StatusReason(IntEnum):
       the ``post_step`` status proposals of physics modules: a run declares
       one exactly when a module of the run proposes it, and the count
       helpers mention them only when they occur.
+    * ``FROZEN_IN`` (11) — a particle frozen into the sea ice (``SURFACED``
+      with this reason): set by a module's proposal or initial state, and
+      declared, like 5-10, only by a run whose modules give it.
 
-    A ``post_step`` status proposal may carry any of the codes 0-10.
+    A ``post_step`` status proposal may carry any of the codes 0-11.
 
     ``FailureReason`` is the same class under its earlier name, so
     ``FailureReason.OUT_OF_BOUNDS is StatusReason.OUT_OF_BOUNDS``.
@@ -108,6 +111,7 @@ class StatusReason(IntEnum):
     TRAPPED = 8       # set only by module proposals
     LANDFAST = 9      # set only by module proposals
     GROUNDED = 10     # set only by module proposals
+    FROZEN_IN = 11    # set only by module proposals and initial states
 
 
 #: The earlier name of :class:`StatusReason`: the same class.
@@ -143,6 +147,7 @@ def failure_reason_to_string(code: int) -> str:
         StatusReason.TRAPPED: "trapped",
         StatusReason.LANDFAST: "landfast",
         StatusReason.GROUNDED: "grounded",
+        StatusReason.FROZEN_IN: "frozen_in",
     }
     return _map.get(code, f"unknown({code})")
 
@@ -231,7 +236,7 @@ def count_failure_reasons(failure_reason: Optional[np.ndarray]) -> dict:
 
     Returns an empty dict when ``failure_reason`` is ``None`` (i.e. the
     integrator was not asked to track per-failure diagnostics).  The
-    codes 5-10 (set only by module proposals) add their keys after
+    codes 5-11 (set only by module proposals) add their keys after
     ``"total"``, each only when its count is above zero.
     """
     if failure_reason is None:
@@ -249,7 +254,8 @@ def count_failure_reasons(failure_reason: Optional[np.ndarray]) -> dict:
         "total": int(failure_reason.size),
     }
     for code in (StatusReason.ICE_ABSENT, StatusReason.MELTED, StatusReason.MORTALITY,
-                 StatusReason.TRAPPED, StatusReason.LANDFAST, StatusReason.GROUNDED):
+                 StatusReason.TRAPPED, StatusReason.LANDFAST, StatusReason.GROUNDED,
+                 StatusReason.FROZEN_IN):
         n = int(np.sum(failure_reason == code))
         if n:
             counts[failure_reason_to_string(code)] = n

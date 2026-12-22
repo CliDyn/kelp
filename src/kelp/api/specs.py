@@ -24,7 +24,8 @@ KNOWN_HOOKS = ("init_particles", "update_state", "velocity_add", "velocity_lock"
                "base_velocity", "vertical_velocity", "post_step", "post_resolve")
 #: fixed input names of each driven hook; besides them: "<property>" (a property of the run of the
 #: dtype float64, float32, int32, int8 or uint8 with a finite initial value, passed as float64; a
-#: restart=False property is no input in this version), "const.<identifier>" (a run constant from
+#: restart=False property is an input only of its own module's post_resolve kernel, when it is not
+#: written to the trajectory output), "const.<identifier>" (a run constant from
 #: the module's Preflight.constants), for init_particles only "seed_column_<k>" (k >= 7, 1-based
 #: column of the seed file), and, for update_state, velocity_add, vertical_velocity and post_step,
 #: "field.<v>" and "field_ok.<v>": the sample of a field the module requests (<v> its role, or the
@@ -38,8 +39,13 @@ KNOWN_HOOKS = ("init_particles", "update_state", "velocity_add", "velocity_lock"
 #: beaching hook; "ice_conc", "ice_conc_ok" the concentration and its validity (0/1) at the step end,
 #: "ice_conc0", "ice_conc0_ok" the same at the step start, "ice_speed" the ice speed at the step end,
 #: "ice_all_masked", "ice_outside" (0/1) the step's all-masked and outside flags, "coastal" (0/1) the
-#: post-hook position in a coastal element (these eight only in a run with a masked_uv field
-#: requirement); "depth_nn" the bed depth at the node nearest the post-hook position; "lon_geo",
+#: post-hook position in a coastal element, "ice_end_all_masked" (0/1) the masked stencil at the
+#: post-hook position at the step end has no valid node, "ice_thick", "ice_thick_ok" the ice
+#: thickness (m) of the run's conc_at requirement and its validity at the step end, "ice_thick0",
+#: "ice_thick0_ok" the same at the step start (the ice inputs only in a run with a masked_uv field
+#: requirement; "ice_thick*" only with a conc_at one beside it; "ice_conc0*", "ice_outside" and
+#: "ice_thick0*" only when that requirement is on the primary stream); "depth_nn" the bed depth at
+#: the node nearest the post-hook position; "lon_geo",
 #: "lat_geo" as below; "cal_md0", "cal_md"
 #: 100*month + day + seconds_of_day/86400 at the step start and end and "cal_dyear" the calendar
 #: year at the step end minus at the step start, on the calendar of the forcing time axis.
@@ -63,6 +69,21 @@ KNOWN_HOOKS = ("init_particles", "update_state", "velocity_add", "velocity_lock"
 #: "lat_geo" the geographic stage position (with needs_geo_pos), "u_base", "v_base" the ocean
 #: velocity of the stage, PHYSICAL (as in forward time) and in the tracking frame, "status" the
 #: particle's status.  Outputs "du", "dv" (m/s, tracking frame) and optionally "fail" (0/1).
+#: velocity_lock (once per step, before the integrator, at the step start; a kernel of
+#: KernelSpec.vel_lock_kind "state"): "t", "g", "dt", "time_dir" as in update_state; "status",
+#: "reason" the particle's real status and reason at the step start (after release and expiry);
+#: "pid", "release_g", "real_id", "module_id" the particle's keys (no position, no field, no seed:
+#: a state lock sees nothing that changes within the step and draws nothing).  Outputs "alpha"
+#: (0 or 1; 1 moves the particle with the ice velocity of the run's masked_uv requirement) and,
+#: optionally, "kh_scale" (0 or 1; 0 takes the horizontal diffusion kick back).
+#: post_resolve (once per step, after the status resolution, before the clock advance): "t" the
+#: step end, "g", "dt", "time_dir"; "status_base", "reason_base" the resolved pair of the previous
+#: step (before release and expiry), "status0", "reason0" the pair at the step start (after
+#: release and expiry), "status", "reason" the resolved pair of this step; "lon", "lat" the
+#: position after the step, "lon_geo", "lat_geo" its geographic form (with needs_geo_pos); the
+#: draw keys "pid", "release_g", "seed", "real_id", "module_id"; the ice inputs as in post_step
+#: (zero, with their validity 0, where the evaluation did not run).  Outputs: properties of the
+#: module and write masks (KernelSpec.write_when); no status, reason or z.
 #: The two velocity conventions differ: a vertical_velocity kernel returns a physical w, which
 #: the core multiplies by time_dir; a velocity_add kernel gets physical inputs and returns
 #: du = time_dir * (its physical velocity), because only the module knows which part of its
@@ -76,12 +97,21 @@ HOOK_INPUTS: Mapping[str, Tuple[str, ...]] = MappingProxyType({
                   "real_id", "module_id", "z_top", "z_bot", "status0", "reason0", "status",
                   "reason", "ice_conc", "ice_conc_ok", "ice_conc0", "ice_conc0_ok", "ice_speed",
                   "ice_all_masked", "ice_outside", "coastal", "depth_nn", "lon_geo", "lat_geo",
-                  "cal_md0", "cal_md", "cal_dyear"),
+                  "cal_md0", "cal_md", "cal_dyear", "ice_end_all_masked", "ice_thick",
+                  "ice_thick_ok", "ice_thick0", "ice_thick0_ok"),
     "update_state": ("t", "age", "dt", "time_dir", "g", "z", "lon", "lat", "lon_geo", "lat_geo",
                      "n_j2000", "status", "layer", "layer_dz", "pid", "release_g", "seed",
                      "real_id", "module_id"),
     "velocity_add": ("t", "age", "dt", "time_dir", "stage", "c_stage", "lon", "lat", "z",
                      "lon_geo", "lat_geo", "u_base", "v_base", "status"),
+    "velocity_lock": ("t", "g", "dt", "time_dir", "status", "reason", "pid", "release_g",
+                      "real_id", "module_id"),
+    "post_resolve": ("t", "g", "dt", "time_dir", "status_base", "reason_base", "status0",
+                     "reason0", "status", "reason", "lon", "lat", "lon_geo", "lat_geo", "pid",
+                     "release_g", "seed", "real_id", "module_id", "ice_conc", "ice_conc_ok",
+                     "ice_speed", "ice_all_masked", "ice_end_all_masked", "ice_outside",
+                     "ice_conc0", "ice_conc0_ok", "ice_thick", "ice_thick_ok", "ice_thick0",
+                     "ice_thick0_ok"),
 })
 #: the roles of a field a module reads: at every integrator stage, or once per step
 FIELD_ROLES = ("active_stage", "passive_step")
@@ -210,13 +240,13 @@ class KernelSpec:
         The names the kernel reads and writes.
     needs_geo_pos : bool
         The kernel reads the geographic position ``lon_geo``, ``lat_geo``
-        (``vertical_velocity``, ``post_step``, ``update_state`` and
-        ``velocity_add`` kernels); the registry refuses either input without it, and the flag on
-        a kernel that reads neither.
+        (``vertical_velocity``, ``post_step``, ``update_state``,
+        ``velocity_add`` and ``post_resolve`` kernels); the registry refuses
+        either input without it, and the flag on a kernel that reads neither.
     write_when : tuple of (str, str) pairs
-        ``post_step`` and ``update_state`` kernels only: ``(property, mask)`` maps a property
-        output of the kernel to one of its write-mask outputs
-        (``mask.<name>``).  The driver stores the property for a particle
+        ``post_step``, ``update_state`` and ``post_resolve`` kernels only:
+        ``(property, mask)`` maps a property output of the kernel to one of
+        its write-mask outputs (``mask.<name>``).  The driver stores the property for a particle
         where the mask output is non-zero and keeps the stored value
         elsewhere; a property output without an entry is stored wherever the
         kernel runs.  Each property is in at most one entry; every mask
@@ -226,6 +256,10 @@ class KernelSpec:
         the kernel runs on at the step start, from ``ALIVE``, ``SURFACED``,
         ``SETTLED``, ``BEACHED``; non-empty, each once; default
         ``("ALIVE",)``, the only value accepted on another hook.
+    vel_lock_kind : str or None
+        ``velocity_lock`` kernels only, where it is required: ``"state"`` (the
+        lock is decided once per step from the particle's state at the step
+        start).  ``None`` (the default) on every other hook.
     """
     hook: str
     function: Callable[..., Any]
@@ -234,6 +268,7 @@ class KernelSpec:
     needs_geo_pos: bool = False
     write_when: Tuple[Tuple[str, str], ...] = ()
     statuses: Tuple[str, ...] = ("ALIVE",)
+    vel_lock_kind: Optional[str] = None
 
 
 class BackwardPolicy(enum.Enum):

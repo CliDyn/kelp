@@ -12,7 +12,7 @@ This module imports only the standard library and ``kelp.core.config``.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Dict, Iterable, Optional, Tuple
+from typing import Dict, Iterable, Mapping, Optional, Tuple
 
 from ..core.config import resolve_composition
 
@@ -213,11 +213,17 @@ ROWS: Tuple[CapabilityRow, ...] = (
                   "the vertical column step on the end-of-step sigma column"),
     CapabilityRow("fesomc_sigma", "numba", "fesomc", "sigma", "*", "*", "*", False,
                   "no other module supports sigma coordinates in this version"),
-    CapabilityRow("sea_ice_fesom2", "numba", "fesom2", "2d", "*", "off", "sea_ice", True,
+    CapabilityRow("sea_ice_two_state_fesom2", "numba", "fesom2", "*", "*", "*",
+                  "sea_ice/two_state", True, "two-state ice on the FESOM2 node mesh"),
+    CapabilityRow("sea_ice_two_state_healpix", "numba", "healpix", "*", "*", "*",
+                  "sea_ice/two_state", True, "two-state ice on the HEALPix dual mesh"),
+    CapabilityRow("sea_ice_two_state_other", "*", "*", "*", "*", "*", "sea_ice/two_state", False,
+                  "two-state ice runs on fesom2 or healpix (z-levels in 3-D) in this version"),
+    CapabilityRow("sea_ice_fesom2", "numba", "fesom2", "2d", "*", "off", "sea_ice/pure", True,
                   "pure-ice mode on the FESOM2 node mesh"),
-    CapabilityRow("sea_ice_healpix", "numba", "healpix", "2d", "*", "off", "sea_ice", True,
+    CapabilityRow("sea_ice_healpix", "numba", "healpix", "2d", "*", "off", "sea_ice/pure", True,
                   "pure-ice mode on the HEALPix dual mesh"),
-    CapabilityRow("sea_ice_other", "*", "*", "*", "*", "*", "sea_ice", False,
+    CapabilityRow("sea_ice_other", "*", "*", "*", "*", "*", "sea_ice/pure", False,
                   "pure-ice mode runs 2-D on fesom2 or healpix with horizontal diffusion off in "
                   "this version"),
     CapabilityRow("default", "*", "*", "*", "*", "*", "*", True,
@@ -237,14 +243,19 @@ def verdict(facts: RunFacts, module_name: str, rows=None) -> CapabilityRow:
 
 
 def check_capabilities(facts: RunFacts, module_names: Iterable[str],
-                       rows=None) -> Dict[str, CapabilityRow]:
+                       rows=None, *, capability_names: Optional[Mapping[str, str]] = None
+                       ) -> Dict[str, CapabilityRow]:
     """Refuses (ValueError) the first module (by name) whose row refuses:
     "modules: module 'x' is not supported with <facts.describe()>: row 'rk45': <reason>".
 
-    Returns the allowing row of every module, keyed by name in name order."""
+    The Module column of a row matches ``capability_names[name]`` (a module's
+    ``capability_name()``, e.g. ``"sea_ice/pure"``), the module's name when the mapping
+    does not give one.  Returns the allowing row of every module, keyed by name in name
+    order."""
     out: Dict[str, CapabilityRow] = {}
     for name in sorted(module_names):
-        row = verdict(facts, name, rows)
+        matched = name if capability_names is None else capability_names.get(name, name)
+        row = verdict(facts, matched, rows)
         if not row.allowed:
             raise ValueError(f"modules: module {name!r} is not supported with "
                              f"{facts.describe()}: row {row.row_id!r}: {row.reason}")

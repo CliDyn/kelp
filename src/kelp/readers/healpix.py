@@ -1021,10 +1021,14 @@ class IceReadArgs:
     scale : float
         1.0 for a fraction, 0.01 for a percent store (the units decision of
         the run's preflight).
+    thick_var : str or None
+        The thickness or volume variable read with the concentration (open
+        water allowed, as the concentration); None without one.
     """
     conc_var: str
     floor: float
     scale: float
+    thick_var: Optional[str] = None
 
 
 def _one_store(path, key):
@@ -3122,10 +3126,13 @@ class HealpixReader:
 
         scalars = None
         if sample_vars and conc is not None:
-            # the concentration read above, reused in its place
+            # the concentration read above, reused in its place; the
+            # thickness (or volume) beside it with open water allowed
             rest = [nm for nm in sample_vars if nm != ice.conc_var]
+            thick_ok = ((ice.thick_var,) if ice.thick_var is not None else ())
             got = (HealpixReader._read_scalars(
-                ds, timestep, mesh, rest, mode_cfg, per_step=True)
+                ds, timestep, mesh, rest, mode_cfg, per_step=True,
+                **({"open_water_ok": thick_ok} if thick_ok else {}))
                 if rest else {})
             scalars = {nm: (conc if nm == ice.conc_var else got[nm])
                        for nm in sample_vars}
@@ -3384,7 +3391,9 @@ class HealpixReader:
                         data_idx=idx, ncells=int(ncells), order=str(order), mesh=mesh)
 
     @staticmethod
-    def read_stream_record(ds, index, grid: "MeshGrid", names, level, mode_cfg):
+    def read_stream_record(ds, index, grid: "MeshGrid", names, level, mode_cfg, *,
+                           open_water_ok: Sequence[str] = (),
+                           ice_guard: Optional[Tuple[str, str, str, float, float]] = None):
         """One record of a HEALPix stream as node arrays, float64.
 
         Read by the scalar read of :meth:`read_scalar_fields` (a name like
@@ -3400,6 +3409,16 @@ class HealpixReader:
         through a 2-D view of the mode.  Non-finite values are kept as read
         (no zeroing; a record without a finite value is not refused).  The
         variables of a key are summed (NaN where any is NaN).
+
+        The ice of a stream holding a ``masked_uv`` requirement:
+        ``open_water_ok`` names keys whose record without a finite value is
+        open water (one warning per stream and key, naming the record);
+        ``ice_guard = (conc_key, u_key, v_key, scale, floor)`` runs the
+        pure-ice 5 % guard on the keys of this call: non-finite ``u`` or ``v``
+        counted over the nodes whose concentration is finite with
+        ``A * scale >= floor``, refused above 5 % naming the stream and the
+        record, warned once per stream otherwise (the values stay as read;
+        the masked stencil drops such nodes).
         """
         from .streams import role_names, surface_view
         if level not in (None, "top"):
@@ -3426,7 +3445,47 @@ class HealpixReader:
                 else:
                     acc = acc + a
             out[key] = acc
+        stream = ds.attrs.get("kelp_stream", "?")
+        for key in open_water_ok:
+            if key in out and not np.isfinite(out[key]).any():
+                _warn_once(("stream-open-water", str(stream), str(key)),
+                           f"healpix reader: data.aux_streams.{stream}: {key!r} has no finite "
+                           f"value at record {int(index)}; treated as open water (a store "
+                           "written for part of the period looks the same)")
+        if ice_guard is not None:
+            _stream_ice_guard(out, stream, int(index), ice_guard)
         return out
+
+
+def _stream_ice_guard(rec, stream, index: int, guard) -> None:
+    """The pure-ice 5 % non-finite guard of ``read_velocities`` on one record of an ice
+    stream (``rec``: key -> node array), with the same arithmetic: the fraction of the
+    nodes with a finite concentration ``A * scale >= floor`` whose ``u`` or ``v`` is not
+    finite (0 without such nodes); refused above 5 %, one warning per stream when any."""
+    conc_key, u_key, v_key, scale, floor = guard
+    for key in (conc_key, u_key, v_key):
+        if key not in rec:
+            raise ValueError(f"healpix reader: data.aux_streams.{stream}: the ice guard needs "
+                             f"{conc_key!r}, {u_key!r} and {v_key!r} in one read; {key!r} is "
+                             "not among its keys")
+    conc = rec[conc_key]
+    surf_bad = ~(np.isfinite(rec[u_key]) & np.isfinite(rec[v_key]))
+    fin = np.isfinite(conc)
+    base = fin & (np.where(fin, conc, 0.0) * scale >= floor)
+    n_base = int(base.sum())
+    n_bad = int((surf_bad & base).sum())
+    frac = n_bad / n_base if n_base > 0 else 0.0
+    if frac > 0.05:
+        raise ValueError(
+            f"healpix reader: data.aux_streams.{stream}: {frac:.1%} of the ice-covered nodes "
+            f"carry non-finite u/v at record {index} — this is not coastal mask drift; check "
+            "the store, variable names and level selection.  (Counted over the "
+            f"{n_base} nodes with {conc_key} at or above the floor.)")
+    if n_bad:
+        _warn_once(("nan-uv-ice-stream", str(stream)),
+                   f"healpix reader: data.aux_streams.{stream}: {n_bad} ice-covered node(s) "
+                   f"carry non-finite u/v at record {index} — left non-finite (the masked "
+                   "interpolation drops them).")
 
 
 __all__ = ["build_healpix_dual_mesh", "HealpixReader"]

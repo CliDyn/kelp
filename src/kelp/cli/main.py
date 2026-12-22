@@ -215,7 +215,8 @@ def _release_lines(config, ds) -> list:
 
 def _needs_preflight_lines(resolved, diffusion) -> bool:
     """Whether the preflight of ``resolved`` can print anything: an init,
-    a ``post_step``, an ``update_state`` or a ``velocity_add`` kernel, or a field of an
+    a ``post_step``, an ``update_state``, a ``velocity_add``, a ``post_resolve`` or a
+    ``velocity_lock`` kernel, or a field of an
     auxiliary stream (the driver-folder line, and the refusals the
     run gives, e.g. a ``const.<name>`` no ``Preflight.constants`` gives), a
     column step that runs, an active column step with
@@ -230,7 +231,8 @@ def _needs_preflight_lines(resolved, diffusion) -> bool:
         return True
     hooks = {spec.hook for m in resolved.modules for spec in m.kernels}
     if ("init_particles" in hooks or "post_step" in hooks or "velocity_add" in hooks
-            or "update_state" in hooks):
+            or "update_state" in hooks or "post_resolve" in hooks
+            or "velocity_lock" in hooks):
         return True
     if getattr(resolved, "stream_fields", ()):
         return True
@@ -387,7 +389,10 @@ def _module_lines(config, reader, mesh, ds):
                     and start is not None):
                 from ..readers.healpix import IceReadArgs
                 d = decision_of(start, starts.index(start))
-                kw["ice"] = IceReadArgs(conc_var=d.conc_var, floor=d.floor, scale=d.scale)
+                src = getattr(resolved, "ice_source", None)
+                thick = (src.thick if src is not None and src.kind == "primary" else None)
+                kw["ice"] = IceReadArgs(conc_var=d.conc_var, floor=d.floor, scale=d.scale,
+                                        thick_var=thick)
             return reader.read_velocities(ds, idx0, mesh, config.mode, diffusion=diffusion,
                                           **kw)
 
@@ -730,6 +735,13 @@ def _cmd_info(args: argparse.Namespace) -> int:
     if refusal is not None:
         print(f"error: {refusal}", file=sys.stderr)
         return 1
+    # the scheme, integrator and composition of the diffusion: the run's own rules
+    from ..core.config import resolve_composition
+    try:
+        resolve_composition(config.numerics.diffusion, config.numerics.integrator)
+    except NotImplementedError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
 
     # auxiliary streams with no module to read them (load_config refuses them
     # for a YAML file; one function with the run)
@@ -752,6 +764,10 @@ def _cmd_info(args: argparse.Namespace) -> int:
             return 1
         if resolved.primary_mask is not None:
             extra_vars = (str(resolved.primary_mask[1]),)
+            # the thickness or volume of a pure-ice run's conc_at requirement
+            src = getattr(resolved, "ice_source", None)
+            if src is not None and src.kind == "primary" and src.thick is not None:
+                extra_vars += (str(src.thick),)
 
     print(f"Config: {config_path}")
     print(f"  Mesh type: {config.mesh.type}")

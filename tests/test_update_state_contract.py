@@ -389,12 +389,13 @@ _ICE_MASKED = _req("ice", "a_ice", "active_stage", evaluator="masked_uv", params
 def test_evaluator_forms_expand_then_refuse(sandbox):
     """A ``masked_uv`` requirement on a mesh stream expands into the vector (u, v) and the
     scalar concentration, a ``conc_at`` requirement into its scalar; both are exempt from the
-    reader rule (no kernel reads them); resolution then refuses the run as its last check.
-    On a latitude-longitude stream the evaluator is refused; another evaluator arrives later.
+    reader rule (no kernel reads them); the run resolves with the stream as its ice source
+    (the core evaluates both).  On a latitude-longitude stream the evaluator is refused;
+    another evaluator arrives later.
 
     Mutants: the expansion without the vector -> red; the reader rule applied to them -> red
-    (refused as read by no kernel); the last refusal dropped -> red (accepted)."""
-    conc = _req("ice", "m_ice", "passive_step", evaluator="conc_at")
+    (refused as read by no kernel); the old last refusal kept -> red (refused)."""
+    conc = _req("ice", "m_ice", "passive_step", evaluator="conc_at", params={"volume": 1.0})
     assert registry._expand_stream_fields("ice_mod", 50, _ICE_MASKED) == (
         StreamField("ice_mod", 50, "ice", "u", "v", None, None, "active_stage", None, None,
                     "masked_uv"),
@@ -404,12 +405,13 @@ def test_evaluator_forms_expand_then_refuse(sandbox):
         StreamField("ice_mod", 50, "ice", "m_ice", None, None, None, "passive_step", None, None,
                     "conc_at"),)
     registry.register_module(make_module("ice_mod", 50, fields=(_ICE_MASKED, conc)))
-    with pytest.raises(ValueError) as exc:
-        _resolve({"ice_mod": {}}, _facts(streams=(ICE,)))
-    assert str(exc.value) == (
-        "modules.ice_mod: field requirement on stream 'ice' with evaluator 'masked_uv' is "
-        "evaluated by the core's ice lock and post evaluation, which arrive in a later version "
-        "of KELP")
+    resolved = _resolve({"ice_mod": {}}, _facts(streams=(ICE,)))
+    assert resolved.ice_source == registry.IceSource(
+        module="ice_mod", kind="stream", stream="ice", conc="a_ice", floor=0.15,
+        thick="m_ice", thick_is_volume=True)
+    assert resolved.primary_mask is None
+    assert [f.evaluator for f in resolved.stream_fields] == ["masked_uv", "masked_uv",
+                                                             "conc_at"]
     # the expanded roles must exist
     with pytest.raises(ValueError) as exc:
         _resolve({"ice_mod": {}}, _facts(streams=(("ice", "fesom2", ("u", "a_ice", "m_ice")),)))
@@ -433,12 +435,13 @@ def test_evaluator_forms_expand_then_refuse(sandbox):
 
 def test_driven_hooks_and_inputs():
     """``update_state`` and ``velocity_add`` are driven with the fixed inputs of the contract;
-    ``velocity_lock``, ``base_velocity`` and ``post_resolve`` are not.
+    ``base_velocity`` is not (``velocity_lock`` and ``post_resolve``:
+    ``tests/test_module_lock_contract.py``).
 
     Mutant: a hook added to HOOK_INPUTS but not to DRIVEN_HOOKS -> red."""
     assert registry.DRIVEN_HOOKS == frozenset(api.HOOK_INPUTS)
     assert {"update_state", "velocity_add"} <= registry.DRIVEN_HOOKS
-    assert not {"velocity_lock", "base_velocity", "post_resolve"} & registry.DRIVEN_HOOKS
+    assert not {"base_velocity"} & registry.DRIVEN_HOOKS
     assert api.HOOK_INPUTS["update_state"] == (
         "t", "age", "dt", "time_dir", "g", "z", "lon", "lat", "lon_geo", "lat_geo", "n_j2000",
         "status", "layer", "layer_dz", "pid", "release_g", "seed", "real_id", "module_id")
@@ -509,7 +512,7 @@ def test_api_surface_new_fields():
                      "max_interval_s", "warn_interval_s"]
     names = [f.name for f in dataclasses.fields(KernelSpec)]
     assert names == ["hook", "function", "inputs", "outputs", "needs_geo_pos", "write_when",
-                     "statuses"]
+                     "statuses", "vel_lock_kind"]
     assert KernelSpec("post_step", print).statuses == ("ALIVE",)
     names = [f.name for f in dataclasses.fields(PropertySpec)]
     assert names == ["name", "dtype", "shape_tail", "initial", "units", "standard_name",

@@ -707,7 +707,7 @@ def test_mode_rows_refused(tmp_path, row, case, text):
     assert text in _refused(_patch_case(tmp_path, **case))
 
 
-@pytest.mark.parametrize("hook", ["base_velocity", "velocity_lock"])
+@pytest.mark.parametrize("hook", ["base_velocity"])
 def test_mode_rows_velocity_hooks_refused(tmp_path, monkeypatch, hook):
     """A module with a ``base_velocity`` (icebergs) or ``velocity_lock``
     (two-state ice) kernel next to ``sea_ice`` is refused before any output:

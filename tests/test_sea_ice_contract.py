@@ -260,7 +260,7 @@ def test_sea_ice_capability_rows(facts, row, allowed):
     """``sea_ice`` runs 2-D on fesom2 and healpix with diffusion off; RK45 is
     still refused by its own first row.  Mutant: the sea_ice rows placed after
     ``default`` -> red (``default`` answers)."""
-    got = verdict(facts, "sea_ice")
+    got = verdict(facts, "sea_ice/pure")
     assert (got.row_id, got.allowed) == (row, allowed)
     if row == "sea_ice_other":
         assert got.reason == ("pure-ice mode runs 2-D on fesom2 or healpix with horizontal "

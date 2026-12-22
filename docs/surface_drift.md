@@ -567,10 +567,18 @@ coasts and the core's beaching and resuspension rules apply unchanged.
   masked samples give zero Stokes drift and are counted in
   `stokes_missing_steps`, without KELP assuming any ice threshold. Applying
   open-water windage under sea ice is a documented limitation of ocean runs.
-- **Pure sea-ice runs (`modules.sea_ice`):** combining `modules.sea_ice` with
-  `modules.windage` or `modules.stokes` is **refused** before any output and
-  in `kelp info` by pair rule `masked_primary_add`:
+- **Pure sea-ice runs (`modules.sea_ice` with `mode: pure`):** combining
+  `modules.sea_ice` in `mode: pure` with `modules.windage` or `modules.stokes`
+  is **refused** before any output and in `kelp info` by pair rule
+  `masked_primary_add`:
   `"velocity terms would be added to a masked ice velocity, a combination this version does not define"`.
+- **Two-state sea-ice runs (`modules.sea_ice` with `mode: two_state`):**
+  combining `modules.sea_ice` in `mode: two_state` with `modules.windage`
+  and/or `modules.stokes` is **allowed**. Particles in water (`ALIVE`) receive
+  the ocean velocity plus windage and Stokes drift; particles locked in sea ice
+  (`SURFACED` with reason `FROZEN_IN`) move at the sea-ice stream velocity
+  alone and discard any windage or Stokes terms while locked (`sea_ice.md`
+  §10).
 
 ### 4.4 Combining with other modules
 

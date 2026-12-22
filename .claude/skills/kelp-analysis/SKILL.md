@@ -180,7 +180,7 @@ Authoritative description: `docs/io_and_time.md` §5–§6. Which format: `ds.at
   `flag_values` of `status` then list it), and module statuses **SURFACED = 6, SETTLED = 7,
   RETIRED = 8** when declared by the run's physics modules (listed in `status` `flag_values` /
   `flag_meanings`). Similarly, `failure_reason` carries codes `0..4` plus any module-declared
-  codes in `5..10` (`ICE_ABSENT = 5`, `LANDFAST = 9` for `modules.sea_ice`) in `flag_values` /
+  codes in `5..11` (`ICE_ABSENT = 5`, `LANDFAST = 9`, `FROZEN_IN = 11` for `modules.sea_ice`) in `flag_values` /
   `flag_meanings`. Filter to `status == ALIVE` for presence maps / live
   paths. Positions of not-yet-released particles are NaN; dead, beached, settled, and retired
   particles keep their frozen last position. An expired particle is alive through age `max_age_steps` (its last step of
@@ -219,9 +219,14 @@ Authoritative description: `docs/io_and_time.md` §5–§6. Which format: `ds.at
     is finite wherever the record's position is finite (`ALIVE`, `SURFACED`, `SETTLED`, `RETIRED`,
     `BEACHED`, `OUTSIDE`, and `EXPIRED` on its first record at or after retirement) and NaN only
     where the position is NaN (`NOT_RELEASED`, and `EXPIRED` on later records).
-  - *Trajectory-scope summaries* (e.g. `ice_end_n`, `ice_end_conc`, `ice_end_kind`, and with features
-    on `landfast_entries`, `landfast_first_n`, `landfast_first_lon`, `landfast_first_lat`, `year_class`
-    from `modules.sea_ice`, or `stokes_missing_steps` from `modules.stokes` with `on_missing: zero`): 1-D `(trajectory,)` variables in their declared dtype (unaffected by
+  - *Trajectory-scope summaries* (e.g. in `modules.sea_ice` `mode: pure`: `ice_end_n`,
+    `ice_end_conc`, `ice_end_kind`, optional `landfast_*`, `year_class`; in `mode: two_state`:
+    `ice_entry_*`, `ice_exit_*`, optional `ice_entries`/`ice_releases`/`ice_forced_releases`/
+    `ice_deferred_entries`/`ice_deferred_releases`/`landfast_exits`/`water_to_other`/
+    `ice_to_other`/`other_to_water`, `landfast_*`; in either mode with `diagnostics: true`:
+    `ice_time_in`, `ice_conc_min`, and optional `ice_thick_max` with `-1.0` sentinels, plus
+    `ice_conc_release`, `ice_thick_release`, `ice_thick_end` in pure mode;
+    or `stokes_missing_steps` from `modules.stokes` with `on_missing: zero`): 1-D `(trajectory,)` variables in their declared dtype (unaffected by
     `numerics.output_float32: true`, no `coordinates` attribute; integer summaries may carry CF
     `flag_values`/`flag_meanings` such as `ice_end_kind` `0 none 1 threshold 2 all_masked`). Written
     at checkpoints, restored on resume reopen, and written at loop finish; read once per store (no

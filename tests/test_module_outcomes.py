@@ -201,10 +201,10 @@ def test_proposals_enum_members_stored_as_int(sandbox):
      f"modules.raw: proposals[0]: status 4 cannot be proposed by a module; {_VALID_STATUSES}"),
     (((1, 0), (0, 0)), ValueError,
      f"modules.raw: proposals[1]: status 0 cannot be proposed by a module; {_VALID_STATUSES}"),
-    (((1, 11),), ValueError,
-     "modules.raw: proposals[0]: reason 11 is not written by this version of KELP; valid: 0-10"),
+    (((1, 12),), ValueError,
+     "modules.raw: proposals[0]: reason 12 is not written by this version of KELP; valid: 0-11"),
     (((1, -1),), ValueError,
-     "modules.raw: proposals[0]: reason -1 is not written by this version of KELP; valid: 0-10"),
+     "modules.raw: proposals[0]: reason -1 is not written by this version of KELP; valid: 0-11"),
     (((True, 0),), TypeError,
      "modules.raw: proposals[0] must be a (status, reason) pair of integers, got (True, 0)"),
     (((1, np.bool_(False)),), TypeError,
@@ -427,8 +427,8 @@ def test_needs_reasons_kernel_inputs(sandbox, inputs, expected):
     """A kernel whose inputs name ``reason0`` or ``reason`` needs reasons (with an undriven
     hook patched as driven, so the module needs no proposal). Mutant: the kernel clause
     removed."""
-    sandbox.setattr(registry, "DRIVEN_HOOKS", frozenset({"post_resolve"}))
-    registry.register_module(make_module("k", 50, kernels=(KernelSpec("post_resolve", print,
+    sandbox.setattr(registry, "DRIVEN_HOOKS", frozenset({"base_velocity"}))
+    registry.register_module(make_module("k", 50, kernels=(KernelSpec("base_velocity", print,
                                                                           inputs=inputs),)))
     got = registry.resolve_modules({"k": {}}, _facts())
     assert got.needs_reasons is expected

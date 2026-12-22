@@ -134,11 +134,11 @@ def test_healpix_and_fesom2_rows_for_sea_ice_and_buoyancy():
         for vertical, integ, diff in itertools.product(("2d", "z_level"), ("euler", "rk2", "rk4"),
                                                        ("off", "uniform", "em", "m1")):
             facts = _facts(mesh=mesh, vertical=vertical, integrator=integ, diffusion=diff)
-            for name in ("sea_ice", "buoyancy"):
+            for name in ("sea_ice/pure", "buoyancy"):
                 row = verdict(facts, name)
                 if name == "buoyancy" and vertical == "2d":
                     assert (row.row_id, row.allowed) == ("buoyancy_2d", False), (facts, name)
-                elif name == "sea_ice":
+                elif name == "sea_ice/pure":
                     if vertical == "2d" and diff == "off":
                         assert (row.row_id, row.allowed) == (f"sea_ice_{mesh}", True), (facts,)
                     else:

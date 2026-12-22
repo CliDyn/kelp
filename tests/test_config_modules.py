@@ -76,7 +76,7 @@ def test_examples_are_there():
     assert len(EXAMPLES) == 9
     assert [p.name for p in MODULE_EXAMPLES] == [
         "config_dvm_field_light.yaml", "config_sea_ice_fesom2.yaml", "config_sea_ice_healpix.yaml",
-        "config_surface_drift.yaml"]
+        "config_sea_ice_two_state.yaml", "config_surface_drift.yaml"]
 
 
 @pytest.mark.parametrize("path", MODULE_EXAMPLES, ids=[p.name for p in MODULE_EXAMPLES])

@@ -117,6 +117,10 @@ class SourceVar:
         The stream's unified calendar (canonical CF name).
     units_attr : str or None
         The variable's ``units`` attribute (of its first file), or None.
+    file_counts : tuple of int
+        The number of records of each file of ``files``, in that order (file
+        ``j`` holds the records ``sum(file_counts[:j]) .. + file_counts[j] − 1``);
+        empty when not known.
     """
 
     name: str
@@ -127,6 +131,7 @@ class SourceVar:
     windows: Optional[np.ndarray]
     calendar: str
     units_attr: Optional[str]
+    file_counts: Tuple[int, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -529,7 +534,8 @@ def combine_source_variables(spec: "AuxStreamConfig", names: Sequence[str],
             name=n, files=tuple(d.path for d in ordered), source_stamps=source,
             instants=axis.instants, source_labels=tuple(_ta._iso(t) for t in source),
             windows=axis.windows, calendar=ordered[0].calendar,
-            units_attr=None if units_attr is None else str(units_attr)))
+            units_attr=None if units_attr is None else str(units_attr),
+            file_counts=tuple(len(d.stamps) for d in ordered)))
         axes_resolved.append(axis)
     # 5. one axis for the stream
     for sv, axis in zip(result[1:], axes_resolved[1:]):

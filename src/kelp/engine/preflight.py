@@ -80,6 +80,8 @@ _COLUMN = "vertical_velocity"
 _POST = "post_step"
 _ADD = "velocity_add"
 _UPDATE = "update_state"
+_RESOLVE = "post_resolve"
+_LOCK = "velocity_lock"
 _CONST = "const."
 _SEED_COLUMN = "seed_column_"
 #: constants are exact in float64 up to this magnitude when they are integers
@@ -158,6 +160,14 @@ class ColumnPlan:
         driver (Stage 2 of the step: the kernels in module order, the
         modules of ``ResolvedModules.frozen_backward`` left out); None when
         no module runs an ``update_state`` kernel in this run.
+    resolve : tuple or None
+        ``(source, fingerprint, layout, kernels)`` of the ``post_resolve``
+        driver (Stage 7b of the step, after the status resolution: the
+        kernels in module order); None without a ``post_resolve`` kernel.
+    lock : tuple or None
+        ``(source, fingerprint, layout, kernels)`` of the ``velocity_lock``
+        driver (the one lock kernel of the run, kind ``state``); None without
+        a ``velocity_lock`` kernel.
     """
     active: bool
     runs: bool
@@ -173,6 +183,8 @@ class ColumnPlan:
     post: Optional[Tuple[str, str, Any, Tuple[Any, ...]]] = None
     add: Optional[Tuple[Tuple[str, str, Any, Tuple[Any, ...]], ...]] = None
     update: Optional[Tuple[str, str, Any, Tuple[Any, ...]]] = None
+    resolve: Optional[Tuple[str, str, Any, Tuple[Any, ...]]] = None
+    lock: Optional[Tuple[str, str, Any, Tuple[Any, ...]]] = None
 
 
 # ---------------------------------------------------------------------------
@@ -572,7 +584,7 @@ def _bound(resolved: ResolvedModules, hook: str):
 def _render(kernels, hook: str, kind: str, properties=()):
     """``(source, fingerprint, layout, kernels)`` of a driver: rendered and walked, no file.
     ``properties`` (the run's ``PropertySpec`` objects) give the dtypes of the properties a
-    ``post_step`` or ``update_state`` kernel writes."""
+    ``post_step``, ``update_state`` or ``post_resolve`` kernel writes."""
     from kelp.backends.numba import hook_drivers
     from kelp.backends.numba.fingerprint import fingerprint_from_walk, walk_for_driver
     layout = hook_drivers.layout_of(kernels, hook, properties=properties)
@@ -580,7 +592,9 @@ def _render(kernels, hook: str, kind: str, properties=()):
               "column": hook_drivers.render_column_driver,
               "post": hook_drivers.render_post_driver,
               "add": hook_drivers.render_add_driver,
-              "update": hook_drivers.render_update_driver}[kind]
+              "update": hook_drivers.render_update_driver,
+              "resolve": hook_drivers.render_resolve_driver,
+              "lock": hook_drivers.render_lock_driver}[kind]
     source = render(kernels, layout)
     walked = walk_for_driver([k.spec.function for k in kernels], hook_drivers.TEMPLATE_ROOTS[kind])
     return source, fingerprint_from_walk(source, walked), layout, tuple(kernels)
@@ -899,13 +913,21 @@ def preflight_modules(resolved: Optional[ResolvedModules], context: PreflightCon
                                     for m in resolved.modules))
     if updating:
         update = _render(updating, _UPDATE, "update", resolved.properties)
+    # the post_resolve driver of Stage 7b: the kernels in module order
+    resolve = None
+    if any(spec.hook == _RESOLVE for m in resolved.modules for spec in m.kernels):
+        resolve = _render(_bound(resolved, _RESOLVE), _RESOLVE, "resolve", resolved.properties)
+    # the velocity_lock driver: the run's one lock kernel
+    lock = None
+    if any(spec.hook == _LOCK for m in resolved.modules for spec in m.kernels):
+        lock = _render(_bound(resolved, _LOCK), _LOCK, "lock")
 
     plan = ColumnPlan(
         active=active, runs=runs, kick=kick, n_sub=int(n_sub), dt_sub=float(dt_sub),
         curvature=curvature, attributes=MappingProxyType(attributes), lines=tuple(lines),
         init=init, column=column,
         constants=MappingProxyType({k: MappingProxyType(v) for k, v in constants.items()}),
-        post=post, add=add, update=update)
+        post=post, add=add, update=update, resolve=resolve, lock=lock)
     modules = tuple(dataclasses.replace(m, preflight=results[m.name]) for m in resolved.modules)
     return dataclasses.replace(resolved, modules=modules, plan=plan)
 
@@ -916,6 +938,10 @@ def _driver_names(resolved: ResolvedModules) -> Tuple[Optional[str], ...]:
     names += tuple(d[1] for d in (plan.add or ()))
     if plan.update is not None:
         names += (("update", plan.update[1]),)
+    if getattr(plan, "resolve", None) is not None:
+        names += (("resolve", plan.resolve[1]),)
+    if getattr(plan, "lock", None) is not None:
+        names += (("lock", plan.lock[1]),)
     return names
 
 
@@ -999,8 +1025,8 @@ def preflight_lines(resolved: Optional[ResolvedModules], *, run_folder: Optional
 
     ``resolved.plan.lines`` (none without modules or without a plan), then,
     with ``folder_line`` and only when a driver would be built (an init
-    driver, a running column step, a ``post_step``, an ``update_state`` or a
-    ``velocity_add`` kernel), the folder of
+    driver, a running column step, a ``post_step``, an ``update_state``, a
+    ``velocity_add``, a ``post_resolve`` or a ``velocity_lock`` kernel), the folder of
     the generated drivers from :func:`resolve_generated_dir` (``none: set
     KELP_GENERATED_DIR`` when there is none); no folder is created.
     """
@@ -1010,7 +1036,9 @@ def preflight_lines(resolved: Optional[ResolvedModules], *, run_folder: Optional
     lines = list(plan.lines)
     if folder_line and (plan.init is not None or plan.column is not None
                         or plan.post is not None or plan.add is not None
-                        or plan.update is not None):
+                        or plan.update is not None
+                        or getattr(plan, "resolve", None) is not None
+                        or getattr(plan, "lock", None) is not None):
         folder = resolve_generated_dir(run_folder)
         lines.append(f"  {'Driver folder:':<19}"
                      + (str(folder) if folder is not None else "none: set KELP_GENERATED_DIR"))
@@ -1022,7 +1050,8 @@ def check_preflighted(resolved: Optional[ResolvedModules], *, kick_runs: bool) -
     another ``A_z`` kick (the direct API).
 
     A run needs a plan when a module has an ``init_particles``, a
-    ``post_step``, an ``update_state`` or a ``velocity_add`` kernel, or a
+    ``post_step``, an ``update_state``, a ``velocity_add``, a
+    ``post_resolve`` or a ``velocity_lock`` kernel, or a
     field of an auxiliary stream (``resolved.stream_fields``), or when its
     vertical column step runs (active,
     with a ``vertical_velocity`` term or ``kick_runs``).  Without a plan
@@ -1044,7 +1073,11 @@ def check_preflighted(resolved: Optional[ResolvedModules], *, kick_runs: bool) -
         kelp.engine.preflight.preflight_modules first; ..." or "modules
         preflighted with the A_z kick off for a run with the A_z kick on:
         call kelp.engine.preflight.preflight_modules with this run's
-        numerics.diffusion; ..." (and the reverse).
+        numerics.diffusion; ..." (and the reverse).  A plan without the
+    ``post_resolve`` driver (``plan.resolve`` None) for modules with a
+    ``post_resolve`` kernel, or without the ``velocity_lock`` driver
+    (``plan.lock`` None) for modules with a ``velocity_lock`` kernel, is
+    refused with the first of these texts.
     """
     if resolved is None:
         return
@@ -1062,10 +1095,17 @@ def check_preflighted(resolved: Optional[ResolvedModules], *, kick_runs: bool) -
                              f"A_z kick {run}: call kelp.engine.preflight.preflight_modules with "
                              "this run's numerics.diffusion; valid: "
                              "modules=preflight_modules(..., diffusion=...)")
+        # a plan made without the post_resolve driver (e.g. by an earlier preflight)
+        if getattr(plan, "resolve", None) is None and any(
+                spec.hook == _RESOLVE for m in resolved.modules for spec in m.kernels):
+            raise ValueError(_UNPREFLIGHTED)
+        if getattr(plan, "lock", None) is None and any(
+                spec.hook == _LOCK for m in resolved.modules for spec in m.kernels):
+            raise ValueError(_UNPREFLIGHTED)
         return
     hooks = {spec.hook for m in resolved.modules for spec in m.kernels}
     needs = (_INIT in hooks or _POST in hooks or _ADD in hooks or _UPDATE in hooks
-             or bool(getattr(resolved, "stream_fields", ()))
+             or _RESOLVE in hooks or _LOCK in hooks or bool(getattr(resolved, "stream_fields", ()))
              or (column_active(resolved) and (_COLUMN in hooks or bool(kick_runs))))
     if needs:
         raise ValueError(_UNPREFLIGHTED)

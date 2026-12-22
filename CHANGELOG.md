@@ -9,6 +9,57 @@ the tracker was developed privately from 2026-06.
 
 ### Added
 
+- Two-state sea-ice drift (`modules.sea_ice` version `"3"`, `mode: two_state`),
+  sampled sea-ice diagnostics in both modes (`diagnostics: true`), velocity
+  lock (`velocity_lock`), `post_resolve`, and initial particle status
+  (`status.initial`) (`docs/sea_ice.md` §§10–12,
+  `examples/config_sea_ice_two_state.yaml`):
+  - `modules.sea_ice` (`kelp.modules.sea_ice`, id `34`, version `"3"`):
+    `mode: two_state` switches particles between water (`ALIVE`, moving with
+    the ocean and any horizontal `windage`/`stokes` terms) and sea ice
+    (`SURFACED` with `StatusReason.FROZEN_IN = 11`, locked to the
+    concentration-masked `data.aux_streams` ice velocity on FESOM2 node meshes
+    or HEALPix dual meshes with horizontal diffusion suppressed via
+    `kh_scale = 0`, 3-D vertical velocity zeroed, coastal beaching criteria
+    skipped, and `windage`/`stokes` discarded while locked); configurable
+    `stream` (roles `u`, `v`, `conc`, and optional `thickness` or `volume`),
+    `conc_floor`, `A_in`, `A_out`, `n_in`, `N_out`, `N_res_water`, `N_res_ice`,
+    `z_entrain`, `H_entrain`, `z_release` (3-D), `initial_state`
+    (`water | ice`), optional `landfast: true` (entering/releasing `BEACHED` /
+    `LANDFAST` = 9 and appending `beached_to_surfaced` to
+    `statistics.failures`), optional `counts: true` (1-D switch counters
+    `ice_entries`, `ice_releases`, `ice_forced_releases`,
+    `ice_deferred_entries`, `ice_deferred_releases`, `landfast_exits`,
+    `water_to_other`, `ice_to_other`, `other_to_water`, plus a per-leg summary
+    line), optional `diagnostics: true` (`ice_time_in`, `ice_conc_min`, and
+    with `thickness_source: thickness | volume` `ice_thick_max`, converting
+    volume by `m / max(A, 0.001)`), and `backward: symmetric`
+    (`sea_ice_entry_meaning` / `sea_ice_exit_meaning` attributes). In
+    `mode: pure`, `diagnostics: true` adds `ice_time_in`, `ice_conc_min`,
+    `ice_conc_release`, and with `thickness_var` or `volume_var`
+    `ice_thick_max`, `ice_thick_release`, and `ice_thick_end` (probed on
+    record 0 at preflight and listed in `kelp info`).
+  - Engine and backend hooks: `StatusReason.FROZEN_IN = 11`
+    (`core/particles.py`), `DRIVEN_HOOKS` extended to seven hooks with
+    `velocity_lock` (`LockDriver`, `LockStep`, `numerics/ice_drift.py:LockTerms`
+    and `lock_stage`, generic RK driver lock pass, 3-D `W` zeroing, and
+    all-masked hold in `backends/numba/rk_driver.py`, plus post-kick
+    `kh_scale` restore in `numerics/integrators.py:_restore_locked_kick`) and
+    `post_resolve` (`ResolveDriver`, `ResolveStep`, pre-activation baseline
+    inputs, `restart=False` diagnostic pattern 2), `status.initial` in
+    `InitStep.run` (`Module.initial_pairs`), `Module.capability_name`,
+    `Module.leg_summary`, 2-D `SURFACED` proposals when holding `status.initial`
+    or `velocity.lock`, `numerics/beaching.py:coastal_set` excluding
+    `SURFACED` + `FROZEN_IN`, pair rule `masked_primary_lock`, and
+    stream-based ice concentration units (`engine/primary_ice.py:stream_units`,
+    `SourceVar.file_counts`, HEALPix stream `open_water_ok` and 5 %
+    `ice_guard`).
+  - In-run statistics (`statistics/items.py`, `statistics/config.py`,
+    `statistics/velocity.py`): `failures` appends `beached_to_surfaced` when
+    `SURFACED`, `LANDFAST`, and `FROZEN_IN` are declared; horizontal-velocity
+    statistics items, `statistics.references`, and `FlowSampler` /
+    `sample_velocity` are refused when a module holds `velocity_lock`.
+
 - Built-in surface-drift physics modules **`windage`** (`kelp.modules.windage`,
   module id `35`) and **`stokes`** (`kelp.modules.stokes`, module id `36`)
   adding horizontal drift velocity terms at every RK stage through the

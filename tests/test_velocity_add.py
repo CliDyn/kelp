@@ -581,8 +581,8 @@ def test_scope_refusals(tmp_path, probe, row):
 
 def test_masked_stream_beside_probe_not_the_pair_rule(tmp_path, probe):
     """A ``masked_uv`` requirement on a STREAM (not the primary) beside the probe is not
-    matched by the pair rule ``masked_primary_add``: the run is refused by the last check
-    of the resolution (the stream evaluators arrive later), a different message.
+    matched by the pair rule ``masked_primary_add``: ``kelp info`` accepts the run (the
+    stream evaluators are the core's).
     Mutant: the pair rule's selector matching any ``masked_uv`` requirement -> red."""
     import dataclasses
     from kelp.engine import registry
@@ -594,14 +594,13 @@ def test_masked_stream_beside_probe_not_the_pair_rule(tmp_path, probe):
     cfg = _case(tmp_path, modules={"stage_probe": {"const_u": 0.1}, "ice_mod": {}},
                 streams={"ice": {"reader": "fesom2", "path": str(ice), "time_averaging": "instant",
                                  "variables": {"u": "u", "v": "v", "a_ice": "a_ice"}}})
-    xr.Dataset({k: (("time", "nod2"), np.zeros((2, _mesh().n_nodes))) for k in ("u", "v", "a_ice")},
-               coords={"time": ("time", np.array([0.0, H]),
+    # a concentration with ice over the whole run, so its units are decided from the values
+    xr.Dataset({k: (("time", "nod2"), np.full((5, _mesh().n_nodes), 0.9 if k == "a_ice" else 0.0))
+                for k in ("u", "v", "a_ice")},
+               coords={"time": ("time", np.arange(5) * H,
                                 {"units": ORIGIN, "calendar": "standard"})}).to_netcdf(ice)
     rc, _out, err = _info(cfg)
-    assert rc == 1
-    assert ("modules.ice_mod: field requirement on stream 'ice' with evaluator 'masked_uv' is "
-            "evaluated by the core's ice lock and post evaluation, which arrive in a later "
-            "version of KELP") in err, err
+    assert rc == 0, err
     assert "masked_primary_add" not in err
 
 
@@ -610,29 +609,49 @@ def test_masked_stream_beside_probe_not_the_pair_rule(tmp_path, probe):
 # ---------------------------------------------------------------------------
 
 def _lock_kernel(time_dir):
-    return (time_dir * 0.0, time_dir * 0.0)
+    return time_dir * 0.0
 
 
 def test_velocity_lock_writer_covered(tmp_path, probe):
-    """With ``velocity_lock`` driven (``DRIVEN_HOOKS`` patched), a module whose only
-    velocity kernel is a ``velocity_lock`` one gets the scope refusals and the statistics
-    refusal, naming it.  Mutant: the writers taken from ``velocity_add`` kernels only ->
-    red."""
+    """A module whose only velocity kernel is a ``velocity_lock`` one (kind ``state``, output
+    ``alpha``, beside its ``masked_uv`` requirement on an ice stream) gets the scope refusals
+    and the statistics refusal, naming it (the scope refusal comes before the last check of
+    the resolution, which refuses stream evaluators; the statistics part lifts that check).
+    Mutants: the writers taken from ``velocity_add`` kernels only -> red; the PCHIP refusal
+    dropped -> red."""
+    import dataclasses
     from kelp.api import KernelSpec
     from kelp.engine import registry
     from tests._module_probe import make_module
-    probe.setattr(registry, "DRIVEN_HOOKS", registry.DRIVEN_HOOKS | {"velocity_lock"})
-    lock = make_module("locker", 98, writes=("velocity.lock",),
+    from tests.test_update_state_contract import _ICE_MASKED
+    masked = dataclasses.replace(_ICE_MASKED, stream="ice")
+    lock = make_module("locker", 98, writes=("velocity.lock",), fields=(masked,),
                        kernels=(KernelSpec("velocity_lock", _lock_kernel, ("time_dir",),
-                                           ("du", "dv")),))
+                                           ("alpha",), vel_lock_kind="state"),))
     registry.register_module(lock)
     from kelp.core.config import load_config
-    cfg = _case(tmp_path, modules={"locker": {}})
+
+    def case(tmp, name):
+        ice = Path(tmp) / "ice.nc"
+        cfg = _case(tmp, modules={"locker": {}}, name=name,
+                    streams={"ice": {"reader": "fesom2", "path": str(ice),
+                                     "time_averaging": "instant",
+                                     "variables": {"u": "u", "v": "v", "a_ice": "a_ice"}}})
+        xr.Dataset({k: (("time", "nod2"), np.zeros((2, _mesh().n_nodes)))
+                    for k in ("u", "v", "a_ice")},
+                   coords={"time": ("time", np.array([0.0, H]),
+                                    {"units": ORIGIN, "calendar": "standard"})}).to_netcdf(ice)
+        return cfg
+
+    cfg = case(tmp_path, "config.yaml")
     _edit(cfg, _SCOPE["pchip"][0])
     with pytest.raises(ValueError) as exc:
         load_config(str(cfg))
     assert str(exc.value) == _SCOPE["pchip"][1].replace("stage_probe", "locker")
-    cfg2 = _case(tmp_path / "s", modules={"locker": {}}, name="config.yaml")
+    # the statistics refusal comes after the resolution: lift its last check (gone once
+    # stream evaluators run) so the resolution reaches the statistics section
+    probe.setattr(registry, "_refuse_stream_evaluators", lambda *a, **k: None, raising=False)
+    cfg2 = case(tmp_path / "s", "config.yaml")
     _edit(cfg2, lambda d: d.update(statistics={
         "grids": {"g": {"lonlat": {"lon": [-3, 3, 0.5], "lat": [-2, 2, 0.5]}}},
         "items": [{"name": "s", "type": "sums", "by": ["cell"], "grid": "g",
