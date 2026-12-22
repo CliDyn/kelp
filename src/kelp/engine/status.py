@@ -4,7 +4,7 @@ A run writes only the codes it declares.  In this version the declared
 statuses are ``ALIVE``, ``BEACHED``, ``OUTSIDE`` and ``NOT_RELEASED``, plus
 ``EXPIRED`` with ``time.max_age_days``; the declared reasons are ``NONE``,
 ``INTERPOLATION_FAILED``, ``OUT_OF_BOUNDS``, ``SURFACE_HIT`` and
-``BOTTOM_HIT``.  The reserved codes of :class:`~kelp.core.particles.ParticleStatus`
+``BOTTOM_HIT``.  The module status codes of :class:`~kelp.core.particles.ParticleStatus`
 (6-8) are declared only by a run whose modules state a boundary outcome or a
 proposal that produces them (:func:`kelp.engine.registry.resolve_modules`
 passes them as extras); the reserved :class:`~kelp.core.particles.StatusReason`
@@ -15,8 +15,10 @@ the coordinate of the ``reason`` dim of a ``failures`` statistics item.
 The resolver (:func:`resolve`, :func:`resolve_state`) settles every status
 change after the start of the step, after release and expiry: the beaching
 hook's outcome is its base, and each other source of a status change hands
-it a :class:`StatusProposal`.  No part of this version proposes a status, so
-the step loop calls it with no proposals and gets the same state back.
+it a :class:`StatusProposal`.  In a run with a running vertical column step
+or ``post_step`` kernels, ``tracking.py`` passes the resulting proposals into
+:func:`resolve_state`; in runs without proposals, the step loop calls it with
+an empty sequence and gets the same state back.
 
 This module imports only the standard library, numpy and
 ``kelp.core.particles``; never the tracking, writer or statistics modules.

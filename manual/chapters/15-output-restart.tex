@@ -39,17 +39,29 @@ earlier engine (\cref{sec:out-format1}). It is organized as a set of two-dimensi
 particle and by record, the \emph{trajectory} and \emph{time} dimensions (\cref{fig:output}), and both
 dimensions have a coordinate variable of the same name. Every run writes the position --- longitude,
 latitude and depth (positive down) --- the particle status as a coded flag (1 alive, 2 beached, 3 outside,
-4 not released, and 5 expired in a run with \conf{time.max\_age\_days}, \cref{sec:life-maxage}), the record time, a trajectory identifier, and, once per particle, the release position and
+4 not released, 5 expired in a run with \conf{time.max\_age\_days}, \cref{sec:life-maxage}, and any of 6 surfaced,
+7 settled and 8 retired that configured physics modules declare, updated in sorted order by
+\fn{TrajectoryWriter.declare\_statuses}, \cref{sec:mod-statuses}), the record time, a trajectory identifier, and, once per particle, the release position and
 release time. The identifier is the particle's index in the whole release, so a shard of a sharded release
 (\cref{sec:out-merge}) numbers its particles from its first global index. Several further variables are
 written when they are present: the velocity as \code{vel\_u}, \code{vel\_v} and, in three dimensions only,
-\code{vel\_w} (described below), the failure reason (\cref{sec:life-reason}), and one array per
-sampled scalar field (\cref{ch:sampling}). Positions, release positions and horizontal velocities are always
+\code{vel\_w} (described below), the failure reason (\cref{sec:life-reason}), one array per
+sampled scalar field (\cref{ch:sampling}), and one array per written float property of a configured physics
+module (such as \code{w\_sink} from \code{modules.buoyancy}; \cref{sec:mod-output}). Positions, release positions and horizontal velocities are always
 written in geographic coordinates, un-rotated from any computational frame (\cref{ch:frame}). Where nothing
-applies the arrays hold a fill value: a missing value (NaN) for positions, velocities, sampled fields and
+applies the arrays hold a fill value: a missing value (NaN) for positions, velocities, sampled fields, written
+module properties and
 release variables, and zero (no failure) for the failure reason; the rows of particles not yet released are
-missing values, and so are those of an expired particle after the one record that shows its final position. Positions carry the CF names and units (\code{longitude}, \code{latitude}, and
-\code{depth} with \code{positive = "down"}), the status, failure reason and sampled fields name the
+missing values, and so are those of an expired particle after the one record that shows its final position.
+Unlike sampled forcing fields (which are finite only for mobile \code{ALIVE} or \code{SURFACED} particles), a
+written float module property (\code{PropertySpec.to\_write=True}, declared up front before the first record
+by \fn{TrajectoryWriter.declare\_properties} with \code{comment = "per-particle module property"} and the
+spec's \code{units}, \code{standard\_name} and \code{long\_name}) holds the particle's current value wherever
+the record's position is finite --- including \code{BEACHED}, \code{OUTSIDE}, \code{SETTLED}, \code{RETIRED}
+and the final-position record of \code{EXPIRED} --- and is unchanged in backward runs (\cref{sec:mod-output}).
+Positions carry the CF names and units (\code{longitude}, \code{latitude}, and
+\code{depth} with \code{positive = "down"}), the status, failure reason, sampled fields and written module
+properties name the
 positions as their coordinates, and both backends write the same attributes. The one known departure from
 CF is the order of the dimensions: CF wants the unlimited record dimension to be the outer one, while here
 it is the inner one, so that the track of one particle is contiguous on disk.
@@ -115,10 +127,15 @@ writes the same values; they are missing only for a run resumed from a checkpoin
 the step that ends at the record, at the step's start position and time (for RK45, at its end); it therefore
 names no coordinates. \code{vel\_w} is the rate of depth change, positive down, and on a sigma mesh the
 dia-sigma flux (\cref{ch:vertical}). All components are flow velocities, with the same sign in forward and
-backward runs (the integrators carry $\tdir$ times the velocity; the record removes the factor). A velocity is
-written only where the particle was alive through the whole step --- alive after the release activation and
-before the step, and alive after the step and the beaching hook. The record in which a particle dies or
-strands, every later record of a beached or outside particle, a particle not yet released and a particle
+backward runs (the integrators carry $\tdir$ times the velocity; the record removes the factor). A velocity component is
+written only where the particle moved with it through the whole step: \code{vel\_u} and \code{vel\_v} where
+the particle was in the mobile set (\code{ALIVE} or \code{SURFACED}) after the release activation and before
+the step and still in the mobile set after the step and the beaching hook, and \code{vel\_w} where it was in
+the column set (\code{ALIVE}) both before and after (a \code{SURFACED} particle stays at $\depx=0$, so
+\code{vel\_u} and \code{vel\_v} are kept while \code{vel\_w} is missing; when \code{SURFACED} is declared and
+can occur in the run, the \code{comment} attribute of \code{vel\_u} and \code{vel\_v} states ``ALIVE or
+SURFACED''). The record in which a particle dies or
+strands, every later record of a beached, outside, settled or retired particle, a particle not yet released and a particle
 resuspended during the step hold missing values. A two-dimensional run writes no \code{vel\_w}.
 
 \begin{figure}[t]
@@ -135,28 +152,30 @@ resuspended during the step hold missing values. A two-dimensional run writes no
   \node[font=\footnotesize,anchor=west,align=left] at (4.9,1.5)
     {layers (per particle, per record):\\[2pt]
      \code{lon},\,\code{lat},\,\code{z},\,\code{status},\\
-     \code{vel\_*},\,\code{failure\_reason},\,\code{temp},\,\dots\\[2pt]
+     \code{vel\_*},\,\code{failure\_reason},\,\code{temp},\,\code{w\_sink},\,\dots\\[2pt]
      \textcolor{kelp!70!black}{one chunk: $n_t$ particles $\times$ $n_o$ records}};
 \end{tikzpicture}
 \caption{The output data model: two-dimensional arrays indexed by particle (trajectory) and by record (time),
 one such array per stored variable, with the time and the trajectory identifier as one-dimensional coordinate
 variables and the release position and time as one-dimensional arrays over the particles. The position and
 status are always present, and so are the velocities of a tracking run (NaN where none was evaluated);
-failure reasons and sampled scalars are added when available. In a
-Zarr store each array is split into chunks of \cref{eq:out-chunks}.}
+failure reasons, sampled scalars and written float module properties (such as \code{w\_sink}) are added when
+configured. In a Zarr store each array is split into chunks of \cref{eq:out-chunks}.}
 \label{fig:output}
 \end{figure}
 
 \paragraph{Single-precision records.} With \conf{numerics.output\_float32: true} the per-record floating-point
-variables --- \code{lon}, \code{lat}, \code{z}, \code{vel\_u}, \code{vel\_v}, \code{vel\_w} and every sampled field ---
+variables --- \code{lon}, \code{lat}, \code{z}, \code{vel\_u}, \code{vel\_v}, \code{vel\_w}, every sampled field
+and every written module property ---
 are written as float32, half the bytes of the default float64. The run computes in float64 exactly as without the
 key; only the written values are rounded, to the nearest float32 of the computed value (NaN stays NaN). As rounding
 bounds of the stored value, a longitude beyond $\pm128^\circ$ is off by at most \SI{0.85}{m}, a latitude beyond
-$\pm64^\circ$ by at most \SI{0.42}{m} and a depth between 4 and \SI{8}{km} by at most \SI{0.24}{mm}; velocities and
-sampled fields keep a relative precision of about $6\times10^{-8}$. Trajectories that are to be differenced at the
+$\pm64^\circ$ by at most \SI{0.42}{m} and a depth between 4 and \SI{8}{km} by at most \SI{0.24}{mm}; velocities,
+sampled fields and written module properties keep a relative precision of about $6\times10^{-8}$. Trajectories that are to be differenced at the
 sub-metre level, such as the separation of twin runs or a forward--backward round trip in metres, keep float64.
-The record \code{time}, the \code{release\_*} variables, the embedded restart block and the standalone restart file
-stay float64, so a resumed run continues exactly, and the statistics store is unchanged, because the statistics
+The record \code{time}, the \code{release\_*} variables, the embedded restart block (including
+\code{restart\_extra\_*} in each property's own declared dtype) and the standalone restart file
+stay at full precision, so a resumed run continues exactly, and the statistics store is unchanged, because the statistics
 read the float64 state in memory; the integer variables are unchanged too. The global attribute
 \code{output\_float32 = 1} is written only with the key, and the Zarr chunk shapes are those of the float64 store
 (\cref{eq:out-chunks}), so a chunk holds about \SI{2}{MB}. The key is independent of \conf{velocity\_float32}, which
@@ -185,7 +204,11 @@ behind. A FESOM~1.4 run, whose velocities are always depth-linear and which refu
 stamp options writes each of \conf{data.time\_stamp}, \conf{data.time\_window} and
 \conf{data.time\_offset} that is set as a string attribute without the \code{data.} prefix
 (\code{time\_stamp}, \code{time\_window}, \code{time\_offset}), and for a reader other than
-FESOM~1.4 its time averaging reads \code{"resolved\_from\_options"}.
+FESOM~1.4 its time averaging reads \code{"resolved\_from\_options"}. A run with a \conf{modules} section stamps \code{modules = "<name>:<version> ..."} in module run order,
+together with the vertical column step's shard-invariant \code{column\_*} attributes (when the column step
+runs) and each module's \code{<module>\_*} attributes (\cref{sec:mod-output}), and sets \code{random\_draws = 1}
+whenever a configured module declares random streams and has a kernel that runs; runs without modules write
+none of these attributes.
 
 \section{Checkpoints and restart}\label{sec:out-restart}
 
@@ -193,8 +216,15 @@ When \conf{checkpoint\_freq} is set, the engine writes a checkpoint after every 
 multiple of it, overwriting the previous one, and a final checkpoint at the end, stamped with the last step
 actually executed. The checkpoint lives in the output file itself as arrays named \code{restart\_*}: the
 positions, statuses and nearest nodes, the release positions, the step and forcing indices, and --- when the
-run uses them --- the failure reasons, release steps, carried elements, the counts of re-wetted steps and the
-frame angles. Positions and release positions are stored in the computational frame. The arrays are created
+run uses them --- the failure reasons, release steps, carried elements, the counts of re-wetted steps
+(\code{restart\_wet\_streak}), per-particle module properties (\code{restart\_extra\_<name>}, written lazily in
+sorted name order in each property's own declared dtype from \code{float64}, \code{float32}, \code{int64},
+\code{int32}, \code{int8} or \code{uint8}, listed in \code{restart\_optional}, and created with
+\code{fill\_value=False} on NetCDF; \cref{sec:mod-output}) and the frame angles. Unsupported property dtypes,
+mismatched lengths or dtype changes against an existing checkpoint variable are refused before
+\code{restart\_valid} is cleared, leaving the previous checkpoint intact; \fn{load\_restart} restores only the
+module properties listed in \code{restart\_optional} into \code{state.extras} (keeping \code{wet\_streak}
+under its own key). Positions and release positions are stored in the computational frame. The arrays are created
 by the first checkpoint, so an output written without checkpoints holds none of them. A flag,
 \code{restart\_valid}, is created before any other checkpoint array and written as zero, cleared again before
 every later checkpoint, and set only after all arrays are written; a checkpoint interrupted mid-write, the
@@ -293,11 +323,16 @@ invocation without \code{--resume} removes the old restart and starts fresh from
     and exits \code{0} leaving committed outputs untouched, though a leftover \code{.tmp*} partial sibling may be
     removed); any other exit code signals an error.
   \item \emph{Reopen, truncation and same-run check.} Before writing, a resumed job checks the canonical run record
-    stored in the restart and on the trajectory store (\code{kelp\_run\_record}) and refuses any change to
+    stored in the restart and on the trajectory store (\code{kelp\_run\_record}, which includes a \code{modules}
+    section recording each module's name, identifier, version and canonical settings whenever \conf{modules} is
+    configured) and refuses any change to
     run-defining settings, naming the first differing key. Operational keys (\conf{resume}, \conf{max\_wall\_minutes},
     \conf{stop\_every}, \conf{checkpoint\_freq}, \conf{output\_flush\_every}, \conf{prefetch\_size},
     \conf{prefetch\_background}, \conf{shared\_fields\_dir}, \conf{shared\_fields\_generation}) may change between
-    jobs. After a process kill with a valid checkpoint and surviving stores, the next \code{--resume} removes
+    jobs. For runs with physics modules, resume preparation also verifies that the checkpoint's carried module
+    properties match the run's declared names and dtypes before reopening any store, and
+    \fn{TrajectoryWriter.reopen} refuses a trajectory store that already holds records but lacks a declared
+    written module property before modifying or truncating anything (\cref{sec:mod-output}). After a process kill with a valid checkpoint and surviving stores, the next \code{--resume} removes
     partial \code{.tmp*} siblings, truncates trajectory records past the checkpoint's record count (in place for
     Zarr, filling the boundary chunk tail with fill values before resizing; via a one-time same-directory
     copy-truncate for NetCDF only when extra records exist past the checkpoint), and continues the statistics store
@@ -350,6 +385,20 @@ draw is keyed to the global step, the result equals one uninterrupted run.}
 \label{fig:out-chain}
 \end{figure}
 
+\paragraph{Generated driver folder (\code{kelp\_generated}).} Runs whose physics modules provide
+\code{init\_}\allowbreak\code{particles} or \code{post\_step} kernels or activate a running vertical column step write compiled
+Numba driver modules (\code{kelp\_gen\_drv\_}\allowbreak\code{<32 hex>.py}, fingerprinted from the in-memory code Numba compiles)
+beside the run rather than into the home directory or source tree (\cref{sec:mod-drivers}). The folder is
+resolved in order: \code{\$KELP\_GENERATED\_DIR} when set and non-empty; else
+\code{<run\_folder>/}\allowbreak\code{kelp\_generated}, where \code{<run\_folder>} is the parent of \conf{data.output\_path} (or
+of \conf{statistics.output\_path} when trajectories are off or unset); else
+\code{\$NUMBA\_CACHE\_DIR/}\allowbreak\code{kelp\_generated}; else refused with \code{RuntimeError}. Drivers are written only
+after every refusal and resume check passes, so a refused run or a completed \code{--resume} writes none.
+Realizations, resume legs and shards sharing one output folder share its \code{kelp\_generated/} subfolder;
+concurrent processes starting cold still require separate \code{NUMBA\_CACHE\_DIR} directories or a pre-warmed
+cache. Old driver files are removed only explicitly via \fn{clean\_generated}
+(\srcfile{backends/numba/driver\_gen.py}).
+
 \section{Merging a sharded release}\label{sec:out-merge}
 
 A large release split into contiguous blocks of seeds and run as parallel processes (\cref{sec:perf-shard})
@@ -363,7 +412,9 @@ a shard header or particle offset next to more than one pulse, the first shard i
 pulsed run split through its restart, one seed per shard --- merge on an explicit option that lifts the offset
 order, the pulsed refusal and the seed equality, refuses shards that share any seed of a random feature they
 use over the same particle indices, and records each shard's particle count, offset and seeds in the merged store. Checkpoint
-arrays are not merged. The merge keeps the time attributes and the release variables, and refuses shards that
+arrays (including \code{restart\_extra\_*}) are not merged; written module properties are concatenated across
+shards like sampled fields, and the merge refuses shards whose \code{modules}, \code{column\_*} or
+\code{<module>\_*} global attributes differ. The merge keeps the time attributes and the release variables, and refuses shards that
 differ in the output format, in the name of the record dimension, in the units or calendar of the time, or in
 the precision of a record variable (\conf{numerics.output\_float32}; the refusal names the variable);
 shards of the earlier format merge as before. Shards thinned by \conf{statistics.trajectories} merge in the same
@@ -382,8 +433,11 @@ start of the step; and the checkpoint arrays exist in every file, holding fill v
 written. These files remain readable by \fn{load\_trajectories}, \fn{load\_restart}, the merge tool and the
 visualization helpers; there is no converter.
 
-\codeanchor{The writer \fn{TrajectoryWriter} and its NetCDF and Zarr backends, the embedded checkpoint,
-\fn{write\_restart\_file}, \fn{load\_restart} and \fn{load\_trajectories} are in \srcfile{writers.py}; the record
+\codeanchor{The writer \fn{TrajectoryWriter} (\fn{declare\_statuses}, \fn{declare\_properties}) and its NetCDF and Zarr backends, the embedded checkpoint,
+\fn{write\_restart\_file}, \fn{load\_restart} and \fn{load\_trajectories} are in \srcfile{writers.py};
+\fn{PropertySpec}, \fn{written\_properties} and \fn{restart\_variable} are in \srcfile{core/properties.py};
+the driver folder and build are \fn{build\_drivers} (\srcfile{engine/column.py}) and \fn{generated\_dir},
+\fn{clean\_generated} (\srcfile{backends/numba/driver\_gen.py}); the record
 cadence and checkpoint scheduling are in the time loop of \srcfile{tracking.py}, the record time and the release
 variables in \fn{\_record\_clock\_origin} and \fn{\_release\_arrays} there; the epoch and calendar of the time
 come from \fn{time\_axis\_epoch} (\srcfile{readers/\_\_init\_\_.py}); the velocity mask is

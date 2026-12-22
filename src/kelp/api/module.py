@@ -32,6 +32,11 @@ class Module(Protocol):
 
     Optional methods (looked up on the instance; a module without them gets the default):
 
+    - ``boundaries() -> Boundaries``: the outcomes at the sea surface and the bed, checked
+      against ``boundary.surface`` and ``boundary.bottom`` in ``resources().writes``; default
+      ``Boundaries()`` (both ``CLAMP_ALIVE``).
+    - ``proposals() -> Sequence[Tuple[int, int]]``: the ``(status, reason)`` pairs the module
+      may propose, checked against ``status.proposal`` in ``resources().writes``; default ``()``.
     - ``preflight(context) -> Preflight``: the module's checks and constants before any output,
       from the run's ``PreflightContext``; default ``Preflight()``.
     - ``attributes(preflight, run_substeps) -> Mapping[str, Any]``: global attributes of the

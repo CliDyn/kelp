@@ -644,13 +644,14 @@ def test_info_and_refusals_from_the_entry(tmp_path, capsys):
         ("two_d", {"Fdrift2D": True, "Fdrift3D": False},
          "row 'dvm_2d': diel migration needs a 3-D run (mode.Fdrift3D: true)"),
     )
+    from tests._info_refusal import info_error
     for name, mode, want in refusals:
         cfg = _config(tmp_path / name, case, mode=mode)
-        for call in (lambda: load_config(str(cfg)), lambda: main(["info", str(cfg)]),
-                     lambda: main(["run", str(cfg)])):
+        for call in (lambda: load_config(str(cfg)), lambda: main(["run", str(cfg)])):
             with pytest.raises(ValueError) as exc:
                 call()
             assert str(exc.value).endswith(want), (name, str(exc.value))
+        assert info_error(cfg).endswith(want), name
         _untouched(tmp_path / name)
 
     julian = _case(tmp_path, "julian", calendar="julian")

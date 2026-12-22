@@ -515,7 +515,13 @@ def _cmd_info(args: argparse.Namespace) -> int:
         print(f"error: config file not found: {config_path}", file=sys.stderr)
         return 2
 
-    config = load_config(str(config_path))
+    try:
+        config = load_config(str(config_path))
+    except ValueError as exc:
+        # a configuration refusal (each message names its section): one
+        # line, exit 1, as the later refusals of info
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
     try:
         reader = get_reader(config.mesh.type)
     except KeyError as exc:
@@ -528,6 +534,13 @@ def _cmd_info(args: argparse.Namespace) -> int:
         _time_option_kwargs(config)
     except (TypeError, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)
+        return 1
+    # spatially varying Kh in a 3-D run: refused as the run refuses it
+    from ..core.config import diffusion_3d_refusal
+    refusal = diffusion_3d_refusal(config.numerics.diffusion,
+                                   config.numerics.integrator, config.mode)
+    if refusal is not None:
+        print(f"error: {refusal}", file=sys.stderr)
         return 1
 
     print(f"Config: {config_path}")

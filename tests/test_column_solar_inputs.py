@@ -77,15 +77,17 @@ def _yaml(tmp_path, modules):
 
 def _resolve_refusals(tmp_path, modules):
     """The messages of the refusal of ``modules`` by ``load_config``, ``kelp info`` and
-    ``kelp run`` (each raises the resolution's ValueError)."""
+    ``kelp run`` (``load_config`` and ``kelp run`` raise the resolution's ValueError,
+    ``kelp info`` prints it as one error line and exits with status 1)."""
     from kelp.cli.main import main
+    from tests._info_refusal import info_error
     cfg = _yaml(tmp_path, modules)
     messages = []
-    for call in (lambda: load_config(cfg), lambda: main(["info", cfg]),
-                 lambda: main(["run", cfg])):
+    for call in (lambda: load_config(cfg), lambda: main(["run", cfg])):
         with pytest.raises(ValueError) as exc:
             call()
         messages.append(str(exc.value))
+    messages.insert(1, info_error(cfg))
     return messages
 
 

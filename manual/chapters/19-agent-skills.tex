@@ -51,10 +51,12 @@ that prepares a computation stops before launching it (\cref{sec:skills-gate}).}
 Skill & Use it when & Hands back \\
 \midrule
 \code{kelp-run} & a tracking experiment is described (release location, direction, 2-D or 3-D,
+settling or rising particles with \code{buoyancy}, diel vertical migration with \code{dvm},
 diffusion, beaching, sampling, time window), or a dataset is used for the first time &
 seed generator, configuration, verification commands and the run command; for a new dataset the
 vertical-velocity sign and record-0 checks \\
-\code{kelp-config} & a YAML configuration is written, edited, reviewed or debugged, or the engine
+\code{kelp-config} & a YAML configuration is written, edited, reviewed or debugged (including
+\conf{statistics} and \conf{modules}), or the engine
 opened the wrong file, ignored a key or failed at startup & the configuration, a validation script
 for generated or campaign configurations, a decision summary \\
 \code{kelp-experiment} & an experiment is big (millions of particles, several processes or nodes),
@@ -116,6 +118,24 @@ skill sends counts fixed before the run to the section, the diagnosis skill send
 phase to the cost of the items, the visualization skill takes gridded maps from a store, and the
 configuration skill's continuation and beaching references say what a resume keeps and what a
 \code{failures} item adds.
+
+\paragraph{Physics modules in the skills.} The setup, configuration and analysis skills cover the physics-module
+layer of \cref{ch:modules}. \code{kelp-run} routes descriptions of settling or rising tracers (fish eggs,
+microplastics, detritus, or buoyant oil droplets with wave re-entrainment) to \code{modules.buoyancy} and
+vertically migrating organisms (zooplankton, sound-scattering layers, or depth keeping) to \code{modules.dvm},
+stating their three-dimensional scope (z-level readers and FESOM-C sigma; refused in 2-D, with \code{rk45},
+and with NEMO C-grid 3-D), forward-only or non-absorbing backward constraints, the distinction between passive
+boundary clamping and absorbing module outcomes (\code{SURFACED}, \code{SETTLED}, \code{RETIRED}), and
+verification of sub-step counts, guard warnings and solar-time calendar mappings through \code{kelp info}.
+\code{kelp-config} carries a dedicated \conf{modules} section with an annotated template and key rules for both
+built-in modules --- emphasizing that \conf{modules} refuses unknown names and keys at load, that vertical
+sub-stepping and curvature guards live on the core keys \conf{numerics.diffusion.az\_dt\_sub\_max} and
+\conf{az\_guard\_f}, that \code{w\_sink} is positive down and written to trajectory output (adding \SI{8}{B} per
+record and particle, or \SI{4}{B} under \conf{output\_float32}), whereas \code{dvm} is stateless (0 extra bytes)
+and raises $N_{\mathrm{sub}}$ via its own guards even with $A_z$ off --- and notes extra seed columns
+($\ge 7$) in its seed-file format. \code{kelp-analysis} documents reading written module properties (finite
+wherever the recorded position is finite, rounded under \conf{output\_float32}), the mobile velocity mask for
+\code{SURFACED} particles, and module statuses inside statistics stores.
 
 \begin{figure}[t]
 \centering

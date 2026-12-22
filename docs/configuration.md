@@ -159,9 +159,10 @@ Rules enforced by `load_config` (verified against the code):
 | `az_dt_sub_max` | `null` | Maximum sub-step length in seconds for the vertical `A_z` kick inside the vertical column step of physics modules (`N_sub >= ceil(\|dt\| / az_dt_sub_max)` when the column step runs with the `A_z` kick). Must be a real number (not a boolean; stored as `float`) at load; when the column step is active, preflight refuses non-finite values or values `<= 0` before any output, and warns `"no effect"` if the `A_z` kick is off. Ignored and omitted from run and compatibility records when the column step is not active (including all runs without `modules:`). See `diffusion.md` §7. |
 | `az_guard_f` | `null` → `0.01` | Dimensionless factor `f` for the `A_z` curvature stability bound `dt_sub <= f · min 1/\|A_z''\|` evaluated when the vertical column step runs with an `A_z` field (`var_az`). Must be a real number (not a boolean; stored as `float`) at load; when the column step is active, preflight refuses non-finite values or values outside `(0, 1]` before any output, and warns `"no effect"` if the `A_z` kick is off. Ignored and omitted from run and compatibility records when the column step is not active. See `diffusion.md` §7. |
 
-3-D limitation: `combined` and `split_rk` raise `NotImplementedError` in 3-D
-runs; only `uniform` (split) horizontal diffusion works in 3-D — plus the
-vertical `az_*` kick above, which is 3-D-only.
+3-D limitation: the `em` and `m1` schemes (compositions `combined` and
+`split_rk`) are 2-D only; a 3-D run with either is refused before any output
+and by `kelp info`. Only `uniform` (split) horizontal diffusion works in 3-D —
+plus the vertical `az_*` kick above, which is 3-D-only.
 
 ### 3.2 `numerics.beaching`
 
@@ -1189,8 +1190,10 @@ modules:
   time (whole forcing periods added), as the tracking loop reads them. `kelp
   info` runs the same preflights on the run's clock, prints the sub-step, guard, curvature, attribute, and driver-
   folder lines (creating no folder, or printing `preflight: needs numerics.dt`
-  when `dt` is unknown and preflight lines would print), and reports module or
-  preflight refusals as `error: modules: <message>` on stderr with exit code 1.
+  when `dt` is unknown and preflight lines would print); a module-resolution
+  refusal (like every configuration refusal of `load_config`) prints
+  `error: <message>` on stderr, and a preflight refusal prints
+  `error: modules: <message>`; both exit with code 1 and no traceback.
   Direct Python callers of `run_single_realization` with modules that have an
   `init_particles` kernel, a `post_step` kernel, or a running column step must
   pass preflighted modules from `kelp.engine.preflight.preflight_modules`
@@ -1384,7 +1387,7 @@ particles back into the water column (`reentrain`).
     missing `surface_outcome` / `bed_outcome`;
   - unknown keys at the top level (`valid: w_sink, surface_outcome, bed_outcome, guard, seed, reentrain`), inside `w_sink` for the chosen source, inside `guard` (`valid: layer_fraction`), or inside `reentrain` (`"reentrain: unknown key(s) ...; valid: tau, depth"`);
   - `dt_vert` (`"the sub-step of the vertical diffusion kick is a core setting; valid: the core key numerics.diffusion.az_dt_sub_max"`) and `guard.f` (`"the diffusion guard belongs to the vertical diffusion kick; valid: the core key numerics.diffusion.az_guard_f"`);
-  - `reentrain` structure and value errors (checked before the `surface_outcome` check):
+  - `reentrain` structure and value errors (checked after `w_sink`, `surface_outcome`, and `bed_outcome` are validated, and before the coupling check requiring `surface_outcome: to_surfaced` when `reentrain` is present):
     - non-mapping `reentrain` (`"reentrain: <v>; valid: a mapping with tau and depth"`);
     - missing `tau` (`"reentrain.tau is required; valid: a finite number of seconds > 0"`) or missing `depth` (`"reentrain.depth is required; valid: [d1, d2] in m with 0 <= d1 < d2"`);
     - invalid `tau` (boolean, non-real, non-finite, or `<= 0`: `"reentrain.tau: <v>; valid: a finite number of seconds > 0"`);
@@ -1828,7 +1831,17 @@ modules:
   `tests/test_column_solar_inputs.py`; solar geometry, polar switching
   calendar, band velocity and round-off guard, isolume band, parse refusals,
   canonical config, declarations, capability rows, preflight guards, calendar
-  refusals, attributes, and `kelp info` live in `tests/test_dvm_module.py`.
+  refusals, attributes, and `kelp info` live in `tests/test_dvm_module.py`;
+  configured one-column z-level and FESOM-C sigma runs against exact event
+  solutions (polar day/night, isolume chases/catches, asymmetric speeds,
+  bed-clipped bands, and pairing with `buoyancy`) live in
+  `tests/test_dvm_runs.py`; configured invariance runs (`--stop-every` resume,
+  particle sharding, thread-count invariance, rotated-frame equivalence,
+  calendar variants, `data.time_stamp`, cycling clocks, and untouched driver
+  fingerprints) live in `tests/test_dvm_invariance.py`; and slow-tier
+  statistical validation of migrating particles with vertical `A_z` mixing
+  against an Eulerian finite-volume solution lives in
+  `tests/test_dvm_validation.py`.
 
 ## 9. Command-line overrides
 

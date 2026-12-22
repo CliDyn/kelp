@@ -251,6 +251,28 @@ def var_az_refusal(mesh_type: str) -> Optional[str]:
             f"mesh.type={mesh_type!r} runs must use the constant az_const source")
 
 
+def diffusion_3d_refusal(diff_cfg, integrator_name: str, mode_cfg) -> Optional[str]:
+    """The refusal of spatially varying horizontal diffusion in a 3-D run, or None.
+
+    The schemes ``em`` and ``m1`` read Kh fields and compose with the
+    integrator as ``combined`` (Euler) or ``split_rk`` (RK2 / RK4); the 3-D
+    steps implement neither, so every em / m1 run with ``mode.Fdrift3D`` is
+    refused (the integrators keep their own refusal for direct callers).
+    One text for the run's pre-output refusals and for ``kelp info``.
+    """
+    if not (getattr(diff_cfg, "enabled", False)
+            and diff_cfg.scheme in ("em", "m1")
+            and getattr(mode_cfg, "Fdrift3D", False)):
+        return None
+    return (f"numerics.diffusion.scheme {diff_cfg.scheme!r} (spatially varying Kh "
+            "fields) is 2-D only: a 3-D run (mode.Fdrift3D: true) supports it with no "
+            "numerics.integrator and no numerics.diffusion.composition (here integrator "
+            f"{integrator_name!r}, composition {diff_cfg.composition!r}). In 3-D use "
+            "scheme: uniform (composition: split) with constant kh_zonal / "
+            "kh_meridional, optionally with the vertical Az kick (az_enabled), or "
+            "track in 2-D")
+
+
 def resolve_composition(diff_cfg, integrator_name: str) -> str:
     """Resolve ``DiffusionConfig.composition`` against the integrator.
 

@@ -501,11 +501,11 @@ axis.
 | `lat` | `(trajectory, time)` | float64 | always | `standard_name = "latitude"`, `units = "degrees_north"`; fill NaN |
 | `z` | `(trajectory, time)` | float64 | always | `standard_name = "depth"`, `units = "m"`, `positive = "down"`; 0 in 2-D; fill NaN |
 | `status` | `(trajectory, time)` | int32 | always | `flag_values = 1 2 3 4`, `flag_meanings = "alive beached outside not_released"`, `coordinates = "lat lon z"`; with `time.max_age_days`, `5` (`expired`) is added; in a run whose modules declare `surfaced` (`6`), `settled` (`7`) or `retired` (`8`), `flag_values` and `flag_meanings` list exactly the run's declared codes in sorted order (`TrajectoryWriter.declare_statuses`) |
-| `failure_reason` | `(trajectory, time)` | int8 | `mode.track_failure_reason: true`, or when the run's modules need failure reasons | `flag_values = 0 … 4` (none, interpolation_failed, out_of_bounds, surface_hit, bottom_hit), `coordinates = "lat lon z"`; fill 0 (none) |
+| `failure_reason` | `(trajectory, time)` | int8 | `mode.track_failure_reason: true`, or when the run's modules need failure reasons | `flag_values = 0 … 4` (none, interpolation_failed, out_of_bounds, surface_hit, bottom_hit), `coordinates = "lat lon z"`; fill 0 (none) in Zarr, while NetCDF omits `_FillValue` and writes explicit zeros so xarray does not mask `NONE` (0) |
 | `vel_u`, `vel_v` | `(trajectory, time)` | float64 | when a record carries velocities (from the first record of a tracking run) | `units = "m s-1"`, a `comment` on their meaning (§5.4), no `coordinates`; fill NaN |
 | `vel_w` | `(trajectory, time)` | float64 | 3-D runs only | as `vel_u`; positive down |
 | sampled fields (`temp`, …) | `(trajectory, time)` | float64 | `mode.sample_vars` | the source variable's `units` and `long_name`, `coordinates = "lat lon z"`, a `comment` on the sampling instant (§5.5); fill NaN |
-| module properties (`w_sink`, …) | `(trajectory, time)` | float64 | when a configured module declares a float property with `to_write=True` (the default; e.g. `w_sink` from `modules.buoyancy`) | the spec's `units`, `standard_name` and `long_name` when set, `comment = "per-particle module property"`, `coordinates = "lat lon z"`; fill NaN; declared up front (`TrajectoryWriter.declare_properties`) and written wherever the record's position is finite (§5.5) |
+| module properties (`w_sink`, …) | `(trajectory, time)` | float64 | when a configured module declares a float property with `to_write=True` (the default; e.g. `w_sink` from `modules.buoyancy`) | the spec's `units`, `standard_name` and `long_name` when set, `comment = "per-particle module property"`, `coordinates = "lat lon z"`; fill NaN; declared up front (`TrajectoryWriter.declare_properties`) and masked to NaN for dormant and hidden-expired rows by `mask_dormant_for_record` (§5.5) |
 | `release_lon` | `(trajectory)` | float64 | written by `run_single_realization` | `units = "degrees_east"`; fill NaN |
 | `release_lat` | `(trajectory)` | float64 | as above | `units = "degrees_north"`; fill NaN |
 | `release_z` | `(trajectory)` | float64 | as above | `units = "m"`, depth positive down; fill NaN |
@@ -548,8 +548,10 @@ which concerns the velocities read from the forcing.
 
 **Fill values.** A **fill value** is the number a variable holds where nothing
 was written. It is NaN for `lon/lat/z`, the velocities, the sampled fields, the
-written module properties and the release variables, and 0 (none) for
-`failure_reason`. The positions of a particle that is not yet released are
+written module properties and the release variables; for `failure_reason`, Zarr
+uses fill 0 (none), whereas NetCDF deliberately omits `_FillValue` (writing
+explicit zeros for earlier or missing records) so that xarray does not mask
+`NONE` (0) entries as missing. The positions of a particle that is not yet released are
 written as NaN (its `status` stays 4, not_released). In a run with
 `time.max_age_days`, a particle that has reached its maximum age has status 5
 (expired) from the first record after its retirement step on: that record still
@@ -786,11 +788,12 @@ variable in the record dtype (`float64`, or `float32` with
 `numerics.output_float32: true`), declared up front before the first record
 with `comment = "per-particle module property"`, `coordinates = "lat lon z"`,
 fill value NaN, and the property's `units`, `standard_name` and `long_name`
-attributes when set. At every record it holds the particle's current property
-value **wherever the record's position is finite** — so for `ALIVE`, `SURFACED`,
+attributes when set. At every record it is masked by `core.release.mask_dormant_for_record` using
+the same dormant and hidden-expired status mask as the recorded positions — so
+it holds the particle's current property value for `ALIVE`, `SURFACED`,
 `SETTLED`, `RETIRED`, `BEACHED`, `OUTSIDE`, and `EXPIRED` at the first record
-written at or after retirement — and NaN where the position is NaN
-(`NOT_RELEASED`, and `EXPIRED` on every later record). It is carried unchanged
+written at or after retirement, and NaN for `NOT_RELEASED` and for `EXPIRED` on
+every later record. It is carried unchanged
 through trajectory thinning, multi-realization files, resumable legs and
 `utils/concat_trajectories.py`, and in-memory `TrajectoryRecord.to_arrays()`
 returns it under its own name too. Direct `run_single_realization(properties=...)`
@@ -885,7 +888,7 @@ a run with `time.max_age_days` writes `max_age_days` (float, days) and
 commas), and a run with a `modules:` section writes `modules` (each module's
 `name:version` in run order, joined by spaces; `configuration.md` §8); runs without
 these keys carry none of them. A run in resume mode
-(`numerics.resume: auto` or `numerics.max_wall_minutes` set) writes `kelp_run_record`
+(`numerics.resume: auto`, `numerics.max_wall_minutes`, or `numerics.stop_every` set) writes `kelp_run_record`
 (canonical JSON of the run-defining settings, §6); `utils/concat_trajectories.py`
 ignores `kelp_run_record` when comparing shards (each shard has its own seed file and
 offset) and drops it from the merged store. Each of `time_stamp`, `time_window` and
@@ -1126,7 +1129,7 @@ set (CLI `--resume` / `--max-wall` / `--stop-every`), the run uses **resume mode
 
   | attribute | type | `load_restart` key | meaning |
   |---|---|---|---|
-  | `restart_run_record` | str (JSON) | `run_record` | canonical run record (run-defining settings, data fingerprints, selection, `outputs` — including `outputs.statistics`, which carries `derived.<name>.ts_convention` only for `data.ts_convention: teos10` with `statistics.derived`) |
+  | `restart_run_record` | str (JSON) | `run_record` | canonical run record (`run` settings, `resolved` mesh/run facts, `data_stat` fingerprints, `selection`, `outputs` — including `outputs.statistics`, which carries `derived.<name>.ts_convention` only for `data.ts_convention: teos10` with `statistics.derived` — and `modules` when physics modules are configured) |
   | `restart_n_records` | int64 | `n_records` | trajectory records written through step `c` (`(c + 1) // max(output_freq, 1)`, or 0 without records) |
   | `restart_sim_time` | float64 | `sim_time` | interpolated mode: exact `sim_time` after step `c` (so resume is bit-identical even for non-integer `dt`) |
   | `restart_t_g0` | float64 | `t_g0` | exact record clock origin `t_g0` |

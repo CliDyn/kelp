@@ -8,7 +8,8 @@ defaults follow the engine's configuration module.
 \paragraph{Load rules.} A configuration must contain all five top-level sections
 (\conf{mode}, \conf{numerics}, \conf{mesh}, \conf{data}, \conf{time}); a section that is
 present but empty must be written as \code{\{\}}. An optional sixth section, \conf{statistics}, configures the
-in-run statistics; it follows its own, strict load rules (below). Keys that are misspelled or of the wrong
+in-run statistics, and an optional \conf{modules} section configures physics modules; both follow their own,
+strict load rules (below). Keys that are misspelled or of the wrong
 case are silently ignored and the default is used --- there is no typographic protection ---
 so a key that appears to have no effect should be checked against this table. Relative paths of the mesh,
 data, seed and output files are resolved against the directory of the configuration file;
@@ -41,7 +42,7 @@ sigma\_layer & int & surface & 2-D layered input: which vertical layer to track 
 sigma\_mean & bool & \code{false} & FESOM-C and \code{fesom14} 2-D: thickness-weighted vertical mean instead of one layer. \\
 max\_levels & int & all & Keep the first $N$ vertical interfaces from the surface; must be $\ge 2$ in 3-D. \\
 sample\_vars & list & \code{[]} & Node-based scalar fields to sample along trajectories (e.g.\ \code{temp}, \code{salt}). \\
-track\_failure\_reason & bool & \code{false} & Record why each particle died (\cref{sec:life-reason}). \\
+track\_failure\_reason & bool & \code{false} & Record why each particle died or changed status (\cref{sec:life-reason}); enabled automatically when configured physics modules require reasons. \\
 \bottomrule
 \end{longtable}
 
@@ -68,7 +69,7 @@ resume & str & \code{never} & \code{auto} (CLI \code{--resume}): continue from t
 max\_wall\_minutes & float & \code{null} & Wall budget of one job in minutes (CLI \code{--max-wall}): stop at a step boundary with a complete checkpoint and exit status 75. \\
 stop\_every & int & \code{null} & $N\ge 1$ (CLI \code{--stop-every}): stop each job at the first global step after its start that is a multiple of $N$, with a complete checkpoint and exit status 75. \\
 output\_flush\_every & int & \code{0} & NetCDF only: flush every $N$ records so the file is readable mid-run. \\
-output\_float32 & bool & \code{false} & Write the trajectory record variables (\code{lon}, \code{lat}, \code{z}, \code{vel\_*}, sampled fields) in float32, half the bytes; computation, \code{time}, release variables, restarts and statistics stay float64; part of the run record, so a resume cannot flip it (\cref{sec:out-schema}). \\
+output\_float32 & bool & \code{false} & Write the trajectory record variables (\code{lon}, \code{lat}, \code{z}, \code{vel\_*}, sampled fields and written float module properties) in float32, half the bytes; computation, \code{time}, release variables, restarts and statistics stay float64; part of the run record, so a resume cannot flip it (\cref{sec:out-schema}). \\
 uv\_interp & str & \code{leastsq} & \code{leastsq} (element centres), \code{edge\_leastsq} (containing element and edge neighbours) or \code{barycentric} (vertex blend; required for node velocities) (\cref{ch:hvel}); \code{nemo\_cgrid} follows from \conf{mesh.nemo\_grid: cgrid}. \\
 edge\_leastsq\_bc & str & \code{freeslip} & Wall ghost of \code{edge\_leastsq}: \code{freeslip} or \code{noslip}. \\
 elem\_search & str & \code{local} & Containing element: \code{local} (search each step) or \code{walk} (track across edges; \cref{sec:loc-walk}). \\
@@ -99,6 +100,8 @@ kh\_eval\_position & str & \code{end} & \code{split\_rk} only: sample diffusivit
 az\_enabled & bool & \code{false} & Vertical random walk (\cref{sec:diff-vertical}); needs \conf{enabled} and the \code{uniform} scheme. \\
 az\_const & float & \code{0.0} & Constant vertical diffusivity, m$^2$/s, $\ge 0$. \\
 var\_az & str & \code{null} & Vertical diffusivity variable on the interfaces (FESOM2 z-level). \\
+az\_dt\_sub\_max & float (s) & \code{null} & Maximum sub-step length for the vertical $A_z$ kick inside the vertical column step of physics modules ($N_{\mathrm{sub}} \ge \lceil|\dt|/\text{\conf{az\_dt\_sub\_max}}\rceil$ when the kick runs; \cref{sec:diff-vertical,sec:mod-column}). Must be a real number (booleans refused); when the column step is active, preflight refuses non-finite values or values $\le 0$, and warns of no effect if the $A_z$ kick is off. Ignored and omitted from run records when the column step is inactive. \\
+az\_guard\_f & float & \code{null} (\code{0.01}) & Dimensionless factor $f$ in the $A_z$ curvature bound $\dt_{\mathrm{sub}} \le f\,\min 1/|A_z''|$ evaluated when the vertical column step runs with \conf{var\_az} (\cref{sec:diff-vertical,sec:mod-column}). Must be a real number (booleans refused); when the column step is active, preflight refuses non-finite values or values outside $(0,1]$, and warns of no effect if the $A_z$ kick is off. Ignored and omitted from run records when the column step is inactive. \\
 \bottomrule
 \end{longtable}
 
@@ -154,7 +157,7 @@ ncinput\_v & str & \code{""} & Separate $v$-velocity file, if not in \conf{ncinp
 ncinput\_w & str & \code{""} & Separate vertical-velocity file (3-D), if applicable (HEALPix: a $w$-only store, e.g. written by \code{utils/reconstruct\_w\_healpix.py}). \\
 ncinput\_eta & str & \code{""} & HEALPix: separate sea-surface-height store. \\
 ncinput\_scalars & str or list & \code{""} & HEALPix only: stores for the sampled scalars and the beaching dry mask. \\
-inicloud & str & required & Release positions: rows of \code{lon lat [depth] [release\_sec] [weight]}, geographic (\cref{sec:life-release}); the weight is read only with \conf{statistics.weights}, which then needs all five columns (\cref{sec:stats-weights}). \\
+inicloud & str & required & Release positions: rows of \code{lon lat [depth] [release\_sec] [weight] [cluster] [extra...]}, geographic (\cref{sec:life-release}); column~5 is read with \conf{statistics.weights} (\cref{sec:stats-weights}), column~6 with \conf{statistics.pairs} (\cref{sec:stats-pairs}), and columns $\ge 7$ by physics-module \code{init\_particles} kernels such as \code{modules.buoyancy} \code{seed\_column}. \\
 particle\_offset & int & \code{null} & Global index of the file's first particle in a sharded release (\cref{sec:perf-shard}); \code{null} = the file's \code{\# kelp particle\_offset N} header, else 0. Keys every random draw. \\
 output\_path & str & memory & Output; \code{.zarr} selects Zarr, otherwise NetCDF4 (\cref{ch:output}). \\
 time\_averaging & str & guess & \code{mean} (means stamped at the window end; shift timestamps to window midpoints) or \code{instant}; set explicitly (guess: \code{mean} for FESOM2 and HEALPix). Refused together with any of the three stamp keys below; the output then records \code{"resolved\_from\_options"}. \code{fesom14}: leave unset --- the reader resolves the record times itself and a set value is refused; the output records \code{"resolved\_by\_reader"} (\cref{sec:input-timeavg}). \\
@@ -257,12 +260,12 @@ cannot split one item.
 \toprule
 \normalfont Item key & Types & Default & Description \\
 \midrule \endhead
-grid, labels, depth\_bins, window, age\_bins & as their \conf{by} key, \code{field\_}\allowbreak\code{excursions} included (plus \conf{labels} required on \code{regions}; \conf{age\_bins} on \code{age\_moments}; \conf{grid} required on \code{face\_transports}) & --- & The named definitions the item uses. On \code{age\_moments}, \conf{age\_bins} supplies the bin upper edges (1 to \num{4096} ages, mutually exclusive with \conf{ages\_days}). On \code{face\_transports}, \conf{grid} must be a lon-lat grid (a HEALPix grid is refused) and \conf{depth\_bins} is not a key (the depth bins come with \conf{vertical}). \\
+grid, labels, depth\_bins, window, age\_bins & as their \conf{by} key, \code{field\_}\allowbreak\code{excursions} included (plus \conf{labels} required on \code{regions}; \conf{age\_bins} on \code{age\_moments}; \conf{grid} required on \code{face\_}\allowbreak\code{transports}) & --- & The named definitions the item uses. On \code{age\_moments}, \conf{age\_bins} supplies the bin upper edges (1 to \num{4096} ages, mutually exclusive with \conf{ages\_days}). On \code{face\_transports}, \conf{grid} must be a lon-lat grid (a HEALPix grid is refused) and \conf{depth\_bins} is not a key (the depth bins come with \conf{vertical}). \\
 faces & \code{face\_}\allowbreak\code{transports} & \code{[east, north]} & A non-empty list, each family once, of \code{east} (faces on lines of longitude), \code{north} (lines of latitude) and \code{down} (depth edges; needs \conf{vertical: \{depth\_bins\}} and a 3-D run), stored in this order: the signed arrays \code{east}, \code{north}, \code{down} (\cref{sec:stats-faces}). \\
 vertical & \code{face\_}\allowbreak\code{transports} & none & The vertical axis of the horizontal faces: exactly one of \code{\{depth\_bins: name\}} (3-D only; with \code{down} the walk's depth bin, else the depth at the crossing) and \code{\{variable: name, edges: [\dots]\}} (a scalar of \conf{statistics.variables} or \conf{statistics.derived}, at least two finite, strictly increasing edges; the scalar at the crossing; allowed in 2-D). \\
 first\_of\_set & \code{crossings} & \code{false} & Keep per particle the first crossing of any of the item's lines (inside its depth range): the table columns \code{first\_hit\_line}, \code{first\_hit\_g}, \code{first\_hit\_frac}, \code{first\_hit\_direction} (\SI{21}{B} per particle, checkpointed) and the dense \code{first\_hit} with the dims of \code{count}, plus the scalar \code{first\_hit\_outside}; when set (also \code{false}) the store is format 2 (\cref{sec:stats-first-line}). \\
-status & \code{counts}, \code{snapshots} & \code{alive} & Particles counted as present: \code{alive}, or \code{alive\_and\_beached}; in a \code{snapshots} item every other particle that reaches an age goes to \code{ended}. \\
-ages\_days & \code{snapshots}, \code{age\_moments}, \code{pair\_}\allowbreak\code{separation} & none (req.\ on \code{snapshots}) & Strictly increasing ages in days after release (1 to 256 for \code{snapshots} and \code{pair\_separation}, where it is required with \conf{separation\_bins\_km} or \conf{moments} and refused without both; 1 to \num{4096} for \code{age\_moments}, where it is mutually exclusive with \conf{age\_bins}), each a whole number of steps ($a\cdot86400/\dt$ to $10^{-9}$ relative) on its own step (\cref{sec:stats-snapshots,sec:stats-age-moments}); \conf{age\_bins}, \conf{every\_steps} and \conf{min\_follow\_up\_days} are refused on \code{snapshots}. \\
+status & \code{counts}, \code{snapshots} & \code{alive} & Particles counted as present: \code{alive}, \code{alive\_and\_beached}, or a non-empty list of distinct names from \code{alive}, \code{beached}, \code{expired}, \code{surfaced}, \code{settled}, \code{retired} (sorted to code order; \code{snapshots} requires \code{alive}, and every other reached status goes to \code{ended}; \code{outside} and \code{not\_released} are refused, as is any status the run cannot hold). \\
+ages\_days & \code{snapshots}, \code{age\_moments}, \code{pair\_}\allowbreak\code{separation} & none (req.\ on \code{snap\-shots}) & Strictly increasing ages in days after release (1 to 256 for \code{snapshots} and \code{pair\_separation}, where it is required with \conf{separation\_bins\_km} or \conf{moments} and refused without both; 1 to \num{4096} for \code{age\_moments}, where it is mutually exclusive with \conf{age\_bins}), each a whole number of steps ($a\cdot86400/\dt$ to $10^{-9}$ relative) on its own step (\cref{sec:stats-snapshots,sec:stats-age-moments}); \conf{age\_bins}, \conf{every\_steps} and \conf{min\_follow\_up\_days} are refused on \code{snapshots}. \\
 separation\_bins\_km & \code{pair\_}\allowbreak\code{separation} & none & 2 to \num{4097} strictly increasing edges in km, $\ge0$: the histogram \code{hist} of the pair separation at each age (half-open bins; outside them \code{hist\_outside}); needs \conf{ages\_days} (\cref{sec:stats-pairs}). \\
 moments & \code{pair\_}\allowbreak\code{separation} & \code{false} & At each age the count \code{n} and the fixed-point sums \code{sum\_d}, \code{sum\_d\_\_d}, \code{sum\_dx\_\_dx}, \code{sum\_dy\_\_dy}, \code{sum\_dx\_\_dy} of the separation and its east and north components (quantity \code{separation}); needs \conf{ages\_days}. \\
 scales\_km & \code{pair\_}\allowbreak\code{separation} & none & 2 to 64 strictly increasing separation scales in km, $>0$: first crossings \code{reached}, completed intervals \code{completed} and their exit times \code{sum\_tau} (whole seconds) for the finite-size Lyapunov exponent. At least one of \conf{separation\_bins\_km}, \conf{moments} and \conf{scales\_km} is required. \\
@@ -348,11 +351,78 @@ a \code{field\_excursions} state array, \code{regions} open-stay, \code{visited}
 \conf{per\_particle} arrays, \code{age\_moments} \code{turns}, \code{u\_release} or \code{v\_release}, an
 \code{along\_path} column, a positions column of \code{snapshots}, or an end-record column) or
 whose pending count exceeds \conf{pending\_capacity}; and destinations that collide (the store, its restart and
-the trajectory files of every realization must be distinct paths, none inside another). Refused mid-run: a
+the trajectory files of every realization must be distinct paths, none inside another); and, whenever configured
+physics modules declare statuses 6--8 (\code{surfaced}, \code{settled}, \code{retired}), any \code{field\_events},
+\code{field\_excursions}, \code{regions}, \code{age\_moments}, \code{along\_path} or \code{pair\_separation} item,
+or any \code{counts}/\code{snapshots} \conf{status} list naming a status the run cannot hold. Refused mid-run: a
 finite sample beyond \code{max} in \code{sums}, \code{age\_moments} or \code{pair\_separation} moments (including
 release velocity at the release step), or a change of \conf{change\_sums} beyond the \code{max} of its
 \code{change\_<p>}, under \conf{beyond\_max: refuse}, and a \code{field\_events} pending count exceeding \conf{pending\_capacity}
 (leaving the last generation and standalone restart intact for resume with a larger capacity).
+
+\section*{\texttt{modules} --- physics modules}
+The optional section of \cref{ch:modules}; the authoritative list is \code{docs/configuration.md}, section~8.
+Omitting \conf{modules}, writing \code{modules: \{\}}, or writing \code{modules:} (null) configures no modules
+and leaves every output byte-identical to a run without the section; any non-mapping value is refused at load.
+Unlike the five core sections, \conf{modules} is validated strictly at load (in \code{kelp run} and
+\code{kelp info}) and again before any output is created: unknown module names, unknown keys, wrong types,
+non-finite numbers, conflicting single-writer resources, resource cycles, disallowed capability-matrix rows
+(such as \code{rk45}, NEMO C-grid 3-D, or 2-D runs for \code{buoyancy} and \code{dvm}), absorbing boundary
+outcomes in backward 3-D runs, status proposals of a module with a \code{post\_step} kernel in backward runs,
+and written properties that are integer-typed or collide with \conf{mode.sample\_vars} are all refused before
+any output exists. Compiled drivers are written into \code{\$KELP\_GENERATED\_DIR}, else
+\code{<run\_folder>/kelp\_generated}, else \code{\$NUMBA\_CACHE\_DIR/kelp\_generated} (\cref{sec:mod-drivers}).
+
+\subsection*{\texttt{modules.buoyancy} --- settling and rising particles}
+Built-in module id~32 (\cref{sec:mod-buoyancy}); 3-D z-level meshes and FESOM-C sigma meshes only (an $A_z$ field
+\conf{var\_az} is read on FESOM2 only). Assigns each particle a fixed settling velocity \code{w\_sink} (m/s,
+positive down; negative rises) once at release, carried in restarts as \code{restart\_extra\_w\_sink} and
+written as a trajectory record variable.
+
+\begin{longtable}{@{}>{\ttfamily\footnotesize\raggedright\arraybackslash}p{0.22\linewidth} >{\footnotesize\raggedright\arraybackslash}p{0.09\linewidth} >{\footnotesize\raggedright\arraybackslash}p{0.14\linewidth} >{\footnotesize\raggedright\arraybackslash}p{0.45\linewidth}@{}}
+\toprule
+\normalfont Key & Type & Default & Description \\
+\midrule \endhead
+w\_sink & map & required & Mapping with \conf{source} and that source's parameters (all speeds in m/s, positive down). \\
+w\_sink.source & str & required & One of \code{constant}, \code{seed\_column}, \code{uniform}, \code{normal}, \code{lognormal} (\code{per\_group} is refused). \\
+w\_sink.value & float & for \code{constant} & Finite real number (m/s, positive down); every particle receives this speed. \\
+w\_sink.column & int & for \code{seed\_column} & 1-based column of \conf{data.inicloud}, integer $\ge 7$ (columns 1--6 are the seed file's own; tiled across pulses). \\
+w\_sink.low, w\_sink.high & float & for \code{uniform} & Finite real numbers with $\text{\conf{high}} \ge \text{\conf{low}}$; draws $\text{low} + (\text{high}-\text{low})\,u$, $u\in[0,1)$. \\
+w\_sink.mean, w\_sink.sd & float & for \code{normal} & Finite real numbers with $\text{\conf{sd}} \ge 0$; draws $\text{mean} + \text{sd}\,\xi$, $\xi\sim\mathcal{N}(0,1)$. \\
+w\_sink.median, w\_sink.sigma\_ln & float & for \code{lognormal} & Finite real numbers with $\text{\conf{sigma\_ln}} \ge 0$; draws $\text{median}\cdot\exp(\text{sigma\_ln}\,\xi)$, keeping the sign of \conf{median}. \\
+surface\_outcome & str & required & \code{clamp\_alive} or \code{to\_surfaced} (needs \code{z\_levels[0] == 0} on z-level meshes; refused in backward 3-D runs). \\
+bed\_outcome & str & required & \code{clamp\_alive}, \code{to\_settled} or \code{to\_retired} (non-default outcomes refused in backward 3-D runs). \\
+reentrain & map & \code{null} & Optional surface-slick re-entrainment \code{\{tau, depth\}} (\code{null} = off); requires \code{surface\_outcome: to\_surfaced} and a forward run. \\
+reentrain.tau & float (s) & for \code{reentrain} & Finite real number $>0$; mean re-entrainment timescale $\tau$ (per-step probability $1-\exp(-|\dt|/\tau)$; keep $|\dt|\ll\tau$). \\
+reentrain.depth & [d1, d2] & for \code{reentrain} & Two finite real numbers in metres (positive down) with $0 \le d_1 < d_2$; uniform re-entry depth clipped to the end-of-step column. \\
+guard.layer\_fraction & float & \code{0.5} & Finite real number $c_w\in(0,1]$ in the layer-crossing guards $c_w\,\Delta z_{\min}/\max|w_{\text{sink}}|$ (\code{guard.f} and \code{dt\_vert} are refused: use \conf{numerics.diffusion.az\_guard\_f} and \conf{az\_dt\_sub\_max}). \\
+seed & int & \code{null} & Optional RNG seed in $[0,2^{64})$ (booleans refused); defaults to \conf{numerics.diffusion.seed} (0). \\
+\bottomrule
+\end{longtable}
+
+\subsection*{\texttt{modules.dvm} --- diel vertical migration}
+Built-in module id~33 (\cref{sec:mod-dvm}); 3-D z-level meshes and FESOM-C sigma meshes only, forward runs only
+(\code{mode.time\_dir < 0} refused). Stateless (no per-particle property, no random draws). Keys belonging to
+another rule are refused at load.
+
+\begin{longtable}{@{}>{\ttfamily\footnotesize\raggedright\arraybackslash}p{0.20\linewidth} >{\footnotesize\raggedright\arraybackslash}p{0.10\linewidth} >{\footnotesize\raggedright\arraybackslash}p{0.17\linewidth} >{\footnotesize\raggedright\arraybackslash}p{0.43\linewidth}@{}}
+\toprule
+\normalfont Key & Type & Default (rules) & Description \\
+\midrule \endhead
+rule & str & \code{solar\_switch} (all) & Target-band rule: \code{solar\_switch}, \code{isolume} or \code{fixed\_band}. \\
+w\_down, w\_up & float (m/s) & at least one req.\ (all) & Maximum descent and ascent speeds in $[10^{-5}, 0.3]$ m/s; if only one is given, the other defaults to it. \\
+day\_band, night\_band & [z\_t, z\_b] & required (\code{solar\_switch}) & Target depth bands in metres with $0 \le z_t \le z_b$ (the two bands are not compared, allowing classical or reverse migration). \\
+h\_c & float (deg) & \code{0.0} (\code{solar\_switch}) & Solar elevation switch threshold in $[-18, 10]$ degrees (0 geometric horizon; $-6$ and $-12$ nautical and astronomical twilight). \\
+i\_pref & float & required (\code{isolume}) & Preferred irradiance $>0$, in the units of \conf{light.i\_zen}. \\
+light & map & required (\code{isolume}) & Clear-sky surface light: \conf{source} (\code{solar} only; \code{swr} and \code{par0} refused), \conf{i\_zen} ($>0$), \conf{i\_s} (default \code{1.0e-6}, in $[0,1)$), \conf{epsilon} (default \code{1.0e-3}, $>0$). \\
+attenuation & map & \code{\{kind: constant, k\_c: 0.04\}} (\code{isolume}) & Light attenuation: \conf{kind} (\code{constant} only; \code{chl} refused) and \conf{k\_c} (default \code{0.04}, in $[0.02, 2]$ \si{m^{-1}}). \\
+deadband & float (m) & \code{0.0} (\code{isolume}) & Half-width $\ge 0$ around the isolume depth $z^\ast$. \\
+z\_min & float (m) & \code{0.0} (\code{isolume}) & Shallow migration limit $\ge 0$. \\
+z\_max & float (m) & \code{null} (\code{isolume}) & Deep migration limit: \code{null} (local bed) or finite $\ge \text{\conf{z\_min}}$. \\
+band & [z\_t, z\_b] & required (\code{fixed\_band}) & Constant target band in metres with $0 \le z_t \le z_b$; needs neither solar time nor geographic un-rotation. \\
+dt\_switch & float (s) & \code{600.0} (\code{solar\_switch}, \code{isolume}) & Largest column sub-step $\dt_{\mathrm{sub}}$ for switch timing, $\ge 1$ s (refused for \code{fixed\_band}). \\
+\bottomrule
+\end{longtable}
 
 \section*{\texttt{utils/seed\_by\_transport.py} --- the job file}
 The tool writes a seed file weighted by the volume transport through a section (\cref{sec:stats-seeding}); its job
@@ -378,7 +448,10 @@ output & str & required & The seed file (\code{lon lat depth release\_sec weight
 \section*{Command line}
 The command \code{kelp run config.yaml} runs a configuration, \code{kelp info config.yaml} prints the mesh and
 the time range without tracking --- with a \conf{statistics} section also the items with their sizes and the
-inputs estimated from metadata; with \code{--resume} also the resume state (checkpoint, steps done and left) ---
+inputs estimated from metadata; with a \conf{modules} section also the module run order, declared properties
+and written \code{output:} variables, boundary outcomes, proposals, preflight sub-step count, guard warnings,
+solar-time calendar mapping and driver folder (without creating it, reporting refusals on stderr with exit
+code~1); with \code{--resume} also the resume state (checkpoint, steps done and left) ---
 and \code{kelp --version} prints the engine version. The options of \code{kelp run} override the corresponding keys:
 
 \begin{longtable}{@{}>{\ttfamily\footnotesize}p{0.295\linewidth} >{\footnotesize}p{0.58\linewidth}@{}}

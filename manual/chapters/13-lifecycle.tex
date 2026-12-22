@@ -1,64 +1,121 @@
 \chapter{Particle Lifecycle and Boundary Conditions}\label{ch:lifecycle}
 
 A particle is not simply a position that updates each step: it carries a status that records whether it is
-being advected, has been removed, has stranded, has not yet been released, or has reached its maximum age.
-This chapter describes the five statuses and the transitions between them (\cref{fig:lifecycle}), the record of why a particle died, the
-treatments of the domain's boundaries --- removal at the lateral boundary, clamping at the surface and floor,
-and the optional periodic fold --- the optional beaching model, the statuses as the in-run statistics count them, the delayed-release mechanism by which
+being advected, has been removed, has stranded, has not yet been released, has reached its maximum age, or
+occupies a status declared by a physics module.
+This chapter describes the eight statuses and the transitions between them (\cref{fig:lifecycle}), the record of why a particle died or changed status, the
+treatments of the domain's boundaries --- removal at the lateral boundary, clamping or module outcomes at the
+surface and floor, and the optional periodic fold --- the optional beaching model and the per-step status
+resolver, the statuses as the in-run statistics count them, the delayed-release mechanism by which
 particles enter the simulation on a schedule, and the maximum age by which they leave it.
 
-\section{The five statuses}\label{sec:life-status}
+\section{The eight statuses}\label{sec:life-status}
 
-Each particle holds one of five statuses. An \code{ALIVE} particle is advected normally and is the only kind
-included in the working set that the integrator processes. An \code{OUTSIDE} particle has left the domain; the
-status is terminal, and the particle is thereafter inert, its position frozen where it last was valid. A
-\code{BEACHED} particle has stranded in shallow water; uniquely among the non-alive statuses it is reversible,
-as a beached particle may refloat (\cref{sec:life-beach}). A \code{NOT\_RELEASED} particle has not yet reached
-its scheduled release time; it is excluded from the working set, frozen in place at no computational cost,
-until it is activated (\cref{sec:life-release}). An \code{EXPIRED} particle has reached the maximum age of
-\conf{time.max\_age\_days}; the status is terminal, like \code{OUTSIDE}, and exists only in a run with that key
-(\cref{sec:life-maxage}). Frozen positions are copied from step to step unchanged, not
-re-wrapped, so a dead particle at longitude $180^\circ$ stays there.
+Each particle holds one of eight status codes in \fn{ParticleStatus}: five core statuses (1--5) and three
+module statuses (6--8) declared only when configured physics modules state a boundary outcome or status
+proposal that produces them (\cref{sec:mod-statuses}). An \code{ALIVE} (1) particle is advected in three
+dimensions through the full working set. A \code{BEACHED} (2) particle has stranded in shallow or coastal
+water and may refloat back to \code{ALIVE} (\cref{sec:life-beach}). An \code{OUTSIDE} (3) particle has left
+the domain; the status is terminal, and the particle is thereafter inert, its position frozen where it last
+was valid. A \code{NOT\_RELEASED} (4) particle has not yet reached its scheduled release time; it is excluded
+from the working set, frozen in place at no computational cost, until it is activated
+(\cref{sec:life-release}). An \code{EXPIRED} (5) particle has reached the maximum age of
+\conf{time.max\_age\_days}; the status is terminal, like \code{OUTSIDE}, and is declared only in a run with
+that key (\cref{sec:life-maxage}).
+
+The three module statuses extend the lifecycle for particles that leave the interior water column under a
+physics module (\cref{sec:mod-statuses,sec:mod-column}):
+\begin{itemize}[nosep,leftmargin=1.5em]
+  \item \code{SURFACED} (6) holds a particle at the sea surface ($\depx=0$), emitted by an absorbing surface
+    outcome such as \code{to\_surfaced} in \code{modules.buoyancy}. A surfaced particle drifts horizontally
+    with the surface flow (presented to the integrator as \code{ALIVE} by \fn{\_step\_mobile}, with $\depx=0$
+    restored afterwards), wraps across periodic windows, samples scalar fields, remains eligible for coastal
+    beaching and maximum-age expiry, keeps finite \code{vel\_u}/\code{vel\_v} with \code{vel\_w} masked to
+    missing, and may return to \code{ALIVE} via a \code{post\_step} proposal (such as surface re-entrainment).
+  \item \code{SETTLED} (7) holds a particle immobile on the sea floor, emitted by an absorbing bed outcome
+    such as \code{to\_settled}. It neither drifts nor beaches nor expires in this version, tracks the moving
+    end-of-step bed depth on sigma meshes, and may become mobile again if a module proposes it.
+  \item \code{RETIRED} (8) removes a particle permanently at a boundary, emitted by \code{to\_retired}; like
+    \code{OUTSIDE} and \code{EXPIRED}, it is terminal and ignores every later proposal.
+\end{itemize}
+Frozen positions are copied from step to step unchanged, not re-wrapped, so a dead particle at longitude
+$180^\circ$ stays there.
+
+To keep every subsystem consistent across the eight codes, \srcfile{core/particles.py} defines five named
+status sets tested with \fn{in\_set}: \code{MOBILE\_STATUSES} (\code{ALIVE}, \code{SURFACED} --- horizontal
+advection, periodic fold, exact-nearest re-anchor on resume, scalar sampling, \code{vel\_u}/\code{vel\_v}
+output and presence maps), \code{COLUMN\_STATUSES} (\code{ALIVE} --- vertical column motion and \code{vel\_w}
+output), \code{COASTAL\_STATUSES} (\code{ALIVE}, \code{SURFACED} --- beaching eligibility),
+\code{IMMOBILE\_STATUSES} (\code{BEACHED}, \code{SETTLED} --- stationary but potentially reversible), and
+\code{TERMINAL\_STATUSES} (\code{OUTSIDE}, \code{EXPIRED}, \code{RETIRED} --- never move again). Without
+modules declaring codes 6--8, the sets reduce element for element to the five core statuses.
 
 \begin{figure}[t]
 \centering
-\begin{tikzpicture}[node distance=14mm and 24mm]
-  \node[statebox,fill=gray!12] (NR) {\code{NOT\_RELEASED}};
-  \node[statebox,fill=laggreen!14,right=of NR] (AL) {\code{ALIVE}};
-  \node[statebox,fill=kelp!12,right=of AL] (OUT) {\code{OUTSIDE}};
-  \node[statebox,fill=lagelem!14,below=of AL] (BE) {\code{BEACHED}};
-  \node[statebox,fill=gray!30,below=of NR] (EX) {\code{EXPIRED}};
-  \draw[trans] (NR)--(AL) node[midway,above,font=\footnotesize]{release};
-  \draw[trans] (AL)--(OUT) node[midway,above,font=\footnotesize,align=center]{leaves domain\\(step reverted)};
-  \draw[trans,transform canvas={xshift=-3pt}] (AL)--(BE) node[midway,left,font=\footnotesize]{beach};
-  \draw[trans,transform canvas={xshift=3pt}] (BE)--(AL) node[midway,right,font=\footnotesize]{resuspend};
-  \draw[trans,densely dashed] (OUT) |- node[pos=0.25,right,font=\footnotesize,align=left]{shallow or\\coastal anchor} (BE);
-  \draw[trans] (AL) edge[loop above,looseness=5] node[font=\footnotesize,above,align=center]{surface/floor clamp;\\periodic fold} (AL);
-  \draw[trans,densely dotted] (AL)--(EX) node[midway,above left,font=\footnotesize]{maximum age};
-  \draw[trans,densely dotted] (BE)--(EX) node[midway,below,font=\footnotesize,align=center]{maximum age\\(resuspension on)};
+\begin{tikzpicture}[node distance=12mm and 20mm,
+  statebox/.append style={minimum width=23mm,minimum height=7.5mm,inner sep=3.5pt,font=\footnotesize},
+  modbox/.style={statebox,densely dashed,fill=lagblue!10}]
+  \node[statebox,fill=gray!12] (NR) {\code{NOT\_RELEASED}\\(4)};
+  \node[statebox,fill=laggreen!14,right=of NR] (AL) {\code{ALIVE}\\(1)};
+  \node[statebox,fill=kelp!12,right=of AL] (OUT) {\code{OUTSIDE}\\(3)};
+  \node[statebox,fill=lagelem!14,below=of AL] (BE) {\code{BEACHED}\\(2)};
+  \node[statebox,fill=gray!30,below=of NR] (EX) {\code{EXPIRED}\\(5)};
+  \node[modbox,above=13mm of AL] (SU) {\code{SURFACED}\\(6)};
+  \node[modbox,below=of OUT] (SE) {\code{SETTLED}\\(7)};
+  \node[modbox,right=14mm of SE] (RE) {\code{RETIRED}\\(8)};
+
+  \draw[trans] (NR)--(AL) node[midway,above,font=\scriptsize]{release};
+  \draw[trans] (AL)--(OUT) node[midway,above,font=\scriptsize,align=center]{leaves domain\\(reverted)};
+  \draw[trans,transform canvas={xshift=-3pt}] (AL)--(BE) node[midway,left,font=\scriptsize]{beach};
+  \draw[trans,transform canvas={xshift=3pt}] (BE)--(AL) node[midway,right,font=\scriptsize]{resuspend};
+  \draw[trans,densely dashed] (OUT) -- ++(0,-6mm) -| ([xshift=6mm]BE.north) node[pos=0.22,above,font=\scriptsize]{shallow/coastal anchor};
+  \draw[trans,densely dotted] (AL)--(EX) node[midway,above left,font=\scriptsize]{max age};
+  \draw[trans,densely dotted] (BE)--(EX) node[midway,below,font=\scriptsize,align=center]{max age\\(resusp.\ on)};
+
+  % Module status transitions
+  \draw[trans,transform canvas={xshift=-3pt}] (AL)--(SU) node[midway,left,font=\scriptsize]{surface outcome};
+  \draw[trans,transform canvas={xshift=3pt}] (SU)--(AL) node[midway,right,font=\scriptsize]{re-entrain};
+  \draw[trans] (SU.east) -| (OUT.north) node[pos=0.28,above,font=\scriptsize]{leaves domain};
+  \draw[trans,densely dotted] (SU.west) -| (EX.north) node[pos=0.28,above,font=\scriptsize]{max age};
+  \draw[trans] (SU.south east) to[out=-25,in=35] node[midway,right,font=\scriptsize]{beach} (BE.north east);
+  \draw[trans] (AL.south east) -- (SE.north west) node[midway,below left=-1pt,font=\scriptsize]{bed outcome};
+  \draw[trans] (AL.east) to[out=-30,in=115] node[pos=0.68,right,font=\scriptsize]{retire} (RE.north);
 \end{tikzpicture}
-\caption{The particle status state machine. A particle is released from \code{NOT\_RELEASED} into
-\code{ALIVE} at its scheduled time; it is removed to \code{OUTSIDE} if it leaves the domain (its step undone).
-With beaching enabled, \code{ALIVE} and \code{BEACHED} interconvert, and a particle removed in the same step
-with a shallow or coastal anchor is reclassified as \code{BEACHED} (dashed). Reaching the surface or floor
-does not change the status: the depth is clamped and the particle remains \code{ALIVE}; nor does a fold back
-into a periodic window (the self-loop). With \conf{time.max\_age\_days} a particle that has moved for its
-maximum age becomes \code{EXPIRED} for good, from \code{ALIVE} or, when resuspension is possible, from
-\code{BEACHED} (dotted).}
+\caption{The particle status state machine. Solid boxes are the five core statuses; dashed blue boxes are the
+three module statuses (6--8), declared only when configured physics modules produce them
+(\cref{sec:mod-statuses}). A particle enters \code{ALIVE} from \code{NOT\_RELEASED}, is removed to
+\code{OUTSIDE} if it leaves the domain (its step undone), and interconverts with \code{BEACHED} when beaching
+is enabled (including \conf{on\_failure} reclassification, dashed arrow). With \conf{time.max\_age\_days},
+\code{ALIVE}, \code{SURFACED} and (when resuspension is enabled) \code{BEACHED} particles become \code{EXPIRED}
+(dotted arrows). In three-dimensional runs with physics modules, absorbing boundary outcomes in the vertical
+column step emit \code{SURFACED}, \code{SETTLED} or \code{RETIRED}, and \code{post\_step} proposals (such as
+surface re-entrainment) can return \code{SURFACED} particles to \code{ALIVE}; \code{SURFACED} particles also
+drift horizontally at $\depx=0$ and remain eligible to beach or leave the domain.}
 \label{fig:lifecycle}
 \end{figure}
 
-\section{Why a particle died}\label{sec:life-reason}
+\section{Why a particle died or changed status}\label{sec:life-reason}
 
-With \conf{mode.track\_failure\_reason: true} each particle also carries a failure reason: none,
-\emph{interpolation failed} (a stage found no fit or no containing element) or \emph{out of bounds} (the final
-position lies in no element). Two further codes, for surface and bottom contact, are reserved and never set,
-because those limits never remove a particle (\cref{sec:life-bc}). The reason is set once, when the particle
-dies, and never overwritten; every integration path records it, fused and unfused alike (\cref{ch:fused}). A
-beaching remap or a resuspension clears it, so the field keeps the meaning ``cause of death''. It is written
-to the trajectory output and to checkpoints.
+Every particle can also carry an 8-bit reason code from \fn{StatusReason} (kept under its earlier alias
+\fn{FailureReason}), allocated when \conf{mode.track\_failure\_reason: true} or automatically whenever
+configured physics modules require reasons (non-default boundary outcomes, status proposals, or kernels reading
+reasons). Every run declares the five base codes 0--4: \code{NONE} (0), \code{INTERPOLATION\_FAILED} (1; a
+stage found no fit or no containing element), \code{OUT\_OF\_BOUNDS} (2; the final position lies in no element),
+\code{SURFACE\_HIT} (3) and \code{BOTTOM\_HIT} (4). In passive runs without absorbing module outcomes, codes 3
+and 4 never occur because vertical clamping does not change status (\cref{sec:life-bc}); in runs with physics
+modules, an absorbing surface outcome sets \code{SURFACE\_HIT} (for \code{SURFACED} or surface \code{RETIRED})
+and an absorbing bed outcome sets \code{BOTTOM\_HIT} (for \code{SETTLED} or bed \code{RETIRED}). Six further
+codes --- \code{ICE\_ABSENT} (5), \code{MELTED} (6), \code{MORTALITY} (7), \code{TRAPPED} (8), \code{LANDFAST}
+(9) and \code{GROUNDED} (10) --- are reserved for future modules and are never declared or set in this version.
 
-\section{Lateral removal versus vertical clamping}\label{sec:life-bc}
+The field has sticky cause-of-death semantics inside the integrators: once set on removal it is never
+overwritten by later steps, and every integration path records it, fused and unfused alike (\cref{ch:fused}).
+A beaching \conf{on\_failure} remap, stranding of a \code{SURFACED} particle, resuspension, or maximum-age
+expiry of a \code{SURFACED} particle clears the reason to \code{NONE} (an \code{ALIVE} particle that beaches
+under the criteria keeps its reason, and a winning module status proposal replaces it). The array is written to
+the trajectory output under the variable name \code{failure\_reason} (flag table 0--4) and to checkpoints.
+
+\section{Lateral removal versus vertical limits}\label{sec:life-bc}
 
 The engine treats the lateral boundary and the vertical limits in qualitatively different ways, and the
 distinction is deliberate. The containing-element test of \cref{sec:loc-contain} is the lateral boundary
@@ -68,19 +125,24 @@ so the particle does not record a spurious move across the boundary. A failed in
 in the same way, and so does a diffusive kick that ends outside the mesh (\cref{sec:diff-composition}).
 Because the test is geometric, an open boundary and a coastline are indistinguishable to it; both produce an
 \code{OUTSIDE} result unless the beaching model says otherwise. The surface and the sea floor, by contrast,
-are enforced by \emph{clamping} after the advective step (\cref{sec:vert-clamp}): a particle that would cross
-either limit is held at it and continues to be advected. The vertical diffusive kick is the exception: it
-\emph{reflects} at the limits, because a clamp would pile particles up there (\cref{sec:diff-vertical}).
+are enforced in passive runs by \emph{clamping} after the advective step (\cref{sec:vert-clamp}): a particle
+that would cross either limit is held at it and continues to be advected. The vertical diffusive kick is an
+exception: it \emph{reflects} at the limits, because a clamp would pile particles up there
+(\cref{sec:diff-vertical}). In three-dimensional runs with physics modules, strict vertical boundary crossings
+inside the vertical column step may instead trigger absorbing outcomes (\code{to\_surfaced}, \code{to\_settled}
+or \code{to\_retired}; \cref{sec:mod-column}).
 
 \section{Periodic windows}\label{sec:life-periodic}
 
 An idealized channel domain is made periodic in longitude, latitude or both by giving a window
-$[x_0,x_1)$ in \conf{numerics.periodic\_lon} or \conf{numerics.periodic\_lat}. After every step, before the beaching hook and the
-record, an alive particle outside the window is folded back,
+$[x_0,x_1)$ in \conf{numerics.periodic\_lon} or \conf{numerics.periodic\_lat}. After every step (and after any
+vertical column step), before the beaching hook and the
+record, a mobile particle (\code{ALIVE} or \code{SURFACED}) outside the window is folded back,
 \begin{equation}\label{eq:life-fold}
   x' = x_0 + \bigl((x-x_0)\bmod(x_1-x_0)\bigr),
 \end{equation}
-and receives a fresh nearest node; particles inside the window are left bit for bit untouched. Seeds are
+and receives a fresh nearest node; particles inside the window and non-mobile particles (\code{BEACHED},
+\code{SETTLED}, \code{OUTSIDE}, \code{EXPIRED}, \code{RETIRED}) are left bit for bit untouched. Seeds are
 folded once at the start, including those not yet released. The fold adds no connectivity across the seam, so
 the mesh must extend beyond each periodic side by a \emph{ghost band} at least one step's displacement wide:
 a particle must still be inside the mesh at the end of the step in which it crosses. The configuration is
@@ -89,56 +151,82 @@ $(-90^\circ,90^\circ)$ and overlap the mesh, a periodic-longitude mesh must not 
 meridian, and a missing ghost band on either side produces a warning. Periodic windows cannot be combined with
 a rotated frame (\cref{ch:frame}). The windows are written to the output metadata when set.
 
-\section{Beaching and resuspension}\label{sec:life-beach}
+\section{Beaching, resuspension, and status resolution}\label{sec:life-beach}
 
 When beaching is disabled (the default), every lateral exit becomes \code{OUTSIDE}. When the key
-\conf{numerics.beaching.enabled} is set, a post-step hook strands particles by up to four criteria, combined
-inclusively. The water column at the particle's nearest node is taken raw, $H=d+\eta$ when
-\conf{use\_eta} is set and $H=d$ otherwise, without the minimum-thickness floor, which would hide tidal
-drying; $\eta$ comes from the step's own velocity payload.
+\conf{numerics.beaching.enabled} is set, a post-step hook strands particles of the coastal set
+(\code{COASTAL\_STATUSES}: \code{ALIVE} and \code{SURFACED}; \code{SETTLED} and \code{RETIRED} never beach)
+by up to four criteria, combined inclusively. The water column at the particle's nearest node is taken raw,
+$H=d+\eta$ when \conf{use\_eta} is set and $H=d$ otherwise, without the minimum-thickness floor, which would
+hide tidal drying; $\eta$ comes from the step's own velocity payload.
 \begin{description}[font=\normalfont\conf,style=nextline,leftmargin=1.5em]
   \item[depth] $H<$ \conf{depth\_min}, or the node is marked dry by \conf{dry\_mask\_var}.
   \item[coastal\_element] the particle's containing element has an edge on the coast (an edge owned by one
     element only).
-  \item[on\_failure] a particle the integrator has just removed is reclassified as \code{BEACHED} if its
+  \item[on\_failure] a coastal particle the integrator has just removed is reclassified as \code{BEACHED} if its
     reverted anchor has $H$ below the zone depth or lies in a coastal element (the coastal test needs the
     coastal flags, built only when \conf{coastal\_element} or \conf{stochastic} is also a criterion); a removal in deep water at an
     open boundary stays \code{OUTSIDE}.
   \item[stochastic] within a near-shore zone --- $H<$ \conf{zone\_depth} (default twice \conf{depth\_min}), or
-    coastal contact whenever the coastal flags exist --- a particle strands with probability
+    coastal contact whenever the coastal flags exist --- a coastal particle strands with probability
     $1-\exp(-\lvert\dt\rvert/t_{\text{beach}})$ per step.
 \end{description}
 A beached particle counts as re-wetted when $H>$ \conf{depth\_min} $+$ \conf{rewet\_hysteresis} and its node is
 not marked dry; the hysteresis suppresses flicker between the two states. The resuspension policy is one of
 \conf{never}; \conf{auto}, which refloats a particle after \conf{min\_wet\_steps} consecutive re-wetted steps;
 \conf{stochastic}, which refloats a re-wetted particle with probability $1-\exp(-\lvert\dt\rvert/t_{\text{resuspend}})$;
-and \conf{auto\_or\_stochastic}. The random draws use the counter-based generator of \cref{sec:diff-rng} with
-their own components, keyed by the original particle index and the global step, and the count of re-wetted
-steps is written to checkpoints, so a resumed run reproduces the uninterrupted one bit for bit.
+and \conf{auto\_or\_stochastic}. Resuspension always returns a particle to \code{ALIVE} (never \code{SURFACED})
+with reason \code{NONE}; a \code{BEACHED} particle carrying the reserved reason \code{LANDFAST} never
+resuspends and keeps a zero wet-step count. The random draws are evaluated by a single compiled kernel
+(\fn{\_bernoulli\_draws}) using the counter-based generator of \cref{sec:diff-rng} with dedicated component
+slots, keyed by the original particle index and the global step, and the count of re-wetted steps rides in
+\code{ParticleState.extras["wet\_streak"]} and is written to checkpoints as \code{restart\_wet\_streak}, so a
+resumed run reproduces the uninterrupted one bit for bit.
 
 The hook runs in two phases after the step: first the reclassification of just-removed particles, then the
-criteria and the resuspension. Its containment test runs only for alive, beached and just-removed particles. The
+criteria and the resuspension. Its containment test runs only for coastal, beached and just-removed particles. The
 coastal flags are built only when a criterion needs them. A configuration asking for $\eta$ without a
 sea-surface height in the dataset, or naming a dry-mask variable that is absent, is refused at startup. On a
 HEALPix mesh with neither a bathymetry variable nor \conf{mesh.levels} the node depths are zero, and the depth criterion would strand every particle.
 
+\paragraph{The status resolver.} Immediately after the beaching hook (and after any \code{post\_step} module
+kernels run on the post-hook state), every step settles all proposed status changes through \fn{resolve\_state}
+(\srcfile{engine/status.py}; \cref{sec:mod-statuses}) before the clock advances and before the in-run
+statistics run. The resolver takes the post-hook state as its base and receives the \fn{StatusProposal} from
+the vertical column step (when it ran) together with one proposal per \code{post\_step} kernel. Particles
+already in \code{IGNORE\_PROPOSALS} (\code{OUTSIDE}, \code{EXPIRED}, \code{RETIRED}, \code{NOT\_RELEASED})
+ignore every proposal; a particle whose status already changed since activation and expiry (for example, one
+that just became \code{BEACHED} in the same step) enforces minimum residence and drops any proposal of lower
+rank. Among eligible proposals, precedence is decided by rank --- \code{OUTSIDE} (7) $>$ \code{EXPIRED} (6)
+$>$ \code{RETIRED} (5) $>$ \code{BEACHED} (4) $>$ \code{SETTLED} (3) $>$ \code{SURFACED} (2) $>$
+\code{ALIVE} (1) --- breaking ties by the larger reason code, independent of the order in which proposals are
+supplied. Without proposals, \fn{resolve\_state} returns the state unchanged.
+
 \section{Statuses as the in-run statistics see them}\label{sec:life-stats}
 
 The in-run statistics of \cref{ch:stats} count from two observable states of every step: the state before the
-step, taken after the release activation, and the state after the step, the periodic fold and the beaching hook
---- the state the trajectory file records. A \code{counts} item counts the particles that are \code{ALIVE} after
-the step (optionally also the \code{BEACHED} ones); a crossing item tests the particles that are \code{ALIVE}
-before the step and \code{ALIVE} or \code{BEACHED} after it; a \code{failures} item counts the status changes
-between the two states, \code{ALIVE}$\to$\code{BEACHED}, \code{ALIVE}$\to$\code{OUTSIDE} and
-\code{BEACHED}$\to$\code{ALIVE}, split by the failure reason of \cref{sec:life-reason} when the run tracks it;
-a \code{snapshots} item counts every particle once at each of its ages, at the step end at which the age is
-reached, by its status then (\code{BEACHED} and \code{OUTSIDE} particles in a separate counter). A
-removal that the \conf{on\_failure} criterion turns into a stranding is therefore counted as a stranding, while a
+step, taken after the release activation (and before \fn{expire\_aged}), and the state after the step, the
+column step, the periodic fold, the beaching hook and status resolution --- the state the trajectory file
+records. A \code{counts} item counts the particles whose post-hook status belongs to its configured status set
+(default \code{ALIVE}, optionally \conf{alive\_and\_beached} or any list of status names from the run's
+declared statuses excluding \code{OUTSIDE} and \code{NOT\_RELEASED}); a crossing or \code{face\_transports}
+item tests particles that are mobile (\code{ALIVE} or \code{SURFACED}) before the step and neither
+\code{OUTSIDE} nor \code{NOT\_RELEASED} after it; a \code{failures} item counts the observable status changes
+between the two states --- \code{ALIVE}$\to$\code{BEACHED}, \code{ALIVE}$\to$\code{OUTSIDE},
+\code{BEACHED}$\to$\code{ALIVE}, plus the expiry transitions with \conf{time.max\_age\_days} and the
+transitions involving declared module statuses --- split by the reason code of \cref{sec:life-reason} when the
+run tracks it; a \code{snapshots} item counts every particle once at each of its ages, at the step end at which
+the age is reached, into its counted set or into \code{ended}; \code{budget} counts every particle by its
+post-hook status (appending declared module statuses); and the end record records transitions into labelled
+non-mobile statuses (\code{BEACHED}, \code{OUTSIDE}, \code{EXPIRED}, \code{SETTLED}, \code{RETIRED}) and
+clears on immobile-to-mobile transitions. Six item types not yet extended to module statuses are refused when a
+run's modules declare codes 6--8 (\cref{sec:stats-hook}). A
+removal that the \conf{on\_failure} criterion turns into a stranding is counted as a stranding, while a
 particle that the hook strands and resuspends within the same call appears \code{ALIVE} in both states and is not
 counted. A particle released in a step is \code{ALIVE} in its pre-step state, at its release position, and a
-\code{NOT\_RELEASED} or \code{OUTSIDE} particle contributes nothing. In a run with a maximum age the pre-step
-state is taken before the expiry of the step, so an expiry is the observable change \code{ALIVE}$\to$\code{EXPIRED}
-or \code{BEACHED}$\to$\code{EXPIRED}, with the same position before and after, and every item counts it as an
+\code{NOT\_RELEASED} or \code{OUTSIDE} particle contributes nothing outside \code{budget}. In a run with a maximum age the pre-step
+state is taken before the expiry of the step, so an expiry is the observable change \code{ALIVE}$\to$\code{EXPIRED},
+\code{SURFACED}$\to$\code{EXPIRED} or \code{BEACHED}$\to$\code{EXPIRED}, with the same position before and after, and every item counts it as an
 end state of its own (\cref{sec:stats-hook}). The statistics never change a status.
 
 \section{Delayed and pulsed release}\label{sec:life-release}
@@ -171,7 +259,10 @@ diffusive noise is keyed by the global step, so a particle released later draws 
 released at the start, by design. A run with a single release and no offsets reduces exactly to the
 unscheduled case. A fifth column of the seed file, the particle's weight, is read only by the in-run
 statistics with \conf{statistics.weights} (\cref{sec:stats-weights}); with it, the depth and the release
-offset must be written, and every pulse of a seed carries the weight of its row.
+offset must be written, and every pulse of a seed carries the weight of its row. A sixth column holds cluster
+identifiers for \conf{statistics.pairs} (\cref{sec:stats-pairs}), and columns 7 or higher can supply
+per-particle inputs (\code{seed\_column\_<k>}) to physics-module \code{init\_particles} kernels such as
+\code{modules.buoyancy} (\cref{sec:mod-buoyancy}), tiled across pulses in the same way.
 
 Instead of a fixed interval the pulses can follow the calendar: \conf{time.release\_dates} lists the instants,
 as ISO dates on the calendar of the forcing's time axis, at which the seed set is released, one pulse per date.
@@ -197,9 +288,10 @@ A long pulsed release would keep every pulse moving to the end of the run. \conf
 particle after a fixed time from its own release. The age is resolved once to a whole number of steps,
 $N=\text{days}\cdot86400/\lvert\dt\rvert$, and refused unless $N$ is whole to the band above and at least one.
 A particle with release step $r$ (zero without a delayed release) moves in the steps $r,\dots,r+N-1$; at the
-start of step $r+N$, after the releases of that step and before the integrator, it becomes \code{EXPIRED}. An
-\code{ALIVE} particle always expires; a \code{BEACHED} one only when resuspension is possible (under
-\conf{resuspension: never} it stays \code{BEACHED}); an \code{OUTSIDE} particle stays \code{OUTSIDE}. Because
+start of step $r+N$, after the releases of that step and before the integrator, it becomes \code{EXPIRED}. A mobile particle (\code{ALIVE} or \code{SURFACED}) always expires (an expiring \code{SURFACED} particle clears
+its failure reason to \code{NONE}); a \code{BEACHED} one expires only when resuspension is possible (under
+\conf{resuspension: never} it stays \code{BEACHED}); \code{OUTSIDE}, \code{SETTLED} and \code{RETIRED}
+particles never expire in this version. Because
 the expiry comes at the start of the following step, a stranding or an exit in the last step of motion is
 recorded as such, and the state at age $N$ is an ordinary \code{ALIVE} state. The integrators copy an expired
 particle unchanged and the beaching hook leaves it alone, so the status cannot be undone. The first record
@@ -210,11 +302,15 @@ in memory and in the output (\cref{sec:perf-model}). The status code, its flag i
 \code{expired} end state of the statistics appear only in a run with the key, so a run without it is
 unchanged bit for bit.
 
-\codeanchor{The statuses and failure reasons are the enumerations \fn{ParticleStatus} and \fn{FailureReason} in
-\srcfile{core/particles.py}; lateral removal and the revert are in the integrator kernels of
-\srcfile{numerics/integrators.py}; the periodic fold and its checks are \fn{\_apply\_periodic\_wrap} and
-\fn{\_validate\_periodic\_windows}, the beaching hook is \fn{\_apply\_beaching\_hook} (\srcfile{tracking.py})
-over \fn{evaluate\_beaching} (\srcfile{numerics/beaching.py}); the release schedule is
+\codeanchor{The statuses, status sets (\code{MOBILE\_STATUSES}, \code{COLUMN\_STATUSES},
+\code{COASTAL\_STATUSES}, \code{IMMOBILE\_STATUSES}, \code{TERMINAL\_STATUSES}, \fn{in\_set}) and reasons are
+\fn{ParticleStatus} and \fn{StatusReason} (alias \fn{FailureReason}) in \srcfile{core/particles.py}; the
+per-particle property \code{WET\_STREAK} is in \srcfile{core/properties.py}; the status resolver is
+\fn{resolve} and \fn{resolve\_state} (\srcfile{engine/status.py}); lateral removal and the revert are in the
+integrator kernels of \srcfile{numerics/integrators.py}; the mobile-set wrapper is \fn{\_step\_mobile}, the
+periodic fold and its checks are \fn{\_apply\_periodic\_wrap} and \fn{\_validate\_periodic\_windows}, and the
+beaching hook is \fn{\_apply\_beaching\_hook} (\srcfile{tracking.py}) over \fn{evaluate\_beaching} and
+\fn{\_bernoulli\_draws} (\srcfile{numerics/beaching.py}); the release schedule is
 \fn{build\_release\_state}, \fn{activate\_released} and \fn{mask\_dormant\_for\_record}
 (\srcfile{core/release.py}); the release dates are \fn{release\_clock\_origin} and \fn{release\_date\_offsets},
 the maximum age \fn{resolve\_max\_age\_steps}, \fn{expire\_aged} and \fn{expired\_hidden}, and the shard rule

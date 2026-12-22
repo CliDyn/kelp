@@ -20,57 +20,65 @@ from .properties import Extras
 class ParticleStatus(IntEnum):
     """Coarse particle status codes.
 
-    Eight codes; 6-8 are reserved.  The first five are the public API for
-    particle health (BEACHED is the only reversible one; NOT_RELEASED
-    flips to ALIVE at release; EXPIRED is irreversible and only occurs
-    when ``time.max_age_days`` is set).  When a particle dies, its
+    Eight codes: 1-5 are the core statuses (``BEACHED`` is reversible via
+    resuspension; ``NOT_RELEASED`` flips to ``ALIVE`` at release; ``EXPIRED``
+    is irreversible and only occurs when ``time.max_age_days`` is set), and
+    6-8 are module statuses.  When a particle dies in the integrator, its
     ``status`` is set to ``OUTSIDE``; for finer-grained reasons
     (interpolation failure vs. domain exit vs. surface/bottom hit) see
     ``StatusReason`` (also named ``FailureReason``) and the optional
     ``ParticleState.failure_reason`` array.
 
-    ``SURFACED`` (6), ``SETTLED`` (7) and ``RETIRED`` (8) are reserved for
-    physics modules: a run declares them (in the status flags of its
-    trajectory store) only when its modules state a boundary outcome or a
-    proposal that produces them; no part of this version sets them, and
-    the string and count helpers mention them only when they occur.
+    ``SURFACED`` (6), ``SETTLED`` (7) and ``RETIRED`` (8) are declared (in
+    the status flags of the trajectory store) only when the run's physics
+    modules state a boundary outcome or a status proposal that produces them;
+    they are emitted by the absorbing boundary outcomes of the vertical
+    column step and by ``post_step`` status proposals (``SURFACED`` may also
+    return to ``ALIVE`` via a ``post_step`` proposal such as buoyancy
+    re-entrainment), and the count helpers mention them only when they occur.
     """
     ALIVE = 1         # actively being tracked
     BEACHED = 2       # stuck on coast / shallow water
     OUTSIDE = 3       # left the domain
     NOT_RELEASED = 4  # delayed release: frozen until its release step (TODO 2.5)
     EXPIRED = 5       # reached maximum age (time.max_age_days); irreversible
-    SURFACED = 6      # reserved: no part of this version sets it
-    SETTLED = 7       # reserved: no part of this version sets it
-    RETIRED = 8       # reserved: no part of this version sets it
+    SURFACED = 6      # module status: at sea surface, drifts horizontally
+    SETTLED = 7       # module status: immobile on seafloor
+    RETIRED = 8       # module status: terminal at boundary
 
 
 class StatusReason(IntEnum):
     """Per-particle reason of a status (TODO 2.6), also named ``FailureReason``.
 
     Set by the integrator alongside ``ParticleStatus.OUTSIDE`` to
-    explain *why* a particle died.  All values fit in ``int8``.
+    explain *why* a particle died, and by physics modules (absorbing
+    column-step boundary outcomes and ``post_step`` status proposals).
+    All values fit in ``int8``.
 
-    Sticky semantics: once a particle's reason is set, the integrator
-    leaves it alone on subsequent steps.  Reading
-    ``state.failure_reason`` at the end of a run gives a per-particle
-    cause-of-death.
+    Sticky semantics in the integrators: once a particle's reason is set on
+    ``OUTSIDE``, the integrator leaves it alone on subsequent steps.  The
+    beaching hook clears it to ``NONE`` on ``on_failure`` remap, when a
+    ``SURFACED`` particle beaches, and on resuspension; ``expire_aged``
+    clears it when a ``SURFACED`` particle expires; and
+    ``kelp.engine.status.resolve`` replaces it on any winning status change
+    (or raises it via ``max`` on a same-status winning proposal).
 
-    * ``NONE`` (0) — particle has not died, or the integrator path was
-      not asked to track failure reasons.  Default for ALIVE particles.
+    * ``NONE`` (0) — particle has no active failure or boundary reason, or
+      reasons are not tracked.  Default for ALIVE particles.
     * ``INTERPOLATION_FAILED`` (1) — velocity LSQ stencil was singular
       or under-determined at the particle position.  Particle reverted
       to its pre-step location and marked OUTSIDE.
     * ``OUT_OF_BOUNDS`` (2) — post-displacement position failed the
       containing-element check.  Particle reverted and marked OUTSIDE.
-    * ``SURFACE_HIT`` (3), ``BOTTOM_HIT`` (4) — *reserved* for a future
-      diagnostic-events field.  Currently unused (3D vertical clamps
-      do not kill particles, so they don't fit the death-reason model
-      this enum currently tracks).
+    * ``SURFACE_HIT`` (3), ``BOTTOM_HIT`` (4) — emitted by absorbing
+      sea-surface and bed boundary outcomes of the vertical column step
+      (e.g. ``to_surfaced``, ``to_settled``, ``to_retired``), and allowed
+      on ``post_step`` status proposals (codes 0-4).  Passive 3D vertical
+      clamps (``clamp_alive``) do not set them.
     * ``ICE_ABSENT`` (5), ``MELTED`` (6), ``MORTALITY`` (7),
       ``TRAPPED`` (8), ``LANDFAST`` (9), ``GROUNDED`` (10) — *reserved*
-      for physics modules: no part of this version sets them, so no run
-      writes them, and the string and count helpers mention them only
+      for future physics modules: no part of this version sets them, so no
+      run declares or writes them, and the count helpers mention them only
       when they occur.
 
     ``FailureReason`` is the same class under its earlier name, so
@@ -91,8 +99,8 @@ class StatusReason(IntEnum):
     NONE = 0
     INTERPOLATION_FAILED = 1
     OUT_OF_BOUNDS = 2
-    SURFACE_HIT = 3   # reserved
-    BOTTOM_HIT = 4    # reserved
+    SURFACE_HIT = 3   # absorbing sea-surface outcome / post_step proposal
+    BOTTOM_HIT = 4    # absorbing bed outcome / post_step proposal
     ICE_ABSENT = 5    # reserved: no part of this version sets it
     MELTED = 6        # reserved
     MORTALITY = 7     # reserved

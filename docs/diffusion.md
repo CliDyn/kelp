@@ -273,7 +273,7 @@ each matched to a scheme/integrator pairing:
   *replaces* the deterministic Euler step entirely: `_apply_combined_em_step`
   evaluates velocity, the diffusivity value, and its gradient at the start
   position and assembles the whole drift-plus-noise displacement in one kernel.
-  Combined mode is **2D only — it raises `NotImplementedError` in 3D**.
+  Combined mode is **2D only**: a 3-D run with it is refused before any output and by `kelp info` (the integrator's `NotImplementedError` stays as the guard for direct callers).
 
 - **`split_rk`** — used for `em`/`m1` with RK2 or RK4, and it must be opted into
   explicitly (any other composition for this pairing is rejected). The integrator
@@ -282,7 +282,7 @@ each matched to a scheme/integrator pairing:
   chooses whether the diffusivity is sampled at the `start` of the step or at the
   post-RK `end` position. This is a pragmatic extension rather than a rigorous SDE
   scheme, so it emits a one-time `RuntimeWarning` per realization; it is also 2D
-  only and **raises `NotImplementedError` in 3D**.
+  only: a 3-D run with it is refused before any output and by `kelp info`.
 
 `resolve_composition` enforces these pairings automatically: `uniform → split`;
 `em`/`m1` + Euler → `combined`; `em`/`m1` + RK → the user must set `split_rk`. The
@@ -326,8 +326,14 @@ With diffusion enabled, each tracking step does the following, in order:
    **re-clamped** against the new local water column, because the horizontal move
    may have carried the particle over a different bottom depth.
 
-6. When the vertical Az kick is enabled (§7), `_apply_split_az_kick` runs last:
-   it moves only `z`, inside the local column, so it needs no re-validation.
+6. When the vertical Az kick is enabled (§7), `_apply_split_az_kick` runs last
+   inside the integrator: it moves only `z`, inside the local column, so it
+   needs no re-validation — **except** when a 3-D run configures physics
+   modules with an active vertical column step (`column_active` /
+   `module_plan.active`), in which case `engine/column.py:hand_over_kick` clears
+   `az_enabled` on the integrator's diffusion arguments so
+   `_apply_split_az_kick` is skipped and the vertical kick runs inside
+   `ColumnStep.step` after the integrator instead (§7).
 
 When diffusion is disabled, step 1 is the only thing that runs and the rest of
 this document is dormant — the output is identical to a pure-advection run.

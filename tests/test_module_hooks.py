@@ -498,10 +498,11 @@ def test_backward_run_with_declared_proposals_only(sandbox, tmp_path, capsys):
     cfg = column_config(tmp_path / "driven", mesh, data, seed_rows([1.0]),
                         modules={"post_only": {"kernel": "surface"}}, **common)
     want = _backward_proposals_message("post_only", "surfaced/surface_hit")
-    for command in ("info", "run"):
-        with pytest.raises(ValueError) as exc:
-            main([command, str(cfg)])
-        assert str(exc.value) == want
+    from tests._info_refusal import info_error
+    assert info_error(cfg) == want
+    with pytest.raises(ValueError) as exc:
+        main(["run", str(cfg)])
+    assert str(exc.value) == want
     assert not (tmp_path / "driven" / "out.nc").exists()
 
 

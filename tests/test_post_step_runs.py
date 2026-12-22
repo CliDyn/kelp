@@ -705,7 +705,6 @@ def test_surfaced_or_settled_without_a_depth_refused(kernel, status, sandbox, tm
     Mutant: the check of the depth output dropped -> red (``kelp info``
     passes; the run is refused only in its first step, by the check of the
     proposed depth, after the store is opened)."""
-    from kelp.cli.main import main
     from kelp.core.config import load_config
     from kelp.tracking import run_tracking
     mesh, data = _case(tmp_path / "data")
@@ -714,9 +713,8 @@ def test_surfaced_or_settled_without_a_depth_refused(kernel, status, sandbox, tm
     with pytest.raises(ValueError) as info:
         run_tracking(load_config(str(cfg)))
     assert str(info.value) == _bare_message(kernel, status)
-    with pytest.raises(ValueError) as info:
-        main(["info", str(cfg)])
-    assert str(info.value) == _bare_message(kernel, status)
+    from tests._info_refusal import info_error
+    assert info_error(cfg) == _bare_message(kernel, status)
     assert not (tmp_path / "run" / "out.nc").exists()
 
 

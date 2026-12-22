@@ -24,10 +24,12 @@ switched on in the configuration.
 ## 1. What beaching is
 
 Every particle carries a **status**, a small integer (`ParticleStatus` in
-`src/kelp/core/particles.py`). Three of its values matter for beaching (a
-fourth, `NOT_RELEASED`, is used only by delayed release, and a fifth,
-`EXPIRED`, only by `time.max_age_days`; beaching never produces or consumes
-either):
+`src/kelp/core/particles.py`). Three of the core statuses matter directly for
+beaching (two more core statuses — `NOT_RELEASED`, for delayed release, and
+`EXPIRED`, for `time.max_age_days` — are never produced or consumed by
+beaching; in runs with physics modules, `SURFACED` also drifts horizontally and
+is eligible for beaching as part of `COASTAL_STATUSES`, whereas `SETTLED` and
+`RETIRED` never beach):
 
 - **ALIVE** — the particle is in the water and the integrator moves it each step.
 - **BEACHED** — the particle has stranded; the integrator no longer moves it, but
@@ -36,10 +38,14 @@ either):
   open boundary or the velocity interpolation failed); it is permanently dead.
 
 OUTSIDE is *sticky*: once a particle goes OUTSIDE it never comes back.
-**BEACHED is the only status that can flip back and forth** — a beached particle
-can return to ALIVE when the water comes back. (NOT_RELEASED, the waiting state of
-a delayed release, turns ALIVE once, at its release step; `io_and_time.md`.) This single reversible transition is the whole point of
-the beaching layer.
+Within the core statuses, **BEACHED is the reversible stranding state** — a
+beached particle can return to ALIVE when the water comes back. (NOT_RELEASED,
+the waiting state of a delayed release, turns ALIVE once, at its release step;
+`io_and_time.md`. In runs with physics modules, `SURFACED` can also return to
+`ALIVE` via a `post_step` status proposal such as buoyancy re-entrainment, while
+a `SURFACED` particle that strands becomes `BEACHED` and always resuspends to
+`ALIVE`.) This reversible stranding transition is the whole point of the
+beaching layer.
 
 With `time.max_age_days` a particle that reaches its maximum age becomes
 EXPIRED at the start of the next step, for good. A BEACHED particle expires
@@ -51,20 +57,24 @@ one. The beaching hook leaves EXPIRED particles alone, so expiry cannot be
 undone (`configuration.md` §6).
 
 Beaching is a **post-step decision layer**, not part of the numerical integrator.
-The integrator advances every ALIVE particle by one time step using the resolved
+The integrator advances every mobile particle (`ALIVE`, and `SURFACED` when
+declared by physics modules) by one time step using the resolved
 velocity field (and, if enabled, the diffusion kick). Only *after* that motion is
 complete does the beaching hook look at where each particle ended up and decide
 whether to strand it or release it. Because a BEACHED particle is no longer in the
-set of ALIVE particles the integrator advances, freezing a particle costs nothing:
+mobile set that the integrator advances, freezing a particle costs nothing:
 it simply stops being moved. Re-floating it is just as cheap — it rejoins the ALIVE
 set and the integrator picks it up again on the next step.
 
 
 ## 2. The four stranding criteria
 
-A configuration chooses any subset of four criteria. They are **OR-combined**: an
-ALIVE particle strands this step if *any* of the chosen criteria fires. The four
-criteria are evaluated inside `evaluate_beaching`.
+A configuration chooses any subset of four criteria. They are **OR-combined**: a
+particle in the coastal set (`COASTAL_STATUSES`: `ALIVE`, and `SURFACED` when
+declared by physics modules) strands this step if *any* of the chosen criteria
+fires. Three of the criteria (`depth`, `coastal_element`, and `stochastic`) are
+evaluated inside `evaluate_beaching`; the fourth (`on_failure`) is applied first
+by `_apply_beaching_hook` (§5).
 
 Throughout, the key quantity is the **raw column height** at the particle's
 nearest mesh node:
@@ -108,7 +118,8 @@ This criterion captures "drifted into the shore cell" independently of how deep 
 water there happens to be.
 
 **`on_failure`** — reinterpret a death as a stranding. When the integrator kills a
-particle this step (ALIVE → OUTSIDE) because it left the domain or the interpolation
+particle this step (from `COASTAL_STATUSES` — `ALIVE` or `SURFACED` — to
+`OUTSIDE`) because it left the domain or the interpolation
 failed, this criterion asks: did it die *at the shore* rather than out in the open?
 If the dead particle's frozen anchor sits in shallow water or in a coastal element,
 it is reclassified as BEACHED instead of lost. A particle that left through a deep,
@@ -117,7 +128,8 @@ open boundary stays OUTSIDE. The exact context test is described in §5.
 **`stochastic`** — strand the particle *probabilistically* while it is anywhere
 within a near-shore zone, even if it has not yet run aground. This represents the
 fact that wash-up is a chance event, not a hard threshold. Within the zone, each
-ALIVE particle strands this step with probability
+particle in `COASTAL_STATUSES` (`ALIVE`, and `SURFACED` when declared) strands
+this step with probability
 
 $$P_\text{beach} = 1 - \exp\!\left(-\frac{|\Delta t|}{t_\text{beach}}\right)$$
 
@@ -208,8 +220,9 @@ module uses it.
 **failure_reason interplay** (2026-08-16): the `on_failure` remap turns a
 freshly-killed OUTSIDE particle into a *reversible* BEACHED one — when the
 run tracks `failure_reason`, the code the integrator just stamped is
-CLEARED on the remap (and again on resuspension), so the field keeps its
-cause-of-death meaning; a later real death re-stamps it.
+CLEARED on the remap, when a `SURFACED` particle beaches (a stranding is not a
+surface arrival), and on resuspension, so the field keeps its
+cause-of-death/current-status meaning; a later real death re-stamps it.
 
 ## 4. Reproducible randomness
 
@@ -270,16 +283,18 @@ without the interruption — the randomness is restart-bitwise.
 
 All of the above is orchestrated by one function, `_apply_beaching_hook`, called once
 per tracking step. Its position in the step is fixed: it runs **after** the integrator
-has moved the ALIVE particles (and after the periodic fold, when
-`numerics.periodic_lon/lat` is configured — the hook always sees in-window
-positions) and **before** the simulation clock advances to the next
+has moved the mobile particles (`ALIVE`, and `SURFACED` when declared) (and after
+the periodic fold, when `numerics.periodic_lon/lat` is configured — the hook
+always sees in-window positions) and **before** any `post_step` module kernels,
+status resolution, and the simulation clock advance to the next
 step. The deterministic motion is already done; the velocity payload (and its `eta`)
 for this step is still in hand. (For the surrounding loop, see `architecture.md` §2.)
 
 The hook does its work in two phases and then applies the results:
 
 **Phase 1 — the `on_failure` remap.** The hook looks for particles the integrator
-just killed this step (their status went ALIVE → OUTSIDE; the integrator has already
+just killed this step (their status went from `COASTAL_STATUSES` — `ALIVE` or
+`SURFACED` — to `OUTSIDE`; the integrator has already
 reverted their position to a frozen in-domain anchor). For each such particle it
 checks the *context* of that anchor:
 
@@ -295,16 +310,19 @@ opt-in), and the shoreline context is what distinguishes a wash-up from a genuin
 exit through an open boundary, whatever the code.
 
 **Phase 2 — criteria and resuspension.** The hook then calls `evaluate_beaching` on
-the (possibly remapped) state. That function applies the four stranding criteria of
-§2 to the ALIVE particles (the coastal set `COASTAL_STATUSES`: also SURFACED ones in a
-run whose modules declare that status) and the resuspension policy of §3 to the BEACHED
-ones, and returns two boolean arrays — `to_beach` (particles to strand) and `to_release`
-(BEACHED particles to re-float) — together with the updated `wet_streak` counter.
+the (possibly remapped) state. That function applies the remaining three stranding
+criteria of §2 (`depth`, `coastal_element`, and `stochastic`) to the coastal set
+(`COASTAL_STATUSES`: `ALIVE`, and `SURFACED` in a run whose modules declare that
+status) and the resuspension policy of §3 to the BEACHED ones, and returns two
+boolean arrays — `to_beach` (particles to strand) and `to_release` (BEACHED
+particles to re-float) — together with the updated `wet_streak` counter.
 
 A clean division of labour runs through both phases: **`evaluate_beaching` only
 *decides*** — it computes the boolean arrays and never touches particle status. **The
 hook *applies*** the decisions, writing BEACHED into the `to_beach` rows and ALIVE
-into the `to_release` rows. The tracking loop stores the updated `wet_streak` array
+into the `to_release` rows (and clearing `failure_reason` to `0` on `to_release`
+and on any `SURFACED` particle in `to_beach`, as well as on the `on_failure`
+remap above). The tracking loop stores the updated `wet_streak` array
 back into `state.extras["wet_streak"]` via `state.with_extras(wet_streak=...)`
 (leaving earlier states unmutated), and every checkpoint writes it from there as
 `restart_wet_streak`. Immediately after the beaching hook, the step loop passes the

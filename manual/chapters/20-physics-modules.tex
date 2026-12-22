@@ -1,0 +1,1655 @@
+\chapter{Physics Modules}\label{ch:modules}
+
+Passive advection and turbulent mixing treat every tracked parcel as a water parcel that moves solely with the
+resolved circulation and sub-grid random walk. Many oceanographic problems, however, require particles with
+intrinsic vertical motion or state-dependent boundary behaviour --- buoyant fish eggs, settling marine snow,
+floating plastic fragments, oil droplets that surface and re-enter the water column, or zooplankton and
+micronekton that migrate vertically over the diel light cycle. KELP provides a general \emph{physics-module
+layer} through which such processes attach to the per-step solver without duplicating the advection,
+localization, I/O, restart, or statistics machinery.
+
+A central design requirement of this layer is strict non-interference: a run whose configuration omits the
+\conf{modules:} section (or leaves it empty) never imports the module registry, preflight, vertical column step,
+or compiled driver backend, and produces output that is bit-for-bit identical to the passive engine. When one
+or more modules are enabled, the engine resolves their declarations and inter-module dependencies before any
+output is opened, runs data-aware preflight checks against the mesh, forcing clock, and seed file, generates
+fingerprinted Numba drivers for the active hooks, and integrates the resulting physics alongside the core
+integrator, beaching hook, status resolver, trajectory writer, and in-run statistics.
+
+This chapter documents the entire physics-module architecture and its two built-in modules directly from the
+implementation. \Cref{sec:mod-layer} presents the \fn{Module} contract, the driven hooks and their exact
+placement in the per-step pipeline, the registry and resource graph, the capability matrix, and the portable
+scalar \fn{ops} vocabulary. \Cref{sec:mod-statuses} defines the three module statuses (\code{SURFACED},
+\code{SETTLED}, \code{RETIRED}), the status resolver, and their treatment in the trajectory output and
+in-run statistics. \Cref{sec:mod-column} develops the sub-stepped vertical column step, its sub-step guards,
+and its interaction with vertical turbulent diffusion. \Cref{sec:mod-drivers} describes driver code generation,
+in-memory fingerprinting, cache-folder resolution, and in-process recompilation. \Cref{sec:mod-output} covers
+per-particle module properties in trajectory files and restarts. \Cref{sec:mod-buoyancy,sec:mod-dvm} then
+detail the two built-in modules, \conf{buoyancy} and \conf{dvm}, including their exact discrete equations,
+guards, literature basis, and validation suites. \Cref{sec:mod-limits} summarizes the capabilities explicitly
+deferred from this version.
+
+% =====================================================================
+\section{The Physics-Module Layer}\label{sec:mod-layer}
+
+A physics module in KELP is a self-describing declaration of configuration parsing, per-particle properties,
+resources written and read, random-number streams, backward-tracking policy, optional boundary outcomes and
+status proposals, preflight checks, and scalar kernels attached to named hooks. The engine inspects these
+declarations statically at configuration resolution and dynamically at preflight, refusing incompatible
+combinations before any trajectory file or statistics store is created.
+
+\subsection{The \texorpdfstring{\texttt{Module}}{Module} protocol and declarations}\label{sec:mod-protocol}
+
+The public contract lives in \srcfile{api/module.py} and \srcfile{api/specs.py} and is structural: a module
+class need not inherit from any KELP base class, provided it supplies the three required class attributes
+(\fn{REQUIRED\_ATTRIBUTES}) and eight required methods (\fn{REQUIRED\_METHODS}) summarized in
+\cref{tab:mod-contract}. Calling \fn{cls.parse\_config(raw)} returns a configured instance of \fn{cls}; every
+subsequent method is evaluated on that instance so that declarations may depend on the chosen YAML options
+(for example, \conf{buoyancy} writes \code{status.proposal} only when \conf{reentrain} is configured).
+
+\begin{table}[htbp]
+\centering
+\caption{The \fn{kelp.api.Module} structural protocol (\srcfile{api/module.py}, \srcfile{api/specs.py},
+\srcfile{api/preflight.py}). Optional methods are looked up on the configured instance; when omitted, the
+registry and preflight supply the listed defaults.}
+\label{tab:mod-contract}
+\footnotesize
+\begin{tabularx}{\linewidth}{@{}l>{\raggedright\arraybackslash}p{0.28\linewidth}>{\raggedright\arraybackslash}X@{}}
+\toprule
+Member & Kind / Return type & Role and contract \\
+\midrule
+\texttt{name} & \texttt{ClassVar[str]} & Unique identifier matching \texttt{[a-z][a-z0-9\_]*}; cannot be \texttt{"column"} or start with \texttt{"column\_"}. \\
+\texttt{version} & \texttt{ClassVar[str]} & Semantic code tag matching \texttt{[A-Za-z0-9][A-Za-z0-9.+\_-]*}; stored in run records and compared on resume. \\
+\texttt{module\_id} & \texttt{ClassVar[int]} & Exact Python \texttt{int} in $[32, 2^{16})$; occupies the low 16 bits of every module RNG component code. \\
+\addlinespace
+\texttt{parse\_config(raw)} & classmethod $\to$ \texttt{Module} & Validates the module's YAML mapping and returns a configured instance of \texttt{cls}. \\
+\texttt{canonical\_config()} & \texttt{Mapping[str, Any]} & Strict JSON-serializable canonical dict (no NaN, inf, or NumPy scalars); hashed in run records. \\
+\texttt{properties()} & \texttt{Sequence[PropertySpec]} & Per-particle arrays carried on \texttt{ParticleState.extras} (\cref{sec:mod-output}). \\
+\texttt{required\_fields()} & \texttt{Sequence[FieldRequirement]} & Forcing variables requested by the module (must be empty in this version; \cref{sec:mod-limits}). \\
+\texttt{resources()} & \texttt{Resources} & Frozen sets \texttt{writes} and \texttt{reads} of named engine resources (\cref{sec:mod-registry}). \\
+\texttt{backward\_policy()} & \texttt{BackwardPolicy} & One of \texttt{ALLOW}, \texttt{FREEZE\_STATE}, or \texttt{REFUSE} for runs with \texttt{mode.time\_dir} $< 0$. \\
+\texttt{rng\_streams()} & \texttt{Mapping[str, int]} & Distinct non-empty stream names mapped to unique exact \texttt{int} ids in $[0, 2^{16})$. \\
+\texttt{kernels()} & \texttt{Sequence[KernelSpec]} & Scalar functions bound to named hooks with explicit input/output tuples and \texttt{needs\_geo\_pos}. \\
+\addlinespace
+\texttt{boundaries()} & optional $\to$ \texttt{Boundaries} & Surface and bed \texttt{Outcome} values; defaults to \texttt{CLAMP\_ALIVE} on both sides. \\
+\texttt{proposals()} & optional $\to$ \texttt{Sequence[(int, int)]} & Allowed \texttt{(status, reason)} pairs emitted by \texttt{post\_step} kernels; defaults to empty. \\
+\texttt{preflight(ctx)} & optional $\to$ \texttt{Preflight} & Data-aware checks, sub-step/outer guards, and run constants from \texttt{PreflightContext}; default \texttt{Preflight()}. \\
+\texttt{attributes(pf, sub)} & optional $\to$ \texttt{Mapping[str, Any]} & Global trajectory metadata attributes prefixed by \texttt{<name>\_}; defaults to none. \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+Four immutable data containers in \srcfile{api/specs.py} and \srcfile{api/preflight.py} carry the static
+declarations:
+\begin{itemize}[leftmargin=1.5em]
+  \item \fn{KernelSpec(hook, function, inputs=(), outputs=(), needs\_geo\_pos=False)} binds a plain top-level
+    Python scalar function to a hook in \fn{KNOWN\_HOOKS}. The flag \fn{needs\_geo\_pos} states that the kernel
+    reads geographic coordinates (\code{lon\_geo}, \code{lat\_geo}); in this version it is permitted only on
+    \code{vertical\_velocity} kernels, and the registry enforces bidirectional consistency (neither input may
+    appear without the flag, nor the flag without at least one of those inputs).
+  \item \fn{Resources(writes, reads)} stores frozen sets of resource names (refusing bare strings or bytes to
+    prevent accidental character splitting).
+  \item \fn{BackwardPolicy} is an enumeration with values \code{ALLOW}, \code{FREEZE\_STATE}, and
+    \code{REFUSE}.
+  \item \fn{FieldRequirement(stream, var, role, evaluator=None)} names a forcing variable with \fn{role} in
+    \fn{FIELD\_ROLES} (\code{"active\_stage"} or \code{"passive\_step"}); any non-empty sequence is refused at
+    resolution because module forcing fields are not yet wired.
+\end{itemize}
+A companion \fn{Observer} protocol (\fn{update}, \fn{checkpoint}, \fn{restore}, \fn{merge}) is also declared in
+\srcfile{api/module.py} for future observers; no engine code calls it in this version.
+
+\subsection{Hooks and the per-step pipeline}\label{sec:mod-hooks}
+
+Eight hook names are reserved in \fn{KNOWN\_HOOKS}: \code{init\_particles}, \code{update\_state},
+\code{velocity\_add}, \code{velocity\_lock}, \code{base\_velocity}, \code{vertical\_velocity},
+\code{post\_step}, and \code{post\_resolve}. Three of them are driven in this version (\fn{DRIVEN\_HOOKS} in
+\srcfile{engine/registry.py}):
+\begin{enumerate}[leftmargin=1.5em]
+  \item \code{init\_particles} --- runs once per particle upon activation to initialize per-particle
+    \code{float64} properties (at global step $g = 0$ after the initial periodic fold and clock-origin setup for
+    particles starting active, and inside \fn{\_activate\_and\_init} on the step a delayed-release particle
+    transitions from \code{NOT\_RELEASED} to \code{ALIVE}). Each kernel writes one unique own \code{float64}
+    property; later kernels in run order may read properties written by earlier ones.
+  \item \code{vertical\_velocity} --- runs inside the 3-D sub-stepped vertical column step
+    (\cref{sec:mod-column}) after the horizontal/3-D advective integrator step and after each sub-step's
+    reflected vertical diffusion kick. Each kernel returns one scalar vertical velocity increment
+    $\Delta w_m$ (\si{\metre\per\second}, positive down); the column driver sums all terms in run order.
+  \item \code{post\_step} --- runs once per 3-D step after the periodic fold and the beaching hook, and before
+    the status resolver (\cref{sec:mod-statuses}). Each kernel returns either \code{(status, reason, z)} or
+    \code{(status, reason)} for every particle not in \fn{IGNORE\_PROPOSALS}. Kernels on \code{post\_step} are
+    refused in 2-D runs.
+\end{enumerate}
+
+\Cref{tab:mod-hook-inputs} lists the fixed scalar and array inputs exposed to each driven hook in
+\fn{HOOK\_INPUTS}. Beyond those fixed names, any kernel may read any \code{float64} property declared by an
+active module (subject to the resource-graph dependency rules), any run constant \code{const.<identifier>}
+returned in that module's \fn{Preflight.constants}, and --- exclusively on \code{init\_particles} --- a
+1-based seed-file column \code{seed\_column\_<k>} with $k \ge 7$ (columns 1--6 are reserved for longitude,
+latitude, depth, release offset, particle weight, and pair-cluster id).
+
+\begin{table}[htbp]
+\centering
+\caption{Fixed inputs (\fn{HOOK\_INPUTS} in \srcfile{api/specs.py}) and allowed outputs for the three hooks
+driven in this version. Every driven hook may also read \code{float64} module properties and
+\code{const.<name>} run constants; \code{init\_particles} alone may also read \code{seed\_column\_<k>}
+($k \ge 7$).}
+\label{tab:mod-hook-inputs}
+\footnotesize
+\begin{tabularx}{\linewidth}{@{}l>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}p{0.28\linewidth}@{}}
+\toprule
+Hook & Fixed input names & Allowed outputs \\
+\midrule
+\code{init\_particles} &
+\code{t}, \code{age}, \code{dt}, \code{time\_dir}, \code{z}, \code{lon}, \code{lat}, \code{pid},
+\code{release\_g}, \code{g}, \code{seed}, \code{real\_id}, \code{module\_id} &
+Single own \code{float64} property (unique writer per property). \\
+\addlinespace
+\code{vertical\_velocity} &
+\code{t}, \code{age}, \code{dt}, \code{time\_dir}, \code{lon}, \code{lat}, \code{z\_refl},
+\code{dt\_sub}, \code{sub\_step}, \code{z\_top}, \code{z\_bot}, \code{lon\_geo}, \code{lat\_geo},
+\code{n\_j2000} &
+Single scalar vertical velocity term ($\Delta w$, \si{\metre\per\second}, positive down). \\
+\addlinespace
+\code{post\_step} &
+\code{t}, \code{age}, \code{dt}, \code{time\_dir}, \code{z}, \code{lon}, \code{lat}, \code{pid},
+\code{release\_g}, \code{g}, \code{seed}, \code{real\_id}, \code{module\_id}, \code{z\_top}, \code{z\_bot},
+\code{status0}, \code{reason0}, \code{status}, \code{reason} &
+\code{(status, reason, z)} or \code{(status, reason)}; requires \code{z} if proposing \code{SURFACED} or \code{SETTLED}. \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\Cref{fig:mod-step-pipeline} traces the exact execution sequence of one step in
+\fn{\_run\_single\_realization} (\srcfile{tracking.py}) when physics modules are active. Two ordering details
+are subtle and matter for reproducibility across restarts and statistics:
+\begin{itemize}[leftmargin=1.5em]
+  \item \emph{Delayed release relative to forcing exhaustion.} In a standard run (\code{run\_record is None}),
+    \fn{\_activate\_and\_init} activates delayed particles and runs \code{init\_particles} before building the
+    step's velocity payload. In resume mode (\code{run\_record is not None}), the velocity bracket and
+    forcing-exhaustion check run first so that an unexecuted step past the end of the archive never mutates
+    the particle state saved in the final checkpoint.
+  \item \emph{State captures around expiry.} After velocity loading, the loop snapshots \code{prev\_status}
+    (and \code{prev\_state} for in-run statistics), runs \fn{expire\_aged} if \conf{time.max\_age\_days} is
+    set, and then records \code{status\_after\_activation} and \code{reason\_after\_activation}. Because
+    \code{prev\_state} precedes expiry, the statistics observe expiry as an explicit transition
+    (\cref{sec:life-stats}); because \code{status\_after\_activation} follows expiry, the status resolver and
+    \code{post\_step} kernels see the post-expiry status as the step's starting status.
+\end{itemize}
+After \fn{step\_fn} advances the resolved ocean trajectory (with \fn{hand\_over\_kick} suppressing the
+integrator's own split $A_z$ kick whenever the column step is active, and \fn{\_step\_mobile} advecting
+\code{SURFACED} particles horizontally at $z = 0$), \fn{ColumnStep.step} runs the sub-stepped column loop and
+returns a \fn{StatusProposal}. Periodic wrapping (\fn{\_apply\_periodic\_wrap}) and the beaching hook
+(\fn{\_apply\_beaching\_hook}) run next, followed by \fn{PostStep.step}, whose proposals append to the column
+proposal. \fn{resolve\_state} then settles all proposals against the post-beaching state in a single
+order-independent pass, after which the simulation clock advances, \fn{stats.update} records the step, and the
+trajectory writer appends output records and checkpoints.
+
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}[node distance=5mm and 10mm]
+  \node[flowbox,text width=62mm] (rel)
+    {Delayed release \& \code{init\_particles}\\{\scriptsize\fn{\_activate\_and\_init} (after forcing check on resume)}};
+  \node[flowbox,text width=62mm,below=of rel] (vel)
+    {Velocity payload \& expiry\\{\scriptsize build \fn{vel}; save \code{prev\_state}; \fn{expire\_aged}; save \code{status0}/\code{reason0}}};
+  \node[flowbox,text width=62mm,below=of vel] (int)
+    {Advective integrator (\fn{step\_fn})\\{\scriptsize \fn{\_step\_mobile} for \code{SURFACED}; \fn{hand\_over\_kick} suppresses $A_z$}};
+  \node[flowbox,text width=62mm,fill=kelp!10,draw=kelp!75!black,below=of int] (col)
+    {Vertical column step (\code{vertical\_velocity})\\{\scriptsize \fn{ColumnStep.step}: $N_{\text{sub}}$ sub-steps ($A_z$ + $\sum \Delta w_m$ + boundaries)}};
+  \node[flowbox,text width=62mm,below=of col] (beach)
+    {Periodic fold \& beaching hook\\{\scriptsize \fn{\_apply\_periodic\_wrap}, \fn{\_apply\_beaching\_hook} (\code{ALIVE}, \code{SURFACED})}};
+  \node[flowbox,text width=62mm,fill=kelp!10,draw=kelp!75!black,below=of beach] (post)
+    {Post-step hook (\code{post\_step})\\{\scriptsize \fn{PostStep.step}: status/depth proposals on non-terminal particles}};
+  \node[flowbox,text width=62mm,fill=laggreen!12,draw=laggreen!75!black,below=of post] (res)
+    {Status resolver (\fn{resolve\_state})\\{\scriptsize settles column + \code{post\_step} proposals over post-beaching state}};
+  \node[flowbox,text width=62mm,below=of res] (out)
+    {Clock advance, statistics \& output\\{\scriptsize \code{sim\_time} update; \fn{stats.update}; \fn{writer.append}; checkpoint}};
+
+  \node[sidebox,text width=46mm,right=11mm of vel] (s_zero)
+    {\textbf{Zero-overhead bypass}\\When \conf{modules:} is empty, \fn{registry}, \fn{preflight}, \fn{column}, and \fn{backends} are never imported; \code{ColumnStep} and \code{PostStep} are \code{None}; \fn{resolve\_state} returns immediately.};
+  \node[sidebox,text width=46mm,right=11mm of col] (s_prop)
+    {\textbf{Proposal channels}\\Column outcomes and \code{post\_step} kernels never mutate statuses directly against beaching; both emit \fn{StatusProposal} arrays merged once by \fn{resolve\_state}.};
+
+  \draw[flowarrow] (rel) -- (vel);
+  \draw[flowarrow] (vel) -- (int);
+  \draw[flowarrow] (int) -- (col);
+  \draw[flowarrow] (col) -- (beach);
+  \draw[flowarrow] (beach) -- (post);
+  \draw[flowarrow] (post) -- (res);
+  \draw[flowarrow] (res) -- (out);
+
+  \draw[flowarrow,dashed,kelp!75!black] (col.east) -- ++(5mm,0) |- ([yshift=2pt]res.east);
+  \draw[flowarrow,dashed,kelp!75!black] (post.east) -- ++(3mm,0) |- ([yshift=-2pt]res.east);
+  \draw[flowarrow,dotted,gray!70] (vel.west) -- ++(-5mm,0) |- (post.west);
+  \draw[flowarrow,dotted,gray!70] (vel.west) -- ++(-5mm,0) |- (res.west);
+  \node[font=\scriptsize,gray!70!black,rotate=90,above] at ($(int.west)+(-6mm,0)$) {\code{status0}, \code{reason0}};
+\end{tikzpicture}
+\caption[Per-step execution order with physics modules]{Per-step execution order in \fn{\_run\_single\_realization} (\srcfile{tracking.py}) with physics modules
+active. Shaded rose boxes mark the two per-step compiled module hooks; the green box marks the status resolver
+that merges their \fn{StatusProposal} arrays (dashed red arrows) against the post-beaching state using the
+post-expiry starting status \code{status0} and reason \code{reason0} (dotted grey arrows).}
+\label{fig:mod-step-pipeline}
+\end{figure}
+
+When \conf{modules:} is empty, none of the module subsystems are imported during configuration loading or run
+startup: \fn{init\_step}, \fn{column\_step}, \fn{column\_hand\_over}, and \fn{post\_step} are all \code{None},
+\code{wrap\_mobile} is \code{False}, \fn{resolve\_state} returns its input immediately upon seeing an empty
+proposal tuple, and neither extra status flags nor module attributes are written. The passive code path is
+therefore preserved bit for bit.
+
+\subsection{Registry, resource graph, and run order}\label{sec:mod-registry}
+
+Built-in modules are indexed in \fn{BUILTIN\_MODULES} (\srcfile{engine/registry.py}) and loaded lazily on
+first use; their permanent 16-bit identifiers live in \fn{BUILTIN\_MODULE\_IDS} (\srcfile{api/ids.py}):
+\code{buoyancy = 32} and \code{dvm = 33}. User modules may be registered at runtime via
+\fn{register\_module(cls)}, which validates all required attributes and methods, checks that \fn{name} matches
+\code{[a-z][a-z0-9\_]*} and is neither \code{"column"} nor \code{"column\_*"}, verifies that \fn{module\_id}
+is an exact Python \code{int} in $[32, 65536)$, and refuses duplicate names or ids against both built-ins and
+previously registered user modules.
+
+To prevent silent conflicts when multiple modules share a run, every module declares the resources it writes
+and reads (\srcfile{engine/resources.py}). Resources divide into two classes:
+\begin{itemize}[leftmargin=1.5em]
+  \item \emph{Single-writer resources} (\fn{SINGLE\_WRITER}): \code{velocity.base}, \code{velocity.lock},
+    \code{boundary.surface}, \code{boundary.bottom}, \code{status.initial}, and \code{diffusion.kh\_scale},
+    as well as every module property \code{extras.<p>} (added automatically to its writes by
+    \fn{module\_writes}). At most one active module may write each single-writer resource; a second writer is
+    refused at resolution.
+  \item \emph{Multi-writer resources} (\fn{MULTI\_WRITER}): the resources \code{velocity.add},
+    \code{velocity.vertical}, and \code{status.proposal}. Multiple active modules may write these resources,
+    and the engine combines their outputs (summing \code{velocity.vertical} terms in run order and merging
+    \code{status.proposal} arrays in \fn{resolve\_state}).
+\end{itemize}
+Core properties (\fn{CORE\_PROPERTIES}, currently \code{wet\_streak}) may be read as \code{extras.wet\_streak}
+but never written by a module. Reading an unknown resource or an \code{extras.<p>} that no active module
+declares is refused.
+
+The run order of active modules is determined by topological sorting (\fn{order\_modules}): a directed edge
+$(A \to B)$ is added whenever module $A$ writes a single-writer resource (including \code{extras.<p>}) that a
+distinct module $B$ reads. Multi-writer resources and self-reads add no edges. Kahn's algorithm resolves the
+graph with a min-heap keyed on module name, so independent modules run in deterministic alphabetical order
+(for example, \code{buoyancy} before \code{dvm}). If the graph contains a cycle, an iterative Tarjan
+strongly-connected-components pass extracts all cycles of size greater than one and raises \code{ValueError}
+naming their members.
+
+A separate pair-rule table (\fn{PAIR\_RULES}) enforces cross-module or module-with-run-fact incompatibilities
+that single-writer conflicts do not capture. In this version it holds one rule, \code{lock\_combined}, which
+refuses any module writing \code{velocity.lock} when the resolved diffusion composition is \code{"combined"}
+(because the combined Euler step adds the diffusive kick inside the advective step, where a velocity lock
+cannot scale it).
+
+\fn{resolve\_modules(raw, facts)} validates a \conf{modules:} section in a fixed sequence: (1) section shape
+(string keys, mapping or null values); (2) lookup and lazy import of known modules in sorted name order;
+(3) per-module \fn{parse\_config}, strict JSON \fn{canonical\_config}, property checks (including refusal of
+written integer properties and clashes with \conf{mode.sample\_vars}), empty \fn{required\_fields}, driven
+hooks, unique \fn{rng\_streams}, \fn{backward\_policy}, \fn{resources}, optional \fn{boundaries} and
+\fn{proposals} (coupled bidirectionally to \code{boundary.surface}, \code{boundary.bottom}, and
+\code{status.proposal}), and backward-tracking checks (absorbing boundary outcomes in 3-D, then
+\code{post\_step} proposals, then \code{BackwardPolicy.REFUSE}); (4) cross-module writer/reader checks,
+topological ordering, combined property uniqueness, and kernel signature checks; (5) capability-matrix checks
+and refusal of 2-D \code{post\_step} kernels; and (6) pair rules. The resulting \fn{ResolvedModules} object
+carries the run-ordered modules, combined properties, canonical run-record dictionary, trajectory global
+attribute (\code{"<name>:<version> ..."}), declared status and reason codes, and the boolean flag
+\fn{needs\_reasons} (set whenever any module has non-default boundaries, non-empty proposals, or a kernel
+reading \code{reason0} or \code{reason}).
+
+\subsection{The capability matrix and \texorpdfstring{\texttt{kelp info}}{kelp info}}\label{sec:mod-capabilities}
+
+Which solver paths a module may join is governed by the declarative capability matrix in
+\srcfile{engine/capabilities.py}. \fn{run\_facts(config)} extracts an immutable \fn{RunFacts} record from the
+YAML configuration --- \fn{backend} (always \code{"numba"}), \fn{mesh} (splitting NEMO into
+\code{"nemo\_cgrid"} and \code{"nemo\_tpoint"}), \fn{vertical} (\code{"2d"}, \code{"sigma"} for 3-D FESOM-C,
+or \code{"z\_level"}), \fn{integrator}, \fn{diffusion} (\code{"off"} or scheme name), \fn{composition},
+\fn{time\_dir}, \fn{max\_age}, and \fn{sample\_vars}. For each active module in alphabetical order,
+\fn{verdict} scans \fn{ROWS} (\cref{tab:mod-capabilities}) from top to bottom; the first matching row decides.
+
+\begin{table}[htbp]
+\centering
+\caption{The capability matrix (\fn{ROWS} in \srcfile{engine/capabilities.py}). Wildcard \code{*} matches any
+value; rows are evaluated top to bottom and the first match decides.}
+\label{tab:mod-capabilities}
+\footnotesize
+\begin{tabularx}{\linewidth}{@{}llllllll>{\raggedright\arraybackslash}X@{}}
+\toprule
+Row & Backend & Mesh & Vert. & Integ. & Diff. & Module & Allow & Reason \\
+\midrule
+\texttt{rk45} & \texttt{numba} & \texttt{*} & \texttt{*} & \texttt{rk45} & \texttt{*} & \texttt{*} & no & Adaptive RK45 has no module hooks. \\
+\texttt{nemo\_cgrid\_3d} & \texttt{numba} & \texttt{nemo\_cgrid} & \texttt{z\_level} & \texttt{*} & \texttt{*} & \texttt{*} & no & NEMO C-grid 3-D uses its own kernel. \\
+\texttt{buoyancy\_2d} & \texttt{*} & \texttt{*} & \texttt{2d} & \texttt{*} & \texttt{*} & \texttt{buoyancy} & no & Needs a 3-D run (\texttt{mode.Fdrift3D: true}). \\
+\texttt{buoyancy\_sigma} & \texttt{numba} & \texttt{fesomc} & \texttt{sigma} & \texttt{*} & \texttt{*} & \texttt{buoyancy} & yes & Column step on end-of-step sigma column. \\
+\texttt{dvm\_2d} & \texttt{*} & \texttt{*} & \texttt{2d} & \texttt{*} & \texttt{*} & \texttt{dvm} & no & Needs a 3-D run (\texttt{mode.Fdrift3D: true}). \\
+\texttt{dvm\_sigma} & \texttt{numba} & \texttt{fesomc} & \texttt{sigma} & \texttt{*} & \texttt{*} & \texttt{dvm} & yes & Column step on end-of-step sigma column. \\
+\texttt{fesomc\_sigma} & \texttt{numba} & \texttt{fesomc} & \texttt{sigma} & \texttt{*} & \texttt{*} & \texttt{*} & no & No other module supports sigma yet. \\
+\texttt{default} & \texttt{*} & \texttt{*} & \texttt{*} & \texttt{*} & \texttt{*} & \texttt{*} & yes & Fixed-step Euler, RK2, and RK4 paths. \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+When \code{kelp info <config>} inspects a run with modules, it prints two blocks (\srcfile{cli/main.py},
+\srcfile{engine/registry.py:info\_lines}, \srcfile{engine/preflight.py:realization\_lines}). First, the
+resolution block lists \code{Modules:} in run order, followed for each module by its version and id, declared
+\code{properties:}, written \code{output:} variables (when non-empty), \code{writes:}, \code{reads:},
+\code{backward:} policy, allowing \code{capability:} row, non-default \code{outcomes:}, and non-empty
+\code{proposals:}; at the end of the block it prints \code{statuses:} whenever any module status (6--8) is
+declared and \code{failure reasons: tracked (the modules need them)} when \fn{needs\_reasons} is set. Second,
+whenever preflight is needed (any driven hook kernel, active column step, $A_z$ sub-step keys, or module
+\fn{preflight}/\fn{attributes} method), \code{kelp info} runs the full data-aware preflight without writing
+any files and prints the resolved \code{Column step:} ($N_{\text{sub}}$ and $\Delta t_{\text{sub}}$),
+\code{Solar time:} (calendar and mapping), any guard \code{warning:} lines, first-record
+\code{A\_z curvature:}, global \code{Attributes:}, and the resolved \code{Driver folder:} (plus per-realization
+differences for multi-realization runs).
+
+\subsection{The scalar \texorpdfstring{\texttt{ops}}{ops} vocabulary and component codes}\label{sec:mod-ops}
+
+Module kernels are authored as plain top-level Python functions operating on scalars through arithmetic and
+the 27 functions of \fn{kelp.api.ops} (\fn{KERNEL\_NAMES} in \srcfile{api/ops.py}). Keeping kernels purely
+scalar and restricted to \fn{ops.<name>} decouples physics code from Numba: the same kernel runs directly in
+Python (and under \code{NUMBA\_DISABLE\_JIT=1}), is compiled by the Numba backend today
+(\cref{sec:mod-drivers}), and can be lowered to another array or GPU backend without rewriting the physics.
+
+The 22 mathematical operations (\fn{MATH\_NAMES}) are \fn{select}, \fn{abs}, \fn{sqrt}, \fn{cbrt}, \fn{exp},
+\fn{log}, \fn{log10}, \fn{pow}, \fn{sin}, \fn{cos}, \fn{tan}, \fn{asin}, \fn{acos}, \fn{atan2}, \fn{tanh},
+\fn{erfc}, \fn{floor}, \fn{minimum}, \fn{maximum}, \fn{clip}, \fn{isfinite}, and the fixed-bound loop
+\fn{fori\_loop(lower, upper, body, init)}. Because Python evaluates both value arguments of
+\fn{select(cond, a, b)} eagerly, module kernels must keep both branches finite (computing on a guarded
+argument before selecting); otherwise domain errors such as $\log(0)$ raise in Python while compiled code
+produces NaN. The \fn{minimum}, \fn{maximum}, and \fn{clip} operations propagate NaN identically in Python and
+compiled code.
+
+The 5 random-number operations (\fn{RNG\_NAMES}) implement the same stateless counter-based SplitMix64 hash
+chain \citep{salmon2011philox,steele2014fast} used by core diffusion and beaching (\cref{sec:diff-rng}):
+\begin{itemize}[leftmargin=1.5em]
+  \item \fn{comp\_code(sub\_step, stream\_id, module\_id)} packs three unsigned integer fields into one
+    64-bit component code (\srcfile{numerics/rng.py}):
+    \begin{equation}\label{eq:mod-compcode}
+      c = (\text{sub\_step} \ll 32) \;\mathbin{|}\; (\text{stream\_id} \ll 16) \;\mathbin{|}\; \text{module\_id},
+    \end{equation}
+    with $0 \le \text{sub\_step} < 2^{32}$, $0 \le \text{stream\_id} < 2^{16}$, and
+    $0 \le \text{module\_id} < 2^{16}$. Core draws (\fn{CORE\_COMPONENTS}: horizontal $= 0$, vertical $= 1$,
+    beach $= 10$, resuspend $= 11$) occupy module ids below \fn{MODULE\_ID\_MIN} $= 32$ with stream 0 and
+    sub-step 0 (except sub-stepped vertical kicks, which place $k$ in the upper 32 bits), so every built-in
+    single-step draw keeps its original code and module draws are strictly disjoint from core draws and from
+    one another.
+  \item \fn{rng\_hash(k0, k1, k2, k3, k4)} applies four keyed SplitMix64 mixing rounds to the 5-tuple
+    \code{(seed, real\_id, pid, step, code)}.
+  \item \fn{rng\_uniform01} maps the top 53 bits of the hash to $[0, 1)$ as $(h \gg 11)\cdot 2^{-53}$.
+  \item \fn{rng\_uniform\_pair} splits the high and low 32-bit halves into two midpoint uniforms strictly in
+    $(0, 1)$, $(u_1, u_2) = \bigl(((h \gg 32)\mathbin{\&}\mathrm{0xFFFFFFFF})\cdot 2^{-32} + 2^{-33},\;
+    (h\mathbin{\&}\mathrm{0xFFFFFFFF})\cdot 2^{-32} + 2^{-33}\bigr)$.
+  \item \fn{rng\_normal} converts \fn{rng\_uniform\_pair} into a standard normal variate via the cosine half
+    of Box--Muller, $\xi = \sqrt{-2\ln u_1}\cos(2\pi u_2)$.
+\end{itemize}
+
+\codeanchor{Protocol and declarations: \fn{Module}, \fn{Observer} (\srcfile{api/module.py});
+\fn{KNOWN\_HOOKS}, \fn{HOOK\_INPUTS}, \fn{FIELD\_ROLES}, \fn{KernelSpec}, \fn{FieldRequirement},
+\fn{BackwardPolicy}, \fn{Resources} (\srcfile{api/specs.py}); \fn{BUILTIN\_MODULE\_IDS} (\srcfile{api/ids.py});
+\fn{KERNEL\_NAMES} (\srcfile{api/ops.py}); \fn{CORE\_COMPONENTS}, \fn{comp\_code}, \fn{comp\_code\_py}
+(\srcfile{numerics/rng.py}). Registry, resource graph, and capability matrix: \fn{register\_module},
+\fn{resolve\_modules}, \fn{resolve\_config}, \fn{info\_lines} (\srcfile{engine/registry.py});
+\fn{SINGLE\_WRITER}, \fn{MULTI\_WRITER}, \fn{order\_modules}, \fn{PAIR\_RULES} (\srcfile{engine/resources.py});
+\fn{RunFacts}, \fn{ROWS}, \fn{check\_capabilities} (\srcfile{engine/capabilities.py}). Per-step orchestration:
+\fn{\_run\_single\_realization} and \fn{\_activate\_and\_init} (\srcfile{tracking.py}); CLI inspection:
+\fn{\_module\_lines} (\srcfile{cli/main.py}).}
+
+% =====================================================================
+\section{Module Statuses and the Status Resolver}\label{sec:mod-statuses}
+
+The passive engine uses five particle statuses (\cref{sec:life-status}): \code{ALIVE}~(1), \code{BEACHED}~(2),
+\code{OUTSIDE}~(3), \code{NOT\_RELEASED}~(4), and \code{EXPIRED}~(5). Active tracers require finer distinctions
+--- for instance, a buoyant oil droplet drifting in a surface slick moves horizontally with the surface current
+yet does not undergo 3-D vertical column mixing, whereas a microplastic particle settled on the seafloor is
+immobile yet distinct from a particle stranded in a coastal tidal flat. To represent these states without
+overloading \code{BEACHED} or \code{OUTSIDE}, the engine defines three additional statuses in
+\fn{ParticleStatus} (\srcfile{core/particles.py}).
+
+\subsection{Statuses 6--8, status sets, and reversibility}\label{sec:mod-status-defs}
+
+\Cref{tab:mod-statuses} defines the three module statuses (\fn{MODULE\_STATUSES} $= (6, 7, 8)$) alongside the
+five core statuses and records their membership in the engine's five semantic status sets
+(\srcfile{core/particles.py}):
+\begin{itemize}[leftmargin=1.5em]
+  \item \code{SURFACED} (6, \code{"surfaced"}) --- a particle resting on the sea surface ($z = 0$) that
+    continues to drift horizontally. It belongs to \fn{MOBILE\_STATUSES} $= (1, 6)$ and
+    \fn{COASTAL\_STATUSES} $= (1, 6)$, so it is advected horizontally by \fn{step\_fn} (via the wrapper
+    \fn{\_step\_mobile} in \srcfile{tracking.py}, which temporarily presents \code{SURFACED} particles to the
+    integrator as \code{ALIVE} at $z = 0$, restores surviving particles to \code{SURFACED} with $z = 0$, and
+    leaves laterally exited particles as \code{OUTSIDE}), folded by periodic windows, tested by the beaching
+    hook (including \conf{on\_failure} remapping of \code{SURFACED} $\to$ \code{OUTSIDE}), and retired by
+    \conf{time.max\_age\_days}. It is excluded from \fn{COLUMN\_STATUSES} $= (1,)$, so the vertical column
+    step skips it. It is \emph{reversible}: a \code{post\_step} kernel (such as \conf{buoyancy.reentrain}) may
+    return a \code{SURFACED} particle to \code{ALIVE} at a new depth, and the beaching hook may strand it into
+    \code{BEACHED} (clearing its reason to \code{NONE}).
+  \item \code{SETTLED} (7, \code{"settled"}) --- a particle resting on the sea floor. It belongs to
+    \fn{IMMOBILE\_STATUSES} $= (2, 7)$ and is excluded from horizontal advection, the vertical column
+    sub-steps, periodic folding, coastal beaching, and maximum-age expiry in this version. On FESOM-C sigma
+    meshes, where total water depth $H_p = d + \eta$ varies with the tide, \fn{ColumnStep.step} updates the
+    stored depth of every \code{SETTLED} particle to the end-of-step bed $\max(\max(H_p, D_{\min}) -
+    z_{0b,\min}, 0)$ so that settled particles track the moving bed. Because \code{SETTLED} is not in
+    \fn{IGNORE\_PROPOSALS}, a \code{post\_step} kernel could in principle resuspend a settled particle into
+    \code{ALIVE}; no built-in module does so in this version.
+  \item \code{RETIRED} (8, \code{"retired"}) --- a particle permanently removed by a module (for example, via
+    \conf{bed\_outcome: to\_retired}). It belongs to \fn{TERMINAL\_STATUSES} ($3, 5, 8$) and
+    \fn{IGNORE\_PROPOSALS}, is never moved, beached, expired, or altered by any later proposal, and is
+    irreversible. Unlike \code{EXPIRED}, its final arrival position remains finite in subsequent trajectory
+    records (like \code{OUTSIDE}).
+\end{itemize}
+
+\begin{table}[htbp]
+\centering
+\caption{Particle statuses (\fn{ParticleStatus} in \srcfile{core/particles.py}), resolver precedence rank
+(\fn{RANK} in \srcfile{engine/status.py}), semantic set membership, and reversibility.}
+\label{tab:mod-statuses}
+\footnotesize
+\begin{tabularx}{\linewidth}{@{}clcccl>{\raggedright\arraybackslash}X@{}}
+\toprule
+Code & Name & Rank & Mobile & Column & Reversibility & Set membership and behaviour \\
+\midrule
+1 & \code{ALIVE} & 1 & yes & yes & active & \code{MOBILE}, \code{COLUMN}, \code{COASTAL}; full 3-D step. \\
+2 & \code{BEACHED} & 4 & no & no & reversible & \code{IMMOBILE}; may resuspend to \code{ALIVE} or expire. \\
+3 & \code{OUTSIDE} & 7 & no & no & terminal & \code{TERMINAL}, \code{IGNORE\_PROPOSALS}; lateral exit. \\
+4 & \code{NOT\_RELEASED} & --- & no & no & once & \code{IGNORE\_PROPOSALS}; activates once to \code{ALIVE}. \\
+5 & \code{EXPIRED} & 6 & no & no & terminal & \code{TERMINAL}, \code{IGNORE\_PROPOSALS}; declared with \conf{max\_age\_days}. \\
+6 & \code{SURFACED} & 2 & yes & no & reversible & \code{MOBILE}, \code{COASTAL}, \code{MODULE}; drifts at $z=0$; may beach, expire, or re-enter. \\
+7 & \code{SETTLED} & 3 & no & no & immobile & \code{IMMOBILE}, \code{MODULE}; frozen at bed (tracks sigma bed); never beaches or expires. \\
+8 & \code{RETIRED} & 5 & no & no & terminal & \code{TERMINAL}, \code{IGNORE\_PROPOSALS}, \code{MODULE}; permanent module removal. \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\subsection{Reason codes, boundary outcomes, and positive ownership}\label{sec:mod-ownership}
+
+\fn{StatusReason} (\srcfile{core/particles.py}, with \fn{FailureReason} retained as an alias) defines eleven
+integer codes: \code{NONE}~(0), \code{INTERPOLATION\_FAILED}~(1), \code{OUT\_OF\_BOUNDS}~(2),
+\code{SURFACE\_HIT}~(3), and \code{BOTTOM\_HIT}~(4), plus six reserved codes 5--10 (\code{ICE\_ABSENT},
+\code{MELTED}, \code{MORTALITY}, \code{TRAPPED}, \code{LANDFAST}, \code{GROUNDED}). Only reasons 0--4 are
+declared or permitted in module \fn{proposals()} in this version; codes 5--10 are never emitted (although
+\srcfile{numerics/beaching.py} already guards \code{BEACHED} particles carrying \code{LANDFAST} against
+resuspension). Whenever any active module declares non-default boundaries, non-empty proposals, or a kernel
+reading \code{reason0} or \code{reason}, \fn{resolve\_modules} sets \fn{needs\_reasons = True}, and the engine
+allocates and tracks \code{failure\_reason} automatically even if \conf{mode.track\_failure\_reason} is
+\code{false}.
+
+A module states how it produces status transitions through two optional methods checked against its declared
+resources:
+\begin{itemize}[leftmargin=1.5em]
+  \item \fn{boundaries()} returns \fn{Boundaries(surface, bottom)} of \fn{Outcome} values
+    (\srcfile{api/preflight.py}): \code{CLAMP\_ALIVE}~(0), \code{TO\_SURFACED}~(1, surface only),
+    \code{TO\_SETTLED}~(2, bed only), and \code{TO\_RETIRED}~(3, surface or bed). A non-default outcome on a
+    boundary requires writing \code{boundary.surface} or \code{boundary.bottom}, and writing either resource
+    requires a non-default outcome there.
+  \item \fn{proposals()} lists every \code{(status, reason)} pair a module's \code{post\_step} kernels may
+    emit (status in $\{1, 2, 3, 6, 7, 8\}$, reason in $\{0, \dots, 4\}$). A non-empty list requires writing
+    \code{status.proposal}, and vice versa. At runtime, \fn{PostStep.\_check} (\srcfile{engine/column.py})
+    refuses any undeclared fired pair, any fired \code{SURFACED} proposal with $z \ne z_{\text{top}}$, and any
+    fired \code{SETTLED} proposal with $z \ne z_{\text{bot}}$.
+\end{itemize}
+
+Because multiple modules may share a status such as \code{SURFACED} for different physical reasons, modules
+must act on particles by \emph{positive ownership}: checking both the step-start status \code{status0} and the
+step-start reason \code{reason0} that the module itself wrote (for instance, \conf{buoyancy.reentrain} tests
+\code{(status0 == 6) \& (reason0 == 3)}, never \code{status0 == 6} alone). Using step-start values also
+enforces a one-step minimum residence in \code{SURFACED} before re-entrainment can fire.
+
+\subsection{The status resolver}\label{sec:mod-resolver}
+
+At the end of the physics portion of each step, after \fn{ColumnStep.step}, \fn{\_apply\_periodic\_wrap},
+\fn{\_apply\_beaching\_hook}, and \fn{PostStep.step}, \fn{resolve\_state(state, status\_after\_activation,
+proposals)} (\srcfile{engine/status.py}) settles all \fn{StatusProposal(status, reason, z\_override)} arrays
+against the post-beaching state $(s_{\text{now}}, r_{\text{now}}, z_{\text{now}})$. Its exact per-particle
+rules are:
+\begin{enumerate}[leftmargin=1.5em]
+  \item \emph{Terminal and dormant guard.} If $s_{\text{now}}$ lies in \fn{IGNORE\_PROPOSALS}
+    (\code{OUTSIDE}, \code{NOT\_RELEASED}, \code{EXPIRED}, or \code{RETIRED}), every proposal is ignored.
+  \item \emph{Minimum residence.} Let $e = (s_{\text{now}} \ne s_{\text{after\_act}})$ mark particles whose
+    status already changed during the current step (for example, a particle that stranded into \code{BEACHED}
+    in the beaching hook). Any proposal $p$ with $\text{rank}(s_p) < \text{rank}(s_{\text{now}})$ is dropped
+    when $e$ is true; proposals of equal or higher rank remain eligible. Thus a particle that just entered
+    \code{BEACHED} (rank~4) drops a column proposal of \code{SETTLED} (rank~3) or \code{SURFACED} (rank~2) and
+    a \code{post\_step} proposal of \code{ALIVE} (rank~1), whereas a proposal of \code{RETIRED} (rank~5) or
+    \code{OUTSIDE} (rank~7) still wins.
+  \item \emph{Order-independent composite score.} Every eligible proposal with $s_p \ne \code{NO\_CHANGE}~(0)$
+    receives the integer score
+    \begin{equation}\label{eq:mod-resolver-key}
+      K_p = 256\,\text{rank}(s_p) + r_p,
+    \end{equation}
+    where $\text{rank}$ is given in \cref{tab:mod-statuses} ($\code{OUTSIDE} > \code{EXPIRED} >
+    \code{RETIRED} > \code{BEACHED} > \code{SETTLED} > \code{SURFACED} > \code{ALIVE}$). The maximum $K_p$
+    wins, so higher status rank always dominates and equal-rank ties break deterministically by larger
+    \fn{StatusReason}, independent of the order in which proposals appear.
+  \item \emph{Reason update.} If the winning status $s_{\text{win}} \ne s_{\text{now}}$, the particle's reason
+    becomes $r_{\text{win}}$ (which clears the reason to \code{NONE} when re-entrainment returns
+    \code{SURFACED} to \code{ALIVE}). If $s_{\text{win}} = s_{\text{now}}$, the reason becomes
+    $\max(r_{\text{now}}, r_{\text{win}})$ and can only increase.
+  \item \emph{Depth override.} Across all proposals tying for the winning key $K_{\text{win}}$, finite
+    \code{z\_override} values are combined by elementwise \fn{np.fmax} and normalized with $+0.0$ (so $-0.0$
+    becomes $+0.0$ regardless of proposal order). The resulting depth replaces $z_{\text{now}}$ whenever it is
+    finite, except when $s_{\text{win}} = s_{\text{now}}$ and $r_{\text{win}} < r_{\text{now}}$.
+\end{enumerate}
+
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}[node distance=12mm and 20mm]
+  \node[statebox,fill=gray!12] (NR) {\code{NOT\_RELEASED}\\{\scriptsize code 4}};
+  \node[statebox,fill=laggreen!14,right=of NR] (AL) {\code{ALIVE}\\{\scriptsize code 1, rank 1}};
+  \node[statebox,fill=kelp!12,right=22mm of AL] (OUT) {\code{OUTSIDE}\\{\scriptsize code 3, rank 7}};
+
+  \node[statebox,fill=lagblue!14,above=13mm of AL] (SU) {\code{SURFACED}\\{\scriptsize code 6, rank 2}};
+  \node[statebox,fill=lagelem!14,below=13mm of AL] (BE) {\code{BEACHED}\\{\scriptsize code 2, rank 4}};
+  \node[statebox,fill=lagelem!22,below=13mm of OUT] (SE) {\code{SETTLED}\\{\scriptsize code 7, rank 3}};
+  \node[statebox,fill=kelp!22,above=13mm of OUT] (RE) {\code{RETIRED}\\{\scriptsize code 8, rank 5}};
+  \node[statebox,fill=gray!30,below=13mm of NR] (EX) {\code{EXPIRED}\\{\scriptsize code 5, rank 6}};
+
+  \draw[trans] (NR) -- (AL) node[midway,above,font=\scriptsize]{release};
+  \draw[trans] (AL) -- (OUT) node[midway,above,font=\scriptsize]{lateral exit};
+
+  \draw[trans,transform canvas={xshift=-4pt}] (AL) -- (SU) node[midway,left,font=\scriptsize]{\code{to\_surfaced}};
+  \draw[trans,transform canvas={xshift=4pt}] (SU) -- (AL) node[midway,right,font=\scriptsize]{\code{post\_step} re-enter};
+
+  \draw[trans,transform canvas={xshift=-4pt}] (AL) -- (BE) node[midway,left,font=\scriptsize]{beach};
+  \draw[trans,transform canvas={xshift=4pt}] (BE) -- (AL) node[midway,right,font=\scriptsize]{resuspend};
+
+  \draw[trans] (AL) -- (SE) node[midway,above right,font=\scriptsize,xshift=-3pt]{\code{to\_settled}};
+  \draw[trans] (AL) -- (RE) node[midway,below right,font=\scriptsize,xshift=-3pt]{\code{to\_retired}};
+
+  \draw[trans] (SU.east) -- (OUT.north west) node[midway,above right,font=\scriptsize,xshift=-2pt,yshift=-3pt]{exit};
+  \draw[trans,densely dashed] (SU.west) -| ([xshift=-8mm]NR.north west) |- (EX.west) node[pos=0.25,left,font=\scriptsize,align=right]{max\\age};
+  \draw[trans,densely dotted] (AL) -- (EX) node[midway,above left,font=\scriptsize]{max age};
+  \draw[trans,densely dotted] (BE) -- (EX) node[midway,below,font=\scriptsize]{max age (resusp.)};
+  \draw[trans,densely dashed] (SU.west) -- ++(-4mm,0) |- ([yshift=2pt]BE.west);
+  \node[font=\scriptsize,gray!70!black] at ($(NR.south)+(8mm,-3mm)$) {beach (\code{SURFACED})};
+\end{tikzpicture}
+\caption[Extended particle status state machine]{Extended particle status state machine including the three module statuses (\code{SURFACED},
+\code{SETTLED}, \code{RETIRED}). \code{OUTSIDE}, \code{EXPIRED}, and \code{RETIRED} are terminal;
+\code{BEACHED} and \code{SURFACED} can return to \code{ALIVE}. \code{SETTLED} particles do not undergo coastal
+beaching or maximum-age expiry in this version.}
+\label{fig:mod-status-machine}
+\end{figure}
+
+\subsection{Output status flags and in-run statistics}\label{sec:mod-status-out-stats}
+
+Each run declares its exact set of producible status codes via \fn{declared\_codes} (\srcfile{engine/status.py}).
+The trajectory writer opens with the four baseline flags \code{(1, 2, 3, 4)} (\code{"alive beached outside
+not\_released"}), adds code~5 when \conf{time.max\_age\_days} is set, and invokes \fn{declare\_statuses}
+(\srcfile{writers.py}) whenever active modules declare any code in 6--8. Both NetCDF and Zarr write matching \code{flag\_values} and \code{flag\_meanings} attributes from that
+sorted tuple. When \code{SURFACED}~(6) is declared and moves horizontally, \fn{mask\_inactive\_velocity}
+(\srcfile{core/release.py}) retains finite \code{vel\_u} and \code{vel\_v} for particles in
+\fn{MOBILE\_STATUSES} both before and after the step while masking \code{vel\_w} to NaN outside \code{ALIVE},
+and the writer updates the \code{comment} attribute on \code{vel\_u} and \code{vel\_v} to \code{"...was ALIVE
+or SURFACED through the step"} (keeping \code{"was ALIVE through the step"} on \code{vel\_w}). The
+\code{failure\_reason} variable always carries flags 0--4 (\code{"none interpolation\_failed out\_of\_bounds
+surface\_hit bottom\_hit"}).
+
+The in-run statistics package (\cref{ch:stats}) validates all configured items against the run's declared
+module statuses in \fn{check\_statuses} (\srcfile{statistics/config.py}) before any output is created:
+\begin{itemize}[leftmargin=1.5em]
+  \item \code{counts} accepts \code{"alive"}, \code{"alive\_and\_beached"}, or a list of distinct status names
+    from \code{alive}, \code{beached}, \code{expired} (if enabled), and any declared module status (6--8).
+  \item \code{failures} appends module transitions in code order to its \code{transition} dimension: for
+    \code{SURFACED}, it adds \code{alive\_to\_surfaced}, \code{surfaced\_to\_alive},
+    \code{surfaced\_to\_beached}, \code{surfaced\_to\_outside}, and (with expiry) \code{surfaced\_to\_expired};
+    for \code{SETTLED} and \code{RETIRED}, it adds \code{alive\_to\_settled} and \code{alive\_to\_retired},
+    plus \code{surfaced\_to\_settled} and \code{surfaced\_to\_retired} when \code{SURFACED} is also declared.
+  \item \code{snapshots} counts any configured status set (requiring \code{alive}) in \code{count}/\code{outside}
+    and places declared module statuses outside that set into \code{ended}; with \code{per\_particle: true},
+    \code{pos\_state} records every declared module status in code order (\code{position\_states} attribute).
+    In post-run \fn{analysis.connectivity(kind="at\_age")}, module statuses in \code{status} join \code{count}
+    while the remaining declared module statuses join \code{ended}; \fn{analysis.ftle} always restricts
+    \code{valid} to \code{ALIVE}~(code~1) only.
+  \item \code{budget} (\cref{sec:stats-budget}) appends each declared module status in code order so that row
+    sums continue to equal $P \times \text{steps}$ exactly.
+  \item \code{end\_record} (\cref{sec:stats-end-record}) appends \code{settled} and \code{retired} where
+    declared, never \code{surfaced} (because \code{SURFACED} is mobile). Entering \code{SETTLED} or
+    \code{RETIRED} stamps \code{end\_n}, \code{end\_status}, \code{end\_reason}, and \code{end\_lon/lat/z};
+    moving from \fn{IMMOBILE\_STATUSES} back to \fn{MOBILE\_STATUSES} clears the end record and increments
+    \code{resuspensions}; transitions between \code{ALIVE} and \code{SURFACED} leave it untouched.
+  \item \code{crossings}, \code{horizon\_crossings}, and \code{face\_transports} test particles in
+    \fn{MOBILE\_STATUSES} before the step and in $\{1, 2, 5, 6, 7, 8\}$ after it (excluding \code{OUTSIDE} and
+    \code{NOT\_RELEASED}).
+  \item \code{sums} remains strictly \code{ALIVE}-only (\code{status1 == ALIVE}, and \code{status0 == ALIVE}
+    for \code{delta\_*} quantities).
+  \item Six item types --- \code{field\_events}, \code{field\_excursions}, \code{regions}, \code{age\_moments},
+    \code{along\_path}, and \code{pair\_separation} --- are explicitly refused whenever a run declares any
+    module status 6--8.
+\end{itemize}
+
+\codeanchor{\fn{ParticleStatus}, \fn{StatusReason}, status sets, and \fn{in\_set} (\srcfile{core/particles.py});
+\fn{declared\_codes}, \fn{RANK}, \fn{IGNORE\_PROPOSALS}, \fn{StatusProposal}, \fn{resolve}, and
+\fn{resolve\_state} (\srcfile{engine/status.py}); \fn{\_step\_mobile} and \fn{\_apply\_beaching\_hook}
+(\srcfile{tracking.py}); \fn{evaluate\_beaching} (\srcfile{numerics/beaching.py}); \fn{expire\_aged} and
+\fn{mask\_inactive\_velocity} (\srcfile{core/release.py}); \fn{declare\_statuses} (\srcfile{writers.py});
+\fn{check\_statuses} (\srcfile{statistics/config.py}), \fn{failure\_transitions} and
+\fn{snapshot\_end\_states} (\srcfile{statistics/items.py}), \fn{budget\_statuses} (\srcfile{statistics/budget.py}),
+\fn{end\_status\_labels} (\srcfile{statistics/records.py}).}
+
+% =====================================================================
+\section{The Vertical Column Step}\label{sec:mod-column}
+
+In a 3-D run, active vertical processes --- settling, rising, diel swimming, and vertical turbulent diffusion
+$A_z$ --- often act on much shorter timescales than the outer advective step $\dt$, and their order relative to
+surface and bed boundaries determines whether the particle distribution converges to the correct Fokker--Planck
+solution \citep{visser1997random,nordam2019numerical,nordam2023comparison}. Rather than evaluating module
+vertical velocities inside every horizontal Runge--Kutta stage, KELP splits vertical module physics and
+vertical diffusion into a dedicated \emph{vertical column step} (\srcfile{engine/column.py},
+\srcfile{engine/preflight.py}) that runs immediately after \fn{step\_fn} on the end-of-step water column.
+
+\subsection{Activation, kick hand-over, and sub-step count \texorpdfstring{$N_{\text{sub}}$}{N\_sub}}\label{sec:mod-column-nsub}
+
+The vertical column step is \emph{active} (\fn{column\_active} in \srcfile{engine/registry.py}) in any 3-D run
+where at least one module writes \code{velocity.vertical}, \code{boundary.surface}, or \code{boundary.bottom}.
+When active, the step actually \emph{runs} (\code{plan.runs = has\_terms or kick}) whenever a
+\code{vertical\_velocity} kernel is present or vertical diffusion is active (\fn{\_kick\_runs}: both
+\conf{diffusion.enabled} and \conf{diffusion.az\_enabled}, with \conf{var\_az} set or \conf{az\_const} $> 0$).
+Whenever \code{plan.active} is true, \fn{hand\_over\_kick} (\srcfile{engine/column.py}) first preserves the
+core refusal of combined or Milstein horizontal diffusion with $A_z$ (\fn{integrators.\_reject\_em\_m1\_az})
+and then passes a copy of \code{diff\_args} with \code{az\_enabled=False} to \fn{step\_fn}. The integrator's
+own \fn{\_apply\_split\_az\_kick} (\cref{sec:diff-vertical}) is therefore bypassed, and the $A_z$ kick
+executes inside \fn{ColumnStep.step} using the original \code{diff\_args}.
+
+Each outer step of length $\lvert\dt\rvert$ is split into $N_{\text{sub}}$ equal vertical sub-steps.
+\fn{preflight\_modules} (\srcfile{engine/preflight.py}) determines $N_{\text{sub}}$ once before the run as the
+maximum of four integer requirements:
+\begin{equation}\label{eq:mod-nsub}
+  N_{\text{sub}} = \max\!\left(\,1,\; N_{A_z},\; \max_{m}\,\text{pf}_m.\text{n\_sub},\;
+    \max_{m}\;\max_{\substack{g \in \text{pf}_m.\text{substep\_guards} \\ g.\text{action}=\text{"set"}}}
+    \left\lceil\frac{\lvert\dt\rvert}{g.\text{dt\_sub\_max}}\right\rceil\right),
+\end{equation}
+with nominal sub-step $\Delta t_{\text{sub}} = \lvert\dt\rvert / N_{\text{sub}}$, where
+\begin{equation}\label{eq:mod-naz}
+  N_{A_z} = \begin{cases}
+    \left\lceil \lvert\dt\rvert / \text{az\_dt\_sub\_max} \right\rceil &
+      \text{if } \text{kick} \text{ and } \conf{numerics.diffusion.az\_dt\_sub\_max} \text{ is set}, \\
+    1 & \text{otherwise}.
+  \end{cases}
+\end{equation}
+Preflight distinguishes three kinds of timing guards returned in \fn{Preflight} (\srcfile{api/preflight.py}):
+\begin{itemize}[leftmargin=1.5em]
+  \item \fn{SubstepGuard} with \code{action="set"} directly raises $N_{\text{sub}}$ via \cref{eq:mod-nsub} ---
+    for instance, \conf{dvm}'s layer-crossing and switch-timing guards force $N_{\text{sub}} > 1$ even when
+    $A_z$ is off.
+  \item \fn{SubstepGuard} with \code{action="warn"} never alters $N_{\text{sub}}$; when the column step runs
+    and $\Delta t_{\text{sub}} > \text{dt\_sub\_max}$, preflight emits a \code{UserWarning} stating the
+    $N_{\text{sub}} = \lceil\lvert\dt\rvert/\text{dt\_sub\_max}\rceil$ that would satisfy the bound (and, when
+    per-particle bounds are supplied, the count and share of particles exceeding it).
+  \item \fn{OuterGuard} checks the \emph{outer} step $\lvert\dt\rvert > \text{dt\_max}$ (which controls
+    splitting error against horizontal velocity shear across layers in \fn{step\_fn}; more vertical sub-steps
+    do not reduce it) and emits a \code{UserWarning} regardless of whether $A_z$ is enabled.
+\end{itemize}
+At runtime, \fn{ColumnStep.step} uses the actual step length $\text{step\_len} / N_{\text{sub}}$ (which equals
+$\Delta t_{\text{sub}}$ except on a record-snapped fractional step). Neither \srcfile{engine/preflight.py} nor
+\fn{ColumnDriver} imposes an upper refusal cap on $N_{\text{sub}}$, although the 32-bit \code{sub\_step} field
+of \cref{eq:mod-compcode} assumes $N_{\text{sub}} < 2^{32}$.
+
+\subsection{Mesh-wide \texorpdfstring{$\Delta z_{\min}$}{dz\_min} and shard invariance}\label{sec:mod-dzmin}
+
+Layer-crossing guards require a characteristic minimum layer thickness $\Delta z_{\min}$ over a depth range
+$[z_{\text{lo}}, z_{\text{hi}}]$. The helper \fn{dz\_min} (\srcfile{engine/preflight.py}) computes it strictly
+from the mesh geometry, with no dependence on particle release positions:
+\begin{itemize}[leftmargin=1.5em]
+  \item \emph{z-level and HEALPix meshes:} letting $z_0 < z_1 < \dots < z_{K-1}$ be \code{mesh.z\_levels} and
+    $d_{\max} = \max_n \text{depth}_n$, \fn{dz\_min} selects every model layer $j$ overlapping
+    $[z_{\text{lo}}, z_{\text{hi}}]$ whose top lies strictly above the deepest wet bed,
+    \begin{equation}\label{eq:mod-dzmin-z}
+      \Delta z_{\min} = \min\!\bigl\{\, z_{j+1} - z_j \;\big|\; z_j < z_{\text{hi}},\;
+        z_{j+1} > z_{\text{lo}},\; z_j < d_{\max} \,\bigr\},
+    \end{equation}
+    returning $+\infty$ if no layer qualifies. Layers cut by $z_{\text{lo}}$, $z_{\text{hi}}$, or the local bed
+    enter with their full thickness $z_{j+1} - z_j$. Both \conf{buoyancy} and \conf{dvm} query the whole wet
+    column $[z_{\text{top}}, d_{\max}]$.
+  \item \emph{FESOM-C sigma meshes:} \fn{dz\_min} ignores $[z_{\text{lo}}, z_{\text{hi}}]$ and multiplies the
+    smallest positive $\sigma$ spacing by the median wet column depth:
+    \begin{equation}\label{eq:mod-dzmin-sigma}
+      \Delta z_{\min} = \min_{j:\,\lvert\Delta\sigma_j\rvert > 0}\lvert\Delta\sigma_j\rvert \;\cdot\;
+        \operatorname{median}\!\bigl\{\,\text{depth}_n \;\big|\; \text{depth}_n > 0\,\bigr\},
+    \end{equation}
+    returning $+\infty$ if no positive spacing or wet depth exists. Because the median depth characterizes
+    typical shelf columns rather than the shallowest shoreline node, very shallow coastal columns (where
+    $H_p \ll \operatorname{median}(\text{depth})$) have physical layers thinner than $\Delta z_{\min}$ and may
+    still be crossed in fewer sub-steps than the nominal guard implies.
+\end{itemize}
+
+Keeping $N_{\text{sub}}$ as a single mesh-wide integer --- rather than computing it from the local seeds or
+from per-particle bounds --- is essential for particle sharding (\cref{sec:out-merge}). Every shard of a
+sharded release sees the same mesh and configuration, therefore receives the exact same $N_{\text{sub}}$,
+$\Delta t_{\text{sub}}$, sub-step RNG keys, and global attributes, and merges bit-for-bit identically to the
+unsharded run. Any \code{particle\_bounds} attached to a \code{"warn"} guard are used only to format the
+warning summary and are stripped from the stored \fn{Preflight} object before attributes or drivers are built.
+
+\subsection{Discrete sub-step equations and column bounds}\label{sec:mod-column-eqs}
+
+At the start of \fn{ColumnStep.step}, the host prepares the end-of-step column bounds $[z_{\text{top}},
+z_{\text{bot}}]$ for every \code{ALIVE} particle:
+\begin{itemize}[leftmargin=1.5em]
+  \item \emph{z-level and HEALPix meshes:} $z_{\text{top}} = z_{\text{levels}}[0]$ and
+    $z_{\text{bot},i} = \max(\text{depth}[\text{nn}_i], z_{\text{top}})$, raising any degenerate dry/shallow
+    node with $\text{depth} < z_{\text{top}}$ to a zero-thickness column $[z_{\text{top}}, z_{\text{top}}]$.
+  \item \emph{FESOM-C sigma meshes:} $z_{\text{top}} = 0$ (depth below the moving free surface) and
+    \begin{equation}\label{eq:mod-sigma-bed}
+      z_{\text{bot},i} = \max\!\bigl(\max(H_{p,i}, D_{\min}) - z_{0b,\min},\; 0\bigr),
+    \end{equation}
+    where $H_{p,i}$ is evaluated by \fn{\_sigma\_col\_H} at the particle's post-step horizontal position using
+    the step's end free surface $\eta_{\text{end}}$ (consistent with \cref{sec:vert-clamp}, defaults
+    $D_{\min} = \SI{0.5}{\metre}$, $z_{0b,\min} = \SI{0.1}{\metre}$). As noted in
+    \cref{sec:mod-status-defs}, \code{SETTLED} particles on sigma meshes also have their depth updated to
+    $z_{\text{bot},i}$ after the driver returns.
+\end{itemize}
+
+Inside the compiled parallel loop (\srcfile{backends/numba/hook\_drivers.py:\_render\_column}), every
+\code{ALIVE} particle starts at $z^{(0)} = z_{\text{in},i}$ and executes $k = 0, \dots, N_{\text{sub}} - 1$
+(\cref{fig:mod-column-substep}):
+\begin{enumerate}[leftmargin=1.5em]
+  \item \emph{Vertical diffusive kick and specular reflection (if \code{kick}).} On a z-level mesh with
+    \conf{var\_az}, $(A_z, \partial_z A_z)$ is evaluated at $(z^{(k)}, \text{nn}_i)$ via
+    \fn{az\_column\_value\_gradient} (piecewise linear between interfaces with the same-segment slope,
+    \cref{sec:diff-vertical}); otherwise $A_z = \conf{az\_const}$ and $\partial_z A_z = 0$. A negative $A_z$
+    value (corrupt field) zeroes both $A_z$ and $\partial_z A_z$. Drawing a standard normal $\xi_k$ from the
+    counter-based RNG with key $(\text{seed}, \text{real\_id}, \text{pid}, g, (k \ll 32)\mathbin{|}1)$ ---
+    which reduces to the core code $\text{COMP\_VERTICAL} = 1$ at $k = 0$ --- the diffusive substep and its
+    reflection are
+    \begin{align}
+      z_1 &= z^{(k)} + \frac{\partial A_z}{\partial z}\,\Delta t_{\text{sub}}
+             + \sqrt{2 A_z\,\Delta t_{\text{sub}}}\,\xi_k, \label{eq:mod-col-diff}\\
+      z_{\text{refl}} &= \operatorname{reflect\_depth}\!\bigl(z_1,\, z_{\text{top}},\, z_{\text{bot},i}\bigr).
+             \label{eq:mod-col-refl}
+    \end{align}
+    Both the It\^o drift and the noise use positive $\Delta t_{\text{sub}}$, never reversing in backward runs.
+    If \code{kick} is false, $z_{\text{refl}} = z^{(k)}$. If no \code{vertical\_velocity} terms are active,
+    $z^{(k+1)} = z_{\text{refl}}$ directly with no crossing test, reproducing the passive core kick bit for
+    bit when $N_{\text{sub}} = 1$.
+  \item \emph{Summed module vertical velocity (unreflected).} Every \code{vertical\_velocity} kernel $m$ is
+    evaluated at the post-reflection depth $z_{\text{refl}}$ and sub-step start time
+    $t_k = t_n + k\,\Delta t_{\text{sub}}\,\tdir$ (together with particle age
+    $(g - g_{\text{rel},i})\lvert\dt\rvert + k\,\Delta t_{\text{sub}}$, end-of-step geographic coordinates
+    \code{lon\_geo}/\code{lat\_geo}, and host-computed solar time \code{n\_j2000}$[k]$ when read). Their sum
+    advects the particle without reflection:
+    \begin{equation}\label{eq:mod-col-adv}
+      w_{\text{col}} = \sum_m \Delta w_m(z_{\text{refl}}, t_k, \dots), \qquad
+      z_{\text{next}} = z_{\text{refl}} + w_{\text{col}}\,\Delta t_{\text{sub}}.
+    \end{equation}
+  \item \emph{Strict boundary test and outcome.} Crossings are tested with \emph{strict} inequalities:
+    \begin{equation}\label{eq:mod-col-bc}
+      z^{(k+1)} = \begin{cases}
+        z_{\text{top}} & \text{if } z_{\text{next}} < z_{\text{top}} \quad
+          (\text{if } \text{top\_stop}: \text{propose } (s_{\text{top}}, r_{\text{top}})\text{ and stop}), \\
+        z_{\text{bot},i} & \text{if } z_{\text{next}} > z_{\text{bot},i} \quad
+          (\text{if } \text{bot\_stop}: \text{propose } (s_{\text{bot}}, r_{\text{bot}})\text{ and stop}), \\
+        z_{\text{next}} & \text{otherwise}.
+      \end{cases}
+    \end{equation}
+    Under \code{CLAMP\_ALIVE}, \code{stop} is false, the particle is clamped to the boundary, and sub-steps
+    continue; under \code{TO\_SURFACED}, \code{TO\_SETTLED}, or \code{TO\_RETIRED}, \code{stop} is true, the
+    driver records the corresponding status and reason (\code{SURFACE\_HIT} or \code{BOTTOM\_HIT}) into the
+    column \fn{StatusProposal}, and breaks out of the sub-step loop so the stopped particle takes no further
+    sub-steps.
+\end{enumerate}
+
+Two properties of \cref{eq:mod-col-diff,eq:mod-col-refl,eq:mod-col-adv,eq:mod-col-bc} are crucial. First,
+reflecting the diffusive kick \emph{before} applying the unreflected settling or swimming increment is the
+operator splitting of \citet{nordam2019numerical,nordam2023comparison}: a diffusive bounce never triggers an
+absorbing boundary outcome, whereas a settling or rising step that crosses a boundary does, mapping directly
+onto no-flux (\code{CLAMP\_ALIVE}) and no-diffusive-flux (\code{TO\_SURFACED}/\code{TO\_SETTLED}/\code{TO\_RETIRED})
+Eulerian boundary conditions. Second, the strict inequalities in \cref{eq:mod-col-bc} guarantee that a
+particle with $w_{\text{col}} = 0$ resting on $z_{\text{top}}$ or $z_{\text{bot}}$ (after reflection into
+$[z_{\text{top}}, z_{\text{bot}}]$) never triggers an absorbing outcome.
+
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}[scale=0.88]
+  % Water column box
+  \fill[lagblue!5] (0,0) rectangle (8.8,-5.2);
+  \draw[interface,line width=1.1pt,lagblue!75!black] (0,0) -- (8.8,0)
+    node[right,font=\footnotesize,black] {$z_{\text{top}}$ ($z_{\text{levels}}[0]$ or $0$)};
+  \draw[interface,line width=1.1pt,lagelem!80!black] (0,-5.2) -- (8.8,-5.2)
+    node[right,font=\footnotesize,black,align=left] {$z_{\text{bot}}$ ($\max(d_{\text{nn}}, z_{\text{top}})$ or\\$\max(\max(H_p,D_{\min})-z_{0b,\min},0)$)};
+  % Internal z-levels
+  \foreach \y in {-1.3,-2.6,-3.9} {
+    \draw[interface,dashed,gray!45] (0,\y) -- (8.8,\y);
+  }
+  % Depth axis
+  \draw[-{Stealth[length=5pt]},gray!70!black] (-0.7,0) -- (-0.7,-5.2)
+    node[midway,left,font=\footnotesize]{$z$ (down $+$)};
+
+  % Sub-step k stages across x
+  % 1. Start z^(k)
+  \node[drifter] (zk) at (1.1,-4.2) {};
+  \node[font=\footnotesize,above left=1pt of zk] {$z^{(k)}$};
+
+  % 2. Diffusive kick overshooting bed -> reflected to z_refl
+  \coordinate (z1) at (2.8,-5.75);
+  \draw[-{Stealth[length=4pt]},kelp,dashed,line width=0.9pt] (zk) -- (z1);
+  \node[circle,draw=kelp,fill=white,inner sep=1.5pt] at (z1) {};
+  \node[font=\scriptsize,kelp!80!black,right=2pt of z1] {$z_1$ (diffusive overshoot)};
+  \coordinate (zrefl) at (3.7,-4.65);
+  \draw[-{Stealth[length=4pt]},kelp,line width=1.0pt] (z1) -- (zrefl);
+  \node[meshnode] (nr) at (zrefl) {};
+  \node[font=\footnotesize,above=3pt of nr] {$z_{\text{refl}}$};
+  \node[font=\scriptsize,kelp!80!black,align=center] at (2.3,-3.6) {1.\ $A_z$ kick + It\^o drift\\2.\ \fn{reflect\_depth}};
+
+  % 3. Summed w_col * dt_sub (unreflected) crossing bed
+  \coordinate (znext) at (6.0,-5.6);
+  \draw[-{Stealth[length=5pt]},lagblue,line width=1.1pt] (nr) -- (znext);
+  \node[circle,draw=lagblue,fill=white,inner sep=1.5pt] at (znext) {};
+  \node[font=\scriptsize,lagblue!80!black,align=center] at (5.5,-3.95) {3.\ $w_{\text{col}}(z_{\text{refl}}, t_k)\,\Delta t_{\text{sub}}$\\(unreflected)};
+
+  % 4. Clamp + outcome
+  \node[drifter] (zout) at (7.6,-5.2) {};
+  \draw[-{Stealth[length=4pt]},laggreen!75!black,line width=1.0pt] (znext) -- (zout);
+  \node[font=\scriptsize,laggreen!70!black,align=left,above=4pt of zout] {4.\ $z_{\text{next}} > z_{\text{bot}}$:\\clamp to $z_{\text{bot}}$,\\outcome \& \code{break}};
+
+  % Loop caption
+  \node[font=\footnotesize,gray!75!black] at (4.4,0.45) {Repeat for $k = 0, 1, \dots, N_{\text{sub}} - 1$ while particle remains \code{ALIVE}};
+\end{tikzpicture}
+\caption[One sub-step of the vertical column kernel]{One sub-step $k$ of the vertical column kernel (\srcfile{backends/numba/hook\_drivers.py:\_render\_column}).
+The diffusive increment (It\^o drift plus noise on positive $\Delta t_{\text{sub}}$) is reflected into
+$[z_{\text{top}}, z_{\text{bot}}]$ to obtain $z_{\text{refl}}$; only then is the summed module vertical
+velocity $w_{\text{col}}(z_{\text{refl}}, t_k)\,\Delta t_{\text{sub}}$ added without reflection and tested
+strictly against $z_{\text{top}}$ and $z_{\text{bot}}$.}
+\label{fig:mod-column-substep}
+\end{figure}
+
+\subsection{The \texorpdfstring{$A_z$}{A\_z} curvature guard and runtime record monitor}\label{sec:mod-az-curv}
+
+With a spatially varying vertical diffusivity field (\conf{var\_az} on FESOM2 z-level meshes), the first-order
+Euler--Maruyama random walk remains well-mixed only when the sub-step is much shorter than the local curvature
+timescale $1/\lvert A_z''\rvert$ \citep{visser1997random}; \citet{ross2004recipe} recommend
+$\Delta t_{\text{sub}} \le f \min(1/\lvert A_z''\rvert)$ with $f \approx 1/100$ (default
+\conf{numerics.diffusion.az\_guard\_f} $= 0.01$; see also \citealp{grawe2012euler} on sharp pycnoclines).
+Because KELP interpolates $A_z$ piecewise linearly between interfaces, $A_z''$ vanishes inside layers and is
+concentrated at interior interfaces $k = 1, \dots, K-2$. \fn{az\_curvature\_bound}
+(\srcfile{engine/preflight.py}) computes the discrete curvature at every interior interface $k$ and node $n$
+as the change of segment slope divided by the mean adjacent layer thickness:
+\begin{equation}\label{eq:mod-az-curv}
+  \Delta z_j = z_{j+1} - z_j, \qquad
+  s_{j,n} = \frac{A_{j+1,n} - A_{j,n}}{\Delta z_j}, \qquad
+  A''_{k,n} = \frac{s_{k,n} - s_{k-1,n}}{\tfrac{1}{2}(\Delta z_k + \Delta z_{k-1})}.
+\end{equation}
+Only wet interior interfaces whose two adjacent segments lie fully above the bed ($z_{k+1} \le \text{depth}_n$)
+and whose three $A_z$ values are finite are included. Letting $M = \max\lvert A''_{k,n}\rvert$ over those
+entries, the minimum timescale is $\tau_{\min} = 1/M$ (or $+\infty$ if $M = 0$), the safe sub-step bound is
+$b = f\,\tau_{\min}$, and the violating share is the fraction of wet finite interior interfaces with
+$\Delta t_{\text{sub}}\lvert A''_{k,n}\rvert > f$.
+
+Preflight evaluates \cref{eq:mod-az-curv} once on the first forcing record, writes the global trajectory
+attributes \code{column\_az\_curvature\_timescale\_s} and \code{column\_az\_dt\_sub\_bound\_s}, and emits a
+\code{UserWarning} naming the recommended $N_{\text{sub}} = \lceil\lvert\dt\rvert / b\rceil$ if the violating
+share is positive. Because $A_z$ gradients vary strongly with seasonal stratification and winter mixing,
+\fn{ColumnStep.visit\_records} (\srcfile{engine/column.py}) also monitors every unblended forcing record the
+run loads (evaluating each record index at most once), issuing a \code{RuntimeWarning} for any record with
+violating interfaces and printing a one-line summary at run completion. The curvature guard is advisory only:
+it never refuses a run and never changes $N_{\text{sub}}$ mid-run.
+
+\codeanchor{\fn{ColumnPlan}, \fn{az\_curvature\_bound}, \fn{dz\_min}, \fn{preflight\_clock},
+\fn{build\_context}, \fn{preflight\_modules}, \fn{preflight\_realizations} (\srcfile{engine/preflight.py});
+\fn{hand\_over\_kick}, \fn{run\_outcomes}, \fn{\_sigma\_bed}, \fn{ColumnStep} (\srcfile{engine/column.py});
+\fn{\_render\_column} (\srcfile{backends/numba/hook\_drivers.py}); \fn{\_az\_records} (\srcfile{tracking.py}).}
+
+% =====================================================================
+\section{Generated Drivers and Fingerprinting}\label{sec:mod-drivers}
+
+Numba cannot dynamically dispatch over an arbitrary runtime list of user-supplied Python callables inside a
+\code{prange} loop without sacrificing compilation and vectorization. KELP therefore compiles active physics
+modules by generating one specialized Python source module per active hook --- \fn{InitDriver} for
+\code{init\_particles}, \fn{ColumnDriver} for the vertical column step, and \fn{PostDriver} for
+\code{post\_step} --- containing an \code{@njit(parallel=True, cache=True)} loop that calls every active
+kernel directly.
+
+\subsection{Code generation, conditional rendering, and \texorpdfstring{\texttt{ops\_numba}}{ops\_numba}}\label{sec:mod-driver-gen}
+
+Each kernel is first validated by \fn{bind\_kernel} (\srcfile{backends/numba/driver\_gen.py}), which requires
+a plain top-level \code{types.FunctionType} (no lambdas, nested closures, methods, or \code{\_\_main\_\_}
+definitions) with positional parameters, no default values, an argument count matching \fn{spec.inputs}, and a
+\code{module\_id} in $[32, 2^{16})$. \fn{layout\_of(kernels, hook)} (\srcfile{backends/numba/hook\_drivers.py})
+collects the minimal set of non-scalar per-particle \code{float64} arrays (\code{layout.particle}) and
+module-qualified run constants \code{"<module\_id>:<const>"} (\code{layout.constants}) in first-read order.
+
+The source renderer emits parameters and temporaries \emph{conditionally} so that a driver whose kernels read
+no new inputs produces byte-for-byte identical Python source text across releases:
+\begin{itemize}[leftmargin=1.5em]
+  \item \code{lon\_geo} and \code{lat\_geo} enter \code{layout.particle} (and appear in the column kernel
+    signature) only when a \code{vertical\_velocity} kernel names them in \fn{spec.inputs}.
+  \item \code{n\_j2000} adds the sub-step scalar array \code{n\_j} to the column driver signature only when at
+    least one \code{vertical\_velocity} kernel reads \code{"n\_j2000"}; \fn{ColumnDriver.\_\_call\_\_} enforces
+    that \code{n\_j2000} of length $N_{\text{sub}}$ is passed if and only if \code{reads\_n\_j2000} is true.
+  \item \code{age} (in init and post drivers), \code{t\_k} and \code{age\_k} (in the column driver), and the
+    entire velocity-sum / boundary-crossing block (omitted in kick-only column drivers) are rendered only when
+    needed.
+\end{itemize}
+
+Importing \srcfile{backends/numba/ops\_numba.py} registers one Numba \code{@overload} for each of the 27 names
+in \fn{KERNEL\_NAMES} (\srcfile{api/ops.py}). Most unary math functions lower directly to the matching Python
+\code{math} call on \code{np.float64(x)}; however, four functions receive dedicated LLVM intrinsics to
+guarantee bit-for-bit parity with the Python reference on the tested platform: \fn{cbrt} calls C \code{libm}
+\code{cbrt(double)} directly (avoiding Numba's fallback through \code{pow}), and \fn{sin}, \fn{cos}, and
+\fn{pow} call internal \code{noinline optnone} LLVM wrappers around \code{libm} (\code{kelp\_ops\_unfused\_sin},
+\code{\_cos}, \code{\_pow}) so that LLVM cannot fuse \code{sin(x)} and \code{cos(x)} into glibc \code{sincos}
+(which can differ by 1~ulp) or rewrite \code{pow(2.0, x)} into \code{exp2} or \code{pow(x, 0.5)} into
+\code{sqrt}. The five RNG ops delegate directly to \fn{\_philox\_uint64} and \fn{\_uint64\_to\_two\_uniforms}
+(\srcfile{numerics/diffusion.py}), with \fn{rng\_normal} using the unfused cosine wrapper.
+
+\subsection{In-memory fingerprinting and atomic caching}\label{sec:mod-fingerprint}
+
+A generated driver file is named strictly by a 32-hex-digit SHA-256 fingerprint of everything Numba compiles,
+computed entirely in memory without reading any source files from disk (\srcfile{backends/numba/fingerprint.py}).
+\fn{walk\_for\_driver} traverses three sets of roots: (1) the bound kernel functions (collecting the closure of
+physics module names to register); (2) the fixed typing-function roots of \fn{ops\_numba} plus the driver
+template's core helpers (\fn{\_standard\_normal}, \fn{reflect\_depth}, and \fn{az\_column\_value\_gradient}
+for the column driver); and (3) code-only roots (\fn{\_overload} and \fn{register\_physics\_modules}, hashed
+by bytecode alone).
+
+For every reachable Python function, the walker hashes the bytecode record (\code{co\_code}, recursive
+\code{co\_consts}, \code{co\_names}, \code{co\_varnames}, \code{co\_freevars}, \code{co\_cellvars}, arity,
+flags, the exception table \code{co\_exceptiontable}, and \code{co\_qualname}), deliberately omitting
+\code{co\_filename}, \code{co\_firstlineno}, and line tables so that moving a repository or adding comments
+cache. It disassembles the bytecode with \fn{dis.get\_instructions} to locate every referenced global and
+attribute, recursively hashing plain numeric, string, and tuple constants, plain-dtype NumPy arrays (dtype,
+shape, strides, and contiguous bytes), \code{kelp.*} Numba dispatchers and intrinsics, and \code{Enum} values,
+while stopping at \code{numpy}, \code{numba}, \code{llvmlite}, \code{builtins}, the Python standard library,
+and \code{kelp.api.ops}. Unsupported objects, object or structured NumPy arrays, non-\code{kelp.} dispatchers,
+and functions with external Numba registrations are refused with \code{ValueError}.
+
+\fn{fingerprint\_from\_walk} then computes SHA-256 over length-prefixed records of the Python version,
+\code{sys.implementation.cache\_tag}, Numba, llvmlite, and NumPy versions, the rendered driver source text,
+and the code-walk digest, truncating to the first 32 lower-case hex digits. \fn{driver\_gen.build} writes the
+driver to a temporary file \code{kelp\_gen\_drv\_<fp>.<rand>.tmp} (\code{0o644}) and links it atomically via
+\code{os.link} to \code{kelp\_gen\_drv\_<32 hex>.py}. Once linked, the \code{.py} file is never rewritten or
+touched, preserving the \code{(st\_mtime, st\_size)} index of Numba's on-disk cache; instead, each build
+touches a companion \code{kelp\_gen\_drv\_<32 hex>.used} stamp file for age-based cleanup.
+
+\subsection{Driver folder precedence and cleanup}\label{sec:mod-driver-dir}
+
+Generated drivers are never written into the user's home directory or into the installed KELP package tree.
+\fn{resolve\_generated\_dir(run\_folder)} (\srcfile{backends/numba/driver\_gen.py}) chooses the cache folder
+by a strict four-step precedence (treating empty environment variables as unset):
+\begin{enumerate}[leftmargin=1.5em]
+  \item \code{\$KELP\_GENERATED\_DIR}, if set and non-empty;
+  \item \code{<run\_folder>/kelp\_generated}, when the run writes output (\fn{run\_folder\_of} takes the parent
+    directory of \conf{statistics.output\_path} when \conf{statistics.trajectories: none}, else the parent of
+    \conf{output.path}, else \conf{statistics.output\_path});
+  \item \code{\$NUMBA\_CACHE\_DIR/kelp\_generated}, if \code{NUMBA\_CACHE\_DIR} is set and non-empty;
+  \item otherwise \code{None}, whereupon \fn{generated\_dir} raises \code{RuntimeError} instructing the caller
+    to set \code{KELP\_GENERATED\_DIR} to a writable folder.
+\end{enumerate}
+
+Preflight computes and validates the driver sources and fingerprints in memory without creating the folder or
+writing any file; \fn{build\_drivers} (\srcfile{engine/column.py}) creates the files once after all
+configuration, preflight, and resume checks have passed. Cleanup is strictly explicit via
+\fn{clean\_generated(folder=None, older\_than\_days=30, keep=())}, which removes unkept
+\code{kelp\_gen\_drv\_<32 hex>.py} files whose latest modification time (across \code{.py} and \code{.used})
+exceeds \code{older\_than\_days} together with their \code{.used} stamps and \code{\_\_pycache\_\_} entries,
+plus stale \code{.tmp} files older than one day. It refuses to run without an explicit \code{folder} or
+\code{KELP\_GENERATED\_DIR} and never deletes files under \code{NUMBA\_CACHE\_DIR}.
+
+\subsection{In-process recompilation}\label{sec:mod-recompile}
+
+Each generated driver header calls \fn{register\_physics\_modules} (\srcfile{backends/numba/ops\_numba.py}),
+which registers every plain function defined in those physics modules once via \fn{register\_jitable} with
+\code{inline="never"} without replacing the Python module attribute. Because Numba caches compiled callees per
+process, mutating a physics module in memory (for example in an interactive session or test suite) could
+otherwise cause a newly built driver to link stale compiled code. Before every first compilation or new
+argument-type signature of a driver, \fn{before\_compile} (\srcfile{backends/numba/driver\_gen.py}) re-walks
+the driver's functions in memory: if the fingerprint has changed since the driver object was built, it raises
+\code{ValueError} (forcing a rebuild); if it matches, it calls \fn{forget\_compiled\_physics}, which acquires
+Numba's \code{global\_compiler\_lock}, refreshes the CPU typing context, and clears
+\code{template.\_impl\_cache} on every registered physics function and every \fn{ops} overload (including
+\fn{fori\_loop}). Already-compiled drivers keep their compiled native code, while the ensuing compilation links
+the current in-memory physics cleanly.
+
+\codeanchor{\fn{bind\_kernel}, \fn{build}, \fn{resolve\_generated\_dir}, \fn{generated\_dir},
+\fn{clean\_generated}, \fn{before\_compile} (\srcfile{backends/numba/driver\_gen.py}); \fn{HookLayout},
+\fn{layout\_of}, \fn{InitDriver}, \fn{ColumnDriver}, \fn{PostDriver}
+(\srcfile{backends/numba/hook\_drivers.py}); \fn{walk\_for\_driver}, \fn{fingerprint\_from\_walk}
+(\srcfile{backends/numba/fingerprint.py}); \fn{OVERLOADED}, \fn{register\_physics\_modules},
+\fn{forget\_compiled\_physics} (\srcfile{backends/numba/ops\_numba.py}); \fn{run\_folder\_of}
+(\srcfile{engine/preflight.py}); \fn{build\_drivers} (\srcfile{engine/column.py}).}
+
+% =====================================================================
+\section{Module Properties in Trajectory Output and Restarts}\label{sec:mod-output}
+
+Per-particle state belonging to a physics module --- such as the settling velocity \code{w\_sink} of
+\conf{buoyancy} --- travels on \fn{ParticleState.extras} as an immutable, sorted-key \fn{Extras} mapping of
+1-D arrays of length $P$ (\srcfile{core/properties.py}). Every property is declared by a frozen
+\fn{PropertySpec} specifying \code{name}, \code{dtype}, \code{shape\_tail} (default \code{()}),
+\code{initial} (default \code{0}), optional metadata (\code{units}, \code{standard\_name}, \code{long\_name}),
+and \code{to\_write} (default \code{True}).
+
+\subsection{Declarations, trajectory output, and \texorpdfstring{\texttt{float32}}{float32} precision}\label{sec:mod-prop-out}
+
+\fn{check\_property\_specs} validates each property name against \code{[a-z][a-z0-9\_]\{0,47\}}, rejects names
+in \fn{RESERVED\_NAMES} (all core trajectory, velocity, release, and diagnostic variables) or starting with
+\code{"restart\_"}, requires \fn{dtype} in \fn{PROPERTY\_DTYPES} (\code{float64}, \code{float32},
+\code{int64}, \code{int32}, \code{int8}, \code{uint8}) and \code{shape\_tail == ()}, and checks that
+\fn{initial} is a finite non-boolean value fitting \fn{dtype}. The core beaching counter \fn{WET\_STREAK}
+(\code{wet\_streak}, \code{int32}, \code{initial=0}, \code{to\_write=False}) uses the same descriptor.
+
+Properties with \code{to\_write=True} (the default; selected by \fn{written\_properties}) are written to the
+trajectory output alongside sampled forcing fields. At writer setup (\srcfile{tracking.py}), right after
+\fn{declare\_velocity}, the engine calls \fn{writer.declare\_properties(written)} (\srcfile{writers.py}),
+creating a \code{(trajectory, time)} variable in the writer's record dtype (\code{float64}, or \code{float32}
+under \conf{numerics.output\_float32: true}) with fill value NaN, \code{comment = "per-particle module
+property"}, \code{coordinates = "lat lon z"}, and any non-null \code{units}, \code{standard\_name}, and
+\code{long\_name}.
+
+At each output record, \fn{\_run\_single\_realization} copies each written property into the record's sampled
+dictionary before calling \fn{mask\_dormant\_for\_record} (\srcfile{core/release.py}) with the hidden-expired
+mask from \fn{expired\_hidden}. Unlike sampled forcing fields (which are masked outside \fn{MOBILE\_STATUSES}),
+written module properties remain finite for \code{ALIVE}, \code{SURFACED}, \code{SETTLED}, \code{RETIRED},
+\code{BEACHED}, \code{OUTSIDE}, and the first record written at or after \code{EXPIRED}, and are set to NaN
+only where the particle is dormant (\code{NOT\_RELEASED}, and \code{EXPIRED} on every later record). Under
+\conf{numerics.output\_float32: true}, written module properties are cast to \code{float32} on output while
+\code{time}, release columns, checkpoints, restarts, and in-run statistics remain \code{float64}.
+
+\subsection{Checkpoints, restarts, and refusals}\label{sec:mod-prop-restart}
+
+Embedded checkpoints (\fn{write\_checkpoint}) and standalone restart files (\fn{write\_restart\_file} in
+\srcfile{writers.py}) persist every module property in its native \fn{dtype} under the variable name
+\code{restart\_extra\_<name>} (\fn{restart\_variable}), listing it in \code{restart\_optional};
+\code{wet\_streak} is handled separately as \code{restart\_wet\_streak} (\code{i4}) and never appears under
+\code{restart\_extra\_*}. On reload, \fn{load\_restart} restores only the \code{restart\_extra\_*} arrays
+named in \code{restart\_optional} into \code{state.extras} (with NetCDF auto-masking disabled so raw values
+are preserved), and \fn{build\_extras} (with \code{resumed=True}) verifies exact names, dtypes, and lengths.
+
+In resume mode (\fn{resume\_mode} in \srcfile{resume.py}: \conf{numerics.resume: auto},
+\conf{max\_wall\_minutes}, or \conf{stop\_every}), \fn{modules\_section} records each module's canonical
+\code{config}, \code{id}, and \code{version} under \code{"modules"} in the canonical \code{kelp\_run\_record}
+and compares it with exact canonical JSON equality (so \code{1} vs.\ \code{1.0} or any changed module option
+or version is refused). Six explicit refusals guard module properties from silent corruption:
+\begin{enumerate}[leftmargin=1.5em]
+  \item \emph{Written integer property:} \fn{resolve\_modules} and \fn{TrajectoryWriter.declare\_properties}
+    both refuse any property with \code{to\_write=True} and an integer dtype (\code{int64}, \code{int32},
+    \code{int8}, \code{uint8}); only \code{float64} and \code{float32} properties may be written to trajectory
+    output.
+  \item \emph{Clash with \conf{mode.sample\_vars}:} a written module property sharing a name with a sampled
+    forcing field is refused at resolution (and in direct \fn{run\_single\_realization} calls).
+  \item \emph{Hook-input or seed-column name clash:} a module property cannot share a name with any entry of
+    \fn{HOOK\_INPUTS} or start with \code{"seed\_column\_"}.
+  \item \emph{Missing property on resume:} before truncating any records, \fn{TrajectoryWriter.reopen}
+    (and \fn{declare\_properties} whenever \code{n\_obs > 0}) refuses to continue a non-empty store that does
+    not already contain every written module property variable.
+  \item \emph{Checkpoint property or dtype mismatch:} \fn{\_resume\_prepare} (\srcfile{tracking.py}) compares
+    the checkpoint's \code{extras} names and dtypes against the run's declared properties before reopening the
+    trajectory store, and \fn{\_check\_extra\_dtypes} refuses embedded checkpoints whose existing
+    \code{restart\_extra\_<name>} variable has a different dtype.
+  \item \emph{Changed module configuration or version on resume:} \fn{resume.first\_difference} refuses any
+    change in the \code{"modules"} section of \code{kelp\_run\_record}.
+\end{enumerate}
+
+\codeanchor{\fn{PropertySpec}, \fn{PROPERTY\_DTYPES}, \fn{RESERVED\_NAMES}, \fn{WET\_STREAK}, \fn{Extras},
+\fn{check\_property\_specs}, \fn{written\_properties}, \fn{restart\_variable}, \fn{build\_extras}
+(\srcfile{core/properties.py}); \fn{declare\_properties}, \fn{\_checked\_property\_specs},
+\fn{\_missing\_property\_refusal}, \fn{\_module\_extras}, \fn{write\_restart\_file}, \fn{load\_restart}
+(\srcfile{writers.py}); \fn{modules\_section}, \fn{run\_record}, \fn{first\_difference}
+(\srcfile{resume.py}); \fn{\_resume\_prepare} (\srcfile{tracking.py}).}
+
+% =====================================================================
+\section{The Buoyancy Module}\label{sec:mod-buoyancy}
+
+The built-in \conf{buoyancy} module (\srcfile{modules/buoyancy.py}, \fn{Buoyancy}, \code{version = "1"},
+\code{module\_id = 32}) assigns each particle a constant settling or rise velocity $w_{\text{sink}}$
+(\si{\metre\per\second}, positive down: sinking $> 0$, rising $< 0$), integrates it in the vertical column
+step alongside vertical turbulent diffusion, applies user-selected boundary outcomes at the sea surface and
+bed, and optionally re-entrains \code{SURFACED} particles back into the water column. It runs on 3-D z-level
+meshes (FESOM2, FESOM~1.4, HEALPix) and 3-D FESOM-C sigma meshes; 2-D runs, \conf{rk45}, and NEMO C-grid 3-D
+are refused by the capability matrix (\cref{tab:mod-capabilities}).
+
+\subsection{Physical model and settling-velocity sources}\label{sec:mod-buoy-wsink}
+
+For a single particle class with constant settling velocity $w$ (positive down) in a turbulent water column
+with vertical eddy diffusivity $A_z(z)$, the Eulerian concentration $C(z,t)$ obeys
+\begin{equation}\label{eq:mod-buoy-fp}
+  \pd{C}{t} = -\pd{(w C)}{z} + \pd{}{z}\!\left(A_z\,\pd{C}{z}\right),
+\end{equation}
+whose equivalent It\^o stochastic differential equation is $\dd z = (w + \partial_z A_z)\,\dd t +
+\sqrt{2 A_z}\,\dd W$ \citep{visser1997random,nordam2023comparison}. In a closed column with constant $A_z = K$
+and constant $w$, zero total flux $w C - K\,\dd C/\dd z = 0$ yields the exponential equilibrium profile
+$C(z) \propto \exp(w z / K)$ \citep{sundby1983eggs}. In oceanographic practice, $w_{\text{sink}}$ spans
+several orders of magnitude: roughly \SIrange{-0.96}{-1.8}{\milli\metre\per\second} for pelagic fish eggs
+\citep{sundby1983eggs}, \SIrange{-0.001}{-0.044}{\metre\per\second} for buoyant plastic debris
+\citep{kukulka2012plastic,reisser2015plastics}, \SIrange{+113}{+246}{\metre\per\day}
+(\SIrange{+1.3}{+2.8}{\milli\metre\per\second}) for marine-snow aggregates \citep{iversen2010ballast}, and
+\SIrange{+6}{+120}{\metre\per\day} in forward and backward sediment-trap catchment studies
+\citep{wekerle2018sediment,nooteboom2020resolution}.
+
+The module declares one written per-particle property --- \code{w\_sink} (\code{float64}, initial \code{0.0},
+units \code{"m s-1"}, long name \code{"settling velocity, positive down"}) --- and sets it once per particle
+during \code{init\_particles} (never redrawn on restart). Five sources are supported under \conf{w\_sink.source}
+(\cref{tab:mod-buoy-sources}). Random sources use stream \code{"init\_draw": 0} with component code
+\fn{comp\_code(0, 0, 32)} $= 32$ and key $(\text{seed}, \text{real\_id}, \text{pid}, \max(g_{\text{rel}}, 0),
+32)$, where \code{seed} is \conf{modules.buoyancy.seed} if set (an integer in $[0, 2^{64})$) and
+\conf{numerics.diffusion.seed} otherwise. No distribution is truncated, clamped, or resampled; if any draw is
+non-finite (for instance, an overflowing lognormal draw), preflight refuses the run naming the count and first
+particle id. The keys \conf{w\_sink.source: per\_group} (KELP has no release groups; use \conf{seed\_column}),
+\conf{dt\_vert} (use \conf{numerics.diffusion.az\_dt\_sub\_max}), and \conf{guard.f} (use
+\conf{numerics.diffusion.az\_guard\_f}) are explicitly refused at parse time.
+
+\begin{table}[htbp]
+\centering
+\caption{Settling-velocity sources (\conf{modules.buoyancy.w\_sink}) implemented in
+\srcfile{modules/buoyancy.py}. In \code{init\_particles}, $u = \fn{rng\_uniform01}(\dots) \in [0, 1)$
+(53 random bits) and $\xi = \fn{rng\_normal}(\dots)$ (Box--Muller cosine half), both keyed by
+\code{comp\_code(0, 0, 32)}.}
+\label{tab:mod-buoy-sources}
+\footnotesize
+\begin{tabularx}{\linewidth}{@{}l>{\raggedright\arraybackslash}p{0.23\linewidth}>{\raggedright\arraybackslash}p{0.25\linewidth}>{\raggedright\arraybackslash}X@{}}
+\toprule
+\conf{w\_sink.source} & Required keys & Discrete formula & Notes \\
+\midrule
+\code{constant} & \conf{value} & $w_{\text{sink}} = \text{value}$ & Single finite \si{\metre\per\second} value for all particles. \\
+\code{seed\_column} & \conf{column} ($k \ge 7$) & $w_{\text{sink},i} = \text{seed\_column\_}k[i]$ & 1-based column of \conf{data.inicloud}, tiled across \conf{time.n\_pulses}. \\
+\code{uniform} & \conf{low}, \conf{high} & $\text{low} + (\text{high} - \text{low})\,u$ & Requires $\text{high} \ge \text{low}$; exact 53-bit uniform. \\
+\code{normal} & \conf{mean}, \conf{sd} & $\text{mean} + \text{sd}\,\xi$ & Requires $\text{sd} \ge 0$; may span both signs. \\
+\code{lognormal} & \conf{median}, \conf{sigma\_ln} & $\text{median}\cdot\exp(\sigma_{\ln}\,\xi)$ & Requires $\sigma_{\ln} \ge 0$; preserves sign of \code{median} (negative rises). \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+In the vertical column step, the \code{vertical\_velocity} kernel \fn{w\_term} returns
+\begin{equation}\label{eq:mod-buoy-wterm}
+  \Delta w_{\text{buoy}} = w_{\text{sink}}\,\tdir,
+\end{equation}
+so a sinking particle ($w_{\text{sink}} > 0$) rises during backward integration ($\tdir = -1$), as in
+\citet{wekerle2018sediment} and \citet{nooteboom2020resolution}. Because \cref{eq:mod-col-diff} keeps the
+vertical diffusive drift and noise on positive $\Delta t_{\text{sub}}$, a backward closed-column equilibrium
+reverses the sign of $w$ while preserving the uniform well-mixed limit.
+
+\subsection{Surface and bed boundary outcomes}\label{sec:mod-buoy-outcomes}
+
+Both \conf{surface\_outcome} and \conf{bed\_outcome} are mandatory with no silent default, because the
+boundary condition materially alters the vertical distribution \citep{nordam2023comparison}. When the
+unreflected step \cref{eq:mod-col-adv} strictly crosses $z_{\text{top}}$ or $z_{\text{bot}}$, the outcome
+table (\cref{tab:mod-buoy-outcomes}, \cref{fig:mod-buoyancy-outcomes}) applies:
+\begin{itemize}[leftmargin=1.5em]
+  \item \conf{clamp\_alive} corresponds to the Eulerian \emph{no-flux} boundary condition ($j_{\text{tot}} = 0$;
+    \citealp{nordam2019numerical,nordam2023comparison}): the particle is held at the boundary and remains
+    \code{ALIVE} for subsequent sub-steps.
+  \item \conf{to\_surfaced} (surface only), \conf{to\_settled} (bed only), and \conf{to\_retired} (bed)
+    correspond to the Eulerian \emph{no-diffusive-flux} boundary condition ($j_{\text{tot}} = w C$;
+    \citealp{nordam2023comparison}; see also \citealp{north2006random} at the bed): diffusive crossings are
+    reflected, while settling or rise crossings leave the active water column.
+\end{itemize}
+Because a \code{SURFACED} particle drifts at $z = 0$, preflight refuses \conf{surface\_outcome: to\_surfaced}
+on any z-level mesh with $z_{\text{levels}}[0] \ne 0$. In backward runs ($\tdir = -1$), \fn{backward\_policy}
+returns \code{BackwardPolicy.ALLOW} only when both outcomes are \conf{clamp\_alive} and \conf{reentrain} is
+absent; any absorbing outcome or re-entrainment is refused before output because boundary capture is not
+time-reversible.
+
+\begin{table}[htbp]
+\centering
+\caption{Surface and bed boundary outcomes of \conf{modules.buoyancy} (\srcfile{modules/buoyancy.py}).}
+\label{tab:mod-buoy-outcomes}
+\footnotesize
+\begin{tabularx}{\linewidth}{@{}llll>{\raggedright\arraybackslash}X@{}}
+\toprule
+Key / value & Boundary & Status (code) & Reason (code) & Behaviour \\
+\midrule
+\code{clamp\_alive} & surface or bed & \code{ALIVE} (1) & \code{NONE} (0) & Clamped to $z_{\text{top}}$ or $z_{\text{bot}}$; sub-steps continue (no-flux). \\
+\code{to\_surfaced} & surface & \code{SURFACED} (6) & \code{SURFACE\_HIT} (3) & Clamped to $z = 0$ (requires $z_{\text{levels}}[0]=0$); stops sub-steps; drifts horizontally at $z=0$. \\
+\code{to\_settled} & bed & \code{SETTLED} (7) & \code{BOTTOM\_HIT} (4) & Clamped to $z_{\text{bot}}$; stops sub-steps; immobile (tracks sigma bed). \\
+\code{to\_retired} & bed & \code{RETIRED} (8) & \code{BOTTOM\_HIT} (4) & Clamped to $z_{\text{bot}}$; stops sub-steps; terminal removal. \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}[scale=0.96]
+  % Water column
+  \fill[lagblue!5] (0,0) rectangle (11.2,-5.0);
+  \draw[interface,line width=1.1pt,lagblue!75!black] (0,0) -- (11.2,0)
+    node[right,font=\footnotesize,black] {$z_{\text{top}} = 0$};
+  \draw[interface,line width=1.1pt,lagelem!80!black] (0,-5.0) -- (11.2,-5.0)
+    node[right,font=\footnotesize,black] {$z_{\text{bot}}$};
+
+  % Re-entrainment band [d1', d2']
+  \fill[laggreen!14] (5.5,-0.9) rectangle (10.6,-2.1);
+  \draw[dashed,laggreen!75!black] (5.5,-0.9) -- (10.6,-0.9) node[right,font=\scriptsize,black] {$d_1'$};
+  \draw[dashed,laggreen!75!black] (5.5,-2.1) -- (10.6,-2.1) node[right,font=\scriptsize,black] {$d_2'$};
+  \node[font=\scriptsize,laggreen!65!black,align=center] at (8.9,-1.5) {clipped re-entry band\\$[d_1', d_2'] \subseteq [z_{\text{top}}, z_{\text{bot}}]$};
+
+  % Rising particle -> surface
+  \node[drifter] (r0) at (1.5,-1.6) {};
+  \draw[-{Stealth[length=5pt]},lagblue,line width=1.0pt] (r0) -- (2.3,0.45);
+  \node[font=\scriptsize,lagblue!80!black,left] at (1.8,-0.8) {$w_{\text{sink}} < 0$};
+  \node[drifter] (rtop) at (3.2,0) {};
+  \draw[-{Stealth[length=4pt]},lagblue!70!black] (2.3,0.45) -- (rtop);
+  \node[font=\scriptsize,above=2pt of rtop,align=center] {\conf{clamp\_alive}: \code{ALIVE} at $z=0$\\or \conf{to\_surfaced}: \code{SURFACED} / \code{SURFACE\_HIT}};
+
+  % Horizontal surface drift + post_step re-entrainment
+  \draw[-{Stealth[length=5pt]},lagblue!80!black,line width=1.1pt] (rtop) -- (6.8,0)
+    node[midway,below,font=\scriptsize,lagblue!75!black] {horizontal drift at $z=0$};
+  \node[drifter] (rsurf) at (6.8,0) {};
+  \draw[-{Stealth[length=5pt]},laggreen!75!black,line width=1.0pt,densely dashed] (rsurf) -- (6.8,-1.55);
+  \node[drifter] (rent) at (6.8,-1.55) {};
+  \node[font=\scriptsize,laggreen!65!black,left=2pt,align=right] at (6.7,-0.75) {\code{post\_step} \conf{reentrain}\\$p = 1 - e^{-|\dt|/\tau}$\\$\to$ \code{ALIVE} / \code{NONE}};
+
+  % Sinking particle -> bed
+  \node[drifter] (s0) at (2.0,-3.3) {};
+  \draw[-{Stealth[length=5pt]},lagelem!85!black,line width=1.0pt] (s0) -- (3.0,-5.45);
+  \node[font=\scriptsize,lagelem!80!black,left] at (2.4,-4.2) {$w_{\text{sink}} > 0$};
+  \node[drifter] (sbot) at (4.2,-5.0) {};
+  \draw[-{Stealth[length=4pt]},lagelem!80!black] (3.0,-5.45) -- (sbot);
+  \node[font=\scriptsize,right=4pt of sbot,align=left,yshift=10pt]
+    {\conf{clamp\_alive}: \code{ALIVE} at $z_{\text{bot}}$\\
+     \conf{to\_settled}: \code{SETTLED} / \code{BOTTOM\_HIT} (frozen)\\
+     \conf{to\_retired}: \code{RETIRED} / \code{BOTTOM\_HIT} (terminal)};
+\end{tikzpicture}
+\caption[Surface and bed outcomes of the buoyancy module]{Surface and bed outcomes of \conf{modules.buoyancy} (\srcfile{modules/buoyancy.py}). Rising particles
+crossing $z_{\text{top}} = 0$ either stay \code{ALIVE} or enter \code{SURFACED} (drifting horizontally at
+$z = 0$ until optionally re-entrained by the \code{post\_step} kernel into the end-of-step clipped interval
+$[d_1', d_2']$). Sinking particles crossing $z_{\text{bot}}$ clamp as \code{ALIVE}, settle as \code{SETTLED},
+or retire as \code{RETIRED}.}
+\label{fig:mod-buoyancy-outcomes}
+\end{figure}
+
+\subsection{Surface re-entrainment (\texorpdfstring{\texttt{reentrain}}{reentrain})}\label{sec:mod-buoy-reentrain}
+
+When \conf{reentrain} is configured with \conf{tau} ($> 0$) and \conf{depth} ($[d_1, d_2]$, $0 \le d_1 < d_2$,
+requiring \conf{surface\_outcome: to\_surfaced}), \fn{Buoyancy} registers the \code{post\_step} kernel
+\fn{reentrain}, writes \code{status.proposal}, and declares \fn{proposals() = ((1, 0),)} (\code{ALIVE} /
+\code{NONE}). On each step, after periodic folding and the beaching hook, \fn{reentrain} draws one uniform pair
+$(u_1, u_2)$ from \fn{ops.rng\_uniform\_pair} keyed by global step $g$ and stream \code{"entrain": 1}
+(\fn{comp\_code(0, 1, 32)} $= 65568$), tests positive ownership against the \emph{step-start} status and
+reason, and clips the re-entry interval to the end-of-step column $[z_{\text{top}}, z_{\text{bot}}]$:
+\begin{align}
+  \text{owned} &= (s_0 = 6) \;\land\; (r_0 = 3), \qquad
+  p = 1 - \exp\!\left(-\frac{\lvert\dt\rvert}{\tau}\right), \label{eq:mod-buoy-entrain-p}\\
+  d_1' &= \operatorname{clip}(d_1, z_{\text{top}}, z_{\text{bot}}), \qquad
+  d_2' = \operatorname{clip}(d_2, d_1', z_{\text{bot}}), \qquad
+  z_{\text{new}} = d_1' + (d_2' - d_1')\,u_2. \label{eq:mod-buoy-entrain-z}
+\end{align}
+Where $\text{owned} \land (u_1 < p)$ holds, the kernel proposes $(\code{ALIVE}, \code{NONE}, z_{\text{new}})$;
+otherwise it returns \code{NO\_CHANGE} \citep{nordam2019numerical,nordam2023comparison}. Clipping to
+$[z_{\text{top}}, z_{\text{bot}}]$ guarantees that re-entrained particles always re-enter the wet column
+(landing at $z_{\text{bot}}$ if the column is shallower than $d_1$). Because \code{owned} inspects the
+step-start state, a particle that surfaces during step $g$ remains \code{SURFACED} for at least that step end,
+yielding a geometric mean residence of $1/p \approx \tau/\lvert\dt\rvert + \tfrac{1}{2}$ step ends (and a
+relative slick-residence bias of order $\lvert\dt\rvert/(2\tau)$ when $N_{\text{sub}} = 1$, or
+$(\tfrac{1}{2} + \bar{\theta})\lvert\dt\rvert/\tau$ when surfacing occurs part-way through sub-stepped
+columns, so $\lvert\dt\rvert \ll \tau$ should be maintained). If a \code{SURFACED} particle beaches during the
+same step, \code{BEACHED} (rank~4) outranks \code{ALIVE} (rank~1) in \fn{resolve\_state} and suppresses
+re-entrainment.
+
+\subsection{Preflight guards, attributes, and validation}\label{sec:mod-buoy-val}
+
+In \fn{Buoyancy.preflight}, the module checks all particle speeds $w_i$ (computing them over the full release
+via \fn{w\_sink\_values}) and warns if any $\lvert w_i\rvert > \SI{0.1}{\metre\per\second}$
+(\fn{FAST\_W\_SINK}). Whenever $w_{\max} = \max_i\lvert w_i\rvert > 0$ and the whole-column
+$\Delta z_{\min} = \text{context.dz\_min}(z_{\text{top}}, \max(\text{depth}))$ is finite, preflight forms the
+layer-crossing timescale $b = c_w\,\Delta z_{\min} / w_{\max}$ with $c_w = \conf{guard.layer\_fraction}$
+(default $0.5$, in $(0, 1]$), plus per-particle bounds $c_w\,\Delta z_{\min}/\lvert w_i\rvert$ for
+non-constant sources, and emits:
+\begin{itemize}[leftmargin=1.5em]
+  \item an \fn{OuterGuard("layer crossing", b, ...)} in every run (warning if $\lvert\dt\rvert > b$, since
+    splitting across horizontal shear in \fn{step\_fn} is governed by the outer step); and
+  \item a warn-only \fn{SubstepGuard("layer crossing", b, "warn", ...)} when \code{context.az\_enabled} is
+    true (so \conf{buoyancy} alone keeps $N_{\text{sub}} = 1$ unless \conf{az\_dt\_sub\_max} or another module
+    raises it).
+\end{itemize}
+Global trajectory metadata records eight shard-invariant attributes prefixed with \code{buoyancy\_}: the
+outcomes (\code{surface\_outcome}, \code{bed\_outcome}), the velocity source and parameters
+(\code{w\_sink\_source}, \code{w\_sink\_params}), the sub-step settings (\code{n\_sub}, \code{dt\_sub\_s}),
+and the guard quantities (\code{dz\_min\_m} and \code{guard\_layer\_fraction}). With re-entrainment enabled,
+the writer also records \code{reentrain\_tau\_s} and \code{reentrain\_depth\_m}.
+
+The module is verified across four test suites. Unit and configuration coverage lives in
+\srcfile{tests/test\_buoyancy\_module.py}; default-tier configured 1-column runs (forward/backward return of
+10\,000 particles with $A_z$ off, moving-$\eta$ FESOM-C sigma columns, replay to \SI{e-12}{\metre} against an
+independent plain-Python reference, sharding and \code{--stop-every} resume bit-identity, and statistics) live
+in \srcfile{tests/test\_buoyancy\_runs.py} and \srcfile{tests/test\_buoyancy\_reentrain.py} (which also checks
+the exact mean slick residence $1/p = 6.5139$ step ends over more than 200\,000 surfacings). Statistical
+validation against analytic and Eulerian finite-volume solutions resides in the slow-tier suite
+\srcfile{tests/test\_buoyancy\_validation.py}:
+\begin{enumerate}[leftmargin=1.5em]
+  \item \emph{Well-mixed column} (\citet{visser1997random} decaying $A_z(d) = 10^{-3} +
+    6\times10^{-3}\,d\,e^{-0.5 d}$ on $[0, 10]\,\si{\metre}$, $w_{\text{sink}} = 0$, 50\,000 particles):
+    uniform 1-m bins at $\dt = \SI{5}{\second}$ and at $\dt = \SI{30}{\second}$ with $N_{\text{sub}} = 6$,
+    plus a negative control at $\dt = \SI{30}{\second}$, $N_{\text{sub}} = 1$ that fails as required.
+  \item \emph{Closed-column equilibrium} (\citet{sundby1983eggs} analytic $C \propto \exp(w z/A_z)$ on
+    $[0, 10]\,\si{\metre}$, 100\,000 particles): both forward (mean \SI{6.56518}{\metre}, bottom 10\% fraction
+    $0.20964$) and backward mirror image (mean \SI{3.43482}{\metre}, top 10\% fraction $0.20964$).
+  \item \emph{Rising cod eggs, settling microplastics, and surfacing/re-entering oil droplets}
+    (\citet{nordam2023comparison} Table~1 cases~1--3 with their Eq.~17 $A_z$ profile on $[0, 50]\,\si{\metre}$,
+    40\,000 particles each): suspended/submerged fractions, mean depths, and upper-5-m fractions at 3, 6, and
+    12~h compared against velocity-class finite-volume solutions with bed and surface-slick compartments.
+  \item \emph{Mixed-layer residence} (\citet{visser1997random} Figs.~5--6, 40\,000 particles, $w_{\text{sink}} =
+    \SI{e-3}{\metre\per\second}$): upper-5-m fraction every 12~min over 6~h for decaying and uniform $A_z$
+    profiles against finite-volume solutions.
+  \item \emph{Sigma-column equilibrium} (FESOM-C column with $d = \SI{20}{\metre}$, $\eta = \SI{1.5}{\metre}$,
+    $z_{0b,\min} = \SI{0.1}{\metre}$, effective depth $L = \SI{21.4}{\metre}$, 100\,000 particles): analytic
+    \citet{sundby1983eggs} mean (\SI{16.7004}{\metre}) and bottom-decile fraction ($0.35308$), distinguishing
+    the true sigma bed $H_p - z_{0b,\min}$ from $H_p$.
+\end{enumerate}
+
+\codeanchor{\fn{Buoyancy}, \fn{MODULE\_ID}, \fn{init\_w\_constant}, \fn{init\_w\_column}, \fn{init\_w\_uniform},
+\fn{init\_w\_normal}, \fn{init\_w\_lognormal}, \fn{w\_term}, \fn{reentrain}, \fn{w\_sink\_values}
+(\srcfile{modules/buoyancy.py}); validation suites \srcfile{tests/test\_buoyancy\_module.py},
+\srcfile{tests/test\_buoyancy\_runs.py}, \srcfile{tests/test\_buoyancy\_reentrain.py},
+\srcfile{tests/test\_buoyancy\_validation.py}.}
+
+% =====================================================================
+\section{The Diel Vertical Migration Module}\label{sec:mod-dvm}
+
+The built-in \conf{dvm} module (\srcfile{modules/dvm.py}, \fn{DielMigration}, \code{version = "1"},
+\code{module\_id = 33}) models active diel vertical migration of zooplankton, micronekton, or phototactic
+organisms \citep{richards1996diel,cisewski2010seasonal,bianchi2016global,archibald2019modeling,bandara2021two}.
+It is completely stateless (\fn{properties() = ()}, \fn{rng\_streams() = \{\}}, no per-particle output, no
+extra restart arrays), writes only \code{velocity.vertical}, declares no boundary outcomes (leaving the core
+default \code{CLAMP\_ALIVE}, or deferring to a paired \conf{buoyancy} module), and runs on 3-D z-level and
+3-D FESOM-C sigma meshes. Because band attraction maps many starting depths onto the same edge in finite time,
+the flow is non-invertible; \fn{backward\_policy()} returns \code{BackwardPolicy.REFUSE} and backward runs are
+refused before any output.
+
+\subsection{Solar time, calendar mappings, and solar elevation}\label{sec:mod-dvm-solar}
+
+Both light-driven rules (\conf{solar\_switch} and \conf{isolume}) require the solar time argument
+$n_{\text{J2000}} = \mathrm{JD}_{\mathrm{UT}} - 2451545.0$ (days since 2000-01-01 12:00~UT) at the start of
+each vertical sub-step $k \in \{0, \dots, N_{\text{sub}}-1\}$:
+\begin{equation}\label{eq:mod-dvm-tk}
+  t_k = t_n + k\,\Delta t_{\text{sub}}\,\tdir.
+\end{equation}
+\fn{ColumnStep.step} computes the length-$N_{\text{sub}}$ array \code{n\_j2000} once per step on the host via
+\fn{days\_since\_j2000(times, units, calendar)} (\srcfile{engine/solar\_time.py}), requiring CF time units
+starting with \code{"seconds since "} and a supported calendar (\cref{tab:mod-calendars}). An epoch-less time
+axis or any unlisted calendar (such as \code{julian} or \code{none}) is refused at preflight for solar rules
+(the caller may use \conf{rule: fixed\_band}, which requires no calendar).
+
+\begin{table}[htbp]
+\centering
+\caption{Calendar mappings in \srcfile{engine/solar\_time.py} (\fn{CALENDAR\_MAPPINGS}, matched lower-case).
+All other calendars and epoch-less time axes are refused for \conf{solar\_switch} and \conf{isolume}.}
+\label{tab:mod-calendars}
+\footnotesize
+\begin{tabularx}{\linewidth}{@{}ll>{\raggedright\arraybackslash}X@{}}
+\toprule
+Calendar(s) & Mapping & Exact conversion to seconds $S$ since 2000-01-01 12:00~UT \\
+\midrule
+\code{standard}, \code{gregorian}, \code{proleptic\_gregorian} & \code{exact} & Direct difference $(d - d_{\text{J2000}})$ in the calendar itself (preserves pre-1582 Julian dates on \code{standard}/\code{gregorian}). \\
+\addlinespace
+\code{noleap}, \code{365\_day} & \code{labels} & Reinterprets calendar labels $(Y,M,D,h,m,s,\mu\text{s})$ directly as \code{proleptic\_gregorian} and subtracts J2000. \\
+\addlinespace
+\code{360\_day} ($N_M=360$), \code{all\_leap}, \code{366\_day} ($N_M=366$) & \code{day\_of\_year} & Maps model day-of-year $d_{\text{yr}}$ to 0-based Gregorian day offset $\lfloor (2(d_{\text{yr}}-1)N_G + N_M)/(2N_M)\rfloor$ in year $Y$ ($N_G \in \{365,366\}$), preserving UT time of day. \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+To preserve floating-point precision and handle sub-second carries across skipped model days,
+\fn{days\_since\_j2000} splits each timestamp $t = \lfloor t\rfloor + f$, decodes $\lfloor t\rfloor$ with
+\fn{cftime.num2date}, carries any $f + \text{microsecond}/10^6 \ge 1$ by adding one second in the \emph{model}
+calendar prior to mapping for non-\code{exact} calendars, computes the integer-plus-microsecond difference $S$
+from J2000, and performs a single final division $n = (S + f) / 86400.0$. Mapping only the day of year for
+\code{360\_day} and \code{all\_leap} keeps the UT time of day intact; scaling the entire model year uniformly
+would stretch each model day by $N_G/N_M$ and drift the diurnal clock by roughly \SI{20}{\minute} per model
+day.
+
+Given $n = n_{\text{J2000}}$ and the particle's geographic position $(\lonx_o, \latx_o)$ in degrees east and
+north, \fn{sin\_solar\_elevation} (\srcfile{modules/dvm.py}) evaluates the Astronomical Almanac's
+low-precision solar formulas \citep{michalsky1988astronomical,zhang2021solar} through \fn{kelp.api.ops}
+(using the code coefficients $280.460^{\circ}$ and $23.439^{\circ}$, with angles converted to radians via
+$\pi/180$):
+\begin{align}
+  L &= 280.460^{\circ} + 0.9856474^{\circ}\,n, \qquad
+  g = 357.528^{\circ} + 0.9856003^{\circ}\,n, \label{eq:mod-dvm-Lg}\\
+  \lambda_{\odot} &= L + 1.915^{\circ}\sin g + 0.020^{\circ}\sin(2g), \qquad
+  \varepsilon = 23.439^{\circ} - 0.0000004^{\circ}\,n, \label{eq:mod-dvm-lameps}\\
+  \alpha &= \operatorname{atan2}\!\bigl(\cos\varepsilon\sin\lambda_{\odot},\,\cos\lambda_{\odot}\bigr), \qquad
+  \delta = \arcsin\!\bigl(\sin\varepsilon\sin\lambda_{\odot}\bigr), \label{eq:mod-dvm-ad}\\
+  E &= \operatorname{atan2}\!\bigl(\sin(L - \alpha),\,\cos(L - \alpha)\bigr), \qquad
+  \lambda_s = -2\pi\bigl(n - \lfloor n + \tfrac{1}{2}\rfloor\bigr) - E, \label{eq:mod-dvm-Elams}\\
+  \sin h &= \sin\latx_o\sin\delta + \cos\latx_o\cos\delta\cos(\lambda_s - \lonx_o). \label{eq:mod-dvm-sinh}
+\end{align}
+Here $L$ is the mean longitude, $g$ the mean anomaly, $\lambda_{\odot}$ the ecliptic longitude, $\varepsilon$
+the obliquity of the ecliptic, $\alpha$ the right ascension, $\delta$ the solar declination, $E \in (-\pi, \pi]$
+the equation of time as an angle, and $\lambda_s$ the east longitude of the subsolar point. No atmospheric
+refraction is included; over 1950--2050 the elevation error is below $0.03^{\circ}$ (under \SI{1.5}{\minute}
+of switch time up to $66^{\circ}$ latitude, compared against the high-precision Solar Position Algorithm of
+\citealp{reda2004solar} and negligible relative to the \SIrange{20}{38}{\minute} observational scatter in
+acoustic scattering-layer timing reported by \citealp{bianchi2016global}).
+
+On meshes configured with \conf{mesh.rotation} (\cref{ch:frame}), model coordinates differ from geographic
+longitude and latitude. Both solar kernels declare \code{KernelSpec(..., needs\_geo\_pos=True)} and read
+\code{lon\_geo} and \code{lat\_geo}. Once per step, \fn{ColumnStep.\_geo\_position} un-rotates the post-step
+horizontal coordinates via \fn{unrotate\_lonlat} (\srcfile{core/rotation.py}) using the cached Euler matrix,
+so solar elevation is always evaluated at the true geographic location. On unrotated meshes, the end-of-step
+arrays are passed directly; \conf{fixed\_band} sets \code{needs\_geo\_pos=False} and omits both \code{n\_j2000}
+and geographic arrays from its generated driver.
+
+\subsection{The three migration rules}\label{sec:mod-dvm-rules}
+
+Every rule determines a clipped target depth band $[z_t, z_b] \subseteq [z_{\text{top}}, z_{\text{bot}}]$
+and passes it to a single capped band-velocity law (\cref{sec:mod-dvm-vel}):
+\begin{enumerate}[leftmargin=1.5em]
+  \item \emph{Solar day/night switch} (\conf{rule: solar\_switch}, default; \fn{w\_solar\_switch}): compares
+    $\sin h$ against the precomputed threshold $\sin h_c$ ($h_c \in [-18^{\circ}, 10^{\circ}]$, default
+    $0^{\circ}$):
+    \begin{equation}\label{eq:mod-dvm-switch}
+      D = \bigl[\sin h > \sin h_c\bigr], \qquad
+      z_t = \operatorname{clip}\!\bigl(\operatorname{select}(D, z_t^{\text{day}}, z_t^{\text{night}}),\, z_{\text{top}},\, z_{\text{bot}}\bigr),
+    \end{equation}
+    with $z_b$ clipped identically from $(z_b^{\text{day}}, z_b^{\text{night}})$. The inequality is strict, so
+    $h = h_c$ selects the night band. Each band must satisfy $0 \le z_t \le z_b$, but \conf{day\_band} and
+    \conf{night\_band} are never compared against each other, allowing both classical DVM (deeper by day) and
+    reverse DVM (shallower by day; \citealp{bandara2021two}). The default $h_c = 0^{\circ}$ matches the
+    geometric horizon; lowering $h_c$ to nautical ($-6^{\circ}$) or astronomical ($-12^{\circ}$) twilight
+    models high-latitude migrators, where \citet{last2016moonlight} observed classical DVM continuing at
+    $79^{\circ}\,\mathrm{N}$ until early December and resuming in early January (when the noon sun reaches
+    about $-11^{\circ}$). Under continuous polar day ($\sin h > \sin h_c$ throughout) or polar night
+    ($\sin h \le \sin h_c$ throughout), particles remain in the active band with zero switches.
+  \item \emph{Isolume following} (\conf{rule: isolume}; \fn{w\_isolume}): computes clear-sky surface
+    irradiance from \citet{richards1996diel} Eq.~8 with $s = \sin h$, night fraction
+    $i_s \in [0, 1)$ (default $10^{-6}$), and horizon smoothing $\epsilon > 0$ (default $10^{-3}$),
+    \begin{equation}\label{eq:mod-dvm-tau}
+      \tau(s) = i_s + \tfrac{1}{2}(1 - i_s)\!\left(1 + s + \sqrt{\epsilon + s^2} - \sqrt{\epsilon + 1}\right),
+      \qquad I_0 = i_{\text{zen}}\,\tau(\sin h),
+    \end{equation}
+    where $i_{\text{zen}} > 0$ is the zenith clear-sky surface irradiance in the same units as $i_{\text{pref}} > 0$.
+    With constant Beer--Lambert attenuation $k_c \in [0.02, 2.0]\,\si{\per\metre}$ (default
+    \SI{0.04}{\per\metre}), deadband half-width $\delta = \conf{deadband} \ge 0$ (default \SI{0}{\metre}), and
+    migration limits $[z_{\min}, z_{\max}]$ (defaults $0$ and local bed, passed as \code{sys.float\_info.max}
+    when \conf{z\_max: null}), the target isolume depth and two-stage clipped band are
+    \begin{align}
+      z^* &= \frac{1}{k_c}\ln\!\left(\frac{\max(I_0,\, 10^{-12}\,i_{\text{pref}})}{i_{\text{pref}}}\right),
+        \label{eq:mod-dvm-zstar}\\
+      z_t &= \operatorname{clip}\!\bigl(\operatorname{clip}(z^* - \delta,\, z_{\min},\, z_{\max}),\, z_{\text{top}},\, z_{\text{bot}}\bigr), \quad
+      z_b = \operatorname{clip}\!\bigl(\operatorname{clip}(z^* + \delta,\, z_{\min},\, z_{\max}),\, z_{\text{top}},\, z_{\text{bot}}\bigr).
+        \label{eq:mod-dvm-isoband}
+    \end{align}
+    The floor $10^{-12}\,i_{\text{pref}}$ keeps the logarithm finite even if $I_0 = 0$; at night when
+    $I_0 \le i_{\text{pref}}$, $z^* \le 0$ and the clips hold the band at $z_{\min}$ (clipped to the column).
+    When the isolume moves faster than the swimming cap near sunrise or sunset, the particle lags behind $z^*$
+    and catches up later \citep{richards1996diel}.
+  \item \emph{Fixed depth band} (\conf{rule: fixed\_band}; \fn{w\_fixed\_band}): clips a constant
+    \conf{band: [z\_t, z\_b]} ($0 \le z_t \le z_b$) directly to $[z_{\text{top}}, z_{\text{bot}}]$. It needs
+    no calendar epoch and refuses \conf{dt\_switch}.
+\end{enumerate}
+
+\subsection{Band velocity law, \texorpdfstring{\texttt{GAMMA}}{GAMMA} limiter, and composition with \texorpdfstring{\texttt{buoyancy}}{buoyancy}}\label{sec:mod-dvm-vel}
+
+All three rules evaluate \fn{band\_velocity} (\srcfile{modules/dvm.py}) at the post-reflection depth
+$z_{\text{refl}}$ with maximum descent and ascent speeds $w_{\text{down}}, w_{\text{up}} \in
+[10^{-5}, 0.3]\,\si{\metre\per\second}$ (at least one required; if only one is supplied, the other equals it,
+covering observed speeds from \SIrange{0.5}{2}{\milli\metre\per\second} for small zooplankton to
+\SIrange{10}{16}{\milli\metre\per\second} in polar ADCP records and \SIrange{6.5}{7.6}{\centi\metre\per\second}
+for scattering layers; \citealp{richards1996diel,cisewski2010seasonal,bianchi2016global}):
+\begin{equation}\label{eq:mod-dvm-vel}
+  w_{\text{swim}} =
+    \operatorname{clip}\!\left(\frac{\gamma\,(z_t - z_{\text{refl}})}{\Delta t_{\text{sub}}},\, 0,\, w_{\text{down}}\right)
+    + \operatorname{clip}\!\left(\frac{\gamma\,(z_b - z_{\text{refl}})}{\Delta t_{\text{sub}}},\, -w_{\text{up}},\, 0\right),
+    \qquad \gamma = 1 - 2^{-51}.
+\end{equation}
+Above the band ($z_{\text{refl}} < z_t$), the particle descends at up to $w_{\text{down}}$; below the band
+($z_{\text{refl}} > z_b$), it ascends at up to $w_{\text{up}}$; inside the band, $w_{\text{swim}} = 0$.
+Because the target velocity is capped by the distance to the edge divided by $\Delta t_{\text{sub}}$, the
+swimmer never teleports and never overshoots even a degenerate single-depth band ($z_t = z_b$).
+
+The factor $\gamma = 1 - 2\varepsilon_{\text{mach}} = 1 - 2^{-51}$ (\fn{GAMMA}) prevents floating-point
+round-off from crossing a column boundary. Without $\gamma$, the four rounded float64 operations in
+$z + ((z_{\text{edge}} - z)/\Delta t_{\text{sub}})\,\Delta t_{\text{sub}}$ can land 1--2~ulps past
+$z_{\text{edge}}$. Whenever the band is clipped onto $z_{\text{top}}$ or $z_{\text{bot}}$ (for example, a
+shallow-water day band collapsing to $[z_{\text{bot}}, z_{\text{bot}}]$, or a night isolume at $z_{\text{top}}
+= 0$), the strict boundary test \cref{eq:mod-col-bc} would then fire an absorbing outcome of a paired
+\conf{buoyancy} module on a neutrally buoyant migrator. With $\gamma = 1 - 2^{-51}$, the rounded update stops
+strictly on the interior side of $z_{\text{edge}}$ (within a few ulps) and triggers zero spurious crossings.
+
+When \conf{dvm} and \conf{buoyancy} run together, the column driver sums their terms in each sub-step,
+$w_{\text{col}} = w_{\text{sink}}\,\tdir + w_{\text{swim}}(z_{\text{refl}})$ (float64 binary addition is
+bit-for-bit commutative, so module ordering does not alter the bits). Because the limiter acts on
+$w_{\text{swim}}$ alone, three physical regimes emerge cleanly: (1) for $\lvert w_{\text{sink}}\rvert <
+w_{\text{up}}$ (or $w_{\text{down}}$) on an interior band, the swimmer holds a steady offset
+$w_{\text{sink}}\,\Delta t_{\text{sub}}$ beyond the edge toward which buoyancy pulls it (vanishing as
+$\Delta t_{\text{sub}} \to 0$); (2) for $\lvert w_{\text{sink}}\rvert$ exceeding the cap, the swimmer cannot
+hold the band and drifts away at $w_{\text{sink}} - w_{\text{up}}$; and (3) on a band clipped to the surface
+or bed, nonzero buoyancy carries the particle strictly across the boundary so that \conf{buoyancy}'s
+\code{to\_surfaced} or \code{to\_settled} outcome still fires as expected.
+
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}[scale=0.95]
+  % Top panel: solar elevation h(t)
+  \begin{scope}[yshift=3.4cm]
+    \draw[-{Stealth[length=4pt]},gray!70!black] (0,0) -- (11.2,0) node[right,font=\footnotesize]{UT (h)};
+    \draw[-{Stealth[length=4pt]},gray!70!black] (0,-1.05) -- (0,1.45) node[above,font=\footnotesize]{$h(t)$};
+    \draw[dashed,kelp!80!black,line width=0.8pt] (0,0.0) -- (10.8,0.0);
+    \node[font=\scriptsize,kelp!80!black,right] at (10.8,0.22) {$h_c = 0^{\circ}$};
+    % Sinusoid approximating 60N May solar elevation: crosses 0 at x=1.7 and x=8.7
+    \draw[lagblue,line width=1.1pt,domain=0:10.8,samples=80]
+      plot (\x, {0.2 + 0.95*cos(deg((\x - 5.2)*pi/5.4))});
+    % Switch markers
+    \draw[dotted,gray!70] (1.92,-1.0) -- (1.92,0.0);
+    \draw[dotted,gray!70] (8.48,-1.0) -- (8.48,0.0);
+    \node[circle,fill=kelp,inner sep=1.6pt] at (1.92,0) {};
+    \node[circle,fill=kelp,inner sep=1.6pt] at (8.48,0) {};
+    \node[font=\scriptsize,above left] at (1.92,0.05) {sunrise};
+    \node[font=\scriptsize,above right] at (8.48,0.05) {sunset};
+    \node[font=\scriptsize,lagblue!80!black] at (5.2,1.32) {day ($D=1$)};
+    \node[font=\scriptsize,gray!70!black] at (0.9,-0.85) {night ($D=0$)};
+    \node[font=\scriptsize,gray!70!black] at (9.8,-0.85) {night ($D=0$)};
+  \end{scope}
+
+  % Bottom panel: depth bands and trajectory
+  \begin{scope}
+    \fill[lagblue!4] (0,0) rectangle (10.8,-4.0);
+    % Night band shading
+    \fill[lagblue!15] (0,0) rectangle (1.92,-0.85);
+    \fill[lagblue!15] (8.48,0) rectangle (10.8,-0.85);
+    % Day band shading
+    \fill[lagelem!15] (1.92,-2.2) rectangle (8.48,-3.1);
+    % Axes & boundaries
+    \draw[interface,line width=1.0pt,lagblue!75!black] (0,0) -- (10.8,0)
+      node[right,font=\footnotesize,black]{$z_{\text{top}}=0$};
+    \draw[interface,line width=1.0pt,lagelem!80!black] (0,-4.0) -- (10.8,-4.0)
+      node[right,font=\footnotesize,black]{$z_{\text{bot}}$};
+    \draw[-{Stealth[length=4pt]},gray!70!black] (0,0) -- (0,-4.3)
+      node[below,font=\footnotesize]{$z$ (down $+$)};
+    % Vertical switch lines
+    \draw[dotted,gray!70] (1.92,0) -- (1.92,-4.0);
+    \draw[dotted,gray!70] (8.48,0) -- (8.48,-4.0);
+
+    % Band labels
+    \node[font=\scriptsize,lagblue!80!black] at (0.96,-0.42) {\conf{night\_band}};
+    \node[font=\scriptsize,lagblue!80!black] at (9.65,-0.42) {\conf{night\_band}};
+    \node[font=\scriptsize,lagelem!80!black] at (5.2,-2.65) {\conf{day\_band} $[z_t^{\text{day}}, z_b^{\text{day}}]$};
+
+    % Solar_switch particle trajectory (capped descent at w_down, holds z_t^day, capped ascent at w_up)
+    \draw[kelp,line width=1.3pt]
+      (0,-0.42) -- (1.92,-0.42) -- (3.15,-2.2) -- (8.48,-2.2) -- (9.55,-0.85) -- (10.8,-0.85);
+    \node[drifter,scale=0.7] at (3.15,-2.2) {};
+    \node[drifter,scale=0.7] at (9.55,-0.85) {};
+    \node[font=\scriptsize,kelp!80!black,right] at (2.55,-1.35) {slope $w_{\text{down}}$};
+    \node[font=\scriptsize,kelp!80!black,left] at (9.1,-1.55) {slope $-w_{\text{up}}$};
+
+    % Isolume curve z*(t) (dashed green)
+    \draw[laggreen!75!black,line width=1.0pt,dashed,domain=1.55:8.85,samples=60]
+      plot (\x, {-3.45*sin(deg((\x - 1.55)*pi/7.3))});
+    \draw[laggreen!75!black,line width=1.0pt,dashed] (0,-0.04) -- (1.55,-0.04);
+    \draw[laggreen!75!black,line width=1.0pt,dashed] (8.85,-0.04) -- (10.8,-0.04);
+    \node[font=\scriptsize,laggreen!70!black] at (5.2,-3.65) {isolume $z^*(t)$ (dashed)};
+
+    % Time ticks
+    \foreach \x/\lbl in {0/0, 2.7/6, 5.4/12, 8.1/18, 10.8/24} {
+      \draw (\x,-4.0) -- (\x,-4.12) node[below,font=\scriptsize]{\lbl};
+    }
+  \end{scope}
+\end{tikzpicture}
+\caption[Diel vertical migration over one 24-hour cycle]{Diel vertical migration over one 24-hour cycle (\srcfile{modules/dvm.py}). Top: solar elevation $h(t)$
+crossing the threshold $h_c$ at sunrise and sunset. Bottom: under \conf{solar\_switch} (red solid curve), a
+particle descends at the capped speed $w_{\text{down}}$ after sunrise, stops on $z_t^{\text{day}}$ without
+overshoot (stars), and ascends at $w_{\text{up}}$ after sunset to $z_b^{\text{night}}$; under \conf{isolume}
+(green dashed curve), the target depth $z^*(t)$ tracks the preferred clear-sky irradiance continuously.}
+\label{fig:mod-dvm-cycle}
+\end{figure}
+
+\subsection{Preflight guards, refusals, deferred light sources, and validation}\label{sec:mod-dvm-val}
+
+In \fn{DielMigration.preflight}, the module computes the mesh-wide $\Delta z_{\min}$ over the entire wet
+column $[z_{\text{top}}, \max(\text{depth})]$ (shard-invariant) and $w_{\max} = \max(w_{\text{down}},
+w_{\text{up}})$, and emits \emph{setting} sub-step guards that raise $N_{\text{sub}}$ via \cref{eq:mod-nsub}
+even when $A_z$ is off:
+\begin{itemize}[leftmargin=1.5em]
+  \item a \code{"set"} \fn{SubstepGuard} named \code{"layer crossing"} (bound $0.5\,\Delta z_{\min}/w_{\max}$)
+    and a matching \fn{OuterGuard} (\code{"layer crossing per step"}) whenever $\Delta z_{\min}$ is finite; and
+  \item a \code{"set"} \fn{SubstepGuard} named \code{"switch timing"} (bound \conf{dt\_switch} $\ge
+    \SI{1}{\second}$, default \SI{600}{\second}) for \conf{solar\_switch} and \conf{isolume} (omitted and
+    refused on \conf{fixed\_band}).
+\end{itemize}
+Parse-time refusals catch unknown or cross-rule keys, out-of-range speeds, thresholds, bands ($z_t > z_b$ or
+$z_t < 0$), and $z_{\max} < z_{\min}$, and explicitly refuse the deferred forcing-field light options
+\conf{light.source: swr}, \conf{light.source: par0}, and \conf{attenuation.kind: chl} as not implemented in
+this version. Global attributes record \code{dvm\_rule}, \code{dvm\_n\_sub}, plus \code{dvm\_h\_c\_deg}
+(\conf{solar\_switch}), \code{dvm\_light\_source} and \code{dvm\_attenuation} (\conf{isolume}), and
+\code{dvm\_calendar\_mapping} (both solar rules).
+
+Six test files verify the implementation:
+\begin{itemize}[leftmargin=1.5em]
+  \item \srcfile{tests/test\_solar\_time.py} checks host \fn{days\_since\_j2000} bit-identity from 1958 to
+    2049, leap years, sub-second carries, and all calendar mappings.
+  \item \srcfile{tests/test\_column\_solar\_inputs.py} checks \fn{needs\_geo\_pos}, rotated-frame un-rotation,
+    conditional driver rendering, and SHA-256 byte-identity of non-solar drivers.
+  \item \srcfile{tests/test\_dvm\_module.py} verifies \fn{sin\_solar\_elevation} to $10^{-12}$ at seven check
+    points, the winter switching calendar at $79^{\circ}\,\mathrm{N}$, 200\,000-trial boundary non-crossing
+    with $\gamma$, and preflight \code{"set"} guards.
+  \item \srcfile{tests/test\_dvm\_runs.py} compares configured runs against exact event solutions for 72-h
+    \conf{solar\_switch}, polar day and night, \citet{richards1996diel} Table~I isolume chase-and-catch times,
+    asymmetric speeds, shallow z-level and sigma clipping, reverse migration, and paired \conf{buoyancy} runs.
+  \item \srcfile{tests/test\_dvm\_invariance.py} verifies \code{--stop-every} resume across sunrise, 2-shard
+    merge, rotated-frame equivalence to \SI{e-6}{\metre}, thread-count invariance, calendar variants, and
+    cycling clocks.
+  \item \srcfile{tests/test\_dvm\_validation.py} (slow tier) compares 20\,000 migrating particles over 36~h
+    with $A_z = \SI{e-2}{\square\metre\per\second}$ against a Richardson-extrapolated Eulerian finite-volume
+    advection--diffusion solution at local noon and midnight (active-band fractions $0.8333 \pm 0.0145$,
+    $0.8700 \pm 0.0135$, and $0.8333 \pm 0.0145$).
+\end{itemize}
+
+\codeanchor{\fn{DielMigration}, \fn{MODULE\_ID}, \fn{GAMMA}, \fn{sin\_solar\_elevation}, \fn{band\_velocity},
+\fn{richards\_tau}, \fn{isolume\_band}, \fn{w\_solar\_switch}, \fn{w\_isolume}, \fn{w\_fixed\_band}
+(\srcfile{modules/dvm.py}); \fn{CALENDAR\_MAPPINGS}, \fn{calendar\_mapping}, \fn{days\_since\_j2000}
+(\srcfile{engine/solar\_time.py}); validation suites \srcfile{tests/test\_solar\_time.py},
+\srcfile{tests/test\_column\_solar\_inputs.py}, \srcfile{tests/test\_dvm\_module.py},
+\srcfile{tests/test\_dvm\_runs.py}, \srcfile{tests/test\_dvm\_invariance.py},
+\srcfile{tests/test\_dvm\_validation.py}.}
+
+% =====================================================================
+\section{Limits of This Version}\label{sec:mod-limits}
+
+Several parts of the physics-module design are deliberately deferred from this version and enforced by explicit
+startup refusals rather than silent fallbacks:
+\begin{itemize}[leftmargin=1.5em]
+  \item \emph{Undriven hooks and module forcing fields.} Only \code{init\_particles}, \code{vertical\_velocity},
+    and \code{post\_step} are driven; kernels on \code{update\_state}, \code{velocity\_add},
+    \code{velocity\_lock}, \code{base\_velocity}, and \code{post\_resolve} are refused. Module forcing-field
+    declarations (\fn{Module.required\_fields}) must be empty. \code{post\_step} kernels are restricted to 3-D
+    runs, and \code{KernelSpec.needs\_geo\_pos} is restricted to \code{vertical\_velocity} kernels.
+  \item \emph{Excluded solver paths.} Physics modules cannot run with the adaptive \conf{rk45} integrator or
+    with 3-D NEMO C-grid runs (\cref{tab:mod-capabilities}). On 3-D FESOM-C sigma meshes, only \conf{buoyancy}
+    and \conf{dvm} are allowed, and spatially varying vertical diffusivity (\conf{numerics.diffusion.var\_az})
+    remains restricted to FESOM2 z-level meshes.
+  \item \emph{Deferred DVM light and attenuation inputs.} For \conf{modules.dvm} under \conf{rule: isolume},
+    forcing-field light sources (\conf{light.source} set to \code{swr} or \code{par0}) and chlorophyll-based
+    attenuation (\conf{attenuation.kind} set to \code{chl}) are refused. The clear-sky \conf{solar} source
+    omits cloud cover, sea-ice shading, atmospheric refraction, and twilight irradiance physics.
+  \item \emph{Written integer properties, reserved reasons, and expiry.} Only \code{float64} and
+    \code{float32} module properties may set \code{to\_write=True}; integer properties must set
+    \code{to\_write=False}. \fn{StatusReason} codes 5--10 are reserved and cannot be proposed, and
+    \code{SETTLED} and \code{RETIRED} particles never expire under \conf{time.max\_age\_days}.
+  \item \emph{Observer protocol and statistics coverage.} The \fn{Observer} protocol in \srcfile{api/module.py}
+    is documented for future extensions and not yet called by the writer or statistics. Six in-run statistics
+    item types (\code{field\_events}, \code{field\_excursions}, \code{regions}, \code{age\_moments},
+    \code{along\_path}, and \code{pair\_separation}) are refused whenever a run's modules declare any status in
+    6--8, and \code{sums} aggregates \code{ALIVE} particles only.
+\end{itemize}

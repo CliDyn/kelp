@@ -55,17 +55,19 @@ def _runnable(tmp_path, name, modules, *, sample_vars=None):
 
 
 def _assert_refused(cfg, run_dir, want):
-    """``load_config``, ``kelp info`` and ``kelp run`` refuse ``cfg`` with exactly ``want``,
-    and the run folder holds nothing new."""
+    """``load_config``, ``kelp info`` and ``kelp run`` refuse ``cfg`` with exactly ``want``
+    (``kelp info`` as one error line, exit status 1), and the run folder holds nothing
+    new."""
     from kelp.cli.main import main
+    from tests._info_refusal import info_error
     before = sorted(p.name for p in run_dir.iterdir())
     with pytest.raises(ValueError) as exc:
         load_config(str(cfg))
     assert str(exc.value) == want
-    for command in ("info", "run"):
-        with pytest.raises(ValueError) as exc:
-            main([command, str(cfg)])
-        assert str(exc.value) == want, command
+    assert info_error(cfg) == want
+    with pytest.raises(ValueError) as exc:
+        main(["run", str(cfg)])
+    assert str(exc.value) == want
     assert sorted(p.name for p in run_dir.iterdir()) == before
 
 

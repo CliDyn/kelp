@@ -221,15 +221,20 @@ The first matching row decides.
 time. Every step does the same things in order: release the particles whose
 delayed-release step has come (`activate_released`: NOT_RELEASED → ALIVE;
 in a run whose modules have `init_particles` kernels, the init pass then sets
-the new particles' properties), retire the particles whose maximum age is reached (`expire_aged`: ALIVE or
+the new particles' properties — in resume mode this activation runs right after
+the forcing-exhaustion check so a step without forcing does not alter the
+state), get the velocity for this moment, keep the pre-step state (`prev_state`)
+and retire the particles whose maximum age is reached (`expire_aged`: ALIVE or
 SURFACED, or BEACHED when resuspension is possible, → EXPIRED; only with
-`time.max_age_days`, after the pre-step state is kept and before the
-integrator, so an expired particle does not move in that step), get
-the velocity for this moment, move the particles, run the vertical column
-step (only when it runs, see below), fold them back into the
-periodic window (when configured), optionally apply the beaching rules, hand
-the step to the in-run statistics (when configured), and — on output steps —
-sample any requested scalar fields and append the snapshot to the writer
+`time.max_age_days`, after `prev_state` is kept and before the integrator, so
+an expired particle does not move in that step), move the particles, run the
+vertical column step (only when it runs, see below), fold them back into the
+periodic window (when configured), optionally apply the beaching rules, run any
+`post_step` module kernels (`PostStep.step`), settle all status proposals via
+the status resolver (`resolve_state`), advance the simulation clock (`sim_time`
+in temporal-interpolation mode), hand the step to the in-run statistics (when
+configured), and — on output steps — sample any requested scalar fields and
+append the snapshot to the writer
 (still-dormant particles, and expired particles after their last record,
 written as NaN positions, `mask_dormant_for_record` with `expired_hidden`;
 velocities of particles that did not move with them through the whole
@@ -298,19 +303,21 @@ in-window positions. The mesh must carry a ghost band past the window (the fold
 adds no seam connectivity); in-window particles are bitwise untouched, and the
 feature off is byte-identical. See `configuration.md`.
 
-**Beaching hook.** If beaching is enabled, a post-step hook
-(`_apply_beaching_hook`) runs after the integrator and before the time clock
-advances. It may turn particles that contacted the coast or shallow water into
-BEACHED, and may release previously beached particles back to ALIVE. When
-beaching is disabled the hook is skipped entirely and the path is unchanged.
-See `beaching.md`. Immediately after the beaching hook (and before the clock
-advances and `stats.update`), every step passes the state through the status
+**Beaching hook, `post_step` kernels, and status resolution.** If beaching is
+enabled, a post-step hook (`_apply_beaching_hook`) runs after the integrator
+and periodic fold and before the time clock advances. It may turn particles
+that contacted the coast or shallow water into BEACHED, and may release
+previously beached particles back to ALIVE. When beaching is disabled the hook
+is skipped entirely and the path is unchanged. See `beaching.md`. Immediately
+after the beaching hook, any `post_step` kernels of configured 3-D physics
+modules run on the folded end-of-step state (`kelp.engine.column.PostStep`;
+buoyancy re-entrainment is one), appending their proposals to the column step's
+proposal when it ran. Every step then passes the state through the status
 resolver (`resolve_state` in `src/kelp/engine/status.py`) with the beaching
-outcome as its base and the column step's proposals, when it ran, then the
-proposals of the modules' `post_step` kernels (`kelp.engine.column.PostStep`,
-which runs after the beaching hook on the end-of-step state; buoyancy
-re-entrainment is one); without them the resolver returns the state unchanged (the resolution rules and declared codes
-are documented in `docs/dev/engine.md`).
+outcome as its base and those proposals, before the simulation clock advances
+and `stats.update` runs; without proposals the resolver returns the state
+unchanged (the resolution rules and declared codes are documented in
+`docs/dev/engine.md`).
 
 **In-run statistics.** With a `statistics:` section the loop keeps the state
 of each step before the integrator (after the delayed releases of that step,
@@ -350,14 +357,17 @@ sequenceDiagram
     participant P as _sample_record_fields
     participant W as TrajectoryWriter
     loop each step
-        L->>L: activate_released (delayed release)
-        L->>L: expire_aged (time.max_age_days only)
-        L->>V: velocity for this time
+        L->>L: _activate_and_init (delayed release + init_particles; deferred after forcing check in resume mode)
+        L->>V: velocity for this time (break if forcing exhausted)
         V-->>L: VelocityField or LazyLerpField (+vel_next, dt_to_next)
+        L->>L: capture prev_state, then expire_aged (time.max_age_days only)
         L->>S: step(state, vel, mesh, dt, time_dir, ...)
         S-->>L: new ParticleState (interp → integrate → diffusion kick)
         opt vertical column step (3-D runs with physics modules)
             L->>L: ColumnStep.step (A_z kick, vertical_velocity terms, boundary outcomes)
+        end
+        opt periodic fold (numerics.periodic_lon / periodic_lat)
+            L->>L: _apply_periodic_wrap
         end
         L->>B: beaching hook (if enabled)
         B-->>L: state, wet_streak (stored in state.extras via with_extras)
@@ -365,6 +375,7 @@ sequenceDiagram
             L->>L: PostStep.step (status proposals, e.g. re-entrainment)
         end
         L->>L: resolve_state (status changes after the hook)
+        L->>L: advance sim_time clock (temporal_interp mode)
         opt statistics section
             L->>L: stats.update(state before, state after, global step[, fields])
         end

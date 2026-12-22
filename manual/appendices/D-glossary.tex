@@ -44,7 +44,8 @@
 \item[Counter-based RNG] A stateless random-number generator in which each draw is a hash of
   an integer key, giving results independent of thread count and reproducible across restarts.
 \item[Beaching] The optional stranding of particles in shallow or coastal water, with an
-  optional resuspension; the only reversible non-alive status.
+  optional resuspension; a reversible non-alive status (in runs with physics modules, \code{SURFACED} and
+  \code{SETTLED} may also return to \code{ALIVE} through status proposals).
 \item[\code{time\_dir}] The integration-direction factor ($+1$ forward, $-1$ backward),
   folded into the interpolated velocity so the step size stays positive.
 \item[Drifter / particle] A passive Lagrangian tracer advected by the flow; ``drifter'' is
@@ -123,7 +124,8 @@
 \item[Trajectory sample] The hash subset of particles whose trajectories a run with statistics still writes
   (\conf{trajectories: \{sample: p, seed: s\}}); unlike \conf{every\_nth} it does not depend on the layout of the
   seed file (\cref{sec:stats-traj}).
-\item[End record] The per-particle outcome standing at the end of a store --- none, beached or outside, with its
+\item[End record] The per-particle outcome standing at the end of a store --- none, beached or outside (plus
+  expired with \conf{time.max\_age\_days}, and settled or retired where declared by physics modules), with its
   step end, reason and position, and the number of resuspensions --- kept in \code{tables/\_set} with
   \conf{statistics.end\_record} (\cref{sec:stats-end-record}).
 \item[Particle budget] The count of every particle of the run by its status at sampled step ends, in a
@@ -136,7 +138,7 @@
   \code{contact\_entries} counts the episodes (\cref{sec:stats-along-path}).
 \item[Positions at ages] The table of a \code{snapshots} item with \conf{per\_particle: true}: the position and
   status of every particle at each of the item's ages (\cref{sec:stats-positions}).
-\item[Seed lattice] The declared layout of the seed rows as a grid of rows and columns (and levels),
+\item[Seed lattice] The declared layout of the seed rows as a grid of rows and columns (and levels) given by
   \conf{statistics.seed\_grid}, from which the flow-map gradient is formed (\cref{sec:stats-positions}).
 \item[FTLE] The finite-time Lyapunov exponent: the logarithmic rate of the largest stretching of a small patch of
   water over a finite time, $\ln\sqrt{\mu_{\max}}/|\tau|$; its ridges indicate attracting or repelling material
@@ -146,4 +148,54 @@
   follow-up after it.
 \item[Agent skill] A packaged set of instructions, reference files and check scripts that a coding agent
   loads to carry out one kind of task on the engine (\cref{ch:skills}).
+\item[Physics module (module)] A plug-in component written against the \code{kelp.api.Module} structural
+  protocol and configured under \conf{modules}; declares its per-particle properties, resource reads and
+  writes, random streams, backward policy, boundary outcomes, status proposals and hook kernels. Built-in
+  modules are \code{buoyancy} and \code{dvm} (\cref{ch:modules,sec:mod-layer}).
+\item[Hook] A named stage of the tracking loop where physics-module kernels execute. Three hooks are driven
+  in this version: \code{init\_particles} (once at particle release), \code{vertical\_velocity} (inside each
+  sub-step of the vertical column step), and \code{post\_step} (in three-dimensional runs after the periodic
+  fold and beaching hook, before status resolution; \cref{sec:mod-layer}).
+\item[Kernel] A plain scalar Python function written with \code{kelp.api.ops} (no Numba decorators, no control
+  flow on values, no allocation) declared in a module's \fn{KernelSpec}; compiled into a generated driver
+  under its in-memory fingerprint (\cref{sec:mod-layer,sec:mod-drivers}).
+\item[Column step (vertical column step)] The sub-stepped vertical stage (\fn{ColumnStep}) that runs in
+  three-dimensional runs after the deterministic step and before the periodic fold whenever configured modules
+  activate it and supply work; combines the vertical $A_z$ diffusion kick, summed \code{vertical\_velocity}
+  module terms, and surface/bed boundary outcomes (\cref{sec:mod-column}).
+\item[Sub-step] One of the $N_{\mathrm{sub}}$ equal subdivisions of length
+  $\dt_{\mathrm{sub}} = \dt_{\text{step}}/N_{\mathrm{sub}}$ inside the vertical column step, with $N_{\mathrm{sub}}$
+  chosen at preflight from \conf{az\_dt\_sub\_max} and the modules' \code{"set"} guards (\cref{sec:mod-column}).
+\item[Guard] A preflight time-step diagnostic returned by a physics module (\fn{SubstepGuard} with action
+  \code{"set"} or \code{"warn"} on $\dt_{\mathrm{sub}}$, or warn-only \fn{OuterGuard} on $|\dt|$) or by the
+  core $A_z$ curvature check, enforcing $N_{\mathrm{sub}}$ or warning before any output is written
+  (\cref{sec:mod-column}).
+\item[Generated driver] A Python module (\code{kelp\_gen\_drv\_<32 hex>.py}) rendered by
+  \srcfile{backends/numba/driver\_gen.py} and \srcfile{hook\_drivers.py} to call a run's physics-module
+  kernels in a compiled Numba loop, named by a SHA-256 fingerprint of the in-memory code and values Numba
+  compiles and written beside the run in \code{kelp\_generated/} (\cref{sec:mod-drivers}).
+\item[\code{SURFACED}] Module particle status (code~6), declared when a module states an absorbing surface
+  outcome (such as \code{to\_surfaced}) or proposal; drifts horizontally at $\depx=0$, wraps across periodic
+  windows, samples scalars, remains eligible to beach and expire, and keeps finite \code{vel\_u}/\code{vel\_v}
+  with \code{vel\_w} masked to missing (\cref{sec:life-status,sec:mod-statuses}).
+\item[\code{SETTLED}] Module particle status (code~7), declared when a module states an absorbing bed outcome
+  (such as \code{to\_settled}) or proposal; holds a particle immobile on the bed (tracking the moving
+  end-of-step bed depth on sigma meshes) and may become mobile again if a module proposes it
+  (\cref{sec:life-status,sec:mod-statuses}).
+\item[\code{RETIRED}] Module particle status (code~8), declared when a module states \code{to\_retired} or a
+  retirement proposal; terminal like \code{OUTSIDE} and \code{EXPIRED}, permanently halting the particle and
+  ignoring all subsequent proposals (\cref{sec:life-status,sec:mod-statuses}).
+\item[Isolume] The depth $z^\ast$ at which downwelling irradiance equals a preferred irradiance threshold
+  $I_{\mathrm{pref}}$; tracked in \code{modules.dvm} under \code{rule: isolume} using clear-sky solar
+  irradiance and constant diffuse attenuation (\cref{sec:mod-dvm}).
+\item[Diel vertical migration] Daily vertical swimming of marine organisms between deeper daytime and
+  shallower night-time depths (or the reverse), modelled in three-dimensional forward runs by the built-in
+  \code{modules.dvm} module (\cref{sec:mod-dvm}).
+\item[Solar elevation] The angle $h$ of the Sun above the geometric horizon at a particle's geographic
+  longitude and latitude and solar time, computed in \code{modules.dvm} from the Astronomical Almanac
+  low-precision formulae to drive \code{solar\_switch} and \code{isolume} (\cref{sec:mod-dvm}).
+\item[J2000] The standard astronomical epoch \code{2000-01-01 12:00 UT} (Julian Date \num{2451545.0}); the
+  host solar-time input \code{n\_j2000} supplies $\mathrm{JD}(\mathrm{UT}) - \num{2451545.0}$ (days since
+  J2000) for each column sub-step from the forcing time axis's epoch and calendar
+  (\cref{sec:mod-column,sec:mod-dvm}).
 \end{description}

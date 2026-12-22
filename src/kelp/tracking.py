@@ -27,7 +27,8 @@ import numpy as np
 
 from .core.config import (
     AppConfig, ModeConfig, NumericsConfig, DiffusionConfig, TimeConfig,
-    resolve_composition, resolve_n_steps, resolve_time_params, var_az_refusal,
+    diffusion_3d_refusal, resolve_composition, resolve_n_steps, resolve_time_params,
+    var_az_refusal,
 )
 from .numerics.diffusion import DiffusionStepArgs
 from .numerics.integrators import _DL_ELEMENT_UV_INTERP, get_integrator
@@ -1386,7 +1387,7 @@ def _refuse_run_options(config, reader, mesh, ds) -> None:
     """The refusals of option combinations a run makes before any output
     exists, on the loaded mesh and the opened dataset (metadata only): the
     u/v layout against ``numerics.uv_interp``, the exact C-grid options, NEMO
-    3-D off the C-grid, spatial Kh on the readers without it, the combined
+    3-D off the C-grid, spatial Kh on the readers without it and in 3-D, the combined
     diffusion drift, the periodic windows, the rk45 limits and the Az
     source.  ``run_tracking`` and ``kelp.statistics.FlowSampler`` call it."""
     # -- uv_interp x uv_layout fail-fast (pre-writer; spec 2026-06-06) --
@@ -1426,6 +1427,14 @@ def _refuse_run_options(config, reader, mesh, ds) -> None:
             "(diffusion.var_kh_zonal / var_kh_meridional), which FESOM 1.4 "
             "output does not carry. Use diffusion.scheme: uniform with "
             "kh_zonal / kh_meridional.")
+    # -- spatially varying Kh in 3-D (pre-writer): the 3-D steps implement
+    # neither the combined nor the split_rk kick; without this the
+    # integrator's refusal fired in step 0, after the writer had created the
+    # output (the integrator check stays as the backstop for direct callers)
+    refusal = diffusion_3d_refusal(config.numerics.diffusion,
+                                   config.numerics.integrator, config.mode)
+    if refusal is not None:
+        raise ValueError(refusal)
     # -- combined-diffusion x uv_interp fail-fast (pre-writer) --
     # em/m1 + Euler auto-resolves to composition='combined', whose drift
     # kernel is element-centre leastsq math; without this guard the

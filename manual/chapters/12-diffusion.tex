@@ -122,12 +122,33 @@ boundaries; the reflection keeps a well-mixed column well mixed, which the tests
 that varies tenfold over the column, in both directions of integration. The column is the surface to the
 nearest node's floor on a z-level mesh and the particle's end-of-step column less $z_{0b}$ on a sigma mesh,
 the same bounds as the depth clamp of \cref{sec:vert-clamp}. The vertical kick composes only with the
-\conf{uniform} horizontal scheme, runs after the deterministic step and the horizontal kick, and with no
-source configured the facility is dormant.
+\conf{uniform} horizontal scheme; in runs without physics modules it runs inside the step function after the
+deterministic step and the horizontal kick, and with no source configured the facility is dormant.
+
+\paragraph{The vertical kick inside the vertical column step.} When a three-dimensional run configures physics
+modules that activate the vertical column step (writing \code{velocity.vertical}, \code{boundary.surface} or
+\code{boundary.bottom}; \cref{sec:mod-column}), the $A_z$ kick is handed over from the integrator step function
+to \fn{ColumnStep} (\fn{hand\_over\_kick}). In each of the $N_{\mathrm{sub}}$ column sub-steps of length
+$\dt_{\mathrm{sub}} = \dt_{\text{step}} / N_{\mathrm{sub}}$, the column driver evaluates \cref{eq:diff-az} with
+$\dt_{\mathrm{sub}}$ in place of $\dt$ and specular reflection \fn{reflect\_depth} on the same z-level or sigma
+column bounds, using the counter-based component code $(k \ll 32)\mid 1$ on sub-step $k$ (equal to
+\code{COMP\_VERTICAL} $= 1$ at $k = 0$, so a kick-only run with $N_{\mathrm{sub}} = 1$ matches the core kick
+bit for bit), before adding any \code{vertical\_velocity} module terms. Two diffusion keys govern this
+sub-stepping when the column step is active (they are ignored and omitted from run records otherwise):
+\conf{numerics.diffusion.az\_dt\_sub\_max} enforces $N_{\mathrm{sub}} \ge \lceil |\dt| /
+\text{\conf{az\_dt\_sub\_max}} \rceil$ whenever the kick runs, and \conf{numerics.diffusion.az\_guard\_f}
+(default $0.01$) sets the dimensionless factor $f\in(0,1]$ in the discrete curvature bound
+$\dt_{\mathrm{sub}} \le f\,\min 1/|A_z''|$ evaluated over wet interior interfaces of a \conf{var\_az} field at
+preflight (first record) and once per reached record during the run. Violations emit a warning rather than
+changing $N_{\mathrm{sub}}$; because the curvature criterion is a local diagnostic derived from a smooth
+expansion, sharp diffusivity transitions still require choosing \conf{az\_dt\_sub\_max} through a sub-step
+convergence check.
 
 \codeanchor{\fn{diffusion\_az\_step\_meters}, \fn{az\_column\_value\_gradient}, \fn{reflect\_depth} and the
 loops \fn{\_loop\_az\_kick\_zlevel} and \fn{\_loop\_az\_kick\_sigma} (\srcfile{numerics/diffusion.py});
-applied by \fn{\_apply\_split\_az\_kick} (\srcfile{numerics/integrators.py}).}
+applied by \fn{\_apply\_split\_az\_kick} (\srcfile{numerics/integrators.py}) in passive runs, and handed over
+via \fn{hand\_over\_kick} to \fn{ColumnStep} (\srcfile{engine/column.py}) with the curvature check
+\fn{az\_curvature\_bound} (\srcfile{engine/preflight.py}) when the vertical column step is active.}
 
 \section{Reproducibility: counter-based random numbers}\label{sec:diff-rng}
 
@@ -142,7 +163,10 @@ regenerates the same kick. The particle index in the key must be the original, f
 compacted index that shifts as particles die, or the stream would change when the live set changes. A run
 over one shard of a larger release (\cref{sec:perf-shard}) adds the global index of its first particle,
 \conf{data.particle\_offset} or the header that the splitting tool writes into each shard file, so a
-particle draws the same numbers in the shard as in the unsharded run.
+particle draws the same numbers in the shard as in the unsharded run. The 64-bit component slot is structured
+by \fn{comp\_code} (\srcfile{numerics/rng.py}) from the sub-step index, stream identifier and module identifier
+(ids $\ge 32$ for physics modules, leaving the core slots --- horizontal diffusion 0, vertical diffusion 1,
+beaching 10 and 11 --- disjoint from module streams; \cref{sec:mod-layer}).
 
 \section{Composition with the integrator}\label{sec:diff-composition}
 
@@ -161,7 +185,7 @@ The kicked position is checked like any other: a kick that leaves the mesh retur
 position at the \emph{start} of the step with status \code{OUTSIDE}. In three dimensions only the
 \conf{uniform}/split combination is available for the horizontal kick; the depth is clamped again at the
 kicked position, and on a sigma mesh the particle keeps its fraction of the column. The combined and
-split-with-Runge--Kutta modes raise an explicit error in three dimensions rather than apply an unvalidated
+split-with-Runge--Kutta modes are refused in three dimensions, before any output and by \code{kelp info}, rather than apply an unvalidated
 scheme. In time, the diffusivities are interpolated linearly with the velocity payload and are not included
 in the monotone-cubic reconstruction.
 
@@ -169,6 +193,7 @@ in the monotone-cubic reconstruction.
 \fn{diffusion\_em\_step\_meters} and \fn{diffusion\_m1\_step\_meters}; the counter-based generator --- a
 keyed SplitMix64 hash in the counter-based spirit of \citet{salmon2011philox} --- and the Box--Muller pair
 are in the same module, \srcfile{numerics/diffusion.py}. The composition is resolved by
-\fn{\_resolve\_composition} (\srcfile{tracking.py}) and applied by \fn{\_apply\_split\_diffusion\_kick},
+\fn{resolve\_composition} (\srcfile{core/config.py}; delegated by \fn{\_resolve\_composition} in
+\srcfile{tracking.py}) and applied by \fn{\_apply\_split\_diffusion\_kick},
 \fn{\_apply\_combined\_em\_step} and \fn{\_apply\_split\_rk\_em\_kick} (\srcfile{numerics/integrators.py});
 the default offset is \fn{\_compute\_default\_dres\_m} (\srcfile{tracking.py}).}

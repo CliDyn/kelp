@@ -183,7 +183,7 @@ the step is \code{ALIVE} in the pre-step state, at its release position, so its 
 any other.
 
 \begin{table}[tp]
-\centering\footnotesize\setlength{\tabcolsep}{4pt}
+\centering\footnotesize\setlength{\tabcolsep}{4pt}\renewcommand{\arraystretch}{0.92}
 \caption{The status contract of the in-run statistics: the particles that contribute in one step, and where
 and when their contribution is binned. ``Before'' is the state after the release activation; ``after'' is
 the state after the step, the periodic fold and the beaching hook.}
@@ -192,39 +192,34 @@ the state after the step, the periodic fold and the beaching hook.}
 \toprule
 Item & Particles that count in a step & Position and time of the contribution \\
 \midrule
-\code{counts} & \code{ALIVE} after the step (with \conf{status: alive\_and\_beached} also \code{BEACHED}) &
+\code{counts} & post-hook status in the item's status set (default \code{ALIVE}; \conf{alive\_and\_beached}; or a configured list of declared status names) &
 the post-step position, at the step end \\
-\code{crossings}, \code{horizon\_}\allowbreak\code{crossings} & \code{ALIVE} before the step, \code{ALIVE} or \code{BEACHED}
-after it, and moved & the crossing point, at the crossing instant \\
-\code{failures} & a status change from before to after: \code{ALIVE}$\to$\code{BEACHED},
-\code{ALIVE}$\to$\code{OUTSIDE}, \code{BEACHED}$\to$\code{ALIVE} (resuspension), and with a maximum age
-\code{ALIVE}$\to$\code{EXPIRED} and \code{BEACHED}$\to$\code{EXPIRED} & the post-step position (for a
+\code{crossings}, \code{horizon\_}\allowbreak\code{crossings} & mobile before the step (\code{ALIVE} or \code{SURFACED}), not \code{OUTSIDE} or \code{NOT\_RELEASED} after it, and moved & the crossing point, at the crossing instant \\
+\code{failures} & status change from before to after: \code{ALIVE}$\to$\code{BEACHED}/\code{OUTSIDE},
+\code{BEACHED}$\to$\code{ALIVE}, plus expiry and declared module-status transitions & the post-step position (for a
 reverted step the position the particle was kept at), at the step end \\
-\code{snapshots} & every particle whose age reaches one of the item's ages at the end of the step, whatever its
-status: \code{ALIVE} (with \conf{status: alive\_and\_beached} also \code{BEACHED}) in the counts, the others in
-the ended counter (\cref{sec:stats-snapshots}); with \conf{per\_particle: true} every such particle also enters
-the positions table, a particle without a cohort included (\cref{sec:stats-positions}) & the post-step position, at
+\code{snapshots} & every particle whose age reaches one of the item's ages at the end of the step: statuses in
+the item's status set (always including \code{ALIVE}) in \code{count}, others in \code{ended}
+(\cref{sec:stats-snapshots}); with \conf{per\_particle: true} all enter the positions table (\cref{sec:stats-positions}) & the post-step position, at
 the step end \\
-\code{sums} & \code{ALIVE} after the step (sampled steps within the follow-up cutoff) &
+\code{sums} & \code{ALIVE} after the step (both ends \code{ALIVE} for \code{delta\_<name>}; sampled steps within the follow-up cutoff) &
 the post-step position, at the step end; forcing quantities sampled at the step end (\cref{sec:stats-sums}) \\
-\code{field\_events} & \code{ALIVE} before the step, \code{ALIVE} or \code{BEACHED} after it, and moved (for
-crossings); also status transitions and every live pending pass at the step end (\cref{sec:stats-field-events}) &
+\code{field\_events} & \code{ALIVE} before, \code{ALIVE} or \code{BEACHED} after, and moved (crossings); status
+transitions and live pending passes (refused with module statuses 6--8; \cref{sec:stats-field-events}) &
 crossings at the crossing point and instant $(g,f)$; hold outcomes binned at the pass position and instant \\
-\code{regions} & \code{ALIVE} before the step (for release entries and exits) and \code{ALIVE} after the step (for
-step-end entries and inside-step counts); \code{BEACHED} and \code{OUTSIDE} are in no region (\cref{sec:stats-regions}) &
+\code{regions} & \code{ALIVE} before (release entries, exits) and \code{ALIVE} after (step-end entries, inside
+counts); \code{BEACHED}/\code{OUTSIDE} in no region (refused with module statuses 6--8; \cref{sec:stats-regions}) &
 release entries at pre-step position and $(r,0)$; exits and step-end entries at post-step position and $(g,1)$ \\
-\code{age\_moments} & every particle whose age reaches a listed age at the end of the step (\code{ALIVE} in the
-enabled blocks; others in \code{ended}); all \code{ALIVE} steps update the zonal turn counter; release steps sample
-release velocity (\cref{sec:stats-age-moments}) &
+\code{age\_moments} & every particle reaching a listed age at step end (\code{ALIVE} in blocks, others in
+\code{ended}); \code{ALIVE} steps update turns; release steps sample release velocity (refused with module statuses 6--8; \cref{sec:stats-age-moments}) &
 the post-step position and forcing sample at the step end; release velocity at the start of the release step \\
-\code{budget} & every particle of the run at a sampled step end, whatever its status, \code{NOT\_RELEASED}
-and \code{EXPIRED} included (\cref{sec:stats-budget}) & the status after the step, at the step end \\
-\code{along\_path} & path length: \code{ALIVE} before the step and moved; samples: \code{ALIVE} in the pre-step
-state of its release step, and \code{ALIVE} after the step (\cref{sec:stats-along-path}) & per particle: the
+\code{budget} & every particle of the run at a sampled step end, whatever its status, \code{NOT\_RELEASED},
+\code{EXPIRED} and declared module statuses included (\cref{sec:stats-budget}) & the status after the step, at the step end \\
+\code{along\_path} & path length: \code{ALIVE} before and moved; samples: \code{ALIVE} at release pre-step and
+after step (refused with module statuses 6--8; \cref{sec:stats-along-path}) & per particle: the
 segment of the step; the samples at the release instant $(r,0)$ and at the step end $(g,1)$ \\
-end record (\conf{end\_record}) & a status change \code{ALIVE}$\to$\code{BEACHED}, \code{ALIVE}$\to$\code{OUTSIDE}
-or \code{BEACHED}$\to$\code{ALIVE}, and a particle that is not \code{ALIVE} in the pre-step state of its release
-step (\cref{sec:stats-end-record}) & per particle: the post-step position at the step end; for the last case the
+end record (\conf{end\_record}) & status change of a released particle into a labelled non-mobile status, an
+immobile-to-mobile clear, or \code{BEACHED}/\code{OUTSIDE} at release pre-step (\cref{sec:stats-end-record}) & per particle: the post-step position at the step end; for the last case the
 pre-step position at $(r,0)$ \\
 \bottomrule
 \end{tabularx}
@@ -254,6 +249,47 @@ end record writes the end status~3. The crossing items never count the step of t
 does not move, and \code{counts}, \code{sums} and \code{along\_path} leave it out like any particle that is not
 \code{ALIVE}. These coordinate values exist only in a run with the key, so the stores of a run without it are
 unchanged bit for bit.
+
+\paragraph{Module statuses (\code{surfaced}, \code{settled}, \code{retired}).} When a run's \conf{modules}
+section declares any of the module statuses \code{surfaced} (6), \code{settled} (7) or \code{retired} (8)
+(\cref{sec:mod-statuses}), the sorted declared codes are carried by the statistics set and every item
+(\code{declared}), and the status-reading items append those labels in code order after the base entries (and
+after \code{expired} when \conf{time.max\_age\_days} is set):
+\begin{itemize}[nosep,leftmargin=1.5em]
+  \item \code{budget} appends each declared module status to its \code{status} coordinate, preserving the row
+    sum $P\,S_w$ (\cref{sec:stats-budget}).
+  \item \code{failures} appends these transitions to its \code{transition} coordinate: for \code{surfaced},
+    \code{alive\_}\allowbreak\code{to\_}\allowbreak\code{surfaced}, \code{surfaced\_}\allowbreak\code{to\_}\allowbreak\code{alive},
+    \code{surfaced\_to\_}\allowbreak\code{beached}, \code{surfaced\_to\_}\allowbreak\code{outside} and
+    (with a maximum age) \code{surfaced\_to\_}\allowbreak\code{expired} (binned under reason 0);
+    for \code{settled}, \code{alive\_to\_}\allowbreak\code{settled} and (when \code{surfaced} is declared)
+    \code{surfaced\_to\_}\allowbreak\code{settled}; for \code{retired}, \code{alive\_to\_}\allowbreak\code{retired}
+    and (when \code{surfaced} is declared) \code{surfaced\_to\_}\allowbreak\code{retired}. The \code{reason}
+    coordinate stays 0--4 (which already includes \code{SURFACE\_HIT} $=3$ and \code{BOTTOM\_HIT} $=4$).
+  \item \code{counts} and \code{snapshots} accept in \conf{status} either the strings \code{alive} or
+    \code{alive\_and\_beached} or a non-empty list of distinct names from \code{alive}, \code{beached},
+    \code{expired}, \code{surfaced}, \code{settled} and \code{retired} (sorted to code order; \code{[alive]}
+    and \code{[alive, beached]} normalize to the two strings; \code{snapshots} requires \code{alive} in the
+    list; \code{outside} and \code{not\_released} are never counted; naming a status the run cannot hold is
+    refused before any input is read). In \code{snapshots}, \code{end\_state} appends every declared module
+    status not listed in \conf{status}, while \code{position\_states} (with \conf{per\_particle: true}) appends
+    every declared module status in code order (\cref{sec:stats-snapshots,sec:stats-positions}).
+  \item The end record (\conf{statistics.end\_record}) appends \code{settled} and \code{retired} where declared
+    to \code{end\_status\_codes} (never \code{surfaced}, which remains mobile); any change of a released
+    particle into a labelled non-mobile status records \code{end\_n} $=g+1$, any change from
+    \code{IMMOBILE\_STATUSES} to \code{MOBILE\_STATUSES} clears the record and increments \code{resuspensions},
+    and \code{ALIVE}$\leftrightarrow$\code{SURFACED} leaves the record alone (\cref{sec:stats-end-record}).
+  \item \code{crossings}, \code{horizon\_crossings} and \code{face\_transports} count moved steps whose
+    pre-step status is mobile (\code{ALIVE} or \code{SURFACED}) and whose post-hook status is neither
+    \code{OUTSIDE} nor \code{NOT\_RELEASED}.
+  \item \code{sums} stays restricted to \code{ALIVE} (both ends \code{ALIVE} for \code{delta\_<name>}):
+    \code{SURFACED}, \code{SETTLED} and \code{RETIRED} particles are not summed.
+  \item The six item types \code{field\_events}, \code{field\_excursions}, \code{regions}, \code{age\_moments},
+    \code{along\_path} and \code{pair\_separation} handle statuses 1--5 only in this version and are refused
+    before any input is read whenever the run's modules declare \code{surfaced}, \code{settled} or
+    \code{retired}.
+\end{itemize}
+Runs without declared module statuses write the same coordinates, attributes and bytes as before.
 
 \begin{figure}[t]
 \centering
@@ -1087,7 +1123,7 @@ per-block \code{n\_*}, \code{invalid\_*}, \code{beyond\_*}, fixed-point \code{su
 \code{wmean\_*} (\cref{sec:stats-age-moments}) \\
 \code{budget} & \code{window} (required), \code{cohort}, \code{group}; adds \code{status} & a particle at a
 sampled step end & \code{count} with \code{status} last (\code{not\_released}, \code{alive}, \code{beached},
-\code{outside}, and \code{expired} with a maximum age), scalar \code{outside}, by cohort \code{no\_cohort} \code{(window, status)}; attributes
+\code{outside}, plus \code{expired} with a maximum age and any declared module statuses), scalar \code{outside}, by cohort \code{no\_cohort} \code{(window, status)}; attributes
 \code{every\_steps}, \code{sample\_phase}, \code{measure} (\cref{sec:stats-budget}) \\
 \code{along\_path} & none & one update of a particle's row & table only: \code{path\_m},
 \code{path\_vertical\_m}, \code{min\_<q>}, \code{max\_<q>}, \code{min\_n\_<q>}, \code{max\_n\_<q>},
@@ -1106,7 +1142,8 @@ families), unsigned \code{outside} (dim \code{face}); attributes \code{measure},
 \end{table}
 
 A \code{counts} item bins every counted particle at its post-step position and the step end; \conf{status}
-chooses \conf{alive} or \conf{alive\_and\_beached}. A \code{failures} item bins every transition at the
+chooses \conf{alive}, \conf{alive\_and\_beached}, or any configured list of declared status names
+(\cref{sec:stats-hook}). A \code{failures} item bins every transition at the
 post-step position and the step end. A \code{crossings} item bins every crossing by its line, its segment, its
 direction, the depth interpolated to the crossing, the window and age of the crossing instant, and the
 particle's cohort. Its per-particle summary holds the number of crossings in both directions, \code{count},
@@ -1233,13 +1270,13 @@ own direction, like the age bins. Each particle meets each age at most once in a
 per-particle state and writes nothing into the restart, and legs, shards and jobs add exactly. Where the
 particle is counted depends on its status after the beaching hook at that step end. With \code{cohort} in
 \conf{by}, a particle without a cohort (its release point outside the release labels or depth edges of the
-cohort definition) adds to \code{no\_cohort}, whatever its status. Otherwise an \code{ALIVE} particle (and a
-\code{BEACHED} one under \conf{status: alive\_and\_beached}) adds to \code{count} at its post-step position, or
-to \code{outside} when one of its \conf{by} keys has no bin. Every other particle adds to \code{ended}, along the
-dimension \code{end\_state} $=$ (\code{beached}, \code{outside}); the latter includes particles frozen at release
-outside the mesh. In a run with \conf{time.max\_age\_days} the dimension has a third entry, \code{expired}: a
-particle with a maximum age of $N$ steps is still \code{ALIVE} and counted at its position at age $N$, and is in
-\code{ended} under \code{expired} at every listed age above $N$ that it reaches. The state counted is the one at the age: a particle beached at the age and resuspended later
+cohort definition) adds to \code{no\_cohort}, whatever its status. Otherwise a particle whose status is in the item's \conf{status} set (default \code{ALIVE}; \conf{alive\_and\_beached}
+also \code{BEACHED}; or any list of declared status names that includes \code{ALIVE}) adds to \code{count} at its
+post-step position, or to \code{outside} when one of its \conf{by} keys has no bin. Every other particle adds to
+\code{ended}, along the dimension \code{end\_state} $=$ (\code{beached}, \code{outside}), plus \code{expired} in a
+run with \conf{time.max\_age\_days} and any declared module status (\code{surfaced}, \code{settled}, \code{retired})
+not listed in \conf{status}; the \code{outside} column includes particles frozen at release outside the mesh, and
+\code{beached} or \code{expired} keeps its column (holding zero) when listed in \conf{status}. The state counted is the one at the age: a particle beached at the age and resuspended later
 stays in \code{beached} for that age.
 
 The array \code{count} has the \conf{by} dimensions (a label item \code{layer}, \code{label}) and
@@ -1270,8 +1307,8 @@ needs the positions at the ages (\cref{sec:stats-positions,sec:stats-analysis}).
 With \conf{per\_particle: true} a \code{snapshots} item also keeps where each particle was at each of its ages: a
 table with the dimensions \code{(particle, snapshot\_age)} of the geographic longitude \code{lon} and latitude
 \code{lat}, the depth \code{z} in three-dimensional runs (all \code{float64}), and \code{state} (\code{int8}: 0 not
-reached, 1 alive, 2 beached, 3 outside, and 4 expired in a run with \conf{time.max\_age\_days}; item attribute
-\code{position\_states}). The table is written at the
+reached, 1 alive, 2 beached, 3 outside, plus \code{expired} in a run with \conf{time.max\_age\_days} and every
+declared module status in code order; item attribute \code{position\_states}). The table is written at the
 item's own event: at the end of the global step $g$ with $g - r + 1 = n_k$ every particle that reaches age $a_k$
 gets its post-step position and its status after the beaching hook, whatever that status and whether or not the
 particle has a cohort. A stranded particle keeps the position at which it stranded, a particle that left the
@@ -2110,8 +2147,10 @@ time \citep{davis1991observing}.
 \subsection{The particle budget by status}\label{sec:stats-budget}
 
 A \code{budget} item counts every particle of the run at every sampled step end by its status after the beaching
-hook --- not released, alive, beached or outside, and expired in a run with \conf{time.max\_age\_days} --- so that the share of the particles stranded, lost through an
-open boundary or still drifting can be read for any window without the trajectories; with \conf{weighted: true}
+hook and status resolution --- not released, alive, beached, outside, plus expired in a run with
+\conf{time.max\_age\_days} and any declared module statuses (\code{surfaced}, \code{settled}, \code{retired}) ---
+so that the share of the particles stranded, lost through an
+open boundary, in a module status or still drifting can be read for any window without the trajectories; with \conf{weighted: true}
 it is a mass budget. It is written like every other dense item: \conf{by} lists \code{window}, which is required,
 and any of \code{cohort}, \code{class} and \code{group}, and the item key \conf{window} names the window
 definition. It samples like a \code{counts} item, at every step end or with \conf{every\_steps} and
@@ -2119,8 +2158,9 @@ definition. It samples like a \code{counts} item, at every step end or with \con
 particle, released or not, so a cutoff by age has no meaning there.
 
 The array \code{count} has the \conf{by} dimensions in their listed order and the dimension \code{status} last,
-with the coordinate (\code{not\_released}, \code{alive}, \code{beached}, \code{outside}), and a fifth status,
-\code{expired}, in a run with \conf{time.max\_age\_days}. One sampled step end is
+with the coordinate (\code{not\_released}, \code{alive}, \code{beached}, \code{outside}), followed by
+\code{expired} in a run with \conf{time.max\_age\_days} and each declared module status in code order
+(\fn{budget\_statuses}). One sampled step end is
 routed in this order: when the step end lies in no window of the item --- before the origin of a fixed window ---
 all $P$ particles add to the scalar \code{outside} and nothing else happens; otherwise, with \code{cohort} in
 \conf{by}, a particle without a cohort adds to \code{no\_cohort} \code{(window, status)}; every other particle adds
@@ -2369,23 +2409,25 @@ With \conf{statistics.end\_record: true} the run keeps, for every particle, the 
 whether it is still drifting, stranded or gone out of the domain, when and where that happened, and how often it
 was resuspended. The record is held per set, not per item, and written as columns of \code{tables/\_set}:
 \code{end\_n} (\code{int64}, the step end of the standing outcome, $-1$ for none), \code{end\_status} (\code{int8}:
-0 none, 1 beached, 2 outside, and 3 expired in a run with \conf{time.max\_age\_days}), \code{end\_reason} (\code{int8}, the failure-reason code of \cref{sec:life-reason},
+0 none, 1 beached, 2 outside, followed by \code{expired} with \conf{time.max\_age\_days} and \code{settled} and
+\code{retired} where declared, stored in \code{end\_status\_codes}; \code{surfaced} is never an end status
+because surfaced particles remain mobile), \code{end\_reason} (\code{int8}, the failure-reason code of \cref{sec:life-reason},
 only when the run tracks failure reasons), \code{end\_lon}, \code{end\_lat}, \code{end\_z} (\code{float64},
 geographic, \code{NaN} for none; \code{end\_z} is the state's depth, 0 in a two-dimensional run) and
 \code{resuspensions} (\code{int32}). In every step it follows the observable transitions of
 \cref{tab:stats-contract}:
 \begin{itemize}[nosep]
-  \item \code{ALIVE}$\to$\code{BEACHED} or \code{ALIVE}$\to$\code{OUTSIDE}: \code{end\_n} $= g+1$, the status 1 or 2,
-    the reason of the post-step state and the post-step position (for a reverted step the position the particle
-    was kept at);
-  \item \code{BEACHED}$\to$\code{ALIVE} (resuspension): the whole record is cleared --- \code{end\_n} $= -1$,
-    status and reason 0, positions \code{NaN} --- and \code{resuspensions} grows by one;
-  \item a particle that is not \code{ALIVE} in the pre-step state of its release step $g = r$ (frozen outside the
-    mesh at its activation): \code{end\_n} $= r$, the status of the pre-step state, reason 0 and the pre-step
-    position;
-  \item with a maximum age, \code{ALIVE}$\to$\code{EXPIRED} or \code{BEACHED}$\to$\code{EXPIRED}: \code{end\_n}
-    $= g+1$ (the end of the step $r+N$), the status 3, the reason of the post-step state and the unchanged
-    position, which for a stranded particle replaces its beached outcome.
+  \item any change of a released particle into a labelled non-mobile status (\code{BEACHED}, \code{OUTSIDE},
+    \code{EXPIRED}, \code{SETTLED}, or \code{RETIRED}): \code{end\_n} $= g+1$, the matching code from
+    \code{end\_status\_codes}, the post-step reason and the post-step position (replacing any standing end; for
+    a reverted step the position the particle was kept at);
+  \item any change from an immobile status (\code{BEACHED}, \code{SETTLED}) into a mobile status (\code{ALIVE},
+    \code{SURFACED}): the whole record is cleared --- \code{end\_n} $= -1$, status and reason 0, positions
+    \code{NaN} --- and \code{resuspensions} grows by one;
+  \item a particle that is \code{BEACHED} or \code{OUTSIDE} in the pre-step state of its release step $g = r$
+    (frozen outside the mesh at its activation): \code{end\_n} $= r$, the code of the pre-step status, reason 0
+    and the pre-step position;
+  \item a change between \code{ALIVE} and \code{SURFACED} leaves the record alone.
 \end{itemize}
 The record therefore holds the outcome standing at the store's last covered step and is read as censored there
 (\cref{sec:stats-read}): a particle stranded, resuspended and still drifting at the end has none. The transitions
@@ -2635,8 +2677,9 @@ is \code{[east, north]}, and the families are stored in this order whatever the 
 \code{vertical: \{depth\_bins\}} in a two-dimensional run (a scalar axis is accepted there), and the item together
 with \conf{numerics.periodic\_lon} or \conf{periodic\_lat}. The item makes the store format~2.
 
-\paragraph{The steps.} A step counts as for a section line: the particle is \code{ALIVE} before it and
-\code{ALIVE}, \code{BEACHED} or \code{EXPIRED} after the beaching hook, and it moved. The step runs from the
+\paragraph{The steps.} A step counts as for a section line: the particle is mobile (\code{ALIVE} or
+\code{SURFACED}) before it and neither \code{OUTSIDE} nor \code{NOT\_RELEASED} after the beaching hook and
+status resolution, and it moved. The step runs from the
 pre-step to the post-hook geographic position (also on a rotated mesh), in the run's order of steps.
 
 \paragraph{Edge counts.} The walk does not intersect segments with lines; it counts lines. The count of a
@@ -3092,11 +3135,10 @@ steps would be lost. Before the resumed leg opens any output it compares, in thi
     compatibility record while resuming or merging \code{eos80} against \code{teos10} with derived scalars is
     refused naming \code{statistics.derived.<name>.ts\_convention}),
     \code{provenance} (the SHA-256 of every statistics input, including \conf{fields}, \conf{references} and
-    \conf{groups}) and, only in a run with
-    \conf{statistics.weights}, a sixth section \code{weights} (the quantum, the units, the particle count, the
-    exact sum $\sum_p q_p$ and the SHA-256 digest of the $q_p$; \cref{sec:stats-weights}), so a resume with
-    another weight column --- other values, or the same values in another order --- is refused although the seed
-    file itself is not compared;
+    \conf{groups}), and the conditional sections present only when configured: \code{weights} (the quantum, the units, the particle count, the
+    exact sum $\sum_p q_p$ and the SHA-256 digest of the $q_p$; \cref{sec:stats-weights}), \code{pairs} (the
+    cluster digest; \cref{sec:stats-pairs}), and \code{modules} (each physics module's name, identifier, version
+    and canonical settings; \cref{sec:mod-layer}, also included in the two-pass \code{trajectory\_key});
   \item the job key, the realization, the particle range and the planned steps, so the planned length of the
     run (\conf{time.n\_steps}) may not change;
   \item that the leg starts at the step after the restart's step;
@@ -3570,8 +3612,9 @@ floating-point sums formed after the run, not the exact integer sums of the dens
     boxes \code{[lon0, lon1, lat0, lat1]}, or an integer label array with one value per row ($-1$ for none). Every
     particle is classified once: by its release position (or by the given label array) into a source, and by its
     status and position (or label) at the
-    age into \code{count[source, destination]} (\code{ALIVE}), \code{ended[source, end\_state]} (beached or
-    outside, and expired for state~4 in a store written with a maximum age) or \code{not\_reached[source]}. The source and destination coordinates end with the category
+    age into \code{count[source, destination]} (\code{ALIVE}, plus any declared module status named in the
+    item's \conf{status} list), \code{ended[source, end\_state]} (beached, outside, expired when present, and
+    uncounted module statuses, mapped by name from \code{position\_states}) or \code{not\_reached[source]}. The source and destination coordinates end with the category
     \code{none}, the result holds integers only, and for every source the three parts add up to its particles.
     Without the three keyword arguments, \code{kind="at\_age"} returns the fractions of the dense \code{snapshots}
     item as before.
@@ -4060,4 +4103,9 @@ Five groups of tests carry the claims of this chapter:
     the end.
   \item The home of \code{hold: home} is never reset, so after a gap, a stranding or a resuspension a particle
     keeps the home it had before.
+  \item The six item types \code{field\_events}, \code{field\_excursions}, \code{regions}, \code{age\_moments},
+    \code{along\_path} and \code{pair\_separation} handle statuses 1--5 only and are refused when a run's physics
+    modules declare \code{surfaced}, \code{settled} or \code{retired}; \code{sums} sums \code{ALIVE} particles
+    only, and per-particle module properties cannot yet be named in \conf{statistics.variables} or
+    \conf{log\_properties}.
 \end{itemize}
