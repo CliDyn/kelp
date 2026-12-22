@@ -381,8 +381,8 @@ def test_fill_value_roundtrip(tmp_path, backend):
     (``u1``, ``i1``) is not masked.  (For the other dtypes netCDF4 masks the
     default fill value on a default read whatever the file says; a reader
     of those uses ``set_auto_mask(False)``, as ``load_restart`` does.)
-    Control variables created with the default fill in the same file ARE
-    masked, so this netCDF4 version shows masking where it applies.  Faulty
+    A control variable created with the default fill in the same file IS
+    masked (int32; netCDF4 1.7.6 no longer masks bytes at all).  Faulty
     writer that turns this red: ``restart_extra_*`` created without
     ``fill_value=False`` (pre-filling on for every dtype, the byte values
     masked)."""
@@ -402,11 +402,9 @@ def test_fill_value_roundtrip(tmp_path, backend):
         assert type(got) is np.ndarray and got.dtype == want.dtype, name
         np.testing.assert_array_equal(got, want)
     with netCDF4.Dataset(path, "a") as ds:
-        for dt, name in (("i4", "p_i4"), ("u1", "p_u1")):
-            ds.createVariable(f"control_{dt}", dt, ("trajectory",))[:] = props[name]
+        ds.createVariable("control_i4", "i4", ("trajectory",))[:] = props["p_i4"]
     with netCDF4.Dataset(path) as ds:
         assert np.ma.is_masked(ds.variables["control_i4"][:])
-        assert np.ma.is_masked(ds.variables["control_u1"][:])
         assert ds.variables["control_i4"].get_fill_value() == fills["i4"]
         for name, want in props.items():
             var = ds.variables[f"restart_extra_{name}"]

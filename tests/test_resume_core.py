@@ -340,7 +340,7 @@ def _write_restart(path, *, step_i=7, file_idx=2, valid=1, record="{\"run\":1}",
         ds.createVariable("restart_lon", "f8", ("trajectory",))[:] = [1.0, 2.0]
         for name, val in (("restart_step_i", step_i), ("restart_file_idx", file_idx),
                           ("restart_valid", valid)):
-            ds.createVariable(name, "i4")[0] = val
+            ds.createVariable(name, "i4")[...] = val
         if record is not None:
             ds.setncattr("restart_run_record", record)
         if n_records is not None:
