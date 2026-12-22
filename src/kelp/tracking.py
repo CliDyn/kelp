@@ -37,8 +37,8 @@ from .core.geometry import DEG2RAD
 from .core.io import LazyLerpField, VelocityField
 from .core.mesh import Mesh, find_containing_elements, find_nearest_nodes
 from .core.particles import (COASTAL_STATUSES, IMMOBILE_STATUSES, MOBILE_STATUSES,
-                             MODULE_STATUSES, ParticleState, ParticleStatus, count_by_status,
-                             describe_statuses, in_set, make_state)
+                             MODULE_STATUSES, ParticleState, ParticleStatus, StatusReason,
+                             count_by_status, describe_statuses, in_set, make_state)
 from .core.properties import (INT64_EXACT, NC_FILL, WET_STREAK, Extras, PropertySpec, build_extras,
                               check_property_specs, trajectory_properties,
                               written_properties)
@@ -246,7 +246,7 @@ _IGNORE_PROPOSALS = np.array(sorted(IGNORE_PROPOSALS), dtype=np.int32)
 
 
 def _apply_beaching_hook(state, prev_status, mesh, vel, run_cfg, wet_streak,
-                         real_id, step_i, dt):
+                         real_id, step_i, dt, prev_reason=None):
     """Apply the beaching criteria + resuspension to a post-step state.
 
     Per-run constants ride ``run_cfg`` (a ``BeachRunConfig``, built once in
@@ -262,13 +262,16 @@ def _apply_beaching_hook(state, prev_status, mesh, vel, run_cfg, wet_streak,
          (``H_raw < zone_depth`` OR the anchor's containing element
          touches the edge of the mesh with an edge or a corner,
          ``run_cfg.elem_touches``).  A failed step that began further
-         inside stays OUTSIDE.
+         inside stays OUTSIDE.  So does a particle that was an iceberg
+         (SURFACED with the reason ICEBERG) before the step, by
+         ``prev_reason``, the reasons at the step start (None: every
+         particle is treated alike).
       2. ``evaluate_beaching`` on the (possibly remapped) state: depth /
          coastal_element / stochastic criteria for the coastal set
          (``numerics.beaching.coastal_set``: ALIVE and SURFACED, but not a
-         SURFACED particle with the reason FROZEN_IN; SETTLED and RETIRED
-         never beach) + resuspension; the kernel returns boolean decisions
-         which are applied here.  A SURFACED particle that beaches loses
+         SURFACED particle with the reason FROZEN_IN or ICEBERG; SETTLED and
+         RETIRED never beach) + resuspension; the kernel returns boolean
+         decisions which are applied here.  A SURFACED particle that beaches loses
          its reason (0): a stranding is not a surface arrival; an ALIVE one
          keeps its reason.  A resuspended particle comes back ALIVE (never
          SURFACED), with the reason 0.
@@ -308,6 +311,9 @@ def _apply_beaching_hook(state, prev_status, mesh, vel, run_cfg, wet_streak,
     # on_failure remap consumes these even though they are OUTSIDE.
     newly_failed_mask = (state.status == ParticleStatus.OUTSIDE) & in_set(
         prev_status, COASTAL_STATUSES)
+    if prev_reason is not None:
+        newly_failed_mask &= ~((prev_status == ParticleStatus.SURFACED)
+                               & (prev_reason == StatusReason.ICEBERG))
 
     # Defensive anchor refresh: a particle that fails on its FIRST step (or
     # on the unfused 3D-RK / sigma and diffusion combined/split-kick failure

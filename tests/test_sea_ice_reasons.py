@@ -455,7 +455,7 @@ def test_declare_reasons_writer(tmp_path, ext):
         _assert_reason_flags(_reason_attrs(p), BASE_REASONS if when == "none" else ICE_REASONS,
                              ext)
     w = TrajectoryWriter(str(tmp_path / f"bad{ext}"), 3, metadata={}).open()
-    for bad, text in (((0, 1, 2, 3, 5), "missing: 4"), ((0, 1, 2, 3, 4, 12), "12"),
+    for bad, text in (((0, 1, 2, 3, 5), "missing: 4"), ((0, 1, 2, 3, 4, 13), "13"),
                       ((0, 1, 2, 3, 4, True), "integers")):
         with pytest.raises(ValueError, match=text):
             w.declare_reasons(bad)

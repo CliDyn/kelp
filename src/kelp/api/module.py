@@ -41,7 +41,7 @@ class Module(Protocol):
       the run with a ``ValueError``; default: the parsed instance itself.
     - ``initial_pairs() -> Sequence[Tuple[int, int]]``: the ``(status, reason)`` pairs the
       module's ``init_particles`` kernel may give a particle at its release, each of ``ALIVE``
-      or ``SURFACED`` with a reason 0-11; non-empty exactly when the module writes the resource
+      or ``SURFACED`` with a reason 0-12; non-empty exactly when the module writes the resource
       ``status.initial``.  The pairs join the run's declared statuses and reasons as the
       proposals do; default ``()``.
     - ``capability_name() -> str``: the name the capability matrix matches the module by (a
@@ -71,7 +71,7 @@ class Module(Protocol):
       against ``boundary.surface`` and ``boundary.bottom`` in ``resources().writes``; default
       ``Boundaries()`` (both ``CLAMP_ALIVE``).
     - ``proposals() -> Sequence[Tuple[int, int]]``: the ``(status, reason)`` pairs the module
-      may propose (any reason 0-11), checked against ``status.proposal`` in
+      may propose (any reason 0-12), checked against ``status.proposal`` in
       ``resources().writes``; default ``()``.
     - ``backward_proposals() -> Sequence[Tuple[int, int]]``: the pairs of ``proposals()`` the
       module's ``post_step`` kernel may propose in a backward run (``mode.time_dir < 0``); a

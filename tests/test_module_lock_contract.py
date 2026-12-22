@@ -116,7 +116,7 @@ def test_frozen_in_code():
 
     Red on the old source: ``StatusReason`` has no ``FROZEN_IN`` (AttributeError)."""
     assert int(StatusReason.FROZEN_IN) == 11
-    assert [int(r) for r in StatusReason][-2:] == [10, 11]
+    assert [int(r) for r in StatusReason][10:12] == [10, 11]
     assert failure_reason_to_string(11) == "frozen_in"
     reasons = np.array([0, 11, 0], dtype=np.int8)
     counts = count_failure_reasons(reasons)

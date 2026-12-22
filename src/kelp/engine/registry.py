@@ -205,7 +205,7 @@ BOTTOM_OUTCOMES: Tuple[Outcome, ...] = (Outcome.CLAMP_ALIVE, Outcome.TO_SETTLED,
 PROPOSABLE: Tuple[int, ...] = (int(ParticleStatus.ALIVE), int(ParticleStatus.BEACHED),
                                int(ParticleStatus.OUTSIDE), int(ParticleStatus.SURFACED),
                                int(ParticleStatus.SETTLED), int(ParticleStatus.RETIRED))
-#: the reasons a proposal may carry: every StatusReason member (0-11)
+#: the reasons a proposal may carry: every StatusReason member (0-12)
 _PROPOSABLE_REASONS: Tuple[int, ...] = tuple(int(r) for r in StatusReason)
 #: the status each non-default outcome declares
 _OUTCOME_STATUS: Mapping[Outcome, int] = MappingProxyType({
@@ -695,7 +695,7 @@ def _pairs(name: str, method: str, props) -> Tuple[Tuple[int, int], ...]:
     """The (status, reason) pairs ``props`` that the method ``method`` of module ``name`` returned,
     as the sorted tuple of unique int pairs.  TypeError: not a tuple or list, an item not a
     2-tuple, an element not an integer or a bool; ValueError: a status not in PROPOSABLE, a reason
-    not in 0-11 (every StatusReason)."""
+    not in 0-12 (every StatusReason)."""
     if not isinstance(props, (tuple, list)):
         raise TypeError(f"modules.{name}: {method} must return a tuple of (status, reason) "
                         f"pairs, got {_type_name(props)}")
@@ -1282,11 +1282,12 @@ def _check_kernels(names, parts, properties: Tuple[PropertySpec, ...],
                 if "status.proposal" not in parts[name]["writes"]:
                     raise ValueError(f"{where}: a post_step kernel needs the resource "
                                      "status.proposal in resources().writes")
-                # SURFACED needs the depth output in 3-D only (a 2-D run has no column:
-                # the particle stays at z 0); SETTLED always
-                bound = sorted({s for s, _r in parts[name]["optional"].get("proposals", ())
+                # SURFACED and (SETTLED, GROUNDED) need the depth output in 3-D only (a 2-D run
+                # has no column: the particle stays at z 0); any other SETTLED always
+                bound = sorted({s for s, r in parts[name]["optional"].get("proposals", ())
                                 if s in _BOUND_STATUSES
-                                and not (two_d and s == int(ParticleStatus.SURFACED))})
+                                and not (two_d and (s == int(ParticleStatus.SURFACED)
+                                                    or r == int(StatusReason.GROUNDED)))})
                 if bound and head != 3:
                     names_ = " and ".join(status_to_string(s) for s in bound)
                     raise ValueError(f"{where}: a post_step kernel of a module that proposes "
@@ -1355,6 +1356,18 @@ def _check_kernels(names, parts, properties: Tuple[PropertySpec, ...],
                                  "of the module; valid: a kernel input field.<role> or "
                                  "field_ok.<role> (of a velocity_add kernel for an active_stage "
                                  "field)")
+
+
+def _check_coast_hold(names, parts, facts: RunFacts) -> None:
+    """Refuses (ValueError) ``numerics.elem_search: walk`` in a run with a module that gives the
+    reason ``ICEBERG``: its particles are put back at a coast (:mod:`kelp.engine.coast`)."""
+    if facts.elem_search != "walk":
+        return
+    for name in names:
+        if int(StatusReason.ICEBERG) in parts[name]["reasons"]:
+            raise ValueError(f"modules.{name}: numerics.elem_search: walk keeps the element of a "
+                             "particle, which goes stale when it is held at a coast; valid: "
+                             "numerics.elem_search: local")
 
 
 def _check_post_step_2d(names, parts, facts: RunFacts) -> None:
@@ -1941,7 +1954,7 @@ def resolve_modules(raw: Mapping[str, Any], facts: RunFacts) -> Optional[Resolve
        (a Boundaries of Outcome members, each accepted at its side, a
        non-default outcome exactly with the side's resource), then the
        proposals (integer (status, reason) pairs, a proposable status, a reason
-       in 0-11, non-empty exactly with ``status.proposal``), then the
+       in 0-12, non-empty exactly with ``status.proposal``), then the
        backward proposals (``backward_proposals()``, default none: pairs of
        the proposals); then the backward rules of a backward run: none but
        ``clamp_alive`` at both boundaries in 3-D, no proposal outside the
@@ -2154,6 +2167,7 @@ def resolve_modules(raw: Mapping[str, Any], facts: RunFacts) -> Optional[Resolve
     # 5. the capability matrix, then the post_step inputs and outputs a 2-D run cannot drive
     rows = capabilities.check_capabilities(
         facts, names, capability_names={n: parts[n]["capability_name"] for n in names})
+    _check_coast_hold(names, parts, facts)
     if primary_mask is not None:
         _check_primary_mask_facts(primary_mask, facts)
     # the once-per-step samples of the run's own output and its averages over a depth (an

@@ -845,9 +845,10 @@ class PostStep:
                z_bot: np.ndarray) -> None:
         """Refuse a pair kernel ``k`` proposed that its module's ``proposals()`` does not list,
         then a fired ``SURFACED`` proposal whose depth is not ``z_top`` (3-D only: a 2-D run
-        has no column, its kernels output no depth and the particle stays at z 0) or a fired
-        ``SETTLED`` one whose depth is not the particle's ``z_bot`` (exactly the bound the
-        kernel was given; no depth, ``z`` None or NaN, is refused too)."""
+        has no column, its kernels output no depth and the particle stays at z 0), a fired
+        (``SETTLED``, ``GROUNDED``) one (aground, but still at the surface) by the same rule,
+        or any other fired ``SETTLED`` one whose depth is not the particle's ``z_bot`` (exactly
+        the bound the kernel was given; no depth, ``z`` None or NaN, is refused too)."""
         fired = status != NO_CHANGE
         if not fired.any():
             return
@@ -861,22 +862,26 @@ class PostStep:
                                  f"which is not among the module's proposals(); valid: "
                                  f"{_pairs_text(pairs)}")
         depth = np.full(status.shape, np.nan) if z is None else np.asarray(z, dtype=np.float64)
-        bounds = ((int(ParticleStatus.SURFACED), np.full(status.shape, self._z_top),
-                   "the sea surface z_top", "", "z_top"),
-                  (int(ParticleStatus.SETTLED), z_bot, "the bed z_bot", " of the particle",
-                   "z_bot"))
+        settled = status == int(ParticleStatus.SETTLED)
+        grounded = settled & (reason == int(StatusReason.GROUNDED))
+        z_top = np.full(status.shape, self._z_top)
+        surface = "the sea surface z_top"
+        bounds = ((status == int(ParticleStatus.SURFACED), "surfaced", "surfaced", z_top,
+                   surface, "", "z_top"),
+                  (grounded, "settled (grounded)", "grounded", z_top, surface, "", "z_top"),
+                  (settled & ~grounded, "settled", "settled", z_bot, "the bed z_bot",
+                   " of the particle", "z_bot"))
         if self._two_d:
-            bounds = bounds[1:]
-        for code, bound, where, whose, given in bounds:
-            off = np.flatnonzero((status == code) & ~(depth == bound))
+            bounds = bounds[2:]
+        for asked, label, kind, bound, where, whose, given in bounds:
+            off = np.flatnonzero(asked & ~(depth == bound))
             if off.size:
                 i = int(off[0])
                 at = ("without a depth" if np.isnan(depth[i])
                       else f"at the depth {float(depth[i])!r} m")
-                label = ParticleStatus(code).name.lower()
                 raise ValueError(f"modules.{name}: kernel {self._names[k]} proposed {label} "
                                  f"{at}, not at {where} = {float(bound[i])!r} m{whose}; valid: a "
-                                 f"{label} proposal returns the input {given} as its depth")
+                                 f"{kind} proposal returns the input {given} as its depth")
 
     def _extra(self, state: ParticleState, mask: np.ndarray,
                ice: Optional[Mapping[str, np.ndarray]]) -> Optional[Dict[str, np.ndarray]]:

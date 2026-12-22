@@ -320,7 +320,7 @@ def test_init_particles_keeps_one_float64_output(sandbox):
 def test_reasons_up_to_ten_proposable(sandbox, tmp_path):
     """The proposals ``(RETIRED, ICE_ABSENT)`` and ``(BEACHED, LANDFAST)`` resolve, the run then
     declares the reasons 5 and 9 next to 0-4 (in code order) and the statuses ``RETIRED`` and
-    ``BEACHED``; ``GROUNDED`` (10) is proposable too, a reason 12 or -1 is not.
+    ``BEACHED``; ``GROUNDED`` (10) is proposable too, a reason 13 or -1 is not.
 
     Mutants: the reasons limited to 0-4 -> red (refused); the reasons of the proposals not
     passed to the declared codes -> red (5 and 9 missing)."""
@@ -333,12 +333,12 @@ def test_reasons_up_to_ten_proposable(sandbox, tmp_path):
     registry.register_module(make_post2d(proposals=((int(S.ALIVE), int(R.GROUNDED)),),
                                          name="grounded", module_id=63))
     assert _resolve({"grounded": {}}).declared.reasons == (0, 1, 2, 3, 4, 10)
-    for k, reason in enumerate((12, -1)):
+    for k, reason in enumerate((13, -1)):
         registry.register_module(make_post2d(proposals=((int(S.ALIVE), reason),),
                                              name=f"bad{k}", module_id=64 + k))
         assert _refused({f"bad{k}": {}}) == (
             f"modules.bad{k}: proposals[0]: reason {reason} is not written by this version of "
-            "KELP; valid: 0-11")
+            "KELP; valid: 0-12")
 
 
 # --- 6: backward proposals -------------------------------------------------------------------

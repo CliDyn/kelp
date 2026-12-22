@@ -74,6 +74,7 @@ _RETIRED = int(ParticleStatus.RETIRED)
 _ICE_ABSENT = int(StatusReason.ICE_ABSENT)
 _LANDFAST = int(StatusReason.LANDFAST)
 _FROZEN_IN = int(StatusReason.FROZEN_IN)
+_GROUNDED = int(StatusReason.GROUNDED)
 _NO_SEGMENT_LABELS = np.empty((0, 0), dtype=np.int32)
 
 #: The observable transitions a ``failures`` item counts, in the order of its
@@ -108,7 +109,11 @@ def failure_transitions(expiry: bool, declared: Tuple[int, ...],
     keeps the list without it); after it ``beached_to_surfaced`` when
     SURFACED is declared and both ``LANDFAST`` (9) and ``FROZEN_IN`` (11)
     are among ``reasons`` (a landfast particle that breaks out back into
-    the drifting ice).
+    the drifting ice).  When SETTLED is declared and ``GROUNDED`` (10) is
+    among ``reasons`` (an iceberg aground may float, melt or expire), the
+    list ends with ``settled_to_surfaced`` and ``settled_to_retired``, each
+    when that status is declared, and, with ``expiry``,
+    ``settled_to_expired``.
 
     Parameters
     ----------
@@ -146,6 +151,9 @@ def failure_transitions(expiry: bool, declared: Tuple[int, ...],
         out.append(("beached_to_retired", _BEACHED, _RETIRED))
     if surfaced and _LANDFAST in held and _FROZEN_IN in held:
         out.append(("beached_to_surfaced", _BEACHED, _SURFACED))
+    if _SETTLED in codes and _GROUNDED in held:
+        after = [c for c in (_SURFACED, _RETIRED) if c in codes] + ([_EXPIRED] if expiry else [])
+        out += [(f"settled_to_{status_to_string(a)}", _SETTLED, a) for a in after]
     return tuple(out)
 
 
