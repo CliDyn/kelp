@@ -163,6 +163,13 @@ class DiffusionConfig:
     az_enabled: bool = False                # vertical Az kick on/off
     az_const: float = 0.0                   # m²/s, used when var_az unset
     var_az: Optional[str] = None            # dataset Az variable (FESOM2 z-level, v1)
+    # The sub-steps of the Az kick inside the vertical column step of
+    # physics modules: the largest sub-step (s) and the factor of the
+    # stability bound of an Az field.  Read only when the column step is
+    # active (its range is checked there, before any output); in the run
+    # records only then.
+    az_dt_sub_max: Optional[float] = None
+    az_guard_f: Optional[float] = None
 
     def __post_init__(self) -> None:
         if self.scheme not in _VALID_DIFFUSION_SCHEMES:
@@ -202,6 +209,17 @@ class DiffusionConfig:
                 f"scheme={self.scheme!r} (v1): the vertical Az kick "
                 "composes with the uniform/split path only"
             )
+        # A real number (bool refused, NumPy numbers accepted), stored as a
+        # Python float so the run record writes a number; the range is the
+        # column step's check.
+        for key in ("az_dt_sub_max", "az_guard_f"):
+            val = getattr(self, key)
+            if val is None:
+                continue
+            if isinstance(val, bool) or not isinstance(val, numbers.Real):
+                raise ValueError(
+                    f"numerics.diffusion.{key} must be a number (or null), got {val!r}")
+            setattr(self, key, float(val))
         if self.dres_m is not None and self.dres_m <= 0:
             raise ValueError(
                 f"DiffusionConfig.dres_m must be positive when set, got {self.dres_m}"
@@ -214,6 +232,23 @@ class DiffusionConfig:
             raise ValueError(
                 f"DiffusionConfig.seed must be in [0, 2**64), got {self.seed}"
             )
+
+
+#: the readers that read an A_z field (``diffusion.var_az``)
+VAR_AZ_READERS = ("fesom2",)
+
+
+def var_az_refusal(mesh_type: str) -> Optional[str]:
+    """The refusal of an ``A_z`` field (``diffusion.var_az``) on the reader
+    ``mesh_type`` (``mesh.type``), or None on a reader that reads one.
+
+    One text for the run's refusal and for the preflight of the modules (so
+    ``kelp info`` refuses the run as the run does).
+    """
+    if mesh_type in VAR_AZ_READERS:
+        return None
+    return ("diffusion.var_az is supported on the fesom2 reader only (v1); "
+            f"mesh.type={mesh_type!r} runs must use the constant az_const source")
 
 
 def resolve_composition(diff_cfg, integrator_name: str) -> str:
@@ -1240,4 +1275,5 @@ __all__ = [
     "load_config",
     "resolve_time_params",
     "resolve_n_steps",
+    "var_az_refusal",
 ]

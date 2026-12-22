@@ -403,6 +403,8 @@ unchanged.
 | `az_enabled` | `false` | master switch for the vertical kick |
 | `az_const` | `0.0` | constant Az (m²/s ≥ 0), used when `var_az` is unset |
 | `var_az` | `null` | dataset Az variable (FESOM2 z-level runs only, v1) |
+| `az_dt_sub_max` | `null` | maximum sub-step length (s, finite > 0) for the `A_z` kick inside the vertical column step of physics modules |
+| `az_guard_f` | `null` (`0.01`) | factor `f` in `(0, 1]` for the `A_z` curvature bound `dt_sub <= f · min 1/|A_z''|` in the vertical column step |
 
 `az_enabled: false` (default) is byte-identical to the previous behaviour;
 `az_enabled: true` with a zero source (`az_const: 0`, no `var_az`) is fully
@@ -421,3 +423,47 @@ layout assembles `<var_az>.fesom.<year>.nc` (e.g. cycle1 `Av`) into the
 family alongside u/v/w/ssh. Limitations (v1, staged): no horizontal
 interpolation of Az, no Az field on sigma meshes, Az is not
 PCHIP-reconstructed in time (linear blend only, like Kh).
+
+**Sub-stepping and the curvature warning in the vertical column step.** When a
+3-D run configures physics modules that make the vertical column step active
+(writing `velocity.vertical`, `boundary.surface`, or `boundary.bottom`), the
+`A_z` kick moves from the integrator step function into the vertical column
+step (`engine/column.py:ColumnStep`), which takes `N_sub` sub-steps of length
+`dt_sub = step_len / N_sub` with draw key `(k << 32) | 1` (equal to
+`COMP_VERTICAL = 1` at `k = 0`; with `N_sub = 1` and no vertical velocity
+terms, the result is bit-identical to the core kick). Setting
+`numerics.diffusion.az_dt_sub_max` forces `N_sub >= ceil(|dt| / az_dt_sub_max)`
+whenever the column step runs with the `A_z` kick. When the column step is not
+active, both `az_dt_sub_max` and `az_guard_f` are ignored (omitted from run
+records); when active with the kick off, setting either key emits a
+`UserWarning` (`no effect in this run`).
+
+With an `A_z` field (`var_az`), KELP evaluates the discrete curvature
+`A_z'' = (s_k − s_{k−1}) / (½(Δz_k + Δz_{k−1}))` (with segment slopes
+`s_j = (A_z[j+1] − A_z[j]) / Δz_j`) over every interior interface
+`1 <= k <= K−2` whose two adjacent segments are wet (`z_levels[k+1] <= depth[n]`)
+and finite (`engine/preflight.py:az_curvature_bound`), and compares the nominal
+`dt_sub = |dt| / N_sub` against the Visser (1997) bound
+`f · min 1/|A_z''|` (`f = az_guard_f`, default `0.01`):
+
+- **At preflight (first record):** prints `min 1/|A_z''|` and `bound`, records
+  them in the trajectory attributes `column_az_curvature_timescale_s` and
+  `column_az_dt_sub_bound_s` (when finite), and emits a `UserWarning` naming
+  the `N_sub = ceil(|dt| / bound)` that satisfies the bound if any wet interior
+  interface violates it.
+- **During the run (per-record monitor):** checks each unblended velocity
+  record the run reaches once, emits a `RuntimeWarning` on the first violation
+  of each record naming the record time, the bound, and the violating share,
+  and prints one summary line (`A_z records: <N> checked, min bound ...,
+  largest share above it ...`) after the run. The monitor never refuses a run
+  and never changes `N_sub`.
+
+*Caveat (Gräwe et al. 2012):* the curvature criterion `dt_sub << min 1/|A_z''|`
+is a local diagnostic guideline derived from the smooth Euler-Maruyama
+expansion, not a sufficient accuracy guarantee on its own. On piecewise-linear
+ocean-model profiles with sharp mixed-layer bases or pycnoclines, the discrete
+curvature at a kink of `∂A_z/∂z` scales inversely with the vertical grid spacing `Δz`, so the
+bound can warn aggressively at isolated thin interfaces while sharp diffusivity
+transitions still require smaller sub-steps or convergence checks. Use the
+warning as a diagnostic signal and choose `az_dt_sub_max` via a sub-step
+convergence check.

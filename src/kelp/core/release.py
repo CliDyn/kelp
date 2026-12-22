@@ -805,6 +805,62 @@ def read_seed_weights(path: str) -> np.ndarray:
     return np.asarray(out, dtype=np.float64)
 
 
+def read_seed_column(path: str, k: int) -> np.ndarray:
+    """Read column ``k`` (1-based) of every data row of a seed file.
+
+    The rows and the comment rules are those of :func:`read_seed_weights`:
+    ``#`` starts a comment, on its own line or after the fields, blank lines
+    are skipped.  Used by physics modules whose kernels read
+    ``seed_column_<k>``; a pulsed release tiles the result like the weights.
+
+    Parameters
+    ----------
+    path : str
+        The seed file.
+    k : int
+        The column, counted from 1 (``lon`` is column 1).
+
+    Returns
+    -------
+    numpy.ndarray
+        float64, one value per data row, in the file's order.
+
+    Raises
+    ------
+    ValueError
+        For ``k`` not an integer >= 1; for the first row with fewer than
+        ``k`` fields, and for a value that is not a finite number; the
+        message names the file, the line of the file (1-based, comment lines
+        counted) and the column.
+    """
+    if isinstance(k, (bool, np.bool_)) or not isinstance(k, (int, np.integer)) or k < 1:
+        raise ValueError(f"seed file {path!r}: column {k!r}; valid: an integer >= 1")
+    k = int(k)
+    out = []
+    with open(path, encoding="utf-8-sig") as fh:
+        for n, line in enumerate(fh, start=1):
+            fields = line.split("#", 1)[0].split()
+            if not fields:
+                continue
+            if len(fields) < k:
+                raise ValueError(
+                    f"seed file {path!r}: line {n} has {len(fields)} columns, no column {k}; "
+                    f"valid: at least {k} columns on every row")
+            token = fields[k - 1]
+            try:
+                value = float(token)
+            except ValueError:
+                raise ValueError(
+                    f"seed file {path!r}: line {n}: column {k}: {token!r} is not a number; "
+                    f"valid: a finite number in column {k}") from None
+            if not np.isfinite(value):
+                raise ValueError(
+                    f"seed file {path!r}: line {n}: column {k}: {token!r} is not finite; "
+                    f"valid: a finite number in column {k}")
+            out.append(value)
+    return np.asarray(out, dtype=np.float64)
+
+
 #: upper exclusive limit for exact integer representation in float64 (2**53)
 _PAIR_ID_LIMIT = float(1 << 53)
 
@@ -885,6 +941,7 @@ __all__ = [
     "mask_dormant_for_record",
     "read_seeds_with_release",
     "read_seed_weights",
+    "read_seed_column",
     "read_seed_pairs",
     "read_particle_offset",
     "resolve_particle_offset",

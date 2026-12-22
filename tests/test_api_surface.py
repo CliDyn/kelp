@@ -16,10 +16,11 @@ from kelp.api import BackwardPolicy, FieldRequirement, KernelSpec, Resources
 
 EXPECTED_NAMES = sorted([
     "BUILTIN_MODULE_IDS", "BackwardPolicy", "Boundaries", "COASTAL_STATUSES", "COLUMN_STATUSES",
-    "FIELD_ROLES", "FailureReason", "FieldRequirement", "IMMOBILE_STATUSES", "KNOWN_HOOKS",
-    "KernelSpec", "MOBILE_STATUSES", "MODULE_ID_MIN", "Module", "Observer", "Outcome",
-    "ParticleStatus", "PropertySpec", "REQUIRED_ATTRIBUTES", "REQUIRED_METHODS", "Resources",
-    "StatusReason", "TERMINAL_STATUSES", "comp_code", "in_set",
+    "FIELD_ROLES", "FailureReason", "FieldRequirement", "HOOK_INPUTS", "IMMOBILE_STATUSES",
+    "KNOWN_HOOKS", "KernelSpec", "MOBILE_STATUSES", "MODULE_ID_MIN", "Module", "Observer",
+    "OuterGuard", "Outcome", "ParticleStatus", "Preflight", "PreflightContext", "PropertySpec",
+    "REQUIRED_ATTRIBUTES", "REQUIRED_METHODS", "Resources", "RunSubsteps", "StatusReason",
+    "SubstepGuard", "TERMINAL_STATUSES", "comp_code", "in_set",
 ])
 
 
@@ -27,7 +28,7 @@ def test_public_names():
     """The names of ``kelp.api`` and their sources: a re-export is the same object.
 
     Red on a source without the package (``ModuleNotFoundError``) and on a
-    name added or dropped from ``__all__``."""
+    name added or dropped from ``__all__`` (e.g. ``Preflight`` not re-exported)."""
     from kelp.core import particles, properties
     from kelp.numerics import rng
     assert api.__all__ == EXPECTED_NAMES
@@ -42,6 +43,10 @@ def test_public_names():
     from kelp.api import preflight
     assert api.Outcome is preflight.Outcome
     assert api.Boundaries is preflight.Boundaries
+    for name in ("OuterGuard", "Preflight", "PreflightContext", "RunSubsteps", "SubstepGuard"):
+        assert getattr(api, name) is getattr(preflight, name), name
+    from kelp.api import specs
+    assert api.HOOK_INPUTS is specs.HOOK_INPUTS
     for name in ("MOBILE_STATUSES", "COLUMN_STATUSES", "COASTAL_STATUSES", "IMMOBILE_STATUSES",
                  "TERMINAL_STATUSES", "in_set"):
         assert getattr(api, name) is getattr(particles, name), name

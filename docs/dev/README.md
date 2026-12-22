@@ -24,8 +24,8 @@ The topic documentation for users is one level up, in `docs/` (entry point
 | [config.md](config.md) | `core/config.py`; also the grid-hash cell rule and the exact nearest-node guard (internals of `core/mesh.py` and the fused kernels) and `core/shared_fields.py` |
 | [mesh.md](mesh.md) | `core/geometry.py`, `core/mesh.py` |
 | [core.md](core.md) | `core/particles.py`, `core/properties.py`, `core/release.py`, `core/particles_gen.py`, `core/io.py`, `core/rotation.py` |
-| [engine.md](engine.md) | `engine/status.py`, `engine/registry.py`, `engine/resources.py`, `engine/capabilities.py`, `api/` (`__init__.py`, `ids.py`, `specs.py`, `preflight.py`, `module.py`) |
-| [backends.md](backends.md) | `api/ops.py`, `backends/numba/ops_numba.py`, `backends/numba/driver_gen.py` |
+| [engine.md](engine.md) | `engine/status.py`, `engine/registry.py`, `engine/resources.py`, `engine/capabilities.py`, `engine/preflight.py`, `engine/column.py`, `api/` (`__init__.py`, `ids.py`, `specs.py`, `preflight.py`, `module.py`) |
+| [backends.md](backends.md) | `api/ops.py`, `backends/numba/ops_numba.py`, `backends/numba/fingerprint.py`, `backends/numba/driver_gen.py`, `backends/numba/hook_drivers.py` |
 | [writers.md](writers.md) | `writers.py` |
 | [numerics.md](numerics.md) | `numerics/interpolate.py`, `numerics/vertical_uv.py`, `numerics/vertical.py`, `numerics/vertical_sigma.py`, `numerics/rng.py`, `numerics/diffusion.py`, `numerics/beaching.py`, `numerics/sampling.py`, `numerics/nemo_cgrid.py`, `w_reconstruct.py`, `w_reconstruct_healpix.py` |
 | [integrators.md](integrators.md) | `numerics/integrators.py`, `numerics/temporal_reconstruct.py`; the 3-D step of `numerics/nemo_cgrid.py` |
@@ -42,27 +42,31 @@ Paths are below `src/kelp/`.
 
 - **`api/__init__.py`** — public surface a physics module is written against:
   re-exports `Module`, `Observer`, `REQUIRED_ATTRIBUTES`, `REQUIRED_METHODS`,
-  `BUILTIN_MODULE_IDS`, `KNOWN_HOOKS`, `FIELD_ROLES`, `FieldRequirement`,
-  `KernelSpec`, `BackwardPolicy`, `Resources`, `Boundaries`, `Outcome`,
-  `PropertySpec`, `ParticleStatus`, `StatusReason`, `FailureReason`, the five
-  public status sets (`MOBILE_STATUSES`, `COLUMN_STATUSES`, `COASTAL_STATUSES`,
-  `IMMOBILE_STATUSES`, `TERMINAL_STATUSES`), `in_set`, `MODULE_ID_MIN`, and
-  `comp_code` (`ops` is a submodule, not re-exported). Imports only the standard
-  library, NumPy, and those core/rng sources (`numerics.rng` loads Numba when
-  installed). Notes: [engine.md](engine.md).
+  `BUILTIN_MODULE_IDS`, `KNOWN_HOOKS`, `HOOK_INPUTS`, `FIELD_ROLES`,
+  `FieldRequirement`, `KernelSpec`, `BackwardPolicy`, `Resources`, `Boundaries`,
+  `Outcome`, `RunSubsteps`, `SubstepGuard`, `OuterGuard`, `Preflight`,
+  `PreflightContext`, `PropertySpec`, `ParticleStatus`, `StatusReason`,
+  `FailureReason`, the five public status sets (`MOBILE_STATUSES`,
+  `COLUMN_STATUSES`, `COASTAL_STATUSES`, `IMMOBILE_STATUSES`,
+  `TERMINAL_STATUSES`), `in_set`, `MODULE_ID_MIN`, and `comp_code` (`ops` is a
+  submodule, not re-exported). Imports only the standard library, NumPy, and
+  those core/rng sources (`numerics.rng` loads Numba when installed). Notes:
+  [engine.md](engine.md).
 - **`api/ids.py`** — read-only `BUILTIN_MODULE_IDS` mapping built-in module
   names to permanent 16-bit module ids (empty in this version); standard library
   only. Notes: [engine.md](engine.md).
 - **`api/specs.py`** — plain frozen data types (`FieldRequirement`,
   `KernelSpec`, `Resources`), `BackwardPolicy` enum (`allow`, `freeze_state`,
-  `refuse`), and vocabularies `KNOWN_HOOKS` / `FIELD_ROLES`; standard library
-  only. Notes: [engine.md](engine.md).
+  `refuse`), and vocabularies `KNOWN_HOOKS`, `HOOK_INPUTS`, and `FIELD_ROLES`;
+  standard library only. Notes: [engine.md](engine.md).
 - **`api/preflight.py`** — `Outcome` (`CLAMP_ALIVE`, `TO_SURFACED`,
-  `TO_SETTLED`, `TO_RETIRED`) and frozen `Boundaries(surface, bottom)` returned
-  by a module's optional `boundaries()` method; standard library only. Notes:
+  `TO_SETTLED`, `TO_RETIRED`), frozen `Boundaries(surface, bottom)`, and
+  preflight types (`RunSubsteps`, `SubstepGuard`, `OuterGuard`, `Preflight`,
+  `PreflightContext`); imports only the standard library and NumPy. Notes:
   [engine.md](engine.md).
-- **`api/module.py`** — `Module` and `Observer` structural protocols, plus
-  `REQUIRED_ATTRIBUTES` and `REQUIRED_METHODS`. Notes: [engine.md](engine.md).
+- **`api/module.py`** — `Module` (incl. optional `preflight` and `attributes`
+  methods) and `Observer` structural protocols, plus `REQUIRED_ATTRIBUTES` and
+  `REQUIRED_METHODS`. Notes: [engine.md](engine.md).
 - **`api/ops.py`** — scalar math and counter-based RNG operations a module
   kernel is written with (`MATH_NAMES`, `RNG_NAMES`, `KERNEL_NAMES`); Python
   reference bodies, standard library only; never imports `kelp.backends` and is
@@ -73,13 +77,30 @@ Paths are below `src/kelp/`.
 - **`backends/numba/ops_numba.py`** — Numba implementations of `kelp.api.ops`
   (`OVERLOADED`, `UNFUSED`, unfused `noinline` `optnone` C-library wrappers for
   `sin`/`cos`/`pow`, `cbrt` intrinsic, counter-based draws matching the core
-  diffusion/beaching kernels, and `register_physics_modules`); imported only
-  when a driver of module kernels is built. Notes: [backends.md](backends.md).
+  diffusion/beaching kernels, `register_physics_modules`,
+  `forget_compiled_physics`, `fingerprint_roots`, and `fingerprint_code_roots`);
+  imported only when a driver of module kernels is rendered or built. Notes:
+  [backends.md](backends.md).
+- **`backends/numba/fingerprint.py`** — in-memory code walk and fingerprinting
+  (`STOP_PACKAGES`, `CodeWalk`, `walk`, `walk_for_driver`,
+  `fingerprint_from_walk`, `fingerprint`): hashes code objects, globals,
+  attributes, closures, fixed `ops_numba` roots, template roots, and library
+  versions from memory without reading `.py` files; refuses unsupported values
+  (incl. structured/void/object dtypes), foreign Numba registrations, and
+  non-`kelp.` Numba dispatchers. Notes: [backends.md](backends.md).
 - **`backends/numba/driver_gen.py`** — generated compiled drivers for module
   kernels (`bind_kernel`, `render_sum_driver`, `render_call`, `kernel_closure`,
-  `fingerprint`, `generated_dir`, `build`, `clean_generated`, `SumDriver`,
-  `SumLayout`, `BoundKernel`, `Generated`); atomic create-if-absent, separate
-  `.used` stamp, explicit cleanup only. Notes: [backends.md](backends.md).
+  `fingerprint`, `resolve_generated_dir`, `generated_dir`, `build`,
+  `clean_generated`, `before_compile`, `SumDriver`, `SumLayout`, `BoundKernel`,
+  `Generated`, `RUN_FOLDER_NAME`); beside-the-run folder chain (never the home
+  folder), atomic create-if-absent, separate `.used` stamp, pre-compile
+  re-walk/reset, explicit cleanup only. Notes: [backends.md](backends.md).
+- **`backends/numba/hook_drivers.py`** — generated drivers for the two driven
+  hooks (`TEMPLATE_ROOTS`, `HookLayout`, `constant_key`, `layout_of`,
+  `render_init_driver`, `render_column_driver`, `InitDriver`, `ColumnDriver`):
+  per-particle `init_particles` passes and the sub-stepped vertical column step
+  (`A_z` kick + `vertical_velocity` terms + strict boundary outcomes). Notes:
+  [backends.md](backends.md).
 
 ### core/
 
@@ -112,9 +133,10 @@ Paths are below `src/kelp/`.
   `.with_extras()` return a new state), `ParticleStatus` (ALIVE, BEACHED,
   OUTSIDE, NOT_RELEASED, EXPIRED from `time.max_age_days`, plus SURFACED=6,
   SETTLED=7, RETIRED=8 declared only in a run whose modules state an outcome or
-  a proposal that produces them; no part of this version emits them), status
-  sets (`MOBILE_STATUSES`, `COLUMN_STATUSES`, `COASTAL_STATUSES`,
-  `IMMOBILE_STATUSES`, `TERMINAL_STATUSES`, `MODULE_STATUSES`) and `in_set`,
+  a proposal that produces them, emitted by the vertical column step when
+  absorbing outcomes fire), status sets (`MOBILE_STATUSES`, `COLUMN_STATUSES`,
+  `COASTAL_STATUSES`, `IMMOBILE_STATUSES`, `TERMINAL_STATUSES`,
+  `MODULE_STATUSES`) and `in_set`,
   `StatusReason` (0–4 plus reserved codes 5–10; `FailureReason` kept as an
   alias for the same class). A new optional per-particle array goes into
   `_OPTIONAL_ARRAYS`; per-particle properties live in `extras` (`Extras`
@@ -139,9 +161,10 @@ Paths are below `src/kelp/`.
   plain state (byte-identical runs). Also the pure rules of the maximum age
   (`resolve_max_age_steps`, `expire_aged` at the start of a step, the record mask
   `expired_hidden`) and of the release dates (`release_clock_origin`,
-  `release_date_offsets`, `release_schedule_rows`), and the shard-offset rule
-  `resolve_particle_offset` (a pulsed release with any shard header or offset is
-  refused). Trap: code 5 must never occur without the key — every statistics
+  `release_date_offsets`, `release_schedule_rows`), `read_seed_column` (1-based
+  extra float64 columns for module `seed_column_<k>` inputs), and the
+  shard-offset rule `resolve_particle_offset` (a pulsed release with any shard
+  header or offset is refused). Trap: code 5 must never occur without the key — every statistics
   branch tests it unconditionally. Notes: [core.md](core.md); the pulse, date and
   age keys in [config.md](config.md) (`TimeConfig`); the call sites in
   [tracking.md](tracking.md); the seed-file header `# kelp particle_offset N`
@@ -168,11 +191,11 @@ Paths are below `src/kelp/`.
   `time.max_age_days`, reasons 0–4, plus extras from a run's modules) and the
   per-step status resolver (`NO_CHANGE`, `RANK`, `IGNORE_PROPOSALS`,
   `StatusProposal`, `resolve`, `resolve_state`), called once per step after the
-  beaching hook with the hook's outcome as its base and no proposals. Imports
-  only the standard library, NumPy, and `core/particles.py`; `engine/__init__.py`
-  imports nothing. Notes: [engine.md](engine.md); loop call in
-  [tracking.md](tracking.md); `failures` reason coordinate in
-  [statistics.md](statistics.md).
+  beaching hook with the hook's outcome as its base and the vertical column
+  step's proposal when it runs. Imports only the standard library, NumPy, and
+  `core/particles.py`; `engine/__init__.py` imports nothing. Notes:
+  [engine.md](engine.md); loop call in [tracking.md](tracking.md); `failures`
+  reason coordinate in [statistics.md](statistics.md).
 - **`engine/resources.py`** — module resource vocabulary (`SINGLE_WRITER`,
   `MULTI_WRITER`, `RESOURCE_DOCS`, `CORE_PROPERTIES`, `extras.<property>`),
   writer/reader checks (`module_writes`, `check_writers_and_reads`),
@@ -188,15 +211,38 @@ Paths are below `src/kelp/`.
   and `core/config.py:resolve_composition`. Notes: [engine.md](engine.md).
 - **`engine/registry.py`** — built-in module table (`BUILTIN_MODULES`, empty
   in this version, lazy import via `_load_builtin`), runtime registration
-  (`register_module`, `known_modules`), full section resolution
+  (`register_module`, `known_modules`; reserves `"column"` and `"column_*"`),
+  driven hooks (`DRIVEN_HOOKS = {"init_particles", "vertical_velocity"}`),
+  `column_active` / `column_active_config`, full section resolution
   (`resolve_modules`, `resolve_config` → `ResolvedModules` with run order,
-  properties, canonical JSON record, trajectory attribute, `declared` codes,
-  and `needs_reasons`), optional method defaults (`OPTIONAL_METHODS`:
-  `boundaries`, `proposals`) with validation and resource coupling, and
-  `info_lines` for `kelp info`. Imports only the standard library, NumPy,
-  `api/`, `core/properties.py`, `core/particles.py`, `engine/resources.py`,
+  kernels, properties, canonical JSON record, trajectory attribute, `declared`
+  codes, and `needs_reasons`), kernel input/output checks, backward absorbing-
+  outcome refusal, optional method defaults (`OPTIONAL_METHODS`: `boundaries`,
+  `proposals`) with validation and resource coupling, and `info_lines` for
+  `kelp info`. Imports only the standard library, NumPy, `api/`,
+  `core/properties.py`, `core/particles.py`, `engine/resources.py`,
   `engine/capabilities.py`, and `engine/status.py`. Notes: [engine.md](engine.md);
   run setup in [tracking.md](tracking.md).
+- **`engine/preflight.py`** — data-aware preflight of resolved physics modules
+  (`ColumnPlan`, `CORE_ATTRIBUTES`, `DEFAULT_AZ_GUARD_F`, `run_folder_of`,
+  `resolve_generated_dir`, `az_curvature_bound`, `dz_min`, `preflight_clock`,
+  `build_context`, `preflight_modules`, `preflight_realizations`, `preflight_lines`,
+  `realization_lines`, `check_preflighted`):
+  computes `N_sub`, evaluates guards and the first-record `A_z` curvature bound,
+  validates module constants and global attributes, renders and walks drivers
+  without writing files, and refuses unpreflighted direct-API modules. Imports
+  `kelp.backends` lazily inside functions only. Notes: [engine.md](engine.md);
+  run and `kelp info` integration in [tracking.md](tracking.md).
+- **`engine/column.py`** — runtime execution of the `init_particles` passes and
+  the vertical column step (`build_drivers`, `InitStep`, `ColumnStep`,
+  `hand_over_kick`, `make_steps`, `run_constants`, `kernel_seeds`,
+  `run_outcomes`): writes driver files after all refusals, hands the `A_z` kick
+  out of the integrator step functions when active, updates `ALIVE` depths
+  (and `SETTLED` depths on sigma meshes) with boundary outcomes, and monitors
+  reached `A_z` records against the curvature bound. Imports `kelp.backends` and
+  `kelp.numerics.integrators` lazily inside functions/classes. Notes:
+  [engine.md](engine.md), [integrators.md](integrators.md),
+  [tracking.md](tracking.md).
 
 ### numerics/
 
@@ -495,17 +541,21 @@ core/particles_gen.py     ← geometry, mesh, particles
 core/release.py           ← particles
 api/ids.py                ← standalone
 api/specs.py              ← standalone
-api/preflight.py          ← standalone
+api/preflight.py          ← standalone (numpy)
 api/module.py             ← core.properties, api.specs
 api/ops.py                ← standalone (stdlib only; not re-exported from api/__init__.py)
 api/__init__.py           ← core.particles, core.properties, numerics.rng, api.{ids,module,preflight,specs}
-backends/numba/ops_numba.py ← api.ops, numerics.diffusion (numpy, numba, llvmlite; imported only by driver_gen and generated drivers)
-backends/numba/driver_gen.py ← api, backends.numba.ops_numba (numpy, numba)
+backends/numba/ops_numba.py ← api.ops, numerics.diffusion (numpy, numba, llvmlite; imported only by backends and generated drivers)
+backends/numba/fingerprint.py ← backends.numba.ops_numba (numpy, numba, llvmlite)
+backends/numba/driver_gen.py ← api, backends.numba.{ops_numba,fingerprint} (numpy)
+backends/numba/hook_drivers.py ← api, backends.numba.{driver_gen,fingerprint}, numerics.diffusion (numpy)
 engine/status.py          ← particles
 engine/resources.py       ← standalone
 engine/capabilities.py    ← core.config (resolve_composition)
 engine/registry.py        ← api, core.properties, core.particles, engine.resources, engine.capabilities, engine.status
-resume.py                 ← standalone (lazy: netCDF4, zarr, statistics.*, engine.registry via modules_section and effective_track_failure_reason when modules is non-empty)
+engine/preflight.py       ← api, engine.registry (lazy: engine.capabilities, core.release, backends.numba.{driver_gen,fingerprint,hook_drivers})
+engine/column.py          ← api, core.particles, engine.preflight, engine.status (lazy: numerics.integrators, backends.numba.{driver_gen,hook_drivers})
+resume.py                 ← standalone (lazy: netCDF4, zarr, statistics.*, engine.registry via modules_section, effective_track_failure_reason, and column_active_config when modules is non-empty)
 writers.py                ← particles, properties (netCDF4 / zarr)
 w_reconstruct.py          ← geometry (refuses FESOM 1.4 meshes by their metadata, no import)
 w_reconstruct_healpix.py  ← geometry (lazy: readers.healpix for healpy); numba optional
@@ -533,11 +583,11 @@ readers/nemo/             ← reader.py: io, mesh, readers helpers, structured, 
 tracking.py               ← config, geometry, io, mesh, particles, properties, release, engine.status,
                             diffusion, integrators, vertical_uv, readers (lazy: writers, shared_fields,
                             beaching, sampling, nemo_cgrid, temporal_reconstruct, rotation, readers.fesom2,
-                            engine.registry, resume, __version__)
+                            engine.{registry,preflight,column}, resume, __version__)
 statistics/collection.py  ← statistics.*, resume (run_sections, modules_section → lazy engine.registry when modules is non-empty)
 statistics/items.py       ← particles, engine.status, statistics.*
 visualization/*           ← core.geometry, core.mesh, core.particles (lazy: rotation)
-cli/main.py               ← __version__ (lazy per subcommand: run → config, tracking; info → config, mesh, readers, resume, engine.registry)
+cli/main.py               ← __version__ (lazy per subcommand: run → config, tracking; info → config, mesh, readers, resume, engine.{registry,preflight})
 ```
 
 `interpolate.py` re-exports `VelocityField` from `core.io` (some tests import it

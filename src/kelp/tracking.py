@@ -27,7 +27,7 @@ import numpy as np
 
 from .core.config import (
     AppConfig, ModeConfig, NumericsConfig, DiffusionConfig, TimeConfig,
-    resolve_composition, resolve_n_steps, resolve_time_params,
+    resolve_composition, resolve_n_steps, resolve_time_params, var_az_refusal,
 )
 from .numerics.diffusion import DiffusionStepArgs
 from .numerics.integrators import _DL_ELEMENT_UV_INTERP, get_integrator
@@ -51,6 +51,9 @@ from .readers import (get_reader, extract_time_info, time_axis_epoch,
 from .readers import (_iso_components, _shift_to_midpoints,  # noqa: F401
                       _resolve_start_date, default_time_averaging,
                       resolved_time_averaging, run_auto_dt, run_record_axis)
+# the start of each realization on the forcing clock: shared with the
+# preflight of the physics modules and `kelp info`
+from .readers import _index_to_sim_time, _realization_starts
 
 
 # ---------------------------------------------------------------------------
@@ -1499,11 +1502,10 @@ def _refuse_run_options(config, reader, mesh, ds) -> None:
         and (bool(getattr(_diff_pre, "var_az", None))
              or getattr(_diff_pre, "az_const", 0.0) > 0.0))
     if _az_active:
-        if getattr(_diff_pre, "var_az", None) and config.mesh.type != "fesom2":
-            raise ValueError(
-                "diffusion.var_az is supported on the fesom2 reader only "
-                f"(v1); mesh.type={config.mesh.type!r} runs must use the "
-                "constant az_const source")
+        if getattr(_diff_pre, "var_az", None):
+            refusal = var_az_refusal(config.mesh.type)
+            if refusal is not None:
+                raise ValueError(refusal)
         if not config.mode.Fdrift3D:
             raise ValueError(
                 "diffusion.az_enabled requires 3-D tracking "
@@ -2390,6 +2392,8 @@ def _run_single_realization(
     record_t_g0: Optional[float] = None,
     properties: Sequence[PropertySpec] = (),
     modules=None,
+    generated_folder=None,
+    module_seed_columns: Optional[Mapping[int, np.ndarray]] = None,
     _resources: ExitStack,
 ) -> TrajectoryRecord:
     """Run one realization of particle tracking.
@@ -2610,6 +2614,23 @@ def _run_single_realization(
         section that ``kelp.statistics.config.check_statuses`` refuses for
         this call (an item type that does not handle the declared module
         statuses; a status set naming a status the call cannot hold).
+        Modules with an ``init_particles`` kernel, or whose vertical column
+        step runs (a 3-D run, a module writing ``velocity.vertical`` or a
+        boundary, with a ``vertical_velocity`` term or the ``A_z`` kick),
+        must come from ``kelp.engine.preflight.preflight_modules``: without
+        a plan they are refused before any output.  The column step then
+        moves the depth of every ``ALIVE`` particle after the step function
+        (which no longer applies the ``A_z`` kick) and before the periodic
+        fold; the init kernels give each particle its property values when
+        it starts to move.
+    generated_folder : path, optional
+        The folder of the generated drivers (``run_tracking`` passes the one
+        ``kelp.engine.column.build_drivers`` wrote into); None:
+        ``generated_dir()`` (``KELP_GENERATED_DIR``, else
+        ``NUMBA_CACHE_DIR/kelp_generated``).
+    module_seed_columns : mapping of int to float64 array, optional
+        Column ``k`` of the seed file, one value per particle (tiled for
+        pulses), for every ``seed_column_<k>`` an init kernel reads.
 
     Returns
     -------
@@ -2653,6 +2674,10 @@ def _run_single_realization(
     # the physics modules: the properties come from them, and the module
     # statuses (6-8) they declare are the only ones the initial state may hold
     if modules is not None:
+        # modules that need a preflight (an init kernel, or a column step that
+        # runs) and have none are refused: there is no recompute path
+        from .engine.preflight import _kick_runs, check_preflighted
+        check_preflighted(modules, kick_runs=_kick_runs(numerics.diffusion))
         if len(tuple(properties)):
             raise ValueError(
                 "modules and properties were both given; the properties of a run "
@@ -3028,6 +3053,22 @@ def _run_single_realization(
                          sim_time=sim_time, n_steps=n_steps,
                          direction=direction)
 
+    # -- Physics modules: the init pass and the vertical column step (their
+    # generated drivers are built here: a direct caller without
+    # generated_folder gets generated_dir()).  The step function hands the
+    # A_z kick to an active column step.
+    module_plan = getattr(modules, "plan", None) if modules is not None else None
+    init_step = column_step = None
+    column_hand_over = None
+    if module_plan is not None:
+        from .engine.column import hand_over_kick, make_steps
+        if module_plan.active:
+            column_hand_over = hand_over_kick
+        if module_plan.init is not None or module_plan.column is not None:
+            init_step, column_step = make_steps(
+                modules, mesh, numerics, generated_folder, file_times=file_times,
+                seed_columns=module_seed_columns)
+
     # Copy initial state
     state = init_state.replace(
         lon=init_state.lon.copy(),
@@ -3125,7 +3166,8 @@ def _run_single_realization(
         # whether this run draws random numbers at all (diffusion, stochastic
         # stranding or resuspension): the concat tool refuses shards whose
         # offsets do not follow the merge order when they do (or say nothing)
-        writer.set_global_attr("random_draws", int(_draws_random_numbers(numerics)))
+        writer.set_global_attr("random_draws", int(_draws_random_numbers(
+            numerics, modules, column_runs=column_step is not None)))
         writer.set_global_attr("temporal_interp", int(bool(temporal_interp)))
         writer.set_global_attr("temporal_reconstruction", str(
             getattr(numerics, "temporal_reconstruction", "linear")))
@@ -3166,6 +3208,12 @@ def _run_single_realization(
         # a resumed call: the exact origin the restart stores, not the one
         # recomputed from the call's start (bit for bit for any dt)
         t_g0 = float(record_t_g0)
+    if init_step is not None and start_step_i == 0:
+        # the start pass of a fresh call: every particle already released
+        # (a resumed call has the values of its restart)
+        state = init_step.run(state, state.status != ParticleStatus.NOT_RELEASED, g=0,
+                              t=t_g0, dt=dt, time_dir=direction, real_id=realization_id,
+                              particle_offset=particle_offset)
     release = _release_arrays(state, mesh, t_g0, dt, direction)
     if stats is not None:
         stats.begin(mesh=mesh, state=state, mode=mode, numerics=numerics, t_g0=t_g0,
@@ -3207,8 +3255,11 @@ def _run_single_realization(
             writer.declare_expired_status()
             writer.set_global_attr("max_age_steps", int(max_age_steps))
         if module_statuses:
-            # only with module statuses: the flags list exactly the run's declared codes
-            writer.declare_statuses(declared_codes(max_age_steps is not None, module_statuses).statuses)
+            # only with module statuses: the flags list exactly the run's declared
+            # codes; the velocity comments name SURFACED only when a particle can
+            # become SURFACED (the column step runs)
+            writer.declare_statuses(declared_codes(max_age_steps is not None, module_statuses).statuses,
+                                    surfaced_moves=column_step is not None)
 
     record = TrajectoryRecord()
     if not no_records:      # none: the record stays empty, release included
@@ -3294,6 +3345,13 @@ def _run_single_realization(
                         n_records=n_rec, sim_time=(float(sim_time) if use_tinterp else None),
                         t_g0=float(t_g0))
 
+    def _step_start():
+        """The time of the start of the current step: ``sim_time`` (time-
+        interpolated), else the record clock ``T_g0 + (g·direction)·dt``."""
+        if use_tinterp:
+            return float(sim_time)
+        return t_g0 + (global_step_i * direction) * dt
+
     for step_i in range(n_steps):
         if step_i == n_steps - 1:
             vel_cache._background = False
@@ -3313,7 +3371,8 @@ def _run_single_realization(
         #    run, so its release must not reach the final restart, or a run
         #    cut right before that step would end with another state.
         if run_record is None:
-            state = activate_released(state, global_step_i)
+            state = _activate_and_init(state, global_step_i, init_step, _step_start(),
+                                       dt, direction, realization_id, particle_offset)
 
         # Defaults: time-aware extras passed to integrator kwargs.  None
         # means steady mode (integrator ignores).
@@ -3432,7 +3491,8 @@ def _run_single_realization(
                 vel_cache.evict_except({file_idx})
 
         if run_record is not None:
-            state = activate_released(state, global_step_i)
+            state = _activate_and_init(state, global_step_i, init_step, _step_start(),
+                                       dt, direction, realization_id, particle_offset)
 
         # In-run statistics: the forcing at the step start (the step's own
         # bracket; discrete mode: the step's record)
@@ -3601,7 +3661,10 @@ def _run_single_realization(
                 and np.any(state.status != ParticleStatus.NOT_RELEASED)):
             state = _zero_velocity_diagnostics(state, vel)
 
-        # Step particles
+        # Step particles (the step-start state is kept only for a running
+        # column step, and dropped after it: a dormant run holds no extra
+        # reference to it)
+        state_pre = state if column_step is not None else None
         _sig_kw = {}
         if sigma_eta_start is not None:
             _sig_kw["sigma_eta_start"] = sigma_eta_start
@@ -3618,13 +3681,31 @@ def _run_single_realization(
             edge_leastsq_bc=edge_lsq_bc_resolved,
             vel_next=vel_next, dt_to_next=dt_to_next,
             recon=recon,
-            diffusion=diff_args,
+            diffusion=(diff_args if column_hand_over is None
+                       else column_hand_over(diff_args)),
             rk45_tol_m=getattr(numerics, "rk45_tol_m", 1.0),
             rk45_h_min=getattr(numerics, "rk45_h_min", None),
             **({"rk45_diag": rk45_diag} if rk45_diag is not None else {}),
         )
         if rk45_diag:
             vel_base = (rk45_diag["lon_end"], rk45_diag["lat_end"])
+
+        # The vertical column step of the physics modules: after the step
+        # function, before the periodic fold; its outcomes are the
+        # resolver's proposal.  None without a running column step.
+        module_proposals = ()
+        if column_step is not None:
+            if column_step.monitoring:
+                column_step.visit_records(_az_records(
+                    vel, bracket if use_tinterp else None, file_idx))
+            state, _proposal = column_step.step(
+                state_pre, state, vel=vel, vel_next=vel_next, dt_to_next=dt_to_next,
+                recon=recon, step_len=step_len, sigma_eta_start=sigma_eta_start,
+                sigma_eta_end=sigma_eta_end, diff_args=diff_args, t_n=_step_start(),
+                g=global_step_i, time_dir=direction, real_id=realization_id,
+                particle_offset=particle_offset)
+            module_proposals = (_proposal,)
+            state_pre = None
 
         # Periodic fold BEFORE beaching/record: those consumers must see
         # in-window positions.  No-op (same object) when off.
@@ -3644,9 +3725,9 @@ def _run_single_realization(
             )
             state = state.with_extras(wet_streak=wet_streak)
         # Every status change after the start of the step is settled here;
-        # the beaching outcome is the base, and no other source proposes a
-        # status in this version (the same state comes back).
-        state = resolve_state(state, status_after_activation, ())
+        # the beaching outcome is the base, and the column step's outcomes
+        # are the one proposal (none without it: the same state comes back).
+        state = resolve_state(state, status_after_activation, module_proposals)
         _t_beach_end = _time.perf_counter() if verbose else 0.0
 
         # Advance simulation time (temporal interp path)
@@ -3945,6 +4026,10 @@ def _run_single_realization(
 
     # the helper's record read still in flight (prefetch_background) ends here
     vel_cache.close()
+    if column_step is not None:
+        _az_line = column_step.summary_line()
+        if _az_line is not None:
+            print(_az_line)
 
     # Time-aware downgrade summary
     if _downgrade_count > 0 and verbose and _is_multistage:
@@ -4161,48 +4246,6 @@ def _resume_end(*, record, stats, budget, restart_path, ckpt_kw, last_global_ste
         record.stopped_by_budget = True
     else:
         _writers.mark_restart_complete(restart_path)
-
-
-def _index_to_sim_time(
-    idx: int,
-    file_times: np.ndarray,
-    n_time_total: int,
-    on_exhausted: str,
-    dt: Optional[float] = None,
-    *,
-    cycle: Optional[Tuple[float, float]],
-) -> float:
-    """Return the sim-time corresponding to file index ``idx``.
-
-    For ``on_exhausted == "cycle"`` indices outside ``[0, n_time_total)``
-    wrap with full-period offset, where the period equals
-    ``file_times[-1] - file_times[0] + trailing_interval`` (``cycle`` None)
-    or ``cycle[0]`` (a ``(period, seam)`` tuple of
-    :func:`~kelp.readers.exact_cycle`: the sum of the averaging windows); a
-    single record repeats with the period ``dt`` (the run's step, the
-    output's ``forcing_cycle_period``) when given, else 1 s, whatever
-    ``cycle`` says.  For ``"stop"`` out-of-range indices are clamped to the
-    valid range and ``cycle`` is not read (``run_tracking`` refuses such a
-    start before it gets here; direct discrete calls still reach the clamp
-    through ``_record_clock_origin``).
-    """
-    if n_time_total <= 0:
-        return 0.0
-    if on_exhausted == "cycle":
-        # Synthetic 1s period for single-snapshot cycling, matching
-        # _resolve_time_bracket's treatment of the same degenerate case.
-        if n_time_total == 1:
-            period = float(dt) if dt is not None else 1.0
-        elif cycle is not None:
-            period = cycle[0]
-        else:
-            period = (file_times[-1] - file_times[0]
-                      + (file_times[-1] - file_times[-2]))
-        n_full, rem = divmod(int(idx), n_time_total)
-        return n_full * period + float(file_times[rem])
-    # stop: clamp
-    clipped = max(0, min(int(idx), n_time_total - 1))
-    return float(file_times[clipped])
 
 
 def _cycle_period(file_times, n_time_total, cycle):
@@ -4570,9 +4613,55 @@ def _interp_velocity_at_time(
 # Full tracking with multiple realizations
 # ---------------------------------------------------------------------------
 
-def _draws_random_numbers(numerics) -> bool:
+def _activate_and_init(state, global_step_i, init_step, t, dt, direction, real_id,
+                       particle_offset):
+    """``activate_released`` of the step, then the init pass of the physics
+    modules on the particles it released (``NOT_RELEASED`` before, ``ALIVE``
+    after); the same object when nothing is released."""
+    before = state.status
+    state = activate_released(state, global_step_i)
+    if init_step is not None and state.status is not before:
+        newly = (before == ParticleStatus.NOT_RELEASED) & (state.status == ParticleStatus.ALIVE)
+        if newly.any():
+            state = init_step.run(state, newly, g=global_step_i, t=t, dt=dt,
+                                  time_dir=direction, real_id=real_id,
+                                  particle_offset=particle_offset)
+    return state
+
+
+def _az_records(vel, bracket, file_idx):
+    """The ``(record index, payload)`` pairs of the records a step reads, for
+    the ``A_z`` record monitor: time-interpolated (``bracket`` given), a
+    blend gives both of its records, a payload on one record that record
+    (the upper one when the step starts on it, ``|alpha - 1| < 1e-12``, as
+    ``_build_vel_payload`` decides); discrete mode the step's record."""
+    if bracket is None:
+        return ((int(file_idx), vel),)
+    idx_a, idx_b, ta, tb, t = bracket
+    if isinstance(vel, LazyLerpField):
+        return ((int(idx_a), vel.vel_a), (int(idx_b), vel.vel_b))
+    if idx_a == idx_b:
+        return ((int(idx_a), vel),)
+    interval = tb - ta
+    alpha = (t - ta) / interval if interval > 0 else 0.0
+    if abs(alpha) >= 1e-12 and abs(alpha - 1.0) < 1e-12:
+        return ((int(idx_b), vel),)
+    return ((int(idx_a), vel),)
+
+
+def _draws_random_numbers(numerics, modules=None, *, column_runs: bool = False) -> bool:
     """True when a run keys random draws by the particle index: diffusion
-    (horizontal or vertical) or stochastic stranding / resuspension."""
+    (horizontal or vertical), stochastic stranding / resuspension, or a
+    physics module with random streams (``modules``, the resolved modules)
+    and a kernel that runs in this run: an ``init_particles`` kernel, or a
+    ``vertical_velocity`` kernel when the column step runs (``column_runs``).
+    A module that only declares streams draws nothing."""
+    if modules is not None and any(
+            m.rng_streams and any(spec.hook == "init_particles"
+                                  or (column_runs and spec.hook == "vertical_velocity")
+                                  for spec in m.kernels)
+            for m in modules.modules):
+        return True
     diff = getattr(numerics, "diffusion", None)
     if diff is not None and getattr(diff, "enabled", False):
         return True
@@ -4584,6 +4673,62 @@ def _draws_random_numbers(numerics) -> bool:
                                                       "auto_or_stochastic"):
             return True
     return False
+
+
+def _preflight_run_modules(config, mesh, reader, ds, run_modules, *, init_state,
+                           particle_offset, temporal_interp, starts, file_times,
+                           n_time_total, on_exhausted, cyc, n_steps, dt):
+    """The preflight of the run's physics modules for every realization
+    (``preflight_realizations``): the preflighted modules of each
+    realization, in order, and the seed columns their init kernels read.
+
+    ``starts`` is the list of ``_realization_starts``: each realization's
+    context is formed on the clock of ``preflight_clock`` at its own start.
+    Pure: nothing is written.  The lines (sub-steps, guards, attributes) are
+    printed (``realization_lines``).  A first record is read only when a
+    guard needs it.
+    """
+    from .engine.preflight import (build_context, preflight_clock, preflight_realizations,
+                                   realization_lines)
+    direction = 1 if config.mode.time_dir >= 0 else -1
+    epoch = time_axis_epoch(ds)
+    time_units, calendar = (epoch if epoch is not None else ("seconds", None))
+
+    def context_of(start):
+        start_idx, sim_time_start = start
+        idx0, t_first, t_last = preflight_clock(
+            temporal_interp=bool(temporal_interp), sim_time_start=sim_time_start,
+            start_idx=start_idx, file_times=file_times, n_time_total=n_time_total,
+            n_steps=n_steps, dt=dt, time_dir=direction, on_exhausted=on_exhausted,
+            cycle=cyc)
+
+        def first_record():
+            return reader.read_velocities(ds, idx0, mesh, config.mode,
+                                          diffusion=config.numerics.diffusion)
+
+        return build_context(
+            config, mesh, dt=float(dt), time_dir=float(direction),
+            integrator=config.numerics.integrator, time_units=time_units, calendar=calendar,
+            t_first=t_first, t_last=t_last, n_particles=init_state.n_particles,
+            particle_offset=int(particle_offset), release_step=init_state.release_step,
+            seed_path=config.data.inicloud, first_record=first_record)
+
+    plans = preflight_realizations(run_modules, starts, context_of,
+                                   diffusion=config.numerics.diffusion)
+    for line in realization_lines(plans):
+        print(line)
+    columns = None
+    plan = plans[0].plan
+    if plan is not None and plan.init is not None:
+        prefix = "seed_column_"
+        ks = sorted({int(name[len(prefix):]) for name in plan.init[2].particle
+                     if name.startswith(prefix)})
+        if ks:
+            # the seed file does not depend on the clock: realization 0's context
+            context = context_of(starts[0])
+            columns = {k: np.ascontiguousarray(context.seed_column(k), dtype=np.float64)
+                       for k in ks}
+    return plans, columns
 
 
 def _resolve_particle_offset(config) -> int:
@@ -4601,48 +4746,6 @@ def _resolve_particle_offset(config) -> int:
     return resolve_particle_offset(config.data.inicloud,
                                    config.data.particle_offset,
                                    n_pulses=int(config.time.n_pulses))
-
-
-def _realization_starts(
-    start_idx: int,
-    sim_time_start: Optional[float],
-    *,
-    num_runs: int,
-    run_interval: int,
-    file_times,
-    n_time_total: int,
-    on_exhausted: str,
-    dt: float,
-    cyc,
-) -> List[Tuple[int, Optional[float]]]:
-    """The ``(start_idx, sim_time_start)`` of every realization of a run.
-
-    Realization ``ire`` starts after ``ire`` applications of the shift
-    between realizations, operation for operation: ``start_idx +=
-    run_interval``, then (when ``sim_time_start`` is set, with a time axis)
-    ``sim_time_start +=`` the difference of the ``_index_to_sim_time``
-    values of the new and the previous index.  ``run_tracking`` gives the
-    same list to the statistics preflight and to the realization loop, so
-    both see bit-identical starts.
-    """
-    starts: List[Tuple[int, Optional[float]]] = []
-    for ire in range(int(num_runs)):
-        if ire > 0:
-            prev_idx = start_idx
-            start_idx += run_interval
-            if (
-                sim_time_start is not None
-                and file_times is not None
-                and n_time_total > 0
-            ):
-                sim_time_start += (
-                    _index_to_sim_time(start_idx, file_times, n_time_total,
-                                       on_exhausted, dt=dt, cycle=cyc)
-                    - _index_to_sim_time(prev_idx, file_times, n_time_total,
-                                         on_exhausted, dt=dt, cycle=cyc)
-                )
-        starts.append((start_idx, sim_time_start))
-    return starts
 
 
 def _realization_output_path(output_path: Optional[str], ire: int,
@@ -5511,6 +5614,26 @@ def _run_tracking(config, verbose, output_path, checkpoint_freq, temporal_interp
             line += f", Az={az_src}"
         print(line)
 
+    # -- Physics modules: the preflight (pure: no file), before any output;
+    # its lines go where the diffusion summary went --
+    # The start of every realization, once (the shift between realizations
+    # applied operation for operation); the module and statistics
+    # preflights and the loop read the same list.
+    starts = _realization_starts(
+        start_idx, sim_time_start, num_runs=config.time.num_runs,
+        run_interval=config.time.run_interval, file_times=file_times,
+        n_time_total=n_time_total, on_exhausted=on_exhausted, dt=dt, cyc=cyc)
+    # every realization preflighted at its own start (its context, constants,
+    # guards and attributes), all before any output
+    module_seed_columns = None
+    module_plans = None
+    if run_modules is not None:
+        module_plans, module_seed_columns = _preflight_run_modules(
+            config, mesh, reader, ds, run_modules, init_state=init_state,
+            particle_offset=particle_offset, temporal_interp=temporal_interp,
+            starts=starts, file_times=file_times, n_time_total=n_time_total,
+            on_exhausted=on_exhausted, cyc=cyc, n_steps=n_steps, dt=dt)
+
     # -- Scalar sampling setup (TODO 2.4) --
     # Fail fast BEFORE the realization loop: probe-read the requested
     # variables at the resolved start index so a missing or element-based
@@ -5609,14 +5732,6 @@ def _run_tracking(config, verbose, output_path, checkpoint_freq, temporal_interp
             reader, ds, mesh, config.mode, probe_idx, stats_added, shared_cache)
         read_vars.extend(stats_added)
 
-    # The start of every realization, once (the shift between realizations
-    # applied operation for operation); the statistics preflight and the
-    # loop read the same list.
-    starts = _realization_starts(
-        start_idx, sim_time_start, num_runs=config.time.num_runs,
-        run_interval=config.time.run_interval, file_times=file_times,
-        n_time_total=n_time_total, on_exhausted=on_exhausted, dt=dt, cyc=cyc)
-
     # -- Resume mode: the run record, then the checkpoint (resume: auto),
     # checked before any output --
     run_rec = None
@@ -5664,6 +5779,18 @@ def _run_tracking(config, verbose, output_path, checkpoint_freq, temporal_interp
             particle_weights=seed_weights, particle_pairs=seed_pairs,
             variable_bytes=variable_bytes, resume_from=resume_from,
             shared_cache=shared_cache, resident_records=resident_records)
+
+    # -- The generated drivers of the physics modules: written after every
+    # refusal and the resume check (a refused run and a completed --resume
+    # write none), before the resume block removes an old restart --
+    generated_folder = None
+    if run_modules is not None:
+        from .engine.column import build_drivers
+        from .engine.preflight import run_folder_of
+        # the drivers do not depend on the clock: every realization's plan
+        # has realization 0's (checked in preflight_realizations), built once
+        generated_folder = build_drivers(
+            module_plans[0], run_folder_of(output_path, config.statistics))
 
     if resume_on:
         if resume_from is None:
@@ -5753,6 +5880,11 @@ def _run_tracking(config, verbose, output_path, checkpoint_freq, temporal_interp
             # (runs without one carry no new attribute)
             if run_modules is not None:
                 meta["modules"] = run_modules.attribute
+                # the column step's and the modules' own attributes of this
+                # realization (their names never collide with the core's:
+                # refused in preflight)
+                if module_plans[ire].plan is not None:
+                    meta.update(module_plans[ire].plan.attributes)
             # the maximum age and the release dates ONLY when set (runs
             # without them carry no new attributes); max_age_steps is set by
             # run_single_realization with the expired status flag
@@ -5914,7 +6046,9 @@ def _run_tracking(config, verbose, output_path, checkpoint_freq, temporal_interp
                 restart_path=(resume_dests.restart if resume_on else
                               stat_dests[ire].restart if stat_dests is not None else None),
                 max_age_steps=max_age_steps,
-                modules=run_modules,
+                modules=(module_plans[ire] if module_plans is not None else None),
+                generated_folder=generated_folder,
+                module_seed_columns=module_seed_columns,
                 **({"start_step_i": call_g0, "start_wet_streak": call_wet,
                     "record_t_g0": resume_from["t_g0"]} if resume_from is not None else {}),
                 **({"run_record": run_rec, "budget": budget,

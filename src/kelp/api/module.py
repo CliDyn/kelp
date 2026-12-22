@@ -28,7 +28,15 @@ class Module(Protocol):
 
     ``version`` names the module's code: change it whenever the module's declarations (properties
     and their initial values, resources, hooks) or its behaviour change. Runs record and compare
-    the version and the canonical settings, never the code."""
+    the version and the canonical settings, never the code.
+
+    Optional methods (looked up on the instance; a module without them gets the default):
+
+    - ``preflight(context) -> Preflight``: the module's checks and constants before any output,
+      from the run's ``PreflightContext``; default ``Preflight()``.
+    - ``attributes(preflight, run_substeps) -> Mapping[str, Any]``: global attributes of the
+      trajectory store, from the module's ``Preflight`` and the run's ``RunSubsteps``; default none.
+      A name the core writes, a ``restart_`` name or another module's name is refused."""
     name: ClassVar[str]
     version: ClassVar[str]
     module_id: ClassVar[int]

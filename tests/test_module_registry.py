@@ -269,9 +269,10 @@ def test_required_fields_refused(sandbox):
         registry.resolve_modules({"f": {}}, _facts())
 
 
-@pytest.mark.parametrize("hook", KNOWN_HOOKS)
+@pytest.mark.parametrize("hook", sorted(set(KNOWN_HOOKS) - registry.DRIVEN_HOOKS))
 def test_hooks(sandbox, hook):
-    """Mutant: ``DRIVEN_HOOKS = frozenset(KNOWN_HOOKS)``."""
+    """Every hook not driven is refused (the driven ones: ``tests/test_module_hooks.py``).
+    Mutant: the check of ``DRIVEN_HOOKS`` dropped -> red."""
     registry.register_module(make_module("k", 50, kernels=(KernelSpec(hook, print),)))
     with pytest.raises(ValueError) as exc:
         registry.resolve_modules({"k": {}}, _facts())

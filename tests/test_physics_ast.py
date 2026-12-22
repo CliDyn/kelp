@@ -71,7 +71,7 @@ from kelp.api import ops as kelp_ops
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SRC_DIR = REPO_ROOT / "src"
 
-PHYSICS_MODULES = ("tests._physics_settling", "tests._physics_drag")
+PHYSICS_MODULES = ("tests._physics_settling", "tests._physics_drag", "tests._physics_column")
 
 # ---------------------------------------------------------------------------
 # The checker
@@ -650,10 +650,48 @@ def _drag_rows() -> List[Tuple[Any, ...]]:
     return rows
 
 
+def _speed_rows() -> List[Tuple[float]]:
+    """A speed in m/s: zero of both signs, sinking and rising, small and large."""
+    return [(w,) for w in (0.0, -0.0, 1e-6, -1e-6, 1e-3, -1e-3, 0.5, -0.5, 10.0)]
+
+
+def _draw_rows() -> List[Tuple[Any, ...]]:
+    """(w, seed, real_id, pid, release_g, module_id): seeds and keys at both ends of 64 bits."""
+    rows = []
+    for w in (0.0, 1e-3, -2e-2):
+        for seed in (0, 12345, 2**64 - 1):
+            for pid, release_g in ((0, 0), (7, 3), (2**40, 2**31)):
+                rows.append((w, seed, 3, pid, release_g, 45))
+    return rows
+
+
+def _echo_term_rows() -> List[Tuple[float, ...]]:
+    """The eleven inputs of the vertical velocity hook, then their eleven coefficients."""
+    rows = []
+    for t, time_dir, sub_step in ((0.0, 1.0, 0), (3.1536e9, -1.0, 7), (-86400.0, 1.0, 2**32)):
+        inputs = (t, abs(t) + 600.0, 600.0, time_dir, -179.5, 89.9, 12.5, 150.0, sub_step, 0.0, 4000.0)
+        coefficients = tuple((j + 1) * 1e-9 for j in range(11))
+        rows.append(inputs + coefficients)
+    return rows
+
+
 RULE3_INPUTS: Dict[str, List[Tuple[Any, ...]]] = {
     "tests._physics_settling.settling_velocity": _sediment_rows(),
     "tests._physics_drag.drag_velocity": _drag_rows(),
+    "tests._physics_column.init_w": _speed_rows(),
+    "tests._physics_column.init_w_column": _speed_rows(),
+    "tests._physics_column.init_w_draw": _draw_rows(),
+    "tests._physics_column.init_w_lognormal": [(m, s_ln) + row[1:] for row in _draw_rows()
+                                               for m, s_ln in ((100.0 / 86400.0, 0.5),
+                                                               (0.0, 0.0))],
+    "tests._physics_column.w_term": [(w, d) for (w,) in _speed_rows() for d in (1.0, -1.0)],
+    "tests._physics_column.echo_float": _speed_rows() + [(-179.5,), (3.1536e9,)],
+    "tests._physics_column.echo_uint": [(0,), (1,), (2**53,), (2**64 - 1,)],
+    "tests._physics_column.echo_term": _echo_term_rows(),
 }
+
+#: the kernels whose rows carry the edge cases of a particle's size and density
+_SEDIMENT_KEYS = ("tests._physics_settling.settling_velocity", "tests._physics_drag.drag_velocity")
 
 # The functions check_module must reach from each module's KERNEL_FUNCTIONS.
 CHECKED_FUNCTIONS = {
@@ -968,15 +1006,22 @@ def test_kernel_must_be_a_top_level_function():
 
 
 def test_rule3_inputs_cover_every_kernel():
-    """Every kernel of every enrolled module has a rule-3 table with the edge rows.
+    """Every kernel of every enrolled module has a non-empty rule-3 table whose every row has as
+    many values as the kernel has parameters; the sediment kernels' tables carry the edge rows.
 
-    Mutant: a table entry removed, or the zero size left out -> red."""
-    keys = set()
+    Mutants: a table entry removed, or the zero size left out -> red; a row of the wrong length
+    for a kernel -> red."""
+    functions = {}
     for name in PHYSICS_MODULES:
         module = importlib.import_module(name)
-        keys.update(f"{name}.{fn.__name__}" for fn in module.KERNEL_FUNCTIONS)
-    assert keys == set(RULE3_INPUTS)
+        functions.update((f"{name}.{fn.__name__}", fn) for fn in module.KERNEL_FUNCTIONS)
+    assert set(functions) == set(RULE3_INPUTS)
     for key, rows in RULE3_INPUTS.items():
+        assert rows, key
+        n_params = functions[key].__code__.co_argcount
+        assert all(len(row) == n_params for row in rows), key
+    for key in _SEDIMENT_KEYS:
+        rows = RULE3_INPUTS[key]
         assert len(rows) >= 150, key
         sizes = {row[0] for row in rows}
         assert {0.0, 1e-9, 1e-2} <= sizes, key

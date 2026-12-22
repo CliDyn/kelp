@@ -183,10 +183,12 @@ driver that calls `load_mesh` directly must apply them itself.
 A physics module written against `kelp.api.Module` and configured under the
 optional `modules:` section (`configuration.md` §8) declares its per-particle
 properties, the resources it writes and reads, its random-stream identifiers,
-its backward-tracking policy, and (in later versions) its required fields and
-hook kernels. In this version of KELP no built-in module ships and no hook is
-driven, so a configured module may only declare properties, which are carried,
-checkpointed, and resumed while runs without modules remain byte-identical.
+its backward-tracking policy, its boundary outcomes, and kernels on the two
+hooks this version drives: `init_particles` and `vertical_velocity` (the
+vertical column step; `configuration.md` §8, `dev/engine.md`), and (in later
+versions) its required fields. In this version
+of KELP no built-in module ships; properties are carried, checkpointed, and
+resumed, and runs without modules remain byte-identical.
 
 Before any output is opened, the module registry checks every configured module
 against the facts of the run (backend, mesh family, vertical coordinate,
@@ -210,12 +212,14 @@ The first matching row decides.
 
 `run_single_realization` advances the particle state one tracking step at a
 time. Every step does the same things in order: release the particles whose
-delayed-release step has come (`activate_released`: NOT_RELEASED → ALIVE),
-retire the particles whose maximum age is reached (`expire_aged`: ALIVE or
+delayed-release step has come (`activate_released`: NOT_RELEASED → ALIVE;
+in a run whose modules have `init_particles` kernels, the init pass then sets
+the new particles' properties), retire the particles whose maximum age is reached (`expire_aged`: ALIVE or
 SURFACED, or BEACHED when resuspension is possible, → EXPIRED; only with
 `time.max_age_days`, after the pre-step state is kept and before the
 integrator, so an expired particle does not move in that step), get
-the velocity for this moment, move the particles, fold them back into the
+the velocity for this moment, move the particles, run the vertical column
+step (only when it runs, see below), fold them back into the
 periodic window (when configured), optionally apply the beaching rules, hand
 the step to the in-run statistics (when configured), and — on output steps —
 sample any requested scalar fields and append the snapshot to the writer
@@ -267,6 +271,18 @@ method is described in `velocity_interpolation.md` and `interpolation.md`, the
 integration schemes in `time_integration.md`, the vertical motion in
 `vertical.md`, and the diffusion kick in `diffusion.md`.
 
+**The vertical column step.** In a 3-D run whose physics modules write a
+vertical velocity or a sea-surface or bed outcome, the column step is active;
+it runs when it also has work, a `vertical_velocity` kernel or the `A_z` kick
+(`kelp.engine.column.ColumnStep`, `dev/integrators.md`). It runs right after
+the step function and before the periodic fold: `N_sub` sub-steps of the `A_z`
+kick, the modules' vertical velocities and the sea-surface and bed outcomes on
+each particle's column. It takes the `A_z` kick over from the step function,
+which then runs without it; with one sub-step and no terms it equals the kick
+of a run without modules bit for bit. Its status proposals go to the resolver
+below. Runs without modules, and active column steps without work, change
+nothing and build no driver.
+
 **Periodic fold.** With `numerics.periodic_lon`/`periodic_lat` set
 (idealized channel domains), a post-step fold (`_apply_periodic_wrap`) maps
 drifting particles (the mobile set: ALIVE and SURFACED) that stepped past the
@@ -283,8 +299,8 @@ beaching is disabled the hook is skipped entirely and the path is unchanged.
 See `beaching.md`. Immediately after the beaching hook (and before the clock
 advances and `stats.update`), every step passes the state through the status
 resolver (`resolve_state` in `src/kelp/engine/status.py`) with the beaching
-outcome as its base; in this version no other source proposes a status, so the
-resolver returns the state unchanged (the resolution rules and declared codes
+outcome as its base and the column step's proposals, when it ran; without
+them the resolver returns the state unchanged (the resolution rules and declared codes
 are documented in `docs/dev/engine.md`).
 
 **In-run statistics.** With a `statistics:` section the loop keeps the state
@@ -331,6 +347,9 @@ sequenceDiagram
         V-->>L: VelocityField or LazyLerpField (+vel_next, dt_to_next)
         L->>S: step(state, vel, mesh, dt, time_dir, ...)
         S-->>L: new ParticleState (interp → integrate → diffusion kick)
+        opt vertical column step (3-D runs with physics modules)
+            L->>L: ColumnStep.step (A_z kick, vertical_velocity terms, boundary outcomes)
+        end
         L->>B: beaching hook (if enabled)
         B-->>L: state, wet_streak (stored in state.extras via with_extras)
         L->>L: resolve_state (status changes after the hook)
@@ -483,7 +502,7 @@ is what lets the beaching hook compare against the pre-step status cheaply).
 |---|---|---|
 | `lon`, `lat` | `(P,)` | particle positions, degrees |
 | `z` | `(P,)` | depth, metres positive-down (zero in 2D) |
-| `status` | `(P,)` int32 | `ParticleStatus`: ALIVE (1) / BEACHED (2) / OUTSIDE (3) / NOT_RELEASED (4, delayed release — frozen until its step, written as a gap) / EXPIRED (5, only with `time.max_age_days` — maximum age reached, irreversible; its final position is written once, then a gap) / SURFACED (6), SETTLED (7) and RETIRED (8) (declared only in a run whose modules state a boundary outcome or status proposal producing them; no part of this version emits them; output flag tables list them only when declared) |
+| `status` | `(P,)` int32 | `ParticleStatus`: ALIVE (1) / BEACHED (2) / OUTSIDE (3) / NOT_RELEASED (4, delayed release — frozen until its step, written as a gap) / EXPIRED (5, only with `time.max_age_days` — maximum age reached, irreversible; its final position is written once, then a gap) / SURFACED (6), SETTLED (7) and RETIRED (8) (declared only in a run whose modules state a boundary outcome or status proposal producing them; emitted only by the absorbing boundary outcomes of the vertical column step; output flag tables list them only when declared) |
 | `nearest_node` | `(P,)` int | cached nearest mesh node (-1 = unknown) |
 | `u`, `v`, `w` | `(P,)` or `None` | last interpolated velocity at the particle (flows to output as `vel_*`, NaN where the particle did not move with that component through the step: mobile set for `u`/`v`, column set for `w`; no `w` in 2-D) |
 | `failure_reason` | `(P,)` int8 or `None` | per-particle `StatusReason` (also named `FailureReason`) code explaining why a particle died (0–4 declared; 5–10 reserved and never set in this version; allocated under `mode.track_failure_reason` or when the run's modules need reasons; populated by all integrator paths — fused kernels included since 2026-08; output variable keeps its name `failure_reason` and 0–4 flag table) |

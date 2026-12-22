@@ -213,6 +213,127 @@ def _release_lines(config, ds) -> list:
     return lines
 
 
+def _needs_preflight_lines(resolved, diffusion) -> bool:
+    """Whether the preflight of ``resolved`` can print anything: an init
+    kernel, a column step that runs, an active column step with
+    ``numerics.diffusion.az_dt_sub_max`` or ``az_guard_f`` set (checked, or
+    without effect), or a module with its own ``preflight`` or
+    ``attributes``."""
+    from ..engine.preflight import _kick_runs
+    from ..engine.registry import column_active
+
+    hooks = {spec.hook for m in resolved.modules for spec in m.kernels}
+    if "init_particles" in hooks:
+        return True
+    if column_active(resolved) and (
+            "vertical_velocity" in hooks or _kick_runs(diffusion)
+            or getattr(diffusion, "az_dt_sub_max", None) is not None
+            or getattr(diffusion, "az_guard_f", None) is not None):
+        return True
+    return any(hasattr(m.module, "preflight") or hasattr(m.module, "attributes")
+               for m in resolved.modules)
+
+
+def _module_lines(config, reader, mesh, ds):
+    """The ``Modules:`` block of ``kelp info`` and the preflight lines of the
+    run's modules, one by one (the resolution's lines come before a refusal
+    of the preflight); without a known step the preflight lines are the one
+    line ``preflight: needs numerics.dt``.  No folder is created, no driver
+    written.
+
+    Raises
+    ------
+    ValueError
+        The refusals of the resolution and of the preflight.
+    """
+    import os
+
+    import numpy as np
+
+    from ..engine.preflight import (build_context, preflight_clock, preflight_realizations,
+                                    realization_lines, run_folder_of)
+    from ..engine.registry import info_lines, resolve_config
+    from ..readers import (_realization_starts, exact_cycle, extract_time_info,
+                           info_release_offsets, run_clock_start, time_axis_epoch)
+    from ..statistics.config import _info_steps
+
+    resolved = resolve_config(config)
+    yield from info_lines(resolved)
+    diffusion = config.numerics.diffusion
+    if not _needs_preflight_lines(resolved, diffusion):
+        return
+    n_steps, dt = _info_steps(config, ds)
+    if not dt:
+        yield "  preflight: needs numerics.dt"
+        return
+    dt = abs(float(dt))
+    direction = 1 if config.mode.time_dir >= 0 else -1
+    # the seeds (none without a seed file: n_particles = 0)
+    n_particles, release_step, offset = 0, None, 0
+    path = config.data.inicloud
+    if path and os.path.isfile(path):
+        from ..core.release import (build_release_state, read_seeds_with_release,
+                                    resolve_particle_offset)
+        lon, lat, z, sec = read_seeds_with_release(path)
+        offsets = info_release_offsets(config, ds, dt=dt)
+        state = build_release_state(
+            lon, lat, z, sec, n_pulses=int(config.time.n_pulses),
+            pulse_interval=(0.0 if offsets is not None else float(config.time.pulse_interval)),
+            dt=dt, **({"release_offsets": offsets} if offsets is not None else {}))
+        n_particles, release_step = state.n_particles, state.release_step
+        offset = resolve_particle_offset(path, getattr(config.data, "particle_offset", None),
+                                         n_pulses=int(config.time.n_pulses))
+    # the clock: the run's own (run_clock_start, the run's rule for t_first,
+    # each realization at its own start, as the run forms them); a time
+    # section without a step count or an end: time.start_time_idx on the raw
+    # time axis, one realization
+    n_time = int(ds.sizes["time"]) if "time" in ds.dims else 1
+    epoch = time_axis_epoch(ds)
+    units, calendar = epoch if epoch is not None else ("seconds", None)
+
+    def context(idx0, t_first, t_last):
+        def first_record():
+            return reader.read_velocities(ds, idx0, mesh, config.mode, diffusion=diffusion)
+
+        return build_context(
+            config, mesh, dt=dt, time_dir=float(direction),
+            integrator=config.numerics.integrator, time_units=units, calendar=calendar,
+            t_first=t_first, t_last=t_last, n_particles=n_particles,
+            particle_offset=int(offset or 0),
+            release_step=(None if release_step is None else np.asarray(release_step)),
+            seed_path=path, first_record=first_record)
+
+    if n_steps is not None:
+        times, start_idx, sim_time_start, n_clock = run_clock_start(config, ds, dt=dt)
+        on_exhausted = config.time.on_exhausted
+        cyc = exact_cycle(ds, times, n_time) if on_exhausted == "cycle" else None
+        starts = _realization_starts(
+            start_idx, sim_time_start, num_runs=config.time.num_runs,
+            run_interval=config.time.run_interval, file_times=times, n_time_total=n_time,
+            on_exhausted=on_exhausted, dt=dt, cyc=cyc)
+
+        def context_of(start):
+            return context(*preflight_clock(
+                temporal_interp=bool(config.numerics.temporal_interp),
+                sim_time_start=start[1], start_idx=start[0], file_times=times,
+                n_time_total=n_time, n_steps=n_clock, dt=dt, time_dir=direction,
+                on_exhausted=on_exhausted, cycle=cyc))
+    else:
+        times, _file_dt = extract_time_info(ds)
+        idx0 = max(0, min(int(getattr(config.time, "start_time_idx", 0) or 0), n_time - 1))
+        t_first = float(times[idx0]) if times is not None and len(times) > idx0 else idx0 * dt
+        t_last = t_first + float(n_steps or 0) * dt * direction
+        starts = [None]
+
+        def context_of(start):
+            return context(idx0, t_first, t_last)
+
+    plans = preflight_realizations(resolved, starts, context_of, diffusion=diffusion)
+    yield from realization_lines(
+        plans, run_folder=run_folder_of(config.data.output_path or None, config.statistics),
+        folder_line=True)
+
+
 def _seed_release_column(config) -> bool:
     """Whether the seed file's fourth column delays any seed (``False`` when the
     file is missing or unreadable: the summary only)."""
@@ -497,11 +618,16 @@ def _cmd_info(args: argparse.Namespace) -> int:
         for line in lines:
             print(line)
         # the physics modules of the run (only with a modules: section; the
-        # registry, never the tracking loop)
+        # registry, never the tracking loop): the resolution, then the
+        # preflight (sub-steps, guards, attributes, the driver folder) as the
+        # run makes it; a refusal is one line, exit 1
         if config.modules:
-            from ..engine.registry import info_lines, resolve_config
-            for line in info_lines(resolve_config(config)):
-                print(line)
+            try:
+                for line in _module_lines(config, reader, mesh, ds):
+                    print(line)
+            except ValueError as exc:
+                print(f"error: modules: {exc}", file=sys.stderr)
+                return 1
         # only when a trajectory store is written (not with
         # statistics.trajectories: none; the path may still come from -o)
         if getattr(config.numerics, "output_float32", False) and (

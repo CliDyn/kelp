@@ -30,6 +30,9 @@ loops may call SVML math (``NUMBA_DISABLE_INTEL_SVML=1`` turns it off).
 :func:`register_physics_modules` makes the plain top-level functions of
 physics modules callable from jitted code without the physics modules
 importing Numba; the functions stay the Python functions.
+:func:`forget_compiled_physics` drops Numba's compiled forms of them, and of
+the overloads of :mod:`kelp.api.ops`, within the process, so the next driver
+compiled reads the current code and values.
 """
 from __future__ import annotations
 
@@ -39,6 +42,7 @@ import math
 from typing import Callable, Dict, FrozenSet, Sequence, Tuple
 
 import llvmlite.ir as llir
+import numba
 import numpy as np
 from numba import types
 from numba.core import cgutils
@@ -47,7 +51,8 @@ from numba.extending import intrinsic, overload, register_jitable
 from kelp.api import ops
 from kelp.numerics.diffusion import _TWO_PI, _philox_uint64, _uint64_to_two_uniforms
 
-__all__ = ["OVERLOADED", "UNFUSED", "register_physics_modules"]
+__all__ = ["OVERLOADED", "UNFUSED", "fingerprint_code_roots", "fingerprint_roots",
+           "forget_compiled_physics", "register_physics_modules"]
 
 #: The names computed through a private ``noinline optnone`` wrapper of the C library.
 UNFUSED: Tuple[str, ...] = ("sin", "cos", "pow")
@@ -55,13 +60,18 @@ UNFUSED: Tuple[str, ...] = ("sin", "cos", "pow")
 _INV_2_53 = 1.0 / 9007199254740992.0
 
 _overloaded = []
+#: name -> the typing function registered for ``ops.<name>`` (the fixed roots of the
+#: fingerprint walk: some are registered by module-level code that no function names)
+_OVERLOADS: Dict[str, Callable] = {}
 
 
 def _overload(name: str):
-    """``@overload(ops.<name>)``, recording ``name`` in :data:`OVERLOADED`."""
+    """``@overload(ops.<name>)``, recording ``name`` in :data:`OVERLOADED` and the
+    typing function in ``_OVERLOADS``."""
     def decorate(fn):
         overload(getattr(ops, name))(fn)
         _overloaded.append(name)
+        _OVERLOADS[name] = fn
         return fn
     return decorate
 
@@ -332,7 +342,10 @@ def register_physics_modules(names: Sequence[str]) -> None:
     not the names it imports) is registered with
     ``numba.extending.register_jitable(inline="never")`` once, however often
     this is called.  The module attribute stays the Python function: a call
-    from Python runs the Python reference.
+    from Python runs the Python reference.  Numba keeps the compiled form of
+    a registered function for the life of the process;
+    :func:`forget_compiled_physics` drops it before each new driver compiles,
+    so a value changed in memory is compiled afresh, never reused.
 
     Parameters
     ----------
@@ -354,3 +367,74 @@ def register_physics_modules(names: Sequence[str]) -> None:
                     and id(obj) not in _REGISTERED):
                 register_jitable(inline="never")(obj)
                 _REGISTERED[id(obj)] = obj
+
+
+#: The attribute of Numba's overload template that holds the compiled form of a
+#: registered function per argument types (found by probe on Numba 0.65.1: clearing it
+#: alone makes the next compile read the function's current code and values)
+_COMPILED_CACHE = "_impl_cache"
+
+
+def forget_compiled_physics() -> None:
+    """Drop Numba's in-process compiled forms of every registered physics
+    function and of every overload of :mod:`kelp.api.ops`.
+
+    The next compile of a driver then compiles them afresh from their
+    current code and the current values they read; without this, Numba
+    links the form it compiled first, whatever changed in memory since
+    (``ops.fori_loop`` keeps one per loop body, so a value read in a loop
+    body would stay too).  Drivers already compiled keep their code.  With
+    ``NUMBA_DISABLE_JIT=1`` nothing is compiled and this does nothing.
+
+    Raises
+    ------
+    RuntimeError
+        The Numba installed keeps the compiled forms where this cannot
+        clear them (its template of a registered function or of an
+        overload has no ``_impl_cache`` dictionary).
+    """
+    if numba.config.DISABLE_JIT:
+        return
+    from numba.core.compiler_lock import global_compiler_lock
+    from numba.core.registry import cpu_target
+
+    typing = cpu_target.typing_context
+    with global_compiler_lock:      # never in the middle of another thread's compile
+        typing.refresh()            # a registration made since the last compile is seen after it
+        # the registered physics functions, and the overloads of ``ops`` (``fori_loop``
+        # keeps a compiled form per loop body, which a physics value may reach)
+        targets = list(_REGISTERED.values()) + [getattr(ops, name) for name in sorted(_OVERLOADS)]
+        for fn in targets:
+            templates = getattr(typing.resolve_value_type(fn), "templates", None)
+            if not templates:
+                raise _unknown_layout("templates", "its function types")
+            for template in templates:
+                cache = getattr(template, _COMPILED_CACHE, None)
+                if not isinstance(cache, dict):
+                    raise _unknown_layout(_COMPILED_CACHE, "its templates")
+                cache.clear()
+
+
+def _unknown_layout(attribute: str, holder: str) -> RuntimeError:
+    return RuntimeError(
+        f"kelp: Numba {numba.__version__} keeps compiled physics functions where KELP cannot "
+        f"reset them ({holder} have no {attribute}); a driver built after a physics module "
+        f"changed in memory could reuse old code. Pin numba to a version KELP supports")
+
+
+# ---------------------------------------------------------------------------
+# The fixed roots of the fingerprint of a generated driver
+# ---------------------------------------------------------------------------
+
+
+def fingerprint_roots() -> Tuple[Callable, ...]:
+    """The typing functions of ``_OVERLOADS``, sorted by name: walked fully
+    by the fingerprint of every generated driver."""
+    return tuple(_OVERLOADS[name] for name in sorted(_OVERLOADS))
+
+
+def fingerprint_code_roots() -> Tuple[Callable, ...]:
+    """``_overload`` and :func:`register_physics_modules`: entered into the
+    fingerprint as code records only (their registries grow within a process
+    and are not values the walk accepts)."""
+    return (_overload, register_physics_modules)

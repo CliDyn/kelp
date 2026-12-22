@@ -25,6 +25,7 @@ A Python Lagrangian particle tracker for unstructured ocean meshes, reimplementi
 - **Rotated-frame tracking** (FESOM2 + HEALPix + FESOM 1.4, opt-in `mesh.rotation`) — Euler-rotated sphere (default `None` byte-identical; `"fesom2"` = (50,15,−90)); transpolar-capable, geographic output, frame-validated restart.
 - **FESOM-style elemental interpolation + element tracking** (reviewer items, 2026-07) — `uv_interp: edge_leastsq` (LSQ over the containing element + its edge neighbors; boundary ghosts per `edge_leastsq_bc: freeslip|noslip`); `elem_search: walk` (containing element searched ONCE at release, then tracked across edges; verdict-identical to the per-step scan, unfused paths, ~3.6× faster containment); quad vertex weights = guard-free product-form Wachspress (convex quads are a mesh contract).
 - Streaming trajectory output (NetCDF **and Zarr**, both readable mid-run — Zarr is lock-free, NetCDF via `numerics.output_flush_every`; **output format 2**: CF trajectory layout with a calendar `time`, release positions/times, velocities NaN outside ALIVE steps; `vel_u`/`vel_v` also kept while SURFACED) with restart checkpoints, temporal velocity interpolation, installable package (`pip install -e .`), `kelp` CLI (`run` / `info`).
+- **Physics modules and the vertical column step** (`api/`, `engine/`, `backends/numba/`) — runs configured with physics modules get data-aware preflight (`engine/preflight.py`), the `init_particles` passes, and (in 3-D when active with work) the sub-stepped vertical column step (`engine/column.py`: `A_z` kick hand-over, `vertical_velocity` terms, and strict surface/bed boundary outcomes), executed by generated Numba drivers written beside the run (never into the home folder) and fingerprinted from the in-memory code Numba compiles.
 - Performance: measured rows live in `benchmarks/` and `docs/performance.md` (the old "15–19× faster than Fortran" figure has no measurement in this repository).
 
 ## Running an experiment (start here for a new run)
@@ -126,14 +127,16 @@ kelp/                     ← repo root
 ├── src/kelp/
 │   ├── api/                  ← public surface a physics module is written against
 │   │   ├── ids.py            ← BUILTIN_MODULE_IDS (permanent 16-bit module ids; none yet)
-│   │   ├── specs.py          ← KNOWN_HOOKS, FIELD_ROLES, FieldRequirement, KernelSpec, BackwardPolicy, Resources
-│   │   ├── preflight.py      ← Outcome, Boundaries (sea-surface and bed outcomes)
-│   │   ├── module.py         ← Module and Observer protocols, REQUIRED_ATTRIBUTES, REQUIRED_METHODS
+│   │   ├── specs.py          ← KNOWN_HOOKS, HOOK_INPUTS, FIELD_ROLES, FieldRequirement, KernelSpec, BackwardPolicy, Resources
+│   │   ├── preflight.py      ← Outcome, Boundaries, RunSubsteps, SubstepGuard, OuterGuard, Preflight, PreflightContext
+│   │   ├── module.py         ← Module (incl. optional preflight/attributes) and Observer protocols, REQUIRED_ATTRIBUTES, REQUIRED_METHODS
 │   │   └── ops.py            ← scalar ops and counter-based draws for module kernels (Python reference, stdlib only; not re-exported)
-│   ├── backends/             ← compiled side of module kernels (never imported without module kernels)
+│   ├── backends/             ← compiled side of module kernels (never imported without module kernels or a running column step)
 │   │   └── numba/
-│   │       ├── ops_numba.py  ← Numba overloads for kelp.api.ops, unfused libm wrappers, register_physics_modules
-│   │       └── driver_gen.py ← bind_kernel, render_sum_driver, kernel_closure, fingerprint, build, clean_generated, SumDriver
+│   │       ├── ops_numba.py  ← Numba overloads for kelp.api.ops, unfused libm wrappers, register_physics_modules, forget_compiled_physics, fingerprint roots
+│   │       ├── fingerprint.py ← in-memory code walk and driver fingerprinting (walk, walk_for_driver, fingerprint)
+│   │       ├── driver_gen.py ← bind_kernel, render_sum_driver, kernel_closure, resolve_generated_dir, generated_dir, build, clean_generated, before_compile, SumDriver
+│   │       └── hook_drivers.py ← generated drivers for init_particles and the vertical column step (HookLayout, layout_of, InitDriver, ColumnDriver)
 │   ├── core/                 ← primitives, no domain logic
 │   │   ├── geometry.py       ← spherical math, physical constants
 │   │   ├── mesh.py           ← Mesh dataclass, grid-hash/KD-tree search, containment, edge walk
@@ -141,16 +144,18 @@ kelp/                     ← repo root
 │   │   ├── properties.py     ← per-particle properties (PropertySpec, Extras, WET_STREAK)
 │   │   ├── particles_gen.py  ← grid + around-point seeding
 │   │   ├── release.py        ← delayed/staggered release (TODO 2.5), release dates, maximum age
-│   │   │                        (expire_aged, expired_hidden), shard offset, seed-file readers
+│   │   │                        (expire_aged, expired_hidden), shard offset, seed-file readers (incl. read_seed_column)
 │   │   ├── io.py             ← VelocityField container + lerp, LazyLerpField
 │   │   ├── rotation.py       ← Euler rotated-frame primitives (pole-safe tracking)
 │   │   ├── shared_fields.py  ← node-shared snapshot cache (TODO 6.9)
 │   │   └── config.py         ← YAML → AppConfig (incl. modules:, resolve_composition)
-│   ├── engine/               ← status resolution, module registry, resource graph and capability matrix
+│   ├── engine/               ← status resolution, module registry, resource graph, capability matrix, preflight, and column step
 │   │   ├── status.py         ← declared_codes, resolve, resolve_state
 │   │   ├── resources.py      ← resource vocabulary, writer/reader checks, topological run order, pair rules
 │   │   ├── capabilities.py   ← RunFacts, run_facts, capability matrix ROWS, check_capabilities, render_markdown
-│   │   └── registry.py       ← register_module, BUILTIN_MODULES, resolve_modules, resolve_config, info_lines
+│   │   ├── registry.py       ← register_module, BUILTIN_MODULES, DRIVEN_HOOKS, column_active, resolve_modules, resolve_config, info_lines
+│   │   ├── preflight.py      ← data-aware preflight: ColumnPlan, build_context, preflight_modules, az_curvature_bound, dz_min, run_folder_of, check_preflighted
+│   │   └── column.py         ← driver build, init pass, vertical column step, kick hand-over, A_z record monitor (build_drivers, InitStep, ColumnStep)
 │   ├── numerics/             ← math kernels (Numba hot paths)
 │   │   ├── interpolate.py    ← u/v interpolation: leastsq, barycentric, edge_leastsq
 │   │   ├── nemo_cgrid.py     ← NEMO exact C-grid: flux interpolator, 3-D Euler/RK step
@@ -257,8 +262,8 @@ this file:
 | [`docs/dev/config.md`](docs/dev/config.md) | `core/config.py`; also the grid-hash cell rule and the exact nearest-node guard (internals of `core/mesh.py` and the fused kernels) and `core/shared_fields.py` |
 | [`docs/dev/mesh.md`](docs/dev/mesh.md) | `core/geometry.py`, `core/mesh.py` |
 | [`docs/dev/core.md`](docs/dev/core.md) | `core/particles.py`, `core/properties.py`, `core/release.py`, `core/particles_gen.py`, `core/io.py`, `core/rotation.py` |
-| [`docs/dev/engine.md`](docs/dev/engine.md) | `engine/status.py`, `engine/registry.py`, `engine/resources.py`, `engine/capabilities.py`, `api/` (`__init__.py`, `ids.py`, `specs.py`, `preflight.py`, `module.py`) |
-| [`docs/dev/backends.md`](docs/dev/backends.md) | `api/ops.py`, `backends/numba/ops_numba.py`, `backends/numba/driver_gen.py` |
+| [`docs/dev/engine.md`](docs/dev/engine.md) | `engine/status.py`, `engine/registry.py`, `engine/resources.py`, `engine/capabilities.py`, `engine/preflight.py`, `engine/column.py`, `api/` (`__init__.py`, `ids.py`, `specs.py`, `preflight.py`, `module.py`) |
+| [`docs/dev/backends.md`](docs/dev/backends.md) | `api/ops.py`, `backends/numba/ops_numba.py`, `backends/numba/fingerprint.py`, `backends/numba/driver_gen.py`, `backends/numba/hook_drivers.py` |
 | [`docs/dev/writers.md`](docs/dev/writers.md) | `writers.py` |
 | [`docs/dev/numerics.md`](docs/dev/numerics.md) | `numerics/interpolate.py`, `numerics/vertical_uv.py`, `numerics/vertical.py`, `numerics/vertical_sigma.py`, `numerics/rng.py`, `numerics/diffusion.py`, `numerics/beaching.py`, `numerics/sampling.py`, `numerics/nemo_cgrid.py`, `w_reconstruct.py`, `w_reconstruct_healpix.py` |
 | [`docs/dev/integrators.md`](docs/dev/integrators.md) | `numerics/integrators.py`, `numerics/temporal_reconstruct.py`; the 3-D step of `numerics/nemo_cgrid.py` |
@@ -310,7 +315,7 @@ Validation (10 particles, 10 steps, dt=3600 s, Euler): forward and backward both
 `TODO N.N` markers in the code and in this file are stable labels of the
 project's internal backlog items, not links to a file in the repository.
 
-- **Vertical beaching (v2)**: `FailureReason.SURFACE_HIT`/`BOTTOM_HIT` codes stay reserved — horizontal beaching (TODO 2.2) shipped; bottom/surface contact in 3-D did not.
+- **Vertical beaching (v2)**: `FailureReason.SURFACE_HIT`/`BOTTOM_HIT` are written only by the absorbing boundary outcomes of physics modules in the vertical column step — horizontal beaching (TODO 2.2) shipped; core bottom/surface contact in 3-D did not.
 - **3D diffusion**: combined and split_rk modes raise NotImplementedError in 3D. Of the four originally planned 3-D diffusion items, **vertical Kz shipped** as the Az kick (TODO 2.2b, incl. its reflective vertical boundaries); still open: anisotropic Kh tensor, adaptive dres_m, horizontal reflective boundaries. Az v1 gaps (staged): no horizontal Az interpolation (nearest-node column), no Az field on sigma meshes (const only), Az not PCHIP-reconstructed in time.
 - **Sampling on sigma meshes**: mid-layer `(K-1, N)` scalars (T/S) are sampled per neighbour at the particle's DEPTH (bottom-aware), not along the sigma surfaces like W and the u/v layer (review of fix/sigma-step) — make `sampling._loop_sample_mid_sigma` sigma-following with the method's `H_p`.
 - **Output**: no Fortran-compatible ASCII `.dat` writer; multi-realization runs write one file per realization (`_rN`), no single-file mode.

@@ -65,6 +65,11 @@ RUN_RECORD_SKIP: Dict[str, Tuple[str, ...]] = {
 RUN_RECORD_DROP_IF_NONE: Dict[str, Tuple[str, ...]] = {
     "time": ("max_age_days", "release_dates"),
 }
+#: Keys of ``numerics.diffusion`` that :func:`run_sections` leaves out of the
+#: run section of both records when the vertical column step is not active
+#: (``kelp.engine.registry.column_active_config``), and while ``None`` when
+#: it is: a run without the column step keeps its records whatever they say.
+_COLUMN_DIFFUSION_KEYS: Tuple[str, ...] = ("az_dt_sub_max", "az_guard_f")
 #: The configuration sections of the ``run`` section, in this order.
 _RUN_SECTIONS = ("mode", "numerics", "mesh", "data", "time")
 #: The dataset paths ``data_stat`` fingerprints (those that are set).
@@ -195,7 +200,10 @@ def run_sections(config, mesh=None, *, temporal_interp: Optional[bool] = None,
         ``"resolved"`` without a mesh):
 
         - ``run``: ``mode``, ``numerics``, ``mesh``, ``data`` and ``time``
-          (``dataclasses.asdict``) without the ``skip`` keys;
+          (``dataclasses.asdict``) without the ``skip`` keys, and without
+          ``numerics.diffusion.az_dt_sub_max`` / ``az_guard_f`` unless the
+          vertical column step is active and they are set (the registry is
+          imported only when ``config.modules`` is non-empty);
         - ``resolved``: ``dt``, ``integrator``, ``temporal_interp``, the
           diffusion composition, the time averaging, ``uv_interp``,
           ``w_interp``, ``sample_interp``, ``temporal_reconstruction``, the
@@ -217,6 +225,17 @@ def run_sections(config, mesh=None, *, temporal_interp: Optional[bool] = None,
             if d.get(key) is None:
                 d.pop(key, None)
         run[name] = d
+    # The keys of the vertical column step: only while it is active, and then
+    # only the set ones; a run without modules never loads the registry.
+    diffusion = run.get("numerics", {}).get("diffusion")
+    if isinstance(diffusion, dict):
+        active = False
+        if getattr(config, "modules", None):
+            from .engine.registry import column_active_config
+            active = column_active_config(config)
+        for key in _COLUMN_DIFFUSION_KEYS:
+            if not active or diffusion.get(key) is None:
+                diffusion.pop(key, None)
     num, mesh_cfg = config.numerics, config.mesh
     out: Dict[str, dict] = {"run": run}
     if mesh is not None:

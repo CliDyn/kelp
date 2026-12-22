@@ -1,18 +1,36 @@
-"""What a physics module states before a run: the outcomes at the sea surface and the bed.
+"""What a physics module states before a run: the outcomes at the sea surface
+and the bed, and what it needs once the mesh, the data and the seeds are known.
 
 A module returns a :class:`Boundaries` from its optional ``boundaries()``
 method: for each of the two boundaries an :class:`Outcome`, the status a
 particle takes when the module's motion carries it there.  Both default to
 :attr:`Outcome.CLAMP_ALIVE`, the behaviour of a run without modules.
 
-This module imports only the standard library.
+Its optional ``preflight(context)`` method reads a :class:`PreflightContext`
+(the facts of the run, the mesh's vertical axis and bed, the time axis, the
+seeds) and returns a :class:`Preflight`: the module's own number of
+sub-steps of the vertical column step, its :class:`SubstepGuard` and
+:class:`OuterGuard` bounds, and the run constants its kernels read as
+``const.<name>``.  Its optional ``attributes(preflight, run)`` method gets
+its own :class:`Preflight` and the run's resolved :class:`RunSubsteps`.
+
+This module imports only the standard library and NumPy.
 """
 from __future__ import annotations
 
 import enum
-from dataclasses import dataclass
+import numbers
+from dataclasses import dataclass, field
+from types import MappingProxyType
+from typing import Any, Callable, Mapping, Optional, Tuple
 
-__all__ = ["Boundaries", "Outcome"]
+import numpy as np
+
+__all__ = ["Boundaries", "OuterGuard", "Outcome", "Preflight", "PreflightContext", "RunSubsteps",
+           "SubstepGuard"]
+
+#: the actions of a sub-step guard
+SUBSTEP_ACTIONS = ("set", "warn")
 
 
 class Outcome(enum.IntEnum):
@@ -34,3 +52,200 @@ class Boundaries:
     """A module's outcome at the sea surface and at the bed (both CLAMP_ALIVE by default)."""
     surface: Outcome = Outcome.CLAMP_ALIVE
     bottom: Outcome = Outcome.CLAMP_ALIVE
+
+
+@dataclass(frozen=True)
+class RunSubsteps:
+    """The run's resolved sub-steps of the vertical column step.
+
+    Attributes
+    ----------
+    n_sub : int
+        The run's number of sub-steps, after every module's guards.
+    dt_sub : float
+        The nominal sub-step length ``|dt| / n_sub``, s.
+    """
+    n_sub: int
+    dt_sub: float
+
+
+@dataclass(frozen=True)
+class SubstepGuard:
+    """A bound on the sub-step length of the vertical column step.
+
+    Attributes
+    ----------
+    name : str
+        What the bound guards (e.g. ``"layer_crossing"``).
+    dt_sub_max : float
+        The largest sub-step length, s.
+    action : str
+        ``"set"``: the run takes at least ``ceil(|dt| / dt_sub_max)``
+        sub-steps; ``"warn"``: a warning when the sub-step is longer.
+        Anything else is refused (``ValueError``).
+    detail : str
+        The numbers behind the bound, printed with the warning.
+    """
+    name: str
+    dt_sub_max: float
+    action: str
+    detail: str = ""
+
+    def __post_init__(self) -> None:
+        if self.action not in SUBSTEP_ACTIONS:
+            raise ValueError(f"SubstepGuard {self.name!r}: action {self.action!r}; valid: "
+                             f"{', '.join(SUBSTEP_ACTIONS)}")
+
+
+@dataclass(frozen=True)
+class OuterGuard:
+    """A bound on the outer time step: a warning when ``|dt| > dt_max`` (s)."""
+    name: str
+    dt_max: float
+    detail: str = ""
+
+
+def _count(value) -> int:
+    """``value`` as an int when it is an integer >= 1 (NumPy's included, a bool refused)."""
+    if isinstance(value, (bool, np.bool_)) or not isinstance(value, numbers.Integral):
+        raise TypeError(f"Preflight.n_sub: {value!r} is a {type(value).__name__}; valid: an "
+                        "integer >= 1")
+    if value < 1:
+        raise ValueError(f"Preflight.n_sub: {value!r}; valid: an integer >= 1")
+    return int(value)
+
+
+def _items(name: str, value, kind: type) -> tuple:
+    items = tuple(value)
+    for item in items:
+        if not isinstance(item, kind):
+            raise TypeError(f"Preflight.{name}: {item!r} is a {type(item).__name__}; valid: "
+                            f"{kind.__name__} items")
+    return items
+
+
+@dataclass(frozen=True)
+class Preflight:
+    """What a module needs in a run, from its ``preflight(context)``.
+
+    Attributes
+    ----------
+    n_sub : int
+        The module's own number of sub-steps of the vertical column step
+        (an integer >= 1, NumPy's included, stored as an ``int``; a ``bool``
+        is refused).  The run takes the largest of every module's and every
+        guard's.
+    substep_guards : tuple of SubstepGuard
+    outer_guards : tuple of OuterGuard
+    constants : mapping of str to float
+        The run constants the module's kernels read as ``const.<name>``;
+        stored as a read-only copy.
+    """
+    n_sub: int = 1
+    substep_guards: Tuple[SubstepGuard, ...] = ()
+    outer_guards: Tuple[OuterGuard, ...] = ()
+    constants: Mapping[str, float] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "n_sub", _count(self.n_sub))
+        object.__setattr__(self, "substep_guards",
+                           _items("substep_guards", self.substep_guards, SubstepGuard))
+        object.__setattr__(self, "outer_guards", _items("outer_guards", self.outer_guards, OuterGuard))
+        if not isinstance(self.constants, Mapping):
+            raise TypeError(f"Preflight.constants: {type(self.constants).__name__}; valid: a "
+                            "mapping of name to number")
+        object.__setattr__(self, "constants", MappingProxyType(dict(self.constants)))
+
+
+def _read_only(array):
+    if array is None:
+        return None
+    view = np.asarray(array).view()
+    view.flags.writeable = False
+    return view
+
+
+@dataclass(frozen=True, eq=False)
+class PreflightContext:
+    """The facts of a run a module's ``preflight(context)`` reads (read-only).
+
+    Attributes
+    ----------
+    mesh_type, backend, vertical, integrator : str
+        As in the engine's run facts (``vertical``: ``"2d"``, ``"z_level"``
+        or ``"sigma"``).
+    z_levels : ndarray or None
+        The interface depths on z-level and HEALPix meshes; None on sigma
+        meshes.
+    depth : ndarray
+        The bed depth per node.
+    Dmin, z0b_min : float
+        The run's minimum water depth and minimum bed roughness length, m.
+    dt, time_dir : float
+        The outer step, s, and the direction.
+    time_units : str
+    calendar : str or None
+        None when the time axis has no calendar epoch.
+    t_first, t_last : float
+        The span of the run clock, s.
+    az_enabled : bool
+        The vertical diffusion kick runs in this run.
+    az_const : float
+    var_az : str or None
+    n_particles, particle_offset : int
+        ``n_particles`` is 0 without a seed file.
+    release_step : ndarray
+        The release step of each particle (int64; a consumer applies
+        ``max(r, 0)``).
+    modules : mapping
+        Every module's canonical config.
+    diffusion_seed : int
+        ``numerics.diffusion.seed``: the seed of a module without its own.
+
+    The three methods call what the engine supplied: :meth:`seed_column`
+    (column ``k`` of the seed file, tiled to the particles), :meth:`first_record`
+    (the payload of the run's global step 0, read on the first call) and
+    :meth:`dz_min` (the smallest full layer thickness in a depth range).
+    """
+    mesh_type: str
+    backend: str
+    vertical: str
+    z_levels: Optional[np.ndarray]
+    depth: np.ndarray
+    Dmin: float
+    z0b_min: float
+    dt: float
+    time_dir: float
+    integrator: str
+    time_units: str
+    calendar: Optional[str]
+    t_first: float
+    t_last: float
+    az_enabled: bool
+    az_const: float
+    var_az: Optional[str]
+    n_particles: int
+    particle_offset: int
+    release_step: np.ndarray
+    modules: Mapping[str, Mapping[str, Any]]
+    diffusion_seed: int
+    _seed_column: Callable[[int], np.ndarray] = field(repr=False)
+    _first_record: Callable[[], Any] = field(repr=False)
+    _dz_min: Callable[[float, float], float] = field(repr=False)
+
+    def __post_init__(self) -> None:
+        for name in ("z_levels", "depth", "release_step"):
+            object.__setattr__(self, name, _read_only(getattr(self, name)))
+        object.__setattr__(self, "modules", MappingProxyType(dict(self.modules)))
+
+    def seed_column(self, k: int) -> np.ndarray:
+        """Column ``k`` (1-based) of the seed file, one value per particle."""
+        return self._seed_column(k)
+
+    def first_record(self) -> Any:
+        """The payload of the record the run's global step 0 starts in."""
+        return self._first_record()
+
+    def dz_min(self, z_lo: float, z_hi: float) -> float:
+        """The smallest full layer thickness between the depths ``z_lo`` and ``z_hi``, m."""
+        return self._dz_min(z_lo, z_hi)

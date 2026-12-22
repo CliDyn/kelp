@@ -840,7 +840,8 @@ trajectories as global attributes of the output. Always: `integrator`, `dt`,
 resolved value: `mean` or `instant`, `"resolved_by_reader"` for `fesom14`,
 `"resolved_from_options"` for another reader with the stamp options), `exact_nearest`, `grid_hash_cell`, `grid_hash_cell_rule`,
 `particle_offset` (the shard offset of the random draws, 0 for an unsharded run),
-`random_draws` (0/1: whether the run draws random numbers at all) and
+`random_draws` (0/1: whether the run draws random numbers at all; a physics
+module's random streams count only when one of its kernels runs) and
 `kelp_version` (package version plus the commit, read from `.git` without a
 `git` binary); in 3-D also `w_interp`, `w_positive` and `w_contract`
 (`reader-converted-2026-09-23` — an output without it was written by an engine

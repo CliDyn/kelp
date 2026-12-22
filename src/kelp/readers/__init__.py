@@ -27,7 +27,7 @@ takes the beaching dry mask (:func:`_dry_mask_kwargs`).
 """
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Dict, Optional, Tuple
+from typing import TYPE_CHECKING, Dict, List, Optional, Tuple
 
 import functools
 import inspect
@@ -1414,6 +1414,97 @@ def run_clock_start(config, ds, *, dt: float
             and t.end_time_idx is not None and config.mode.time_dir < 0):
         start_idx = t.end_time_idx
     return file_times, int(start_idx), sim_time_start, n_steps
+
+
+# ---------------------------------------------------------------------------
+# The record clock of a realization: shared by run_tracking, the preflight
+# of the physics modules and `kelp info`.
+# ---------------------------------------------------------------------------
+
+
+def _index_to_sim_time(
+    idx: int,
+    file_times: np.ndarray,
+    n_time_total: int,
+    on_exhausted: str,
+    dt: Optional[float] = None,
+    *,
+    cycle: Optional[Tuple[float, float]],
+) -> float:
+    """Return the sim-time corresponding to file index ``idx``.
+
+    For ``on_exhausted == "cycle"`` indices outside ``[0, n_time_total)``
+    wrap with full-period offset, where the period equals
+    ``file_times[-1] - file_times[0] + trailing_interval`` (``cycle`` None)
+    or ``cycle[0]`` (a ``(period, seam)`` tuple of
+    :func:`~kelp.readers.exact_cycle`: the sum of the averaging windows); a
+    single record repeats with the period ``dt`` (the run's step, the
+    output's ``forcing_cycle_period``) when given, else 1 s, whatever
+    ``cycle`` says.  For ``"stop"`` out-of-range indices are clamped to the
+    valid range and ``cycle`` is not read (``run_tracking`` refuses such a
+    start before it gets here; direct discrete calls still reach the clamp
+    through ``_record_clock_origin``).
+    """
+    if n_time_total <= 0:
+        return 0.0
+    if on_exhausted == "cycle":
+        # Synthetic 1s period for single-snapshot cycling, matching
+        # _resolve_time_bracket's treatment of the same degenerate case.
+        if n_time_total == 1:
+            period = float(dt) if dt is not None else 1.0
+        elif cycle is not None:
+            period = cycle[0]
+        else:
+            period = (file_times[-1] - file_times[0]
+                      + (file_times[-1] - file_times[-2]))
+        n_full, rem = divmod(int(idx), n_time_total)
+        return n_full * period + float(file_times[rem])
+    # stop: clamp
+    clipped = max(0, min(int(idx), n_time_total - 1))
+    return float(file_times[clipped])
+
+
+def _realization_starts(
+    start_idx: int,
+    sim_time_start: Optional[float],
+    *,
+    num_runs: int,
+    run_interval: int,
+    file_times,
+    n_time_total: int,
+    on_exhausted: str,
+    dt: float,
+    cyc,
+) -> List[Tuple[int, Optional[float]]]:
+    """The ``(start_idx, sim_time_start)`` of every realization of a run.
+
+    Realization ``ire`` starts after ``ire`` applications of the shift
+    between realizations, operation for operation: ``start_idx +=
+    run_interval``, then (when ``sim_time_start`` is set, with a time axis)
+    ``sim_time_start +=`` the difference of the ``_index_to_sim_time``
+    values of the new and the previous index.  ``run_tracking`` gives the
+    same list to the module and statistics preflights and to the
+    realization loop, and ``kelp info`` forms it here too, so all see
+    bit-identical starts.
+    """
+    starts: List[Tuple[int, Optional[float]]] = []
+    for ire in range(int(num_runs)):
+        if ire > 0:
+            prev_idx = start_idx
+            start_idx += run_interval
+            if (
+                sim_time_start is not None
+                and file_times is not None
+                and n_time_total > 0
+            ):
+                sim_time_start += (
+                    _index_to_sim_time(start_idx, file_times, n_time_total,
+                                       on_exhausted, dt=dt, cycle=cyc)
+                    - _index_to_sim_time(prev_idx, file_times, n_time_total,
+                                         on_exhausted, dt=dt, cycle=cyc)
+                )
+        starts.append((start_idx, sim_time_start))
+    return starts
 
 
 def info_release_offsets(config, ds, *, dt: float) -> Optional[np.ndarray]:

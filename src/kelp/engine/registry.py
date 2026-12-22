@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import importlib
 import json
+import keyword
 import math
 import numbers
 import re
@@ -41,8 +42,8 @@ from typing import Any, Callable, Dict, FrozenSet, List, Mapping, Optional, Tupl
 
 import numpy as np
 
-from ..api import (KNOWN_HOOKS, MODULE_ID_MIN, REQUIRED_ATTRIBUTES, REQUIRED_METHODS,
-                   BackwardPolicy, Boundaries, KernelSpec, Outcome, Resources)
+from ..api import (HOOK_INPUTS, KNOWN_HOOKS, MODULE_ID_MIN, REQUIRED_ATTRIBUTES, REQUIRED_METHODS,
+                   BackwardPolicy, Boundaries, KernelSpec, Outcome, Preflight, Resources)
 from ..api import ids as _api_ids
 from ..core.particles import (MODULE_STATUSES, ParticleStatus, failure_reason_to_string,
                               status_to_string)
@@ -54,12 +55,22 @@ from .status import DeclaredCodes, declared_codes
 
 __all__ = ["BOTTOM_OUTCOMES", "BUILTIN_MODULES", "DRIVEN_HOOKS", "ID_LIMIT", "OPTIONAL_METHODS",
            "PROPOSABLE", "REASON_INPUTS", "ResolvedModule", "ResolvedModules", "SURFACE_OUTCOMES",
-           "info_lines", "known_modules", "register_module", "resolve_config", "resolve_modules"]
+           "column_active", "column_active_config", "info_lines", "known_modules", "register_module",
+           "resolve_config", "resolve_modules"]
 
 #: name -> "package.module:Class" of every built-in module, imported on first use; none yet
 BUILTIN_MODULES: Mapping[str, str] = MappingProxyType({})
-#: the hooks this version of KELP drives: none
-DRIVEN_HOOKS: FrozenSet[str] = frozenset()
+#: the hooks this version of KELP drives (their inputs: kelp.api.HOOK_INPUTS)
+DRIVEN_HOOKS: FrozenSet[str] = frozenset({"init_particles", "vertical_velocity"})
+#: a run whose modules write one of these resources has an active vertical column step in 3-D
+_COLUMN_RESOURCES: FrozenSet[str] = frozenset({"velocity.vertical", "boundary.surface",
+                                              "boundary.bottom"})
+#: the module name reserved for the attributes of the vertical column step (column_*)
+_RESERVED_NAME = "column"
+#: property names a module may not declare: the fixed inputs of every hook (a kernel input of such
+#: a name is the hook's own value) and, by prefix, seed_column_<k> (the seed file's column k)
+_HOOK_INPUT_NAMES: FrozenSet[str] = frozenset().union(*HOOK_INPUTS.values())
+_SEED_COLUMN_PREFIX = "seed_column_"
 #: name -> default(instance) of every optional protocol method
 OPTIONAL_METHODS: Mapping[str, Callable[[Any], Any]] = MappingProxyType({
     "boundaries": lambda m: Boundaries(),
@@ -88,6 +99,8 @@ REASON_INPUTS: FrozenSet[str] = frozenset({"reason0", "reason"})
 ID_LIMIT = 2 ** 16
 _RUNTIME_MODULES: Dict[str, type] = {}
 _NAME = re.compile(r"[a-z][a-z0-9_]*\Z")
+_SEED_COLUMN = re.compile(r"seed_column_([1-9][0-9]*)\Z")     # no leading zero: one name per column
+_SEED_COLUMN_MIN = 7                                           # columns 1-6 keep their core meanings
 _VERSION = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+-]*\Z")     # no space, no colon: the attribute joins name:version
 
 
@@ -100,8 +113,9 @@ def _type_name(value) -> str:
 
 def _check_module_class(cls: type) -> None:
     """The class alone, no uniqueness: refuses (TypeError) a class without one of REQUIRED_ATTRIBUTES /
-    REQUIRED_METHODS, naming it; refuses (ValueError) a name not matching _NAME, a version not matching
-    _VERSION, a module_id that is not exactly an int (bool refused), below MODULE_ID_MIN or >= ID_LIMIT."""
+    REQUIRED_METHODS, naming it; refuses (ValueError) a name not matching _NAME, the name "column" or a
+    name starting with "column_", a version not matching _VERSION, a module_id that is not
+    exactly an int (bool refused), below MODULE_ID_MIN or >= ID_LIMIT."""
     label = getattr(cls, "__name__", repr(cls))
     for member in REQUIRED_ATTRIBUTES:
         if not hasattr(cls, member):
@@ -117,6 +131,10 @@ def _check_module_class(cls: type) -> None:
     if not isinstance(name, str) or not _NAME.match(name):
         raise ValueError(f"modules: module class {label}: name {name!r} must match "
                          "[a-z][a-z0-9_]*")
+    if name == _RESERVED_NAME or name.startswith(_RESERVED_NAME + "_"):
+        raise ValueError(f"modules: module class {label}: the name {name!r} is reserved for the "
+                         "vertical column step's attributes (column_*); valid: a name that is not "
+                         "column and does not start with column_")
     version = cls.version
     if not isinstance(version, str) or not _VERSION.match(version):
         raise ValueError(f"modules: module {name!r}: version {version!r} must match "
@@ -196,6 +214,8 @@ class ResolvedModule:
     rng_streams: Mapping[str, int]
     capability: CapabilityRow            # the allowing row
     optional: Mapping[str, Any]          # OPTIONAL_METHODS results (boundaries, proposals canonical)
+    kernels: Tuple[KernelSpec, ...] = () # the module's kernels, as declared
+    preflight: Optional[Preflight] = None  # the module's Preflight, set by kelp.engine.preflight
 
 
 @dataclass(frozen=True, eq=False)
@@ -208,6 +228,7 @@ class ResolvedModules:
     facts: RunFacts
     declared: DeclaredCodes               # codes of facts.max_age, the outcomes and the proposals
     needs_reasons: bool                   # an outcome, a proposal or a kernel input needs reasons
+    plan: Optional[object] = None         # the run's preflight result, set by kelp.engine.preflight
 
 
 def _json_hint(value) -> str:
@@ -370,6 +391,88 @@ def _check_proposals(name: str, props, writes: FrozenSet[str]) -> Tuple[Tuple[in
     return tuple(sorted(pairs))
 
 
+def _check_backward_outcomes(name: str, bounds: Boundaries, facts: RunFacts) -> None:
+    """Refuses (ValueError) an outcome other than CLAMP_ALIVE in a backward 3-D run: a module that
+    states one writes the side's resource, so the vertical column step of the run is active, and an
+    absorbing outcome is not time-reversible."""
+    if facts.time_dir >= 0 or facts.vertical == "2d":
+        return
+    for side in ("surface", "bottom"):
+        value = getattr(bounds, side)
+        if value is not Outcome.CLAMP_ALIVE:
+            raise ValueError(f"modules.{name}: the {side} outcome {value.name.lower()} cannot run "
+                             "backward (an absorbing outcome is not time-reversible); valid: "
+                             "clamp_alive at both boundaries in a backward run")
+
+
+def _function_name(kernel: KernelSpec) -> str:
+    return getattr(kernel.function, "__name__", repr(kernel.function))
+
+
+def _is_hook_input(x, hook: str, float_properties: FrozenSet[str]) -> bool:
+    """A fixed input of ``hook``, a float64 property of the run, ``const.<identifier>`` (not a
+    keyword) or, for init_particles only, ``seed_column_<k>`` with ``k >= 7`` (no leading zero)."""
+    if not isinstance(x, str):
+        return False
+    if x in HOOK_INPUTS[hook] or x in float_properties:
+        return True
+    if x.startswith("const."):
+        rest = x[len("const."):]
+        return rest.isidentifier() and not keyword.iskeyword(rest)
+    if hook == "init_particles":
+        match = _SEED_COLUMN.match(x)
+        return match is not None and int(match.group(1)) >= _SEED_COLUMN_MIN
+    return False
+
+
+def _check_kernels(names, parts, properties: Tuple[PropertySpec, ...]) -> None:
+    """The inputs and outputs of the kernels of the driven hooks (the hooks of HOOK_INPUTS), per
+    module in name order, per kernel in declaration order, against the float64 properties of the
+    whole run; refuses (ValueError) naming the module, the kernel and the rule."""
+    float_properties = frozenset(p.name for p in properties if p.dtype == "float64")
+    init_writers: Dict[str, Tuple[str, str]] = {}
+    for name in names:
+        own = sorted(s.name for s in parts[name]["specs"] if s.dtype == "float64")
+        for kernel in parts[name]["kernels"]:
+            hook = kernel.hook
+            if hook not in HOOK_INPUTS:
+                continue
+            fn = _function_name(kernel)
+            where = f"modules.{name}: kernel {fn}"
+            for x in kernel.inputs:
+                if not _is_hook_input(x, hook, float_properties):
+                    seed = (f", seed_column_<k> with k >= {_SEED_COLUMN_MIN}"
+                            if hook == "init_particles" else "")
+                    raise ValueError(f"{where}: input {x!r} is not an input of the hook {hook}; "
+                                     f"valid: {', '.join(HOOK_INPUTS[hook])}, a float64 property "
+                                     f"of the run, const.<name>{seed}")
+            outputs = tuple(kernel.outputs)
+            if hook == "init_particles":
+                if len(outputs) != 1:
+                    raise ValueError(f"{where}: an init_particles kernel has exactly one output, "
+                                     f"got {len(outputs)}; valid: one float64 property of the "
+                                     f"module {name}")
+                out = outputs[0]
+                if out not in own:
+                    raise ValueError(f"{where}: output {out!r} is not a float64 property of the "
+                                     f"module {name}; valid: {_listed(own)}")
+                if out in init_writers:
+                    other_module, other_fn = init_writers[out]
+                    raise ValueError(f"{where}: output {out!r} is also written by the "
+                                     f"init_particles kernel {other_fn} of the module "
+                                     f"{other_module}; valid: one init_particles kernel per "
+                                     "property")
+                init_writers[out] = (name, fn)
+            else:  # vertical_velocity
+                if len(outputs) != 1:
+                    raise ValueError(f"{where}: a vertical_velocity kernel has exactly one output, "
+                                     f"got {len(outputs)}; valid: one output, the term in m/s "
+                                     "(any name)")
+                if "velocity.vertical" not in parts[name]["writes"]:
+                    raise ValueError(f"{where}: a vertical_velocity kernel needs the resource "
+                                     "velocity.vertical in resources().writes")
+
+
 def resolve_modules(raw: Mapping[str, Any], facts: RunFacts) -> Optional[ResolvedModules]:
     """In this order: raw None -> None; raw not a Mapping -> ValueError ("modules: the section must be a
     mapping of module names to their settings (or empty), got list []"); raw empty -> None; else every
@@ -378,15 +481,23 @@ def resolve_modules(raw: Mapping[str, Any], facts: RunFacts) -> Optional[Resolve
     1. every name a ``str``, every value a mapping or None;
     2. every name known (a built-in class is imported and checked);
     3. per module, in name order: its config, the canonical config (exactly
-       JSON values), its properties, no required field, its kernels (no hook is
-       driven by this version), its random streams, its backward policy, its
-       resources, the optional methods: the boundaries (a Boundaries of Outcome
-       members, each accepted at its side, a non-default outcome exactly with
-       the side's resource), then the proposals (integer (status, reason)
-       pairs, a proposable status, a reason in 0-4, non-empty exactly with
-       ``status.proposal``);
+       JSON values), its properties, no required field, its kernels (KernelSpec
+       items of a known hook the version drives; stored), its random streams,
+       its backward policy, its resources, the optional methods: the boundaries
+       (a Boundaries of Outcome members, each accepted at its side, a
+       non-default outcome exactly with the side's resource; in a backward 3-D
+       run none but ``clamp_alive``), then the proposals (integer (status,
+       reason) pairs, a proposable status, a reason in 0-4, non-empty exactly
+       with ``status.proposal``);
     4. across modules: the writers and readers of every resource, the run order,
-       the properties together;
+       the properties together, then the kernels of the driven hooks: every
+       input a name of ``kelp.api.HOOK_INPUTS`` for its hook, a float64
+       property of the run (any module's), ``const.<identifier>`` or (init
+       only) ``seed_column_<k>`` with ``k >= 7``; an ``init_particles`` kernel
+       writes exactly one float64 property of its own module, no property
+       written by two; a ``vertical_velocity`` kernel has exactly one output and
+       its module writes ``velocity.vertical`` (a writer of that resource
+       without such a kernel is accepted);
     5. the capability matrix of the run;
     6. the pair rules.
     """
@@ -427,6 +538,10 @@ def resolve_modules(raw: Mapping[str, Any], facts: RunFacts) -> Optional[Resolve
             raise ValueError(f"modules.{name}: {exc}") from exc
         except TypeError as exc:
             raise TypeError(f"modules.{name}: {exc}") from exc
+        for spec in specs:
+            if spec.name in _HOOK_INPUT_NAMES or spec.name.startswith(_SEED_COLUMN_PREFIX):
+                raise ValueError(f"modules.{name}: property {spec.name!r}: the name is reserved "
+                                 "(an input of a hook, or seed_column_<k>)")
         fields = tuple(inst.required_fields())
         if fields:
             raise ValueError(f"modules.{name}: module fields are not read by this version of KELP "
@@ -462,6 +577,7 @@ def resolve_modules(raw: Mapping[str, Any], facts: RunFacts) -> Optional[Resolve
         bounds = optional["boundaries"] if "boundaries" in optional else Boundaries()
         props = optional["proposals"] if "proposals" in optional else ()
         bounds = _check_boundaries(name, bounds, writes)
+        _check_backward_outcomes(name, bounds, facts)
         props = _check_proposals(name, props, writes)
         if "boundaries" in optional:
             optional["boundaries"] = bounds
@@ -475,13 +591,14 @@ def resolve_modules(raw: Mapping[str, Any], facts: RunFacts) -> Optional[Resolve
         parts[name] = dict(cls=cls, inst=inst, config=config, specs=specs, writes=writes,
                            reads=frozenset(declared.reads), backward=backward, streams=streams,
                            optional=optional, statuses=statuses, reasons=[r for _, r in props],
-                           needs_reasons=needs)
+                           needs_reasons=needs, kernels=kernels)
     # 4. across modules
     all_writes = {n: parts[n]["writes"] for n in names}
     all_reads = {n: parts[n]["reads"] for n in names}
     resources.check_writers_and_reads(all_writes, all_reads)
     order = resources.order_modules(all_writes, all_reads)
     properties = check_property_specs([s for n in names for s in parts[n]["specs"]])
+    _check_kernels(names, parts, properties)
     # 5. the capability matrix
     rows = capabilities.check_capabilities(facts, names)
     # 6. the pair rules
@@ -495,7 +612,8 @@ def resolve_modules(raw: Mapping[str, Any], facts: RunFacts) -> Optional[Resolve
             name=name, version=cls.version, module_id=cls.module_id, module=p["inst"],
             config=p["config"], properties=p["specs"], writes=p["writes"], reads=p["reads"],
             backward=p["backward"], rng_streams=MappingProxyType(p["streams"]),
-            capability=rows[name], optional=MappingProxyType(p["optional"])))
+            capability=rows[name], optional=MappingProxyType(p["optional"]),
+            kernels=p["kernels"]))
     record = {m.name: {"config": m.config, "id": m.module_id, "version": m.version}
               for m in sorted(resolved, key=lambda m: m.name)}
     attribute = " ".join(f"{m.name}:{m.version}" for m in resolved)
@@ -515,6 +633,23 @@ def resolve_config(config) -> Optional[ResolvedModules]:
     if not _check_raw(raw):
         return None
     return resolve_modules(raw, capabilities.run_facts(config))
+
+
+def column_active(resolved: Optional[ResolvedModules]) -> bool:
+    """True when the run's vertical column step is active: a 3-D run (``facts.vertical != "2d"``)
+    with a module that writes ``velocity.vertical``, ``boundary.surface`` or ``boundary.bottom``.
+    False without modules (``None``)."""
+    if resolved is None or resolved.facts.vertical == "2d":
+        return False
+    return any(m.writes & _COLUMN_RESOURCES for m in resolved.modules)
+
+
+def column_active_config(config) -> bool:
+    """:func:`column_active` from the configuration alone: False at once when ``config.modules`` is
+    missing or empty (no resolution), else ``column_active(resolve_config(config))``."""
+    if not getattr(config, "modules", None):
+        return False
+    return column_active(resolve_config(config))
 
 
 def _listed(items) -> str:

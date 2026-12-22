@@ -19,14 +19,21 @@ The layers of the package import each other in one direction only:
 - ``kelp.backends`` (the compiled side of the module kernels) imports only
   ``kelp.api``, itself and ``kelp.numerics.diffusion``, and of the
   third-party packages only NumPy, Numba and llvmlite;
-- ``kelp.backends`` is imported only by ``kelp.backends`` itself
-  (``IMPORTED_ONLY_BY``; the vertical column step of a later version adds its
-  module to the importers).
+- ``kelp.backends`` is imported only by ``kelp.backends`` itself and by two
+  engine modules (``IMPORTED_ONLY_BY``): ``kelp.engine.preflight`` (the folder
+  of the compiled drivers that ``kelp info`` names) and ``kelp.engine.column``
+  (the drivers of the vertical column step that a run builds). Both import it
+  lazily, inside functions, so ``import kelp.engine.registry`` never loads it.
+  ``kelp.tracking`` and ``kelp.cli.main`` never import ``kelp.backends``: a
+  run builds its drivers through ``kelp.engine.column``, and ``kelp info``
+  gets the driver folder through ``kelp.engine.preflight``.
 
-At run time, a run and ``kelp info`` without module kernels (no modules, or
-modules that declare properties only) never load ``kelp.backends``, and
-neither do ``import kelp`` and ``import kelp.api``: checked in a fresh
-interpreter, since an import by string is invisible to the walker below.
+At run time, a run and ``kelp info`` without module kernels and without a
+running column step never load ``kelp.backends``: without modules, with
+modules that declare properties only, and in a 3-D run with a module that
+states a boundary outcome but brings no kernel and no vertical kick. Neither
+do ``import kelp`` and ``import kelp.api``. Checked in a fresh interpreter,
+since an import by string is invisible to the walker below.
 
 The test parses every source file (no import is executed) and collects every
 ``import`` and ``from ... import`` statement: at module level, inside
@@ -238,7 +245,8 @@ RULES = (
 
 #: target prefix -> the only module prefixes that may import it
 #: (reported under ``IMPORTER_RULE_ID``)
-IMPORTED_ONLY_BY: Dict[str, Tuple[str, ...]] = {"kelp.backends": ("kelp.backends",)}
+IMPORTED_ONLY_BY: Dict[str, Tuple[str, ...]] = {
+    "kelp.backends": ("kelp.backends", "kelp.engine.preflight", "kelp.engine.column")}
 IMPORTER_RULE_ID = "backends-imported-only-by-the-drivers"
 
 # (module, scope, target) -> where the import is (a comment for the reader; the key is the scope)
@@ -343,7 +351,8 @@ def test_rules_cover_the_spec():
             ("numpy", "numba", "llvmlite")),
     }
     assert len(RULES) == len(got) == 7
-    assert IMPORTED_ONLY_BY == {"kelp.backends": ("kelp.backends",)}
+    assert IMPORTED_ONLY_BY == {
+        "kelp.backends": ("kelp.backends", "kelp.engine.preflight", "kelp.engine.column")}
     assert IMPORTER_RULE_ID == "backends-imported-only-by-the-drivers"
 
 
@@ -463,6 +472,18 @@ MUTANTS = [
     ("backends-importer", "tracking.py", "def _f():\n    from .backends.numba import driver_gen", 1,
      IMPORTER_RULE_ID, "_f", "kelp.backends.numba.driver_gen",
      {**_BACKENDS_STUB, "backends/numba/driver_gen.py": ""}),
+    ("backends-importer-tracking-module-level", "tracking.py", "import kelp.backends", 0,
+     IMPORTER_RULE_ID, "<module>", "kelp.backends", _BACKENDS_STUB),
+    ("backends-importer-registry", "engine/registry.py",
+     "def _f():\n    from ..backends.numba import driver_gen", 1,
+     IMPORTER_RULE_ID, "_f", "kelp.backends.numba.driver_gen",
+     {**_BACKENDS_STUB, "backends/numba/driver_gen.py": ""}),
+    ("backends-importer-engine-sibling", "engine/status.py", "import kelp.backends", 0,
+     IMPORTER_RULE_ID, "<module>", "kelp.backends", _BACKENDS_STUB),
+    ("backends-importer-cli", "cli/main.py",
+     "def _f():\n    from ..backends.numba import driver_gen", 1,
+     IMPORTER_RULE_ID, "_f", "kelp.backends.numba.driver_gen",
+     {**_BACKENDS_STUB, "backends/numba/driver_gen.py": ""}),
 ]
 
 
@@ -518,6 +539,29 @@ def test_backends_positive_control(tree_copy):
     assert violations(tree_copy) == []
 
 
+def test_engine_importers_positive_control(tree_copy):
+    """The two engine modules that build and describe the compiled code,
+    ``kelp.engine.preflight`` and ``kelp.engine.column``, may import
+    ``kelp.backends`` (lazily, inside a function), and break no rule.
+
+    Mutant: either module dropped from ``IMPORTED_ONLY_BY["kelp.backends"]``
+    -> red (importer rule); the other engine modules, ``kelp.tracking`` and
+    ``kelp.cli.main`` stay refused (``test_rule_mutants``).
+    """
+    for name, content in {**_BACKENDS_STUB, "backends/numba/driver_gen.py": ""}.items():
+        _write(tree_copy / name, content)
+    _write(tree_copy / "engine" / "preflight.py",
+           "def resolve_generated_dir(*args):\n"
+           "    from ..backends.numba.driver_gen import resolve_generated_dir\n"
+           "    return resolve_generated_dir(*args)\n")
+    _write(tree_copy / "engine" / "column.py",
+           "def build_drivers(*args):\n"
+           "    from kelp.backends.numba import driver_gen\n"
+           "    import kelp.backends\n"
+           "    return driver_gen, kelp.backends\n")
+    assert violations(tree_copy) == []
+
+
 # ---------------------------------------------------------------------------
 # At run time, in a fresh interpreter
 # ---------------------------------------------------------------------------
@@ -570,6 +614,87 @@ def test_runs_and_info_never_import_the_backends(tmp_path, modules):
     assert out.returncode == 0, out.stderr
     assert "RC 0 0 0 BACKENDS []" in out.stdout, (out.stdout[-2000:], out.stderr[-2000:])
     assert (tmp_path / "out.nc").exists()
+
+
+def _outcomes_3d_case(tmp_path) -> Path:
+    """A 3-D z-level run on the synthetic FESOM2 node case (no diffusion, so
+    no vertical kick) with the module ``outcomes`` of ``tests/_module_probe.py``
+    set to ``surface: to_surfaced``: a module that states a boundary outcome
+    and brings no kernel."""
+    from tests._gen_golden_stores import _ZMODE, _ZNUM, _deep, _yaml3d, _zlevel_files
+    mesh, data = _zlevel_files(tmp_path, depth=_deep, eta=[0.0] * 6, n_time=6)
+    return _yaml3d(tmp_path, mesh={"type": "fesom2", "meshpath": str(mesh)}, data=data,
+                   seeds=[(4.6, 4.8, 0.5), (5.2, 5.1, 30.0), (4.9, 5.3, 45.0)],
+                   mode=_ZMODE, numerics={**_ZNUM, "integrator": "rk2"},
+                   time_={"start_time_idx": 0, "n_steps": 4},
+                   modules={"outcomes": {"surface": "to_surfaced"}}, output="out.nc")
+
+
+def test_3d_outcome_run_and_info_never_import_the_backends(tmp_path):
+    """``kelp info``, ``run_tracking`` and ``kelp info`` again on a 3-D run
+    whose one module states a boundary outcome (``surface: to_surfaced``)
+    and brings no kernel, without diffusion, leave every ``kelp.backends``
+    module unimported: the vertical column step is active there but has no
+    work, so no driver is built and ``kelp info`` names no driver folder.
+
+    Mutants: the column driver built whenever the column step is active (not
+    only when it runs) -> red; ``kelp info`` resolving the driver folder for
+    a run that builds no driver -> red. Each is stood in for by
+    ``importlib.import_module("kelp.backends.numba.driver_gen")`` in a 3-D
+    run with modules, inside ``tracking.run_tracking`` or inside the
+    ``info`` branch of ``cli.main`` (an import by string the walker cannot
+    see): red here, while ``test_runs_and_info_never_import_the_backends``
+    (2-D) stays green.
+    """
+    cfg = _outcomes_3d_case(tmp_path)
+    code = ("import sys\n"
+            "from kelp.engine.registry import register_module\n"
+            "from tests._module_probe import Outcomes\n"
+            "register_module(Outcomes)\n"
+            "from kelp.cli.main import main\n"
+            "from kelp.core.config import load_config\n"
+            "from kelp.tracking import run_tracking\n"
+            f"rc = [main(['info', {str(cfg)!r}])]\n"
+            f"run_tracking(load_config({str(cfg)!r}))\n"
+            f"rc.append(main(['info', {str(cfg)!r}]))\n"
+            f"print('RC', *rc, 'BACKENDS', {_BACKENDS_LOADED})\n")
+    out = _fresh_python(code)
+    assert out.returncode == 0, out.stderr
+    assert "RC 0 0 BACKENDS []" in out.stdout, (out.stdout[-2000:], out.stderr[-2000:])
+    import netCDF4
+    with netCDF4.Dataset(str(tmp_path / "out.nc")) as ds:
+        assert ds.getncattr("modules") == "outcomes:1.0"
+        assert ds["z"].shape[0] == 3
+
+
+def test_column_run_imports_the_drivers(tmp_path):
+    """The positive direction: a 3-D run with ``sinker`` (an init kernel and
+    a vertical velocity term) imports ``kelp.backends.numba.hook_drivers``
+    (through ``kelp.engine.column``), while ``kelp.tracking`` and
+    ``kelp.cli.main`` import no ``kelp.backends`` module themselves (the
+    importer rule, checked on the tree by ``test_tree_respects_the_rules``).
+
+    Mutant: the drivers never built (``build_drivers`` returning None) ->
+    red (the run refuses: a column step without its driver folder) or, with
+    the steps skipped as well, no ``hook_drivers`` in ``sys.modules``."""
+    from tests._column_runs import config, zlevel_case
+    mesh, data = zlevel_case(tmp_path / "data")
+    cfg = config(tmp_path / "run", mesh, data, integrator="euler", n_steps=2,
+                 modules={"sinker": {}})
+    code = ("import os, sys\n"
+            f"os.environ['KELP_GENERATED_DIR'] = {str(tmp_path / 'gen')!r}\n"
+            "from kelp.engine.registry import register_module\n"
+            "from tests._module_column import Sinker\n"
+            "register_module(Sinker)\n"
+            "from kelp.core.config import load_config\n"
+            "from kelp.tracking import run_tracking\n"
+            f"run_tracking(load_config({str(cfg)!r}))\n"
+            f"print('BACKENDS', {_BACKENDS_LOADED})\n")
+    out = _fresh_python(code)
+    assert out.returncode == 0, out.stderr[-3000:]
+    assert "'kelp.backends.numba.hook_drivers'" in out.stdout, out.stdout[-2000:]
+    importers = {e.module for e in edges(SRC) if _under(e.target, "kelp.backends")}
+    assert not importers & {"kelp.tracking", "kelp.cli.main", "kelp.cli"}, importers
 
 
 def test_import_kelp_loads_no_backend():

@@ -7,7 +7,7 @@ architecture:
   - src/kelp/core/particles.py:ParticleState
   - src/kelp/engine/capabilities.py:render_markdown
   doc: docs/architecture.md
-  verified_at: 8d9bfa9
+  verified_at: 5be8b08
 beaching:
   code:
   - src/kelp/numerics/beaching.py:evaluate_beaching
@@ -17,7 +17,7 @@ beaching:
   - src/kelp/tracking.py:_apply_beaching_hook
   - src/kelp/core/mesh.py:build_boundary_info
   doc: docs/beaching.md
-  verified_at: 8d9bfa9
+  verified_at: 5be8b08
 configuration:
   code:
   - src/kelp/core/config.py:load_config
@@ -36,7 +36,7 @@ configuration:
   - src/kelp/statistics/config.py:check_statuses
   - src/kelp/engine/registry.py:resolve_config
   doc: docs/configuration.md
-  verified_at: 9b5f825
+  verified_at: e0ec5fb
 coordinate_frame:
   code:
   - src/kelp/core/rotation.py:euler_matrix
@@ -48,23 +48,31 @@ coordinate_frame:
   - src/kelp/tracking.py:_validate_restart_frame
   - src/kelp/readers/healpix.py:_apply_rotation
   doc: docs/coordinate_frame.md
-  verified_at: 8d9bfa9
+  verified_at: 5be8b08
 dev_backends:
   code:
   - src/kelp/api/ops.py:select
   - src/kelp/api/ops.py:fori_loop
   - src/kelp/api/ops.py:rng_normal
   - src/kelp/backends/numba/ops_numba.py:register_physics_modules
+  - src/kelp/backends/numba/ops_numba.py:forget_compiled_physics
+  - src/kelp/backends/numba/fingerprint.py:walk
+  - src/kelp/backends/numba/fingerprint.py:fingerprint
   - src/kelp/backends/numba/driver_gen.py:bind_kernel
   - src/kelp/backends/numba/driver_gen.py:render_sum_driver
   - src/kelp/backends/numba/driver_gen.py:kernel_closure
-  - src/kelp/backends/numba/driver_gen.py:fingerprint
+  - src/kelp/backends/numba/driver_gen.py:resolve_generated_dir
   - src/kelp/backends/numba/driver_gen.py:generated_dir
   - src/kelp/backends/numba/driver_gen.py:build
   - src/kelp/backends/numba/driver_gen.py:clean_generated
+  - src/kelp/backends/numba/driver_gen.py:before_compile
   - src/kelp/backends/numba/driver_gen.py:SumDriver
+  - src/kelp/backends/numba/hook_drivers.py:render_init_driver
+  - src/kelp/backends/numba/hook_drivers.py:render_column_driver
+  - src/kelp/backends/numba/hook_drivers.py:InitDriver
+  - src/kelp/backends/numba/hook_drivers.py:ColumnDriver
   doc: docs/dev/backends.md
-  verified_at: 0ff986c
+  verified_at: e0ec5fb
 dev_config:
   code:
   - src/kelp/core/config.py:load_config
@@ -75,7 +83,7 @@ dev_config:
   - src/kelp/core/mesh.py:find_nearest_nodes
   - src/kelp/core/shared_fields.py:SharedFieldCache
   doc: docs/dev/config.md
-  verified_at: 9b5f825
+  verified_at: 635d51d
 dev_core:
   code:
   - src/kelp/core/particles.py:ParticleState
@@ -88,18 +96,28 @@ dev_core:
   - src/kelp/core/io.py:LazyLerpField
   - src/kelp/core/rotation.py:euler_matrix
   doc: docs/dev/core.md
-  verified_at: 2a62a6f
+  verified_at: 10d4371
 dev_engine:
   code:
   - src/kelp/engine/status.py:resolve
   - src/kelp/engine/status.py:declared_codes
   - src/kelp/engine/registry.py:resolve_modules
+  - src/kelp/engine/registry.py:column_active
   - src/kelp/engine/resources.py:order_modules
   - src/kelp/engine/capabilities.py:render_markdown
+  - src/kelp/engine/preflight.py:preflight_modules
+  - src/kelp/engine/preflight.py:build_context
+  - src/kelp/engine/preflight.py:az_curvature_bound
+  - src/kelp/engine/column.py:InitStep
+  - src/kelp/engine/column.py:ColumnStep
+  - src/kelp/engine/column.py:build_drivers
   - src/kelp/api/module.py:Module
+  - src/kelp/api/specs.py:KernelSpec
   - src/kelp/api/preflight.py:Boundaries
+  - src/kelp/api/preflight.py:Preflight
+  - src/kelp/api/preflight.py:PreflightContext
   doc: docs/dev/engine.md
-  verified_at: 2a62a6f
+  verified_at: e0ec5fb
 dev_integrators:
   code:
   - src/kelp/numerics/integrators.py:get_integrator
@@ -108,8 +126,10 @@ dev_integrators:
   - src/kelp/numerics/vertical_uv.py:check_depth_linear_record
   - src/kelp/numerics/integrators.py:_check_depth_linear_entry
   - src/kelp/numerics/nemo_cgrid.py:nemo_cgrid3d_step
+  - src/kelp/engine/column.py:ColumnStep
+  - src/kelp/engine/column.py:hand_over_kick
   doc: docs/dev/integrators.md
-  verified_at: 81b3cfd
+  verified_at: 10d4371
 dev_mesh:
   code:
   - src/kelp/core/mesh.py:Mesh
@@ -164,7 +184,7 @@ dev_readers:
   - src/kelp/readers/nemo/reader.py:_read_raster
   - src/kelp/readers/__init__.py:_scalar_names
   doc: docs/dev/readers.md
-  verified_at: b9cbdac
+  verified_at: e0ec5fb
 dev_statistics:
   code:
   - src/kelp/statistics/config.py:parse_statistics
@@ -221,7 +241,7 @@ dev_statistics:
   - src/kelp/readers/__init__.py:_scalar_names
   - src/kelp/writers.py:write_restart_file
   doc: docs/dev/statistics.md
-  verified_at: 9b5f825
+  verified_at: 5be8b08
 dev_tracking:
   code:
   - src/kelp/tracking.py:run_tracking
@@ -237,7 +257,7 @@ dev_tracking:
   - src/kelp/tracking.py:_statistics_bracket
   - src/kelp/readers/__init__.py:exact_cycle
   doc: docs/dev/tracking.md
-  verified_at: 8d9bfa9
+  verified_at: 5be8b08
 dev_visualization:
   code:
   - src/kelp/visualization/core.py:TrajectoryDataset
@@ -252,7 +272,7 @@ dev_writers:
   - src/kelp/writers.py:write_restart_file
   - src/kelp/writers.py:load_trajectories
   doc: docs/dev/writers.md
-  verified_at: d144a8a
+  verified_at: e0ec5fb
 diffusion:
   code:
   - src/kelp/numerics/diffusion.py:diffusion_uniform_step_meters
@@ -264,7 +284,7 @@ diffusion:
   - src/kelp/tracking.py:_resolve_composition
   - src/kelp/core/config.py:resolve_composition
   doc: docs/diffusion.md
-  verified_at: 9b5f825
+  verified_at: 5be8b08
 doc-sync:
   code:
   - docs/check_doc_sync.py
@@ -278,7 +298,7 @@ field_sampling:
   - src/kelp/tracking.py:_sample_record_fields
   - src/kelp/readers/fesom2.py:read_scalar_fields
   doc: docs/field_sampling.md
-  verified_at: 8d9bfa9
+  verified_at: 5be8b08
 healpix:
   code:
   - src/kelp/readers/healpix.py:build_healpix_dual_mesh
@@ -292,7 +312,7 @@ healpix:
   - src/kelp/readers/__init__.py:apply_time_options
   - src/kelp/readers/__init__.py:exact_cycle
   doc: docs/healpix.md
-  verified_at: 380b19c
+  verified_at: e0ec5fb
 interpolation:
   code:
   - src/kelp/numerics/interpolate.py:_interp_leastsq_core
@@ -327,7 +347,7 @@ io_and_time:
   - src/kelp/readers/__init__.py:exact_cycle
   - src/kelp/resume.py:verify_checkpoint
   doc: docs/io_and_time.md
-  verified_at: 8d9bfa9
+  verified_at: 5be8b08
 localization:
   code:
   - src/kelp/core/mesh.py:Mesh
@@ -354,7 +374,7 @@ nemo:
   - src/kelp/numerics/nemo_cgrid.py:nemo_cgrid3d_step
   - src/kelp/tracking.py:_refuse_nemo_cgrid_unsupported
   doc: docs/nemo.md
-  verified_at: 8d9bfa9
+  verified_at: 5be8b08
 performance:
   code:
   - src/kelp/tracking.py:run_single_realization
@@ -362,12 +382,12 @@ performance:
   - src/kelp/writers.py:TrajectoryWriter
   - src/kelp/resume.py:WallBudget
   doc: docs/performance.md
-  verified_at: 8d9bfa9
+  verified_at: 5be8b08
 resume:
   code:
   - src/kelp/resume.py
   doc: docs/running.md
-  verified_at: d144a8a
+  verified_at: 10d4371
 running:
   code:
   - src/kelp/tracking.py:run_tracking
@@ -375,13 +395,13 @@ running:
   - src/kelp/cli/main.py:main
   - src/kelp/resume.py:WallBudget
   doc: docs/running.md
-  verified_at: 9b5f825
+  verified_at: 5be8b08
 shared_fields:
   code:
   - src/kelp/core/shared_fields.py:SharedFieldCache
   - src/kelp/tracking.py:_shared_fields_tag
   doc: docs/configuration.md
-  verified_at: 8d9bfa9
+  verified_at: 5be8b08
 statistics:
   code:
   - src/kelp/statistics/collection.py:StatisticsSet

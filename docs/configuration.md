@@ -153,6 +153,8 @@ Rules enforced by `load_config` (verified against the code):
 | `az_enabled` | `false` | Vertical Az diffusion (TODO 2.2b): a split kick `Δz = ∂Az/∂z·|dt| + √(2·Az·|dt|)·ξ` with the mandatory Itô drift (kept in backward runs: the adjoint process) and **reflective** surface/bottom boundaries, applied after the deterministic step. Requires `enabled: true`, and is rejected together with `scheme: em`/`m1` — both checked at config load regardless of source (v1; for a vertical-only run leave the Kh values at 0). **3-D runs only** (2-D raises at startup when a source is set). Uses its own counter-RNG component, so results stay thread- and restart-independent. See `diffusion.md` §7. |
 | `az_const` | `0.0` | Constant vertical diffusivity in m²/s (≥ 0), used when `var_az` is unset. Works with every reader and both vertical coordinate systems. `az_enabled: true` with `az_const: 0` and no `var_az` is fully dormant — byte-identical output, no guards, no extra attrs. |
 | `var_az` | `null` | Dataset variable name for a 3-D Az field (e.g. FESOM2 `Av`). **FESOM2 z-level runs only (v1)** — other readers and sigma meshes raise at startup. Read node-based at the nz interfaces (same layout and `max_levels` trim as `w`); non-finite entries are zeroed; a mid-layer (`nz1`) variable is rejected from metadata before the output file is created. Multi-year exact-layout directories assemble `<var_az>.fesom.<year>.nc` into the family (unlike the em/m1 Kh variables, which still need single-year/pre-concatenated input). |
+| `az_dt_sub_max` | `null` | Maximum sub-step length in seconds for the vertical `A_z` kick inside the vertical column step of physics modules (`N_sub >= ceil(\|dt\| / az_dt_sub_max)` when the column step runs with the `A_z` kick). Must be a real number (not a boolean; stored as `float`) at load; when the column step is active, preflight refuses non-finite values or values `<= 0` before any output, and warns `"no effect"` if the `A_z` kick is off. Ignored and omitted from run and compatibility records when the column step is not active (including all runs without `modules:`). See `diffusion.md` §7. |
+| `az_guard_f` | `null` → `0.01` | Dimensionless factor `f` for the `A_z` curvature stability bound `dt_sub <= f · min 1/\|A_z''\|` evaluated when the vertical column step runs with an `A_z` field (`var_az`). Must be a real number (not a boolean; stored as `float`) at load; when the column step is active, preflight refuses non-finite values or values outside `(0, 1]` before any output, and warns `"no effect"` if the `A_z` kick is off. Ignored and omitted from run and compatibility records when the column step is not active. See `diffusion.md` §7. |
 
 3-D limitation: `combined` and `split_rk` raise `NotImplementedError` in 3-D
 runs; only `uniform` (split) horizontal diffusion works in 3-D — plus the
@@ -1073,7 +1075,9 @@ modules:
     builtins and finite numbers are accepted; NumPy scalars, arrays, `NaN`, and
     infinities are refused);
   - declared per-particle properties (valid dtypes, unique names, no reserved
-    names such as `wet_streak`);
+    names such as `wet_streak`, no name of a fixed hook input from
+    `kelp.api.HOOK_INPUTS` such as `dt` or `z_top`, and no name starting with
+    `seed_column_`);
   - declared resources (no unknown names, at most one writer per single-writer
     resource or property, every read `extras.<property>` declared by an active
     module or a core property, deterministic topological run order with ties
@@ -1082,28 +1086,99 @@ modules:
     under `combined` diffusion composition);
   - the capability matrix for the run's backend, mesh, vertical coordinate,
     integrator, and diffusion scheme (`architecture.md` §1);
-  - each module's backward-tracking policy when `mode.time_dir < 0`.
+  - each module's backward-tracking policy when `mode.time_dir < 0`, plus the
+    rule refusing absorbing boundary outcomes (any outcome other than
+    `clamp_alive`) in backward 3-D runs;
+  - kernel inputs and outputs for the two driven hooks (`init_particles` and
+    `vertical_velocity`: fixed names from `kelp.api.HOOK_INPUTS`, `float64` run
+    properties, `const.<identifier>`, and `seed_column_<k>` with `k >= 7` for
+    `init_particles`); any kernel on another hook is refused.
+- **Preflight, vertical column step, and `kelp info`.** Once the mesh, dataset,
+  time axis, step, and seeds are known — and before any output is created —
+  KELP runs `kelp.engine.preflight.preflight_modules`: it validates
+  `numerics.diffusion.az_dt_sub_max` and `az_guard_f` when the vertical column
+  step is active (a 3-D run whose modules write `velocity.vertical`,
+  `boundary.surface`, or `boundary.bottom`), checks each module's optional
+  `preflight(context)` and `attributes(preflight, run_substeps)` (refusing
+  names outside `<module>_*`, names written by the core, `restart_*` names, or
+  duplicate names across modules), refuses an `A_z` field (`var_az`) with the
+  column step's kick on a reader the run refuses it on (with the run's own
+  message, before the first record is read), determines the sub-step count
+  `N_sub`, emits any guard or first-record `A_z` curvature warnings (an outer-step
+  guard warns whenever `|dt|` exceeds its bound, also when no column step
+  runs), and renders the compiled
+  drivers without writing any file yet. With `time.num_runs > 1` each
+  realization is preflighted at its own start (`start_time_idx +
+  k·run_interval`): its own `t_first`, first record, constants, guards,
+  warnings and attributes (each realization's store gets its own), all before
+  any output, so a refusal in a later realization writes nothing; the drivers
+  do not depend on the clock and are built once. The run log prints
+  realization 0's lines and then, for each later realization whose lines
+  differ, its lines prefixed `Realization <n>:`. Under `on_exhausted: cycle`
+  the first record is the wrapped start index and `t_first` the unwrapped run
+  time (whole forcing periods added), as the tracking loop reads them. `kelp
+  info` runs the same preflights on the run's clock, prints the sub-step, guard, curvature, attribute, and driver-
+  folder lines (creating no folder, or printing `preflight: needs numerics.dt`
+  when `dt` is unknown and preflight lines would print), and reports module or
+  preflight refusals as `error: modules: <message>` on stderr with exit code 1.
+  Direct Python callers of `run_single_realization` with modules that have an
+  `init_particles` kernel or a running column step must pass preflighted
+  modules from `kelp.engine.preflight.preflight_modules` (otherwise refused
+  before any output); modules preflighted for another `numerics.diffusion`
+  (the `A_z` kick on in one, off in the other) are refused too.
 - **Run record, attributes, and resume refusal.** When modules are configured,
   KELP records every module's name, id, version, and canonical settings under
   the `modules` section of the run record (`kelp_run_record` and
   `restart_run_record`) and of the statistics compatibility record, and stamps
   the trajectory store with the global attribute `modules = "<name>:<version> ..."`
-  in run order. Any change to a module's settings, version, id, or presence
-  (adding or removing the section) is refused before any output is touched by
-  `kelp run --resume`, by statistics leg resumes and by
-  `utils/concat_statistics.py`, and `kelp info --resume` reports the run as not
-  resumable, naming the first difference; resume also checks that the checkpoint's carried
-  module properties match the run's declared properties before reopening stores,
-  and `utils/concat_trajectories.py` refuses shards whose `modules` attribute
-  differs. KELP compares a module's version, not its code: a module changes its
+  in run order, together with the vertical column step's shard-invariant
+  `column_*` attributes (when the column step runs: `column_n_sub`,
+  `column_dt_sub_s`, and with the `A_z` kick `column_az_guard_f`,
+  `column_az_dt_sub_max_s`, `column_az_curvature_timescale_s`,
+  `column_az_dt_sub_bound_s`) and each module's `<module>_*` attributes. (The
+  module name `column` and the prefix `column_` are reserved.) Any change to a
+  module's settings, version, id, or presence (adding or removing the section)
+  is refused before any output is touched by `kelp run --resume`, by statistics
+  leg resumes and by `utils/concat_statistics.py`, and `kelp info --resume`
+  reports the run as not resumable, naming the first difference; resume also
+  checks that the checkpoint's carried module properties match the run's
+  declared properties before reopening stores, and `utils/concat_trajectories.py`
+  refuses shards whose `modules`, `column_*`, or `<module>_*` attributes
+  differ. KELP compares a module's version, not its code: a module changes its
   version whenever its declared properties, their initial values or its behaviour
   change.
+- **Generated drivers and `KELP_GENERATED_DIR`.** Runs with `init_particles`
+  kernels or a running vertical column step write generated Python driver files
+  (`kelp_gen_drv_<32 hex digits>.py`, named by a hash of the in-memory code
+  Numba compiles) after every refusal and after the resume check (a refused run
+  or a completed `--resume` writes no driver). The driver folder is resolved in
+  this order, never falling back to the home folder or the KELP source tree:
+  1. `$KELP_GENERATED_DIR` (if set and non-empty);
+  2. `<run_folder>/kelp_generated`, where `<run_folder>` is the parent of
+     `statistics.output_path` when `statistics.trajectories: none` and that
+     path is set, else the parent of `data.output_path`, else the parent of
+     `statistics.output_path` (every realization, resume leg, and shard writing
+     into that folder shares `kelp_generated/`);
+  3. `$NUMBA_CACHE_DIR/kelp_generated` (if set and non-empty);
+  4. refused with `RuntimeError` when the run writes no output and neither
+     environment variable is set (set `KELP_GENERATED_DIR` to a writable
+     folder).
+
+  When `NUMBA_CACHE_DIR` is set, Numba writes the drivers' compiled
+  `.nbi`/`.nbc` files under `NUMBA_CACHE_DIR`; when `NUMBA_CACHE_DIR` is unset,
+  Numba writes them in `<driver_folder>/__pycache__` beside the driver. (KELP's
+  own `@njit(cache=True)` kernels keep Numba's standard placement — set
+  `NUMBA_CACHE_DIR` on a read-only KELP install so nothing falls back to the
+  home folder.) For concurrent shards sharing one output folder, give every
+  concurrent process its own `NUMBA_CACHE_DIR` (or pre-warm the cache). Cleanup
+  is explicit only: `kelp.backends.numba.driver_gen.clean_generated(folder)`
+  (or with `$KELP_GENERATED_DIR` set; raises `ValueError` if neither is given).
 - **No built-in modules ship with this version.** No built-in physics module is
-  included in this version of KELP and no module hook is driven yet, so any
-  module name in a plain YAML file is refused unless registered at run time with
-  `kelp.engine.registry.register_module`. Runtime-registered modules may declare
-  per-particle properties, which are carried through the run, checkpointed, and
-  resumed.
+  included in this version of KELP yet, so any module name in a plain YAML file
+  is refused unless registered at run time with
+  `kelp.engine.registry.register_module`. Runtime-registered modules may
+  declare per-particle properties, boundary outcomes, `init_particles` kernels,
+  and `vertical_velocity` kernels driven by the vertical column step.
 
 ## 9. Command-line overrides
 

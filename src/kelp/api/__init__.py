@@ -6,7 +6,10 @@ A module declares itself with the data types of :mod:`kelp.api.specs`
 :class:`PropertySpec` declarations, its random draws use component codes
 (:func:`comp_code`) with its id at or above :data:`MODULE_ID_MIN`.  Its
 outcomes at the sea surface and the bed are :class:`Boundaries` of
-:class:`Outcome` values (:mod:`kelp.api.preflight`); the status sets
+:class:`Outcome` values, and what it needs once the run's data are known a
+:class:`Preflight` read from a :class:`PreflightContext`
+(:mod:`kelp.api.preflight`); the inputs of the hooks this version drives
+are :data:`HOOK_INPUTS`; the status sets
 (:data:`MOBILE_STATUSES`, ...) and :func:`in_set` say which particles a part
 of the step treats.
 
@@ -22,13 +25,16 @@ from ..core.properties import PropertySpec
 from ..numerics.rng import MODULE_ID_MIN, comp_code
 from .ids import BUILTIN_MODULE_IDS
 from .module import REQUIRED_ATTRIBUTES, REQUIRED_METHODS, Module, Observer
-from .preflight import Boundaries, Outcome
-from .specs import FIELD_ROLES, KNOWN_HOOKS, BackwardPolicy, FieldRequirement, KernelSpec, Resources
+from .preflight import (Boundaries, OuterGuard, Outcome, Preflight, PreflightContext, RunSubsteps,
+                        SubstepGuard)
+from .specs import (FIELD_ROLES, HOOK_INPUTS, KNOWN_HOOKS, BackwardPolicy, FieldRequirement,
+                    KernelSpec, Resources)
 
 __all__ = [
     "BUILTIN_MODULE_IDS", "BackwardPolicy", "Boundaries", "COASTAL_STATUSES", "COLUMN_STATUSES",
-    "FIELD_ROLES", "FailureReason", "FieldRequirement", "IMMOBILE_STATUSES", "KNOWN_HOOKS",
-    "KernelSpec", "MOBILE_STATUSES", "MODULE_ID_MIN", "Module", "Observer", "Outcome",
-    "ParticleStatus", "PropertySpec", "REQUIRED_ATTRIBUTES", "REQUIRED_METHODS", "Resources",
-    "StatusReason", "TERMINAL_STATUSES", "comp_code", "in_set",
+    "FIELD_ROLES", "FailureReason", "FieldRequirement", "HOOK_INPUTS", "IMMOBILE_STATUSES",
+    "KNOWN_HOOKS", "KernelSpec", "MOBILE_STATUSES", "MODULE_ID_MIN", "Module", "Observer",
+    "Outcome", "OuterGuard", "ParticleStatus", "Preflight", "PreflightContext", "PropertySpec",
+    "REQUIRED_ATTRIBUTES", "REQUIRED_METHODS", "Resources", "RunSubsteps", "StatusReason",
+    "SubstepGuard", "TERMINAL_STATUSES", "comp_code", "in_set",
 ]

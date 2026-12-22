@@ -39,7 +39,8 @@ the tracker was developed privately from 2026-06.
   declares, feeding the `reason` coordinate of `failures` statistics items) and
   the per-step status resolver (`NO_CHANGE`, `RANK`, `IGNORE_PROPOSALS`,
   `StatusProposal`, `resolve`, `resolve_state`), called once per step after the
-  beaching hook with no proposals in this version.
+  beaching hook with the vertical column step's proposal when active and
+  running.
 - `kelp.numerics.rng.comp_code` (with checked Python entry `comp_code_py`,
   `CORE_COMPONENTS` and `MODULE_ID_MIN = 32`): 64-bit component codes for the
   counter-based random draws.
@@ -69,9 +70,8 @@ the tracker was developed privately from 2026-06.
   check, in `kelp info --resume`, and in `concat_statistics`), write the
   `modules = "<name>:<version> ..."` global trajectory attribute in run order
   (compared by `utils/concat_trajectories.py`), and print a `Modules:` block in
-  `kelp info` without importing `kelp.tracking`. No built-in module ships and
-  no hook is driven in this version; runs without modules remain byte-identical
-  to 1.3.0.
+  `kelp info` without importing `kelp.tracking`. No built-in module ships in
+  this version yet; runs without modules remain byte-identical to 1.3.0.
 - Optional physics-module methods `boundaries()` (returning `kelp.api.Boundaries`
   of `Outcome` values for the sea surface and the bed) and `proposals()`
   (declaring the `(status, reason)` pairs a module may propose), each checked
@@ -87,9 +87,9 @@ the tracker was developed privately from 2026-06.
   `IMMOBILE_STATUSES`, `TERMINAL_STATUSES`) and `in_set` are exported from
   `kelp.api`. Failure reasons are tracked automatically whenever a run's modules
   need them (non-default boundary outcomes, status proposals, or kernels reading
-  reasons), and `run_single_realization` accepts `modules=`. No module of this
-  version produces these statuses on its own, and runs without modules remain
-  byte-identical to 1.3.1.
+  reasons), and `run_single_realization` accepts `modules=`. Absorbing boundary
+  outcomes in the vertical column step produce these statuses at run time, and
+  runs without modules remain byte-identical to 1.3.1.
 - In-run statistics now handle the `surfaced`, `settled`, and `retired` particle
   statuses that a run's modules declare: `budget` adds each declared status to
   its `status` axis; `counts` and `snapshots` accept status lists naming any
@@ -114,12 +114,87 @@ the tracker was developed privately from 2026-06.
   reference bodies, standard library only), and `kelp.backends.numba`: one
   compiled implementation per function, equal to the Python reference bit for
   bit on the tested platform, and a generator of compiled drivers that call
-  module kernels, cached across processes and named by a hash of every source
-  they depend on. No configured run uses them in this version; runs are
-  unchanged.
+  module kernels (`driver_gen`, `fingerprint`, `hook_drivers`), cached across
+  processes and named by a hash of the in-memory code Numba compiles.
+- Driven physics-module hooks (`init_particles` and `vertical_velocity`,
+  `kelp.api.HOOK_INPUTS`), data-aware module preflight
+  (`kelp.api`: `RunSubsteps`, `SubstepGuard`, `OuterGuard`, `Preflight`,
+  `PreflightContext`; `kelp.engine.preflight`: `ColumnPlan`, `build_context`,
+  `preflight_modules`, `preflight_clock`, `az_curvature_bound`, `dz_min`,
+  `run_folder_of`, `check_preflighted`; optional `Module.preflight` and
+  `Module.attributes` methods), and the vertical column step
+  (`kelp.engine.column`: `build_drivers`, `InitStep`, `ColumnStep`,
+  `hand_over_kick`; `kelp.backends.numba.hook_drivers`: `InitDriver`,
+  `ColumnDriver`):
+  - `init_particles` kernels run in 2-D and 3-D runs at fresh start (`start_step_i == 0`)
+    for already-released particles and at each step for newly activated
+    particles, reading fixed inputs, `float64` properties, call-time module
+    constants (`const.<name>`), and extra 1-based seed columns
+    (`seed_column_<k>` with `k >= 7`, read by `kelp.core.release.read_seed_column`).
+  - In 3-D runs where configured modules make the vertical column step active
+    (`kelp.engine.registry.column_active`) and give it work (a
+    `vertical_velocity` kernel or the `A_z` kick), the `A_z` kick hands over
+    from the integrator step function into the column step (`N_sub` sub-steps
+    of `dt_sub = step_len / N_sub`, specular reflection, summed
+    `vertical_velocity` terms, strict surface/bed boundary crossings and
+    outcomes passed as the resolver's proposal, plus sigma-mesh bed updates for
+    `SETTLED` particles and an `A_z` per-record curvature monitor with
+    `RuntimeWarning`s and an end-of-run summary line). Kick-only runs with
+    `N_sub = 1` remain bit-identical to the core `A_z` kick.
+  - New `numerics.diffusion` keys `az_dt_sub_max` and `az_guard_f` (default
+    `null`, effective `f = 0.01`), active only with an active vertical column
+    step (stripped from run and statistics compatibility records otherwise).
+  - Global shard-invariant attributes `column_*` (`column_n_sub`,
+    `column_dt_sub_s`, `column_az_guard_f`, `column_az_dt_sub_max_s`,
+    `column_az_curvature_timescale_s`, `column_az_dt_sub_bound_s`) and
+    `<module>_*` (collision-checked against core attributes, `restart_*`, and
+    other modules; module name `column` and prefix `column_` reserved).
+  - Absorbing boundary outcomes (`!= clamp_alive`) are refused in backward 3-D
+    runs at module resolution; `random_draws` is set when a module declares
+    random streams and has a kernel that runs (an `init_particles` kernel, or a
+    `vertical_velocity` kernel while the column step runs);
+    `run_single_realization` refuses unpreflighted modules that need a plan and
+    accepts `generated_folder=` and `module_seed_columns=`; `vel_u` and `vel_v`
+    carry the `"ALIVE or SURFACED"` comment when `SURFACED` is declared and the
+    column step runs (in either writer call order; `declare_statuses(...,
+    surfaced_moves=False)` keeps the ALIVE text), while `vel_w` keeps its ALIVE
+    comment.
+  - Each realization of a run with `time.num_runs > 1` is preflighted at its
+    own start, all before any output (its own `t_first`, first record,
+    constants, guards, warnings and attributes; the drivers, which do not
+    depend on the clock, are built once); under `on_exhausted: cycle` the
+    preflight reads the wrapped start record and the unwrapped start time,
+    as the tracking loop does.
+  - `kelp info` runs module preflight on the run's clock, prints sub-step,
+    guard, curvature, attribute, and driver-folder lines without creating the
+    folder (or `preflight: needs numerics.dt` when `dt` is unknown), and
+    reports module/preflight refusals as `error: modules: <message>` on stderr
+    with exit code 1. Runs without configured modules remain byte-identical to
+    1.3.1.
 
 ### Changed
 
+- Generated drivers for physics modules are now fingerprinted from the
+  in-memory code objects, global/attribute values, closure cells, fixed
+  `ops_numba` roots, template roots, and library versions that Numba compiles
+  (`kelp.backends.numba.fingerprint`), never reading `.py` source files from
+  disk (bytecode-only modules are accepted; moving comments or lines keeps the
+  driver name; an array value enters with its dtype, shape, strides and
+  values, so another layout gives another driver; unhashable values,
+  `NamedTuple`s, object/structured/void NumPy
+  dtypes, foreign Numba registrations, and any Numba dispatcher outside `kelp.`
+  are refused). Before every compilation, `driver_gen.before_compile` re-walks
+  the kernels, refuses physics changed in memory since the build, and calls
+  `ops_numba.forget_compiled_physics()` to drop in-process compiled forms of
+  registered physics functions and `kelp.api.ops` overloads (`fori_loop`
+  included) so stale code is never linked or cached.
+- Generated drivers are now written beside the run rather than in the home
+  folder: `$KELP_GENERATED_DIR`, else `<run_folder>/kelp_generated` (the parent
+  of `data.output_path`, or of `statistics.output_path` when trajectories are
+  off or unset), else `$NUMBA_CACHE_DIR/kelp_generated`, else refused
+  (`RuntimeError`). Drivers are written only after every refusal and after the
+  resume check (`kelp.engine.column.build_drivers`); `clean_generated()` now
+  requires an explicit folder or `$KELP_GENERATED_DIR`.
 - The stochastic stranding and resuspension draws in `kelp.numerics.beaching`
   are now evaluated by one compiled Numba kernel (`_bernoulli_draws`) with the
   same keys, 53-bit uniform construction and results as before, independent of

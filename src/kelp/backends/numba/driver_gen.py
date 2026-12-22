@@ -12,42 +12,42 @@ files, imports it and lets Numba compile it with ``cache=True``:
   particle the sum of one float output per kernel, in the given order
   (``acc = k0``, then ``acc = acc + kj``); :func:`render_call` renders one
   kernel's call;
-- :func:`kernel_closure` lists the modules whose code the compiled driver
-  contains: the kernels' modules and, recursively, the modules of their own
-  top-level package they import (``kelp.api`` and every other package stop
-  the walk; :data:`FIXED_DEPENDENCIES` covers the compiled operations);
-- :func:`fingerprint` hashes the rendered source, the Numba version and the
-  bytes of every source file in the closure and in
-  :data:`FIXED_DEPENDENCIES`; the generated file is named by it, so an edited
-  physics source gives a new file and a new compiled driver instead of a
-  stale cached one (Numba checks only the stamp of the caller's own file);
+- :func:`kernel_closure` lists the modules whose functions the compiled
+  driver calls: the modules of the plain functions the code of the kernels
+  reaches (:mod:`kelp.api.ops`, NumPy, Numba, llvmlite and the standard
+  library left out), read from memory;
+- :func:`fingerprint` hashes the library versions, the rendered source and
+  the code Numba compiles, read from memory
+  (:mod:`kelp.backends.numba.fingerprint`): the code objects of every
+  function reachable from the kernels, the global values they read and the
+  fixed overloads and draws; the generated file is named by it, so changed
+  physics gives a new file and a new compiled driver instead of a stale
+  cached one (Numba checks only the stamp of the caller's own file);
 - :func:`build` creates the file atomically if it is absent (the first
   process to link it wins; an existing file is never rewritten or touched,
   since Numba's cache index stores its modification time and size), touches a
   separate last-use stamp and imports it;
 - :func:`clean_generated` removes drivers not used for
-  :data:`CLEANUP_AGE_DAYS` days; nothing is ever removed automatically.
+  :data:`CLEANUP_AGE_DAYS` days; nothing is ever removed automatically;
+- :func:`before_compile` runs before a driver compiles: it refuses
+  physics changed in memory since the build and drops Numba's in-process
+  compiled physics (:func:`~kelp.backends.numba.ops_numba.forget_compiled_physics`),
+  so a driver never links a callee compiled from older values.
 
-The folder is :func:`generated_dir`: ``$KELP_GENERATED_DIR``, else
-``$NUMBA_CACHE_DIR/kelp_generated``, else ``kelp/generated`` under
-``$XDG_CACHE_HOME`` (by default the ``.cache`` folder of the home folder).  With ``NUMBA_CACHE_DIR`` set,
-Numba keeps the compiled cache of a removed driver there (an orphan, which
-may be wiped as any Numba cache).
-
-Known limit: the fingerprint reads the source files on disk, so a physics
-source edited between the import of its module and the build of the driver
-would be cached under the hash of the new text: edit physics only when no
-run is starting.
+The folder is :func:`generated_dir`, beside the run: ``$KELP_GENERATED_DIR``,
+else ``kelp_generated`` in the run folder, else
+``$NUMBA_CACHE_DIR/kelp_generated``, else a refusal; never the home folder,
+never the KELP source tree (:func:`resolve_generated_dir` is the same order
+without creating anything).  Numba keeps the compiled code of a driver under
+``NUMBA_CACHE_DIR`` when it is set, else in the ``__pycache__`` folder beside
+the driver.  With ``NUMBA_CACHE_DIR`` set, the compiled cache of a removed
+driver stays there (an orphan, which may be wiped as any Numba cache).
 """
 from __future__ import annotations
 
-import _imp  # the interpreter's policy for hash-based bytecode files
-import ast
-import hashlib
 import importlib.util
 import inspect
 import keyword
-import marshal
 import os
 import re
 import sys
@@ -59,26 +59,27 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Dict, List, Mapping, Optional, Sequence, Tuple, Union
 
-import numba
 import numpy as np
 
 from kelp.api import MODULE_ID_MIN, KernelSpec
-from kelp.backends.numba import ops_numba  # noqa: F401  (registers the compiled operations)
+from kelp.backends.numba import ops_numba  # (importing it registers the compiled operations)
+from kelp.backends.numba.fingerprint import (fingerprint, fingerprint_from_walk, walk,
+                                             walk_for_driver)
 
 __all__ = [
-    "CLEANUP_AGE_DAYS", "DERIVED_INPUTS", "FILE_PREFIX", "FIXED_DEPENDENCIES", "PER_CALL_SCALARS",
-    "PER_KERNEL_INPUTS", "BoundKernel", "Generated", "SumDriver", "SumLayout", "bind_kernel",
-    "build", "clean_generated", "fingerprint", "generated_dir", "hashed_modules", "kernel_closure",
-    "render_call", "render_sum_driver",
+    "CLEANUP_AGE_DAYS", "DERIVED_INPUTS", "FILE_PREFIX", "PER_CALL_SCALARS",
+    "PER_KERNEL_INPUTS", "RUN_FOLDER_NAME", "BoundKernel", "Generated", "SumDriver", "SumLayout",
+    "before_compile", "bind_kernel", "build", "clean_generated", "fingerprint",
+    "generated_dir", "kernel_closure", "render_call", "render_sum_driver",
+    "resolve_generated_dir",
 ]
 
 #: The name prefix of every generated file
 FILE_PREFIX = "kelp_gen_drv_"
+#: The folder of the generated drivers inside a run folder (and inside ``NUMBA_CACHE_DIR``)
+RUN_FOLDER_NAME = "kelp_generated"
 #: :func:`clean_generated` removes drivers whose last use is older than this
 CLEANUP_AGE_DAYS = 30
-#: The modules whose code a compiled driver contains besides the kernels' closure
-FIXED_DEPENDENCIES: Tuple[str, ...] = ("kelp.api.ops", "kelp.backends.numba.driver_gen",
-                                       "kelp.backends.numba.ops_numba", "kelp.numerics.diffusion")
 #: Scalars passed once per call, with their types, in argument order
 PER_CALL_SCALARS: Mapping[str, type] = types.MappingProxyType({
     "t": np.float64, "dt": np.float64, "time_dir": np.float64, "g": np.uint64,
@@ -90,11 +91,9 @@ PER_KERNEL_INPUTS = ("seed", "module_id")
 DERIVED_INPUTS = ("pid",)
 
 _UINT64_SCALARS = tuple(n for n, t in PER_CALL_SCALARS.items() if t is np.uint64)
-_STOP_PACKAGE = "kelp.api"
 _TMP_AGE_SECONDS = 86400.0
 _DRIVER_RE = re.compile(re.escape(FILE_PREFIX) + r"([0-9a-f]{32})\.py\Z")
-_SOURCE_RULE = ("the generated driver hashes the source of every kernel module and the modules "
-                "it imports from its own package; valid: a module installed with its .py files")
+_FINGERPRINT_RE = re.compile(r"[0-9a-f]{32}\Z")
 
 
 # ---------------------------------------------------------------------------
@@ -258,32 +257,46 @@ def _reads_seed(kernels: Sequence[BoundKernel]) -> bool:
     return any("seed" in kernel.spec.inputs for kernel in kernels)
 
 
-def _render(kernels: Tuple[BoundKernel, ...], particle: Tuple[str, ...],
-            closure: Sequence[str]) -> str:
+def _check_one_output(kernels: Sequence[BoundKernel], what: str) -> None:
     for kernel in kernels:
         if len(kernel.spec.outputs) != 1:
-            raise ValueError(f"kelp: kernel {_kernel_name(kernel.spec.function)}: a summed kernel "
+            raise ValueError(f"kelp: kernel {_kernel_name(kernel.spec.function)}: {what} "
                              f"has exactly one output, got {tuple(kernel.spec.outputs)}")
 
+
+def _render_header(kernels: Sequence[BoundKernel], closure: Sequence[str],
+                   generator: str = "kelp.backends.numba.driver_gen",
+                   imports: Sequence[str] = ()) -> List[str]:
+    """The lines before the driver function: the generated-file comment, the
+    imports (NumPy, Numba, ``ops_numba``, then ``imports``, then each kernel
+    module once as ``_m<j>``), the registration of the closure and one alias
+    ``_k<k>`` per kernel, in the given order."""
     aliases: Dict[str, str] = {}
     for kernel in kernels:
         mod = kernel.spec.function.__module__
         if mod not in aliases:
             aliases[mod] = f"_m{len(aliases)}"
-    scalars = _scalars_read(kernels)
     closure_text = "(" + ", ".join(f'"{n}"' for n in closure) + ("," if len(closure) == 1 else "") + ")"
-
     lines = [
-        "# Generated by kelp.backends.numba.driver_gen; do not edit.",
+        f"# Generated by {generator}; do not edit.",
         "import numpy as np",
         "from numba import njit, prange",
         "from kelp.backends.numba import ops_numba as _ops_numba",
     ]
+    lines += list(imports)
     lines += [f"import {mod} as {alias}" for mod, alias in aliases.items()]
     lines.append(f"_ops_numba.register_physics_modules({closure_text})")
     for k, kernel in enumerate(kernels):
         fn = kernel.spec.function
         lines.append(f"_k{k} = {aliases[fn.__module__]}.{fn.__name__}")
+    return lines
+
+
+def _render(kernels: Tuple[BoundKernel, ...], particle: Tuple[str, ...],
+            closure: Sequence[str]) -> str:
+    _check_one_output(kernels, "a summed kernel")
+    scalars = _scalars_read(kernels)
+    lines = _render_header(kernels, closure)
     signature = (["active", "pid_offset", "kernel_seed"] + [f"s_{n}" for n in scalars]
                  + [f"p_{j}" for j in range(len(particle))] + ["out"])
     lines += [
@@ -331,8 +344,8 @@ def render_sum_driver(kernels: Sequence[BoundKernel], layout: SumLayout) -> str:
     ValueError
         No kernel; an unknown input name (the message lists the valid
         ones); a kernel without exactly one output; a layout name that is a
-        per-call, per-kernel or derived input name; a kernel module without
-        a Python source file (see :func:`kernel_closure`).
+        per-call, per-kernel or derived input name; a value or a Numba
+        registration the code walk refuses (see :func:`kernel_closure`).
     """
     kernels = _check_kernels(kernels)
     particle = _check_layout(layout)
@@ -341,253 +354,28 @@ def render_sum_driver(kernels: Sequence[BoundKernel], layout: SumLayout) -> str:
 
 
 # ---------------------------------------------------------------------------
-# The import closure and the fingerprint
+# The closure
 # ---------------------------------------------------------------------------
 
 
-def _spec_of(name: str):
-    """The import spec of ``name``: the loaded module's, else ``find_spec``
-    (which imports the parent package, not the module); ``None`` if absent."""
-    module = sys.modules.get(name)
-    if module is not None:
-        return getattr(module, "__spec__", None)
-    try:
-        return importlib.util.find_spec(name)
-    except (ImportError, ValueError):
-        return None
-
-
-def _source_path(name: str) -> Path:
-    """The ``.py`` file of module ``name``; refused (``ValueError``) if it has none."""
-    spec = _spec_of(name)
-    origin = getattr(spec, "origin", None) if spec is not None else None
-    if not (isinstance(origin, str) and origin.endswith(".py") and os.path.isfile(origin)):
-        raise ValueError(f"kelp: the kernel module {name} has no Python source file ({origin}); "
-                         + _SOURCE_RULE)
-    return Path(origin)
-
-
-def _source_bytes(name: str) -> bytes:
-    """The bytes of the ``.py`` file of module ``name``."""
-    return _source_path(name).read_bytes()
-
-
-def _followed(target: str, top: str) -> bool:
-    return (target.split(".")[0] == top
-            and not (target == _STOP_PACKAGE or target.startswith(_STOP_PACKAGE + ".")))
-
-
-def _is_package(name: str) -> bool:
-    spec = _spec_of(name)
-    return spec is not None and spec.submodule_search_locations is not None
-
-
-def _imports_of(name: str) -> List[str]:
-    """The modules ``name`` imports (every scope) that the closure follows."""
-    path = _source_path(name)
-    spec = _spec_of(name)
-    package = (spec.parent if spec is not None else None) or ""
-    top = name.split(".")[0]
-    tree = ast.parse(path.read_bytes(), filename=str(path))
-    found: List[str] = []
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Import):
-            found += [alias.name for alias in node.names if _followed(alias.name, top)]
-        elif isinstance(node, ast.ImportFrom):
-            if node.level:
-                try:
-                    base = importlib.util.resolve_name("." * node.level + (node.module or ""),
-                                                       package)
-                except (ImportError, ValueError):
-                    continue
-            else:
-                base = node.module or ""
-            if not base or not _followed(base, top):
-                continue
-            if not _is_package(base):
-                found.append(base)
-                continue
-            for alias in node.names:
-                sub = f"{base}.{alias.name}"
-                target = sub if alias.name != "*" and _spec_of(sub) is not None else base
-                if _followed(target, top):
-                    found.append(target)
-    return found
-
-
 def kernel_closure(functions: Sequence[Callable]) -> Tuple[str, ...]:
-    """The modules whose code a driver of ``functions`` contains, sorted.
+    """The modules whose plain functions a driver of ``functions`` calls, sorted.
 
-    Starts from the modules of the functions; for each module, every
-    ``import`` and ``from ... import`` at every scope of its source is
-    followed when the target has the module's top-level package and is not
-    ``kelp.api`` or below (``from P import n`` is ``P.n`` when ``P`` is a
-    package with a submodule ``n``, else ``P``); everything else stops the
-    walk.  A plain top-level module therefore follows nothing.
+    ``walk(functions).closure`` (:mod:`kelp.backends.numba.fingerprint`): the
+    modules of the plain functions the code of ``functions`` reaches, read
+    from memory (globals and the attributes of modules the code names;
+    :mod:`kelp.api.ops`, NumPy, Numba, llvmlite and the standard library left
+    out).  The generated driver registers them with
+    :func:`kelp.backends.numba.ops_numba.register_physics_modules`.  No file
+    is read: a module installed without ``.py`` files is accepted.
 
     Raises
     ------
     ValueError
-        A visited module has no ``.py`` source file.
+        A value the walk cannot fingerprint, a function with a Numba
+        registration of its own, or a Numba dispatcher outside ``kelp``.
     """
-    queue = [fn.__module__ for fn in functions]
-    visited = set()
-    while queue:
-        name = queue.pop()
-        if name in visited:
-            continue
-        visited.add(name)
-        queue += [t for t in _imports_of(name) if t not in visited]
-    return tuple(sorted(visited))
-
-
-def _is_namespace_package(name: str) -> bool:
-    spec = _spec_of(name)
-    return (spec is not None and spec.submodule_search_locations is not None
-            and getattr(spec, "origin", None) in (None, "namespace"))
-
-
-def hashed_modules(closure: Sequence[str]) -> Tuple[str, ...]:
-    """The modules whose source the fingerprint hashes besides
-    :data:`FIXED_DEPENDENCIES`, sorted: ``closure``, every package above one
-    of the set (its ``__init__.py`` runs first and may set what a kernel
-    reads; a namespace package has none and is left out) and what such a
-    package imports, by the rules of :func:`kernel_closure`, to a fixed point.
-    """
-    queue = list(closure)
-    seen = set()
-    while queue:
-        name = queue.pop()
-        if name in seen:
-            continue
-        seen.add(name)
-        parts = name.split(".")
-        queue += [parent for parent in (".".join(parts[:i]) for i in range(1, len(parts)))
-                  if parent not in seen and not _is_namespace_package(parent)]
-        queue += [t for t in _imports_of(name) if t not in seen]
-    return tuple(sorted(seen))
-
-
-def fingerprint(source: str, closure: Sequence[str]) -> str:
-    """The first 32 hex digits of a SHA-256 over the Numba version, the
-    rendered ``source`` and the source bytes of every module of
-    :func:`hashed_modules` of ``closure`` and of :data:`FIXED_DEPENDENCIES`,
-    as length-prefixed records."""
-    h = hashlib.sha256()
-
-    def put(tag: bytes, data: bytes) -> None:
-        h.update(tag + b"\0" + len(data).to_bytes(8, "big") + data)
-
-    put(b"numba", numba.__version__.encode())
-    put(b"source", source.encode("utf-8"))
-    for name in sorted(set(hashed_modules(closure)) | set(FIXED_DEPENDENCIES)):
-        put(b"module:" + name.encode(), _source_bytes(name))
-    return h.hexdigest()[:32]
-
-
-def _names_used(fn: types.FunctionType) -> set:
-    """The global and attribute names the code of ``fn`` (nested code included) loads."""
-    names = set()
-    codes = [fn.__code__]
-    while codes:
-        code = codes.pop()
-        names.update(code.co_names)
-        codes += [c for c in code.co_consts if isinstance(c, types.CodeType)]
-    return names
-
-
-def _refuse_cached_helpers(functions: Sequence[Callable], closure: Sequence[str]) -> None:
-    """Refuse a Numba dispatcher with a disk cache of its own (``cache=True``)
-    that a kernel may call: one defined in a module of ``closure`` and reached
-    from ``functions`` by name, through the plain functions of the closure
-    they name (a module attribute counts when the code names both).  Its
-    cache is keyed by its own file alone, so an edit of a module it reads
-    would not reach it, while the driver's fingerprint changes.  A dispatcher
-    the kernels never name (Python-side setup) is not refused."""
-    from numba.core.caching import NullCache
-    from numba.core.dispatcher import Dispatcher
-
-    modules = set(closure)
-    stack = list(functions)
-    seen = set()
-    while stack:
-        fn = stack.pop()
-        if id(fn) in seen:
-            continue
-        seen.add(id(fn))
-        names = _names_used(fn)
-        targets = [fn.__globals__[n] for n in names if n in fn.__globals__]
-        for obj in list(targets):
-            if isinstance(obj, types.ModuleType) and obj.__name__ in modules:
-                attrs = vars(obj)
-                targets += [attrs[n] for n in names if n in attrs]
-        for obj in targets:
-            if isinstance(obj, Dispatcher):
-                home = getattr(getattr(obj, "py_func", None), "__module__", None)
-                if home in modules and not isinstance(getattr(obj, "_cache", None), NullCache):
-                    raise ValueError(
-                        f"kelp: the kernel module {home} defines the compiled function "
-                        f"{obj.py_func.__name__!r} with a disk cache of its own (a Numba "
-                        "dispatcher with cache=True) that a kernel calls; its cache does not "
-                        "follow the sources the driver hashes: write it as a plain function (the "
-                        "driver compiles it under its fingerprint)")
-                if home in modules:
-                    stack.append(obj.py_func)
-            elif isinstance(obj, types.FunctionType) and obj.__module__ in modules:
-                stack.append(obj)
-
-
-def _loaded_code_is_stale(module: types.ModuleType) -> Optional[str]:
-    """The bytecode file of ``module``, if Python accepts it for the current
-    source by its own rule (a timestamp file: the whole-second mtime and the
-    size; a hash-based file: the hash when the interpreter's policy checks
-    it, else unchecked) although it does not match that source; else ``None``."""
-    spec = getattr(module, "__spec__", None)
-    origin = getattr(spec, "origin", None)
-    cached = getattr(spec, "cached", None)
-    if not (isinstance(origin, str) and origin.endswith(".py") and isinstance(cached, str)):
-        return None
-    try:
-        data = Path(cached).read_bytes()
-        stat = os.stat(origin)
-    except OSError:
-        return None
-    if len(data) < 16 or data[:4] != importlib.util.MAGIC_NUMBER:
-        return None
-    flags = int.from_bytes(data[4:8], "little")
-    source = Path(origin).read_bytes()
-    if flags & 0b1:  # hash-based: Python checks the hash unless its policy says not to
-        policy = getattr(_imp, "check_hash_based_pycs", "default")
-        if policy != "never" and (flags & 0b10 or policy == "always"):
-            accepted = data[8:16] == importlib.util.source_hash(source)
-        else:
-            accepted = True
-    else:
-        accepted = (int.from_bytes(data[8:12], "little") == (int(stat.st_mtime) & 0xFFFFFFFF)
-                    and int.from_bytes(data[12:16], "little") == (stat.st_size & 0xFFFFFFFF))
-    if not accepted:
-        return None
-    try:
-        loaded = marshal.loads(data[16:])
-    except (EOFError, ValueError, TypeError):
-        return None
-    if loaded == compile(source, origin, "exec", dont_inherit=True):
-        return None
-    return cached
-
-
-def _refuse_stale_bytecode(names: Sequence[str]) -> None:
-    """Refuse a loaded module of ``names`` whose code came from a bytecode file
-    that does not match its source: the fingerprint hashes the source, the
-    compiled driver would hold the stale code under it."""
-    for name in names:
-        module = sys.modules.get(name)
-        stale = _loaded_code_is_stale(module) if module is not None else None
-        if stale is not None:
-            raise ValueError(
-                f"kelp: the kernel module {name} was loaded from the bytecode file {stale}, "
-                "which does not match its source (the source was rewritten at the same size "
-                "within the same second); remove that file and start again")
+    return walk(functions).closure
 
 
 # ---------------------------------------------------------------------------
@@ -600,24 +388,53 @@ def _folder_error(folder, error: BaseException) -> RuntimeError:
                         "set KELP_GENERATED_DIR to a writable folder")
 
 
-def generated_dir() -> Path:
-    """The folder of the generated drivers, created if absent.
+def _absolute(path) -> Path:
+    return Path(path).expanduser().resolve()
 
-    ``$KELP_GENERATED_DIR``; else ``$NUMBA_CACHE_DIR/kelp_generated``; else
-    ``kelp/generated`` under ``$XDG_CACHE_HOME`` (by default the ``.cache``
-    folder of the home folder).  An empty variable counts as unset; each path
-    is expanded (a leading ``~`` is the home folder) and made absolute.
+
+def resolve_generated_dir(run_folder: Optional[Path] = None) -> Optional[Path]:
+    """The folder of the generated drivers, without creating it.
+
+    In this order: ``$KELP_GENERATED_DIR``; else ``<run_folder>/kelp_generated``
+    when a run folder is given; else ``$NUMBA_CACHE_DIR/kelp_generated``; else
+    ``None``.  An empty variable counts as unset; each path is expanded (a
+    leading tilde is the home folder) and made absolute.  Never the home
+    folder or the KELP source tree by default.  Standard library only: no
+    folder is created, no file is read, Numba is not called.
+
+    Parameters
+    ----------
+    run_folder : path, optional
+        The folder of the run's output (the parent of the trajectory store,
+        else of the statistics store).
     """
     kelp_dir = os.environ.get("KELP_GENERATED_DIR", "")
-    numba_dir = os.environ.get("NUMBA_CACHE_DIR", "")
-    xdg = os.environ.get("XDG_CACHE_HOME", "")
     if kelp_dir:
-        folder = Path(kelp_dir).expanduser().resolve()
-    elif numba_dir:
-        folder = Path(numba_dir).expanduser().resolve() / "kelp_generated"
-    else:
-        base = Path(xdg) if xdg else Path("~") / ".cache"
-        folder = base.expanduser().resolve() / "kelp" / "generated"
+        return _absolute(kelp_dir)
+    if run_folder is not None:
+        return _absolute(run_folder) / RUN_FOLDER_NAME
+    numba_dir = os.environ.get("NUMBA_CACHE_DIR", "")
+    if numba_dir:
+        return _absolute(numba_dir) / RUN_FOLDER_NAME
+    return None
+
+
+def generated_dir(run_folder: Optional[Path] = None) -> Path:
+    """The folder of the generated drivers, created if absent.
+
+    The order of :func:`resolve_generated_dir`.
+
+    Raises
+    ------
+    RuntimeError
+        No folder: no run folder given and neither ``KELP_GENERATED_DIR``
+        nor ``NUMBA_CACHE_DIR`` set; or the folder cannot be created.
+    """
+    folder = resolve_generated_dir(run_folder)
+    if folder is None:
+        raise RuntimeError("kelp: no folder for the generated drivers of the physics modules: "
+                           "the run writes no output and neither KELP_GENERATED_DIR nor "
+                           "NUMBA_CACHE_DIR is set; set KELP_GENERATED_DIR to a writable folder")
     try:
         folder.mkdir(parents=True, exist_ok=True)
     except OSError as error:
@@ -697,31 +514,41 @@ def _load(path: Path, name: str) -> types.ModuleType:
     return module
 
 
-def build(source: str, closure: Sequence[str], *, folder: Optional[Path] = None) -> Generated:
+def build(source: str, fingerprint: str, *, folder: Optional[Path] = None) -> Generated:
     """Write ``source`` as ``<folder>/kelp_gen_drv_<fingerprint>.py`` if absent and import it.
+
+    ``fingerprint`` is the name :func:`fingerprint` gives ``source`` and its
+    kernels (32 hex digits).  ``folder`` is the folder of the generated
+    drivers itself (for a run, ``generated_dir(run_folder)``); without one,
+    :func:`generated_dir` is used with no run folder.
 
     The file is created atomically (a temporary file hard-linked to its
     name: of two processes, exactly one creates it, both import the same
     bytes) and never rewritten or touched afterwards; the last use is the
     stamp ``kelp_gen_drv_<fingerprint>.used``.  A module of that name already
-    imported from the same file is reused.  If the file disappears between
+    imported from the same file is reused.  Nothing is compiled here: the
+    driver compiles at its first call, after :func:`before_compile`, so
+    the physics it links is compiled from the code and values the name
+    stands for.  If the file disappears between
     its creation and its import (a concurrent :func:`clean_generated`), the
     sequence is repeated once.  ``build`` never removes a file.
 
     Raises
     ------
     RuntimeError
-        The folder cannot be created or written.
+        No folder (:func:`generated_dir`), or the folder cannot be created or
+        written.
     ValueError
-        A hashed module has no ``.py`` source file, or was loaded from
-        bytecode that does not match its source; nothing is written then.
+        ``fingerprint`` is not 32 lower-case hex digits; nothing is written then.
     """
-    _refuse_stale_bytecode(sorted(set(hashed_modules(closure)) | set(FIXED_DEPENDENCIES)))
-    fp = fingerprint(source, closure)
+    fp = fingerprint
+    if not (isinstance(fp, str) and _FINGERPRINT_RE.match(fp)):
+        raise ValueError(f"kelp: the fingerprint of a generated driver is 32 lower-case hex "
+                         f"digits, got {fp!r}")
     if folder is None:
         folder = generated_dir()
     else:
-        folder = Path(folder).expanduser().resolve()
+        folder = _absolute(folder)
         try:
             folder.mkdir(parents=True, exist_ok=True)
         except OSError as error:
@@ -770,7 +597,8 @@ def clean_generated(folder: Optional[Path] = None, *, older_than_days: float = C
     """Remove the generated drivers not used for ``older_than_days`` days.
 
     Called only explicitly (by a user or a test); no build removes a file.
-    In ``folder`` (default :func:`generated_dir`) only:
+    The folder is ``folder`` (a run's ``kelp_generated`` folder), else
+    ``$KELP_GENERATED_DIR``; there is no other default.  In that folder only:
 
     - every ``kelp_gen_drv_<32 hex digits>.py`` whose fingerprint is not in
       ``keep`` and whose last use (the newer modification time of the
@@ -788,8 +616,19 @@ def clean_generated(folder: Optional[Path] = None, *, older_than_days: float = C
     -------
     tuple of Path
         The removed files.
+
+    Raises
+    ------
+    ValueError
+        No ``folder`` and ``KELP_GENERATED_DIR`` unset (or empty).
     """
-    folder = generated_dir() if folder is None else Path(folder).expanduser().resolve()
+    if folder is None:
+        kelp_dir = os.environ.get("KELP_GENERATED_DIR", "")
+        if not kelp_dir:
+            raise ValueError("kelp: clean_generated needs a folder: pass the run's kelp_generated "
+                             "folder or set KELP_GENERATED_DIR")
+        folder = kelp_dir
+    folder = _absolute(folder)
     keep_set = {keep} if isinstance(keep, str) else set(keep)
     now = time.time() if now is None else float(now)
     limit = float(older_than_days) * 86400.0
@@ -823,6 +662,46 @@ def clean_generated(folder: Optional[Path] = None, *, older_than_days: float = C
             if mtime is not None and now - mtime > _TMP_AGE_SECONDS:
                 _remove(path, removed)
     return tuple(removed)
+
+
+# ---------------------------------------------------------------------------
+# Before a driver compiles
+# ---------------------------------------------------------------------------
+
+
+def before_compile(drive, args: Sequence[object], fingerprint: str, source: str,
+                   functions: Sequence[Callable], roots: Sequence[object] = ()) -> None:
+    """Make a compile of a driver compile the physics its name stands for.
+
+    Call it right before ``drive(*args)``.  ``drive`` is the driver's Numba
+    dispatcher; ``fingerprint`` the name it was built under from ``source``,
+    ``functions`` (its kernels) and ``roots`` (the template roots of its
+    kind).  When the dispatcher has no compiled form for the types of
+    ``args`` (always before its first call, a load from Numba's cache
+    included; later, e.g., for a read-only array), the kernels are walked
+    again: a changed name is refused, else
+    :func:`~kelp.backends.numba.ops_numba.forget_compiled_physics` drops
+    Numba's in-process compiled physics, so the compile that follows reads
+    the current code and values.  Otherwise, and with
+    ``NUMBA_DISABLE_JIT=1`` (``drive`` the Python function), nothing is done.
+
+    Raises
+    ------
+    ValueError
+        The physics code or a value it reads changed in memory after the
+        driver was built.
+    """
+    overloads = getattr(drive, "overloads", None)
+    if overloads is None:
+        return
+    if overloads and tuple(drive.typeof_pyval(a) for a in args) in overloads:
+        return
+    now = fingerprint_from_walk(source, walk_for_driver(functions, roots))
+    if now != fingerprint:
+        raise ValueError(f"kelp: the physics code of driver {FILE_PREFIX}{fingerprint} changed in "
+                         f"memory after the driver was built (now {FILE_PREFIX}{now}); build the "
+                         f"driver again")
+    ops_numba.forget_compiled_physics()
 
 
 # ---------------------------------------------------------------------------
@@ -861,9 +740,15 @@ def _check_array(argument: str, array, dtype, n: Optional[int]) -> np.ndarray:
 class SumDriver:
     """The generated summed-scalar driver of a list of bound kernels.
 
-    Construction renders the source (:func:`render_sum_driver`), computes
-    the closure and builds the file (:func:`build`); the compiled code is
-    made at the first call (or loaded from Numba's cache).
+    Construction walks the kernels' code once (the closure and the
+    fingerprint come from that walk), renders the source and builds the
+    file (:func:`build`) in ``folder`` (the folder of the generated drivers
+    itself, for a run ``generated_dir(run_folder)``; default
+    :func:`generated_dir` without a run folder); the compiled code is made
+    at the first call (or loaded from Numba's cache).  Before every call
+    that compiles, :func:`before_compile` refuses physics changed in memory
+    since the build and has the physics compiled afresh, so a driver never
+    reuses code compiled for older values within one process.
 
     Attributes
     ----------
@@ -877,20 +762,23 @@ class SumDriver:
         with ``NUMBA_DISABLE_JIT=1``).
     """
 
-    def __init__(self, kernels: Sequence[BoundKernel], layout: SumLayout) -> None:
+    def __init__(self, kernels: Sequence[BoundKernel], layout: SumLayout, *,
+                 folder: Optional[Path] = None) -> None:
         self.kernels = _check_kernels(kernels)
         self.layout = layout
         self._particle = _check_layout(layout)
         functions = [kernel.spec.function for kernel in self.kernels]
-        self.closure = kernel_closure(functions)
-        _refuse_cached_helpers(functions, self.closure)
+        code_walk = walk_for_driver(functions)
+        self.closure = code_walk.closure
         self.source = _render(self.kernels, self._particle, self.closure)
-        generated = build(self.source, self.closure)
+        generated = build(self.source, fingerprint_from_walk(self.source, code_walk),
+                          folder=folder)
         self.fingerprint = generated.fingerprint
         self.path = generated.path
         self.created = generated.created
         self.module = generated.module
         self.drive = generated.module.drive
+        self._functions = tuple(functions)
         self._scalars = _scalars_read(self.kernels)
         self._reads_seed = _reads_seed(self.kernels)
 
@@ -919,7 +807,8 @@ class SumDriver:
             Naming the argument: a wrong dtype, length or memory order, a
             missing or unknown name, ``seeds`` of the wrong length or missing,
             a value that is not an integer in ``[0, 2**64)`` (``bool``
-            refused) where one is needed.
+            refused) where one is needed; at a call that compiles, physics
+            changed in memory since the build (:func:`before_compile`).
         """
         out = _check_array("out", out, np.float64, None)
         n = out.shape[0]
@@ -961,5 +850,7 @@ class SumDriver:
             kernel_seed = np.array([_as_uint64(f"seeds[{k}]", s) for k, s in enumerate(seeds)],
                                    dtype=np.uint64)
         offset = _as_uint64("pid_offset", pid_offset)
-        self.drive(active, offset, kernel_seed, *values, *arrays, out)
+        args = (active, offset, kernel_seed, *values, *arrays, out)
+        before_compile(self.drive, args, self.fingerprint, self.source, self._functions)
+        self.drive(*args)
         return out

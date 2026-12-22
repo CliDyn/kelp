@@ -1,6 +1,6 @@
 """The generated drivers of module kernels (``kelp.backends.numba.driver_gen``).
 
-Binding a kernel, the rendered source, the import closure and the
+Binding a kernel, the rendered source, the closure and the
 fingerprint, the folder and the atomic create-if-absent, the explicit
 cleanup, the compiled identity (generated = hand-written = Python reference,
 JIT = no-JIT bytes, 1 thread = 4 threads), and the cache across processes
@@ -25,7 +25,6 @@ import importlib
 import json
 import math
 import os
-import py_compile
 import stat
 import subprocess
 import sys
@@ -43,9 +42,8 @@ from numba.core.registry import CPUDispatcher
 from kelp.api import KernelSpec
 from kelp.backends.numba import driver_gen as dg
 from kelp.backends.numba import ops_numba
-from kelp.backends.numba.driver_gen import (FILE_PREFIX, FIXED_DEPENDENCIES, SumDriver, SumLayout,
-                                            bind_kernel, build, clean_generated, fingerprint,
-                                            generated_dir, hashed_modules, kernel_closure,
+from kelp.backends.numba.driver_gen import (FILE_PREFIX, SumDriver, SumLayout, bind_kernel,
+                                            build, clean_generated, fingerprint, generated_dir,
                                             render_sum_driver)
 from tests import _physics_cases as C
 from tests._physics_drag import drag_velocity
@@ -130,9 +128,9 @@ def _sha(a) -> str:
 
 
 def _settling_source():
-    kernels = [_settling_kernel()]
-    closure = kernel_closure([settling_velocity])
-    return render_sum_driver(kernels, LAYOUT_1), closure
+    """The settling driver's source and its fingerprint."""
+    source = render_sum_driver([_settling_kernel()], LAYOUT_1)
+    return source, fingerprint(source, [settling_velocity])
 
 
 def _child_env(**extra):
@@ -422,352 +420,70 @@ def test_rendered_source(three):
 # ---------------------------------------------------------------------------
 
 
-def test_closure_walk(pkg_root):
-    """The walk follows imports of the kernel module's own top-level package at
-    every scope (a relative import, a function-level import, a package
-    ``__init__`` with a relative import, a recursive import) and stops at the
-    standard library, third-party packages, missing packages and ``kelp.api``;
-    it imports no module; a plain top-level module follows nothing.
+def test_fingerprint_follows_its_inputs(pkg_root, monkeypatch):
+    """The fingerprint (32 hex digits, the same for the same inputs) changes
+    with the rendered source, a constant of a module the kernel reads (in
+    memory), a template root and a value a fixed root reads (the core hash's
+    constant); not with an edit of a module of the package the kernel does
+    not name.
 
-    Mutants: no recursion -> red (``physpkg.d`` missing); function-level
-    imports skipped -> red (``physpkg.c`` missing); ``kelp.api`` followed ->
-    red (``kelp.api`` in the closure of ``ops_numba``); ``P.n`` probed for a
-    module ``P`` that is not a package -> red (``physpkg.c`` imported by the
-    walk).
+    Mutants: each record of the hash dropped (the source, the walk of the
+    kernels, the template roots, the fixed roots) -> its case red.
     """
-    import physpkg.a
-    import solo
+    from kelp.numerics import diffusion
 
-    before = set(sys.modules)
-    assert kernel_closure([physpkg.a.f]) == ("physpkg", "physpkg.a", "physpkg.b", "physpkg.c",
-                                             "physpkg.consts", "physpkg.d")
-    assert set(sys.modules) == before, sorted(set(sys.modules) - before)
-    assert kernel_closure([solo.k]) == ("solo",)
-    assert kernel_closure([settling_velocity, drag_velocity]) == ("tests._physics_drag",
-                                                                  "tests._physics_settling")
-    inside = kernel_closure([ops_numba.register_physics_modules])
-    assert "kelp.numerics.diffusion" in inside
-    assert not [m for m in inside if m == "kelp.api" or m.startswith("kelp.api.")]
-
-
-def test_closure_walk_stops_at_a_submodule_named_in_from_import(pkg_root, monkeypatch):
-    """``from P import n`` and ``from . import n`` stop the walk when ``P.n``
-    is the stop package, as ``import P.n`` does (``from kelp import api`` in a
-    module of ``kelp``); the stop package is moved into ``physpkg`` here, as no
-    test writes into ``kelp``.
-
-    Mutant: the resolved ``P.n`` appended without the stop check -> red
-    (``physpkg.stop`` in the closure).
-    """
-    monkeypatch.setattr(dg, "_STOP_PACKAGE", "physpkg.stop")
-    _write(pkg_root / "physpkg" / "stop.py", "S = 1\n")
-    _write(pkg_root / "physpkg" / "usestop.py",
-           "from physpkg import stop\nfrom . import stop as again\n\n\n"
-           "def k(x):\n    return x\n")
+    _write(pkg_root / "physpkg" / "calib.py", "K = 2.0\n")
+    _write(pkg_root / "physpkg" / "kern.py",
+           "from . import calib\n\n\ndef k(x):\n    return x * calib.K\n")
     importlib.invalidate_caches()
-    import physpkg.usestop
+    import physpkg.calib
+    import physpkg.kern
 
-    assert kernel_closure([physpkg.usestop.k]) == ("physpkg.usestop",)
-
-
-def test_fingerprint_follows_the_package_initializers(pkg_root):
-    """An edit of the ``__init__.py`` of a package above the kernel module
-    changes the fingerprint, also when the kernel module imports nothing from
-    it (the initializer runs first and may set what the kernel reads); a
-    namespace package above it has nothing to hash.
-
-    Mutant: the package records dropped -> red (the fingerprint unchanged);
-    the imports of the packages not followed -> red (an edit of the module
-    only the initializer imports leaves the fingerprint unchanged).
-    """
-    _write(pkg_root / "initpkg" / "__init__.py", "from . import physics\nphysics.SCALE = 2.0\n")
-    _write(pkg_root / "initpkg" / "physics.py", "SCALE = 1.0\n\n\ndef k(x):\n    return x * SCALE\n")
-    _write(pkg_root / "nsroot" / "inner" / "mod.py", "def k(x):\n    return x\n")
-    importlib.invalidate_caches()
-    try:
-        import initpkg.physics
-        import nsroot.inner.mod
-
-        closure = kernel_closure([initpkg.physics.k])
-        assert closure == ("initpkg.physics",)
-        base = fingerprint("source", closure)
-        init = pkg_root / "initpkg" / "__init__.py"
-        text = init.read_text()
-        init.write_text(text.replace("2.0", "4.25"))
-        edited = fingerprint("source", closure)
-        init.write_text(text)
-        assert edited != base and fingerprint("source", closure) == base
-        assert kernel_closure([nsroot.inner.mod.k]) == ("nsroot.inner.mod",)
-        assert hashed_modules(("nsroot.inner.mod",)) == ("nsroot.inner.mod",)
-        assert len(fingerprint("source", ("nsroot.inner.mod",))) == 32
-        # an initializer that takes the value from a module only it imports
-        _write(pkg_root / "parentedge" / "__init__.py",
-               "from . import physics\nfrom .calibration import C\nphysics.C = C\n")
-        _write(pkg_root / "parentedge" / "calibration.py", "C = 2.0\n")
-        _write(pkg_root / "parentedge" / "physics.py", "C = 1.0\n\n\ndef k(x):\n    return x * C\n")
-        importlib.invalidate_caches()
-        import parentedge.physics
-
-        closure = kernel_closure([parentedge.physics.k])
-        assert closure == ("parentedge.physics",)
-        assert hashed_modules(closure) == ("parentedge", "parentedge.calibration", "parentedge.physics")
-        base = fingerprint("source", closure)
-        calibration = pkg_root / "parentedge" / "calibration.py"
-        calibration.write_text("C = 4.25\n")
-        assert fingerprint("source", closure) != base
-    finally:
-        _drop_modules(["initpkg", "nsroot", "parentedge"])
-
-
-def test_build_refuses_code_loaded_from_stale_bytecode(pkg_root, generated_folder):
-    """A kernel module loaded from a bytecode file that Python accepts for the
-    current source (same size, same second) but that does not match it is
-    refused before any file is written; loaded from a matching file, it builds.
-
-    Mutant: the check removed -> red (a driver is written from the stale code,
-    under the fingerprint of the new source).
-    """
-    _write(pkg_root / "stalepkg" / "__init__.py", "")
-    mod = _write(pkg_root / "stalepkg" / "mod.py", "SCALE = 2.0\n\n\ndef k(x):\n    return x * SCALE\n")
-    cached = importlib.util.cache_from_source(str(mod))
-    timestamp = py_compile.PycInvalidationMode.TIMESTAMP
-    py_compile.compile(str(mod), cfile=cached, doraise=True, invalidation_mode=timestamp)
-    before = mod.stat()
-    mod.write_text(mod.read_text().replace("2.0", "4.0"))
-    os.utime(mod, ns=(before.st_atime_ns, before.st_mtime_ns))
-    importlib.invalidate_caches()
-    try:
-        import stalepkg.mod
-
-        assert stalepkg.mod.SCALE == 2.0  # Python took the stale file
-        kernel = bind_kernel(KernelSpec("vertical_velocity", stalepkg.mod.k, ("x",), ("dw",)), 40)
-        with pytest.raises(ValueError, match=r"kelp: the kernel module stalepkg\.mod was loaded from "
-                                             r"the bytecode file .*\.pyc, which does not match its "
-                                             r"source"):
-            SumDriver([kernel], SumLayout(particle=("x",)))
-        assert list(generated_folder.iterdir()) == []
-        py_compile.compile(str(mod), cfile=cached, doraise=True, invalidation_mode=timestamp)
-        _drop_modules(["stalepkg"])
-        importlib.invalidate_caches()
-        import stalepkg.mod
-
-        assert stalepkg.mod.SCALE == 4.0
-        kernel = bind_kernel(KernelSpec("vertical_velocity", stalepkg.mod.k, ("x",), ("dw",)), 40)
-        assert SumDriver([kernel], SumLayout(particle=("x",))).created
-    finally:
-        _drop_modules(["stalepkg"])
-
-
-def test_stale_bytecode_follows_the_interpreter_policy(tmp_path, monkeypatch):
-    """Bytecode is judged stale only when Python would load it: a checked
-    hash-based file only under the policy ``never``, an unchecked one unless
-    the policy is ``always``; a file matching its source never.
-
-    Mutant: the policy ignored (checked files skipped, unchecked always
-    used) -> red (``never`` with a checked file, ``always`` with an
-    unchecked one).
-    """
-    src = _write(tmp_path / "hashmod.py", "SCALE = 2.0\n")
-    cached = tmp_path / "hashmod.pyc"
-
-    def module():
-        spec = importlib.util.spec_from_file_location("hashmod", src)
-        spec.cached = str(cached)
-        return types.SimpleNamespace(__spec__=spec)
-
-    def stale(mode, policy, edit):
-        src.write_text("SCALE = 2.0\n")
-        py_compile.compile(str(src), cfile=str(cached), doraise=True, invalidation_mode=mode)
-        if edit:
-            src.write_text("SCALE = 4.0\n")
-        monkeypatch.setattr(dg, "_imp", types.SimpleNamespace(check_hash_based_pycs=policy))
-        return dg._loaded_code_is_stale(module()) is not None
-
-    checked = py_compile.PycInvalidationMode.CHECKED_HASH
-    unchecked = py_compile.PycInvalidationMode.UNCHECKED_HASH
-    expect = {("checked", "default"): False, ("checked", "always"): False, ("checked", "never"): True,
-              ("unchecked", "default"): True, ("unchecked", "always"): False,
-              ("unchecked", "never"): True}
-    for (kind, policy), result in expect.items():
-        mode = checked if kind == "checked" else unchecked
-        assert stale(mode, policy, edit=True) is result, (kind, policy)
-        assert stale(mode, policy, edit=False) is False, (kind, policy)
-
-
-def test_stale_bytecode_check_covers_the_fixed_dependencies(monkeypatch, generated_folder):
-    """``build`` checks the bytecode of every module the fingerprint hashes,
-    the fixed dependencies included (an edit of an overload is as stale as an
-    edit of a kernel).
-
-    Mutant: the fixed dependencies left out of the check -> red.
-    """
-    import tests._physics_settling as settling
-
-    checked = []
-    real = dg._loaded_code_is_stale
-    monkeypatch.setattr(dg, "_loaded_code_is_stale", lambda m: checked.append(m.__name__) or real(m))
-    dg.build("x = 1\n", ("tests._physics_settling",))
-    assert set(FIXED_DEPENDENCIES) <= set(checked) and settling.__name__ in checked
-    assert "tests" in checked  # the package above the kernel module
-
-
-def test_build_refuses_a_module_with_a_dispatcher(pkg_root, generated_folder):
-    """A Numba dispatcher with ``cache=True`` that a kernel calls (by its
-    imported name, or as an attribute of its module through a helper) is
-    refused before any file is written, naming the module and the function:
-    its own cache does not follow the sources the driver hashes.  One the
-    kernels never name (Python-side setup) is accepted.
-
-    Mutant: the check removed -> red (a driver is written); every cached
-    dispatcher of the closure refused -> red (the setup-only module refused);
-    module attributes not followed -> red (``helpers.scale`` accepted).
-    """
-    _write(pkg_root / "jitpkg" / "__init__.py", "")
-    _write(pkg_root / "jitpkg" / "helpers.py",
-           "from numba import njit\n\nC = 2.0\n\n\n@njit(cache=True)\ndef scale(x):\n    return x * C\n")
-    _write(pkg_root / "jitpkg" / "kern.py",
-           "from .helpers import scale\n\n\ndef k(x):\n    return scale(x)\n")
-    _write(pkg_root / "jitpkg" / "attr.py",
-           "from . import helpers\n\n\ndef _h(x):\n    return helpers.scale(x)\n\n\n"
-           "def k(x):\n    return _h(x)\n")
-    _write(pkg_root / "jitpkg" / "setup.py",
-           "from numba import njit\n\nC = 2.0\n\n\n@njit(cache=True)\ndef prepare_table():\n"
-           "    return 42\n\n\ndef k(x):\n    return x * C\n")
-    importlib.invalidate_caches()
-    try:
-        import jitpkg.kern
-
-        kernel = bind_kernel(KernelSpec("vertical_velocity", jitpkg.kern.k, ("x",), ("dw",)), 40)
-        import jitpkg.attr
-        import jitpkg.setup
-
-        by_attribute = bind_kernel(KernelSpec("vertical_velocity", jitpkg.attr.k, ("x",), ("dw",)), 40)
-        setup_only = bind_kernel(KernelSpec("vertical_velocity", jitpkg.setup.k, ("x",), ("dw",)), 40)
-        if numba.config.DISABLE_JIT:  # njit returns the plain function: nothing to refuse
-            assert SumDriver([kernel], SumLayout(particle=("x",))).created
-            return
-        refusal = (r"kelp: the kernel module jitpkg\.helpers defines the compiled function 'scale' "
-                   r"with a disk cache of its own .* that a kernel calls")
-        for bound in (kernel, by_attribute):
-            with pytest.raises(ValueError, match=refusal):
-                SumDriver([bound], SumLayout(particle=("x",)))
-        assert list(generated_folder.iterdir()) == []
-        assert jitpkg.setup.prepare_table() == 42
-        driver = SumDriver([setup_only], SumLayout(particle=("x",)))
-        out = driver(np.ones(1, dtype=np.bool_), {"x": np.ones(1)}, np.empty(1))
-        assert out[0] == 2.0
-    finally:
-        _drop_modules(["jitpkg"])
-
-
-def test_fingerprint_follows_its_inputs(pkg_root):
-    """The fingerprint changes with an edit of a module the kernel imports, of
-    the kernel module, of the rendered source, of the Numba version and of
-    a fixed dependency's source; not with an edit of a module of the package
-    the kernel does not import.
-
-    Mutants: each record of the hash dropped (the closure's modules, the
-    source, the Numba version, the fixed dependencies) -> its case red.
-    """
-    import physpkg.a
-
-    closure = kernel_closure([physpkg.a.f])
-    base = fingerprint("source", closure)
+    functions = [physpkg.kern.k]
+    base = fingerprint("source", functions)
     assert len(base) == 32 and int(base, 16) >= 0
-    assert fingerprint("source", closure) == base
-
-    pkg = pkg_root / "physpkg"
-    edits = {}
-    for name, old, new in (("b.py", "B = 1", "B = 2"), ("a.py", "SCALE = 1.5", "SCALE = 2.5")):
-        text = (pkg / name).read_text()
-        (pkg / name).write_text(text.replace(old, new))
-        edits[name] = fingerprint("source", closure)
-        (pkg / name).write_text(text)
-    assert edits["b.py"] != base
-    assert edits["a.py"] != base
-    assert fingerprint("source", closure) == base
-
-    (pkg / "e.py").write_text("E = 2\n")
-    assert fingerprint("source", closure) == base
-
-    assert fingerprint("source edited", closure) != base
-
+    assert fingerprint("source", functions) == base
+    assert fingerprint("source edited", functions) != base
     with pytest.MonkeyPatch.context() as mp:
-        mp.setattr(numba, "__version__", numba.__version__ + ".post1")
-        assert fingerprint("source", closure) != base
-
-    real = dg._source_bytes
-    with pytest.MonkeyPatch.context() as mp:
-        mp.setattr(dg, "_source_bytes",
-                   lambda name: real(name) + (b"#" if name == "kelp.numerics.diffusion" else b""))
-        assert fingerprint("source", closure) != base
-
-
-def _kelp_imports(source: str, module: str):
-    """Every ``kelp`` module that ``source`` (the text of ``module``) imports."""
-    import ast
-
-    package = module.rpartition(".")[0]
-    found = set()
-    for node in ast.walk(ast.parse(source)):
-        if isinstance(node, ast.Import):
-            found |= {a.name for a in node.names}
-        elif isinstance(node, ast.ImportFrom):
-            base = (importlib.util.resolve_name("." * node.level + (node.module or ""), package)
-                    if node.level else node.module)
-            for alias in node.names:
-                sub = f"{base}.{alias.name}"
-                try:
-                    is_module = importlib.util.find_spec(sub) is not None
-                except (ImportError, ValueError):
-                    is_module = False
-                found.add(sub if is_module else base)
-    return {m for m in found if m == "kelp" or m.startswith("kelp.")}
+        mp.setattr(physpkg.calib, "K", 2.5)
+        assert fingerprint("source", functions) != base
+    (pkg_root / "physpkg" / "e.py").write_text("E = 2\n")
+    import physpkg.e  # noqa: F401  (loaded, never named by the kernel)
+    assert fingerprint("source", functions) == base
+    assert fingerprint("source", functions, roots=(diffusion.reflect_depth,)) != base
+    monkeypatch.setattr(diffusion, "_SM_GAMMA", np.uint64(12345))
+    assert fingerprint("source", functions) != base
 
 
-def test_fixed_dependencies_cover_the_backend():
-    """Every ``kelp`` module that ``ops_numba.py`` and ``driver_gen.py`` import
-    is in ``FIXED_DEPENDENCIES`` (its source is hashed) or is a package whose
-    own code the compiled driver does not contain (``kelp.api``,
-    ``kelp.backends.numba``).
+def test_fixed_dependencies_cover_the_backend(monkeypatch):
+    """The fixed roots are the typing function of every name of
+    ``ops.KERNEL_NAMES``, sorted by name, and their walk reaches the core
+    draws of ``kelp.numerics.diffusion`` (the code the compiled operations
+    call); ``_overload`` and ``register_physics_modules`` are the code-only
+    roots.
 
-    Mutant: ``ops_numba`` importing ``kelp.numerics.beaching`` without the
-    tuple -> red (checked here on its source with that line added).
+    Mutant: ``_overload`` registering without recording in ``_OVERLOADS`` ->
+    red (the names of the module-level ``_math_unary`` registrations missing).
     """
-    allowed = set(FIXED_DEPENDENCIES) | {"kelp.api", "kelp.backends.numba"}
-    for module in (ops_numba, dg):
-        source = Path(module.__file__).read_text()
-        uncovered = _kelp_imports(source, module.__name__) - allowed
-        assert not uncovered, (module.__name__, uncovered)
-    mutant = Path(ops_numba.__file__).read_text() + "\nfrom kelp.numerics import beaching\n"
-    assert _kelp_imports(mutant, ops_numba.__name__) - allowed == {"kelp.numerics.beaching"}
+    from kelp.api import ops
+    from kelp.backends.numba import fingerprint as fpm
 
+    assert set(ops_numba._OVERLOADS) == set(ops.KERNEL_NAMES) == set(ops_numba.OVERLOADED)
+    roots = ops_numba.fingerprint_roots()
+    assert roots == tuple(ops_numba._OVERLOADS[n] for n in sorted(ops_numba._OVERLOADS))
+    assert ops_numba.fingerprint_code_roots() == (ops_numba._overload,
+                                                  ops_numba.register_physics_modules)
+    seen = []
+    real = fpm._Walker._walk_function
 
-def test_sourceless_module_refused(tmp_path, monkeypatch, generated_folder):
-    """A kernel module imported from a legacy ``.pyc`` (no ``.py``) is refused
-    with the message that names the module and the rule, before any file is
-    written.
+    def spy(self, fn, path):
+        seen.append(f"{fn.__module__}.{fn.__qualname__}")
+        return real(self, fn, path)
 
-    Mutant: hashing the module's ``origin`` whatever its suffix -> accepted
-    (red: no error, a driver written).
-    """
-    src = _write(tmp_path / "src" / "sourceless_kernel.py", "def k(a):\n    return a\n")
-    pyc_dir = tmp_path / "pyc"
-    pyc_dir.mkdir()
-    py_compile.compile(str(src), cfile=str(pyc_dir / "sourceless_kernel.pyc"), doraise=True)
-    monkeypatch.syspath_prepend(str(pyc_dir))
-    importlib.invalidate_caches()
-    try:
-        mod = importlib.import_module("sourceless_kernel")
-        assert mod.__spec__.origin.endswith(".pyc")
-        kernel = bind_kernel(KernelSpec("vertical_velocity", mod.k, ("d_eq",), ("dw",)), 40)
-        with pytest.raises(ValueError, match=r"kelp: the kernel module sourceless_kernel has no "
-                                             r"Python source file \(.*\.pyc\); the generated "
-                                             r"driver hashes the source"):
-            SumDriver([kernel], SumLayout(particle=("d_eq",)))
-    finally:
-        _drop_modules(["sourceless_kernel"])
-    assert list(generated_folder.iterdir()) == []
+    monkeypatch.setattr(fpm._Walker, "_walk_function", spy)
+    fpm.walk((), roots=roots)
+    assert {"kelp.numerics.diffusion._philox_uint64",
+            "kelp.numerics.diffusion._uint64_to_two_uniforms"} <= set(seen), sorted(set(seen))
 
 
 # ---------------------------------------------------------------------------
@@ -776,24 +492,32 @@ def test_sourceless_module_refused(tmp_path, monkeypatch, generated_folder):
 
 
 def test_generated_dir_chain(tmp_path, monkeypatch):
-    """``KELP_GENERATED_DIR`` wins over ``NUMBA_CACHE_DIR``, which wins over
-    ``XDG_CACHE_HOME``, which wins over the home folder's ``.cache``; an empty variable counts
-    as unset; the folder is created.
+    """``KELP_GENERATED_DIR`` wins over a run folder, which wins over
+    ``NUMBA_CACHE_DIR``; with none of them the folder is refused, and neither
+    ``XDG_CACHE_HOME`` nor the home folder is ever used; an empty variable
+    counts as unset; the folder is created; a leading tilde is expanded.
 
-    Mutant: ``NUMBA_CACHE_DIR`` read first -> red.
+    Mutants: ``NUMBA_CACHE_DIR`` read first -> red; a fallback to the
+    home folder's ``.cache`` kept -> red (no refusal).
     """
-    kelp_dir, numba_dir, xdg, home = (tmp_path / n for n in ("kelp", "numba", "xdg", "home"))
+    kelp_dir, numba_dir, xdg, home, run = (tmp_path / n for n in
+                                           ("kelp", "numba", "xdg", "home", "run"))
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("KELP_GENERATED_DIR", str(kelp_dir))
     monkeypatch.setenv("NUMBA_CACHE_DIR", str(numba_dir))
     monkeypatch.setenv("XDG_CACHE_HOME", str(xdg))
-    assert generated_dir() == kelp_dir.resolve() and kelp_dir.is_dir()
+    assert generated_dir(run) == kelp_dir.resolve() and kelp_dir.is_dir()
+    assert generated_dir() == kelp_dir.resolve()
     monkeypatch.setenv("KELP_GENERATED_DIR", "")
+    assert generated_dir(run) == (run / "kelp_generated").resolve() and run.is_dir()
     assert generated_dir() == (numba_dir / "kelp_generated").resolve()
     monkeypatch.delenv("NUMBA_CACHE_DIR")
-    assert generated_dir() == (xdg / "kelp" / "generated").resolve()
+    with pytest.raises(RuntimeError, match="no folder for the generated drivers"):
+        generated_dir()
     monkeypatch.setenv("XDG_CACHE_HOME", "")
-    assert generated_dir() == (home / ".cache" / "kelp" / "generated").resolve()
+    with pytest.raises(RuntimeError, match="set KELP_GENERATED_DIR"):
+        generated_dir()
+    assert not xdg.exists() and not home.exists()
     monkeypatch.setenv("KELP_GENERATED_DIR", str(Path("~") / "gen"))
     assert generated_dir() == (home / "gen").resolve()
 
@@ -806,7 +530,7 @@ def test_create_race_and_mode(generated_folder, monkeypatch):
     Mutants: ``FileExistsError`` re-raised -> red; the temporary file not
     removed -> red; no ``chmod`` -> red (``0o600`` from ``mkstemp``).
     """
-    source, closure = _settling_source()
+    source, fp = _settling_source()
     real_link = os.link
 
     def racing_link(src, dst, *args, **kwargs):
@@ -814,14 +538,14 @@ def test_create_race_and_mode(generated_folder, monkeypatch):
         raise FileExistsError(17, "File exists", str(dst))
 
     monkeypatch.setattr(os, "link", racing_link)
-    gen = build(source, closure)
+    gen = build(source, fp)
     monkeypatch.setattr(os, "link", real_link)
     assert gen.created is False
     assert gen.path.exists() and Path(gen.module.__file__) == gen.path
     assert list(generated_folder.glob("*.tmp")) == []
 
     other = generated_folder / "fresh"
-    gen2 = build(source, closure, folder=other)
+    gen2 = build(source, fp, folder=other)
     assert gen2.created is True
     assert stat.S_IMODE(gen2.path.stat().st_mode) == 0o644
     assert gen2.path.read_text() == source
@@ -834,7 +558,7 @@ def test_unwritable_folder_refused(generated_folder, monkeypatch):
 
     Mutant: the ``PermissionError`` passed through bare -> red.
     """
-    source, closure = _settling_source()
+    source, fp = _settling_source()
 
     def denied(*args, **kwargs):
         raise PermissionError(13, "Permission denied")
@@ -842,7 +566,7 @@ def test_unwritable_folder_refused(generated_folder, monkeypatch):
     monkeypatch.setattr(tempfile, "mkstemp", denied)
     with pytest.raises(RuntimeError, match=rf"cannot write the generated driver into "
                                            rf"{generated_folder.resolve()} .*set KELP_GENERATED_DIR"):
-        build(source, closure)
+        build(source, fp)
 
 
 def test_import_retried_after_concurrent_cleanup(generated_folder, monkeypatch):
@@ -853,7 +577,7 @@ def test_import_retried_after_concurrent_cleanup(generated_folder, monkeypatch):
     Mutants: no retry -> red (``FileNotFoundError``); the module registered in
     ``sys.modules`` before it is executed -> red (found at the retry).
     """
-    source, closure = _settling_source()
+    source, fp = _settling_source()
     real_exec = dg._exec_module
     seen, attempts = [], []
 
@@ -868,7 +592,7 @@ def test_import_retried_after_concurrent_cleanup(generated_folder, monkeypatch):
         real_exec(loader, module)
 
     monkeypatch.setattr(dg, "_exec_module", flaky)
-    gen = build(source, closure)
+    gen = build(source, fp)
     assert seen == [False, False]
     assert gen.path.exists() and gen.created
     assert sys.modules[f"{FILE_PREFIX}{gen.fingerprint}"] is gen.module
@@ -882,14 +606,14 @@ def test_reuse_never_touches_the_source():
 
     Mutant: ``os.utime`` of the driver file on reuse -> red.
     """
-    source, closure = _settling_source()
-    first = build(source, closure)
+    source, fp = _settling_source()
+    first = build(source, fp)
     stamp = first.path.with_suffix(".used")
     back = time.time() - 3600.0
     os.utime(first.path, (back, back))
     os.utime(stamp, (back, back))
     before, stamp_before = first.path.stat(), stamp.stat()
-    second = build(source, closure)
+    second = build(source, fp)
     after = second.path.stat()
     assert second.created is False and second.module is first.module
     assert (after.st_mtime_ns, after.st_size, after.st_ino) == (
@@ -905,17 +629,17 @@ def test_foreign_stamp_ignored(monkeypatch):
     Mutant: every ``OSError`` of the stamp raised -> red (reuse); every one
     ignored -> red (creation).
     """
-    source, closure = _settling_source()
-    first = build(source, closure)
+    source, fp = _settling_source()
+    first = build(source, fp)
 
     def denied(*args, **kwargs):
         raise PermissionError(13, "Permission denied")
 
     monkeypatch.setattr(os, "utime", denied)
-    again = build(source, closure)
+    again = build(source, fp)
     assert again.created is False and again.module is first.module
     with pytest.raises(RuntimeError, match="cannot write the generated driver"):
-        build(source, closure, folder=first.path.parent / "other")
+        build(source, fp, folder=first.path.parent / "other")
 
 
 def test_same_source_two_folders(tmp_path):
@@ -925,13 +649,13 @@ def test_same_source_two_folders(tmp_path):
     Mutant: a module reused from ``sys.modules`` by its name only -> red (the
     second result's module is the first folder's file).
     """
-    source, closure = _settling_source()
-    a = build(source, closure, folder=tmp_path / "a")
-    b = build(source, closure, folder=tmp_path / "b")
+    source, fp = _settling_source()
+    a = build(source, fp, folder=tmp_path / "a")
+    b = build(source, fp, folder=tmp_path / "b")
     assert a.fingerprint == b.fingerprint and a.path != b.path
     assert Path(a.module.__file__) == a.path
     assert Path(b.module.__file__) == b.path
-    assert build(source, closure, folder=tmp_path / "b").module is b.module
+    assert build(source, fp, folder=tmp_path / "b").module is b.module
 
 
 def _age(path: Path, days: float, now: float) -> Path:
@@ -941,8 +665,9 @@ def _age(path: Path, days: float, now: float) -> Path:
 
 
 def test_cleanup_expands_the_folder(tmp_path, monkeypatch):
-    """An explicit folder is expanded (a leading ``~`` is the home folder) and
-    made absolute, as ``build`` does with its folder.
+    """An explicit folder, and ``KELP_GENERATED_DIR`` when no folder is
+    given, are expanded (a leading ``~`` is the home folder) and made
+    absolute, as ``build`` does with its folder.
 
     Mutant: ``Path(folder)`` without ``expanduser`` -> red (nothing removed).
     """
@@ -952,6 +677,10 @@ def test_cleanup_expands_the_folder(tmp_path, monkeypatch):
     old = _age(_write(tmp_path / "home" / "gen" / f"{FILE_PREFIX}{fp}.py", "x = 1\n"), 31, now)
     removed = clean_generated(Path("~") / "gen", now=now)
     assert removed == (old.resolve(),) and not old.exists()
+    old = _age(_write(tmp_path / "home" / "env" / f"{FILE_PREFIX}{fp}.py", "x = 1\n"), 31, now)
+    monkeypatch.setenv("KELP_GENERATED_DIR", str(Path("~") / "env"))
+    removed = clean_generated(now=now)
+    assert removed == (old.resolve(),) and not old.exists()
 
 
 def test_cleanup_rule(tmp_path, monkeypatch):
@@ -960,7 +689,8 @@ def test_cleanup_rule(tmp_path, monkeypatch):
     ``__pycache__`` files, and a temporary file older than one day; it keeps
     a driver with a fresh stamp, a younger driver, the drivers in ``keep``, a
     fresh temporary file, every other name, subfolders and the files under
-    ``NUMBA_CACHE_DIR``; one removal refused does not stop the others.
+    ``NUMBA_CACHE_DIR`` (its ``kelp_generated`` folder included); one removal
+    refused does not stop the others.
 
     Mutants: the age from the ``.py`` only -> red; ``keep`` ignored -> red;
     the pattern ``kelp_gen_drv_*`` -> red (``kelp_gen_drv_short.py`` removed).
@@ -992,6 +722,8 @@ def test_cleanup_rule(tmp_path, monkeypatch):
               _age(_write(folder / "sub" / f"{FILE_PREFIX}{h['old']}.py", ""), 99, now)]
     numba_dir = tmp_path / "numba"
     others.append(_age(_write(numba_dir / f"{FILE_PREFIX}{h['old']}.py", ""), 99, now))
+    others.append(_age(_write(numba_dir / "kelp_generated" / f"{FILE_PREFIX}{h['old']}.py", ""),
+                       99, now))
     monkeypatch.setenv("NUMBA_CACHE_DIR", str(numba_dir))
 
     real_unlink = os.unlink
@@ -1026,22 +758,29 @@ def test_build_never_cleans(generated_folder):
     old_py = _age(_write(generated_folder / f"{FILE_PREFIX}{fp}.py", "x = 1\n"), 31, now)
     old_stamp = _age(_write(generated_folder / f"{FILE_PREFIX}{fp}.used", ""), 31, now)
     old_tmp = _age(_write(generated_folder / f"{FILE_PREFIX}{fp}.xyz.tmp", ""), 2, now)
-    source, closure = _settling_source()
-    gen = build(source, closure)
+    source, new_fp = _settling_source()
+    gen = build(source, new_fp)
     assert gen.created and gen.fingerprint != fp
     assert old_py.exists() and old_stamp.exists() and old_tmp.exists()
 
 
-def test_generated_files_stay_in_tmp(generated_folder):
+def test_generated_files_stay_in_tmp(generated_folder, tmp_path):
     """A driver built with the test's ``KELP_GENERATED_DIR`` lands in that
-    folder (and the autouse fixture finds no generated source elsewhere).
+    folder, also when a run folder is given (the variable wins); the run
+    folder stays untouched (and the autouse fixture finds no generated source
+    elsewhere).
 
-    Mutant: ``generated_dir`` reading ``NUMBA_CACHE_DIR`` before
-    ``KELP_GENERATED_DIR`` -> red (here and at the teardown check).
+    Mutants: ``generated_dir`` reading ``NUMBA_CACHE_DIR`` before
+    ``KELP_GENERATED_DIR`` -> red (here and at the teardown check); the run
+    folder before ``KELP_GENERATED_DIR`` -> red.
     """
     driver = SumDriver([_settling_kernel()], LAYOUT_1)
     assert driver.path.parent == generated_folder.resolve()
     assert driver.path.with_suffix(".used").exists()
+    run = tmp_path / "run"
+    again = SumDriver([_settling_kernel()], LAYOUT_1, folder=generated_dir(run))
+    assert again.path == driver.path and again.created is False
+    assert not run.exists()
 
 
 # ---------------------------------------------------------------------------
@@ -1263,9 +1002,9 @@ def test_cache_hit_and_stale_physics_across_processes(tmp_path):
     imports, the third builds another driver whose result is the edited
     physics; with the text restored, the fourth loads the first driver again.
 
-    Mutant: the closure's sources left out of the fingerprint -> red (the
-    third process reuses the first driver and its compiled code:
-    ``sha == sha_1 != sha_ref``).
+    Mutant: the globals of the helper the kernel calls not followed by the
+    fingerprint -> red (the third process reuses the first driver and its
+    compiled code: ``sha == sha_1 != sha_ref``).
     """
     root = tmp_path / "pkgroot"
     settle = (REPO / "tests" / "_physics_settling.py").read_text()

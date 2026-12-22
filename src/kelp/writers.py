@@ -140,6 +140,10 @@ _VEL_COMMENT = ("flow velocity (the same sign in forward and backward runs) "
                 "that the integrator evaluated for the step ending at this "
                 "record, at the step's start position and time (rk45: at its "
                 "end); NaN unless the particle was ALIVE through the step")
+#: the comment of ``vel_u`` and ``vel_v`` in a run that declares SURFACED (a
+#: surfaced particle drifts with the flow; ``vel_w`` keeps the ALIVE text)
+_VEL_COMMENT_MOBILE = _VEL_COMMENT.replace(
+    "was ALIVE through the step", "was ALIVE or SURFACED through the step")
 _VEL_ATTRS = {
     "vel_u": {"long_name": "eastward flow velocity at the particle "
                            "(geographic)",
@@ -521,6 +525,7 @@ class _NetCDF4Backend:
         self._obs_idx = 0
         self._has_uv = False   # vel_u/vel_v created?
         self._has_w = False    # vel_w created? (independent: none in 2-D)
+        self._surfaced_declared = False   # SURFACED among the status flags?
         self._sample_attrs = dict(sample_var_attrs or {})
         self._sampled_names = []  # sampled-field variables created so far
         # (units, calendar, origin note) of `time`
@@ -580,6 +585,7 @@ class _NetCDF4Backend:
         self._obs_idx = 0
         self._has_uv = False
         self._has_w = False
+        self._surfaced_declared = False
         self._sampled_names = []
         self._time_units = ("seconds", None, None)
         self._buf = []
@@ -633,6 +639,7 @@ class _NetCDF4Backend:
         self._opened_here = False
         self._has_uv = "vel_u" in rec
         self._has_w = "vel_w" in rec
+        self._surfaced_declared = False
         self._sampled_names = [k for k in rec if k not in _REC_SCHEMA
                                and not k.startswith("restart_")]
         self._time_units = _time_units_of(tattrs)
@@ -729,6 +736,8 @@ class _NetCDF4Backend:
         for name in ("vel_u", "vel_v"):
             if name not in self._ds.variables:
                 self._create_vel_var(name)
+                if self._surfaced_declared:
+                    self._ds.variables[name].setncattr("comment", _VEL_COMMENT_MOBILE)
         self._has_uv = True
 
     def _ensure_w_var(self):
@@ -1108,9 +1117,10 @@ class _NetCDF4Backend:
         finally:
             self._end_write()
 
-    def declare_statuses(self, codes):
+    def declare_statuses(self, codes, *, surfaced_moves=True):
         """Set the ``status`` flag attributes to exactly ``codes`` (see
-        :func:`_checked_status_codes`)."""
+        :func:`_checked_status_codes`); ``surfaced_moves`` as for
+        :meth:`TrajectoryWriter.declare_statuses`."""
         c = _checked_status_codes(codes)
         if not self._is_open:
             raise RuntimeError(
@@ -1123,6 +1133,14 @@ class _NetCDF4Backend:
             sv = self._ds.variables["status"]
             sv.flag_values = np.array(c, dtype=np.int32)
             sv.flag_meanings = " ".join(status_to_string(k) for k in c)
+            # SURFACED that a particle can reach: u and v are kept over the
+            # mobile set; the variables created later take the comment from
+            # _ensure_uv_vars
+            self._surfaced_declared = bool(surfaced_moves) and int(ParticleStatus.SURFACED) in c
+            if self._surfaced_declared:
+                for name in ("vel_u", "vel_v"):
+                    if name in self._ds.variables:
+                        self._ds.variables[name].setncattr("comment", _VEL_COMMENT_MOBILE)
         finally:
             self._end_write()
 
@@ -1190,6 +1208,7 @@ class _ZarrBackend:
         self._obs_idx = 0          # total appended (flushed + buffered)
         self._has_uv = False       # vel_u/vel_v created?
         self._has_w = False        # vel_w created? (independent: none in 2-D)
+        self._surfaced_declared = False   # SURFACED among the status flags?
         # (units, calendar, origin note) of `time`
         self._time_units = ("seconds", None, None)
         self._sample_attrs = dict(sample_var_attrs or {})
@@ -1267,6 +1286,7 @@ class _ZarrBackend:
         self._obs_buf = []
         self._has_uv = False
         self._has_w = False
+        self._surfaced_declared = False
         self._time_units = ("seconds", None, None)
         self._sampled_names = []
         self._is_open = True
@@ -1335,6 +1355,7 @@ class _ZarrBackend:
         self._obs_buf = []
         self._has_uv = "vel_u" in rec
         self._has_w = "vel_w" in rec
+        self._surfaced_declared = False
         self._sampled_names = [k for k in rec if k not in _REC_SCHEMA
                                and not k.startswith("restart_")]
         self._time_units = _time_units_of(tattrs)
@@ -1370,8 +1391,10 @@ class _ZarrBackend:
             return
         for name in ("vel_u", "vel_v"):
             if name not in self._store:
-                self._create_rec_array(name, self._rec_dtype, np.nan,
-                                       _VEL_ATTRS[name])
+                attrs = dict(_VEL_ATTRS[name])
+                if self._surfaced_declared:
+                    attrs["comment"] = _VEL_COMMENT_MOBILE
+                self._create_rec_array(name, self._rec_dtype, np.nan, attrs)
         self._has_uv = True
 
     def _ensure_w_var(self):
@@ -1667,9 +1690,10 @@ class _ZarrBackend:
             "flag_meanings": _STATUS_MEANINGS_EXPIRY,
         })
 
-    def declare_statuses(self, codes):
+    def declare_statuses(self, codes, *, surfaced_moves=True):
         """Set the ``status`` flag attributes to exactly ``codes`` (see
-        :func:`_checked_status_codes`)."""
+        :func:`_checked_status_codes`); ``surfaced_moves`` as for
+        :meth:`TrajectoryWriter.declare_statuses`."""
         c = _checked_status_codes(codes)
         if not self._is_open:
             raise RuntimeError(
@@ -1680,6 +1704,14 @@ class _ZarrBackend:
             "flag_values": list(c),
             "flag_meanings": " ".join(status_to_string(k) for k in c),
         })
+        # SURFACED that a particle can reach: u and v are kept over the
+        # mobile set; the arrays created later take the comment from
+        # _ensure_uv_vars
+        self._surfaced_declared = bool(surfaced_moves) and int(ParticleStatus.SURFACED) in c
+        if self._surfaced_declared:
+            for name in ("vel_u", "vel_v"):
+                if name in self._store:
+                    self._store[name].attrs["comment"] = _VEL_COMMENT_MOBILE
 
     def _pad_lazy_vars(self):
         """Pad any lazily-created (trajectory, time) array that is shorter
@@ -1936,7 +1968,7 @@ class TrajectoryWriter:
         """
         self._backend.declare_expired_status()
 
-    def declare_statuses(self, codes) -> None:
+    def declare_statuses(self, codes, *, surfaced_moves: bool = True) -> None:
         """Replace the ``status`` variable's ``flag_values`` and
         ``flag_meanings`` attributes with exactly the status codes ``codes``.
 
@@ -1952,9 +1984,18 @@ class TrajectoryWriter:
         writes what :meth:`declare_expired_status` writes.
         ``run_single_realization`` calls it, after
         :meth:`declare_expired_status`, only when the run's modules declare
-        a status 6-8.
+        a status 6-8.  With SURFACED (6) among ``codes``, the ``comment`` of
+        ``vel_u`` and ``vel_v`` says they are kept while the particle was
+        ALIVE or SURFACED through the step (a surfaced particle drifts with
+        the flow), in either call order: the variables that exist get it
+        now, the ones created later (:meth:`declare_velocity` or the first
+        record) at their creation; ``vel_w`` keeps the ALIVE text.
+        ``surfaced_moves=False`` (no particle can become SURFACED: the run's
+        vertical column step does not run) keeps the ALIVE text on all three
+        while the flags still list SURFACED.
         """
-        self._backend.declare_statuses(_checked_status_codes(codes))
+        self._backend.declare_statuses(_checked_status_codes(codes),
+                                       surfaced_moves=bool(surfaced_moves))
 
     def set_trajectory_ids(self, ids) -> None:
         """Overwrite the ``trajectory`` coordinate (default ``0..P-1``), e.g.

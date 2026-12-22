@@ -11,14 +11,24 @@ from __future__ import annotations
 
 import enum
 from dataclasses import dataclass
-from typing import Any, Callable, FrozenSet, Optional, Tuple
+from types import MappingProxyType
+from typing import Any, Callable, FrozenSet, Mapping, Optional, Tuple
 
-__all__ = ["FIELD_ROLES", "KNOWN_HOOKS", "BackwardPolicy", "FieldRequirement", "KernelSpec",
-           "Resources"]
+__all__ = ["FIELD_ROLES", "HOOK_INPUTS", "KNOWN_HOOKS", "BackwardPolicy", "FieldRequirement",
+           "KernelSpec", "Resources"]
 
-#: every hook a module kernel may name; this version of KELP drives none of them
+#: every hook a module kernel may name; this version of KELP drives the hooks of HOOK_INPUTS
 KNOWN_HOOKS = ("init_particles", "update_state", "velocity_add", "velocity_lock",
                "base_velocity", "vertical_velocity", "post_step", "post_resolve")
+#: fixed input names of each driven hook; besides them: "<property>" (a float64 property of the run),
+#: "const.<identifier>" (a run constant from the module's Preflight.constants) and, for init_particles only,
+#: "seed_column_<k>" (k >= 7, 1-based column of the seed file)
+HOOK_INPUTS: Mapping[str, Tuple[str, ...]] = MappingProxyType({
+    "init_particles": ("t", "age", "dt", "time_dir", "z", "lon", "lat", "pid", "release_g", "g",
+                       "seed", "real_id", "module_id"),
+    "vertical_velocity": ("t", "age", "dt", "time_dir", "lon", "lat", "z_refl", "dt_sub", "sub_step",
+                          "z_top", "z_bot"),
+})
 #: the roles of a field a module reads: at every integrator stage, or once per step
 FIELD_ROLES = ("active_stage", "passive_step")
 
@@ -46,8 +56,8 @@ class FieldRequirement:
 
 @dataclass(frozen=True)
 class KernelSpec:
-    """A kernel of a module attached to one hook (data only; no hook is
-    driven by this version of KELP).
+    """A kernel of a module attached to one hook (data only; the module
+    registry checks it against :data:`HOOK_INPUTS`).
 
     Attributes
     ----------
