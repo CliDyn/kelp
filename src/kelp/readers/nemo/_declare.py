@@ -18,14 +18,6 @@ def _normalise_yaml(raw: dict) -> dict:
     return raw
 
 
-def _refuse_config(config) -> None:
-    """3-D tracking only on the exact C-grid path; the T-point path is 2-D."""
-    if config.mode.Fdrift3D and not is_cgrid(config.mesh.options):
-        raise NotImplementedError(
-            "the NEMO reader is 3-D only with mesh.nemo_grid: cgrid; set "
-            "mode.Fdrift3D: false for the T-point path.")
-
-
 def _needs(config) -> None:
     """The depth of a partial bottom cell is its own thickness."""
     options = config.mesh.options
@@ -49,4 +41,8 @@ DECLARATION = ReaderDeclaration(
         # layer e3t_1d).  Only the depth in metres differs.
         MeshOption("nemo_partial_cells", "shrunk", ("shrunk", "porous"), in_every_record=True)),
     velocity_layout=lambda options: "side" if is_cgrid(options) else None,
-    normalise_yaml=_normalise_yaml, refuse_config=_refuse_config, needs=_needs)
+    normalise_yaml=_normalise_yaml, needs=_needs,
+    time_averaging_default="instant",
+    time_stamp_hint=("NEMO (XIOS) stamps a mean at the CENTRE of its averaging window, which needs "
+                     "no midpoint shift",
+                     " To say so explicitly, set data.time_stamp: centre and data.time_window."))

@@ -664,7 +664,7 @@ _GRID_HASH_CELL_RULES = ("occupancy", "legacy")
 @dataclass
 class MeshConfig:
     """Mesh source settings."""
-    type: str = "fesomc"           # fesomc / fesom2 / nemo / healpix / fesom14
+    type: str = "fesomc"           # the name of a reader (kelp.readers): fesomc / fesom2 / healpix / ...
     meshpath: str = ""             # path to mesh files (ASCII dir or NC file)
     # Earth radius (m) for mesh-derived areas/metrics.  None -> the mesh
     # family default chosen by the reader: FESOM2 6_367_500.0 (the FESOM
@@ -692,8 +692,7 @@ class MeshConfig:
     # output metadata (grid_hash_cell, grid_hash_cell_rule).
     grid_hash_cell_rule: Optional[str] = "occupancy"
     # Coordinate-frame rotation for pole-safe tracking (FESOM2, HEALPix,
-    # FESOM 1.4 and the exact C-grid; FESOM-C and NEMO's T-point path refuse
-    # it).
+    # FESOM 1.4 and velocities on the cell sides; the other readers refuse it).
     # None (default) -> no rotation, byte-identical behaviour.
     # "fesom2"       -> the standard FESOM Euler angles (50, 15, -90):
     #                   the computational pole sits on Greenland.
@@ -869,8 +868,8 @@ class MeshConfig:
 def ts_convention_refusal(value: object) -> str:
     """The message refusing ``value`` as ``data.ts_convention``."""
     return ("data.ts_convention must be 'eos80' (potential temperature and practical "
-            "salinity: FESOM2, FESOM 1.4, FESOM-C, NEMO with ln_eos80) or 'teos10' "
-            "(Conservative Temperature and Absolute Salinity: NEMO with ln_teos10), "
+            "salinity: FESOM2, FESOM 1.4, FESOM-C, every model run with EOS-80) or 'teos10' "
+            "(Conservative Temperature and Absolute Salinity: a model run with TEOS-10), "
             f"got {value!r}")
 
 
@@ -1237,9 +1236,9 @@ class DataConfig:
 
     ``ts_convention`` says what the model's temperature and salinity are:
     ``"eos80"`` (default; potential temperature and practical salinity, as
-    FESOM2, FESOM 1.4, FESOM-C and NEMO with ``ln_eos80`` write) or
-    ``"teos10"`` (Conservative Temperature and Absolute Salinity, NEMO with
-    ``ln_teos10``).  It is read by the derived densities of
+    FESOM2, FESOM 1.4, FESOM-C and every model run with EOS-80 write) or
+    ``"teos10"`` (Conservative Temperature and Absolute Salinity, of a model
+    run with TEOS-10).  It is read by the derived densities of
     ``statistics.derived`` and by the modules that say so
     (``reads_ts_convention()``: ``buoyancy`` with a settling law).  Only
     ``teos10`` is ever recorded, so no key and an explicit ``eos80`` are the
@@ -1255,7 +1254,7 @@ class DataConfig:
     given).
     """
     ncinput: str | list[str] = ""              # velocity NetCDF file or directory
-    ncinput_u: str | list[str] = ""            # nemo only: grid_U file(s) when their names lack the grid_T token
+    ncinput_u: str | list[str] = ""            # separate u file(s), for a reader that takes them (structured C-grid output)
     ncinput_v: str | list[str] = ""            # separate v file (empty = u+v in same ncinput)
     ncinput_w: str | list[str] = ""            # separate w file (empty = no w or w in ncinput)
     ncinput_eta: str | list[str] = ""          # separate ssh store (healpix: the 2-D store; empty = ssh in ncinput or auto-derived sibling)

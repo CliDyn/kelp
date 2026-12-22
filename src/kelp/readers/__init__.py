@@ -24,6 +24,18 @@ what time each record represents (``_READER_RESOLVES_TIME``) takes the
 from them (:func:`_open_run_dataset` applies it once, at the open).  A reader
 that opens only the variables a run consumes (``_READER_OPENS_CONSUMED``)
 takes the beaching dry mask (:func:`_dry_mask_kwargs`).
+
+More optional staticmethods; a reader without them needs no change:
+    check_run(mesh, config) -> None
+        raises for a run the reader does not support, before the dataset is
+        opened (:func:`kelp.side_checks.refuse_run`);
+    mesh_layout(mesh) -> str or None
+        one line on how the grid was read, for ``kelp info`` and the global
+        attribute ``mesh_layout`` of the trajectory file;
+    variable_files(config, var) -> [(path, opener)]
+        the files whose time axis is the record axis of ``var``, in time order,
+        where that is not simply ``data.ncinput``; each opener gives a dataset
+        with the time dimension named ``time``.
 """
 from __future__ import annotations
 
@@ -280,7 +292,8 @@ def _open_run_dataset(reader, mesh, config, verbose: bool = False, *,
     ValueError
         The rules of :func:`_time_option_kwargs`; a refusal of
         :func:`apply_time_options` (the dataset is closed first);
-        ``data.ncinput_scalars`` for a mesh type other than ``healpix``.
+        ``data.ncinput_scalars`` for a mesh type other than ``healpix``;
+        ``data.ncinput_u`` for a reader whose ``open_dataset`` has no ``u_path``.
     """
     scalar_paths = getattr(config.data, "ncinput_scalars", "")
     if scalar_paths and config.mesh.type != "healpix":
@@ -304,8 +317,9 @@ def _open_run_dataset(reader, mesh, config, verbose: bool = False, *,
         # from it
         extra["diffusion"] = diff
     if getattr(config.data, "ncinput_u", ""):
-        if config.mesh.type != "nemo":
-            raise ValueError("data.ncinput_u applies to mesh.type 'nemo' only")
+        if "u_path" not in inspect.signature(reader.open_dataset).parameters:
+            raise ValueError(f"data.ncinput_u: the reader of mesh.type {config.mesh.type!r} takes "
+                             "no separate file for u; valid: data.ncinput")
         extra["u_path"] = config.data.ncinput_u
     if extra_vars and config.mesh.type == "fesom2":
         extra["extra_vars"] = tuple(str(n) for n in extra_vars)
@@ -1195,9 +1209,14 @@ def default_time_averaging(mesh_type: str) -> str:
     Returns
     -------
     str
+        The reader's declared ``time_averaging_default``; without one
         ``"mean"`` for FESOM2 and HEALPix (output typically stamped at the
         END of an averaging window), ``"instant"`` for every other reader.
     """
+    from ._declare import declaration
+    declared = declaration(mesh_type).time_averaging_default
+    if declared is not None:
+        return declared
     mt = str(mesh_type).lower()
     if "fesom2" in mt or "healpix" in mt:
         return "mean"

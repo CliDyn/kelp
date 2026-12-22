@@ -2666,7 +2666,8 @@ def _fused_rk4_step_2d_tinterp(
 # Fused barycentric (NODE-layout) time-aware kernels
 #
 # Twins of the *_tinterp kernels above for uv_interp="barycentric" on
-# node-layout velocities (FESOM2 unod/vnod, NEMO C->T): each stage blends the
+# node-layout velocities (FESOM2 unod/vnod, C-grid output averaged onto the
+# cell centres): each stage blends the
 # two snapshots inline per VERTEX via _interp_barycentric_core_tinterp instead
 # of materializing a whole node-field lerp per stage on the unfused path.
 # Node layout only (the dispatch gate enforces it); element-layout
@@ -7071,7 +7072,8 @@ def rk45_step(
     if getattr(vel, "uv_layout", "element") != "element":
         raise ValueError(
             "rk45 requires element-layout velocities (v1); node-layout "
-            "(unod/vnod, NEMO) needs the barycentric path")
+            "(unod/vnod, C-grid output averaged onto the cell centres) needs "
+            "the barycentric path")
     if not _leastsq_fused_anchor_exact(mesh):
         # rk45 has NO unfused fallback (per-particle adaptive kernel with
         # the widened in-kernel anchor) — a pixel-geometry mesh that fails

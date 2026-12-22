@@ -35,6 +35,9 @@ states a boundary outcome but brings no kernel and no vertical kick. Neither
 do ``import kelp`` and ``import kelp.api``. Checked in a fresh interpreter,
 since an import by string is invisible to the walker below.
 
+The core knows no model by name: which words may appear where is in
+``_word_violations``.
+
 The test parses every source file (no import is executed) and collects every
 ``import`` and ``from ... import`` statement: at module level, inside
 functions and methods, in class bodies and in ``if TYPE_CHECKING:`` blocks.
@@ -789,3 +792,83 @@ def test_stream_files_rule_mutant(tree_copy):
     line = _append(tree_copy / "numerics" / "stream_sampling.py", "import scipy")
     assert _stream_file_violations(tree_copy) == [
         f"kelp/numerics/stream_sampling.py:{line} (<module>) imports scipy"]
+
+
+# ---------------------------------------------------------------------------
+# The words: a model's name stays with its reader
+# ---------------------------------------------------------------------------
+
+#: readers whose names the core may still hold
+_NAMED_IN_THE_CORE = {"fesomc", "fesom2", "fesom14", "healpix", "cf_latlon"}
+
+
+def _word_violations(src: Path, utils: Path) -> List[str]:
+    """"<file>:<line>: <word>" for every line (code, comments, docstrings and
+    documents) and "<file>: <word>" for every file name that breaks a rule:
+
+    - the name of a reader outside ``_NAMED_IN_THE_CORE`` is found in the source
+      tree only under ``readers/``; ``nemo`` only under ``readers/nemo/`` and once
+      in the reader table of ``readers/__init__.py``, and in no tool but the one
+      that fetches its test data;
+    - ``mesh.reader_data`` is read only under ``readers/``.
+    """
+    from kelp.readers import _KNOWN_READERS
+
+    names = set(_KNOWN_READERS) - _NAMED_IN_THE_CORE
+    assert "nemo" in names
+    out: List[str] = []
+
+    def look(file: Path, where: str, words) -> None:
+        out.extend(f"{where}: {w}" for w in words if w in where.lower())
+        for n, line in enumerate(file.read_text(encoding="utf-8").lower().splitlines(), 1):
+            out.extend(f"{where}:{n}: {w}" for w in words if w in line)
+
+    for file in sorted(p for p in src.rglob("*") if p.is_file() and "__pycache__" not in p.parts):
+        rel = file.relative_to(src).as_posix()
+        if not rel.startswith("readers/"):
+            look(file, rel, sorted(names) + [".reader_data", '"reader_data"'])
+        elif not rel.startswith("readers/nemo/"):
+            look(file, rel, ["nemo"])
+    for file in sorted(utils.glob("*.py")):
+        if file.name != "fetch_nemo_test_data.py":
+            look(file, f"utils/{file.name}", ["nemo"])
+    row = [v for v in out if v.startswith("readers/__init__.py:")]
+    if len(row) == 1:                       # the one row of the reader table
+        n = int(row[0].split(":")[1])
+        line = (src / "readers" / "__init__.py").read_text(encoding="utf-8").splitlines()[n - 1]
+        if line.strip().startswith('"nemo": ("'):
+            out.remove(row[0])
+    return out
+
+
+def test_a_model_name_stays_with_its_reader():
+    assert _word_violations(SRC, REPO / "utils") == []
+
+
+def test_word_mutants(tree_copy, tmp_path, monkeypatch):
+    """Every planted word is reported with its file and line, and nothing else; a
+    row added to the reader table keeps its name out of the core at once."""
+    from kelp import readers
+    monkeypatch.setitem(readers._KNOWN_READERS, "zzmodel", ".zzmodel")
+    utils = tmp_path / "utils"
+    shutil.copytree(REPO / "utils", utils, ignore=shutil.ignore_patterns("__pycache__"))
+    want = ["numerics/nemo_cgrid.py: nemo"]                     # the name of a file
+    _write(tree_copy / "numerics" / "nemo_cgrid.py", "")
+    for rel, text, word in [
+            ("tracking.py", "# as NEMO writes it", "nemo"),
+            ("core/config.py", "nemo_grid = 1", "nemo"),
+            ("visualization/README.md", "A Nemo grid.", "nemo"),
+            ("readers/structured.py", "# NEMO first", "nemo"),
+            ("readers/__init__.py", "# nemo", "nemo"),
+            ("resume.py", "x = mesh.reader_data.layout", ".reader_data"),
+            ("cli/main.py", 'x = getattr(mesh, "reader_data")', '"reader_data"'),
+            ("engine/capabilities.py", 'if mesh == "ZZmodel": pass', "zzmodel"),
+            ("utils/sort_seeds.py", "# NEMO", "nemo")]:
+        line = _append((tmp_path if rel.startswith("utils/") else tree_copy) / rel, text)
+        want.append(f"{rel}:{line}: {word}")
+    _append(tree_copy / "readers" / "_sides.py", "# zzmodel")       # a reader may name another
+    # with a second mention the row of the table is listed too
+    found = _word_violations(tree_copy, utils)
+    row = [v for v in found if v not in want]
+    assert len(row) == 1 and row[0].startswith("readers/__init__.py:"), row
+    assert sorted(found) == sorted(want + row)

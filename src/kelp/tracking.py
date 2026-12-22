@@ -62,6 +62,8 @@ from .readers import _index_to_sim_time, _realization_starts, refuse_realization
 # the step grid of a time-interpolated RK run: shared with `kelp info`
 from .readers import (_check_step_grid, _cycle_period, _snapshot_band,  # noqa: F401
                       refuse_step_grid_starts)
+from .readers._declare import declaration
+from .side_checks import check_layout, refuse_run
 
 
 # ---------------------------------------------------------------------------
@@ -1841,59 +1843,20 @@ def _statistics_variable_bytes(reader, ds, mesh, mode, index, names, shared, *,
 # Time-averaging midpoint shift
 # ---------------------------------------------------------------------------
 
-def _refuse_side_unsupported(config) -> None:
-    """Velocities on the cell sides (``uv_interp: side``): refuse the options
-    that would read node/element fields they do not carry."""
-    n = config.numerics
-    bad = []
-    if n.integrator == "rk45":
-        bad.append("integrator rk45")
-    if getattr(n, "temporal_reconstruction", "linear") != "linear":
-        bad.append("numerics.temporal_reconstruction")
-    if n.diffusion.enabled and n.diffusion.scheme != "uniform":
-        bad.append(f"diffusion scheme {n.diffusion.scheme!r}")
-    if config.mode.Fdrift3D and n.diffusion.enabled:
-        bad.append("diffusion in 3-D")
-    if getattr(n.beaching, "enabled", False):
-        bad.append("beaching")
-    if config.mode.Fdrift3D and getattr(n, "elem_search", "local") == "walk":
-        bad.append("elem_search 'walk' in 3-D")
-    if bad:
-        raise NotImplementedError(
-            "numerics.uv_interp 'side' (exact C-grid) does not support: "
-            + ", ".join(bad))
-
-
-def _check_side_layout(config, mesh, probed: Optional[str]) -> None:
-    """The reader's declaration, on which the configuration and the engine have
-    decided, the loaded mesh and the records (``probed``: the layout its
-    ``probe_uv_layout`` found, None without one) agree about velocities on the
-    cell sides."""
-    from .readers._declare import velocity_layout
-    declared, built = velocity_layout(config.mesh) == "side", mesh.sides is not None
-    records = declared if probed is None else probed == "side"
-    if not declared == built == records:
-        yes = {True: "yes", False: "no"}
-        raise ValueError(
-            f"mesh.type {config.mesh.type!r}: velocities on the cell sides: {yes[declared]} by "
-            f"the reader's declaration, {yes[built]} in the loaded mesh, {yes[records]} in the "
-            "records; the three must agree")
-
-
 def _refuse_run_options(config, reader, mesh, ds) -> None:
     """The refusals of option combinations a run makes before any output
     exists, on the loaded mesh and the opened dataset (metadata only): the
-    u/v layout against ``numerics.uv_interp``, the exact C-grid options, what
-    the reader refuses itself, spatial Kh on the readers without it and in 3-D, the combined
-    diffusion drift, the periodic windows, the rk45 limits and the Az
-    source.  ``run_tracking`` and ``kelp.statistics.FlowSampler`` call it."""
+    u/v layout against ``numerics.uv_interp``, spatial Kh on the readers
+    without it and in 3-D, the combined diffusion drift, the periodic windows,
+    the rk45 limits and the Az source.  ``run_tracking`` and
+    ``kelp.statistics.FlowSampler`` call it, and before it, with the mesh just
+    loaded, ``side_checks.refuse_run``."""
     # -- uv_interp x uv_layout fail-fast (pre-writer; spec 2026-06-06) --
     # The probe is metadata-only (dims/sizes).  Readers without it keep
     # the step-0 in-loop guard as backstop.
-    from .readers._declare import declaration
     probe_fn = getattr(reader, "probe_uv_layout", None)
     probed = None if probe_fn is None else probe_fn(ds, config.mode, mesh)
-    _check_side_layout(config, mesh, probed)
+    check_layout(config, mesh, probed)
     if probed is not None:
         # mode.uv_vertical: linear also refuses element u/v on a mesh
         # without the element bottoms or with ice-shelf cavities here
@@ -1902,11 +1865,6 @@ def _refuse_run_options(config, reader, mesh, ds) -> None:
                             uv_vertical_option=_uv_vertical_option(
                                 config.mode),
                             mesh=mesh)
-    if config.numerics.uv_interp == "side":
-        _refuse_side_unsupported(config)
-    refuse_config = declaration(config.mesh.type).refuse_config
-    if refuse_config is not None:
-        refuse_config(config)
     if (getattr(mesh, "metadata", None)
             and mesh.metadata.get("healpix_geometry") == "pixel"
             and config.numerics.diffusion.enabled
@@ -6507,6 +6465,7 @@ def _run_tracking(config, verbose, output_path, checkpoint_freq, temporal_interp
         mesh = reader.load_mesh(config.mesh, mode_cfg=config.mode)
     else:
         mesh = reader.load_mesh(config.mesh)
+    refuse_run(config, reader, mesh)
 
     # mode.uv_vertical: refuse what the mesh and the reader rule out before
     # anything is opened (the layout is checked at the pre-writer probe)
@@ -6608,23 +6567,23 @@ def _run_tracking(config, verbose, output_path, checkpoint_freq, temporal_interp
             print(f"  Record times:      {record_times}")
     elif assumed:
         mesh_type = config.mesh.type.lower()
+        declared_hint = declaration(config.mesh.type).time_stamp_hint
         # the readers whose default is 'mean' point to the stamp options
         stamp_hint = (" If the stamps are not the END of the averaging "
                       "window, set data.time_stamp and data.time_window "
                       "instead.")
-        if "fesom2" in mesh_type:
+        if declared_hint is not None:
+            hint, stamp_hint = declared_hint
+        elif "fesom2" in mesh_type:
             hint = "FESOM2 typically writes time-averaged (monthly/daily mean) output"
         elif "healpix" in mesh_type:
             hint = ("healpix products are typically daily means stamped at "
                     "the END of the averaging window (ng5 convention)")
-        elif "nemo" in mesh_type:
-            hint = ("NEMO (XIOS) stamps a mean at the CENTRE of its averaging "
-                    "window, which needs no midpoint shift")
-            stamp_hint = (" To say so explicitly, set data.time_stamp: centre "
-                          "and data.time_window.")
-        else:
+        elif "fesomc" in mesh_type:
             hint = "FESOM-C typically writes instantaneous snapshots"
             stamp_hint = ""
+        else:
+            hint = "The reader does not say how the model stamps its records"
         warnings.warn(
             f"data.time_averaging is not set. {hint} — "
             f"assuming '{time_avg}'. Please set data.time_averaging "
@@ -7189,10 +7148,12 @@ def _run_tracking(config, verbose, output_path, checkpoint_freq, temporal_interp
                 **_time_metadata(config, str(time_avg)),
                 "kelp_version": _kelp_version(),
             }
-            if mesh.sides is not None:
-                meta["mesh_layout"] = mesh.reader_data.layout.label()    # incl. the open edges
-                if getattr(config.mode, "Fdrift3D", False):    # metres of a partial cell: 3-D only
-                    meta["partial_cells"] = mesh.sides.vertical.cell_metres
+            layout = reader.mesh_layout(mesh) if hasattr(reader, "mesh_layout") else None
+            if layout is not None:
+                meta["mesh_layout"] = layout
+            if mesh.sides is not None and config.mode.Fdrift3D:
+                # what a metre means in a partial bottom cell
+                meta["partial_cells"] = mesh.sides.vertical.cell_metres
             if getattr(config.mode, "Fdrift3D", False) and config.numerics.uv_interp != "side":
                 meta["w_interp"] = str(config.numerics.w_interp)
                 # the file-side W convention and the 2026-09-23 reader

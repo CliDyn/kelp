@@ -25,7 +25,7 @@ whose transport goes toward the "+" side, away from it, or both.  A sub-cell
 without velocity (dry, outside the mesh) or with zero transport gives no
 seed.  In 3-D each depth cell is clipped to the run's bed
 (``FlowSampler.bed_depth``: the depth a particle of the run is kept above,
-or on the NEMO C-grid the floor below which its velocity is zero): only its
+or with velocities on the cell sides the floor below which they are zero): only its
 wet part ``[top, min(bottom, bed)]`` is split, and a cell wholly below the
 bed gives no seed.  The weights converge to the transport of the run's interpolated
 velocity as ``max_transport`` shrinks; they are not the model's own face
@@ -45,9 +45,9 @@ missing ``config``, ``section``, ``release_sec``, ``max_transport`` or
 or neither; values out of range (``depth_edges`` start at 0 or deeper:
 depth is positive down); a ``numerics.dt`` that is not a finite step above
 0; a release step at or past the run's last step (``time.n_steps`` or
-``time.duration_days``); a 3-D NEMO C-grid run with
-``mesh.nemo_partial_cells: porous`` (the depth of a partial bottom cell is
-then not its thickness); a section line with a ``depth_range``; an existing
+``time.duration_days``); a 3-D run whose partial bottom cells span the full
+reference layer in depth (porous cells: the depth of such a cell is then not
+its thickness); a section line with a ``depth_range``; an existing
 output without ``--force``.  After the sampling: a job that yields
 no seed.
 

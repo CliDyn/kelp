@@ -279,13 +279,10 @@ def test_a_run_with_a_sound_declaration(tmp_path):
 
 
 def test_three_d_off_the_cgrid_is_the_readers_refusal(tmp_path):
-    from kelp.readers._declare import declaration
     from kelp.tracking import run_tracking
     cfg, out = _case(tmp_path, grid="tpoint", uv_interp="barycentric")
     cfg.mode = ModeConfig(Fdrift2D=False, Fdrift3D=True)
     text = "the NEMO reader is 3-D only with mesh.nemo_grid: cgrid; set mode.Fdrift3D: false"
-    with pytest.raises(NotImplementedError, match=text):
-        declaration("nemo").refuse_config(cfg)
     with pytest.raises(NotImplementedError, match=text):
         run_tracking(cfg, temporal_interp=False)
     assert not out.exists()

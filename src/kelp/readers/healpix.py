@@ -729,7 +729,7 @@ def _open_healpix_store(path, *, decode_times: bool = True):
 def _first(ds, aliases: Sequence[str], cfg_name: Optional[str] = None):
     """Variable-name resolution: explicit override (must exist) else aliases.
 
-    NEMO-reader pattern: a set-but-absent override raises ``KeyError`` — a
+    A set-but-absent override raises ``KeyError`` — a
     typoed ``var_u`` must never silently fall back to a different product.
     """
     if cfg_name:
@@ -867,8 +867,8 @@ def _derive_eta_sibling(path) -> Optional[str]:
     """Derive the 2-D store sibling by swapping a ``3D`` filename token.
 
     ng5 layout: ``3D_daily_healpix512_ocean.parq`` ↔
-    ``2D_daily_healpix512_ocean.parq``.  Basename-only swap (NEMO
-    ``_sibling`` pattern); returns None when nothing exists.
+    ``2D_daily_healpix512_ocean.parq``.  Only the file name is
+    changed, never a directory; returns None when nothing exists.
     """
     p = Path(str(path))
     name = p.name

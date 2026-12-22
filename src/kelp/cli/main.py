@@ -845,21 +845,6 @@ def _cmd_info(args: argparse.Namespace) -> int:
     except (TypeError, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
-    # spatially varying Kh in a 3-D run: refused as the run refuses it
-    from ..core.config import diffusion_3d_refusal
-    refusal = diffusion_3d_refusal(config.numerics.diffusion,
-                                   config.numerics.integrator, config.mode)
-    if refusal is not None:
-        print(f"error: {refusal}", file=sys.stderr)
-        return 1
-    # the scheme, integrator and composition of the diffusion: the run's own rules
-    from ..core.config import resolve_composition
-    try:
-        resolve_composition(config.numerics.diffusion, config.numerics.integrator)
-    except NotImplementedError as exc:
-        print(f"error: {exc}", file=sys.stderr)
-        return 1
-
     # auxiliary streams with no module to read them (load_config refuses them
     # for a YAML file; one function with the run)
     from ..core.config import refuse_unread_streams
@@ -929,8 +914,23 @@ def _cmd_info(args: argparse.Namespace) -> int:
     print(f"    elements: {mesh.n_elements}")
     print(f"    sigma:    {mesh.sigma.shape[0]} interfaces"
           f" ({mesh.vertical_coord})")
-    if mesh.sides is not None:
-        print(f"    NEMO C-grid layout: {mesh.reader_data.layout.label()}")
+    layout = reader.mesh_layout(mesh) if hasattr(reader, "mesh_layout") else None
+    if layout is not None:
+        print(f"    mesh layout: {layout}")
+    from ..core.config import diffusion_3d_refusal, resolve_composition
+    from ..side_checks import check_layout, refuse_run
+    try:
+        refuse_run(config, reader, mesh)
+        # the diffusion: spatially varying Kh in 3-D, then the scheme, integrator
+        # and composition, by the run's own rules
+        diffusion = config.numerics.diffusion
+        refusal = diffusion_3d_refusal(diffusion, config.numerics.integrator, config.mode)
+        if refusal is not None:
+            raise ValueError(refusal)
+        resolve_composition(diffusion, config.numerics.integrator)
+    except (NotImplementedError, ValueError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
     # the grid-hash cell the run would use (explicit pin, or the rule under
     # the exact-nearest flag), with its window statistics
     try:
@@ -967,6 +967,13 @@ def _cmd_info(args: argparse.Namespace) -> int:
             print(f"error: the dataset {config.data.ncinput!r} does not "
                   f"fit the mesh: {exc}", file=sys.stderr)
             return 1
+        if mesh.sides is not None or config.numerics.uv_interp == "side":
+            probe = getattr(reader, "probe_uv_layout", None)
+            try:
+                check_layout(config, mesh, probe and probe(ds, config.mode, mesh))
+            except ValueError as exc:
+                print(f"error: {exc}", file=sys.stderr)
+                return 1
         if config.mesh.type == "healpix":
             # the store of every variable the run reads, when v, w or the
             # scalars come from separate stores; the wet mask from u alone

@@ -8,7 +8,7 @@ run's step evaluates first at the point: the run's field at the instant (the
 field values of the two records blended in time, then interpolated in space,
 the step's order), sampled by the in-run statistics' endpoint sampler
 (``kelp.statistics.sampler``) with the run's ``numerics.uv_interp``, its
-layer or depth rule and, on the NEMO C-grid path, its face fluxes — in
+layer or depth rule and, with velocities on the cell sides, its side fluxes — in
 geographic east and north components (m/s, the sense of the flow, also in a
 backward run), NaN where the run has no velocity (outside the mesh; on the
 C-grid path outside every cell).
@@ -50,8 +50,9 @@ run's own functions, messages and order: ``mode.uv_vertical``, the discrete
 cycle and ``dt``, the realizations' starts and the step grid of RK
 integrators, ``time.max_age_days``, ``time.release_dates``, the diffusion
 composition, the probes of ``mode.sample_vars`` and
-``beaching.dry_mask_var``, the option checks (velocity layout, exact C-grid,
-NEMO 3-D off the C-grid, spatial Kh, the periodic windows, rk45, Az) and the
+``beaching.dry_mask_var``, the option checks (velocity layout, velocities on
+the cell sides, what the reader refuses itself, spatial Kh, the periodic windows,
+rk45, Az) and the
 beaching inputs.  Left to the run: the refusals of its seeds, outputs,
 restarts (resume mode) and of the ``statistics:`` section, which the sampler
 does not read.  A record the run's step at the instant reads (the bracket,
@@ -101,6 +102,7 @@ from ..core.config import resolve_n_steps
 from ..core.release import resolve_max_age_steps
 from ..numerics.integrators import _sigma_col_H, _sigma_stage_field
 from ..numerics.side_velocity import cell_floor
+from ..side_checks import refuse_run
 from ..tracking import (_apply_periodic_wrap, _build_vel_payload, _check_discrete_dt,
                         _check_uv_vertical_option, _eta_at_time, _index_to_sim_time,
                         _maybe_rotate_seeds, _probe_scalars, _refuse_beaching_inputs,
@@ -158,8 +160,8 @@ class FlowSampler:
         probes, the velocity layout, ``mode.uv_vertical``, the periodic
         windows, the beaching inputs, ...).
     NotImplementedError
-        The run's refusals of that kind: the options the exact C-grid does
-        not support, NEMO in 3-D off the C-grid path, rk45 in 3-D or off
+        The run's refusals of that kind: the options velocities on the
+        cell sides do not support, a 3-D run of a reader that is 2-D only, rk45 in 3-D or off
         leastsq, a diffusion composition the integrator lacks.
 
     The dataset is closed again when any step after its opening raises.
@@ -232,6 +234,7 @@ class FlowSampler:
             mesh = reader.load_mesh(cfg.mesh, mode_cfg=mode)
         else:
             mesh = reader.load_mesh(cfg.mesh)
+        refuse_run(cfg, reader, mesh)
         # mode.uv_vertical against the mesh and the reader, as a run checks it
         _check_uv_vertical_option(_uv_vertical_option(mode), fdrift3d=bool(mode.Fdrift3D),
                                   mesh=mesh, uv_interp=num.uv_interp, reader=reader)
@@ -558,8 +561,8 @@ class FlowSampler:
         at the point and the release instant, interpolated as the run's step
         interpolates it (``numerics.w_interp``), times ``1 - sigma[-1]``: the
         depth of the deepest interface of the mesh (``H`` itself unless
-        ``mode.max_levels`` cut the levels above the bed); on the NEMO C-grid path the
-        floor of the T cell that contains the point, the depth of its
+        ``mode.max_levels`` cut the levels above the bed); with velocities on the cell sides the
+        floor of the cell that contains the point, the depth of its
         fractional level coordinate ``s = nlev`` (the top of its deepest wet
         level plus that level's thickness: the partial bottom cell's own
         thickness for ``shrunk`` partial cells), at and below which the run's

@@ -326,6 +326,15 @@ def _refuse_unsupported_mode(mode_cfg, where):
             "3-D: mesh.nemo_grid: cgrid with mode.Fdrift3D).")
 
 
+def _refuse_mesh_without_3d(mesh) -> None:
+    """Refuse a C-grid mesh whose file lacks what a 3-D run needs."""
+    if mesh.reader_data.zps_refusal:
+        raise ValueError(mesh.reader_data.zps_refusal)
+    if mesh.sides.vertical is None:
+        raise ValueError("mode.Fdrift3D with mesh.nemo_grid: cgrid needs a "
+                         "3-D mesh_mask (3-D tmask, e3t_1d, e1t, e2t)")
+
+
 @register("nemo")
 class NemoReader:
     """Reader for NEMO output: the exact C-grid path and the T-point path."""
@@ -467,7 +476,7 @@ class NemoReader:
                     if "ln_zps" in src:
                         zps = zps or bool(np.asarray(getattr(src["ln_zps"], "values", src["ln_zps"])).any())
                 if zps:
-                    # only a 3-D run is affected: refused at its first read
+                    # only a 3-D run is affected: refused by check_run
                     zps_refusal = (
                         f"mesh file {path!r}: the vertical grid has partial steps (zps) but the "
                         "file lacks e3t_0 / e3u_0 / e3v_0; full reference cells would misplace the "
@@ -641,6 +650,32 @@ class NemoReader:
         return merged
 
     @staticmethod
+    def check_run(mesh, config) -> None:
+        """3-D only on the exact C-grid path, with the vertical grid in the mesh file."""
+        if config.mode.Fdrift3D:
+            if mesh.sides is None:
+                raise NotImplementedError(
+                    "the NEMO reader is 3-D only with mesh.nemo_grid: cgrid; set "
+                    "mode.Fdrift3D: false for the T-point path.")
+            _refuse_mesh_without_3d(mesh)
+
+    @staticmethod
+    def mesh_layout(mesh) -> Optional[str]:
+        """How a C-grid was read, the open edges included."""
+        return None if mesh.sides is None else mesh.reader_data.layout.label()
+
+    @staticmethod
+    def variable_files(config, var) -> list:
+        """The grid_T file(s), whose time axis the merged dataset takes."""
+        spec = config.data.ncinput
+
+        def opener():
+            ds = _open_nemo(spec)
+            name = next((n for n in ds.dims if str(n).lower().startswith("time")), "time")
+            return ds if name == "time" else ds.rename({name: "time"})
+        return [(str(spec), opener)]
+
+    @staticmethod
     def probe_uv_layout(ds, mode_cfg=None, mesh=None) -> str:
         # NEMO u/v are averaged onto T-points -> node layout (needs barycentric),
         # or kept on the faces for the exact C-grid scheme (mesh.nemo_grid: cgrid).
@@ -738,11 +773,7 @@ class NemoReader:
         """3-D side speeds of one record on the partial-step cells, plus the W
         that makes them non-divergent up to float32 rounding
         (:func:`~kelp.readers._sides.w_from_side_fluxes`, on the stored speeds)."""
-        if mesh.reader_data.zps_refusal:
-            raise ValueError(mesh.reader_data.zps_refusal)
-        if mesh.sides.vertical is None:
-            raise ValueError("mode.Fdrift3D with mesh.nemo_grid: cgrid needs a "
-                             "3-D mesh_mask (3-D tmask, e3t_1d, e1t, e2t)")
+        _refuse_mesh_without_3d(mesh)
         u = _read_sides(ds, timestep, mesh, vd, surface=False)
         return VelocityField(
             u=u, v=np.empty(0, vd), w=w_from_side_fluxes(u, mesh.sides).astype(vd, copy=False),

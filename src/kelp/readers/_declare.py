@@ -50,17 +50,22 @@ class ReaderDeclaration:
     normalise_yaml : callable, optional
         The mapping of a configuration file -> the same mapping with older
         spellings replaced.
-    refuse_config : callable, optional
-        ``AppConfig`` -> raises for a combination the reader does not run.
     needs : callable, optional
         ``AppConfig`` -> raises when velocity times depth in metres is not the
         model's transport.  Asked by the tool that weights seeds by transport.
+    time_averaging_default : {"mean", "instant"}, optional
+        What a run without ``data.time_averaging`` assumes; None: the rule of
+        :func:`kelp.readers.default_time_averaging`.
+    time_stamp_hint : (str, str), optional
+        For the warning of such a run: how the model stamps its records, and a
+        closing sentence (with its leading space) on the options that say so.
     """
     mesh_options: Tuple[MeshOption, ...] = ()
     velocity_layout: Callable[[Mapping[str, Any]], Optional[str]] = lambda options: None
     normalise_yaml: Optional[Callable[[dict], dict]] = None
-    refuse_config: Optional[Callable[[Any], None]] = None
     needs: Optional[Callable[[Any], None]] = None
+    time_averaging_default: Optional[str] = None
+    time_stamp_hint: Optional[Tuple[str, str]] = None
 
 
 def declaration(mesh_type: str) -> ReaderDeclaration:
