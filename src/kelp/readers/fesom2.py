@@ -726,6 +726,12 @@ def _zero_in_the_ground(a: np.ndarray, name: str, mesh, layout: str, layers,
     raise ValueError(text)
 
 
+def _mesh_cut(extract: bool) -> dict:
+    """The metadata of a mesh file the regional extraction tool wrote (its global attribute
+    ``subset_tool``): what cut the mesh out of a larger one; nothing for any other file."""
+    return {"mesh_cut": "a regional extract (subset_tool)"} if extract else {}
+
+
 def _print_elem_levels(meta: dict) -> None:
     """The loaders' progress line on the element bottoms."""
     if meta:
@@ -834,6 +840,7 @@ def _load_mesh_nc(nc_path: Path, r_earth: float = 6_367_500.0,
         ds.close()
         raise
     _print_elem_levels(elem_levels)
+    cut = _mesh_cut("subset_tool" in ds.ncattrs())
 
     ds.close()
 
@@ -868,7 +875,7 @@ def _load_mesh_nc(nc_path: Path, r_earth: float = 6_367_500.0,
         r_earth=r_earth,
         rotation_angles=rotation_angles,
         metadata={"meshpath": str(nc_path), "source": "netcdf",
-                  **elem_levels, **node_levels},
+                  **elem_levels, **node_levels, **cut},
     )
     if elem_areas is not None:
         mesh._elem_areas = elem_areas
@@ -989,6 +996,7 @@ def _load_mesh_zarr(zarr_path: Path, r_earth: float = 6_367_500.0,
         ds.close()
         raise
     _print_elem_levels(elem_levels)
+    cut = _mesh_cut("subset_tool" in ds.attrs)
 
     ds.close()
     print(f"    Zarr mesh loaded  ({_time.perf_counter() - t0:.1f}s)")
@@ -1020,7 +1028,7 @@ def _load_mesh_zarr(zarr_path: Path, r_earth: float = 6_367_500.0,
         r_earth=r_earth,
         rotation_angles=rotation_angles,
         metadata={"meshpath": str(zarr_path), "source": "zarr",
-                  **elem_levels, **node_levels},
+                  **elem_levels, **node_levels, **cut},
     )
     if elem_areas is not None:
         mesh._elem_areas = elem_areas

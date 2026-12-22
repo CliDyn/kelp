@@ -1120,7 +1120,8 @@ class FieldLockTerms:
     status, reason : float64 arrays (P,)
         The real status and reason at the step start.
     properties : tuple of float64 arrays (P,)
-        The properties the kernel reads, in its layout's order.
+        The properties the kernel reads, in its layout's order (without the
+        ice thickness, which is sampled at every stage).
     release_g : uint64 array (P,)
         ``max(release step, 0)`` of each particle.
     pid_offset, real_id, g : int
@@ -1318,16 +1319,20 @@ def _stream_masked_stage(mask, in_statuses, lons, lats, s, time_dir,
                          gh_nx, gh_ny, gh_wrap_lon, gh_far_rows,
                          node_to_elems_count, node_to_elems,
                          elem_nodes, nodes_lon, nodes_lat, node_xyz, exact,
-                         T, U, V, A, scale, floor, band, r_earth):
+                         T, U, V, A, H, has_h, h_volume, scale, floor, band, r_earth):
     """The ice of one stage for a lock of kind ``field``, per particle of ``sel = mask &
     in_statuses`` (whatever the ocean's verdict), at the stage position and the stage time
-    ``s``; one containment for the velocity and the concentration.
+    ``s``; one containment for the velocity, the concentration and the thickness.  ``H`` the
+    thickness, or with ``h_volume`` the volume per area, read only with ``has_h``.
 
-    Returns ``(sel, U_lk, V_lk, ok_lock, lock_conc, lock_conc_ok, lock_uv_ok)``: ``U_lk =
+    Returns ``(sel, U_lk, V_lk, ok_lock, lock_conc, lock_conc_ok, lock_uv_ok, lock_thick,
+    lock_thick_ok)``: ``U_lk =
     time_dir·masked_uv`` where finite, else 0 (``V_lk`` likewise); ``ok_lock`` (uint8) a
     containing element was found; ``lock_conc`` the concentration over the stencil nodes with
     a finite value and ``lock_conc_ok`` (0/1) that there is one; ``lock_uv_ok`` (0/1) the
-    masked stencil has a valid node.  All 0 outside ``sel``."""
+    masked stencil has a valid node; ``lock_thick`` the thickness (m) as :func:`_thick_of`
+    forms it, 0 where not valid, and ``lock_thick_ok`` its validity (0/1), both 0 without
+    ``has_h``.  All 0 outside ``sel``."""
     n = lons.shape[0]
     sel = np.empty(n, dtype=np.bool_)
     U_lk = np.zeros(n, dtype=np.float64)
@@ -1336,6 +1341,8 @@ def _stream_masked_stage(mask, in_statuses, lons, lats, s, time_dir,
     conc = np.zeros(n, dtype=np.float64)
     conc_ok = np.zeros(n, dtype=np.float64)
     uv_ok = np.zeros(n, dtype=np.float64)
+    thick = np.zeros(n, dtype=np.float64)
+    thick_ok = np.zeros(n, dtype=np.float64)
     for i in prange(n):
         sel[i] = (mask[i] != 0) and (in_statuses[i] != 0)
         if not sel[i]:
@@ -1346,11 +1353,11 @@ def _stream_masked_stage(mask, in_statuses, lons, lats, s, time_dir,
             gh_lon_min, gh_lat_min, gh_nx, gh_ny, gh_wrap_lon,
             nodes_lon, nodes_lat, node_xyz, exact, gh_far_rows,
         )
-        _elem, U_p, V_p, okl, all_m, A_p, a_ok, _h, _h_ok = _stream_masked_at(
+        _elem, U_p, V_p, okl, all_m, A_p, a_ok, h, h_ok = _stream_masked_at(
             lons[i], lats[i], nn, s, time_dir,
             node_to_elems, node_to_elems_count,
             elem_nodes, nodes_lon, nodes_lat,
-            T, U, V, A, A, False, False,
+            T, U, V, A, H, has_h, h_volume,
             scale, floor, band, r_earth)
         if not okl:
             continue
@@ -1362,7 +1369,10 @@ def _stream_masked_stage(mask, in_statuses, lons, lats, s, time_dir,
             conc_ok[i] = 1.0
         if not all_m:
             uv_ok[i] = 1.0
-    return sel, U_lk, V_lk, ok_lock, conc, conc_ok, uv_ok
+        if h_ok:
+            thick[i] = h
+            thick_ok[i] = 1.0
+    return sel, U_lk, V_lk, ok_lock, conc, conc_ok, uv_ok, thick, thick_ok
 
 
 @njit(parallel=True, cache=True)

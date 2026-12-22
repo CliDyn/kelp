@@ -527,7 +527,7 @@ def test_api_surface_new_fields():
     names = [f.name for f in dataclasses.fields(PropertySpec)]
     assert names == ["name", "dtype", "shape_tail", "initial", "units", "standard_name",
                      "long_name", "to_write", "scope", "flags", "comment", "restart",
-                     "initial_from"]
+                     "initial_from", "reset"]
     assert PropertySpec("p", "float64").restart is True
     names = [f.name for f in dataclasses.fields(RunFacts)][-3:]
     assert names == ["aux_streams", "sigma_mean", "sample_interp"]

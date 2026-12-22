@@ -101,7 +101,8 @@ LOCK_OUTPUTS: Tuple[Tuple[str, ...], ...] = (("alpha",), ("alpha", "kh_scale"))
 _LOCK_KINDS: Tuple[str, ...] = ("state", "field")
 #: the velocity_lock inputs of a stage: read only by a kernel of kind "field"
 _FIELD_LOCK_INPUTS: Tuple[str, ...] = ("stage", "c_stage", "lon", "lat", "z", "lock_conc",
-                                       "lock_conc_ok", "lock_uv_ok")
+                                       "lock_conc_ok", "lock_uv_ok", "lock_thick",
+                                       "lock_thick_ok")
 #: the statuses a velocity_lock kernel of kind "field" may run on (the particles the
 #: integrator moves)
 _FIELD_LOCK_STATUSES: Tuple[str, ...] = ("ALIVE", "SURFACED")
@@ -1050,8 +1051,8 @@ def _check_lock_kernel(where: str, name: str, kernel: KernelSpec, writes: Frozen
     """A ``velocity_lock`` kernel of module ``name``: its kind (:data:`_LOCK_KINDS`), its outputs
     (:data:`LOCK_OUTPUTS` of kind ``"state"``, ``(alpha)`` of kind ``"field"``), ``alpha`` exactly
     with ``velocity.lock`` and ``kh_scale`` exactly with ``diffusion.kh_scale`` in the module's
-    writes, and the run's ice velocity.  Refuses (ValueError) naming the kernel, the output and
-    the resource."""
+    writes, the run's ice velocity, and for ``lock_thick`` its validity and the run's ice
+    thickness.  Refuses (ValueError) naming the kernel, the output and the resource."""
     kind = kernel.vel_lock_kind
     if not (isinstance(kind, str) and kind in _LOCK_KINDS):
         raise ValueError(f"{where}: vel_lock_kind: {kind!r}; valid: {', '.join(_LOCK_KINDS)}")
@@ -1084,6 +1085,12 @@ def _check_lock_kernel(where: str, name: str, kernel: KernelSpec, writes: Frozen
     if ice_source is None:
         raise ValueError(f"modules.{name}: velocity_lock needs the ice velocity: a masked_uv "
                          "field requirement")
+    if "lock_thick" in kernel.inputs and "lock_thick_ok" not in kernel.inputs:
+        raise ValueError(f"{where}: reads lock_thick without lock_thick_ok; valid: both (the "
+                         "kernel decides what a missing thickness means)")
+    if "lock_thick_ok" in kernel.inputs and ice_source.thick is None:
+        raise ValueError(f"{where}: lock_thick needs a conc_at field requirement (the ice "
+                         "thickness or volume) beside masked_uv")
 
 
 def _check_init_outputs(where: str, name: str, outputs: Tuple[str, ...], own: List[str],

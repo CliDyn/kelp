@@ -101,6 +101,10 @@ _GEO = ("lon_geo", "lat_geo")
 _ICE = ("ice_conc", "ice_conc_ok", "ice_conc0", "ice_conc0_ok", "ice_speed", "ice_all_masked",
         "ice_outside", "coastal", "ice_end_all_masked", "ice_thick", "ice_thick_ok",
         "ice_thick0", "ice_thick0_ok")
+#: the post_step inputs the step loop forms (the ``step_inputs`` mapping of PostStep.step)
+_STEP = ("u_start", "v_start", "eta_nn", "held")
+#: the velocity_lock inputs of the ice thickness at a stage (arguments of FieldLock.stage)
+_LOCK_THICK = ("lock_thick", "lock_thick_ok")
 #: the post_resolve inputs of the ice source (the ``ice`` mapping of ResolveStep.run)
 _RESOLVE_ICE = tuple(name for name in HOOK_INPUTS["post_resolve"] if name.startswith("ice_"))
 #: the statuses whose particle a post_resolve kernel no longer books (the baseline's)
@@ -248,8 +252,8 @@ def _particle_arrays(names: Sequence[str], state: ParticleState,
                      extra: Optional[Mapping[str, np.ndarray]] = None,
                      samples=None) -> Dict[str, np.ndarray]:
     """The float64 arrays of the layout ``names``: positions, the geographic position
-    (``geo``), seed columns, the arrays of ``extra`` (``depth_nn``, the pure-ice arrays of
-    the post step, ``reason`` and ``layer``/``layer_dz`` of the update step), the field samples of
+    (``geo``), seed columns, the arrays of ``extra`` (``depth_nn``, the pure-ice arrays and
+    the step inputs of the post step, ``reason`` and ``layer``/``layer_dz`` of the update step), the field samples of
     ``samples`` (``(stream, module_id, role) -> (field, ok)``, the held Stage-2 samples,
     under ``field:<mid>:<role>`` / ``field_ok:<mid>:<role>``) and properties (a float64 copy
     of any dtype).
@@ -805,6 +809,7 @@ class PostStep:
         self._geo = any(name in layout.particle for name in _GEO)
         self._rotation = _rotation_of(mesh, self._geo)
         self._ice = tuple(name for name in layout.particle if name in _ICE)
+        self._step = tuple(name for name in layout.particle if name in _STEP)
         self._reads_depth = "depth_nn" in layout.particle
         self._mesh = mesh
         self._numerics = numerics
@@ -884,9 +889,12 @@ class PostStep:
                                  f"{kind} proposal returns the input {given} as its depth")
 
     def _extra(self, state: ParticleState, mask: np.ndarray,
-               ice: Optional[Mapping[str, np.ndarray]]) -> Optional[Dict[str, np.ndarray]]:
-        """``depth_nn`` and the pure-ice arrays the layout reads (None when it reads none)."""
-        if not self._ice and not self._reads_depth:
+               ice: Optional[Mapping[str, np.ndarray]],
+               step_inputs: Optional[Mapping[str, np.ndarray]] = None
+               ) -> Optional[Dict[str, np.ndarray]]:
+        """``depth_nn``, the pure-ice arrays and the step inputs the layout reads (None when it
+        reads none)."""
+        if not self._ice and not self._reads_depth and not self._step:
             return None
         n = state.n_particles
         extra: Dict[str, np.ndarray] = {}
@@ -899,6 +907,16 @@ class PostStep:
                     raise ValueError(f"ice: the array {name!r} is missing; the post_step "
                                      f"kernels read {', '.join(self._ice)}")
                 extra[name] = np.ascontiguousarray(ice[name], dtype=np.float64)
+        if self._step:
+            if step_inputs is None:
+                raise ValueError(f"step_inputs: the post_step kernels read "
+                                 f"{', '.join(self._step)}; valid: the mapping of these inputs "
+                                 "of the step")
+            for name in self._step:
+                if name not in step_inputs:
+                    raise ValueError(f"step_inputs: the array {name!r} is missing; the post_step "
+                                     f"kernels read {', '.join(self._step)}")
+                extra[name] = np.ascontiguousarray(step_inputs[name], dtype=np.float64)
         if self._reads_depth:
             # the depth of each nearest node, for the particles the kernels run on (0 elsewhere)
             nn = np.asarray(state.nearest_node)
@@ -923,10 +941,16 @@ class PostStep:
         """The ice inputs the kernels read (names of :data:`_ICE`, in layout order)."""
         return self._ice
 
+    @property
+    def step_names(self) -> Tuple[str, ...]:
+        """The step inputs the kernels read (names of :data:`_STEP`, in layout order)."""
+        return self._step
+
     def step(self, state: ParticleState, status0: np.ndarray, reason0: Optional[np.ndarray], *,
              vel, vel_next, dt_to_next, recon, step_len: float, sigma_eta_start, sigma_eta_end,
              t_n: float, g: int, time_dir: float, real_id: int, particle_offset: int,
-             ice: Optional[Mapping[str, np.ndarray]] = None, samples=None
+             ice: Optional[Mapping[str, np.ndarray]] = None, samples=None,
+             step_inputs: Optional[Mapping[str, np.ndarray]] = None
              ) -> Tuple[Tuple[StatusProposal, ...], Dict[str, np.ndarray]]:
         """The proposals of the kernels for the post-hook ``state`` (after the periodic fold)
         and the properties they write.
@@ -938,7 +962,8 @@ class PostStep:
         others get ``NO_CHANGE``.  ``ice`` maps the pure-ice inputs the layout
         reads (``ice_*``, ``coastal``) to arrays of length ``P``; ``samples``
         are the held Stage-2 samples of the step (required when a kernel reads
-        a field).
+        a field); ``step_inputs`` maps the names of :attr:`step_names` to
+        arrays of length ``P`` (required when a kernel reads one).
 
         Returns
         -------
@@ -955,7 +980,8 @@ class PostStep:
             ``proposals()`` does not list, ``SURFACED`` at a depth other
             than ``z_top`` or ``SETTLED`` at a depth other than the
             particle's ``z_bot``; the layout reads a pure-ice input and
-            ``ice`` does not give it.
+            ``ice`` does not give it, or a step input and ``step_inputs``
+            does not give it.
         """
         n = state.n_particles
         mask = np.ascontiguousarray(~np.isin(state.status, self._ignore))
@@ -967,7 +993,7 @@ class PostStep:
         def codes(a):
             return zeros if a is None else np.ascontiguousarray(a, dtype=np.int8)
 
-        extra = self._extra(state, mask, ice)
+        extra = self._extra(state, mask, ice, step_inputs)
         geo = _geo_position(state, self._rotation) if self._geo else None
         writes = {name: np.array(state.extras[name], dtype=np.dtype(dtype), copy=True, order="C")
                   for name, dtype in self.driver.written}
@@ -1307,6 +1333,9 @@ class FieldLock:
         from kelp.backends.numba.hook_drivers import FieldLockDriver
         _source, _fp, layout, kernels = plan.lock
         self.driver = FieldLockDriver(kernels, layout, folder=folder)
+        #: the properties and the thickness arrays among the layout's arrays, each in its order
+        self._properties = tuple(n for n in self.driver.particle if n not in _LOCK_THICK)
+        self._thick = tuple(n for n in self.driver.particle if n in _LOCK_THICK)
         self._constants = np.asarray(constants, dtype=np.float64)
         self.module_name = str(module_name)
         self.statuses = tuple(statuses)
@@ -1322,44 +1351,55 @@ class FieldLock:
         arrays), ``status0``, ``reason0`` the real pair at the step start (``reason0`` None:
         zeros), ``records`` the ice stream's records of the step, ``c`` the stage fractions."""
         from kelp.numerics.ice_drift import FieldLockTerms
-        particle = _particle_arrays(self.driver.particle, state, {})
+        particle = _particle_arrays(self._properties, state, {})
         reason = (np.zeros(state.n_particles) if reason0 is None
                   else np.asarray(reason0).astype(np.float64))
         return FieldLockTerms(
             lock=self, mesh=mesh, records=records,
             in_statuses=np.isin(np.asarray(status0), self._codes).astype(np.uint8),
             status=np.asarray(status0).astype(np.float64), reason=reason,
-            properties=tuple(particle[name] for name in self.driver.particle),
+            properties=tuple(particle[name] for name in self._properties),
             release_g=_release_g(state), pid_offset=int(particle_offset), real_id=int(real_id),
             g=int(g), t_start=float(t_start), c=tuple(float(x) for x in c))
 
     def stage(self, alpha_mask: np.ndarray, k: int, t_k: float, c_k: float, *, dt: float,
               time_dir: float, g: int, status, reason, lon, lat, z, lock_conc, lock_conc_ok,
               lock_uv_ok, pid_offset: int, release_g, real_id: int,
-              properties: Sequence[np.ndarray] = ()) -> np.ndarray:
+              properties: Sequence[np.ndarray] = (), lock_thick: Optional[np.ndarray] = None,
+              lock_thick_ok: Optional[np.ndarray] = None) -> np.ndarray:
         """``alpha`` of stage ``k`` (time ``t_k``, fraction ``c_k``) for the particles of
         ``alpha_mask``, 0.0 for the others and where ``lock_uv_ok`` is 0 (whatever the kernel
         returned there).
 
         The arrays (float64; ``release_g`` uint64) hold the slots of one block or of the whole
-        run, ``pid_offset`` the global id of their first slot; ``properties`` in the order of
-        the driver's layout.
+        run, ``pid_offset`` the global id of their first slot; ``properties`` the properties
+        the kernel reads, in the order of :meth:`terms`; ``lock_thick``, ``lock_thick_ok`` the
+        ice thickness at the stage and its validity, needed only where the kernel reads them.
 
         Raises
         ------
         ValueError
+            The kernel reads ``lock_thick`` or ``lock_thick_ok`` and it is not given.
             A returned value outside ``[0, 1]`` or not finite: "modules.<m>: kernel <fn>
             returned alpha <x> for particle <pid> at step <g>, stage <k>; valid: a value in
             [0, 1] for vel_lock_kind field" (the first such slot).
         """
         from kelp.numerics.ice_drift import _field_alpha_rule
+        particle = dict(zip(self._properties, properties))
+        given = {"lock_thick": lock_thick, "lock_thick_ok": lock_thick_ok}
+        for name in self._thick:
+            if given[name] is None:
+                raise ValueError(f"modules.{self.module_name}: kernel {self._name} reads {name}, "
+                                 "which this stage does not give; valid: the ice thickness of "
+                                 "the run's conc_at field requirement")
+            particle[name] = given[name]
         alpha = self.driver(
             alpha_mask, t=t_k, stage=k, c_stage=c_k, dt=dt, time_dir=time_dir, g=g,
             status=status, reason=reason, lon=lon, lat=lat, z=z, lock_conc=lock_conc,
             lock_conc_ok=lock_conc_ok, lock_uv_ok=lock_uv_ok, pid_offset=pid_offset,
             release_g=release_g, real_id=real_id,
             consts=self._constants if self._constants.size else None,
-            particle=dict(zip(self.driver.particle, properties)))
+            particle=particle)
         bad = int(_field_alpha_rule(alpha_mask, alpha, lock_uv_ok))
         if bad < alpha.shape[0]:
             raise ValueError(f"modules.{self.module_name}: kernel {self._name} returned alpha "

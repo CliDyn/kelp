@@ -332,6 +332,10 @@ def build_context(config, mesh, *, dt, time_dir, integrator, time_units, calenda
     mesh : Mesh
         ``z_levels`` is ``mesh.z_levels`` on z-level and HEALPix meshes and
         None on sigma meshes, where ``dz_min`` reads ``mesh.sigma``.
+        ``mesh.metadata`` gives ``mesh_cut`` and ``bed_stepped`` (set by the
+        reader) and the level table before ``mode.max_levels``
+        (``sigma_full``); the element areas are formed on the first
+        ``context.mesh_share()``.
     dt, time_dir, integrator, time_units, calendar, t_first, t_last
         As the run resolved them.
     n_particles, particle_offset : int
@@ -390,6 +394,19 @@ def build_context(config, mesh, *, dt, time_dir, integrator, time_units, calenda
     depth = np.asarray(mesh.depth, dtype=np.float64)
     sigma = np.asarray(mesh.sigma, dtype=np.float64) if sigma_mesh else None
     kind = "sigma" if sigma_mesh else "z_level"
+    mesh_facts = getattr(mesh, "metadata", None) or {}
+    full = mesh_facts.get("sigma_full")
+    z_levels_full = (z_levels if sigma_mesh or full is None
+                     else np.abs(np.asarray(full, dtype=np.float64)))
+
+    share: List[float] = []
+
+    def mesh_share() -> float:
+        if not share:
+            from ..core.mesh import build_elem_areas
+            share.append(float(build_elem_areas(mesh).sum()
+                               / (4.0 * math.pi * float(mesh.r_earth) ** 2)))
+        return share[0]
 
     def seed_column(k: int) -> np.ndarray:
         if not has_seeds:
@@ -439,7 +456,11 @@ def build_context(config, mesh, *, dt, time_dir, integrator, time_units, calenda
         resuspension=(str(beaching.resuspension) if getattr(beaching, "enabled", False)
                       else "never"),
         release_z=np.asarray(release_z, dtype=np.float64), _statistics_weights=stat_weights,
-        _primary_depths=dict(primary_depths or {}))
+        _primary_depths=dict(primary_depths or {}),
+        mesh_cut=mesh_facts.get("mesh_cut"),
+        beaching_enabled=bool(getattr(beaching, "enabled", False)),
+        z_levels_full=z_levels_full, bed_stepped=bool(mesh_facts.get("bed_stepped", False)),
+        _mesh_share=mesh_share)
 
 
 def primary_units(resolved: Optional[ResolvedModules], ds) -> Dict[str, Optional[str]]:

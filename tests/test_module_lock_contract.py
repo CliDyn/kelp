@@ -129,8 +129,8 @@ def test_frozen_in_code():
 
 def test_driven_hooks():
     """``velocity_lock`` and ``post_resolve`` are driven, with the fixed inputs of the
-    contract (the last eight of ``velocity_lock`` for a kernel of kind ``field`` only);
-    ``post_step`` gains the five ice inputs.
+    contract (the last ten of ``velocity_lock`` for a kernel of kind ``field`` only);
+    ``post_step`` gains the five ice inputs and, at the end, the four inputs of the step.
 
     Red on the old source: neither hook in ``DRIVEN_HOOKS`` nor in ``HOOK_INPUTS``."""
     assert {"velocity_lock", "post_resolve"} <= registry.DRIVEN_HOOKS
@@ -139,16 +139,17 @@ def test_driven_hooks():
     assert api.HOOK_INPUTS["velocity_lock"] == (
         "t", "g", "dt", "time_dir", "status", "reason", "pid", "release_g", "real_id",
         "module_id", "stage", "c_stage", "lon", "lat", "z", "lock_conc", "lock_conc_ok",
-        "lock_uv_ok")
+        "lock_uv_ok", "lock_thick", "lock_thick_ok")
     assert api.HOOK_INPUTS["post_resolve"] == (
         "t", "g", "dt", "time_dir", "status_base", "reason_base", "status0", "reason0",
         "status", "reason", "lon", "lat", "lon_geo", "lat_geo", "pid", "release_g", "seed",
         "real_id", "module_id", "ice_conc", "ice_conc_ok", "ice_speed", "ice_all_masked",
         "ice_end_all_masked", "ice_outside", "ice_conc0", "ice_conc0_ok", "ice_thick",
         "ice_thick_ok", "ice_thick0", "ice_thick0_ok")
-    assert api.HOOK_INPUTS["post_step"][-5:] == (
-        "ice_end_all_masked", "ice_thick", "ice_thick_ok", "ice_thick0", "ice_thick0_ok")
-    assert api.HOOK_INPUTS["post_step"][:-5] == (
+    assert api.HOOK_INPUTS["post_step"][-9:] == (
+        "ice_end_all_masked", "ice_thick", "ice_thick_ok", "ice_thick0", "ice_thick0_ok",
+        "u_start", "v_start", "eta_nn", "held")
+    assert api.HOOK_INPUTS["post_step"][:-9] == (
         "t", "age", "dt", "time_dir", "z", "lon", "lat", "pid", "release_g", "g", "seed",
         "real_id", "module_id", "z_top", "z_bot", "status0", "reason0", "status", "reason",
         "ice_conc", "ice_conc_ok", "ice_conc0", "ice_conc0_ok", "ice_speed", "ice_all_masked",

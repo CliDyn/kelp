@@ -395,14 +395,14 @@ _ICE_INPUTS = ("ice_conc", "ice_conc_ok", "ice_conc0", "ice_conc0_ok", "ice_spee
 
 def test_new_post_step_inputs_table():
     """``HOOK_INPUTS["post_step"]`` holds the fourteen inputs of this version, in order,
-    after the older names and before the five ice inputs of two-state ice
-    (``tests/test_module_lock_contract.py``); each is a reserved property name.
+    after the older names and before the five ice inputs of two-state ice and the four step
+    inputs (``tests/test_module_lock_contract.py``); each is a reserved property name.
 
     Mutant: a name dropped or the order changed -> red."""
     from kelp.api import HOOK_INPUTS
     new = _ICE_INPUTS + ("depth_nn", "lon_geo", "lat_geo", "cal_md0", "cal_md", "cal_dyear")
-    assert HOOK_INPUTS["post_step"][-19:-5] == new
-    assert HOOK_INPUTS["post_step"][:-19] == (
+    assert HOOK_INPUTS["post_step"][-23:-9] == new
+    assert HOOK_INPUTS["post_step"][:-23] == (
         "t", "age", "dt", "time_dir", "z", "lon", "lat", "pid", "release_g", "g", "seed",
         "real_id", "module_id", "z_top", "z_bot", "status0", "reason0", "status", "reason")
     assert set(new) <= registry._HOOK_INPUT_NAMES

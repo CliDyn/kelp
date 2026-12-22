@@ -50,7 +50,11 @@ KNOWN_HOOKS = ("init_particles", "update_state", "velocity_add", "velocity_lock"
 #: the node nearest the post-hook position; "lon_geo",
 #: "lat_geo" as below; "cal_md0", "cal_md"
 #: 100*month + day + seconds_of_day/86400 at the step start and end and "cal_dyear" the calendar
-#: year at the step end minus at the step start, on the calendar of the forcing time axis.
+#: year at the step end minus at the step start, on the calendar of the forcing time axis;
+#: "u_start", "v_start" the velocity at the start of the step, that of the first integrator stage
+#: with its velocity terms and lock (m/s, tracking frame; 0 where the particle has not moved yet);
+#: "eta_nn" the sea-surface elevation (m) at the node nearest the post-hook position at the step
+#: end (0 where the output has none); "held" (0/1) the particle was held at the coast in this step.
 #: vertical_velocity and post_step: "lon_geo", "lat_geo" are the geographic position at the end of
 #: the step (the position un-rotated from the frame of mesh.rotation; a kernel that reads them
 #: declares KernelSpec(..., needs_geo_pos=True)).  vertical_velocity: "n_j2000" is the solar time
@@ -85,8 +89,10 @@ KNOWN_HOOKS = ("init_particles", "update_state", "velocity_add", "velocity_lock"
 #: kind only, "stage" k (0-based), "c_stage" the stage's fraction of the step, "lon", "lat", "z"
 #: the stage position (tracking frame) and depth, "lock_conc", "lock_conc_ok" the concentration of
 #: the run's masked_uv requirement at the stage position and time (over the stencil nodes with a
-#: finite value) and its validity (0/1), and "lock_uv_ok" (0/1) the lock velocity exists there (a
-#: valid node of the masked stencil).  Output "alpha" only, a value in [0, 1]: the stage velocity
+#: finite value) and its validity (0/1), "lock_uv_ok" (0/1) the lock velocity exists there (a
+#: valid node of the masked stencil), and "lock_thick", "lock_thick_ok" the ice thickness (m) of
+#: the run's conc_at requirement there and its validity (0/1; only with a conc_at requirement
+#: beside the masked_uv one; the thickness is 0 where not valid).  Output "alpha" only, a value in [0, 1]: the stage velocity
 #: is (1 - alpha) of the ocean velocity with its terms plus alpha of the ice velocity; the core
 #: takes alpha = 0 where lock_uv_ok is 0.
 #: post_resolve (once per step, after the status resolution, before the clock advance): "t" the
@@ -112,7 +118,8 @@ HOOK_INPUTS: Mapping[str, Tuple[str, ...]] = MappingProxyType({
                   "reason", "ice_conc", "ice_conc_ok", "ice_conc0", "ice_conc0_ok", "ice_speed",
                   "ice_all_masked", "ice_outside", "coastal", "depth_nn", "lon_geo", "lat_geo",
                   "cal_md0", "cal_md", "cal_dyear", "ice_end_all_masked", "ice_thick",
-                  "ice_thick_ok", "ice_thick0", "ice_thick0_ok"),
+                  "ice_thick_ok", "ice_thick0", "ice_thick0_ok", "u_start", "v_start", "eta_nn",
+                  "held"),
     "update_state": ("t", "age", "dt", "time_dir", "g", "z", "lon", "lat", "lon_geo", "lat_geo",
                      "n_j2000", "status", "reason", "layer", "layer_dz", "pid", "release_g", "seed",
                      "real_id", "module_id"),
@@ -120,7 +127,7 @@ HOOK_INPUTS: Mapping[str, Tuple[str, ...]] = MappingProxyType({
                      "lon_geo", "lat_geo", "u_base", "v_base", "status"),
     "velocity_lock": ("t", "g", "dt", "time_dir", "status", "reason", "pid", "release_g",
                       "real_id", "module_id", "stage", "c_stage", "lon", "lat", "z",
-                      "lock_conc", "lock_conc_ok", "lock_uv_ok"),
+                      "lock_conc", "lock_conc_ok", "lock_uv_ok", "lock_thick", "lock_thick_ok"),
     "post_resolve": ("t", "g", "dt", "time_dir", "status_base", "reason_base", "status0",
                      "reason0", "status", "reason", "lon", "lat", "lon_geo", "lat_geo", "pid",
                      "release_g", "seed", "real_id", "module_id", "ice_conc", "ice_conc_ok",

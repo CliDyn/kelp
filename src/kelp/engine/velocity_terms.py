@@ -532,8 +532,8 @@ def stage_terms(terms: VelocityTerms, k: int, lon, lat, z, U, V, ok, mask, step_
 
 def stage_field_lock(terms, k: int, lon, lat, z, mask, step_len: float, time_dir: float, *,
                      sl: Optional[slice] = None):
-    """The lock of kind ``field`` at stage ``k``: the ice of the stage and the kernel's
-    ``alpha``.
+    """The lock of kind ``field`` at stage ``k``: the ice of the stage (with the thickness
+    where the stream's records hold one) and the kernel's ``alpha``.
 
     Runs for the particles of ``mask`` whose step-start status is one of the kernel's
     (``terms.in_statuses``), whatever the ocean's verdict of the stage.
@@ -572,13 +572,16 @@ def stage_field_lock(terms, k: int, lon, lat, z, mask, step_len: float, time_dir
     lon = _float(lon)
     lat = _float(lat)
     mesh, rec = terms.mesh, terms.records
-    sel, U_lk, V_lk, ok_lock, conc, conc_ok, uv_ok = _ice._stream_masked_stage(
+    has_thick = rec.thick is not None
+    (sel, U_lk, V_lk, ok_lock, conc, conc_ok, uv_ok, thick,
+     thick_ok) = _ice._stream_masked_stage(
         np.ascontiguousarray(mask), np.ascontiguousarray(_part(terms.in_statuses, sl)),
         lon, lat, t_k, float(time_dir), *_ice._mesh_gh_args(mesh),
         mesh.node_to_elems_count, mesh.node_to_elems,
         mesh.elem_nodes, mesh.nodes_lon, mesh.nodes_lat,
         _ice._require_node_xyz(mesh), _ice._anchor_exact(mesh),
-        rec.times, rec.u, rec.v, rec.conc, float(rec.scale), float(rec.floor),
+        rec.times, rec.u, rec.v, rec.conc, rec.thick if has_thick else rec.conc, has_thick,
+        bool(rec.thick_is_volume), float(rec.scale), float(rec.floor),
         float(rec.band), float(mesh.r_earth))
     alpha = terms.lock.stage(
         sel, int(k), t_k, float(c[k]), dt=float(step_len), time_dir=float(time_dir),
@@ -587,5 +590,6 @@ def stage_field_lock(terms, k: int, lon, lat, z, mask, step_len: float, time_dir
         lock_conc=conc, lock_conc_ok=conc_ok, lock_uv_ok=uv_ok,
         pid_offset=int(terms.pid_offset) + (0 if sl is None else int(sl.start)),
         release_g=np.ascontiguousarray(_part(terms.release_g, sl)), real_id=int(terms.real_id),
-        properties=tuple(_float(_part(a, sl)) for a in terms.properties))
+        properties=tuple(_float(_part(a, sl)) for a in terms.properties),
+        lock_thick=thick if has_thick else None, lock_thick_ok=thick_ok if has_thick else None)
     return alpha, U_lk, V_lk, ok_lock
