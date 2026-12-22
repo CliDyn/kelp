@@ -16,7 +16,7 @@ Build the `Mesh` and its `SideGrid` in this order inside `load_mesh(mesh_cfg)`:
 1. **Corner nodes.** Collect the unique corner nodes referenced by the cells as 1-D `float64` arrays `nodes_lon` and `nodes_lat` in degrees, and `depth` in metres positive downward (`np.zeros(n_nodes)` if no node depth is available).
 2. **Cells and corner order.** Assemble `elem_nodes` of shape `(E, 4)` and dtype `int32` with all wet cells first (`0 .. n_wet - 1`) and any dry cells after them (`n_wet .. E - 1`). List the four corners of every cell in the order **SW, SE, NE, NW** in the cell's own `(xi, eta)` axes. Validate convexity with `kelp.core.mesh.validate_quad_convexity(elem_nodes, nodes_lon, nodes_lat)` (convex quadrilaterals are a mesh contract for containment).
 3. **Side ids and signs.** For each wet cell, identify the four storage points of its sides in the order **W, E, S, N** and the sign (`+1` or `-1`) that turns each stored speed into the cell's own `+xi` or `+eta` direction. Call `kelp.readers._sides.compact_sides(point_ids, signs, n_ring)` to obtain `cell_sides`, `cell_side_sign`, and `used`.
-4. **Widths and areas.** Gather the model's side lengths into `side_width` `(S,)` `float64` (metres) and cell areas into `cell_area` `(E,)` `float64` (m^2). In 2-D, `side_width` may be empty (`np.empty(0)`) to use plane edge lengths, and `cell_area` may be empty. In 3-D, both `side_width` and `cell_area` are required for continuity.
+4. **Widths and areas.** Gather the model's side lengths into `side_width` `(S,)` `float64` (metres) and cell areas into `cell_area` `(E,)` `float64` (m^2). In 2-D, `side_width` may be empty (`np.empty(0)`) to use plane edge lengths, and `cell_area` may be empty. In 3-D, `cell_area` is required, and `w_from_side_fluxes` needs `side_width` too.
 5. **Levels and partial bottom cells.** Build `cell_levels` `(E,)` `int32` holding the count of wet layers per cell (`1` for a wet 2-D cell, `0` for dry cells). For a 3-D z-level mesh, construct `ZLevelSides(zw, cell_bottom_e3, side_kb, side_e3, cell_metres)`:
    - `zw` `(K + 1,)` `float64`: reference layer interface depths in metres, positive down, strictly increasing.
    - `cell_bottom_e3` `(E,)` `float64`: thickness of each cell's deepest wet layer (`0.0` in dry cells).
@@ -203,6 +203,7 @@ A side that belongs to only one wet cell is either a **closed shore** (adjacent 
 
 - Pass `dry_sides` to `check_side_grid` with `True` on every side closed at all levels.
 - Set `u` to `0.0` on every closed side (and at every closed level in 3-D) in `read_velocities`.
+- Many models store as many U and V points as cells, so the last row or column of sides is in no array. Add these sides yourself: as closed sides with speed 0 where the model has a wall, or leave the outermost cells out so that every cell has its four sides.
 - Leave open-boundary sides with their model velocity. A particle that crosses an open edge leaves the mesh and becomes `OUTSIDE` (`OUT_OF_BOUNDS` or `INTERPOLATION_FAILED` if an RK stage leaves first).
 
 **Dry cells (optional ring).** Dry cells (`cell_levels[e] == 0`, placed at `n_wet .. E - 1`, `cell_sides = -1`, `cell_side_sign = 0`) are optional. The kernel returns `(0, 0, 0, True)` inside any dry cell, so a particle or RK stage that enters one reads zero velocity instead of failing immediately. A reader may append one ring of dry cells around the wet ocean (as `NemoReader` does), include all land cells of its grid as dry cells (as `tests/_side_reader.py` does), or omit dry cells altogether (`n_wet == E`). Never place dry cells outside an open boundary edge, or particles that should exit as `OUTSIDE` will stall there with zero velocity.
@@ -215,7 +216,7 @@ A side that belongs to only one wet cell is either a **closed shore** (adjacent 
 
 `read_velocities(ds, timestep, mesh, mode_cfg=None, diffusion=None, sample_vars=None, velocity_float32=False)` returns a `kelp.core.io.VelocityField` with `uv_layout="side"`:
 
-- **`u`**: `float64` or `float32` (when `velocity_float32=True`) array of shape `(S,)` in 2-D or `(K, S)` in 3-D, gathered in the order of `used` from `compact_sides` (using `kelp.readers._sides.gather`). Closed sides and closed levels **must be `0.0`, never `NaN`**. A `NaN` on a side is not checked per step and leads to obscure failures during tracking (such as finite-coordinate errors in SciPy or invalid cell indices).
+- **`u`**: `float64` or `float32` (when `velocity_float32=True`) array of shape `(S,)` in 2-D or `(K, S)` in 3-D, gathered in the order of `used` from `compact_sides` (using `kelp.readers._sides.gather`). Closed sides and closed levels **must be `0.0`, never `NaN`**. A `NaN` on a side is not checked per step and ends the run with an unrelated message once a particle meets it, for example `'x' must be finite, check for nan or inf values` from SciPy. Many models write `NaN` or a fill value on land, so this is the first thing to look at.
 - **`v`**: an empty 1-D array of the same dtype as `u`, `np.empty(0, u.dtype)` (not `None`: temporal interpolation, the shared cache, and prefetch inspect `v.shape` and `v.dtype`).
 - **`w`**: `None` in 2-D; in 3-D, `(K + 1, E)` in m/s **positive downward** (same dtype as `u`), `0.0` at and below each cell's floor and in dry cells.
 - **`eta`**: `np.zeros(mesh.n_nodes, dtype=np.float64)`.
@@ -262,6 +263,18 @@ from kelp.readers._declare import ReaderDeclaration
 DECLARATION = ReaderDeclaration(velocity_layout=lambda options: "side")
 ```
 
+**A reader outside the package.** `kelp run` finds the readers of the package by itself. The module of any other reader has to be imported before the configuration is read. Put the reader, decorated with `@register("mymodel", declaration=DECLARATION)`, into a file `mymodel_reader.py`, and start KELP through a small script beside it:
+
+```python
+# my_kelp.py
+import sys
+import mymodel_reader                   # registers mesh.type: mymodel
+from kelp.cli.main import main
+sys.exit(main())
+```
+
+`python my_kelp.py info run.yaml` and `python my_kelp.py run run.yaml` then work like the `kelp` command with `mesh.type: mymodel`. A reader that becomes part of the package gets one row in `_KNOWN_READERS` and needs no script.
+
 Fields of `ReaderDeclaration`:
 
 - `mesh_options` (`tuple[MeshOption, ...]`, default `()`): model-specific keys accepted in the YAML `mesh:` section and stored in `MeshConfig.options` in Python (`MeshOption(name, default, valid=(), in_every_record=False)`).
@@ -300,10 +313,12 @@ Besides `load_mesh`, `open_dataset`, and `read_velocities`, a reader may define 
 - two distinct side ids lying on the same two corner nodes when at least one is not marked in `dry_sides`;
 - invalid `zw`, `cell_bottom_e3`, `side_kb`, or zero `side_e3` on a side open between two wet cells at that level.
 
-`check_side_grid` **cannot** catch two classes of bugs:
+`check_side_grid` **cannot** see a mistake that leaves the topology consistent. The run then ends normally with wrong tracks. Examples:
 
-1. **All signs reversed together.** Multiplying every entry of `cell_side_sign` by `-1` preserves opposite outward signs across every shared side, so load checks pass while every particle moves backwards.
-2. **Record order disagreeing with the mesh.** Gathering `u` in a different order than `used`, swapping U and V arrays, or gathering scalars in a different cell order than `elem_nodes` passes every load check.
+1. **All signs of one axis reversed**, or all signs of both. The outward signs across every shared side stay opposite, and the particles move backwards along that axis. A uniform flow in each direction shows it.
+2. **Record order disagreeing with the mesh.** Gathering `u` in a different order than `used`, swapping the U and V arrays, or gathering scalars in a different cell order than `elem_nodes`. A solid-body rotation shows it, and a scalar that holds the cell's own position.
+3. **Widths of the U and V sides exchanged.** Visible where cells are not square: a flow whose transport is known, for example along a channel at high latitude.
+4. **Partial bottom cells left at the full layer thickness**, or a `w` of the reader's own with the wrong sign. A flow that converges at a known rate shows both through the depth of a particle.
 
 Only integration tests against flows with known analytic solutions (such as solid-body rotation from a streamfunction, uniform translation in four directions across every joint, and a divergent flow with analytic `w` and depth evolution) catch these errors.
 
@@ -341,7 +356,7 @@ The core validates generic configuration syntax and passes several keys through 
 
 ## 15. Contract test and template
 
-Copy `tests/_side_reader.py` as a starting template and mirror `tests/test_side_reader_contract.py` for a C-grid reader.
+Copy `tests/_side_reader.py` as a starting template (it numbers the sides again for every record; keep them in `mesh.reader_data` instead, section 9) and mirror `tests/test_side_reader_contract.py` for a C-grid reader.
 
 - `tests/_side_reader.py` implements a minimal reader (`SideReader` + `DECLARATION`) for a 4-tile mosaic with U on west sides and V on south sides, covering fold-like joints (sign `-1`), rotated joints where a tile's x-side meets another tile's y-side, closed shore, open edges, and 3-D partial bottom cells.
 - `tests/test_side_reader_contract.py` registers the reader under two names unknown to the core and verifies solid-body rotation in 2-D and 3-D, `elem_search: walk`, uniform flow in four directions, shore vs open-edge behaviour, analytic vertical sinking in a divergent flow, cell scalar sampling, `kelp run` with statistics, cut-and-resume, `velocity_float32`, `prefetch_size`, `kelp info`, `FlowSampler`, `utils/seed_by_transport.py`, pre-output refusals, and deliberate reader mutants (swapped sides, dropped signs, all signs reversed, rolled side or cell order).

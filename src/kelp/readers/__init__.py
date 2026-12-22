@@ -103,7 +103,9 @@ def get_reader(name: str):
             importlib.import_module(row[0] if isinstance(row, tuple) else row, package=__name__)
     if name not in _READERS:
         available = ", ".join(sorted(set(_READERS) | set(_KNOWN_READERS)))
-        raise KeyError(f"No reader registered for '{name}'. Available: {available}")
+        raise KeyError(f"No reader registered for '{name}'. Available: {available}. The module of a "
+                       "reader outside the package must be imported before the configuration is read "
+                       "(docs/writing_a_cgrid_reader.md)")
     return _READERS[name]
 
 

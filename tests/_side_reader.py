@@ -20,7 +20,9 @@ a joint is stored twice, with opposite signs where the axes turn round (tiles
 
 The reader is what ``kelp.readers`` asks for and nothing more: ``load_mesh``,
 ``open_dataset``, ``read_velocities`` and, for sampling, ``read_scalar_fields``.
-It keeps nothing on the mesh: the data file holds the bathymetry too.
+It keeps nothing on the mesh: the data file holds the bathymetry too, and the sides
+are numbered again for every record.  A reader for real output keeps the numbers in
+``mesh.reader_data``.
 """
 from typing import NamedTuple
 
@@ -90,6 +92,8 @@ class SideReader:
 
     @staticmethod
     def load_mesh(mesh_cfg) -> Mesh:
+        if mesh_cfg.rotation is not None or mesh_cfg.crop_bbox is not None:
+            raise ValueError("this reader has no mesh.rotation and no mesh.crop_bbox")
         with xr.open_dataset(mesh_cfg.meshpath) as ds:
             t = topology(ds["levels"].values)
             nodes, elem = np.unique(t.corners, return_inverse=True)
@@ -122,6 +126,8 @@ class SideReader:
 
     @staticmethod
     def open_dataset(path, v_path=None, w_path=None, mode_cfg=None):
+        if v_path or w_path:
+            raise ValueError("this model writes one file: data.ncinput_v and ncinput_w must be empty")
         return xr.open_dataset(path)
 
     @staticmethod

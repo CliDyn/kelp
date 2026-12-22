@@ -26,22 +26,24 @@ the tracker was developed privately from 2026-06.
   write either because `mesh.nemo_grid: cgrid` sets `side` automatically).
   Trajectory outputs now carry the global attributes `uv_interp = "side"`,
   `mesh_layout` (previously `nemo_cgrid_layout`), and in 3-D `partial_cells`
-  (previously `nemo_partial_cells`); `kelp info` prints `mesh layout:` in place
-  of `NEMO C-grid layout:`. For the same seeds, NEMO runs give the
+  (previously `nemo_partial_cells`); the line of `kelp info` on the grid begins with
+  `mesh layout:`. For the same seeds, NEMO runs give the
   numbers of 1.4.0 bit for bit.
 - **Resuming and merging 1.4.0 C-grid runs.** Because `uv_interp` changed in
   the run record and output attributes, a NEMO C-grid run begun with 1.4.0
   cannot be continued with `--resume` in this version (finish it with 1.4.0; a
   plain restart loaded from a restart file still continues). Trajectory files
   and statistics stores of C-grid runs written by 1.4.0 and by this version
-  cannot be merged together, and a `statistics.groups` file from a 1.4.0 C-grid
+  cannot be merged together: run all shards or jobs of one experiment with one
+  version. A `statistics.groups` file from a 1.4.0 C-grid
   run is refused. Runs of FESOM2, FESOM 1.4, FESOM-C, HEALPix, and the NEMO
   T-point path keep byte-identical run and compatibility records.
 - **Python configuration spelling of reader options.** Model-specific `mesh:`
   options are now declared by each reader and stored in `MeshConfig.options`
   in Python, e.g. `MeshConfig(type="nemo", options={"nemo_grid": "cgrid"})`;
   the old keyword arguments (`nemo_grid=`, `nemo_partial_cells=`) and
-  `NumericsConfig(uv_interp="nemo_cgrid")` in Python now raise an error. YAML
+  `NumericsConfig(uv_interp="nemo_cgrid")` in Python now raise an error (leave
+  `uv_interp` out, it follows from the option). YAML
   files (`mesh.nemo_grid`, `mesh.nemo_partial_cells`) are unchanged.
 - **`kelp info` refuses what a C-grid or NEMO run refuses.** `kelp info` now
   runs the same option allow-list, layout consistency check, and reader
@@ -65,11 +67,13 @@ the tracker was developed privately from 2026-06.
 
 ### Fixed
 
-- **Generated seeds on an exact C-grid stay in the water.** Without a seed file,
-  the seeds of a grid or around a point also fell into the ring of dry cells around
-  the water, where the velocity is zero, and stayed there for the whole run.
-  **Whose results change:** NEMO runs with `mesh.nemo_grid: cgrid` and generated
-  seeds have fewer particles; seed files are not touched.
+- **Seeds made with KELP's Python functions stay in the water on a C-grid.**
+  `ParticleState.from_grid` and `ParticleState.from_around_point`
+  (`generate_grid`, `generate_around_point`) also placed seeds on the ring of dry
+  cells around the water, where the velocity is zero, and they stayed there for the
+  whole run. **Whose results change:** scripts that make their seeds with these
+  functions on a mesh with `nemo_grid: cgrid` get fewer particles. Seed files, and
+  so every run started from a YAML file, are not touched.
 - **2-D scalar fields sampled in a 3-D NEMO C-grid run.** A variable without a
   depth axis (such as sea surface height) listed in `mode.sample_vars` or
   `statistics.variables` now samples in a 3-D C-grid run instead of failing on
