@@ -45,7 +45,8 @@ import re
 import warnings
 from dataclasses import dataclass
 from types import MappingProxyType
-from typing import Any, Callable, Dict, FrozenSet, List, Mapping, Optional, Tuple
+from typing import (Any, Callable, Dict, FrozenSet, List, Mapping, Optional, Sequence,
+                    Tuple)
 
 import numpy as np
 
@@ -78,6 +79,7 @@ BUILTIN_MODULES: Mapping[str, str] = MappingProxyType({
     "sea_ice": "kelp.modules.sea_ice:SeaIce",
     "windage": "kelp.modules.windage:Windage",
     "stokes": "kelp.modules.stokes:Stokes",
+    "bgc_traits": "kelp.modules.bgc_traits:BgcTraits",
 })
 #: the hooks this version of KELP drives (their inputs: kelp.api.HOOK_INPUTS)
 DRIVEN_HOOKS: FrozenSet[str] = frozenset({"init_particles", "vertical_velocity", "post_step",
@@ -197,6 +199,9 @@ _OUTCOME_STATUS: Mapping[Outcome, int] = MappingProxyType({
 _MASKED_PRIMARY = ("primary", "active_stage", "masked_uv")
 #: the thickness or volume beside it: (stream, role, evaluator); params exactly {"volume": 0 or 1}
 _THICK_PRIMARY = ("primary", "passive_step", "conc_at")
+#: a scalar of the run's own output sampled once per step: (stream, role, evaluator); its
+#: source_var names the dataset's variable
+_PASSIVE_PRIMARY = ("primary", "passive_step", None)
 #: the refusal of a conc_at requirement whose params are not {"volume": 0 or 1}
 _VOLUME_REFUSAL = 'conc_at needs params {"volume": 0 or 1}'
 #: the refusal of a conc_at requirement without a masked_uv one on its source
@@ -386,6 +391,28 @@ class IceSource:
     thick_is_volume: bool = False
 
 
+@dataclass(frozen=True)
+class PrimaryField:
+    """One scalar of the run's own output a module reads once per step.
+
+    Attributes
+    ----------
+    module, module_id
+        The requesting module.
+    role : str
+        The name its kernels read (``field.<role>``, ``field_ok.<role>``).
+    source_var : str
+        The variable in the run's dataset.
+    units : str or None
+        The units class the variable must have (None: not checked).
+    """
+    module: str
+    module_id: int
+    role: str
+    source_var: str
+    units: Optional[str] = None
+
+
 @dataclass(frozen=True, eq=False)
 class ResolvedModules:
     """The configured modules of a run, checked together."""
@@ -416,6 +443,15 @@ class ResolvedModules:
     lock_writer: Optional[str] = None
     # the (status, reason) pairs of every initial_pairs() of the run, sorted
     initial: Tuple[Tuple[int, int], ...] = ()
+    # the scalars of the run's own output the modules read once per step, in run order (never
+    # among stream_fields), and their distinct source_var names, first appearance first
+    primary_fields: Tuple[PrimaryField, ...] = ()
+    primary_scalars: Tuple[str, ...] = ()
+
+    @property
+    def property_modules(self) -> Dict[str, str]:
+        """Property name -> the module that declares it."""
+        return {p.name: m.name for m in self.modules for p in m.properties}
 
 
 def _json_hint(value) -> str:
@@ -1224,7 +1260,7 @@ def _check_primary_thick(name: str, req: FieldRequirement, found) -> Tuple[str, 
     shaped = (found is None
               and (req.stream, req.role, req.evaluator) == _THICK_PRIMARY
               and (req.north, req.level, req.units, req.max_interval_s,
-                   req.warn_interval_s) == (None,) * 5)
+                   req.warn_interval_s, req.source_var) == (None,) * 6)
     if not shaped:
         raise ValueError(f"modules.{name}: field requirement {req!r} arrives in a later "
                          "version of KELP")
@@ -1243,11 +1279,50 @@ def _check_primary(name: str, req: FieldRequirement, found) -> Tuple[str, float]
                 and params is not None and set(params) == {"floor"}
                 and 0.0 < params["floor"] < 1.0
                 and (req.north, req.level, req.units, req.max_interval_s,
-                     req.warn_interval_s) == (None,) * 5)
+                     req.warn_interval_s, req.source_var) == (None,) * 6)
     if not accepted:
         raise ValueError(f"modules.{name}: field requirement {req!r} arrives in a later "
                          "version of KELP")
     return req.var, float(params["floor"])
+
+
+def _check_primary_passive(name: str, module_id: int, req: FieldRequirement) -> PrimaryField:
+    """A ``passive_step`` requirement on the primary stream without an evaluator: a scalar of
+    the run's own output, ``source_var`` its variable, ``units`` None or a units class
+    (``engine.units.UNIT_CLASSES``), no other field set.  Refuses (ValueError) another shape
+    ("arrives in a later version"), a missing ``source_var`` and an unknown units class."""
+    head = f"modules.{name}: field requirement {req!r}"
+    if (req.params, req.north, req.level, req.max_interval_s,
+            req.warn_interval_s) != (None,) * 5:
+        raise ValueError(f"{head} arrives in a later version of KELP")
+    if req.source_var is None:
+        raise ValueError(f"{head} reads the run's own output and needs source_var (the variable's "
+                         "name in the run's dataset)")
+    if req.units is not None:
+        from .units import UNIT_CLASSES
+        if req.units not in UNIT_CLASSES:
+            raise ValueError(f"{head}: the units class {req.units!r} is not known; valid: "
+                             f"{', '.join(UNIT_CLASSES)}")
+    return PrimaryField(module=name, module_id=int(module_id), role=req.var,
+                        source_var=req.source_var, units=req.units)
+
+
+def _check_primary_passive_facts(fields: Sequence[PrimaryField], facts: RunFacts) -> None:
+    """The run facts a once-per-step sample of the run's own output needs; refuses (ValueError)
+    the first that does not hold, naming the module and the variable."""
+    if not fields:
+        return
+    head = (f"modules.{fields[0].module}: a once-per-step sample of '{fields[0].source_var}' from "
+            "the run's own output is not")
+    if facts.pchip:
+        raise ValueError(f"{head} defined with temporal_reconstruction: pchip in this version; "
+                         "valid: linear")
+    if facts.mesh == "nemo_cgrid":
+        raise ValueError(f"{head} available on the NEMO C-grid path in this version; valid: the "
+                         "module's settings that read no field, or another mesh type")
+    if facts.mesh == "healpix" and facts.healpix_geometry == "pixel":
+        raise ValueError(f"{head} available on the HEALPix pixel geometry in this version; valid: "
+                         "mesh.healpix_geometry: dual, or the module's settings that read no field")
 
 
 def _check_stream_requirement(name: str, req: FieldRequirement,
@@ -1299,12 +1374,15 @@ def _check_fields(name: str, fields, module_id: int = 0,
     """The field requirements of module ``name``: at most one masked primary field
     (``stream="primary"``, ``role="active_stage"``, ``evaluator="masked_uv"``, ``params``
     exactly ``{"floor": f}`` with ``0 < f < 1``) and, beside it, at most one ``conc_at`` on the
-    primary stream (``role="passive_step"``, ``params`` exactly ``{"volume": 0 or 1}``), and
+    primary stream (``role="passive_step"``, ``params`` exactly ``{"volume": 0 or 1}``),
+    scalars of the run's own output (``stream="primary"``, ``role="passive_step"``, no
+    evaluator, ``source_var`` set: :func:`_check_primary_passive`), and
     requirements on the run's auxiliary streams (:func:`_check_stream_requirement`).  Returns
-    ``(masked, requirements, stream_fields, thick)``: ``(var, floor)`` of the masked primary
-    field or None, the stream requirements in order, their expanded :class:`StreamField`
-    entries, and ``(var, is_volume)`` of the primary ``conc_at`` or None (the ``masked_uv``
-    beside it is checked across the run by :func:`_ice_source`).  Refuses (TypeError) an item
+    ``(masked, requirements, stream_fields, thick, primary_fields)``: ``(var, floor)`` of the
+    masked primary field or None, the stream and primary scalar requirements in order, the
+    expanded :class:`StreamField` entries of the former, ``(var, is_volume)`` of the primary
+    ``conc_at`` or None (the ``masked_uv`` beside it is checked across the run by
+    :func:`_ice_source`), and the :class:`PrimaryField` entries.  Refuses (TypeError) an item
     that is not a FieldRequirement; (ValueError) any other requirement on the primary stream, a
     second masked one or a second ``conc_at``: "modules.<name>: field requirement <repr>
     arrives in a later version of KELP"; a stream requirement the run cannot read."""
@@ -1313,6 +1391,7 @@ def _check_fields(name: str, fields, module_id: int = 0,
     thick: Optional[Tuple[str, bool]] = None
     requirements: List[FieldRequirement] = []
     stream_fields: List[StreamField] = []
+    primary_fields: List[PrimaryField] = []
     for req in fields:
         if not isinstance(req, FieldRequirement):
             raise TypeError(f"modules.{name}: required_fields must give FieldRequirement items, "
@@ -1321,12 +1400,16 @@ def _check_fields(name: str, fields, module_id: int = 0,
             if req.evaluator == _THICK_PRIMARY[2]:
                 thick = _check_primary_thick(name, req, thick)
                 continue
+            if (req.stream, req.role, req.evaluator) == _PASSIVE_PRIMARY:
+                primary_fields.append(_check_primary_passive(name, module_id, req))
+                requirements.append(req)
+                continue
             found = _check_primary(name, req, found)
             continue
         _check_stream_requirement(name, req, streams)
         requirements.append(req)
         stream_fields.extend(_expand_stream_fields(name, module_id, req))
-    return found, requirements, stream_fields, thick
+    return found, requirements, stream_fields, thick, primary_fields
 
 
 def _ice_source(names, parts) -> Optional[IceSource]:
@@ -1415,6 +1498,13 @@ def _check_stream_roles(fields: List[StreamField]) -> None:
                              "and the north component of another; valid: one component")
 
 
+def _requirement_source(req: FieldRequirement) -> str:
+    """Where a requirement's field comes from, for a message."""
+    if req.stream == "primary":
+        return f"the run's dataset (variable '{req.source_var}')"
+    return f"data.aux_streams.{req.stream}"
+
+
 def _check_module_roles(name: str, requirements: List[FieldRequirement]) -> None:
     """Within one module: two requirements of one kind (without an evaluator) give a role once,
     so ``field.<role>`` names one sample."""
@@ -1428,8 +1518,8 @@ def _check_module_roles(name: str, requirements: List[FieldRequirement]) -> None
             prev = owner.get((req.role, role))
             if prev is not None and prev != req:
                 raise ValueError(f"modules.{name}: two {req.role} requirements of the module "
-                                 f"give the role {role!r} (data.aux_streams.{prev.stream} and "
-                                 f"data.aux_streams.{req.stream}), so field.{role} would name "
+                                 f"give the role {role!r} ({_requirement_source(prev)} and "
+                                 f"{_requirement_source(req)}), so field.{role} would name "
                                  "two samples; valid: one")
             owner[(req.role, role)] = req
 
@@ -1692,7 +1782,7 @@ def resolve_modules(raw: Mapping[str, Any], facts: RunFacts) -> Optional[Resolve
                                  "trajectory output, and mode.sample_vars writes a sampled field "
                                  "of the same name; valid: a property name not in "
                                  "mode.sample_vars, or PropertySpec(..., to_write=False)")
-        masked, requirements, stream_fields, thick = _check_fields(
+        masked, requirements, stream_fields, thick, primary_fields = _check_fields(
             name, tuple(inst.required_fields()), cls.module_id, facts)
         _check_module_roles(name, requirements)
         kernels = tuple(inst.kernels())
@@ -1757,7 +1847,8 @@ def resolve_modules(raw: Mapping[str, Any], facts: RunFacts) -> Optional[Resolve
                            reasons=[r for _, r in props] + [r for _, r in initial],
                            needs_reasons=needs, kernels=kernels, masked=masked,
                            requirements=requirements, stream_fields=stream_fields,
-                           thick=thick, initial=initial, capability_name=cap_name)
+                           thick=thick, initial=initial, capability_name=cap_name,
+                           primary_fields=primary_fields)
     # 4. across modules
     masked_names = [n for n in names if parts[n]["masked"] is not None]
     if len(masked_names) > 1:
@@ -1781,6 +1872,9 @@ def resolve_modules(raw: Mapping[str, Any], facts: RunFacts) -> Optional[Resolve
         facts, names, capability_names={n: parts[n]["capability_name"] for n in names})
     if primary_mask is not None:
         _check_primary_mask_facts(primary_mask, facts)
+    # the once-per-step samples of the run's own output
+    primary_fields = tuple(f for n in order for f in parts[n]["primary_fields"])
+    _check_primary_passive_facts(primary_fields, facts)
     _check_post_step_2d(names, parts, facts)
     # the streams of data.aux_streams the modules read (a stream read by none refused)
     _check_stream_use(all_fields, facts)
@@ -1827,7 +1921,10 @@ def resolve_modules(raw: Mapping[str, Any], facts: RunFacts) -> Optional[Resolve
                            needs_reasons=needs_reasons, primary_mask=primary_mask,
                            stream_fields=stream_fields, velocity_writers=velocity_writers,
                            restart_free=restart_free, frozen_backward=frozen_backward,
-                           ice_source=ice_source, lock_writer=lock_writer, initial=initial)
+                           ice_source=ice_source, lock_writer=lock_writer, initial=initial,
+                           primary_fields=primary_fields,
+                           primary_scalars=tuple(dict.fromkeys(f.source_var
+                                                               for f in primary_fields)))
 
 
 def resolve_config(config) -> Optional[ResolvedModules]:

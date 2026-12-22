@@ -333,6 +333,10 @@ def trajectory_key(compat: Mapping[str, Any]) -> str:
     - ``resolved`` without ``sample_interp`` and without ``kelp_version``;
     - ``data_stat`` without ``data.ncinput_scalars`` under the same dry-mask
       condition;
+    - where ``resolved`` holds ``primary_scalars`` (modules that sample
+      scalars of the run's own output, whose values may act on the
+      particles), ``sample_interp`` (both) and ``data.ncinput_scalars``
+      (both) are kept;
     - ``modules`` as it is, only when the record holds it (a run with a
       non-empty ``modules:`` section), so the key of a run without modules
       is the one of earlier versions.
@@ -364,16 +368,18 @@ def trajectory_key(compat: Mapping[str, Any]) -> str:
     if isinstance(mode_d, dict):
         mode_d.pop("sample_vars", None)
 
+    samples_primary = bool(isinstance(resolved, dict) and resolved.get("primary_scalars"))
     num_d = run.get("numerics")
     uses_dry_mask = False
     if isinstance(num_d, dict):
-        num_d.pop("sample_interp", None)
+        if not samples_primary:
+            num_d.pop("sample_interp", None)
         beach = num_d.get("beaching")
         uses_dry_mask = bool(
             isinstance(beach, dict) and beach.get("enabled") and beach.get("dry_mask_var")
         )
 
-    if not uses_dry_mask:
+    if not (uses_dry_mask or samples_primary):
         data_d = run.get("data")
         if isinstance(data_d, dict):
             data_d.pop("ncinput_scalars", None)
@@ -381,7 +387,8 @@ def trajectory_key(compat: Mapping[str, Any]) -> str:
             data_stat.pop("data.ncinput_scalars", None)
 
     if isinstance(resolved, dict):
-        resolved.pop("sample_interp", None)
+        if not samples_primary:
+            resolved.pop("sample_interp", None)
         resolved.pop("kelp_version", None)
 
     payload = {"run": run, "resolved": resolved, "data_stat": data_stat}

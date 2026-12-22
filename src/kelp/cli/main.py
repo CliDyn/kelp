@@ -223,7 +223,7 @@ def _needs_preflight_lines(resolved, diffusion) -> bool:
     ``numerics.diffusion.az_dt_sub_max`` or ``az_guard_f`` set (checked, or
     without effect), or a module with its own ``preflight`` or
     ``attributes``; or a masked primary field (pure ice: the data checks of
-    its preflight)."""
+    its preflight); or a scalar of the run's own output read once per step."""
     from ..engine.preflight import _kick_runs
     from ..engine.registry import column_active
 
@@ -234,7 +234,7 @@ def _needs_preflight_lines(resolved, diffusion) -> bool:
             or "update_state" in hooks or "post_resolve" in hooks
             or "velocity_lock" in hooks):
         return True
-    if getattr(resolved, "stream_fields", ()):
+    if getattr(resolved, "stream_fields", ()) or getattr(resolved, "primary_fields", ()):
         return True
     if column_active(resolved) and (
             "vertical_velocity" in hooks or _kick_runs(diffusion)
@@ -284,12 +284,13 @@ def _stream_lines(config, mesh, resolved, ds):
     return stream_field_infos(plans)
 
 
-def _module_lines(config, reader, mesh, ds):
+def _module_lines(config, reader, mesh, ds, primary_units=None):
     """The ``Modules:`` block of ``kelp info`` and the preflight lines of the
     run's modules, one by one (the resolution's lines come before a refusal
     of the preflight); without a known step the preflight lines are the one
     line ``preflight: needs numerics.dt``.  No folder is created, no driver
-    written.
+    written.  ``primary_units``: the units of the scalars of the run's own
+    output the modules read (``engine.preflight.primary_units``).
 
     Raises
     ------
@@ -402,7 +403,8 @@ def _module_lines(config, reader, mesh, ds):
             t_first=t_first, t_last=t_last, n_particles=n_particles,
             particle_offset=int(offset or 0),
             release_step=(None if release_step is None else np.asarray(release_step)),
-            seed_path=path, first_record=first_record, stream_fields=stream_fields)
+            seed_path=path, first_record=first_record, stream_fields=stream_fields,
+            primary_units=primary_units)
 
     if n_steps is not None:
         times, start_idx, sim_time_start, n_clock = run_clock_start(config, ds, dt=dt)
@@ -753,8 +755,9 @@ def _cmd_info(args: argparse.Namespace) -> int:
         return 1
     # the physics modules resolved before the mesh is read (and again for the
     # Modules: block): a pure-ice run (a masked primary field) opens its
-    # concentration with the dataset
-    extra_vars = ()
+    # concentration with the dataset, and scalars of the run's own output the
+    # modules read once per step are opened with it too
+    extra_vars = passive_vars = ()
     if config.modules:
         try:
             from ..engine.registry import resolve_config
@@ -762,6 +765,7 @@ def _cmd_info(args: argparse.Namespace) -> int:
         except ValueError as exc:
             print(f"error: modules: {exc}", file=sys.stderr)
             return 1
+        passive_vars = resolved.primary_scalars
         if resolved.primary_mask is not None:
             extra_vars = (str(resolved.primary_mask[1]),)
             # the thickness or volume of a pure-ice run's conc_at requirement
@@ -815,7 +819,8 @@ def _cmd_info(args: argparse.Namespace) -> int:
         # the levels and the open_dataset keywords of a run (the max_levels
         # cut, separate v/w/eta paths, the var_az diffusion block, the stamp
         # options, the beaching dry mask): one helper with run_tracking
-        ds = _open_run_dataset(reader, mesh, config, extra_vars=extra_vars)
+        ds = _open_run_dataset(reader, mesh, config, extra_vars=extra_vars,
+                               **({"passive_vars": passive_vars} if passive_vars else {}))
     except Exception as exc:
         print(f"error: could not open dataset {config.data.ncinput!r}: {exc}",
               file=sys.stderr)
@@ -836,7 +841,8 @@ def _cmd_info(args: argparse.Namespace) -> int:
             from ..readers.healpix import describe_stores
             for line in describe_stores(ds, mesh, config.mode,
                                         config.data.ncinput,
-                                        _scalar_names(config, extra=extra_vars)):
+                                        _scalar_names(config, extra=extra_vars,
+                                                      passive=passive_vars)):
                 print(line)
         if "time" in ds.dims:
             n_time = ds.sizes["time"]
@@ -880,7 +886,12 @@ def _cmd_info(args: argparse.Namespace) -> int:
         # run makes it; a refusal is one line, exit 1
         if config.modules:
             try:
-                for line in _module_lines(config, reader, mesh, ds):
+                units = {}
+                if passive_vars:
+                    # refused here as the run refuses it, before the modules' preflight
+                    from ..engine.preflight import primary_units
+                    units = {"primary_units": primary_units(resolved, ds)}
+                for line in _module_lines(config, reader, mesh, ds, **units):
                     print(line)
             except ValueError as exc:
                 # a stream's refusal names its stream (data.aux_streams.<name>: ...)

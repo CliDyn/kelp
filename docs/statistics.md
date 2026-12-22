@@ -1,8 +1,8 @@
 # KELP in-run statistics
 
-> **Covers:** statistics computed inside a tracking run (the `statistics:` section) — what each item counts and for which particles, endpoint sampling, fixed-point quantities and sums, static gridded fields and velocity references, level-set crossings with holds (the instants of a hold row, sums of the property changes of the confirmed events, the home rule `hold: home`), intervals on one side of a level by duration and largest offset passed (`field_excursions`), the derived scalar sigma2 of TEOS-10 (`statistics.derived`), per-step change sums (`delta_<name>`), closing every open interval inside a run through `time.max_age_days`, labelled-region entries/exits/stays (`regions`), fixed-point moments at listed ages (`age_moments`), particle groups and two-pass runs (`groups`, `by: group`), the particle budget by status (`budget`), per-particle path records (`along_path`: path length, extrema, exposure with decay, surface and mixed-layer contact), positions at ages with the seed lattice and the FTLE, the end record of every particle, hash classes (`classes`, `by: class`) and the class spread, particle pairs and their separation (`pairs`, `pair_separation`: separations at listed ages, relative dispersion and the finite-size Lyapunov exponent), signed transports through the faces of a lon-lat grid (`face_transports`) with the divergence and the barotropic and overturning streamfunctions after the run, the first line a particle reaches (`first_of_set`), the velocity a configured run reads (`sample_velocity`, `FlowSampler`), seeds weighted by their share of a section transport (`utils/seed_by_transport.py`), the hash sample of the trajectories, properties on event rows, particle weights, the clock, grids, labels, lines and horizons, the statistics store (formats 1 and 2) and its generations, checkpoints and chains, bounded-memory merges, reading and post-run analysis helpers, memory and cost, and the limits.
+> **Covers:** statistics computed inside a tracking run (the `statistics:` section) — what each item counts and for which particles, endpoint sampling, fixed-point quantities and sums, static gridded fields and velocity references, level-set crossings with holds (the instants of a hold row, sums of the property changes of the confirmed events, the home rule `hold: home`), intervals on one side of a level by duration and largest offset passed (`field_excursions`), the derived scalar sigma2 of TEOS-10 (`statistics.derived`), per-step change sums (`delta_<name>`), closing every open interval inside a run through `time.max_age_days`, labelled-region entries/exits/stays (`regions`), fixed-point moments at listed ages (`age_moments`), particle groups and two-pass runs (`groups`, `by: group`), the particle budget by status (`budget`), per-particle path records (`along_path`: path length, extrema, exposure with decay, surface and mixed-layer contact), positions at ages with the seed lattice and the FTLE, the end record of every particle, hash classes (`classes`, `by: class`) and the class spread, particle pairs and their separation (`pairs`, `pair_separation`: separations at listed ages, relative dispersion and the finite-size Lyapunov exponent), signed transports through the faces of a lon-lat grid (`face_transports`) with the divergence and the barotropic and overturning streamfunctions after the run, the first line a particle reaches (`first_of_set`), the velocity a configured run reads (`sample_velocity`, `FlowSampler`), seeds weighted by their share of a section transport (`utils/seed_by_transport.py`), the hash sample of the trajectories, properties on event rows, static and dynamic particle weights (`statistics.weights`), the clock, grids, labels, lines and horizons, the statistics store (formats 1 and 2) and its generations, checkpoints and chains, bounded-memory merges, reading and post-run analysis helpers, memory and cost, and the limits.
 > **Does not cover:** every key with its form and default (see `configuration.md` §7); reading the trajectory file itself (see `io_and_time.md` §5 and the `kelp-analysis` skill); the developer notes of the package (see [dev/statistics.md](dev/statistics.md)).
-> **Code:** `src/kelp/statistics/collection.py:StatisticsSet`, `src/kelp/statistics/base.py:Statistic`, `src/kelp/statistics/store.py:StatisticsStore`, `src/kelp/statistics/merge.py:concat_statistics`, `src/kelp/statistics/read.py:open_statistics`, `src/kelp/statistics/sampler.py:EndpointSampler`, `src/kelp/statistics/sums.py:Sums`, `src/kelp/statistics/field_events.py:FieldEvents`, `src/kelp/statistics/excursions.py:FieldExcursions`, `src/kelp/statistics/eos.py:sigma2_teos10`, `src/kelp/statistics/regions.py:Regions`, `src/kelp/statistics/age_moments.py:AgeMoments`, `src/kelp/statistics/groups.py:load_groups`, `src/kelp/statistics/budget.py:Budget`, `src/kelp/statistics/along_path.py:AlongPath`, `src/kelp/statistics/records.py:SetRecords`, `src/kelp/statistics/pairs.py:resolve_pairs`, `src/kelp/statistics/pair_separation.py:PairSeparation`, `src/kelp/statistics/face_transports.py:FaceTransports`, `src/kelp/statistics/analysis.py:face_divergence`, `src/kelp/statistics/velocity.py:FlowSampler`, `src/kelp/statistics/seeding.py:seeds_by_transport`, `src/kelp/statistics/analysis.py:compare_statistics` (authoritative implementation).
+> **Code:** `src/kelp/statistics/collection.py:StatisticsSet`, `src/kelp/statistics/base.py:Statistic`, `src/kelp/statistics/store.py:StatisticsStore`, `src/kelp/statistics/merge.py:concat_statistics`, `src/kelp/statistics/read.py:open_statistics`, `src/kelp/statistics/sampler.py:EndpointSampler`, `src/kelp/statistics/sums.py:Sums`, `src/kelp/statistics/field_events.py:FieldEvents`, `src/kelp/statistics/excursions.py:FieldExcursions`, `src/kelp/statistics/eos.py:sigma2_teos10`, `src/kelp/statistics/regions.py:Regions`, `src/kelp/statistics/age_moments.py:AgeMoments`, `src/kelp/statistics/groups.py:load_groups`, `src/kelp/statistics/budget.py:Budget`, `src/kelp/statistics/along_path.py:AlongPath`, `src/kelp/statistics/records.py:SetRecords`, `src/kelp/statistics/weights.py:resolve_weights`, `src/kelp/statistics/weights.py:DynamicWeights`, `src/kelp/statistics/weights.py:check_start_values`, `src/kelp/statistics/weights_kernel.py:quantise_dynamic`, `src/kelp/statistics/pairs.py:resolve_pairs`, `src/kelp/statistics/pair_separation.py:PairSeparation`, `src/kelp/statistics/face_transports.py:FaceTransports`, `src/kelp/statistics/analysis.py:face_divergence`, `src/kelp/statistics/velocity.py:FlowSampler`, `src/kelp/statistics/seeding.py:seeds_by_transport`, `src/kelp/statistics/analysis.py:compare_statistics` (authoritative implementation).
 > **Verified at:** see `docs/doc_map.yaml` (stamped via check_doc_sync --bless).
 
 A Lagrangian experiment is usually analysed after the run: the tracker writes
@@ -985,6 +985,77 @@ weights exactly, in fixed point.
   skill reads the column on every leg and passes it to `build_statistics_set(...,
   particle_weights=...)`. A run with several realizations forms the integer weights
   once and shares one read-only array between them.
+
+**Dynamic particle weights (`statistics.weights.property` and `max`).** When a
+particle's mass or individual count changes during the run — such as
+`bgc_n` from `modules.bgc_traits` (`bgc_traits.md`) — configure
+`statistics.weights: {property: <name>, quantum: q, max: M, units: text}`:
+
+- **Configuration and resolution.** `property` must name a `float64` property
+  of scope `record` with `restart=True` declared by an active module of the
+  run; a run without modules or naming another dtype, scope, or `restart=False`
+  property is refused at load, in `kelp info`, and before any output. `max` is
+  required with `property` and refused without it (static weights are bounded
+  by the seed file's own values). `max` must be finite, `max >= quantum`, and
+  `rint(max / quantum) < 2⁵³` (an overflow in `max / quantum` is also refused).
+  A dynamic weight does not require a fifth seed column for the statistics (a
+  module property declaring `initial_from="seed_weight"`, such as `bgc_n`, uses
+  the fifth column when present and falls back to its initial value otherwise).
+- **The weight at each step.** Once per step, before any item updates, the set
+  reads the property from the **post-step state** (`state.extras[property]`,
+  after status resolution and `post_resolve`) for every particle slot and
+  quantises `q_p = int64(rint(w_p / quantum))` (half to even) in place into
+  `RunContext.weight_q`. Because `rint(max / quantum) < 2⁵³`, every accepted
+  value's quotient rounds to an exact float64 integer and casts to int64
+  without loss, depending only on the bits of `w_p` and `quantum`: thread
+  counts, shards, and restarts produce identical integers. Signed values and
+  `q_p = 0` (for example after exponential decay underflows to `+0.0`) are
+  accepted on the dynamic path (the static "non-zero weights round to 0"
+  refusal does not apply).
+- **Bounds and overflow check.** Start values — the seed weight column when the
+  property declares `initial_from="seed_weight"` and the file has one, else the
+  property's `initial`, or the restart array on resume — are checked finite and
+  `|w_p| <= max` before any output and in `kelp info`. During the run, any
+  non-finite value or `|w_p| > max` stops the run at that step with a
+  `ValueError` naming the smallest failing global particle index (independent
+  of thread count), the failing value, the step, and the number of failing
+  particles when more than one; earlier checkpoints stay valid.
+- **Headroom term.** The int64 overflow check (§11) uses
+  `wt = max(1, int(rint(max / quantum)))` from the configuration — never from
+  the current or initial values — so every shard, leg, job, and `kelp info`
+  check computes the same headroom bound. For example, with `10⁷` particles
+  over `8760` hourly steps and `max = 10⁶` individuals: a weighted `budget`
+  allows `wt <= 105 289 635` (so `quantum >= 0.0095`), whereas a weighted
+  `sums` item on `z` (default `z` quantum `2 m`, `max = 12 000 m`,
+  `i_max = 6000`) allows `wt <= 17 548` (so `quantum >= 57`, or `50` with a
+  `20 m` depth quantum).
+- **Which items accept a dynamic weight.** `counts`, `failures`, `snapshots`,
+  `budget`, `crossings` (including `first_of_set` and `log`),
+  `horizon_crossings`, `face_transports`, `sums`, and `age_moments` (when no
+  module statuses 6–8 are declared) accept `weighted: true` and book each
+  particle's step-end `q_p`. The three interval items **`regions`,
+  `field_events`, and `field_excursions`** refuse `weighted: true` with a
+  dynamic weight, because an interval booked at its end has no single weight
+  when the weight changes along the interval.
+- **Attributes, printed summary, and float32 precision.** Weighted items of a
+  dynamic run carry `weight_property` and `weight_max` beside `weight_quantum`
+  and `weight_units`. The run summary and `kelp info` print
+  `weights: property <name>, quantum <q> <units>, max <M> (<wt> quanta per
+  particle); taken every step from the particle; a value beyond max stops the
+  run` (and `kelp info` adds a `start values:` line). Under
+  `numerics.output_float32: true`, trajectory records store float module
+  properties in float32, whereas the statistics always quantise from the
+  float64 state: a float32 trajectory record of `bgc_n` (or another weights
+  property) is not the exact weight summed in the statistics store.
+- **Compatibility record, resumes, and merges.** For a dynamic weight, the
+  `weights` section of the compatibility record holds only the static fields
+  `{property, quantum, max, units, particles}` (no live `sum_q` or `sha256`),
+  so resumed legs stay compatible as weights change (§7.3). `shards` and `jobs`
+  merges compare `quantum`, `units`, `property`, and `max` — refusing to mix a
+  static store with a dynamic store or two dynamic stores with different
+  `property` or `max` — and sum `particles` in the merged record (§8).
+  `compare_statistics` (§9) compares `property` alongside `quantum` and
+  `units`, and ignores `max`.
 
 ### 6.3 Endpoint samples, quantities and row properties
 
@@ -2125,23 +2196,27 @@ five global attributes to the NetCDF file:
 - `trajectory_key`: SHA-256 of the trajectory-determining compatibility fields
   common to every job of an experiment — the `run` section without the per-job
   time window keys (`start_time_idx`, `start_date`, `n_steps`, `end_time_idx`,
-  `duration_days`, `n_pulses`, `pulse_interval`), without `mode.sample_vars`
-  and `numerics.sample_interp`, and without `data.ncinput_scalars` **unless**
-  `numerics.beaching.enabled` is true with `numerics.beaching.dry_mask_var` set
-  (the dry mask is the one scalar that affects stepping); `resolved` without
-  `sample_interp` and `kelp_version`; `data_stat` without
-  `data.ncinput_scalars` under the same dry-mask rule; and `modules` as it is
-  when the run has a non-empty `modules:` section (omitted without modules so
-  runs without modules keep their key).
+  `duration_days`, `n_pulses`, `pulse_interval`), without `mode.sample_vars`,
+  without `numerics.sample_interp` **unless** a module samples a scalar of the
+  run's own output (`resolved.primary_scalars` present), and without
+  `data.ncinput_scalars` **unless** `numerics.beaching.enabled` is true with
+  `numerics.beaching.dry_mask_var` set or a module samples a primary scalar;
+  `resolved` without `kelp_version` (and without `sample_interp` unless
+  `primary_scalars` is present); `data_stat` without `data.ncinput_scalars`
+  under the same dry-mask / primary-scalar rule; and `modules` as it is when
+  the run has a non-empty `modules:` section (omitted without modules so runs
+  without modules keep their key).
 - `kelp_version`: the KELP version that wrote the pass-1 store.
 - `jobs`: JSON list of per-job entries `{job, n_particles, t_g0_hex}` plus
   `release_fingerprint` (on format-2 stores: SHA-256 of the job's geographic
   release `lon`, `lat`, `z` and `release_time` as little-endian float64 arrays
   in global particle order; when the run's physics modules read seed-file
-  columns at release, such as buoyancy's `w_sink: {source: seed_column,
-  column: 7}`, the values of those columns follow, each with its column
-  number, so a second pass with other values in them is refused; a run that
-  reads none keeps the fingerprint of the release alone). A legs merge keeps
+  columns at release — such as buoyancy's `w_sink: {source: seed_column,
+  column: 7}`, or the fifth seed column when a module property declares
+  `initial_from="seed_weight"` such as `bgc_traits`'s `bgc_n` — the values of
+  those columns follow, each with its column number, so a second pass with
+  other values in them is refused; a run that reads none keeps the fingerprint
+  of the release alone). A legs merge keeps
   the job's fingerprint, a jobs merge keeps each job's own in its entry, and a
   shards merge carries none (a shard's fingerprint covers its own particles
   only), so a second pass over the whole job is checked against the
@@ -3537,11 +3612,13 @@ driver of the `kelp-experiment` skill does this). A resume without the
   is refused naming `statistics.derived.<name>.ts_convention`), `provenance`
   (the SHA-256 of every statistics input, including `fields`, `references` and
   `groups`) and, only in a run with `statistics.weights`, a sixth section
-  `weights` (the quantum, the units, the particle count, the exact sum `Σ q_p`
-  and the SHA-256 of the `q_p` bytes, §6.2). A resume whose weight column
-  differs — other values, or the same values in another order — is therefore
-  refused (`weights.sha256 differs`), although `data.inicloud` itself is not
-  compared;
+  `weights` — for static weights, the quantum, the units, the particle count,
+  the exact sum `Σ q_p` and the SHA-256 of the `q_p` bytes (so a resume whose
+  weight column differs is refused with `weights.sha256 differs`, although
+  `data.inicloud` itself is not compared); for dynamic weights
+  (`statistics.weights.property`), the static fields `property`, `quantum`,
+  `max`, `units` and `particles` only (no live sum or digest, so a resumed leg
+  with decayed weights stays compatible, §6.2);
 - `job`, `realization`, the particle range and the planned steps must be equal —
   the planned length of the run (`time.n_steps`) may not change;
 - so the input files must be the same, unchanged files, and the kelp version the
@@ -3627,9 +3704,9 @@ field.
 
 | Kind | Inputs | Compared between the inputs | Validated on their own |
 |---|---|---|---|
-| `shards` | the particle shards of one run | every section of the compatibility record (of the `weights` section only the quantum and the units, of the `pairs` section only `max_cluster`; `statistics.derived.<name>.ts_convention` when `teos10` with `derived`), `job`, `realization`, the clock, the covered steps (equal) | particle ranges disjoint, together the expected range: the stores' own `expected_particles`, `--expected-particles N` (counted from the smallest particle offset of the inputs) or `--manifest shards_meta.npz`, every source given agreeing; a missing shard is refused |
+| `shards` | the particle shards of one run | every section of the compatibility record (of the `weights` section `quantum`, `units`, `property` and `max`, of the `pairs` section only `max_cluster`; `statistics.derived.<name>.ts_convention` when `teos10` with `derived`), `job`, `realization`, the clock, the covered steps (equal) | particle ranges disjoint, together the expected range: the stores' own `expected_particles`, `--expected-particles N` (counted from the smallest particle offset of the inputs) or `--manifest shards_meta.npz`, every source given agreeing; a missing shard is refused |
 | `legs` | the consecutive legs of one particle set | every section of the compatibility record (`statistics.derived.<name>.ts_convention` when `teos10` with `derived`), the `weights` and `pairs` sections whole, `job`, `realization`, the particle range, the clock | every leg but the last read through its complete generation that ends at the step before the next leg starts; each later leg resumed from exactly that store and generation; gaps, overlaps, an input given twice and two legs that start at the same step are refused |
-| `jobs` | independent runs of one experiment | every section of the compatibility record (`statistics.derived.<name>.ts_convention` when `teos10` with `derived`) without the time window (`start_time_idx`, `start_date`, `n_steps`, `end_time_idx`, `duration_days`, `n_pulses`, `pulse_interval`, `release_dates`; `time.max_age_days` may differ when every job sets it, and a job with it next to one without it is refused naming `run.time.max_age_days`) and, of the `weights` section, only the quantum and the units (of the `pairs` section only `max_cluster`); `realization`, `dt`, direction, time units and calendar | distinct `statistics.job` keys; a calendar axis in every job; whole-second `t_g0` and `dt`; every job a whole, non-negative number of steps after the first job in run order; equal sampling phases (`every_steps`), equal fixed-window origins, equal follow-up cutoffs; release-time cohort bins without `origin` only when every job has the same `t_g0` |
+| `jobs` | independent runs of one experiment | every section of the compatibility record (`statistics.derived.<name>.ts_convention` when `teos10` with `derived`) without the time window (`start_time_idx`, `start_date`, `n_steps`, `end_time_idx`, `duration_days`, `n_pulses`, `pulse_interval`, `release_dates`; `time.max_age_days` may differ when every job sets it, and a job with it next to one without it is refused naming `run.time.max_age_days`) and, of the `weights` section, `quantum`, `units`, `property` and `max` (of the `pairs` section only `max_cluster`); `realization`, `dt`, direction, time units and calendar | distinct `statistics.job` keys; a calendar axis in every job; whole-second `t_g0` and `dt`; every job a whole, non-negative number of steps after the first job in run order; equal sampling phases (`every_steps`), equal fixed-window origins, equal follow-up cutoffs; release-time cohort bins without `origin` only when every job has the same `t_g0` |
 
 What the claims mean:
 
@@ -3652,17 +3729,20 @@ What the claims mean:
   does not cover).
 - **weights** (only for stores of runs with `statistics.weights`, §6.2): the weight
   twins are dense arrays and are added like the counts. A `legs` merge compares the
-  whole `weights` record of the compatibility record (the same particles carry the
-  same weights in every leg) and keeps it. A `shards` or `jobs` merge compares only
-  the quantum and the units, and writes a merged record: the particle counts and
-  the sums `Σ q_p` of the inputs added as exact integers; for `shards` the digest
-  becomes the SHA-256 of the inputs' `[particle_offset, particle_count, digest]`
-  triples in particle order (so a later `legs` merge of shard-merged stores still
-  compares every shard's weights); for `jobs` the digest is empty (`null`), since a
-  jobs merge is the last. The shards digest depends on how the shards are grouped:
-  merging four shards at once gives another digest than merging two pairs and then
-  the two results, and a `legs` merge of two leg results grouped differently is
-  refused on `weights.sha256`. Merge the shards of every leg the same way.
+  whole `weights` record of the compatibility record and keeps it. A `shards` or
+  `jobs` merge compares `quantum`, `units`, `property` and `max` (refusing to mix
+  a static store with a dynamic store, or two dynamic stores with differing
+  `property` or `max`). For static weights, the merged record sums `particles` and
+  `sum_q` as exact integers; for `shards` the digest becomes the SHA-256 of the
+  inputs' `[particle_offset, particle_count, digest]` triples in particle order
+  (so a later `legs` merge of shard-merged stores still compares every shard's
+  weights); for `jobs` the digest is empty (`null`), since a jobs merge is the
+  last. For dynamic weights, the merged record keeps `property`, `quantum`, `max`
+  and `units` and sums `particles` (no `sum_q` and no digest). For static weights,
+  the shards digest depends on how the shards are grouped: merging four shards at
+  once gives another digest than merging two pairs and then the two results, and a
+  `legs` merge of two leg results grouped differently is refused on
+  `weights.sha256`. Merge the shards of every leg the same way.
 - **pairs** (only for stores of runs with `statistics.pairs`, §6.14): the `pairs`
   section of the compatibility record merges as the `weights` section does — a
   `legs` merge compares it whole; a `shards` or `jobs` merge compares only
@@ -4053,7 +4133,10 @@ censoring, denominators and exact fixed-point quanta:
 - `compare_statistics(paths, names=None, *, items=None)` — compares stores from
   different runs (for example, forcing variants) bin for bin: verifies that the
   statistics definitions (`items`, `grids`, `labels`, `depth_bins`, `age_bins`,
-  `windows`, `cohorts`, `weights` quantum/units, `pairs` `max_cluster` (not the
+  `windows`, `cohorts`, `weights` `quantum`, `units` and `property` — ignoring
+  `max`, like `headroom`, so a static store and a dynamic store or two dynamic
+  stores with different properties are refused, while stores differing only in
+  `max` compare — `pairs` `max_cluster` (not the
   cluster column), `quantities`, `beyond_max`, `fields`, `references`, `classes`
   count and seed) and the SHA-256 provenance of their input files agree,
   while ignoring `output_path`, `max_memory_gb`, `trajectories`, `job`,
@@ -4323,11 +4406,16 @@ ages of `snapshots` and `age_moments` items (including `age_bins` upper edges on
 `age_moments`) are checked only against a `numerics.dt` set in the
 configuration, and a configured `dt` that is not a finite number > 0 is refused;
 with a `dt` detected from the time axis the item line ends with "ages:
-whole-step check known at run start", and the run checks them. With
-`statistics.weights`, `kelp info` reads the seed file's fifth column as the run
-does (tiled by `time.n_pulses`), refuses what the run would refuse, and prints
-the run's `weights:` line (§6.2); without a seed file it prints the quantum and
-the units and says that the weight column is known at run start. With
+whole-step check known at run start", and the run checks them. With static `statistics.weights`, `kelp info` reads the seed file's fifth column as
+the run does (tiled by `time.n_pulses`), refuses what the run would refuse, and
+prints the run's `weights:` line (§6.2); without a seed file it prints the quantum
+and the units and says that the weight column is known at run start. With dynamic
+`statistics.weights` (`property` and `max`), `kelp info` validates the property
+against the run's modules, checks the headroom using
+`max(1, rint(max / quantum))` without requiring a fifth seed column, checks the
+start values (the optional fifth seed column when the property declares
+`initial_from="seed_weight"`, else the property's `initial`) against `max`, and
+prints the dynamic `weights:` and `start values:` lines (§6.2). With
 `statistics.pairs` it reads the sixth column of the seed file in the same way,
 makes the cluster refusals and the shard rule of §6.14, and prints `pairs: N pairs
 in C clusters (max_cluster m)`; without a seed file it prints `max_cluster` and says

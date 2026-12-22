@@ -24,7 +24,7 @@ The topic documentation for users is one level up, in `docs/` (entry point
 | [config.md](config.md) | `core/config.py`; also the grid-hash cell rule and the exact nearest-node guard (internals of `core/mesh.py` and the fused kernels) and `core/shared_fields.py` |
 | [mesh.md](mesh.md) | `core/geometry.py`, `core/mesh.py` |
 | [core.md](core.md) | `core/particles.py`, `core/properties.py`, `core/release.py`, `core/particles_gen.py`, `core/io.py`, `core/rotation.py` |
-| [engine.md](engine.md) | `engine/status.py`, `engine/registry.py`, `engine/resources.py`, `engine/capabilities.py`, `engine/solar_time.py`, `engine/preflight.py`, `engine/column.py`, `engine/streams.py`, `engine/units.py`, `engine/velocity_terms.py`, `engine/primary_ice.py`, `api/` (`__init__.py`, `ids.py`, `specs.py`, `preflight.py`, `module.py`), `modules/buoyancy.py`, `modules/dvm.py`, `modules/sea_ice.py`, `modules/windage.py`, `modules/stokes.py` |
+| [engine.md](engine.md) | `engine/status.py`, `engine/registry.py`, `engine/resources.py`, `engine/capabilities.py`, `engine/solar_time.py`, `engine/preflight.py`, `engine/column.py`, `engine/streams.py`, `engine/units.py`, `engine/velocity_terms.py`, `engine/primary_ice.py`, `api/` (`__init__.py`, `ids.py`, `specs.py`, `preflight.py`, `module.py`), `modules/buoyancy.py`, `modules/dvm.py`, `modules/sea_ice.py`, `modules/windage.py`, `modules/stokes.py`, `modules/bgc_traits.py` |
 | [backends.md](backends.md) | `api/ops.py`, `backends/numba/ops_numba.py`, `backends/numba/fingerprint.py`, `backends/numba/driver_gen.py`, `backends/numba/hook_drivers.py`, `backends/numba/rk_driver.py` |
 | [writers.md](writers.md) | `writers.py` |
 | [numerics.md](numerics.md) | `numerics/interpolate.py`, `numerics/vertical_uv.py`, `numerics/vertical.py`, `numerics/vertical_sigma.py`, `numerics/rng.py`, `numerics/diffusion.py`, `numerics/beaching.py`, `numerics/sampling.py`, `numerics/stream_sampling.py`, `numerics/nemo_cgrid.py`, `numerics/ice_drift.py` (masked interpolation, end-of-step evaluation), `w_reconstruct.py`, `w_reconstruct_healpix.py` |
@@ -53,7 +53,7 @@ Paths are below `src/kelp/`.
   standard library, NumPy, and those core/rng sources (`numerics.rng` loads
   Numba when installed). Notes: [engine.md](engine.md).
 - **`api/ids.py`** — read-only `BUILTIN_MODULE_IDS` mapping built-in module
-  names to permanent 16-bit module ids (`{"buoyancy": 32, "dvm": 33, "sea_ice": 34, "windage": 35, "stokes": 36}`);
+  names to permanent 16-bit module ids (`{"buoyancy": 32, "dvm": 33, "sea_ice": 34, "windage": 35, "stokes": 36, "bgc_traits": 38}`);
   standard library only. Notes: [engine.md](engine.md).
 - **`api/specs.py`** — plain frozen data types (`FieldRequirement`,
   `KernelSpec` with `needs_geo_pos: bool = False`, `write_when: Tuple[Tuple[str, str], ...] = ()`, and `statuses=("ALIVE",)`, `Resources`, `RunShape(vertical, sigma_layer=None, sigma_mean=False)`),
@@ -243,7 +243,7 @@ Paths are below `src/kelp/`.
   [../architecture.md](../architecture.md)). Imports only the standard library
   and `core/config.py:resolve_composition`. Notes: [engine.md](engine.md).
 - **`engine/registry.py`** — built-in module table (`BUILTIN_MODULES`:
-  `buoyancy`, `dvm`, `sea_ice`, `windage`, `stokes`, lazy import via `_load_builtin`), runtime registration
+  `buoyancy`, `dvm`, `sea_ice`, `windage`, `stokes`, `bgc_traits`, lazy import via `_load_builtin`), runtime registration
   (`register_module`, `known_modules`; reserves `"column"` and `"column_*"`),
   per-run shape application (`_apply_for_run`, `_canonical_text`: calls optional
   `for_run(RunShape)` right after parsing and canonical config, requiring the
@@ -464,6 +464,20 @@ Paths are below `src/kelp/`.
   in `mode: pure`, allowed with `mode: two_state` (discarded while locked). Notes: [engine.md](engine.md);
   user guide [../surface_drift.md](../surface_drift.md),
   [../configuration.md](../configuration.md) §8.5.
+- **`modules/bgc_traits.py`** — built-in physics module (`BgcTraits`, id `38`,
+  version `"1"`): super-individual weight `bgc_n` (`initial_from="seed_weight"`,
+  written per record) decaying exponentially on `ALIVE` particles via
+  `update_state` (`N <- N * exp(-m * dt)`), with `constant` (`m0`), `drawn`
+  (log-normal `bgc_m0` once at release), or `field` (`rate_var` / `rate_stream`
+  with `rate_units: s-1 | d-1`) mortality, optional Q10 temperature scaling
+  (`temp_var` / `temp_stream`, kelvin or Celsius `units` checked in preflight),
+  per-trajectory `bgc_invalid_rate_steps` (`int32`) in sampled modes, optional
+  `retire_below` proposing `(RETIRED, MORTALITY)` in `post_step` on `status0 ==
+  ALIVE`, and `BackwardPolicy.FREEZE_STATE` (refused backward with
+  `retire_below`). Pairs with dynamic statistics weights
+  (`statistics.weights.property: bgc_n`). Notes: [engine.md](engine.md); user
+  guide [../bgc_traits.md](../bgc_traits.md),
+  [../configuration.md](../configuration.md) §8.6.
 
 ### numerics/
 
@@ -539,9 +553,11 @@ Paths are below `src/kelp/`.
   latitude-longitude auxiliary stream (`latlon_locate`, `latlon_value`,
   `sample_latlon`): search, wrap cell, closed ends, no value at a non-finite
   corner; the vector frames of streams (`sample_latlon_vector` rotates in the
-  sampler, `rotate_record_vectors` rotates mesh-stream records once at load).
+  sampler, `rotate_record_vectors` rotates mesh-stream records once at load);
+  and once-per-step primary passive scalar sampling (`sample_primary`) from the
+  step-start velocity payload.
   Trap: a mesh-stream record must be rotated exactly once, with the factors of
-  the nodes' geographic coordinates. Notes: [numerics.md](numerics.md).
+  the nodes' geographic coordinates. Notes: [numerics.md](numerics.md), [engine.md](engine.md).
 - **`numerics/integrators.py`** — Euler, RK2, RK4, RK45: fused Numba kernels and
   unfused paths, failure handling (`OUTSIDE` + `failure_reason`), diffusion
   composition, time-aware stages. `step(...)` returns a new state. Notes:
@@ -814,6 +830,9 @@ engine/velocity_terms.py  ← core.rotation, engine.streams (lazy: numerics.{sam
 modules/buoyancy.py       ← api (numpy; imported lazily by engine.registry when modules.buoyancy is configured)
 modules/dvm.py            ← api (numpy; imported lazily by engine.registry when modules.dvm is configured)
 modules/sea_ice.py        ← api (numpy; imported lazily by engine.registry when modules.sea_ice is configured)
+modules/windage.py        ← api (numpy; imported lazily by engine.registry when modules.windage is configured)
+modules/stokes.py         ← api (numpy; imported lazily by engine.registry when modules.stokes is configured)
+modules/bgc_traits.py     ← api (numpy; imported lazily by engine.registry when modules.bgc_traits is configured)
 resume.py                 ← standalone (lazy: netCDF4, zarr, statistics.*, engine.registry via modules_section, effective_track_failure_reason, and column_active_config when modules is non-empty)
 writers.py                ← particles, properties (netCDF4 / zarr)
 w_reconstruct.py          ← geometry (refuses FESOM 1.4 meshes by their metadata, no import)

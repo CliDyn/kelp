@@ -43,6 +43,8 @@ _NAME = re.compile(r"[a-z][a-z0-9_]{0,47}")
 _FLAG_MEANING = re.compile(r"[a-z0-9_]+")
 #: the scopes a property may have
 PROPERTY_SCOPES = ("record", "trajectory")
+#: the sources a property may start from instead of ``initial`` (``PropertySpec.initial_from``)
+INITIAL_SOURCES = ("seed_weight",)
 #: the fill value of each integer dtype in a record variable: the netCDF default fill
 #: (netcdf.h NC_FILL_BYTE, NC_FILL_UBYTE, NC_FILL_INT, NC_FILL_INT64), the value of a record
 #: where the property has none
@@ -93,6 +95,14 @@ class PropertySpec:
         the value of one step that the module's ``post_step`` kernel writes
         and its ``post_resolve`` kernel reads (the module registry checks
         both patterns).
+    initial_from : str or None
+        ``"seed_weight"``: on a fresh run every particle, the ones not
+        released yet included, starts at the weight of its seed row (the
+        fifth column of the seed file, repeated for a pulsed release);
+        ``initial`` holds where the file has no such column.  After a restart
+        the restart's values continue.  Needs dtype ``float64``, scope
+        ``"record"``, ``restart=True`` and a finite ``initial``; one property
+        per run.  ``None`` (default): ``initial``.
     """
     name: str
     dtype: str
@@ -106,6 +116,7 @@ class PropertySpec:
     flags: Optional[Tuple[Tuple[int, str], ...]] = None
     comment: Optional[str] = None
     restart: bool = True
+    initial_from: Optional[str] = None
 
 
 #: the core property of the beaching model, carried exactly when beaching is on
@@ -241,6 +252,20 @@ def _check_flags(spec: PropertySpec, where: str) -> None:
                              "record; valid: another flag value")
 
 
+def _check_initial_from(spec: PropertySpec, where: str) -> None:
+    """The rules of ``spec.initial_from`` (not None) on the property alone."""
+    source = spec.initial_from
+    if not isinstance(source, str) or source not in INITIAL_SOURCES:
+        raise ValueError(f"{where}: initial_from {source!r}; valid: None or 'seed_weight'")
+    if spec.dtype != "float64" or spec.scope != "record" or not spec.restart:
+        raise ValueError(f"{where}: initial_from {source!r} needs dtype float64, scope 'record' "
+                         "and restart=True")
+    if not np.isfinite(spec.initial):
+        raise ValueError(f"{where}: initial_from {source!r} needs a finite initial (the start "
+                         "value without a weight column), got "
+                         f"{spec.initial!r}")
+
+
 def check_property_specs(specs: Iterable[PropertySpec]) -> Tuple[PropertySpec, ...]:
     """Check module property specs; return them sorted by name.
 
@@ -263,12 +288,16 @@ def check_property_specs(specs: Iterable[PropertySpec]) -> Tuple[PropertySpec, .
     value given twice or outside the dtype's range, a flag meaning not
     matching ``[a-z0-9_]+``; a ``comment`` that is not a str or None; a
     ``restart`` that is not a bool; ``restart=False`` without scope
-    ``"record"``; on an integer property written per record,
+    ``"record"``; an ``initial_from`` that is neither ``None`` nor
+    ``"seed_weight"``; ``initial_from`` without dtype ``float64``, scope
+    ``"record"`` and ``restart=True``, with an ``initial`` that is not
+    finite, or on two properties; on an integer property written per record,
     an ``initial`` value or a flag value equal to the dtype's fill
     (:data:`NC_FILL`).
     """
     out = []
     seen = set()
+    seeded = None
     for spec in specs:
         if not isinstance(spec, PropertySpec):
             raise TypeError(f"check_property_specs: {spec!r} is not a PropertySpec")
@@ -315,6 +344,13 @@ def check_property_specs(specs: Iterable[PropertySpec]) -> Tuple[PropertySpec, .
             _check_flags(spec, where)
         if spec.comment is not None and not isinstance(spec.comment, str):
             raise ValueError(f"{where}: comment {spec.comment!r}; valid: a str or None")
+        if spec.initial_from is not None:
+            _check_initial_from(spec, where)
+            if seeded is not None:
+                raise ValueError(f"properties {seeded!r} and {name!r} both declare initial_from "
+                                 f"{spec.initial_from!r}; valid: one per run (the seed file has "
+                                 "one weight column)")
+            seeded = name
         out.append(spec)
     return tuple(sorted(out, key=lambda s: s.name))
 
@@ -338,16 +374,22 @@ def restart_variable(name: str) -> str:
 
 
 def build_extras(specs: Sequence[PropertySpec], n: int, *,
-                 given: Mapping[str, np.ndarray], resumed: bool) -> Dict[str, np.ndarray]:
+                 given: Mapping[str, np.ndarray], resumed: bool,
+                 initial_values: Optional[Mapping[str, np.ndarray]] = None,
+                 ) -> Dict[str, np.ndarray]:
     """One fresh ``(n,)`` array per spec, in the order of ``specs``.
 
     A property in ``given`` is copied (its dtype must be the spec's and its
-    length ``n``); else it is filled with ``spec.initial``.  Refused
-    (``ValueError`` naming the property): a key of ``given`` no spec
-    declares; and, when ``resumed`` (the run continues from a restart), a
-    declared property absent from ``given`` — except a ``restart=False``
-    property, which no restart holds: it starts at ``spec.initial``.
+    length ``n``); else it starts at ``initial_values[name]`` where present
+    (one value per particle, copied as float64: the source of
+    ``PropertySpec.initial_from``), else it is filled with ``spec.initial``.
+    Refused (``ValueError`` naming the property): a key of ``given`` no spec
+    declares; start values of another length; and, when ``resumed`` (the run
+    continues from a restart), a declared property absent from ``given`` —
+    except a ``restart=False`` property, which no restart holds: it starts at
+    ``spec.initial``.
     """
+    initial_values = initial_values or {}
     declared = {s.name for s in specs}
     for key in given:
         if key not in declared:
@@ -369,12 +411,18 @@ def build_extras(specs: Sequence[PropertySpec], n: int, *,
         elif resumed and spec.restart:
             raise ValueError(f"property {spec.name!r} is declared but missing from the "
                              "restart the run continues from")
+        elif spec.name in initial_values:
+            a = np.array(initial_values[spec.name], dtype=np.float64)
+            if a.shape != (int(n),):
+                raise ValueError(f"property {spec.name!r}: {a.size} start values for {int(n)} "
+                                 "particles")
+            out[spec.name] = a
         else:
             out[spec.name] = np.full(int(n), spec.initial, dtype=dt)
     return out
 
 
 __all__ = ["PROPERTY_DTYPES", "PROPERTY_SCOPES", "RESTART_EXTRA_PREFIX", "RESERVED_NAMES",
-           "CORE_RESTART_NAMES", "NC_FILL", "PropertySpec", "WET_STREAK", "Extras",
-           "check_property_specs", "fill_value", "written_properties", "trajectory_properties",
-           "restart_variable", "build_extras"]
+           "CORE_RESTART_NAMES", "NC_FILL", "INITIAL_SOURCES", "PropertySpec", "WET_STREAK",
+           "Extras", "check_property_specs", "fill_value", "written_properties",
+           "trajectory_properties", "restart_variable", "build_extras"]

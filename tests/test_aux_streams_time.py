@@ -1145,8 +1145,8 @@ def test_stream_field_infos(tmp_path, capsys, probe):
     swr = StreamFieldInfo("ocean", "swr", ("avg_snswrf",), "W m-2", False)
     assert StreamProbe.SEEN[0] == {("ocean", "chl"): chl, ("ocean", "swr"): swr}
     assert StreamProbe.SEEN[1] == chl
-    # the plan's format: the head padded to 19 characters (a longer name runs into the note)
-    assert f"  {'modules.stream_probe:':<19}x\n" in out
+    # the plan's format: the head padded to 19 characters (one space after a longer name)
+    assert "  modules.stream_probe: x\n" in out
     assert "stream_probe_k = 'v'" in out
     StreamProbe.SEEN = []
     cfg = _yaml(tmp_path, mp, data, seeds, numerics={"integrator": "euler"},

@@ -292,7 +292,9 @@ class RunContext:
     weight_q : numpy.ndarray or None
         int64 ``(P,)``, read-only: the integer weight ``q_p`` of every
         particle (``ParticleWeights.q``, shared, not copied); None without
-        ``statistics.weights``.
+        ``statistics.weights``.  With ``statistics.weights.property`` a view
+        of a buffer the set refreshes before the items of every step: the
+        weight at the end of that step, to be read in ``update`` only.
     quantities, beyond_max, variable_units
         The plan's (:class:`RunPlan`).
     job : int

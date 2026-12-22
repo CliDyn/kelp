@@ -9,6 +9,58 @@ the tracker was developed privately from 2026-06.
 
 ### Added
 
+- Super-individual mortality module **`bgc_traits`** (`kelp.modules.bgc_traits`,
+  id `38`, version `"1"`), dynamic in-run statistics weights
+  (`statistics.weights.property` / `max`), `PropertySpec(initial_from="seed_weight")`,
+  and once-per-step passive sampling of scalars from the run's own output
+  (`docs/bgc_traits.md`, `docs/statistics.md` §6.2,
+  `examples/config_bgc_traits.yaml`):
+  - `modules.bgc_traits`: represents each particle as a super-individual
+    (Scheffer et al., 1995) carrying weight `bgc_n` (`float64`, record scope,
+    initialized on every slot including `NOT_RELEASED` from the optional fifth
+    seed column or `n0`), decaying on `ALIVE` particles at step start via the
+    exact step update `N <- N * exp(-m * dt)` (`dt = |numerics.dt|`; underflow
+    to `+0.0` leaves the particle `ALIVE`); three mutually exclusive mortality
+    sources — constant `m0` (`s-1`), per-particle log-normal draw (`m0_median`,
+    `m0_sigma_ln`, optional `seed`, stored in `bgc_m0`), or a rate field
+    (`rate_var` from the run's own output or `rate_stream` from
+    `data.aux_streams` with required `rate_units: s-1 | d-1`); optional Q10
+    temperature scaling (`q10`, `t_ref`, `temp_var` or `temp_stream`, accepting
+    11 kelvin/Celsius `units` spellings); per-trajectory `int32`
+    `bgc_invalid_rate_steps` counter (plus leg summary) for missing temperature
+    or missing/negative rate samples (`m = 0` in those steps); optional
+    `retire_below` proposing `(RETIRED, MORTALITY)` in `post_step` on
+    `status0 == ALIVE` (so same-step stranding resolves to `RETIRED`); and
+    `BackwardPolicy.FREEZE_STATE` (weights frozen backward; `retire_below`
+    refused backward).
+  - Dynamic statistics weights (`statistics/weights.py:DynamicWeights`,
+    `statistics/weights_kernel.py:quantise_dynamic`,
+    `statistics/config.py:check_weights_property`): `statistics.weights` accepts
+    `property` (a `float64` record-scope `restart=True` property of an active
+    module) and required `max` (`max >= quantum`, `rint(max / quantum) < 2^53`),
+    refreshing `RunContext.weight_q` in place from the post-step state at every
+    step (accepting `q = 0` and signed values; stopping on non-finite or
+    `|w| > max` naming the smallest global particle index), sizing int64
+    headroom from `max(1, rint(max / quantum))` in runs and `kelp info`,
+    refusing `weighted: true` on interval items (`regions`, `field_events`,
+    `field_excursions`), writing static-only compatibility records
+    (`property`, `quantum`, `max`, `units`, `particles`) compared across merges
+    and keeping `property` (ignoring `max`) in `compare_statistics`.
+  - Primary passive scalar sampling and seed-weight property setup:
+    `FieldRequirement(..., source_var=...)` enables `stream="primary"`,
+    `role="passive_step"` scalar sampling at step-start position, depth, and
+    time (`numerics/stream_sampling.py:sample_primary`, opened via
+    `readers/__init__.py:_open_mode(config, extra=passive_vars)` and
+    `_scalar_names(..., passive=)` rather than `extra_vars`, refused with
+    `pchip`, NEMO C-grid, and HEALPix pixel geometry; units exposed per module
+    via `PreflightContext.field_units(stream, role)` and
+    `engine/preflight.py:primary_units`); `PropertySpec(initial_from="seed_weight")`
+    with `core/release.py:read_seed_weights_optional` and
+    `PreflightContext.seed_weights()` initializes every slot from the optional
+    fifth seed column (or `initial`), enters `release_fingerprint` for
+    two-pass `statistics.groups`, and leaves runs without the new options
+    byte-identical.
+
 - Two-state sea-ice drift (`modules.sea_ice` version `"3"`, `mode: two_state`),
   sampled sea-ice diagnostics in both modes (`diagnostics: true`), velocity
   lock (`velocity_lock`), `post_resolve`, and initial particle status

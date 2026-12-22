@@ -45,8 +45,9 @@ from .config import (ItemSpec, StatisticsConfig, TrajectorySelection,
                      band_label_definition, check_statuses, declared_of, derived_label_lines,
                      derived_line, format_bytes, item_bins, lock_writer_of, memory_estimate,
                      module_statuses,
-                     primary_mask_of, resolve_destination, run_reasons, store_format,
-                     velocity_writers_of)
+                     primary_mask_of, primary_scalars_of, properties_of,
+                     property_modules_of, resolve_destination, run_reasons,
+                     store_format, velocity_writers_of)
 from .fields import _check_int32, load_field, load_reference
 from .grids import (DepthBins, DerivedLabels, build_grid, geographic_positions, input_sha256,
                     label_layer, load_labels)
@@ -55,7 +56,8 @@ from .quantities import DERIVED_UNITS, resolve_quantities
 from .records import SetRecords, release_columns
 from .store import EVENT_FLUSH_ROWS, EventStream, StatisticsStore
 from .pairs import ParticlePairs, check_members, resolve_pairs
-from .weights import ParticleWeights, record_section, resolve_weights
+from .weights import (DynamicWeights, ParticleWeights, failing_value, record_section,
+                      resolve_weights)
 
 __all__ = ["resolve_inputs", "StatisticsSet", "build_statistics_set", "compat_record"]
 
@@ -486,10 +488,13 @@ class StatisticsSet:
         nothing is written, and the items keep their event rows).
     generation : int
         The last generation :meth:`commit` wrote (0: none yet).
-    weights : ParticleWeights or None
+    weights : ParticleWeights, DynamicWeights or None
         The integer weights ``q_p`` of the set's particles (``statistics.weights``;
         resolved once by :func:`build_statistics_set`), handed to the items
-        through ``RunContext.weight_q``; None without weights.
+        through ``RunContext.weight_q``; None without weights.  For a
+        dynamic weight (``statistics.weights.property``) only the declared
+        facts: :meth:`begin` allocates ``q_p`` and :meth:`update` refreshes it
+        from the particle state before any item.
     variable_units : mapping
         Scalar of ``statistics.variables`` -> the ``units`` attribute of its
         variable in the run's dataset (read by :func:`build_statistics_set`;
@@ -539,7 +544,7 @@ class StatisticsSet:
                  realization_id: int, temporal_interp: Optional[bool],
                  restart: Optional[dict], compat: Optional[dict] = None,
                  expected_particles: Optional[Tuple[int, int]] = None,
-                 weights: Optional[ParticleWeights] = None,
+                 weights: Union[ParticleWeights, DynamicWeights, None] = None,
                  pairs: Optional[ParticlePairs] = None,
                  particle_groups: Optional[Any] = None,
                  variable_units: Optional[Mapping[str, str]] = None,
@@ -609,6 +614,8 @@ class StatisticsSet:
         self.memory: Optional[List[Tuple[str, int]]] = None
         self._memory_kw: Optional[Dict[str, Any]] = None
         self.weights = weights
+        # a dynamic weight: (q_p, per-slot flags), refreshed in place every step
+        self._dynamic_q: Optional[Tuple[np.ndarray, np.ndarray]] = None
         self.pairs = pairs
         self.groups = particle_groups
         self.variable_units: Mapping[str, str] = MappingProxyType(
@@ -833,7 +840,9 @@ class StatisticsSet:
 
     def _weight_term(self) -> int:
         """The headroom term of the weight twins, ``max(1, max |q_p|)`` (1 without
-        weights); a set with a weighted item and no weights of its particles is refused."""
+        weights; ``max(1, rint(max / quantum))`` of a dynamic weight, from the
+        configuration and never from the values); a set with a weighted item and
+        no weights of its particles is refused."""
         weighted = [i for i, item in enumerate(self._items.values())
                     if item.spec.options.get("weighted", False)]
         pw = self.weights
@@ -1300,6 +1309,37 @@ class StatisticsSet:
                    f"({n_gen} generation{'s' if n_gen != 1 else ''})")
         return out
 
+    # -- the dynamic weight --------------------------------------------------
+
+    def _refresh_weights(self, state, where: str) -> None:
+        """``q_p = rint(value / quantum)`` of the weights property of ``state``,
+        in place; ``ValueError`` when a value is not finite or beyond ``max``
+        (the message names the first such particle and ``where``)."""
+        from .weights_kernel import quantise_dynamic
+        w = self.weights
+        q, flags = self._dynamic_q
+        values = state.extras[w.property]
+        if quantise_dynamic(values, w.quantum, w.max, q, flags):
+            raise failing_value(w.property, w.max, values, np.flatnonzero(flags),
+                                particle_offset=self.particle_offset, where=where)
+
+    def _start_dynamic_weights(self, state) -> np.ndarray:
+        """Allocate and fill ``q_p`` from the state the call starts with; the items'
+        read-only view of the buffer :meth:`_refresh_weights` writes."""
+        w, n = self.weights, self.n_particles
+        values = state.extras.get(w.property)
+        if (not isinstance(values, np.ndarray) or values.dtype != np.float64
+                or values.shape != (n,)):
+            raise ValueError(
+                f"statistics.weights.property: the state has no float64 property {w.property!r} "
+                f"of {n} particles; valid: a state from the run's modules "
+                "(run_single_realization builds it)")
+        self._dynamic_q = (np.zeros(n, dtype=np.int64), np.zeros(n, dtype=np.uint8))
+        self._refresh_weights(state, "at the start of the run")
+        view = self._dynamic_q[0].view()
+        view.flags.writeable = False
+        return view
+
     # -- begin -------------------------------------------------------------
 
     def begin(self, *, mesh, state, mode, numerics, t_g0: float, on_axis: bool,
@@ -1340,6 +1380,12 @@ class StatisticsSet:
         and the row parts G does not list are removed, the streams continue
         from G's parts), writes no root attribute and leaves the restart file
         in place; :attr:`generation` starts at G.
+
+        With a dynamic weight (``statistics.weights.property``) the state must
+        hold the property (float64, one value per particle) with every value
+        finite and within ``statistics.weights.max`` (``ValueError``, before
+        the store is created or replaced); its integers are the first
+        ``RunContext.weight_q``.
 
         ``max_age_steps`` is the run's resolved maximum particle age in steps
         (None without ``time.max_age_days``).  Before any other work a call
@@ -1436,12 +1482,16 @@ class StatisticsSet:
             hcls.flags.writeable = False
         else:
             hcls = None
+        if isinstance(self.weights, DynamicWeights):
+            weight_q = self._start_dynamic_weights(state)
+        else:
+            weight_q = None if self.weights is None else self.weights.q
         self.ctx = RunContext(
             clock=clock, n_particles=self.n_particles, particle_offset=self.particle_offset,
             start_step=plan.start_step, n_steps=plan.n_steps, planned_steps=plan.planned_steps,
             three_d=plan.three_d, track_reason=plan.track_reason, release_step=release_step,
             cohort=cohort, cohort_table=plan.cohort_table, windows=plan.windows,
-            inputs=self.inputs, weight_q=None if self.weights is None else self.weights.q,
+            inputs=self.inputs, weight_q=weight_q,
             quantities=plan.quantities, beyond_max=plan.beyond_max,
             variable_units=plan.variable_units, job=int(self.cfg.job),
             release_lon=rlon, release_lat=rlat, release_z=rz,
@@ -1537,7 +1587,14 @@ class StatisticsSet:
         when :attr:`sample_needs` is not empty): the set's sampler is bound
         to it for the call, so the items' ``StepView.sample`` reads it, and
         every reference to it is dropped before the call returns.
+
+        A dynamic weight is taken from ``state`` first, before any item, so
+        every item adds the weight of the end of this step; a value that is
+        not finite or beyond ``statistics.weights.max`` raises ``ValueError``
+        with nothing counted for the step.
         """
+        if self._dynamic_q is not None:
+            self._refresh_weights(state, f"at the end of step {int(g)}")
         if self._R is not None:
             lon0, lat0 = geographic_positions(prev_state.lon, prev_state.lat, self._R)
             lon1, lat1 = geographic_positions(state.lon, state.lat, self._R)
@@ -1681,6 +1738,9 @@ class StatisticsSet:
                     attrs["weight_quantum"] = float(self.weights.quantum)
                     if self.weights.units is not None:
                         attrs["weight_units"] = str(self.weights.units)
+                    if isinstance(self.weights, DynamicWeights):
+                        attrs["weight_property"] = str(self.weights.property)
+                        attrs["weight_max"] = float(self.weights.max)
                 if "window" in item.spec.by and item.spec.window is not None:
                     keep = self._kept_windows(item, cov)
                     d = {k: (DenseArray(np.compress(keep, v.data, axis=v.dims.index("window")),
@@ -1913,7 +1973,7 @@ def _section(obj: Any) -> Dict[str, str]:
 
 def compat_record(config, mesh, *, temporal_interp: bool, composition: Optional[str],
                   time_averaging: Optional[str], inputs: ResolvedInputs,
-                  weights: Optional[ParticleWeights] = None,
+                  weights: Union[ParticleWeights, DynamicWeights, None] = None,
                   pairs: Optional[ParticlePairs] = None) -> Dict[str, dict]:
     """The compatibility record of a statistics store.
 
@@ -1934,7 +1994,9 @@ def compat_record(config, mesh, *, temporal_interp: bool, composition: Optional[
       ``temporal_interp``, the diffusion composition, the time averaging,
       ``uv_interp``, ``w_interp``, ``sample_interp``,
       ``temporal_reconstruction``, the rotation angles, the grid-hash cell,
-      ``exact_nearest``, ``track_failure_reason`` and the kelp version;
+      ``exact_nearest``, ``track_failure_reason`` and the kelp version, and
+      ``primary_scalars`` (the variables of the run's own output the modules
+      read once per step) only when there are any;
     - ``data_stat``: ``(name, size, mtime)`` of the mesh path, of every
       set ``data.ncinput*`` path and of every path of each auxiliary stream
       (``aux_streams.<name>``) (``resume.path_fingerprint``);
@@ -1944,7 +2006,8 @@ def compat_record(config, mesh, *, temporal_interp: bool, composition: Optional[
     - ``provenance``: the SHA-256 of every statistics input;
     - ``weights`` (only with ``weights``): ``record_section(weights.record())``
       — the quantum, the units, the particles, ``sum_q`` (an exact JSON
-      integer) and the SHA-256 of the ``q_p`` bytes;
+      integer) and the SHA-256 of the ``q_p`` bytes; for a dynamic weight
+      the property, the quantum, ``max``, the units and the particles;
     - ``pairs`` (only with ``pairs``): ``record_section(pairs.record())`` —
       ``max_cluster``, the pair count ``pairs`` and the SHA-256 of the
       int64 cluster ids of the run's particles (tiled by ``time.n_pulses``);
@@ -1963,8 +2026,8 @@ def compat_record(config, mesh, *, temporal_interp: bool, composition: Optional[
     time_averaging : str or None
         The resolved time averaging of the run.
     inputs : ResolvedInputs
-    weights : ParticleWeights, optional
-        The integer weights of the set's particles (``statistics.weights``).
+    weights : ParticleWeights or DynamicWeights, optional
+        The weights of the set's particles (``statistics.weights``).
     pairs : ParticlePairs, optional
         The resolved pairs of the set's particles (``statistics.pairs``).
 
@@ -1981,6 +2044,9 @@ def compat_record(config, mesh, *, temporal_interp: bool, composition: Optional[
                             composition=composition, time_averaging=time_averaging,
                             skip=_COMPAT_SKIP, drop_if_none=_COMPAT_DROP_IF_NONE)
     run, resolved, data_stat = sections["run"], sections["resolved"], sections["data_stat"]
+    primary = primary_scalars_of(config)
+    if primary:
+        resolved["primary_scalars"] = list(primary)
     provenance = {name: v.get("sha256") for name, v in inputs.provenance.items()}
     record = {"run": _section(run), "resolved": _section(resolved),
               "data_stat": _section(data_stat),
@@ -2109,7 +2175,8 @@ def _check_seed_grid(seed_grid: Optional[Tuple[int, ...]],
 
 def _config_refusals(stats: StatisticsConfig, mode, numerics, ds, *, mesh=None,
                      mesh_type=None, declared=None, expiry: bool = False,
-                     primary_mask=None, velocity_writers=(), lock_writer=None) -> None:
+                     primary_mask=None, velocity_writers=(), lock_writer=None,
+                     properties=None, property_modules=None) -> None:
     """The refusals that need the configuration alone (no input is read).
 
     ``mesh`` (the run) or ``mesh_type`` (``kelp info``, which has no mesh)
@@ -2127,12 +2194,15 @@ def _config_refusals(stats: StatisticsConfig, mode, numerics, ds, *, mesh=None,
     velocity terms) every consumer of the horizontal velocity sample
     (:func:`~kelp.statistics.config.horizontal_velocity_uses`), with the text
     of a velocity lock when ``lock_writer`` (``ResolvedModules.lock_writer``)
-    is set.
+    is set; ``properties`` and ``property_modules`` (of ``ResolvedModules``, None
+    without modules) decide whether ``statistics.weights.property`` names a
+    property of the run (:func:`~kelp.statistics.config.check_weights_property`).
     """
     from ..readers import time_axis_epoch
 
     check_statuses(stats, declared=declared, expiry=expiry, primary_mask=primary_mask,
-                   velocity_writers=velocity_writers, lock_writer=lock_writer)
+                   velocity_writers=velocity_writers, lock_writer=lock_writer,
+                   properties=properties, property_modules=property_modules)
 
     three_d = bool(getattr(mode, "Fdrift3D", False))
     if mesh is not None:
@@ -2309,8 +2379,9 @@ def _resolve_derived(stats: StatisticsConfig, ds) -> Dict[str, Tuple[str, str, f
 
 def _particle_weights(stats: StatisticsConfig,
                       particle_weights: Union[np.ndarray, ParticleWeights, None],
-                      n_particles: int) -> Optional[ParticleWeights]:
-    """The integer weights of a set's particles (see :func:`build_statistics_set`)."""
+                      n_particles: int
+                      ) -> Union[ParticleWeights, DynamicWeights, None]:
+    """The weights of a set's particles (see :func:`build_statistics_set`)."""
     spec = stats.weights
     n = int(n_particles)
     if spec is None:
@@ -2320,6 +2391,12 @@ def _particle_weights(stats: StatisticsConfig,
                 "statistics.weights, so no item would add them; valid: statistics.weights: "
                 "{quantum: q} with weighted: true on an item, or no particle_weights")
         return None
+    if spec.property is not None:
+        if particle_weights is not None:
+            raise ValueError(
+                "build_statistics_set: particle_weights given, but statistics.weights.property "
+                "takes the weight from the particle property; valid: no particle_weights")
+        return DynamicWeights.from_spec(spec, n)
     if particle_weights is None:
         raise ValueError(
             f"statistics.weights: the set of {n} particles has weighted items but no "
@@ -2547,7 +2624,9 @@ def build_statistics_set(config, mesh, ds, *, n_particles: int, particle_offset:
     inputs : ResolvedInputs, optional
         Shared inputs of the run (default: :func:`resolve_inputs`).
     particle_weights : array_like or ParticleWeights, optional
-        With ``statistics.weights`` (required then): one float weight per
+        With ``statistics.weights`` (required then; refused with
+        ``statistics.weights.property``, which takes the weight from the
+        particle state): one float weight per
         particle of the run, in its order (the fifth seed column, tiled by
         ``time.n_pulses``), resolved here once to ``q_p``
         (:func:`~kelp.statistics.weights.resolve_weights`, with its
@@ -2653,7 +2732,8 @@ def build_statistics_set(config, mesh, ds, *, n_particles: int, particle_offset:
     _config_refusals(stats, mode, numerics, ds, mesh=mesh, declared=run_declared,
                      expiry=expiry, primary_mask=primary_mask_of(config),
                      velocity_writers=velocity_writers_of(config),
-                     lock_writer=lock_writer_of(config))
+                     lock_writer=lock_writer_of(config), properties=properties_of(config),
+                     property_modules=property_modules_of(config))
     derived = _resolve_derived(stats, ds) if stats.derived else {}
     expected = _expected_particles(config, particle_offset, n_particles)
     _check_seed_grid(stats.seed_grid, expected, int(config.time.n_pulses))

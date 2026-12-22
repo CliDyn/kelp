@@ -152,11 +152,19 @@ class FieldRequirement:
         and the interval above which it warns, in seconds: positive finite
         numbers (stored as ``float``; a ``bool`` refused), ``warn <= max``
         when both are set.
+    source_var : str or None
+        On ``stream="primary"`` with ``role="passive_step"`` (a scalar of the
+        run's own output, sampled once per step): the variable's name in the
+        run's dataset.  ``var`` stays the role the kernels read
+        (``field.<var>``), so a kernel does not depend on the dataset's
+        spelling.  None on every other stream (the stream's ``variables`` map
+        gives the name).
 
     Refused at construction: ``level`` other than None or ``"top"``, a limit
     that is not a positive finite number, ``warn_interval_s >
     max_interval_s``, ``north == var``, a ``north`` or ``units`` that is not a
-    str or None.  The module registry checks the rest against the run (the
+    str or None, a ``source_var`` that is not a non-empty str or that stands on
+    another stream than ``"primary"``.  The module registry checks the rest against the run (the
     stream must be configured, the roles must exist, a kernel must read the
     field).
     """
@@ -170,6 +178,7 @@ class FieldRequirement:
     units: Optional[str] = None
     max_interval_s: Optional[float] = None
     warn_interval_s: Optional[float] = None
+    source_var: Optional[str] = None
 
     def __post_init__(self) -> None:
         self._check_new_fields()
@@ -223,6 +232,17 @@ class FieldRequirement:
             raise ValueError(f"FieldRequirement.warn_interval_s: {self.warn_interval_s!r} is above "
                              f"max_interval_s {self.max_interval_s!r}; valid: warn_interval_s <= "
                              "max_interval_s")
+        if self.source_var is not None:
+            text = (f"FieldRequirement.source_var: {self.source_var!r}; valid: a variable name of "
+                    "the run's dataset")
+            if not isinstance(self.source_var, str):
+                raise TypeError(text)
+            if not self.source_var:
+                raise ValueError(text)
+            if self.stream != "primary":
+                raise ValueError("FieldRequirement.source_var: valid only with stream='primary' "
+                                 "(an auxiliary stream names its variables in "
+                                 "data.aux_streams.<stream>.variables)")
 
 
 @dataclass(frozen=True)

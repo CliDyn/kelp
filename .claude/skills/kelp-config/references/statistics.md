@@ -415,12 +415,13 @@ gives the groups 0 (still mobile or never released at the end), 1 (beached) and
   - the trajectory key (mesh, velocity/eta stores and stamps, `dt`, integrator,
     temporal settings, `on_exhausted`, diffusion + seed, beaching + dry-mask
     variable, rotation, and the `modules` section when configured — ignoring job
-    time keys and the value of a set
-    `time.max_age_days` (only whether it is set counts), `sample_vars`,
-    `sample_interp`, `ncinput_scalars` unless beaching reads a dry mask, and
-    `kelp_version`);
+    time keys and the value of a set `time.max_age_days` (only whether it is set
+    counts), `sample_vars`, `sample_interp` unless a module samples a primary
+    scalar, `ncinput_scalars` unless beaching reads a dry mask or a module
+    samples a primary scalar, and `kelp_version`);
   - the job entry (`n_particles`, clock origin `t_g0_hex`, and
-    `release_fingerprint` when present);
+    `release_fingerprint` when present — covering the fifth seed column too when
+    a module property declares `initial_from="seed_weight"`);
   - `kelp_version` — a difference emits one `RuntimeWarning` naming both
     versions (not refused). A file without `trajectory_key` is accepted with
     one `RuntimeWarning`.
@@ -782,16 +783,32 @@ maximum age counts it at its position) and treats `expired` as an end state of i
   flow sign (no `quantities` entry needed). On crossings, horizons and field
   events values are interpolated linearly to `(g, frac)`; on `regions` they are
   the start sample for an entry by release and the step-end sample otherwise.
-- **Particle weights:** `statistics.weights: {quantum: 0.001, units: Sv}` plus
-  `weighted: true` on the items that should sum them; the weight is the FIFTH
-  seed column (`lon lat depth release_sec weight`, depth and release_sec
-  written, 0 allowed). Each weight is rounded to whole quanta: a weight ≥ 2⁵³
-  quanta, or a non-zero weight that rounds to 0, is refused — pick the quantum
-  from the smallest and largest weight. `weighted` without `weights`, and
-  `weights` without a weighted item, are refused at load. Weights for a transport through
-  a section come from `utils/seed_by_transport.py` (kelp-run `references/seeds.md`): each
-  is the volume transport a seed carries (m³ s⁻¹, ≥ 0, the sense of each crossing gives
-  its sign), so set `units: m3 s-1` and a quantum well below the smallest weight.
+- **Particle weights (static and dynamic):**
+  - *Static:* `statistics.weights: {quantum: 0.001, units: Sv}` plus
+    `weighted: true` on the items that should sum them; the weight is the FIFTH
+    seed column (`lon lat depth release_sec weight`, depth and release_sec
+    written, 0 allowed). Each weight is rounded to whole quanta: a weight ≥ 2⁵³
+    quanta, or a non-zero weight that rounds to 0, is refused — pick the quantum
+    from the smallest and largest weight. Weights for a transport through a
+    section come from `utils/seed_by_transport.py` (kelp-run `references/seeds.md`):
+    each is the volume transport a seed carries (m³ s⁻¹, ≥ 0, the sense of each
+    crossing gives its sign), so set `units: m3 s-1` and a quantum well below
+    the smallest weight.
+  - *Dynamic:* `statistics.weights: {property: bgc_n, quantum: 1.0, max: 1.0e+6,
+    units: individuals}` reads the weight at every step end from a `float64`
+    record-scope `restart=True` property of an active module (such as `bgc_n` of
+    `modules.bgc_traits`, `docs/bgc_traits.md`). `max` is required with
+    `property` and refused without it (`max >= quantum`,
+    `rint(max / quantum) < 2^53`). No fifth seed column is required by the
+    statistics (though `bgc_n` reads it optionally if present on all rows).
+    `q = 0` is accepted on the dynamic path; any non-finite value or `|w| > max`
+    stops the run (and is refused at start and in `kelp info`). The headroom
+    term is `max(1, rint(max / quantum))` from the configuration — size
+    `quantum` for the run's `headroom` and item types (`sums` multiplies by
+    `i_max_q`). The interval items `regions`, `field_events`, and
+    `field_excursions` refuse `weighted: true` with a dynamic weight.
+  - `weighted` without `weights`, and `weights` without a weighted item, are
+    refused at load.
 - **Trajectory thinning:** `trajectories: {every_nth: N}` keeps global indices
   divisible by N; `trajectories: {sample: p, seed: s}` keeps each particle whose
   hash of `(seed, statistics.job, global index)` falls below the threshold of
@@ -842,7 +859,9 @@ prints each input's shape and bytes, the items' bins, quanta (`sums` and
 `age_moments`), `field_events` levels/holds/distinct values/state/rows/
 `pending_capacity`, `regions` regions×sources/state/rows, `age_moments`
 ages/blocks/arrays/state, row properties, `snapshots` and `age_moments` ages
-against a configured `numerics.dt`, the `weights:` line from the seed file,
+against a configured `numerics.dt`, the `weights:` line (from the seed file for
+static weights, or property/quantum/max plus `start values:` and headroom check
+without requiring a fifth seed column for dynamic weights),
 the `groups:` line (group count from `group_values`, else "known at run
 start"), the `classes:` line (an item with `class` in `by` has `K` times the
 bins), the `end record:` bytes per particle, the `seed lattice:` line, the bytes

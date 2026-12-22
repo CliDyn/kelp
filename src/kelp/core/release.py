@@ -774,6 +774,21 @@ def read_seeds_with_release(path: str):
     return lon, lat, z, release_sec
 
 
+def _seed_weight(path: str, n: int, token: str) -> float:
+    """The weight ``token`` of line ``n``, refused when not a finite number."""
+    try:
+        w = float(token)
+    except ValueError:
+        raise ValueError(
+            f"seed file {path!r}: line {n}: the weight {token!r} is not a "
+            "number; valid: a finite number in the fifth column") from None
+    if not np.isfinite(w):
+        raise ValueError(
+            f"seed file {path!r}: line {n}: the weight {token!r} is not finite; "
+            "valid: a finite number in the fifth column")
+    return w
+
+
 def read_seed_weights(path: str) -> np.ndarray:
     """Read the particle weights of a seed file: the fifth column of every row.
 
@@ -812,18 +827,54 @@ def read_seed_weights(path: str) -> np.ndarray:
                     f"seed file {path!r}: line {n} has no fifth column (the weight); "
                     "statistics.weights needs 'lon lat depth release_sec weight' on every "
                     "row (depth and release_sec may be 0)")
-            try:
-                w = float(fields[4])
-            except ValueError:
-                raise ValueError(
-                    f"seed file {path!r}: line {n}: the weight {fields[4]!r} is not a "
-                    "number; valid: a finite number in the fifth column") from None
-            if not np.isfinite(w):
-                raise ValueError(
-                    f"seed file {path!r}: line {n}: the weight {fields[4]!r} is not finite; "
-                    "valid: a finite number in the fifth column")
-            out.append(w)
+            out.append(_seed_weight(path, n, fields[4]))
     return np.asarray(out, dtype=np.float64)
+
+
+def read_seed_weights_optional(path: str) -> Optional[np.ndarray]:
+    """The weight column of a seed file, or None when the file has none.
+
+    The rows, the comment rules and the checks of a value are those of
+    :func:`read_seed_weights`; the column is there when every data row has at
+    least five fields.  Used for a particle property that starts from the
+    weights (``PropertySpec.initial_from``), where the column is optional.
+
+    Parameters
+    ----------
+    path : str
+        The seed file.
+
+    Returns
+    -------
+    numpy.ndarray or None
+        float64, one weight per data row, in the file's order; None when no
+        data row has a fifth field.
+
+    Raises
+    ------
+    ValueError
+        When some rows have a fifth field and others not (the first line of
+        each kind is named; 1-based, comment lines counted), and for a weight
+        that is not a finite number.
+    """
+    out = []
+    first_with = first_without = None
+    with open(path, encoding="utf-8-sig") as fh:
+        for n, line in enumerate(fh, start=1):
+            fields = line.split("#", 1)[0].split()
+            if not fields:
+                continue
+            if len(fields) < 5:
+                first_without = first_without or n
+            else:
+                first_with = first_with or n
+            if first_with and first_without:
+                raise ValueError(
+                    f"seed file {path!r}: line {first_without} has no fifth column while line "
+                    f"{first_with} has one; valid: a weight on every row or on none")
+            if first_with:
+                out.append(_seed_weight(path, n, fields[4]))
+    return np.asarray(out, dtype=np.float64) if first_with else None
 
 
 def read_seed_column(path: str, k: int) -> np.ndarray:
@@ -962,6 +1013,7 @@ __all__ = [
     "mask_dormant_for_record",
     "read_seeds_with_release",
     "read_seed_weights",
+    "read_seed_weights_optional",
     "read_seed_column",
     "read_seed_pairs",
     "read_particle_offset",

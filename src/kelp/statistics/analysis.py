@@ -1336,7 +1336,10 @@ def _reduce_store_config(result: StatisticsResult) -> Dict[str, Any]:
 
     weights = cfg.get("weights")
     if isinstance(weights, dict):
+        prop = weights.get("property")
         weights = {"quantum": weights.get("quantum"), "units": weights.get("units")}
+        if prop is not None:                   # max only bounds the integers: not compared
+            weights["property"] = prop
 
     pairs = cfg.get("pairs")
     if isinstance(pairs, dict):
@@ -1401,7 +1404,8 @@ def compare_statistics(
     Compared definitions (any mismatch raises ``ValueError`` with the dotted
     key and both values): ``items`` (with inline lines, minus
     ``pending_capacity``), ``grids``, ``labels``, ``depth_bins``,
-    ``age_bins``, ``windows``, ``cohorts``, ``weights`` (quantum and units),
+    ``age_bins``, ``windows``, ``cohorts``, ``weights`` (quantum, units
+    and the property of a dynamic weight, not its ``max``),
     ``pairs`` (``max_cluster``; the cluster seed column is not compared),
     ``classes`` (``count`` and ``seed``),
     ``quantities``, ``beyond_max``, ``fields``, ``references``, and the

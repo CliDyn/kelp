@@ -155,12 +155,12 @@ def test_bad_top_level_refused(sandbox, raw):
 def test_unknown_and_bad_raw(sandbox):
     with pytest.raises(ValueError) as exc:
         registry.resolve_modules({"icebergs": {}}, _facts())
-    assert str(exc.value) == "modules: unknown module 'icebergs'; known modules: buoyancy, dvm, sea_ice, stokes, windage"
+    assert str(exc.value) == "modules: unknown module 'icebergs'; known modules: bgc_traits, buoyancy, dvm, sea_ice, stokes, windage"
     _with_probe()
     registry.register_module(Echo)
     with pytest.raises(ValueError) as exc:
         registry.resolve_modules({"icebergs": {}}, _facts())
-    assert str(exc.value) == "modules: unknown module 'icebergs'; known modules: buoyancy, dvm, echo, probe, sea_ice, stokes, windage"
+    assert str(exc.value) == "modules: unknown module 'icebergs'; known modules: bgc_traits, buoyancy, dvm, echo, probe, sea_ice, stokes, windage"
     sandbox.setattr(registry, "BUILTIN_MODULES", {})
     sandbox.setattr(registry, "_RUNTIME_MODULES", {})
     with pytest.raises(ValueError) as exc:
@@ -272,8 +272,9 @@ def test_properties_checked_per_module_and_together(sandbox):
 
 
 def test_required_fields_refused(sandbox):
-    """A sample of a primary field arrives later, and a requirement on a stream the run does
-    not configure is refused (the accepted forms: ``tests/test_sea_ice_contract.py`` and
+    """A sample of a primary field without its ``source_var`` is refused, and so is a
+    requirement on a stream the run does not configure (the accepted forms:
+    ``tests/test_primary_passive.py``, ``tests/test_sea_ice_contract.py`` and
     ``tests/test_update_state_contract.py``). Mutant: the check of the requirement's form
     dropped."""
     registry.register_module(make_module(
@@ -283,7 +284,8 @@ def test_required_fields_refused(sandbox):
     assert str(exc.value) == ("modules.f: field requirement FieldRequirement(stream='primary', "
                               "var='temp', role='passive_step', evaluator=None, params=None, "
                               "north=None, level=None, units=None, max_interval_s=None, "
-                              "warn_interval_s=None) arrives in a later version of KELP")
+                              "warn_interval_s=None, source_var=None) reads the run's own output "
+                              "and needs source_var (the variable's name in the run's dataset)")
     registry.register_module(make_module(
         "g", 51, fields=(FieldRequirement("ocean", "temp", "passive_step"),)))
     with pytest.raises(ValueError) as exc:
@@ -291,8 +293,8 @@ def test_required_fields_refused(sandbox):
     assert str(exc.value) == ("modules.g: field requirement FieldRequirement(stream='ocean', "
                               "var='temp', role='passive_step', evaluator=None, params=None, "
                               "north=None, level=None, units=None, max_interval_s=None, "
-                              "warn_interval_s=None) requires data.aux_streams.ocean, which the "
-                              "configuration does not have")
+                              "warn_interval_s=None, source_var=None) requires "
+                              "data.aux_streams.ocean, which the configuration does not have")
 
 
 @pytest.mark.parametrize("hook", sorted(set(KNOWN_HOOKS) - registry.DRIVEN_HOOKS))

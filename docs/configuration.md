@@ -216,8 +216,8 @@ the remaining keys are not even validated.
 | `ncinput_v` | `""` | Separate v-velocity file, for datasets where u and v live in different files. Empty = v is in `ncinput`. FESOM 1.4: more files, a directory or a glob, whose files simply join those of `ncinput`. HEALPix: the one store that holds v, with `ncinput` as u's store (a list is refused; the checks in §5.1 and healpix.md §2, "Separate stores"). |
 | `ncinput_w` | `""` | Separate vertical-velocity file (3-D). Empty = no W or W is in `ncinput`. FESOM 1.4: as `ncinput_v`. HEALPix: the one store that holds w, checked like `ncinput_v`, not opened in a 2-D run (one warning); for a store without w, `utils/reconstruct_w_healpix.py` writes one (docs/w_reconstruction.md §6). |
 | `ncinput_eta` | `""` | **healpix only** (other readers reject it). Separate ssh store for products whose velocity store carries no sea-surface height — the ng5 recipe: u/v from the 3-D store, `avg_zos` from the 2-D store. Empty = ssh is in `ncinput`, or a `3D`→`2D` filename sibling is auto-derived; if neither exists the run proceeds with eta = 0 (one warning). Both stores must share the exact same time axis (validated). |
-| `ncinput_scalars` | `""` | **healpix only** (refused for every other mesh type when the data are opened). One store or a list of stores searched for the variables the run reads as scalars — `mode.sample_vars`, `statistics.variables`, a pure-ice run's `conc_var`, and, with beaching enabled, `beaching.dry_mask_var`: each comes from the first of these stores that holds it, else from `ncinput`, else the run is refused naming every store searched. Only those variables are joined; every listed store is checked like `ncinput_v` (§5.1), and none is opened when the run reads no scalar (one warning). An empty entry in the list is refused. Empty (default) = scalars from `ncinput`. |
-| `inicloud` | `""` (required) | Initial particle positions: whitespace-separated text, one particle per row, `lon lat [depth] [release_sec] [weight] [cluster] [extra ...]` in degrees (+ metres positive down; + seconds; + the particle's weight; + cluster id; + optional extra columns from column 7 onward), `#` comments allowed. Depth column is optional (0 when absent). The optional 4th column is a **delayed-release offset in seconds** from the run start (default 0 = released immediately); see `time.n_pulses` / `time.pulse_interval`. The optional 5th column is the particle's **weight**, read only with `statistics.weights` (§7.1; depth and release offset must then be written, 0 allowed) and ignored otherwise. The optional 6th column is the **cluster id**, read only with `statistics.pairs`. Columns 7 and beyond (1-based) carry per-particle `float64` values read by physics modules whose `init_particles` kernels take `seed_column_<k>` (such as `modules.buoyancy` with `w_sink.source: seed_column`, §8.1; columns 1–6 must be present on each row, 0 allowed for unused columns). Coordinates are geographic even for rotated-frame runs. |
+| `ncinput_scalars` | `""` | **healpix only** (refused for every other mesh type when the data are opened). One store or a list of stores searched for the variables the run reads as scalars — `mode.sample_vars`, `statistics.variables`, scalars of the run's own output requested once per step by physics modules (such as `modules.bgc_traits`'s `temp_var` or `rate_var`), a pure-ice run's `conc_var`, and, with beaching enabled, `beaching.dry_mask_var`: each comes from the first of these stores that holds it, else from `ncinput`, else the run is refused naming every store searched. Only those variables are joined; every listed store is checked like `ncinput_v` (§5.1), and none is opened when the run reads no scalar (one warning). An empty entry in the list is refused. Empty (default) = scalars from `ncinput`. |
+| `inicloud` | `""` (required) | Initial particle positions: whitespace-separated text, one particle per row, `lon lat [depth] [release_sec] [weight] [cluster] [extra ...]` in degrees (+ metres positive down; + seconds; + the particle's weight; + cluster id; + optional extra columns from column 7 onward), `#` comments allowed. Depth column is optional (0 when absent). The optional 4th column is a **delayed-release offset in seconds** from the run start (default 0 = released immediately); see `time.n_pulses` / `time.pulse_interval`. The optional 5th column is the particle's **weight**, required with static `statistics.weights` (§7.1; depth and release offset must then be written, 0 allowed), optionally read at setup on every row (or none; mixed rows refused) by a module property declaring `initial_from="seed_weight"` such as `modules.bgc_traits`'s `bgc_n` (§8.6), and ignored otherwise. The optional 6th column is the **cluster id**, read only with `statistics.pairs`. Columns 7 and beyond (1-based) carry per-particle `float64` values read by physics modules whose `init_particles` kernels take `seed_column_<k>` (such as `modules.buoyancy` with `w_sink.source: seed_column`, §8.1; columns 1–6 must be present on each row, 0 allowed for unused columns). Coordinates are geographic even for rotated-frame runs. |
 | `particle_offset` | `null` | Global index of the seed file's first particle in the full release, for a run over one SHARD of it (2026-10-04). Every random draw (diffusion, the vertical Az kick, stochastic beaching and resuspension) is keyed by `particle_offset + i`, so a sharded run with ONE common seed merges into exactly the unsharded run. `null` = the `# kelp particle_offset N` header that `utils/split_seeds.py` writes into every shard file, else 0. A value that disagrees with the header is refused. A pulsed release (`time.n_pulses > 1`, or `time.release_dates` with more than one date) is refused whenever a shard header or `data.particle_offset` is present, offset 0 included: it replicates the seed set, so the particles of a shard are not a block of the full release and their random draws would not be keyed as in the unsharded run. Run a pulsed release unsharded; `utils/split_seeds.py` reads only the seed file and cannot refuse it, but `kelp run` and `kelp info` do (`kelp info` prints `error: time: …` and exits with 1). An integer in [0, 2⁶³). Any comment before the data that mentions `particle_offset` or `particle-offset` (any case) must be exactly that header with ASCII digits (a near miss such as `particle_offset: 5` is refused, never read as 0; prose like "particle offset from the coast" is not affected). Stamped as the output attribute `particle_offset`, next to `random_draws` (0/1: whether the run draws random numbers at all). |
 | `output_path` | `""` (in-memory) | Trajectory output. Backend chosen **by extension**: `.zarr` → Zarr v3, anything else → NetCDF4 (use `.nc`; a wrong extension is not rejected, it just writes NetCDF). Empty = keep trajectories in memory only (returned as `TrajectoryRecord` objects). The file follows output format 2 (`kelp_output_format = 2`: dimensions `trajectory`/`time`, CF calendar time, `release_*` variables) — layout in `io_and_time.md` §5. With `time.num_runs > 1`, each realization gets a suffixed file: `name_r0.nc`, `name_r1.nc`, … CLI `-o/--output` overrides. **Reading output mid-run:** a NetCDF4 file is HDF5-locked and unreadable by other processes until the run closes it (and a hard-killed run leaves it un-closed) — use `.zarr` (lock-free, readable as it grows) or `numerics.output_flush_every` (buffered NetCDF) to inspect partial results during a long run. |
 | `time_averaging` | `null` (warn + guess) | Whether velocity records are time-averages (`"mean"`, e.g. FESOM2 monthly means) or instantaneous snapshots (`"instant"`, typical FESOM-C). `"mean"` shifts every file timestamp from the *end* of its averaging window to the window *midpoint* before any time interpolation, so it fits only means stamped at the window end; for means stamped anywhere else (e.g. at the window start) use `time_stamp` + `time_window` instead (next rows). **Always set this explicitly** — when omitted, KELP warns and guesses (`fesom2` and `healpix` → `mean`, otherwise `instant`). Any other value raises `ValueError`. It is never set together with the stamp options: when any of `time_stamp`, `time_window` or `time_offset` is set, a set `time_averaging` is refused when the run starts (the options already place every record at the time it represents, and nothing shifts the axis again), and the output records `time_averaging = "resolved_from_options"`. **`fesom14`: leave it unset** — that reader resolves what time each record represents itself (next rows), nothing shifts its time axis again, and a set value is refused when the run starts; the output then records `time_averaging = "resolved_by_reader"`. |
@@ -595,7 +595,7 @@ the statistics is imported, read or written.
 | `age_bins` | — | Named age bins `{every_days: d, max_days: m}`; `max_days` a whole multiple of `every_days` (to 1e-9 relative, so decimal widths work: `every_days: 0.1, max_days: 0.3` is three bins). Age is counted from each particle's release. |
 | `windows` | — | Named time windows: `{every: 1D}` (calendar days), `{every: 1M}` (calendar months), or `{every_days: N}` with an optional `origin: ISO date` (fixed windows of N days; default origin the start of the run's first step). Calendar windows need a calendar time axis. |
 | `cohorts` | — | How release cohorts are formed: `{by: [...]}` with the keys `release_time`, `release_depth`, `release_label`, and the definition of each listed key (§7.3). Needed by every item with `cohort` in its `by`. |
-| `weights` | — | `{quantum: q, units: text}`: particle weights from the fifth seed column, summed in units of quantum (§7.4 `weighted`; `statistics.md` §6.2). `quantum` a finite number > 0; `units` optional text. Refused when no item has `weighted: true`. |
+| `weights` | — | `{quantum: q, units: text}` (static weights from the fifth seed column) or `{property: name, quantum: q, max: M, units: text}` (dynamic weights read every step from a `float64` record-scope `restart=True` property of an active module, such as `bgc_n` of `modules.bgc_traits`), summed in units of `quantum` (§7.4 `weighted`; `statistics.md` §6.2). `quantum` is a finite number > 0; `units` is optional text; `max` is required with `property` and refused without it (`max >= quantum` and `rint(max / quantum) < 2⁵³`). Refused when no item has `weighted: true`. |
 | `pairs` | — | `{max_cluster: m}`: particle clusters from the sixth seed column (`lon lat depth release_sec weight cluster`; 0 = unpaired, a positive integer = a cluster), every two members of a cluster being a pair, for `pair_separation` items (`statistics.md` §6.14). `max_cluster` an integer from 2 to 8, default 2 (`pairs: {}` is 2). Accepted without a `pair_separation` item (the column is then read, checked and recorded); a `pair_separation` item without it is refused. Without the key a sixth column is ignored. |
 | `variables` | `[]` | List of model scalar variable names (e.g. `[thetao, so]`) appended to the run's internal read set for `sums` and `log_properties` without adding them to trajectory output (`statistics.md` §6.3). Names match `[A-Za-z][A-Za-z0-9_]*` without `__`; built-in quantity names (including `dx`, `dy`, `separation`) and duplicates are refused. |
 | `derived` | `{}` | Derived scalars `{<name>: {formula: sigma2_teos10, theta: t, salinity: s}}`, at most 16, computed from the endpoint samples of two different names of `variables` and taken wherever a name of `variables` is (`log_properties`, `sums` quantities and `delta_<name>`, `extrema`, a `face_transports` `vertical.variable`, `quantities`, `change_sums`); never read from the dataset. `formula: sigma2_teos10` (the only formula) is the TEOS-10 potential density anomaly at 2000 dbar in `kg m-3`, whose interpretation of `theta` and `salinity` follows `data.ts_convention` (§5): under `eos80` (default) `theta` is potential temperature and `salinity` is practical salinity (converted via Reference Salinity and `gsw_ct_from_pt`); under `teos10` `theta` is Conservative Temperature and `salinity` is Absolute Salinity taken directly. The units of `theta` come from its `units` attribute: `K`, `kelvin`, `Kelvin` or `degC`, `deg_C`, `degree_C`, `degree_Celsius`, `degrees_Celsius`, `celsius`, `Celsius`, `C`; anything else, or no attribute, is refused (§7.5). The units of `salinity` are not read, and the convention is never inferred from file metadata — set `data.ts_convention` from the model run's namelist or documentation. A name may not be a built-in quantity, a name of `variables` or of `fields` (`statistics.md` §6.3). |
@@ -976,11 +976,16 @@ the number of holds; valid: add `hold` to `by`). One hold needs no `hold` key.
   `n_davis_weight`, `*_outside_weight`) that adds the particle's integer weight
   `q_p = rint(w_p / quantum)` (half to even) where the count adds 1; on `sums`
   and `age_moments` the weighted fixed-point sums are `wsum_<q>` and
-  `wsum_<a>__<b>` (`q_p·I(q)` and `q_p·I(a)·I(b)`). `w_p` is the fifth column
-  of the particle's seed row (`lon lat depth release_sec weight`, depth and
-  release_sec written, 0 allowed; every pulse of a pulsed release carries the
-  weight of its row). `weighted: true` needs `statistics.weights` and is refused
-  on a stream-only `field_events` item. Zero and negative weights are allowed.
+  `wsum_<a>__<b>` (`q_p·I(q)` and `q_p·I(a)·I(b)`). For static weights, `w_p`
+  is the fifth column of the particle's seed row (`lon lat depth release_sec
+  weight`, depth and release_sec written, 0 allowed; every pulse of a pulsed
+  release carries the weight of its row). For dynamic weights
+  (`statistics.weights.property`), `w_p` is the property's post-step value at
+  each step end (no fifth seed column required for statistics; `q_p = 0` is
+  accepted; `weighted: true` is refused on the interval items `regions`,
+  `field_events`, and `field_excursions`). `weighted: true` needs
+  `statistics.weights` and is refused on a stream-only `field_events` item.
+  Zero and negative weights are allowed.
   `open_statistics` returns the count twins as float64 `raw · quantum`, and
   keeps `wsum_*` as int64 while deriving `wmean_*` (and `wmoment_*` / `wcov_*`
   on `sums`) from the raw integers (`statistics.md` §6.2, §6.4, §6.7).
@@ -1071,12 +1076,22 @@ scope and the step length (`statistics.headroom` or the seed file, `statistics.m
 - `snapshots` or `age_moments` ages (including `age_bins` upper edges on
   `age_moments`) that are not a whole number of steps of the run's `dt` (the
   nearest whole-step ages are named), and two ages that fall on the same step;
-- with `statistics.weights`: a seed row without the fifth (weight) column (the first
-  such line is named), a weight that is not a finite number, a weight at or beyond
-  2⁵³ quanta (`|w / quantum| ≥ 2⁵³`), a non-zero weight that rounds to 0 at the
-  quantum (their number and the smallest weight are named), and a weighted item
-  whose sums could reach 2⁶³ over the `headroom` scope (largest term `max(1,
-  max|q_p|)`; a coarser quantum is the way out);
+- with static `statistics.weights` (without `property`): a seed row without the
+  fifth (weight) column (the first such line is named), a weight that is not a
+  finite number, a weight at or beyond 2⁵³ quanta (`|w / quantum| ≥ 2⁵³`), a
+  non-zero weight that rounds to 0 at the quantum (their number and the smallest
+  weight are named), and a weighted item whose sums could reach 2⁶³ over the
+  `headroom` scope (largest term `max(1, max|q_p|)`; a coarser quantum is the way
+  out);
+- with dynamic `statistics.weights` (`property` and `max` set): `max` without
+  `property`, `property` without `max`, `max < quantum`, `rint(max / quantum) >=
+  2⁵³` (or overflowing to `inf`), `property` not naming a `float64` record-scope
+  `restart=True` property of an active module, `weighted: true` on `regions`,
+  `field_events` or `field_excursions`, a start or restart value that is not
+  finite or exceeds `max` (also checked in `kelp info`), a weighted item whose
+  sums could reach 2⁶³ using `max(1, rint(max / quantum))` as the weight term,
+  and during the run any non-finite property value or `|w| > max` (which stops
+  the run naming the smallest failing global particle index and step);
 - with `statistics.pairs`: a seed row without the sixth (cluster) column (the first
   such line is named), a cluster id that is not a whole number from 0 to 2⁵³ − 1, a
   cluster with one member in the run (the id, the particle and its seed row are
@@ -1390,16 +1405,17 @@ modules:
   is explicit only: `kelp.backends.numba.driver_gen.clean_generated(folder)`
   (or with `$KELP_GENERATED_DIR` set; raises `ValueError` if neither is given).
 - **Built-in and runtime-registered modules.** `buoyancy` (§8.1), `dvm`
-  (§8.2), `sea_ice` (§8.3), `windage` (§8.4), and `stokes` (§8.5) are the
-  built-in physics modules shipping in this version (each imported lazily when
-  named under `modules:`). Additional custom modules may
+  (§8.2), `sea_ice` (§8.3), `windage` (§8.4), `stokes` (§8.5), and `bgc_traits`
+  (§8.6) are the built-in physics modules shipping in this version (each
+  imported lazily when named under `modules:`). Additional custom modules may
   still be registered at run time with `kelp.engine.registry.register_module`
-  and may declare per-particle properties, auxiliary-stream field requirements
-  (`docs/aux_streams.md`), boundary outcomes, status proposals, optional
-  run-shape specialisation (`for_run(shape)`), and kernels on
-  any of the seven driven hooks (`init_particles`, `update_state`,
-  `velocity_add`, `velocity_lock`, `vertical_velocity`, `post_step`, and
-  `post_resolve`).
+  and may declare per-particle properties (including
+  `initial_from="seed_weight"`), auxiliary-stream and primary passive-scalar
+  field requirements (`docs/aux_streams.md`, `docs/bgc_traits.md` §3), boundary
+  outcomes, status proposals, optional run-shape specialisation
+  (`for_run(shape)`), and kernels on any of the seven driven hooks
+  (`init_particles`, `update_state`, `velocity_add`, `velocity_lock`,
+  `vertical_velocity`, `post_step`, and `post_resolve`).
 
 ### 8.1 `modules.buoyancy` — settling and rising particles
 
@@ -2428,6 +2444,99 @@ modules:
   `tests/test_surface_drift_runs.py`; counter, resume, shard, cadence,
   attribute, `kelp info`, and scope runs in
   `tests/test_surface_drift_plumbing.py`.
+
+### 8.6 `modules.bgc_traits` — super-individual weight and mortality
+
+`bgc_traits` (`kelp.modules.bgc_traits`, built-in module id `38`, version
+`"1"`) carries a per-particle weight `bgc_n` (individuals, or any scalar mass)
+that decays exponentially by mortality on `ALIVE` particles (`N <- N * exp(-m *
+dt)`, exact for `m` held constant over `dt = |numerics.dt|`; Scheffer et al.,
+1995), optionally scales the mortality rate with temperature (`q10`, `t_ref`),
+optionally retires particles below `retire_below`, and pairs directly with
+dynamic statistics weights (`statistics.weights.property: bgc_n`, §7.1). Full
+guide: `docs/bgc_traits.md`; ready template: `examples/config_bgc_traits.yaml`.
+
+```yaml
+modules:
+  bgc_traits:
+    m0_median: 1.1574e-6       # s-1: drawn once per particle (or m0, or rate_var / rate_stream)
+    m0_sigma_ln: 0.5           # paired with m0_median
+    # seed: 7                  # optional uint64 seed for the draw (default numerics.diffusion.seed)
+    # m0: 1.1574e-6            # s-1: constant mortality rate for all particles
+    # rate_var: mort           # variable of the run's own output (with rate_units: s-1 | d-1)
+    # rate_stream: bgc         # or auxiliary stream role 'rate' (no rate_var; with rate_units)
+    # rate_units: d-1          # required in field mode: s-1 | d-1
+    q10: 2.0                   # optional temperature scaling (default 1.0; refused != 1 in field mode)
+    t_ref: 10.0                # degC (required when q10 != 1)
+    temp_var: temp             # variable of the run's own output (K or degC; default temp)
+    # temp_stream: met         # or auxiliary stream role 'temp' (no explicit temp_var)
+    n0: 1.0                    # start weight when seed file has no fifth column (default 1.0)
+    retire_below: 1000.0       # optional threshold: RETIRED (MORTALITY) when bgc_n < retire_below
+```
+
+- **Keys** (strict: unknown keys, booleans for numbers, and non-finite numbers
+  are refused with `modules.bgc_traits: ...`; keys given as `null` count as not
+  set):
+
+| Key | Default | Meaning and valid values |
+|---|---|---|
+| `m0` | *(unset)* | Finite real `>= 0` (`s-1`). Constant mortality rate. Mutually exclusive with `m0_median` and a rate field. |
+| `m0_median`, `m0_sigma_ln` | *(unset)* | Log-normal per-particle draw (`m0_median > 0` in `s-1`, `m0_sigma_ln >= 0`, both or neither). Drawn once at release into `bgc_m0` (`to_write=False`, checkpointed). |
+| `seed` | `numerics.diffusion.seed` | Integer in `[0, 2**64)`. Valid only with `m0_median`; omitted from canonical config when unset. |
+| `rate_var` | *(unset)* | Non-empty variable name in the run's own dataset (selects field mode). Refused beside an auxiliary `rate_stream`. |
+| `rate_stream` | `primary` | `primary` or a stream name of `data.aux_streams` with role `rate` (an auxiliary stream selects field mode by itself; explicit `primary` without `rate_var` is refused). |
+| `rate_units` | *(unset)* | `s-1` or `d-1`. Required in field mode (primary or auxiliary); refused outside field mode. |
+| `q10` | `1.0` | Finite real `> 0`. Scales `m0` by `q10 ** ((T - t_ref) / 10)` when `!= 1`. Refused `!= 1` in field mode. |
+| `t_ref` | *(unset)* | Finite real (`degC`). Required when `q10 != 1`. |
+| `temp_var` | `temp` | Non-empty variable name in the run's own dataset (read only when `q10 != 1`). Refused when explicitly set beside an auxiliary `temp_stream`. |
+| `temp_stream` | `primary` | `primary` or a stream name of `data.aux_streams` with role `temp`. |
+| `n0` | `1.0` | Finite real `> 0`. Start value of `bgc_n` on every slot when the seed file has no fifth column. |
+| `retire_below` | *(unset)* | Finite real `> 0`. Proposes `(RETIRED, MORTALITY)` in `post_step` for step-start `ALIVE` particles whose post-decay `bgc_n < retire_below` (strict `<`). Refused in backward runs. |
+
+- **Temperature units, missing samples, primary scalars, and scope:**
+  - When `q10 != 1`, temperature `units` (from the primary dataset variable or
+    auxiliary stream override) must be kelvin (`K`, `kelvin`, `Kelvin`,
+    subtracting `273.15`) or Celsius (`degC`, `deg_C`, `degree_C`,
+    `degree_Celsius`, `degrees_Celsius`, `celsius`, `Celsius`, `C`, offset
+    `0.0`); missing or unknown units are refused before any output.
+  - A rate field's factor comes from `rate_units` only. If the field (primary
+    or auxiliary) has a `units` attribute of the other time unit (`d-1`, `1/d`,
+    `day-1`, `1/day`, `d^-1` against `s-1`; `s-1`, `1/s`, `s^-1` against `d-1`;
+    surrounding spaces ignored), a run and `kelp info` warn, naming the
+    variable or stream role, the attribute and the configured unit, which is
+    used. A missing or any other attribute gives no warning.
+  - Missing temperature or missing/negative rate samples give `m = 0` for that
+    step (`0` is valid) and increment the 1-D `(trajectory,)` `int32` summary
+    `bgc_invalid_rate_steps` (declared only when `q10 != 1` or in field mode;
+    printed per leg as `bgc_traits: <total> particle-steps with an invalid
+    <temperature|rate> sample so far, mortality 0 for them`).
+  - A primary `temp_var` or `rate_var` is sampled once per step at the
+    step-start position, depth (3-D), and time (same records and linear blend
+    as the step-start velocity; single snapshot in discrete mode), and is
+    refused with `temporal_reconstruction: pchip`, on the NEMO C-grid path, and
+    on HEALPix pixel geometry (`docs/bgc_traits.md` §3).
+  - Runs in 2-D and 3-D on the default module capability row (`fesom2`,
+    `fesom14`, `healpix` dual, 2-D `nemo` T-point, 2-D `fesomc`; refused on
+    FESOM-C sigma,
+    3-D NEMO C-grid, and `rk45`). Backward runs freeze `bgc_n` at start values
+    (`BackwardPolicy.FREEZE_STATE`, `backward_frozen_modules`) when
+    `retire_below` is unset, and are refused when `retire_below` is set.
+    Combines freely with `buoyancy`, `dvm`, `sea_ice`, `windage`, and `stokes`.
+  - **Properties and global attributes:** declares `bgc_n` (`float64`, record
+    scope, `initial_from="seed_weight"`, written per record wherever position
+    is finite; under `numerics.output_float32: true` written as float32 while
+    statistics still quantise float64 state), `bgc_m0` (drawn mode,
+    `to_write=False`), and `bgc_invalid_rate_steps` (sampled modes, trajectory
+    scope, `int32`). Global attributes: `bgc_traits_mode`, rate parameters
+    (`bgc_traits_m0`, or `bgc_traits_m0_median`/`bgc_traits_m0_sigma_ln`, or
+    `bgc_traits_rate_units` plus `bgc_traits_rate_var` or
+    `bgc_traits_rate_stream`), `bgc_traits_q10`, temperature attributes when
+    `q10 != 1` (`bgc_traits_t_ref`, `bgc_traits_temp_offset`, plus
+    `bgc_traits_temp_var` or `bgc_traits_temp_stream`), `bgc_traits_n0`,
+    `bgc_traits_n_init` (`seed_weight` | `n0`), and `bgc_traits_retire_below`
+    when set.
+- **Tests:** `tests/test_bgc_traits.py`, `tests/test_property_initial_from.py`,
+  `tests/test_primary_passive.py`, and `tests/test_statistics_dynamic_weights.py`.
 
 ## 9. Command-line overrides
 

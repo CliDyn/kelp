@@ -243,6 +243,15 @@ def _read_only(array):
     return view
 
 
+def _unbound_field_units(stream: str, role: str) -> Optional[str]:
+    raise ValueError("field_units: no module bound")
+
+
+def _no_seed_weights() -> Optional[np.ndarray]:
+    """The weight column of a context built without one."""
+    return None
+
+
 @dataclass(frozen=True, eq=False)
 class PreflightContext:
     """The facts of a run a module's ``preflight(context)`` reads (read-only).
@@ -283,10 +292,12 @@ class PreflightContext:
         ``{(stream, role): StreamFieldInfo}`` of every auxiliary stream role
         the run's modules read (empty without ``data.aux_streams``).
 
-    The three methods call what the engine supplied: :meth:`seed_column`
-    (column ``k`` of the seed file, tiled to the particles), :meth:`first_record`
-    (the payload of the run's global step 0, read on the first call) and
-    :meth:`dz_min` (the smallest full layer thickness in a depth range).
+    Five methods call what the engine supplied: :meth:`seed_column`
+    (column ``k`` of the seed file, tiled to the particles), :meth:`seed_weights`
+    (its weight column, or None), :meth:`first_record`
+    (the payload of the run's global step 0, read on the first call),
+    :meth:`dz_min` (the smallest full layer thickness in a depth range) and
+    :meth:`field_units` (the units of a field the module requests).
     """
     mesh_type: str
     backend: str
@@ -315,12 +326,19 @@ class PreflightContext:
     _dz_min: Callable[[float, float], float] = field(repr=False)
     stream_fields: Mapping[Tuple[str, str], StreamFieldInfo] = field(
         default_factory=lambda: MappingProxyType({}))
+    _seed_weights: Callable[[], Optional[np.ndarray]] = field(default=_no_seed_weights,
+                                                              repr=False)
+    _field_units: Callable[[str, str], Optional[str]] = field(default=_unbound_field_units,
+                                                              repr=False)
+    _primary_units: Mapping[str, Optional[str]] = field(
+        default_factory=lambda: MappingProxyType({}), repr=False)
 
     def __post_init__(self) -> None:
         for name in ("z_levels", "depth", "release_step"):
             object.__setattr__(self, name, _read_only(getattr(self, name)))
         object.__setattr__(self, "modules", MappingProxyType(dict(self.modules)))
         object.__setattr__(self, "stream_fields", MappingProxyType(dict(self.stream_fields)))
+        object.__setattr__(self, "_primary_units", MappingProxyType(dict(self._primary_units)))
 
     def stream_field(self, stream: str, role: str) -> Optional[StreamFieldInfo]:
         """The role ``role`` of the stream ``stream`` as resolved for this run,
@@ -331,6 +349,14 @@ class PreflightContext:
         """Column ``k`` (1-based) of the seed file, one value per particle."""
         return self._seed_column(k)
 
+    def seed_weights(self) -> Optional[np.ndarray]:
+        """The weight column (the fifth) of the seed file, one value per particle
+        (read-only), read on the first call: what a property with
+        ``initial_from="seed_weight"`` starts from in a fresh run.  None without
+        a seed file or without the column; a file with the column on some rows
+        only is refused."""
+        return self._seed_weights()
+
     def first_record(self) -> Any:
         """The payload of the record the run's global step 0 starts in."""
         return self._first_record()
@@ -338,3 +364,10 @@ class PreflightContext:
     def dz_min(self, z_lo: float, z_hi: float) -> float:
         """The smallest full layer thickness between the depths ``z_lo`` and ``z_hi``, m."""
         return self._dz_min(z_lo, z_hi)
+
+    def field_units(self, stream: str, role: str) -> Optional[str]:
+        """The units text of the field ``role`` the module requests on ``stream``, or None
+        without one: for ``"primary"`` the ``units`` attribute of the requirement's
+        ``source_var`` in the run's dataset, for an auxiliary stream the units in effect
+        (``StreamFieldInfo.units``).  ValueError for a field the module does not request."""
+        return self._field_units(stream, role)

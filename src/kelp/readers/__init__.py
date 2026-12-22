@@ -207,7 +207,8 @@ def _apply_max_levels(mesh, mode, verbose: bool = False) -> None:
 
 
 def _open_run_dataset(reader, mesh, config, verbose: bool = False, *,
-                      extra_vars: Sequence[str] = ()):
+                      extra_vars: Sequence[str] = (),
+                      passive_vars: Sequence[str] = ()):
     """Cut the levels and open the dataset as a run does.
 
     One place for ``run_tracking`` and ``kelp info``: ``mode.max_levels``
@@ -239,6 +240,12 @@ def _open_run_dataset(reader, mesh, config, verbose: bool = False, *,
     reader's ``scalar_names`` end with them (:func:`_scalar_names`); with
     ``()`` (every other run) nothing changes.
 
+    ``passive_vars`` (``ResolvedModules.primary_scalars``: the scalars of the
+    run's own output its modules read once per step) are opened the way the
+    names of ``statistics.variables`` are: in the ``sample_vars`` of the open
+    mode (:func:`_open_mode`) and among the HEALPix ``scalar_names``, never
+    as ``extra_vars``, so the pure-ice layout rules do not apply to them.
+
     Parameters
     ----------
     reader : reader class
@@ -249,6 +256,8 @@ def _open_run_dataset(reader, mesh, config, verbose: bool = False, *,
         Print the cut.
     extra_vars : sequence of str
         Names the run reads besides those of the configuration.
+    passive_vars : sequence of str
+        The primary scalars the run's modules read once per step.
 
     Returns
     -------
@@ -273,7 +282,8 @@ def _open_run_dataset(reader, mesh, config, verbose: bool = False, *,
         # the stores searched for exactly the variables the run reads as
         # scalars: a prefetch window loads every variable of the dataset
         extra["scalar_paths"] = scalar_paths
-        extra["scalar_names"] = _scalar_names(config, extra=extra_vars)
+        extra["scalar_names"] = _scalar_names(config, extra=extra_vars,
+                                              passive=passive_vars)
     if getattr(config.data, "ncinput_eta", ""):
         extra["eta_path"] = config.data.ncinput_eta
     diff = config.numerics.diffusion
@@ -294,7 +304,7 @@ def _open_run_dataset(reader, mesh, config, verbose: bool = False, *,
     ds = reader.open_dataset(config.data.ncinput,
                              v_path=config.data.ncinput_v or None,
                              w_path=config.data.ncinput_w or None,
-                             mode_cfg=_open_mode(config), **extra)
+                             mode_cfg=_open_mode(config, extra=passive_vars), **extra)
     try:
         return apply_time_options(ds, config.data, config.mesh.type)
     except Exception:
@@ -597,18 +607,22 @@ def _time_option_kwargs(config) -> Dict[str, str]:
 _READER_OPENS_CONSUMED = ("fesom14",)
 
 
-def _scalar_names(config, extra: Sequence[str] = ()) -> list:
+def _scalar_names(config, extra: Sequence[str] = (), *,
+                  passive: Sequence[str] = ()) -> list:
     """The names a run reads as scalars: ``mode.sample_vars``, then
     ``beaching.dry_mask_var`` when beaching is enabled and it is set, then
     the names of ``statistics.variables`` not among them (the read set of
-    ``run_tracking``), then the names of ``extra`` not among them (a
-    pure-ice run's concentration).
+    ``run_tracking``), then the names of ``passive`` not among them (the
+    primary scalars the run's modules read once per step), then the names of
+    ``extra`` not among them (a pure-ice run's concentration).
 
     Parameters
     ----------
     config : AppConfig
     extra : sequence of str
         Names the run reads besides those of the configuration.
+    passive : sequence of str
+        ``ResolvedModules.primary_scalars``.
 
     Returns
     -------
@@ -621,7 +635,8 @@ def _scalar_names(config, extra: Sequence[str] = ()) -> list:
             and getattr(beach, "dry_mask_var", None)):
         names.append(str(beach.dry_mask_var))
     names.extend(str(n) for n in _added_read_vars(config))
-    names.extend(str(n) for n in extra if str(n) not in names)
+    for group in (passive, extra):
+        names.extend(n for n in dict.fromkeys(str(n) for n in group) if n not in names)
     return names
 
 
@@ -672,32 +687,34 @@ def _added_read_vars(config) -> list:
     return list(added_read_vars(config))
 
 
-def _open_mode(config):
+def _open_mode(config, extra: Sequence[str] = ()):
     """The mode a run's dataset is opened with.
 
-    ``config.mode`` itself when ``statistics.variables`` adds no name to
-    the scalars the run reads; else a shallow copy whose ``sample_vars`` is
-    ``mode.sample_vars`` followed by the added names (``added_read_vars``),
-    so a reader that opens or discovers its scalars from
+    ``config.mode`` itself when neither ``statistics.variables`` nor
+    ``extra`` (the primary scalars the run's modules read once per step)
+    adds a name to the scalars the run reads; else a shallow copy whose
+    ``sample_vars`` is ``mode.sample_vars`` followed by the added names
+    (``added_read_vars``) and the names of ``extra`` not among them, so a
+    reader that opens or discovers its scalars from
     ``mode.sample_vars`` opens them too.  ``config.mode`` is never changed:
     trajectory output and the compatibility record read it.
 
     Parameters
     ----------
     config : AppConfig
+    extra : sequence of str
 
     Returns
     -------
     ModeConfig
     """
-    added = _added_read_vars(config)
-    if not added:
+    own = list(getattr(config.mode, "sample_vars", None) or [])
+    names = own + list(_added_read_vars(config))
+    names += [n for n in dict.fromkeys(str(n) for n in extra) if n not in names]
+    if len(names) == len(own):
         return config.mode
     import dataclasses
-    return dataclasses.replace(
-        config.mode,
-        sample_vars=list(getattr(config.mode, "sample_vars", None) or [])
-        + list(added))
+    return dataclasses.replace(config.mode, sample_vars=names)
 
 
 def _dry_mask_kwargs(config) -> Dict[str, str]:

@@ -197,7 +197,7 @@ the masked ice stream velocity and horizontal-diffusion `kh_scale` restore),
 `vertical_velocity` (the vertical column step; `configuration.md` §8,
 `dev/engine.md`), `post_step` (in 2-D and 3-D), and `post_resolve` (Stage 7b,
 booking outcomes after status resolution against the pre-activation baseline).
-Five built-in physics modules ship: `buoyancy` (`kelp.modules.buoyancy`, id
+Six built-in physics modules ship: `buoyancy` (`kelp.modules.buoyancy`, id
 `32`: per-particle settling or rise velocity with sea-surface and bed outcomes
 and optional surface re-entrainment), `dvm` (`kelp.modules.dvm`, id `33`: diel
 vertical migration toward a depth band set by the sun or by an isolume of
@@ -213,7 +213,10 @@ relative to the ocean velocity; `surface_drift.md`), and `stokes`
 (`kelp.modules.stokes`, id `36`: horizontal wave-induced Stokes drift with
 Phillips, exponential, or monochromatic depth profiles from a wave stream, or
 an explicit 2-D wind fraction, with per-trajectory missing-sample counting;
-`surface_drift.md`). Properties are carried, checkpointed (except
+`surface_drift.md`), and `bgc_traits` (`kelp.modules.bgc_traits`, id `38`:
+super-individual weight `bgc_n` with exact exponential decay at a constant,
+per-particle drawn or sampled mortality rate, optional Q10 temperature scaling
+and retirement below a threshold; `bgc_traits.md`). Properties are carried, checkpointed (except
 `restart=False` diagnostics and transient flags), and resumed, and runs without
 modules remain byte-identical (except for the FESOM2 rotated-frame vector
 refusal, `io_and_time.md` §2).

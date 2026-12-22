@@ -56,6 +56,10 @@ With it:
   ``v' = s·u + c·v``), bit for bit the reader's rotation of the run's own
   node velocities; the run's scalar sampler then samples the rotated
   components at the tracking-frame position.
+
+**The run's own scalars** (:func:`sample_primary`): the once-per-step sample of
+scalars of the run's own output (temperature, salinity, ...) at the step start,
+on the records and the time weight of the step-start velocity.
 """
 from __future__ import annotations
 
@@ -64,7 +68,7 @@ from fractions import Fraction
 from typing import Dict, List, Mapping, Optional, Sequence, Tuple
 
 import numpy as np
-from numba import njit, prange, types
+from numba import get_num_threads, njit, prange, types
 from numba.extending import intrinsic, overload
 
 from kelp.core.rotation import euler_matrix
@@ -72,7 +76,7 @@ from kelp.core.rotation import euler_matrix
 __all__ = ["latlon_locate", "latlon_value", "sample_latlon", "sample_latlon_vector",
            "rotate_node_vectors", "rotate_record_vectors", "unrotate_points",
            "rotate_vectors_points", "sample_latlon_stage", "sample_latlon_vector_stage",
-           "stage_inputs", "stage_guard"]
+           "stage_inputs", "stage_guard", "sample_primary"]
 
 
 # ---------------------------------------------------------------------------
@@ -803,3 +807,141 @@ def rotate_record_vectors(record: Mapping[str, np.ndarray], grid,
     for e, n in unique:
         out[e], out[n] = rotate_node_vectors(record[e], record[n], mesh)
     return out
+
+
+# ---------------------------------------------------------------------------
+# scalars of the run's own output, once per step
+# ---------------------------------------------------------------------------
+
+@njit(parallel=True, cache=True)
+def _live_rows(status, live, nearest, n_chunks):
+    """The slots whose status ``s`` has ``live[s]`` in ascending order (int64), and how
+    many of them have no anchor (``nearest < 0``): a count per chunk, then the fill."""
+    n = status.shape[0]
+    size = (n + n_chunks - 1) // n_chunks
+    start = np.zeros(n_chunks + 1, dtype=np.int64)
+    bare = np.zeros(n_chunks, dtype=np.int64)
+    for c in prange(n_chunks):
+        k = 0
+        m = 0
+        for p in range(c * size, min(n, (c + 1) * size)):
+            if live[status[p]]:
+                k += 1
+                if nearest[p] < 0:
+                    m += 1
+        start[c + 1] = k
+        bare[c] = m
+    for c in range(n_chunks):
+        start[c + 1] += start[c]
+    rows = np.empty(start[n_chunks], dtype=np.int64)
+    for c in prange(n_chunks):
+        k = start[c]
+        for p in range(c * size, min(n, (c + 1) * size)):
+            if live[status[p]]:
+                rows[k] = p
+                k += 1
+    return rows, bare.sum()
+
+
+@njit(parallel=True, cache=True)
+def _to_slots(values, rows, n):
+    """``(field, ok)`` of length ``n`` from the samples of ``rows``: the value and 1
+    where it is finite, 0 and 0 elsewhere."""
+    field = np.zeros(n, dtype=np.float64)
+    ok = np.zeros(n, dtype=np.float64)
+    for j in prange(rows.shape[0]):
+        v = values[j]
+        if np.isfinite(v):
+            field[rows[j]] = v
+            ok[rows[j]] = 1.0
+    return field, ok
+
+
+def sample_primary(fields, payload, mesh, state, *, sample_interp: str, Dmin: float,
+                   three_d: bool) -> Dict[Tuple[str, int, str], Tuple[np.ndarray, np.ndarray]]:
+    """The once-per-step samples of scalars of the run's own output, at the step start.
+
+    **In time** a sample takes the records and the weight of the step-start
+    velocity, from ``payload`` itself: between two records (a
+    :class:`~kelp.core.io.LazyLerpField`) its two snapshots at its ``alpha``,
+    each sampled in space first, then ``(1 − α)·x_a + α·x_b``; on a record, and
+    in discrete mode, the one snapshot it is.  On a sigma mesh each snapshot's
+    column takes that snapshot's own surface elevation.
+
+    **In space** the run's scalar sampler
+    (:func:`kelp.numerics.sampling.sample_scalars_bracketed_compact`, one call
+    for all distinct variables) at the positions of ``state``, for the
+    statuses with a live position (``ALIVE``, ``SURFACED``, ``SETTLED``,
+    ``BEACHED``).  The anchor is ``state.nearest_node``; a particle that has
+    none yet (−1: the first step of a call, the step a particle is released
+    at — the integrator fills it later in the step) gets the nearest node of
+    its position in a local copy.  ``state`` is not changed.
+
+    Parameters
+    ----------
+    fields : sequence of kelp.engine.registry.PrimaryField
+        The ``module_id``, ``role`` and ``source_var`` of each are read.
+    payload : VelocityField or LazyLerpField
+        The step-start velocity, with every ``source_var`` in its ``scalars``.
+    mesh : Mesh
+    state : ParticleState
+        The step-start state.
+    sample_interp : str
+        ``numerics.sample_interp``.
+    Dmin : float
+        ``numerics.Dmin``.
+    three_d : bool
+        A 3-D run: fields with a vertical dimension are read at ``state.z``.
+
+    Returns
+    -------
+    dict
+        ``("primary", module_id, role) -> (field, ok)`` (float64 arrays of
+        length ``P``; field 0 where ``ok`` is 0).  Fields of one variable
+        share their arrays.
+
+    Raises
+    ------
+    ValueError
+        The payload does not hold a variable (a caller of the tracking loop
+        that left it out of ``sample_vars``).
+    """
+    from kelp.core.io import LazyLerpField
+    from kelp.core.mesh import find_nearest_nodes
+    from kelp.core.particles import ParticleStatus as S
+    from kelp.numerics.sampling import sample_scalars_bracketed_compact
+
+    names = list(dict.fromkeys(f.source_var for f in fields))
+    if not names:
+        return {}
+    if isinstance(payload, LazyLerpField):
+        snap_a, snap_b, alpha = payload.vel_a, payload.vel_b, float(payload.alpha)
+    else:
+        snap_a, snap_b, alpha = payload, None, 0.0
+
+    def scalars(snap):
+        held = snap.scalars or {}
+        for name in names:
+            if name not in held:
+                raise ValueError(f"the step's fields hold no scalar {name!r}, which a module reads "
+                                 "once per step; valid: sample_vars with every name of "
+                                 "ResolvedModules.primary_scalars")
+        return [held[name] for name in names]
+
+    n = int(state.n_particles)
+    nearest = np.ascontiguousarray(state.nearest_node)
+    live = np.zeros(int(max(S)) + 1, dtype=np.bool_)
+    live[[int(S.ALIVE), int(S.SURFACED), int(S.SETTLED), int(S.BEACHED)]] = True
+    rows, bare = _live_rows(np.ascontiguousarray(state.status), live, nearest,
+                            max(1, int(get_num_threads())))
+    if bare:
+        miss = rows[nearest[rows] < 0]
+        nearest = nearest.copy()
+        nearest[miss] = find_nearest_nodes(mesh, state.lon[miss], state.lat[miss])
+    values = sample_scalars_bracketed_compact(
+        scalars(snap_a), None if snap_b is None else scalars(snap_b), alpha, mesh, state.lon,
+        state.lat, rows, state.z if three_d else None, nearest=nearest, eta_a=snap_a.eta,
+        eta_b=None if snap_b is None else snap_b.eta, method=sample_interp, Dmin=float(Dmin),
+        alpha_snap=0.0)
+    got = {name: _to_slots(v, rows, n) for name, v in zip(names, values)}
+    return {("primary", int(f.module_id), f.role): got[f.source_var] for f in fields}

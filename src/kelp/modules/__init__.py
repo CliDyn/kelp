@@ -12,4 +12,7 @@ own package, NumPy and the standard library.
   end of the ice after a number of ice-free step ends, optional LANDFAST
   anchoring at the coast and an optional year class.  Two-state: particles of
   an ocean run that freeze into the ice, move with it and are released.
+- :mod:`kelp.modules.bgc_traits` -- super-individuals: a number of individuals
+  per particle that decays by mortality along the path, optionally scaled with
+  temperature, and optional retirement below a threshold.
 """

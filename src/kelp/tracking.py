@@ -46,7 +46,7 @@ from .engine.status import IGNORE_PROPOSALS, declared_codes, resolve_state
 from .numerics.vertical_uv import (check_depth_linear_record,
                                    refuse_elem_cavities)
 from .readers import (get_reader, extract_time_info, time_axis_epoch,
-                      NO_EPOCH_NOTE, _added_read_vars, _apply_max_levels,
+                      NO_EPOCH_NOTE, _added_read_vars, _apply_max_levels, _open_mode,
                       _describe_record_times, _open_run_dataset,
                       _prepare_dataset, _record_time_mode,
                       _time_metadata, _time_option_kwargs, exact_cycle,
@@ -1616,7 +1616,8 @@ def _shared_fields_generation(numerics) -> Optional[str]:
     return f"slurm:{job}" + (f".{step}" if step else "")
 
 
-def _shared_fields_tag(config, primary_mask=None, ice_thick=None) -> str:
+def _shared_fields_tag(config, primary_mask=None, ice_thick=None,
+                       primary_scalars=()) -> str:
     """Shared-cache namespace tag for a run configuration.
 
     Particle shards of one run differ ONLY in seed file and output path
@@ -1633,7 +1634,9 @@ def _shared_fields_tag(config, primary_mask=None, ice_thick=None) -> str:
     u, v), ``ice_no_zero``; ``mesh.wet_mask_vars`` enters only when set, so
     every other configuration keeps the tag it had before.  ``ice_thick``
     (the thickness or volume variable a pure-ice run reads with the
-    concentration) enters as ``ice_thick`` only when set.
+    concentration) enters as ``ice_thick`` only when set, and
+    ``primary_scalars`` (the scalars of the run's own output its modules read
+    once per step) only when there are any.
     """
     import hashlib
     import json
@@ -1683,6 +1686,8 @@ def _shared_fields_tag(config, primary_mask=None, ice_thick=None) -> str:
             ident["ice_no_zero"] = 1
     if ice_thick is not None:
         ident["ice_thick"] = str(ice_thick)
+    if primary_scalars:
+        ident["primary_scalars"] = sorted(set(primary_scalars))
     # Identity of what is READ, not just where: a store rewritten at the
     # same path, a changed file set in a data directory, or a new engine
     # must get a fresh namespace (review 2026-09-22, F08).  Stat-based —
@@ -1736,17 +1741,17 @@ _PURE_ICE_INPUTS = frozenset(("ice_conc", "ice_conc_ok", "ice_conc0", "ice_conc0
 from .resume import path_fingerprint as _path_fingerprint  # noqa: E402
 
 
-def _open_shared_cache(config, primary_mask=None, ice_thick=None):
+def _open_shared_cache(config, primary_mask=None, ice_thick=None, primary_scalars=()):
     """The node-shared snapshot cache of a run (``numerics.shared_fields_dir``),
-    or None when the key is unset or the cache cannot open.  ``primary_mask``
-    and ``ice_thick`` as in :func:`_shared_fields_tag`."""
+    or None when the key is unset or the cache cannot open.  ``primary_mask``,
+    ``ice_thick`` and ``primary_scalars`` as in :func:`_shared_fields_tag`."""
     shared_dir = getattr(config.numerics, "shared_fields_dir", None)
     if not shared_dir:
         return None
     try:
         from .core.shared_fields import SharedFieldCache
-        return SharedFieldCache(shared_dir, _shared_fields_tag(config, primary_mask,
-                                                              ice_thick))
+        return SharedFieldCache(shared_dir, _shared_fields_tag(config, primary_mask, ice_thick,
+                                                              primary_scalars))
     except Exception as exc:
         warnings.warn(f"shared_fields disabled: {exc!r} — local reads.",
                       RuntimeWarning)
@@ -2684,6 +2689,7 @@ def _run_single_realization(
     generated_folder=None,
     module_seed_columns: Optional[Mapping[int, np.ndarray]] = None,
     aux_streams: Optional[Mapping[str, object]] = None,
+    seed_weights: Optional[np.ndarray] = None,
     _resources: ExitStack,
 ) -> TrajectoryRecord:
     """Run one realization of particle tracking.
@@ -2930,6 +2936,13 @@ def _run_single_realization(
     module_seed_columns : mapping of int to float64 array, optional
         Column ``k`` of the seed file, one value per particle (tiled for
         pulses), for every ``seed_column_<k>`` an init kernel reads.
+    seed_weights : float64 array (P,), optional
+        The weight column of the seed file, one value per particle (tiled for
+        pulses): the start values of the module property with
+        ``initial_from="seed_weight"``.  ``init_state.extras[name]`` wins
+        where given (a resumed call: the restart's values).  None: the
+        property starts at its ``initial`` in every slot, also for a direct
+        caller whose seed file has the column.
 
     Returns
     -------
@@ -3062,7 +3075,11 @@ def _run_single_realization(
                        velocity_writers=(tuple(getattr(modules, "velocity_writers", ()))
                                          if modules is not None else ()),
                        lock_writer=(getattr(modules, "lock_writer", None)
-                                    if modules is not None else None))
+                                    if modules is not None else None),
+                       # without modules the property list of a direct caller
+                       properties=(tuple(properties) if modules is not None or len(tuple(properties))
+                                   else None),
+                       property_modules=getattr(modules, "property_modules", None))
     # the step function is wrapped only when the modules declare SURFACED
     wrap_mobile = int(ParticleStatus.SURFACED) in module_statuses
     # the standalone statistics restart: refused or required before the
@@ -3282,7 +3299,7 @@ def _run_single_realization(
     # property wet_streak.  Refusals before any output.
     run_extras = _start_extras(init_state, properties, start_wet_streak,
                                beach_enabled=beach_enabled,
-                               resumed=int(start_step_i) > 0)
+                               resumed=int(start_step_i) > 0, seed_weights=seed_weights)
     if output_sample_vars is None:
         output_sample_vars = sample_vars
     stats_only = (set(stats.read_vars()) - set(output_sample_vars or ())
@@ -3294,6 +3311,8 @@ def _run_single_realization(
         stats_only.discard(modules.primary_mask[1])
         if _primary_thick(modules) is not None:
             stats_only.discard(_primary_thick(modules))
+    # the scalars the modules read once per step stay in the step's payload
+    stats_only.difference_update(getattr(modules, "primary_scalars", ()))
 
     # Temporal interpolation setup — file_dt is not required, file_times suffice.
     # Requested interpolation WITHOUT a physical axis is an error: the old
@@ -3511,6 +3530,8 @@ def _run_single_realization(
                             if f.kind == "passive_step" and f.evaluator is None}
         stage2_plans = tuple(p for name, p in aux_streams.items()
                              if name in _passive_streams)
+    # the scalars of the run's own output sampled at Stage 2
+    primary_fields = tuple(getattr(modules, "primary_fields", ()))
     restart_free = frozenset(
         prop for _m, prop in (getattr(modules, "restart_free", ()) if modules is not None
                               else ()))
@@ -4153,25 +4174,35 @@ def _run_single_realization(
         # reference, as the status: every later stage returns a new reason array)
         if post_step is not None or resolve_step is not None or lock_step is not None:
             reason_after_activation = state.failure_reason
-        # Stage 2: the passive samples of the step start (held over the step,
+        # Stage 2: the passive samples of the step start (of the auxiliary
+        # streams and of the run's own scalars; held over the step,
         # read by update_state, every column sub-step and post_step), then the
         # update_state kernels in module order; nothing runs without them
         step_samples = None
         update_stored = None
+        if stage2_plans or primary_fields:
+            from .engine.velocity_terms import passive_mask
+            step_samples = {}
         if stage2_plans:
             from .engine.streams import stream_band
-            from .engine.velocity_terms import passive_mask, sample_passive
+            from .engine.velocity_terms import sample_passive
             _vargs = None
             if _sigma3d:
                 _eta0 = (sigma_eta_start if sigma_eta_start is not None
                          else getattr(vel, "eta", None))
                 _vargs = {"eta_a": _eta0, "eta_b": _eta0, "Dmin": numerics.Dmin}
-            step_samples = {}
             for _plan in stage2_plans:
                 step_samples.update(sample_passive(
                     _plan, stream_step_records[_plan.axis.name], mesh, state,
                     _step_start(), stream_band(dt), sample_interp=sample_interp,
                     vertical_args=_vargs))
+        if primary_fields:
+            # ``vel`` is the step-start field: its records, its time weight
+            from .numerics.stream_sampling import sample_primary
+            step_samples.update(sample_primary(
+                primary_fields, vel, mesh, state, sample_interp=sample_interp,
+                Dmin=numerics.Dmin, three_d=bool(mode.Fdrift3D)))
+        if step_samples is not None:
             _sampled_rows = passive_mask(state.status)
             for _key, (_f, _ok) in step_samples.items():
                 _tally = stage2_missing.setdefault(_key, [0, 0])
@@ -4816,8 +4847,8 @@ def _record_property(spec, values, restart_free, stored):
     return out
 
 
-def _start_extras(init_state, properties, start_wet_streak, *, beach_enabled,
-                  resumed) -> Dict[str, np.ndarray]:
+def _start_extras(init_state, properties, start_wet_streak, *, beach_enabled, resumed,
+                  seed_weights: Optional[np.ndarray] = None) -> Dict[str, np.ndarray]:
     """The ``state.extras`` a call starts with (fresh arrays; the caller's
     state is not changed).
 
@@ -4825,14 +4856,19 @@ def _start_extras(init_state, properties, start_wet_streak, *, beach_enabled,
     ``wet_streak`` is refused there), then ``build_extras`` from
     ``init_state.extras`` without ``wet_streak`` (an undeclared key is
     refused; in a resumed call a declared property missing from the state
-    too).  The core property ``wet_streak``, exactly when beaching is on:
-    ``start_wet_streak``, else ``init_state.extras["wet_streak"]``, else
-    zeros, as int32; with beaching off a given streak is dropped (1.3.0
-    writes no ``restart_wet_streak`` then).
+    too).  A property with ``initial_from="seed_weight"`` that the state does
+    not carry starts at ``seed_weights`` when given.  The core property
+    ``wet_streak``, exactly when beaching is on: ``start_wet_streak``, else
+    ``init_state.extras["wet_streak"]``, else zeros, as int32; with beaching
+    off a given streak is dropped (1.3.0 writes no ``restart_wet_streak``
+    then).
     """
     specs = check_property_specs(properties)
     given = {k: v for k, v in init_state.extras.items() if k != WET_STREAK.name}
-    extras = build_extras(specs, init_state.n_particles, given=given, resumed=resumed)
+    initial_values = (None if seed_weights is None else
+                      {p.name: seed_weights for p in specs if p.initial_from is not None})
+    extras = build_extras(specs, init_state.n_particles, given=given, resumed=resumed,
+                          initial_values=initial_values)
     if beach_enabled:
         if start_wet_streak is not None:
             src = start_wet_streak
@@ -5508,7 +5544,8 @@ def _draws_random_numbers(numerics, modules=None, *, column_runs: bool = False) 
 
 def _preflight_run_modules(config, mesh, reader, ds, run_modules, *, init_state,
                            particle_offset, temporal_interp, starts, file_times,
-                           n_time_total, on_exhausted, cyc, n_steps, dt):
+                           n_time_total, on_exhausted, cyc, n_steps, dt,
+                           primary_units=None):
     """The preflight of the run's physics modules for every realization
     (``preflight_realizations``): the preflighted modules of each
     realization, in order, and the seed columns their init kernels read.
@@ -5520,6 +5557,8 @@ def _preflight_run_modules(config, mesh, reader, ds, run_modules, *, init_state,
     guard needs it.  The auxiliary streams are resolved first
     (``engine.streams.resolve_streams``; the third value returned, ``{}``
     without streams), so every module's context carries their roles.
+    ``primary_units`` (``engine.preflight.primary_units``) are the units of the
+    scalars of the run's own output the modules read.
     """
     from .engine.preflight import (build_context, preflight_clock, preflight_realizations,
                                    realization_lines)
@@ -5588,7 +5627,7 @@ def _preflight_run_modules(config, mesh, reader, ds, run_modules, *, init_state,
             t_first=t_first, t_last=t_last, n_particles=init_state.n_particles,
             particle_offset=int(particle_offset), release_step=init_state.release_step,
             seed_path=config.data.inicloud, first_record=first_record,
-            stream_fields=stream_fields)
+            stream_fields=stream_fields, primary_units=primary_units)
 
     plans = preflight_realizations(run_modules, starts, context_of,
                                    diffusion=config.numerics.diffusion)
@@ -5610,6 +5649,47 @@ def _preflight_run_modules(config, mesh, reader, ds, run_modules, *, init_state,
             columns = {k: np.ascontiguousarray(context.seed_column(k), dtype=np.float64)
                        for k in ks}
     return plans, columns, stream_plans
+
+
+def _initial_from_weights(config, run_modules) -> Optional[np.ndarray]:
+    """The seed file's weight column, one value per particle (a pulsed release
+    repeats it in the order of ``build_release_state``), when a property of
+    the run's modules declares ``initial_from``.  None without such a property
+    (the file is not read), without a seed file and without the column."""
+    if run_modules is None or all(p.initial_from is None for p in run_modules.properties):
+        return None
+    if not config.data.inicloud:
+        return None
+    from .core.release import read_seed_weights_optional
+    weights = read_seed_weights_optional(config.data.inicloud)
+    return None if weights is None else np.tile(weights, int(config.time.n_pulses))
+
+
+def _check_weight_start_values(config, run_modules, init_state, resume_from,
+                               seed_weights) -> None:
+    """Refuse start values that a dynamic statistics weight cannot hold.
+
+    The property ``statistics.weights.property`` of a fresh run starts at the
+    seed file's weight column (``seed_weights``, tiled over the pulses) when
+    the property itself declares ``initial_from="seed_weight"`` and the file
+    has the column, else at its ``initial``; a resumed run continues the
+    values of the restart.  Each must be finite and within
+    ``statistics.weights.max`` (``check_start_values``; before any output).
+    No-op without ``statistics.weights.property``.  ``init_state`` is not read:
+    its properties are filled later, at the start of each realization."""
+    spec = None if config.statistics is None else config.statistics.weights
+    if spec is None or spec.property is None:
+        return
+    from .statistics.weights import check_start_values
+    prop = next(p for p in run_modules.properties if p.name == spec.property)
+    if resume_from is not None:
+        values = resume_from["restart"]["state"].extras[prop.name]
+    elif prop.initial_from == "seed_weight" and seed_weights is not None:
+        values = seed_weights
+    else:
+        values = np.float64(prop.initial)
+    check_start_values(spec, values, particle_offset=_resolve_particle_offset(config),
+                       where="at the start of the run")
 
 
 def _resolve_particle_offset(config) -> int:
@@ -5697,9 +5777,11 @@ def _build_run_statistics(config, mesh, ds, *, output_path, checkpoint_freq, ini
     # the weights of the run's particles, resolved once (every refusal of the
     # resolver before any output); the one read-only q_p serves every
     # realization.  Weights without the key, or the key without weights, are
-    # refused by build_statistics_set.
+    # refused by build_statistics_set.  A dynamic weight (weights.property) has
+    # no array here: the set takes it from the particle state every step.
     weights = particle_weights
-    if stats.weights is not None and particle_weights is not None:
+    if (stats.weights is not None and stats.weights.property is None
+            and particle_weights is not None):
         weights = _stats_weights.resolve_weights(stats.weights, particle_weights,
                                                  n_particles=init_state.n_particles)
     pairs = particle_pairs
@@ -5762,7 +5844,9 @@ def _build_run_statistics(config, mesh, ds, *, output_path, checkpoint_freq, ini
         expiry=getattr(config.time, "max_age_days", None) is not None,
         primary_mask=_stats_config.primary_mask_of(config),
         velocity_writers=_stats_config.velocity_writers_of(config),
-        lock_writer=_stats_config.lock_writer_of(config))
+        lock_writer=_stats_config.lock_writer_of(config),
+        properties=_stats_config.properties_of(config),
+        property_modules=_stats_config.property_modules_of(config))
     cap = float(stats.max_memory_gb) * 2 ** 30
     stage1 = _stats_config.inputs_estimate(stats)
     need = sum(v for _, v in stage1)
@@ -6070,7 +6154,10 @@ def _run_tracking(config, verbose, output_path, checkpoint_freq, temporal_interp
                        velocity_writers=(run_modules.velocity_writers if run_modules is not None
                                          else ()),
                        lock_writer=(run_modules.lock_writer if run_modules is not None
-                                    else None))
+                                    else None),
+                       properties=(run_modules.properties if run_modules is not None else None),
+                       property_modules=(run_modules.property_modules
+                                         if run_modules is not None else None))
 
     # -- Resume mode (kelp.resume): one realization, a destination, the
     # budget clock from here, and a complete run found before the mesh --
@@ -6206,13 +6293,23 @@ def _run_tracking(config, verbose, output_path, checkpoint_freq, temporal_interp
     if primary_mask is not None and primary_thick is not None:
         conc_vars += (str(primary_thick),)
     open_water = open_water_kwargs(config.mesh.type, primary_mask, thick=primary_thick)
-    ds = _open_run_dataset(reader, mesh, config, verbose, extra_vars=conc_vars)
+    # the scalars of the run's own output its modules read once per step: opened,
+    # read and prefetched as the names of statistics.variables are
+    primary_scalars = run_modules.primary_scalars if run_modules is not None else ()
+    ds = _open_run_dataset(reader, mesh, config, verbose, extra_vars=conc_vars,
+                           **({"passive_vars": primary_scalars} if primary_scalars else {}))
     resources.callback(ds.close)
     # the reader's optional mesh-relative dataset hook, before anything
     # below reads the dataset on the mesh (the sampling and dry-mask probes)
     # and before the writer exists, so its refusals leave no output file;
     # run_single_realization runs it again at each realization's entry
     _prepare_dataset(reader, mesh, ds, config.mode)
+
+    # The start values of a property with initial_from: the weight column, read
+    # before the positions (a file with the column on some rows only is refused
+    # with its lines named) and on a resumed run too (the release fingerprint
+    # of the statistics covers it; the property continues from the restart).
+    start_weights = _initial_from_weights(config, run_modules)
 
     # Load initial particle seeds (delayed-release aware: an optional 4th
     # column is the release offset in seconds).  The release STATE is built
@@ -6542,11 +6639,20 @@ def _run_tracking(config, verbose, output_path, checkpoint_freq, temporal_interp
     module_plans = None
     stream_plans = {}
     if run_modules is not None:
+        # present, with their units, and readable at the start record, before a
+        # module's preflight asks for the units
+        scalar_units = {}
+        if primary_scalars:
+            from .engine.preflight import primary_units
+            scalar_units = primary_units(run_modules, ds)
+            _probe_scalars(reader, ds, mesh, _open_mode(config, extra=primary_scalars),
+                           start_idx, n_time_total, list(primary_scalars), **open_water)
         module_plans, module_seed_columns, stream_plans = _preflight_run_modules(
             config, mesh, reader, ds, run_modules, init_state=init_state,
             particle_offset=particle_offset, temporal_interp=temporal_interp,
             starts=starts, file_times=file_times, n_time_total=n_time_total,
-            on_exhausted=on_exhausted, cyc=cyc, n_steps=n_steps, dt=dt)
+            on_exhausted=on_exhausted, cyc=cyc, n_steps=n_steps, dt=dt,
+            primary_units=scalar_units)
 
     # -- Scalar sampling setup (TODO 2.4) --
     # Fail fast BEFORE the realization loop: probe-read the requested
@@ -6638,7 +6744,8 @@ def _run_tracking(config, verbose, output_path, checkpoint_freq, temporal_interp
     stats_added = _added_read_vars(config)
     shared_cache = _open_shared_cache(
         config, primary_mask,
-        **({"ice_thick": primary_thick} if primary_thick is not None else {}))
+        **({"ice_thick": primary_thick} if primary_thick is not None else {}),
+        **({"primary_scalars": primary_scalars} if primary_scalars else {}))
     if shared_cache is not None:
         resources.callback(shared_cache.close)
     variable_bytes = {}
@@ -6648,6 +6755,9 @@ def _run_tracking(config, verbose, output_path, checkpoint_freq, temporal_interp
             reader, ds, mesh, config.mode, probe_idx, stats_added, shared_cache,
             open_water=open_water)
         read_vars.extend(stats_added)
+    # the scalars the modules read once per step (never written unless
+    # mode.sample_vars lists them)
+    read_vars.extend(n for n in primary_scalars if n not in read_vars)
     # the concentration of a pure-ice run joins the per-step reads (as the
     # dry mask does); never written unless mode.sample_vars lists it
     for name in conc_vars:
@@ -6676,9 +6786,12 @@ def _run_tracking(config, verbose, output_path, checkpoint_freq, temporal_interp
     if config.statistics is not None:
         # statistics.weights: the fifth seed column, one weight per seed row;
         # a pulsed release repeats the seed set, so its weights are tiled in
-        # the order of build_release_state.  Read only when the key is set.
+        # the order of build_release_state.  Read only when the key is set, and
+        # not for a dynamic weight (weights.property), which is the value of a
+        # particle property: its start values are checked instead.
+        _check_weight_start_values(config, run_modules, init_state, resume_from, start_weights)
         seed_weights = None
-        if config.statistics.weights is not None:
+        if config.statistics.weights is not None and config.statistics.weights.property is None:
             from .core.release import read_seed_weights
             seed_weights = np.tile(read_seed_weights(config.data.inicloud),
                                    int(config.time.n_pulses))
@@ -6701,7 +6814,8 @@ def _run_tracking(config, verbose, output_path, checkpoint_freq, temporal_interp
             particle_weights=seed_weights, particle_pairs=seed_pairs,
             variable_bytes=variable_bytes, resume_from=resume_from,
             shared_cache=shared_cache, resident_records=resident_records,
-            seed_columns=module_seed_columns,
+            seed_columns=(module_seed_columns if start_weights is None else
+                          {**(module_seed_columns or {}), 5: start_weights}),
             random_draws=_draws_random_numbers(
                 config.numerics, module_plans[0] if module_plans else None,
                 column_runs=bool(module_plans) and module_plans[0].plan is not None
@@ -7011,6 +7125,7 @@ def _run_tracking(config, verbose, output_path, checkpoint_freq, temporal_interp
                 modules=(module_plans[ire] if module_plans is not None else None),
                 generated_folder=generated_folder,
                 module_seed_columns=module_seed_columns,
+                seed_weights=(start_weights if resume_from is None else None),
                 **({"aux_streams": stream_plans} if stream_plans else {}),
                 **({"start_step_i": call_g0, "start_wet_streak": call_wet,
                     "record_t_g0": resume_from["t_g0"]} if resume_from is not None else {}),

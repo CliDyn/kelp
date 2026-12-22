@@ -213,7 +213,7 @@ Authoritative description: `docs/io_and_time.md` §5–§6. Which format: `ds.at
   (or SURFACED for `vel_u`/`vel_v`; NaN on dying records and for dead, beached, settled, retired or not-released particles); no `vel_w` in 2-D. Sampled fields (`sample_vars`)
   are at the record's instant (discrete mode: the forcing record at the end of the step) and are NaN outside the mobile set (`ALIVE` or `SURFACED`).
 - **Module properties and 1-D trajectory summaries:**
-  - *Record-scope properties* (e.g. `w_sink` from `modules.buoyancy`, in m/s positive down; `comment = "per-particle module property"`):
+  - *Record-scope properties* (e.g. `w_sink` from `modules.buoyancy`, in m/s positive down; `bgc_n` from `modules.bgc_traits`, super-individual count; `comment = "per-particle module property"`):
     each written float property of a configured module (`scope="record"`) is a `(trajectory, time)` variable holding the
     particle's own value — not a flow value sampled at its position (unchanged in backward runs). It
     is finite wherever the record's position is finite (`ALIVE`, `SURFACED`, `SETTLED`, `RETIRED`,
@@ -226,7 +226,8 @@ Authoritative description: `docs/io_and_time.md` §5–§6. Which format: `ds.at
     `ice_to_other`/`other_to_water`, `landfast_*`; in either mode with `diagnostics: true`:
     `ice_time_in`, `ice_conc_min`, and optional `ice_thick_max` with `-1.0` sentinels, plus
     `ice_conc_release`, `ice_thick_release`, `ice_thick_end` in pure mode;
-    or `stokes_missing_steps` from `modules.stokes` with `on_missing: zero`): 1-D `(trajectory,)` variables in their declared dtype (unaffected by
+    `stokes_missing_steps` from `modules.stokes` with `on_missing: zero`; or
+    `bgc_invalid_rate_steps` from `modules.bgc_traits` in sampled modes): 1-D `(trajectory,)` variables in their declared dtype (unaffected by
     `numerics.output_float32: true`, no `coordinates` attribute; integer summaries may carry CF
     `flag_values`/`flag_meanings` such as `ice_end_kind` `0 none 1 threshold 2 all_masked`). Written
     at checkpoints, restored on resume reopen, and written at loop finish; read once per store (no
@@ -240,7 +241,9 @@ Authoritative description: `docs/io_and_time.md` §5–§6. Which format: `ds.at
   ±128°, 0.42 m in latitude beyond ±64° and 0.24 mm in depth at 4–8 km; velocities, sampled fields
   and module properties keep about 7 significant digits. Cast to float64 before long sums or
   differences, and do not read separations or displacements below about a metre from such a store;
-  the run itself and its statistics store computed in float64.
+  the run itself and its statistics store computed in float64 (so a `float32`
+  trajectory record of `bgc_n` or another dynamic weights property is not the
+  exact `float64` weight quantised by the statistics store).
 - `restart_*` variables exist only after a first checkpoint (`load_restart` raises `ValueError`
   without a valid one) — a generic reader skips them.
 - xarray loads `lat`, `lon`, `z` as COORDINATES of `status`, the sampled fields and written module

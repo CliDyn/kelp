@@ -1,6 +1,6 @@
 ---
 name: kelp-config
-description: Use when a KELP YAML run configuration is written, edited, reviewed or debugged — mesh and velocity files, variable names, 2-D or 3-D, backward tracking, diffusion, beaching, sampling, the time window, release dates or a maximum age, the in-run statistics section, physics modules (buoyancy for settling or rising particles, dvm for diel vertical migration, sea_ice for pure or two-state sea-ice drift, windage for 10-m wind drag, stokes for wave-induced Stokes drift), auxiliary forcing streams, resumed runs — or when KELP opened the wrong file or variable, ignored a key, or failed at startup on a config value, even if the user never says config.
+description: Use when a KELP YAML run configuration is written, edited, reviewed or debugged — mesh and velocity files, variable names, 2-D or 3-D, backward tracking, diffusion, beaching, sampling, the time window, release dates or a maximum age, the in-run statistics section, physics modules (buoyancy for settling or rising particles, dvm for diel vertical migration, sea_ice for pure or two-state sea-ice drift, windage for 10-m wind drag, stokes for wave-induced Stokes drift, bgc_traits for decaying super-individual weights), auxiliary forcing streams, resumed runs — or when KELP opened the wrong file or variable, ignored a key, or failed at startup on a config value, even if the user never says config.
 ---
 
 # Writing a KELP run config
@@ -255,8 +255,8 @@ data:
   # ncinput_w: path/to/w.fesom.1958.nc    # 3D only
   # HEALPix: ncinput = u's store; ncinput_v / ncinput_w = the ONE store holding v / w (same time axis and cells; a list is refused)
   # ncinput_w: path/to/w.zarr              # HEALPix 3-D: e.g. utils/reconstruct_w_healpix.py output for a store without w
-  # ncinput_scalars: path/to/ts.zarr       # HEALPix only: store(s) searched for sample_vars, beaching.dry_mask_var and statistics.variables
-  inicloud:   particles.dat                # lon lat [depth] [release_sec] [weight] [cluster] [extra >= 7 for modules]   (weight: statistics.weights; cluster: statistics.pairs; extra: e.g. modules.buoyancy / modules.windage seed_column)
+  # ncinput_scalars: path/to/ts.zarr       # HEALPix only: store(s) searched for sample_vars, beaching.dry_mask_var, statistics.variables, and module primary scalars
+  inicloud:   particles.dat                # lon lat [depth] [release_sec] [weight] [cluster] [extra >= 7 for modules]   (weight: static statistics.weights, or optional start weight for modules.bgc_traits; cluster: statistics.pairs; extra: e.g. modules.buoyancy / modules.windage seed_column)
   output_path: trajectories.zarr           # .zarr or .nc; empty = in-memory
   time_averaging: mean    # ALWAYS set: mean (averages stamped at the window END) / instant (snapshots) — stamps at the window START: time_stamp: start + time_window: calendar_day instead; fesom14: leave unset (refused)
   # aux_streams: ...      # optional auxiliary forcing streams (cf_latlon / fesom2 / healpix) for physics modules; docs/aux_streams.md
@@ -387,7 +387,7 @@ statistics:
 
 An optional `modules:` section configures physics modules; unlike the five core
 sections it refuses unknown module names, unknown keys, and invalid values at
-load. This version ships five built-in modules: two for 3-D runs
+load. This version ships six built-in modules: two for 3-D runs
 (`mode.Fdrift3D: true` on FESOM2, FESOM 1.4, HEALPix z-levels, or FESOM-C
 sigma; refused in 2-D, with `rk45`, and with NEMO C-grid 3-D) — **`buoyancy`**
 (settling or rising particles) and **`dvm`** (diel vertical migration), which
@@ -395,12 +395,15 @@ may run together in the same configuration (their vertical speeds sum inside
 each column sub-step) — **`sea_ice`** (pure 2-D sea-ice drift on FESOM2 node
 meshes or HEALPix dual meshes with horizontal diffusion off, or two-state
 ocean+ice switching in 2-D or 3-D z-level runs with a `data.aux_streams` ice
-stream and optional horizontal diffusion) — and two horizontal surface-drift
+stream and optional horizontal diffusion) — two horizontal surface-drift
 modules for 2-D or 3-D z-level runs on FESOM2 or HEALPix dual meshes
 (`velocity_add` scope, `docs/aux_streams.md` §9) — **`windage`** (10-m wind
 drag) and **`stokes`** (wave-induced Stokes drift), which read
 `data.aux_streams` and may run together or alongside `buoyancy`, `dvm`, and
-`sea_ice` (`mode: two_state`; refused with `mode: pure`).
+`sea_ice` (`mode: two_state`; refused with `mode: pure`) — and **`bgc_traits`**
+(super-individual weight `bgc_n` decaying exponentially by mortality, in 2-D or
+3-D, combining with any of the other modules and pairing with dynamic
+`statistics.weights`).
 
 ```yaml
 modules:
@@ -471,6 +474,14 @@ modules:
   #   on_missing: zero            # zero (+0.0, counted in stokes_missing_steps) | fail (waves)
   #   # wind_fraction: 0.015      # c_s in (0, 0.03] (required with source: wind_fraction)
   #   max_forcing_interval_h: 6.0 # longest accepted wave/wind record interval, hours
+  # bgc_traits:                   # 2-D or 3-D: super-individual weight bgc_n decaying by mortality
+  #   m0_median: 1.1574e-6        # s-1 (or m0, or rate_var / rate_stream with rate_units: s-1 | d-1)
+  #   m0_sigma_ln: 0.5            # paired with m0_median (optional seed)
+  #   q10: 2.0                    # optional Q10 scaling (default 1.0; refused != 1 in field mode)
+  #   t_ref: 10.0                 # degC (required when q10 != 1)
+  #   temp_var: temp              # variable of run's own output (K or degC), or temp_stream
+  #   n0: 1.0                     # start weight when seed file has no fifth column
+  #   retire_below: 1000.0        # optional RETIRED (MORTALITY) threshold (refused backward)
 ```
 
 - **Key rules (`buoyancy`):** `w_sink` is in m/s, **positive down** (negative values rise),
@@ -592,6 +603,24 @@ modules:
   summary `stokes_missing_steps` (unaffected by `output_float32`). Template:
   `examples/config_surface_drift.yaml`. Full guide: `docs/surface_drift.md`,
   `docs/configuration.md` §8.4–§8.5.
+- **Key rules (`bgc_traits`):** 2-D or 3-D on the default module capability row
+  (`fesom2`, `fesom14`, `healpix` dual, 2-D `nemo` T-point; refused on FESOM-C
+  sigma, 3-D NEMO C-grid, and `rk45`; primary scalar sampling also refused with
+  `pchip`, NEMO C-grid, and HEALPix pixel). Give **exactly one** mortality
+  source: constant `m0 >= 0` (`s-1`), drawn `m0_median > 0` + `m0_sigma_ln >= 0`
+  (optional `seed` in `[0, 2**64)`), or field `rate_var` (primary) /
+  `rate_stream` (auxiliary role `rate`, no `rate_var`) with required
+  `rate_units: s-1 | d-1` (refuses `q10 != 1`). Optional Q10 scaling (`q10 > 0`,
+  `t_ref` in °C, primary `temp_var` or aux `temp_stream`) requires a kelvin or
+  Celsius `units` attribute on temperature. `bgc_n` starts on every slot from
+  the optional fifth seed column (`> 0` on every row or none; mixed rows
+  refused) else `n0 > 0`; only `ALIVE` particles decay; `retire_below > 0`
+  proposes `RETIRED`/`MORTALITY` (refused backward, while without it backward
+  freezes weights); missing temperature or missing/negative rate gives `m = 0`
+  and increments `bgc_invalid_rate_steps`. Pairs with dynamic
+  `statistics.weights: {property: bgc_n, quantum, max, units}`. Template:
+  `examples/config_bgc_traits.yaml`. Full guide: `docs/bgc_traits.md`,
+  `docs/configuration.md` §8.6.
 
 ## Beaching on a coastal mesh
 

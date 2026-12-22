@@ -59,7 +59,7 @@ from .registry import ResolvedModules, column_active
 __all__ = ["CORE_ATTRIBUTES", "ColumnPlan", "DEFAULT_AZ_GUARD_F", "RESERVED_ATTRIBUTE_PREFIXES",
            "az_curvature_bound", "build_context",
            "check_preflighted", "dz_min", "preflight_clock", "preflight_lines",
-           "preflight_modules", "preflight_realizations", "realization_lines",
+           "preflight_modules", "preflight_realizations", "primary_units", "realization_lines",
            "resolve_generated_dir", "run_folder_of"]
 
 #: the factor of the A_z curvature bound when numerics.diffusion.az_guard_f is not set
@@ -385,7 +385,7 @@ def preflight_clock(*, temporal_interp: bool, sim_time_start: Optional[float], s
 
 def build_context(config, mesh, *, dt, time_dir, integrator, time_units, calendar, t_first,
                   t_last, n_particles, particle_offset, release_step, seed_path,
-                  first_record, stream_fields=None) -> PreflightContext:
+                  first_record, stream_fields=None, primary_units=None) -> PreflightContext:
     """The :class:`kelp.api.PreflightContext` of a run, from the values its caller has.
 
     Parameters
@@ -401,13 +401,17 @@ def build_context(config, mesh, *, dt, time_dir, integrator, time_units, calenda
         None: every particle released at step 0.
     seed_path : str or None
         The seed file (``data.inicloud``).  None, empty or a missing file:
-        ``n_particles = 0`` and ``seed_column(k)`` refuses.
+        ``n_particles = 0``, ``seed_column(k)`` refuses and
+        ``seed_weights()`` is None.
     first_record : callable or None
         Returns the payload of the record the run's global step 0 starts
         in; called once, on the first ``context.first_record()``.
     stream_fields : mapping or None
         ``{(stream, role): StreamFieldInfo}`` of the run's auxiliary streams
         (:func:`kelp.engine.streams.stream_field_infos`); None: empty.
+    primary_units : mapping or None
+        ``{source_var: units}`` of the scalars of the run's own output the
+        modules read (:func:`primary_units`); None: empty.
 
     The context's ``modules`` is empty here; :func:`preflight_modules` fills
     it with the canonical configs of the resolved modules before a module
@@ -439,6 +443,18 @@ def build_context(config, mesh, *, dt, time_dir, integrator, time_units, calenda
         from ..core.release import read_seed_column
         return np.tile(read_seed_column(str(seed_path), k), n_pulses)
 
+    weights: List[Optional[np.ndarray]] = []
+
+    def seed_weights() -> Optional[np.ndarray]:
+        if not weights:
+            from ..core.release import read_seed_weights_optional
+            w = read_seed_weights_optional(str(seed_path)) if has_seeds else None
+            if w is not None:
+                w = np.tile(w, n_pulses)
+                w.flags.writeable = False
+            weights.append(w)
+        return weights[0]
+
     cache: List[Any] = []
 
     def record() -> Any:
@@ -461,7 +477,70 @@ def build_context(config, mesh, *, dt, time_dir, integrator, time_units, calenda
         n_particles=n_particles, particle_offset=int(particle_offset),
         release_step=np.asarray(release_step, dtype=np.int64), modules={},
         diffusion_seed=int(diffusion.seed), _seed_column=seed_column, _first_record=record,
-        _dz_min=layer, stream_fields=dict(stream_fields or {}))
+        _dz_min=layer, stream_fields=dict(stream_fields or {}),
+        _seed_weights=seed_weights, _primary_units=dict(primary_units or {}))
+
+
+def primary_units(resolved: Optional[ResolvedModules], ds) -> Dict[str, Optional[str]]:
+    """``{source_var: units attribute or None}`` of the scalars of the run's own output the
+    modules read once per step, from the opened dataset ``ds`` (no data read).
+
+    Called before the modules' preflight, which may ask for them
+    (``context.field_units``).
+
+    Raises
+    ------
+    ValueError
+        A variable the dataset does not hold; a variable whose units are not in the units
+        class its requirement names.
+    """
+    out: Dict[str, Optional[str]] = {}
+    for f in getattr(resolved, "primary_fields", ()):
+        if f.source_var not in ds.variables:
+            raise ValueError(f"modules.{f.module}: the variable '{f.source_var}' is not in the "
+                             f"run's dataset (needed once per step for {f.role}); valid: a "
+                             "variable of data.ncinput or data.ncinput_scalars")
+        units = ds[f.source_var].attrs.get("units")
+        units = None if units is None else str(units).strip()
+        if f.units is not None:
+            from .units import UNIT_CLASSES, units_class
+            if units_class(units) != f.units:
+                shown = "no units attribute" if units is None else f"the units {units!r}"
+                raise ValueError(f"modules.{f.module}: the variable '{f.source_var}' of the run's "
+                                 f"dataset has {shown}; {f.role} needs {f.units}, and KELP "
+                                 f"converts no units; valid: {', '.join(UNIT_CLASSES[f.units])}")
+        out[f.source_var] = units
+    return out
+
+
+def _bind_field_units(m, context: PreflightContext):
+    """``context.field_units`` of the resolved module ``m``: the units of a field ``m``
+    requests, by stream and role.  A primary role goes through the module's own
+    requirement to its ``source_var``, so two modules may give one role to two variables."""
+    from .registry import _PASSIVE_PRIMARY, _expand_stream_fields
+    source: Dict[str, str] = {}
+    streams = set()
+    for req in m.module.required_fields():
+        if (req.stream, req.role, req.evaluator) == _PASSIVE_PRIMARY:
+            source[req.var] = req.source_var
+        elif req.stream != _PASSIVE_PRIMARY[0]:
+            for f in _expand_stream_fields(m.name, m.module_id, req):
+                streams.update((f.stream, r) for r in (f.role, f.north) if r is not None)
+
+    def field_units(stream: str, role: str) -> Optional[str]:
+        if stream == _PASSIVE_PRIMARY[0] and role in source:
+            if source[role] not in context._primary_units:
+                raise ValueError(f"modules.{m.name}: field_units('{stream}', '{role}'): the "
+                                 "context holds no units of the run's dataset; valid: "
+                                 "build_context(primary_units=primary_units(resolved, ds))")
+            return context._primary_units[source[role]]
+        if (stream, role) in streams:
+            info = context.stream_field(stream, role)
+            return None if info is None else info.units
+        raise ValueError(f"modules.{m.name}: field_units('{stream}', '{role}'): the module "
+                         "requests no such field; valid: a role of its field requirements")
+
+    return field_units
 
 
 # ---------------------------------------------------------------------------
@@ -714,7 +793,8 @@ def preflight_modules(resolved: Optional[ResolvedModules], context: PreflightCon
     for m in resolved.modules:
         method = getattr(m.module, "preflight", None)
         try:
-            pf = method(context) if method is not None else Preflight()
+            pf = (method(dataclasses.replace(context, _field_units=_bind_field_units(m, context)))
+                  if method is not None else Preflight())
         except ValueError as exc:
             raise _module_error(m.name, exc) from exc
         constants[m.name] = _check_result(m.name, pf)
@@ -835,8 +915,10 @@ def preflight_modules(resolved: Optional[ResolvedModules], context: PreflightCon
                       f"dt = {float(g.dt_max):g} s satisfies it (more sub-steps do not)"
                       + _beyond(g.particle_bounds, dt, "dt"), lines)
         # the module's own lines (Preflight.notes), after its guard lines
+        label = f"modules.{m.name}:"
+        label = f"{label:<19}" if len(label) < 19 else f"{label} "
         for note in pf.notes:
-            lines.append(f"  {'modules.' + m.name + ':':<19}{note}")
+            lines.append(f"  {label}{note}")
     # the per-particle bounds served the lines only: the stored results keep none
     results = {name: _without_particle_bounds(pf) for name, pf in results.items()}
 

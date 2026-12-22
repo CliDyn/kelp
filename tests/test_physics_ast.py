@@ -81,7 +81,7 @@ SRC_DIR = REPO_ROOT / "src"
 PHYSICS_MODULES = ("tests._physics_settling", "tests._physics_drag", "tests._physics_column",
                    "tests._physics_post", "kelp.modules.buoyancy", "kelp.modules.dvm",
                    "kelp.modules.sea_ice", "kelp.modules.windage",
-                   "kelp.modules.stokes")
+                   "kelp.modules.stokes", "kelp.modules.bgc_traits")
 
 # ---------------------------------------------------------------------------
 # The checker
@@ -1047,6 +1047,37 @@ def _stokes_surface_rows() -> List[Tuple[Any, ...]]:
                         (0.08, 0.06, 0.0, 1.0), (0.08, 0.06, 1.0, 0.0), (-3.0, 2.0, 1.0, 1.0))]
 
 
+#: weights of a super-individual: 0, subnormal, 1, a million, near the top of float64
+_BGC_WEIGHTS = (0.0, 5e-324, 1.0, 1e6, 1e300)
+
+
+def _bgc_q10_rows() -> List[Tuple[Any, ...]]:
+    """(dt, n, m0, temp, temp_ok, q10, t_ref, temp_offset, x_max, invalid): a missing temperature
+    (the drivers hand over 0 with ``ok`` 0), temperatures at and around ``t_ref``, in kelvin and
+    far beyond the limit of the exponent on both sides, ``q10`` above and below 1, next to 1 and
+    at both ends; no rate, a common one and a huge one."""
+    rows = []
+    for q10 in (2.0, 0.5, 1.0 + 2.0 ** -52, 1e-300, 1e300):
+        x_max = 700.0 / abs(math.log(q10))
+        for temp, ok, offset in ((0.0, 0.0, 0.0), (0.0, 0.0, 273.15), (10.0, 1.0, 0.0),
+                                 (-1.9, 1.0, 0.0), (293.15, 1.0, 273.15), (1e6, 1.0, 0.0),
+                                 (-1e6, 1.0, 0.0), (1e300, 1.0, 0.0)):
+            for m0 in (0.0, 1e-6, 1.0):
+                for n, invalid in zip(_BGC_WEIGHTS, (0, 1, 240, 2 ** 31 - 2, 7)):
+                    rows.append((3600.0, n, m0, temp, ok, q10, 10.0, offset, x_max, invalid))
+    return rows
+
+
+def _bgc_field_rows() -> List[Tuple[Any, ...]]:
+    """(dt, n, rate, rate_ok, rate_factor, invalid): a missing, a negative, a zero, a common and
+    a huge rate, in 1/s and 1/d."""
+    return [(3600.0, n, rate, ok, factor, invalid)
+            for rate, ok in ((0.0, 0.0), (-1e-9, 1.0), (-0.0, 1.0), (0.0, 1.0), (0.2, 1.0),
+                             (1e300, 1.0))
+            for factor in (1.0, 1.0 / 86400.0)
+            for n, invalid in zip(_BGC_WEIGHTS, (0, 1, 240, 2 ** 31 - 2, 7))]
+
+
 RULE3_INPUTS: Dict[str, List[Tuple[Any, ...]]] = {
     "tests._physics_settling.settling_velocity": _sediment_rows(),
     "tests._physics_drag.drag_velocity": _drag_rows(),
@@ -1140,6 +1171,17 @@ RULE3_INPUTS: Dict[str, List[Tuple[Any, ...]]] = {
         for u, v, uok, vok in ((8.0, 6.0, 1.0, 1.0), (0.0, 0.0, 0.0, 0.0), (8.0, 6.0, 1.0, 0.0),
                                (0.0, 0.0, 1.0, 1.0))
         for c in (0.015, 0.03)],
+    "kelp.modules.bgc_traits.bgc_draw_m0": [
+        (seed, real_id, pid, g, 38, median, sigma)
+        for seed, real_id, pid, g in ((20261214, 0, 0, 0), (0, 0, 0, 0), (2**64 - 1,) * 4)
+        for median, sigma in ((0.1 / 86400.0, 0.5), (1e-6, 0.0))],
+    "kelp.modules.bgc_traits.bgc_decay_plain": [
+        (3600.0, n, m0) for n in _BGC_WEIGHTS for m0 in (0.0, 1e-6, 1.0, 1e300)],
+    "kelp.modules.bgc_traits.bgc_decay_q10": _bgc_q10_rows(),
+    "kelp.modules.bgc_traits.bgc_decay_field": _bgc_field_rows(),
+    "kelp.modules.bgc_traits.bgc_retire": [
+        (status0, n, 10.0) for status0 in (0, 1, 2, 5, 6, 7, 8)
+        for n in (0.0, _below(10.0), 10.0, 1e6)],
     "kelp.modules.stokes.count_missing": [(n, ok) for n in (0.0, 5.0, 2.0 ** 31 - 2.0)
                                           for ok in (0.0, 1.0)],
 }
@@ -1549,7 +1591,9 @@ def _configured_modules():
     2-D and 3-D with every choice of counts, diagnostics and thickness, LANDFAST on and the
     initial state ice, the windage module in every depth form, wind form and source of a 2-D and a
     3-D run, the Stokes module in each profile and ``on_missing`` form of a 3-D run, in both
-    forms of a 2-D run and with the wind fraction (each after its ``for_run``)."""
+    forms of a 2-D run and with the wind fraction (each after its ``for_run``), the
+    super-individual module with a constant and a drawn rate, each with and without the
+    temperature scaling, and with a rate field and the retirement."""
     from kelp.modules import buoyancy
     from tests import _module_column, _physics_column
     out = []
@@ -1620,6 +1664,13 @@ def _configured_modules():
             {"stream": "waves", "on_missing": on_missing}).for_run(flat)))
     out.append((stokes, stokes.Stokes.parse_config(
         {"stream": "atmos", "source": "wind_fraction", "wind_fraction": 0.015}).for_run(flat)))
+    from kelp.modules import bgc_traits
+    for source in ({"m0": 1e-6}, {"m0_median": 1e-6, "m0_sigma_ln": 0.5}):
+        for scaling in ({}, {"q10": 2.0, "t_ref": 10.0}):
+            out.append((bgc_traits, bgc_traits.BgcTraits.parse_config({**source, **scaling})))
+    for field in ({"rate_var": "mort"}, {"rate_stream": "bgc"}):
+        out.append((bgc_traits, bgc_traits.BgcTraits.parse_config(
+            {**field, "rate_units": "d-1", "retire_below": 10.0})))
     return out
 
 
@@ -1646,6 +1697,9 @@ def test_kernels_name_only_kernel_functions():
     assert reached["kelp.modules.windage"] == {fn.__name__ for fn in windage.KERNEL_FUNCTIONS}
     from kelp.modules import stokes
     assert reached["kelp.modules.stokes"] == {fn.__name__ for fn in stokes.KERNEL_FUNCTIONS}
+    from kelp.modules import bgc_traits
+    assert reached["kelp.modules.bgc_traits"] == {fn.__name__
+                                                  for fn in bgc_traits.KERNEL_FUNCTIONS}
 
 
 @pytest.mark.parametrize("spelling, n_findings", [

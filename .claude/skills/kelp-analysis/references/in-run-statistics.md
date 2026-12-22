@@ -217,12 +217,22 @@ Salinity directly under `teos10` (recorded in the compatibility record under
   twins; on `age_moments` `n_*_weight`, `invalid_*_weight`, `beyond_*_weight`,
   `no_field_weight`, plus `wsum_*`) come decoded as float64, in the unit
   `ds[...].attrs.get("units")` (present only when `statistics.weights.units` was
-  set; the quantum is the item attribute `weight_quantum`). `weight / count` is
-  the mean weight of the counted particles in a bin; `weight / steps_in_window` the
-  mean weight present per window. Exact integers (multiples of the quantum):
+  set; the quantum is the item attribute `weight_quantum`, and for dynamic
+  weights `weight_property` and `weight_max` are also recorded on the item).
+  `weight / count` is the mean weight of the counted particles in a bin;
+  `weight / steps_in_window` the mean weight present per window. Exact integers
+  (multiples of the quantum):
   `kelp.statistics.store.read_generation(path)["dense"][item]["weight"][0]` (each
-  array comes as a pair `(array, dims)`). Weights
-  can be negative: a sum near zero is not an empty bin; check `count` (or `n` on `sums`).
+  array comes as a pair `(array, dims)`). Weights can be negative or zero (for
+  dynamic weights, `q = 0` after underflow is accepted): a sum near zero is not
+  an empty bin; check `count` (or `n` on `sums`). With dynamic weights
+  (`statistics.weights.property`, e.g. `bgc_n` from `modules.bgc_traits`), each
+  item books each particle's **post-step** `q_p = rint(value / quantum)` from
+  the float64 state (a `float32` trajectory record of `bgc_n` under
+  `numerics.output_float32: true` is rounded and is not the exact weight summed
+  by the store); on a weighted `budget` with `bgc_traits`, removed individuals
+  equal `sum(q_setup) - sum_status(weight)` exactly in int64. Dynamic weights
+  are not allowed on `regions`, `field_events`, or `field_excursions`.
 - **Fixed-point sums and covariances** (`sums`, `measure = "particle-step sums"`):
   validity is matched across ALL listed quantities of the item. At each sampled step
   end, an `ALIVE` particle whose bin is outside adds to `outside` regardless of
@@ -585,8 +595,9 @@ Optional post-processing module (never imported by a tracking run); operates on 
 - **`compare_statistics(paths, names=None, *, items=None)`** — opens each store,
   verifies that statistics definitions and file-input SHA-256 provenances agree
   (ignoring paths, `output_path`, `max_memory_gb`, `trajectories`, `job`, `headroom`,
-  `pending_capacity`, and `groups` file path/SHA-256 — though differing `group`
-  coordinate values on an item are refused; `classes` must agree), allows mixing store formats 1 and 2
+  `pending_capacity`, `weights.max`, and `groups` file path/SHA-256 — though differing
+  `weights.property` or `group` coordinate values on an item are refused; `classes` must
+  agree), allows mixing store formats 1 and 2
   (stacking shared items, or refusing missing items when formats match or `items` is
   given), and stacks aligned datasets along `run` (outer join, `NaN` where a run has no
   bin).

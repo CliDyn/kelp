@@ -20,8 +20,11 @@ import os
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import (Any, Callable, Dict, Iterable, List, Mapping, NoReturn, Optional, Sequence,
-                    Tuple, Union)
+from typing import (TYPE_CHECKING, Any, Callable, Dict, Iterable, List, Mapping, NoReturn,
+                    Optional, Sequence, Tuple, Union)
+
+if TYPE_CHECKING:
+    from ..api import PropertySpec
 
 #: Version of the statistics store layout of a section without the sampled
 #: keys (root attribute ``kelp_statistics_format``); :func:`store_format` gives
@@ -58,6 +61,9 @@ COHORT_KEYS: Tuple[str, ...] = ("release_time", "release_depth", "release_label"
 COUNT_STATUSES: Tuple[str, ...] = ("alive", "alive_and_beached")
 #: The names a counts or snapshots status list may hold, in code order (1, 2, 5, 6, 7, 8).
 STATUS_LIST_NAMES: Tuple[str, ...] = ("alive", "beached", "expired", "surfaced", "settled", "retired")
+#: The item types that add a particle's weight when an interval closes: refused with
+#: ``weighted: true`` next to a weight that changes during the run.
+INTERVAL_ITEMS: Tuple[str, ...] = ("regions", "field_events", "field_excursions")
 #: The item types that read the statuses 1-5 only and are refused next to module statuses.
 UNHANDLED_MODULE_STATUS_ITEMS: Tuple[str, ...] = ("field_events", "field_excursions", "regions",
                                                   "age_moments", "along_path", "pair_separation")
@@ -255,9 +261,13 @@ class CohortSpec:
 class WeightsSpec:
     """``statistics.weights``: particle weights from the fifth seed column, summed
     in fixed point as the integers ``rint(w / quantum)``; ``units`` names the
-    unit of the weights (text, optional)."""
+    unit of the weights (text, optional).  With ``property`` the weight is the
+    value of that particle property at every step end (a dynamic weight) and
+    ``max`` the largest ``|value|`` it may take."""
     quantum: float
     units: Optional[str] = None
+    property: Optional[str] = None
+    max: Optional[float] = None
 
 
 @dataclass(frozen=True)
@@ -408,7 +418,10 @@ class StatisticsConfig:
                         for n, w in sorted(self.windows.items())},
             "cohorts": cohorts,
             "weights": None if self.weights is None else {
-                "quantum": self.weights.quantum, "units": self.weights.units},
+                "quantum": self.weights.quantum, "units": self.weights.units,
+                # a dynamic weight only, so the text of a static one stays what it was
+                **({} if self.weights.property is None else
+                   {"property": self.weights.property, "max": self.weights.max})},
             "items": [_item_canonical(it) for it in self.items],
         }
         # the sampled keys enter the text only when set, so the text of a section
@@ -868,17 +881,40 @@ def _parse_headroom(v: Any) -> Dict[str, int]:
 
 def _parse_weights(v: Any) -> WeightsSpec:
     """``statistics.weights``: ``{quantum: <finite number > 0>, units: <text>}``,
-    ``units`` optional."""
+    ``units`` optional; for a dynamic weight also ``property`` (a particle
+    property) and ``max`` (the largest ``|value|`` it takes), both or neither,
+    ``max >= quantum`` and ``rint(max / quantum) < 2**53`` (then the integer
+    of every accepted value is exact)."""
     path = "statistics.weights"
     raw = _mapping(v, path, "{quantum: q, units: text}: quantum a finite number > 0, "
                             "units optional")
-    _check_keys(raw, path, ("quantum", "units"))
+    _check_keys(raw, path, ("quantum", "units", "property", "max"))
     if "quantum" not in raw:
         _fail(f"{path}.quantum", "missing", "a finite number > 0")
     quantum = _positive(raw["quantum"], f"{path}.quantum")
     units = (_text(raw["units"], f"{path}.units", "a non-empty text (the unit of the weights)")
              if "units" in raw else None)
-    return WeightsSpec(quantum, units)
+    limit = None
+    if "max" in raw:
+        limit = _positive(raw["max"], f"{path}.max")
+        if "property" not in raw:
+            raise ValueError(f"{path}.max: valid only with statistics.weights.property; a weight "
+                             "from the seed file is bounded by its values")
+    if "property" not in raw:
+        return WeightsSpec(quantum, units)
+    prop = _text(raw["property"], f"{path}.property",
+                 "a non-empty text (the particle property whose value is the weight)")
+    if limit is None:
+        raise ValueError(f"{path}.max: required with statistics.weights.property (the largest "
+                         "|value| the property takes)")
+    if limit < quantum:
+        _fail(f"{path}.max", f"{limit!r} is below quantum {quantum!r}", "max >= quantum")
+    ratio = limit / quantum
+    if not math.isfinite(ratio) or round(ratio) >= 2 ** 53:
+        k = round(ratio) if math.isfinite(ratio) else ratio
+        _fail(f"{path}.max", f"max / quantum rounds to {k}, which is not below 2**53",
+              "a smaller max or a larger quantum")
+    return WeightsSpec(quantum, units, prop, limit)
 
 
 def _parse_grid(name: str, v: Any, config_dir: Path) -> GridSpec:
@@ -2548,6 +2584,17 @@ def parse_statistics(raw: object, config_dir: Path) -> StatisticsConfig:
     if weights is not None and not weighted:
         _fail("statistics.weights", "no item has weighted: true",
               "weighted: true on an item, or remove statistics.weights")
+    # an item that adds a particle's weight when an interval closes has no single
+    # weight to add when the weight changes during the interval
+    if weights is not None and weights.property is not None:
+        for i in weighted:
+            if items[i].type in INTERVAL_ITEMS:
+                _fail(f"statistics.items[{i}] ({items[i].type})",
+                      "weighted: true with a weight that changes during the run "
+                      "(statistics.weights.property) is not defined for an item that books an "
+                      "interval at its end",
+                      "weighted: false, or a weight from the seed file (statistics.weights "
+                      "without property)")
 
     # a scalar or field enters fixed-point sums only with both its quantum and max
     for i, it in enumerate(items):
@@ -3373,6 +3420,48 @@ def _info_weights(config, spec: WeightsSpec) -> str:
     return _info_resolved_weights(config, spec).summary_line()
 
 
+def _info_dynamic_weights(config, spec: WeightsSpec, properties) -> List[str]:
+    """The two ``weights:`` lines of ``kelp info`` for a dynamic weight.
+
+    The summary line of the run (property, quantum, ``max``) and the values
+    the particles start with, checked as the run checks them before any
+    output (:func:`~kelp.statistics.weights.check_start_values`): the weight
+    column of the seed file when the property declares
+    ``initial_from="seed_weight"`` and the file has one, else the property's
+    initial value.  ``properties`` are the properties of the run's modules
+    (:func:`check_weights_property` has accepted the name)."""
+    import numpy as np
+
+    from .weights import DynamicWeights, check_start_values
+
+    prop = next(p for p in properties if p.name == spec.property)
+    path = config.data.inicloud
+    here = bool(path) and os.path.isfile(path)
+    offset, column = 0, None
+    if here:
+        from ..core.release import read_particle_offset, read_seed_weights_optional
+        cfg_off = config.data.particle_offset
+        offset = int(cfg_off if cfg_off is not None else (read_particle_offset(path) or 0))
+        if prop.initial_from == "seed_weight":
+            column = read_seed_weights_optional(path)
+    values = (np.float64(prop.initial) if column is None else
+              np.tile(column, int(config.time.n_pulses)))
+    check_start_values(spec, values, particle_offset=offset, where="at the start of the run")
+    if column is not None:
+        start = (f"from the seed file's weight column, {column.size} values from "
+                 f"{float(column.min()):.15g} to {float(column.max()):.15g} (all within max)")
+    else:
+        start = f"the property's initial value {float(prop.initial):.15g}"
+        if prop.initial_from is None:
+            start += " on every particle"
+        elif here:
+            start += " on every particle (the seed file has no weight column)"
+        else:
+            start += " (no seed file to read)"
+    return ["    " + DynamicWeights.from_spec(spec, 0).summary_line(),
+            "      start values: " + start]
+
+
 def _info_resolved_weights(config, spec: WeightsSpec):
     """The particle weights of the seed file ``data.inicloud`` (its fifth
     column tiled by ``time.n_pulses``) resolved as the run resolves them, or
@@ -3406,7 +3495,8 @@ def _info_headroom(config, stats: StatisticsConfig, items: Sequence[Tuple[str, A
     ``data.inicloud`` (times ``time.n_pulses``) and the planned steps), the
     run's particles and planned steps, the quantities resolved on the
     scope's steps (a section of store format 2 only), the weight term
-    ``max(1, max |q_p|)`` of the seed file's weights (1 without the file) and
+    ``max(1, max |q_p|)`` of the seed file's weights (1 without the file;
+    ``max(1, rint(max / quantum))`` for a dynamic weight, no column read) and
     every item's ``accumulators_for``.  The step bounds of windows and age
     bins come from a clock at ``t_g0 = 0`` on the dataset's calendar epoch
     (whole-second edges): the smallest bound a run can have, so what this
@@ -3461,7 +3551,10 @@ def _info_headroom(config, stats: StatisticsConfig, items: Sequence[Tuple[str, A
         from .quantities import resolve_quantities
         quantities = resolve_quantities(stats, scope_steps=scope["steps"], three_d=three_d)
     weight_term = 1
-    if stats.weights is not None:
+    if stats.weights is not None and stats.weights.property is not None:
+        from .weights import DynamicWeights
+        weight_term = DynamicWeights.from_spec(stats.weights, 0).max_term
+    elif stats.weights is not None:
         pw = _info_resolved_weights(config, stats.weights)
         if pw is not None:
             weight_term = int(pw.max_term)
@@ -3575,6 +3668,24 @@ def declared_of(config) -> Optional["DeclaredCodes"]:
     return resolve_config(config).declared
 
 
+def properties_of(config) -> Optional[Tuple["PropertySpec", ...]]:
+    """The per-particle properties of the config's modules (``ResolvedModules.properties``);
+    None without a modules section (the registry not imported)."""
+    if not getattr(config, "modules", None):
+        return None
+    from ..engine.registry import resolve_config
+    return resolve_config(config).properties
+
+
+def property_modules_of(config) -> Optional[Mapping[str, str]]:
+    """Property name -> the module that declares it (``ResolvedModules.property_modules``); None
+    without a modules section (the registry not imported)."""
+    if not getattr(config, "modules", None):
+        return None
+    from ..engine.registry import resolve_config
+    return resolve_config(config).property_modules
+
+
 def primary_mask_of(config) -> Optional[Tuple[str, str, float]]:
     """``(module, variable, floor)`` of the masked primary velocity of the
     config's modules (``ResolvedModules.primary_mask``, pure ice); None
@@ -3583,6 +3694,16 @@ def primary_mask_of(config) -> Optional[Tuple[str, str, float]]:
         return None
     from ..engine.registry import resolve_config
     return resolve_config(config).primary_mask
+
+
+def primary_scalars_of(config) -> Tuple[str, ...]:
+    """The variables of the run's own output its modules read once per step
+    (``ResolvedModules.primary_scalars``); ``()`` without a modules section
+    (the registry not imported)."""
+    if not getattr(config, "modules", None):
+        return ()
+    from ..engine.registry import resolve_config
+    return tuple(resolve_config(config).primary_scalars)
 
 
 #: The reason codes every run declares (``engine.status.declared_codes``).
@@ -3641,9 +3762,64 @@ def _quoted_names(names: Sequence[str]) -> str:
     return ", ".join(repr(n) for n in names) + (" is" if len(names) == 1 else " are")
 
 
+def check_weights_property(stats, properties: Optional[Tuple["PropertySpec", ...]], *,
+                           property_modules: Optional[Mapping[str, str]] = None) -> None:
+    """Refuse a ``statistics.weights.property`` the run cannot weight with.
+
+    The property must be one of the run's modules', ``float64``, of scope
+    ``record`` and kept in the restart.  Pure (nothing is read, ``kelp.engine``
+    is not imported) and a no-op without ``statistics.weights.property``.
+
+    Parameters
+    ----------
+    stats : StatisticsConfig
+        The run's ``statistics:`` section.
+    properties : tuple of PropertySpec or None
+        The properties of the run's modules (``ResolvedModules.properties``);
+        None for a run without modules.
+    property_modules : mapping, optional
+        Property name -> its module (``ResolvedModules.property_modules``), for
+        the list of valid names; without it the names are listed alone.
+
+    Raises
+    ------
+    ValueError
+        The message names the property and lists the valid ones by module.
+    """
+    if stats.weights is None or stats.weights.property is None:
+        return
+    name = stats.weights.property
+    path = "statistics.weights.property"
+    unknown = f"{name!r} is not a property of the run's modules"
+    valid = "a float64 property of a configured module"
+    none = "the run's modules have none"
+    if properties is None:
+        _fail(path, unknown, f"{valid} (the run has no modules section)")
+
+    def fits(p) -> bool:
+        return p.dtype == "float64" and p.scope == "record" and bool(p.restart)
+
+    spec = next((p for p in properties if p.name == name), None)
+    if spec is None:
+        owners = property_modules or {}
+        by_module: Dict[str, List[str]] = {}
+        for p in properties:
+            if fits(p):
+                by_module.setdefault(owners.get(p.name, ""), []).append(p.name)
+        names = "; ".join((f"{m}: " if m else "") + ", ".join(ps)
+                          for m, ps in sorted(by_module.items()))
+        _fail(path, unknown, f"{valid} ({names or none})")
+    if not fits(spec):
+        _fail(path, f"{name!r} is a {spec.dtype} property (scope {spec.scope}, restart "
+                    f"{spec.restart})",
+              "a float64 property of scope record kept in the restart")
+
+
 def check_statuses(stats, *, declared, expiry, primary_mask=None,
                    velocity_writers: Sequence[str] = (),
-                   lock_writer: Optional[str] = None) -> None:
+                   lock_writer: Optional[str] = None,
+                   properties: Optional[Tuple["PropertySpec", ...]] = None,
+                   property_modules: Optional[Mapping[str, str]] = None) -> None:
     """Refuse what the statistics section cannot hold next to the run's statuses.
 
     One pass over ``stats.items`` in order; the first offending item is
@@ -3661,7 +3837,7 @@ def check_statuses(stats, *, declared, expiry, primary_mask=None,
     whose kernels add to the particle's horizontal velocity or lock it to the
     ice velocity), every consumer of the horizontal velocity sample
     (:func:`horizontal_velocity_uses`), with the lock's text when
-    ``lock_writer`` is set.
+    ``lock_writer`` is set.  Last, :func:`check_weights_property`.
 
     Every section of a run without modules and without these names passes.
     The check is pure: nothing is read and ``kelp.engine`` is not imported.
@@ -3685,6 +3861,12 @@ def check_statuses(stats, *, declared, expiry, primary_mask=None,
         ``ResolvedModules.lock_writer`` of the run (None: no velocity lock):
         the refusal of the velocity consumers says that the run locks
         particles to the ice velocity.
+    properties : tuple of PropertySpec or None
+        ``ResolvedModules.properties`` of the run (None: no modules): the
+        property a dynamic statistics weight reads must be one of them.
+    property_modules : mapping or None
+        ``ResolvedModules.property_modules`` of the run (the refusal of the
+        weights property lists the valid names by module).
 
     Raises
     ------
@@ -3719,6 +3901,7 @@ def check_statuses(stats, *, declared, expiry, primary_mask=None,
         check_pure_ice(stats, primary_mask)
     if velocity_writers:
         check_velocity_terms(stats, velocity_writers, lock_writer=lock_writer)
+    check_weights_property(stats, properties, property_modules=property_modules)
 
 
 #: The quantities that interpolate the primary velocity without a concentration mask.
@@ -3923,8 +4106,11 @@ def info_lines(config, ds) -> List[str]:
     resolved as the run does (tiled by ``time.n_pulses``) and the line is the
     one of the run's summary (quantum, units, ``max |q_p|``, the largest
     relative rounding error); otherwise it names the quantum and the units
-    and says the weight column is known at run start.  With
-    ``statistics.groups`` a ``groups:`` line reports the file and the number
+    and says the weight column is known at run start.  A dynamic weight
+    (``statistics.weights.property``) gives two lines instead: the property,
+    the quantum and ``max``, and the values the particles start with (the
+    weight column when the property starts from it, else its initial value).
+    With ``statistics.groups`` a ``groups:`` line reports the file and the number
     of groups from the ``group_values`` attribute (or that the groups are
     known at run start without it).  Each derived scalar of
     ``statistics.derived`` gets one ``derived:`` line (:func:`derived_line`,
@@ -3961,7 +4147,9 @@ def info_lines(config, ds) -> List[str]:
         32766 distinct level-set values or whose ``label_per_entry: true``
         layer count disagrees with its field entries; the
         refusals of the weight column (a row without a fifth column, a
-        weight that is not finite) and of ``resolve_weights``; the integer
+        weight that is not finite) and of ``resolve_weights``; for a dynamic
+        weight a property the modules do not declare as float64
+        (:func:`check_weights_property`) and a start value beyond ``max``; the integer
         headroom check of the run (:func:`base.check_headroom`) when the
         scope and the step length are known; an item type that does not
         handle the module statuses (6-8) the modules declare, and a status
@@ -3978,13 +4166,15 @@ def info_lines(config, ds) -> List[str]:
     stats: StatisticsConfig = config.statistics
     # the statuses the run's modules declare (a config built in Python skips load_config)
     run_declared = declared_of(config)
+    run_properties = properties_of(config)
     run_expiry = getattr(config.time, "max_age_days", None) is not None
     _config_refusals(stats, config.mode, config.numerics, ds,
                      mesh_type=getattr(config.mesh, "type", None),
                      declared=run_declared, expiry=run_expiry,
                      primary_mask=primary_mask_of(config),
                      velocity_writers=velocity_writers_of(config),
-                     lock_writer=lock_writer_of(config))
+                     lock_writer=lock_writer_of(config), properties=run_properties,
+                     property_modules=property_modules_of(config))
     declared_codes = module_statuses(run_declared)
     # the reasons the run declares: the reason dim of failures as in the run
     reason_codes = run_reasons(run_declared)
@@ -4408,7 +4598,9 @@ def info_lines(config, ds) -> List[str]:
         else:
             out.append(head + f"{mark}{bins} bins, {mark}{format_bytes(nbytes)}{exact_b}{tail}")
     _info_headroom(config, stats, built, ds, n_steps=n_steps, dt=dt, three_d=three_d)
-    if stats.weights is not None:
+    if stats.weights is not None and stats.weights.property is not None:
+        out.extend(_info_dynamic_weights(config, stats.weights, run_properties))
+    elif stats.weights is not None:
         out.append("    " + _info_weights(config, stats.weights))
     if pairs_line is not None:
         out.append("    " + pairs_line)

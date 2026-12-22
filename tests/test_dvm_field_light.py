@@ -594,7 +594,7 @@ def test_stream_refusals(tmp_path, capsys):
     from tests.test_dvm_module import _refused
     req = ("FieldRequirement(stream='atmos', var='swr', role='passive_step', evaluator=None, "
            "params=None, north=None, level=None, units='W m-2', max_interval_s=10800.0, "
-           "warn_interval_s=3600.0)")
+           "warn_interval_s=3600.0, source_var=None)")
     (tmp_path / "missing").mkdir()
     for text in _refused(tmp_path / "missing", _isolume(_SWR)):
         assert text == (f"modules.dvm: field requirement {req} requires data.aux_streams.atmos, "

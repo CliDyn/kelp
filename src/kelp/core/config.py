@@ -1625,7 +1625,10 @@ def load_config(path: str) -> AppConfig:
                        primary_mask=(resolved.primary_mask if resolved is not None else None),
                        velocity_writers=(resolved.velocity_writers if resolved is not None
                                          else ()),
-                       lock_writer=(resolved.lock_writer if resolved is not None else None))
+                       lock_writer=(resolved.lock_writer if resolved is not None else None),
+                       properties=(resolved.properties if resolved is not None else None),
+                       property_modules=(resolved.property_modules if resolved is not None
+                                         else None))
     return cfg
 
 
