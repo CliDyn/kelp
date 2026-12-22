@@ -193,6 +193,6 @@ def seed_warnings(check: SeedCheck, lon: np.ndarray, lat: np.ndarray, z: np.ndar
                 f"cell, the first in row {i + 1} (lon {float(lon[i]):g}, lat {float(lat[i]):g}, "
                 f"{float(z[i]):g} m); the velocity is zero there and without a module that "
                 "moves them they never move (one that does ends those on land as outside and "
-                "puts those below the floor on it): take them out of the seed file, or correct "
+                "brings those below the floor back to it or above it): take them out of the seed file, or correct "
                 "their depth")
     return out
