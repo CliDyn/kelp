@@ -1,4 +1,4 @@
-"""The init pass and the vertical column step of a run with physics modules.
+"""The init pass, the vertical column step and the post-step hook of a run with physics modules.
 
 A run whose modules have an ``init_particles`` kernel gives each particle its
 property values once, when it starts to move (:class:`InitStep`): at the start
@@ -7,16 +7,22 @@ the particles that step releases.  A 3-D run whose vertical column step runs
 (a ``vertical_velocity`` term or the ``A_z`` kick) moves the depth of every
 ``ALIVE`` particle after the integrator, before the periodic fold
 (:class:`ColumnStep`): ``N_sub`` sub-steps of the ``A_z`` kick, the terms and
-the boundary outcomes, then one status proposal for the resolver.
+the boundary outcomes, then one status proposal for the resolver.  A 3-D
+run whose modules have a ``post_step`` kernel calls those kernels in every
+step after the periodic fold and the beaching hook, before the resolver
+(:class:`PostStep`): for every particle the resolver does not ignore, with
+the bounds of its end-of-step column at the folded position; each kernel
+gives one more status proposal.
 
-Both call the generated drivers of :mod:`kelp.backends.numba.hook_drivers`,
+All three call the generated drivers of :mod:`kelp.backends.numba.hook_drivers`,
 built once per run into the folder :func:`build_drivers` names (beside the
 run's output).  ``kelp.backends`` is imported only inside the functions and
 classes here, so importing this module loads no compiled backend.
 
 The column step keeps nothing between steps except the record monitor of the
-``A_z`` field (which records it has checked), so a resumed, sharded or
-threaded run gives the bytes of the uncut run.
+``A_z`` field (which records it has checked), and the post-step hook keeps
+nothing, so a resumed, sharded or threaded run gives the bytes of the uncut
+run.
 """
 from __future__ import annotations
 
@@ -30,10 +36,10 @@ import numpy as np
 from ..api import Boundaries, Outcome
 from ..core.particles import ParticleState, ParticleStatus, StatusReason
 from .preflight import DEFAULT_AZ_GUARD_F, ColumnPlan, az_curvature_bound
-from .status import StatusProposal
+from .status import IGNORE_PROPOSALS, NO_CHANGE, StatusProposal
 
-__all__ = ["ColumnStep", "InitStep", "build_drivers", "hand_over_kick", "kernel_seeds",
-           "make_steps", "run_constants", "run_outcomes"]
+__all__ = ["ColumnStep", "InitStep", "PostStep", "build_drivers", "hand_over_kick",
+           "kernel_seeds", "make_post_step", "make_steps", "run_constants", "run_outcomes"]
 
 _INIT = "init_particles"
 _COLUMN = "vertical_velocity"
@@ -47,9 +53,10 @@ _OUTCOME_STATUS = {
 
 
 def build_drivers(resolved, run_folder: Optional[Path]) -> Optional[Path]:
-    """Write the init and column driver files of a preflighted run.
+    """Write the init, column and post-step driver files of a preflighted run.
 
-    The files of ``resolved.plan.init`` and ``resolved.plan.column`` go into
+    The files of ``resolved.plan.init``, ``resolved.plan.column`` and
+    ``resolved.plan.post`` go into
     :func:`~kelp.backends.numba.driver_gen.generated_dir` of ``run_folder``
     (``KELP_GENERATED_DIR``, else ``<run_folder>/kelp_generated``, else
     ``NUMBA_CACHE_DIR/kelp_generated``), created if absent; nothing is
@@ -58,8 +65,8 @@ def build_drivers(resolved, run_folder: Optional[Path]) -> Optional[Path]:
     Returns
     -------
     Path or None
-        That folder; None (and nothing touched) when the run has neither an
-        init driver nor a running column step.
+        That folder; None (and nothing touched) when the run has no init
+        driver, no running column step and no ``post_step`` kernel.
 
     Raises
     ------
@@ -67,11 +74,12 @@ def build_drivers(resolved, run_folder: Optional[Path]) -> Optional[Path]:
         No folder, or the folder cannot be created or written.
     """
     plan = getattr(resolved, "plan", None)
-    if plan is None or (plan.init is None and plan.column is None):
+    drivers = () if plan is None else (plan.init, plan.column, plan.post)
+    if all(driver is None for driver in drivers):
         return None
     from kelp.backends.numba import driver_gen
     folder = driver_gen.generated_dir(run_folder)
-    for driver in (plan.init, plan.column):
+    for driver in drivers:
         if driver is not None:
             source, fingerprint = driver[0], driver[1]
             driver_gen.build(source, fingerprint, folder=folder)
@@ -216,6 +224,20 @@ class InitStep:
 # ---------------------------------------------------------------------------
 
 
+def _sigma_bed(mesh, numerics, multistage: bool, state_pre, state, mask, *, vel, vel_next,
+               dt_to_next, recon, step_len, sigma_eta_start, sigma_eta_end) -> np.ndarray:
+    """The bed ``max(max(H, Dmin) - z0b_min, 0)`` of every particle's end-of-step column
+    on a sigma mesh: ``H`` at the position and nearest node of ``state`` (``mask``; 1.0
+    elsewhere) with the step's end surface (``recon`` only for a multi-stage integrator)."""
+    from ..numerics.integrators import _sigma_col_H, _sigma_kick_col
+    eta_end, w_interp = _sigma_kick_col(
+        state_pre, vel, mesh, step_len, True, numerics.w_interp, vel_next, dt_to_next,
+        recon if multistage else None, sigma_eta_end, sigma_eta_start)
+    H = _sigma_col_H(mesh, state.lon, state.lat, state.nearest_node, eta_end, mask,
+                     w_interp, numerics.Dmin)
+    return np.maximum(np.maximum(H, float(numerics.Dmin)) - float(numerics.z0b_min), 0.0)
+
+
 def hand_over_kick(diff_args):
     """The diffusion arguments of the step function of a run whose column step is active.
 
@@ -308,14 +330,10 @@ class ColumnStep:
     def _sigma_bed(self, state_pre, state, mask, *, vel, vel_next, dt_to_next, recon, step_len,
                    sigma_eta_start, sigma_eta_end) -> np.ndarray:
         """The bed ``max(max(H, Dmin) - z0b_min, 0)`` of every particle's end-of-step column."""
-        from ..numerics.integrators import _sigma_col_H, _sigma_kick_col
-        numerics = self._numerics
-        eta_end, w_interp = _sigma_kick_col(
-            state_pre, vel, self._mesh, step_len, True, numerics.w_interp, vel_next, dt_to_next,
-            recon if self._multistage else None, sigma_eta_end, sigma_eta_start)
-        H = _sigma_col_H(self._mesh, state.lon, state.lat, state.nearest_node, eta_end, mask,
-                         w_interp, numerics.Dmin)
-        return np.maximum(np.maximum(H, float(numerics.Dmin)) - float(numerics.z0b_min), 0.0)
+        return _sigma_bed(self._mesh, self._numerics, self._multistage, state_pre, state, mask,
+                          vel=vel, vel_next=vel_next, dt_to_next=dt_to_next, recon=recon,
+                          step_len=step_len, sigma_eta_start=sigma_eta_start,
+                          sigma_eta_end=sigma_eta_end)
 
     def step(self, state_pre: ParticleState, state: ParticleState, *, vel, vel_next, dt_to_next,
              recon, step_len: float, sigma_eta_start, sigma_eta_end, diff_args, t_n: float,
@@ -431,3 +449,168 @@ def make_steps(resolved, mesh, numerics, folder: Optional[Path], *, file_times,
                             constants=run_constants(resolved, plan.column[2]),
                             outcomes=run_outcomes(resolved))
     return init, column
+
+
+# ---------------------------------------------------------------------------
+# The post-step hook
+# ---------------------------------------------------------------------------
+
+
+def _pairs_text(pairs) -> str:
+    return ", ".join(f"({int(s)}, {int(r)})" for s, r in pairs) or "none"
+
+
+class PostStep:
+    """The ``post_step`` kernels of a run: one :class:`StatusProposal` per kernel.
+
+    Parameters
+    ----------
+    plan : ColumnPlan
+        The run's preflight (``plan.post`` is not None).
+    mesh : Mesh
+    numerics : NumericsConfig
+        ``dt``, ``integrator``, ``w_interp``, ``Dmin`` and ``z0b_min``.
+    folder : Path or None
+        The folder of the generated drivers (None: ``generated_dir()``).
+    constants : float64 array
+        The run constants of the layout (:func:`run_constants`).
+    seeds : tuple of int
+        One seed per kernel (:func:`kernel_seeds`).
+    proposals : tuple of (str, tuple of (int, int))
+        Per kernel, its module's name and ``proposals()`` (the canonical
+        pairs of the resolution).
+    """
+
+    def __init__(self, plan: ColumnPlan, mesh, numerics, folder: Optional[Path], *, constants,
+                 seeds: Tuple[int, ...],
+                 proposals: Tuple[Tuple[str, Tuple[Tuple[int, int], ...]], ...]) -> None:
+        from kelp.backends.numba.hook_drivers import PostDriver
+        _source, _fp, layout, kernels = plan.post
+        self.driver = PostDriver(kernels, layout, folder=folder)
+        self._layout = layout
+        self._constants = np.asarray(constants, dtype=np.float64)
+        self._seeds = tuple(seeds)
+        self._proposals = tuple(proposals)
+        #: the statuses the kernels may propose (their modules' ``proposals()``)
+        self.statuses = frozenset(int(s) for _name, pairs in self._proposals for s, _r in pairs)
+        if len(self._proposals) != len(self.driver.kernels):
+            raise ValueError(f"proposals: {len(self._proposals)} given, one per kernel "
+                             f"({len(self.driver.kernels)}) needed")
+        self._names = tuple(getattr(k.spec.function, "__name__", repr(k.spec.function))
+                            for k in self.driver.kernels)
+        self._mesh = mesh
+        self._numerics = numerics
+        self._sigma = getattr(mesh, "vertical_coord", "zlevel") == "sigma"
+        self._depth = np.ascontiguousarray(mesh.depth, dtype=np.float64)
+        self._z_top = 0.0 if self._sigma else float(mesh.z_levels[0])
+        self._dt = abs(float(numerics.dt))
+        self._multistage = numerics.integrator in ("rk2", "rk4")
+        self._ignore = np.array(sorted(IGNORE_PROPOSALS))
+
+    def _z_bot(self, state: ParticleState, mask: np.ndarray, *, vel, vel_next, dt_to_next,
+               recon, step_len, sigma_eta_start, sigma_eta_end) -> np.ndarray:
+        """The bed of each particle's end-of-step column (the mask), raised to the top."""
+        if self._sigma:
+            bed = _sigma_bed(self._mesh, self._numerics, self._multistage, state, state, mask,
+                             vel=vel, vel_next=vel_next, dt_to_next=dt_to_next, recon=recon,
+                             step_len=step_len, sigma_eta_start=sigma_eta_start,
+                             sigma_eta_end=sigma_eta_end)
+            return np.ascontiguousarray(np.maximum(bed, self._z_top), dtype=np.float64)
+        nn = np.asarray(state.nearest_node)
+        z_bot = np.full(state.n_particles, self._z_top, dtype=np.float64)
+        z_bot[mask] = np.maximum(self._depth[nn[mask]], self._z_top)
+        return z_bot
+
+    def _check(self, k: int, status: np.ndarray, reason: np.ndarray, z: Optional[np.ndarray],
+               z_bot: np.ndarray) -> None:
+        """Refuse a pair kernel ``k`` proposed that its module's ``proposals()`` does not list,
+        then a fired ``SURFACED`` proposal whose depth is not ``z_top`` or a fired ``SETTLED``
+        one whose depth is not the particle's ``z_bot`` (exactly the bound the kernel was
+        given; no depth, ``z`` None or NaN, is refused too)."""
+        fired = status != NO_CHANGE
+        if not fired.any():
+            return
+        name, pairs = self._proposals[k]
+        proposed = np.unique(np.stack([status[fired], reason[fired]], axis=1).astype(np.int64),
+                             axis=0)
+        allowed = {(int(s), int(r)) for s, r in pairs}
+        for s, r in proposed.tolist():
+            if (s, r) not in allowed:
+                raise ValueError(f"modules.{name}: kernel {self._names[k]} proposed ({s}, {r}), "
+                                 f"which is not among the module's proposals(); valid: "
+                                 f"{_pairs_text(pairs)}")
+        depth = np.full(status.shape, np.nan) if z is None else np.asarray(z, dtype=np.float64)
+        bounds = ((int(ParticleStatus.SURFACED), np.full(status.shape, self._z_top),
+                   "the sea surface z_top", "", "z_top"),
+                  (int(ParticleStatus.SETTLED), z_bot, "the bed z_bot", " of the particle",
+                   "z_bot"))
+        for code, bound, where, whose, given in bounds:
+            off = np.flatnonzero((status == code) & ~(depth == bound))
+            if off.size:
+                i = int(off[0])
+                at = ("without a depth" if np.isnan(depth[i])
+                      else f"at the depth {float(depth[i])!r} m")
+                label = ParticleStatus(code).name.lower()
+                raise ValueError(f"modules.{name}: kernel {self._names[k]} proposed {label} "
+                                 f"{at}, not at {where} = {float(bound[i])!r} m{whose}; valid: a "
+                                 f"{label} proposal returns the input {given} as its depth")
+
+    def step(self, state: ParticleState, status0: np.ndarray, reason0: Optional[np.ndarray], *,
+             vel, vel_next, dt_to_next, recon, step_len: float, sigma_eta_start, sigma_eta_end,
+             t_n: float, g: int, time_dir: float, real_id: int,
+             particle_offset: int) -> Tuple[StatusProposal, ...]:
+        """The proposals of the kernels for the post-hook ``state`` (after the periodic fold).
+
+        ``status0`` and ``reason0`` are each particle's status and reason at the
+        step start, after release and expiry (``reason0`` None: zeros, as the
+        post-hook reason when the state tracks none).  The kernels run for the
+        particles whose post-hook status the resolver does not ignore; the
+        others get ``NO_CHANGE``.
+
+        Raises
+        ------
+        ValueError
+            A kernel proposed a ``(status, reason)`` pair its module's
+            ``proposals()`` does not list, ``SURFACED`` at a depth other
+            than ``z_top`` or ``SETTLED`` at a depth other than the
+            particle's ``z_bot``.
+        """
+        n = state.n_particles
+        mask = np.ascontiguousarray(~np.isin(state.status, self._ignore))
+        z_bot = self._z_bot(state, mask, vel=vel, vel_next=vel_next, dt_to_next=dt_to_next,
+                            recon=recon, step_len=step_len, sigma_eta_start=sigma_eta_start,
+                            sigma_eta_end=sigma_eta_end)
+        zeros = np.zeros(n, dtype=np.int8)
+
+        def codes(a):
+            return zeros if a is None else np.ascontiguousarray(a, dtype=np.int8)
+
+        outs = self.driver(
+            mask, status0=codes(status0), reason0=codes(reason0), status=codes(state.status),
+            reason=codes(state.failure_reason), z_top=self._z_top, z_bot=z_bot,
+            release_g=_release_g(state), pid_offset=int(particle_offset),
+            seeds=self._seeds or None, g=int(g), real_id=int(real_id), t=float(t_n),
+            dt=self._dt, time_dir=float(time_dir),
+            consts=self._constants if self._constants.size else None,
+            particle=_particle_arrays(self._layout.particle, state, {}))
+        proposals = []
+        for k, (status, reason, z) in enumerate(outs):
+            self._check(k, status, reason, z, z_bot)
+            proposals.append(StatusProposal(status=status, reason=reason, z_override=z))
+        return tuple(proposals)
+
+
+def make_post_step(resolved, mesh, numerics, folder: Optional[Path]) -> Optional[PostStep]:
+    """The :class:`PostStep` of a preflighted run; None when its plan has no ``post_step``
+    driver (no module has a ``post_step`` kernel)."""
+    plan = getattr(resolved, "plan", None)
+    if plan is None or plan.post is None:
+        return None
+    layout, kernels = plan.post[2], plan.post[3]
+    by_id = {m.module_id: m for m in resolved.modules}
+    proposals = tuple((by_id[k.module_id].name,
+                       tuple(by_id[k.module_id].optional.get("proposals", ())))
+                      for k in kernels)
+    return PostStep(plan, mesh, numerics, folder, constants=run_constants(resolved, layout),
+                    seeds=kernel_seeds(resolved, kernels, int(numerics.diffusion.seed)),
+                    proposals=proposals)

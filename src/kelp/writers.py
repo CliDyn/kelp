@@ -1991,8 +1991,9 @@ class TrajectoryWriter:
         now, the ones created later (:meth:`declare_velocity` or the first
         record) at their creation; ``vel_w`` keeps the ALIVE text.
         ``surfaced_moves=False`` (no particle can become SURFACED: the run's
-        vertical column step does not run) keeps the ALIVE text on all three
-        while the flags still list SURFACED.
+        vertical column step does not run and no ``post_step`` kernel may
+        propose SURFACED) keeps the ALIVE text on all three while the flags
+        still list SURFACED.
         """
         self._backend.declare_statuses(_checked_status_codes(codes),
                                        surfaced_moves=bool(surfaced_moves))

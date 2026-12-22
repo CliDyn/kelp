@@ -1088,12 +1088,24 @@ modules:
   - the capability matrix for the run's backend, mesh, vertical coordinate,
     integrator, and diffusion scheme (`architecture.md` §1);
   - each module's backward-tracking policy when `mode.time_dir < 0`, plus the
-    rule refusing absorbing boundary outcomes (any outcome other than
-    `clamp_alive`) in backward 3-D runs;
-  - kernel inputs and outputs for the two driven hooks (`init_particles` and
-    `vertical_velocity`: fixed names from `kelp.api.HOOK_INPUTS`, `float64` run
-    properties, `const.<identifier>`, and `seed_column_<k>` with `k >= 7` for
-    `init_particles`); any kernel on another hook is refused.
+    rules refusing absorbing boundary outcomes (any outcome other than
+    `clamp_alive`) in backward 3-D runs and refusing the status proposals of
+    a module with a `post_step` kernel in backward runs (2-D and 3-D, checked
+    after the outcome rule and before the module's own backward policy; a
+    module that only declares proposals, with no `post_step` kernel to issue
+    them, runs backward);
+  - kernel inputs and outputs for the three driven hooks (`init_particles`,
+    `vertical_velocity`, and `post_step`: fixed names from
+    `kelp.api.HOOK_INPUTS`, `float64` run properties, `const.<identifier>`, and
+    `seed_column_<k>` with `k >= 7` for `init_particles`; `post_step` kernels
+    have outputs `(status, reason, z)` or `(status, reason)`, require
+    `status.proposal` in `resources().writes`, and require a 3-D run; in a
+    module whose `proposals()` include `SURFACED` or `SETTLED` every
+    `post_step` kernel has the depth output `(status, reason, z)`, and during
+    the run a fired `SURFACED` proposal whose depth is not the `z_top` the
+    kernel was given, or a fired `SETTLED` one not at the particle's `z_bot`,
+    refuses the run; `ALIVE`, `BEACHED`, `OUTSIDE` and `RETIRED` proposals
+    keep the kernel's depth); any kernel on another hook is refused.
 - **Preflight, vertical column step, and `kelp info`.** Once the mesh, dataset,
   time axis, step, and seeds are known — and before any output is created —
   KELP runs `kelp.engine.preflight.preflight_modules`: it validates
@@ -1123,10 +1135,11 @@ modules:
   when `dt` is unknown and preflight lines would print), and reports module or
   preflight refusals as `error: modules: <message>` on stderr with exit code 1.
   Direct Python callers of `run_single_realization` with modules that have an
-  `init_particles` kernel or a running column step must pass preflighted
-  modules from `kelp.engine.preflight.preflight_modules` (otherwise refused
-  before any output); modules preflighted for another `numerics.diffusion`
-  (the `A_z` kick on in one, off in the other) are refused too.
+  `init_particles` kernel, a `post_step` kernel, or a running column step must
+  pass preflighted modules from `kelp.engine.preflight.preflight_modules`
+  (otherwise refused before any output); modules preflighted for another
+  `numerics.diffusion` (the `A_z` kick on in one, off in the other) are refused
+  too.
 - **Run record, attributes, and resume refusal.** When modules are configured,
   KELP records every module's name, id, version, and canonical settings under
   the `modules` section of the run record (`kelp_run_record` and
@@ -1149,7 +1162,8 @@ modules:
   version whenever its declared properties, their initial values or its behaviour
   change.
 - **Generated drivers and `KELP_GENERATED_DIR`.** Runs with `init_particles`
-  kernels or a running vertical column step write generated Python driver files
+  kernels, `post_step` kernels, or a running vertical column step write
+  generated Python driver files
   (`kelp_gen_drv_<32 hex digits>.py`, named by a hash of the in-memory code
   Numba compiles) after every refusal and after the resume check (a refused run
   or a completed `--resume` writes no driver). The driver folder is resolved in
@@ -1178,16 +1192,18 @@ modules:
   built-in physics module shipping in this version (imported lazily when named
   under `modules:`). Additional custom modules may still be registered at run
   time with `kelp.engine.registry.register_module` and may declare per-particle
-  properties, boundary outcomes, `init_particles` kernels, and
-  `vertical_velocity` kernels driven by the vertical column step.
+  properties, boundary outcomes, status proposals, `init_particles` kernels,
+  `vertical_velocity` kernels driven by the vertical column step, and
+  `post_step` kernels.
 
 ### 8.1 `modules.buoyancy` — settling and rising particles
 
 `buoyancy` (`kelp.modules.buoyancy`, built-in module id `32`) gives each
 particle its own vertical settling or rise speed `w_sink` (**m/s, positive
-down**; negative values rise) and applies surface and bed boundary outcomes
+down**; negative values rise), applies surface and bed boundary outcomes
 inside the vertical column step on top of the ocean vertical velocity `w` and
-any vertical `A_z` diffusion kick.
+any vertical `A_z` diffusion kick, and optionally re-entrains surfaced
+particles back into the water column (`reentrain`).
 
 - **Per-particle property and persistence.** `w_sink` is declared as a
   `float64` per-particle property (`units: "m s-1"`,
@@ -1211,17 +1227,25 @@ any vertical `A_z` diffusion kick.
 | `w_sink.median`, `w_sink.sigma_ln` | *(for `lognormal`)* | Finite real numbers with `sigma_ln >= 0`. Draws `median · exp(sigma_ln · ξ)`, keeping the sign of `median` (a negative `median` yields rising particles). |
 | `surface_outcome` | *(required)* | `clamp_alive` or `to_surfaced`. |
 | `bed_outcome` | *(required)* | `clamp_alive`, `to_settled`, or `to_retired`. |
+| `reentrain` | `null` | Optional mapping with `tau` and `depth` (`reentrain: null` means off, equal to omitting the key). Requires `surface_outcome: to_surfaced`; refused in backward runs. |
+| `reentrain.tau` | *(for `reentrain`)* | Finite real number `> 0` (s; booleans refused). Mean re-entrainment timescale `τ`. |
+| `reentrain.depth` | *(for `reentrain`)* | Two-element list or tuple `[d1, d2]` of finite real numbers (m below the surface, positive down; booleans refused) with `0 <= d1 < d2`. |
 | `guard.layer_fraction` | `0.5` | Finite real number `c_w` in `(0, 1]` used in the layer-crossing guards `c_w · Δz_min / max|w_sink|`. |
 | `seed` | `null` | Optional integer in `[0, 2⁶⁴)` (`bool` refused). When unset, omitted from the canonical configuration and falls back to `numerics.diffusion.seed` (default `0`). |
 
   Draws for `uniform`, `normal`, and `lognormal` use the counter-based stream
   `init_draw` (stream `0`, module id `32`) keyed by
   `(seed, real_id, pid, max(release_g, 0))`, so sharded runs and restarts draw
-  identical values per particle.
+  identical values per particle. With `reentrain`, each step draws its two
+  uniforms from one call on the counter-based stream `entrain` (stream `1`,
+  module id `32`, component code `65568`) keyed by `(seed, real_id, pid, g)`
+  (global step `g`), so splitting particles into shards, cutting and resuming a
+  run, and changing the number of threads reproduce the same result bit for bit;
+  `reentrain` adds no preflight draws and no per-particle state.
   Preflight (the warnings, the guard lines and the refusal of draws that are not
-  finite) evaluates the draws of realization 0, which stands for the run; with
-  `time.num_runs > 1` each later realization draws its own values from the same
-  distribution, and these are not checked separately.
+  finite) evaluates the `w_sink` draws of realization 0, which stands for the
+  run; with `time.num_runs > 1` each later realization draws its own values from
+  the same distribution, and these are not checked separately.
 
 - **Boundary outcomes, statuses, and reasons:**
 
@@ -1237,25 +1261,78 @@ any vertical `A_z` diffusion kick.
   not trigger an absorbing outcome. Whenever either outcome is not
   `clamp_alive`, failure reasons are tracked automatically (even if
   `mode.track_failure_reason` is `false`), and the trajectory store's `status`
-  flag attributes include the declared module statuses. Re-entrainment is not
-  supported in this version.
+  flag attributes include the declared module statuses.
+
+- **Surface-slick re-entrainment (`reentrain`):**
+  - Requires `surface_outcome: to_surfaced` and a forward run; `reentrain: null`
+    turns re-entrainment off and produces a run identical to omitting the key.
+  - Runs in the `post_step` hook, after the periodic fold and the beaching hook
+    and before the status resolver, proposing `ALIVE` (`1`) with reason `NONE`
+    (`0`).
+  - *Positive ownership and minimum residence:* only a particle that was
+    `SURFACED` (`6`) with reason `SURFACE_HIT` (`3`) at the **start** of the
+    step (after release and expiry) is eligible (`SURFACED` with any other
+    reason belongs to another process and is left alone). A particle that
+    surfaces during the current step stays `SURFACED` for at least the rest of
+    that step; a particle that beaches (`BEACHED`) in the same step stays
+    `BEACHED`; and a particle that expired (`EXPIRED`) at the step start is not
+    re-entrained.
+  - *Probability and residence bias:* each eligible particle re-enters with
+    probability `p = 1 - exp(-|dt| / tau)`. Because a newly surfaced particle
+    stays at the surface for at least one step end before its first trial, the
+    mean residence is `1/p ≈ tau/|dt| + 1/2` step ends per surfacing, with a
+    fractional residence bias of `(1/2 + θ̄) · |dt| / tau` (where `θ̄ ∈ [0, 1]`
+    is the mean fraction of the surfacing step remaining after surface contact).
+    Keep `|dt|` much smaller than `tau` (`|dt| ≪ tau`) so this bias stays small;
+    preflight emits no warning for large `|dt| / tau`.
+  - *Re-entry depth and column clipping:* when a particle re-enters, its depth
+    is drawn uniformly in `[d1', d2']` with `d1' = clip(d1, z_top, z_bot)` and
+    `d2' = clip(d2, d1', z_bot)` on the column at the particle's end-of-step
+    (post-wrap) position (`z_top = mesh.z_levels[0]` and
+    `z_bot = max(mesh.depth[nearest_node], z_top)` on z-level meshes;
+    `z_top = 0` and `z_bot = max(max(H_p, Dmin) - z0b_min, 0)` from the step's
+    end surface on FESOM-C sigma meshes). In a column shallower than `d1`,
+    `d1' = d2' = z_bot` and the particle re-enters at the bed.
+  - *Velocity masks, statistics, and resume:* on a re-entrainment record
+    (`SURFACED → ALIVE`), `vel_u` and `vel_v` are finite and `vel_w` is NaN,
+    with `failure_reason = 0` (`NONE`). In `statistics:`, `failures` counts
+    `surfaced_to_alive`, `budget` counts post-hook statuses, `counts` and
+    `snapshots` count re-entered particles as `alive`, `end_record` leaves
+    `ALIVE ↔ SURFACED` transitions alone (neither an end nor a resuspension),
+    and in `sums` plain quantities count every step ending `ALIVE` (including a
+    `SURFACED → ALIVE` re-entrainment step at its re-entry position, as for a
+    `BEACHED → ALIVE` resuspension), `delta_<name>` quantities count only
+    `ALIVE → ALIVE` steps (never the re-entrainment step), and a step ending
+    `SURFACED` is never summed (`src/kelp/statistics/sums.py:Sums.update`).
+    `reentrain` enters the canonical configuration and run record, so
+    `kelp run --resume` refuses a resumed job whose `tau` or `depth` changed.
 
 - **Parse-time refusals** (all raised as `ValueError` prefixed with
   `modules.buoyancy: ` before any output and in `kelp info`):
   - missing `w_sink`, missing `w_sink.source`, missing source parameter, or
     missing `surface_outcome` / `bed_outcome`;
-  - unknown keys at the top level (`valid: w_sink, surface_outcome, bed_outcome, guard, seed`), inside `w_sink` for the chosen source, or inside `guard` (`valid: layer_fraction`);
+  - unknown keys at the top level (`valid: w_sink, surface_outcome, bed_outcome, guard, seed, reentrain`), inside `w_sink` for the chosen source, inside `guard` (`valid: layer_fraction`), or inside `reentrain` (`"reentrain: unknown key(s) ...; valid: tau, depth"`);
   - `dt_vert` (`"the sub-step of the vertical diffusion kick is a core setting; valid: the core key numerics.diffusion.az_dt_sub_max"`) and `guard.f` (`"the diffusion guard belongs to the vertical diffusion kick; valid: the core key numerics.diffusion.az_guard_f"`);
-  - `reentrain` (`"re-entrainment comes in a later version of KELP; valid: leave the key out"`);
+  - `reentrain` structure and value errors (checked before the `surface_outcome` check):
+    - non-mapping `reentrain` (`"reentrain: <v>; valid: a mapping with tau and depth"`);
+    - missing `tau` (`"reentrain.tau is required; valid: a finite number of seconds > 0"`) or missing `depth` (`"reentrain.depth is required; valid: [d1, d2] in m with 0 <= d1 < d2"`);
+    - invalid `tau` (boolean, non-real, non-finite, or `<= 0`: `"reentrain.tau: <v>; valid: a finite number of seconds > 0"`);
+    - invalid `depth` (not a 2-element list or tuple: `"reentrain.depth: <v>; valid: [d1, d2] in m with 0 <= d1 < d2"`; element boolean, non-real, or non-finite: `"reentrain.depth[<i>]: <v>; valid: a finite number"`; negative or `d1 >= d2`: `"reentrain.depth: [<d1>, <d2>]; valid: [d1, d2] in m with 0 <= d1 < d2"`);
+    - `reentrain` with `surface_outcome` other than `to_surfaced` (`"reentrain: needs surface_outcome: to_surfaced; valid: surface_outcome: to_surfaced, or leave reentrain out"`);
   - `w_sink.source: per_group` (`"KELP has no release groups; valid: seed_column (one value per seed row), or constant, seed_column, uniform, normal, lognormal"`) or any unknown `w_sink.source`;
   - invalid parameter values or types: booleans, non-real or non-finite numbers, `column` not an integer or `< 7` (`"columns 1-6 are the seed file's own"`), `high < low`, `sd < 0`, `sigma_ln < 0`, `guard.layer_fraction` outside `(0, 1]`, `seed` not an integer or outside `[0, 2**64)`, or an invalid outcome name (such as `to_settled` at the surface or `to_surfaced` at the bed).
 
 - **3-D requirement, mesh support, and backward tracking:**
-  - `buoyancy` requires a 3-D run (`mode.Fdrift3D: true`); a 2-D run is refused
-    by capability row `buoyancy_2d` (`"buoyancy needs a 3-D run (mode.Fdrift3D: true)"`).
-    A 2-D backward run with an absorbing outcome meets the module's backward
-    refusal first (`"modules.buoyancy: backward tracking refused by the module
-    (backward policy refuse)"`); either way the run is refused before any output.
+  - `buoyancy` requires a 3-D run (`mode.Fdrift3D: true`); a 2-D forward run
+    (with or without `reentrain`) is refused by capability row `buoyancy_2d`
+    (`"buoyancy needs a 3-D run (mode.Fdrift3D: true)"`), which runs before the
+    2-D `post_step` refusal. A 2-D backward run with `reentrain` meets the
+    backward status-proposals refusal first
+    (`"modules.buoyancy: the status proposals alive/none cannot run backward (a proposed status change is not time-reversible); valid: a forward run"`),
+    and a 2-D backward run with an absorbing outcome and no `reentrain` meets
+    the module's backward refusal first (`"modules.buoyancy: backward tracking
+    refused by the module (backward policy refuse)"`); either way the run is
+    refused before any output.
   - Supported on FESOM2, FESOM 1.4, and HEALPix 3-D z-level meshes (capability
     row `default`), and on FESOM-C 3-D sigma meshes (capability row
     `buoyancy_sigma`: `"the vertical column step on the end-of-step sigma column"`,
@@ -1264,8 +1341,10 @@ any vertical `A_z` diffusion kick.
     it is refused in preflight, so use `az_const` there. Refused with `numerics.integrator: rk45` and
     NEMO C-grid 3-D (`mesh.nemo_grid: cgrid`).
   - **Backward 3-D runs (`mode.time_dir < 0`)** are allowed only when both
-    `surface_outcome` and `bed_outcome` are `clamp_alive`. Any absorbing
-    outcome is refused at module resolution naming the side and the outcome
+    `surface_outcome` and `bed_outcome` are `clamp_alive` (and therefore without
+    `reentrain`). Any absorbing outcome — including `to_surfaced` when paired
+    with `reentrain` — is refused at module resolution naming the side and the
+    outcome
     (`"modules.buoyancy: the <surface|bottom> outcome <outcome> cannot run backward (an absorbing outcome is not time-reversible); valid: clamp_alive at both boundaries in a backward run"`).
     When allowed, the column term is `w_sink * time_dir`, so sinking particles
     rise backward in time.
@@ -1305,10 +1384,12 @@ any vertical `A_z` diffusion kick.
       The `dt` bound from `max|w_sink|` is a log line only and is not stored as
       an attribute (it depends on the shard's particles).
   - *Global attributes:* every trajectory store of a buoyancy run carries eight
-    shard-invariant attributes: `buoyancy_surface_outcome`,
-    `buoyancy_bed_outcome`, `buoyancy_w_sink_source`,
-    `buoyancy_w_sink_params` (tuple of floats in the source's key order;
-    `(column,)` for `seed_column`), `buoyancy_n_sub` (the run's `N_sub`),
+    shard-invariant attributes (ten when `reentrain` is configured):
+    `buoyancy_surface_outcome`, `buoyancy_bed_outcome`,
+    `buoyancy_w_sink_source`, `buoyancy_w_sink_params` (tuple of floats in the
+    source's key order; `(column,)` for `seed_column`), when `reentrain` is set
+    `buoyancy_reentrain_tau_s` (float, s) and `buoyancy_reentrain_depth_m`
+    (tuple of two floats, m), `buoyancy_n_sub` (the run's `N_sub`),
     `buoyancy_dt_sub_s` (the run's nominal `dt_sub`),
     `buoyancy_guard_layer_fraction`, and `buoyancy_dz_min_m` (mesh-wide
     `Δz_min`).
@@ -1370,18 +1451,27 @@ modules:
   `source: seed_column`, `column: 7` with negative values in column 7 of
   `seeds.dat`) with `surface_outcome: clamp_alive` (or `to_surfaced` when
   `z_levels[0] == 0` and particles should stay at the surface) and
-  `bed_outcome: clamp_alive`.
+  `bed_outcome: clamp_alive`. For buoyant oil droplets that form a surface slick
+  and are re-entrained by waves, pair a negative `w_sink` with
+  `surface_outcome: to_surfaced`, `bed_outcome: clamp_alive`, and
+  `reentrain: {tau: 3600.0, depth: [2.0, 3.2]}` (keeping `|dt| ≪ tau`).
 
 - **Validation:** unit, configuration, preflight, and capability checks live in
   `tests/test_buoyancy_module.py`; default-tier configured column runs
   (forward/backward return, FESOM-C sigma column following moving surface
   elevation, reduced reference replays, status/reason/statistics checks,
   sharding and `--stop-every` resume bitwise identity, and backward refusal)
-  live in `tests/test_buoyancy_runs.py`; slow-tier statistical validation
+  live in `tests/test_buoyancy_runs.py`; default-tier configured re-entrainment
+  runs (residence per surfacing, exact draw replay, default-mode reasons,
+  reduced oil-droplet smoke case, sharding, `--stop-every` resume, thread
+  invariance, statistics items and velocity masks, refused resume on changed
+  `tau`, and a sigma column following the moving end-of-step bed) live in
+  `tests/test_buoyancy_reentrain.py`; slow-tier statistical validation
   against analytic and finite-volume advection–diffusion solutions (well-mixed
   column with and without sub-steps, closed-column equilibrium forward and
-  backward, rising fish eggs, settling microplastics, mixed-layer residence,
-  and a sigma column) lives in `tests/test_buoyancy_validation.py`.
+  backward, rising fish eggs, settling microplastics, oil droplets surfacing and
+  re-entering after Nordam et al. (2023), mixed-layer residence, and a sigma
+  column) lives in `tests/test_buoyancy_validation.py`.
 
 ## 9. Command-line overrides
 

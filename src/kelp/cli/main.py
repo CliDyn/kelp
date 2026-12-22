@@ -215,7 +215,9 @@ def _release_lines(config, ds) -> list:
 
 def _needs_preflight_lines(resolved, diffusion) -> bool:
     """Whether the preflight of ``resolved`` can print anything: an init
-    kernel, a column step that runs, an active column step with
+    or a ``post_step`` kernel (the driver-folder line, and the refusals the
+    run gives, e.g. a ``const.<name>`` no ``Preflight.constants`` gives), a
+    column step that runs, an active column step with
     ``numerics.diffusion.az_dt_sub_max`` or ``az_guard_f`` set (checked, or
     without effect), or a module with its own ``preflight`` or
     ``attributes``."""
@@ -223,7 +225,7 @@ def _needs_preflight_lines(resolved, diffusion) -> bool:
     from ..engine.registry import column_active
 
     hooks = {spec.hook for m in resolved.modules for spec in m.kernels}
-    if "init_particles" in hooks:
+    if "init_particles" in hooks or "post_step" in hooks:
         return True
     if column_active(resolved) and (
             "vertical_velocity" in hooks or _kick_runs(diffusion)

@@ -3068,6 +3068,12 @@ def _run_single_realization(
             init_step, column_step = make_steps(
                 modules, mesh, numerics, generated_folder, file_times=file_times,
                 seed_columns=module_seed_columns)
+    # The post_step kernels of the modules: after the beaching hook, before the
+    # resolver (None without a post_step kernel: the loop is unchanged)
+    post_step = None
+    if module_plan is not None and module_plan.post is not None:
+        from .engine.column import make_post_step
+        post_step = make_post_step(modules, mesh, numerics, generated_folder)
 
     # Copy initial state
     state = init_state.replace(
@@ -3257,9 +3263,13 @@ def _run_single_realization(
         if module_statuses:
             # only with module statuses: the flags list exactly the run's declared
             # codes; the velocity comments name SURFACED only when a particle can
-            # become SURFACED (the column step runs)
+            # become SURFACED: the column step runs, or a post_step kernel may
+            # propose SURFACED (a SURFACED particle drifts with the flow, so its
+            # u and v are finite in the records of the steps that move it)
+            surfaced_moves = column_step is not None or (
+                post_step is not None and int(ParticleStatus.SURFACED) in post_step.statuses)
             writer.declare_statuses(declared_codes(max_age_steps is not None, module_statuses).statuses,
-                                    surfaced_moves=column_step is not None)
+                                    surfaced_moves=surfaced_moves)
 
     record = TrajectoryRecord()
     if not no_records:      # none: the record stays empty, release included
@@ -3630,6 +3640,10 @@ def _run_single_realization(
         # reference: the integrators and the beaching hook return new
         # arrays, as ``prev_status`` above relies on).
         status_after_activation = state.status
+        # ... and its reason, read by the post_step kernels (a reference, as
+        # the status: every later stage returns a new reason array)
+        if post_step is not None:
+            reason_after_activation = state.failure_reason
         # Rotated frame: the start position, where the integrators evaluate
         # the recorded u/v — the base point for their un-rotation at record
         # time (copies: cheap, and immune to any in-place update further
@@ -3724,9 +3738,19 @@ def _run_single_realization(
                 state.extras["wet_streak"], realization_id, global_step_i, dt,
             )
             state = state.with_extras(wet_streak=wet_streak)
+        # The post_step kernels of the modules: one proposal each, for the
+        # particles the resolver does not ignore, at the folded position
+        if post_step is not None:
+            module_proposals = module_proposals + post_step.step(
+                state, status_after_activation, reason_after_activation, vel=vel,
+                vel_next=vel_next, dt_to_next=dt_to_next, recon=recon, step_len=step_len,
+                sigma_eta_start=sigma_eta_start, sigma_eta_end=sigma_eta_end,
+                t_n=_step_start(), g=global_step_i, time_dir=direction,
+                real_id=realization_id, particle_offset=particle_offset)
         # Every status change after the start of the step is settled here;
         # the beaching outcome is the base, and the column step's outcomes
-        # are the one proposal (none without it: the same state comes back).
+        # and the post_step kernels' are the proposals (none without them:
+        # the same state comes back).
         state = resolve_state(state, status_after_activation, module_proposals)
         _t_beach_end = _time.perf_counter() if verbose else 0.0
 
@@ -4653,11 +4677,12 @@ def _draws_random_numbers(numerics, modules=None, *, column_runs: bool = False) 
     """True when a run keys random draws by the particle index: diffusion
     (horizontal or vertical), stochastic stranding / resuspension, or a
     physics module with random streams (``modules``, the resolved modules)
-    and a kernel that runs in this run: an ``init_particles`` kernel, or a
-    ``vertical_velocity`` kernel when the column step runs (``column_runs``).
-    A module that only declares streams draws nothing."""
+    and a kernel that runs in this run: an ``init_particles`` kernel, a
+    ``post_step`` kernel (it runs in every step of the 3-D runs it is
+    allowed in), or a ``vertical_velocity`` kernel when the column step runs
+    (``column_runs``).  A module that only declares streams draws nothing."""
     if modules is not None and any(
-            m.rng_streams and any(spec.hook == "init_particles"
+            m.rng_streams and any(spec.hook in ("init_particles", "post_step")
                                   or (column_runs and spec.hook == "vertical_velocity")
                                   for spec in m.kernels)
             for m in modules.modules):

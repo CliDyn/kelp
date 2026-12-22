@@ -199,12 +199,60 @@ the tracker was developed privately from 2026-06.
     `c_w · Δz_min / max|w_sink|`, reporting the count and share of particles
     exceeding their own bound for non-constant sources (supported via the
     optional `particle_bounds` field on `SubstepGuard` and `OuterGuard`). Eight
-    shard-invariant `buoyancy_*` global attributes are stamped on trajectory
-    output. Validated in `tests/test_buoyancy_module.py`,
-    `tests/test_buoyancy_runs.py`, and the slow-tier suite
+    shard-invariant `buoyancy_*` global attributes (ten with `reentrain`) are
+    stamped on trajectory output.
+  - Optional surface-slick re-entrainment (`reentrain: {tau, depth: [d1, d2]}`,
+    `reentrain: null` = off; `kelp.modules.buoyancy.reentrain` on the
+    `post_step` hook): requires `surface_outcome: to_surfaced` and a forward
+    run; particles that were `SURFACED` with reason `SURFACE_HIT` at the step
+    start return `ALIVE` (`NONE`) with probability `1 - exp(-|dt|/tau)` at a
+    depth drawn uniformly in `[d1, d2]` clipped to the end-of-step column
+    (z-level bed or FESOM-C end-surface bed; shallower than `d1` re-enters at
+    the bed). Both uniforms come from one counter-based draw on stream
+    `entrain` (`1`, component code `65568`) keyed by `(seed, real_id, pid, g)`,
+    so sharded, resumed, and multi-threaded runs match the uncut run bit for
+    bit. Stamps `buoyancy_reentrain_tau_s` and `buoyancy_reentrain_depth_m`
+    global attributes and enters `canonical_config` / run record (so resuming
+    with a changed `tau` or `depth` is refused). Validated in
+    `tests/test_buoyancy_module.py`, `tests/test_buoyancy_runs.py`,
+    `tests/test_buoyancy_reentrain.py` (default-tier residence per surfacing,
+    exact draw replay, default-mode reasons, reduced oil-droplet smoke case,
+    shards, resume, threads, statistics items, velocity masks, and sigma
+    end-of-step bed), and the slow-tier suite
     `tests/test_buoyancy_validation.py` (well-mixed column with and without
     sub-steps, closed-column equilibrium forward and backward, rising fish
-    eggs, settling microplastics, mixed-layer residence, and a sigma column).
+    eggs, settling microplastics, oil droplets surfacing and re-entering after
+    Nordam et al. (2023), mixed-layer residence, and a sigma column).
+- Driven `post_step` physics-module hook (`kelp.api.HOOK_INPUTS["post_step"]`,
+  `kelp.engine.registry.DRIVEN_HOOKS` / `POST_STEP_OUTPUTS`,
+  `kelp.backends.numba.hook_drivers.render_post_driver` / `PostDriver`,
+  `kelp.engine.preflight.ColumnPlan.post`, `kelp.engine.column.PostStep` /
+  `make_post_step`):
+  - Runs in every step of a 3-D run whose modules declare a `post_step` kernel,
+    after the periodic fold and the beaching hook and before `resolve_state`,
+    masked to particles whose post-hook status is not in `IGNORE_PROPOSALS`
+    (`OUTSIDE`, `EXPIRED`, `RETIRED`, `NOT_RELEASED`), with end-of-step column
+    bounds `z_top`, `z_bot` at the folded position and fresh anchor (`nearest_node`).
+  - Kernels take fixed inputs including step-start `status0`/`reason0` (after
+    activation and expiry) and post-hook `status`/`reason`, `float64`
+    properties, and `const.<name>` run constants, and return `(status, reason, z)`
+    or `(status, reason)` (module must write `status.proposal` and declare every
+    proposed pair in `proposals()`; undeclared fired pairs are refused at run
+    time). Codes are cast to `int8`, `z` is written to `z_override` only where
+    `status != 0` (`NaN` elsewhere and for two-output kernels), and kernels
+    clip any proposed depth against `z_top` and `z_bot` themselves. A module
+    that proposes `SURFACED` or `SETTLED` gives each `post_step` kernel the
+    depth output (a two-output kernel is refused before any output, also by
+    `kelp info`), and a fired `SURFACED` proposal not at `z_top`, or `SETTLED`
+    not at the particle's `z_bot`, refuses the run.
+  - Refused in 2-D runs (checked after `check_capabilities`, so 2-D `buoyancy`
+    keeps its `buoyancy_2d` message); the status proposals of a module with a
+    `post_step` kernel are refused in backward runs (2-D and 3-D, checked after
+    `_check_backward_outcomes` and before `BackwardPolicy.REFUSE`); a module
+    that only declares proposals keeps running backward as before. Counted by `build_drivers`,
+    `preflight_lines`, `check_preflighted`, `kelp info`, and `random_draws`.
+    Runs without a `post_step` kernel build no `post_step` driver and stay
+    byte-identical.
 
 ### Changed
 

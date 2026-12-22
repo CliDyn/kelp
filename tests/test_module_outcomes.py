@@ -424,12 +424,12 @@ def test_needs_reasons_false_for_probe(sandbox):
     (("reason0",), True), (("z", "reason"), True), (("z",), False), ((), False),
 ])
 def test_needs_reasons_kernel_inputs(sandbox, inputs, expected):
-    """A kernel whose inputs name ``reason0`` or ``reason`` needs reasons (with the
-    driven hooks patched, since this version drives none). Mutant: the kernel clause
+    """A kernel whose inputs name ``reason0`` or ``reason`` needs reasons (with an undriven
+    hook patched as driven, so the module needs no proposal). Mutant: the kernel clause
     removed."""
-    sandbox.setattr(registry, "DRIVEN_HOOKS", frozenset({"post_step"}))
-    registry.register_module(make_module("k", 50, kernels=(KernelSpec("post_step", print,
-                                                                       inputs=inputs),)))
+    sandbox.setattr(registry, "DRIVEN_HOOKS", frozenset({"post_resolve"}))
+    registry.register_module(make_module("k", 50, kernels=(KernelSpec("post_resolve", print,
+                                                                          inputs=inputs),)))
     got = registry.resolve_modules({"k": {}}, _facts())
     assert got.needs_reasons is expected
     assert got.declared == declared_codes(False)

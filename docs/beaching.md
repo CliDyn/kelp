@@ -309,9 +309,11 @@ back into `state.extras["wet_streak"]` via `state.with_extras(wet_streak=...)`
 (leaving earlier states unmutated), and every checkpoint writes it from there as
 `restart_wet_streak`. Immediately after the beaching hook, the step loop passes the
 state through the status resolver (`resolve_state` in `src/kelp/engine/status.py`)
-with the beaching outcome as its base; no other source proposes a status in this
-version, so the resolver returns the state unchanged (the resolution rules live in
-[dev/engine.md](dev/engine.md)).
+with the beaching outcome as its base. Physics modules may propose status changes
+(the vertical column step's boundary outcomes, `post_step` kernels such as buoyancy
+re-entrainment); a particle that became BEACHED in this step stays BEACHED, because
+BEACHED outranks ALIVE and SURFACED. Without such modules the resolver returns the
+state unchanged (the resolution rules live in [dev/engine.md](dev/engine.md)).
 
 Two practical notes:
 

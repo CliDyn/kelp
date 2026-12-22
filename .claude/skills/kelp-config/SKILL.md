@@ -397,6 +397,9 @@ modules:
       value: 1.0e-3             # m/s, positive down (negative rises); write decimals with dot + exponent
     surface_outcome: clamp_alive  # required: clamp_alive | to_surfaced (needs z_levels[0] == 0)
     bed_outcome: to_settled       # required: clamp_alive | to_settled | to_retired
+    # reentrain:                  # optional (null = off); needs surface_outcome: to_surfaced, forward only
+    #   tau: 3600.0               # finite s > 0; keep |dt| << tau to limit residence bias
+    #   depth: [2.0, 3.2]         # [d1, d2] in m below surface, 0 <= d1 < d2 (clipped to end-of-step column)
     guard:
       layer_fraction: 0.5         # optional c_w in (0, 1], default 0.5
     # seed: 7                     # optional integer in [0, 2**64); defaults to numerics.diffusion.seed
@@ -405,9 +408,15 @@ modules:
 - **Key rules:** `w_sink` is in m/s, **positive down** (negative values rise),
   assigned once at release and fixed thereafter (persisted in restarts as
   `restart_extra_w_sink`, not written as a trajectory variable yet). Backward
-  runs (`mode.time_dir < 0`) require `clamp_alive` at both boundaries; any
-  absorbing outcome is refused naming the side and outcome. Re-entrainment is
-  not supported (`reentrain` refused). Vertical sub-step control and the `A_z`
+  runs (`mode.time_dir < 0`) require `clamp_alive` at both boundaries and no
+  `reentrain`; any absorbing outcome or status proposal is refused. Optional
+  `reentrain: {tau, depth: [d1, d2]}` (`reentrain: null` = off) requires
+  `surface_outcome: to_surfaced`: particles that were `SURFACED`
+  (`SURFACE_HIT`) at the step start re-enter `ALIVE` (`NONE`) with probability
+  `1 - exp(-|dt|/tau)` at a depth uniform in `[d1, d2]` clipped to the
+  end-of-step column (shallower than `d1` re-enters at the bed); keep `|dt|`
+  much smaller than `tau` so the `(1/2 + θ̄)·|dt|/tau` residence bias stays
+  small. Vertical sub-step control and the `A_z`
   curvature guard live on the core keys `numerics.diffusion.az_dt_sub_max` and
   `numerics.diffusion.az_guard_f` (not under `modules.buoyancy`; `dt_vert` and
   `guard.f` are refused). On FESOM-C sigma meshes use `az_const` (or no `A_z`),

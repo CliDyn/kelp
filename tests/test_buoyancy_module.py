@@ -1,7 +1,8 @@
 """The buoyancy module (``kelp.modules.buoyancy``): its configuration and refusals, its
 declaration, its kernels against their formulas, its preflight (the speed warning, the
 layer-crossing guards with the count of the fast particles, the refusals), its attributes
-and ``kelp info`` lines, and its capability rows.
+and ``kelp info`` lines, its capability rows, and re-entrainment (``reentrain``: its
+configuration, declaration, ``post_step`` kernel and refusals).
 
 Parse-time refusals are tested through ``load_config`` on a YAML config, preflight refusals
 through ``preflight_modules``, ``run_tracking`` (no output) and ``kelp info`` (``error:
@@ -22,6 +23,7 @@ import numpy as np
 import pytest
 import yaml
 
+from kelp.api import ops as kelp_ops
 from kelp.api import (BackwardPolicy, FailureReason, KernelSpec, OuterGuard, ParticleStatus,
                       PropertySpec, SubstepGuard)
 from kelp.core.config import load_config
@@ -157,8 +159,6 @@ _REFUSALS = [
     ("per_group", _source("per_group"), "per_group: KELP has no release groups"),
     ("unknown_source", _source("gamma"), "w_sink.source: 'gamma'; valid: constant, "
      "seed_column, uniform, normal, lognormal"),
-    ("reentrain", _set("reentrain", value={"tau": 3600.0, "depth": [2.0, 3.2]}),
-     "reentrain: re-entrainment comes in a later version of KELP"),
     ("column_6", _source("seed_column", column=6), "w_sink.column: 6; valid: an integer >= 7"),
     ("column_float", _source("seed_column", column=7.0), "w_sink.column: 7.0; valid"),
     ("nan_mean", _source("normal", mean=float("nan"), sd=1e-3), "w_sink.mean: nan; valid"),
@@ -840,3 +840,373 @@ def test_capability_rows(tmp_path, monkeypatch):
     block = text.split("do not edit by hand -->", 1)[1].split("<!-- end of capability-matrix",
                                                               1)[0]
     assert block.strip() == capabilities.render_markdown().strip()
+
+
+# ---------------------------------------------------------------------------
+# 7. re-entrainment
+# ---------------------------------------------------------------------------
+
+#: one hour, re-entry between 2.0 and 3.2 m
+REENTRAIN = {"tau": 3600.0, "depth": [2.0, 3.2]}
+#: the inputs and the outputs of the post_step kernel
+_REENTRAIN_INPUTS = ("status0", "reason0", "z_top", "z_bot", "dt", "const.tau", "const.d1",
+                     "const.d2", "seed", "real_id", "pid", "g", "module_id")
+_REENTRAIN_OUTPUTS = ("status", "reason", "z")
+_TAU_VALID = "valid: a finite number of seconds > 0"
+_DEPTH_VALID = "valid: [d1, d2] in m with 0 <= d1 < d2"
+#: the attributes of a module without re-entrainment, in their order
+_ATTRIBUTE_KEYS = ["buoyancy_surface_outcome", "buoyancy_bed_outcome", "buoyancy_w_sink_source",
+                   "buoyancy_w_sink_params", "buoyancy_n_sub", "buoyancy_dt_sub_s",
+                   "buoyancy_guard_layer_fraction", "buoyancy_dz_min_m"]
+
+
+def _surfacing(source="constant", **settings):
+    """A section with ``surface_outcome: to_surfaced`` (the outcome re-entrainment needs)."""
+    return _section(source, surface_outcome="to_surfaced", **settings)
+
+
+_REENTRAIN_REFUSALS = [
+    ("clamp_alive", {"surface_outcome": "clamp_alive"}, REENTRAIN,
+     "reentrain: needs surface_outcome: to_surfaced; valid: surface_outcome: to_surfaced, or "
+     "leave reentrain out"),
+    ("tau_0", {}, {"tau": 0, "depth": [2.0, 3.2]}, f"reentrain.tau: 0.0; {_TAU_VALID}"),
+    ("tau_negative", {}, {"tau": -1, "depth": [2.0, 3.2]}, f"reentrain.tau: -1.0; {_TAU_VALID}"),
+    ("tau_nan", {}, {"tau": float("nan"), "depth": [2.0, 3.2]}, f"reentrain.tau: nan; {_TAU_VALID}"),
+    ("tau_inf", {}, {"tau": float("inf"), "depth": [2.0, 3.2]}, f"reentrain.tau: inf; {_TAU_VALID}"),
+    ("tau_true", {}, {"tau": True, "depth": [2.0, 3.2]}, f"reentrain.tau: True; {_TAU_VALID}"),
+    ("tau_string", {}, {"tau": "1h", "depth": [2.0, 3.2]}, f"reentrain.tau: '1h'; {_TAU_VALID}"),
+    ("no_tau", {}, {"depth": [2.0, 3.2]}, f"reentrain.tau is required; {_TAU_VALID}"),
+    ("no_depth", {}, {"tau": 3600.0}, f"reentrain.depth is required; {_DEPTH_VALID}"),
+    ("empty", {}, {}, f"reentrain.tau is required; {_TAU_VALID}"),
+    ("depth_reversed", {}, {"tau": 3600.0, "depth": [3.2, 2.0]},
+     f"reentrain.depth: [3.2, 2.0]; {_DEPTH_VALID}"),
+    ("depth_equal", {}, {"tau": 3600.0, "depth": [2.0, 2.0]},
+     f"reentrain.depth: [2.0, 2.0]; {_DEPTH_VALID}"),
+    ("depth_negative", {}, {"tau": 3600.0, "depth": [-0.1, 1]},
+     f"reentrain.depth: [-0.1, 1.0]; {_DEPTH_VALID}"),
+    ("depth_one", {}, {"tau": 3600.0, "depth": [2.0]}, f"reentrain.depth: [2.0]; {_DEPTH_VALID}"),
+    ("depth_three", {}, {"tau": 3600.0, "depth": [1.0, 2.0, 3.0]},
+     f"reentrain.depth: [1.0, 2.0, 3.0]; {_DEPTH_VALID}"),
+    ("depth_scalar_nan", {}, {"tau": 3600.0, "depth": float("nan")},
+     f"reentrain.depth: nan; {_DEPTH_VALID}"),
+    ("depth_nan", {}, {"tau": 3600.0, "depth": [float("nan"), 3.2]},
+     "reentrain.depth[0]: nan; valid: a finite number"),
+    ("depth_false", {}, {"tau": 3600.0, "depth": [False, 2.0]},
+     "reentrain.depth[0]: False; valid: a finite number"),
+    ("depth_true", {}, {"tau": 3600.0, "depth": [1.0, True]},
+     "reentrain.depth[1]: True; valid: a finite number"),
+    ("unknown_key", {}, {"tau": 3600.0, "depth": [2.0, 3.2], "rate": 1.0},
+     "reentrain: unknown key rate; valid: tau, depth"),
+    ("not_a_mapping", {}, 1, "reentrain: 1; valid: a mapping with tau and depth"),
+]
+
+
+@pytest.mark.parametrize("name, changes, reentrain, message", _REENTRAIN_REFUSALS,
+                         ids=[r[0] for r in _REENTRAIN_REFUSALS])
+def test_reentrain_refusals(name, changes, reentrain, message, tmp_path):
+    """Each refusal of ``reentrain`` from the configured entry (``load_config`` on a YAML config),
+    naming the key and the valid values; nothing is written beside the config.
+
+    Mutants: ``d1 > d2`` in place of ``d1 >= d2`` -> red (``[2, 2]`` accepted); the outcome check
+    dropped -> red (``clamp_alive``); ``_unknown("reentrain.", ...)`` -> red (``reentrain.unknown
+    key rate``); a boolean element taken by ``float()`` -> red (``[False, 2.0]`` accepted)."""
+    section = _surfacing()
+    section.update(changes)
+    section["reentrain"] = reentrain
+    with pytest.raises(ValueError) as exc:
+        _load(tmp_path, {"buoyancy": section})
+    assert str(exc.value) == f"modules.buoyancy: {message}"
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["config.yaml"]
+
+
+def test_reentrain_parse(tmp_path):
+    """Accepted: ``{tau: 3600, depth: [2, 3.2]}`` (integers stored as floats), ``d1 = 0``, a
+    tuple and NumPy reals through ``parse_config``.  ``reentrain: null`` is off: the module
+    equals one without the key (its canonical config, declaration, constants and attributes).
+
+    Mutant: ``reentrain: null`` refused as not a mapping -> red."""
+    cfg = _load(tmp_path, {"buoyancy": _surfacing(reentrain={"tau": 3600, "depth": [2, 3.2]})})
+    got = registry.resolve_config(cfg).modules[0].config["reentrain"]
+    assert got == {"tau": 3600.0, "depth": [2.0, 3.2]}
+    assert type(got["tau"]) is float and [type(d) for d in got["depth"]] == [float, float]
+    cfg = _load(tmp_path, {"buoyancy": _surfacing(reentrain={"tau": 1, "depth": [0, 0.5]})},
+                name="zero.yaml")
+    assert registry.resolve_config(cfg).modules[0].config["reentrain"] == {
+        "tau": 1.0, "depth": [0.0, 0.5]}
+
+    inst = bu.Buoyancy.parse_config(_surfacing(reentrain={
+        "tau": np.float32(3600.0), "depth": (np.int64(2), np.float64(3.2))}))
+    assert inst.reentrain == (3600.0, 2.0, 3.2)
+    assert [type(v) for v in inst.reentrain] == [float, float, float]
+    assert inst.canonical_config()["reentrain"] == {"tau": 3600.0, "depth": [2.0, 3.2]}
+
+    off = bu.Buoyancy.parse_config(_surfacing(reentrain=None))
+    plain = bu.Buoyancy.parse_config(_surfacing())
+    assert off.reentrain is None
+    for method in ("canonical_config", "kernels", "rng_streams", "resources", "proposals",
+                   "backward_policy", "_constants", "boundaries"):
+        assert getattr(off, method)() == getattr(plain, method)(), method
+    path = _yaml(tmp_path, {"buoyancy": _surfacing(reentrain=None)}, name="null.yaml")
+    assert "reentrain: null" in path.read_text()
+    cfg = load_config(str(path))
+    assert registry.resolve_config(cfg).modules[0].config == plain.canonical_config()
+    with_null, _ = _preflight(tmp_path, _surfacing(reentrain=None), n=2)
+    without, _ = _preflight(tmp_path, _surfacing(), n=2)
+    assert with_null.plan.attributes == without.plan.attributes
+    assert with_null.plan.post is None and without.plan.post is None
+
+
+@pytest.mark.parametrize("source", ["constant", "uniform", "seed_column"])
+def test_reentrain_declaration(source, tmp_path):
+    """With ``reentrain``: ``status.proposal`` among the writes, the proposal ``(ALIVE, NONE)``,
+    the stream ``entrain`` (1) next to ``init_draw`` (0) of a drawing source, the ``post_step``
+    kernel last with exactly its inputs and outputs, ``REFUSE`` backward, the key in the canonical
+    config, ``tau``, ``d1``, ``d2`` among the run constants and the two attributes after
+    ``buoyancy_w_sink_params``.  Without it, each of these as before re-entrainment existed.
+
+    Mutants: ``entrain`` declared without ``reentrain`` -> red; the attributes written without
+    it -> red."""
+    columns = [[1e-3, 2e-3]]
+    plain = bu.Buoyancy.parse_config(_surfacing(source))
+    with_key = bu.Buoyancy.parse_config(_surfacing(source, reentrain=REENTRAIN))
+    source_constants = {"constant": {"value": 1e-3}, "uniform": {"low": -1e-3, "high": 2e-3},
+                        "seed_column": {}}[source]
+    init_draw = {"init_draw": 0} if source == "uniform" else {}
+
+    # without reentrain: the values before re-entrainment existed
+    assert plain.resources().writes == frozenset({"velocity.vertical", "boundary.surface"})
+    assert plain.proposals() == ()
+    assert plain.rng_streams() == init_draw
+    assert [k.hook for k in plain.kernels()] == ["init_particles", "vertical_velocity"]
+    assert plain.backward_policy() is BackwardPolicy.REFUSE
+    assert list(plain.canonical_config()) == ["w_sink", "surface_outcome", "bed_outcome", "guard"]
+    assert plain._constants() == source_constants
+    got, _ = _preflight(tmp_path, _surfacing(source), n=2, columns=columns)
+    assert list(got.plan.attributes)[2:] == _ATTRIBUTE_KEYS
+    assert got.plan.post is None
+    assert got.modules[0].preflight.constants == source_constants
+
+    # with reentrain
+    assert with_key.resources().writes == frozenset({"velocity.vertical", "boundary.surface",
+                                                     "status.proposal"})
+    assert with_key.proposals() == ((1, 0),)
+    assert with_key.rng_streams() == {**init_draw, "entrain": 1}
+    assert with_key.kernels()[:2] == plain.kernels()
+    assert with_key.kernels()[2:] == (KernelSpec("post_step", bu.reentrain, _REENTRAIN_INPUTS,
+                                                 _REENTRAIN_OUTPUTS),)
+    assert with_key.backward_policy() is BackwardPolicy.REFUSE
+    assert with_key.canonical_config() == {**plain.canonical_config(),
+                                           "reentrain": {"tau": 3600.0, "depth": [2.0, 3.2]}}
+    assert with_key._constants() == {**source_constants, "tau": 3600.0, "d1": 2.0, "d2": 3.2}
+    got, _ = _preflight(tmp_path, _surfacing(source, reentrain=REENTRAIN), n=2, columns=columns)
+    keys = list(got.plan.attributes)[2:]
+    assert keys == _ATTRIBUTE_KEYS[:4] + ["buoyancy_reentrain_tau_s",
+                                          "buoyancy_reentrain_depth_m"] + _ATTRIBUTE_KEYS[4:]
+    tau, depth = (got.plan.attributes[k] for k in keys[4:6])
+    assert (tau, depth) == (3600.0, (2.0, 3.2))
+    assert type(tau) is float and type(depth) is tuple and {type(d) for d in depth} == {float}
+    assert got.plan.post is not None
+    assert got.modules[0].preflight.constants == with_key._constants()
+
+    # resolved from a YAML config
+    resolved = registry.resolve_config(_load(tmp_path, {"buoyancy": _surfacing(
+        source, reentrain=REENTRAIN)}, name="resolved.yaml"))
+    m = resolved.modules[0]
+    assert "status.proposal" in m.writes and m.optional["proposals"] == ((1, 0),)
+    assert dict(m.rng_streams) == {**init_draw, "entrain": 1}
+    assert m.backward is BackwardPolicy.REFUSE and resolved.needs_reasons
+    # the run record holds the key (a resumed job with other values is refused)
+    assert resolved.record["buoyancy"]["config"]["reentrain"] == {"tau": 3600.0,
+                                                                  "depth": [2.0, 3.2]}
+    # two shards (other particles, offsets and release steps): the same attributes
+    section = _surfacing(source, reentrain=REENTRAIN)
+    first, _ = _preflight(tmp_path, section, n=2, columns=columns, release_step=np.array([0, 3]))
+    second, _ = _preflight(tmp_path, section, n=1, columns=[[5e-3]], particle_offset=2)
+    assert first.plan.attributes == second.plan.attributes
+
+
+def _entrain_pair(seed, real_id, pid, g, stream=1):
+    return kelp_ops.rng_uniform_pair(seed, real_id, pid, g, kelp_ops.comp_code(0, stream, 32))
+
+
+#: the draw key of the table rows: (seed, real_id, pid, g)
+_TABLE_KEY = (12345, 2, 1007, 40)
+
+
+def _table_rows():
+    """``(inputs, (status, reason, z or None))``: ownership, the probability bracket and the
+    clip of the depth interval, at the draw key :data:`_TABLE_KEY`."""
+    seed, real_id, pid, g = _TABLE_KEY
+    u1, u2 = _entrain_pair(*_TABLE_KEY)
+    dt = 600.0
+    sure = dt / 50.0                         # p = 1 - exp(-50) = 1 to double precision
+    rows = []
+
+    def row(status0, reason0, tau, *, z_top=0.0, z_bot=50.0, d1=2.0, d2=3.2):
+        return (status0, reason0, z_top, z_bot, dt, tau, d1, d2, seed, real_id, pid, g, 32)
+
+    for status0 in (1, 2, 6, 7):
+        for reason0 in range(5):
+            fire = (status0, reason0) == (6, 3)
+            rows.append((row(status0, reason0, sure),
+                         (1 if fire else 0, 0, 2.0 + (3.2 - 2.0) * u2 if fire else None)))
+    # tau with p just above u1 (fires) and just below (does not)
+    for target, fire in ((u1 + 1e-6, True), (u1 - 1e-6, False)):
+        tau = dt / -math.log1p(-target)
+        assert (u1 < 1.0 - math.exp(-dt / tau)) is fire
+        rows.append((row(6, 3, tau), (1, 0, 2.0 + (3.2 - 2.0) * u2) if fire else (0, 0, None)))
+    # the depth interval clipped to the column
+    for z_top, z_bot, d1, want in ((0.0, 50.0, 2.0, 2.0 + (3.2 - 2.0) * u2),
+                                   (0.0, 2.5, 2.0, 2.0 + (2.5 - 2.0) * u2),
+                                   (0.0, 1.0, 2.0, 1.0),
+                                   (1.0, 50.0, 0.0, 1.0 + (3.2 - 1.0) * u2),
+                                   (0.0, 0.0, 2.0, 0.0)):
+        rows.append((row(6, 3, sure, z_top=z_top, z_bot=z_bot, d1=d1), (1, 0, want)))
+    return rows
+
+
+def test_reentrain_kernel_table(tmp_path):
+    """The Python reference of ``reentrain`` row by row: it fires exactly for ``SURFACED`` with
+    ``SURFACE_HIT`` at the step start when ``p = 1`` to double precision; with ``tau`` chosen so
+    that ``p = 1 - exp(-dt/tau)`` lies just above or just below the draw ``u1`` (stream
+    ``entrain`` = 1, code ``(1 << 16) | 32``) it fires or not; the depth is ``d1' + (d2' -
+    d1')·u2`` with ``d1' = clip(d1, z_top, z_bot)`` and ``d2' = clip(d2, d1', z_bot)``; the reason
+    is always 0.  The compiled ``post_step`` driver equals the reference on random particles and
+    keys, the depth NaN where nothing is proposed.
+
+    Mutants (each red on a row): ownership by the status alone -> ``(6, 0)``; ownership by
+    exclusion ``reason0 != 4`` -> ``(6, 0)``, ``(6, 1)``, ``(6, 2)``; ``p = dt/tau`` -> the
+    bracket row below ``u1``; ``b = d2`` -> the ``z_bot = 2.5`` row; no clip -> the ``z_bot = 1``
+    row; stream 0 in place of 1 -> a bracket row."""
+    assert kelp_ops.comp_code(0, 1, bu.MODULE_ID) == (1 << 16) | 32 == 65568
+    u1, u2 = _entrain_pair(*_TABLE_KEY)
+    assert 0.05 < u1 < 0.95 and 0.0 < u2 < 1.0
+    # the stream-0 draw of the same key lies outside the bracket
+    assert abs(_entrain_pair(*_TABLE_KEY, stream=0)[0] - u1) > 1e-6
+    for inputs, (status, reason, z) in _table_rows():
+        got = bu.reentrain(*inputs)
+        assert got[:2] == (status, reason), (inputs, got)
+        if z is not None:
+            assert got[2] == z, (inputs, got, z)
+        assert math.isfinite(got[2])
+
+    # the compiled driver against the reference
+    from kelp.backends.numba.driver_gen import bind_kernel
+    from kelp.backends.numba.hook_drivers import PostDriver, constant_key, layout_of
+    spec = bu.Buoyancy.parse_config(_surfacing(reentrain=REENTRAIN)).kernels()[2]
+    kernel = bind_kernel(spec, 32)
+    layout = layout_of([kernel], "post_step")
+    driver = PostDriver([kernel], layout, folder=tmp_path / "post")
+    rng = np.random.default_rng(11)
+    n = 2000
+    status0 = rng.choice(np.array([1, 6, 6, 6, 7], np.int8), n)
+    reason0 = rng.choice(np.array([0, 3, 3, 4], np.int8), n)
+    z_bot = np.ascontiguousarray(rng.choice([0.5, 1.0, 2.5, 2.9, 50.0], n))
+    release_g = rng.integers(0, 10, n).astype(np.uint64)
+    mask = rng.random(n) < 0.9
+    for seed, real_id, g, pid_offset, z_top, (tau, d1, d2) in (
+            (12345, 2, 40, 1000, 0.0, (900.0, 2.0, 3.2)),
+            (2 ** 64 - 1, 0, 2 ** 40, 2 ** 63, 1.0, (60.0, 0.0, 3.2))):
+        consts = {constant_key(32, k): v for k, v in {"tau": tau, "d1": d1, "d2": d2}.items()}
+        (s, r, z), = driver(mask, status0=status0, reason0=reason0, status=status0.copy(),
+                            reason=reason0.copy(), z_top=z_top, z_bot=z_bot,
+                            release_g=release_g, pid_offset=pid_offset, seeds=[seed], g=g,
+                            real_id=real_id, t=0.0, dt=600.0, time_dir=1.0,
+                            consts=np.array([consts[k] for k in layout.constants]), particle={})
+        want = [bu.reentrain(int(status0[i]), int(reason0[i]), z_top, float(z_bot[i]), 600.0,
+                             tau, d1, d2, seed, real_id, pid_offset + i, g, 32) if mask[i]
+                else (0, 0, math.nan) for i in range(n)]
+        want_s = np.array([w[0] for w in want], np.int8)
+        want_z = np.array([w[2] if w[0] else math.nan for w in want])
+        assert 0 < int(want_s.sum()) < n
+        np.testing.assert_array_equal(s, want_s)
+        np.testing.assert_array_equal(r, np.zeros(n, np.int8))
+        assert z.tobytes() == want_z.tobytes()
+
+
+def test_reentrain_codes_match_the_api():
+    """The literals of ``reentrain`` are the ``kelp.api`` codes: the ownership test ``status0 ==
+    SURFACED`` and ``reason0 == SURFACE_HIT``, the proposal ``ALIVE`` (else ``NO_CHANGE`` = 0) and
+    the reason ``NONE``; the module's ``proposals()`` is ``((ALIVE, NONE),)``."""
+    import ast
+    import inspect
+    import textwrap
+    from kelp.engine.status import NO_CHANGE
+    tree = ast.parse(textwrap.dedent(inspect.getsource(bu.reentrain)))
+    compared = {node.left.id: node.comparators[0].value for node in ast.walk(tree)
+                if isinstance(node, ast.Compare) and isinstance(node.left, ast.Name)
+                and isinstance(node.comparators[0], ast.Constant)}
+    assert compared == {"status0": int(ParticleStatus.SURFACED),
+                        "reason0": int(FailureReason.SURFACE_HIT)}
+    returned = [node.value for node in ast.walk(tree) if isinstance(node, ast.Return)]
+    assert len(returned) == 1 and isinstance(returned[0], ast.Tuple)
+    status, reason, _ = returned[0].elts
+    assert status.func.attr == "select"
+    assert [a.value for a in status.args[1:]] == [int(ParticleStatus.ALIVE), NO_CHANGE]
+    assert reason.value == int(FailureReason.NONE)
+    module = bu.Buoyancy.parse_config(_surfacing(reentrain=REENTRAIN))
+    assert module.proposals() == ((int(ParticleStatus.ALIVE), int(FailureReason.NONE)),)
+
+
+def test_reentrain_backward_refused(tmp_path):
+    """A backward 3-D run with ``reentrain`` is refused with the ``to_surfaced`` outcome message
+    (the outcome check comes before the proposals rule); a forward 2-D run with the same section
+    keeps the capability message of the ``buoyancy_2d`` row, not the message of a ``post_step``
+    kernel in a 2-D run; a backward 2-D run gets the proposals message.
+
+    Mutant: the 2-D refusal of a ``post_step`` kernel checked before the capability rows -> red
+    (the forward 2-D case)."""
+    section = _surfacing(reentrain=REENTRAIN)
+    with pytest.raises(ValueError) as exc:
+        _load(tmp_path, {"buoyancy": section}, time_dir=-1.0)
+    assert str(exc.value) == ("modules.buoyancy: the surface outcome to_surfaced cannot run "
+                              "backward (an absorbing outcome is not time-reversible); valid: "
+                              "clamp_alive at both boundaries in a backward run")
+    with pytest.raises(ValueError) as exc:
+        _load(tmp_path, {"buoyancy": section}, three_d=False, name="2d.yaml")
+    assert str(exc.value).endswith("row 'buoyancy_2d': buoyancy needs a 3-D run "
+                                   "(mode.Fdrift3D: true)"), str(exc.value)
+    assert "post_step" not in str(exc.value)
+    with pytest.raises(ValueError) as exc:
+        _load(tmp_path, {"buoyancy": section}, three_d=False, time_dir=-1.0, name="2d_bwd.yaml")
+    assert str(exc.value) == ("modules.buoyancy: the status proposals alive/none cannot run "
+                              "backward (a proposed status change is not time-reversible); "
+                              "valid: a forward run")
+
+
+def test_reentrain_kelp_info(tmp_path, capsys, monkeypatch):
+    """``kelp info`` on a configured run with ``reentrain`` prints the module block with its
+    proposal, the failure-reason line, the attributes line with the two re-entrainment
+    attributes and the driver folder; the run writes the two attributes into the trajectory
+    store and its three drivers (init, column step, ``post_step``) beside the run.
+
+    Mutant: the attributes omitted -> red."""
+    from tests.test_modules_run import _global_attrs
+    from kelp.tracking import run_tracking
+    monkeypatch.delenv("KELP_GENERATED_DIR")        # the drivers beside the run
+    mesh, data = cm.column_files(tmp_path / "data", Z5)
+    section = _surfacing(reentrain=REENTRAIN)
+    cfg = cm.column_config(tmp_path / "run", mesh, data, cm.seed_rows([2.0, 20.0]), dt=600.0,
+                           n_steps=2, modules={"buoyancy": section})
+    rc, out, err = _info(cfg, capsys)
+    assert rc == 0, err
+    lines = out.splitlines()
+    for line in ("      proposals:     alive/none",
+                 "    failure reasons: tracked (the modules need them)",
+                 "      outcomes:      surface to_surfaced, bottom clamp_alive"):
+        assert line in lines, (line, out)
+    attributes = [ln for ln in lines if ln.startswith("  Attributes:")]
+    assert len(attributes) == 1
+    assert ("buoyancy_w_sink_params = (0.001), buoyancy_reentrain_tau_s = 3600, "
+            "buoyancy_reentrain_depth_m = (2, 3.2), buoyancy_n_sub = 1") in attributes[0]
+    assert [ln for ln in lines if ln.startswith("  Driver folder:")] == [
+        f"  {'Driver folder:':<19}{tmp_path / 'run' / 'kelp_generated'}"]
+    assert not (tmp_path / "run" / "kelp_generated").exists()
+
+    run_tracking(load_config(str(cfg)))
+    stored = _global_attrs(tmp_path / "run" / "out.nc")
+    assert float(stored["buoyancy_reentrain_tau_s"]) == 3600.0
+    assert np.atleast_1d(stored["buoyancy_reentrain_depth_m"]).tolist() == [2.0, 3.2]
+    drivers = sorted(p.name for p in (tmp_path / "run" / "kelp_generated").iterdir()
+                     if p.suffix == ".py")
+    assert len(drivers) == 3, drivers

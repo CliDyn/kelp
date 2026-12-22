@@ -95,12 +95,13 @@ Paths are below `src/kelp/`.
   `Generated`, `RUN_FOLDER_NAME`); beside-the-run folder chain (never the home
   folder), atomic create-if-absent, separate `.used` stamp, pre-compile
   re-walk/reset, explicit cleanup only. Notes: [backends.md](backends.md).
-- **`backends/numba/hook_drivers.py`** — generated drivers for the two driven
+- **`backends/numba/hook_drivers.py`** — generated drivers for the three driven
   hooks (`TEMPLATE_ROOTS`, `HookLayout`, `constant_key`, `layout_of`,
-  `render_init_driver`, `render_column_driver`, `InitDriver`, `ColumnDriver`):
-  per-particle `init_particles` passes and the sub-stepped vertical column step
-  (`A_z` kick + `vertical_velocity` terms + strict boundary outcomes). Notes:
-  [backends.md](backends.md).
+  `render_init_driver`, `render_column_driver`, `render_post_driver`,
+  `InitDriver`, `ColumnDriver`, `PostDriver`): per-particle `init_particles`
+  passes, the sub-stepped vertical column step (`A_z` kick +
+  `vertical_velocity` terms + strict boundary outcomes), and `post_step` status
+  proposals. Notes: [backends.md](backends.md).
 
 ### core/
 
@@ -191,11 +192,12 @@ Paths are below `src/kelp/`.
   `time.max_age_days`, reasons 0–4, plus extras from a run's modules) and the
   per-step status resolver (`NO_CHANGE`, `RANK`, `IGNORE_PROPOSALS`,
   `StatusProposal`, `resolve`, `resolve_state`), called once per step after the
-  beaching hook with the hook's outcome as its base and the vertical column
-  step's proposal when it runs. Imports only the standard library, NumPy, and
-  `core/particles.py`; `engine/__init__.py` imports nothing. Notes:
-  [engine.md](engine.md); loop call in [tracking.md](tracking.md); `failures`
-  reason coordinate in [statistics.md](statistics.md).
+  beaching hook with the hook's outcome as its base and the proposals of the
+  vertical column step and any `post_step` kernels. Imports only the standard
+  library, NumPy, and `core/particles.py`; `engine/__init__.py` imports
+  nothing. Notes: [engine.md](engine.md); loop call in
+  [tracking.md](tracking.md); `failures` reason coordinate in
+  [statistics.md](statistics.md).
 - **`engine/resources.py`** — module resource vocabulary (`SINGLE_WRITER`,
   `MULTI_WRITER`, `RESOURCE_DOCS`, `CORE_PROPERTIES`, `extras.<property>`),
   writer/reader checks (`module_writes`, `check_writers_and_reads`),
@@ -212,15 +214,16 @@ Paths are below `src/kelp/`.
 - **`engine/registry.py`** — built-in module table (`BUILTIN_MODULES`:
   `buoyancy`, lazy import via `_load_builtin`), runtime registration
   (`register_module`, `known_modules`; reserves `"column"` and `"column_*"`),
-  driven hooks (`DRIVEN_HOOKS = {"init_particles", "vertical_velocity"}`),
-  `column_active` / `column_active_config`, full section resolution
-  (`resolve_modules`, `resolve_config` → `ResolvedModules` with run order,
-  kernels, properties, canonical JSON record, trajectory attribute, `declared`
-  codes, and `needs_reasons`), kernel input/output checks, backward absorbing-
-  outcome refusal, optional method defaults (`OPTIONAL_METHODS`: `boundaries`,
-  `proposals`) with validation and resource coupling, and `info_lines` for
-  `kelp info`. Imports only the standard library, NumPy, `api/`,
-  `core/properties.py`, `core/particles.py`, `engine/resources.py`,
+  driven hooks (`DRIVEN_HOOKS = {"init_particles", "vertical_velocity",
+  "post_step"}`), `POST_STEP_OUTPUTS`, `column_active` / `column_active_config`,
+  full section resolution (`resolve_modules`, `resolve_config` →
+  `ResolvedModules` with run order, kernels, properties, canonical JSON record,
+  trajectory attribute, `declared` codes, and `needs_reasons`), kernel
+  input/output checks, backward absorbing-outcome and status-proposal refusals,
+  2-D `post_step` refusal, optional method defaults (`OPTIONAL_METHODS`:
+  `boundaries`, `proposals`) with validation and resource coupling, and
+  `info_lines` for `kelp info`. Imports only the standard library, NumPy,
+  `api/`, `core/properties.py`, `core/particles.py`, `engine/resources.py`,
   `engine/capabilities.py`, and `engine/status.py`. Notes: [engine.md](engine.md);
   run setup in [tracking.md](tracking.md).
 - **`engine/preflight.py`** — data-aware preflight of resolved physics modules
@@ -233,13 +236,15 @@ Paths are below `src/kelp/`.
   without writing files, and refuses unpreflighted direct-API modules. Imports
   `kelp.backends` lazily inside functions only. Notes: [engine.md](engine.md);
   run and `kelp info` integration in [tracking.md](tracking.md).
-- **`engine/column.py`** — runtime execution of the `init_particles` passes and
-  the vertical column step (`build_drivers`, `InitStep`, `ColumnStep`,
-  `hand_over_kick`, `make_steps`, `run_constants`, `kernel_seeds`,
-  `run_outcomes`): writes driver files after all refusals, hands the `A_z` kick
-  out of the integrator step functions when active, updates `ALIVE` depths
-  (and `SETTLED` depths on sigma meshes) with boundary outcomes, and monitors
-  reached `A_z` records against the curvature bound. Imports `kelp.backends` and
+- **`engine/column.py`** — runtime execution of the `init_particles` passes,
+  the vertical column step, and the `post_step` hook (`build_drivers`,
+  `InitStep`, `ColumnStep`, `PostStep`, `hand_over_kick`, `make_steps`,
+  `make_post_step`, `run_constants`, `kernel_seeds`, `run_outcomes`): writes
+  driver files after all refusals, hands the `A_z` kick out of the integrator
+  step functions when active, updates `ALIVE` depths (and `SETTLED` depths on
+  sigma meshes) with boundary outcomes, monitors reached `A_z` records against
+  the curvature bound, and runs `post_step` kernels after the periodic fold and
+  beaching hook (checking declared proposal pairs). Imports `kelp.backends` and
   `kelp.numerics.integrators` lazily inside functions/classes. Notes:
   [engine.md](engine.md), [integrators.md](integrators.md),
   [tracking.md](tracking.md).
@@ -251,15 +256,18 @@ Paths are below `src/kelp/`.
 - **`modules/buoyancy.py`** — first built-in physics module (`Buoyancy`,
   id `32`, version `"1"`): assigns a per-particle settling or rise speed
   `w_sink` (m/s, positive down) once at release from `constant`,
-  `seed_column` (column `>= 7`), `uniform`, `normal`, or `lognormal` and
-  applies `w_sink * time_dir` plus surface (`clamp_alive` / `to_surfaced`) and
-  bed (`clamp_alive` / `to_settled` / `to_retired`) outcomes inside the
-  vertical column step on 3-D z-level and FESOM-C sigma meshes; imports only
-  `kelp.api`, NumPy, and the standard library; kernels enrolled in
-  `tests/test_physics_ast.py`. Trap: `w_sink` is positive down in m/s (negative
-  values rise), `to_surfaced` is refused when `z_levels[0] != 0`, absorbing
-  outcomes cannot run backward, and the `|w_sink| > 0.1 m/s` notice is a
-  Python `UserWarning` on stderr rather than a line of `plan.lines`. Notes:
+  `seed_column` (column `>= 7`), `uniform`, `normal`, or `lognormal`, applies
+  `w_sink * time_dir` plus surface (`clamp_alive` / `to_surfaced`) and bed
+  (`clamp_alive` / `to_settled` / `to_retired`) outcomes inside the vertical
+  column step, and optionally re-entrains surfaced (`SURFACE_HIT`) particles
+  via `reentrain: {tau, depth: [d1, d2]}` in the `post_step` hook on 3-D
+  z-level and FESOM-C sigma meshes; imports only `kelp.api`, NumPy, and the
+  standard library; kernels enrolled in `tests/test_physics_ast.py`. Trap:
+  `w_sink` is positive down in m/s (negative values rise), `to_surfaced` is
+  refused when `z_levels[0] != 0`, absorbing outcomes and `reentrain` cannot
+  run backward, `reentrain` requires `to_surfaced` (and `|dt| ≪ tau` to limit
+  residence bias), and the `|w_sink| > 0.1 m/s` notice is a Python
+  `UserWarning` on stderr rather than a line of `plan.lines`. Notes:
   [engine.md](engine.md); user reference [../configuration.md](../configuration.md) §8.1.
 
 ### numerics/

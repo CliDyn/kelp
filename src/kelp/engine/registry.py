@@ -54,7 +54,7 @@ from .capabilities import CapabilityRow, RunFacts
 from .status import DeclaredCodes, declared_codes
 
 __all__ = ["BOTTOM_OUTCOMES", "BUILTIN_MODULES", "DRIVEN_HOOKS", "ID_LIMIT", "OPTIONAL_METHODS",
-           "PROPOSABLE", "REASON_INPUTS", "ResolvedModule", "ResolvedModules", "SURFACE_OUTCOMES",
+           "POST_STEP_OUTPUTS", "PROPOSABLE", "REASON_INPUTS", "ResolvedModule", "ResolvedModules", "SURFACE_OUTCOMES",
            "column_active", "column_active_config", "info_lines", "known_modules", "register_module",
            "resolve_config", "resolve_modules"]
 
@@ -63,7 +63,11 @@ BUILTIN_MODULES: Mapping[str, str] = MappingProxyType({
     "buoyancy": "kelp.modules.buoyancy:Buoyancy",
 })
 #: the hooks this version of KELP drives (their inputs: kelp.api.HOOK_INPUTS)
-DRIVEN_HOOKS: FrozenSet[str] = frozenset({"init_particles", "vertical_velocity"})
+DRIVEN_HOOKS: FrozenSet[str] = frozenset({"init_particles", "vertical_velocity", "post_step"})
+#: the outputs a post_step kernel may have, in this order: a status proposal and, optionally, its depth
+POST_STEP_OUTPUTS: Tuple[Tuple[str, ...], ...] = (("status", "reason", "z"), ("status", "reason"))
+#: the statuses whose post_step proposal must carry a depth: the column bound the particle rests at
+_BOUND_STATUSES: Tuple[int, ...] = (int(ParticleStatus.SURFACED), int(ParticleStatus.SETTLED))
 #: a run whose modules write one of these resources has an active vertical column step in 3-D
 _COLUMN_RESOURCES: FrozenSet[str] = frozenset({"velocity.vertical", "boundary.surface",
                                               "boundary.bottom"})
@@ -407,6 +411,23 @@ def _check_backward_outcomes(name: str, bounds: Boundaries, facts: RunFacts) -> 
                              "clamp_alive at both boundaries in a backward run")
 
 
+def _check_backward_proposals(name: str, props: Tuple[Tuple[int, int], ...],
+                              kernels: Tuple[KernelSpec, ...], facts: RunFacts) -> None:
+    """Refuses (ValueError) the status proposals of a module with a ``post_step`` kernel (the
+    kernel that issues them) in a backward run, 2-D or 3-D: a proposed status change is not
+    time-reversible.  A module that only declares proposals, without such a kernel, is not
+    refused here (its absorbing boundary outcomes are refused by
+    :func:`_check_backward_outcomes`).  ``props`` are the checked pairs of
+    :func:`_check_proposals`."""
+    if facts.time_dir >= 0 or not props:
+        return
+    if not any(k.hook == "post_step" for k in kernels):
+        return
+    pairs = ", ".join(f"{status_to_string(s)}/{failure_reason_to_string(r)}" for s, r in props)
+    raise ValueError(f"modules.{name}: the status proposals {pairs} cannot run backward (a "
+                     "proposed status change is not time-reversible); valid: a forward run")
+
+
 def _function_name(kernel: KernelSpec) -> str:
     return getattr(kernel.function, "__name__", repr(kernel.function))
 
@@ -465,6 +486,22 @@ def _check_kernels(names, parts, properties: Tuple[PropertySpec, ...]) -> None:
                                      f"{other_module}; valid: one init_particles kernel per "
                                      "property")
                 init_writers[out] = (name, fn)
+            elif hook == "post_step":
+                if outputs not in POST_STEP_OUTPUTS:
+                    raise ValueError(f"{where}: a post_step kernel has the outputs (status, "
+                                     f"reason, z) or (status, reason), got {outputs!r}; valid: "
+                                     "the outputs status, reason and optionally z, in that order")
+                if "status.proposal" not in parts[name]["writes"]:
+                    raise ValueError(f"{where}: a post_step kernel needs the resource "
+                                     "status.proposal in resources().writes")
+                bound = sorted({s for s, _r in parts[name]["optional"].get("proposals", ())
+                                if s in _BOUND_STATUSES})
+                if bound and outputs != POST_STEP_OUTPUTS[0]:
+                    names = " and ".join(status_to_string(s) for s in bound)
+                    raise ValueError(f"{where}: a post_step kernel of a module that proposes "
+                                     f"{names} has the outputs (status, reason, z), got "
+                                     f"{outputs!r}; valid: the depth output z, z_top for "
+                                     "surfaced and z_bot for settled")
             else:  # vertical_velocity
                 if len(outputs) != 1:
                     raise ValueError(f"{where}: a vertical_velocity kernel has exactly one output, "
@@ -473,6 +510,19 @@ def _check_kernels(names, parts, properties: Tuple[PropertySpec, ...]) -> None:
                 if "velocity.vertical" not in parts[name]["writes"]:
                     raise ValueError(f"{where}: a vertical_velocity kernel needs the resource "
                                      "velocity.vertical in resources().writes")
+
+
+def _check_post_step_vertical(names, parts, facts: RunFacts) -> None:
+    """Refuses (ValueError) a post_step kernel in a 2-D run: its inputs ``z_top``, ``z_bot`` are
+    the bounds of a vertical column, which a 2-D run does not have."""
+    if facts.vertical != "2d":
+        return
+    for name in names:
+        for kernel in parts[name]["kernels"]:
+            if kernel.hook == "post_step":
+                raise ValueError(f"modules.{name}: kernel {_function_name(kernel)}: a post_step "
+                                 "kernel needs a 3-D run in this version of KELP; valid: "
+                                 "mode.Fdrift3D: true")
 
 
 def resolve_modules(raw: Mapping[str, Any], facts: RunFacts) -> Optional[ResolvedModules]:
@@ -487,10 +537,13 @@ def resolve_modules(raw: Mapping[str, Any], facts: RunFacts) -> Optional[Resolve
        items of a known hook the version drives; stored), its random streams,
        its backward policy, its resources, the optional methods: the boundaries
        (a Boundaries of Outcome members, each accepted at its side, a
-       non-default outcome exactly with the side's resource; in a backward 3-D
-       run none but ``clamp_alive``), then the proposals (integer (status,
-       reason) pairs, a proposable status, a reason in 0-4, non-empty exactly
-       with ``status.proposal``);
+       non-default outcome exactly with the side's resource), then the
+       proposals (integer (status, reason) pairs, a proposable status, a reason
+       in 0-4, non-empty exactly with ``status.proposal``); then the backward
+       rules of a backward run: none but ``clamp_alive`` at both boundaries in
+       3-D, no proposal of a module with a ``post_step`` kernel (2-D and 3-D;
+       a module that only declares proposals is accepted), the module's own
+       backward policy;
     4. across modules: the writers and readers of every resource, the run order,
        the properties together, then the kernels of the driven hooks: every
        input a name of ``kelp.api.HOOK_INPUTS`` for its hook, a float64
@@ -499,8 +552,14 @@ def resolve_modules(raw: Mapping[str, Any], facts: RunFacts) -> Optional[Resolve
        writes exactly one float64 property of its own module, no property
        written by two; a ``vertical_velocity`` kernel has exactly one output and
        its module writes ``velocity.vertical`` (a writer of that resource
-       without such a kernel is accepted);
-    5. the capability matrix of the run;
+       without such a kernel is accepted); a ``post_step`` kernel has the
+       outputs of :data:`POST_STEP_OUTPUTS` and its module writes
+       ``status.proposal``; in a module that proposes ``SURFACED`` or
+       ``SETTLED`` it has the depth output ``z`` (the run refuses a fired
+       ``SURFACED`` proposal not at ``z_top``, a ``SETTLED`` one not at
+       ``z_bot``);
+    5. the capability matrix of the run, then no ``post_step`` kernel in a 2-D
+       run;
     6. the pair rules.
     """
     if not _check_raw(raw):
@@ -576,12 +635,14 @@ def resolve_modules(raw: Mapping[str, Any], facts: RunFacts) -> Optional[Resolve
         bounds = optional["boundaries"] if "boundaries" in optional else Boundaries()
         props = optional["proposals"] if "proposals" in optional else ()
         bounds = _check_boundaries(name, bounds, writes)
-        # the outcome check first: its message names the side and the outcome to change
+        props = _check_proposals(name, props, writes)
+        # the backward rules: the outcome check first (its message names the side and the
+        # outcome to change), then the proposals, then the module's own policy
         _check_backward_outcomes(name, bounds, facts)
+        _check_backward_proposals(name, props, kernels, facts)
         if backward is BackwardPolicy.REFUSE and facts.time_dir < 0:
             raise ValueError(f"modules.{name}: backward tracking refused by the module "
                              f"(backward policy {backward.value})")
-        props = _check_proposals(name, props, writes)
         if "boundaries" in optional:
             optional["boundaries"] = bounds
         if "proposals" in optional:
@@ -602,8 +663,9 @@ def resolve_modules(raw: Mapping[str, Any], facts: RunFacts) -> Optional[Resolve
     order = resources.order_modules(all_writes, all_reads)
     properties = check_property_specs([s for n in names for s in parts[n]["specs"]])
     _check_kernels(names, parts, properties)
-    # 5. the capability matrix
+    # 5. the capability matrix, then the hooks a 2-D run cannot drive
     rows = capabilities.check_capabilities(facts, names)
+    _check_post_step_vertical(names, parts, facts)
     # 6. the pair rules
     resources.check_pair_rules(all_writes, facts)
     # 7. the result

@@ -22,12 +22,17 @@ KNOWN_HOOKS = ("init_particles", "update_state", "velocity_add", "velocity_lock"
                "base_velocity", "vertical_velocity", "post_step", "post_resolve")
 #: fixed input names of each driven hook; besides them: "<property>" (a float64 property of the run),
 #: "const.<identifier>" (a run constant from the module's Preflight.constants) and, for init_particles only,
-#: "seed_column_<k>" (k >= 7, 1-based column of the seed file)
+#: "seed_column_<k>" (k >= 7, 1-based column of the seed file).  post_step: "z_top", "z_bot" bound
+#: the end-of-step column; "status0", "reason0" are a particle's status and reason at the step start
+#: (after release and expiry), "status", "reason" those after the step and the beaching hook
 HOOK_INPUTS: Mapping[str, Tuple[str, ...]] = MappingProxyType({
     "init_particles": ("t", "age", "dt", "time_dir", "z", "lon", "lat", "pid", "release_g", "g",
                        "seed", "real_id", "module_id"),
     "vertical_velocity": ("t", "age", "dt", "time_dir", "lon", "lat", "z_refl", "dt_sub", "sub_step",
                           "z_top", "z_bot"),
+    "post_step": ("t", "age", "dt", "time_dir", "z", "lon", "lat", "pid", "release_g", "g", "seed",
+                  "real_id", "module_id", "z_top", "z_bot", "status0", "reason0", "status",
+                  "reason"),
 })
 #: the roles of a field a module reads: at every integrator stage, or once per step
 FIELD_ROLES = ("active_stage", "passive_step")

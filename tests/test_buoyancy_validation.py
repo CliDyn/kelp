@@ -28,7 +28,10 @@ The cases:
   with the ``A_z`` profile of Nordam et al. (2023, GMD 16, 5339-5363,
   Eq. 17), after their Table 1 cases 1 and 2: no flux at both ends, and
   deposition at the bed (``to_settled``), against a velocity-class
-  finite-volume solution at 3, 6 and 12 h;
+  finite-volume solution at 3, 6 and 12 h; and, after their case 3, rising
+  oil droplets that leave the water into a surface slick (``to_surfaced``)
+  and are re-entrained (``reentrain``), against a finite-volume solution
+  with a slick compartment;
 * the residence of sinking particles in a wind-mixed surface layer
   (Visser 1997, Figs. 5-6): the fraction in the upper 5 m every 12 min for
   6 h, for the decaying profile and for uniform ``A_z``, against a
@@ -354,6 +357,73 @@ def test_microplastics_settle_at_the_bed(tmp_path):
     w = np.array([bu.init_w_normal(5.0e-4, 1.0e-3, module_seed, 0, int(p), 0, bu.MODULE_ID)
                   for p in pids])
     assert np.all(w > 0.0), w[w <= 0.0]
+
+
+#: SURFACED and its reason SURFACE_HIT (``kelp.api``)
+SURFACED, SURFACE_HIT = 6, 3
+#: oil droplets: the number of particles (the tolerances below assume it), the rise speed (m/s)
+#: and the re-entrainment (tau in s; the depth interval [1.15 Hs, 1.85 Hs] in m, Hs = 1.74 m)
+OIL_PARTICLES = 40_000
+OIL_W_SINK = -3.0e-3
+OIL_REENTRAIN = {"tau": 3600.0, "depth": [2.001, 3.219]}
+#: oil droplets at 3, 6, 12 h: the submerged fraction, the mean depth of the submerged
+#: particles (m) and the submerged fraction in the upper 5 m, each (expected, tolerance)
+OIL_SUBMERGED = ((0.51749, 0.01002), (0.48141, 0.01002), (0.48052, 0.01002))
+OIL_MEAN = ((7.0969, 0.1506), (6.7347, 0.1493), (6.7255, 0.1511))
+OIL_UPPER5 = ((0.22846, 0.0084), (0.22384, 0.00834), (0.22372, 0.00834))
+
+
+@pytest.mark.slow
+def test_oil_droplets_surface_and_reenter(tmp_path):
+    """Oil droplets that rise to the surface and are mixed down again
+    (Nordam et al. 2023, Sect. 4.3, Table 1 case 3): the column of the fish
+    eggs (``A_z`` of Eq. 17 on 1 m interfaces, 40 000 particles from the
+    Gaussian at 20 m, ``dt = 10 s``, 12 h), one rise speed of 3 mm/s
+    (``w_sink = -3e-3`` m/s), ``to_surfaced`` at the surface (the rise flux
+    leaves the water into a surface slick) and ``clamp_alive`` at the bed,
+    and ``reentrain``: a SURFACED particle re-enters the water with the
+    probability ``1 - exp(-dt/tau)`` per step (Eq. 22), ``tau = 3600 s``, at
+    a depth uniform in ``[1.15 Hs, 1.85 Hs]`` with ``Hs = 1.74 m`` (Eq. 19),
+    i.e. ``[2.001, 3.219] m``.  Two simplifications of the published case:
+    one rise speed (Nordam et al. draw log-normal droplet sizes again at each
+    entrainment) and a fixed ``tau`` (theirs follows from the wave state).
+    The reference is a finite-volume solution with a slick compartment that
+    loses its mass at the rate ``1/tau`` into the depth interval.  A particle
+    re-enters at the earliest in the step after the one it surfaced in, so
+    the mean residence in the slick is about ``tau + dt/2``: a bias of
+    ``dt/(2 tau)``, 0.14 % here, far inside the tolerances.
+
+    At 3, 6 and 12 h the submerged (``ALIVE``) fraction, the mean depth of
+    the submerged particles and the submerged fraction in the upper 5 m
+    match the finite-volume solution (the steady submerged fraction is
+    0.48052); every SURFACED particle sits at ``z = 0`` with
+    ``SURFACE_HIT``, and every submerged particle, the re-entered ones
+    included, has no reason.  The reason is written without
+    ``mode.track_failure_reason``."""
+    n = OIL_PARTICLES
+    modules = _buoyancy({"source": "constant", "value": OIL_W_SINK},
+                        surface_outcome="to_surfaced", reentrain=dict(OIL_REENTRAIN))
+    traj = _column_run(tmp_path, "oil", NORDAM_LEVELS, _gaussian_start(n, 1023), dt=10.0,
+                       hours=12.0, output_every_s=3 * 3600.0, av=_nordam_profile,
+                       modules=modules, diffusion=_diffusion(23, field=True))
+    status, reason, z = traj["status"], traj["failure_reason"], traj["z"]
+    assert np.all(np.isin(status, (ALIVE, SURFACED))), np.unique(status)
+    surfaced = status == SURFACED
+    assert surfaced.any()
+    assert np.all(z[surfaced] == 0.0), np.unique(z[surfaced])
+    assert np.all(reason[surfaced] == SURFACE_HIT), np.unique(reason[surfaced])
+    assert np.all(reason[~surfaced] == NO_REASON), np.unique(reason[~surfaced])
+    reentered = surfaced[:, :-1] & (status[:, 1:] == ALIVE)
+    assert reentered.any()
+    assert np.all(reason[:, 1:][reentered] == NO_REASON)
+    for h, (s_ex, s_tol), (m_ex, m_tol), (u_ex, u_tol) in zip(
+            HOURS_C, OIL_SUBMERGED, OIL_MEAN, OIL_UPPER5):
+        k = _at(traj, h * 3600.0)
+        a = status[:, k] == ALIVE
+        _check(f"{h} h submerged", float(a.mean()), s_ex, s_tol)
+        _check(f"{h} h mean depth of the submerged (m)", float(z[a, k].mean()), m_ex, m_tol)
+        _check(f"{h} h submerged in the upper 5 m", float(np.mean(a & (z[:, k] < 5.0))),
+               u_ex, u_tol)
 
 
 # ---------------------------------------------------------------------------

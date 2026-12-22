@@ -23,8 +23,8 @@ module of a :class:`~kelp.engine.registry.ResolvedModules` for its
 - the global attributes: the core's ``column_*`` (only when the column step
   runs) and each module's ``<module>_*``, all independent of the particles
   of a shard;
-- the rendered init and column drivers and their fingerprints (no file is
-  written here: the run writes the files later, after every refusal).
+- the rendered init, column and post-step drivers and their fingerprints (no
+  file is written here: the run writes the files later, after every refusal).
 
 :func:`build_context` forms the :class:`kelp.api.PreflightContext` both the
 run and ``kelp info`` pass, on the clock of :func:`preflight_clock`;
@@ -67,6 +67,7 @@ DEFAULT_AZ_GUARD_F = 0.01
 _CORE_PREFIX = "column_"
 _INIT = "init_particles"
 _COLUMN = "vertical_velocity"
+_POST = "post_step"
 _CONST = "const."
 _SEED_COLUMN = "seed_column_"
 #: constants are exact in float64 up to this magnitude when they are integers
@@ -127,6 +128,9 @@ class ColumnPlan:
         (the column step runs); None otherwise.
     constants : mapping
         Module name -> its run constants (``Preflight.constants`` as floats).
+    post : tuple or None
+        ``(source, fingerprint, layout, kernels)`` of the post-step driver (a
+        module has a ``post_step`` kernel); None otherwise.
     """
     active: bool
     runs: bool
@@ -139,6 +143,7 @@ class ColumnPlan:
     init: Optional[Tuple[str, str, Any, Tuple[Any, ...]]]
     column: Optional[Tuple[str, str, Any, Tuple[Any, ...]]]
     constants: Mapping[str, Mapping[str, float]]
+    post: Optional[Tuple[str, str, Any, Tuple[Any, ...]]] = None
 
 
 # ---------------------------------------------------------------------------
@@ -537,8 +542,9 @@ def _render(kernels, hook: str, kind: str):
     from kelp.backends.numba import hook_drivers
     from kelp.backends.numba.fingerprint import fingerprint_from_walk, walk_for_driver
     layout = hook_drivers.layout_of(kernels, hook)
-    render = (hook_drivers.render_init_driver if kind == "init"
-              else hook_drivers.render_column_driver)
+    render = {"init": hook_drivers.render_init_driver,
+              "column": hook_drivers.render_column_driver,
+              "post": hook_drivers.render_post_driver}[kind]
     source = render(kernels, layout)
     walked = walk_for_driver([k.spec.function for k in kernels], hook_drivers.TEMPLATE_ROOTS[kind])
     return source, fingerprint_from_walk(source, walked), layout, tuple(kernels)
@@ -775,19 +781,23 @@ def preflight_modules(resolved: Optional[ResolvedModules], context: PreflightCon
         init = _render(_bound(resolved, _INIT), _INIT, "init")
     if runs:
         column = _render(_bound(resolved, _COLUMN), _COLUMN, "column")
+    post = None
+    if any(spec.hook == _POST for m in resolved.modules for spec in m.kernels):
+        post = _render(_bound(resolved, _POST), _POST, "post")
 
     plan = ColumnPlan(
         active=active, runs=runs, kick=kick, n_sub=int(n_sub), dt_sub=float(dt_sub),
         curvature=curvature, attributes=MappingProxyType(attributes), lines=tuple(lines),
         init=init, column=column,
-        constants=MappingProxyType({k: MappingProxyType(v) for k, v in constants.items()}))
+        constants=MappingProxyType({k: MappingProxyType(v) for k, v in constants.items()}),
+        post=post)
     modules = tuple(dataclasses.replace(m, preflight=results[m.name]) for m in resolved.modules)
     return dataclasses.replace(resolved, modules=modules, plan=plan)
 
 
-def _driver_names(resolved: ResolvedModules) -> Tuple[Optional[str], Optional[str]]:
+def _driver_names(resolved: ResolvedModules) -> Tuple[Optional[str], ...]:
     plan = resolved.plan
-    return tuple(None if d is None else d[1] for d in (plan.init, plan.column))
+    return tuple(None if d is None else d[1] for d in (plan.init, plan.column, plan.post))
 
 
 def preflight_realizations(resolved: Optional[ResolvedModules], starts: Sequence[Any],
@@ -870,15 +880,16 @@ def preflight_lines(resolved: Optional[ResolvedModules], *, run_folder: Optional
 
     ``resolved.plan.lines`` (none without modules or without a plan), then,
     with ``folder_line`` and only when a driver would be built (an init
-    driver or a running column step), the folder of the generated drivers
-    from :func:`resolve_generated_dir` (``none: set KELP_GENERATED_DIR``
-    when there is none); no folder is created.
+    driver, a running column step or a ``post_step`` kernel), the folder of
+    the generated drivers from :func:`resolve_generated_dir` (``none: set
+    KELP_GENERATED_DIR`` when there is none); no folder is created.
     """
     plan = getattr(resolved, "plan", None)
     if plan is None:
         return ()
     lines = list(plan.lines)
-    if folder_line and (plan.init is not None or plan.column is not None):
+    if folder_line and (plan.init is not None or plan.column is not None
+                        or plan.post is not None):
         folder = resolve_generated_dir(run_folder)
         lines.append(f"  {'Driver folder:':<19}"
                      + (str(folder) if folder is not None else "none: set KELP_GENERATED_DIR"))
@@ -889,10 +900,11 @@ def check_preflighted(resolved: Optional[ResolvedModules], *, kick_runs: bool) -
     """Refuse modules that need a preflight and have none, or a preflight of
     another ``A_z`` kick (the direct API).
 
-    A run needs a plan when a module has an ``init_particles`` kernel, or
-    when its vertical column step runs (active, with a ``vertical_velocity``
-    term or ``kick_runs``).  Without a plan (``resolved.plan is None``) such
-    modules are refused; nothing is recomputed.  With a plan of an active
+    A run needs a plan when a module has an ``init_particles`` or a
+    ``post_step`` kernel, or when its vertical column step runs (active,
+    with a ``vertical_velocity`` term or ``kick_runs``).  Without a plan
+    (``resolved.plan is None``) such modules are refused; nothing is
+    recomputed.  With a plan of an active
     column step, ``plan.kick`` must be ``kick_runs`` (the run hands the kick
     to the column step, which runs it only when its plan has it).
 
@@ -917,6 +929,7 @@ def check_preflighted(resolved: Optional[ResolvedModules], *, kick_runs: bool) -
                              "modules=preflight_modules(..., diffusion=...)")
         return
     hooks = {spec.hook for m in resolved.modules for spec in m.kernels}
-    needs = _INIT in hooks or (column_active(resolved) and (_COLUMN in hooks or bool(kick_runs)))
+    needs = (_INIT in hooks or _POST in hooks
+             or (column_active(resolved) and (_COLUMN in hooks or bool(kick_runs))))
     if needs:
         raise ValueError(_UNPREFLIGHTED)

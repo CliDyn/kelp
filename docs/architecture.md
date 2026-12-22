@@ -302,8 +302,10 @@ beaching is disabled the hook is skipped entirely and the path is unchanged.
 See `beaching.md`. Immediately after the beaching hook (and before the clock
 advances and `stats.update`), every step passes the state through the status
 resolver (`resolve_state` in `src/kelp/engine/status.py`) with the beaching
-outcome as its base and the column step's proposals, when it ran; without
-them the resolver returns the state unchanged (the resolution rules and declared codes
+outcome as its base and the column step's proposals, when it ran, then the
+proposals of the modules' `post_step` kernels (`kelp.engine.column.PostStep`,
+which runs after the beaching hook on the end-of-step state; buoyancy
+re-entrainment is one); without them the resolver returns the state unchanged (the resolution rules and declared codes
 are documented in `docs/dev/engine.md`).
 
 **In-run statistics.** With a `statistics:` section the loop keeps the state
@@ -355,6 +357,9 @@ sequenceDiagram
         end
         L->>B: beaching hook (if enabled)
         B-->>L: state, wet_streak (stored in state.extras via with_extras)
+        opt post_step kernels (3-D runs with physics modules)
+            L->>L: PostStep.step (status proposals, e.g. re-entrainment)
+        end
         L->>L: resolve_state (status changes after the hook)
         opt statistics section
             L->>L: stats.update(state before, state after, global step[, fields])
@@ -505,7 +510,7 @@ is what lets the beaching hook compare against the pre-step status cheaply).
 |---|---|---|
 | `lon`, `lat` | `(P,)` | particle positions, degrees |
 | `z` | `(P,)` | depth, metres positive-down (zero in 2D) |
-| `status` | `(P,)` int32 | `ParticleStatus`: ALIVE (1) / BEACHED (2) / OUTSIDE (3) / NOT_RELEASED (4, delayed release — frozen until its step, written as a gap) / EXPIRED (5, only with `time.max_age_days` — maximum age reached, irreversible; its final position is written once, then a gap) / SURFACED (6), SETTLED (7) and RETIRED (8) (declared only in a run whose modules state a boundary outcome or status proposal producing them; emitted only by the absorbing boundary outcomes of the vertical column step; output flag tables list them only when declared) |
+| `status` | `(P,)` int32 | `ParticleStatus`: ALIVE (1) / BEACHED (2) / OUTSIDE (3) / NOT_RELEASED (4, delayed release — frozen until its step, written as a gap) / EXPIRED (5, only with `time.max_age_days` — maximum age reached, irreversible; its final position is written once, then a gap) / SURFACED (6), SETTLED (7) and RETIRED (8) (declared only in a run whose modules state a boundary outcome or status proposal producing them; emitted by the absorbing boundary outcomes of the vertical column step and by `post_step` status proposals; output flag tables list them only when declared) |
 | `nearest_node` | `(P,)` int | cached nearest mesh node (-1 = unknown) |
 | `u`, `v`, `w` | `(P,)` or `None` | last interpolated velocity at the particle (flows to output as `vel_*`, NaN where the particle did not move with that component through the step: mobile set for `u`/`v`, column set for `w`; no `w` in 2-D) |
 | `failure_reason` | `(P,)` int8 or `None` | per-particle `StatusReason` (also named `FailureReason`) code explaining why a particle died (0–4 declared; 5–10 reserved and never set in this version; allocated under `mode.track_failure_reason` or when the run's modules need reasons; populated by all integrator paths — fused kernels included since 2026-08; output variable keeps its name `failure_reason` and 0–4 flag table) |

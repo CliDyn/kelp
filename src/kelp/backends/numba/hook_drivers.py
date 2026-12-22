@@ -1,10 +1,10 @@
-"""The generated drivers of the two driven hooks: ``init_particles`` and the
-vertical column step.
+"""The generated drivers of the driven hooks: ``init_particles``, the vertical
+column step and ``post_step``.
 
-Both are written as Python source, built and compiled like the summed-scalar
-driver of :mod:`kelp.backends.numba.driver_gen` (the same binding, call
-rendering, code walk, file folder and compile check), with their own
-templates:
+All three are written as Python source, built and compiled like the
+summed-scalar driver of :mod:`kelp.backends.numba.driver_gen` (the same
+binding, call rendering, code walk, file folder and compile check), with their
+own templates:
 
 - :func:`render_init_driver` / :class:`InitDriver`: one parallel loop over the
   particles of a mask; for each, every init kernel in the given order writes
@@ -20,7 +20,14 @@ templates:
   the sea surface or the bed puts the particle on the boundary and, for an
   absorbing outcome, writes its status and reason and ends its sub-steps.
   Without terms the template renders ``z = z_refl`` and no crossing test, so a
-  kick-only step with one sub-step is the 1.3.1 ``A_z`` kick bit for bit.
+  kick-only step with one sub-step is the 1.3.1 ``A_z`` kick bit for bit;
+- :func:`render_post_driver` / :class:`PostDriver`: one parallel loop over the
+  particles; each ``post_step`` kernel, in the given order, returns a status
+  proposal ``(status, reason, z)`` or ``(status, reason)`` for the particles
+  of a mask, written to its own three output arrays: both codes as int8, the
+  depth only where the status is not 0 (no change), NaN elsewhere and
+  everywhere for a kernel without a depth output.  Outside the mask every
+  kernel's output is ``(0, 0, NaN)`` and no kernel is called.
 
 The column template calls three compiled functions of
 :mod:`kelp.numerics.diffusion` (:data:`TEMPLATE_ROOTS`), which enter the
@@ -29,7 +36,8 @@ driver's fingerprint as roots of the walk.
 Inputs a kernel may read (``HOOK_INPUTS`` of :mod:`kelp.api`): the fixed names
 of its hook, a float64 per-particle array named in the layout (a property;
 ``z``, ``lon``, ``lat`` and ``seed_column_<k>`` of the init hook; ``lon`` and
-``lat`` of the column hook) and a run constant ``const.<name>`` of its own
+``lat`` of the column hook; ``z``, ``lon``, ``lat`` of the post_step hook) and
+a run constant ``const.<name>`` of its own
 module (the layout's key ``constant_key(module_id, name)``; the values are
 passed at call time, so a new value reuses the compiled driver).
 """
@@ -49,19 +57,24 @@ from kelp.backends.numba.driver_gen import BoundKernel
 from kelp.backends.numba.fingerprint import fingerprint_from_walk, walk_for_driver
 from kelp.numerics.diffusion import _standard_normal, az_column_value_gradient, reflect_depth
 
-__all__ = ["TEMPLATE_ROOTS", "ColumnDriver", "HookLayout", "InitDriver", "constant_key",
-           "layout_of", "render_column_driver", "render_init_driver"]
+__all__ = ["TEMPLATE_ROOTS", "ColumnDriver", "HookLayout", "InitDriver", "PostDriver",
+           "constant_key", "layout_of", "render_column_driver", "render_init_driver",
+           "render_post_driver"]
 
 #: The compiled functions each driver template calls: roots of its fingerprint walk
 TEMPLATE_ROOTS: Mapping[str, Tuple[object, ...]] = MappingProxyType({
     "column": (_standard_normal, reflect_depth, az_column_value_gradient),
     "init": (),
+    "post": (),
 })
 
 _INIT = "init_particles"
 _COLUMN = "vertical_velocity"
+_POST = "post_step"
 #: fixed inputs that are per-particle arrays of the layout
-_ARRAY_INPUTS = {_INIT: ("z", "lon", "lat"), _COLUMN: ("lon", "lat")}
+_ARRAY_INPUTS = {_INIT: ("z", "lon", "lat"), _COLUMN: ("lon", "lat"), _POST: ("z", "lon", "lat")}
+#: the outputs a post_step kernel may have, in this order
+_POST_OUTPUTS = (("status", "reason", "z"), ("status", "reason"))
 _SEED_COLUMN_RE = re.compile(r"seed_column_([0-9]+)\Z")
 _CONST_PREFIX = "const."
 _GENERATOR = "kelp.backends.numba.hook_drivers"
@@ -83,9 +96,9 @@ class HookLayout:
     particle : tuple of str
         The float64 per-particle arrays the kernels read, in argument order:
         properties; ``z``, ``lon``, ``lat`` and ``seed_column_<k>`` (init);
-        ``lon`` and ``lat`` (column).  An init driver reads a property that an
-        init kernel writes from its output array, so such a property is not
-        listed here.
+        ``lon`` and ``lat`` (column); ``z``, ``lon``, ``lat`` (post_step).  An
+        init driver reads a property that an init kernel writes from its output
+        array, so such a property is not listed here.
     constants : tuple of str
         The run constants read, as :func:`constant_key` keys, in the order of
         the call's constant array.
@@ -114,8 +127,9 @@ def layout_of(kernels: Sequence[BoundKernel], hook: str) -> HookLayout:
     kernel), in the order first read; ``constants``: each ``const.<name>``
     read, as :func:`constant_key`, in the order first read.
     """
-    if hook not in (_INIT, _COLUMN):
-        raise ValueError(f"kelp: no driver for the hook {hook!r}; valid: {_INIT}, {_COLUMN}")
+    if hook not in _ARRAY_INPUTS:
+        raise ValueError(f"kelp: no driver for the hook {hook!r}; valid: {_INIT}, {_COLUMN}, "
+                         f"{_POST}")
     fixed = set(HOOK_INPUTS[hook]) - set(_ARRAY_INPUTS[hook])
     outputs = set(_outputs(kernels, hook))
     particle: List[str] = []
@@ -145,7 +159,7 @@ def _check_layout(layout: HookLayout, hook: str, outputs: Sequence[str]) -> Tupl
             raise ValueError(f"kelp: the particle array name {name!r} is a fixed input of the hook "
                              f"{hook} or a constant; reserved: {', '.join(sorted(fixed))}, "
                              f"{_CONST_PREFIX}<name>")
-        if hook == _COLUMN and (name == "z" or _SEED_COLUMN_RE.match(name)):
+        if (hook != _INIT and _SEED_COLUMN_RE.match(name)) or (hook == _COLUMN and name == "z"):
             raise ValueError(f"kelp: the particle array {name!r} is not an input of the hook {hook}")
         if name in outputs:
             raise ValueError(f"kelp: the particle array {name!r} is written by an init kernel; "
@@ -167,8 +181,16 @@ def _check_terms(kernels, hook: str) -> Tuple[BoundKernel, ...]:
         if not isinstance(kernel, BoundKernel):
             raise ValueError(f"kelp: {kernel!r} is not a BoundKernel: bind each kernel "
                              "with bind_kernel first")
-    what = "an init kernel" if hook == _INIT else "a vertical velocity term"
-    _dg._check_one_output(kernels, what)
+    if hook == _POST:
+        for kernel in kernels:
+            outputs = tuple(kernel.spec.outputs)
+            if outputs not in _POST_OUTPUTS:
+                raise ValueError(f"kelp: kernel {_dg._kernel_name(kernel.spec.function)}: a "
+                                 "post_step kernel has the outputs (status, reason, z) or "
+                                 f"(status, reason), got {outputs!r}")
+    else:
+        what = "an init kernel" if hook == _INIT else "a vertical velocity term"
+        _dg._check_one_output(kernels, what)
     if hook == _INIT:
         outputs = _outputs(kernels, hook)
         doubles = sorted({o for o in outputs if outputs.count(o) > 1})
@@ -363,12 +385,95 @@ def render_column_driver(terms: Sequence[BoundKernel], layout: HookLayout) -> st
 
 
 # ---------------------------------------------------------------------------
-# The two driver classes
+# The post_step driver
+# ---------------------------------------------------------------------------
+
+_POST_SIGNATURE = ("mask", "status0", "reason0", "status", "reason", "z_top", "z_bot", "release_g",
+                   "pid_offset", "kernel_seed", "g", "real_id", "t", "dt", "time_dir", "consts")
+
+
+def _render_post(kernels: Tuple[BoundKernel, ...], particle: Tuple[str, ...],
+                 constants: Tuple[str, ...], closure: Sequence[str]) -> str:
+    lines = _dg._render_header(kernels, closure, generator=_GENERATOR)
+    outputs = [f"{name}_{k}" for k in range(len(kernels))
+               for name in ("out_status", "out_reason", "out_z")]
+    signature = list(_POST_SIGNATURE) + [f"p_{j}" for j in range(len(particle))] + outputs
+    lines += [
+        "",
+        "@njit(parallel=True, cache=True)",
+        f"def drive({', '.join(signature)}):",
+        "    for i in prange(mask.shape[0]):",
+    ]
+    for k in range(len(kernels)):
+        lines += [f"        out_status_{k}[i] = 0",
+                  f"        out_reason_{k}[i] = 0",
+                  f"        out_z_{k}[i] = np.nan"]
+    lines += [
+        "        if mask[i]:",
+        "            pid = np.uint64(pid_offset) + np.uint64(i)",
+    ]
+    if _reads(kernels, "age"):
+        lines.append("            age = (np.float64(g) - np.float64(release_g[i])) * dt")
+    for k, kernel in enumerate(kernels):
+        scalars = {"t": "t", "age": "age", "dt": "dt", "time_dir": "time_dir", "pid": "pid",
+                   "release_g": "release_g[i]", "g": "g", "seed": f"kernel_seed[{k}]",
+                   "real_id": "real_id", "module_id": f"np.uint64({kernel.module_id})",
+                   "z_top": "z_top", "z_bot": "z_bot[i]", "status0": "status0[i]",
+                   "reason0": "reason0[i]", "status": "status[i]", "reason": "reason[i]"}
+        call = _dg.render_call(kernel, k, _vocabulary(kernel, k, particle, constants, scalars))
+        if len(kernel.spec.outputs) == 3:
+            lines += [f"            s_{k}, r_{k}, z_{k} = {call}",
+                      f"            out_status_{k}[i] = np.int8(s_{k})",
+                      f"            out_reason_{k}[i] = np.int8(r_{k})",
+                      f"            if out_status_{k}[i] != 0:",
+                      f"                out_z_{k}[i] = z_{k}"]
+        else:
+            lines += [f"            s_{k}, r_{k} = {call}",
+                      f"            out_status_{k}[i] = np.int8(s_{k})",
+                      f"            out_reason_{k}[i] = np.int8(r_{k})"]
+    lines += ["    return 0", ""]
+    return "\n".join(lines)
+
+
+def render_post_driver(kernels: Sequence[BoundKernel], layout: HookLayout) -> str:
+    """The Python source of the post_step driver of ``kernels``.
+
+    ``drive(mask, status0, reason0, status, reason, z_top, z_bot, release_g,
+    pid_offset, kernel_seed, g, real_id, t, dt, time_dir, consts, <particle
+    arrays>, out_status_0, out_reason_0, out_z_0, ...)`` (three output arrays
+    per kernel, in the given order): for each ``i``, every output is first
+    ``(0, 0, NaN)``; with ``mask[i]``, kernel ``k`` returns its proposal, both
+    codes are cast to int8 and the depth is written where the status is not
+    0.  Inputs: ``t``, ``dt``, ``time_dir``, ``g``, ``real_id``, ``z_top``
+    (scalars), ``age = (g - release_g[i])·dt``, ``pid = pid_offset + i``,
+    ``release_g[i]``, ``seed`` (``kernel_seed[k]``), ``module_id`` (the bound
+    id), ``z_bot[i]``, ``status0[i]``, ``reason0[i]``, ``status[i]``,
+    ``reason[i]``, the layout's arrays and the kernel's module constants
+    (``consts[j]``).  The text is deterministic.
+
+    Raises
+    ------
+    ValueError
+        No kernel, a kernel whose outputs are not ``(status, reason, z)`` or
+        ``(status, reason)``, an unknown input (the message lists the valid
+        ones), a layout name that is reserved or repeated, or a value the code
+        walk refuses.
+    """
+    kernels = _check_terms(kernels, _POST)
+    if not kernels:
+        raise ValueError("kelp: no post_step kernel: the post_step driver needs at least one")
+    particle, constants = _check_layout(layout, _POST, ())
+    closure = _dg.kernel_closure([kernel.spec.function for kernel in kernels])
+    return _render_post(kernels, particle, constants, closure)
+
+
+# ---------------------------------------------------------------------------
+# The driver classes
 # ---------------------------------------------------------------------------
 
 
 class _HookDriver:
-    """The build shared by the two drivers: one walk (closure and fingerprint), the
+    """The build shared by the drivers: one walk (closure and fingerprint), the
     rendered source, the file in ``folder`` (default: ``generated_dir()``)."""
     _kind = ""
 
@@ -414,6 +519,21 @@ class _HookDriver:
         if consts.shape[0] == 0:
             return np.zeros(1, dtype=np.float64)   # one type for every driver: never read
         return consts
+
+    def _kernel_seed(self, seeds: Optional[Sequence[int]]) -> np.ndarray:
+        """The uint64 seed of each kernel: ``seeds`` gives one per kernel; ``None`` only when no
+        kernel reads its seed (zeros, never read)."""
+        if seeds is None:
+            if self._reads_seed:
+                raise ValueError("kelp: seeds: missing; a kernel reads its seed, "
+                                 f"give one per kernel ({len(self.kernels)})")
+            return np.zeros(len(self.kernels), dtype=np.uint64)
+        seeds = tuple(seeds)
+        if len(seeds) != len(self.kernels):
+            raise ValueError(f"kelp: seeds: {len(seeds)} given, one per kernel "
+                             f"({len(self.kernels)}) needed")
+        return np.array([_dg._as_uint64(f"seeds[{k}]", s) for k, s in enumerate(seeds)],
+                        dtype=np.uint64)
 
     def _call(self, args) -> None:
         _dg.before_compile(self.drive, args, self.fingerprint, self.source, self._functions,
@@ -489,18 +609,7 @@ class InitDriver(_HookDriver):
             if name not in out:
                 raise ValueError(f"kelp: out: the array {name!r} is missing")
             outs.append(_dg._check_array(f"out[{name!r}]", out[name], np.float64, n))
-        if seeds is None:
-            if self._reads_seed:
-                raise ValueError("kelp: seeds: missing; a kernel reads its seed, "
-                                 f"give one per kernel ({len(self.kernels)})")
-            kernel_seed = np.zeros(len(self.kernels), dtype=np.uint64)
-        else:
-            seeds = tuple(seeds)
-            if len(seeds) != len(self.kernels):
-                raise ValueError(f"kelp: seeds: {len(seeds)} given, one per kernel "
-                                 f"({len(self.kernels)}) needed")
-            kernel_seed = np.array([_dg._as_uint64(f"seeds[{k}]", s) for k, s in enumerate(seeds)],
-                                   dtype=np.uint64)
+        kernel_seed = self._kernel_seed(seeds)
         args = (mask, _dg._as_uint64("pid_offset", pid_offset), kernel_seed, release_g,
                 _dg._as_uint64("g", g), _dg._as_uint64("real_id", real_id),
                 _dg._as_float64("t", t), _dg._as_float64("dt", dt),
@@ -666,3 +775,95 @@ class ColumnDriver(_HookDriver):
                 self._consts(consts), *arrays, z_out, out_status, out_reason)
         self._call(args)
         return z_out, out_status, out_reason
+
+
+class PostDriver(_HookDriver):
+    """The generated driver of the ``post_step`` kernels of a run.
+
+    ``kernels`` are the bound ``post_step`` kernels in run order (the modules'
+    run order, then each module's declaration order).  Construction renders the
+    source, walks the kernels and :data:`TEMPLATE_ROOTS` ``["post"]`` once and
+    builds the file in ``folder`` (as :class:`InitDriver`).  The compiled code
+    is made at the first call, after
+    :func:`~kelp.backends.numba.driver_gen.before_compile`.
+
+    Attributes: ``source``, ``closure``, ``fingerprint``, ``path``,
+    ``created``, ``drive`` (as :class:`~kelp.backends.numba.driver_gen.SumDriver`).
+    """
+    _kind = "post"
+
+    def __init__(self, kernels: Sequence[BoundKernel], layout: HookLayout, *,
+                 folder=None) -> None:
+        kernels = tuple(kernels)
+        if not kernels:
+            raise ValueError("kelp: no post_step kernel: the post_step driver needs at least one")
+        self._build(kernels, layout, _render_post, _POST, folder)
+        self._reads_seed = _dg._reads_seed(self.kernels)
+
+    def __call__(self, mask: np.ndarray, *, status0: np.ndarray, reason0: np.ndarray,
+                 status: np.ndarray, reason: np.ndarray, z_top: float, z_bot: np.ndarray,
+                 release_g: np.ndarray, pid_offset: int, seeds: Optional[Sequence[int]], g: int,
+                 real_id: int, t: float, dt: float, time_dir: float,
+                 consts: Optional[np.ndarray] = None,
+                 particle: Optional[Mapping[str, np.ndarray]] = None
+                 ) -> Tuple[Tuple[np.ndarray, np.ndarray, np.ndarray], ...]:
+        """The status proposal of each kernel for the particles of ``mask``.
+
+        Parameters
+        ----------
+        mask : bool array of length ``P``
+            The particles the kernels run for (the others get ``(0, 0, NaN)``).
+        status0, reason0 : int8 arrays of length ``P``
+            Status and reason at the step start.
+        status, reason : int8 arrays of length ``P``
+            Status and reason after the step and the beaching hook.
+        z_top : float
+            The top of the column.
+        z_bot : float64 array of length ``P``
+            The bed of each particle's end-of-step column, raised to ``z_top``.
+        release_g : uint64 array of length ``P``
+            ``max(release step, 0)`` of each particle.
+        pid_offset : int
+            The id of particle 0 (``pid = pid_offset + i``), in ``[0, 2**64)``.
+        seeds : sequence of int, one per kernel (``None`` when none reads ``seed``)
+        g, real_id : int
+            The global step and the realization, in ``[0, 2**64)``.
+        t, dt, time_dir : float
+            The step's start time, ``|dt|`` and the direction (``+1`` or ``-1``).
+        consts : float64 array of the layout's constants (``None`` when there are none)
+        particle : mapping of every layout array to a float64 array of length ``P``
+
+        Returns
+        -------
+        tuple of (status, reason, z), one per kernel in the given order
+            int8, int8 and float64 arrays of length ``P``: ``(0, 0, NaN)``
+            outside the mask; the depth NaN where the status is 0 and for a
+            kernel without a depth output.
+
+        Raises
+        ------
+        ValueError
+            Naming the argument: a wrong dtype, length or memory order, a
+            missing or unknown name, a value outside its range; at a call that
+            compiles, physics changed in memory since the build.
+        """
+        mask = _dg._check_array("mask", mask, np.bool_, None)
+        n = mask.shape[0]
+        codes = [_dg._check_array(name, value, np.int8, n)
+                 for name, value in (("status0", status0), ("reason0", reason0),
+                                     ("status", status), ("reason", reason))]
+        z_bot = _dg._check_array("z_bot", z_bot, np.float64, n)
+        release_g = _dg._check_array("release_g", release_g, np.uint64, n)
+        arrays = self._particle_arrays(particle, n)
+        kernel_seed = self._kernel_seed(seeds)
+        outs = []
+        for _ in self.kernels:
+            outs.append((np.empty(n, dtype=np.int8), np.empty(n, dtype=np.int8),
+                         np.empty(n, dtype=np.float64)))
+        args = (mask, *codes, _dg._as_float64("z_top", z_top), z_bot, release_g,
+                _dg._as_uint64("pid_offset", pid_offset), kernel_seed, _dg._as_uint64("g", g),
+                _dg._as_uint64("real_id", real_id), _dg._as_float64("t", t),
+                _dg._as_float64("dt", dt), _as_direction(time_dir), self._consts(consts),
+                *arrays, *(a for out in outs for a in out))
+        self._call(args)
+        return tuple(outs)

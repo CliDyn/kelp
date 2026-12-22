@@ -17,6 +17,9 @@ Configuration (``modules.buoyancy``)::
       # median: 1.0e-3, sigma_ln: 0.5   # lognormal (the sign of the median)
     surface_outcome: clamp_alive  # required: clamp_alive | to_surfaced
     bed_outcome: to_settled       # required: clamp_alive | to_settled | to_retired
+    # reentrain:                  # optional; needs surface_outcome: to_surfaced
+    #   tau: 3600.0               # s, > 0
+    #   depth: [2.0, 3.2]         # m below the surface, 0 <= d1 < d2
     guard:
       layer_fraction: 0.5         # c_w in (0, 1]
     seed: 7                       # optional; default numerics.diffusion.seed
@@ -29,6 +32,20 @@ sea surface a particle is held there (``clamp_alive``) or becomes
 ``SURFACED``; at the bed it is held, becomes ``SETTLED`` or ``RETIRED``.
 An absorbing outcome is not time-reversible, so a backward run is accepted
 only with ``clamp_alive`` at both boundaries.
+
+With ``reentrain``, a particle that was ``SURFACED`` with the reason
+``SURFACE_HIT`` at the start of a step (the pair ``to_surfaced`` writes;
+``SURFACED`` with another reason is not this module's) returns ``ALIVE``
+with the reason ``NONE`` in the ``post_step`` hook with the probability
+``1 - exp(-|dt|/tau)``, at a depth drawn uniformly in ``[d1, d2]`` after the
+interval is clipped to the end-of-step column (``d1' = clip(d1, z_top,
+z_bot)``, ``d2' = clip(d2, d1', z_bot)``; a column shallower than ``d1``
+gives the bed).  Both uniforms come from one draw keyed by ``(seed,
+realization, particle id, global step)`` and the stream ``entrain`` (1), so
+restarts, shards and threads draw the same values.  A particle stays
+``SURFACED`` for at least one step end, so the mean residence is about
+``tau/|dt| + 1/2`` step ends: keep ``|dt|`` much shorter than ``tau``.  A
+proposed status change is not time-reversible: a backward run is refused.
 
 Before any output the module checks the run (its ``preflight``): an
 absorbing surface needs the top interface at 0 m; a warning names the
@@ -56,7 +73,7 @@ from kelp.api import (BackwardPolicy, Boundaries, KernelSpec, OuterGuard, Outcom
                       PropertySpec, Resources, SubstepGuard)
 
 __all__ = ["Buoyancy", "KERNEL_FUNCTIONS", "MODULE_ID", "init_w_column", "init_w_constant",
-           "init_w_lognormal", "init_w_normal", "init_w_uniform", "w_term"]
+           "init_w_lognormal", "init_w_normal", "init_w_uniform", "reentrain", "w_term"]
 
 #: the module id (kelp.api.ids.BUILTIN_MODULE_IDS["buoyancy"]): the low 16 bits of its draws' codes
 MODULE_ID = 32
@@ -101,9 +118,27 @@ def w_term(w_sink, time_dir):
     return w_sink * time_dir
 
 
+def reentrain(status0, reason0, z_top, z_bot, dt, tau, d1, d2, seed, real_id, pid, g, module_id):
+    """The ``post_step`` proposal ``(status, reason, z)`` of re-entrainment.
+
+    A particle ``SURFACED`` (6) with ``SURFACE_HIT`` (3) at the step start
+    proposes ``ALIVE`` (1) with the reason ``NONE`` (0) where ``u1 < 1 -
+    exp(-dt/tau)``, else ``NO_CHANGE`` (0); the depth is ``a + (b - a)·u2``
+    on the interval clipped to the end-of-step column.  ``u1``, ``u2`` are
+    the two uniforms of one draw of the stream ``entrain`` (1), keyed by the
+    global step ``g``.
+    """
+    u1, u2 = ops.rng_uniform_pair(seed, real_id, pid, g, ops.comp_code(0, 1, module_id))
+    owned = (status0 == 6) & (reason0 == 3)          # SURFACED with SURFACE_HIT at the step start
+    fire = owned & (u1 < 1.0 - ops.exp(-dt / tau))
+    a = ops.clip(d1, z_top, z_bot)
+    b = ops.clip(d2, a, z_bot)
+    return (ops.select(fire, 1, 0), 0, a + (b - a) * u2)
+
+
 #: every function a KernelSpec of this module may hold
 KERNEL_FUNCTIONS = (init_w_constant, init_w_column, init_w_uniform, init_w_normal,
-                    init_w_lognormal, w_term)
+                    init_w_lognormal, w_term, reentrain)
 
 
 # ---------------------------------------------------------------------------
@@ -123,7 +158,7 @@ DRAWING_SOURCES = ("uniform", "normal", "lognormal")
 SURFACE_OUTCOMES = ("clamp_alive", "to_surfaced")
 BED_OUTCOMES = ("clamp_alive", "to_settled", "to_retired")
 #: the top-level keys of the section
-KEYS = ("w_sink", "surface_outcome", "bed_outcome", "guard", "seed")
+KEYS = ("w_sink", "surface_outcome", "bed_outcome", "guard", "seed", "reentrain")
 #: c_w when guard.layer_fraction is not set
 DEFAULT_LAYER_FRACTION = 0.5
 #: the speed above which preflight warns, m/s
@@ -133,6 +168,14 @@ _SEED_LIMIT = 2 ** 64
 _INIT = {"constant": init_w_constant, "seed_column": init_w_column,
          "uniform": init_w_uniform, "normal": init_w_normal, "lognormal": init_w_lognormal}
 _DRAW_INPUTS = ("seed", "real_id", "pid", "release_g", "module_id")
+#: the inputs and the outputs of the re-entrainment kernel
+_REENTRAIN_INPUTS = ("status0", "reason0", "z_top", "z_bot", "dt", "const.tau", "const.d1",
+                     "const.d2", "seed", "real_id", "pid", "g", "module_id")
+_REENTRAIN_OUTPUTS = ("status", "reason", "z")
+#: the one status proposal of re-entrainment: (ALIVE, NONE)
+_REENTRAIN_PROPOSALS = ((1, 0),)
+_TAU_VALID = "valid: a finite number of seconds > 0"
+_DEPTH_VALID = "valid: [d1, d2] in m with 0 <= d1 < d2"
 
 
 def _is_bool(value) -> bool:
@@ -234,6 +277,31 @@ def _parse_guard(raw) -> float:
     return value
 
 
+def _parse_reentrain(raw) -> Optional[Tuple[float, float, float]]:
+    """``(tau, d1, d2)``, or None when the key is null (off)."""
+    if raw is None:
+        return None
+    raw = _mapping("reentrain", raw, "a mapping with tau and depth")
+    _unknown("reentrain: ", raw, ("tau", "depth"))
+    if "tau" not in raw:
+        raise ValueError(f"reentrain.tau is required; {_TAU_VALID}")
+    if "depth" not in raw:
+        raise ValueError(f"reentrain.depth is required; {_DEPTH_VALID}")
+    tau = raw["tau"]
+    if _is_bool(tau) or not isinstance(tau, numbers.Real):
+        raise ValueError(f"reentrain.tau: {tau!r}; {_TAU_VALID}")
+    tau = float(tau)
+    if not (math.isfinite(tau) and tau > 0.0):
+        raise ValueError(f"reentrain.tau: {tau!r}; {_TAU_VALID}")
+    depth = raw["depth"]
+    if not isinstance(depth, (list, tuple)) or len(depth) != 2:
+        raise ValueError(f"reentrain.depth: {depth!r}; {_DEPTH_VALID}")
+    d1, d2 = (_real(f"reentrain.depth[{i}]", v) for i, v in enumerate(depth))
+    if not 0.0 <= d1 < d2:
+        raise ValueError(f"reentrain.depth: [{d1!r}, {d2!r}]; {_DEPTH_VALID}")
+    return tau, d1, d2
+
+
 def _parse_seed(value) -> Optional[int]:
     if value is None:
         return None
@@ -255,13 +323,16 @@ class Buoyancy:
     module_id = MODULE_ID
 
     def __init__(self, source: str, params: Mapping[str, Any], surface_outcome: str,
-                 bed_outcome: str, layer_fraction: float, seed: Optional[int]) -> None:
+                 bed_outcome: str, layer_fraction: float, seed: Optional[int],
+                 reentrain: Optional[Tuple[float, float, float]] = None) -> None:
         self.source = source
         self.params = dict(params)
         self.surface_outcome = surface_outcome
         self.bed_outcome = bed_outcome
         self.layer_fraction = float(layer_fraction)
         self.seed = seed
+        #: ``(tau, d1, d2)`` of re-entrainment, or None (off)
+        self.reentrain = reentrain
         self._dz_min = math.nan
 
     # --- the configuration ---------------------------------------------------------------------
@@ -272,15 +343,16 @@ class Buoyancy:
         if "dt_vert" in raw:
             raise ValueError("dt_vert: the sub-step of the vertical diffusion kick is a core "
                              "setting; valid: the core key numerics.diffusion.az_dt_sub_max")
-        if "reentrain" in raw:
-            raise ValueError("reentrain: re-entrainment comes in a later version of KELP; "
-                             "valid: leave the key out")
         _unknown("", raw, KEYS)
         source, params = _parse_w_sink(raw.get("w_sink"))
         surface = _outcome(raw, "surface_outcome", SURFACE_OUTCOMES)
         bed = _outcome(raw, "bed_outcome", BED_OUTCOMES)
+        entrain = _parse_reentrain(raw.get("reentrain"))
+        if entrain is not None and surface != "to_surfaced":
+            raise ValueError("reentrain: needs surface_outcome: to_surfaced; valid: "
+                             "surface_outcome: to_surfaced, or leave reentrain out")
         return cls(source, params, surface, bed, _parse_guard(raw.get("guard")),
-                   _parse_seed(raw.get("seed")))
+                   _parse_seed(raw.get("seed")), entrain)
 
     def canonical_config(self) -> Dict[str, Any]:
         out: Dict[str, Any] = {
@@ -291,6 +363,9 @@ class Buoyancy:
         }
         if self.seed is not None:
             out["seed"] = self.seed
+        if self.reentrain is not None:
+            tau, d1, d2 = self.reentrain
+            out["reentrain"] = {"tau": tau, "depth": [d1, d2]}
         return out
 
     # --- the declaration -----------------------------------------------------------------------
@@ -308,20 +383,28 @@ class Buoyancy:
             writes.append("boundary.surface")
         if self.bed_outcome != "clamp_alive":
             writes.append("boundary.bottom")
+        if self.reentrain is not None:
+            writes.append("status.proposal")
         return Resources(writes=writes)
 
     def backward_policy(self) -> BackwardPolicy:
-        """ALLOW with ``clamp_alive`` at both boundaries, else REFUSE (an absorbing outcome is not
-        time-reversible)."""
-        if self.surface_outcome == "clamp_alive" and self.bed_outcome == "clamp_alive":
+        """ALLOW with ``clamp_alive`` at both boundaries and no ``reentrain``, else REFUSE (an
+        absorbing outcome and a proposed status change are not time-reversible)."""
+        if (self.surface_outcome == "clamp_alive" and self.bed_outcome == "clamp_alive"
+                and self.reentrain is None):
             return BackwardPolicy.ALLOW
         return BackwardPolicy.REFUSE
 
     def rng_streams(self) -> Dict[str, int]:
-        return {"init_draw": 0} if self.source in DRAWING_SOURCES else {}
+        """``init_draw`` (0) for a drawing source, ``entrain`` (1) with ``reentrain``."""
+        streams = {"init_draw": 0} if self.source in DRAWING_SOURCES else {}
+        if self.reentrain is not None:
+            streams["entrain"] = 1
+        return streams
 
     def kernels(self):
-        """The init kernel of the source and the term ``w_sink * time_dir``."""
+        """The init kernel of the source, the term ``w_sink * time_dir`` and, with
+        ``reentrain``, the ``post_step`` kernel :func:`reentrain`."""
         fn = _INIT[self.source]
         if self.source == "seed_column":
             inputs: Tuple[str, ...] = (f"seed_column_{self.params['column']}",)
@@ -329,22 +412,29 @@ class Buoyancy:
             inputs = tuple(f"const.{p}" for p in SOURCES[self.source])
             if self.source in DRAWING_SOURCES:
                 inputs += _DRAW_INPUTS
-        return (KernelSpec("init_particles", fn, inputs, ("w_sink",)),
-                KernelSpec("vertical_velocity", w_term, ("w_sink", "time_dir"), ("dw",)))
+        out = (KernelSpec("init_particles", fn, inputs, ("w_sink",)),
+               KernelSpec("vertical_velocity", w_term, ("w_sink", "time_dir"), ("dw",)))
+        if self.reentrain is not None:
+            out += (KernelSpec("post_step", reentrain, _REENTRAIN_INPUTS, _REENTRAIN_OUTPUTS),)
+        return out
 
     def boundaries(self) -> Boundaries:
         return Boundaries(surface=Outcome[self.surface_outcome.upper()],
                           bottom=Outcome[self.bed_outcome.upper()])
 
     def proposals(self):
-        return ()
+        """``((ALIVE, NONE),)`` with ``reentrain``, else none."""
+        return _REENTRAIN_PROPOSALS if self.reentrain is not None else ()
 
     # --- before the run --------------------------------------------------------------------------
 
     def _constants(self) -> Dict[str, float]:
-        if self.source == "seed_column":
-            return {}
-        return {p: float(self.params[p]) for p in SOURCES[self.source]}
+        out: Dict[str, float] = {}
+        if self.source != "seed_column":
+            out.update((p, float(self.params[p])) for p in SOURCES[self.source])
+        if self.reentrain is not None:
+            out.update(zip(("tau", "d1", "d2"), self.reentrain))
+        return out
 
     def w_sink_values(self, context) -> np.ndarray:
         """``w_sink`` of every particle of the run, from the init kernel's Python reference.
@@ -425,19 +515,27 @@ class Buoyancy:
                          constants=self._constants())
 
     def attributes(self, preflight, run) -> Dict[str, Any]:
-        """The global attributes: the outcomes, the source and its parameters, the run's
-        sub-steps, ``c_w`` and the mesh-wide ``Δz_min`` (none depends on the particles)."""
+        """The global attributes: the outcomes, the source and its parameters, with
+        ``reentrain`` its ``tau`` and depth interval, the run's sub-steps, ``c_w`` and the
+        mesh-wide ``Δz_min`` (none depends on the particles)."""
         if self.source == "seed_column":
             params: Tuple[float, ...] = (float(self.params["column"]),)
         else:
             params = tuple(float(self.params[p]) for p in SOURCES[self.source])
-        return {
+        out: Dict[str, Any] = {
             "buoyancy_surface_outcome": self.surface_outcome,
             "buoyancy_bed_outcome": self.bed_outcome,
             "buoyancy_w_sink_source": self.source,
             "buoyancy_w_sink_params": params,
+        }
+        if self.reentrain is not None:
+            tau, d1, d2 = self.reentrain
+            out["buoyancy_reentrain_tau_s"] = tau
+            out["buoyancy_reentrain_depth_m"] = (d1, d2)
+        out.update({
             "buoyancy_n_sub": int(run.n_sub),
             "buoyancy_dt_sub_s": float(run.dt_sub),
             "buoyancy_guard_layer_fraction": self.layer_fraction,
             "buoyancy_dz_min_m": float(self._dz_min),
-        }
+        })
+        return out

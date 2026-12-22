@@ -72,7 +72,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 SRC_DIR = REPO_ROOT / "src"
 
 PHYSICS_MODULES = ("tests._physics_settling", "tests._physics_drag", "tests._physics_column",
-                   "kelp.modules.buoyancy")
+                   "tests._physics_post", "kelp.modules.buoyancy")
 
 # ---------------------------------------------------------------------------
 # The checker
@@ -676,6 +676,52 @@ def _echo_term_rows() -> List[Tuple[float, ...]]:
     return rows
 
 
+def _post_code_rows() -> List[Tuple[Any, ...]]:
+    """(code, x): every status and reason code at the edges, with a depth on both sides of zero,
+    a column with ``z_top == z_bot``, a zero step and the unsigned maxima."""
+    xs = (0.0, -0.0, 2.5, 4000.0, 0, 2**64 - 1)
+    return [(code, x) for code in (0, 1, 3, 6, 8, -128, 127) for x in xs]
+
+
+def _post_draw_rows() -> List[Tuple[Any, ...]]:
+    """(seed, real_id, pid, g, module_id): keys at both ends of 64 bits."""
+    rows = []
+    for seed in (0, 12345, 2**64 - 1):
+        for pid, g in ((0, 0), (7, 3), (2**64 - 1, 2**64 - 1)):
+            rows.append((seed, 3, pid, g, 60))
+    return rows
+
+
+def _post_reenter_rows() -> List[Tuple[Any, ...]]:
+    """(status0, reason0, z_top, z_bot, depth, owner_reason): the step-start codes at the edges,
+    a column with ``z_top == z_bot`` (0 and 2.0 m), a depth above, inside and below the column."""
+    rows = []
+    for status0, reason0 in ((6, 3), (6, 0), (1, 3), (0, 0), (-128, 127)):
+        for z_top, z_bot in ((0.0, 0.0), (0.0, 2.0), (0.0, 4000.0), (2.0, 2.0)):
+            for depth in (0.0, 2.5, 5000.0):
+                rows.append((status0, reason0, z_top, z_bot, depth, 3.0))
+    return rows
+
+
+def _reentrain_rows() -> List[Tuple[Any, ...]]:
+    """(status0, reason0, z_top, z_bot, dt, tau, d1, d2, seed, real_id, pid, g, module_id): the
+    step-start codes at the edges; a column with ``z_top == z_bot`` (0 and 2 m), shallower than
+    ``d1``, between ``d1`` and ``d2`` and deeper; ``p = 1``, ``tau`` 1e-300 and 1e300; ``d1 = 0``;
+    the keys at both ends of 64 bits."""
+    rows = []
+    keys = ((12345, 3, 1007, 40), (0, 0, 0, 0), (2**64 - 1, 2**64 - 1, 2**64 - 1, 2**64 - 1))
+    for status0, reason0 in ((6, 3), (6, 0), (1, 3), (7, 4), (0, 0), (-128, 127)):
+        for z_top, z_bot in ((0.0, 0.0), (0.0, 1.0), (0.0, 2.5), (0.0, 4000.0), (1.0, 50.0),
+                             (2.0, 2.0)):
+            for dt, tau in ((600.0, 12.0), (600.0, 3600.0), (600.0, 1e-300), (600.0, 1e300),
+                            (1e-3, 1e300)):
+                for d1, d2 in ((2.0, 3.2), (0.0, 3.2)):
+                    for seed, real_id, pid, g in keys:
+                        rows.append((status0, reason0, z_top, z_bot, dt, tau, d1, d2, seed,
+                                     real_id, pid, g, 32))
+    return rows
+
+
 RULE3_INPUTS: Dict[str, List[Tuple[Any, ...]]] = {
     "tests._physics_settling.settling_velocity": _sediment_rows(),
     "tests._physics_drag.drag_velocity": _drag_rows(),
@@ -689,6 +735,30 @@ RULE3_INPUTS: Dict[str, List[Tuple[Any, ...]]] = {
     "tests._physics_column.echo_float": _speed_rows() + [(-179.5,), (3.1536e9,)],
     "tests._physics_column.echo_uint": [(0,), (1,), (2**53,), (2**64 - 1,)],
     "tests._physics_column.echo_term": _echo_term_rows(),
+    "tests._physics_post.post_echo": [(code, reason, x) for code, x in _post_code_rows()
+                                      for reason in (0, 3)],
+    "tests._physics_post.post_input": _post_code_rows(),
+    "tests._physics_post.post_draw": _post_draw_rows(),
+    "tests._physics_post.post_two": [(code,) for code in (0, 1, 6, 8, -128, 127)],
+    "tests._physics_post.post_reenter": _post_reenter_rows(),
+    "tests._physics_post.post_reenter_g": [row + (g,) for row in _post_reenter_rows()
+                                           for g in (0, 12, 2**64 - 1)],
+    "tests._physics_post.post_reenter_fixed": [row[:4] for row in _post_reenter_rows()],
+    "tests._physics_post.post_undeclared": [(code,) for code in (0, 1, 6, 8, -128, 127)],
+    "tests._physics_post.post_surface": [(code, z_top) for code in (0, 1, 6, 8, -128, 127)
+                                         for z_top in (0.0, 2.0)],
+    "tests._physics_post.post_surface_bare": [(code,) for code in (0, 1, 6, 8, -128, 127)],
+    "tests._physics_post.post_surface_deep": [(code, z_top) for code in (0, 1, 6, 8, -128, 127)
+                                              for z_top in (0.0, 2.0)],
+    "tests._physics_post.post_settle": [(code, z_bot) for code in (0, 1, 6, 8, -128, 127)
+                                        for z_bot in (0.0, 2.0, 4000.0)],
+    "tests._physics_post.post_settle_bare": [(code,) for code in (0, 1, 6, 8, -128, 127)],
+    "tests._physics_post.post_settle_high": [(code, z_bot) for code in (0, 1, 6, 8, -128, 127)
+                                             for z_bot in (0.0, 2.0, 4000.0)],
+    "tests._physics_post.post_retire": [(code, reason) for code in (0, 1, 6, 8, -128, 127)
+                                        for reason in (0, 3, -128, 127)],
+    "tests._physics_post.post_negative_reason": [(code,) for code in (0, 1, 6, 8, -128, 127)],
+    "tests._physics_post.post_negative_both": [(code,) for code in (0, 1, 6, 8, -128, 127)],
     "kelp.modules.buoyancy.init_w_constant": _speed_rows(),
     "kelp.modules.buoyancy.init_w_column": _speed_rows(),
     "kelp.modules.buoyancy.init_w_uniform": [(lo, hi) + row[1:] for row in _draw_rows()
@@ -701,6 +771,7 @@ RULE3_INPUTS: Dict[str, List[Tuple[Any, ...]]] = {
                                                for m, s_ln in ((100.0 / 86400.0, 0.5),
                                                                (-1e-3, 2.0), (0.0, 0.0))],
     "kelp.modules.buoyancy.w_term": [(w, d) for (w,) in _speed_rows() for d in (1.0, -1.0)],
+    "kelp.modules.buoyancy.reentrain": _reentrain_rows(),
 }
 
 #: the kernels whose rows carry the edge cases of a particle's size and density
@@ -1101,7 +1172,8 @@ def test_every_kernel_file_is_enrolled(tmp_path):
 
 def _configured_modules():
     """``(kernel module, configured module)`` of every module class whose kernels an enrolled
-    physics module holds: the buoyancy module in each source and outcome pair, the test modules
+    physics module holds: the buoyancy module in each source and outcome pair and with
+    re-entrainment, the test modules
     in each kernel choice."""
     from kelp.modules import buoyancy
     from tests import _module_column, _physics_column
@@ -1114,6 +1186,9 @@ def _configured_modules():
         for surface, bed in (("clamp_alive", "clamp_alive"), ("to_surfaced", "to_retired")):
             out.append((buoyancy, buoyancy.Buoyancy.parse_config(
                 {"w_sink": w_sink, "surface_outcome": surface, "bed_outcome": bed})))
+    out.append((buoyancy, buoyancy.Buoyancy.parse_config(
+        {"w_sink": sources[0], "surface_outcome": "to_surfaced", "bed_outcome": "to_retired",
+         "reentrain": {"tau": 3600.0, "depth": [2.0, 3.2]}})))
     for raw in ({}, {"seed_column": 7}, {"draw": True}):
         out.append((_physics_column, _module_column.Sinker.parse_config(raw)))
     for raw in ({}, {"seed_column": None}):

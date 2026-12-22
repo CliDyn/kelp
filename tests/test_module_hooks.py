@@ -1,7 +1,7 @@
-"""The two driven hooks (``init_particles``, ``vertical_velocity``): their input
-vocabulary and output rules at resolve time, the backward rule of absorbing
-outcomes, whether the vertical column step is active, the preflight types of
-``kelp.api`` and the reserved module name ``column``.
+"""The driven hooks (``init_particles``, ``vertical_velocity``, ``post_step``): their
+input vocabulary and output rules at resolve time, the backward rules of absorbing
+outcomes and of status proposals, whether the vertical column step is active, the
+preflight types of ``kelp.api`` and the reserved module name ``column``.
 
 Every refusal is checked through ``resolve_modules`` and through
 ``load_config`` on a YAML configuration, the entry ``kelp run`` and ``kelp
@@ -29,6 +29,10 @@ INIT_FIXED = ("t", "age", "dt", "time_dir", "z", "lon", "lat", "pid", "release_g
               "real_id", "module_id")
 VERTICAL_FIXED = ("t", "age", "dt", "time_dir", "lon", "lat", "z_refl", "dt_sub", "sub_step",
                   "z_top", "z_bot")
+POST_FIXED = ("t", "age", "dt", "time_dir", "z", "lon", "lat", "pid", "release_g", "g", "seed",
+              "real_id", "module_id", "z_top", "z_bot", "status0", "reason0", "status", "reason")
+FIXED = {"init_particles": INIT_FIXED, "vertical_velocity": VERTICAL_FIXED,
+         "post_step": POST_FIXED}
 
 
 @pytest.fixture
@@ -87,7 +91,7 @@ def _vertical_module(inputs, *, outputs=("dw",), props=("k_a",), writes=("veloci
 
 
 def _input_message(name, x, hook):
-    fixed = INIT_FIXED if hook == "init_particles" else VERTICAL_FIXED
+    fixed = FIXED[hook]
     seed = ", seed_column_<k> with k >= 7" if hook == "init_particles" else ""
     return (f"modules.{name}: kernel kern: input {x!r} is not an input of the hook {hook}; "
             f"valid: {', '.join(fixed)}, a float64 property of the run, const.<name>{seed}")
@@ -100,9 +104,10 @@ def test_hook_inputs_table():
 
     Mutant: a name dropped from a tuple, or the table a plain dict -> red."""
     assert dict(api.HOOK_INPUTS) == {"init_particles": INIT_FIXED,
-                                     "vertical_velocity": VERTICAL_FIXED}
+                                     "vertical_velocity": VERTICAL_FIXED,
+                                     "post_step": POST_FIXED}
     with pytest.raises(TypeError):
-        api.HOOK_INPUTS["post_step"] = ()
+        api.HOOK_INPUTS["post_resolve"] = ()
 
 
 def test_hook_inputs_accepted(sandbox, tmp_path):
@@ -251,11 +256,11 @@ def test_test_modules_resolve(sandbox, tmp_path):
 # --- the driven hooks ------------------------------------------------------------------------
 
 def test_driven_hooks(sandbox, tmp_path):
-    """``init_particles`` and ``vertical_velocity`` are driven and resolve; every other known hook
-    stays refused (``tests/test_module_registry.py::test_hooks``).
+    """``init_particles``, ``vertical_velocity`` and ``post_step`` are driven and resolve; every
+    other known hook stays refused (``tests/test_module_registry.py::test_hooks``).
 
     Mutant: ``DRIVEN_HOOKS`` left empty -> red."""
-    assert registry.DRIVEN_HOOKS == frozenset({"init_particles", "vertical_velocity"})
+    assert registry.DRIVEN_HOOKS == frozenset({"init_particles", "vertical_velocity", "post_step"})
     assert registry.DRIVEN_HOOKS == frozenset(api.HOOK_INPUTS)
     assert registry.DRIVEN_HOOKS < frozenset(KNOWN_HOOKS)
     registry.register_module(make_module("k", 50, props=("k_a",), writes=("velocity.vertical",),
@@ -264,6 +269,101 @@ def test_driven_hooks(sandbox, tmp_path):
                                                              ("dw",)))))
     got = _accepted(tmp_path, {"k": {}})
     assert [k.hook for k in got.modules[0].kernels] == ["init_particles", "vertical_velocity"]
+
+
+# --- the post_step hook ----------------------------------------------------------------------
+
+def _post_module(inputs, *, outputs=("status", "reason", "z"), props=("k_a",),
+                 writes=("status.proposal",), proposals=((1, 0),), name="k", module_id=50,
+                 backward="allow", kernel=kern):
+    """A module with one ``post_step`` kernel; ``proposals()`` returns ``proposals`` (none: the
+    method left out)."""
+    base = make_module(name, module_id, props=props, writes=writes, backward=backward,
+                       kernels=(KernelSpec("post_step", kernel, tuple(inputs), tuple(outputs)),))
+    if not proposals:
+        return base
+    return type(base.__name__, (base,), {"proposals": lambda self: tuple(proposals)})
+
+
+def _post_output_message(name, outputs):
+    return (f"modules.{name}: kernel kern: a post_step kernel has the outputs (status, reason, "
+            f"z) or (status, reason), got {tuple(outputs)!r}; valid: the outputs status, reason "
+            "and optionally z, in that order")
+
+
+def test_post_step_inputs_accepted(sandbox, tmp_path):
+    """A ``post_step`` kernel reading every fixed name of the hook, a float64 property and
+    ``const.x`` resolves in a 3-D run, with ``status.proposal`` and one proposal; a name of
+    another hook (``seed_column_7``, ``z_refl``, ``sub_step``) is refused with the message that
+    lists the valid names.
+
+    Mutants: a name dropped from the ``post_step`` row -> red (refused input);
+    ``seed_column_<k>`` accepted for ``post_step`` -> red (the second part)."""
+    registry.register_module(_post_module(POST_FIXED + ("k_a", "const.x")))
+    got = _accepted(tmp_path, {"k": {}})
+    (kernel,) = got.modules[0].kernels
+    assert kernel.hook == "post_step"
+    assert kernel.inputs == POST_FIXED + ("k_a", "const.x")
+    assert got.modules[0].optional["proposals"] == ((1, 0),)
+    for i, x in enumerate(("seed_column_7", "z_refl", "sub_step", "dt_sub")):
+        registry.register_module(_post_module(("status0", x), name=f"r{i}", module_id=51 + i))
+        folder = tmp_path / f"refused{i}"
+        folder.mkdir()
+        direct, configured = _refusals(folder, {f"r{i}": {}})
+        assert direct == configured == _input_message(f"r{i}", x, "post_step")
+
+
+@pytest.mark.parametrize("outputs,accepted", [
+    (("status", "reason", "z"), True), (("status", "reason"), True),
+    ((), False), (("z",), False), (("status",), False), (("reason", "status", "z"), False),
+    (("status", "reason", "z", "x"), False), (("w_sink",), False),
+])
+def test_post_step_outputs(sandbox, tmp_path, outputs, accepted):
+    """A ``post_step`` kernel has the outputs ``(status, reason, z)`` or ``(status, reason)``,
+    in that order; any other tuple is refused naming the rule, through ``resolve_modules`` and
+    ``load_config``.
+
+    Mutant: the branch falls through to the ``vertical_velocity`` rule -> red (a one-output tuple
+    accepted, a three-output tuple refused with the vertical message)."""
+    registry.register_module(_post_module(("status0",), outputs=outputs))
+    if accepted:
+        got = _accepted(tmp_path, {"k": {}})
+        assert got.modules[0].kernels[0].outputs == outputs
+    else:
+        direct, configured = _refusals(tmp_path, {"k": {}})
+        assert direct == configured == _post_output_message("k", outputs)
+
+
+def test_post_step_needs_status_proposal(sandbox, tmp_path):
+    """A ``post_step`` kernel in a module that does not write ``status.proposal`` (and proposes
+    nothing) is refused naming the resource.
+
+    Mutant: the check dropped -> red (the module accepted)."""
+    registry.register_module(_post_module(("status0",), writes=(), proposals=()))
+    direct, configured = _refusals(tmp_path, {"k": {}})
+    assert direct == configured == ("modules.k: kernel kern: a post_step kernel needs the "
+                                    "resource status.proposal in resources().writes")
+
+
+def test_post_step_refused_in_2d(sandbox, tmp_path):
+    """A ``post_step`` kernel in a 2-D run is refused (its column bounds do not exist there),
+    through ``resolve_modules`` and through ``load_config`` on a 2-D YAML configuration; nothing
+    is written beside the configuration.  The same module resolves in 3-D.
+
+    Mutant: the 2-D check dropped -> red (the 2-D run accepted)."""
+    registry.register_module(_post_module(("status0", "z_top", "z_bot")))
+    path = _module_probe.with_modules(_yaml(tmp_path, None, three_d=False), {"k": {}})
+    message = ("modules.k: kernel kern: a post_step kernel needs a 3-D run in this version of "
+               "KELP; valid: mode.Fdrift3D: true")
+    with pytest.raises(ValueError) as configured:
+        load_config(str(path))
+    with pytest.raises(ValueError) as direct:
+        registry.resolve_modules({"k": {}}, _facts("2d"))
+    assert str(direct.value) == str(configured.value) == message
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["config.yaml"]
+    folder = tmp_path / "three_d"
+    folder.mkdir()
+    _accepted(folder, {"k": {}})
 
 
 # --- the backward rule -----------------------------------------------------------------------
@@ -300,6 +400,108 @@ def test_backward_rule_with_a_sinker(sandbox, tmp_path):
     assert direct == configured
     assert "the bottom outcome to_retired cannot run backward" in direct
     _accepted(tmp_path, {"sinker": {}}, time_dir=-1.0)
+
+
+def _backward_proposals_message(name, pairs):
+    return (f"modules.{name}: the status proposals {pairs} cannot run backward (a proposed status "
+            "change is not time-reversible); valid: a forward run")
+
+
+def test_backward_refuses_proposals(sandbox, tmp_path):
+    """A module with a ``post_step`` kernel and status proposals is refused in a backward run
+    through ``resolve_modules`` and ``load_config``, the pairs printed as ``status/reason``
+    names; the same module runs forward.  A module that only declares proposals (no
+    ``post_step`` kernel, so nothing drives them) is accepted backward, 2-D and 3-D.  Order,
+    each through ``resolve_modules``: (i) an absorbing outcome and proposals in a backward 3-D
+    run give the outcome message; (ii) an invalid proposal (status 5) of a module with the
+    backward policy ``allow`` and no outcome gives the proposals message; (iii) valid proposals
+    and the backward policy ``refuse`` give this rule's message.
+
+    Mutants: the rule before the outcome rule -> red in (i); the rule before the check of the
+    proposals -> red in (ii) (it prints the unchecked pair); the ``refuse`` policy before the rule
+    -> red in (iii); the rule for every module that declares proposals -> red (the
+    declaration-only module refused); the pairs printed as integers -> red."""
+    # a post_step kernel in a backward 3-D run
+    registry.register_module(_post_module(("status0",), proposals=((1, 0), (6, 3))))
+    direct, configured = _refusals(tmp_path, {"k": {}}, time_dir=-1.0)
+    assert direct == configured == _backward_proposals_message("k", "alive/none, "
+                                                               "surfaced/surface_hit")
+    _accepted(tmp_path, {"k": {}}, time_dir=1.0)
+    # proposals only (no post_step kernel) in a backward 2-D and 3-D run: accepted
+    registry.register_module(Outcomes)
+    raw = {"outcomes": {"proposals": [["alive", "none"]]}}
+    folder = tmp_path / "two_d"
+    folder.mkdir()
+    got = _accepted(folder, raw, three_d=False, time_dir=-1.0)
+    assert got.modules[0].optional["proposals"] == ((1, 0),)
+    _accepted(folder, raw, three_d=False, time_dir=1.0)
+    _accepted(folder, {"outcomes": {}}, three_d=False, time_dir=-1.0)
+    folder = tmp_path / "three_d"
+    folder.mkdir()
+    _accepted(folder, {"outcomes": {"proposals": [["surfaced", "surface_hit"]]}},
+              time_dir=-1.0)
+    # (i) an absorbing outcome and proposals: the outcome message
+    with pytest.raises(ValueError) as exc:
+        registry.resolve_modules({"outcomes": {"surface": "to_surfaced",
+                                               "proposals": [["alive", "none"]]}},
+                                 _facts(time_dir=-1.0))
+    assert str(exc.value) == (
+        "modules.outcomes: the surface outcome to_surfaced cannot run backward (an absorbing "
+        "outcome is not time-reversible); valid: clamp_alive at both boundaries in a backward run")
+    # (ii) an invalid proposal: the proposals message
+    registry.register_module(_post_module(("status0",), proposals=((5, 0),), name="bad",
+                                          module_id=51))
+    with pytest.raises(ValueError) as exc:
+        registry.resolve_modules({"bad": {}}, _facts(time_dir=-1.0))
+    assert str(exc.value).startswith(
+        "modules.bad: proposals[0]: status 5 cannot be proposed by a module; valid: ")
+    # (iii) valid proposals and the backward policy refuse: this rule's message
+    registry.register_module(_post_module(("status0",), name="refusing", module_id=52,
+                                          backward="refuse"))
+    with pytest.raises(ValueError) as exc:
+        registry.resolve_modules({"refusing": {}}, _facts(time_dir=-1.0))
+    assert str(exc.value) == _backward_proposals_message("refusing", "alive/none")
+
+
+def test_backward_run_with_declared_proposals_only(sandbox, tmp_path, capsys):
+    """A backward 3-D FESOM2 run whose module only declares the proposal ``surfaced`` /
+    ``surface_hit`` (``Outcomes``: no kernel, no absorbing outcome) runs to its end and
+    ``kelp info`` prints the module block, as before the ``post_step`` hook existed; the same
+    run with a module whose ``post_step`` kernel proposes is refused by ``kelp run`` and
+    ``kelp info`` before any output.
+
+    Mutant: the backward rule for every module that declares proposals -> red (the
+    declaration-only run refused)."""
+    from kelp.cli.main import main
+    from kelp.writers import load_trajectories
+    from tests._column_mesh import column_config, column_files, seed_rows
+    from tests._module_post import PostOnly
+    registry.register_module(Outcomes)
+    registry.register_module(PostOnly)
+    sandbox.delenv("KELP_GENERATED_DIR", raising=False)
+    mesh, data = column_files(tmp_path / "data", (0.0, 10.0, 25.0, 50.0), n_time=2)
+    common = dict(dt=600.0, n_steps=2, mode={"time_dir": -1.0},
+                  time_={"on_exhausted": "cycle"})
+    cfg = column_config(tmp_path / "declared", mesh, data, seed_rows([1.0]),
+                        modules={"outcomes": {"proposals": [["surfaced", "surface_hit"]]}},
+                        **common)
+    capsys.readouterr()
+    assert main(["info", str(cfg)]) == 0
+    out = capsys.readouterr().out
+    assert "proposals:     surfaced/surface_hit" in out, out
+    assert main(["run", str(cfg)]) == 0
+    capsys.readouterr()
+    t = load_trajectories(str(tmp_path / "declared" / "out.nc"))
+    assert np.asarray(t["lon"]).shape == (1, 2)
+
+    cfg = column_config(tmp_path / "driven", mesh, data, seed_rows([1.0]),
+                        modules={"post_only": {"kernel": "surface"}}, **common)
+    want = _backward_proposals_message("post_only", "surfaced/surface_hit")
+    for command in ("info", "run"):
+        with pytest.raises(ValueError) as exc:
+            main([command, str(cfg)])
+        assert str(exc.value) == want
+    assert not (tmp_path / "driven" / "out.nc").exists()
 
 
 # --- whether the column step is active -------------------------------------------------------
