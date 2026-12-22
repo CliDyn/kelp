@@ -2323,6 +2323,21 @@ _NO_HELD = np.empty(0, dtype=np.int32)
 _FLOOR_RTOL = 1e-6
 
 
+def _last_wet_layer(mesh: Mesh) -> np.ndarray:
+    """The last wet layer of every node, int64 ``(N,)``, 0-based, clipped to the
+    levels in use: ``mesh.metadata["node_last_layer"]``, else the deepest layer
+    whose mid-depth lies above the floor (the rule of :func:`_bed_columns`)."""
+    declared = (mesh.metadata or {}).get("node_last_layer")
+    z = np.asarray(mesh.z_levels, dtype=np.float64)
+    mids = 0.5 * (z[:-1] + z[1:])
+    if declared is None:
+        depth = np.asarray(mesh.depth, dtype=np.float64)
+        last = np.searchsorted(mids * (1.0 + _FLOOR_RTOL), depth, side="left") - 1
+    else:
+        last = np.asarray(declared, dtype=np.int64)
+    return np.clip(last, 0, mids.size - 1)
+
+
 def _bed_columns(mesh: Mesh) -> BedColumns | None:
     """The last wet layer of every node, as the limits of the module scalars.
 
@@ -2359,11 +2374,7 @@ def _bed_columns(mesh: Mesh) -> BedColumns | None:
     z = np.asarray(mesh.z_levels, dtype=np.float64)
     mids = 0.5 * (z[:-1] + z[1:])
     depth = np.asarray(mesh.depth, dtype=np.float64)
-    if declared is None:
-        last = np.searchsorted(mids * (1.0 + _FLOOR_RTOL), depth, side="left") - 1
-    else:
-        last = np.asarray(declared, dtype=np.int64)
-    last = np.clip(last, 0, mids.size - 1)
+    last = _last_wet_layer(mesh)
     mid = mids[last]
     held = np.where(depth >= mid * (1.0 - _FLOOR_RTOL), last, -1).astype(np.int32)
     lower = z[last + 1]
