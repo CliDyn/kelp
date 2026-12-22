@@ -85,6 +85,10 @@ def check_layout(config, mesh, probed: Optional[str]) -> None:
     from .readers._declare import velocity_layout
     declared, built = velocity_layout(config.mesh) == "side", mesh.sides is not None
     records = declared if probed is None else probed == "side"
+    if config.numerics.uv_interp == "side" and not (declared or built or records):
+        raise ValueError(
+            "numerics.uv_interp 'side' and velocities on the cell sides go together; the reader of "
+            f"mesh.type {config.mesh.type!r} gives none here")
     if not declared == built == records:
         yes = {True: "yes", False: "no"}
         raise ValueError(

@@ -168,6 +168,19 @@ def test_check_needs_the_area_in_3d_and_quads():
         check_side_grid(_block(), NODES[:, :3])
 
 
+@pytest.mark.parametrize("slot,node", [(1, 0), (2, 3), (3, 0), (3, -1)])
+def test_a_wet_cell_has_four_different_corners(slot, node):
+    """A repeated corner (a triangle in four columns) or an empty slot; the last
+    wet cell touches the others only with its W and S side."""
+    nodes = NODES.copy()
+    nodes[3, slot] = nodes[3, node] if node >= 0 else -1
+    with pytest.raises(ValueError, match=r"cell 3 has the corner nodes .* quadrilateral"):
+        check_side_grid(_block(), nodes)
+    dry = NODES.copy()
+    dry[4, slot] = dry[4, node] if node >= 0 else -1
+    check_side_grid(_block(), dry)              # a dry cell is never entered through a side
+
+
 def test_a_dry_side_may_have_no_thickness():
     """Side 4 has one wet cell only: whether it is land is the reader's knowledge."""
     check_side_grid(_block_3d(side_e3=_put(VERT.side_e3, 4, 0.0)), NODES)

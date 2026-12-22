@@ -188,6 +188,14 @@ def test_info_checks_the_layout(tmp_path, capsys, monkeypatch, probe):
     assert len(set(said)) == 1 and "velocities on the cell sides" in said[0], said
 
 
+def test_info_refuses_the_side_interpolator_without_sides(tmp_path, capsys):
+    path = _yaml(tmp_path, three_d=False, uv_interp="side")
+    path.write_text(path.read_text().replace("nemo_grid: cgrid", "nemo_grid: tpoint"))
+    said = _refusals(path, capsys)
+    assert len(set(said)) == 1 and said[0].startswith(
+        "numerics.uv_interp 'side' and velocities on the cell sides go together"), said
+
+
 def test_info_of_a_cgrid_run(tmp_path, capsys):
     """The layout line, and nothing of the tracking loop is loaded."""
     path = _yaml(tmp_path)

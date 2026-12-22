@@ -126,7 +126,8 @@ def check_side_grid(sides: SideGrid, elem_nodes: np.ndarray,
                     dry_sides: Optional[np.ndarray] = None) -> None:
     """Check a :class:`SideGrid` against the cells it belongs to.
 
-    Finds a wrong side or sign of single cells: every side belongs to one or two
+    Finds a cell that is no quadrilateral and a wrong side or sign of single cells:
+    every side belongs to one or two
     wet cells, two cells of one side name the same two corner nodes for it, and
     what flows out of one flows into the other.  Two sides with one wet cell each
     may lie on the same two nodes only when both are dry: else they are one open
@@ -172,6 +173,12 @@ def check_side_grid(sides: SideGrid, elem_nodes: np.ndarray,
     e = _first(~(np.isfinite(sides.cell_area[:n]) & (sides.cell_area[:n] > 0)))
     if e is not None:
         raise ValueError(f"SideGrid: cell {e} is wet and has the area {sides.cell_area[e]:g}")
+
+    c = np.sort(elem_nodes[:n], axis=1)
+    e = _first((c[:, 0] < 0) | (c[:, 1:] == c[:, :-1]).any(axis=1))
+    if e is not None:
+        raise ValueError(f"SideGrid: cell {e} has the corner nodes {elem_nodes[e].tolist()}; a cell "
+                         "with velocities on its sides is a quadrilateral with four different corners")
 
     ids = sides.cell_sides[:n].reshape(-1)
     k = _first((ids < 0) | (ids >= S_))
