@@ -398,12 +398,14 @@ def _render(kernels):
     return source, fingerprint_from_walk(source, walked)
 
 
-def test_init_driver_bytes_without_writer():
+def test_init_driver_bytes_without_writer(monkeypatch):
     """The init driver of a buoyancy run with a ``seed_column`` source keeps its text and
-    fingerprint; the driver of a kernel that gives the initial status gains the two
+    fingerprint (without the root ``rint``, which came later and which every fingerprint
+    walks); the driver of a kernel that gives the initial status gains the two
     code arrays ``out_status``, ``out_reason`` and writes both codes as int8.
 
     Mutant: the code arrays always rendered -> red (the first assertion)."""
+    from kelp.backends.numba import ops_numba
     from kelp.backends.numba.driver_gen import bind_kernel
     from kelp.modules.buoyancy import MODULE_ID as BUOYANCY_ID
     from kelp.modules.buoyancy import Buoyancy
@@ -412,6 +414,9 @@ def test_init_driver_bytes_without_writer():
                                     "bed_outcome": "clamp_alive"})
     kernels = [bind_kernel(k, BUOYANCY_ID) for k in module.kernels()
                if k.hook == "init_particles"]
+    roots = tuple(fn for fn in ops_numba.fingerprint_roots()
+                  if fn is not ops_numba._OVERLOADS["rint"])
+    monkeypatch.setattr(ops_numba, "fingerprint_roots", lambda: roots)
     source, fp = _render(kernels)
     assert source == BUOYANCY_SEED_COLUMN_SOURCE
     assert fp == BUOYANCY_SEED_COLUMN_FINGERPRINT

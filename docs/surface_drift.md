@@ -162,7 +162,7 @@ at every depth):
 All three profiles use the surface Stokes direction at every depth; crossing
 wind sea and swell are not separated into two components. About one third of
 the surface Stokes drift originates in the high-frequency tail and decays
-within `0.1–0.5 m` (Breivik et al. 2014, Sect. 5.1; Durgadoo et al. 2019,
+within `0.1–0.5 m` (Breivik et al. 2014, Sect. 5.1; Durgadoo et al. 2021,
 p. 6); KELP applies the full surface value `F(0) = 1` at `d = 0`.
 
 **2-D height-free wave archives.** In a 2-D run, `d = 0` and every profile
@@ -207,7 +207,7 @@ surface Stokes drift as a fixed fraction of the 10-m wind (roles `u10`,
 ```
 
 Typical equilibrium values are `0.01–0.02` (~1.25–1.5 %, Durgadoo et al.
-2019, p. 11; Sutherland et al. 2024, p. 238). This approximation assumes
+2021, p. 11; Sutherland et al. 2024, p. 238). This approximation assumes
 waves in equilibrium with the local wind and does not represent remote swell
 or fetch-limited seas (Onink et al. 2019, Sect. 3.4, found the largest errors
 in `30–60°` and near the poles). It has no depth scale and is refused in 3-D

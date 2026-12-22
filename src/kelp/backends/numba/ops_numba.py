@@ -244,6 +244,13 @@ def _ol_floor(x):
     return impl
 
 
+@_overload("rint")
+def _ol_rint(x):
+    def impl(x):
+        return np.rint(np.float64(x))
+    return impl
+
+
 @_overload("minimum")
 def _ol_minimum(a, b):
     def impl(a, b):

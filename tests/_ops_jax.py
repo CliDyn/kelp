@@ -85,7 +85,7 @@ JAX_OPS = types.SimpleNamespace(
     tan=jnp.tan, asin=jnp.arcsin, acos=jnp.arccos, atan2=jnp.arctan2,
     tanh=jnp.tanh, erfc=_erfc, floor=jnp.floor, minimum=jnp.minimum,
     maximum=jnp.maximum, clip=_clip, isfinite=jnp.isfinite,
-    fori_loop=lax.fori_loop, comp_code=comp_code, rng_hash=rng_hash,
+    fori_loop=lax.fori_loop, rint=jnp.rint, comp_code=comp_code, rng_hash=rng_hash,
     rng_uniform01=rng_uniform01, rng_uniform_pair=rng_uniform_pair,
     rng_normal=rng_normal,
 )

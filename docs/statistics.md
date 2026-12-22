@@ -1056,6 +1056,19 @@ particle's mass or individual count changes during the run — such as
   `property` or `max` — and sum `particles` in the merged record (§8).
   `compare_statistics` (§9) compares `property` alongside `quantum` and
   `units`, and ignores `max`.
+- **Weighted oil mass budgets (`modules.oil`).** Setting `statistics.weights:
+  {property: oil_mass, quantum: q, max: M, units: kg}` beside `modules.oil`
+  and a weighted `budget` item (§6.9) closes the oil mass budget exactly in
+  integer quanta at every sampled step end because `budget` includes the
+  `surfaced` status bin alongside `not_released`, `alive`, `beached`,
+  `outside` (and `expired` when `time.max_age_days` is set). The oil module's
+  preflight requires `quantum` and `max` to match `oil`'s effective
+  `mass_quantum_kg` and `mass_max_kg` (`kelp info` prints both) and requires
+  `units: kg`. Because the store does not record the setup total `M_tot` for
+  dynamic weights, compute `M_tot` in quanta from the seed weight column
+  (`n_pulses * sum(rint(w / q))`) or from `P * rint(particle_mass_kg / q)`:
+  evaporated mass in a window with `S` sampled step ends is then
+  `M_tot * q - sum_status(weight / S)` (`oil.md` §3).
 
 ### 6.3 Endpoint samples, quantities and row properties
 

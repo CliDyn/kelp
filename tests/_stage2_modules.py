@@ -9,7 +9,7 @@ without a field: it writes the record-scope integer properties
 - ``i8_val`` (``int8``): ``-3``;
 - ``i32_val`` (``int32``): ``123456 + g``;
 
-and declares ``i64_big`` (``int64``, record scope, initial ``2**53 + 1``),
+and declares ``i64_big`` (``int64``, record scope, initial ``2**53 - 1``),
 which no kernel writes.  Setting ``i64`` (default true) leaves the latter
 out when false.
 
@@ -82,7 +82,7 @@ class PhaseModule:
                PropertySpec("i8_val", "int8", initial=0),
                PropertySpec("i32_val", "int32", initial=0)]
         if self.settings["i64"]:
-            out.append(PropertySpec("i64_big", "int64", initial=2 ** 53 + 1))
+            out.append(PropertySpec("i64_big", "int64", initial=2 ** 53 - 1))
         return tuple(out)
 
     def required_fields(self):

@@ -1,6 +1,6 @@
 ---
 name: kelp-config
-description: Use when a KELP YAML run configuration is written, edited, reviewed or debugged — mesh and velocity files, variable names, 2-D or 3-D, backward tracking, diffusion, beaching, sampling, the time window, release dates or a maximum age, the in-run statistics section, physics modules (buoyancy for settling or rising particles, dvm for diel vertical migration, sea_ice for pure or two-state sea-ice drift, windage for 10-m wind drag, stokes for wave-induced Stokes drift, bgc_traits for decaying super-individual weights), auxiliary forcing streams, resumed runs — or when KELP opened the wrong file or variable, ignored a key, or failed at startup on a config value, even if the user never says config.
+description: Use when a KELP YAML run configuration is written, edited, reviewed or debugged — mesh and velocity files, variable names, 2-D or 3-D, backward tracking, diffusion, beaching, sampling, the time window, release dates or a maximum age, the in-run statistics section, physics modules (buoyancy for settling or rising particles, dvm for diel vertical migration, sea_ice for pure or two-state sea-ice drift, windage for 10-m wind drag, stokes for wave-induced Stokes drift, oil for oil slick drift, evaporation, wave entrainment, and oil-record weathering, bgc_traits for decaying super-individual weights), auxiliary forcing streams, resumed runs — or when KELP opened the wrong file or variable, ignored a key, or failed at startup on a config value, even if the user never says config.
 ---
 
 # Writing a KELP run config
@@ -256,7 +256,7 @@ data:
   # HEALPix: ncinput = u's store; ncinput_v / ncinput_w = the ONE store holding v / w (same time axis and cells; a list is refused)
   # ncinput_w: path/to/w.zarr              # HEALPix 3-D: e.g. utils/reconstruct_w_healpix.py output for a store without w
   # ncinput_scalars: path/to/ts.zarr       # HEALPix only: store(s) searched for sample_vars, beaching.dry_mask_var, statistics.variables, and module primary scalars
-  inicloud:   particles.dat                # lon lat [depth] [release_sec] [weight] [cluster] [extra >= 7 for modules]   (weight: static statistics.weights, or optional start weight for modules.bgc_traits; cluster: statistics.pairs; extra: e.g. modules.buoyancy / modules.windage seed_column)
+  inicloud:   particles.dat                # lon lat [depth] [release_sec] [weight] [cluster] [extra >= 7 for modules]   (weight: static statistics.weights, or optional start weight for modules.bgc_traits / modules.oil; cluster: statistics.pairs; extra: e.g. modules.buoyancy / modules.windage seed_column)
   output_path: trajectories.zarr           # .zarr or .nc; empty = in-memory
   time_averaging: mean    # ALWAYS set: mean (averages stamped at the window END) / instant (snapshots) — stamps at the window START: time_stamp: start + time_window: calendar_day instead; fesom14: leave unset (refused)
   # aux_streams: ...      # optional auxiliary forcing streams (cf_latlon / fesom2 / healpix) for physics modules; docs/aux_streams.md
@@ -387,7 +387,7 @@ statistics:
 
 An optional `modules:` section configures physics modules; unlike the five core
 sections it refuses unknown module names, unknown keys, and invalid values at
-load. This version ships six built-in modules: two for 3-D runs
+load. This version ships seven built-in modules: two for 3-D runs
 (`mode.Fdrift3D: true` on FESOM2, FESOM 1.4, HEALPix z-levels, or — for
 prescribed-speed `buoyancy` and `dvm` — FESOM-C sigma; refused in 2-D, with
 `rk45`, and with NEMO C-grid 3-D; settling-law `buoyancy` with `law:` requires
@@ -403,7 +403,13 @@ modules for 2-D or 3-D z-level runs on FESOM2 or HEALPix dual meshes
 (`velocity_add` scope, `docs/aux_streams.md` §9) — **`windage`** (10-m wind
 drag) and **`stokes`** (wave-induced Stokes drift), which read
 `data.aux_streams` and may run together or alongside `buoyancy`, `dvm`, and
-`sea_ice` (`mode: two_state`; refused with `mode: pure`) — and **`bgc_traits`**
+`sea_ice` (`mode: two_state`; refused with `mode: pure`) — **`oil`** (surface
+oil slicks with evaporation, integer-quanta mass budgets, slick wind drag,
+optional per-stage sea-ice drift ramp, 3-D breaking-wave entrainment and
+droplet rise, and optional `adios_db`-schema oil-record weathering and
+emulsification; combines with `stokes` (`source: waves`) and `bgc_traits`,
+refuses `buoyancy`, `dvm`, `windage`, `sea_ice`, and `stokes` with
+`wind_fraction`) — and **`bgc_traits`**
 (super-individual weight `bgc_n` decaying exponentially by mortality, in 2-D or
 3-D, combining with any of the other modules and pairing with dynamic
 `statistics.weights`).
@@ -486,6 +492,22 @@ modules:
   #   on_missing: zero            # zero (+0.0, counted in stokes_missing_steps) | fail (waves)
   #   # wind_fraction: 0.015      # c_s in (0, 0.03] (required with source: wind_fraction)
   #   max_forcing_interval_h: 6.0 # longest accepted wave/wind record interval, hours
+  # oil:                          # 2-D or 3-D z-level (fesom2 or healpix dual); surface release only (z = 0)
+  #   # record: path/to/oil_record.json   # adios_db JSON record (not bundled; replaces rho_kgm3, mu_pas, sigma_ow)
+  #   rho_kgm3: 880.0             # (600, 1100) kg m-3 (required without record)
+  #   mu_pas: 0.05                # > 0 Pa s (required without record)
+  #   sigma_ow: 0.022             # (0.001, 0.1) N m-1 (required without record)
+  #   temp_var: temp              # required: run's own temperature (K or degC units)
+  #   salt_var: salt              # required: run's own salinity
+  #   evaporation: fingas_log     # fingas_log | medslik | none
+  #   pct_d: 15.0                 # %, required for fingas_log without record; overrides record
+  #   f_max: 0.6                  # (0, 1], required unless evaporation: none
+  #   atmos_stream: atmos         # u10, v10 (m s-1)
+  #   waves_stream: waves         # hs (m), <period_kind> (s; default tp)
+  #   ice_stream: ice             # optional fesom2/healpix stream (conc, u, v) when ice_ramp: true
+  #   ice_ramp: false             # true enables per-stage alpha = clip((A - 0.3) / 0.5, 0, 1) on slicks
+  #   mass_max_kg: 2.0            # required with seed weight column; default particle_mass_kg (1.0)
+  #   dt_vert_s: 60.0             # droplet rise vertical sub-step, s
   # bgc_traits:                   # 2-D or 3-D: super-individual weight bgc_n decaying by mortality
   #   m0_median: 1.1574e-6        # s-1 (or m0, or rate_var / rate_stream with rate_units: s-1 | d-1)
   #   m0_sigma_ln: 0.5            # paired with m0_median (optional seed)
@@ -648,6 +670,28 @@ modules:
   `statistics.weights: {property: bgc_n, quantum, max, units}`. Template:
   `examples/config_bgc_traits.yaml`. Full guide: `docs/bgc_traits.md`,
   `docs/configuration.md` §8.6.
+- **Key rules (`oil`):** 2-D or 3-D z-level (`mode.uv_vertical: layer`) on
+  `fesom2` or `healpix` (`dual`), `euler`/`rk2`/`rk4`, linear time
+  reconstruction, diffusion off or `split`/`split_rk` (`combined` refused),
+  `time.on_exhausted: stop`. Refused on `fesomc`, `fesom14`, `nemo`, HEALPix
+  `pixel`, `rk45`, and `pchip`, and in 2-D with `vertical: true`, `sigma_layer`
+  not null/0, or `sigma_mean: true`. Every seed row must have depth `0`;
+  `vertical: true` needs `z_levels[0] == 0`; beaching with `enabled: true`
+  requires `resuspension: never`; backward runs require `vertical: false`
+  (weathering frozen). Provide either `rho_kgm3`/`mu_pas`/`sigma_ow` or an
+  `adios_db`-schema JSON `record:` file (not bundled; user downloads from the
+  NOAA ADIOS Oil Database and checks its licence; relative paths resolve
+  against the config folder). Always set `temp_var` (kelvin/Celsius `units`
+  required) and `salt_var`, plus `f_max` unless `evaporation: none`. Default
+  `windage` is `0.02` with `stokes` (`source: waves`), `0.03` without; an
+  explicit `windage` beside `stokes` requires `stokes_attribution`. Refused
+  with `buoyancy`, `dvm`, `windage`, `sea_ice`, and `stokes` (`source:
+  wind_fraction`). With `statistics.weights.property: oil_mass`, `quantum` and
+  `max` must equal `oil`'s effective `mass_quantum_kg` and `mass_max_kg`
+  (`kelp info` prints both) and `units` must be `kg`. For 3-D entrainment, keep
+  `numerics.dt <= 0.03 * tau` at peak winds to limit the outer-step slick
+  residence bias. Template: `examples/config_oil_3d.yaml`. Full guide:
+  `docs/oil.md`, `docs/configuration.md` §8.7.
 
 ## Beaching on a coastal mesh
 

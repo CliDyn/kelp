@@ -37,7 +37,8 @@ import numbers
 from typing import Any, Callable, Tuple
 
 MATH_NAMES = ("select", "abs", "sqrt", "cbrt", "exp", "log", "log10", "pow", "sin", "cos", "tan", "asin",
-              "acos", "atan2", "tanh", "erfc", "floor", "minimum", "maximum", "clip", "isfinite", "fori_loop")
+              "acos", "atan2", "tanh", "erfc", "floor", "minimum", "maximum", "clip", "isfinite", "fori_loop",
+              "rint")
 RNG_NAMES = ("comp_code", "rng_hash", "rng_uniform01", "rng_uniform_pair", "rng_normal")
 KERNEL_NAMES = MATH_NAMES + RNG_NAMES            # what a kernel may call as ops.<name>
 __all__ = [*KERNEL_NAMES, "MATH_NAMES", "RNG_NAMES", "KERNEL_NAMES"]
@@ -143,6 +144,16 @@ def floor(x):
     if x == 0.0 or not math.isfinite(x):
         return float(x)
     return float(math.floor(x))
+
+
+def rint(x):
+    """The integral value nearest to ``x``, as a float; a tie goes to the even one.
+
+    The sign of ``x`` is kept on a zero result (``rint(-0.4)`` and
+    ``rint(-0.0)`` are ``-0.0``), and infinities and NaN pass through."""
+    if x == 0.0 or not math.isfinite(x):
+        return float(x)
+    return math.copysign(float(round(x)), x)
 
 
 def minimum(a, b):

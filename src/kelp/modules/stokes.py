@@ -32,7 +32,7 @@ auxiliary stream (``data.aux_streams``):
   1``: the run reads the Stokes vector alone (no wave height, no period).
 - ``source: wind_fraction`` (2-D runs only): ``Δu_s = time_dir · c_s · U10``
   along the 10-m wind (roles ``u10``, ``v10``), a rough estimate for waves in
-  equilibrium with the local wind (Durgadoo et al. 2019, p. 11; Sutherland et
+  equilibrium with the local wind (Durgadoo et al. 2021, p. 11; Sutherland et
   al. 2024, p. 238).
 
 Configuration (``modules.stokes``)::
@@ -256,7 +256,7 @@ def stokes_surface_fail(time_dir, ust0, vst0, ust0_ok, vst0_ok):
 
 
 def stokes_wind_fraction(time_dir, u10, v10, u10_ok, v10_ok, c_s):
-    """The surface Stokes drift as a fraction of the 10-m wind (Durgadoo et al. 2019, p. 11;
+    """The surface Stokes drift as a fraction of the 10-m wind (Durgadoo et al. 2021, p. 11;
     Sutherland et al. 2024, p. 238): ``du = time_dir·c_s·u10``; a missing wind fails."""
     ok = (u10_ok != 0) & (v10_ok != 0)
     return (time_dir * c_s * u10, time_dir * c_s * v10, ops.select(ok, 0, 1))

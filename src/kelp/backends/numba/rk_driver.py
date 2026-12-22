@@ -51,7 +51,10 @@ the unfused functions by their ``w_hold``).  After the last stage, a slot
 with an all-masked stage and no failed stage is held at the step start
 (position, depth, anchor, status; the arrival check skipped) and
 ``lock.all_masked`` is 1 there.  The unfused functions run the lock in
-their ``stage_hook`` and the hold in their ``final_hook``.
+their ``stage_hook`` and the hold in their ``final_hook``.  A lock of kind
+``field`` (``terms.lock.field``) is formed and applied inside
+``terms.stage`` on every path: none of the passes above runs for it (no
+separate lock pass, no ``w_hold``, no hold; ``lock.all_masked`` stays 0).
 
 **Refused**: the families of
 :data:`kelp.numerics.integrators.REFUSED_FAMILIES` (``ValueError`` naming
@@ -558,7 +561,7 @@ def _run_twin(family, state, vel, mesh, dt, time_dir, layer, terms, alive, block
     node_depths = np.asarray(mesh.depth, dtype=np.float64) if three_d else _NO_ARRAY
     if rk2_3d:
         exact = bool((mesh.metadata or {}).get("exact_nearest", False))
-    lock = getattr(terms, "lock", None)
+    lock = _lock_of(terms)
     for sl in _blocks(state.n_particles, block):
         n = sl.stop - sl.start
         al = np.ascontiguousarray(alive[sl])
@@ -660,7 +663,10 @@ def _fresh_outs(state, lock=None):
 
 
 def _lock_of(terms):
-    return getattr(terms, "lock", None)
+    """The lock of the lock pass and the hold: ``terms.lock``, None without one and for a
+    lock of kind ``field``, which ``terms.stage`` applies itself."""
+    lock = getattr(terms, "lock", None)
+    return None if getattr(lock, "field", None) is not None else lock
 
 
 def _set_all_masked(terms, outs):
@@ -937,7 +943,7 @@ def generic_step(family: str, state, vel, mesh, dt: float, time_dir: float, laye
     if block < 1:
         raise ValueError(f"block must be >= 1, got {block}")
     kind = _kind_of_terms(terms)
-    lock = _lock_of(terms)
+    lock = getattr(terms, "lock", None)
     if lock is not None:
         if lock.alpha.shape[0] != state.n_particles:
             raise ValueError(f"the velocity lock has {lock.alpha.shape[0]} particles, the "

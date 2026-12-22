@@ -166,8 +166,9 @@ class ColumnPlan:
         kernels in module order); None without a ``post_resolve`` kernel.
     lock : tuple or None
         ``(source, fingerprint, layout, kernels)`` of the ``velocity_lock``
-        driver (the one lock kernel of the run, kind ``state``); None without
-        a ``velocity_lock`` kernel.
+        driver (the one lock kernel of the run, of kind ``state`` or
+        ``field``, each with its own template); None without a
+        ``velocity_lock`` kernel.
     """
     active: bool
     runs: bool
@@ -385,7 +386,8 @@ def preflight_clock(*, temporal_interp: bool, sim_time_start: Optional[float], s
 
 def build_context(config, mesh, *, dt, time_dir, integrator, time_units, calendar, t_first,
                   t_last, n_particles, particle_offset, release_step, seed_path,
-                  first_record, stream_fields=None, primary_units=None) -> PreflightContext:
+                  first_record, stream_fields=None, primary_units=None,
+                  release_z=None) -> PreflightContext:
     """The :class:`kelp.api.PreflightContext` of a run, from the values its caller has.
 
     Parameters
@@ -412,6 +414,11 @@ def build_context(config, mesh, *, dt, time_dir, integrator, time_units, calenda
     primary_units : mapping or None
         ``{source_var: units}`` of the scalars of the run's own output the
         modules read (:func:`primary_units`); None: empty.
+    release_z : float array (P,) or None
+        The release depth of each particle (the ``z`` of
+        :func:`kelp.core.release.build_release_state`).  None: read here from
+        the seed file and repeated ``time.n_pulses`` times.  Ignored without a
+        seed file.
 
     The context's ``modules`` is empty here; :func:`preflight_modules` fills
     it with the canonical configs of the resolved modules before a module
@@ -429,6 +436,15 @@ def build_context(config, mesh, *, dt, time_dir, integrator, time_units, calenda
     n_pulses = int(getattr(getattr(config, "time", None), "n_pulses", 1) or 1)
     if release_step is None:
         release_step = np.zeros(n_particles, dtype=np.int64)
+    if not has_seeds:
+        release_z = np.zeros(0)
+    elif release_z is None:
+        from ..core.release import read_seeds_with_release
+        release_z = np.tile(read_seeds_with_release(str(seed_path))[2], n_pulses)
+    stat_weights = getattr(getattr(config, "statistics", None), "weights", None)
+    if stat_weights is not None:
+        stat_weights = MappingProxyType({key: getattr(stat_weights, key, None)
+                                         for key in ("property", "quantum", "max", "units")})
     sigma_mesh = getattr(mesh, "vertical_coord", "zlevel") == "sigma"
     z_levels = None if sigma_mesh else np.asarray(mesh.z_levels, dtype=np.float64)
     depth = np.asarray(mesh.depth, dtype=np.float64)
@@ -479,7 +495,8 @@ def build_context(config, mesh, *, dt, time_dir, integrator, time_units, calenda
         diffusion_seed=int(diffusion.seed), _seed_column=seed_column, _first_record=record,
         _dz_min=layer, stream_fields=dict(stream_fields or {}),
         _seed_weights=seed_weights, _primary_units=dict(primary_units or {}),
-        ts_convention=str(config.data.ts_convention))
+        ts_convention=str(config.data.ts_convention),
+        release_z=np.asarray(release_z, dtype=np.float64), _statistics_weights=stat_weights)
 
 
 def primary_units(resolved: Optional[ResolvedModules], ds) -> Dict[str, Optional[str]]:
@@ -674,7 +691,8 @@ def _render(kernels, hook: str, kind: str, properties=()):
               "add": hook_drivers.render_add_driver,
               "update": hook_drivers.render_update_driver,
               "resolve": hook_drivers.render_resolve_driver,
-              "lock": hook_drivers.render_lock_driver}[kind]
+              "lock": hook_drivers.render_lock_driver,
+              "field_lock": hook_drivers.render_field_lock_driver}[kind]
     source = render(kernels, layout)
     walked = walk_for_driver([k.spec.function for k in kernels], hook_drivers.TEMPLATE_ROOTS[kind])
     return source, fingerprint_from_walk(source, walked), layout, tuple(kernels)
@@ -1003,7 +1021,8 @@ def preflight_modules(resolved: Optional[ResolvedModules], context: PreflightCon
     # the velocity_lock driver: the run's one lock kernel
     lock = None
     if any(spec.hook == _LOCK for m in resolved.modules for spec in m.kernels):
-        lock = _render(_bound(resolved, _LOCK), _LOCK, "lock")
+        lock = _render(_bound(resolved, _LOCK), _LOCK,
+                       "field_lock" if resolved.field_lock else "lock")
 
     plan = ColumnPlan(
         active=active, runs=runs, kick=kick, n_sub=int(n_sub), dt_sub=float(dt_sub),

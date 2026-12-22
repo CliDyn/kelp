@@ -109,6 +109,21 @@ PAIR_RULES: Tuple[PairRule, ...] = (
     PairRule("lock_combined", WriterSel("velocity.lock"), FactSel("composition", ("combined",)),
              "the combined composition adds the diffusion kick inside the Euler step, where a "
              "velocity lock cannot scale it"),
+    PairRule("oil_buoyancy", ModuleSel("oil"), ModuleSel("buoyancy"),
+             "oil and buoyancy move the same particles vertically by different rules; a run "
+             "carries one particle type"),
+    PairRule("oil_dvm", ModuleSel("oil"), ModuleSel("dvm"),
+             "oil and dvm move the same particles vertically by different rules; a run carries "
+             "one particle type"),
+    PairRule("oil_windage", ModuleSel("oil"), ModuleSel("windage"),
+             "the oil module carries its own wind drag on the slick; use oil.windage instead of "
+             "the windage module"),
+    PairRule("oil_sea_ice", ModuleSel("oil"), ModuleSel("sea_ice"),
+             "sea ice as particles and oil in ice are different particle types; oil in ice uses "
+             "oil.ice_ramp with an ice stream"),
+    PairRule("oil_combined", ModuleSel("oil"), FactSel("composition", ("combined",)),
+             "the combined composition adds the diffusion kick inside the Euler step, where the "
+             "slick's wind and ice terms cannot act"),
     PairRule("masked_primary_add", PrimaryMaskSel(), WriterSel("velocity.add"),
              MASKED_PRIMARY_ADD_REASON),
     PairRule("masked_primary_lock", PrimaryMaskSel(), WriterSel("velocity.lock"),

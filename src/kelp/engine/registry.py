@@ -25,8 +25,11 @@ surface and the bed, default both ``CLAMP_ALIVE``), ``proposals()`` (the
 backward run, default none), ``initial_pairs()`` (the ``(status, reason)``
 pairs its ``init_particles`` kernel may give a particle at release, default
 none), ``capability_name()`` (the name the capability matrix matches,
-default the module's name) and ``reads_ts_convention()`` (whether the module
-depends on ``data.ts_convention``, default no); the boundaries, the proposals and the initial
+default the module's name), ``reads_ts_convention()`` (whether the module
+depends on ``data.ts_convention``, default no), ``refuses_resuspension()`` (a reason to
+refuse the resuspension of beached particles, default None; checked by
+:func:`resolve_config`) and ``backward_refusal()`` (the text of the refusal of
+a backward run, default None: the registry's own texts); the boundaries, the proposals and the initial
 pairs are checked against the module's resources (``boundary.surface``,
 ``boundary.bottom``, ``status.proposal``, ``status.initial``) and decide the
 declared codes.
@@ -45,6 +48,7 @@ import numbers
 import re
 import warnings
 from dataclasses import dataclass
+from pathlib import Path
 from types import MappingProxyType
 from typing import (Any, Callable, Dict, FrozenSet, List, Mapping, Optional, Sequence,
                     Tuple)
@@ -71,8 +75,8 @@ __all__ = ["BOTTOM_OUTCOMES", "BUILTIN_MODULES", "DRIVEN_HOOKS", "ID_LIMIT", "Ic
            "POST_STEP_OUTPUTS", "PROPOSABLE", "REASON_INPUTS", "ResolvedModule", "ResolvedModules",
            "SURFACE_OUTCOMES", "StreamField", "VELOCITY_ADD_OUTPUTS", "VELOCITY_WRITER_HOOKS",
            "column_active", "column_active_config", "info_lines", "known_modules",
-           "reads_ts_convention_config", "register_module",
-           "resolve_config", "resolve_modules", "velocity_terms_line"]
+           "reads_ts_convention_config", "register_module", "resolve_config",
+           "resolve_module_paths", "resolve_modules", "velocity_terms_line"]
 
 #: name -> "package.module:Class" of every built-in module, imported on first use
 BUILTIN_MODULES: Mapping[str, str] = MappingProxyType({
@@ -82,6 +86,7 @@ BUILTIN_MODULES: Mapping[str, str] = MappingProxyType({
     "windage": "kelp.modules.windage:Windage",
     "stokes": "kelp.modules.stokes:Stokes",
     "bgc_traits": "kelp.modules.bgc_traits:BgcTraits",
+    "oil": "kelp.modules.oil:Oil",
 })
 #: the hooks this version of KELP drives (their inputs: kelp.api.HOOK_INPUTS)
 DRIVEN_HOOKS: FrozenSet[str] = frozenset({"init_particles", "vertical_velocity", "post_step",
@@ -91,9 +96,14 @@ DRIVEN_HOOKS: FrozenSet[str] = frozenset({"init_particles", "vertical_velocity",
 VELOCITY_WRITER_HOOKS: Tuple[str, ...] = ("velocity_add", "velocity_lock")
 #: the outputs a velocity_lock kernel of kind "state" may have
 LOCK_OUTPUTS: Tuple[Tuple[str, ...], ...] = (("alpha",), ("alpha", "kh_scale"))
-#: the kinds of a velocity lock this version accepts, and the kinds that arrive later
-_LOCK_KINDS: Tuple[str, ...] = ("state",)
-_LATER_LOCK_KINDS: Tuple[str, ...] = ("field",)
+#: the kinds of a velocity lock
+_LOCK_KINDS: Tuple[str, ...] = ("state", "field")
+#: the velocity_lock inputs of a stage: read only by a kernel of kind "field"
+_FIELD_LOCK_INPUTS: Tuple[str, ...] = ("stage", "c_stage", "lon", "lat", "z", "lock_conc",
+                                       "lock_conc_ok", "lock_uv_ok")
+#: the statuses a velocity_lock kernel of kind "field" may run on (the particles the
+#: integrator moves)
+_FIELD_LOCK_STATUSES: Tuple[str, ...] = ("ALIVE", "SURFACED")
 #: the hooks a module has at most one kernel of
 _ONE_PER_MODULE: Tuple[str, ...] = ("update_state", "velocity_add", "velocity_lock",
                                     "post_resolve")
@@ -104,7 +114,7 @@ _ICE_HOOKS: Tuple[str, ...] = ("post_step", "post_resolve")
 #: the statuses an init_particles kernel may give a particle (status.initial)
 _INITIAL_STATUSES: Tuple[int, ...] = (int(ParticleStatus.ALIVE), int(ParticleStatus.SURFACED))
 #: the outputs of an init_particles kernel that sets the initial state (then, optionally, one
-#: float64 property)
+#: float64 or int64 property)
 _INITIAL_OUTPUTS: Tuple[str, ...] = ("status", "reason")
 #: the outputs a velocity_add kernel may have
 VELOCITY_ADD_OUTPUTS: Tuple[Tuple[str, ...], ...] = (("du", "dv"), ("du", "dv", "fail"))
@@ -132,9 +142,12 @@ _MESH_STREAM_READERS: Tuple[str, ...] = ("fesom2", "healpix")
 #: the fixed head of the outputs of a post_step kernel: a status proposal and, optionally, its
 #: depth; the writes (properties of the kernel's module and mask.<name> outputs) follow the head
 POST_STEP_OUTPUTS: Tuple[Tuple[str, ...], ...] = (("status", "reason", "z"), ("status", "reason"))
-#: the dtypes of a property a kernel reads (each exactly representable in float64, the type the
-#: driver passes) and of a property a post_step kernel writes
-_KERNEL_DTYPES: Tuple[str, ...] = ("float64", "float32", "int32", "int8", "uint8")
+#: the dtypes of a property a kernel reads (as float64: each is exact in it, int64 within
+#: +-2**53, checked at the start) and of a property a post_step, update_state or post_resolve
+#: kernel writes (int64 through the driver's guarded cast)
+_KERNEL_DTYPES: Tuple[str, ...] = ("float64", "float32", "int32", "int8", "uint8", "int64")
+#: the dtypes of a property an init_particles kernel writes
+_INIT_DTYPES: Tuple[str, ...] = ("float64", "int64")
 #: a write-mask output of a post_step kernel
 _MASK_PREFIX = "mask."
 _MASK = re.compile(r"mask\.[a-z][a-z0-9_]*\Z")
@@ -179,6 +192,8 @@ OPTIONAL_METHODS: Mapping[str, Callable[[Any], Any]] = MappingProxyType({
     "initial_pairs": lambda m: (),
     "capability_name": lambda m: type(m).name,
     "reads_ts_convention": lambda m: False,
+    "refuses_resuspension": lambda m: None,
+    "backward_refusal": lambda m: None,
 })
 #: the outcomes accepted at the sea surface and at the bed
 SURFACE_OUTCOMES: Tuple[Outcome, ...] = (Outcome.CLAMP_ALIVE, Outcome.TO_SURFACED,
@@ -450,6 +465,8 @@ class ResolvedModules:
     # among stream_fields), and their distinct source_var names, first appearance first
     primary_fields: Tuple[PrimaryField, ...] = ()
     primary_scalars: Tuple[str, ...] = ()
+    # the velocity_lock kernel is of kind "field" (evaluated at every integrator stage)
+    field_lock: bool = False
 
     @property
     def property_modules(self) -> Dict[str, str]:
@@ -519,7 +536,7 @@ def _apply_for_run(name: str, cls: type, inst, config: Mapping[str, Any], facts:
     if getattr(cls, "for_run", None) is None:
         return inst
     shape = RunShape(vertical=facts.vertical, sigma_layer=facts.sigma_layer,
-                     sigma_mean=facts.sigma_mean)
+                     sigma_mean=facts.sigma_mean, uv_vertical=facts.uv_vertical)
     try:
         result = inst.for_run(shape)
     except ValueError as exc:
@@ -758,10 +775,10 @@ def _is_hook_input(x, hook: str) -> bool:
 def _property_input_refusal(spec: PropertySpec, hook: Optional[str] = None,
                             own: bool = False) -> Optional[str]:
     """Why the property ``spec`` is not an input of a kernel of ``hook`` (None: it is one): its
-    dtype is not one of :data:`_KERNEL_DTYPES` (``int64`` is not exactly representable in the
-    float64 the driver passes), its initial value is NaN (the driver owns NaN: a kernel
-    computes finite values, and such a property is written under a write mask), or it is
-    ``restart=False``.  A ``restart=False`` property not written to the output
+    dtype is not one of :data:`_KERNEL_DTYPES` (an ``int64`` value is exact in the float64 the
+    driver passes within ``2**53``, which the start of a run and every write check), its initial
+    value is NaN (the driver owns NaN: a kernel computes finite values, and such a property is
+    written under a write mask), or it is ``restart=False``.  A ``restart=False`` property not written to the output
     (``to_write=False``) is an input of its own module's (``own``) ``post_resolve`` kernel;
     any other reader of such a property, and a ``post_resolve`` reader of one that is written,
     is refused with :data:`RESTART_FREE_RULE`."""
@@ -907,8 +924,16 @@ def _field_input(x) -> Optional[Tuple[str, str]]:
 
 def _check_statuses(where: str, kernel: KernelSpec) -> None:
     """``kernel.statuses``: a non-empty tuple of :data:`_STATUS_NAMES`, each once, on a kernel of
-    :data:`_STATUS_HOOKS`; the default ``("ALIVE",)`` elsewhere.  Refuses (ValueError)."""
+    :data:`_STATUS_HOOKS`; of :data:`_FIELD_LOCK_STATUSES` on a ``velocity_lock`` kernel of kind
+    ``"field"``; the default ``("ALIVE",)`` elsewhere.  Refuses (ValueError)."""
     st = kernel.statuses
+    if kernel.hook == "velocity_lock" and kernel.vel_lock_kind == "field":
+        if not (isinstance(st, (tuple, list)) and len(st) > 0
+                and all(entry in _FIELD_LOCK_STATUSES for entry in st)
+                and len(set(st)) == len(st)):
+            raise ValueError(f"{where}: statuses {st!r}; valid: a non-empty set of "
+                             f"{', '.join(_FIELD_LOCK_STATUSES)} for vel_lock_kind field")
+        return
     valid = ", ".join(_STATUS_NAMES)
     if kernel.hook not in _STATUS_HOOKS:
         if not (isinstance(st, (tuple, list)) and tuple(st) == _DEFAULT_STATUSES):
@@ -948,17 +973,29 @@ def _ice_input_refusal(x: str, ice_source: Optional[IceSource]) -> Optional[str]
 
 def _check_lock_kernel(where: str, name: str, kernel: KernelSpec, writes: FrozenSet[str],
                        ice_source: Optional[IceSource]) -> None:
-    """A ``velocity_lock`` kernel of module ``name``: its kind (``"state"``; ``"field"`` arrives
-    later), its outputs (:data:`LOCK_OUTPUTS`), ``alpha`` exactly with ``velocity.lock`` and
-    ``kh_scale`` exactly with ``diffusion.kh_scale`` in the module's writes, and the run's ice
-    velocity.  Refuses (ValueError) naming the kernel, the output and the resource."""
+    """A ``velocity_lock`` kernel of module ``name``: its kind (:data:`_LOCK_KINDS`), its outputs
+    (:data:`LOCK_OUTPUTS` of kind ``"state"``, ``(alpha)`` of kind ``"field"``), ``alpha`` exactly
+    with ``velocity.lock`` and ``kh_scale`` exactly with ``diffusion.kh_scale`` in the module's
+    writes, and the run's ice velocity.  Refuses (ValueError) naming the kernel, the output and
+    the resource."""
     kind = kernel.vel_lock_kind
-    if kind in _LATER_LOCK_KINDS:
-        raise ValueError(f"{where}: a velocity lock of kind {kind} arrives in a later version of "
-                         "KELP")
     if not (isinstance(kind, str) and kind in _LOCK_KINDS):
         raise ValueError(f"{where}: vel_lock_kind: {kind!r}; valid: {', '.join(_LOCK_KINDS)}")
     outputs = tuple(kernel.outputs)
+    if kind == "field":
+        if "kh_scale" in outputs:
+            raise ValueError(f"{where}: a velocity lock of kind field has no kh_scale output in "
+                             "this version of KELP; a kh_scale that changes with position needs a "
+                             "drift term (Kh times its gradient) that KELP does not have; valid: "
+                             "no kh_scale output (horizontal diffusion unchanged), or "
+                             "vel_lock_kind state")
+        if outputs != ("alpha",):
+            raise ValueError(f"{where}: a velocity_lock kernel of kind field has the output "
+                             f"(alpha), got {outputs!r}")
+        if "diffusion.kh_scale" in writes:
+            raise ValueError(f"{where}: the module writes diffusion.kh_scale, which a velocity "
+                             "lock of kind field does not give; valid: no diffusion.kh_scale in "
+                             "resources().writes, or vel_lock_kind state")
     if outputs not in LOCK_OUTPUTS:
         raise ValueError(f"{where}: a velocity_lock kernel of kind state has the outputs (alpha) "
                          f"or (alpha, kh_scale), got {outputs!r}")
@@ -977,10 +1014,11 @@ def _check_lock_kernel(where: str, name: str, kernel: KernelSpec, writes: Frozen
 
 def _check_init_outputs(where: str, name: str, outputs: Tuple[str, ...], own: List[str],
                         writes: FrozenSet[str]) -> Tuple[str, ...]:
-    """The outputs of an ``init_particles`` kernel of module ``name``: exactly one float64
-    property of the module, or, in a module that writes ``status.initial``, ``(status, reason)``
-    or ``(status, reason, <float64 property>)``.  Returns the property outputs; refuses
-    (ValueError) naming the kernel and the rule."""
+    """The outputs of an ``init_particles`` kernel of module ``name``: exactly one float64 or
+    int64 property of the module (``own``), or, in a module that writes ``status.initial``,
+    ``(status, reason)`` or ``(status, reason, <property>)`` (that exactly one kernel of the
+    module does so is checked over its kernels, in :func:`_check_kernels`).  Returns the property
+    outputs; refuses (ValueError) naming the kernel and the rule."""
     initial = "status.initial" in writes
     if any(o in _INITIAL_OUTPUTS for o in outputs) and not initial:
         raise ValueError(f"{where}: the outputs status and reason need the resource "
@@ -990,16 +1028,16 @@ def _check_init_outputs(where: str, name: str, outputs: Tuple[str, ...], own: Li
         if len(props) > 1 or (props and props[0] not in own):
             raise ValueError(f"{where}: an init_particles kernel of a module that writes "
                              "status.initial has the outputs (status, reason) or (status, "
-                             f"reason, <float64 property of the module {name}>), got "
+                             f"reason, <float64 or int64 property of the module {name}>), got "
                              f"{tuple(outputs)!r}; valid: {_listed(own)}")
         return props
     if len(outputs) != 1:
         raise ValueError(f"{where}: an init_particles kernel has exactly one output, "
-                         f"got {len(outputs)}; valid: one float64 property of the "
-                         f"module {name}")
+                         f"got {len(outputs)}; valid: one float64 or int64 property of "
+                         f"the module {name}")
     if outputs[0] not in own:
-        raise ValueError(f"{where}: output {outputs[0]!r} is not a float64 property of the "
-                         f"module {name}; valid: {_listed(own)}")
+        raise ValueError(f"{where}: output {outputs[0]!r} is not a float64 or int64 property "
+                         f"of the module {name}; valid: {_listed(own)}")
     return tuple(outputs)
 
 
@@ -1033,13 +1071,30 @@ def _check_restart_free(name: str, specs, prop_writers) -> None:
                          f"{RESTART_FREE_RULE}")
 
 
+def _check_int64_writers(name: str, own_specs: Mapping[str, PropertySpec],
+                         prop_writers: Mapping[str, List[Tuple[str, str, bool]]]) -> None:
+    """One kernel per ``int64`` property and hook: the driver keeps one refused value per
+    particle and property, so it could not tell which of two kernels returned it."""
+    for prop, writers in prop_writers.items():
+        if own_specs[prop].dtype != "int64":
+            continue
+        first: Dict[str, str] = {}
+        for hook, fn, _masked in writers:
+            if hook in first:
+                raise ValueError(f"modules.{name}: two {hook} kernels write the int64 property "
+                                 f"{prop} ({first[hook]}, {fn}); valid: one kernel per int64 "
+                                 "property and hook")
+            first[hook] = fn
+
+
 def _check_kernels(names, parts, properties: Tuple[PropertySpec, ...],
                    ice_source: Optional[IceSource] = None,
                    facts: Optional[RunFacts] = None) -> None:
     """The inputs and outputs of the kernels of the driven hooks (the hooks of HOOK_INPUTS), per
     module in name order, per kernel in declaration order, against the properties of the whole
     run, the module's stream fields, the run's ice source and the run facts; then per module
-    the hook counts, the writers of ``velocity.add``, ``velocity.lock``,
+    the hook counts, the one initial-state kernel of a module that writes ``status.initial``, the
+    writers of ``velocity.add``, ``velocity.lock``,
     ``diffusion.kh_scale`` and ``status.initial``, the writers of its ``restart=False``
     properties and the readers of its field requirements.  Refuses (ValueError) naming the
     module, the kernel and the rule."""
@@ -1049,7 +1104,7 @@ def _check_kernels(names, parts, properties: Tuple[PropertySpec, ...],
     vertical = facts.vertical if facts is not None else "2d"
     two_d = facts is not None and facts.vertical == "2d"
     for name in names:
-        own = sorted(s.name for s in parts[name]["specs"] if s.dtype == "float64")
+        own = sorted(s.name for s in parts[name]["specs"] if s.dtype in _INIT_DTYPES)
         own_specs = {s.name: s for s in parts[name]["specs"]}
         writes = parts[name]["writes"]
         reqs = list(parts[name].get("requirements", ()))
@@ -1057,7 +1112,7 @@ def _check_kernels(names, parts, properties: Tuple[PropertySpec, ...],
         readable = sorted(set(roles["passive_step"]) | set(roles["active_stage"]))
         read: set = set()
         prop_writers: Dict[str, List[Tuple[str, str, bool]]] = {}
-        sets_initial = False
+        n_initial = 0       # the init_particles kernels that give the initial state
         for hook in _ONE_PER_MODULE:
             mine = [k for k in parts[name]["kernels"] if k.hook == hook]
             if len(mine) > 1:
@@ -1108,6 +1163,12 @@ def _check_kernels(names, parts, properties: Tuple[PropertySpec, ...],
                     raise ValueError(f"{where}: input {x!r} is not an input of the hook {hook}; "
                                      f"valid: {', '.join(HOOK_INPUTS[hook])}, a property of the "
                                      f"run, const.<name>{seed}")
+                if (hook == "velocity_lock" and kernel.vel_lock_kind == "state"
+                        and x in _FIELD_LOCK_INPUTS):
+                    valid = ", ".join(i for i in HOOK_INPUTS[hook] if i not in _FIELD_LOCK_INPUTS)
+                    raise ValueError(f"{where}: input {x} is read only by a velocity lock of kind "
+                                     f"field; valid: {valid}, the module's properties and "
+                                     "constants")
                 if hook in _ICE_HOOKS and x in _MASKED_INPUTS:
                     why = _ice_input_refusal(x, ice_source)
                     if why is not None:
@@ -1179,7 +1240,7 @@ def _check_kernels(names, parts, properties: Tuple[PropertySpec, ...],
             elif hook == "init_particles":
                 init_props = _check_init_outputs(where, name, outputs, own, writes)
                 if len(init_props) != len(outputs):
-                    sets_initial = True
+                    n_initial += 1
                 for out in init_props:
                     if out in init_writers:
                         other_module, other_fn = init_writers[out]
@@ -1202,10 +1263,11 @@ def _check_kernels(names, parts, properties: Tuple[PropertySpec, ...],
             raise ValueError(f"modules.{name}: writes velocity.add but has no velocity_add kernel; "
                              "valid: a velocity_add kernel, or no velocity.add in "
                              "resources().writes")
-        if "status.initial" in writes and not sets_initial:
-            raise ValueError(f"modules.{name}: writes status.initial but has no init_particles "
-                             "kernel with the outputs (status, reason); valid: such a kernel, or "
-                             "no status.initial in resources().writes")
+        if "status.initial" in writes and n_initial != 1:
+            raise ValueError(f"modules.{name}: a module that writes status.initial has exactly "
+                             "one init_particles kernel with the outputs (status, reason[, "
+                             f"property]); found {n_initial}")
+        _check_int64_writers(name, own_specs, prop_writers)
         _check_restart_free(name, parts[name]["specs"], prop_writers)
         for i, req in enumerate(reqs):
             if req.evaluator is None and i not in read:
@@ -1695,15 +1757,15 @@ def resolve_modules(raw: Mapping[str, Any], facts: RunFacts) -> Optional[Resolve
        and readers of every resource, the run order, the properties together,
        then the kernels of the driven hooks: every input a name of
        ``kelp.api.HOOK_INPUTS`` for its hook, a property of the run (any
-       module's) of the dtype float64, float32, int32, int8 or uint8 with a
-       finite initial value (``int64`` and a NaN initial value refused naming
-       the property), ``const.<identifier>`` or (init only)
+       module's) of a dtype of :data:`_KERNEL_DTYPES` with a finite initial
+       value (a NaN initial value refused naming the property), ``const.<identifier>`` or (init only)
        ``seed_column_<k>`` with ``k >= 7``; the ``post_step`` inputs
        ``ice_*`` and ``coastal`` (and of ``post_resolve``) only with the ice
        source they need (:func:`_ice_input_refusal`); an
-       ``init_particles`` kernel writes exactly one float64 property of its
-       own module (in a module that writes ``status.initial``: ``(status,
-       reason)`` and at most one such property), no property written by two;
+       ``init_particles`` kernel writes exactly one float64 or int64 property
+       of its own module; in a module that writes ``status.initial`` exactly
+       one such kernel gives ``(status, reason)`` and at most one such
+       property; no property is written by two;
        a ``velocity_lock`` kernel (:func:`_check_lock_kernel`) and a
        ``post_resolve`` kernel (properties and masks only), at most one of
        each per module; the writers and readers of ``restart=False``
@@ -1828,8 +1890,19 @@ def resolve_modules(raw: Mapping[str, Any], facts: RunFacts) -> Optional[Resolve
             if type(reads_ts) is not bool:
                 raise TypeError(f"modules.{name}: reads_ts_convention must return a bool, got "
                                 f"{_type_name(reads_ts)}")
-        # the backward rules: the outcome check first (its message names the side and the
-        # outcome to change), then the proposals, then the module's own policy
+        reason = optional.get("refuses_resuspension")
+        if reason is not None and not (isinstance(reason, str) and reason):
+            raise TypeError(f"modules.{name}: refuses_resuspension must return None or a "
+                            f"non-empty str, got {_type_name(reason)}")
+        why = optional.get("backward_refusal")
+        if why is not None and not (isinstance(why, str) and why):
+            raise TypeError(f"modules.{name}: backward_refusal must return None or a non-empty "
+                            f"str, got {_type_name(why)}")
+        # the backward rules: the module's own text where its policy refuses, then the outcome
+        # check (its message names the side and the outcome to change), then the proposals, then
+        # the policy of a module without a text
+        if why is not None and backward is BackwardPolicy.REFUSE and facts.time_dir < 0:
+            raise ValueError(f"modules.{name}: {why}")
         _check_backward_outcomes(name, bounds, facts)
         _check_backward_proposals(name, props, back_props, kernels, facts)
         if backward is BackwardPolicy.REFUSE and facts.time_dir < 0:
@@ -1923,6 +1996,8 @@ def resolve_modules(raw: Mapping[str, Any], facts: RunFacts) -> Optional[Resolve
         and any(k.hook == "update_state" for k in parts[n]["kernels"]))
     lock_writer = next((n for n in order
                         if any(k.hook == "velocity_lock" for k in parts[n]["kernels"])), None)
+    field_lock = any(k.hook == "velocity_lock" and k.vel_lock_kind == "field"
+                     for n in names for k in parts[n]["kernels"])
     initial = tuple(sorted({p for n in names for p in parts[n]["initial"]}))
     return ResolvedModules(modules=tuple(resolved), properties=properties, record=record,
                            attribute=attribute, facts=facts, declared=declared_set,
@@ -1932,20 +2007,62 @@ def resolve_modules(raw: Mapping[str, Any], facts: RunFacts) -> Optional[Resolve
                            ice_source=ice_source, lock_writer=lock_writer, initial=initial,
                            primary_fields=primary_fields,
                            primary_scalars=tuple(dict.fromkeys(f.source_var
-                                                               for f in primary_fields)))
+                                                               for f in primary_fields)),
+                           field_lock=field_lock)
 
 
 def resolve_config(config) -> Optional[ResolvedModules]:
     """The same three first steps on config.modules (None -> None; not a Mapping -> ValueError; empty ->
     None, run_facts is then not called), then resolve_modules(config.modules, run_facts(config)).
     First of all, auxiliary streams in a run without modules are refused
-    (``core.config.refuse_unread_streams``)."""
+    (``core.config.refuse_unread_streams``); last, beaching with resuspension when a module
+    refuses it (``refuses_resuspension()``)."""
     from ..core.config import refuse_unread_streams
     refuse_unread_streams(config)
     raw = config.modules
     if not _check_raw(raw):
         return None
-    return resolve_modules(raw, capabilities.run_facts(config))
+    resolved = resolve_modules(raw, capabilities.run_facts(config))
+    _check_resuspension(resolved, getattr(config.numerics, "beaching", None))
+    return resolved
+
+
+def _check_resuspension(resolved: ResolvedModules, beaching) -> None:
+    """Refuse (ValueError) beaching with resuspension in a run with a module whose
+    ``refuses_resuspension()`` gives a reason; a disabled beaching section is dormant."""
+    value = getattr(beaching, "resuspension", "never")
+    if not getattr(beaching, "enabled", False) or value == "never":
+        return
+    for m in resolved.modules:
+        reason = m.optional.get("refuses_resuspension")
+        if reason is not None:
+            raise ValueError(f"modules.{m.name}: numerics.beaching.resuspension: {value} is "
+                             f"refused with this module: {reason}; valid: never")
+
+
+def resolve_module_paths(raw, config_dir: Path) -> None:
+    """Resolve the path settings of the modules in place: in ``raw`` (``config.modules``),
+    each key a module's class lists in ``PATH_KEYS`` with a non-empty text gets ``~``
+    expanded and, when relative, is taken from ``config_dir``.
+
+    Everything else stays as it is for :func:`resolve_modules` or the module to refuse: a
+    ``raw`` that is not a mapping, an unknown module, settings that are not a mapping, a
+    value that is not a text."""
+    if not isinstance(raw, Mapping):
+        return
+    known = known_modules()
+    for name in list(raw):
+        section = raw[name]
+        if name not in known or not isinstance(section, Mapping):
+            continue
+        for key in getattr(_module_class(name), "PATH_KEYS", ()):
+            value = section.get(key)
+            if not isinstance(value, str) or not value:
+                continue
+            path = Path(value).expanduser()
+            if not path.is_absolute():
+                path = (Path(config_dir) / path).resolve()
+            raw[name] = {**raw[name], key: str(path)}
 
 
 def column_active(resolved: Optional[ResolvedModules]) -> bool:

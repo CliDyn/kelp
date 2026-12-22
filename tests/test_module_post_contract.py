@@ -117,11 +117,12 @@ def test_post_step_2d_refuses_z_top_z_bot_and_z_output(sandbox, tmp_path, inputs
 
 @pytest.mark.parametrize("dtype,initial", [
     ("float64", 0.25), ("float32", -1.5), ("int32", -7), ("int8", 3), ("uint8", 255),
+    ("int64", 2 ** 53),
 ])
 def test_property_input_dtypes_accepted(sandbox, dtype, initial):
-    """A property of the dtype float64, float32, int32, int8 or uint8 with a finite initial value
-    is an input of a ``post_step`` kernel, of a ``vertical_velocity`` kernel and of an
-    ``init_particles`` kernel (each exactly representable in float64; the driver passes it as
+    """A property of the dtype float64, float32, int32, int8, uint8 or int64 with a finite initial
+    value is an input of a ``post_step`` kernel, of a ``vertical_velocity`` kernel and of an
+    ``init_particles`` kernel (each exactly representable in float64, int64 within 2**53; the driver passes it as
     float64), whether written per record, per trajectory or not at all, and whether it belongs
     to the kernel's module or another.
 
@@ -146,20 +147,14 @@ def test_property_input_dtypes_accepted(sandbox, dtype, initial):
         _resolve({"traj": {}})
 
 
-def test_property_input_int64_and_nan_refused(sandbox, tmp_path):
-    """An ``int64`` property (not exactly representable in float64) and a property with a NaN
-    initial value (the driver owns NaN; kernels compute finite values) are not kernel inputs:
-    refused naming the property, for a ``post_step`` and for a ``vertical_velocity`` kernel,
+def test_property_input_nan_refused(sandbox, tmp_path):
+    """A property with a NaN initial value (the driver owns NaN; kernels compute finite values)
+    is no kernel input: refused naming the property, for a ``post_step`` and for a ``vertical_velocity`` kernel,
     also when the property belongs to another module or has the trajectory scope.
 
-    Mutants: the int64 check dropped -> red (accepted); the NaN check dropped -> red
+    Mutants: the NaN check dropped -> red
     (accepted: before it, every float64 property counted as an input, NaN-initial ones
     included); the NaN check on float64 only -> red on the float32 row."""
-    i64 = PropertySpec("p_i64", "int64", initial=0, to_write=False)
-    registry.register_module(make_post2d(inputs=("status0", "p_i64"), props=(i64,)))
-    assert _refused({"post2d": {}}) == (
-        f"{WHERE}: property p_i64 (int64) is not a kernel input; valid dtypes: float64, "
-        "float32, int32, int8, uint8")
     for k, spec in enumerate((PropertySpec("p_nan", "float64", initial=math.nan, to_write=False),
                               PropertySpec("p_nan", "float32", initial=math.nan, to_write=False),
                               PropertySpec("p_nan", "float64", initial=math.nan,
@@ -198,7 +193,8 @@ def test_write_when_valid_kernel_resolves(sandbox, tmp_path):
     mask.first, mask.second)``, ``p_nan`` and ``p_i32`` under ``mask.first``, ``p_u8`` under
     ``mask.second`` and ``p_f32`` without a mask (written wherever the kernel runs), resolves in
     2-D and keeps ``write_when`` as declared; so does a 3-D kernel with the depth output before
-    its writes, and a kernel whose only write is a property without a mask.
+    its writes, and a kernel whose only write is a property without a mask, a float32 or an
+    int64 one.
 
     Mutants: write outputs refused (the old fixed output table) -> red; masks required on every
     property output -> red (``p_f32``)."""
@@ -216,6 +212,9 @@ def test_write_when_valid_kernel_resolves(sandbox, tmp_path):
     registry.register_module(make_post2d(outputs=_HEAD + ("p_f32",), props=_PROPS, name="bare",
                                          module_id=64))
     _resolve({"bare": {}})
+    registry.register_module(make_post2d(outputs=_HEAD + ("p_i64",), props=_PROPS, name="wide",
+                                         module_id=65))
+    _resolve({"wide": {}})
 
 
 _OTHER = make_post2d(props=("q_other",), name="other", module_id=69)
@@ -248,9 +247,6 @@ _OTHER = make_post2d(props=("q_other",), name="other", module_id=69)
      "output 'mask.': a write mask is named mask.<name> with <name> matching [a-z][a-z0-9_]*"),
     (_HEAD + ("p_nan", "p_nan"), (), "post_step",
      "output 'p_nan' is given twice; valid: each written property and mask once"),
-    (_HEAD + ("p_i64",), (), "post_step",
-     "output 'p_i64' (int64) is not a kernel output; valid dtypes: float64, float32, int32, "
-     "int8, uint8"),
     (_HEAD + ("speed",), (), "post_step",
      "output 'speed' is neither a property of the module post2d nor a write mask; valid: a "
      "property of the module post2d (p_f32, p_i32, p_i64, p_nan, p_u8), or mask.<name>"),
@@ -270,7 +266,7 @@ _OTHER = make_post2d(props=("q_other",), name="other", module_id=69)
      "write_when is driven for post_step kernels only; valid: write_when=() on an "
      "init_particles kernel"),
 ], ids=["unknown_mask", "unused_mask", "property_twice", "entry_not_output", "other_module",
-        "core_property", "mask_name_digit", "mask_name_empty", "output_twice", "int64_output",
+        "core_property", "mask_name_digit", "mask_name_empty", "output_twice",
         "unknown_name", "head_order", "z_after_writes", "write_when_str", "write_when_short",
         "init_hook"])
 def test_write_when_rules(sandbox, tmp_path, outputs, ww, hook, message):
@@ -278,7 +274,7 @@ def test_write_when_rules(sandbox, tmp_path, outputs, ww, hook, message):
     the kernel and the entry or output: a mask an entry names that is not an output, a mask
     output no entry uses, a property in two entries, an entry property that is not an output,
     another module's property, the core property ``wet_streak``, a bad mask name, an output
-    twice, an ``int64`` output, an unknown name, the fixed head out of order or ``z`` after the
+    twice, an unknown name, the fixed head out of order or ``z`` after the
     writes, a ``write_when`` that is not a tuple of pairs, ``write_when`` on another hook.  The
     same kernel without the fault resolves (``test_write_when_valid_kernel_resolves``).
 
@@ -309,13 +305,13 @@ def test_init_particles_keeps_one_float64_output(sandbox):
     registry.register_module(make_post2d(hook="init_particles", inputs=("z",), outputs=("p_i32",),
                                          props=(i32, "p_f"), proposals=None, writes=()))
     assert _refused({"post2d": {}}) == (
-        f"{WHERE}: output 'p_i32' is not a float64 property of the module post2d; valid: p_f")
+        f"{WHERE}: output 'p_i32' is not a float64 or int64 property of the module post2d; valid: p_f")
     registry.register_module(make_post2d(hook="init_particles", inputs=("z",),
                                          outputs=("p_f", "p_g"), props=("p_f", "p_g"),
                                          proposals=None, writes=(), name="two", module_id=63))
     assert _refused({"two": {}}) == (
         "modules.two: kernel post2d_kernel: an init_particles kernel has exactly one output, "
-        "got 2; valid: one float64 property of the module two")
+        "got 2; valid: one float64 or int64 property of the module two")
 
 
 # --- 5: reasons up to ten --------------------------------------------------------------------

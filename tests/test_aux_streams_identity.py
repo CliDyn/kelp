@@ -775,10 +775,11 @@ def test_checkpoint_fixture_names_no_folder():
 
 
 @pytest.mark.parametrize("name", sorted(DRIVER_CASES))
-def test_driver_fingerprints_unchanged(name, tmp_path):
+def test_driver_fingerprints_unchanged(name, tmp_path, monkeypatch):
     """The drivers the preflight renders for case ``name`` have the texts of 63ed0ab and,
     with :data:`FINGERPRINT_VERSIONS` and the JIT on, its fingerprints; no update or velocity
-    driver is planned.
+    driver is planned.  The fingerprints are compared without the root ``rint``, which came
+    later and is in every one.
 
     Mutants: a line added to every rendered column driver -> red (the text); a constant of
     a DVM kernel changed -> red (the fingerprint); a velocity driver slot filled for a run
@@ -787,6 +788,10 @@ def test_driver_fingerprints_unchanged(name, tmp_path):
     import numba
     if name.startswith("sea_ice"):
         pytest.importorskip("kelp.modules.sea_ice")
+    from kelp.backends.numba import ops_numba
+    roots = ops_numba.fingerprint_roots
+    monkeypatch.setattr(ops_numba, "fingerprint_roots", lambda: tuple(
+        fn for fn in roots() if fn is not ops_numba._OVERLOADS["rint"]))
     got = driver_digests(name, tmp_path / name)
     want = DRIVERS[name]
     assert sorted(got) == sorted(want)

@@ -133,8 +133,10 @@ def test_written_integer_property(sandbox, tmp_path, dtype, fill):
     cfg, run_dir = _runnable(tmp_path, "refused", {"filled": {}})
     _assert_refused(cfg, run_dir, _fill_message("filled", "n_filled", dtype, fill))
 
+    # the fill of int64 is beyond the bound of any int64 property (2**53)
+    kept = -2 ** 53 if dtype == "int64" else fill
     registry.register_module(make_module("kept", 61, props=(
-        PropertySpec("n_kept", dtype, initial=fill, to_write=False),)))
+        PropertySpec("n_kept", dtype, initial=kept, to_write=False),)))
     registry.register_module(make_module("floats", 62, props=(
         PropertySpec("f_single", "float32"), PropertySpec("f_double", "float64"))))
     for name, modules in (("kept", {"kept": {}}), ("floats", {"floats": {}}),

@@ -5,8 +5,9 @@
 > **Does not cover:** the method internals (see `localization.md`,
 > `velocity_interpolation.md`, `time_integration.md`, `vertical.md`,
 > `diffusion.md`, `beaching.md`, `coordinate_frame.md`, `field_sampling.md`,
-> `io_and_time.md`, `statistics.md`, `sea_ice.md`, `aux_streams.md`,
-> `surface_drift.md`); config keys (see `configuration.md`).
+> `io_and_time.md`, `statistics.md`, `buoyancy.md`, `sea_ice.md`,
+> `aux_streams.md`, `surface_drift.md`, `bgc_traits.md`, `oil.md`); config keys
+> (see `configuration.md`).
 > **Code:** `src/kelp/tracking.py:run_tracking`,
 > `src/kelp/tracking.py:run_single_realization`,
 > `src/kelp/engine/capabilities.py:render_markdown`.
@@ -192,12 +193,13 @@ any primary-field or auxiliary-stream mask requirement (`FieldRequirement` with
 hooks this version drives: `init_particles` (optionally writing
 `status.initial`), `update_state` (Stage 2, step-start state updates),
 `velocity_add` (Stage 3, horizontal velocity terms added at every RK stage
-through the generic RK driver), `velocity_lock` (Stage 3, state-kind lock to
-the masked ice stream velocity and horizontal-diffusion `kh_scale` restore),
+through the generic RK driver), `velocity_lock` (Stage 3, state-kind lock to the masked ice stream velocity
+with horizontal-diffusion `kh_scale` restore, or field-kind lock re-evaluated
+at every RK stage with horizontal diffusion unchanged),
 `vertical_velocity` (the vertical column step; `configuration.md` §8,
 `dev/engine.md`), `post_step` (in 2-D and 3-D), and `post_resolve` (Stage 7b,
 booking outcomes after status resolution against the pre-activation baseline).
-Six built-in physics modules ship: `buoyancy` (`kelp.modules.buoyancy`, id
+Seven built-in physics modules ship: `buoyancy` (`kelp.modules.buoyancy`, id
 `32`: per-particle settling or rise velocity — prescribed at release or
 computed each step from nine published drag laws and seawater density and
 viscosity via `kelp.api.seawater` — with sea-surface and bed outcomes and
@@ -211,14 +213,18 @@ with a concentration-masked velocity stencil, velocity lock, `LANDFAST`
 anchoring, year class, switch counts, and sampled diagnostics; `sea_ice.md`),
 `windage` (`kelp.modules.windage`, id `35`: horizontal air drag on floating
 objects from a 10-m wind auxiliary stream, tapered with depth and optionally
-relative to the ocean velocity; `surface_drift.md`), and `stokes`
+relative to the ocean velocity; `surface_drift.md`), `stokes`
 (`kelp.modules.stokes`, id `36`: horizontal wave-induced Stokes drift with
 Phillips, exponential, or monochromatic depth profiles from a wave stream, or
 an explicit 2-D wind fraction, with per-trajectory missing-sample counting;
-`surface_drift.md`), and `bgc_traits` (`kelp.modules.bgc_traits`, id `38`:
-super-individual weight `bgc_n` with exact exponential decay at a constant,
-per-particle drawn or sampled mortality rate, optional Q10 temperature scaling
-and retirement below a threshold; `bgc_traits.md`). Properties are carried, checkpointed (except
+`surface_drift.md`), `oil` (`kelp.modules.oil`, id `37`: surface oil slicks
+with evaporation, integer-quanta mass budgets, wind drag, optional per-stage
+sea-ice drift ramp, 3-D breaking-wave entrainment and buoyant droplet rise, and
+optional oil-record weathering and emulsification; `oil.md`), and `bgc_traits`
+(`kelp.modules.bgc_traits`, id `38`: decaying super-individual weights `bgc_n`
+under constant, log-normal drawn, or field mortality with optional Q10
+temperature scaling and retirement below a threshold; `bgc_traits.md`).
+Properties are carried, checkpointed (except
 `restart=False` diagnostics and transient flags), and resumed, and runs without
 modules remain byte-identical (except for the FESOM2 rotated-frame vector
 refusal, `io_and_time.md` §2).
@@ -240,6 +246,11 @@ rows are evaluated from top to bottom and the first matching row decides.
 | dvm_2d | any | any | 2d | any | any | dvm | no | diel migration needs a 3-D run (mode.Fdrift3D: true) |
 | dvm_sigma | numba | fesomc | sigma | any | any | dvm | yes | the vertical column step on the end-of-step sigma column |
 | buoyancy_v3_2d | any | any | 2d | any | any | buoyancy/v3 | no | buoyancy with a settling law needs a 3-D run (mode.Fdrift3D: true) |
+| oil_fesom2_2d | numba | fesom2 | 2d | any | any | oil | yes | oil on the FESOM2 mesh |
+| oil_fesom2_z | numba | fesom2 | z_level | any | any | oil | yes | oil on the FESOM2 mesh |
+| oil_healpix_2d | numba | healpix | 2d | any | any | oil | yes | oil on the HEALPix dual mesh |
+| oil_healpix_z | numba | healpix | z_level | any | any | oil | yes | oil on the HEALPix dual mesh |
+| oil_other | any | any | any | any | any | oil | no | oil runs on fesom2 or healpix meshes (z-levels in 3-D) in this version |
 | fesomc_sigma | numba | fesomc | sigma | any | any | any | no | no other module supports sigma coordinates in this version |
 | sea_ice_two_state_fesom2 | numba | fesom2 | any | any | any | sea_ice/two_state | yes | two-state ice on the FESOM2 node mesh |
 | sea_ice_two_state_healpix | numba | healpix | any | any | any | sea_ice/two_state | yes | two-state ice on the HEALPix dual mesh |
@@ -271,8 +282,10 @@ the integrator, so an expired particle does not move in that step), run Stage 2
 for auxiliary-stream passive sampling and `update_state` kernels (only when a
 run has `passive_step` fields without an evaluator or active `update_state`
 kernels, see below), run Stage 3's state velocity lock (`LockStep.run`, when a
-`velocity_lock` kernel exists, setting per-particle `alpha` and optional
-`kh_scale` from the step-start `(status, reason)`), move the particles (with
+state-kind `velocity_lock` kernel exists, setting per-particle `alpha` and
+optional `kh_scale` from the step-start `(status, reason)`; a field-kind
+`velocity_lock` kernel runs instead inside `VelocityTerms.stage` at each RK
+stage via `FieldLock` and `stage_field_lock`), move the particles (with
 the `kh_scale` horizontal-diffusion restore after the split/`split_rk` kick and
 before any `A_z` kick), run the vertical column step (only when it runs, see
 below), fold them back into the periodic window (when configured), optionally
@@ -696,6 +709,9 @@ names the boundaries; the depth lives there.
   crossings, snapshots, fixed-point sums and products, level-set crossings with
   holds and row properties accumulated at every step into a statistics store; its
   merges, reading and post-run analysis helpers.
+- **`buoyancy.md`** — settling and rising particles (`modules.buoyancy`):
+  prescribed `w_sink` sources, nine seawater drag laws via `kelp.api.seawater`,
+  surface and bed boundary outcomes, and surface re-entrainment.
 - **`sea_ice.md`** — sea-ice drift (`modules.sea_ice`, pure and two-state
   modes): concentration-masked velocity interpolation, velocity lock and
   horizontal-diffusion restore, ice-end, freeze-in, release, and `LANDFAST`
@@ -712,6 +728,15 @@ names the boundaries; the depth lives there.
   seed-column factors) and wave-induced Stokes drift (Phillips, exponential,
   and monochromatic depth profiles, 2-D height-free archives, explicit wind
   fraction, missing-sample counter, masked coastal band, coupled-wave caveat).
+- **`bgc_traits.md`** — super-individual weight and mortality
+  (`modules.bgc_traits`): exact exponential decay of `bgc_n`, constant/drawn/field
+  mortality, Q10 temperature scaling, primary passive scalar sampling,
+  retirement below a threshold, and dynamic statistics weights.
+- **`oil.md`** — oil spill drift, weathering, and wave entrainment
+  (`modules.oil`): surface slicks and submerged droplets, Fingas and MEDSLIK
+  evaporation, integer-quanta mass budgets, breaking-wave entrainment and rise
+  laws, oil records and emulsification, wind drag, Stokes drift, and sea-ice
+  velocity ramp.
 - **`interpolation.md`** *(exists)* — formula-level reference for every
   interpolation method, keyed by config option.
 - **`configuration.md`** *(exists)* — the full YAML configuration reference:

@@ -129,7 +129,8 @@ def test_frozen_in_code():
 
 def test_driven_hooks():
     """``velocity_lock`` and ``post_resolve`` are driven, with the fixed inputs of the
-    contract; ``post_step`` gains the five ice inputs.
+    contract (the last eight of ``velocity_lock`` for a kernel of kind ``field`` only);
+    ``post_step`` gains the five ice inputs.
 
     Red on the old source: neither hook in ``DRIVEN_HOOKS`` nor in ``HOOK_INPUTS``."""
     assert {"velocity_lock", "post_resolve"} <= registry.DRIVEN_HOOKS
@@ -137,7 +138,8 @@ def test_driven_hooks():
     assert set(api.KNOWN_HOOKS) - registry.DRIVEN_HOOKS == {"base_velocity"}
     assert api.HOOK_INPUTS["velocity_lock"] == (
         "t", "g", "dt", "time_dir", "status", "reason", "pid", "release_g", "real_id",
-        "module_id")
+        "module_id", "stage", "c_stage", "lon", "lat", "z", "lock_conc", "lock_conc_ok",
+        "lock_uv_ok")
     assert api.HOOK_INPUTS["post_resolve"] == (
         "t", "g", "dt", "time_dir", "status_base", "reason_base", "status0", "reason0",
         "status", "reason", "lon", "lat", "lon_geo", "lat_geo", "pid", "release_g", "seed",
@@ -164,13 +166,43 @@ _KH_WRITES = ("velocity.lock", "diffusion.kh_scale")
 
 
 _LOCK_CASES = [
-    ("field_kind", lambda: (_lock(kind="field"),), ("velocity.lock",),
-     "modules.lk: kernel kern: a velocity lock of kind field arrives in a later version of "
-     "KELP"),
+    ("field_kh_output", lambda: (_lock(outputs=("alpha", "kh_scale"), kind="field"),),
+     _KH_WRITES,
+     "modules.lk: kernel kern: a velocity lock of kind field has no kh_scale output in this "
+     "version of KELP; a kh_scale that changes with position needs a drift term (Kh times its "
+     "gradient) that KELP does not have; valid: no kh_scale output (horizontal diffusion "
+     "unchanged), or vel_lock_kind state"),
+    ("field_kh_resource", lambda: (_lock(kind="field"),), _KH_WRITES,
+     "modules.lk: kernel kern: the module writes diffusion.kh_scale, which a velocity lock of "
+     "kind field does not give; valid: no diffusion.kh_scale in resources().writes, or "
+     "vel_lock_kind state"),
+    ("field_outputs", lambda: (_lock(outputs=("beta",), kind="field"),), ("velocity.lock",),
+     "modules.lk: kernel kern: a velocity_lock kernel of kind field has the output (alpha), "
+     "got ('beta',)"),
+    ("field_statuses_beached", lambda: (_lock(kind="field", statuses=("BEACHED",)),),
+     ("velocity.lock",),
+     "modules.lk: kernel kern: statuses ('BEACHED',); valid: a non-empty set of ALIVE, "
+     "SURFACED for vel_lock_kind field"),
+    ("field_statuses_dup", lambda: (_lock(kind="field", statuses=("ALIVE", "ALIVE")),),
+     ("velocity.lock",),
+     "modules.lk: kernel kern: statuses ('ALIVE', 'ALIVE'); valid: a non-empty set of ALIVE, "
+     "SURFACED for vel_lock_kind field"),
+    ("field_statuses_empty", lambda: (_lock(kind="field", statuses=()),), ("velocity.lock",),
+     "modules.lk: kernel kern: statuses (); valid: a non-empty set of ALIVE, SURFACED for "
+     "vel_lock_kind field"),
+    ("state_statuses", lambda: (_lock(statuses=("SURFACED",)),), ("velocity.lock",),
+     "modules.lk: kernel kern: statuses are driven for update_state kernels only; valid: "
+     "statuses=('ALIVE',) on a velocity_lock kernel"),
+    *((f"state_reads_{x}", lambda x=x: (_lock(inputs=("status", x)),), ("velocity.lock",),
+       f"modules.lk: kernel kern: input {x} is read only by a velocity lock of kind field; "
+       "valid: t, g, dt, time_dir, status, reason, pid, release_g, real_id, module_id, the "
+       "module's properties and constants")
+      for x in ("stage", "c_stage", "lon", "lat", "z", "lock_conc", "lock_conc_ok",
+                "lock_uv_ok")),
     ("missing_kind", lambda: (_lock(kind=None),), ("velocity.lock",),
-     "modules.lk: kernel kern: vel_lock_kind: None; valid: state"),
+     "modules.lk: kernel kern: vel_lock_kind: None; valid: state, field"),
     ("other_kind", lambda: (_lock(kind="x"),), ("velocity.lock",),
-     "modules.lk: kernel kern: vel_lock_kind: 'x'; valid: state"),
+     "modules.lk: kernel kern: vel_lock_kind: 'x'; valid: state, field"),
     ("kind_on_post_step",
      lambda: (_lock(), KernelSpec("post_resolve", kern2, ("status",), (), vel_lock_kind="state")),
      ("velocity.lock",),
@@ -199,8 +231,9 @@ _LOCK_CASES = [
 @pytest.mark.parametrize("case,kernels,writes,message", _LOCK_CASES,
                          ids=[c[0] for c in _LOCK_CASES])
 def test_vel_lock_kind_rules(no_last_refusal, case, kernels, writes, message):
-    """Each rule of the kind, the outputs and the resources of a state lock refused with its
-    message (the accepted forms: :func:`test_vel_lock_state_accepted`).
+    """Each rule of the kind, the outputs, the statuses, the inputs and the resources of a lock
+    refused with its message (the accepted forms: :func:`test_vel_lock_state_accepted`,
+    :func:`test_vel_lock_field_accepted`).
 
     Red on the old source: ``velocity_lock`` is not driven (every case refused with "hook
     'velocity_lock' is not driven"); mutants: the ``kh_scale`` resource rule one-sided
@@ -224,6 +257,24 @@ def test_vel_lock_state_accepted(no_last_refusal):
     registry.register_module(_lock_module("lk2", 51))
     got = _resolve({"lk2": {}})
     assert got.lock_writer == "lk2"
+
+
+def test_vel_lock_field_accepted(no_last_refusal):
+    """A field lock with the output ``alpha`` resolves with each set of statuses and with the
+    stage inputs; the result says so (``field_lock``), and a state lock's does not.
+
+    Red on the old source: the kind is refused ("arrives in a later version")."""
+    for n, statuses in enumerate((("ALIVE",), ("SURFACED",), ("ALIVE", "SURFACED"))):
+        name = f"fl{n}"
+        registry.register_module(_lock_module(name, 50 + n, kernels=(
+            _lock(kind="field", statuses=statuses,
+                  inputs=("stage", "c_stage", "lon", "lat", "z", "lock_conc", "lock_conc_ok",
+                          "lock_uv_ok", "status")),)))
+        got = _resolve({name: {}})
+        assert got.lock_writer == name and got.velocity_writers == (name,)
+        assert got.field_lock is True
+    registry.register_module(_lock_module("st", 60))
+    assert _resolve({"st": {}}).field_lock is False
 
 
 # --- 4. the lock needs the ice velocity -------------------------------------------------------
@@ -378,8 +429,8 @@ _INITIAL_CASES = [
      "modules.ini: kernel kern: the outputs status and reason need the resource "
      "status.initial in resources().writes"),
     ("resource_without_outputs", dict(outputs=("depth0",)),
-     "modules.ini: writes status.initial but has no init_particles kernel with the outputs "
-     "(status, reason); valid: such a kernel, or no status.initial in resources().writes"),
+     "modules.ini: a module that writes status.initial has exactly one init_particles kernel "
+     "with the outputs (status, reason[, property]); found 0"),
     ("empty_pairs", dict(pairs=()),
      "modules.ini: status.initial needs initial_pairs(); valid: pairs of ALIVE or SURFACED "
      "with a reason"),
@@ -388,7 +439,7 @@ _INITIAL_CASES = [
      "of ALIVE or SURFACED with a reason"),
     ("bad_third", dict(outputs=("status", "reason", "x")),
      "modules.ini: kernel kern: an init_particles kernel of a module that writes "
-     "status.initial has the outputs (status, reason) or (status, reason, <float64 property "
+     "status.initial has the outputs (status, reason) or (status, reason, <float64 or int64 property "
      "of the module ini>), got ('status', 'reason', 'x'); valid: depth0"),
     ("pairs_without_resource", dict(outputs=("depth0",), writes=()),
      "modules.ini: initial_pairs need the resource status.initial in resources().writes"),

@@ -297,7 +297,12 @@ class PreflightContext:
         salinity) or ``"teos10"`` (Conservative Temperature and Absolute
         Salinity).  A module whose result depends on it says so with
         ``reads_ts_convention()``.
+    release_z : ndarray
+        The release depth of each particle, m (float64): column 3 of the seed
+        file (0 without one), in 2-D runs too, repeated as the release repeats
+        the seeds; the same on a resumed leg.  Empty without a seed file.
 
+    :meth:`statistics_weights` gives the settings of ``statistics.weights``.
     Five methods call what the engine supplied: :meth:`seed_column`
     (column ``k`` of the seed file, tiled to the particles), :meth:`seed_weights`
     (its weight column, or None), :meth:`first_record`
@@ -339,9 +344,11 @@ class PreflightContext:
     _primary_units: Mapping[str, Optional[str]] = field(
         default_factory=lambda: MappingProxyType({}), repr=False)
     ts_convention: str = "eos80"
+    release_z: np.ndarray = field(default_factory=lambda: np.zeros(0))
+    _statistics_weights: Optional[Mapping[str, Any]] = field(default=None, repr=False)
 
     def __post_init__(self) -> None:
-        for name in ("z_levels", "depth", "release_step"):
+        for name in ("z_levels", "depth", "release_step", "release_z"):
             object.__setattr__(self, name, _read_only(getattr(self, name)))
         object.__setattr__(self, "modules", MappingProxyType(dict(self.modules)))
         object.__setattr__(self, "stream_fields", MappingProxyType(dict(self.stream_fields)))
@@ -351,6 +358,11 @@ class PreflightContext:
         """The role ``role`` of the stream ``stream`` as resolved for this run,
         or None when the run reads no such role."""
         return self.stream_fields.get((stream, role))
+
+    def statistics_weights(self) -> Optional[Mapping[str, Any]]:
+        """The settings of ``statistics.weights``, read-only: ``property``, ``quantum``,
+        ``max`` and ``units`` (None where not set); None in a run without weights."""
+        return self._statistics_weights
 
     def seed_column(self, k: int) -> np.ndarray:
         """Column ``k`` (1-based) of the seed file, one value per particle."""

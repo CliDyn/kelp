@@ -38,6 +38,16 @@ ocean's verdict) and for no other particle:
    ``ok_eff = ok`` cleared where ``fail != 0``.
 
 No term (``adds`` empty): ``S = 0`` and the stage is returned unchanged.
+
+**A velocity lock of kind** ``field`` (``terms.lock.field``) is part of the
+stage function, after the guard, for the particles of the stage's mask whose
+step-start status is one of the kernel's (whatever the ocean's verdict):
+:func:`stage_field_lock` samples the ice velocity and concentration at the
+stage position and time and calls the lock kernel; the stage is then
+``U_eff`` as above where ``alpha == 0`` (bit for bit), the ice velocity with
+its own verdict where ``alpha == 1`` (neither the ocean's verdict nor a failed
+term counts), and ``(1 - alpha)·U_eff + alpha·U_ice`` with both verdicts in
+between.
 """
 from __future__ import annotations
 
@@ -53,7 +63,7 @@ from kelp.core.rotation import euler_matrix
 from kelp.engine.streams import stage_times, stream_records
 
 __all__ = ["PASSIVE_STATUSES", "ActiveSource", "VelocityTerms", "passive_mask", "sample_passive",
-           "stage_terms"]
+           "stage_field_lock", "stage_terms"]
 
 _EMPTY: Mapping = MappingProxyType({})
 
@@ -134,7 +144,8 @@ class VelocityTerms:
     lock : LockTerms or None
         The velocity lock of the step (:class:`kelp.numerics.ice_drift.LockTerms`):
         the generic RK driver applies it after the terms and their guard at
-        every stage; None: no lock.
+        every stage; a lock of kind ``field`` (``lock.field``) is applied by
+        :meth:`stage` itself; None: no lock.
     """
     adds: Tuple[Any, ...] = ()
     active: Tuple[ActiveSource, ...] = ()
@@ -166,8 +177,15 @@ class VelocityTerms:
         object.__setattr__(self, "c", tuple(float(x) for x in self.c))
 
     def stage(self, k, lon, lat, z, U, V, ok, mask, step_len, time_dir, *, sl=None):
-        """:func:`stage_terms` of this object (the driver's stage hook)."""
-        return stage_terms(self, k, lon, lat, z, U, V, ok, mask, step_len, time_dir, sl=sl)
+        """:func:`stage_terms` of this object, then its lock of kind ``field`` if it has one
+        (the driver's stage hook)."""
+        U, V, ok = stage_terms(self, k, lon, lat, z, U, V, ok, mask, step_len, time_dir, sl=sl)
+        field_lock = getattr(self.lock, "field", None)
+        if field_lock is None:
+            return U, V, ok
+        from kelp.numerics.ice_drift import _field_lock_select
+        locked = stage_field_lock(field_lock, k, lon, lat, z, mask, step_len, time_dir, sl=sl)
+        return _field_lock_select(*locked, _float(U), _float(V), np.ascontiguousarray(ok))
 
 
 def _part(a, sl):
@@ -458,3 +476,64 @@ def stage_terms(terms: VelocityTerms, k: int, lon, lat, z, U, V, ok, mask, step_
     # U_eff = select(S == 0, U, U + S), ok_eff = ok cleared where fail != 0 (one pass)
     return stage_guard(U, V, ok, S_u, S_v, np.ascontiguousarray(fail),
                        np.zeros(1, dtype=ok.dtype)[0])
+
+
+def stage_field_lock(terms, k: int, lon, lat, z, mask, step_len: float, time_dir: float, *,
+                     sl: Optional[slice] = None):
+    """The lock of kind ``field`` at stage ``k``: the ice of the stage and the kernel's
+    ``alpha``.
+
+    Runs for the particles of ``mask`` whose step-start status is one of the kernel's
+    (``terms.in_statuses``), whatever the ocean's verdict of the stage.
+
+    Parameters
+    ----------
+    terms : FieldLockTerms
+        The lock of the step (:class:`kelp.numerics.ice_drift.FieldLockTerms`).
+    k : int
+        The stage (0-based).
+    lon, lat, z : float64 arrays of length ``n``
+        The stage position (tracking frame) and depth.
+    mask : bool or uint8 array of length ``n``
+        The stage's mask.
+    step_len : float
+        The length of the step (> 0).
+    time_dir : float
+        +1 or -1.
+    sl : slice or None
+        The particle slots of the arrays (a block of the fused twins): the
+        per-particle arrays of ``terms`` are read at ``sl`` and the particle
+        ids start at ``pid_offset + sl.start``; None: the whole arrays.
+
+    Returns
+    -------
+    (alpha, U_lk, V_lk, ok_lock)
+        ``alpha`` in ``[0, 1]`` (0 where no lock velocity exists), the ice
+        velocity ``time_dir·masked_uv`` and its verdict (uint8, a containing
+        element was found); all 0 for the other particles.
+    """
+    from kelp.numerics import ice_drift as _ice
+    c = terms.c
+    if not 0 <= int(k) < len(c):
+        raise ValueError(f"stage {k} of an integrator with {len(c)} stages (c = {c})")
+    t_k = float(stage_times(float(terms.t_start), float(step_len), float(time_dir), c)[k])
+    lon = _float(lon)
+    lat = _float(lat)
+    mesh, rec = terms.mesh, terms.records
+    sel, U_lk, V_lk, ok_lock, conc, conc_ok, uv_ok = _ice._stream_masked_stage(
+        np.ascontiguousarray(mask), np.ascontiguousarray(_part(terms.in_statuses, sl)),
+        lon, lat, t_k, float(time_dir), *_ice._mesh_gh_args(mesh),
+        mesh.node_to_elems_count, mesh.node_to_elems,
+        mesh.elem_nodes, mesh.nodes_lon, mesh.nodes_lat,
+        _ice._require_node_xyz(mesh), _ice._anchor_exact(mesh),
+        rec.times, rec.u, rec.v, rec.conc, float(rec.scale), float(rec.floor),
+        float(rec.band), float(mesh.r_earth))
+    alpha = terms.lock.stage(
+        sel, int(k), t_k, float(c[k]), dt=float(step_len), time_dir=float(time_dir),
+        g=int(terms.g), status=_float(_part(terms.status, sl)),
+        reason=_float(_part(terms.reason, sl)), lon=lon, lat=lat, z=_float(z),
+        lock_conc=conc, lock_conc_ok=conc_ok, lock_uv_ok=uv_ok,
+        pid_offset=int(terms.pid_offset) + (0 if sl is None else int(sl.start)),
+        release_g=np.ascontiguousarray(_part(terms.release_g, sl)), real_id=int(terms.real_id),
+        properties=tuple(_float(_part(a, sl)) for a in terms.properties))
+    return alpha, U_lk, V_lk, ok_lock

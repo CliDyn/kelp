@@ -67,6 +67,7 @@ import ast
 import importlib
 import re
 import importlib.util
+import inspect
 import math
 import shutil
 import textwrap
@@ -79,6 +80,7 @@ import pytest
 
 from kelp.api import ops as kelp_ops
 from kelp.api import seawater as kelp_seawater
+from kelp.modules import oil as oil_kernels
 from tests import _seawater_reference as seawater_reference
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -87,7 +89,7 @@ SRC_DIR = REPO_ROOT / "src"
 PHYSICS_MODULES = ("tests._physics_settling", "tests._physics_drag", "tests._physics_column",
                    "tests._physics_post", "kelp.api.seawater", "kelp.modules.buoyancy", "kelp.modules.dvm",
                    "kelp.modules.sea_ice", "kelp.modules.windage",
-                   "kelp.modules.stokes", "kelp.modules.bgc_traits")
+                   "kelp.modules.stokes", "kelp.modules.bgc_traits", "kelp.modules.oil")
 
 # ---------------------------------------------------------------------------
 # The checker
@@ -666,15 +668,17 @@ def check_select_branches(function, rows: Sequence[Tuple[Any, ...]], monkeypatch
                     raise AssertionError(f"rule 3: {label}{row} returned a value that is not finite: {result!r}")
 
 
-#: the integer dtypes a post_step or update_state kernel may write
-_INTEGER_WRITE_DTYPES = ("int32", "int8", "uint8")
+#: the integer dtypes a kernel may write
+_INTEGER_WRITE_DTYPES = ("int32", "int8", "uint8", "int64")
+#: the hooks whose kernels write properties
+_PROPERTY_HOOKS = ("init_particles", "post_step", "update_state", "post_resolve")
 
 
 def integer_output_positions(spec, properties) -> Dict[int, str]:
-    """``{index in the returned tuple: dtype}`` of each output of the ``post_step``,
-    ``update_state`` or ``post_resolve`` kernel ``spec`` that is an integer property of
-    ``properties`` (the module's ``PropertySpec``s)."""
-    if spec.hook not in ("post_step", "update_state", "post_resolve"):
+    """``{index in the returned tuple: dtype}`` of each output of the kernel ``spec``
+    (of a hook of ``_PROPERTY_HOOKS``) that is an integer property of ``properties`` (the module's
+    ``PropertySpec``s)."""
+    if spec.hook not in _PROPERTY_HOOKS:
         return {}
     dtypes = {p.name: p.dtype for p in properties}
     return {i: dtypes[o] for i, o in enumerate(spec.outputs)
@@ -684,20 +688,25 @@ def integer_output_positions(spec, properties) -> Dict[int, str]:
 def check_integer_outputs(function, rows: Sequence[Tuple[Any, ...]],
                           positions: Mapping[int, str]) -> None:
     """Call ``function`` on every row; each output at a position of ``positions`` is an integral
-    value inside the range of its dtype (the driver casts it to that dtype)."""
+    value inside the range of its dtype, for ``int64`` within ``2**53`` (the driver casts it to
+    that dtype).  An integer a kernel returns is compared as an integer (``float`` would round
+    ``2**53 + 1`` to ``2**53``)."""
     label = f"{function.__module__}.{function.__name__}"
     for row in rows:
         result = function(*row)
         values = result if isinstance(result, tuple) else (result,)
         for i, dtype in positions.items():
-            value = float(values[i])
+            raw = values[i]
+            value = int(raw) if isinstance(raw, (int, np.integer)) else float(raw)
             info = np.iinfo(dtype)
+            low, high = ((-2 ** 53, 2 ** 53) if dtype == "int64"
+                         else (int(info.min), int(info.max)))
             if not (math.isfinite(value) and value == math.floor(value)):
                 raise AssertionError(f"rule 3: {label}{row} returned {values[i]!r} for the {dtype} "
                                      f"output {i}, which is not integral")
-            if not info.min <= value <= info.max:
+            if not low <= value <= high:
                 raise AssertionError(f"rule 3: {label}{row} returned {values[i]!r} for the {dtype} "
-                                     f"output {i}, outside [{info.min}, {info.max}]")
+                                     f"output {i}, outside [{low}, {high}]")
 
 
 def _sediment_rows() -> List[Tuple[float, float, float, float]]:
@@ -1104,6 +1113,139 @@ def _bgc_field_rows() -> List[Tuple[Any, ...]]:
             for n, invalid in zip(_BGC_WEIGHTS, (0, 1, 240, 2 ** 31 - 2, 7))]
 
 
+def _oil_mass_rows() -> List[Tuple[Any, ...]]:
+    """``(oil_mass, q)``: whole quanta, a fraction of one, the ties 0.5, 1.5 and 2.5, the default
+    quantum and its largest count, and a count just below the bound ``2**53``."""
+    q = 2.0 ** -24
+    return ([(m, q) for m in (1.0, 0.1, 0.5 * q, 1.5 * q, 2.5 * q, 1e-300)]
+            + [(50.0, 50.0 * q), (2.0 ** 53 - 1.0, 1.0), (1.0, 0.3), (1e-307, 1e-307)])
+
+
+def _oil_drag_rows() -> List[Tuple[Any, ...]]:
+    """``(status, time_dir, u10, v10, u10_ok, v10_ok, alpha_w)``: every status and an unknown one,
+    a wind, a calm, a missing wind (0 beside ``ok = 0``) and one missing component."""
+    winds = ((8.0, -6.0, 1.0, 1.0), (0.0, 0.0, 1.0, 1.0), (0.0, 0.0, 0.0, 0.0),
+             (8.0, 0.0, 1.0, 0.0), (-80.0, 80.0, 1.0, 1.0))
+    return [(float(status), td, *wind, factor) for status in (0, 1, 2, 3, 6, 8, 127)
+            for td in (1.0, -1.0) for wind in winds for factor in (0.02, 0.1)]
+
+
+def _oil_lock_rows() -> List[Tuple[Any, ...]]:
+    """``(lock_conc, lock_conc_ok, lock_uv_ok)``: both ends of the ramp and values beside them, a
+    missing concentration (0 beside ``ok = 0``), with and without an ice velocity."""
+    return [(conc, ok, uv) for conc, ok in
+            ((0.0, 0.0), (0.0, 1.0), (0.3, 1.0), (_below(0.3), 1.0), (0.55, 1.0), (0.8, 1.0),
+             (_below(0.8), 1.0), (1.0, 1.0)) for uv in (0.0, 1.0)]
+
+
+def _oil_stage2_rows(column: bool) -> List[Tuple[Any, ...]]:
+    """The inputs of ``oil_stage2_v1_surface`` (``column``: ``oil_stage2_v1_column``): slicks and
+    droplets with usable samples and each one missing (0.0 with the flag 0, as the driver writes
+    it); each process switched off with the constants of the preflight, and a film of 0 m; cold
+    and warm water, calm to 60 m/s, oil lighter than, equal to and heavier than the water, thin
+    and stiff oil, a sheen, droplets of 0 m to 5 cm; the largest whole masses and counts."""
+    import itertools
+    top = 2.0 ** 31 - 2.0
+    rho_w = float(seawater_reference.seawater_state(10.0, 35.0, 0.0, "eos80")[2])
+    base = dict(
+        dt=600.0, status=6.0, z=0.0, temp=10.0, temp_ok=1.0, salt=35.0, salt_ok=1.0, u10=9.0,
+        v10=-3.0, u10_ok=1.0, v10_ok=1.0, hs=2.0, hs_ok=1.0, per=7.0, per_ok=1.0, oil_d=3e-4,
+        oil_mass=1.0, oil_q0=2.0 ** 24, oil_mass_evap=0.0, oil_f_evap=0.1, n_ts=0.0, n_wind=top,
+        n_light=0.0, n_pour=top, teos10=0.0, temp_offset=0.0, evap_scheme=1.0, pct_d=15.0,
+        f_max=0.6, p0_bar=0.0, film_m=1.0, entrain=1.0, jonswap=0.0, fetch=170000.0,
+        johansen=0.0, wind_used=1.0, q=2.0 ** -24, rho_o=880.0, mu_o=0.05, sigma_ow=0.022)
+    medslik = dict(evap_scheme=2.0, pct_d=0.0, p0_bar=0.05, film_m=0.02)
+    processes = (
+        {}, dict(teos10=1.0, temp=283.15, temp_offset=273.15), medslik,
+        dict(evap_scheme=0.0, pct_d=0.0, f_max=1.0),
+        dict(jonswap=1.0, hs=0.0, per=1.0), dict(hs=0.0, per=1.0, entrain=0.0, wind_used=0.0),
+        dict(johansen=1.0), {**medslik, "film_m": 0.0}, {**medslik, "film_m": 1e-9})
+    samples = (
+        {}, dict(temp=0.0, temp_ok=0.0), dict(salt=0.0, salt_ok=0.0), dict(salt=-1.0),
+        dict(u10=0.0, v10=0.0, u10_ok=0.0, v10_ok=0.0), dict(u10=0.0, v10=0.0),
+        dict(u10=60.0), dict(u10=1e-6, v10=0.0), dict(hs=0.0, hs_ok=0.0, per=0.0, per_ok=0.0),
+        dict(hs=0.0), dict(hs=101.0), dict(per=0.0))
+    oils = (
+        dict(rho_o=rho_w), dict(rho_o=float(np.nextafter(rho_w, 0.0))), dict(rho_o=1099.9),
+        dict(rho_o=600.1, sigma_ow=0.0999), dict(sigma_ow=0.0011), dict(mu_o=1e-6),
+        dict(mu_o=1e4), dict(oil_d=0.0), dict(oil_d=1e-6), dict(oil_d=0.05), dict(oil_f_evap=0.0),
+        dict(oil_f_evap=1.0, f_max=1.0), dict(oil_f_evap=0.6), dict(pct_d=0.0),
+        dict(pct_d=100.0), dict(dt=1.0), dict(dt=86400.0), dict(fetch=1e-3), dict(fetch=1e9),
+        dict(oil_q0=2.0 ** 52 + 1.0, oil_f_evap=1.0, f_max=1.0), dict(oil_q0=1.0),
+        dict(q=0.3), dict(z=6000.0), dict(n_ts=top, n_light=top))
+    names = list(inspect.signature(oil_kernels.oil_stage2_v1_column if column else
+                                   oil_kernels.oil_stage2_v1_surface).parameters)
+    rows = []
+    for status, process, change in itertools.product((1.0, 6.0), processes, samples + oils):
+        values = {**base, "status": status, **process, **change}
+        rows.append(tuple(values[name] for name in names))
+    return rows
+
+
+def _oil_entrain_rows(ice: bool) -> List[Tuple[Any, ...]]:
+    """The inputs of ``oil_entrain`` (``ice``: ``oil_entrain_ice``): the slick at the step start,
+    in and after its release step, and other pairs; no, a common and a huge rate; a calm and a high
+    sea in a deep and in a thin column; ice of 0 to 1 and a missing sample (0 beside ``ok = 0``)."""
+    out = []
+    for status0, reason0, g in ((6, 3, 100), (6, 3, 5), (6, 11, 100), (1, 0, 100), (0, 0, 100)):
+        for rate in (0.0, 5.4e-4, 1e6):
+            for hs in (0.0, 1.9, 100.0):
+                for z_bot in (0.0, 2.0, 5000.0):
+                    row = (status0, reason0, g, 5, rate, hs, 600.0, 7, 0, 3, 37, 0.0, z_bot)
+                    out += ([row + sample for sample in ((0.0, 0.0), (0.0, 1.0), (0.6, 1.0),
+                                                         (1.0, 1.0))] if ice else [row])
+    return out
+
+
+def _oil_book_rows(column: bool, ice: bool) -> List[Tuple[Any, ...]]:
+    """The inputs of the four ``oil_book_*`` kernels: every pair of a step start with every
+    resolved pair, no droplet and no slick yet (all diameters 0), a droplet and a slick, a median
+    outside the limits; a usable and an unusable sea state; ice samples as in the ramp; counters
+    at 0 and near their largest value."""
+    counts = ((0.0,) * 5, (2.0 ** 31 - 2.0,) * 5)
+    pairs = ((1, 0), (2, 0), (3, 2), (6, 3), (6, 11))
+    diameters = (((0.0, 0.0, 0.0), (3e-4, 9e-4, 0.025), (3e-4, 1e-9, 1e-6), (3e-4, 1.0, 0.025))
+                 if column else ((),))
+    samples = (((0.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.6, 1.0, 1.0), (1.0, 1.0, 0.0))
+               if ice else ((),))
+    out = []
+    for i, ((status0, reason0), (status, reason)) in enumerate(
+            (a, b) for a in pairs for b in pairs):
+        for d in diameters:
+            for sample in samples:
+                head = ((status0, reason0, status, reason, float(i % 2), *d, 7, 0, i, 100, 37,
+                         0.4 * math.log(10.0)) if column else (status0, status))
+                out += [head + sample + n for n in counts]
+    return out
+
+
+def _oil_record_rows(column: bool) -> List[Tuple[Any, ...]]:
+    """The inputs of ``oil_stage2_v2_surface`` (``column``: ``oil_stage2_v2_column``): those of the
+    kernels without a record, and invented oils with a flat and a steep viscosity, a density that
+    does not change, that of the water and one above it; fresh, evaporated to the onset of the
+    emulsion, past it and entirely; no water, some and the largest content; no emulsion possible,
+    and a content of nearly 1; the emulsion switched off; a pour point above and below the
+    water."""
+    kernels = {False: (oil_kernels.oil_stage2_v1_surface, oil_kernels.oil_stage2_v2_surface),
+               True: (oil_kernels.oil_stage2_v1_column, oil_kernels.oil_stage2_v2_column)}[column]
+    v1, v2 = (list(inspect.signature(fn).parameters) for fn in kernels)
+    oil = dict(oil_y=0.2, oil_rho=890.0, oil_mu=0.05, rho_a=1082.4, rho_b=-0.684, nu_a=2.67e-13,
+               nu_k=5498.7, sigma_ow=0.0235, y_max=0.9, f_bull=0.1, pour_c=-11.5, emulsify=1.0)
+    changes = (
+        dict(nu_a=1e-6, nu_k=20.0), dict(nu_a=1e-22, nu_k=13500.0), dict(rho_a=990.0, rho_b=0.0),
+        dict(rho_a=1026.9541113308146, rho_b=0.0, oil_y=0.0), dict(rho_a=1200.0, rho_b=0.0),
+        dict(oil_f_evap=0.0, oil_y=0.0), dict(oil_f_evap=1.0, f_max=1.0, f_bull=1.0),
+        dict(y_max=0.0, oil_y=0.0), dict(oil_y=0.9), dict(y_max=0.999, oil_y=0.999),
+        dict(y_max=1e-3, oil_y=0.0, dt=86400.0), dict(emulsify=0.0), dict(f_bull=0.5),
+        dict(pour_c=30.0), dict(u10=60.0, dt=86400.0), dict(temp=0.0, temp_ok=0.0),
+        dict(u10=0.0, v10=0.0, u10_ok=0.0, v10_ok=0.0))
+    rows = [{**dict(zip(v1, row)), **oil} for row in _oil_stage2_rows(column)]
+    first = [rows[0], rows[len(rows) // 2]]                    # a droplet and a slick
+    assert [row["status"] for row in first] == [1.0, 6.0]
+    rows += [{**row, **change} for row in first for change in changes]
+    return [tuple(row[name] for name in v2) for row in rows]
+
+
 #: the parameters each settling law of the buoyancy module reads, in the order of its kernels
 _LAW_PARAMETERS = {
     **{law: ("a", "b", "c", "rho_p") for law in ("stokes", "cheng1997", "cheng2009", "zhiyao2008",
@@ -1258,6 +1400,24 @@ RULE3_INPUTS: Dict[str, List[Tuple[Any, ...]]] = {
     "kelp.modules.bgc_traits.bgc_retire": [
         (status0, n, 10.0) for status0 in (0, 1, 2, 5, 6, 7, 8)
         for n in (0.0, _below(10.0), 10.0, 1e6)],
+    "kelp.modules.oil.oil_init_status": [()],
+    "kelp.modules.oil.oil_init_q0": _oil_mass_rows(),
+    "kelp.modules.oil.oil_init_mass": _oil_mass_rows(),
+    "kelp.modules.oil.oil_init_rho": [(880.0,), (600.1,), (1099.9,)],
+    "kelp.modules.oil.oil_init_mu": [(1e-6,), (0.05,), (1e3,)],
+    "kelp.modules.oil.oil_wind_drag": _oil_drag_rows(),
+    "kelp.modules.oil.oil_ice_lock": _oil_lock_rows(),
+    "kelp.modules.oil.oil_stage2_v1_surface": _oil_stage2_rows(False),
+    "kelp.modules.oil.oil_stage2_v1_column": _oil_stage2_rows(True),
+    "kelp.modules.oil.oil_w_term": [(w, td) for w in (0.0, -0.02, 1e-3) for td in (1.0, -1.0)],
+    "kelp.modules.oil.oil_entrain": _oil_entrain_rows(False),
+    "kelp.modules.oil.oil_entrain_ice": _oil_entrain_rows(True),
+    "kelp.modules.oil.oil_book_surface": _oil_book_rows(False, False),
+    "kelp.modules.oil.oil_book_surface_ice": _oil_book_rows(False, True),
+    "kelp.modules.oil.oil_book_column": _oil_book_rows(True, False),
+    "kelp.modules.oil.oil_book_column_ice": _oil_book_rows(True, True),
+    "kelp.modules.oil.oil_stage2_v2_surface": _oil_record_rows(False),
+    "kelp.modules.oil.oil_stage2_v2_column": _oil_record_rows(True),
     "kelp.modules.stokes.count_missing": [(n, ok) for n in (0.0, 5.0, 2.0 ** 31 - 2.0)
                                           for ok in (0.0, 1.0)],
 }
@@ -1678,7 +1838,8 @@ def _configured_modules():
     3-D run, the Stokes module in each profile and ``on_missing`` form of a 3-D run, in both
     forms of a 2-D run and with the wind fraction (each after its ``for_run``), the
     super-individual module with a constant and a drawn rate, each with and without the
-    temperature scaling, and with a rate field and the retirement."""
+    temperature scaling, and with a rate field and the retirement, and the oil module with fixed
+    properties and with a record (past its parser), in 3-D and in 2-D, with wind drag and ice."""
     from kelp.modules import buoyancy
     from tests import _module_column, _physics_column
     out = []
@@ -1766,6 +1927,15 @@ def _configured_modules():
     for field in ({"rate_var": "mort"}, {"rate_stream": "bgc"}):
         out.append((bgc_traits, bgc_traits.BgcTraits.parse_config(
             {**field, "rate_units": "d-1", "retire_below": 10.0})))
+    from kelp.modules import oil
+    plain = oil.Oil.parse_config({
+        "rho_kgm3": 880.0, "mu_pas": 0.05, "sigma_ow": 0.022, "temp_var": "temp",
+        "salt_var": "salt", "pct_d": 15.0, "f_max": 0.6, "atmos_stream": "atmos",
+        "waves_stream": "waves", "ice_ramp": True, "ice_stream": "ice"})
+    out += [(oil, oil.Oil({**plain.settings, "ice_ramp": False}).for_run(shape))
+            for shape in (deep, flat)]
+    record = oil.Oil({**plain.settings, "record": "medium.json", "emulsification": True})
+    out += [(oil, module.for_run(shape)) for module in (plain, record) for shape in (deep, flat)]
     return out
 
 
@@ -1795,6 +1965,8 @@ def test_kernels_name_only_kernel_functions():
     from kelp.modules import bgc_traits
     assert reached["kelp.modules.bgc_traits"] == {fn.__name__
                                                   for fn in bgc_traits.KERNEL_FUNCTIONS}
+    from kelp.modules import oil
+    assert reached["kelp.modules.oil"] == {fn.__name__ for fn in oil.KERNEL_FUNCTIONS}
 
 
 @pytest.mark.parametrize("spelling, n_findings", [
@@ -1886,10 +2058,10 @@ def test_kernel_functions_entries_checked(tmp_path):
 
 
 def test_integer_property_outputs_integral_and_in_range():
-    """Every ``post_step``, ``update_state`` and ``post_resolve`` kernel of a configured module
+    """Every kernel of a configured module
     (``_configured_modules``) that writes an integer property returns, on every row of its
     ``RULE3_INPUTS`` table, an integral value inside the property's dtype for that output; kernels
-    of each of the three hooks are checked.
+    of each of the four hooks are checked.
 
     Mutants: a kernel returning a half-integer for such an output -> red (pinned on a fixture by
     ``test_ast_rules_integer_outputs``); a hook left out of ``integer_output_positions`` -> red."""
@@ -1901,7 +2073,7 @@ def test_integer_property_outputs_integral_and_in_range():
                 hooks.add(spec.hook)
                 key = f"{physics.__name__}.{spec.function.__name__}"
                 check_integer_outputs(spec.function, RULE3_INPUTS[key], positions)
-    assert hooks == {"post_step", "update_state", "post_resolve"}
+    assert hooks == {"init_particles", "post_step", "update_state", "post_resolve"}
 
 
 _INTEGER_KERNEL = """from kelp.api import ops

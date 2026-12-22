@@ -33,7 +33,8 @@ class Module(Protocol):
     Optional methods (looked up on the instance; a module without them gets the default):
 
     - ``for_run(shape) -> Module``: the configured instance for the run's ``RunShape`` (its
-      vertical coordinate, ``mode.sigma_layer`` and ``mode.sigma_mean``), called once after
+      vertical coordinate, ``mode.sigma_layer``, ``mode.sigma_mean`` and
+      ``mode.uv_vertical``), called once after
       ``parse_config`` and before any other method (looked up on the class); every later step
       reads the instance it returns.  It returns an instance of exactly the module's class with
       the same canonical configuration (anything else is refused, ``TypeError``) and may refuse
@@ -49,6 +50,14 @@ class Module(Protocol):
     - ``leg_summary(arrays) -> Optional[str]``: one line for the run log at the end of each leg,
       from the live arrays of the module's properties (``arrays``: name -> array), or None for
       no line; default: no line.
+    - ``refuses_resuspension() -> Optional[str]``: a reason (a non-empty text) why a beached
+      particle of the module must not return to the water, or None.  With a reason, a run with
+      ``numerics.beaching.enabled: true`` and ``numerics.beaching.resuspension`` other than
+      ``never`` is refused when the configuration is loaded; default None.
+    - ``backward_refusal() -> Optional[str]``: the text that refuses a backward run
+      (``mode.time_dir < 0``) of a module whose ``backward_policy()`` is ``REFUSE``, with the
+      setting that allows one; it stands before the checks of the module's outcomes and
+      proposals.  Default None: the texts of those checks.
 
     - ``boundaries() -> Boundaries``: the outcomes at the sea surface and the bed, checked
       against ``boundary.surface`` and ``boundary.bottom`` in ``resources().writes``; default
@@ -71,6 +80,12 @@ class Module(Protocol):
       records the convention in its run record and its statistics compatibility record, so a
       resumed run or a merge with the other convention is refused; default ``False``.
 
+    Optional class attribute ``PATH_KEYS`` (a tuple of str; default ``()``): the keys of the
+    module's section that hold a file path.  ``load_config`` resolves them as the other paths of
+    the configuration (``~`` expanded, a relative path taken from the configuration's folder),
+    so ``parse_config`` gets an absolute path.  A value that is not a non-empty text is passed
+    on as it is.
+
     Kernels (``kernels()``) attach to the driven hooks of ``kelp.api.HOOK_INPUTS``; at most one
     ``update_state``, one ``velocity_add``, one ``velocity_lock`` and one ``post_resolve`` kernel
     per module.
@@ -81,6 +96,12 @@ class Module(Protocol):
       of the run's ``masked_uv`` requirement, ``kh_scale = 0`` takes its horizontal diffusion kick
       back.  Its module writes ``velocity.lock`` (and ``diffusion.kh_scale`` exactly when the
       kernel has the output ``kh_scale``); the run needs a ``masked_uv`` field requirement.
+      With ``vel_lock_kind="field"`` the kernel runs at every integrator stage for the particles
+      whose step-start status is in ``KernelSpec.statuses`` (``ALIVE``, ``SURFACED``) and returns
+      ``alpha`` in ``[0, 1]`` from the ice concentration at the stage position and time
+      (``lock_conc``, ``lock_conc_ok``, ``lock_uv_ok``): the stage velocity is ``(1 - alpha)`` of
+      the ocean velocity with its terms plus ``alpha`` of the ice velocity.  It has no
+      ``kh_scale`` output.
     - **After the resolution.** A ``post_resolve`` kernel runs once per step after the status
       resolution and writes properties of its module (under write masks); it reads the pair of
       the previous step (``status_base``, ``reason_base``), of the step start and the resolved
@@ -88,7 +109,8 @@ class Module(Protocol):
       ``post_step`` kernel without a mask and read and written (without a mask) by its
       ``post_resolve`` kernel: a value of one step, never continued after a restart.
     - **Initial state.** A module that writes ``status.initial`` has an ``init_particles``
-      kernel with the outputs ``(status, reason)`` or ``(status, reason, <float64 property>)``;
+      kernel with the outputs ``(status, reason)`` or ``(status, reason, <float64
+      or int64 property>)``, exactly one;
       the pairs it gives are among ``initial_pairs()``.
 
     - **Velocity conventions.** A ``vertical_velocity`` kernel returns a physical ``w`` (as in

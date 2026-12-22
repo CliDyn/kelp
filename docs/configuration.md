@@ -17,6 +17,9 @@
 > `src/kelp/modules/sea_ice.py:SeaIce`,
 > `src/kelp/modules/windage.py:Windage`,
 > `src/kelp/modules/stokes.py:Stokes`,
+> `src/kelp/modules/oil.py:Oil`,
+> `src/kelp/modules/oil_record.py:read_record`,
+> `src/kelp/modules/bgc_traits.py:BgcTraits`,
 > `src/kelp/engine/solar_time.py:days_since_j2000`.
 > **Verified at:** see `docs/doc_map.yaml` (stamped via check_doc_sync --bless).
 
@@ -1156,7 +1159,10 @@ modules:
   are refused immediately with a list of known modules. Each module parses its
   own settings dictionary and refuses unknown keys or invalid values.
 - **Checks at load and at run start.** When `modules` is non-empty, `load_config`
-  validates the whole section through `kelp.engine.registry.resolve_config`
+  resolves any file-path keys listed in a module class's `PATH_KEYS` (such as
+  `modules.oil.record`, expanding a leading tilde and resolving relative paths
+  against the configuration file's folder), then validates the whole section
+  through `kelp.engine.registry.resolve_config`
   (stopping `kelp info` as well as `kelp run` on any invalid configuration), and
   `run_tracking` validates it again before any output is opened (covering
   configurations built or modified in Python). Validation checks:
@@ -1199,14 +1205,20 @@ modules:
     module or a core property, deterministic topological run order with ties
     broken by name, and cycle refusal naming the cycle members);
   - pairwise module and run rules (such as refusing a writer of `velocity.lock`
-    under `combined` diffusion composition);
+    under `combined` diffusion composition, or refusing incompatible particle
+    types such as `oil` alongside `buoyancy`, `dvm`, `windage`, or `sea_ice`)
+    and module resuspension refusals (`refuses_resuspension()`: when
+    `numerics.beaching.enabled: true` and `resuspension != "never"`, modules
+    such as `oil` refuse the configuration at load);
   - the capability matrix for the run's backend, mesh, vertical coordinate,
     integrator, and diffusion scheme (`architecture.md` §1);
-  - each module's backward-tracking policy when `mode.time_dir < 0`, plus the
+  - each module's backward-tracking policy when `mode.time_dir < 0` (using
+    `backward_refusal()` first when a module with `BackwardPolicy.REFUSE`
+    supplies custom guidance), plus the
     rules refusing absorbing boundary outcomes (any outcome other than
     `clamp_alive`) in backward 3-D runs and refusing the status proposals of
     a module with a `post_step` kernel in backward runs (2-D and 3-D, checked
-    after the outcome rule and before the module's own backward policy; the
+    after the outcome rule and before the default backward-policy text; the
     pairs the module lists in its optional `backward_proposals()` are allowed
     backward, and a pair there that `proposals()` does not give is refused in
     either direction; a module that only declares proposals, with no
@@ -1214,25 +1226,31 @@ modules:
   - kernel inputs and outputs for the seven driven hooks (`init_particles`,
     `update_state`, `velocity_add`, `velocity_lock`, `vertical_velocity`,
     `post_step`, and `post_resolve`: fixed names from `kelp.api.HOOK_INPUTS`,
-    run properties of the dtype `float64`, `float32`, `int32`, `int8` or
-    `uint8` with a finite initial value and `restart=True` — `int64` and NaN
-    initial values are refused as inputs, and `restart=False` properties are
+    run properties of the dtype `float64`, `float32`, `int32`, `int8`, `uint8`
+    or `int64` (values within `2**53`) with a finite initial value and
+    `restart=True` — NaN initial values are refused as inputs, and `restart=False` properties are
     accepted only in two patterns: record output written by one `update_state`
     kernel and read by none, or non-written record scope written without a mask
     by the module's `post_step` kernel and read and cleared without a mask by
     its `post_resolve` kernel in the same step — `const.<identifier>`,
     `field.<role>` / `field_ok.<role>` for declared auxiliary-stream
     requirements without an evaluator (`docs/aux_streams.md` §10), and
-    `seed_column_<k>` with `k >= 7` for `init_particles`; an `init_particles`
-    kernel of a module writing `status.initial` outputs `(status, reason)` or
-    `(status, reason, <float64 property>)` restricted to `initial_pairs()`;
+    `seed_column_<k>` with `k >= 7` for `init_particles`; a module writing
+    `status.initial` has exactly one `init_particles` kernel outputting
+    `(status, reason)` or `(status, reason, <float64 or int64 property>)`
+    restricted to `initial_pairs()`, while any other `init_particles` kernels
+    each write one `float64` or `int64` property of the module (with `int64`
+    outputs checked integral and `|value| <= 2^53` before casting);
     `update_state` runs at Stage 2 on particles whose step-start status is in
     `KernelSpec.statuses` (default `("ALIVE",)`); `velocity_add` runs at every
     RK stage inside the generic RK driver and returns signed `(du, dv)` and
-    optional `fail`; `velocity_lock` (`vel_lock_kind="state"`) runs once at
-    step start on mobile particles and returns `("alpha",)` or
+    optional `fail`; `velocity_lock` supports two kinds — `vel_lock_kind="state"`
+    runs once at step start on mobile particles and returns `("alpha",)` or
     `("alpha", "kh_scale")` in `{0, 1}` for the run's `masked_uv` ice stream
-    and horizontal-diffusion restore; the `post_step` and `post_resolve` inputs
+    and horizontal-diffusion restore, while `vel_lock_kind="field"` runs at
+    every RK stage on step-start `KernelSpec.statuses` (`ALIVE`, `SURFACED`)
+    and returns `("alpha",)` in `[0, 1]` from the stage's ice field with no
+    `kh_scale` output (horizontal diffusion unchanged); the `post_step` and `post_resolve` inputs
     `ice_*` and `coastal` require an ice source (`masked_uv` primary or stream,
     with `ice_thick*` requiring a `conc_at` requirement beside it); `post_step`
     kernels have outputs `(status, reason, z)` or `(status, reason)`, then
@@ -2398,7 +2416,7 @@ adds wave-induced horizontal Stokes drift at every Runge–Kutta stage through
 the `velocity_add` hook — either from a wave product (`source: waves`, using
 Breivik et al. 2014, 2016 depth profiles in 3-D and the surface vector alone
 in 2-D) or, in 2-D runs only, as an explicit fraction of the 10-m wind
-(`source: wind_fraction`; Durgadoo et al. 2019; Sutherland et al. 2024):
+(`source: wind_fraction`; Durgadoo et al. 2021; Sutherland et al. 2024):
 
 ```yaml
 modules:
@@ -2553,6 +2571,122 @@ modules:
     when set.
 - **Tests:** `tests/test_bgc_traits.py`, `tests/test_property_initial_from.py`,
   `tests/test_primary_passive.py`, and `tests/test_statistics_dynamic_weights.py`.
+
+### 8.7 `modules.oil` — oil spill drift, weathering, and wave entrainment
+
+`oil` (`kelp.modules.oil`, built-in module id `37`, version `"1"`) models oil
+parcels released at the sea surface (`z = 0`, status `SURFACED` /
+`SURFACE_HIT`) that evaporate (Fingas logarithmic or MEDSLIK wind-driven law),
+conserve mass in exact integer quanta (`oil_mass`, `oil_mass_evap`, internal
+`int64` `oil_q0`), drift with slick wind drag and optional sea-ice velocity
+lock (`ice_ramp: true`), and — in 3-D runs — entrain by breaking waves into
+buoyant subsurface droplets (`ALIVE`, diameter `oil_d`) that rise back to the
+surface. Providing a JSON oil record file (`record:`) enables
+temperature-dependent density and viscosity fits, weathering viscosity growth,
+and emulsification (`oil_y`, `oil_rho`, `oil_mu`). Full guide: `docs/oil.md`;
+ready template: `examples/config_oil_3d.yaml`.
+
+```yaml
+modules:
+  oil:
+    # record: path/to/oil_record.json   # adios_db JSON record (replaces rho_kgm3, mu_pas, sigma_ow)
+    rho_kgm3: 880.0                     # density, (600, 1100) kg m-3 (without record)
+    mu_pas: 0.05                        # dynamic viscosity, > 0 Pa s (without record)
+    sigma_ow: 0.022                     # interfacial tension, (0.001, 0.1) N m-1 (without record)
+    temp_var: temp                      # required: run's own temperature (K or degC units)
+    salt_var: salt                      # required: run's own salinity
+    evaporation: fingas_log             # fingas_log | medslik | none
+    pct_d: 15.0                         # %, required for fingas_log without a record; overrides record
+    f_max: 0.6                          # (0, 1], required unless evaporation: none
+    # p0_bar: 0.05                      # bar, required with medslik
+    # film_m: 1.0e-3                    # m, required with medslik
+    # vertical: true                    # default true in 3-D, false in 2-D
+    # entrainment: true                 # default same as vertical
+    sea_state: waves                    # waves | jonswap_from_wind
+    fetch_m: 170000.0                   # m (jonswap_from_wind)
+    period_kind: tp                     # tp | tm02 | tm01 (wave period role)
+    sigma_log10: 0.4                    # [0.1, 1], droplet size log10 width
+    rise_law: tkalich                   # tkalich | johansen2000
+    # windage: 0.02                     # [0, 0.1]; default 0.02 with stokes, 0.03 without
+    # stokes_attribution: fitted_with_stokes   # required with stokes + explicit windage
+    ice_ramp: false                     # true requires ice_stream (field lock on surfaced oil)
+    # emulsification: true              # default true with record (needs atmos_stream), false without
+    # y_max: 0.85                       # [0, 1), overrides record value
+    # f_bull: 0.2                       # [0, 1], overrides record value
+    particle_mass_kg: 1.0               # kg, used when seed file has no weight column
+    # mass_max_kg: 2.0                  # kg, required with a seed weight column
+    # mass_quantum_kg: 1.1920928955078125e-07   # default mass_max_kg * 2**-24
+    atmos_stream: atmos                 # data.aux_streams entry with u10, v10 (m s-1)
+    waves_stream: waves                 # data.aux_streams entry with hs (m), <period_kind> (s)
+    # ice_stream: ice                   # fesom2 or healpix stream with conc, u, v
+    dt_vert_s: 60.0                     # s, droplet rise vertical sub-step
+    max_forcing_interval_h: 6.0         # h, cadence limit for atmos_stream and waves_stream
+    ice_max_interval_d: 1.0             # d, cadence limit for ice_stream
+    # seed: 7                           # uint64 RNG seed (default numerics.diffusion.seed)
+```
+
+- **Keys** (strict: unknown keys, booleans for numbers, and non-finite values
+  are refused with `modules.oil: ...`; `null` counts as unset; legacy keys
+  `medslik_n_sub` and `dt_vert` are refused naming the current rule):
+
+| Key | Default | Meaning and valid values |
+|---|---|---|
+| `record` | *(unset)* | Path to an `adios_db`-schema JSON oil record file (resolved relative to the config folder via `PATH_KEYS`; tilde expanded). KELP bundles no records; download one from the NOAA ADIOS Oil Database and check its licence. Refused alongside `rho_kgm3`, `mu_pas`, or `sigma_ow`. |
+| `rho_kgm3`, `mu_pas`, `sigma_ow` | *(required without `record`)* | Fixed oil density in `(600, 1100)` kg m-3, dynamic viscosity `> 0` Pa s, and interfacial tension in `(0.001, 0.1)` N m-1. Refused when `record` is set. |
+| `temp_var`, `salt_var` | *(required)* | Variable names in the run's own ocean dataset (sampled once per step; `temp_var` requires kelvin or Celsius `units`; respects `data.ts_convention`). |
+| `evaporation` | `fingas_log` | `fingas_log` (Fingas logarithmic law), `medslik` (Mackay–Matsugu wind-driven law), or `none`. |
+| `pct_d` | from `record` (required for `fingas_log` without `record`) | Mass percentage distilled at 180 °C in `[0, 100]`. Overrides a record's distillation cuts when set. |
+| `f_max` | *(required unless `evaporation: none`)* | Maximum evaporable mass fraction in `(0, 1]`. |
+| `p0_bar`, `film_m` | *(required with `medslik`)* | Initial vapour pressure (`bar`, `> 0`) and slick thickness (`m`, `> 0`). |
+| `vertical` | `true` (3-D) / `false` (2-D) | Boolean. Enables 3-D water column (`z_levels[0] == 0` required; refused in 2-D and in backward runs). |
+| `entrainment` | same as `vertical` | Boolean. Breaking-wave entrainment into droplets; requires `vertical: true`, `atmos_stream`, and either `waves_stream` or `sea_state: jonswap_from_wind`. |
+| `sea_state` | `waves` | `waves` (reads `waves_stream`) or `jonswap_from_wind` (Carter fetch-limited sea from `U10` and `fetch_m`). |
+| `fetch_m` | `170000.0` | Fetch in metres (`> 0`) for `jonswap_from_wind`. |
+| `period_kind` | `tp` | Wave period role read from `waves_stream`: `tp`, `tm02`, or `tm01` (recorded without conversion). |
+| `sigma_log10` | `0.4` | Log10 standard deviation of the droplet diameter distribution in `[0.1, 1]`. |
+| `rise_law` | `tkalich` | Droplet rise law: `tkalich` (Tkalich and Chan, 2002) or `johansen2000` (Johansen, 2000). |
+| `windage` | `0.02` with `stokes`, `0.03` without | Slick 10-m wind drag fraction in `[0, 0.1]` (not percent). `0` turns off wind drag. |
+| `stokes_attribution` | `fitted_with_stokes` (when `stokes` active and `windage` omitted) | `fitted_with_stokes`, `fitted_without_stokes`, or `unknown`. Required with `stokes` (`waves`) and an explicit `windage`; refused without `stokes`. |
+| `ice_ramp` | `false` | Boolean. Enables per-stage field velocity lock `alpha = clip((A - 0.3) / 0.5, 0, 1)` on `SURFACED` oil (horizontal diffusion unchanged) and `(1 - A)` entrainment damping; requires `ice_stream`. |
+| `emulsification` | `true` with `record`, `false` without | Boolean. Water-in-oil emulsification; `true` requires both `record` and `atmos_stream`. |
+| `y_max`, `f_bull` | from `record` | Overrides for maximum emulsion water content in `[0, 1)` and onset evaporated fraction in `[0, 1]`; refused without `record`. |
+| `particle_mass_kg` | `1.0` | Release mass per particle (`> 0`, kg) when the seed file has no fifth column (unused when a weight column is present). |
+| `mass_max_kg` | `particle_mass_kg` (required with seed weight column) | Upper bound on release mass (`> 0`, kg); fixes the mass quantum across shards. |
+| `mass_quantum_kg` | `mass_max_kg * 2^-24` | Mass quantum (`>= sys.float_info.min`, kg); `rint(mass_max_kg / q)` must be `< 2^53` (power of two) or `< 2^51` (otherwise). |
+| `atmos_stream`, `waves_stream`, `ice_stream` | *(unset)* | Names of `data.aux_streams` entries (`atmos_stream` roles `u10`/`v10` in `m s-1`; `waves_stream` roles `hs` in `m` and `<period_kind>` in `s`; `ice_stream` `fesom2` or `healpix` with roles `conc`, `u`, `v`). |
+| `dt_vert_s` | `60.0` | Target vertical sub-step (`> 0`, s) for droplet rise (`n_sub = max(1, ceil(|dt| / dt_vert_s))`). |
+| `max_forcing_interval_h` | `6.0` | Maximum interval (`> 0`, h) between consecutive `atmos_stream` or `waves_stream` records. |
+| `ice_max_interval_d` | `1.0` | Maximum interval (`> 0`, d) between consecutive `ice_stream` records. |
+| `seed` | `numerics.diffusion.seed` | Integer in `[0, 2^64)` for entrainment and droplet-size draws. |
+
+- **Scope, combinations, beaching, and statistics:**
+  - Runs on `fesom2` and `healpix` (`dual` geometry) in 2-D (`vertical: false`,
+    `mode.sigma_layer` null or `0`, `mode.sigma_mean: false`) and 3-D z-levels
+    (`mode.uv_vertical: layer`), with `euler`/`rk2`/`rk4`, linear time
+    reconstruction, diffusion off or `split`/`split_rk` (`combined` refused),
+    and `time.on_exhausted: stop`. Refused on `fesomc`, `fesom14`, `nemo`,
+    HEALPix `pixel`, `rk45`, and `pchip`.
+  - Release depth must be `0` on every seed row. With `numerics.beaching.enabled:
+    true`, `resuspension` must be `never` (refused at load otherwise).
+  - Backward runs require `vertical: false` (weathering frozen via
+    `BackwardPolicy.FREEZE_STATE`; `vertical: true` refused).
+  - Refused alongside `buoyancy`, `dvm`, `windage`, `sea_ice` (both modes), and
+    `stokes` (`source: wind_fraction`); allowed with `stokes` (`source: waves`)
+    and `bgc_traits`.
+  - With `statistics.weights.property: oil_mass`, `quantum` and `max` must
+    match `oil`'s effective `mass_quantum_kg` and `mass_max_kg` and `units`
+    must be `kg` (`docs/oil.md` §3, `docs/statistics.md` §6.2).
+  - Declares `oil_mass`, `oil_mass_evap`, `oil_f_evap` (plus `oil_d` with
+    entrainment, and `oil_y`, `oil_rho`, `oil_mu` with a record) as written
+    record properties, `oil_q0` (`int64`, plus column internals) as internal
+    `restart=True` properties, and nine `int32` trajectory counters
+    (`oil_n_entrained`, `oil_n_surfaced`, `oil_n_beached`, `oil_n_ts_invalid`,
+    `oil_n_wind_invalid`, `oil_n_sea_state_invalid`, `oil_n_ice_invalid`,
+    `oil_n_not_lighter`, `oil_n_below_pour_point`).
+- **Tests:** `tests/test_oil_config.py`, `tests/test_oil_kernels.py`,
+  `tests/test_oil_mass.py`, `tests/test_oil_entrainment.py`,
+  `tests/test_oil_drag_lock.py`, `tests/test_oil_records.py`, and
+  `tests/test_oil_v2.py`.
 
 ## 9. Command-line overrides
 

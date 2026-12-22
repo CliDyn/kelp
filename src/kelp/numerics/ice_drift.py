@@ -1103,6 +1103,49 @@ class IceStreamRecords:
 # ---------------------------------------------------------------------------
 
 @dataclass(frozen=True, eq=False)
+class FieldLockTerms:
+    """What a velocity lock of kind ``field`` needs at the stages of one step
+    (``LockTerms.field``; read by :func:`kelp.engine.velocity_terms.stage_field_lock`).
+
+    Attributes
+    ----------
+    lock : FieldLock
+        The run's lock kernel (:class:`kelp.engine.column.FieldLock`).
+    mesh : Mesh
+        The run's mesh (the anchor and the stencil).
+    records : IceStreamRecords
+        The ice stream's records of the step.
+    in_statuses : uint8 array (P,)
+        1 where the step-start status is one of the kernel's statuses.
+    status, reason : float64 arrays (P,)
+        The real status and reason at the step start.
+    properties : tuple of float64 arrays (P,)
+        The properties the kernel reads, in its layout's order.
+    release_g : uint64 array (P,)
+        ``max(release step, 0)`` of each particle.
+    pid_offset, real_id, g : int
+        The global id of particle 0, the realization and the global step.
+    t_start : float
+        The step's start time on the run clock, s.
+    c : tuple of float
+        The stage fractions of the integrator.
+    """
+    lock: object
+    mesh: object
+    records: IceStreamRecords
+    in_statuses: np.ndarray
+    status: np.ndarray
+    reason: np.ndarray
+    properties: Tuple[np.ndarray, ...]
+    release_g: np.ndarray
+    pid_offset: int
+    real_id: int
+    g: int
+    t_start: float
+    c: Tuple[float, ...]
+
+
+@dataclass(frozen=True, eq=False)
 class LockTerms:
     """The velocity lock of one step (``VelocityTerms.lock``).
 
@@ -1124,12 +1167,18 @@ class LockTerms:
     time_dir : float
         +1 or -1, the direction of the step (the generic RK driver refuses a
         step whose ``time_dir`` differs).
+    field : FieldLockTerms or None
+        A lock of kind ``field``: ``alpha`` is formed at every stage inside
+        the velocity terms' stage function; the ``alpha`` above is then all 0
+        and not read, ``kh_scale`` None and ``all_masked`` stays 0 (no hold).
+        None: the lock of kind ``state`` above.
     """
     alpha: np.ndarray
     kh_scale: Optional[np.ndarray]
     records: IceStreamRecords
     all_masked: np.ndarray
     time_dir: float
+    field: Optional[FieldLockTerms] = None
 
     def __post_init__(self):
         alpha = np.asarray(self.alpha)
@@ -1261,6 +1310,106 @@ def lock_stage(lock: LockTerms, mesh, s: float, time_dir: float, lon, lat, U, V,
                        float(rec.band), float(mesh.r_earth),
                        U_w, V_w, ok_w, U_out, V_out, ok_out, am)
     return U_out, V_out, ok_out.astype(ok_in.dtype)
+
+
+@njit(parallel=True, cache=True)
+def _stream_masked_stage(mask, in_statuses, lons, lats, s, time_dir,
+                         gh_offsets, gh_node_ids, gh_cell_size, gh_lon_min, gh_lat_min,
+                         gh_nx, gh_ny, gh_wrap_lon, gh_far_rows,
+                         node_to_elems_count, node_to_elems,
+                         elem_nodes, nodes_lon, nodes_lat, node_xyz, exact,
+                         T, U, V, A, scale, floor, band, r_earth):
+    """The ice of one stage for a lock of kind ``field``, per particle of ``sel = mask &
+    in_statuses`` (whatever the ocean's verdict), at the stage position and the stage time
+    ``s``; one containment for the velocity and the concentration.
+
+    Returns ``(sel, U_lk, V_lk, ok_lock, lock_conc, lock_conc_ok, lock_uv_ok)``: ``U_lk =
+    time_dir·masked_uv`` where finite, else 0 (``V_lk`` likewise); ``ok_lock`` (uint8) a
+    containing element was found; ``lock_conc`` the concentration over the stencil nodes with
+    a finite value and ``lock_conc_ok`` (0/1) that there is one; ``lock_uv_ok`` (0/1) the
+    masked stencil has a valid node.  All 0 outside ``sel``."""
+    n = lons.shape[0]
+    sel = np.empty(n, dtype=np.bool_)
+    U_lk = np.zeros(n, dtype=np.float64)
+    V_lk = np.zeros(n, dtype=np.float64)
+    ok_lock = np.zeros(n, dtype=np.uint8)
+    conc = np.zeros(n, dtype=np.float64)
+    conc_ok = np.zeros(n, dtype=np.float64)
+    uv_ok = np.zeros(n, dtype=np.float64)
+    for i in prange(n):
+        sel[i] = (mask[i] != 0) and (in_statuses[i] != 0)
+        if not sel[i]:
+            continue
+        nn = _fused_site_anchor(
+            lons[i], lats[i],
+            gh_offsets, gh_node_ids, gh_cell_size,
+            gh_lon_min, gh_lat_min, gh_nx, gh_ny, gh_wrap_lon,
+            nodes_lon, nodes_lat, node_xyz, exact, gh_far_rows,
+        )
+        _elem, U_p, V_p, okl, all_m, A_p, a_ok, _h, _h_ok = _stream_masked_at(
+            lons[i], lats[i], nn, s, time_dir,
+            node_to_elems, node_to_elems_count,
+            elem_nodes, nodes_lon, nodes_lat,
+            T, U, V, A, A, False, False,
+            scale, floor, band, r_earth)
+        if not okl:
+            continue
+        ok_lock[i] = 1
+        U_lk[i] = U_p if math.isfinite(U_p) else 0.0
+        V_lk[i] = V_p if math.isfinite(V_p) else 0.0
+        if a_ok:
+            conc[i] = A_p
+            conc_ok[i] = 1.0
+        if not all_m:
+            uv_ok[i] = 1.0
+    return sel, U_lk, V_lk, ok_lock, conc, conc_ok, uv_ok
+
+
+@njit(parallel=True, cache=True)
+def _field_alpha_rule(sel, alpha, uv_ok):
+    """The rule on the ``alpha`` a field lock kernel returned, in place: over the slots of
+    ``sel``, ``alpha = 0`` where ``uv_ok == 0`` (no lock velocity exists there).  Returns the
+    first slot of ``sel`` whose returned value is not in ``[0, 1]`` (NaN included), the number
+    of slots when there is none."""
+    n = alpha.shape[0]
+    first = n
+    for i in prange(n):
+        bad = n
+        if sel[i]:
+            if not (alpha[i] >= 0.0 and alpha[i] <= 1.0):
+                bad = np.int64(i)
+            elif uv_ok[i] == 0.0:
+                alpha[i] = 0.0
+        first = min(first, bad)
+    return first
+
+
+@njit(parallel=True, cache=True)
+def _field_lock_select(alpha, U_lk, V_lk, ok_lock, U_w, V_w, ok_w):
+    """The stage velocity under a field lock, the selects of :func:`_lock_stage_kernel` on
+    lock values already formed: ``U_w``, ``ok_w`` as they are where ``alpha == 0`` (a ``-0.0``
+    survives), ``U_lk``, ``ok_lock`` where ``alpha == 1``, else ``(1 - alpha)·U_w +
+    alpha·U_lk`` with ``ok_w and ok_lock``; ``V`` likewise.  ``U_w``, ``V_w``, ``ok_w`` are
+    the stage after the velocity terms and their guard."""
+    n = alpha.shape[0]
+    U_out = np.empty(n, dtype=np.float64)
+    V_out = np.empty(n, dtype=np.float64)
+    ok_out = np.empty_like(ok_w)
+    for i in prange(n):
+        a = alpha[i]
+        if a == 0.0:
+            U_out[i] = U_w[i]
+            V_out[i] = V_w[i]
+            ok_out[i] = ok_w[i]
+        elif a == 1.0:
+            U_out[i] = U_lk[i]
+            V_out[i] = V_lk[i]
+            ok_out[i] = ok_lock[i] != 0
+        else:
+            U_out[i] = (1.0 - a) * U_w[i] + a * U_lk[i]
+            V_out[i] = (1.0 - a) * V_w[i] + a * V_lk[i]
+            ok_out[i] = (ok_w[i] != 0) and (ok_lock[i] != 0)
+    return U_out, V_out, ok_out
 
 
 # ---------------------------------------------------------------------------

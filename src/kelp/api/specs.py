@@ -69,13 +69,23 @@ KNOWN_HOOKS = ("init_particles", "update_state", "velocity_add", "velocity_lock"
 #: "lat_geo" the geographic stage position (with needs_geo_pos), "u_base", "v_base" the ocean
 #: velocity of the stage, PHYSICAL (as in forward time) and in the tracking frame, "status" the
 #: particle's status.  Outputs "du", "dv" (m/s, tracking frame) and optionally "fail" (0/1).
-#: velocity_lock (once per step, before the integrator, at the step start; a kernel of
-#: KernelSpec.vel_lock_kind "state"): "t", "g", "dt", "time_dir" as in update_state; "status",
+#: velocity_lock, a kernel of KernelSpec.vel_lock_kind "state" (once per step, before the
+#: integrator, at the step start): "t", "g", "dt", "time_dir" as in update_state; "status",
 #: "reason" the particle's real status and reason at the step start (after release and expiry);
 #: "pid", "release_g", "real_id", "module_id" the particle's keys (no position, no field, no seed:
 #: a state lock sees nothing that changes within the step and draws nothing).  Outputs "alpha"
 #: (0 or 1; 1 moves the particle with the ice velocity of the run's masked_uv requirement) and,
 #: optionally, "kh_scale" (0 or 1; 0 takes the horizontal diffusion kick back).
+#: velocity_lock, a kernel of KernelSpec.vel_lock_kind "field" (at every integrator stage k, for
+#: the particles of its KernelSpec.statuses): the inputs above with "t" the stage time and "dt" the
+#: length of the step being integrated ("status", "reason" stay the step-start pair), and, for this
+#: kind only, "stage" k (0-based), "c_stage" the stage's fraction of the step, "lon", "lat", "z"
+#: the stage position (tracking frame) and depth, "lock_conc", "lock_conc_ok" the concentration of
+#: the run's masked_uv requirement at the stage position and time (over the stencil nodes with a
+#: finite value) and its validity (0/1), and "lock_uv_ok" (0/1) the lock velocity exists there (a
+#: valid node of the masked stencil).  Output "alpha" only, a value in [0, 1]: the stage velocity
+#: is (1 - alpha) of the ocean velocity with its terms plus alpha of the ice velocity; the core
+#: takes alpha = 0 where lock_uv_ok is 0.
 #: post_resolve (once per step, after the status resolution, before the clock advance): "t" the
 #: step end, "g", "dt", "time_dir"; "status_base", "reason_base" the resolved pair of the previous
 #: step (before release and expiry), "status0", "reason0" the pair at the step start (after
@@ -105,7 +115,8 @@ HOOK_INPUTS: Mapping[str, Tuple[str, ...]] = MappingProxyType({
     "velocity_add": ("t", "age", "dt", "time_dir", "stage", "c_stage", "lon", "lat", "z",
                      "lon_geo", "lat_geo", "u_base", "v_base", "status"),
     "velocity_lock": ("t", "g", "dt", "time_dir", "status", "reason", "pid", "release_g",
-                      "real_id", "module_id"),
+                      "real_id", "module_id", "stage", "c_stage", "lon", "lat", "z",
+                      "lock_conc", "lock_conc_ok", "lock_uv_ok"),
     "post_resolve": ("t", "g", "dt", "time_dir", "status_base", "reason_base", "status0",
                      "reason0", "status", "reason", "lon", "lat", "lon_geo", "lat_geo", "pid",
                      "release_g", "seed", "real_id", "module_id", "ice_conc", "ice_conc_ok",
@@ -272,14 +283,18 @@ class KernelSpec:
         kernel runs.  Each property is in at most one entry; every mask
         output is in at least one.
     statuses : tuple of str
-        ``update_state`` kernels only: the statuses (names) of the particles
-        the kernel runs on at the step start, from ``ALIVE``, ``SURFACED``,
-        ``SETTLED``, ``BEACHED``; non-empty, each once; default
-        ``("ALIVE",)``, the only value accepted on another hook.
+        ``update_state`` kernels and ``velocity_lock`` kernels of kind
+        ``"field"`` only: the statuses (names) of the particles the kernel
+        runs on, by their status at the step start; non-empty, each once,
+        from ``ALIVE``, ``SURFACED``, ``SETTLED``, ``BEACHED``
+        (``update_state``) or ``ALIVE``, ``SURFACED`` (a field lock);
+        default ``("ALIVE",)``, the only value accepted on any other kernel.
     vel_lock_kind : str or None
         ``velocity_lock`` kernels only, where it is required: ``"state"`` (the
         lock is decided once per step from the particle's state at the step
-        start).  ``None`` (the default) on every other hook.
+        start) or ``"field"`` (``alpha`` in ``[0, 1]`` from the ice field at
+        every integrator stage, for the particles of ``statuses``).  ``None``
+        (the default) on every other hook.
     """
     hook: str
     function: Callable[..., Any]
@@ -308,12 +323,14 @@ class RunShape:
     """The shape of a run that a module's optional ``for_run`` receives.
 
     ``vertical`` is ``"2d"``, ``"z_level"`` or ``"sigma"`` (FESOM-C in 3-D);
-    ``sigma_layer`` is ``mode.sigma_layer`` (None when not set) and
-    ``sigma_mean`` is ``mode.sigma_mean``.
+    ``sigma_layer`` is ``mode.sigma_layer`` (None when not set),
+    ``sigma_mean`` is ``mode.sigma_mean`` and ``uv_vertical`` is
+    ``mode.uv_vertical`` (``"layer"`` or ``"linear"``).
     """
     vertical: str
     sigma_layer: Optional[int] = None
     sigma_mean: bool = False
+    uv_vertical: str = "layer"
 
 
 def _frozen_names(field: str, value) -> FrozenSet[str]:

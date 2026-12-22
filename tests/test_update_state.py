@@ -431,9 +431,9 @@ def test_integer_record_output(tmp_path, modules, output, f32):
     resolves and is written as uint8 with ``_FillValue = 255``, ``flag_values = [0, 1]``
     and ``flag_meanings = "night day"``, on NetCDF and Zarr, also under
     ``numerics.output_float32``; int8 (fill -127) and int32 (fill -2147483647) likewise;
-    an int64 value ``2**53 + 1`` comes back exactly; the rows of a particle not yet
-    released hold the fill.  Mutants: fill 0 -> red; the float64 cast of the record path
-    (2**53 + 1 -> 2**53) -> red; a float cast in the dormant mask -> red (dtype)."""
+    an int64 value ``2**53 - 1`` (the bound of an int64 property is ``2**53``) comes back exactly; the
+    rows of a particle not yet released hold the fill.  Mutants: fill 0 -> red; a float32 cast
+    in the record path (2**53 - 1 -> 2**53) -> red; a float cast in the dormant mask -> red (dtype)."""
     from kelp.writers import load_trajectories
     cfg = _phase_case(tmp_path, output,
                       numerics={"output_float32": True} if f32 else None)
@@ -463,7 +463,7 @@ def test_integer_record_output(tmp_path, modules, output, f32):
     np.testing.assert_array_equal(i32[1, :2], [-2147483647] * 2)
     big = np.asarray(traj["i64_big"])
     assert big.dtype == np.int64
-    assert int(big[0, 0]) == 2 ** 53 + 1 and int(big[2, 4]) == 2 ** 53 + 1
+    assert int(big[0, 0]) == 2 ** 53 - 1 and int(big[2, 4]) == 2 ** 53 - 1
     np.testing.assert_array_equal(big[1, :2], [-9223372036854775806] * 2)
     lon_dtype = np.asarray(traj["lon"]).dtype
     assert lon_dtype == (np.float32 if f32 else np.float64)

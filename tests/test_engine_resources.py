@@ -302,4 +302,5 @@ def test_pair_rule_table_is_valid():
             if isinstance(s, WriterSel):
                 assert s.resource in vocab
         assert r.reason
-    assert ids[0] == "lock_combined"
+    assert ids == ["lock_combined", "oil_buoyancy", "oil_dvm", "oil_windage", "oil_sea_ice",
+                   "oil_combined", "masked_primary_add", "masked_primary_lock"]

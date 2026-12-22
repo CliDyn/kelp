@@ -53,23 +53,27 @@ Paths are below `src/kelp/`.
   standard library, NumPy, and those core/rng sources (`numerics.rng` loads
   Numba when installed). Notes: [engine.md](engine.md).
 - **`api/ids.py`** — read-only `BUILTIN_MODULE_IDS` mapping built-in module
-  names to permanent 16-bit module ids (`{"buoyancy": 32, "dvm": 33, "sea_ice": 34, "windage": 35, "stokes": 36, "bgc_traits": 38}`);
+  names to permanent 16-bit module ids (`{"buoyancy": 32, "dvm": 33, "sea_ice": 34, "windage": 35, "stokes": 36, "oil": 37, "bgc_traits": 38}`);
   standard library only. Notes: [engine.md](engine.md).
 - **`api/specs.py`** — plain frozen data types (`FieldRequirement`,
-  `KernelSpec` with `needs_geo_pos: bool = False`, `write_when: Tuple[Tuple[str, str], ...] = ()`, and `statuses=("ALIVE",)`, `Resources`, `RunShape(vertical, sigma_layer=None, sigma_mean=False)`),
+  `KernelSpec` with `needs_geo_pos: bool = False`, `write_when: Tuple[Tuple[str, str], ...] = ()`, `statuses=("ALIVE",)`, and `vel_lock_kind=None`, `Resources`, `RunShape(vertical, sigma_layer=None, sigma_mean=False, uv_vertical="layer")`),
   `BackwardPolicy` enum (`allow`, `freeze_state`, `refuse`), and vocabularies
   `KNOWN_HOOKS`, `HOOK_INPUTS` (with `lon_geo`, `lat_geo`, and `n_j2000` on
-  `vertical_velocity`, and `lon_geo`, `lat_geo`, `ice_*`, `coastal`, `depth_nn`,
-  and `cal_*` on `post_step`), and `FIELD_ROLES`; standard library only. Notes:
+  `vertical_velocity`, `lon_geo`, `lat_geo`, `ice_*`, `coastal`, `depth_nn`,
+  and `cal_*` on `post_step`, and the eight stage/field inputs on
+  `velocity_lock`), and `FIELD_ROLES`; standard library only. Notes:
   [engine.md](engine.md).
 - **`api/preflight.py`** — `Outcome` (`CLAMP_ALIVE`, `TO_SURFACED`,
   `TO_SETTLED`, `TO_RETIRED`), frozen `Boundaries(surface, bottom)`, and
   preflight types (`RunSubsteps`, `SubstepGuard`, `OuterGuard`, `Preflight`,
-  `PreflightContext`); imports only the standard library and NumPy. Notes:
+  `PreflightContext` incl. `ts_convention`, `release_z`, and
+  `statistics_weights()`); imports only the standard library and NumPy. Notes:
   [engine.md](engine.md).
 - **`api/module.py`** — `Module` (incl. optional `for_run(shape)`, `preflight`,
-  and `attributes` methods) and `Observer` structural protocols, plus
-  `REQUIRED_ATTRIBUTES` and `REQUIRED_METHODS`. Notes: [engine.md](engine.md).
+  `attributes`, `reads_ts_convention`, `refuses_resuspension`,
+  `backward_refusal`, `leg_summary`, and `PATH_KEYS`) and `Observer` structural
+  protocols, plus `REQUIRED_ATTRIBUTES` and `REQUIRED_METHODS`. Notes:
+  [engine.md](engine.md).
 - **`api/ops.py`** — scalar math and counter-based RNG operations a module
   kernel is written with (`MATH_NAMES`, `RNG_NAMES`, `KERNEL_NAMES`); Python
   reference bodies, standard library only; never imports `kelp.backends` and is
@@ -108,12 +112,13 @@ Paths are below `src/kelp/`.
   folder), atomic create-if-absent, separate `.used` stamp, pre-compile
   re-walk/reset, explicit cleanup only. Notes: [backends.md](backends.md).
 - **`backends/numba/hook_drivers.py`** — generated drivers for the seven driven
-  hooks (`TEMPLATE_ROOTS`, `HookLayout`, `constant_key`, `field_key`,
+  hooks (`INT64_GUARD`, `TEMPLATE_ROOTS`, `HookLayout`, `check_int64_flags`,
+  `int64_refused`, `constant_key`, `field_key`,
   `field_ok_key`, `layout_of`, `render_init_driver`, `render_column_driver`,
   `render_post_driver`, `render_update_driver`, `render_add_driver`,
-  `render_lock_driver`, `render_resolve_driver`,
+  `render_lock_driver`, `render_field_lock_driver`, `render_resolve_driver`,
   `InitDriver`, `ColumnDriver`, `PostDriver`, `UpdateDriver`, `AddDriver`,
-  `LockDriver`, `ResolveDriver`):
+  `LockDriver`, `FieldLockDriver`, `ResolveDriver`):
   per-particle `init_particles` passes (with conditional `status_kernel` for
   `status.initial`), Stage-2 `update_state` passes (with
   `statuses` masks, `write_when` masks, and per-step `stored` flags for
@@ -252,8 +257,9 @@ Paths are below `src/kelp/`.
   [../architecture.md](../architecture.md)). Imports only the standard library
   and `core/config.py:resolve_composition`. Notes: [engine.md](engine.md).
 - **`engine/registry.py`** — built-in module table (`BUILTIN_MODULES`:
-  `buoyancy`, `dvm`, `sea_ice`, `windage`, `stokes`, `bgc_traits`, lazy import via `_load_builtin`), runtime registration
+  `buoyancy`, `dvm`, `sea_ice`, `windage`, `stokes`, `oil`, `bgc_traits`, lazy import via `_load_builtin`), runtime registration
   (`register_module`, `known_modules`; reserves `"column"` and `"column_*"`),
+  `resolve_module_paths` (resolves `PATH_KEYS` in `load_config`),
   per-run shape application (`_apply_for_run`, `_canonical_text`: calls optional
   `for_run(RunShape)` right after parsing and canonical config, requiring the
   exact class and unchanged canonical JSON),
@@ -261,20 +267,20 @@ Paths are below `src/kelp/`.
   "velocity_add", "velocity_lock", "vertical_velocity", "post_step",
   "post_resolve"}`), `VELOCITY_WRITER_HOOKS`,
   `POST_STEP_OUTPUTS`, `column_active` / `column_active_config`,
-  full section resolution (`resolve_modules`, `resolve_config` →
+  full section resolution (`resolve_modules`, `resolve_config` incl. `_check_resuspension` →
   `ResolvedModules` with run order, kernels, properties, canonical JSON record,
   trajectory attribute, `declared` codes, `needs_reasons`, `primary_mask`,
-  `ice_source`, `stream_fields`, `velocity_writers`, `lock_writer`, `initial`,
+  `ice_source`, `stream_fields`, `velocity_writers`, `lock_writer`, `field_lock`, `initial`,
   `frozen_backward`),
   written-property rules (record-scope float or integer dtypes with netCDF
   fills, trajectory-scope summaries in any property dtype, `restart=False`
   diagnostic rules — pattern 1 via `update_state` and pattern 2 via `post_resolve` —
   no clash with `mode.sample_vars`), kernel
-  input/output, `field.<v>`/`field_ok.<v>`, `statuses`, `vel_lock_kind`, and `needs_geo_pos` checks (property inputs of the kernel dtypes, `post_step` and `post_resolve` writes
+  input/output, `int64` inputs/outputs (`_check_int64_writers`), amended `status.initial` init rule, `field.<v>`/`field_ok.<v>`, `statuses`, `vel_lock_kind` (`"state"` and `"field"`), and `needs_geo_pos` checks (property inputs of the kernel dtypes, `post_step` and `post_resolve` writes
   under `KernelSpec.write_when` masks, the sea-ice inputs), backward absorbing-outcome and
-  status-proposal refusals (`backward_proposals()` exempts pairs), the 2-D `post_step` rule (no
+  status-proposal refusals (`backward_refusal()` first when set, `backward_proposals()` exempts pairs), the 2-D `post_step` rule (no
   `z_top`, `z_bot`, `z`; `SURFACED` proposals allowed when `status.initial` or `velocity.lock` is held), reasons 0-11 on proposals and `status.initial`, optional method defaults (`OPTIONAL_METHODS`:
-  `boundaries`, `proposals`, `backward_proposals`, `initial_pairs`, `capability_name`) with validation and resource coupling, and
+  `boundaries`, `proposals`, `backward_proposals`, `initial_pairs`, `capability_name`, `reads_ts_convention`, `refuses_resuspension`, `backward_refusal`) with validation and resource coupling, and
   `info_lines` for `kelp info` (including `output:` for written record properties
   and `per trajectory:` for trajectory-scope summaries). Imports only the standard library, NumPy,
   `api/`, `core/properties.py`, `core/particles.py`, `engine/resources.py`,
@@ -304,13 +310,13 @@ Paths are below `src/kelp/`.
   `kelp.backends` lazily inside functions only. Notes: [engine.md](engine.md);
   run and `kelp info` integration in [tracking.md](tracking.md).
 - **`engine/column.py`** — runtime execution of the `init_particles` passes
-  (including `status.initial`), Stage 2 (`UpdateStep`, `make_update_step`),
-  Stage 3 velocity lock (`LockStep`, `make_lock_step`), the vertical column
+  (including `status.initial` and host `int64` checks/casts), Stage 2 (`UpdateStep`, `make_update_step`),
+  Stage 3 velocity lock (`LockStep`, `make_lock_step`, `FieldLock`, `make_field_lock`), the vertical column
   step, `post_step` (`PostStep`, `make_post_step`), and `post_resolve`
   (`ResolveStep`, `make_resolve_step`): `build_drivers`, `InitStep`,
-  `UpdateStep`, `LockStep`, `ColumnStep`, `PostStep`, `ResolveStep`,
+  `UpdateStep`, `LockStep`, `FieldLock`, `ColumnStep`, `PostStep`, `ResolveStep`,
   `hand_over_kick`, `make_steps`, `make_update_step`, `make_lock_step`,
-  `make_post_step`, `make_resolve_step`, `make_add_drivers`, `run_constants`,
+  `make_field_lock`, `make_post_step`, `make_resolve_step`, `make_add_drivers`, `run_constants`,
   `kernel_seeds`, `run_outcomes`: writes driver files after all refusals, hands
   the `A_z` kick out of the integrator step functions when active, passes held
   passive stream samples into Stage-2 `update_state`, `vertical_velocity`, and
@@ -345,13 +351,15 @@ Paths are below `src/kelp/`.
   refuses accumulated energies (`J m-2` etc.) and unit mismatches (no unit
   conversions). Standard library only. Notes: [engine.md](engine.md); user
   guide [../aux_streams.md](../aux_streams.md) §5.
-- **`engine/velocity_terms.py`** — passive Stage-2 stream sampling and the
-  velocity terms of a step (`PASSIVE_STATUSES`, `passive_mask`,
-  `sample_passive`, `ActiveSource`, `VelocityTerms`, `stage_terms`): samples
-  passive roles once at `t_start`, and per RK stage evaluates active stream
-  samples at the stage position and time (rotated into the tracking frame),
-  held passive samples, `AddDriver`s in module order with physical `u_base`,
-  and the guard `select(S == 0, U, U + S)` and failure rule. Notes:
+- **`engine/velocity_terms.py`** — passive Stage-2 stream sampling, the
+  velocity terms of a step, and field-kind velocity lock stage evaluation
+  (`PASSIVE_STATUSES`, `passive_mask`, `sample_passive`, `ActiveSource`,
+  `VelocityTerms`, `stage_terms`, `stage_field_lock`): samples passive roles
+  once at `t_start`, and per RK stage evaluates active stream samples at the
+  stage position and time (rotated into the tracking frame), held passive
+  samples, `AddDriver`s in module order with physical `u_base`, the guard
+  `select(S == 0, U, U + S)` and failure rule, and any field-kind velocity
+  lock (`FieldLockTerms`, `_stream_masked_stage`, `_field_lock_select`). Notes:
   [engine.md](engine.md).
 - **`engine/primary_ice.py`** — the clock and units of sea-ice runs, decided
   from the data before any output (`clock_text`, `SourceAxis`, `source_axis`,
@@ -479,6 +487,27 @@ Paths are below `src/kelp/`.
   in `mode: pure`, allowed with `mode: two_state` (discarded while locked). Notes: [engine.md](engine.md);
   user guide [../surface_drift.md](../surface_drift.md),
   [../configuration.md](../configuration.md) §8.5.
+- **`modules/oil.py`** — built-in physics module (`Oil`, id `37`,
+  version `"1"`, `PATH_KEYS = ("record",)`): surface oil slicks (`SURFACED` /
+  `SURFACE_HIT` at `z = 0`) with Fingas or MEDSLIK evaporation, exact
+  integer-quanta mass budgets (`oil_mass`, `oil_mass_evap`, `int64` `oil_q0`),
+  slick wind drag (`velocity_add`), optional per-stage sea-ice drift ramp
+  (`vel_lock_kind="field"`), 3-D breaking-wave entrainment (`post_step`) into
+  buoyant droplets (`ALIVE`, diameter `oil_d`, Tkalich or Johansen rise in the
+  vertical column step), nine trajectory-scope `int32` counters, and optional
+  oil-record weathering and emulsification (`oil_y`, `oil_rho`, `oil_mu`).
+  Refuses non-zero release depths, `beaching.resuspension != "never"`, backward
+  runs with `vertical: true`, and incompatible partners (`buoyancy`, `dvm`,
+  `windage`, `sea_ice`, `stokes` with `wind_fraction`). Pairs with dynamic
+  `statistics.weights: {property: oil_mass, quantum, max, units: kg}`. Notes:
+  [engine.md](engine.md); user guide [../oil.md](../oil.md),
+  [../configuration.md](../configuration.md) §8.7.
+- **`modules/oil_record.py`** — host-side JSON reader for `adios_db`-schema oil
+  records (`OilRecord`, `read_record`, `derive`, `UNIT_FACTORS`): derives
+  linear density and exponential viscosity fits, 15 °C properties, interfacial
+  tension, `y_max`, `f_bull`, pour point, and optional `%D` at 180 °C using
+  only the standard library and NumPy (not enrolled in `PHYSICS_MODULES`).
+  Notes: [engine.md](engine.md); user guide [../oil.md](../oil.md) §2.6.
 - **`modules/bgc_traits.py`** — built-in physics module (`BgcTraits`, id `38`,
   version `"1"`): super-individual weight `bgc_n` (`initial_from="seed_weight"`,
   written per record) decaying exponentially on `ALIVE` particles via

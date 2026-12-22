@@ -37,7 +37,7 @@ from .core.io import LazyLerpField, VelocityField
 from .core.mesh import Mesh, find_containing_elements, find_nearest_nodes
 from .core.particles import (COASTAL_STATUSES, MOBILE_STATUSES, MODULE_STATUSES, ParticleState,
                              ParticleStatus, count_by_status, in_set, make_state)
-from .core.properties import (NC_FILL, WET_STREAK, Extras, PropertySpec, build_extras,
+from .core.properties import (INT64_EXACT, NC_FILL, WET_STREAK, Extras, PropertySpec, build_extras,
                               check_property_specs, trajectory_properties,
                               written_properties)
 from .core.release import (activate_released, expire_aged, expired_hidden,
@@ -3299,7 +3299,12 @@ def _run_single_realization(
     # property wet_streak.  Refusals before any output.
     run_extras = _start_extras(init_state, properties, start_wet_streak,
                                beach_enabled=beach_enabled,
-                               resumed=int(start_step_i) > 0, seed_weights=seed_weights)
+                               resumed=int(start_step_i) > 0,
+                               seed_weights=seed_weights,
+                               particle_offset=int(particle_offset),
+                               property_owners={p.name: m.name
+                                                for m in getattr(modules, "modules", ())
+                                                for p in m.properties})
     if output_sample_vars is None:
         output_sample_vars = sample_vars
     stats_only = (set(stats.read_vars()) - set(output_sample_vars or ())
@@ -3555,15 +3560,17 @@ def _run_single_realization(
         ice_stream = (_isrc, aux_streams[_isrc.stream])
     # The velocity lock (a velocity_lock kernel): the lock of every particle from the
     # step-start state, then the ice velocity of the locked ones at every stage (the
-    # generic RK driver); nothing of it exists without such a kernel
-    lock_step = None
+    # generic RK driver); a kernel of kind "field" (field_lock) forms the lock at every
+    # stage instead.  Nothing of it exists without such a kernel
+    lock_step = field_lock = None
     if module_plan is not None and getattr(module_plan, "lock", None) is not None:
-        from .engine.column import make_lock_step
+        from .engine.column import make_field_lock, make_lock_step
         lock_step = make_lock_step(modules, generated_folder)
+        field_lock = make_field_lock(modules, generated_folder)
         if ice_stream is None:
             raise ValueError("modules: a velocity_lock kernel needs the ice velocity of a "
                              "masked_uv field requirement on an auxiliary stream")
-    if add_drivers or lock_step is not None:
+    if add_drivers or lock_step is not None or field_lock is not None:
         terms_setup = _velocity_terms_setup(add_drivers, stream_caches, numerics.integrator)
 
     # Copy initial state
@@ -4172,7 +4179,8 @@ def _run_single_realization(
         status_after_activation = state.status
         # ... and its reason, read by the post_step and post_resolve kernels (a
         # reference, as the status: every later stage returns a new reason array)
-        if post_step is not None or resolve_step is not None or lock_step is not None:
+        if (post_step is not None or resolve_step is not None or lock_step is not None
+                or field_lock is not None):
             reason_after_activation = state.failure_reason
         # Stage 2: the passive samples of the step start (of the auxiliary
         # streams and of the run's own scalars; held over the step,
@@ -4277,6 +4285,25 @@ def _run_single_realization(
                     _lplan.ice.scale, stream_band(dt)),
                 all_masked=np.zeros(state.n_particles, dtype=np.uint8),
                 time_dir=float(time_dir))
+        elif field_lock is not None:
+            # a lock of kind "field": its inputs of this step (the real step-start pair,
+            # the properties after Stage 2, the ice stream's records); alpha is formed at
+            # every stage, so the step-start alpha is 0 and not read
+            from .engine.primary_ice import ice_stream_records
+            from .engine.streams import stream_band
+            from .numerics.ice_drift import LockTerms
+            _lsrc, _lplan = ice_stream
+            _lrecs = ice_stream_records(
+                stream_step_records[_lplan.axis.name], _lplan.axis.seconds, _lsrc,
+                _lplan.ice.scale, stream_band(dt))
+            lock_terms = LockTerms(
+                alpha=np.zeros(state.n_particles), kh_scale=None, records=_lrecs,
+                all_masked=np.zeros(state.n_particles, dtype=np.uint8),
+                time_dir=float(time_dir),
+                field=field_lock.terms(
+                    state, status_after_activation, reason_after_activation, mesh=mesh,
+                    records=_lrecs, t_start=_step_start(), c=terms_setup["c"],
+                    g=global_step_i, real_id=realization_id, particle_offset=particle_offset))
         if terms_setup is not None:
             # the velocity terms of this step: the stage clock of the step start and
             # step_len, the step's stream records, the held Stage-2 samples, the
@@ -4848,7 +4875,9 @@ def _record_property(spec, values, restart_free, stored):
 
 
 def _start_extras(init_state, properties, start_wet_streak, *, beach_enabled, resumed,
-                  seed_weights: Optional[np.ndarray] = None) -> Dict[str, np.ndarray]:
+                  seed_weights: Optional[np.ndarray] = None,
+                  particle_offset: int = 0,
+                  property_owners: Optional[Mapping[str, str]] = None) -> Dict[str, np.ndarray]:
     """The ``state.extras`` a call starts with (fresh arrays; the caller's
     state is not changed).
 
@@ -4857,7 +4886,11 @@ def _start_extras(init_state, properties, start_wet_streak, *, beach_enabled, re
     ``init_state.extras`` without ``wet_streak`` (an undeclared key is
     refused; in a resumed call a declared property missing from the state
     too).  A property with ``initial_from="seed_weight"`` that the state does
-    not carry starts at ``seed_weights`` when given.  The core property
+    not carry starts at ``seed_weights`` when given.  A value of an ``int64``
+    property beyond ``2**53`` (from the caller or a restart) is refused, naming
+    the smallest such particle (``particle_offset`` + its index) and the module
+    that declares the property (``property_owners``: property -> module, ``?``
+    without it): a kernel reads the property as float64.  The core property
     ``wet_streak``, exactly when beaching is on: ``start_wet_streak``, else
     ``init_state.extras["wet_streak"]``, else zeros, as int32; with beaching
     off a given streak is dropped (1.3.0 writes no ``restart_wet_streak``
@@ -4869,6 +4902,18 @@ def _start_extras(init_state, properties, start_wet_streak, *, beach_enabled, re
                       {p.name: seed_weights for p in specs if p.initial_from is not None})
     extras = build_extras(specs, init_state.n_particles, given=given, resumed=resumed,
                           initial_values=initial_values)
+    for spec in specs:
+        if spec.dtype != "int64" or spec.name not in given:
+            continue
+        values = extras[spec.name]
+        # two comparisons: the magnitude of the most negative int64 overflows
+        beyond = np.flatnonzero((values > INT64_EXACT) | (values < -INT64_EXACT))
+        if beyond.size:
+            slot = int(beyond[0])
+            raise ValueError(
+                f"init_state.extras[{spec.name!r}]: particle {int(particle_offset) + slot} holds "
+                f"{int(values[slot])}, beyond 2**53 for the int64 property of the module "
+                f"{(property_owners or {}).get(spec.name, '?')}; valid: |value| <= 2**53")
     if beach_enabled:
         if start_wet_streak is not None:
             src = start_wet_streak
@@ -5545,13 +5590,15 @@ def _draws_random_numbers(numerics, modules=None, *, column_runs: bool = False) 
 def _preflight_run_modules(config, mesh, reader, ds, run_modules, *, init_state,
                            particle_offset, temporal_interp, starts, file_times,
                            n_time_total, on_exhausted, cyc, n_steps, dt,
-                           primary_units=None):
+                           primary_units=None, release_z=None):
     """The preflight of the run's physics modules for every realization
     (``preflight_realizations``): the preflighted modules of each
     realization, in order, and the seed columns their init kernels read.
 
     ``starts`` is the list of ``_realization_starts``: each realization's
     context is formed on the clock of ``preflight_clock`` at its own start.
+    ``release_z`` is the release depth of each particle (the context's
+    ``release_z``; None: ``build_context`` reads the seed file).
     Pure: nothing is written.  The lines (sub-steps, guards, attributes) are
     printed (``realization_lines``).  A first record is read only when a
     guard needs it.  The auxiliary streams are resolved first
@@ -5627,7 +5674,7 @@ def _preflight_run_modules(config, mesh, reader, ds, run_modules, *, init_state,
             t_first=t_first, t_last=t_last, n_particles=init_state.n_particles,
             particle_offset=int(particle_offset), release_step=init_state.release_step,
             seed_path=config.data.inicloud, first_record=first_record,
-            stream_fields=stream_fields, primary_units=primary_units)
+            stream_fields=stream_fields, primary_units=primary_units, release_z=release_z)
 
     plans = preflight_realizations(run_modules, starts, context_of,
                                    diffusion=config.numerics.diffusion)
@@ -6570,6 +6617,10 @@ def _run_tracking(config, verbose, output_path, checkpoint_freq, temporal_interp
         dt=dt, start_step_i=0,
         **({"release_offsets": release_offsets}
            if release_offsets is not None else {}))
+    # the release depths the modules' preflight sees (context.release_z): of the
+    # seeds, on a resumed leg too (the checkpoint holds current depths)
+    release_z = (None if run_modules is None
+                 else np.array(init_state.z, dtype=np.float64, copy=True))
     if max_age_steps is not None:
         print(f"  Max age:           {float(config.time.max_age_days):g} d = "
               f"{max_age_steps} steps")
@@ -6652,7 +6703,7 @@ def _run_tracking(config, verbose, output_path, checkpoint_freq, temporal_interp
             particle_offset=particle_offset, temporal_interp=temporal_interp,
             starts=starts, file_times=file_times, n_time_total=n_time_total,
             on_exhausted=on_exhausted, cyc=cyc, n_steps=n_steps, dt=dt,
-            primary_units=scalar_units)
+            primary_units=scalar_units, release_z=release_z)
 
     # -- Scalar sampling setup (TODO 2.4) --
     # Fail fast BEFORE the realization loop: probe-read the requested

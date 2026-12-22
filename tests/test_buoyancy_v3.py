@@ -855,9 +855,10 @@ _V1_CASES.append(("constant", ("to_surfaced", "to_retired"), True))
 
 
 @pytest.mark.parametrize("source, outcomes, reentrain", _V1_CASES)
-def test_v1_v2_identity(source, outcomes, reentrain, tmp_path):
+def test_v1_v2_identity(source, outcomes, reentrain, tmp_path, monkeypatch):
     """The module without ``law`` is what it was: the canonical configuration, the property, no
     field, the capability rows, the attributes, and the text and fingerprint of every driver.
+    The fingerprints are compared without the root ``rint``, which came later and is in every one.
 
     Mutants: a statement added to ``w_term`` -> red (the fingerprint); ``law: null`` written into
     the canonical configuration -> red."""
@@ -895,6 +896,10 @@ def test_v1_v2_identity(source, outcomes, reentrain, tmp_path):
     got = module.attributes(pf, RunSubsteps(n_sub=2, dt_sub=300.0))
     assert got == attrs and list(got) == list(attrs)
 
+    from kelp.backends.numba import ops_numba
+    roots = ops_numba.fingerprint_roots
+    monkeypatch.setattr(ops_numba, "fingerprint_roots", lambda: tuple(
+        fn for fn in roots() if fn is not ops_numba._OVERLOADS["rint"]))
     versions = (sys.version, numba.__version__, llvmlite.__version__, np.__version__)
     pinned = {"init_particles": ("init", init), "vertical_velocity": ("column", _COLUMN)}
     if reentrain:

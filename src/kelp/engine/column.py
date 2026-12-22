@@ -36,6 +36,12 @@ its property writes come back from :meth:`PostStep.step` as arrays the loop
 puts into the state.  Property inputs of every dtype reach a kernel as
 float64 copies.
 
+A kernel output for an ``int64`` property must be integral and of a magnitude
+up to ``2**53``: the ``post_step``, ``update_state`` and ``post_resolve``
+drivers cast it under that guard, :meth:`InitStep.run` checks and casts the
+float64 output of an ``init_particles`` kernel on the host, and either stops
+the run naming the module, the kernel, the property, the particle and the step.
+
 A run whose modules have an ``update_state`` kernel runs Stage 2 of the step
 (:class:`UpdateStep`) after activation, expiry and the init pass, before the
 integrator: each kernel, in module order, for the particles of its
@@ -78,9 +84,9 @@ from .preflight import (DEFAULT_AZ_GUARD_F, NO_CALENDAR_EPOCH_TEXT, NO_EPOCH_TEX
                         az_curvature_bound)
 from .status import IGNORE_PROPOSALS, NO_CHANGE, StatusProposal
 
-__all__ = ["ColumnStep", "InitStep", "LockStep", "PostStep", "ResolveStep", "UpdateStep",
-           "build_drivers", "hand_over_kick", "kernel_seeds", "make_add_drivers",
-           "make_lock_step", "make_post_step", "make_resolve_step", "make_steps",
+__all__ = ["ColumnStep", "FieldLock", "InitStep", "LockStep", "PostStep", "ResolveStep",
+           "UpdateStep", "build_drivers", "hand_over_kick", "kernel_seeds", "make_add_drivers",
+           "make_field_lock", "make_lock_step", "make_post_step", "make_resolve_step", "make_steps",
            "make_update_step", "run_constants", "run_outcomes"]
 
 _INIT = "init_particles"
@@ -311,6 +317,9 @@ class InitStep:
     writer : str
         The name of the module whose kernel gives the initial status (named by
         the refusal of a pair outside ``initial``).
+    module_of : mapping of int to str, or None
+        Module id -> module name, for the refusal of a value an ``int64``
+        property cannot hold (None: the refusal gives the id).
 
     With a kernel that gives the initial status (a module that writes
     ``status.initial``), :meth:`run` sets ``status`` and ``failure_reason``
@@ -321,13 +330,14 @@ class InitStep:
 
     def __init__(self, plan: ColumnPlan, folder: Optional[Path], *, seed_columns, constants,
                  seeds, z_top: float = 0.0, initial: Sequence[Tuple[int, int]] = (),
-                 writer: str = "") -> None:
+                 writer: str = "", module_of: Optional[Mapping[int, str]] = None) -> None:
         from kelp.backends.numba.hook_drivers import InitDriver
         _source, _fp, layout, kernels = plan.init
         self.driver = InitDriver(kernels, layout, folder=folder)
         self._z_top = float(z_top)
         self._initial = tuple((int(s), int(r)) for s, r in initial)
         self._writer = str(writer)
+        self._module_of = dict(module_of or {})
         k = self.driver.status_kernel
         self._status_fn = (None if k is None else
                            getattr(self.driver.kernels[k].spec.function, "__name__",
@@ -351,11 +361,18 @@ class InitStep:
         ``mask`` set (see the class); the same object when ``mask`` is empty.  The
         input state's arrays are never written (convention 4).
 
+        The driver writes every output as float64.  An output of an ``int64``
+        property is checked for the particles of ``mask`` before it is cast
+        (a cast first would cut 2.5 to 2 unseen).
+
         Raises
         ------
         ValueError
             The kernel gave a ``(status, reason)`` pair that is not among the
-            modules' ``initial_pairs()``, naming the module, the kernel and the pair.
+            modules' ``initial_pairs()``, naming the module, the kernel and the
+            pair; or a value for an ``int64`` property that is not integral or
+            beyond ``2**53`` (the smallest such particle; the first output in
+            the kernels' order when it has two).
         """
         mask = np.ascontiguousarray(mask, dtype=np.bool_)
         if not mask.any():
@@ -373,10 +390,30 @@ class InitStep:
                             time_dir=float(time_dir), seeds=self._seeds or None,
                             consts=self._constants if self._constants.size else None,
                             particle=particle, out=out)
-        state = state.with_extras(**out)
+        state = state.with_extras(**self._cast_int64(state, mask, out, g=g,
+                                                     particle_offset=particle_offset))
         if codes is None:
             return state
         return self._initial_state(state, mask, *codes)
+
+    def _cast_int64(self, state: ParticleState, mask: np.ndarray, out: Dict[str, np.ndarray], *,
+                    g: int, particle_offset: int) -> Dict[str, np.ndarray]:
+        """``out`` with each output of an ``int64`` property checked over ``mask``, then cast
+        into a copy of the property (the other particles keep their value bit for bit)."""
+        names = [name for name in out if state.extras[name].dtype == np.int64]
+        if not names:
+            return out
+        from kelp.backends.numba.hook_drivers import check_int64_flags, int64_refused
+        writers = {name: kernel for kernel in self.driver.kernels for name in names
+                   if name in kernel.spec.outputs}
+        check_int64_flags(writers, names, [mask & int64_refused(out[name]) for name in names],
+                          [out[name] for name in names], pid_offset=particle_offset, g=g,
+                          module_of=self._module_of)
+        cast = dict(out)
+        for name in names:
+            cast[name] = np.array(state.extras[name], dtype=np.int64, copy=True)
+            cast[name][mask] = out[name][mask].astype(np.int64)
+        return cast
 
     def _initial_state(self, state: ParticleState, mask: np.ndarray, out_status: np.ndarray,
                        out_reason: np.ndarray) -> ParticleState:
@@ -687,6 +724,11 @@ def _geo_position(state: ParticleState, rotation) -> Dict[str, np.ndarray]:
     return {"lon_geo": lon, "lat_geo": lat}
 
 
+def _module_names(resolved) -> Dict[int, str]:
+    """Module id -> module name of the run's modules (what a refusal names)."""
+    return {m.module_id: m.name for m in resolved.modules}
+
+
 def _initial_status(resolved, mesh, kernels) -> dict:
     """The keywords of :class:`InitStep` for a kernel that gives the initial status:
     ``z_top`` (0.0 in a 2-D or sigma run, ``mesh.z_levels[0]`` on z-levels), the
@@ -698,7 +740,7 @@ def _initial_status(resolved, mesh, kernels) -> dict:
         return {}
     vertical = getattr(getattr(resolved, "facts", None), "vertical", "2d")
     z_top = 0.0 if vertical in ("2d", "sigma") else float(mesh.z_levels[0])
-    by_id = {m.module_id: m.name for m in resolved.modules}
+    by_id = _module_names(resolved)
     return {"z_top": z_top, "initial": tuple(getattr(resolved, "initial", ())),
             "writer": by_id.get(setter.module_id, "")}
 
@@ -720,6 +762,7 @@ def make_steps(resolved, mesh, numerics, folder: Optional[Path], *, file_times,
         init = InitStep(plan, folder, seed_columns=seed_columns,
                         constants=run_constants(resolved, layout),
                         seeds=kernel_seeds(resolved, kernels, default_seed),
+                        module_of=_module_names(resolved),
                         **_initial_status(resolved, mesh, kernels))
     if plan.column is not None:
         column = ColumnStep(plan, mesh, numerics, folder, file_times=file_times,
@@ -764,6 +807,8 @@ class PostStep:
         ``(units, calendar)`` of the forcing time axis
         (:func:`kelp.readers.time_axis_epoch`); read only when a kernel reads
         ``cal_md0``, ``cal_md`` or ``cal_dyear``.
+    module_of : mapping of int to str, or None
+        Module id -> module name (:class:`InitStep`).
 
     Raises
     ------
@@ -776,10 +821,11 @@ class PostStep:
     def __init__(self, plan: ColumnPlan, mesh, numerics, folder: Optional[Path], *, constants,
                  seeds: Tuple[int, ...],
                  proposals: Tuple[Tuple[str, Tuple[Tuple[int, int], ...]], ...],
-                 two_d: bool = False, epoch: Optional[Tuple[str, str]] = None) -> None:
+                 two_d: bool = False, epoch: Optional[Tuple[str, str]] = None,
+                 module_of: Optional[Mapping[int, str]] = None) -> None:
         from kelp.backends.numba.hook_drivers import PostDriver
         _source, _fp, layout, kernels = plan.post
-        self.driver = PostDriver(kernels, layout, folder=folder)
+        self.driver = PostDriver(kernels, layout, folder=folder, module_of=module_of)
         self._layout = layout
         self._constants = np.asarray(constants, dtype=np.float64)
         self._seeds = tuple(seeds)
@@ -1004,7 +1050,7 @@ def make_post_step(resolved, mesh, numerics, folder: Optional[Path], *,
     return PostStep(plan, mesh, numerics, folder, constants=run_constants(resolved, layout),
                     seeds=kernel_seeds(resolved, kernels, int(numerics.diffusion.seed)),
                     proposals=proposals, two_d=getattr(facts, "vertical", None) == "2d",
-                    epoch=epoch)
+                    epoch=epoch, module_of=_module_names(resolved))
 
 
 # ---------------------------------------------------------------------------
@@ -1031,6 +1077,8 @@ class UpdateStep:
     epoch : (str, str) or None
         ``(units, calendar)`` of the forcing time axis, read only when a
         kernel reads ``n_j2000``.
+    module_of : mapping of int to str, or None
+        Module id -> module name (:class:`InitStep`).
 
     Raises
     ------
@@ -1040,10 +1088,11 @@ class UpdateStep:
     """
 
     def __init__(self, plan: ColumnPlan, mesh, folder: Optional[Path], *, constants,
-                 seeds: Tuple[int, ...], epoch: Optional[Tuple[str, str]] = None) -> None:
+                 seeds: Tuple[int, ...], epoch: Optional[Tuple[str, str]] = None,
+                 module_of: Optional[Mapping[int, str]] = None) -> None:
         from kelp.backends.numba.hook_drivers import UpdateDriver
         _source, _fp, layout, kernels = plan.update
-        self.driver = UpdateDriver(kernels, layout, folder=folder)
+        self.driver = UpdateDriver(kernels, layout, folder=folder, module_of=module_of)
         self._layout = layout
         self._constants = np.asarray(constants, dtype=np.float64)
         self._seeds = tuple(seeds)
@@ -1161,7 +1210,7 @@ def make_update_step(resolved, mesh, numerics, folder: Optional[Path], *,
     layout, kernels = plan.update[2], plan.update[3]
     return UpdateStep(plan, mesh, folder, constants=run_constants(resolved, layout),
                       seeds=kernel_seeds(resolved, kernels, int(numerics.diffusion.seed)),
-                      epoch=epoch)
+                      epoch=epoch, module_of=_module_names(resolved))
 
 
 # ---------------------------------------------------------------------------
@@ -1261,14 +1310,118 @@ class LockStep:
 
 def make_lock_step(resolved, folder: Optional[Path]) -> Optional[LockStep]:
     """The :class:`LockStep` of a preflighted run; None when its plan has no
-    ``velocity_lock`` driver."""
+    ``velocity_lock`` driver or the driver of a kernel of kind ``field``
+    (:func:`make_field_lock`)."""
     plan = getattr(resolved, "plan", None)
     if plan is None or getattr(plan, "lock", None) is None:
         return None
     layout, kernels = plan.lock[2], plan.lock[3]
+    if kernels[0].spec.vel_lock_kind == "field":
+        return None
     names = {m.module_id: m.name for m in resolved.modules}
     return LockStep(plan, folder, constants=run_constants(resolved, layout),
                     module_name=names[int(kernels[0].module_id)])
+
+
+class FieldLock:
+    """The ``velocity_lock`` kernel of a run of kind ``field``: the blending factor
+    ``alpha`` of the ice velocity at every integrator stage.
+
+    Parameters
+    ----------
+    plan : ColumnPlan
+        The run's preflight (``plan.lock`` holds the driver of a field kernel).
+    folder : Path or None
+        The folder of the generated drivers (None: ``generated_dir()``).
+    constants : float64 array
+        The run constants of the layout (:func:`run_constants`).
+    module_name : str
+        The name of the module of the kernel (the refusals name it).
+    statuses : sequence of str
+        The step-start statuses whose particles the kernel runs for.
+    """
+
+    def __init__(self, plan: ColumnPlan, folder: Optional[Path], *, constants,
+                 module_name: str, statuses: Sequence[str]) -> None:
+        from kelp.backends.numba.hook_drivers import FieldLockDriver
+        _source, _fp, layout, kernels = plan.lock
+        self.driver = FieldLockDriver(kernels, layout, folder=folder)
+        self._constants = np.asarray(constants, dtype=np.float64)
+        self.module_name = str(module_name)
+        self.statuses = tuple(statuses)
+        self._codes = tuple(int(ParticleStatus[name]) for name in self.statuses)
+        function = self.driver.kernels[0].spec.function
+        self._name = getattr(function, "__name__", str(function))
+
+    def terms(self, state: ParticleState, status0: np.ndarray, reason0: Optional[np.ndarray], *,
+              mesh, records, t_start: float, c: Sequence[float], g: int, real_id: int,
+              particle_offset: int):
+        """The :class:`~kelp.numerics.ice_drift.FieldLockTerms` of step ``g`` (start
+        ``t_start``): ``state`` the step-start state (its properties are the kernel's layout
+        arrays), ``status0``, ``reason0`` the real pair at the step start (``reason0`` None:
+        zeros), ``records`` the ice stream's records of the step, ``c`` the stage fractions."""
+        from kelp.numerics.ice_drift import FieldLockTerms
+        particle = _particle_arrays(self.driver.particle, state, {})
+        reason = (np.zeros(state.n_particles) if reason0 is None
+                  else np.asarray(reason0).astype(np.float64))
+        return FieldLockTerms(
+            lock=self, mesh=mesh, records=records,
+            in_statuses=np.isin(np.asarray(status0), self._codes).astype(np.uint8),
+            status=np.asarray(status0).astype(np.float64), reason=reason,
+            properties=tuple(particle[name] for name in self.driver.particle),
+            release_g=_release_g(state), pid_offset=int(particle_offset), real_id=int(real_id),
+            g=int(g), t_start=float(t_start), c=tuple(float(x) for x in c))
+
+    def stage(self, alpha_mask: np.ndarray, k: int, t_k: float, c_k: float, *, dt: float,
+              time_dir: float, g: int, status, reason, lon, lat, z, lock_conc, lock_conc_ok,
+              lock_uv_ok, pid_offset: int, release_g, real_id: int,
+              properties: Sequence[np.ndarray] = ()) -> np.ndarray:
+        """``alpha`` of stage ``k`` (time ``t_k``, fraction ``c_k``) for the particles of
+        ``alpha_mask``, 0.0 for the others and where ``lock_uv_ok`` is 0 (whatever the kernel
+        returned there).
+
+        The arrays (float64; ``release_g`` uint64) hold the slots of one block or of the whole
+        run, ``pid_offset`` the global id of their first slot; ``properties`` in the order of
+        the driver's layout.
+
+        Raises
+        ------
+        ValueError
+            A returned value outside ``[0, 1]`` or not finite: "modules.<m>: kernel <fn>
+            returned alpha <x> for particle <pid> at step <g>, stage <k>; valid: a value in
+            [0, 1] for vel_lock_kind field" (the first such slot).
+        """
+        from kelp.numerics.ice_drift import _field_alpha_rule
+        alpha = self.driver(
+            alpha_mask, t=t_k, stage=k, c_stage=c_k, dt=dt, time_dir=time_dir, g=g,
+            status=status, reason=reason, lon=lon, lat=lat, z=z, lock_conc=lock_conc,
+            lock_conc_ok=lock_conc_ok, lock_uv_ok=lock_uv_ok, pid_offset=pid_offset,
+            release_g=release_g, real_id=real_id,
+            consts=self._constants if self._constants.size else None,
+            particle=dict(zip(self.driver.particle, properties)))
+        bad = int(_field_alpha_rule(alpha_mask, alpha, lock_uv_ok))
+        if bad < alpha.shape[0]:
+            raise ValueError(f"modules.{self.module_name}: kernel {self._name} returned alpha "
+                             f"{float(alpha[bad])!r} for particle {int(pid_offset) + bad} at "
+                             f"step {int(g)}, stage {int(k)}; valid: a value in [0, 1] for "
+                             "vel_lock_kind field")
+        return alpha
+
+
+def make_field_lock(resolved, folder: Optional[Path]) -> Optional[FieldLock]:
+    """The :class:`FieldLock` of a preflighted run; None when its plan has no
+    ``velocity_lock`` driver or the driver of a kernel of kind ``state``
+    (:func:`make_lock_step`)."""
+    plan = getattr(resolved, "plan", None)
+    if plan is None or getattr(plan, "lock", None) is None:
+        return None
+    layout, kernels = plan.lock[2], plan.lock[3]
+    if kernels[0].spec.vel_lock_kind != "field":
+        return None
+    names = {m.module_id: m.name for m in resolved.modules}
+    return FieldLock(plan, folder, constants=run_constants(resolved, layout),
+                     module_name=names[int(kernels[0].module_id)],
+                     statuses=kernels[0].spec.statuses)
 
 
 # ---------------------------------------------------------------------------
@@ -1291,13 +1444,16 @@ class ResolveStep:
         The run constants of the layout (:func:`run_constants`).
     seeds : tuple of int
         One seed per kernel (:func:`kernel_seeds`).
+    module_of : mapping of int to str, or None
+        Module id -> module name (:class:`InitStep`).
     """
 
     def __init__(self, plan: ColumnPlan, mesh, folder: Optional[Path], *, constants,
-                 seeds: Tuple[int, ...]) -> None:
+                 seeds: Tuple[int, ...],
+                 module_of: Optional[Mapping[int, str]] = None) -> None:
         from kelp.backends.numba.hook_drivers import ResolveDriver
         _source, _fp, layout, kernels = plan.resolve
-        self.driver = ResolveDriver(kernels, layout, folder=folder)
+        self.driver = ResolveDriver(kernels, layout, folder=folder, module_of=module_of)
         self._layout = layout
         self._constants = np.asarray(constants, dtype=np.float64)
         self._seeds = tuple(seeds)
@@ -1393,4 +1549,5 @@ def make_resolve_step(resolved, mesh, numerics, folder: Optional[Path]) -> Optio
         return None
     layout, kernels = plan.resolve[2], plan.resolve[3]
     return ResolveStep(plan, mesh, folder, constants=run_constants(resolved, layout),
-                       seeds=kernel_seeds(resolved, kernels, int(numerics.diffusion.seed)))
+                       seeds=kernel_seeds(resolved, kernels, int(numerics.diffusion.seed)),
+                       module_of=_module_names(resolved))

@@ -94,10 +94,10 @@ def test_spec_checks_duplicate_and_order():
 
 _REFUSED = ([(d, v) for d in PROPERTY_DTYPES for v in (True, np.bool_(False))]
             + [("int8", 300), ("int8", -129), ("int8", 1.5), ("int8", float("nan")),
-               ("uint8", -1), ("int64", float("inf")),
+               ("uint8", -1), ("int64", float("inf")), ("int64", np.int64(2) ** 62),
                ("float32", 1e40), ("float32", float("nan")), ("float32", float("inf"))])
 _ACCEPTED = [("float32", 0.1), ("int8", -128), ("int8", 127.0), ("uint8", 255),
-             ("float64", -0.0), ("int64", np.int64(2) ** 62), ("float64", np.float32(1.5))]
+             ("float64", -0.0), ("int64", np.int64(2) ** 53), ("float64", np.float32(1.5))]
 
 
 @pytest.mark.parametrize("dtype,value", _REFUSED,

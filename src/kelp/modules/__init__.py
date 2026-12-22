@@ -15,4 +15,6 @@ own package, NumPy and the standard library.
 - :mod:`kelp.modules.bgc_traits` -- super-individuals: a number of individuals
   per particle that decays by mortality along the path, optionally scaled with
   temperature, and optional retirement below a threshold.
+- :mod:`kelp.modules.oil` -- oil with a mass: a slick at the sea surface that
+  drifts with wind and ice and evaporates, and droplets mixed into the water.
 """

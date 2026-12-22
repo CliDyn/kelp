@@ -851,11 +851,12 @@ V1_CASES = {
 
 
 @pytest.mark.parametrize("name", sorted(V1_CASES))
-def test_v1_configs_unchanged(name):
+def test_v1_configs_unchanged(name, monkeypatch):
     """Every rule's configuration without the new keys (and with ``write_phase: false``): the
     canonical config, the run constants, no property and no field requirement, the column
     driver's text (sha256) and, with the libraries the literals were computed with and the
-    JIT on, its fingerprint, and the attributes equal the module's before the light from a field existed.
+    JIT on, its fingerprint (without the root ``rint``, which came later and which every
+    fingerprint walks), and the attributes equal the module's before the light from a field existed.
 
     Mutants: ``write_phase: false`` written into the canonical config -> red; the solar
     isolume kernel's inputs given the chlorophyll inputs -> red (another driver text)."""
@@ -863,7 +864,11 @@ def test_v1_configs_unchanged(name):
     import llvmlite
     from kelp.api import Preflight, RunSubsteps
     from kelp.backends.numba.driver_gen import bind_kernel
+    from kelp.backends.numba import ops_numba
     from kelp.engine.preflight import _render
+    roots = tuple(fn for fn in ops_numba.fingerprint_roots()
+                  if fn is not ops_numba._OVERLOADS["rint"])
+    monkeypatch.setattr(ops_numba, "fingerprint_roots", lambda: roots)
     raw, canonical, constants, sha, fp, attributes = V1_CASES[name]
     m = dvm.DielMigration.parse_config(raw)
     assert m.canonical_config() == canonical

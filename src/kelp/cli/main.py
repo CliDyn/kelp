@@ -329,7 +329,7 @@ def _module_lines(config, reader, mesh, ds, primary_units=None):
     dt = abs(float(dt))
     direction = 1 if config.mode.time_dir >= 0 else -1
     # the seeds (none without a seed file: n_particles = 0)
-    n_particles, release_step, offset = 0, None, 0
+    n_particles, release_step, release_z, offset = 0, None, None, 0
     path = config.data.inicloud
     if path and os.path.isfile(path):
         from ..core.release import (build_release_state, read_seeds_with_release,
@@ -341,6 +341,7 @@ def _module_lines(config, reader, mesh, ds, primary_units=None):
             pulse_interval=(0.0 if offsets is not None else float(config.time.pulse_interval)),
             dt=dt, **({"release_offsets": offsets} if offsets is not None else {}))
         n_particles, release_step = state.n_particles, state.release_step
+        release_z = state.z
         offset = resolve_particle_offset(path, getattr(config.data, "particle_offset", None),
                                          n_pulses=int(config.time.n_pulses))
     # the clock: the run's own (run_clock_start, the run's rule for t_first,
@@ -404,7 +405,7 @@ def _module_lines(config, reader, mesh, ds, primary_units=None):
             particle_offset=int(offset or 0),
             release_step=(None if release_step is None else np.asarray(release_step)),
             seed_path=path, first_record=first_record, stream_fields=stream_fields,
-            primary_units=primary_units)
+            primary_units=primary_units, release_z=release_z)
 
     if n_steps is not None:
         times, start_idx, sim_time_start, n_clock = run_clock_start(config, ds, dt=dt)

@@ -797,7 +797,9 @@ maximum age counts it at its position) and treats `expired` as an end state of i
   - *Dynamic:* `statistics.weights: {property: bgc_n, quantum: 1.0, max: 1.0e+6,
     units: individuals}` reads the weight at every step end from a `float64`
     record-scope `restart=True` property of an active module (such as `bgc_n` of
-    `modules.bgc_traits`, `docs/bgc_traits.md`). `max` is required with
+    `modules.bgc_traits`, `docs/bgc_traits.md`, or `oil_mass` of `modules.oil`,
+    `docs/oil.md` — for `oil_mass`, `quantum` and `max` must match `oil`'s
+    `mass_quantum_kg` and `mass_max_kg`, and `units: kg` is required). `max` is required with
     `property` and refused without it (`max >= quantum`,
     `rint(max / quantum) < 2^53`). No fifth seed column is required by the
     statistics (though `bgc_n` reads it optionally if present on all rows).

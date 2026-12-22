@@ -131,7 +131,7 @@ def test_kernel_names():
     """The vocabulary of a kernel, in order. Mutant: a name dropped (``tan``)."""
     assert ops.MATH_NAMES == ("select", "abs", "sqrt", "cbrt", "exp", "log", "log10", "pow", "sin",
                               "cos", "tan", "asin", "acos", "atan2", "tanh", "erfc", "floor",
-                              "minimum", "maximum", "clip", "isfinite", "fori_loop")
+                              "minimum", "maximum", "clip", "isfinite", "fori_loop", "rint")
     assert ops.RNG_NAMES == ("comp_code", "rng_hash", "rng_uniform01", "rng_uniform_pair",
                              "rng_normal")
     assert ops.KERNEL_NAMES == ops.MATH_NAMES + ops.RNG_NAMES
@@ -155,6 +155,7 @@ def _call_every_name(x, seed):
     a = a + ops.asin(x) + ops.acos(x) + ops.atan2(x, 0.3) + ops.tanh(x) + ops.erfc(x)
     a = a + ops.floor(x) + ops.minimum(x, 1.0) + ops.maximum(x, 1.0) + ops.clip(x, 0.0, 1.0)
     a = a + ops.select(ops.isfinite(x), 1.0, 0.0) + ops.fori_loop(0, 3, _float_body, x)
+    a = a + ops.rint(x)
     code = ops.comp_code(0, 0, 34)
     h = ops.rng_hash(seed, 0, 1, 2, code)
     p, q = ops.rng_uniform_pair(seed, 0, 1, 2, code)

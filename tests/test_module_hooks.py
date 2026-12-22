@@ -162,10 +162,10 @@ def test_hook_inputs_refused(sandbox, tmp_path, hook, x):
 
 def test_kernel_reads_a_property_of_a_later_module(sandbox, tmp_path):
     """A kernel of module ``a`` may read the float64 property ``b_scale`` of module ``b`` (later by
-    name); ``b``'s int64 property is refused naming the property and the kernel dtypes.
+    name), and ``b``'s int64 property too (exact in the float64 the driver passes, within 2**53).
 
     Mutant: the input checks run per module in step 3, before the later module's properties are
-    known -> red (``b_scale`` refused)."""
+    known -> red (``b_scale`` refused); int64 left out of the kernel dtypes -> red."""
     registry.register_module(_vertical_module(("b_scale", "z_refl"), props=(), name="a",
                                               module_id=50))
     registry.register_module(make_module("b", 51, props=(
@@ -173,10 +173,8 @@ def test_kernel_reads_a_property_of_a_later_module(sandbox, tmp_path):
     got = _accepted(tmp_path, {"a": {}, "b": {}})
     assert {m.name for m in got.modules} == {"a", "b"}
     registry.register_module(_vertical_module(("b_count",), props=(), name="c", module_id=52))
-    direct, configured = _refusals(tmp_path, {"b": {}, "c": {}})
-    assert direct == configured == ("modules.c: kernel kern: property b_count (int64) is not a "
-                                    "kernel input; valid dtypes: float64, float32, int32, int8, "
-                                    "uint8")
+    got = _accepted(tmp_path, {"b": {}, "c": {}})
+    assert {m.name for m in got.modules} == {"b", "c"}
 
 
 # --- the outputs -----------------------------------------------------------------------------
@@ -190,15 +188,15 @@ def test_hook_outputs_refused(sandbox, tmp_path):
     cases = []
     registry.register_module(_init_module(("t",), outputs=("k_a", "k_b"), props=("k_a", "k_b")))
     cases.append(({"k": {}}, "modules.k: kernel kern: an init_particles kernel has exactly one "
-                              "output, got 2; valid: one float64 property of the module k"))
+                              "output, got 2; valid: one float64 or int64 property of the module k"))
     registry.register_module(make_module("j", 51, props=("j_a",)))
     registry.register_module(_init_module(("t",), outputs=("j_a",), props=("m_a",), name="m",
                                           module_id=52))
-    cases.append(({"j": {}, "m": {}}, "modules.m: kernel kern: output 'j_a' is not a float64 "
+    cases.append(({"j": {}, "m": {}}, "modules.m: kernel kern: output 'j_a' is not a float64 or int64 "
                                       "property of the module m; valid: m_a"))
     registry.register_module(_init_module(("t",), outputs=("n_i",), name="n", module_id=53,
                                           props=(PropertySpec("n_i", "int32", initial=0, to_write=False),)))
-    cases.append(({"n": {}}, "modules.n: kernel kern: output 'n_i' is not a float64 property of "
+    cases.append(({"n": {}}, "modules.n: kernel kern: output 'n_i' is not a float64 or int64 property of "
                              "the module n; valid: none"))
 
     def second(*args):

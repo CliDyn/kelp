@@ -26,6 +26,9 @@ import numpy as np
 
 #: dtypes a property may have (numpy names)
 PROPERTY_DTYPES = ("float64", "float32", "int64", "int32", "int8", "uint8")
+#: the largest magnitude of an ``int64`` property: every integer up to it is exact in the
+#: float64 a driver passes to a kernel
+INT64_EXACT = 2 ** 53
 #: prefix of a module property's restart variable
 RESTART_EXTRA_PREFIX = "restart_extra_"
 #: the core properties and the restart variable each keeps from 1.3.0
@@ -276,7 +279,8 @@ def check_property_specs(specs: Iterable[PropertySpec]) -> Tuple[PropertySpec, .
     twice, a dtype not in :data:`PROPERTY_DTYPES`, ``shape_tail != ()``, and
     an ``initial`` that does not fit the dtype: a boolean for any dtype; for
     an integer dtype anything but a finite whole number inside the dtype's
-    range; for a float dtype anything not finite before and after the cast
+    range, and for ``int64`` a magnitude above ``2**53`` (:data:`INT64_EXACT`);
+    for a float dtype anything not finite before and after the cast
     (``0.1`` for ``float32`` is accepted although it rounds) — NaN is accepted
     for a float property not written per record (``to_write=False`` or
     ``scope="trajectory"``), infinity never; a ``to_write`` that is not a bool
@@ -340,6 +344,10 @@ def check_property_specs(specs: Iterable[PropertySpec]) -> Tuple[PropertySpec, .
             raise ValueError(f"{where}: initial equals the fill {fill_value(spec)} of a "
                              f"{spec.dtype} record (the value where a record has none); valid: "
                              "another initial value")
+        if spec.dtype == "int64" and abs(int(spec.initial)) > INT64_EXACT:
+            raise ValueError(f"{where}: initial {spec.initial!r} is beyond 2**53 for an int64 "
+                             "property; valid: |initial| <= 2**53 (exact in the float64 the "
+                             "driver passes)")
         if spec.flags is not None:
             _check_flags(spec, where)
         if spec.comment is not None and not isinstance(spec.comment, str):
@@ -422,7 +430,7 @@ def build_extras(specs: Sequence[PropertySpec], n: int, *,
     return out
 
 
-__all__ = ["PROPERTY_DTYPES", "PROPERTY_SCOPES", "RESTART_EXTRA_PREFIX", "RESERVED_NAMES",
-           "CORE_RESTART_NAMES", "NC_FILL", "INITIAL_SOURCES", "PropertySpec", "WET_STREAK",
-           "Extras", "check_property_specs", "fill_value", "written_properties",
+__all__ = ["INT64_EXACT", "PROPERTY_DTYPES", "PROPERTY_SCOPES", "RESTART_EXTRA_PREFIX",
+           "RESERVED_NAMES", "CORE_RESTART_NAMES", "NC_FILL", "INITIAL_SOURCES", "PropertySpec",
+           "WET_STREAK", "Extras", "check_property_specs", "fill_value", "written_properties",
            "trajectory_properties", "restart_variable", "build_extras"]

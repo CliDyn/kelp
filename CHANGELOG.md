@@ -9,6 +9,56 @@ the tracker was developed privately from 2026-06.
 
 ### Added
 
+- Oil spill module **`oil`** (`kelp.modules.oil`, `kelp.modules.oil_record`,
+  id `37`, version `"1"`), `ops.rint` and guarded `int64` kernel properties,
+  field-kind velocity lock (`vel_lock_kind: field`), and module contract
+  extensions (`docs/oil.md`, `docs/configuration.md` §8.7,
+  `examples/config_oil_3d.yaml`):
+  - `modules.oil`: surface oil slicks (`SURFACED` / `SURFACE_HIT` at `z = 0`;
+    non-zero release depth refused) with Fingas (`fingas_log`) or MEDSLIK
+    (`medslik`) evaporation, exact integer-quanta mass budgets (`oil_mass`,
+    `oil_mass_evap`, internal `int64` `oil_q0`, pairing with dynamic
+    `statistics.weights: {property: oil_mass, quantum, max, units: kg}` and a
+    weighted `budget` item), slick 10-m wind drag (`velocity_add`; default
+    `0.02` with `stokes`, `0.03` without), optional per-stage sea-ice drift
+    ramp (`ice_ramp: true`, `alpha = clip((A - 0.3) / 0.5, 0, 1)` on surfaced
+    oil with horizontal diffusion unchanged), 3-D breaking-wave entrainment
+    (Li et al., 2017; Röhrs et al., 2018; `sea_state: waves` or
+    `jonswap_from_wind` after Carter, 1982; Delvigne and Sweeney, 1988
+    intrusion band `[1.15, 1.85] Hs`; `(1 - A)` open-water factor with ice;
+    log-normal droplet diameter `oil_d`; Tkalich and Chan, 2002 or Johansen,
+    2000 rise in `dt_vert_s` sub-steps), nine per-trajectory `int32` counters
+    and leg summary, and optional `adios_db`-schema JSON oil records
+    (`oil.record`, not bundled) adding temperature-dependent density/viscosity
+    fits, `exp(4 F)` and Mooney (1951) viscosity growth, Mackay (1980)
+    emulsification, and pour-point counting. Backward runs require
+    `vertical: false` (`BackwardPolicy.FREEZE_STATE`); beaching requires
+    `resuspension: never`; runs on `fesom2` and `healpix` dual meshes in 2-D
+    and 3-D z-level (`mode.uv_vertical: layer`), refusing `buoyancy`, `dvm`,
+    `windage`, `sea_ice`, and `stokes` (`source: wind_fraction`).
+  - `kelp.api.ops.rint` and guarded `int64` properties
+    (`backends/numba/hook_drivers.py:check_int64_flags`, `int64_refused`,
+    `INT64_GUARD`; `core/properties.py:INT64_EXACT = 2**53`): kernels may read
+    and write `int64` properties (integral values within `±2**53`, checked at
+    start, in generated drivers via per-slot flags reporting the smallest
+    failing particle, and on the host in `InitStep._cast_int64`). Adding
+    `ops_numba._ol_rint` to `fingerprint_roots()` causes a one-time driver
+    filename/fingerprint change across generated drivers while leaving existing
+    driver sources and stores unchanged. Amended `status.initial` init rule:
+    exactly one `init_particles` kernel outputs `(status, reason[, property])`
+    while other init kernels each write one `float64` or `int64` property.
+  - Field-kind velocity lock (`vel_lock_kind="field"`):
+    `FieldLockDriver`, `render_field_lock_driver`, `engine/column.py:FieldLock`,
+    `make_field_lock`, `engine/velocity_terms.py:stage_field_lock`, and
+    `numerics/ice_drift.py:FieldLockTerms` / `_stream_masked_stage` /
+    `_field_alpha_rule` / `_field_lock_select`, re-evaluating `alpha` in
+    `[0, 1]` at every RK stage for particles in `KernelSpec.statuses`
+    (`ALIVE`, `SURFACED`) with no `kh_scale` output.
+  - Module contract extensions: `Module.refuses_resuspension()`,
+    `Module.backward_refusal()`, `Module.PATH_KEYS` (`resolve_module_paths` in
+    `load_config`), `RunShape.uv_vertical`, and `PreflightContext.release_z` /
+    `statistics_weights()`.
+
 - Super-individual mortality module **`bgc_traits`** (`kelp.modules.bgc_traits`,
   id `38`, version `"1"`), dynamic in-run statistics weights
   (`statistics.weights.property` / `max`), `PropertySpec(initial_from="seed_weight")`,

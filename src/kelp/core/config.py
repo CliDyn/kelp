@@ -1612,6 +1612,9 @@ def load_config(path: str) -> AppConfig:
         modules=data.get("modules"),
     )
     _resolve_paths(cfg, config_path.parent)
+    if cfg.modules:  # the path settings of the modules (PATH_KEYS), in place
+        from ..engine.registry import resolve_module_paths
+        resolve_module_paths(cfg.modules, config_path.parent)
     # a stream with no module to read it, before the modules are resolved
     refuse_unread_streams(cfg)
     resolved = None
