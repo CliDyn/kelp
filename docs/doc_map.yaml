@@ -49,6 +49,22 @@ coordinate_frame:
   - src/kelp/readers/healpix.py:_apply_rotation
   doc: docs/coordinate_frame.md
   verified_at: 8d9bfa9
+dev_backends:
+  code:
+  - src/kelp/api/ops.py:select
+  - src/kelp/api/ops.py:fori_loop
+  - src/kelp/api/ops.py:rng_normal
+  - src/kelp/backends/numba/ops_numba.py:register_physics_modules
+  - src/kelp/backends/numba/driver_gen.py:bind_kernel
+  - src/kelp/backends/numba/driver_gen.py:render_sum_driver
+  - src/kelp/backends/numba/driver_gen.py:kernel_closure
+  - src/kelp/backends/numba/driver_gen.py:fingerprint
+  - src/kelp/backends/numba/driver_gen.py:generated_dir
+  - src/kelp/backends/numba/driver_gen.py:build
+  - src/kelp/backends/numba/driver_gen.py:clean_generated
+  - src/kelp/backends/numba/driver_gen.py:SumDriver
+  doc: docs/dev/backends.md
+  verified_at: 0ff986c
 dev_config:
   code:
   - src/kelp/core/config.py:load_config

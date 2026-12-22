@@ -12,7 +12,21 @@ The layers of the package import each other in one direction only:
 - ``kelp.engine`` and ``kelp.numerics`` import none of ``kelp.statistics``,
   ``kelp.writers``, ``kelp.modules`` (and ``kelp.engine`` not
   ``kelp.tracking``);
-- ``kelp.modules`` imports only ``kelp.api`` and itself, and NumPy.
+- ``kelp.modules`` imports only ``kelp.api`` and itself, and NumPy;
+- ``kelp.api.ops`` (the scalar functions a module kernel is written with)
+  imports only the standard library; the ``kelp.api`` rule binds it too, and
+  the stricter of the two decides;
+- ``kelp.backends`` (the compiled side of the module kernels) imports only
+  ``kelp.api``, itself and ``kelp.numerics.diffusion``, and of the
+  third-party packages only NumPy, Numba and llvmlite;
+- ``kelp.backends`` is imported only by ``kelp.backends`` itself
+  (``IMPORTED_ONLY_BY``; the vertical column step of a later version adds its
+  module to the importers).
+
+At run time, a run and ``kelp info`` without module kernels (no modules, or
+modules that declare properties only) never load ``kelp.backends``, and
+neither do ``import kelp`` and ``import kelp.api``: checked in a fresh
+interpreter, since an import by string is invisible to the walker below.
 
 The test parses every source file (no import is executed) and collects every
 ``import`` and ``from ... import`` statement: at module level, inside
@@ -29,7 +43,9 @@ Imports by string are not seen by this walker. The sites are:
 from __future__ import annotations
 
 import ast
+import os
 import shutil
+import subprocess
 import sys
 from dataclasses import dataclass
 from pathlib import Path
@@ -214,7 +230,16 @@ RULES = (
          forbidden=("kelp.statistics", "kelp.writers", "kelp.modules")),
     Rule("modules-import-only-the-api", "kelp.modules",
          only_kelp=("kelp.api", "kelp.modules"), third_party=("numpy",)),
+    Rule("api-ops-imports-only-the-standard-library", "kelp.api.ops", only_kelp=(), third_party=()),
+    Rule("backends-below-the-loop", "kelp.backends",
+         only_kelp=("kelp.api", "kelp.backends", "kelp.numerics.diffusion"),
+         third_party=("numpy", "numba", "llvmlite")),
 )
+
+#: target prefix -> the only module prefixes that may import it
+#: (reported under ``IMPORTER_RULE_ID``)
+IMPORTED_ONLY_BY: Dict[str, Tuple[str, ...]] = {"kelp.backends": ("kelp.backends",)}
+IMPORTER_RULE_ID = "backends-imported-only-by-the-drivers"
 
 # (module, scope, target) -> where the import is (a comment for the reader; the key is the scope)
 EXCEPTIONS: Dict[Tuple[str, str, str], str] = {
@@ -244,15 +269,22 @@ def _rule_violation(rule: Rule, edge: Edge) -> bool:
 
 def violations(root: Path) -> List[str]:
     """"<rule_id>: kelp/x/y.py:<line> (<scope>) imports <target>" for every edge a
-    rule forbids and no exception covers; stdlib = ``sys.stdlib_module_names``."""
+    rule forbids and no exception covers; stdlib = ``sys.stdlib_module_names``.
+
+    Also "<IMPORTER_RULE_ID>: ..." for every edge whose target is under a key
+    of ``IMPORTED_ONLY_BY`` and whose importing module is under none of the
+    key's prefixes."""
     out: List[str] = []
     for edge in edges(root):
         if (edge.module, edge.scope, edge.target) in EXCEPTIONS:
             continue
+        where = f"{edge.path}:{edge.lineno} ({edge.scope}) imports {edge.target}"
         for rule in RULES:
             if _under(edge.module, rule.source) and _rule_violation(rule, edge):
-                out.append(f"{rule.rule_id}: {edge.path}:{edge.lineno} ({edge.scope}) "
-                           f"imports {edge.target}")
+                out.append(f"{rule.rule_id}: {where}")
+        for target, importers in IMPORTED_ONLY_BY.items():
+            if _under(edge.target, target) and not any(_under(edge.module, p) for p in importers):
+                out.append(f"{IMPORTER_RULE_ID}: {where}")
     return out
 
 
@@ -283,7 +315,8 @@ def test_every_exception_is_used():
 def test_rules_cover_the_spec():
     """The rules and their prefixes are exactly the documented boundaries.
 
-    Mutant: a rule dropped from ``RULES`` or a prefix dropped from a rule -> red.
+    Mutant: a rule dropped from ``RULES``, a prefix dropped from a rule or from
+    ``IMPORTED_ONLY_BY`` -> red.
     """
     got = {r.rule_id: (r.source, r.forbidden, r.only_kelp, r.third_party) for r in RULES}
     assert got == {
@@ -303,8 +336,15 @@ def test_rules_cover_the_spec():
             "kelp.numerics", ("kelp.statistics", "kelp.writers", "kelp.modules"), None, None),
         "modules-import-only-the-api": (
             "kelp.modules", (), ("kelp.api", "kelp.modules"), ("numpy",)),
+        "api-ops-imports-only-the-standard-library": (
+            "kelp.api.ops", (), (), ()),
+        "backends-below-the-loop": (
+            "kelp.backends", (), ("kelp.api", "kelp.backends", "kelp.numerics.diffusion"),
+            ("numpy", "numba", "llvmlite")),
     }
-    assert len(RULES) == len(got)
+    assert len(RULES) == len(got) == 7
+    assert IMPORTED_ONLY_BY == {"kelp.backends": ("kelp.backends",)}
+    assert IMPORTER_RULE_ID == "backends-imported-only-by-the-drivers"
 
 
 # ---------------------------------------------------------------------------
@@ -384,6 +424,10 @@ def _append(path: Path, text: str, import_offset: int = 0) -> int:
     return old.count("\n") + 2 + import_offset
 
 
+#: the stub files of a ``kelp.backends`` package, written into a copy of the tree by the rule cases
+_BACKENDS_STUB = {"backends/__init__.py": "", "backends/numba/__init__.py": "",
+                  "backends/numba/x.py": ""}
+
 # (case id, file, appended text, line offset of the import, rule id, scope, target, new files)
 MUTANTS = [
     ("api-kelp", "api/specs.py", "import kelp.tracking", 0,
@@ -406,6 +450,19 @@ MUTANTS = [
      {"modules/__init__.py": "", "modules/ok.py": "import numpy as np\nfrom kelp.api import PropertySpec\n"}),
     ("walker-relative-package", "core/io.py", "from .. import tracking", 0,
      "core-below-everything", "<module>", "kelp.tracking", {}),
+    ("ops-kelp", "api/ops.py", "from . import specs", 0,
+     "api-ops-imports-only-the-standard-library", "<module>", "kelp.api.specs",
+     {"api/ops.py": "import math\n"}),
+    ("ops-third-party", "api/ops.py", "import numpy", 0,
+     "api-ops-imports-only-the-standard-library", "<module>", "numpy",
+     {"api/ops.py": "import math\n"}),
+    ("backends-third-party", "backends/numba/x.py", "import scipy", 0,
+     "backends-below-the-loop", "<module>", "scipy", _BACKENDS_STUB),
+    ("backends-kelp", "backends/numba/x.py", "from kelp.tracking import run_tracking", 0,
+     "backends-below-the-loop", "<module>", "kelp.tracking", _BACKENDS_STUB),
+    ("backends-importer", "tracking.py", "def _f():\n    from .backends.numba import driver_gen", 1,
+     IMPORTER_RULE_ID, "_f", "kelp.backends.numba.driver_gen",
+     {**_BACKENDS_STUB, "backends/numba/driver_gen.py": ""}),
 ]
 
 
@@ -434,3 +491,97 @@ def test_modules_positive_control(tree_copy):
            "import numpy as np\nfrom kelp.api import PropertySpec\nfrom . import other\n")
     _write(tree_copy / "modules" / "other.py", "import math\n")
     assert violations(tree_copy) == []
+
+
+def test_backends_positive_control(tree_copy):
+    """A backend importing NumPy, Numba, llvmlite, ``kelp.api.ops``,
+    ``kelp.numerics.diffusion`` and itself, and an ``api/ops.py`` importing
+    ``math`` and ``typing``, break no rule.
+
+    Mutant: ``kelp.numerics.diffusion`` dropped from the backend rule -> red.
+    """
+    for name, content in _BACKENDS_STUB.items():
+        _write(tree_copy / name, content)
+    _write(tree_copy / "backends" / "numba" / "y.py", "")
+    _write(tree_copy / "backends" / "numba" / "x.py", "\n".join([
+        "import numba",
+        "import llvmlite.ir",
+        "import numpy as np",
+        "import kelp.api.ops",
+        "from kelp.api import ops",
+        "from kelp.numerics import diffusion",
+        "import kelp.numerics.diffusion",
+        "from . import y",
+        "",
+    ]))
+    _write(tree_copy / "api" / "ops.py", "import math\nfrom typing import Tuple\n")
+    assert violations(tree_copy) == []
+
+
+# ---------------------------------------------------------------------------
+# At run time, in a fresh interpreter
+# ---------------------------------------------------------------------------
+
+
+REPO = Path(__file__).resolve().parents[1]
+
+_BACKENDS_LOADED = ("sorted(m for m in sys.modules "
+                    "if m == 'kelp.backends' or m.startswith('kelp.backends.'))")
+
+
+def _fresh_python(code: str) -> subprocess.CompletedProcess:
+    """Run ``code`` in a fresh interpreter from the repository root, with no
+    bytecode written. The child uses this process's Numba cache folder: this
+    process waits for it, so no two processes compile into that folder at once,
+    and the kernels this process already compiled are loaded, not rebuilt."""
+    env = {**os.environ, "PYTHONPATH": os.pathsep.join(sys.path), "PYTHONDONTWRITEBYTECODE": "1"}
+    return subprocess.run([sys.executable, "-c", code], capture_output=True, text=True,
+                          cwd=str(REPO), env=env)
+
+
+@pytest.mark.parametrize("modules", ["no_modules", "probe"])
+def test_runs_and_info_never_import_the_backends(tmp_path, modules):
+    """``kelp info``, ``kelp run`` and ``kelp info`` again on a small 2-D case,
+    without modules and with a module that declares properties only, leave
+    every ``kelp.backends`` module unimported.
+
+    Mutants: a stub ``kelp/backends/__init__.py`` loaded with
+    ``importlib.import_module("kelp.backends")`` inside
+    ``tracking.run_tracking`` (an import by string the walker cannot see)
+    -> red for both parameters; the same inside the ``info`` branch of
+    ``cli.main`` -> red.
+    """
+    from tests import _stats_synth as synth
+    from tests._module_probe import register_probe_code, with_modules
+
+    cfg = synth.case_2d_yaml(tmp_path, ext=".nc", n_steps=4, integrator="rk2",
+                             temporal_interp=True)
+    head = ""
+    if modules == "probe":
+        with_modules(cfg, {"probe": {}})
+        head = register_probe_code()
+    code = (head
+            + "import sys\n"
+              "from kelp.cli.main import main\n"
+              f"rc = [main(['info', {str(cfg)!r}]), main(['run', {str(cfg)!r}]), "
+              f"main(['info', {str(cfg)!r}])]\n"
+              f"print('RC', *rc, 'BACKENDS', {_BACKENDS_LOADED})\n")
+    out = _fresh_python(code)
+    assert out.returncode == 0, out.stderr
+    assert "RC 0 0 0 BACKENDS []" in out.stdout, (out.stdout[-2000:], out.stderr[-2000:])
+    assert (tmp_path / "out.nc").exists()
+
+
+def test_import_kelp_loads_no_backend():
+    """``import kelp, kelp.api, kelp.core.config`` leaves every
+    ``kelp.backends`` module unimported.
+
+    Mutant: a stub ``kelp/backends/__init__.py`` imported from
+    ``kelp/__init__.py`` -> red.
+    """
+    code = ("import sys\n"
+            "import kelp, kelp.api, kelp.core.config\n"
+            f"print('BACKENDS', {_BACKENDS_LOADED})\n")
+    out = _fresh_python(code)
+    assert out.returncode == 0, out.stderr
+    assert "BACKENDS []" in out.stdout, (out.stdout, out.stderr)

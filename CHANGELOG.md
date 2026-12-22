@@ -110,6 +110,13 @@ the tracker was developed privately from 2026-06.
   `pair_separation`) are refused when a run's modules declare these statuses,
   and `sums` still sums `alive` particles only. Runs without module statuses
   write the same statistics stores as before.
+- `kelp.api.ops`, the scalar functions a module kernel is written with (Python
+  reference bodies, standard library only), and `kelp.backends.numba`: one
+  compiled implementation per function, equal to the Python reference bit for
+  bit on the tested platform, and a generator of compiled drivers that call
+  module kernels, cached across processes and named by a hash of every source
+  they depend on. No configured run uses them in this version; runs are
+  unchanged.
 
 ### Changed
 

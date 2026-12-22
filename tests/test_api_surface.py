@@ -133,3 +133,29 @@ def test_import_is_light():
         env={**os.environ, "PYTHONPATH": os.pathsep.join(sys.path)})
     assert out.returncode == 0, out.stderr
     assert "IMPORTED []" in out.stdout, (out.stdout, out.stderr)
+
+
+def test_ops_import_is_light():
+    """In a fresh interpreter ``import kelp.api.ops`` loads no ``kelp.backends``
+    module and no kelp module beyond those ``import kelp.api`` loads; ``ops`` is
+    a submodule, not a name of ``kelp.api.__all__``.
+
+    Mutant: ``api/ops.py`` imports ``kelp.backends.numba.ops_numba`` to register
+    the overloads -> red."""
+    code = ("import sys\n"
+            "import kelp.api\n"
+            "before = {m for m in sys.modules if m == 'kelp' or m.startswith('kelp.')}\n"
+            "import kelp.api.ops\n"
+            "after = {m for m in sys.modules if m == 'kelp' or m.startswith('kelp.')}\n"
+            "print('NEW', sorted(after - before))\n"
+            "print('BACKENDS', sorted(m for m in after if m == 'kelp.backends' "
+            "or m.startswith('kelp.backends.')))\n"
+            "print('OPS_IN_ALL', 'ops' in kelp.api.__all__)\n")
+    out = subprocess.run(
+        [sys.executable, "-c", code], capture_output=True, text=True,
+        env={**os.environ, "PYTHONPATH": os.pathsep.join(sys.path), "PYTHONDONTWRITEBYTECODE": "1"})
+    assert out.returncode == 0, out.stderr
+    assert "NEW ['kelp.api.ops']" in out.stdout, (out.stdout, out.stderr)
+    assert "BACKENDS []" in out.stdout, (out.stdout, out.stderr)
+    assert "OPS_IN_ALL False" in out.stdout, (out.stdout, out.stderr)
+    assert "ops" not in api.__all__

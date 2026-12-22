@@ -25,6 +25,7 @@ The topic documentation for users is one level up, in `docs/` (entry point
 | [mesh.md](mesh.md) | `core/geometry.py`, `core/mesh.py` |
 | [core.md](core.md) | `core/particles.py`, `core/properties.py`, `core/release.py`, `core/particles_gen.py`, `core/io.py`, `core/rotation.py` |
 | [engine.md](engine.md) | `engine/status.py`, `engine/registry.py`, `engine/resources.py`, `engine/capabilities.py`, `api/` (`__init__.py`, `ids.py`, `specs.py`, `preflight.py`, `module.py`) |
+| [backends.md](backends.md) | `api/ops.py`, `backends/numba/ops_numba.py`, `backends/numba/driver_gen.py` |
 | [writers.md](writers.md) | `writers.py` |
 | [numerics.md](numerics.md) | `numerics/interpolate.py`, `numerics/vertical_uv.py`, `numerics/vertical.py`, `numerics/vertical_sigma.py`, `numerics/rng.py`, `numerics/diffusion.py`, `numerics/beaching.py`, `numerics/sampling.py`, `numerics/nemo_cgrid.py`, `w_reconstruct.py`, `w_reconstruct_healpix.py` |
 | [integrators.md](integrators.md) | `numerics/integrators.py`, `numerics/temporal_reconstruct.py`; the 3-D step of `numerics/nemo_cgrid.py` |
@@ -46,9 +47,9 @@ Paths are below `src/kelp/`.
   `PropertySpec`, `ParticleStatus`, `StatusReason`, `FailureReason`, the five
   public status sets (`MOBILE_STATUSES`, `COLUMN_STATUSES`, `COASTAL_STATUSES`,
   `IMMOBILE_STATUSES`, `TERMINAL_STATUSES`), `in_set`, `MODULE_ID_MIN`, and
-  `comp_code`. Imports only the standard library, NumPy, and those core/rng
-  sources (`numerics.rng` loads Numba when installed). Notes:
-  [engine.md](engine.md).
+  `comp_code` (`ops` is a submodule, not re-exported). Imports only the standard
+  library, NumPy, and those core/rng sources (`numerics.rng` loads Numba when
+  installed). Notes: [engine.md](engine.md).
 - **`api/ids.py`** — read-only `BUILTIN_MODULE_IDS` mapping built-in module
   names to permanent 16-bit module ids (empty in this version); standard library
   only. Notes: [engine.md](engine.md).
@@ -62,6 +63,23 @@ Paths are below `src/kelp/`.
   [engine.md](engine.md).
 - **`api/module.py`** — `Module` and `Observer` structural protocols, plus
   `REQUIRED_ATTRIBUTES` and `REQUIRED_METHODS`. Notes: [engine.md](engine.md).
+- **`api/ops.py`** — scalar math and counter-based RNG operations a module
+  kernel is written with (`MATH_NAMES`, `RNG_NAMES`, `KERNEL_NAMES`); Python
+  reference bodies, standard library only; never imports `kelp.backends` and is
+  not re-exported from `kelp.api`. Notes: [backends.md](backends.md).
+
+### backends/
+
+- **`backends/numba/ops_numba.py`** — Numba implementations of `kelp.api.ops`
+  (`OVERLOADED`, `UNFUSED`, unfused `noinline` `optnone` C-library wrappers for
+  `sin`/`cos`/`pow`, `cbrt` intrinsic, counter-based draws matching the core
+  diffusion/beaching kernels, and `register_physics_modules`); imported only
+  when a driver of module kernels is built. Notes: [backends.md](backends.md).
+- **`backends/numba/driver_gen.py`** — generated compiled drivers for module
+  kernels (`bind_kernel`, `render_sum_driver`, `render_call`, `kernel_closure`,
+  `fingerprint`, `generated_dir`, `build`, `clean_generated`, `SumDriver`,
+  `SumLayout`, `BoundKernel`, `Generated`); atomic create-if-absent, separate
+  `.used` stamp, explicit cleanup only. Notes: [backends.md](backends.md).
 
 ### core/
 
@@ -479,7 +497,10 @@ api/ids.py                ← standalone
 api/specs.py              ← standalone
 api/preflight.py          ← standalone
 api/module.py             ← core.properties, api.specs
+api/ops.py                ← standalone (stdlib only; not re-exported from api/__init__.py)
 api/__init__.py           ← core.particles, core.properties, numerics.rng, api.{ids,module,preflight,specs}
+backends/numba/ops_numba.py ← api.ops, numerics.diffusion (numpy, numba, llvmlite; imported only by driver_gen and generated drivers)
+backends/numba/driver_gen.py ← api, backends.numba.ops_numba (numpy, numba)
 engine/status.py          ← particles
 engine/resources.py       ← standalone
 engine/capabilities.py    ← core.config (resolve_composition)

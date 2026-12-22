@@ -1,0 +1,1075 @@
+"""The rules for module kernel functions, checked on their source.
+
+A physics module writes its kernels as plain top-level Python functions that
+the compiled driver calls once per particle.  The rules keep such a function
+a pure scalar formula that the Python reference and the compiled code
+evaluate alike:
+
+1. **ops only** -- the only calls are ``ops.<name>`` with a name of
+   ``kelp.api.ops.KERNEL_NAMES``, a top-level function of the same module (a
+   helper) and ``range`` as the iterable of a ``for``; the only attribute
+   load is ``ops.<name>``; the operators are ``+ - * /``, unary ``-`` and
+   ``+``, single comparisons, ``&`` and ``|`` (no ``**``, ``//``, ``%``,
+   ``@``, ``~``, shifts, ``^``, ``is``, ``in``); the module's ``ops`` is
+   ``kelp.api.ops`` itself (``from kelp.api import ops`` or
+   ``import kelp.api.ops as ops``).
+2. **no Python control flow on values** -- no ``if``, conditional
+   expression, ``while``, ``try``, ``match``, ``and``, ``or``, ``not``,
+   chained comparison, ``assert``, ``raise``, ``break``, ``continue``, and a
+   ``return`` only as the last statement of the function body.  A value
+   choice is ``ops.select``.
+3. **finite select branches** -- both value branches of every
+   ``ops.select`` are finite.  This cannot be read from the source: it is
+   checked on each kernel's Python reference over a table of inputs with
+   edge values (``RULE3_INPUTS``), with ``ops.select`` replaced by a version
+   that asserts it.  A domain error in an unselected branch raises in the
+   Python reference before ``select`` is reached, which fails as well.
+4. **loops** -- ``for <name> in range(c)`` or ``range(c1, c2)`` with each
+   bound an int literal or a module int constant, no ``for ... else``; a
+   loop with bounds that are values is ``ops.fori_loop`` whose body is the
+   name of a helper with two positional parameters.
+5. **no allocation, I/O or global state** -- no list, dict or set display,
+   comprehension, generator, lambda, ``*`` or ``**`` unpacking, f-string,
+   string or bytes constant (a docstring excepted), store into a subscript
+   or an attribute, ``global``, ``nonlocal``, ``del``, ``with``, ``import``,
+   nested ``def`` or ``class``, ``yield``, ``await``, ``:=``, decorator,
+   default argument, ``*args``, ``**kwargs``, keyword-only parameter,
+   keyword argument in a call; a subscript only with an int literal index
+   (a tuple element); a name load only of a parameter, a local, ``ops``, a
+   helper or a module constant whose value is an ``int``,
+   ``float`` or ``bool`` assigned at module level from literals and other
+   such constants (unary ``+``/``-`` and binary arithmetic, ``**``
+   included: it is evaluated once by Python at import).
+
+What is checked: the functions of the module constant ``KERNEL_FUNCTIONS``
+(every function a ``KernelSpec`` of the module may hold) and, recursively,
+every same-module top-level function they reach by name.  The rest of a
+module file (its Module class, parsing code) is not checked.
+
+Every physics module is enrolled in ``PHYSICS_MODULES``;
+``test_every_kernel_file_is_enrolled`` refuses a file under
+``src/kelp/modules`` that declares kernels without being enrolled.
+
+A finding reads ``"<file>:<line> <function>: rule <n>: <construct>"``.
+"""
+from __future__ import annotations
+
+import ast
+import importlib
+import importlib.util
+import math
+import shutil
+import textwrap
+import types
+from pathlib import Path
+from typing import Any, Dict, FrozenSet, List, Mapping, Sequence, Set, Tuple
+
+import pytest
+
+from kelp.api import ops as kelp_ops
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+SRC_DIR = REPO_ROOT / "src"
+
+PHYSICS_MODULES = ("tests._physics_settling", "tests._physics_drag")
+
+# ---------------------------------------------------------------------------
+# The checker
+# ---------------------------------------------------------------------------
+
+_ALLOWED_BINOPS = {ast.Add: "+", ast.Sub: "-", ast.Mult: "*", ast.Div: "/", ast.BitAnd: "&", ast.BitOr: "|"}
+_REFUSED_BINOPS = {ast.Pow: "**", ast.FloorDiv: "//", ast.Mod: "%", ast.MatMult: "@", ast.LShift: "<<",
+                   ast.RShift: ">>", ast.BitXor: "^"}
+_REFUSED_COMPARE = {ast.Is: "is", ast.IsNot: "is not", ast.In: "in", ast.NotIn: "not in"}
+
+# Statements refused outright: node type -> (rule, construct).  Their bodies
+# are still checked.
+_REFUSED_STATEMENTS: Dict[type, Tuple[int, str]] = {
+    ast.If: (2, "if statement"),
+    ast.While: (2, "while loop"),
+    ast.Try: (2, "try statement"),
+    ast.Match: (2, "match statement"),
+    ast.Assert: (2, "assert"),
+    ast.Raise: (2, "raise"),
+    ast.Break: (2, "break"),
+    ast.Continue: (2, "continue"),
+    ast.AsyncFor: (4, "async for"),
+    ast.Global: (5, "global"),
+    ast.Nonlocal: (5, "nonlocal"),
+    ast.Delete: (5, "del"),
+    ast.With: (5, "with"),
+    ast.AsyncWith: (5, "async with"),
+    ast.Import: (5, "import inside a function"),
+    ast.ImportFrom: (5, "import inside a function"),
+    ast.FunctionDef: (5, "nested def"),
+    ast.AsyncFunctionDef: (5, "nested def"),
+    ast.ClassDef: (5, "nested class"),
+}
+if hasattr(ast, "TryStar"):  # Python >= 3.11
+    _REFUSED_STATEMENTS[ast.TryStar] = (2, "try statement")
+
+# Expressions refused outright: node type -> (rule, construct).  Their parts
+# are not checked further (one finding per construct).
+_REFUSED_EXPRESSIONS: Dict[type, Tuple[int, str]] = {
+    ast.IfExp: (2, "conditional expression"),
+    ast.List: (5, "list display"),
+    ast.Dict: (5, "dict display"),
+    ast.Set: (5, "set display"),
+    ast.ListComp: (5, "comprehension"),
+    ast.SetComp: (5, "comprehension"),
+    ast.DictComp: (5, "comprehension"),
+    ast.GeneratorExp: (5, "generator expression"),
+    ast.Lambda: (5, "lambda"),
+    ast.JoinedStr: (5, "f-string"),
+    ast.NamedExpr: (5, "assignment expression :="),
+    ast.Await: (5, "await"),
+    ast.Yield: (5, "yield"),
+    ast.YieldFrom: (5, "yield"),
+    ast.Starred: (5, "* unpacking"),
+    ast.Slice: (5, "slice"),
+}
+
+_CONSTANT_BINOPS = (ast.Add, ast.Sub, ast.Mult, ast.Div, ast.FloorDiv, ast.Mod, ast.Pow)
+_CONSTANT_TYPES = (int, float, bool)
+
+
+def _display_path(path: str) -> str:
+    try:
+        return Path(path).resolve().relative_to(REPO_ROOT).as_posix()
+    except ValueError:
+        return str(path)
+
+
+def _other_module_bindings(stmt: ast.stmt) -> Set[str]:
+    """The module names a top-level statement binds other than by a plain
+    assignment: stores, imports, ``def`` and ``class`` names, and the names a
+    ``global`` inside a function or class body rebinds.  The local names of a
+    function or class body, a comprehension or a lambda are of its own scope
+    and do not count."""
+    names: Set[str] = set()
+    stack: List[ast.AST] = [stmt]
+    while stack:
+        node = stack.pop()
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            names.add(node.name)
+            names.update(n for g in ast.walk(node) if isinstance(g, ast.Global) for n in g.names)
+            continue
+        if isinstance(node, (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp, ast.Lambda)):
+            continue  # targets and parameters of their own scope
+        if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
+            names.add(node.id)
+        elif isinstance(node, ast.alias):
+            names.add((node.asname or node.name).split(".")[0])
+        stack.extend(ast.iter_child_nodes(node))
+    return names
+
+
+def _module_bound_names(tree: ast.Module) -> Set[str]:
+    """Every name a top-level statement binds in the module's scope."""
+    names: Set[str] = set()
+    for stmt in tree.body:
+        names.update(_other_module_bindings(stmt))
+    return names
+
+
+def _module_constants(tree: ast.Module, namespace: Mapping[str, Any]) -> Dict[str, Any]:
+    """The module constants a kernel may load: name -> value.
+
+    A constant is a name whose value in ``namespace`` is an ``int``,
+    ``float`` or ``bool`` and whose every module-level binding is an
+    assignment built from literals and other such constants with unary
+    ``+``/``-`` and binary arithmetic."""
+    assigned: Dict[str, List[ast.expr]] = {}
+    other: Set[str] = set()
+    for stmt in tree.body:
+        if isinstance(stmt, ast.Assign):
+            for target in stmt.targets:
+                if isinstance(target, ast.Name):
+                    assigned.setdefault(target.id, []).append(stmt.value)
+                else:
+                    other.update(n.id for n in ast.walk(target) if isinstance(n, ast.Name))
+        elif isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name) and stmt.value is not None:
+            assigned.setdefault(stmt.target.id, []).append(stmt.value)
+        else:
+            other.update(_other_module_bindings(stmt))
+
+    memo: Dict[str, bool] = {}
+
+    def is_constant(name: str, stack: FrozenSet[str]) -> bool:
+        if name in memo:
+            return memo[name]
+        if name in stack or name not in assigned or name in other:
+            return False
+        if type(namespace.get(name)) not in _CONSTANT_TYPES:
+            ok = False
+        else:
+            ok = all(expression(v, stack | {name}) for v in assigned[name])
+        memo[name] = ok
+        return ok
+
+    def expression(node: ast.expr, stack: FrozenSet[str]) -> bool:
+        if isinstance(node, ast.Constant):
+            return type(node.value) in _CONSTANT_TYPES
+        if isinstance(node, ast.Name):
+            return is_constant(node.id, stack)
+        if isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.USub, ast.UAdd)):
+            return expression(node.operand, stack)
+        if isinstance(node, ast.BinOp) and isinstance(node.op, _CONSTANT_BINOPS):
+            return expression(node.left, stack) and expression(node.right, stack)
+        return False
+
+    return {name: namespace[name] for name in assigned if is_constant(name, frozenset())}
+
+
+def _parameters(fdef: ast.FunctionDef) -> List[str]:
+    a = fdef.args
+    names = [p.arg for p in (*a.posonlyargs, *a.args, *a.kwonlyargs)]
+    names += [p.arg for p in (a.vararg, a.kwarg) if p is not None]
+    return names
+
+
+def _own_nodes(fdef: ast.FunctionDef):
+    """The nodes of a function's body, not entering nested functions, classes or lambdas."""
+    stack = list(fdef.body)
+    while stack:
+        node = stack.pop()
+        yield node
+        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
+            stack.extend(ast.iter_child_nodes(node))
+
+
+def _ops_binding_line(tree: ast.Module) -> int:
+    """The line of the last module-level statement that binds the name ``ops``."""
+    line = 1
+    for stmt in tree.body:
+        if isinstance(stmt, (ast.Import, ast.ImportFrom)):
+            for alias in stmt.names:
+                bound = alias.asname or alias.name.split(".")[0]
+                if bound == "ops":
+                    line = stmt.lineno
+        elif isinstance(stmt, (ast.Assign, ast.AnnAssign, ast.AugAssign)):
+            targets = stmt.targets if isinstance(stmt, ast.Assign) else [stmt.target]
+            if any(isinstance(n, ast.Name) and n.id == "ops" for t in targets for n in ast.walk(t)):
+                line = stmt.lineno
+    return line
+
+
+class _Context:
+    """What the checks of one source share."""
+
+    def __init__(self, filename: str, tree: ast.Module, namespace: Mapping[str, Any]) -> None:
+        self.filename = filename
+        self.functions: Dict[str, ast.FunctionDef] = {
+            s.name: s for s in tree.body if isinstance(s, (ast.FunctionDef, ast.AsyncFunctionDef))}
+        self.constants = _module_constants(tree, namespace)
+        #: the module binds ``range`` itself: a loop header needs the builtin
+        self.range_shadowed = ("range" in namespace or "range" in self.functions
+                               or "range" in _module_bound_names(tree))
+        self.findings: List[str] = []
+        self.queue: List[str] = []
+        self.checked: List[str] = []
+        self.ops_used = False
+
+    def report(self, line: int, function: str, rule: int, construct: str) -> None:
+        self.findings.append(f"{self.filename}:{line} {function}: rule {rule}: {construct}")
+
+    def reach(self, name: str) -> None:
+        if name not in self.checked and name not in self.queue:
+            self.queue.append(name)
+
+
+class _FunctionCheck:
+    """Rules 1, 2, 4 and 5 on one top-level function."""
+
+    def __init__(self, ctx: _Context, fdef: ast.FunctionDef) -> None:
+        self.ctx = ctx
+        self.fdef = fdef
+        self.name = fdef.name
+        self.params = set(_parameters(fdef))
+        self.locals = {n.id for n in ast.walk(fdef) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)}
+
+    # -- helpers --------------------------------------------------------------
+
+    def report(self, node: ast.AST, rule: int, construct: str) -> None:
+        self.ctx.report(getattr(node, "lineno", self.fdef.lineno), self.name, rule, construct)
+
+    def _local(self, name: str) -> bool:
+        return name in self.params or name in self.locals
+
+    def _is_helper(self, name: str) -> bool:
+        return not self._local(name) and name in self.ctx.functions
+
+    def _is_ops(self, node: ast.expr) -> bool:
+        return isinstance(node, ast.Name) and node.id == "ops" and not self._local("ops")
+
+    def _range_bound(self, node: ast.expr) -> bool:
+        if isinstance(node, ast.Constant):
+            return type(node.value) is int
+        if isinstance(node, ast.Name) and not self._local(node.id):
+            return type(self.ctx.constants.get(node.id)) is int
+        return False
+
+    # -- the function ---------------------------------------------------------
+
+    def run(self) -> None:
+        fdef = self.fdef
+        if isinstance(fdef, ast.AsyncFunctionDef):
+            self.report(fdef, 5, "async def")
+        if fdef.decorator_list:
+            self.report(fdef, 5, "decorator")
+        a = fdef.args
+        if a.defaults or any(d is not None for d in a.kw_defaults):
+            self.report(fdef, 5, "default argument")
+        if a.vararg is not None:
+            self.report(fdef, 5, "*args")
+        if a.kwarg is not None:
+            self.report(fdef, 5, "**kwargs")
+        if a.kwonlyargs:
+            self.report(fdef, 5, "keyword-only parameter")
+        body = list(fdef.body)
+        if body and isinstance(body[0], ast.Expr) and isinstance(body[0].value, ast.Constant) \
+                and isinstance(body[0].value.value, str):
+            body = body[1:]  # the docstring
+        for node in _own_nodes(fdef):
+            if isinstance(node, ast.Return) and node is not fdef.body[-1]:
+                self.report(node, 2, "return before the end of the function")
+        self.statements(body)
+
+    # -- statements -----------------------------------------------------------
+
+    def statements(self, body: Sequence[ast.stmt]) -> None:
+        for stmt in body:
+            self.statement(stmt)
+
+    def statement(self, stmt: ast.stmt) -> None:
+        kind = type(stmt)
+        if kind in _REFUSED_STATEMENTS:
+            rule, construct = _REFUSED_STATEMENTS[kind]
+            self.report(stmt, rule, construct)
+            if isinstance(stmt, (ast.If, ast.While)):
+                self.expression(stmt.test)
+            if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Match)):
+                return
+            for field in ("body", "orelse", "finalbody"):
+                self.statements(getattr(stmt, field, ()))
+            for handler in getattr(stmt, "handlers", ()):
+                self.statements(handler.body)
+            return
+        if isinstance(stmt, ast.Assign):
+            for target in stmt.targets:
+                self.target(target)
+            self.expression(stmt.value)
+        elif isinstance(stmt, ast.AnnAssign):
+            self.target(stmt.target)
+            if stmt.value is not None:
+                self.expression(stmt.value)
+        elif isinstance(stmt, ast.AugAssign):
+            self.target(stmt.target)
+            self.operator(stmt, stmt.op)
+            self.expression(stmt.value)
+        elif isinstance(stmt, ast.Expr):
+            self.expression(stmt.value)
+        elif isinstance(stmt, ast.Return):
+            if stmt.value is not None:
+                self.expression(stmt.value)
+        elif isinstance(stmt, ast.For):
+            self.for_loop(stmt)
+        elif isinstance(stmt, ast.Pass):
+            pass
+        else:
+            self.report(stmt, 5, f"unsupported statement {kind.__name__}")
+
+    def target(self, node: ast.expr) -> None:
+        if isinstance(node, ast.Name):
+            return
+        if isinstance(node, ast.Tuple):
+            for elt in node.elts:
+                self.target(elt)
+        elif isinstance(node, ast.Subscript):
+            self.report(node, 5, "store into a subscript")
+        elif isinstance(node, ast.Attribute):
+            self.report(node, 5, "store into an attribute")
+        elif isinstance(node, ast.Starred):
+            self.report(node, 5, "* unpacking")
+        elif isinstance(node, ast.List):
+            self.report(node, 5, "list display")
+        else:
+            self.report(node, 5, f"unsupported target {type(node).__name__}")
+
+    def for_loop(self, stmt: ast.For) -> None:
+        if not isinstance(stmt.target, ast.Name):
+            self.report(stmt, 4, f"for target {ast.unparse(stmt.target)} is not a name")
+        it = stmt.iter
+        ok = (isinstance(it, ast.Call) and isinstance(it.func, ast.Name) and it.func.id == "range"
+              and not self._local("range") and not self.ctx.range_shadowed
+              and 1 <= len(it.args) <= 2 and not it.keywords
+              and all(self._range_bound(arg) for arg in it.args))
+        if not ok:
+            self.report(stmt, 4, f"for over {ast.unparse(it)}; valid: range(c) or range(c1, c2) with int "
+                                 "literals or module int constants (ops.fori_loop for value bounds)")
+        if stmt.orelse:
+            self.report(stmt, 4, "for ... else")
+        self.statements(stmt.body)
+        self.statements(stmt.orelse)
+
+    # -- expressions ----------------------------------------------------------
+
+    def operator(self, node: ast.AST, op: ast.operator) -> None:
+        kind = type(op)
+        if kind in _ALLOWED_BINOPS:
+            return
+        if kind in _REFUSED_BINOPS:
+            self.report(node, 1, f"operator {_REFUSED_BINOPS[kind]}")
+        else:
+            self.report(node, 1, f"unsupported operator {kind.__name__}")
+
+    def expression(self, node: ast.expr) -> None:
+        kind = type(node)
+        if kind in _REFUSED_EXPRESSIONS:
+            rule, construct = _REFUSED_EXPRESSIONS[kind]
+            self.report(node, rule, construct)
+            if isinstance(node, ast.IfExp):
+                for part in (node.test, node.body, node.orelse):
+                    self.expression(part)
+            return
+        if isinstance(node, ast.Constant):
+            if isinstance(node.value, (str, bytes)):
+                self.report(node, 5, "string or bytes constant")
+        elif isinstance(node, ast.Name):
+            self.name_load(node)
+        elif isinstance(node, ast.Attribute):
+            self.attribute(node)
+        elif isinstance(node, ast.Call):
+            self.call(node)
+        elif isinstance(node, ast.BinOp):
+            self.operator(node, node.op)
+            self.expression(node.left)
+            self.expression(node.right)
+        elif isinstance(node, ast.UnaryOp):
+            if isinstance(node.op, ast.Not):
+                self.report(node, 2, "not")
+            elif isinstance(node.op, ast.Invert):
+                self.report(node, 1, "operator ~")
+            self.expression(node.operand)
+        elif isinstance(node, ast.BoolOp):
+            self.report(node, 2, "and" if isinstance(node.op, ast.And) else "or")
+            for value in node.values:
+                self.expression(value)
+        elif isinstance(node, ast.Compare):
+            if len(node.ops) > 1:
+                self.report(node, 2, "chained comparison")
+            for op in node.ops:
+                if type(op) in _REFUSED_COMPARE:
+                    self.report(node, 1, f"operator {_REFUSED_COMPARE[type(op)]}")
+            self.expression(node.left)
+            for comparator in node.comparators:
+                self.expression(comparator)
+        elif isinstance(node, ast.Tuple):
+            for elt in node.elts:
+                self.expression(elt)
+        elif isinstance(node, ast.Subscript):
+            index = node.slice
+            if not (isinstance(index, ast.Constant) and type(index.value) is int and index.value >= 0):
+                self.report(node, 5, f"subscript [{ast.unparse(index)}]; valid: an int literal index")
+            self.expression(node.value)
+        else:
+            self.report(node, 5, f"unsupported expression {kind.__name__}")
+
+    def name_load(self, node: ast.Name) -> None:
+        name = node.id
+        if self._local(name):
+            return
+        if name == "ops":
+            self.ctx.ops_used = True
+        elif name in self.ctx.functions:
+            self.ctx.reach(name)
+        elif name not in self.ctx.constants:
+            self.report(node, 5, f"load of {name}; valid: a parameter, a local, ops, a helper of the module "
+                                 "or a module int/float/bool constant built from literals")
+
+    def attribute(self, node: ast.Attribute) -> None:
+        if self._is_ops(node.value):
+            self.ctx.ops_used = True
+            if node.attr not in kelp_ops.KERNEL_NAMES:
+                self.report(node, 1, f"ops.{node.attr} is not in ops.KERNEL_NAMES")
+        else:
+            self.report(node, 1, f"attribute {ast.unparse(node)}; valid: ops.<name>")
+
+    def call(self, node: ast.Call) -> None:
+        func = node.func
+        fori = False
+        if isinstance(func, ast.Attribute) and self._is_ops(func.value):
+            self.attribute(func)
+            fori = func.attr == "fori_loop"
+        elif isinstance(func, ast.Name) and self._is_helper(func.id):
+            self.ctx.reach(func.id)
+        elif isinstance(func, ast.Name) and func.id == "range" and not self._local("range"):
+            self.report(node, 1, "range outside a for header")
+        else:
+            self.report(node, 1, f"call of {ast.unparse(func)}; valid: ops.<name>, a helper of the module")
+        if node.keywords:
+            self.report(node, 5, "keyword argument in a call")
+        args = list(node.args)
+        if fori:
+            if len(args) != 4:
+                self.report(node, 4, "ops.fori_loop takes (lower, upper, body, init)")
+            else:
+                self.fori_body(node, args.pop(2))
+        for arg in args:
+            self.expression(arg)
+
+    def fori_body(self, call: ast.Call, body: ast.expr) -> None:
+        if isinstance(body, ast.Name) and self._is_helper(body.id):
+            fdef = self.ctx.functions[body.id]
+            a = fdef.args
+            if (len(a.posonlyargs) + len(a.args) == 2 and a.vararg is None and a.kwarg is None
+                    and not a.kwonlyargs):
+                self.ctx.reach(body.id)
+                return
+        self.report(call, 4, f"ops.fori_loop body {ast.unparse(body)}; valid: the name of a top-level "
+                             "function of the module with two positional parameters")
+
+
+def _check(source: str, namespace: Mapping[str, Any], kernels: Sequence[str],
+           filename: str) -> Tuple[List[str], List[str]]:
+    tree = ast.parse(source, filename=filename)
+    ctx = _Context(filename, tree, namespace)
+    for name in kernels:
+        if name not in ctx.functions:
+            ctx.report(1, name, 1, f"kernel {name} is not a top-level function of the module")
+        else:
+            ctx.reach(name)
+    while ctx.queue:
+        name = ctx.queue.pop(0)
+        ctx.checked.append(name)
+        _FunctionCheck(ctx, ctx.functions[name]).run()
+    if ctx.ops_used and namespace.get("ops") is not kelp_ops:
+        bound = namespace.get("ops", None)
+        ctx.report(_ops_binding_line(tree), "<module>", 1,
+                   f"ops is {type(bound).__name__}, not kelp.api.ops "
+                   "(from kelp.api import ops, or import kelp.api.ops as ops)")
+    return ctx.findings, ctx.checked
+
+
+def check_source(source: str, namespace: Mapping[str, Any], kernels: Sequence[str], *,
+                 filename: str = "<source>") -> List[str]:
+    """The findings of rules 1, 2, 4 and 5 for ``kernels`` of ``source`` (and the helpers they reach).
+
+    ``namespace`` is the module's namespace after its import: it decides what
+    ``ops`` is and the values of the module constants."""
+    return _check(source, namespace, kernels, filename)[0]
+
+
+def _module_kernels(module: types.ModuleType) -> Tuple[List[str], List[str]]:
+    """The names of the module's ``KERNEL_FUNCTIONS`` and the findings about the tuple itself."""
+    findings: List[str] = []
+    where = _display_path(module.__file__)
+    functions = getattr(module, "KERNEL_FUNCTIONS", None)
+    if not isinstance(functions, tuple):
+        return [], [f"{where}:1 <module>: rule 1: KERNEL_FUNCTIONS is not a tuple of the module's kernels"]
+    names = []
+    for fn in functions:
+        name = getattr(fn, "__name__", repr(fn))
+        if not (isinstance(fn, types.FunctionType) and fn.__module__ == module.__name__
+                and getattr(module, name, None) is fn):
+            findings.append(f"{where}:1 <module>: rule 1: KERNEL_FUNCTIONS entry {name!r} is not a "
+                            "top-level function of the module")
+            continue
+        names.append(name)
+    return names, findings
+
+
+def check_module(module: types.ModuleType) -> List[str]:
+    """The findings of rules 1, 2, 4 and 5 for the ``KERNEL_FUNCTIONS`` of an imported module."""
+    names, findings = _module_kernels(module)
+    source = Path(module.__file__).read_text(encoding="utf-8")
+    return findings + check_source(source, vars(module), names, filename=_display_path(module.__file__))
+
+
+def checked_functions(module: types.ModuleType) -> FrozenSet[str]:
+    """The functions ``check_module`` checks: the kernels and every helper they reach."""
+    names, _ = _module_kernels(module)
+    source = Path(module.__file__).read_text(encoding="utf-8")
+    return frozenset(_check(source, vars(module), names, _display_path(module.__file__))[1])
+
+
+# ---------------------------------------------------------------------------
+# Rule 3: finite select branches, on the Python reference
+# ---------------------------------------------------------------------------
+
+
+def _finite(value: Any) -> bool:
+    try:
+        return math.isfinite(float(value))
+    except (TypeError, ValueError):
+        return False
+
+
+def _finite_select(cond, a, b):
+    if not (_finite(a) and _finite(b)):
+        raise AssertionError(f"rule 3: a branch of ops.select is not finite: select({cond!r}, {a!r}, {b!r})")
+    return a if cond else b
+
+
+def check_select_branches(function, rows: Sequence[Tuple[Any, ...]], monkeypatch) -> None:
+    """Call ``function`` on every row with ``ops.select`` asserting finite branches.
+
+    A domain error of the Python reference (an unguarded branch evaluated on a
+    value where the formula is not defined) and a non-finite result fail as well."""
+    label = f"{function.__module__}.{function.__name__}"
+    with monkeypatch.context() as m:
+        m.setattr(kelp_ops, "select", _finite_select)
+        for row in rows:
+            try:
+                result = function(*row)
+            except (ArithmeticError, ValueError) as exc:
+                raise AssertionError(f"rule 3: {label}{row} raised {type(exc).__name__}: {exc}") from exc
+            values = result if isinstance(result, tuple) else (result,)
+            for value in values:
+                if not _finite(value):
+                    raise AssertionError(f"rule 3: {label}{row} returned a value that is not finite: {result!r}")
+
+
+def _sediment_rows() -> List[Tuple[float, float, float, float]]:
+    """(d, rho_p, rho_w, nu_w): sizes from 0 to 1 cm, densities on both sides of the water's and equal to it."""
+    rows = []
+    for d in (0.0, 1e-9, 1e-7, 1e-5, 1e-4, 1e-3, 1e-2):
+        for ratio in (0.5, 0.9, 0.999, 1.0, 1.001, 1.1, 2.5):
+            for rho_w in (1000.0, 1027.5):
+                for nu_w in (1.0e-6, 1.8e-6):
+                    rows.append((d, ratio * rho_w, rho_w, nu_w))
+    return rows
+
+
+def _drag_rows() -> List[Tuple[Any, ...]]:
+    """The sediment rows with a noise amplitude and fixed draw keys (seed, real_id, pid, g, module_id)."""
+    rows = []
+    for pid, (d, rho_p, rho_w, nu_w) in enumerate(_sediment_rows()):
+        sigma_w = (0.0, 1e-3)[pid % 2]
+        rows.append((d, rho_p, rho_w, nu_w, sigma_w, 12345, 0, pid, 7, 34))
+    return rows
+
+
+RULE3_INPUTS: Dict[str, List[Tuple[Any, ...]]] = {
+    "tests._physics_settling.settling_velocity": _sediment_rows(),
+    "tests._physics_drag.drag_velocity": _drag_rows(),
+}
+
+# The functions check_module must reach from each module's KERNEL_FUNCTIONS.
+CHECKED_FUNCTIONS = {
+    "tests._physics_settling": {"settling_velocity"},
+    "tests._physics_drag": {"drag_velocity", "_newton_body", "_f_and_df"},
+}
+
+
+# ---------------------------------------------------------------------------
+# Enrolment
+# ---------------------------------------------------------------------------
+
+
+def _declares_kernels(tree: ast.Module) -> bool:
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Name) and node.id in ("KERNEL_FUNCTIONS", "KernelSpec"):
+            return True
+        if isinstance(node, ast.Attribute) and node.attr == "KernelSpec":
+            return True
+        if isinstance(node, ast.alias) and node.name.split(".")[-1] == "KernelSpec":
+            return True
+    return False
+
+
+def kernel_files_not_enrolled(src_dir: Path, enrolled: Sequence[str]) -> List[str]:
+    """Files under ``<src_dir>/kelp/modules`` that define ``KERNEL_FUNCTIONS`` or name ``KernelSpec``
+    and whose module is not in ``enrolled``."""
+    base = src_dir / "kelp" / "modules"
+    missing = []
+    if not base.is_dir():
+        return missing
+    for path in sorted(base.rglob("*.py")):
+        parts = path.relative_to(src_dir).with_suffix("").parts
+        if parts[-1] == "__init__":
+            parts = parts[:-1]
+        name = ".".join(parts)
+        if _declares_kernels(ast.parse(path.read_text(encoding="utf-8"))) and name not in enrolled:
+            missing.append(f"{path.relative_to(src_dir).as_posix()} ({name})")
+    return missing
+
+
+# ---------------------------------------------------------------------------
+# Test helpers
+# ---------------------------------------------------------------------------
+
+
+def _namespace(source: str) -> Dict[str, Any]:
+    namespace: Dict[str, Any] = {"__name__": "kelp_ast_snippet"}
+    exec(compile(source, "<snippet>", "exec"), namespace)
+    return namespace
+
+
+def _check_snippet(source: str, kernels: Sequence[str] = ("k",)) -> List[str]:
+    source = textwrap.dedent(source)
+    return check_source(source, _namespace(source), kernels, filename="<snippet>")
+
+
+def _load_from(path: Path, name: str) -> types.ModuleType:
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+_HEADER = "from kelp.api import ops\n"
+
+# (id, snippet, rule, a fragment of the construct the one finding names)
+RULE_CASES = [
+    # rule 1: ops only
+    ("math_call", "import math\ndef k(x):\n    return math.sqrt(x)\n", 1, "call of math.sqrt"),
+    ("numpy_call", "import numpy as np\ndef k(x):\n    return np.exp(x)\n", 1, "call of np.exp"),
+    ("builtin_abs", "def k(x):\n    return abs(x)\n", 1, "call of abs"),
+    ("builtin_float", "def k(x):\n    return float(x)\n", 1, "call of float"),
+    ("unknown_op", "def k(x):\n    return ops.sinh(x)\n", 1, "ops.sinh is not in ops.KERNEL_NAMES"),
+    ("ops_attribute", "def k(x):\n    return x + ops.MATH_NAMES[0]\n", 1, "ops.MATH_NAMES is not in"),
+    ("power", "def k(x):\n    return x ** 2\n", 1, "operator **"),
+    ("modulo", "def k(x):\n    return x % 2.0\n", 1, "operator %"),
+    ("floor_division", "def k(x):\n    return x // 2.0\n", 1, "operator //"),
+    ("augmented_power", "def k(x):\n    x **= 2.0\n    return x\n", 1, "operator **"),
+    ("invert", "def k(x):\n    return ~x\n", 1, "operator ~"),
+    ("is", "def k(x, y):\n    return ops.select(x is y, x, y)\n", 1, "operator is"),
+    ("in", "def k(x, t):\n    return ops.select(x in t, x, 0.0)\n", 1, "operator in"),
+    ("attribute", "def k(x):\n    return x.real\n", 1, "attribute x.real"),
+    ("range_call", "def k(x):\n    return ops.select(range(3), x, 0.0)\n", 1, "range outside a for header"),
+    # rule 2: no control flow on values
+    ("if", "def k(x):\n    if x > 0.0:\n        y = x\n    else:\n        y = -x\n    return y\n", 2,
+     "if statement"),
+    ("conditional_expression", "def k(a, b, c):\n    return a if c else b\n", 2, "conditional expression"),
+    ("while", "def k(x):\n    while x > 1.0:\n        x = x / 2.0\n    return x\n", 2, "while loop"),
+    ("try", "def k(x):\n    try:\n        y = x\n    finally:\n        y = 0.0\n    return y\n", 2,
+     "try statement"),
+    ("and", "def k(a, b):\n    return ops.select(a > 0.0 and b > 0.0, a, b)\n", 2, "and"),
+    ("or", "def k(a, b):\n    return ops.select(a > 0.0 or b > 0.0, a, b)\n", 2, "or"),
+    ("not", "def k(a, b):\n    return ops.select(not a > 0.0, a, b)\n", 2, "not"),
+    ("chained_comparison", "def k(a, b, c):\n    return ops.select(a < b < c, a, b)\n", 2, "chained comparison"),
+    ("early_return", "def k(x):\n    for _ in range(3):\n        return x\n    return x\n", 2,
+     "return before the end"),
+    ("assert", "def k(x):\n    assert x\n    return x\n", 2, "assert"),
+    ("break", "def k(x):\n    for _ in range(3):\n        break\n    return x\n", 2, "break"),
+    # rule 4: loops
+    ("range_of_parameter", "def k(x, n):\n    for i in range(n):\n        x = x + 1.0\n    return x\n", 4,
+     "for over range(n)"),
+    ("range_of_float_constant", "N = 2.0\ndef k(x):\n    for i in range(N):\n        x = x + 1.0\n    return x\n", 4,
+     "for over range(N)"),
+    ("for_over_list", "def k(x):\n    for i in [1, 2]:\n        x = x + 1.0\n    return x\n", 4,
+     "for over [1, 2]"),
+    ("for_else", "def k(x):\n    for i in range(2):\n        x = x + 1.0\n    else:\n        x = 0.0\n    return x\n",
+     4, "for ... else"),
+    ("fori_lambda", "def k(x):\n    return ops.fori_loop(0, 3, lambda i, c: c, x)\n", 4, "ops.fori_loop body"),
+    ("fori_one_parameter", "def _b(c):\n    return c\ndef k(x):\n    return ops.fori_loop(0, 3, _b, x)\n", 4,
+     "ops.fori_loop body _b"),
+    # rule 5: no allocation, I/O or global state
+    ("list_display", "def k(x):\n    return [x]\n", 5, "list display"),
+    ("dict_display", "def k(x):\n    y = {}\n    return x\n", 5, "dict display"),
+    ("comprehension", "def k(x):\n    y = [x for _ in range(2)]\n    return x\n", 5, "comprehension"),
+    ("subscript_store", "def k(t, x):\n    t[0] = x\n    return x\n", 5, "store into a subscript"),
+    ("subscript_by_value", "def k(t, i):\n    return t[i]\n", 5, "subscript [i]"),
+    ("global", "T = 1.0\ndef k(x):\n    global T\n    return x\n", 5, "global"),
+    ("shadowed_range", "def range(n):\n    return (5,)\n\ndef k(x):\n    for i in range(3):\n"
+                       "        x = x + 1.0\n    return x\n", 4, "for over range(3)"),
+    ("module_array", "import numpy as np\nTABLE = np.zeros(3)\ndef k(x):\n    return x + TABLE[0]\n", 5,
+     "load of TABLE"),
+    ("module_constant_from_call", "import math\nC = math.pi\ndef k(x):\n    return x * C\n", 5, "load of C"),
+    ("module_string", "NAME = 'a'\ndef k(x):\n    return ops.select(NAME, x, 0.0)\n", 5, "load of NAME"),
+    ("string_constant", "def k(x):\n    y = 'a'\n    return x\n", 5, "string or bytes constant"),
+    ("keyword_argument", "def k(x):\n    return ops.clip(x, lo=0.0, hi=1.0)\n", 5, "keyword argument"),
+    ("default_argument", "def k(x, y=1.0):\n    return x + y\n", 5, "default argument"),
+    ("star_args", "def k(*xs):\n    return 0.0\n", 5, "*args"),
+    ("keyword_only", "def k(x, *, y):\n    return x + y\n", 5, "keyword-only parameter"),
+    ("lambda", "def k(x):\n    f = lambda: x\n    return x\n", 5, "lambda"),
+    ("nested_def", "def k(x):\n    def g():\n        return 0.0\n    return x\n", 5, "nested def"),
+    ("import_inside", "def k(x):\n    import math\n    return x\n", 5, "import inside a function"),
+    ("walrus", "def k(x):\n    return (y := x)\n", 5, "assignment expression"),
+    ("decorator", "import functools\n" "@functools.cache\ndef k(x):\n    return x\n", 5, "decorator"),
+]
+
+
+ALLOWED_SNIPPETS = {
+    # Every allowed form at once.
+    "kernel_forms": ("""\
+        from kelp.api import ops
+
+        N = 3
+        TWO_PI = 2.0 * 3.141592653589793
+        EPS = 1.0 - 2.0 ** -51
+        NEG = -0.5
+        STEP = +N // 2 % 5
+        ON = True
+
+
+        def _helper(x, y):
+            return x * TWO_PI + y, x - y
+
+
+        def _body(i, carry):
+            a, b = carry
+            s, t = _helper(a, b)
+            return (s * EPS, -t)
+
+
+        def kernel(a, b, x, y, n):
+            \"\"\"A docstring is not a string constant of the body.\"\"\"
+            c = ops.fori_loop(0, N, _body, (a, b))[0]
+            d = ops.fori_loop(1, n, _body, (a, b))[1]
+            for _ in range(N):
+                c = c + NEG
+            for j in range(1, 4):
+                c = c * +1.0 + STEP
+            keep = (a > 0.0) & (b > 0.0) | (x != y)
+            w = ops.select(keep, x, y)
+            w = ops.select((a > 0) & (b > 0), w, -w)
+            c += w - d
+            return c, -w, ops.select(ON, 1, 0)
+        """, ("kernel",)),
+    # The style of the buoyancy kernels: draws, tuple unpacking of a uniform
+    # pair, & of comparisons, integer select, a tuple return, the other spelling
+    # of the ops import.
+    "buoyancy_style": ("""\
+        import kelp.api.ops as ops
+
+
+        def init_w_constant(value):
+            return value
+
+
+        def init_w_uniform(low, high, seed, real_id, pid, release_g, module_id):
+            u = ops.rng_uniform01(seed, real_id, pid, release_g, ops.comp_code(0, 0, module_id))
+            return low + (high - low) * u
+
+
+        def init_w_normal(mean, sd, seed, real_id, pid, release_g, module_id):
+            return mean + sd * ops.rng_normal(seed, real_id, pid, release_g, ops.comp_code(0, 0, module_id))
+
+
+        def init_w_lognormal(median, sigma_ln, seed, real_id, pid, release_g, module_id):
+            return median * ops.exp(sigma_ln * ops.rng_normal(seed, real_id, pid, release_g,
+                                                              ops.comp_code(0, 0, module_id)))
+
+
+        def w_term(w_sink, time_dir):
+            return w_sink * time_dir
+
+
+        def reentrain(status0, reason0, z_top, z_bot, dt, tau, d1, d2, seed, real_id, pid, g, module_id):
+            u1, u2 = ops.rng_uniform_pair(seed, real_id, pid, g, ops.comp_code(0, 1, module_id))
+            owned = (status0 == 6) & (reason0 == 3)
+            fire = owned & (u1 < 1.0 - ops.exp(-dt / tau))
+            a = ops.clip(d1, z_top, z_bot)
+            b = ops.clip(d2, a, z_bot)
+            return (ops.select(fire, 1, 0),
+                    0,
+                    a + (b - a) * u2)
+        """, ("init_w_constant", "init_w_uniform", "init_w_normal", "init_w_lognormal", "w_term", "reentrain")),
+}
+
+
+# ---------------------------------------------------------------------------
+# Tests
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("name", PHYSICS_MODULES)
+def test_enrolled_kernels_follow_the_rules(name):
+    """Every enrolled physics module passes rules 1, 2, 4 and 5, its helpers included.
+
+    Mutant: helpers not followed (``_Context.reach`` ignoring calls and the
+    ``fori_loop`` body) -> the checked set of the drag module shrinks to
+    ``{drag_velocity}``, red on the set assertion."""
+    module = importlib.import_module(name)
+    assert isinstance(module.KERNEL_FUNCTIONS, tuple) and module.KERNEL_FUNCTIONS
+    assert check_module(module) == []
+    if name in CHECKED_FUNCTIONS:
+        assert checked_functions(module) == CHECKED_FUNCTIONS[name]
+
+
+@pytest.mark.parametrize("case_id, snippet, rule, construct", RULE_CASES, ids=[c[0] for c in RULE_CASES])
+def test_rule_cases(case_id, snippet, rule, construct):
+    """Each refused construct gives exactly one finding, naming its rule and the construct.
+
+    Mutant: the construct's branch removed from the checker (its table entry,
+    its operator, its check) -> the case is accepted, or refused as an
+    unsupported construct of another rule or wording: red."""
+    findings = _check_snippet(_HEADER + snippet)
+    assert len(findings) == 1, findings
+    finding = findings[0]
+    assert finding.startswith("<snippet>:"), finding
+    assert f": rule {rule}: " in finding, finding
+    assert construct in finding, finding
+
+
+@pytest.mark.parametrize("snippet_id", sorted(ALLOWED_SNIPPETS))
+def test_allowed_constructs(snippet_id):
+    """The allowed forms give no finding: a tuple-carry ``fori_loop`` and its ``[0]``, ``range`` of a
+    module int, ``&`` and ``|`` of comparisons in ``ops.select``, unary minus and plus, a helper,
+    module constants built from literals (``**`` included), tuple unpacking and tuple returns, draws.
+
+    Mutant: ``&`` refused (``ast.BitAnd`` moved from the allowed operators to
+    the refused ones) -> both snippets red."""
+    source, kernels = ALLOWED_SNIPPETS[snippet_id]
+    assert _check_snippet(source, kernels) == []
+
+
+def test_constants_shadowed_in_other_scopes():
+    """A module constant stays a constant when a method of a class or another
+    function of the module binds the same name locally; a ``global`` that
+    rebinds it in a function body still disqualifies it.
+
+    Mutant: the local stores of function and class bodies counted as module
+    bindings -> red (``G`` and ``N_ITER`` refused).
+    """
+    source = (_HEADER + "G = 9.80665\nN_ITER = 3\n\n\n"
+              "def k(d):\n    a = d\n    for i in range(N_ITER):\n        a = a * G\n    return a\n\n\n"
+              "def other(x):\n    G = x + 1.0\n    return G\n\n\n"
+              "class Settling:\n    def parse_config(self, raw):\n        G = raw\n"
+              "        for N_ITER in range(2):\n            pass\n        return G\n")
+    assert _check_snippet(source, ("k",)) == []
+    rebound = source + "\n\ndef reset():\n    global G\n    G = 1.0\n"
+    findings = _check_snippet(rebound, ("k",))
+    assert len(findings) == 1 and "rule 5: load of G" in findings[0], findings
+
+
+def test_comprehension_names_are_not_module_bindings():
+    """A name bound only as the target of a module-level comprehension (or
+    a lambda parameter) is local to it: ``range`` stays the builtin in a loop
+    header and a constant of the same name stays a constant.
+
+    Mutant: comprehension scopes walked as module scope -> red (rule 4 for
+    ``range(2)`` and rule 5 for ``G``).
+    """
+    source = (_HEADER + "G = 9.80665\n_PAIRS = [range * 2 for range in (1, 2)]\n"
+              "_F = lambda G: G\n_S = {G: 1 for G in (1, 2)}\n\n\n"
+              "def k(x):\n    for i in range(2):\n        x = x + G\n    return x\n")
+    assert _check_snippet(source, ("k",)) == []
+
+
+def test_finding_format():
+    """A finding reads ``<file>:<line> <function>: rule <n>: <construct>``, a helper's under its own name.
+
+    Mutant: the line or the function of the finding taken from the kernel
+    instead of the helper -> red."""
+    source = _HEADER + "def _h(x):\n    return abs(x)\n\ndef k(x):\n    return _h(x)\n"
+    findings = check_source(source, _namespace(source), ["k"], filename="phys.py")
+    assert findings == ["phys.py:3 _h: rule 1: call of abs; valid: ops.<name>, a helper of the module"]
+
+
+def test_kernel_must_be_a_top_level_function():
+    """A kernel name that is not a top-level function of the source is a finding.
+
+    Mutant: unknown kernel names skipped -> red."""
+    findings = _check_snippet(_HEADER + "def k(x):\n    return x\n", ("k", "missing"))
+    assert len(findings) == 1 and "missing: rule 1: kernel missing is not a top-level function" in findings[0]
+
+
+def test_rule3_inputs_cover_every_kernel():
+    """Every kernel of every enrolled module has a rule-3 table with the edge rows.
+
+    Mutant: a table entry removed, or the zero size left out -> red."""
+    keys = set()
+    for name in PHYSICS_MODULES:
+        module = importlib.import_module(name)
+        keys.update(f"{name}.{fn.__name__}" for fn in module.KERNEL_FUNCTIONS)
+    assert keys == set(RULE3_INPUTS)
+    for key, rows in RULE3_INPUTS.items():
+        assert len(rows) >= 150, key
+        sizes = {row[0] for row in rows}
+        assert {0.0, 1e-9, 1e-2} <= sizes, key
+        assert any(row[1] == row[2] for row in rows), key       # rho_p = rho_w
+        assert any(row[1] < row[2] for row in rows), key        # rho_p < rho_w
+        assert any(row[1] > row[2] for row in rows), key
+
+
+@pytest.mark.parametrize("key", sorted(RULE3_INPUTS))
+def test_select_branches_finite(key, monkeypatch):
+    """Rule 3 on the Python reference: every ``ops.select`` branch finite on every row.
+
+    Mutant: the ``d_safe`` guard of ``tests._physics_settling`` replaced by
+    ``d`` (a copy loaded from ``tmp_path``) -> red with ``ZeroDivisionError``
+    at ``d = 0``; pinned by ``test_select_check_catches_unguarded_branches``."""
+    module_name, function_name = key.rsplit(".", 1)
+    function = getattr(importlib.import_module(module_name), function_name)
+    check_select_branches(function, RULE3_INPUTS[key], monkeypatch)
+    assert kelp_ops.select is not _finite_select  # restored
+
+
+def test_select_check_catches_unguarded_branches(tmp_path, monkeypatch):
+    """The rule-3 check is red on an unguarded settling kernel and on an infinite unselected branch.
+
+    Mutant: ``_finite_select`` not checking the branches -> the second case
+    green, red here; ``select`` not replaced -> the same."""
+    original = (REPO_ROOT / "tests" / "_physics_settling.py").read_text(encoding="utf-8")
+    guard = "d_safe = ops.select(pos, d_eq, 1.0)"
+    assert original.count(guard) == 1
+    path = tmp_path / "settling_unguarded.py"
+    path.write_text(original.replace(guard, "d_safe = d_eq"), encoding="utf-8")
+    unguarded = _load_from(path, "settling_unguarded")
+    with pytest.raises(AssertionError, match="ZeroDivisionError"):
+        check_select_branches(unguarded.settling_velocity,
+                              RULE3_INPUTS["tests._physics_settling.settling_velocity"], monkeypatch)
+
+    namespace = _namespace(_HEADER + "def k(x):\n    return ops.select(x < 1.0, x, x * 1e308)\n")
+    with pytest.raises(AssertionError, match="branch of ops.select is not finite"):
+        check_select_branches(namespace["k"], [(0.5,), (10.0,)], monkeypatch)
+    check_select_branches(namespace["k"], [(1e-3,)], monkeypatch)  # finite both ways: green
+
+
+def test_every_kernel_file_is_enrolled(tmp_path):
+    """No file under ``src/kelp/modules`` declares kernels without being in ``PHYSICS_MODULES``.
+
+    Mutant: the scan ignoring ``KERNEL_FUNCTIONS`` (or ``KernelSpec``) -> the
+    tree copy below is green where it must be red."""
+    assert kernel_files_not_enrolled(SRC_DIR, PHYSICS_MODULES) == []
+
+    src = tmp_path / "src"
+    modules = src / "kelp" / "modules"
+    if (SRC_DIR / "kelp" / "modules").is_dir():
+        shutil.copytree(SRC_DIR / "kelp" / "modules", modules)
+    modules.mkdir(parents=True, exist_ok=True)
+    (modules / "x.py").write_text("KERNEL_FUNCTIONS = ()\n", encoding="utf-8")
+    (modules / "y").mkdir()
+    (modules / "y" / "physics.py").write_text("from kelp.api import KernelSpec\n", encoding="utf-8")
+    (modules / "z.py").write_text("VALUE = 1\n", encoding="utf-8")
+    missing = kernel_files_not_enrolled(src, PHYSICS_MODULES)
+    assert missing == ["kelp/modules/x.py (kelp.modules.x)", "kelp/modules/y/physics.py (kelp.modules.y.physics)"]
+    enrolled = PHYSICS_MODULES + ("kelp.modules.x", "kelp.modules.y.physics")
+    assert kernel_files_not_enrolled(src, enrolled) == []
+
+
+@pytest.mark.parametrize("spelling, n_findings", [
+    ("from kelp.api import ops\n", 0),
+    ("import kelp.api.ops as ops\n", 0),
+    ("import types\nfrom kelp.api import ops as _real\n"
+     "ops = types.SimpleNamespace(**{n: getattr(_real, n) for n in _real.KERNEL_NAMES})\n", 1),
+], ids=["from_import", "import_as", "namespace"])
+def test_ops_binding_checked(tmp_path, spelling, n_findings):
+    """The module's ``ops`` must be ``kelp.api.ops`` itself; both import spellings are accepted.
+
+    Mutant: the binding check removed -> the namespace case gives no finding, red."""
+    path = tmp_path / "phys_ops_binding.py"
+    path.write_text(spelling + "\n\ndef k(x):\n    return ops.sqrt(x)\n\n\nKERNEL_FUNCTIONS = (k,)\n",
+                    encoding="utf-8")
+    module = _load_from(path, "phys_ops_binding")
+    findings = check_module(module)
+    assert len(findings) == n_findings, findings
+    if n_findings:
+        line = spelling.count("\n")
+        assert f"phys_ops_binding.py:{line} <module>: rule 1: ops is SimpleNamespace, not kelp.api.ops" \
+            in findings[0], findings
+
+
+def test_kernel_functions_entries_checked(tmp_path):
+    """``KERNEL_FUNCTIONS`` may hold only top-level functions of the module itself.
+
+    Mutant: the entry check removed -> red."""
+    path = tmp_path / "phys_entries.py"
+    path.write_text("import math\nfrom kelp.api import ops\n\n\ndef k(x):\n    return x\n\n\n"
+                    "KERNEL_FUNCTIONS = (k, math.sqrt, ops.sqrt)\n", encoding="utf-8")
+    findings = check_module(_load_from(path, "phys_entries"))
+    assert len(findings) == 2, findings
+    assert all("rule 1: KERNEL_FUNCTIONS entry" in f for f in findings), findings

@@ -128,7 +128,12 @@ kelp/                     ← repo root
 │   │   ├── ids.py            ← BUILTIN_MODULE_IDS (permanent 16-bit module ids; none yet)
 │   │   ├── specs.py          ← KNOWN_HOOKS, FIELD_ROLES, FieldRequirement, KernelSpec, BackwardPolicy, Resources
 │   │   ├── preflight.py      ← Outcome, Boundaries (sea-surface and bed outcomes)
-│   │   └── module.py         ← Module and Observer protocols, REQUIRED_ATTRIBUTES, REQUIRED_METHODS
+│   │   ├── module.py         ← Module and Observer protocols, REQUIRED_ATTRIBUTES, REQUIRED_METHODS
+│   │   └── ops.py            ← scalar ops and counter-based draws for module kernels (Python reference, stdlib only; not re-exported)
+│   ├── backends/             ← compiled side of module kernels (never imported without module kernels)
+│   │   └── numba/
+│   │       ├── ops_numba.py  ← Numba overloads for kelp.api.ops, unfused libm wrappers, register_physics_modules
+│   │       └── driver_gen.py ← bind_kernel, render_sum_driver, kernel_closure, fingerprint, build, clean_generated, SumDriver
 │   ├── core/                 ← primitives, no domain logic
 │   │   ├── geometry.py       ← spherical math, physical constants
 │   │   ├── mesh.py           ← Mesh dataclass, grid-hash/KD-tree search, containment, edge walk
@@ -253,6 +258,7 @@ this file:
 | [`docs/dev/mesh.md`](docs/dev/mesh.md) | `core/geometry.py`, `core/mesh.py` |
 | [`docs/dev/core.md`](docs/dev/core.md) | `core/particles.py`, `core/properties.py`, `core/release.py`, `core/particles_gen.py`, `core/io.py`, `core/rotation.py` |
 | [`docs/dev/engine.md`](docs/dev/engine.md) | `engine/status.py`, `engine/registry.py`, `engine/resources.py`, `engine/capabilities.py`, `api/` (`__init__.py`, `ids.py`, `specs.py`, `preflight.py`, `module.py`) |
+| [`docs/dev/backends.md`](docs/dev/backends.md) | `api/ops.py`, `backends/numba/ops_numba.py`, `backends/numba/driver_gen.py` |
 | [`docs/dev/writers.md`](docs/dev/writers.md) | `writers.py` |
 | [`docs/dev/numerics.md`](docs/dev/numerics.md) | `numerics/interpolate.py`, `numerics/vertical_uv.py`, `numerics/vertical.py`, `numerics/vertical_sigma.py`, `numerics/rng.py`, `numerics/diffusion.py`, `numerics/beaching.py`, `numerics/sampling.py`, `numerics/nemo_cgrid.py`, `w_reconstruct.py`, `w_reconstruct_healpix.py` |
 | [`docs/dev/integrators.md`](docs/dev/integrators.md) | `numerics/integrators.py`, `numerics/temporal_reconstruct.py`; the 3-D step of `numerics/nemo_cgrid.py` |
