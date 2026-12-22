@@ -11,7 +11,8 @@ speed per side (``uv_layout="side"``).
 - **3-D step** ``side_step_3d`` (``mode.Fdrift3D``), called by the Euler /
   RK2 / RK4 steps of :mod:`.integrators`.
 - **Sampling** ``sample_side_cells``: the value of a scalar in the containing
-  cell (3-D: NaN at or below the cell's floor, where the velocity is zero).
+  cell (3-D: NaN at or below the cell's floor, where the velocity is zero;
+  for the scalars a module reads the lowest wet layer holds there).
 
 The 3-D step runs in the fractional level coordinate ``s = k + zeta`` (level ``k``,
 ``zeta`` the fraction within the containing cell's own thickness; the porous /
@@ -525,13 +526,14 @@ def side_step_3d(state: ParticleState, vel, mesh, dt: float, time_dir: float,
 # Sampling
 # ---------------------------------------------------------------------------
 def sample_side_cells(values, mesh, lons, lats, zs=None, *, alive=None,
-                      nearest=None) -> np.ndarray:
+                      nearest=None, hold_bed=False):
     """Value of a cell scalar at particle positions (no interpolation).
 
     Parameters
     ----------
-    values : ndarray (E,) or (K, E)
-        One value per cell (land NaN), 2-D or layer-wise.
+    values : ndarray (E,) or (K, E), or a sequence of them
+        One value per cell (land NaN), 2-D or layer-wise.  A list or tuple of
+        such fields is sampled with one containment search.
     mesh : Mesh
         A mesh with ``sides``.
     lons, lats : ndarray (P,)
@@ -546,37 +548,53 @@ def sample_side_cells(values, mesh, lons, lats, zs=None, *, alive=None,
         Particles to sample (default: all).
     nearest : ndarray of int (P,) or None
         Nearest-node hints for the containment search.
+    hold_bed : bool
+        The rule of the scalars a module reads: at and below the floor of a wet
+        cell the value of its lowest wet layer holds.  False (sampled scalars,
+        statistics): NaN there.
 
     Returns
     -------
-    ndarray (P,)
+    ndarray (P,), or a list of them for a sequence of fields
         The value of the wet cell (and layer) containing the particle; NaN
         outside every cell, for a dry cell, at or below the column's
-        floor (layer-wise ``values``), or for a dead particle.
+        floor (layer-wise ``values`` without ``hold_bed``), or for a dead particle.
     """
-    if values.shape[-1] != mesh.n_elements:
-        raise ValueError(f"values.shape[-1]={values.shape[-1]} does not match the "
-                         f"{mesh.n_elements} cells of the mesh")
+    many = isinstance(values, (list, tuple))
+    fields = list(values) if many else [values]
+    for v in fields:
+        if v.shape[-1] != mesh.n_elements:
+            raise ValueError(f"values.shape[-1]={v.shape[-1]} does not match the "
+                             f"{mesh.n_elements} cells of the mesh")
     P = len(lons)
     alive = np.ones(P, dtype=bool) if alive is None else np.asarray(alive)
-    out = np.full(P, np.nan)
+    outs = [np.full(P, np.nan) for _ in fields]
     idx = np.nonzero(alive)[0]
     if idx.size == 0:
-        return out
+        return outs if many else outs[0]
     nn = (find_nearest_nodes(mesh, lons[idx], lats[idx]) if nearest is None
           else np.asarray(nearest)[idx])
     e, ok = find_containing_elements(mesh, lons[idx], lats[idx], nn)
     e = np.where(ok, e, 0)
-    if values.ndim == 2:
+    levels = mesh.sides.cell_levels[e]
+    land = ~ok | (levels == 0)
+    if any(v.ndim == 2 for v in fields):
         # the level coordinate of the containing cell, as the step measures it:
-        # at or below the column's floor (s >= cell_levels) is land, NaN
+        # at or below the column's floor (s >= cell_levels) is land, NaN, or
+        # (hold_bed) the lowest wet layer
         s = level_coord(mesh, e, ok, z=np.asarray(zs, dtype=np.float64)[idx])
-        k = np.clip(np.floor(s).astype(int), 0, values.shape[0] - 1)
-        out[idx] = np.where(s >= mesh.sides.cell_levels[e], np.nan, values[k, e])
-    else:
-        out[idx] = values[e]
-    out[idx[~ok]] = np.nan
-    return out
+        layer = np.floor(s).astype(int)
+        if hold_bed:
+            layer, below = np.minimum(layer, levels - 1), land
+        else:
+            below = land | (s >= levels)
+    for v, out in zip(fields, outs):
+        if v.ndim == 2:
+            k = np.clip(layer, 0, v.shape[0] - 1)
+            out[idx] = np.where(below, np.nan, v[k, e])
+        else:
+            out[idx] = np.where(land, np.nan, v[e])
+    return outs if many else outs[0]
 
 
 __all__ = [

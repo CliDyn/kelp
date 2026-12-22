@@ -5801,7 +5801,7 @@ def _preflight_run_modules(config, mesh, reader, ds, run_modules, *, init_state,
     # per start, after the modules' preflight below (or earlier, when a guard
     # reads the first record: its read is the pure-ice read on HEALPix)
     ice_decisions = {}
-    scalar_depths = primary_depths(run_modules, ds, config.mesh.type)
+    scalar_depths = primary_depths(run_modules, ds, config.mesh.type, mesh.sides is not None)
 
     def decision_of(start, k):
         if start not in ice_decisions:

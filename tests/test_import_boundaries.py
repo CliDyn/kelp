@@ -746,7 +746,8 @@ STREAM_FILES: Dict[str, Tuple[Tuple[str, ...], Tuple[str, ...], Tuple[Tuple[str,
                                       (("sample_primary", "kelp.core.io"),
                                        ("sample_primary", "kelp.core.mesh"),
                                        ("sample_primary", "kelp.core.particles"),
-                                       ("sample_primary", "kelp.numerics.sampling"))),
+                                       ("sample_primary", "kelp.numerics.sampling"),
+                                       ("sample_primary", "kelp.numerics.side_velocity"))),
     "kelp.readers.cf_latlon": (("kelp.readers",), ("numpy", "xarray"),
                                (("_open_raw", "fsspec"),)),
     "kelp.readers.streams": (("kelp.readers.fesom14._timeaxis",), ("cftime", "numpy", "xarray"),
@@ -775,7 +776,7 @@ def _stream_file_violations(root: Path) -> List[str]:
 def test_stream_files_import_only_their_sources():
     """The stream sampler imports NumPy, Numba and the rotation primitives
     only (``sample_primary``, the samples of the run's own scalars, lazily the
-    mesh search, the state, the payload and the scalar sampler); the
+    mesh search, the state, the payload and the two scalar samplers, of nodes and of cells); the
     latitude-longitude reader NumPy, xarray and the reader package (fsspec lazily, for a
     kerchunk reference); the stream combine the record-time resolver, cftime, NumPy and
     xarray.

@@ -504,10 +504,14 @@ def _bind_field_units(m, context: PreflightContext):
     return field_units
 
 
-def primary_depths(resolved: Optional[ResolvedModules], ds, mesh_type: str) -> Dict[str, bool]:
+def primary_depths(resolved: Optional[ResolvedModules], ds, mesh_type: str,
+                   on_sides: bool = False) -> Dict[str, bool]:
     """``{source_var: whether it has a vertical dimension}`` of the scalars of the run's own
     output the modules read once per step, by the rule of the mesh type's reader (dimension
-    names only, no data read; the variables are in ``ds``: :func:`primary_units`)."""
+    names only, no data read; the variables are in ``ds``: :func:`primary_units`).
+
+    ``on_sides``: the mesh has velocities on the cell sides (``mesh.sides``); its readers
+    name the vertical dimension ``z``."""
     out: Dict[str, bool] = {}
     for name in getattr(resolved, "primary_scalars", ()):
         dims = tuple(ds[name].dims)
@@ -522,7 +526,8 @@ def primary_depths(resolved: Optional[ResolvedModules], ds, mesh_type: str) -> D
             out[name] = _classify(dims, _is_levelwise(ds)) in ("levelwise", "nodes3d")
         else:
             from ..readers import _VERTICAL_DIM_HINTS
-            out[name] = any(d in _VERTICAL_DIM_HINTS and d != "time" for d in dims)
+            out[name] = any((d in _VERTICAL_DIM_HINTS and d != "time") or (on_sides and d == "z")
+                            for d in dims)
     return out
 
 

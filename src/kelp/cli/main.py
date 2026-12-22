@@ -508,7 +508,7 @@ def _module_lines(config, reader, mesh, ds, primary_units=None, seeds=None):
                             print(f"warning: {text}", file=sys.stderr)
         return ice_decisions[start]
 
-    scalar_depths = primary_depths(resolved, ds, config.mesh.type)
+    scalar_depths = primary_depths(resolved, ds, config.mesh.type, mesh.sides is not None)
 
     def context(idx0, t_first, t_last, start=None):
         def first_record():
