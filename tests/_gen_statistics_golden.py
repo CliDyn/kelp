@@ -804,7 +804,11 @@ def _normalise_root(attrs: Dict[str, Any], *,
 def _normalise_array_attrs(attrs: Dict[str, Any]) -> Dict[str, Any]:
     """An array's attributes with the names of its ``coordinates`` attribute
     sorted: a merged store lists them in the order the file system lists the
-    coordinate arrays of its input, which varies from run to run."""
+    coordinate arrays of its input, which varies from run to run; without the
+    names of the codes."""
+    # the names of the codes of the tables (kelp.statistics.flags) are newer than the pinned
+    # stores: left out here, pinned in tests/test_statistics_flags.py
+    attrs = {k: v for k, v in attrs.items() if k not in ("flag_values", "flag_meanings")}
     coords = attrs.get("coordinates")
     if isinstance(coords, str):
         attrs = dict(attrs, coordinates=" ".join(sorted(coords.split())))

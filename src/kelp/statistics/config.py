@@ -20,7 +20,11 @@ import os
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Dict, Iterable, List, Mapping, NoReturn, Optional, Sequence, Tuple
+from typing import (TYPE_CHECKING, Any, Callable, Dict, Iterable, List, Mapping, NoReturn,
+                    Optional, Sequence, Tuple, Union)
+
+if TYPE_CHECKING:
+    from ..api import PropertySpec
 
 #: Version of the statistics store layout of a section without the sampled
 #: keys (root attribute ``kelp_statistics_format``); :func:`store_format` gives
@@ -55,6 +59,14 @@ ITEM_TYPES: Tuple[str, ...] = tuple(BY_KEYS)
 FACE_FAMILIES: Tuple[str, ...] = ("east", "north", "down")
 COHORT_KEYS: Tuple[str, ...] = ("release_time", "release_depth", "release_label")
 COUNT_STATUSES: Tuple[str, ...] = ("alive", "alive_and_beached")
+#: The names a counts or snapshots status list may hold, in code order (1, 2, 5, 6, 7, 8).
+STATUS_LIST_NAMES: Tuple[str, ...] = ("alive", "beached", "expired", "surfaced", "settled", "retired")
+#: The item types that add a particle's weight when an interval closes: refused with
+#: ``weighted: true`` next to a weight that changes during the run.
+INTERVAL_ITEMS: Tuple[str, ...] = ("regions", "field_events", "field_excursions")
+#: The item types that read the statuses 1-5 only and are refused next to module statuses.
+UNHANDLED_MODULE_STATUS_ITEMS: Tuple[str, ...] = ("field_events", "field_excursions", "regions",
+                                                  "age_moments", "along_path", "pair_separation")
 #: The largest number of ages of one ``snapshots`` item (``ages_days``).
 SNAPSHOT_MAX_AGES = 256
 #: The largest number of ages of one ``age_moments`` item (``ages_days`` or ``age_bins``).
@@ -249,9 +261,13 @@ class CohortSpec:
 class WeightsSpec:
     """``statistics.weights``: particle weights from the fifth seed column, summed
     in fixed point as the integers ``rint(w / quantum)``; ``units`` names the
-    unit of the weights (text, optional)."""
+    unit of the weights (text, optional).  With ``property`` the weight is the
+    value of that particle property at every step end (a dynamic weight) and
+    ``max`` the largest ``|value|`` it may take."""
     quantum: float
     units: Optional[str] = None
+    property: Optional[str] = None
+    max: Optional[float] = None
 
 
 @dataclass(frozen=True)
@@ -402,7 +418,10 @@ class StatisticsConfig:
                         for n, w in sorted(self.windows.items())},
             "cohorts": cohorts,
             "weights": None if self.weights is None else {
-                "quantum": self.weights.quantum, "units": self.weights.units},
+                "quantum": self.weights.quantum, "units": self.weights.units,
+                # a dynamic weight only, so the text of a static one stays what it was
+                **({} if self.weights.property is None else
+                   {"property": self.weights.property, "max": self.weights.max})},
             "items": [_item_canonical(it) for it in self.items],
         }
         # the sampled keys enter the text only when set, so the text of a section
@@ -862,17 +881,40 @@ def _parse_headroom(v: Any) -> Dict[str, int]:
 
 def _parse_weights(v: Any) -> WeightsSpec:
     """``statistics.weights``: ``{quantum: <finite number > 0>, units: <text>}``,
-    ``units`` optional."""
+    ``units`` optional; for a dynamic weight also ``property`` (a particle
+    property) and ``max`` (the largest ``|value|`` it takes), both or neither,
+    ``max >= quantum`` and ``rint(max / quantum) < 2**53`` (then the integer
+    of every accepted value is exact)."""
     path = "statistics.weights"
     raw = _mapping(v, path, "{quantum: q, units: text}: quantum a finite number > 0, "
                             "units optional")
-    _check_keys(raw, path, ("quantum", "units"))
+    _check_keys(raw, path, ("quantum", "units", "property", "max"))
     if "quantum" not in raw:
         _fail(f"{path}.quantum", "missing", "a finite number > 0")
     quantum = _positive(raw["quantum"], f"{path}.quantum")
     units = (_text(raw["units"], f"{path}.units", "a non-empty text (the unit of the weights)")
              if "units" in raw else None)
-    return WeightsSpec(quantum, units)
+    limit = None
+    if "max" in raw:
+        limit = _positive(raw["max"], f"{path}.max")
+        if "property" not in raw:
+            raise ValueError(f"{path}.max: valid only with statistics.weights.property; a weight "
+                             "from the seed file is bounded by its values")
+    if "property" not in raw:
+        return WeightsSpec(quantum, units)
+    prop = _text(raw["property"], f"{path}.property",
+                 "a non-empty text (the particle property whose value is the weight)")
+    if limit is None:
+        raise ValueError(f"{path}.max: required with statistics.weights.property (the largest "
+                         "|value| the property takes)")
+    if limit < quantum:
+        _fail(f"{path}.max", f"{limit!r} is below quantum {quantum!r}", "max >= quantum")
+    ratio = limit / quantum
+    if not math.isfinite(ratio) or round(ratio) >= 2 ** 53:
+        k = round(ratio) if math.isfinite(ratio) else ratio
+        _fail(f"{path}.max", f"max / quantum rounds to {k}, which is not below 2**53",
+              "a smaller max or a larger quantum")
+    return WeightsSpec(quantum, units, prop, limit)
 
 
 def _parse_grid(name: str, v: Any, config_dir: Path) -> GridSpec:
@@ -1104,12 +1146,56 @@ def _parse_inline_lines(v: Any, path: str) -> Tuple[Dict[str, Any], ...]:
     return tuple(out)
 
 
-def _count_status(raw: Mapping[str, Any], p: str) -> str:
-    """``status`` of a ``counts`` or ``snapshots`` item (default ``alive``)."""
+def _count_status(raw: Mapping[str, Any], p: str, *,
+                  require_alive: bool = False) -> Union[str, Tuple[str, ...]]:
+    """``status`` of a ``counts`` or ``snapshots`` item (default ``alive``).
+
+    A string of :data:`COUNT_STATUSES` as it is, or a list of distinct names
+    of :data:`STATUS_LIST_NAMES` put in code order: ``[alive]`` is stored as
+    ``"alive"``, ``[alive, beached]`` (in any order) as
+    ``"alive_and_beached"``, any other list as a tuple of names.  Refused:
+    another string, an empty list, an entry that is not a string, a name
+    outside the list (``outside`` and ``not_released`` particles are never
+    counted), a name listed twice, and with ``require_alive`` (``snapshots``)
+    a list without ``alive``.  Whether ``expired`` and the module statuses
+    are statuses of the run is checked once the modules are resolved
+    (:func:`check_statuses`).
+    """
+    path = f"{p}.status"
+    names = ", ".join(STATUS_LIST_NAMES)
+    valid = (f"{', '.join(COUNT_STATUSES)}, or a list of distinct names from {names}"
+             + (" that names alive" if require_alive else ""))
     status = raw.get("status", "alive")
-    if not isinstance(status, str) or status not in COUNT_STATUSES:
-        _fail(f"{p}.status", f"got {status!r}", ", ".join(COUNT_STATUSES))
-    return status
+    if isinstance(status, str):
+        if status not in COUNT_STATUSES:
+            _fail(path, f"got {status!r} (the strings are {', '.join(COUNT_STATUSES)}; "
+                  "any other set is written as a list)", valid)
+        return status
+    if not isinstance(status, (list, tuple)):
+        _fail(path, f"got {status!r}", valid)
+    if not status:
+        _fail(path, "an empty list", valid)
+    seen: List[str] = []
+    for entry in status:
+        if not isinstance(entry, str):
+            _fail(path, f"entry {entry!r} is not a status name", valid)
+        if entry not in STATUS_LIST_NAMES:
+            if entry in ("outside", "not_released"):
+                _fail(path, f"{entry!r} is not a status a counted particle holds (outside "
+                      "and not_released particles are never counted)", valid)
+            _fail(path, f"{entry!r} is not a status name", valid)
+        if entry in seen:
+            _fail(path, f"{entry!r} is listed twice", valid)
+        seen.append(entry)
+    if require_alive and "alive" not in seen:
+        _fail(path, f"a snapshots list without alive, {list(status)!r} (an ALIVE particle "
+              "that is not counted would fall in no column)", valid)
+    ordered = tuple(n for n in STATUS_LIST_NAMES if n in seen)
+    if ordered == ("alive",):
+        return "alive"
+    if ordered == ("alive", "beached"):
+        return "alive_and_beached"
+    return ordered
 
 
 def _ages_days(raw: Mapping[str, Any], p: str, *,
@@ -2263,7 +2349,8 @@ def _parse_item(i: int, v: Any, defs: Dict[str, Mapping[str, Any]],
     elif typ == "failures":
         options = {}
     elif typ == "snapshots":
-        options = {"status": _count_status(raw, p), "ages_days": _ages_days(raw, p)}
+        options = {"status": _count_status(raw, p, require_alive=True),
+                   "ages_days": _ages_days(raw, p)}
         if "per_particle" in raw:
             options["per_particle"] = _bool(raw["per_particle"], f"{p}.per_particle")
     elif typ == "crossings":
@@ -2497,6 +2584,17 @@ def parse_statistics(raw: object, config_dir: Path) -> StatisticsConfig:
     if weights is not None and not weighted:
         _fail("statistics.weights", "no item has weighted: true",
               "weighted: true on an item, or remove statistics.weights")
+    # an item that adds a particle's weight when an interval closes has no single
+    # weight to add when the weight changes during the interval
+    if weights is not None and weights.property is not None:
+        for i in weighted:
+            if items[i].type in INTERVAL_ITEMS:
+                _fail(f"statistics.items[{i}] ({items[i].type})",
+                      "weighted: true with a weight that changes during the run "
+                      "(statistics.weights.property) is not defined for an item that books an "
+                      "interval at its end",
+                      "weighted: false, or a weight from the seed file (statistics.weights "
+                      "without property)")
 
     # a scalar or field enters fixed-point sums only with both its quantum and max
     for i, it in enumerate(items):
@@ -3322,6 +3420,48 @@ def _info_weights(config, spec: WeightsSpec) -> str:
     return _info_resolved_weights(config, spec).summary_line()
 
 
+def _info_dynamic_weights(config, spec: WeightsSpec, properties) -> List[str]:
+    """The two ``weights:`` lines of ``kelp info`` for a dynamic weight.
+
+    The summary line of the run (property, quantum, ``max``) and the values
+    the particles start with, checked as the run checks them before any
+    output (:func:`~kelp.statistics.weights.check_start_values`): the weight
+    column of the seed file when the property declares
+    ``initial_from="seed_weight"`` and the file has one, else the property's
+    initial value.  ``properties`` are the properties of the run's modules
+    (:func:`check_weights_property` has accepted the name)."""
+    import numpy as np
+
+    from .weights import DynamicWeights, check_start_values
+
+    prop = next(p for p in properties if p.name == spec.property)
+    path = config.data.inicloud
+    here = bool(path) and os.path.isfile(path)
+    offset, column = 0, None
+    if here:
+        from ..core.release import read_particle_offset, read_seed_weights_optional
+        cfg_off = config.data.particle_offset
+        offset = int(cfg_off if cfg_off is not None else (read_particle_offset(path) or 0))
+        if prop.initial_from == "seed_weight":
+            column = read_seed_weights_optional(path)
+    values = (np.float64(prop.initial) if column is None else
+              np.tile(column, int(config.time.n_pulses)))
+    check_start_values(spec, values, particle_offset=offset, where="at the start of the run")
+    if column is not None:
+        start = (f"from the seed file's weight column, {column.size} values from "
+                 f"{float(column.min()):.15g} to {float(column.max()):.15g} (all within max)")
+    else:
+        start = f"the property's initial value {float(prop.initial):.15g}"
+        if prop.initial_from is None:
+            start += " on every particle"
+        elif here:
+            start += " on every particle (the seed file has no weight column)"
+        else:
+            start += " (no seed file to read)"
+    return ["    " + DynamicWeights.from_spec(spec, 0).summary_line(),
+            "      start values: " + start]
+
+
 def _info_resolved_weights(config, spec: WeightsSpec):
     """The particle weights of the seed file ``data.inicloud`` (its fifth
     column tiled by ``time.n_pulses``) resolved as the run resolves them, or
@@ -3355,7 +3495,8 @@ def _info_headroom(config, stats: StatisticsConfig, items: Sequence[Tuple[str, A
     ``data.inicloud`` (times ``time.n_pulses``) and the planned steps), the
     run's particles and planned steps, the quantities resolved on the
     scope's steps (a section of store format 2 only), the weight term
-    ``max(1, max |q_p|)`` of the seed file's weights (1 without the file) and
+    ``max(1, max |q_p|)`` of the seed file's weights (1 without the file;
+    ``max(1, rint(max / quantum))`` for a dynamic weight, no column read) and
     every item's ``accumulators_for``.  The step bounds of windows and age
     bins come from a clock at ``t_g0 = 0`` on the dataset's calendar epoch
     (whole-second edges): the smallest bound a run can have, so what this
@@ -3410,7 +3551,10 @@ def _info_headroom(config, stats: StatisticsConfig, items: Sequence[Tuple[str, A
         from .quantities import resolve_quantities
         quantities = resolve_quantities(stats, scope_steps=scope["steps"], three_d=three_d)
     weight_term = 1
-    if stats.weights is not None:
+    if stats.weights is not None and stats.weights.property is not None:
+        from .weights import DynamicWeights
+        weight_term = DynamicWeights.from_spec(stats.weights, 0).max_term
+    elif stats.weights is not None:
         pw = _info_resolved_weights(config, stats.weights)
         if pw is not None:
             weight_term = int(pw.max_term)
@@ -3516,6 +3660,450 @@ def _info_pairs(config, spec: PairsSpec):
     return pp.summary_line(), pp
 
 
+def declared_of(config) -> Optional["DeclaredCodes"]:
+    """The declared codes of the config's modules; None without a modules section (the registry not imported)."""
+    if not getattr(config, "modules", None):
+        return None
+    from ..engine.registry import resolve_config
+    return resolve_config(config).declared
+
+
+def properties_of(config) -> Optional[Tuple["PropertySpec", ...]]:
+    """The per-particle properties of the config's modules (``ResolvedModules.properties``);
+    None without a modules section (the registry not imported)."""
+    if not getattr(config, "modules", None):
+        return None
+    from ..engine.registry import resolve_config
+    return resolve_config(config).properties
+
+
+def property_modules_of(config) -> Optional[Mapping[str, str]]:
+    """Property name -> the module that declares it (``ResolvedModules.property_modules``); None
+    without a modules section (the registry not imported)."""
+    if not getattr(config, "modules", None):
+        return None
+    from ..engine.registry import resolve_config
+    return resolve_config(config).property_modules
+
+
+def primary_mask_of(config) -> Optional[Tuple[str, str, float]]:
+    """``(module, variable, floor)`` of the masked primary velocity of the
+    config's modules (``ResolvedModules.primary_mask``, pure ice); None
+    without one or without a modules section (the registry not imported)."""
+    if not getattr(config, "modules", None):
+        return None
+    from ..engine.registry import resolve_config
+    return resolve_config(config).primary_mask
+
+
+def primary_scalars_of(config) -> Tuple[str, ...]:
+    """The variables of the run's own output its modules read once per step
+    (``ResolvedModules.primary_scalars``); ``()`` without a modules section
+    (the registry not imported)."""
+    if not getattr(config, "modules", None):
+        return ()
+    from ..engine.registry import resolve_config
+    return tuple(resolve_config(config).primary_scalars)
+
+
+#: The reason codes every run declares (``engine.status.declared_codes``).
+BASE_REASONS: Tuple[int, ...] = (0, 1, 2, 3, 4)
+
+
+def run_reasons(declared) -> Tuple[int, ...]:
+    """The run's declared reason codes, sorted: ``declared.reasons`` (the
+    ``DeclaredCodes`` of the run's modules), :data:`BASE_REASONS` for None.
+
+    The ``reason`` coordinate of a ``failures`` item and the ``flag_values``
+    of the trajectory store's ``failure_reason``; a run whose modules declare
+    no reason beyond 0-4 gets :data:`BASE_REASONS`.  Imports nothing from
+    ``kelp.engine``."""
+    if declared is None:
+        return BASE_REASONS
+    return tuple(sorted({int(r) for r in declared.reasons}))
+
+
+def status_names(option) -> Tuple[str, ...]:
+    """The names of a stored ``status`` option of a ``counts`` or ``snapshots`` item.
+
+    ``"alive"`` -> ``("alive",)``, ``"alive_and_beached"`` -> ``("alive",
+    "beached")``, a tuple or list of names -> the names (in code order, as
+    the parser stores them).
+    """
+    if isinstance(option, str):
+        if option == "alive":
+            return ("alive",)
+        if option == "alive_and_beached":
+            return ("alive", "beached")
+        raise ValueError(f"status {option!r}; valid: {', '.join(COUNT_STATUSES)}, or a list "
+                         f"of names from {', '.join(STATUS_LIST_NAMES)}")
+    return tuple(str(n) for n in option)
+
+
+def status_codes(option) -> Tuple[int, ...]:
+    """The :class:`~kelp.core.particles.ParticleStatus` codes of
+    :func:`status_names` of ``option``, in code order."""
+    from ..core.particles import ParticleStatus
+    return tuple(sorted(int(ParticleStatus[n.upper()]) for n in status_names(option)))
+
+
+def module_statuses(declared) -> Tuple[int, ...]:
+    """The codes of :data:`~kelp.core.particles.MODULE_STATUSES` (6-8) in
+    ``declared.statuses``, sorted; ``()`` for None.  Imports nothing from
+    ``kelp.engine``."""
+    if declared is None:
+        return ()
+    from ..core.particles import MODULE_STATUSES
+    return tuple(sorted({int(s) for s in declared.statuses if int(s) in MODULE_STATUSES}))
+
+
+def alive_only_lines(stats, declared: Sequence[int]) -> List[str]:
+    """The line of the run log and of ``kelp info`` that names the items without the
+    particles a module of the run brings to the sea surface or to the bed.
+
+    ``declared`` are the module status codes of the run (:func:`module_statuses`).
+    Named are the ``counts`` and ``snapshots`` items whose ``status`` holds neither
+    ``surfaced`` nor ``settled`` while the run declares one of them, with the key that
+    includes them, and the ``sums`` items, which read alive particles only.  Empty
+    without such a status or such an item.
+    """
+    from ..core.particles import ParticleStatus, status_to_string
+    held = [status_to_string(c) for c in declared
+            if c in (int(ParticleStatus.SURFACED), int(ParticleStatus.SETTLED))]
+    if not held:
+        return []
+    keyed = [it.name for it in stats.items if it.type in ("counts", "snapshots")
+             and not set(held) & set(status_names(it.options.get("status", "alive")))]
+    sums = [it.name for it in stats.items if it.type == "sums"]
+    parts = []
+    if keyed:
+        parts.append(f"{', '.join(keyed)} (status: [{', '.join(['alive'] + held)}] includes them)")
+    if sums:
+        parts.append(f"{', '.join(sums)} (sums: alive particles only, no such key)")
+    if not parts:
+        return []
+    return [f"    without the {' and '.join(held)} particles: " + "; ".join(parts)]
+
+
+def _quoted_names(names: Sequence[str]) -> str:
+    """``'settled' is`` / ``'surfaced', 'retired' are``."""
+    return ", ".join(repr(n) for n in names) + (" is" if len(names) == 1 else " are")
+
+
+def check_weights_property(stats, properties: Optional[Tuple["PropertySpec", ...]], *,
+                           property_modules: Optional[Mapping[str, str]] = None) -> None:
+    """Refuse a ``statistics.weights.property`` the run cannot weight with.
+
+    The property must be one of the run's modules', ``float64``, of scope
+    ``record`` and kept in the restart.  Pure (nothing is read, ``kelp.engine``
+    is not imported) and a no-op without ``statistics.weights.property``.
+
+    Parameters
+    ----------
+    stats : StatisticsConfig
+        The run's ``statistics:`` section.
+    properties : tuple of PropertySpec or None
+        The properties of the run's modules (``ResolvedModules.properties``);
+        None for a run without modules.
+    property_modules : mapping, optional
+        Property name -> its module (``ResolvedModules.property_modules``), for
+        the list of valid names; without it the names are listed alone.
+
+    Raises
+    ------
+    ValueError
+        The message names the property and lists the valid ones by module.
+    """
+    if stats.weights is None or stats.weights.property is None:
+        return
+    name = stats.weights.property
+    path = "statistics.weights.property"
+    unknown = f"{name!r} is not a property of the run's modules"
+    valid = "a float64 property of a configured module"
+    none = "the run's modules have none"
+    if properties is None:
+        _fail(path, unknown, f"{valid} (the run has no modules section)")
+
+    def fits(p) -> bool:
+        return p.dtype == "float64" and p.scope == "record" and bool(p.restart)
+
+    spec = next((p for p in properties if p.name == name), None)
+    if spec is None:
+        owners = property_modules or {}
+        by_module: Dict[str, List[str]] = {}
+        for p in properties:
+            if fits(p):
+                by_module.setdefault(owners.get(p.name, ""), []).append(p.name)
+        names = "; ".join((f"{m}: " if m else "") + ", ".join(ps)
+                          for m, ps in sorted(by_module.items()))
+        _fail(path, unknown, f"{valid} ({names or none})")
+    if not fits(spec):
+        _fail(path, f"{name!r} is a {spec.dtype} property (scope {spec.scope}, restart "
+                    f"{spec.restart})",
+              "a float64 property of scope record kept in the restart")
+
+
+def check_statuses(stats, *, declared, expiry, primary_mask=None,
+                   velocity_writers: Sequence[str] = (),
+                   lock_writer: Optional[str] = None,
+                   properties: Optional[Tuple["PropertySpec", ...]] = None,
+                   property_modules: Optional[Mapping[str, str]] = None) -> None:
+    """Refuse what the statistics section cannot hold next to the run's statuses.
+
+    One pass over ``stats.items`` in order; the first offending item is
+    refused:
+
+    1. an item type of :data:`UNHANDLED_MODULE_STATUS_ITEMS` in a run whose
+       modules declare a module status (SURFACED, SETTLED or RETIRED): these
+       items read the statuses 1-5 only in this version of KELP;
+    2. a ``counts`` or ``snapshots`` status set naming a status the run
+       cannot hold: ``expired`` without ``time.max_age_days``, ``surfaced``,
+       ``settled`` or ``retired`` when the modules do not declare it.
+
+    Then, with ``primary_mask`` (pure ice), :func:`check_pure_ice`; then, with
+    ``velocity_writers`` (``ResolvedModules.velocity_writers``: the modules
+    whose kernels add to the particle's horizontal velocity or lock it to the
+    ice velocity), every consumer of the horizontal velocity sample
+    (:func:`horizontal_velocity_uses`), with the lock's text when
+    ``lock_writer`` is set.  Last, :func:`check_weights_property`.
+
+    Every section of a run without modules and without these names passes.
+    The check is pure: nothing is read and ``kelp.engine`` is not imported.
+
+    Parameters
+    ----------
+    stats : StatisticsConfig
+        The run's ``statistics:`` section.
+    declared : DeclaredCodes or None
+        The codes the run's modules declare (``ResolvedModules.declared``);
+        None for a run without modules.
+    expiry : bool
+        Whether the run sets ``time.max_age_days`` (a maximum particle age).
+    primary_mask : tuple or None
+        ``ResolvedModules.primary_mask`` of the run (None: no masked primary
+        velocity).
+    velocity_writers : sequence of str
+        ``ResolvedModules.velocity_writers`` of the run (empty: no velocity
+        terms).
+    lock_writer : str or None
+        ``ResolvedModules.lock_writer`` of the run (None: no velocity lock):
+        the refusal of the velocity consumers says that the run locks
+        particles to the ice velocity.
+    properties : tuple of PropertySpec or None
+        ``ResolvedModules.properties`` of the run (None: no modules): the
+        property a dynamic statistics weight reads must be one of them.
+    property_modules : mapping or None
+        ``ResolvedModules.property_modules`` of the run (the refusal of the
+        weights property lists the valid names by module).
+
+    Raises
+    ------
+    ValueError
+        The message names the item, the rule and the valid choices.
+    """
+    from ..core.particles import status_to_string
+    held = module_statuses(declared)
+    held_names = [status_to_string(c) for c in held]
+    allowed = ["alive", "beached"] + (["expired"] if expiry else []) + held_names
+    for i, it in enumerate(stats.items):
+        if held and it.type in UNHANDLED_MODULE_STATUS_ITEMS:
+            raise ValueError(
+                f"statistics.items[{i}]: item type {it.type} does not handle the statuses "
+                f"{', '.join(held_names)} of this run's modules in this version; valid: a run "
+                "whose modules declare none of these statuses, or the section without this "
+                "item")
+        if it.type not in ("counts", "snapshots"):
+            continue
+        bad = [n for n in status_names(it.options.get("status", "alive")) if n not in allowed]
+        if not bad:
+            continue
+        why = []
+        if "expired" in bad:
+            why.append("(expired needs time.max_age_days)")
+        if any(n in ("surfaced", "settled", "retired") for n in bad):
+            why.append("(surfaced, settled and retired need modules that declare them)")
+        raise ValueError(
+            f"statistics.items[{i}].status: {_quoted_names(bad)} not a status of this run; "
+            f"valid: {', '.join(allowed)} " + " ".join(why))
+    if primary_mask is not None:
+        check_pure_ice(stats, primary_mask)
+    if velocity_writers:
+        check_velocity_terms(stats, velocity_writers, lock_writer=lock_writer)
+    check_weights_property(stats, properties, property_modules=property_modules)
+
+
+#: The quantities that interpolate the primary velocity without a concentration mask.
+PRIMARY_VELOCITY_NAMES: Tuple[str, ...] = ("u", "v", "u_eddy", "v_eddy")
+_PURE_ICE_TEXT = ("u and v are the unmasked primary velocity, not the pure-ice velocity the "
+                  "run moves with; not available with pure ice in this version")
+
+
+def _primary_velocity_name(name) -> bool:
+    """``u``, ``v``, ``u_eddy``, ``v_eddy`` and their ``delta_`` / ``change_`` forms."""
+    if not isinstance(name, str):
+        return False
+    for prefix in ("delta_", "change_"):
+        if name.startswith(prefix):
+            name = name[len(prefix):]
+    return name in PRIMARY_VELOCITY_NAMES
+
+
+def check_pure_ice(stats, primary_mask) -> None:
+    """Refuse the statistics that read the primary velocity without the mask.
+
+    A run with a masked primary velocity (pure ice, ``primary_mask``) moves
+    with the masked ice velocity, while these statistics interpolate the
+    primary velocity on every node: ``sums`` quantities ``u``, ``v``,
+    ``u_eddy``, ``v_eddy`` (and their ``delta_`` / ``change_`` forms),
+    ``u`` and ``v`` in ``log_properties`` (``crossings``,
+    ``horizon_crossings``, ``regions``, ``field_events`` and its change
+    sums) and in ``along_path`` ``extrema``, ``age_moments`` with
+    ``velocity`` or ``davis``, and ``statistics.references``.  The first
+    offending entry is refused; the check is pure (nothing read, nothing of
+    ``kelp.engine`` imported).
+
+    Raises
+    ------
+    ValueError
+        ``<path>: <name>: u and v are the unmasked primary velocity, ...``,
+        naming the item (or reference) and the key.
+    """
+    if primary_mask is None:
+        return
+    valid = f"valid: the section without it (modules.{primary_mask[0]} masks the velocity)"
+    for i, it in enumerate(stats.items):
+        p = f"statistics.items[{i}]"
+        for key in ("quantities", "log_properties", "extrema"):
+            names = it.options.get(key) or ()
+            if key == "quantities" and it.type != "sums":
+                continue
+            bad = [n for n in names if _primary_velocity_name(n)]
+            if bad:
+                raise ValueError(f"{p}.{key}: {bad[0]}: {_PURE_ICE_TEXT}; {valid}")
+        if it.type == "age_moments":
+            for key in ("velocity", "davis"):
+                if it.options.get(key, False):
+                    raise ValueError(f"{p}.{key}: {_PURE_ICE_TEXT}; {valid}")
+    for name in sorted(stats.references):
+        raise ValueError(f"statistics.references.{name}: {_PURE_ICE_TEXT}; {valid}")
+
+
+def _velocity_uses(stats) -> List[Tuple[str, str]]:
+    """``(key path, name)`` of every consumer of the horizontal velocity sample, in
+    configuration order (:func:`horizontal_velocity_uses`)."""
+    out: List[Tuple[str, str]] = []
+    for i, it in enumerate(stats.items):
+        p = f"statistics.items[{i}]"
+        keys = (("quantities",) if it.type == "sums" else ()) + ("log_properties",)
+        for key in keys:
+            bad = [n for n in (it.options.get(key) or ()) if _primary_velocity_name(n)]
+            if bad:
+                out.append((f"{p}.{key}", bad[0]))
+        if it.type == "field_events" and it.options.get("change_sums"):
+            bad = [n for n in (it.options.get("log_properties") or ())
+                   if _primary_velocity_name(n)]
+            if bad:
+                out.append((f"{p}.change_sums", bad[0]))
+        if it.type == "along_path":
+            bad = [n for n in (it.options.get("extrema") or ()) if _primary_velocity_name(n)]
+            if bad:
+                out.append((f"{p}.extrema", bad[0]))
+        if it.type == "age_moments":
+            for key in ("velocity", "davis"):
+                if it.options.get(key, False):
+                    out.append((f"{p}.{key}", "u and v"))
+    for name in stats.references:
+        out.append((f"statistics.references.{name}", "u and v"))
+    for name in ("change_u", "change_v"):
+        if name in stats.quantities:
+            out.append((f"statistics.quantities.{name}", name[len("change_"):]))
+    return out
+
+
+#: The sentence of a refused horizontal-velocity consumer in a run with a velocity lock
+#: (``item`` the consumer: ``u``, ``v``, ``u and v``, ...).
+LOCK_VELOCITY_TEXT = ("the run locks particles to the ice velocity, so {item} would report "
+                      "another velocity than the run's")
+
+
+def horizontal_velocity_uses(stats) -> Tuple[str, ...]:
+    """Every key path of ``stats`` that consumes the horizontal velocity sample, in
+    configuration order (the items in order, then ``statistics.references``, then the
+    bounds ``statistics.quantities.change_u`` / ``change_v``).
+
+    The statistics sampler interpolates the primary velocity, not the velocity
+    that moved the particle, so in a run with velocity terms these are refused
+    (:func:`check_velocity_terms`): a ``sums`` item's quantities ``u``, ``v``,
+    ``u_eddy``, ``v_eddy`` (and their ``delta_`` forms), ``log_properties``
+    naming ``u`` or ``v`` (``crossings``, ``horizon_crossings``,
+    ``field_events``, ``regions``), a ``field_events`` item's ``change_sums``
+    of ``u`` or ``v``, ``along_path`` ``extrema`` naming ``u`` or ``v``,
+    ``age_moments`` with ``velocity`` or ``davis``, every
+    ``statistics.references`` entry, and the bounds ``change_u``,
+    ``change_v``.  ``w`` is not among them (velocity terms are horizontal).
+    Pure: nothing is read, nothing of ``kelp.engine`` imported."""
+    return tuple(path for path, _name in _velocity_uses(stats))
+
+
+def check_velocity_terms(stats, velocity_writers: Sequence[str], *,
+                         lock_writer: Optional[str] = None) -> None:
+    """Refuse the statistics of :func:`horizontal_velocity_uses` in a run with velocity
+    terms or a velocity lock (``velocity_writers``, the modules that write them; nothing is
+    refused when empty).
+
+    Raises
+    ------
+    ValueError
+        ``<path>: <u|v> is the primary velocity sample, not the particle's velocity,
+        in a run with velocity terms (modules: <writers>); remove u and v here[; <n> more
+        uses: <paths>]`` naming the first use and the count and paths of the others; with
+        ``lock_writer`` (a module with a ``velocity_lock`` kernel): ``<path>: the run locks
+        particles to the ice velocity, so <u|v> would report another velocity than the
+        run's (modules: <writers>); remove u and v here[; ...]``.
+    """
+    if not velocity_writers:
+        return
+    uses = _velocity_uses(stats)
+    if not uses:
+        return
+    path, name = uses[0]
+    writers = ", ".join(velocity_writers)
+    if lock_writer is not None:
+        text = (f"{path}: {LOCK_VELOCITY_TEXT.format(item=name)} (modules: {writers}); "
+                "remove u and v here")
+    else:
+        verb = "are" if " and " in name else "is"
+        text = (f"{path}: {name} {verb} the primary velocity sample, not the particle's "
+                f"velocity, in a run with velocity terms (modules: {writers}); remove u "
+                "and v here")
+    rest = [p for p, _n in uses[1:]]
+    if rest:
+        text += (f"; {len(rest)} more use{'s' if len(rest) > 1 else ''}: "
+                 + ", ".join(rest))
+    raise ValueError(text)
+
+
+def lock_writer_of(config) -> Optional[str]:
+    """``ResolvedModules.lock_writer`` of the config's modules (the module with a
+    ``velocity_lock`` kernel); None without a modules section (the registry not imported)
+    or without a lock."""
+    if not getattr(config, "modules", None):
+        return None
+    from ..engine.registry import resolve_config
+    resolved = resolve_config(config)
+    return getattr(resolved, "lock_writer", None) if resolved is not None else None
+
+
+def velocity_writers_of(config) -> Tuple[str, ...]:
+    """``ResolvedModules.velocity_writers`` of the config's modules; ``()`` without a
+    modules section (the registry not imported)."""
+    if not getattr(config, "modules", None):
+        return ()
+    from ..engine.registry import resolve_config
+    resolved = resolve_config(config)
+    return tuple(resolved.velocity_writers) if resolved is not None else ()
+
+
 def info_lines(config, ds) -> List[str]:
     """The ``kelp info`` summary of the ``statistics:`` section.
 
@@ -3546,8 +4134,11 @@ def info_lines(config, ds) -> List[str]:
     resolved as the run does (tiled by ``time.n_pulses``) and the line is the
     one of the run's summary (quantum, units, ``max |q_p|``, the largest
     relative rounding error); otherwise it names the quantum and the units
-    and says the weight column is known at run start.  With
-    ``statistics.groups`` a ``groups:`` line reports the file and the number
+    and says the weight column is known at run start.  A dynamic weight
+    (``statistics.weights.property``) gives two lines instead: the property,
+    the quantum and ``max``, and the values the particles start with (the
+    weight column when the property starts from it, else its initial value).
+    With ``statistics.groups`` a ``groups:`` line reports the file and the number
     of groups from the ``group_values`` attribute (or that the groups are
     known at run start without it).  Each derived scalar of
     ``statistics.derived`` gets one ``derived:`` line (:func:`derived_line`,
@@ -3584,9 +4175,13 @@ def info_lines(config, ds) -> List[str]:
         32766 distinct level-set values or whose ``label_per_entry: true``
         layer count disagrees with its field entries; the
         refusals of the weight column (a row without a fifth column, a
-        weight that is not finite) and of ``resolve_weights``; the integer
+        weight that is not finite) and of ``resolve_weights``; for a dynamic
+        weight a property the modules do not declare as float64
+        (:func:`check_weights_property`) and a start value beyond ``max``; the integer
         headroom check of the run (:func:`base.check_headroom`) when the
-        scope and the step length are known.
+        scope and the step length are known; an item type that does not
+        handle the module statuses (6-8) the modules declare, and a status
+        set naming a status the run cannot hold (:func:`check_statuses`).
     """
     from types import SimpleNamespace
 
@@ -3597,8 +4192,20 @@ def info_lines(config, ds) -> List[str]:
     from .collection import _check_seed_grid, _config_refusals, _expected_particles
 
     stats: StatisticsConfig = config.statistics
+    # the statuses the run's modules declare (a config built in Python skips load_config)
+    run_declared = declared_of(config)
+    run_properties = properties_of(config)
+    run_expiry = getattr(config.time, "max_age_days", None) is not None
     _config_refusals(stats, config.mode, config.numerics, ds,
-                     mesh_type=getattr(config.mesh, "type", None))
+                     mesh_type=getattr(config.mesh, "type", None),
+                     declared=run_declared, expiry=run_expiry,
+                     primary_mask=primary_mask_of(config),
+                     velocity_writers=velocity_writers_of(config),
+                     lock_writer=lock_writer_of(config), properties=run_properties,
+                     property_modules=property_modules_of(config))
+    declared_codes = module_statuses(run_declared)
+    # the reasons the run declares: the reason dim of failures as in the run
+    reason_codes = run_reasons(run_declared)
     seed_grid_line: Optional[str] = None
     if stats.seed_grid is not None:
         shape_str = " x ".join(str(d) for d in stats.seed_grid)
@@ -3658,7 +4265,8 @@ def info_lines(config, ds) -> List[str]:
     from .base import ITEM_TYPES, PARTIAL_MAX_TOTAL_BYTES
 
     three_d = bool(getattr(config.mode, "Fdrift3D", False))
-    track_reason = bool(getattr(config.mode, "track_failure_reason", False))
+    from ..resume import effective_track_failure_reason
+    track_reason = effective_track_failure_reason(config)
     quants = None
     if any(it.type in ("sums", "age_moments")
            or (it.type == "pair_separation" and it.options.get("moments", False))
@@ -3795,7 +4403,9 @@ def info_lines(config, ds) -> List[str]:
                 unknown = "bins: known at run start (the label values are not read by kelp info)"
         is_table_only = getattr(ITEM_TYPES[it.type], "primary_array", "count") is None
         item = ITEM_TYPES[it.type](it, stub)
-        item.expiry = getattr(config.time, "max_age_days", None) is not None
+        item.expiry = run_expiry
+        item.declared = declared_codes
+        item.reasons = reason_codes
         if getattr(item, "needs_pairs", False) and pairs_obj is not None:
             item.bind_pairs(pairs_obj)
         built.append((it.name, item))
@@ -4016,7 +4626,9 @@ def info_lines(config, ds) -> List[str]:
         else:
             out.append(head + f"{mark}{bins} bins, {mark}{format_bytes(nbytes)}{exact_b}{tail}")
     _info_headroom(config, stats, built, ds, n_steps=n_steps, dt=dt, three_d=three_d)
-    if stats.weights is not None:
+    if stats.weights is not None and stats.weights.property is not None:
+        out.extend(_info_dynamic_weights(config, stats.weights, run_properties))
+    elif stats.weights is not None:
         out.append("    " + _info_weights(config, stats.weights))
     if pairs_line is not None:
         out.append("    " + pairs_line)
@@ -4057,6 +4669,7 @@ def info_lines(config, ds) -> List[str]:
     else:
         out.append("    peak memory: printed by the run (with the per-particle state and the "
                    "buffers of every realization)")
+    out.extend(alive_only_lines(stats, declared_codes))
     return out
 
 
@@ -4104,4 +4717,6 @@ __all__ = [
     "inputs_estimate",
     "format_bytes",
     "info_lines",
+    "horizontal_velocity_uses",
+    "check_velocity_terms",
 ]

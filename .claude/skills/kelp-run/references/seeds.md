@@ -81,18 +81,24 @@ when particles are released over time, or when they carry weights (a transport t
   `data.particle_offset` next to `n_pulses > 1` or more than one release date is
   refused, shard 0 with offset 0 included: run a pulsed release unsharded, or
   shard it through its restart (`kelp-experiment`).
-- **A weight per particle** (a transport, a volume, a mass) for in-run statistics
-  with `statistics.weights` → a **5th seed column** `weight`; columns 3 (depth)
-  and 4 (`release_sec`) must then be written, 0 allowed:
+- **A weight per particle** (a transport, a volume, a mass) for static in-run
+  statistics with `statistics.weights` (without `property`) or as the optional
+  initial weight of a module property declaring `initial_from="seed_weight"`
+  (such as `bgc_n` of `modules.bgc_traits`) → a **5th seed column** `weight`;
+  columns 3 (depth) and 4 (`release_sec`) must then be written, 0 allowed:
   ```python
   np.savetxt("seeds.dat", np.column_stack([lonlat, depth, rel, weight]),
              fmt="%.8f %.8f %.3f %.1f %.9g")
   ```
   Write the weight with enough digits for the chosen quantum (`%.9g`, not `%.1f`).
-  Every pulse of `n_pulses` carries the weight of its row. Without
-  `statistics.weights` the column is ignored; with it, a row without the column is
-  refused. `utils/sort_seeds.py` and `utils/split_seeds.py` keep the column with
-  its particle. Mechanics: `kelp-config` (`references/statistics.md`).
+  Every pulse of `n_pulses` carries the weight of its row. With static
+  `statistics.weights` a row without the column is refused; with dynamic
+  `statistics.weights` (`property` set) no fifth column is required by the
+  statistics, while a module with `initial_from="seed_weight"` reads the fifth
+  column when present on every row (refusing mixed rows) and falls back to its
+  initial value (e.g. `n0`) when absent; without either, the column is ignored.
+  `utils/sort_seeds.py` and `utils/split_seeds.py` keep the column with its
+  particle. Mechanics: `kelp-config` (`references/statistics.md`).
 - **Seeds weighted by the volume transport through a section** (for `face_transports`
   or weighted `crossings`) → by default `utils/seed_by_transport.py job.yaml [--force]`
   instead of a script of your own; the job file (`utils/seed_by_transport_example.yaml`,
@@ -154,3 +160,12 @@ when particles are released over time, or when they carry weights (a transport t
   such a file only with `--keep-pairs` on `utils/sort_seeds.py` and `utils/split_seeds.py`
   (a shard cut without it is refused). `kelp info config.yaml` reads the column and refuses
   a cluster of one member or more than `max_cluster` as the run does.
+- **Per-particle values for physics modules (columns 7 and beyond)** — e.g. `modules.buoyancy`
+  with `w_sink: {source: seed_column, column: 7}` (settling velocity in m/s, positive down) or
+  `particle.<p>: {source: seed_column, column: k}` (size/density/shape parameters for a settling
+  law), or `modules.windage` with `wind_factor: {source: seed_column, column: 7}` (fraction in `[0, 0.1]`):
+  columns 1–6 belong to the seed file (`lon lat depth release_sec weight cluster`; write `0`
+  for unused columns 4–6 so every row has at least `column` fields), and column `k >= 7` holds
+  each particle's finite `float64` value (tiled across pulses when `time.n_pulses > 1`).
+  `utils/sort_seeds.py` and `utils/split_seeds.py` carry extra columns verbatim with their row;
+  `kelp info config.yaml` checks the column and refuses missing or non-finite values.

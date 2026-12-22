@@ -158,6 +158,79 @@ is not yet measured; it will be added here from the cost benchmark.]** What thei
 memory is follows from the item shapes and is printed by `kelp info` and the run
 (`statistics.md` §6.15, §6.17, §11).
 
+### Generic RK driver (`velocity_add` terms)
+
+Runs with a physics module declaring a `velocity_add` kernel dispatch through
+the generic RK driver (`src/kelp/backends/numba/rk_driver.py:generic_step`)
+instead of the direct fused kernels; runs without velocity terms never enter
+the generic driver and keep their existing step cost. For the 10 supported
+fused families, the generic driver runs each stage in contiguous blocks of
+`16384` particle slots to keep stage scratch bounded and cache-resident; for
+unfused families (such as 3-D RK4), the unfused integrator runs whole-array
+with a stage hook. Sorting seeds with `utils/sort_seeds.py` before running is
+recommended for runs with velocity terms so consecutive particles within each
+block share spatial cache lines.
+
+Step timings comparing `today` (the direct step without velocity terms),
+`unfused` (the unfused integrator forced on the same state), `generic_zero`
+(generic driver with a zero term, bit-identical to `today`), and `generic_term`
+(generic driver with a windage-like relative term from an active `cf_latlon`
+stream) are produced by `benchmarks/generic_driver.py`:
+
+```bash
+python benchmarks/generic_driver.py --row 3d_rk2_fused --zoom 9 \
+    --particles 1000000 --seeds sorted random --threads 8 32 128 \
+    --repeats 20 --out generic_3d_rk2.json
+```
+
+Available `--row` choices: `3d_rk2_fused` (synthetic zoom-9 3-D HEALPix dual
+mesh, RK2 barycentric, reference `rk2_3d_bary_tinterp`), `3d_rk4_unfused` (the
+same store, RK4, reference `unfused`), and `fesom2_rk4_fused` (CORE2 FESOM2
+mesh from `$KELP_TEST_NATIVE_DATA/fesom.mesh.diag.nc` or `--fesom2-mesh` with
+synthetic element-layout velocities, RK4 leastsq, reference
+`rk4_2d_ls_tinterp`). Set `NUMBA_NUM_THREADS` at least as large as the largest
+`--threads` value.
+
+Measured 2026-12-21 at commit `b15ddb5`, one compute node with two AMD EPYC 7763
+(128 cores), 1e6 particles, Numba 0.65.1, `rotation: fesom2`, median of 20 steps,
+in ms per step:
+
+| row | seeds | threads | `today` | `unfused` | `generic_zero` | `generic_term` |
+|---|---|---|---|---|---|---|
+| `3d_rk2_fused` | sorted | 8 | 974 | 1543 | 1017 | 1125 |
+| `3d_rk2_fused` | sorted | 32 | 264 | 715 | 339 | 377 |
+| `3d_rk2_fused` | sorted | 128 | 131 | 510 | 230 | 268 |
+| `3d_rk2_fused` | random | 8 | 1702 | 2982 | 2046 | 2279 |
+| `3d_rk2_fused` | random | 32 | 451 | 1115 | 544 | 644 |
+| `3d_rk2_fused` | random | 128 | 288 | 885 | 423 | 517 |
+| `3d_rk4_unfused` | sorted | 8 | 2850 | 2852 | 2941 | 3112 |
+| `3d_rk4_unfused` | sorted | 32 | 1357 | 1355 | 1454 | 1525 |
+| `3d_rk4_unfused` | sorted | 128 | 917 | 919 | 1004 | 1051 |
+| `3d_rk4_unfused` | random | 8 | 5391 | 5395 | 5458 | 5830 |
+| `3d_rk4_unfused` | random | 32 | 2040 | 2039 | 2146 | 2282 |
+| `3d_rk4_unfused` | random | 128 | 1580 | 1584 | 1699 | 1883 |
+| `fesom2_rk4_fused` | sorted | 8 | 575 | 755 | 583 | 756 |
+| `fesom2_rk4_fused` | sorted | 32 | 164 | 393 | 231 | 289 |
+| `fesom2_rk4_fused` | sorted | 128 | 55 | 306 | 180 | 223 |
+| `fesom2_rk4_fused` | random | 8 | 583 | 935 | 867 | 1206 |
+| `fesom2_rk4_fused` | random | 32 | 160 | 468 | 313 | 423 |
+| `fesom2_rk4_fused` | random | 128 | 72 | 361 | 251 | 340 |
+
+What the rows say:
+
+- A velocity term is not free on a fused family. With the term, the CORE2 row takes
+  1.3 times the direct step at 8 threads and 4.1 times at 128 (sorted seeds); the 3-D
+  RK2 row takes 1.2 and 2.0 times.
+- On the fused rows the generic driver with the term is as fast as the unfused
+  integrator without it, or faster, except for random seeds at 8 threads on the CORE2
+  mesh (1.3 times slower).
+- On the unfused row the term adds 8 to 19 % to the step.
+- With the term, sorted seeds beat random ones 1.5 to 2 times on every row.
+
+Not covered by `benchmarks/generic_driver.py`: Euler, `edge_leastsq`,
+`elem_search: walk`, 2-D unfused paths, PCHIP (refused with velocity terms),
+other meshes, and real forcing archives.
+
 ## 2. Scaling (measured)
 - **Re-measurement on the current engine (2026-09-24, commit 4b8b354; 128-core nodes, 2 × AMD EPYC 7763,
   256 GB; nextGEMS ng5 HEALPix ocean stores — zooms 7 and 9 from the archive, the other zooms
@@ -405,10 +478,13 @@ memory is follows from the item shapes and is printed by `kelp info` and the run
 - **Output size ∝ tracers × records.** e.g. 1.5 M particles × 730 records (`output_freq 5`, 10 yr)
   ≈ 17 GB. Choose `output_freq` for the cadence you need; `checkpoint_freq` ≈ yearly is plenty for
   restart safety on multi-hour runs.
-- **float32 records (`numerics.output_float32: true`).** The record variables (`lon`, `lat`, `z`,
-  the velocities and the sampled fields) are written as float32: 4 bytes per value instead of 8,
-  so these variables take half the space on disk before compression and half the memory when read
-  back; `time`, the release variables, the restart block and the statistics store stay float64.
+- **float32 records (`numerics.output_float32: true`).** The float record
+  variables (`lon`, `lat`, `z`, the velocities, the sampled fields and any
+  written record-scope float module properties) are written as float32: 4 bytes
+  per value instead of 8, so these variables take half the space on disk before
+  compression and half the memory when read back; `time`, the release variables,
+  the restart block and the statistics store stay float64, and 1-D
+  trajectory-scope module summaries stay in their declared dtype.
   The Zarr chunk shapes are those of the float64 store, so each chunk holds half the bytes (about
   2 MB instead of 4 MB). How much a compressed store shrinks depends on the data and has not been
   measured. The tracking itself is unchanged (it computes in float64). The rounding bounds of a

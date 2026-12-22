@@ -1,0 +1,196 @@
+"""What the release positions of a run are worth, before it starts.
+
+``kelp run`` and ``kelp info`` share these functions: the refusal of a depth
+written as a negative number (:func:`negative_depth_text`), the one-line
+summary of the seeds against the mesh (:func:`check_seeds`,
+:func:`seeds_line`) and its warnings (:func:`seed_warnings`).  Nothing here
+changes a seed.
+"""
+from __future__ import annotations
+
+from typing import List, NamedTuple, Optional, Tuple
+
+import numpy as np
+
+from .core.mesh import Mesh, find_containing_elements, find_nearest_nodes
+
+__all__ = ["DEPTH_ROUNDING_M", "INFO_MAX_SEEDS", "SeedCheck", "check_seeds",
+           "negative_depth_text", "seed_warnings", "seeds_line", "unchecked_seeds_line"]
+
+#: A release depth above minus this value (m) is the rounding of a surface release.
+DEPTH_ROUNDING_M = 1e-6
+#: A seed deeper than the bed by no more than this (m) lies at the bed.
+BED_TOLERANCE_M = 0.01
+#: ``kelp info`` does not search the mesh for more seeds than this.
+INFO_MAX_SEEDS = 2_000_000
+
+
+class SeedCheck(NamedTuple):
+    """The seeds of a run against its mesh (:func:`check_seeds`)."""
+    n: int                            #: seeds (rows of the seed file)
+    outside: int                      #: seeds no element contains
+    first_outside: int                #: index of the first of them (-1: none)
+    three_d: bool
+    bed: str                          #: what ``below`` counts: "bed", "still water", "cell floor"
+    below: int                        #: seeds in the mesh, below that
+    first_below: int                  #: index of the first of them (-1: none)
+    excess_m: float                   #: the largest depth below it (m)
+    surface: int                      #: seeds at depth 0
+    depths: Optional[Tuple[float, float]]    #: shallowest and deepest of the others (m)
+    nearest: np.ndarray               #: nearest node of every seed (int32)
+
+
+def negative_depth_text(z: np.ndarray) -> Optional[str]:
+    """What is wrong with the release depths ``z`` of a 3-D run, or ``None``.
+
+    Depth is positive downward, 0 at the surface of the water on every mesh (on
+    a sigma mesh the surface moves with the sea surface height and depth is
+    counted from it), so no 3-D release depth is negative.  Values above
+    ``-DEPTH_ROUNDING_M`` pass.
+    """
+    z = np.asarray(z, dtype=np.float64)
+    bad = np.flatnonzero(z < -DEPTH_ROUNDING_M)
+    if bad.size == 0:
+        return None
+    i = int(bad[0])
+    return (f"{bad.size} of {z.size} release depths are negative, the first in row {i + 1} "
+            f"({z[i]:g} m); depth is in metres, positive downward, and these particles would "
+            "start at the surface: write them without the minus sign (0 is the surface)")
+
+
+def _in_mesh_frame(mesh: Mesh, lon, lat, periodic_lon, periodic_lat):
+    """Geographic seeds as the run takes them: rotated, then folded into the periodic windows."""
+    lon = np.array(lon, dtype=np.float64)
+    lat = np.array(lat, dtype=np.float64)
+    angles = getattr(mesh, "rotation_angles", None)
+    if angles is not None:
+        from .core.rotation import euler_matrix, rotate_lonlat
+        lon, lat = rotate_lonlat(lon, lat, euler_matrix(*angles))
+    if periodic_lon is not None:
+        lo, hi = (float(v) for v in periodic_lon)
+        lon = np.where((lon < lo) | (lon >= hi), lo + np.mod(lon - lo, hi - lo), lon)
+    if periodic_lat is not None:
+        lo, hi = (float(v) for v in periodic_lat)
+        lat = np.where((lat < lo) | (lat >= hi), lo + np.mod(lat - lo, hi - lo), lat)
+    return lon, lat
+
+
+def check_seeds(mesh: Mesh, lon: np.ndarray, lat: np.ndarray, z: np.ndarray, *,
+                three_d: bool, dmin: float = 0.5, periodic_lon=None,
+                periodic_lat=None) -> SeedCheck:
+    """Count the seeds outside the mesh, below the bed, at the surface and deeper.
+
+    Parameters
+    ----------
+    mesh : Mesh
+        The mesh of the run, its search flags set.
+    lon, lat, z : np.ndarray
+        The seeds as in the file: geographic degrees, metres positive down.
+    three_d : bool
+        A 3-D run; a 2-D run has no bed count.
+    dmin : float
+        ``numerics.Dmin``, the smallest water depth of a sigma mesh.
+    periodic_lon, periodic_lat : (lo, hi) or None
+        The periodic windows of the run.
+
+    Returns
+    -------
+    SeedCheck
+        One nearest-node and one containing-element search over the seeds.
+    """
+    z = np.asarray(z, dtype=np.float64)
+    lon, lat = _in_mesh_frame(mesh, lon, lat, periodic_lon, periodic_lat)
+    nearest = find_nearest_nodes(mesh, lon, lat)
+    elem, inside = find_containing_elements(mesh, lon, lat, nearest)
+    inside = np.asarray(inside, dtype=bool)
+    out = np.flatnonzero(~inside)
+    if getattr(mesh, "_nemo_cgrid", False):
+        # a particle on land or below the floor of its cell has zero velocity
+        kind = "cell floor"
+        if three_d:
+            from .numerics.nemo_cgrid import cell_floor
+            over = z - cell_floor(mesh, elem, inside)
+            hit = inside & (over >= 0.0)
+        else:
+            over = np.zeros(z.size)
+            hit = inside & (np.asarray(mesh._nemo_cgrid_nlev)[np.where(inside, elem, 0)] == 0)
+    else:
+        # the clamp of the step: the depth of the nearest node, on a sigma mesh
+        # plus the sea surface height, which is not known here
+        sigma = getattr(mesh, "vertical_coord", "zlevel") == "sigma"
+        kind = "still water" if sigma else "bed"
+        bed = np.asarray(mesh.depth, dtype=np.float64)[nearest]
+        over = z - (np.maximum(bed, float(dmin)) if sigma else bed)
+        hit = inside & (over > BED_TOLERANCE_M) if three_d else np.zeros(z.size, dtype=bool)
+    below = np.flatnonzero(hit)
+    # a 2-D run takes a depth column of either sign (it does not use it)
+    deeper = z[(z if three_d else np.abs(z)) > DEPTH_ROUNDING_M]
+    return SeedCheck(
+        n=int(z.size), outside=int(out.size), first_outside=int(out[0]) if out.size else -1,
+        three_d=bool(three_d), bed=kind, below=int(below.size),
+        first_below=int(below[0]) if below.size else -1,
+        excess_m=float(over[below].max()) if below.size else 0.0,
+        surface=int(z.size - deeper.size),
+        depths=(float(deeper.min()), float(deeper.max())) if deeper.size else None,
+        nearest=nearest)
+
+
+def _count(n: int, n_pulses: int) -> str:
+    return f"{n} x {n_pulses} pulses = {n * n_pulses} particles" if n_pulses > 1 else str(n)
+
+
+_BELOW = {"bed": "below the bed", "still water": "deeper than the still-water depth",
+          "cell floor": "on land or below the floor"}
+
+
+def seeds_line(check: SeedCheck, n_pulses: int = 1) -> str:
+    """The ``Seeds:`` line of the run log and of ``kelp info``."""
+    text = (f"  {'Seeds:':<19}{_count(check.n, n_pulses)}, of them "
+            f"{check.outside} outside the mesh")
+    if check.three_d or check.bed == "cell floor":
+        text += f", {check.below} " + (_BELOW[check.bed] if check.three_d else "on land")
+    if check.three_d:
+        text += f", {check.surface} at the surface"
+        n = check.n - check.surface
+        if n:
+            lo, hi = check.depths
+            text += (f", {n} under it ({lo:g} m)" if lo == hi
+                     else f", {n} under it ({lo:g} to {hi:g} m)")
+    elif check.surface < check.n:
+        text += " (a 2-D run: the depth column does not choose the layer)"
+    return text
+
+
+def unchecked_seeds_line(n: int, why: str, n_pulses: int = 1) -> str:
+    """The ``Seeds:`` line when the seeds are not compared with the mesh, and why."""
+    return f"  {'Seeds:':<19}{_count(n, n_pulses)} (not compared with the mesh: {why})"
+
+
+def seed_warnings(check: SeedCheck, lon: np.ndarray, lat: np.ndarray, z: np.ndarray) -> List[str]:
+    """What the user should know about the seeds: one sentence per kind, none for a clean file.
+
+    A seed deeper than the still-water depth of a sigma mesh gives none: the sea
+    surface may stand higher.
+    """
+    out = []
+    if check.outside:
+        i = check.first_outside
+        out.append(
+            f"{check.outside} of {check.n} seeds lie outside the mesh (on land or beyond its "
+            f"edge), the first in row {i + 1} (lon {float(lon[i]):g}, lat {float(lat[i]):g}); "
+            "they get the status outside and never move: take them out of the seed file, or "
+            "check that its columns are lon, lat, depth")
+    if check.below and check.bed != "still water":
+        i = check.first_below
+        if check.bed == "bed":
+            out.append(
+                f"{check.below} of {check.n} seeds lie below the bed of the mesh, by up to "
+                f"{check.excess_m:.4g} m, the first in row {i + 1} ({float(z[i]):g} m); they "
+                "are moved up to the bed: check the depth column (metres, positive downward)")
+        else:
+            out.append(
+                f"{check.below} of {check.n} seeds lie on land or below the floor of their "
+                f"cell, the first in row {i + 1} (lon {float(lon[i]):g}, lat {float(lat[i]):g}, "
+                f"{float(z[i]):g} m); the velocity is zero there and they never move: take "
+                "them out of the seed file, or correct their depth")
+    return out

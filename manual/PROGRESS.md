@@ -93,6 +93,34 @@ cross-references and citations resolved.
   crossing search are parallel kernels), and an unused calendar window is refused on an axis without calendar
   epoch.
 
+## Physics modules (2026-12)
+
+The physics-module layer (`modules:` section, `api/`, `engine/`, `backends/numba/`, `modules/` with built-in
+`buoyancy` and `dvm`), per-particle properties, module statuses 6--8, the status resolver, the vertical column
+step, generated compiled drivers, property trajectory output, and statistics/skills updates.
+
+- [x] Ch 20 — Physics modules *(module protocol, statuses & resolver, vertical column step, generated drivers,
+  property output, built-in `buoyancy` and `dvm`)*
+- [x] Front matter (`howtouse`), Ch 1 — physics modules in the capability overview, book map and chapter list
+- [x] Ch 2 — `ParticleState.extras` and `release_*`; module resolution, preflight and `build_drivers` in run
+  assembly; `api/`, `engine/`, `backends/`, `modules/` in the package layout; `init_particles`, `ColumnStep`,
+  `PostStep` and `resolve_state` in the per-step pipeline figure and prose
+- [x] Ch 6, Ch 12 — vertical motion from modules and the $A_z$ kick hand-over into the vertical column step
+  (`az_dt_sub_max`, `az_guard_f`, curvature monitor); `numerics/rng.py:comp_code`
+- [x] Ch 13 — eight statuses (`SURFACED`, `SETTLED`, `RETIRED` and status sets), `StatusReason` codes 0--10,
+  updated lifecycle state-machine figure, `resolve_state` order with beaching and expiry, seed columns $\ge 7$
+- [x] Ch 15 — `declare_statuses` (6--8), `declare_properties` (written float module properties, `output_float32`),
+  mobile velocity mask, `modules`/`column_*`/`<module>_*` attributes, `restart_extra_<name>`, `kelp_generated/`
+  driver folder
+- [x] Ch 18 — module statuses 6--8 in `budget`, `failures`, `counts`, `snapshots` (incl.\ `position_states` and
+  `connectivity`), `end_record`, `crossings`, `horizon_crossings`, `face_transports`, `modules` in compatibility
+  records and `trajectory_key`, and refusal of the six unextended item types
+- [x] Ch 19 — `modules:` (`buoyancy` and `dvm`) in `kelp-run`, `kelp-config` and `kelp-analysis`
+- [x] App A — `numerics.diffusion.az_dt_sub_max`/`az_guard_f`, `modules:` (`modules.buoyancy` and `modules.dvm`
+  tables), `statistics` status lists, extra seed columns, `kelp info` module preflight
+- [x] App C, App D — `api/`, `engine/`, `backends/numba/`, `modules/`, `core/properties.py` and `numerics/rng.py`
+  in the code map and a dedicated symbol table; glossary entries for physics-module concepts
+
 ## Bundled result figures (`figs/`, self-contained)
 The manual embeds one reused result PNG, `revtest_roundtrip.png` (Ch 16, a June 2026 measurement,
 labelled as such); every other figure is inline TikZ or pgfplots.

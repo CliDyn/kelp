@@ -1,0 +1,1363 @@
+\chapter{Sea-Ice Drift}\label{ch:seaice}
+
+Sea ice modifies Lagrangian transport in the polar oceans in two fundamentally different ways. First, ice
+floes, ice-rafted sediments, and drifting autonomous buoys move directly with the sea-ice velocity field and
+cease to exist as ice-borne parcels once the ice cover retreats or melts
+\citep{pfirman1997reconstructing,krumpen2019arctic,tschudi2020enhancement,belter2021interannual}. Second,
+water-borne tracers such as microplastics, shelf sediments, and surface freshwater can enter the ice cover
+through freeze-in or suspension freezing, drift with the ice without oceanic horizontal mixing, and return to
+the ocean upon melting \citep{harms2000modelling,peeken2018arctic,krumpen2020mosaic,mountford2021modeling}.
+KELP represents both regimes in a single built-in physics module, \conf{modules.sea\_ice}
+(\srcfile{modules/sea\_ice.py}, \fn{SeaIce}, \code{module\_id = 34}, \code{version = "3"}), operating on
+FESOM2 node meshes \citep{danilov2017fesom2} and HEALPix dual-mesh stores \citep{gorski2005healpix}:
+\begin{itemize}[leftmargin=1.5em]
+  \item \emph{Pure sea-ice mode (\conf{mode: pure})} drives a 2-D run with horizontal diffusion disabled
+    directly from the model's sea-ice velocity (\conf{mode.var\_u}, \conf{mode.var\_v}) interpolated across
+    ice-bearing vertices only, retiring particles when the ice disappears and optionally applying reversible
+    coastal \code{LANDFAST} anchoring, survived-summer \code{year\_class} counting, and per-trajectory
+    sampled diagnostics.
+  \item \emph{Two-state mode (\conf{mode: two\_state})} drives a 2-D or 3-D z-level ocean run in which the
+    ocean velocity is the primary field and sea-ice velocity and concentration enter through a mesh-aligned
+    auxiliary forcing stream (\conf{data.aux\_streams}). Particles switch deterministically between water and
+    ice according to concentration thresholds, consecutive-step streaks, and minimum residence counts, with
+    optional \code{LANDFAST} anchoring inside the ice state, per-particle switch accounting, sampled
+    diagnostics, and symmetric backward tracking.
+\end{itemize}
+
+This chapter documents both modes directly from the implementation. \Cref{sec:ice-masked} develops the
+concentration-masked velocity stencil, the linear concentration interpolator, and the 2-D pure-ice step.
+\Cref{sec:ice-pure-rules} presents the pure-mode lifecycle rules (ice end, \code{LANDFAST}, and
+\code{year\_class}), and \cref{sec:ice-preflight} covers the preflight data checks for clocks, source-stamp
+cadence, concentration units, vector frames, HEALPix wet masks, and step-length stability.
+\Cref{sec:ice-two-state} details the two-state state machine, the stage-wise velocity lock, the horizontal
+diffusion restore, 3-D entrainment and release depths, post-resolution booking and conservation, symmetric
+backward runs, and ice-stream data checks. \Cref{sec:ice-diagnostics} documents the sampled diagnostics and
+volume-to-thickness conversion shared by both modes. \Cref{sec:ice-configs} provides two complete, runnable
+configurations; \cref{sec:ice-limits} summarizes solver limits, module interactions, statistics behaviour, and
+physical omissions; and \cref{sec:ice-validation} compiles the synthetic verification suites alongside
+informational benchmarks on coupled ocean--sea-ice model output. Option-by-option key tables live in
+\cref{app:config}.
+
+% =====================================================================
+\section{Concentration-Masked Interpolation and Pure Sea-Ice Advection}\label{sec:ice-masked}
+
+\subsection{Why ice velocity is masked by concentration}\label{sec:ice-why-mask}
+
+Unlike oceanic currents, which are defined across every wet mesh node, sea-ice velocity fields become
+unphysical or undefined outside the ice pack, and different model products encode open water in incompatible
+ways. In the Finite-Element Sea Ice Model (FESIM) coupled to FESOM2 \citep{danilov2015fesim}, horizontal ice
+velocity $\velvec_{\mathrm{ice}} = (u_{\mathrm{ice}}, v_{\mathrm{ice}})$, mean thickness, and sea-ice
+concentration $A$ are collocated at mesh nodes, and FESIM zeroes $\velvec_{\mathrm{ice}}$ wherever
+$A < 0.01$ and on all coastal boundary nodes. If a particle enters a triangle straddling the ice edge and its
+velocity is interpolated with ordinary barycentric weights (\cref{sec:hvel-bary}), the zero velocity on the
+open-water vertex blends into the estimate and artificially slows the particle as it approaches the edge.
+Conversely, remapped HEALPix archives either store \code{NaN} over open water --- causing an unmasked
+barycentric interpolator to fail inside every edge quadrilateral --- or retain small non-zero packing noise
+($10^{-7}$ to $10^{-5}\,\si{\metre\per\second}$) or smeared concentrations below $0.01$ over open water, so
+that a particle would drift on in ice-free water if a finite velocity alone were treated as ice.
+
+KELP resolves both artefacts by deciding velocity validity and particle survival strictly from the sea-ice
+concentration field $A$ (\conf{conc\_var} in pure mode, role \code{conc} in two-state mode), never from the
+velocity magnitude or finiteness alone.
+
+\subsection{The masked stencil (\texorpdfstring{\code{masked\_uv}}{masked\_uv}) and linear concentration (\texorpdfstring{\code{conc\_at}}{conc\_at})}\label{sec:ice-stencil}
+
+At any evaluation point $\pos = (\lonx, \latx)$ in the tracking frame, \fn{\_stencil}
+(\srcfile{numerics/ice\_drift.py}) locates the containing element around the nearest-node anchor
+(\fn{\_find\_containing\_element\_local}), compacts its vertex ring to $n_v \in \{3, 4\}$ distinct vertices
+$\{n_0, \dots, n_{n_v-1}\}$ (dropping $-1$ padding and repeated vertex~$0$ on degenerate triangles), projects
+the vertices onto a centroid-anchored local tangent plane with radius $r_{\mathrm{earth}}$
+(\cref{sec:hvel-projection}), and evaluates the raw polygon weights $\lambda_0, \dots, \lambda_{n_v-1}$ via
+\fn{\_polygon\_weights} (barycentric coordinates on triangles; product-form Wachspress coordinates on convex
+quadrilaterals, \citealp{warren1996barycentric}, \cref{sec:hvel-quad}). This geometry reproduces
+\fn{\_interp\_barycentric\_core\_tinterp} expression for expression.
+
+Before spatial combination, each vertex value $x \in \{u, v, A, H\}$ (where $H$ is an optional thickness or
+volume per unit area) is blended linearly in time to the evaluation instant. In pure-ice interpolation mode,
+when the step-start payload is a \fn{LazyLerpField} with bracket $(x_a, x_b)$ at fraction $\alpha_0$ and the
+step advances toward target record $x_t$ at stage fraction $\alpha$, \fn{\_blend\_vel} evaluates velocities
+with the two-level blend of \cref{sec:hvel-bary},
+\begin{equation}\label{eq:ice-blend-vel}
+  x_0 = (1 - \alpha_0)\,x_a + \alpha_0\,x_b, \qquad
+  x_{\mathrm{stage}} = (1 - \alpha)\,x_0 + \alpha\,x_t,
+\end{equation}
+using the endpoint shortcuts $\alpha < 10^{-12}$, $\alpha > 1 - 10^{-12}$, and $\alpha_0 = 0$. Concentration
+and thickness use \fn{\_blend\_conc}, written in incremental form with the same shortcuts:
+\begin{equation}\label{eq:ice-blend-conc}
+  A_0 = A_a + \alpha_0\,(A_b - A_a), \qquad
+  A_{\mathrm{stage}} = A_0 + \alpha\,(A_t - A_0).
+\end{equation}
+The incremental form guarantees that two equal consecutive records ($A_a = A_b = A_t$) reproduce $A_a$ bit for
+bit at every $\alpha$, preventing floating-point rounding in $(1 - \alpha)\,x + \alpha\,x$ from nudging a
+constant field lying exactly on a threshold (\conf{conc\_floor}, \conf{conc\_min}, \conf{A\_in}, or
+\conf{A\_out}) across the boundary. In two-state mode, the auxiliary ice stream uses a single-level bracket
+$(i_a, i_b, \alpha_s)$ from \fn{\_stream\_bracket} (\cref{sec:ice-two-state-lock}), applying
+$(1 - \alpha_s)x_{i_a} + \alpha_s x_{i_b}$ to $(u, v)$ and $x_{i_a} + \alpha_s(x_{i_b} - x_{i_a})$ to $(A, H)$.
+After temporal blending, each vertex concentration is converted to a dimensionless fraction
+$A_k = s_A\,A_{\mathrm{stage},k}$, where $s_A \in \{1.0, 0.01\}$ is the units scale decided at preflight
+(\cref{sec:ice-units}).
+
+Given the blended vertex values $(u_k, v_k, A_k)$ and raw polygon weights $\lambda_k$ for
+$k = 0, \dots, n_v - 1$, \fn{\_masked\_combine} (\srcfile{numerics/ice\_drift.py}) clamps each raw weight at
+zero to guard against tiny negative weights (down to $-10^{-6}$) permitted by the containment tolerance near
+an element edge,
+\begin{equation}\label{eq:ice-clamp-weight}
+  \hat{\lambda}_k = \max(\lambda_k, 0),
+\end{equation}
+and defines two binary vertex indicators:
+\begin{align}
+  m_k &= \begin{cases}
+    1 & \text{if } A_k, u_k, v_k \text{ are finite and } A_k \ge A_{\mathrm{floor}}, \\
+    0 & \text{otherwise},
+  \end{cases} \label{eq:ice-valid-node}\\
+  f_k &= \begin{cases}
+    1 & \text{if } A_k \text{ is finite}, \\
+    0 & \text{otherwise},
+  \end{cases} \label{eq:ice-finite-node}
+\end{align}
+where $A_{\mathrm{floor}} = \conf{conc\_floor}$ (dimensionless fraction, default $0.01$, matching FESIM's
+velocity threshold; \citealp{danilov2015fesim}). The \code{masked\_uv} signed stage velocity
+$(U, V)$ (\si{\metre\per\second}) and the \code{conc\_at} local concentration $A_p$ (dimensionless fraction)
+are then formed in vertex-ring order as
+\begin{align}
+  W &= \sum_{k=0}^{n_v-1} m_k\,\hat{\lambda}_k, &
+  (U, V) &= \begin{cases}
+    \displaystyle \frac{\tdir}{W} \sum_{k=0}^{n_v-1} m_k\,\hat{\lambda}_k\,(u_k, v_k) & \text{if } W > 0, \\[6pt]
+    (0, 0) \text{ with } \text{\code{all\_masked}} = 1 & \text{if } W = 0,
+  \end{cases} \label{eq:ice-masked-uv}\\
+  W_f &= \sum_{k=0}^{n_v-1} f_k\,\hat{\lambda}_k, &
+  A_p &= \begin{cases}
+    \displaystyle \frac{1}{W_f} \sum_{k=0}^{n_v-1} f_k\,\hat{\lambda}_k\,A_k & \text{if } W_f > 0 \;(\text{\code{a\_ok}} = 1), \\[6pt]
+    0 \text{ with } \text{\code{a\_ok}} = 0 & \text{if } W_f = 0.
+  \end{cases} \label{eq:ice-conc-at}
+\end{align}
+\Cref{fig:ice-masked-stencil} illustrates how \cref{eq:ice-masked-uv,eq:ice-conc-at} act on an element
+straddling the ice edge. Because $\hat{\lambda}_k \ge 0$ and the valid weights sum to unity after division by
+$W$, the masked velocity $(U/\tdir, V/\tdir)$ is guaranteed to lie inside the convex hull of the valid
+vertices' velocities: on a uniform ice pack bordering open water with zero velocity, the masked speed equals
+the full pack velocity across the entire edge element rather than decaying linearly to zero, and a near-edge
+negative weight such as $-10^{-6}$ cannot extrapolate outside the valid range. Meanwhile, \cref{eq:ice-conc-at}
+retains all finite vertices (zeros included) so that $A_p$ decreases smoothly across the edge element and
+crosses \conf{conc\_min}, \conf{A\_in}, or \conf{A\_out} at the true linear contour. Note that \code{conc\_at}
+differs intentionally from \conf{mode.sample\_vars} (\cref{ch:sampling}), which defaults to least-squares
+interpolation and falls back to the nearest vertex on \code{NaN}; adding \conf{conc\_var} to
+\conf{mode.sample\_vars} writes raw sampled concentration along trajectories without altering any sea-ice
+rule.
+
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}[scale=0.98]
+  % Triangle straddling the ice edge (left)
+  \coordinate (V0) at (0.0, 0.2);
+  \coordinate (V1) at (3.2, 0.5);
+  \coordinate (V2) at (1.3, 3.0);
+  \coordinate (P)  at (1.55, 1.3);
+
+  \fill[lagblue!10] (V0) -- (V1) -- (V2) -- cycle;
+  \draw[hilface,fill=none] (V0) -- (V1) -- (V2) -- cycle;
+
+  % Dashed 15% ice-edge contour: 5/6 of V0-V1 (0.90 to 0), 14/17 of V2-V1 (0.85 to 0)
+  \draw[dashed,kelp!80!black,line width=0.9pt] (2.667, 0.450) -- (2.865, 0.941)
+    node[pos=1.0,above right,font=\scriptsize,kelp!80!black] {$A_p = 0.15$};
+
+  % Vertices
+  \node[meshnode,minimum size=5.5pt] (n0) at (V0) {};
+  \node[meshnode,minimum size=5.5pt] (n2) at (V2) {};
+  \node[meshnodeopen,minimum size=5.5pt,draw=kelp!80!black] (n1) at (V1) {};
+
+  % Velocity vectors on valid ice nodes
+  \draw[velarrow] (n0) -- ++(0.85, 0.22) node[above left,font=\scriptsize,lagblue] {$\velvec_0$};
+  \draw[velarrow] (n2) -- ++(0.85, 0.22) node[below right=-1pt and -1pt,font=\scriptsize,lagblue] {$\velvec_2$};
+
+  % Labels (kept clear of triangle and right box)
+  \node[nodelbl,below=3pt of n0,align=center] {$n_0$: $A_0 = 0.90$\\$m_0 = 1,\; f_0 = 1$};
+  \node[nodelbl,above=3pt of n2,align=center] {$n_2$: $A_2 = 0.85,\; m_2 = 1,\; f_2 = 1$};
+  \node[font=\footnotesize,kelp!80!black,below=3pt of n1,align=center] {$n_1$: $A_1 = 0$ (or \code{NaN})\\$m_1 = 0,\; f_1 = 1$ (or $0$)};
+
+  % Particle star
+  \node[drifter] (star) at (P) {};
+  \node[font=\footnotesize,below=4pt of star] {$\pos$};
+  \draw[velarrow,kelp,line width=1.1pt] (star) -- ++(0.85, 0.22)
+    node[right,font=\scriptsize,kelp!80!black] {$\tilde{\velvec}$};
+
+  % Equations box on the right
+  \node[sidebox,text width=74mm,anchor=west] at (4.9, 1.55) {%
+    \textbf{Vertex weights:} $\hat{\lambda}_k = \max(\lambda_k, 0)$\\[5pt]
+    \textbf{Masked velocity (\code{masked\_uv}):}\\
+    $m_k = 1 \iff A_k, u_k, v_k$ finite and $A_k \ge A_{\mathrm{floor}}$\\[2pt]
+    $\tilde{\velvec} = \dfrac{\hat{\lambda}_0 \velvec_0 + \hat{\lambda}_2 \velvec_2}{\hat{\lambda}_0 + \hat{\lambda}_2}$
+    \quad ($n_1$ excluded; no edge drag)\\[5pt]
+    \textbf{Local concentration (\code{conc\_at}):}\\
+    $f_k = 1 \iff A_k$ finite (zeros included)\\[2pt]
+    $A_p = \dfrac{\sum_k f_k \hat{\lambda}_k A_k}{\sum_k f_k \hat{\lambda}_k}$
+    \quad (linear decay across edge)
+  };
+\end{tikzpicture}
+\caption[Concentration-masked velocity stencil and local concentration]{Concentration-masked interpolation
+(\srcfile{numerics/ice\_drift.py:\_masked\_combine}) on a triangle straddling the sea-ice edge. Filled blue
+circles ($n_0, n_2$) carry valid ice ($A_k \ge A_{\mathrm{floor}}$, finite $u_k, v_k$) and supply the
+renormalized velocity $\tilde{\velvec}$ at the drifter (red star). The open red circle ($n_1$) is open water
+($A_1 = 0$) or masked (\code{NaN}): it is excluded from $\tilde{\velvec}$ ($m_1 = 0$) so the particle does
+not slow down, while remaining in $A_p$ whenever $A_1$ is finite ($f_1 = 1$) so $A_p$ decays linearly across
+the element (dashed: the contour $A_p = 0.15$ for $A_1 = 0$).}
+\label{fig:ice-masked-stencil}
+\end{figure}
+
+When a thickness or volume variable $H$ is enabled (\conf{diagnostics: true}), \fn{\_finite\_combine}
+evaluates $H_p$ with the identical finite-node formula as \cref{eq:ice-conc-at} using the same clamped weights
+$\hat{\lambda}_k$.
+
+\subsection{The 2-D pure-ice step, stage precedence, and end-of-step evaluation}\label{sec:ice-pure-step}
+
+In \conf{mode: pure}, \fn{ice\_step\_2d} (\srcfile{numerics/ice\_drift.py}) replaces the ocean integrator for
+Euler (\code{order = 1}), RK2 midpoint (\code{order = 2}), and classical RK4 (\code{order = 4}) via the
+compiled parallel kernels \fn{\_ice\_euler\_2d}, \fn{\_ice\_rk2\_2d}, and \fn{\_ice\_rk4\_2d}. Every stage uses
+the same nearest-node anchor (\fn{\_fused\_site\_anchor} with exact search whenever
+\conf{mesh.exact\_nearest} is enabled or the grid-hash density certificate is not met), stage time fractions
+$c = (0)$, $(0, \tfrac{1}{2})$, or $(0, \tfrac{1}{2}, \tfrac{1}{2}, 1)$ (giving $\alpha_k = c_k\,\dt/\dt_{\mathrm{next}}$
+in interpolation mode and $\alpha_k = 1$ in discrete mode), and spherical metric
+$z_0(\latx) = \max(\cos(\latx\cdot\pi/180)\,\Mlat,\, 1.0)$ with $\Mlat = \SI{111120}{\metre\per\degree}$
+(\cref{ch:integration,ch:fused}) as the fused 2-D ocean barycentric kernels. At step start, each active particle
+also records its step-start concentration (\code{conc0}, \code{conc0\_ok}) and, if configured, step-start
+thickness (\code{thick0}, \code{thick0\_ok}) on the step-start field via \fn{\_ice\_conc0} and
+\fn{\_ice\_thick0\_2d}.
+
+All stages of a step are evaluated under a strict three-tier outcome precedence:
+\begin{enumerate}[leftmargin=1.5em]
+  \item \emph{Outside stage (\code{OUTSIDE} / \code{INTERPOLATION\_FAILED}).} If any stage position lacks a
+    containing element ($\text{\code{ok}} = \text{false}$), the particle terminates the step immediately,
+    reverts to its step-start position $(\lonx_0, \latx_0)$, sets status \code{OUTSIDE}~(3) and failure reason
+    \code{INTERPOLATION\_FAILED}~(1), and marks \code{ice\_outside = 1} (still eligible for
+    \conf{beaching.on\_failure} remapping to \code{BEACHED} / \code{NONE}).
+  \item \emph{All-masked stage (\code{ice\_all\_masked = 1}).} If a stage finds a containing element but
+    $W = 0$, it contributes zero velocity and lets the remaining stages execute so that any subsequent
+    out-of-mesh stage still wins (\code{OUTSIDE} outranks \code{RETIRED}). If at least one stage was
+    all-masked and no stage left the mesh, the particle reverts to $(\lonx_0, \latx_0)$, keeps its input
+    status, and flags \code{ice\_all\_masked = 1} for \fn{sea\_ice\_post}.
+  \item \emph{Arrival containment check.} Otherwise the candidate arrival $(\lonx_{\mathrm{new}},
+    \latx_{\mathrm{new}})$ is tested for element containment; an arrival outside the mesh reverts to
+    $(\lonx_0, \latx_0)$ with \code{OUTSIDE} / \code{OUT\_OF\_BOUNDS}~(2) and \code{ice\_outside = 1}, while
+    an interior arrival commits the new position and anchor.
+\end{enumerate}
+
+In the step loop (\srcfile{tracking.py}), \fn{ice\_step\_2d} is followed by periodic wrapping (if enabled),
+the beaching hook (if enabled), and end-of-step field evaluation via \fn{post\_eval} in
+\srcfile{engine/primary\_ice.py}. That helper calls \fn{ice\_post\_eval} at the post-hook position (the anchor
+for a \code{BEACHED} particle) to evaluate $A_p$, \code{ice\_conc\_ok}, masked speed
+$\lvert\tilde{\velvec}_{\mathrm{ice}}\rvert = \operatorname{hypot}(U, V)$, the element coastal flag, the
+flag \code{ice\_end\_all\_masked}, and any optional thickness. Next run the \code{post\_step} kernel
+\fn{sea\_ice\_post}, the status resolver \fn{resolve\_state} (\cref{sec:mod-resolver}), and the
+\code{post\_resolve} booking kernel, which also updates the sampled diagnostics when \conf{diagnostics: true}.
+
+In interpolation mode, \fn{post\_eval} evaluates the end-of-step field at $\alpha = \dt / \dt_{\mathrm{next}}$
+on the step's bracket (or $\alpha = 0$ without a next record); when an Euler step spans a forcing record (for
+example $\dt = 1.5\;\mathrm{d}$ on daily records), the loop passes the bracket enclosing the step-end instant
+instead of the step-start pair so that the stop test sees the concentration at the particle's arrival time
+rather than the stale step-start record. For RK2 and RK4, the step-grid check guarantees that every reached
+record lies on a step boundary, so the step end always lies within the step's own bracket or directly on its
+closing record.
+
+\emph{Exactness and approximation.} On a spatially uniform or linear ice velocity field with all vertices
+carrying $A_k \ge A_{\mathrm{floor}}$ and linear time evolution between records, the masked stencil reproduces
+the exact field to machine precision ($\le 10^{-14}$), and the temporal truncation error is that of Euler
+($O(\dt)$), RK2 ($O(\dt^2)$), or RK4 ($O(\dt^4)$). Across a triangle straddling the ice edge, \cref{eq:ice-masked-uv} extends the ice-pack velocity over the
+whole element: with one valid vertex the velocity is constant; with two it is the linear blend along the edge
+that joins them, held constant along every line through the masked vertex. This eliminates the drag of the
+open-water zeros at the cost of ignoring physical shear within the ice-edge element.
+
+\codeanchor{\fn{\_stencil}, \fn{\_blend\_vel}, \fn{\_blend\_conc}, \fn{\_masked\_combine},
+\fn{\_finite\_combine}, \fn{\_masked\_bary\_elem}, \fn{\_masked\_bary\_thick}, \fn{\_ice\_euler\_2d},
+\fn{\_ice\_rk2\_2d}, \fn{\_ice\_rk4\_2d}, \fn{ice\_step\_2d}, \fn{ice\_post\_eval}
+(\srcfile{numerics/ice\_drift.py}); \fn{post\_eval}, \fn{ice\_inputs} (\srcfile{engine/primary\_ice.py}).}
+
+% =====================================================================
+\section{Pure Sea-Ice Lifecycle: Ice End, Landfast Anchoring, and Year Class}\label{sec:ice-pure-rules}
+
+All three pure-mode lifecycle rules execute in a single compiled \code{post\_step} kernel, \fn{sea\_ice\_post}
+(\srcfile{modules/sea\_ice.py}), evaluated on every non-terminal particle (post-hook status in \code{ALIVE} or
+\code{BEACHED}; dormant and terminal particles are skipped by \fn{PostStep}). Because \fn{sea\_ice\_post}
+proposes transitions through \fn{StatusProposal} rather than mutating status directly, \fn{resolve\_state}
+enforces the global precedence $\code{OUTSIDE} > \code{EXPIRED} > \code{RETIRED} > \code{BEACHED} >
+\code{ALIVE}$ (\cref{tab:mod-statuses}). The summaries of an ice end (\code{ice\_end\_*}) and of a
+\code{LANDFAST} entry (\code{landfast\_*}) are written after that, by the \code{post\_resolve} kernel
+\fn{sea\_ice\_pure\_book}, and only where that end or that entry is the resolved outcome: a particle that
+\conf{modules.bgc\_traits} retires in the same step ($\code{RETIRED}$ / \code{MORTALITY}) records neither.
+
+\subsection{The ice-end rule (\texorpdfstring{\code{RETIRED} / \code{ICE\_ABSENT}}{RETIRED / ICE\_ABSENT})}\label{sec:ice-pure-end}
+
+For every particle with post-hook status $s \in \{\code{ALIVE}, \code{BEACHED}\}$ (including anchored
+\code{LANDFAST} and coastally beached particles, so ice retreating beneath an anchored particle still ends
+it), \fn{sea\_ice\_post} applies two termination pathways:
+\begin{enumerate}[leftmargin=1.5em]
+  \item \emph{Threshold end (\code{ice\_end\_kind = 1}).} Letting $f_{\mathrm{ice}} = \mathbb{I}(\text{\code{ice\_conc\_ok}} = 1 \land A_p \ge A_{\min})$ with $A_{\min} = \conf{conc\_min}$ (default $0.15$, following the standard 15\% sea-ice extent convention; \citealp{notz2014sea,tschudi2020enhancement,sumata2023regime}; published tracking studies also employ $0.25$ and $0.40$, \citealp{belter2021interannual,krumpen2020mosaic}), the consecutive ice-free streak updates on every non-exit step ($\text{\code{ice\_outside}} = 0$) as
+    \begin{equation}\label{eq:ice-free-streak}
+      s_{\mathrm{free}}^{(g+1)} = \begin{cases}
+        0 & \text{if } f_{\mathrm{ice}} = 1, \\
+        s_{\mathrm{free}}^{(g)} + 1 & \text{if } f_{\mathrm{ice}} = 0.
+      \end{cases}
+    \end{equation}
+    When $\text{\code{ice\_all\_masked}} = 0$, $\text{\code{ice\_outside}} = 0$, and
+    $s_{\mathrm{free}}^{(g+1)} \ge N_{\mathrm{free}}$ (\conf{min\_ice\_free\_steps}, default $1$), the kernel
+    proposes $(\code{RETIRED}\,[8],\, \code{ICE\_ABSENT}\,[5])$, retains the end-of-step position (repeated on
+    later output records with \code{NaN} velocities), and, once resolved, the 1-D trajectory summaries are
+    $\text{\code{ice\_end\_n}} = g + 1$, $\text{\code{ice\_end\_kind}} = 1$, and
+    $\text{\code{ice\_end\_conc}} = A_p$ (or \code{NaN} if $\text{\code{ice\_conc\_ok}} = 0$). Setting
+    $N_{\mathrm{free}} > 1$ filters transient single-step concentration dips along the marginal ice zone.
+  \item \emph{All-masked end (\code{ice\_end\_kind = 2}).} If $\text{\code{ice\_all\_masked}} = 1$ (any RK
+    stage found $W = 0$ and no stage went outside the mesh), the particle proposes
+    $(\code{RETIRED},\, \code{ICE\_ABSENT})$ \emph{immediately}, bypassing $N_{\mathrm{free}}$. Its position
+    remains reverted to the step start, and the summaries record $\text{\code{ice\_end\_n}} = g$,
+    $\text{\code{ice\_end\_kind}} = 2$, and $\text{\code{ice\_end\_conc}} = A_p(\text{step start})$ (which may
+    exceed $A_{\min}$ if the ice vanished between step start and a later stage).
+\end{enumerate}
+
+A step that exited the mesh ($\text{\code{ice\_outside}} = 1$, including one remapped to \code{BEACHED} /
+\code{NONE} by \conf{beaching.on\_failure}) neither increments nor resets $s_{\mathrm{free}}$ and never fires
+an ice end on that step; if \conf{on\_failure} anchored the particle, the stop test resumes at the anchor on
+the following step. A stationary particle ($|\tilde{\velvec}_{\mathrm{ice}}| = 0$) in ice with
+$A_p \ge A_{\min}$ is never retired; it remains \code{ALIVE} (or enters \code{LANDFAST} if enabled).
+
+Pure-ice mode is time-reversible: \fn{backward\_policy} returns \code{ALLOW} and \fn{backward\_proposals}
+permits every proposal of \fn{proposals}.
+In a backward run ($\tdir = -1$), \code{RETIRED} / \code{ICE\_ABSENT} identifies where sea-ice concentration
+dropped below $A_{\min}$ stepping back in time --- that is, \emph{ice formation}
+\citep{pfirman1997reconstructing,belter2021interannual}. The core global attribute \code{ice\_end\_meaning}
+records this interpretation automatically.
+
+\subsection{Coastal anchoring (\texorpdfstring{\code{LANDFAST}}{LANDFAST})}\label{sec:ice-pure-landfast}
+
+With \conf{landfast: true}, \fn{sea\_ice\_post} implements a Lagrangian consecutive-step form of the
+slow, packed-ice landfast proxy of \citet{laliberte2018evaluating} (originally defined as weekly-mean
+concentration above 85\% and drift speed below \SI{1}{\centi\metre\per\second}):
+\begin{itemize}[leftmargin=1.5em]
+  \item \emph{Entry.} A particle qualifies as a \code{LANDFAST} candidate on step $g$ if it started the step
+    \code{ALIVE} ($s_0 = 1$), completed a clean step ($\text{\code{ice\_outside}} = 0$ and
+    $\text{\code{ice\_all\_masked}} = 0$), is not ending as \code{RETIRED} on this step, and has post-hook
+    status either \code{ALIVE} or same-step coastal stranding $(\code{BEACHED}, \code{NONE})$. Letting
+    $f_{\mathrm{gate}} \in \{0, 1\}$ denote the spatial gate indicator, the streak updates as
+    \begin{equation}\label{eq:ice-landfast-streak}
+      c^{(g+1)} = \begin{cases}
+        c^{(g)} + 1 & \text{if candidate, } f_{\mathrm{gate}} = 1,\;
+          \lvert\tilde{\velvec}_{\mathrm{ice}}\rvert < u_{\mathrm{fast}}, \\
+          &\quad \text{\code{ice\_conc\_ok}} = 1,\text{ and } A_p \ge A_{\mathrm{fast}}, \\
+        0 & \text{otherwise},
+      \end{cases}
+    \end{equation}
+    with defaults $u_{\mathrm{fast}} = \SI{0.01}{\metre\per\second}$ and $A_{\mathrm{fast}} = 0.85$. Once
+    $c^{(g+1)} \ge n_{\mathrm{fast}}$ (default $\lceil 7\,\mathrm{d} / |\dt| \rceil$ when \conf{n\_fast: null}),
+    the kernel proposes $(\code{BEACHED}\,[2],\, \code{LANDFAST}\,[9])$ at the post-step position (the anchor),
+    and resets $c$ to $0$; once resolved, \code{landfast\_entries} is incremented, and the first entry writes
+    $\text{\code{landfast\_first\_n}} = g + 1$ together with the un-rotated geographic coordinates
+    (\code{landfast\_first\_lon}, \code{landfast\_first\_lat}). On a same-step tie with coastal beaching
+    $(\code{BEACHED}, \code{NONE})$, \fn{resolve\_state} breaks the equal-rank tie by the larger reason code
+    ($9 > 0$; \cref{eq:mod-resolver-key}), so \code{LANDFAST} wins.
+  \item \emph{Spatial gates (\conf{landfast\_gate}).} Three gates are supported: \code{coastal\_element}
+    (default; the containing element owns a coastline edge, matching \srcfile{numerics/beaching.py}),
+    \code{depth} (nearest-node bathymetry $\text{depth}[\text{nn}_i] \le d_{\max}$, default
+    $d_{\max} = \SI{25}{\metre}$, reflecting the observed 10--\SI{25}{\metre} mean fast-ice edge depth in
+    \citealp{selyuzhenok2015seasonal}; refused at preflight if every mesh depth is $\le 0$), and \code{none}
+    ($f_{\mathrm{gate}} = 1$ everywhere). A count \code{landfast\_entries} of 0 in a belt of fast ice usually means
+    that the default gate, the elements along the coastline only, is narrower than the belt.
+  \item \emph{Release and expiry.} Coastal resuspension in \srcfile{numerics/beaching.py} explicitly skips
+    particles with reason \code{LANDFAST}, leaving release solely to \fn{sea\_ice\_post}: for a particle with
+    $(s, r) = (\code{BEACHED}, \code{LANDFAST})$ that is not retiring on step $g$,
+    \begin{equation}\label{eq:ice-release-streak}
+      r^{(g+1)} = \begin{cases}
+        r^{(g)} + 1 & \text{if } \lvert\tilde{\velvec}_{\mathrm{ice}}\rvert \ge u_{\mathrm{fast}}, \\
+        0 & \text{otherwise},
+      \end{cases}
+    \end{equation}
+    proposing $(\code{ALIVE}\,[1],\, \code{NONE}\,[0])$ and resetting $r$ to $0$ once
+    $r^{(g+1)} \ge \conf{release\_steps}$ (default $1$). Because the ice-end test runs on \code{LANDFAST}
+    particles and \code{RETIRED} (rank~5) outranks \code{BEACHED} (rank~4), melt at the anchor retires the
+    particle immediately. Under \conf{time.max\_age\_days}, a \code{LANDFAST} particle expires as
+    \code{EXPIRED} / \code{NONE} regardless of \conf{beaching.resuspension}. Entry and release operate
+    identically in backward runs.
+\end{itemize}
+
+Two physical caveats govern the interpretation of \code{LANDFAST} statistics. First, requiring every
+consecutive step over $n_{\mathrm{fast}}$ steps to satisfy $\lvert\tilde{\velvec}_{\mathrm{ice}}\rvert < u_{\mathrm{fast}}$
+and $A_p \ge A_{\mathrm{fast}}$ is stricter than the weekly-mean threshold of
+\citet{laliberte2018evaluating}: short single-step speed excursions reset the streak to zero. Second, because
+FESIM sets ice velocity to zero on coastal boundary nodes \citep{danilov2015fesim}, velocity decays linearly
+to zero across coastal elements; particles drifting onto a FESIM coast slow down and can enter \code{LANDFAST}
+due to this boundary condition rather than physical tensile grounding or keel anchoring. \code{LANDFAST} counts
+near FESIM coasts therefore combine genuine fast ice with coastal-node stalls.
+
+\subsection{Year class (\texorpdfstring{\code{year\_class}}{year\_class})}\label{sec:ice-pure-yearclass}
+
+With \conf{year\_class: true}, each particle starts with \code{year\_class = 0} (first-year ice at release;
+compare the annual age classes of \citealp{tschudi2020enhancement}) and increments by $1$ on every
+\emph{forward} ($\tdir > 0$), non-all-masked step whose right-closed calendar interval $(t_{\mathrm{start}},
+t_{\mathrm{end}}]$ contains the hemispheric summer-minimum transition date
+\begin{equation}\label{eq:ice-year-class-date}
+  x_{\mathrm{yc}}(\latx_{\mathrm{geo}}) = \begin{cases}
+    915 & \text{(15 September 00:00) if } \latx_{\mathrm{geo}} \ge 0, \\
+    315 & \text{(15 March 00:00) if } \latx_{\mathrm{geo}} < 0,
+  \end{cases}
+\end{equation}
+matching the fixed transition dates of the CICE first-year ice area tracer (\code{FYarea}) evaluated in the
+forcing time axis's own calendar. On the host, \fn{PostStep} supplies the calendar-date triple
+$(\text{\code{cal\_md0}}, \text{\code{cal\_md}}, \text{\code{cal\_dyear}})$ computed via
+\fn{solar\_time.calendar\_md} (\srcfile{engine/solar\_time.py}), where $\text{md} = 100\,\text{month} +
+\text{day} + \text{day\_fraction}$ and $\text{\code{cal\_dyear}} = Y_{\mathrm{end}} - Y_{\mathrm{start}}$.
+The crossing test in \fn{sea\_ice\_post} is
+\begin{equation}\label{eq:ice-year-class-test}
+  f_x = \mathbb{I}\!\Bigl(
+    (\Delta Y > 1) \;\lor\;
+    \bigl(\Delta Y = 1 \land (\text{md}_0 < x_{\mathrm{yc}} \lor \text{md}_1 \ge x_{\mathrm{yc}})\bigr) \;\lor\;
+    \bigl(\Delta Y = 0 \land \text{md}_0 < x_{\mathrm{yc}} \le \text{md}_1\bigr)
+  \Bigr).
+\end{equation}
+Because the interval is right-closed, a step ending exactly at 15~September 00:00 increments \code{year\_class}
+and the subsequent step starting at 15~September 00:00 does not. A threshold ice end counts if its step
+crosses the date; an all-masked end does not. In backward runs ($\tdir < 0$), \code{year\_class} remains $0$
+(ice age at release is obtained instead from the elapsed time between release and formation).
+
+\codeanchor{\fn{sea\_ice\_post}, \fn{YEAR\_CLASS\_NORTH}, \fn{YEAR\_CLASS\_SOUTH}
+(\srcfile{modules/sea\_ice.py}); \fn{calendar\_md} (\srcfile{engine/solar\_time.py}); \code{LANDFAST}
+resuspension guard in \fn{evaluate\_beaching} (\srcfile{numerics/beaching.py}); \code{LANDFAST} expiry rule in
+\fn{expire\_aged} (\srcfile{core/release.py}).}
+
+% =====================================================================
+\section{Data Preflight: Clocks, Cadence, Units, Frames, and Wet Masks}\label{sec:ice-preflight}
+
+Before opening any output file (and during \code{kelp info}), \fn{preflight\_ice}
+(\srcfile{engine/primary\_ice.py}) validates the forcing files for every realization's own forcing window
+(\conf{time.num\_runs} $> 1$ included), attaching an immutable \fn{IceDecision} to
+\code{ResolvedModules.primary\_ice}. Calling \fn{run\_single\_realization} or \fn{track\_particles} directly
+with a pure-ice module without an attached \fn{IceDecision} is refused by \fn{check\_preflighted}.
+
+\subsection{Declared clocks, source-stamp cadence, CF time bounds, and discrete mode}\label{sec:ice-clocks}
+
+Every pure-ice run requires a forcing time axis with a decoded calendar epoch (even when \conf{year\_class:
+false}, because \fn{sea\_ice\_post} always receives the calendar inputs and the cadence check operates on
+decoded calendar timestamps). Unlike passive ocean runs, which warn and default to \conf{time\_averaging:
+mean} when no clock is specified (\cref{sec:input-timeavg}), \fn{clock\_text} refuses an undeclared clock
+because misplacing centre- or start-stamped daily means shifts the ice trajectory by half or a full day
+silently. The user must declare one of three conventions:
+\begin{enumerate}[leftmargin=1.5em]
+  \item \emph{End-stamped means} (e.g.\ FESOM2 daily output stamped at \code{23:15}):
+    \conf{data.time\_averaging: mean} (placed at window midpoints).
+  \item \emph{Centre-stamped means}: \conf{data.time\_stamp: centre} and \conf{data.time\_window:
+    calendar\_day} (without \conf{data.time\_averaging}).
+  \item \emph{Start-stamped means} (e.g.\ GRIB-derived archives stamped at \code{00:00} of the averaging day):
+    \conf{data.time\_stamp: start} and \conf{data.time\_window: calendar\_day}.
+\end{enumerate}
+Instantaneous snapshots use \conf{data.time\_averaging: instant} (or \conf{time\_stamp: instant} with
+\conf{time\_window}).
+
+\emph{Source-stamp cadence.} Monthly-mean sea-ice velocity components underestimate Lagrangian drift speeds by
+roughly a factor of two compared with daily components \citep{docquier2017sea}. \fn{source\_axis} therefore
+performs a header-only pass over every source file of \conf{mode.var\_u} \emph{before} any midpoint shift or
+window placement, differencing consecutive decoded timestamps in the axis's own CF calendar (so a \code{noleap}
+step from 28~February to 1~March is exactly \SI{86400}{\second}, never coerced to Gregorian). Over the index
+sequence $\mathcal{I}$ of records the realization actually reads (\fn{records\_read}, using the run loop's
+snap band $10^{-5}\max(|\dt|, 1\,\mathrm{s})$ for time-interpolated RK2/RK4 and $5\times10^{-10}\max(|\dt|,
+1\,\mathrm{s})$ for Euler), \fn{cadence\_decision} enforces:
+\begin{equation}\label{eq:ice-cadence}
+  |\mathcal{I}| \ge 2, \qquad
+  \Delta t_{\max} \le \SI{86400}{\second} + \SI{60}{\second}, \qquad
+  \Delta t_{\max} - \Delta t_{\min} \le \SI{60}{\second},
+\end{equation}
+where $\Delta t_{\max}$ and $\Delta t_{\min}$ are the largest and smallest consecutive source-stamp intervals
+over $\mathcal{I}$. Measuring on unshifted source stamps is essential: after midpoint shifting, a missing
+6-hourly record at hour~12 (stamps at hours $0, 6, 18, 24$) produces shifted midpoints at $-3, 3, 12, 21$~h,
+whose last two intervals are both $9$~h, so a run that reads only the last three records would not notice the gap.
+
+\emph{CF time bounds.} Whenever the time coordinate carries a \code{bounds} attribute naming a $(N_t, 2)$
+bounds variable, \fn{bounds\_check} verifies that every read record $k \in \mathcal{I}$ with finite bounds
+width $w_k = t_{\mathrm{hi},k} - t_{\mathrm{lo},k}$ satisfies $|w_k - \Delta t_{\max}| \le \SI{60}{\second}$,
+refusing partial first or last averaging windows. When no bounds variable exists, the first record is treated
+as a full averaging window.
+
+\emph{Cumulative discrete clock.} In interpolation mode (\conf{numerics.temporal\_interp: true}, recommended),
+RK2 and RK4 enforce the core step-grid check (\fn{readers.refuse\_step\_grid\_starts}) across every
+realization start. In discrete mode (\conf{numerics.temporal\_interp: false}), pure-ice runs replace the
+whole-axis check \fn{tracking.\_check\_discrete\_dt} with \fn{check\_discrete\_clock} over traversed records
+only: anchoring at the uncut run's origin record $k_0 = k_{\mathrm{start}} - g_0\,\tdir$ (so resumed legs
+validate against the exact same grid as the uncut run), every global boundary $g \in \{g_0, \dots, g_0 +
+n_{\mathrm{steps}}\}$ whose record $k = k_0 + g\,\tdir$ lies on the resolved axis $t_{\mathrm{rec}}$ must
+satisfy
+\begin{equation}\label{eq:ice-discrete-clock}
+  \bigl|t_{\mathrm{rec}}[k] - \bigl(t_{\mathrm{rec}}[k_0] + g\,\tdir\,|\dt|\bigr)\bigr|
+  \le \max\bigl(\SI{0.1}{\second},\; 10^{-3}\,|\dt|\bigr).
+\end{equation}
+This cumulative check tolerates archive gaps outside the run window while rejecting a slightly mistuned $|\dt|$
+once cumulative drift exceeds the tolerance (for example $|\dt| = \SI{86399}{\second}$ on daily records fails
+at boundary~$87$). In discrete mode, \fn{\_ice\_fields} reads every RK stage of step $g$ from the
+\emph{end-of-step record} (\code{vel\_next}, or \code{vel} if none), matching the scalar sampler's convention
+(\cref{ch:sampling}); the trajectory output velocities \code{vel\_u}/\code{vel\_v} therefore report stage~1's
+masked velocity from the end-of-step record evaluated at the step-start position, while \code{conc0} (and
+\code{thick0}) still come from the step-start record.
+
+\subsection{Concentration units decided from the data}\label{sec:ice-units}
+
+Sea-ice concentration archives frequently mislabel their metadata (for instance, attaching \code{units = "\%"}
+to 0--1 fraction arrays). Rather than trusting the \code{units} attribute, \fn{decide\_units}
+(\srcfile{engine/primary\_ice.py}) decides fraction ($s_A = 1.0$) versus percent ($s_A = 0.01$) directly from
+the concentration values over the run's mesh nodes.
+
+\fn{conc\_segments} partitions the traversed records into per-file segments in travel order along $\tdir$. For
+each segment, \fn{units\_scan} lazily reads the spatial maximum $M_k = \max_{n} A_{k,n}$ (over finite values)
+from the first record the run reads in that file to the \emph{end of the file} in the travel direction (even
+past the run's last step), stopping at the first deciding record:
+\begin{itemize}[leftmargin=1.5em]
+  \item Records with no finite values or $M_k \le 0$ hold no ice and are skipped.
+  \item On the first ice-bearing record: $M_k \le 1.01$ (\fn{FRACTION\_MAX}, accommodating minor remapping
+    overshoots) decides \code{"fraction"}; $15 < M_k \le 101$ (\fn{AMBIGUOUS\_MAX}, \fn{PERCENT\_MAX}) decides
+    \code{"percent"}; and $M_k > 101$ returns \code{"refused"}.
+  \item A value in the ambiguous band $(1.01, 15]$ does not decide immediately; the scan continues to the end
+    of the file, where the first subsequent $M_k > 15$ decides \code{"percent"} ($\le 101$) or
+    \code{"refused"} ($> 101$). If no record exceeds $15$, the segment finishes as \code{"ambiguous"}; if no
+    record holds ice, it finishes as \code{"none"}.
+\end{itemize}
+
+Across multiple files (such as yearly FESOM2 archives), \fn{units\_recheck} requires the first segment to
+decide \code{"fraction"} or \code{"percent"} (refusing \code{"ambiguous"}, \code{"none"}, or \code{"refused"}).
+A field without any ice decides nothing: it is accepted when the configuration declares the units
+(\conf{conc\_units: "1"} or \conf{"\%"} in \conf{modules.sea\_ice} for pure ice, the \conf{units} of the role
+\conf{conc} for an ice stream), and the later files must agree with them.
+Every subsequent traversed segment passes if it decides the same units, holds no ice (\code{"none"}, which is
+0 in both scales), or is \code{"ambiguous"} in a percent run (a low-concentration year); a unit switch across
+files, an ambiguous later file in a fraction run, or any $M_k > 101$ is refused with the file name, record
+index, timestamp, and maximum. If the variable's \code{units} attribute disagrees with the value-based decision
+(\fn{attribute\_disagrees}: percent tokens \code{\%}, \code{percent}, \code{percentage}, \code{pct} against
+fraction; fraction tokens \code{1}, \code{fraction}, \code{frac}, \code{0-1}, \code{dimensionless} against
+percent), KELP emits a \code{UserWarning} and retains the value-based scale.
+
+\codenote{In pure mode (\fn{decide\_units}), the global attribute \code{ice\_conc\_units\_decision} records the
+full file path of the deciding segment, whereas in two-state mode (\fn{stream\_units}), it records only the
+file basename so that sharded and resumed trajectory stores reading identical streams from different
+directories compare equal in \srcfile{utils/concat\_trajectories.py}.}
+
+\subsection{Vector frames, HEALPix wet masks, and the step-length speed warning}\label{sec:ice-frame-wet}
+
+\emph{FESOM2 vector frame.} FESOM2 stores Fortran logicals in global attributes as integers ($-1$ in older
+outputs such as CORE2, $1$ in newer \code{io\_meandata.F90} outputs). Every FESOM2 velocity file and every
+HEALPix velocity store carrying \code{FESOM\_*} attributes is checked by \fn{readers.check\_fesom\_frame}
+(\srcfile{readers/\_\_init\_\_.py}) before bare variables are extracted: if
+\code{FESOM\_autorotate\_back\_to\_geo == 0} and \code{FESOM\_force\_rotation != 0}, the run is refused before
+any output because the vectors reside in the model's rotated frame whose Euler angles are absent from the
+output files. For FESOM2 pure ice, \fn{probe\_uv\_layout} must report \code{"node"} (element velocities are
+refused), directory inputs must follow the consecutive yearly layout \code{<var>.fesom.<YYYY>.nc} (or
+\code{.zarr}), and a single file may pair with a separate \conf{data.ncinput\_v} file.
+
+\emph{HEALPix wet mask and open-water reads.} Because ice velocity in HEALPix stores is often \code{NaN} over
+open water, building the dual mesh from record~0 of \conf{mode.var\_u} would omit every pixel that is ice-free
+at step~0 and cause advancing ice particles to exit the mesh prematurely. Pure-ice runs on HEALPix therefore
+require \conf{mesh.healpix\_geometry: dual} and \conf{mesh.wet\_mask\_vars} naming ocean velocity variable(s)
+in \conf{mesh.meshpath} (e.g.\ \code{[uo, vo]}), with grid consistency verified by \fn{HealpixReader.prepare}.
+At read time, \fn{read\_velocities} reads \conf{conc\_var} first, counts non-finite $(u, v)$ for the 5\%
+corrupt-field guard exclusively over wet nodes with finite $A_k s_A \ge A_{\mathrm{floor}}$, leaves non-finite
+velocities as \code{NaN} (never zeroing them, so \cref{eq:ice-valid-node} drops them), and treats an all-\code{NaN}
+record in a joined \code{v} or \conf{conc\_var} store as open water (emitting one warning per process and
+store for \conf{conc\_var}; an all-\code{NaN} \code{v} record beneath ice still fails the 5\% guard at that
+record's read).
+
+\emph{Step-length speed warning.} On the start record of each realization, \fn{speed\_warning} in
+\srcfile{engine/primary\_ice.py} computes the dimensionless edge-CFL ratio
+\begin{equation}\label{eq:ice-speed-cfl}
+  q_n = \frac{\lvert\velvec_{\mathrm{ice},n}\rvert\,|\dt|}{h_n}
+\end{equation}
+over every node $n$ with finite $A_n s_A \ge A_{\mathrm{floor}}$ and finite $(u_n, v_n)$, where $h_n$ is the
+great-circle length (on \code{mesh.r\_earth}) of the shortest element edge incident on node $n$. If the 99th
+percentile of $q_n$ exceeds $0.5$, KELP emits a \code{UserWarning} advising a smaller \conf{numerics.dt}.
+
+\codeanchor{\fn{clock\_text}, \fn{SourceAxis}, \fn{source\_axis}, \fn{records\_read}, \fn{cadence\_decision},
+\fn{bounds\_check}, \fn{check\_discrete\_clock}, \fn{units\_scan}, \fn{units\_recheck},
+\fn{attribute\_disagrees}, \fn{conc\_segments}, \fn{decide\_units}, \fn{stream\_units}, \fn{speed\_warning},
+\fn{preflight\_ice}, \fn{info\_block}, \fn{ice\_attributes} (\srcfile{engine/primary\_ice.py});
+\fn{check\_fesom\_frame} (\srcfile{readers/\_\_init\_\_.py}).}
+
+% =====================================================================
+\section{Two-State Ocean and Sea-Ice Drift}\label{sec:ice-two-state}
+
+In \conf{mode: two\_state}, the ocean velocity is the run's primary field (2-D or 3-D z-level with
+\conf{mode.uv\_vertical: layer}) and the sea-ice velocity (\code{u}, \code{v}), concentration (\code{conc}),
+and optional thickness (\code{thickness}) or volume (\code{volume}) arrive through a mesh-aligned auxiliary
+stream in \conf{data.aux\_streams} (\code{reader: fesom2} or \code{healpix}). Particles switch
+deterministically between oceanic drift and sea-ice drift, following the two-population Lagrangian framework
+used for Arctic microplastics and shelf sediments \citep{harms2000modelling,peeken2018arctic,krumpen2020mosaic,mountford2021modeling}.
+
+\subsection{States, residence times, and per-step switching rules}\label{sec:ice-two-state-rules}
+
+Rather than maintaining an auxiliary boolean flag that could fall out of sync with the core lifecycle,
+two-state mode reads the four physical states directly from each particle's resolved $(s, r) = (\text{status},
+\text{reason})$ pair (\fn{\_is\_ice}, \fn{\_is\_water} in \srcfile{modules/sea\_ice.py}):
+\begin{itemize}[leftmargin=1.5em]
+  \item \textbf{WATER:} $(s, r) = (\code{ALIVE}\,[1],\, \code{NONE}\,[0])$, or \code{SURFACED}~(6) with any
+    reason $r \ne \code{FROZEN\_IN}\,[11]$ (for example a buoyant slick with \code{SURFACE\_HIT} from
+    \conf{modules.buoyancy}). Water particles drift with the ocean velocity plus any \code{velocity\_add}
+    terms (\conf{windage}, \conf{stokes}) and receive full horizontal diffusion $K_h$; \code{ALIVE} particles
+    also undergo 3-D vertical advection, $A_z$ mixing, and vertical module terms.
+  \item \textbf{ICE (mobile):} $(s, r) = (\code{SURFACED}\,[6],\, \code{FROZEN\_IN}\,[11])$. Particles are
+    locked to $\tdir\,\tilde{\velvec}_{\mathrm{ice}}$ at every RK stage, receive zero horizontal diffusion
+    (\code{kh\_scale = 0}), discard \conf{windage}/\conf{stokes} terms, remain at $z = 0$ (3-D ocean $W$
+    zeroed; skipped by the vertical column step and coastal beaching criteria).
+  \item \textbf{ICE (fast):} $(s, r) = (\code{BEACHED}\,[2],\, \code{LANDFAST}\,[9])$, enabled with
+    \conf{landfast: true}. Particles remain immobile at their anchor with zero horizontal diffusion while
+    still belonging to the ICE state for residence counting and concentration-release checks.
+  \item \textbf{OTHER:} all remaining status pairs --- coastal stranding (\code{BEACHED} / \code{NONE}),
+    \code{SETTLED}~(7), \code{NOT\_RELEASED}~(4), \code{OUTSIDE}~(3), \code{EXPIRED}~(5), and
+    \code{RETIRED}~(8) --- which follow standard core rules.
+\end{itemize}
+
+\emph{Residence counts and streaks.} All six timing parameters --- \conf{N\_res\_water}, \conf{N\_res\_ice},
+\conf{n\_in}, \conf{N\_out}, \conf{n\_fast}, and \conf{release\_steps} --- are integers counted in
+\emph{steps}, not seconds:
+\begin{equation}\label{eq:ice-res-duration}
+  T_{\mathrm{res}} = N_{\mathrm{res}}\,|\dt| \quad \Longleftrightarrow \quad
+  N_{\mathrm{res}} = \operatorname{round}\!\left(\frac{T_{\mathrm{res}}}{|\dt|}\right).
+\end{equation}
+Thus a one-day minimum residence requires $N_{\mathrm{res}} = 4$ at $|\dt| = \SI{21600}{\second}$ (6~h),
+$24$ at \SI{3600}{\second} (1~h), and $1$ at \SI{86400}{\second} (1~d), and must be rescaled whenever
+\conf{numerics.dt} changes. Choosing $A_{\mathrm{in}} > A_{\mathrm{out}}$ (defaults $0.40$ and $0.15$,
+following \citealp{krumpen2020mosaic} and \citealp{notz2014sea,peeken2018arctic,tschudi2020enhancement})
+creates a hysteresis band that suppresses chatter along an oscillating marginal ice zone; setting
+$A_{\mathrm{in}} = A_{\mathrm{out}}$ is allowed with a parse-time \code{UserWarning}.
+
+\Cref{fig:ice-two-state-machine} shows the complete state machine. At the end of every step (after
+advection, diffusion, any 3-D column step, periodic wrap, and the beaching hook), \fn{stream\_ice\_inputs}
+(\srcfile{engine/primary\_ice.py}) evaluates on the ice stream at the post-hook position and step-end time
+$t_{\mathrm{end}}$ the local concentration $A_p$ (\code{ice\_conc\_ok}), masked speed
+$\lvert\tilde{\velvec}_{\mathrm{ice}}\rvert$, element coastal flag, end-of-step all-masked flag
+(\code{ice\_end\_all\_masked}), and any optional thickness. The \code{post\_step} kernel
+(\fn{\_two\_state\_rules} in \srcfile{modules/sea\_ice.py}) then executes the following five rules in strict
+order using the step-start state $(s_0, r_0)$ and post-hook state $(s, r)$:
+\begin{enumerate}[leftmargin=1.5em]
+  \item \emph{OTHER guard.} If $(s_0, r_0)$ lies in OTHER, the residence counter \code{ice\_res\_steps} and all
+    four streaks (\code{ice\_entry\_streak}, \code{ice\_free\_streak}, \code{landfast\_streak},
+    \code{release\_streak}) are zeroed and \code{NO\_CHANGE} is returned.
+  \item \emph{Residence increment.} Otherwise $\text{res}^{(g+1)} = \text{res}^{(g)} + 1$, counting the
+    completed step in WATER or ICE.
+  \item \emph{WATER at step start (freeze-in).} The ice streaks (\code{ice\_free\_streak},
+    \code{landfast\_streak}, \code{release\_streak}) reset to $0$. Letting
+    $f_{\mathrm{win}} = \mathbb{I}(z \le z_{\mathrm{entrain}})$ in 3-D ($1$ in 2-D) and
+    $f_{\mathrm{near}} = \mathbb{I}(\text{no } H_{\mathrm{entrain}} \text{ or } H_p \le H_{\mathrm{entrain}})$
+    (nearest-node bed depth $H_p = \text{depth}[\text{nn}_i]$),
+    \begin{equation}\label{eq:ice-two-entry}
+      s_{\mathrm{in}}^{(g+1)} = \begin{cases}
+        s_{\mathrm{in}}^{(g)} + 1 & \text{if } f_{\mathrm{win}} = 1 \;\land\; f_{\mathrm{near}} = 1
+          \;\land\; \text{\code{ice\_conc\_ok}} = 1 \;\land\; A_p \ge A_{\mathrm{in}}, \\
+        0 & \text{otherwise}.
+      \end{cases}
+    \end{equation}
+    When $s_{\mathrm{in}}^{(g+1)} \ge n_{\mathrm{in}}$ and $\text{res}^{(g+1)} \ge N_{\mathrm{res,water}}$,
+    the kernel proposes $(\code{SURFACED}, \code{FROZEN\_IN})$ with $z = z_{\mathrm{top}} = 0$ (in 3-D). If
+    $s_{\mathrm{in}}^{(g+1)} \ge n_{\mathrm{in}}$ but $\text{res}^{(g+1)} < N_{\mathrm{res,water}}$, no switch
+    is proposed, $s_{\mathrm{in}}$ keeps counting, and the step is recorded as a \emph{deferred entry}
+    (\code{ice\_deferred\_entries} when \conf{counts: true}, if the particle is still in WATER once the step is
+    resolved).
+  \item \emph{ICE at step start (forced, then concentration release).} The entry streak
+    \code{ice\_entry\_streak} resets to $0$.
+    \begin{itemize}[leftmargin=1.2em]
+      \item \emph{Forced release:} if $(s_0, r_0) = (\code{SURFACED}, \code{FROZEN\_IN})$ with
+        $\text{\code{ice\_all\_masked}} = 1$ (an all-masked RK stage reverted the particle to its step start),
+        or $(s_0, r_0) = (\code{BEACHED}, \code{LANDFAST})$ with $\text{\code{ice\_end\_all\_masked}} = 1$ (no
+        valid ice vertex at the anchor at step end), the kernel immediately proposes
+        $(\code{ALIVE}, \code{NONE})$ with $z = \min(z_{\mathrm{release}}, z_{\mathrm{bot}})$ in 3-D, zeroes
+        $s_{\mathrm{out}}$, $c$, and $r$, and sets the transient per-step flag \code{ice\_forced = 1}. A
+        forced release bypasses both $N_{\mathrm{out}}$ and $N_{\mathrm{res,ice}}$ so that a particle never
+        stalls on zero velocity for lack of ice nodes, while remaining subject to \fn{resolve\_state} (for
+        instance, an out-of-mesh stage still wins as \code{OUTSIDE}).
+      \item \emph{Concentration release:} otherwise,
+        \begin{equation}\label{eq:ice-two-release}
+          s_{\mathrm{out}}^{(g+1)} = \begin{cases}
+            s_{\mathrm{out}}^{(g)} + 1 & \text{if } \text{\code{ice\_conc\_ok}} = 0 \;\lor\; A_p < A_{\mathrm{out}}, \\
+            0 & \text{otherwise}.
+          \end{cases}
+        \end{equation}
+        When $s_{\mathrm{out}}^{(g+1)} \ge N_{\mathrm{out}}$ and $\text{res}^{(g+1)} \ge N_{\mathrm{res,ice}}$,
+        the kernel proposes $(\code{ALIVE}, \code{NONE})$ at $z = \min(z_{\mathrm{release}}, z_{\mathrm{bot}})$
+        (for \code{LANDFAST}, releasing into water at the anchor) and zeroes the \code{LANDFAST} streaks. If
+        $s_{\mathrm{out}}^{(g+1)} \ge N_{\mathrm{out}}$ but $\text{res}^{(g+1)} < N_{\mathrm{res,ice}}$, the
+        switch is recorded as a \emph{deferred release} (\code{ice\_deferred\_releases}, if the particle is
+        still in ICE once the step is resolved).
+    \end{itemize}
+  \item \emph{\code{LANDFAST} inside ICE (\conf{landfast: true}, whenever no release is proposed --- including
+    when a release is deferred).} A \code{FROZEN\_IN} particle that still holds post-hook pair
+    $(\code{SURFACED}, \code{FROZEN\_IN})$ (not remapped to \code{BEACHED} / \code{NONE} by
+    \conf{on\_failure} and not \code{OUTSIDE}), lies inside \conf{landfast\_gate}, and sees
+    $\lvert\tilde{\velvec}_{\mathrm{ice}}\rvert < u_{\mathrm{fast}}$ and valid $A_p \ge A_{\mathrm{fast}}$
+    increments $c$; at $c \ge n_{\mathrm{fast}}$ it proposes $(\code{BEACHED}, \code{LANDFAST})$. Conversely,
+    a \code{LANDFAST} particle seeing $\lvert\tilde{\velvec}_{\mathrm{ice}}\rvert \ge u_{\mathrm{fast}}$ for
+    \conf{release\_steps} consecutive steps proposes $(\code{SURFACED}, \code{FROZEN\_IN})$ at $z = 0$ ---
+    breaking out back into drifting ice rather than water. Because both states belong to ICE, moving between
+    \code{FROZEN\_IN} and \code{LANDFAST} does \emph{not} reset \code{ice\_res\_steps}.
+\end{enumerate}
+
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}[scale=0.90, transform shape]
+  % Four state boxes with wide central corridor for transition labels
+  \node[statebox,fill=lagblue!14,text width=35mm,minimum height=19mm] (W) at (0, 0)
+    {\textbf{WATER}\\[1pt]{\scriptsize \code{ALIVE}/\code{NONE} or}\\[-1pt]{\scriptsize \code{SURFACED}/other}\\[-1pt]{\scriptsize ocean + add + $K_h$ (+ 3-D)}};
+
+  \node[statebox,fill=kelp!12,text width=39mm,minimum height=19mm] (I) at (10.3, 0)
+    {\textbf{ICE (mobile)}\\[1pt]{\scriptsize \code{SURFACED}~(6) / \code{FROZEN\_IN}~(11)}\\[-1pt]{\scriptsize $\alpha=1,\; k_h=0,\; z=0,\; W=0$}\\[-1pt]{\scriptsize \code{windage}/\code{stokes} discarded}};
+
+  \node[statebox,fill=lagelem!18,text width=39mm,minimum height=18mm] (L) at (10.3, -5.2)
+    {\textbf{ICE (fast)}\\[1pt]{\scriptsize \code{BEACHED}~(2) / \code{LANDFAST}~(9)}\\[-1pt]{\scriptsize immobile at anchor, $k_h=0$}\\[-1pt]{\scriptsize (with \conf{landfast: true})}};
+
+  \node[statebox,fill=gray!16,text width=35mm,minimum height=18mm] (O) at (0, -5.2)
+    {\textbf{OTHER}\\[1pt]{\scriptsize \code{BEACHED}/\code{NONE}, \code{SETTLED},}\\[-1pt]{\scriptsize \code{OUTSIDE}, \code{EXPIRED},}\\[-1pt]{\scriptsize \code{RETIRED}, \code{NOT\_RELEASED}}};
+
+  % WATER <-> ICE (mobile)
+  \draw[trans,lagblue!85!black] ([yshift=4.5mm]W.east) -- ([yshift=4.5mm]I.west)
+    node[midway,above=2pt,font=\scriptsize,align=center]
+    {\textbf{Entry:} $A_p \ge A_{\mathrm{in}}$ ($n_{\mathrm{in}}$), $\text{res} \ge N_{\mathrm{res,water}}$\\
+     $z \le z_{\mathrm{entrain}}$, $H_p \le H_{\mathrm{entrain}}$ $\to z=0$};
+
+  \draw[trans,kelp!85!black] ([yshift=-4.5mm]I.west) -- ([yshift=-4.5mm]W.east)
+    node[midway,below=2pt,font=\scriptsize,align=center]
+    {\textbf{Release:} $A_p < A_{\mathrm{out}}$ ($N_{\mathrm{out}}$), $\text{res} \ge N_{\mathrm{res,ice}}$\\
+     or \textbf{forced} (\code{all\_masked})\\
+     $\to \min(z_{\mathrm{release}}, z_{\mathrm{bot}})$};
+
+  % ICE (mobile) <-> ICE (fast)
+  \draw[trans,lagelem!85!black] ([xshift=5mm]I.south) -- ([xshift=5mm]L.north)
+    node[midway,right=2pt,font=\scriptsize,align=left]
+    {gate,\\$|\tilde{\velvec}| < u_{\mathrm{fast}}$,\\$A_p \ge A_{\mathrm{fast}}$\\($n_{\mathrm{fast}}$)};
+
+  \draw[trans,kelp!85!black] ([xshift=-5mm]L.north) -- ([xshift=-5mm]I.south)
+    node[midway,left=2pt,font=\scriptsize,align=right]
+    {breakout:\\$|\tilde{\velvec}| \ge u_{\mathrm{fast}}$};
+
+  % ICE (fast) -> WATER (direct melt / forced release at anchor)
+  \draw[trans,kelp!75!black,densely dashed] (L.north west) -- ([yshift=-2mm]W.south east)
+    node[pos=0.27,sloped,below=1pt,font=\scriptsize] {release at anchor};
+
+  % WATER <-> OTHER
+  \draw[trans,gray!75!black] ([xshift=-5mm]W.south) -- ([xshift=-5mm]O.north)
+    node[midway,left=2pt,font=\scriptsize,align=right] {beach, exit,\\expire, settle};
+  \draw[trans,laggreen!75!black] ([xshift=5mm]O.north) -- ([xshift=5mm]W.south)
+    node[midway,right=2pt,font=\scriptsize,align=left] {coastal\\resuspension};
+
+  % ICE (mobile) -> OTHER
+  \draw[trans,gray!75!black,densely dotted] (I.south west) -- ([yshift=2mm]O.north east)
+    node[pos=0.72,sloped,below=1pt,font=\scriptsize] {exit, strand, expire};
+
+  % ICE (fast) -> OTHER
+  \draw[trans,gray!75!black,densely dotted] (L.west) -- (O.east)
+    node[midway,below=2pt,font=\scriptsize] {expire (\conf{max\_age\_days})};
+
+  % ICE grouping box
+  \begin{scope}[on background layer]
+    \node[draw=kelp!45,dashed,rounded corners=4pt,inner sep=7pt,fit=(I)(L),
+          label={[font=\scriptsize\bfseries,kelp!75!black]above:ICE state (one counter \code{ice\_res\_steps})}] {};
+  \end{scope}
+\end{tikzpicture}
+\caption[Two-state sea-ice state machine]{State machine of \conf{modules.sea\_ice} in \conf{mode: two\_state}
+(\srcfile{modules/sea\_ice.py:\_two\_state\_rules}). States are read directly from the resolved
+$(\text{status}, \text{reason})$ pair. Inside the dashed ICE box, \code{FROZEN\_IN} and \code{LANDFAST} share
+\code{ice\_res\_steps}; \code{LANDFAST} breakout returns to drifting ice, while melt or forced release at the
+anchor returns directly to WATER. The switches of the module (WATER, ICE, and \code{LANDFAST}) are proposed in
+\code{post\_step}; the changes into and out of OTHER come from the core (exit, beaching, expiry, resuspension)
+or another module. All are settled by \fn{resolve\_state} and booked in \code{post\_resolve}.}
+\label{fig:ice-two-state-machine}
+\end{figure}
+
+\subsection{The velocity lock and horizontal diffusion restore}\label{sec:ice-two-state-lock}
+
+Two-state mode enforces ice velocity through the \code{velocity\_lock} hook (\code{vel\_lock\_kind = "state"})
+and the generic RK driver (\srcfile{backends/numba/rk\_driver.py:generic\_step}):
+\begin{enumerate}[leftmargin=1.5em]
+  \item \emph{Fixed lock per step.} Before Stage~3 advection, \fn{LockStep.run} calls \fn{sea\_ice\_lock} once
+    per step on mobile particles ($s_0 \in \{\code{ALIVE}, \code{SURFACED}\}$) using their real post-activation,
+    post-expiry $(s_0, r_0)$, returning
+    \begin{equation}\label{eq:ice-lock-pair}
+      (\alpha, k_h) = \begin{cases}
+        (1, 0) & \text{if } (s_0, r_0) \in \text{ICE}, \\
+        (0, 1) & \text{otherwise}.
+      \end{cases}
+    \end{equation}
+    Any return value other than $0$ or $1$ is refused at runtime by \fn{LockStep}. Crucially, $\alpha$ is
+    held constant across every RK stage of the step and is never recomputed from intermediate stage
+    concentrations.
+  \item \emph{Stage velocity and 3-D vertical zeroing.} At every RK stage $k$ (stage time
+    $s_k = t_{\mathrm{start}} + (\tdir\,c_k)\,\text{step\_len}$), the generic RK driver evaluates the ocean
+    velocity $(U_w, V_w, W_w, \text{ok}_w)$ and any \code{velocity\_add} terms (\conf{windage},
+    \conf{stokes}). It then calls \fn{lock\_stage} in \srcfile{numerics/ice\_drift.py}:
+    \begin{equation}\label{eq:ice-lock-select}
+      (U_{\mathrm{eff}}, V_{\mathrm{eff}}, \text{ok}_{\mathrm{eff}}) = \begin{cases}
+        (U_w, V_w, \text{ok}_w) & \text{if } \alpha = 0, \\
+        (U_{\mathrm{ice}}, V_{\mathrm{ice}}, \text{ok}_{\mathrm{ice}}) & \text{if } \alpha = 1,
+      \end{cases}
+    \end{equation}
+    where $(U_{\mathrm{ice}}, V_{\mathrm{ice}})$ is evaluated by \fn{\_stream\_masked\_at} on the ice stream's
+    record bracket $(i_a, i_b, \alpha_s)$ (using \fn{\_stream\_bracket} with the run's snapshot band
+    $10^{-5}\max(|\dt|, 1\,\mathrm{s})$ so samples landing on a record never touch adjacent records and
+    prevent $0\cdot\text{NaN}$ leakage). Because \cref{eq:ice-lock-select} is a pure branch select with no
+    arithmetic on $\alpha = 0$, water particles never touch the ice stream during integration, preserve
+    $-0.0$, and remain bit-identical to a run without \conf{sea\_ice} until their first freeze-in. For locked
+    particles ($\alpha = 1$), \conf{windage} and \conf{stokes} increments are discarded, an invalid ocean
+    velocity ($\text{ok}_w = 0$) does not fail a locked particle provided the ice element exists
+    ($\text{ok}_{\mathrm{ice}} = 1$), and in 3-D the driver explicitly sets $W = 0$ on every stage before
+    combining. If any stage of a locked particle is all-masked ($W_{\mathrm{stencil}} = 0$) and no stage fails
+    outside the mesh, \fn{\_hold\_block} reverts $(\lonx, \latx, z, s, \text{nn})$ to the step-start state and
+    sets \code{lock.all\_masked = 1} to trigger forced release in \code{post\_step}.
+  \item \emph{Horizontal diffusion restore.} When horizontal diffusion is enabled (\conf{scheme: uniform} with
+    \conf{composition: split}, or in 2-D RK2/RK4 runs also \conf{em} or \conf{m1} with \conf{split\_rk}), the
+    horizontal random-walk kick executes as usual on all mobile particles (keeping per-particle RNG draws
+    aligned across all water particles). Immediately afterward --- and \emph{before} any 3-D vertical $A_z$
+    kick --- \fn{\_restore\_locked\_kick} (\srcfile{numerics/integrators.py}) selects every array the
+    horizontal kick may alter (\code{lon}, \code{lat}, \code{z}, \code{status}, \code{nearest\_node},
+    \code{elem}, \code{failure\_reason}) back from the pre-kick deterministic state wherever $k_h = 0$:
+    \begin{equation}\label{eq:ice-kh-restore}
+      \psi_{\mathrm{out}} = \operatorname{select}(k_h = 0,\; \psi_{\mathrm{det}},\; \psi_{\mathrm{kicked}}).
+    \end{equation}
+    Using a bitwise select preserves signed zeros ($-0.0$) and ensures that even an extreme diffusive kick
+    that would push a particle outside the mesh leaves locked particles completely untouched. Because $k_h$
+    separates two discrete particle populations (water versus ice, as in \citealp{mountford2021modeling})
+    rather than encoding a spatially varying diffusivity along one continuous trajectory, no spurious
+    $K_h\,\nabla k_h$ drift term arises. \conf{composition: combined} (\conf{em} or \conf{m1} with Euler) is refused by
+    \fn{\_check\_velocity\_terms} (\srcfile{engine/registry.py}) because the combined Euler kernel embeds the
+    diffusive kick inside the advective update where the lock cannot separate it.
+\end{enumerate}
+
+\subsection{Entrainment window, bed-depth gate, and release depth in 3-D}\label{sec:ice-two-state-3d}
+
+In 3-D z-level runs, a frozen-in particle sits at the sea surface $z = 0$ (\code{SURFACED} / \code{FROZEN\_IN}),
+so preflight refuses any mesh whose top interface satisfies \code{mesh.z\_levels[0] != 0}. Three depth
+parameters control vertical exchange between water and ice:
+\begin{itemize}[leftmargin=1.5em]
+  \item \conf{z\_entrain} (\si{\metre}, positive down, $\ge 0$): deepest particle depth eligible to freeze in
+    ($z \le z_{\mathrm{entrain}}$, inclusive; $0$ restricts entry to surface particles). When \code{null}
+    (default), preflight resolves \conf{z\_entrain} to \code{mesh.z\_levels[1]}, the bottom of the top model
+    layer (compare \citealp{mountford2021modeling}). Setting \conf{z\_entrain} in a 2-D run is refused by
+    \fn{for\_run} because every 2-D particle is already in the entrainment window.
+  \item \conf{H\_entrain} (\si{\metre}, $> 0$, optional in both 2-D and 3-D): nearest-node bathymetry gate
+    permitting freeze-in only where $H_p = \text{depth}[\text{nn}_i] \le H_{\mathrm{entrain}}$ (for example
+    \SI{30}{\metre} for shelf sediment suspension freezing in \citealp{harms2000modelling,krumpen2019arctic,krumpen2020mosaic},
+    or 20--\SI{50}{\metre} in \citealp{pfirman1997reconstructing}). Refused at preflight if every mesh depth
+    is $\le 0$.
+  \item \conf{z\_release} (\si{\metre}, positive down, default $0.0$, requiring $0 \le z_{\mathrm{release}} \le
+    z_{\mathrm{entrain}}$): target depth upon release from ice in 3-D, clamped to the end-of-step local bed as
+    $z_{\mathrm{new}} = \min(z_{\mathrm{release}}, z_{\mathrm{bot}})$ so a particle never releases below the
+    seafloor. Explicitly setting \conf{z\_release} in a 2-D run (even to $0$) is refused by \fn{for\_run}.
+\end{itemize}
+While frozen in, \fn{\_step\_mobile} keeps $z = 0$, the generic RK driver zeroes $W$, and the vertical column
+step (with $A_z$ and any \conf{buoyancy} or \conf{dvm} terms) skips \code{SURFACED} particles. Upon release
+back to \code{ALIVE} at $\min(z_{\mathrm{release}}, z_{\mathrm{bot}})$, full 3-D advection, $A_z$ mixing, and
+vertical modules resume on the next step. If \conf{initial\_state: ice} is configured, \fn{sea\_ice\_init\_state}
+activates every particle as $(\code{SURFACED}, \code{FROZEN\_IN})$ at $z = z_{\mathrm{top}} = 0$ (while
+\code{release\_z} retains the seed depth), so its very first step is already locked to the ice.
+
+\subsection{Post-resolution booking, conservation, and memory}\label{sec:ice-two-state-book}
+
+Because another mechanism (such as lateral exit, expiry, or coastal beaching) can override a proposed switch
+during \fn{resolve\_state}, two-state mode never books resolved transitions inside \code{post\_step}. Instead,
+one of six compiled \code{post\_resolve} kernels (\fn{\_TWO\_STATE\_BOOK} in \srcfile{modules/sea\_ice.py},
+Stage~7b, running immediately after \fn{resolve\_state} and before statistics and trajectory output) compares
+the resolved post-step pair $(s, r)$ against the step-start baseline $(s_{\mathrm{base}}, r_{\mathrm{base}})$
+captured \emph{before} delayed activation and expiry (treating particles with $s_{\mathrm{base}} =
+\code{NOT\_RELEASED}$ as starting in their configured \conf{initial\_state}):
+\begin{itemize}[leftmargin=1.5em]
+  \item On any resolved change among WATER, ICE, and OTHER, \code{ice\_res\_steps} resets to $0$ (staying
+    unchanged on \code{FROZEN\_IN} $\leftrightarrow$ \code{LANDFAST}).
+  \item \code{ice\_entry\_n}, \code{ice\_entry\_lon}, \code{ice\_entry\_lat} record the global step-boundary
+    index $g + 1$ and un-rotated geographic position of the \emph{last} resolved WATER $\to$ ICE switch;
+    \code{ice\_exit\_n}, \code{ice\_exit\_lon}, \code{ice\_exit\_lat} record the last ICE $\to$ WATER switch.
+    A switch occurring on the final step of a run is therefore booked and written on that final record.
+  \item With \conf{landfast: true}, \code{landfast\_entries} counts resolved entries into
+    \code{BEACHED} / \code{LANDFAST}, while \code{landfast\_first\_n}, \code{landfast\_first\_lon}, and
+    \code{landfast\_first\_lat} record the first entry.
+  \item With \conf{counts: true}, nine \code{int32} 1-D trajectory summaries count transitions:
+    \code{ice\_entries}, \code{ice\_releases}, \code{ice\_forced\_releases}, \code{ice\_deferred\_entries},
+    \code{ice\_deferred\_releases}, \code{landfast\_exits}, \code{water\_to\_other}, \code{ice\_to\_other}, and
+    \code{other\_to\_water}. A forced release increments \code{ice\_forced\_releases} only when the resolved
+    transition is actually ICE $\to$ WATER; a deferred entry (\code{ice\_deferred = 1}) counts only when the
+    resolved state is still WATER and a deferred release (\code{ice\_deferred = 2}) only when it is still ICE,
+    so a step that strands or retires the particle is not one it waited. \code{ice\_forced} and
+    \code{ice\_deferred} are cleared to $0$ at the end of \code{post\_resolve}. At the end of each run leg,
+    \fn{SeaIce.leg\_summary} prints the cumulative totals across all particles (independent of trajectory
+    thinning): \code{sea\_ice: entries <n>, releases <n>, forced <n>, deferred in <n>, deferred out <n>}.
+\end{itemize}
+
+Summed over all $P$ particles, these counts obey three exact conservation identities at every step
+end, where $N_{\mathrm{init,ice}}$ and $N_{\mathrm{init,water}}$ are the numbers of activated particles under
+\conf{initial\_state}:
+\begin{align}
+  N_{\mathrm{ICE}} &= N_{\mathrm{init,ice}} + \sum \text{\code{ice\_entries}}
+                      - \sum \text{\code{ice\_releases}} - \sum \text{\code{ice\_to\_other}}, \label{eq:ice-cons-ice}\\
+  N_{\mathrm{WATER}} &= N_{\mathrm{init,water}} + \sum \text{\code{ice\_releases}}
+                        + \sum \text{\code{other\_to\_water}} \nonumber\\
+                     &\qquad - \sum \text{\code{ice\_entries}}
+                        - \sum \text{\code{water\_to\_other}}, \label{eq:ice-cons-water}\\
+  N_{\mathrm{LANDFAST}} &= \sum \text{\code{landfast\_entries}} - \sum \text{\code{landfast\_exits}}. \label{eq:ice-cons-lf}
+\end{align}
+
+\emph{Memory and checkpoint layout.} Per-particle memory in two-state mode is \SI{85}{\byte} (checkpoint
+\SI{84}{\byte}) with default options, \SI{122}{\byte} (checkpoint \SI{120}{\byte}) with \conf{counts: true},
+plus \SI{16}{\byte} with \conf{diagnostics: true} (\SI{24}{\byte} when \conf{thickness\_source} is also set).
+The difference between live memory and checkpoint size is the transient \code{uint8} flags \code{ice\_forced}
+and, with \conf{counts: true}, \code{ice\_deferred} (\code{restart=False}), which are written in
+\code{post\_step}, consumed and cleared in \code{post\_resolve} within the same step, and omitted from restart
+files.
+
+\codenote{Because a single compiled \code{post\_step} kernel (and booking helper) handles both
+\conf{landfast: false} and \conf{landfast: true} (and \conf{year\_class: false}/\code{true} in pure mode),
+the six \code{LANDFAST} arrays (\code{landfast\_*} and \code{release\_streak}, \SI{32}{\byte} per particle),
+and \code{year\_class} in pure mode, are always
+allocated in \code{ParticleState.extras} and persisted in restart checkpoints as \code{restart\_extra\_*},
+merely with \code{to\_write=False} when the feature is disabled. Only the \conf{counts} and \conf{diagnostics}
+arrays are omitted from \fn{properties()} when their flags are \code{false}.}
+
+\subsection{Symmetric backward tracking}\label{sec:ice-two-state-backward}
+
+Because hysteresis ($A_{\mathrm{in}} > A_{\mathrm{out}}$), consecutive-step streaks, and minimum residence
+counts introduce path memory, two-state switching is not time-reversible: running backward from the final
+positions of a forward run does not retrace the forward trajectory. Backward runs ($\tdir < 0$) are therefore
+refused by default (\conf{backward: refuse}; \code{freeze\_state} is rejected at parse time because a
+frozen-state run is either a plain ocean run or a pure sea-ice run). Setting \conf{backward: symmetric}
+applies the identical thresholds, streaks, residence counts, and \code{LANDFAST} rules to the backward steps:
+\begin{itemize}[leftmargin=1.5em]
+  \item a backward \emph{entry} (WATER $\to$ ICE, recorded in \code{ice\_entry\_*}) marks a \emph{possible
+    melt-out site} where the backward trajectory enters the ice pack;
+  \item a backward \emph{exit / release} (ICE $\to$ WATER, recorded in \code{ice\_exit\_*}) marks \emph{ice
+    formation} where the backward trajectory leaves the ice into open water.
+\end{itemize}
+The global attributes \code{sea\_ice\_entry\_meaning} and \code{sea\_ice\_exit\_meaning} record
+\code{"freeze-in"} / \code{"release"} in forward runs and \code{"possible melt-out site"} /
+\code{"formation"} in backward runs.
+
+\subsection{Ice auxiliary stream requirements}\label{sec:ice-two-state-stream}
+
+In addition to the general \conf{data.aux\_streams} rules (strict calendar classes, closed-span coverage,
+mean regularity, no \conf{on\_exhausted: cycle}, vector rotation into the tracking frame at load), the ice
+auxiliary stream enforces three sea-ice-specific checks:
+\begin{enumerate}[leftmargin=1.5em]
+  \item \emph{Concentration units from values (\fn{stream\_units}).} The value-based scan of
+    \cref{sec:ice-units} runs across each file segment of the \code{conc} role over the union of all
+    realizations' read records. The first source file read by the run \emph{must} contain ice (deciding
+    fraction or percent); an ice-free or ambiguous first file is refused. The decision is stored in
+    \code{ice\_conc\_units\_decision} (with basename path) and, where present, \code{ice\_conc\_units\_attribute}.
+  \item \emph{Cadence and step-end coverage.} The stream requires unshifted source-stamp intervals
+    $\le \SI{86400}{\second} + \SI{60}{\second}$ (\fn{MAX\_ICE\_INTERVAL\_S}) and plans every step-end instant
+    $t_{\mathrm{end}}$ alongside the RK stage times (including for Euler and RK2, where no stage hits
+    $t_{\mathrm{end}}$), ensuring coverage, cache residency, and read-ahead for \fn{stream\_ice\_inputs}.
+  \item \emph{HEALPix open water and FESOM2 vector frame.} On HEALPix ice streams, \code{u}, \code{v},
+    \code{conc}, and any thickness/volume role accept all-\code{NaN} ice-free records (one warning per stream
+    and role) without zeroing non-finite entries, and enforce the 5\% non-finite guard on $(u, v)$ over wet
+    pixels with $A s_A \ge A_{\mathrm{floor}}$ at each record read (so a corrupt later record fails when read,
+    not in \code{kelp info}). On FESOM2 ice streams, \fn{check\_fesom\_frame} validates all \code{u}/\code{v}
+    source files.
+\end{enumerate}
+
+\codeanchor{\fn{sea\_ice\_lock}, \fn{sea\_ice\_init\_state}, \fn{\_two\_state\_rules}, \fn{\_switches},
+\fn{\_book}, \fn{\_count\_switches}, \fn{\_TWO\_STATE\_POST}, \fn{\_TWO\_STATE\_BOOK},
+\fn{SeaIce.\_two\_state\_preflight}, \fn{SeaIce.leg\_summary} (\srcfile{modules/sea\_ice.py});
+\fn{IceStreamRecords}, \fn{LockTerms}, \fn{\_stream\_bracket}, \fn{\_stream\_masked\_at}, \fn{lock\_stage},
+\fn{ice\_post\_eval\_stream} (\srcfile{numerics/ice\_drift.py}); \fn{stream\_units}, \fn{ice\_stream\_records},
+\fn{stream\_ice\_inputs} (\srcfile{engine/primary\_ice.py}); \fn{\_run\_twin}, \fn{\_hold\_block}
+(\srcfile{backends/numba/rk\_driver.py}); \fn{\_restore\_locked\_kick} (\srcfile{numerics/integrators.py}).}
+
+% =====================================================================
+\section{Sampled Diagnostics and Thickness Conversion}\label{sec:ice-diagnostics}
+
+Enabling \conf{diagnostics: true} in either \conf{mode: pure} or \conf{mode: two\_state} adds per-trajectory
+(\code{scope="trajectory"}, \code{float64}, checkpointed) summary variables updated inside \code{post\_resolve}
+from the resolved status and the \code{conc\_at} samples (\cref{tab:ice-diagnostics}). Because the summaries
+are 1-D per-trajectory variables, they remain \code{float64} even under \conf{numerics.output\_float32: true}.
+
+\begin{table}[htbp]
+\centering
+\caption{Per-trajectory sampled diagnostics enabled by \conf{diagnostics: true} in
+\srcfile{modules/sea\_ice.py} (\fn{\_pure\_samples}, \fn{\_pure\_thickness}, \fn{\_two\_state\_samples},
+\fn{\_two\_state\_thickness}). All variables have dtype \code{float64} and \code{scope="trajectory"}.}
+\label{tab:ice-diagnostics}
+\footnotesize
+\begin{tabularx}{\linewidth}{@{}llll>{\raggedright\arraybackslash}X@{}}
+\toprule
+Variable & Units & Initial & Modes & Update rule in \code{post\_resolve} \\
+\midrule
+\code{ice\_time\_in} & \si{\second} & \code{0.0} & both & Adds $|\dt|$ when step began in ice (\code{ALIVE}/\code{LANDFAST} in pure; \code{FROZEN\_IN}/\code{LANDFAST} in two-state), $\text{\code{ice\_all\_masked}} = 0$, and end condition holds ($\text{\code{ice\_outside}} = 0$ in pure; resolved state in $\{\text{WATER}, \text{ICE}\}$ in two-state). \\
+\code{ice\_conc\_min} & \code{1} & \code{-1.0} & both & Running minimum of valid $A_p$ over step ends resolved in ice; sentinel $-1.0$ means no sample in ice (mask $< 0$ in analysis). \\
+\code{ice\_thick\_max} & \si{\metre} & \code{-1.0} & both (+ thick/vol) & Running maximum of valid $h_p$ over step ends resolved in ice; sentinel $-1.0$ means no sample in ice. \\
+\code{ice\_conc\_release} & \code{1} & \code{NaN} & \code{pure} & Valid step-start concentration $A_{p,0}$ on the particle's release step ($g = g_{\mathrm{rel}}$). \\
+\code{ice\_thick\_release} & \si{\metre} & \code{NaN} & \code{pure} (+ thick/vol) & Valid step-start thickness $h_{p,0}$ on the particle's release step ($g = g_{\mathrm{rel}}$). \\
+\code{ice\_thick\_end} & \si{\metre} & \code{NaN} & \code{pure} (+ thick/vol) & Valid thickness $h_p$ on the step resolved \code{RETIRED} / \code{ICE\_ABSENT} (step end for threshold end, step start for all-masked end; stays \code{NaN} on exit, stranding, or expiry). \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\emph{Thickness versus ice volume per unit area.} Models report either the thickness $h$ of the ice itself, averaged over the ice-covered part of a cell
+(\si{\metre}, e.g.\ \code{h\_ice}, \code{avg\_sithick}; configured via \conf{thickness\_var} in pure mode or
+\conf{thickness\_source: thickness} with stream role \code{thickness} in two-state mode) or grid-cell mean
+ice volume per unit area $m$ (\si{\metre}, e.g.\ \code{m\_ice}, \code{avg\_sivol}; configured via
+\conf{volume\_var} in pure mode or \conf{thickness\_source: volume} with stream role \code{volume} in
+two-state mode). When a volume source is specified, \fn{\_thick\_of} (\srcfile{numerics/ice\_drift.py})
+evaluates $m_p$ and $A_p$ with \code{conc\_at} at the identical position and time and converts to thickness
+using FESOM2's concentration floor (\fn{VOLUME\_CONC\_FLOOR} $= 0.001$, matching \code{ice\_setup\_step.F90}):
+\begin{equation}\label{eq:ice-vol-to-thick}
+  h_p = \frac{m_p}{\max(A_p,\, 0.001)}, \qquad
+  \text{\code{h\_ok}} = \text{\code{hm\_ok}} \land \text{\code{a\_ok}}.
+\end{equation}
+Because $m$ and $A$ are each blended linearly in time between forcing records before taking the ratio
+\cref{eq:ice-vol-to-thick}, $h_p(t)$ at intermediate sub-daily step ends varies slightly nonlinearly in time
+even when $h$ itself is linear on the records (for example, $h = 1 + 0.1\,d$ and $A = 0.9 - 0.01\,d$ give
+$h_p = \SI{1.47478}{\metre}$ rather than $\SI{1.475}{\metre}$ at day~$4.75$ when derived from $m = h A$).
+In pure mode, \fn{preflight\_ice} probes \conf{thickness\_var} or \conf{volume\_var} on the run's start record alongside
+\conf{conc\_var} and refuses missing variables or non-node shapes before any output is created.
+
+Readers analysing pure-mode stores with \conf{diagnostics: true} should note one naming overlap: the 1-D
+per-trajectory variable \code{ice\_conc\_min} (smallest concentration encountered in ice, sentinel $-1.0$)
+shares its name with the core global attribute \code{ice\_conc\_min} (the configured ice-end threshold
+\conf{conc\_min}, default $0.15$).
+
+\codeanchor{\fn{\_thick\_of}, \fn{VOLUME\_CONC\_FLOOR}, \fn{\_masked\_bary\_thick}, \fn{\_ice\_thick0\_2d}
+(\srcfile{numerics/ice\_drift.py}); \fn{\_running\_min}, \fn{\_running\_max}, \fn{\_in\_state\_time},
+\fn{\_pure\_samples}, \fn{\_pure\_thickness}, \fn{\_two\_state\_samples}, \fn{\_two\_state\_thickness},
+\fn{sea\_ice\_pure\_book}, \fn{sea\_ice\_pure\_book\_thick} (\srcfile{modules/sea\_ice.py}).}
+
+% =====================================================================
+\section{Configuration Examples}\label{sec:ice-configs}
+
+\Cref{lst:ice-cfg-pure,lst:ice-cfg-twostate} present two complete minimal configurations taken from the
+repository examples (\srcfile{examples/config\_sea\_ice\_fesom2.yaml} and
+\srcfile{examples/config\_sea\_ice\_two\_state.yaml}) that pass configuration loading and validation. Both enable \conf{mesh.rotation: fesom2} (\cref{ch:frame}) so
+that Arctic or Southern Ocean tracking avoids the geographic polar singularity while keeping seeds, booked
+positions, year-class hemispheres, and trajectory output geographic. For HEALPix stores, set
+\conf{mesh.type: healpix}, \conf{mesh.healpix\_geometry: dual}, and (in pure mode) \conf{mesh.wet\_mask\_vars}
+pointing at an ocean-velocity store via \conf{mesh.meshpath}; for start-stamped daily archives, replace
+\conf{time\_averaging: mean} with \conf{time\_stamp: start} and \conf{time\_window: calendar\_day}. All
+module keys, defaults, and parse-time bounds are listed in \cref{app:config}.
+
+\begin{lstlisting}[style=cfg,caption={Complete pure sea-ice configuration on FESOM2 node output (\srcfile{examples/config\_sea\_ice\_fesom2.yaml}).},label={lst:ice-cfg-pure}]
+mode:
+  Fdrift2D: true
+  Fdrift3D: false
+  time_dir: 1.0                 # -1.0 for backward tracking (ICE_ABSENT = formation)
+  var_u: uice                   # required in pure-ice mode: node ice velocities
+  var_v: vice
+  sample_vars: [a_ice]          # optional: raw concentration on trajectory records
+
+numerics:
+  dt: 86400.0                   # 1 day (s)
+  integrator: rk2               # euler / rk2 / rk4 (rk45 is refused)
+  uv_interp: barycentric        # required for the concentration-masked stencil
+  elem_search: local            # walk is refused with pure ice
+  temporal_interp: true
+  temporal_reconstruction: linear
+  output_freq: 1
+  checkpoint_freq: 30
+
+mesh:
+  type: fesom2
+  meshpath: path/to/fesom2_mesh/fesom.mesh.diag.nc
+  rotation: fesom2
+
+data:
+  ncinput: path/to/fesom2_ice_output     # directory of <var>.fesom.<YYYY>.nc files
+  inicloud: path/to/seeds.dat            # geographic "lon lat" per row
+  output_path: tracks_sea_ice_fesom2.zarr
+  time_averaging: mean                   # required for pure ice (end-stamped daily means)
+
+time:
+  start_time_idx: 0
+  n_steps: 90
+  on_exhausted: stop                     # cycle is refused with pure ice
+  num_runs: 1
+
+modules:
+  sea_ice:
+    mode: pure
+    conc_var: a_ice
+    conc_floor: 0.01
+    conc_min: 0.15
+    min_ice_free_steps: 1
+    landfast: true
+\end{lstlisting}
+
+\begin{lstlisting}[style=cfg,caption={Complete two-state ocean/sea-ice configuration on FESOM2 with uniform horizontal diffusion (\srcfile{examples/config\_sea\_ice\_two\_state.yaml}).},label={lst:ice-cfg-twostate}]
+mode:
+  Fdrift2D: true
+  Fdrift3D: false
+  time_dir: 1.0                 # -1.0 requires modules.sea_ice.backward: symmetric
+  var_u: unod                   # daily ocean velocity on mesh nodes
+  var_v: vnod
+
+numerics:
+  dt: 21600.0                   # 6 h step (4 steps = 1 day)
+  integrator: rk2
+  uv_interp: barycentric
+  temporal_interp: true
+  temporal_reconstruction: linear
+  output_freq: 4
+  checkpoint_freq: 120
+  diffusion:
+    enabled: true               # applies to WATER particles only; kh_scale = 0 in ICE
+    scheme: uniform
+    kh_zonal: 100.0
+    kh_meridional: 100.0
+    seed: 42
+
+mesh:
+  type: fesom2
+  meshpath: path/to/fesom2_mesh/fesom.mesh.diag.nc
+  rotation: fesom2
+
+data:
+  ncinput: path/to/fesom2_ocean_output
+  inicloud: path/to/seeds.dat
+  output_path: tracks_sea_ice_two_state.zarr
+  time_averaging: mean
+  aux_streams:
+    ice:
+      reader: fesom2
+      path: path/to/fesom2_ice_output
+      variables:
+        u: uice
+        v: vice
+        conc: a_ice
+      time_averaging: mean
+
+time:
+  start_time_idx: 0
+  n_steps: 360
+  on_exhausted: stop
+  num_runs: 1
+
+modules:
+  sea_ice:
+    mode: two_state
+    stream: ice
+    conc_floor: 0.01
+    A_in: 0.40
+    A_out: 0.15
+    n_in: 1
+    N_out: 1
+    N_res_water: 1
+    N_res_ice: 1
+    initial_state: water
+    backward: refuse
+\end{lstlisting}
+
+% =====================================================================
+\section{Scope, Module Interactions, Statistics, and Physical Limits}\label{sec:ice-limits}
+
+\subsection{Supported scope and refusals}\label{sec:ice-scope}
+
+\fn{SeaIce.capability\_name()} reports \code{"sea\_ice/pure"} or \code{"sea\_ice/two\_state"} to the
+capability matrix (\fn{ROWS} in \srcfile{engine/capabilities.py}), whose six sea-ice rows sit after
+\code{rk45}, \code{nemo\_cgrid\_3d}, and \code{fesomc\_sigma} and before \code{default}. \Cref{tab:ice-scope}
+summarizes what is supported and what is refused before any output by the capability matrix, the run-facts
+checks (\fn{\_check\_primary\_mask\_facts} and \fn{\_check\_velocity\_terms} in \srcfile{engine/registry.py}),
+and the pair-rule table (\fn{PAIR\_RULES} in \srcfile{engine/resources.py}).
+
+\begin{table}[htbp]
+\centering
+\caption{Supported configurations and explicit refusals for \conf{modules.sea\_ice}
+(\srcfile{engine/capabilities.py}, \srcfile{engine/resources.py}, \srcfile{engine/registry.py}).}
+\label{tab:ice-scope}
+\footnotesize
+\begin{tabularx}{\linewidth}{@{}l>{\raggedright\arraybackslash}p{0.34\linewidth}>{\raggedright\arraybackslash}X@{}}
+\toprule
+Axis & \conf{mode: pure} (\code{sea\_ice/pure}) & \conf{mode: two\_state} (\code{sea\_ice/two\_state}) \\
+\midrule
+Mesh & \code{fesom2} (node \code{u}/\code{v}) and \code{healpix} (\code{dual} + \conf{wet\_mask\_vars}). Refused: \code{fesom14}, \code{fesomc}, \code{nemo}, HEALPix \code{pixel}. & \code{fesom2} (node ice stream) and \code{healpix} (\code{dual}, same \code{nside}/ordering). Refused: \code{fesom14}, \code{fesomc}, \code{nemo}, HEALPix \code{pixel}, \code{cf\_latlon} ice streams. \\
+Dimension & 2-D only (\conf{sigma\_layer} null or~0). Refused: 3-D. & 2-D (\conf{sigma\_layer} null or~0, \conf{sigma\_mean: false}) or 3-D z-level (\conf{uv\_vertical: layer}, \code{z\_levels[0] == 0}). Refused: sigma, \conf{uv\_vertical: linear}. \\
+Integrator \& time & \code{euler}, \code{rk2}, \code{rk4}; \conf{uv\_interp: barycentric}; \conf{elem\_search: local}; \conf{temporal\_reconstruction: linear}; declared clock; \conf{on\_exhausted: stop}. Refused: \code{rk45}, \code{walk}, \code{pchip}, \code{cycle}. & \code{euler}, \code{rk2}, \code{rk4}; any ocean \conf{uv\_interp} (\code{leastsq}, \code{barycentric}, \code{edge\_leastsq}); \conf{temporal\_reconstruction: linear}; \conf{on\_exhausted: stop}. Refused: \code{rk45}, \code{pchip}, \code{cycle}. \\
+Diffusion & Must be off (\code{diffusion.enabled: false}). & Off, \code{uniform} (\code{split}), or in 2-D \code{rk2}/\code{rk4} also \code{em}/\code{m1} (\code{split\_rk}). Refused: \code{combined} (\code{em}/\code{m1} with \code{euler}), 3-D non-\code{uniform}. \\
+Other modules & Refused with any \code{velocity\_add} or \code{velocity\_lock} writer (\code{masked\_primary\_add}, \code{masked\_primary\_lock}) and with \code{oil} (\code{oil\_sea\_ice}). & Allowed with \code{windage}, \code{stokes} (discarded while locked), \code{buoyancy}, and \code{dvm} (skipped while \code{SURFACED} / \code{FROZEN\_IN}). Refused with \code{oil} (\code{oil\_sea\_ice}) and a second writer of \code{velocity.lock}, \code{diffusion.kh\_scale}, or \code{status.initial}. \\
+Backward runs & Allowed (\code{ICE\_ABSENT} = formation; \code{year\_class} stays~0). & Refused by default (\conf{backward: refuse}); allowed with \conf{backward: symmetric} (entry = possible melt-out site, exit = formation). \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+In two-state mode, coastal beaching criteria (\code{depth}, \code{coastal\_element}, \code{stochastic}) skip
+\code{SURFACED} / \code{FROZEN\_IN} particles, whereas \conf{beaching.on\_failure} still remaps an out-of-mesh
+stage failure to \code{BEACHED} / \code{NONE} (OTHER). Coastal resuspension skips \code{BEACHED} /
+\code{LANDFAST}. When paired with \conf{modules.buoyancy}, buoyancy's \conf{reentrain} owns
+\code{SURFACED} / \code{SURFACE\_HIT} exclusively and leaves \code{FROZEN\_IN} untouched; conversely, a
+buoyant surface slick (\code{SURFACED} / \code{SURFACE\_HIT}) belongs to WATER and can freeze into ice at
+$z = 0$.
+
+\subsection{In-run statistics and refused velocity consumers}\label{sec:ice-stats}
+
+Both modes declare module statuses (\code{RETIRED}~(8) in pure mode; \code{SURFACED}~(6) in two-state mode)
+and extended reason codes (\code{ICE\_ABSENT}~(5), \code{LANDFAST}~(9), \code{FROZEN\_IN}~(11)), which flow
+automatically into the trajectory \code{flag\_values} and \code{flag\_meanings} attributes and into
+\srcfile{statistics/}:
+\begin{itemize}[leftmargin=1.5em]
+  \item \emph{Supported and refused items.} The items \code{budget}, \code{counts}, \code{snapshots},
+    \code{failures}, \code{crossings}, \code{horizon\_crossings}, \code{face\_transports}, \code{sums}, and
+    \conf{statistics.end\_record} operate with both modes; the six item types not extended for module statuses
+    (\code{field\_events}, \code{field\_excursions}, \code{regions}, \code{age\_moments}, \code{along\_path},
+    and \code{pair\_separation}) are refused.
+  \item \emph{Extended \code{failures} transitions.} The \code{reason} coordinate holds the sorted declared
+    reason codes (e.g.\ \code{0 1 2 3 4 5 9} or \code{0 1 2 3 4 9 11}, not dense 0-based indices). Pure mode
+    appends \code{beached\_to\_retired} last (ice melting under a beached or \code{LANDFAST} particle);
+    two-state mode with \conf{landfast: true} appends \code{beached\_to\_surfaced} last (\code{LANDFAST}
+    breakout back into drifting ice).
+  \item \emph{Five definitional differences between \conf{counts: true} and \code{failures}.} In two-state
+    mode, \code{failures} differs from \conf{counts: true} in five systematic ways: (1)~\code{failures} groups
+    all \code{SURFACED} particles regardless of reason, combining \code{FROZEN\_IN} and buoyancy
+    \code{SURFACE\_HIT} slicks in \code{surfaced\_to\_outside} and \code{surfaced\_to\_expired}, whereas
+    \code{ice\_to\_other} and \code{water\_to\_other} separate them; (2)~\code{beached\_to\_alive} merges
+    \code{LANDFAST} releases into water (\code{ice\_releases}) with coastal resuspensions
+    (\code{other\_to\_water}); (3)~\code{beached\_to\_expired} merges \code{LANDFAST} expiry
+    (\code{ice\_to\_other}) with coastal stranding expiry; (4)~\code{failures} ignores activation from
+    \code{NOT\_RELEASED}, whereas \code{post\_resolve} counts from the activated initial state so a particle
+    lost in its release step still books \code{water\_to\_other} or \code{ice\_to\_other}; and
+    (5)~\code{failures} splits only by the post-step reason, so \code{LANDFAST} release and coastal
+    resuspension both carry reason \code{NONE}. Likewise, \code{budget} pools \code{FROZEN\_IN} with surface
+    slicks under \code{surfaced} and \code{LANDFAST} with coastal strandings under \code{beached}.
+  \item \emph{Refused horizontal-velocity statistics.} Because the statistics endpoint sampler interpolates the
+    \emph{unmasked} primary ocean/ice field rather than the masked or locked particle velocity, every
+    horizontal-velocity consumer --- \code{u}, \code{v}, \code{u\_eddy}, \code{v\_eddy} (and their
+    \code{delta\_}/\code{change\_} forms) in \code{sums}, \code{log\_properties}, and
+    \code{along\_path.extrema}; \code{age\_moments} with \code{velocity} or \code{davis};
+    \conf{statistics.references}; and \fn{kelp.statistics.FlowSampler} / \fn{sample\_velocity} --- is refused
+    at configuration load, \code{kelp info}, and run start in both pure and two-state modes.
+\end{itemize}
+
+\subsection{What the physical models leave out}\label{sec:ice-omissions}
+
+An oceanographer judging physical realism should keep six structural simplifications in mind:
+\begin{enumerate}[leftmargin=1.5em]
+  \item \emph{No prognostic sea-ice thermodynamics.} Freeze-in, melt-out, and ice-end decisions respond purely
+    to the diagnostic concentration field $A$ (and depth gates), without modelling basal freezing/melting
+    rates, snow insulation, or vertical brine-channel incorporation inside the ice sheet.
+  \item \emph{No ice deformation mechanics.} Ridging, rafting, lead opening, and keel grounding are absent; a
+    frozen-in particle tracks the resolved mean drift $\tilde{\velvec}_{\mathrm{ice}}$ with no sub-grid random
+    walk and no mechanical fragmentation.
+  \item \emph{Deterministic, binary switching.} Two-state mode uses deterministic threshold-and-streak rules
+    with a binary velocity lock $\alpha \in \{0, 1\}$, rather than probabilistic freeze-in/release rates or a
+    continuous concentration-dependent partial-lock blend between water and ice velocities.
+  \item \emph{Strict consecutive-step \code{LANDFAST} proxy.} Requiring consecutive steps below
+    $u_{\mathrm{fast}}$ and above $A_{\mathrm{fast}}$ is stricter than \citet{laliberte2018evaluating}'s
+    weekly-mean definition and omits tensile-strength or grounded-keel fast-ice physics.
+  \item \emph{FESIM coastal boundary artefact.} Because FESIM sets ice velocity to zero on coastal boundary
+    nodes \citep{danilov2015fesim}, coastal elements exhibit artificial deceleration that inflates
+    \code{LANDFAST} entries alongside true fast ice.
+  \item \emph{No vertical drift while frozen in.} Frozen-in particles sit strictly at $z = 0$, neglecting
+    draught variations of thick multi-year floes or vertical redistribution inside the ice column prior to
+    release.
+\end{enumerate}
+
+% =====================================================================
+\section{Verification and Real-Output Benchmarks}\label{sec:ice-validation}
+
+\subsection{Synthetic and regression test suites}\label{sec:ice-tests}
+
+The sea-ice implementation is verified across dedicated kernel, configured-run, and contract suites in
+\srcfile{tests/}. The critical quantitative checks include:
+\begin{itemize}[leftmargin=1.5em]
+  \item \emph{Masked stencil and analytic trajectories.} In the kernel and run suites
+    (\srcfile{test\_sea\_ice\_kernels.py} and \srcfile{test\_sea\_ice\_runs.py}), 200\,000 seeded random
+    stencils verify convex-hull bounds to
+    $10^{-15}$, exact sign flip under $\tdir = -1$, and exact agreement with an independent reference; near-edge
+    negative weights down to $-10^{-6}$ (triangles) and $-2.5\times10^{-7}$ (quads) clamp cleanly to $10^{-15}$;
+    and 1\,000 interior points match the plain time-interpolating barycentric core to $10^{-15}$. Four 30-day
+    uniform-ice spherical cases (north and south patches) and a 30-day backward time-varying rhumb line
+    ($s(t) = 0.5 + t/T$) match closed-form analytic endpoints within \SI{e-9}{\degree} (RK4,
+    $\dt = \SI{10800}{\second}$) and \SI{5e-8}{\degree} to \SI{e-6}{\degree} (RK2,
+    $\dt = \SI{3600}{\second}$). On a \SI{25}{\kilo\metre} edge element with $A = 0.9$ and
+    $u_0 = \SI{0.10}{\metre\per\second}$ bordering zero-velocity open water, RK4 ($\dt = \SI{600}{\second}$)
+    crosses the 15\% contour at step~$556$ ($x = \SI{120860}{\metre} \pm \SI{0.01}{\metre}$,
+    \code{ice\_end\_conc} $= 0.14904 \pm 3.6\times10^{-7}$), whereas removing the mask stalls the stop to
+    step~$955$. Advancing and retreating linear edges ($g = 3\times10^{-6}\,\si{\metre^{-1}}$) stop at the
+    exact analytic steps ($278$ forward melt at \SI{100080}{\metre}; $417$ backward formation at
+    \SI{-150120}{\metre}, position tolerance \SI{e-6}{\metre}, concentration tolerance $10^{-12}$). Open-water
+    velocity noise ($1.2\times10^{-7}$, $1.1\times10^{-5}$, and $2.5\times10^{-5}\,\si{\metre\per\second}$)
+    and smeared concentrations ($A = 0.005$ below floor) retire in the first step ($\text{\code{ice\_end\_n}} = 0$) with zero displacement.
+    On an \code{nside = 16} HEALPix advancing edge, building the mesh from \conf{wet\_mask\_vars: [uo, vo]}
+    (105 dual nodes) keeps the drifting particle \code{ALIVE} through 4~days to \SI{52280}{\metre}
+    ($\pm\SI{e-6}{\metre}$), whereas masking from record-0 ice (25 nodes) loses it as \code{OUTSIDE} at
+    step~$28$.
+  \item \emph{Pure-mode lifecycle, clocks, units, and vector frames.} Dedicated suites for pure-mode lifecycle
+    runs (\srcfile{test\_sea\_ice\_v2\_runs.py}), clocks and cadence (\srcfile{test\_sea\_ice\_clock.py}),
+    value-based concentration units (\srcfile{test\_sea\_ice\_units.py}), and FESOM2 vector frames
+    (\srcfile{test\_fesom\_frame\_rule.py}) verify
+    \conf{min\_ice\_free\_steps} $= 1\text{--}5$, resume bit-identity across \code{-{}-stop-every 7}, Euler
+    record-crossing end evaluation ($\dt = 1.5\,\mathrm{d}$ on daily records), \code{LANDFAST} break-out and
+    time-reversed backward symmetry, \code{year\_class} increments across 15~September and 15~March,
+    value-based fraction/percent detection overriding a conflicting \code{"\%"} attribute, and refusal of
+    FESOM2 vectors left in the model's rotated frame.
+  \item \emph{Two-state switching, conservation, backward runs, restarts, and diffusion restore.} Five suites
+    cover this path: \srcfile{test\_sea\_ice\_two\_state\_runs.py},
+    \srcfile{test\_sea\_ice\_two\_state\_backward.py}, \srcfile{test\_sea\_ice\_two\_state\_restart.py},
+    \srcfile{test\_velocity\_lock.py}, and \srcfile{test\_kh\_scale\_restore.py}. Against an independent NumPy
+    reference on an equatorial strip
+    (positions within \SI{1}{\milli\metre}), a 60-day advancing/retreating edge produces exact entry at
+    step~$43$ (\SI{446.44}{\kilo\metre}) and release at step~$207$ (\SI{92.20}{\kilo\metre}; step~$211$ and
+    \SI{83.56}{\kilo\metre} with $N_{\mathrm{res,ice}} = 168$, four deferred releases). Under a 2-day zig-zag
+    edge, a shared threshold ($0.40/0.40$) switches $61$ times ($31$ entries, $30$ releases), $N_{\mathrm{res}} =
+    8$ reduces this to $10/10$ with $31/50$ deferrals, streaks $3/4$ give $29/29$, and hysteresis $0.40/0.15$
+    reduces it to a single entry. Running backward (\conf{backward: symmetric}) from the 60-day forward end
+    (\SI{127.84}{\kilo\metre}) enters at step~$46$ (\SI{78.16}{\kilo\metre}), exits at step~$228$
+    (\SI{471.28}{\kilo\metre}), and ends at \SI{458.32}{\kilo\metre} (\SI{58.32}{\kilo\metre} from the forward
+    start), confirming non-reversibility. A 303-particle cloud with delayed releases and
+    $K_h = \SI{50}{\metre\squared\per\second}$ obeys \cref{eq:ice-cons-ice,eq:ice-cons-water} exactly
+    at every step ($301$ entries, $301$ releases, $2$ exits). Separate cases verify bit-identity of a
+    60-particle run across \code{-{}-stop-every 60} resumes and a 2-shard merge, bit-identity of an ice-free run
+    with and without \conf{sea\_ice}, preservation of
+    $-0.0$ in \fn{\_restore\_locked\_kick}, and exact 3-D $W = 0$ and \conf{windage} discard while locked.
+  \item \emph{Diagnostics} (\srcfile{test\_sea\_ice\_diagnostics.py}): confirms \code{ice\_time\_in}
+    (\SI{432000}{\second} over twenty 6-h steps forward and backward), \code{ice\_conc\_min},
+    \code{ice\_thick\_max}, volume-to-thickness conversion ($1.474780\,\si{\metre}$ at backward day~$4.75$),
+    release and ice-end thicknesses, and zero time added on \conf{on\_failure} stranding or all-masked forced
+    release.
+\end{itemize}
+
+\subsection{Informational runs on coupled ocean--sea-ice model output}\label{sec:ice-real-runs}
+
+To evaluate pure sea-ice tracking on realistic polar circulation and mesh geometry, three informational
+benchmarks were run on native daily-mean output from a global FESOM2 simulation on the CORE2 mesh (node-collocated
+FESIM sea-ice fields \code{uice}, \code{vice}, and \code{a\_ice}, end-stamped daily means over 1984--2019,
+with \code{a\_ice} stored as fractions under a conflicting \code{"\%"} attribute) and its 2005 HEALPix
+zoom-7 ($N_{\mathrm{side}} = 128$) remapped twin:
+\begin{enumerate}[leftmargin=1.5em]
+  \item \emph{Reader statistics and native-versus-HEALPix twin comparison.} The data-gated suite
+    \srcfile{test\_sea\_ice\_real\_core2.py} evaluates the 31 daily records of March~2005 on the native
+    FESOM2 mesh (pooled node--day pairs with $A \ge 0.15$): median ice drift speeds are
+    \SI{5.049}{\centi\metre\per\second} north of $80^{\circ}\mathrm{N}$,
+    \SI{1.827}{\centi\metre\per\second} in $70\text{--}80^{\circ}\mathrm{N}$, and
+    \SI{7.302}{\centi\metre\per\second} in the Southern Hemisphere, with $4.037\%$ exact-zero speeds north of
+    $80^{\circ}\mathrm{N}$ and $35.448\%$ of non-zero speeds below \SI{1}{\centi\metre\per\second} in
+    $70\text{--}80^{\circ}\mathrm{N}$. Seeding particles on a \SI{50}{\kilo\metre} polar Lambert azimuthal
+    equal-area lattice north of $70^{\circ}\mathrm{N}$ where $A \ge 0.5$ and running 30 daily RK2 steps
+    (\conf{mesh.rotation: fesom2}, \conf{conc\_min: 0.15}) on both the native FESOM2 mesh and the HEALPix
+    zoom-7 twin (wet mask from ocean \code{[uo, vo]}) yields identical decoded time axes, matched \code{ALIVE}
+    sets (apart from particles within one element ring of the ice edge and those that left either mesh), and a median great-circle separation of
+    \SI{0.3148}{\kilo\metre} across $3\,441$ particles remaining \code{ALIVE} in both runs. Each perturbation
+    in an honesty suite (one-day offset, mask removed, units forced to percent, \code{vice} sign flip, or
+    swapped components) fails at least one check or is refused.
+  \item \emph{Arctic \code{LANDFAST} anchoring comparison.} Tracking $12\,286$ Arctic seeds on the native
+    FESOM2 CORE2 output with \conf{landfast: true} produces $1\,139$ anchored particles under the default
+    \code{coastal\_element} gate versus $5\,251$ ungated (\conf{landfast\_gate: none}), mostly on the Siberian shelves
+    and in the Canadian Arctic Archipelago. Of these, $99.5\%$ and $87.8\%$ lie where the weekly-mean proxy of
+    \citet{laliberte2018evaluating}, evaluated on the mesh nodes, also flags landfast ice. The reduction by a
+    factor of $4.6$ between ungated and coastal-gated anchors illustrates the role of the spatial gate in separating coastal fast ice from slow interior pack
+    ice.
+  \item \emph{Thirty-year backward Transpolar Drift reconstruction from Fram Strait (1990--2019).} Particles
+    were released backward along Fram Strait ($79^{\circ}\mathrm{N}$, $10^{\circ}\mathrm{W}\text{--}0^{\circ}$)
+    on 360 monthly release dates (the 15th of each month from January~1990 to December~2019 at 11:15~UT,
+    matching the midpoint of the end-stamped daily means under \conf{data.time\_averaging: mean}), 8~seeds per
+    release ($2\,880$ particles in total), with \conf{time.max\_age\_days: 2190} (6~years) over $13\,117$ daily
+    steps. Of the $2\,880$ particles, $1\,497$ retired at ice formation ($1\,482$ threshold ends, all with
+    $\text{\code{ice\_end\_conc}} < 0.15$, maximum $0.149998$; $15$ all-masked ends), $1\,376$ reached the
+    6-year maximum age (\code{EXPIRED}), and $7$ exited the domain (\code{OUTSIDE}). In a 200-particle, 30-day
+    forward-reintegration round trip in ice, the median return distance to the release point was
+    \SI{28}{\metre} (90th percentile \SI{111}{\metre}, maximum \SI{3.1}{\kilo\metre}). Among particles whose
+    ice formed at least 90~days before release, the mean residence time from formation to Fram Strait dropped
+    from 3.65~years for releases before 2007 to 2.53~years from 2007 onward, in the same direction as the
+    observed shift from 4.3 to 2.7~years \citep{sumata2023regime}. The simulated means are biased low, because
+    particles that reach the 6-year maximum age are never counted; only the drop should be compared. Formation
+    regions ($\ge 90\;\mathrm{d}$) were dominated by the Laptev ($910$) and East Siberian ($386$) seas, followed
+    by the Kara ($85$), Chukchi ($22$), Beaufort ($19$), central Arctic ($17$), and Canadian Arctic Archipelago
+    ($10$). The Siberian seas supplied nearly the same share of the released particles in both periods ($780$ of
+    $1\,632$ before 2007, $601$ of $1\,248$ from 2007), while the Alaskan seas (Chukchi and Beaufort) rose from
+    $1$ to $40$: the source region of the Transpolar Drift extended eastward.
+\end{enumerate}
+
+\codeanchor{Verification suites: \srcfile{tests/test\_sea\_ice\_kernels.py},
+\srcfile{tests/test\_sea\_ice\_runs.py}, \srcfile{tests/test\_sea\_ice\_v2\_runs.py},
+\srcfile{tests/test\_sea\_ice\_clock.py}, \srcfile{tests/test\_sea\_ice\_units.py},
+\srcfile{tests/test\_fesom\_frame\_rule.py}, \srcfile{tests/test\_sea\_ice\_two\_state\_runs.py},
+\srcfile{tests/test\_sea\_ice\_two\_state\_backward.py},
+\srcfile{tests/test\_sea\_ice\_two\_state\_restart.py}, \srcfile{tests/test\_sea\_ice\_diagnostics.py},
+\srcfile{tests/test\_velocity\_lock.py}, \srcfile{tests/test\_kh\_scale\_restore.py}, and
+\srcfile{tests/test\_sea\_ice\_real\_core2.py}.}

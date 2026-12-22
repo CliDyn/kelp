@@ -16,7 +16,9 @@ a test whether it runs in that environment.
 """
 from __future__ import annotations
 
+import functools
 import json
+import math
 import os
 import platform
 import sys
@@ -85,6 +87,24 @@ def _numpy_avx512f() -> Optional[bool]:
         except Exception:
             continue
     return None
+
+
+@functools.lru_cache(maxsize=None)
+def numpy_uses_libm() -> bool:
+    """Whether NumPy's sine, cosine, arcsine and two-argument arctangent give the bits of
+    the C library here.  Never on a CPU with AVX-512: NumPy takes vector versions of its
+    own for some of them there, and the matrix product has kernels of its own, which
+    differ in the last bit."""
+    if _numpy_avx512f() is not False:
+        return False
+    rng = np.random.default_rng(0)
+    x, y = rng.uniform(-1.0, 1.0, (2, 200_000))
+    pairs = zip(x.tolist(), y.tolist())
+    return (all(np.array_equal(f(x), [g(t) for t in x.tolist()])
+                for f, g in ((np.sin, math.sin), (np.cos, math.cos), (np.arcsin, math.asin)))
+            and np.array_equal(np.sin(9.0 * x), [math.sin(t) for t in (9.0 * x).tolist()])
+            and np.array_equal(np.cos(9.0 * x), [math.cos(t) for t in (9.0 * x).tolist()])
+            and np.array_equal(np.arctan2(y, x), [math.atan2(b, a) for a, b in pairs]))
 
 
 def _numba_disable_jit() -> bool:

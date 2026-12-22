@@ -25,7 +25,13 @@ without loading the field arrays, and a snapshot is materialized only when a ste
     with \code{dask}, so a run may span decades without the files being merged on disk and naming
     \conf{unod} does not pull in fields that merely share a prefix. A directory in any other layout is
     assembled from the first matching file per velocity component and the other readable files on the mesh's
-    dimensions.
+    dimensions. Below the last wet layer FESOM2 writes zeros, and many stores made from its output hold a fill
+    value there; both are read as zero velocity and give the same run. The wet layers of the nodes and elements
+    come from the mesh file (\code{nlevels\_nod2D}, \code{nlevels} or \code{zbar\_e\_bottom}; under ice
+    shelves also \code{ulevels\_nod2D} and \code{ulevels}), or, for the nodes, from the elements around them or
+    the bed depth when the file has no node levels. A value of $u$, $v$ or $\Wvel$ missing inside the water is never replaced: the run stops at
+    the read of that record with a message that names the variable, the time, the number of nodes or elements
+    and the first of them.
   \item[FESOM~1.4] The mesh comes from the model's ASCII mesh directory or from the cell polygons of
     level-wise data (\cref{sec:mesh-fesom14}). The forcing, \conf{data.ncinput} (the files of
     \conf{ncinput\_v} and \conf{ncinput\_w} simply join it), is a file, a directory (its \code{*.nc} files in
@@ -157,7 +163,9 @@ the end of the available forcing it either stops or wraps to the beginning, acco
 \conf{on\_exhausted}, the latter permitting a periodic forcing to be cycled. Multiple independent realizations
 may be requested (\conf{num\_runs}), each offset in start time by \conf{run\_interval} snapshots, which is the
 basis for ensembles with the stochastic schemes of \cref{ch:diffusion}; each realization writes its own output
-file.
+file. Under \conf{on\_exhausted: stop}, every realization must start within the available forcing records --- a
+start outside them (or a \conf{start\_date} shifted past them in the interpolated mode) is refused before any
+output exists and by \code{kelp info}; under \conf{cycle}, starts wrap by whole forcing periods.
 
 \section{Time-averaged forcing}\label{sec:input-timeavg}
 
@@ -280,7 +288,8 @@ loop that is bit-identical to the array expression; fields stored in single prec
 
 \codeanchor{The readers live in \srcfile{readers/} (one module per model; the registry and
 \fn{extract\_time\_info} in \srcfile{readers/\_\_init\_\_.py}); the multi-year assembly and its cadence check
-are in \srcfile{readers/fesom2.py}; the structured-grid builder is \srcfile{readers/structured.py}; the FESOM~1.4 reader is the package
+are in \srcfile{readers/fesom2.py}, with the rule for missing velocities (\fn{\_wet\_layers},
+\fn{\_zero\_in\_the\_ground}); the structured-grid builder is \srcfile{readers/structured.py}; the FESOM~1.4 reader is the package
 \srcfile{readers/fesom14/} (\fn{Fesom14Reader} in \srcfile{reader.py}, the two data forms and the validity
 predicate in \srcfile{\_layout.py}), and the \fn{prepare} hook is run by \fn{\_prepare\_dataset}
 (\srcfile{readers/\_\_init\_\_.py}), which passes the run's mode to a hook that takes \code{mode\_cfg}; the

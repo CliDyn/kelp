@@ -56,6 +56,7 @@ from typing import Any, Callable, Dict, Iterable, Iterator, List, Mapping, Optio
 import numpy as np
 
 from .base import DenseArray, StateArray
+from .flags import item_types, table_flags
 
 __all__ = ["EVENT_FLUSH_ROWS", "CANONICAL_KEY", "STORE_FORMAT", "SUPPORTED_FORMATS",
            "EventStream", "stream_id",
@@ -630,7 +631,9 @@ class StatisticsStore:
 
         In this order: (1) every stream's buffer becomes one new part; (2) the
         dense snapshot with the coordinates under ``gen_<n>/dense/<item>/``;
-        (3) the tables under ``gen_<n>/tables/<item>/``; (4) the record, to a
+        (3) the tables under ``gen_<n>/tables/<item>/``, their coded columns
+        with ``flag_values`` and ``flag_meanings``
+        (:func:`kelp.statistics.flags.table_flags`); (4) the record, to a
         temporary file in ``gen_<n>/record/``, synced, renamed into place.
         ``_fault`` is called once in each: after the first array of (1) and
         (2) (at their end when they write none), after (3) and (4) complete.
@@ -733,10 +736,14 @@ class StatisticsStore:
 
         # 3. the tables
         tables_root = self._group(f"{gen}/tables")
+        root_attrs = dict(self._root.attrs)
+        types = item_types(root_attrs)
         for item in sorted(table_arrays):
             grp = tables_root.create_group(item)
             for name, (a, dims) in table_arrays[item].items():
-                _write_array(grp, name, a, dims)
+                _write_array(grp, name, a, dims, table_flags(
+                    item, name, types.get(item), root_attrs=root_attrs,
+                    item_attrs=item_attrs.get(item, {})))
         _fault("tables")
 
         # 4. the record

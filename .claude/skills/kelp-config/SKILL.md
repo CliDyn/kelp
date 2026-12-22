@@ -1,6 +1,6 @@
 ---
 name: kelp-config
-description: Use when a KELP YAML run configuration is written, edited, reviewed or debugged — mesh and velocity files, variable names, 2-D or 3-D, backward tracking, diffusion, beaching, sampling, the time window, release dates or a maximum age, the in-run statistics section, resumed runs — or when KELP opened the wrong file or variable, ignored a key, or failed at startup on a config value, even if the user never says config.
+description: Use when a KELP YAML run configuration is written, edited, reviewed or debugged — mesh and velocity files, variable names, 2-D or 3-D, backward tracking, diffusion, beaching, sampling, the time window, release dates or a maximum age, the in-run statistics section, physics modules (buoyancy for settling or rising particles, dvm for diel vertical migration, biofouling for algal biofouling of microplastic spheres, regulated_sinking for nutrient-regulated phytoplankton sinking, sea_ice for pure or two-state sea-ice drift, windage for 10-m wind drag, stokes for wave-induced Stokes drift, oil for oil slick drift, evaporation, wave entrainment, and oil-record weathering, bgc_traits for decaying super-individual weights), auxiliary forcing streams, resumed runs — or when KELP opened the wrong file or variable, ignored a key, or failed at startup on a config value, even if the user never says config.
 ---
 
 # Writing a KELP run config
@@ -129,7 +129,7 @@ campaign order-of-operations and the setup pitfalls.
      need `meshpath` = the `fesom.mesh.diag.nc` FILE (its `nlevels`/`zbar_e_bottom`; a mesh directory loads the
      ASCII mesh and is refused); `fesom14` refuses `linear` — leave the key unset there (its u/v are always linear on the levels). Assert it in
      `validate.py`; after a run the output attribute `uv_vertical = "linear"` proves it. Rules:
-     `docs/configuration.md` (`uv_vertical` row, §9 item 5).
+     `docs/configuration.md` (`uv_vertical` row, §10 item 5).
    - `max_levels` is a RAM lever that inserts an artificial bottom; a depth
      study keeps it `null` (full column).
    - Multi-year exact layout works for `.zarr` stores too (the tail must be
@@ -242,8 +242,9 @@ numerics:
   #             kh_meridional: 100.0, seed: 42}
 
 mesh:
-  type: fesom2            # fesom2 / fesom14 / fesomc
+  type: fesom2            # fesom2 / fesom14 / fesomc / healpix / nemo
   meshpath: path/to/fesom.mesh.diag.nc
+  # wet_mask_vars: [uo, vo] # healpix only: build the wet mask from record 0 of meshpath (required for pure sea-ice HEALPix runs)
   # rotation: fesom2      # default when the release or the expected drift reaches poleward of 60 °N/S (FESOM2/HEALPix): the lon/lat metric degenerates near the pole; output stays geographic
   # grid_hash_cell_size: 0.5   # speed only: nodes per nearest-node hash window — pick with utils/check_grid_hash_cell.py
   # exact_nearest: true        # default true (exact anchor for any cell); false + grid_hash_cell_rule: legacy = pre-2026-09-14 anchors bit for bit
@@ -254,11 +255,12 @@ data:
   # ncinput_w: path/to/w.fesom.1958.nc    # 3D only
   # HEALPix: ncinput = u's store; ncinput_v / ncinput_w = the ONE store holding v / w (same time axis and cells; a list is refused)
   # ncinput_w: path/to/w.zarr              # HEALPix 3-D: e.g. utils/reconstruct_w_healpix.py output for a store without w
-  # ncinput_scalars: path/to/ts.zarr       # HEALPix only: store(s) searched for sample_vars, beaching.dry_mask_var and statistics.variables
-  inicloud:   particles.dat                # lon lat [depth] [release_sec] [weight] [cluster]   (weight: statistics.weights only; cluster: statistics.pairs only)
+  # ncinput_scalars: path/to/ts.zarr       # HEALPix only: store(s) searched for sample_vars, beaching.dry_mask_var, statistics.variables, and module primary scalars
+  inicloud:   particles.dat                # lon lat [depth] [release_sec] [weight] [cluster] [extra >= 7 for modules]   (weight: static statistics.weights, or optional start weight for modules.bgc_traits / modules.oil; cluster: statistics.pairs; extra: e.g. modules.buoyancy / modules.windage seed_column)
   output_path: trajectories.zarr           # .zarr or .nc; empty = in-memory
   time_averaging: mean    # ALWAYS set: mean (averages stamped at the window END) / instant (snapshots) — stamps at the window START: time_stamp: start + time_window: calendar_day instead; fesom14: leave unset (refused)
-  # ts_convention: eos80  # eos80 (default: potential T + practical S: FESOM2, FESOM 1.4, FESOM-C, NEMO ln_eos80) or teos10 (CT + SA: NEMO ln_teos10); read by statistics.derived; set from the model run's namelist
+  # aux_streams: ...      # optional auxiliary forcing streams (cf_latlon / fesom2 / healpix) for physics modules; docs/aux_streams.md
+  # ts_convention: eos80  # eos80 (default: potential T + practical S: FESOM2, FESOM 1.4, FESOM-C, NEMO ln_eos80) or teos10 (CT + SA: NEMO ln_teos10); read by statistics.derived and by modules declaring reads_ts_convention() (e.g. modules.buoyancy with law, modules.biofouling); set from the model run's namelist
 
 time:
   start_date: "2005-01-01"   # temporal_interp: the run starts at this instant; discrete: must equal a RAW file timestamp (list them: `ncdump -t -v time FILE`; `kelp info` shows only the first and last) — with time_stamp/time_window (and fesom14) a RESOLVED one (window centre, e.g. 12:00)
@@ -305,7 +307,8 @@ else the run is refused with the two nearest valid values. A particle moves exac
 that age shows it alive); the first later record shows status 5 at the final
 position with NaN velocities and samples, and every record after that has NaN
 positions. A beached particle expires too when
-`beaching.resuspension` is not `never`; a particle that left the domain stays
+`beaching.resuspension` is not `never`, and a `LANDFAST` particle of
+`modules.sea_ice` always expires; a particle that left the domain stays
 `outside`. A recommendation, not a rule: use the key when a long pulsed release
 needs only a fixed follow-up per pulse (e.g. 365 d per pulse over a decade), since
 expired particles leave the integration kernels; they still hold memory and output
@@ -380,6 +383,381 @@ statistics:
   §7; reading guide: `docs/statistics.md`; template:
   `examples/config_statistics.yaml`).
 
+## Physics modules (`modules:`)
+
+An optional `modules:` section configures physics modules; unlike the five core
+sections it refuses unknown module names, unknown keys, and invalid values at
+load. This version ships nine built-in modules. For 3-D vertical motion
+(`mode.Fdrift3D: true` on FESOM2, FESOM 1.4, HEALPix z-levels, or — for
+prescribed-speed `buoyancy` and `dvm` — FESOM-C sigma; refused in 2-D, with
+`rk45`, and with NEMO C-grid 3-D), **`buoyancy`** (settling or rising
+particles: prescribed `w_sink` or nine seawater drag laws; a settling `law:`
+requires 3-D z-levels and refuses FESOM-C sigma) and **`dvm`** (diel vertical
+migration) write `velocity.vertical` and may run together in the same
+configuration (their vertical speeds sum inside each column sub-step). By
+contrast, **`biofouling`** (algal biofouling of microplastic spheres, 3-D
+z-level forward runs only) and **`regulated_sinking`** (nutrient-regulated
+phytoplankton sinking, 3-D z-level forward runs only) are exclusive writers of
+`velocity.vertical`: each sets the whole vertical velocity from its own
+biofilm or nitrate state and is refused alongside `buoyancy`, `dvm`, `oil`,
+and the other. For sea ice and horizontal surface drift, **`sea_ice`** runs
+pure 2-D sea-ice drift (FESOM2 node meshes or HEALPix dual meshes with
+horizontal diffusion off) or two-state ocean+ice switching (2-D or 3-D z-level
+with a `data.aux_streams` ice stream and optional horizontal diffusion), and
+**`windage`** (10-m wind drag) and **`stokes`** (wave-induced Stokes drift),
+for 2-D or 3-D z-level runs on FESOM2 or HEALPix dual meshes, read
+`data.aux_streams` (`velocity_add` scope, `docs/aux_streams.md` §9) and may
+run together or alongside `buoyancy`, `dvm`, `biofouling`,
+`regulated_sinking`, and `sea_ice` (`mode: two_state`; refused with
+`mode: pure`). **`bgc_traits`** (super-individual weight `bgc_n` decaying
+exponentially by mortality, in 2-D or 3-D) combines with the other modules
+except `oil` and pairs with dynamic `statistics.weights`. **`oil`** (surface
+oil slicks with evaporation, integer-quanta mass budgets, slick wind drag,
+optional per-stage sea-ice drift ramp, 3-D breaking-wave entrainment and
+droplet rise, and optional `adios_db`-schema oil-record weathering and
+emulsification; combines with `stokes` (`source: waves`),
+refuses `bgc_traits`, `buoyancy`, `dvm`, `windage`, `sea_ice`, `biofouling`,
+`regulated_sinking`, and `stokes` with `wind_fraction`).
+
+```yaml
+modules:
+  buoyancy:
+    w_sink:                     # prescribed speed OR use law: below (mutually exclusive)
+      source: constant          # constant {value} | seed_column {column >= 7} | uniform {low, high} | normal {mean, sd} | lognormal {median, sigma_ln}
+      value: 1.0e-3             # m/s, positive down (negative rises); write decimals with dot + exponent
+    # law: waldschlager2019_symmetric   # settling law (3-D z-level only; mutually exclusive with w_sink and reentrain)
+    # temp_var: temp                    # with salt_var (kelvin/Celsius units required), OR fixed_water: {temp, salt}
+    # salt_var: salt
+    # particle:                         # constant {value} or seed_column {column >= 7}; axes a >= b >= c > 0, rho_p > 0, plus law-specific keys
+    #   a: {source: constant, value: 2.0e-3}
+    #   b: {source: constant, value: 1.0e-4}
+    #   c: {source: seed_column, column: 7}
+    #   rho_p: {source: constant, value: 1380.0}
+    #   is_fibre: {source: constant, value: 1}
+    surface_outcome: clamp_alive  # required: clamp_alive | to_surfaced (needs z_levels[0] == 0)
+    bed_outcome: to_settled       # required: clamp_alive | to_settled | to_retired
+    # reentrain:                  # optional (null = off); needs surface_outcome: to_surfaced, forward only
+    #   tau: 3600.0               # finite s > 0; keep |dt| << tau to limit residence bias
+    #   depth: [2.0, 3.2]         # [d1, d2] in m below surface, 0 <= d1 < d2 (clipped to end-of-step column)
+    guard:
+      layer_fraction: 0.5         # optional c_w in (0, 1], default 0.5
+    # seed: 7                     # optional integer in [0, 2**64); defaults to numerics.diffusion.seed
+  dvm:
+    rule: solar_switch            # solar_switch (default) | isolume | fixed_band
+    w_down: 0.01                  # m/s in [1.0e-5, 0.3]; w_up defaults to w_down if omitted
+    w_up: 0.01
+    day_band: [100.0, 150.0]      # solar_switch: [z_t, z_b] in m, 0 <= z_t <= z_b (shallower day_band = reverse migration)
+    night_band: [0.0, 30.0]       # solar_switch
+    h_c: 0.0                      # solar_switch: switch elevation in [-18.0, 10.0] deg (default 0.0; -6/-12 for polar twilight)
+    # write_phase: false          # solar_switch only: write uint8 dvm_phase per record (0 night, 1 day; restart=False)
+    # band: [50.0, 80.0]          # fixed_band only (no dt_switch, no h_c)
+    # i_pref: 5.0e-3              # isolume: > 0, same units as light.i_zen (solar) or light.units (swr/par0)
+    # light: {source: solar, i_zen: 1.0, i_s: 1.0e-6}                    # isolume: solar | swr {stream, units: W m-2, f_par} | par0 {stream, units}
+    # attenuation: {kind: constant, k_c: 0.04}                            # isolume: constant {k_c in [0.02, 2.0]} | chl {stream, k_w, a_chl}
+    # deadband: 0.0               # isolume: >= 0 m
+    # z_min: 0.0                  # isolume: >= 0 m
+    # z_max: null                 # isolume: null (local bed) or >= z_min m
+    dt_switch: 600.0              # solar_switch and isolume only: >= 1.0 s (default 600.0)
+  # sea_ice:                      # mode: pure (2-D) or two_state (2-D / 3-D z-level, fesom2 or healpix dual)
+  #   mode: pure                  # pure (default) | two_state
+  #   conc_var: a_ice             # mode: pure: concentration variable (e.g. a_ice, avg_siconc)
+  #   conc_units: "1"             # mode: pure: "1" | "%", only where the files hold no ice at all (ice stream: conc: {name: a_ice, units: "1"})
+  #   conc_floor: 0.01            # stencil mask floor (fraction of 1)
+  #   conc_min: 0.15              # mode: pure: ice-end threshold (fraction of 1)
+  #   min_ice_free_steps: 1       # mode: pure: consecutive ice-free step ends to retire
+  #   # stream: ice               # mode: two_state: data.aux_streams name (roles u, v, conc[, thickness|volume])
+  #   # A_in: 0.40                # mode: two_state: enter ice at A >= A_in (fraction)
+  #   # A_out: 0.15               # mode: two_state: release to water at A < A_out (<= A_in)
+  #   # n_in: 1                   # mode: two_state: consecutive step ends at A >= A_in before entry
+  #   # N_out: 1                  # mode: two_state: consecutive step ends at A < A_out before release
+  #   # N_res_water: 1            # mode: two_state: minimum steps in water before entry
+  #   # N_res_ice: 1              # mode: two_state: minimum steps in ice before release
+  #   # z_entrain: null           # mode: two_state (3-D): deepest entry depth (null = first layer interface)
+  #   # H_entrain: null           # mode: two_state: maximum bed depth for entry
+  #   # z_release: 0.0            # mode: two_state (3-D): release depth in m (<= z_entrain)
+  #   # initial_state: water      # mode: two_state: water | ice
+  #   landfast: false             # optional: true enables u_fast, A_fast, n_fast, release_steps, landfast_gate, depth_max
+  #   year_class: false           # mode: pure (forward only): count 15 Sep / 15 Mar minima survived
+  #   # counts: false             # mode: two_state: write switch count summaries + leg summary
+  #   # diagnostics: false        # both modes: write ice_time_in, ice_conc_min (+ thickness summaries if configured)
+  #   # thickness_source: null    # mode: two_state with diagnostics: thickness | volume (pure uses thickness_var | volume_var)
+  #   # backward: refuse          # mode: two_state: refuse | symmetric
+  # windage:                      # 2-D or 3-D z-level (fesom2 or healpix dual; needs data.aux_streams)
+  #   stream: atmos               # required: data.aux_streams entry with roles u10, v10 (m s-1)
+  #   wind_factor: 0.03           # required: fraction in [0, 0.1] (0.03 = 3 %), or {source: seed_column, column: 7}
+  #   depth: 0.1                  # 3-D taper depth in (0, 10] m, or surface_only (2-D always w = 1)
+  #   relative_wind: false        # true subtracts stage physical ocean velocity
+  #   stokes_attribution: fitted_without_stokes   # required with stokes (source: waves); refused without stokes
+  #   max_forcing_interval_h: 6.0 # longest accepted wind record interval, hours
+  # stokes:                       # 2-D or 3-D z-level (fesom2 or healpix dual; needs data.aux_streams)
+  #   source: waves               # waves (default) | wind_fraction (2-D only, refused with windage)
+  #   stream: waves               # required: roles ust0, vst0 (+ hs, tm01/tm02/tp in 3-D) or u10, v10 (wind_fraction)
+  #   profile: phillips           # phillips | exponential | monochromatic (waves)
+  #   transport_factor: 0.86      # c_V in (0, 1] (waves)
+  #   period_kind: tm01           # tm01 | tm02 | tp (waves; names period role, not converted)
+  #   on_missing: zero            # zero (+0.0, counted in stokes_missing_steps) | fail (waves)
+  #   # wind_fraction: 0.015      # c_s in (0, 0.03] (required with source: wind_fraction)
+  #   max_forcing_interval_h: 6.0 # longest accepted wave/wind record interval, hours
+  # oil:                          # 2-D or 3-D z-level (fesom2 or healpix dual); surface release only (z = 0)
+  #   # record: path/to/oil_record.json   # adios_db JSON record (not bundled; replaces rho_kgm3, mu_pas, sigma_ow)
+  #   rho_kgm3: 880.0             # (600, 1100) kg m-3 (required without record)
+  #   mu_pas: 0.05                # > 0 Pa s (required without record)
+  #   sigma_ow: 0.022             # (0.001, 0.1) N m-1 (required without record)
+  #   temp_var: temp              # required: run's own temperature (K or degC units)
+  #   salt_var: salt              # required: run's own salinity
+  #   evaporation: fingas_log     # fingas_log | medslik | none
+  #   pct_d: 15.0                 # %, required for fingas_log without record; overrides record
+  #   f_max: 0.6                  # (0, 1], required unless evaporation: none
+  #   atmos_stream: atmos         # u10, v10 (m s-1)
+  #   waves_stream: waves         # hs (m), <period_kind> (s; default tp)
+  #   ice_stream: ice             # optional fesom2/healpix stream (conc, u, v) when ice_ramp: true
+  #   ice_ramp: false             # true enables per-stage alpha = clip((A - 0.3) / 0.5, 0, 1) on slicks
+  #   mass_max_kg: 2.0            # required with seed weight column; default particle_mass_kg (1.0)
+  #   dt_vert_s: 60.0             # droplet rise vertical sub-step, s
+  # bgc_traits:                   # 2-D or 3-D: super-individual weight bgc_n decaying by mortality
+  #   m0_median: 1.1574e-6        # s-1 (or m0, or rate_var / rate_stream with rate_units: s-1 | d-1)
+  #   m0_sigma_ln: 0.5            # paired with m0_median (optional seed)
+  #   q10: 2.0                    # optional Q10 scaling (default 1.0; refused != 1 in field mode)
+  #   t_ref: 10.0                 # degC (required when q10 != 1)
+  #   temp_var: temp              # variable of run's own output (K or degC), or temp_stream
+  #   n0: 1.0                     # start weight when seed file has no fifth column
+  #   retire_below: 1000.0        # optional RETIRED (MORTALITY) threshold (refused backward)
+  # biofouling:                   # 3-D z-level forward only; exclusive vertical writer (refused with buoyancy, dvm, regulated_sinking, oil)
+  #   r_pl: 1.0e-3                # required: m in [1.0e-7, 1.0e-3] (outer-step warning > 120 s for r_pl > 1e-4, 600 s for 1e-5..1e-4, 3600 s else)
+  #   rho_pl: 920.0               # required: kg m-3 in (0, 2000]
+  #   law: dietrich1982           # dietrich1982 | stokes | cheng2009
+  #   basis: carbon               # carbon | nitrogen
+  #   growth: npp                 # npp | none (collision only)
+  #   bgc_stream: bgc             # OR algae_vars: [DiaC], npp_vars: [NPPd3D] on primary (one name each)
+  #   npp_denom: true             # with bgc_stream and growth: npp (default false)
+  #   algae_units: mmol_m3        # mmol_m3 | mol_m3 (optional if units attribute is recognised)
+  #   npp_units: mmol_m3_d        # mmol_m3_d | mmol_m3_s | mol_m3_s | mol_m3_d | mgC_m3_d (carbon only)
+  #   temp_var: temp              # primary 3-D T (kelvin or Celsius units required; follows data.ts_convention)
+  #   salt_var: salt              # primary 3-D S
+  #   surface_outcome: clamp_alive  # required; only valid value
+  #   bed_outcome: to_settled     # required: clamp_alive | to_settled | to_retired
+  #   max_bgc_interval_s: 432000.0  # 5 d default (+60 s); raise for monthly BGC
+  # regulated_sinking:            # 3-D z-level forward only; exclusive vertical writer (refused with buoyancy, dvm, biofouling, oil)
+  #   law: relax                  # relax (k_n) | logistic (n_dep, tau_r, s_floor)
+  #   w_min: 0.0                  # m/d (negative rises)
+  #   w_max: 1.1                  # m/d (>= w_min)
+  #   tau: 25.0                   # h (> 0)
+  #   k_n: 1.95                   # mmol m-3 (relax only)
+  #   s0: 0.0                     # initial index in [0, 1]
+  #   din_var: DIN                # primary 3-D DIN, OR omit and set bgc_stream
+  #   surface_outcome: clamp_alive  # required; only valid value
+  #   bed_outcome: to_retired     # required: clamp_alive | to_settled | to_retired
+```
+
+- **Key rules (`buoyancy`):** `w_sink` is in m/s, **positive down** (negative values rise),
+  either assigned once at release (`w_sink:`) and kept fixed, or computed once
+  per step for `ALIVE` particles from the local seawater density and viscosity
+  using one of nine published drag laws (`law:`, `docs/buoyancy.md`). In both
+  modes `w_sink` is persisted in restarts as `restart_extra_w_sink` and written
+  as the `(trajectory, time)` variable `w_sink` wherever the record's position
+  is finite — float64, or float32 with `numerics.output_float32: true`; listed
+  under `output:        w_sink` in `kelp info` (a written module property may
+  not share a name with `mode.sample_vars`). Runs without `law` keep their exact
+  behaviour and records. Backward
+  runs (`mode.time_dir < 0`) require `clamp_alive` at both boundaries and no
+  `reentrain`; any absorbing outcome or status proposal is refused. Optional
+  `reentrain: {tau, depth: [d1, d2]}` (`reentrain: null` = off) requires
+  `surface_outcome: to_surfaced` and is refused with `law`: particles that were
+  `SURFACED` (`SURFACE_HIT`) at the step start re-enter `ALIVE` (`NONE`) with
+  probability `1 - exp(-|dt|/tau)` at a depth uniform in `[d1, d2]` clipped to
+  the end-of-step column (shallower than `d1` re-enters at the bed); keep `|dt|`
+  much smaller than `tau` so the `(1/2 + θ̄)·|dt|/tau` residence bias stays
+  small. With `law:` (`stokes`, `cheng1997`, `cheng2009`, `zhiyao2008`,
+  `dietrich1982`, `francalanci2021`, `maggi2013`, `waldschlager2019_symmetric`,
+  `waldschlager2019_original`), provide `particle.<p>` (`constant` or
+  `seed_column` `>= 7`) and either `temp_var` + `salt_var` (strict kelvin or
+  Celsius `units` on `temp_var`; primary passive samples refuse PCHIP and
+  HEALPix pixel geometry; writes 1-D `int32` trajectory counters
+  `buoyancy_invalid_ts_steps` and `buoyancy_layer_cross_steps` plus a leg
+  summary) or `fixed_water: {temp, salt}` (no counters); set `data.ts_convention`
+  (`eos80` or `teos10`; `teos10` enters the run and compatibility records);
+  settling laws require 3-D z-levels and refuse FESOM-C sigma. Vertical sub-step
+  control and the `A_z`
+  curvature guard live on the core keys `numerics.diffusion.az_dt_sub_max` and
+  `numerics.diffusion.az_guard_f` (not under `modules.buoyancy`; `dt_vert` and
+  `guard.f` are refused); both also act in runs without modules, and an `A_z` field with a
+  mixed layer needs `az_dt_sub_max` at the usual `dt` (docs/diffusion.md §7). On FESOM-C sigma meshes (prescribed `w_sink` only)
+  use `az_const` (or no `A_z`), never `var_az`. Check `kelp info config.yaml`
+  before launching to inspect `N_sub`, layer-crossing guard warnings (including
+  fast-particle counts for non-constant `w_sink` sources) or the settling-law
+  note line, and any `|w_sink| > 0.1 m/s` or `francalanci2021` `CSF < 0.068`
+  warning on stderr. Full schema and refusals: `docs/buoyancy.md` and
+  `docs/configuration.md` §8.1.
+- **Key rules (`dvm`):** forward only (`mode.time_dir < 0` refused); keys of
+  another rule are refused (e.g. `dt_switch` under `fixed_band`); `w_down` and
+  `w_up` must lie in `[1.0e-5, 0.3]` m/s (at least one required). `solar_switch`
+  and `isolume` compute clear-sky solar elevation at the particle's geographic
+  `(lon_geo, lat_geo)` (un-rotated from `mesh.rotation`) and sub-step solar
+  time `n_j2000`, so they require a forcing time axis with a calendar epoch
+  (`seconds since ...`) in a supported calendar (`standard`/`gregorian`/
+  `proleptic_gregorian`, `noleap`/`365_day`, `360_day`/`all_leap`/`366_day`;
+  `julian`, `none`, or epochless axes are refused unless `rule: fixed_band`).
+  Field light sources (`light.source: swr` in `W m-2` with optional `f_par` in
+  `[0.4, 0.5]`, or `par0` in `W m-2` / `umol m-2 s-1`, top level of 3-D fields)
+  and chlorophyll attenuation (`attenuation.kind: chl`, `mg m-3`, 2-D or 3-D)
+  read auxiliary streams declared under `data.aux_streams` (`docs/aux_streams.md`,
+  `examples/config_dvm_field_light.yaml`): KELP converts no units, requires
+  light stream cadence `<= 3 h` (warns `> 1 h`), holds field cues over the
+  outer step (emitting an outer-step `dt_switch` warning when `|dt| > dt_switch`
+  instead of a sub-step guard), and checks calendar epochs through the streams
+  rather than solar calendar mapping. Preflight automatically raises `N_sub`
+  via `"set"` guards (`0.5 * dz_min / max(w_down, w_up)` over the whole wet
+  column so shards get equal `N_sub`; on sigma meshes `dz_min` is the smallest
+  `|Δσ|` times the median wet depth, so columns much shallower than the median
+  can cross more than half a sigma layer per sub-step; plus `dt_switch` for
+  solar rules) even
+  with `A_z` off, and emits an outer-step warning when `max(w_down, w_up) *
+  |dt| > 0.5 * dz_min`. Stateless except for optional `write_phase: true`
+  (`solar_switch` only: writes `dvm_phase`, `uint8`, 1 B per particle-record,
+  `restart=False` so omitted from restarts, unaffected by `output_float32`).
+  When paired with
+  `buoyancy`, the two speeds sum in each sub-step (`buoyancy`'s boundary
+  outcomes still fire on clipped bands if `w_sink` pushes into the boundary;
+  use `clamp_alive` if resting swimmers should remain `ALIVE`). Check `kelp
+  info config.yaml` for `N_sub`, `Solar time:`, and outer-step warnings. Full
+  schema and refusals: `docs/configuration.md` §8.2.
+- **Key rules (`sea_ice`):** supports two modes (`mode: pure`, default, and
+  `mode: two_state`) on `fesom2` or `healpix` (`mesh.healpix_geometry: dual`)
+  with `euler`/`rk2`/`rk4`, `temporal_reconstruction: linear`, `time.on_exhausted:
+  stop`, and a calendar epoch on the time axis.
+  - *`mode: pure`* is 2-D only (`mode.Fdrift3D: false`, horizontal diffusion off,
+    `numerics.uv_interp: barycentric`, `elem_search: local`, `mode.sigma_layer`
+    null or `0`, explicit `mode.var_u`/`var_v`, declared clock, and on HEALPix
+    `mesh.wet_mask_vars: [uo, vo]` pointing `mesh.meshpath` at an ocean store).
+    Optional `diagnostics: true` adds `ice_time_in`, `ice_conc_min`,
+    `ice_conc_release`, and with `thickness_var` or `volume_var`
+    `ice_thick_max`, `ice_thick_release`, and `ice_thick_end`.
+  - *`mode: two_state`* runs in 2-D or 3-D z-level (`mode.uv_vertical: layer`)
+    with ocean velocity as primary forcing and a `data.aux_streams` FESOM2 or
+    HEALPix ice stream (`u`, `v`, `conc`, and optional `thickness` or
+    `volume`; `cf_latlon` streams are refused). Horizontal diffusion may be off
+    or `uniform` with `split`, in 2-D RK2/RK4 runs also `em`/`m1` with `split_rk`
+    (suppressed while locked via `kh_scale = 0`, `combined`
+    refused); `windage` and `stokes` are allowed (discarded while locked);
+    `buoyancy` and `dvm` are allowed in 3-D z-level runs (skipped while locked
+    in ice; in water they act from `min(z_release, z_bot)`; `buoyancy`
+    `reentrain` owns `SURFACE_HIT` only). Backward runs require
+    `backward: symmetric`. Particles switch between `ALIVE` (water) and
+    `SURFACED` with `StatusReason.FROZEN_IN` (11; ice), skipping 3-D vertical
+    motion and coastal beaching criteria while locked (in 3-D, only particles at
+    or above `z_entrain`, defaulting to the first layer interface, can enter).
+    Optional `counts: true` writes switch-count summaries and a leg summary;
+    `diagnostics: true` (with optional `thickness_source: thickness | volume`,
+    converting volume via `m / max(A, 0.001)`) writes `ice_time_in`,
+    `ice_conc_min`, and `ice_thick_max` with `-1.0` sentinels.
+  - In both modes, every concentration threshold (`conc_floor`, `conc_min`,
+    `A_in`, `A_out`, `A_fast`) is a fraction of 1 (preflight
+    decides fraction vs percent from the values), regular daily or finer ice
+    cadence (`<= 1 d + 60 s`) is required, optional `landfast: true` enables
+    `u_fast`/`A_fast`/`n_fast`/`release_steps`/`landfast_gate`/`depth_max`, and
+    1-D `(trajectory,)` summaries are written in their own dtypes (unaffected by
+    `output_float32`). Templates: `examples/config_sea_ice_fesom2.yaml`,
+    `examples/config_sea_ice_healpix.yaml`, and
+    `examples/config_sea_ice_two_state.yaml`. Full guide: `docs/sea_ice.md`,
+    `docs/configuration.md` §8.3.
+- **Key rules (`windage` and `stokes`):** 2-D or 3-D z-level (`mode.uv_vertical:
+  layer`) on `fesom2` or `healpix` (`dual`), `euler`/`rk2`/`rk4`, linear time
+  reconstruction, diffusion off or `uniform` with `split` (2-D RK2/RK4: also
+  `em`/`m1` with `split_rk`), any `mesh.rotation`,
+  forward or backward (`time.on_exhausted: stop`; refused on `fesomc`,
+  `fesom14`, `nemo`, HEALPix `pixel`, `rk45`, `pchip`, `combined`, with
+  `modules.sea_ice` in `mode: pure` — allowed with `mode: two_state`, where
+  locked particles discard the terms — with horizontal-velocity statistics
+  items, and in 2-D with `mode.sigma_layer` not null/0 or `mode.sigma_mean:
+  true`). Both read
+  `data.aux_streams` (`cf_latlon`, `fesom2`, or `healpix` on the run's own
+  `nside`; foreign-`nside` HEALPix wind is remapped to `cf_latlon` first) with
+  strict units (`m s-1`, `m`, `s`) and default `max_forcing_interval_h: 6`
+  (raise to `24` for daily forcing). `windage.wind_factor` is a **fraction**
+  in `[0, 0.1]` (not percent) or `{source: seed_column, column: k}` (`k >= 7`,
+  not written to trajectory output); pairing `windage` with `stokes` (`waves`)
+  requires `windage.stokes_attribution` (`fitted_with_stokes`,
+  `fitted_without_stokes`, or `unknown`), and pairing `windage` with
+  `stokes` (`source: wind_fraction`) is refused. In 3-D the wind acts only in the
+  top `depth` metres and lifts nothing: a floating object with seeds deeper, or
+  with vertical diffusion, also needs `buoyancy` (`w_sink` below 0, e.g. -0.004,
+  `surface_outcome: to_surfaced`), else the run warns. In 2-D, `stokes` (`waves`)
+  requests only `ust0`/`vst0` (no `hs` or period needed); in 3-D, `hs` and
+  `<period_kind>` (`tm01` default; `tm02`/`tp` recorded without conversion)
+  are required. Default `on_missing: zero` sets missing `ust0`/`vst0` (coastal
+  band or ice mask) to `+0.0` and writes the 1-D `(trajectory,)` `int32`
+  summary `stokes_missing_steps` (unaffected by `output_float32`). Template:
+  `examples/config_surface_drift.yaml`. Full guide: `docs/surface_drift.md`,
+  `docs/configuration.md` §8.4–§8.5.
+- **Key rules (`bgc_traits`):** 2-D or 3-D on the default module capability row
+  (`fesom2`, `fesom14`, `healpix` dual, 2-D `nemo` T-point; refused on FESOM-C
+  sigma, 3-D NEMO C-grid, and `rk45`; primary scalar sampling also refused with
+  `pchip`, NEMO C-grid, and HEALPix pixel). Give **exactly one** mortality
+  source: constant `m0 >= 0` (`s-1`), drawn `m0_median > 0` + `m0_sigma_ln >= 0`
+  (optional `seed` in `[0, 2**64)`), or field `rate_var` (primary) /
+  `rate_stream` (auxiliary role `rate`, no `rate_var`) with required
+  `rate_units: s-1 | d-1` (refuses `q10 != 1`). Optional Q10 scaling (`q10 > 0`,
+  `t_ref` in °C, primary `temp_var` or aux `temp_stream`) requires a kelvin or
+  Celsius `units` attribute on temperature. `bgc_n` starts on every slot from
+  the optional fifth seed column (`> 0` on every row or none; mixed rows
+  refused) else `n0 > 0`; only `ALIVE` particles decay; `retire_below > 0`
+  proposes `RETIRED`/`MORTALITY` (refused backward, while without it backward
+  freezes weights); missing temperature or missing/negative rate gives `m = 0`
+  and increments `bgc_invalid_rate_steps`. Pairs with dynamic
+  `statistics.weights: {property: bgc_n, quantum, max, units}`. Template:
+  `examples/config_bgc_traits.yaml`. Full guide: `docs/bgc_traits.md`,
+  `docs/configuration.md` §8.6.
+- **Key rules (`oil`):** 2-D or 3-D z-level (`mode.uv_vertical: layer`) on
+  `fesom2` or `healpix` (`dual`), `euler`/`rk2`/`rk4`, linear time
+  reconstruction, diffusion off or `split`/`split_rk` (`combined` refused),
+  `time.on_exhausted: stop` when the run reads an auxiliary stream. Refused on `fesomc`, `fesom14`, `nemo`, HEALPix
+  `pixel`, `rk45`, and `pchip`, and in 2-D with `vertical: true`, `sigma_layer`
+  not null/0, or `sigma_mean: true`. Every seed row must have depth `0`;
+  `vertical: true` needs `z_levels[0] == 0`; beaching with `enabled: true`
+  requires `resuspension: never`; backward runs require `vertical: false`
+  (weathering frozen). Provide either `rho_kgm3`/`mu_pas`/`sigma_ow` or an
+  `adios_db`-schema JSON `record:` file (not bundled; user downloads from the
+  NOAA ADIOS Oil Database and checks its licence; relative paths resolve
+  against the config folder). Always set `temp_var` (kelvin/Celsius `units`
+  required) and `salt_var`, plus `f_max` unless `evaporation: none`. Default
+  `windage` is `0.02` with `stokes` (`source: waves`), `0.03` without; an
+  explicit `windage` beside `stokes` requires `stokes_attribution`. Refused
+  with `buoyancy`, `dvm`, `windage`, `sea_ice`, `biofouling`,
+  `regulated_sinking`, and `stokes` (`source: wind_fraction`). With `statistics.weights.property: oil_mass`, `quantum` and
+  `max` must equal `oil`'s effective `mass_quantum_kg` and `mass_max_kg`
+  (`kelp info` prints both) and `units` must be `kg`. For 3-D entrainment, keep
+  `numerics.dt <= 0.3 * tau` at peak winds (about 5 % too much evaporation; at
+  `dt = tau` 16 %); a short test run prints the smallest `tau` at its end and
+  warns with the step to take. Template: `examples/config_oil_3d.yaml`. Full guide:
+  `docs/oil.md`, `docs/configuration.md` §8.7.
+- **Key rules (`biofouling` and `regulated_sinking`):** 3-D z-level **forward
+  only** (`fesom2`, `fesom14`, `healpix` `dual`; refused in 2-D, on FESOM-C
+  sigma, on HEALPix `pixel`, with `rk45`, on NEMO C-grid 3-D, and backward).
+  Both are exclusive vertical writers (refused with `buoyancy`, `dvm`, `oil`,
+  and each other; allowed with `bgc_traits`, `windage`, `stokes`). Both
+  require `surface_outcome: clamp_alive` (`to_surfaced` is refused), require
+  every field to have a vertical dimension (`cf_latlon` and 2-D fields are
+  refused), and enforce `max_bgc_interval_s: 432000.0` (5 d + 60 s tolerance)
+  on unshifted source timestamps (raise explicitly for monthly BGC).
+  - *`biofouling`* reads primary `temp_var`/`salt_var` (refuses `pchip`;
+    requires kelvin/Celsius `units` on `temp_var`; declares
+    `reads_ts_convention() = True`), reads algae/NPP from primary (one
+    variable per key) or `bgc_stream` (lists allowed, members must agree in
+    units unless the stream sets `units:`; one variable may serve both `algae`
+    and `npp_denom`), warns when `|numerics.dt|` exceeds `120 s`
+    (`r_pl > 1e-4 m`), `600 s` (`1e-5 < r_pl <= 1e-4 m`), or `3600 s`
+    (`r_pl <= 1e-5 m`), and writes `bf_a`, `bf_r_tot`, `bf_rho_tot`, `bf_w`
+    plus 1-D `int32` counters `bf_invalid_ts_steps`, `bf_invalid_bgc_steps`,
+    `bf_layer_cross_steps`. Template: `examples/config_biofouling.yaml`.
+  - *`regulated_sinking`* reads 3-D DIN from primary `din_var` (refuses
+    `pchip`) or `bgc_stream` (refuses `on_exhausted: cycle`), refuses keys of
+    the other law (`relax` vs `logistic`), takes speeds in `m d-1` and
+    timescales in `h`, emits layer-crossing guards from
+    `max(|w_min|, |w_max|)`, and writes `rs_s`, `rs_w` plus 1-D `int32`
+    counters `rs_invalid_din_steps`, `rs_layer_cross_steps`.
+  Full guides: `docs/biofouling.md`, `docs/regulated_sinking.md`,
+  `docs/configuration.md` §8.8–§8.9.
+
 ## Beaching on a coastal mesh
 
 Counting strandings (which criterion can fire on this mesh, the default block, coast versus open sea) and the
@@ -402,9 +780,13 @@ Counting strandings (which criterion can fire on this mesh, the default block, c
    `gb = c.time.n_steps / c.numerics.output_freq * n_seeds * c.time.n_pulses * 66 / 1e9;
    assert gb < QUOTA_GB, f"{gb:.0f} GB of trajectory output vs quota {QUOTA_GB} GB — raise output_freq only if the brief leaves the cadence free, else ask the owner"`
    (`c.time.n_pulses` is the number of dates under `time.release_dates`, and expired
-   particles keep their output rows, so the formula holds with both keys; with
+   particles keep their output rows, so the formula holds with both keys; add 8 B per
+   record and particle for each written float module property such as `w_sink` from
+   `modules.buoyancy` — or 4 B with `numerics.output_float32: true` — and the dtype
+   size for each written record-scope integer property such as `dvm_phase` (`uint8`,
+   1 B, unaffected by `output_float32`); with
    `numerics.output_float32: true` subtract 4 B per float record variable — `lon`, `lat`,
-   `z`, `vel_u`, `vel_v`, `vel_w` and every sampled field — from the 66 B, and say so).
+   `z`, `vel_u`, `vel_v`, `vel_w`, every sampled field and every written float module property — from the float64 total, and say so).
    With `time.max_age_days`, assert the whole-step rule in `validate.py`
    (`from kelp.core.release import resolve_max_age_steps;
    N = resolve_max_age_steps(c.time.max_age_days, c.numerics.dt)`, which raises off
@@ -436,8 +818,10 @@ Counting strandings (which criterion can fire on this mesh, the default block, c
 
 ## Review checklist (when checking an existing config)
 
-- Every key spelled exactly as in `docs/configuration.md`? (silent-drop risk; the
-  `statistics:` section refuses unknown keys instead)
+- Every key spelled exactly as in `docs/configuration.md`? In the five core sections and at
+  the top level an unknown key has no effect and `kelp info` / `load_config` list it in one
+  warning with the likely name (keys of your own start with `x-`); `statistics:` and
+  `modules:` refuse unknown keys instead
 - All five sections present, empty ones as `{}`?
 - Files pinned explicitly, or is directory discovery intentional and the
   directory clean?
@@ -451,7 +835,7 @@ Counting strandings (which criterion can fire on this mesh, the default block, c
   comment (`auto` falls back to the family default when the file has no
   `positive` attribute, and that fallback is not a decision; `down` for
   `utils/reconstruct_w.py` output written before 2026-09-23), `max_levels` ≥ 2?
-- With `statistics.derived`: `data.ts_convention` set from the model run's
+- With `statistics.derived`, `modules.buoyancy` (`law` set), or `modules.biofouling`: `data.ts_convention` set from the model run's
   namelist (`eos80` for FESOM2, FESOM 1.4, FESOM-C, NEMO with `ln_eos80`;
   `teos10` for NEMO with `ln_teos10`)?
 - Cross-key constraints from step 4 above?

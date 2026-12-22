@@ -218,8 +218,8 @@ $$ f(\text{particle}) = a_0 . $$
 The normal equations form a symmetric `3×3` system accumulated in a single pass
 over the ring; it is solved by **Sarrus' rule** for the determinant and
 **Cramer's rule** for `a_0` (the off-diagonal cofactors are computed but only the
-first row is needed for the value). A near-singular matrix returns
-`ok = False` via a **two-stage guard** (2026-08): `|det| < 1e-30` for the
+first row is needed for the value). A singular matrix gives no fit, by a
+**two-stage guard** (2026-08): `|det| < 1e-30` for the
 exact-zero case OR the scale-relative test
 `|det| < 1e-12 · |a11·a22·a33|` — the Gram entries are metric (metres²),
 so a rank-deficient stencil's pure-roundoff determinant is ~1e6…1e24 and
@@ -228,9 +228,19 @@ noise; measured 8 m/s out of a 0.5 m/s constant field at corners with
 two incident elements). Well-posed stencils keep
 `det/(a11·a22·a33) ≳ 1e-3`; rank-deficient ones sit at machine epsilon.
 The same guard protects the tinterp/PCHIP/edge twins, the W plane fits
-(z-level and sigma) and the Kh plane fits;
-and the integrator marks that particle `INTERPOLATION_FAILED` and reverts its
-position.
+(z-level and sigma) and the Kh plane fits.
+
+**Where there is no fit** — a coast node with one or two elements, or with
+element centres on one line — the value is that of the element that contains
+the particle,
+
+$$ f(\text{particle}) = f_{e(\text{particle})} , $$
+
+in the particle's layer, formed in time like the elements of the fit. The
+element is searched in this case only. If no element contains the point (a
+stage of the integrator beyond the coast), the integrator marks the particle
+`INTERPOLATION_FAILED` and reverts its position. The numbers beside a coast, for
+all methods: `velocity_interpolation.md` §2.
 
 Centring the coordinates on the particle is what makes the determinant
 well-conditioned: a legacy absolute-coordinate variant of the same fit (kept
@@ -254,7 +264,8 @@ raw arithmetic placed stencil elements ~360° away and corrupted the fit
 PCHIP twins; the legacy `_interp_leastsq_core_fortran` comparison kernel is
 deliberately left untouched.
 
-**Code:** `numerics.interpolate._interp_leastsq_core` (steady), and the
+**Code:** `numerics.interpolate._interp_leastsq_core` (steady: the fit
+`_leastsq_plane`, then the containing element), and the
 time-aware variant `numerics.interpolate._interp_leastsq_core_tinterp` which
 blends two snapshots inline per element
 (`u_e = (1−α)·u_a + α·u_b`) before accumulating the normal equations. The
@@ -321,8 +332,9 @@ stencil — changes.
 **Edge behaviour (stricter than leastsq).** Barycentric **requires** containment:
 a particle with no containing element in the 1-ring (2-ring) returns `ok = False`
 and the integrator reverts it to `OUTSIDE` with `INTERPOLATION_FAILED`.
-`leastsq` needs only a nearest node, so it can succeed for a
-particle lying slightly **outside** the mesh.
+`leastsq` needs only a nearest node with a plane around it, so it can succeed for a
+particle lying slightly **outside** the mesh; where no plane can be fitted it needs
+the containing element too.
 
 **Performance.** Barycentric is a non-default method and mostly runs on the
 **unfused** integrator paths (like the non-default `W` methods); the fused
@@ -642,7 +654,9 @@ it returns `ok = False`. Otherwise it evaluates a **least-squares plane fit on t
 (`_kh_lsq_node_planar`), element-layout fits over the surrounding element centres
 (`_kh_lsq_elem_planar`), the same stencil `u, v` use. **The element layout is not
 a barycentric path** — both layouts are LSQ. The interpolated value is the
-centred-coordinate constant term `a_0`.
+centred-coordinate constant term `a_0`. On elements, at a coast node with one or
+two elements, where no plane can be fitted, the value is that of the containing
+element, as for `u, v` (§1).
 
 **Gradient.** `_kh_gradient_at_xy` uses **central differences** at `±dres_m`
 (metres, converted to `Δlon = dres_m / z0`, `Δlat = dres_m / SLM`):
@@ -655,8 +669,16 @@ with a documented per-axis fallback chain:
 2. exactly one offset in-domain → a one-sided difference against the centre value;
 3. neither offset in-domain → the **analytic LSQ-plane gradient** at the centre
    (`a_1`, `a_2` from the same fit, always available for an in-domain particle);
-4. the centre fit itself fails → return `ok = False`, so the integrator reverts
+4. the centre has no value → return `ok = False`, so the integrator reverts
    the step and marks the particle `OUTSIDE`.
+
+On elements, at a centre without a fit, the same differences are taken of the
+`Kh` that is used there: the containing element's value at the centre, and at the
+offsets the fit or, where there is none, their containing element's value; with
+neither offset in the domain the gradient is 0. The drift then belongs to the `Kh`
+that sets the kick. Zero drift instead would gather particles where `Kh` falls
+toward the coast. At a centre with a fit an offset without one counts as out of
+the domain.
 
 `dres_m` defaults to the median element edge length clipped to `[100 m, 50 km]`.
 

@@ -148,6 +148,9 @@ def test_compat_record_unchanged(tmp_path):
         d.pop("prefetch_background", None)     # a later operational key, skipped too
         d.pop("output_float32", None)          # a later output key, skipped too
         d.pop("ts_convention", None)           # a later key: never in the run section (statistics only)
+        if name == "numerics":                 # later keys: only with an active vertical column step
+            d["diffusion"].pop("az_dt_sub_max", None)
+            d["diffusion"].pop("az_guard_f", None)
         for key in _COMPAT_DROP_IF_NONE.get(name, ()):
             if d.get(key) is None:
                 d.pop(key, None)
@@ -337,7 +340,7 @@ def _write_restart(path, *, step_i=7, file_idx=2, valid=1, record="{\"run\":1}",
         ds.createVariable("restart_lon", "f8", ("trajectory",))[:] = [1.0, 2.0]
         for name, val in (("restart_step_i", step_i), ("restart_file_idx", file_idx),
                           ("restart_valid", valid)):
-            ds.createVariable(name, "i4")[0] = val
+            ds.createVariable(name, "i4")[...] = val
         if record is not None:
             ds.setncattr("restart_run_record", record)
         if n_records is not None:

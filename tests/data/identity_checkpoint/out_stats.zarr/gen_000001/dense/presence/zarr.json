@@ -1,0 +1,11 @@
+{
+  "attributes": {
+    "status": "alive",
+    "every_steps": 1,
+    "min_follow_up_days": null,
+    "last_counted_g": null,
+    "measure": "particle-steps"
+  },
+  "zarr_format": 3,
+  "node_type": "group"
+}

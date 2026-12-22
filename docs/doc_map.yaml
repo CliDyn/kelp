@@ -5,17 +5,110 @@ architecture:
   - src/kelp/core/mesh.py:Mesh
   - src/kelp/core/io.py:VelocityField
   - src/kelp/core/particles.py:ParticleState
+  - src/kelp/engine/capabilities.py:render_markdown
+  - src/kelp/engine/column.py:UpdateStep
+  - src/kelp/engine/column.py:LockStep
+  - src/kelp/engine/column.py:ResolveStep
+  - src/kelp/backends/numba/rk_driver.py:generic_step
   doc: docs/architecture.md
-  verified_at: 380b19c
+  verified_at: f1238c6
+aux_streams:
+  code:
+  - src/kelp/core/config.py:AuxStreamConfig
+  - src/kelp/core/config.py:parse_aux_streams
+  - src/kelp/core/config.py:refuse_unread_streams
+  - src/kelp/readers/streams.py:combine_source_variables
+  - src/kelp/readers/cf_latlon.py:CfLatLonReader
+  - src/kelp/numerics/stream_sampling.py:latlon_locate
+  - src/kelp/numerics/stream_sampling.py:latlon_value
+  - src/kelp/numerics/stream_sampling.py:sample_latlon
+  - src/kelp/numerics/stream_sampling.py:sample_latlon_vector
+  - src/kelp/numerics/stream_sampling.py:rotate_record_vectors
+  - src/kelp/engine/streams.py:resolve_streams
+  - src/kelp/engine/streams.py:place_stream
+  - src/kelp/engine/streams.py:stream_records
+  - src/kelp/engine/streams.py:check_coverage
+  - src/kelp/engine/streams.py:check_mean_stamps
+  - src/kelp/engine/streams.py:check_cadence
+  - src/kelp/engine/streams.py:records_bound
+  - src/kelp/engine/streams.py:stream_attributes
+  - src/kelp/engine/streams.py:info_lines
+  - src/kelp/engine/units.py:check_units
+  - src/kelp/engine/velocity_terms.py:VelocityTerms
+  - src/kelp/engine/velocity_terms.py:stage_terms
+  - src/kelp/backends/numba/rk_driver.py:generic_step
+  doc: docs/aux_streams.md
+  verified_at: 2215c0a
 beaching:
   code:
+  - src/kelp/numerics/beaching.py:coastal_set
   - src/kelp/numerics/beaching.py:evaluate_beaching
+  - src/kelp/numerics/beaching.py:_bernoulli_draws
   - src/kelp/numerics/beaching.py:BeachRunConfig
   - src/kelp/numerics/beaching.py:_u01
   - src/kelp/tracking.py:_apply_beaching_hook
   - src/kelp/core/mesh.py:build_boundary_info
   doc: docs/beaching.md
-  verified_at: 380b19c
+  verified_at: f1238c6
+bgc_traits:
+  code:
+  - src/kelp/modules/bgc_traits.py:BgcTraits
+  - src/kelp/modules/bgc_traits.py:bgc_draw_m0
+  - src/kelp/modules/bgc_traits.py:bgc_decay_plain
+  - src/kelp/modules/bgc_traits.py:bgc_decay_q10
+  - src/kelp/modules/bgc_traits.py:bgc_decay_field
+  - src/kelp/modules/bgc_traits.py:bgc_retire
+  - src/kelp/numerics/stream_sampling.py:sample_primary
+  - src/kelp/engine/preflight.py:primary_units
+  - src/kelp/core/properties.py:PropertySpec
+  - src/kelp/core/release.py:read_seed_weights_optional
+  doc: docs/bgc_traits.md
+  verified_at: f1238c6
+biofouling:
+  code:
+  - src/kelp/modules/biofouling.py:Biofouling
+  - src/kelp/modules/biofouling.py:biofilm_geometry
+  - src/kelp/modules/biofouling.py:encounter_kernel
+  - src/kelp/modules/biofouling.py:loss_rate
+  - src/kelp/modules/biofouling.py:phi1
+  - src/kelp/modules/biofouling.py:biofilm_substep
+  - src/kelp/modules/biofouling.py:bf_dietrich1982_none
+  - src/kelp/modules/biofouling.py:bf_dietrich1982_npp
+  - src/kelp/modules/biofouling.py:bf_dietrich1982_npp_denom
+  - src/kelp/modules/biofouling.py:bf_stokes_none
+  - src/kelp/modules/biofouling.py:bf_stokes_npp
+  - src/kelp/modules/biofouling.py:bf_stokes_npp_denom
+  - src/kelp/modules/biofouling.py:bf_cheng2009_none
+  - src/kelp/modules/biofouling.py:bf_cheng2009_npp
+  - src/kelp/modules/biofouling.py:bf_cheng2009_npp_denom
+  - src/kelp/modules/biofouling.py:bf_w_term
+  - src/kelp/engine/primary_cadence.py:check_primary_cadence
+  - src/kelp/engine/preflight.py:primary_depths
+  doc: docs/biofouling.md
+  verified_at: f1238c6
+buoyancy:
+  code:
+  - src/kelp/modules/buoyancy.py:Buoyancy
+  - src/kelp/modules/buoyancy.py:SettlingLaw
+  - src/kelp/modules/buoyancy.py:w_term
+  - src/kelp/modules/buoyancy.py:reentrain
+  - src/kelp/modules/buoyancy.py:settle_stokes
+  - src/kelp/modules/buoyancy.py:settle_stokes_fixed
+  - src/kelp/modules/buoyancy.py:settle_waldschlager2019_symmetric
+  - src/kelp/api/seawater.py:state
+  - src/kelp/api/seawater.py:temp_offset
+  - src/kelp/api/seawater.py:ts_valid
+  - src/kelp/api/seawater.py:w_stokes
+  - src/kelp/api/seawater.py:w_cheng1997
+  - src/kelp/api/seawater.py:w_cheng2009
+  - src/kelp/api/seawater.py:w_zhiyao2008
+  - src/kelp/api/seawater.py:w_dietrich1982
+  - src/kelp/api/seawater.py:w_francalanci2021
+  - src/kelp/api/seawater.py:w_maggi2013
+  - src/kelp/api/seawater.py:w_waldschlager2019_symmetric
+  - src/kelp/api/seawater.py:w_waldschlager2019_original
+  doc: docs/buoyancy.md
+  verified_at: f1238c6
 configuration:
   code:
   - src/kelp/core/config.py:load_config
@@ -30,8 +123,26 @@ configuration:
   - src/kelp/readers/__init__.py:exact_cycle
   - src/kelp/readers/nemo/reader.py:NemoReader
   - src/kelp/statistics/config.py:parse_statistics
+  - src/kelp/statistics/config.py:_count_status
+  - src/kelp/statistics/config.py:check_statuses
+  - src/kelp/statistics/config.py:check_weights_property
+  - src/kelp/statistics/config.py:lock_writer_of
+  - src/kelp/statistics/config.py:check_velocity_terms
+  - src/kelp/engine/registry.py:resolve_config
+  - src/kelp/modules/dvm.py:DielMigration
+  - src/kelp/modules/sea_ice.py:SeaIce
+  - src/kelp/modules/windage.py:Windage
+  - src/kelp/modules/stokes.py:Stokes
+  - src/kelp/modules/oil.py:Oil
+  - src/kelp/modules/oil_record.py:read_record
+  - src/kelp/modules/bgc_traits.py:BgcTraits
+  - src/kelp/modules/biofouling.py:Biofouling
+  - src/kelp/modules/regulated_sinking.py:RegulatedSinking
+  - src/kelp/engine/solar_time.py:days_since_j2000
+  - src/kelp/core/config.py:AuxStreamConfig
+  - src/kelp/core/config.py:parse_aux_streams
   doc: docs/configuration.md
-  verified_at: b9cbdac
+  verified_at: f1238c6
 coordinate_frame:
   code:
   - src/kelp/core/rotation.py:euler_matrix
@@ -43,7 +154,46 @@ coordinate_frame:
   - src/kelp/tracking.py:_validate_restart_frame
   - src/kelp/readers/healpix.py:_apply_rotation
   doc: docs/coordinate_frame.md
-  verified_at: bd7bbef
+  verified_at: f1238c6
+dev_backends:
+  code:
+  - src/kelp/api/ops.py:select
+  - src/kelp/api/ops.py:fori_loop
+  - src/kelp/api/ops.py:rint
+  - src/kelp/api/ops.py:rng_normal
+  - src/kelp/backends/numba/ops_numba.py:register_physics_modules
+  - src/kelp/backends/numba/ops_numba.py:forget_compiled_physics
+  - src/kelp/backends/numba/fingerprint.py:walk
+  - src/kelp/backends/numba/fingerprint.py:fingerprint
+  - src/kelp/backends/numba/driver_gen.py:bind_kernel
+  - src/kelp/backends/numba/driver_gen.py:render_sum_driver
+  - src/kelp/backends/numba/driver_gen.py:kernel_closure
+  - src/kelp/backends/numba/driver_gen.py:resolve_generated_dir
+  - src/kelp/backends/numba/driver_gen.py:generated_dir
+  - src/kelp/backends/numba/driver_gen.py:build
+  - src/kelp/backends/numba/driver_gen.py:clean_generated
+  - src/kelp/backends/numba/driver_gen.py:before_compile
+  - src/kelp/backends/numba/driver_gen.py:SumDriver
+  - src/kelp/backends/numba/hook_drivers.py:render_init_driver
+  - src/kelp/backends/numba/hook_drivers.py:render_column_driver
+  - src/kelp/backends/numba/hook_drivers.py:render_post_driver
+  - src/kelp/backends/numba/hook_drivers.py:InitDriver
+  - src/kelp/backends/numba/hook_drivers.py:ColumnDriver
+  - src/kelp/backends/numba/hook_drivers.py:PostDriver
+  - src/kelp/backends/numba/hook_drivers.py:render_update_driver
+  - src/kelp/backends/numba/hook_drivers.py:UpdateDriver
+  - src/kelp/backends/numba/hook_drivers.py:render_add_driver
+  - src/kelp/backends/numba/hook_drivers.py:AddDriver
+  - src/kelp/backends/numba/hook_drivers.py:render_lock_driver
+  - src/kelp/backends/numba/hook_drivers.py:LockDriver
+  - src/kelp/backends/numba/hook_drivers.py:render_field_lock_driver
+  - src/kelp/backends/numba/hook_drivers.py:FieldLockDriver
+  - src/kelp/backends/numba/hook_drivers.py:check_int64_flags
+  - src/kelp/backends/numba/hook_drivers.py:render_resolve_driver
+  - src/kelp/backends/numba/hook_drivers.py:ResolveDriver
+  - src/kelp/backends/numba/rk_driver.py:generic_step
+  doc: docs/dev/backends.md
+  verified_at: f1238c6
 dev_config:
   code:
   - src/kelp/core/config.py:load_config
@@ -54,18 +204,93 @@ dev_config:
   - src/kelp/core/mesh.py:find_nearest_nodes
   - src/kelp/core/shared_fields.py:SharedFieldCache
   doc: docs/dev/config.md
-  verified_at: bd7bbef
+  verified_at: f1238c6
 dev_core:
   code:
   - src/kelp/core/particles.py:ParticleState
+  - src/kelp/core/particles.py:in_set
+  - src/kelp/core/properties.py:PropertySpec
+  - src/kelp/core/properties.py:written_properties
   - src/kelp/core/release.py:build_release_state
+  - src/kelp/core/release.py:read_seed_weights_optional
   - src/kelp/core/release.py:expire_aged
   - src/kelp/core/particles_gen.py:generate_grid
   - src/kelp/core/io.py:VelocityField
   - src/kelp/core/io.py:LazyLerpField
   - src/kelp/core/rotation.py:euler_matrix
   doc: docs/dev/core.md
-  verified_at: 380b19c
+  verified_at: f1238c6
+dev_engine:
+  code:
+  - src/kelp/engine/status.py:resolve
+  - src/kelp/engine/status.py:declared_codes
+  - src/kelp/engine/registry.py:resolve_modules
+  - src/kelp/engine/registry.py:PrimaryField
+  - src/kelp/engine/registry.py:_apply_for_run
+  - src/kelp/engine/registry.py:resolve_module_paths
+  - src/kelp/engine/registry.py:column_active
+  - src/kelp/engine/registry.py:reads_ts_convention_config
+  - src/kelp/engine/resources.py:order_modules
+  - src/kelp/engine/capabilities.py:render_markdown
+  - src/kelp/engine/solar_time.py:days_since_j2000
+  - src/kelp/engine/solar_time.py:calendar_mapping
+  - src/kelp/engine/preflight.py:preflight_modules
+  - src/kelp/engine/preflight.py:build_context
+  - src/kelp/engine/preflight.py:primary_units
+  - src/kelp/engine/preflight.py:primary_depths
+  - src/kelp/engine/primary_cadence.py:check_primary_cadence
+  - src/kelp/engine/primary_cadence.py:primary_axis
+  - src/kelp/engine/column.py:InitStep
+  - src/kelp/engine/column.py:ColumnStep
+  - src/kelp/engine/column.py:PostStep
+  - src/kelp/engine/column.py:make_post_step
+  - src/kelp/engine/column.py:UpdateStep
+  - src/kelp/engine/column.py:make_update_step
+  - src/kelp/engine/column.py:LockStep
+  - src/kelp/engine/column.py:make_lock_step
+  - src/kelp/engine/column.py:FieldLock
+  - src/kelp/engine/column.py:make_field_lock
+  - src/kelp/engine/column.py:ResolveStep
+  - src/kelp/engine/column.py:make_resolve_step
+  - src/kelp/engine/column.py:build_drivers
+  - src/kelp/engine/column.py:make_add_drivers
+  - src/kelp/engine/primary_ice.py:stream_units
+  - src/kelp/engine/primary_ice.py:ice_stream_records
+  - src/kelp/engine/primary_ice.py:stream_ice_inputs
+  - src/kelp/engine/streams.py:resolve_streams
+  - src/kelp/engine/streams.py:place_stream
+  - src/kelp/engine/streams.py:check_cadence
+  - src/kelp/engine/streams.py:stream_attributes
+  - src/kelp/engine/units.py:check_units
+  - src/kelp/engine/velocity_terms.py:VelocityTerms
+  - src/kelp/engine/velocity_terms.py:stage_terms
+  - src/kelp/engine/velocity_terms.py:stage_field_lock
+  - src/kelp/api/module.py:Module
+  - src/kelp/api/specs.py:KernelSpec
+  - src/kelp/api/specs.py:RunShape
+  - src/kelp/api/preflight.py:Boundaries
+  - src/kelp/api/preflight.py:Preflight
+  - src/kelp/api/preflight.py:PreflightContext
+  - src/kelp/api/seawater.py:state
+  - src/kelp/api/seawater.py:temp_offset
+  - src/kelp/api/seawater.py:pot_enthalpy
+  - src/kelp/api/seawater.py:specvol_poly
+  - src/kelp/modules/buoyancy.py:Buoyancy
+  - src/kelp/modules/buoyancy.py:SettlingLaw
+  - src/kelp/modules/dvm.py:DielMigration
+  - src/kelp/modules/sea_ice.py:SeaIce
+  - src/kelp/modules/windage.py:Windage
+  - src/kelp/modules/stokes.py:Stokes
+  - src/kelp/modules/oil.py:Oil
+  - src/kelp/modules/oil_record.py:OilRecord
+  - src/kelp/modules/oil_record.py:read_record
+  - src/kelp/modules/oil_record.py:derive
+  - src/kelp/modules/bgc_traits.py:BgcTraits
+  - src/kelp/numerics/stream_sampling.py:sample_primary
+  - src/kelp/modules/biofouling.py:Biofouling
+  - src/kelp/modules/regulated_sinking.py:RegulatedSinking
+  doc: docs/dev/engine.md
+  verified_at: 2215c0a
 dev_integrators:
   code:
   - src/kelp/numerics/integrators.py:get_integrator
@@ -74,8 +299,16 @@ dev_integrators:
   - src/kelp/numerics/vertical_uv.py:check_depth_linear_record
   - src/kelp/numerics/integrators.py:_check_depth_linear_entry
   - src/kelp/numerics/nemo_cgrid.py:nemo_cgrid3d_step
+  - src/kelp/engine/column.py:ColumnStep
+  - src/kelp/engine/column.py:hand_over_kick
+  - src/kelp/numerics/ice_drift.py:ice_step_2d
+  - src/kelp/numerics/ice_drift.py:LockTerms
+  - src/kelp/numerics/ice_drift.py:lock_stage
+  - src/kelp/numerics/integrators.py:_run_generic
+  - src/kelp/numerics/integrators.py:_restore_locked_kick
+  - src/kelp/backends/numba/rk_driver.py:generic_step
   doc: docs/dev/integrators.md
-  verified_at: 81b3cfd
+  verified_at: f1238c6
 dev_mesh:
   code:
   - src/kelp/core/mesh.py:Mesh
@@ -85,7 +318,7 @@ dev_mesh:
   - src/kelp/core/mesh.py:find_containing_elements
   - src/kelp/core/geometry.py:wrap_lon
   doc: docs/dev/mesh.md
-  verified_at: 1cea96c
+  verified_at: f1238c6
 dev_numerics:
   code:
   - src/kelp/numerics/interpolate.py:interp_leastsq
@@ -94,9 +327,18 @@ dev_numerics:
   - src/kelp/numerics/vertical_sigma.py:sigma_column_height
   - src/kelp/w_reconstruct.py:reconstruct_w
   - src/kelp/numerics/diffusion.py:DiffusionStepArgs
+  - src/kelp/numerics/rng.py:comp_code
+  - src/kelp/numerics/beaching.py:coastal_set
   - src/kelp/numerics/beaching.py:evaluate_beaching
+  - src/kelp/numerics/beaching.py:_bernoulli_draws
   - src/kelp/numerics/sampling.py:sample_field
   - src/kelp/numerics/nemo_cgrid.py:sample_field_nemo_cgrid
+  - src/kelp/numerics/ice_drift.py:_masked_bary_elem
+  - src/kelp/numerics/ice_drift.py:ice_post_eval
+  - src/kelp/numerics/ice_drift.py:ice_post_eval_ext
+  - src/kelp/numerics/ice_drift.py:ice_post_eval_stream
+  - src/kelp/numerics/ice_drift.py:LockTerms
+  - src/kelp/numerics/ice_drift.py:lock_stage
   - src/kelp/numerics/vertical_uv.py:depth_points
   - src/kelp/numerics/vertical_uv.py:check_depth_linear_record
   - src/kelp/numerics/interpolate.py:_interp_barycentric_core_dl
@@ -104,11 +346,18 @@ dev_numerics:
   - src/kelp/numerics/interpolate.py:_interp_edge_leastsq_core_dl
   - src/kelp/numerics/interpolate.py:_interp_bary_elem_core_dl
   - src/kelp/numerics/vertical_uv.py:uv_wet
+  - src/kelp/numerics/stream_sampling.py:latlon_locate
+  - src/kelp/numerics/stream_sampling.py:latlon_value
+  - src/kelp/numerics/stream_sampling.py:sample_latlon
+  - src/kelp/numerics/stream_sampling.py:sample_latlon_vector
+  - src/kelp/numerics/stream_sampling.py:rotate_record_vectors
+  - src/kelp/numerics/stream_sampling.py:sample_latlon_vector_stage
+  - src/kelp/numerics/stream_sampling.py:stage_inputs
   - src/kelp/numerics/nemo_cgrid.py:_interp_nemo_cgrid_core
   - src/kelp/numerics/nemo_cgrid.py:interp_nemo_cgrid3d
   - src/kelp/w_reconstruct_healpix.py:reconstruct_w_record
   doc: docs/dev/numerics.md
-  verified_at: 380b19c
+  verified_at: f1238c6
 dev_readers:
   code:
   - src/kelp/readers/__init__.py:get_reader
@@ -124,23 +373,40 @@ dev_readers:
   - src/kelp/readers/fesom2.py:_elem_level_metadata
   - src/kelp/readers/__init__.py:apply_time_options
   - src/kelp/readers/__init__.py:exact_cycle
+  - src/kelp/readers/__init__.py:refuse_stream_only
+  - src/kelp/readers/streams.py:combine_source_variables
+  - src/kelp/readers/cf_latlon.py:CfLatLonReader
   - src/kelp/readers/nemo/_layout.py:detect_nemo_cgrid_layout
   - src/kelp/readers/nemo/reader.py:_read_raster
   - src/kelp/readers/__init__.py:_scalar_names
+  - src/kelp/readers/__init__.py:_open_mode
+  - src/kelp/readers/__init__.py:open_water_kwargs
+  - src/kelp/readers/healpix.py:IceReadArgs
   doc: docs/dev/readers.md
-  verified_at: b9cbdac
+  verified_at: f1238c6
 dev_statistics:
   code:
   - src/kelp/statistics/config.py:parse_statistics
+  - src/kelp/statistics/config.py:check_statuses
+  - src/kelp/statistics/config.py:check_weights_property
+  - src/kelp/statistics/config.py:lock_writer_of
+  - src/kelp/statistics/config.py:check_velocity_terms
+  - src/kelp/statistics/config.py:module_statuses
+  - src/kelp/statistics/config.py:status_names
+  - src/kelp/statistics/config.py:status_codes
   - src/kelp/statistics/base.py:Statistic
   - src/kelp/statistics/collection.py:build_statistics_set
   - src/kelp/statistics/collection.py:StatisticsSet
   - src/kelp/statistics/store.py:StatisticsStore
   - src/kelp/statistics/merge.py:concat_statistics
   - src/kelp/statistics/read.py:open_statistics
+  - src/kelp/statistics/flags.py:table_flags
   - src/kelp/statistics/lines.py:build_line_set
   - src/kelp/statistics/items.py:Counts
   - src/kelp/statistics/items.py:Snapshots
+  - src/kelp/statistics/items.py:failure_transitions
+  - src/kelp/statistics/items.py:snapshot_end_states
+  - src/kelp/statistics/items.py:snapshot_position_states
   - src/kelp/statistics/quantities.py:resolve_quantities
   - src/kelp/statistics/fields.py:FieldInput
   - src/kelp/statistics/fields.py:ReferenceInput
@@ -154,13 +420,19 @@ dev_statistics:
   - src/kelp/statistics/groups.py:load_groups
   - src/kelp/statistics/groups.py:trajectory_key
   - src/kelp/statistics/budget.py:Budget
+  - src/kelp/statistics/budget.py:budget_statuses
   - src/kelp/statistics/along_path.py:AlongPath
   - src/kelp/statistics/records.py:SetRecords
+  - src/kelp/statistics/records.py:end_status_labels
   - src/kelp/statistics/records.py:release_columns
   - src/kelp/statistics/hashing.py:hash_classes
   - src/kelp/statistics/collection.py:select_trajectories
   - src/kelp/statistics/analysis.py:compare_statistics
+  - src/kelp/statistics/analysis.py:_at_age_partition
   - src/kelp/statistics/weights.py:resolve_weights
+  - src/kelp/statistics/weights.py:DynamicWeights
+  - src/kelp/statistics/weights.py:check_start_values
+  - src/kelp/statistics/weights_kernel.py:quantise_dynamic
   - src/kelp/statistics/pairs.py:resolve_pairs
   - src/kelp/statistics/pair_separation.py:PairSeparation
   - src/kelp/statistics/face_walk.py:find_face_crossings
@@ -169,17 +441,20 @@ dev_statistics:
   - src/kelp/statistics/seeding.py:seeds_by_transport
   - src/kelp/statistics/excursions.py:FieldExcursions
   - src/kelp/statistics/eos.py:sigma2_teos10
+  - src/kelp/api/seawater.py:pot_enthalpy
+  - src/kelp/api/seawater.py:specvol_poly
   - utils/seed_by_transport.py
   - src/kelp/tracking.py:_statistics_checkpoint
   - src/kelp/tracking.py:_statistics_bracket
   - src/kelp/readers/__init__.py:_scalar_names
   - src/kelp/writers.py:write_restart_file
   doc: docs/dev/statistics.md
-  verified_at: bd7bbef
+  verified_at: 2215c0a
 dev_tracking:
   code:
   - src/kelp/tracking.py:run_tracking
   - src/kelp/tracking.py:run_single_realization
+  - src/kelp/tracking.py:_step_mobile
   - src/kelp/tracking.py:track_particles
   - src/kelp/cli/main.py:main
   - src/kelp/tracking.py:_mark_depth_linear
@@ -190,22 +465,24 @@ dev_tracking:
   - src/kelp/tracking.py:_statistics_bracket
   - src/kelp/readers/__init__.py:exact_cycle
   doc: docs/dev/tracking.md
-  verified_at: 380b19c
+  verified_at: f1238c6
 dev_visualization:
   code:
   - src/kelp/visualization/core.py:TrajectoryDataset
   - src/kelp/visualization/plot_2d.py:plot_field
   - src/kelp/visualization/stats.py:compute_presence_density_mesh
   doc: docs/dev/visualization.md
-  verified_at: d2df57d
+  verified_at: f1238c6
 dev_writers:
   code:
   - src/kelp/writers.py:TrajectoryWriter
+  - src/kelp/writers.py:_property_attrs
   - src/kelp/writers.py:load_restart
   - src/kelp/writers.py:write_restart_file
   - src/kelp/writers.py:load_trajectories
+  - tests/test_property_output_writer.py
   doc: docs/dev/writers.md
-  verified_at: 380b19c
+  verified_at: 2215c0a
 diffusion:
   code:
   - src/kelp/numerics/diffusion.py:diffusion_uniform_step_meters
@@ -214,14 +491,18 @@ diffusion:
   - src/kelp/numerics/diffusion.py:_philox_uint64
   - src/kelp/numerics/diffusion.py:_normal_pair
   - src/kelp/numerics/diffusion.py:DiffusionStepArgs
+  - src/kelp/numerics/diffusion.py:_loop_az_kick_sub_steps
+  - src/kelp/numerics/az_substeps.py:az_curvature_bound
+  - src/kelp/numerics/az_substeps.py:AzRecordMonitor
   - src/kelp/tracking.py:_resolve_composition
+  - src/kelp/core/config.py:resolve_composition
   doc: docs/diffusion.md
-  verified_at: 380b19c
+  verified_at: f1238c6
 doc-sync:
   code:
   - docs/check_doc_sync.py
   doc: docs/_doc_header.md
-  verified_at: v1.0.0
+  verified_at: f1238c6
 field_sampling:
   code:
   - src/kelp/numerics/sampling.py:sample_field
@@ -230,7 +511,7 @@ field_sampling:
   - src/kelp/tracking.py:_sample_record_fields
   - src/kelp/readers/fesom2.py:read_scalar_fields
   doc: docs/field_sampling.md
-  verified_at: bd7bbef
+  verified_at: f1238c6
 healpix:
   code:
   - src/kelp/readers/healpix.py:build_healpix_dual_mesh
@@ -244,7 +525,7 @@ healpix:
   - src/kelp/readers/__init__.py:apply_time_options
   - src/kelp/readers/__init__.py:exact_cycle
   doc: docs/healpix.md
-  verified_at: 380b19c
+  verified_at: f1238c6
 interpolation:
   code:
   - src/kelp/numerics/interpolate.py:_interp_leastsq_core
@@ -257,7 +538,7 @@ interpolation:
   - src/kelp/numerics/interpolate.py:_interp_edge_leastsq_core_dl
   - src/kelp/numerics/interpolate.py:_interp_bary_elem_core_dl
   doc: docs/interpolation.md
-  verified_at: 380b19c
+  verified_at: f1238c6
 io_and_time:
   code:
   - src/kelp/readers/__init__.py:get_reader
@@ -278,8 +559,11 @@ io_and_time:
   - src/kelp/readers/fesom14/_timeaxis.py:resolve_stamps
   - src/kelp/readers/__init__.py:exact_cycle
   - src/kelp/resume.py:verify_checkpoint
+  - tests/test_property_output_config.py
+  - tests/test_property_output_runs.py
+  - tests/test_property_output_consumers.py
   doc: docs/io_and_time.md
-  verified_at: bd7bbef
+  verified_at: 2215c0a
 localization:
   code:
   - src/kelp/core/mesh.py:Mesh
@@ -296,7 +580,73 @@ localization:
   - src/kelp/core/mesh.py:describe_grid_hash
   - src/kelp/core/mesh.py:_gh_sample_stats
   doc: docs/localization.md
-  verified_at: 1cea96c
+  verified_at: f1238c6
+modules:
+  code:
+  - src/kelp/modules/buoyancy.py:Buoyancy
+  - src/kelp/modules/buoyancy.py:SettlingLaw
+  - src/kelp/modules/buoyancy.py:init_w_constant
+  - src/kelp/modules/buoyancy.py:init_w_column
+  - src/kelp/modules/buoyancy.py:init_w_uniform
+  - src/kelp/modules/buoyancy.py:init_w_normal
+  - src/kelp/modules/buoyancy.py:init_w_lognormal
+  - src/kelp/modules/buoyancy.py:w_term
+  - src/kelp/modules/buoyancy.py:reentrain
+  - src/kelp/modules/dvm.py:DielMigration
+  - src/kelp/modules/dvm.py:w_solar_switch
+  - src/kelp/modules/dvm.py:w_isolume
+  - src/kelp/modules/dvm.py:w_isolume_field
+  - src/kelp/modules/dvm.py:w_isolume_field_chl
+  - src/kelp/modules/dvm.py:w_isolume_solar_chl
+  - src/kelp/modules/dvm.py:w_fixed_band
+  - src/kelp/modules/dvm.py:dvm_phase_of
+  - src/kelp/modules/sea_ice.py:SeaIce
+  - src/kelp/modules/sea_ice.py:sea_ice_post
+  - src/kelp/modules/sea_ice.py:sea_ice_lock
+  - src/kelp/modules/sea_ice.py:sea_ice_init_state
+  - src/kelp/modules/sea_ice.py:sea_ice_two_state_post_2d
+  - src/kelp/modules/sea_ice.py:sea_ice_two_state_book
+  - src/kelp/modules/sea_ice.py:sea_ice_pure_book
+  - src/kelp/modules/windage.py:Windage
+  - src/kelp/modules/stokes.py:Stokes
+  - src/kelp/modules/oil.py:Oil
+  - src/kelp/modules/oil.py:oil_init_status
+  - src/kelp/modules/oil.py:oil_init_q0
+  - src/kelp/modules/oil.py:oil_init_mass
+  - src/kelp/modules/oil.py:oil_init_rho
+  - src/kelp/modules/oil.py:oil_init_mu
+  - src/kelp/modules/oil.py:oil_wind_drag
+  - src/kelp/modules/oil.py:oil_ice_lock
+  - src/kelp/modules/oil.py:oil_w_term
+  - src/kelp/modules/oil.py:oil_entrain
+  - src/kelp/modules/oil.py:oil_entrain_ice
+  - src/kelp/modules/oil.py:oil_stage2_v1_surface
+  - src/kelp/modules/oil.py:oil_stage2_v1_column
+  - src/kelp/modules/oil.py:oil_stage2_v2_surface
+  - src/kelp/modules/oil.py:oil_stage2_v2_column
+  - src/kelp/modules/oil.py:oil_book_surface
+  - src/kelp/modules/oil.py:oil_book_surface_ice
+  - src/kelp/modules/oil.py:oil_book_column
+  - src/kelp/modules/oil.py:oil_book_column_ice
+  - src/kelp/modules/oil_record.py:OilRecord
+  - src/kelp/modules/oil_record.py:read_record
+  - src/kelp/modules/oil_record.py:derive
+  - src/kelp/modules/bgc_traits.py:BgcTraits
+  - src/kelp/modules/bgc_traits.py:bgc_draw_m0
+  - src/kelp/modules/bgc_traits.py:bgc_decay_plain
+  - src/kelp/modules/bgc_traits.py:bgc_decay_q10
+  - src/kelp/modules/bgc_traits.py:bgc_decay_field
+  - src/kelp/modules/bgc_traits.py:bgc_retire
+  - src/kelp/modules/biofouling.py:Biofouling
+  - src/kelp/modules/biofouling.py:bf_dietrich1982_npp
+  - src/kelp/modules/biofouling.py:bf_w_term
+  - src/kelp/modules/regulated_sinking.py:RegulatedSinking
+  - src/kelp/modules/regulated_sinking.py:rs_relax
+  - src/kelp/modules/regulated_sinking.py:rs_logistic
+  - src/kelp/modules/regulated_sinking.py:rs_w_term
+  - tests/test_buoyancy_reentrain.py
+  doc: docs/configuration.md
+  verified_at: f1238c6
 nemo:
   code:
   - src/kelp/readers/nemo/reader.py:NemoReader
@@ -306,34 +656,116 @@ nemo:
   - src/kelp/numerics/nemo_cgrid.py:nemo_cgrid3d_step
   - src/kelp/tracking.py:_refuse_nemo_cgrid_unsupported
   doc: docs/nemo.md
-  verified_at: 380b19c
+  verified_at: f1238c6
+oil:
+  code:
+  - src/kelp/modules/oil.py:Oil
+  - src/kelp/modules/oil.py:oil_init_status
+  - src/kelp/modules/oil.py:oil_init_q0
+  - src/kelp/modules/oil.py:oil_init_mass
+  - src/kelp/modules/oil.py:oil_init_rho
+  - src/kelp/modules/oil.py:oil_init_mu
+  - src/kelp/modules/oil.py:oil_wind_drag
+  - src/kelp/modules/oil.py:oil_ice_lock
+  - src/kelp/modules/oil.py:oil_w_term
+  - src/kelp/modules/oil.py:oil_entrain
+  - src/kelp/modules/oil.py:oil_entrain_ice
+  - src/kelp/modules/oil.py:oil_stage2_v1_surface
+  - src/kelp/modules/oil.py:oil_stage2_v1_column
+  - src/kelp/modules/oil.py:oil_stage2_v2_surface
+  - src/kelp/modules/oil.py:oil_stage2_v2_column
+  - src/kelp/modules/oil.py:oil_book_surface
+  - src/kelp/modules/oil.py:oil_book_surface_ice
+  - src/kelp/modules/oil.py:oil_book_column
+  - src/kelp/modules/oil.py:oil_book_column_ice
+  - src/kelp/modules/oil_record.py:OilRecord
+  - src/kelp/modules/oil_record.py:read_record
+  - src/kelp/modules/oil_record.py:derive
+  doc: docs/oil.md
+  verified_at: f1238c6
 performance:
   code:
   - src/kelp/tracking.py:run_single_realization
   - src/kelp/core/io.py:LazyLerpField
   - src/kelp/writers.py:TrajectoryWriter
   - src/kelp/resume.py:WallBudget
+  - benchmarks/generic_driver.py
   doc: docs/performance.md
-  verified_at: bd7bbef
+  verified_at: 2215c0a
+regulated_sinking:
+  code:
+  - src/kelp/modules/regulated_sinking.py:RegulatedSinking
+  - src/kelp/modules/regulated_sinking.py:rs_relax
+  - src/kelp/modules/regulated_sinking.py:rs_logistic
+  - src/kelp/modules/regulated_sinking.py:rs_w_term
+  - src/kelp/engine/primary_cadence.py:check_primary_cadence
+  - src/kelp/engine/preflight.py:primary_depths
+  doc: docs/regulated_sinking.md
+  verified_at: f1238c6
 resume:
   code:
   - src/kelp/resume.py
   doc: docs/running.md
-  verified_at: bd7bbef
+  verified_at: f1238c6
 running:
   code:
   - src/kelp/tracking.py:run_tracking
+  - src/kelp/seedcheck.py:check_seeds
   - src/kelp/core/config.py:TimeConfig
   - src/kelp/cli/main.py:main
   - src/kelp/resume.py:WallBudget
   doc: docs/running.md
-  verified_at: bd7bbef
+  verified_at: f1238c6
+sea_ice:
+  code:
+  - src/kelp/numerics/ice_drift.py:_masked_combine
+  - src/kelp/numerics/ice_drift.py:_masked_bary_elem
+  - src/kelp/numerics/ice_drift.py:ice_step_2d
+  - src/kelp/numerics/ice_drift.py:ice_post_eval
+  - src/kelp/numerics/ice_drift.py:ice_post_eval_ext
+  - src/kelp/numerics/ice_drift.py:ice_post_eval_stream
+  - src/kelp/numerics/ice_drift.py:IceStreamRecords
+  - src/kelp/numerics/ice_drift.py:LockTerms
+  - src/kelp/numerics/ice_drift.py:lock_stage
+  - src/kelp/numerics/ice_drift.py:IceStepArgs
+  - src/kelp/engine/primary_ice.py:clock_text
+  - src/kelp/engine/primary_ice.py:source_axis
+  - src/kelp/engine/primary_ice.py:records_read
+  - src/kelp/engine/primary_ice.py:cadence_decision
+  - src/kelp/engine/primary_ice.py:bounds_check
+  - src/kelp/engine/primary_ice.py:check_discrete_clock
+  - src/kelp/engine/primary_ice.py:units_scan
+  - src/kelp/engine/primary_ice.py:units_recheck
+  - src/kelp/engine/primary_ice.py:conc_segments
+  - src/kelp/engine/primary_ice.py:decide_units
+  - src/kelp/engine/primary_ice.py:stream_units
+  - src/kelp/engine/primary_ice.py:preflight_ice
+  - src/kelp/engine/primary_ice.py:post_eval
+  - src/kelp/engine/primary_ice.py:ice_stream_records
+  - src/kelp/engine/primary_ice.py:stream_ice_inputs
+  - src/kelp/engine/primary_ice.py:speed_warning
+  - src/kelp/engine/primary_ice.py:info_block
+  - src/kelp/engine/primary_ice.py:ice_attributes
+  - src/kelp/engine/column.py:LockStep
+  - src/kelp/engine/column.py:ResolveStep
+  - src/kelp/numerics/beaching.py:coastal_set
+  - src/kelp/modules/sea_ice.py:SeaIce
+  - src/kelp/modules/sea_ice.py:sea_ice_post
+  - src/kelp/modules/sea_ice.py:sea_ice_lock
+  - src/kelp/modules/sea_ice.py:sea_ice_init_state
+  - src/kelp/modules/sea_ice.py:sea_ice_two_state_post_2d
+  - src/kelp/modules/sea_ice.py:sea_ice_two_state_book
+  - src/kelp/modules/sea_ice.py:sea_ice_pure_book
+  - src/kelp/readers/__init__.py:check_fesom_frame
+  - src/kelp/readers/healpix.py:IceReadArgs
+  doc: docs/sea_ice.md
+  verified_at: f1238c6
 shared_fields:
   code:
   - src/kelp/core/shared_fields.py:SharedFieldCache
   - src/kelp/tracking.py:_shared_fields_tag
   doc: docs/configuration.md
-  verified_at: 380b19c
+  verified_at: f1238c6
 statistics:
   code:
   - src/kelp/statistics/collection.py:StatisticsSet
@@ -342,11 +774,18 @@ statistics:
   - src/kelp/statistics/merge.py:concat_statistics
   - src/kelp/statistics/read.py:open_statistics
   - src/kelp/statistics/config.py:parse_statistics
+  - src/kelp/statistics/config.py:check_statuses
+  - src/kelp/statistics/config.py:check_weights_property
+  - src/kelp/statistics/config.py:lock_writer_of
+  - src/kelp/statistics/config.py:check_velocity_terms
   - src/kelp/statistics/clock.py:StatsClock
   - src/kelp/statistics/grids.py:LonLatGrid
   - src/kelp/statistics/lines.py:find_crossings
   - src/kelp/statistics/items.py:Crossings
   - src/kelp/statistics/items.py:Snapshots
+  - src/kelp/statistics/items.py:failure_transitions
+  - src/kelp/statistics/items.py:snapshot_end_states
+  - src/kelp/statistics/items.py:snapshot_position_states
   - src/kelp/statistics/quantities.py:resolve_quantities
   - src/kelp/statistics/fields.py:load_field
   - src/kelp/statistics/fields.py:load_reference
@@ -364,14 +803,20 @@ statistics:
   - src/kelp/statistics/analysis.py:eke
   - src/kelp/statistics/analysis.py:compare_statistics
   - src/kelp/statistics/analysis.py:positions_at_age
+  - src/kelp/statistics/analysis.py:connectivity
   - src/kelp/statistics/analysis.py:ftle
   - src/kelp/statistics/analysis.py:class_spread
   - src/kelp/statistics/analysis.py:bin_table
   - src/kelp/statistics/budget.py:Budget
+  - src/kelp/statistics/budget.py:budget_statuses
   - src/kelp/statistics/along_path.py:AlongPath
   - src/kelp/statistics/records.py:SetRecords
+  - src/kelp/statistics/records.py:end_status_labels
   - src/kelp/statistics/hashing.py:hash_classes
   - src/kelp/statistics/weights.py:resolve_weights
+  - src/kelp/statistics/weights.py:DynamicWeights
+  - src/kelp/statistics/weights.py:check_start_values
+  - src/kelp/statistics/weights_kernel.py:quantise_dynamic
   - src/kelp/statistics/pairs.py:resolve_pairs
   - src/kelp/statistics/pair_separation.py:PairSeparation
   - src/kelp/statistics/analysis.py:fsle
@@ -387,7 +832,33 @@ statistics:
   - utils/concat_statistics.py
   - utils/seed_by_transport.py
   doc: docs/statistics.md
-  verified_at: bd7bbef
+  verified_at: f1238c6
+surface_drift:
+  code:
+  - src/kelp/modules/windage.py:Windage
+  - src/kelp/modules/windage.py:windage_2d_absolute
+  - src/kelp/modules/windage.py:windage_2d_relative
+  - src/kelp/modules/windage.py:windage_taper_absolute
+  - src/kelp/modules/windage.py:windage_taper_relative
+  - src/kelp/modules/windage.py:windage_surface_only_absolute
+  - src/kelp/modules/windage.py:windage_surface_only_relative
+  - src/kelp/modules/windage.py:init_wind_factor
+  - src/kelp/modules/stokes.py:Stokes
+  - src/kelp/modules/stokes.py:stokes_phillips_zero
+  - src/kelp/modules/stokes.py:stokes_phillips_fail
+  - src/kelp/modules/stokes.py:stokes_exponential_zero
+  - src/kelp/modules/stokes.py:stokes_exponential_fail
+  - src/kelp/modules/stokes.py:stokes_monochromatic_zero
+  - src/kelp/modules/stokes.py:stokes_monochromatic_fail
+  - src/kelp/modules/stokes.py:stokes_surface_zero
+  - src/kelp/modules/stokes.py:stokes_surface_fail
+  - src/kelp/modules/stokes.py:stokes_wind_fraction
+  - src/kelp/modules/stokes.py:count_missing
+  - src/kelp/api/specs.py:RunShape
+  - src/kelp/engine/registry.py:_apply_for_run
+  - src/kelp/engine/streams.py:check_cadence
+  doc: docs/surface_drift.md
+  verified_at: f1238c6
 time_integration:
   code:
   - src/kelp/numerics/integrators.py:euler_step
@@ -398,14 +869,14 @@ time_integration:
   - src/kelp/numerics/integrators.py:_run_fused_2d_tinterp
   - src/kelp/core/io.py:LazyLerpField
   doc: docs/time_integration.md
-  verified_at: afde846
+  verified_at: f1238c6
 validation_and_performance:
   code:
   - tests/test_3d_analytical.py
   - tests/test_diffusion.py
   - tests/test_integrators_time_aware.py
   doc: docs/validation_and_performance.md
-  verified_at: v1.0.0
+  verified_at: f1238c6
 velocity_interpolation:
   code:
   - src/kelp/numerics/interpolate.py:_interp_leastsq_core
@@ -421,7 +892,7 @@ velocity_interpolation:
   - src/kelp/numerics/nemo_cgrid.py:_interp_nemo_cgrid_core
   - src/kelp/numerics/nemo_cgrid.py:interp_nemo_cgrid3d
   doc: docs/velocity_interpolation.md
-  verified_at: 81b3cfd
+  verified_at: f1238c6
 vertical:
   code:
   - src/kelp/numerics/vertical.py:find_layer
@@ -434,7 +905,7 @@ vertical:
   - src/kelp/numerics/vertical_uv.py:depth_points
   - src/kelp/numerics/vertical_uv.py:uv_bracket
   doc: docs/vertical.md
-  verified_at: 380b19c
+  verified_at: f1238c6
 w_reconstruction:
   code:
   - src/kelp/w_reconstruct.py:reconstruct_w
@@ -442,4 +913,4 @@ w_reconstruction:
   - src/kelp/w_reconstruct_healpix.py:reconstruct_w_record
   - utils/reconstruct_w_healpix.py:run
   doc: docs/w_reconstruction.md
-  verified_at: c4f71cc
+  verified_at: f1238c6

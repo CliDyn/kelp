@@ -1,0 +1,57 @@
+{
+  "zarr_format": 3,
+  "node_type": "group",
+  "attributes": {
+    "kelp_statistics_generation": 1,
+    "covered_steps": [
+      0,
+      5
+    ],
+    "rows": {},
+    "streams": {},
+    "coverage": {
+      "bgt": {
+        "g_first": 0,
+        "g_last": 5,
+        "every_steps": 1,
+        "phase": 0,
+        "last_counted_g": null,
+        "rebase": 0
+      },
+      "presence": {
+        "g_first": 0,
+        "g_last": 5,
+        "every_steps": 1,
+        "phase": 0,
+        "last_counted_g": null,
+        "rebase": 0
+      },
+      "lost": {
+        "g_first": 0,
+        "g_last": 5,
+        "every_steps": 1,
+        "phase": 0,
+        "last_counted_g": null,
+        "rebase": 0
+      },
+      "at_age": {
+        "g_first": 0,
+        "g_last": 5,
+        "every_steps": 1,
+        "phase": 0,
+        "last_counted_g": null,
+        "rebase": 0
+      },
+      "sec": {
+        "g_first": 0,
+        "g_last": 5,
+        "every_steps": 1,
+        "phase": 0,
+        "last_counted_g": null,
+        "rebase": 0
+      }
+    },
+    "snapshot_sha256": "5b01e0a70e309d18b51baaf60be6639b2746a4e1c36bc1b32ad9d5cd72380492",
+    "tables_sha256": "3d16ab345b6cab7bc78c2942810cc918f2ca2adfe9bce1b8f1a9507d1a0e55f7"
+  }
+}

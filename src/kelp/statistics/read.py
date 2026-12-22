@@ -68,6 +68,7 @@ from . import item_types as _registered_item_types  # noqa: F401  (registers the
 from . import store as _store
 from .base import table_class
 from .clock import Coverage, StatsClock, Windows, steps_in_window
+from .flags import REASON_FLAGS, flag_attrs, table_flags
 
 __all__ = ["StatisticsResult", "open_statistics"]
 
@@ -192,7 +193,11 @@ class StatisticsResult:
         common grid (written by the merge, with the row's ``job``).  A
         ``crossings`` summary table carries ``valid = count > 0`` (an entry
         is missing exactly when its count is 0; no value of ``first_g`` or
-        ``last_g`` marks a missing entry).
+        ``last_g`` marks a missing entry).  A coded column (``end_status``
+        and ``end_reason`` of ``_set``, ``state`` of a ``snapshots`` table,
+        ``first_cause`` of ``regions``, ``cause`` of ``pair_separation``)
+        carries ``flag_values`` and ``flag_meanings``, also for a store
+        written without them (:func:`kelp.statistics.flags.table_flags`).
 
         Raises
         ------
@@ -219,7 +224,16 @@ class StatisticsResult:
         if self._item_config.get(item, {}).get("type") == "crossings" and "count" in arrays:
             count, dims = arrays["count"]
             data["valid"] = (tuple(dims), np.asarray(count) > 0)
-        return xr.Dataset(data)
+        out = xr.Dataset(data)
+        item_type = self._item_config.get(item, {}).get("type")
+        item_attrs = self.items[item].attrs if item in self.items else {}
+        for name, (a, _dims) in arrays.items():
+            flags = table_flags(item, name, item_type, root_attrs=self.attrs,
+                                item_attrs=item_attrs)
+            if flags:
+                flags["flag_values"] = np.array(flags["flag_values"], dtype=np.asarray(a).dtype)
+                out[name].attrs.update(flags)
+        return out
 
     # -- rows ----------------------------------------------------------------
 
@@ -586,6 +600,12 @@ def _item_dataset(item: str, gen: dict, clock: StatsClock, jobs: Optional[Dict[i
     cf = ({"units": clock.units, "calendar": clock.calendar} if clock.has_calendar else {})
     coord_vars = {name: (tuple(dims), a, dict(cf) if name in _INSTANTS else {})
                   for name, (a, dims) in coords.items()}
+    if item_cfg.get("type") == "failures" and "reason" in coords:
+        dims, codes, _none = coord_vars["reason"]
+        names = dict(REASON_FLAGS)
+        flags = flag_attrs([(c, names.get(c, f"code_{c}")) for c in np.asarray(codes).tolist()])
+        flags["flag_values"] = np.array(flags["flag_values"], dtype=np.asarray(codes).dtype)
+        coord_vars["reason"] = (dims, codes, flags)
     quantum = attrs.get("weight_quantum")
     units = attrs.get("weight_units")
     data_vars: Dict[str, Any] = {}

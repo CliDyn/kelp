@@ -225,7 +225,7 @@ def resume_point(gstep):
     fidx = int(np.searchsorted(ft, sim_t, side="right") - 1)   # temporal_interp: the bracket of that sim time
     return fidx, sim_t
 weights = None
-if cfg.statistics is not None and cfg.statistics.weights is not None:   # the fifth seed column, on every leg
+if cfg.statistics is not None and cfg.statistics.weights is not None and cfg.statistics.weights.property is None:   # static fifth seed column, on every leg
     from kelp.core.release import read_seed_weights
     weights = np.tile(read_seed_weights(cfg.data.inicloud), cfg.time.n_pulses)
 pairs = None
@@ -361,11 +361,14 @@ analysis reads it.
   names the key that differs. If a chunk stops because the `field_events` pending buffer
   filled, the previous checkpoint restart is intact: raise `pending_capacity` in the
   config and re-run that chunk from the same restart.
-- With `statistics.weights` the driver reads the fifth seed column (`read_seed_weights`,
-  tiled by `time.n_pulses` as the release repeats the seeds) on every leg, fresh and
-  resumed, and passes it as `particle_weights`. A resume whose weight column differs from
-  the one the run started with (another value or another order of the rows) is refused
-  before its segment exists (`weights.sha256 differs`): keep the seed file of a chain as it is.
+- With static `statistics.weights` (without `property`) the driver reads the fifth seed
+  column (`read_seed_weights`, tiled by `time.n_pulses` as the release repeats the seeds)
+  on every leg, fresh and resumed, and passes it as `particle_weights`. A resume whose
+  weight column differs from the one the run started with (another value or another order
+  of the rows) is refused before its segment exists (`weights.sha256 differs`): keep the
+  seed file of a chain as it is. With dynamic `statistics.weights` (`property` set),
+  leave `particle_weights=None` (`build_statistics_set` refuses `particle_weights` when
+  `weights.property` is set; the weights come from the particle state and its restart).
 - With `statistics.groups` the driver needs no extra argument: `build_statistics_set`
   reads the groups file itself on every leg (fresh and resumed; never checkpointed),
   selecting `(cfg.statistics.job, [particle_offset, particle_offset + n_particles))`,

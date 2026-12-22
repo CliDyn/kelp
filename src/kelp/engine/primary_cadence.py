@@ -1,0 +1,280 @@
+"""The record interval of the scalars a module reads from the run's own output.
+
+A module may limit the interval between the records of a once-per-step scalar
+of the run's own output (``FieldRequirement(stream="primary",
+role="passive_step", max_interval_s=..., warn_interval_s=...)``, collected in
+``ResolvedModules.primary_cadence``).  :func:`check_primary_cadence` checks
+it for every realization before any output, on the source stamps: the time axis
+as the files hold it, before the midpoint shift of ``data.time_averaging:
+mean`` and before the record-time options place anything.  The FESOM 1.4
+reader resolves its record times itself, so there the resolved times are used.
+
+The rule is the one of the auxiliary streams
+(:func:`kelp.engine.streams.check_cadence`).  Under ``time.on_exhausted:
+cycle`` a realization that passes the end of the axis has every interval
+checked, and the seam from the last record to the first of the next pass.
+
+A run whose modules set no limit never imports this module.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Callable, List, Optional, Sequence, Tuple
+
+import numpy as np
+
+__all__ = ["PrimaryAxis", "check_primary_cadence", "not_checked_lines", "primary_axis"]
+
+
+@dataclass(frozen=True)
+class PrimaryAxis:
+    """The source stamps of a scalar of the run's own output.
+
+    Attributes
+    ----------
+    seconds : float64 array (N,)
+        Seconds from the first record, in the calendar of the axis.
+    labels : tuple of str
+        The stamp of each record as printed.
+    where : str
+        The configuration key that names the source (``data.ncinput`` or
+        ``data.ncinput_scalars``).
+    """
+    seconds: np.ndarray
+    labels: Tuple[str, ...]
+    where: str
+
+
+def _variable_files(config, mesh_type: str, ds, var: str) -> List[Tuple[str, Callable]]:
+    """``[(path, opener)]`` of the files whose time axis is the record axis of ``var``, in
+    time order, opened by the reader's own opener with the time dimension named ``time``.
+
+    FESOM2: the yearly files of ``var`` in a folder of the yearly layout; in any other
+    folder the ``u`` file, onto whose records the reader re-positions every other file of
+    it; else the single file or store.  HEALPix: the store that holds ``var``.  NEMO: the
+    grid_T files, whose axis the merged dataset takes.  Else ``data.ncinput``.
+    """
+    from .primary_ice import _conc_sources
+    if mesh_type == "nemo":
+        return [(str(config.data.ncinput), lambda: _open_nemo_t(config.data.ncinput))]
+    if mesh_type == "fesom2":
+        from ..readers import _detect_engine
+        from ..readers.fesom2 import _is_exact_layout
+        src = Path(config.data.ncinput).expanduser()
+        if (src.is_dir() and _detect_engine(src) != "zarr"
+                and not _is_exact_layout(src, config.mode)):
+            import xarray as xr
+            first = (sorted(src.glob("u*.nc")) or sorted(src.glob("u*.zarr")))[0]
+            return [(str(first), lambda: xr.open_dataset(
+                str(first), engine=_detect_engine(first), decode_times=False))]
+    return _conc_sources(mesh_type, ds, config, var)
+
+
+def _open_nemo_t(spec):
+    """The grid_T file(s) of a NEMO run, the time dimension renamed to ``time``."""
+    from ..readers.nemo.reader import _open_nemo
+    d = _open_nemo(spec)
+    name = next((n for n in d.dims if str(n).lower().startswith("time")), "time")
+    return d if name == "time" else d.rename({name: "time"})
+
+
+def _where(config, mesh_type: str, ds, var: str) -> str:
+    if mesh_type == "healpix":
+        from ..readers.healpix import _scalar_store_list, _variable_sources
+        path = _variable_sources(ds).get(str(var))
+        stores = [str(p) for p in _scalar_store_list(config.data.ncinput_scalars)]
+        if path is not None and str(path) in stores:
+            return "data.ncinput_scalars"
+    return "data.ncinput"
+
+
+def primary_axis(config, mesh_type: str, ds, var: str, file_times) -> PrimaryAxis:
+    """The source stamps of ``var`` (:class:`PrimaryAxis`).
+
+    ``ds`` is the run's opened dataset, ``file_times`` its resolved record
+    times (seconds; the stamps themselves for ``fesom14`` and, with
+    ``numerics.file_dt``, for an axis without record times).  An axis without
+    a calendar epoch gives its unshifted record times.
+
+    Raises
+    ------
+    ValueError
+        The axis holds no record times and ``numerics.file_dt`` is not set.
+    """
+    from ..readers import extract_time_info, time_axis_epoch
+    from .primary_ice import _decoded, _instants, _iso, source_axis
+    where = _where(config, mesh_type, ds, var)
+    epoch = time_axis_epoch(ds)
+    if mesh_type == "fesom14":
+        seconds = np.asarray(file_times, dtype=np.float64)
+        labels = _plain_labels(seconds)
+        if epoch is not None:
+            stamps, _ = _instants(_decoded(ds["time"], ds["time"], where, "time coordinate"),
+                                  where, epoch[1])
+            labels = tuple(_iso(t) for t in stamps)
+        return PrimaryAxis(seconds, labels, where)
+    if epoch is None:
+        times, _ = extract_time_info(ds)
+        if times is None and config.numerics.file_dt is not None:
+            times = file_times
+        if times is None:
+            raise ValueError(f"the record interval of {var} cannot be established: the time "
+                             "axis holds no record times; valid: a time coordinate, or "
+                             "numerics.file_dt")
+        seconds = np.asarray(times, dtype=np.float64)
+        return PrimaryAxis(seconds, _plain_labels(seconds), where)
+    opened = []
+    try:
+        for path, opener in _variable_files(config, mesh_type, ds, var):
+            opened.append((path, opener()))
+        axis = source_axis(opened)
+    finally:
+        for _, d in opened:
+            d.close()
+    return PrimaryAxis(axis.seconds, axis.labels, where)
+
+
+def _plain_labels(seconds: np.ndarray) -> Tuple[str, ...]:
+    return tuple(f"{t:g} s" for t in seconds)
+
+
+def _wrapped(*, temporal_interp: bool, idx0: int, n_steps: int, direction: int, n_time: int,
+             t_last: float, file_times, snap: float) -> bool:
+    """Whether a realization under ``time.on_exhausted: cycle`` passes the end of the axis:
+    in discrete mode when the record after its last step's leaves ``[0, n_time)``, in
+    interpolation mode when its last time lies beyond the last record (forward) or before
+    the first (backward) by more than ``snap``."""
+    if not temporal_interp:
+        return not 0 <= int(idx0) + int(n_steps) * int(direction) < int(n_time)
+    if direction >= 0:
+        return float(t_last) > float(file_times[-1]) + float(snap)
+    return float(t_last) < float(file_times[0]) - float(snap)
+
+
+def _seam_text(axis: PrimaryAxis, role: str, seam: float) -> str:
+    from .streams import _interval_text
+    n = axis.seconds.size
+    return (f"{axis.where}: role {role}: the interval between the last record {n - 1} "
+            f"({axis.labels[-1]}) and record 0 ({axis.labels[0]}) of the next cycle is "
+            f"{_interval_text(seam)}")
+
+
+def _check_seam(axis: PrimaryAxis, role: str, seam: float, max_s: Optional[float],
+                warn_s: Optional[float], module: str, key: Optional[str]) -> Optional[str]:
+    """The rule of ``check_cadence`` on the seam of ``on_exhausted: cycle``."""
+    from .streams import INTERVAL_TOLERANCE_S
+    if max_s is not None and seam > float(max_s) + INTERVAL_TOLERANCE_S:
+        if key:
+            raise ValueError(f"{_seam_text(axis, role, seam)}, longer than the limit of "
+                             f"{float(max_s):g} s of modules.{module}; give the records at the "
+                             f"module's cadence, or raise modules.{module}.{key}")
+        raise ValueError(f"{_seam_text(axis, role, seam)}, longer than the module's limit of "
+                         f"{float(max_s):g} s; give the records at the module's cadence")
+    if warn_s is not None and seam > float(warn_s) + INTERVAL_TOLERANCE_S:
+        return (f"{_seam_text(axis, role, seam)}, longer than the {float(warn_s):g} s the "
+                "module's sources resolve")
+    return None
+
+
+def check_primary_cadence(config, mesh_type: str, ds, resolved, *, starts: Sequence[tuple],
+                          file_times, n_time_total: int, n_steps: int, dt: float,
+                          time_dir: int, temporal_interp: bool, on_exhausted: str,
+                          cyc: Optional[Tuple[float, float]]) -> List[str]:
+    """Check the record interval of every scalar of ``resolved.primary_cadence`` over the
+    records each realization reads.
+
+    Parameters
+    ----------
+    config : AppConfig
+    mesh_type : str
+        ``mesh.type``.
+    ds : xarray.Dataset
+        The run's opened dataset.
+    resolved : ResolvedModules
+    starts : sequence of (int, float or None)
+        ``(start_idx, sim_time_start)`` of each realization.
+    file_times, n_time_total, n_steps, dt, time_dir, temporal_interp, on_exhausted, cyc
+        The run clock, as :func:`kelp.engine.preflight.preflight_clock` takes it.
+
+    Returns
+    -------
+    list of str
+        The warnings, each once.
+
+    Raises
+    ------
+    ValueError
+        ``modules.<m>: [realization <k>: ]<the refusal>``.
+    """
+    from ..readers import resolved_time_averaging
+    from .preflight import _module_error, preflight_clock
+    from .primary_ice import _snap_band, records_read
+    from .streams import cadence_keys, check_cadence
+
+    direction = 1 if time_dir >= 0 else -1
+    integrator = config.numerics.integrator
+    snap = _snap_band(integrator, bool(temporal_interp), dt)
+    mean = resolved_time_averaging(config)[0] == "mean"
+    cycling = on_exhausted == "cycle"
+    keys = cadence_keys(resolved)
+    axes = {}
+    notes: List[str] = []
+
+    def check(start, module, var, role, max_s, warn_s) -> List[Optional[str]]:
+        if var not in axes:
+            axes[var] = primary_axis(config, mesh_type, ds, var, file_times)
+        axis = axes[var]
+        n = int(axis.seconds.size)
+        start_idx, sim_time_start = start
+        idx0, t_first, t_last = preflight_clock(
+            temporal_interp=bool(temporal_interp), sim_time_start=sim_time_start,
+            start_idx=start_idx, file_times=file_times, n_time_total=n_time_total,
+            n_steps=n_steps, dt=dt, time_dir=direction, on_exhausted=on_exhausted, cycle=cyc)
+        # a start outside the axis reads across the seam as an end outside it does
+        wrapped = cycling and (
+            _wrapped(temporal_interp=temporal_interp, idx0=idx0, n_steps=n_steps,
+                     direction=direction, n_time=n_time_total, t_last=t_last,
+                     file_times=file_times, snap=snap)
+            or (bool(temporal_interp) and not (float(file_times[0]) - snap <= t_first
+                                               <= float(file_times[-1]) + snap)))
+        if wrapped:
+            indices = np.arange(n, dtype=np.int64)
+        else:
+            indices = np.sort(records_read(
+                temporal_interp=bool(temporal_interp), start_idx=idx0 if cycling else start_idx,
+                sim_time_start=sim_time_start, file_times=file_times, n_steps=n_steps, dt=dt,
+                time_dir=direction, snap=snap))
+            if mean and indices.size and indices[0] > 0:
+                # the midpoint of a record is formed from its stamp and the one before
+                indices = np.concatenate([[indices[0] - 1], indices])
+        out = [check_cadence(axis.seconds, axis.labels, indices, max_interval_s=max_s,
+                             warn_interval_s=warn_s, name=axis.where, role=role, n_records=n,
+                             where=axis.where, module=module, key=keys.get(module))]
+        if wrapped and cyc is not None:
+            # without the exact period the cycle repeats the last interval, checked above
+            seam = float(cyc[0]) - float(axis.seconds[-1] - axis.seconds[0])
+            out.append(_check_seam(axis, role, seam, max_s, warn_s, module,
+                                   keys.get(module)))
+        return out
+
+    for module, role, var, max_s, warn_s in resolved.primary_cadence:
+        for k, start in enumerate(starts):
+            try:
+                texts = check(start, module, var, role, max_s, warn_s)
+            except ValueError as exc:
+                text = str(exc)
+                if int(getattr(config.time, "num_runs", 1) or 1) > 1:
+                    text = f"realization {k}: {text}"
+                raise _module_error(module, ValueError(text)) from exc
+            for text in texts:
+                if text is not None and f"modules.{module}: {text}" not in notes:
+                    notes.append(f"modules.{module}: {text}")
+    return notes
+
+
+def not_checked_lines(resolved) -> List[str]:
+    """The lines of ``kelp info`` when the step or the step count of the run is not known,
+    so the records it reads are not known: one per variable."""
+    return [f"  the record interval of {var}: not checked (kelp info needs numerics.dt and the "
+            "step count)" for var in dict.fromkeys(c[2] for c in resolved.primary_cadence)]

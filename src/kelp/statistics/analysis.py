@@ -82,7 +82,7 @@ from ..core.geometry import METERS_PER_DEG_LAT
 from . import grids as _grids
 from . import groups as _groups
 from .base import table_class
-from .config import GroupsSpec
+from .config import GroupsSpec, status_names
 from .field_events import (
     STATUS_AFTER_GAP,
     STATUS_BEACHED,
@@ -94,7 +94,7 @@ from .field_events import (
     elapsed,
 )
 from .hashing import hash_classes
-from .items import END_STATES, END_STATES_EXPIRY, POSITION_STATES
+from .items import POSITION_STATES
 from .read import StatisticsResult, open_statistics
 from .regions import (CAUSE_BEACHED, CAUSE_EXPIRED, CAUSE_LEFT, CAUSE_OUTSIDE, KIND_ENTRY,
                       KIND_EXIT)
@@ -1336,7 +1336,10 @@ def _reduce_store_config(result: StatisticsResult) -> Dict[str, Any]:
 
     weights = cfg.get("weights")
     if isinstance(weights, dict):
+        prop = weights.get("property")
         weights = {"quantum": weights.get("quantum"), "units": weights.get("units")}
+        if prop is not None:                   # max only bounds the integers: not compared
+            weights["property"] = prop
 
     pairs = cfg.get("pairs")
     if isinstance(pairs, dict):
@@ -1401,7 +1404,8 @@ def compare_statistics(
     Compared definitions (any mismatch raises ``ValueError`` with the dotted
     key and both values): ``items`` (with inline lines, minus
     ``pending_capacity``), ``grids``, ``labels``, ``depth_bins``,
-    ``age_bins``, ``windows``, ``cohorts``, ``weights`` (quantum and units),
+    ``age_bins``, ``windows``, ``cohorts``, ``weights`` (quantum, units
+    and the property of a dynamic weight, not its ``max``),
     ``pairs`` (``max_cluster``; the cluster seed column is not compared),
     ``classes`` (``count`` and ``seed``),
     ``quantities``, ``beyond_max``, ``fields``, ``references``, and the
@@ -2369,12 +2373,16 @@ def _positions_at_age_impl(
         )
 
     pos_states = list(ds.attrs.get("position_states", POSITION_STATES))
+    status = ds.attrs.get("status", "alive")
+    if not isinstance(status, str):
+        status = [str(n) for n in status]
     return xr.Dataset(
         data_vars,
         attrs={
             "item": str(item),
             "age_days": float(ages[age_idx]),
             "position_states": pos_states,
+            "status": status,
         },
     )
 
@@ -2398,7 +2406,14 @@ def positions_at_age(
     ended particles carry ``state == 2`` (``beached``), ``state == 3``
     (``outside``) or, in a store written with ``time.max_age_days``,
     ``state == 4`` (``expired``) with their retained geographic position;
-    active particles carry ``state == 1`` (``alive``).
+    active particles carry ``state == 1`` (``alive``).  In a store of a run
+    whose modules declare the statuses ``surfaced``, ``settled`` or
+    ``retired``, ``position_states`` grows by them in this order and the
+    code of a state is its position in that list (``surfaced`` is 4 without
+    ``time.max_age_days`` and 5 with it): read the codes by name from the
+    returned ``position_states`` attribute.  The attribute ``status`` is the
+    item's status set (``alive``, ``alive_and_beached`` or a list of names;
+    ``alive`` for an item without the attribute).
 
     Parameters
     ----------
@@ -2415,7 +2430,8 @@ def positions_at_age(
         Dataset along dimension ``particle`` containing ``lon``, ``lat``,
         ``z`` (3-D runs only), ``state``, ``release_lon``, ``release_lat``,
         ``release_z``, ``release_n``, ``particle`` (global index) and ``job``
-        (in a jobs-merged store).
+        (in a jobs-merged store); attributes ``item``, ``age_days``,
+        ``position_states`` and ``status``.
 
     Raises
     ------
@@ -2521,6 +2537,54 @@ def _classify_geometry(
     return idx, names
 
 
+#: The particle states a ``snapshots`` positions table can name.
+_AT_AGE_STATES: Tuple[str, ...] = ("not_reached", "alive", "beached", "outside", "expired",
+                                   "surfaced", "settled", "retired")
+#: The module statuses among them: counted when the item's status set names them.
+_AT_AGE_MODULE_STATES: Tuple[str, ...] = ("surfaced", "settled", "retired")
+
+
+def _at_age_partition(position_states, status) -> Tuple[Tuple[str, ...], Tuple[str, ...]]:
+    """The partition of the positions-table form of ``connectivity(kind='at_age')``.
+
+    Parameters
+    ----------
+    position_states : sequence of str
+        The ``position_states`` attribute of the ``snapshots`` item (the name
+        of each per-particle code; the code is the position).
+    status : str or sequence of str
+        The item's ``status`` attribute (``alive``, ``alive_and_beached`` or a
+        list of names).
+
+    Returns
+    -------
+    (tuple of str, tuple of str)
+        The names that go to ``count`` (``alive`` and every module status the
+        set names) and the names of ``ended`` in order (``beached``,
+        ``outside``, ``expired`` when ``position_states`` holds it, then each
+        module status of ``position_states`` the set does not name).
+        ``not_reached`` is in neither; every other name of
+        ``position_states`` is in exactly one.
+
+    Raises
+    ------
+    ValueError
+        A name of ``position_states`` that is not a known particle state.
+    """
+    names = [str(n) for n in position_states]
+    for name in names:
+        if name not in _AT_AGE_STATES:
+            raise ValueError(
+                f"position_states names {name!r}, not a known particle state; "
+                f"valid: {', '.join(_AT_AGE_STATES)}"
+            )
+    listed = set(status_names(status))
+    count = ("alive",) + tuple(n for n in names if n in _AT_AGE_MODULE_STATES and n in listed)
+    ended = (("beached", "outside") + (("expired",) if "expired" in names else ())
+             + tuple(n for n in names if n in _AT_AGE_MODULE_STATES and n not in listed))
+    return count, ended
+
+
 def connectivity(
     result: StatisticsResult,
     item: str,
@@ -2551,12 +2615,17 @@ def connectivity(
     - ``kind="at_age"`` with ``age_days``, ``sources`` and ``destinations``:
       integer particle counts from the ``per_particle`` positions table of the
       named ``snapshots`` item, classifying each particle once by its source
-      (at its release position or from the source label array) and its status
-      at ``age_days``: ALIVE particles into ``count[source, destination]``,
-      BEACHED / OUTSIDE particles (and EXPIRED ones in a store written with
-      ``time.max_age_days``, end state ``expired``) into
-      ``ended[source, end_state]``, and
-      particles that did not reach ``age_days`` into ``not_reached[source]``.
+      (at its release position or from the source label array) and the name
+      of its state at ``age_days`` in the item's ``position_states``, as a
+      partition by the item's ``status`` set: ``alive`` and every module
+      status the set names (``surfaced``, ``settled``, ``retired``) into
+      ``count[source, destination]``; every other reached state into
+      ``ended[source, end_state]`` under its name, with ``end_state`` in
+      ``position_states`` order: ``beached`` (also when the set names it, as
+      under ``alive_and_beached``), ``outside``, ``expired`` (in a store
+      written with ``time.max_age_days``, also when the set names it), then each module status of the
+      store the set does not name; particles that did not reach ``age_days``
+      into ``not_reached[source]``.
 
     **Denominator.**
     - ``first_entry`` and ``time``: number of particles in each cohort from
@@ -2615,7 +2684,8 @@ def connectivity(
     ValueError
         Unknown ``kind``, invalid keyword combination, wrong or missing item,
         missing required dimensions / tables, invalid geometry or label array,
-        or missing cohort sizes.
+        missing cohort sizes, or (positions-table form) a name in the item's
+        ``position_states`` that is not a known particle state.
     """
     import xarray as xr
 
@@ -2741,32 +2811,30 @@ def connectivity(
 
     n_src = len(src_names)
     n_dst = len(dst_names)
-    with_expired = "expired" in list(pos.attrs.get("position_states", ()))
-    end_states = END_STATES_EXPIRY if with_expired else END_STATES
+    names = [str(n) for n in pos.attrs["position_states"]]
+    try:
+        count_names, end_states = _at_age_partition(names, pos.attrs["status"])
+    except ValueError as exc:
+        raise ValueError(
+            f"statistics store {result.path}: item {target!r}: connectivity(kind='at_age'): {exc}"
+        ) from None
     count_arr = np.zeros((n_src, n_dst), dtype=np.int64)
     ended_arr = np.zeros((n_src, len(end_states)), dtype=np.int64)
     not_reached_arr = np.zeros((n_src,), dtype=np.int64)
 
-    alive_m = state == 1
-    if alive_m.any():
-        flat = src_idx[alive_m] * n_dst + dst_idx[alive_m]
-        count_arr = np.bincount(flat, minlength=n_src * n_dst).astype(np.int64, copy=False).reshape(
-            n_src, n_dst
-        )
-    beach_m = state == 2
-    if beach_m.any():
-        ended_arr[:, 0] = np.bincount(src_idx[beach_m], minlength=n_src).astype(np.int64, copy=False)
-    out_m = state == 3
-    if out_m.any():
-        ended_arr[:, 1] = np.bincount(src_idx[out_m], minlength=n_src).astype(np.int64, copy=False)
-    if with_expired:
-        exp_m = state == 4
-        if exp_m.any():
-            ended_arr[:, 2] = np.bincount(src_idx[exp_m],
-                                          minlength=n_src).astype(np.int64, copy=False)
-    nr_m = state == 0
-    if nr_m.any():
-        not_reached_arr = np.bincount(src_idx[nr_m], minlength=n_src).astype(np.int64, copy=False)
+    for code, name in enumerate(names):
+        m = state == code
+        if not m.any():
+            continue
+        if name == "not_reached":
+            not_reached_arr += np.bincount(src_idx[m], minlength=n_src).astype(np.int64, copy=False)
+        elif name in count_names:
+            flat = src_idx[m] * n_dst + dst_idx[m]
+            count_arr += np.bincount(flat, minlength=n_src * n_dst).astype(
+                np.int64, copy=False).reshape(n_src, n_dst)
+        else:
+            ended_arr[:, end_states.index(name)] += np.bincount(
+                src_idx[m], minlength=n_src).astype(np.int64, copy=False)
 
     return xr.Dataset(
         {
@@ -3004,7 +3072,8 @@ def ftle(
 
     **Estimator.**  Reshapes the complete release lattice and positions at
     ``age_days`` into ``(pulse, [level,] row, column)`` in C order and applies
-    :func:`ftle_from_positions` with ``valid = (state == 1)`` and
+    :func:`ftle_from_positions` with ``valid = (state == 1)`` (code 1 is
+    ``alive`` in every ``position_states`` list) and
     ``tau_s = age_days * 86400``.  In a backward run, this yields the backward
     FTLE; FTLE ridges are an indicator of attracting or repelling structures
     only and not a rigorous identification of hyperbolic material lines.
@@ -3017,7 +3086,9 @@ def ftle(
     store was itself complete is ensured by the merges before the jobs merge).
 
     **Censoring rule.**  Particles that are not ALIVE at ``age_days``
-    (``not_reached``, ``beached``, ``outside``) have ``valid = False``,
+    (``not_reached``, ``beached``, ``outside``, ``expired`` and the module
+    statuses ``surfaced``, ``settled``, ``retired``, whatever the item's
+    ``status`` set) have ``valid = False``,
     producing ``NaN`` at their own lattice node and one-sided differences at
     adjacent nodes.
 
@@ -4999,7 +5070,10 @@ def write_groups(
     store's trajectory key, KELP version, sorted distinct ``group_values`` and
     per-job metadata (``job``, ``n_particles``, ``t_g0_hex``, and
     ``release_fingerprint`` when present) so a second pass with
-    ``statistics.groups`` can verify it runs the same trajectories.
+    ``statistics.groups`` can verify it runs the same trajectories, and the
+    store's ``realization`` (global attribute ``realization``, every store),
+    so a second pass that draws random numbers per realization refuses
+    another realization.
 
     **Denominator.**  Every row of ``result.table("_set")`` (one row per
     ``particle``, or per ``(job, particle)`` in a jobs-merged store).
@@ -5094,18 +5168,22 @@ def write_groups(
         jobs_meta.append(entry)
 
     group_values = np.unique(vals_i32).astype(np.int32)
+    file_attrs: Dict[str, Any] = {
+        "group_values": group_values,
+        "trajectory_key": tkey,
+        "kelp_version": kelp_ver,
+        "jobs": json.dumps(jobs_meta, sort_keys=True, separators=(",", ":")),
+    }
+    if result.attrs.get("realization") is not None:
+        # random draws are keyed by the realization: the groups hold its fates
+        file_attrs["realization"] = np.int32(result.attrs["realization"])
     ds = xr.Dataset(
         {
             "particle": (("row",), particles),
             "job": (("row",), jobs_col),
             var: (("row",), vals_i32),
         },
-        attrs={
-            "group_values": group_values,
-            "trajectory_key": tkey,
-            "kelp_version": kelp_ver,
-            "jobs": json.dumps(jobs_meta, sort_keys=True, separators=(",", ":")),
-        },
+        attrs=file_attrs,
     )
     ds.to_netcdf(str(path))
 

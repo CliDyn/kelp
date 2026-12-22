@@ -417,14 +417,15 @@ class TestTrackingBeaching:
         rec = self._run(mesh, ds, b_on, n_steps=4, init_lon=3.9)
         assert rec.to_arrays()["status"][-1, 0] == ParticleStatus.BEACHED
 
-    def test_on_failure_deep_exit_stays_outside(self):
+    def test_on_failure_deep_exit_strands_too(self):
+        # 50 m deep: the element at the edge of the mesh decides, not the depth
         mesh = _grid_mesh(np.linspace(0, 4, 5), np.linspace(0, 4, 5))
         ds = _fesom2_flat_ds(mesh.n_nodes)
         ds["u"][:] = 50.0
         b_on = BeachingConfig(enabled=True, criteria=["on_failure"],
                               depth_min=0.3)
         rec = self._run(mesh, ds, b_on, n_steps=4, init_lon=3.9)
-        assert rec.to_arrays()["status"][-1, 0] == ParticleStatus.OUTSIDE
+        assert rec.to_arrays()["status"][-1, 0] == ParticleStatus.BEACHED
 
     def test_stochastic_only_builds_topology_for_zone_or(self):
         # criteria=[stochastic], deep coastal element (H=50 >> zone), p~1:

@@ -204,8 +204,10 @@ mode (every stage reuses the start field) and emits one `RuntimeWarning` per
 realization rather than extrapolating beyond the bracket. A step that crosses
 a snapshot without ending on it would lose the time interpolation this way, so
 for RK2, RK4 and RK45 the run refuses, when it starts, a `dt` that does not put
-the snapshots on the step grid (`tracking._check_step_grid`, in `run_tracking`
-before any output and in `run_single_realization` for direct callers): every
+the snapshots on the step grid (`readers._check_step_grid`, shared with
+`kelp info` via `readers.refuse_step_grid_starts` and
+re-imported by `tracking`; called in `run_tracking` before any output and in
+`run_single_realization` for direct callers): every
 snapshot the run reaches must be a whole number of steps from the run's start
 (under `cycle` the snapshots of every pass, so the seam too); counted from the
 start, so the output's record times, start + n·dt, stay on the snapshots. For hourly records
@@ -476,6 +478,12 @@ are not checked in the step: a run checks every record once, where it stores
 it. For a layer field it reads only the placement attributes, so layer runs
 keep their cost and their bits.
 
+In a pure sea-ice run (`modules.sea_ice`), `euler_step`, `rk2_step`, and
+`rk4_step` receive `ice=IceStepArgs(...)` and dispatch before the normal 2-D
+gates to `numerics/ice_drift.py:ice_step_2d` (a 2-D node-layout barycentric
+step using the concentration-masked stencil at every stage, with no `recon`
+bundle and no diffusion; `rk45_step` refuses `ice=`; see `sea_ice.md` §1).
+
 After the deterministic step returns, the stochastic diffusion kick (if enabled)
 is applied as a separate stage; the schemes, composition modes, and the
 restrictions in 3-D are the subject of `diffusion.md`. In every path the
@@ -529,3 +537,9 @@ integrator-dependent (as it always was). The output's NaN rule for particles
 not alive through the step applies to both (`io_and_time.md` §5.4). Authoritative code:
 `src/kelp/numerics/integrators.py:rk45_step` (kernel
 `_rk45_kernel_2d`); tests: `tests/test_rk45.py`.
+
+## 8. References
+
+- Dormand, J. R., & Prince, P. J. (1980). A family of embedded Runge–Kutta formulae. *Journal of Computational and Applied Mathematics*, 6(1), 19-26. https://doi.org/10.1016/0771-050X(80)90013-3
+- Fritsch, F. N., & Butland, J. (1984). A method for constructing local monotone piecewise cubic interpolants. *SIAM Journal on Scientific and Statistical Computing*, 5(2), 300-304. https://doi.org/10.1137/0905021
+- Fritsch, F. N., & Carlson, R. E. (1980). Monotone Piecewise Cubic Interpolation. *SIAM Journal on Numerical Analysis*, 17(2), 238-246. https://doi.org/10.1137/0717021

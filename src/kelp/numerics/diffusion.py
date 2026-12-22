@@ -129,6 +129,9 @@ class DiffusionStepArgs(NamedTuple):
     # random draws are keyed by ``pid_offset + i`` so a sharded run draws
     # exactly the numbers of the unsharded run (0 = byte-identical default).
     pid_offset: int = 0
+    # Sub-steps of the vertical Az kick per step (numerics.diffusion.
+    # az_dt_sub_max in a run without the vertical column step); 1 = one kick.
+    az_n_sub: int = 1
 
 
 # Scheme-id constants — Numba kernels switch on int rather than string
@@ -453,6 +456,75 @@ def _loop_az_kick_zlevel(z, alive, nn, has_field, az_field, az_const,
                                       np.uint64(i) + np.uint64(pid_offset),
                                       step_i)
         z_out[i] = reflect_depth(z[i] + dz, top, node_depth[node])
+
+
+@njit(parallel=True, cache=True)
+def _loop_az_kick_sub_steps(z, alive, z_bot, z_top, nn, has_field, az_field,
+                            az_const, z_levels, node_depth, dt_sub, n_sub,
+                            seed, real_id, step_i, z_out, pid_offset):
+    """``n_sub`` vertical Az kicks of ``dt_sub`` seconds (> 0) per alive particle.
+
+    Az and its slope are read again at the depth each kick reaches; every kick
+    is folded into ``[z_top, z_bot[i]]``.  The same numbers as the vertical
+    column step of the physics modules without a velocity term: sub-step ``k``
+    draws under the component ``(k << 32) | COMP_VERTICAL``.
+    """
+    for i in prange(z.shape[0]):
+        zi = z[i]
+        if alive[i]:
+            pid = np.uint64(pid_offset) + np.uint64(i)
+            for k in range(n_sub):
+                if has_field:
+                    node = nn[i]
+                    az, g = az_column_value_gradient(az_field, z_levels, node,
+                                                     zi, node_depth[node])
+                else:
+                    az = az_const
+                    g = 0.0
+                if az < 0.0:
+                    az = 0.0
+                    g = 0.0
+                xi = _standard_normal(
+                    seed, real_id, pid, step_i,
+                    (np.uint64(k) << np.uint64(32)) | np.uint64(COMP_VERTICAL))
+                dz = g * dt_sub + math.sqrt(2.0 * az * dt_sub) * xi
+                zi = reflect_depth(zi + dz, z_top, z_bot[i])
+        z_out[i] = zi
+
+
+@njit(parallel=True, cache=True)
+def _az_curvature_scan(az, z, depth, dt_sub, f, of_node):
+    """The slope changes ``A''`` of Az at the interior interfaces of every node.
+
+    ``of_node[n]`` gets the largest ``|A''|`` of node ``n`` (0 without a finite
+    one); returns the number of finite entries whose two segments are wet and
+    the number of those with ``dt_sub * |A''| > f``
+    (:func:`kelp.numerics.az_substeps.az_curvature_bound`).
+    """
+    K = z.shape[0]
+    entries = 0
+    violating = 0
+    for n in prange(depth.shape[0]):
+        largest = 0.0
+        for k in range(1, K - 1):
+            if not z[k + 1] <= depth[n]:
+                continue
+            below = z[k + 1] - z[k]
+            above = z[k] - z[k - 1]
+            if below == 0.0 or above == 0.0 or below + above == 0.0:
+                continue
+            c = ((az[k + 1, n] - az[k, n]) / below
+                 - (az[k, n] - az[k - 1, n]) / above) / (0.5 * (below + above))
+            if not math.isfinite(c):
+                continue
+            entries += 1
+            c = abs(c)
+            if c > largest:
+                largest = c
+            if dt_sub * c > f:
+                violating += 1
+        of_node[n] = largest
+    return entries, violating
 
 
 @njit(parallel=True, cache=True)
@@ -853,6 +925,7 @@ def _kh_value_at_xy(
     elem_center_lat: np.ndarray,
     nodes_lon: np.ndarray,
     nodes_lat: np.ndarray,
+    own: bool = True,
 ):
     """Interpolate Kh at ``(xp, yp)`` near ``node_idx``.  Returns (val, ok).
 
@@ -875,8 +948,12 @@ def _kh_value_at_xy(
     outside the strict containing element after a substep, which would
     otherwise give a hard ``ok=False`` from a barycentric-only path.
     The domain check above is what reins this in for offset points.
+
+    ``own`` (element layout): where the fit is singular (a coast node with
+    one or two elements), True gives the value of the element that contains
+    the point, False gives ``ok=False``.
     """
-    _, in_dom = _find_containing_element_local(
+    elem, in_dom = _find_containing_element_local(
         xp, yp, node_idx,
         node_to_elems, node_to_elems_count, elem_nodes,
         nodes_lon, nodes_lat,
@@ -895,6 +972,8 @@ def _kh_value_at_xy(
             node_to_elems, node_to_elems_count,
             elem_center_lon, elem_center_lat,
         )
+        if own and not ok:
+            return float(kh_field[elem]), True
     return a0, ok
 
 
@@ -910,6 +989,7 @@ def _kh_value_at_offset(
     elem_center_lat: np.ndarray,
     nodes_lon: np.ndarray,
     nodes_lat: np.ndarray,
+    own: bool = False,
 ):
     """Sample Kh at an offset point with nn-refinement + domain check.
 
@@ -917,7 +997,8 @@ def _kh_value_at_offset(
     we refine via ``_local_nearest_node`` so the LSQ stencil is built
     around the actual closest mesh node to ``(xq, yq)``.  The domain
     check then runs against the refined node's 1-ring, so an off-mesh
-    offset is reliably reported as ``ok=False``.
+    offset is reliably reported as ``ok=False``.  ``own`` as in
+    :func:`_kh_value_at_xy`.
     """
     nn_q = _local_nearest_node(
         xq, yq, node_idx_centre,
@@ -928,7 +1009,7 @@ def _kh_value_at_offset(
         xq, yq, nn_q, layout_id, kh_field,
         node_to_elems, node_to_elems_count, elem_nodes,
         elem_center_lon, elem_center_lat,
-        nodes_lon, nodes_lat,
+        nodes_lon, nodes_lat, own,
     )
 
 
@@ -957,6 +1038,14 @@ def _kh_gradient_at_xy(
     4. centre interp itself fails → return ``(0, 0, False)`` so the
        integrator can revert + mark OUTSIDE.
 
+    Element layout with a singular fit at the centre (a coast node with one
+    or two elements): Kh is the value of the containing element, and the
+    same chain runs on that Kh, the offsets with the containing element too
+    where their own fit is singular; with no offset in the domain the
+    gradient is 0, as Kh is constant in the element.  The drift is thus the
+    gradient over ``±dres_m`` of the Kh that sets the kick.  A centre with a
+    fit keeps the strict offsets: a singular one counts as out of domain.
+
     Offsets are computed in metric space — ``±dres_m`` in metres — and
     converted to ``Δlon = dres_m / z0(yp)``, ``Δlat = dres_m / SLM``.
 
@@ -982,6 +1071,16 @@ def _kh_gradient_at_xy(
             node_to_elems, node_to_elems_count,
             elem_center_lon, elem_center_lat,
         )
+    own = False
+    if not centre_ok and layout_id != KH_LAYOUT_NODE:
+        own = True
+        gxc = 0.0
+        gyc = 0.0
+        kc, centre_ok = _kh_value_at_xy(
+            xp, yp, node_idx, layout_id, kh_field,
+            node_to_elems, node_to_elems_count, elem_nodes,
+            elem_center_lon, elem_center_lat, nodes_lon, nodes_lat, own,
+        )
     if not centre_ok:
         return 0.0, 0.0, False
 
@@ -996,12 +1095,12 @@ def _kh_gradient_at_xy(
     kxp, ok_xp = _kh_value_at_offset(
         xp + dlon, yp, node_idx, layout_id, kh_field,
         node_to_elems, node_to_elems_count, elem_nodes,
-        elem_center_lon, elem_center_lat, nodes_lon, nodes_lat,
+        elem_center_lon, elem_center_lat, nodes_lon, nodes_lat, own,
     )
     kxm, ok_xm = _kh_value_at_offset(
         xp - dlon, yp, node_idx, layout_id, kh_field,
         node_to_elems, node_to_elems_count, elem_nodes,
-        elem_center_lon, elem_center_lat, nodes_lon, nodes_lat,
+        elem_center_lon, elem_center_lat, nodes_lon, nodes_lat, own,
     )
     if ok_xp and ok_xm:
         dKdx = (kxp - kxm) / (2.0 * dres_m)
@@ -1016,12 +1115,12 @@ def _kh_gradient_at_xy(
     kyp, ok_yp = _kh_value_at_offset(
         xp, yp + dlat, node_idx, layout_id, kh_field,
         node_to_elems, node_to_elems_count, elem_nodes,
-        elem_center_lon, elem_center_lat, nodes_lon, nodes_lat,
+        elem_center_lon, elem_center_lat, nodes_lon, nodes_lat, own,
     )
     kym, ok_ym = _kh_value_at_offset(
         xp, yp - dlat, node_idx, layout_id, kh_field,
         node_to_elems, node_to_elems_count, elem_nodes,
-        elem_center_lon, elem_center_lat, nodes_lon, nodes_lat,
+        elem_center_lon, elem_center_lat, nodes_lon, nodes_lat, own,
     )
     if ok_yp and ok_ym:
         dKdy = (kyp - kym) / (2.0 * dres_m)
@@ -1233,6 +1332,7 @@ def _loop_em_combined_2d(
             node_to_elems_count, node_to_elems,
             elem_center_lon, elem_center_lat,
             u_field, v_field,
+            elem_nodes, nodes_lon, nodes_lat,
         )
         U_out[i] = tdir * UU
         V_out[i] = tdir * VV
@@ -1561,6 +1661,7 @@ __all__ = [
     "_loop_em_split_rk_2d",
     "_loop_az_kick_zlevel",
     "_loop_az_kick_sigma",
+    "_loop_az_kick_sub_steps",
     "_kh_value_at_xy",
     "_kh_gradient_at_xy",
     "kh_value_at_point",

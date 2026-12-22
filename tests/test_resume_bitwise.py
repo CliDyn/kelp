@@ -138,6 +138,45 @@ def _build_healpix_rotated_yaml(tmp_path: Path) -> Path:
     return cfg
 
 
+#: The ssh series of ``rk2-beaching-auto`` (one record per step, 17 records):
+#: dry (stranded) at steps 0-2 and 6-9, wet otherwise.  With
+#: ``min_wet_steps: 2`` a stranded particle has ``wet_streak == 1`` after the
+#: wet steps 3 and 10 (both cuts of :data:`CUTS_16`) and is released one step
+#: later.
+BEACHING_AUTO_ETA = ([-0.9] * 3 + [0.0] * 3 + [-0.9] * 4 + [0.0] * 7)
+
+
+def _build_beaching_auto_yaml(tmp_path: Path) -> Path:
+    """A shallow FESOM2 mesh (``tests/test_beaching.py``, depth 1 m), the ssh
+    series :data:`BEACHING_AUTO_ETA`, depth beaching with ``use_eta``,
+    ``resuspension: auto`` and ``min_wet_steps: 2``, RK2, NetCDF."""
+    from tests.test_beaching import _write_fesom2_mesh_dir, _write_fesom2_vel_nc
+
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    mesh_dir = tmp_path / "mesh"
+    n_elem = _write_fesom2_mesh_dir(mesh_dir, depth=1.0)
+    vel = tmp_path / "vel.nc"
+    _write_fesom2_vel_nc(vel, 25, n_elem, n_time=len(BEACHING_AUTO_ETA), u=0.05,
+                         eta_series=BEACHING_AUTO_ETA)
+    seeds = tmp_path / "seeds.dat"
+    seeds.write_text("1.45 1.55\n2.55 2.45\n3.05 1.2\n", encoding="utf-8")
+    doc = {
+        "mode": {"Fdrift2D": True, "Fdrift3D": False, "time_dir": 1.0},
+        "numerics": {"dt": 3600.0, "integrator": "rk2", "output_freq": 1,
+                     "beaching": {"enabled": True, "criteria": ["depth"],
+                                  "depth_min": 0.3, "use_eta": True,
+                                  "resuspension": "auto", "min_wet_steps": 2}},
+        "mesh": {"type": "fesom2", "meshpath": str(mesh_dir)},
+        "data": {"ncinput": str(vel), "inicloud": str(seeds),
+                 "output_path": str(tmp_path / "out.nc"),
+                 "time_averaging": "instant"},
+        "time": {"start_time_idx": 0, "n_steps": N_STEPS_16},
+    }
+    cfg = tmp_path / "config.yaml"
+    cfg.write_text(yaml.safe_dump(doc, sort_keys=False), encoding="utf-8")
+    return cfg
+
+
 def _build_case_yaml(tmp_path: Path, case: str) -> Path:
     """Build the YAML config in ``tmp_path`` for one parametrization case."""
     from kelp.core.config import BeachingConfig, DiffusionConfig
@@ -183,6 +222,8 @@ def _build_case_yaml(tmp_path: Path, case: str) -> Path:
             integrator="rk2", temporal_interp=True,
             statistics=_stats_2d(every_nth=2, with_crossings=True),
         )
+    if case == "rk2-beaching-auto":
+        return _build_beaching_auto_yaml(tmp_path)
     if case == "healpix-3d-stats":
         return _build_healpix_3d_yaml(tmp_path)
     if case == "healpix-rotated":
@@ -209,6 +250,7 @@ def _build_case_yaml(tmp_path: Path, case: str) -> Path:
         "rk2-2d-zarr-interp-freq3",
         "euler-2d-zarr-nonint-dt",
         "rk2-diffusion-beaching",
+        "rk2-beaching-auto",
         "rk2-stats-thinned",
         "healpix-3d-stats",
         "healpix-rotated",
@@ -227,7 +269,10 @@ def test_cut_resume_equals_uncut(tmp_path, case):
       ``rk2-2d-zarr-interp-freq3``);
     - ``fold_legs`` skipped in continued statistics (fails
       ``rk2-stats-thinned`` and ``healpix-3d-stats``);
-    - counter RNG or rotation/max-age state dropped across checkpoints.
+    - counter RNG or rotation/max-age state dropped across checkpoints;
+    - the stranding streak dropped at a resume (``start_wet_streak=None`` in
+      ``tracking._run_tracking``'s resume branch: fails ``rk2-beaching-auto``,
+      the release moves one step later after the cut).
     """
     cfg = _build_case_yaml(tmp_path, case)
     rh.uncut(cfg)
@@ -238,6 +283,31 @@ def test_cut_resume_equals_uncut(tmp_path, case):
     rcs = rh.jobs(cfg, cuts)
     assert rcs == [75] * len(cuts) + [0]
     rh.assert_runs_equal(tmp_path, ref_dir, label=case)
+
+
+def test_beaching_auto_cut_state(tmp_path):
+    """The design of ``rk2-beaching-auto``: cut after global step 3, the
+    standalone restart holds a stranded particle with ``wet_streak == 1``,
+    so the resumed job must carry the streak to release it on time."""
+    import kelp.resume
+    from kelp.cli.main import main
+    from kelp.core.particles import ParticleStatus
+    from kelp.writers import load_restart
+
+    cfg = _build_beaching_auto_yaml(tmp_path)
+    orig = kelp.resume.WallBudget.should_stop
+    kelp.resume.WallBudget.should_stop = lambda self, g: int(g) == 3
+    try:
+        rc = main(["run", str(cfg), "--resume", "--max-wall", "600m"])
+    finally:
+        kelp.resume.WallBudget.should_stop = orig
+    assert rc == kelp.resume.EXIT_BUDGET
+    _, _, restart = rh._discover_outputs(tmp_path)
+    r = load_restart(str(restart))
+    assert r["step_i"] == 3
+    beached = r["state"].status == ParticleStatus.BEACHED
+    assert beached.any()
+    assert np.asarray(r["wet_streak"])[beached].tolist() == [1] * int(beached.sum())
 
 
 # ---------------------------------------------------------------------------

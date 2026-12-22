@@ -27,7 +27,7 @@ takes the beaching dry mask (:func:`_dry_mask_kwargs`).
 """
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Dict, Optional, Tuple
+from typing import TYPE_CHECKING, Dict, List, Optional, Sequence, Tuple
 
 import functools
 import inspect
@@ -53,7 +53,8 @@ def register(name: str):
 
 #: reader modules imported on first use by ``get_reader``
 _KNOWN_READERS = {"fesomc": ".fesomc", "fesom2": ".fesom2", "nemo": ".nemo",
-                  "healpix": ".healpix", "fesom14": ".fesom14"}
+                  "healpix": ".healpix", "fesom14": ".fesom14",
+                  "cf_latlon": ".cf_latlon"}
 
 
 def get_reader(name: str):
@@ -82,6 +83,38 @@ def get_reader(name: str):
         available = ", ".join(sorted(set(_READERS) | set(_KNOWN_READERS)))
         raise KeyError(f"No reader registered for '{name}'. Available: {available}")
     return _READERS[name]
+
+
+def refuse_stream_only(reader, name: str) -> None:
+    """Refuse a reader that reads auxiliary streams only (``stream_only =
+    True``, e.g. ``cf_latlon``) as the reader of ``mesh.type``.
+
+    Raises
+    ------
+    ValueError
+        ``mesh.type: <name> reads auxiliary streams only; ...``.
+    """
+    if getattr(reader, "stream_only", False):
+        raise ValueError(
+            f"mesh.type: {name} reads auxiliary streams only; name it as the reader of a "
+            "stream under data.aux_streams and set mesh.type to the model of the run's own "
+            "velocity data")
+
+
+def mesh_reader(name: str):
+    """The reader of ``mesh.type``: :func:`get_reader`, then
+    :func:`refuse_stream_only`.
+
+    Raises
+    ------
+    KeyError
+        No reader of that name (the message of :func:`get_reader`).
+    ValueError
+        A stream-only reader.
+    """
+    reader = get_reader(name)
+    refuse_stream_only(reader, name)
+    return reader
 
 
 def _prepare_dataset(reader, mesh, ds, mode=None) -> None:
@@ -173,7 +206,9 @@ def _apply_max_levels(mesh, mode, verbose: bool = False) -> None:
                   f"(max depth {mesh.sigma[-1]:.1f}m)")
 
 
-def _open_run_dataset(reader, mesh, config, verbose: bool = False):
+def _open_run_dataset(reader, mesh, config, verbose: bool = False, *,
+                      extra_vars: Sequence[str] = (),
+                      passive_vars: Sequence[str] = ()):
     """Cut the levels and open the dataset as a run does.
 
     One place for ``run_tracking`` and ``kelp info``: ``mode.max_levels``
@@ -198,6 +233,19 @@ def _open_run_dataset(reader, mesh, config, verbose: bool = False):
     opened dataset (:func:`apply_time_options`, once: a second call shifts
     again); a refusal there closes the dataset before it propagates.
 
+    ``extra_vars`` (a pure-ice run: the concentration,
+    ``(primary_mask[1],)``) are opened as the run's own scalars: the FESOM2
+    reader gets them as ``extra_vars`` (assembled like ``mode.sample_vars``
+    in the yearly layout, and the pure-ice layout rules), the HEALPix
+    reader's ``scalar_names`` end with them (:func:`_scalar_names`); with
+    ``()`` (every other run) nothing changes.
+
+    ``passive_vars`` (``ResolvedModules.primary_scalars``: the scalars of the
+    run's own output its modules read once per step) are opened the way the
+    names of ``statistics.variables`` are: in the ``sample_vars`` of the open
+    mode (:func:`_open_mode`) and among the HEALPix ``scalar_names``, never
+    as ``extra_vars``, so the pure-ice layout rules do not apply to them.
+
     Parameters
     ----------
     reader : reader class
@@ -206,6 +254,10 @@ def _open_run_dataset(reader, mesh, config, verbose: bool = False):
     config : AppConfig
     verbose : bool
         Print the cut.
+    extra_vars : sequence of str
+        Names the run reads besides those of the configuration.
+    passive_vars : sequence of str
+        The primary scalars the run's modules read once per step.
 
     Returns
     -------
@@ -230,7 +282,8 @@ def _open_run_dataset(reader, mesh, config, verbose: bool = False):
         # the stores searched for exactly the variables the run reads as
         # scalars: a prefetch window loads every variable of the dataset
         extra["scalar_paths"] = scalar_paths
-        extra["scalar_names"] = _scalar_names(config)
+        extra["scalar_names"] = _scalar_names(config, extra=extra_vars,
+                                              passive=passive_vars)
     if getattr(config.data, "ncinput_eta", ""):
         extra["eta_path"] = config.data.ncinput_eta
     diff = config.numerics.diffusion
@@ -244,12 +297,14 @@ def _open_run_dataset(reader, mesh, config, verbose: bool = False):
         if config.mesh.type != "nemo":
             raise ValueError("data.ncinput_u applies to mesh.type 'nemo' only")
         extra["u_path"] = config.data.ncinput_u
+    if extra_vars and config.mesh.type == "fesom2":
+        extra["extra_vars"] = tuple(str(n) for n in extra_vars)
     extra.update(_time_option_kwargs(config))
     extra.update(_dry_mask_kwargs(config))
     ds = reader.open_dataset(config.data.ncinput,
                              v_path=config.data.ncinput_v or None,
                              w_path=config.data.ncinput_w or None,
-                             mode_cfg=_open_mode(config), **extra)
+                             mode_cfg=_open_mode(config, extra=passive_vars), **extra)
     try:
         return apply_time_options(ds, config.data, config.mesh.type)
     except Exception:
@@ -552,15 +607,22 @@ def _time_option_kwargs(config) -> Dict[str, str]:
 _READER_OPENS_CONSUMED = ("fesom14",)
 
 
-def _scalar_names(config) -> list:
+def _scalar_names(config, extra: Sequence[str] = (), *,
+                  passive: Sequence[str] = ()) -> list:
     """The names a run reads as scalars: ``mode.sample_vars``, then
     ``beaching.dry_mask_var`` when beaching is enabled and it is set, then
     the names of ``statistics.variables`` not among them (the read set of
-    ``run_tracking``).
+    ``run_tracking``), then the names of ``passive`` not among them (the
+    primary scalars the run's modules read once per step), then the names of
+    ``extra`` not among them (a pure-ice run's concentration).
 
     Parameters
     ----------
     config : AppConfig
+    extra : sequence of str
+        Names the run reads besides those of the configuration.
+    passive : sequence of str
+        ``ResolvedModules.primary_scalars``.
 
     Returns
     -------
@@ -573,7 +635,37 @@ def _scalar_names(config) -> list:
             and getattr(beach, "dry_mask_var", None)):
         names.append(str(beach.dry_mask_var))
     names.extend(str(n) for n in _added_read_vars(config))
+    for group in (passive, extra):
+        names.extend(n for n in dict.fromkeys(str(n) for n in group) if n not in names)
     return names
+
+
+def open_water_kwargs(mesh_type: str, primary_mask, thick=None) -> Dict[str, Tuple[str, ...]]:
+    """The keyword of every read of a pure-ice run's concentration through
+    ``read_scalar_fields``: ``{"open_water_ok": (conc_var,)}`` on
+    ``mesh.type: healpix`` when ``primary_mask`` (the run's
+    ``ResolvedModules.primary_mask``: module, concentration variable, floor)
+    is set — a record with no finite concentration in the crop is open water
+    there, not a joined store without data — else ``{}``, so the other
+    readers never see the keyword.  ``thick`` (the thickness or volume
+    variable of the run's ``conc_at`` requirement) is listed after it.
+
+    Parameters
+    ----------
+    mesh_type : str
+    primary_mask : tuple or None
+    thick : str or None
+
+    Returns
+    -------
+    dict
+    """
+    if primary_mask is None or mesh_type != "healpix":
+        return {}
+    names = (str(primary_mask[1]),)
+    if thick is not None:
+        names += (str(thick),)
+    return {"open_water_ok": names}
 
 
 def _added_read_vars(config) -> list:
@@ -595,32 +687,34 @@ def _added_read_vars(config) -> list:
     return list(added_read_vars(config))
 
 
-def _open_mode(config):
+def _open_mode(config, extra: Sequence[str] = ()):
     """The mode a run's dataset is opened with.
 
-    ``config.mode`` itself when ``statistics.variables`` adds no name to
-    the scalars the run reads; else a shallow copy whose ``sample_vars`` is
-    ``mode.sample_vars`` followed by the added names (``added_read_vars``),
-    so a reader that opens or discovers its scalars from
+    ``config.mode`` itself when neither ``statistics.variables`` nor
+    ``extra`` (the primary scalars the run's modules read once per step)
+    adds a name to the scalars the run reads; else a shallow copy whose
+    ``sample_vars`` is ``mode.sample_vars`` followed by the added names
+    (``added_read_vars``) and the names of ``extra`` not among them, so a
+    reader that opens or discovers its scalars from
     ``mode.sample_vars`` opens them too.  ``config.mode`` is never changed:
     trajectory output and the compatibility record read it.
 
     Parameters
     ----------
     config : AppConfig
+    extra : sequence of str
 
     Returns
     -------
     ModeConfig
     """
-    added = _added_read_vars(config)
-    if not added:
+    own = list(getattr(config.mode, "sample_vars", None) or [])
+    names = own + list(_added_read_vars(config))
+    names += [n for n in dict.fromkeys(str(n) for n in extra) if n not in names]
+    if len(names) == len(own):
         return config.mode
     import dataclasses
-    return dataclasses.replace(
-        config.mode,
-        sample_vars=list(getattr(config.mode, "sample_vars", None) or [])
-        + list(added))
+    return dataclasses.replace(config.mode, sample_vars=names)
 
 
 def _dry_mask_kwargs(config) -> Dict[str, str]:
@@ -1416,6 +1510,330 @@ def run_clock_start(config, ds, *, dt: float
     return file_times, int(start_idx), sim_time_start, n_steps
 
 
+# ---------------------------------------------------------------------------
+# The record clock of a realization: shared by run_tracking, the preflight
+# of the physics modules and `kelp info`.
+# ---------------------------------------------------------------------------
+
+
+def _index_to_sim_time(
+    idx: int,
+    file_times: np.ndarray,
+    n_time_total: int,
+    on_exhausted: str,
+    dt: Optional[float] = None,
+    *,
+    cycle: Optional[Tuple[float, float]],
+) -> float:
+    """Return the sim-time corresponding to file index ``idx``.
+
+    For ``on_exhausted == "cycle"`` indices outside ``[0, n_time_total)``
+    wrap with full-period offset, where the period equals
+    ``file_times[-1] - file_times[0] + trailing_interval`` (``cycle`` None)
+    or ``cycle[0]`` (a ``(period, seam)`` tuple of
+    :func:`~kelp.readers.exact_cycle`: the sum of the averaging windows); a
+    single record repeats with the period ``dt`` (the run's step, the
+    output's ``forcing_cycle_period``) when given, else 1 s, whatever
+    ``cycle`` says.  For ``"stop"`` out-of-range indices are clamped to the
+    valid range and ``cycle`` is not read (``run_tracking`` refuses such a
+    start before it gets here; direct discrete calls still reach the clamp
+    through ``_record_clock_origin``).
+    """
+    if n_time_total <= 0:
+        return 0.0
+    if on_exhausted == "cycle":
+        # Synthetic 1s period for single-snapshot cycling, matching
+        # _resolve_time_bracket's treatment of the same degenerate case.
+        if n_time_total == 1:
+            period = float(dt) if dt is not None else 1.0
+        elif cycle is not None:
+            period = cycle[0]
+        else:
+            period = (file_times[-1] - file_times[0]
+                      + (file_times[-1] - file_times[-2]))
+        n_full, rem = divmod(int(idx), n_time_total)
+        return n_full * period + float(file_times[rem])
+    # stop: clamp
+    clipped = max(0, min(int(idx), n_time_total - 1))
+    return float(file_times[clipped])
+
+
+def _realization_starts(
+    start_idx: int,
+    sim_time_start: Optional[float],
+    *,
+    num_runs: int,
+    run_interval: int,
+    file_times,
+    n_time_total: int,
+    on_exhausted: str,
+    dt: float,
+    cyc,
+) -> List[Tuple[int, Optional[float]]]:
+    """The ``(start_idx, sim_time_start)`` of every realization of a run.
+
+    Realization ``ire`` starts after ``ire`` applications of the shift
+    between realizations, operation for operation: ``start_idx +=
+    run_interval``, then (when ``sim_time_start`` is set, with a time axis)
+    ``sim_time_start +=`` the difference of the ``_index_to_sim_time``
+    values of the new and the previous index.  ``run_tracking`` gives the
+    same list to the module and statistics preflights and to the
+    realization loop, and ``kelp info`` forms it here too, so all see
+    bit-identical starts.
+    """
+    starts: List[Tuple[int, Optional[float]]] = []
+    for ire in range(int(num_runs)):
+        if ire > 0:
+            prev_idx = start_idx
+            start_idx += run_interval
+            if (
+                sim_time_start is not None
+                and file_times is not None
+                and n_time_total > 0
+            ):
+                sim_time_start += (
+                    _index_to_sim_time(start_idx, file_times, n_time_total,
+                                       on_exhausted, dt=dt, cycle=cyc)
+                    - _index_to_sim_time(prev_idx, file_times, n_time_total,
+                                         on_exhausted, dt=dt, cycle=cyc)
+                )
+        starts.append((start_idx, sim_time_start))
+    return starts
+
+
+def refuse_realization_starts(config, *, start_idx: int, sim_time_start: Optional[float],
+                              file_times, n_time_total: int, on_exhausted: str,
+                              temporal_interp: bool, dt: float, cyc) -> None:
+    """Refuse a run whose realizations do not all start on the records.
+
+    Under ``on_exhausted: stop`` realization ``ire`` starts at time index
+    ``start_idx + ire * time.run_interval``: an index outside ``[0,
+    n_time_total)`` is refused (an interpolated run would fail in that
+    realization, a discrete one would run zero steps), and in a
+    time-interpolated run with ``time.start_date`` between records each
+    start, shifted as :func:`_realization_starts` shifts it, must lie within
+    the record times.  Under ``cycle`` every start wraps and nothing is
+    refused.  ``run_tracking`` (through its ``_refuse_run_starts``) and
+    ``kelp info`` call it on the start :func:`run_clock_start` resolves, so
+    both refuse with one message.
+
+    Raises
+    ------
+    ValueError
+        Naming the realization, its start and the records.
+    """
+    if on_exhausted == "stop":
+        for ire in range(config.time.num_runs):
+            idx = start_idx + ire * config.time.run_interval
+            if not 0 <= idx < n_time_total and ire == 0:
+                raise ValueError(
+                    f"the run starts at time index {idx} (time.start_time_idx, "
+                    f"or time.end_time_idx for a backward run), outside the "
+                    f"records [0, {n_time_total}) of the forcing "
+                    f"(on_exhausted: stop); move the start onto the records")
+            if not 0 <= idx < n_time_total:
+                raise ValueError(
+                    f"realization {ire} of time.num_runs = "
+                    f"{config.time.num_runs} (time.run_interval = "
+                    f"{config.time.run_interval}) starts at time index {idx}, "
+                    f"outside the records [0, {n_time_total}) of the forcing "
+                    f"(on_exhausted: stop); lower num_runs or run_interval, "
+                    f"move the start, or set on_exhausted: cycle")
+        # A start_date between records shifts every realization's start by
+        # the record times between the start indices (the shift at the end
+        # of the realization loop, repeated operation for operation): an
+        # index on the records can still start past them, and that
+        # realization would write no record.  Bound as _resolve_time_bracket's.
+        if temporal_interp and sim_time_start is not None and n_time_total > 0:
+            t_run = sim_time_start
+            idx = start_idx
+            for ire in range(config.time.num_runs):
+                if ire > 0:
+                    t_run += (
+                        _index_to_sim_time(idx + config.time.run_interval,
+                                           file_times, n_time_total,
+                                           on_exhausted, dt=dt, cycle=cyc)
+                        - _index_to_sim_time(idx, file_times, n_time_total,
+                                             on_exhausted, dt=dt, cycle=cyc))
+                    idx += config.time.run_interval
+                if not (file_times[0] - 1e-6 <= t_run
+                        <= file_times[-1] + 1e-6):
+                    raise ValueError(
+                        f"realization {ire} of time.num_runs = "
+                        f"{config.time.num_runs} (time.run_interval = "
+                        f"{config.time.run_interval}) starts {t_run:g} s "
+                        f"after the first time stamp (time.start_date "
+                        f"{config.time.start_date!r} plus {ire} x "
+                        f"run_interval records), outside the record times "
+                        f"[{file_times[0]:g}, {file_times[-1]:g}] s of the "
+                        f"forcing (on_exhausted: stop); lower num_runs or "
+                        f"run_interval, move time.start_date, or set "
+                        f"on_exhausted: cycle")
+
+
+
+def _snapshot_band(dt) -> float:
+    """Seconds within which a step of ``dt`` that reaches a record is ON it.
+
+    The run clock (``sim_time += dt``) carries roundoff when ``dt`` is not a
+    whole number of seconds, and decoded stamps carry up to a microsecond.
+    A step that ends within this band of a record ends exactly on it (its
+    length is the distance to the record, the clock is set to the record),
+    and a query this close below a record starts on it
+    (``_resolve_time_bracket``).  On the step grid that
+    :func:`_check_step_grid` enforces, nothing but roundoff ends this close
+    to a record.
+    """
+    return 1e-5 * max(abs(float(dt)), 1.0)
+
+
+def _cycle_period(file_times, n_time_total, cycle):
+    """The period of ``on_exhausted: cycle``: the exact period ``cycle[0]``,
+    else the span of the records plus the last interval."""
+    if cycle is not None:
+        return cycle[0]
+    last_dt = file_times[-1] - file_times[-2] if n_time_total > 1 else 1.0
+    return file_times[-1] - file_times[0] + last_dt
+
+
+def _check_step_grid(*, integrator, temporal_interp, file_times, n_time_total,
+                     on_exhausted, cycle, dt, sim_time, n_steps, direction):
+    """Refuse a time-interpolated RK run whose steps do not land on the records.
+
+    A time-interpolated RK step (RK2, RK4, RK45) takes the field at its start
+    and the record ahead; a step that crosses a record without ending on it
+    would need the next pair for its later stages and runs on the steady
+    velocity of its start instead.  So every record the run reaches must lie
+    on the step grid: a whole number of steps from the start (``sim_time``)
+    and from the previous record, to within :func:`_snapshot_band` (under
+    ``cycle`` the records of every pass, so the seam too).  From the start so
+    that the output's record times (start + n dt) stay on the records however
+    long the run; from the previous record because the loop sets the clock to
+    each record it reaches.  Euler (one stage) and discrete mode are
+    not checked.  ``n_steps`` None checks to the end of the records (one
+    period under ``cycle``).
+    """
+    if (not temporal_interp or integrator not in ("rk2", "rk4", "rk45")
+            or file_times is None or dt is None or sim_time is None):
+        return
+    n = int(n_time_total if n_time_total is not None else len(file_times))
+    if n < 2:
+        return
+    ft = np.asarray(file_times, dtype=np.float64)[:n]
+    dt = abs(float(dt))
+    band = _snapshot_band(dt)
+    d = 1.0 if direction >= 0 else -1.0
+    t0 = float(sim_time)
+    if on_exhausted == "cycle":
+        period = float(_cycle_period(ft, n, cycle))
+        span = period if n_steps is None else float(n_steps) * dt
+    else:
+        period = None
+        span = (float(ft[-1] - t0) if d > 0 else float(t0 - ft[0])) \
+            if n_steps is None else float(n_steps) * dt
+    t1 = t0 + d * span
+    lo, hi = min(t0, t1), max(t0, t1)
+    if period is not None:
+        m0 = int(np.floor((lo - ft[0]) / period)) - 1
+        m1 = int(np.floor((hi - ft[0]) / period)) + 1
+        rec = (ft[None, :] + period * np.arange(m0, m1 + 1)[:, None]).ravel()
+    else:
+        rec = ft
+    rec = np.unique(rec[(rec >= lo - band) & (rec <= hi + band)])
+    if rec.size == 0:
+        return
+    if d < 0:
+        rec = rec[::-1]
+    # from the start (the output's record times, start + n dt, stay on the
+    # records) and from the previous record (the loop sets the clock to each
+    # record it reaches, so the misses of two records must not add up)
+    offs = np.abs(rec - t0)
+    gaps = np.abs(np.diff(np.r_[t0, rec]))
+    miss_o = np.abs(offs - np.rint(offs / dt) * dt)
+    miss_g = np.abs(gaps - np.rint(gaps / dt) * dt)
+    bad = np.flatnonzero((miss_o > band) | (miss_g > band))
+    if bad.size == 0:
+        return
+    i = int(bad[0])
+    if i == 0:
+        where = (f"the run starts {offs[0]:.10g} s from the record at "
+                 f"{rec[0]:.10g} s, which is {offs[0] / dt:.9g} steps")
+    elif miss_o[i] > band:
+        where = (f"the record at {rec[i]:.10g} s lies {offs[i]:.10g} s from "
+                 f"the start at {t0:.10g} s, which is {offs[i] / dt:.9g} "
+                 "steps")
+    else:
+        where = (f"the records at {rec[i - 1]:.10g} s and {rec[i]:.10g} s "
+                 f"are {gaps[i]:.10g} s apart, which is {gaps[i] / dt:.9g} "
+                 "steps")
+    if period is not None and not (ft[0] <= rec[i] <= ft[-1]):
+        where += (" (a record of another pass of on_exhausted: cycle, times "
+                  "counted from the first record of the axis)")
+    # suggest whole-second steps that fit every record, when the distances
+    # are whole seconds
+    hint = ""
+    g = offs[offs > band]
+    if g.size and np.all(np.abs(g - np.rint(g)) <= 1e-6):
+        gcd = int(np.gcd.reduce(np.rint(g).astype(np.int64)))
+        small = [q for q in range(1, int(np.sqrt(gcd)) + 1) if gcd % q == 0]
+        divs = sorted(set(small + [gcd // q for q in small]))
+        above = [q for q in divs if q > dt][:2]
+        below = [q for q in divs if q < dt][-2:]
+        fits = sorted(above + below, reverse=True)
+        if fits:
+            hint = (f" Steps that fit a run of the same duration (divisors "
+                    f"of {gcd} s near dt): "
+                    + ", ".join(f"{q} s" for q in fits) + ".")
+    raise ValueError(
+        f"numerics.dt = {dt:.10g} s does not land on the records: {where}. "
+        f"With temporal_interp: true, {integrator} takes the velocity at the "
+        "start of each step and at the record ahead, so a step that crosses "
+        "a record would run on the steady velocity of its start; every "
+        "record the run reaches must be a whole number of steps away from "
+        f"the start.{hint} Move time.start_date "
+        "onto the step grid when the start is the problem, or use integrator: "
+        "euler.")
+
+
+def refuse_step_grid_starts(config, *, start_idx: int, sim_time_start: Optional[float],
+                            file_times, n_time_total: int, on_exhausted: str,
+                            temporal_interp: bool, dt: float, cyc, n_steps) -> None:
+    """Refuse a time-interpolated RK run whose steps do not land on the
+    records, for every realization's start (:func:`_check_step_grid`).
+
+    Realization ``ire`` starts at index ``start_idx + ire * time.run_interval``
+    (its record time, or with ``time.start_date`` the start time shifted by
+    the record times between the indices).  ``run_tracking`` (through its
+    ``_refuse_run_starts``) calls it before any output exists, and ``kelp
+    info`` for every run, so both refuse with one message.  Euler, discrete mode and a run without a time
+    axis are not checked.
+
+    Raises
+    ------
+    ValueError
+        :func:`_check_step_grid`'s message.
+    """
+    if temporal_interp and file_times is not None and n_time_total > 0:
+        _dir = 1 if config.mode.time_dir >= 0 else -1
+
+        def _start_time(idx):
+            if 0 <= idx < n_time_total:
+                return float(file_times[idx])
+            return _index_to_sim_time(idx, file_times, n_time_total,
+                                      on_exhausted, dt=dt, cycle=cyc)
+
+        for ire in range(config.time.num_runs):
+            idx = start_idx + ire * config.time.run_interval
+            t_run = (_start_time(idx) if sim_time_start is None
+                     else sim_time_start + _start_time(idx)
+                     - _start_time(start_idx))
+            _check_step_grid(integrator=config.numerics.integrator,
+                             temporal_interp=True, file_times=file_times,
+                             n_time_total=n_time_total,
+                             on_exhausted=on_exhausted, cycle=cyc, dt=dt,
+                             sim_time=t_run, n_steps=n_steps, direction=_dir)
+
+
 def info_release_offsets(config, ds, *, dt: float) -> Optional[np.ndarray]:
     """The release offsets of ``time.release_dates`` for ``kelp info``.
 
@@ -2034,6 +2452,66 @@ def resolve_w_sign(da, mode_cfg, family_default: str) -> float:
     return -1.0 if choice == "up" else 1.0
 
 
+#: the FESOM2 global attributes of the vector frame (``io_meandata.F90``
+#: writes them with the prefix ``FESOM_``): the vectors were rotated back to
+#: geographic east/north before writing; the model ran on a rotated grid
+FESOM_FRAME_ATTRS = ("FESOM_autorotate_back_to_geo", "FESOM_force_rotation")
+
+
+def check_fesom_frame(attrs, where: str) -> str:
+    """The FESOM2 vector-frame rule on the global attributes of one opened
+    source file or store of ``u`` or ``v``.
+
+    FESOM2 stores a Fortran logical as an integer: older versions write
+    ``.true.`` as -1 (the CORE2 output), newer ones as 1
+    (``io_meandata.F90``: ``merge(1, 0, ...)``), so both flags are compared
+    with ``!= 0``.  ``FESOM_autorotate_back_to_geo != 0``: the vectors are
+    geographic.  ``FESOM_autorotate_back_to_geo == 0`` with
+    ``FESOM_force_rotation == 0`` (or absent): the mesh is not rotated, so
+    the vectors are geographic.  ``FESOM_autorotate_back_to_geo == 0`` with
+    ``FESOM_force_rotation != 0``: the vectors are in the model's rotated
+    frame, which cannot be rotated back (the Euler angles are not in the
+    output) — refused.  Only ``FESOM_force_rotation`` present, or neither
+    attribute: accepted.  ``mesh.rotation`` (KELP's own tracking frame) is a
+    different thing and is not read here.
+
+    Only reads ``attrs``; the readers call it on each source file before
+    they take bare variables out of it (an assembled dataset keeps no
+    global attributes).
+
+    Parameters
+    ----------
+    attrs : Mapping
+        The global attributes of the opened file or store.
+    where : str
+        The file or store, named in the refusal.
+
+    Returns
+    -------
+    str
+        ``"geographic (<name> = <value>, ...)"`` naming the attributes
+        present, or ``"no FESOM attributes"``.
+
+    Raises
+    ------
+    ValueError
+        Vectors in the model's rotated frame.
+    """
+    auto_key, force_key = FESOM_FRAME_ATTRS
+    present = [(k, attrs[k]) for k in FESOM_FRAME_ATTRS if k in attrs]
+    if not present:
+        return "no FESOM attributes"
+    if auto_key in attrs and force_key in attrs:
+        auto, force = attrs[auto_key], attrs[force_key]
+        if not bool(auto != 0) and bool(force != 0):
+            raise ValueError(
+                f"{where}: {auto_key} = 0 and {force_key} = {force}: the "
+                "vectors are in the model's rotated frame, which KELP cannot "
+                "rotate back (the Euler angles are not in the output); write "
+                "the output with autorotate on")
+    return "geographic (" + ", ".join(f"{k} = {v}" for k, v in present) + ")"
+
+
 __all__ = [
     "register",
     "get_reader",
@@ -2043,9 +2521,13 @@ __all__ = [
     "resolved_time_averaging",
     "run_record_axis",
     "run_auto_dt",
+    "refuse_realization_starts",
+    "refuse_step_grid_starts",
     "run_clock_start",
     "info_release_offsets",
     "resolve_w_sign",
+    "check_fesom_frame",
+    "open_water_kwargs",
     "_detect_engine",
     "_read_kh_fields",
     "_detect_kh_layout",

@@ -545,7 +545,8 @@ def test_failures_reason_dim_only_when_tracked(tmp_path):
             assert snap["count"].dims == ("transition", "reason")
             assert snap["count"].data.shape == (3, 5)
             assert co["reason"].tolist() == [0, 1, 2, 3, 4]
-            assert co["reason"].tolist() == sorted(int(r) for r in FailureReason)
+            from kelp.engine.status import declared_codes
+            assert co["reason"].tolist() == list(declared_codes(max_age=False).reasons)
             # the particle that leaves the mesh: alive -> outside, OUT_OF_BOUNDS
             want = np.zeros((3, 5), dtype=np.int64)
             want[1, int(FailureReason.OUT_OF_BOUNDS)] = 1
@@ -555,6 +556,41 @@ def test_failures_reason_dim_only_when_tracked(tmp_path):
             assert snap["count"].data.tolist() == [0, 1, 0]
             assert "reason" not in co
         assert stats.plan.shapes["f"]["count"] == (snap["count"].dims, snap["count"].data.shape)
+
+
+@pytest.mark.parametrize("max_age_steps", [None, 4])
+def test_failures_reason_dim_is_the_declared_set(tmp_path, max_age_steps):
+    """The ``reason`` dim of a ``failures`` item is the declared reason set
+    ``0 ... 4``, also in a run with a maximum age, whatever further reason
+    codes the enum reserves: no run of this version sets a reserved reason, so
+    the stored layout stays the one of a run without them.  Mutant: the
+    coordinate built from every member of the grown enum -> shape ``(., 11)``
+    -> red."""
+    import dataclasses
+
+    from kelp.core.config import TimeConfig
+
+    case = synth.case_2d(n_time=12, u=3.0)
+    case = dataclasses.replace(
+        case, mode=dataclasses.replace(case.mode, track_failure_reason=True))
+    numerics = _euler()
+    section = {"items": [{"name": "f", "type": "failures", "by": []}]}
+    init = _state([6.6, 4.0], [5.0, 5.0]).replace(failure_reason=np.zeros(2, dtype=np.int8))
+    kw = {}
+    if max_age_steps is not None:
+        kw["time"] = TimeConfig(max_age_days=max_age_steps * 3600.0 / 86400.0)
+    stats = _stats(case, tmp_path, section, n_particles=2, planned_steps=8,
+                   numerics=numerics, **kw)
+    synth.run(case, init, numerics, n_steps=8, stats=stats, max_age_steps=max_age_steps)
+    snap = stats.item("f").commit()
+    co = stats.item("f").coords()
+    n_transitions = 3 if max_age_steps is None else 5
+    assert snap["count"].dims == ("transition", "reason")
+    assert snap["count"].data.shape == (n_transitions, 5)
+    assert co["reason"].tolist() == [0, 1, 2, 3, 4]
+    assert len(co["transition"]) == n_transitions
+    assert int(snap["count"].data.sum()) >= 1
+    assert stats.plan.shapes["f"]["count"] == (snap["count"].dims, snap["count"].data.shape)
 
 
 def test_coord_dims_name_every_coordinate(tmp_path, monkeypatch):

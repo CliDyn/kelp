@@ -415,7 +415,7 @@ def run(case: Case, init_state, numerics, *, n_steps: int, direction: int = 1, s
         path=None, start_step_i: int = 0, checkpoint_freq: int = 0, restart_path=None,
         particle_offset: int = 0, sim_time_start: Optional[float] = None, wet_streak=None,
         preflight: bool = True, verbose: bool = False, realization_id: int = 0,
-        max_age_steps: Optional[int] = None) -> dict:
+        max_age_steps: Optional[int] = None, modules=None, sample_vars=None) -> dict:
     """One ``run_single_realization`` call with ``temporal_interp=True``.
 
     The run starts at record 0 (forward) or at the last record (backward),
@@ -425,7 +425,10 @@ def run(case: Case, init_state, numerics, *, n_steps: int, direction: int = 1, s
     ``restart_path`` (the standalone statistics restart of the checkpoints) is
     passed on only when given, ``realization_id`` to the preflight and the run,
     ``max_age_steps`` (the resolved maximum particle age in steps) to the run
-    only when given.
+    only when given, and so are ``modules`` (a ``ResolvedModules``, e.g.
+    ``tests._module_probe.outcomes_resolved(...)``) and ``sample_vars`` (the
+    scalars sampled at the records, e.g. ``["thetao"]`` on a case with
+    ``scalars=True``).
 
     Returns
     -------
@@ -447,6 +450,10 @@ def run(case: Case, init_state, numerics, *, n_steps: int, direction: int = 1, s
         kw["restart_path"] = restart_path
     if max_age_steps is not None:
         kw["max_age_steps"] = int(max_age_steps)
+    if modules is not None:
+        kw["modules"] = modules
+    if sample_vars is not None:
+        kw["sample_vars"] = list(sample_vars)
     if stats is not None:
         kw["stats"] = stats
         if preflight:
@@ -480,8 +487,10 @@ def stats_for(section, case: Case, tmp_path, *, n_particles: int, planned_steps:
     ``AppConfig`` around it has the case's ``mode`` and the given
     ``numerics`` (and any ``data`` or ``time`` section given as ``data=`` /
     ``time=``, e.g. a ``DataConfig(particle_offset=...)`` of a shard or a
-    ``TimeConfig(max_age_days=...)``).  The other ``**kw`` go to
-    ``build_statistics_set`` (``particle_offset`` default 0).
+    ``TimeConfig(max_age_days=...)``, and a ``modules`` section given as
+    ``modules=``, e.g. ``{"outcomes": {"surface": "to_surfaced"}}``).  The
+    other ``**kw`` go to ``build_statistics_set`` (``particle_offset``
+    default 0).
     """
     from kelp.core.config import AppConfig, MeshConfig
     from kelp.statistics.collection import build_statistics_set
@@ -491,7 +500,10 @@ def stats_for(section, case: Case, tmp_path, *, n_particles: int, planned_steps:
               else parse_statistics(section, Path(tmp_path)))
     data = kw.pop("data", None)
     time = kw.pop("time", None)
+    modules = kw.pop("modules", None)
     extra: Dict[str, Any] = {}
+    if modules is not None:
+        extra["modules"] = modules
     if data is not None:
         extra["data"] = data
     if time is not None:

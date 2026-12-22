@@ -1,8 +1,8 @@
 # KELP in-run statistics
 
-> **Covers:** statistics computed inside a tracking run (the `statistics:` section) — what each item counts and for which particles, endpoint sampling, fixed-point quantities and sums, static gridded fields and velocity references, level-set crossings with holds (the instants of a hold row, sums of the property changes of the confirmed events, the home rule `hold: home`), intervals on one side of a level by duration and largest offset passed (`field_excursions`), the derived scalar sigma2 of TEOS-10 (`statistics.derived`), per-step change sums (`delta_<name>`), closing every open interval inside a run through `time.max_age_days`, labelled-region entries/exits/stays (`regions`), fixed-point moments at listed ages (`age_moments`), particle groups and two-pass runs (`groups`, `by: group`), the particle budget by status (`budget`), per-particle path records (`along_path`: path length, extrema, exposure with decay, surface and mixed-layer contact), positions at ages with the seed lattice and the FTLE, the end record of every particle, hash classes (`classes`, `by: class`) and the class spread, particle pairs and their separation (`pairs`, `pair_separation`: separations at listed ages, relative dispersion and the finite-size Lyapunov exponent), signed transports through the faces of a lon-lat grid (`face_transports`) with the divergence and the barotropic and overturning streamfunctions after the run, the first line a particle reaches (`first_of_set`), the velocity a configured run reads (`sample_velocity`, `FlowSampler`), seeds weighted by their share of a section transport (`utils/seed_by_transport.py`), the hash sample of the trajectories, properties on event rows, particle weights, the clock, grids, labels, lines and horizons, the statistics store (formats 1 and 2) and its generations, checkpoints and chains, bounded-memory merges, reading and post-run analysis helpers, memory and cost, and the limits.
+> **Covers:** statistics computed inside a tracking run (the `statistics:` section) — what each item counts and for which particles, endpoint sampling, fixed-point quantities and sums, static gridded fields and velocity references, level-set crossings with holds (the instants of a hold row, sums of the property changes of the confirmed events, the home rule `hold: home`), intervals on one side of a level by duration and largest offset passed (`field_excursions`), the derived scalar sigma2 of TEOS-10 (`statistics.derived`), per-step change sums (`delta_<name>`), closing every open interval inside a run through `time.max_age_days`, labelled-region entries/exits/stays (`regions`), fixed-point moments at listed ages (`age_moments`), particle groups and two-pass runs (`groups`, `by: group`), the particle budget by status (`budget`), per-particle path records (`along_path`: path length, extrema, exposure with decay, surface and mixed-layer contact), positions at ages with the seed lattice and the FTLE, the end record of every particle, hash classes (`classes`, `by: class`) and the class spread, particle pairs and their separation (`pairs`, `pair_separation`: separations at listed ages, relative dispersion and the finite-size Lyapunov exponent), signed transports through the faces of a lon-lat grid (`face_transports`) with the divergence and the barotropic and overturning streamfunctions after the run, the first line a particle reaches (`first_of_set`), the velocity a configured run reads (`sample_velocity`, `FlowSampler`), seeds weighted by their share of a section transport (`utils/seed_by_transport.py`), the hash sample of the trajectories, properties on event rows, static and dynamic particle weights (`statistics.weights`), the clock, grids, labels, lines and horizons, the statistics store (formats 1 and 2) and its generations, checkpoints and chains, bounded-memory merges, reading and post-run analysis helpers, memory and cost, and the limits.
 > **Does not cover:** every key with its form and default (see `configuration.md` §7); reading the trajectory file itself (see `io_and_time.md` §5 and the `kelp-analysis` skill); the developer notes of the package (see [dev/statistics.md](dev/statistics.md)).
-> **Code:** `src/kelp/statistics/collection.py:StatisticsSet`, `src/kelp/statistics/base.py:Statistic`, `src/kelp/statistics/store.py:StatisticsStore`, `src/kelp/statistics/merge.py:concat_statistics`, `src/kelp/statistics/read.py:open_statistics`, `src/kelp/statistics/sampler.py:EndpointSampler`, `src/kelp/statistics/sums.py:Sums`, `src/kelp/statistics/field_events.py:FieldEvents`, `src/kelp/statistics/excursions.py:FieldExcursions`, `src/kelp/statistics/eos.py:sigma2_teos10`, `src/kelp/statistics/regions.py:Regions`, `src/kelp/statistics/age_moments.py:AgeMoments`, `src/kelp/statistics/groups.py:load_groups`, `src/kelp/statistics/budget.py:Budget`, `src/kelp/statistics/along_path.py:AlongPath`, `src/kelp/statistics/records.py:SetRecords`, `src/kelp/statistics/pairs.py:resolve_pairs`, `src/kelp/statistics/pair_separation.py:PairSeparation`, `src/kelp/statistics/face_transports.py:FaceTransports`, `src/kelp/statistics/analysis.py:face_divergence`, `src/kelp/statistics/velocity.py:FlowSampler`, `src/kelp/statistics/seeding.py:seeds_by_transport`, `src/kelp/statistics/analysis.py:compare_statistics` (authoritative implementation).
+> **Code:** `src/kelp/statistics/collection.py:StatisticsSet`, `src/kelp/statistics/base.py:Statistic`, `src/kelp/statistics/store.py:StatisticsStore`, `src/kelp/statistics/merge.py:concat_statistics`, `src/kelp/statistics/read.py:open_statistics`, `src/kelp/statistics/sampler.py:EndpointSampler`, `src/kelp/statistics/sums.py:Sums`, `src/kelp/statistics/field_events.py:FieldEvents`, `src/kelp/statistics/excursions.py:FieldExcursions`, `src/kelp/statistics/eos.py:sigma2_teos10`, `src/kelp/statistics/regions.py:Regions`, `src/kelp/statistics/age_moments.py:AgeMoments`, `src/kelp/statistics/groups.py:load_groups`, `src/kelp/statistics/budget.py:Budget`, `src/kelp/statistics/along_path.py:AlongPath`, `src/kelp/statistics/records.py:SetRecords`, `src/kelp/statistics/weights.py:resolve_weights`, `src/kelp/statistics/weights.py:DynamicWeights`, `src/kelp/statistics/weights.py:check_start_values`, `src/kelp/statistics/weights_kernel.py:quantise_dynamic`, `src/kelp/statistics/pairs.py:resolve_pairs`, `src/kelp/statistics/pair_separation.py:PairSeparation`, `src/kelp/statistics/face_transports.py:FaceTransports`, `src/kelp/statistics/analysis.py:face_divergence`, `src/kelp/statistics/velocity.py:FlowSampler`, `src/kelp/statistics/seeding.py:seeds_by_transport`, `src/kelp/statistics/analysis.py:compare_statistics` (authoritative implementation).
 > **Verified at:** see `docs/doc_map.yaml` (stamped via check_doc_sync --bless).
 
 A Lagrangian experiment is usually analysed after the run: the tracker writes
@@ -74,6 +74,25 @@ ds = res.items["presence"]                 # an xarray Dataset
 count = ds["count"]                        # int64 (cell, depth, window): particle-steps
 mean_particles = count / ds["steps_in_window"]   # mean number of particles per cell and month
 ```
+
+**Particles at the surface or on the bed.** `counts` counts `alive` particles. In a run
+whose modules bring particles to the surface (`surfaced`: floating litter, oil, ice) or to
+the bed (`settled`), those are left out, and the map of a floating object stays empty. Name
+the statuses then:
+
+```yaml
+    - name: presence
+      type: counts
+      by: [cell, window]
+      grid: hp64
+      window: month
+      status: [alive, surfaced]        # needs a module that declares surfaced
+```
+
+The run and `kelp info` name every `counts` and `snapshots` item without these particles in
+one line, with the `status:` to set; `sums` items hold alive particles only and are named
+too. A status no module of the run declares is refused (§4). Deposits on the bed are better
+counted once, on arrival (§6.21).
 
 `count` holds particle-steps: one particle counted at the end of one step. Divided
 by the number of steps that ended in each window (`steps_in_window`, §9), it is the
@@ -175,21 +194,30 @@ this step is ALIVE before it, at its release position.
 
 | Item | Particles that count in a step | Where and when |
 |---|---|---|
-| `counts` | after the step ALIVE (or ALIVE and BEACHED with `status: alive_and_beached`) | at the post-step position, at the step end |
-| `sums` | after the step ALIVE, on sampled steps (`every_steps`, `min_follow_up_days`) | at the post-step position, with step-end samples |
-| `crossings`, `horizon_crossings` | ALIVE before the step, ALIVE or BEACHED after it, and moved | at the crossing point, at the crossing instant `(g, frac)` |
-| `face_transports` | ALIVE before the step, ALIVE, BEACHED or EXPIRED after it, and moved (the steps of `crossings`) | at each face the step crosses, at the crossing instant `(g, frac)` (§6.15) |
-| `field_events` | crossings: ALIVE before the step, ALIVE or BEACHED after it, and moved; status events also catch releases, gaps, beaching, exits and resuspensions (§6.5) | at the crossing point and instant `(g, frac)`; hold events are binned at the pass |
-| `field_excursions` | the steps and status events of `field_events` (§6.20) | an interval is binned at its end instant, its label at its begin |
-| `failures` | a status change from before to after the step: ALIVE→BEACHED, ALIVE→OUTSIDE, BEACHED→ALIVE (resuspension); with `time.max_age_days` also ALIVE→EXPIRED and BEACHED→EXPIRED | at the post-step position — for a reverted step the position the particle was kept at — at the step end |
-| `snapshots` | every particle whose age reaches one of the item's ages at the end of this step, whatever its status: ALIVE (or ALIVE and BEACHED with `status: alive_and_beached`) in `count`, the others in `ended` (§6.1) | at the post-step position, at the step end |
-| `regions` | entries by release (release step, pre-step ALIVE inside a region), exits (pre-step ALIVE inside a region, post-hook not in that region) and step-end entries (post-hook ALIVE in a region different from pre-step) (§6.6) | pre-step position at `(r, 0)` for entries by release; post-hook position at `(g, 1)` for exits and step-end entries |
-| `age_moments` | every particle whose age reaches one of the item's listed ages at the end of this step: ALIVE particles into enabled moment blocks, non-ALIVE into `ended` (§6.7) | at the post-step position and step end (with release velocity sampled at the start of the release step when `velocity: true`) |
+| `counts` | after the step in the item's status set (default `ALIVE`; `ALIVE` and `BEACHED` with `status: alive_and_beached`; or any configured list of status names, below) | at the post-step position, at the step end |
+| `sums` | after the step ALIVE (both ends ALIVE for `delta_<name>`), on sampled steps (`every_steps`, `min_follow_up_days`) | at the post-step position, with step-end samples |
+| `crossings`, `horizon_crossings` | mobile before the step (`ALIVE` or `SURFACED`), not `OUTSIDE` or `NOT_RELEASED` after it (`ALIVE`, `BEACHED`, `EXPIRED`, `SURFACED`, `SETTLED` or `RETIRED`), and moved | at the crossing point, at the crossing instant `(g, frac)` |
+| `face_transports` | mobile before the step (`ALIVE` or `SURFACED`), not `OUTSIDE` or `NOT_RELEASED` after it, and moved (the steps of `crossings`) | at each face the step crosses, at the crossing instant `(g, frac)` (§6.15) |
+| `field_events` | crossings: ALIVE before the step, ALIVE or BEACHED after it, and moved; status events also catch releases, gaps, beaching, exits and resuspensions (§6.5; refused next to declared module statuses) | at the crossing point and instant `(g, frac)`; hold events are binned at the pass |
+| `field_excursions` | the steps and status events of `field_events` (§6.20; refused next to declared module statuses) | an interval is binned at its end instant, its label at its begin |
+| `failures` | a status change from before to after the step: ALIVE→BEACHED, ALIVE→OUTSIDE, BEACHED→ALIVE (resuspension); with `time.max_age_days` also ALIVE→EXPIRED and BEACHED→EXPIRED; with declared module statuses also the transitions listed below | at the post-step position — for a reverted step the position the particle was kept at — at the step end |
+| `snapshots` | every particle whose age reaches one of the item's ages at the end of this step, whatever its status: statuses in the item's status set in `count`, the others in `ended` (§6.1) | at the post-step position, at the step end |
+| `regions` | entries by release (release step, pre-step ALIVE inside a region), exits (pre-step ALIVE inside a region, post-hook not in that region) and step-end entries (post-hook ALIVE in a region different from pre-step) (§6.6; refused next to declared module statuses) | pre-step position at `(r, 0)` for entries by release; post-hook position at `(g, 1)` for exits and step-end entries |
+| `age_moments` | every particle whose age reaches one of the item's listed ages at the end of this step: ALIVE particles into enabled moment blocks, non-ALIVE into `ended` (§6.7; refused next to declared module statuses) | at the post-step position and step end (with release velocity sampled at the start of the release step when `velocity: true`) |
 
 A failure that the beaching hook turns into a stranding and resuspends within the
-same call is not observable in either state, so no item counts it. The statistics
-never change the particles' state, and a run with statistics moves its particles
-exactly as the run without them.
+same call is not observable in either state, so no item counts it. The crossing
+items (`crossings`, `horizon_crossings`, `face_transports`) take the mobile
+pre-set (`ALIVE` and `SURFACED`) and every post-hook status except `OUTSIDE`
+(a failed step reverts the position) and `NOT_RELEASED`, gated by movement. For
+`counts` and `snapshots`, the `status` option accepts the strings `alive`
+(default) and `alive_and_beached`, or a non-empty list of distinct status names
+from `alive`, `beached`, `expired`, `surfaced`, `settled`, `retired` (sorted to
+code order; `[alive]` and `[alive, beached]` are stored as the two strings; a
+`snapshots` list must include `alive`; `outside` and `not_released` are never
+counted; `expired` requires `time.max_age_days` and module statuses require
+modules that declare them). The statistics never change the particles' state,
+and a run with statistics moves its particles exactly as the run without them.
 
 **The expired status (`time.max_age_days`).** In a run with a maximum age of `N`
 steps, a particle released at step `r` moves in the steps `r … r+N−1` and is
@@ -205,7 +233,8 @@ its own:
 
 - `failures` adds the transitions `alive_to_expired` and `beached_to_expired`;
 - `snapshots` and `age_moments` count a particle at every listed age above `N`
-  that it reaches in `ended` under `expired` (§6.1, §6.7), and the positions table
+  that it reaches in `ended` under `expired` (§6.1, §6.7) — `snapshots` in
+  `count` instead when its `status` set names `expired` — and the positions table
   gives it state 4 (§6.11);
 - `field_events` writes a status row `expired` and closes the pending passes of a
   particle that goes from ALIVE to EXPIRED as unresolved with cause `expired`
@@ -216,10 +245,102 @@ its own:
 - the end record writes `end_status = 3` (§6.12).
 
 The crossing items never count the step of the expiry, since the particle does not
-move in it, and `counts`, `sums` and `along_path` leave an expired particle out
-like any particle that is not ALIVE. The new coordinate values and attributes
+move in it; `sums` and `along_path` leave an expired particle out like any
+particle that is not ALIVE, and `counts` counts it only when its `status` set
+names `expired`. The new coordinate values and attributes
 appear only in a run with the key (the item flag `expiry`); the stores of a run
 without it are byte-identical to those written before the key existed.
+
+**Module statuses (`surfaced`, `settled`, `retired`).** When a run's `modules:`
+section declares any of the module statuses `surfaced` (code 6), `settled`
+(code 7) or `retired` (code 8) — through a boundary outcome other than
+`clamp_alive` or a status proposal — the sorted declared codes are carried by
+the set and every item (`declared`), and the status-reading items append the
+corresponding labels in code order (6, 7, 8) after the base entries (and after
+`expired` when `time.max_age_days` is set):
+
+- `budget` appends each declared module status (`surfaced`, `settled`, `retired`)
+  to its `status` coordinate, so every particle lands in its own column at every
+  sampled step end and the per-window row sum stays `P × steps_in_window` (§6.9).
+- `failures` appends to its `transition` coordinate, for each declared code in
+  code order: for `surfaced` (6), `alive_to_surfaced`, `surfaced_to_alive`,
+  `surfaced_to_beached`, `surfaced_to_outside`, and (with `time.max_age_days`)
+  `surfaced_to_expired` (binned under reason 0 because expiry clears the reason);
+  for `settled` (7), `alive_to_settled` and (when `surfaced` is declared too)
+  `surfaced_to_settled`; for `retired` (8), `alive_to_retired` and (when
+  `surfaced` is declared too) `surfaced_to_retired`. Each listed transition is
+  binned at the post-hook position with the post-hook reason (`reason` stays
+  0–4, which already includes `SURFACE_HIT = 3` and `BOTTOM_HIT = 4`, unless the
+  modules declare more reasons, below). A run whose modules declare `retired`
+  with the reason `ICE_ABSENT` (pure ice) also gets `beached_to_retired`, after
+  every other transition (the ice melting under a beached or landfast
+  particle); a run whose modules declare `surfaced` with both `LANDFAST` and
+  `FROZEN_IN` (two-state sea ice with `landfast: true`) appends
+  `beached_to_surfaced` last, after `beached_to_retired` (a landfast particle
+  released back into mobile sea ice); a run whose `retired` or `surfaced` comes
+  from a bed or surface outcome does not.
+  Transitions out of `settled` or between immobile statuses are not listed
+  because no module of this version produces them.
+- `counts` counts every particle whose post-hook status is in the item's
+  `status` set (a string or list of status names, above; stored as a list in the
+  item's `status` attribute whenever it is not `alive` or `alive_and_beached`).
+- `snapshots` counts every matched particle whose status is in the item's
+  `status` set (which always includes `alive`) into `count` (or `outside`), and
+  puts every other reached status into `ended`: `end_state` appends every
+  declared module status not in the `status` set in code order (`beached` and
+  `expired` keep their columns, always 0 when named in `status`). With
+  `per_particle: true`, `position_states` appends every declared module status
+  in code order, and the per-particle `state` code is its position in that list
+  (§6.1, §6.11).
+- The end record (`statistics.end_record`) appends `settled` and `retired`
+  where declared to `end_status_codes` (never `surfaced`, because a `SURFACED`
+  particle is still mobile). Any status change of a released particle into a
+  labelled non-mobile status (`BEACHED`, `OUTSIDE`, `EXPIRED`, `SETTLED`,
+  `RETIRED`) writes `end_n = g + 1`, its code, `end_reason` and the post-hook
+  position (replacing any standing end); any change from an immobile status
+  (`BEACHED`, `SETTLED`) to a mobile status (`ALIVE`, `SURFACED`) clears the
+  record and increments `resuspensions`; changes between `ALIVE` and `SURFACED`
+  leave the record alone (§6.12).
+- `crossings`, `horizon_crossings` and `face_transports` count any moved step
+  whose pre-step status is mobile (`ALIVE` or `SURFACED`) and whose post-hook
+  status is not `OUTSIDE` or `NOT_RELEASED` (`ALIVE`, `BEACHED`, `EXPIRED`,
+  `SURFACED`, `SETTLED` or `RETIRED`, §6.15). On a crossing row of a `SURFACED`
+  particle, `log_properties: [w]` carries the flow's vertical velocity `w`,
+  blended to the crossing from the two step-end samples like every logged
+  property, each taken at the particle's depth (`z = 0` at an end where it is
+  `SURFACED`, so a step that enters `SURFACED` blends a subsurface and a surface
+  sample), not the particle's state velocity.
+- `sums` stays restricted to `ALIVE` (both ends `ALIVE` for `delta_<name>`): a
+  `SURFACED`, `SETTLED` or `RETIRED` particle is not summed in this version
+  (§6.4, §12).
+- `field_events`, `field_excursions`, `regions`, `age_moments`, `along_path`
+  and `pair_separation` handle statuses 1–5 only in this version and are refused
+  before any input is read or output created whenever the run's modules declare
+  `surfaced`, `settled` or `retired` (§12).
+
+A `counts` or `snapshots` status list naming a status the run cannot hold
+(`expired` without `time.max_age_days`, or a module status no module declares)
+is likewise refused before any input is read. Runs without declared module
+statuses write the same coordinates, attributes and bytes as before. The
+built-in `buoyancy` module emits `surfaced`, `settled` or `retired` when its
+`surface_outcome` or `bed_outcome` is `to_surfaced`, `to_settled` or `to_retired`;
+the built-in `sea_ice` module (`modules.sea_ice`) emits `retired` (reason
+`ICE_ABSENT`, code 5) in `mode: pure`, `surfaced` (reason `FROZEN_IN`, code 11)
+in `mode: two_state`, and with `landfast: true` in either mode `beached` with
+reason `LANDFAST` (code 9), appending `beached_to_retired` in pure mode and
+`beached_to_surfaced` in two-state landfast runs to `failures` (§6.1). In a
+pure sea-ice run (any module masking the primary velocity), unmasked
+primary-velocity quantities (`u`, `v`, `u_eddy`, `v_eddy` and their
+`delta_`/`change_` forms in `sums`, `log_properties` or `along_path` `extrema`,
+`age_moments` with `velocity` or `davis`, and `statistics.references`, as well
+as `FlowSampler` / `sample_velocity`) are refused before any input is read or
+output created (and in `kelp info`), because the endpoint sampler interpolates
+unmasked velocities rather than the concentration-masked ice stencil
+(`sea_ice.md` §8). The same horizontal velocity quantities, references, and
+`FlowSampler` / `sample_velocity` are also refused in runs with a velocity lock
+(`modules.sea_ice` in `mode: two_state`) or `velocity_add` terms (`windage`,
+`stokes`), because the sampler would report another velocity than the particle's
+(`sea_ice.md` §10).
 
 **Closing every open interval inside the run.** Whatever is still open at the
 store's last covered step — a pending pass of `field_events`, an open stay of
@@ -604,15 +725,20 @@ origins.
 **`counts`** — particle-steps (or particle-samples with `every_steps > 1`): every
 counted particle adds 1 at the end of every counted step, binned at its
 post-step position and the step end (cell or label, depth, window, cohort, age).
-Attributes: `status`, `every_steps`, `sample_phase` (with `every_steps > 1`),
+Attributes: `status` (`"alive"`, `"alive_and_beached"`, or a list of names),
+`every_steps`, `sample_phase` (with `every_steps > 1`),
 `min_follow_up_days`, `last_counted_g`, `measure` (`"particle-steps"` or
 `"particle-samples"`).
 
 **`failures`** — status changes, one count per transition (`measure =
-"transitions"`), with the extra dim `transition` (`alive_to_beached`,
-`alive_to_outside`, `beached_to_alive`, and in a run with `time.max_age_days`
-also `alive_to_expired` and `beached_to_expired`, §4) and, when the run tracks failure reasons
-(`mode.track_failure_reason`), the dim `reason` (the `FailureReason` code 0 … 4).
+"transitions"`): strandings, exits, and also every arrival at the bed or at the
+surface, so a map of where particles settled is this item (§6.21). It has the extra dim `transition` (`alive_to_beached`,
+`alive_to_outside`, `beached_to_alive`, in a run with `time.max_age_days`
+also `alive_to_expired` and `beached_to_expired`, and in a run whose modules
+declare `surfaced`, `settled` or `retired` also the module transitions of §4,
+such as `alive_to_settled`)
+and, when the run tracks failure reasons
+(`mode.track_failure_reason`), the dim `reason`: the run's declared `StatusReason` / `FailureReason` codes in code order, `0 … 4` in every run whose modules declare no other reason, `0 1 2 3 4 5 9` in a pure-ice run with `landfast: true` (`ICE_ABSENT` and `LANDFAST`), `0 1 2 3 4 11` in a two-state sea-ice run (`FROZEN_IN`), or `0 1 2 3 4 9 11` in a two-state run with `landfast: true`. The coordinate holds codes, not indices: a reason is binned at the position of its code in the coordinate. Stores whose `reason` coordinates differ are not merged.
 Binned at the post-step position and the step end (§4).
 
 **`crossings`** — one count per crossing of a line (§5.4), binned by `line`,
@@ -679,8 +805,9 @@ along-field coordinates, release and end velocities and Davis velocity–displac
 cross-products at listed particle ages (§6.7). `measure = "particles at age"`.
 
 **`budget`** — every particle of the run at every sampled step end by its status
-(`not_released`, `alive`, `beached`, `outside`, and `expired` in a run with
-`time.max_age_days`), per window and optionally by
+(`not_released`, `alive`, `beached`, `outside`, `expired` in a run with
+`time.max_age_days`, and each declared module status `surfaced`, `settled`,
+`retired`), per window and optionally by
 cohort, class and group (§6.9). `measure = "particles at sampled step ends"`.
 
 **`along_path`** — one table row per particle: path length, extremes of sampled
@@ -724,14 +851,19 @@ step end:
 - with `cohort` in `by`, a particle without a cohort (cohort −1: its release point
   outside the `release_label` labels or the `release_depth` edges) adds 1 to
   `no_cohort`, whatever its status;
-- otherwise an ALIVE particle (and a BEACHED one with `status: alive_and_beached`)
+- otherwise a particle whose status is in the item's `status` set (`ALIVE` by
+  default; `ALIVE` and `BEACHED` with `status: alive_and_beached`; or a list of
+  status names that always includes `alive`, §4)
   adds 1 to `count` at its post-step position, by the `by` keys; when one of those
   keys has no bin (outside the grid, no label, beyond the depth bins) it adds 1 to
   `outside` instead;
 - otherwise it adds 1 to `ended`, by the `end_state` dim: `beached` (a BEACHED
-  particle; always 0 under `alive_and_beached`) or `outside` (OUTSIDE status,
-  including particles frozen at release because their release point was outside
-  the mesh), and, in a run with `time.max_age_days`, `expired` (EXPIRED status).
+  particle; always 0 when `beached` is in the `status` set), `outside` (OUTSIDE
+  status, including particles frozen at release because their release point was
+  outside the mesh), `expired` in a run with `time.max_age_days` (EXPIRED
+  status; always 0 when `expired` is in the `status` set), and then, in code
+  order, every declared module status (`surfaced`, `settled`, `retired`) that
+  the item's `status` set does not name.
 
 The state counted is the one at the age: a particle beached at the age and
 resuspended later stays in `beached` for that age. With a maximum age of `N`
@@ -746,8 +878,12 @@ group][, class][, layer])`; `ended` `(snapshot_age[, cohort][, group][, class],
 end_state)`, in this order whatever the order of the keys in `by`;
 `no_cohort` `(snapshot_age,)`, present only when `cohort` is a `by` key. The
 coordinates are `ages_days` on `snapshot_age` and `end_state` = `["beached",
-"outside"]`, always in this order (`["beached", "outside", "expired"]` in a run
-with `time.max_age_days`). The `by` keys are `cell`, `label`, `depth`,
+"outside"]`, followed by `"expired"` in a run with `time.max_age_days`, followed
+by every declared module status not in the item's `status` set in code order
+(`surfaced`, `settled`, `retired`). With `per_particle: true`, the item
+attribute `position_states` lists `not_reached`, `alive`, `beached`, `outside`,
+then `expired` (with `time.max_age_days`), then every declared module status in
+code order (§6.11). The `by` keys are `cell`, `label`, `depth`,
 `window`, `cohort`, `class` and `group`; `depth` needs a 3-D run, and a `window` is the
 window of the step end. The keys `age`, `age_bins`, `every_steps` and
 `min_follow_up_days` are refused on this item: its ages are its own dim.
@@ -755,7 +891,8 @@ window of the step end. The keys `age`, `age_bins`, `every_steps` and
 **Row sum and censoring.** For every age `k`, cohort `c`, group `g` and class (when
 present, and per layer for a label item), `count` summed over its other dims plus `outside` plus
 `ended` summed over `end_state` is the number of particles of that cohort and
-group that reached age `k` within the run; summed over cohorts and groups plus
+group that reached age `k` within the run, whatever their status (including
+declared module statuses); summed over cohorts and groups plus
 `no_cohort` it is every particle that reached age `k`. Particles released too late
 to reach the age before the run ends are not in any of them (they are
 right-censored: their fate at that age is unknown). A fraction at age `k`
@@ -869,6 +1006,90 @@ weights exactly, in fixed point.
   skill reads the column on every leg and passes it to `build_statistics_set(...,
   particle_weights=...)`. A run with several realizations forms the integer weights
   once and shares one read-only array between them.
+
+**Dynamic particle weights (`statistics.weights.property` and `max`).** When a
+particle's mass or individual count changes during the run — such as
+`bgc_n` from `modules.bgc_traits` (`bgc_traits.md`) — configure
+`statistics.weights: {property: <name>, quantum: q, max: M, units: text}`:
+
+- **Configuration and resolution.** `property` must name a `float64` property
+  of scope `record` with `restart=True` declared by an active module of the
+  run; a run without modules or naming another dtype, scope, or `restart=False`
+  property is refused at load, in `kelp info`, and before any output. `max` is
+  required with `property` and refused without it (static weights are bounded
+  by the seed file's own values). `max` must be finite, `max >= quantum`, and
+  `rint(max / quantum) < 2⁵³` (an overflow in `max / quantum` is also refused).
+  A dynamic weight does not require a fifth seed column for the statistics (a
+  module property declaring `initial_from="seed_weight"`, such as `bgc_n`, uses
+  the fifth column when present and falls back to its initial value otherwise).
+- **The weight at each step.** Once per step, before any item updates, the set
+  reads the property from the **post-step state** (`state.extras[property]`,
+  after status resolution and `post_resolve`) for every particle slot and
+  quantises `q_p = int64(rint(w_p / quantum))` (half to even) in place into
+  `RunContext.weight_q`. Because `rint(max / quantum) < 2⁵³`, every accepted
+  value's quotient rounds to an exact float64 integer and casts to int64
+  without loss, depending only on the bits of `w_p` and `quantum`: thread
+  counts, shards, and restarts produce identical integers. Signed values and
+  `q_p = 0` (for example after exponential decay underflows to `+0.0`) are
+  accepted on the dynamic path (the static "non-zero weights round to 0"
+  refusal does not apply).
+- **Bounds and overflow check.** Start values — the seed weight column when the
+  property declares `initial_from="seed_weight"` and the file has one, else the
+  property's `initial`, or the restart array on resume — are checked finite and
+  `|w_p| <= max` before any output and in `kelp info`. During the run, any
+  non-finite value or `|w_p| > max` stops the run at that step with a
+  `ValueError` naming the smallest failing global particle index (independent
+  of thread count), the failing value, the step, and the number of failing
+  particles when more than one; earlier checkpoints stay valid.
+- **Headroom term.** The int64 overflow check (§11) uses
+  `wt = max(1, int(rint(max / quantum)))` from the configuration — never from
+  the current or initial values — so every shard, leg, job, and `kelp info`
+  check computes the same headroom bound. For example, with `10⁷` particles
+  over `8760` hourly steps and `max = 10⁶` individuals: a weighted `budget`
+  allows `wt <= 105 289 635` (so `quantum >= 0.0095`), whereas a weighted
+  `sums` item on `z` (default `z` quantum `2 m`, `max = 12 000 m`,
+  `i_max = 6000`) allows `wt <= 17 548` (so `quantum >= 57`, or `50` with a
+  `20 m` depth quantum).
+- **Which items accept a dynamic weight.** `counts`, `failures`, `snapshots`,
+  `budget`, `crossings` (including `first_of_set` and `log`),
+  `horizon_crossings`, `face_transports`, `sums`, and `age_moments` (when no
+  module statuses 6–8 are declared) accept `weighted: true` and book each
+  particle's step-end `q_p`. The three interval items **`regions`,
+  `field_events`, and `field_excursions`** refuse `weighted: true` with a
+  dynamic weight, because an interval booked at its end has no single weight
+  when the weight changes along the interval.
+- **Attributes, printed summary, and float32 precision.** Weighted items of a
+  dynamic run carry `weight_property` and `weight_max` beside `weight_quantum`
+  and `weight_units`. The run summary and `kelp info` print
+  `weights: property <name>, quantum <q> <units>, max <M> (<wt> quanta per
+  particle); taken every step from the particle; a value beyond max stops the
+  run` (and `kelp info` adds a `start values:` line). Under
+  `numerics.output_float32: true`, trajectory records store float module
+  properties in float32, whereas the statistics always quantise from the
+  float64 state: a float32 trajectory record of `bgc_n` (or another weights
+  property) is not the exact weight summed in the statistics store.
+- **Compatibility record, resumes, and merges.** For a dynamic weight, the
+  `weights` section of the compatibility record holds only the static fields
+  `{property, quantum, max, units, particles}` (no live `sum_q` or `sha256`),
+  so resumed legs stay compatible as weights change (§7.3). `shards` and `jobs`
+  merges compare `quantum`, `units`, `property`, and `max` — refusing to mix a
+  static store with a dynamic store or two dynamic stores with different
+  `property` or `max` — and sum `particles` in the merged record (§8).
+  `compare_statistics` (§9) compares `property` alongside `quantum` and
+  `units`, and ignores `max`.
+- **Weighted oil mass budgets (`modules.oil`).** Setting `statistics.weights:
+  {property: oil_mass, quantum: q, max: M, units: kg}` beside `modules.oil`
+  and a weighted `budget` item (§6.9) closes the oil mass budget exactly in
+  integer quanta at every sampled step end because `budget` includes the
+  `surfaced` status bin alongside `not_released`, `alive`, `beached`,
+  `outside` (and `expired` when `time.max_age_days` is set). The oil module's
+  preflight requires `quantum` and `max` to match `oil`'s effective
+  `mass_quantum_kg` and `mass_max_kg` (`kelp info` prints both) and requires
+  `units: kg`. Because the store does not record the setup total `M_tot` for
+  dynamic weights, compute `M_tot` in quanta from the seed weight column
+  (`n_pulses * sum(rint(w / q))`) or from `P * rint(particle_mass_kg / q)`:
+  evaporated mass in a window with `S` sampled step ends is then
+  `M_tot * q - sum_status(weight / S)` (`oil.md` §3).
 
 ### 6.3 Endpoint samples, quantities and row properties
 
@@ -990,7 +1211,11 @@ sample `X1`, with `frac == 0` returning `X0` exactly (used by `regions` entries
 by release) and `frac == 1` returning `X1` exactly (used by `regions` exits and
 step-end entries; otherwise a NaN at either end gives NaN). Only particles that
 emit a row in that step are sampled. Properties are flow quantities and do not
-change sign in a backward run.
+change sign in a backward run; on a crossing row of a `SURFACED` particle,
+`log_properties: [w]` carries the flow's vertical velocity `w` from the two
+step-end samples, each at the particle's depth (`z = 0` at an end where it is
+`SURFACED`, so a step that enters `SURFACED` blends a subsurface and a surface
+sample), not the particle's state velocity.
 
 **Derived scalars: sigma2 (`statistics.derived`).** A derived scalar is computed
 from the endpoint samples of two variables of `statistics.variables` and is then
@@ -1043,7 +1268,9 @@ For each particle and end of a step, with `t` and `S` the endpoint samples of
 Roquet et al. (2015). Both polynomials, their constants and the 75 coefficients are
 transcribed from the Gibbs SeaWater Oceanographic Toolbox in C, GSW-C 3.05.0-3
 (BSD 3-clause licence), operation for operation in the toolbox's evaluation order
-(no fused multiply-add, no reassociation): on one platform each path (`sigma2_teos10`
+(no fused multiply-add, no reassociation): `statistics/eos.py` imports them from
+`kelp.api.seawater`, the same library physics modules use for in-situ density, so
+the two stay bit-identical. On one platform each path (`sigma2_teos10`
 for `eos80`, `sigma2_teos10_ct_sa` for `teos10`) equals the `gsw` toolbox built
 without fused multiply-add bit for bit, and a build with it differs by a few units
 in the last place (below 1e-12 kg m-3). The compiled kernels and their NumPy
@@ -1095,7 +1322,9 @@ eddy kinetic energy on the same bins as `counts`. At every sampled step end
 (`every_steps`, `every_steps_origin`, `min_follow_up_days`), every particle with
 post-hook status `ALIVE` is sampled at the step end for each listed quantity
 (`quantities`, 1 to 16 names) and binned at its post-hook position (`by` from
-`cell` or `label`, `depth`, `window`, `cohort`, `age`). Optional `products`
+`cell` or `label`, `depth`, `window`, `cohort`, `age`). A particle with a
+declared module status (`SURFACED`, `SETTLED` or `RETIRED`) is not summed in
+this version of KELP (§12). Optional `products`
 lists pairs `[a, b]` of listed quantities whose integer products `I(a)·I(b)` are
 summed (a square is `[a, a]`). When `u_eddy` or `v_eddy` is listed, `reference`
 must name a velocity reference in `statistics.references` (§5.6).
@@ -1199,7 +1428,8 @@ The sample is binned at the step end by the item's `by`, as every `sums` sample.
 
 - **Which steps count.** The release step counts (the particle is ALIVE from the
   start of the step); the step that strands a particle, every step it rests
-  stranded, the resuspension step and the step that ends OUTSIDE or EXPIRED do
+  stranded, the resuspension step, the step that ends OUTSIDE or EXPIRED, and
+  any step involving a `SURFACED`, `SETTLED` or `RETIRED` particle do
   not; a particle that is ALIVE but does not move adds the change of the field at
   its position. A step with a sample that is not finite at either end (a gap) adds
   to `invalid`.
@@ -1994,7 +2224,7 @@ on `outside` and `ended` so every age's row sum holds per group (§6.1).
    trajectories bit for bit.
 
 **What the trajectory key holds and what pass 2 checks.** `write_groups` writes
-four global attributes to the NetCDF file:
+five global attributes to the NetCDF file:
 
 - `group_values`: sorted distinct int32 group values of the whole file (checked
   against the group variable at start; read by `kelp info` without scanning all
@@ -2002,27 +2232,53 @@ four global attributes to the NetCDF file:
 - `trajectory_key`: SHA-256 of the trajectory-determining compatibility fields
   common to every job of an experiment — the `run` section without the per-job
   time window keys (`start_time_idx`, `start_date`, `n_steps`, `end_time_idx`,
-  `duration_days`, `n_pulses`, `pulse_interval`), without `mode.sample_vars`
-  and `numerics.sample_interp`, and without `data.ncinput_scalars` **unless**
-  `numerics.beaching.enabled` is true with `numerics.beaching.dry_mask_var` set
-  (the dry mask is the one scalar that affects stepping); `resolved` without
-  `sample_interp` and `kelp_version`; and `data_stat` without
-  `data.ncinput_scalars` under the same dry-mask rule.
+  `duration_days`, `n_pulses`, `pulse_interval`), without `mode.sample_vars`,
+  without `numerics.sample_interp` **unless** a module samples a scalar of the
+  run's own output (`resolved.primary_scalars` present), and without
+  `data.ncinput_scalars` **unless** `numerics.beaching.enabled` is true with
+  `numerics.beaching.dry_mask_var` set or a module samples a primary scalar;
+  `resolved` without `kelp_version` (and without `sample_interp` unless
+  `primary_scalars` is present); `data_stat` without `data.ncinput_scalars`
+  under the same dry-mask / primary-scalar rule; and `modules` as it is when
+  the run has a non-empty `modules:` section (omitted without modules so runs
+  without modules keep their key).
 - `kelp_version`: the KELP version that wrote the pass-1 store.
 - `jobs`: JSON list of per-job entries `{job, n_particles, t_g0_hex}` plus
   `release_fingerprint` (on format-2 stores: SHA-256 of the job's geographic
   release `lon`, `lat`, `z` and `release_time` as little-endian float64 arrays
-  in global particle order). A legs merge keeps the job's fingerprint, a jobs
-  merge keeps each job's own in its entry, and a shards merge carries none (a
-  shard's fingerprint covers its own particles only), so a second pass over the
-  whole job is checked against the fingerprint only where one is recorded.
+  in global particle order; when the run's physics modules read seed-file
+  columns at release — such as buoyancy's `w_sink: {source: seed_column,
+  column: 7}`, or the fifth seed column when a module property declares
+  `initial_from="seed_weight"` such as `bgc_traits`'s `bgc_n` — the values of
+  those columns follow, each with its column number, so a second pass with
+  other values in them is refused; a run that reads none keeps the fingerprint
+  of the release alone). A legs merge keeps
+  the job's fingerprint, a jobs merge keeps each job's own in its entry, and a
+  shards merge carries none (a shard's fingerprint covers its own particles
+  only), so a second pass over the whole job is checked against the
+  fingerprint only where one is recorded.
+- `realization`: the realization of the first pass the groups come from (the
+  store's root attribute `realization`; written for every store, format 1 and
+  2, whether the run draws random numbers or not). A second pass that draws
+  random numbers keyed by the realization (diffusion, stochastic beaching or a
+  module's random draws) checks it: each realization draws other numbers, so
+  its particles have other fates; every realization of a second pass reads the
+  one groups file, and one whose id differs is refused. A two-pass split of
+  such a run therefore runs one realization in both passes (`time.num_runs:
+  1`), or an ensemble as separate runs with their own seeds
+  (`numerics.diffusion.seed`, a module's `seed`), each second pass with the
+  groups file of its own first pass. A deterministic second pass does not
+  check it, and the groups of one realization serve every realization of the
+  second pass as before.
 
 At start, pass 2 checks every attribute before opening any output: a differing
 `trajectory_key`, a missing `job` entry, a differing `n_particles`, a differing
-`t_g0_hex` or a differing `release_fingerprint` is refused; a differing
-`kelp_version` emits one `RuntimeWarning` naming both versions and continues.
-A hand-built groups file without `trajectory_key` is accepted with one
-`RuntimeWarning`.
+`t_g0_hex`, a differing `release_fingerprint` or, in a run that draws random
+numbers, a differing `realization` is refused; a differing `kelp_version` emits
+one `RuntimeWarning` naming both versions and continues. A hand-built groups
+file without `trajectory_key` is accepted with one `RuntimeWarning`, and so is
+a file without `realization` for a run that draws random numbers (the
+realization is then not checked).
 
 **State and provenance.** The per-particle group index (`4·P` bytes, int32) is
 read on every leg and shared read-only across realizations — never written to
@@ -2036,8 +2292,9 @@ The simplest fate per particle for a first pass is the end record (§6.12): its
 ### 6.9 The particle budget by status: the `budget` item
 
 A `budget` item counts every particle of the run at every sampled step end by its
-status after the beaching hook: not released, alive, beached or outside, and in a
-run with `time.max_age_days` also expired. It answers
+status after the beaching hook: not released, alive, beached or outside, in a
+run with `time.max_age_days` also expired, and in a run whose modules declare
+`surfaced`, `settled` or `retired` also those declared statuses. It answers
 how many particles (or, with weights, how much mass) are still drifting, stranded or
 lost through an open boundary in each window, without the trajectories. It is
 written like every other dense item: `by` lists `window`, which is required, and any
@@ -2062,15 +2319,17 @@ It samples like a `counts` item, at every step end or with `every_steps` and
 has no meaning there.
 
 **Arrays.** `count` has the `by` dims in their listed order and the dim `status`
-last, with the coordinate `status` = `not_released`, `alive`, `beached`, `outside`
-(a fifth status `expired` follows in a run with `time.max_age_days`).
+last, with the coordinate `status` = `not_released`, `alive`, `beached`, `outside`,
+followed by `expired` in a run with `time.max_age_days`, followed by each module
+status the run's modules declare (`surfaced`, `settled`, `retired`) in code order.
 One sampled step end is routed in this order: when the step end lies in no window of
 the item (before the origin of a fixed window), all `P` particles add to the scalar
 `outside` and nothing else happens; otherwise, with `cohort` in `by`, a particle
 without a cohort adds to `no_cohort` `(window, status)`; every other particle adds to
 `count`.
 
-**The row-sum identity.** For every window `w`, `count` summed over `status` and its
+**The row-sum identity.** With every status the run can hold on the `status` axis,
+for every window `w`, `count` summed over `status` and its
 other `by` dims, plus `no_cohort` summed over `status`, is `P` times
 `steps_in_window` (the sampled step ends of the window that the store covers, §9);
 over the whole run `count`, `no_cohort` and `outside` together are `P` times the
@@ -2192,8 +2451,13 @@ in a 2-D run, `w` on a sigma mesh, and the item together with
 With `per_particle: true` a `snapshots` item (§6.1) also keeps where each particle
 was at each of its ages: a table with the dims `(particle, snapshot_age)` holding the
 geographic `lon` and `lat`, the depth `z` in 3-D runs (float64) and `state` (int8:
-0 `not_reached`, 1 `alive`, 2 `beached`, 3 `outside`, and 4 `expired` in a run
-with `time.max_age_days`; item attribute `position_states`). It is written at the item's own event: at the end of the global
+0 `not_reached`, 1 `alive`, 2 `beached`, 3 `outside`, then `expired` in a run
+with `time.max_age_days`, then every declared module status `surfaced`, `settled`,
+`retired` in code order; item attribute `position_states`). The code of a state
+is its position in `position_states` — for example, `surfaced` is 4 without
+`time.max_age_days` and 5 with it — so read codes by name from `position_states`, or
+from `flag_values` and `flag_meanings` on the column (§6.12).
+It is written at the item's own event: at the end of the global
 step `g` with `g − r + 1 = n_k`, every particle that reaches the age gets its
 post-step position and its status after the beaching hook, whatever that status and
 whether or not it has a cohort. A stranded particle keeps the position at which it
@@ -2236,8 +2500,11 @@ lattice only for a seed file in its original order.
 **The FTLE.** At every node and along each of the two lattice directions, `ftle`
 differences the two neighbours (central difference), or the node and its one usable
 neighbour (one-sided, at the lattice edge and beside a missing neighbour). A node
-whose own particle is not ALIVE at the age is NaN, a particle not ALIVE at the age is
-no usable neighbour, and a direction without a usable pair gives NaN. Each difference
+whose own particle is not `ALIVE` at the age (`state == 1`, which is `alive` in
+every `position_states` list; `expired`, `surfaced`, `settled` and `retired` are
+all treated as invalid regardless of the item's `status` set) is NaN, a particle
+not `ALIVE` at the age is no usable neighbour, and a direction without a usable
+pair gives NaN. Each difference
 is a tangent-plane vector in metres at the mean latitude of its two points (the rule
 of the path length), formed for the release positions (`X_a`, `X_b`) and for the
 positions at the age (`x_a`, `x_b`). With the columns of the 2 × 2 matrices along the
@@ -2267,25 +2534,57 @@ belongs to the set, not to an item, and is written as columns of the `_set` tabl
 | Column | Type | Meaning |
 |---|---|---|
 | `end_n` | int64 | the step end of the standing outcome; −1 for none |
-| `end_status` | int8 | 0 `none`, 1 `beached`, 2 `outside`, and 3 `expired` in a run with `time.max_age_days` (attribute `end_status_codes`) |
-| `end_reason` | int8 | the failure-reason code, only when the run tracks failure reasons |
+| `end_status` | int8 | 0 `none`, 1 `beached`, 2 `outside`, `expired` in a run with `time.max_age_days`, then `settled` and `retired` where declared by the run's modules (in code order; never `surfaced`); **not the codes of `status` in the trajectory file**; `flag_values` and `flag_meanings` name them |
+| `end_reason` | int8 | the reason code (the codes of `failure_reason` in the trajectory file; `flag_values`, `flag_meanings`), only when the run tracks failure reasons |
 | `end_lon`, `end_lat`, `end_z` | float64 | the geographic position (NaN for none); `end_z` is 0 in a 2-D run |
 | `resuspensions` | int32 | the number of resuspensions |
 
-**The rule.** In every step the record follows the observable transitions of §4:
-ALIVE → BEACHED or ALIVE → OUTSIDE sets `end_n = g + 1`, the status 1 or 2, the
-reason of the post-step state and the post-step position (for a reverted step the
-position the particle was kept at); BEACHED → ALIVE (a resuspension) clears the whole
-record (`end_n = −1`, status and reason 0, positions NaN) and adds one to
-`resuspensions`; a particle that is not ALIVE in the pre-step state of its release
-step (frozen outside the mesh at its activation) gets `end_n = r`, its status, reason
-0 and its pre-step position. In a run with `time.max_age_days`, ALIVE → EXPIRED
-and BEACHED → EXPIRED set `end_n = g + 1` (the end of the retirement step `r + N`),
-status 3, the reason of the post-step state and the unchanged position; for a
-stranded particle this replaces its beached outcome. The record therefore holds the outcome standing at the
-store's last covered step and is read as censored there (§9): a particle stranded,
-resuspended and still drifting at the end has none. The transitions are those of a
-`failures` item, so the two agree.
+**Read the codes by name.** `end_status` counts the ends of this run (0, 1, 2, ...),
+the trajectory file has one fixed code for every status, so the same number means
+different things: 3 is `settled` here in a run with a settling module and no maximum
+age, and `outside` in the trajectory file, where `settled` is 7. The names stand on the
+column itself, as the CF attributes `flag_values` and `flag_meanings`:
+
+```python
+end = open_statistics("tracks_stats.zarr").table("_set")["end_status"]
+names = dict(zip(end.attrs["flag_values"].tolist(), end.attrs["flag_meanings"].split()))
+```
+
+The same two attributes are on every coded column of the tables: `state` of a
+`snapshots` table (§6.11), `first_cause` of `regions` (§6.6), `cause` of
+`pair_separation` (§6.14), and on the coordinate `reason` of a `failures` item as
+`open_statistics` returns it. They are written into the store by a run and by a merge
+(on the arrays under `gen_<n>/tables/`); for a store written without them
+`open_statistics` adds what the store itself records. The names of `end_status` are also
+the list `end_status_codes`, an attribute of the store (`open_statistics(...).attrs`).
+
+**The rule.** In every executed step `g`, the record classifies statuses into
+the mobile set (`ALIVE`, `SURFACED`) and the immobile set (`BEACHED`, `SETTLED`),
+and assigns each ending status the index of its label in `end_status_codes`:
+
+- a particle whose pre-step status at its release step `g == r` is `BEACHED` or
+  `OUTSIDE` (frozen outside the mesh at its activation) gets `end_n = r`, the
+  code of `beached` or `outside`, `end_reason = 0` (when tracked) and its
+  pre-step geographic position;
+- any status change (`s0 != s1`) of a released particle (`s0 != NOT_RELEASED`)
+  into a non-mobile status that carries a label (`BEACHED`, `OUTSIDE`, `EXPIRED`,
+  `SETTLED`, `RETIRED`) sets `end_n = g + 1`, the code of `s1` in
+  `end_status_codes`, `end_reason = reason1` (when tracked) and the post-hook
+  geographic position (for a reverted step the position the particle was kept
+  at); it replaces any standing end (for example, `BEACHED → EXPIRED` or
+  `BEACHED → RETIRED`);
+- any status change from an immobile status (`BEACHED`, `SETTLED`) into a mobile
+  status (`ALIVE`, `SURFACED`) clears the whole record (`end_n = −1`, status and
+  reason 0, positions NaN) and adds one to `resuspensions`;
+- a change between `ALIVE` and `SURFACED` leaves the record alone (`SURFACED` is
+  still mobile and never appears in `end_status_codes`).
+
+For the statuses 1–5 these are the ends `ALIVE → BEACHED`, `ALIVE → OUTSIDE`,
+`ALIVE → EXPIRED`, `BEACHED → EXPIRED` (codes 1, 2 and 3) and the clear
+`BEACHED → ALIVE`. The record therefore holds the outcome standing at the
+store's last covered step and is read as censored there (§9): a particle stranded
+or settled, later returned to a mobile status and still drifting at the end has
+none.
 
 The record costs 38 bytes per particle (37 without the reason) and its checkpoint
 copy; it rides the standalone restart as `restart_stats___set__<column>`, in the
@@ -2308,9 +2607,12 @@ write_groups("fates.nc", res, fate, var="fate")
 ```
 
 writes group 0 (still drifting or never released), 1 (stranded) and 2 (out of the
-domain) for every particle (and 3, expired, in a run with `time.max_age_days`), and a second pass with `groups: {file: fates.nc, var:
-fate}` and `by: [..., group]` splits every dense item by the fate. The statistics
-section is not part of the trajectory key, so the second pass may leave out
+domain) for every particle, plus the codes of `expired` (with
+`time.max_age_days`), `settled` and `retired` (when declared by the run's
+modules; read the mapping from `end_status_codes`), and a second pass with
+`groups: {file: fates.nc, var: fate}` and `by: [..., group]` splits every dense
+item by the fate. The statistics section is not part of the trajectory key (the
+`modules` section is, when configured), so the second pass may leave out
 `end_record` and add any items.
 
 ### 6.13 Hash classes and the class spread (`statistics.classes`, `by: class`)
@@ -2617,8 +2919,10 @@ or `periodic_lat` (the periodic fold moves a particle without a path between its
 two positions), and the usual errors of the section (§7.5 of the configuration
 reference).
 
-**Who is counted.** The steps of a line crossing (§4): ALIVE before the step,
-ALIVE, BEACHED or EXPIRED after the beaching hook, and moved. A step from the
+**Who is counted.** The steps of a line crossing (§4): mobile before the step
+(`ALIVE` or `SURFACED`), not `OUTSIDE` or `NOT_RELEASED` after the beaching hook
+(`ALIVE`, `BEACHED`, `EXPIRED`, `SURFACED`, `SETTLED` or `RETIRED`), and moved.
+A step from the
 position before the step to the position after the hook is the straight segment
 of §5.4 in the chart of degrees, lifted continuously across the antimeridian;
 on a rotated mesh both positions are geographic. The step that takes a particle
@@ -2919,7 +3223,11 @@ returns the horizontal velocity that the run of a configuration reads at given
 points, for particles released `release_sec` seconds after the start: the eastward
 and northward components in m s⁻¹, geographic, in the sense of the flow (also for a
 backward run), NaN where the run has no velocity (outside the mesh; on the NEMO
-C-grid path outside every cell). `FlowSampler(config)` keeps the data open for many
+C-grid path outside every cell). A configuration whose modules mask the primary
+velocity with an ice concentration (pure ice), lock particles to a stream ice
+velocity (two-state sea ice), or add `velocity_add` terms (`windage`, `stokes`)
+is refused: the sampler would return another velocity than the one the run moves
+with. `FlowSampler(config)` keeps the data open for many
 calls (`velocity(lon, lat, z=None, *, release_sec=0.0)`, `release_instant`,
 `bed_depth`, `close`, and use as a context manager); `config` is an `AppConfig` or
 the path of its YAML file and is never changed.
@@ -3223,6 +3531,98 @@ end an interval in the step (at most `52 × 2 K × P` bytes). The item is refuse
 with `numerics.periodic_lon` or `periodic_lat`, with a field on a HEALPix grid and
 with derived labels, as `field_events` is.
 
+### 6.21 Recipes: settled where, and the fate of each release
+
+Two questions of every run with sinking particles, on a small example: a shelf 60 m
+deep west of 1° E that falls to 400 m, a current of 0.1 m/s to the east, grains
+that sink at 0.5 mm/s (`modules.buoyancy` with `bed_outcome: to_settled`), and 15
+surface seeds between 0.25 and 0.95° E released twice, two days apart
+(`time.n_pulses: 2`). The run ends after 3.5 days.
+
+```yaml
+statistics:
+  output_path: fate_stats.zarr
+  end_record: true                    # the outcome of every particle (§6.12)
+  cohorts: {by: [release_time]}       # one cohort per release
+  grids:
+    boxes: {lonlat: {lon: [0.0, 2.0, 0.5], lat: [60.0, 60.4, 0.4]}}
+  items:
+    - name: deposits                  # each arrival at the bed, once
+      type: failures
+      by: [cell]
+      grid: boxes
+    - name: shelf_edge                # who left the shelf
+      type: crossings
+      by: [line, direction]
+      per_particle: true
+      lines:
+        inline:
+          - {name: edge, coords: [[1.0, 60.5], [1.0, 59.9]]}   # north to south: direction 0 is eastward
+```
+
+**Settled where.** A map of the deposit is a `failures` item: it counts the change
+into `settled` once, in the cell where the particle landed. A `counts` item with
+`status: [settled]` is something else, particle-steps: a grain that landed early is
+counted again at every later step and weighs more than one that landed late.
+
+```python
+from kelp.statistics import open_statistics
+
+res = open_statistics("fate_stats.zarr")
+ds = res.items["deposits"]
+settled = ds["count"].sel(transition="alive_to_settled").sum("reason")
+for lon, n in zip(ds["cell_lon"].values, settled.values):
+    print(f"box around {lon:.2f} E: {n:2d} settled")
+```
+
+```text
+box around 0.25 E:  2 settled
+box around 0.75 E: 18 settled
+box around 1.25 E:  1 settled
+box around 1.75 E:  0 settled
+```
+
+In a run whose particles can also float (`surfaced`), add the transition
+`surfaced_to_settled`. A presence map of such a run needs `status: [alive, surfaced]`
+(§2). With `by: [cell, cohort]` every release gets its own map. The
+places themselves are in the end record: `end_lon`, `end_lat` and `end_z` of the
+rows whose `end_status` is `settled`.
+
+**Exported, settled, still in the water.** The table `_set` has one row per particle
+with its cohort and its end, the table of the `crossings` item the crossings of the
+edge by the same particles (`net` > 0: across it to the east and not back).
+
+```python
+import numpy as np
+from kelp.statistics import open_statistics
+
+res = open_statistics("fate_stats.zarr")
+particles = res.table("_set")
+code = particles["end_status"].attrs["flag_meanings"].split().index("settled")
+settled = particles["end_status"].values == code
+exported = res.table("shelf_edge")["net"].values[:, 0] > 0
+drifting = particles["end_status"].values == 0          # no end: still in the water
+cohort = particles["cohort"].values
+
+print("release  particles  exported  settled on the shelf  in the water on the shelf")
+for k, step in enumerate(particles["release_step"].values):
+    c = cohort == k
+    print(f"step {step:2d} {c.sum():10d} {(c & exported).sum():9d} "
+          f"{(c & settled & ~exported).sum():21d} {(c & drifting & ~exported).sum():26d}")
+```
+
+```text
+release  particles  exported  settled on the shelf  in the water on the shelf
+step  0         15         5                    10                          0
+step 48         15         4                    10                          1
+```
+
+Each row adds up to its particles as long as every end is `settled`; count `outside`
+and `beached` the same way where they occur (in a regional mesh `outside` holds what
+left through the open boundary, §4). A particle that is not released yet has no end
+either. Without a section line the split by `end_status` alone needs only
+`end_record`.
+
 ## §7 The store, checkpoints and restarts
 
 ### 7.1 Layout
@@ -3260,7 +3660,8 @@ including `fields`, `references` and `groups` files), the clock (`t_g0`,
 `realization`, `particle_offset`, `n_particles`, `particle_range`,
 `leg_first_step`, `planned_steps`, `headroom_scope`, `expected_particles`,
 `kelp_version`, `release_fingerprint` (on format-2 stores: SHA-256 of the
-release `lon`, `lat`, `z` and `release_time` arrays in particle order),
+release `lon`, `lat`, `z` and `release_time` arrays in particle order, then of
+the seed columns the run's modules read, §6.8),
 `seed_grid` (the lattice shape, when it is set, §6.11),
 `compat` (the compatibility record, §7.3) and `resumed_from` (the store and
 generation a resumed leg continues). A store with a format this version does
@@ -3341,7 +3742,9 @@ driver of the `kelp-experiment` skill does this). A resume without the
 - the restart must hold statistics;
 - the compatibility record must be equal in each of its sections: `run` (the
   `mode`, `numerics`, `mesh`, `data` and `time` sections, without the output paths,
-  `data.inicloud`, `data.particle_offset`, `data.ts_convention` and the output, flush, checkpoint,
+  `data.inicloud`, `data.particle_offset`, `data.ts_convention` (except as
+  `"teos10"` when a configured physics module reads it, e.g. `modules.buoyancy`
+  with a settling `law`) and the output, flush, checkpoint,
   prefetch (including `prefetch_background`), shared-field and resume settings
   (`resume`, `max_wall_minutes`, `stop_every`); `time.max_age_days` and
   `time.release_dates` enter it only when set, so a run without them keeps the
@@ -3359,11 +3762,13 @@ driver of the `kelp-experiment` skill does this). A resume without the
   is refused naming `statistics.derived.<name>.ts_convention`), `provenance`
   (the SHA-256 of every statistics input, including `fields`, `references` and
   `groups`) and, only in a run with `statistics.weights`, a sixth section
-  `weights` (the quantum, the units, the particle count, the exact sum `Σ q_p`
-  and the SHA-256 of the `q_p` bytes, §6.2). A resume whose weight column
-  differs — other values, or the same values in another order — is therefore
-  refused (`weights.sha256 differs`), although `data.inicloud` itself is not
-  compared;
+  `weights` — for static weights, the quantum, the units, the particle count,
+  the exact sum `Σ q_p` and the SHA-256 of the `q_p` bytes (so a resume whose
+  weight column differs is refused with `weights.sha256 differs`, although
+  `data.inicloud` itself is not compared); for dynamic weights
+  (`statistics.weights.property`), the static fields `property`, `quantum`,
+  `max`, `units` and `particles` only (no live sum or digest, so a resumed leg
+  with decayed weights stays compatible, §6.2);
 - `job`, `realization`, the particle range and the planned steps must be equal —
   the planned length of the run (`time.n_steps`) may not change;
 - so the input files must be the same, unchanged files, and the kelp version the
@@ -3449,9 +3854,9 @@ field.
 
 | Kind | Inputs | Compared between the inputs | Validated on their own |
 |---|---|---|---|
-| `shards` | the particle shards of one run | every section of the compatibility record (of the `weights` section only the quantum and the units, of the `pairs` section only `max_cluster`; `statistics.derived.<name>.ts_convention` when `teos10` with `derived`), `job`, `realization`, the clock, the covered steps (equal) | particle ranges disjoint, together the expected range: the stores' own `expected_particles`, `--expected-particles N` (counted from the smallest particle offset of the inputs) or `--manifest shards_meta.npz`, every source given agreeing; a missing shard is refused |
+| `shards` | the particle shards of one run | every section of the compatibility record (of the `weights` section `quantum`, `units`, `property` and `max`, of the `pairs` section only `max_cluster`; `statistics.derived.<name>.ts_convention` when `teos10` with `derived`), `job`, `realization`, the clock, the covered steps (equal) | particle ranges disjoint, together the expected range: the stores' own `expected_particles`, `--expected-particles N` (counted from the smallest particle offset of the inputs) or `--manifest shards_meta.npz`, every source given agreeing; a missing shard is refused |
 | `legs` | the consecutive legs of one particle set | every section of the compatibility record (`statistics.derived.<name>.ts_convention` when `teos10` with `derived`), the `weights` and `pairs` sections whole, `job`, `realization`, the particle range, the clock | every leg but the last read through its complete generation that ends at the step before the next leg starts; each later leg resumed from exactly that store and generation; gaps, overlaps, an input given twice and two legs that start at the same step are refused |
-| `jobs` | independent runs of one experiment | every section of the compatibility record (`statistics.derived.<name>.ts_convention` when `teos10` with `derived`) without the time window (`start_time_idx`, `start_date`, `n_steps`, `end_time_idx`, `duration_days`, `n_pulses`, `pulse_interval`, `release_dates`; `time.max_age_days` may differ when every job sets it, and a job with it next to one without it is refused naming `run.time.max_age_days`) and, of the `weights` section, only the quantum and the units (of the `pairs` section only `max_cluster`); `realization`, `dt`, direction, time units and calendar | distinct `statistics.job` keys; a calendar axis in every job; whole-second `t_g0` and `dt`; every job a whole, non-negative number of steps after the first job in run order; equal sampling phases (`every_steps`), equal fixed-window origins, equal follow-up cutoffs; release-time cohort bins without `origin` only when every job has the same `t_g0` |
+| `jobs` | independent runs of one experiment | every section of the compatibility record (`statistics.derived.<name>.ts_convention` when `teos10` with `derived`) without the time window (`start_time_idx`, `start_date`, `n_steps`, `end_time_idx`, `duration_days`, `n_pulses`, `pulse_interval`, `release_dates`; `time.max_age_days` may differ when every job sets it, and a job with it next to one without it is refused naming `run.time.max_age_days`) and, of the `weights` section, `quantum`, `units`, `property` and `max` (of the `pairs` section only `max_cluster`); `realization`, `dt`, direction, time units and calendar | distinct `statistics.job` keys; a calendar axis in every job; whole-second `t_g0` and `dt`; every job a whole, non-negative number of steps after the first job in run order; equal sampling phases (`every_steps`), equal fixed-window origins, equal follow-up cutoffs; release-time cohort bins without `origin` only when every job has the same `t_g0` |
 
 What the claims mean:
 
@@ -3474,17 +3879,20 @@ What the claims mean:
   does not cover).
 - **weights** (only for stores of runs with `statistics.weights`, §6.2): the weight
   twins are dense arrays and are added like the counts. A `legs` merge compares the
-  whole `weights` record of the compatibility record (the same particles carry the
-  same weights in every leg) and keeps it. A `shards` or `jobs` merge compares only
-  the quantum and the units, and writes a merged record: the particle counts and
-  the sums `Σ q_p` of the inputs added as exact integers; for `shards` the digest
-  becomes the SHA-256 of the inputs' `[particle_offset, particle_count, digest]`
-  triples in particle order (so a later `legs` merge of shard-merged stores still
-  compares every shard's weights); for `jobs` the digest is empty (`null`), since a
-  jobs merge is the last. The shards digest depends on how the shards are grouped:
-  merging four shards at once gives another digest than merging two pairs and then
-  the two results, and a `legs` merge of two leg results grouped differently is
-  refused on `weights.sha256`. Merge the shards of every leg the same way.
+  whole `weights` record of the compatibility record and keeps it. A `shards` or
+  `jobs` merge compares `quantum`, `units`, `property` and `max` (refusing to mix
+  a static store with a dynamic store, or two dynamic stores with differing
+  `property` or `max`). For static weights, the merged record sums `particles` and
+  `sum_q` as exact integers; for `shards` the digest becomes the SHA-256 of the
+  inputs' `[particle_offset, particle_count, digest]` triples in particle order
+  (so a later `legs` merge of shard-merged stores still compares every shard's
+  weights); for `jobs` the digest is empty (`null`), since a jobs merge is the
+  last. For dynamic weights, the merged record keeps `property`, `quantum`, `max`
+  and `units` and sums `particles` (no `sum_q` and no digest). For static weights,
+  the shards digest depends on how the shards are grouped: merging four shards at
+  once gives another digest than merging two pairs and then the two results, and a
+  `legs` merge of two leg results grouped differently is refused on
+  `weights.sha256`. Merge the shards of every leg the same way.
 - **pairs** (only for stores of runs with `statistics.pairs`, §6.14): the `pairs`
   section of the compatibility record merges as the `weights` section does — a
   `legs` merge compares it whole; a `shards` or `jobs` merge compares only
@@ -3493,6 +3901,10 @@ What the claims mean:
   no digest. The pair tables concatenate for shards and jobs and take the last leg on
   a legs merge; in a `jobs` merge `a` and `b` stay the indices of their own job and
   `last_g`, `closed_n` are rebased where ≥ 0.
+- **modules** (only for stores of runs with a `modules:` section, `configuration.md`
+  §8): every merge, of any kind, compares the `modules` section of the compatibility
+  record whole (each module's name, id, version and settings) and keeps it; stores of
+  runs with other modules or other module settings are refused.
 - **face transports** (§6.15): the face arrays, `outside` and their weight twins
   are dense and add like the counts, windows on the union of their keys; the cell
   identity holds in the merged store for every cell, because it holds in every
@@ -3740,12 +4152,24 @@ censoring, denominators and exact fixed-point quanta:
     destinations chosen after the run. Each of `sources` and `destinations` is a
     GeoJSON polygon file, a mapping of names to boxes `[lon0, lon1, lat0, lat1]`,
     or an integer label array with one value per row (−1 for none). Every
-    particle is classified once, by its release position into a source and by its
-    state and position at the age into `count[source, destination]` (ALIVE),
-    `ended[source, end_state]` (beached or outside, and expired for state 4 in a
-    store written with `time.max_age_days`) or `not_reached[source]`;
-    both coordinates end with the category `none`, the result holds integers
-    only, and for every source the three parts add up to its particles.
+    particle is classified once, by its release position into a source and by
+    the name of its `state` code in the item's `position_states` attribute,
+    partitioned by the item's `status` set (forwarded by `positions_at_age`;
+    `"alive"` if absent): `alive` and every module status (`surfaced`, `settled`,
+    `retired`) named in `status` go into `count[source, destination]`; every
+    other reached state goes into `ended[source, end_state]` under its name, with
+    `end_state` in `position_states` order (`beached`, `outside`, `expired` when
+    present, then each module status in `position_states` that `status` does not
+    name); and `not_reached` goes into `not_reached[source]`. Note how this
+    differs from the dense `snapshots` counts: under `[alive, beached, ...]`
+    (including `alive_and_beached`) and under `[alive, expired, ...]`, the
+    positions-table form keeps `beached` and `expired` in `ended`, whereas the
+    dense `snapshots` item puts them in `count` (leaving their `ended` columns
+    zero); declared module statuses named in `status` go to `count` in both
+    forms. Both spatial coordinates end with the category `none`, the result
+    holds integers only, and for every source the three parts add up to its
+    particles. An unknown state name in `position_states` is refused with a
+    `ValueError` naming the store, item and state.
 - `dispersion(result, item, weighted=False)` — float64 `xarray.Dataset` of mean
   displacements and variance/covariance tensors from an `age_moments` item:
   `n_disp`, `mean_dx`, `mean_dy`, `var_xx`, `var_yy`, `cov_xy` (from
@@ -3786,7 +4210,9 @@ censoring, denominators and exact fixed-point quanta:
   `snapshots` item with `per_particle: true` at one of its listed ages: an
   `xarray.Dataset` along `particle` with `lon`, `lat`, `z` (3-D runs), `state`,
   the release columns `release_lon`, `release_lat`, `release_z`, `release_n`, the
-  global `particle` index and, in a jobs-merged store, `job` (§6.11).
+  global `particle` index and, in a jobs-merged store, `job`, carrying attributes
+  `item`, `age_days`, `position_states` (read `state` codes by name from it) and
+  `status` (the item's status set, defaulting to `"alive"`, §6.11).
 - `ftle(result, item, age_days, *, job=None)` — the finite-time Lyapunov
   exponent in s⁻¹ on the seed lattice of `statistics.seed_grid`, with the dims
   `(pulse, row, column)` or `(pulse, level, row, column)` (§6.11). Refused with a
@@ -3846,7 +4272,7 @@ censoring, denominators and exact fixed-point quanta:
   file from a first-pass store (`particle`, `job`, `var` aligned with
   `result.table("_set")`) with `group_values`, `trajectory_key`,
   `kelp_version` and per-job `jobs` metadata (including `release_fingerprint`
-  when present) for a two-pass run (§6.8).
+  when present) and the store's `realization` for a two-pass run (§6.8).
 - `face_divergence(result, item, *, weighted=None)`,
   `barotropic_streamfunction(result, item, *, weighted=None)` and
   `overturning_streamfunction(result, item, *, weighted=None)` — the divergence of
@@ -3857,7 +4283,10 @@ censoring, denominators and exact fixed-point quanta:
 - `compare_statistics(paths, names=None, *, items=None)` — compares stores from
   different runs (for example, forcing variants) bin for bin: verifies that the
   statistics definitions (`items`, `grids`, `labels`, `depth_bins`, `age_bins`,
-  `windows`, `cohorts`, `weights` quantum/units, `pairs` `max_cluster` (not the
+  `windows`, `cohorts`, `weights` `quantum`, `units` and `property` — ignoring
+  `max`, like `headroom`, so a static store and a dynamic store or two dynamic
+  stores with different properties are refused, while stores differing only in
+  `max` compare — `pairs` `max_cluster` (not the
   cluster column), `quantities`, `beyond_max`, `fields`, `references`, `classes`
   count and seed) and the SHA-256 provenance of their input files agree,
   while ignoring `output_path`, `max_memory_gb`, `trajectories`, `job`,
@@ -3968,9 +4397,15 @@ one entry wider along it: `ended` of `snapshots` and `age_moments` (`end_state`)
 `unresolved` of `field_events` and the `regions` arrays with a `cause` dim, the
 `status` dim of `budget`, and the `failures` `transition` dim by two entries. That
 is 8 bytes more per row of such an array, and the estimate, the summary and
-`kelp info` count it from the item shapes. The per-particle state does not grow:
-the end record, the positions table and the restart keep their size, and the
-restart carries only the resolved step count.
+`kelp info` count it from the item shapes. The same holds when a run's modules
+declare `surfaced`, `settled` or `retired`: `budget` (`status`), `failures`
+(`transition`) and `snapshots` (`end_state` for declared module statuses not in
+the item's `status` set) grow by the new label counts, and the memory estimate,
+the run summary and `kelp info` count them from the item shapes. The
+per-particle state does not grow in either case:
+the end record (38 or 37 B per particle), the positions table (25 or 17 B per
+particle and age) and the restart keep their size, and the
+restart carries only the resolved step count for `time.max_age_days`.
 
 The additions to `field_events` and `field_excursions` (§6.5, §6.20) count in the
 estimate as follows: the interval state of `log_instants` or `change_sums`,
@@ -4121,11 +4556,16 @@ ages of `snapshots` and `age_moments` items (including `age_bins` upper edges on
 `age_moments`) are checked only against a `numerics.dt` set in the
 configuration, and a configured `dt` that is not a finite number > 0 is refused;
 with a `dt` detected from the time axis the item line ends with "ages:
-whole-step check known at run start", and the run checks them. With
-`statistics.weights`, `kelp info` reads the seed file's fifth column as the run
-does (tiled by `time.n_pulses`), refuses what the run would refuse, and prints
-the run's `weights:` line (§6.2); without a seed file it prints the quantum and
-the units and says that the weight column is known at run start. With
+whole-step check known at run start", and the run checks them. With static `statistics.weights`, `kelp info` reads the seed file's fifth column as
+the run does (tiled by `time.n_pulses`), refuses what the run would refuse, and
+prints the run's `weights:` line (§6.2); without a seed file it prints the quantum
+and the units and says that the weight column is known at run start. With dynamic
+`statistics.weights` (`property` and `max`), `kelp info` validates the property
+against the run's modules, checks the headroom using
+`max(1, rint(max / quantum))` without requiring a fifth seed column, checks the
+start values (the optional fifth seed column when the property declares
+`initial_from="seed_weight"`, else the property's `initial`) against `max`, and
+prints the dynamic `weights:` and `start values:` lines (§6.2). With
 `statistics.pairs` it reads the sixth column of the seed file in the same way,
 makes the cluster refusals and the shard rule of §6.14, and prints `pairs: N pairs
 in C clusters (max_cluster m)`; without a seed file it prints `max_cluster` and says
@@ -4293,7 +4733,38 @@ convention line.
 - **Seeds weighted by transport carry the run's interpolated velocity** (§6.19),
   not the model's face transports, and the quadrature leaves the midpoint error of
   a non-uniform flow and of a bed that changes along a piece.
+- **Module statuses (`surfaced`, `settled`, `retired`) in this version** (§4,
+  §6.4). Six item types read statuses 1–5 only and are refused before any input
+  is read or output created whenever the run's modules declare `surfaced`,
+  `settled` or `retired`: `field_events`, `field_excursions`, `regions`,
+  `age_moments`, `along_path` and `pair_separation`. `sums` runs next to
+  declared module statuses, but sums `ALIVE` particles only (both ends `ALIVE`
+  for `delta_<name>`): a `SURFACED`, `SETTLED` or `RETIRED` particle is not
+  summed in this version. On a crossing row of a `SURFACED` particle,
+  `log_properties: [w]` carries the flow's vertical velocity `w` from the two
+  step-end samples, each at the particle's depth (`z = 0` at an end where it is
+  `SURFACED`).
 - **Left for later versions.** Every item type and key the parser knows is active
   (nothing is held back as "not available in this version"). Not available: the
-  faces of the model's own grid, faces of HEALPix grids, and a mode that stops
-  particles at a line.
+  faces of the model's own grid, faces of HEALPix grids, a mode that stops
+  particles at a line, and module-status handling in the six refused item types
+  and in `sums` above.
+
+## §13 References
+
+- Aurell, E., Boffetta, G., Crisanti, A., Paladin, G., & Vulpiani, A. (1997). Predictability in the large: an extension of the concept of Lyapunov exponent. *Journal of Physics A: Mathematical and General*, 30(1), 1-26. https://doi.org/10.1088/0305-4470/30/1/003
+- Blanke, B., & Raynaud, S. (1997). Kinematics of the Pacific Equatorial Undercurrent: an Eulerian and Lagrangian approach from GCM results. *Journal of Physical Oceanography*, 27(6), 1038-1053. https://doi.org/10.1175/1520-0485(1997)027<1038:KOTPEU>2.0.CO;2
+- Davis, R. E. (1991). Observing the general circulation with floats. *Deep-Sea Research Part A. Oceanographic Research Papers*, 38(Suppl. 1), S531-S571.
+- Delhez, É. J. M. (2013). On the concept of exposure time. *Continental Shelf Research*, 71, 27-36. https://doi.org/10.1016/j.csr.2013.09.026
+- Döös, K. (1995). Interocean exchange of water masses. *Journal of Geophysical Research: Oceans*, 100(C7), 13499-13514. https://doi.org/10.1029/95JC00337
+- Froyland, G., Stuart, R. M., & van Sebille, E. (2014). How well-connected is the surface of the global ocean? *Chaos*, 24(3), 033126. https://doi.org/10.1063/1.4892530
+- Gill, A. E. (1982). *Atmosphere-Ocean Dynamics*. Academic Press. https://doi.org/10.1016/s0074-6142(08)x6002-4
+- Haller, G. (2015). Lagrangian coherent structures. *Annual Review of Fluid Mechanics*, 47, 137-162. https://doi.org/10.1146/annurev-fluid-010313-141322
+- Haza, A. C., Özgökmen, T. M., Griffa, A., Poje, A. C., & Lelong, M.-P. (2014). How does drifter position uncertainty affect ocean dispersion estimates? *Journal of Atmospheric and Oceanic Technology*, 31(12), 2809-2828. https://doi.org/10.1175/JTECH-D-14-00107.1
+- Kaplan, E. L., & Meier, P. (1958). Nonparametric estimation from incomplete observations. *Journal of the American Statistical Association*, 53(282), 457-481. https://doi.org/10.1080/01621459.1958.10501452
+- Lacorata, G., Aurell, E., & Vulpiani, A. (2001). Drifter dispersion in the Adriatic Sea: Lagrangian data and chaotic model. *Annales Geophysicae*, 19(1), 121-129. https://doi.org/10.5194/angeo-19-121-2001
+- Lumpkin, R., & Elipot, S. (2010). Surface drifter pair spreading in the North Atlantic. *Journal of Geophysical Research: Oceans*, 115(C12), C12017. https://doi.org/10.1029/2010JC006338
+- McDougall, T. J., & Barker, P. M. (2011). *Getting started with TEOS-10 and the Gibbs Seawater (GSW) Oceanographic Toolbox*. SCOR/IAPSO WG127.
+- Mitarai, S., Siegel, D. A., Watson, J. R., Dong, C., & McWilliams, J. C. (2009). Quantifying connectivity in the coastal ocean with application to the Southern California Bight. *Journal of Geophysical Research: Oceans*, 114, C10026. https://doi.org/10.1029/2008JC005166
+- Roquet, F., Madec, G., McDougall, T. J., & Barker, P. M. (2015). Accurate polynomial expressions for the density and specific volume of seawater using the TEOS-10 standard. *Ocean Modelling*, 90, 29-43. https://doi.org/10.1016/j.ocemod.2015.04.002
+- Vallis, G. K. (2017). *Atmospheric and Oceanic Fluid Dynamics: Fundamentals and Large-Scale Circulation* (2nd ed.). Cambridge University Press. https://doi.org/10.1017/9781107588417

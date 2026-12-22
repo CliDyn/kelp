@@ -341,10 +341,10 @@ class TestReviewFindings:
 
     def test_thin_corner_warning(self):
         target = healpy.ang2pix(8, 45.0, 20.0, nest=True, lonlat=True)
-        with pytest.warns(RuntimeWarning, match="singular"):
+        with pytest.warns(RuntimeWarning, match="cannot fit a plane at those corners"):
             self._mini_mesh([target])
 
-    def test_leastsq_dies_edge_leastsq_tracks_on_isolated_pixel(self):
+    def test_leastsq_and_edge_leastsq_track_on_isolated_pixel(self):
         from kelp.core.io import VelocityField
         from kelp.core.particles import make_state
         from kelp.numerics.integrators import get_integrator
@@ -369,7 +369,11 @@ class TestReviewFindings:
                 st = step(st, vel, m, 3600.0, 1.0, uv_interp=interp)
             outcomes[interp] = (int(st.status[0]),
                                 float(st.lon[0] - lon0[0]))
-        assert outcomes["leastsq"][0] == 3        # singular stencil kills
+        # no plane from one pixel: leastsq takes the pixel's own velocity
+        assert outcomes["leastsq"][0] == 1
+        assert outcomes["leastsq"][1] == pytest.approx(
+            3 * 0.4 * 3600.0 / (np.cos(np.deg2rad(lat0[0])) * 111120.0),
+            rel=1e-12)
         assert outcomes["edge_leastsq"][0] == 1   # ghosts keep it alive
         # the isolated pixel is walled on all four sides: the free-slip
         # mirror ghosts (2026-09-23) damp the eastward flow normal to its

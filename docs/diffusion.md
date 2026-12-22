@@ -121,6 +121,48 @@ KELP offers three diffusion schemes, selected by `numerics.diffusion.scheme`
 constant or a spatially-varying field, and — when it varies — in how carefully
 they correct for that variation.
 
+### A coast loses particles
+
+A coast is not closed to the random walk on FESOM and HEALPix meshes. A kick that ends
+beyond the edge of the mesh ends the particle (`outside`), so **every coast acts as a
+sink**. The numbers of a synthetic case, a tracer spread evenly from 0 to 30 km off a
+straight coast, `K = 100 m²/s`, no current:
+
+| | alive after 1 day | after 10 days | density 0-5 km off the coast after 10 days |
+|---|---|---|---|
+| no beaching | 90 % | **66 %** | **0.16** |
+| `criteria: [on_failure]`, `resuspension: auto`, `min_wet_steps: 1` | 100 % | 100 % | 0.98 |
+| exact, closed coast | 100 % | 100 % | 0.98 |
+
+The loss is that of a perfectly absorbing coast (65 % left after 10 days by hand). It
+reaches about `sqrt(4·K·t)` offshore: 6 km after a day and 19 km after ten for this `K`.
+
+What to do:
+
+- **A tracer that must stay in the water** (a dissolved substance, plankton): close the
+  coast with the beaching model. A particle whose step crosses the coast goes back to where
+  the step began, and into the water again in the same step:
+
+  ```yaml
+  numerics:
+    diffusion: {enabled: true, scheme: uniform, kh_zonal: 100.0, kh_meridional: 100.0}
+    beaching:
+      enabled: true
+      criteria: [on_failure]
+      resuspension: auto
+      min_wet_steps: 1
+  ```
+
+  On a regional mesh this also holds the particles at the **open boundary**, which the mesh
+  does not tell from a coast, and `depth_min` must stay below the depth of the shallowest
+  water (a stranded particle is released only where it is wet, `beaching.md` §3).
+- **Something that may strand**: `criteria: [on_failure]` with `resuspension: never` or
+  `stochastic`; the losses are then counted as `beached`.
+- Otherwise leave a margin of a few `sqrt(4·K·t)` between the coast and the region of
+  interest, and report the share that ended at the coast.
+
+On the NEMO C-grid path the first land cell is open to the kick instead (`nemo.md`).
+
 ### `uniform` — constant diffusivity, plain Brownian kick
 
 The diffusivity is a single pair of scalars taken from the config
@@ -261,7 +303,7 @@ kicks, same reproducible recipe).
 Diffusion does not run on its own; its kick has to be combined with the
 deterministic step from the integrator (`time_integration.md`). How they combine
 is the *composition*, set by `numerics.diffusion.composition` but normally left to
-auto-resolution by `_resolve_composition` in `tracking.py`. There are three modes,
+auto-resolution by `resolve_composition` in `core/config.py`. There are three modes,
 each matched to a scheme/integrator pairing:
 
 - **`split`** — used for the `uniform` scheme with *any* integrator. The
@@ -273,7 +315,7 @@ each matched to a scheme/integrator pairing:
   *replaces* the deterministic Euler step entirely: `_apply_combined_em_step`
   evaluates velocity, the diffusivity value, and its gradient at the start
   position and assembles the whole drift-plus-noise displacement in one kernel.
-  Combined mode is **2D only — it raises `NotImplementedError` in 3D**.
+  Combined mode is **2D only**: a 3-D run with it is refused before any output and by `kelp info` (the integrator's `NotImplementedError` stays as the guard for direct callers).
 
 - **`split_rk`** — used for `em`/`m1` with RK2 or RK4, and it must be opted into
   explicitly (any other composition for this pairing is rejected). The integrator
@@ -282,9 +324,9 @@ each matched to a scheme/integrator pairing:
   chooses whether the diffusivity is sampled at the `start` of the step or at the
   post-RK `end` position. This is a pragmatic extension rather than a rigorous SDE
   scheme, so it emits a one-time `RuntimeWarning` per realization; it is also 2D
-  only and **raises `NotImplementedError` in 3D**.
+  only: a 3-D run with it is refused before any output and by `kelp info`.
 
-`_resolve_composition` enforces these pairings automatically: `uniform → split`;
+`resolve_composition` enforces these pairings automatically: `uniform → split`;
 `em`/`m1` + Euler → `combined`; `em`/`m1` + RK → the user must set `split_rk`. The
 resolved value (not the raw config value) is what gets recorded in the output
 metadata. The configuration keys are documented in `configuration.md` §3.1.
@@ -326,8 +368,14 @@ With diffusion enabled, each tracking step does the following, in order:
    **re-clamped** against the new local water column, because the horizontal move
    may have carried the particle over a different bottom depth.
 
-6. When the vertical Az kick is enabled (§7), `_apply_split_az_kick` runs last:
-   it moves only `z`, inside the local column, so it needs no re-validation.
+6. When the vertical Az kick is enabled (§7), `_apply_split_az_kick` runs last
+   inside the integrator: it moves only `z`, inside the local column, so it
+   needs no re-validation — **except** when a 3-D run configures physics
+   modules with an active vertical column step (`column_active` /
+   `module_plan.active`), in which case `engine/column.py:hand_over_kick` clears
+   `az_enabled` on the integrator's diffusion arguments so
+   `_apply_split_az_kick` is skipped and the vertical kick runs inside
+   `ColumnStep.step` after the integrator instead (§7).
 
 When diffusion is disabled, step 1 is the only thing that runs and the rest of
 this document is dormant — the output is identical to a pure-advection run.
@@ -336,7 +384,7 @@ this document is dormant — the output is identical to a pure-advection run.
 
 Vertical turbulent mixing is modelled as a separate split kick applied after
 the deterministic step and after the horizontal kick, in positive-down depth
-coordinates:
+coordinates (split into sub-steps with `az_dt_sub_max`):
 
 ```
 Δz = ∂Az/∂z · |dt|  +  sqrt(2 · Az · |dt|) · ξ,      ξ ~ N(0, 1)
@@ -377,7 +425,8 @@ until 2026-09-23 straddled the neighbouring interface (at 0.75 m on
 Az = 1, 2, 1 m²/s at 0, 1, 2 m it gave 0.5 instead of 1.0), and the uniform
 density was then not stationary even for vanishing dt. With the exact slope
 the generator conserves the uniform density; the finite-dt Euler step with
-reflection keeps an O(dt) bias, as before.
+reflection keeps an error that grows with the step and can be large, see
+*The step of the vertical kick* below.
 
 **Reflective boundaries.** The kicked depth is folded back into the local
 column by specular reflection (`reflect_depth`) — never clamped: clamping
@@ -403,6 +452,8 @@ unchanged.
 | `az_enabled` | `false` | master switch for the vertical kick |
 | `az_const` | `0.0` | constant Az (m²/s ≥ 0), used when `var_az` is unset |
 | `var_az` | `null` | dataset Az variable (FESOM2 z-level runs only, v1) |
+| `az_dt_sub_max` | `null` | the longest sub-step (s, finite > 0) of the `A_z` kick: `N_sub = ceil(|dt| / az_dt_sub_max)` kicks per step, with and without physics modules |
+| `az_guard_f` | `null` (`0.01`) | factor `f` in `(0, 1]` of the bound `dt_sub <= f · min 1/|A_z''|`; a longer step draws a warning |
 
 `az_enabled: false` (default) is byte-identical to the previous behaviour;
 `az_enabled: true` with a zero source (`az_const: 0`, no `var_az`) is fully
@@ -421,3 +472,74 @@ layout assembles `<var_az>.fesom.<year>.nc` (e.g. cycle1 `Av`) into the
 family alongside u/v/w/ssh. Limitations (v1, staged): no horizontal
 interpolation of Az, no Az field on sigma meshes, Az is not
 PCHIP-reconstructed in time (linear blend only, like Kh).
+
+**The step of the vertical kick.** The kick takes `A_z` and its slope at the start of the
+step and holds them. Where the slope changes with depth, at the bottom of a mixed layer
+above all, a step that is not short against `τ = min 1/|A_z''|` moves particles out of the
+layers of strong mixing by the numerics alone: the surface layer empties, as if water
+subducted. An even column must stay even; after 10 days it holds (density relative to the
+even one, 1 is right; synthetic profiles, 400 m of water):
+
+| `A_z` | step | step / `τ` | 0-5 m | 5-10 | 10-20 | 20-30 | 30-50 | 50-75 m |
+|---|---|---|---|---|---|---|---|---|
+| largest `5e-2` m²/s at 10 m, `1e-4` at 50 m (`τ` 1070 s) | 3600 s | 3.4 | 0.16 | 0.17 | 0.19 | 0.22 | 0.38 | 2.40 |
+| | 1800 s | 1.7 | 0.37 | 0.47 | 0.50 | 0.55 | 0.79 | 1.79 |
+| | 600 s | 0.56 | 0.72 | 0.81 | 0.83 | 0.86 | 0.98 | 1.24 |
+| | 120 s | 0.11 | 0.96 | 0.93 | 0.97 | 0.95 | 1.01 | 1.05 |
+| | 30 s | 0.03 | 0.98 | 1.00 | 0.99 | 0.98 | 1.02 | 1.01 |
+| largest `1e-2` at 20 m, `1e-5` at 50 m (`τ` 7730 s) | 3600 s | 0.47 | 0.56 | 0.70 | 0.70 | 0.69 | 0.69 | 1.64 |
+| | 600 s | 0.08 | 0.90 | 0.95 | 0.93 | 0.92 | 0.93 | 1.16 |
+| | 120 s | 0.016 | 0.98 | 1.01 | 0.97 | 1.00 | 0.98 | 1.04 |
+
+An ordinary step of one hour is therefore wrong for a mixed layer. The rule:
+
+- keep the step of the kick below **`0.01 τ`** for an error of about 1 % in the mixed layer;
+  `0.1 τ` leaves 4 to 10 %, `0.5 τ` 17 to 33 %;
+- do it with **`numerics.diffusion.az_dt_sub_max`** (s), which splits the kick alone and
+  leaves `numerics.dt`, the velocities and the reads as they are. `A_z` is read again at the
+  depth of every sub-step. A sub-step costs a small part of a full step: 360 of them per
+  step made the first case above (6000 particles, 240 steps) run for 17 s in place of 7 s,
+  start-up included. A shorter `numerics.dt` does the same at a higher cost;
+- a constant `az_const` has no curvature and needs none.
+
+**The warning.** With a field `var_az` the run and `kelp info` compare the step of the kick
+with `f·τ` (`f = az_guard_f`, default 0.01), `τ` from the slope changes at the wet interior
+interfaces of all columns
+(`A_z'' = (s_k − s_{k−1}) / (½(Δz_k + Δz_{k−1}))`,
+`numerics/az_substeps.py:az_curvature_bound`). A longer step draws **one** warning per run
+with the ratio, the share of the interfaces and the `az_dt_sub_max` to set. It comes at the
+start when the first records exceed the bound; when only a later record does, it comes at
+the end and names the worst record. The line `A_z records:` at the end holds the smallest
+bound over all records the run read, its record and the step that keeps it. Nothing is
+refused, and the number of sub-steps never changes during a run. Raise `az_guard_f` to
+accept a larger error knowingly: with `0.1` only steps above `0.1 τ` warn.
+
+**With physics modules.** When modules move particles vertically (they write
+`velocity.vertical`, `boundary.surface` or `boundary.bottom`), the kick is made in the
+vertical column step (`engine/column.py:ColumnStep`) with the same sub-steps and the same
+random numbers (sub-step `k` draws under `(k << 32) | 1`): a module with speed zero gives the
+depths of the run without modules bit for bit. A module may ask for more sub-steps than
+`az_dt_sub_max` does. Such a run stores `column_n_sub`, `column_dt_sub_s`,
+`column_az_curvature_timescale_s` and `column_az_dt_sub_bound_s` in the trajectory; a run
+without the column step stores `diffusion_az_n_sub` when it takes sub-steps. A set
+`az_dt_sub_max` is part of the run record wherever the kick runs, so `--resume` refuses
+another value; `az_guard_f` is part of it only with an active column step. With an active
+column step and the kick off, either key draws a warning (`no effect in this run`).
+
+*Caveat (Gräwe et al. 2012):* the curvature criterion `dt_sub << min 1/|A_z''|`
+is a local diagnostic guideline derived from the smooth Euler-Maruyama
+expansion, not a sufficient accuracy guarantee on its own. On piecewise-linear
+ocean-model profiles with sharp mixed-layer bases or pycnoclines, the discrete
+curvature at a kink of `∂A_z/∂z` scales inversely with the vertical grid spacing `Δz`, so the
+bound can warn aggressively at isolated thin interfaces while sharp diffusivity
+transitions still require smaller sub-steps or convergence checks. Use the
+warning as a diagnostic signal, and where the result depends on the mixing repeat the
+run with half the `az_dt_sub_max` and compare.
+
+## 8. References
+
+- Gräwe, U., Deleersnijder, E., Shah, S. H. A. M., & Heemink, A. W. (2012). Why the Euler scheme in particle tracking is not enough: the shallow-sea pycnocline test case. *Ocean Dynamics*, 62, 501-514. https://doi.org/10.1007/s10236-012-0523-y
+- Salmon, J. K., Moraes, M. A., Dror, R. O., & Shaw, D. E. (2011). Parallel random numbers: as easy as 1, 2, 3. In *Proceedings of the International Conference for High Performance Computing, Networking, Storage and Analysis (SC'11)*. https://doi.org/10.1145/2063384.2063405
+- Steele, G. L., Lea, D., & Flood, C. H. (2014). Fast splittable pseudorandom number generators. In *Proceedings of the 2014 ACM SIGPLAN International Conference on Object Oriented Programming Systems Languages & Applications (OOPSLA '14)*, 453-472. https://doi.org/10.1145/2660193.2660195
+- Thygesen, U. H. (2011). How to reverse time in stochastic particle tracking models. *Journal of Marine Systems*, 88(2), 159-168. https://doi.org/10.1016/j.jmarsys.2011.03.009
+- Visser, A. W. (1997). Using random walk models to simulate the vertical distribution of particles in a turbulent water column. *Marine Ecology Progress Series*, 158, 275-281. https://doi.org/10.3354/meps158275

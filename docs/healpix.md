@@ -69,11 +69,10 @@ mesh, **coastal corners survive** (a corner adjacent to land is still a
 vertex of its wet pixel), so the tracked domain extends to the physical
 pixel edge. The flip side (2026-08 review): a corner with **< 3 incident
 wet pixels** (isolated cells, 1–2-pixel channels — ~3 % of z7 corner
-nodes) gives the default `leastsq` a rank-deficient stencil; since the
-scale-relative singularity guard those anchors fail CLEANLY (previously
-they could return non-physical velocities), so under plain `leastsq`
-particles die there — **use `edge_leastsq` for coastal-heavy domains**
-(mirror ghosts keep the fit well-posed; exact on the analytic tests).
+nodes) has too few pixels for the plane of the default `leastsq`; the
+velocity there is that of the pixel that contains the particle.
+`edge_leastsq` turns the flow along the coast (mirror ghosts; exact on the
+analytic tests) and is the other choice for coastal-heavy domains.
 `eta` and `depth` are aggregated centre→corner (mean over incident wet
 pixels).
 
@@ -98,7 +97,9 @@ bias): `pixel+leastsq` is statistically equal to `dual+barycentric` in
 accuracy against the native truth (year medians 5.21 vs 4.94 km, +5 %)
 at ~1.8× the speed (fused PCHIP kernels apply on the element layout:
 182 vs 326 ms/step at 160k particles) and better coastal coverage
-(85.3 % vs 82.6 % alive after a year). `pixel+edge_leastsq` keeps the
+(85.3 % vs 82.6 % alive after a year). These numbers are from before
+`leastsq` took the containing pixel at thin corners and ended the particles
+there. `pixel+edge_leastsq` kept the
 MOST particles alive (86.3 %) but pays a real accuracy price on rough
 real fields — year median 8.37 km, ~70 % above the other two — despite
 being the most accurate on the smooth analytic flow (40 m vs 46 m over
@@ -196,6 +197,60 @@ main store (plus the eta store), and runs are unchanged. The rules:
   a run with separate stores uses the whole stores, with `mesh.crop_bbox` for a
   region.
 
+**The vector frame of a FESOM2 remap** (2026-12). A store remapped from FESOM2
+output keeps the `FESOM_autorotate_back_to_geo` and `FESOM_force_rotation`
+global attributes. When they say that the vectors are in the model's rotated
+frame (`FESOM_autorotate_back_to_geo = 0` with `FESOM_force_rotation ≠ 0`), the
+run is refused before any output, naming the store: the main store in the
+reader hook `prepare`, a `data.ncinput_v` store when it is joined. Stores with
+the vectors rotated back (−1 or 1), from an unrotated mesh, or without the
+attributes (the DestinE stores) are read as before. The rule and its reasons:
+`io_and_time.md` §2, "The vector frame of FESOM2 output".
+
+**The wet mask from another store** (`mesh.wet_mask_vars`, 2026-12). An ice
+velocity is NaN over open water in some stores (SIMIP-style `siu`/`siv`), so
+the mask "finite u and v at record 0" of an ice store covers only the first
+record's ice, and a particle that later drifts into newly frozen water leaves
+the mesh. `mesh.wet_mask_vars: [uo, vo]` (or one name) builds the wet mask
+from those variables of `mesh.meshpath` instead — an ocean-velocity store on
+the same grid — at record 0 on the tracked level; that store need not hold
+`mode.var_u` / `var_v`, a listed name it lacks is refused naming it, and the
+mesh carries no `healpix_wet_mask = "u"` stamp. Because the mesh store is not
+the data store, the reader hook `prepare` compares, first and with or without
+a mode, the data store's nside and ordering (its `crs`; a store without one is
+taken at the mesh's nside in NEST) and the cell count of u with the mesh
+store's, and refuses a mismatch naming both stores. A pure-ice run on HEALPix
+requires the key.
+
+**Reads of a pure-ice run.** In a run whose module masks the primary velocity
+with a concentration (`modules.sea_ice`), the ice velocity is the main store,
+v comes from `data.ncinput_v` and the concentration from
+`data.ncinput_scalars` (it joins the names the run reads, as the dry mask
+does, and stays in every step's fields even when the statistics read it too).
+Each record read is then:
+
+- *The 5 % guard on the ice.* The record's concentration `A` is read first;
+  the fraction of non-finite u or v is counted only over the nodes where `A`
+  is finite and `A · scale ≥ floor` (the run's units scale and the mask
+  floor), so open water that is NaN in the ice store does not count; with no
+  such node the fraction is 0 and the record is read.
+- *Open water, not an empty store.* The empty-record refusal of joined
+  variables (above) is not applied to v or to the concentration: a record
+  without a finite value at the tracked nodes is ice-free there. A record
+  without a finite concentration gives one warning (once per process and
+  store) naming the store and the record: "treated as open water (a store
+  written for part of the period looks the same)". The startup probes of
+  `mode.sample_vars` and `statistics.variables` take the same rule for the
+  concentration; every other variable keeps the refusal.
+- *No zeroing.* Non-finite u and v are left as they are, so the masked
+  interpolation drops such nodes (zeroed, an ice node without a velocity would
+  count as ice at rest).
+
+Every run without the module reads exactly as described above. The full
+pure-ice guide (stencil masking, clock and cadence rules, units from values,
+`LANDFAST`, year class, summaries, and refusals) is in `sea_ice.md`, with a
+ready template in `examples/config_sea_ice_healpix.yaml`.
+
 A store without w, such as ICON in the DestinE stores, gets one from
 `utils/reconstruct_w_healpix.py`, which reconstructs w from u, v and the
 sea-surface height and writes a store that `data.ncinput_w` takes
@@ -257,7 +312,8 @@ bathymetry while truncating the interfaces (particles below the last
 kept interface ride the deepest kept layer — the same semantics as
 FESOM2 `max_levels`); sampled 3-D scalars are **forward-filled** down
 each column so the sampler's bottom clamp reads bottom-water properties,
-never NaN.
+never NaN (the mesh says so in `metadata["scalars_filled_down"]`; the scalars a
+module reads get the same near the bed on FESOM2, `field_sampling.md` §2).
 T/S sampling: `mode.sample_vars: [avg_thetao, avg_so]` — **thetao is in
 Kelvin** (ng5 GRIB convention), written through unchanged.
 
@@ -463,6 +519,21 @@ wet mask/depth scatter onto the full pixel space, node→cell compaction
 via `searchsorted`, `mesh.crop_bbox` composes as a further crop.
 Extracts are the memory lever for zoom ≥ 10 3-D and PCHIP (4 snapshots).
 
+**Auxiliary streams** (`data.aux_streams.<name>` with `reader: healpix`,
+`docs/configuration.md` §5.2) are read on the run's own mesh: each stream
+store must be at the run's nside and ordering (its `crs`, else the stream's
+`healpix_zoom`), full sphere or a regional extract, and an extract used as a
+stream must **keep every pixel of the run's mesh nodes** (a stream store cut
+to a smaller region than the run's data store is refused, naming the number
+of missing pixels and the first one). Cut the stream stores with the same
+`region` (bbox and `halo_layers`) as the run's store, or with a larger one.
+Each variable of a stream comes from one store, and the stores of a stream
+share one grid and one time axis. A 3-D stream variable follows the rule of
+the sampled scalars (§2): `K−1` levels of the full interface table, or `K`
+with an empty last level, cut to the run's `max_levels`; `level: top` reads
+level 0. Non-finite values are kept as read (no zeroing); 3-D columns are
+forward-filled downwards.
+
 **Vertical axes** (extractor version 1.1, 2026-11). The extractor follows
 the reader's convention (§2) and its precedence for the table:
 
@@ -639,3 +710,7 @@ built-mesh cache (zoom-9 direct build is 12 s; the extractor removes
 the main cost driver), and multi-year concatenated stores
 (one-year stores + the concatenation recipe are documented in the twin
 dataset's AGENTS.md).
+
+## 6. References
+
+- Górski, K. M., Hivon, E., Banday, A. J., Wandelt, B. D., Hansen, F. K., Reinecke, M., & Bartelmann, M. (2005). HEALPix: a framework for high-resolution discretization and fast analysis of data distributed on the sphere. *The Astrophysical Journal*, 622(2), 759-771. https://doi.org/10.1086/427976

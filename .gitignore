@@ -13,6 +13,9 @@ tests/plots_3d/
 *.png
 *.nc
 !tests/fixtures/*.nc
+!tests/data/restart_1_3_0/*.nc
+!tests/data/identity_checkpoint/*.nc
+!tests/data/identity_checkpoint/*.zarr/
 *.DS_Store
 tmp/
 work/

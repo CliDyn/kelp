@@ -19,11 +19,12 @@ import numbers
 import os
 import re
 import warnings
-from typing import List, Optional, Sequence, Tuple
+from typing import List, Mapping, Optional, Sequence, Tuple
 
 import numpy as np
 
-from .particles import ParticleState, ParticleStatus, make_state
+from .particles import (MOBILE_STATUSES, ParticleState, ParticleStatus, StatusReason, in_set,
+                        make_state)
 
 
 #: Relative tolerance band for whole-step grid checks: ``band = STEP_GRID_REL_BAND * max(|dt|, 1.0)`` s.
@@ -128,36 +129,59 @@ def expire_aged(
     Evaluated at the start of step ``global_step_i`` (after activation and
     pre-step captures, before the integrator call): a particle with
     ``global_step_i - max(release_step, 0) >= max_age_steps`` becomes
-    ``EXPIRED`` if it is ``ALIVE`` (or ``BEACHED`` when ``include_beached``
-    is True).  ``OUTSIDE`` and ``NOT_RELEASED`` particles are untouched.
-    Returns the same ``ParticleState`` object when nothing changes.
+    ``EXPIRED`` if it is in the mobile set (``MOBILE_STATUSES``: ``ALIVE``
+    or ``SURFACED``), or ``BEACHED`` when ``include_beached`` is True.
+    ``SETTLED`` and ``RETIRED`` particles never expire in this version of
+    KELP; ``OUTSIDE`` and ``NOT_RELEASED`` particles are untouched.  A
+    ``BEACHED`` particle whose ``failure_reason`` is ``LANDFAST`` (set only by
+    a module, which alone can release it) expires also when
+    ``include_beached`` is False.  The reason of an expiring ``SURFACED`` or
+    ``LANDFAST`` particle is cleared to 0 (the reason describes the current
+    status).  Returns the same ``ParticleState`` object when nothing
+    changes, and keeps the ``failure_reason`` array when no expiring
+    particle carries one of those two.
     """
     if max_age_steps is None:
         return state
     n_max = int(max_age_steps)
     g = int(global_step_i)
     rs = state.release_step
+    if rs is None and g < n_max:
+        return state
+    fr = state.failure_reason
+    beached = state.status == ParticleStatus.BEACHED
+    eligible = in_set(state.status, MOBILE_STATUSES)
+    landfast = None
+    if fr is not None:
+        landfast = beached & (fr == StatusReason.LANDFAST)
+        if not landfast.any():
+            landfast = None
+    if include_beached:
+        eligible = eligible | beached
+    elif landfast is not None:
+        eligible = eligible | landfast
     if rs is None:
-        if g < n_max:
-            return state
-        if include_beached:
-            to_exp = ((state.status == ParticleStatus.ALIVE)
-                      | (state.status == ParticleStatus.BEACHED))
-        else:
-            to_exp = state.status == ParticleStatus.ALIVE
+        to_exp = eligible
     else:
         r = np.maximum(np.asarray(rs, dtype=np.int64), 0)
-        due = (g - r) >= n_max
-        if include_beached:
-            eligible = ((state.status == ParticleStatus.ALIVE)
-                        | (state.status == ParticleStatus.BEACHED))
-        else:
-            eligible = state.status == ParticleStatus.ALIVE
-        to_exp = due & eligible
+        to_exp = ((g - r) >= n_max) & eligible
     if not np.any(to_exp):
         return state
     status = state.status.copy()
     status[to_exp] = ParticleStatus.EXPIRED
+    if fr is not None:
+        # the reason describes the current status: an expiring SURFACED
+        # particle drops SURFACE_HIT and an expiring LANDFAST one LANDFAST, as
+        # an expiring ALIVE or BEACHED one carries NONE (the array is kept
+        # when no such particle expires)
+        held = state.status == ParticleStatus.SURFACED
+        if landfast is not None:
+            held = held | landfast
+        clear = to_exp & held
+        if np.any(clear):
+            fr = fr.copy()
+            fr[clear] = 0
+            return state.replace(status=status, failure_reason=fr)
     return state.replace(status=status)
 
 
@@ -519,13 +543,15 @@ def mask_dormant_for_record(
     sampled: Optional[dict] = None,
     *,
     hidden: Optional[np.ndarray] = None,
+    fills: Optional[Mapping[str, int]] = None,
 ) -> Tuple[ParticleState, Optional[dict]]:
     """NaN-mask dormant (``NOT_RELEASED``) and ``hidden`` rows for OUTPUT only.
 
     Returns ``(rec_state, sampled)`` — a COPY of ``state`` with ``lon/lat/z``
     (and ``u/v/w`` when present) set to NaN where ``status == NOT_RELEASED``
     or ``hidden`` is True, plus a copy of the ``sampled`` dict with the same
-    rows NaN'd.  Returns the SAME objects when there are no dormant or hidden
+    rows NaN'd (a key of ``fills``, an integer record property, keeps its
+    dtype and gets its fill value ``fills[key]`` instead).  Returns the SAME objects when there are no dormant or hidden
     particles (byte-identical default path).  The original state's coords are
     left intact — the NaN is output-only.  ``status`` is left untouched.
     """
@@ -550,41 +576,58 @@ def mask_dormant_for_record(
     if sampled:
         out_sampled = {}
         for k, v in sampled.items():
-            vv = np.asarray(v, dtype=np.float64).copy()
-            vv[dormant] = np.nan
+            if fills and k in fills:
+                vv = np.array(v, copy=True)
+                vv[dormant] = fills[k]
+            else:
+                vv = np.asarray(v, dtype=np.float64).copy()
+                vv[dormant] = np.nan
             out_sampled[k] = vv
     return rec, out_sampled
 
 
 def mask_inactive_velocity(state: ParticleState,
                            prev_status) -> ParticleState:
-    """NaN-mask ``u/v/w`` for OUTPUT where the particle was not ALIVE through
-    the whole step.
+    """NaN-mask ``u/v/w`` for OUTPUT where the particle did not move with
+    them through the whole step.
 
     ``prev_status`` is the status after the release activation and before
     the step; ``state.status`` is the status after the step and the
-    beaching hook.  A velocity is defined only where both are ``ALIVE``: the
-    record in which a particle dies or strands, every later record of a
-    dead, stranded or dormant particle, and a particle resuspended during
-    this step (the kernels skipped it and wrote 0) all get NaN (output
-    format 2).  Returns the SAME object when nothing is masked; the input
-    arrays are never modified.
+    beaching hook.  ``u`` and ``v`` are defined only where both are in the
+    mobile set (``MOBILE_STATUSES``: ``ALIVE`` or ``SURFACED``), ``w`` only
+    where both are in the column set (``COLUMN_STATUSES``: ``ALIVE``; a
+    SURFACED particle stays on ``z = 0``).  So the record in which a
+    particle dies or strands, every later record of a dead, stranded,
+    settled, retired or dormant particle, and a particle resuspended during
+    this step (the kernels skipped it and wrote 0) get NaN in all three;
+    a record of a SURFACED particle, and the one in which it becomes or
+    stops being SURFACED, get NaN in ``w`` only (output format 2).  Each
+    mask counts only when its arrays are there (``w`` is None in 2-D).
+    Returns the SAME object when nothing is masked, and passes an array
+    whose mask is not applied on as the same array; the input arrays are
+    never modified.
     """
-    if state.u is None and state.w is None:
+    if state.u is None and state.v is None and state.w is None:
         return state
-    bad = ((state.status != ParticleStatus.ALIVE)
-           | (np.asarray(prev_status) != ParticleStatus.ALIVE))
-    if not np.any(bad):
+    st, pv = state.status, np.asarray(prev_status)
+    bad_uv = ~(in_set(st, MOBILE_STATUSES) & in_set(pv, MOBILE_STATUSES))
+    bad_w = (st != ParticleStatus.ALIVE) | (pv != ParticleStatus.ALIVE)   # the column set
+    mask_uv = (state.u is not None or state.v is not None) and bool(bad_uv.any())
+    mask_w = state.w is not None and bool(bad_w.any())
+    if not (mask_uv or mask_w):
         return state
 
-    def _nan(a):
+    def _nan(a, mask):
         if a is None:
             return None
         b = np.array(a, dtype=np.float64, copy=True)
-        b[bad] = np.nan
+        b[mask] = np.nan
         return b
 
-    return state.replace(u=_nan(state.u), v=_nan(state.v), w=_nan(state.w))
+    return state.replace(
+        u=_nan(state.u, bad_uv) if mask_uv else state.u,
+        v=_nan(state.v, bad_uv) if mask_uv else state.v,
+        w=_nan(state.w, bad_w) if mask_w else state.w)
 
 
 #: header that ``utils/split_seeds.py`` writes into every shard seed file
@@ -708,15 +751,46 @@ def resolve_particle_offset(
     return offset
 
 
+def _not_a_table(path, exc: Exception) -> ValueError:
+    """What is wrong with a seed file NumPy cannot read as a table of numbers: its first line
+    that is not numbers, with the way out for a header line and for commas."""
+    def number(token):
+        try:
+            float(token)
+        except ValueError:
+            return False
+        return True
+
+    with open(path, encoding="utf-8-sig") as fh:
+        rows = [(n, text.split("#", 1)[0].strip()) for n, text in enumerate(fh, start=1)]
+    rows = [(n, text) for n, text in rows if text]
+    bad = next(((n, text) for n, text in rows if not all(map(number, text.split()))), None)
+    if bad is None:
+        return ValueError(f"seed file {path!r}: {exc}")
+    n, text = bad
+    shown = text if len(text) <= 60 else text[:57] + "..."
+    out = f"seed file {path!r}: line {n} holds text where numbers are expected ({shown!r})"
+    if n == rows[0][0] and not any(map(number, text.replace(",", " ").split())):
+        out += ": remove the header line or start it with #"
+    if any("," in t for _n, t in rows):
+        out += "; the columns are separated by blanks, not by commas"
+    return ValueError(out)
+
+
 def read_seeds_with_release(path: str):
     """Read a seed file ``lon lat [depth] [release_sec]`` (``#`` comments).
 
     Returns ``(lon, lat, z, release_sec)`` as float64 arrays; ``z`` is zeros and
     ``release_sec`` is zeros when their columns are absent.  This is the
     delayed-release-aware companion to :meth:`ParticleState.load` (which reads
-    only ``lon lat [depth]``).
+    only ``lon lat [depth]``).  A line that is not numbers (a header without
+    ``#``, commas between the columns) is refused with the file and the line
+    named.
     """
-    data = np.loadtxt(path, comments="#", dtype=np.float64)
+    try:
+        data = np.loadtxt(path, comments="#", dtype=np.float64)
+    except ValueError as exc:
+        raise _not_a_table(path, exc) from None
     if data.ndim == 1:
         data = data.reshape(1, -1)
     if data.shape[1] < 2:
@@ -729,6 +803,21 @@ def read_seeds_with_release(path: str):
     release_sec = (data[:, 3] if data.shape[1] >= 4
                    else np.zeros(n, dtype=np.float64))
     return lon, lat, z, release_sec
+
+
+def _seed_weight(path: str, n: int, token: str) -> float:
+    """The weight ``token`` of line ``n``, refused when not a finite number."""
+    try:
+        w = float(token)
+    except ValueError:
+        raise ValueError(
+            f"seed file {path!r}: line {n}: the weight {token!r} is not a "
+            "number; valid: a finite number in the fifth column") from None
+    if not np.isfinite(w):
+        raise ValueError(
+            f"seed file {path!r}: line {n}: the weight {token!r} is not finite; "
+            "valid: a finite number in the fifth column")
+    return w
 
 
 def read_seed_weights(path: str) -> np.ndarray:
@@ -769,17 +858,109 @@ def read_seed_weights(path: str) -> np.ndarray:
                     f"seed file {path!r}: line {n} has no fifth column (the weight); "
                     "statistics.weights needs 'lon lat depth release_sec weight' on every "
                     "row (depth and release_sec may be 0)")
+            out.append(_seed_weight(path, n, fields[4]))
+    return np.asarray(out, dtype=np.float64)
+
+
+def read_seed_weights_optional(path: str) -> Optional[np.ndarray]:
+    """The weight column of a seed file, or None when the file has none.
+
+    The rows, the comment rules and the checks of a value are those of
+    :func:`read_seed_weights`; the column is there when every data row has at
+    least five fields.  Used for a particle property that starts from the
+    weights (``PropertySpec.initial_from``), where the column is optional.
+
+    Parameters
+    ----------
+    path : str
+        The seed file.
+
+    Returns
+    -------
+    numpy.ndarray or None
+        float64, one weight per data row, in the file's order; None when no
+        data row has a fifth field.
+
+    Raises
+    ------
+    ValueError
+        When some rows have a fifth field and others not (the first line of
+        each kind is named; 1-based, comment lines counted), and for a weight
+        that is not a finite number.
+    """
+    out = []
+    first_with = first_without = None
+    with open(path, encoding="utf-8-sig") as fh:
+        for n, line in enumerate(fh, start=1):
+            fields = line.split("#", 1)[0].split()
+            if not fields:
+                continue
+            if len(fields) < 5:
+                first_without = first_without or n
+            else:
+                first_with = first_with or n
+            if first_with and first_without:
+                raise ValueError(
+                    f"seed file {path!r}: line {first_without} has no fifth column while line "
+                    f"{first_with} has one; valid: a weight on every row or on none")
+            if first_with:
+                out.append(_seed_weight(path, n, fields[4]))
+    return np.asarray(out, dtype=np.float64) if first_with else None
+
+
+def read_seed_column(path: str, k: int) -> np.ndarray:
+    """Read column ``k`` (1-based) of every data row of a seed file.
+
+    The rows and the comment rules are those of :func:`read_seed_weights`:
+    ``#`` starts a comment, on its own line or after the fields, blank lines
+    are skipped.  Used by physics modules whose kernels read
+    ``seed_column_<k>``; a pulsed release tiles the result like the weights.
+
+    Parameters
+    ----------
+    path : str
+        The seed file.
+    k : int
+        The column, counted from 1 (``lon`` is column 1).
+
+    Returns
+    -------
+    numpy.ndarray
+        float64, one value per data row, in the file's order.
+
+    Raises
+    ------
+    ValueError
+        For ``k`` not an integer >= 1; for the first row with fewer than
+        ``k`` fields, and for a value that is not a finite number; the
+        message names the file, the line of the file (1-based, comment lines
+        counted) and the column.
+    """
+    if isinstance(k, (bool, np.bool_)) or not isinstance(k, (int, np.integer)) or k < 1:
+        raise ValueError(f"seed file {path!r}: column {k!r}; valid: an integer >= 1")
+    k = int(k)
+    out = []
+    with open(path, encoding="utf-8-sig") as fh:
+        for n, line in enumerate(fh, start=1):
+            fields = line.split("#", 1)[0].split()
+            if not fields:
+                continue
+            if len(fields) < k:
+                raise ValueError(
+                    f"seed file {path!r}: line {n} has {len(fields)} columns, no column {k}; "
+                    f"valid: at least {k} columns on every row")
+            token = fields[k - 1]
             try:
-                w = float(fields[4])
+                value = float(token)
             except ValueError:
                 raise ValueError(
-                    f"seed file {path!r}: line {n}: the weight {fields[4]!r} is not a "
-                    "number; valid: a finite number in the fifth column") from None
-            if not np.isfinite(w):
+                    f"seed file {path!r}: line {n}: column {k}: {token!r} is not a number; "
+                    f"valid: a finite number in column {k}") from None
+            if not np.isfinite(value):
                 raise ValueError(
-                    f"seed file {path!r}: line {n}: the weight {fields[4]!r} is not finite; "
-                    "valid: a finite number in the fifth column")
-            out.append(w)
+                    f"seed file {path!r}: line {n}: column {k}: {token!r} is not finite; "
+                    f"valid: a finite number in column {k}")
+            out.append(value)
     return np.asarray(out, dtype=np.float64)
 
 
@@ -863,6 +1044,8 @@ __all__ = [
     "mask_dormant_for_record",
     "read_seeds_with_release",
     "read_seed_weights",
+    "read_seed_weights_optional",
+    "read_seed_column",
     "read_seed_pairs",
     "read_particle_offset",
     "resolve_particle_offset",

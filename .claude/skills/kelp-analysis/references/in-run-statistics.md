@@ -120,8 +120,9 @@ regions — so cross-region queries reorder by step end `n = g + int(frac)` (as
 `transit_times` does). `res.table(item)` returns the end-of-store table along the item's
 row dim (`particle` for `_set`, `crossings`, `along_path`, the positions of a `snapshots`
 item with `per_particle: true` (`(particle, snapshot_age)`: `lon`, `lat`, `z` in 3-D,
-`state` 0 not reached, 1 alive, 2 beached, 3 outside, 4 expired with `time.max_age_days`;
-the attribute `position_states` lists them), and `regions` — open stays
+`state` 0 `not_reached`, 1 `alive`, 2 `beached`, 3 `outside`, plus `expired`
+with `time.max_age_days` and declared module statuses `surfaced`, `settled`,
+`retired` in code order; read codes by name from the `position_states` attribute), and `regions` — open stays
 `(particle, layer)` plus optional per-particle summary `(particle, region)`; `pending`
 for `field_events`; `pair` for `pair_separation`: the global members `a`, `b` and each
 pair's state at the last covered step, `k`, `last_g`, `last_frac`, `started`, `closed_n`,
@@ -164,15 +165,17 @@ Salinity directly under `teos10` (recorded in the compatibility record under
   `outside` + `ended` summed over `end_state`; with cohorts, `no_cohort` holds the
   particles released outside every cohort bin. Particles released too late to reach
   the age are in none of them (censored): never divide by the number released.
-  `ended` is the state AT the age (`beached`, `outside`, and `expired` in a run with
-  `time.max_age_days`): a particle beached then and resuspended later stays `beached`
+  `ended` is the state AT the age (`beached`, `outside`, `expired` in a run with
+  `time.max_age_days`, plus any declared module status not in the item's `status`
+  set): a particle beached then and resuspended later stays `beached`
   for that age. Connectivity at an age is
   `count[c, :, :, k]` of a `by: [cohort, label]` item over its row sum, `outside`
   and `ended` the absorbing columns (`docs/statistics.md` §6.1; or
   `kelp.statistics.analysis.connectivity(res, item, kind="at_age")`).
 - **Status budget** (`budget`): `count` has the dims of `by` plus `status`
   (`not_released`, `alive`, `beached`, `outside`, plus `expired` in a run with
-  `time.max_age_days`; the status after the step). Every
+  `time.max_age_days` and any declared module status `surfaced`, `settled`,
+  `retired`; the status after the step). Every
   particle of the run, released or not, adds once per sampled step end, so for each
   window `count` summed over `status` and the other `by` dims, plus `no_cohort` (with
   `cohort` in `by`), is the number of particles times the sampled step ends of the
@@ -190,11 +193,13 @@ Salinity directly under `teos10` (recorded in the compatibility record under
   end record that does not stand. Step columns are step ends `n` on the run's step grid
   (in a jobs-merged store rebased onto the common grid; with the release columns of a
   `per_particle` `snapshots` item the time after release is `(n − release_n) * dt`). The end
-  record (`tables/_set`: `end_n`, `end_status` 0 none / 1 beached / 2 outside / 3 expired
-  (runs with `time.max_age_days`; the attribute `end_status_codes` lists the names),
+  record (`tables/_set`: `end_n`, `end_status` 0 `none` / 1 `beached` / 2 `outside`,
+  then `expired` with `time.max_age_days` and `settled` / `retired` where declared
+  by the run's modules; read codes by name from the `end_status_codes` attribute,
   `end_reason`, `end_lon`, `end_lat`, `end_z`, `resuspensions`) is the outcome that
-  stands at the last covered step: a beached particle that resuspends loses it again,
-  `end_status == 0` means alive or never released at the end. `along_path` columns:
+  stands at the last covered step: a beached or settled particle that returns to a
+  mobile status loses it again, `end_status == 0` means mobile (`alive` or
+  `surfaced`) or never released at the end. `along_path` columns:
   `path_m` (horizontal, tangent plane), `path_vertical_m` (3-D), `min_<q>` / `max_<q>`
   with `min_n_<q>` / `max_n_<q>` (the first occurrence of a tie), `exposure_s`
   (`(particle, region, decay)`, seconds, `Σ exp(−λ·age_days)·dt` over the step ends
@@ -212,12 +217,22 @@ Salinity directly under `teos10` (recorded in the compatibility record under
   twins; on `age_moments` `n_*_weight`, `invalid_*_weight`, `beyond_*_weight`,
   `no_field_weight`, plus `wsum_*`) come decoded as float64, in the unit
   `ds[...].attrs.get("units")` (present only when `statistics.weights.units` was
-  set; the quantum is the item attribute `weight_quantum`). `weight / count` is
-  the mean weight of the counted particles in a bin; `weight / steps_in_window` the
-  mean weight present per window. Exact integers (multiples of the quantum):
+  set; the quantum is the item attribute `weight_quantum`, and for dynamic
+  weights `weight_property` and `weight_max` are also recorded on the item).
+  `weight / count` is the mean weight of the counted particles in a bin;
+  `weight / steps_in_window` the mean weight present per window. Exact integers
+  (multiples of the quantum):
   `kelp.statistics.store.read_generation(path)["dense"][item]["weight"][0]` (each
-  array comes as a pair `(array, dims)`). Weights
-  can be negative: a sum near zero is not an empty bin; check `count` (or `n` on `sums`).
+  array comes as a pair `(array, dims)`). Weights can be negative or zero (for
+  dynamic weights, `q = 0` after underflow is accepted): a sum near zero is not
+  an empty bin; check `count` (or `n` on `sums`). With dynamic weights
+  (`statistics.weights.property`, e.g. `bgc_n` from `modules.bgc_traits`), each
+  item books each particle's **post-step** `q_p = rint(value / quantum)` from
+  the float64 state (a `float32` trajectory record of `bgc_n` under
+  `numerics.output_float32: true` is rounded and is not the exact weight summed
+  by the store); on a weighted `budget` with `bgc_traits`, removed individuals
+  equal `sum(q_setup) - sum_status(weight)` exactly in int64. Dynamic weights
+  are not allowed on `regions`, `field_events`, or `field_excursions`.
 - **Fixed-point sums and covariances** (`sums`, `measure = "particle-step sums"`):
   validity is matched across ALL listed quantities of the item. At each sampled step
   end, an `ALIVE` particle whose bin is outside adds to `outside` regardless of
@@ -344,12 +359,22 @@ it is in `ended` "expired" from age `N + 1` on. The expiry step moves no particl
 it adds no path length and no crossing. Where each item puts it:
 
 - `failures`: two more transitions, `alive_to_expired` and `beached_to_expired` (the
-  second only with `beaching.resuspension` other than `never`), counted in the step
+  second when `beaching.resuspension` is other than `never`, or for a `LANDFAST`
+  particle of `modules.sea_ice`), counted in the step
   after the last step of motion; a stranding in the last step of motion stays an
-  `alive_to_beached`.
-- `snapshots`: `ended` gains `expired`; the per-particle positions code 4.
+  `alive_to_beached`. In a sea-ice run (`modules.sea_ice`), `failures` appends
+  `beached_to_retired` in `mode: pure` (ice melting under a beached or landfast
+  particle) and `beached_to_surfaced` last in `mode: two_state` with
+  `landfast: true` (a landfast particle released back into mobile sea ice); its
+  `reason` coordinate holds the run's declared `StatusReason` codes in sorted
+  order (`0 1 2 3 4 5` / `0 1 2 3 4 5 9` in pure mode; `0 1 2 3 4 11` /
+  `0 1 2 3 4 9 11` in two-state mode — codes, not dense 0-based indices): select
+  reasons by code (`ds.sel(reason=9)` for `LANDFAST`, `ds.sel(reason=11)` for
+  `FROZEN_IN`), never by positional index (`isel(reason=9)`). Stores with
+  different `reason` coordinates cannot be merged.
+- `snapshots`: `ended` gains `expired`; `position_states` puts `expired` at code 4 (before any declared module statuses).
 - `budget`: the `status` coordinate gains `expired`.
-- The end record: `end_status` 3, `end_n` the step end of the expiry step, the final
+- The end record: `end_status` 3 (`expired`, before any declared `settled`/`retired` codes in `end_status_codes`), `end_n` the step end of the expiry step, the final
   position; a BEACHED particle that expires has its beached end replaced.
 - `regions`: the exit cause `expired` (code 3 in the rows' `cause` / `first_cause`);
   `first_stay_survival` treats a stay ended by expiry as right-censored, like
@@ -570,8 +595,9 @@ Optional post-processing module (never imported by a tracking run); operates on 
 - **`compare_statistics(paths, names=None, *, items=None)`** — opens each store,
   verifies that statistics definitions and file-input SHA-256 provenances agree
   (ignoring paths, `output_path`, `max_memory_gb`, `trajectories`, `job`, `headroom`,
-  `pending_capacity`, and `groups` file path/SHA-256 — though differing `group`
-  coordinate values on an item are refused; `classes` must agree), allows mixing store formats 1 and 2
+  `pending_capacity`, `weights.max`, and `groups` file path/SHA-256 — though differing
+  `weights.property` or `group` coordinate values on an item are refused; `classes` must
+  agree), allows mixing store formats 1 and 2
   (stacking shared items, or refusing missing items when formats match or `items` is
   given), and stacks aligned datasets along `run` (outer join, `NaN` where a run has no
   bin).
@@ -616,17 +642,23 @@ Optional post-processing module (never imported by a tracking run); operates on 
     each particle once from the positions table, with regions chosen AFTER the run
     (a GeoJSON polygon file, a mapping `name -> [lon0, lon1, lat0, lat1]`, or one integer
     label per row with `-1` for none; sources at the release position): an int64
-    `Dataset` of `count[source, destination]` (ALIVE at the age), `ended[source,
-    end_state]` and `not_reached[source]`, each axis ending with the category `none`;
+    `Dataset` of `count[source, destination]` (`alive` and any module status named
+    in the item's `status` set; `beached` and `expired` stay in `ended`, as do
+    module statuses not named in `status`, partitioned by name from
+    `position_states`), `ended[source, end_state]` and `not_reached[source]`, each
+    axis ending with the category `none`;
     per source the three sum to its particles, so quote `not_reached` (censored) beside
     any fraction.
 - **Per-particle helpers** (on `snapshots` with `per_particle: true`, `along_path`, the
   end record):
   - `positions_at_age(res, item, age_days)` — a `Dataset` along `particle` of `lon`,
-    `lat`, `z` (3-D), `state` (0 not reached, 1 alive, 2 beached, 3 outside; ended
-    particles keep their retained position, not-reached ones are `NaN`) paired with
+    `lat`, `z` (3-D), `state` (codes named by the `position_states` attribute:
+    `not_reached`, `alive`, `beached`, `outside`, plus `expired` and declared
+    module statuses; ended particles keep their retained position, not-reached ones
+    are `NaN`) paired with
     `release_lon`, `release_lat`, `release_z`, `release_n` (and `job` in a jobs-merged
-    store). `age_days` must be one of the item's ages.
+    store), with attributes `item`, `age_days`, `position_states` and `status`.
+    `age_days` must be one of the item's ages.
   - `ftle(res, item, age_days, *, job=None)` — finite-time Lyapunov exponent in `s-1`
     on the recorded `seed_grid` lattice, dims `(pulse, [level,] row, column)`: the
     flow-map gradient from lattice-neighbour differences (central inside, one-sided at

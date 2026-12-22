@@ -9,7 +9,12 @@ triangular--quadrilateral meshes. It also reads ocean fields
 remapped to the HEALPix grid. Given a time sequence of stored model
 velocity snapshots and a set of release positions, it integrates the trajectories
 of passive particles either forward or backward in time, optionally in three
-dimensions and optionally subject to a stochastic eddy-diffusion term. This manual
+dimensions, optionally subject to a stochastic eddy-diffusion term, and optionally
+coupled to plug-in physics modules --- covering particle buoyancy and settling laws,
+diel vertical migration, sea-ice drift, direct wind drag and wave-induced Stokes drift
+driven by auxiliary forcing streams, super-individual mortality, algal biofouling,
+nutrient-regulated sinking, and oil-spill weathering and transport
+(\crefrange{ch:modules}{ch:oil}). This manual
 documents the numerical methods that the engine implements and links each method
 to the Python source that realizes it.
 
@@ -47,8 +52,10 @@ the supporting machinery: locating a particle on the mesh (\cref{ch:localization
 the stochastic-diffusion extension of \cref{eq:lagrangian-ode}
 (\cref{ch:diffusion}), the treatment of domain boundaries and the sea floor
 (\cref{ch:lifecycle}), and the reading, writing, configuration and verification of
-the whole (\crefrange{ch:input}{ch:performance}); a final part describes the agent skills through which
-runs are set up and analysed (\cref{ch:skills}).
+the whole (\crefrange{ch:input}{ch:performance}); a further part covers the in-run
+statistics (\cref{ch:stats}) and the agent skills through which runs are set up and
+analysed (\cref{ch:skills}), and a final part documents the physics-module layer and its
+built-in modules (\crefrange{ch:modules}{ch:oil}).
 
 For a broad survey of Lagrangian ocean analysis --- its applications, its
 numerical pitfalls, and the conventions adopted in the field --- we refer the
@@ -112,7 +119,7 @@ scientific results, and we do not attempt to assess the physical realism of any
 particular simulation; our goal is to characterize what the engine computes and
 how, not to interpret the trajectories it produces.
 
-The engine is accompanied by an extensive automated test suite of about \num{4700} tests. The large majority of these guard low-level invariants --- array
+The engine is accompanied by an extensive automated test suite. The large majority of its tests guard low-level invariants --- array
 shapes, configuration parsing, byte-for-byte reproducibility --- and are not
 individually informative. A small number, by contrast, verify the numerical
 physics against independent references: convergence under step refinement in
@@ -133,10 +140,16 @@ the per-step pipeline --- and serves as the map to which the later chapters
 refer. The pairs and groups that follow treat, in turn, the mesh and particle
 localization; spatial interpolation of velocity and of scalars; time integration
 and temporal reconstruction; stochastic diffusion and the particle lifecycle; and
-finally the data, configuration, validation and performance layers. A last part, ``Working with
+finally the data, configuration, validation and performance layers. The penultimate part, ``Working with
 KELP'', describes the in-run statistics, which count the particles at every step, and at chosen ages after
-their release, into a statistics store, optionally summing a weight per particle (\cref{ch:stats}), and the agent skills that turn a described experiment into a run and its output into
-figures and statistics (\cref{ch:skills}). The appendices provide an exhaustive configuration-key reference, the symbol list,
+their release, into a statistics store, optionally summing a weight per particle (\cref{ch:stats}), and the agent
+skills that turn a described experiment into a run and its output into figures and statistics
+(\cref{ch:skills}). The final part, ``Physics Modules'', documents the module protocol, hooks, status
+resolution, sub-stepped vertical column step, generated compiled drivers, property output, prescribed buoyancy,
+and diel vertical migration (\cref{ch:modules}), followed by chapters on sea-ice drift (\cref{ch:seaice}),
+auxiliary forcing streams, the generic Runge--Kutta driver, wind drag, and Stokes drift (\cref{ch:surface}),
+water-column seawater properties, settling laws, super-individuals, biofouling, and nutrient-regulated sinking
+(\cref{ch:column}), and oil spills (\cref{ch:oil}). The appendices provide an exhaustive configuration-key reference, the symbol list,
 the source-code map, and a glossary. Readers seeking a particular topic should
 consult the front-matter guide ``How to use this manual'' or the source-code map
 in \cref{app:codemap}.

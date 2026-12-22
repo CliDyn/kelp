@@ -5,6 +5,861 @@ All notable changes to KELP are recorded here. The format follows
 [Semantic Versioning](https://semver.org/). Public history starts with 0.9.0;
 the tracker was developed privately from 2026-06.
 
+## [1.4.0] - 2026-12-22
+
+### Changed
+
+- **Particles near a coast go on with `uv_interp: leastsq`** (the default) on element
+  velocities. Beside a coast node with one or two elements, where no plane can be
+  fitted, a particle used to end as `outside` (`interpolation_failed`), though it lay
+  in the water up to half a cell from the coast; now it takes the velocity of the
+  element that contains it. In a current along a straight coast every particle goes the
+  full way; in a channel two cells wide 5 of 100 particles end at the coast, 46 before.
+  The same rule holds for `Kh` on elements (`em` / `m1`). **Whose results change:** runs
+  on element velocities with `leastsq` (FESOM2 `u`/`v`, FESOM-C, HEALPix pixel meshes),
+  2-D and 3-D, with every integrator, and `em` / `m1` runs with `Kh` on elements. More
+  particles stay alive near coasts, and with `beaching.criteria: [on_failure]` fewer
+  strand there. A particle that did not end that way keeps its path bit for bit. The
+  velocity statistics find a value beside such a node where they counted the sample as
+  invalid. A run begun earlier can be resumed: the particles still alive follow the new
+  rule from there, those that had ended stay ended.
+- **`modules.dvm`, `light.source: solar`:** the clear-sky light falls through the
+  twilight as measured (by a factor e per 0.017 of `sin h`; 4 lux at -6 degrees
+  and 0.01 lux at -12 degrees for 1.2e5 lux at the zenith) down to the night
+  value `i_s`, so an animal that follows a dim isolume reaches the surface soon
+  after dusk. `light.epsilon` is not set by default; set, it takes the smoothing of
+  Richards et al. (1996), the former default with `1e-3`, bit for bit. The log
+  prints `i_s`, the form of the twilight and the depth of the isolume by the
+  height of the sun.
+- **`modules.oil`:** a run with entrainment prints at its end the smallest time scale
+  of the mixing into the water beside `dt`, and warns when more than 1 % of the
+  steps with mixing were longer than 0.3 of it, with the step to take (with `ice_ramp`
+  the scale is that under the ice, and there is none in full ice); the measured
+  error of the evaporation by `dt / tau` is in `docs/oil.md` §2.3;
+  `examples/config_oil_3d.yaml` runs with 60 s.
+- **An ice concentration without any ice** (a warm year, a summer start, a small
+  region) is accepted when the configuration declares its units: `units:` of the
+  role `conc` of the ice stream, `modules.sea_ice.conc_units` for pure ice. The
+  refusal without them names the setting.
+- **Messages.** Warnings of a run with modules are told once: a run issues them as
+  warnings, `kelp info` prints them as lines; the variables of a stream no module
+  reads are named in one sentence. New at the start: `bgc_traits` when particles can
+  surface, settle or strand and keep their weight there; `windage` in 3-D when
+  seeds lie below its reach or vertical diffusion mixes the particles down and no
+  module lifts them; `buoyancy` with `to_surfaced` that the vertical diffusion acts
+  no more on surfaced particles; a wind or wave file smaller than the ocean mesh, with
+  the seeds outside it. New at the end: the particles stopped because they left the
+  area of a stream, and the particles and weight of `bgc_traits` that stand still.
+- **Module interface:** `leg_summary` also gets the final `status`; the optional
+  `leg_monitor(dt)` observes the steps of a leg; `PreflightContext` has `statuses`
+  and `resuspension`.
+- A 3-D run with a negative release depth (depth is positive downward) is refused
+  before any output and by `kelp info`; it used to start those particles at the surface.
+  A run begun earlier continues from its checkpoint with a warning. 2-D runs are not
+  affected.
+- In runs whose modules declare `surfaced`, `settled` or `retired` the long name of
+  `failure_reason` in the trajectory file is "reason of the particle's status": a
+  particle that settled has a reason and no failure. Other runs keep the old text.
+- Generated drivers for physics modules are now fingerprinted from the
+  in-memory code objects, global/attribute values, closure cells, fixed
+  `ops_numba` roots, template roots, and library versions that Numba compiles
+  (`kelp.backends.numba.fingerprint`), never reading `.py` source files from
+  disk (bytecode-only modules are accepted; moving comments or lines keeps the
+  driver name; an array value enters with its dtype, shape, strides and
+  values, so another layout gives another driver; unhashable values,
+  `NamedTuple`s, object/structured/void NumPy
+  dtypes, foreign Numba registrations, and any Numba dispatcher outside `kelp.`
+  are refused). Before every compilation, `driver_gen.before_compile` re-walks
+  the kernels, refuses physics changed in memory since the build, and calls
+  `ops_numba.forget_compiled_physics()` to drop in-process compiled forms of
+  registered physics functions and `kelp.api.ops` overloads (`fori_loop`
+  included) so stale code is never linked or cached.
+- Generated drivers are now written beside the run rather than in the home
+  folder: `$KELP_GENERATED_DIR`, else `<run_folder>/kelp_generated` (the parent
+  of `data.output_path`, or of `statistics.output_path` when trajectories are
+  off or unset), else `$NUMBA_CACHE_DIR/kelp_generated`, else refused
+  (`RuntimeError`). Drivers are written only after every refusal and after the
+  resume check (`kelp.engine.column.build_drivers`); `clean_generated()` now
+  requires an explicit folder or `$KELP_GENERATED_DIR`.
+- The stochastic stranding and resuspension draws in `kelp.numerics.beaching`
+  are now evaluated by one compiled Numba kernel (`_bernoulli_draws`) with the
+  same keys, 53-bit uniform construction and results as before, independent of
+  the number of threads. A `BEACHED` particle whose failure reason is
+  `StatusReason.LANDFAST` (when failure reasons are tracked) never resuspends
+  and keeps a zero `wet_streak`. Runs remain byte-identical to 1.3.0.
+- KELP refuses FESOM2 output whose vectors are in the model's rotated frame
+  (`FESOM_autorotate_back_to_geo = 0` with `FESOM_force_rotation ≠ 0`); earlier
+  versions tracked them as geographic. The rule
+  (`kelp.readers.check_fesom_frame`) reads the global attributes of every
+  source file of `u` and `v` in the FESOM2 reader (single file or store, a
+  separate `v` file, every yearly file, the `u*`/`v*` directory files) and of
+  the main and `v` stores in the HEALPix reader when they carry them; it
+  compares both flags with `≠ 0`, so older (−1) and newer (1) FESOM2 output
+  are both read as written. Runs on files with the vectors rotated back
+  (autorotate on), on an unrotated mesh, or without the attributes are
+  unchanged, `kelp info` text included (docs/io_and_time.md §2).
+- **`numerics.diffusion.az_dt_sub_max` works without physics modules:** a 3-D run with the
+  vertical `A_z` kick splits it into sub-steps when the key is set, with the numbers of the
+  column step of the modules. Before, the key was ignored there. Runs that do not set it
+  are unchanged. The key is in the run record of such a run, its range is checked, and the
+  trajectory stores `diffusion_az_n_sub`.
+- **`vel_u`, `vel_v`, `vel_w` say what they hold** in runs whose modules add to the velocity
+  (current plus windage plus Stokes drift, the ice velocity) or move the particle
+  vertically (the velocity of the water without the sinking speed): `long_name`, and for
+  the first two the `comment`. The numbers, and the attributes of every other run, are
+  unchanged (a table in `docs/io_and_time.md` §5.4).
+- **Units** written with `**`, `^` or either micro sign are the same units: an entry
+  `units: W m-2` for a file with `W m**-2` draws no warning.
+- **Messages.** A stream that does not cover the run: the first possible start and the last
+  possible end. A stream in another calendar: the call that converts the file. A seed file
+  with a header line or commas: the file, the line and what to do, from `kelp run` and
+  `kelp info`.
+
+### Added
+
+- **The step of the vertical kick is checked in every run with an `A_z` field**, not only
+  with physics modules: one warning per run when it is too long for the curvature of `A_z`,
+  with the `az_dt_sub_max` to set (before, one warning per record in runs with modules,
+  none without). `docs/diffusion.md` §7 has the measured error by step.
+- `kelp info` refuses every time-interpolated RK2, RK4 or RK45 run whose steps do not
+  land on the records, with the message of the run (before, only runs with auxiliary
+  streams or pure sea ice; the others were refused by `kelp run` alone).
+- One line at the start of a run and in `kelp info` names the statistics items that leave
+  out the particles its modules bring to the surface or to the bed, and the `status:` that
+  includes them.
+- `docs/diffusion.md` §3: what a random walk loses at a coast, and how to close it.
+
+- What a run says about its particles (`docs/running.md`): `kelp run` and `kelp info`
+  count the seeds outside the mesh, below the bed, at the surface and under it, with a
+  warning for the first two; every run, realization and leg ends with the number of
+  particles in each status and its reason; a warning after the first step when it left no
+  particle moving and none that can float again or be released; a note under the last
+  line that `outside` also holds what reached the coast when beaching is off.
+- Unknown keys of a configuration (misspelt, misplaced or of the wrong case) are listed
+  in one warning with the likely name; keys that start with `x-` belong to the user.
+- `flag_values` and `flag_meanings` on the coded columns of the statistics tables
+  (`end_status`, `end_reason`, `state`, `first_cause`, `cause`), in the store after runs
+  and merges and from `open_statistics` also for older stores.
+- Worked examples that print what they show: settled where and the fate of each release
+  (`docs/statistics.md` §6.21), the mass budget of an oil spill as a table
+  (`docs/oil.md` §3).
+
+- Biofilm module **`biofouling`** (`kelp.modules.biofouling`, id `39`) and
+  nutrient-regulated sinking **`regulated_sinking`**
+  (`kelp.modules.regulated_sinking`, id `40`), both for forward 3-D z-level runs
+  (`docs/biofouling.md`, `docs/regulated_sinking.md`,
+  `examples/config_biofouling.yaml`):
+  - `modules.biofouling`: a plastic sphere collects algae, grows a biofilm (Kooi
+    et al., 2017), sinks and may rise again; growth from the primary production of
+    the host model or none, the speed from one of three settling laws, the
+    concentrations from the run's own output or an auxiliary stream.
+  - `modules.regulated_sinking`: the sinking speed of a cell follows the nitrate it
+    meets, by a relaxation or a logistic law.
+  - Records of these fields rarer than `max_bgc_interval_s` (5 days) are refused
+    before any output, also for the run's own files.
+
+- Oil spill module **`oil`** (`kelp.modules.oil`, `kelp.modules.oil_record`,
+  id `37`, version `"1"`), `ops.rint` and guarded `int64` kernel properties,
+  field-kind velocity lock (`vel_lock_kind: field`), and module contract
+  extensions (`docs/oil.md`, `docs/configuration.md` §8.7,
+  `examples/config_oil_3d.yaml`):
+  - `modules.oil`: surface oil slicks (`SURFACED` / `SURFACE_HIT` at `z = 0`;
+    non-zero release depth refused) with Fingas (`fingas_log`) or MEDSLIK
+    (`medslik`) evaporation, exact integer-quanta mass budgets (`oil_mass`,
+    `oil_mass_evap`, internal `int64` `oil_q0`, pairing with dynamic
+    `statistics.weights: {property: oil_mass, quantum, max, units: kg}` and a
+    weighted `budget` item), slick 10-m wind drag (`velocity_add`; default
+    `0.02` with `stokes`, `0.03` without), optional per-stage sea-ice drift
+    ramp (`ice_ramp: true`, `alpha = clip((A - 0.3) / 0.5, 0, 1)` on surfaced
+    oil with horizontal diffusion unchanged), 3-D breaking-wave entrainment
+    (Li et al., 2017; Röhrs et al., 2018; `sea_state: waves` or
+    `jonswap_from_wind` after Carter, 1982; Delvigne and Sweeney, 1988
+    intrusion band `[1.15, 1.85] Hs`; `(1 - A)` open-water factor with ice;
+    log-normal droplet diameter `oil_d`; Tkalich and Chan, 2002 or Johansen,
+    2000 rise in `dt_vert_s` sub-steps), nine per-trajectory `int32` counters
+    and leg summary, and optional `adios_db`-schema JSON oil records
+    (`oil.record`, not bundled) adding temperature-dependent density/viscosity
+    fits, `exp(4 F)` and Mooney (1951) viscosity growth, Mackay (1980)
+    emulsification, and pour-point counting. Backward runs require
+    `vertical: false` (`BackwardPolicy.FREEZE_STATE`); beaching requires
+    `resuspension: never`; runs on `fesom2` and `healpix` dual meshes in 2-D
+    and 3-D z-level (`mode.uv_vertical: layer`), refusing every other
+    built-in module except `stokes` with `source: waves`.
+  - `kelp.api.ops.rint` and guarded `int64` properties
+    (`backends/numba/hook_drivers.py:check_int64_flags`, `int64_refused`,
+    `INT64_GUARD`; `core/properties.py:INT64_EXACT = 2**53`): kernels may read
+    and write `int64` properties (integral values within `±2**53`, checked at
+    start, in generated drivers via per-slot flags reporting the smallest
+    failing particle, and on the host in `InitStep._cast_int64`). Adding
+    `ops_numba._ol_rint` to `fingerprint_roots()` causes a one-time driver
+    filename/fingerprint change across generated drivers while leaving existing
+    driver sources and stores unchanged. Amended `status.initial` init rule:
+    exactly one `init_particles` kernel outputs `(status, reason[, property])`
+    while other init kernels each write one `float64` or `int64` property.
+  - Field-kind velocity lock (`vel_lock_kind="field"`):
+    `FieldLockDriver`, `render_field_lock_driver`, `engine/column.py:FieldLock`,
+    `make_field_lock`, `engine/velocity_terms.py:stage_field_lock`, and
+    `numerics/ice_drift.py:FieldLockTerms` / `_stream_masked_stage` /
+    `_field_alpha_rule` / `_field_lock_select`, re-evaluating `alpha` in
+    `[0, 1]` at every RK stage for particles in `KernelSpec.statuses`
+    (`ALIVE`, `SURFACED`) with no `kh_scale` output.
+  - Module contract extensions: `Module.refuses_resuspension()`,
+    `Module.backward_refusal()`, `Module.PATH_KEYS` (`resolve_module_paths` in
+    `load_config`), `RunShape.uv_vertical`, and `PreflightContext.release_z` /
+    `statistics_weights()`.
+
+- Super-individual mortality module **`bgc_traits`** (`kelp.modules.bgc_traits`,
+  id `38`, version `"1"`), dynamic in-run statistics weights
+  (`statistics.weights.property` / `max`), `PropertySpec(initial_from="seed_weight")`,
+  and once-per-step passive sampling of scalars from the run's own output
+  (`docs/bgc_traits.md`, `docs/statistics.md` §6.2,
+  `examples/config_bgc_traits.yaml`):
+  - `modules.bgc_traits`: represents each particle as a super-individual
+    (Scheffer et al., 1995) carrying weight `bgc_n` (`float64`, record scope,
+    initialized on every slot including `NOT_RELEASED` from the optional fifth
+    seed column or `n0`), decaying on `ALIVE` particles at step start via the
+    exact step update `N <- N * exp(-m * dt)` (`dt = |numerics.dt|`; underflow
+    to `+0.0` leaves the particle `ALIVE`); three mutually exclusive mortality
+    sources — constant `m0` (`s-1`), per-particle log-normal draw (`m0_median`,
+    `m0_sigma_ln`, optional `seed`, stored in `bgc_m0`), or a rate field
+    (`rate_var` from the run's own output or `rate_stream` from
+    `data.aux_streams` with required `rate_units: s-1 | d-1`); optional Q10
+    temperature scaling (`q10`, `t_ref`, `temp_var` or `temp_stream`, accepting
+    11 kelvin/Celsius `units` spellings); per-trajectory `int32`
+    `bgc_invalid_rate_steps` counter (plus leg summary) for missing temperature
+    or missing/negative rate samples (`m = 0` in those steps); optional
+    `retire_below` proposing `(RETIRED, MORTALITY)` in `post_step` on
+    `status0 == ALIVE` (so same-step stranding resolves to `RETIRED`); and
+    `BackwardPolicy.FREEZE_STATE` (weights frozen backward; `retire_below`
+    refused backward).
+  - Dynamic statistics weights (`statistics/weights.py:DynamicWeights`,
+    `statistics/weights_kernel.py:quantise_dynamic`,
+    `statistics/config.py:check_weights_property`): `statistics.weights` accepts
+    `property` (a `float64` record-scope `restart=True` property of an active
+    module) and required `max` (`max >= quantum`, `rint(max / quantum) < 2^53`),
+    refreshing `RunContext.weight_q` in place from the post-step state at every
+    step (accepting `q = 0` and signed values; stopping on non-finite or
+    `|w| > max` naming the smallest global particle index), sizing int64
+    headroom from `max(1, rint(max / quantum))` in runs and `kelp info`,
+    refusing `weighted: true` on interval items (`regions`, `field_events`,
+    `field_excursions`), writing static-only compatibility records
+    (`property`, `quantum`, `max`, `units`, `particles`) compared across merges
+    and keeping `property` (ignoring `max`) in `compare_statistics`.
+  - Primary passive scalar sampling and seed-weight property setup:
+    `FieldRequirement(..., source_var=...)` enables `stream="primary"`,
+    `role="passive_step"` scalar sampling at step-start position, depth, and
+    time (`numerics/stream_sampling.py:sample_primary`, opened via
+    `readers/__init__.py:_open_mode(config, extra=passive_vars)` and
+    `_scalar_names(..., passive=)` rather than `extra_vars`, refused with
+    `pchip`, NEMO C-grid, and HEALPix pixel geometry; units exposed per module
+    via `PreflightContext.field_units(stream, role)` and
+    `engine/preflight.py:primary_units`); `PropertySpec(initial_from="seed_weight")`
+    with `core/release.py:read_seed_weights_optional` and
+    `PreflightContext.seed_weights()` initializes every slot from the optional
+    fifth seed column (or `initial`), enters `release_fingerprint` for
+    two-pass `statistics.groups`, and leaves runs without the new options
+    byte-identical.
+- The scalars a physics module reads end at the last wet layer of each node: on
+  FESOM2 meshes nothing stored below the bed (no data, a fill value, zero) enters,
+  so particles that sink by a settling law reach `bed_outcome` instead of stopping
+  in the lower half of the bottom layer; `mode.sample_vars` and the statistics
+  sample as before (`docs/field_sampling.md` §2).
+- Seawater kernel library (`kelp.api.seawater`) and water-dependent settling
+  laws in `modules.buoyancy` (`docs/buoyancy.md`, `docs/configuration.md`
+  §8.1):
+  - `kelp.api.seawater` (imports `kelp.api.ops` only; enrolled in
+    `tests/test_physics_ast.py` with `KERNEL_NAMES` for calls and
+    `KERNEL_CONSTANTS` for loads): TEOS-10 75-term specific-volume and
+    potential-enthalpy polynomials (Roquet et al. 2015, shared directly with
+    `kelp.statistics.eos` so `sigma2_teos10` and `sigma2_teos10_ct_sa` stay bit
+    for bit identical), Sharqawy et al. (2010) Eqs. 22–23 dynamic viscosity
+    (`mu_water`, `mu_seawater`), in-situ seawater `state(t, s, z, teos)` with
+    `p [dbar] = z [m]` and two-step `theta_from_ct` under `teos10`,
+    `ts_valid`, `excess_density`, `d_equi`, `csf`, host-only `temp_offset`
+    (`TEMP_KELVIN`, `TEMP_CELSIUS`), and nine published drag laws (`w_stokes`,
+    `w_cheng1997`, `w_cheng2009`, `w_zhiyao2008`, `w_dietrich1982`,
+    `w_francalanci2021`, `w_maggi2013`, `w_waldschlager2019_symmetric`, and
+    `w_waldschlager2019_original` with 6 Newton steps).
+  - `modules.buoyancy` (`version = "1"` unchanged; runs without `law` remain
+    byte-identical): setting `law:` replaces `w_sink` with once-per-step
+    settling or rise speeds for `ALIVE` particles on 3-D z-level meshes from
+    per-particle axes/density/shape parameters (`particle.<p>` as `constant` or
+    `seed_column` `>= 7`) and either primary `temp_var`/`salt_var` (with
+    strict kelvin/Celsius `units` checking and 1-D trajectory counters
+    `buoyancy_invalid_ts_steps` and `buoyancy_layer_cross_steps` plus a leg
+    summary line) or `fixed_water: {temp, salt}`, following
+    `data.ts_convention` (`eos80` or `teos10`). Capability row `buoyancy_v3_2d`
+    and `capability_name() == "buoyancy/v3"` refuse 2-D and FESOM-C sigma for
+    settling-law runs while keeping prescribed-speed `w_sink` on FESOM-C sigma
+    unchanged.
+  - `Module.reads_ts_convention()` (optional, default `False`),
+    `PreflightContext.ts_convention`, and
+    `engine.registry.reads_ts_convention_config(config)`: when
+    `data.ts_convention: teos10` and a configured module reads it,
+    `run.data.ts_convention = "teos10"` enters both the resume run record and
+    the statistics compatibility record so `--resume` and merges refuse mixing
+    `eos80` and `teos10`; `eos80` runs and runs without such a module keep
+    their records unchanged.
+
+- Two-state sea-ice drift (`modules.sea_ice` version `"3"`, `mode: two_state`),
+  sampled sea-ice diagnostics in both modes (`diagnostics: true`), velocity
+  lock (`velocity_lock`), `post_resolve`, and initial particle status
+  (`status.initial`) (`docs/sea_ice.md` §§10–12,
+  `examples/config_sea_ice_two_state.yaml`):
+  - `modules.sea_ice` (`kelp.modules.sea_ice`, id `34`, version `"3"`):
+    `mode: two_state` switches particles between water (`ALIVE`, moving with
+    the ocean and any horizontal `windage`/`stokes` terms) and sea ice
+    (`SURFACED` with `StatusReason.FROZEN_IN = 11`, locked to the
+    concentration-masked `data.aux_streams` ice velocity on FESOM2 node meshes
+    or HEALPix dual meshes with horizontal diffusion suppressed via
+    `kh_scale = 0`, 3-D vertical velocity zeroed, coastal beaching criteria
+    skipped, and `windage`/`stokes` discarded while locked); configurable
+    `stream` (roles `u`, `v`, `conc`, and optional `thickness` or `volume`),
+    `conc_floor`, `A_in`, `A_out`, `n_in`, `N_out`, `N_res_water`, `N_res_ice`,
+    `z_entrain`, `H_entrain`, `z_release` (3-D), `initial_state`
+    (`water | ice`), optional `landfast: true` (entering/releasing `BEACHED` /
+    `LANDFAST` = 9 and appending `beached_to_surfaced` to
+    `statistics.failures`), optional `counts: true` (1-D switch counters
+    `ice_entries`, `ice_releases`, `ice_forced_releases`,
+    `ice_deferred_entries`, `ice_deferred_releases`, `landfast_exits`,
+    `water_to_other`, `ice_to_other`, `other_to_water`, plus a per-leg summary
+    line), optional `diagnostics: true` (`ice_time_in`, `ice_conc_min`, and
+    with `thickness_source: thickness | volume` `ice_thick_max`, converting
+    volume by `m / max(A, 0.001)`), and `backward: symmetric`
+    (`sea_ice_entry_meaning` / `sea_ice_exit_meaning` attributes). In
+    `mode: pure`, `diagnostics: true` adds `ice_time_in`, `ice_conc_min`,
+    `ice_conc_release`, and with `thickness_var` or `volume_var`
+    `ice_thick_max`, `ice_thick_release`, and `ice_thick_end` (probed on
+    record 0 at preflight and listed in `kelp info`).
+  - Engine and backend hooks: `StatusReason.FROZEN_IN = 11`
+    (`core/particles.py`), `DRIVEN_HOOKS` extended to seven hooks with
+    `velocity_lock` (`LockDriver`, `LockStep`, `numerics/ice_drift.py:LockTerms`
+    and `lock_stage`, generic RK driver lock pass, 3-D `W` zeroing, and
+    all-masked hold in `backends/numba/rk_driver.py`, plus post-kick
+    `kh_scale` restore in `numerics/integrators.py:_restore_locked_kick`) and
+    `post_resolve` (`ResolveDriver`, `ResolveStep`, pre-activation baseline
+    inputs, `restart=False` diagnostic pattern 2), `status.initial` in
+    `InitStep.run` (`Module.initial_pairs`), `Module.capability_name`,
+    `Module.leg_summary`, 2-D `SURFACED` proposals when holding `status.initial`
+    or `velocity.lock`, `numerics/beaching.py:coastal_set` excluding
+    `SURFACED` + `FROZEN_IN`, pair rule `masked_primary_lock`, and
+    stream-based ice concentration units (`engine/primary_ice.py:stream_units`,
+    `SourceVar.file_counts`, HEALPix stream `open_water_ok` and 5 %
+    `ice_guard`).
+  - In-run statistics (`statistics/items.py`, `statistics/config.py`,
+    `statistics/velocity.py`): `failures` appends `beached_to_surfaced` when
+    `SURFACED`, `LANDFAST`, and `FROZEN_IN` are declared; horizontal-velocity
+    statistics items, `statistics.references`, and `FlowSampler` /
+    `sample_velocity` are refused when a module holds `velocity_lock`.
+
+- Built-in surface-drift physics modules **`windage`** (`kelp.modules.windage`,
+  module id `35`) and **`stokes`** (`kelp.modules.stokes`, module id `36`)
+  adding horizontal drift velocity terms at every RK stage through the
+  `velocity_add` hook (`docs/surface_drift.md`,
+  `examples/config_surface_drift.yaml`), plus per-run module specialisation
+  (`kelp.api.RunShape` and optional `Module.for_run(shape)`):
+  - `kelp.api.RunShape(vertical, sigma_layer=None, sigma_mean=False)` (frozen,
+    exported from `kelp.api`) and `RunFacts.sigma_mean`, applied in
+    `kelp.engine.registry.resolve_modules` (`_apply_for_run`) right after
+    parsing and canonical config (requiring the exact module class and
+    unchanged canonical JSON; identity for modules without `for_run`).
+  - `modules.windage`: direct 10-m wind drag
+    `time_dir · α · w(d) · (U10 - u_rel)` from a `data.aux_streams` wind stream
+    (`u10`/`v10`, `m s-1`, default `max_forcing_interval_h: 6`), with constant
+    `wind_factor` in `[0, 0.1]` or per-particle `{source: seed_column, column:
+    k}` (`k >= 7`, `to_write=False`), 3-D linear depth taper `depth` in
+    `(0, 10]` m (default `0.1`) or `surface_only` (2-D `w = 1`, `SURFACED`
+    `d = 0`), optional `relative_wind: true` subtracting the stage's physical
+    ocean velocity, required `stokes_attribution` when paired with
+    `modules.stokes` (`source: waves`), and `windage_*` global attributes.
+  - `modules.stokes`: wave-induced Stokes drift from a `data.aux_streams` wave
+    stream (`source: waves`: `ust0`/`vst0`, plus in 3-D `hs` and `tm01`/`tm02`/
+    `tp` with `phillips`, `exponential`, or `monochromatic` depth profiles of
+    the same transport `V_s = c_V · (2π/T) · H_s²/16`, `c_V = 0.86`; 2-D runs
+    require only `ust0`/`vst0`) or an explicit 2-D wind fraction
+    (`source: wind_fraction`, `c_s` in `(0, 0.03]`, refused in 3-D and beside
+    `windage`), with `on_missing: zero` (default: `+0.0` drift and per-trajectory
+    `int32` summary `stokes_missing_steps` via `update_state`, checkpointed in
+    restarts and joined by `utils/concat_trajectories.py`) or `fail`, and
+    `stokes_*` global attributes including `stokes_velocity_caveat`.
+  - `kelp.engine.streams.check_cadence` now names `modules.<m>` and, when the
+    module configures `max_forcing_interval_h`, appends
+    `, or raise modules.<m>.max_forcing_interval_h` to cadence refusals. Both
+    modules support forward and backward runs (`BackwardPolicy.ALLOW`), refuse
+    2-D runs with `mode.sigma_layer` not null/0 or `mode.sigma_mean: true`,
+    and leave runs without them byte-identical.
+
+- Auxiliary forcing streams (`data.aux_streams`, `docs/aux_streams.md`),
+  Stage-2 `update_state`, `velocity_add` terms with the generic RK driver, and
+  field-driven diel vertical migration:
+  - Strict `data.aux_streams` configuration (`kelp.core.config:AuxStreamConfig`,
+    `parse_aux_streams`, `refuse_unread_streams`): supports `cf_latlon`
+    (stream-only CF rectilinear latitude-longitude reader for NetCDF, Zarr, and
+    kerchunk with 1-D coordinate discovery, axis flipping, cyclic longitude
+    wrapping, bilinear sampling with no-renormalisation on non-finite corners,
+    and `level="top"` for 3-D fields; GRIB, rotated-pole, and 2-D curvilinear
+    grids refused), `fesom2` (node fields on the run's FESOM2 mesh checked
+    against the full vertical table), and `healpix` (same `nside` and store
+    ordering on the run's dual mesh, non-finite values kept and 3-D columns
+    forward-filled); per-variable `cftime` file combining
+    (`kelp.readers.streams:combine_source_variables`), explicit stream clocks
+    (`time_averaging` or `time_stamp`/`time_window`/`time_offset`), CF §4.4.1
+    calendar classes, closed-span coverage over every realization, regularity
+    and source-stamp cadence checks (`kelp.engine.streams`), strict no-conversion
+    units checking across six classes (`kelp.engine.units`: `W m-2`,
+    `umol m-2 s-1`, `mg m-3`, `m s-1`, `m`, `s`, refusing accumulated `J m-2`),
+    tracking-frame vector rotation (`kelp.numerics.stream_sampling`),
+    per-stream record caching and shared background read-ahead, `kelp info`
+    stream summaries, `aux_stream_<name>` / `aux_stream_<name>_time` global
+    attributes, and run-record / `data_stat` provenance. Unused streams are
+    refused, and `time.on_exhausted: cycle` is refused with streams.
+  - Driven `update_state` hook (Stage 2: `kelp.engine.column.UpdateStep`,
+    `kelp.backends.numba.hook_drivers.UpdateDriver`, `KernelSpec.statuses`),
+    passive step-start stream sampling (`passive_step`, held over the step for
+    `update_state`, `vertical_velocity`, `post_step`, and `velocity_add`),
+    `PropertySpec(..., restart=False)` diagnostic record properties (omitted
+    from checkpoints and masked to record fill when unwritten on a step),
+    record-scope integer trajectory output (`int8`, `uint8`, `int32`, `int64`
+    with CF `_FillValue` and flags, joined by `utils/concat_trajectories.py`,
+    unaffected by `numerics.output_float32`), and `backward_frozen_modules`
+    attribute for `FREEZE_STATE` modules in backward runs.
+  - Driven `velocity_add` hook (Stage 3: `kelp.engine.velocity_terms`,
+    `kelp.backends.numba.hook_drivers.AddDriver`) and the **generic RK driver**
+    (`kelp.backends.numba.rk_driver:generic_step`, dispatched through
+    `numerics/integrators.py:_fused_choice`): runs the 10 fused twin families
+    in contiguous blocks of `16384` particle slots and unfused families
+    whole-array via a `stage_hook`, sampling `active_stage` streams at each
+    stage time of the snapped step clock, combining terms via
+    `select(S == 0, U, U + S)` (bit-identical to direct kernels when terms are
+    zero), stamping `velocity_add_modules`, refusing unsupported scopes/pairs
+    and horizontal-velocity statistics consumers, and shipping
+    `benchmarks/generic_driver.py` for timing comparisons.
+  - Diel vertical migration (`modules.dvm`, `examples/config_dvm_field_light.yaml`)
+    extended with `light.source: swr` (`I_0 = f_par · swr`, `W m-2`) and `par0`
+    (`W m-2` or `umol m-2 s-1`, top level of 3-D fields), `attenuation.kind: chl`
+    (`k = k_w + a_chl · max(Chl, 0)` with `k_w` fallback on missing values,
+    2-D or 3-D), outer-step `dt_switch` warnings for held light fields, and the
+    optional `solar_switch` diagnostic `write_phase: true` (`dvm_phase`,
+    `uint8`, `restart=False`). Runs without auxiliary streams or the new hooks
+    remain byte-identical, and checkpoints written by the previous version
+    resume cleanly.
+
+- Per-particle properties (`kelp.core.properties`: `PropertySpec`, `Extras`,
+  `WET_STREAK`, `check_property_specs`, `build_extras`, `restart_variable`)
+  carried in `ParticleState.extras` (a read-only sorted mapping of `(P,)`
+  arrays, empty by default; preserved by `replace`, `subset` and `snapshot`,
+  and updated via `with_extras`) and declared on the Python API
+  `run_single_realization(..., properties=...)`. The beaching counter
+  `wet_streak` is now carried in `state.extras["wet_streak"]` whenever beaching
+  is enabled, while keeping its 1.3.0 restart variable `restart_wet_streak`,
+  `load_restart(...)["wet_streak"]` return key, and `start_wet_streak=` /
+  `wet_streak=` keyword compatibility. Module properties checkpoint in both
+  embedded backends and standalone restart files as `restart_extra_<name>` in
+  their own dtype (`float64`, `float32`, `int64`, `int32`, `int8`, `uint8`;
+  listed in `restart_optional`, created with `fill_value=False` on NetCDF;
+  unsupported dtypes, wrong lengths and dtype changes refused before touching a
+  previous checkpoint), resume through `load_restart` (missing or undeclared
+  properties refused before any output), and are dropped by
+  `utils/concat_trajectories.py` like every other `restart_*` array. Runs
+  without properties remain byte-identical to 1.3.0, and 1.3.0 restarts still
+  load.
+- Reserved status codes `SURFACED = 6`, `SETTLED = 7` and `RETIRED = 8` on
+  `ParticleStatus`, and `StatusReason` (codes 0–10, with 5–10 reserved:
+  `ICE_ABSENT`, `MELTED`, `MORTALITY`, `TRAPPED`, `LANDFAST`, `GROUNDED`)
+  keeping `FailureReason` as an alias for the same class; string and count
+  helpers recognise the new codes and include them only when their count is
+  above zero, while output flag tables and statistics see only 1–5 and 0–4
+  (the `status` flags list 6–8 only in a run whose modules declare them, below).
+- `kelp.engine.status`: `declared_codes` (the status and reason codes a run
+  declares, feeding the `reason` coordinate of `failures` statistics items) and
+  the per-step status resolver (`NO_CHANGE`, `RANK`, `IGNORE_PROPOSALS`,
+  `StatusProposal`, `resolve`, `resolve_state`), called once per step after the
+  beaching hook with the vertical column step's proposal when active and
+  running.
+- `kelp.numerics.rng.comp_code` (with checked Python entry `comp_code_py`,
+  `CORE_COMPONENTS` and `MODULE_ID_MIN = 32`): 64-bit component codes for the
+  counter-based random draws.
+- Public physics-module surface (`kelp.api`: `Module` and `Observer` structural
+  protocols, `REQUIRED_ATTRIBUTES`, `REQUIRED_METHODS`, `BUILTIN_MODULE_IDS`,
+  `KNOWN_HOOKS`, `FIELD_ROLES`, `FieldRequirement`, `KernelSpec`,
+  `BackwardPolicy`, `Resources`, plus re-exports of `PropertySpec`, the status
+  and reason enums, `MODULE_ID_MIN` and `comp_code`), module registry
+  (`kelp.engine.registry`: lazy `BUILTIN_MODULES`, runtime `register_module`,
+  `resolve_modules`, `resolve_config`, `OPTIONAL_METHODS` defaults, strict JSON
+  validation of canonical configs, and `info_lines`), resource graph and pair
+  rules (`kelp.engine.resources`: single- and multi-writer resources, implicit
+  `extras.<property>` ownership, deterministic writer-before-reader topological
+  ordering with cycle-member reporting, and data-driven `PAIR_RULES` starting
+  with `lock_combined`), and capability matrix (`kelp.engine.capabilities`:
+  `RunFacts`, `run_facts`, first-match `ROWS` covering `rk45`, `nemo_cgrid_3d`,
+  `buoyancy_2d`, `buoyancy_sigma`, `dvm_2d`, `dvm_sigma`, and `fesomc_sigma`,
+  and `render_markdown` pinned against `docs/architecture.md`).
+- Optional `modules:` configuration section (`AppConfig.modules`, raw mapping
+  validated at `load_config` and again in `run_tracking` before any output;
+  `resolve_composition` moved verbatim to `kelp.core.config` with
+  `tracking._resolve_composition` delegating): configured modules pass their
+  declared properties to every realization (fresh and resumed, checked in
+  `_resume_prepare` before reopening stores), attach a conditional `modules`
+  section (name, id, version, canonical config) to the run record and the
+  statistics compatibility record (compared on resume, in the fast complete-run
+  check, in `kelp info --resume`, and in `concat_statistics`), write the
+  `modules = "<name>:<version> ..."` global trajectory attribute in run order
+  (compared by `utils/concat_trajectories.py`), and print a `Modules:` block in
+  `kelp info` without importing `kelp.tracking`. Runs without modules remain
+  byte-identical to 1.3.0.
+- Optional physics-module methods `boundaries()` (returning `kelp.api.Boundaries`
+  of `Outcome` values for the sea surface and the bed) and `proposals()`
+  (declaring the `(status, reason)` pairs a module may propose), each checked
+  against its module resources. Modules can now declare the `surfaced`,
+  `settled`, and `retired` particle statuses: the trajectory store's `status`
+  flag attributes list exactly the run's declared codes
+  (`TrajectoryWriter.declare_statuses`), `surfaced` particles drift with the
+  horizontal flow at the sea surface (`z = 0`), wrap across periodic domains,
+  sample scalar fields, remain eligible for coastal beaching, age expiry, and
+  presence maps, and keep their horizontal velocities in trajectory output while
+  masking `vel_w` to NaN; `settled` and `retired` particles stay fixed. The
+  status sets (`MOBILE_STATUSES`, `COLUMN_STATUSES`, `COASTAL_STATUSES`,
+  `IMMOBILE_STATUSES`, `TERMINAL_STATUSES`) and `in_set` are exported from
+  `kelp.api`. Failure reasons are tracked automatically whenever a run's modules
+  need them (non-default boundary outcomes, status proposals, or kernels reading
+  reasons), and `run_single_realization` accepts `modules=`. Absorbing boundary
+  outcomes in the vertical column step produce these statuses at run time, and
+  runs without modules remain byte-identical to 1.3.1.
+- In-run statistics now handle the `surfaced`, `settled`, and `retired` particle
+  statuses that a run's modules declare: `budget` adds each declared status to
+  its `status` axis; `counts` and `snapshots` accept status lists naming any
+  combination of `alive`, `beached`, `expired`, `surfaced`, `settled`, and
+  `retired` (always including `alive` for `snapshots`, with `snapshots` placing
+  uncounted declared statuses in `end_state` and every declared status in
+  `position_states`); `failures` adds the transitions involving each declared
+  status; the end record adds `settled` and `retired` to `end_status_codes` and
+  records any transition into a labelled non-mobile status (`end_n = g + 1`) or
+  clear from an immobile status to a mobile status; `crossings`,
+  `horizon_crossings`, and `face_transports` include steps starting in
+  `surfaced` and ending in any status other than `outside` or `not_released`;
+  two-pass `statistics.groups` files include the `modules` section in their
+  trajectory key when configured; and `connectivity(kind='at_age')` maps
+  per-particle position states by name (`positions_at_age` forwards the item's
+  `status` attribute). The six item types not yet extended (`field_events`,
+  `field_excursions`, `regions`, `age_moments`, `along_path`, and
+  `pair_separation`) are refused when a run's modules declare these statuses,
+  and `sums` still sums `alive` particles only. Runs without module statuses
+  write the same statistics stores as before.
+- `kelp.api.ops`, the scalar functions a module kernel is written with (Python
+  reference bodies, standard library only), and `kelp.backends.numba`: one
+  compiled implementation per function, equal to the Python reference bit for
+  bit on the tested platform, and a generator of compiled drivers that call
+  module kernels (`driver_gen`, `fingerprint`, `hook_drivers`), cached across
+  processes and named by a hash of the in-memory code Numba compiles.
+- Driven physics-module hooks (`init_particles` and `vertical_velocity`,
+  `kelp.api.HOOK_INPUTS`), data-aware module preflight
+  (`kelp.api`: `RunSubsteps`, `SubstepGuard`, `OuterGuard`, `Preflight`,
+  `PreflightContext`; `kelp.engine.preflight`: `ColumnPlan`, `build_context`,
+  `preflight_modules`, `preflight_clock`, `az_curvature_bound`, `dz_min`,
+  `run_folder_of`, `check_preflighted`; optional `Module.preflight` and
+  `Module.attributes` methods), and the vertical column step
+  (`kelp.engine.column`: `build_drivers`, `InitStep`, `ColumnStep`,
+  `hand_over_kick`; `kelp.backends.numba.hook_drivers`: `InitDriver`,
+  `ColumnDriver`):
+  - `init_particles` kernels run in 2-D and 3-D runs at fresh start (`start_step_i == 0`)
+    for already-released particles and at each step for newly activated
+    particles, reading fixed inputs, `float64` properties, call-time module
+    constants (`const.<name>`), and extra 1-based seed columns
+    (`seed_column_<k>` with `k >= 7`, read by `kelp.core.release.read_seed_column`).
+  - In 3-D runs where configured modules make the vertical column step active
+    (`kelp.engine.registry.column_active`) and give it work (a
+    `vertical_velocity` kernel or the `A_z` kick), the `A_z` kick hands over
+    from the integrator step function into the column step (`N_sub` sub-steps
+    of `dt_sub = step_len / N_sub`, specular reflection, summed
+    `vertical_velocity` terms, strict surface/bed boundary crossings and
+    outcomes passed as the resolver's proposal, plus sigma-mesh bed updates for
+    `SETTLED` particles and an `A_z` per-record curvature monitor with
+    `RuntimeWarning`s and an end-of-run summary line). Kick-only runs with
+    `N_sub = 1` remain bit-identical to the core `A_z` kick.
+  - New `numerics.diffusion` keys `az_dt_sub_max` and `az_guard_f` (default
+    `null`, effective `f = 0.01`), active only with an active vertical column
+    step (stripped from run and statistics compatibility records otherwise).
+  - Global shard-invariant attributes `column_*` (`column_n_sub`,
+    `column_dt_sub_s`, `column_az_guard_f`, `column_az_dt_sub_max_s`,
+    `column_az_curvature_timescale_s`, `column_az_dt_sub_bound_s`) and
+    `<module>_*` (collision-checked against core attributes, `restart_*`, and
+    other modules; module name `column` and prefix `column_` reserved).
+  - Absorbing boundary outcomes (`!= clamp_alive`) are refused in backward 3-D
+    runs at module resolution; `random_draws` is set when a module declares
+    random streams and has a kernel that runs (an `init_particles` kernel, or a
+    `vertical_velocity` kernel while the column step runs);
+    `run_single_realization` refuses unpreflighted modules that need a plan and
+    accepts `generated_folder=` and `module_seed_columns=`; `vel_u` and `vel_v`
+    carry the `"ALIVE or SURFACED"` comment when `SURFACED` is declared and the
+    column step runs (in either writer call order; `declare_statuses(...,
+    surfaced_moves=False)` keeps the ALIVE text), while `vel_w` keeps its ALIVE
+    comment.
+  - Each realization of a run with `time.num_runs > 1` is preflighted at its
+    own start, all before any output (its own `t_first`, first record,
+    constants, guards, warnings and attributes; the drivers, which do not
+    depend on the clock, are built once); under `on_exhausted: cycle` the
+    preflight reads the wrapped start record and the unwrapped start time,
+    as the tracking loop does.
+  - `kelp info` runs module preflight on the run's clock, prints sub-step,
+    guard, curvature, attribute, and driver-folder lines without creating the
+    folder (or `preflight: needs numerics.dt` when `dt` is unknown), and
+    reports module/preflight refusals as `error: modules: <message>` on stderr
+    with exit code 1. Runs without configured modules remain byte-identical to
+    1.3.1.
+- Built-in **buoyancy** physics module (`modules.buoyancy`,
+  `kelp.modules.buoyancy:Buoyancy`, module id `32`) for tracking sinking or
+  rising particles such as microplastics, detritus, or fish eggs in 3-D runs on
+  z-level meshes (FESOM2, FESOM 1.4, HEALPix) and FESOM-C sigma meshes:
+  - Each particle receives a fixed settling velocity `w_sink` (m/s, positive
+    down; negative values rise) once at release from one of five sources
+    (`constant`, `seed_column` from column 7 or higher of `data.inicloud`,
+    `uniform`, `normal`, or `lognormal` taking the sign of `median`), carried
+    as a `float64` per-particle property and persisted across checkpoints and
+    restarts as `restart_extra_w_sink`. Counter-based draws use the module's
+    optional `seed` (defaulting to `numerics.diffusion.seed`) so sharded and
+    resumed runs reproduce the unsharded run bit for bit.
+  - Configurable surface (`clamp_alive` or `to_surfaced`) and bed
+    (`clamp_alive`, `to_settled`, or `to_retired`) outcomes apply on strict
+    boundary crossings inside the vertical column step; settled particles on
+    FESOM-C sigma meshes follow the moving end-of-step bed depth, and
+    `to_surfaced` is refused on z-level meshes whose top interface is not at
+    `0 m`. Backward 3-D runs are allowed with `clamp_alive` at both boundaries
+    (reversing `w_sink` in time) and refused with a message naming the side and
+    outcome whenever either boundary is absorbing. Two-dimensional runs are
+    refused.
+  - Preflight warns on stderr when any particle exceeds `0.1 m/s` (and for a
+    `constant` source above `0.1 m/s` even without a seed file), refuses
+    non-finite draws before any output, and checks outer-step and (when the
+    vertical `A_z` kick is active) sub-step layer-crossing guards
+    `c_w · Δz_min / max|w_sink|`, reporting the count and share of particles
+    exceeding their own bound for non-constant sources (supported via the
+    optional `particle_bounds` field on `SubstepGuard` and `OuterGuard`). Eight
+    shard-invariant `buoyancy_*` global attributes (ten with `reentrain`) are
+    stamped on trajectory output.
+  - Optional surface-slick re-entrainment (`reentrain: {tau, depth: [d1, d2]}`,
+    `reentrain: null` = off; `kelp.modules.buoyancy.reentrain` on the
+    `post_step` hook): requires `surface_outcome: to_surfaced` and a forward
+    run; particles that were `SURFACED` with reason `SURFACE_HIT` at the step
+    start return `ALIVE` (`NONE`) with probability `1 - exp(-|dt|/tau)` at a
+    depth drawn uniformly in `[d1, d2]` clipped to the end-of-step column
+    (z-level bed or FESOM-C end-surface bed; shallower than `d1` re-enters at
+    the bed). Both uniforms come from one counter-based draw on stream
+    `entrain` (`1`, component code `65568`) keyed by `(seed, real_id, pid, g)`,
+    so sharded, resumed, and multi-threaded runs match the uncut run bit for
+    bit. Stamps `buoyancy_reentrain_tau_s` and `buoyancy_reentrain_depth_m`
+    global attributes and enters `canonical_config` / run record (so resuming
+    with a changed `tau` or `depth` is refused). Validated in
+    `tests/test_buoyancy_module.py`, `tests/test_buoyancy_runs.py`,
+    `tests/test_buoyancy_reentrain.py` (default-tier residence per surfacing,
+    exact draw replay, default-mode reasons, reduced oil-droplet smoke case,
+    shards, resume, threads, statistics items, velocity masks, and sigma
+    end-of-step bed), and the slow-tier suite
+    `tests/test_buoyancy_validation.py` (well-mixed column with and without
+    sub-steps, closed-column equilibrium forward and backward, rising fish
+    eggs, settling microplastics, oil droplets surfacing and re-entering after
+    Nordam et al. (2023), mixed-layer residence, and a sigma column).
+- Driven `post_step` physics-module hook (`kelp.api.HOOK_INPUTS["post_step"]`,
+  `kelp.engine.registry.DRIVEN_HOOKS` / `POST_STEP_OUTPUTS`,
+  `kelp.backends.numba.hook_drivers.render_post_driver` / `PostDriver`,
+  `kelp.engine.preflight.ColumnPlan.post`, `kelp.engine.column.PostStep` /
+  `make_post_step`):
+  - Runs in every step of a 3-D run whose modules declare a `post_step` kernel,
+    after the periodic fold and the beaching hook and before `resolve_state`,
+    masked to particles whose post-hook status is not in `IGNORE_PROPOSALS`
+    (`OUTSIDE`, `EXPIRED`, `RETIRED`, `NOT_RELEASED`), with end-of-step column
+    bounds `z_top`, `z_bot` at the folded position and fresh anchor (`nearest_node`).
+  - Kernels take fixed inputs including step-start `status0`/`reason0` (after
+    activation and expiry) and post-hook `status`/`reason`, `float64`
+    properties, and `const.<name>` run constants, and return `(status, reason, z)`
+    or `(status, reason)` (module must write `status.proposal` and declare every
+    proposed pair in `proposals()`; undeclared fired pairs are refused at run
+    time). Codes are cast to `int8`, `z` is written to `z_override` only where
+    `status != 0` (`NaN` elsewhere and for two-output kernels), and kernels
+    clip any proposed depth against `z_top` and `z_bot` themselves. A module
+    that proposes `SURFACED` or `SETTLED` gives each `post_step` kernel the
+    depth output (a two-output kernel is refused before any output, also by
+    `kelp info`), and a fired `SURFACED` proposal not at `z_top`, or `SETTLED`
+    not at the particle's `z_bot`, refuses the run.
+  - Refused in 2-D runs (checked after `check_capabilities`, so 2-D `buoyancy`
+    keeps its `buoyancy_2d` message); the status proposals of a module with a
+    `post_step` kernel are refused in backward runs (2-D and 3-D, checked after
+    `_check_backward_outcomes` and before `BackwardPolicy.REFUSE`); a module
+    that only declares proposals keeps running backward as before. Counted by `build_drivers`,
+    `preflight_lines`, `check_preflighted`, `kelp info`, and `random_draws`.
+    Runs without a `post_step` kernel build no `post_step` driver and stay
+    byte-identical.
+- Trajectory output for physics-module properties (`PropertySpec.to_write: bool
+  = True`, `kelp.core.properties.written_properties`,
+  `TrajectoryWriter.declare_properties`):
+  - Every float property (`float64` or `float32`) declared by a configured
+    module with `to_write=True` is created up front before the first record as a
+    NaN-filled `(trajectory, time)` variable in the record dtype (`float64`, or
+    `float32` under `numerics.output_float32: true`) with the spec's `units`,
+    `standard_name`, and `long_name` (when set), `comment = "per-particle module
+    property"`, and `coordinates = "lat lon z"`. The core beaching property
+    `WET_STREAK` sets `to_write=False` and is never written.
+  - Built-in `modules.buoyancy` now writes `w_sink` (m/s, positive down) to
+    every trajectory store (NetCDF and Zarr) and in-memory `TrajectoryRecord`,
+    and `kelp info` prints an `output:` line listing each module's written
+    properties whenever it has any (omitted otherwise).
+  - At each record, a written property holds the particle's current value
+    wherever the recorded position is finite (`ALIVE`, `SURFACED`, `SETTLED`,
+    `RETIRED`, `BEACHED`, `OUTSIDE`, and `EXPIRED` at its first record at or
+    after retirement) and NaN where the position is NaN (`NOT_RELEASED`, and
+    `EXPIRED` on later records), unchanged in backward runs and carried through
+    sharding (`utils/concat_trajectories.py`), trajectory thinning,
+    multi-realization runs, and resumable legs (a cut and resumed run equals the
+    uncut one bit for bit).
+  - Refused at module resolution (and in `kelp info`): any written integer
+    property (`int8`/`int32`/`int64`/`uint8` with `to_write=True`) and any
+    written property sharing a name with `mode.sample_vars` (`RunFacts.sample_vars`).
+    Direct `run_single_realization(properties=...)` calls without `modules=`
+    write no property variables; direct `modules=` calls also refuse a name
+    clash with sampled output variables before any output. Resuming into a
+    trajectory store that already holds records but lacks a declared written
+    property is refused before any record is appended. Runs without written
+    module properties remain byte-identical.
+- Solar time and geographic position inputs for `vertical_velocity` physics
+  module kernels (`kelp.api.HOOK_INPUTS["vertical_velocity"]`: `lon_geo`,
+  `lat_geo`, `n_j2000`; `KernelSpec.needs_geo_pos: bool = False`;
+  `kelp.engine.solar_time`: `CALENDAR_MAPPINGS`, `calendar_mapping`,
+  `days_since_j2000`):
+  - `lon_geo` and `lat_geo` provide the end-of-step geographic coordinates
+    (un-rotated from `mesh.rotation` via `kelp.core.rotation.unrotate_lonlat`,
+    or the mesh coordinates directly on a geographic mesh), formed once per step
+    only when a term reads them. Module resolution refuses `lon_geo`/`lat_geo`
+    without `needs_geo_pos=True`, `needs_geo_pos=True` on any hook other than
+    `vertical_velocity`, `needs_geo_pos=True` when neither geographic input is
+    read, and non-boolean `needs_geo_pos` values (`numpy.bool_` accepted, `int`
+    refused). All three new names are reserved property names.
+  - `n_j2000` provides `JD(UT) - 2451545.0` (days since `2000-01-01 12:00 UT`)
+    for each sub-step, computed once per step on the host from the sub-step
+    run-clock instants `t_n + (k * dt_sub) * time_dir` on the forcing time
+    axis's epoch (`kelp.readers.time_axis_epoch`, `"seconds since ..."`) and
+    calendar (`standard`/`gregorian`/`proleptic_gregorian` → `exact`,
+    `noleap`/`365_day` → `labels`, `360_day`/`all_leap`/`366_day` →
+    `day_of_year`; other calendars and epochless axes refused by core preflight
+    and `ColumnStep`; accepted runs print `Solar time: calendar <c>, mapping
+    <m>` in `kelp info` and the run log).
+  - Column drivers conditionally include `n_j` (after `consts`) and geographic
+    arrays only when a term reads them (`ColumnDriver.reads_n_j2000`), keeping
+    generated driver text, fingerprints, and outputs byte-identical for every
+    run that reads neither.
+- Built-in **dvm** physics module (`modules.dvm`,
+  `kelp.modules.dvm:DielMigration`, module id `33`) for diel vertical migration
+  in 3-D runs on z-level meshes (FESOM2, FESOM 1.4, HEALPix) and FESOM-C sigma
+  meshes:
+  - Moves active particles towards a target depth band `[z_t, z_b]` inside the
+    vertical column step with the capped band velocity (`w_down`, `w_up` in
+    `[1e-5, 0.3]` m/s; `GAMMA = 1 - 2^-51` so swimming alone never crosses a
+    column boundary by round-off), clipped to the local water column. Supports
+    three rules: `solar_switch` (day/night bands switched by clear-sky solar
+    elevation `sin h > sin h_c`, classical or reverse migration), `isolume`
+    (clear-sky `light.source: solar` with constant attenuation
+    `attenuation.kind: constant`, deadband, and `[z_min, z_max]`; `swr`,
+    `par0`, and `chl` are refused in this version), and `fixed_band` (constant
+    band, no solar time or geographic arrays rendered).
+  - Solar elevation uses the Astronomical Almanac low-precision formulas
+    (Michalsky 1988; Zhang et al. 2021) at geographic `(lon_geo, lat_geo)` and
+    sub-step `n_j2000`; solar rules require a time axis with a calendar epoch
+    in a supported calendar.
+  - Refused in 2-D runs (`dvm_2d`), backward runs (`BackwardPolicy.REFUSE`),
+    with `rk45`, and with NEMO C-grid 3-D; allowed on FESOM-C sigma
+    (`dvm_sigma`).
+  - Preflight sets `"set"` sub-step guards for layer crossing
+    (`0.5 * dz_min / max(w_down, w_up)` using the mesh-wide thinnest full wet
+    layer so every shard receives the same `N_sub`) and switch timing
+    (`dt_switch` for solar rules), plus an outer-step layer-crossing warning.
+    Stamps shard-invariant `dvm_*` global attributes (`dvm_rule`, `dvm_n_sub`,
+    and for solar rules `dvm_calendar_mapping`, `dvm_h_c_deg` or
+    `dvm_light_source`/`dvm_attenuation`). Stateless with no per-particle
+    properties or random draws; pairs with `modules.buoyancy` by summing
+    vertical speeds inside each sub-step.
+- Built-in **sea_ice** physics module (`modules.sea_ice`,
+  `kelp.modules.sea_ice:SeaIce`, module id `34`, version `"2"`;
+  `docs/sea_ice.md`, `examples/config_sea_ice_fesom2.yaml`,
+  `examples/config_sea_ice_healpix.yaml`) for 2-D pure sea-ice drift on the
+  FESOM2 node mesh and HEALPix dual-mesh stores (horizontal diffusion off;
+  Euler, RK2, or RK4; `uv_interp: barycentric`; forward and backward):
+  - Primary-field masking (`FieldRequirement(..., evaluator="masked_uv",
+    params={"floor": conc_floor})`, `kelp.numerics.ice_drift`): interpolates
+    the model ice velocity (`mode.var_u`, `mode.var_v`, explicitly named) over
+    valid vertices (`A_k >= conc_floor` inclusive, finite `A`, `u`, `v`) with
+    zero-clamped, renormalised barycentric/Wachspress weights, concentration
+    blended in time as `A0 + a · (A1 − A0)`, and linear concentration `conc_at`
+    over all finite vertices. Discrete mode reads every stage from the
+    end-of-step record (`vel_u`/`vel_v` is stage 1's masked velocity).
+  - End-of-step rules (`sea_ice_post` on the 2-D `post_step` hook): retires
+    particles (`RETIRED` / `ICE_ABSENT`) after `min_ice_free_steps` consecutive
+    step ends with `A_p < conc_min` (or invalid `A_p`, threshold end
+    `ice_end_kind = 1`), or immediately at the step-start position when any RK
+    stage has no valid ice node (all-masked end `ice_end_kind = 2`); exit
+    steps (`OUTSIDE` or `beaching.on_failure`) hold the streak without ending
+    as `ICE_ABSENT`. Optional `landfast: true` anchors slow, packed ice
+    (`|u_ice| < u_fast`, `A_p >= A_fast` for `n_fast` consecutive steps,
+    default `ceil(7 d / |dt|)`, inside `landfast_gate`: `coastal_element`,
+    `depth` with `depth_max`, or `none`) as `BEACHED` / `LANDFAST` (skipped by
+    coastal resuspension; expires at `time.max_age_days` regardless of
+    `beaching.resuspension`) and releases back to `ALIVE` after `release_steps`
+    moving steps at the anchor. Optional `year_class: true` counts survived
+    15 September (north) / 15 March (south) minima in forward runs.
+  - Per-realization data preflight (`kelp.engine.primary_ice:preflight_ice`,
+    before any output and in `kelp info`): refuses undeclared clocks, cadence
+    above 1 d (+ 60 s) or irregular (> 60 s) on unshifted source timestamps in
+    the axis's own calendar, CF time bounds differing from the cadence by
+    `> 60 s`, cumulative discrete-clock drift over traversed records
+    (replacing `_check_discrete_dt` in pure-ice runs), element-layout `u`/`v`,
+    non-yearly FESOM2 directories or year gaps, and missing bathymetry under
+    `landfast_gate: depth`; decides concentration units (fraction or percent)
+    from the values with per-file provenance (accepting a later ice-free file
+    in both units and warning when the `units` attribute disagrees); emits a
+    step-length speed warning when the 99th percentile of `|u_ice|·|dt|/h_node`
+    exceeds `0.5`; stamps `ice_*` global attributes and prints a `Sea ice`
+    block in `kelp info`.
+  - New HEALPix configuration key `mesh.wet_mask_vars` (list of 1–2 variable
+    names of `mesh.meshpath`, required for pure ice on HEALPix, dropped from
+    run/compatibility/cache records while `null`), grid verification in
+    `HealpixReader.prepare`, ice-only 5 % non-finite guard, no zeroing of
+    non-finite ice velocities, and open-water handling for joined `v` and
+    `conc_var` stores (including startup probes).
+  - Core module-contract extensions: `post_step` kernels in 2-D (refusing
+    `z_top`, `z_bot`, `z`), property inputs of `float64`/`float32`/`int32`/
+    `int8`/`uint8` with finite initial values, masked property writes
+    (`KernelSpec.write_when`), calendar inputs (`cal_md0`, `cal_md`,
+    `cal_dyear`, requiring a calendar epoch in `preflight_modules`), optional
+    `Module.backward_proposals()`, per-trajectory 1-D module properties
+    (`PropertySpec.scope="trajectory"`, optional CF `flags`, NaN initial
+    values, `TrajectoryWriter.declare_summaries`/`write_summaries`, restored on
+    resume reopen and joined by `utils/concat_trajectories.py`), and declared
+    reason codes 5–10 through `TrajectoryWriter.declare_reasons` and
+    `statistics.failures` (code-mapped `reason` coordinate and
+    `beached_to_retired` transition, plus pure-ice refusals of unmasked `u`/`v`
+    statistics quantities, `statistics.references`, and `FlowSampler`).
+
+### Fixed
+
+- **`numerics.beaching.criteria` with `on_failure`, alone or with `depth`:** a particle
+  whose step leaves the mesh over deep water now becomes `beached`, as the documents
+  said. Before, it stranded only in water shallower than `zone_depth` (default 0.6 m) and was
+  `outside` elsewhere. With `on_failure` next to `coastal_element` or `stochastic` the
+  particles that left from an element with only a corner on the coast are `beached` now
+  too. **Whose results change:** runs with `on_failure` in which particles were lost over
+  water deeper than `zone_depth`; with a resuspension policy those particles go on.
+  Runs without `on_failure` are unchanged. An open boundary of a regional mesh counts as
+  edge (`docs/beaching.md` §2).
+- FESOM2 stores with fill values (NaN) below the bed: a particle drifting up a
+  slope stopped the whole run with a SciPy error, or went on without a depth.
+  A missing `u`, `v` or `w` below the last wet layer of a node or an element now
+  counts as zero, as in the model's own files, in 2-D and 3-D runs. A value
+  missing inside the water stops the run at that record with a message that
+  names the variable, the time and the first node or element. Runs on files
+  without missing values are unchanged. `utils/extract_fesom_region.py` also
+  keeps `ulevels_nod2D` (docs/io_and_time.md §2).
+- Restart files, and checkpoints in a NetCDF trajectory, with netCDF4 1.7.6: this
+  version refuses the way KELP wrote three single numbers, and the run stopped at its
+  first checkpoint with an `IndexError`. Zarr trajectories without a restart file were
+  not affected. The files are the same as before.
+
 ## [1.3.1] - 2026-12-14
 
 ### Changed

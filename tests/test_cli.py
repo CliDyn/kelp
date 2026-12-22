@@ -139,6 +139,31 @@ class TestCliInfo:
         assert "grid hash: cell" in text
         assert "(reader auto)" not in text
 
+    @pytest.mark.parametrize("on_exhausted", ["stop", "cycle"])
+    def test_info_refuses_steps_that_miss_the_records(self, tmp_path, capsys, on_exhausted):
+        """A time-interpolated RK2 run whose steps do not land on the records
+        is refused by ``kelp info`` with the message of the run, also without
+        auxiliary streams or a masked primary field."""
+        nc_path = _make_fesomc_minimal(tmp_path)
+        cfg = _write_config(tmp_path / "cfg.yaml", nc_path,
+                            _write_particles(tmp_path / "p.dat"), tmp_path / "out.nc")
+        text = cfg.read_text()
+        text = text.replace("integrator: euler", "integrator: rk2\n  temporal_interp: true")
+        text = text.replace("n_steps: 3", f"n_steps: 3\n  on_exhausted: {on_exhausted}")
+        with xr.open_dataset(nc_path) as ds:
+            timed = ds.load()
+        timed["time"] = ("time", np.arange(3) * 100.0, {"units": "seconds since 2000-01-01"})
+        timed.to_netcdf(nc_path)
+
+        cfg.write_text(text.replace("dt: 100.0", "dt: 50.0"))
+        assert cli_main(["info", str(cfg)]) == 0
+        capsys.readouterr()
+
+        cfg.write_text(text.replace("dt: 100.0", "dt: 60.0"))
+        assert cli_main(["info", str(cfg)]) == 1
+        told = capsys.readouterr().err
+        assert told.startswith("error: numerics.dt = 60 s does not land on the records"), told
+
     def test_info_imports_no_tracking_loop(self, tmp_path):
         """``kelp info`` takes what it shares with a run (the reader hook
         ``prepare``, the stamp options, the record-times line) from the
@@ -226,6 +251,72 @@ class TestCliInfo:
                        None) == "Av", seen
         # three interfaces in the file, two kept, as the run keeps them
         assert seen["n_sigma"] == 2, seen
+
+    #: (label, YAML appended to the smoke config, the start of the message
+    #: load_config raises)
+    _LOAD_REFUSALS = [
+        ("diffusion_scheme", "  diffusion:\n    enabled: true\n    scheme: bogus\n",
+         "DiffusionConfig.scheme must be one of"),
+        ("modules_not_mapping", "modules: [1, 2]\n",
+         "config section 'modules' must be a mapping"),
+        ("buoyancy_reentrain",
+         "modules:\n  buoyancy:\n    w_sink: {source: constant, value: 0.001}\n"
+         "    surface_outcome: clamp_alive\n    bed_outcome: clamp_alive\n"
+         "    reentrain: {tau: 3600.0, depth: [1.0, 2.0]}\n",
+         "modules.buoyancy: reentrain: needs surface_outcome: to_surfaced"),
+    ]
+
+    @staticmethod
+    def _refused_config(tmp_path, extra):
+        nc_path = _make_fesomc_minimal(tmp_path)
+        particles = _write_particles(tmp_path / "p.dat")
+        cfg = _write_config(tmp_path / "cfg.yaml", nc_path, particles,
+                            tmp_path / "out.nc")
+        text = cfg.read_text()
+        if extra.startswith("  "):          # a key of the numerics section
+            text = text.replace("  output_freq: 1\n", "  output_freq: 1\n" + extra)
+        else:
+            text += extra
+        cfg.write_text(text)
+        return cfg
+
+    @pytest.mark.parametrize("label,extra,start", _LOAD_REFUSALS,
+                             ids=[r[0] for r in _LOAD_REFUSALS])
+    def test_info_config_refusal_is_one_error_line(self, tmp_path, capsys,
+                                                   label, extra, start):
+        """A refusal raised by ``load_config`` ends ``kelp info`` with exit
+        status 1 and ``error: <message>`` on stderr, the message as
+        ``load_config`` raises it."""
+        from kelp.core.config import load_config
+        cfg = self._refused_config(tmp_path, extra)
+        with pytest.raises(ValueError) as exc:
+            load_config(str(cfg))
+        msg = str(exc.value)
+        assert msg.startswith(start), msg
+        capsys.readouterr()
+        assert cli_main(["info", str(cfg)]) == 1
+        captured = capsys.readouterr()
+        assert captured.err == f"error: {msg}\n"
+        assert captured.out == ""
+        # kelp run keeps raising the refusal
+        with pytest.raises(ValueError, match="^" + msg[:20]):
+            cli_main(["run", str(cfg)])
+
+    def test_info_config_refusal_prints_no_traceback(self, tmp_path):
+        """In a fresh interpreter, ``kelp info`` on a refused config exits
+        with status 1 and prints one error line, no Python traceback."""
+        cfg = self._refused_config(tmp_path, self._LOAD_REFUSALS[2][1])
+        code = ("import sys\n"
+                "from kelp.cli.main import main\n"
+                f"sys.exit(main(['info', {str(cfg)!r}]))\n")
+        out = subprocess.run(
+            [sys.executable, "-c", code], capture_output=True, text=True,
+            env={**os.environ, "PYTHONPATH": os.pathsep.join(sys.path)})
+        assert out.returncode == 1, (out.returncode, out.stderr)
+        assert "Traceback" not in out.stderr, out.stderr
+        assert out.stderr.startswith(
+            "error: modules.buoyancy: reentrain: needs surface_outcome"), out.stderr
+        assert len(out.stderr.splitlines()) == 1, out.stderr
 
     def test_info_missing_config_returns_2(self, tmp_path):
         rc = cli_main(["info", str(tmp_path / "no-such-file.yaml")])

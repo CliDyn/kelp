@@ -5,20 +5,22 @@ with a message that names the input and the field:
 
 - ``shards``: the stores of the particle shards of one run.  Equal
   configuration (every section of the compatibility record; of the
-  ``weights`` section the quantum and the units), ``job``,
+  ``weights`` section the quantum and the units, and of a dynamic weight
+  the property and ``max``), ``job``,
   ``realization``, clock and covered steps; disjoint particle ranges whose
   union is the expected full range (the stores' ``expected_particles``, a
   particle count, or the shard manifest ``shards_meta.npz``).
 - ``legs``: consecutive legs of one particle set, ordered by their first
   step; every section of the compatibility record equal (the whole
-  ``weights`` record: the same particles carry the same weights).  Every
+  ``weights`` record: the same particles carry the same weights, or the
+  weight is the same property).  Every
   input but the last is read through its complete generation that ends at
   the step before the next input's first step (a killed store
   and the store resumed from it are legs); a later original store must have
   been resumed from exactly that generation.
 - ``jobs``: independent runs of one experiment (equal configuration except
-  their time window and job key; of the ``weights`` section the quantum and
-  the units) on a common step grid: whole-second
+  their time window and job key; of the ``weights`` section the quantum, the
+  units and of a dynamic weight the property and ``max``) on a common step grid: whole-second
   ``t_g0`` and ``dt``, every job a whole number of steps after the first job
   in run order (the reference).  Every step ``g`` of a job becomes ``g +
   rebase`` on the reference's grid; rows and tables carry the job key, and
@@ -54,7 +56,8 @@ step grid, and the store has no single ``job``, ``particle_offset`` or
 merge with weights carries the merged ``weights`` record
 (``weights.merged_record``: the summed particles and ``sum_q``; for
 ``shards`` the digest of the inputs' ``(particle_offset, particle_count,
-digest)``, for ``jobs`` none); a ``legs`` merge keeps the reference's.
+digest)``, for ``jobs`` none; of a dynamic weight the summed particles
+alone); a ``legs`` merge keeps the reference's.
 
 The command line is ``utils/concat_statistics.py``.
 """
@@ -82,13 +85,14 @@ KINDS = ("shards", "legs", "jobs")
 #: The ``time`` keys of the ``run`` section that may differ between jobs.
 JOB_TIME_KEYS = ("start_time_idx", "start_date", "n_steps", "end_time_idx", "duration_days",
                  "n_pulses", "pulse_interval", "release_dates")
-#: The sections of the compatibility record (``weights`` and ``pairs`` only
-#: when configured; a section missing in every input is equal).
+#: The sections of the compatibility record (``weights``, ``pairs`` and
+#: ``modules`` only when configured; a section missing in every input is equal).
 _COMPAT_SECTIONS = ("run", "resolved", "data_stat", "statistics", "provenance", "weights",
-                    "pairs")
+                    "pairs", "modules")
 #: The keys of the ``weights`` record a shards or jobs merge compares (the
-#: particles, the sum and the digest differ between shards and jobs).
-_WEIGHTS_COMPARED = ("quantum", "units")
+#: particles, the sum and the digest differ between shards and jobs;
+#: ``property`` and ``max`` are in the record of a dynamic weight only).
+_WEIGHTS_COMPARED = ("quantum", "units", "property", "max")
 #: The keys of the ``pairs`` record a shards or jobs merge compares (the
 #: pair count and the digest differ between shards and jobs).
 _PAIRS_COMPARED = ("max_cluster",)
@@ -240,8 +244,8 @@ def _compat(inp: _Input, kind: str) -> Dict[str, Any]:
     compares a set ``run.time.max_age_days`` only as set (each job may retire
     its particles at its own age; the expiry layout depends only on whether
     the key is set, so a job with it and one without it still differ), a
-    shards or jobs merge keeps of the ``weights`` record only the quantum and
-    the units and of the ``pairs`` record only ``max_cluster`` (the pair
+    shards or jobs merge keeps of the ``weights`` record only the quantum, the
+    units and, of a dynamic weight, the property and ``max``, and of the ``pairs`` record only ``max_cluster`` (the pair
     count and the digest differ between shards and jobs)."""
     compat = inp.attrs.get("compat")
     if not isinstance(compat, dict):

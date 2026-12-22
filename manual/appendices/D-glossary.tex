@@ -44,7 +44,8 @@
 \item[Counter-based RNG] A stateless random-number generator in which each draw is a hash of
   an integer key, giving results independent of thread count and reproducible across restarts.
 \item[Beaching] The optional stranding of particles in shallow or coastal water, with an
-  optional resuspension; the only reversible non-alive status.
+  optional resuspension; a reversible non-alive status (in runs with physics modules, \code{SURFACED} and
+  \code{SETTLED} may also return to \code{ALIVE} through status proposals).
 \item[\code{time\_dir}] The integration-direction factor ($+1$ forward, $-1$ backward),
   folded into the interpolated velocity so the step size stays positive.
 \item[Drifter / particle] A passive Lagrangian tracer advected by the flow; ``drifter'' is
@@ -108,8 +109,9 @@
   that a deterministic second pass can split any dense item by \code{by: group} using fates determined in pass~1
   (\cref{sec:stats-groups}).
 \item[Trajectory key] The SHA-256 digest of the trajectory-determining compatibility fields stored in a groups
-  file (together with per-job particle counts, clock origins and release fingerprints) so a second pass verifies
-  it replays the exact trajectories of the first pass (\cref{sec:stats-groups}).
+  file (together with per-job particle counts, clock origins, release fingerprints and, for runs that draw random
+  numbers, the realization) so a second pass verifies it replays the exact trajectories of the first pass
+  (\cref{sec:stats-groups}).
 \item[Censoring] The reading of per-particle state that is still open at the end of a store --- a crossing
   summary, a \code{field\_events} pending pass, an open \code{regions} stay, the end record or an
   \code{along\_path} table --- as the state at the store's
@@ -123,7 +125,8 @@
 \item[Trajectory sample] The hash subset of particles whose trajectories a run with statistics still writes
   (\conf{trajectories: \{sample: p, seed: s\}}); unlike \conf{every\_nth} it does not depend on the layout of the
   seed file (\cref{sec:stats-traj}).
-\item[End record] The per-particle outcome standing at the end of a store --- none, beached or outside, with its
+\item[End record] The per-particle outcome standing at the end of a store --- none, beached or outside (plus
+  expired with \conf{time.max\_age\_days}, and settled or retired where declared by physics modules), with its
   step end, reason and position, and the number of resuspensions --- kept in \code{tables/\_set} with
   \conf{statistics.end\_record} (\cref{sec:stats-end-record}).
 \item[Particle budget] The count of every particle of the run by its status at sampled step ends, in a
@@ -136,7 +139,7 @@
   \code{contact\_entries} counts the episodes (\cref{sec:stats-along-path}).
 \item[Positions at ages] The table of a \code{snapshots} item with \conf{per\_particle: true}: the position and
   status of every particle at each of the item's ages (\cref{sec:stats-positions}).
-\item[Seed lattice] The declared layout of the seed rows as a grid of rows and columns (and levels),
+\item[Seed lattice] The declared layout of the seed rows as a grid of rows and columns (and levels) given by
   \conf{statistics.seed\_grid}, from which the flow-map gradient is formed (\cref{sec:stats-positions}).
 \item[FTLE] The finite-time Lyapunov exponent: the logarithmic rate of the largest stretching of a small patch of
   water over a finite time, $\ln\sqrt{\mu_{\max}}/|\tau|$; its ridges indicate attracting or repelling material
@@ -146,4 +149,126 @@
   follow-up after it.
 \item[Agent skill] A packaged set of instructions, reference files and check scripts that a coding agent
   loads to carry out one kind of task on the engine (\cref{ch:skills}).
+\item[Physics module (module)] A plug-in component written against the \code{kelp.api.Module} structural
+  protocol and configured under \conf{modules}; declares its per-particle properties, forcing-field requirements,
+  resource reads and writes, random streams, backward policy, boundary outcomes, status proposals, initial states,
+  and hook kernels. The nine built-in modules are \code{buoyancy}, \code{dvm}, \code{sea\_ice}, \code{windage},
+  \code{stokes}, \code{oil}, \code{bgc\_traits}, \code{biofouling}, and \code{regulated\_sinking}
+  (\crefrange{ch:modules}{ch:oil}).
+\item[Hook] A named stage of the tracking loop where physics-module kernels execute. Seven of the eight hooks
+  in \fn{KNOWN\_HOOKS} are driven: \code{init\_particles}, \code{update\_state}, \code{velocity\_add},
+  \code{velocity\_lock}, \code{vertical\_velocity}, \code{post\_step}, and \code{post\_resolve}; only
+  \code{base\_velocity} is undriven (\cref{sec:mod-hooks}).
+\item[Kernel] A plain scalar Python function written with \code{kelp.api.ops} (no Numba decorators, no control
+  flow on values, no allocation) declared in a module's \fn{KernelSpec}; compiled into a generated driver
+  under its in-memory fingerprint (\cref{sec:mod-layer,sec:mod-drivers}).
+\item[Column step (vertical column step)] The sub-stepped vertical stage (\fn{ColumnStep}) that runs in
+  three-dimensional runs after the deterministic step and before the periodic fold whenever configured modules
+  activate it and supply work; combines the vertical $A_z$ diffusion kick, summed \code{vertical\_velocity}
+  module terms, and surface/bed boundary outcomes (\cref{sec:mod-column}).
+\item[Sub-step] One of the $N_{\mathrm{sub}}$ equal subdivisions of length
+  $\dt_{\mathrm{sub}} = \dt_{\text{step}}/N_{\mathrm{sub}}$ inside the vertical column step, with $N_{\mathrm{sub}}$
+  chosen at preflight from \conf{az\_dt\_sub\_max} and the modules' \code{"set"} guards (\cref{sec:mod-column}).
+\item[Guard] A preflight time-step diagnostic returned by a physics module (\fn{SubstepGuard} with action
+  \code{"set"} or \code{"warn"} on $\dt_{\mathrm{sub}}$, or warn-only \fn{OuterGuard} on $|\dt|$) or by the
+  core $A_z$ curvature check, enforcing $N_{\mathrm{sub}}$ or warning before any output is written
+  (\cref{sec:mod-column}).
+\item[Generated driver] A Python module (\code{kelp\_gen\_drv\_<32 hex>.py}) rendered by
+  \srcfile{backends/numba/driver\_gen.py} and \srcfile{hook\_drivers.py} to call a run's physics-module
+  kernels in a compiled Numba loop, named by a SHA-256 fingerprint of the in-memory code and values Numba
+  compiles and written beside the run in \code{kelp\_generated/} (\cref{sec:mod-drivers}).
+\item[\code{SURFACED}] Module particle status (code~6), declared when a module states an absorbing surface
+  outcome (such as \code{to\_surfaced}) or proposal; drifts horizontally at $\depx=0$, wraps across periodic
+  windows, samples scalars, remains eligible to beach and expire, and keeps finite \code{vel\_u}/\code{vel\_v}
+  with \code{vel\_w} masked to missing (\cref{sec:life-status,sec:mod-statuses}).
+\item[\code{SETTLED}] Module particle status (code~7), declared when a module states an absorbing bed outcome
+  (such as \code{to\_settled}) or proposal; holds a particle immobile on the bed (tracking the moving
+  end-of-step bed depth on sigma meshes) and may become mobile again if a module proposes it
+  (\cref{sec:life-status,sec:mod-statuses}).
+\item[\code{RETIRED}] Module particle status (code~8), declared when a module states \code{to\_retired} or a
+  retirement proposal; terminal like \code{OUTSIDE} and \code{EXPIRED}, permanently halting the particle and
+  ignoring all subsequent proposals (\cref{sec:life-status,sec:mod-statuses}).
+\item[Isolume] The depth $z^\ast$ at which downwelling irradiance equals a preferred irradiance threshold
+  $i_{\mathrm{pref}}$; tracked in \code{modules.dvm} under \code{rule: isolume} using clear-sky solar light or
+  an auxiliary shortwave/PAR stream with constant or chlorophyll-dependent diffuse attenuation (\cref{sec:mod-dvm}).
+\item[Diel vertical migration] Daily vertical swimming of marine organisms between deeper daytime and
+  shallower night-time depths (or the reverse), modelled in three-dimensional forward runs by the built-in
+  \code{modules.dvm} module (\cref{sec:mod-dvm}).
+\item[Solar elevation] The angle $h$ of the Sun above the geometric horizon at a particle's geographic
+  longitude and latitude and solar time, computed in \code{modules.dvm} from the Astronomical Almanac
+  low-precision formulae to drive \code{solar\_switch} and \code{isolume} (\cref{sec:mod-dvm}).
+\item[J2000] The standard astronomical epoch \code{2000-01-01 12:00 UT} (Julian Date \num{2451545.0}); the
+  host solar-time input \code{n\_j2000} supplies $\mathrm{JD}(\mathrm{UT}) - \num{2451545.0}$ (days since
+  J2000) for column sub-steps and \code{update\_state} kernels from the forcing time axis's epoch and calendar
+  (\cref{sec:mod-column,sec:mod-dvm}).
+\item[Guarded \code{int64} cast] The runtime conversion check in compiled module drivers ensuring every
+  \code{float64} kernel output stored into an \code{int64} property is integral with magnitude at most $2^{53}$
+  (\fn{INT64\_GUARD}), halting the run deterministically at the smallest offending particle index otherwise
+  (\cref{sec:mod-prop-out}).
+\item[Concentration-masked stencil (\code{masked\_uv})] Barycentric or Wachspress velocity interpolation in
+  \code{modules.sea\_ice} and \code{modules.oil} that excludes vertices with sea-ice concentration below
+  a floor (\conf{conc\_floor}; fixed at 0.01 in \code{modules.oil}) or with non-finite velocity and renormalizes over valid ice-bearing vertices so open-water
+  zeros do not bias ice-edge drift (\cref{sec:ice-stencil}).
+\item[Landfast ice (\code{LANDFAST})] Reversible anchored sea-ice state (\code{BEACHED} with reason
+  \code{LANDFAST}, code~9) entered when a particle remains inside a coastal or shallow-depth gate with high
+  concentration and low drift speed for consecutive steps, and released when speed rises again
+  (\cref{sec:ice-pure-landfast,sec:ice-two-state-rules}).
+\item[Two-state sea-ice drift] Mode of \code{modules.sea\_ice} (\code{mode: two\_state}) switching particles
+  deterministically between ocean drift and sea-ice drift (\code{SURFACED}/\code{FROZEN\_IN}, code~11) by
+  concentration thresholds with hysteresis, consecutive streaks, and minimum residence counts, with horizontal
+  diffusion suppressed while locked (\cref{sec:ice-two-state}).
+\item[Velocity lock (\code{velocity\_lock})] Physics-module hook that replaces or blends the stage horizontal
+  velocity with a secondary ice-stream velocity: either binary per-step \code{"state"} mode (with optional
+  \code{kh\_scale = 0} horizontal diffusion restore; \cref{sec:ice-two-state-lock}) or continuous per-stage
+  \code{"field"} mode blending by ice concentration without \code{kh\_scale} (\cref{sec:mod-hooks,sec:oil-drift}).
+\item[Year class (\code{year\_class})] Pure sea-ice per-particle counter incremented whenever a forward
+  trajectory crosses the hemispheric summer-minimum date (15~September in the Northern Hemisphere, 15~March in
+  the Southern Hemisphere; \cref{sec:ice-pure-yearclass}).
+\item[Auxiliary forcing stream (\conf{data.aux\_streams})] External forcing archive with its own reader
+  (\code{cf\_latlon}, \code{fesom2}, or \code{healpix}), record clock, calendar class, strict unit checks, and
+  role-to-variable map, read by physics modules without altering the primary ocean velocity pipeline
+  (\cref{sec:surf-streams}).
+\item[Generic RK driver] The Runge--Kutta step \fn{generic\_step} of \srcfile{rk\_driver.py}, which applies \code{velocity\_add} terms and a \code{velocity\_lock} at every stage of Euler, RK2, and RK4,
+  in ten fused twin families (blocks of 16\,384 slots) or unfused passes over all particles, reproducing reference kernels bit for
+  bit when terms vanish (\cref{sec:surf-rkdriver}).
+\item[Windage (direct wind drag)] Horizontal drift velocity proportional to the 10-m wind (or wind relative to
+  the ocean current) exerted on floating objects; implemented in \code{modules.windage} and surface slick drag in
+  \code{modules.oil} (\cref{sec:surf-windage,sec:oil-drift}).
+\item[Stokes drift] Net Lagrangian horizontal drift induced by surface gravity waves in excess of the Eulerian
+  current; implemented in \code{modules.stokes} via three unidirectional 3-D depth profiles (Phillips,
+  exponential-integral, monochromatic) or a 2-D wind fraction (\cref{sec:surf-stokes}).
+\item[Temperature--salinity convention (\conf{data.ts\_convention})] Top-level setting (\code{eos80} or
+  \code{teos10}) specifying whether ocean temperature and salinity are EOS-80 potential temperature and practical
+  salinity or TEOS-10 Conservative Temperature and Absolute Salinity for \srcfile{api/seawater.py}
+  (\cref{sec:col-sw-conv}).
+\item[Settling law] Drag-based formula computing terminal vertical speed $w_{\text{sink}}$ from particle axes,
+  solid density, and in-situ seawater density and viscosity; nine laws are provided in \code{modules.buoyancy}
+  (\conf{law}, capability \code{buoyancy/v3}; \cref{sec:col-buoyancy}).
+\item[Corey shape factor ($\mathrm{CSF}$)] Dimensionless particle flatness measure $c/\sqrt{ab} \in (0, 1]$ from
+  the three principal axes $a \ge b \ge c$, used by shape-dependent settling laws (\cref{sec:col-buoy-geom}).
+\item[Super-individual] A tracked particle representing a cohort of organisms whose abundance travels as a
+  continuous per-particle weight (\code{bgc\_n} in \code{modules.bgc\_traits}) decaying exponentially under
+  constant, drawn, temperature-scaled, or field-sampled mortality (\cref{sec:col-bgc-traits}).
+\item[Dynamic statistics weight] A time-varying \code{float64} record-scope module property (such as
+  \code{bgc\_n} or \code{oil\_mass}) re-quantised at every step end into exact \code{int64} quanta
+  $q_p(g) = \operatorname{rint}(w_p(g)/q)$ for weighted non-interval statistics items
+  (\cref{sec:col-bgc-weights,sec:oil-stats-weights}).
+\item[Biofouling] Colonization of buoyant microplastic spheres by an algal biofilm shell whose added mass raises
+  bulk density above seawater and induces sinking, with dark defouling via grazing and respiration; modelled in
+  \code{modules.biofouling} (\cref{sec:col-biofouling}).
+\item[Nutrient-regulated sinking] Modulation of phytoplankton sinking speed between $w_{\min}$ and $w_{\max}$
+  through a dimensionless sinking index responding to 3-D dissolved inorganic nitrogen in
+  \code{modules.regulated\_sinking} (\cref{sec:col-regulated}).
+\item[Breaking-wave entrainment] Stochastic transfer of surface oil slick parcels (\code{SURFACED}) into
+  submerged droplets (\code{ALIVE}) across an intrusion depth band with log-normal droplet diameter driven by
+  sea state and oil properties in \code{modules.oil} (\cref{sec:oil-entrainment}).
+\item[Emulsification] Water-in-oil uptake in a weathered surface slick once evaporation reaches the onset
+  threshold $f_{\mathrm{bull}}$, raising bulk density and viscosity in \code{modules.oil}
+  (\cref{sec:oil-weathering}).
+\item[Mass quantum] Fixed mass unit $q$ (\conf{mass\_quantum\_kg}) in which \code{modules.oil} stores each
+  parcel's initial and evaporated mass as exact integers $Q_0$ and $E_n$, guaranteeing bit-identical mass
+  conservation across threads, shards, and restarts (\cref{sec:oil-quanta}).
+\item[Oil record] External JSON file following the \code{adios\_db} schema supplying measured densities,
+  viscosities, interfacial tension, distillation cuts, pour point, and emulsion parameters for \code{modules.oil},
+  parsed and SHA-256 fingerprinted by \srcfile{modules/oil\_record.py} (\cref{sec:oil-records}).
 \end{description}

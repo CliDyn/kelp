@@ -1,0 +1,56 @@
+# =========================================================================
+# Example: pure sea-ice drift on the FESOM2 native node mesh (FESIM).
+#
+# Yearly files of daily means (<var>.fesom.<YYYY>.nc: uice, vice, a_ice)
+# stamped at the end of the day (e.g. 2005-01-01T23:15), so
+# data.time_averaging: mean places each record at its window midpoint.
+# mesh.rotation: fesom2 avoids the geographic polar singularity for Arctic
+# and Southern Ocean runs while keeping seeds and output geographic.
+#
+# Paths below are placeholders -- edit them for your machine.
+# Full reference: docs/sea_ice.md and docs/configuration.md (§8.3)
+# =========================================================================
+mode:
+  Fdrift2D: true
+  Fdrift3D: false
+  time_dir: 1.0                 # -1.0 for backward tracking (ICE_ABSENT = formation)
+  var_u: uice                   # required in pure-ice mode: ice velocity on mesh nodes
+  var_v: vice
+  sample_vars: [a_ice]          # optional: raw concentration on trajectory records
+
+numerics:
+  dt: 86400.0                   # 1 day (s)
+  integrator: rk2               # euler / rk2 / rk4 (rk45 is refused)
+  uv_interp: barycentric        # required for the concentration-masked stencil
+  elem_search: local            # walk is refused with pure ice
+  temporal_interp: true         # recommended; discrete mode needs |dt| = record interval
+  temporal_reconstruction: linear
+  output_freq: 1
+  checkpoint_freq: 30
+
+mesh:
+  type: fesom2
+  meshpath: path/to/fesom2_mesh/fesom.mesh.diag.nc
+  rotation: fesom2              # Arctic and Southern Ocean runs
+
+data:
+  ncinput: path/to/fesom2_ice_output     # directory of <var>.fesom.<YYYY>.nc files
+  inicloud: path/to/seeds.dat            # geographic "lon lat" per row
+  output_path: tracks_sea_ice_fesom2.zarr
+  time_averaging: mean          # required for pure ice (no guess): end-stamped daily means
+
+time:
+  start_time_idx: 0
+  n_steps: 90
+  on_exhausted: stop            # cycle is refused with pure ice
+  num_runs: 1
+
+modules:
+  sea_ice:
+    mode: pure
+    conc_var: a_ice
+    conc_floor: 0.01            # stencil mask floor (fraction of 1)
+    conc_min: 0.15              # ice-end threshold (fraction of 1)
+    min_ice_free_steps: 1
+    landfast: true              # optional: slow, packed coastal ice anchoring
+    # year_class: true          # optional (forward only): count survived summer minima

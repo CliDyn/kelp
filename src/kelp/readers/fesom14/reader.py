@@ -220,6 +220,9 @@ class Fesom14Reader:
             ``uv_data_last``
                 int32 ``(N,)``, the index of each column's last wet level
                 (a new array the reader never writes into or replaces).
+            ``scalars_filled_down``
+                True: :meth:`read_scalar_fields` continues every 3-D scalar
+                below the bed with the column's last value.
             ``fesom14_idx``
                 ASCII only: the ``(N, K)`` 3-D node index table, -1 = dry.
             ``fesom14_polygon_report``
@@ -829,6 +832,7 @@ def _assemble(parts: _Parts, path: Path, tracking_angles: Optional[Angles],
         "fesom14_lon": _frozen(lon_geo),
         "fesom14_lat": _frozen(lat_geo),
         "uv_data_last": last,
+        "scalars_filled_down": True,
     }
     metadata.update(parts.metadata)
     mesh = Mesh(

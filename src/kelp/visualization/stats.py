@@ -15,7 +15,7 @@ from .core import TrajectoryDataset
 from kelp.core.mesh import (Mesh, build_search, build_elem_areas,
                                 find_nearest_nodes,
                                 find_containing_elements)
-from kelp.core.particles import ParticleStatus
+from kelp.core.particles import MOBILE_STATUSES, in_set
 
 
 def compute_presence_probability(
@@ -27,6 +27,8 @@ def compute_presence_probability(
     Computes the probability of finding a particle in a 2D uniform discrete grid.
     
     This essentially maps scattered trajectories to a dense Cartesian array.
+    Only the samples of particles still drifting (alive or surfaced) and
+    with finite positions are counted.
     
     Parameters
     ----------
@@ -52,9 +54,10 @@ def compute_presence_probability(
     # Filter NaNs if any (out-of-domain might be stored as nan)
     valid = ~(np.isnan(lons) | np.isnan(lats))
     
-    # Exclude dead/beached particles to avoid heavy histogram biases
+    # Count only particles still drifting (alive or surfaced): dead, beached
+    # or settled ones would bias the histogram heavily
     if ds.status is not None:
-        valid &= (ds.status.flatten() == ParticleStatus.ALIVE)
+        valid &= in_set(ds.status.flatten(), MOBILE_STATUSES)
         
     # We use numpy histogram2d
     # Note: numpy histogram2d returns (H, xedges, yedges)
@@ -104,14 +107,15 @@ def compute_presence_density_mesh(
     normalize : str
         ``'count'`` — raw sample counts per element;
         ``'probability'`` — counts / total number of VALID samples
-        (finite, and ALIVE when ``alive_only``), mirroring the
+        (finite, and still drifting when ``alive_only``), mirroring the
         uniform-grid twin (off-mesh samples stay in the denominator);
         ``'per_area'`` — probability divided by the element area in m²
         (`build_elem_areas`) → a surface probability density.
     alive_only : bool
-        Count only samples whose status is ALIVE (default, like the
-        uniform-grid twin).  Silently a no-op when the dataset carries
-        no status array.  ``False`` counts every finite sample.
+        Count only samples of particles still drifting (alive or
+        surfaced; default, like the uniform-grid twin).  Silently a no-op
+        when the dataset carries no status array.  ``False`` counts every
+        finite sample.
     return_stats : bool
         Also return ``{"total_valid", "in_mesh"}`` sample counts, so a
         large off-mesh fraction (coastal deaths, wrong mesh) is
@@ -138,7 +142,7 @@ def compute_presence_density_mesh(
     lats = np.asarray(ds.lat, dtype=np.float64).ravel()
     valid = np.isfinite(lons) & np.isfinite(lats)
     if alive_only and ds.status is not None:
-        valid &= (np.asarray(ds.status).ravel() == ParticleStatus.ALIVE)
+        valid &= in_set(np.asarray(ds.status).ravel(), MOBILE_STATUSES)
     total_valid = int(valid.sum())
     if total_valid == 0:
         return (out, empty_stats) if return_stats else out

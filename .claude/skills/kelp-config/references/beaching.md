@@ -17,7 +17,7 @@ Two setups: counting strandings ("how many wash up, and where") and the "revert 
 
    | criterion | a particle becomes BEACHED when | trap |
    |---|---|---|
-   | `on_failure` | the integrator kills it (its step leaves the water) and the node it stops at is shallower than `zone_depth` (default 2·`depth_min` = 0.6 m); a rim element counts too, but only when `coastal_element` or `stochastic` is also listed | alone with the default `zone_depth`, nothing beaches where the shallowest node is deeper than 0.6 m |
+   | `on_failure` | the integrator kills it (its step leaves the water) and it stops in an element that touches the rim (a side or a corner on it), at any depth, or over a node shallower than `zone_depth` (default 2·`depth_min` = 0.6 m) | a step longer than an element may begin further inside: that particle stays `outside` with the default `zone_depth`. Runs of KELP before 1.4.0 with `on_failure` alone or with `depth` beached nothing over deep water |
    | `coastal_element` | it is inside any rim element | the rim includes the open-sea boundary; a seed in a rim element beaches on the first step |
    | `depth` | its node is shallower than `depth_min` (0.3 m) | needs drying nodes (or `use_eta` with an ssh variable) |
 

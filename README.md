@@ -2,6 +2,13 @@
 
 **Kinematic Engine for Lagrangian Particles.**
 
+![Four moving maps made with KELP: paths in the Beaufort Gyre, particles frozen into the Arctic sea ice and set free again, plastic toys crossing the North Pacific in 1992, and eel larvae in the eddies of the Gulf Stream](gallery/kelp_in_motion.webp)
+
+*Computed with KELP. Beaufort Gyre, ice and toys: currents and ice of the model FESOM2,
+winds and waves of ERA5. Larvae: the 6 km ocean of IFS-NEMO from Destination Earth, on
+HEALPix. Colours: depth change (red has sunk, blue has risen); in the ice pale blue, in
+the water orange; the share of the wind that pushes a toy; the age of the larvae.*
+
 Lagrangian particle tracking quantifies transport pathways, connectivity and
 dispersion from the velocity field of an ocean model. Applying it to
 high-resolution simulations raises two difficulties: mesh geometry and data
@@ -17,9 +24,11 @@ C-grid output (ORCA family and regional configurations). One
 set of compiled time-stepping kernels serves all of them, with fixed depth levels or
 terrain-following sigma layers in the vertical. Trajectories are integrated
 forward or backward in time, in two or three dimensions, with an optional random
-walk. Its random draws are keyed to the particle and the time step, so
-stochastic trajectories are reproducible bit for bit across thread counts and
-restarts.
+walk. A particle can follow the water, or have physics of its own: it can freeze into
+the sea ice, feel wind and waves, sink or rise, migrate between day and night, collect a
+biofilm, or be a parcel of oil that evaporates. The random draws of KELP are keyed to
+the particle and the time step, so stochastic trajectories are reproducible bit for bit
+across thread counts and restarts.
 
 For scale: six million particles on the HEALPix remap of a kilometre-scale model
 (about 13 km pixels, 2.2 million wet surface nodes) with 69 layers, one model year at a six-hour step, took about two
@@ -218,12 +227,16 @@ makes the thing usable.
 - **[`examples/`](examples/)** — complete configurations from real runs, with
   the paths genericised.
 
+The publications behind the methods are listed at the end of each document and
+in the bibliography of the [manual](manual/).
+
 ## Config file reference
 
 Every option, grouped by section, with its default. Relative paths resolve
 against the **config file's** directory (not the working directory); `~` expands.
-Unknown/misspelled keys are silently ignored (except in the optional `statistics`
-section, which refuses them). All five sections must be present
+Unknown or misspelled keys have no effect; one warning lists them with the likely
+name (the optional `statistics` and `modules` sections refuse them). Keys of your
+own start with `x-`. All five sections must be present
 (an empty one as `section: {}`). Full prose, validation and the input-file
 discovery rules: [`docs/configuration.md`](docs/configuration.md); a copy-paste
 annotated template: [`config.yaml`](config.yaml).
@@ -347,7 +360,8 @@ annotated template: [`config.yaml`](config.yaml).
 | `output_path` | `""` | `.nc` → NetCDF, `.zarr` → Zarr; empty = in-memory only |
 | `time_averaging` | `null` (warns) | `mean` (time-averaged output stamped at the window end; timestamps shifted to window midpoints) / `instant`; leave unset when `time_stamp`/`time_window` are set, and for FESOM 1.4 (the reader resolves each record's time; refused) |
 | `time_stamp`, `time_window`, `time_offset` | `null` | where each stamp sits in its averaging window, for every mesh type: `start`/`centre`/`end`/`instant` + `calendar_month`/`calendar_year`/`calendar_day`/`"<n> <s\|min\|h\|d>"`, and a fixed `"<±n> <unit>"` shift of the raw stamps; each record then sits at its window centre (e.g. means stamped at the window start: `start` + `calendar_day`). FESOM 1.4 needs them only for files that do not say what their stamps mean |
-| `ts_convention` | `eos80` | what the model's temperature and salinity are, for `statistics.derived`: `eos80` (potential temperature and practical salinity: FESOM2, FESOM 1.4, FESOM-C, NEMO with `ln_eos80`) or `teos10` (Conservative Temperature and Absolute Salinity: NEMO with `ln_teos10`); exact case-sensitive match, set from the model run's namelist |
+| `ts_convention` | `eos80` | what the model's temperature and salinity are, for `statistics.derived` and the modules that need the density of seawater: `eos80` (potential temperature and practical salinity: FESOM2, FESOM 1.4, FESOM-C, NEMO with `ln_eos80`) or `teos10` (Conservative Temperature and Absolute Salinity: NEMO with `ln_teos10`); exact case-sensitive match, set from the model run's namelist |
+| `aux_streams` | `null` | auxiliary forcing streams (`cf_latlon`, `fesom2`, or `healpix` on the run's mesh) read on their own clocks for physics modules (e.g. light for `modules.dvm`, 10-m wind for `modules.windage` and `modules.oil`, waves for `modules.stokes`); strict parser, unused streams refused ([`docs/aux_streams.md`](docs/aux_streams.md)) |
 
 ### `time`
 
@@ -365,6 +379,15 @@ annotated template: [`config.yaml`](config.yaml).
 | `pulse_interval` | `0.0` | seconds between pulses |
 | `release_dates` | `null` | release the seed set at these ISO dates on the dataset calendar, one pulse each (whole steps from the run start; not with `n_pulses > 1` or `pulse_interval`) |
 | `max_age_days` | `null` | maximum particle age: each particle stops this many days after its own release, status `expired` (5); a whole number of steps of `dt` |
+
+### `modules` (optional)
+
+One section per physics module, for example `modules: {windage: {stream: wind,
+wind_factor: 0.03}}`. The keys, defaults and refused combinations are in
+[`docs/configuration.md`](docs/configuration.md) section 8; ready templates:
+`examples/config_sea_ice_*.yaml`, `config_surface_drift.yaml`,
+`config_dvm_field_light.yaml`, `config_biofouling.yaml`, `config_bgc_traits.yaml`,
+`config_oil_3d.yaml`.
 
 ### `statistics` (optional)
 
@@ -484,6 +507,30 @@ the validation campaign and the `-m slow` cross-checks against Parcels.
   singularity off the ocean for Arctic / transpolar runs; output is geographic.
 - **Scalar sampling along trajectories** — temperature, salinity, or any
   node-based field, recorded at each particle.
+- **Physics modules** (`modules:`) — processes that act on the particles beside the
+  current. A run without this section is unchanged; several modules can run
+  together, and `kelp info` names every combination that is refused.
+  - `sea_ice` — drift with the sea ice until it melts, or two states with
+    freezing in and release; landfast ice ([`docs/sea_ice.md`](docs/sea_ice.md)).
+  - `windage`, `stokes` — wind drag and Stokes drift, added to the current at
+    every Runge-Kutta stage ([`docs/surface_drift.md`](docs/surface_drift.md)).
+  - `buoyancy` — sinking and rising at a prescribed speed or by one of nine
+    settling laws in the surrounding seawater
+    ([`docs/buoyancy.md`](docs/buoyancy.md)).
+  - `dvm` — diel vertical migration by the sun, an isolume or fixed bands.
+  - `biofouling`, `regulated_sinking` — plastic that collects a biofilm; cells
+    whose sinking speed follows the nitrate they meet
+    ([`docs/biofouling.md`](docs/biofouling.md),
+    [`docs/regulated_sinking.md`](docs/regulated_sinking.md)).
+  - `bgc_traits` — particles as groups of organisms that decay
+    ([`docs/bgc_traits.md`](docs/bgc_traits.md)).
+  - `oil` — evaporation, drift, mixing by breaking waves, rise and weathering of
+    oil ([`docs/oil.md`](docs/oil.md)).
+  - your own process as a small Python module
+    ([`docs/dev/engine.md`](docs/dev/engine.md)).
+- **Forcing from other files** (`data.aux_streams`) — wind, waves, sea ice, light
+  or biogeochemistry on their own grid and time axis, from regular lon-lat files
+  or stores on the run's mesh ([`docs/aux_streams.md`](docs/aux_streams.md)).
 - **In-run statistics** — presence maps, strandings, section or depth-horizon
   crossings (with net counts and optional interpolated event properties),
   positions at given ages (endpoint maps, connectivity at a fixed age),

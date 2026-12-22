@@ -48,23 +48,32 @@ from typing import Dict, FrozenSet, Iterable, List, Mapping, Optional, Sequence,
 
 import numpy as np
 
-from ..core.particles import FailureReason, ParticleStatus
+from ..core.particles import (MOBILE_STATUSES, ParticleStatus, StatusReason, in_set,
+                              status_to_string)
+from ..engine.status import declared_codes
 from . import clock as _clock
 from .base import (Accumulator, DenseArray, ResolvedInputs, RunContext, StateArray, Statistic,
                    StepView, StreamSpec, njit, prange, register_item, scatter_add)
 from .clock import StatsClock, Windows
-from .config import ItemSpec, snapshot_steps
+from .config import ItemSpec, snapshot_steps, status_codes
 from .grids import DerivedLabels, band_label, boxes_label, label_layer
 from .lines import find_crossings, find_horizon_crossings
 
-__all__ = ["Counts", "Failures", "TRANSITIONS", "TRANSITIONS_EXPIRY", "REASON_CODES",
+__all__ = ["Counts", "Failures", "TRANSITIONS", "TRANSITIONS_EXPIRY", "REASON_CODES", "reason_lut",
            "Snapshots", "END_STATES", "END_STATES_EXPIRY", "POSITION_STATES",
-           "POSITION_STATES_EXPIRY", "Crossings", "HorizonCrossings", "WEIGHT_TWINS"]
+           "POSITION_STATES_EXPIRY", "Crossings", "HorizonCrossings", "WEIGHT_TWINS",
+           "failure_transitions", "snapshot_end_states", "snapshot_position_states"]
 
 _ALIVE = int(ParticleStatus.ALIVE)
 _BEACHED = int(ParticleStatus.BEACHED)
 _OUTSIDE = int(ParticleStatus.OUTSIDE)
 _EXPIRED = int(ParticleStatus.EXPIRED)
+_SURFACED = int(ParticleStatus.SURFACED)
+_SETTLED = int(ParticleStatus.SETTLED)
+_RETIRED = int(ParticleStatus.RETIRED)
+_ICE_ABSENT = int(StatusReason.ICE_ABSENT)
+_LANDFAST = int(StatusReason.LANDFAST)
+_FROZEN_IN = int(StatusReason.FROZEN_IN)
 _NO_SEGMENT_LABELS = np.empty((0, 0), dtype=np.int32)
 
 #: The observable transitions a ``failures`` item counts, in the order of its
@@ -81,11 +90,111 @@ TRANSITIONS_EXPIRY: Tuple[Tuple[str, int, int], ...] = TRANSITIONS + (
     ("beached_to_expired", _BEACHED, _EXPIRED),
 )
 
-#: The ``FailureReason`` codes, the coordinate of the ``reason`` dim (0 ... 4).
-REASON_CODES: np.ndarray = np.array(sorted(int(r) for r in FailureReason), dtype=np.int32)
-if REASON_CODES.tolist() != list(range(REASON_CODES.size)):  # pragma: no cover - enum contract
-    raise RuntimeError("statistics: the FailureReason codes must be 0 ... n-1, got "
+
+def failure_transitions(expiry: bool, declared: Tuple[int, ...],
+                        reasons: Tuple[int, ...] = ()) -> Tuple[Tuple[str, int, int], ...]:
+    """The transitions of a ``failures`` item, in the order of its ``transition`` dim.
+
+    :data:`TRANSITIONS` (with ``expiry``: :data:`TRANSITIONS_EXPIRY`), then,
+    for each declared module status in code order: SURFACED (6)
+    ``alive_to_surfaced``, ``surfaced_to_alive``, ``surfaced_to_beached``,
+    ``surfaced_to_outside`` and, with ``expiry``, ``surfaced_to_expired``;
+    SETTLED (7) ``alive_to_settled`` and, when SURFACED is declared too,
+    ``surfaced_to_settled``; RETIRED (8) ``alive_to_retired`` and, when
+    SURFACED is declared too, ``surfaced_to_retired``; last, after every
+    other transition, ``beached_to_retired`` when RETIRED is declared and
+    ``ICE_ABSENT`` (5) is among ``reasons`` (ice melting under a beached or
+    landfast particle; a run whose RETIRED comes from a boundary outcome
+    keeps the list without it); after it ``beached_to_surfaced`` when
+    SURFACED is declared and both ``LANDFAST`` (9) and ``FROZEN_IN`` (11)
+    are among ``reasons`` (a landfast particle that breaks out back into
+    the drifting ice).
+
+    Parameters
+    ----------
+    expiry : bool
+        The run sets ``time.max_age_days``.
+    declared : tuple of int
+        The module statuses (6-8) the run's modules declare.
+    reasons : tuple of int
+        The run's declared reason codes (``config.run_reasons``); ``()``
+        gives the list of a run without ``ICE_ABSENT``.
+
+    Returns
+    -------
+    tuple of (str, int, int)
+        ``(name, status before the step, status after it)`` per transition.
+    """
+    out = list(TRANSITIONS_EXPIRY if expiry else TRANSITIONS)
+    codes = sorted({int(c) for c in declared})
+    surfaced = _SURFACED in codes
+    for c in codes:
+        name = status_to_string(c)
+        if c == _SURFACED:
+            out.append(("alive_to_surfaced", _ALIVE, _SURFACED))
+            after = (_ALIVE, _BEACHED, _OUTSIDE) + ((_EXPIRED,) if expiry else ())
+            out += [(f"surfaced_to_{status_to_string(a)}", _SURFACED, a) for a in after]
+        elif c in (_SETTLED, _RETIRED):
+            out.append((f"alive_to_{name}", _ALIVE, c))
+            if surfaced:
+                out.append((f"surfaced_to_{name}", _SURFACED, c))
+        else:
+            raise ValueError(f"failure_transitions: {c} is not a module status; valid: "
+                             f"{_SURFACED}, {_SETTLED}, {_RETIRED}")
+    held = {int(r) for r in reasons}
+    if _RETIRED in codes and _ICE_ABSENT in held:
+        out.append(("beached_to_retired", _BEACHED, _RETIRED))
+    if surfaced and _LANDFAST in held and _FROZEN_IN in held:
+        out.append(("beached_to_surfaced", _BEACHED, _SURFACED))
+    return tuple(out)
+
+
+#: One more than the largest status code: the size of a status lookup table.
+_N_STATUS_CODES = max(int(s) for s in ParticleStatus) + 1
+
+
+def _status_lut(names: Sequence[str], first: int = 0, fill: int = -1) -> np.ndarray:
+    """int64 ``(_N_STATUS_CODES,)``: the code of each status name of ``names``
+    maps to its position in ``names`` plus ``first``; every other code to ``fill``."""
+    lut = np.full(_N_STATUS_CODES, fill, dtype=np.int64)
+    for i, name in enumerate(names):
+        lut[int(ParticleStatus[name.upper()])] = first + i
+    return lut
+
+
+def _lookup(lut: np.ndarray, status: np.ndarray, fill: int) -> np.ndarray:
+    """int64: ``lut[status]``, ``fill`` for a code outside the table."""
+    s = np.asarray(status).astype(np.int64)
+    out = np.full(s.shape, fill, dtype=np.int64)
+    ok = (s >= 0) & (s < lut.size)
+    out[ok] = lut[s[ok]]
+    return out
+
+
+def _status_attr(status: Union[str, Tuple[str, ...]]) -> Union[str, List[str]]:
+    """The item attribute ``status``: the string of the two sets of earlier
+    versions (``alive``, ``alive_and_beached``), else the list of names."""
+    return status if isinstance(status, str) else [str(n) for n in status]
+
+
+#: The reason codes of a run whose modules declare none beyond 0 ... 4: the
+#: coordinate of the ``reason`` dim of such a run.  A run that declares more
+#: (``config.run_reasons``) has its own codes in code order, and items map a
+#: code to its index through :func:`reason_lut`.
+REASON_CODES: np.ndarray = np.array(declared_codes(max_age=False).reasons, dtype=np.int32)
+if REASON_CODES.tolist() != list(range(REASON_CODES.size)):  # pragma: no cover - code contract
+    raise RuntimeError("statistics: the declared reason codes must be 0 ... n-1, got "
                        f"{REASON_CODES.tolist()}")
+
+
+def reason_lut(codes: Sequence[int]) -> np.ndarray:
+    """int64 ``(max(codes) + 1,)``: the index of each code of ``codes`` (sorted,
+    unique) in that sequence, -1 for every other code; ``REASON_CODES`` gives
+    the identity ``0 ... 4``."""
+    codes = [int(c) for c in codes]
+    lut = np.full(max(codes) + 1, -1, dtype=np.int64)
+    lut[np.asarray(codes, dtype=np.int64)] = np.arange(len(codes), dtype=np.int64)
+    return lut
 
 #: The dim each coordinate of a binned item belongs to (cohort table columns: ``cohort``).
 _COORD_DIM = {"cell_lon": "cell", "cell_lat": "cell", "pixel": "cell",
@@ -541,9 +650,11 @@ class Counts(_Binned):
 
     At every step that is sampled (``every_steps``; always for 1) and leaves
     ``min_follow_up_days`` of follow-up to the planned end of the run, every
-    particle whose post-step status is ALIVE (or ALIVE or BEACHED with
-    ``status: alive_and_beached``) adds 1 to the bin of its post-step
-    position at the step end.
+    particle whose post-step status is in the item's status set adds 1 to
+    the bin of its post-step position at the step end: ALIVE for ``status:
+    alive`` (the default), ALIVE or BEACHED for ``alive_and_beached``, the
+    named statuses for a list (``beached``, ``expired`` and the module
+    statuses ``surfaced``, ``settled``, ``retired`` a run declares).
     """
 
     _skip_derived_outside: bool = True
@@ -551,7 +662,9 @@ class Counts(_Binned):
     def __init__(self, spec: ItemSpec, inputs: ResolvedInputs) -> None:
         super().__init__(spec, inputs)
         opts = spec.options
-        self._status = str(opts.get("status", "alive"))
+        # the stored option: "alive", "alive_and_beached" or a tuple of names
+        self._status: Union[str, Tuple[str, ...]] = opts.get("status", "alive")
+        self._codes: Tuple[int, ...] = status_codes(self._status)
         self._every = int(opts.get("every_steps", 1))
         self._origin = opts.get("every_steps_origin")
         mfu = opts.get("min_follow_up_days")
@@ -590,18 +703,17 @@ class Counts(_Binned):
         if self._min_days is not None and not _clock.follow_up_ok(
                 g, ctx.planned_steps, ctx.clock.dt, self._min_days):
             return
-        s1 = view.status1
-        keep = s1 == _ALIVE
-        if self._status == "alive_and_beached":
-            keep |= s1 == _BEACHED
+        keep = in_set(view.status1, self._codes)
         self._add(view, np.flatnonzero(keep))
 
     def attrs(self) -> Dict[str, object]:
-        """``status``, ``every_steps``, ``sample_phase`` (N > 1 only),
+        """``status`` (``alive`` or ``alive_and_beached``, else the list of
+        names), ``every_steps``, ``sample_phase`` (N > 1 only),
         ``min_follow_up_days`` and ``last_counted_g`` (``None`` without a
         cutoff; -1 when no step qualifies), ``measure``."""
         self._require()
-        out: Dict[str, object] = {"status": self._status, "every_steps": self._every}
+        out: Dict[str, object] = {"status": _status_attr(self._status),
+                                  "every_steps": self._every}
         if self._every > 1:
             out["sample_phase"] = int(self._phase)
         out["min_follow_up_days"] = self._min_days
@@ -629,21 +741,30 @@ class Failures(_Binned):
 
     One count per transition ALIVE→BEACHED, ALIVE→OUTSIDE or BEACHED→ALIVE
     (with ``time.max_age_days`` also ALIVE→EXPIRED and BEACHED→EXPIRED,
-    :data:`TRANSITIONS_EXPIRY`) between the pre-step and the post-hook status, binned at the post-hook
-    position at the step end; the ``reason`` index is the post-step
-    ``FailureReason`` code when the run tracks it.  A failure that the
+    :data:`TRANSITIONS_EXPIRY`; next to module statuses also the transitions
+    of each declared one, :func:`failure_transitions`) between the pre-step
+    and the post-hook status, binned at the post-hook
+    position at the step end; the ``reason`` index is the index of the
+    post-step reason code in the run's declared reasons (``reasons``; a code
+    the run does not declare is not binned) when the run tracks them (an
+    expiring SURFACED or LANDFAST particle carries reason 0).  A failure that the
     beaching hook remaps and resuspends within one call is not observable and
     not counted.
     """
 
     def _transitions(self) -> Tuple[Tuple[str, int, int], ...]:
-        return TRANSITIONS_EXPIRY if self.expiry else TRANSITIONS
+        return failure_transitions(self.expiry, self.declared, self.reasons)
 
     def _extra_dims(self, track_reason: bool) -> List[Tuple[str, int]]:
         out = [("transition", len(self._transitions()))]
         if track_reason:
-            out.append(("reason", int(REASON_CODES.size)))
+            out.append(("reason", len(self.reasons)))
         return out
+
+    def start(self, ctx: RunContext, state_in: Optional[Dict[str, np.ndarray]]) -> None:
+        """As every binned item; the code -> index table of the run's reasons is built once."""
+        super().start(ctx, state_in)
+        self._reason_lut = reason_lut(self.reasons)
 
     def update(self, view: StepView) -> None:
         s0, s1 = view.status0, view.status1
@@ -661,14 +782,16 @@ class Failures(_Binned):
         extra = [("transition", t[hit])]
         if self._ctx.track_reason:
             r = view.reason1[sel].astype(np.int64)
-            extra.append(("reason", np.where((r >= 0) & (r < REASON_CODES.size), r, -1)))
+            lut = self._reason_lut
+            ok = (r >= 0) & (r < lut.size)
+            extra.append(("reason", np.where(ok, lut[np.where(ok, r, 0)], -1)))
         self._add(view, sel, extra)
 
     def _extra_coords(self) -> Dict[str, np.ndarray]:
         out = {"transition": np.array([name for name, _, _ in self._transitions()],
                                       dtype=str)}
         if self._ctx.track_reason:
-            out["reason"] = REASON_CODES.copy()
+            out["reason"] = np.array(self.reasons, dtype=np.int32)
         return out
 
     def attrs(self) -> Dict[str, object]:
@@ -688,6 +811,54 @@ END_STATES_EXPIRY: Tuple[str, ...] = END_STATES + ("expired",)
 POSITION_STATES_EXPIRY: Tuple[str, ...] = POSITION_STATES + ("expired",)
 
 
+def snapshot_end_states(expiry: bool, declared: Tuple[int, ...],
+                        counted: Tuple[int, ...]) -> Tuple[str, ...]:
+    """The ``end_state`` coordinate of a ``snapshots`` item.
+
+    :data:`END_STATES` (with ``expiry``: :data:`END_STATES_EXPIRY`), then the
+    name of every declared module status not in ``counted``, in code order.
+
+    Parameters
+    ----------
+    expiry : bool
+        The run sets ``time.max_age_days``.
+    declared : tuple of int
+        The module statuses (6-8) the run's modules declare.
+    counted : tuple of int
+        The status codes of the item's status set.
+
+    Returns
+    -------
+    tuple of str
+    """
+    base = END_STATES_EXPIRY if expiry else END_STATES
+    counted_set = {int(c) for c in counted}
+    return base + tuple(status_to_string(c) for c in sorted({int(c) for c in declared})
+                        if c not in counted_set)
+
+
+def snapshot_position_states(expiry: bool, declared: Tuple[int, ...]) -> Tuple[str, ...]:
+    """The names of the codes of a ``snapshots`` positions table (``state``).
+
+    :data:`POSITION_STATES` (with ``expiry``: :data:`POSITION_STATES_EXPIRY`),
+    then every declared module status in code order; the code of a status is
+    its position in the list (0 ``not_reached``).
+
+    Parameters
+    ----------
+    expiry : bool
+        The run sets ``time.max_age_days``.
+    declared : tuple of int
+        The module statuses (6-8) the run's modules declare.
+
+    Returns
+    -------
+    tuple of str
+    """
+    base = POSITION_STATES_EXPIRY if expiry else POSITION_STATES
+    return base + tuple(status_to_string(c) for c in sorted({int(c) for c in declared}))
+
+
 @register_item("snapshots")
 class Snapshots(_Binned):
     """Where the particles are at given ages (``ages_days``).
@@ -700,16 +871,25 @@ class Snapshots(_Binned):
 
     - with ``cohort`` in ``by``, a particle without a cohort (-1) adds 1 to
       ``no_cohort[k]``, whatever its status;
-    - else ALIVE (and BEACHED with ``status: alive_and_beached``) adds 1 to
+    - else a particle whose status is in the item's status set (ALIVE; with
+      ``status: alive_and_beached`` also BEACHED; a list names the statuses,
+      always with ``alive``) adds 1 to
       ``count`` at the post-hook position by the ``by`` keys (label items:
       once per layer; ``window``: the window of the step end), or to
       ``outside[k(, cohort)(, group)(, class)(, layer)]`` when a key is -1;
     - else BEACHED adds 1 to ``ended[k(, cohort)(, group)(, class), 0]`` and
       OUTSIDE to ``ended[k(, cohort)(, group)(, class), 1]`` (:data:`END_STATES`);
       with ``time.max_age_days`` (flag ``expiry``) EXPIRED adds 1 to index 2
-      (:data:`END_STATES_EXPIRY`).  A particle whose maximum age is ``N``
+      (:data:`END_STATES_EXPIRY`); every module status the run declares and
+      the set does not name has a column of its own after these
+      (:func:`snapshot_end_states`).  A named BEACHED (or EXPIRED) keeps its
+      column, always 0.  A particle whose maximum age is ``N``
       steps is ALIVE at the end of its last step of motion (age ``N``) and
       counted there at its position; it is EXPIRED from age ``N + 1``.
+
+    With ``per_particle`` the positions table code of a particle is the
+    position of its post-hook status in ``position_states``
+    (:func:`snapshot_position_states`).
 
     Each particle meets each age at most once in a run, so the item keeps no
     per-particle state and legs, shards and jobs add exactly.  Row sum: for
@@ -725,7 +905,13 @@ class Snapshots(_Binned):
     def __init__(self, spec: ItemSpec, inputs: ResolvedInputs) -> None:
         super().__init__(spec, inputs)
         opts = spec.options
-        self._status = str(opts.get("status", "alive"))
+        # the stored option: "alive", "alive_and_beached" or a tuple of names
+        self._status: Union[str, Tuple[str, ...]] = opts.get("status", "alive")
+        self._codes: Tuple[int, ...] = status_codes(self._status)
+        # status -> ended index / positions code; formed in start (the flags
+        # expiry and declared are set after construction)
+        self._end_lut: Optional[np.ndarray] = None
+        self._pos_lut: Optional[np.ndarray] = None
         self._ages = tuple(float(a) for a in opts["ages_days"])
         self._per_particle: bool = bool(opts.get("per_particle", False))
         self._by_cohort = "cohort" in spec.by
@@ -762,7 +948,10 @@ class Snapshots(_Binned):
         return [("snapshot_age", len(self._ages))]
 
     def _end_states(self) -> Tuple[str, ...]:
-        return END_STATES_EXPIRY if self.expiry else END_STATES
+        return snapshot_end_states(self.expiry, self.declared, self._codes)
+
+    def _position_states(self) -> Tuple[str, ...]:
+        return snapshot_position_states(self.expiry, self.declared)
 
     def shapes(self, *, windows: Mapping[str, Windows],
                cohort_table: Optional[Dict[str, np.ndarray]], three_d: bool,
@@ -811,6 +1000,8 @@ class Snapshots(_Binned):
         """Allocate the leg's arrays, resolve ``n_k`` from ``ctx.clock.dt``
         and, with ``per_particle``, allocate or restore the positions table."""
         super().start(ctx, state_in)
+        self._end_lut = _status_lut(self._end_states())
+        self._pos_lut = _status_lut(self._position_states()[1:], first=1, fill=0)
         self._steps = np.asarray(snapshot_steps(self._ages, ctx.clock.dt,
                                                 f"statistics item {self.name!r}"),
                                  dtype=np.int64)
@@ -869,12 +1060,7 @@ class Snapshots(_Binned):
             return
         k = k[sel].astype(np.int64)
         if self._per_particle:
-            s1_all = view.status1[sel]
-            code = np.where(s1_all == _ALIVE, 1,
-                            np.where(s1_all == _BEACHED, 2,
-                                     np.where(s1_all == _OUTSIDE, 3,
-                                              np.where(s1_all == _EXPIRED, 4, 0)))
-                            ).astype(np.int8)
+            code = _lookup(self._pos_lut, view.status1[sel], 0).astype(np.int8)
             self._pos_lon[sel, k] = view.lon1[sel]
             self._pos_lat[sel, k] = view.lat1[sel]
             if self._pos_z is not None:
@@ -898,9 +1084,7 @@ class Snapshots(_Binned):
         grp = ctx.group[sel].astype(np.int64) if self._by_group else None
         cls = ctx.hash_class[sel].astype(np.int64) if self._by_class else None
         s1 = view.status1[sel]
-        counted = s1 == _ALIVE
-        if self._status == "alive_and_beached":
-            counted |= s1 == _BEACHED
+        counted = in_set(s1, self._codes)
         if counted.any():
             ks = k[counted]
             cidx, bad = self._index(view, sel[counted], [("snapshot_age", ks)])
@@ -923,10 +1107,10 @@ class Snapshots(_Binned):
                 qc = q[counted]
                 _scatter_weights(self._weight, cidx, qc)
                 _scatter_weights(self._outside_weight, oidx, qc)
+        # the column of the status of each particle not counted (-1: none)
         end = np.full(sel.size, -1, dtype=np.int64)
-        end[~counted & (s1 == _BEACHED)] = 0
-        end[~counted & (s1 == _OUTSIDE)] = 1
-        end[~counted & (s1 == _EXPIRED)] = 2                      # only with time.max_age_days
+        rest = ~counted
+        end[rest] = _lookup(self._end_lut, s1[rest], -1)
         hit = end >= 0
         if hit.any():
             es = self._estride
@@ -994,18 +1178,18 @@ class Snapshots(_Binned):
                 "end_state": np.array(self._end_states(), dtype=str)}
 
     def attrs(self) -> Dict[str, object]:
-        """``measure = "particles at age"``, ``status``, ``snapshot_steps``
+        """``measure = "particles at age"``, ``status`` (``alive`` or
+        ``alive_and_beached``, else the list of names), ``snapshot_steps``
         (the resolved ``n_k``) and, with ``per_particle``,
-        ``position_states``."""
+        ``position_states`` (:func:`snapshot_position_states`)."""
         self._require()
         out: Dict[str, object] = {
             "measure": "particles at age",
-            "status": self._status,
+            "status": _status_attr(self._status),
             "snapshot_steps": [int(s) for s in self._steps],
         }
         if self._per_particle:
-            out["position_states"] = list(POSITION_STATES_EXPIRY if self.expiry
-                                          else POSITION_STATES)
+            out["position_states"] = list(self._position_states())
         return out
 
 
@@ -1130,17 +1314,23 @@ def _log_property_attrs(properties: Sequence[str],
     return out
 
 
+#: The post-hook statuses of an eligible crossing step: every status but
+#: OUTSIDE (a failed step reverts the position) and NOT_RELEASED.
+_CROSSING_POST: Tuple[int, ...] = (_ALIVE, _BEACHED, _EXPIRED, _SURFACED, _SETTLED, _RETIRED)
+
+
 def _crossing_eligible(view: StepView) -> np.ndarray:
-    """bool ``(P,)``: pre-step status ALIVE, post-hook status ALIVE, BEACHED or
-    EXPIRED, and moved.
+    """bool ``(P,)``: pre-step status mobile (ALIVE or SURFACED,
+    ``MOBILE_STATUSES``), post-hook status ALIVE, BEACHED, EXPIRED, SURFACED,
+    SETTLED or RETIRED (not OUTSIDE), and moved.
 
     A particle released in the step is ALIVE in the pre-step state, at its
     release position.  A particle that expires keeps its position in that
     step, so ``moved`` excludes it in a run.  ``moved`` is the cheap last
-    filter: an unmoved particle cannot change a side.
+    filter: an unmoved particle cannot change a side.  The statuses 6-8
+    exist only in a run whose modules declare them.
     """
-    s1 = view.status1
-    ok = (view.status0 == _ALIVE) & ((s1 == _ALIVE) | (s1 == _BEACHED) | (s1 == _EXPIRED))
+    ok = in_set(view.status0, MOBILE_STATUSES) & in_set(view.status1, _CROSSING_POST)
     if ok.any():
         ok &= view.moved
     return ok
@@ -1378,8 +1568,9 @@ class _EventItem(Statistic):
 class Crossings(_EventItem):
     """Crossings of section lines.
 
-    In every step, each eligible particle (pre-step status ALIVE, post-hook
-    status ALIVE, BEACHED or EXPIRED, moved) is tested against the item's line pieces
+    In every step, each eligible particle (pre-step status ALIVE or SURFACED,
+    post-hook status ALIVE, BEACHED, EXPIRED, SURFACED, SETTLED or RETIRED,
+    moved) is tested against the item's line pieces
     (:func:`~kelp.statistics.lines.find_crossings`, from the pre-step to the
     post-hook geographic position).  A crossing whose interpolated depth lies
     outside its line's ``[depth_lo, depth_hi)`` is not a crossing of that

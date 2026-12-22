@@ -4,7 +4,7 @@ element ``barycentric``.
 ``interp_leastsq`` dispatches an element-layout ``"layer_linear"`` field to
 the depth-linear twins (``_interp_leastsq_dl`` ->
 ``_loop_interp_leastsq_3d_dl`` -> ``_interp_leastsq_core_dl``): the plane
-fit of ``_interp_leastsq_core`` over the elements around the nearest node,
+fit of ``_leastsq_plane`` over the elements around the nearest node,
 each element read linearly in depth between its own layer centres (clipped
 to ``p[0] .. p[last_e]``).  An element whose bed lies above the particle is
 a wall and is left out of the fit, as elements beyond the coast are absent
@@ -179,7 +179,7 @@ def _values_at(mesh, vel, z):
 
 
 def _layer_fit(mesh, x, y, nd, td, uvals, vvals, ring=None):
-    """The LAYER core ``_interp_leastsq_core`` at ``(x, y)`` around node
+    """The LAYER fit ``_leastsq_plane`` at ``(x, y)`` around node
     ``nd`` on per-element values ``uvals``/``vvals``; ``ring`` replaces the
     node's element ring (a sub-ring in the same order: a mesh where the
     other elements are absent, like elements beyond a coast)."""
@@ -191,7 +191,7 @@ def _layer_fit(mesh, x, y, nd, td, uvals, vvals, ring=None):
         n2e[nd, :] = -1
         n2e[nd, :len(ring)] = ring
         cnt[nd] = len(ring)
-    return ip._interp_leastsq_core(
+    return ip._leastsq_plane(
         float(x), float(y), int(nd), float(td), cnt, n2e,
         mesh.elem_center_lon, mesh.elem_center_lat, uvals, vvals)
 
@@ -408,8 +408,8 @@ def test_member_at_bed_is_wet():
 
 def test_single_element_trench_no_freeze():
     """Every ring element but 19 has its bed at 30 m; element 19 is a
-    trench (150 m).  At 80 m the fit over one element is singular (the
-    layer core on that ring freezes the particle); the depth-linear core
+    trench (150 m).  At 80 m the fit over one element is singular; the
+    depth-linear core
     returns element 19's value at ``z`` (its area-weighted mean)."""
     bed = np.full(32, 150.0)
     bed[[11, 12, 13, 18, 20]] = 30.0
@@ -431,7 +431,7 @@ def test_single_element_trench_no_freeze():
                           <= np.spacing(abs(uz[19])))
             _, _, okr = _layer_fit(mesh, pts[0][0], pts[0][1], CENTRE, td,
                                    uz, vz, ring=[19])
-            assert not okr                     # the fit alone would freeze
+            assert not okr                     # no fit there
 
 
 def test_two_wet_members_area_mean():
@@ -525,15 +525,20 @@ def test_all_dry_reads_containing_element():
         assert nn[0] == 0 and not ok[0] and U[0] == 0.0 and V[0] == 0.0
 
 
-def test_all_wet_singular_stays_frozen():
+def test_all_wet_singular_reads_containing_element():
     """Corner nodes: node 4 has two elements (6, 7), node 0 one (0).  With
     every member wet the fit is singular in linear mode as in layer mode:
-    ``ok = False``.  With element 7 dry the area mean of the wet member
-    (element 6 at ``z``) is returned."""
+    the value is the containing element's (7 and 0) at ``z``; beside the
+    corner but in no element ``ok = False``.  With element 7 dry the area
+    mean of the wet member (element 6 at ``z``) is returned.
+
+    Mutants: the all-wet singular fit returns ``ok = False`` -> red; the
+    first element of the ring in place of the containing one -> red at node
+    4; no ``time_dir`` -> red backward."""
     mesh = _mesh()
     vel = _linear_field(mesh)
     assert _ring(mesh, 4) == [6, 7] and _ring(mesh, 0) == [0]
-    pts = [(5.9, 4.1), (4.1, 4.05)]
+    pts = [(5.93, 4.12), (4.1, 4.05)]
     for td in (1.0, -1.0):
         U, V, ok, nn = _run(mesh, vel, _state(pts, 52.5), td)
         assert list(nn) == [4, 0]
@@ -541,7 +546,14 @@ def test_all_wet_singular_stays_frozen():
         for i, (x, y) in enumerate(pts):
             _, _, okr = _layer_fit(mesh, x, y, nn[i], td, uz, vz)
             assert not okr
-        assert not ok.any() and np.all(U == 0.0) and np.all(V == 0.0)
+        own = [7, 0]
+        for i, (x, y) in enumerate(pts):
+            assert _containing(mesh, x, y, nn[i]) == (own[i], True)
+        assert ok.all()
+        assert_bitwise(U, td * uz[own], "containing u")
+        assert_bitwise(V, td * vz[own], "containing v")
+        U, V, ok, _ = _run(mesh, vel, _state([(6.05, 3.99)], 52.5), td)
+        assert not ok[0] and U[0] == 0.0 and V[0] == 0.0
     bed = np.full(32, 150.0)
     bed[7] = 30.0
     mesh = _mesh(bed)

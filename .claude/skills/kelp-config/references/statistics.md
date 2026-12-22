@@ -396,8 +396,10 @@ Splits any item type that takes `by` by a per-particle integer group assigned
 after a first pass (e.g. fate, region reached, crossing parity). The simplest
 fate split comes from the end record of the first pass (`statistics.end_record:
 true`; see below): `write_groups(path, res, res.table("_set")["end_status"].values)`
-gives the groups 0 (still alive or never released at the end), 1 (beached) and
-2 (outside).
+gives the groups 0 (still mobile or never released at the end), 1 (beached) and
+2 (outside), plus the codes of `expired` (with `time.max_age_days`) and
+`settled` / `retired` when declared by the run's modules (read names from
+`end_status_codes`).
 
 - `statistics.groups: {file: path, var: name}` points at a NetCDF file with
   1-D integer `particle` (global index), optional `job`, and non-negative int32
@@ -412,12 +414,14 @@ gives the groups 0 (still alive or never released at the end), 1 (beached) and
   the second pass verifies:
   - the trajectory key (mesh, velocity/eta stores and stamps, `dt`, integrator,
     temporal settings, `on_exhausted`, diffusion + seed, beaching + dry-mask
-    variable, rotation — ignoring job time keys and the value of a set
-    `time.max_age_days` (only whether it is set counts), `sample_vars`,
-    `sample_interp`, `ncinput_scalars` unless beaching reads a dry mask, and
-    `kelp_version`);
+    variable, rotation, and the `modules` section when configured — ignoring job
+    time keys and the value of a set `time.max_age_days` (only whether it is set
+    counts), `sample_vars`, `sample_interp` unless a module samples a primary
+    scalar, `ncinput_scalars` unless beaching reads a dry mask or a module
+    samples a primary scalar, and `kelp_version`);
   - the job entry (`n_particles`, clock origin `t_g0_hex`, and
-    `release_fingerprint` when present);
+    `release_fingerprint` when present — covering the fifth seed column too when
+    a module property declares `initial_from="seed_weight"`);
   - `kelp_version` — a difference emits one `RuntimeWarning` naming both
     versions (not refused). A file without `trajectory_key` is accepted with
     one `RuntimeWarning`.
@@ -469,15 +473,17 @@ statistics:
   sampling of release points and times by the particles, not the variability
   of the flow.
 - **End record** (`statistics.end_record: true`): adds to `tables/_set` per
-  particle `end_n`, `end_status` (0 none, 1 beached, 2 outside, 3 expired with
-  `time.max_age_days`), `end_reason`
+  particle `end_n`, `end_status` (0 `none`, 1 `beached`, 2 `outside`, plus
+  `expired` with `time.max_age_days` and `settled` / `retired` when declared by
+  the run's modules; read names from `end_status_codes`), `end_reason`
   (when failure reasons are tracked), `end_lon`, `end_lat`, `end_z` and
   `resuspensions`: the outcome that stands at the store's last covered step (a
-  resuspension clears it). 38 B per particle (37 B without the reason) plus its
-  checkpoint copy.
+  return from an immobile status to a mobile status clears it). 38 B per
+  particle (37 B without the reason) plus its checkpoint copy.
 - **`budget`**: at every sampled step end every particle of the run (released or
   not) adds 1 to `count` by its post-step status (`not_released`, `alive`,
-  `beached`, `outside`) and its `by` keys; keys `window` (required, also in
+  `beached`, `outside`, plus `expired` with `time.max_age_days` and each
+  declared module status `surfaced`, `settled`, `retired`) and its `by` keys; keys `window` (required, also in
   `by`), `every_steps`, `every_steps_origin`, `weighted`. No
   `min_follow_up_days`. A window as long as one step
   (`{every_days: <dt / 86400>}`) gives the per-step budget.
@@ -717,7 +723,8 @@ maximum age counts it at its position) and treats `expired` as an end state of i
   gains the status `expired`; `regions` closes an open stay with cause `expired`;
   `field_events` closes its pending passes as unresolved `expired`; `field_excursions`
   ends its open intervals with `end` = `expired`; `pair_separation` closes its pairs
-  with cause `expired`; the end record writes `end_status = 3`.
+  with cause `expired`; the end record writes `end_status = 3` (`expired`, before
+  any declared `settled`/`retired` codes in `end_status_codes`).
 - **Closing everything at the store's end.** The expiry happens only when step
   `r + N` is in the run (`r + N <= last step`); otherwise pending passes, open stays
   and open intervals stay open (right-censored). When the statistics should hold no
@@ -740,6 +747,32 @@ maximum age counts it at its position) and treats `expired` as an end state of i
   `jobs` merge accepts different values when every job sets the key (one release per
   job, each with its own age); a job with it and one without are refused.
 
+## Sea-ice runs (`modules.sea_ice`)
+
+- In `mode: pure`, `modules.sea_ice` declares `RETIRED` (status 8) with reason
+  `ICE_ABSENT` (5) and, when `landfast: true`, `LANDFAST` (9). In
+  `mode: two_state`, it declares `SURFACED` (status 6) with reason `FROZEN_IN`
+  (11) and, when `landfast: true`, `LANDFAST` (9). In both modes, the six item
+  types not yet extended for module statuses (`field_events`, `field_excursions`,
+  `regions`, `age_moments`, `along_path`, `pair_separation`) are refused;
+  `budget`, `counts`, `snapshots`, `failures`, `crossings`, `horizon_crossings`,
+  `face_transports`, `sums`, and `statistics.end_record` run.
+- `failures` maps post-step reason codes through the run's declared `reason`
+  coordinate (`0 1 2 3 4 5` or `0 1 2 3 4 5 9` in pure mode; `0 1 2 3 4 11` or
+  `0 1 2 3 4 9 11` in two-state mode; codes, not 0-based indices), appends
+  `beached_to_retired` in pure mode, and appends `beached_to_surfaced` last in
+  two-state `landfast: true` runs (a landfast particle released back into mobile
+  sea ice). Stores with different `reason` coordinates cannot be merged.
+- Horizontal-velocity quantities (`u`, `v`, `u_eddy`, `v_eddy` and their
+  `delta_`/`change_` forms in `sums.quantities`, `log_properties`, and
+  `along_path.extrema`; `age_moments` with `velocity` or `davis`;
+  `statistics.references`; and `kelp.statistics.FlowSampler` /
+  `sample_velocity`) are refused at load in both sea-ice modes (pure mode:
+  masked primary velocity; two-state mode: velocity lock) as well as whenever a
+  run has a `velocity_add` module (`docs/aux_streams.md` §9; `w` keeps its
+  normal rules). In pure mode, listing `conc_var` in `statistics.variables`
+  keeps it in the physics payload without writing it to trajectory output.
+
 ## Row properties, weights, trajectories and store format
 
 - **Row properties (`log_properties`):** `crossings` (`log: true`),
@@ -750,16 +783,34 @@ maximum age counts it at its position) and treats `expired` as an end state of i
   flow sign (no `quantities` entry needed). On crossings, horizons and field
   events values are interpolated linearly to `(g, frac)`; on `regions` they are
   the start sample for an entry by release and the step-end sample otherwise.
-- **Particle weights:** `statistics.weights: {quantum: 0.001, units: Sv}` plus
-  `weighted: true` on the items that should sum them; the weight is the FIFTH
-  seed column (`lon lat depth release_sec weight`, depth and release_sec
-  written, 0 allowed). Each weight is rounded to whole quanta: a weight ≥ 2⁵³
-  quanta, or a non-zero weight that rounds to 0, is refused — pick the quantum
-  from the smallest and largest weight. `weighted` without `weights`, and
-  `weights` without a weighted item, are refused at load. Weights for a transport through
-  a section come from `utils/seed_by_transport.py` (kelp-run `references/seeds.md`): each
-  is the volume transport a seed carries (m³ s⁻¹, ≥ 0, the sense of each crossing gives
-  its sign), so set `units: m3 s-1` and a quantum well below the smallest weight.
+- **Particle weights (static and dynamic):**
+  - *Static:* `statistics.weights: {quantum: 0.001, units: Sv}` plus
+    `weighted: true` on the items that should sum them; the weight is the FIFTH
+    seed column (`lon lat depth release_sec weight`, depth and release_sec
+    written, 0 allowed). Each weight is rounded to whole quanta: a weight ≥ 2⁵³
+    quanta, or a non-zero weight that rounds to 0, is refused — pick the quantum
+    from the smallest and largest weight. Weights for a transport through a
+    section come from `utils/seed_by_transport.py` (kelp-run `references/seeds.md`):
+    each is the volume transport a seed carries (m³ s⁻¹, ≥ 0, the sense of each
+    crossing gives its sign), so set `units: m3 s-1` and a quantum well below
+    the smallest weight.
+  - *Dynamic:* `statistics.weights: {property: bgc_n, quantum: 1.0, max: 1.0e+6,
+    units: individuals}` reads the weight at every step end from a `float64`
+    record-scope `restart=True` property of an active module (such as `bgc_n` of
+    `modules.bgc_traits`, `docs/bgc_traits.md`, or `oil_mass` of `modules.oil`,
+    `docs/oil.md` — for `oil_mass`, `quantum` and `max` must match `oil`'s
+    `mass_quantum_kg` and `mass_max_kg`, and `units: kg` is required). `max` is required with
+    `property` and refused without it (`max >= quantum`,
+    `rint(max / quantum) < 2^53`). No fifth seed column is required by the
+    statistics (though `bgc_n` reads it optionally if present on all rows).
+    `q = 0` is accepted on the dynamic path; any non-finite value or `|w| > max`
+    stops the run (and is refused at start and in `kelp info`). The headroom
+    term is `max(1, rint(max / quantum))` from the configuration — size
+    `quantum` for the run's `headroom` and item types (`sums` multiplies by
+    `i_max_q`). The interval items `regions`, `field_events`, and
+    `field_excursions` refuse `weighted: true` with a dynamic weight.
+  - `weighted` without `weights`, and `weights` without a weighted item, are
+    refused at load.
 - **Trajectory thinning:** `trajectories: {every_nth: N}` keeps global indices
   divisible by N; `trajectories: {sample: p, seed: s}` keeps each particle whose
   hash of `(seed, statistics.job, global index)` falls below the threshold of
@@ -810,7 +861,9 @@ prints each input's shape and bytes, the items' bins, quanta (`sums` and
 `age_moments`), `field_events` levels/holds/distinct values/state/rows/
 `pending_capacity`, `regions` regions×sources/state/rows, `age_moments`
 ages/blocks/arrays/state, row properties, `snapshots` and `age_moments` ages
-against a configured `numerics.dt`, the `weights:` line from the seed file,
+against a configured `numerics.dt`, the `weights:` line (from the seed file for
+static weights, or property/quantum/max plus `start values:` and headroom check
+without requiring a fifth seed column for dynamic weights),
 the `groups:` line (group count from `group_values`, else "known at run
 start"), the `classes:` line (an item with `class` in `by` has `K` times the
 bins), the `end record:` bytes per particle, the `seed lattice:` line, the bytes

@@ -1,0 +1,84 @@
+# =========================================================================
+# Example: two-state sea-ice tracking on the FESOM2 native node mesh.
+#
+# Ocean velocity (unod, vnod) is the primary field and sea-ice velocity and
+# concentration (uice, vice, a_ice) are supplied as an auxiliary stream on
+# the same mesh. Particles drift with the ocean in water, freeze into the
+# ice when concentration reaches A_in (moving with the ice velocity and
+# receiving no horizontal diffusion), and release back into the ocean when
+# concentration falls below A_out.
+#
+# For a 3-D run, set mode.Fdrift2D: false, mode.Fdrift3D: true, add
+# mode.var_w: w (and w_interp: barycentric), and optionally set z_entrain
+# (defaults to the first layer interface) and z_release (defaults to 0 m).
+#
+# Paths below are placeholders -- edit them for your machine.
+# Full reference: docs/sea_ice.md, docs/aux_streams.md,
+# and docs/configuration.md (§5.2, §8.3).
+# =========================================================================
+mode:
+  Fdrift2D: true
+  Fdrift3D: false
+  time_dir: 1.0                 # -1.0 requires modules.sea_ice.backward: symmetric
+  var_u: unod                   # daily ocean velocity on mesh nodes
+  var_v: vnod
+
+numerics:
+  dt: 21600.0                   # 6 h step (4 steps = 1 day)
+  integrator: rk2               # euler / rk2 / rk4 (rk45 is refused)
+  uv_interp: barycentric        # required for node-layout unod/vnod; ice uses its own masked stencil
+  temporal_interp: true
+  temporal_reconstruction: linear
+  output_freq: 4                # daily output at 6 h steps
+  checkpoint_freq: 120
+  diffusion:
+    enabled: true               # applies to water particles only; frozen-in particles receive no kick
+    scheme: uniform
+    kh_zonal: 100.0
+    kh_meridional: 100.0
+    seed: 42
+
+mesh:
+  type: fesom2
+  meshpath: path/to/fesom2_mesh/fesom.mesh.diag.nc
+  rotation: fesom2              # Arctic and Southern Ocean runs
+
+data:
+  ncinput: path/to/fesom2_ocean_output    # directory of <var>.fesom.<YYYY>.nc files
+  inicloud: path/to/seeds.dat             # geographic "lon lat" per row
+  output_path: tracks_sea_ice_two_state.zarr
+  time_averaging: mean                    # end-stamped daily ocean means
+  aux_streams:
+    ice:
+      reader: fesom2                      # node fields on the run's own mesh
+      path: path/to/fesom2_ice_output     # uice, vice, a_ice yearly files
+      variables:
+        u: uice                           # eastward ice velocity
+        v: vice                           # northward ice velocity
+        conc: a_ice                       # fraction or percent: decided from the values
+        # volume: m_ice                   # optional: with diagnostics: true and thickness_source: volume
+      time_averaging: mean                # end-stamped daily ice means
+
+time:
+  start_time_idx: 0
+  n_steps: 360                            # 90 days at 6 h steps
+  on_exhausted: stop                      # cycle is refused with auxiliary streams
+  num_runs: 1
+
+modules:
+  sea_ice:
+    mode: two_state
+    stream: ice
+    conc_floor: 0.01                      # stencil mask floor (fraction of 1)
+    A_in: 0.40                            # entry threshold (fraction of 1)
+    A_out: 0.15                           # release threshold (fraction of 1)
+    n_in: 1                               # consecutive step ends at or above A_in
+    N_out: 1                              # consecutive step ends below A_out
+    N_res_water: 1                        # minimum steps in water before entry (steps * |dt|)
+    N_res_ice: 1                          # minimum steps in ice before release (steps * |dt|)
+    initial_state: water                  # water | ice (released frozen in at the surface)
+    backward: refuse                      # refuse | symmetric
+    # landfast: true                      # optional: coastal anchoring inside the ice state
+    # diagnostics: true                   # optional: ice_time_in, ice_conc_min, and ice_thick_max
+    # thickness_source: volume            # optional (with diagnostics: true): thickness | volume
+    # counts: true                        # optional: per-particle switch counts

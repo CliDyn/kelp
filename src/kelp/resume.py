@@ -11,14 +11,16 @@ needs no tracking loop:
 - the run record (:func:`run_record`): the canonical JSON that makes two jobs
   the same run, compared section by section with :func:`first_difference`;
   :func:`run_sections` builds the ``run``, ``resolved`` and ``data_stat``
-  sections the statistics compatibility record shares;
+  sections the statistics compatibility record shares, :func:`modules_section`
+  the ``modules`` section both records carry for a run with physics modules;
 - the destinations of a run (:class:`RunDestinations`) and the discovery and
   check of the latest complete checkpoint (:func:`find_checkpoint`,
   :func:`read_checkpoint_header`, :func:`verify_checkpoint`,
   :func:`remove_partial_files`).
 
 The module is import-light (standard library and numpy; ``netCDF4``,
-``zarr`` and ``kelp.statistics`` only inside functions): ``kelp info``
+``zarr`` and ``kelp.statistics`` only inside functions, the module registry
+only for a run with a ``modules:`` section): ``kelp info``
 imports it, and it never imports ``kelp.tracking``, the numerics or
 ``kelp.statistics.collection``.
 """
@@ -46,10 +48,13 @@ EXIT_BUDGET = 75
 #: themselves.  ``numerics.output_freq`` stays in: an appended trajectory
 #: store depends on it.  ``numerics.output_float32`` is recorded in the
 #: ``outputs`` section instead (``trajectory_dtype``, only when set), so a
-#: run without it keeps its record.  ``data.ts_convention`` changes only the
-#: derived densities of the statistics: it is recorded in
-#: ``outputs.statistics`` (inside each ``derived`` entry, only as ``teos10``),
-#: so a run without it and a run with an explicit ``eos80`` keep one record.
+#: run without it keeps its record.  ``data.ts_convention`` changes the
+#: derived densities of the statistics and the modules that read it, and is
+#: recorded only as ``teos10``, so a run without it and a run with an explicit
+#: ``eos80`` keep one record: for the densities in ``outputs.statistics``
+#: (inside each ``derived`` entry), for a module whose
+#: ``reads_ts_convention()`` is true in ``run.data`` (:func:`run_sections`
+#: puts it back).
 RUN_RECORD_SKIP: Dict[str, Tuple[str, ...]] = {
     "data": ("output_path", "inicloud", "particle_offset", "ts_convention"),
     "numerics": ("output_flush_every", "checkpoint_freq", "prefetch_size",
@@ -62,15 +67,23 @@ RUN_RECORD_SKIP: Dict[str, Tuple[str, ...]] = {
 #: keys the statistics compatibility record drops).
 RUN_RECORD_DROP_IF_NONE: Dict[str, Tuple[str, ...]] = {
     "time": ("max_age_days", "release_dates"),
+    "mesh": ("wet_mask_vars",),
+    "data": ("aux_streams",),
 }
+#: Keys of ``numerics.diffusion`` that :func:`run_sections` leaves out of the
+#: run section of both records when the vertical column step is not active
+#: (``kelp.engine.registry.column_active_config``), and while ``None`` when
+#: it is.  Without the column step ``az_dt_sub_max`` counts in a 3-D run with
+#: the ``A_z`` kick alone, ``az_guard_f`` (the factor of a warning) never.
+_COLUMN_DIFFUSION_KEYS: Tuple[str, ...] = ("az_dt_sub_max", "az_guard_f")
 #: The configuration sections of the ``run`` section, in this order.
 _RUN_SECTIONS = ("mode", "numerics", "mesh", "data", "time")
 #: The dataset paths ``data_stat`` fingerprints (those that are set).
 _DATA_PATHS = ("ncinput", "ncinput_u", "ncinput_v", "ncinput_w", "ncinput_eta",
                "ncinput_scalars")
 #: The order :func:`first_difference` compares the sections of a run record
-#: in: a changed setting is named in ``run`` before its resolved value.
-_RECORD_ORDER = ("run", "resolved", "data_stat", "selection", "outputs")
+#: in: a changed setting is named in ``run`` or ``modules`` before its resolved value.
+_RECORD_ORDER = ("run", "modules", "resolved", "data_stat", "selection", "outputs")
 #: What :func:`first_difference` reports for a key present on one side only.
 ABSENT = "<absent>"
 
@@ -193,14 +206,25 @@ def run_sections(config, mesh=None, *, temporal_interp: Optional[bool] = None,
         ``"resolved"`` without a mesh):
 
         - ``run``: ``mode``, ``numerics``, ``mesh``, ``data`` and ``time``
-          (``dataclasses.asdict``) without the ``skip`` keys;
+          (``dataclasses.asdict``) without the ``skip`` keys, and without
+          ``numerics.diffusion.az_dt_sub_max`` / ``az_guard_f`` unless the
+          vertical column step is active and they are set (the registry is
+          imported only when ``config.modules`` is non-empty); a set
+          ``az_dt_sub_max`` also in any 3-D run with the ``A_z`` kick, whose
+          sub-steps it gives;
+          ``data.ts_convention`` only as ``teos10`` with a module that reads it;
         - ``resolved``: ``dt``, ``integrator``, ``temporal_interp``, the
           diffusion composition, the time averaging, ``uv_interp``,
           ``w_interp``, ``sample_interp``, ``temporal_reconstruction``, the
           rotation angles, the grid-hash cell, ``exact_nearest``,
-          ``track_failure_reason`` and the kelp version;
+          ``track_failure_reason`` (the effective value,
+          :func:`effective_track_failure_reason`) and the kelp version;
         - ``data_stat``: :func:`path_fingerprint` of the mesh path and of
-          every set ``data.ncinput*`` path.
+          every set ``data.ncinput*`` path, and ``aux_streams.<name>``, the
+          fingerprint of every path of each configured auxiliary stream.
+
+        ``run.data.aux_streams`` (present when set) holds
+        ``AuxStreamConfig.canonical()`` of each stream.
     """
     from . import __version__
 
@@ -214,7 +238,36 @@ def run_sections(config, mesh=None, *, temporal_interp: Optional[bool] = None,
             if d.get(key) is None:
                 d.pop(key, None)
         run[name] = d
-    num, mode_cfg, mesh_cfg = config.numerics, config.mode, config.mesh
+    # the auxiliary streams in their canonical form (asdict would give the
+    # variables as a list of dicts)
+    streams = getattr(config.data, "aux_streams", None)
+    if streams is not None and "aux_streams" in run["data"]:
+        run["data"]["aux_streams"] = {name: spec.canonical() for name, spec in streams.items()}
+    # The keys of the vertical column step: only while it is active, and then
+    # only the set ones; a run without modules never loads the registry.
+    diffusion = run.get("numerics", {}).get("diffusion")
+    if isinstance(diffusion, dict):
+        active = False
+        if getattr(config, "modules", None):
+            from .engine.registry import column_active_config
+            active = column_active_config(config)
+        from .core.config import az_kick_runs
+        acts = {key: active for key in _COLUMN_DIFFUSION_KEYS}
+        # the sub-steps of the kick also without the column step (az_guard_f
+        # is then the factor of a warning only)
+        if config.mode.Fdrift3D and az_kick_runs(config.numerics.diffusion):
+            acts["az_dt_sub_max"] = True
+        for key, acting in acts.items():
+            if not acting or diffusion.get(key) is None:
+                diffusion.pop(key, None)
+    # The meaning of temperature and salinity: only as teos10, and only when a
+    # module's physics reads it.
+    if (getattr(config, "modules", None)
+            and getattr(config.data, "ts_convention", "eos80") == "teos10"):
+        from .engine.registry import reads_ts_convention_config
+        if reads_ts_convention_config(config):
+            run["data"]["ts_convention"] = "teos10"
+    num, mesh_cfg = config.numerics, config.mesh
     out: Dict[str, dict] = {"run": run}
     if mesh is not None:
         angles = getattr(mesh, "rotation_angles", None)
@@ -232,7 +285,7 @@ def run_sections(config, mesh=None, *, temporal_interp: Optional[bool] = None,
             "rotation_angles": None if angles is None else [float(a) for a in angles],
             "grid_hash_cell": None if cell is None else float(cell),
             "exact_nearest": bool(getattr(mesh_cfg, "exact_nearest", False)),
-            "track_failure_reason": bool(getattr(mode_cfg, "track_failure_reason", False)),
+            "track_failure_reason": effective_track_failure_reason(config),
             "kelp_version": __version__,
         }
     data_stat = {"mesh.meshpath": path_fingerprint(getattr(mesh_cfg, "meshpath", "") or "")}
@@ -240,6 +293,8 @@ def run_sections(config, mesh=None, *, temporal_interp: Optional[bool] = None,
         value = getattr(config.data, key, "")
         if value:
             data_stat[f"data.{key}"] = path_fingerprint(value)
+    for name, spec in (streams or {}).items():   # only the configured streams
+        data_stat[f"aux_streams.{name}"] = path_fingerprint(list(spec.path))
     out["data_stat"] = data_stat
     return out
 
@@ -314,6 +369,37 @@ def outputs_section(config, *, output_path: Optional[str], particle_offset: int,
 _KEEP = object()
 
 
+def modules_section(config) -> Optional[Dict[str, Any]]:
+    """The ``modules`` section of the run record and the statistics compatibility record, or None
+    when the run has no module (``config.modules`` empty or missing): the registry is imported only then.
+
+    ``{name: {"config": <canonical config>, "id": <module id>, "version": <version>}}``
+    (``kelp.engine.registry.ResolvedModules.record``).
+    """
+    raw = getattr(config, "modules", None)
+    if not raw:
+        return None
+    from .engine.registry import resolve_config
+    return resolve_config(config).record
+
+
+_RESOLVE = object()
+
+
+def effective_track_failure_reason(config, run_modules=_RESOLVE) -> bool:
+    """mode.track_failure_reason, or True when the run's modules need reasons (ResolvedModules.needs_reasons).
+    run_modules: the run's ResolvedModules or None; omitted: resolved from config, the registry imported only
+    when config.modules is non-empty."""
+    if bool(getattr(config.mode, "track_failure_reason", False)):
+        return True
+    if run_modules is _RESOLVE:
+        if not getattr(config, "modules", None):
+            return False
+        from .engine.registry import resolve_config
+        run_modules = resolve_config(config)
+    return bool(run_modules is not None and run_modules.needs_reasons)
+
+
 def run_record(config, mesh, *, temporal_interp: Optional[bool] = None,
                composition: Optional[str] = None, time_averaging: Optional[str] = None,
                selection: Mapping[str, object], outputs: Mapping[str, object],
@@ -325,7 +411,8 @@ def run_record(config, mesh, *, temporal_interp: Optional[bool] = None,
     :func:`run_sections` with :data:`RUN_RECORD_SKIP` and
     :data:`RUN_RECORD_DROP_IF_NONE` (``data_stat`` also fingerprints
     ``data.inicloud``, the seed file), ``selection`` and ``outputs``
-    (:func:`outputs_section`) as given.
+    (:func:`outputs_section`) as given, and ``modules``
+    (:func:`modules_section`) only when the run configures a module.
 
     Parameters
     ----------
@@ -359,10 +446,14 @@ def run_record(config, mesh, *, temporal_interp: Optional[bool] = None,
         sections["data_stat"]["data.inicloud"] = path_fingerprint(inicloud)
     sections["selection"] = dict(selection)
     sections["outputs"] = dict(outputs)
+    mods = modules_section(config)
+    if mods is not None:
+        sections["modules"] = mods
     return _canonical_json(sections)
 
 
-def _first_diff(a: Any, b: Any, path: str) -> Optional[Tuple[str, Any, Any]]:
+def _first_diff(a: Any, b: Any, path: str, *, exact: bool = False
+                ) -> Optional[Tuple[str, Any, Any]]:
     if isinstance(a, dict) and isinstance(b, dict):
         for key in sorted(set(a) | set(b)):
             sub = f"{path}.{key}" if path else str(key)
@@ -370,9 +461,14 @@ def _first_diff(a: Any, b: Any, path: str) -> Optional[Tuple[str, Any, Any]]:
                 return sub, ABSENT, b[key]
             if key not in b:
                 return sub, a[key], ABSENT
-            found = _first_diff(a[key], b[key], sub)
+            found = _first_diff(a[key], b[key], sub, exact=exact)
             if found is not None:
                 return found
+        return None
+    if exact:
+        # a module's settings: as the record's text (1 and 1.0, true and 1 differ, also in a list)
+        if _canonical_json(a) != _canonical_json(b):
+            return path, a, b
         return None
     if a != b or isinstance(a, bool) != isinstance(b, bool):
         return path, a, b
@@ -398,6 +494,10 @@ def first_difference(a_text: str, b_text: str, *, sections: Optional[Sequence[st
         ``(dotted path, value in a, value in b)`` of the first difference
         (sections in the order above, keys within a section sorted) (a list counts as one value; a key present on one
         side only gives :data:`ABSENT` on the other); ``None`` when equal.
+        A value under ``modules`` is compared as canonical JSON text (``1`` and
+        ``1.0``, ``true`` and ``1`` differ, also inside a list), as the record
+        itself is; the other sections compare values by Python equality, a
+        bool never equal to a number.
     """
     a, b = json.loads(a_text), json.loads(b_text)
     names = list(sections) if sections is not None else (
@@ -407,7 +507,8 @@ def first_difference(a_text: str, b_text: str, *, sections: Optional[Sequence[st
         if name not in a and name not in b:
             continue
         found = _first_diff({name: a[name]} if name in a else {},
-                            {name: b[name]} if name in b else {}, "")
+                            {name: b[name]} if name in b else {}, "",
+                            exact=name == "modules")
         if found is not None:
             return found
     return None

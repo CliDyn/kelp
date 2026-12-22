@@ -131,6 +131,9 @@ class Mesh:
 
     # Internal: populated by build_boundary_info() — coastal element flags
     _elem_is_coastal: Optional[np.ndarray] = field(default=None, repr=False)
+    # ... and of the elements with at least one node on a boundary edge (the
+    # coastal elements and those that touch the coast with a corner only)
+    _elem_touches_coast: Optional[np.ndarray] = field(default=None, repr=False)
 
     # Internal: populated by build_elem_neighbors() — element adjacency
     # across shared edges, (E, max_verts) int32, -1 = boundary/unused slot.
@@ -163,6 +166,13 @@ class Mesh:
     # not see the other's rebuilds.  Never filled by a reader.
     _uv_depth_points: Optional[dict] = field(default=None, repr=False,
                                              compare=False)
+
+    # Internal: populated lazily by numerics.sampling._bed_columns() — where
+    # each node's column of module scalars ends, with the sigma, depth and
+    # metadata["node_last_layer"] it was built from (checked by identity).
+    # Replaced, never mutated in place.  Never filled by a reader.
+    _bed_columns: Optional[tuple] = field(default=None, repr=False,
+                                          compare=False)
 
     @property
     def n_nodes(self) -> int:
@@ -2770,6 +2780,9 @@ def build_boundary_info(mesh: Mesh) -> None:
     building each element's edge ring over its COMPACTED valid vertices —
     the closing edge (last valid -> first valid) is always emitted.
     Island holes produce interior boundary loops — same machinery.
+    Also flags the elements that touch the boundary with a node
+    (``_elem_touches_coast``: the coastal elements and the ones between them
+    that have only a corner on it).
     Cached on the mesh; idempotent.  Deliberately NOT @njit: the
     tuple-append loop + np.unique(return_inverse) aren't numba-friendly
     and this runs once at startup (~3.7 s for 1M elements).
@@ -2777,14 +2790,15 @@ def build_boundary_info(mesh: Mesh) -> None:
     Parameters
     ----------
     mesh : Mesh
-        Mesh whose ``_elem_is_coastal`` flag array is populated in place.
-        No-op if it is already set.
+        Mesh whose ``_elem_is_coastal`` and ``_elem_touches_coast`` flag
+        arrays are populated in place.  No-op if they are already set.
     """
-    if mesh._elem_is_coastal is not None:
+    if mesh._elem_is_coastal is not None and mesh._elem_touches_coast is not None:
         return
     E = mesh.n_elements
     if E == 0:
         mesh._elem_is_coastal = np.zeros(0, dtype=np.bool_)
+        mesh._elem_touches_coast = np.zeros(0, dtype=np.bool_)
         return
     rows = []      # (min_node, max_node, elem_id) per edge
     for e in range(E):
@@ -2811,14 +2825,19 @@ def build_boundary_info(mesh: Mesh) -> None:
             seen.add(ek)
             rows.append((ek[0], ek[1], e))
     coastal = np.zeros(E, dtype=np.bool_)
+    on_edge = np.zeros(mesh.n_nodes, dtype=np.bool_)     # nodes of a boundary edge
     if rows:
         arr = np.asarray(rows, dtype=np.int64)
         # radix n_nodes+1 > max node id => (a, b) packs collision-free
         # into int64 (11.5M-node global mesh: max key ~1.3e14 << 2**63)
         key = arr[:, 0] * np.int64(mesh.n_nodes + 1) + arr[:, 1]
         _, inv, cnt = np.unique(key, return_inverse=True, return_counts=True)
-        coastal[arr[cnt[inv] == 1, 2]] = True
+        single = arr[cnt[inv] == 1]
+        coastal[single[:, 2]] = True
+        on_edge[single[:, :2].ravel()] = True
+    nodes = np.asarray(mesh.elem_nodes)
     mesh._elem_is_coastal = coastal
+    mesh._elem_touches_coast = np.any((nodes >= 0) & on_edge[np.maximum(nodes, 0)], axis=1)
 
 
 def build_elem_neighbors(mesh: Mesh) -> np.ndarray:

@@ -257,10 +257,11 @@ def _exits(tr):
 
 
 @pytest.mark.parametrize("vx,vy", [(1, 0), (-1, 0), (0, 1), (0, -1)], ids=["E", "W", "N", "S"])
-def test_box_edges_are_open(tmp_path, vx, vy):
+def test_box_edges_are_open(tmp_path, vx, vy, capsys):
     """A raster edge is open where water reaches it: the face flux of the edge is
     read from the raster and the particle leaves (a stage or the end point
-    outside the mesh).  No flag, no config key."""
+    outside the mesh).  No flag, no config key.  The run ends without the note on
+    the coast (no flow crosses one on this grid, and beaching is refused)."""
     from kelp.tracking import run_tracking
     from kelp.writers import load_trajectories
     ny = nx = 10
@@ -275,6 +276,8 @@ def test_box_edges_are_open(tmp_path, vx, vy):
                                     track_failure_reason=True))
     run_tracking(cfg)
     _exits(load_trajectories(str(out)))
+    log = capsys.readouterr().out
+    assert "Particles at end:  alive 0, outside" in log and "reached the coast" not in log
 
 
 def test_fold_slab_south_edge_is_open(tmp_path):

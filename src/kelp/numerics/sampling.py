@@ -27,7 +27,8 @@ so the module is importable without Numba (tests run either way).
 """
 from __future__ import annotations
 
-from typing import Sequence
+import copy
+from typing import NamedTuple, Sequence
 
 import numpy as np
 
@@ -1223,6 +1224,20 @@ def _find_bary_stencil(
     return 0
 
 
+@njit(cache=True)
+def _deep_bracket(z_mids: np.ndarray, d_nd: float, held: np.ndarray, node: int
+                  ) -> tuple[int, float]:
+    """The bracket of a node evaluated at its limit depth ``d_nd``.
+
+    With ``held`` (one layer per node, :func:`_bed_columns`) and
+    ``held[node] >= 0``: that layer alone, no weight on another one.  Else
+    :func:`_mid_z_bracket` at ``d_nd`` (``held`` empty: the sampled scalars).
+    """
+    if held.shape[0] > 0 and held[node] >= 0:
+        return int(held[node]), -1.0
+    return _mid_z_bracket(z_mids, d_nd)
+
+
 @njit(parallel=True, cache=True)
 def _loop_sample_mid_3d_bracketed(
     fields_a,
@@ -1244,8 +1259,12 @@ def _loop_sample_mid_3d_bracketed(
     node_to_elems_count: np.ndarray,
     out: np.ndarray,
     n_threads: int,
+    held: np.ndarray,
 ) -> None:
-    """Fused parallel 3-D z-level mid-layer bracketed sampler over ``idx``."""
+    """Fused parallel 3-D z-level mid-layer bracketed sampler over ``idx``.
+
+    ``held`` (int32) is empty, or one layer per node (:func:`_bed_columns`).
+    """
     SLM = 111120.0
     DEG2R = 0.017453292519943295
     S = len(fields_a)
@@ -1262,8 +1281,10 @@ def _loop_sample_mid_3d_bracketed(
                 continue
             z_p = zs[i]
             d_nd = node_depths[nn]
-            z_eval = z_p if z_p < d_nd else d_nd
-            kj, wj = _mid_z_bracket(z_mids, z_eval)
+            if z_p < d_nd:
+                kj, wj = _mid_z_bracket(z_mids, z_p)
+            else:
+                kj, wj = _deep_bracket(z_mids, d_nd, held, nn)
             for s in range(S):
                 fa = fields_a[s]
                 if kj < 0:
@@ -1334,7 +1355,7 @@ def _loop_sample_mid_3d_bracketed(
                     kl[j] = kp
                     wl[j] = wp
                 else:
-                    kl[j], wl[j] = _mid_z_bracket(z_mids, d_nd)
+                    kl[j], wl[j] = _deep_bracket(z_mids, d_nd, held, nd)
 
             mat_ok = False
             b11 = 0.0; b12 = 0.0; b13 = 0.0; inv = 0.0
@@ -1479,7 +1500,7 @@ def _loop_sample_mid_3d_bracketed(
                     bk[t] = kp
                     bwl[t] = wp
                 else:
-                    bk[t], bwl[t] = _mid_z_bracket(z_mids, d_nd)
+                    bk[t], bwl[t] = _deep_bracket(z_mids, d_nd, held, nd)
 
             for s in range(S):
                 fa = fields_a[s]
@@ -1604,8 +1625,10 @@ def _loop_sample_mid_3d_bracketed(
         if coinc_j >= 0:
             nd = buf[coinc_j]
             d_nd = node_depths[nd]
-            z_eval = z_p if z_p < d_nd else d_nd
-            kc, wc = _mid_z_bracket(z_mids, z_eval)
+            if z_p < d_nd:
+                kc, wc = _mid_z_bracket(z_mids, z_p)
+            else:
+                kc, wc = _deep_bracket(z_mids, d_nd, held, nd)
             for s in range(S):
                 fa = fields_a[s]
                 ra = 0.0 if kc < 0 else (fa[kc, nd] if wc < 0.0 else (1.0 - wc) * fa[kc, nd] + wc * fa[kc + 1, nd])
@@ -1628,7 +1651,7 @@ def _loop_sample_mid_3d_bracketed(
                 kl[j] = kp
                 wl[j] = wp
             else:
-                kl[j], wl[j] = _mid_z_bracket(z_mids, d_nd)
+                kl[j], wl[j] = _deep_bracket(z_mids, d_nd, held, nd)
 
         for s in range(S):
             fa = fields_a[s]
@@ -2286,6 +2309,71 @@ def sample_field(
     )
 
 
+class BedColumns(NamedTuple):
+    """Where the scalars of each node's column end (:func:`_bed_columns`)."""
+    layer_limit: np.ndarray      #: float64 (N,): a layer field is read above it as stored
+    held: np.ndarray             #: int32 (N,): the layer whose value holds from there on, -1 none
+    interface_limit: np.ndarray  #: float64 (N,): an interface field is read no deeper
+
+
+#: ``held`` of the scalars without the rule
+_NO_HELD = np.empty(0, dtype=np.int32)
+
+#: relative tolerance between a floor and a mid-depth of the level table (single-precision files)
+_FLOOR_RTOL = 1e-6
+
+
+def _bed_columns(mesh: Mesh) -> BedColumns | None:
+    """The last wet layer of every node, as the limits of the module scalars.
+
+    ``None`` where the rule has nothing to do: on a sigma mesh, without a layer,
+    and with ``mesh.metadata["scalars_filled_down"]`` (the reader continues
+    every 3-D scalar downward from its last value).
+
+    The last wet layer ``L`` of a node is ``mesh.metadata["node_last_layer"]``
+    (int ``(N,)``; the FESOM2 reader, from the levels in the mesh file), cut to
+    the levels in use.  Without it, ``L`` is the deepest layer whose mid-depth
+    lies above the floor ``mesh.depth``: a floor on an interface ends the layer
+    above it, and FESOM2 places a partial-cell floor between the mid-depth of
+    the last wet layer and the mid-depth of the layer below, which stays dry.
+    A floor on a mid-depth itself takes the layer above; the first layer is
+    always wet.
+
+    ``layer_limit = min(depth, mid[L])``; ``held = L`` where the floor is at
+    or below ``mid[L]``, else -1 (the column ends at the floor, between two
+    wet mid-depths).  ``interface_limit`` is the floor or, if shallower, the
+    lower interface of ``L``, one bit above it so that the interface below
+    has no weight.
+
+    Built once per mesh and level table (``mesh._bed_columns``).
+    """
+    metadata = mesh.metadata or {}
+    if (mesh.vertical_coord == "sigma" or mesh.sigma.size < 2
+            or metadata.get("scalars_filled_down")):
+        return None
+    declared = metadata.get("node_last_layer")
+    key = (mesh.sigma, mesh.depth, declared)
+    cached = mesh._bed_columns
+    if cached is not None and all(a is b for a, b in zip(cached[0], key)):
+        return cached[1]
+    z = np.asarray(mesh.z_levels, dtype=np.float64)
+    mids = 0.5 * (z[:-1] + z[1:])
+    depth = np.asarray(mesh.depth, dtype=np.float64)
+    if declared is None:
+        last = np.searchsorted(mids * (1.0 + _FLOOR_RTOL), depth, side="left") - 1
+    else:
+        last = np.asarray(declared, dtype=np.int64)
+    last = np.clip(last, 0, mids.size - 1)
+    mid = mids[last]
+    held = np.where(depth >= mid * (1.0 - _FLOOR_RTOL), last, -1).astype(np.int32)
+    lower = z[last + 1]
+    lower = np.where(last + 1 < z.size - 1, np.nextafter(lower, -np.inf), lower)
+    columns = BedColumns(layer_limit=np.minimum(depth, mid), held=held,
+                         interface_limit=np.minimum(depth, lower))
+    mesh._bed_columns = (key, columns)
+    return columns
+
+
 def sample_scalars_bracketed_compact(
     fields_a: Sequence[np.ndarray],
     fields_b: Sequence[np.ndarray] | None,
@@ -2302,6 +2390,7 @@ def sample_scalars_bracketed_compact(
     method: str = "leastsq",
     Dmin: float = 0.5,
     alpha_snap: float = 1e-12,
+    hold_bed: bool = False,
 ) -> list[np.ndarray]:
     """Sample one or more node-based scalars across a time bracket on ``indices``.
 
@@ -2342,6 +2431,14 @@ def sample_scalars_bracketed_compact(
         Minimum sigma column thickness (m).
     alpha_snap : float
         Threshold around ``0`` and ``1`` that selects a single snapshot.
+    hold_bed : bool
+        The rule of the scalars a module reads: below the mid-depth of a
+        node's last wet layer the value of that layer holds, and nothing
+        stored below the bed enters (:func:`_bed_columns`; an interface field
+        ends at the lower interface of that layer).  Changes nothing on sigma
+        meshes, whose layers end at the bed, and on meshes whose reader fills
+        its scalars downward.  False (sampled scalars, statistics): a layer
+        field is interpolated down to the node's floor.
 
     Returns
     -------
@@ -2457,6 +2554,7 @@ def sample_scalars_bracketed_compact(
     method_code = _METHOD_CODES[method]
     is_sigma = mesh.vertical_coord == "sigma"
     K = mesh.sigma.size if (need_z and not is_sigma) else 0
+    bed = _bed_columns(mesh) if (hold_bed and need_z) else None
 
     grp_2d: list[int] = []
     grp_mid3d: list[int] = []
@@ -2500,10 +2598,10 @@ def sample_scalars_bracketed_compact(
             fa_t, fb_t, alpha_f, use_two,
             z_mids, zs_eval, lons_eval, lats_eval, nn_eval, idx_eval,
             method_code,
-            mesh.depth,
+            mesh.depth if bed is None else bed.layer_limit,
             mesh.nodes_lon, mesh.nodes_lat,
             mesh.elem_nodes, mesh.node_to_elems, mesh.node_to_elems_count,
-            out_3d, n_threads,
+            out_3d, n_threads, _NO_HELD if bed is None else bed.held,
         )
         for pos, k in enumerate(grp_mid3d):
             results[k] = out_3d[pos]
@@ -2516,15 +2614,25 @@ def sample_scalars_bracketed_compact(
         nn_sub = nn_eval[idx_eval]
         alive_sub = np.ones(M, dtype=np.bool_)
         beta = 1.0 - alpha_f
+        column = mesh
+        if bed is not None:
+            # interface fields (K, N): every column ends at bed.interface_limit
+            # (the "nearest" method reads no node depths, so its depth is cut here)
+            column = copy.copy(mesh)
+            column.depth = bed.interface_limit
+            if method == "nearest":
+                has_node = nn_sub >= 0
+                z_sub[has_node] = np.minimum(z_sub[has_node],
+                                             bed.interface_limit[nn_sub[has_node]])
         for k in grp_other:
             xa = sample_field(
-                arr_a[k], mesh, lo_sub, la_sub, zs=z_sub,
+                arr_a[k], column, lo_sub, la_sub, zs=z_sub,
                 nearest=nn_sub, alive=alive_sub, eta=eff_eta_a,
                 method=method, Dmin=Dmin,
             )
             if use_two:
                 xb = sample_field(
-                    arr_b[k], mesh, lo_sub, la_sub, zs=z_sub,
+                    arr_b[k], column, lo_sub, la_sub, zs=z_sub,
                     nearest=nn_sub, alive=alive_sub, eta=eff_eta_b,
                     method=method, Dmin=Dmin,
                 )

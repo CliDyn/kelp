@@ -31,8 +31,8 @@ Coordinate frame / rotation & core/rotation.py, readers/fesom2.py, readers/healp
 Time integration & numerics/integrators.py & \cref{ch:integration} \\
 Fused kernels & numerics/integrators.py, numerics/interpolate.py & \cref{ch:fused} \\
 Temporal reconstruction & numerics/temporal\_reconstruct.py, core/io.py & \cref{ch:temporal} \\
-Stochastic diffusion & numerics/diffusion.py & \cref{ch:diffusion} \\
-Particle state \& lifecycle & core/particles.py, core/release.py & \cref{ch:lifecycle} \\
+Stochastic diffusion & numerics/diffusion.py, numerics/az\_substeps.py, numerics/rng.py & \cref{ch:diffusion} \\
+Particle state, properties \& lifecycle & core/particles.py, core/properties.py, core/release.py & \cref{ch:lifecycle,sec:mod-output} \\
 Seeding helpers & core/particles\_gen.py & \cref{ch:lifecycle} \\
 Beaching & numerics/beaching.py, tracking.py & \cref{sec:life-beach} \\
 Periodic windows & tracking.py & \cref{sec:life-periodic} \\
@@ -53,6 +53,15 @@ Region extraction & utils/extract\_fesom\_region.py, utils/extract\_healpix\_reg
 Configuration & core/config.py & \cref{app:config} \\
 Spherical metric / constants & core/geometry.py & \cref{sec:int-metric} \\
 Agent skills & .claude/skills/ & \cref{ch:skills} \\
+Physics-module public API & api/ (ids.py, specs.py, preflight.py, module.py, ops.py, seawater.py) & \cref{sec:mod-layer,sec:col-seawater} \\
+Module registry, resources, capabilities \& status resolver & engine/ (status.py, registry.py, resources.py, capabilities.py) & \cref{sec:mod-layer,sec:mod-statuses} \\
+Module preflight, solar time, primary cadence \& column step & engine/ (preflight.py, solar\_time.py, primary\_cadence.py, column.py) & \cref{sec:mod-column,sec:col-bf-forcing} \\
+Auxiliary forcing streams, units \& sampling & readers/ (streams.py, cf\_latlon.py, fesom2.py, healpix.py), engine/ (streams.py, units.py), numerics/stream\_sampling.py & \cref{sec:surf-streams} \\
+Generic RK driver \& horizontal velocity terms & backends/numba/rk\_driver.py, engine/velocity\_terms.py, numerics/integrators.py & \cref{sec:surf-rkdriver} \\
+Sea-ice masked advection, preflight \& velocity lock & numerics/ice\_drift.py, engine/primary\_ice.py, modules/sea\_ice.py & \cref{ch:seaice} \\
+Dynamic statistics weights & statistics/ (weights.py, weights\_kernel.py, config.py) & \cref{sec:col-bgc-weights,sec:oil-stats-weights} \\
+Compiled module drivers \& fingerprinting & backends/numba/ (ops\_numba.py, fingerprint.py, driver\_gen.py, hook\_drivers.py) & \cref{sec:mod-drivers} \\
+Built-in physics modules & modules/ (buoyancy.py, dvm.py, sea\_ice.py, windage.py, stokes.py, oil.py, oil\_record.py, bgc\_traits.py, biofouling.py, regulated\_sinking.py) & \cref{ch:modules,ch:seaice,ch:surface,ch:column,ch:oil} \\
 \bottomrule
 \end{longtable}
 
@@ -125,9 +134,9 @@ ParticleGroups, read\_group\_values, groups\_meta, load\_groups, trajectory\_key
 item-type registration hub & statistics/item\_types.py & \cref{sec:stats-store} \\
 ParticleWeights, resolve\_weights, record\_section, merged\_record & statistics/weights.py & \cref{sec:stats-weights,sec:stats-merge} \\
 ParticlePairs, resolve\_pairs, check\_members & statistics/pairs.py & \cref{sec:stats-pairs} \\
-PairSeparation & statistics/pair\_separation.py & \cref{sec:stats-pairs} \\
+PairSeparation & statistics/pair\_\allowbreak separation.py & \cref{sec:stats-pairs} \\
 FaceEvents, end\_cells, find\_face\_crossings & statistics/face\_walk.py & \cref{sec:stats-faces} \\
-LonLatFaces, FaceTransports, FACE\_SIGN\_CONVENTION & statistics/face\_transports.py & \cref{sec:stats-faces} \\
+LonLatFaces, FaceTransports, FACE\_SIGN\_CONVENTION & statistics/face\_\allowbreak transports.py & \cref{sec:stats-faces} \\
 FlowSampler, sample\_velocity & statistics/velocity.py & \cref{sec:stats-seeding} \\
 n\_split, seeds\_by\_transport, write\_seed\_file & statistics/seeding.py, utils/seed\_by\_transport.py & \cref{sec:stats-seeding} \\
 read\_seed\_weights & core/release.py & \cref{sec:stats-weights} \\
@@ -142,6 +151,64 @@ fsle, relative\_dispersion, exit\_times, face\_divergence, barotropic\_streamfun
 \_build\_run\_statistics, \_statistics\_checkpoint, \_statistics\_bracket & tracking.py & \cref{sec:stats-sampler,sec:stats-memory,sec:stats-restart} \\
 \_record\_clock\_origin & tracking.py & \cref{sec:stats-clock} \\
 write\_restart\_file (statistics payload), load\_restart & writers.py & \cref{sec:stats-restart} \\
+\bottomrule
+\end{longtable}
+
+\noindent Physics modules span four packages with strict one-way import boundaries --- \code{api/},
+\code{engine/}, \code{backends/numba/} and \code{modules/} --- together with \code{core/properties.py};
+\cref{tab:codemap-modules} lists their principal symbols.
+
+\begin{longtable}{@{}>{\ttfamily\footnotesize\raggedright\arraybackslash}p{0.42\linewidth} >{\ttfamily\footnotesize\raggedright\arraybackslash}p{0.29\linewidth} >{\footnotesize\raggedright\arraybackslash}p{0.22\linewidth}@{}}
+\caption{Principal symbols of the physics-module layer, compiled drivers and built-in modules.}\label{tab:codemap-modules}\\
+\toprule
+\normalfont Symbol & \normalfont File & \normalfont Manual \\
+\midrule \endfirsthead
+\toprule
+\normalfont Symbol & \normalfont File & \normalfont Manual \\
+\midrule \endhead
+PropertySpec, Extras, WET\_STREAK, INT64\_EXACT, NC\_FILL, check\_property\_specs, written\_properties, trajectory\_properties, build\_extras, restart\_variable & core/properties.py & \cref{sec:mod-layer,sec:mod-output} \\
+MOBILE\_STATUSES, COLUMN\_STATUSES, COASTAL\_STATUSES, IMMOBILE\_STATUSES, TERMINAL\_STATUSES, in\_set, StatusReason & core/particles.py & \cref{sec:life-status,sec:mod-statuses} \\
+AuxStreamConfig, parse\_aux\_streams, refuse\_unread\_streams & core/config.py & \cref{sec:surf-stream-cfg} \\
+comp\_code, comp\_code\_py, MODULE\_ID\_MIN & numerics/rng.py & \cref{sec:diff-rng,sec:mod-layer} \\
+BUILTIN\_MODULE\_IDS & api/ids.py & \cref{sec:mod-layer} \\
+KNOWN\_HOOKS, HOOK\_INPUTS, FIELD\_ROLES, FieldRequirement, KernelSpec, BackwardPolicy, Resources, RunShape & api/specs.py & \cref{sec:mod-layer} \\
+Outcome, Boundaries, RunSubsteps, SubstepGuard, OuterGuard, Preflight, PreflightContext, StreamFieldInfo & api/preflight.py & \cref{sec:mod-layer,sec:mod-column} \\
+Module, Observer, REQUIRED\_ATTRIBUTES, REQUIRED\_METHODS & api/module.py & \cref{sec:mod-layer} \\
+MATH\_NAMES, RNG\_NAMES, KERNEL\_NAMES, select, fori\_loop, rint, rng\_uniform01, rng\_uniform\_pair, rng\_normal & api/ops.py & \cref{sec:mod-layer,sec:mod-drivers,sec:oil-quanta} \\
+pot\_enthalpy, specvol\_poly, ct\_from\_pt, theta\_from\_ct, mu\_water, mu\_seawater, state, ts\_valid, temp\_offset, excess\_density, w\_stokes, w\_cheng1997, w\_cheng2009, w\_zhiyao2008, w\_dietrich1982, w\_francalanci2021, w\_maggi2013, w\_waldschlager2019\_symmetric, w\_waldschlager2019\_original & api/seawater.py & \cref{sec:col-seawater,sec:col-buoyancy,sec:oil-seawater} \\
+DeclaredCodes, declared\_codes, NO\_CHANGE, RANK, IGNORE\_PROPOSALS, StatusProposal, resolve, resolve\_state & engine/status.py & \cref{sec:life-beach,sec:mod-statuses} \\
+register\_module, BUILTIN\_MODULES, DRIVEN\_HOOKS, OPTIONAL\_METHODS, IceSource, PrimaryField, column\_active, reads\_ts\_convention\_config, resolve\_modules, resolve\_config, resolve\_module\_paths, info\_lines, velocity\_terms\_line & engine/registry.py & \cref{sec:mod-layer,sec:surf-limits,sec:col-sw-conv} \\
+SINGLE\_WRITER, MULTI\_WRITER, check\_writers\_and\_reads, order\_modules, PAIR\_RULES, check\_pair\_rules & engine/resources.py & \cref{sec:mod-layer} \\
+RunFacts, run\_facts, ROWS, verdict, check\_capabilities, render\_markdown & engine/capabilities.py & \cref{sec:mod-layer} \\
+CALENDAR\_MAPPINGS, calendar\_mapping, days\_since\_j2000, calendar\_md & engine/solar\_time.py & \cref{sec:mod-column,sec:mod-dvm,sec:ice-pure-yearclass} \\
+ColumnPlan, build\_context, preflight\_modules, preflight\_realizations, primary\_units, primary\_depths, dz\_min, run\_folder\_of, check\_preflighted & engine/preflight.py & \cref{sec:mod-column,sec:mod-drivers} \\
+check\_primary\_cadence & engine/primary\_cadence.py & \cref{sec:col-bf-forcing,sec:col-rs-detail} \\
+calendar\_class, place\_stream, stream\_records, planned\_steps, stage\_times, records\_bound, check\_coverage, check\_mean\_stamps, check\_cadence, resolve\_streams, stream\_attributes & engine/streams.py & \cref{sec:surf-streams} \\
+UNIT\_CLASSES, ACCUMULATED\_SPELLINGS, check\_units & engine/units.py & \cref{sec:surf-stream-checks} \\
+ActiveSource, VelocityTerms, sample\_passive, stage\_terms, stage\_field\_lock & engine/velocity\_terms.py & \cref{sec:surf-rk-stages,sec:oil-drift} \\
+IceDecision, SourceAxis, source\_axis, cadence\_decision, bounds\_check, check\_discrete\_clock, units\_scan, decide\_units, stream\_units, speed\_warning, preflight\_ice, post\_eval, ice\_stream\_records, stream\_ice\_inputs & engine/primary\_ice.py & \cref{sec:ice-masked,sec:ice-preflight,sec:ice-two-state} \\
+InitStep, UpdateStep, LockStep, FieldLock, ColumnStep, PostStep, ResolveStep, build\_drivers, hand\_over\_kick, make\_add\_drivers, make\_steps, make\_post\_step, make\_resolve\_step & engine/column.py & \cref{sec:mod-hooks,sec:mod-column,sec:ice-two-state-lock} \\
+SourceVar, MeshGrid, LatLonGrid, stream\_paths, combine\_source\_variables; CfLatLonReader; check\_fesom\_frame & readers/ (streams.py, cf\_latlon.py, \_\_init\_\_.py) & \cref{sec:surf-stream-readers,sec:ice-frame-wet} \\
+latlon\_locate, sample\_latlon, sample\_latlon\_vector, sample\_latlon\_stage, sample\_latlon\_vector\_stage, rotate\_record\_vectors, sample\_primary, stage\_inputs, stage\_guard & numerics/stream\_\allowbreak sampling.py & \cref{sec:surf-stream-space,sec:surf-rk-stages} \\
+ice\_step\_2d, ice\_post\_eval, IceStreamRecords, LockTerms, lock\_stage, ice\_post\_eval\_stream, \_field\_alpha\_rule, \_field\_lock\_select & numerics/ice\_drift.py & \cref{sec:ice-masked,sec:ice-two-state-lock,sec:oil-drift} \\
+FUSED\_TWIN\_FAMILIES, REFUSED\_FAMILIES, \_fused\_choice, \_run\_generic, \_restore\_locked\_kick & numerics/integrators.py & \cref{sec:surf-rk-twins,sec:ice-two-state-lock} \\
+register\_physics\_modules, forget\_compiled\_physics, fingerprint\_roots, OVERLOADED, UNFUSED & backends/numba/\allowbreak ops\_numba.py & \cref{sec:mod-drivers} \\
+CodeWalk, walk, walk\_for\_driver, fingerprint\_from\_walk, fingerprint & backends/numba/\allowbreak fingerprint.py & \cref{sec:mod-drivers} \\
+bind\_kernel, render\_sum\_driver, resolve\_generated\_dir, generated\_dir, build, before\_compile, clean\_generated, SumDriver & backends/numba/\allowbreak driver\_gen.py & \cref{sec:mod-drivers} \\
+HookLayout, layout\_of, InitDriver, UpdateDriver, AddDriver, LockDriver, FieldLockDriver, ColumnDriver, PostDriver, ResolveDriver, INT64\_GUARD, int64\_refused, check\_int64\_flags & backends/numba/\allowbreak hook\_drivers.py & \cref{sec:mod-drivers,sec:mod-output} \\
+DEFAULT\_BLOCK, FAMILIES, generic\_step, \_ocean\_2d, \_ocean\_euler\_3d, \_ocean\_rk2\_3d, \_combine, \_final, \_run\_twin & backends/numba/\allowbreak rk\_driver.py & \cref{sec:surf-rkdriver} \\
+DynamicWeights, check\_start\_values, quantise\_dynamic, check\_velocity\_terms, check\_weights\_property & statistics/ (weights.py, weights\_kernel.py, config.py) & \cref{sec:col-bgc-weights,sec:oil-stats-weights,sec:surf-limits} \\
+Buoyancy, SettlingLaw, w\_term, reentrain, init\_w\_constant, init\_w\_column, init\_w\_uniform, init\_w\_normal, init\_w\_lognormal, settle\_* & modules/buoyancy.py & \cref{sec:mod-buoyancy,sec:col-buoyancy} \\
+DielMigration, sin\_solar\_elevation, band\_velocity, richards\_tau, isolume\_band, chl\_attenuation, w\_solar\_switch, w\_isolume, w\_isolume\_field, w\_isolume\_field\_chl, w\_isolume\_solar\_chl, w\_fixed\_band, dvm\_phase\_of & modules/dvm.py & \cref{sec:mod-dvm} \\
+SeaIce, sea\_ice\_post, sea\_ice\_lock, sea\_ice\_init\_state, sea\_ice\_pure\_book, \_two\_state\_rules & modules/sea\_ice.py & \cref{ch:seaice} \\
+Windage, init\_wind\_factor, windage\_2d\_absolute, windage\_2d\_relative, windage\_taper\_absolute, windage\_taper\_relative, windage\_surface\_only\_absolute, windage\_surface\_only\_relative & modules/windage.py & \cref{sec:surf-windage} \\
+Stokes, stokes\_phillips\_*, stokes\_exponential\_*, stokes\_monochromatic\_*, stokes\_surface\_*, stokes\_wind\_fraction, count\_missing & modules/stokes.py & \cref{sec:surf-stokes} \\
+Oil, oil\_init\_status, oil\_init\_q0, oil\_init\_mass, oil\_stage2\_*, oil\_wind\_drag, oil\_ice\_lock, oil\_w\_term, oil\_entrain, oil\_entrain\_ice, oil\_book\_* & modules/oil.py & \cref{ch:oil} \\
+OilRecord, UNIT\_FACTORS, read\_record, derive, record\_density\_fit, record\_kvis\_fit, record\_sigma\_ow, record\_y\_max, record\_f\_bull, record\_pct\_d & modules/oil\_record.py & \cref{sec:oil-records} \\
+BgcTraits, bgc\_draw\_m0, bgc\_decay\_plain, bgc\_decay\_q10, bgc\_decay\_field, bgc\_retire & modules/bgc\_traits.py & \cref{sec:col-bgc-traits} \\
+Biofouling, biofilm\_geometry, encounter\_kernel, loss\_rate, phi1, biofilm\_substep, bf\_w\_term & modules/biofouling.py & \cref{sec:col-biofouling} \\
+RegulatedSinking, rs\_relax, rs\_logistic, rs\_w\_term & modules/regulated\_\allowbreak sinking.py & \cref{sec:col-regulated} \\
+TrajectoryWriter.declare\_statuses, TrajectoryWriter.declare\_reasons, TrajectoryWriter.declare\_properties, TrajectoryWriter.declare\_summaries, TrajectoryWriter.write\_summaries & writers.py & \cref{sec:out-schema,sec:mod-output} \\
 \bottomrule
 \end{longtable}
 

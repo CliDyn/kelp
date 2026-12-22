@@ -235,7 +235,7 @@ a region extracted before the extraction tool kept them --- declares no bottoms,
 \code{ulevels} alone declares nothing. A mesh with \code{ulevels}${}>1$ anywhere is refused for the
 same option: ice-shelf cavities are not supported in the code yet and are planned. The region-extraction
 tool \code{utils/extract\_fesom\_region.py} writes \code{nlevels}, \code{ulevels} and
-\code{zbar\_e\_bottom} of the kept elements, and \code{nlevels\_nod2D} of the kept nodes, whenever the
+\code{zbar\_e\_bottom} of the kept elements, and \code{nlevels\_nod2D} and \code{ulevels\_nod2D} of the kept nodes, whenever the
 source has them, with the values and signs of the source; a subset written before it did so must be
 extracted again to use the option on element data.
 

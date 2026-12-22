@@ -307,11 +307,12 @@ element out of each vertex's area-weighted mean, and a vertex without a wet elem
 weights of the others renormalised as in \cref{eq:vert-uv-bary}.
 
 When every member is wet, the result is exactly the layer interpolator's arithmetic --- metric, summation
-order and singular guard --- applied to the depth-linear values $f_c(z)$; a fit that is singular with every
-member wet, such as a coastal ring, still fails the particle as in layer mode. Fallbacks apply only when
-at least one member is dry, and only in three situations. First, when the wet members cannot support the
+order and singular guard --- applied to the depth-linear values $f_c(z)$; a least-squares fit that is singular
+with every member wet, at a coast node with one or two elements, gives way to the containing element as in
+layer mode (\cref{sec:hvel-leastsq}), read at $z$. Three further rules apply when
+at least one member is dry. First, when the wet members cannot support the
 interpolator, the least-squares scheme (fewer than three wet elements, or a singular fit over them --- one
-or two wet elements in a narrow trench, where the fit would otherwise fail and freeze the particle) and
+or two wet elements in a narrow trench, where no plane can be fitted) and
 the edge least-squares scheme (a singular fit over the own element and its wet neighbours) take the
 area-weighted mean of the wet members, $\sum_e A_e f_e(z)/\sum_e A_e$, with the element areas of
 \cref{sec:hvel-quad}; the barycentric scheme, in either layout, takes the equal-weight mean of the
@@ -625,8 +626,23 @@ surface interface and the per-node sea floor of the nearest node --- and neither
 minimum-thickness parameter enters. On a sigma mesh the depth is clamped into
 $[\,0,\ \max(H_p-z_{0b},\,0)\,]$, with $H_p$ the end-of-step column at the particle and $z_{0b}$ (default
 \SI{0.1}{\metre}) holding the particle a fixed distance above the bed. The clamp is applied at every
-step, so a particle that reaches the floor is not removed but tracks along it, in contrast to a particle
-that leaves the horizontal domain, which is flagged and removed (\cref{ch:lifecycle}).
+step, so in a passive run a particle that reaches the floor is not removed but tracks along it, in contrast to
+a particle that leaves the horizontal domain, which is flagged and removed (\cref{ch:lifecycle}).
+
+\paragraph{Vertical motion from physics modules.} When a three-dimensional run configures physics modules that
+write a vertical velocity or a vertical boundary outcome (\code{velocity.vertical}, \code{boundary.surface} or
+\code{boundary.bottom}, such as the built-in \code{buoyancy} and \code{dvm} modules), an additional
+\emph{vertical column step} runs immediately after the deterministic step and before the periodic fold
+(\cref{sec:mod-column}). Operating on every \code{ALIVE} particle within the same column bounds as the clamp
+above --- $[z_0, d_{\text{nn}}]$ on z-level meshes and $[0, \max(H_p - z_{0b}, 0)]$ from the end-of-step
+surface on sigma meshes --- the column step advances the depth through $N_{\mathrm{sub}}$ sub-steps of length
+$\dt_{\mathrm{sub}} = \dt_{\text{step}} / N_{\mathrm{sub}}$, combining the vertical $A_z$ diffusion kick (taken
+over from the integrator step function when active; \cref{sec:diff-vertical}) with the sum of all configured
+\code{vertical\_velocity} module terms (positive down) on top of the ocean vertical advection already applied
+by the integrator. Strict crossings of $z_{\text{top}}$ or $z_{\text{bot}}$ inside a sub-step apply the
+configured surface or bed outcome --- either clamping the particle \code{ALIVE} or proposing \code{SURFACED},
+\code{SETTLED} or \code{RETIRED} to the status resolver (\cref{sec:mod-statuses}) --- and on a sigma mesh a
+\code{SETTLED} particle tracks the moving end-of-step bed depth at every step.
 
 \codenote{The keys \conf{Dmin} ($D_{\min}$) and \conf{z0b\_min} ($z_{0b}$) are consumed only on sigma
 meshes; the z-level clamp uses neither (nor $\eta$). $z_{0b}$ is a geometric clamp offset, not a
@@ -636,4 +652,5 @@ rather than at $(1-\sigma_0)H$, so it coincides with the top interface only when
 \codeanchor{Depth clamping is \fn{clamp\_depth} (z-level, limits $[z_0,d_{\text{nn}}]$) and
 \fn{clamp\_depth\_sigma} (sigma, limits $[0,\max(H_p-z_{0b},0)]$) in the respective vertical modules,
 invoked by \fn{\_clamp\_z} (\srcfile{numerics/integrators.py}); the defaults
-$D_{\min}=\SI{0.5}{\metre}$, $z_{0b}=\SI{0.1}{\metre}$ are set in \srcfile{core/config.py}.}
+$D_{\min}=\SI{0.5}{\metre}$, $z_{0b}=\SI{0.1}{\metre}$ are set in \srcfile{core/config.py}. The vertical column
+step is \fn{ColumnStep} (\srcfile{engine/column.py}).}

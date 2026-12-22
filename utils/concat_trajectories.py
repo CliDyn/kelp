@@ -34,10 +34,14 @@ Safety rules (2026-08 review):
   NaN-backfilled, matching what the unsharded run records for dormant
   particles; any other set difference means the shard configs differed;
 - run-defining attrs (integrator, dt, uv_interp, time_dir, mesh_type,
-  start_time_idx, n_steps, diffusion_*/beaching_*) must agree across
-  shards — except ``diffusion_seed``/``beaching_seed`` under
+  start_time_idx, n_steps, diffusion_*/beaching_*, and of runs with
+  physics modules ``modules_record`` — each module's canonical settings —
+  with, when a module draws random numbers, ``modules_seeds`` and
+  ``modules_realization_id``) must agree across shards — except
+  ``diffusion_seed``/``beaching_seed``/``modules_seeds`` under
   ``independent_shards``, where shards drawing random numbers must instead
-  NOT share seeds over overlapping particle indices;
+  NOT share seeds over overlapping particle indices (one module seed shared
+  is enough to repeat that module's draws);
 - stores stamped ``n_pulses > 1`` are refused (per-shard seed-set
   replication reorders particles relative to the unsharded run) unless
   ``independent_shards`` (then merged shard-major, with a warning);
@@ -57,6 +61,17 @@ Safety rules (2026-08 review):
   (float32 and float64 records) are refused, naming the variable — never
   converted; the merged store keeps the shards' dtype (and their
   ``output_float32`` attribute);
+- an integer record variable (a module property of dtype int8, uint8,
+  int32 or int64 written per record) is joined along ``trajectory`` in its
+  own dtype with its fill value, its CF ``_FillValue`` attribute (Zarr) and
+  its ``flag_values`` / ``flag_meanings``; a shard whose dtype, fill value,
+  ``_FillValue`` or flags differ is refused, naming the variable and the
+  shard;
+- every ``(trajectory,)`` variable (``release_*`` and the per-trajectory
+  module properties of any dtype, ``PropertySpec(scope="trajectory")``) is
+  joined along ``trajectory`` in its own dtype, thinned shards included; its
+  dtype and attributes must be equal in every shard (refused naming the
+  variable and the shard);
 - every shard variable must have exactly ``(count, n_obs)`` /
   ``(count,)`` shape (a truncated store — e.g. a killed job — raises
   instead of being broadcast);
@@ -130,15 +145,23 @@ def _says_random(attrs):
 
 
 def _used_seeds(attrs):
-    """``[diffusion_seed, beaching_seed]`` with None for a feature that draws
-    no random numbers in this shard."""
+    """``[diffusion_seed, beaching_seed, modules_seeds]`` with None for a
+    feature that draws no random numbers in this shard; ``modules_seeds`` is
+    the frozenset of ``name:seed`` entries of :func:`_module_seeds`."""
     diff = (attrs.get("diffusion_seed")
             if int(attrs.get("diffusion_enabled", 0) or 0) else None)
     beach_random = (int(attrs.get("beaching_enabled", 0) or 0) and (
         "stochastic" in str(attrs.get("beaching_criteria", "")).split(",")
         or "stochastic" in str(attrs.get("beaching_resuspension", ""))))
     beach = attrs.get("beaching_seed") if beach_random else None
-    return [diff, beach]
+    return [diff, beach, _module_seeds(attrs)]
+
+
+def _module_seeds(attrs):
+    """The ``name:seed`` entries of ``modules_seeds`` (the modules that draw
+    random numbers and the seed each draws with), None without them."""
+    text = attrs.get("modules_seeds")
+    return frozenset(str(text).split()) if text else None
 
 
 def _seeds_known(attrs):
@@ -151,7 +174,8 @@ def _seeds_known(attrs):
         or "stochastic" in str(attrs.get("beaching_resuspension", ""))))
     if beach_random and "beaching_seed" not in attrs:
         return False
-    return ("diffusion_enabled" in attrs) or ("beaching_enabled" in attrs)
+    return (("diffusion_enabled" in attrs) or ("beaching_enabled" in attrs)
+            or "modules_seeds" in attrs)
 
 
 def _require_zarr_dir(p):
@@ -185,7 +209,7 @@ def _check_order(paths):
 
 #: run attributes allowed to differ between shards merged with
 #: ``independent_shards=True`` (each such shard draws its own noise)
-_SEED_ATTRS = ("diffusion_seed", "beaching_seed")
+_SEED_ATTRS = ("diffusion_seed", "beaching_seed", "modules_seeds")
 
 
 def concat_trajectories(shard_paths, out_path, *, force=False,
@@ -263,12 +287,38 @@ def concat_trajectories(shard_paths, out_path, *, force=False,
             dt = np.dtype(g[name].dtype)
             if name not in first_dtype:
                 first_dtype[name] = dt
+            elif dt != first_dtype[name] and (dt.kind in "iu"
+                                              or first_dtype[name].kind in "iu"):
+                raise ValueError(
+                    f"shard {p}: variable {name!r} is {dt.name}, the first "
+                    f"shard's {first_dtype[name].name} — shards must come from "
+                    "identical configurations")
             elif dt != first_dtype[name]:
                 raise ValueError(
                     f"shard {p}: variable {name} is {dt.name}, the first "
                     f"shard's {first_dtype[name].name} — the shards were "
                     "written with different numerics.output_float32; merge "
                     "shards of one configuration")
+
+    # integer record variables: one fill value and one set of flags
+    first_int = {}
+    for p, g in zip(shard_paths, groups):
+        for name in sorted(g.array_keys()):
+            if (name.startswith("restart_") or g[name].ndim != 2
+                    or np.dtype(g[name].dtype).kind not in "iu"
+                    or name in ("status", "failure_reason")):
+                continue
+            arr = g[name]
+            at = dict(arr.attrs)
+            key = (np.asarray(arr.fill_value).item(), at.get("_FillValue"),
+                   at.get("flag_values"), at.get("flag_meanings"))
+            if name not in first_int:
+                first_int[name] = key
+            elif key != first_int[name]:
+                raise ValueError(
+                    f"shard {p}: the fill value or the flags of variable "
+                    f"{name!r} differ from the first shard's — shards must "
+                    "come from identical configurations")
 
     attrs0 = dict(groups[0].attrs)
     for p, g in zip(shard_paths, groups):
@@ -289,7 +339,7 @@ def concat_trajectories(shard_paths, out_path, *, force=False,
             for k in _SEED_ATTRS:
                 ra.pop(k, None)
                 r0.pop(k, None)
-        for k in set(ra) | set(r0):
+        for k in sorted(set(ra) | set(r0)):
             if ra.get(k) != r0.get(k):
                 raise ValueError(
                     f"shard {p}: attr {k!r} = {ra.get(k)!r} differs from "
@@ -329,6 +379,30 @@ def concat_trajectories(shard_paths, out_path, *, force=False,
                 "variable a config will ever have, so a set difference "
                 "means the shard configs differed")
     names0 = union
+
+    # per-trajectory (trajectory,) variables (release_*, module summaries of
+    # any dtype): one dtype and one attribute set across the shards — the
+    # merged variable takes the first shard's attributes
+    for name in sorted(names0):
+        first = None
+        for p, g, names in zip(shard_paths, groups, per_names):
+            if name not in names or g[name].ndim != 1 or name == "time":
+                continue
+            a = g[name]
+            key = (np.dtype(a.dtype), dict(a.attrs))
+            if first is None:
+                first = key
+                continue
+            if key[0] != first[0]:
+                raise ValueError(
+                    f"shard {p}: variable {name!r} is {key[0].name}, the first "
+                    f"shard's {first[0].name} — shards must come from identical "
+                    "configurations")
+            if key[1] != first[1]:
+                raise ValueError(
+                    f"shard {p}: the attributes of variable {name!r} differ from "
+                    "the first shard's — shards must come from identical "
+                    "configurations")
 
     # the rows each shard holds, copied at the cumulative row counts
     counts = [int(g["lon"].shape[0]) for g in groups]
@@ -390,7 +464,11 @@ def concat_trajectories(shard_paths, out_path, *, force=False,
             else:
                 warnings.warn(msg + "; harmless here (the shards draw no random "
                               "numbers)", RuntimeWarning, stacklevel=2)
-    shard_seeds = [[g.attrs.get(k) for k in _SEED_ATTRS] for g in groups]
+    # modules_seeds listed only when a shard carries it (runs without
+    # modules keep the two-entry rows)
+    seed_keys = [k for k in _SEED_ATTRS if k != "modules_seeds"
+                 or any("modules_seeds" in g.attrs for g in groups)]
+    shard_seeds = [[g.attrs.get(k) for k in seed_keys] for g in groups]
     # the seeds that actually key random draws in each shard (a beaching seed
     # of a deterministic beaching setup keys nothing)
     used_seeds = [_used_seeds(dict(g.attrs)) for g in groups]
@@ -409,16 +487,22 @@ def concat_trajectories(shard_paths, out_path, *, force=False,
                 # each random feature has its own stream: ONE shared seed
                 # repeats that stream, whatever the other seed is
                 for name, sa, sb in zip(_SEED_ATTRS, used_seeds[a], used_seeds[b]):
-                    if sa is not None and sa == sb:
+                    if name == "modules_seeds":
+                        # one module drawing with one seed in both shards
+                        shared = " ".join(sorted((sa or frozenset())
+                                                 & (sb or frozenset()))) or None
+                    else:
+                        shared = sa if sa is not None and sa == sb else None
+                    if shared is not None:
                         raise ValueError(
                             f"shards {shard_paths[a]} and {shard_paths[b]} use the "
-                            f"same {name} {sa} for overlapping particle indices: "
+                            f"same {name} {shared} for overlapping particle indices: "
                             "their random draws repeat particle by particle — "
                             "give each independent shard its own seeds")
         if not all(known):
             warnings.warn(
                 "independent shards: some shard stores do not record their "
-                "seeds (diffusion_seed / beaching_seed), so distinct noise per "
+                "seeds (diffusion_seed / beaching_seed / modules_seeds), so distinct noise per "
                 "shard cannot be checked — make sure each shard had its own seed",
                 RuntimeWarning, stacklevel=2)
     n_total = int(sum(counts))

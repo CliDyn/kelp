@@ -1,0 +1,127 @@
+# =========================================================================
+# Example: 3-D oil spill with evaporation, breaking-wave entrainment,
+# buoyant droplet rise, Stokes drift, sea-ice drift ramp, and a daily
+# mass budget (statistics.weights on oil_mass) on a FESOM2 mesh.
+#
+# Fixed oil properties are used below so this file loads without an oil
+# record.  To use a real oil from the NOAA ADIOS Oil Database (check its
+# licence first), uncomment `record:` and remove rho_kgm3, mu_pas,
+# sigma_ow (and optionally pct_d, which the record provides from its
+# mass-fraction distillation cuts).
+#
+# Paths below are placeholders -- edit them for your machine.
+# Full reference: docs/oil.md, docs/surface_drift.md, docs/aux_streams.md,
+# docs/statistics.md (§6.2, §6.9), and docs/configuration.md (§8.7).
+# =========================================================================
+mode:
+  Fdrift2D: false
+  Fdrift3D: true
+  time_dir: 1.0
+  var_u: unod
+  var_v: vnod
+  var_w: w
+  var_eta: ssh
+  track_failure_reason: true
+
+numerics:
+  dt: 60.0                      # 0.3 of the time (220 s) in which waves of 2 m and a wind of 10 m/s mix
+                                # this oil into the water: about 5 % too much evaporation; 300 s gives 22 %
+                                # (docs/oil.md 2.3).  Stronger wind: a shorter step; the end of the run tells
+  integrator: rk2
+  uv_interp: barycentric        # required for node-layout unod/vnod
+  w_interp: barycentric         # engages the fused 3-D RK2 kernel
+  temporal_interp: true
+  temporal_reconstruction: linear
+  output_freq: 60               # hourly trajectory output
+  checkpoint_freq: 1440
+  beaching:
+    enabled: true
+    criteria: [coastal_element]
+    resuspension: never         # required with oil while beaching is enabled
+
+mesh:
+  type: fesom2
+  meshpath: path/to/fesom2_mesh/fesom.mesh.diag.nc
+  rotation: fesom2
+
+data:
+  ncinput: path/to/fesom2_output          # directory holding u, v, w, ssh, temp, salt
+  inicloud: path/to/spill_seeds.dat       # lon lat depth release_sec mass_kg (depth must be 0)
+  output_path: tracks_oil_3d.zarr
+  time_averaging: mean                    # end-stamped daily ocean means
+  # ts_convention: eos80                  # eos80 (default) | teos10
+  aux_streams:
+    atmos:                                # hourly 10-m wind on a regular lat-lon grid
+      reader: cf_latlon
+      path: path/to/forcing/wind_10m_2010_*.nc
+      variables:
+        u10: u10                          # eastward 10-m wind, m s-1
+        v10: v10                          # northward 10-m wind, m s-1
+      time_averaging: instant
+    waves:                                # hourly wave parameters on a regular lat-lon grid
+      reader: cf_latlon
+      path: path/to/forcing/waves_2010_*.nc
+      variables:
+        hs: swh                           # significant wave height, m
+        tp: pp1d                          # peak wave period, s (read by oil)
+        tm01: mp1                         # first-moment mean wave period, s (read by stokes)
+        ust0: ust                         # eastward surface Stokes drift, m s-1
+        vst0: vst                         # northward surface Stokes drift, m s-1
+      time_averaging: instant
+    ice:                                  # daily sea-ice fields on the run's FESOM2 mesh
+      reader: fesom2
+      path: path/to/fesom2_output
+      variables:
+        conc: a_ice                       # ice concentration (fraction or percent decided from values)
+        u: uice                           # ice velocity on the FESOM2 node mesh, m s-1
+        v: vice
+      time_averaging: mean
+
+time:
+  start_time_idx: 0
+  n_steps: 14400                          # 10 days at 60 s
+  on_exhausted: stop                      # cycle is refused in runs with auxiliary streams
+  num_runs: 1
+
+modules:
+  oil:
+    # record: path/to/oil_record.json     # replaces rho_kgm3, mu_pas, sigma_ow (and pct_d, y_max, f_bull)
+    rho_kgm3: 880                         # density, (600, 1100) kg m-3
+    mu_pas: 0.05                          # dynamic viscosity, > 0 Pa s
+    sigma_ow: 0.022                       # oil-water interfacial tension, (0.001, 0.1) N m-1
+    temp_var: temp                        # run's own ocean temperature (K or degC units required)
+    salt_var: salt                        # run's own ocean salinity
+    evaporation: fingas_log               # fingas_log | medslik | none
+    pct_d: 15.0                           # %, invented mass distilled at 180 degC
+    f_max: 0.6                            # maximum evaporable fraction in (0, 1] (required)
+    atmos_stream: atmos
+    waves_stream: waves                   # hs and period_kind (default tp) for entrainment
+    # period_kind: tp                     # tp | tm02 | tm01
+    ice_stream: ice
+    ice_ramp: true                        # alpha = clip((A - 0.3) / 0.5, 0, 1) on surfaced oil
+    mass_max_kg: 2.0                      # largest release mass in the seed file (kg)
+    # vertical: true                      # default in 3-D: droplets, rise, resurfacing
+    # entrainment: true                   # default with vertical
+    # windage: 0.02                       # default 0.02 with stokes, 0.03 without
+    # dt_vert_s: 60.0                     # column sub-step of droplet rise, s
+  stokes:
+    source: waves
+    stream: waves                         # reads ust0, vst0, hs, tm01 (default period_kind)
+    profile: phillips
+    on_missing: zero                      # zero (+0.0, counted in stokes_missing_steps) under ice
+
+statistics:
+  output_path: spill_statistics.zarr
+  weights:
+    property: oil_mass                    # dynamic weight read at every step end
+    quantum: 1.1920928955078125e-07       # = mass_max_kg * 2**-24 (printed by kelp info)
+    max: 2.0                              # must match oil.mass_max_kg
+    units: kg                             # required for oil_mass
+  windows:
+    day: {every: 1D}
+  items:
+    - name: fate
+      type: budget
+      by: [window]
+      window: day
+      weighted: true                      # remaining oil mass by status (incl. surfaced)

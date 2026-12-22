@@ -1,0 +1,84 @@
+# =========================================================================
+# Example: 3-D larval dispersal with decaying super-individual weights
+# (modules.bgc_traits) and dynamic statistics weights (statistics.weights
+# with property: bgc_n) on a FESOM2 mesh.
+#
+# Each particle carries a number of larvae initialized from the fifth seed
+# column, decays with a per-particle log-normal mortality rate scaled by
+# the run's own ocean temperature (Q10), and retires below 1000 larvae.
+# Monthly weighted budgets and section crossings track surviving larvae.
+#
+# Paths below are placeholders -- edit them for your machine.
+# Full reference: docs/bgc_traits.md, docs/statistics.md (§6.2),
+# and docs/configuration.md (§7.1, §8.6).
+# =========================================================================
+mode:
+  Fdrift2D: false
+  Fdrift3D: true
+  time_dir: 1.0
+  var_u: unod
+  var_v: vnod
+  var_w: w
+  var_eta: ssh
+  track_failure_reason: true
+
+numerics:
+  dt: 3600.0                    # 1 h step
+  integrator: rk2
+  uv_interp: barycentric        # required for node-layout unod/vnod
+  w_interp: barycentric         # engages the fused 3-D RK2 kernel
+  temporal_interp: true
+  temporal_reconstruction: linear
+  output_freq: 24               # daily trajectory records
+  checkpoint_freq: 240
+
+mesh:
+  type: fesom2
+  meshpath: path/to/fesom2_mesh/fesom.mesh.diag.nc
+  rotation: fesom2
+
+data:
+  ncinput: path/to/fesom2_output          # directory holding u/v/w and temp
+  inicloud: path/to/larvae.dat            # lon lat depth release_sec weight (larvae per particle)
+  output_path: tracks_larvae.zarr
+  time_averaging: mean                    # end-stamped daily means
+
+time:
+  start_time_idx: 0
+  n_steps: 720                            # 30 days at 3600 s
+  on_exhausted: stop
+  num_runs: 1
+
+modules:
+  bgc_traits:
+    m0_median: 1.1574e-6                  # s-1 (0.1 per day), drawn once per particle
+    m0_sigma_ln: 0.5
+    q10: 2.0
+    t_ref: 10.0                           # degC
+    temp_var: temp                        # sampled once per step from the run's own output (K or degC)
+    retire_below: 1000.0                  # larvae; particles below this become RETIRED (MORTALITY)
+
+statistics:
+  output_path: larvae_statistics.zarr
+  weights:
+    property: bgc_n                       # dynamic weight read at every step end
+    quantum: 1.0                          # larvae per integer unit
+    max: 1.0e+6                           # upper bound on |bgc_n|; checked before output and every step
+    units: larvae
+  windows:
+    month: {every: 1M}
+  items:
+    - name: survivors
+      type: budget
+      by: [window]
+      window: month
+      weighted: true                      # larvae by status at every step end
+    - name: section
+      type: crossings
+      by: [line, direction, window]
+      window: month
+      lines:
+        inline:
+          - name: shelf_break
+            coords: [[-10.0, 55.0], [-8.0, 56.0]]
+      weighted: true                      # larvae carried across the line at the crossing step

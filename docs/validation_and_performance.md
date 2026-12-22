@@ -330,3 +330,7 @@ gets a green run.
 For run timing, use `kelp run --verbose`, which prints per-step milliseconds
 and a first-25%/last-25% slowdown comparison. The cost model, thread-scaling
 guidance, and sizing recipes are in `performance.md`.
+
+## 7. References
+
+- Delandmeter, P., & van Sebille, E. (2019). The Parcels v2.0 Lagrangian framework: new field interpolation schemes. *Geoscientific Model Development*, 12(8), 3571-3584. https://doi.org/10.5194/gmd-12-3571-2019

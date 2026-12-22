@@ -383,6 +383,9 @@ def test_cycle_keyword_is_required():
             visit(child, func)
 
     visit(ast.parse(inspect.getsource(tr)), None)
+    # the start refusal the run shares with ``kelp info`` lives in kelp.readers
+    import kelp.readers as rd
+    visit(ast.parse(inspect.getsource(rd.refuse_realization_starts)), None)
     missing = [c for c in calls if not c[2]]
     assert calls and not missing, missing
     # the run entries may delegate to a private body of the same name
@@ -391,6 +394,11 @@ def test_cycle_keyword_is_required():
     # the run's body calls it
     run_calls = called_by.get("run_tracking", set()) | called_by.get("_run_tracking", set())
     run_helpers = {"_refuse_run_starts"}
+    assert run_helpers <= run_calls, run_helpers - run_calls
+    # ... and the shared function that helper calls
+    run_calls = run_calls | (called_by.get("_refuse_run_starts", set())
+                             & {"refuse_realization_starts"})
+    run_helpers = run_helpers | {"refuse_realization_starts"}
     assert run_helpers <= run_calls, run_helpers - run_calls
     callers = {c[0].lstrip("_") if c[0] in {"_run_tracking", "_run_single_realization"}
                else "run_tracking" if c[0] in run_helpers and c[0] in run_calls
