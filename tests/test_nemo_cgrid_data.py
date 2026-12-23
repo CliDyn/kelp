@@ -64,6 +64,59 @@ def test_the_deepest_level_of_a_thick_column_moves():
     np.testing.assert_allclose(below, above, rtol=1e-9)
 
 
+@pytest.mark.parametrize("region", ["equatorial", "southern", "arctic"])
+def test_orca05_field_from_grid_w(region):
+    """``votkeavt`` of the grid_W file as ``data.ncinput_scalars``: the numbers of the file at
+    every interface in the water, 0 at the floor, and in the cells thicker than their reference
+    layer one line down to it."""
+    import netCDF4
+
+    from kelp.core.config import (AppConfig, DataConfig, DiffusionConfig, NumericsConfig,
+                                  TimeConfig)
+    from kelp.numerics.diffusion import az_column_value_gradient
+    from kelp.readers import _open_run_dataset, check_az_source
+    d, rd = Path(_d), get_reader("nemo")
+    grid_w = d / f"orca05_{region}_grid_W.nc"
+    config = AppConfig(
+        mode=ModeConfig(Fdrift2D=False, Fdrift3D=True, var_u="vozocrtx", var_v="vomecrty"),
+        mesh=MeshConfig(type="nemo", meshpath=str(d / f"orca05_{region}_mesh.nc"),
+                        options={"nemo_grid": "cgrid"},
+                        rotation="fesom2" if region == "arctic" else None),
+        data=DataConfig(ncinput=str(d / f"orca05_{region}_grid_T.nc"), ncinput_scalars=str(grid_w),
+                        time_averaging="instant"),
+        numerics=NumericsConfig(dt=600.0, diffusion=DiffusionConfig(
+            enabled=True, az_enabled=True, var_az="votkeavt")),
+        time=TimeConfig(start_time_idx=0, n_steps=1, num_runs=3, run_interval=1))
+    mesh = rd.load_mesh(config.mesh)
+    ds = _open_run_dataset(rd, mesh, config)
+    check_az_source(config, rd, mesh, ds)
+    lay, n_wet = mesh.reader_data.layout, mesh.sides.n_wet
+    # the crops hold their halo: raster and canonical raster have one shape
+    assert lay.shape == lay.raw_shape
+    j, i = np.divmod(mesh.reader_data.cells[:n_wet], lay.shape[1])
+    n, e = mesh.sides.cell_levels[:n_wet], np.arange(n_wet)
+    z, floor = mesh.sides.az_columns
+    zw = mesh.sides.vertical.zw
+    thick = e[floor[e] - zw[n] > 1e-3]
+    assert thick.size == {"southern": 334}.get(region, thick.size)
+    for record in range(3):
+        with netCDF4.Dataset(grid_w) as nc:
+            raw = np.ma.filled(nc["votkeavt"][record].astype(np.float64), np.nan)[:, j, i]
+        az = rd.read_velocities(ds, record, mesh, config.mode,
+                                diffusion=config.numerics.diffusion).az
+        assert az.shape == (z.size, mesh.n_elements)
+        wet = np.arange(raw.shape[0])[:, None] < n
+        np.testing.assert_array_equal(az[:raw.shape[0], :n_wet][wet], raw[wet])
+        assert raw[wet].max() > 1e-3
+        for c in [*e[::max(1, n_wet // 500)], *thick]:
+            assert abs(az_column_value_gradient(az, z, c, floor[c], floor[c])[0]) < 1e-12
+        for c in thick:
+            top = zw[n[c] - 1]
+            np.testing.assert_allclose(
+                az_column_value_gradient(az, z, c, 0.5 * (top + floor[c]), floor[c])[0],
+                0.5 * raw[n[c] - 1, c], rtol=1e-12, atol=1e-18)
+
+
 def test_eorca025_zstar_warns_and_runs():
     d = Path(_d)
     mesh_file = d / "eorca025_equatorial_domain_cfg.nc"

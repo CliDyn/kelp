@@ -6,7 +6,8 @@ turns each stored speed into the cell's own axes.  :func:`compact_sides` makes
 the arrays of :class:`~kelp.core.side_grid.SideGrid` from them, :func:`gather`
 brings a record into the same compact form, :func:`w_from_side_fluxes` gives the
 vertical velocity, :func:`az_at_interfaces` the vertical diffusivity down to the
-floor of every cell.
+floor of every cell.  :func:`refuse_other_times` compares the records of a variable
+from files of its own with those of U.
 
 The identity of a side is the point the reader names, not the edge of the mesh
 it lies on: where a model stores one side twice (a halo, a fold), both cells
@@ -75,6 +76,34 @@ def gather(a: np.ndarray, ids: np.ndarray) -> np.ndarray:
         A new C-contiguous array of the dtype of ``a``.
     """
     return np.take(a, ids, axis=-1)
+
+
+def refuse_other_times(reader: str, what: str, times: np.ndarray, u_what: str,
+                       want: np.ndarray) -> None:
+    """Refuse a variable whose records are not those of U, which every record index of a run
+    means.
+
+    Parameters
+    ----------
+    reader, what, u_what : str
+        The head of the message, the variable and U with their files.
+    times, want : np.ndarray
+        The time coordinate of the variable and that of U.
+
+    Raises
+    ------
+    ValueError
+        With both numbers of records and the first difference.
+    """
+    alike = times.dtype.kind == want.dtype.kind
+    if alike and np.array_equal(times, want):
+        return
+    k = next((k for k, (a, b) in enumerate(zip(times, want)) if a != b),
+             min(times.size, want.size)) if alike else 0
+    a, b = (x[k] if k < x.size else "missing" for x in (times, want))
+    raise ValueError(f"{reader}: {what} has {times.size} records and {u_what} {want.size}; the "
+                     f"first difference is record {k}: {a} against {b}. All variables of a run must "
+                     "have the same times")
 
 
 def w_from_side_fluxes(u: np.ndarray, sides: SideGrid) -> np.ndarray:

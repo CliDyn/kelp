@@ -127,6 +127,18 @@ def test_glob_and_list_join_the_files_along_time(tmp_path):
         assert (ds["thetao"].values == rd.open_dataset(str(tmp_path / "ref_grid_T.nc"), mode_cfg=mode)["thetao"].values).all()
 
 
+def test_globs_inside_a_list(tmp_path):
+    """Every pattern of a list is expanded in its place; one without a match is named."""
+    _files(tmp_path)
+    rd = get_reader("nemo")
+    ref = rd.open_dataset(str(tmp_path / "ref_grid_T.nc"))
+    ds = rd.open_dataset([str(tmp_path / "run_0_*_grid_T.nc"), str(tmp_path / "run_2_*_grid_T.nc")])
+    assert (ds["time"].values == ref["time"].values).all()
+    assert (ds["u"].values == ref["u"].values).all()
+    with pytest.raises(FileNotFoundError, match=r"no file matches '.*run_7_\*_grid_T\.nc'"):
+        rd.open_dataset([str(tmp_path / "run_0_*_grid_T.nc"), str(tmp_path / "run_7_*_grid_T.nc")])
+
+
 def test_out_of_order_or_overlapping_files_refused(tmp_path):
     _files(tmp_path)
     rd = get_reader("nemo")
