@@ -2840,6 +2840,42 @@ def build_boundary_info(mesh: Mesh) -> None:
     mesh._elem_touches_coast = np.any((nodes >= 0) & on_edge[np.maximum(nodes, 0)], axis=1)
 
 
+@njit(cache=True)
+def _element_edges(elem_nodes):
+    """The edges of the compacted vertex rings of all elements, element by element:
+    ``(smaller node, larger node, element, slot)``, each int64.  ``-1`` pads and a repeated
+    first vertex are dropped; a ring of fewer than three vertices has no edge, an edge that a
+    malformed ring repeats counts once."""
+    n_elements, width = elem_nodes.shape
+    size = n_elements * width
+    lo = np.empty(size, dtype=np.int64)
+    hi = np.empty(size, dtype=np.int64)
+    elem = np.empty(size, dtype=np.int64)
+    slot = np.empty(size, dtype=np.int64)
+    verts = np.empty(width, dtype=np.int64)
+    m = 0
+    for e in range(n_elements):
+        nv = 0
+        for nd in elem_nodes[e]:
+            if nd >= 0 and not (nv > 0 and nd == verts[0]):
+                verts[nv] = nd
+                nv += 1
+        if nv < 3:
+            continue
+        first = m
+        for k in range(nv):
+            a, b = verts[k], verts[(k + 1) % nv]
+            if a > b:
+                a, b = b, a
+            known = a == b
+            for q in range(first, m):
+                known = known or (lo[q] == a and hi[q] == b)
+            if not known:
+                lo[m], hi[m], elem[m], slot[m] = a, b, e, k
+                m += 1
+    return lo[:m], hi[:m], elem[:m], slot[:m]
+
+
 def build_elem_neighbors(mesh: Mesh) -> np.ndarray:
     """Element adjacency across shared edges (FESOM's ``elem_neighbors``).
 
@@ -2860,8 +2896,8 @@ def build_elem_neighbors(mesh: Mesh) -> np.ndarray:
     ``ValueError`` — fail fast rather than silently mis-pairing.
 
     Lazy/idempotent: cached as ``mesh._elem_neighbors`` (pattern of
-    ``build_boundary_info``).  Deliberately NOT ``@njit``: one-time
-    startup cost, same order as ``build_boundary_info``.
+    ``build_boundary_info``).  The edges are listed by a compiled loop and
+    paired by one sort, so a mesh of millions of elements takes seconds.
 
     Parameters
     ----------
@@ -2881,49 +2917,24 @@ def build_elem_neighbors(mesh: Mesh) -> np.ndarray:
         mesh._elem_neighbors = out
         return out
     en = mesh.elem_nodes
-    rows = []      # (min_node, max_node, elem_id, local_edge_slot)
-    for e in range(E):
-        verts = []
-        for j in range(max_verts):
-            nd = int(en[e, j])
-            if nd < 0:
-                continue
-            if verts and nd == verts[0]:
-                continue          # FESOM-C tri stored as quad repeats vertex 0
-            verts.append(nd)
-        nv = len(verts)
-        if nv < 3:
-            continue              # degenerate row: no polygon ring
-        seen = set()
-        for k in range(nv):
-            a = verts[k]; b = verts[(k + 1) % nv]
-            if a == b:
-                continue
-            ek = (a, b) if a < b else (b, a)
-            if ek in seen:
-                continue          # malformed ring repeating an edge
-            seen.add(ek)
-            rows.append((ek[0], ek[1], e, k))
-    if rows:
-        arr = np.asarray(rows, dtype=np.int64)
-        # radix n_nodes+1 > max node id => (a, b) packs collision-free
-        key = arr[:, 0] * np.int64(mesh.n_nodes + 1) + arr[:, 1]
+    lo, hi, elem, slot = _element_edges(np.ascontiguousarray(en))
+    if lo.size:
+        # radix n_nodes+1 > max node id => (lo, hi) packs collision-free
+        key = lo * np.int64(mesh.n_nodes + 1) + hi
         order = np.argsort(key, kind="stable")
         key_s = key[order]
-        arr_s = arr[order]
         starts = np.flatnonzero(np.r_[True, key_s[1:] != key_s[:-1]])
         counts = np.diff(np.r_[starts, key_s.size])
         if (counts > 2).any():
-            bad = arr_s[starts[counts > 2][0]]
+            bad = order[starts[counts > 2][0]]
             raise ValueError(
-                f"non-manifold mesh: edge ({bad[0]}, {bad[1]}) is shared "
+                f"non-manifold mesh: edge ({lo[bad]}, {hi[bad]}) is shared "
                 "by more than two elements"
             )
         two = starts[counts == 2]
-        e1, k1 = arr_s[two, 2], arr_s[two, 3]
-        e2, k2 = arr_s[two + 1, 2], arr_s[two + 1, 3]
-        out[e1, k1] = e2
-        out[e2, k2] = e1
+        one, other = order[two], order[two + 1]
+        out[elem[one], slot[one]] = elem[other]
+        out[elem[other], slot[other]] = elem[one]
     mesh._elem_neighbors = out
     return out
 
