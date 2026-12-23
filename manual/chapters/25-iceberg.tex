@@ -850,10 +850,10 @@ the flexural rigidity $B$ of an elastic plate floating on water of density $\rho
   l_w = \Bigl(\frac{B}{g\,\rho_w}\Bigr)^{1/4}, \qquad
   l = \frac{\pi}{2\sqrt{2}}\,l_w,
 \end{equation}
-with $g = \SI{9.81}{\metre\per\square\second}$, Poisson's ratio $\nu = 0.3$, and effective Young's modulus
-$E = \conf{breakup\_youngs\_modulus}$. At $\rho_w = \SI{1025}{\kilogram\per\cubic\metre}$ and $H = \SIrange{200}{400}{\metre}$,
-$E = \SI{1e8}{\pascal}$ gives $l = \SIrange{324.5}{545.8}{\metre}$ ($3l = \SIrange{973.5}{1637.3}{\metre}$), while
-$E = \SI{1e7}{\pascal}$ gives $l = \SIrange{182.5}{306.9}{\metre}$ ($3l = \SIrange{547.5}{920.7}{\metre}$). An iceberg
+with $g = \SI{9.81}{\metre\per\square\second}$, Poisson's ratio $\nu = 0.3$, and the effective Young's modulus
+$E$ (\conf{breakup\_youngs\_modulus}). With $\rho_w = \SI{1025}{\kilogram\per\cubic\metre}$, icebergs 200 to
+\SI{400}{\metre} thick lose pieces with $l$ of 325 to \SI{546}{\metre} for $E = \SI{1e8}{\pascal}$, and of 182 to
+\SI{307}{\metre} for $E = \SI{1e7}{\pascal}$. An iceberg
 breaks only while $L > 3l$.
 
 \subsection{Poisson breakup (\texttt{england2020})}\label{sec:berg-england}
@@ -927,9 +927,22 @@ An iceberg run tracks only the parent icebergs. To follow the fragments and then
 output, KELP chains three runs using \srcfile{utils/iceberg\_seeds.py}:
 \begin{enumerate}[leftmargin=1.5em]
   \item \emph{Run A (parent icebergs):} \conf{modules.iceberg} with \conf{breakup: england2020} or \code{huth2022}.
-  \item \emph{Run B (fragments):} \code{python utils/iceberg\_seeds.py fragments <store\_A> --output fragments.dat --start <ISO> --dt <S> [--mass <KG>]} writes 10-column seeds (\code{lon lat 0 release\_sec weight\_kg 0 3l l H scale}) for a second iceberg run with \conf{breakup: none} and the same \conf{rho\_berg}, \conf{rho\_water}, and \conf{mass\_quantum\_kg}.
-  \item \emph{Run C (meltwater):} \code{python utils/iceberg\_seeds.py meltwater <store\_A> <store\_B> --output water.dat --start <ISO> --dt <S> --mass <KG> [--sources base,side,waves]} writes 5-column passive water seeds (\code{lon lat depth release\_sec weight\_kg}) for a 3-D run without \conf{modules.iceberg}, with vertical mixing (\conf{az\_const}), scalar sampling, and \conf{statistics.weights} in kilograms (\srcfile{examples/config\_iceberg\_meltwater.yaml}; full configs for A, B, and C in \srcfile{docs/iceberg.md}).
+  \item \emph{Run B (fragments):} \code{fragments} writes seeds with ten columns: longitude, latitude, depth 0, release
+    time, mass in kilograms, an unused 0, the length $3l$, the width $l$, the thickness $H$, and \conf{scale}. They
+    start a second iceberg run with \conf{breakup: none} and the same \conf{rho\_berg}, \conf{rho\_water} and
+    \conf{mass\_quantum\_kg}.
+  \item \emph{Run C (meltwater):} \code{meltwater} writes passive water seeds with five columns: longitude, latitude,
+    depth, release time, and mass in kilograms. They start a 3-D run without \conf{modules.iceberg}, with vertical
+    mixing (\conf{az\_const}) and \conf{statistics.weights} in kilograms
+    (\srcfile{examples/config\_iceberg\_meltwater.yaml}).
 \end{enumerate}
+The full configurations of the three runs are in \srcfile{docs/iceberg.md}. The two commands are:
+\begin{lstlisting}[style=cfg]
+python utils/iceberg_seeds.py fragments bergs_a.zarr \
+    --output fragments.dat --start 2005-01-01 --dt 21600 --mass 2.0e+10
+python utils/iceberg_seeds.py meltwater bergs_a.zarr bergs_b.zarr \
+    --output water.dat --start 2005-01-01 --dt 21600 --mass 1.0e+9
+\end{lstlisting}
 
 \paragraph{Clock, run lengths, and accounting.} A record in a trajectory store is the end of a step. Pass as
 \code{--start} the instant at which the next run starts, in the store's calendar: with \conf{temporal\_interp: true} its
@@ -987,8 +1000,8 @@ output is written, also by \code{kelp info}. The limits of this version are:
     \SI{557}{\metre} (medians). In other places the minimum depth of the mesh holds an iceberg where the real sea is deep.
     The thickness is seldom known, and the module knows no fast ice. Check \code{berg\_water\_depth} against a real
     relief before reading grounding places or melt on the shelf from a run.
-  \item \emph{Only icebergs in a run.} Diffusion and all other physics modules are refused; use
-    \srcfile{utils/iceberg\_seeds.py} to chain fragment and passive 3-D meltwater runs (\cref{sec:berg-meltwater}).
+  \item \emph{Only icebergs in a run.} Diffusion and all other physics modules are refused. The fragments
+    and the meltwater are followed in runs of their own (\cref{sec:berg-meltwater}).
   \item \emph{Forward runs only}, because melt and grounding cannot be undone.
   \item \emph{A 3-D run needs the vertical velocity,} although icebergs do not use it.
   \item \emph{The melt at the base of a giant iceberg} depends on \conf{basal\_law} and \conf{slip\_background}. Compare both
