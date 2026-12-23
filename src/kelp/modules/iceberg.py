@@ -41,6 +41,16 @@ Processes and their sources
   is drawn from a Poisson distribution of ``breakup_rate_per_day``; each takes ``3 l^2 / W`` from
   the length, which stays above ``3 l``.  A berg aground and one in ice of a concentration above 0.5
   do not break.  The mass leaves the berg and is counted; the pieces are not followed here.
+- **Breakup** (``breakup: huth2022``): no draw, but the area of the foot itself (Huth et al. 2022).
+  The erosion lengthens the foot, the melt at the sides shortens it, and each time it covers ``3 l``
+  by ``l_f`` a piece of ``3 l`` by ``l`` breaks off; ``l_f`` is the length of foot whose buoyancy
+  bends the ice up to ``breakup_yield_stress`` (their Eq. 12).  A berg wider than ``3 l`` loses the
+  area of a piece from both sides (Eq. 16), a narrower one ``3 l^2 / W`` from the length as above,
+  and only the foot along its two short sides counts.  A berg aground neither grows a foot nor
+  breaks; the ice concentration has no part in it but that it damps the erosion.  The article does
+  not say how the eroded mass becomes an area of foot.  We read its wording, ice "eroded from the
+  iceberg freeboard" and melted below the sea level, as the eroded volume over the freeboard minus
+  the side melt over the draft: the foot stays with the berg until a piece takes it.
 - **Grounding**: a berg rests while its draft exceeds the depth of the bed plus the elevation of
   the sea surface; it goes on melting and floats again when it is thin enough (Rackow et al. 2017).
 - **Coasts**: a coast, and the front of an ice shelf, takes only the motion against it; the berg
@@ -92,12 +102,16 @@ Settings (defaults shown, except for the sizes and the names)
     side_factor: 1.0            # ... at the sides ...
     erosion_factor: 1.0         # ... and the erosion; 0 switches the term off
     capsize: true
-    breakup: none               # none | england2020
+    breakup: none               # none | england2020 | huth2022 (needs decay)
+    # with a breakup only:
+    # breakup_youngs_modulus: 1.0e8  # Pa, of the ice; sets the size of the pieces. Default 1e8 for
+    #                             england2020, whose article does not print it (it gives its l of
+    #                             320-550 m), and 1e7 for huth2022, as the article recommends
     # with breakup: england2020 only:
     # breakup_rate_per_day: 4.0 # the mean number of pieces that break off in a day
-    # breakup_youngs_modulus: 1.0e8  # Pa, of the ice; sets the size of the pieces. The article does
-    #                             not print it; this value gives its l of 320-550 m
     # seed: 7                   # of the draws; default: numerics.diffusion.seed
+    # with breakup: huth2022 only:
+    # breakup_yield_stress: 2.5e5  # Pa, of the ice; sets the length of the foot that breaks off
     grounding: true
     boundaries_as_coast: false  # true: a regional mesh, every edge of which acts as a coast
     rho_berg: 850.0             # kg m-3
@@ -120,6 +134,7 @@ References
 
 - Bigg, G. R. et al. (1997), Cold Reg. Sci. Technol. 26, 113-135.
 - England, M. R., T. J. W. Wagner and I. Eisenman (2020), Sci. Adv. 6, eabd1273.
+- Huth, A., A. Adcroft and O. Sergienko (2022), J. Adv. Model. Earth Syst. 14, e2021MS002869.
 - Jenkins, A., K. W. Nicholls and H. F. J. Corr (2010), J. Phys. Oceanogr. 40, 2298-2312.
 - Marsh, R. et al. (2015), Geosci. Model Dev. 8, 1547-1562.
 - Martin, T. and A. Adcroft (2010), Ocean Modelling 34, 111-124.
@@ -147,9 +162,10 @@ from kelp.api import ops, seawater
 from kelp.api import (BackwardPolicy, FieldRequirement, KernelSpec, Preflight, PropertySpec,
                       Resources, RunShape)
 
-__all__ = ["KERNEL_FUNCTIONS", "KEYS", "MODULE_ID", "Iceberg", "fragment_factor",
-           "fragment_length", "iceberg_book", "iceberg_book_england", "iceberg_drift",
-           "iceberg_init_draft", "iceberg_init_longer", "iceberg_init_mass", "iceberg_init_quanta",
+__all__ = ["KERNEL_FUNCTIONS", "KEYS", "MODULE_ID", "Iceberg", "foot_factor",
+           "fragment_factor", "fragment_length", "iceberg_book", "iceberg_book_england",
+           "iceberg_book_huth", "iceberg_drift", "iceberg_init_draft",
+           "iceberg_init_longer", "iceberg_init_mass", "iceberg_init_quanta",
            "iceberg_init_shorter", "iceberg_init_status", "iceberg_init_value",
            "iceberg_init_volume", "iceberg_lock", "iceberg_lock_strong", "iceberg_step",
            "iceberg_step_2d"]
@@ -183,10 +199,10 @@ TF_P = -7.53e-4             # degC per dbar
 C_SEA = 3974.0              # J kg-1 K-1: the heat capacity of the water ...
 C_ICE = 2009.0              # ... and of the ice
 L_ICE = 3.34e5              # J kg-1: the latent heat of the ice
-# the breakup (England et al. 2020)
+# the breakup
 GRAVITY = 9.81              # m s-2
 POISSON_RATIO = 0.3         # of the ice
-BREAKUP_CONC = 0.5          # no breakup above this ice concentration
+BREAKUP_CONC = 0.5          # England et al. (2020): no breakup above this ice concentration
 
 
 # ---------------------------------------------------------------------------
@@ -582,6 +598,17 @@ def fragment_length(thickness, youngs_modulus: float, rho_water: float):
     return fragment_factor(youngs_modulus, rho_water) * thickness ** 0.75
 
 
+def foot_factor(youngs_modulus: float, yield_stress: float, rho_berg: float,
+                rho_water: float) -> float:
+    """The factor of the length ``l_f`` of the foot that breaks the ice above it (Huth et al. 2022,
+    Eqs. 12 and 13): ``l_f = factor H^(1/4)`` in m for ice of the thickness ``H`` in m, both moduli
+    in Pa and the densities in kg m-3."""
+    stiffness = youngs_modulus / (12.0 * (1.0 - POISSON_RATIO ** 2))
+    return (math.exp(PI / 4.0) * rho_water * yield_stress
+            / (6.0 * rho_berg * GRAVITY * (rho_water - rho_berg))
+            * (GRAVITY * rho_water / stiffness) ** 0.25)
+
+
 def _poisson_pass(i, carry):
     """Adds the probability of ``i`` events and counts it when ``u`` is not below the sum."""
     k, total, term, u, lam = carry
@@ -604,15 +631,16 @@ def _length_events(length, width, l):
 
 
 def _calve(k, l1, w1, berg_length, berg_width, berg_thickness, berg_v0, berg_q0, q3, q):
-    """``(length, width, quanta that left, mass in kg)`` of a berg of ``q3`` quanta that ``k``
-    pieces leave with the sides ``l1`` and ``w1``.  The mass follows from the volume, as in the
-    step, so no rounding adds up; without a piece, or where less than a quantum would stay, the
-    berg is as it was."""
+    """``(length, width, quanta that left, mass in kg, pieces that left)`` of a berg of ``q3``
+    quanta that ``k`` pieces leave with the sides ``l1`` and ``w1``.  The mass follows from the
+    volume, as in the step, so no rounding adds up; without a piece, or where less than a quantum
+    would stay, the berg is as it was."""
     q4 = _quanta(l1 * w1 * berg_thickness, berg_v0, berg_q0, q3)
     breaks = (k > 0.0) & (q4 >= 1.0)
     q_new = ops.select(breaks, q4, q3)
     return (ops.select(breaks, ops.maximum(l1, w1), berg_length),
-            ops.select(breaks, ops.minimum(l1, w1), berg_width), q3 - q_new, q_new * q)
+            ops.select(breaks, ops.minimum(l1, w1), berg_width), q3 - q_new, q_new * q,
+            ops.select(breaks, k, 0.0))
 
 
 def iceberg_book_england(status0, status, reason, conc, conc_ok, seed, real_id, pid, g, module_id,
@@ -633,9 +661,57 @@ def iceberg_book_england(status0, status, reason, conc, conc_ok, seed, real_id, 
     k = ops.select(may, ops.minimum(_poisson(u, lam), _length_events(berg_length, berg_width, l)),
                    0.0)
     l1 = berg_length - k * (3.0 * l * l / ops.select(berg_width > 0.0, berg_width, 1.0))
-    length, width, calved, mass = _calve(k, l1, berg_width, berg_length, berg_width, berg_thickness,
-                                         berg_v0, berg_q0, q3, q)
+    length, width, calved, mass, _k = _calve(k, l1, berg_width, berg_length, berg_width,
+                                             berg_thickness, berg_v0, berg_q0, q3, q)
     return grounded, refloated, length, width, mass, berg_calved + calved
+
+
+def iceberg_book_huth(status0, status, reason, berg_length, berg_width, berg_thickness, berg_scale,
+                      berg_v0, berg_q0, berg_melt_basal, berg_melt_side, berg_melt_erosion,
+                      berg_calved, berg_foot, berg_foot_erosion, berg_foot_side, berg_n_grounded,
+                      berg_n_refloated, ratio, rho, q, frag, foot):
+    """:func:`iceberg_book` and the breakup of Huth et al. (2022): ``(berg_n_grounded,
+    berg_n_refloated, berg_length, berg_width, berg_mass, berg_calved, berg_foot,
+    berg_foot_erosion, berg_foot_side)``.
+
+    ``berg_foot`` is the area of the foot of one berg in m2, ``berg_foot_erosion`` and
+    ``berg_foot_side`` are the quanta eroded and melted at the sides up to the last step: what came
+    since changes the foot, or is passed over where the berg is aground or not longer than ``3 l``.
+    The sizes and the masses are those the step left, ``frag`` is :func:`fragment_factor` and
+    ``foot`` :func:`foot_factor`."""
+    grounded, refloated = iceberg_book(status0, status, reason, berg_n_grounded, berg_n_refloated)
+    q3 = berg_q0 - berg_melt_basal - berg_melt_side - berg_melt_erosion - berg_calved
+    l = frag * ops.pow(berg_thickness, 0.75)
+    three = 3.0 * l
+    wide = berg_width > three
+    grows = ((status0 != 7) & (status == 6)) & (berg_length > three)
+
+    # the foot: the eroded volume over the freeboard minus that melted at the sides over the draft
+    sides = berg_length + berg_width
+    share = ops.select(wide, 1.0, berg_width / ops.select(sides > 0.0, sides, 1.0))
+    h = ops.select(berg_thickness > 0.0, berg_thickness, 1.0)
+    volume = q / (ops.select(berg_scale > 0.0, berg_scale, 1.0) * rho)     # of a quantum, per berg
+    gain = ((berg_melt_erosion - berg_foot_erosion) / (h * (1.0 - ratio))
+            - (berg_melt_side - berg_foot_side) / (h * ratio))
+    area = ops.select(grows, ops.maximum(berg_foot + share * gain * volume, 0.0), berg_foot)
+
+    # the pieces: from both sides until the width is 3 l, then from the length alone
+    under = three * (foot * ops.pow(berg_thickness, 0.25))                 # the foot of a piece
+    piece = three * l
+    both = -ops.floor(-(berg_length + three) * (berg_width - three)
+                      / ops.select(piece > 0.0, piece, 1.0))
+    k = ops.select(grows, ops.minimum(ops.floor(area / ops.select(under > 0.0, under, 1.0)),
+                                      ops.select(wide, both,
+                                                 _length_events(berg_length, berg_width, l))), 0.0)
+    # k times Eq. 16 at once; the root is real for every k that the sides allow
+    d = 0.5 * (sides - ops.sqrt(sides * sides - 4.0 * k * piece))
+    l1 = berg_length - ops.select(wide, d,
+                                  k * (piece / ops.select(berg_width > 0.0, berg_width, 1.0)))
+    w1 = berg_width - ops.select(wide, d, 0.0)
+    length, width, calved, mass, k = _calve(k, l1, w1, berg_length, berg_width, berg_thickness,
+                                            berg_v0, berg_q0, q3, q)
+    return (grounded, refloated, length, width, mass, berg_calved + calved, area - k * under,
+            berg_melt_erosion, berg_melt_side)
 
 
 #: every kernel of the module
@@ -643,7 +719,7 @@ KERNEL_FUNCTIONS = (iceberg_init_status, iceberg_init_longer, iceberg_init_short
                     iceberg_init_value, iceberg_init_draft, iceberg_init_volume,
                     iceberg_init_quanta, iceberg_init_mass, iceberg_drift, iceberg_lock,
                     iceberg_lock_strong, iceberg_step, iceberg_step_2d, iceberg_book,
-                    iceberg_book_england)
+                    iceberg_book_england, iceberg_book_huth)
 
 
 # ---------------------------------------------------------------------------
@@ -661,7 +737,9 @@ SIDE_MELTS = ("merino2016", "neshyba_josberger1980", "rackow2017")
 COEFFS: Mapping[str, Tuple[float, float, float]] = MappingProxyType({
     "martin_adcroft2010": (0.58, 7.62e-3, 1.29e-3),
     "england2020": (0.57888, 0.0076032, 0.001296)})
-BREAKUPS = ("none", "england2020")
+BREAKUPS = ("none", "england2020", "huth2022")
+#: the default of ``breakup_youngs_modulus`` by breakup, Pa
+YOUNGS_MODULI: Mapping[str, float] = MappingProxyType({"england2020": 1e8, "huth2022": 1e7})
 #: the largest mean number of pieces in a step: the draw ends at 32
 LAM_MAX = 8.0
 RHO_AIR = 1.2               # kg m-3
@@ -796,8 +874,11 @@ _KEYS: Mapping[str, Tuple[Callable[[str, Any], Any], Any]] = MappingProxyType({
     "capsize": (_flag, True),
     "breakup": (_one_of(*BREAKUPS), "none"),
     "breakup_rate_per_day": (_number("a number in (0, 100]", lambda x: 0.0 < x <= 100.0), 4.0),
+    # the default depends on the breakup (YOUNGS_MODULI)
     "breakup_youngs_modulus": (_number("a number in [1e6, 1e10] (Pa)", lambda x: 1e6 <= x <= 1e10),
-                               1e8),
+                               None),
+    "breakup_yield_stress": (_number("a number in [1e3, 1e7] (Pa)", lambda x: 1e3 <= x <= 1e7),
+                             2.5e5),
     "seed": (_seed, None),
     "grounding": (_flag, True),
     "boundaries_as_coast": (_flag, False),
@@ -819,9 +900,25 @@ KEYS: Tuple[str, ...] = tuple(_KEYS)
 _LAW_KEYS: Mapping[str, Tuple[str, ...]] = MappingProxyType({
     "weeks_campbell1973": ("basal_gate",),
     "three_equation": ("heat_transfer", "salt_transfer", "ice_temperature")})
-#: the keys that only one of the breakups reads
+#: the keys that each breakup reads
 _BREAKUP_KEYS: Mapping[str, Tuple[str, ...]] = MappingProxyType({
-    "england2020": ("breakup_rate_per_day", "breakup_youngs_modulus", "seed")})
+    "england2020": ("breakup_rate_per_day", "breakup_youngs_modulus", "seed"),
+    "huth2022": ("breakup_youngs_modulus", "breakup_yield_stress")})
+
+
+def _drop_keys_of_others(cfg: Dict[str, Any], raw: Mapping[str, Any], choice: str,
+                         table: Mapping[str, Tuple[str, ...]]) -> None:
+    """Sets the keys of ``table`` that the setting ``choice`` does not read to None; refuses one
+    that is given."""
+    for key in dict.fromkeys(key for keys in table.values() for key in keys):
+        readers = [law for law, keys in table.items() if key in keys]
+        if cfg[choice] in readers:
+            continue
+        if raw.get(key) is not None:
+            valid = f"{choice}: {' or '.join(readers)}"
+            raise ValueError(f"{key}: {cfg[key]} belongs to {valid}, and this run has {choice}: "
+                             f"{cfg[choice]}; valid: no {key}, or {valid}")
+        cfg[key] = None
 
 
 def _check_required(cfg: Mapping[str, Any]) -> None:
@@ -840,6 +937,9 @@ def _check_required(cfg: Mapping[str, Any]) -> None:
         raise ValueError(f"lock_max_length_m: {cfg['lock_max_length_m']} belongs to lock: true, "
                          "and this run has lock: false; valid: no lock_max_length_m, or lock: true")
     if not cfg["decay"]:
+        if cfg["breakup"] == "huth2022":
+            raise ValueError("breakup: huth2022 needs decay: true (the foot under the waterline "
+                             "grows by the erosion); valid: decay: true, or breakup: england2020")
         return
     if cfg["slip_ref"] == "keel" and cfg["current"] == "surface":
         raise ValueError("slip_ref: keel takes the speed of the water past the base from the "
@@ -868,6 +968,10 @@ _MELTS = (("berg_melt_basal", "mass melted at the base since the release"),
           ("berg_melt_side", "mass melted at the sides since the release"),
           ("berg_melt_erosion", "mass eroded by waves since the release"))
 _CALVED = ("berg_calved", "mass broken off as fragments since the release")
+#: what ``breakup: huth2022`` keeps from step to step; the two masses are in quanta
+_FOOT = (("berg_foot", "float64", "area of the foot under the water line of one berg"),
+         ("berg_foot_erosion", "int64", "eroded mass that the foot has taken account of"),
+         ("berg_foot_side", "int64", "side melt that the foot has taken account of"))
 _COUNTERS = (("berg_n_grounded", "times the berg ran aground"),
              ("berg_n_refloated", "times the berg floated again"),
              ("berg_n_capsized", "times the berg capsized"),
@@ -953,14 +1057,10 @@ class Iceberg:
                 raise ValueError(f"{key}: unknown setting; valid: {', '.join(KEYS)}")
         cfg = {key: default if raw.get(key) is None else parse(key, raw[key])
                for key, (parse, default) in _KEYS.items()}
-        for choice, table in (("basal_law", _LAW_KEYS), ("breakup", _BREAKUP_KEYS)):
-            for law, keys in table.items():
-                for key in keys if law != cfg[choice] else ():
-                    if raw.get(key) is not None:
-                        raise ValueError(f"{key}: {cfg[key]} belongs to {choice}: {law}, and this "
-                                         f"run has {choice}: {cfg[choice]}; valid: no {key}, or "
-                                         f"{choice}: {law}")
-                    cfg[key] = None
+        _drop_keys_of_others(cfg, raw, "basal_law", _LAW_KEYS)
+        _drop_keys_of_others(cfg, raw, "breakup", _BREAKUP_KEYS)
+        if cfg["breakup_youngs_modulus"] is None:
+            cfg["breakup_youngs_modulus"] = YOUNGS_MODULI.get(cfg["breakup"])
         _check_required(cfg)
         return cls(cfg)
 
@@ -1017,6 +1117,11 @@ class Iceberg:
         return self.settings["breakup"] != "none"
 
     @property
+    def _foot(self) -> bool:
+        """The breakup follows the foot of a berg."""
+        return self.settings["breakup"] == "huth2022"
+
+    @property
     def _gamma(self) -> float:
         """The wind drift of a small berg per wind speed (Wagner et al. 2017a, Eq. 7)."""
         cfg = self.settings
@@ -1034,7 +1139,8 @@ class Iceberg:
 
     def properties(self) -> Tuple[PropertySpec, ...]:
         """The sizes and masses, the melt by process, the mass broken off (with a breakup), and the
-        counters: 144 bytes per particle, 152 with a breakup."""
+        counters: 144 bytes per particle, 152 with ``breakup: england2020``, 176 with
+        ``huth2022``, which keeps the foot too."""
         quanta = f"{self.settings['mass_quantum_kg']:g} kg"
         return (
             tuple(PropertySpec(name, "float64", initial=0.0, units="m", long_name=text)
@@ -1054,6 +1160,9 @@ class Iceberg:
                             long_name="released mass"),
                PropertySpec("berg_v0", "float64", initial=0.0, units="m3", to_write=False,
                             long_name="volume of one berg at the release"))
+            + tuple(PropertySpec(name, dtype, initial=0, to_write=False, long_name=text,
+                                 units=quanta if dtype == "int64" else "m2")
+                    for name, dtype, text in (_FOOT if self._foot else ()))
             + tuple(PropertySpec(name, "int32", initial=0, units="1", scope="trajectory",
                                  long_name=text) for name, text in _COUNTERS))
 
@@ -1151,11 +1260,13 @@ class Iceberg:
         if not self._breaks:
             return KernelSpec("post_resolve", iceberg_book,
                               ("status0", "status", "reason") + counters, counters)
-        source = {**self._ice_conc(), **{name: f"const.{name}" for name in ("q", "frag", "lam")}}
-        function = iceberg_book_england
+        source = {**self._ice_conc(), **{name: f"const.{name}" for name in (
+            "ratio", "rho", "q", "frag", "lam", "foot")}}
+        function = iceberg_book_huth if self._foot else iceberg_book_england
         return KernelSpec("post_resolve", function,
                           tuple(source.get(p, p) for p in inspect.signature(function).parameters),
-                          counters + ("berg_length", "berg_width", "berg_mass", "berg_calved"))
+                          counters + ("berg_length", "berg_width", "berg_mass", "berg_calved")
+                          + (tuple(name for name, _dtype, _text in _FOOT) if self._foot else ()))
 
     def _ice_conc(self) -> Dict[str, str]:
         """The inputs of the ice concentration at the step end; 0 and not valid without ice."""
@@ -1377,13 +1488,17 @@ class Iceberg:
         cfg = self.settings
         if not self._breaks:
             return {}
+        frag = fragment_factor(cfg["breakup_youngs_modulus"], cfg["rho_water"])
+        if self._foot:
+            return {"frag": frag, "foot": foot_factor(
+                cfg["breakup_youngs_modulus"], cfg["breakup_yield_stress"], cfg["rho_berg"],
+                cfg["rho_water"])}
         lam = cfg["breakup_rate_per_day"] * dt / DAY
         if lam > LAM_MAX:
             raise ValueError(f"breakup_rate_per_day: {cfg['breakup_rate_per_day']:g} makes {lam:g} "
                              f"breakups per step of {dt:g} s; valid: at most {LAM_MAX:g} per step "
                              "(a shorter numerics.dt or a smaller rate)")
-        return {"frag": fragment_factor(cfg["breakup_youngs_modulus"], cfg["rho_water"]),
-                "lam": lam}
+        return {"frag": frag, "lam": lam}
 
     def preflight(self, context) -> Preflight:
         """The checks before any output, the run constants and the lines of ``kelp info``."""
@@ -1488,9 +1603,11 @@ class Iceberg:
         """The breakup in effect; without one, how many bergs are long enough for it, if any."""
         cfg = self.settings
         if self._breaks:
-            return [f"breakup: {cfg['breakup']}, {cfg['breakup_rate_per_day']:g} per day, Young's "
-                    f"modulus {cfg['breakup_youngs_modulus']:g} Pa"]
-        piece = fragment_length(sizes["thickness_m"], _KEYS["breakup_youngs_modulus"][1],
+            modulus = f"Young's modulus {cfg['breakup_youngs_modulus']:g} Pa"
+            return [f"breakup: huth2022, {modulus}, yield stress {cfg['breakup_yield_stress']:g} Pa"
+                    if self._foot else
+                    f"breakup: england2020, {cfg['breakup_rate_per_day']:g} per day, {modulus}"]
+        piece = fragment_length(sizes["thickness_m"], YOUNGS_MODULI["england2020"],
                                 cfg["rho_water"])
         longer = np.maximum(sizes["length_m"], sizes["width_m"]) > 3.0 * piece
         if longer.size == 1:                # all sizes are numbers

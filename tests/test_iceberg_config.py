@@ -39,6 +39,7 @@ BASE = {"length_m": 1000.0, "width_m": 800.0, "thickness_m": 250.0, "temp_var": 
         "salt_var": "salt", "atmos_stream": "atmos", "ice_stream": "ice"}
 THREE = {"basal_law": "three_equation"}
 BREAKS = {"breakup": "england2020"}
+FOOT = {"breakup": "huth2022"}
 SURFACE = {"current": "surface", "side_melt": "neshyba_josberger1980", "basal_level": "surface",
            "slip_ref": "current"}
 DEFAULTS = {"scale": 1.0, "current": "draft_mean", "lock": True, "lock_strength": True,
@@ -52,7 +53,8 @@ DEFAULTS = {"scale": 1.0, "current": "draft_mean", "lock": True, "lock_strength"
             "salt_transfer": None,
             "ice_temperature": None,
             "slip_floor": 0.01, "capsize": True, "breakup": "none", "breakup_rate_per_day": None,
-            "breakup_youngs_modulus": None, "seed": None, "grounding": True,
+            "breakup_youngs_modulus": None, "breakup_yield_stress": None, "seed": None,
+            "grounding": True,
             "boundaries_as_coast": False,
             "rho_berg": 850.0, "rho_water": 1025.0, "c_air": 1.3, "c_water": 0.9, "gamma": None,
             "mass_quantum_kg": 1000.0, "max_forcing_interval_h": 6.0, "ocean_max_interval_d": 1.0,
@@ -120,11 +122,17 @@ def test_round_trip_of_the_three_equations():
 
 def test_round_trip_of_the_breakup():
     """The canonical configuration has the numbers of the breakup, None for a seed that is not
-    given, and parses to itself."""
+    given and for a key of the other breakup, and parses to itself.  Young's modulus has a default
+    for each breakup.  Mutant: one default for both -> red."""
     for given, seed in (({}, None), ({"seed": 0}, 0), ({"seed": 2 ** 64 - 1}, 2 ** 64 - 1)):
         out = module(**BREAKS, **given).canonical_config()
         assert out == {**BASE, **DEFAULTS, "breakup": "england2020", "breakup_rate_per_day": 4.0,
                        "breakup_youngs_modulus": 1e8, "seed": seed}
+        assert Iceberg.parse_config(out).canonical_config() == out
+    for given in ({}, {"breakup_youngs_modulus": 1e8}, {"breakup_yield_stress": 1e5}):
+        out = module(**FOOT, **given).canonical_config()
+        assert out == {**BASE, **DEFAULTS, "breakup": "huth2022", "breakup_youngs_modulus": 1e7,
+                       "breakup_yield_stress": 2.5e5, **given}
         assert Iceberg.parse_config(out).canonical_config() == out
 
 
@@ -146,6 +154,7 @@ _NUMBERS = {
     "ice_temperature": ((-60, 0), (-60.1, 0.1, 258.15)),
     "breakup_rate_per_day": ((1e-9, 100), (0, 100.1)),
     "breakup_youngs_modulus": ((1e6, 1e10), (9.99e5, 1.01e10)),
+    "breakup_yield_stress": ((1e3, 1e7), (999, 1.01e7)),
     "rho_berg": ((800.001, 919.999), (800, 920)),
     "rho_water": ((1000.001, 1039.999), (1000, 1040)),
     "c_air": ((1e-9, LARGE), (0, np.inf)),
@@ -164,7 +173,7 @@ _CHOICES = {
     "slip_ref": ("keel", "current"), "basal_gate": ("freezing", "none"),
     "side_melt": ("merino2016", "neshyba_josberger1980", "rackow2017"),
     "erosion": ("martin_adcroft2010", "england2020"),
-    "breakup": ("none", "england2020"),
+    "breakup": ("none", "england2020", "huth2022"),
 }
 _FLAGS = ("lock", "lock_strength", "decay", "capsize", "grounding", "boundaries_as_coast")
 _NAMES = ("temp_var", "salt_var", "atmos_stream", "ice_stream")
@@ -179,7 +188,8 @@ def test_numbers(key):
     """Both bounds, NaN, a text and a boolean.  Mutant: a closed bound for an open one -> red."""
     good, bad = _NUMBERS[key]
     law = (THREE if key in berg._LAW_KEYS["three_equation"] else
-           BREAKS if key in berg._BREAKUP_KEYS["england2020"] else {})
+           BREAKS if key in berg._BREAKUP_KEYS["england2020"] else
+           FOOT if key in berg._BREAKUP_KEYS["huth2022"] else {})
     for value in good:
         assert Iceberg.parse_config(section(**law, **{key: value})).settings[key] == float(value)
     for value in (*bad, np.nan, "1", True):
@@ -238,9 +248,9 @@ GATE = ("basal_gate: {} belongs to basal_law: weeks_campbell1973, and this run h
         "three_equation; valid: no basal_gate, or basal_law: weeks_campbell1973")
 OTHER = ("{0}: {1} belongs to basal_law: three_equation, and this run has basal_law: "
          "weeks_campbell1973; valid: no {0}, or basal_law: three_equation")
-#: the refusal of a key of the breakup without it
-NO_BREAKUP = ("{0}: {1} belongs to breakup: england2020, and this run has breakup: none; valid: no "
-              "{0}, or breakup: england2020")
+#: the refusal of a key of the breakup ``{2}`` in a run with ``{3}``
+OTHER_BREAKUP = ("{0}: {1} belongs to breakup: {2}, and this run has breakup: {3}; valid: no {0}, "
+                 "or breakup: {2}")
 #: the refusal of a limit for a lock that is off
 NO_LOCK = ("lock_max_length_m: 80000.0 belongs to lock: true, and this run has lock: false; valid: "
            "no lock_max_length_m, or lock: true")
@@ -271,10 +281,22 @@ NO_LOCK = ("lock_max_length_m: 80000.0 belongs to lock: true, and this run has l
     ({"heat_transfer": 1.1e-3}, OTHER.format("heat_transfer", 0.0011)),
     ({"salt_transfer": 4e-5}, OTHER.format("salt_transfer", 4e-05)),
     ({"ice_temperature": -4, "decay": False}, OTHER.format("ice_temperature", -4.0)),
-    ({"breakup_rate_per_day": 4}, NO_BREAKUP.format("breakup_rate_per_day", 4.0)),
-    ({"breakup_youngs_modulus": 1e8, "breakup": "none"},
-     NO_BREAKUP.format("breakup_youngs_modulus", 1e8)),
-    ({"seed": 0}, NO_BREAKUP.format("seed", 0)),
+    ({"breakup_rate_per_day": 4},
+     OTHER_BREAKUP.format("breakup_rate_per_day", 4.0, "england2020", "none")),
+    ({"breakup_youngs_modulus": 1e8, "breakup": "none"}, OTHER_BREAKUP.format(
+        "breakup_youngs_modulus", 1e8, "england2020 or huth2022", "none")),
+    ({"seed": 0}, OTHER_BREAKUP.format("seed", 0, "england2020", "none")),
+    ({"breakup_yield_stress": 2.5e5},
+     OTHER_BREAKUP.format("breakup_yield_stress", 2.5e5, "huth2022", "none")),
+    ({"breakup_yield_stress": 1e5, "breakup": "england2020"},
+     OTHER_BREAKUP.format("breakup_yield_stress", 1e5, "huth2022", "england2020")),
+    ({"breakup_rate_per_day": 4, "breakup": "huth2022"},
+     OTHER_BREAKUP.format("breakup_rate_per_day", 4.0, "england2020", "huth2022")),
+    ({"seed": 7, "breakup": "huth2022"},
+     OTHER_BREAKUP.format("seed", 7, "england2020", "huth2022")),
+    ({"breakup": "huth2022", "decay": False},
+     "breakup: huth2022 needs decay: true (the foot under the waterline grows by the erosion); "
+     "valid: decay: true, or breakup: england2020"),
     ({"lock": False, "lock_max_length_m": 80000}, NO_LOCK),
     ({"lock": False, "lock_max_length_m": 80000, "ice_stream": None, "decay": False}, NO_LOCK),
     ({"current": "surface"}, "slip_ref: keel takes the speed of the water past the base from the "
@@ -282,8 +304,9 @@ NO_LOCK = ("lock_max_length_m: 80000.0 belongs to lock: true, and this run has l
                              "of the top layer; valid: slip_ref: current, or current: draft_mean "
                              "(3-D runs)"),
 ], ids=["size", "wind", "ice", "temp", "salt_gate", "salt_rackow", "salt_three", "gate_three",
-        "no_gate_three", "heat", "salt", "ice_temperature", "rate", "modulus", "seed", "limit",
-        "limit_no_ice", "slip"])
+        "no_gate_three", "heat", "salt", "ice_temperature", "rate", "modulus", "seed", "stress",
+        "stress_england", "rate_huth", "seed_huth", "huth_no_decay", "limit", "limit_no_ice",
+        "slip"])
 def test_required_keys(change, text):
     """Mutants: a key of the other law ignored -> red; the limit of a lock that is off ignored ->
     red."""
@@ -340,6 +363,10 @@ SETS = {
                 "iceberg_lock_strong"),
     "breakup_2d_no_ice": (FLAT, {**SURFACE, **BREAKS, "lock": False, "ice_stream": None},
                           {**_TOP, **_GATE}, (), None),
+    "foot": (DEEP, FOOT, {**_ANOM, **_REF, **_TOP, **_GATE, **_KEEL, **_SIDE}, _BOTH_ICE,
+             "iceberg_lock_strong"),
+    "foot_2d_no_ice": (FLAT, {**SURFACE, **FOOT, "lock": False, "ice_stream": None},
+                       {**_TOP, **_GATE}, (), None),
     "no_lock_ice": (DEEP, {"lock": False}, {**_ANOM, **_REF, **_TOP, **_GATE, **_KEEL, **_SIDE},
                     ("masked_uv",), None),
 }
@@ -406,12 +433,18 @@ def test_option_sets(name):
     if not breaks:
         assert bound.pop("berg_calved") == "const.zero"
     book = kernels["post_resolve"]
-    assert book.function is (berg.iceberg_book_england if breaks else berg.iceberg_book)
+    foot = change.get("breakup") == "huth2022"
+    assert book.function is (berg.iceberg_book_huth if foot else
+                             berg.iceberg_book_england if breaks else berg.iceberg_book)
     counters = ("berg_n_grounded", "berg_n_refloated")
     assert book.outputs == counters + (
-        ("berg_length", "berg_width", "berg_mass", "berg_calved") if breaks else ())
+        ("berg_length", "berg_width", "berg_mass", "berg_calved") if breaks else ()) + (
+        ("berg_foot", "berg_foot_erosion", "berg_foot_side") if foot else ())
     booked = dict(zip(inspect.signature(book.function).parameters, book.inputs, strict=True))
-    if breaks:
+    if foot:
+        assert [booked.pop(p) for p in ("ratio", "rho", "q", "frag", "foot")] == [
+            "const.ratio", "const.rho", "const.q", "const.frag", "const.foot"]
+    elif breaks:
         assert [booked.pop(p) for p in ("conc", "conc_ok", "q", "frag", "lam")] == [
             "ice_conc" if ice else "const.zero", "ice_conc_ok" if ice else "const.zero", "const.q",
             "const.frag", "const.lam"]
@@ -445,8 +478,9 @@ def test_side_rate_and_limits():
 
 
 def test_properties():
-    """144 bytes per particle; the amount of one step starts anew; the masses in quanta.
-    Mutant: ``berg_dmelt`` without ``reset`` -> red."""
+    """144 bytes per particle; the amount of one step starts anew; the masses in quanta.  The foot
+    is in the restart and not in the output.
+    Mutants: ``berg_dmelt`` without ``reset`` -> red; ``berg_foot`` without ``restart`` -> red."""
     props = {p.name: p for p in module(mass_quantum_kg=500).properties()}
     assert sum(np.dtype(p.dtype).itemsize for p in props.values()) == 144
     assert [n for n, p in props.items() if p.reset] == ["berg_dmelt"]
@@ -466,6 +500,13 @@ def test_properties():
             calved.restart, calved.reset) == (
         "int64", "record", "500 kg", "mass broken off as fragments since the release", True, True,
         False)
+    footed = {p.name: p for p in module(**FOOT, mass_quantum_kg=500).properties()}
+    assert sum(np.dtype(p.dtype).itemsize for p in footed.values()) == 176
+    foot = {n: footed.pop(n) for n in ("berg_foot", "berg_foot_erosion", "berg_foot_side")}
+    assert footed == {**props, "berg_calved": calved}
+    assert [(p.dtype, p.scope, p.units, p.to_write, p.restart, p.reset) for p in foot.values()] == [
+        ("float64", "record", "m2", False, True, False),
+        *[("int64", "record", "500 kg", False, True, False)] * 2]
 
 
 def test_release_inputs():
@@ -488,6 +529,7 @@ def test_resolved_module():
     assert mod.backward is BackwardPolicy.REFUSE and not mod.rng_streams
     drawing = resolve(section(**BREAKS, seed=11)).modules[0]
     assert dict(drawing.rng_streams) == {"breakup": 1} and drawing.config["seed"] == 11
+    assert not resolve(section(**FOOT)).modules[0].rng_streams      # so no modules_seeds either
     assert resolved.needs_reasons
     assert registry.velocity_long_names(resolved)["vel_u"] == (
         "eastward velocity of the particle (geographic): ocean current plus the draft mean and the "
@@ -698,7 +740,19 @@ def test_pieces_per_step():
     assert refused(check, module(**BREAKS, breakup_rate_per_day=40), dt=6 * HOUR) == (
         "breakup_rate_per_day: 40 makes 10 breakups per step of 21600 s; valid: at most 8 per step "
         "(a shorter numerics.dt or a smaller rate)")
-    assert not {"lam", "frag"} & set(check(module()).constants)
+    assert not {"lam", "frag", "foot"} & set(check(module()).constants)
+
+
+def test_constants_of_the_foot():
+    """``l`` and ``l_f`` per power of the thickness, from the moduli and both densities.  Mutant:
+    the default of the yield stress in place of the setting -> red."""
+    const = check(module(**FOOT)).constants
+    assert (const["frag"], const["foot"], "lam" in const) == (
+        berg.fragment_factor(1e7, 1025.0), berg.foot_factor(1e7, 2.5e5, 850.0, 1025.0), False)
+    const = check(module(**FOOT, breakup_youngs_modulus=1e8, breakup_yield_stress=5e5, rho_berg=880,
+                         rho_water=1030)).constants
+    assert (const["frag"], const["foot"]) == (
+        berg.fragment_factor(1e8, 1030.0), berg.foot_factor(1e8, 5e5, 880.0, 1030.0))
 
 
 def test_top_interface():
@@ -875,6 +929,8 @@ def test_note_of_the_breakup():
     assert told(**BREAKS) == ["breakup: england2020, 4 per day, Young's modulus 1e+08 Pa"]
     assert told(**BREAKS, breakup_rate_per_day=0.5, breakup_youngs_modulus=1.5e7) == [
         "breakup: england2020, 0.5 per day, Young's modulus 1.5e+07 Pa"]
+    assert told(**FOOT) == [
+        "breakup: huth2022, Young's modulus 1e+07 Pa, yield stress 250000 Pa"]
     text = ("breakup: none; {} bergs are longer than three fragment lengths and would lose "
             "fragments: they live too long in this run (breakup: england2020)")
     lengths = {"length_m": column(7), "width_m": column(8)}
@@ -883,6 +939,7 @@ def test_note_of_the_breakup():
     assert told({7: [1150.0, 1000.0, 900.0], 8: [500.0] * 3}, **lengths) == told() == []
     assert told(length_m=1152.0) == [text.format("3 of 3")]
     assert "state: 152 bytes per particle" in check(module(**BREAKS)).notes
+    assert "state: 176 bytes per particle" in check(module(**FOOT)).notes
 
 
 def test_attributes():
@@ -893,7 +950,7 @@ def test_attributes():
     out = mod.attributes(pf, RunSubsteps(1, HOUR))
     assert set(berg.KEYS) - {k[8:] for k in out} == {
         "ice_stream", "lock_max_length_m", *berg._LAW_KEYS["three_equation"],
-        *berg._BREAKUP_KEYS["england2020"]}
+        *berg._BREAKUP_KEYS["england2020"], *berg._BREAKUP_KEYS["huth2022"]}
     assert out["iceberg_breakup"] == "none"
     assert {k: out[f"iceberg_{k}"] for k in ("length_m", "width_m", "lock", "decay", "gamma",
                                             "boundaries_as_coast", "bed", "rho_air")} == {
@@ -920,6 +977,11 @@ def test_attributes():
     assert {k: v for k, v in out.items() if k.startswith(("iceberg_breakup", "iceberg_seed"))} == {
         "iceberg_breakup": "england2020", "iceberg_breakup_rate_per_day": 2.0,
         "iceberg_breakup_youngs_modulus": 1e8}
+    mod = module(**FOOT, breakup_yield_stress=1e5)
+    out = mod.attributes(check(mod), None)
+    assert {k: v for k, v in out.items() if k.startswith(("iceberg_breakup", "iceberg_seed"))} == {
+        "iceberg_breakup": "huth2022", "iceberg_breakup_youngs_modulus": 1e7,
+        "iceberg_breakup_yield_stress": 1e5}
     mod = module(lock_max_length_m=80000)
     assert mod.attributes(check(mod), None)["iceberg_lock_max_length_m"] == 80000.0
 
@@ -951,6 +1013,7 @@ def test_leg_summary_of_the_breakup():
         "in the grip of the ice in 0 steps, 281457911000 kg calved")
     assert module(**BREAKS, mass_quantum_kg=500).leg_summary(arrays).endswith(
         ", 140728955500 kg calved")
+    assert module(**FOOT).leg_summary(arrays).endswith(", 281457911000 kg calved")
     assert "calved" not in module().leg_summary(_arrays([6, 8]))
 
 

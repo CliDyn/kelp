@@ -1488,6 +1488,40 @@ def _iceberg_breakup_rows() -> List[Tuple[Any, ...]]:
             for change, (status0, status, reason), g in itertools.product(changes, ends, range(6))]
 
 
+def _iceberg_foot_rows() -> List[Tuple[Any, ...]]:
+    """The inputs of ``iceberg_book_huth``: the ends of the step of :func:`_iceberg_breakup_rows`;
+    no foot, one of a few pieces and one of thousands; more eroded or more melted at the sides since
+    the last step; bergs above and below three pieces on either side, of no size, of one quantum and
+    of the most quanta; many bergs per particle; the smallest and the largest moduli."""
+    import itertools
+    top = 2.0 ** 31 - 2.0
+    factors = iceberg_kernels.fragment_factor, iceberg_kernels.foot_factor
+    base = dict(berg_length=3000.0, berg_width=2000.0, berg_thickness=250.0, berg_scale=1.0,
+                berg_v0=1.5e9, berg_q0=1_275_000_000.0, berg_melt_basal=0.0, berg_melt_side=1e6,
+                berg_melt_erosion=6e6, berg_calved=0.0, berg_foot_erosion=0.0, berg_foot_side=0.0,
+                berg_n_grounded=0.0, berg_n_refloated=top, ratio=850.0 / 1025.0, rho=850.0,
+                q=1000.0, frag=factors[0](1e7, 1025.0), foot=factors[1](1e7, 2.5e5, 850.0, 1025.0))
+    ends = ((4.0, 6.0, 12.0), (6.0, 6.0, 12.0), (6.0, 7.0, 10.0), (7.0, 6.0, 12.0),
+            (7.0, 7.0, 10.0), (6.0, 8.0, 6.0), (6.0, 3.0, 2.0))
+    empty = dict(berg_length=0.0, berg_width=0.0, berg_thickness=0.0)
+    changes = [
+        {}, dict(berg_foot_erosion=6e6, berg_foot_side=1e6), dict(berg_melt_side=9e7),
+        dict(berg_melt_basal=1e8, berg_calved=1e8), dict(berg_scale=500.0),
+        dict(berg_width=650.0), dict(berg_width=600.0), dict(berg_length=640.0, berg_width=600.0),
+        dict(berg_length=5e5, berg_width=1.0), dict(berg_length=5e5, berg_width=5e5),
+        dict(berg_thickness=1e-3), dict(berg_melt_basal=1_267_999_999.0),
+        dict(berg_melt_basal=1_268_000_000.0, **empty), dict(berg_q0=2.0 ** 53 - 1.0),
+        dict(berg_v0=0.0, berg_q0=0.0, berg_scale=0.0, berg_melt_side=0.0, berg_melt_erosion=0.0,
+             **empty), dict(berg_width=0.0), dict(berg_thickness=0.0),
+        dict(frag=factors[0](1e6, 1040.0), foot=factors[1](1e6, 1e7, 801.0, 1001.0)),
+        dict(frag=factors[0](1e10, 1001.0), foot=factors[1](1e10, 1e3, 919.0, 1001.0))]
+    names = list(inspect.signature(iceberg_kernels.iceberg_book_huth).parameters)
+    return [tuple({**base, **change, "status0": status0, "status": status, "reason": reason,
+                   "berg_foot": foot}[name] for name in names)
+            for change, (status0, status, reason), foot in itertools.product(
+                changes, ends, (0.0, 1.5e5, 1e9))]
+
+
 RULE3_INPUTS: Dict[str, List[Tuple[Any, ...]]] = {
     "tests._physics_settling.settling_velocity": _sediment_rows(),
     "tests._physics_drag.drag_velocity": _drag_rows(),
@@ -1640,6 +1674,7 @@ RULE3_INPUTS: Dict[str, List[Tuple[Any, ...]]] = {
         for pair in ((6.0, 12.0), (7.0, 10.0), (8.0, 6.0), (3.0, 2.0))
         for n, m in ((0.0, 0.0), (2.0 ** 31 - 2.0,) * 2)],
     "kelp.modules.iceberg.iceberg_book_england": _iceberg_breakup_rows(),
+    "kelp.modules.iceberg.iceberg_book_huth": _iceberg_foot_rows(),
 }
 
 RULE3_INPUTS.update((f"kelp.modules.biofouling.bf_{law}_{growth}", _biofouling_rows(law, growth))

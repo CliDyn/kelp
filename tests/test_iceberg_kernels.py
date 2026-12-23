@@ -966,7 +966,8 @@ def test_no_breakup():
         "berg_n_grounded"]) == (1.0, 1.0)
 
 
-def test_identity_with_breakup():
+@pytest.mark.parametrize("breakup", ["england2020", "huth2022"])
+def test_identity_with_breakup(breakup):
     """A berg of 9000 x 4000 x 300 m under random water, wind and ice until it has melted, the step
     and the breakup in turn: after each step the released mass is exactly the present mass plus the
     three melts plus the mass broken off, and the present mass is that of the volume, off by the
@@ -976,6 +977,7 @@ def test_identity_with_breakup():
     twice); the mass after a breakup from the mass before it and the ratio of the areas -> red."""
     rng = np.random.default_rng(20261225)
     state = {**new_berg(9000.0, 4000.0, 300.0), "berg_calved": 0.0, "status0": 6.0}
+    foot = dict.fromkeys(FOOT, 0.0)
     q0, grounded, refloated, broke = state["berg_q0"], 0.0, 0.0, 0
     for g in range(2000):
         conc = rng.uniform(0.0, 1.0)
@@ -984,10 +986,16 @@ def test_identity_with_breakup():
                    u10=rng.uniform(-9.0, 9.0), conc=conc, depth_nn=rng.uniform(100.0, 1000.0))
         status = out["status"] or state["status0"]
         calved = state["berg_calved"]
-        broken = book(status0=state["status0"], status=status, reason=out["reason"], conc=conc, g=g,
-                      **{k: out[k] for k in BOOKED[2:4] + ("berg_thickness",) + WRITES[6:9]},
-                      berg_v0=state["berg_v0"], berg_q0=q0, berg_calved=calved,
-                      berg_n_grounded=grounded, berg_n_refloated=refloated)
+        given = dict(status0=state["status0"], status=status, reason=out["reason"],
+                     **{k: out[k] for k in BOOKED[2:4] + ("berg_thickness",) + WRITES[6:9]},
+                     berg_v0=state["berg_v0"], berg_q0=q0, berg_calved=calved,
+                     berg_n_grounded=grounded, berg_n_refloated=refloated)
+        if breakup == "england2020":
+            broken = book(**given, conc=conc, g=g)
+        else:
+            broken = huth(**given, **foot)
+            foot = {k: broken.pop(k) for k in FOOT}
+            assert foot["berg_foot"] >= 0.0
         grounded, refloated = broken.pop("berg_n_grounded"), broken.pop("berg_n_refloated")
         broke += broken["berg_calved"] > calved
         out.update(broken)
@@ -1001,6 +1009,157 @@ def test_identity_with_breakup():
         state = {**after(state, out), "berg_calved": out["berg_calved"], "status0": status}
     assert status == 8.0 and mass == 0.0
     assert broke >= 10 and out["berg_n_capsized"] >= 1.0 and grounded and refloated
+
+
+# ---------------------------------------------------------------------------
+# breakup (Huth et al. 2022)
+# ---------------------------------------------------------------------------
+
+FOOT = ("berg_foot", "berg_foot_erosion", "berg_foot_side")
+#: the berg of :data:`BIG` at the moduli that the article recommends: ``l`` = 215.7277 m, ``l_f`` =
+#: 82.62655 m, so that a piece takes 53 474.517 m2 of foot; no foot yet
+HUTH = dict(
+    status0=6.0, status=6.0, reason=12.0, berg_length=3000.0, berg_width=2000.0,
+    berg_thickness=250.0, berg_scale=1.0, berg_v0=1.5e9, berg_q0=1_275_000_000.0,
+    berg_melt_basal=0.0, berg_melt_side=0.0, berg_melt_erosion=0.0, berg_calved=0.0, berg_foot=0.0,
+    berg_foot_erosion=0.0, berg_foot_side=0.0, berg_n_grounded=0.0, berg_n_refloated=0.0,
+    ratio=RATIO, rho=RHO_BERG, q=1000.0, frag=berg.fragment_factor(1e7, RHO_WATER),
+    foot=berg.foot_factor(1e7, 2.5e5, RHO_BERG, RHO_WATER))
+PIECE = 53474.517               # m2, the foot of a piece
+
+
+def huth(**changes):
+    """The outputs of the breakup of :data:`HUTH` with ``changes``, by name."""
+    unknown = set(changes) - set(HUTH)
+    assert not unknown, unknown
+    return dict(zip(BOOKED + FOOT, berg.iceberg_book_huth(**{**HUTH, **changes}), strict=True))
+
+
+def test_foot_length():
+    """The foot that breaks ice of 250 m: 33 to 93 m over the range of the article's Table 1.
+
+    Mutant: the two densities exchanged -> red."""
+    for modulus, stress, length in ((1e7, 2.5e5, 82.62655), (1e8, 5e5, 92.92865),
+                                    (1e7, 1e5, 33.05062)):
+        factor = berg.foot_factor(modulus, stress, RHO_BERG, RHO_WATER)
+        assert factor * 250.0 ** 0.25 == pytest.approx(length, rel=1e-6)
+
+
+def test_foot_by_hand():
+    """What was eroded lengthens the foot by its volume over the freeboard, the melt at the sides
+    shortens it by its volume over the draft; two pieces leave from both sides (Eq. 16).
+
+    Mutants: the freeboard and the draft exchanged -> red; the bergs per particle left out -> red;
+    the pieces left in the foot -> red."""
+    lost = dict(berg_melt_erosion=6e6, berg_melt_side=1e6)
+    out = huth(**lost)
+    assert out["berg_length"] == pytest.approx(2943.5157530, rel=1e-10)
+    assert out["berg_width"] == pytest.approx(1943.5157530, rel=1e-10)
+    assert (out["berg_mass"], out["berg_calved"]) == (1_215_663_462_000.0, 52_336_538.0)
+    assert out["berg_foot"] == pytest.approx(52754.3762, rel=1e-8)
+    assert out["berg_foot"] + 2.0 * PIECE == pytest.approx(159703.4108, rel=1e-8)
+    assert (out["berg_foot_erosion"], out["berg_foot_side"]) == (6e6, 1e6)
+    # what the foot has taken account of does not count again
+    again = huth(**lost, berg_foot_erosion=6e6, berg_foot_side=1e6, berg_foot=1234.5)
+    assert (again["berg_foot"], again["berg_calved"]) == (1234.5, 0.0)
+
+    def unbroken(foot, **changes):
+        got = huth(**changes)
+        assert (got["berg_length"], got["berg_width"], got["berg_calved"]) == (3000.0, 2000.0, 0.0)
+        assert got["berg_foot"] == (pytest.approx(foot, rel=1e-8) if foot else 0.0)
+    unbroken(27563.0252, berg_melt_erosion=1e6)
+    unbroken(0.0, berg_melt_erosion=1e6, berg_melt_side=8e6)
+    unbroken(159703.4108 / 4.0, **lost, berg_scale=4.0)
+
+
+def test_foot_of_a_narrow_berg():
+    """A berg narrower than ``3 l`` = 647 m: only the foot along the short sides counts, 600 of
+    3600 m, and a piece shortens the length alone.
+
+    Mutant: the share of the long sides -> red."""
+    narrow = dict(berg_width=600.0, berg_v0=4.5e8, berg_q0=382_500_000.0)
+    out = huth(**narrow, berg_melt_erosion=6e6, berg_melt_side=1e6)
+    assert out["berg_foot"] == pytest.approx(26617.2351, rel=1e-8)
+    assert (out["berg_length"], out["berg_width"], out["berg_calved"]) == (3000.0, 600.0, 0.0)
+    out = huth(**narrow, berg_foot=1.5 * PIECE)
+    assert out["berg_width"] == 600.0
+    assert out["berg_length"] == pytest.approx(3000.0 - 3.0 * 215.7277 ** 2 / 600.0, rel=1e-7)
+    assert out["berg_foot"] == pytest.approx(0.5 * PIECE, rel=1e-6)
+
+
+def test_many_losses_at_once():
+    """A foot for thousands of pieces takes as many as the sides allow, and the sides are those
+    after as many single ones by Eq. 16.  A wide berg ends at the first width up to ``3 l``, a
+    narrow one stays longer than ``3 l``.
+
+    Mutant: one piece less from both sides -> red."""
+    l = berg.fragment_length(250.0, 1e7, RHO_WATER)
+
+    def one(a, b):
+        d = ((a + b) - math.sqrt((a + b) ** 2 - 12.0 * l * l)) / 2.0
+        return a - d, b - d
+
+    def losses(out):
+        return round((1e9 - out["berg_foot"]) / PIECE)
+    out = huth(berg_foot=1e9)
+    sides, n = (3000.0, 2000.0), 0
+    while sides[1] > 3.0 * l:
+        sides, n = one(*sides), n + 1
+    assert (n, losses(out)) == (36, 36)
+    np.testing.assert_allclose((out["berg_length"], out["berg_width"]), sides, rtol=1e-12)
+    np.testing.assert_allclose(sides, (1606.2758, 606.2758), rtol=1e-7)
+    out = huth(berg_foot=1e9, berg_width=650.0)
+    assert losses(out) == 1
+    np.testing.assert_allclose((out["berg_length"], out["berg_width"]), one(3000.0, 650.0),
+                               rtol=1e-12)
+    out = huth(berg_foot=1e9, berg_width=600.0)                 # (3000 - 3 l) / (3 l^2 / 600)
+    assert losses(out) == 10 and 3.0 * l < out["berg_length"] < 3.0 * l + 3.0 * l * l / 600.0
+    out = huth(berg_foot=1e9, berg_length=640.0, berg_width=600.0)
+    assert (out["berg_foot"], out["berg_length"], out["berg_width"]) == (1e9, 640.0, 600.0)
+
+
+def test_foot_rests():
+    """A berg aground, one that has melted, and one not longer than ``3 l``: the foot neither grows
+    nor breaks, but what was eroded and melted is passed over, so it does not count later.
+
+    Mutants: the two booked masses kept -> red; the status at the start, or at the end, not read ->
+    red."""
+    lost = dict(berg_melt_erosion=6e6, berg_melt_side=1e6)
+    small = dict(berg_length=640.0, berg_width=600.0)
+    for change in (dict(status0=7.0, status=7.0, reason=10.0), dict(status0=7.0),
+                   dict(status=7.0, reason=10.0), dict(status=8.0, reason=6.0), small):
+        out = huth(**lost, **change, berg_foot=2.5 * PIECE)
+        assert tuple(out[k] for k in FOOT) == (2.5 * PIECE, 6e6, 1e6)
+        assert out["berg_calved"] == 0.0 and out["berg_length"] == {**HUTH, **change}["berg_length"]
+    assert huth(**lost, status0=4.0)["berg_calved"] > 0.0       # the step of the release
+    # without a size nothing is divided by 0
+    for change in (dict(berg_width=0.0), dict(berg_thickness=0.0),
+                   dict(berg_v0=0.0, berg_q0=0.0, berg_scale=0.0)):
+        assert all(math.isfinite(x) for x in huth(**change, berg_foot=1e6).values())
+        assert huth(**change, berg_foot=1e6)["berg_calved"] == 0.0
+
+
+def test_foot_of_a_berg_that_does_not_break():
+    """Where a piece would leave less than one quantum of the berg, the berg stays as it is and its
+    foot too.  Mutant: the foot taken off all the same -> red."""
+    narrow = dict(berg_width=600.0, berg_foot=1.5 * PIECE)
+    assert huth(**narrow)["berg_length"] < 3000.0
+    out = huth(**narrow, berg_q0=1.0)
+    assert (out["berg_foot"], out["berg_length"], out["berg_calved"]) == (1.5 * PIECE, 3000.0, 0.0)
+
+
+def test_ice_does_not_stop_huth():
+    """In ice of 0.9 the waves erode little, but the foot fills and pieces break off."""
+    state = {**new_berg(3000.0, 2000.0, 250.0), "berg_calved": 0.0}
+    foot = dict.fromkeys(FOOT, 0.0)
+    for day in range(1, 400):
+        out = step(**state, conc=0.9, u10=15.0)
+        got = huth(**{k: out[k] for k in BOOKED[2:4] + ("berg_thickness",) + WRITES[6:9]}, **foot)
+        foot = {k: got[k] for k in FOOT}
+        if got["berg_calved"]:
+            break
+        state = {**after(state, out), "berg_calved": 0.0}
+    assert day > 1 and got["berg_calved"] > 1e7
 
 
 def random_steps(n):
@@ -1100,7 +1259,8 @@ def _samples():
         "iceberg_lock": (0.87, 1.0, 1.0, 1000.0, 80000.0),
         "iceberg_lock_strong": (0.95, 1.0, 1.0, 1.0 / 0.95, 1.0, 1000.0, 80000.0),
         "iceberg_step": values, "iceberg_step_2d": values[:3] + values[4:],
-        "iceberg_book": (6.0, 7.0, 10.0, 0.0, 0.0), "iceberg_book_england": tuple(BIG.values())}
+        "iceberg_book": (6.0, 7.0, 10.0, 0.0, 0.0), "iceberg_book_england": tuple(BIG.values()),
+        "iceberg_book_huth": tuple({**HUTH, "berg_melt_erosion": 6e6, "berg_scale": 1.5}.values())}
 
 
 def test_every_kernel_has_a_sample():
