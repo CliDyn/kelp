@@ -109,6 +109,12 @@ the tracker was developed privately from 2026-06.
 
 ### Fixed
 
+- **3-D NEMO C-grid: particles move again in the deepest part of very deep columns.**
+  NEMO's deepest wet level may be thicker than its reference layer. Below the depth of the
+  reference layer particles stood still there and sampled fields were missing. **Whose
+  results change:** 3-D runs with `mesh.nemo_grid: cgrid` with particles in such water
+  (ORCA05: deeper than 5750 m, eORCA025: deeper than 5800 m, in the columns whose
+  floor lies below that). All other runs give the same numbers.
 - **Seeds made with KELP's Python functions stay in the water on a C-grid.**
   `ParticleState.from_grid` and `ParticleState.from_around_point`
   (`generate_grid`, `generate_around_point`) also placed seeds on the ring of dry

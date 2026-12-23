@@ -21,8 +21,8 @@ from kelp.core.io import LazyLerpField, VelocityField
 from kelp.core.particles import ParticleStatus, make_state
 from kelp.engine import capabilities, registry
 from kelp.numerics import side_velocity
-from kelp.numerics.side_velocity import (BED_GAP, cell_floor, module_bed, module_layer,
-                                         sample_side_cells)
+from kelp.numerics.side_velocity import (BED_GAP, cell_floor, level_coord, module_bed,
+                                         module_layer, sample_side_cells)
 from kelp.numerics.stream_sampling import sample_primary
 from kelp.readers import get_reader
 from kelp.writers import load_trajectories
@@ -304,6 +304,47 @@ def test_bed_and_layer_of_a_cell(mosaic):
     layer, dz = module_layer(mosaic, state.lon, state.lat, z, nn, mask)
     np.testing.assert_array_equal(layer, np.r_[levels[e] - 1.0, 0.0, 0.0, 0.0])
     np.testing.assert_array_equal(dz, np.r_[bottom[e], 10.0, 10.0, 10.0])
+
+
+def test_a_bottom_cell_thicker_than_its_layer(tmp_path, monkeypatch):
+    """The lowest layer (30 to 60 m on the table) reaches to 75 m, as NEMO's deepest level may:
+    down to the floor the depth belongs to this layer, for the level coordinate, the samples and
+    the step; the way back from below the floor ends on the floor, not in the water."""
+    _case(tmp_path, monkeypatch, contract.Flow.uniform(0.1, 0.0), levels=3, bottom=45.0)
+    cfg = load_config(str(contract._yaml(tmp_path, "sidea", "mesh", three_d=True)))
+    mesh = get_reader("sidea").load_mesh(cfg.mesh)
+    z = np.array([45.0, 60.0, 72.0, 75.0 - BED_GAP, 75.0, 80.0])
+    e, ok = np.full(6, 10), np.ones(6, bool)
+    s = level_coord(mesh, e, ok, z=z)
+    np.testing.assert_allclose(s[:4], 2.0 + (z[:4] - 30.0) / 45.0, rtol=1e-14)
+    assert (s[4:] >= 3.0).all()
+    np.testing.assert_allclose(level_coord(mesh, e, ok, s=s[:4].repeat(2)[:6]),
+                               z[:4].repeat(2)[:6], rtol=1e-14)
+    np.testing.assert_array_equal(level_coord(mesh, e, ok, s=np.full(6, 3.01)), 75.0)
+    field = _cell_field(mesh, 1)
+    got = sample_side_cells(field, mesh, mesh.elem_center_lon[e], mesh.elem_center_lat[e], z)
+    np.testing.assert_array_equal(got, np.r_[np.full(4, field[2, 10]), np.nan, np.nan])
+    # the same current in the whole layer: 0.1 m/s times 30 m over 45 m
+    seeds = np.column_stack([np.full(4, 0.5), [0.5, 1.5, 2.5, 3.5], z[:4]])
+    x, y, depth, _, _ = _run(tmp_path, "thick", seeds, {}, n_steps=3)
+    way = (x[:, -1] - x[:, 0]) * contract.M * np.cos(np.deg2rad(y[:, 0] * contract.H))
+    np.testing.assert_allclose(way, 3 * HOUR * 0.1 * 30.0 / 45.0, rtol=1e-6)
+    np.testing.assert_allclose(depth[:, -1], z[:4], rtol=1e-12)
+
+
+def test_other_cells_keep_their_level_coordinate(mosaic):
+    """Bottom cells no thicker than their layer: the numbers of the plain table, bit for bit."""
+    rng = np.random.default_rng(4)
+    e = rng.integers(0, mosaic.n_elements, 4000)
+    z, s = rng.uniform(-1, 120, 4000), rng.uniform(0, 4.5, 4000)
+    z[:200] = cell_floor(mosaic, e[:200], np.ones(200, bool))
+    zw, lev, own = contract.ZW, mosaic.sides.cell_levels[e], mosaic.sides.vertical.cell_bottom_e3[e]
+    for given, k in ((z, np.searchsorted(zw, z, side="right") - 1), (s, np.floor(s).astype(int))):
+        k = np.clip(k, 0, zw.size - 2)
+        e3 = np.where(k == lev - 1, own, zw[k + 1] - zw[k])
+        plain = k + (z - zw[k]) / e3 if given is z else zw[k] + (s - k) * e3
+        got = level_coord(mosaic, e, np.ones(e.size, bool), **({"z": z} if given is z else {"s": s}))
+        np.testing.assert_array_equal(got, plain)
 
 
 @pytest.mark.parametrize("bottom,floor", [(24.0, 84.0), (40.0, 100.0)], ids=["partial", "full"])

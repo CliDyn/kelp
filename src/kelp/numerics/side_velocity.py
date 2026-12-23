@@ -420,12 +420,27 @@ def cell_floor(mesh, e, ok):
 def level_coord(mesh, e, ok, z=None, s=None):
     """Metres <-> fractional level in the cell ``e`` (``ok``: found):
     ``z -> s`` (given ``z``) or ``s -> z`` (given ``s``), measured with the
-    thickness of :func:`cell_thickness`."""
+    thickness of :func:`cell_thickness`.
+
+    A bottom cell may be thicker than its reference layer (NEMO's deepest level): its water
+    below that layer belongs to it too, ``s < cell_levels`` down to its floor, and an ``s`` at or
+    below the floor gives no depth above the floor."""
     zw = mesh.sides.vertical.zw
+    n = mesh.sides.cell_levels[np.where(ok, e, 0)]
     k = (np.searchsorted(zw, z, side="right") - 1 if s is None
          else np.floor(s).astype(int))
+    low, floor = ok & (n > 0) & (k >= n), None
+    if low.any():
+        floor = cell_floor(mesh, e, ok)
+        low &= floor - zw[n] >= BED_GAP          # thicker than its layer, not by rounding
+    if s is None:
+        if floor is not None:
+            k = np.where(low & (z < floor), n - 1, k)
+        k, e3 = cell_thickness(mesh, e, ok, k)
+        return k + (z - zw[k]) / e3
     k, e3 = cell_thickness(mesh, e, ok, k)
-    return k + (z - zw[k]) / e3 if s is None else zw[k] + (s - k) * e3
+    depth = zw[k] + (s - k) * e3
+    return depth if floor is None else np.where(low, np.maximum(depth, floor), depth)
 
 
 def side_step_3d(state: ParticleState, vel, mesh, dt: float, time_dir: float,
@@ -610,8 +625,8 @@ def sample_side_cells(values, mesh, lons, lats, zs=None, *, alive=None,
         Depths (m); required for layer-wise ``values``.  The depth is converted
         to the fractional level ``s`` of the containing cell (as the 3-D step
         does, :func:`level_coord`): the layer is ``floor(s)``, and a depth at
-        or below the column's floor (``s >= cell_levels``: below the partial bottom
-        cell's own thickness, or below ``zw[K]``) samples NaN.
+        or below the column's floor (``s >= cell_levels``: below the bottom
+        cell's own thickness) samples NaN.
     alive : ndarray of bool (P,) or None
         Particles to sample (default: all).
     nearest : ndarray of int (P,) or None

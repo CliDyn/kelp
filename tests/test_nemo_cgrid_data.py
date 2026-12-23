@@ -45,6 +45,25 @@ def test_orca05_partial_cell_w_equals_model_w():
     assert np.abs(wf).max() > 1e-5 and err < 5e-6 * np.abs(wf).max()
 
 
+def test_the_deepest_level_of_a_thick_column_moves():
+    """ORCA05, Southern Ocean: the last level of the deepest columns is up to twice as thick as its
+    reference layer; the water below the reference depth moves like the water above it."""
+    from kelp.numerics.side_velocity import cell_floor, interp_side_velocity_3d, level_coord
+    d = Path(_d)
+    mesh, _, vel = _read(d / "orca05_southern_mesh.nc", d / "orca05_southern_grid_T.nc",
+                         "vozocrtx", "vomecrty")
+    zw, n = mesh.sides.vertical.zw, mesh.sides.cell_levels
+    floor = cell_floor(mesh, np.arange(mesh.n_elements), np.ones(mesh.n_elements, bool))
+    e = np.flatnonzero((n > 0) & (floor - zw[n] > 100.0))
+    assert e.size > 200
+    ok, lon, lat = np.ones(e.size, bool), mesh.elem_center_lon[e], mesh.elem_center_lat[e]
+    above, below = (np.hypot(*interp_side_velocity_3d(
+        lon, lat, level_coord(mesh, e, ok, z=zw[n[e]] + dz), ok, mesh, vel,
+        mesh.elem_nodes[e, 0], 1.0, elems=e)[:2]) for dz in (-1.0, 1.0))
+    assert (above > 0.0).mean() > 0.9
+    np.testing.assert_allclose(below, above, rtol=1e-9)
+
+
 def test_eorca025_zstar_warns_and_runs():
     d = Path(_d)
     mesh_file = d / "eorca025_equatorial_domain_cfg.nc"

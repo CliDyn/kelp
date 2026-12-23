@@ -123,6 +123,9 @@ Land values in the velocity files (0 or NaN) are irrelevant: the faces a
   thickness. Seeds are converted metres to `s` with the start cell.
 - **Partial cells (zps).** The bottom cell has the thickness `e3t_0` there;
   faces use `e3u_0`/`e3v_0` (checked against the zps min rule, else refused).
+  The deepest level may be thicker than its reference layer (in ORCA05 up to twice,
+  500 m for 250 m, in columns deeper than 5750 m); its water belongs to that level
+  down to its own floor.
   `mesh.nemo_partial_cells` chooses the depth in metres of the fractional level in
   a partial cell: `shrunk` (NEMO <= 4.2, default; the cell spans
   `[top, top + e3t_0]`) or `porous` (NEMO 5; the full reference layer), written
