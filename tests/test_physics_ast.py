@@ -1410,7 +1410,7 @@ def _iceberg_step_rows(two_d: bool) -> List[Tuple[Any, ...]]:
         s_mean=34.5, s_mean_ok=1.0, u10=9.0, v10=-3.0, u10_ok=1.0, v10_ok=1.0, conc=0.5,
         conc_ok=1.0, thick=0.5, thick_ok=1.0, all_masked=0.0, berg_length=1000.0, berg_width=800.0,
         berg_thickness=250.0, berg_draft=ratio * 250.0, berg_v0=2.0e8, berg_q0=170_000_000.0,
-        berg_melt_basal=1000.0, berg_melt_side=10.0, berg_melt_erosion=5000.0,
+        berg_melt_basal=1000.0, berg_melt_side=10.0, berg_melt_erosion=5000.0, berg_calved=0.0,
         berg_n_capsized=0.0, berg_n_held=top, berg_n_slid=top, berg_n_locked=0.0,
         berg_n_no_wind=0.0, berg_n_no_water=top,
         berg_n_no_ice=0.0, berg_n_no_bed=top, ratio=ratio, q=1000.0, eps_c=0.9216801769605457,
@@ -1447,12 +1447,45 @@ def _iceberg_step_rows(two_d: bool) -> List[Tuple[Any, ...]]:
         dict(berg_length=1.0, berg_width=1.0, berg_thickness=0.01, berg_draft=ratio * 0.01),
         dict(berg_length=0.0, berg_width=0.0, berg_thickness=0.0, berg_draft=0.0),
         dict(berg_v0=0.0, berg_q0=0.0, **unmelted), dict(berg_q0=2.0 ** 53 - 1.0),
-        dict(berg_q0=1.0, **unmelted)]
+        dict(berg_q0=1.0, **unmelted), dict(berg_calved=9e7)]
     states = (dict(status0=6.0), dict(status0=7.0), dict(held=1.0), dict(slid=1.0))
     names = list(inspect.signature(iceberg_kernels.iceberg_step_2d if two_d else
                                    iceberg_kernels.iceberg_step).parameters)
     return [tuple({**base, **option, **change, **state}[name] for name in names)
             for option, change, state in itertools.product(options, changes, states)]
+
+
+def _iceberg_breakup_rows() -> List[Tuple[Any, ...]]:
+    """The inputs of ``iceberg_book_england``: a release, drifting and aground bergs and every end
+    of the step; open water, ice at the limit and above it and no ice sample; draws from no piece to
+    many; bergs below and above three pieces, wide and narrow, of no size, of one quantum and of the
+    most quanta; the smallest and the largest mean number of pieces and size of a piece."""
+    import itertools
+    top = 2.0 ** 31 - 2.0
+    base = dict(conc=0.0, conc_ok=1.0, seed=7, real_id=0, pid=0,
+                module_id=iceberg_kernels.MODULE_ID, berg_length=3000.0, berg_width=2000.0,
+                berg_thickness=250.0, berg_v0=1.5e9,
+                berg_q0=1_275_000_000.0, berg_melt_basal=0.0, berg_melt_side=0.0,
+                berg_melt_erosion=0.0, berg_calved=0.0, berg_n_grounded=0.0, berg_n_refloated=top,
+                q=1000.0, frag=iceberg_kernels.fragment_factor(1e8, 1025.0), lam=4.0)
+    ends = ((4.0, 6.0, 12.0), (6.0, 6.0, 12.0), (6.0, 7.0, 10.0), (7.0, 6.0, 12.0),
+            (7.0, 7.0, 10.0), (6.0, 8.0, 6.0), (6.0, 3.0, 2.0))
+    empty = dict(berg_length=0.0, berg_width=0.0, berg_thickness=0.0)
+    changes = [
+        {}, dict(conc=0.5), dict(conc=0.51), dict(conc=1.01), dict(conc=0.0, conc_ok=0.0),
+        dict(berg_length=1150.0, berg_width=1100.0), dict(berg_length=1200.0, berg_width=600.0),
+        dict(berg_length=5e5, berg_width=1.0), dict(berg_length=5e5, berg_width=5e5),
+        dict(berg_thickness=1e-3),
+        dict(berg_melt_basal=1e8, berg_melt_erosion=1e8, berg_calved=1e8),
+        dict(berg_melt_basal=1_274_999_999.0), dict(berg_melt_basal=1_275_000_000.0, **empty),
+        dict(berg_q0=2.0 ** 53 - 1.0), dict(berg_v0=0.0, berg_q0=0.0, **empty),
+        dict(berg_width=0.0), dict(berg_thickness=0.0), dict(lam=1e-6), dict(lam=8.0),
+        dict(frag=iceberg_kernels.fragment_factor(1e6, 1040.0)),
+        dict(frag=iceberg_kernels.fragment_factor(1e10, 1000.0))]
+    names = list(inspect.signature(iceberg_kernels.iceberg_book_england).parameters)
+    return [tuple({**base, **change, "status0": status0, "status": status, "reason": reason,
+                   "g": g}[name] for name in names)
+            for change, (status0, status, reason), g in itertools.product(changes, ends, range(6))]
 
 
 RULE3_INPUTS: Dict[str, List[Tuple[Any, ...]]] = {
@@ -1606,6 +1639,7 @@ RULE3_INPUTS: Dict[str, List[Tuple[Any, ...]]] = {
         (status0, *pair, n, m) for status0 in (4.0, 6.0, 7.0)
         for pair in ((6.0, 12.0), (7.0, 10.0), (8.0, 6.0), (3.0, 2.0))
         for n, m in ((0.0, 0.0), (2.0 ** 31 - 2.0,) * 2)],
+    "kelp.modules.iceberg.iceberg_book_england": _iceberg_breakup_rows(),
 }
 
 RULE3_INPUTS.update((f"kelp.modules.biofouling.bf_{law}_{growth}", _biofouling_rows(law, growth))

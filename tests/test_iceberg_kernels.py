@@ -45,8 +45,8 @@ BASE = dict(
     thick=0.5, thick_ok=1.0, all_masked=0.0, berg_length=1000.0, berg_width=800.0,
     berg_thickness=250.0,
     berg_draft=RATIO * 250.0, berg_v0=2.0e8, berg_q0=170_000_000.0, berg_melt_basal=0.0,
-    berg_melt_side=0.0, berg_melt_erosion=0.0, berg_n_capsized=0.0, berg_n_held=0.0,
-    berg_n_slid=0.0, berg_n_locked=0.0,
+    berg_melt_side=0.0, berg_melt_erosion=0.0, berg_calved=0.0, berg_n_capsized=0.0,
+    berg_n_held=0.0, berg_n_slid=0.0, berg_n_locked=0.0,
     berg_n_no_wind=0.0, berg_n_no_water=0.0, berg_n_no_ice=0.0, berg_n_no_bed=0.0, ratio=RATIO,
     q=1000.0, eps_c=EPS_C, slip_floor=0.01, slip_background=0.0, cb=0.58, b1=7.62e-3, b2=1.29e-3,
     t_offset=0.0, decay=1.0, basal_keel=1.0, gate=1.0, three_eq=0.0, heat_transfer=1.1e-3,
@@ -825,6 +825,247 @@ def test_book():
 
 
 # ---------------------------------------------------------------------------
+# breakup (England et al. 2020)
+# ---------------------------------------------------------------------------
+
+#: a berg of 3000 x 2000 x 250 m in open water that has lost nothing yet, at 4 pieces per step
+BIG = dict(
+    status0=6.0, status=6.0, reason=12.0, conc=0.0, conc_ok=1.0, seed=7, real_id=0, pid=0, g=0,
+    module_id=41, berg_length=3000.0, berg_width=2000.0, berg_thickness=250.0, berg_v0=1.5e9,
+    berg_q0=1_275_000_000.0, berg_melt_basal=0.0, berg_melt_side=0.0, berg_melt_erosion=0.0,
+    berg_calved=0.0, berg_n_grounded=0.0, berg_n_refloated=0.0, q=1000.0,
+    frag=berg.fragment_factor(1e8, RHO_WATER), lam=4.0)
+BOOKED = ("berg_n_grounded", "berg_n_refloated", "berg_length", "berg_width", "berg_mass",
+          "berg_calved")
+
+
+def book(**changes):
+    """The outputs of the breakup of :data:`BIG` with ``changes``, by name."""
+    unknown = set(changes) - set(BIG)
+    assert not unknown, unknown
+    return dict(zip(BOOKED, berg.iceberg_book_england(**{**BIG, **changes}), strict=True))
+
+
+def test_fragment_length():
+    """The length of a piece for the two stiffnesses in use, for a number and an array.
+
+    Mutant: Poisson's ratio left out of the stiffness -> red."""
+    np.testing.assert_allclose(
+        berg.fragment_length(np.array([200.0, 250.0, 400.0]), 1e8, RHO_WATER),
+        (324.5066, 383.6242, 545.7528), rtol=1e-6)
+    assert berg.fragment_length(200.0, 1e7, RHO_WATER) == pytest.approx(182.4835, rel=1e-6)
+    assert berg.fragment_length(250.0, 1e7, RHO_WATER) == pytest.approx(215.7277, rel=1e-6)
+
+
+def _uniform(pid, g):
+    from kelp.api import ops
+    return ops.rng_uniform01(7, 0, pid, g, ops.comp_code(0, 1, 41))
+
+
+def test_poisson_draws():
+    """The draw of a particle and a step, and the number of pieces that belongs to it; the count
+    changes exactly at the sums of the probabilities.
+
+    Mutants: the count starts at P(k <= 1) -> red; ``>`` for ``>=`` -> red."""
+    for key, u, at_4, at_1 in (((0, 0), 0.2477251513, 3, 0), ((1, 0), 0.2586863977, 3, 0),
+                               ((0, 1), 0.9676493101, 8, 3), ((5, 0), 0.0089423022, 0, 0),
+                               ((0, 2), 0.8010632286, 6, 2)):
+        assert _uniform(*key) == pytest.approx(u, abs=5e-11)
+        assert (berg._poisson(_uniform(*key), 4.0), berg._poisson(_uniform(*key), 1.0)) == (
+            at_4, at_1)
+    none = math.exp(-1.0)
+    assert (berg._poisson(math.nextafter(none, 0.0), 1.0), berg._poisson(none, 1.0)) == (0.0, 1.0)
+
+
+@pytest.mark.parametrize("lam, mean", [(1.0, 1.00363), (4.0, 4.0065)])
+def test_poisson_frequencies(lam, mean):
+    """100 000 draws against the probabilities ``lam^k e^-lam / k!`` (Eq. 4 of the article): every
+    number of pieces that is expected more than 5 times lies within 4 standard errors.
+
+    Mutant: ``lam`` 1.05 times larger in the draw -> red."""
+    k = np.array([berg._poisson(_uniform(pid, g), lam) for pid in range(1000) for g in range(100)])
+    assert k.mean() == pytest.approx(mean, rel=1e-5)
+    for n in range(33):
+        p = lam ** n * math.exp(-lam) / math.factorial(n)
+        if p * k.size > 5.0:
+            error = math.sqrt(p * (1.0 - p) / k.size)
+            assert abs(np.count_nonzero(k == n) / k.size - p) < 4.0 * error, n
+
+
+def test_breakup_by_hand():
+    """Three pieces leave a berg shorter.  The next draw is eight, of which the length allows five;
+    the berg is then longer the other way round, and the longer side is again the length.  Eight at
+    once take as much as three and five.
+
+    Mutant: the sides not put in order -> red."""
+    three = book()
+    assert three["berg_length"] == pytest.approx(2337.7460922517, rel=1e-12)
+    assert (three["berg_width"], three["berg_mass"], three["berg_calved"]) == (
+        2000.0, 993_542_089_000.0, 281_457_911.0)
+    for before, allowed in ((three, 5.0), (BIG, 8.0)):
+        length = before["berg_length"]
+        assert berg._length_events(length, 2000.0, 383.6242107260273) == allowed
+        out = book(g=1, berg_length=length, berg_calved=before["berg_calved"])
+        assert out["berg_length"] == 2000.0
+        assert out["berg_width"] == pytest.approx(1233.9895793380, rel=1e-12)
+        assert (out["berg_mass"], out["berg_calved"]) == (524_445_571_000.0, 750_554_429.0)
+    # what melted and broke off before stays booked; 1 060 000 000 quanta are left before this step
+    later = book(berg_length=2500.0, berg_v0=1.6e9, berg_q0=1_360_000_000.0, berg_melt_basal=1e8,
+                 berg_melt_side=1e7, berg_melt_erosion=9e7, berg_calved=1e8)
+    assert (later["berg_length"], later["berg_width"]) == (
+        2000.0, pytest.approx(1837.7460922517, rel=1e-12))
+    assert (later["berg_mass"], later["berg_calved"]) == (781_042_089_000.0, 378_957_911.0)
+
+
+def test_no_breakup():
+    """The limits of the article (a length of ``3 l``, an ice concentration of 0.5) and the bergs
+    that do not drift: sizes, mass and calved mass stay as they are.
+
+    Mutants, one per limit: ``status0 != 7`` left out -> red (aground at the start); ``status == 6``
+    left out -> red (aground at the end, melted); ``<`` for ``<=`` at the concentration -> red;
+    ``conc_ok`` not read -> red; the concentration not read -> red; the length kept above ``l`` in
+    place of ``3 l`` -> red (1150 m); one piece more than the length allows -> red (1200 x 600 m).
+    """
+    def same(**changes):
+        given = {**BIG, **changes}
+        out = book(**changes)
+        assert all(math.isfinite(x) for x in out.values())
+        left = given["berg_q0"] - given["berg_calved"]
+        return bits(*(out[k] for k in BOOKED[2:])) == bits(
+            given["berg_length"], given["berg_width"], left * 1000.0, given["berg_calved"])
+    assert not same()
+    assert same(status0=7.0) and same(status=7.0, reason=10.0) and same(status=8.0, reason=6.0)
+    assert same(conc=0.5000001) and not same(conc=0.5)
+    assert not same(conc=1.0, conc_ok=0.0)
+    assert not same(status0=4.0)                                # the step of the release
+    assert 3.0 * berg.fragment_length(250.0, 1e8, RHO_WATER) == pytest.approx(1150.87, abs=0.01)
+    volume = dict(berg_calved=3e8)
+    for g in (0, 1):
+        assert same(g=g, berg_length=1150.0, berg_width=1100.0, **volume)
+        assert same(g=g, berg_length=1200.0, berg_width=600.0, **volume)
+    assert same(berg_width=0.0) and same(berg_thickness=0.0) and same(berg_v0=0.0, berg_q0=0.0)
+    assert (book(status0=7.0)["berg_n_refloated"], book(status=7.0, reason=10.0)[
+        "berg_n_grounded"]) == (1.0, 1.0)
+
+
+def test_identity_with_breakup():
+    """A berg of 9000 x 4000 x 300 m under random water, wind and ice until it has melted, the step
+    and the breakup in turn: after each step the released mass is exactly the present mass plus the
+    three melts plus the mass broken off, and the present mass is that of the volume, off by the
+    rounding only.
+
+    Mutants: the mass broken off missing in the mass at the step start -> red (it is taken off
+    twice); the mass after a breakup from the mass before it and the ratio of the areas -> red."""
+    rng = np.random.default_rng(20261225)
+    state = {**new_berg(9000.0, 4000.0, 300.0), "berg_calved": 0.0, "status0": 6.0}
+    q0, grounded, refloated, broke = state["berg_q0"], 0.0, 0.0, 0
+    for g in range(2000):
+        conc = rng.uniform(0.0, 1.0)
+        out = step(**state, dt=DAY, t_top=rng.uniform(-1.8, 3.0), t_keel=rng.uniform(-1.8, 2.0),
+                   side_rate=rng.uniform(0.0, 0.02), u_start=rng.uniform(-0.3, 0.3),
+                   u10=rng.uniform(-9.0, 9.0), conc=conc, depth_nn=rng.uniform(100.0, 1000.0))
+        status = out["status"] or state["status0"]
+        calved = state["berg_calved"]
+        broken = book(status0=state["status0"], status=status, reason=out["reason"], conc=conc, g=g,
+                      **{k: out[k] for k in BOOKED[2:4] + ("berg_thickness",) + WRITES[6:9]},
+                      berg_v0=state["berg_v0"], berg_q0=q0, berg_calved=calved,
+                      berg_n_grounded=grounded, berg_n_refloated=refloated)
+        grounded, refloated = broken.pop("berg_n_grounded"), broken.pop("berg_n_refloated")
+        broke += broken["berg_calved"] > calved
+        out.update(broken)
+        mass = out["berg_mass"] / 1000.0
+        assert q0 == mass + melted(out) + out["berg_calved"]
+        volume = out["berg_length"] * out["berg_width"] * out["berg_thickness"]
+        assert abs(mass - q0 * volume / state["berg_v0"]) <= 0.51
+        assert out["berg_length"] >= out["berg_width"]
+        if status == 8.0:
+            break
+        state = {**after(state, out), "berg_calved": out["berg_calved"], "status0": status}
+    assert status == 8.0 and mass == 0.0
+    assert broke >= 10 and out["berg_n_capsized"] >= 1.0 and grounded and refloated
+
+
+def random_steps(n):
+    """The inputs of ``n`` steps with every law and bergs of 9e4, 9e8 and 6e15 quanta."""
+    rng = np.random.default_rng(20261224)
+    for _ in range(n):
+        u, on = rng.uniform, lambda p: float(rng.random() < p)
+        length, width = sorted((u(200.0, 3000.0), u(200.0, 900.0)))[::-1]
+        state = new_berg(length, width, u(150.0, 400.0))
+        q = state["berg_q0"] * 1000.0 / rng.choice((9e4, 9e8, 6e15))
+        state["berg_q0"] = berg.iceberg_init_quanta(state["berg_v0"], 1.0, RHO_BERG, q)
+        left = u(0.9, 1.0)
+        state["berg_thickness"] *= left
+        part = [float(round(state["berg_q0"] * (1.0 - left) * u(0.0, 0.5))) for _ in range(2)]
+        yield dict(state, q=q, dt=u(3600.0, DAY), status0=6.0 + on(0.3), held=on(0.1), slid=on(0.1),
+                   depth_nn=u(150.0, 600.0), eta_nn=u(-1.0, 1.0), u_start=u(-0.3, 0.3),
+                   v_start=u(-0.3, 0.3), u_ref=u(-0.3, 0.3), t_top=u(-1.8, 4.0),
+                   t_keel=u(-1.8, 3.0), side_rate=u(0.0, 0.03), side_ok=on(0.95),
+                   t_mean=u(-1.8, 3.0), s_keel=34.5, s_mean=34.4, u10=u(-20.0, 20.0),
+                   v10=u(-20.0, 20.0), conc=u(0.0, 1.0), thick=u(0.0, 3.0), three_eq=on(0.4),
+                   side_kind=float(rng.integers(3)), england=on(0.4), berg_melt_basal=part[0],
+                   berg_melt_erosion=part[1])
+
+
+#: the steps of :func:`random_steps` as the kernel gave them before it knew the mass broken off:
+#: length, width, thickness, mass and melt of the step; the three melts and the capsizes
+BEFORE = (
+    ("0x1.0ef8fdc10d66cp+11 0x1.3bf2815bbd949p+9 0x1.09fa3a20a1665p+8 0x1.206b44fdd55f0p+38 "
+     "0x1.4ced6db1ab558p+33", 50331253, 450, 9220048, 0),
+    ("0x1.62d6584d582b1p+10 0x1.2df52bd4fd8e8p+8 0x1.0978adc92d1f0p+8 0x1.7f4cd5d85c61fp+36 "
+     "0x0.0p+0", 171398715096127, 0, 6499011647822, 1),
+    ("0x1.47de596e95831p+10 0x1.047b6e34f1b93p+8 0x1.b6c8027aaa97cp+7 0x1.daa3cd053c71dp+35 "
+     "0x1.bfb17dc31c71dp+30", 1613, 8, 1189, 1),
+    ("0x1.b63ec47004e05p+10 0x1.17766249a92ffp+9 0x1.67b2cfb1f9beep+8 0x1.16fd600cbd0f1p+38 "
+     "0x1.3ca24105aae94p+33", 285456109078400, 36831345095, 18026719783644, 0),
+    ("0x1.e2df2fa26f938p+9 0x1.6f3daebdfa158p+9 0x1.3b873bb38c8e9p+8 0x1.62592520c821fp+37 "
+     "0x1.f0da02e39b8e9p+30", 24792703, 0, 12940425, 0),
+    ("0x1.7f1ef8f22fed5p+10 0x1.8a4bb9c88efc0p+9 0x1.e7e4bf9e32944p+7 0x1.d2c20a27bb333p+37 "
+     "0x1.b5e0d6b999999p+29", 347, 5, 142, 0),
+    ("0x1.03efd7b23f3b3p+10 0x1.7fbad58a88343p+8 0x1.22975e02d9e6ep+7 0x1.6f203dcac4733p+35 "
+     "0x1.92e3d52b3c0a6p+30", 40148320, 35543, 27189571, 0),
+    ("0x1.33ac45454fbb4p+8 0x1.f946e647130ccp+7 0x1.ac783f8ea255cp+7 0x1.bb55f7a695555p+33 "
+     "0x0.0p+0", 1425, 0, 3446, 1),
+    ("0x1.197d005d8b32cp+10 0x1.251b8bc9f0abcp+9 0x1.0ad28d1270e57p+8 0x1.16d5be52d3bbcp+37 "
+     "0x1.45e44123527d2p+32", 3834, 4, 4544, 0),
+    ("0x1.5a42e99576840p+10 0x1.e130e7969db8ep+8 0x1.69ac51642e226p+8 0x1.7da241bdf3b90p+37 "
+     "0x1.f5754f57b48c3p+32", 431518493967190, 10577219798, 40695111929167, 0),
+    ("0x1.8a2c5d688f9bdp+9 0x1.63ad5c2df9188p+9 0x1.d9558c4331a66p+7 0x1.a4431207d8f6dp+36 "
+     "0x1.0318b158774acp+32", 414078223265773, 325053413660, 80017348612477, 0),
+    ("0x1.3ac675479d862p+11 0x1.8ceeaf80416f3p+9 0x1.c2e53d6c76f8bp+7 0x1.64c7fd3f638ebp+38 "
+     "0x1.2d1514a8866dcp+34", 46525000, 19887, 28736091, 0),
+    ("0x1.ab32964e54a5dp+8 0x1.50601250e67fap+8 0x1.4aad89d42fc8bp+8 0x1.2cee5cad7024bp+35 "
+     "0x1.12645123c1239p+31", 51685590, 85347, 45247844, 0),
+    ("0x1.5d0e352954da0p+11 0x1.b27679c07a701p+7 0x1.c5b052168e6f1p+7 0x1.b3ba265b3dddep+36 "
+     "0x1.6c382a8749f4ap+31", 4640, 1, 4353, 0),
+    ("0x1.3869a957ed32bp+11 0x1.74ed45c942c73p+8 0x1.544dc314fcc30p+8 0x1.f62db62d2ca9fp+37 "
+     "0x1.7658fb443dcebp+33", 284860106026569, 0, 259176280166981, 0),
+    ("0x1.c7abaa9f88cfep+10 0x1.8c7eace7ba4dcp+8 0x1.e2b518efa6a5ep+7 0x1.142774295108bp+37 "
+     "0x1.1723a6d6a7605p+31", 36776074, 1675, 20996809, 0),
+    ("0x1.fd9b91923fa3ep+10 0x1.8ed0f115d704fp+7 0x1.2319eadb12bafp+7 0x1.76ae5f857a157p+35 "
+     "0x1.11997b6d81ca6p+30", 227986114524952, 274074136202, 99995926973110, 0),
+    ("0x1.199643eac8153p+11 0x1.69b64d251378bp+9 0x1.3296fa8d2bbc7p+8 0x1.8b86048f1016bp+38 "
+     "0x1.35897765706e0p+30", 71250052688018, 10287982698, 66332084350033, 0),
+    ("0x1.a6c82da7970d6p+9 0x1.82cf1e74dae33p+8 0x1.a7ac85af3c668p+7 0x1.b6c935b66bbbcp+35 "
+     "0x1.d694739f49f4bp+29", 1642, 1, 514, 1),
+    ("0x1.3a9321f875099p+10 0x1.c545b02ddc7b0p+8 0x1.289d18a0ef393p+7 0x1.0bd8413fa52e2p+36 "
+     "0x1.ec9c384da183bp+29", 13943303, 4032, 8465859, 0),
+)
+
+
+def test_no_breakup_no_change():
+    """Without a breakup the step gives the numbers it gave before there was one, bit for bit.
+
+    Mutant: another order of the products in ``_quanta`` -> red."""
+    floats = ("berg_length", "berg_width", "berg_thickness", "berg_mass", "berg_dmelt")
+    counts = ("berg_melt_basal", "berg_melt_side", "berg_melt_erosion", "berg_n_capsized")
+    for inputs, (stored, *numbers) in zip(random_steps(len(BEFORE)), BEFORE, strict=True):
+        out = step(**inputs, berg_calved=0.0)
+        assert " ".join(float(out[k]).hex() for k in floats) == stored
+        assert [out[k] for k in counts] == numbers
+
+
+# ---------------------------------------------------------------------------
 # compiled code
 # ---------------------------------------------------------------------------
 
@@ -841,7 +1082,7 @@ def _samples():
         "iceberg_lock": (0.87, 1.0, 1.0, 1000.0, 80000.0),
         "iceberg_lock_strong": (0.95, 1.0, 1.0, 1.0 / 0.95, 1.0, 1000.0, 80000.0),
         "iceberg_step": values, "iceberg_step_2d": values[:3] + values[4:],
-        "iceberg_book": (6.0, 7.0, 10.0, 0.0, 0.0)}
+        "iceberg_book": (6.0, 7.0, 10.0, 0.0, 0.0), "iceberg_book_england": tuple(BIG.values())}
 
 
 def test_every_kernel_has_a_sample():

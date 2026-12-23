@@ -38,6 +38,7 @@ HOUR, DAY = 3600.0, 86400.0
 BASE = {"length_m": 1000.0, "width_m": 800.0, "thickness_m": 250.0, "temp_var": "temp",
         "salt_var": "salt", "atmos_stream": "atmos", "ice_stream": "ice"}
 THREE = {"basal_law": "three_equation"}
+BREAKS = {"breakup": "england2020"}
 SURFACE = {"current": "surface", "side_melt": "neshyba_josberger1980", "basal_level": "surface",
            "slip_ref": "current"}
 DEFAULTS = {"scale": 1.0, "current": "draft_mean", "lock": True, "lock_strength": True,
@@ -50,7 +51,9 @@ DEFAULTS = {"scale": 1.0, "current": "draft_mean", "lock": True, "lock_strength"
             "basal_factor": 1.0, "side_factor": 1.0, "erosion_factor": 1.0, "heat_transfer": None,
             "salt_transfer": None,
             "ice_temperature": None,
-            "slip_floor": 0.01, "capsize": True, "grounding": True, "boundaries_as_coast": False,
+            "slip_floor": 0.01, "capsize": True, "breakup": "none", "breakup_rate_per_day": None,
+            "breakup_youngs_modulus": None, "seed": None, "grounding": True,
+            "boundaries_as_coast": False,
             "rho_berg": 850.0, "rho_water": 1025.0, "c_air": 1.3, "c_water": 0.9, "gamma": None,
             "mass_quantum_kg": 1000.0, "max_forcing_interval_h": 6.0, "ocean_max_interval_d": 1.0,
             "ice_max_interval_d": 1.0}
@@ -115,6 +118,16 @@ def test_round_trip_of_the_three_equations():
     assert Iceberg.parse_config(out).canonical_config() == out
 
 
+def test_round_trip_of_the_breakup():
+    """The canonical configuration has the numbers of the breakup, None for a seed that is not
+    given, and parses to itself."""
+    for given, seed in (({}, None), ({"seed": 0}, 0), ({"seed": 2 ** 64 - 1}, 2 ** 64 - 1)):
+        out = module(**BREAKS, **given).canonical_config()
+        assert out == {**BASE, **DEFAULTS, "breakup": "england2020", "breakup_rate_per_day": 4.0,
+                       "breakup_youngs_modulus": 1e8, "seed": seed}
+        assert Iceberg.parse_config(out).canonical_config() == out
+
+
 LARGE = 1.7e308
 #: key -> (values accepted, values refused beside NaN, a text and a boolean)
 _NUMBERS = {
@@ -131,6 +144,8 @@ _NUMBERS = {
     "heat_transfer": ((1e-9, 0.1), (0, 0.1001)),
     "salt_transfer": ((1e-9, 0.1), (0, 0.1001)),
     "ice_temperature": ((-60, 0), (-60.1, 0.1, 258.15)),
+    "breakup_rate_per_day": ((1e-9, 100), (0, 100.1)),
+    "breakup_youngs_modulus": ((1e6, 1e10), (9.99e5, 1.01e10)),
     "rho_berg": ((800.001, 919.999), (800, 920)),
     "rho_water": ((1000.001, 1039.999), (1000, 1040)),
     "c_air": ((1e-9, LARGE), (0, np.inf)),
@@ -149,25 +164,36 @@ _CHOICES = {
     "slip_ref": ("keel", "current"), "basal_gate": ("freezing", "none"),
     "side_melt": ("merino2016", "neshyba_josberger1980", "rackow2017"),
     "erosion": ("martin_adcroft2010", "england2020"),
+    "breakup": ("none", "england2020"),
 }
 _FLAGS = ("lock", "lock_strength", "decay", "capsize", "grounding", "boundaries_as_coast")
 _NAMES = ("temp_var", "salt_var", "atmos_stream", "ice_stream")
 
 
 def test_every_key_is_tested():
-    assert {*_NUMBERS, *_CHOICES, *_FLAGS, *_NAMES} == set(berg.KEYS)
+    assert {*_NUMBERS, *_CHOICES, *_FLAGS, *_NAMES, "seed"} == set(berg.KEYS)
 
 
 @pytest.mark.parametrize("key", _NUMBERS)
 def test_numbers(key):
     """Both bounds, NaN, a text and a boolean.  Mutant: a closed bound for an open one -> red."""
     good, bad = _NUMBERS[key]
-    law = THREE if key in berg._LAW_KEYS["three_equation"] else {}
+    law = (THREE if key in berg._LAW_KEYS["three_equation"] else
+           BREAKS if key in berg._BREAKUP_KEYS["england2020"] else {})
     for value in good:
         assert Iceberg.parse_config(section(**law, **{key: value})).settings[key] == float(value)
     for value in (*bad, np.nan, "1", True):
         assert refused(Iceberg.parse_config, section(**{key: value})).startswith(
             f"{key}: {value!r}; valid: a ")
+
+
+def test_seed():
+    """Mutant: 2**64 accepted -> red."""
+    for value in (0, 2 ** 64 - 1):
+        assert module(**BREAKS, seed=value).settings["seed"] == value
+    for value in (-1, 2 ** 64, 1.0, True, "7"):
+        assert refused(module, **BREAKS, seed=value) == (
+            f"seed: {value!r}; valid: an integer in [0, 2**64)")
 
 
 @pytest.mark.parametrize("key", [*_CHOICES, *_FLAGS])
@@ -212,6 +238,9 @@ GATE = ("basal_gate: {} belongs to basal_law: weeks_campbell1973, and this run h
         "three_equation; valid: no basal_gate, or basal_law: weeks_campbell1973")
 OTHER = ("{0}: {1} belongs to basal_law: three_equation, and this run has basal_law: "
          "weeks_campbell1973; valid: no {0}, or basal_law: three_equation")
+#: the refusal of a key of the breakup without it
+NO_BREAKUP = ("{0}: {1} belongs to breakup: england2020, and this run has breakup: none; valid: no "
+              "{0}, or breakup: england2020")
 #: the refusal of a limit for a lock that is off
 NO_LOCK = ("lock_max_length_m: 80000.0 belongs to lock: true, and this run has lock: false; valid: "
            "no lock_max_length_m, or lock: true")
@@ -242,6 +271,10 @@ NO_LOCK = ("lock_max_length_m: 80000.0 belongs to lock: true, and this run has l
     ({"heat_transfer": 1.1e-3}, OTHER.format("heat_transfer", 0.0011)),
     ({"salt_transfer": 4e-5}, OTHER.format("salt_transfer", 4e-05)),
     ({"ice_temperature": -4, "decay": False}, OTHER.format("ice_temperature", -4.0)),
+    ({"breakup_rate_per_day": 4}, NO_BREAKUP.format("breakup_rate_per_day", 4.0)),
+    ({"breakup_youngs_modulus": 1e8, "breakup": "none"},
+     NO_BREAKUP.format("breakup_youngs_modulus", 1e8)),
+    ({"seed": 0}, NO_BREAKUP.format("seed", 0)),
     ({"lock": False, "lock_max_length_m": 80000}, NO_LOCK),
     ({"lock": False, "lock_max_length_m": 80000, "ice_stream": None, "decay": False}, NO_LOCK),
     ({"current": "surface"}, "slip_ref: keel takes the speed of the water past the base from the "
@@ -249,7 +282,8 @@ NO_LOCK = ("lock_max_length_m: 80000.0 belongs to lock: true, and this run has l
                              "of the top layer; valid: slip_ref: current, or current: draft_mean "
                              "(3-D runs)"),
 ], ids=["size", "wind", "ice", "temp", "salt_gate", "salt_rackow", "salt_three", "gate_three",
-        "no_gate_three", "heat", "salt", "ice_temperature", "limit", "limit_no_ice", "slip"])
+        "no_gate_three", "heat", "salt", "ice_temperature", "rate", "modulus", "seed", "limit",
+        "limit_no_ice", "slip"])
 def test_required_keys(change, text):
     """Mutants: a key of the other law ignored -> red; the limit of a lock that is off ignored ->
     red."""
@@ -302,6 +336,10 @@ SETS = {
                     "iceberg_lock"),
     "no_lock_no_ice": (DEEP, {"lock": False, "ice_stream": None},
                        {**_ANOM, **_REF, **_TOP, **_GATE, **_KEEL, **_SIDE}, (), None),
+    "breakup": (DEEP, BREAKS, {**_ANOM, **_REF, **_TOP, **_GATE, **_KEEL, **_SIDE}, _BOTH_ICE,
+                "iceberg_lock_strong"),
+    "breakup_2d_no_ice": (FLAT, {**SURFACE, **BREAKS, "lock": False, "ice_stream": None},
+                          {**_TOP, **_GATE}, (), None),
     "no_lock_ice": (DEEP, {"lock": False}, {**_ANOM, **_REF, **_TOP, **_GATE, **_KEEL, **_SIDE},
                     ("masked_uv",), None),
 }
@@ -320,7 +358,8 @@ def test_option_sets(name):
     Mutants: ``s_top`` asked for without the gate -> red (read by no kernel); ``u_ref`` bound to 0
     with ``current: surface`` -> red; ``thick_ok`` bound to 0 without the strength -> red;
     ``s_keel`` asked for with the other law -> red; the gate kept with the three equations -> red;
-    ``slip_ref`` not read -> red (``slip_current``)."""
+    ``slip_ref`` not read -> red (``slip_current``); the mass broken off not read by the step -> red
+    (``breakup``)."""
     shape, change, primary, ice, lock = SETS[name]
     mod = module(shape, **change)
     reqs = mod.required_fields()
@@ -362,6 +401,21 @@ def test_option_sets(name):
         "ice_thick_ok" if "conc_at" in ice else "const.one",
         "ice_end_all_masked" if ice else "const.zero"]
     own = {p.name for p in mod.properties()}
+    breaks = "breakup" in change
+    assert ("berg_calved" in own) == breaks
+    if not breaks:
+        assert bound.pop("berg_calved") == "const.zero"
+    book = kernels["post_resolve"]
+    assert book.function is (berg.iceberg_book_england if breaks else berg.iceberg_book)
+    counters = ("berg_n_grounded", "berg_n_refloated")
+    assert book.outputs == counters + (
+        ("berg_length", "berg_width", "berg_mass", "berg_calved") if breaks else ())
+    booked = dict(zip(inspect.signature(book.function).parameters, book.inputs, strict=True))
+    if breaks:
+        assert [booked.pop(p) for p in ("conc", "conc_ok", "q", "frag", "lam")] == [
+            "ice_conc" if ice else "const.zero", "ice_conc_ok" if ice else "const.zero", "const.q",
+            "const.frag", "const.lam"]
+    assert all(param == source for param, source in booked.items())
     for param, source in bound.items():
         if param in own or param in berg._STEP_FIXED:
             assert source == param
@@ -404,6 +458,14 @@ def test_properties():
         "berg_mass", "berg_melt_basal", "berg_melt_side", "berg_melt_erosion", "berg_dmelt",
         "berg_v0"]
     assert all(p.restart for p in props.values())
+    broken = {p.name: p for p in module(**BREAKS, mass_quantum_kg=500).properties()}
+    assert sum(np.dtype(p.dtype).itemsize for p in broken.values()) == 152
+    calved = broken.pop("berg_calved")
+    assert broken == props
+    assert (calved.dtype, calved.scope, calved.units, calved.long_name, calved.to_write,
+            calved.restart, calved.reset) == (
+        "int64", "record", "500 kg", "mass broken off as fragments since the release", True, True,
+        False)
 
 
 def test_release_inputs():
@@ -424,6 +486,8 @@ def test_resolved_module():
     assert mod.module.initial_pairs() == ((6, 12),)
     assert mod.module.proposals() == ((7, 10), (6, 12), (8, 6))
     assert mod.backward is BackwardPolicy.REFUSE and not mod.rng_streams
+    drawing = resolve(section(**BREAKS, seed=11)).modules[0]
+    assert dict(drawing.rng_streams) == {"breakup": 1} and drawing.config["seed"] == 11
     assert resolved.needs_reasons
     assert registry.velocity_long_names(resolved)["vel_u"] == (
         "eastward velocity of the particle (geographic): ocean current plus the draft mean and the "
@@ -623,6 +687,20 @@ def test_time_step():
         "step; valid: at most 86400 s")
 
 
+def test_pieces_per_step():
+    """The mean number of pieces in a step is a run constant, at most 8.  Mutants: the limit not
+    looked at -> red; the rate taken per step -> red."""
+    const = check(module(**BREAKS), dt=6 * HOUR).constants
+    assert (const["lam"], const["frag"]) == (1.0, berg.fragment_factor(1e8, 1025.0))
+    const = check(module(**BREAKS, breakup_rate_per_day=8, breakup_youngs_modulus=1e7,
+                         rho_water=1030.0), dt=DAY).constants
+    assert (const["lam"], const["frag"]) == (8.0, berg.fragment_factor(1e7, 1030.0))
+    assert refused(check, module(**BREAKS, breakup_rate_per_day=40), dt=6 * HOUR) == (
+        "breakup_rate_per_day: 40 makes 10 breakups per step of 21600 s; valid: at most 8 per step "
+        "(a shorter numerics.dt or a smaller rate)")
+    assert not {"lam", "frag"} & set(check(module()).constants)
+
+
 def test_top_interface():
     assert refused(check, module(), levels=[z + 2.0 for z in LEVELS]) == (
         "icebergs need the sea surface at the top interface (z_levels[0] = 0); the mesh's "
@@ -759,6 +837,8 @@ def test_notes():
         "above the freezing point, side merino2016, erosion martin_adcroft2010, "
         "factors basal 1, side 1, "
         "erosion 1; capsize on, grounding on",
+        "breakup: none; 1 of 2 bergs are longer than three fragment lengths and would lose "
+        "fragments: they live too long in this run (breakup: england2020)",
         "ice lock: concentration 0.86-0.90 and strength 7000-10000 N/m, from the volume",
         "state: 144 bytes per particle")
     notes = check(module(lock=False, ice_stream=None), beaching_enabled=True,
@@ -786,14 +866,35 @@ def test_notes():
             module(**{"slip_ref": "current", **change})).notes[1]
 
 
+def test_note_of_the_breakup():
+    """The breakup in effect; without one, the bergs longer than 1150.87 m at 250 m thickness, if
+    there are any.  Mutants: the length compared with ``l`` -> red; a berg given by numbers counted
+    once for all particles -> red."""
+    def told(columns=None, **kw):
+        return [n for n in check(module(**kw), columns=columns).notes if n.startswith("breakup")]
+    assert told(**BREAKS) == ["breakup: england2020, 4 per day, Young's modulus 1e+08 Pa"]
+    assert told(**BREAKS, breakup_rate_per_day=0.5, breakup_youngs_modulus=1.5e7) == [
+        "breakup: england2020, 0.5 per day, Young's modulus 1.5e+07 Pa"]
+    text = ("breakup: none; {} bergs are longer than three fragment lengths and would lose "
+            "fragments: they live too long in this run (breakup: england2020)")
+    lengths = {"length_m": column(7), "width_m": column(8)}
+    assert told({7: [1150.0, 1152.0, 900.0], 8: [500.0, 500.0, 5000.0]}, **lengths) == [
+        text.format("2 of 3")]
+    assert told({7: [1150.0, 1000.0, 900.0], 8: [500.0] * 3}, **lengths) == told() == []
+    assert told(length_m=1152.0) == [text.format("3 of 3")]
+    assert "state: 152 bytes per particle" in check(module(**BREAKS)).notes
+
+
 def test_attributes():
-    """Every setting in effect and the fixed numbers.  Mutant: ``gamma`` left out where it is
-    derived -> red."""
+    """Every setting in effect but the seed, which the core writes, and the fixed numbers.
+    Mutants: ``gamma`` left out where it is derived -> red; the seed written -> red."""
     mod = module(length_m=column(7), lock=False, ice_stream=None)
     pf = check(mod, columns={7: [900.0]}, bed_stepped=True)
     out = mod.attributes(pf, RunSubsteps(1, HOUR))
     assert set(berg.KEYS) - {k[8:] for k in out} == {
-        "ice_stream", "lock_max_length_m", *berg._LAW_KEYS["three_equation"]}
+        "ice_stream", "lock_max_length_m", *berg._LAW_KEYS["three_equation"],
+        *berg._BREAKUP_KEYS["england2020"]}
+    assert out["iceberg_breakup"] == "none"
     assert {k: out[f"iceberg_{k}"] for k in ("length_m", "width_m", "lock", "decay", "gamma",
                                             "boundaries_as_coast", "bed", "rho_air")} == {
         "length_m": "seed column 7", "width_m": 800.0, "lock": "off", "decay": "on",
@@ -814,6 +915,11 @@ def test_attributes():
         "basal_law": "three_equation", "slip_background": 0.05, "heat_transfer": 1.1e-3,
         "salt_transfer": 5e-5, "ice_temperature": -15.0, "basal_factor": 1.0, "side_factor": 2.0,
         "erosion_factor": 1.0}
+    mod = module(**BREAKS, breakup_rate_per_day=2, seed=11)
+    out = mod.attributes(check(mod), None)
+    assert {k: v for k, v in out.items() if k.startswith(("iceberg_breakup", "iceberg_seed"))} == {
+        "iceberg_breakup": "england2020", "iceberg_breakup_rate_per_day": 2.0,
+        "iceberg_breakup_youngs_modulus": 1e8}
     mod = module(lock_max_length_m=80000)
     assert mod.attributes(check(mod), None)["iceberg_lock_max_length_m"] == 80000.0
 
@@ -836,6 +942,16 @@ def test_leg_summary():
                                         locked=[0, 9, 0, 0, 4])) == (
         "iceberg: 2 drifting, 1 aground, 1 melted; went aground 6 times, refloated 2, capsized 4, "
         "held at a coast in 11 steps, slid along one in 8, in the grip of the ice in 13 steps")
+
+
+def test_leg_summary_of_the_breakup():
+    """The mass broken off in kg.  Mutant: the quanta printed -> red."""
+    arrays = {**_arrays([6, 8]), "berg_calved": np.array([281_457_911, 0])}
+    assert module(**BREAKS).leg_summary(arrays).endswith(
+        "in the grip of the ice in 0 steps, 281457911000 kg calved")
+    assert module(**BREAKS, mass_quantum_kg=500).leg_summary(arrays).endswith(
+        ", 140728955500 kg calved")
+    assert "calved" not in module().leg_summary(_arrays([6, 8]))
 
 
 def test_leg_monitor():
