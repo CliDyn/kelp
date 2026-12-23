@@ -636,7 +636,7 @@ def test_cut_resumed_threads(tmp_path, monkeypatch):
         raw["numerics"].update(numerics)
         path.write_text(yaml.safe_dump(raw))
         before = numba.get_num_threads()
-        numba.set_num_threads(threads)
+        numba.set_num_threads(min(threads, numba.config.NUMBA_NUM_THREADS))
         try:
             codes = [kelp(["run", str(path)])]
             while codes[-1] == 75 and len(codes) < 9:
