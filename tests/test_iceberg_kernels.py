@@ -877,6 +877,24 @@ def test_poisson_draws():
     assert (berg._poisson(math.nextafter(none, 0.0), 1.0), berg._poisson(none, 1.0)) == (0.0, 1.0)
 
 
+def test_poisson_ends_at_32():
+    """All 32 probabilities are summed, at the largest mean a run may have.
+
+    Mutant: 14 passes in place of 32 -> red."""
+    total = 0.0
+    for j in range(32):
+        total += math.exp(-berg.LAM_MAX) * berg.LAM_MAX ** j / math.factorial(j)
+    assert (berg._poisson(total - 1e-14, 8.0), berg._poisson(total + 1e-14, 8.0)) == (31.0, 32.0)
+
+
+def test_length_stays_above_three_pieces():
+    """A loss that would bring the length to exactly ``3 l`` is not taken.
+
+    Mutant: ``floor(x)`` in place of ``ceil(x) - 1`` -> red."""
+    assert berg._length_events(400.0, 300.0, 100.0) == 0.0
+    assert berg._length_events(math.nextafter(400.0, math.inf), 300.0, 100.0) == 1.0
+
+
 @pytest.mark.parametrize("lam, mean", [(1.0, 1.00363), (4.0, 4.0065)])
 def test_poisson_frequencies(lam, mean):
     """100 000 draws against the probabilities ``lam^k e^-lam / k!`` (Eq. 4 of the article): every
