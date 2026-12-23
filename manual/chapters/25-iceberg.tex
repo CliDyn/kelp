@@ -825,7 +825,15 @@ output is written, also by \code{kelp info}. The limits of this version are:
 \begin{enumerate}[leftmargin=1.5em]
   \item \emph{No breakup.} Large icebergs also break apart \citep{england2020modeling}. This
     process is missing, so large icebergs live too long.
-  \item \emph{No comparison with observed tracks yet.} See \cref{sec:berg-validation} for what was tested.
+  \item \emph{Icebergs that stand still in reality often drift away in the model.} In 90-day runs from observed positions
+    of Antarctic icebergs \citep{budge2018database}, 2000--2020, icebergs that moved more than \SI{90}{\kilo\metre} went about
+    as far as observed (medians 343 and \SI{305}{\kilo\metre}; median position error \SI{200}{\kilo\metre}). Of
+    1569 starts at which the real iceberg stood still, only \SI{15}{\percent} stayed within \SI{10}{\kilo\metre}
+    in the model. A coarse mesh smooths the banks on which icebergs rest: under the 98 icebergs that stood still the
+    shallowest ground is \SI{336}{\metre} deep in the ETOPO 2022 relief \citep{etopo2022}, the bed of the mesh
+    \SI{557}{\metre} (medians). In other places the minimum depth of the mesh holds an iceberg where the real sea is deep.
+    The thickness is seldom known, and the module knows no fast ice. Check \code{berg\_water\_depth} against a real
+    relief before reading grounding places or melt on the shelf from a run.
   \item \emph{Only icebergs in a run.} Diffusion and all other physics modules are refused.
   \item \emph{Forward runs only}, because melt and grounding cannot be undone.
   \item \emph{A 3-D run needs the vertical velocity,} although icebergs do not use it.
@@ -837,9 +845,11 @@ output is written, also by \code{kelp info}. The limits of this version are:
     are not in it. The three cumulative melt variables hold everything.
   \item \emph{Intervals between the ocean records} are checked only when the module reads the ocean itself, which it does
     not with \conf{current: surface} and \conf{decay: false}.
-  \item \emph{The bed is that of the nearest node,} so the places where icebergs run aground depend on the resolution of
+  \item \emph{The bed is that of the nearest node,} one depth for the whole iceberg, so the places where icebergs run aground depend on the resolution of
     the mesh, and so does the time they rest (\code{berg\_water\_depth}).
   \item \emph{The coast is that of the mesh.} Icebergs slide along its edges without friction.
+  \item \emph{An iceberg is a rectangle.} For a real iceberg of known area give the length and
+    \conf{width\_m} as the area divided by the length; the mass is then right.
 \end{enumerate}
 
 \codeanchor{\fn{ROWS} (\srcfile{engine/capabilities.py}); \fn{PAIR\_RULES} (\srcfile{engine/resources.py});

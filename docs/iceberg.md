@@ -873,8 +873,23 @@ threads work as in every run.
 
 1. **No breakup.** Large icebergs also break apart (England et al.,
    2020). This process is missing, so large icebergs live too long.
-2. **No comparison with observed tracks yet.** The equations, the mass budget and the grounding
-   were checked against known solutions and synthetic cases.
+2. **Icebergs that stand still in reality often drift away in the model.** Observed Antarctic icebergs
+   (tracking database of Budge and Long, 2018) were compared with 90-day runs on a global ocean
+   hindcast, 2000–2020, with an assumed thickness of 250 m. Icebergs that really moved more than 90 km went
+   about as far as observed (medians 343 km observed, 305 km in the model), with a median position error
+   of 200 km. Of 1,569 starts at which the real iceberg moved less than 5 km, only 15 % stayed within
+   10 km in the model; the median way was 213 km. Three causes are likely, and they add up:
+   - *The bed.* A coarse mesh smooths the banks on which icebergs rest. At the 98 icebergs that stood
+     still, the shallowest ground under the iceberg was 336 m deep in the ETOPO 2022 relief and the bed of
+     the mesh 557 m (medians). The reverse also happens: at 8 of them the mesh had its minimum depth of
+     30 m where the relief has 420 m or more, so the model held them for the wrong reason.
+   - *The thickness.* It is seldom known. A thickness of 250 m reaches the shallowest real ground at
+     13 % of these icebergs, 350 m at 40 %.
+   - *Fast ice.* Ice that is fixed to the coast holds icebergs. The module knows no fast ice: it holds an
+     iceberg only as far as the sea ice of the forcing itself stands still.
+
+   Do not read grounding places, residence times on the shelf, or the melt there from such a run without
+   a check of the bed. Compare `berg_water_depth` with a real relief first.
 3. **Only icebergs in a run.** Diffusion and all other physics modules are refused. For icebergs
    and passive particles make two runs.
 4. **Forward runs only**, because melt and grounding cannot be undone.
@@ -893,9 +908,14 @@ threads work as in every run.
    concentration alone should decide.
 11. **`ocean_max_interval_d` is checked only when the module reads the ocean itself.** With
     `current: surface` and `decay: false` it does not.
-12. **The bed is that of the nearest node.** Where an iceberg runs aground, and how long it
-    rests, therefore depend on the resolution of the mesh (§2.7).
+12. **The bed is that of the nearest node**, one depth for the whole iceberg, however long it is. Where an
+    iceberg runs aground, and how long it rests, therefore depend on the resolution of the mesh (§2.7 and
+    point 2).
 13. **The coast is that of the mesh.** Icebergs slide along its edges without friction (§7).
+14. **An iceberg is a rectangle.** Its mass is length × width × thickness × density. Real giant icebergs
+    fill less than the rectangle around them: for A68A it gives 7,030 km² instead of the observed 5,719 km².
+    Where the area is known, give the length and `width_m` = area / length; the mass and the meltwater are
+    then right.
 
 ---
 
@@ -904,6 +924,7 @@ threads work as in every run.
 - Bigg, G. R., Wadley, M. R., Stevens, D. P., & Johnson, J. A. (1997). Modelling the dynamics and thermodynamics of icebergs. *Cold Regions Science and Technology*, 26(2), 113–135. https://doi.org/10.1016/S0165-232X(97)00012-8
 - Braakmann-Folgmann, A., Shepherd, A., & Ridout, A. (2021). Tracking changes in the area, thickness, and volume of the Thwaites tabular iceberg "B30" using satellite altimetry and imagery. *The Cryosphere*, 15, 3861–3876. https://doi.org/10.5194/tc-15-3861-2021
 - Braakmann-Folgmann, A., Shepherd, A., Gerrish, L., Izzard, J., & Ridout, A. (2022). Observing the disintegration of the A68A iceberg from space. *Remote Sensing of Environment*, 270, 112855. https://doi.org/10.1016/j.rse.2021.112855
+- Budge, J. S., & Long, D. G. (2018). A comprehensive database for Antarctic iceberg tracking using scatterometer data. *IEEE Journal of Selected Topics in Applied Earth Observations and Remote Sensing*, 11(2), 434–442. https://doi.org/10.1109/JSTARS.2017.2784186
 - England, M. R., Wagner, T. J. W., & Eisenman, I. (2020). Modeling the breakup of tabular icebergs. *Science Advances*, 6(51), eabd1273. https://doi.org/10.1126/sciadv.abd1273
 - Gladstone, R. M., Bigg, G. R., & Nicholls, K. W. (2001). Iceberg trajectory modeling and meltwater injection in the Southern Ocean. *Journal of Geophysical Research: Oceans*, 106(C9), 19903–19915. https://doi.org/10.1029/2000JC000347
 - Jenkins, A., Nicholls, K. W., & Corr, H. F. J. (2010). Observation and parameterization of ablation at the base of Ronne Ice Shelf, Antarctica. *Journal of Physical Oceanography*, 40(10), 2298–2312. https://doi.org/10.1175/2010JPO4317.1
@@ -911,6 +932,7 @@ threads work as in every run.
 - Marsh, R., Ivchenko, V. O., Skliris, N., Alderson, S., Bigg, G. R., Madec, G., Blaker, A. T., Aksenov, Y., Sinha, B., Coward, A. C., Le Sommer, J., Merino, N., & Zalesny, V. B. (2015). NEMO–ICB (v1.0): interactive icebergs in the NEMO ocean model globally configured at eddy-permitting resolution. *Geoscientific Model Development*, 8(5), 1547–1562. https://doi.org/10.5194/gmd-8-1547-2015
 - Martin, T., & Adcroft, A. (2010). Parameterizing the fresh-water flux from land ice to ocean with interactive icebergs in a coupled climate model. *Ocean Modelling*, 34(3–4), 111–124. https://doi.org/10.1016/j.ocemod.2010.05.001
 - Merino, N., Le Sommer, J., Durand, G., Jourdain, N. C., Madec, G., Mathiot, P., & Tournadre, J. (2016). Antarctic icebergs melt over the Southern Ocean: climatology and impact on sea ice. *Ocean Modelling*, 104, 99–110. https://doi.org/10.1016/j.ocemod.2016.05.001
+- NOAA National Centers for Environmental Information (2022). ETOPO 2022 15 Arc-Second Global Relief Model. https://doi.org/10.25921/fd45-gt74
 - Neshyba, S., & Josberger, E. G. (1980). On the estimation of Antarctic iceberg melt rate. *Journal of Physical Oceanography*, 10(10), 1681–1685. https://doi.org/10.1175/1520-0485(1980)010<1681:OTEOAI>2.0.CO;2
 - Rackow, T., Wesche, C., Timmermann, R., Hellmer, H. H., Juricke, S., & Jung, T. (2017). A simulation of small to giant Antarctic iceberg evolution: differential impact on climatology and oceanography. *Journal of Geophysical Research: Oceans*, 122(4), 3170–3190. https://doi.org/10.1002/2016JC012513
 - Wagner, T. J. W., Dell, R. W., & Eisenman, I. (2017a). An analytical model of iceberg drift. *Journal of Physical Oceanography*, 47(7), 1605–1616. https://doi.org/10.1175/JPO-D-16-0262.1
