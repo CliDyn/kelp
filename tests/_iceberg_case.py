@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, Mapping, NamedTuple, Optional, Sequence, Union
 
 import numpy as np
+import pytest
 import xarray as xr
 import yaml
 
@@ -43,6 +44,11 @@ COUNTERS = ("berg_n_grounded", "berg_n_refloated", "berg_n_capsized", "berg_n_he
 MELTS = ("berg_melt_basal", "berg_melt_side", "berg_melt_erosion")
 SIZE_COLUMNS = {key: {"source": "seed_column", "column": k} for key, k in
                 (("length_m", 7), ("width_m", 8), ("thickness_m", 9), ("scale", 10))}
+
+#: the section of a run whose bergs break up, and the settings of the module a whole-run test is
+#: made with
+BREAK = {"breakup": "england2020", "seed": 7}
+BREAKS = [pytest.param(None, id="none"), pytest.param(BREAK, id="england2020")]
 
 
 class Ocean(NamedTuple):
@@ -303,8 +309,9 @@ def quantum(cfg: Path) -> float:
 
 def check_every_record(t: Mapping[str, np.ndarray], q: float = 1000.0) -> None:
     """What holds in every record of a released berg: the released quanta are the present mass
-    plus the three melts, exactly; the depth is +0.0; a berg aground does not move; the melt of
-    the step is the change of the mass; the draft belongs to the thickness; a berg is never
+    plus the three melts (and, where the store has ``berg_calved``, the mass broken off), exactly;
+    the depth is +0.0; a berg aground does not move; the melt of the step (and the mass broken off
+    in it) is the change of the mass; the draft belongs to the thickness; a berg is never
     ``BEACHED``."""
     status = t["status"]
     on = np.isin(status, (SURFACED, SETTLED, RETIRED))
@@ -314,6 +321,11 @@ def check_every_record(t: Mapping[str, np.ndarray], q: float = 1000.0) -> None:
     for name in MELTS:
         assert t[name].dtype == np.int64
         total = total + np.where(on, t[name], 0)
+    calved = np.zeros_like(total)
+    if "berg_calved" in t:
+        assert t["berg_calved"].dtype == np.int64
+        calved = np.where(on, t["berg_calved"], 0)
+        total = total + calved
     want = np.where(on, t["berg_q0"][:, None], 0)
     np.testing.assert_array_equal(total, want, err_msg="mass and melts against the release")
     assert not t["z"][on].any() and not np.signbit(t["z"][on]).any()
@@ -326,7 +338,7 @@ def check_every_record(t: Mapping[str, np.ndarray], q: float = 1000.0) -> None:
         assert np.array_equal(t[name][:, 1:][rest], t[name][:, :-1][rest])
     both = on[:, 1:] & on[:, :-1]
     np.testing.assert_array_equal((t["berg_mass"][:, :-1] - t["berg_mass"][:, 1:])[both],
-                                  t["berg_dmelt"][:, 1:][both])
+                                  (t["berg_dmelt"][:, 1:] + q * np.diff(calved, axis=1))[both])
     np.testing.assert_allclose(t["berg_draft"][on], RATIO * t["berg_thickness"][on], rtol=1e-14)
     # aground: the draft is larger than the water is deep
     assert (t["berg_draft"] > t["berg_water_depth"])[status == SETTLED].all()
@@ -346,6 +358,8 @@ FLEET = [row(-50.6, -65.0, 1500, 1000, 250), row(-53.2, -64.5, 900, 700, 120),
          row(-49.6, -65.6, 800, 600, 200.6 / RATIO), row(-48.9, -65.9, 700, 600, 360),
          row(-50.4, -64.4, 14, 11, 10, scale=500), row(-50.9, -65.5, 300, 201, 214, scale=3),
          row(-46.2, -64.2, 900, 800, 90), row(-50.2, -66.2, 300, 200, 60, release=2 * DAY)]
+#: two bergs large enough to lose many pieces, the second in the ice of 0.95
+BIG = [row(-49.9, -64.8, 9000, 4000, 250), row(-53.5, -65.2, 6000, 5000, 200)]
 
 
 def fleet(folder, sea: Optional[Ocean] = None, streams: Optional[Mapping[str, dict]] = None, *,
