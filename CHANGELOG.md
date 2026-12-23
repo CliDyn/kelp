@@ -15,7 +15,8 @@ the tracker was developed privately from 2026-06.
   `examples/config_iceberg.yaml`).
   - An iceberg drifts with the current averaged over its draft and with the wind
     (Wagner et al., 2017a). In dense, strong sea ice it moves with the ice (Lichey
-    and Hellmer, 2001; Rackow et al., 2017).
+    and Hellmer, 2001; Rackow et al., 2017). `lock_max_length_m` sets a length above
+    which the ice does not carry an iceberg (`docs/iceberg.md` §2.3, §3.1).
   - It melts at its base and at its sides, and waves erode it. The formulas are
     those of the NEMO iceberg model (Bigg et al., 1997; Marsh et al., 2015; Merino
     et al., 2016). Forms of Rackow et al. (2017) and England et al. (2020) can be

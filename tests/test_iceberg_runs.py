@@ -326,6 +326,75 @@ def test_dense_ice_without_a_velocity(tmp_path, missing):
         assert_bitwise(out[0][name], out[1][name], name)
 
 
+def _bergs(t, i):
+    """The variables of particle ``i``, by name."""
+    return {name: a[i] for name, a in t.items()
+            if isinstance(a, np.ndarray) and a.shape[:1] == t["berg_q0"].shape}
+
+
+@pytest.mark.parametrize("layout, three_d, strength", [
+    ("node", True, True), ("element", True, True), ("healpix", True, True), ("node", False, True),
+    ("healpix", False, True), ("node", True, False)])
+def test_long_bergs_are_not_carried(tmp_path, layout, three_d, strength):
+    """A berg of 90 km and one of 1.5 km start together in a closed cover of 2 m of ice, with
+    ``lock_max_length_m: 80000``.  Every variable of the long one, its melt too, has the bytes of
+    the run with ``lock: false``; every one of the short one those of the run without a limit,
+    which takes it along with the ice.  Without a limit the ice carries the long one too, and its
+    base melts at another rate.
+
+    Mutants: the limit not read by the kernel of the drift, or not by the step -> red; the width
+    in place of the length -> red (60 km); ``>`` and ``<=`` exchanged -> red."""
+    sea, streams = _drifting(tmp_path, layout, days=5, conc=1.0, volume=2.0, three_d=three_d)
+    seeds = [row(LON0, LAT0, 90000, 60000, 250), row(LON0, LAT0, 1500, 1000, 250)]
+    out = {}
+    for name, berg in (("free", {"lock": False}), ("ice", {}),
+                       ("limit", {"lock_max_length_m": 80000})):
+        out[name] = ic.run(ic.berg_config(tmp_path, sea, seeds, streams, dt=6 * HOUR, n_steps=20,
+                                          output=f"out_{name}.nc",
+                                          berg={"lock_strength": strength, **berg}))
+    for i, other in ((0, "free"), (1, "ice")):
+        got, want = _bergs(out["limit"], i), _bergs(out[other], i)
+        assert {"lon", "vel_u", "berg_melt_basal", "berg_mass", *ic.COUNTERS} <= set(got)
+        for name in got:
+            assert_bitwise(got[name], want[name], f"berg {i}: {name}")
+    np.testing.assert_allclose(out["limit"]["vel_u"][1], -0.08, rtol=1e-15)
+    np.testing.assert_array_equal(out["limit"]["berg_n_locked"], [0, 20])
+    np.testing.assert_array_equal(out["ice"]["berg_n_locked"], [20, 20])
+    assert (out["limit"]["vel_u"][0] > 0.0).all()
+    melted = [out[name]["berg_melt_basal"][0, -1] for name in ("limit", "ice")]
+    assert min(melted) > 0 and melted[0] != melted[1]
+    note = "bergs longer than 80000 m are not carried by the ice"
+    assert note in out["limit"]["log"] and note not in out["ice"]["log"]
+    heads = {name: ic.attrs(tmp_path / f"out_{name}.nc") for name in out}
+    assert heads["limit"]["iceberg_lock_max_length_m"] == 80000.0
+    assert not any("iceberg_lock_max_length_m" in heads[name] for name in ("free", "ice"))
+
+
+@pytest.mark.parametrize("layout", ["node", "healpix"])
+def test_carried_once_short_enough(tmp_path, layout):
+    """In water of 10 degC under a closed cover the sides of a berg of 1500 m melt by 0.2052 m a
+    day, so it is below a limit of 1498.97 m after 21 steps of six hours.  Until then its path is
+    that of ``lock: false`` bit for bit; from the next step on it moves with the ice, and each of
+    those steps is counted.
+
+    Mutants: the limit not read by the kernel of the drift -> red (carried from the start); the
+    length after the melt in the count -> red (a step too many)."""
+    limit = 1498.97
+    sea, streams = _drifting(tmp_path, layout, days=10, conc=1.0, volume=2.0, temp=10.0)
+    free, t = (ic.run(ic.berg_config(tmp_path, sea, [row(LON0, LAT0, 1500, 1000, 250)], streams,
+                                     dt=6 * HOUR, n_steps=40, output=f"out_{i}.nc", berg=berg))
+               for i, berg in enumerate(({"lock": False}, {"lock_max_length_m": limit})))
+    carried = np.r_[1500.0, t["berg_length"][0, :-1]] <= limit
+    k = int(np.argmax(carried))
+    assert k == 21 and carried[k:].all()
+    for name in ("lon", "lat", "vel_u", "vel_v", "berg_mass", "berg_length"):
+        assert_bitwise(t[name][0, :k], free[name][0, :k], name)
+    np.testing.assert_allclose(t["vel_u"][0, k:], -0.08, rtol=1e-15)
+    np.testing.assert_allclose(t["vel_v"][0, k:], 0.03, rtol=1e-15)
+    assert (free["vel_u"][0] > 0.0).all()
+    assert t["berg_n_locked"][0] == 40 - k and free["berg_n_locked"][0] == 0
+
+
 @pytest.mark.parametrize("layout", ["node", "healpix"])
 def test_uniform_column_is_the_path_of_a_surface_particle(tmp_path, layout):
     """In a current that is the same at every depth and without wind a melting berg follows the

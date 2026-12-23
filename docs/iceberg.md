@@ -173,6 +173,14 @@ the iceberg moves fully with the ice. At 100 % concentration, 0.5 m are enough. 
 With `thickness_source: thickness` the module reads the thickness of the ice floes
 and multiplies it with the concentration.
 
+**A limit for giant icebergs.** `lock_max_length_m` sets a length in metres.
+An iceberg whose present length (`berg_length`) is greater takes no share of the ice velocity
+(`alpha = 0`): it drifts with the current and the wind as with `lock: false`, and the ice still
+damps the waves at its sides. An iceberg of exactly this length or a shorter one moves with the
+ice as described above, and one that melts below the limit does so from the next step on. The
+limit is a plain threshold without a transition. By default there is none, and dense, strong ice
+carries icebergs of every length. §3.1 says when a limit helps.
+
 ### 2.4 Melt and erosion
 
 The rates use the ocean and the wind at the start of the step, the size of the iceberg
@@ -358,6 +366,7 @@ the valid values. A key set to `null` counts as not given.
 | `current` | — | `draft_mean` | `draft_mean` (3-D runs) or `surface`. |
 | `lock` | — | `true` | The iceberg moves with dense sea ice. |
 | `lock_strength` | — | `true` | The strength of the ice counts too; `false`: the concentration alone. |
+| `lock_max_length_m` | m | none | Icebergs longer than this are not carried by the ice (§2.3); above 0. Refused with `lock: false`. |
 | `thickness_source` | — | `volume` | The role read for the strength: `volume` (per area) or `thickness` (of the floes). |
 | `decay` | — | `true` | `false`: no melt and no erosion. Capsize and grounding still work. |
 | `coeffs` | — | `nemo` | `nemo` or `england`: the coefficients of the melt at the base and the sides. |
@@ -453,7 +462,10 @@ positions, with `three_equation` and 0.03 m s-1, gave 11 m a year for A68A in th
 melt came out much too large**: 62 m a year for B30 when the ice held it for more than half of the
 time, because `lock` then moves the iceberg through the water as fast as the ice. In those runs
 icebergs longer than 80 km moved nearly twice as far with the ice as observed; shorter ones moved
-about as far as observed. For giant icebergs in the pack compare a run with `lock: false`.
+about as far as observed. For giant icebergs in the pack set `lock_max_length_m`, for example
+`lock_max_length_m: 80000` (metres): longer icebergs then drift as with `lock: false`, and shorter
+ones still move with the ice (§2.3). The value of 80 km rests on only 12 observed icebergs longer
+than that, so compare a run without the limit.
 
 Choose another speed when you know the tides of your region or your ocean output holds them:
 
@@ -512,7 +524,7 @@ The module asks only for the fields that the chosen options use.
 | Salinity averaged over the draft | step start | `decay` with `side_melt: rackow` |
 | 10-m wind | at every stage and at the step start | always |
 | Ice concentration | with `lock` at every stage; at the step end | `ice_stream` |
-| Ice velocity, ice volume or thickness | at every stage | `lock`, and `lock_strength` for the last two |
+| Ice velocity, ice volume or thickness | at every stage | `lock`, and `lock_strength` for the last two; without effect on icebergs longer than `lock_max_length_m` |
 | Bed depth and sea-surface elevation | step end, at the nearest node | `grounding`, `berg_water_depth` |
 
 - **The ice volume is per area.** With `thickness_source: volume` give the mean
@@ -544,7 +556,7 @@ for every iceberg:
 |---|---|---|
 | `berg_n_no_wind` | the wind | no wind drift; the erosion is that of calm air |
 | `berg_n_no_water` | a current, temperature or salinity that the melt needs | no melt and no erosion |
-| `berg_n_no_ice` | the velocity or thickness of sea ice denser than 86 % | drifted freely |
+| `berg_n_no_ice` | the velocity or thickness of sea ice denser than 86 %; not counted for icebergs longer than `lock_max_length_m` | drifted freely |
 | `berg_n_no_bed` | the bed depth or the elevation | no grounding test |
 
 Where the ice concentration itself is missing, the module assumes open water and counts
@@ -690,7 +702,7 @@ switched on.
 | `berg_n_grounded`, `berg_n_refloated`, `berg_n_capsized` | once | 1 | How often the iceberg ran aground, floated again, capsized. |
 | `berg_n_held` | once | 1 | Steps held at a coast, an ice shelf or an open edge of a regional mesh. |
 | `berg_n_slid` | once | 1 | Steps in which the iceberg slid along one of them. |
-| `berg_n_locked` | once | 1 | Steps in the grip of the sea ice: the ice at the end of the step gives at least half of the velocity (`alpha` of §2.3 is 0.5 or more). |
+| `berg_n_locked` | once | 1 | Steps in the grip of the sea ice: the ice at the end of the step gives at least half of the velocity (`alpha` of §2.3 is 0.5 or more). Never for an iceberg that was longer than `lock_max_length_m` at the start of the step. |
 | `berg_n_no_wind`, `berg_n_no_water`, `berg_n_no_ice`, `berg_n_no_bed` | once | 1 | Steps with a missing value (§4). |
 
 The three melt variables become kilograms with the quantum, which is a global attribute:
@@ -812,6 +824,7 @@ run with icebergs.
 | `numerics.sample_interp` left at its default `leastsq` | `the mean of 'temp' over a depth is taken with numerics.sample_interp barycentric or nearest (got leastsq)` |
 | No wind stream | `the configuration has no data.aux_streams.atmos, from which the module reads the roles 'u10', 'v10'; ...` |
 | `lock: true` without `ice_stream` | `lock: true needs ice_stream, the stream of the sea ice (conc, u, v) in data.aux_streams; ...` |
+| A limit of the length for a lock that is off | `lock_max_length_m: 80000.0 belongs to lock: true, and this run has lock: false; valid: no lock_max_length_m, or lock: true` |
 | No ice volume in the stream | `data.aux_streams.ice has no variable for the role 'volume', which the module reads; ...` Add it, or set `lock_strength: false`. |
 | 2-D run with the default settings | `current: draft_mean averages the current over the draft and needs all layers; ...` |
 | Seed file without the size columns | `seed file 'bergs.dat': line 1 has 3 columns, no column 7; valid: at least 7 columns on every row` |

@@ -41,6 +41,7 @@ THREE = {"basal_law": "three_equation"}
 SURFACE = {"current": "surface", "side_melt": "nemo", "basal_level": "surface",
            "slip_ref": "current"}
 DEFAULTS = {"scale": 1.0, "current": "draft_mean", "lock": True, "lock_strength": True,
+            "lock_max_length_m": None,
             "thickness_source": "volume", "decay": True, "coeffs": "nemo", "basal_level": "keel",
             "slip_ref": "keel", "basal_gate": "freezing", "side_melt": "nemo_m2016",
             "erosion": "nemo",
@@ -119,6 +120,7 @@ _NUMBERS = {
     "width_m": ((1.0, 500000), (0.999, 500000.1)),
     "thickness_m": ((1.0, 1000), (0.999, 1000.1)),
     "scale": ((1e-9, LARGE), (0, -1.0, np.inf)),
+    "lock_max_length_m": ((1e-9, 80000, LARGE), (0, -1.0, np.inf)),
     "slip_floor": ((0.0, 0.1), (-1e-9, 0.1001)),
     "slip_background": ((0.0, 0.3), (-1e-9, 0.3001)),
     "basal_factor": ((0.0, 100), (-1e-9, 100.1)),
@@ -207,6 +209,9 @@ GATE = ("basal_gate: {} belongs to basal_law: nemo, and this run has basal_law: 
         "valid: no basal_gate, or basal_law: nemo")
 OTHER = ("{0}: {1} belongs to basal_law: three_equation, and this run has basal_law: nemo; valid: "
          "no {0}, or basal_law: three_equation")
+#: the refusal of a limit for a lock that is off
+NO_LOCK = ("lock_max_length_m: 80000.0 belongs to lock: true, and this run has lock: false; valid: "
+           "no lock_max_length_m, or lock: true")
 
 
 @pytest.mark.parametrize("change, text", [
@@ -234,14 +239,17 @@ OTHER = ("{0}: {1} belongs to basal_law: three_equation, and this run has basal_
     ({"heat_transfer": 1.1e-3}, OTHER.format("heat_transfer", 0.0011)),
     ({"salt_transfer": 4e-5}, OTHER.format("salt_transfer", 4e-05)),
     ({"ice_temperature": -4, "decay": False}, OTHER.format("ice_temperature", -4.0)),
+    ({"lock": False, "lock_max_length_m": 80000}, NO_LOCK),
+    ({"lock": False, "lock_max_length_m": 80000, "ice_stream": None, "decay": False}, NO_LOCK),
     ({"current": "surface"}, "slip_ref: keel takes the speed of the water past the base from the "
                              "current at the keel, and current: surface leaves the run with that "
                              "of the top layer; valid: slip_ref: current, or current: draft_mean "
                              "(3-D runs)"),
 ], ids=["size", "wind", "ice", "temp", "salt_gate", "salt_rackow", "salt_three", "gate_three",
-        "no_gate_three", "heat", "salt", "ice_temperature", "slip"])
+        "no_gate_three", "heat", "salt", "ice_temperature", "limit", "limit_no_ice", "slip"])
 def test_required_keys(change, text):
-    """Mutant: a key of the other law ignored -> red."""
+    """Mutants: a key of the other law ignored -> red; the limit of a lock that is off ignored ->
+    red."""
     assert refused(Iceberg.parse_config, section(**change)) == text
 
 
@@ -323,6 +331,11 @@ def test_option_sets(name):
     kernels = {k.hook: k for k in mod.kernels()}
     got = kernels.get("velocity_lock")
     assert (got and got.function.__name__) == lock
+    if lock is not None:
+        # the length of the step start, the limit that the step has too
+        assert got.inputs == ("lock_conc", "lock_conc_ok", "lock_uv_ok") + (
+            ("lock_thick", "lock_thick_ok") if "conc_at" in ice else ()) + (
+            "berg_length", "const.lock_max_length_m")
     assert ("velocity.lock" in mod.resources().writes) == (lock is not None)
     roles = {x for r in reqs if r.stream == "primary" for x in (r.var, r.north)}
     surface = change.get("current") == "surface"
@@ -544,6 +557,8 @@ def test_constants():
         gamma=0.02, cb=0.57888, b1=0.0076032, b2=0.001296, t_offset=273.15, side_kind=2,
         england=1, gate=0, basal_keel=0, capsize=0, grounding=0, lock_on=0, strength_on=0)
     assert "scale" not in const
+    assert const["lock_max_length_m"] == berg.NO_LIMIT == np.finfo(np.float64).max
+    assert check(module(lock_max_length_m=80000)).constants["lock_max_length_m"] == 80000.0
     assert (const["three_eq"], const["slip_background"]) == (0.0, 0.0)
     const = check(module(**THREE, slip_background=0.05)).constants
     assert (const["three_eq"], const["gate"], const["slip_background"]) == (1.0, 0.0, 0.05)
@@ -748,6 +763,11 @@ def test_notes():
         "bed: stepped, the lower interface of the deepest level with data (the store has no depth "
         "variable)")
     assert "melt: off" in check(module(decay=False)).notes[1]
+    assert [check(module(lock_max_length_m=80000, lock_strength=strength)).notes[2]
+            for strength in (True, False)] == [
+        "ice lock: concentration 0.86-0.90 and strength 7000-10000 N/m, from the volume; bergs "
+        "longer than 80000 m are not carried by the ice",
+        "ice lock: concentration 0.86-0.90; bergs longer than 80000 m are not carried by the ice"]
     assert ("basal law three_equation at the keel with the slip against the current at the keel, "
             "background speed 0.05 m/s, heat transfer 0.0011, salt transfer 5e-05, ice at -15 "
             "degC, side nemo_m2016, erosion nemo, factors basal 1.5, side 1, erosion 0; ") in check(
@@ -766,7 +786,7 @@ def test_attributes():
     pf = check(mod, columns={7: [900.0]}, bed_stepped=True)
     out = mod.attributes(pf, RunSubsteps(1, HOUR))
     assert set(berg.KEYS) - {k[8:] for k in out} == {
-        "ice_stream", *berg._LAW_KEYS["three_equation"]}
+        "ice_stream", "lock_max_length_m", *berg._LAW_KEYS["three_equation"]}
     assert {k: out[f"iceberg_{k}"] for k in ("length_m", "width_m", "lock", "decay", "gamma",
                                             "boundaries_as_coast", "bed", "rho_air")} == {
         "length_m": "seed column 7", "width_m": 800.0, "lock": "off", "decay": "on",
@@ -787,6 +807,8 @@ def test_attributes():
         "basal_law": "three_equation", "slip_background": 0.05, "heat_transfer": 1.1e-3,
         "salt_transfer": 5e-5, "ice_temperature": -15.0, "basal_factor": 1.0, "side_factor": 2.0,
         "erosion_factor": 1.0}
+    mod = module(lock_max_length_m=80000)
+    assert mod.attributes(check(mod), None)["iceberg_lock_max_length_m"] == 80000.0
 
 
 # ---------------------------------------------------------------------------
@@ -879,6 +901,11 @@ def test_info(tmp_path):
     assert "iceberg 1 (id 41)" in text
     assert "modules.iceberg:   sizes: length 1000 m, width 800 m, thickness 250 m, " in text
     assert "modules.iceberg:   state: 144 bytes per particle" in text
+    assert "not carried by the ice" not in text
+    assert "bergs longer than 80000 m are not carried by the ice" in _info(
+        _edit(tmp_path / "config.yaml", modules={"iceberg": {**yaml.safe_load(
+            (tmp_path / "config.yaml").read_text())["modules"]["iceberg"],
+            "lock_max_length_m": 80000}}))
     assert "numerics.beaching has no effect" not in text
     beached = _edit(tmp_path / "config.yaml", numerics={"beaching": {"enabled": True}})
     assert "modules.iceberg:   numerics.beaching has no effect on icebergs" in _info(beached)
@@ -962,6 +989,10 @@ _CONFIGURED = {
     "ice_temperature_with_the_law_of_nemo": (
         dict(ice_temperature=-10.0),
         "modules.iceberg: " + OTHER.format("ice_temperature", -10.0)),
+    "limit_without_lock": (dict(lock=False, lock_max_length_m=80000.0),
+                           "modules.iceberg: " + NO_LOCK),
+    "limit": (dict(lock_max_length_m=0), "modules.iceberg: lock_max_length_m: 0; valid: a finite "
+                                         "number > 0 (m)"),
     "factor": (dict(basal_factor=-1.0), "modules.iceberg: basal_factor: -1.0; valid: a number in "
                                         "[0, 100] (0 switches the term off)"),
     "background": (dict(slip_background=0.31),

@@ -51,7 +51,8 @@ BASE = dict(
     q=1000.0, eps_c=EPS_C, slip_floor=0.01, slip_background=0.0, cb=0.58, b1=7.62e-3, b2=1.29e-3,
     t_offset=0.0, decay=1.0, basal_keel=1.0, gate=1.0, three_eq=0.0, heat_transfer=1.1e-3,
     salt_transfer=3.1e-5, ice_temperature=-15.0, side_kind=0.0, england=0.0, basal_factor=1.0,
-    side_factor=1.0, erosion_factor=1.0, capsize=1.0, grounding=1.0, lock_on=1.0, strength_on=1.0)
+    side_factor=1.0, erosion_factor=1.0, capsize=1.0, grounding=1.0, lock_on=1.0, strength_on=1.0,
+    lock_max_length_m=berg.NO_LIMIT)
 #: no melt at all: nothing but the capsize and the grounding test
 NO_DECAY = dict(decay=0.0)
 
@@ -227,12 +228,17 @@ def test_lock():
     concentration -> red; the concentration not clipped in the exponential -> red at 1.005."""
     ramp = {0.0: 0.0, 0.85: 0.0, 0.86: 0.0, 0.87: 0.25, 0.88: 0.5, 0.89: 0.75, 0.90: 1.0, 0.95: 1.0,
             1.01: 1.0}
+
+    def weak(conc, conc_ok=1.0, uv_ok=1.0):
+        return berg.iceberg_lock(conc, conc_ok, uv_ok, 1000.0, berg.NO_LIMIT)
+
     for conc, alpha in ramp.items():
-        assert berg.iceberg_lock(conc, 1.0, 1.0) == pytest.approx(alpha, abs=1e-12)
-    assert berg.iceberg_lock(0.86, 1.0, 1.0) == 0.0 and berg.iceberg_lock(0.90, 1.0, 1.0) == 1.0
+        assert weak(conc) == pytest.approx(alpha, abs=1e-12)
+    assert weak(0.86) == 0.0 and weak(0.90) == 1.0
 
     def strong(conc, volume, conc_ok=1.0, uv_ok=1.0, thick_ok=1.0):
-        return berg.iceberg_lock_strong(conc, conc_ok, uv_ok, volume / conc, thick_ok)
+        return berg.iceberg_lock_strong(conc, conc_ok, uv_ok, volume / conc, thick_ok, 1000.0,
+                                        berg.NO_LIMIT)
 
     assert strong(0.95, 1.0) == pytest.approx(0.11919627447628015, rel=1e-12)
     assert strong(0.90, 3.6945281) == pytest.approx(1.0, abs=1e-7)
@@ -241,8 +247,56 @@ def test_lock():
     assert strong(0.88, 10.0) == pytest.approx(0.5, abs=1e-12)
     for missing in ("conc_ok", "uv_ok", "thick_ok"):
         assert bits(strong(1.0, 3.0, **{missing: 0.0})) == bits(0.0)
-    assert bits(berg.iceberg_lock(1.0, 0.0, 1.0)) == bits(0.0)
-    assert bits(berg.iceberg_lock(1.0, 1.0, 0.0)) == bits(0.0)
+    assert bits(weak(1.0, conc_ok=0.0)) == bits(0.0)
+    assert bits(weak(1.0, uv_ok=0.0)) == bits(0.0)
+
+
+#: a length and the numbers next to it
+LIMIT = 80000.0
+BELOW, ABOVE = math.nextafter(LIMIT, 0.0), math.nextafter(LIMIT, math.inf)
+
+
+def test_lock_of_long_bergs():
+    """A berg longer than the limit has no share of the ice velocity, one of exactly the limit
+    has that of a berg without a limit, bit for bit, in both forms of the lock, also on the ramp.
+
+    Mutants: ``<`` for ``<=`` -> red; the length not looked at in one form -> red; a ramp around
+    the limit in place of the threshold -> red."""
+    for conc in (0.87, 0.95, 1.0):
+        for lock, ice in ((berg.iceberg_lock, (conc, 1.0, 1.0)),
+                          (berg.iceberg_lock_strong, (conc, 1.0, 1.0, 1.25, 1.0))):
+            free = lock(*ice, 1000.0, berg.NO_LIMIT)
+            assert free > 0.0 or conc == 0.87
+            for length in (1.0, BELOW, LIMIT):
+                assert bits(lock(*ice, length, LIMIT)) == bits(free)
+            for length in (ABOVE, 500000.0):
+                assert bits(lock(*ice, length, LIMIT)) == bits(0.0)
+                assert bits(lock(*ice, length, berg.NO_LIMIT)) == bits(free)
+
+
+def test_step_of_long_bergs():
+    """The step of a berg longer than the limit is that with ``lock: false`` bit for bit, melt and
+    counters included; at the limit it is that without a limit.  A berg that the melt of the step
+    takes below the limit was not carried in this step.
+
+    Mutants: the limit left out of the count of missing ice samples, or of the locked steps ->
+    red; the length after the melt taken for the count -> red."""
+    long = dict(berg_width=50000.0, berg_v0=1e12, berg_q0=8.5e11)
+    for strength in (1.0, 0.0):
+        for ice, locked, no_ice in ((dict(conc=0.95, thick=2.0), 1.0, 0.0),
+                                    (dict(conc=0.95, all_masked=1.0), 0.0, 1.0)):
+            def one(length, **changes):
+                return step(**long, **ice, strength_on=strength, berg_length=length, **changes)
+            for length in (BELOW, LIMIT):
+                got = one(length, lock_max_length_m=LIMIT)
+                assert (got["berg_n_locked"], got["berg_n_no_ice"]) == (locked, no_ice)
+                assert bits(*got.values()) == bits(*one(length).values())
+            got = one(ABOVE, lock_max_length_m=LIMIT)
+            assert got["berg_length"] < LIMIT and got["berg_melt_basal"] > 0
+            assert (got["berg_n_locked"], got["berg_n_no_ice"]) == (0.0, 0.0)
+            assert bits(*got.values()) == bits(*one(ABOVE, lock_on=0.0).values())
+    assert step(conc=0.95, thick_ok=0.0, berg_length=500.0, lock_max_length_m=499.0)[
+        "berg_n_no_ice"] == 0.0
 
 
 # ---------------------------------------------------------------------------
@@ -784,7 +838,8 @@ def _samples():
         "iceberg_init_quanta": (2.0e8, 1.0, 850.0, 1000.0), "iceberg_init_mass": (1.7e8, 1000.0),
         "iceberg_drift": (6.0, 1.0, -65.0, 0.1, 0.2, 1.0, 1.0, 10.0, 3.0, 1.0, 1.0, 2000.0, 1500.0,
                           GAMMA, C_WATER),
-        "iceberg_lock": (0.87, 1.0, 1.0), "iceberg_lock_strong": (0.95, 1.0, 1.0, 1.0 / 0.95, 1.0),
+        "iceberg_lock": (0.87, 1.0, 1.0, 1000.0, 80000.0),
+        "iceberg_lock_strong": (0.95, 1.0, 1.0, 1.0 / 0.95, 1.0, 1000.0, 80000.0),
         "iceberg_step": values, "iceberg_step_2d": values[:3] + values[4:],
         "iceberg_book": (6.0, 7.0, 10.0, 0.0, 0.0)}
 
@@ -795,7 +850,8 @@ def test_every_kernel_has_a_sample():
 
 @pytest.mark.parametrize("name,changes", [*((name, {}) for name in sorted(_samples())), (
     "iceberg_step", dict(three_eq=1.0, gate=0.0, s_keel=34.5, slip_background=0.04,
-                         basal_factor=1.7, side_factor=0.3, erosion_factor=0.9))])
+                         basal_factor=1.7, side_factor=0.3, erosion_factor=0.9)), (
+    "iceberg_step", dict(conc=0.95, thick=2.0, lock_max_length_m=999.0))])
 def test_compiled(name, changes):
     """Compiled code gives the bits of the Python body."""
     from numba import njit

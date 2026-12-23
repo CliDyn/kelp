@@ -782,9 +782,11 @@ modules:
   `coeffs`, and `basal_factor` / `side_factor` / `erosion_factor` (0 = off). For giant
   icebergs (tens of km) by default `basal_law: three_equation` with
   `slip_background: 0.03` and without `basal_gate`: with `nemo` their base melts several
-  times too slowly; in dense sea ice `lock` makes this melt too large for them, so by
-  default add a second run with `lock: false` (`docs/iceberg.md` §3.1). Every key, the seed file with ten size classes
-  and the refusals: `docs/iceberg.md`. Template: `examples/config_iceberg.yaml`.
+  times too slowly; in dense sea ice `lock` makes this melt too large for them, so for
+  icebergs longer than 80 km by default set `lock_max_length_m: 80000` (m; the ice then does
+  not carry longer ones; refused with `lock: false`) and compare a run without it: the value
+  rests on 12 observed icebergs (`docs/iceberg.md` §3.1). Every key, the seed file with ten size
+  classes and the refusals: `docs/iceberg.md`. Template: `examples/config_iceberg.yaml`.
 
 ## Beaching on a coastal mesh
 

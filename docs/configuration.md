@@ -2957,6 +2957,7 @@ modules:
     current: draft_mean                  # draft_mean | surface
     lock: true                           # sea-ice velocity lock
     lock_strength: true                  # false: concentration ramp alone
+    # lock_max_length_m: 80000           # m, > 0; the ice does not carry longer icebergs; default: no limit
     thickness_source: volume             # volume (per unit area) | thickness
     decay: true                          # false: no melt
     coeffs: nemo                         # nemo | england
@@ -3004,6 +3005,9 @@ modules:
   only where nothing is left of the motion along it (`berg_n_held`).
 - **`slip_ref`** is the water whose speed past the iceberg melts its base: `keel` the
   layer that holds the keel, `current` the current that moves the iceberg.
+- **`lock_max_length_m`** (default: none) is a length in metres above which the sea ice does not
+  carry an iceberg: while its present length is greater, it drifts as with `lock: false`. Refused
+  with `lock: false`. `docs/iceberg.md` §3.1 says when giant icebergs need it.
 - **`basal_law`** is the law of the melt at the base: `nemo` as in the NEMO iceberg code, or
   `three_equation`, the balances of heat and salt at the base with the freezing point there
   (Jenkins et al., 2010). The second needs `salt_var` and refuses `basal_gate`, whose condition

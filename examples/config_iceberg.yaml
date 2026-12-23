@@ -87,6 +87,7 @@ modules:
     current: draft_mean                   # draft_mean | surface
     lock: true                            # move with dense, strong sea ice
     lock_strength: true                   # false: lock on concentration alone
+    # lock_max_length_m: 80000            # m; the ice does not carry longer bergs (default: no limit)
     thickness_source: volume              # volume (per area) | thickness
     decay: true
     coeffs: nemo                          # nemo | england

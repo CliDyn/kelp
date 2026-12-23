@@ -17,7 +17,7 @@ Processes and their sources
   between the concentrations 0.86 and 0.90 and between the ice strengths 7000 and 10 000 N/m;
   the strength is ``20 000 h exp(-20 (1 - A))`` with the ice volume per area ``h`` (Rackow et al.
   2017, and the FESOM2 iceberg code, which starts the second ramp at 7000 N/m, not at the 8000
-  N/m of the article).
+  N/m of the article).  A berg longer than ``lock_max_length_m`` takes no share of the ice velocity.
 - **Melt at the base**: ``0.58 du^0.8 (T + 4) / L^0.2`` m/day with the speed ``du`` of the water
   that passes the keel and the length ``L`` (Bigg et al. 1997 as in the NEMO code), only where the
   water at the surface is above its freezing point; or the balances of heat and salt at the base
@@ -59,6 +59,7 @@ Settings (defaults shown, except for the sizes and the names)
     current: draft_mean         # draft_mean | surface
     lock: true                  # the berg moves with dense, strong ice
     lock_strength: true         # false: the ice concentration alone decides
+    # lock_max_length_m: 80000  # m, a longer berg is not carried by the ice; default: no limit
     thickness_source: volume    # the role of the ice stream: volume (per area) | thickness
     decay: true                 # false: the bergs do not melt
     coeffs: nemo                # nemo | england: the coefficients of the basal and the side melt
@@ -262,21 +263,28 @@ def _ramp(x, zone, sill):
     return ops.clip((x - zone) / (sill - zone), 0.0, 1.0)
 
 
-def iceberg_lock(lock_conc, lock_conc_ok, lock_uv_ok):
+def _carried(length, lock_max_length_m):
+    """The ice can carry a berg of this ``length``: one of exactly the limit too."""
+    return length <= lock_max_length_m
+
+
+def iceberg_lock(lock_conc, lock_conc_ok, lock_uv_ok, berg_length, lock_max_length_m):
     """The share of the ice velocity in the velocity of the berg, from the ice concentration
-    alone; 0 without a concentration or an ice velocity."""
-    ok = (lock_conc_ok != 0) & (lock_uv_ok != 0)
+    alone; 0 without a concentration or an ice velocity, and for a berg longer than the limit."""
+    ok = (lock_conc_ok != 0) & (lock_uv_ok != 0) & _carried(berg_length, lock_max_length_m)
     return ops.select(ok, _ramp(ops.clip(lock_conc, 0.0, 1.0), A_ZONE, A_SILL), 0.0)
 
 
-def iceberg_lock_strong(lock_conc, lock_conc_ok, lock_uv_ok, lock_thick, lock_thick_ok):
+def iceberg_lock_strong(lock_conc, lock_conc_ok, lock_uv_ok, lock_thick, lock_thick_ok, berg_length,
+                        lock_max_length_m):
     """As :func:`iceberg_lock`, times the ramp of the ice strength; 0 also without a thickness.
     ``lock_thick`` is the thickness of the ice itself, the volume per area over the concentration
     as sampled (a remapped one may exceed 1): the product with that concentration gives the
     volume back."""
     conc = ops.clip(lock_conc, 0.0, 1.0)
     strength = P_STAR * (lock_thick * lock_conc) * ops.exp(-C_STAR * (1.0 - conc))
-    ok = (lock_conc_ok != 0) & (lock_uv_ok != 0) & (lock_thick_ok != 0)
+    ok = ((lock_conc_ok != 0) & (lock_uv_ok != 0) & (lock_thick_ok != 0)
+          & _carried(berg_length, lock_max_length_m))
     return ops.select(ok, _ramp(conc, A_ZONE, A_SILL) * _ramp(strength, P_ZONE, P_SILL), 0.0)
 
 
@@ -365,7 +373,7 @@ def _step(dt, status0, held, slid, depth_nn, eta_nn, u_start, v_start, u_ref, v_
           berg_n_no_wind, berg_n_no_water, berg_n_no_ice, berg_n_no_bed, ratio, q, eps_c,
           slip_floor, slip_background, cb, b1, b2, t_offset, decay, basal_keel, gate, three_eq,
           heat_transfer, salt_transfer, ice_temperature, side_kind, england, basal_factor,
-          side_factor, erosion_factor, capsize, grounding, lock_on, strength_on):
+          side_factor, erosion_factor, capsize, grounding, lock_on, strength_on, lock_max_length_m):
     """The step of one berg: melt, capsize, then the grounding test with the new draft.
     ``(status, reason)`` and the eighteen properties of :func:`iceberg_step`."""
     # the speed of the water past the base; a berg aground or held at a coast is at rest
@@ -428,13 +436,17 @@ def _step(dt, status0, held, slid, depth_nn, eta_nn, u_start, v_start, u_ref, v_
     # or none, because a value that is not finite may not enter a select
     known = ops.select(bed_ok & (depth_nn > 0.0), 1, 0)
     water = ops.fori_loop(0, known, _second, (0.0, column))[0]
-    # the share of the ice in the velocity of the berg, with the ice at the step end
+    # the share of the ice in the velocity of the berg, with the ice at the step end and the length
+    # that the drift of the step had
     uv_ok = all_masked == 0
-    share = ops.select(strength_on != 0, iceberg_lock_strong(conc, conc_ok, uv_ok, thick, thick_ok),
-                       iceberg_lock(conc, conc_ok, uv_ok))
+    share = ops.select(strength_on != 0,
+                       iceberg_lock_strong(conc, conc_ok, uv_ok, thick, thick_ok, berg_length,
+                                           lock_max_length_m),
+                       iceberg_lock(conc, conc_ok, uv_ok, berg_length, lock_max_length_m))
     locked = (lock_on != 0) & (status0 == 6) & (share >= LOCKED_SHARE)
     # the ice samples that the lock needed in this step
     no_ice = ((lock_on != 0) & (status0 == 6) & (ice >= A_ZONE)
+              & _carried(berg_length, lock_max_length_m)
               & ((all_masked != 0) | ((strength_on != 0) & (thick_ok == 0))))
     return (status, reason, length, width, thickness, draft, water, q3 * q,
             berg_melt_basal + (q_old - q1), berg_melt_side + (q1 - q2),
@@ -459,7 +471,7 @@ def iceberg_step(dt, status0, held, slid, z_top, depth_nn, eta_nn, u_start, v_st
                  berg_n_no_ice, berg_n_no_bed, ratio, q, eps_c, slip_floor, slip_background, cb, b1,
                  b2, t_offset, decay, basal_keel, gate, three_eq, heat_transfer, salt_transfer,
                  ice_temperature, side_kind, england, basal_factor, side_factor, erosion_factor,
-                 capsize, grounding, lock_on, strength_on):
+                 capsize, grounding, lock_on, strength_on, lock_max_length_m):
     """One step of a berg in a 3-D run: ``(status, reason, z)`` and the properties ``berg_length``,
     ``berg_width``, ``berg_thickness``, ``berg_draft``, ``berg_water_depth``, ``berg_mass``,
     ``berg_melt_basal``, ``berg_melt_side``, ``berg_melt_erosion``, ``berg_dmelt``,
@@ -484,7 +496,7 @@ def iceberg_step(dt, status0, held, slid, z_top, depth_nn, eta_nn, u_start, v_st
         berg_n_no_water, berg_n_no_ice, berg_n_no_bed, ratio, q, eps_c, slip_floor, slip_background,
         cb, b1, b2, t_offset, decay, basal_keel, gate, three_eq, heat_transfer, salt_transfer,
         ice_temperature, side_kind, england, basal_factor, side_factor, erosion_factor, capsize,
-        grounding, lock_on, strength_on)
+        grounding, lock_on, strength_on, lock_max_length_m)
     return (status, reason, z_top, length, width, thickness, draft, water, mass, melt_basal,
             melt_side, melt_erosion, dmelt, n_capsized, n_held, n_slid, n_locked, n_no_wind,
             n_no_water, n_no_ice, n_no_bed)
@@ -500,7 +512,8 @@ def iceberg_step_2d(dt, status0, held, slid, depth_nn, eta_nn, u_start, v_start,
                     berg_n_no_water, berg_n_no_ice, berg_n_no_bed, ratio, q, eps_c, slip_floor,
                     slip_background, cb, b1, b2, t_offset, decay, basal_keel, gate, three_eq,
                     heat_transfer, salt_transfer, ice_temperature, side_kind, england, basal_factor,
-                    side_factor, erosion_factor, capsize, grounding, lock_on, strength_on):
+                    side_factor, erosion_factor, capsize, grounding, lock_on, strength_on,
+                    lock_max_length_m):
     """:func:`iceberg_step` in a 2-D run: the same without the depth."""
     return _step(dt, status0, held, slid, depth_nn, eta_nn, u_start, v_start, u_ref, v_ref,
                  u_ref_ok, v_ref_ok, u_top, v_top, u_top_ok, v_top_ok, t_top, t_top_ok, t_keel,
@@ -512,7 +525,7 @@ def iceberg_step_2d(dt, status0, held, slid, depth_nn, eta_nn, u_start, v_start,
                  berg_n_no_ice, berg_n_no_bed, ratio, q, eps_c, slip_floor, slip_background, cb, b1,
                  b2, t_offset, decay, basal_keel, gate, three_eq, heat_transfer, salt_transfer,
                  ice_temperature, side_kind, england, basal_factor, side_factor, erosion_factor,
-                 capsize, grounding, lock_on, strength_on)
+                 capsize, grounding, lock_on, strength_on, lock_max_length_m)
 
 
 def iceberg_book(status0, status, reason, berg_n_grounded, berg_n_refloated):
@@ -550,6 +563,8 @@ RHO_AIR = 1.2               # kg m-3
 ICE_CONC_FLOOR = 0.01
 #: a step counts as one in the grip of the ice from this share of the ice velocity on
 LOCKED_SHARE = 0.5
+#: ``const.lock_max_length_m`` without a limit: a run constant is finite
+NO_LIMIT = float(np.finfo(np.float64).max)
 #: a berg narrower than this part of its thickness draws a warning
 NARROW = 0.1
 #: the longest time step, s
@@ -645,6 +660,7 @@ _KEYS: Mapping[str, Tuple[Callable[[str, Any], Any], Any]] = MappingProxyType({
     "current": (_one_of("draft_mean", "surface"), "draft_mean"),
     "lock": (_flag, True),
     "lock_strength": (_flag, True),
+    "lock_max_length_m": (_number("a finite number > 0 (m)", _above_zero), None),
     "thickness_source": (_one_of("volume", "thickness"), "volume"),
     "decay": (_flag, True),
     "coeffs": (_one_of(*COEFFS), "nemo"),
@@ -698,6 +714,9 @@ def _check_required(cfg: Mapping[str, Any]) -> None:
         raise ValueError("lock: true needs ice_stream, the stream of the sea ice (conc, u, v) in "
                          "data.aux_streams; valid: ice_stream: <name>, or lock: false (bergs then "
                          "never move with the ice and no ice damps their erosion)")
+    if cfg["lock_max_length_m"] is not None and not cfg["lock"]:
+        raise ValueError(f"lock_max_length_m: {cfg['lock_max_length_m']} belongs to lock: true, "
+                         "and this run has lock: false; valid: no lock_max_length_m, or lock: true")
     if not cfg["decay"]:
         return
     if cfg["slip_ref"] == "keel" and cfg["current"] == "surface":
@@ -749,7 +768,7 @@ _STEP_CONSTANTS = ("ratio", "q", "eps_c", "slip_floor", "slip_background", "cb",
                    "t_offset", "decay", "basal_keel", "gate", "three_eq", "heat_transfer",
                    "salt_transfer", "ice_temperature", "side_kind", "england", "basal_factor",
                    "side_factor", "erosion_factor", "capsize", "grounding", "lock_on",
-                   "strength_on")
+                   "strength_on", "lock_max_length_m")
 #: what the closing warning calls the three counters it watches
 _WATCHED = (("berg_n_no_wind", "no usable wind (no wind drift and too little erosion)"),
             ("berg_n_no_water", "no usable current, temperature or salinity (no melt)"),
@@ -822,9 +841,9 @@ class Iceberg:
         return cls(cfg)
 
     def canonical_config(self) -> Dict[str, Any]:
-        """Every key at its value in effect; None for a name that is not set, for a ``gamma``
-        from the densities and the drag coefficients, and for a key of the other law of the
-        basal melt."""
+        """Every key at its value in effect; None for a name that is not set, for no limit of the
+        length in the ice lock, for a ``gamma`` from the densities and the drag coefficients, and
+        for a key of the other law of the basal melt."""
         return dict(self.settings)
 
     def for_run(self, shape: RunShape) -> "Iceberg":
@@ -989,7 +1008,8 @@ class Iceberg:
             thick = ("lock_thick", "lock_thick_ok") if self._strength else ()
             out += (KernelSpec("velocity_lock",
                                iceberg_lock_strong if self._strength else iceberg_lock,
-                               ("lock_conc", "lock_conc_ok", "lock_uv_ok") + thick, ("alpha",),
+                               ("lock_conc", "lock_conc_ok", "lock_uv_ok") + thick
+                               + ("berg_length", "const.lock_max_length_m"), ("alpha",),
                                statuses=("SURFACED",), vel_lock_kind="field"),)
         return out + (self._step(), KernelSpec(
             "post_resolve", iceberg_book,
@@ -1232,6 +1252,8 @@ class Iceberg:
             "side_kind": SIDE_MELTS.index(cfg["side_melt"]), "england": cfg["erosion"] == "england",
             "capsize": cfg["capsize"], "grounding": cfg["grounding"], "lock_on": cfg["lock"],
             "strength_on": self._strength,
+            "lock_max_length_m": (NO_LIMIT if cfg["lock_max_length_m"] is None
+                                  else cfg["lock_max_length_m"]),
             **{key: cfg[key] for key in ("basal_factor", "side_factor", "erosion_factor")},
             # with the law of NEMO the step works out the three equations too, and drops them
             **{key: _KEYS[key][1] if cfg[key] is None else cfg[key]
@@ -1277,7 +1299,10 @@ class Iceberg:
             notes.append(f"ice lock: concentration {A_ZONE:.2f}-{A_SILL:.2f}"
                          + (f" and strength {P_ZONE:.0f}-{P_SILL:.0f} N/m, from the "
                             f"{cfg['thickness_source']}"
-                            if self._strength else ""))
+                            if self._strength else "")
+                         + ("" if cfg["lock_max_length_m"] is None else
+                            f"; bergs longer than {cfg['lock_max_length_m']:.10g} m are not "
+                            "carried by the ice"))
         else:
             notes.append("ice lock off")
         if cfg["ice_stream"] is None and cfg["decay"]:

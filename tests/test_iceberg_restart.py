@@ -125,6 +125,33 @@ def test_another_law_of_the_basal_melt(whole, tmp_path):
     _same(ic.read(tmp_path / "out.zarr"), want, "shards")
 
 
+def test_another_limit_of_the_ice_lock(whole, tmp_path):
+    """The second berg of the fleet, 900 m long, lies in dense ice; with a limit of 899.7 m the ice
+    takes it along only after nine steps, when it is short enough.  A job stopped after 5 of 32
+    steps goes on with the same limit only: another one, and none, are refused and what the first
+    job wrote stays.  Its two jobs give the bytes of the run in one job.
+
+    Mutant: the limit left out of the canonical configuration -> red."""
+    kw = dict(statistics=None, berg={"lock_max_length_m": 899.7})
+    one, two = tmp_path / "one", tmp_path / "two"
+    first = _again(whole, one, **kw)
+    oc.quietly(lambda: rh.uncut(first))
+    t = ic.read(one / "out.zarr")
+    ic.check_every_record(t)
+    assert t["berg_length"][1, 7] > 899.7 > t["berg_length"][1, 8]
+    assert 0 < t["berg_n_locked"][1] < whole.t["berg_n_locked"][1]
+
+    cfg = _again(whole, two, **kw)
+    assert oc.kelp("run", cfg, "--resume", "--stop-every", 5)[0] == 75
+    for berg in ({"lock_max_length_m": 899.6}, {}):
+        _again(whole, two, **{**kw, "berg": berg})
+        with pytest.raises(ValueError, match=r" at modules\.iceberg\.config\.lock_max_length_m: "):
+            oc.kelp("run", cfg, "--resume")
+    _again(whole, two, **kw)
+    assert oc.kelp("run", cfg, "--resume")[0] == 0
+    rh.assert_runs_equal(two, one, label="a limit of the ice lock, stopped at 5")
+
+
 def test_shards(whole, tmp_path):
     """Four shards of two bergs, merged: the trajectories and the melt map of the whole run."""
     from tests._gen_golden_stores import _shards_record_diffs

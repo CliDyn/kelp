@@ -1380,11 +1380,15 @@ def _iceberg_drift_rows() -> List[Tuple[Any, ...]]:
 def _iceberg_lock_rows(strong: bool) -> List[Tuple[Any, ...]]:
     """The inputs of ``iceberg_lock`` (``strong``: ``iceberg_lock_strong``): both ends of the ramp
     and values beside them, a concentration above 1, every sample missing (0 beside ``ok = 0``),
-    no ice, thin and very thick ice."""
+    no ice, thin and very thick ice; bergs below, at and above the limit of the length, and no
+    limit."""
     concs = ((0.0, 0.0), (0.0, 1.0), (_below(0.86), 1.0), (0.86, 1.0), (0.88, 1.0),
              (_below(0.9), 1.0), (0.9, 1.0), (1.0, 1.0), (1.01, 1.0))
     thick = ((0.0, 0.0), (0.0, 1.0), (0.5, 1.0), (50.0, 1.0)) if strong else ((),)
-    return [(*conc, uv, *h) for conc in concs for uv in (0.0, 1.0) for h in thick]
+    lengths = ((0.0, 8e4), (_below(8e4), 8e4), (8e4, 8e4), (5e5, 8e4),
+               (5e5, iceberg_kernels.NO_LIMIT))
+    return [(*conc, uv, *h, *length) for conc in concs for uv in (0.0, 1.0) for h in thick
+            for length in lengths]
 
 
 def _iceberg_step_rows(two_d: bool) -> List[Tuple[Any, ...]]:
@@ -1413,12 +1417,13 @@ def _iceberg_step_rows(two_d: bool) -> List[Tuple[Any, ...]]:
         slip_floor=0.01, slip_background=0.0, cb=0.58, b1=7.62e-3, b2=1.29e-3, t_offset=0.0,
         decay=1.0, basal_keel=1.0, gate=1.0, three_eq=0.0, heat_transfer=1.1e-3,
         salt_transfer=3.1e-5, ice_temperature=-15.0, side_kind=0.0, england=0.0, basal_factor=1.0,
-        side_factor=1.0, erosion_factor=1.0, capsize=1.0, grounding=1.0, lock_on=1.0, strength_on=1.0)
+        side_factor=1.0, erosion_factor=1.0, capsize=1.0, grounding=1.0, lock_on=1.0,
+        strength_on=1.0, lock_max_length_m=iceberg_kernels.NO_LIMIT)
     options = (
         {}, dict(basal_keel=0.0, side_kind=1.0), dict(side_kind=2.0), dict(england=1.0, gate=0.0),
         dict(decay=0.0), dict(capsize=0.0, grounding=0.0, lock_on=0.0),
         dict(t_offset=273.15, t_top=274.15, t_keel=273.65, t_mean=273.75, side_kind=2.0),
-        dict(strength_on=0.0, slip_floor=0.0),
+        dict(strength_on=0.0, slip_floor=0.0), dict(lock_max_length_m=999.0),
         dict(three_eq=1.0, gate=0.0, slip_background=0.03),
         dict(three_eq=1.0, gate=0.0, basal_keel=0.0, slip_floor=0.0, heat_transfer=1e-5,
              salt_transfer=0.1, ice_temperature=0.0, basal_factor=100.0),

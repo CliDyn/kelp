@@ -134,7 +134,7 @@ Property & Type & Written & Meaning \\
 \code{berg\_n\_held} & \code{int32} & once & Steps held at a coast, an ice shelf or an open edge of a regional mesh. \\
 \code{berg\_n\_slid} & \code{int32} & once & Steps in which the iceberg slid along one of them. \\
 \code{berg\_n\_locked} & \code{int32} & once & Steps in the grip of the sea ice: $\alpha \ge 0.5$ in
-  \eqref{eq:berg-alpha} with the ice at the end of the step. \\
+  \eqref{eq:berg-alpha} with the ice at the end of the step and the length at its start. \\
 \code{berg\_n\_no\_wind}, \code{berg\_n\_no\_water}, \code{berg\_n\_no\_ice}, \code{berg\_n\_no\_bed} & \code{int32} & once &
   Steps with a missing value of the wind, the ocean, the sea ice, or the bed. \\
 \bottomrule
@@ -372,6 +372,14 @@ Thin ice does not hold an iceberg. At $A = 0.90$ the ice needs $h = \SI{2.6}{\me
 at all, and $h = \SI{3.7}{\metre}$ before the iceberg moves fully with the ice. At $A = 1$, $h = \SI{0.5}{\metre}$ is
 enough. With \conf{lock\_strength: false} the concentration alone decides. Where the concentration, the velocity or
 the volume of the ice is missing, the iceberg drifts freely.
+
+\conf{lock\_max\_length\_m} sets a length above which the ice does not carry an iceberg: while its present length $L$ is
+greater, $\alpha = 0$ and it drifts as with \conf{lock: false}. An iceberg of exactly this length or a shorter one moves
+with the ice, and one that melts below the limit does so from the next step on. The limit is a plain threshold; by default
+there is none. It is meant for giant icebergs: in runs of 90 days from observed positions, icebergs longer than
+\SI{80}{\kilo\metre} moved nearly twice as far with the ice as observed, and their base then melted much too fast, while
+shorter ones moved about as far as observed. The value \conf{lock\_max\_length\_m: 80000} follows from this, but it rests
+on only 12 observed icebergs longer than \SI{80}{\kilo\metre}, so compare a run without the limit.
 
 \codeanchor{\fn{iceberg\_lock}, \fn{iceberg\_lock\_strong}, \fn{A\_ZONE}, \fn{A\_SILL}, \fn{P\_ZONE}, \fn{P\_SILL},
 \fn{P\_STAR}, \fn{C\_STAR} (\srcfile{modules/iceberg.py}).}
@@ -623,6 +631,7 @@ Key & Units & Default & Valid range and rules \\
 \conf{current} & --- & \code{draft\_mean} & \code{draft\_mean} (3-D only) or \code{surface}. \\
 \conf{lock} & --- & \code{true} & The iceberg moves with dense sea ice. \\
 \conf{lock\_strength} & --- & \code{true} & The strength of the ice counts too; \code{false}: the concentration alone. \\
+\conf{lock\_max\_length\_m} & \si{\metre} & none & $> 0$; the ice does not carry longer icebergs. Refused with \conf{lock: false}. \\
 \conf{thickness\_source} & --- & \code{volume} & \code{volume} (volume per unit area, e.g.\ \code{m\_ice}) or \code{thickness} (floe thickness). \\
 \conf{decay} & --- & \code{true} & \code{false}: no melt and no erosion (capsize and grounding still work). \\
 \conf{coeffs} & --- & \code{nemo} & \code{nemo} or \code{england} (\cref{tab:berg-coeffs}). \\
