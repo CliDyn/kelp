@@ -29,7 +29,8 @@ class RunFacts:
     backend : str
         ``"numba"``.
     mesh : str
-        ``mesh.type``, with NEMO split into ``"nemo_cgrid"`` and ``"nemo_tpoint"``.
+        ``"side"`` for velocities on the cell sides, whatever the model (the
+        reader's declaration), else ``mesh.type``.
     vertical : str
         ``"2d"``, ``"z_level"`` or ``"sigma"`` (FESOM-C in 3-D).
     integrator : str
@@ -123,10 +124,7 @@ def run_facts(config) -> RunFacts:
     gives ``composition = None`` here; the run refuses it itself, before any
     output.
     """
-    mesh_type = config.mesh.type
-    if mesh_type == "nemo":
-        mesh_type = ("nemo_cgrid" if getattr(config.mesh, "nemo_grid", "tpoint") == "cgrid"
-                     else "nemo_tpoint")
+    from ..readers._declare import velocity_layout
     if not config.mode.Fdrift3D:
         vertical = "2d"
     elif config.mesh.type == "fesomc":
@@ -147,7 +145,8 @@ def run_facts(config) -> RunFacts:
     mode, mesh, numerics = config.mode, config.mesh, config.numerics
     time_cfg = getattr(config, "time", None)
     data_cfg = getattr(config, "data", None)
-    return RunFacts(backend="numba", mesh=mesh_type, vertical=vertical, integrator=integrator,
+    return RunFacts(backend="numba", mesh=velocity_layout(config.mesh) or config.mesh.type,
+                    vertical=vertical, integrator=integrator,
                     diffusion=diffusion, composition=composition,
                     time_dir=float(config.mode.time_dir),
                     max_age=getattr(time_cfg, "max_age_days", None) is not None,
@@ -198,11 +197,27 @@ class CapabilityRow:
         return all(want == "*" or want == got for want, got in pairs)
 
 
+#: the reason of the rows that allow a module with velocities on the cell sides in 3-D
+_SIDE_3D = "the bed, the layer and the fields of the containing cell"
+
 ROWS: Tuple[CapabilityRow, ...] = (
     CapabilityRow("rk45", "numba", "*", "*", "rk45", "*", "*", False,
                   "the adaptive RK45 step has no module hooks"),
-    CapabilityRow("nemo_cgrid_3d", "numba", "nemo_cgrid", "z_level", "*", "*", "*", False,
-                  "the NEMO C-grid 3-D step is its own kernel, without module hooks"),
+    CapabilityRow("side_3d_buoyancy", "numba", "side", "z_level", "*", "*",
+                  "buoyancy", True, _SIDE_3D),
+    CapabilityRow("side_3d_buoyancy_v3", "numba", "side", "z_level", "*", "*",
+                  "buoyancy/v3", True, _SIDE_3D),
+    CapabilityRow("side_3d_dvm", "numba", "side", "z_level", "*", "*",
+                  "dvm", True, _SIDE_3D),
+    CapabilityRow("side_3d_biofouling", "numba", "side", "z_level", "*", "*",
+                  "biofouling", True, _SIDE_3D),
+    CapabilityRow("side_3d_regulated_sinking", "numba", "side", "z_level", "*", "*",
+                  "regulated_sinking", True, _SIDE_3D),
+    CapabilityRow("side_3d_bgc_traits", "numba", "side", "z_level", "*", "*",
+                  "bgc_traits", True, _SIDE_3D),
+    CapabilityRow("side_3d", "numba", "side", "z_level", "*", "*", "*", False,
+                  "with velocities on the cell sides a 3-D run takes buoyancy, dvm, biofouling, "
+                  "regulated_sinking and bgc_traits; windage and stokes run in 2-D"),
     CapabilityRow("buoyancy_2d", "*", "*", "2d", "*", "*", "buoyancy", False,
                   "buoyancy needs a 3-D run (mode.Fdrift3D: true)"),
     CapabilityRow("buoyancy_sigma", "numba", "fesomc", "sigma", "*", "*", "buoyancy", True,

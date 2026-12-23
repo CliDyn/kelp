@@ -1,0 +1,140 @@
+"""What a reader declares about its model before any file is opened.
+
+A model that needs options of its own in the ``mesh:`` section, older
+spellings, or refusals in its own words states them in a
+:class:`ReaderDeclaration`; the core asks here and knows no model.  A
+declaration lives in a module of its own (``DECLARATION``, named in the
+reader's row of ``kelp.readers._KNOWN_READERS``) or is given to
+``kelp.readers.register``.  Neither it nor this module imports xarray or a
+reader: every configuration asks.
+"""
+from __future__ import annotations
+
+import dataclasses
+import importlib
+from collections.abc import Collection, Mapping
+from dataclasses import dataclass
+from typing import Any, Callable, Dict, Optional, Tuple
+
+
+@dataclass(frozen=True)
+class MeshOption:
+    """One key of the ``mesh:`` section that belongs to a reader.
+
+    Attributes
+    ----------
+    name : str
+    default : Any
+    valid : tuple
+        The valid values; empty = any.
+    in_every_record : bool
+        The run records of every model hold the option (with its default
+        where it is another reader's), not only those of its own reader.
+    """
+    name: str
+    default: Any
+    valid: tuple = ()
+    in_every_record: bool = False
+
+
+@dataclass(frozen=True)
+class ReaderDeclaration:
+    """The facts of a reader the core needs before any file is opened.
+
+    Attributes
+    ----------
+    mesh_options : tuple of MeshOption
+    velocity_layout : callable
+        The mesh options -> ``"side"`` when the reader delivers velocities on
+        the cell sides (``mesh.sides``), else None.
+    normalise_yaml : callable, optional
+        The mapping of a configuration file -> the same mapping with older
+        spellings replaced.
+    needs : callable, optional
+        ``AppConfig`` -> raises when velocity times depth in metres is not the
+        model's transport.  Asked by the tool that weights seeds by transport.
+    time_averaging_default : {"mean", "instant"}, optional
+        What a run without ``data.time_averaging`` assumes; None: the rule of
+        :func:`kelp.readers.default_time_averaging`.
+    time_stamp_hint : (str, str), optional
+        For the warning of such a run: how the model stamps its records, and a
+        closing sentence (with its leading space) on the options that say so.
+    """
+    mesh_options: Tuple[MeshOption, ...] = ()
+    velocity_layout: Callable[[Mapping[str, Any]], Optional[str]] = lambda options: None
+    normalise_yaml: Optional[Callable[[dict], dict]] = None
+    needs: Optional[Callable[[Any], None]] = None
+    time_averaging_default: Optional[str] = None
+    time_stamp_hint: Optional[Tuple[str, str]] = None
+
+
+def declaration(mesh_type: str) -> ReaderDeclaration:
+    """The declaration of the reader ``mesh_type``; an empty one for a reader
+    without, or an unknown name (refused where the reader is looked up)."""
+    from . import _DECLARATIONS, _KNOWN_READERS
+    if mesh_type not in _DECLARATIONS:
+        row = _KNOWN_READERS.get(mesh_type)
+        if not isinstance(row, tuple):
+            return ReaderDeclaration()
+        _DECLARATIONS[mesh_type] = importlib.import_module(row[1], __package__).DECLARATION
+    return _DECLARATIONS[mesh_type]
+
+
+def declared_options() -> Dict[str, Tuple[str, MeshOption]]:
+    """``{option name: (mesh type, option)}`` of every reader."""
+    from . import _DECLARATIONS, _KNOWN_READERS
+    return {opt.name: (name, opt) for name in dict.fromkeys([*_KNOWN_READERS, *_DECLARATIONS])
+            for opt in declaration(name).mesh_options}
+
+
+def velocity_layout(mesh_cfg) -> Optional[str]:
+    """``"side"`` when the run of ``mesh_cfg`` (a ``MeshConfig``) has its
+    velocities on the cell sides, else None."""
+    return declaration(mesh_cfg.type).velocity_layout(getattr(mesh_cfg, "options", {}))
+
+
+def resolve_mesh_options(mesh_type: str, options: Mapping[str, Any]) -> Dict[str, Any]:
+    """The options of the reader ``mesh_type``, defaults filled in.
+
+    An option of another reader is dropped at its default.
+
+    Raises
+    ------
+    ValueError
+        An invalid value; another reader's option off its default; a name no
+        reader declares.
+    """
+    own = {opt.name: opt for opt in declaration(mesh_type).mesh_options}
+    known = declared_options()
+    resolved = {name: opt.default for name, opt in own.items()}
+    for name, value in options.items():
+        if name not in known:
+            raise ValueError(f"mesh.options: {name!r} is an option of no reader; valid: "
+                             + ", ".join(known))
+        owner, opt = (mesh_type, own[name]) if name in own else known[name]
+        if opt.valid and value not in opt.valid:
+            raise ValueError(f"mesh.{name} must be {' or '.join(map(repr, opt.valid))}, "
+                             f"got {value!r}")
+        if name in own:
+            resolved[name] = value
+        elif value != opt.default:
+            raise ValueError(f"mesh.{name} applies to mesh.type {owner!r} only")
+    return resolved
+
+
+def split_mesh_section(raw: Mapping[str, Any], fields: Collection[str]) -> Dict[str, Any]:
+    """The keys of a file's ``mesh:`` section that are an option of some reader
+    and none of the ``fields`` every model has."""
+    known = declared_options()
+    return {k: v for k, v in raw.items() if k in known and k not in fields}
+
+
+def record_mesh_section(mesh_cfg) -> Dict[str, Any]:
+    """The ``mesh`` section of a record: the fields of ``mesh_cfg`` (a
+    ``MeshConfig``), the options of its reader beside them, and the options
+    every record holds."""
+    section = dataclasses.asdict(mesh_cfg)
+    own = section.pop("options")
+    section.update({name: opt.default for name, (_, opt) in declared_options().items()
+                    if opt.in_every_record})
+    return {**section, **own}

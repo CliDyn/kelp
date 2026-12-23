@@ -294,7 +294,7 @@ misses it is refused before any output and by `kelp info` (exit 1) with the
 same message.
 
 With `numerics.temporal_interp: false` (discrete mode), pure-ice runs replace
-the core whole-axis check (`tracking._check_discrete_dt`) with a **cumulative
+the core whole-axis check (`readers._check_discrete_dt`) with a **cumulative
 grid check over the traversed records only**
 (`engine/primary_ice.py:check_discrete_clock`): for every boundary
 `g = 0 … n_steps` whose record `k = start_idx + g · time_dir` exists on the
@@ -686,7 +686,7 @@ pixel set as the ocean mesh), with:
 - `mesh.rotation` supported (stream vectors are rotated into the tracking frame
   at load, and booked switch positions are un-rotated back to geographic).
 
-Sigma coordinates (`fesomc`), NEMO C-grid, `fesom14`, HEALPix `pixel` geometry,
+Sigma coordinates (`fesomc`), NEMO C-grid, `mitgcm`, `fesom14`, HEALPix `pixel` geometry,
 `mode.uv_vertical: linear`, and `cf_latlon` ice streams are refused before any
 output and in `kelp info`.
 

@@ -30,7 +30,8 @@ def generate_grid(mesh: Mesh, nx: int = 5, ny: int = 5,
     Returns
     -------
     ParticleState
-        Only particles that lie inside a mesh element.
+        Only particles that lie inside a mesh element (with ``mesh.sides``: a
+        wet one).
     """
     lon_min, lon_max = mesh.nodes_lon.min(), mesh.nodes_lon.max()
     lat_min, lat_max = mesh.nodes_lat.min(), mesh.nodes_lat.max()
@@ -70,7 +71,8 @@ def generate_around_point(mesh: Mesh, lon0: float, lat0: float,
     Returns
     -------
     ParticleState
-        Only particles that lie inside a mesh element.
+        Only particles that lie inside a mesh element (with ``mesh.sides``: a
+        wet one).
 
     Notes
     -----
@@ -99,7 +101,8 @@ def generate_around_point(mesh: Mesh, lon0: float, lat0: float,
 
 def _filter_to_mesh(mesh: Mesh, lons: np.ndarray,
                     lats: np.ndarray) -> ParticleState:
-    """Keep only particles that are inside a mesh element.
+    """Keep only particles that are inside a mesh element, on a mesh with
+    ``mesh.sides`` inside a wet one.
 
     Parameters
     ----------
@@ -119,11 +122,15 @@ def _filter_to_mesh(mesh: Mesh, lons: np.ndarray,
         build_search(mesh)
 
     nn = find_nearest_nodes(mesh, lons, lats)
-    _, in_domain = find_containing_elements(mesh, lons, lats, nn)
+    elem, in_domain = find_containing_elements(mesh, lons, lats, nn)
     mask = in_domain.astype(bool)
-
     if not mask.any():
         raise ValueError("No candidate particles fall inside the mesh domain.")
+    if mesh.sides is not None:
+        mask &= mesh.sides.cell_levels[np.where(mask, elem, 0)] > 0
+        if not mask.any():
+            raise ValueError("No candidate particles fall into the water: all of them "
+                             "lie in dry cells of the mesh.")
 
     return make_state(lons[mask], lats[mask])
 

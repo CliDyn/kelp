@@ -73,7 +73,7 @@ def test_appconfig_fields():
 
 
 def test_examples_are_there():
-    assert len(EXAMPLES) == 9
+    assert len(EXAMPLES) == 10
     assert [p.name for p in MODULE_EXAMPLES] == [
         "config_bgc_traits.yaml", "config_biofouling.yaml", "config_dvm_field_light.yaml",
         "config_oil_3d.yaml",

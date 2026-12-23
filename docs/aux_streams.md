@@ -570,18 +570,20 @@ of the run counts the particles stopped (`surface_drift.md` §4.1).
 - **No forcing cycling:** `time.on_exhausted: cycle` is refused when any
   auxiliary stream is configured.
 - **Scope with `velocity_add` kernels:** supported on `fesom2` and `healpix`
-  (`dual`) meshes, 2-D or 3-D z-level with `mode.uv_vertical: layer`,
-  integrators `euler`/`rk2`/`rk4`, `temporal_reconstruction: linear`, and
-  diffusion off or `split`/`split_rk` (not `combined`, not `rk45`, not
-  `pchip`, not `uv_vertical: linear`, not NEMO or FESOM-C, and not combined
-  with a masked primary sea-ice velocity). In runs with a `velocity_add`
-  kernel, every in-run statistics consumer of the primary horizontal velocity
-  (`u`, `v`, `u_eddy`, `v_eddy`, `delta_u`/`delta_v`, `change_u`/`change_v`,
-  `statistics.references`, `age_moments` `velocity`/`davis`, `log_properties`
-  or `along_path.extrema` naming `u`/`v`, and `FlowSampler`/`sample_velocity`)
-  is refused before any output because the statistics sampler reads the primary
-  velocity rather than the modified particle velocity; `w` keeps its normal
-  rules.
+  (`dual`) meshes in 2-D or 3-D z-level with `mode.uv_vertical: layer`, and on
+  side-velocity C-grid meshes (`mesh.nemo_grid: cgrid` or `mesh.type: mitgcm`, `nemo.md` §5b) in 2-D
+  only (with diffusion off or `uniform` horizontal diffusion), with integrators
+  `euler`/`rk2`/`rk4`, `temporal_reconstruction: linear`, and diffusion off or
+  `split`/`split_rk` (not `combined`, not `rk45`, not `pchip`, not
+  `uv_vertical: linear`, not 3-D C-grid, not NEMO T-point, not FESOM-C or
+  FESOM 1.4, and not combined with a masked primary sea-ice velocity). In runs
+  with a `velocity_add` kernel, every in-run statistics consumer of the primary
+  horizontal velocity (`u`, `v`, `u_eddy`, `v_eddy`, `delta_u`/`delta_v`,
+  `change_u`/`change_v`, `statistics.references`, `age_moments`
+  `velocity`/`davis`, `log_properties` or `along_path.extrema` naming `u`/`v`,
+  and `FlowSampler`/`sample_velocity`) is refused before any output because the
+  statistics sampler reads the primary velocity rather than the modified
+  particle velocity; `w` keeps its normal rules.
 
 ---
 

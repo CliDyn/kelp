@@ -12,6 +12,7 @@ import pytest
 
 from kelp.core.config import MeshConfig, ModeConfig
 from kelp.readers import get_reader
+from tests.test_nemo_cgrid import _ji
 
 # absolute: a relative value would break the symlinks made in tmp_path
 _d = os.path.abspath(os.environ["KELP_TEST_NEMO_DATA"]) if os.environ.get("KELP_TEST_NEMO_DATA") else None
@@ -21,7 +22,7 @@ pytestmark = pytest.mark.skipif(not _d, reason="KELP_TEST_NEMO_DATA not set")
 def _read(mesh_file, grid_t, var_u, var_v):
     mode = ModeConfig(Fdrift3D=True, var_u=var_u, var_v=var_v)
     rd = get_reader("nemo")
-    mesh = rd.load_mesh(MeshConfig(type="nemo", meshpath=str(mesh_file), nemo_grid="cgrid"))
+    mesh = rd.load_mesh(MeshConfig(type="nemo", meshpath=str(mesh_file), options={"nemo_grid": "cgrid"}))
     ds = rd.open_dataset(str(grid_t), mode_cfg=mode)
     rd.prepare(mesh, ds)
     return mesh, ds, rd.read_velocities(ds, 0, mesh, mode_cfg=mode)
@@ -31,14 +32,15 @@ def test_orca05_partial_cell_w_equals_model_w():
     d = Path(_d)
     mesh, ds, vel = _read(d / "orca05_equatorial_mesh.nc", d / "orca05_equatorial_grid_T.nc",
                           "vozocrtx", "vomecrty")
-    ny, nx = mesh._structured_shape
     import xarray as xr
     with xr.open_dataset(d / "orca05_equatorial_grid_W.nc") as dw:        # the model's W
         wn = next(n for n in ("vovecrtz", "wo", "w") if n in dw.variables)
         wf = -np.nan_to_num(dw[wn].isel({dw[wn].dims[0]: 0}).values.astype(float))   # positive down
     K = wf.shape[0]
-    w = vel.w.reshape(K + 1, ny, nx)[:-1].astype(float)
-    wet = np.arange(K)[:, None, None] < mesh._nemo_cgrid_nlev_raster
+    nw = mesh.sides.n_wet
+    w = vel.w[:-1, :nw].astype(float)
+    wf = wf.reshape(K, -1)[:, mesh.reader_data.cells[:nw]]
+    wet = np.arange(K)[:, None] < mesh.sides.cell_levels[:nw]
     err = np.abs(w - wf)[wet].max()
     assert np.abs(wf).max() > 1e-5 and err < 5e-6 * np.abs(wf).max()
 
@@ -68,7 +70,7 @@ def _sib(*parts):
 
 def _mesh(mesh_file, rotation=None):
     return get_reader("nemo").load_mesh(MeshConfig(
-        type="nemo", meshpath=str(mesh_file), nemo_grid="cgrid", rotation=rotation))
+        type="nemo", meshpath=str(mesh_file), options={"nemo_grid": "cgrid"}, rotation=rotation))
 
 
 def _link_eorca025(tmp_path, region):
@@ -85,16 +87,12 @@ def _flux_balance_and_special_edges(mesh, ds, mode):
     number of edges that join non-neighbouring raster cells (seam / fold)."""
     from kelp.core.mesh import build_elem_neighbors
     vel = get_reader("nemo").read_velocities(ds, 0, mesh, mode_cfg=mode)
-    nx = mesh._structured_shape[1]
-    nw = int((mesh._nemo_cgrid_nlev > 0).sum())
-    ji = mesh._nemo_cgrid_elem_ji[:nw]
+    sd, nw = mesh.sides, mesh.sides.n_wet
+    j, i = _ji(mesh)[:nw].T
     nb = build_elem_neighbors(mesh)[:nw]
-    j, i = ji[:, 0], ji[:, 1]
-    fi = np.stack([(j - 1) * nx + i, j * nx + i, j * nx + i, j * nx + i - 1], 1)
-    uf, vf = vel.u.astype(float), vel.v.astype(float)
-    e2u, e1v = mesh._nemo_cgrid_e2u, mesh._nemo_cgrid_e1v
-    out = np.stack([-vf[fi[:, 0]] * e1v[fi[:, 0]], uf[fi[:, 1]] * e2u[fi[:, 1]],
-                    vf[fi[:, 2]] * e1v[fi[:, 2]], -uf[fi[:, 3]] * e2u[fi[:, 3]]], 1)
+    cs = sd.cell_sides[:nw]
+    flux = sd.cell_side_sign[:nw] * vel.u[cs].astype(float) * sd.side_width[cs]     # W, E, S, N
+    out = np.stack([-flux[:, 2], flux[:, 1], flux[:, 3], -flux[:, 0]], 1)
     e, k = np.nonzero((nb >= 0) & (nb < nw))
     n = nb[e, k]
     k2 = np.array([int(np.flatnonzero(nb[b] == a)[0]) for a, b in zip(e, n)])
@@ -105,11 +103,11 @@ def _flux_balance_and_special_edges(mesh, ds, mode):
 def test_orca05_full_mesh_counts():
     from kelp.core.mesh import build_elem_neighbors
     mesh = _mesh(_sib("nemo_orca05", "mesh_mask.nc"), "fesom2")
-    nw = int((mesh._nemo_cgrid_nlev > 0).sum())               # the wet cells (the ring follows them)
-    assert (np.unique(mesh._nemo_cgrid_corners[:nw]).size, nw) == (229958, 224514)
+    nw = mesh.sides.n_wet                                     # the wet cells (the ring follows them)
+    assert (np.unique(mesh.elem_nodes[:nw]).size, nw) == (229958, 224514)
     nb = build_elem_neighbors(mesh)[:nw]
     assert int(((nb >= 0) & (nb < nw)).sum()) // 2 == 443446
-    lay = mesh._nemo_cgrid_layout
+    lay = mesh.reader_data.layout
     assert (lay.fold, lay.halo_cols, lay.halo_row, lay.periodic) == ("F", True, True, True)
 
 
@@ -122,7 +120,7 @@ def test_orca05_arctic_fold_flux_balance_and_particles_stay_alive(tmp_path):
     d = Path(_d)
     mode = ModeConfig(Fdrift2D=True, Fdrift3D=False, var_u="vozocrtx", var_v="vomecrty")
     mesh = _mesh(d / "orca05_arctic_mesh.nc", "fesom2")
-    lay = mesh._nemo_cgrid_layout
+    lay = mesh.reader_data.layout
     assert (lay.fold, lay.halo_cols, lay.halo_row) == ("F", True, True) and lay.shape == (71, 722)
     ds = get_reader("nemo").open_dataset(str(d / "orca05_arctic_grid_T.nc"), mode_cfg=mode)
     err, n_special = _flux_balance_and_special_edges(mesh, ds, mode)
@@ -137,8 +135,8 @@ def test_orca05_arctic_fold_flux_balance_and_particles_stay_alive(tmp_path):
     sf.write_text("".join(f"{a:.9f} {b:.9f}\n" for a, b in seeds))
     out = tmp_path / "t.nc"
     cfg = AppConfig(
-        mode=mode, numerics=NumericsConfig(dt=3600.0, integrator="rk4", output_freq=24, uv_interp="nemo_cgrid"),
-        mesh=MeshConfig(type="nemo", meshpath=str(d / "orca05_arctic_mesh.nc"), nemo_grid="cgrid",
+        mode=mode, numerics=NumericsConfig(dt=3600.0, integrator="rk4", output_freq=24, uv_interp="side"),
+        mesh=MeshConfig(type="nemo", meshpath=str(d / "orca05_arctic_mesh.nc"), options={"nemo_grid": "cgrid"},
                         rotation="fesom2"),
         data=DataConfig(ncinput=str(d / "orca05_arctic_grid_T.nc"), inicloud=str(sf),
                         output_path=str(out), time_averaging="instant"),
@@ -151,9 +149,9 @@ def test_orca05_arctic_fold_flux_balance_and_particles_stay_alive(tmp_path):
 def test_eorca025_arctic_tpivot_halo_free(tmp_path):
     mf, gt = _link_eorca025(tmp_path, "arctic")
     mesh = _mesh(mf, "fesom2")
-    lay = mesh._nemo_cgrid_layout
+    lay = mesh.reader_data.layout
     assert (lay.fold, lay.halo_cols, lay.halo_row, lay.periodic) == ("T", False, False, True)
-    assert lay.raw_shape == (70, 1440) and lay.shape == (71, 1442) and mesh._structured_shape == (71, 1442)
+    assert lay.raw_shape == (70, 1440) and lay.shape == (71, 1442)
     mode = ModeConfig(Fdrift2D=True, Fdrift3D=False, var_u="uo", var_v="vo")
     ds = get_reader("nemo").open_dataset(str(gt), mode_cfg=mode)
     err, n_special = _flux_balance_and_special_edges(mesh, ds, mode)
@@ -163,14 +161,14 @@ def test_eorca025_arctic_tpivot_halo_free(tmp_path):
 def test_eorca025_southern_band_is_halo_free_periodic(tmp_path, capsys):
     mf, _gt = _link_eorca025(tmp_path, "southern")   # stale NFold flag on a crop below the fold
     mesh = _mesh(mf, "fesom2")
-    lay = mesh._nemo_cgrid_layout
+    lay = mesh.reader_data.layout
     assert (lay.fold, lay.halo_cols, lay.periodic, lay.shape) == (None, False, True, (28, 1442))
     assert "north fold the raster does not show" in capsys.readouterr().out
 
 
 def test_orca05_equatorial_box_has_open_edges(capsys):
     mesh = _mesh(Path(_d) / "orca05_equatorial_mesh.nc")      # stale Iperio / NFold flags
-    lay = mesh._nemo_cgrid_layout
+    lay = mesh.reader_data.layout
     assert (lay.fold, lay.periodic) == (None, False)
     assert "E-W periodicity the raster does not show" in capsys.readouterr().out
     assert "N, E, W" in lay.label()
@@ -202,7 +200,7 @@ def test_eorca025_domain_cfg_without_tmask_gives_the_same_mesh(tmp_path):
         ds.drop_vars("tmask").to_netcdf(tmp_path / "domain_cfg.nc")
     a, b = _mesh(src), _mesh(tmp_path / "domain_cfg.nc")
     assert (a.n_nodes, a.n_elements) == (b.n_nodes, b.n_elements)
-    assert (a._nemo_cgrid_nlev_raster == b._nemo_cgrid_nlev_raster).all()
+    assert (a.sides.cell_levels == b.sides.cell_levels).all()
 
 
 def test_eorca025_files_split_in_time_join_along_time():
@@ -213,8 +211,7 @@ def test_eorca025_files_split_in_time_join_along_time():
     ds = rd.open_dataset(str(sp / "*_grid_T.nc"), mode_cfg=mode)
     one = rd.open_dataset(str(d / "eorca025_equatorial_split" / "eorca025_1m_19760301_19760331_grid_T.nc"), mode_cfg=mode)
     assert ds.sizes["time"] == 3 and (ds["time"].values[2:] == one["time"].values).all()
-    mesh = rd.load_mesh(MeshConfig(type="nemo", meshpath=str(d / "eorca025_equatorial_domain_cfg.nc"),
-                                   nemo_grid="cgrid"))
+    mesh = rd.load_mesh(MeshConfig(type="nemo", meshpath=str(d / "eorca025_equatorial_domain_cfg.nc"), options={"nemo_grid": "cgrid"}))
     for t in (0, 2):
         u = rd.read_velocities(ds, t, mesh, mode_cfg=mode).u
         assert np.isfinite(u).all() and np.abs(u).max() > 0

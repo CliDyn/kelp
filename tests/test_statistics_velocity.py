@@ -631,7 +631,7 @@ def test_nemo_cgrid_case_samples_the_level(tmp_path):
     cfg = AppConfig(
         mode=ModeConfig(Fdrift2D=False, Fdrift3D=True),
         numerics=NumericsConfig(dt=600.0, integrator="euler", temporal_interp=True),
-        mesh=MeshConfig(type="nemo", meshpath=mm, nemo_grid="cgrid"),
+        mesh=MeshConfig(type="nemo", meshpath=mm, options={"nemo_grid": "cgrid"}),
         data=DataConfig(ncinput=gt, inicloud=str(tmp_path / "seeds.dat"),
                         output_path=str(tmp_path / "out.nc"), time_averaging="instant"),
         time=TimeConfig(start_date="2020-01-01T00:00", n_steps=2))
@@ -763,7 +763,7 @@ def test_cgrid_options_the_run_refuses_are_refused(tmp_path):
         mode=ModeConfig(Fdrift2D=False, Fdrift3D=True),
         numerics=NumericsConfig(dt=600.0, integrator="rk2", temporal_interp=True,
                                 temporal_reconstruction="pchip"),
-        mesh=MeshConfig(type="nemo", meshpath=mm, nemo_grid="cgrid"),
+        mesh=MeshConfig(type="nemo", meshpath=mm, options={"nemo_grid": "cgrid"}),
         data=DataConfig(ncinput=gt, inicloud=str(tmp_path / "seeds.dat"),
                         output_path=str(tmp_path / "out.nc"), time_averaging="instant"),
         time=TimeConfig(start_date="2020-01-01T00:00", n_steps=1))
@@ -788,7 +788,7 @@ def test_nemo_3d_on_the_tpoint_path_is_refused_as_the_run_refuses_it(tmp_path):
         mode=ModeConfig(Fdrift2D=False, Fdrift3D=True),
         numerics=NumericsConfig(dt=600.0, integrator="euler", temporal_interp=True,
                                 uv_interp="barycentric"),
-        mesh=MeshConfig(type="nemo", meshpath=mm, nemo_grid="tpoint"),
+        mesh=MeshConfig(type="nemo", meshpath=mm, options={"nemo_grid": "tpoint"}),
         data=DataConfig(ncinput=gt, inicloud=str(tmp_path / "seeds.dat"),
                         output_path=str(tmp_path / "out.nc"), time_averaging="instant"),
         time=TimeConfig(start_date="2020-01-01T00:00", n_steps=1))

@@ -1,0 +1,39 @@
+# ==========================================================================
+# kelp example — MITgcm, exact C-grid path, 3-D (z-levels), docs/mitgcm.md
+# ==========================================================================
+# Needs one grid file (or Zarr store) with XG, YG, hFacC, hFacW, hFacS, dxG,
+# dyG, drF, and rA (or rAc), plus optional maskInC and RF/Zp1. W is computed
+# by the reader from continuity using thicknesses at rest; data.ncinput_w is
+# not used. Seeds: "lon lat depth_m" with depth positive down.
+
+mode:
+  Fdrift2D: false
+  Fdrift3D: true
+  time_dir: 1.0
+  sample_vars: [THETA, SALT]   # cell-centre scalars along the track (exact names in data.ncinput)
+
+numerics:
+  dt: 3600.0
+  integrator: rk4
+  output_freq: 24
+  temporal_interp: true        # blend between records; false = discrete (dt must equal the record step)
+
+mesh:
+  type: mitgcm                 # numerics.uv_interp: side is set automatically
+  meshpath: path/to/grid.nc    # may be the data file itself when it holds the grid variables
+  # rotation: fesom2           # set for grids with wet cells touching or spanning a pole
+
+data:
+  ncinput: path/to/UVEL_*.nc   # file, glob, or list (joined per variable along time; scalars live here too)
+  # ncinput_v: path/to/VVEL_*.nc  # set when V lives in files of its own
+  inicloud: particles_3d.dat
+  output_path: ./.tmp/mitgcm_tracks_3d.zarr
+  # MITgcm stamps diagnostics averages at the END of the averaging interval;
+  # set `instant` for state files and snapshots, or `time_stamp` + `time_window`
+  # for post-processed files stamped elsewhere.
+  time_averaging: mean
+
+time:
+  start_time_idx: 0
+  n_steps: 720
+  on_exhausted: stop

@@ -288,7 +288,7 @@ Under `growth: none` without `bgc_stream`, `npp_vars`, `npp_denom_vars`, `npp_de
 | Valid `T`/`S`, and `algae`, `npp`, or `npp_denom` non-finite | `A_A = 0` and `mu_A = 0`: biofilm decays by grazing and respiration only; `bf_w` is computed from the decayed biofilm | `bf_invalid_bgc_steps` |
 | `algae < 0` or `npp < 0` (finite) | Clipped to `0` (`c = max(algae, 0)`, `mu_A >= 0`) | None |
 
-Near the bed no sample is lost: below the mid-depth of a node's last wet layer the value of that layer holds, whatever the store has below the bed (`docs/field_sampling.md` §2, "The scalars a module reads") — for temperature and salinity as for `algae`, `npp` and `npp_denom`, from the run's own output or from `bgc_stream`. A wet layer without data stays missing and is counted.
+Near the bed no sample is lost: below the mid-depth of a node's last wet layer the value of that layer holds, whatever the store has below the bed (`docs/field_sampling.md` §2, "The scalars a module reads") — for temperature and salinity as for `algae`, `npp` and `npp_denom`, from the run's own output or from `bgc_stream` (on a side-velocity C-grid mesh, the containing cell's lowest wet layer holds at the bed, `docs/nemo.md` §5b). A wet layer without data stays missing and is counted.
 
 ### 7.2 Output variables and where to read counts
 
@@ -308,9 +308,9 @@ Total per-particle state is `44` bytes (all carried in restarts; the module make
 
 ## 8. Supported setups, module combinations, and backward runs
 
-- **3-D z-level only:** requires `mode.Fdrift3D: true` on `fesom2`, `fesom14`, or `healpix` (`mesh.healpix_geometry: dual`) with `euler`, `rk2`, or `rk4` and `numerics.temporal_reconstruction: linear`.
-  - Refused in 2-D, on FESOM-C sigma meshes, (capability rows `biofouling_2d` and `fesomc_sigma`; the `update_state` kernel reads `layer_dz`, which requires a 3-D z-level run), and on HEALPix `pixel` geometry: it is 2-D only, so a 2-D run is refused for that reason, and a 3-D configuration asking for it is refused because a once-per-step sample of the run's own output, or a `healpix` stream, needs the dual geometry.
-  - Refused with `numerics.integrator: rk45` (row `rk45`), `mesh.nemo_grid: cgrid` in 3-D (row `nemo_cgrid_3d`), and `numerics.temporal_reconstruction: pchip` (because primary passive `temp`/`salt` sampling is not defined with PCHIP).
+- **3-D z-level only:** requires `mode.Fdrift3D: true` on `fesom2`, `fesom14`, `healpix` (`mesh.healpix_geometry: dual`), or a side-velocity C-grid mesh (`mesh.nemo_grid: cgrid` or `mesh.type: mitgcm`, capability row `side_3d_biofouling`, `docs/nemo.md` §5b) with `euler`, `rk2`, or `rk4` and `numerics.temporal_reconstruction: linear`.
+  - Refused in 2-D, on FESOM-C sigma meshes (capability rows `biofouling_2d` and `fesomc_sigma`; the `update_state` kernel reads `layer_dz`, which requires a 3-D z-level run), and on HEALPix `pixel` geometry: it is 2-D only, so a 2-D run is refused for that reason, and a 3-D configuration asking for it is refused because a once-per-step sample of the run's own output, or a `healpix` stream, needs the dual geometry.
+  - Refused with `numerics.integrator: rk45` (row `rk45`) and `numerics.temporal_reconstruction: pchip` (because primary passive `temp`/`salt` sampling is not defined with PCHIP).
   - `time.on_exhausted: cycle` is allowed when BGC fields come from the primary dataset (with the seam checked by cadence preflight) and refused when `bgc_stream` is used (auxiliary streams never cycle).
 - **Incompatible modules:**
   - Refused with **`modules.oil`** (rule `oil_biofouling`, regardless of `oil.vertical`): an oil particle starts at the surface as a slick rather than a plastic sphere in the water column.

@@ -873,7 +873,13 @@ def sample_primary(fields, payload, mesh, state, *, sample_interp: str, Dmin: fl
     never enters (``hold_bed``, :func:`kelp.numerics.sampling._bed_columns`).
     A missing value in a wet layer stays missing.
 
-    **In space** the run's scalar sampler
+    **With velocities on the cell sides** (``mesh.sides``) a sample is the value
+    of the containing cell and layer, without interpolation
+    (:func:`kelp.numerics.side_velocity.sample_side_cells`, one containment
+    search for all variables and both snapshots); the lowest wet layer holds at
+    and below the cell's floor, and a dry cell gives no value.
+
+    **In space** elsewhere the run's scalar sampler
     (:func:`kelp.numerics.sampling.sample_scalars_bracketed_compact`, one call
     for all distinct variables) at the positions of ``state``, for the
     statuses with a live position (``ALIVE``, ``SURFACED``, ``SETTLED``,
@@ -892,7 +898,7 @@ def sample_primary(fields, payload, mesh, state, *, sample_interp: str, Dmin: fl
     state : ParticleState
         The step-start state.
     sample_interp : str
-        ``numerics.sample_interp``.
+        ``numerics.sample_interp`` (not read with ``mesh.sides``).
     Dmin : float
         ``numerics.Dmin``.
     three_d : bool
@@ -915,6 +921,7 @@ def sample_primary(fields, payload, mesh, state, *, sample_interp: str, Dmin: fl
     from kelp.core.mesh import find_nearest_nodes
     from kelp.core.particles import ParticleStatus as S
     from kelp.numerics.sampling import sample_scalars_bracketed_compact
+    from kelp.numerics.side_velocity import sample_side_cells
 
     names = list(dict.fromkeys(f.source_var for f in fields))
     if not names:
@@ -943,10 +950,19 @@ def sample_primary(fields, payload, mesh, state, *, sample_interp: str, Dmin: fl
         miss = rows[nearest[rows] < 0]
         nearest = nearest.copy()
         nearest[miss] = find_nearest_nodes(mesh, state.lon[miss], state.lat[miss])
-    values = sample_scalars_bracketed_compact(
-        scalars(snap_a), None if snap_b is None else scalars(snap_b), alpha, mesh, state.lon,
-        state.lat, rows, state.z if three_d else None, nearest=nearest, eta_a=snap_a.eta,
-        eta_b=None if snap_b is None else snap_b.eta, method=sample_interp, Dmin=float(Dmin),
-        alpha_snap=0.0, hold_bed=True)
+    if mesh.sides is not None:
+        both = scalars(snap_a) + ([] if snap_b is None else scalars(snap_b))
+        values = sample_side_cells(both, mesh, state.lon[rows], state.lat[rows],
+                                   state.z[rows] if three_d else None, nearest=nearest[rows],
+                                   hold_bed=True)
+        if snap_b is not None:
+            k = len(names)
+            values = [(1.0 - alpha) * xa + alpha * xb for xa, xb in zip(values[:k], values[k:])]
+    else:
+        values = sample_scalars_bracketed_compact(
+            scalars(snap_a), None if snap_b is None else scalars(snap_b), alpha, mesh, state.lon,
+            state.lat, rows, state.z if three_d else None, nearest=nearest, eta_a=snap_a.eta,
+            eta_b=None if snap_b is None else snap_b.eta, method=sample_interp, Dmin=float(Dmin),
+            alpha_snap=0.0, hold_bed=True)
     got = {name: _to_slots(v, rows, n) for name, v in zip(names, values)}
     return {("primary", int(f.module_id), f.role): got[f.source_var] for f in fields}

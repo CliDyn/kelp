@@ -395,21 +395,19 @@ _PATHS += [("rk45", "2d-leastsq-fused", False), ("rk45", "2d-leastsq-unfused", F
 
 
 def _nemo_case():
-    from kelp.core.io import VelocityField
     from kelp.readers.nemo._mesh import build_nemo_cgrid_mesh
-    from tests.test_nemo_cgrid import D, _faces, _grid, _nearest, _widths
+    from tests.test_nemo_cgrid import D, _faces, _field, _grid, _nearest, _widths
     ny = nx = 8
     (flon, flat), _ = _grid(ny, nx)
     tmask = np.ones((ny, nx))
     u, v = _faces(flon, flat, tmask, vx=0.4, vy=0.2)
     e2u, e1v = _widths(flon, flat)
     mesh = build_nemo_cgrid_mesh(flon, flat, tmask, e2u=e2u, e1v=e1v)
-    vel = VelocityField(u=u.ravel(), v=v.ravel(), eta=np.zeros(mesh.n_nodes),
-                        uv_layout="nemo_cgrid")
+    vel = _field(mesh, u, v)
     pts = [(3.3 * D, 3.4 * D), (4.6 * D, 2.7 * D), (2.2 * D, 5.1 * D)]
     st = _props_state([p[0] for p in pts], [p[1] for p in pts],
                       nearest_node=[_nearest(mesh, *p) for p in pts])
-    return st, vel, mesh, 600.0, {"uv_interp": "nemo_cgrid"}
+    return st, vel, mesh, 600.0, {"uv_interp": "side"}
 
 
 def _case(path):

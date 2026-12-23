@@ -603,6 +603,9 @@ class ColumnStep:
             z_bot = self._sigma_bed(state_pre, state, alive | settled, vel=vel, vel_next=vel_next,
                                     dt_to_next=dt_to_next, recon=recon, step_len=step_len,
                                     sigma_eta_start=sigma_eta_start, sigma_eta_end=sigma_eta_end)
+        elif self._mesh.sides is not None:
+            from ..numerics.side_velocity import module_bed
+            z_bot = module_bed(self._mesh, state.lon, state.lat, nn, alive, self._z_top)
         else:
             # the bed of each alive particle's column (the nearest node of the
             # post-step state); the driver reads no other entry
@@ -837,6 +840,9 @@ class PostStep:
                              sigma_eta_end=sigma_eta_end)
             return np.ascontiguousarray(np.maximum(bed, self._z_top), dtype=np.float64)
         nn = np.asarray(state.nearest_node)
+        if self._mesh.sides is not None:
+            from ..numerics.side_velocity import module_bed
+            return module_bed(self._mesh, state.lon, state.lat, nn, mask, self._z_top)
         z_bot = np.full(state.n_particles, self._z_top, dtype=np.float64)
         z_bot[mask] = np.maximum(self._depth[nn[mask]], self._z_top)
         return z_bot
@@ -1068,7 +1074,9 @@ class UpdateStep:
     def _layer_arrays(self, state: ParticleState) -> Dict[str, np.ndarray]:
         """``layer`` and ``layer_dz`` of every particle at the step start: the layer of the
         run's 3-D step (``numerics.integrators._compute_layers`` with the step-start
-        nearest node) and the full thickness of that layer of the level table.
+        nearest node) and the full thickness of that layer of the level table; with
+        velocities on the cell sides the layer of the containing cell and its thickness
+        there (:func:`kelp.numerics.side_velocity.module_layer`).
 
         A particle that has not moved yet (released at this step, or seeded
         without an anchor) carries no nearest node (-1): its node is found
@@ -1081,6 +1089,10 @@ class UpdateStep:
         if unset.any():
             from ..core.mesh import find_nearest_nodes
             nn[unset] = find_nearest_nodes(self._mesh, state.lon[unset], state.lat[unset])
+        if self._mesh.sides is not None:
+            from ..numerics.side_velocity import module_layer
+            layer, dz = module_layer(self._mesh, state.lon, state.lat, state.z, nn, mask)
+            return {"layer": layer, "layer_dz": dz}
         layer = _compute_layers(self._mesh, None, np.ascontiguousarray(state.z, np.float64),
                                 nn, mask)
         z_levels = np.asarray(_get_z_levels(self._mesh), dtype=np.float64)

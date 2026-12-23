@@ -1396,9 +1396,6 @@ def _check_primary_passive_facts(fields: Sequence[PrimaryField], facts: RunFacts
     if facts.pchip:
         raise ValueError(f"{head} defined with temporal_reconstruction: pchip in this version; "
                          "valid: linear")
-    if facts.mesh == "nemo_cgrid":
-        raise ValueError(f"{head} available on the NEMO C-grid path in this version; valid: the "
-                         "module's settings that read no field, or another mesh type")
     if facts.mesh == "healpix" and facts.healpix_geometry == "pixel":
         raise ValueError(f"{head} available on the HEALPix pixel geometry in this version; valid: "
                          "mesh.healpix_geometry: dual, or the module's settings that read no field")
@@ -1623,8 +1620,9 @@ def _check_stream_use(fields: List[StreamField], facts: RunFacts) -> None:
             raise ValueError(f"data.aux_streams.{stream} is read by no module; remove it")
 
 
-#: the meshes a run with velocity terms runs on (the generic RK driver's twins)
-_VELOCITY_TERM_MESHES: Tuple[str, ...] = ("fesom2", "healpix")
+#: the meshes a run with velocity terms runs on (the generic RK driver's twins; "side", the
+#: velocities on the cell sides, in 2-D only: its unfused path)
+_VELOCITY_TERM_MESHES: Tuple[str, ...] = ("fesom2", "healpix", "side")
 
 
 class _VelocityScope:
@@ -1645,7 +1643,8 @@ def _check_velocity_terms(resolved, facts: RunFacts) -> None:
     """The run facts a run with velocity terms runs with (``resolved.velocity_writers``,
     the modules with a kernel of :data:`VELOCITY_WRITER_HOOKS`; nothing to check without
     one); refuses (ValueError, naming the first writer) the first that does not hold, in
-    this order: a mesh other than FESOM2 or HEALPix, the HEALPix pixel geometry, the
+    this order: a mesh other than FESOM2, HEALPix or (2-D only) velocities on the cell
+    sides, the HEALPix pixel geometry, the
     adaptive RK45 step, the PCHIP reconstruction in time, depth-linear u/v, the combined
     diffusion composition, and a writer that also holds the masked primary field
     (``resolved.primary_mask``; a masked primary field in another module is the pair rule
@@ -1658,9 +1657,12 @@ def _check_velocity_terms(resolved, facts: RunFacts) -> None:
     if not writers:
         return
     m = writers[0]
-    if facts.mesh not in _VELOCITY_TERM_MESHES:
-        raise ValueError(f"modules.{m}: velocity terms run on FESOM2 and HEALPix meshes in this "
-                         f"version (mesh {facts.mesh}); valid: mesh.type fesom2 or healpix")
+    if (facts.mesh not in _VELOCITY_TERM_MESHES
+            or (facts.mesh == "side" and facts.vertical != "2d")):
+        raise ValueError(f"modules.{m}: velocity terms run on FESOM2 and HEALPix meshes and, in "
+                         "2-D, with velocities on the cell sides in this version (mesh "
+                         f"{facts.mesh}, vertical {facts.vertical}); valid: mesh.type fesom2 or "
+                         "healpix, or a 2-D run with velocities on the cell sides")
     if facts.mesh == "healpix" and facts.healpix_geometry != "dual":
         raise ValueError(f"modules.{m}: velocity terms on a HEALPix mesh need the dual geometry "
                          f"(mesh.healpix_geometry {facts.healpix_geometry}); valid: "

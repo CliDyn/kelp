@@ -129,7 +129,12 @@ condition: a particle whose advected position is contained by no element has lef
 so the particle does not record a spurious move across the boundary. A failed interpolation removes a particle
 in the same way, and so does a diffusive kick that ends outside the mesh (\cref{sec:diff-composition}).
 Because the test is geometric, an open boundary and a coastline are indistinguishable to it; both produce an
-\code{OUTSIDE} result unless the beaching model says otherwise. The surface and the sea floor, by contrast,
+\code{OUTSIDE} result unless the beaching model says otherwise. On a side-velocity mesh (\cref{sec:mesh-sides}),
+no ocean current crosses a closed coastal side, so \code{OUTSIDE} marks an open boundary of a regional crop
+except in runs with physics modules: there, a particle whose step (drift and any diffusion kick) ends in a
+dry cell is set to \code{OUTSIDE} (\code{OUT\_OF\_BOUNDS}) at its step-start position, and a particle released
+on land ends at once (\cref{sec:mod-sides}). Without those modules, a
+diffusive kick may still place a particle in the first dry cell, where it stays \code{ALIVE} without a current. The surface and the sea floor, by contrast,
 are enforced in passive runs by \emph{clamping} after the advective step (\cref{sec:vert-clamp}): a particle
 that would cross either limit is held at it and continues to be advected. The vertical diffusive kick is an
 exception: it \emph{reflects} at the limits, because a clamp would pile particles up there
@@ -237,7 +242,8 @@ end state of its own (\cref{sec:stats-hook}). The statistics never change a stat
 \section{Delayed and pulsed release}\label{sec:life-release}
 
 Release positions are read from the seed file. Two library helpers can write one: a regular grid over the
-mesh extent, shrunk inward by a margin and filtered to points inside the mesh, and points scattered uniformly
+mesh extent, shrunk inward by a margin and filtered to points inside the mesh (and inside a wet cell on a
+side-velocity mesh), and points scattered uniformly
 in a circle of given radius around a centre, scaled by $\cos\latx$ so that the circle is round in metres.
 Both work in the mesh's own coordinates: on a rotated mesh the caller rotates the centre into the mesh
 frame and the kept points back to geographic before saving them as seeds.
@@ -247,11 +253,17 @@ refused before any output, because those particles would start at the surface; a
 column to choose its layer and accepts either sign. Before the first step one line of the log counts the seeds outside
 the mesh, below the bed, at the surface and under it, with a warning for the first two: a seed outside the mesh gets the
 status \code{OUTSIDE} and never moves, a seed below the bed starts at the bed. On a sigma mesh the count is made against
-the still-water depth, without a warning, since the sea surface may stand higher; on the NEMO C-grid it holds the seeds
-on land or below the floor of their cell, which never move. The last line of a run, realization or leg gives the number
+the still-water depth, without a warning, since the sea surface may stand higher; on a side-velocity mesh
+(such as the NEMO C-grid) it holds the seeds
+on land or below the floor of their cell, which never move unless a module moves them (\cref{sec:mod-sides}). The next line, printed by \code{kelp info} too, gives the
+first instant of the run, the last one its records allow and the number of steps; a run that uses up its records before
+the planned end says so (\code{Ended early}), with a warning when not even the first output record was reached.
+The last line of a run, realization or leg gives the number
 of particles in each status, with the reason where the run tracks it, and a warning follows the first step when it left
 no particle moving and none that resuspension or a module can bring back. Without the beaching model \code{OUTSIDE} also holds the particles that reached the coast, and the
-log says so. \codeanchor{\fn{check\_seeds} in \srcfile{seedcheck.py}; \fn{\_end\_lines} in \srcfile{tracking.py}.}
+log says so. On a side-velocity mesh with physics modules, the end of the run prints
+separately how many \code{OUTSIDE} particles were pushed onto land and how many started in a land cell
+(\cref{sec:mod-sides}). \codeanchor{\fn{check\_seeds} in \srcfile{seedcheck.py}; \fn{\_end\_on\_land} and \fn{\_end\_lines} in \srcfile{tracking.py}.}
 
 Particles need not all enter at the start of the run. A per-particle release offset (a fourth column of the
 seed file, in seconds from the start) and a pulse schedule that re-releases the whole seed set at a fixed

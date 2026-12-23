@@ -1,6 +1,7 @@
 """The exact C-grid quad mesh of a NEMO raster (``mesh.nemo_grid: cgrid``)."""
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import Optional
 
 import numpy as np
@@ -8,18 +9,45 @@ from scipy.spatial import cKDTree
 
 from ...core.mesh import (Mesh, build_node_to_elems, build_search,
                           find_nonconvex_quads, validate_quad_convexity)
+from ...core.side_grid import SideGrid, ZLevelSides, check_side_grid
+from .._sides import compact_sides, gather
 from ._layout import (SAME_POINT_CHORD, NemoCgridLayout, _unit_xyz, nemo_cgrid_canonical,
                       nemo_fold_pivot_cells)
 from ._vertical import _partial_level
+
+
+@dataclass(frozen=True)
+class NemoReaderData:
+    """What the reader keeps on ``mesh.reader_data`` of a C-grid mesh to read
+    a record: indices are flat, ``j*nx + i`` on the canonical raster."""
+    layout: NemoCgridLayout
+    u_faces: np.ndarray               #: the U points behind the sides ``0 .. len(u_faces) - 1``
+    v_faces: np.ndarray               #: the V points behind the sides after them
+    face_levels: np.ndarray           #: (S,) wet levels of each side (umask / vmask), 0 = land
+    cells: np.ndarray                 #: (E,) the T point of each element, wet ones first
+    zps_refusal: Optional[str] = None  #: why a 3-D run is refused, if it is
+
+
+def _side_points(j, i, layout):
+    """The points that store the speeds of the sides W, E, S, N of the cells
+    ``(j, i)``, numbered over the canonical raster (U points, then V points), and
+    the signs of the speeds along the cells' axes, both ``(n, 4)``."""
+    ny, nx = layout.shape
+    ids, signs = np.empty((j.size, 4), np.int64), np.empty((j.size, 4), np.int8)
+    for s, (kind, first, dj, di) in enumerate((("U", 0, 0, -1), ("U", 0, 0, 0),
+                                               ("V", ny * nx, -1, 0), ("V", ny * nx, 0, 0))):
+        fj, fi, signs[:, s] = nemo_cgrid_canonical(kind, j + dj, i + di, layout)
+        ids[:, s] = first + fj * nx + fi
+    return ids, signs
 
 
 def build_nemo_cgrid_mesh(glamf, gphif, tmask2d, *, depth2d=None, e2u=None, e1v=None,
                      layout: Optional[NemoCgridLayout] = None,
                      nlev2d=None, zw=None, area=None, e3b=None, e3u0=None, e3v0=None,
                      name: str = "nemo", partial_cells: str = "shrunk",
-                     r_earth: Optional[float] = None) -> Mesh:
+                     r_earth: Optional[float] = None, zps_refusal: Optional[str] = None) -> Mesh:
     """Build the exact-C-grid quad :class:`Mesh`: nodes = F-points, elements =
-    wet T-cells (the cell a ``numerics.uv_interp: nemo_cgrid`` particle lives in).
+    wet T-cells (the cell a ``numerics.uv_interp: side`` particle lives in).
 
     NEMO convention: ``T(j,i)`` is the cell centre, ``u(j,i)`` sits on its EAST
     face, ``v(j,i)`` on its NORTH face and ``F(j,i)`` at its NE corner.  The
@@ -31,9 +59,9 @@ def build_nemo_cgrid_mesh(glamf, gphif, tmask2d, *, depth2d=None, e2u=None, e1v=
     :class:`NemoCgridLayout` (E-W halo columns, north halo row, every copy filled
     from its canonical point, vectors with the fold sign).  Only the canonical
     cells are kept (a halo column or the mirrored half of the fold row is the
-    same cell as its canonical point), and the corners are the canonical F
-    points, so the seam and the fold become interior edges; every cell reads its
-    OWN faces, which the filled copies make equal to their partners'.
+    same cell as its canonical point); the corners are the canonical F points
+    and the sides the canonical U and V points (with the fold sign), so the seam
+    and the fold become interior edges whose side both cells share.
 
     Parameters
     ----------
@@ -63,21 +91,20 @@ def build_nemo_cgrid_mesh(glamf, gphif, tmask2d, *, depth2d=None, e2u=None, e1v=
         depth when ``depth2d`` is None).  ``e3u0`` / ``e3v0 (K, ny, nx)`` are
         the model's face thicknesses (default: the reference layer); only a
         face's bottom level differs from it (zps), so the mesh keeps one level
-        index and one thickness per face (``_nemo_cgrid_kbu/_e3u``, ``_kbv/_e3v``,
-        ``-1`` = no partial level).  ``mesh.sigma`` becomes ``zw`` and
-        ``_nemo_cgrid_nlev`` the wet levels (ring cells 0; every level at or below a
-        column's floor is zero-velocity land).
+        index and one thickness per side.  ``mesh.sigma`` becomes ``zw``; every
+        level at or below a column's floor is zero-velocity land.
+    partial_cells : {"shrunk", "porous"}
+        ``ZLevelSides.cell_metres``.
+    zps_refusal : str or None
+        The message a 3-D read raises (the file lacks the partial thicknesses).
 
     Returns
     -------
     Mesh
-        Quad mesh; stashes ``_structured_shape=(ny, nx)``, ``_nemo_cgrid=True``,
-        ``_nemo_cgrid_layout``, ``_nemo_cgrid_elem_ji (E, 2)`` (the T-cell ``(j, i)`` of
-        each element) and ``_nemo_cgrid_corners (E, 4)`` (node ids, SW/SE/NE/NW —
-        the interpolator reads this, not ``elem_nodes``).  ``elem_nodes`` is
-        the same quad (containment is winding-agnostic).  Also
-        ``_nemo_cgrid_nlev (E,) int32`` (the wet levels: 1 for a wet 2-D cell; the
-        wet elements come first, the ring cells (0) after them).
+        Quad mesh with ``elem_nodes`` in the order SW, SE, NE, NW,
+        ``mesh.sides`` (:class:`~kelp.core.side_grid.SideGrid`: side ``W, E`` =
+        the U points ``(j, i-1), (j, i)``, ``S, N`` = the V points ``(j-1, i),
+        (j, i)``) and ``mesh.reader_data`` (:class:`NemoReaderData`).
 
     Notes
     -----
@@ -159,13 +186,16 @@ def build_nemo_cgrid_mesh(glamf, gphif, tmask2d, *, depth2d=None, e2u=None, e1v=
 
     nodes_lon = np.ascontiguousarray(flat_lon[referenced])
     nodes_lat = np.ascontiguousarray(flat_lat[referenced])
+    if partial_cells not in ("shrunk", "porous"):
+        raise ValueError(f"partial_cells must be 'shrunk' or 'porous', got {partial_cells!r}")
     if zw is not None:
+        zw = np.asarray(zw, np.float64)
         nf = np.asarray(nlev2d, np.int32)
-        eb = (np.diff(np.asarray(zw, np.float64))[np.maximum(nf - 1, 0)] if e3b is None
+        eb = (np.diff(zw)[np.maximum(nf - 1, 0)] if e3b is None
               else np.asarray(e3b, np.float64))
         eb = np.where(nf > 0, eb, 0.0)
         if depth2d is None:
-            depth2d = np.where(nf > 0, np.asarray(zw, np.float64)[np.maximum(nf - 1, 0)] + eb, 0.0)
+            depth2d = np.where(nf > 0, zw[np.maximum(nf - 1, 0)] + eb, 0.0)
     depth = np.zeros(n_nodes, dtype=np.float64)
     if depth2d is not None:
         d = np.abs(np.asarray(depth2d, dtype=np.float64))
@@ -196,24 +226,20 @@ def build_nemo_cgrid_mesh(glamf, gphif, tmask2d, *, depth2d=None, e2u=None, e1v=
     kw = {} if r_earth is None else {"r_earth": r_earth}
     mesh = Mesh(
         name=name, nodes_lon=nodes_lon, nodes_lat=nodes_lat, depth=depth,
-        elem_nodes=corners.copy(),
+        elem_nodes=corners,
         elem_center_lon=np.ascontiguousarray(elem_center_lon),
         elem_center_lat=np.ascontiguousarray(elem_center_lat),
         node_to_elems=n2e, node_to_elems_count=n2e_count,
         sigma=np.array([], dtype=np.float64), vertical_coord="zlevel", **kw)
-    mesh._structured_shape = (ny, nx)
-    mesh._nemo_cgrid = True
-    mesh._nemo_cgrid_layout = layout
-    if partial_cells not in ("shrunk", "porous"):
-        raise ValueError(f"partial_cells must be 'shrunk' or 'porous', got {partial_cells!r}")
-    mesh._nemo_cgrid_partial = partial_cells
-    mesh._nemo_cgrid_elem_ji = np.stack([ej, ei], axis=1).astype(np.int64)
-    mesh._nemo_cgrid_corners = corners
-    nl = (np.ones(n_wet) if nlev2d is None
-          else np.asarray(nlev2d)[ej[:n_wet], ei[:n_wet]])
-    mesh._nemo_cgrid_nlev = np.r_[nl, np.zeros(n_ring)].astype(np.int32)
-    mesh._nemo_cgrid_nlev_raster = np.zeros((ny, nx), dtype=np.int32)
-    mesh._nemo_cgrid_nlev_raster[ej[:n_wet], ei[:n_wet]] = nl
+    cell_sides, cell_side_sign, used = compact_sides(
+        *_side_points(ej[:n_wet], ei[:n_wet], layout), n_ring)
+    n_u = int(np.searchsorted(used, ny * nx))
+    faces = used[:n_u], used[n_u:] - ny * nx
+
+    def on_sides(u_pt, v_pt):
+        """The values of a U and a V raster on the sides."""
+        return np.concatenate([gather(a.reshape(-1), f) for a, f in zip((u_pt, v_pt), faces)])
+
     # wet levels of the u / v faces (NEMO umask / vmask = tmask * tmask) from the
     # raw tmask -- the cells without an F-point quad (first row / column) are
     # still water for their faces; a raster edge is open (no outer cell)
@@ -221,42 +247,45 @@ def build_nemo_cgrid_mesh(glamf, gphif, tmask2d, *, depth2d=None, e2u=None, e1v=
     fu, fv = lev.copy(), lev.copy()
     fu[:, :-1] = np.minimum(lev[:, :-1], lev[:, 1:])
     fv[:-1] = np.minimum(lev[:-1], lev[1:])
-    mesh._nemo_cgrid_face_levels = {"U": fu, "V": fv}
-    mesh._nemo_cgrid_zw = np.empty(0) if zw is None else np.asarray(zw, np.float64)
-    mesh._nemo_cgrid_area = (np.empty(0) if area is None
-                        else np.ascontiguousarray(area, np.float64).reshape(-1))
-    mesh._nemo_cgrid_e3b = np.empty(0)
-    for nm in ("u", "v"):
-        setattr(mesh, f"_nemo_cgrid_kb{nm}", np.empty(0, np.int32))
-        setattr(mesh, f"_nemo_cgrid_e3{nm}", np.empty(0))
-    if zw is not None:
-        mesh.sigma = mesh._nemo_cgrid_zw
-        mesh._nemo_cgrid_e3b = np.ascontiguousarray(eb).reshape(-1)
-        for nm, e3 in (("u", e3u0), ("v", e3v0)):
-            kb, th = _partial_level(mesh._nemo_cgrid_zw, e3, (ny, nx))
-            setattr(mesh, f"_nemo_cgrid_kb{nm}", kb)
-            setattr(mesh, f"_nemo_cgrid_e3{nm}", th)
+    face_levels = on_sides(fu, fv)
     if (e2u is None) != (e1v is None):
         raise ValueError("pass both e2u and e1v, or neither")
-    # the faces the kept cells read: W/E (u at (j, i-1), (j, i)), S/N (v at
-    # (j-1, i), (j, i)) -- land-eliminated / NaN-filled widths elsewhere load
-    wj, wi = ej[:n_wet], ei[:n_wet]           # ring cells read no face
-    faces = {"_nemo_cgrid_e2u": np.r_[wj * nx + wi - 1, wj * nx + wi],
-             "_nemo_cgrid_e1v": np.r_[(wj - 1) * nx + wi, wj * nx + wi]}
-    for nm, a in (("_nemo_cgrid_e2u", e2u), ("_nemo_cgrid_e1v", e1v)):
-        if a is None:
-            setattr(mesh, nm, np.empty(0, dtype=np.float64))
-        else:
-            a = np.asarray(a, dtype=np.float64)
+    width = np.empty(0)
+    if e2u is not None:
+        e2u, e1v = np.asarray(e2u, np.float64), np.asarray(e1v, np.float64)
+        for nm, a in (("nemo_cgrid_e2u", e2u), ("nemo_cgrid_e1v", e1v)):
             if a.shape != (ny, nx):
-                raise ValueError(f"{nm[1:]} shape {a.shape} != grid {(ny, nx)}")
-            a = a.reshape(-1)
-            f = a[faces[nm]]
+                raise ValueError(f"{nm} shape {a.shape} != grid {(ny, nx)}")
+        width = on_sides(e2u, e1v)
+        # only the faces of wet cells -- land-eliminated / NaN-filled widths elsewhere load
+        for nm, k in (("nemo_cgrid_e2u", [0, 1]), ("nemo_cgrid_e1v", [2, 3])):
+            f = width[cell_sides[:n_wet, k]]
             if not (np.isfinite(f).all() and (f > 0).all()):
                 raise ValueError(
-                    f"{nm[1:]} must be positive and finite on the faces of "
+                    f"{nm} must be positive and finite on the faces of "
                     f"the wet cells ({int((~(np.isfinite(f) & (f > 0))).sum())} "
                     "are not)")
-            setattr(mesh, nm, np.ascontiguousarray(a))
+
+    def on_cells(a):
+        """The values of a T raster on the elements, 0 in the ring."""
+        out = np.zeros(ej.size, a.dtype)
+        out[:n_wet] = a[ej[:n_wet], ei[:n_wet]]
+        return out
+
+    vertical = None
+    if zw is not None:
+        mesh.sigma = zw
+        kb, th = (on_sides(*p) for p in zip(*(
+            (np.full((ny, nx), -1, np.int32), np.zeros((ny, nx))) if a is None else
+            _partial_level(zw, np.asarray(a, np.float64).reshape(len(a), -1))
+            for a in (e3u0, e3v0))))
+        vertical = ZLevelSides(zw=zw, cell_bottom_e3=on_cells(eb), side_kb=kb, side_e3=th,
+                               cell_metres=partial_cells)
+    mesh.sides = SideGrid(
+        cell_sides=cell_sides, cell_side_sign=cell_side_sign, side_width=width,
+        cell_area=np.empty(0) if area is None else on_cells(np.asarray(area, np.float64)),
+        cell_levels=on_cells(lev), n_wet=n_wet, vertical=vertical)
+    check_side_grid(mesh.sides, corners, face_levels == 0)
+    mesh.reader_data = NemoReaderData(layout, *faces, face_levels, ej * nx + ei, zps_refusal)
     build_search(mesh)
     return mesh

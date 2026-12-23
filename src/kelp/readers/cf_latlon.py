@@ -41,7 +41,7 @@ import numpy as np
 import xarray as xr
 
 from . import _detect_engine, register
-from .streams import LatLonGrid, combine_source_variables, role_names
+from .streams import LatLonGrid, combine_source_variables, role_names, stream_record
 
 __all__ = ["CfLatLonReader", "level_index"]
 
@@ -161,8 +161,7 @@ def _check_mapping(ds: xr.Dataset, spec, name: str, where: str) -> None:
 def _normalise(ds: xr.Dataset, spec, path: str, names: Sequence[str]) -> xr.Dataset:
     """One opened file in the form the combine reads: the time dimension named
     ``time``, the longitude and latitude as dimension coordinates, the size-1
-    dimensions of the requested variables squeezed, records chunked one by
-    one (lazy).  A file carrying none of ``names`` (a static mask or
+    dimensions of the requested variables squeezed, the data unread.  A file carrying none of ``names`` (a static mask or
     orography file in the forcing folder) is returned as it is: the combine
     skips it."""
     if not any(n in ds.data_vars for n in names):
@@ -210,7 +209,7 @@ def _normalise(ds: xr.Dataset, spec, path: str, names: Sequence[str]) -> xr.Data
     if squeeze:
         ds = ds.isel({d: 0 for d in squeeze})
         ds = ds.drop_vars([d for d in squeeze if d in ds.variables])
-    return ds.chunk({"time": 1})
+    return ds
 
 
 def _grid_axes(ds: xr.Dataset, spec) -> Tuple[str, str]:
@@ -343,7 +342,7 @@ class CfLatLonReader:
         for key, members in role_names(names).items():
             acc = None
             for n in members:
-                da = ds[n].isel(time=int(index))
+                da = stream_record(ds, n, index)
                 extra = [d for d in da.dims if d not in (grid.lat_dim, grid.lon_dim)]
                 if extra:
                     if level != "top":

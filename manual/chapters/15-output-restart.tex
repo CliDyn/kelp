@@ -201,7 +201,9 @@ three dimensions the vertical-velocity combine and sign convention. Options that
 parameters only when they are on --- pulses, the release dates (\code{release\_dates}), the maximum age
 (\code{max\_age\_days} and the resolved \code{max\_age\_steps}), diffusion, beaching, the adaptive scheme's tolerance, periodic
 windows, sampling, a non-default horizontal scheme or element search, single-precision fields, read-ahead and
-the rotation angles --- so that an output written with the defaults carries none of them. A run is repeated
+the rotation angles --- so that an output written with the defaults carries none of them. When a reader
+provides \fn{mesh\_layout}, the output records that summary as the global attribute \code{mesh\_layout},
+and a three-dimensional side-velocity run records \code{partial\_cells} (\code{"shrunk"} or \code{"porous"}). A run is repeated
 from these attributes; the recorded grid-hash cell, for instance, can be pinned to reproduce the anchors of
 an earlier run. Two of them concern the additions of \cref{sec:vert-uvdepth,sec:input-timeavg}. A run with
 \conf{mode.uv\_vertical: linear} has the global attribute \code{uv\_vertical = "linear"}, and a run in

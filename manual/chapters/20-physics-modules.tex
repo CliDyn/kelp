@@ -29,7 +29,8 @@ the sub-stepped vertical column step, its guards, and its interaction with verti
 \Cref{sec:mod-drivers} describes generated driver code, in-memory fingerprinting, cache-folder resolution, and
 in-process recompilation. \Cref{sec:mod-output} covers float and integer per-particle properties in trajectory
 output and restarts, including \code{int64} exactness and guarded casts. \Cref{sec:mod-buoyancy,sec:mod-dvm}
-detail prescribed-speed \conf{buoyancy} and \conf{dvm}, and \Cref{sec:mod-limits} states the limits of this
+detail prescribed-speed \conf{buoyancy} and \conf{dvm}, \cref{sec:mod-sides} summarizes how physics modules
+behave on side-velocity (C-grid) meshes, and \cref{sec:mod-limits} states the limits of this
 version.
 
 \begin{table}[htbp]
@@ -326,8 +327,9 @@ Modules request external or primary forcing through \fn{required\_fields()}:
     (\srcfile{engine/\allowbreak primary\_\allowbreak cadence.py}) where the requirement names them, and a module
     that needs a 3-D field asks \fn{PreflightContext.\allowbreak field\_\allowbreak has\_depth}; \fn{sample\_primary}
     (\srcfile{numerics/\allowbreak stream\_\allowbreak sampling.py}) samples them once per step at $t_{\text{start}}$
-    alongside passive auxiliary fields. Primary passive scalars are refused with \conf{pchip},
-    \code{nemo\_cgrid}, or HEALPix \code{pixel} geometry.
+    alongside passive auxiliary fields. Primary passive scalars are refused with \conf{pchip} or HEALPix
+    \code{pixel} geometry; on side-velocity meshes (\code{mesh = "side"}), \fn{sample\_primary} reads the
+    containing cell and layer (\cref{sec:samp-modules,sec:mod-sides}).
   \item \emph{Ice sources} (\fn{IceSource}): a run accepts at most one \code{masked\_uv} requirement
     (\code{params=\{"floor": f\}}, $0 < f < 1$) and at most one \code{conc\_at} thickness or volume requirement
     (\code{params=\{"volume": 0|1\}}) on the same source. When \code{stream} is \code{"primary"} (pure sea-ice mode;
@@ -481,19 +483,20 @@ then \code{post\_step} proposals outside \fn{backward\_proposals()}, then \code{
 order, combined property checks, and full kernel signature/output/\code{int64}-writer/\code{restart=False}
 checks; (5) capability matrix, primary-mask facts, primary-passive facts, 2-D \code{post\_step} checks,
 stream-use checks, and \fn{\_check\_velocity\_terms} (which restricts \code{velocity\_add} and
-\code{velocity\_lock} runs to \code{fesom2} and \code{healpix} dual meshes on Euler, RK2, and RK4 with linear
-time reconstruction, \code{uv\_vertical: layer}, no \code{combined} diffusion, and no primary mask); and
+\code{velocity\_lock} runs to \code{fesom2}, \code{healpix} dual meshes, and, in 2-D only, side-velocity
+meshes on Euler, RK2, and RK4 with linear time reconstruction, \code{uv\_vertical: layer}, no
+\code{combined} diffusion, and no primary mask); and
 (6) \fn{PAIR\_RULES}.
 
 \subsection{The capability matrix and \texorpdfstring{\texttt{kelp info}}{kelp info}}\label{sec:mod-capabilities}
 
 Which solver paths a module may join is governed by the declarative capability matrix in
 \srcfile{engine/capabilities.py}. \fn{run\_facts(config)} extracts a 21-field \fn{RunFacts} record from the
-configuration (backend, mesh splitting NEMO into \code{nemo\_cgrid} and \code{nemo\_tpoint}, vertical mode,
+configuration (backend, mesh with \code{side} for any side-velocity reader and \conf{mesh.type} otherwise, vertical mode,
 integrator, diffusion scheme and resolved composition, time direction, \conf{max\_age}, \conf{sample\_vars},
 interpolation and search options, PCHIP, sigma-layer/mean flags, HEALPix geometry, \conf{on\_exhausted},
 explicit velocity names, declared clock, wet-mask variables, \conf{uv\_vertical}, and auxiliary stream summary).
-For each active module, \fn{check\_capabilities} matches its \fn{capability\_name()} against the 22 rows of
+For each active module, \fn{check\_capabilities} matches its \fn{capability\_name()} against the 28 rows of
 \fn{ROWS} (\cref{tab:mod-capabilities}) from top to bottom; the first matching row decides.
 
 {\setlength{\tabcolsep}{3pt}%
@@ -507,7 +510,13 @@ Wildcard \code{*} matches any value; rows are evaluated top to bottom and the fi
 \normalfont\scriptsize Row & \normalfont\scriptsize Mesh & \normalfont\scriptsize Vert. & \normalfont\scriptsize Int. & \normalfont\scriptsize Diff. & \normalfont\scriptsize Module key & \normalfont\scriptsize Allow & \normalfont\scriptsize Reason \\
 \midrule \endhead
 rk45 & * & * & rk45 & * & * & no & Adaptive RK45 has no module hooks. \\
-nemo\_cgrid\_3d & nemo\_cgrid & z\_level & * & * & * & no & NEMO C-grid 3-D has no module hooks. \\
+side\_3d\_\allowbreak buoyancy & side & z\_level & * & * & buoyancy & yes & Bed, layer, and fields of containing cell. \\
+side\_3d\_\allowbreak buoyancy\_v3 & side & z\_level & * & * & buoyancy/v3 & yes & Bed, layer, and fields of containing cell. \\
+side\_3d\_\allowbreak dvm & side & z\_level & * & * & dvm & yes & Bed, layer, and fields of containing cell. \\
+side\_3d\_\allowbreak biofouling & side & z\_level & * & * & biofouling & yes & Bed, layer, and fields of containing cell. \\
+side\_3d\_\allowbreak regulated\_\allowbreak sinking & side & z\_level & * & * & regulated\_\allowbreak sinking & yes & Bed, layer, and fields of containing cell. \\
+side\_3d\_\allowbreak bgc\_traits & side & z\_level & * & * & bgc\_traits & yes & Bed, layer, and fields of containing cell. \\
+side\_3d & side & z\_level & * & * & * & no & 3-D side meshes take the five modules above only. \\
 buoyancy\_2d & * & 2d & * & * & buoyancy & no & Needs \conf{mode.Fdrift3D: true}. \\
 buoyancy\_sigma & fesomc & sigma & * & * & buoyancy & yes & Column step on end-of-step sigma column. \\
 dvm\_2d & * & 2d & * & * & dvm & no & Needs \conf{mode.Fdrift3D: true}. \\
@@ -916,6 +925,10 @@ from the mesh geometry, independent of particle positions:
     \end{equation}
     returning $+\infty$ if no positive spacing or wet depth exists. Shallow coastal columns with
     $H_p \ll \operatorname{median}(\text{depth})$ have thinner physical layers than $\Delta z_{\min}$.
+  \item \emph{Side-velocity meshes:} \fn{\_dz\_min\_sides} takes the smallest layer thickness across all wet
+    cells overlapping $[z_{\text{lo}}, z_{\text{hi}}]$, using each cell's own partial bottom thickness
+    (\fn{cell\_thickness}) for its lowest wet layer. A single thin partial bottom cell sets $\Delta z_{\min}$
+    for the whole run (\cref{sec:mod-sides}).
 \end{itemize}
 
 Keeping $N_{\text{sub}}$ as one mesh-wide integer guarantees shard invariance (\cref{sec:out-merge}): every
@@ -926,8 +939,10 @@ only the warning summary and are stripped before attributes or drivers are built
 \subsection{Discrete sub-step equations and column bounds}\label{sec:mod-column-eqs}
 
 At the start of \fn{ColumnStep.step}, the host prepares end-of-step column bounds $[z_{\text{top}},
-z_{\text{bot}}]$ for every \code{ALIVE} particle: on z-level and HEALPix meshes, $z_{\text{top}} =
-z_{\text{levels}}[0]$ and $z_{\text{bot},i} = \max(\text{depth}[\text{nn}_i], z_{\text{top}})$; on FESOM-C
+z_{\text{bot}}]$ for every \code{ALIVE} particle: on node z-level and HEALPix meshes, $z_{\text{top}} =
+z_{\text{levels}}[0]$ and $z_{\text{bot},i} = \max(\text{depth}[\text{nn}_i], z_{\text{top}})$; on
+side-velocity meshes, \fn{module\_bed} sets $z_{\text{bot},i} = \max(\text{cell\_floor}_i - \text{\fn{BED\_GAP}},
+z_{\text{top}})$ with $\text{\fn{BED\_GAP}} = \SI{1e-3}{\metre}$ (\cref{sec:mod-sides}); on FESOM-C
 sigma meshes, $z_{\text{top}} = 0$ and
 \begin{equation}\label{eq:mod-sigma-bed}
   z_{\text{bot},i} = \max\!\bigl(\max(H_{p,i}, D_{\min}) - z_{0b,\min},\; 0\bigr),
@@ -1296,7 +1311,8 @@ capability key \code{buoyancy/v3}, \fn{reads\_ts\_convention() = True}), it reco
 per step for \code{ALIVE} particles via \code{update\_state} from nine published drag laws and in-situ seawater
 density and viscosity (\srcfile{api/seawater.py}) on 3-D z-level meshes; that mode is developed in full in
 \cref{sec:col-buoyancy}. Prescribed-speed \conf{buoyancy} runs on 3-D z-level meshes (FESOM2, FESOM~1.4,
-HEALPix) and 3-D FESOM-C sigma meshes; 2-D runs, \conf{rk45}, and NEMO C-grid 3-D are refused
+HEALPix, and side-velocity meshes such as NEMO with \conf{mesh.nemo\_grid: cgrid}; \cref{sec:mod-sides}) and
+3-D FESOM-C sigma meshes; 2-D runs and \conf{rk45} are refused
 (\cref{tab:mod-capabilities}).
 
 \subsection{Physical model and settling-velocity sources}\label{sec:mod-buoy-wsink}
@@ -1473,7 +1489,7 @@ The built-in \conf{dvm} module (\srcfile{modules/dvm.py}, \fn{DielMigration}, \c
 \code{module\_id = 33}) models active diel vertical migration of zooplankton, micronekton, or phototactic
 organisms \citep{richards1996diel,cisewski2010seasonal,bianchi2016global,archibald2019modeling,bandara2021two}.
 It writes \code{velocity.vertical}, declares no boundary outcomes or random streams, and runs on 3-D z-level
-and 3-D FESOM-C sigma meshes. The only optional per-particle output is the diagnostic \code{dvm\_phase}
+meshes (including side-velocity meshes; \cref{sec:mod-sides}) and 3-D FESOM-C sigma meshes. The only optional per-particle output is the diagnostic \code{dvm\_phase}
 (\code{uint8}, \code{restart=False}, flags \code{0: night}, \code{1: day}) written via \code{update\_state}
 when \conf{write\_phase: true} under \conf{rule: solar\_switch}. Because band attraction is non-invertible,
 \fn{backward\_policy()} returns \code{BackwardPolicy.REFUSE}.
@@ -1712,6 +1728,65 @@ Richardson-extrapolated Eulerian advection--diffusion solution).
 \srcfile{tests/test\_dvm\_field\_light.py}, \srcfile{tests/test\_dvm\_validation.py}.}
 
 % =====================================================================
+\section{Physics Modules on Side-Velocity (C-Grid) Meshes}\label{sec:mod-sides}
+
+On a side-velocity mesh (\code{Mesh.sides}, such as NEMO with \conf{mesh.nemo\_grid: cgrid};
+\cref{sec:mesh-sides}), depths, layer thicknesses, and cell tracers belong to the containing tracer cell
+rather than to its corner nodes. Three-dimensional runs support \conf{buoyancy} (constant speeds and settling
+laws), \conf{dvm}, \conf{biofouling}, \conf{regulated\_sinking}, and \conf{bgc\_traits} (capability rows
+\code{side\_3d\_*} in \cref{tab:mod-capabilities}; every other module is refused by \code{side\_3d}).
+Two-dimensional runs support \conf{windage}, \conf{stokes} (also with \code{uniform} horizontal diffusion),
+and \conf{bgc\_traits}. Still refused on a side-velocity mesh are \conf{windage} and \conf{stokes} in 3-D,
+\conf{oil}, \conf{sea\_ice}, beaching, 3-D diffusion and vertical mixing $A_z$, \conf{rk45}, \conf{pchip},
+and auxiliary streams whose reader is the C-grid mesh itself (stream readers are \code{cf\_latlon},
+\code{fesom2}, and \code{healpix}).
+
+\paragraph{Fields of the cell.}
+Scalars of the run's own output read once per step by a module (temperature, salinity, nitrate, plankton)
+take the value of the containing cell and layer without spatial interpolation, blended linearly in time
+between the two bracketing records (\fn{sample\_primary} calling \fn{sample\_side\_cells} with
+\code{hold\_bed=True}; \cref{sec:samp-modules}). At and below the floor of a wet cell the lowest wet layer
+holds, and a dry cell never yields a valid value. Because a node mesh interpolates a profile between layer
+midpoints, the two mesh types give slightly different speeds in a strong vertical gradient. For a
+side-velocity reader, the vertical dimension of such a field must be named \code{z} or a known depth name
+(\fn{primary\_depths} in \srcfile{engine/preflight.py}).
+
+\paragraph{The bed and the layer.}
+In the vertical column step and in \code{post\_step}, the bed is the floor of the containing cell with its
+own partial thickness, lifted by $\text{\fn{BED\_GAP}} = \SI{1e-3}{\metre}$ (\fn{module\_bed} in
+\srcfile{numerics/side\_velocity.py}, capped below at $z_{\text{top}}$). At the exact floor
+($s = \text{cell\_levels}$) the side-velocity kernel returns zero velocity, so holding a particle
+\SI{1}{\milli\metre} above the floor lets a particle clamped \code{ALIVE} move with the bottom current. The floor is a staircase:
+at a step up the side of the lowest layer is closed, so such a particle stops in front of it at any sinking
+speed, and below a step down it starts in the slow water beside the closed side. The path along the bed is good
+on a flat floor; the run gives no transport of bed particles up a slope or across a shelf break (the log says
+so). Bed contact, \code{to\_settled}, and \code{to\_retired} all use this same depth. In \code{update\_state},
+\fn{module\_layer} reads the layer index and layer thickness from the containing cell (\fn{cell\_thickness}).
+Preflight computes the mesh-wide $\Delta z_{\min}$ used for \conf{dvm} sub-steps and layer-crossing guards
+as the smallest thickness over all wet cells (\fn{\_dz\_min\_sides} in \srcfile{engine/preflight.py}), so
+one thin partial bottom cell sets $\Delta z_{\min}$ for the whole run.
+
+\paragraph{The coast rule.}
+No ocean current crosses a closed coastal side, but wind, waves, and a horizontal diffusion kick do not see
+cell walls. In a run with any physics module, \fn{\_end\_on\_land}
+(\srcfile{tracking.py}) checks the end point after the step (including any \code{uniform} diffusion kick): a
+particle whose step ends in a dry cell (\code{cell\_levels == 0}) becomes \code{OUTSIDE} /
+\code{OUT\_OF\_BOUNDS} at its step-start position, matching a lateral exit on FESOM2, and a particle
+released on land ends before the modules act on it, so it keeps its release weight and never counts as settled. An intermediate Runge--Kutta trial point on land is not an exit (it sees zero
+current plus the added terms). The end of the run prints separately how many particles were pushed onto land
+and how many started in a land cell; seeds further inland lie outside the mesh and are counted at the start.
+The last position tells a particle ashore from one that left through the open edge of a regional mesh. A step that jumps completely over a narrow strip of land and ends in water is not
+detected, so the time step must keep a single step's displacement smaller than one cell width. Without a
+physics module the rule does not run, and a diffusion kick may place a particle in the
+first dry cell, where it stays \code{ALIVE} and only the kicks move it.
+
+\codeanchor{\fn{BED\_GAP}, \fn{module\_bed}, \fn{module\_layer}, \fn{sample\_side\_cells}
+(\srcfile{numerics/side\_velocity.py}); \fn{sample\_primary} (\srcfile{numerics/stream\_sampling.py});
+\fn{\_dz\_min\_sides}, \fn{primary\_depths} (\srcfile{engine/preflight.py}); \fn{\_end\_on\_land},
+\fn{\_end\_lines} (\srcfile{tracking.py}); verification suites \srcfile{tests/test\_side\_modules.py} and
+\srcfile{tests/test\_side\_drift.py}.}
+
+% =====================================================================
 \section{Limits of This Version}\label{sec:mod-limits}
 
 The following boundaries of the physics-module layer are enforced by explicit startup refusals rather than
@@ -1723,13 +1798,16 @@ silent fallbacks:
   \item \emph{Field-lock diffusivity scaling.} A \code{velocity\_lock} kernel of kind \code{"field"} cannot
     output \code{kh\_scale} or write \code{diffusion.kh\_scale}, because spatially varying diffusivity scaling
     requires a $\nabla K_h$ drift term not present in the solver.
-  \item \emph{Excluded solver and mesh paths.} Physics modules are refused on adaptive \conf{rk45} and 3-D
-    NEMO C-grid runs (\cref{tab:mod-capabilities}). On 3-D FESOM-C sigma meshes, only prescribed-speed
+  \item \emph{Excluded solver and mesh paths.} Physics modules are refused on adaptive \conf{rk45}; on 3-D
+    side-velocity runs, only \conf{buoyancy} (constant speeds and settling laws), \conf{dvm},
+    \conf{biofouling}, \conf{regulated\_sinking}, and \conf{bgc\_traits} are supported
+    (\cref{tab:mod-capabilities,sec:mod-sides}). On 3-D FESOM-C sigma meshes, only prescribed-speed
     \conf{buoyancy} and \conf{dvm} are supported, and \conf{var\_az} remains restricted to FESOM2 z-level
     meshes. Runs with \code{velocity\_add} or \code{velocity\_lock} (the generic RK driver) are restricted to
-    \code{fesom2} and \code{healpix} dual meshes on Euler, RK2, and RK4 with linear time reconstruction,
-    \conf{mode.uv\_vertical: layer}, no \code{combined} diffusion, and no primary \code{masked\_uv} field.
-    Primary passive scalars (\fn{PrimaryField}) are refused on \conf{pchip}, \code{nemo\_cgrid}, and HEALPix
+    \code{fesom2}, \code{healpix} dual meshes, and (in 2-D only, via the unfused path) side-velocity meshes
+    on Euler, RK2, and RK4 with linear time reconstruction, \conf{mode.uv\_vertical: layer}, no
+    \code{combined} diffusion, and no primary \code{masked\_uv} field.
+    Primary passive scalars (\fn{PrimaryField}) are refused on \conf{pchip} and HEALPix
     \code{pixel} meshes.
   \item \emph{Auxiliary streams and cycling.} Three-dimensional fields on \code{cf\_latlon} streams require
     \code{level: "top"} (full 3-D rectilinear sampling is refused). \conf{time.on\_exhausted: cycle} is refused

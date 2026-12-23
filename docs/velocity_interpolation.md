@@ -1,8 +1,8 @@
 # KELP velocity interpolation
 
 > **Covers:** how the horizontal `u`/`v` velocity at a particle is computed once its nearest node and containing element are known — the default least-squares plane fit (and why it is particle-centered), the barycentric/Wachspress vertex blend, and node- vs element-based velocity layouts.
-> **Does not cover:** the NEMO C-grid path's user-level behaviour (see `nemo.md`); finding the nearest node / containing element (see `localization.md`); the full weight formulas and normal-equation derivations (see `interpolation.md` §1, §1.1, §7); the vertical `W` velocity (see `vertical.md`); where the velocity layout is detected on input (see `io_and_time.md`, `configuration.md`).
-> **Code:** `src/kelp/numerics/interpolate.py:_interp_leastsq_core`, `src/kelp/numerics/interpolate.py:_interp_barycentric_core`, `src/kelp/numerics/interpolate.py:_interp_barycentric_core_dl`, `src/kelp/numerics/interpolate.py:_interp_leastsq_core_dl`, `src/kelp/numerics/interpolate.py:get_interpolator`, `src/kelp/numerics/nemo_cgrid.py:_interp_nemo_cgrid_core`, `src/kelp/numerics/nemo_cgrid.py:interp_nemo_cgrid3d`.
+> **Does not cover:** the NEMO and MITgcm C-grid user guides (see `nemo.md` and `mitgcm.md`) or writing a C-grid reader (see `writing_a_cgrid_reader.md`); finding the nearest node / containing element (see `localization.md`); the full weight formulas and normal-equation derivations (see `interpolation.md` §1, §1.1, §7); the vertical `W` velocity (see `vertical.md`); where the velocity layout is detected on input (see `io_and_time.md`, `configuration.md`).
+> **Code:** `src/kelp/numerics/interpolate.py:_interp_leastsq_core`, `src/kelp/numerics/interpolate.py:_interp_barycentric_core`, `src/kelp/numerics/interpolate.py:_interp_barycentric_core_dl`, `src/kelp/numerics/interpolate.py:_interp_leastsq_core_dl`, `src/kelp/numerics/interpolate.py:get_interpolator`, `src/kelp/numerics/side_velocity.py:_interp_side_core`, `src/kelp/numerics/side_velocity.py:interp_side_velocity_3d`.
 > **Verified at:** see `docs/doc_map.yaml` (stamped via check_doc_sync --bless).
 
 This document explains how the tracker turns a particle's position into a
@@ -444,18 +444,23 @@ bounds: when member values of opposite sign cancel, the relative error of the
 result is unbounded. Where a member is dry the layer kernel still reads it and
 the two answers differ by design.
 
-## 8. Exact C-grid interpolation (`nemo_cgrid`, NEMO)
+## 8. Exact C-grid interpolation (`side`)
 
-`uv_interp: nemo_cgrid` (`mesh.nemo_grid: cgrid`, see `nemo.md`) does not
+`uv_interp: side` (used for meshes with `Mesh.sides`, such as NEMO with
+`mesh.nemo_grid: cgrid` and MITgcm with `mesh.type: mitgcm`, see `nemo.md`,
+`mitgcm.md`, and `writing_a_cgrid_reader.md`) does not
 interpolate a point velocity from nodes: it moves the particle with the model's
-face fluxes (Delandmeter and van Sebille 2019). The mesh elements are the T-cells
-(corners = four F-points); the data are the face rasters (u on the east face, v on
-the north face), `VelocityField.u` has the length `ny*nx` (3-D: per layer).
+side fluxes (Delandmeter and van Sebille 2019). The mesh elements are the
+quadrilateral cells (corners in order SW, SE, NE, NW); `SideGrid` maps each
+cell to its four sides `(W, E, S, N)` via `cell_sides` and `cell_side_sign`.
+Each record carries `VelocityField.u` of length `S` (the active cell sides;
+`(K, S)` in 3-D), an empty `v`, and `uv_layout = "side"`.
 
-- **Flux form.** In the containing cell with face velocities `uW, uE, vS, vN`
-  the fluxes are `U0 = uW e2u(W)`, `U1 = uE e2u(E)`, `V0 = vS e1v(S)`,
-  `V1 = vN e1v(N)` (model face widths; plane lengths when the file has none; in
-  3-D times the face thickness `e3u`/`e3v`). The particle's position in the
+- **Flux form.** In the containing cell `e`, the speeds along the cell's own
+  `+xi` (W, E) and `+eta` (S, N) axes are `cell_side_sign[e, k] * u[side]`. The
+  fluxes are `U0 = uW * wW`, `U1 = uE * wE`, `V0 = vS * wS`, `V1 = vN * wN`
+  using the model's `side_width` (or plane edge lengths when `side_width` is
+  empty; in 3-D weighted by `e3_side / e3_cell`). The particle's position in the
   cell is `(xi, eta)` from the closed-form bilinear inverse of the corner
   quadrilateral; `dxi/dt = ((1-xi) U0 + xi U1) / |detJ|`,
   `deta/dt = ((1-eta) V0 + eta V1) / |detJ|`.
@@ -465,25 +470,25 @@ the north face), `VelocityField.u` has the length `ny*nx` (3-D: per layer).
   and `(u, v) = J (dxi/dt, deta/dt)` in the frame of the mesh (a rotated mesh
   returns rotated-frame velocities). `|detJ|`, not `detJ`, so either handedness of
   the index space works.
-- **What is exact.** A closed (zero-velocity) face carries zero flux, so a
+- **What is exact.** A closed (zero-velocity) side carries zero flux, so a
   particle approaches land only asymptotically; and when the model's fluxes
   balance in a cell the interpolated field is non-divergent, for any `detJ`
   (the Piola identity). Uniform-flow reproduction is exact only up to the
   metric difference between the model widths and the plane.
-- **Vertical (3-D).** u and v are constant per layer (face fluxes of layer
+- **Vertical (3-D).** u and v are constant per layer (side fluxes of layer
   `k`). The vertical coordinate is the fractional level `s = k + zeta`; W
-  is given at the interfaces (from continuity) and is linear in `zeta` inside
-  the cell: `ds/dt = ((1-zeta) W[k] + zeta W[k+1]) * area / (|detJ| e3cell)`. The
-  factor `area/|detJ|` (cell area `e1t*e2t` over the Jacobian of the plane
-  map) keeps the 3-D field non-divergent; the discrete non-divergence holds up to
-  the float32 rounding of the stored rasters. Partial bottom cells scale the face
-  fluxes by `e3face/e3cell`.
+  `(K+1, E)` is given at the cell interfaces (from continuity) and is linear in
+  `zeta` inside the cell: `ds/dt = ((1-zeta) W[k] + zeta W[k+1]) * area / (|detJ| e3cell)`.
+  The factor `area/|detJ|` (`cell_area` over the Jacobian of the plane map)
+  keeps the 3-D field non-divergent; the discrete non-divergence holds up to
+  the float32 rounding of the stored records. Partial bottom cells
+  (`ZLevelSides`) scale the side fluxes by `e3_side / e3_cell`.
 - **Containment.** One search per evaluation gives the cell, the layer and the
-  floor; a stage in a dry-ring cell or at or below a column's floor reads zero
-  velocity.
+  floor; a stage in a dry cell (`cell_levels[e] == 0`) or at or below a column's
+  floor (`s >= cell_levels[e]`) reads zero velocity.
 
-Fused kernels compare `uv_interp` by name, so `nemo_cgrid` always takes the unfused
-registry path (`nemo_cgrid3d_step` in 3-D).
+Fused kernels compare `uv_interp` by name, so `side` always takes the unfused
+registry path (`side_step_3d` in 3-D).
 
 ## 9. References
 

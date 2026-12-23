@@ -586,9 +586,9 @@ KERNEL = {"biofouling": "bf_dietrich1982_npp", "regulated_sinking": "rs_relax"}
 @pytest.mark.parametrize("module", ["biofouling", "regulated_sinking"])
 def test_mesh_and_integrator_scope(module, tmp_path):
     """A 2-D run and the HEALPix pixel geometry (2-D only) are refused by the module's 2-D
-    capability row, a sigma mesh by the sigma row (not by the layer the kernel reads), the NEMO
-    C-grid and RK45 by their capability rows, PCHIP by the sample from the run's own output; a 3-D
-    HEALPix run on the dual geometry resolves.
+    capability row, a sigma mesh by the sigma row (not by the layer the kernel reads), RK45 by
+    its row, PCHIP by the sample from the run's own output; 3-D runs on the HEALPix dual geometry
+    and on the NEMO C-grid resolve.
 
     Mutant: the layer input refused before the capability matrix -> red."""
     def refusal(**kw):
@@ -605,15 +605,15 @@ def test_mesh_and_integrator_scope(module, tmp_path):
     assert pchip == (f"a once-per-step sample of '{VARIABLE[module]}' from the run's own output is "
                      "not defined with temporal_reconstruction: pchip in this version; valid: "
                      "linear")
-    for kw, row in ((dict(numerics={"integrator": "rk45"}), "rk45"),
-                    (dict(mesh={"type": "nemo", "nemo_grid": "cgrid"}), "nemo_cgrid_3d")):
-        text = load_refusal(tmp_path, module, SECTIONS[module], head="modules: ", **kw)
-        assert text.startswith(f"module '{module}' is not supported with ")
-        assert f": row '{row}': " in text
-    for mesh in ("healpix", "fesom14", "fesom2"):
-        cfg = load(tmp_path, module, SECTIONS[module], mesh={"type": mesh})
+    text = refusal(head="modules: ", numerics={"integrator": "rk45"})
+    assert text.startswith(f"module '{module}' is not supported with ")
+    assert ": row 'rk45': " in text
+    for mesh, row in (({"type": "healpix"}, "default"), ({"type": "fesom14"}, "default"),
+                      ({"type": "fesom2"}, "default"),
+                      ({"type": "nemo", "nemo_grid": "cgrid"}, f"side_3d_{module}")):
+        cfg = load(tmp_path, module, SECTIONS[module], mesh=mesh)
         (m,) = registry.resolve_config(cfg).modules
-        assert (m.name, m.capability.row_id) == (module, "default")
+        assert (m.name, m.capability.row_id) == (module, row)
     # the module's own row, which a kernel without the layer would reach
     from kelp.engine import capabilities
     from tests.test_engine_capabilities import _facts

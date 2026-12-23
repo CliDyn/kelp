@@ -39,14 +39,14 @@ def _domain_cfg(tmp_path, *, tmask=False, top=1, e3_bad=False, no_e3=False, attr
 
 
 def _load(path):
-    return get_reader("nemo").load_mesh(MeshConfig(type="nemo", meshpath=str(path), nemo_grid="cgrid"))
+    return get_reader("nemo").load_mesh(MeshConfig(type="nemo", meshpath=str(path), options={"nemo_grid": "cgrid"}))
 
 
 def test_domain_cfg_without_tmask_equals_the_mesh_mask_form(tmp_path):
     a = _load(_domain_cfg(tmp_path, tmask=False, name="a.nc"))
     b = _load(_domain_cfg(tmp_path, tmask=True, name="b.nc"))
-    assert a.n_elements == b.n_elements and (a._nemo_cgrid_nlev_raster == b._nemo_cgrid_nlev_raster).all()
-    assert a._nemo_cgrid_nlev_raster.max() == K and a._nemo_cgrid_zw.size == K + 1
+    assert a.n_elements == b.n_elements and (a.sides.cell_levels == b.sides.cell_levels).all()
+    assert a.sides.cell_levels.max() == K and a.sides.vertical.zw.size == K + 1
 
 
 @pytest.mark.parametrize("kw,match", [
@@ -175,7 +175,7 @@ def test_t_point_path_refuses_3d_in_the_reader(tmp_path):
     mode = ModeConfig(Fdrift3D=True)
     ds = rd.open_dataset(str(tmp_path / "ref_grid_T.nc"), mode_cfg=mode)
     with pytest.raises(NotImplementedError, match="nemo_grid: cgrid"):
-        rd.read_velocities(ds, 0, SimpleNamespace(_nemo_cgrid=False), mode_cfg=mode)
+        rd.read_velocities(ds, 0, SimpleNamespace(sides=None), mode_cfg=mode)
 
 
 def test_glob_input_is_fingerprinted_by_its_files(tmp_path):

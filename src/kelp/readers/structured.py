@@ -10,9 +10,8 @@ works with no changes:
   corners are wet (a land corner drops the quad -> coastline, exactly like an
   unstructured-mesh boundary).
 
-This is model-agnostic; per-model adapters (NEMO first, then ROMS / MOM / plain
-regular lat-lon) read their files into ``(lon2d, lat2d, wet_mask, u, v, ...)``
-and feed this builder.
+This is model-agnostic: the reader of a model reads its files into ``(lon2d,
+lat2d, wet_mask, u, v, ...)`` and feeds this builder.
 """
 from __future__ import annotations
 
@@ -134,7 +133,7 @@ def build_structured_mesh(lon2d, lat2d, wet_mask, *,
 def c_grid_to_t(u_faces, v_faces, node_id) -> Tuple[np.ndarray, np.ndarray]:
     """Average Arakawa-C-grid face velocities onto wet T-points (-> node layout).
 
-    NEMO convention: ``u(j,i)`` sits on the EAST face of T-cell ``(j,i)`` (between
+    ``u(j,i)`` sits on the EAST face of T-cell ``(j,i)`` (between
     ``T(j,i)`` and ``T(j,i+1)``); ``v(j,i)`` on the NORTH face.  The T-point value
     is the mean of its two bracketing faces; the west/south domain-edge column/row
     keeps the single available face.  Land faces are expected to be 0 (model

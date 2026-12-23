@@ -21,6 +21,7 @@ from . import (
     _detect_field_layout,
     _classify_layout_meta,
     resolve_w_sign,
+    set_meshpath,
     _align_onto_time_axis,
 )
 
@@ -304,7 +305,7 @@ class FesomCReader:
                 "mesh.rotation is not supported by the FESOM-C reader (FESOM2 and HEALPix support it) (FESOM-C is a coastal model; "
                 "its reader has no vector-rotation path)")
 
-        path = Path(mesh_cfg.meshpath).expanduser()
+        path = Path(set_meshpath(mesh_cfg)).expanduser()
         if not path.exists():
             raise FileNotFoundError(f"FESOM-C mesh file not found: {path}")
 

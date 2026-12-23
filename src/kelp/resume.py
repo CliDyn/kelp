@@ -206,7 +206,9 @@ def run_sections(config, mesh=None, *, temporal_interp: Optional[bool] = None,
         ``"resolved"`` without a mesh):
 
         - ``run``: ``mode``, ``numerics``, ``mesh``, ``data`` and ``time``
-          (``dataclasses.asdict``) without the ``skip`` keys, and without
+          (``dataclasses.asdict``; the mesh section by
+          :func:`kelp.readers._declare.record_mesh_section`) without the
+          ``skip`` keys, and without
           ``numerics.diffusion.az_dt_sub_max`` / ``az_guard_f`` unless the
           vertical column step is active and they are set (the registry is
           imported only when ``config.modules`` is non-empty); a set
@@ -227,11 +229,13 @@ def run_sections(config, mesh=None, *, temporal_interp: Optional[bool] = None,
         ``AuxStreamConfig.canonical()`` of each stream.
     """
     from . import __version__
+    from .readers._declare import record_mesh_section
 
     drop = drop_if_none or {}
     run: Dict[str, Any] = {}
     for name in _RUN_SECTIONS:
-        d = dataclasses.asdict(getattr(config, name))
+        section = getattr(config, name)
+        d = record_mesh_section(section) if name == "mesh" else dataclasses.asdict(section)
         for key in skip.get(name, ()):
             d.pop(key, None)
         for key in drop.get(name, ()):

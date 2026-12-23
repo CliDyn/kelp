@@ -24,8 +24,8 @@ particle: its position written out once per output step.
 
 Different ocean models store their meshes and velocities differently, so the
 tracker keeps a small **registry** of model-specific readers. `get_reader(name)`
-looks a reader up by model name — currently `"fesom2"`, `"fesom14"`
-(FESOM 1.4), `"fesomc"`, `"nemo"`, and `"healpix"` — and
+looks a reader up by model name — `"fesom2"`, `"fesom14"`
+(FESOM 1.4), `"fesomc"`, `"nemo"`, `"mitgcm"`, and `"healpix"` — and
 auto-imports the matching module the first time it is asked for. An unknown name
 raises a clear error listing the readers that are available.
 
@@ -172,7 +172,11 @@ Two newer capabilities extend the directory case:
 
 NEMO (`mesh.type: nemo`) has its own file rules (the grid_T token swap,
 `ncinput_u`/`ncinput_v`, globs and lists per grid): `nemo.md` §3 and
-`configuration.md` §5. HEALPix (`mesh.type: healpix`) takes one store per key:
+`configuration.md` §5.1. MITgcm (`mesh.type: mitgcm`) takes a path, glob, or
+list in `data.ncinput` (and `data.ncinput_v` when V lives in separate files),
+decodes and concatenates only the requested variables along time per variable,
+and refuses `data.ncinput_w` (W is computed from side fluxes): `mitgcm.md` §2
+and `configuration.md` §5.1. HEALPix (`mesh.type: healpix`) takes one store per key:
 `ncinput` is u's store, and v, w and the sampled scalars may come from stores of
 their own (`ncinput_v`, `ncinput_w`, `ncinput_scalars`), each checked against
 `ncinput` (exact time axis, grid, cells) before its variable is joined:
@@ -258,7 +262,7 @@ tracker blends adjacent snapshots to produce a velocity at each sub-step time.
 That blending — and the accuracy caveat that comes with linear interpolation
 between snapshots — is the subject of `time_integration.md`. In discrete mode a
 `dt` unlike the file step, or irregular record times, are refused at startup
-(`tracking._check_discrete_dt`); in a pure sea-ice run (`modules.sea_ice`),
+(`readers._check_discrete_dt`); in a pure sea-ice run (`modules.sea_ice`),
 that whole-axis check is replaced by a cumulative grid check over only the
 records the run traverses (`engine/primary_ice.py:check_discrete_clock`:
 `|t_rec[start + g·dir] − (t_rec[start] + g·dir·|dt|)| <= max(0.1 s,
@@ -781,8 +785,10 @@ variables at the start of every call, so each segment of a resumed chain
 carries the same values and is self-contained; a chain driver needs no change
 for that. The positions are NaN only when they are unknown: a run resumed from
 a restart written before format 2 (one `RuntimeWarning` says so). The
-displacement of a particle from its release point is `lon − release_lon` and
-`lat − release_lat`; do not use the first record for that.
+displacement of a particle from its release point is `lon − release_lon`, wrapped
+into [−180, 180), and `lat − release_lat`; do not use the first record for that.
+The wrap is needed with seeds in 0 .. 360 too: `lon` is written in −180 .. 180,
+`release_lon` as given in the seed file.
 
 ### 5.4 Velocities
 
@@ -924,8 +930,7 @@ import xarray as xr
 ds = xr.open_dataset("trajectories.nc")                       # NetCDF
 ds = xr.open_zarr("trajectories.zarr", consolidated=False)    # Zarr
 ds.sel(time="2005-03-01")                     # the records of that day, by date
-dx = ds["lon"] - ds["release_lon"]            # displacement from the release
-                                              # (wrap into [-180, 180) at the dateline)
+dx = (ds["lon"] - ds["release_lon"] + 180) % 360 - 180   # degrees from the release
 raw = xr.open_dataset("trajectories.nc", decode_times=False)
 raw["time"].values                            # seconds, for time arithmetic
 ```

@@ -25,21 +25,21 @@ step that needs it names it. Two checks are shipped as runnable programs under \
 (\cref{sec:skills-scripts}). An agent therefore reads a short entry file for every task and the
 detail only for the task at hand.
 
-\codeanchor{\raggedright The eight skills are \srcfile{.claude/skills/kelp-run/}, \srcfile{kelp-config/},
+\codeanchor{\raggedright The nine skills are \srcfile{.claude/skills/kelp-run/}, \srcfile{kelp-config/},
 \srcfile{kelp-experiment/}, \srcfile{kelp-analysis/}, \srcfile{kelp-visualize/},
-\srcfile{kelp-diagnose/}, \srcfile{kelp-bench/} and \srcfile{kelp-nemo/}, each with a \srcfile{SKILL.md}; reference files in
+\srcfile{kelp-diagnose/}, \srcfile{kelp-bench/}, \srcfile{kelp-nemo/} and \srcfile{kelp-mitgcm/}, each with a \srcfile{SKILL.md}; reference files in
 their \srcfile{references/} subdirectories (the statistics store in
 \srcfile{kelp-analysis/references/in-run-statistics.md}, the leg driver in
 \srcfile{kelp-experiment/references/campaign-templates.md}); the two check scripts in
 \srcfile{kelp-run/scripts/}. The figure helpers the visualisation skill relies on are in
 \srcfile{gallery/figure\_helpers.py}.}
 
-\section{The eight skills}\label{sec:skills-seven}
+\section{The nine skills}\label{sec:skills-seven}
 
 \Cref{tab:skills} lists the skills with the request that triggers each and what it hands back.
 They divide the work along the life of a study: setting up one run, writing its configuration,
 organising a campaign of many jobs, reading the output, drawing it, diagnosing performance,
-benchmarking a machine, and adapting NEMO output to a configuration.
+benchmarking a machine, and adapting NEMO and MITgcm output to a configuration.
 
 \begin{table}[t]
 \centering\footnotesize\setlength{\tabcolsep}{4pt}
@@ -79,6 +79,10 @@ from the self-contained single-node benchmark \\
 NEMO run is refused, opens the wrong variable or loses particles at the edge & the input checklist
 (\code{mesh\_mask} or \code{domain\_cfg}, variable names, halos, folds, crops, partial cells) and a
 minimal configuration \\
+\code{kelp-mitgcm} & MITgcm output is to be tracked (joined \code{mnc}, \code{xmitgcm} NetCDF/Zarr,
+or raw \code{.data}/\code{.meta}), or a MITgcm run is refused, opens the wrong variable or warns on time &
+the input checklist, single grid-file merge snippet, \code{xmitgcm} conversion, variable names, time
+stamps and a minimal configuration \\
 \bottomrule
 \end{tabularx}
 \end{table}
@@ -91,7 +95,9 @@ campaign order of operations; \code{kelp-analysis} owns the reading of trajector
 that a verbose run prints and compares them with the measured rows of \srcfile{docs/performance.md}, and
 \code{kelp-bench} produces one machine's row of the portable benchmark (\srcfile{benchmarks/single\_node/});
 \code{kelp-nemo} adapts NEMO output (variable names, mesh files, halo, fold and crop) before
-\code{kelp-run} sets up the run (\srcfile{docs/nemo.md}).
+\code{kelp-run} sets up the run (\srcfile{docs/nemo.md}); \code{kelp-mitgcm} adapts MITgcm output
+(grid file assembly, \code{xmitgcm} export, variable names and time stamps) before \code{kelp-run}
+(\srcfile{docs/mitgcm.md}).
 
 \paragraph{In-run statistics in the skills.} Three skills carry the statistics of \cref{ch:stats} in detail. The
 configuration skill has a section on the \conf{statistics} block: when to use it (maps, section crossings,
@@ -123,8 +129,8 @@ configuration skill's continuation and beaching references say what a resume kee
 layer of \cref{ch:modules}. \code{kelp-run} routes descriptions of settling or rising tracers (fish eggs,
 microplastics, detritus, or buoyant oil droplets with wave re-entrainment) to \code{modules.buoyancy} and
 vertically migrating organisms (zooplankton, sound-scattering layers, or depth keeping) to \code{modules.dvm},
-stating their three-dimensional scope (z-level readers and FESOM-C sigma; refused in 2-D, with \code{rk45},
-and with NEMO C-grid 3-D), forward-only or non-absorbing backward constraints, the distinction between passive
+stating their three-dimensional scope (z-level readers including NEMO \code{cgrid} and MITgcm, and
+FESOM-C sigma; refused in 2-D and with \code{rk45}), forward-only or non-absorbing backward constraints, the distinction between passive
 boundary clamping and absorbing module outcomes (\code{SURFACED}, \code{SETTLED}, \code{RETIRED}), and
 verification of sub-step counts, guard warnings and solar-time calendar mappings through \code{kelp info}.
 \code{kelp-config} carries a dedicated \conf{modules} section with an annotated template and key rules for both
@@ -148,32 +154,36 @@ wherever the recorded position is finite, rounded under \conf{output\_float32}),
              inner sep=3pt,text width=112mm,font=\footnotesize},
   lk/.style={-{Stealth[length=4pt]},line width=0.7pt,draw=lagblue!70}]
   \node[req] (req) {a request: ``set up this run'' \;/\; ``plan this campaign'' \;/\; ``read this output''
-    \;/\; ``draw this'' \;/\; ``why is it slow'' \;/\; ``track this NEMO output''\\[-1pt]
+    \;/\; ``draw this'' \;/\; ``why is it slow'' \;/\; ``track NEMO/MITgcm output''\\[-1pt]
     \textit{matched against each skill's description (when to use), not its content}};
-  \node[sk, below left=9mm and 26mm of req.south] (exp) {\code{kelp-experiment}\\\footnotesize campaign layer};
+  \node[sk, below left=9mm and 23mm of req.south] (exp) {\code{kelp-experiment}\\\footnotesize campaign layer};
   \node[sk, below=of exp] (run) {\code{kelp-run}\\\footnotesize one run};
   \node[sk, below=of run] (cfg) {\code{kelp-config}\\\footnotesize the YAML};
   \node[sk, below=9mm of req.south] (ana) {\code{kelp-analysis}\\\footnotesize read output};
   \node[sk, below=of ana] (viz) {\code{kelp-visualize}\\\footnotesize figures, videos};
-  \node[sk, below right=9mm and 26mm of req.south] (dia) {\code{kelp-diagnose}\\\footnotesize performance};
+  \node[sk, below right=9mm and 23mm of req.south] (dia) {\code{kelp-diagnose}\\\footnotesize performance};
   \node[sk, below=of dia] (ben) {\code{kelp-bench}\\\footnotesize one machine};
-  \node[sk, left=4mm of exp] (nem) {\code{kelp-nemo}\\\footnotesize NEMO input};
+  \node[sk, left=3.5mm of exp] (nem) {\code{kelp-nemo}\\\footnotesize NEMO input};
+  \node[sk, below=of nem] (mit) {\code{kelp-mitgcm}\\\footnotesize MITgcm input};
   \node[doc, below=8mm of cfg] (d1) {\srcfile{docs/configuration.md}};
   \node[doc, below=8mm of viz] (d2) {\srcfile{gallery/} helpers};
   \node[doc, below=8mm of ben] (d4) {\srcfile{benchmarks/single\_node}};
   \node[doc, below=4mm of d4] (d3) {\srcfile{docs/performance.md}};
-  \node[doc, below=4mm of d1] (d5) {\srcfile{docs/nemo.md}};
+  \node[doc, below=4mm of d1] (d5) {\srcfile{docs/nemo.md}, \srcfile{mitgcm.md}};
   \draw[lk] (req.south) -- ++(0,-3mm) -| (exp.north);
   \draw[lk] (req.south) -- (ana.north);
   \draw[lk] (req.south) -- ++(0,-3mm) -| (dia.north);
   \draw[lk] (req.south) -- ++(0,-3mm) -| (nem.north);
+  \draw[lk] (req.south) -- ++(0,-3mm) -| ([xshift=-4mm]nem.west) |- (mit.west);
   \draw[lk] (exp) -- (run);  \draw[lk] (run) -- (cfg);
-  \draw[lk] ([xshift=4mm]nem.south) |- (run.west);
+  \draw[lk] (nem.east) -- ++(1.7mm,0) |- ([yshift=1.5mm]run.west);
+  \draw[lk] (mit.east) -- (run.west);
   \draw[lk] (ana) -- (viz);
   \draw[lk,dashed] (cfg) -- (d1); \draw[lk,dashed] (viz) -- (d2); \draw[lk,dashed] (ben) -- (d4);
-  \draw[lk,dashed] (dia.east) -- ++(5mm,0) |- (d3.east);
+  \draw[lk,dashed] (dia.east) -- ++(7mm,0) |- (d3.east);
   \draw[lk,dashed] (exp.east) to[out=0,in=180] (d3.west);
-  \draw[lk,dashed] ([xshift=-4mm]nem.south) |- (d5.west);
+  \draw[lk,dashed] ([yshift=-2mm]nem.west) -- ++(-2mm,0) |- ([yshift=-1mm]d5.west);
+  \draw[lk,dashed] (mit.south) |- ([yshift=1mm]d5.west);
 \end{tikzpicture}
 \caption{How requests reach the skills. A request is matched against the skills' descriptions; the
 selected \srcfile{SKILL.md} then points to the neighbouring skill it builds on (solid) and to the

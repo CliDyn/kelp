@@ -90,11 +90,11 @@ practical salinity from TEOS-10 Conservative Temperature and Absolute Salinity. 
 \conf{data.ts\_convention} (default \code{eos80}) therefore specifies how the model's temperature $T$
 ($^{\circ}$C after unit offset) and salinity $S$ are interpreted inside \fn{seawater.state}:
 \begin{itemize}[leftmargin=1.5em]
-  \item \code{eos80} (\code{teos = 0.0}, default; FESOM2, FESOM~1.4, FESOM-C, NEMO with \code{ln\_eos80}):
+  \item \code{eos80} (\code{teos = 0.0}, default; FESOM2, FESOM~1.4, FESOM-C, NEMO with \code{ln\_eos80}, MITgcm default):
     $T$ is potential temperature $\theta$ and $S$ is practical salinity $S_P$. Reference Salinity
     $S_A = (35.16504 / 35)\,S_P$ stands in for Absolute Salinity, $\Theta = \fn{ct\_from\_pt}(S_{A,0}, \theta)$
     enters \cref{eq:col-rhow}, and $\theta$ enters \cref{eq:col-muw,eq:col-mua,eq:col-mub} directly.
-  \item \code{teos10} (\code{teos = 1.0}; NEMO with \code{ln\_teos10}): $T$ is Conservative Temperature
+  \item \code{teos10} (\code{teos = 1.0}; NEMO with \code{ln\_teos10}, MITgcm TEOS-10): $T$ is Conservative Temperature
     $\Theta$ and $S$ is Absolute Salinity $S_A$ (\si{g\,kg^{-1}}), both entering \cref{eq:col-rhow}
     directly. Potential temperature for Sharqawy's viscosity is recovered by two fixed-point iterations
     (\fn{THETA\_FROM\_CT\_ITERS} $= 2$) starting from $\theta^{(0)} = \Theta$:
@@ -1161,12 +1161,13 @@ modules:
 
 \Cref{tab:col-compat} collects the supported meshes, dimensions, integrators, forcing options, backward
 policies, and module-pair rules enforced by \srcfile{engine/capabilities.py},
-\srcfile{engine/resources.py}, and \srcfile{engine/registry.py}. All four modules refuse \conf{rk45} and
-3-D NEMO C-grid (\code{mesh.nemo\_grid: cgrid}). Reading any primary passive scalar refuses
-\conf{numerics.\allowbreak temporal\_reconstruction: pchip}, NEMO C-grid, and HEALPix \code{pixel}
-geometry; reading an auxiliary stream refuses \conf{time.\allowbreak on\_exhausted: cycle}. In 2-D runs and on
-FESOM-C sigma meshes, \conf{biofouling}, \conf{regulated\_\allowbreak sinking}, and \conf{buoyancy} with a settling
-law are refused by the capability rows.
+\srcfile{engine/resources.py}, and \srcfile{engine/registry.py}. All four modules refuse \conf{rk45}.
+Reading any primary passive scalar refuses \conf{numerics.\allowbreak temporal\_reconstruction: pchip} and
+HEALPix \code{pixel} geometry; on side-velocity meshes (such as NEMO with \code{mesh.nemo\_grid: cgrid}),
+primary scalars take the value of the containing cell and layer without interpolation, and the bed and layer
+thickness belong to that cell (\cref{sec:samp-modules,sec:mod-sides}). Reading an auxiliary stream refuses
+\conf{time.\allowbreak on\_exhausted: cycle}. In 2-D runs and on FESOM-C sigma meshes, \conf{biofouling},
+\conf{regulated\_\allowbreak sinking}, and \conf{buoyancy} with a settling law are refused by the capability rows.
 
 Two sets of pair rules in \fn{PAIR\_RULES} (\srcfile{engine/resources.py}) enforce physical exclusivity:
 \conf{biofouling} and \conf{regulated\_sinking} are both refused alongside \conf{modules.oil}
@@ -1191,8 +1192,8 @@ water-column modules (\srcfile{engine/capabilities.py}, \srcfile{engine/resource
 Property & \code{buoyancy} (\conf{law}) & \code{bgc\_traits} & \code{biofouling} & \code{regulated\_}\allowbreak\code{sinking} \\
 \midrule
 Dimensions & 3-D z-level only & 2-D and 3-D z-level & 3-D z-level only & 3-D z-level only \\
-Meshes & FESOM2, FESOM~1.4, HEALPix (\code{dual}; \code{pixel} if \conf{fixed\_water}) & FESOM2, FESOM~1.4, HEALPix \code{dual}, 2-D NEMO T-point, 2-D FESOM-C; without a primary scalar also HEALPix \code{pixel} and 2-D NEMO C-grid & FESOM2, FESOM~1.4, HEALPix \code{dual} & FESOM2, FESOM~1.4, HEALPix \code{dual} \\
-Refused setups & 2-D, sigma, \code{rk45}, NEMO C-grid 3-D, \code{pchip} (if sampled) & sigma, \code{rk45}, NEMO C-grid 3-D; with a primary scalar also \code{pchip}, \code{pixel}, NEMO C-grid 2-D & 2-D, sigma, \code{rk45}, NEMO C-grid 3-D, \code{pchip}, \code{pixel}, 2-D fields & 2-D, sigma, \code{rk45}, NEMO C-grid 3-D, \code{pchip} (primary), \code{pixel}, 2-D fields \\
+Meshes & FESOM2, FESOM~1.4, HEALPix (\code{dual}; \code{pixel} if \conf{fixed\_water}), 3-D side-velocity meshes (e.g.\ NEMO \code{cgrid}) & FESOM2, FESOM~1.4, HEALPix \code{dual}, 2-D NEMO T-point, 2-D FESOM-C, 2-D and 3-D side-velocity meshes (e.g.\ NEMO \code{cgrid}); without a primary scalar also HEALPix \code{pixel} & FESOM2, FESOM~1.4, HEALPix \code{dual}, 3-D side-velocity meshes (e.g.\ NEMO \code{cgrid}) & FESOM2, FESOM~1.4, HEALPix \code{dual}, 3-D side-velocity meshes (e.g.\ NEMO \code{cgrid}) \\
+Refused setups & 2-D, sigma, \code{rk45}, \code{pchip} (if sampled) & sigma, \code{rk45}; with a primary scalar also \code{pchip}, \code{pixel} & 2-D, sigma, \code{rk45}, \code{pchip}, \code{pixel}, 2-D fields & 2-D, sigma, \code{rk45}, \code{pchip} (primary), \code{pixel}, 2-D fields \\
 \conf{on\_exhausted:}\allowbreak\code{ cycle} & Allowed & Allowed (refused with aux stream) & Primary only (seam checked); refused with \conf{bgc\_stream} & Primary only (seam checked); refused with \conf{bgc\_stream} \\
 Backward (\code{time\_dir} $<0$) & Allowed only if both outcomes \code{clamp\_alive} & \code{FREEZE\_STATE} (refused with \conf{retire\_below}) & Refused & Refused \\
 \fn{reads\_ts\_}\allowbreak\fn{convention} & \code{True} & \code{False} & \code{True} & \code{False} \\
