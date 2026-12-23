@@ -10,15 +10,30 @@ runs without one (``tracking.py``).
 from __future__ import annotations
 
 import math
-from typing import Iterable, Optional, Tuple
+from typing import Iterable, NamedTuple, Optional, Tuple
 
 import numpy as np
 
-__all__ = ["DEFAULT_AZ_GUARD_F", "AzRecordMonitor", "az_curvature_bound", "az_sub_steps",
-           "az_warning_text"]
+__all__ = ["DEFAULT_AZ_GUARD_F", "AzColumns", "AzRecordMonitor", "az_columns",
+           "az_curvature_bound", "az_sub_steps", "az_warning_text"]
 
 #: the factor of the A_z curvature bound when numerics.diffusion.az_guard_f is not set
 DEFAULT_AZ_GUARD_F = 0.01
+
+
+class AzColumns(NamedTuple):
+    """The interfaces ``(K,)`` of an ``A_z`` field ``(K, N)`` and the bed of each of its ``N``
+    columns (m, positive down)."""
+    z_levels: np.ndarray
+    depth: np.ndarray
+
+
+def az_columns(mesh) -> AzColumns:
+    """The columns ``VelocityField.az`` lives on: the cells down to their floors on a 3-D mesh
+    with velocities on the cell sides (``sides.az_columns``), else the nodes."""
+    if mesh.sides is not None and mesh.sides.vertical is not None:
+        return AzColumns(*mesh.sides.az_columns)
+    return AzColumns(mesh.z_levels, mesh.depth)
 
 
 def az_sub_steps(dt: float, dt_sub_max: Optional[float]) -> int:

@@ -132,6 +132,10 @@ class DiffusionStepArgs(NamedTuple):
     # Sub-steps of the vertical Az kick per step (numerics.diffusion.
     # az_dt_sub_max in a run without the vertical column step); 1 = one kick.
     az_n_sub: int = 1
+    # (P,) bool: the SURFACED particles, which the step function sees as ALIVE
+    # (tracking._step_mobile).  Read by the kicks on cell sides only: they hold
+    # such a particle at the surface.  None = no particle is SURFACED.
+    surfaced: Optional[np.ndarray] = None
 
 
 # Scheme-id constants — Numba kernels switch on int rather than string
