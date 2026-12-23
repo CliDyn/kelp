@@ -38,7 +38,7 @@ aux_streams:
   - src/kelp/engine/velocity_terms.py:stage_terms
   - src/kelp/backends/numba/rk_driver.py:generic_step
   doc: docs/aux_streams.md
-  verified_at: dc5f34d
+  verified_at: 67bc8de
 beaching:
   code:
   - src/kelp/numerics/beaching.py:coastal_set
@@ -400,7 +400,7 @@ dev_readers:
   - src/kelp/readers/__init__.py:open_water_kwargs
   - src/kelp/readers/healpix.py:IceReadArgs
   doc: docs/dev/readers.md
-  verified_at: 368c59e
+  verified_at: 67bc8de
 dev_statistics:
   code:
   - src/kelp/statistics/config.py:parse_statistics
