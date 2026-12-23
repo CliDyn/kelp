@@ -53,7 +53,8 @@ def whole(request, tmp_path_factory):
     assert (status[7] == ic.NOT_RELEASED).sum() == 8
     assert ("berg_calved" in t) == (berg is not None)
     if berg:
-        assert (t["berg_calved"][-2:, -1] > 0).tolist() == [True, False]
+        # the berg in dense ice breaks by its foot only, which the waves cut there slowly
+        assert (t["berg_calved"][-2:, -1] > 0).tolist() == [True, berg["breakup"] == "huth2022"]
     return SimpleNamespace(folder=folder, cfg=cfg, sea=sea, streams=streams, store=store,
                            stats=stats, restart=restart, t=t, berg=berg)
 
@@ -204,8 +205,8 @@ def test_threads_and_formats(whole, tmp_path):
 @pytest.mark.parametrize("whole", ic.BREAKS, indirect=True)
 def test_two_realizations(whole, tmp_path):
     """Each of two realizations, the second starting a day later, is the single run from its
-    start.  With a breakup the draws of the second are its own: its ``berg_calved`` is not that of
-    the single run from its start.
+    start.  Where the pieces are drawn, the draws of the second are its own: its ``berg_calved`` is
+    not that of the single run from its start.
 
     Mutant: the realization left out of the draw -> red."""
     kw = dict(statistics=None, output="out.nc", change=lambda doc: doc["time"].update(n_steps=16))
@@ -215,7 +216,7 @@ def test_two_realizations(whole, tmp_path):
     for k, single in enumerate(singles):
         got = ic.read(tmp_path / "two" / f"out_r{k}.nc")
         ic.check_every_record(got)
-        if k and whole.berg:
+        if k and whole.berg == ic.BREAK:
             assert not np.array_equal(got["berg_calved"], single["berg_calved"])
         else:
             _same(got, single, f"realization {k}")

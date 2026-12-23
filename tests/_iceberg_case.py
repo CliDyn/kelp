@@ -48,7 +48,8 @@ SIZE_COLUMNS = {key: {"source": "seed_column", "column": k} for key, k in
 #: the section of a run whose bergs break up, and the settings of the module a whole-run test is
 #: made with
 BREAK = {"breakup": "england2020", "seed": 7}
-BREAKS = [pytest.param(None, id="none"), pytest.param(BREAK, id="england2020")]
+BREAKS = [pytest.param(None, id="none"), pytest.param(BREAK, id="england2020"),
+          pytest.param({"breakup": "huth2022"}, id="huth2022")]
 
 
 class Ocean(NamedTuple):
