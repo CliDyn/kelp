@@ -21,9 +21,9 @@ loss.  "Not placed" is, for ``fragments``, the loss of a berg that no record sho
 
 **The clock.**  A record is the end of a step, and a seed starts at the record in which its loss
 shows, at the position of the berg there: so times are known to the interval between records.
-``--start`` is the instant at which the next run starts, its ``time.start_date`` (without temporal
-interpolation the time of its first record), in the calendar of the store; ``--dt`` is its
-``numerics.dt``.  A seed that is released in the last step or later never moves: the tool prints the
+``--start`` is the instant at which the next run starts, in the calendar of the store: with temporal
+interpolation its ``time.start_date``; without it, on time means, the middle of its first averaging
+window (12:00 for daily means).  ``--dt`` is its ``numerics.dt``.  A seed that is released in the last step or later never moves: the tool prints the
 smallest ``time.n_steps``.
 
 **Sizes.**  A berg that melted out has no size in its last record; the one of the record before is
@@ -180,7 +180,7 @@ def release_seconds(store: Store, start: str, dt: float, used=None) -> np.ndarra
                                       calendar=store.calendar))
     except ValueError as exc:
         _fail("--start", f"{start} is not a date of the calendar {store.calendar} of {store.path} "
-              f"({exc})", "the time.start_date of the next run")
+              f"({exc})", "the instant at which the next run starts")
     seconds = store.times - begin
     used = np.arange(seconds.size) if used is None else np.unique(used)
     early = used[seconds[used] < 0.0]
@@ -305,7 +305,7 @@ def _write(out, table: np.ndarray, header: Sequence[str]) -> None:
 def _header(command: str, stores: Sequence[Store], start: str, dt: float) -> List[str]:
     return [f"{command} of an iceberg run ({TOOL})",
             "stores: " + ", ".join(s.path.name for s in stores),
-            f"the next run starts at {start} (time.start_date) with numerics.dt: {dt!r}"]
+            f"the next run starts at {start}, with numerics.dt: {dt!r}"]
 
 
 def _finish(out, table: np.ndarray, dt: float, result: Dict[str, Any], effect: str) -> None:
@@ -443,7 +443,8 @@ def meltwater(stores, out, *, start: str, dt: float, mass: float,
                 account["melted"] += int(a[variable][:, -1].sum())
                 account["in_seeds"] += int(times.sum()) * m - int((m - rest[left]).sum())
                 account["count"] += int(times.sum())
-                info["no_draft"] += int(times[draft[berg, record] == 0.0].sum())
+                if part > 0.0:                      # the waves melt at the surface anyway
+                    info["no_draft"] += int(times[draft[berg, record] == 0.0].sum())
                 seeds.kg += float(a[variable][:, -1].sum()) * store.quantum
                 seeds.origins += int(np.count_nonzero(last >= 0))
                 seeds.count += int(times.sum())
@@ -490,8 +491,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         p.add_argument("stores", nargs="+", metavar="STORE",
                        help="trajectory store of an iceberg run (.nc or .zarr)")
         p.add_argument("--output", required=True, help="the seed file to write")
-        p.add_argument("--start", required=True, help="ISO date at which the next run starts, its "
-                       "time.start_date (in the calendar of the store)")
+        p.add_argument("--start", required=True, help="ISO date at which the next run starts, in "
+                       "the calendar of the store: its time.start_date; without temporal "
+                       "interpolation, on time means, the middle of its first window")
         p.add_argument("--dt", required=True, type=float, help="numerics.dt of the next run, s")
         p.add_argument("--mass", type=float, required=name == "meltwater",
                        help="kg per seed, a multiple of mass_quantum_kg" + (

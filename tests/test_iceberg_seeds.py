@@ -155,7 +155,7 @@ def test_one_fragment_row(tmp_path):
     assert head == [
         "# fragments of an iceberg run (iceberg_seeds)",
         "# stores: a.nc",
-        "# the next run starts at 2018-01-01 (time.start_date) with numerics.dt: 21600.0",
+        "# the next run starts at 2018-01-01, with numerics.dt: 21600.0",
         "# modules.iceberg of the next run: length_m column 7, width_m 8, thickness_m 9, scale 10, "
         "breakup: none",
         "# and, for the masses of the store, rho_berg: 850.0, mass_quantum_kg: 1000.0, "
@@ -389,10 +389,14 @@ def test_depth_at_most_the_water(tmp_path):
 
 
 def test_melted_berg(tmp_path, capsys):
-    """The draft of the record before; without one the water starts at the surface."""
-    a = store(tmp_path / "a.nc", berg_draft=[[80, 0], [0, 0]], berg_melt_basal=[[1, 6], [4, 4]])
+    """The draft of the record before; without one the water starts at the surface.  The water of the
+    waves starts there in any case and is not counted.
+
+    Mutant: the seeds of the waves counted too -> red."""
+    a = store(tmp_path / "a.nc", berg_draft=[[80, 0], [0, 0]], berg_melt_basal=[[1, 6], [4, 4]],
+              berg_melt_erosion=[[0, 0], [5, 5]])
     result, r = meltwater(a, tmp_path / "w.dat")
-    assert r[:, 2].tolist() == [80, 80, 0] and r[:, 4].tolist() == [5000, 1000, 4000]
+    assert r[:, 2].tolist() == [80, 80, 0, 0] and r[:, 4].tolist() == [5000, 1000, 4000, 5000]
     assert result["stores"][0]["no_draft"] == 1
     assert "  1 seeds start at the surface: no record shows the draft of their berg\n" in (
         capsys.readouterr().out)
