@@ -143,6 +143,7 @@ ANOMALY = dict(var="u_anom", north="v_anom", role="active_stage", evaluator="col
 MEAN_UV = dict(var="u_ref", north="v_ref", role="passive_step", evaluator="column_mean",
                depth_from="probe_depth")
 TOP = dict(var="u_top", north="v_top", role="passive_step", evaluator="column_top")
+AT_UV = {**MEAN_UV, "evaluator": "column_at"}
 MEAN_T = dict(var="t_mean", role="passive_step", evaluator="column_mean", source_var="temp",
               depth_from="probe_depth")
 KEEL_T = dict(var="t_keel", role="passive_step", source_var="temp", depth_from="probe_depth")
@@ -190,6 +191,7 @@ def _column(kind, evaluator, role, north=None, source_var=None, depth_from="prob
 _ACCEPTED = {
     "anomaly": (ANOMALY, _column("active_stage", "column_anomaly", "u_anom", "v_anom")),
     "mean_velocity": (MEAN_UV, _column("passive_step", "column_mean", "u_ref", "v_ref")),
+    "velocity_at": (AT_UV, _column("passive_step", "column_at", "u_ref", "v_ref")),
     "top": (TOP, _column("passive_step", "column_top", "u_top", "v_top", depth_from=None)),
     "mean_scalar": ({**MEAN_T, "units": "m"},
                     _column("passive_step", "column_mean", "t_mean", source_var="temp",
@@ -241,6 +243,10 @@ _LATER = {
     "mean_velocity_offset": {**MEAN_UV, "offset_const": "t_offset"},
     "mean_one_param": {**MEAN_T, "params": {"c1": 1.0}},
     "mean_level": {**MEAN_T, "level": "top"},
+    "at_active": {**AT_UV, "role": "active_stage"},
+    "at_no_depth": {**AT_UV, "depth_from": None},
+    "at_scalar": {**MEAN_T, "evaluator": "column_at"},
+    "at_params": {**AT_UV, "params": C12},
     "top_depth": {**TOP, "depth_from": "probe_depth"},
     "top_scalar": {**TOP, "north": None, "source_var": "temp"},
     "plain_offset": {**KEEL_T, "offset_const": "t_offset"},
@@ -273,6 +279,11 @@ _MESH = ("modules.mean_probe: averages over a depth and samples at a property's 
 _3D = "modules.mean_probe: {} averages over layers and needs a 3-D run; valid: mode.Fdrift3D: true"
 _REFUSED = {
     "mean_2d": (MEAN_T, dict(vertical="2d"), _3D.format("column_mean")),
+    "at_2d": (AT_UV, dict(vertical="2d"), "modules.mean_probe: column_at reads the layer at a "
+              "depth and needs a 3-D run; valid: mode.Fdrift3D: true"),
+    "uv_interp_at": (AT_UV, dict(uv_interp="edge_leastsq"),
+                     "modules.mean_probe: the current at a depth is taken with numerics.uv_interp "
+                     "barycentric or leastsq (got edge_leastsq)"),
     "anomaly_2d": (ANOMALY, dict(vertical="2d"), _3D.format("column_anomaly")),
     "depth_2d": (KEEL_T, dict(vertical="2d"),
                  "modules.mean_probe: a sample of 'temp' at the depth probe_depth needs a 3-D "
@@ -476,7 +487,8 @@ def test_variable_checked(tmp_path):
     module's preflight.  Mutants: the averages left out of either -> red."""
     assert _refusal(_case(tmp_path / "a", {**MEAN_T, "source_var": "thetao"})) == (
         "modules.mean_probe: the variable 'thetao' is not in the run's dataset (needed once per "
-        "step for t_mean); valid: a variable of data.ncinput or data.ncinput_scalars")
+        "step for t_mean); valid: a variable of data.ncinput or data.ncinput_scalars "
+        "(there: salt, ssh, temp, unod, vnod, w)")
     assert _refusal(_case(tmp_path / "b", {**MEAN_T, "units": "m s-1"})).startswith(
         "modules.mean_probe: the variable 'temp' of the run's dataset has the units 'degC'; "
         "t_mean needs m s-1, ")

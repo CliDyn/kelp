@@ -602,10 +602,10 @@ and [`docs/dev/readers.md`](dev/readers.md)):
   held over the whole step) or `"active_stage"` (Stage 3, every RK stage). On
   `stream="primary"`, `source_var` reads a scalar from the run's own ocean
   output (at the particle's depth or at a `float64` property named by
-  `depth_from`). Three evaluators read the run's own output over a depth:
+  `depth_from`). Four evaluators read the run's own output over a depth or at it:
   `column_mean` gives the mean of the velocity or of a scalar from the surface
   down to `depth_from`, `column_anomaly` the mean of the velocity minus its top
-  layer, and `column_top` the velocity of the top layer (`dev/engine.md`,
+  layer, `column_at` the velocity of the layer that holds `depth_from`, and `column_top` the velocity of the top layer (`dev/engine.md`,
   `dev/numerics.md`). Every declared requirement must
   be read by at least one kernel of the module (`field.<v>` and `field_ok.<v>`,
   or `field_ok.<v>` alone). The driver guarantees finite values: where a sample

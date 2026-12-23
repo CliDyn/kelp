@@ -22,8 +22,14 @@ the tracker was developed privately from 2026-06.
     chosen instead.
   - It capsizes when it is too narrow for its thickness (Wagner et al., 2017b). It
     rests while its keel is on the bed, and floats again when it has become thin
-    enough. A coast or the front of an ice shelf holds it until wind and current
-    carry it away.
+    enough. The output has the depth of the water that this test uses
+    (`berg_water_depth`).
+  - A coast or the front of an ice shelf stops only the motion against it: the
+    iceberg slides along the edge of the mesh. Where nothing is left of the motion,
+    it stays until wind and current carry it away. The output counts both kinds of
+    steps, and those in the grip of the sea ice.
+  - The melt at the base takes the speed of the water that passes the keel
+    (`slip_ref: keel`); `slip_ref: current` takes the current that moves the iceberg.
   - The sizes can be one number for all icebergs or stand in the seed file, from
     column 7 on. The output has the size, the mass and the mass lost by each
     process. Released mass, present mass and melted mass always add up exactly.
@@ -36,21 +42,24 @@ the tracker was developed privately from 2026-06.
 - **For authors of modules:**
   - `FieldRequirement` can ask for the run's own output over a depth. `column_mean`
     is the mean from the surface down to a depth, `column_anomaly` the mean of the
-    current minus its top layer, and `column_top` the current of the top layer.
+    current minus its top layer, `column_at` the current of the layer that holds the
+    depth, and `column_top` the current of the top layer.
     `depth_from` names the property that holds the depth, `offset_const` a constant
     to subtract first, and `cadence_key` the setting that a refusal of a too long
     record interval names.
   - `PropertySpec(reset=True)` sets a property back at the start of every step, for
     an amount that belongs to one step. A weighted statistics item with
     `every_steps` above 1 is refused for such a weight.
-  - New inputs of `post_step` kernels: `u_start`, `v_start`, `eta_nn`, `held`. New
-    inputs of `velocity_lock` kernels of kind `field`: `lock_thick`, `lock_thick_ok`.
+  - New inputs of `post_step` kernels: `u_start`, `v_start`, `eta_nn`, `held`,
+    `slid`. New inputs of `velocity_lock` kernels of kind `field`: `lock_thick`, `lock_thick_ok`.
   - `PreflightContext` tells more about the run: `mesh_cut`, `mesh_share()`,
     `bed_stepped`, `z_levels_full`, `beaching_enabled`.
   - The observer of a job (`leg_monitor`) now runs after the `post_step` kernels, so
     it sees the properties that the step has written.
-  - New reason code `ICEBERG` (12). A particle with it is held at coasts and ice
-    shelves (`kelp.engine.coast`) and never beaches.
+  - New reason code `ICEBERG` (12). A particle with it slides along coasts and
+    ice shelves or is held there (`kelp.engine.coast`), and never beaches.
+  - The refusal of a variable that the run's output does not have names the key of
+    the module's section and lists the variables that are there.
 
 ## [1.4.0] - 2026-12-22
 

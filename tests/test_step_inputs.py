@@ -37,7 +37,7 @@ from tests.test_velocity_lock import _same_bits
 from tests.test_velocity_lock_field import _field_lock, _records, _terms
 
 ALIVE, SURFACED = int(ParticleStatus.ALIVE), int(ParticleStatus.SURFACED)
-STEP_INPUTS = ("u_start", "v_start", "eta_nn", "held")
+STEP_INPUTS = ("u_start", "v_start", "eta_nn", "held", "slid")
 THICK = ("lock_thick", "lock_thick_ok")
 
 
@@ -51,13 +51,13 @@ def _drivers_beside_the_run(tmp_path, monkeypatch):
 # ---------------------------------------------------------------------------
 
 def test_input_names():
-    """The six inputs end the tuples of their hooks, and each is an array of the driver's layout,
+    """The seven inputs end the tuples of their hooks, and each is an array of the driver's layout,
     not an argument of its signature.  Red before the feature: the names are missing."""
     from kelp.backends.numba import hook_drivers as hd
     from kelp.engine import column
-    assert api.HOOK_INPUTS["post_step"][-4:] == STEP_INPUTS == column._STEP
+    assert api.HOOK_INPUTS["post_step"][-5:] == STEP_INPUTS == column._STEP
     assert api.HOOK_INPUTS["velocity_lock"][-2:] == THICK
-    assert hd._ARRAY_INPUTS["post_step"][-4:] == STEP_INPUTS
+    assert hd._ARRAY_INPUTS["post_step"][-5:] == STEP_INPUTS
     assert hd._ARRAY_INPUTS["velocity_lock"] == THICK
     assert registry._FIELD_LOCK_INPUTS[-2:] == THICK
     assert not set(THICK) & set(hd._FIELD_LOCK_SIGNATURE)
@@ -145,9 +145,9 @@ def test_driver_texts_unchanged():
 # 2. the step inputs of post_step
 # ---------------------------------------------------------------------------
 
-def post_echo(held, u_start, v_start, eta_nn):
-    """No status change; the four step inputs as they come."""
-    return (0, 0, u_start, v_start, eta_nn, held)
+def post_echo(held, u_start, v_start, eta_nn, slid):
+    """No status change; the five step inputs as they come."""
+    return (0, 0, u_start, v_start, eta_nn, held, slid)
 
 
 def test_step_inputs_reach_the_kernel(tmp_path):
@@ -157,23 +157,24 @@ def test_step_inputs_reach_the_kernel(tmp_path):
     its names, the step is refused naming ``step_inputs``.
 
     Mutant: the values of two names exchanged -> red."""
-    spec = KernelSpec("post_step", post_echo, ("held", "u_start", "v_start", "eta_nn"),
-                      ("status", "reason", "a", "b", "c", "d"))
-    props = tuple(PropertySpec(n, "float64", initial=-1.0, to_write=False) for n in "abcd")
+    spec = KernelSpec("post_step", post_echo, ("held", "u_start", "v_start", "eta_nn", "slid"),
+                      ("status", "reason", *"abcde"))
+    props = tuple(PropertySpec(n, "float64", initial=-1.0, to_write=False) for n in "abcde")
     post, mesh = _post_step(tmp_path, spec, props)
-    assert post.step_names == ("held", "u_start", "v_start", "eta_nn")
+    assert post.step_names == ("held", "u_start", "v_start", "eta_nn", "slid")
     assert post.ice_names == ()
     state = _state2d(mesh, props)
     given = {"u_start": np.array([0.1, 0.2, 0.3]), "v_start": np.array([-1.1, -1.2, -1.3]),
              "eta_nn": np.array([2.1, 2.2, 2.3], dtype=np.float32),
-             "held": np.array([1, 0, 1], dtype=np.uint8)}
+             "held": np.array([1, 0, 1], dtype=np.uint8),
+             "slid": np.array([0, 1, 0], dtype=np.uint8)}
     (proposal,), writes = _step(post, state, step_inputs=given)
     assert (proposal.status == NO_CHANGE).all()
-    for prop, name in zip("abcd", STEP_INPUTS):
+    for prop, name in zip("abcde", STEP_INPUTS, strict=True):
         want = given[name].astype(np.float64)
         want[2] = -1.0
         _same_bits(writes[prop], want, name)
-    read = "the post_step kernels read held, u_start, v_start, eta_nn"
+    read = "the post_step kernels read held, u_start, v_start, eta_nn, slid"
     with pytest.raises(ValueError) as exc:
         _step(post, state)
     assert str(exc.value) == f"step_inputs: {read}; valid: the mapping of these inputs of the step"

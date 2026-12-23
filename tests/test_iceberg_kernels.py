@@ -25,24 +25,27 @@ DAY = 86400.0
 
 DRIFTING, AGROUND, MELTED = (6, 12), (7, 10), (8, 6)
 NO_CHANGE = (0, 0)
-WRITES = ("berg_length", "berg_width", "berg_thickness", "berg_draft", "berg_mass",
-          "berg_melt_basal", "berg_melt_side", "berg_melt_erosion", "berg_dmelt",
-          "berg_n_capsized", "berg_n_held", "berg_n_no_wind", "berg_n_no_water", "berg_n_no_ice",
-          "berg_n_no_bed")
+WRITES = ("berg_length", "berg_width", "berg_thickness", "berg_draft", "berg_water_depth",
+          "berg_mass", "berg_melt_basal", "berg_melt_side", "berg_melt_erosion", "berg_dmelt",
+          "berg_n_capsized", "berg_n_held", "berg_n_slid", "berg_n_locked", "berg_n_no_wind",
+          "berg_n_no_water", "berg_n_no_ice", "berg_n_no_bed")
 OUTPUTS_2D = ("status", "reason") + WRITES
 OUTPUTS = ("status", "reason", "z") + WRITES
 
 #: a berg of 1000 x 800 x 250 m afloat in deep water, one day, every sample valid
 BASE = dict(
-    dt=DAY, status0=6.0, held=0.0, z_top=0.0, depth_nn=4000.0, eta_nn=0.0, u_start=0.1, v_start=0.0,
+    dt=DAY, status0=6.0, held=0.0, slid=0.0, z_top=0.0, depth_nn=4000.0, eta_nn=0.0, u_start=0.1,
+    v_start=0.0,
     u_ref=0.0, v_ref=0.0, u_ref_ok=1.0, v_ref_ok=1.0, u_top=0.0, v_top=0.0, u_top_ok=1.0,
     v_top_ok=1.0, t_top=1.0, t_top_ok=1.0,
     t_keel=0.5, t_keel_ok=1.0, side_rate=0.004, side_ok=1.0, t_mean=0.0, t_mean_ok=1.0, s_top=34.0,
     s_top_ok=1.0, s_mean=0.0, s_mean_ok=1.0, u10=9.0, v10=0.0, u10_ok=1.0, v10_ok=1.0, conc=0.5,
     conc_ok=1.0,
-    thick_ok=1.0, all_masked=0.0, berg_length=1000.0, berg_width=800.0, berg_thickness=250.0,
+    thick=0.5, thick_ok=1.0, all_masked=0.0, berg_length=1000.0, berg_width=800.0,
+    berg_thickness=250.0,
     berg_draft=RATIO * 250.0, berg_v0=2.0e8, berg_q0=170_000_000.0, berg_melt_basal=0.0,
     berg_melt_side=0.0, berg_melt_erosion=0.0, berg_n_capsized=0.0, berg_n_held=0.0,
+    berg_n_slid=0.0, berg_n_locked=0.0,
     berg_n_no_wind=0.0, berg_n_no_water=0.0, berg_n_no_ice=0.0, berg_n_no_bed=0.0, ratio=RATIO,
     q=1000.0, eps_c=EPS_C, slip_floor=0.01, cb=0.58, b1=7.62e-3, b2=1.29e-3, t_offset=0.0,
     decay=1.0, basal_keel=1.0, gate=1.0, side_kind=0.0, england=0.0, capsize=1.0, grounding=1.0,
@@ -368,7 +371,7 @@ def test_no_melt_keeps_the_quanta():
         for changes in (NO_DECAY, dict(t_keel_ok=0.0)):
             now = after(state, step(**state, **changes, q=q))
             out = step(**now, **changes, q=q)
-            assert [out[k] for k in WRITES[5:9]] == [0.0] * 4
+            assert [out[k] for k in WRITES[6:10]] == [0.0] * 4
             assert out["berg_mass"] == state["berg_q0"] * q
             rolled += out["berg_n_capsized"]
     assert rolled > 100.0
@@ -511,6 +514,8 @@ def test_slip_at_rest():
 def test_counters():
     """Held steps, and the ice samples that the lock needed and did not get."""
     assert step(held=1.0, berg_n_held=4.0)["berg_n_held"] == 5.0
+    along = step(slid=1.0, berg_n_slid=4.0)
+    assert (along["berg_n_slid"], along["berg_n_held"]) == (5.0, 0.0)
 
     def no_ice(**changes):
         return step(**{**dict(conc=0.95, thick_ok=0.0), **changes})["berg_n_no_ice"]
@@ -522,6 +527,37 @@ def test_counters():
     assert no_ice(strength_on=0.0, all_masked=1.0) == 1.0
     for off in (dict(lock_on=0.0), dict(status0=7.0), dict(conc=0.85), dict(conc_ok=0.0)):
         assert no_ice(all_masked=1.0, **off) == 0.0
+
+
+def test_locked_steps():
+    """The steps in which the ice has at least half of the velocity, by the formula of the drift
+    from the ice of the step end.  At 95 % the ramp of the concentration is 1, and that of the
+    strength 0.5 at 8500 N/m, that is at a volume of 8500 / (20000 exp(-1)) = 1.155270 m per area
+    or a thickness of 1.216073 m.  By the concentration alone the half is at 88 %.
+
+    Mutants: the volume in place of the thickness -> red; the strength not looked at -> red;
+    ``lock: false`` counted -> red."""
+    def locked(**changes):
+        return step(**{**dict(conc=0.95, thick=2.0), **changes}, berg_n_locked=3.0)[
+            "berg_n_locked"] - 3.0
+    assert locked(thick=1.21608) == 1.0 and locked(thick=1.21607) == 0.0
+    assert locked(conc=0.8801, strength_on=0.0) == 1.0
+    assert locked(conc=0.8799, strength_on=0.0) == 0.0
+    assert locked(conc=0.95, thick=0.0, thick_ok=1.0, strength_on=0.0) == 1.0
+    for off in (dict(lock_on=0.0), dict(status0=7.0), dict(conc_ok=0.0), dict(all_masked=1.0),
+                dict(thick_ok=0.0)):
+        assert locked(**off) == 0.0, off
+
+
+def test_water_depth():
+    """The number the grounding test compares the draft with, also with ``grounding: false``; 0
+    where the mesh has no bed or no number is known.
+
+    Mutant: the elevation left out -> red."""
+    assert step(depth_nn=205.0, eta_nn=-0.5)["berg_water_depth"] == 204.5
+    assert step(depth_nn=205.0, eta_nn=1.5, grounding=0.0)["berg_water_depth"] == 206.5
+    assert step(depth_nn=math.nan)["berg_water_depth"] == 0.0
+    assert step(depth_nn=0.0, eta_nn=0.4)["berg_water_depth"] == 0.0
 
 
 def test_book():

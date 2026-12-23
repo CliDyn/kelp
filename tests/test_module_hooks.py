@@ -35,7 +35,7 @@ POST_FIXED = ("t", "age", "dt", "time_dir", "z", "lon", "lat", "pid", "release_g
               "ice_all_masked", "ice_outside", "coastal", "depth_nn", "lon_geo", "lat_geo",
               "cal_md0", "cal_md", "cal_dyear", "ice_end_all_masked", "ice_thick",
               "ice_thick_ok", "ice_thick0", "ice_thick0_ok", "u_start", "v_start", "eta_nn",
-              "held")
+              "held", "slid")
 #: the post_step inputs a run without a masked primary field, without needs_geo_pos, may read
 POST_PLAIN = tuple(x for x in POST_FIXED
                    if not x.startswith("ice_") and x not in ("coastal", "lon_geo", "lat_geo"))

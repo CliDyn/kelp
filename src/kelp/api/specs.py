@@ -52,9 +52,11 @@ KNOWN_HOOKS = ("init_particles", "update_state", "velocity_add", "velocity_lock"
 #: 100*month + day + seconds_of_day/86400 at the step start and end and "cal_dyear" the calendar
 #: year at the step end minus at the step start, on the calendar of the forcing time axis;
 #: "u_start", "v_start" the velocity at the start of the step, that of the first integrator stage
-#: with its velocity terms and lock (m/s, tracking frame; 0 where the particle has not moved yet);
+#: with its velocity terms and lock (m/s, tracking frame; 0 where the particle has not moved yet;
+#: of a particle a coast stopped or deflected its displacement over the length of the step);
 #: "eta_nn" the sea-surface elevation (m) at the node nearest the post-hook position at the step
-#: end (0 where the output has none); "held" (0/1) the particle was held at the coast in this step.
+#: end (0 where the output has none); "held" (0/1) the particle was held at the coast in this step,
+#: "slid" (0/1) it slid along the coast.
 #: vertical_velocity and post_step: "lon_geo", "lat_geo" are the geographic position at the end of
 #: the step (the position un-rotated from the frame of mesh.rotation; a kernel that reads them
 #: declares KernelSpec(..., needs_geo_pos=True)).  vertical_velocity: "n_j2000" is the solar time
@@ -119,7 +121,7 @@ HOOK_INPUTS: Mapping[str, Tuple[str, ...]] = MappingProxyType({
                   "ice_all_masked", "ice_outside", "coastal", "depth_nn", "lon_geo", "lat_geo",
                   "cal_md0", "cal_md", "cal_dyear", "ice_end_all_masked", "ice_thick",
                   "ice_thick_ok", "ice_thick0", "ice_thick0_ok", "u_start", "v_start", "eta_nn",
-                  "held"),
+                  "held", "slid"),
     "update_state": ("t", "age", "dt", "time_dir", "g", "z", "lon", "lat", "lon_geo", "lat_geo",
                      "n_j2000", "status", "reason", "layer", "layer_dz", "pid", "release_g", "seed",
                      "real_id", "module_id"),
@@ -184,7 +186,8 @@ class FieldRequirement:
     depth_from : str or None
         On ``stream="primary"``: the name of a ``float64`` record property of
         the module, a depth in metres.  The evaluators ``column_mean`` and
-        ``column_anomaly`` average from the surface down to it; without an
+        ``column_anomaly`` average from the surface down to it, ``column_at``
+        takes the layer that holds it; without an
         evaluator the scalar is sampled at that depth in place of ``z``.
     offset_const : str or None
         On ``stream="primary"``, a ``column_mean`` of a scalar: the name of a
@@ -195,12 +198,14 @@ class FieldRequirement:
         record interval names.  None: the module's one key for its forcing
         interval, where it has one.
 
-    On ``stream="primary"`` three evaluators read the run's own output over a
-    depth; ``north`` marks the run's own velocity (no ``source_var``):
+    On ``stream="primary"`` four evaluators read the run's own output over a
+    depth or at it; ``north`` marks the run's own velocity (no ``source_var``):
     ``column_anomaly`` (``active_stage``, velocity: the mean over ``[0,
     depth_from]`` minus the top layer), ``column_mean`` (``passive_step``,
     velocity or scalar: the mean; for a scalar with ``params`` ``{c1, c2}`` the
-    mean of ``max(c1 x + c2 x**2, 0)``) and ``column_top`` (``passive_step``,
+    mean of ``max(c1 x + c2 x**2, 0)``), ``column_at`` (``passive_step``,
+    velocity: the layer that holds ``depth_from``, the last wet one where that
+    lies below the bed) and ``column_top`` (``passive_step``,
     velocity: the top layer).
 
     Refused at construction: ``level`` other than None or ``"top"``, a limit

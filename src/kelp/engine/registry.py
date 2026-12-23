@@ -224,7 +224,8 @@ _THICK_PRIMARY = ("primary", "passive_step", "conc_at")
 #: source_var names the dataset's variable
 _PASSIVE_PRIMARY = ("primary", "passive_step", None)
 #: the evaluators of the run's own output over a depth (stream="primary")
-_COLUMN_EVALUATORS: Tuple[str, ...] = ("column_anomaly", "column_mean", "column_top")
+_COLUMN_EVALUATORS: Tuple[str, ...] = ("column_anomaly", "column_mean", "column_at",
+                                      "column_top")
 #: the refusal of a conc_at requirement whose params are not {"volume": 0 or 1}
 _VOLUME_REFUSAL = 'conc_at needs params {"volume": 0 or 1}'
 #: the refusal of a conc_at requirement without a masked_uv one on its source
@@ -444,8 +445,9 @@ class PrimaryField:
 
 @dataclass(frozen=True)
 class ColumnField:
-    """One field of the run's own output a module reads as an average over a depth, or as
-    the top layer beside one (the evaluators ``column_*`` of ``FieldRequirement``).
+    """One field of the run's own output a module reads as an average over a depth, as the
+    velocity at that depth, or as the top layer beside one (the evaluators ``column_*`` of
+    ``FieldRequirement``).
 
     Attributes
     ----------
@@ -454,7 +456,7 @@ class ColumnField:
     kind : str
         ``"active_stage"`` or ``"passive_step"``.
     evaluator : str
-        ``"column_anomaly"``, ``"column_mean"`` or ``"column_top"``.
+        ``"column_anomaly"``, ``"column_mean"``, ``"column_at"`` or ``"column_top"``.
     role : str
         The name its kernels read; of a velocity the east component.
     north : str or None
@@ -1487,10 +1489,10 @@ def _check_units_class(head: str, units: Optional[str]) -> None:
 def _check_column(name: str, module_id: int, req: FieldRequirement) -> ColumnField:
     """A requirement with an evaluator of :data:`_COLUMN_EVALUATORS` on the primary stream.
     Accepted: ``column_anomaly`` (``active_stage``) and ``column_mean`` (``passive_step``) of the
-    run's velocity (``north``, no ``source_var``) with ``depth_from``; ``column_top``
-    (``passive_step``) of the velocity without it; ``column_mean`` of a scalar (``source_var``,
-    no ``north``) with ``depth_from``, ``params`` None or exactly ``{c1, c2}``, and optionally
-    ``offset_const`` and ``units``.  Refuses (ValueError) another shape ("arrives in a later
+    run's velocity (``north``, no ``source_var``) with ``depth_from``; ``column_at``
+    (``passive_step``) of the velocity with it, ``column_top`` without it; ``column_mean`` of a
+    scalar (``source_var``, no ``north``) with ``depth_from``, ``params`` None or exactly
+    ``{c1, c2}``, and optionally ``offset_const`` and ``units``.  Refuses (ValueError) another shape ("arrives in a later
     version") and an unknown units class."""
     head = f"modules.{name}: field requirement {req!r}"
     scalar = req.source_var is not None and req.north is None
@@ -1499,8 +1501,9 @@ def _check_column(name: str, module_id: int, req: FieldRequirement) -> ColumnFie
     deep = req.depth_from is not None
     if req.evaluator == "column_anomaly":
         shaped = req.role == "active_stage" and velocity and deep
-    elif req.evaluator == "column_top":
-        shaped = req.role == "passive_step" and velocity and not deep
+    elif req.evaluator in ("column_at", "column_top"):
+        shaped = (req.role == "passive_step" and velocity
+                  and deep == (req.evaluator == "column_at"))
     else:
         shaped = (req.role == "passive_step" and deep and (velocity or scalar)
                   and (req.params is None or set(req.params) == {"c1", "c2"}))
@@ -1537,7 +1540,9 @@ def _check_column_facts(primary_fields: Sequence[PrimaryField],
     if facts.vertical == "2d":
         for f in column_fields:
             if f.depth_from is not None:
-                raise ValueError(f"modules.{f.module}: {f.evaluator} averages over layers and "
+                does = ("reads the layer at a depth" if f.evaluator == "column_at"
+                        else "averages over layers")
+                raise ValueError(f"modules.{f.module}: {f.evaluator} {does} and "
                                  "needs a 3-D run; valid: mode.Fdrift3D: true")
         for f in at_depth:
             raise ValueError(f"modules.{f.module}: a sample of '{f.source_var}' at the depth "
@@ -1552,8 +1557,9 @@ def _check_column_facts(primary_fields: Sequence[PrimaryField],
                              "mesh.healpix_geometry: dual")
     for f in column_fields:
         if f.source_var is None and facts.uv_interp not in ("barycentric", "leastsq"):
-            what = ("the current of the top layer" if f.evaluator == "column_top"
-                    else "the mean of the current over a depth")
+            what = {"column_top": "the current of the top layer",
+                    "column_at": "the current at a depth",
+                    }.get(f.evaluator, "the mean of the current over a depth")
             raise ValueError(f"modules.{f.module}: {what} is taken with numerics.uv_interp "
                              f"barycentric or leastsq (got {facts.uv_interp})")
     for f in column_fields:
@@ -2390,7 +2396,7 @@ def _own_field_text(f) -> str:
     :class:`PrimaryField` with ``depth_from``)."""
     north = getattr(f, "north", None)
     what = {None: f"at the depth {f.depth_from}", "column_top": "top layer",
-            "column_mean": f"mean over {f.depth_from}",
+            "column_mean": f"mean over {f.depth_from}", "column_at": f"layer at {f.depth_from}",
             "column_anomaly": f"mean over {f.depth_from} minus top layer",
             }[getattr(f, "evaluator", None)]
     return (f"primary {f.role}" + (f"/{north}" if north else "")

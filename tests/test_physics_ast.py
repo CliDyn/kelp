@@ -1397,15 +1397,17 @@ def _iceberg_step_rows(two_d: bool) -> List[Tuple[Any, ...]]:
     top = 2.0 ** 31 - 2.0
     ratio = 850.0 / 1025.0
     base = dict(
-        dt=21600.0, status0=6.0, held=0.0, z_top=0.0, depth_nn=4000.0, eta_nn=-0.5, u_start=0.1,
-        v_start=-0.1, u_ref=0.05, v_ref=0.02, u_ref_ok=1.0, v_ref_ok=1.0, u_top=0.1, v_top=0.0,
+        dt=21600.0, status0=6.0, held=0.0, slid=0.0, z_top=0.0, depth_nn=4000.0, eta_nn=-0.5,
+        u_start=0.1, v_start=-0.1, u_ref=0.05, v_ref=0.02, u_ref_ok=1.0, v_ref_ok=1.0,
+        u_top=0.1, v_top=0.0,
         u_top_ok=1.0, v_top_ok=1.0, t_top=1.0, t_top_ok=1.0, t_keel=0.5, t_keel_ok=1.0,
         side_rate=0.004, side_ok=1.0, t_mean=0.6, t_mean_ok=1.0, s_top=34.0, s_top_ok=1.0,
         s_mean=34.5, s_mean_ok=1.0, u10=9.0, v10=-3.0, u10_ok=1.0, v10_ok=1.0, conc=0.5,
-        conc_ok=1.0, thick_ok=1.0, all_masked=0.0, berg_length=1000.0, berg_width=800.0,
+        conc_ok=1.0, thick=0.5, thick_ok=1.0, all_masked=0.0, berg_length=1000.0, berg_width=800.0,
         berg_thickness=250.0, berg_draft=ratio * 250.0, berg_v0=2.0e8, berg_q0=170_000_000.0,
         berg_melt_basal=1000.0, berg_melt_side=10.0, berg_melt_erosion=5000.0,
-        berg_n_capsized=0.0, berg_n_held=top, berg_n_no_wind=0.0, berg_n_no_water=top,
+        berg_n_capsized=0.0, berg_n_held=top, berg_n_slid=top, berg_n_locked=0.0,
+        berg_n_no_wind=0.0, berg_n_no_water=top,
         berg_n_no_ice=0.0, berg_n_no_bed=top, ratio=ratio, q=1000.0, eps_c=0.9216801769605457,
         slip_floor=0.01, cb=0.58, b1=7.62e-3, b2=1.29e-3, t_offset=0.0, decay=1.0, basal_keel=1.0,
         gate=1.0, side_kind=0.0, england=0.0, capsize=1.0, grounding=1.0, lock_on=1.0,
@@ -1426,6 +1428,7 @@ def _iceberg_step_rows(two_d: bool) -> List[Tuple[Any, ...]]:
         dict(t_top=-1.9, t_keel=-5.0, t_mean=-2.0), dict(t_top=30.0, t_keel=30.0, t_mean=30.0),
         dict(s_top=0.0, s_mean=0.0), dict(u10=0.0, v10=0.0, u_top=0.0), dict(u10=60.0),
         dict(u_start=0.0, v_start=0.0, u_ref=0.0, v_ref=0.0), dict(conc=0.95, thick_ok=0.0),
+        dict(conc=0.95, thick=1.2, eta_nn=0.5), dict(conc=0.89, thick=6.0),
         dict(conc=1.01, all_masked=1.0), dict(conc=0.0), dict(depth_nn=math.nan),
         dict(depth_nn=0.0, eta_nn=0.0), dict(depth_nn=205.0), dict(dt=86400.0), dict(dt=1.0),
         dict(berg_width=230.0), dict(berg_length=100.0, berg_width=90.0),
@@ -1433,7 +1436,7 @@ def _iceberg_step_rows(two_d: bool) -> List[Tuple[Any, ...]]:
         dict(berg_length=0.0, berg_width=0.0, berg_thickness=0.0, berg_draft=0.0),
         dict(berg_v0=0.0, berg_q0=0.0, **unmelted), dict(berg_q0=2.0 ** 53 - 1.0),
         dict(berg_q0=1.0, **unmelted)]
-    states = (dict(status0=6.0), dict(status0=7.0), dict(held=1.0))
+    states = (dict(status0=6.0), dict(status0=7.0), dict(held=1.0), dict(slid=1.0))
     names = list(inspect.signature(iceberg_kernels.iceberg_step_2d if two_d else
                                    iceberg_kernels.iceberg_step).parameters)
     return [tuple({**base, **option, **change, **state}[name] for name in names)

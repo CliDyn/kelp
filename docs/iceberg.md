@@ -20,6 +20,7 @@
 > `src/kelp/modules/iceberg.py:iceberg_step_2d`,
 > `src/kelp/modules/iceberg.py:iceberg_book`,
 > `src/kelp/engine/coast.py:shelf_elements`,
+> `src/kelp/engine/coast.py:slide_along_edge`,
 > `src/kelp/engine/coast.py:hold_at_coast`,
 > `src/kelp/numerics/column_mean.py:ColumnTable`,
 > `src/kelp/numerics/column_mean.py:column_table`,
@@ -64,7 +65,7 @@ record. A reason does not have to be a failure here.
 | `OUTSIDE` (`3`) | `INTERPOLATION_FAILED` (`1`) or `OUT_OF_BOUNDS` (`2`) | Released on land, outside the mesh or under an ice shelf. It never moves or melts. |
 | `EXPIRED` (`5`) | `NONE` (`0`) | Reached `time.max_age_days`, drifting or aground. |
 
-An iceberg is never `BEACHED`. A coast holds it, and it may drift away later (§7).
+An iceberg is never `BEACHED`. At a coast it slides along or stays, and it may drift away later (§7).
 
 The depth of an iceberg is always 0, also when it is aground, because `z` is the
 depth of its water line. All seeds must therefore start at depth 0.
@@ -184,12 +185,24 @@ NEMO iceberg code, Marsh et al., 2015, https://doi.org/10.5194/gmd-8-1547-2015):
 
     M_b = c_b * slip^0.8 * (T_b + 4) / L^0.2,   never below 0
 
-- `slip` is the speed of the iceberg relative to the current of §2.1, and at least
-  `slip_floor` (0.01 m s-1). An iceberg that is aground or held at a coast is at rest,
-  so its slip is the speed of the current.
+- `slip` is the speed of the water that passes the base, and at least `slip_floor`
+  (0.01 m s-1). With `slip_ref: keel` (the default) it is the difference between the
+  velocity of the iceberg and the current of the layer that holds the keel, as in the
+  option of the NEMO iceberg code that averages over the draft. Where the keel is below
+  the bed, the deepest wet layer counts. With `slip_ref: current` it is the difference
+  from the current of §2.1.
+- An iceberg that is aground or held at a coast is at rest, so its slip is the speed of
+  that current. One that slides along a coast has the velocity of the slide.
 - `T_b` is the temperature at the keel, linear between the middles of the layers
   (`basal_level: keel`, the default), or that of the top layer (`surface`).
 - The ice has a temperature of -4 °C.
+- **Why the reference matters.** An iceberg drifts with the mean current over its draft.
+  Where the current decreases with depth, the water at the keel is slower than the
+  iceberg and melts its base, also without any wind. `slip_ref: current` does not see
+  this difference. In a current of `0.3 exp(-z / 200 m)` m s-1 and without wind, a berg
+  with a draft of 207 m has a slip of 0.08 m s-1 against the water at its keel, but only
+  the least slip of 0.01 m s-1 against the mean; the melt at its base differs by a factor
+  of about five.
 - With `basal_gate: freezing` (the default) the base melts only where the water of the
   top layer is warmer than its freezing point. `basal_gate: none` drops this condition.
 
@@ -268,6 +281,15 @@ capsized, or the sea surface rose (Rackow et al., 2017). An output without a sea
 elevation counts as elevation 0. An iceberg that is released over water that is too shallow
 drifts for one step before it rests. `grounding: false` switches the test off.
 
+**The bed is that of the nearest node, not a slope between the nodes.** The depth
+therefore jumps where an iceberg comes closer to the next node. A keel can then be far
+below the bed in the first step aground: an iceberg with a draft of 207 m stops on a node
+of 99 m with 108 m of its draft "in the ground". It has to lose these 108 m before it
+floats again, unless it capsizes. On a coarse mesh the time that icebergs rest is thus
+largely a property of the mesh. The variable `berg_water_depth` is the depth of the water
+that the test uses. Compare it with `berg_draft`: where the draft is much larger, the
+resting time says little about a real iceberg.
+
 **HEALPix stores without a depth variable.** KELP then takes the lower interface of the
 deepest level with data as the bed. Icebergs run aground on these steps. `kelp info`
 says so, and the output has the attribute `iceberg_bed = "stepped"`.
@@ -295,13 +317,14 @@ the valid values. A key set to `null` counts as not given.
 | `decay` | — | `true` | `false`: no melt and no erosion. Capsize and grounding still work. |
 | `coeffs` | — | `nemo` | `nemo` or `england`: the coefficients of the melt at the base and the sides. |
 | `basal_level` | — | `keel` | `keel` (3-D runs) or `surface`: the temperature for the base. |
+| `slip_ref` | — | `keel` | The water whose speed past the iceberg melts the base: `keel` (3-D runs with `current: draft_mean`), the layer that holds the keel; or `current`, the current that moves the iceberg. |
 | `basal_gate` | — | `freezing` | `freezing` or `none`. |
 | `side_melt` | — | `nemo_m2016` | `nemo_m2016`, `rackow` (both 3-D runs) or `nemo`. |
 | `erosion` | — | `nemo` | `nemo` or `england`. |
 | `slip_floor` | m s-1 | `0.01` | The least speed of the water past the iceberg; 0 to 0.1. |
 | `capsize` | — | `true` | Icebergs may roll over. |
 | `grounding` | — | `true` | Icebergs may run aground. |
-| `boundaries_as_coast` | — | `false` | Must be `true` on a regional mesh (§7). |
+| `boundaries_as_coast` | — | `false` | Must be `true` on a regional mesh; every edge then acts as a coast, also the open ones (§7). |
 | `rho_berg` | kg m-3 | `850.0` | Density of the iceberg; between 800 and 920. |
 | `rho_water` | kg m-3 | `1025.0` | Density of the water; between 1000 and 1040. |
 | `c_air`, `c_water` | 1 | `1.3`, `0.9` | Drag coefficients of the wind drift; above 0. |
@@ -319,7 +342,8 @@ The module asks only for the fields that the chosen options use.
 
 | Field | Read when | Needed for |
 |---|---|---|
-| Current of all layers down to the draft | at every stage of the time integration; with `decay` also at the step start | `current: draft_mean` |
+| Current of all layers down to the draft | at every stage of the time integration; with `decay` and `slip_ref: current` also at the step start | `current: draft_mean` |
+| Current of the layer that holds the keel | step start | `decay` with `slip_ref: keel` |
 | Current of the top layer | step start | `decay` |
 | Temperature of the top layer | step start | `decay` |
 | Temperature at the keel | step start | `decay` with `basal_level: keel` |
@@ -329,7 +353,7 @@ The module asks only for the fields that the chosen options use.
 | 10-m wind | at every stage and at the step start | always |
 | Ice concentration | with `lock` at every stage; at the step end | `ice_stream` |
 | Ice velocity, ice volume or thickness | at every stage | `lock`, and `lock_strength` for the last two |
-| Bed depth and sea-surface elevation | step end, at the nearest node | `grounding` |
+| Bed depth and sea-surface elevation | step end, at the nearest node | `grounding`, `berg_water_depth` |
 
 - **The ice volume is per area.** With `thickness_source: volume` give the mean
   thickness over the whole cell (`m_ice` of FESOM2, `sivolu` of NEMO, `avg_sivol` of
@@ -348,6 +372,10 @@ The module asks only for the fields that the chosen options use.
 - **An ice stream without any ice.** KELP decides from the values whether a concentration
   is a fraction or a percentage. Where no record that the run reads has ice, it cannot, and
   the run is refused. State the unit then: `conc: {name: a_ice, units: "1"}`.
+- **HEALPix files.** The ocean and the ice are read in the pixel order that the file states: a
+  variable (usually `crs`) with the attributes `grid_mapping_name = "healpix"`, `healpix_nside`
+  and `healpix_order`, which is `"nest"` or `"ring"`. Without `healpix_order` the order is
+  taken as `nest` (`healpix.md` §2).
 
 **Missing values.** A gap in a field does not stop the run. The module counts the steps
 for every iceberg:
@@ -437,6 +465,7 @@ modules:
     current: surface               # needed in 2-D
     side_melt: nemo                # needed in 2-D
     basal_level: surface           # needed in 2-D
+    slip_ref: current              # needed in 2-D, and in every run with current: surface
     grounding: false               # needed where the data have no bed depth
 ```
 
@@ -447,19 +476,35 @@ options also work in a 3-D run; the module then uses only the top layer.
 
 ## 7. Coasts, regional meshes and ice shelves
 
-**Coast.** When the step of an iceberg would end on land, the iceberg stays where the step
-began. It goes on melting there, as an iceberg at rest, and drifts away when wind and
-current allow it. `berg_n_held` counts these steps. An iceberg that is released on land or
-outside the mesh becomes `OUTSIDE`.
+**Coast.** A coast stops only the motion against it. When the step of an iceberg would end
+on land, KELP follows the straight path of this step, with the velocity at its start, to the
+first edge of the mesh. From the start of the step the iceberg then goes only as far as the
+part of the path that runs along this edge. It slides along the coast and keeps its distance
+from it. If the coast bends into its way, the slide ends just before the bend, and the next
+step follows the next piece of the coast. `berg_n_slid` counts these steps.
+
+Where nothing is left of the motion, the iceberg is held: it stays where the step began.
+This happens when it is pushed straight against the coast, and in a corner or a bay that
+faces the push. `berg_n_held` counts these steps. A held iceberg goes on melting, as an
+iceberg at rest, and drifts away when wind and current allow it.
+
+The coast is that of the mesh, a line of straight pieces, on HEALPix a staircase of cell
+edges. An iceberg on its way along such a coast is slower than the current, because it
+follows every step of the staircase, and a pocket between two cells can hold it when the push
+towards the coast is stronger than the one along it.
+
+An iceberg that is released on land or outside the mesh becomes `OUTSIDE`.
 
 **Ice shelves.** A FESOM2 mesh with cavities goes on under the ice shelves. The front of a
-shelf holds an iceberg as a coast does. An iceberg released under a shelf becomes `OUTSIDE`
+shelf acts on an iceberg as a coast does. An iceberg released under a shelf becomes `OUTSIDE`
 in its first step.
 
 **Regional meshes.** The mesh does not say which of its edges are coast and which are open
 water. A run on a regional mesh is therefore refused unless `boundaries_as_coast: true` is
-set. Every edge then holds the icebergs, also the open ones, so icebergs collect there.
-Keep the region large enough. A mesh counts as regional when it was cut by one of KELP's
+set. Every edge then acts as a coast, also the open ones: icebergs do not leave the region,
+they collect at its edges and melt there. `berg_n_held` and `berg_n_slid` count the steps at
+open edges too, so on a regional mesh they do not tell how often an iceberg met a real coast.
+Keep the region large enough, and leave the melt near its open edges out of a map. A mesh counts as regional when it was cut by one of KELP's
 extraction tools or by `mesh.crop_bbox`, or when it covers less than 55 % of the globe (the
 world ocean covers about 71 %).
 
@@ -474,13 +519,16 @@ switched on.
 |---|---|---|---|
 | `berg_length`, `berg_width`, `berg_thickness` | every record | m | Present size; the length is the longer side. |
 | `berg_draft` | every record | m | Present draft. |
+| `berg_water_depth` | every record | m | Depth of the water at the iceberg, as the grounding test uses it: the bed of the nearest node plus the elevation. 0 where the mesh has no bed depth. |
 | `berg_mass` | every record | kg | Present mass of all icebergs of the particle. |
 | `berg_melt_basal`, `berg_melt_side`, `berg_melt_erosion` | every record | quanta (`units` is e.g. `1000 kg`) | Mass lost since the release at the base, at the sides and by wave erosion. |
 | `berg_dmelt` | every record | kg | Mass lost in the one step that ends at the record. |
 | `berg_scale` | once | 1 | Icebergs per particle. |
 | `berg_q0` | once | quanta | Released mass. |
 | `berg_n_grounded`, `berg_n_refloated`, `berg_n_capsized` | once | 1 | How often the iceberg ran aground, floated again, capsized. |
-| `berg_n_held` | once | 1 | Steps held at a coast or an ice shelf. |
+| `berg_n_held` | once | 1 | Steps held at a coast, an ice shelf or an open edge of a regional mesh. |
+| `berg_n_slid` | once | 1 | Steps in which the iceberg slid along one of them. |
+| `berg_n_locked` | once | 1 | Steps in the grip of the sea ice: the ice at the end of the step gives at least half of the velocity (`alpha` of §2.3 is 0.5 or more). |
 | `berg_n_no_wind`, `berg_n_no_water`, `berg_n_no_ice`, `berg_n_no_bed` | once | 1 | Steps with a missing value (§4). |
 
 The three melt variables become kilograms with the quantum, which is a global attribute:
@@ -488,16 +536,16 @@ The three melt variables become kilograms with the quantum, which is a global at
 ```python
 import xarray as xr
 
-ds = xr.open_dataset("tracks_bergs.zarr", engine="zarr")
+ds = xr.open_dataset("tracks_bergs.zarr", engine="zarr", consolidated=False)
 quantum = ds.attrs["iceberg_mass_quantum_kg"]
 melt_kg = (ds.berg_melt_basal + ds.berg_melt_side + ds.berg_melt_erosion) * quantum
 ```
 
 `vel_u` and `vel_v` are the velocity of the drifting iceberg at the start of the step. They
-are missing while it is aground. For an iceberg held at a coast they are the velocity that
-pushed it, although it did not move.
+are missing while it is aground. In a step along a coast they are the velocity of the slide,
+the distance over the length of the step, and 0 for an iceberg that is held.
 
-The state of an iceberg takes 128 bytes, all of it in the restart file. With
+The state of an iceberg takes 144 bytes, all of it in the restart file. With
 `numerics.output_float32: true` the variables in metres and kilograms that are written at
 every record are stored in single precision. The melt in quanta stays exact.
 
@@ -508,8 +556,12 @@ equations.
 missing sea ice, beaching and a stepped bed. At the end of a job the log has a line such as:
 
 ```text
-iceberg: 812 drifting, 41 aground, 147 melted; went aground 230 times, refloated 189, capsized 96, held at a coast in 1204 steps
+iceberg: 812 drifting, 41 aground, 147 melted; went aground 230 times, refloated 189, capsized 96, held at a coast in 1204 steps, slid along one in 5310, in the grip of the ice in 8450 steps
 ```
+
+The three numbers of steps at the end are sums over all icebergs since their release. If
+almost no step is in the grip of the ice although the region is covered, the ice is thinner
+than §2.3 needs.
 
 A warning follows when wind, water or bed values were missing in more than 1 % of the steps
 of the icebergs in this job.
@@ -599,6 +651,8 @@ run with icebergs.
 | No ice volume in the stream | `data.aux_streams.ice has no variable for the role 'volume', which the module reads; ...` Add it, or set `lock_strength: false`. |
 | 2-D run with the default settings | `current: draft_mean averages the current over the draft and needs all layers; ...` |
 | Seed file without the size columns | `seed file 'bergs.dat': line 1 has 3 columns, no column 7; valid: at least 7 columns on every row` |
+| A wrong name for the temperature or the salinity | `temp_var: the variable 'temp' is not in the run's dataset (...); valid: a variable of data.ncinput or data.ncinput_scalars (there: so, thetao, uo, vo, wo, zos)` |
+| `current: surface` with the default `slip_ref` | `slip_ref: keel takes the speed of the water past the base from the current at the keel, and current: surface leaves the run with that of the top layer; valid: slip_ref: current, or current: draft_mean (3-D runs)` |
 | Sizes in kilometres | `width_m of 1 of 1 bergs is outside [1, 500000] m, the first in seed row 1 (0.8); sizes are in metres; ...` |
 | A seed below the surface | `release depth 5 m in seed row 1; valid: 0 (an iceberg floats at the sea surface)` |
 | Daily wind | `... is 1 day (86400 s), longer than the limit of 21600 s of modules.iceberg; ... or raise modules.iceberg.max_forcing_interval_h` |
@@ -609,6 +663,12 @@ run with icebergs.
 | `numerics.elem_search: walk` | `numerics.elem_search: walk keeps the element of a particle, which goes stale when it is held at a coast; ...` |
 | Backward run | `a berg cannot be un-melted or un-grounded: backward runs are refused; ...` |
 | Weight `max` below the largest iceberg | `statistics.weights.max 100000000000.0 is below the mass of the largest berg, 740013474000.0 kg; ...` |
+
+**A warning, not a refusal:** when icebergs are narrower than a tenth of their thickness, the
+run says how many, and gives the three sizes of the first one with its row in the seed file.
+Such an iceberg rolls over again and again and melts within days. The usual cause is a length
+and a width in kilometres beside a thickness in metres: 2.3 and 1.5 km pass as 2.3 and 1.5 m.
+All three sizes are in metres.
 
 In YAML write a large number as `1.0e+12`. Without the plus sign it is read as a text and
 refused.
@@ -645,8 +705,9 @@ threads work as in every run.
    concentration alone should decide.
 10. **`ocean_max_interval_d` is checked only when the module reads the ocean itself.** With
     `current: surface` and `decay: false` it does not.
-11. **The bed is that of the nearest node.** Where an iceberg runs aground therefore depends on
-    the resolution of the mesh.
+11. **The bed is that of the nearest node.** Where an iceberg runs aground, and how long it
+    rests, therefore depend on the resolution of the mesh (§2.7).
+12. **The coast is that of the mesh.** Icebergs slide along its edges without friction (§7).
 
 ---
 

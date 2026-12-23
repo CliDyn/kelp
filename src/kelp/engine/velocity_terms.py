@@ -494,14 +494,15 @@ def column_table_of(tables: Dict[Tuple[str, int], Any], mesh, layout: str, n_lay
 def sample_columns(fields, vel, mesh, state, *, tables,
                    constants: Mapping[str, Mapping[str, float]], sample_interp: str
                    ) -> Dict[Tuple[str, int, str], Tuple[np.ndarray, np.ndarray]]:
-    """The Stage-2 samples of the ``column_mean`` and ``column_top`` fields at the step start.
+    """The Stage-2 samples of the ``column_mean``, ``column_at`` and ``column_top`` fields at
+    the step start.
 
     They are taken for the particles of :func:`passive_mask` at the position of ``state``,
     with the records and the weight of the step-start velocity ``vel``.  The mean of the
     velocity is the top layer plus the anomaly of
-    :func:`kelp.numerics.column_mean.column_uv`; that of a scalar is
-    :func:`~kelp.numerics.column_mean.column_scalar_mean`.  Fields over the same depth share
-    one pass over the velocity.
+    :func:`kelp.numerics.column_mean.column_uv`, and so is the velocity at a depth; the mean of
+    a scalar is :func:`~kelp.numerics.column_mean.column_scalar_mean`.  Fields with the same
+    depth and evaluator share one pass over the velocity.
 
     Parameters
     ----------
@@ -535,18 +536,19 @@ def sample_columns(fields, vel, mesh, state, *, tables,
     sel = np.ascontiguousarray(passive_mask(state.status))
     arrays, alpha0, _ = column_payload(vel, None, None)
     layout = vel.uv_layout
-    passes: Dict[Optional[str], Tuple[np.ndarray, ...]] = {}
+    passes: Dict[Optional[Tuple[str, bool]], Tuple[np.ndarray, ...]] = {}
     out: Dict[Tuple[str, int, str], Tuple[np.ndarray, np.ndarray]] = {}
-    # the means first: their passes give the top layer too
+    # the fields with a depth first: their passes give the top layer too
     for f in sorted((f for f in fields if f.source_var is None), key=lambda f: f.depth_from is None):
-        if f.depth_from not in passes and f.depth_from is None:
+        key = None if f.depth_from is None else (f.depth_from, f.evaluator == "column_at")
+        if key not in passes and key is None:
             passes[None] = column_top_uv(mesh, layout, arrays, alpha0, 0.0, lon, lat, sel)
-        elif f.depth_from not in passes:
-            passes[f.depth_from] = u, v, _, _, ok = column_uv(
+        elif key not in passes:
+            passes[key] = u, v, _, _, ok = column_uv(
                 mesh, column_table_of(tables, mesh, layout, arrays[0].shape[0]), layout, arrays,
-                alpha0, 0.0, lon, lat, _float(state.extras[f.depth_from]), sel)
+                alpha0, 0.0, lon, lat, _float(state.extras[f.depth_from]), sel, at_depth=key[1])
             passes[None] = u, v, ok
-        u, v, *anomaly, ok = passes[f.depth_from]
+        u, v, *anomaly, ok = passes[key]
         if anomaly:
             u, v = u + anomaly[0], v + anomaly[1]
         for role, value in ((f.role, u), (f.north, v)):

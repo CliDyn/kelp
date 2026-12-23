@@ -88,7 +88,7 @@ Status (code) & Reason (code) & Meaning \\
 
   % Coast / shelf hold loop on SURFACED
   \draw[trans] ([xshift=-10mm]SU.north) .. controls (-1.0,1.45) and (1.0,1.45) .. ([xshift=10mm]SU.north)
-    node[midway,above,font=\scriptsize]{held at a coast or an ice shelf};
+    node[midway,above,font=\scriptsize]{slides along a coast or an ice shelf, or is held there};
 
   % Expiry from SURFACED routed cleanly on the left
   \draw[trans,densely dotted] ([yshift=-4mm]SU.west) -- (-4.5,-0.40) |- ([yshift=4mm]EX.east);
@@ -99,14 +99,14 @@ Status (code) & Reason (code) & Meaning \\
   \node[font=\scriptsize,right=2pt,align=left] at (4.5,-2.35) {melted};
 \end{tikzpicture}
 \caption[Lifecycle of an iceberg]{States of an iceberg and the changes between them. An iceberg is released
-into \code{SURFACED} / \code{ICEBERG}. A coast or the front of an ice shelf holds it at its position. It runs
-aground when its draft $D$ exceeds the water depth $H_{\mathrm{col}}$ and floats again when the draft no longer
+into \code{SURFACED} / \code{ICEBERG}. Along a coast or the front of an ice shelf it slides, or it is held
+there. It runs aground when its draft $D$ exceeds the water depth $H_{\mathrm{col}}$ and floats again when the draft no longer
 does.}
 \label{fig:berg-lifecycle}
 \end{figure}
 
 An iceberg is never \code{BEACHED}, also when \conf{numerics.beaching} is switched on. \Cref{tab:berg-props} lists the
-variables that belong to an iceberg. They take 128 bytes per particle, and all of them are in the restart file.
+variables that belong to an iceberg. They take 144 bytes per particle, and all of them are in the restart file.
 
 \begin{table}[htbp]
 \centering
@@ -120,6 +120,8 @@ Property & Type & Written & Meaning \\
 \midrule
 \code{berg\_length}, \code{berg\_width}, \code{berg\_thickness} & \code{float64} & every record & Present size (\si{\metre}). \\
 \code{berg\_draft} & \code{float64} & every record & Present draft (\si{\metre}). \\
+\code{berg\_water\_depth} & \code{float64} & every record & Depth of the water that the grounding test uses
+  (\si{\metre}); 0 without a bed depth. \\
 \code{berg\_mass} & \code{float64} & every record & Present mass of all icebergs of the particle (\si{\kilogram}). \\
 \code{berg\_melt\_basal}, \code{berg\_melt\_side}, \code{berg\_melt\_erosion} & \code{int64} & every record &
   Mass lost since the release at the base, at the sides and by waves, in quanta. \\
@@ -129,7 +131,10 @@ Property & Type & Written & Meaning \\
 \code{berg\_v0} & \code{float64} & restart only & Volume of one iceberg at the release (\si{\cubic\metre}). \\
 \code{berg\_n\_grounded}, \code{berg\_n\_refloated}, \code{berg\_n\_capsized} & \code{int32} & once &
   How often the iceberg ran aground, floated again, capsized. \\
-\code{berg\_n\_held} & \code{int32} & once & Steps held at a coast or an ice shelf. \\
+\code{berg\_n\_held} & \code{int32} & once & Steps held at a coast, an ice shelf or an open edge of a regional mesh. \\
+\code{berg\_n\_slid} & \code{int32} & once & Steps in which the iceberg slid along one of them. \\
+\code{berg\_n\_locked} & \code{int32} & once & Steps in the grip of the sea ice: $\alpha \ge 0.5$ in
+  \eqref{eq:berg-alpha} with the ice at the end of the step. \\
 \code{berg\_n\_no\_wind}, \code{berg\_n\_no\_water}, \code{berg\_n\_no\_ice}, \code{berg\_n\_no\_bed} & \code{int32} & once &
   Steps with a missing value of the wind, the ocean, the sea ice, or the bed. \\
 \bottomrule
@@ -165,7 +170,8 @@ step. Then it melts, then it may capsize, and last the module tests whether it i
 
   \node[flowbox,text width=70mm,below=of s3] (s5)
     {\textbf{Coast and ice shelf} (\fn{hold\_at\_coast})\\
-     {\scriptsize An iceberg whose step failed, or ended under a shelf, goes back to where the step began.}};
+     {\scriptsize An iceberg whose step failed, or ended under a shelf, slides along the edge, or stays where the step
+     began.}};
 
   \node[flowbox,text width=70mm,fill=kelp!10,draw=kelp!75!black,below=of s5] (s6)
     {\textbf{Melt, capsize, grounding} (\fn{iceberg\_step})\\
@@ -183,7 +189,7 @@ step. Then it melts, then it may capsize, and last the module tests whether it i
 
   \node[sidebox,text width=44mm,right=8mm of s3] (note_vel)
     {\textbf{Speed past the water}\\
-     The melt uses the velocity of the first stage. For an iceberg that is aground or held it uses 0.};
+     The melt uses the velocity of the first stage. For an iceberg that is aground or held it uses 0, for one that slid the velocity of the slide.};
 
   \node[sidebox,text width=44mm,right=8mm of s6] (note_end)
     {\textbf{End of the step}\\
@@ -207,7 +213,8 @@ no part in the drift.}
 Three points of this order matter for the results:
 \begin{enumerate}[leftmargin=1.5em]
   \item \emph{A held iceberg melts as one at rest.} The test for coasts and ice shelves comes before the melt. The
-    speed past the water is then that of the current.
+    speed past the water is then that of the current. An iceberg that slides along a coast has the velocity of the
+    slide.
   \item \emph{Grounding uses the new draft.} An iceberg that becomes thin enough in a step floats at the end of that
     step and drifts in the next one.
   \item \emph{The last melt is counted once.} \code{berg\_dmelt} is set to 0 at the start of every step. An iceberg
@@ -380,12 +387,17 @@ step, and \code{berg\_n\_no\_water} counts it. A missing wind counts as calm air
 \citep{bigg1997modelling,marsh2015nemo}:
 \begin{equation}\label{eq:berg-mb}
   M_b = \max\Bigl(c_b\,U^{0.8}\,\frac{T_b + \SI{4}{\celsius}}{L^{0.2}},\; 0\Bigr), \qquad
-  U = \max\bigl(\lvert\mathbf{u}_{\mathrm{berg}} - \mathbf{u}_D\rvert,\; U_{\min}\bigr).
+  U = \max\bigl(\lvert\mathbf{u}_{\mathrm{berg}} - \mathbf{u}_b\rvert,\; U_{\min}\bigr).
 \end{equation}
+With \conf{slip\_ref: keel}, the default, $\mathbf{u}_b$ is the current of the layer that holds the keel, as in the
+option of the NEMO iceberg code that averages over the draft; where the keel is below the bed, that of the deepest wet
+layer. With \conf{slip\_ref: current} it is $\mathbf{u}_D$, or the current of the top layer with \conf{current: surface},
+where \code{keel} is refused. The choice matters where the current decreases with depth. The iceberg moves with the mean
+over its draft, faster than the water at its keel, and that water melts the base also without any wind.
+
 The ice has a temperature of \SI{-4}{\celsius}. $U_{\min}$ is \conf{slip\_floor}, \SI{0.01}{\metre\per\second} by
 default; without it an iceberg that moves with the water would not melt at its base. An iceberg that is aground or held
-at a coast has $\mathbf{u}_{\mathrm{berg}} = 0$. With \conf{current: surface} the current of the top layer takes the
-place of $\mathbf{u}_D$. $T_b$ is the temperature at the keel, linear between the middles of the layers
+at a coast has $\mathbf{u}_{\mathrm{berg}} = 0$. $T_b$ is the temperature at the keel, linear between the middles of the layers
 (\conf{basal\_level: keel}), or that of the top layer (\code{surface}). With \conf{basal\_gate: freezing}, the default,
 the base melts only where the water of the top layer is warmer than its freezing point.
 
@@ -487,18 +499,34 @@ An output without a sea-surface elevation counts as elevation~0. A 3-D HEALPix s
 stepped bed: the lower interface of the deepest level with data. \code{kelp info} says so, and the output has the
 attribute \code{iceberg\_bed = "stepped"}.
 
-\paragraph{Coasts and ice shelves.} When the step of an iceberg would end on land, the iceberg stays where the step
-began, and drifts away when wind and current allow it. A FESOM2 mesh with cavities goes on under the ice shelves; the
-front of a shelf holds an iceberg as a coast does. \code{berg\_n\_held} counts these steps. An iceberg released on land or
+The bed is that of the nearest node, not a slope between the nodes, so the depth jumps where an iceberg comes closer to
+the next node. The keel can then be far below the bed in the first step aground, and the iceberg has to lose the whole
+difference before it floats again, unless it capsizes. On a coarse mesh the time that icebergs rest is thus largely a
+property of the mesh. \code{berg\_water\_depth} is the depth that the test uses; where \code{berg\_draft} is much
+larger, the resting time says little about a real iceberg.
+
+\paragraph{Coasts and ice shelves.} A coast stops only the motion against it. When the step of an iceberg would end on
+land, KELP follows the straight path of the step, the velocity $\mathbf{u}_{\mathrm{berg}}$ at its start times $\dt$, to
+the first edge of the mesh. With the unit vector $\mathbf{t}$ along this edge the iceberg moves by
+\begin{equation}\label{eq:berg-slide}
+  \Delta\mathbf{x} = \sigma\,(\mathbf{u}_{\mathrm{berg}}\cdot\mathbf{t})\,\mathbf{t}\,\dt, \qquad 0 \le \sigma \le 1,
+\end{equation}
+from where the step began. It slides along the coast at the distance it has. The factor $\sigma$ is 1, except where the
+coast bends into the way of the iceberg: the slide then ends just before the bend, and the next step follows the next
+piece of the coast. \code{berg\_n\_slid} counts these steps. Where nothing is left of the motion, for a push straight
+against the coast or in a corner, the iceberg is held where the step began; \code{berg\_n\_held} counts these steps. It
+drifts away when wind and current allow it. The coast is that of the mesh, on HEALPix a staircase of cell edges, and an
+iceberg that follows every piece of it is slower than the current. A FESOM2 mesh with cavities goes on under the ice
+shelves; the front of a shelf acts as a coast does. An iceberg released on land or
 under a shelf becomes \code{OUTSIDE}.
 
 \paragraph{Regional meshes.} A mesh does not say which of its edges are coast and which are open water. A run on a
-regional mesh is therefore refused unless \conf{boundaries\_as\_coast: true} is set. Every edge then holds the icebergs,
-also the open ones. A mesh counts as regional when an extraction tool of KELP or \conf{mesh.crop\_bbox} cut it, or when
+regional mesh is therefore refused unless \conf{boundaries\_as\_coast: true} is set. Every edge then acts as a coast,
+also the open ones: icebergs collect there, and \code{berg\_n\_held} and \code{berg\_n\_slid} count those steps too. A mesh counts as regional when an extraction tool of KELP or \conf{mesh.crop\_bbox} cut it, or when
 it covers less than \SI{55}{\percent} of the globe; the world ocean covers about \SI{71}{\percent}.
 
 \codeanchor{\fn{iceberg\_step}, \fn{iceberg\_book}, \fn{GLOBAL\_SHARE} (\srcfile{modules/iceberg.py});
-\fn{shelf\_elements}, \fn{hold\_at\_coast} (\srcfile{engine/coast.py}); \fn{PreflightContext.mesh\_cut},
+\fn{shelf\_elements}, \fn{slide\_along\_edge}, \fn{hold\_at\_coast} (\srcfile{engine/coast.py}); \fn{PreflightContext.mesh\_cut},
 \fn{PreflightContext.mesh\_share} (\srcfile{api/preflight.py}); \fn{coastal\_set}
 (\srcfile{numerics/beaching.py}).}
 
@@ -535,7 +563,8 @@ Class & Single-berg mass (\si{\kilogram}) & \conf{length\_m} (\si{\metre}) & \co
 \end{table}
 
 \Cref{tab:berg-keys} lists all keys of the module. An unknown key, a value of the wrong kind and a value out of range
-are refused.
+are refused. A warning, not a refusal, follows for icebergs narrower than a tenth of their thickness; the usual cause is a
+length and a width in kilometres.
 
 {\footnotesize
 \begin{longtable}{@{}>{\raggedright\arraybackslash}p{0.24\linewidth}p{0.09\linewidth}>{\raggedright\arraybackslash}p{0.16\linewidth}>{\raggedright\arraybackslash}p{0.43\linewidth}@{}}
@@ -565,6 +594,7 @@ Key & Units & Default & Valid range and rules \\
 \conf{decay} & --- & \code{true} & \code{false}: no melt and no erosion (capsize and grounding still work). \\
 \conf{coeffs} & --- & \code{nemo} & \code{nemo} or \code{england} (\cref{tab:berg-coeffs}). \\
 \conf{basal\_level} & --- & \code{keel} & \code{keel} (3-D temperature at $D$) or \code{surface} ($T_{\mathrm{top}}$). \\
+\conf{slip\_ref} & --- & \code{keel} & Water whose speed past the iceberg melts the base: \code{keel} (3-D with \conf{current: draft\_mean}) or \code{current}. \\
 \conf{basal\_gate} & --- & \code{freezing} & \code{freezing} (no melt at the base in water at its freezing point) or \code{none}. \\
 \conf{side\_melt} & --- & \code{nemo\_m2016} & \code{nemo\_m2016} (3-D), \code{nemo} (surface), or \code{rackow} (3-D). \\
 \conf{erosion} & --- & \code{nemo} & \code{nemo} (relative wind and $T_{\mathrm{top}}+2$) or \code{england} (wind speed only). \\
@@ -663,6 +693,7 @@ modules:
     decay: true
     coeffs: nemo
     basal_level: keel
+    slip_ref: keel
     basal_gate: freezing
     side_melt: nemo_m2016
     erosion: nemo
@@ -692,17 +723,18 @@ statistics:
       weighted: true
 \end{lstlisting}
 
-Many archives keep only the surface fields. A 2-D run needs \conf{current: surface}, \conf{side\_melt: nemo} and
-\conf{basal\_level: surface}, and \conf{grounding: false} where the data have no bed depth. The defaults are refused in a
+Many archives keep only the surface fields. A 2-D run needs \conf{current: surface}, \conf{side\_melt: nemo},
+\conf{basal\_level: surface} and \conf{slip\_ref: current}, and \conf{grounding: false} where the data have no bed depth. The defaults are refused in a
 2-D run, so the choice is always visible in the configuration.
 
 % =====================================================================
 \section{Output and Statistics}\label{sec:berg-stats}
 
 \paragraph{Output.} Every setting is a global attribute \code{iceberg\_<key>}, together with the fixed numbers of the
-equations. \code{vel\_u} and \code{vel\_v} are the velocity of the drifting iceberg at the start of the step. For an
-iceberg held at a coast they are the velocity that pushed it, although it did not move. At the end of a job one line in
-the log gives the numbers of drifting, grounded and melted icebergs and of the events. A warning follows when wind, water
+equations. \code{vel\_u} and \code{vel\_v} are the velocity of the drifting iceberg at the start of the step. In a step
+along a coast they are the velocity of the slide, and 0 for an iceberg that is held. At the end of a job one line in
+the log gives the numbers of drifting, grounded and melted icebergs, of the events, and of the steps held at a coast, slid along one
+and in the grip of the sea ice. A warning follows when wind, water
 or bed values were missing in more than \SI{1}{\percent} of the steps of the icebergs.
 
 \paragraph{How much ice is left.} \Cref{lst:berg-config} has the weight \code{berg\_mass} and a weighted \code{budget}
@@ -749,7 +781,8 @@ output is written, also by \code{kelp info}. The limits of this version are:
   \item \emph{Intervals between the ocean records} are checked only when the module reads the ocean itself, which it does
     not with \conf{current: surface} and \conf{decay: false}.
   \item \emph{The bed is that of the nearest node,} so the places where icebergs run aground depend on the resolution of
-    the mesh.
+    the mesh, and so does the time they rest (\code{berg\_water\_depth}).
+  \item \emph{The coast is that of the mesh.} Icebergs slide along its edges without friction.
 \end{enumerate}
 
 \codeanchor{\fn{ROWS} (\srcfile{engine/capabilities.py}); \fn{PAIR\_RULES} (\srcfile{engine/resources.py});

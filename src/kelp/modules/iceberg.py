@@ -19,8 +19,8 @@ Processes and their sources
   2017, and the FESOM2 iceberg code, which starts the second ramp at 7000 N/m, not at the 8000
   N/m of the article).
 - **Melt at the base**: ``0.58 du^0.8 (T + 4) / L^0.2`` m/day with the speed ``du`` of the water
-  past the berg and the length ``L`` (Bigg et al. 1997 as in the NEMO code), only where the water
-  at the surface is above its freezing point.
+  that passes the keel and the length ``L`` (Bigg et al. 1997 as in the NEMO code), only where the
+  water at the surface is above its freezing point.
 - **Melt at the sides**: ``7.62e-3 T + 1.29e-3 T^2`` m/day, never below 0, averaged over the draft
   (Merino et al. 2016) or at the surface; or with the temperature above the freezing point
   in place of ``T`` (Rackow et al. 2017).
@@ -32,6 +32,8 @@ Processes and their sources
   over that of the water (Wagner et al. 2017b, Eq. 3).
 - **Grounding**: a berg rests while its draft exceeds the depth of the bed plus the elevation of
   the sea surface; it goes on melting and floats again when it is thin enough (Rackow et al. 2017).
+- **Coasts**: a coast, and the front of an ice shelf, takes only the motion against it; the berg
+  slides along (:func:`kelp.engine.coast.hold_at_coast`).
 
 The melt of a step is taken from the thickness first, then from the sides by melt and by erosion
 (the splitting of the NEMO code).  Masses are kept as whole multiples of a quantum, so that the
@@ -57,13 +59,14 @@ Settings (defaults shown, except for the sizes and the names)
     decay: true                 # false: the bergs do not melt
     coeffs: nemo                # nemo | england: the coefficients of the basal and the side melt
     basal_level: keel           # keel | surface: the temperature of the basal melt
+    slip_ref: keel              # keel | current: the water whose speed past the berg melts the base
     basal_gate: freezing        # freezing | none
     side_melt: nemo_m2016       # nemo_m2016 (mean over the draft) | nemo (surface) | rackow
     erosion: nemo               # nemo | england
     slip_floor: 0.01            # m s-1, the least speed of the water past the berg
     capsize: true
     grounding: true
-    boundaries_as_coast: false  # true: a regional mesh, every edge of which holds the bergs
+    boundaries_as_coast: false  # true: a regional mesh, every edge of which acts as a coast
     rho_berg: 850.0             # kg m-3
     rho_water: 1025.0           # kg m-3
     c_air: 1.3                  # the drag coefficients of the wind drift
@@ -75,9 +78,9 @@ Settings (defaults shown, except for the sizes and the names)
     ocean_max_interval_d: 1.0   # the same for the run's own output ...
     ice_max_interval_d: 1.0     # ... and for the ice
 
-A 2-D run has the surface layer only and needs ``current: surface``, ``side_melt: nemo`` and
-``basal_level: surface``.  Every particle of a run is a berg: other physics modules, diffusion
-and backward runs are refused.
+A 2-D run has the surface layer only and needs ``current: surface``, ``side_melt: nemo``,
+``basal_level: surface`` and ``slip_ref: current``. Every particle of a run is a berg: other physics
+modules, diffusion and backward runs are refused.
 
 References
 ==========
@@ -295,16 +298,21 @@ def _quanta(volume, berg_v0, berg_q0, cap):
     return ops.minimum(ops.rint(berg_q0 * (volume / v0)), cap)
 
 
-def _step(dt, status0, held, depth_nn, eta_nn, u_start, v_start, u_ref, v_ref, u_ref_ok, v_ref_ok,
-          u_top, v_top, u_top_ok, v_top_ok, t_top, t_top_ok, t_keel, t_keel_ok, side_rate, side_ok,
-          t_mean, t_mean_ok, s_top, s_top_ok, s_mean, s_mean_ok, u10, v10, u10_ok, v10_ok, conc,
-          conc_ok, thick_ok, all_masked, berg_length, berg_width, berg_thickness, berg_draft,
-          berg_v0, berg_q0, berg_melt_basal, berg_melt_side, berg_melt_erosion, berg_n_capsized,
-          berg_n_held, berg_n_no_wind, berg_n_no_water, berg_n_no_ice, berg_n_no_bed, ratio, q,
-          eps_c, slip_floor, cb, b1, b2, t_offset, decay, basal_keel, gate, side_kind, england,
-          capsize, grounding, lock_on, strength_on):
+def _second(_i, carry):
+    """The body of a loop that takes over the second value of the carry."""
+    return carry[1], carry[1]
+
+
+def _step(dt, status0, held, slid, depth_nn, eta_nn, u_start, v_start, u_ref, v_ref, u_ref_ok,
+          v_ref_ok, u_top, v_top, u_top_ok, v_top_ok, t_top, t_top_ok, t_keel, t_keel_ok, side_rate,
+          side_ok, t_mean, t_mean_ok, s_top, s_top_ok, s_mean, s_mean_ok, u10, v10, u10_ok, v10_ok,
+          conc, conc_ok, thick, thick_ok, all_masked, berg_length, berg_width, berg_thickness,
+          berg_draft, berg_v0, berg_q0, berg_melt_basal, berg_melt_side, berg_melt_erosion,
+          berg_n_capsized, berg_n_held, berg_n_slid, berg_n_locked, berg_n_no_wind, berg_n_no_water,
+          berg_n_no_ice, berg_n_no_bed, ratio, q, eps_c, slip_floor, cb, b1, b2, t_offset, decay,
+          basal_keel, gate, side_kind, england, capsize, grounding, lock_on, strength_on):
     """The step of one berg: melt, capsize, then the grounding test with the new draft.
-    ``(status, reason)`` and the fifteen properties of :func:`iceberg_step`."""
+    ``(status, reason)`` and the eighteen properties of :func:`iceberg_step`."""
     # the speed of the water past the berg; a berg aground or held at a coast is at rest
     rest = (status0 == 7) | (held != 0)
     du = ops.select(rest, 0.0, u_start) - u_ref
@@ -359,73 +367,88 @@ def _step(dt, status0, held, depth_nn, eta_nn, u_start, v_start, u_ref, v_ref, u
     status = ops.select(gone, 8, ops.select(grounds, 7, ops.select(floats, 6, 0)))
     reason = ops.select(gone, 6, ops.select(grounds, 10, ops.select(floats, 12, 0)))
 
+    # the depth of the water, 0 where the mesh has no bed or a value is missing: a loop of one pass
+    # or none, because a value that is not finite may not enter a select
+    known = ops.select(bed_ok & (depth_nn > 0.0), 1, 0)
+    water = ops.fori_loop(0, known, _second, (0.0, column))[0]
+    # the share of the ice in the velocity of the berg, with the ice at the step end
+    uv_ok = all_masked == 0
+    share = ops.select(strength_on != 0, iceberg_lock_strong(conc, conc_ok, uv_ok, thick, thick_ok),
+                       iceberg_lock(conc, conc_ok, uv_ok))
+    locked = (lock_on != 0) & (status0 == 6) & (share >= LOCKED_SHARE)
     # the ice samples that the lock needed in this step
     no_ice = ((lock_on != 0) & (status0 == 6) & (ice >= A_ZONE)
               & ((all_masked != 0) | ((strength_on != 0) & (thick_ok == 0))))
-    return (status, reason, length, width, thickness, draft, q3 * q,
+    return (status, reason, length, width, thickness, draft, water, q3 * q,
             berg_melt_basal + (q_old - q1), berg_melt_side + (q1 - q2),
             berg_melt_erosion + (q2 - q3), (q_old - q3) * q,
             berg_n_capsized + ops.select(rolls, 1.0, 0.0),
             berg_n_held + ops.select(held != 0, 1.0, 0.0),
+            berg_n_slid + ops.select(slid != 0, 1.0, 0.0),
+            berg_n_locked + ops.select(locked, 1.0, 0.0),
             berg_n_no_wind + ops.select(wind_ok == 0, 1.0, 0.0),
             berg_n_no_water + ops.select((decay != 0) & (water_ok == 0), 1.0, 0.0),
             berg_n_no_ice + ops.select(no_ice, 1.0, 0.0),
             berg_n_no_bed + ops.select((grounding != 0) & (bed_ok == 0), 1.0, 0.0))
 
 
-def iceberg_step(dt, status0, held, z_top, depth_nn, eta_nn, u_start, v_start, u_ref, v_ref,
+def iceberg_step(dt, status0, held, slid, z_top, depth_nn, eta_nn, u_start, v_start, u_ref, v_ref,
                  u_ref_ok, v_ref_ok, u_top, v_top, u_top_ok, v_top_ok, t_top, t_top_ok, t_keel,
                  t_keel_ok, side_rate, side_ok, t_mean, t_mean_ok, s_top, s_top_ok, s_mean,
-                 s_mean_ok, u10, v10, u10_ok, v10_ok, conc, conc_ok, thick_ok, all_masked,
+                 s_mean_ok, u10, v10, u10_ok, v10_ok, conc, conc_ok, thick, thick_ok, all_masked,
                  berg_length, berg_width, berg_thickness, berg_draft, berg_v0, berg_q0,
                  berg_melt_basal, berg_melt_side, berg_melt_erosion, berg_n_capsized, berg_n_held,
-                 berg_n_no_wind, berg_n_no_water, berg_n_no_ice, berg_n_no_bed, ratio, q, eps_c,
-                 slip_floor, cb, b1, b2, t_offset, decay, basal_keel, gate, side_kind, england,
-                 capsize, grounding, lock_on, strength_on):
+                 berg_n_slid, berg_n_locked, berg_n_no_wind, berg_n_no_water, berg_n_no_ice,
+                 berg_n_no_bed, ratio, q, eps_c, slip_floor, cb, b1, b2, t_offset, decay,
+                 basal_keel, gate, side_kind, england, capsize, grounding, lock_on, strength_on):
     """One step of a berg in a 3-D run: ``(status, reason, z)`` and the properties ``berg_length``,
-    ``berg_width``, ``berg_thickness``, ``berg_draft``, ``berg_mass``, ``berg_melt_basal``,
-    ``berg_melt_side``, ``berg_melt_erosion``, ``berg_dmelt``, ``berg_n_capsized``, ``berg_n_held``,
-    ``berg_n_no_wind``, ``berg_n_no_water``, ``berg_n_no_ice``, ``berg_n_no_bed``.
+    ``berg_width``, ``berg_thickness``, ``berg_draft``, ``berg_water_depth``, ``berg_mass``,
+    ``berg_melt_basal``, ``berg_melt_side``, ``berg_melt_erosion``, ``berg_dmelt``,
+    ``berg_n_capsized``, ``berg_n_held``, ``berg_n_slid``, ``berg_n_locked``, ``berg_n_no_wind``,
+    ``berg_n_no_water``, ``berg_n_no_ice``, ``berg_n_no_bed``.
 
     The samples are those of the step start, each with its validity (1 where the options do not
-    ask for it); ``u_start``, ``v_start`` is the velocity of the berg there, ``u_ref``, ``v_ref``
-    the current that its slip refers to.  The ice, the bed depth ``depth_nn`` and the elevation
-    ``eta_nn`` are those of the step end.  ``side_kind`` is 0 for the mean of the rate over the
-    draft, 1 for the surface, 2 for the temperature above the freezing point."""
-    (status, reason, length, width, thickness, draft, mass, melt_basal, melt_side, melt_erosion,
-     dmelt, n_capsized, n_held, n_no_wind, n_no_water, n_no_ice, n_no_bed) = _step(
-        dt, status0, held, depth_nn, eta_nn, u_start, v_start, u_ref, v_ref, u_ref_ok, v_ref_ok,
-        u_top, v_top, u_top_ok, v_top_ok, t_top, t_top_ok, t_keel, t_keel_ok, side_rate, side_ok,
-        t_mean, t_mean_ok, s_top, s_top_ok, s_mean, s_mean_ok, u10, v10, u10_ok, v10_ok, conc,
-        conc_ok, thick_ok, all_masked, berg_length, berg_width, berg_thickness, berg_draft,
-        berg_v0, berg_q0, berg_melt_basal, berg_melt_side, berg_melt_erosion, berg_n_capsized,
-        berg_n_held, berg_n_no_wind, berg_n_no_water, berg_n_no_ice, berg_n_no_bed, ratio, q,
-        eps_c, slip_floor, cb, b1, b2, t_offset, decay, basal_keel, gate, side_kind, england,
-        capsize, grounding, lock_on, strength_on)
-    return (status, reason, z_top, length, width, thickness, draft, mass, melt_basal,
-            melt_side, melt_erosion, dmelt, n_capsized, n_held, n_no_wind,
+    ask for it); ``u_start``, ``v_start`` is the velocity of the berg there (of one that slid, that
+    along the coast), ``u_ref``, ``v_ref`` the current that its slip refers to. The ice, the bed depth
+    ``depth_nn`` and the elevation ``eta_nn`` are those of the step end. ``side_kind`` is 0 for the
+    mean of the rate over the draft, 1 for the surface, 2 for the temperature above the freezing
+    point."""
+    (status, reason, length, width, thickness, draft, water, mass, melt_basal, melt_side,
+     melt_erosion, dmelt, n_capsized, n_held, n_slid, n_locked, n_no_wind, n_no_water, n_no_ice,
+     n_no_bed) = _step(
+        dt, status0, held, slid, depth_nn, eta_nn, u_start, v_start, u_ref, v_ref, u_ref_ok,
+        v_ref_ok, u_top, v_top, u_top_ok, v_top_ok, t_top, t_top_ok, t_keel, t_keel_ok, side_rate,
+        side_ok, t_mean, t_mean_ok, s_top, s_top_ok, s_mean, s_mean_ok, u10, v10, u10_ok, v10_ok,
+        conc, conc_ok, thick, thick_ok, all_masked, berg_length, berg_width, berg_thickness,
+        berg_draft, berg_v0, berg_q0, berg_melt_basal, berg_melt_side, berg_melt_erosion,
+        berg_n_capsized, berg_n_held, berg_n_slid, berg_n_locked, berg_n_no_wind, berg_n_no_water,
+        berg_n_no_ice, berg_n_no_bed, ratio, q, eps_c, slip_floor, cb, b1, b2, t_offset, decay,
+        basal_keel, gate, side_kind, england, capsize, grounding, lock_on, strength_on)
+    return (status, reason, z_top, length, width, thickness, draft, water, mass, melt_basal,
+            melt_side, melt_erosion, dmelt, n_capsized, n_held, n_slid, n_locked, n_no_wind,
             n_no_water, n_no_ice, n_no_bed)
 
 
-def iceberg_step_2d(dt, status0, held, depth_nn, eta_nn, u_start, v_start, u_ref, v_ref, u_ref_ok,
-                    v_ref_ok, u_top, v_top, u_top_ok, v_top_ok, t_top, t_top_ok, t_keel, t_keel_ok,
-                    side_rate, side_ok, t_mean, t_mean_ok, s_top, s_top_ok, s_mean, s_mean_ok, u10,
-                    v10, u10_ok, v10_ok, conc, conc_ok, thick_ok, all_masked, berg_length,
-                    berg_width, berg_thickness, berg_draft, berg_v0, berg_q0, berg_melt_basal,
-                    berg_melt_side, berg_melt_erosion, berg_n_capsized, berg_n_held,
-                    berg_n_no_wind, berg_n_no_water, berg_n_no_ice, berg_n_no_bed, ratio, q, eps_c,
-                    slip_floor, cb, b1, b2, t_offset, decay, basal_keel, gate, side_kind, england,
-                    capsize, grounding, lock_on, strength_on):
+def iceberg_step_2d(dt, status0, held, slid, depth_nn, eta_nn, u_start, v_start, u_ref, v_ref,
+                    u_ref_ok, v_ref_ok, u_top, v_top, u_top_ok, v_top_ok, t_top, t_top_ok, t_keel,
+                    t_keel_ok, side_rate, side_ok, t_mean, t_mean_ok, s_top, s_top_ok, s_mean,
+                    s_mean_ok, u10, v10, u10_ok, v10_ok, conc, conc_ok, thick, thick_ok, all_masked,
+                    berg_length, berg_width, berg_thickness, berg_draft, berg_v0, berg_q0,
+                    berg_melt_basal, berg_melt_side, berg_melt_erosion, berg_n_capsized,
+                    berg_n_held, berg_n_slid, berg_n_locked, berg_n_no_wind, berg_n_no_water,
+                    berg_n_no_ice, berg_n_no_bed, ratio, q, eps_c, slip_floor, cb, b1, b2, t_offset,
+                    decay, basal_keel, gate, side_kind, england, capsize, grounding, lock_on,
+                    strength_on):
     """:func:`iceberg_step` in a 2-D run: the same without the depth."""
-    return _step(dt, status0, held, depth_nn, eta_nn, u_start, v_start, u_ref, v_ref, u_ref_ok,
-                 v_ref_ok, u_top, v_top, u_top_ok, v_top_ok, t_top, t_top_ok, t_keel, t_keel_ok,
-                 side_rate, side_ok, t_mean, t_mean_ok, s_top, s_top_ok, s_mean, s_mean_ok, u10,
-                 v10, u10_ok, v10_ok, conc, conc_ok, thick_ok, all_masked, berg_length, berg_width,
-                 berg_thickness, berg_draft, berg_v0, berg_q0, berg_melt_basal, berg_melt_side,
-                 berg_melt_erosion, berg_n_capsized, berg_n_held, berg_n_no_wind, berg_n_no_water,
-                 berg_n_no_ice, berg_n_no_bed, ratio, q, eps_c, slip_floor, cb, b1, b2, t_offset,
-                 decay, basal_keel, gate, side_kind, england, capsize, grounding, lock_on,
-                 strength_on)
+    return _step(dt, status0, held, slid, depth_nn, eta_nn, u_start, v_start, u_ref, v_ref,
+                 u_ref_ok, v_ref_ok, u_top, v_top, u_top_ok, v_top_ok, t_top, t_top_ok, t_keel,
+                 t_keel_ok, side_rate, side_ok, t_mean, t_mean_ok, s_top, s_top_ok, s_mean,
+                 s_mean_ok, u10, v10, u10_ok, v10_ok, conc, conc_ok, thick, thick_ok, all_masked,
+                 berg_length, berg_width, berg_thickness, berg_draft, berg_v0, berg_q0,
+                 berg_melt_basal, berg_melt_side, berg_melt_erosion, berg_n_capsized, berg_n_held,
+                 berg_n_slid, berg_n_locked, berg_n_no_wind, berg_n_no_water, berg_n_no_ice,
+                 berg_n_no_bed, ratio, q, eps_c, slip_floor, cb, b1, b2, t_offset, decay,
+                 basal_keel, gate, side_kind, england, capsize, grounding, lock_on, strength_on)
 
 
 def iceberg_book(status0, status, reason, berg_n_grounded, berg_n_refloated):
@@ -461,6 +484,10 @@ COEFFS: Mapping[str, Tuple[float, float, float]] = MappingProxyType({
 RHO_AIR = 1.2               # kg m-3
 #: the ice concentration below which a node takes no part in the ice velocity
 ICE_CONC_FLOOR = 0.01
+#: a step counts as one in the grip of the ice from this share of the ice velocity on
+LOCKED_SHARE = 0.5
+#: a berg narrower than this part of its thickness draws a warning
+NARROW = 0.1
 #: the longest time step, s
 DT_MAX = 86400.0
 #: a mesh that covers less of the globe is regional: the world ocean covers 0.71 of it, the ocean
@@ -554,6 +581,7 @@ _KEYS: Mapping[str, Tuple[Callable[[str, Any], Any], Any]] = MappingProxyType({
     "decay": (_flag, True),
     "coeffs": (_one_of(*COEFFS), "nemo"),
     "basal_level": (_one_of("keel", "surface"), "keel"),
+    "slip_ref": (_one_of("keel", "current"), "keel"),
     "basal_gate": (_one_of("freezing", "none"), "freezing"),
     "side_melt": (_one_of(*SIDE_MELTS), "nemo_m2016"),
     "erosion": (_one_of("nemo", "england"), "nemo"),
@@ -591,6 +619,11 @@ def _check_required(cfg: Mapping[str, Any]) -> None:
                          "never move with the ice and no ice damps their erosion)")
     if not cfg["decay"]:
         return
+    if cfg["slip_ref"] == "keel" and cfg["current"] == "surface":
+        raise ValueError("slip_ref: keel takes the speed of the water past the base from the "
+                         "current at the keel, and current: surface leaves the run with that of "
+                         "the top layer; valid: slip_ref: current, or current: draft_mean (3-D "
+                         "runs)")
     if cfg["temp_var"] is None:
         raise ValueError(f"temp_var is required with decay: true; valid: {_VARIABLE}")
     if cfg["salt_var"] is None:
@@ -614,18 +647,21 @@ _COUNTERS = (("berg_n_grounded", "times the berg ran aground"),
              ("berg_n_refloated", "times the berg floated again"),
              ("berg_n_capsized", "times the berg capsized"),
              ("berg_n_held", "steps held at a coast or at an ice shelf"),
+             ("berg_n_slid", "steps slid along a coast or an ice shelf"),
+             ("berg_n_locked", "steps in the grip of the sea ice (at least half of the velocity)"),
              ("berg_n_no_wind", "steps without a usable wind"),
              ("berg_n_no_water", "steps without a usable current, temperature or salinity"),
              ("berg_n_no_ice", "steps in dense sea ice without a usable ice velocity or thickness"),
              ("berg_n_no_bed", "steps without a usable depth of the bed or elevation"))
 #: the properties the step kernels write, in the order of their outputs
-_STEP_WRITES = ("berg_length", "berg_width", "berg_thickness", "berg_draft", "berg_mass",
-                "berg_melt_basal", "berg_melt_side", "berg_melt_erosion", "berg_dmelt",
-                "berg_n_capsized", "berg_n_held", "berg_n_no_wind", "berg_n_no_water",
-                "berg_n_no_ice", "berg_n_no_bed")
+_STEP_WRITES = ("berg_length", "berg_width", "berg_thickness", "berg_draft",
+                "berg_water_depth", "berg_mass", "berg_melt_basal", "berg_melt_side",
+                "berg_melt_erosion", "berg_dmelt",
+                "berg_n_capsized", "berg_n_held", "berg_n_slid", "berg_n_locked",
+                "berg_n_no_wind", "berg_n_no_water", "berg_n_no_ice", "berg_n_no_bed")
 #: the fixed inputs of the step kernels, by parameter; the other parameters are fields, properties
 #: and constants
-_STEP_FIXED = ("dt", "status0", "held", "z_top", "depth_nn", "eta_nn", "u_start", "v_start")
+_STEP_FIXED = ("dt", "status0", "held", "slid", "z_top", "depth_nn", "eta_nn", "u_start", "v_start")
 _STEP_CONSTANTS = ("ratio", "q", "eps_c", "slip_floor", "cb", "b1", "b2", "t_offset", "decay",
                    "basal_keel", "gate", "side_kind", "england", "capsize", "grounding", "lock_on",
                    "strength_on")
@@ -707,8 +743,8 @@ class Iceberg:
             if cfg["current"] == "draft_mean":
                 raise ValueError("current: draft_mean averages the current over the draft and "
                                  "needs all layers; valid: mode.Fdrift3D: true, or for surface "
-                                 "output only current: surface with side_melt: nemo and "
-                                 "basal_level: surface")
+                                 "output only current: surface with side_melt: nemo, "
+                                 "basal_level: surface and slip_ref: current")
             if cfg["decay"]:
                 for key, value in (("side_melt", "nemo"), ("basal_level", "surface")):
                     if cfg[key] != value:
@@ -749,12 +785,15 @@ class Iceberg:
     # --- the declaration -----------------------------------------------------------------------
 
     def properties(self) -> Tuple[PropertySpec, ...]:
-        """The sizes and masses, the melt by process, and the counters: 128 bytes per particle."""
+        """The sizes and masses, the melt by process, and the counters: 144 bytes per particle."""
         quanta = f"{self.settings['mass_quantum_kg']:g} kg"
         return (
             tuple(PropertySpec(name, "float64", initial=0.0, units="m", long_name=text)
                   for name, text in _SIZE_PROPERTIES)
-            + (PropertySpec("berg_mass", "float64", initial=0.0, units="kg",
+            + (PropertySpec("berg_water_depth", "float64", initial=0.0, units="m",
+                            long_name="depth of the water at the berg (bed of the nearest node "
+                                      "plus elevation), 0 where not known"),
+               PropertySpec("berg_mass", "float64", initial=0.0, units="kg",
                             long_name="mass of all bergs of the particle"),)
             + tuple(PropertySpec(name, "int64", initial=0, units=quanta, long_name=text)
                     for name, text in _MELTS)
@@ -790,7 +829,8 @@ class Iceberg:
             primary("u_anom", "column_anomaly", "active_stage", north="v_anom", **draft)
         if cfg["decay"]:
             if deep:
-                primary("u_ref", "column_mean", north="v_ref", **draft)
+                primary("u_ref", "column_at" if cfg["slip_ref"] == "keel" else "column_mean",
+                        north="v_ref", **draft)
             primary("u_top", "column_top", north="v_top")
             primary("t_top", **temp)
             if cfg["basal_gate"] == "freezing":
@@ -881,6 +921,7 @@ class Iceberg:
         ice = self.settings["ice_stream"] is not None
         source.update(conc="ice_conc" if ice else "const.zero",
                       conc_ok="ice_conc_ok" if ice else "const.zero",
+                      thick="ice_thick" if self._strength else "const.zero",
                       thick_ok="ice_thick_ok" if self._strength else "const.one",
                       all_masked="ice_end_all_masked" if ice else "const.zero")
         function = iceberg_step_2d if self._flat else iceberg_step
@@ -937,6 +978,20 @@ class Iceberg:
                              "metres; valid: length_m and width_m in [1, 500000], thickness_m in "
                              "[1, 1000]")
         return out
+
+    @staticmethod
+    def _warn_narrow(sizes: Mapping[str, np.ndarray]) -> None:
+        """Warns about bergs much narrower than thick, as from sides in km and a thickness in m."""
+        length, width, thickness = np.broadcast_arrays(*(sizes[key] for key in _SIZES))
+        bad = np.minimum(length, width) < NARROW * thickness
+        if bad.any():
+            row = _first_row(bad)
+            i = row - 1
+            warnings.warn(f"modules.iceberg: {np.count_nonzero(bad)} of {bad.size} bergs are "
+                          f"narrower than {NARROW:g} of their thickness, the first in seed row "
+                          f"{row} (length_m {length[i]:g}, width_m {width[i]:g}, thickness_m "
+                          f"{thickness[i]:g}); such a berg rolls over and over; all three sizes "
+                          "are in metres", UserWarning, stacklevel=2)
 
     def _masses(self, sizes: Mapping[str, np.ndarray]) -> np.ndarray:
         """The released masses in quanta, as the release kernels form them; refuses a mass below
@@ -1056,6 +1111,7 @@ class Iceberg:
             raise ValueError(f"numerics.dt {dt:g} s is longer than a day, too long for the melt "
                              f"and the grounding of a step; valid: at most {DT_MAX:g} s")
         drafts = self._ratio * sizes["thickness_m"]
+        self._warn_narrow(sizes)
         self._check_mesh(context, float(drafts.max(initial=0.0)))
         t_offset = self._temp_offset(context)
         largest = float(self._masses(sizes).max(initial=0.0)) * cfg["mass_quantum_kg"]
@@ -1092,7 +1148,9 @@ class Iceberg:
                 + f", thickness {span(sizes['thickness_m'])}, draft {span(drafts)}; "
                 + f"bergs per particle {span(sizes['scale'], '')}")
         if cfg["decay"]:
-            basal = f"at the {cfg['basal_level']}, " + (
+            slip = ("at the keel" if cfg["slip_ref"] == "keel" else
+                    "of the top layer" if cfg["current"] == "surface" else "over the draft")
+            basal = f"at the {cfg['basal_level']} with the slip against the current {slip}, " + (
                 "only above the freezing point" if cfg["basal_gate"] == "freezing" else "always")
             melt = (f"coefficients {cfg['coeffs']}, basal {basal}, side {cfg['side_melt']}, "
                     f"erosion {cfg['erosion']}")
@@ -1150,7 +1208,8 @@ class Iceberg:
         n = {name: int(np.sum(arrays[name], dtype=np.int64)) for name, _text in _COUNTERS}
         return (f"iceberg: {drifting} drifting, {aground} aground, {melted} melted; went aground "
                 f"{n['berg_n_grounded']} times, refloated {n['berg_n_refloated']}, capsized "
-                f"{n['berg_n_capsized']}, held at a coast in {n['berg_n_held']} steps")
+                f"{n['berg_n_capsized']}, held at a coast in {n['berg_n_held']} steps, slid along "
+                f"one in {n['berg_n_slid']}, in the grip of the ice in {n['berg_n_locked']} steps")
 
 
 def _switch(on) -> str:

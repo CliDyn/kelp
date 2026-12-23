@@ -37,10 +37,12 @@ FLAT, DEEP = RunShape("2d"), RunShape("z_level")
 HOUR, DAY = 3600.0, 86400.0
 BASE = {"length_m": 1000.0, "width_m": 800.0, "thickness_m": 250.0, "temp_var": "temp",
         "salt_var": "salt", "atmos_stream": "atmos", "ice_stream": "ice"}
-SURFACE = {"current": "surface", "side_melt": "nemo", "basal_level": "surface"}
+SURFACE = {"current": "surface", "side_melt": "nemo", "basal_level": "surface",
+           "slip_ref": "current"}
 DEFAULTS = {"scale": 1.0, "current": "draft_mean", "lock": True, "lock_strength": True,
             "thickness_source": "volume", "decay": True, "coeffs": "nemo", "basal_level": "keel",
-            "basal_gate": "freezing", "side_melt": "nemo_m2016", "erosion": "nemo",
+            "slip_ref": "keel", "basal_gate": "freezing", "side_melt": "nemo_m2016",
+            "erosion": "nemo",
             "slip_floor": 0.01, "capsize": True, "grounding": True, "boundaries_as_coast": False,
             "rho_berg": 850.0, "rho_water": 1025.0, "c_air": 1.3, "c_water": 0.9, "gamma": None,
             "mass_quantum_kg": 1000.0, "max_forcing_interval_h": 6.0, "ocean_max_interval_d": 1.0,
@@ -117,7 +119,8 @@ _NUMBERS = {
 _CHOICES = {
     "current": ("draft_mean", "surface"), "thickness_source": ("volume", "thickness"),
     "coeffs": ("nemo", "england"), "basal_level": ("keel", "surface"),
-    "basal_gate": ("freezing", "none"), "side_melt": ("nemo_m2016", "nemo", "rackow"),
+    "slip_ref": ("keel", "current"), "basal_gate": ("freezing", "none"),
+    "side_melt": ("nemo_m2016", "nemo", "rackow"),
     "erosion": ("nemo", "england"),
 }
 _FLAGS = ("lock", "lock_strength", "decay", "capsize", "grounding", "boundaries_as_coast")
@@ -144,7 +147,8 @@ def test_choices_and_switches(key):
     """Mutant: a switch read with ``bool()`` -> red (the text ``false`` would be true)."""
     good = _CHOICES.get(key, (True, False))
     for value in good:
-        assert Iceberg.parse_config(section(**{key: value})).settings[key] is value
+        extra = {"slip_ref": "current"} if value == "surface" else {}
+        assert Iceberg.parse_config(section(**{**extra, key: value})).settings[key] is value
     bad = ("NEMO", 1, True) if key in _CHOICES else ("false", 0, 1.0)
     listed = ", ".join(good) if key in _CHOICES else "true or false"
     for value in bad:
@@ -191,14 +195,19 @@ def test_unknown_key():
     ({"salt_var": None, "side_melt": "rackow", "basal_gate": "none"},
      "salt_var is required with side_melt: rackow (the freezing point depends on the salinity); "
      "valid: the name of a variable of the run's output, or side_melt: nemo_m2016"),
-], ids=["size", "wind", "ice", "temp", "salt_gate", "salt_rackow"])
+    ({"current": "surface"}, "slip_ref: keel takes the speed of the water past the base from the "
+                             "current at the keel, and current: surface leaves the run with that "
+                             "of the top layer; valid: slip_ref: current, or current: draft_mean "
+                             "(3-D runs)"),
+], ids=["size", "wind", "ice", "temp", "salt_gate", "salt_rackow", "slip"])
 def test_required_keys(change, text):
     assert refused(Iceberg.parse_config, section(**change)) == text
 
 
 def test_not_required_without_the_process():
     for change in ({"lock": False, "ice_stream": None}, {"salt_var": None, "basal_gate": "none"},
-                   {"decay": False, "temp_var": None, "salt_var": None}):
+                   {"decay": False, "temp_var": None, "salt_var": None},
+                   {"decay": False, "current": "surface"}):
         Iceberg.parse_config(section(**change))
 
 
@@ -210,7 +219,7 @@ def test_not_required_without_the_process():
 #: evaluators, lock kernel)
 DRAFT = "berg_draft"
 _ANOM = {"u_anom": ("column_anomaly", DRAFT)}
-_REF = {"u_ref": ("column_mean", DRAFT)}
+_REF = {"u_ref": ("column_at", DRAFT)}
 _TOP = {"u_top": ("column_top", None), "t_top": (None, None)}
 _GATE = {"s_top": (None, None)}
 _KEEL = {"t_keel": (None, DRAFT)}
@@ -219,6 +228,9 @@ _BOTH_ICE = ("masked_uv", "conc_at")
 SETS = {
     "default": (DEEP, {}, {**_ANOM, **_REF, **_TOP, **_GATE, **_KEEL, **_SIDE}, _BOTH_ICE,
                 "iceberg_lock_strong"),
+    "slip_current": (DEEP, {"slip_ref": "current"},
+                     {**_ANOM, "u_ref": ("column_mean", DRAFT), **_TOP, **_GATE, **_KEEL, **_SIDE},
+                     _BOTH_ICE, "iceberg_lock_strong"),
     "surface_2d": (FLAT, SURFACE, {**_TOP, **_GATE}, _BOTH_ICE, "iceberg_lock_strong"),
     "surface_3d": (DEEP, SURFACE, {**_TOP, **_GATE}, _BOTH_ICE, "iceberg_lock_strong"),
     "rackow_no_gate": (DEEP, {"side_melt": "rackow", "basal_gate": "none"},
@@ -247,7 +259,8 @@ def test_option_sets(name):
     read by a kernel.
 
     Mutants: ``s_top`` asked for without the gate -> red (read by no kernel); ``u_ref`` bound to 0
-    with ``current: surface`` -> red; ``thick_ok`` bound to 0 without the strength -> red."""
+    with ``current: surface`` -> red; ``thick_ok`` bound to 0 without the strength -> red;
+    ``slip_ref`` not read -> red (``slip_current``)."""
     shape, change, primary, ice, lock = SETS[name]
     mod = module(shape, **change)
     reqs = mod.required_fields()
@@ -278,8 +291,9 @@ def test_option_sets(name):
         assert (bound.pop(param), bound.pop(ok)) == want, param
     assert [bound.pop(p) for p in ("u10", "v10", "u10_ok", "v10_ok")] == [
         "field.u10", "field.v10", "field_ok.u10", "field_ok.v10"]
-    assert [bound.pop(p) for p in ("conc", "conc_ok", "thick_ok", "all_masked")] == [
+    assert [bound.pop(p) for p in ("conc", "conc_ok", "thick", "thick_ok", "all_masked")] == [
         "ice_conc" if ice else "const.zero", "ice_conc_ok" if ice else "const.zero",
+        "ice_thick" if "conc_at" in ice else "const.zero",
         "ice_thick_ok" if "conc_at" in ice else "const.one",
         "ice_end_all_masked" if ice else "const.zero"]
     own = {p.name for p in mod.properties()}
@@ -312,17 +326,18 @@ def test_side_rate_and_limits():
 
 
 def test_properties():
-    """128 bytes per particle; the amount of one step starts anew; the masses in quanta.
+    """144 bytes per particle; the amount of one step starts anew; the masses in quanta.
     Mutant: ``berg_dmelt`` without ``reset`` -> red."""
     props = {p.name: p for p in module(mass_quantum_kg=500).properties()}
-    assert sum(np.dtype(p.dtype).itemsize for p in props.values()) == 128
+    assert sum(np.dtype(p.dtype).itemsize for p in props.values()) == 144
     assert [n for n, p in props.items() if p.reset] == ["berg_dmelt"]
     assert [n for n, p in props.items() if not p.to_write] == ["berg_v0"]
     assert {n: p.units for n, p in props.items() if p.dtype == "int64"} == dict.fromkeys(
         ("berg_melt_basal", "berg_melt_side", "berg_melt_erosion", "berg_q0"), "500 kg")
     assert [n for n, p in props.items() if p.scope == "record"] == [
-        "berg_length", "berg_width", "berg_thickness", "berg_draft", "berg_mass",
-        "berg_melt_basal", "berg_melt_side", "berg_melt_erosion", "berg_dmelt", "berg_v0"]
+        "berg_length", "berg_width", "berg_thickness", "berg_draft", "berg_water_depth",
+        "berg_mass", "berg_melt_basal", "berg_melt_side", "berg_melt_erosion", "berg_dmelt",
+        "berg_v0"]
     assert all(p.restart for p in props.values())
 
 
@@ -357,7 +372,7 @@ def test_resolved_module():
 @pytest.mark.parametrize("change, shape, text", [
     ({}, FLAT, "current: draft_mean averages the current over the draft and needs all layers; valid: "
                "mode.Fdrift3D: true, or for surface output only current: surface with side_melt: "
-               "nemo and basal_level: surface"),
+               "nemo, basal_level: surface and slip_ref: current"),
     ({**SURFACE, "side_melt": "rackow"}, FLAT,
      "side_melt: rackow needs the temperature below the surface; valid: mode.Fdrift3D: true, or "
      "for surface output only side_melt: nemo"),
@@ -500,6 +515,25 @@ def test_sizes_of_the_seeds():
     check(mod, columns={9: 100 * ones, 10: 0.5 * ones})
 
 
+def test_narrow_bergs():
+    """Sides in km beside a thickness in m: a warning with the number of bergs narrower than a
+    tenth of their thickness and the three sizes of the first one; the run goes on.
+
+    Mutants: the limit at the capsize ratio -> red (the berg of 24 m); the shorter side not looked
+    for -> red (row 3)."""
+    def told(length, width):
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            check(module(length_m=column(7), width_m=column(8)), columns={7: length, 8: width})
+        return [str(w.message) for w in caught]
+    assert told([2285.0, 1523.0, 25.0], [30.0, 25.0, 1523.0]) == []
+    assert told([2285.0, 2.2855, 24.0], [1523.0, 1.5237, 1523.0]) == [
+        "modules.iceberg: 2 of 3 bergs are narrower than 0.1 of their thickness, the first in seed "
+        "row 2 (length_m 2.2855, width_m 1.5237, thickness_m 250); such a berg rolls over and "
+        "over; all three sizes are in metres"]
+    assert len(told([24.0], [1523.0])) == 1
+
+
 def test_release_at_the_surface():
     assert refused(check, module(), release_z=np.array([0.0, 5.0, 7.0])) == (
         "release depth 5 m in seed row 2; valid: 0 (an iceberg floats at the sea surface)")
@@ -635,10 +669,11 @@ def test_notes():
     assert check(mod, columns=cols).notes == (
         "sizes: length 1000 m, width 800 m, thickness 40-250 m, draft 33.17-207.3 m; bergs per "
         "particle 1-2000",
-        "current draft_mean, wind drift gamma 0.018659; melt: coefficients nemo, basal at the keel, "
-        "only above the freezing point, side nemo_m2016, erosion nemo; capsize on, grounding on",
+        "current draft_mean, wind drift gamma 0.018659; melt: coefficients nemo, basal at the keel "
+        "with the slip against the current at the keel, only above the freezing point, side "
+        "nemo_m2016, erosion nemo; capsize on, grounding on",
         "ice lock: concentration 0.86-0.90 and strength 7000-10000 N/m, from the volume",
-        "state: 128 bytes per particle")
+        "state: 144 bytes per particle")
     notes = check(module(lock=False, ice_stream=None), beaching_enabled=True,
                   bed_stepped=True).notes
     assert notes[2:-1] == (
@@ -647,6 +682,10 @@ def test_notes():
         "bed: stepped, the lower interface of the deepest level with data (the store has no depth "
         "variable)")
     assert "melt: off" in check(module(decay=False)).notes[1]
+    for change, words in (({}, "current over the draft, "),
+                          (SURFACE, "current of the top layer, ")):
+        assert "with the slip against the " + words in check(
+            module(**{"slip_ref": "current", **change})).notes[1]
 
 
 def test_attributes():
@@ -681,9 +720,10 @@ def _arrays(status, **counters):
 def test_leg_summary():
     assert module().leg_summary(_arrays([6, 6, 7, 8, 3], grounded=[1, 2, 3, 0, 0],
                                         refloated=[1, 1, 0, 0, 0], capsized=[0, 4, 0, 0, 0],
-                                        held=[0, 0, 0, 5, 6])) == (
+                                        held=[0, 0, 0, 5, 6], slid=[7, 0, 1, 0, 0],
+                                        locked=[0, 9, 0, 0, 4])) == (
         "iceberg: 2 drifting, 1 aground, 1 melted; went aground 6 times, refloated 2, capsized 4, "
-        "held at a coast in 11 steps")
+        "held at a coast in 11 steps, slid along one in 8, in the grip of the ice in 13 steps")
 
 
 def test_leg_monitor():
@@ -755,7 +795,7 @@ def test_info(tmp_path):
     text = _info(case(tmp_path))
     assert "iceberg 1 (id 41)" in text
     assert "modules.iceberg:   sizes: length 1000 m, width 800 m, thickness 250 m, " in text
-    assert "modules.iceberg:   state: 128 bytes per particle" in text
+    assert "modules.iceberg:   state: 144 bytes per particle" in text
     assert "numerics.beaching has no effect" not in text
     beached = _edit(tmp_path / "config.yaml", numerics={"beaching": {"enabled": True}})
     assert "modules.iceberg:   numerics.beaching has no effect on icebergs" in _info(beached)
@@ -773,7 +813,7 @@ _CONFIGURED = {
     "flat": (dict(mode={"Fdrift3D": False, "Fdrift2D": True}),
              "modules.iceberg: current: draft_mean averages the current over the draft and needs all "
              "layers; valid: mode.Fdrift3D: true, or for surface output only current: surface with "
-             "side_melt: nemo and basal_level: surface"),
+             "side_melt: nemo, basal_level: surface and slip_ref: current"),
     "size": (dict(seeds=_seeds(1000.0, 0.8, 250.0), width_m=column(8)),
              "modules.iceberg: width_m of 1 of 1 bergs is outside [1, 500000] m, the first in seed "
              "row 1 (0.8); sizes are in metres; valid: length_m and width_m in [1, 500000], "
@@ -799,6 +839,14 @@ _CONFIGURED = {
     "sample_interp": (dict(numerics={"sample_interp": "leastsq"}),
                       "modules.iceberg: the mean of 'temp' over a depth is taken with "
                       "numerics.sample_interp barycentric or nearest (got leastsq)"),
+    "no_temp": (dict(temp_var="thetao"),
+                "modules.iceberg: temp_var: the variable 'thetao' is not in the run's dataset "
+                "(needed once per step for t_top); valid: a variable of data.ncinput or "
+                "data.ncinput_scalars (there: salt, ssh, temp, unod, vnod, w)"),
+    "no_salt": (dict(salt_var="so"),
+                "modules.iceberg: salt_var: the variable 'so' is not in the run's dataset (needed "
+                "once per step for s_top); valid: a variable of data.ncinput or "
+                "data.ncinput_scalars (there: salt, ssh, temp, unod, vnod, w)"),
     "edge_leastsq": (dict(numerics={"uv_interp": "edge_leastsq"}), "(got edge_leastsq)"),
     "walk": (dict(numerics={"elem_search": "walk"}), "valid: numerics.elem_search: local"),
     "no_layers": (dict(scalars_2d=True),

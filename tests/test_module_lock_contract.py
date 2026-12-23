@@ -146,10 +146,10 @@ def test_driven_hooks():
         "real_id", "module_id", "ice_conc", "ice_conc_ok", "ice_speed", "ice_all_masked",
         "ice_end_all_masked", "ice_outside", "ice_conc0", "ice_conc0_ok", "ice_thick",
         "ice_thick_ok", "ice_thick0", "ice_thick0_ok")
-    assert api.HOOK_INPUTS["post_step"][-9:] == (
+    assert api.HOOK_INPUTS["post_step"][-10:] == (
         "ice_end_all_masked", "ice_thick", "ice_thick_ok", "ice_thick0", "ice_thick0_ok",
-        "u_start", "v_start", "eta_nn", "held")
-    assert api.HOOK_INPUTS["post_step"][:-9] == (
+        "u_start", "v_start", "eta_nn", "held", "slid")
+    assert api.HOOK_INPUTS["post_step"][:-10] == (
         "t", "age", "dt", "time_dir", "z", "lon", "lat", "pid", "release_g", "g", "seed",
         "real_id", "module_id", "z_top", "z_bot", "status0", "reason0", "status", "reason",
         "ice_conc", "ice_conc_ok", "ice_conc0", "ice_conc0_ok", "ice_speed", "ice_all_masked",

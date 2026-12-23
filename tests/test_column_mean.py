@@ -118,6 +118,52 @@ def test_partial_cell_deeper_than_interface(layout):
     np.testing.assert_allclose(u_top + u_anom, 0.185, rtol=0, atol=1e-14)
 
 
+@pytest.mark.parametrize("layout", LAYOUTS)
+def test_layer_at_a_depth(layout):
+    """The velocity of the layer that holds the depth: 0.10 m/s at 70 m (50 to 100 m); a depth on
+    an interface belongs to the layer above it; a depth of 0 gives the top layer.  With the bed at
+    60 m the deepest wet layer (the one from 50 m) stands for every depth below, and with the
+    last wet layer from 25 m the 9 m/s stored under it are never read.
+
+    Mutants: the interface in the layer below -> red (50 m); a depth below the bed at rest -> red;
+    the mean in place of the layer -> red."""
+    def at(depth, mesh=_mesh(), u=U):
+        u = np.repeat(np.asarray(u)[:, None], _size(mesh, layout), axis=1)
+        lon, lat = _points(4)
+        a, b, da, db, ok = column_uv(mesh, column_table(mesh, layout, 6), layout, _six(u, -u),
+                                     0.0, 0.0, lon, lat, np.full(4, float(depth)),
+                                     np.ones(4, bool), at_depth=True)
+        assert ok.all()
+        np.testing.assert_allclose(b + db, -(a + da), rtol=0, atol=1e-15)
+        assert np.ptp(a + da) < 1e-14
+        return a[0] + da[0]
+    for depth, want in ((70.0, 0.10), (50.0, 0.20), (50.001, 0.10), (100.0, 0.10), (5.0, 0.30),
+                        (0.0, 0.30), (399.0, 0.0), (900.0, 0.0)):
+        assert at(depth) == pytest.approx(want, abs=1e-14), depth
+    assert at(300.0, _mesh(60.0, last=3)) == pytest.approx(0.10, abs=1e-14)
+    dry = np.where(np.arange(6) >= 3, 9.0, U)
+    assert at(300.0, _mesh(56.0, last=2), dry) == pytest.approx(0.20, abs=1e-14)
+
+
+@pytest.mark.parametrize("layout", LAYOUTS)
+def test_layer_at_a_depth_is_interpolated_as_the_top(layout):
+    """In random fields the velocity at 70 m is what the top layer would give if the fields of the
+    layer from 50 to 100 m stood there, with the same weights in space and between the records.
+
+    Mutant: the record the step moves to left out -> red."""
+    mesh, rng = _mesh(), np.random.default_rng(8)
+    fields = tuple(rng.uniform(-1, 1, (6, _size(mesh, layout))) for _ in range(6))
+    lon, lat = _points(200, seed=3)
+    where = (0.3, 0.6, lon, lat)
+    sel = np.ones(200, bool)
+    a, b, da, db, ok = column_uv(mesh, column_table(mesh, layout, 6), layout, fields, *where,
+                                 np.full(200, 70.0), sel, at_depth=True)
+    u, v, want_ok = column_top_uv(mesh, layout, [f[3] for f in fields], *where, sel)
+    np.testing.assert_allclose(a + da, u, rtol=0, atol=1e-12)
+    np.testing.assert_allclose(b + db, v, rtol=0, atol=1e-12)
+    np.testing.assert_array_equal(ok, want_ok)
+
+
 @pytest.mark.parametrize("method", ["barycentric", "nearest"])
 def test_scalar_holds_below_bed(method):
     """Mutant: zero below the bed -> red."""

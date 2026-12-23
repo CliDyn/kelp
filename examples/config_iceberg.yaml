@@ -9,7 +9,7 @@
 #
 # For 2-D ocean output only, set mode.Fdrift2D: true, mode.Fdrift3D: false,
 # remove mode.var_w, and set current: surface, side_melt: nemo,
-# basal_level: surface (and grounding: false if the store has no bed).
+# basal_level: surface, slip_ref: current (and grounding: false if the store has no bed).
 #
 # Paths below are placeholders -- edit them for the local machine.
 # Full reference: docs/iceberg.md, docs/aux_streams.md,
@@ -32,7 +32,7 @@ numerics:
   uv_interp: barycentric        # required for node-layout unod/vnod
   w_interp: barycentric         # engages the fused 3-D RK2 path
   sample_interp: barycentric    # barycentric or nearest required for draft-mean T/S
-  elem_search: local            # walk is refused (held bergs at coasts)
+  elem_search: local            # walk is refused (bergs are moved at coasts)
   temporal_interp: true
   temporal_reconstruction: linear
   output_freq: 4                # daily trajectory output at 6 h steps
@@ -91,13 +91,14 @@ modules:
     decay: true
     coeffs: nemo                          # nemo | england
     basal_level: keel                     # keel | surface
+    slip_ref: keel                        # keel | current: whose speed past the berg melts the base
     basal_gate: freezing                  # freezing | none
     side_melt: nemo_m2016                 # nemo_m2016 | nemo | rackow
     erosion: nemo                         # nemo | england
     slip_floor: 0.01                      # m s-1
     capsize: true
     grounding: true
-    boundaries_as_coast: false            # set true on a regional mesh
+    boundaries_as_coast: false            # set true on a regional mesh (every edge a coast)
     mass_quantum_kg: 1000.0
     max_forcing_interval_h: 6.0           # wind cadence limit, h
     ocean_max_interval_d: 1.0             # ocean cadence limit, d

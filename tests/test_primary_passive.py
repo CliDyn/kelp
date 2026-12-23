@@ -466,10 +466,11 @@ def test_configuration_refusals(tmp_path, monkeypatch, case):
     assert info_error(cfg).endswith(_HEAD + tail)
 
 
-def _missing(name, role="temp"):
-    return (f"modules.primary_probe: the variable '{name}' is not in the run's dataset (needed "
+def _missing(name, there, role="temp"):
+    """The key of the probe's section that names the variable is ``ask``."""
+    return (f"modules.primary_probe: ask: the variable '{name}' is not in the run's dataset (needed "
             f"once per step for {role}); valid: a variable of data.ncinput or "
-            "data.ncinput_scalars")
+            f"data.ncinput_scalars (there: {there})")
 
 
 @pytest.mark.parametrize("mesh", ["fesom2", "healpix"])
@@ -488,8 +489,9 @@ def test_missing_variable_refused_before_preflight(tmp_path, monkeypatch, mesh):
         cfg = _healpix(tmp_path, stores=())
     with pytest.raises(ValueError) as exc:
         _run(cfg)
-    assert str(exc.value) == _missing("temp")
-    assert info_error(cfg) == _missing("temp")
+    want = _missing("temp", "salt, u, v" if mesh == "fesom2" else "crs, uo, vo")
+    assert str(exc.value) == want
+    assert info_error(cfg) == want
     assert called == []
     assert not Path(load_config(str(cfg)).data.output_path).exists()
 

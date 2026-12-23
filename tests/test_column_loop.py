@@ -118,7 +118,7 @@ _BEACHING = {"enabled": True, "criteria": ["depth", "coastal_element", "on_failu
 @pytest.mark.parametrize("two_d", [False, True])
 def test_hold_in_the_loop(tmp_path, two_d):
     """An iceberg pushed against the edge of the box for 30 steps stays where the first one began,
-    ``held`` in every step, with the push as its velocity; one seeded outside the box is
+    ``held`` in every step and at rest; one seeded outside the box is
     ``OUTSIDE`` from the first step.  Beaching with ``on_failure`` changes no byte.
     Mutants: no hold -> red; the reasons of the step start not handed to the beaching -> red (the
     second one becomes BEACHED)."""
@@ -132,7 +132,8 @@ def test_hold_in_the_loop(tmp_path, two_d):
         np.testing.assert_array_equal(t["lon"][0], 8.99)
         np.testing.assert_array_equal(t["lat"][0], 4.6)
         assert np.all(t["status"][0] == SURFACED) and np.all(t["failure_reason"][0] == ICEBERG)
-        np.testing.assert_allclose(t["probe_u0"][0], 0.3, rtol=1e-12)
+        np.testing.assert_array_equal(t["probe_u0"][0], 0.0)
+        np.testing.assert_allclose(t["probe_u0"][2, :5], 0.3, rtol=1e-12)
         assert np.all(t["status"][1] == OUTSIDE)
         assert np.all(t["probe_held"][2] == 0) and t["lon"][2, -1] > 5.0
     for name in sorted(set(a) & set(b)):
@@ -225,7 +226,9 @@ def _case(folder, ocean, **kw):
 @pytest.fixture
 def uncut(tmp_path, ocean):
     t = P.run(_case(tmp_path / "reference", ocean))
-    assert {SURFACED, SETTLED} == set(np.unique(t["status"])) and t["probe_held"].max() > 0
+    assert {SURFACED, SETTLED} == set(np.unique(t["status"]))
+    # the one at the eastern edge slides along it
+    assert t["lon"][3].max() < 9.0 and (np.abs(t["probe_u0"][3]) < 1e-9).any()
     return t
 
 

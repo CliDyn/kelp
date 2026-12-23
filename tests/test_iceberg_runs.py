@@ -24,6 +24,8 @@ from tests._info_refusal import info_error
 LAYOUTS = ("node", "element", "healpix")
 #: the current of the six layers (m/s), its mean over the uppermost 70 m, by hand
 SHEAR = np.array([0.30, 0.25, 0.20, 0.10, 0.05, 0.0])
+#: the current of the layer that holds the keel at 70 m
+KEEL_70 = 0.10
 MEAN_70 = (10 * 0.30 + 15 * 0.25 + 25 * 0.20 + 20 * 0.10) / 70.0
 H_70 = 70.0 / RATIO
 #: the wind drift (m/s) at 65 S of bergs of L = 200 m, 2 km and 20 km with W = L/1.5 in a wind of
@@ -76,7 +78,7 @@ def calm(folder, days, **kw):
 def test_blocks_over_a_year(tmp_path, coeffs, want):
     """Two bergs in still water of 1 degC under a closed ice cover, which damps the waves of a wind
     of 2 m/s fully.  They drift slower than the least speed of the water past a berg (0.1 m/s) to
-    the edge of the box and rest there.  The block of 1000 x 1000 x 250 m keeps the size of a loop
+    the edge of the box and stay at it.  The block of 1000 x 1000 x 250 m keeps the size of a loop
     over the published rates for 365 days; the one of 300 x 300 x 40 m has melted at step 273
     (3 060 000 quanta of a tonne).
 
@@ -99,7 +101,7 @@ def test_blocks_over_a_year(tmp_path, coeffs, want):
     assert t["berg_length"][0, -1] == pytest.approx(length, abs=1e-8)
     assert t["berg_width"][0, -1] == pytest.approx(length, abs=1e-8)
     assert t["berg_thickness"][0, -1] == pytest.approx(thick, abs=1e-8)
-    assert t["berg_n_held"][0] > 100 and not t["berg_melt_erosion"].any()
+    assert t["berg_n_held"][0] + t["berg_n_slid"][0] > 100 and not t["berg_melt_erosion"].any()
     if coeffs == "nemo":
         status = t["status"][1]
         assert (status[:272] == SURFACED).all() and (status[272:] == RETIRED).all()
@@ -128,26 +130,32 @@ def test_first_step(tmp_path, layout):
     and in ice of 95 % and 1 m of volume a share of 0.11919627447628 of it is that of the ice; in
     ice of 80 % none is.  In water that cools with depth the base melts with the temperature at the
     keel, the sides with the mean of the rate over the draft, and the waves with the temperature of
-    the top layer.  All of it holds on nodes, on elements and on HEALPix.  Draft 70 m.
+    the top layer.  All of it holds on nodes, on elements and on HEALPix.  Draft 70 m.  The speed
+    of the water past the base is that against the layer from 50 to 100 m, which holds the keel;
+    with ``slip_ref: current`` (the second case) against the mean over the draft.
 
     Mutants: the current of the top layer only -> red; the share of the ice from the concentration
-    alone -> red; the base melting with the surface temperature -> red."""
+    alone -> red; the base melting with the surface temperature -> red; ``slip_ref`` not read ->
+    red."""
     seeds = [row(LON0 + 0.1 * i, LAT0, length, length / 1.5, H_70)
              for i, length in enumerate(WIND_DRIFT)]
     free = np.array([(MEAN_70 + a, -0.5 * MEAN_70 + b) for a, b in WIND_DRIFT.values()])
     temp = np.array([2.0, 1.6, 1.0, 0.2, -0.5, -1.0])
     keel = temp[2] + (70.0 - 37.5) / 37.5 * (temp[3] - temp[2])
     rate = (10 * side(2.0) + 15 * side(1.6) + 25 * side(1.0) + 20 * side(0.2)) / 70.0
-    for conc, volume, share in ((0.80, 1.0, 0.0), (0.95, 1.0, 0.11919627447628015)):
+    for conc, volume, share, slip, below in (
+            (0.80, 1.0, 0.0, "keel", KEEL_70),
+            (0.95, 1.0, 0.11919627447628015, "current", MEAN_70)):
         folder = tmp_path / str(conc)
         sea, streams = _drifting(folder, layout, days=1, conc=conc, volume=volume, temp=temp)
-        t = ic.run(ic.berg_config(folder, sea, seeds, streams, dt=6 * HOUR, n_steps=2))
+        t = ic.run(ic.berg_config(folder, sea, seeds, streams, dt=6 * HOUR, n_steps=2,
+                                  berg={"slip_ref": slip}))
         want = (1.0 - share) * free + share * np.array([-0.08, 0.03])
         np.testing.assert_allclose(t["vel_u"][:, 0], want[:, 0], atol=2e-9, rtol=0)
         np.testing.assert_allclose(t["vel_v"][:, 0], want[:, 1], atol=2e-9, rtol=0)
         assert not any(t[name].any() for name in ic.COUNTERS if name != "berg_n_capsized")
         for i, length in enumerate(WIND_DRIFT):
-            past = math.hypot(want[i, 0] - MEAN_70, want[i, 1] + 0.5 * MEAN_70)
+            past = math.hypot(want[i, 0] - below, want[i, 1] + 0.5 * below)
             assert H_70 - t["berg_thickness"][i, 0] == pytest.approx(
                 basal(past, keel, length) / 4, abs=1e-8)
             lost = (rate + waves(2.0, math.hypot(10.0 - 0.30, 3.0 + 0.15), conc)) / 4
@@ -204,6 +212,7 @@ def test_path_in_dense_ice(tmp_path, layout):
     assert (lat[-1] - lat[0]) * ic.M == pytest.approx(25920.0, rel=1e-6)
     np.testing.assert_allclose(t["vel_u"][0], -0.08, rtol=1e-15)
     assert t["berg_melt_basal"][0, -1] > 0
+    assert t["berg_n_locked"][0] == 40 and "in the grip of the ice in 40 steps" in t["log"]
 
 
 @pytest.mark.parametrize("missing", ["velocity", "volume"])
@@ -221,6 +230,7 @@ def test_dense_ice_without_a_velocity(tmp_path, missing):
     out = [ic.run(ic.berg_config(tmp_path, sea, seeds, streams, dt=DAY, n_steps=10,
                                  output=f"out_{lock}.nc", berg={"lock": lock}))
            for lock in (True, False)]
+    assert out[0]["berg_n_locked"][0] == 0
     assert out[0]["berg_n_no_ice"][0] == 10 and out[1]["berg_n_no_ice"][0] == 0
     assert out[0]["lon"][0, -1] > LON0 + 1.0
     for name in ("lon", "lat", "vel_u", "vel_v", "berg_mass", "berg_length", "berg_thickness"):
@@ -325,6 +335,8 @@ def test_drift_over_a_bank(tmp_path, layout):
                + a * _tide(recs[k + 1], sea.lon, sea.lat))
         column = sea.bed[node[:, g]] + eta[node[:, g]]
         want[:, g] = np.where(t["berg_draft"][:, g] > column, SETTLED, SURFACED)
+        # the depth of the water is written as the test uses it
+        np.testing.assert_allclose(t["berg_water_depth"][:, g], column, rtol=0, atol=1e-9)
     np.testing.assert_array_equal(t["status"], want)
     before = np.c_[np.full(len(drafts), SURFACED), want[:, :-1]]
     down = ((before == SURFACED) & (want == SETTLED)).sum(axis=1)
@@ -364,22 +376,25 @@ _BEACHING = {"enabled": True, "criteria": ["depth", "coastal_element", "on_failu
              "depth_min": 5.0, "zone_depth": 1000.0}
 
 
-@pytest.mark.parametrize("layout", ["node", "healpix"])
-def test_held_at_a_coast(tmp_path, layout):
-    """A berg pushed north against the edge of the mesh is held there: its position stays, it is
-    never ``OUTSIDE`` or ``BEACHED``, and it melts with the whole current past it (0.3 m/s), not
-    with the small speed of the wind drift.  When current and wind turn after four days it leaves.
-    ``numerics.beaching`` with all its criteria changes no byte.
+@pytest.mark.parametrize("layout,windy", [("node", False), ("node", True), ("healpix", True)])
+def test_stopped_at_a_coast(tmp_path, layout, windy):
+    """A berg pushed north against the edge of the mesh, never ``OUTSIDE`` or ``BEACHED``.  Without
+    wind the push is straight against the edge: the berg is held, its position stays and its
+    velocity is 0.  With wind it slides with the part of the wind drift that goes along the edge
+    (on the box exactly: the latitude stays, the eastward velocity is that of open water).  Either
+    way it melts with the current past it, the difference of 0.3 m/s and the velocity that is
+    written.  When current and wind turn after four days it leaves.  ``numerics.beaching`` with
+    all its criteria changes no byte.
 
-    Mutants: the velocity the berg was pushed with in the slip of a held berg -> red; no hold ->
-    red."""
+    Mutants: the velocity the berg was pushed with in the slip or in the output -> red; no hold ->
+    red; held also with wind -> red."""
     recs = np.arange(0.0, 8.1, 0.25)
 
     def turning(day):
         return np.where(np.asarray(day) < 4.0, 1.0, -0.8)
     half = 3.0
     sea = ic.ocean(tmp_path, layout, days=recs, v=lambda d, *a: 0.3 * turning(d), half=half)
-    streams = {"atmos": ic.wind(tmp_path, recs, 0.0, lambda d, *a: 5.0 * turning(d))}
+    streams = {"atmos": ic.wind(tmp_path, recs, 0.0, lambda d, *a: 5.0 * windy * turning(d))}
     start = LAT0 + (1.5 if layout == "healpix" else 2.4)
     out = []
     for beaching in ({"enabled": False}, _BEACHING):
@@ -393,35 +408,94 @@ def test_held_at_a_coast(tmp_path, layout):
         if name not in ("log", "warnings"):
             assert_bitwise(t[name], out[1][name], name)
     lat = np.r_[start, t["lat"][0]]
-    held = np.diff(lat) == 0.0
-    assert (t["status"] == SURFACED).all()
-    assert held.sum() == t["berg_n_held"][0] >= 4 and not held[:4].any() and not held[16:].any()
-    assert lat[-1] < lat[16] - 0.5
+    assert (t["status"] == SURFACED).all() and lat[-1] < lat[16] - 0.5
+    stopped = np.abs(t["vel_v"][0]) < 0.25 * np.where(recs[:32] < 4.0, 1.0, 0.8)
+    count = "berg_n_slid" if windy else "berg_n_held"
+    assert stopped.sum() == t[count][0] >= 4 and not stopped[:4].any() and not stopped[17:].any()
+    assert t["berg_n_held"][0] + t["berg_n_slid"][0] == stopped.sum()
+    if layout == "node":
+        at = np.flatnonzero(stopped)
+        np.testing.assert_allclose(lat[at + 1], lat[at], rtol=0, atol=1e-12)
+        np.testing.assert_allclose(t["vel_u"][0, at], t["vel_u"][0, 0] if windy else 0.0,
+                                   atol=2e-3 if windy else 0.0)
+        assert (abs(t["vel_u"][0, at]) > 0.03).all() == windy
+        lon = np.r_[LON0, t["lon"][0]]
+        np.testing.assert_allclose(
+            np.diff(lon)[at] * ic.M * np.cos(np.radians(lat[at])) / (6 * HOUR),
+            t["vel_u"][0, at], atol=1e-9)
     # the melt of every step: the speed of the water past the berg, from the written velocity
     length = np.r_[1000.0, t["berg_length"][0]]
     thick = np.r_[200.0, t["berg_thickness"][0]]
     for g in range(32):
         water = 0.3 * float(turning(recs[g]))
-        berg = 0.0 if held[g] else t["vel_v"][0, g]
-        past = max(math.hypot(berg - water, 0.0 if held[g] else t["vel_u"][0, g]), 0.01)
+        past = max(math.hypot(t["vel_v"][0, g] - water, t["vel_u"][0, g]), 0.01)
         assert thick[g] - thick[g + 1] == pytest.approx(basal(past, 1.0, length[g]) / 4, abs=1e-10)
-        speed = abs(5.0 * float(turning(recs[g])) - water)
+        speed = abs(5.0 * windy * float(turning(recs[g])) - water)
         assert length[g] - length[g + 1] == pytest.approx(
             (side(1.0) + waves(1.0, speed)) / 4, abs=1e-9)
-    # a berg that is held feels the current of 0.3 m/s, a drifting one its wind drift only
+    # a berg that is stopped feels the current of 0.3 m/s, a drifting one its wind drift only
     loss = -np.diff(thick)
-    assert loss[held].min() > 1.5 * loss[~held].max()
+    assert loss[stopped].min() > 1.4 * loss[~stopped].max()
 
 
-def test_released_on_land_or_under_a_shelf(tmp_path):
+@pytest.mark.parametrize("scheme", ["euler", "rk2", "rk4"])
+@pytest.mark.parametrize("layout", LAYOUTS)
+def test_along_a_coast(tmp_path, layout, scheme):
+    """A current of 0.2 m/s to the north along a coast in the east and 0.06 m/s towards it, for 20
+    days: every step at the coast slides.  On the box the berg gets exactly as far north as in open
+    water, 345.6 km, at the longitude where it met the coast.  The coast of the HEALPix extract is
+    a staircase of cell edges on a circle of 6 degrees; there it gets more than 60 % as far.
+
+    Mutants: the hold as before -> red; the berg held where a second edge is met -> red
+    (HEALPix)."""
+    recs = np.arange(0.0, 21.1, 1.0)
+    healpix = layout == "healpix"
+    sea = ic.ocean(tmp_path, layout, days=recs, u=0.06, v=0.2, half=6.0 if healpix else 3.0)
+    start = (LON0 + 11.5, LAT0 - 1.5) if healpix else (LON0 + 2.8, LAT0 - 1.5)
+    t = ic.run(ic.berg_config(tmp_path, sea, [row(*start, 1000, 800, 200)],
+                              {"atmos": calm(tmp_path, np.arange(0.0, 21.1, 0.25))}, dt=6 * HOUR,
+                              n_steps=80, integrator=scheme))
+    assert (t["status"] == SURFACED).all() and t["berg_n_slid"][0] > (20 if healpix else 40)
+    assert f"slid along one in {t['berg_n_slid'][0]}" in t["log"]
+    way = (t["lat"][0, -1] - start[1]) * ic.M
+    if healpix:
+        assert way > 0.6 * 345600.0 and t["berg_n_held"][0] < 5
+        return
+    assert way == pytest.approx(345600.0, abs=1e-3) and t["berg_n_held"][0] == 0
+    assert (np.abs(t["vel_u"][0]) < 1e-9).sum() == t["berg_n_slid"][0]
+    assert t["lon"][0].max() < LON0 + 3.0 and np.ptp(t["lon"][0, 20:]) < 1e-9
+
+
+def test_along_a_coast_of_a_turned_mesh(tmp_path):
+    """The box of the test above on the mesh turned by the angles of FESOM2: the coast is no
+    meridian of the turned frame, and its edges of 1 degree stay straight there.  The berg slides
+    in every step at the coast, gets as far north within 100 m, stays within 100 m of the
+    eastern edge, and the written velocity is the geographic one along it, 0.2 m/s to the north.
+
+    Mutant: the slide in geographic directions -> red."""
+    recs = np.arange(0.0, 21.1, 1.0)
+    sea = ic.ocean(tmp_path, days=recs, u=0.06, v=0.2, half=3.0)
+    t = ic.run(ic.berg_config(tmp_path, sea, [row(LON0 + 2.8, LAT0 - 1.5, 1000, 800, 200)],
+                              {"atmos": calm(tmp_path, np.arange(0.0, 21.1, 0.25))}, dt=6 * HOUR,
+                              n_steps=80, mesh={"rotation": "fesom2"}))
+    assert t["berg_n_held"][0] == 0 and t["berg_n_slid"][0] > 40
+    assert (t["lat"][0, -1] - LAT0 + 1.5) * ic.M == pytest.approx(345600.0, abs=100.0)
+    assert np.ptp(t["lon"][0, 30:]) * ic.M * math.cos(math.radians(LAT0)) < 100.0
+    np.testing.assert_allclose(t["vel_u"][0, 30:], 0.0, atol=2e-3)
+    np.testing.assert_allclose(t["vel_v"][0, 30:], 0.2, atol=2e-3)
+
+
+@pytest.mark.parametrize("along", [0.0, 0.05])
+def test_released_on_land_or_under_a_shelf(tmp_path, along):
     """A seed outside the mesh and one under an ice shelf leave the run in their first step with
-    ``on_failure`` on, and never melt; a berg that drifts to the shelf front stays before it.
+    ``on_failure`` on, and never melt; a berg that drifts to the shelf front stays before it, and
+    with a current of 0.05 m/s along the front it goes that far along it.
 
     Mutants: ``on_failure`` strands an iceberg -> red; no test of the shelf at the release ->
     red."""
     recs = np.arange(0.0, 5.1, 0.5)
     front = LON0 + 2.0
-    sea = ic.ocean(tmp_path, days=recs, u=0.3,
+    sea = ic.ocean(tmp_path, days=recs, u=0.3, v=along,
                    ulevels=lambda lon: np.where(lon.min(axis=1) >= front, 3, 1))
     seeds = [row(LON0 + 4.5, LAT0, 900, 800, 200), row(front + 0.6, LAT0, 900, 800, 200),
              row(front - 0.4, LAT0 + 0.3, 900, 800, 200)]
@@ -431,7 +505,9 @@ def test_released_on_land_or_under_a_shelf(tmp_path):
     assert (t["status"][:2] == OUTSIDE).all()
     assert np.isin(t["failure_reason"][:2], (1, 2)).all()
     assert not any(np.nan_to_num(t[m][:2]).any() for m in ic.MELTS)
-    assert (t["status"][2] == SURFACED).all() and t["berg_n_held"][2] >= 10
+    assert (t["status"][2] == SURFACED).all()
+    assert t["berg_n_slid" if along else "berg_n_held"][2] >= 10
+    assert (t["lat"][2, -1] - LAT0 - 0.3) * ic.M == pytest.approx(along * 4.5 * DAY, abs=1e-3)
     assert (t["lon"][2] < front).all() and t["lon"][2, -1] > front - 0.4
     assert t["berg_melt_basal"][2, -1] > 0
 
@@ -623,7 +699,7 @@ def test_melt_above_the_freezing_point(tmp_path):
     t = ic.run(ic.berg_config(tmp_path, sea, [row(LON0, LAT0, 1500, 1000, H_70)], streams,
                               dt=6 * HOUR, n_steps=2,
                               berg={"side_melt": "rackow", "basal_gate": "none"}))
-    past = math.hypot(t["vel_u"][0, 0] - MEAN_70, t["vel_v"][0, 0] + 0.5 * MEAN_70)
+    past = math.hypot(t["vel_u"][0, 0] - KEEL_70, t["vel_v"][0, 0] + 0.5 * KEEL_70)
     assert H_70 - t["berg_thickness"][0, 0] == pytest.approx(basal(past, keel, 1500.0) / 4,
                                                              abs=1e-10)
     lost = 0.25 * (side(drive) + waves(-1.9, math.hypot(9.7, 3.15)))

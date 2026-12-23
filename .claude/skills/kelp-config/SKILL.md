@@ -558,7 +558,7 @@ modules:
   #   salt_var: salt
   #   atmos_stream: atmos         # u10, v10; at most 6 h between records
   #   ice_stream: ice             # conc, u, v, volume (per area, e.g. m_ice); at most 1 d
-  #   # 2-D output: also current: surface, side_melt: nemo, basal_level: surface
+  #   # 2-D output: also current: surface, side_melt: nemo, basal_level: surface, slip_ref: current
   #   # regional mesh: boundaries_as_coast: true; no bed depth: grounding: false
 ```
 

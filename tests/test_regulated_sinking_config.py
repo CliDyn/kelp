@@ -285,9 +285,9 @@ def test_unknown_units(tmp_path):
 
 def test_missing_variable(tmp_path):
     cfg = column_run(tmp_path, "regulated_sinking", RS, drop=("DIN",))
-    assert run_refusal(cfg) == (
-        "modules.regulated_sinking: the variable 'DIN' is not in the run's dataset (needed once "
-        "per step for din); valid: a variable of data.ncinput or data.ncinput_scalars")
+    assert run_refusal(cfg).startswith(
+        "modules.regulated_sinking: din_var: the variable 'DIN' is not in the run's dataset (needed "
+        "once per step for din); valid: a variable of data.ncinput or data.ncinput_scalars (there: ")
 
 
 @pytest.mark.parametrize("stream", [False, True])

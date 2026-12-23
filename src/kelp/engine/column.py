@@ -102,7 +102,7 @@ _ICE = ("ice_conc", "ice_conc_ok", "ice_conc0", "ice_conc0_ok", "ice_speed", "ic
         "ice_outside", "coastal", "ice_end_all_masked", "ice_thick", "ice_thick_ok",
         "ice_thick0", "ice_thick0_ok")
 #: the post_step inputs the step loop forms (the ``step_inputs`` mapping of PostStep.step)
-_STEP = ("u_start", "v_start", "eta_nn", "held")
+_STEP = ("u_start", "v_start", "eta_nn", "held", "slid")
 #: the velocity_lock inputs of the ice thickness at a stage (arguments of FieldLock.stage)
 _LOCK_THICK = ("lock_thick", "lock_thick_ok")
 #: the post_resolve inputs of the ice source (the ``ice`` mapping of ResolveStep.run)

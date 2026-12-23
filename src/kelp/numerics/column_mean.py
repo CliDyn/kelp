@@ -9,7 +9,9 @@ own:
   the run's own stencil (nodes of the containing element, or elements around
   the nearest node) and then interpolated as the run interpolates one layer.
   Below the bed of a member the velocity is zero.  A column that is uniform
-  down to ``D`` gives an anomaly of exactly zero;
+  down to ``D`` gives an anomaly of exactly zero.  With ``at_depth`` the
+  velocity of the layer that holds ``D`` takes the place of the mean; where
+  ``D`` lies below the bed of a member, that of its last wet layer;
 - :func:`column_top_uv`: the velocity of the top layer alone (also 2-D fields);
 - :func:`column_scalar_mean`: the mean of a node scalar, or of a quadratic of
   it that is cut at zero.  Below the bed the last wet value of the node holds.
@@ -113,9 +115,11 @@ def column_table(mesh, layout: str, n_layers: int) -> ColumnTable:
 
 
 @njit(cache=True)
-def _member_column(c, depth, z, last, bed, u_a, v_a, u_b, v_b, u_t, v_t, alpha0, alpha):
-    """The top layer of carrier ``c`` and the mean over ``[0, depth]`` minus
-    it, at the stage time: ``(u0, v0, du, dv)``.
+def _member_column(c, depth, at_depth, z, last, bed, u_a, v_a, u_b, v_b, u_t, v_t, alpha0,
+                   alpha):
+    """The top layer of carrier ``c`` and the mean over ``[0, depth]`` (with
+    ``at_depth`` the layer that holds ``depth``) minus it, at the stage time:
+    ``(u0, v0, du, dv)``.
 
     The differences from the top layer are summed, not the values: equal
     layers give exactly zero.  Only layers that begin above ``depth`` and the
@@ -126,6 +130,12 @@ def _member_column(c, depth, z, last, bed, u_a, v_a, u_b, v_b, u_t, v_t, alpha0,
         return u0, v0, 0.0, 0.0
     b = bed[c]
     m = last[c]
+    if at_depth:
+        k = 0                        # a depth on an interface is in the layer above it
+        while k < m and z[k + 1] < depth:
+            k += 1
+        uk, vk = _tinterp_point_uv(u_a, v_a, u_b, v_b, u_t, v_t, k, c, alpha0, alpha)
+        return u0, v0, uk - u0, vk - v0
     wet = min(b, depth)
     su = 0.0
     sv = 0.0
@@ -145,7 +155,7 @@ def _member_column(c, depth, z, last, bed, u_a, v_a, u_b, v_b, u_t, v_t, alpha0,
 
 @njit(parallel=True, cache=True)
 def _loop_column_uv_node(
-    lons, lats, depths, sel,
+    lons, lats, depths, at_depth, sel,
     gh_offsets, gh_node_ids, gh_cell_size, gh_lon_min, gh_lat_min,
     gh_nx, gh_ny, gh_wrap_lon, gh_far_rows,
     node_to_elems, node_to_elems_count, elem_nodes, nodes_lon, nodes_lat, node_xyz, exact,
@@ -168,7 +178,7 @@ def _loop_column_uv_node(
         ud = 0.0
         vd = 0.0
         for j in range(nv):
-            u0, v0, du, dv = _member_column(verts[j], depths[i], z, last, bed,
+            u0, v0, du, dv = _member_column(verts[j], depths[i], at_depth, z, last, bed,
                                             u_a, v_a, u_b, v_b, u_t, v_t, alpha0, alpha)
             ut += w[j] * u0
             vt += w[j] * v0
@@ -183,7 +193,7 @@ def _loop_column_uv_node(
 
 @njit(parallel=True, cache=True)
 def _loop_column_uv_elem(
-    lons, lats, depths, sel,
+    lons, lats, depths, at_depth, sel,
     gh_offsets, gh_node_ids, gh_cell_size, gh_lon_min, gh_lat_min,
     gh_nx, gh_ny, gh_wrap_lon, gh_far_rows,
     node_to_elems, node_to_elems_count, elem_nodes, nodes_lon, nodes_lat, node_xyz, exact,
@@ -210,7 +220,7 @@ def _loop_column_uv_elem(
             val[0, j] = elem_center_lon[e]
             val[1, j] = elem_center_lat[e]
             val[2, j], val[3, j], val[4, j], val[5, j] = _member_column(
-                e, depths[i], z, last, bed, u_a, v_a, u_b, v_b, u_t, v_t, alpha0, alpha)
+                e, depths[i], at_depth, z, last, bed, u_a, v_a, u_b, v_b, u_t, v_t, alpha0, alpha)
         count = node_to_elems_count[nn:nn + 1]
         ut, vt, fit = _leastsq_plane(x, y, 0, 1.0, count, order, val[0], val[1], val[2], val[3])
         if fit:
@@ -220,7 +230,7 @@ def _loop_column_uv_elem(
                 x, y, nn, node_to_elems, node_to_elems_count, elem_nodes, nodes_lon, nodes_lat)
             if not inside:
                 continue
-            ut, vt, ud, vd = _member_column(own, depths[i], z, last, bed,
+            ut, vt, ud, vd = _member_column(own, depths[i], at_depth, z, last, bed,
                                             u_a, v_a, u_b, v_b, u_t, v_t, alpha0, alpha)
         u_top[i] = ut
         v_top[i] = vt
@@ -230,7 +240,7 @@ def _loop_column_uv_elem(
 
 
 def column_uv(mesh, table: ColumnTable, layout: str, arrays, alpha0: float, alpha: float,
-              lon, lat, depth, sel) -> Tuple[np.ndarray, ...]:
+              lon, lat, depth, sel, *, at_depth: bool = False) -> Tuple[np.ndarray, ...]:
     """The velocity of the top layer and the anomaly of the mean over ``[0, depth]``.
 
     Parameters
@@ -252,11 +262,13 @@ def column_uv(mesh, table: ColumnTable, layout: str, arrays, alpha0: float, alph
         depth to average down to (m).
     sel : np.ndarray
         ``(n,)`` bool: the particles to evaluate.
+    at_depth : bool
+        The anomaly of the layer that holds ``depth``, not of the mean.
 
     Returns
     -------
     u_top, v_top, u_anom, v_anom, ok : np.ndarray
-        float64 ``(n,)``; the mean is ``u_top + u_anom``.  ``ok`` is 1.0 where
+        float64 ``(n,)``; the mean (or the layer) is ``u_top + u_anom``.  ``ok`` is 1.0 where
         the point has a velocity; elsewhere, and outside ``sel``, all are 0.
     """
     out = tuple(np.zeros(lon.shape[0]) for _ in range(5))
@@ -264,10 +276,10 @@ def column_uv(mesh, table: ColumnTable, layout: str, arrays, alpha0: float, alph
               mesh.elem_nodes, mesh.nodes_lon, mesh.nodes_lat, _require_node_xyz(mesh),
               _exact_nearest_on(mesh))
     if layout == "node":
-        _loop_column_uv_node(lon, lat, depth, sel, *search, float(mesh.r_earth), *table,
+        _loop_column_uv_node(lon, lat, depth, at_depth, sel, *search, float(mesh.r_earth), *table,
                              *arrays, float(alpha0), float(alpha), *out)
     else:
-        _loop_column_uv_elem(lon, lat, depth, sel, *search, mesh.elem_center_lon,
+        _loop_column_uv_elem(lon, lat, depth, at_depth, sel, *search, mesh.elem_center_lon,
                              mesh.elem_center_lat, *table,
                              *arrays, float(alpha0), float(alpha), *out)
     return out

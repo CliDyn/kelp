@@ -223,7 +223,8 @@ def test_sampled_statuses_and_tables(tmp_path):
     """A sample exists for the particles with a live position (alive, surfaced, settled,
     beached) and is 0 with the validity 0 for the others; the tables of the columns are built at
     their first use, one for velocities and scalars on the nodes, and none for the top layer.
-    Mutant: every particle sampled -> red."""
+    Mutants: every particle sampled -> red; one pass for the mean and the layer at one depth ->
+    red."""
     from kelp.core.particles import make_state
     from kelp.engine.velocity_terms import sample_columns
     mesh, vel = _parts(tmp_path)
@@ -234,11 +235,14 @@ def test_sampled_statuses_and_tables(tmp_path):
     top = sample_columns([_field("column_top", "a", north="b", depth_from=None)], vel, mesh, state,
                          **kw)
     assert tables == {} and sorted(top) == [("primary", 122, "a"), ("primary", 122, "b")]
+    # the mean over a depth and the layer at it, of the same property
     got = sample_columns([_field("column_mean", "u", north="v"),
+                          _field("column_at", "k", north="l"),
                           _field("column_mean", "t", source_var="temp")], vel, mesh, state, **kw)
     assert list(tables) == [("node", 6)]
     live = np.array([1.0, 0.0, 1.0, 1.0, 1.0, 0.0])
-    for samples, role, value in ((top, "a", 0.3), (got, "u", MEAN_70), (got, "t", 225.0 / 70.0)):
+    for samples, role, value in ((top, "a", 0.3), (got, "u", MEAN_70), (got, "k", 0.1),
+                                 (got, "t", 225.0 / 70.0)):
         field, ok = samples[("primary", 122, role)]
         np.testing.assert_array_equal(ok, live)
         np.testing.assert_allclose(field, value * live, rtol=1e-12)

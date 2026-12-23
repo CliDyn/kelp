@@ -4480,13 +4480,14 @@ def _run_single_realization(
         )
         if rk45_diag:
             vel_base = (rk45_diag["lon_end"], rk45_diag["lat_end"])
-        held = None
+        held = slid = None
         if hold:
-            # an iceberg that ran into a coast or an ice shelf stays where the step began
+            # an iceberg that ran into a coast or an ice shelf slides along it, or stays where
+            # the step began
             from .engine.column import _release_g
-            state, held = hold_at_coast(
+            state, held, slid = hold_at_coast(
                 state_before, state, status_after_activation, reason_after_activation, mesh,
-                shelf=shelf, first=_release_g(state) == global_step_i)
+                shelf=shelf, first=_release_g(state) == global_step_i, seconds=step_len)
             state_before = None
 
         # The vertical column step of the physics modules: after the step
@@ -4580,7 +4581,8 @@ def _run_single_realization(
             # the inputs of the step itself, only those a kernel reads
             _names = post_step.step_names
             step_inputs = {}
-            for _name, _value in (("u_start", state.u), ("v_start", state.v), ("held", held)):
+            for _name, _value in (("u_start", state.u), ("v_start", state.v), ("held", held),
+                                  ("slid", slid)):
                 if _name in _names:
                     step_inputs[_name] = (np.zeros(state.n_particles) if _value is None
                                           else _value)

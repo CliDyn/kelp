@@ -227,6 +227,7 @@ dev_engine:
   - src/kelp/engine/status.py:resolve
   - src/kelp/engine/status.py:declared_codes
   - src/kelp/engine/coast.py:shelf_elements
+  - src/kelp/engine/coast.py:slide_along_edge
   - src/kelp/engine/coast.py:hold_at_coast
   - src/kelp/engine/registry.py:resolve_modules
   - src/kelp/engine/registry.py:PrimaryField
@@ -554,6 +555,7 @@ iceberg:
   - src/kelp/modules/iceberg.py:iceberg_step_2d
   - src/kelp/modules/iceberg.py:iceberg_book
   - src/kelp/engine/coast.py:shelf_elements
+  - src/kelp/engine/coast.py:slide_along_edge
   - src/kelp/engine/coast.py:hold_at_coast
   - src/kelp/numerics/column_mean.py:ColumnTable
   - src/kelp/numerics/column_mean.py:column_table

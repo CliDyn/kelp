@@ -232,7 +232,7 @@ Authoritative description: `docs/io_and_time.md` §5–§6. Which format: `ds.at
     settling `law` and sampled water, or `bf_invalid_ts_steps`, `bf_invalid_bgc_steps`, and
     `bf_layer_cross_steps` from `modules.biofouling`, or `rs_invalid_din_steps` and
     `rs_layer_cross_steps` from `modules.regulated_sinking`, or `berg_scale`, `berg_q0`, and
-    `berg_n_grounded`/`berg_n_refloated`/`berg_n_capsized`/`berg_n_held`/`berg_n_no_wind`/
+    `berg_n_grounded`/`berg_n_refloated`/`berg_n_capsized`/`berg_n_held`/`berg_n_slid`/`berg_n_locked`/`berg_n_no_wind`/
     `berg_n_no_water`/`berg_n_no_ice`/`berg_n_no_bed` from `modules.iceberg`): 1-D `(trajectory,)` variables in their declared dtype (unaffected by
     `numerics.output_float32: true`, no `coordinates` attribute; integer summaries may carry CF
     `flag_values`/`flag_meanings` such as `ice_end_kind` `0 none 1 threshold 2 all_masked`). Written

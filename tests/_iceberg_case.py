@@ -38,7 +38,8 @@ NSIDE = 64
 BEACHED, OUTSIDE, NOT_RELEASED, EXPIRED, SURFACED, SETTLED, RETIRED = 2, 3, 4, 5, 6, 7, 8
 MELTED, GROUNDED, ICEBERG = 6, 10, 12
 COUNTERS = ("berg_n_grounded", "berg_n_refloated", "berg_n_capsized", "berg_n_held",
-            "berg_n_no_wind", "berg_n_no_water", "berg_n_no_ice", "berg_n_no_bed")
+            "berg_n_slid", "berg_n_locked", "berg_n_no_wind", "berg_n_no_water", "berg_n_no_ice",
+            "berg_n_no_bed")
 MELTS = ("berg_melt_basal", "berg_melt_side", "berg_melt_erosion")
 SIZE_COLUMNS = {key: {"source": "seed_column", "column": k} for key, k in
                 (("length_m", 7), ("width_m", 8), ("thickness_m", 9), ("scale", 10))}
@@ -254,7 +255,8 @@ def berg_config(folder, sea: Ocean, seeds: Union[Path, Sequence[tuple]],
 
 
 #: the settings of a run on the surface layer alone
-SURFACE = {"current": "surface", "side_melt": "nemo", "basal_level": "surface"}
+SURFACE = {"current": "surface", "side_melt": "nemo", "basal_level": "surface",
+           "slip_ref": "current"}
 
 
 # ---------------------------------------------------------------------------
@@ -326,6 +328,9 @@ def check_every_record(t: Mapping[str, np.ndarray], q: float = 1000.0) -> None:
     np.testing.assert_array_equal((t["berg_mass"][:, :-1] - t["berg_mass"][:, 1:])[both],
                                   t["berg_dmelt"][:, 1:][both])
     np.testing.assert_allclose(t["berg_draft"][on], RATIO * t["berg_thickness"][on], rtol=1e-14)
+    # aground: the draft is larger than the water is deep
+    assert (t["berg_draft"] > t["berg_water_depth"])[status == SETTLED].all()
+    assert np.isfinite(t["berg_water_depth"][on]).all()
 
 
 # ---------------------------------------------------------------------------

@@ -232,7 +232,7 @@ runs; `biofouling.md`), `regulated_sinking`
 sinking, 3-D z-level forward runs; `regulated_sinking.md`), and `iceberg`
 (`kelp.modules.iceberg`, id `41`, version `"1"`: icebergs that drift
 with the current averaged over their draft, the wind and dense sea ice, melt,
-capsize, run aground and float again, and are held at coasts and ice shelves;
+capsize, run aground and float again, and slide along coasts and ice shelves;
 `iceberg.md`).
 Properties are carried, checkpointed (except
 `restart=False` diagnostics and transient flags), and resumed, and runs without
@@ -299,7 +299,7 @@ the integrator, so an expired particle does not move in that step), reset any
 `PropertySpec(reset=True)` properties back to their initial value
 (`reset_values`, e.g. `berg_dmelt`), run Stage 2
 for passive sampling (auxiliary streams, primary passive scalars, and
-`column_mean`/`column_top` column evaluators) and
+`column_mean`/`column_at`/`column_top` column evaluators) and
 `update_state` kernels (only when a run has passive fields or active
 `update_state` kernels, see below), run Stage 3's state velocity lock (`LockStep.run`, when a
 state-kind `velocity_lock` kernel exists, setting per-particle `alpha` and
@@ -307,13 +307,13 @@ optional `kh_scale` from the step-start `(status, reason)`; a field-kind
 `velocity_lock` kernel runs instead inside `VelocityTerms.stage` at each RK
 stage via `FieldLock` and `stage_field_lock`), move the particles (with
 the `kh_scale` horizontal-diffusion restore after the split/`split_rk` kick and
-before any `A_z` kick), hold icebergs that ran into a coast or an ice shelf
+before any `A_z` kick), let icebergs that ran into a coast or an ice shelf slide along it or hold them
 (`engine/coast.py:hold_at_coast`, only when `ICEBERG` is declared), run the vertical column step (only when it runs, see
 below), fold them back into the periodic window (when configured), optionally
 apply the beaching rules (coastal criteria skipping `SURFACED / FROZEN_IN` and
 `SURFACED / ICEBERG`; `on_failure` also skipping `SURFACED / ICEBERG`),
 run any `post_step` module kernels (`PostStep.step`, with optional
-`step_inputs` `u_start`, `v_start`, `eta_nn`, `held`), update any module leg
+`step_inputs` `u_start`, `v_start`, `eta_nn`, `held`, `slid`), update any module leg
 monitors, settle all status
 proposals via the status resolver (`resolve_state`), run Stage 7b
 `post_resolve` kernels (`ResolveStep.run`, booking resolved switches and
@@ -361,7 +361,7 @@ Details of the time bracketing and lazy blending live in `io_and_time.md`.
 **Stage 2: passive sampling and `update_state` kernels.**
 When a run has a `passive_step` auxiliary-stream requirement (`aux_streams.md`),
 a primary passive scalar (`primary_fields`), a passive column evaluator
-(`column_fields`, `column_mean` or `column_top`), or an `update_state` kernel
+(`column_fields`, `column_mean`, `column_at` or `column_top`), or an `update_state` kernel
 (not frozen backward under `FREEZE_STATE`), Stage 2
 runs right after activation, expiry, `init_particles`, and `reset_values`, and
 before the integrator (`kelp.engine.velocity_terms.sample_passive`,

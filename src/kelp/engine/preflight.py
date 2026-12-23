@@ -482,9 +482,15 @@ def primary_units(resolved: Optional[ResolvedModules], ds) -> Dict[str, Optional
         if f.source_var is None:        # the run's own velocity
             continue
         if f.source_var not in ds.variables:
-            raise ValueError(f"modules.{f.module}: the variable '{f.source_var}' is not in the "
-                             f"run's dataset (needed once per step for {f.role}); valid: a "
-                             "variable of data.ncinput or data.ncinput_scalars")
+            # the key of the module's section that names it
+            section = getattr(resolved, "record", {}).get(f.module, {}).get("config", {})
+            key = next((k for k, v in section.items() if v == f.source_var
+                        or isinstance(v, (list, tuple)) and f.source_var in v), None)
+            key = "" if key is None else f"{key}: "
+            has = ", ".join(sorted(str(v) for v in ds.data_vars)) or "none"
+            raise ValueError(f"modules.{f.module}: {key}the variable '{f.source_var}' is not in "
+                             f"the run's dataset (needed once per step for {f.role}); valid: a "
+                             f"variable of data.ncinput or data.ncinput_scalars (there: {has})")
         units = ds[f.source_var].attrs.get("units")
         units = None if units is None else str(units).strip()
         if f.units is not None:

@@ -55,12 +55,12 @@ Paths are below `src/kelp/`.
 - **`api/ids.py`** — read-only `BUILTIN_MODULE_IDS` mapping built-in module
   names to permanent 16-bit module ids (`{"buoyancy": 32, "dvm": 33, "sea_ice": 34, "windage": 35, "stokes": 36, "oil": 37, "bgc_traits": 38, "biofouling": 39, "regulated_sinking": 40, "iceberg": 41}`);
   standard library only. Notes: [engine.md](engine.md).
-- **`api/specs.py`** — plain frozen data types (`FieldRequirement` incl. `depth_from`, `offset_const`, `cadence_key`, and primary evaluators `column_anomaly`, `column_mean`, `column_top`,
+- **`api/specs.py`** — plain frozen data types (`FieldRequirement` incl. `depth_from`, `offset_const`, `cadence_key`, and primary evaluators `column_anomaly`, `column_mean`, `column_at`, `column_top`,
   `KernelSpec` with `needs_geo_pos: bool = False`, `write_when: Tuple[Tuple[str, str], ...] = ()`, `statuses=("ALIVE",)`, and `vel_lock_kind=None`, `Resources`, `RunShape(vertical, sigma_layer=None, sigma_mean=False, uv_vertical="layer")`),
   `BackwardPolicy` enum (`allow`, `freeze_state`, `refuse`), and vocabularies
   `KNOWN_HOOKS`, `HOOK_INPUTS` (with `lon_geo`, `lat_geo`, and `n_j2000` on
   `vertical_velocity`, `lon_geo`, `lat_geo`, `ice_*`, `coastal`, `depth_nn`,
-  `cal_*`, `u_start`, `v_start`, `eta_nn`, and `held` on `post_step`, and the
+  `cal_*`, `u_start`, `v_start`, `eta_nn`, `held`, and `slid` on `post_step`, and the
   ten stage/field inputs incl. `lock_thick`, `lock_thick_ok` on
   `velocity_lock`), and `FIELD_ROLES`; standard library only. Notes:
   [engine.md](engine.md).
@@ -248,11 +248,12 @@ Paths are below `src/kelp/`.
   nothing. Notes: [engine.md](engine.md); loop call in
   [tracking.md](tracking.md); `failures` reason coordinate in
   [statistics.md](statistics.md).
-- **`engine/coast.py`** — iceberg coast and ice-shelf hold
-  (`shelf_elements`, `hold_at_coast`): detects elements under an ice shelf
-  (`elem_ulevels > 1` or vertex `node_first_layer > 0`) and reverts drifting
-  icebergs (`SURFACED` / `ICEBERG`) whose step failed at a coast or arrived
-  under a shelf back to their step-start position with `held = 1` (while
+- **`engine/coast.py`** — icebergs at a coast or an ice shelf
+  (`shelf_elements`, `slide_along_edge`, `hold_at_coast`): detects elements under
+  an ice shelf (`elem_ulevels > 1` or vertex `node_first_layer > 0`) and lets
+  drifting icebergs (`SURFACED` / `ICEBERG`) whose step failed at a coast or
+  arrived under a shelf slide along the edge from their step-start position
+  (`slid = 1`), or holds them there where no motion is left (`held = 1`; while
   turning icebergs released under a shelf `OUTSIDE` / `OUT_OF_BOUNDS` in their
   first step). Called in `tracking.py` directly after `_step_mobile` only when
   `ICEBERG` is declared. Notes: [engine.md](engine.md), [tracking.md](tracking.md).
@@ -594,7 +595,7 @@ Paths are below `src/kelp/`.
 - **`numerics/column_mean.py`** — per-carrier column averages over `[0, D]`
   (`ColumnTable`, `column_table`, `column_uv`, `column_top_uv`,
   `column_scalar_mean`): anomaly form for velocity (0 below bed, exact `+0.0`
-  in a uniform column, partial bottom cells, `barycentric` node or `leastsq`
+  in a uniform column, partial bottom cells; `at_depth`: the layer at `D`, `barycentric` node or `leastsq`
   element interpolation) and scalar means (identity or clamped quadratic
   `max(c1 x + c2 x^2, 0)` with `offset`, holding last wet layer below bed,
   `barycentric` or `nearest`). Notes: [numerics.md](numerics.md).
@@ -947,7 +948,7 @@ backends/numba/driver_gen.py ← api, backends.numba.{ops_numba,fingerprint} (nu
 backends/numba/hook_drivers.py ← api, backends.numba.{driver_gen,fingerprint}, numerics.diffusion (numpy)
 backends/numba/rk_driver.py ← numerics.{integrators,interpolate,vertical} (numpy, numba; named exceptions of the backends boundary; imported only by numerics.integrators._run_generic)
 engine/status.py          ← particles
-engine/coast.py           ← core.mesh, core.particles
+engine/coast.py           ← core.geometry, core.mesh, core.particles
 engine/resources.py       ← standalone
 engine/capabilities.py    ← core.config (resolve_composition)
 engine/solar_time.py      ← standalone (numpy; lazy: cftime)

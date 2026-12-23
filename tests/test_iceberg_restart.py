@@ -3,8 +3,8 @@ in shards, on one thread or more, one realization or two, in NetCDF or in Zarr, 
 single precision.
 
 The run is the case with every event of ``tests/_iceberg_case.fleet`` (melt, a berg melted out,
-capsize, grounding and refloating, the hold at a coast, the ice lock, a delayed release) with a map
-of the melt.  Each test names the changes of the source that turn it red.
+capsize, grounding and refloating, the slide along a coast, the ice lock, a delayed release) with
+a map of the melt.  Each test names the changes of the source that turn it red.
 """
 from __future__ import annotations
 
@@ -45,7 +45,7 @@ def whole(tmp_path_factory):
     status = t["status"]
     assert (status[4] == RETIRED).any() and (status[4] == SURFACED).any()
     assert t["berg_n_grounded"][2] >= 2 and t["berg_n_refloated"][2] >= 2
-    assert (status[3] == SETTLED).all() and t["berg_n_capsized"][5] and t["berg_n_held"][6]
+    assert (status[3] == SETTLED).all() and t["berg_n_capsized"][5] and t["berg_n_slid"][6]
     assert (status[7] == ic.NOT_RELEASED).sum() == 8
     return SimpleNamespace(folder=folder, cfg=cfg, sea=sea, streams=streams, store=store,
                            stats=stats, restart=restart, t=t)
@@ -69,8 +69,8 @@ def test_resumed(whole, tmp_path):
     has melted out: the trajectories, the melt map and the last restart are those of the run in one
     job, file by file.
 
-    Mutants: ``berg_v0`` changed by a restart -> red; the count of the held steps not taken from
-    it -> red."""
+    Mutants: ``berg_v0`` changed by a restart -> red; the count of the steps along the coast not
+    taken from it -> red."""
     cfg, cuts = _again(whole, tmp_path), (3, 13, 22)
     codes = []
     oc.quietly(lambda: codes.extend(rh.jobs(cfg, cuts)))
