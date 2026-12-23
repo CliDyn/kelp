@@ -21,6 +21,9 @@ step) and in a ``post_step`` kernel that copies ``field.par`` and
 ``fr_ok_post``; it has no ``update_state`` kernel.  Setting ``k``
 (default ``1e-7``).
 
+:class:`BedProbe` (``bed_probe``, id 107) copies the input ``on_bed`` of the
+``update_state`` hook into the float64 record property ``bp_on_bed``.
+
 The kernels are module-level functions of this file.
 """
 from __future__ import annotations
@@ -46,7 +49,12 @@ def par_post(par, ok):
     return (0, 0, par + 0.0, ok + 0.0)
 
 
-KERNEL_FUNCTIONS = (phase_update, par_term, par_post)
+def bed_echo(on_bed):
+    """The input itself."""
+    return on_bed + 0.0
+
+
+KERNEL_FUNCTIONS = (phase_update, par_term, par_post, bed_echo)
 
 
 class PhaseModule:
@@ -152,3 +160,37 @@ class FieldReader:
                            ("dw",)),
                 KernelSpec("post_step", par_post, ("field.par", "field_ok.par"),
                            ("status", "reason", "fr_par_post", "fr_ok_post")))
+
+
+class BedProbe:
+    """The input ``on_bed`` as a record property (see the module)."""
+    name = "bed_probe"
+    version = "1.0"
+    module_id = 107
+
+    @classmethod
+    def parse_config(cls, raw):
+        if raw:
+            raise ValueError(f"unknown keys {sorted(raw)}; valid: none")
+        return cls()
+
+    def canonical_config(self):
+        return {}
+
+    def properties(self):
+        return (PropertySpec("bp_on_bed", "float64", initial=-1.0),)
+
+    def required_fields(self):
+        return ()
+
+    def resources(self):
+        return Resources()
+
+    def backward_policy(self):
+        return BackwardPolicy.ALLOW
+
+    def rng_streams(self):
+        return {}
+
+    def kernels(self):
+        return (KernelSpec("update_state", bed_echo, ("on_bed",), ("bp_on_bed",)),)

@@ -47,12 +47,25 @@ BF1_NO_HELD_RULE_A = 455079987884.47504
 """The base run at step 0 with the rising speed counted in the encounter at the surface (a wrong kernel)."""
 
 BF1_FREE = {
-    13: ("ALIVE", 100.0, 526501008589.92126, 0.009312714645737736),
+    10: ("ALIVE", 100.0, 509052046622.99084, 0.006908355568969016),
+    11: ("ALIVE", 100.0, 497904209195.91833, 0.0050567430977430565),
+    13: ("ALIVE", 100.0, 476335574596.0573, 0.0005368046595593918),
+    14: ("ALIVE", 91.3984827490275, 465904202044.7536, -0.0023893103474923625),
+    15: ("ALIVE", 87.47715649374872, 471157085569.00256, -0.0010892572931329911),
+    18: ("ALIVE", 100.0, 487265229972.2375, 0.003127150594797088),
+    19: ("ALIVE", 100.0, 476594506607.83746, 0.0006157060824234171),
 }
-"""The base run with ``bed_outcome: clamp_alive``: alive on the bed, still fouling; steps 0-9 as the base run."""
+"""The base run with ``bed_outcome: clamp_alive``, 20 steps: on the bed the biofilm is only lost, the sphere rises in
+step 14, fouls again in the water and is back on the bed at the end of step 18; steps 0-9 as the base run."""
 
-BF1_FREE_LAYER_CROSS_STEPS = 13
+BF1_FREE_LEAVES = 14
+"""The run that stays alive on the bed: the first step that ends above it."""
+
+BF1_FREE_LAYER_CROSS_STEPS = 10
 """The run that stays alive on the bed: steps that move more than half a layer."""
+
+BF1_LOSS = 0.5314213562373095
+"""Grazing and respiration at 25 degC, per day: ``0.39 + 0.1 * 2 ** 0.5``."""
 
 BF2 = {
     8: ("ALIVE", 0.0, 45996557.19710178, -5.668904620618034e-11),

@@ -610,7 +610,9 @@ and [`docs/dev/readers.md`](dev/readers.md)):
   module's own properties (record-scope float or integer, or trajectory-scope,
   with optional `write_when` masks); supports counter-based random draws keyed
   by `(seed, real_id, pid, g)`, the step-start `status` and `reason`,
-  `n_j2000`, `lon_geo`/`lat_geo` (with `needs_geo_pos=True`), and `layer`/`layer_dz` on 3-D z-level runs.
+  `n_j2000`, `lon_geo`/`lat_geo` (with `needs_geo_pos=True`), and `layer`/`layer_dz` and
+  `on_bed` (1 for a particle at or below the bed of its column at the step
+  start, else 0) on 3-D z-level runs.
   Diagnostic record properties that need not persist across restarts can set
   `PropertySpec(..., restart=False)` (e.g. `dvm_phase` in `modules.dvm`): they
   are omitted from checkpoints and hold the record fill wherever the kernel did

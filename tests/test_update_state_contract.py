@@ -161,7 +161,8 @@ _REFUSALS = {
     "layer_in_2d": (
         dict(fields=(_CHL,), props=(_P,),
              kernels=(_update(inputs=("field.chl", "field_ok.chl", "layer")),)), (OCEAN,),
-        "modules.f: kernel kern: reads layer; layer and layer_dz need a 3-D z-level run"),
+        "modules.f: kernel kern: reads layer; layer, layer_dz and on_bed need a "
+        "3-D z-level run"),
     "statuses_on_post_step": (
         dict(writes=("status.proposal",), kernels=(_post(statuses=("BEACHED",)),)), (),
         "modules.f: kernel kern: statuses are driven for update_state and field-kind "
@@ -316,7 +317,7 @@ def test_layer_inputs_in_3d_z_level(sandbox):
     assert "layer_dz" in got.modules[0].kernels[0].inputs
     with pytest.raises(ValueError, match="row 'fesomc_sigma'"):
         _resolve(raw, _facts(streams=(OCEAN,), vertical="sigma", mesh="fesomc"))
-    with pytest.raises(ValueError, match="layer and layer_dz need a 3-D z-level run"):
+    with pytest.raises(ValueError, match="layer, layer_dz and on_bed need a 3-D z-level run"):
         _resolve(raw, _facts(streams=(OCEAN,), vertical="2d"))
 
 
@@ -451,7 +452,7 @@ def test_driven_hooks_and_inputs():
     assert not {"base_velocity"} & registry.DRIVEN_HOOKS
     assert api.HOOK_INPUTS["update_state"] == (
         "t", "age", "dt", "time_dir", "g", "z", "lon", "lat", "lon_geo", "lat_geo", "n_j2000",
-        "status", "reason", "layer", "layer_dz", "pid", "release_g", "seed", "real_id",
+        "status", "reason", "layer", "layer_dz", "on_bed", "pid", "release_g", "seed", "real_id",
         "module_id")
     assert api.HOOK_INPUTS["velocity_add"] == (
         "t", "age", "dt", "time_dir", "stage", "c_stage", "lon", "lat", "z", "lon_geo",
