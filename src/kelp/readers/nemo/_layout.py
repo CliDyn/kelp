@@ -166,7 +166,8 @@ def _copy_sets(layout: NemoCgridLayout, kind: str):
 
 
 def nemo_cgrid_to_canonical(a, layout: NemoCgridLayout, kind: str, *, vector: bool = False,
-                       check: bool = False, name: str = "raster") -> np.ndarray:
+                       check: bool = False, name: str = "raster",
+                       keep_gaps: bool = False) -> np.ndarray:
     """Bring a raw raster to the canonical (halo) form of ``layout``.
 
     The raster is padded to ``layout.shape``, NaN / inf become 0, and every
@@ -187,6 +188,8 @@ def nemo_cgrid_to_canonical(a, layout: NemoCgridLayout, kind: str, *, vector: bo
         points (exact: NEMO writes bit copies).
     name : str
         Name used in error messages.
+    keep_gaps : bool
+        Leave NaN / inf as they are, for a field whose missing values are refused.
 
     Returns
     -------
@@ -208,7 +211,8 @@ def nemo_cgrid_to_canonical(a, layout: NemoCgridLayout, kind: str, *, vector: bo
     pc = int(layout.pad_cols)
     out = np.zeros(a.shape[:-2] + (nr, nc))
     out[..., :ny, pc:pc + nx] = a
-    np.nan_to_num(out, copy=False, nan=0.0, posinf=0.0, neginf=0.0)
+    if not keep_gaps:
+        np.nan_to_num(out, copy=False, nan=0.0, posinf=0.0, neginf=0.0)
     flat = out.reshape(a.shape[:-2] + (-1,))
     dst, src, sgn, present = _copy_sets(layout, kind)
     if not vector:

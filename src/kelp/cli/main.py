@@ -817,8 +817,8 @@ def _cmd_info(args: argparse.Namespace) -> int:
     # tracking loop and its integrators
     from ..readers import (averaging_warnings, get_reader, _describe_record_times,
                            _open_run_dataset, _prepare_dataset, check_az_source,
-                           _scalar_names, _time_option_kwargs,
-                           refuse_stream_only)
+                           _scalar_names, _time_option_kwargs, files_text,
+                           refuse_stream_only, scalar_sources)
 
     config_path = Path(args.config).expanduser()
     if not config_path.exists():
@@ -997,6 +997,12 @@ def _cmd_info(args: argparse.Namespace) -> int:
                                         _scalar_names(config, extra=extra_vars,
                                                       passive=passive_vars)):
                 print(line)
+        # the variables a reader joined from the files of data.ncinput_scalars
+        joined = scalar_sources(ds)
+        if joined:
+            print("  Separate files:")
+            for name, files in joined.items():
+                print(f"    {name}: {files_text(files)}")
         if "time" in ds.dims:
             n_time = ds.sizes["time"]
             print(f"  Time range: {n_time} steps")

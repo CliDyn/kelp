@@ -258,7 +258,8 @@ def _open_run_dataset(reader, mesh, config, verbose: bool = False, *,
     reader fails loudly naming it), ``scalar_paths`` / ``scalar_names``
     (``data.ncinput_scalars``, refused before anything is cut or opened for a
     reader that does not declare ``scalar_files`` — with
-    :func:`_scalar_names`), the diffusion block for a ``var_az`` field (a
+    :func:`_scalar_names`, and ``diffusion.var_az`` in a 3-D run whose reader
+    reads that field), the diffusion block for a ``var_az`` field (a
     reader whose ``open_dataset`` has a parameter ``diffusion``), the stamp options
     (:func:`_time_option_kwargs`) and
     the beaching dry mask (:func:`_dry_mask_kwargs`) — so the other
@@ -316,23 +317,33 @@ def _open_run_dataset(reader, mesh, config, verbose: bool = False, *,
     scalar_paths = getattr(config.data, "ncinput_scalars", "")
     if scalar_paths:
         from ._declare import declaration
-        if not declaration(config.mesh.type).scalar_files(getattr(config.mesh, "options", {})):
-            raise ValueError(f"data.ncinput_scalars: the reader of mesh.type {config.mesh.type!r} "
-                             "takes no separate files for scalars")
+        declared, options = declaration(config.mesh.type), getattr(config.mesh, "options", {})
+        if not declared.scalar_files(options):
+            # an option with another value of which the reader would take them
+            because = "".join(f" with {o.name} {options.get(o.name, o.default)!r}"
+                              for o in declared.mesh_options
+                              if any(declared.scalar_files({**options, o.name: v}) for v in o.valid))
+            raise ValueError(f"data.ncinput_scalars: the reader of mesh.type {config.mesh.type!r}"
+                             f"{because} takes no separate files for scalars")
     _apply_max_levels(mesh, config.mode, verbose)
     extra = {}
+    diff = config.numerics.diffusion
+    reads_az = bool(diff.enabled and getattr(diff, "az_enabled", False)
+                    and getattr(diff, "var_az", None))
     if scalar_paths:
         # the stores searched for exactly the variables the run reads as
         # scalars: a prefetch window loads every variable of the dataset
         extra["scalar_paths"] = scalar_paths
         extra["scalar_names"] = _scalar_names(config, extra=extra_vars,
                                               passive=passive_vars)
+        if reads_az and config.mode.Fdrift3D:
+            from ..core.config import var_az_refusal
+            if (var_az_refusal(config.mesh.type, options) is None
+                    and diff.var_az not in extra["scalar_names"]):
+                extra["scalar_names"].append(diff.var_az)
     if getattr(config.data, "ncinput_eta", ""):
         extra["eta_path"] = config.data.ncinput_eta
-    diff = config.numerics.diffusion
-    if (diff.enabled and getattr(diff, "az_enabled", False)
-            and getattr(diff, "var_az", None)
-            and "diffusion" in inspect.signature(reader.open_dataset).parameters):
+    if reads_az and "diffusion" in inspect.signature(reader.open_dataset).parameters:
         # the reader finds the files of the field from it (FESOM2: the
         # multi-year exact layout, Av.fesom.<year>.nc)
         extra["diffusion"] = diff
@@ -354,6 +365,24 @@ def _open_run_dataset(reader, mesh, config, verbose: bool = False, *,
     except Exception:
         ds.close()
         raise
+
+
+def scalar_sources(ds) -> Dict[str, List[str]]:
+    """``{variable: [files of data.ncinput_scalars that hold it]}``, in time order, of the
+    variables a reader joined from files of their own.
+
+    Read from the attribute ``scalar_sources`` (JSON) of the opened dataset; ``{}`` when
+    nothing was joined.  The HEALPix reader keeps its own record of its stores.
+    """
+    import json
+    return json.loads(getattr(ds, "attrs", {}).get("scalar_sources", "{}"))
+
+
+def files_text(files: Sequence[str]) -> str:
+    """The one file, or the first and the last of several and their number."""
+    if len(files) == 1:
+        return str(files[0])
+    return f"{files[0]} … {files[-1]} ({len(files)} files)"
 
 
 #: U in the dataset a reader opens, where ``mode.var_u`` does not name it

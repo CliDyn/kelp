@@ -81,7 +81,8 @@ def _where(config, mesh_type: str, ds, var: str) -> str:
         stores = [str(p) for p in _scalar_store_list(config.data.ncinput_scalars)]
         if path is not None and str(path) in stores:
             return "data.ncinput_scalars"
-    return "data.ncinput"
+    from ..readers import scalar_sources
+    return "data.ncinput_scalars" if str(var) in scalar_sources(ds) else "data.ncinput"
 
 
 def primary_axis(config, mesh_type: str, ds, var: str, file_times) -> PrimaryAxis:

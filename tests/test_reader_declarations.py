@@ -207,13 +207,17 @@ def test_the_reader_answers_for_var_az():
     """Whether a run may name an ``A_z`` field is the reader's answer, asked without the reader."""
     from kelp.core.config import var_az_refusal
     assert var_az_refusal("fesom2") is None
-    for name in ("healpix", "fesomc", "fesom14", "nemo", "no_such_model"):
+    for name in ("healpix", "fesomc", "fesom14", "no_such_model"):
         assert var_az_refusal(name, MeshConfig(type=name).options) == (
             "diffusion.var_az is supported on the fesom2 reader only (v1); "
             f"mesh.type={name!r} runs must use the constant az_const source")
     assert var_az_refusal("mitgcm") == (
         "diffusion.var_az: mesh.type 'mitgcm' runs support the constant az_const only "
         "(the value of its diagnostics at the sea floor is not established)")
+    assert var_az_refusal("nemo", {"nemo_grid": "cgrid"}) is None
+    assert var_az_refusal("nemo", MeshConfig(type="nemo").options) == (
+        "diffusion.var_az: mesh.type 'nemo' reads A_z with nemo_grid: cgrid only; use the "
+        "constant az_const")
     out = _fresh("from kelp.core.config import var_az_refusal\n"
                  "told = [var_az_refusal(n) is None for n in ('fesom2', 'healpix', 'mitgcm', 'nemo')]\n"
                  "print(told)\nprint([m for m in sys.modules if m in ('xarray', 'numba') or "

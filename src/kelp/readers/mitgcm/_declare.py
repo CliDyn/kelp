@@ -3,6 +3,7 @@ from .._declare import ReaderDeclaration
 
 DECLARATION = ReaderDeclaration(
     velocity_layout=lambda options: "side",
+    scalar_files=lambda options: True,
     time_averaging_default="mean",
     time_stamp_hint=("MITgcm stamps the averages of its diagnostics at the END of the averaging "
                      "interval, state files and snapshots with their own time",
