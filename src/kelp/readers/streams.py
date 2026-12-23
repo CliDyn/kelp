@@ -47,6 +47,7 @@ variable's; every other variable must hold exactly those instants.
 """
 from __future__ import annotations
 
+import bisect
 import dataclasses
 import glob as _glob
 from dataclasses import dataclass, field
@@ -74,11 +75,14 @@ __all__ = [
     "surface_view",
     "role_names",
     "SOURCE_VARS_ATTR",
+    "stream_record",
 ]
 
 #: the ``ds.attrs`` key under which an opened stream carries its
 #: :class:`SourceVar` tuple (read it with :func:`source_vars`)
 SOURCE_VARS_ATTR = "kelp_source_vars"
+#: the ``ds.attrs`` key of the variables of a stream file by file (:func:`stream_record`)
+_FILE_PARTS_ATTR = "kelp_file_parts"
 
 #: path suffixes taken from a directory that is not itself a Zarr store
 _STREAM_SUFFIXES = (".nc", ".nc4", ".netcdf", ".zarr", ".json", ".parq", ".parquet")
@@ -372,6 +376,21 @@ def _first_axis_difference(ref: _ta.ResolvedAxis, other: _ta.ResolvedAxis, ref_n
             f"(variable {ref_name!r}) does not")
 
 
+def stream_record(ds: xr.Dataset, name: str, index: int) -> xr.DataArray:
+    """Record ``index`` of the variable ``name`` of an opened stream, from the file that holds it.
+
+    The value is that of ``ds[name].isel(time=index)``.  Taken from the variable concatenated
+    over all files, a record costs a pass over the task graph of all records of the stream:
+    seconds for ten years of hourly wind.  A dataset without the variables file by file (not
+    made by :func:`combine_source_variables`) is read in that way."""
+    parts = ds.attrs.get(_FILE_PARTS_ATTR, {}).get(name)
+    if parts is None:
+        return ds[name].isel(time=int(index))
+    ends, files, time_name = parts
+    k = bisect.bisect_right(ends, int(index))
+    return files[k].isel({time_name: int(index) - (ends[k - 1] if k else 0)})
+
+
 def combine_source_variables(spec: "AuxStreamConfig", names: Sequence[str],
                              open_file: Callable[[str], xr.Dataset], *,
                              time_name: str = "time",
@@ -489,6 +508,7 @@ def combine_source_variables(spec: "AuxStreamConfig", names: Sequence[str],
     grid_ref: Dict[str, Tuple[int, Optional[np.ndarray], str]] = {}
     out_vars: Dict[str, xr.Variable] = {}
     out_coords: Dict[str, xr.Variable] = {}
+    file_parts: Dict[str, Tuple[Tuple[int, ...], Tuple[xr.DataArray, ...], str]] = {}
     result: List[SourceVar] = []
     axes_resolved: List[_ta.ResolvedAxis] = []
     for n in names:
@@ -520,6 +540,11 @@ def combine_source_variables(spec: "AuxStreamConfig", names: Sequence[str],
             if time_name in part.coords:
                 part = part.drop_vars(time_name)
             parts.append(part)
+        ends = tuple(int(e) for e in np.cumsum([p.sizes[time_name] for p in parts]))
+        file_parts[n] = (ends, tuple(p[n] for p in parts), time_name)
+        if len(parts) > 1:
+            # one record per chunk: the concatenation stays lazy
+            parts = [p.chunk({time_name: 1}) for p in parts]
         combined = (parts[0] if len(parts) == 1 else
                     xr.concat(parts, dim=time_name, join="override", coords="minimal",
                               compat="override", data_vars="all"))
@@ -550,5 +575,6 @@ def combine_source_variables(spec: "AuxStreamConfig", names: Sequence[str],
     out = out.assign_coords(time=xr.Variable(("time",), np.arange(n_rec, dtype=np.int64),
                                              {"long_name": "record index of the stream"}))
     out.attrs[SOURCE_VARS_ATTR] = tuple(result)
+    out.attrs[_FILE_PARTS_ATTR] = file_parts
     out.attrs["kelp_stream"] = spec.name
     return out, tuple(result)
