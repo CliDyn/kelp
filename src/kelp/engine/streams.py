@@ -1116,7 +1116,7 @@ def resolve_streams(config, mesh, resolved, ds_primary, *, starts,
                                          max_interval_s=f.max_interval_s,
                                          warn_interval_s=f.warn_interval_s, name=name,
                                          role=f.role, n_records=n_rec, module=f.module,
-                                         key=keys.get(f.module))
+                                         key=f.cadence_key or keys.get(f.module))
                     if text is not None and text not in notes:
                         notes.append(text)
             if spans:

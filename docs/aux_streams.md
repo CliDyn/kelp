@@ -361,7 +361,9 @@ one record earlier under `time_averaging: mean` when that record exists):
 - **Module cadence limits (`max_interval_s`, `warn_interval_s`):** any source
   interval exceeding `max_interval_s + 60 s` is refused and any interval
   exceeding `warn_interval_s + 60 s` draws a warning, naming the interval and
-  the two source stamps. When a module configures its cadence limit through
+  the two source stamps. When a requirement sets `FieldRequirement.cadence_key`
+  (such as `modules.iceberg`'s `max_forcing_interval_h`, `ocean_max_interval_d`,
+  or `ice_max_interval_d`) or a module configures its cadence limit through
   `max_forcing_interval_h` (such as `modules.windage` or `modules.stokes`) or
   `max_bgc_interval_s` (`modules.biofouling`, `modules.regulated_sinking`),
   the refusal names both the module and that key
@@ -594,16 +596,24 @@ through `kelp.api` (full developer contracts, signatures, and traps live in
 [`docs/dev/engine.md`](dev/engine.md), [`docs/dev/integrators.md`](dev/integrators.md),
 and [`docs/dev/readers.md`](dev/readers.md)):
 
-- **Declaring a stream field (`FieldRequirement`):** return
-  `FieldRequirement(stream, var, role, north=None, level=None, units=None,
-  max_interval_s=None, warn_interval_s=None)` from `required_fields()`, where
-  `role` is `"passive_step"` (Stage 2, step start, held over the whole step) or
-  `"active_stage"` (Stage 3, every RK stage). Every declared requirement must
+- **Declaring a stream or primary field (`FieldRequirement`):** return
+  `FieldRequirement(stream, var, role, evaluator=None, params=None, north=None,
+  level=None, units=None, max_interval_s=None, warn_interval_s=None,
+  source_var=None, depth_from=None, offset_const=None, cadence_key=None)` from
+  `required_fields()`, where `role` is `"passive_step"` (Stage 2, step start,
+  held over the whole step) or `"active_stage"` (Stage 3, every RK stage). On
+  `stream="primary"`, `source_var` reads a scalar from the run's own ocean
+  output (at the particle's depth or at a `float64` property named by
+  `depth_from`). Four evaluators read the run's own output over a depth or at it:
+  `column_mean` gives the mean of the velocity or of a scalar from the surface
+  down to `depth_from`, `column_anomaly` the mean of the velocity minus its top
+  layer, `column_at` the velocity of the layer that holds `depth_from`, and `column_top` the velocity of the top layer (`dev/engine.md`,
+  `dev/numerics.md`). Every declared requirement must
   be read by at least one kernel of the module (`field.<v>` and `field_ok.<v>`,
   or `field_ok.<v>` alone). The driver guarantees finite values: where a sample
   is missing or invalid, `field.<v> = 0.0` and `field_ok.<v> = 0.0` (both
-  components of a vector share one `ok`). Any kernel reading `field.<v>` must
-  also read `field_ok.<v>`.
+  components of a vector share one `ok`). Any kernel reading
+  `field.<v>` must also read `field_ok.<v>`.
 - **`update_state` (Stage 2):** runs once per step after activation, expiry,
   and `init_particles`, before the integrator, on particles whose step-start
   status is in `KernelSpec.statuses` (default `("ALIVE",)`). Writes the

@@ -155,12 +155,12 @@ def test_bad_top_level_refused(sandbox, raw):
 def test_unknown_and_bad_raw(sandbox):
     with pytest.raises(ValueError) as exc:
         registry.resolve_modules({"icebergs": {}}, _facts())
-    assert str(exc.value) == "modules: unknown module 'icebergs'; known modules: bgc_traits, biofouling, buoyancy, dvm, oil, regulated_sinking, sea_ice, stokes, windage"
+    assert str(exc.value) == "modules: unknown module 'icebergs'; known modules: bgc_traits, biofouling, buoyancy, dvm, iceberg, oil, regulated_sinking, sea_ice, stokes, windage"
     _with_probe()
     registry.register_module(Echo)
     with pytest.raises(ValueError) as exc:
         registry.resolve_modules({"icebergs": {}}, _facts())
-    assert str(exc.value) == "modules: unknown module 'icebergs'; known modules: bgc_traits, biofouling, buoyancy, dvm, echo, oil, probe, regulated_sinking, sea_ice, stokes, windage"
+    assert str(exc.value) == "modules: unknown module 'icebergs'; known modules: bgc_traits, biofouling, buoyancy, dvm, echo, iceberg, oil, probe, regulated_sinking, sea_ice, stokes, windage"
     sandbox.setattr(registry, "BUILTIN_MODULES", {})
     sandbox.setattr(registry, "_RUNTIME_MODULES", {})
     with pytest.raises(ValueError) as exc:
@@ -284,7 +284,8 @@ def test_required_fields_refused(sandbox):
     assert str(exc.value) == ("modules.f: field requirement FieldRequirement(stream='primary', "
                               "var='temp', role='passive_step', evaluator=None, params=None, "
                               "north=None, level=None, units=None, max_interval_s=None, "
-                              "warn_interval_s=None, source_var=None) reads the run's own output "
+                              "warn_interval_s=None, source_var=None, depth_from=None, "
+                              "offset_const=None, cadence_key=None) reads the run's own output "
                               "and needs source_var (the variable's name in the run's dataset)")
     registry.register_module(make_module(
         "g", 51, fields=(FieldRequirement("ocean", "temp", "passive_step"),)))

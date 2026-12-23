@@ -1,0 +1,874 @@
+\chapter{Icebergs}\label{ch:iceberg}
+
+An iceberg differs from a water parcel in three ways. Its keel reaches tens to hundreds of metres down, so the
+current of the whole upper water column moves it, and not that of the surface alone. It melts, becomes smaller and
+may roll over. And land does not end its path: a coast holds it until wind and current carry it away, and on
+shallow ground it rests until it has become thin enough to float again.
+
+With the built-in module \conf{iceberg} (\srcfile{modules/iceberg.py}, module id~41, version \code{"1"}) every
+particle of a run is an iceberg, from a small berg of some tens of metres to a giant one. A particle can also stand
+for several equal icebergs that are released together. The module needs the currents, the temperature and the
+salinity of the ocean model, the 10-m wind, and the sea ice.
+
+This chapter describes what an iceberg is in KELP, the order of the processes in a time step, the equations with their
+sources, the seed file, a complete configuration, the output and the statistics, and the limits.
+
+% =====================================================================
+\section{What an Iceberg Is, and Its States}\label{sec:berg-lifecycle}
+
+An iceberg is a block of ice with the horizontal length $L$, the width $W$ and the thickness $H$. The length is
+always the longer side. The draft $D$, the depth of the keel below the water line, follows from the densities of the
+berg and of the water:
+\begin{equation}\label{eq:berg-draft}
+  D = r\,H, \qquad r = \frac{\rho_{\mathrm{berg}}}{\rho_w}.
+\end{equation}
+With the default densities $\rho_{\mathrm{berg}} = \SI{850}{\kilogram\per\cubic\metre}$ and
+$\rho_w = \SI{1025}{\kilogram\per\cubic\metre}$ the ratio $r$ is $0.829$. The depth of the particle is that of the
+water line and always $0$, so all seeds must start at depth~0. In a 3-D run the first interface of the mesh must
+lie at the surface.
+
+The variables \code{status} and \code{failure\_reason} tell what the iceberg is doing (\cref{tab:berg-statuses},
+\cref{fig:berg-lifecycle}).
+
+\begin{table}[htbp]
+\centering
+\caption{The states of an iceberg (\srcfile{modules/iceberg.py}, \srcfile{core/particles.py}).}
+\label{tab:berg-statuses}
+\footnotesize
+\begin{tabularx}{\linewidth}{@{}l>{\raggedright\arraybackslash}p{0.27\linewidth}>{\raggedright\arraybackslash}X@{}}
+\toprule
+Status (code) & Reason (code) & Meaning \\
+\midrule
+\code{NOT\_RELEASED} (4) & \code{NONE} (0) & Not released yet. \\
+\code{SURFACED} (6) & \code{ICEBERG} (12) & Drifting. The iceberg also melts, and may capsize or run aground at the
+  end of a step. \\
+\code{SETTLED} (7) & \code{GROUNDED} (10) & Aground. The iceberg rests, goes on melting, and drifts again as soon as
+  it floats. \\
+\code{RETIRED} (8) & \code{MELTED} (6) & Melted. Mass and sizes are 0, and the position stays where the iceberg
+  ended. \\
+\code{OUTSIDE} (3) & \code{INTERPOLATION\_\allowbreak FAILED} (1), \code{OUT\_OF\_BOUNDS} (2) & Released on land, outside the
+  mesh or under an ice shelf. It never moves or melts. \\
+\code{EXPIRED} (5) & \code{NONE} (0) & Reached \conf{time.max\_age\_days}, drifting or aground. \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}[x=1cm,y=1cm]
+  \node[statebox,fill=gray!12,text width=24mm] (NR) at (-6.4,0)
+    {\code{NOT\_RELEASED}\\{\scriptsize code 4}\\{\scriptsize not released yet}};
+  \node[statebox,fill=lagblue!14,text width=38mm] (SU) at (0,0)
+    {\code{SURFACED} / \code{ICEBERG}\\{\scriptsize code 6 / 12, $z=0$}\\{\scriptsize drifts and melts}};
+  \node[statebox,fill=kelp!14,text width=25mm] (OUT) at (6.4,0)
+    {\code{OUTSIDE}\\{\scriptsize code 3}\\{\scriptsize released outside}};
+
+  \node[statebox,fill=gray!28,text width=24mm] (EX) at (-6.4,-4.8)
+    {\code{EXPIRED}\\{\scriptsize code 5}\\{\scriptsize \conf{max\_age\_days}}};
+  \node[statebox,fill=lagelem!16,text width=38mm] (SE) at (0,-4.8)
+    {\code{SETTLED} / \code{GROUNDED}\\{\scriptsize code 7 / 10, $z=0$}\\{\scriptsize rests; melts and capsizes}};
+  \node[statebox,fill=laggreen!14,text width=25mm] (RE) at (6.4,-4.8)
+    {\code{RETIRED} / \code{MELTED}\\{\scriptsize code 8 / 6}\\{\scriptsize mass $= 0$}};
+
+  % Primary horizontal transitions
+  \draw[trans] (NR.east) -- (SU.west)
+    node[midway,above,font=\scriptsize,align=center]{release\\($g = g_{\mathrm{rel}}$)};
+  \draw[trans] (SU.east) -- (OUT.west)
+    node[midway,above,font=\scriptsize,align=center]{released on land\\or under a shelf};
+  \draw[trans] (SE.east) -- (RE.west)
+    node[midway,below,font=\scriptsize,align=center]{melted};
+  \draw[trans,densely dotted] (SE.west) -- (EX.east)
+    node[midway,below,font=\scriptsize]{max age};
+
+  % Reversible grounding / refloating cycle
+  \draw[trans] ([xshift=-4mm]SU.south) -- ([xshift=-4mm]SE.north)
+    node[midway,left=2pt,font=\scriptsize,align=right]{grounding:\\$D > H_{\mathrm{col}}$\\(step end)};
+  \draw[trans] ([xshift=4mm]SE.north) -- ([xshift=4mm]SU.south)
+    node[midway,right=2pt,font=\scriptsize,align=left]{refloating:\\$D \le H_{\mathrm{col}}$\\(melt, roll, $\eta$)};
+
+  % Coast / shelf hold loop on SURFACED
+  \draw[trans] ([xshift=-10mm]SU.north) .. controls (-1.0,1.45) and (1.0,1.45) .. ([xshift=10mm]SU.north)
+    node[midway,above,font=\scriptsize]{slides along a coast or an ice shelf, or is held there};
+
+  % Expiry from SURFACED routed cleanly on the left
+  \draw[trans,densely dotted] ([yshift=-4mm]SU.west) -- (-4.5,-0.40) |- ([yshift=4mm]EX.east);
+  \node[font=\scriptsize,left=2pt,align=right] at (-4.5,-2.35) {max age\\(\code{SURFACED})};
+
+  % Retirement from SURFACED routed cleanly on the right
+  \draw[trans] ([yshift=-4mm]SU.east) -- (4.5,-0.40) |- ([yshift=4mm]RE.west);
+  \node[font=\scriptsize,right=2pt,align=left] at (4.5,-2.35) {melted};
+\end{tikzpicture}
+\caption[Lifecycle of an iceberg]{States of an iceberg and the changes between them. An iceberg is released
+into \code{SURFACED} / \code{ICEBERG}. Along a coast or the front of an ice shelf it slides, or it is held
+there. It runs aground when its draft $D$ exceeds the water depth $H_{\mathrm{col}}$ and floats again when the draft no longer
+does.}
+\label{fig:berg-lifecycle}
+\end{figure}
+
+An iceberg is never \code{BEACHED}, also when \conf{numerics.beaching} is switched on. \Cref{tab:berg-props} lists the
+variables that belong to an iceberg. They take 144 bytes per particle, and all of them are in the restart file.
+
+\begin{table}[htbp]
+\centering
+\caption{The properties of an iceberg (\fn{Iceberg.properties}, \srcfile{modules/iceberg.py}). The quantum $q$ is
+\conf{mass\_quantum\_kg}.}
+\label{tab:berg-props}
+\footnotesize
+\begin{tabularx}{\linewidth}{@{}>{\raggedright\arraybackslash}p{0.30\linewidth}l>{\raggedright\arraybackslash}p{0.15\linewidth}>{\raggedright\arraybackslash}X@{}}
+\toprule
+Property & Type & Written & Meaning \\
+\midrule
+\code{berg\_length}, \code{berg\_width}, \code{berg\_thickness} & \code{float64} & every record & Present size (\si{\metre}). \\
+\code{berg\_draft} & \code{float64} & every record & Present draft (\si{\metre}). \\
+\code{berg\_water\_depth} & \code{float64} & every record & Depth of the water that the grounding test uses
+  (\si{\metre}); 0 without a bed depth. \\
+\code{berg\_mass} & \code{float64} & every record & Present mass of all icebergs of the particle (\si{\kilogram}). \\
+\code{berg\_melt\_basal}, \code{berg\_melt\_side}, \code{berg\_melt\_erosion} & \code{int64} & every record &
+  Mass lost since the release at the base, at the sides and by waves, in quanta. \\
+\code{berg\_dmelt} & \code{float64} & every record & Mass lost in the one step that ends at the record (\si{\kilogram}). \\
+\code{berg\_scale} & \code{float64} & once & Icebergs per particle. \\
+\code{berg\_q0} & \code{int64} & once & Released mass, in quanta. \\
+\code{berg\_v0} & \code{float64} & restart only & Volume of one iceberg at the release (\si{\cubic\metre}). \\
+\code{berg\_n\_grounded}, \code{berg\_n\_refloated}, \code{berg\_n\_capsized} & \code{int32} & once &
+  How often the iceberg ran aground, floated again, capsized. \\
+\code{berg\_n\_held} & \code{int32} & once & Steps held at a coast, an ice shelf or an open edge of a regional mesh. \\
+\code{berg\_n\_slid} & \code{int32} & once & Steps in which the iceberg slid along one of them. \\
+\code{berg\_n\_locked} & \code{int32} & once & Steps in the grip of the sea ice: $\alpha \ge 0.5$ in
+  \eqref{eq:berg-alpha} with the ice at the end of the step and the length at its start. \\
+\code{berg\_n\_no\_wind}, \code{berg\_n\_no\_water}, \code{berg\_n\_no\_ice}, \code{berg\_n\_no\_bed} & \code{int32} & once &
+  Steps with a missing value of the wind, the ocean, the sea ice, or the bed. \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\codeanchor{\fn{Iceberg}, \fn{MODULE\_ID}, \fn{Iceberg.properties}, \fn{Iceberg.initial\_pairs},
+\fn{Iceberg.proposals}, \fn{Iceberg.preflight} (\srcfile{modules/iceberg.py}); \fn{ParticleStatus},
+\fn{StatusReason} (\srcfile{core/particles.py}).}
+
+% =====================================================================
+\section{Order of the Processes in a Time Step}\label{sec:berg-step-order}
+
+\Cref{fig:berg-step-order} shows one time step. An iceberg first drifts, with the size it has at the start of the
+step. Then it melts, then it may capsize, and last the module tests whether it is aground.
+
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}[node distance=4.5mm and 9mm]
+  \node[flowbox,text width=70mm] (s0)
+    {\textbf{Release, expiry, reset}\\
+     {\scriptsize New icebergs get their size, draft and mass. Icebergs at the maximum age end.
+     \code{berg\_dmelt} is set to 0.}};
+
+  \node[flowbox,text width=70mm,fill=kelp!10,draw=kelp!75!black,below=of s0] (s2)
+    {\textbf{Samples at the start of the step} (drifting and aground)\\
+     {\scriptsize Wind; with \conf{decay: true} also the current, temperature and salinity that the melt needs.}};
+
+  \node[flowbox,text width=70mm,fill=lagblue!12,draw=lagblue!80!black,below=of s2] (s3)
+    {\textbf{Drift} (drifting only, at every Runge--Kutta stage)\\
+     {\scriptsize Current over the draft, wind drift (\fn{iceberg\_drift}), share of the ice velocity
+     (\fn{iceberg\_lock}, \fn{iceberg\_lock\_strong}).}};
+
+  \node[flowbox,text width=70mm,below=of s3] (s5)
+    {\textbf{Coast and ice shelf} (\fn{hold\_at\_coast})\\
+     {\scriptsize An iceberg whose step failed, or ended under a shelf, slides along the edge, or stays where the step
+     began.}};
+
+  \node[flowbox,text width=70mm,fill=kelp!10,draw=kelp!75!black,below=of s5] (s6)
+    {\textbf{Melt, capsize, grounding} (\fn{iceberg\_step})\\
+     {\scriptsize Losses at the base, at the sides and by waves; new size and mass; capsize; test of the new
+     draft against the water depth.}};
+
+  \node[flowbox,text width=70mm,fill=laggreen!12,draw=laggreen!75!black,below=of s6] (s7)
+    {\textbf{Status and counters} (\fn{resolve\_state}, \fn{iceberg\_book})\\
+     {\scriptsize Drifting, aground or melted; counts of \code{berg\_n\_grounded} and
+     \code{berg\_n\_refloated}.}};
+
+  \node[flowbox,text width=70mm,below=of s7] (s8)
+    {\textbf{Clock, statistics, output}\\
+     {\scriptsize In-run statistics, trajectory records and checkpoints.}};
+
+  \node[sidebox,text width=44mm,right=8mm of s3] (note_vel)
+    {\textbf{Speed past the water}\\
+     The melt uses the velocity of the first stage. For an iceberg that is aground or held it uses 0, for one that slid the velocity of the slide.};
+
+  \node[sidebox,text width=44mm,right=8mm of s6] (note_end)
+    {\textbf{End of the step}\\
+     Ice concentration, bed and sea-surface elevation are those at the end of the step.};
+
+  \draw[flowarrow] (s0) -- (s2);
+  \draw[flowarrow] (s2) -- (s3);
+  \draw[flowarrow] (s3) -- (s5);
+  \draw[flowarrow] (s5) -- (s6);
+  \draw[flowarrow] (s6) -- (s7);
+  \draw[flowarrow] (s7) -- (s8);
+  \draw[flowarrow,dashed,kelp!75!black] (s2.west) -- ++(-4.5mm,0) |- (s6.west);
+  \draw[flowarrow,dashed,lagblue!80!black] (s3.west) -- ++(-2.2mm,0) |- ([yshift=2mm]s6.west);
+\end{tikzpicture}
+\caption[Order of one time step of the iceberg module]{Order of one time step with \conf{modules.iceberg}
+(\srcfile{tracking.py}, \srcfile{engine/coast.py}, \srcfile{modules/iceberg.py}). An iceberg that is aground takes
+no part in the drift.}
+\label{fig:berg-step-order}
+\end{figure}
+
+Three points of this order matter for the results:
+\begin{enumerate}[leftmargin=1.5em]
+  \item \emph{A held iceberg melts as one at rest.} The test for coasts and ice shelves comes before the melt. The
+    speed past the water is then that of the current. An iceberg that slides along a coast has the velocity of the
+    slide.
+  \item \emph{Grounding uses the new draft.} An iceberg that becomes thin enough in a step floats at the end of that
+    step and drifts in the next one.
+  \item \emph{The last melt is counted once.} \code{berg\_dmelt} is set to 0 at the start of every step. An iceberg
+    that has melted therefore adds nothing in later steps.
+\end{enumerate}
+
+\codeanchor{\fn{Iceberg.kernels}, \fn{iceberg\_step}, \fn{iceberg\_step\_2d}, \fn{iceberg\_book}
+(\srcfile{modules/iceberg.py}); \fn{hold\_at\_coast}, \fn{shelf\_elements} (\srcfile{engine/coast.py});
+\fn{reset\_values} (\srcfile{core/properties.py}); \fn{expire\_aged} (\srcfile{core/release.py}).}
+
+% =====================================================================
+\section{Processes and Equations}\label{sec:berg-processes}
+
+Temperatures are in degrees Celsius; output in kelvin is converted. Depths and drafts are positive downward. The melt
+rates are in metres per day, as in the literature.
+
+% ---------------------------------------------------------------------
+\subsection{The current over the draft}\label{sec:berg-column}
+
+With \conf{current: draft\_mean}, the default in 3-D runs, the iceberg feels the current averaged from the surface down
+to its draft. Where the draft is deeper than the bed, the current below the bed counts as zero
+\citep[Appendix Eq.~1]{merino2016antarctic}.
+
+KELP forms the mean at every node, or element, of the interpolation stencil and interpolates it horizontally as the
+run interpolates one layer. Let one column have the interfaces $z_0 = 0 < z_1 < \dots$, the layer currents
+$\mathbf{u}_0, \mathbf{u}_1, \dots$, the last wet layer $m$ and the bed $b$. The part of the draft in each layer below
+the first, and the mean, are
+\begin{align}
+  o_k &= \max\bigl(0,\, \min(z_{k+1}, b, D) - z_k\bigr), \quad 1 \le k < m, \qquad
+  o_m = \max\bigl(0,\, \min(b, D) - z_m\bigr), \label{eq:berg-overlap}\\
+  \mathbf{u}_D &= \mathbf{u}_0 + \frac{1}{D}\Bigl(\sum_{k=1}^{m} o_k\,(\mathbf{u}_k - \mathbf{u}_0)
+     - \max(D - b, 0)\,\mathbf{u}_0\Bigr). \label{eq:berg-mean}
+\end{align}
+The last wet layer reaches the bed, above or below its own interface, because ocean models cut the bottom cell to the
+bed. The sum uses differences from the top layer. In a current that does not change with depth they are exactly zero;
+without wind and ice an iceberg then follows exactly the path of a passive particle in the surface current. The mean is
+formed again at every stage of the time integration.
+
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}[x=1cm,y=1cm]
+  % Vertical depth axis
+  \draw[-{Stealth[length=4pt]},line width=0.8pt] (0,0) -- (0,-5.3) node[below,font=\small] {$z$};
+  % Interfaces
+  \foreach \y/\lbl in {0/$z_0 = 0$, -1.0/$z_1$, -2.2/$z_2$, -3.6/$z_3$, -4.8/$z_4$} {
+    \draw[interface] (0,\y) -- (6.2,\y);
+    \node[left,font=\footnotesize] at (-0.1,\y) {\lbl};
+  }
+  % Partial bed b between z_2 and z_3 (last wet layer m = 2)
+  \draw[line width=1.1pt,draw=lagelem!80!black] (0.6,-3.1) -- (5.8,-3.1);
+  \fill[pattern=north east lines,pattern color=lagelem!45] (0.6,-3.1) rectangle (5.8,-4.8);
+  \node[right,font=\footnotesize,text=lagelem!80!black] at (5.85,-3.1) {bed $b$ (partial cell, $m=2$)};
+
+  % Iceberg keel extending to D > b
+  \fill[lagblue!18,draw=lagblue!80!black,line width=0.9pt] (1.3,0) rectangle (3.5,-4.0);
+  \node[font=\footnotesize,align=center,text=lagblue!85!black] at (2.4,-1.6) {iceberg keel\\draft $D$};
+  \draw[dashed,lagblue!80!black,line width=0.8pt] (0,-4.0) -- (5.8,-4.0);
+  \node[right,font=\footnotesize,text=lagblue!80!black] at (5.85,-4.0) {$z = D$};
+
+  % Overlap brackets on the right of the keel
+  \draw[decorate,decoration={brace,amplitude=3pt},lagblue!80!black] (3.65,0) -- (3.65,-1.0)
+    node[midway,right=4pt,font=\scriptsize] {$o_0$: top layer $\mathbf{u}_0, T_0$};
+  \draw[decorate,decoration={brace,amplitude=3pt},lagblue!80!black] (3.65,-1.0) -- (3.65,-2.2)
+    node[midway,right=4pt,font=\scriptsize] {$o_1$: $\mathbf{u}_1 - \mathbf{u}_0$, $f(T_1)$};
+  \draw[decorate,decoration={brace,amplitude=3pt},lagblue!80!black] (3.65,-2.2) -- (3.65,-3.1)
+    node[midway,right=4pt,font=\scriptsize] {$o_2$: $\mathbf{u}_2 - \mathbf{u}_0$, $f(T_2)$};
+  \draw[decorate,decoration={brace,amplitude=3pt},kelp!80!black] (3.65,-3.1) -- (3.65,-4.0)
+    node[midway,right=4pt,font=\scriptsize,align=left,text=kelp!80!black] {$D - b$: $\mathbf{u} = \mathbf{0}$\\(scalar holds $f(T_2)$)};
+
+  % Data points at layer mid-depths
+  \foreach \y in {-0.5,-1.6,-2.65} {
+    \node[uvpoint] at (0.95,\y) {};
+  }
+  \node[uvpointopen] at (0.95,-4.2) {};
+\end{tikzpicture}
+\caption[Average over the draft with a partial bottom cell]{Average over the draft $D$ at one node or element
+(\srcfile{numerics/column\_mean.py}). The last wet layer, here $m = 2$, ends at the bed $b$. Below the bed the
+current counts as zero, and the temperature of the deepest wet layer goes on down to $D$. Filled diamonds mark
+layers with data; the open diamond is dry.}
+\label{fig:berg-column}
+\end{figure}
+
+The temperature that melts the sides is averaged in the same way, with one difference: below the bed of a node the
+temperature of its deepest wet layer goes on. A zero there would cool the water next to a shallow coast. Averages of
+temperature and salinity need \conf{numerics.sample\_interp} \code{barycentric} or \code{nearest}. The default
+\code{leastsq} is refused.
+
+With \conf{current: surface} the iceberg moves with the current of the top layer.
+
+\codeanchor{\fn{ColumnTable}, \fn{column\_table}, \fn{column\_uv}, \fn{column\_top\_uv}, \fn{column\_scalar\_mean}
+(\srcfile{numerics/column\_mean.py}); \fn{sample\_columns}, \fn{ColumnSource}
+(\srcfile{engine/velocity\_terms.py}).}
+
+% ---------------------------------------------------------------------
+\subsection{Wind drift}\label{sec:berg-wind}
+
+The wind pushes an iceberg relative to the water. KELP uses the solution of \citet[Eqs.~6--9]{wagner2017analytical}. It
+balances the Coriolis force, the drag of the water and the drag of the air, and neglects the acceleration of the
+iceberg. With the 10-m wind $\mathbf{u}_a = (u_a, v_a)$:
+\begin{align}
+  u &= u_D + \gamma\,\bigl(\phantom{-}s\,a(\Lambda)\,v_a + b(\Lambda)\,u_a\bigr), &
+  v &= v_D + \gamma\,\bigl(-s\,a(\Lambda)\,u_a + b(\Lambda)\,v_a\bigr), \label{eq:berg-wind}\\
+  \gamma &= \sqrt{\frac{\rho_{\mathrm{air}}\,(\rho_w - \rho_{\mathrm{berg}})\,c_{\mathrm{air}}}
+     {\rho_w\,\rho_{\mathrm{berg}}\,c_{\mathrm{water}}}}, &
+  \Lambda &= \frac{\gamma\,c_{\mathrm{water}}\,\lvert\mathbf{u}_a\rvert}{\pi\,\lvert f\rvert\,S}, \label{eq:berg-gamma}\\
+  f &= 2\Omega\sin\varphi, \qquad \Omega = \SI{7.2921e-5}{\per\second}, &
+  S &= \frac{L\,W}{L + W}. \label{eq:berg-size}
+\end{align}
+Here $s$ is $+1$ in the northern and $-1$ in the southern hemisphere, $\varphi$ is the geographic latitude (also with
+\conf{mesh.rotation}), and $\rho_{\mathrm{air}} = \SI{1.2}{\kilogram\per\cubic\metre}$. $\lvert f\rvert$ is at least
+\SI{1e-7}{\per\second} and $S$ at least \SI{1}{\metre}, so that $\Lambda$ stays finite.
+
+The shares $a$ across the wind and $b$ along it are $-\alpha$ and $\beta$ of \citet[Eq.~8]{wagner2017analytical}. As
+printed, that equation loses all digits for small $\Lambda$. KELP computes them as
+\begin{align}
+  \Lambda \le 1:\quad & p = \sqrt{1 + 4\Lambda^4}, &
+  a &= \frac{2\Lambda}{1 + p}, &
+  b &= \Lambda^3\sqrt{\frac{2}{(1 + \Lambda^4)\,p + 1 + 3\Lambda^4}}, \label{eq:berg-ab-lo}\\
+  \Lambda > 1:\quad & \mu = 1/\Lambda,\; t = \sqrt{\mu^4 + 4}, &
+  a &= \frac{2\mu}{\mu^2 + t}, &
+  b &= \sqrt{\frac{2}{(\mu^4 + 1)\,t + \mu^6 + 3\mu^2}}. \label{eq:berg-ab-hi}
+\end{align}
+
+Small bergs, or bergs in strong wind ($\Lambda \gg 1$), move with the wind at the speed $\gamma\,\lvert\mathbf{u}_a\rvert$,
+about \SI{1.9}{\percent} of the wind speed. Large bergs, or bergs in weak wind ($\Lambda \ll 1$), move with the
+current and slowly across the wind: to its right in the northern hemisphere, to its left in the southern one.
+
+The preprint of \citet{wagner2017analytical} prints $c_{\mathrm{air}} = 0.9$ and $c_{\mathrm{water}} = 1.3$. These
+numbers give $\gamma = 0.0130$ and not the $0.018$ stated there. Exchanged, as in the iceberg code of NEMO, they fit.
+KELP therefore uses $c_{\mathrm{air}} = 1.3$ and $c_{\mathrm{water}} = 0.9$, which gives $\gamma = 0.018659$ with the
+default densities. \conf{gamma: 0} switches the wind drift off.
+
+\codeanchor{\fn{iceberg\_drift}, \fn{RHO\_AIR}, \fn{F\_MIN}, \fn{S\_MIN} (\srcfile{modules/iceberg.py}).}
+
+% ---------------------------------------------------------------------
+\subsection{Drift with the sea ice}\label{sec:berg-lock}
+
+In dense and strong sea ice an iceberg moves with the ice \citep[pp.~3173--3174]{rackow2017simulation}. The strength
+criterion goes back to \citet{lichey2001modeling}. With the ice concentration $A$ and the ice volume per area $h$, the
+strength of the ice and the share $\alpha$ of the ice velocity $\mathbf{u}_i$ are
+\begin{align}
+  P &= P^*\,h\,\exp\bigl(-C^*(1 - A)\bigr), \qquad P^* = \SI{20000}{\newton\per\square\metre}, \quad C^* = 20,
+     \label{eq:berg-ice-strength}\\
+  \alpha &= R(A;\, 0.86,\, 0.90)\; R(P;\, 7000,\, 10000), \qquad
+  R(x;\, x_0,\, x_1) = \min\Bigl(\max\Bigl(\frac{x - x_0}{x_1 - x_0},\, 0\Bigr),\, 1\Bigr), \label{eq:berg-alpha}\\
+  \mathbf{u}_{\mathrm{berg}} &= (1 - \alpha)\,\mathbf{u} + \alpha\,\mathbf{u}_i, \label{eq:berg-blend}
+\end{align}
+with $P$ in \si{\newton\per\metre} and $\mathbf{u}$ from \eqref{eq:berg-wind}. $h$ is the mean thickness over the
+whole cell, such as \code{m\_ice} of FESOM2 or \code{sivolu} of NEMO. With \conf{thickness\_source: thickness} the
+module reads the thickness of the floes and multiplies it with $A$. The second ramp starts at
+\SI{7000}{\newton\per\metre} as in the iceberg code of FESOM2; \citet{rackow2017simulation} print
+\SI{8000}{\newton\per\metre}.
+
+Thin ice does not hold an iceberg. At $A = 0.90$ the ice needs $h = \SI{2.6}{\metre}$ before it takes the iceberg along
+at all, and $h = \SI{3.7}{\metre}$ before the iceberg moves fully with the ice. At $A = 1$, $h = \SI{0.5}{\metre}$ is
+enough. With \conf{lock\_strength: false} the concentration alone decides. Where the concentration, the velocity or
+the volume of the ice is missing, the iceberg drifts freely.
+
+\conf{lock\_max\_length\_m} sets a length above which the ice does not carry an iceberg: while its present length $L$ is
+greater, $\alpha = 0$ and it drifts as with \conf{lock: false}. An iceberg of exactly this length or a shorter one moves
+with the ice, and one that melts below the limit does so from the next step on. The limit is a plain threshold; by default
+there is none. It is meant for giant icebergs: in runs of 90 days from observed positions, icebergs longer than
+\SI{80}{\kilo\metre} moved nearly twice as far with the ice as observed, and their base then melted much too fast, while
+shorter ones moved about as far as observed. The value \conf{lock\_max\_length\_m: 80000} follows from this, but it rests
+on only 12 observed icebergs longer than \SI{80}{\kilo\metre}, so compare a run without the limit.
+
+\codeanchor{\fn{iceberg\_lock}, \fn{iceberg\_lock\_strong}, \fn{A\_ZONE}, \fn{A\_SILL}, \fn{P\_ZONE}, \fn{P\_SILL},
+\fn{P\_STAR}, \fn{C\_STAR} (\srcfile{modules/iceberg.py}).}
+
+% ---------------------------------------------------------------------
+\subsection{Melt at the base and the sides, erosion by waves}\label{sec:berg-melt}
+
+The rates use the ocean and the wind at the start of the step, the size of the iceberg at the start of the step, and
+the ice concentration at its end. When an ocean value that they need is missing, the iceberg does not melt in that
+step, and \code{berg\_n\_no\_water} counts it. A missing wind counts as calm air. \conf{decay: false} switches all three processes off.
+
+\paragraph{Base.} The melt at the base thins the iceberg. \conf{basal\_law} chooses between two laws. With
+\code{weeks\_campbell1973}, the default, it grows with the speed of the water past the iceberg. \citet{weeks1973icebergs}
+derived the formula from the turbulent flow along a flat plate; iceberg models use it for the base since
+\citet{bigg1997modelling}:
+\begin{equation}\label{eq:berg-mb}
+  M_b = \max\Bigl(c_b\,U^{0.8}\,\frac{T_b + \SI{4}{\celsius}}{L^{0.2}},\; 0\Bigr), \qquad
+  U = \max\Bigl(\bigl(\lvert\mathbf{u}_{\mathrm{berg}} - \mathbf{u}_b\rvert^2 + U_t^2\bigr)^{1/2},\; U_{\min}\Bigr).
+\end{equation}
+With \conf{slip\_ref: keel}, the default, $\mathbf{u}_b$ is the current of the layer that holds the keel, as in the
+option of the NEMO iceberg code that averages over the draft; where the keel is below the bed, that of the deepest wet
+layer. With \conf{slip\_ref: current} it is $\mathbf{u}_D$, or the current of the top layer with \conf{current: surface},
+where \code{keel} is refused. The choice matters where the current decreases with depth. The iceberg moves with the mean
+over its draft, faster than the water at its keel, and that water melts the base also without any wind.
+
+The ice has a temperature of \SI{-4}{\celsius}. $U_{\min}$ is \conf{slip\_floor}, \SI{0.01}{\metre\per\second} by
+default; without it an iceberg that moves with the water would not melt at its base. An iceberg that is aground or held
+at a coast has $\mathbf{u}_{\mathrm{berg}} = 0$. $T_b$ is the temperature at the keel, linear between the middles of the layers
+(\conf{basal\_level: keel}), or that of the top layer (\code{surface}). With \conf{basal\_gate: freezing}, the default,
+the base melts only where the water of the top layer is warmer than its freezing point.
+
+$U_t$ is \conf{slip\_background}, 0 by default. It stands for the root mean square speed of the motion that the ocean
+output does not have, such as tides and eddies in daily means. In a run a giant iceberg moves almost with the water, so
+this speed decides much of its melt. No value holds for all regions. It enters the melt at the base alone.
+For giant icebergs, tens of kilometres long, take \conf{basal\_law: three\_equation} with \conf{slip\_background: 0.03}
+by default: along the observed tracks of B30 and A68A this comes much closer to the thinning seen by satellites than the
+other law (the table is in \srcfile{docs/iceberg.md}, section 3.1).
+
+\paragraph{Base, the three equations.} \conf{basal\_law: three\_equation} takes the balances of heat and salt at the base,
+where the water is at its freezing point \citep{jenkins2010observation}:
+\begin{align}
+  T_f &= \lambda_1 S_f + \lambda_2 + \lambda_3 D, \label{eq:berg-three-tf}\\
+  c_w\,\Gamma_T\,U\,(T_b - T_f) &= w\,\bigl[L_i + c_i\,(T_f - T_i)\bigr], \label{eq:berg-three-heat}\\
+  \Gamma_S\,U\,(S_b - S_f) &= w\,S_f, \qquad M_b = \max\Bigl(\SI{86400}{\second\per\day}\; w\,\frac{\rho_w}{\rho_{\mathrm{berg}}},\; 0\Bigr). \label{eq:berg-three-salt}
+\end{align}
+$T_f$ and $S_f$ are the temperature and the salinity of the water at the base itself, $w$ is the melt in metres of water
+per second, and the draft $D$ in metres is taken as dbar. $T_b$ and $S_b$ are the temperature and the salinity at the keel,
+or those of the top layer with \conf{basal\_level: surface}. The constants are
+$\lambda_1 = \num{-0.0573}$, $\lambda_2 = \num{0.0832}$ and $\lambda_3 = \num{-7.53e-4}$ (in \si{\celsius} and dbar),
+$c_w = \SI{3974}{\joule\per\kilogram\per\kelvin}$,
+$c_i = \SI{2009}{\joule\per\kilogram\per\kelvin}$ and $L_i = \SI{3.34e5}{\joule\per\kilogram}$. Three numbers are keys of
+the configuration: $\Gamma_T$ is \conf{heat\_transfer} (\num{1.1e-3}) and $\Gamma_S$ is \conf{salt\_transfer}
+(\num{3.1e-5}), both by default as in \citet{jenkins2010observation}, and the temperature inside the iceberg $T_i$ is \conf{ice\_temperature}
+(\SI{-15}{\celsius}, a choice of KELP). They are refused with \conf{basal\_law: weeks\_campbell1973}. The three equations give one quadratic equation, which is solved
+exactly. Water at or below its freezing point does not melt the base, and no ice grows there. This law needs
+\conf{salt\_var}; \conf{basal\_gate} is refused beside it, because the condition is part of the law. The melt is
+proportional to $U$ and does not depend on the length of the iceberg. The law was made for the base of an ice shelf, which
+is flat and wide as that of a giant iceberg.
+
+\paragraph{The strength of each process.} \conf{basal\_factor}, \conf{side\_factor} and \conf{erosion\_factor} multiply the
+rates $M_b$, $M_v$ and $M_e$ with a number from 0 to 100, 1 by default. A factor of 0 switches the process off. The melt can
+therefore be chosen without a change of the code; \srcfile{docs/iceberg.md}, Section~3.1, has a table of all choices and three
+ready configurations.
+
+\paragraph{Sides.} Rising water melts the submerged sides. \conf{side\_melt} chooses the form:
+\begin{itemize}[leftmargin=1.5em]
+  \item \code{merino2016} (default): the mean over the draft of $\max(b_1 T + b_2 T^2, 0)$
+    \citep[Appendix Eq.~3]{merino2016antarctic};
+  \item \code{neshyba\_josberger1980}: the same rate from the temperature of the top layer only; the formula is a fit to
+    the estimates of \citet{neshyba1980estimation};
+  \item \code{rackow2017}: $M_v = (b_1 + b_2 T_d)\,T_d$ \citep[Eq.~7]{rackow2017simulation}, where
+    $T_d = \max\bigl(\overline{T} - T_f(\overline{S}, D/2),\, 0\bigr)$ is the mean temperature over the draft above the
+    freezing point at half the draft.
+\end{itemize}
+
+\begin{table}[htbp]
+\centering
+\caption{Coefficients of the melt at the base and at the sides (\conf{coeffs}).}
+\label{tab:berg-coeffs}
+\footnotesize
+\begin{tabularx}{\linewidth}{@{}lccc>{\raggedright\arraybackslash}X@{}}
+\toprule
+\conf{coeffs} & $c_b$ & $b_1$ & $b_2$ & Source \\
+ & (m$^{0.4}$\,s$^{0.8}$\,day$^{-1}$\,$^\circ$C$^{-1}$) & (m\,day$^{-1}$\,$^\circ$C$^{-1}$) & (m\,day$^{-1}$\,$^\circ$C$^{-2}$) & \\
+\midrule
+\code{martin\_adcroft2010} (default) & $0.58$ & $7.62\times 10^{-3}$ & $1.29\times 10^{-3}$ & \citet{martin2010parameterizing} \\
+\code{england2020} & $0.57888$ & $7.6032\times 10^{-3}$ & $1.296\times 10^{-3}$ & \citet[Eqs.~2--3]{england2020modeling}, converted to days \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\paragraph{Waves.} Waves erode the sides near the water line. \conf{erosion} chooses the form:
+\begin{align}
+  \code{martin\_adcroft2010}:\quad M_e &= \max\Bigl(\tfrac{1}{12}\,(T_0 + 2)\,\bigl(1.5\,w^{1/2} + 0.1\,w\bigr)\,
+     \bigl(1 + \cos(\pi A^3)\bigr),\; 0\Bigr), \label{eq:berg-me-martin}\\
+  \code{england2020}:\quad M_e &= \tfrac{1}{2}\,\bigl(1 + \cos(\pi A^3)\bigr)\,
+     \bigl(a_1\,\lvert\mathbf{u}_a\rvert^{1/2} + a_2\,\lvert\mathbf{u}_a\rvert\bigr)\cdot\SI{86400}{\second\per\day}.
+     \label{eq:berg-me-england}
+\end{align}
+In the first form \citep{martin2010parameterizing} $T_0$ is the temperature of the top layer and $w$ the speed of the wind
+relative to the current of the top layer. The second form \citep[Eq.~2]{england2020modeling} uses the wind alone, with
+$a_1 = \SI{8.7e-6}{}\,$m$^{1/2}\,$s$^{-1/2}$ and $a_2 = \SI{5.8e-7}{}$. In both, dense ice damps the waves. At full ice
+cover there is no erosion; without an ice stream the erosion is that of open water.
+
+\paragraph{Freezing point.} KELP uses the UNESCO formula, as NEMO does, with the salinity $S$ and the pressure $p$ in
+dbar (\SI{1}{} dbar per metre of depth):
+\begin{equation}\label{eq:berg-tf}
+  T_f(S, p) = \bigl(-0.0575 + 1.710523\times 10^{-3}\sqrt{S} - 2.154996\times 10^{-4}\,S\bigr)\,S
+              - 7.53\times 10^{-4}\,p.
+\end{equation}
+
+\codeanchor{\fn{iceberg\_step}, \fn{iceberg\_step\_2d}, \fn{COEFFS}, \fn{T\_ICE}, \fn{A1}, \fn{A2}
+(\srcfile{modules/iceberg.py}).}
+
+% ---------------------------------------------------------------------
+\subsection{The new size and the mass budget}\label{sec:berg-mass}
+
+The losses of a step of length $\dt$ are taken in the order of the NEMO code: the base, then the sides, then the
+erosion,
+\begin{equation}\label{eq:berg-size-step}
+  H_1 = H - M_b\,\dt, \qquad (L_1, W_1) = (L, W) - M_v\,\dt, \qquad (L_2, W_2) = (L_1, W_1) - M_e\,\dt,
+\end{equation}
+where no size becomes negative. The masses are whole multiples of a smallest amount, the quantum
+$q = \conf{mass\_quantum\_kg}$ (\SI{1000}{\kilogram} by default). With the volume $V_0$ of one iceberg at the release and
+$q_0 = \operatorname{rint}(\text{\conf{scale}}\;\rho_{\mathrm{berg}} V_0 / q)$ released quanta, the quanta that are left
+after each of the three processes are
+\begin{equation}\label{eq:berg-quanta}
+  q_1 = \operatorname{rint}\Bigl(q_0\,\frac{L W H_1}{V_0}\Bigr), \qquad
+  q_2 = \operatorname{rint}\Bigl(q_0\,\frac{L_1 W_1 H_1}{V_0}\Bigr), \qquad
+  q_3 = \operatorname{rint}\Bigl(q_0\,\frac{L_2 W_2 H_1}{V_0}\Bigr),
+\end{equation}
+each at most as large as the one before. The differences are the mass lost at the base, at the sides and by erosion.
+They are counted as whole numbers, so
+\begin{equation}\label{eq:berg-budget}
+  \code{berg\_q0} = \frac{\code{berg\_mass}}{q} + \code{berg\_melt\_basal} + \code{berg\_melt\_side}
+    + \code{berg\_melt\_erosion}
+\end{equation}
+holds exactly for every iceberg at every record. When $q_3 = 0$ the iceberg has melted. Every particle must have at least
+one quantum and fewer than $2^{53}$ at its release; otherwise the run is refused.
+
+\codeanchor{\fn{iceberg\_init\_quanta}, \fn{iceberg\_init\_mass}, \fn{iceberg\_step}
+(\srcfile{modules/iceberg.py}).}
+
+% ---------------------------------------------------------------------
+\subsection{Capsize, grounding, coasts and ice shelves}\label{sec:berg-capsize-grounding}
+
+\paragraph{Capsize.} An iceberg that is too narrow for its thickness rolls over its long side. Its width and thickness
+change places when
+\begin{equation}\label{eq:berg-capsize}
+  \frac{W}{H} < \sqrt{6\,r\,(1 - r)}
+\end{equation}
+\citep[Eq.~3]{wagner2017capsizing}. With the default densities the limit is $0.92$. The mass does not change and the
+draft becomes smaller, so an iceberg aground can float again after a roll. The older criterion of Weeks and Mellor has a
+sign error that lets bergs thinner than about \SI{730}{\metre} roll again and again \citep{wagner2017capsizing}. KELP does
+not use it.
+
+\paragraph{Grounding.} After melt and capsize the new draft is compared with the depth of the water, the bed at the
+nearest node plus the elevation of the sea surface there. An iceberg with a larger draft is aground: it rests and goes
+on melting \citep{rackow2017simulation}. It floats again as soon as its draft is no longer larger than the water depth.
+An output without a sea-surface elevation counts as elevation~0. A 3-D HEALPix store without a depth variable has a
+stepped bed: the lower interface of the deepest level with data. \code{kelp info} says so, and the output has the
+attribute \code{iceberg\_bed = "stepped"}.
+
+The bed is that of the nearest node, not a slope between the nodes, so the depth jumps where an iceberg comes closer to
+the next node. The keel can then be far below the bed in the first step aground, and the iceberg has to lose the whole
+difference before it floats again, unless it capsizes. On a coarse mesh the time that icebergs rest is thus largely a
+property of the mesh. \code{berg\_water\_depth} is the depth that the test uses; where \code{berg\_draft} is much
+larger, the resting time says little about a real iceberg.
+
+\paragraph{Coasts and ice shelves.} A coast stops only the motion against it. When the step of an iceberg would end on
+land, KELP follows the straight path of the step, the velocity $\mathbf{u}_{\mathrm{berg}}$ at its start times $\dt$, to
+the first edge of the mesh. With the unit vector $\mathbf{t}$ along this edge the iceberg moves by
+\begin{equation}\label{eq:berg-slide}
+  \Delta\mathbf{x} = \sigma\,(\mathbf{u}_{\mathrm{berg}}\cdot\mathbf{t})\,\mathbf{t}\,\dt, \qquad 0 \le \sigma \le 1,
+\end{equation}
+from where the step began. It slides along the coast at the distance it has. The factor $\sigma$ is 1, except where the
+coast bends into the way of the iceberg: the slide then ends just before the bend, and the next step follows the next
+piece of the coast. \code{berg\_n\_slid} counts these steps. Where nothing is left of the motion, for a push straight
+against the coast or in a corner, the iceberg is held where the step began; \code{berg\_n\_held} counts these steps. It
+drifts away when wind and current allow it. The coast is that of the mesh, on HEALPix a staircase of cell edges, and an
+iceberg that follows every piece of it is slower than the current. A FESOM2 mesh with cavities goes on under the ice
+shelves; the front of a shelf acts as a coast does. An iceberg released on land or
+under a shelf becomes \code{OUTSIDE}.
+
+\paragraph{Regional meshes.} A mesh does not say which of its edges are coast and which are open water. A run on a
+regional mesh is therefore refused unless \conf{boundaries\_as\_coast: true} is set. Every edge then acts as a coast,
+also the open ones: icebergs collect there, and \code{berg\_n\_held} and \code{berg\_n\_slid} count those steps too. A mesh counts as regional when an extraction tool of KELP or \conf{mesh.crop\_bbox} cut it, or when
+it covers less than \SI{55}{\percent} of the globe; the world ocean covers about \SI{71}{\percent}.
+
+\codeanchor{\fn{iceberg\_step}, \fn{iceberg\_book}, \fn{GLOBAL\_SHARE} (\srcfile{modules/iceberg.py});
+\fn{shelf\_elements}, \fn{slide\_along\_edge}, \fn{hold\_at\_coast} (\srcfile{engine/coast.py}); \fn{PreflightContext.mesh\_cut},
+\fn{PreflightContext.mesh\_share} (\srcfile{api/preflight.py}); \fn{coastal\_set}
+(\srcfile{numerics/beaching.py}).}
+
+% =====================================================================
+\section{Seeds, Keys and a Complete Configuration}\label{sec:berg-example}
+
+The sizes are one number for all icebergs, or stand in the seed file from column~7 on
+(\code{\{source: seed\_column, column: 7\}}). Columns 1--6 are those of every seed file: longitude, latitude, depth
+(0), release time, weight and cluster. \Cref{tab:berg-classes} has ten size classes that can serve as a start.
+
+\begin{table}[htbp]
+\centering
+\caption{The ten size classes of the NEMO iceberg model. Mass $M$, thickness and scale are from
+\citet[Table~1]{marsh2015nemo}; $W = \sqrt{M / (1.5\,\rho_{\mathrm{berg}}\,H)}$, $L = 1.5\,W$ and
+$D = (850/1025)\,H$.}
+\label{tab:berg-classes}
+\footnotesize
+\begin{tabular}{@{}rrrrrrr@{}}
+\toprule
+Class & Single-berg mass (\si{\kilogram}) & \conf{length\_m} (\si{\metre}) & \conf{width\_m} (\si{\metre}) & \conf{thickness\_m} (\si{\metre}) & Draft $D$ (\si{\metre}) & \conf{scale} \\
+\midrule
+1 & $8.8\times 10^{7}$ & $62.3$ & $41.5$ & $40$ & $33.2$ & $2000$ \\
+2 & $4.1\times 10^{8}$ & $103.9$ & $69.3$ & $67$ & $55.6$ & $200$ \\
+3 & $3.3\times 10^{9}$ & $209.3$ & $139.5$ & $133$ & $110.3$ & $50$ \\
+4 & $1.8\times 10^{10}$ & $426.0$ & $284.0$ & $175$ & $145.1$ & $20$ \\
+5 & $3.8\times 10^{10}$ & $517.9$ & $345.3$ & $250$ & $207.3$ & $10$ \\
+6 & $7.5\times 10^{10}$ & $727.6$ & $485.1$ & $250$ & $207.3$ & $5$ \\
+7 & $1.2\times 10^{11}$ & $920.4$ & $613.6$ & $250$ & $207.3$ & $2$ \\
+8 & $2.2\times 10^{11}$ & $1246.2$ & $830.8$ & $250$ & $207.3$ & $1$ \\
+9 & $3.9\times 10^{11}$ & $1659.2$ & $1106.1$ & $250$ & $207.3$ & $1$ \\
+10 & $7.4\times 10^{11}$ & $2285.5$ & $1523.7$ & $250$ & $207.3$ & $1$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\Cref{tab:berg-keys} lists all keys of the module. An unknown key, a value of the wrong kind and a value out of range
+are refused. A warning, not a refusal, follows for icebergs narrower than a tenth of their thickness; the usual cause is a
+length and a width in kilometres.
+
+{\footnotesize
+\begin{longtable}{@{}>{\raggedright\arraybackslash}p{0.24\linewidth}p{0.09\linewidth}>{\raggedright\arraybackslash}p{0.16\linewidth}>{\raggedright\arraybackslash}p{0.43\linewidth}@{}}
+\caption{Configuration keys of \conf{modules.iceberg} (\srcfile{modules/iceberg.py:\_KEYS}). Keys set to
+\code{null} count as unset.}\label{tab:berg-keys}\\
+\toprule
+Key & Units & Default & Valid range and rules \\
+\midrule
+\endfirsthead
+\toprule
+Key & Units & Default & Valid range and rules \\
+\midrule
+\endhead
+\bottomrule
+\endfoot
+\conf{length\_m}, \conf{width\_m} & \si{\metre} & required & Finite in $[1, 500000]$, or \code{\{source: seed\_column, column: k\}} ($k \ge 7$). \\
+\conf{thickness\_m} & \si{\metre} & required & Finite in $[1, 1000]$, or seed column $k \ge 7$. Total thickness, not draft. \\
+\conf{scale} & $1$ & $1.0$ & Finite $> 0$, or seed column $k \ge 7$. \\
+\conf{temp\_var} & --- & req.\ (\conf{decay}) & Temperature variable of the run's own output (\code{units} kelvin or Celsius). \\
+\conf{salt\_var} & --- & req.\ (gate/three eq./rackow2017) & Salinity variable of the run's own output; needed with \conf{basal\_gate: freezing}, \conf{basal\_law: three\_equation} or \conf{side\_melt: rackow2017}. \\
+\conf{atmos\_stream} & --- & required & \conf{data.aux\_streams} name with the 10-m wind, roles \code{u10}, \code{v10}. \\
+\conf{ice\_stream} & --- & req.\ (\conf{lock}) & \conf{data.aux\_streams} name (\code{fesom2} or \code{healpix}) supplying \code{conc}, \code{u}, \code{v} (plus \code{volume} or \code{thickness} with \conf{lock\_strength: true}). \\
+\conf{current} & --- & \code{draft\_mean} & \code{draft\_mean} (3-D only) or \code{surface}. \\
+\conf{lock} & --- & \code{true} & The iceberg moves with dense sea ice. \\
+\conf{lock\_strength} & --- & \code{true} & The strength of the ice counts too; \code{false}: the concentration alone. \\
+\conf{lock\_max\_length\_m} & \si{\metre} & none & $> 0$; the ice does not carry longer icebergs. Refused with \conf{lock: false}. \\
+\conf{thickness\_source} & --- & \code{volume} & \code{volume} (volume per unit area, e.g.\ \code{m\_ice}) or \code{thickness} (floe thickness). \\
+\conf{decay} & --- & \code{true} & \code{false}: no melt and no erosion (capsize and grounding still work). \\
+\conf{coeffs} & --- & \code{martin\_adcroft2010} & \code{martin\_adcroft2010} or \code{england2020} (\cref{tab:berg-coeffs}). \\
+\conf{basal\_law} & --- & \code{weeks\_campbell1973} & \code{weeks\_campbell1973} \eqref{eq:berg-mb} or \code{three\_equation} \eqref{eq:berg-three-heat}. \\
+\conf{basal\_level} & --- & \code{keel} & \code{keel} (3-D temperature at $D$) or \code{surface} ($T_{\mathrm{top}}$); for the three equations also the salinity. \\
+\conf{slip\_ref} & --- & \code{keel} & Water whose speed past the iceberg melts the base: \code{keel} (3-D with \conf{current: draft\_mean}) or \code{current}. \\
+\conf{slip\_background} & \si{\metre\per\second} & $0.0$ & In $[0, 0.3]$. Speed at the base that the ocean output does not have; only for the melt at the base. \\
+\conf{basal\_gate} & --- & \code{freezing} & \code{freezing} (no melt at the base in water at its freezing point) or \code{none}. Only with \conf{basal\_law: weeks\_campbell1973}. \\
+\conf{heat\_transfer}, \conf{salt\_transfer} & $1$ & $1.1\times 10^{-3}$, $3.1\times 10^{-5}$ & In $(0, 0.1]$; $\Gamma_T$ and $\Gamma_S$. Only with \conf{basal\_law: three\_equation}. \\
+\conf{ice\_temperature} & \si{\celsius} & $-15.0$ & In $[-60, 0]$; $T_i$. Only with \conf{basal\_law: three\_equation}. \\
+\conf{side\_melt} & --- & \code{merino2016} & \code{merino2016} (3-D), \code{neshyba\_josberger1980} (surface), or \code{rackow2017} (3-D). \\
+\conf{erosion} & --- & \code{martin\_adcroft2010} & \code{martin\_adcroft2010} (relative wind and $T_{\mathrm{top}}+2$) or \code{england2020} (wind speed only). \\
+\conf{slip\_floor} & \si{\metre\per\second} & $0.01$ & In $[0, 0.1]$. Least speed of the water past the iceberg. \\
+\conf{basal\_factor}, \conf{side\_factor}, \conf{erosion\_\allowbreak factor} & $1$ & $1.0$ & In $[0, 100]$; multiply the melt at the base, at the sides and the erosion by waves. $0$: off. \\
+\conf{capsize} & --- & \code{true} & Icebergs may roll over \eqref{eq:berg-capsize}. \\
+\conf{grounding} & --- & \code{true} & Icebergs may run aground. \\
+\conf{boundaries\_as\_\allowbreak coast} & --- & \code{false} & Must be \code{true} on a regional mesh. \\
+\conf{rho\_berg} & \si{\kilogram\per\cubic\metre} & $850.0$ & Finite in $(800, 920)$. \\
+\conf{rho\_water} & \si{\kilogram\per\cubic\metre} & $1025.0$ & Finite in $(1000, 1040)$. \\
+\conf{c\_air}, \conf{c\_water} & $1$ & $1.3$, $0.9$ & Finite $> 0$; drag coefficients of the air and of the water. \\
+\conf{gamma} & $1$ & derived ($0.018659$) & Finite in $[0, 0.1]$; replaces \eqref{eq:berg-gamma}; $0$: no wind drift. \\
+\conf{mass\_quantum\_kg} & \si{\kilogram} & $1000.0$ & Finite $> 0$; every particle needs $1 \le q_0 < 2^{53}$. \\
+\conf{max\_forcing\_\allowbreak interval\_h} & \si{\hour} & $6.0$ & Finite $> 0$; longest interval between two wind records. \\
+\conf{ocean\_max\_\allowbreak interval\_d} & \si{\day} & $1.0$ & Finite $> 0$; the same for the ocean output of the run. \\
+\conf{ice\_max\_\allowbreak interval\_d} & \si{\day} & $1.0$ & Finite $> 0$; the same for the sea ice. \\
+\end{longtable}
+}
+
+\Cref{lst:berg-config} is the example \srcfile{examples/config\_iceberg.yaml} without its comments: a 3-D run on FESOM2
+output with the wind and the sea ice from other files, the sizes in columns 7--10 of the seed file, and a monthly budget
+of the ice that is left.
+
+\begin{lstlisting}[style=cfg,basicstyle=\ttfamily\footnotesize,caption={A 3-D run of icebergs on FESOM2 output (\srcfile{examples/config\_iceberg.yaml}).},label={lst:berg-config}]
+mode:
+  Fdrift2D: false
+  Fdrift3D: true
+  time_dir: 1.0
+  var_u: unod
+  var_v: vnod
+  var_w: w
+  var_eta: ssh
+  track_failure_reason: true
+
+numerics:
+  dt: 21600.0
+  integrator: rk2
+  uv_interp: barycentric
+  w_interp: barycentric
+  sample_interp: barycentric
+  elem_search: local
+  temporal_interp: true
+  temporal_reconstruction: linear
+  output_freq: 4
+  checkpoint_freq: 120
+  diffusion:
+    enabled: false
+
+mesh:
+  type: fesom2
+  meshpath: path/to/fesom2_mesh/fesom.mesh.diag.nc
+  rotation: fesom2
+
+data:
+  ncinput: path/to/fesom2_output
+  inicloud: path/to/bergs.dat
+  output_path: tracks_bergs.zarr
+  time_averaging: mean
+  aux_streams:
+    atmos:
+      reader: cf_latlon
+      path: path/to/forcing/wind_10m_2005_*.nc
+      variables:
+        u10: u10
+        v10: v10
+      time_averaging: instant
+    ice:
+      reader: fesom2
+      path: path/to/fesom2_output
+      variables:
+        conc: a_ice
+        u: uice
+        v: vice
+        volume: m_ice
+      time_averaging: mean
+
+time:
+  start_time_idx: 0
+  n_steps: 1460
+  on_exhausted: stop
+  num_runs: 1
+
+modules:
+  iceberg:
+    length_m:    {source: seed_column, column: 7}
+    width_m:     {source: seed_column, column: 8}
+    thickness_m: {source: seed_column, column: 9}
+    scale:       {source: seed_column, column: 10}
+    temp_var: temp
+    salt_var: salt
+    atmos_stream: atmos
+    ice_stream: ice
+    current: draft_mean
+    lock: true
+    lock_strength: true
+    thickness_source: volume
+    decay: true
+    coeffs: martin_adcroft2010
+    basal_law: weeks_campbell1973
+    slip_background: 0.0
+    basal_factor: 1.0
+    side_factor: 1.0
+    erosion_factor: 1.0
+    basal_level: keel
+    slip_ref: keel
+    basal_gate: freezing
+    side_melt: merino2016
+    erosion: martin_adcroft2010
+    slip_floor: 0.01
+    capsize: true
+    grounding: true
+    boundaries_as_coast: false
+    mass_quantum_kg: 1000.0
+    max_forcing_interval_h: 6.0
+    ocean_max_interval_d: 1.0
+    ice_max_interval_d: 1.0
+
+statistics:
+  output_path: berg_statistics.zarr
+  weights:
+    property: berg_mass
+    quantum: 1000.0
+    max: 1.0e+12
+    units: kg
+  windows:
+    month: {every: 1M}
+  items:
+    - name: mass_by_status
+      type: budget
+      by: [window]
+      window: month
+      weighted: true
+\end{lstlisting}
+
+Many archives keep only the surface fields. A 2-D run needs \conf{current: surface}, \conf{side\_melt: neshyba\_josberger1980},
+\conf{basal\_level: surface} and \conf{slip\_ref: current}, and \conf{grounding: false} where the data have no bed depth. The defaults are refused in a
+2-D run, so the choice is always visible in the configuration.
+
+% =====================================================================
+\section{Output and Statistics}\label{sec:berg-stats}
+
+\paragraph{Output.} Every setting is a global attribute \code{iceberg\_<key>}, together with the fixed numbers of the
+equations. \code{vel\_u} and \code{vel\_v} are the velocity of the drifting iceberg at the start of the step. In a step
+along a coast they are the velocity of the slide, and 0 for an iceberg that is held. At the end of a job one line in
+the log gives the numbers of drifting, grounded and melted icebergs, of the events, and of the steps held at a coast, slid along one
+and in the grip of the sea ice. A warning follows when wind, water
+or bed values were missing in more than \SI{1}{\percent} of the steps of the icebergs.
+
+\paragraph{How much ice is left.} \Cref{lst:berg-config} has the weight \code{berg\_mass} and a weighted \code{budget}
+item. \code{weight} divided by \code{steps\_in\_window} is the mean mass in each month, by status. The released mass
+minus the sum over all statuses has melted.
+
+\paragraph{Where the meltwater goes.} The weight \code{berg\_dmelt} with a weighted \code{counts} item over the cells of a
+grid gives a map of the meltwater in kilograms. The item needs \conf{by: [cell, window]},
+\conf{status: [surfaced, settled, retired]} and \conf{every\_steps: 1}. \code{retired} belongs to the list because the last
+melt of an iceberg falls in the step in which it ends. A complete example is in \srcfile{docs/iceberg.md}.
+
+In both cases \conf{quantum} must equal \conf{mass\_quantum\_kg} and \conf{units} must be \code{kg}. A run has one
+weight, so the budget and the map need two runs. The item \code{failures} counts how often icebergs run aground, float
+again and melt. The items \code{regions}, \code{age\_moments}, \code{field\_events}, \code{field\_excursions},
+\code{along\_path} and \code{pair\_separation}, and statistics of the horizontal velocity, are refused in a run with
+icebergs.
+
+\codeanchor{\fn{Iceberg.attributes}, \fn{Iceberg.leg\_summary}, \fn{Iceberg.leg\_monitor}
+(\srcfile{modules/iceberg.py}); \fn{check\_weights\_property}, \fn{check\_statuses} (\srcfile{statistics/config.py});
+\fn{failure\_transitions} (\srcfile{statistics/items.py}).}
+
+% =====================================================================
+\section{Scope and Limits}\label{sec:berg-limits}
+
+\begin{sloppypar}
+The module runs forward in time on FESOM2 meshes (node or element velocities) and on HEALPix meshes with
+\conf{mesh.healpix\_geometry: dual}, in 2-D and in 3-D. It needs \conf{numerics.integrator} \code{euler}, \code{rk2} or
+\code{rk4}, \conf{numerics.uv\_interp} \code{barycentric} or \code{leastsq},
+\conf{numerics.temporal\_reconstruction: linear}, \conf{mode.uv\_vertical: layer}, \conf{numerics.elem\_search: local},
+\conf{time.on\_exhausted: stop}, and a time step of at most one day. Settings that do not fit are refused before any
+output is written, also by \code{kelp info}. The limits of this version are:
+\end{sloppypar}
+\begin{enumerate}[leftmargin=1.5em]
+  \item \emph{No breakup.} Large icebergs also break apart \citep{england2020modeling}. This
+    process is missing, so large icebergs live too long.
+  \item \emph{Icebergs that stand still in reality often drift away in the model.} In 90-day runs from observed positions
+    of Antarctic icebergs \citep{budge2018database}, 2000--2020, icebergs that moved more than \SI{90}{\kilo\metre} went about
+    as far as observed (medians 343 and \SI{305}{\kilo\metre}; median position error \SI{200}{\kilo\metre}). Of
+    1569 starts at which the real iceberg stood still, only \SI{15}{\percent} stayed within \SI{10}{\kilo\metre}
+    in the model. A coarse mesh smooths the banks on which icebergs rest: under the 98 icebergs that stood still the
+    shallowest ground is \SI{336}{\metre} deep in the ETOPO 2022 relief \citep{etopo2022}, the bed of the mesh
+    \SI{557}{\metre} (medians). In other places the minimum depth of the mesh holds an iceberg where the real sea is deep.
+    The thickness is seldom known, and the module knows no fast ice. Check \code{berg\_water\_depth} against a real
+    relief before reading grounding places or melt on the shelf from a run.
+  \item \emph{Only icebergs in a run.} Diffusion and all other physics modules are refused.
+  \item \emph{Forward runs only}, because melt and grounding cannot be undone.
+  \item \emph{A 3-D run needs the vertical velocity,} although icebergs do not use it.
+  \item \emph{The melt at the base of a giant iceberg} depends on \conf{basal\_law} and \conf{slip\_background}. Compare both
+    laws, and say which one and which background speed a result has.
+  \item \emph{Practical salinity in the freezing point.} With the Absolute Salinity of TEOS-10 output
+    \eqref{eq:berg-tf} is about \SI{0.01}{\celsius} off.
+  \item \emph{\code{berg\_dmelt} holds one step.} With \conf{numerics.output\_freq} above 1 the steps between the records
+    are not in it. The three cumulative melt variables hold everything.
+  \item \emph{Intervals between the ocean records} are checked only when the module reads the ocean itself, which it does
+    not with \conf{current: surface} and \conf{decay: false}.
+  \item \emph{The bed is that of the nearest node,} one depth for the whole iceberg, so the places where icebergs run aground depend on the resolution of
+    the mesh, and so does the time they rest (\code{berg\_water\_depth}).
+  \item \emph{The coast is that of the mesh.} Icebergs slide along its edges without friction.
+  \item \emph{An iceberg is a rectangle.} For a real iceberg of known area give the length and
+    \conf{width\_m} as the area divided by the length; the mass is then right.
+\end{enumerate}
+
+\codeanchor{\fn{ROWS} (\srcfile{engine/capabilities.py}); \fn{PAIR\_RULES} (\srcfile{engine/resources.py});
+\fn{Iceberg.for\_run}, \fn{Iceberg.backward\_policy}, \fn{Iceberg.preflight} (\srcfile{modules/iceberg.py}).}
+
+% =====================================================================
+\section{Verification}\label{sec:berg-validation}
+
+The tests use synthetic meshes and fields and known solutions:
+\begin{itemize}[leftmargin=1.5em]\raggedright
+  \item \srcfile{tests/test\_iceberg\_kernels.py}: the wind drift, the ice ramps, the melt rates, the mass budget,
+    capsize and grounding;
+  \item \srcfile{tests/test\_iceberg\_config.py}: every key, the checks before a run, the refusals and the attributes;
+  \item \srcfile{tests/test\_column\_mean.py}, \srcfile{tests/test\_column\_requirements.py},
+    \srcfile{tests/test\_column\_terms.py}, \srcfile{tests/test\_column\_loop.py}: the averages over the draft, alone and
+    in runs, with restarts, shards and several threads;
+  \item \srcfile{tests/test\_coast\_hold.py}, \srcfile{tests/test\_grounded\_status.py}: coasts, ice shelves, and
+    icebergs aground;
+  \item \srcfile{tests/test\_step\_inputs.py}, \srcfile{tests/test\_property\_reset.py},
+    \srcfile{tests/test\_physics\_ast.py}: the inputs of the step, the properties of one step, and the rules for the
+    compiled functions.
+\end{itemize}

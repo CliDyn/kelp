@@ -131,15 +131,16 @@ def expire_aged(
     ``global_step_i - max(release_step, 0) >= max_age_steps`` becomes
     ``EXPIRED`` if it is in the mobile set (``MOBILE_STATUSES``: ``ALIVE``
     or ``SURFACED``), or ``BEACHED`` when ``include_beached`` is True.
-    ``SETTLED`` and ``RETIRED`` particles never expire in this version of
-    KELP; ``OUTSIDE`` and ``NOT_RELEASED`` particles are untouched.  A
-    ``BEACHED`` particle whose ``failure_reason`` is ``LANDFAST`` (set only by
-    a module, which alone can release it) expires also when
-    ``include_beached`` is False.  The reason of an expiring ``SURFACED`` or
-    ``LANDFAST`` particle is cleared to 0 (the reason describes the current
-    status).  Returns the same ``ParticleState`` object when nothing
-    changes, and keeps the ``failure_reason`` array when no expiring
-    particle carries one of those two.
+    ``OUTSIDE`` and ``NOT_RELEASED`` particles are untouched.  A ``BEACHED``
+    particle whose ``failure_reason`` is ``LANDFAST`` and a ``SETTLED`` one
+    whose reason is ``GROUNDED`` (set only by a module, which alone can
+    release them) expire whatever ``include_beached`` is; other ``SETTLED``
+    particles, and ``RETIRED`` ones, never do in this version of KELP.  The
+    reason of an expiring ``SURFACED``, ``LANDFAST`` or ``GROUNDED`` particle
+    is cleared to 0 (the reason describes the current status).  Returns the
+    same ``ParticleState`` object when nothing changes, and keeps the
+    ``failure_reason`` array when no expiring particle carries one of those
+    three.
     """
     if max_age_steps is None:
         return state
@@ -151,15 +152,13 @@ def expire_aged(
     fr = state.failure_reason
     beached = state.status == ParticleStatus.BEACHED
     eligible = in_set(state.status, MOBILE_STATUSES)
-    landfast = None
-    if fr is not None:
-        landfast = beached & (fr == StatusReason.LANDFAST)
-        if not landfast.any():
-            landfast = None
     if include_beached:
         eligible = eligible | beached
-    elif landfast is not None:
-        eligible = eligible | landfast
+    at_rest = None      # landfast or grounded: held by a module until it moves again
+    if fr is not None:
+        at_rest = ((beached & (fr == StatusReason.LANDFAST))
+                   | ((state.status == ParticleStatus.SETTLED) & (fr == StatusReason.GROUNDED)))
+        eligible = eligible | at_rest
     if rs is None:
         to_exp = eligible
     else:
@@ -171,13 +170,10 @@ def expire_aged(
     status[to_exp] = ParticleStatus.EXPIRED
     if fr is not None:
         # the reason describes the current status: an expiring SURFACED
-        # particle drops SURFACE_HIT and an expiring LANDFAST one LANDFAST, as
-        # an expiring ALIVE or BEACHED one carries NONE (the array is kept
-        # when no such particle expires)
-        held = state.status == ParticleStatus.SURFACED
-        if landfast is not None:
-            held = held | landfast
-        clear = to_exp & held
+        # particle drops SURFACE_HIT, an expiring LANDFAST or GROUNDED one its
+        # reason, as an expiring ALIVE or BEACHED one carries NONE (the array
+        # is kept when no such particle expires)
+        clear = to_exp & ((state.status == ParticleStatus.SURFACED) | at_rest)
         if np.any(clear):
             fr = fr.copy()
             fr[clear] = 0

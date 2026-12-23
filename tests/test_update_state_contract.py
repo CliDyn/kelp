@@ -121,7 +121,8 @@ _REFUSALS = {
         dict(fields=(_req("primary", "temp", "passive_step"),)), (ATMOS,),
         "modules.f: field requirement FieldRequirement(stream='primary', var='temp', "
         "role='passive_step', evaluator=None, params=None, north=None, level=None, units=None, "
-        "max_interval_s=None, warn_interval_s=None, source_var=None) reads the run's own output "
+        "max_interval_s=None, warn_interval_s=None, source_var=None, depth_from=None, "
+        "offset_const=None, cadence_key=None) reads the run's own output "
         "and needs source_var (the variable's name in the run's dataset)"),
     "unconfigured_stream": (
         dict(fields=(_CHL,)), (ATMOS,),
@@ -518,7 +519,8 @@ def test_api_surface_new_fields():
     constructions are unchanged.  Mutant: a field inserted before the old ones -> red."""
     names = [f.name for f in dataclasses.fields(FieldRequirement)]
     assert names == ["stream", "var", "role", "evaluator", "params", "north", "level", "units",
-                     "max_interval_s", "warn_interval_s", "source_var"]
+                     "max_interval_s", "warn_interval_s", "source_var", "depth_from", "offset_const",
+                     "cadence_key"]
     names = [f.name for f in dataclasses.fields(KernelSpec)]
     assert names == ["hook", "function", "inputs", "outputs", "needs_geo_pos", "write_when",
                      "statuses", "vel_lock_kind"]
@@ -526,10 +528,10 @@ def test_api_surface_new_fields():
     names = [f.name for f in dataclasses.fields(PropertySpec)]
     assert names == ["name", "dtype", "shape_tail", "initial", "units", "standard_name",
                      "long_name", "to_write", "scope", "flags", "comment", "restart",
-                     "initial_from"]
+                     "initial_from", "reset"]
     assert PropertySpec("p", "float64").restart is True
     names = [f.name for f in dataclasses.fields(RunFacts)][-3:]
-    assert names == ["uv_vertical", "aux_streams", "sigma_mean"]
+    assert names == ["aux_streams", "sigma_mean", "sample_interp"]
     assert RunFacts("numba", "fesom2", "2d", "rk4", "off", None, 1.0).describe() == (
         "backend numba, mesh fesom2, vertical 2d, integrator rk4, diffusion off")
 

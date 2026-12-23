@@ -372,6 +372,23 @@ def test_refused_in_3d(tmp_path, capsys, module):
              f"module '{module}' is not supported", "mesh side, vertical z_level")
 
 
+@pytest.mark.parametrize("three_d", [False, True])
+def test_icebergs_are_refused(tmp_path, capsys, three_d):
+    """An iceberg slides along coasts and reads averages over its draft on the nodes of a mesh:
+    neither exists for velocities on the cell sides.  Red with a capability row that lets it in."""
+    _write(tmp_path, Flow.uniform(0.0, 0.0), three_d=three_d, dt_file=SPAN)
+    more = _wind(tmp_path, 5.0, 0.0)
+    more["modules"] = {"iceberg": {"length_m": 300.0, "width_m": 200.0, "thickness_m": 150.0,
+                                   "atmos_stream": "atmos", "lock": False, "decay": False,
+                                   "temp_var": "temp", "salt_var": "salt"}}
+    if not three_d:
+        more["modules"]["iceberg"].update(current="surface", side_melt="neshyba_josberger1980",
+                                          basal_level="surface", slip_ref="current")
+    seeds = [[0.5, 0.5, 0.0]] if three_d else [[0.5, 0.5]]
+    _refused(_config(tmp_path, "berg", seeds, more, three_d=three_d), capsys,
+             "module 'iceberg", "is not supported", "mesh side")
+
+
 def test_the_scope_of_velocity_terms():
     """The check behind the capability row, and its text for the other meshes."""
     from tests.test_module_registry import _facts

@@ -50,7 +50,13 @@ KNOWN_HOOKS = ("init_particles", "update_state", "velocity_add", "velocity_lock"
 #: the node nearest the post-hook position; "lon_geo",
 #: "lat_geo" as below; "cal_md0", "cal_md"
 #: 100*month + day + seconds_of_day/86400 at the step start and end and "cal_dyear" the calendar
-#: year at the step end minus at the step start, on the calendar of the forcing time axis.
+#: year at the step end minus at the step start, on the calendar of the forcing time axis;
+#: "u_start", "v_start" the velocity at the start of the step, that of the first integrator stage
+#: with its velocity terms and lock (m/s, tracking frame; 0 where the particle has not moved yet;
+#: of a particle a coast stopped or deflected its displacement over the length of the step);
+#: "eta_nn" the sea-surface elevation (m) at the node nearest the post-hook position at the step
+#: end (0 where the output has none); "held" (0/1) the particle was held at the coast in this step,
+#: "slid" (0/1) it slid along the coast.
 #: vertical_velocity and post_step: "lon_geo", "lat_geo" are the geographic position at the end of
 #: the step (the position un-rotated from the frame of mesh.rotation; a kernel that reads them
 #: declares KernelSpec(..., needs_geo_pos=True)).  vertical_velocity: "n_j2000" is the solar time
@@ -86,8 +92,10 @@ KNOWN_HOOKS = ("init_particles", "update_state", "velocity_add", "velocity_lock"
 #: kind only, "stage" k (0-based), "c_stage" the stage's fraction of the step, "lon", "lat", "z"
 #: the stage position (tracking frame) and depth, "lock_conc", "lock_conc_ok" the concentration of
 #: the run's masked_uv requirement at the stage position and time (over the stencil nodes with a
-#: finite value) and its validity (0/1), and "lock_uv_ok" (0/1) the lock velocity exists there (a
-#: valid node of the masked stencil).  Output "alpha" only, a value in [0, 1]: the stage velocity
+#: finite value) and its validity (0/1), "lock_uv_ok" (0/1) the lock velocity exists there (a
+#: valid node of the masked stencil), and "lock_thick", "lock_thick_ok" the ice thickness (m) of
+#: the run's conc_at requirement there and its validity (0/1; only with a conc_at requirement
+#: beside the masked_uv one; the thickness is 0 where not valid).  Output "alpha" only, a value in [0, 1]: the stage velocity
 #: is (1 - alpha) of the ocean velocity with its terms plus alpha of the ice velocity; the core
 #: takes alpha = 0 where lock_uv_ok is 0.
 #: post_resolve (once per step, after the status resolution, before the clock advance): "t" the
@@ -113,7 +121,8 @@ HOOK_INPUTS: Mapping[str, Tuple[str, ...]] = MappingProxyType({
                   "reason", "ice_conc", "ice_conc_ok", "ice_conc0", "ice_conc0_ok", "ice_speed",
                   "ice_all_masked", "ice_outside", "coastal", "depth_nn", "lon_geo", "lat_geo",
                   "cal_md0", "cal_md", "cal_dyear", "ice_end_all_masked", "ice_thick",
-                  "ice_thick_ok", "ice_thick0", "ice_thick0_ok"),
+                  "ice_thick_ok", "ice_thick0", "ice_thick0_ok", "u_start", "v_start", "eta_nn",
+                  "held", "slid"),
     "update_state": ("t", "age", "dt", "time_dir", "g", "z", "lon", "lat", "lon_geo", "lat_geo",
                      "n_j2000", "status", "reason", "layer", "layer_dz", "on_bed", "pid",
                      "release_g", "seed", "real_id", "module_id"),
@@ -121,7 +130,7 @@ HOOK_INPUTS: Mapping[str, Tuple[str, ...]] = MappingProxyType({
                      "lon_geo", "lat_geo", "u_base", "v_base", "status"),
     "velocity_lock": ("t", "g", "dt", "time_dir", "status", "reason", "pid", "release_g",
                       "real_id", "module_id", "stage", "c_stage", "lon", "lat", "z",
-                      "lock_conc", "lock_conc_ok", "lock_uv_ok"),
+                      "lock_conc", "lock_conc_ok", "lock_uv_ok", "lock_thick", "lock_thick_ok"),
     "post_resolve": ("t", "g", "dt", "time_dir", "status_base", "reason_base", "status0",
                      "reason0", "status", "reason", "lon", "lat", "lon_geo", "lat_geo", "pid",
                      "release_g", "seed", "real_id", "module_id", "ice_conc", "ice_conc_ok",
@@ -175,11 +184,36 @@ class FieldRequirement:
         (``field.<var>``), so a kernel does not depend on the dataset's
         spelling.  None on every other stream (the stream's ``variables`` map
         gives the name).
+    depth_from : str or None
+        On ``stream="primary"``: the name of a ``float64`` record property of
+        the module, a depth in metres.  The evaluators ``column_mean`` and
+        ``column_anomaly`` average from the surface down to it, ``column_at``
+        takes the layer that holds it; without an
+        evaluator the scalar is sampled at that depth in place of ``z``.
+    offset_const : str or None
+        On ``stream="primary"``, a ``column_mean`` of a scalar: the name of a
+        constant of the module's ``Preflight.constants`` that is subtracted
+        from the scalar before anything else (e.g. 273.15 for kelvin).
+    cadence_key : str or None
+        The key of the module's configuration that the refusal of a too long
+        record interval names.  None: the module's one key for its forcing
+        interval, where it has one.
+
+    On ``stream="primary"`` four evaluators read the run's own output over a
+    depth or at it; ``north`` marks the run's own velocity (no ``source_var``):
+    ``column_anomaly`` (``active_stage``, velocity: the mean over ``[0,
+    depth_from]`` minus the top layer), ``column_mean`` (``passive_step``,
+    velocity or scalar: the mean; for a scalar with ``params`` ``{c1, c2}`` the
+    mean of ``max(c1 x + c2 x**2, 0)``), ``column_at`` (``passive_step``,
+    velocity: the layer that holds ``depth_from``, the last wet one where that
+    lies below the bed) and ``column_top`` (``passive_step``,
+    velocity: the top layer).
 
     Refused at construction: ``level`` other than None or ``"top"``, a limit
     that is not a positive finite number, ``warn_interval_s >
     max_interval_s``, ``north == var``, a ``north`` or ``units`` that is not a
-    str or None, a ``source_var`` that is not a non-empty str or that stands on
+    str or None, a ``source_var``, ``depth_from``, ``offset_const`` or
+    ``cadence_key`` that is not a non-empty str, one of the first three on
     another stream than ``"primary"``.  The module registry checks the rest against the run (the
     stream must be configured, the roles must exist, a kernel must read the
     field).
@@ -195,6 +229,9 @@ class FieldRequirement:
     max_interval_s: Optional[float] = None
     warn_interval_s: Optional[float] = None
     source_var: Optional[str] = None
+    depth_from: Optional[str] = None
+    offset_const: Optional[str] = None
+    cadence_key: Optional[str] = None
 
     def __post_init__(self) -> None:
         self._check_new_fields()
@@ -259,6 +296,19 @@ class FieldRequirement:
                 raise ValueError("FieldRequirement.source_var: valid only with stream='primary' "
                                  "(an auxiliary stream names its variables in "
                                  "data.aux_streams.<stream>.variables)")
+        for name, what in (("depth_from", "the name of a property of the module"),
+                           ("offset_const", "the name of a constant of the module's preflight"),
+                           ("cadence_key", "a key of the module's configuration")):
+            value = getattr(self, name)
+            if value is None:
+                continue
+            text = f"FieldRequirement.{name}: {value!r}; valid: {what}"
+            if not isinstance(value, str):
+                raise TypeError(text)
+            if not value:
+                raise ValueError(text)
+            if name != "cadence_key" and self.stream != "primary":
+                raise ValueError(f"FieldRequirement.{name}: valid only with stream='primary'")
 
 
 @dataclass(frozen=True)

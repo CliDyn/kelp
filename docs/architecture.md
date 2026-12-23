@@ -6,7 +6,8 @@
 > `velocity_interpolation.md`, `time_integration.md`, `vertical.md`,
 > `diffusion.md`, `beaching.md`, `coordinate_frame.md`, `field_sampling.md`,
 > `io_and_time.md`, `statistics.md`, `buoyancy.md`, `sea_ice.md`,
-> `aux_streams.md`, `surface_drift.md`, `bgc_traits.md`, `oil.md`); config keys
+> `aux_streams.md`, `surface_drift.md`, `bgc_traits.md`, `oil.md`,
+> `biofouling.md`, `regulated_sinking.md`, `iceberg.md`); config keys
 > (see `configuration.md`).
 > **Code:** `src/kelp/tracking.py:run_tracking`,
 > `src/kelp/tracking.py:run_single_realization`,
@@ -200,7 +201,7 @@ at every RK stage with horizontal diffusion unchanged),
 `vertical_velocity` (the vertical column step; `configuration.md` §8,
 `dev/engine.md`), `post_step` (in 2-D and 3-D), and `post_resolve` (Stage 7b,
 booking outcomes after status resolution against the pre-activation baseline).
-Nine built-in physics modules ship: `buoyancy` (`kelp.modules.buoyancy`, id
+Ten built-in physics modules ship: `buoyancy` (`kelp.modules.buoyancy`, id
 `32`: per-particle settling or rise velocity — prescribed at release or
 computed each step from nine published drag laws and seawater density and
 viscosity via `kelp.api.seawater` — with sea-surface and bed outcomes and
@@ -227,9 +228,13 @@ under constant, log-normal drawn, or field mortality with optional Q10
 temperature scaling and retirement below a threshold; `bgc_traits.md`),
 `biofouling` (`kelp.modules.biofouling`, id `39`: algal biofouling of
 microplastic spheres that sink and rise with their film, 3-D z-level forward
-runs; `biofouling.md`), and `regulated_sinking`
+runs; `biofouling.md`), `regulated_sinking`
 (`kelp.modules.regulated_sinking`, id `40`: nutrient-regulated phytoplankton
-sinking, 3-D z-level forward runs; `regulated_sinking.md`).
+sinking, 3-D z-level forward runs; `regulated_sinking.md`), and `iceberg`
+(`kelp.modules.iceberg`, id `41`, version `"1"`: icebergs that drift
+with the current averaged over their draft, the wind and dense sea ice, melt,
+capsize, run aground and float again, and slide along coasts and ice shelves;
+`iceberg.md`).
 Properties are carried, checkpointed (except
 `restart=False` diagnostics and transient flags), and resumed, and runs without
 modules remain byte-identical (except for the FESOM2 rotated-frame vector
@@ -263,6 +268,10 @@ rows are evaluated from top to bottom and the first matching row decides.
 | oil_healpix_2d | numba | healpix | 2d | any | any | oil | yes | oil on the HEALPix dual mesh |
 | oil_healpix_z | numba | healpix | z_level | any | any | oil | yes | oil on the HEALPix dual mesh |
 | oil_other | any | any | any | any | any | oil | no | oil runs on fesom2 or healpix meshes (z-levels in 3-D) in this version |
+| iceberg_fesom2 | numba | fesom2 | any | any | off | iceberg | yes | icebergs on the FESOM2 mesh |
+| iceberg_healpix | numba | healpix | any | any | off | iceberg | yes | icebergs on the HEALPix dual mesh |
+| iceberg_other | any | any | any | any | off | iceberg | no | icebergs run on fesom2 or healpix meshes (z-levels in 3-D) in this version |
+| iceberg_diffusion | any | any | any | any | any | iceberg | no | numerics.diffusion.enabled: true; a random walk stands for unresolved eddies acting on water parcels, not on a berg of hundreds of metres; valid: numerics.diffusion.enabled: false |
 | biofouling_2d | any | any | 2d | any | any | biofouling | no | the module moves particles in the vertical and needs a 3-D run; valid: mode.Fdrift3D true |
 | regulated_sinking_2d | any | any | 2d | any | any | regulated_sinking | no | the module moves particles in the vertical and needs a 3-D run; valid: mode.Fdrift3D true |
 | fesomc_sigma | numba | fesomc | sigma | any | any | any | no | no other module supports sigma coordinates in this version |
@@ -290,21 +299,29 @@ and surface depth `z = z_top` — in resume mode this activation runs right afte
 the forcing-exhaustion check so a step without forcing does not alter the
 state), get the velocity for this moment, keep the pre-step state (`prev_state`)
 and retire the particles whose maximum age is reached (`expire_aged`: ALIVE or
-SURFACED, or BEACHED when resuspension is possible or its reason is `LANDFAST`,
+SURFACED, BEACHED when resuspension is possible or its reason is `LANDFAST`, or
+SETTLED when its reason is `GROUNDED`,
 → EXPIRED; only with `time.max_age_days`, after `prev_state` is kept and before
-the integrator, so an expired particle does not move in that step), run Stage 2
-for passive sampling (auxiliary streams and primary passive scalars) and
-`update_state` kernels (only when a run has `passive_step` fields without an
-evaluator or active `update_state` kernels, see below), run Stage 3's state velocity lock (`LockStep.run`, when a
+the integrator, so an expired particle does not move in that step), reset any
+`PropertySpec(reset=True)` properties back to their initial value
+(`reset_values`, e.g. `berg_dmelt`), run Stage 2
+for passive sampling (auxiliary streams, primary passive scalars, and
+`column_mean`/`column_at`/`column_top` column evaluators) and
+`update_state` kernels (only when a run has passive fields or active
+`update_state` kernels, see below), run Stage 3's state velocity lock (`LockStep.run`, when a
 state-kind `velocity_lock` kernel exists, setting per-particle `alpha` and
 optional `kh_scale` from the step-start `(status, reason)`; a field-kind
 `velocity_lock` kernel runs instead inside `VelocityTerms.stage` at each RK
 stage via `FieldLock` and `stage_field_lock`), move the particles (with
 the `kh_scale` horizontal-diffusion restore after the split/`split_rk` kick and
-before any `A_z` kick), run the vertical column step (only when it runs, see
+before any `A_z` kick), let icebergs that ran into a coast or an ice shelf slide along it or hold them
+(`engine/coast.py:hold_at_coast`, only when `ICEBERG` is declared), run the vertical column step (only when it runs, see
 below), fold them back into the periodic window (when configured), optionally
-apply the beaching rules (coastal criteria skipping `SURFACED / FROZEN_IN`),
-run any `post_step` module kernels (`PostStep.step`), settle all status
+apply the beaching rules (coastal criteria skipping `SURFACED / FROZEN_IN` and
+`SURFACED / ICEBERG`; `on_failure` also skipping `SURFACED / ICEBERG`),
+run any `post_step` module kernels (`PostStep.step`, with optional
+`step_inputs` `u_start`, `v_start`, `eta_nn`, `held`, `slid`), update any module leg
+monitors, settle all status
 proposals via the status resolver (`resolve_state`), run Stage 7b
 `post_resolve` kernels (`ResolveStep.run`, booking resolved switches and
 diagnostics against the pre-activation baseline at geographic positions),
@@ -350,13 +367,17 @@ Details of the time bracketing and lazy blending live in `io_and_time.md`.
 
 **Stage 2: passive sampling and `update_state` kernels.**
 When a run has a `passive_step` auxiliary-stream requirement (`aux_streams.md`),
-a primary passive scalar (a variable of the run's own output,
-`aux_streams.md` §10) or an `update_state` kernel (not frozen backward under `FREEZE_STATE`), Stage 2
-runs right after activation, expiry, and `init_particles`, and before the
-integrator (`kelp.engine.velocity_terms.sample_passive` and
-`kelp.engine.column.UpdateStep`). Primary passive scalars are sampled by
-`kelp.numerics.stream_sampling.sample_primary` from the step's velocity payload
-(the records and time weight of the step-start velocity). Passive stream fields are sampled once at the
+a primary passive scalar (`primary_fields`), a passive column evaluator
+(`column_fields`, `column_mean`, `column_at` or `column_top`), or an `update_state` kernel
+(not frozen backward under `FREEZE_STATE`), Stage 2
+runs right after activation, expiry, `init_particles`, and `reset_values`, and
+before the integrator (`kelp.engine.velocity_terms.sample_passive`,
+`sample_columns`, and `kelp.engine.column.UpdateStep`). Primary passive scalars
+are sampled by `kelp.numerics.stream_sampling.sample_primary` (at each
+particle's `z`, or at the property named by `depth_from`) from the step's
+velocity payload (the records and time weight of the step-start velocity), and
+passive column fields are evaluated by `sample_columns` over each particle's
+`depth_from` property (`numerics/column_mean.py`). Passive stream fields are sampled once at the
 step-start time `t_start` and step-start positions for particles with a live
 position (`ALIVE`, `SURFACED`, `SETTLED`, `BEACHED`), then held for the whole
 step so `update_state`, every sub-step of `vertical_velocity`, `post_step`, and
@@ -585,12 +606,14 @@ directly.
   re-anchor on resume, and `_sample_record_fields`: **mobile**.
 - `_apply_beaching_hook` (`on_failure` remap, containment subset, and
   `evaluate_beaching` criteria): **coastal** (`SETTLED` and `RETIRED` never
-  beach; coastal criteria also skip `SURFACED / FROZEN_IN` via
-  `numerics/beaching.py:coastal_set`, while `on_failure` still remaps stage
+  beach; coastal criteria also skip `SURFACED / FROZEN_IN` and
+  `SURFACED / ICEBERG` via `numerics/beaching.py:coastal_set`, while
+  `on_failure` skips `SURFACED / ICEBERG` and still remaps other stage
   failures; a `SURFACED` particle that beaches clears its reason to `0`, and
   resuspension skips `LANDFAST` and always returns to `ALIVE`).
 - `expire_aged`: **mobile** (`ALIVE`, `SURFACED`), plus `BEACHED` when
-  resuspension is enabled (`SETTLED` and `RETIRED` never expire in this
+  resuspension is enabled or its reason is `LANDFAST`, plus `SETTLED` when its
+  reason is `GROUNDED` (any other `SETTLED` and `RETIRED` never expire in this
   version).
 - `mask_inactive_velocity` (record output): **mobile** for `vel_u`/`vel_v`,
   **column** for `vel_w`.
@@ -620,7 +643,7 @@ particle is in.
 | `sigma` | `(K,)` | vertical interfaces — physical depths for z-level meshes, sigma values for sigma meshes; empty for 2D |
 | `vertical_coord` | `"zlevel"` / `"sigma"` | selects the vertical-geometry backend |
 | `rotation_angles` | `(α,β,γ)` or `None` | the Euler frame the coordinates live in; `None` = geographic |
-| `metadata` | `dict` | reader and run facts: e.g. the u/v data prefix `uv_data_last` (int `(N,)`; HEALPix, and FESOM 1.4's last wet level per column), the FESOM2 element bottoms `uv_data_last_elem` (int `(E,)`, each element's last wet layer) and `elem_bed` (float `(E,)`) from the mesh diagnostic's `nlevels` / `zbar_e_bottom` (with `elem_ulevels` when it has `ulevels`), the last wet layer of FESOM2's nodes and elements, `node_last_layer` (int `(N,)`, from `nlevels_nod2D`) and `elem_last_layer` (int `(E,)`, from `nlevels`), below which a missing velocity is zero (`io_and_time.md` §2), and `scalars_filled_down` (HEALPix, FESOM 1.4), which the module scalars read near the bed (`field_sampling.md` §2), the uncut level table `sigma_full`; shared by shallow copies of the mesh |
+| `metadata` | `dict` | reader and run facts: e.g. the u/v data prefix `uv_data_last` (int `(N,)`; HEALPix, and FESOM 1.4's last wet level per column), the FESOM2 element bottoms `uv_data_last_elem` (int `(E,)`, each element's last wet layer) and `elem_bed` (float `(E,)`) from the mesh diagnostic's `nlevels` / `zbar_e_bottom` (with `elem_ulevels` when it has `ulevels`), the last wet layer of FESOM2's nodes and elements, `node_last_layer` (int `(N,)`, from `nlevels_nod2D`) and `elem_last_layer` (int `(E,)`, from `nlevels`), below which a missing velocity is zero (`io_and_time.md` §2), and `scalars_filled_down` (HEALPix, FESOM 1.4), which the module scalars read near the bed (`field_sampling.md` §2), `mesh_cut` (regional-extract / crop tag set by the FESOM2 and HEALPix readers), `bed_stepped` (`True` on HEALPix when the bed comes from the deepest finite level), `node_first_layer` / `elem_ulevels` (ice-shelf cavity layers), and the uncut level table `sigma_full`; shared by shallow copies of the mesh |
 
 The spatial search index (grid hash with its `(N, 3)` node coordinate table
 `_node_xyz`, plus a lazily built KD-tree) is attached to the mesh by
@@ -689,7 +712,7 @@ is what lets the beaching hook compare against the pre-step status cheaply).
 | `status` | `(P,)` int32 | `ParticleStatus`: ALIVE (1) / BEACHED (2) / OUTSIDE (3) / NOT_RELEASED (4, delayed release — frozen until its step, written as a gap) / EXPIRED (5, only with `time.max_age_days` — maximum age reached, irreversible; its final position is written once, then a gap) / SURFACED (6), SETTLED (7) and RETIRED (8) (declared only in a run whose modules state a boundary outcome or status proposal producing them; emitted by the absorbing boundary outcomes of the vertical column step and by `post_step` status proposals; output flag tables list them only when declared) |
 | `nearest_node` | `(P,)` int | cached nearest mesh node (-1 = unknown) |
 | `u`, `v`, `w` | `(P,)` or `None` | last interpolated velocity at the particle (flows to output as `vel_*`, NaN where the particle did not move with that component through the step: mobile set for `u`/`v`, column set for `w`; no `w` in 2-D) |
-| `failure_reason` | `(P,)` int8 or `None` | per-particle `StatusReason` (also named `FailureReason`) code explaining why a particle changed status or died (0–4 always declared; 5–11 proposable by physics modules and declared when a module proposes or initializes them, e.g. `ICE_ABSENT` = 5, `LANDFAST` = 9, and `FROZEN_IN` = 11 for `modules.sea_ice`; allocated under `mode.track_failure_reason` or when the run's modules need reasons; populated by all integrator paths — fused kernels included since 2026-08; output variable keeps its name `failure_reason` and lists the run's declared codes in `flag_values`/`flag_meanings`) |
+| `failure_reason` | `(P,)` int8 or `None` | per-particle `StatusReason` (also named `FailureReason`) code explaining why a particle changed status or died (0–4 always declared; 5–12 proposable by physics modules and declared when a module proposes or initializes them, e.g. `ICE_ABSENT` = 5, `LANDFAST` = 9, and `FROZEN_IN` = 11 for `modules.sea_ice`, and `MELTED` = 6, `GROUNDED` = 10, and `ICEBERG` = 12 for `modules.iceberg`; allocated under `mode.track_failure_reason` or when the run's modules need reasons; populated by all integrator paths — fused kernels included since 2026-08; output variable keeps its name `failure_reason` and lists the run's declared codes in `flag_values`/`flag_meanings`) |
 | `elem` | `(P,)` int32 or `None` | carried containing element (`elem_search: walk`); `None` otherwise |
 | `release_step` | `(P,)` int32 or `None` | delayed-release activation step; `None` without a delayed release |
 | `release_lon`, `release_lat`, `release_z` | `(P,)` float64 or `None` | release position in the mesh frame, set when the run starts at global step 0, checkpointed; written (geographic) as the output's `release_*` variables. `None` only for a state resumed from a restart older than output format 2 |
@@ -754,6 +777,15 @@ names the boundaries; the depth lives there.
   evaporation, integer-quanta mass budgets, breaking-wave entrainment and rise
   laws, oil records and emulsification, wind drag, Stokes drift, and sea-ice
   velocity ramp.
+- **`biofouling.md`** — algal biofouling of microplastic spheres
+  (`modules.biofouling`): biofilm growth, size and density evolution, and
+  seawater settling laws in 3-D z-level runs.
+- **`regulated_sinking.md`** — nutrient-regulated phytoplankton sinking
+  (`modules.regulated_sinking`): relaxation and logistic sinking-index laws
+  driven by 3-D dissolved inorganic nitrogen.
+- **`iceberg.md`** — icebergs (`modules.iceberg`): drift with the current over the
+  draft, the wind and the sea ice, melt, capsize, grounding, coasts and ice
+  shelves, sizes in the seed file, and maps of the meltwater.
 - **`interpolation.md`** *(exists)* — formula-level reference for every
   interpolation method, keyed by config option.
 - **`configuration.md`** *(exists)* — the full YAML configuration reference:

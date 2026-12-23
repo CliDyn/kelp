@@ -475,12 +475,16 @@ def test_temperature_units_refused(units, has, tmp_path):
 # the fields of a run
 # ---------------------------------------------------------------------------
 
-@pytest.mark.parametrize("name,role", [("DiaC", "algae"), ("temp", "temp"), ("NPPd3D", "npp")])
-def test_missing_variable(name, role, tmp_path):
+@pytest.mark.parametrize("name,role,key", [
+    ("DiaC", "algae", "algae_vars"), ("temp", "temp", "temp_var"), ("NPPd3D", "npp", "npp_vars")])
+def test_missing_variable(name, role, key, tmp_path):
     cfg = column_run(tmp_path, "biofouling", BF, drop=(name,))
-    assert run_refusal(cfg) == (
-        f"modules.biofouling: the variable '{name}' is not in the run's dataset (needed once per "
-        f"step for {role}); valid: a variable of data.ncinput or data.ncinput_scalars")
+    text = run_refusal(cfg)
+    assert text.startswith(
+        f"modules.biofouling: {key}: the variable '{name}' is not in the run's dataset "
+        f"(needed once per step for {role}); valid: a variable of data.ncinput or "
+        "data.ncinput_scalars (there: ")
+    assert name not in text.split("(there: ")[1]
 
 
 NO_DEPTH = ("modules.biofouling: {} has no vertical dimension; the module samples it at the "

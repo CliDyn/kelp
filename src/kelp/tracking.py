@@ -39,9 +39,10 @@ from .core.io import LazyLerpField, VelocityField
 from .core.mesh import Mesh, find_containing_elements, find_nearest_nodes
 from .core.particles import (COASTAL_STATUSES, IMMOBILE_STATUSES, MOBILE_STATUSES,
                              MODULE_STATUSES, FailureReason, ParticleState, ParticleStatus,
+                             StatusReason,
                              count_by_status, describe_statuses, in_set, make_state)
 from .core.properties import (INT64_EXACT, NC_FILL, WET_STREAK, Extras, PropertySpec, build_extras,
-                              check_property_specs, trajectory_properties,
+                              check_property_specs, reset_values, trajectory_properties,
                               written_properties)
 from .core.release import (activate_released, expire_aged, expired_hidden,
                            mask_dormant_for_record, mask_inactive_velocity)
@@ -243,7 +244,7 @@ _IGNORE_PROPOSALS = np.array(sorted(IGNORE_PROPOSALS), dtype=np.int32)
 
 
 def _apply_beaching_hook(state, prev_status, mesh, vel, run_cfg, wet_streak,
-                         real_id, step_i, dt):
+                         real_id, step_i, dt, prev_reason=None):
     """Apply the beaching criteria + resuspension to a post-step state.
 
     Per-run constants ride ``run_cfg`` (a ``BeachRunConfig``, built once in
@@ -259,13 +260,16 @@ def _apply_beaching_hook(state, prev_status, mesh, vel, run_cfg, wet_streak,
          (``H_raw < zone_depth`` OR the anchor's containing element
          touches the edge of the mesh with an edge or a corner,
          ``run_cfg.elem_touches``).  A failed step that began further
-         inside stays OUTSIDE.
+         inside stays OUTSIDE.  So does a particle that was an iceberg
+         (SURFACED with the reason ICEBERG) before the step, by
+         ``prev_reason``, the reasons at the step start (None: every
+         particle is treated alike).
       2. ``evaluate_beaching`` on the (possibly remapped) state: depth /
          coastal_element / stochastic criteria for the coastal set
          (``numerics.beaching.coastal_set``: ALIVE and SURFACED, but not a
-         SURFACED particle with the reason FROZEN_IN; SETTLED and RETIRED
-         never beach) + resuspension; the kernel returns boolean decisions
-         which are applied here.  A SURFACED particle that beaches loses
+         SURFACED particle with the reason FROZEN_IN or ICEBERG; SETTLED and
+         RETIRED never beach) + resuspension; the kernel returns boolean
+         decisions which are applied here.  A SURFACED particle that beaches loses
          its reason (0): a stranding is not a surface arrival; an ALIVE one
          keeps its reason.  A resuspended particle comes back ALIVE (never
          SURFACED), with the reason 0.
@@ -305,6 +309,9 @@ def _apply_beaching_hook(state, prev_status, mesh, vel, run_cfg, wet_streak,
     # on_failure remap consumes these even though they are OUTSIDE.
     newly_failed_mask = (state.status == ParticleStatus.OUTSIDE) & in_set(
         prev_status, COASTAL_STATUSES)
+    if prev_reason is not None:
+        newly_failed_mask &= ~((prev_status == ParticleStatus.SURFACED)
+                               & (prev_reason == StatusReason.ICEBERG))
 
     # Defensive anchor refresh: a particle that fails on its FIRST step (or
     # on the unfused 3D-RK / sigma and diffusion combined/split-kick failure
@@ -1411,13 +1418,15 @@ def _module_arrays(module, state) -> Dict[str, np.ndarray]:
 
 
 def _velocity_terms_setup(add_drivers, stream_caches, integrator: str,
-                          n_particles: int) -> Dict[str, Any]:
+                          n_particles: int, columns=()) -> Dict[str, Any]:
     """What the velocity terms of every step share: the ``velocity_add`` drivers and
     their constants (``engine.column.make_add_drivers``), the stage fractions of the
     integrator, the properties the drivers read, whether a driver reads the geographic
     position, and the ``active_stage`` fields of each stream cache (its name, plan,
-    fields ``(module_id, role, north)`` and placed times), and the book of the particles
-    the terms stop (``engine.velocity_terms.StreamStops``)."""
+    fields ``(module_id, role, north)`` and placed times), the book of the particles
+    the terms stop (``engine.velocity_terms.StreamStops``), and the means of the run's own
+    velocity over a depth (``columns``: the ``active_stage`` ``ColumnField`` entries; the
+    properties that give their depths join those the drivers read)."""
     from .engine.streams import STAGE_C
     from .engine.velocity_terms import StreamStops
     names = []
@@ -1429,6 +1438,7 @@ def _velocity_terms_setup(add_drivers, stream_caches, integrator: str,
         for kernel in drv.kernels:
             if {"lon_geo", "lat_geo"} & set(kernel.spec.inputs):
                 geo = True
+    names.extend(dict.fromkeys(f.depth_from for f in columns if f.depth_from not in names))
     active = []
     for cache in stream_caches:
         fields = tuple((int(f.module_id), f.role, f.north) for f in cache.plan.fields
@@ -1439,7 +1449,9 @@ def _velocity_terms_setup(add_drivers, stream_caches, integrator: str,
     return {"adds": tuple(d for d, _c in add_drivers),
             "constants": tuple(c for _d, c in add_drivers),
             "c": STAGE_C.get(integrator, (0.0,)), "properties": tuple(names),
-            "needs_geo_pos": geo, "active": tuple(active), "stops": StreamStops(n_particles)}
+            "needs_geo_pos": geo, "active": tuple(active), "stops": StreamStops(n_particles),
+            "columns": tuple((int(f.module_id), f.role, f.north, f.depth_from)
+                             for f in columns)}
 
 
 def _stream_stop_lines(stops, plans, status) -> List[str]:
@@ -1466,14 +1478,15 @@ def _stream_stop_lines(stops, plans, status) -> List[str]:
 
 
 def _step_velocity_terms(setup, state, *, t_start: float, g: int, dt: float, records,
-                         samples, mesh, sample_interp: str, on_family, lock=None):
+                         samples, mesh, sample_interp: str, on_family, lock=None, columns=None):
     """The ``VelocityTerms`` of one step (``engine.velocity_terms``): the active sources
     over the step's stream records (``records``: ``{stream: {index: record}}``), the held
     Stage-2 samples, the properties of ``state`` (after Stage 2) as float64, the stage
     clock from ``t_start``, the step-start age ``(g - max(release step, 0))·dt`` of every
     particle, its real status (``SURFACED`` included), ``on_family``, told the
-    family the step function takes, and the step's velocity lock ``lock``
-    (``numerics.ice_drift.LockTerms`` or None)."""
+    family the step function takes, the step's velocity lock ``lock``
+    (``numerics.ice_drift.LockTerms`` or None), and the run's own velocity for the means
+    over a depth (``columns``: ``engine.velocity_terms.ColumnSource`` or None)."""
     from .engine.column import _release_g
     from .engine.streams import stream_band
     from .engine.velocity_terms import ActiveSource, VelocityTerms
@@ -1491,7 +1504,7 @@ def _step_velocity_terms(setup, state, *, t_start: float, g: int, dt: float, rec
                          status=np.asarray(state.status).astype(np.float64),
                          needs_geo_pos=setup["needs_geo_pos"],
                          angles=getattr(mesh, "rotation_angles", None), on_family=on_family,
-                         lock=lock, stops=setup["stops"])
+                         lock=lock, stops=setup["stops"], columns=columns)
 
 
 class _FamilyLog:
@@ -3537,6 +3550,24 @@ def _run_single_realization(
                              if name in _passive_streams)
     # the scalars of the run's own output sampled at Stage 2
     primary_fields = tuple(getattr(modules, "primary_fields", ()))
+    # ... those read at the depth a property gives, and the averages over such a depth: at
+    # Stage 2 and, in the velocity terms, at every stage (the tables of the columns are built
+    # at their first use)
+    primary_depths = tuple(dict.fromkeys(
+        f.depth_from for f in primary_fields if f.depth_from is not None))
+    column_fields = tuple(f for f in getattr(modules, "column_fields", ())
+                          if f.kind == "passive_step")
+    active_columns = tuple(f for f in getattr(modules, "column_fields", ())
+                           if f.kind == "active_stage")
+    column_tables: Dict[Tuple[str, int], Any] = {}
+    # the properties that start anew at every step
+    reset_specs = tuple(p for p in properties if p.reset)
+    # icebergs are held at a coast and at the front of an ice shelf (engine.coast)
+    hold = modules is not None and int(StatusReason.ICEBERG) in modules.declared.reasons
+    shelf = None
+    if hold:
+        from .engine.coast import hold_at_coast, shelf_elements
+        shelf = shelf_elements(mesh)
     restart_free = frozenset(
         prop for _m, prop in (getattr(modules, "restart_free", ()) if modules is not None
                               else ()))
@@ -3578,7 +3609,7 @@ def _run_single_realization(
                              "masked_uv field requirement on an auxiliary stream")
     if add_drivers or lock_step is not None or field_lock is not None:
         terms_setup = _velocity_terms_setup(add_drivers, stream_caches, numerics.integrator,
-                                            init_state.n_particles)
+                                            init_state.n_particles, active_columns)
     # velocities on cell sides with physics modules: a particle that starts on land ends
     # before the modules run, one carried there before the column step, which knows no bed
     # there (_end_on_land); how many were pushed and how many started on land in this call
@@ -3858,10 +3889,11 @@ def _run_single_realization(
         from .statistics.base import Bracket as _StatBracket
         from .statistics.base import StepFields as _StatStepFields
 
-        def _stat_get(i):
-            # the run's own reads (prefetch, shared cache); never an eviction
-            return vel_cache.get(i, reader, ds, mesh, mode, diffusion=diff_cfg,
-                                 sample_vars=sample_vars)
+    def _stat_get(i):
+        # one record for the statistics and for the elevation at the step end: the run's
+        # own reads (prefetch, shared cache); never an eviction
+        return vel_cache.get(i, reader, ds, mesh, mode, diffusion=diff_cfg,
+                             sample_vars=sample_vars)
 
     if vel_cache._background and on_exhausted != "cycle":
         # Bound speculative reads by the projected end of this call. The
@@ -4206,15 +4238,19 @@ def _run_single_realization(
         # ... and its reason, read by the post_step and post_resolve kernels (a
         # reference, as the status: every later stage returns a new reason array)
         if (post_step is not None or resolve_step is not None or lock_step is not None
-                or field_lock is not None):
+                or field_lock is not None or hold):
             reason_after_activation = state.failure_reason
+        if reset_specs:
+            # after the forcing check, the release and the expiry: a run that stops early
+            # keeps the values of its last step
+            state = state.with_extras(**reset_values(reset_specs, state.n_particles))
         # Stage 2: the passive samples of the step start (of the auxiliary
         # streams and of the run's own scalars; held over the step,
         # read by update_state, every column sub-step and post_step), then the
         # update_state kernels in module order; nothing runs without them
         step_samples = None
         update_stored = None
-        if stage2_plans or primary_fields:
+        if stage2_plans or primary_fields or column_fields:
             from .engine.velocity_terms import passive_mask
             step_samples = {}
         if stage2_plans:
@@ -4235,7 +4271,14 @@ def _run_single_realization(
             from .numerics.stream_sampling import sample_primary
             step_samples.update(sample_primary(
                 primary_fields, vel, mesh, state, sample_interp=sample_interp,
-                Dmin=numerics.Dmin, three_d=bool(mode.Fdrift3D)))
+                Dmin=numerics.Dmin, three_d=bool(mode.Fdrift3D),
+                **({"depths": {name: state.extras[name] for name in primary_depths}}
+                   if primary_depths else {})))
+        if column_fields:
+            from .engine.velocity_terms import sample_columns
+            step_samples.update(sample_columns(
+                column_fields, vel, mesh, state, tables=column_tables,
+                constants=module_plan.constants, sample_interp=sample_interp))
         if step_samples is not None:
             _sampled_rows = passive_mask(state.status)
             for _key, (_f, _ok) in step_samples.items():
@@ -4282,6 +4325,7 @@ def _run_single_realization(
         # column step or the coast rule, and dropped after them: a dormant run
         # holds no extra reference to it)
         state_pre = state if column_step is not None or coast_rule else None
+        state_before = state if hold else None      # what an iceberg at a coast goes back to
         _sig_kw = {}
         if sigma_eta_start is not None:
             _sig_kw["sigma_eta_start"] = sigma_eta_start
@@ -4330,6 +4374,15 @@ def _run_single_realization(
                     state, status_after_activation, reason_after_activation, mesh=mesh,
                     records=_lrecs, t_start=_step_start(), c=terms_setup["c"],
                     g=global_step_i, real_id=realization_id, particle_offset=particle_offset))
+        columns = None
+        if active_columns:
+            # the run's own velocity for the means over a depth at every stage
+            from .engine.velocity_terms import ColumnSource, column_payload, column_table_of
+            _arrays, _alpha0, _dtn = column_payload(vel, vel_next, dt_to_next)
+            columns = ColumnSource(
+                mesh=mesh, layout=vel.uv_layout,
+                table=column_table_of(column_tables, mesh, vel.uv_layout, _arrays[0].shape[0]),
+                arrays=_arrays, alpha0=_alpha0, dt_to_next=_dtn, fields=terms_setup["columns"])
         if terms_setup is not None:
             # the velocity terms of this step: the stage clock of the step start and
             # step_len, the step's stream records, the held Stage-2 samples, the
@@ -4338,7 +4391,7 @@ def _run_single_realization(
                 terms_setup, state, t_start=_step_start(), g=global_step_i, dt=dt,
                 records=stream_step_records, samples=step_samples, mesh=mesh,
                 sample_interp=sample_interp,
-                on_family=family_log.at(global_step_i), lock=lock_terms)
+                on_family=family_log.at(global_step_i), lock=lock_terms, columns=columns)
         _step_call = _step_mobile if wrap_mobile else _step_direct
         state = _step_call(
             step_fn, state, vel, mesh, step_len, time_dir, layer=0, **_sig_kw,
@@ -4356,6 +4409,15 @@ def _run_single_realization(
         )
         if rk45_diag:
             vel_base = (rk45_diag["lon_end"], rk45_diag["lat_end"])
+        held = slid = None
+        if hold:
+            # an iceberg that ran into a coast or an ice shelf slides along it, or stays where
+            # the step began
+            from .engine.column import _release_g
+            state, held, slid = hold_at_coast(
+                state_before, state, status_after_activation, reason_after_activation, mesh,
+                shelf=shelf, first=_release_g(state) == global_step_i, seconds=step_len)
+            state_before = None
         if coast_rule:      # the drift and the diffusion kick are both in the end point
             state, _n = _end_on_land(state_pre, state, mesh)
             on_land[0] += _n
@@ -4395,6 +4457,7 @@ def _run_single_realization(
             state, wet_streak = _apply_beaching_hook(
                 state, prev_status, mesh, vel, beach_run_cfg,
                 state.extras["wet_streak"], realization_id, global_step_i, dt,
+                **({"prev_reason": reason_after_activation} if hold else {}),
             )
             state = state.with_extras(wet_streak=wet_streak)
         ice_in = None
@@ -4446,20 +4509,50 @@ def _run_single_realization(
                     state, mesh, _recs, _step_start() + direction * step_len, time_dir,
                     ~np.isin(state.status, _IGNORE_PROPOSALS),
                     all_masked=None if lock_terms is None else lock_terms.all_masked)
-        for _module, _monitor in leg_monitors:
-            _monitor.update({**_module_arrays(_module, state), "status0": status_after_activation,
-                             **(ice_in or {})})
         if post_step is not None:
+            # the inputs of the step itself, only those a kernel reads
+            _names = post_step.step_names
+            step_inputs = {}
+            for _name, _value in (("u_start", state.u), ("v_start", state.v), ("held", held),
+                                  ("slid", slid)):
+                if _name in _names:
+                    step_inputs[_name] = (np.zeros(state.n_particles) if _value is None
+                                          else _value)
+            if "eta_nn" in _names:
+                # the elevation at the step end: the bracket of the clock after the step (none
+                # at the end of the records: the step's own); discrete mode the next record,
+                # else the step's
+                if use_tinterp:
+                    _end = _resolve_time_bracket(
+                        (sim_time_end if sim_time_end is not None
+                         else sim_time + dt * direction),
+                        file_times, n_time_total, on_exhausted, direction=direction, cycle=cyc,
+                        snap=_snap)
+                    _pair = _snapshot_pair(bracket if _end is None else _end, _stat_get)
+                else:
+                    _nxt = file_idx + direction
+                    if on_exhausted == "cycle":
+                        _nxt %= n_time_total
+                    _rec = _stat_get(_nxt) if 0 <= _nxt < n_time_total else vel
+                    _pair = (_rec, _rec, 0.0)
+                step_inputs["eta_nn"] = _eta_at_nodes(
+                    _pair, state.nearest_node, ~np.isin(state.status, _IGNORE_PROPOSALS))
             post_proposals, post_writes = post_step.step(
                 state, status_after_activation, reason_after_activation, vel=vel,
                 vel_next=vel_next, dt_to_next=dt_to_next, recon=recon, step_len=step_len,
                 sigma_eta_start=sigma_eta_start, sigma_eta_end=sigma_eta_end,
                 t_n=_step_start(), g=global_step_i, time_dir=direction,
                 real_id=realization_id, particle_offset=particle_offset, ice=ice_in,
-                **({"samples": step_samples} if step_samples is not None else {}))
+                **({"samples": step_samples} if step_samples is not None else {}),
+                **({"step_inputs": step_inputs} if step_inputs else {}))
             module_proposals = module_proposals + post_proposals
             if post_writes:
                 state = state.with_extras(**post_writes)
+        # the observers of the leg: the properties with what this step wrote, the statuses
+        # before the resolver
+        for _module, _monitor in leg_monitors:
+            _monitor.update({**_module_arrays(_module, state), "status0": status_after_activation,
+                             **(ice_in or {})})
         # Every status change after the start of the step is settled here;
         # the beaching outcome is the base, and the column step's outcomes
         # and the post_step kernels' are the proposals (none without them:
@@ -5415,8 +5508,8 @@ def _eta_at_time(t, file_times, n_time_total, on_exhausted, direction,
     return _blend(ea, eb, alpha)
 
 
-def _statistics_bracket(bracket, get):
-    """The forcing of the in-run statistics at the instant of ``bracket``.
+def _snapshot_pair(bracket, get):
+    """``(snap_a, snap_b, alpha)`` at the instant of ``bracket``.
 
     ``bracket`` is a tuple of :func:`_resolve_time_bracket`; ``get(i)``
     returns the run's raw snapshot of record ``i`` (the velocity cache).
@@ -5424,25 +5517,42 @@ def _statistics_bracket(bracket, get):
     tested before anything is read, so only the snapshots the instant uses
     are loaded (the rule of :func:`_eta_at_time`): on a record (``alpha``
     within 1e-12 of 0 or 1, or a degenerate bracket) that record alone, as
-    ``Bracket(s, s, 0.0)``; else both, with ``alpha``.  The instant at the
+    ``(s, s, 0.0)``; else both, with ``alpha``.  The instant at the
     end of a run's last step on a record therefore never reads the record
     beyond it.
-
-    Returns
-    -------
-    kelp.statistics.base.Bracket
     """
-    from .statistics.base import Bracket
     idx_a, idx_b, ta, tb, tw = bracket
     interval = tb - ta
     alpha = (tw - ta) / interval if interval > 0 else 0.0
     if idx_a == idx_b or abs(alpha) < 1e-12:
         snap = get(idx_a)
-        return Bracket(snap, snap, 0.0)
+        return snap, snap, 0.0
     if abs(alpha - 1.0) < 1e-12:
         snap = get(idx_b)
-        return Bracket(snap, snap, 0.0)
-    return Bracket(get(idx_a), get(idx_b), float(alpha))
+        return snap, snap, 0.0
+    return get(idx_a), get(idx_b), float(alpha)
+
+
+def _statistics_bracket(bracket, get):
+    """The forcing of the in-run statistics at the instant of ``bracket``:
+    :func:`_snapshot_pair` as a ``kelp.statistics.base.Bracket``."""
+    from .statistics.base import Bracket
+    return Bracket(*_snapshot_pair(bracket, get))
+
+
+def _eta_at_nodes(pair, nodes, mask) -> np.ndarray:
+    """The surface elevation (m) at the nodes ``nodes`` of the particles of ``mask`` at the
+    instant of ``pair`` (:func:`_snapshot_pair`): ``(1 - alpha) eta_a[n] + alpha eta_b[n]``,
+    float64; 0 for the others and where ``nodes`` is -1.  No whole field is blended."""
+    snap_a, snap_b, alpha = pair
+    nodes = np.asarray(nodes)
+    out = np.zeros(nodes.shape[0], dtype=np.float64)
+    on = np.flatnonzero(mask & (nodes >= 0))
+    n = nodes[on]
+    a = np.asarray(snap_a.eta)[n].astype(np.float64)
+    out[on] = a if snap_b is snap_a else (
+        (1.0 - alpha) * a + alpha * np.asarray(snap_b.eta)[n].astype(np.float64))
+    return out
 
 
 def _build_vel_payload(

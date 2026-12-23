@@ -9,6 +9,65 @@ the tracker was developed privately from 2026-06.
 
 ### Added
 
+- **Icebergs (`modules.iceberg`).** The particles of a run can now be icebergs of
+  any size, from small bergs to giant ones. The module runs forward in time on
+  FESOM2 and HEALPix output, in 3-D or with surface fields only (`docs/iceberg.md`,
+  `examples/config_iceberg.yaml`).
+  - An iceberg drifts with the current averaged over its draft and with the wind
+    (Wagner et al., 2017a). In dense, strong sea ice it moves with the ice (Lichey
+    and Hellmer, 2001; Rackow et al., 2017). `lock_max_length_m` sets a length above
+    which the ice does not carry an iceberg (`docs/iceberg.md` §2.3, §3.1).
+  - It melts at its base and at its sides, and waves erode it. The formulas are
+    those of Weeks and Campbell (1973), Neshyba and Josberger (1980; averaged over the
+    draft as Merino et al., 2016) and Martin and Adcroft (2010), as in most iceberg
+    models; the values of the keys carry these names. Forms of Rackow et al. (2017) and England et al. (2020) can be
+    chosen instead.
+  - It capsizes when it is too narrow for its thickness (Wagner et al., 2017b). It
+    rests while its keel is on the bed, and floats again when it has become thin
+    enough. The output has the depth of the water that this test uses
+    (`berg_water_depth`).
+  - A coast or the front of an ice shelf stops only the motion against it: the
+    iceberg slides along the edge of the mesh. Where nothing is left of the motion,
+    it stays until wind and current carry it away. The output counts both kinds of
+    steps, and those in the grip of the sea ice.
+  - The melt at the base takes the speed of the water that passes the keel
+    (`slip_ref: keel`); `slip_ref: current` takes the current that moves the iceberg.
+    It follows the law of Weeks and Campbell (1973) or, with `basal_law: three_equation`,
+    the balances of heat and salt at the base (Jenkins et al., 2010).
+    `slip_background` adds the speed of tides and eddies that the ocean output lacks.
+  - The strength of the melt is set in the configuration too: a factor for the base,
+    the sides and the waves, and the transfer of heat and salt and the temperature of
+    the ice in the three equations (`docs/iceberg.md` §3.1).
+  - The sizes can be one number for all icebergs or stand in the seed file, from
+    column 7 on. The output has the size, the mass and the mass lost by each
+    process. Released mass, present mass and melted mass always add up exactly.
+  - The in-run statistics can sum the remaining ice by status, or make a map of the
+    meltwater.
+- **Maximum age and statistics of icebergs.** `time.max_age_days` also ends an
+  iceberg that is aground (`settled` with the reason `grounded`); other settled
+  particles are not affected. In a run with icebergs the `failures` item also counts
+  the changes from `settled` to `surfaced`, `retired` and `expired`.
+- **For authors of modules:**
+  - `FieldRequirement` can ask for the run's own output over a depth. `column_mean`
+    is the mean from the surface down to a depth, `column_anomaly` the mean of the
+    current minus its top layer, `column_at` the current of the layer that holds the
+    depth, and `column_top` the current of the top layer.
+    `depth_from` names the property that holds the depth, `offset_const` a constant
+    to subtract first, and `cadence_key` the setting that a refusal of a too long
+    record interval names.
+  - `PropertySpec(reset=True)` sets a property back at the start of every step, for
+    an amount that belongs to one step. A weighted statistics item with
+    `every_steps` above 1 is refused for such a weight.
+  - New inputs of `post_step` kernels: `u_start`, `v_start`, `eta_nn`, `held`,
+    `slid`. New inputs of `velocity_lock` kernels of kind `field`: `lock_thick`, `lock_thick_ok`.
+  - `PreflightContext` tells more about the run: `mesh_cut`, `mesh_share()`,
+    `bed_stepped`, `z_levels_full`, `beaching_enabled`.
+  - The observer of a job (`leg_monitor`) now runs after the `post_step` kernels, so
+    it sees the properties that the step has written.
+  - New reason code `ICEBERG` (12). A particle with it slides along coasts and
+    ice shelves or is held there (`kelp.engine.coast`), and never beaches.
+  - The refusal of a variable that the run's output does not have names the key of
+    the module's section and lists the variables that are there.
 - **MITgcm reader (`mesh.type: mitgcm`)** (`docs/mitgcm.md`,
   `examples/config_mitgcm.yaml`). Reads single-face longitude-latitude or
   curvilinear MITgcm output on its Arakawa C-grid (`numerics.uv_interp: side`

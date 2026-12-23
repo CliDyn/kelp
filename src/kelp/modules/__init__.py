@@ -25,4 +25,6 @@ own package, NumPy and the standard library.
   heavier and sink, and rise again when the film decays.
 - :mod:`kelp.modules.regulated_sinking` -- cells whose sinking velocity follows the
   dissolved inorganic nitrogen around them.
+- :mod:`kelp.modules.iceberg` -- icebergs that drift with the current over their
+  draft, the wind and dense sea ice, melt, capsize, run aground and float again.
 """

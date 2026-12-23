@@ -111,7 +111,9 @@ well below the remap-vs-native error.
 
 `@register("healpix")`. The mesh is derived FROM the data store
 (`mesh.meshpath` points at the store carrying u/v): nside/ordering from the
-`crs` attrs (`mesh.healpix_zoom` fallback), wet mask = finite u∧v at t=0
+`crs` attrs (any variable with `grid_mapping_name = "healpix"` and
+`healpix_nside`; the pixel order in `healpix_order`, `"nest"` or `"ring"`, taken
+as `nest` when absent; `mesh.healpix_zoom` fallback), wet mask = finite u∧v at t=0
 **on the tracked level** (`run_tracking` threads `mode_cfg` into
 `load_mesh` — signature-inspected, other readers keep the plain call — so
 `mode.var_u`/`var_v` overrides and the `mode.sigma_layer` pick shape the

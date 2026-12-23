@@ -341,7 +341,7 @@ Only integration tests against flows with known analytic solutions (such as soli
   - in 3-D (`mode.Fdrift3D: true`), `buoyancy` (prescribed speeds and settling laws), `dvm`, `biofouling`, `regulated_sinking`, and `bgc_traits` are allowed (`engine/capabilities.py` rows `side_3d_*`), using each containing cell's floor minus `BED_GAP` (`1e-3 m`), its layer thickness (`cell_thickness`), `dz_min` across all wet cells, and cell scalar values from `read_scalar_fields` (with the lowest wet layer holding at the bed); every other module is refused in 3-D by row `side_3d`;
   - in 2-D (`mode.Fdrift2D: true`), `windage`, `stokes` (including with uniform horizontal diffusion), and `bgc_traits` are allowed;
   - in both, any step ending in a dry cell marks the particle `OUTSIDE` (`OUT_OF_BOUNDS`) at its step-start position, and a particle released in a dry cell ends before the modules run (`tracking._end_on_land`);
-  - still refused on any side-velocity mesh: `windage` and `stokes` in 3-D, `oil`, `sea_ice`, and using the C-grid reader itself in `data.aux_streams` (stream readers are `cf_latlon`, `fesom2`, and `healpix`).
+  - still refused on any side-velocity mesh: `windage` and `stokes` in 3-D, `oil`, `iceberg`, `sea_ice`, and using the C-grid reader itself in `data.aux_streams` (stream readers are `cf_latlon`, `fesom2`, and `healpix`).
 
 ---
 

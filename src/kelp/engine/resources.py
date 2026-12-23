@@ -105,6 +105,15 @@ MASKED_PRIMARY_ADD_REASON = ("velocity terms would be added to a masked ice velo
 MASKED_PRIMARY_LOCK_REASON = ("a velocity lock would replace a masked ice velocity, a "
                               "combination this version does not define")
 
+#: why a run with icebergs takes no other physics module, by module
+_WITH_ICEBERG: Mapping[str, str] = MappingProxyType({
+    "windage": "the wind drift of a berg already contains the wind drag; valid: no windage section",
+    "stokes": "the wind drift of a berg has no term for the Stokes drift; valid: no stokes section",
+    **{name: "every particle of a run with icebergs is a berg; a run carries one particle type"
+       for name in ("oil", "sea_ice", "buoyancy", "dvm", "biofouling", "regulated_sinking",
+                    "bgc_traits")},
+})
+
 PAIR_RULES: Tuple[PairRule, ...] = (
     PairRule("lock_combined", WriterSel("velocity.lock"), FactSel("composition", ("combined",)),
              "the combined composition adds the diffusion kick inside the Euler step, where a "
@@ -130,6 +139,8 @@ PAIR_RULES: Tuple[PairRule, ...] = (
     PairRule("oil_regulated", ModuleSel("regulated_sinking"), ModuleSel("oil"),
              "an oil particle starts at the surface as a slick and is not a cell; "
              "regulated_sinking acts only on particles in the water column"),
+    *(PairRule(f"iceberg_{name}", ModuleSel("iceberg"), ModuleSel(name), reason)
+      for name, reason in _WITH_ICEBERG.items()),
     PairRule("vertical_biofouling", ModuleSel("biofouling"), WriterSel("velocity.vertical"),
              "biofouling sets the whole vertical velocity of its particles from their biofilm; "
              "a second vertical velocity would move them without changing the biofilm"),

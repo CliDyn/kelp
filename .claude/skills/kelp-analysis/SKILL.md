@@ -180,9 +180,9 @@ Authoritative description: `docs/io_and_time.md` §5–§6. Which format: `ds.at
   `flag_values` of `status` then list it), and module statuses **SURFACED = 6, SETTLED = 7,
   RETIRED = 8** when declared by the run's physics modules (listed in `status` `flag_values` /
   `flag_meanings`). Similarly, `failure_reason` carries codes `0..4` plus any module-declared
-  codes in `5..11` (`ICE_ABSENT = 5`, `LANDFAST = 9`, `FROZEN_IN = 11` for `modules.sea_ice`) in `flag_values` /
+  codes in `5..12` (`ICE_ABSENT = 5`, `LANDFAST = 9`, `FROZEN_IN = 11` for `modules.sea_ice`; `MELTED = 6`, `GROUNDED = 10`, `ICEBERG = 12` for `modules.iceberg`) in `flag_values` /
   `flag_meanings`. Filter to `status == ALIVE` for presence maps / live
-  paths. Positions of not-yet-released particles are NaN; dead, beached, settled, and retired
+  paths; an iceberg is never ALIVE: take SURFACED (drifting) and SETTLED (aground). Positions of not-yet-released particles are NaN; dead, beached, settled, and retired
   particles keep their frozen last position. An expired particle is alive through age `max_age_steps` (its last step of
   motion), shows status 5 at its final position in the first record after that, and has NaN
   positions in every later record: take its end position from that first status-5 record (or from
@@ -213,7 +213,7 @@ Authoritative description: `docs/io_and_time.md` §5–§6. Which format: `ds.at
   (or SURFACED for `vel_u`/`vel_v`; NaN on dying records and for dead, beached, settled, retired or not-released particles); no `vel_w` in 2-D. Sampled fields (`sample_vars`)
   are at the record's instant (discrete mode: the forcing record at the end of the step) and are NaN outside the mobile set (`ALIVE` or `SURFACED`).
 - **Module properties and 1-D trajectory summaries:**
-  - *Record-scope properties* (e.g. `w_sink` from `modules.buoyancy`, `bf_a`/`bf_r_tot`/`bf_rho_tot`/`bf_w` from `modules.biofouling`, `rs_s`/`rs_w` from `modules.regulated_sinking`, velocities in m/s positive down; `bgc_n` from `modules.bgc_traits`, super-individual count; `comment = "per-particle module property"`):
+  - *Record-scope properties* (e.g. `w_sink` from `modules.buoyancy`, `bf_a`/`bf_r_tot`/`bf_rho_tot`/`bf_w` from `modules.biofouling`, `rs_s`/`rs_w` from `modules.regulated_sinking`, velocities in m/s positive down; `bgc_n` from `modules.bgc_traits`, super-individual count; `berg_length`/`berg_width`/`berg_thickness`/`berg_draft` in m, `berg_mass` in kg and the cumulative `berg_melt_basal`/`berg_melt_side`/`berg_melt_erosion` in quanta (times the attribute `iceberg_mass_quantum_kg` = kg) from `modules.iceberg`; its `berg_dmelt` is the melt of the one step that ends at the record, so for totals take the cumulative ones; `comment = "per-particle module property"`):
     each written float property of a configured module (`scope="record"`) is a `(trajectory, time)` variable holding the
     particle's own value (constant in prescribed-speed `buoyancy`, or updated each `ALIVE` step from the water state in settling-law mode; frozen at capture on non-`ALIVE` statuses; physical sign unchanged in backward runs). It
     is finite wherever the record's position is finite (`ALIVE`, `SURFACED`, `SETTLED`, `RETIRED`,
@@ -231,7 +231,9 @@ Authoritative description: `docs/io_and_time.md` §5–§6. Which format: `ds.at
     `buoyancy_invalid_ts_steps` and `buoyancy_layer_cross_steps` from `modules.buoyancy` with a
     settling `law` and sampled water, or `bf_invalid_ts_steps`, `bf_invalid_bgc_steps`, and
     `bf_layer_cross_steps` from `modules.biofouling`, or `rs_invalid_din_steps` and
-    `rs_layer_cross_steps` from `modules.regulated_sinking`): 1-D `(trajectory,)` variables in their declared dtype (unaffected by
+    `rs_layer_cross_steps` from `modules.regulated_sinking`, or `berg_scale`, `berg_q0`, and
+    `berg_n_grounded`/`berg_n_refloated`/`berg_n_capsized`/`berg_n_held`/`berg_n_slid`/`berg_n_locked`/`berg_n_no_wind`/
+    `berg_n_no_water`/`berg_n_no_ice`/`berg_n_no_bed` from `modules.iceberg`): 1-D `(trajectory,)` variables in their declared dtype (unaffected by
     `numerics.output_float32: true`, no `coordinates` attribute; integer summaries may carry CF
     `flag_values`/`flag_meanings` such as `ice_end_kind` `0 none 1 threshold 2 all_masked`). Written
     at checkpoints, restored on resume reopen, and written at loop finish; read once per store (no

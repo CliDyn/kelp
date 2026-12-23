@@ -106,6 +106,14 @@ class PropertySpec:
         the restart's values continue.  Needs dtype ``float64``, scope
         ``"record"``, ``restart=True`` and a finite ``initial``; one property
         per run.  ``None`` (default): ``initial``.
+    reset : bool
+        ``True``: the value of one step, an amount that belongs to the step it
+        was formed in.  Every slot is set to ``initial`` at the start of each
+        step (:func:`reset_values`), so a particle no kernel writes in a step
+        holds ``initial`` after it and not the amount of an earlier step.
+        Needs scope ``"record"``, ``restart=True`` (the value of the last step
+        is in the checkpoint) and no ``initial_from``.  ``False`` (default):
+        the property is kept from step to step.
     """
     name: str
     dtype: str
@@ -120,6 +128,7 @@ class PropertySpec:
     comment: Optional[str] = None
     restart: bool = True
     initial_from: Optional[str] = None
+    reset: bool = False
 
 
 #: the core property of the beaching model, carried exactly when beaching is on
@@ -295,7 +304,9 @@ def check_property_specs(specs: Iterable[PropertySpec]) -> Tuple[PropertySpec, .
     ``"record"``; an ``initial_from`` that is neither ``None`` nor
     ``"seed_weight"``; ``initial_from`` without dtype ``float64``, scope
     ``"record"`` and ``restart=True``, with an ``initial`` that is not
-    finite, or on two properties; on an integer property written per record,
+    finite, or on two properties; a ``reset`` that is not a bool;
+    ``reset=True`` without scope ``"record"`` and ``restart=True`` or with an
+    ``initial_from``; on an integer property written per record,
     an ``initial`` value or a flag value equal to the dtype's fill
     (:data:`NC_FILL`).
     """
@@ -340,6 +351,13 @@ def check_property_specs(specs: Iterable[PropertySpec]) -> Tuple[PropertySpec, .
         if not spec.restart and spec.scope != "record":
             raise ValueError(f"{where}: restart=False needs scope 'record' (a value per record or "
                              "per step, not continued after a restart)")
+        if not isinstance(spec.reset, (bool, np.bool_)):
+            raise ValueError(f"{where}: reset {spec.reset!r}; valid: True or False")
+        if spec.reset and (spec.scope != "record" or not spec.restart
+                           or spec.initial_from is not None):
+            raise ValueError(f"{where}: reset=True needs scope 'record', restart=True and no "
+                             "initial_from (the value of one step, set to initial at the start "
+                             "of every step)")
         if _record_integer(spec) and int(spec.initial) == fill_value(spec):
             raise ValueError(f"{where}: initial equals the fill {fill_value(spec)} of a "
                              f"{spec.dtype} record (the value where a record has none); valid: "
@@ -373,6 +391,13 @@ def trajectory_properties(specs: Iterable[PropertySpec]) -> Tuple[PropertySpec, 
     """The specs of ``specs`` of scope ``"trajectory"`` (one value per
     trajectory in the output), in the given order."""
     return tuple(spec for spec in specs if spec.scope == "trajectory")
+
+
+def reset_values(specs: Iterable[PropertySpec], n: int) -> Dict[str, np.ndarray]:
+    """One fresh ``(n,)`` array at ``initial``, in the property's dtype, per spec of ``specs``
+    with ``reset=True``; empty without one."""
+    return {spec.name: np.full(int(n), spec.initial, dtype=np.dtype(spec.dtype))
+            for spec in specs if spec.reset}
 
 
 def restart_variable(name: str) -> str:
@@ -433,4 +458,4 @@ def build_extras(specs: Sequence[PropertySpec], n: int, *,
 __all__ = ["INT64_EXACT", "PROPERTY_DTYPES", "PROPERTY_SCOPES", "RESTART_EXTRA_PREFIX",
            "RESERVED_NAMES", "CORE_RESTART_NAMES", "NC_FILL", "INITIAL_SOURCES", "PropertySpec",
            "WET_STREAK", "Extras", "check_property_specs", "fill_value", "written_properties",
-           "trajectory_properties", "restart_variable", "build_extras"]
+           "trajectory_properties", "reset_values", "restart_variable", "build_extras"]

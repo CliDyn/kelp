@@ -391,7 +391,7 @@ Refused by the MITgcm reader:
 - a subset of levels in 3-D, or a single non-surface level in 2-D;
 - raw `.data`/`.meta` files (convert with `xmitgcm` first).
 
-Also refused on every C-grid (side-velocity) mesh: `oil`, `sea_ice` (`pure` and
+Also refused on every C-grid (side-velocity) mesh: `oil`, `iceberg`, `sea_ice` (`pure` and
 `two_state`), `windage` and `stokes` in 3-D, beaching, 3-D diffusion and
 vertical mixing `A_z`, `em`/`m1` horizontal diffusion, `rk45`, `pchip` temporal
 reconstruction, `elem_search: walk` in 3-D, `mode.uv_vertical: linear`, cutting

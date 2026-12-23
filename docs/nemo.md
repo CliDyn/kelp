@@ -219,7 +219,7 @@ step that jumps over a strip of land and ends in water is not caught: choose
 physics module this rule is off and a horizontal diffusion kick may
 place a particle in the first land cell, where it stays `ALIVE` (§1).
 
-**Limits.** `oil`, `sea_ice` (both `pure` and `two_state`), `windage` and
+**Limits.** `oil`, `iceberg`, `sea_ice` (both `pure` and `two_state`), `windage` and
 `stokes` in 3-D, beaching, 3-D diffusion and vertical mixing `A_z`, `rk45`, and
 `pchip` temporal reconstruction are refused (§6). Auxiliary streams
 (`data.aux_streams`) on a NEMO run use `reader: cf_latlon` (for example 10-m
@@ -316,7 +316,7 @@ modules:
 | `rk45`, `temporal_reconstruction` other than linear, `em`/`m1` diffusion | `side_checks.refuse_run` (also in `kelp info`) |
 | any diffusion in 3-D (including vertical mixing `A_z`; 2-D: uniform only), beaching | same |
 | `elem_search: walk` in 3-D, `mode.uv_vertical: linear`, cutting `mode.max_levels` in 3-D | same |
-| `oil`, `sea_ice` (`pure` and `two_state`), and `windage` / `stokes` in 3-D (2-D allowed) | `engine/capabilities.py`, `engine/registry.py` (`load_config`, also in `kelp info`) |
+| `oil`, `iceberg`, `sea_ice` (`pure` and `two_state`), and `windage` / `stokes` in 3-D (2-D allowed) | `engine/capabilities.py`, `engine/registry.py` (`load_config`, also in `kelp info`) |
 | `data.aux_streams` with `reader: nemo` (use `cf_latlon`; stream readers are `cf_latlon`, `fesom2`, `healpix`) | `load_config` (also in `kelp info`) |
 | `uv_interp` other than `side` with `nemo_grid: cgrid` (legacy YAML spelling `nemo_cgrid` accepted) | `load_config` |
 
@@ -388,7 +388,7 @@ library with DAP support (ORCA2). See `utils/README.md`.
 - Eddy-induced (bolus) velocity as an option: only the file's resolved
   velocity is advected.
 - Diffusion in 3-D (including vertical mixing `A_z`) and beaching on the C-grid.
-- `windage` and `stokes` in 3-D, `oil`, `sea_ice`, and auxiliary forcing streams
+- `windage` and `stokes` in 3-D, `oil`, `iceberg`, `sea_ice`, and auxiliary forcing streams
   on the C-grid mesh itself.
 - Mirror horizontal diffusion kicks at land faces (no-normal-flux coast).
 - In-kernel time blend for time-aware runs (the blend is a whole-field blend

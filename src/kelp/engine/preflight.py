@@ -353,7 +353,11 @@ def build_context(config, mesh, *, dt, time_dir, integrator, time_units, calenda
     config : AppConfig
     mesh : Mesh
         ``z_levels`` is ``mesh.z_levels`` on z-level and HEALPix meshes and
-        None on sigma meshes, where ``dz_min`` reads ``mesh.sigma``.  With
+        None on sigma meshes, where ``dz_min`` reads ``mesh.sigma``.
+        ``mesh.metadata`` gives ``mesh_cut`` and ``bed_stepped`` (set by the
+        reader) and the level table before ``mode.max_levels``
+        (``sigma_full``); the element areas are formed on the first
+        ``context.mesh_share()``.  With
         velocities on the cell sides ``depth`` holds the floors of the wet cells.
     dt, time_dir, integrator, time_units, calendar, t_first, t_last
         As the run resolved them.
@@ -413,6 +417,20 @@ def build_context(config, mesh, *, dt, time_dir, integrator, time_units, calenda
     depth = np.asarray(mesh.depth, dtype=np.float64)
     sigma = np.asarray(mesh.sigma, dtype=np.float64) if sigma_mesh else None
     kind = "sigma" if sigma_mesh else "z_level"
+    mesh_facts = getattr(mesh, "metadata", None) or {}
+    full = mesh_facts.get("sigma_full")
+    z_levels_full = (z_levels if sigma_mesh or full is None
+                     else np.abs(np.asarray(full, dtype=np.float64)))
+
+    share: List[float] = []
+
+    def mesh_share() -> float:
+        if not share:
+            from ..core.mesh import build_elem_areas
+            share.append(float(build_elem_areas(mesh).sum()
+                               / (4.0 * math.pi * float(mesh.r_earth) ** 2)))
+        return share[0]
+
     on_sides = mesh.sides is not None and mesh.sides.vertical is not None
     if on_sides:
         # the bottom belongs to the cells: a node says nothing about it
@@ -470,7 +488,11 @@ def build_context(config, mesh, *, dt, time_dir, integrator, time_units, calenda
         resuspension=(str(beaching.resuspension) if getattr(beaching, "enabled", False)
                       else "never"),
         release_z=np.asarray(release_z, dtype=np.float64), _statistics_weights=stat_weights,
-        _primary_depths=dict(primary_depths or {}))
+        _primary_depths=dict(primary_depths or {}),
+        mesh_cut=mesh_facts.get("mesh_cut"),
+        beaching_enabled=bool(getattr(beaching, "enabled", False)),
+        z_levels_full=z_levels_full, bed_stepped=bool(mesh_facts.get("bed_stepped", False)),
+        _mesh_share=mesh_share)
 
 
 def primary_units(resolved: Optional[ResolvedModules], ds) -> Dict[str, Optional[str]]:
@@ -487,11 +509,20 @@ def primary_units(resolved: Optional[ResolvedModules], ds) -> Dict[str, Optional
         class its requirement names.
     """
     out: Dict[str, Optional[str]] = {}
-    for f in getattr(resolved, "primary_fields", ()):
+    fields = (*getattr(resolved, "primary_fields", ()), *getattr(resolved, "column_fields", ()))
+    for f in fields:
+        if f.source_var is None:        # the run's own velocity
+            continue
         if f.source_var not in ds.variables:
-            raise ValueError(f"modules.{f.module}: the variable '{f.source_var}' is not in the "
-                             f"run's dataset (needed once per step for {f.role}); valid: a "
-                             "variable of data.ncinput or data.ncinput_scalars")
+            # the key of the module's section that names it
+            section = getattr(resolved, "record", {}).get(f.module, {}).get("config", {})
+            key = next((k for k, v in section.items() if v == f.source_var
+                        or isinstance(v, (list, tuple)) and f.source_var in v), None)
+            key = "" if key is None else f"{key}: "
+            has = ", ".join(sorted(str(v) for v in ds.data_vars)) or "none"
+            raise ValueError(f"modules.{f.module}: {key}the variable '{f.source_var}' is not in "
+                             f"the run's dataset (needed once per step for {f.role}); valid: a "
+                             f"variable of data.ncinput or data.ncinput_scalars (there: {has})")
         units = ds[f.source_var].attrs.get("units")
         units = None if units is None else str(units).strip()
         if f.units is not None:
@@ -509,12 +540,12 @@ def _bind_field_units(m, context: PreflightContext):
     """``context.field_units`` of the resolved module ``m``: the units of a field ``m``
     requests, by stream and role.  A primary role goes through the module's own
     requirement to its ``source_var``, so two modules may give one role to two variables."""
-    from .registry import _PASSIVE_PRIMARY, _expand_stream_fields
+    from .registry import _PASSIVE_PRIMARY, _expand_stream_fields, _primary_source
     source: Dict[str, str] = {}
     streams = set()
     for req in m.module.required_fields():
-        if (req.stream, req.role, req.evaluator) == _PASSIVE_PRIMARY:
-            source[req.var] = req.source_var
+        if _primary_source(req) is not None:
+            source[req.var] = _primary_source(req)
         elif req.stream != _PASSIVE_PRIMARY[0]:
             for f in _expand_stream_fields(m.name, m.module_id, req):
                 streams.update((f.stream, r) for r in (f.role, f.north) if r is not None)
@@ -565,12 +596,12 @@ def primary_depths(resolved: Optional[ResolvedModules], ds, mesh_type: str,
 def _bind_field_has_depth(m, context: PreflightContext):
     """``context.field_has_depth`` of the resolved module ``m``, bound as
     :func:`_bind_field_units`."""
-    from .registry import _PASSIVE_PRIMARY, _expand_stream_fields
+    from .registry import _PASSIVE_PRIMARY, _expand_stream_fields, _primary_source
     source: Dict[str, str] = {}
     levels: Dict[tuple, Optional[str]] = {}
     for req in m.module.required_fields():
-        if (req.stream, req.role, req.evaluator) == _PASSIVE_PRIMARY:
-            source[req.var] = req.source_var
+        if _primary_source(req) is not None:
+            source[req.var] = _primary_source(req)
         elif req.stream != _PASSIVE_PRIMARY[0]:
             for f in _expand_stream_fields(m.name, m.module_id, req):
                 levels.update({(f.stream, r): f.level for r in (f.role, f.north)
@@ -821,7 +852,8 @@ def preflight_modules(resolved: Optional[ResolvedModules], context: PreflightCon
         (``modules.<name>: ...``), a guard bound that is not a finite number
         > 0, a constant that is not a finite real number, a ``const.<name>``
         or ``const_int.<name>`` a kernel reads that its module's
-        ``Preflight.constants`` does not give, a ``const_int.<name>`` whose
+        ``Preflight.constants`` does not give, an ``offset_const`` of a
+        field requirement it does not give, a ``const_int.<name>`` whose
         value is not integral with a magnitude <= 2**53, a seed
         column an init kernel reads that the seed file lacks,
         a module attribute with a name outside ``<module>_*``, a name the
@@ -872,6 +904,13 @@ def preflight_modules(resolved: Optional[ResolvedModules], context: PreflightCon
             raise _module_error(m.name, exc) from exc
         constants[m.name] = _check_result(m.name, pf)
         results[m.name] = pf
+        for f in getattr(resolved, "column_fields", ()):
+            if (f.module == m.name and f.offset_const is not None
+                    and f.offset_const not in constants[m.name]):
+                raise ValueError(f"modules.{m.name}: {f.evaluator} of '{f.source_var}' ({f.role}): "
+                                 f"offset_const {f.offset_const!r} is not a run constant of the "
+                                 "module; valid: the names of its Preflight.constants "
+                                 f"({', '.join(sorted(constants[m.name])) or 'none'})")
         for spec in m.kernels:
             for x in spec.inputs:
                 if not x.startswith((_CONST, _CONST_INT)):

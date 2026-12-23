@@ -41,7 +41,7 @@ class Module(Protocol):
       the run with a ``ValueError``; default: the parsed instance itself.
     - ``initial_pairs() -> Sequence[Tuple[int, int]]``: the ``(status, reason)`` pairs the
       module's ``init_particles`` kernel may give a particle at its release, each of ``ALIVE``
-      or ``SURFACED`` with a reason 0-11; non-empty exactly when the module writes the resource
+      or ``SURFACED`` with a reason 0-12; non-empty exactly when the module writes the resource
       ``status.initial``.  The pairs join the run's declared statuses and reasons as the
       proposals do; default ``()``.
     - ``capability_name() -> str``: the name the capability matrix matches the module by (a
@@ -52,8 +52,8 @@ class Module(Protocol):
       ``arrays["status"]``, the final status of every particle, or None for no line; a
       ``warnings.warn`` in it is the run's closing warning; default: no line.
     - ``leg_monitor(dt) -> object or None``: a fresh observer of one leg of a run with the step
-      ``dt`` (s): its ``update(arrays)`` runs once per step, before the ``post_step`` kernels,
-      and gets the live properties, ``arrays["status0"]`` (the status at the step start),
+      ``dt`` (s): its ``update(arrays)`` runs once per step, after the ``post_step`` kernels
+      have written and before the statuses are settled, and gets the live properties, ``arrays["status0"]`` (the status at the step start),
       ``arrays["status"]`` (after stranding) and, where the run samples ice at the step end, the
       samples those kernels read (``ice_conc``, ``ice_conc_ok``, ...); its ``summary() ->
       Optional[str]`` gives a line after the one of ``leg_summary``.  It lives in memory only
@@ -71,7 +71,7 @@ class Module(Protocol):
       against ``boundary.surface`` and ``boundary.bottom`` in ``resources().writes``; default
       ``Boundaries()`` (both ``CLAMP_ALIVE``).
     - ``proposals() -> Sequence[Tuple[int, int]]``: the ``(status, reason)`` pairs the module
-      may propose (any reason 0-11), checked against ``status.proposal`` in
+      may propose (any reason 0-12), checked against ``status.proposal`` in
       ``resources().writes``; default ``()``.
     - ``backward_proposals() -> Sequence[Tuple[int, int]]``: the pairs of ``proposals()`` the
       module's ``post_step`` kernel may propose in a backward run (``mode.time_dir < 0``); a

@@ -76,6 +76,9 @@ class RunFacts:
     sigma_mean : bool
         ``mode.sigma_mean``; False by default.  The module registry passes it,
         with ``vertical`` and ``sigma_layer``, to a module's ``for_run``.
+    sample_interp : str
+        ``numerics.sample_interp`` (default ``"leastsq"``), read by the checks
+        of a scalar averaged over a depth.
 
     The fields from ``uv_interp`` to ``wet_mask_vars_set`` are read only by
     the checks of a masked primary field (``ResolvedModules.primary_mask``);
@@ -103,6 +106,7 @@ class RunFacts:
     uv_vertical: str = "layer"
     aux_streams: Tuple[Tuple[str, str, Tuple[str, ...]], ...] = ()
     sigma_mean: bool = False
+    sample_interp: str = "leastsq"
 
     def describe(self) -> str:
         """``"backend numba, mesh fesom2, vertical 2d, integrator rk2, diffusion off"``."""
@@ -165,7 +169,8 @@ def run_facts(config) -> RunFacts:
                     wet_mask_vars_set=bool(getattr(mesh, "wet_mask_vars", None)),
                     uv_vertical=str(getattr(mode, "uv_vertical", "layer")),
                     aux_streams=_stream_facts(getattr(data_cfg, "aux_streams", None)),
-                    sigma_mean=bool(getattr(mode, "sigma_mean", False)))
+                    sigma_mean=bool(getattr(mode, "sigma_mean", False)),
+                    sample_interp=str(getattr(numerics, "sample_interp", "leastsq")))
 
 
 def _stream_facts(streams) -> Tuple[Tuple[str, str, Tuple[str, ...]], ...]:
@@ -238,6 +243,16 @@ ROWS: Tuple[CapabilityRow, ...] = (
                   "oil on the HEALPix dual mesh"),
     CapabilityRow("oil_other", "*", "*", "*", "*", "*", "oil", False,
                   "oil runs on fesom2 or healpix meshes (z-levels in 3-D) in this version"),
+    CapabilityRow("iceberg_fesom2", "numba", "fesom2", "*", "*", "off", "iceberg", True,
+                  "icebergs on the FESOM2 mesh"),
+    CapabilityRow("iceberg_healpix", "numba", "healpix", "*", "*", "off", "iceberg", True,
+                  "icebergs on the HEALPix dual mesh"),
+    CapabilityRow("iceberg_other", "*", "*", "*", "*", "off", "iceberg", False,
+                  "icebergs run on fesom2 or healpix meshes (z-levels in 3-D) in this version"),
+    CapabilityRow("iceberg_diffusion", "*", "*", "*", "*", "*", "iceberg", False,
+                  "numerics.diffusion.enabled: true; a random walk stands for unresolved eddies "
+                  "acting on water parcels, not on a berg of hundreds of metres; valid: "
+                  "numerics.diffusion.enabled: false"),
     CapabilityRow("biofouling_2d", "*", "*", "2d", "*", "*", "biofouling", False,
                   "the module moves particles in the vertical and needs a 3-D run; valid: "
                   "mode.Fdrift3D true"),

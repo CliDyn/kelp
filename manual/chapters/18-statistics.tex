@@ -267,8 +267,10 @@ after \code{expired} when \conf{time.max\_age\_days} is set):
     and (when \code{surfaced} is declared) \code{surfaced\_to\_}\allowbreak\code{retired}; last,
     \code{beached\_to\_}\allowbreak\code{retired} when \code{retired} and the reason \code{ICE\_ABSENT} are declared,
     and \code{beached\_to\_}\allowbreak\code{surfaced} when \code{surfaced} and the reasons \code{LANDFAST} and
-    \code{FROZEN\_IN} are declared. The \code{reason} coordinate holds the reason codes the run declares: 0--4,
-    and those of 5--11 that its modules list (\cref{sec:mod-ownership}).
+    \code{FROZEN\_IN} are declared. In a run with icebergs the list ends with
+    \code{settled\_to\_}\allowbreak\code{surfaced}, \code{settled\_to\_}\allowbreak\code{retired} and, with
+    \conf{time.max\_age\_days}, \code{settled\_to\_}\allowbreak\code{expired}. The \code{reason} coordinate holds the reason codes the run declares: 0--4,
+    and those of 5--12 that its modules list (\cref{sec:mod-ownership}).
   \item \code{counts} and \code{snapshots} accept in \conf{status} either the strings \code{alive} or
     \code{alive\_and\_beached} or a non-empty list of distinct names from \code{alive}, \code{beached},
     \code{expired}, \code{surfaced}, \code{settled} and \code{retired} (sorted to code order; \code{[alive]}
@@ -1080,7 +1082,7 @@ a transition &
 \code{transition} = \code{alive\_to\_beached}, \code{alive\_to\_outside}, \code{beached\_to\_alive} (with a
 maximum age also \code{alive\_to\_expired}, \code{beached\_to\_expired}; with module statuses the transitions of
 \cref{sec:mod-status-out-stats});
-\code{reason} = the run's declared reason codes, 0--4 and any of 5--11 (\cref{sec:life-reason}) \\
+\code{reason} = the run's declared reason codes, 0--4 and any of 5--12 (\cref{sec:life-reason}) \\
 \code{crossings} & \code{line}, \code{line\_segment}, \code{direction}, \code{depth}, \code{window},
 \code{cohort}, \code{age}, \code{group} & a crossing of a line &
 \conf{per\_particle}: per particle and line \code{count}, \code{net}, \code{first\_g}, \code{first\_frac},

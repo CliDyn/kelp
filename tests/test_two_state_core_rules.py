@@ -86,7 +86,7 @@ ICE_STREAM = ("ice", "fesom2", ("u", "v", "a_ice"))
 
 _DEPTH_TEXT = ("modules.freezer: kernel post_freeze: a post_step kernel of a module that proposes "
                "surfaced has the outputs (status, reason, z), got ('status', 'reason'); valid: "
-               "the depth output z, z_top for surfaced and z_bot for settled")
+               "the depth output z, z_top for surfaced and grounded, z_bot for other settled")
 
 
 def _freezer():

@@ -1,0 +1,410 @@
+"""Averages of the ocean output over the depth range ``[0, D]`` of a particle.
+
+A particle with a draft feels the current of the whole column down to its
+keel.  Three evaluations at given positions, each with a depth ``D`` of its
+own:
+
+- :func:`column_uv`: the velocity of the top layer and the *anomaly*, the mean
+  over ``[0, D]`` minus the top layer.  The mean is formed on every member of
+  the run's own stencil (nodes of the containing element, or elements around
+  the nearest node) and then interpolated as the run interpolates one layer.
+  Below the bed of a member the velocity is zero.  A column that is uniform
+  down to ``D`` gives an anomaly of exactly zero.  With ``at_depth`` the
+  velocity of the layer that holds ``D`` takes the place of the mean; where
+  ``D`` lies below the bed of a member, that of its last wet layer;
+- :func:`column_top_uv`: the velocity of the top layer alone (also 2-D fields);
+- :func:`column_scalar_mean`: the mean of a node scalar, or of a quadratic of
+  it that is cut at zero.  Below the bed the last wet value of the node holds.
+
+Where the column of a node or an element ends is in a :class:`ColumnTable`.
+The last wet layer reaches the bed, which may lie above or below the lower
+interface of that layer (partial bottom cells).
+
+The anchors, stencils, weights, plane fits and time blends are those of the
+kernels of :mod:`kelp.numerics.interpolate` and :mod:`kelp.numerics.ice_drift`.
+Every particle is computed on its own, so the result does not depend on the
+number of threads.
+"""
+from __future__ import annotations
+
+import copy
+import math
+from typing import NamedTuple, Optional, Tuple
+
+import numpy as np
+
+try:
+    from numba import njit, prange
+except ImportError:  # pragma: no cover - the package depends on numba
+    def njit(*args, **kwargs):
+        def decorator(func):
+            return func
+        return decorator
+
+    def prange(*args, **kwargs):
+        return range(*args)
+
+from ..core.mesh import _find_containing_element_local, _require_node_xyz
+from .ice_drift import _stencil
+from .integrators import _exact_nearest_on, _fused_site_anchor, _mesh_gh_args
+from .interpolate import _leastsq_plane, _tinterp_point_uv
+from .sampling import _last_wet_layer
+
+
+class ColumnTable(NamedTuple):
+    """Where the water column of every carrier (node or element) ends."""
+    z: np.ndarray      #: float64 (K,): the interfaces in use, m, positive down
+    last: np.ndarray   #: int32 (C,): the last wet layer, 0-based, at most the last layer read
+    bed: np.ndarray    #: float64 (C,): the depth where that layer ends, m
+
+
+def column_table(mesh, layout: str, n_layers: int) -> ColumnTable:
+    """The columns of the nodes or the elements of a z-level mesh.
+
+    Parameters
+    ----------
+    mesh : Mesh
+    layout : str
+        ``"node"`` or ``"element"``, where the averaged field lives.
+    n_layers : int
+        Number of layers read (fewer than the mesh has under
+        ``mode.max_levels``).  A column that goes on below them ends at the
+        lower interface of the last one.
+
+    Returns
+    -------
+    ColumnTable
+
+    Notes
+    -----
+    Nodes: the last wet layer of :func:`kelp.numerics.sampling._last_wet_layer`
+    and the bed ``mesh.depth``.  Elements: ``mesh.metadata["elem_last_layer"]``
+    and ``["elem_bed"]``; without one of them the smallest value of the
+    element's vertices.
+    """
+    if layout not in ("node", "element"):
+        raise ValueError(f"layout must be 'node' or 'element', got {layout!r}")
+    if n_layers < 1:
+        raise ValueError(f"n_layers must be >= 1, got {n_layers}")
+    metadata = mesh.metadata or {}
+    z = np.array(mesh.z_levels, dtype=np.float64)
+    # counted on the uncut level table, so that a column which goes on below
+    # the layers read is told from one that ends in the last of them
+    whole = mesh
+    if metadata.get("sigma_full") is not None:
+        whole = copy.copy(mesh)
+        whole.sigma = metadata["sigma_full"]
+    last = _last_wet_layer(whole)
+    bed = np.array(mesh.depth, dtype=np.float64)
+    if layout == "element":
+        nodes = np.asarray(mesh.elem_nodes)
+
+        def shallowest(of_node, pad):
+            return np.where(nodes >= 0, of_node[nodes], pad).min(axis=1)
+
+        declared = metadata.get("elem_last_layer")
+        last = shallowest(last, last.max()) if declared is None else np.asarray(declared)
+        declared = metadata.get("elem_bed")
+        bed = (shallowest(bed, np.inf) if declared is None
+               else np.array(declared, dtype=np.float64))
+    deeper = last > n_layers - 1
+    if deeper.any():
+        last = np.where(deeper, n_layers - 1, last)
+        bed = np.where(deeper, np.minimum(bed, z[n_layers]), bed)
+    return ColumnTable(z=z, last=last.astype(np.int32), bed=bed)
+
+
+@njit(cache=True)
+def _member_column(c, depth, at_depth, z, last, bed, u_a, v_a, u_b, v_b, u_t, v_t, alpha0,
+                   alpha):
+    """The top layer of carrier ``c`` and the mean over ``[0, depth]`` (with
+    ``at_depth`` the layer that holds ``depth``) minus it, at the stage time:
+    ``(u0, v0, du, dv)``.
+
+    The differences from the top layer are summed, not the values: equal
+    layers give exactly zero.  Only layers that begin above ``depth`` and the
+    bed are read; the part of ``[0, depth]`` below the bed is at rest.
+    """
+    u0, v0 = _tinterp_point_uv(u_a, v_a, u_b, v_b, u_t, v_t, 0, c, alpha0, alpha)
+    if not depth > 0.0:
+        return u0, v0, 0.0, 0.0
+    b = bed[c]
+    m = last[c]
+    if at_depth:
+        k = 0                        # a depth on an interface is in the layer above it
+        while k < m and z[k + 1] < depth:
+            k += 1
+        uk, vk = _tinterp_point_uv(u_a, v_a, u_b, v_b, u_t, v_t, k, c, alpha0, alpha)
+        return u0, v0, uk - u0, vk - v0
+    wet = min(b, depth)
+    su = 0.0
+    sv = 0.0
+    for k in range(1, m + 1):
+        # the last wet layer reaches the bed, above or below its interface
+        o = (wet if k == m else min(z[k + 1], wet)) - z[k]
+        if o <= 0.0:
+            break
+        uk, vk = _tinterp_point_uv(u_a, v_a, u_b, v_b, u_t, v_t, k, c, alpha0, alpha)
+        su += o * (uk - u0)
+        sv += o * (vk - v0)
+    if depth > b:
+        su += (depth - b) * (0.0 - u0)
+        sv += (depth - b) * (0.0 - v0)
+    return u0, v0, su / depth, sv / depth
+
+
+@njit(parallel=True, cache=True)
+def _loop_column_uv_node(
+    lons, lats, depths, at_depth, sel,
+    gh_offsets, gh_node_ids, gh_cell_size, gh_lon_min, gh_lat_min,
+    gh_nx, gh_ny, gh_wrap_lon, gh_far_rows,
+    node_to_elems, node_to_elems_count, elem_nodes, nodes_lon, nodes_lat, node_xyz, exact,
+    r_earth, z, last, bed, u_a, v_a, u_b, v_b, u_t, v_t, alpha0, alpha,
+    u_top, v_top, u_anom, v_anom, ok,
+):
+    """Node values, the weights of the containing element."""
+    for i in prange(lons.shape[0]):
+        if not sel[i]:
+            continue
+        nn = _fused_site_anchor(
+            lons[i], lats[i], gh_offsets, gh_node_ids, gh_cell_size, gh_lon_min, gh_lat_min,
+            gh_nx, gh_ny, gh_wrap_lon, nodes_lon, nodes_lat, node_xyz, exact, gh_far_rows)
+        elem, verts, nv, w = _stencil(lons[i], lats[i], nn, node_to_elems, node_to_elems_count,
+                                      elem_nodes, nodes_lon, nodes_lat, r_earth)
+        if elem < 0:
+            continue
+        ut = 0.0
+        vt = 0.0
+        ud = 0.0
+        vd = 0.0
+        for j in range(nv):
+            u0, v0, du, dv = _member_column(verts[j], depths[i], at_depth, z, last, bed,
+                                            u_a, v_a, u_b, v_b, u_t, v_t, alpha0, alpha)
+            ut += w[j] * u0
+            vt += w[j] * v0
+            ud += w[j] * du
+            vd += w[j] * dv
+        u_top[i] = ut
+        v_top[i] = vt
+        u_anom[i] = ud + 0.0         # never -0.0
+        v_anom[i] = vd + 0.0
+        ok[i] = 1.0
+
+
+@njit(parallel=True, cache=True)
+def _loop_column_uv_elem(
+    lons, lats, depths, at_depth, sel,
+    gh_offsets, gh_node_ids, gh_cell_size, gh_lon_min, gh_lat_min,
+    gh_nx, gh_ny, gh_wrap_lon, gh_far_rows,
+    node_to_elems, node_to_elems_count, elem_nodes, nodes_lon, nodes_lat, node_xyz, exact,
+    elem_center_lon, elem_center_lat, z, last, bed,
+    u_a, v_a, u_b, v_b, u_t, v_t, alpha0, alpha,
+    u_top, v_top, u_anom, v_anom, ok,
+):
+    """Element values, the plane fit around the nearest node; where it cannot
+    be made, the element that contains the point."""
+    # the members of a fit in their own order: member j is column j
+    order = np.arange(node_to_elems.shape[1]).reshape(1, -1)
+    for i in prange(lons.shape[0]):
+        if not sel[i]:
+            continue
+        x = lons[i]
+        y = lats[i]
+        nn = _fused_site_anchor(
+            x, y, gh_offsets, gh_node_ids, gh_cell_size, gh_lon_min, gh_lat_min,
+            gh_nx, gh_ny, gh_wrap_lon, nodes_lon, nodes_lat, node_xyz, exact, gh_far_rows)
+        n = node_to_elems_count[nn]
+        val = np.empty((6, n))       # the rows: centre lon, lat; top u, v; anomaly u, v
+        for j in range(n):
+            e = node_to_elems[nn, j]
+            val[0, j] = elem_center_lon[e]
+            val[1, j] = elem_center_lat[e]
+            val[2, j], val[3, j], val[4, j], val[5, j] = _member_column(
+                e, depths[i], at_depth, z, last, bed, u_a, v_a, u_b, v_b, u_t, v_t, alpha0, alpha)
+        count = node_to_elems_count[nn:nn + 1]
+        ut, vt, fit = _leastsq_plane(x, y, 0, 1.0, count, order, val[0], val[1], val[2], val[3])
+        if fit:
+            ud, vd, _ = _leastsq_plane(x, y, 0, 1.0, count, order, val[0], val[1], val[4], val[5])
+        else:
+            own, inside = _find_containing_element_local(
+                x, y, nn, node_to_elems, node_to_elems_count, elem_nodes, nodes_lon, nodes_lat)
+            if not inside:
+                continue
+            ut, vt, ud, vd = _member_column(own, depths[i], at_depth, z, last, bed,
+                                            u_a, v_a, u_b, v_b, u_t, v_t, alpha0, alpha)
+        u_top[i] = ut
+        v_top[i] = vt
+        u_anom[i] = ud + 0.0         # never -0.0
+        v_anom[i] = vd + 0.0
+        ok[i] = 1.0
+
+
+def column_uv(mesh, table: ColumnTable, layout: str, arrays, alpha0: float, alpha: float,
+              lon, lat, depth, sel, *, at_depth: bool = False) -> Tuple[np.ndarray, ...]:
+    """The velocity of the top layer and the anomaly of the mean over ``[0, depth]``.
+
+    Parameters
+    ----------
+    mesh : Mesh
+        z-level mesh with its search structures built.
+    table : ColumnTable
+        :func:`column_table` of the same ``layout``.
+    layout : str
+        ``"node"`` (barycentric weights) or ``"element"`` (least-squares plane).
+    arrays : tuple of np.ndarray
+        ``(u_a, v_a, u_b, v_b, u_t, v_t)``, each ``(L, C)``: the records
+        around the start of the step and the record the step moves to.
+    alpha0, alpha : float
+        ``alpha0`` blends ``a`` and ``b`` to the start of the step, ``alpha``
+        blends that with ``t`` to the stage time.
+    lon, lat, depth : np.ndarray
+        ``(n,)`` float64: positions in the frame of the mesh (degrees) and the
+        depth to average down to (m).
+    sel : np.ndarray
+        ``(n,)`` bool: the particles to evaluate.
+    at_depth : bool
+        The anomaly of the layer that holds ``depth``, not of the mean.
+
+    Returns
+    -------
+    u_top, v_top, u_anom, v_anom, ok : np.ndarray
+        float64 ``(n,)``; the mean (or the layer) is ``u_top + u_anom``.  ``ok`` is 1.0 where
+        the point has a velocity; elsewhere, and outside ``sel``, all are 0.
+    """
+    out = tuple(np.zeros(lon.shape[0]) for _ in range(5))
+    search = (*_mesh_gh_args(mesh), mesh.node_to_elems, mesh.node_to_elems_count,
+              mesh.elem_nodes, mesh.nodes_lon, mesh.nodes_lat, _require_node_xyz(mesh),
+              _exact_nearest_on(mesh))
+    if layout == "node":
+        _loop_column_uv_node(lon, lat, depth, at_depth, sel, *search, float(mesh.r_earth), *table,
+                             *arrays, float(alpha0), float(alpha), *out)
+    else:
+        _loop_column_uv_elem(lon, lat, depth, at_depth, sel, *search, mesh.elem_center_lon,
+                             mesh.elem_center_lat, *table,
+                             *arrays, float(alpha0), float(alpha), *out)
+    return out
+
+
+#: the table of :func:`column_top_uv`: at depth 0 no column is read
+_NO_COLUMN = ColumnTable(np.zeros(1), np.zeros(1, dtype=np.int32), np.zeros(1))
+
+
+def column_top_uv(mesh, layout: str, arrays, alpha0: float, alpha: float,
+                  lon, lat, sel) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """The velocity of the top layer: ``(u_top, v_top, ok)`` of
+    :func:`column_uv`.  ``arrays`` may also be 2-D fields, each ``(C,)``."""
+    arrays = [a[None, :] if a.ndim == 1 else a for a in arrays]
+    u_top, v_top, _, _, ok = column_uv(mesh, _NO_COLUMN, layout, arrays, alpha0, alpha,
+                                       lon, lat, np.zeros(lon.shape[0]), sel)
+    return u_top, v_top, ok
+
+
+@njit(parallel=True, cache=True)
+def _loop_column_scalar(
+    lons, lats, depths, sel,
+    gh_offsets, gh_node_ids, gh_cell_size, gh_lon_min, gh_lat_min,
+    gh_nx, gh_ny, gh_wrap_lon, gh_far_rows,
+    node_to_elems, node_to_elems_count, elem_nodes, nodes_lon, nodes_lat, node_xyz, exact,
+    r_earth, z, last, x_a, x_b, alpha, nearest, quadratic, c1, c2, offset, value, ok,
+):
+    """Node scalar, layer by layer: sampled in space, blended in time, then
+    averaged; the last layer of the table goes on to the depth asked for."""
+    n_layers = z.shape[0] - 1
+    use_a = alpha <= 1.0 - 1e-12
+    use_b = alpha >= 1e-12
+    for i in prange(lons.shape[0]):
+        if not sel[i]:
+            continue
+        nn = _fused_site_anchor(
+            lons[i], lats[i], gh_offsets, gh_node_ids, gh_cell_size, gh_lon_min, gh_lat_min,
+            gh_nx, gh_ny, gh_wrap_lon, nodes_lon, nodes_lat, node_xyz, exact, gh_far_rows)
+        if nearest:
+            verts = np.full(1, nn, dtype=np.int64)
+            w = np.ones(1)
+            nv = 1
+        else:
+            elem, verts, nv, w = _stencil(lons[i], lats[i], nn, node_to_elems,
+                                          node_to_elems_count, elem_nodes, nodes_lon,
+                                          nodes_lat, r_earth)
+            if elem < 0:
+                continue
+        depth = depths[i]
+        total = 0.0
+        finite = True
+        for k in range(n_layers):
+            o = (depth if k == n_layers - 1 else min(z[k + 1], depth)) - z[k]
+            if k > 0 and not o > 0.0:
+                break
+            xa = 0.0
+            xb = 0.0
+            for j in range(nv):
+                nd = verts[j]
+                layer = min(k, last[nd])
+                if use_a:
+                    xa += w[j] * x_a[layer, nd]
+                if use_b:
+                    xb += w[j] * x_b[layer, nd]
+            if not use_b:
+                x = xa
+            elif not use_a:
+                x = xb
+            else:
+                x = (1.0 - alpha) * xa + alpha * xb
+            if not math.isfinite(x):
+                finite = False
+                break
+            x = x - offset
+            if quadratic:
+                x = max(c1 * x + c2 * x * x, 0.0)
+            if not depth > 0.0:
+                total = x            # no depth to average over: the top layer
+                break
+            total += o * x
+        if finite:
+            value[i] = total / depth if depth > 0.0 else total
+            ok[i] = 1.0
+
+
+def column_scalar_mean(mesh, table: ColumnTable, x_a, x_b, alpha: float, lon, lat, depth, sel, *,
+                       method: str, params: Optional[Tuple[float, float]] = None,
+                       offset: float = 0.0) -> Tuple[np.ndarray, np.ndarray]:
+    """The mean of ``f(x - offset)`` over ``[0, depth]`` of a node scalar ``x``.
+
+    Parameters
+    ----------
+    mesh, lon, lat, depth, sel
+        As in :func:`column_uv`.
+    table : ColumnTable
+        :func:`column_table` of the nodes.  Below its last wet layer a node
+        gives the value of that layer.
+    x_a, x_b : np.ndarray
+        ``(L, N)``: the two records; the value is ``(1 - alpha) x_a + alpha x_b``.
+        Within 1e-12 of 0 or 1 only one of them is read.
+    alpha : float
+    method : str
+        ``"barycentric"`` (the containing element) or ``"nearest"`` (node).
+    params : (float, float), optional
+        ``(c1, c2)``: ``f(x) = max(c1 x + c2 x², 0)``, formed in every layer
+        before the mean.  None: ``f(x) = x``.
+    offset : float
+        Subtracted from the value first (e.g. 273.15 for kelvin).
+
+    Returns
+    -------
+    value, ok : np.ndarray
+        float64 ``(n,)``.  A depth of 0 or less gives the top layer.  ``ok``
+        is 0.0, and the value 0, outside ``sel``, without a containing element
+        (barycentric) and where a layer that enters the mean is not finite.
+    """
+    if method not in ("barycentric", "nearest"):
+        raise ValueError(f"method must be 'barycentric' or 'nearest', got {method!r}")
+    c1, c2 = (0.0, 0.0) if params is None else params
+    value = np.zeros(lon.shape[0])
+    ok = np.zeros(lon.shape[0])
+    _loop_column_scalar(
+        lon, lat, depth, sel, *_mesh_gh_args(mesh), mesh.node_to_elems, mesh.node_to_elems_count,
+        mesh.elem_nodes, mesh.nodes_lon, mesh.nodes_lat, _require_node_xyz(mesh),
+        _exact_nearest_on(mesh), float(mesh.r_earth), table.z, table.last, x_a, x_b,
+        float(alpha), method == "nearest", params is not None, float(c1), float(c2),
+        float(offset), value, ok)
+    return value, ok

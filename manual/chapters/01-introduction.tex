@@ -13,8 +13,8 @@ dimensions, optionally subject to a stochastic eddy-diffusion term, and optional
 coupled to plug-in physics modules --- covering particle buoyancy and settling laws,
 diel vertical migration, sea-ice drift, direct wind drag and wave-induced Stokes drift
 driven by auxiliary forcing streams, super-individual mortality, algal biofouling,
-nutrient-regulated sinking, and oil-spill weathering and transport
-(\crefrange{ch:modules}{ch:oil}). This manual
+nutrient-regulated sinking, oil-spill weathering and transport, and icebergs
+(\crefrange{ch:modules}{ch:iceberg}). This manual
 documents the numerical methods that the engine implements and links each method
 to the Python source that realizes it.
 
@@ -55,7 +55,7 @@ the stochastic-diffusion extension of \cref{eq:lagrangian-ode}
 the whole (\crefrange{ch:input}{ch:performance}); a further part covers the in-run
 statistics (\cref{ch:stats}) and the agent skills through which runs are set up and
 analysed (\cref{ch:skills}), and a final part documents the physics-module layer and its
-built-in modules (\crefrange{ch:modules}{ch:oil}).
+built-in modules (\crefrange{ch:modules}{ch:iceberg}).
 
 For a broad survey of Lagrangian ocean analysis --- its applications, its
 numerical pitfalls, and the conventions adopted in the field --- we refer the
@@ -149,7 +149,7 @@ resolution, sub-stepped vertical column step, generated compiled drivers, proper
 and diel vertical migration (\cref{ch:modules}), followed by chapters on sea-ice drift (\cref{ch:seaice}),
 auxiliary forcing streams, the generic Runge--Kutta driver, wind drag, and Stokes drift (\cref{ch:surface}),
 water-column seawater properties, settling laws, super-individuals, biofouling, and nutrient-regulated sinking
-(\cref{ch:column}), and oil spills (\cref{ch:oil}). The appendices provide an exhaustive configuration-key reference, the symbol list,
+(\cref{ch:column}), oil spills (\cref{ch:oil}), and icebergs (\cref{ch:iceberg}). The appendices provide an exhaustive configuration-key reference, the symbol list,
 the source-code map, and a glossary. Readers seeking a particular topic should
 consult the front-matter guide ``How to use this manual'' or the source-code map
 in \cref{app:codemap}.

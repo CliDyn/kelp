@@ -30,7 +30,9 @@ into the sea ice) is left out of the coastal set of the criteria
 (:func:`coastal_set`): the depth, coastal-element and stochastic criteria
 never beach it; a failed step can still strand it (the tracking layer's
 ``on_failure`` remap).  Without that reason in a run the set is
-``COASTAL_STATUSES`` itself.
+``COASTAL_STATUSES`` itself.  A ``SURFACED`` particle whose reason is
+``StatusReason.ICEBERG`` is left out in the same way, and the ``on_failure``
+remap leaves it alone too: an iceberg never beaches.
 
 A ``BEACHED`` particle whose reason is ``StatusReason.LANDFAST`` (tracked
 reasons only) is left out of the whole resuspension block: it never
@@ -163,13 +165,15 @@ class BeachRunConfig(NamedTuple):
 def coastal_set(status: np.ndarray, reason: Optional[np.ndarray]) -> np.ndarray:
     """The particles the beaching criteria apply to: ``COASTAL_STATUSES`` (ALIVE and
     SURFACED) without a ``SURFACED`` particle whose reason is ``FROZEN_IN`` (ice holds it
-    off the coast).  ``reason`` None (reasons not tracked): ``COASTAL_STATUSES`` alone."""
+    off the coast) or ``ICEBERG`` (an iceberg runs aground on the bed, it does not beach).
+    ``reason`` None (reasons not tracked): ``COASTAL_STATUSES`` alone."""
     out = in_set(status, COASTAL_STATUSES)
     if reason is None:
         return out
-    frozen = (status == ParticleStatus.SURFACED) & (reason == StatusReason.FROZEN_IN)
-    if frozen.any():
-        out = out & ~frozen
+    ice = (status == ParticleStatus.SURFACED) & ((reason == StatusReason.FROZEN_IN)
+                                                 | (reason == StatusReason.ICEBERG))
+    if ice.any():
+        out = out & ~ice
     return out
 
 
