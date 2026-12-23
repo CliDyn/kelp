@@ -446,9 +446,16 @@ seen by satellites (Braakmann-Folgmann et al. 2021, 2022), in metres per year:
 | `three_equation`, 0.03 m s-1 | 20 | 10 | 34 |
 | `three_equation`, 0.05 m s-1 | 30 | 16 | 52 |
 
-This is a calculation along the tracks with a constant draft, not a run. 0.02–0.03 m s-1 fits two
-of the three; the Scotia Sea needs more. Choose another speed when you know the tides of your
-region or your ocean output holds them:
+This is a calculation along the tracks with a constant draft and without sea ice, not a run.
+0.02–0.03 m s-1 fits two of the three; the Scotia Sea needs more. Runs of 90 days from observed
+positions, with `three_equation` and 0.03 m s-1, gave 11 m a year for A68A in the Weddell Sea and
+36 near and in the Scotia Sea, and 27 for B30 while it was free of the ice. **In dense sea ice the
+melt came out much too large**: 62 m a year for B30 when the ice held it for more than half of the
+time, because `lock` then moves the iceberg through the water as fast as the ice. In those runs
+icebergs longer than 80 km moved nearly twice as far with the ice as observed; shorter ones moved
+about as far as observed. For giant icebergs in the pack compare a run with `lock: false`.
+
+Choose another speed when you know the tides of your region or your ocean output holds them:
 
 ```yaml
 modules:
