@@ -133,11 +133,13 @@ class Module(Protocol):
       knows which part of its term reverses (a wind drift ``alpha * (u10 - u_base)`` is
       ``+0.285`` m/s forward and ``-0.285`` backward for a 10 m/s wind over a 0.5 m/s current
       and ``alpha = 0.03``).  It writes the resource ``velocity.add``.
-    - **Random draws.** ``init_particles``, ``update_state`` and ``post_step`` kernels draw with
+    - **Random draws.** ``init_particles``, ``update_state``, ``post_step`` and ``post_resolve``
+      kernels draw with
       ``ops.rng_uniform01`` / ``rng_uniform_pair`` / ``rng_normal(seed, real_id, pid, g,
       ops.comp_code(0, stream_id, module_id))``, ``stream_id`` from ``rng_streams()``.  The
-      ``update_state`` and ``post_step`` kernels of one step share the key ``(seed, real_id,
-      pid, g)``, so a module that draws in both hooks uses a different stream in each.  A draw
+      ``update_state``, ``post_step`` and ``post_resolve`` kernels of one step share the key
+      ``(seed, real_id, pid, g)``, so a module that draws in more than one of them uses a
+      different stream in each.  A draw
       does not depend on the shard layout, the block or the thread count; an ``update_state``
       kernel skipped in a backward run (``FREEZE_STATE``) draws nothing.  ``velocity_add``
       kernels draw no random numbers.

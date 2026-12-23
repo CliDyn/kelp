@@ -103,6 +103,11 @@ modules:
     erosion: martin_adcroft2010           # martin_adcroft2010 | england2020
     slip_floor: 0.01                      # m s-1
     capsize: true
+    breakup: none                         # none | england2020 | huth2022 (needs decay: true)
+    # breakup_rate_per_day: 4.0           # with breakup: england2020 only; mean pieces per day
+    # breakup_youngs_modulus: 1.0e+8      # Pa; default 1.0e+8 (england2020), 1.0e+7 (huth2022)
+    # breakup_yield_stress: 2.5e+5        # Pa; with breakup: huth2022 only
+    # seed: 7                             # with breakup: england2020 only (default: diffusion.seed)
     grounding: true
     boundaries_as_coast: false            # set true on a regional mesh (every edge a coast)
     mass_quantum_kg: 1000.0

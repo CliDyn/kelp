@@ -17,6 +17,7 @@ arguments (`--help`).
 | `concat_trajectories.py` | arguments | Merge shard Zarr outputs in shard order; equals the unsharded run bit for bit. Reads output format 2 and format 1; refuses mixed formats (see below). |
 | `concat_statistics.py` | arguments | Merge in-run statistics stores: the shards of one run, the legs of one particle set (a killed store and its resumed store included) or independent jobs on a common step grid; the result equals the store of the one run it stands for (see below). |
 | `seed_by_transport.py` | YAML job (positional) | Write a seed file along a section whose fifth column is the volume transport each seed carries (m³ s⁻¹), from the velocity the run of a configuration reads; for weighted crossings and `face_transports` items (see below). |
+| `iceberg_seeds.py` | arguments | Turn the trajectory store of an iceberg run (`modules.iceberg`) into a 10-column seed file of fragments (`fragments`) or a 5-column seed file of meltwater particles (`meltwater`) with exact integer-quanta mass accounting (see below). |
 | `fetch_nemo_test_data.py` | arguments | Download the public ORCA05 / eORCA025 / ORCA2 sources and write the crops of the data-gated NEMO tests (`KELP_TEST_NEMO_DATA`), idempotent, `--verify`. |
 
 ---
@@ -307,6 +308,56 @@ The file can be sorted with `sort_seeds.py` and sharded with `split_seeds.py`.
 The weights are a quadrature of the run's interpolated velocity, not the model's
 own face transports. The quadrature, the bed clipping, what remains of the
 quadrature error and the refusals are described in `docs/statistics.md` §6.19.
+
+---
+
+## `iceberg_seeds.py` — fragment and meltwater seeds from iceberg runs
+
+```bash
+python utils/iceberg_seeds.py fragments STORE [STORE ...] \
+    --output fragments.dat --start ISO --dt S [--mass KG] [--max-particles N] [--sort] [--force]
+python utils/iceberg_seeds.py meltwater STORE [STORE ...] \
+    --output water.dat --start ISO --dt S --mass KG [--sources base,side,waves] [--max-particles N] [--sort] [--force]
+```
+
+Turns the trajectory store (NetCDF or Zarr, format 2) of one or more iceberg runs
+(`modules.iceberg`) into the seed file of a follow-up run on the same dates
+(`docs/iceberg.md` §11):
+
+- **`fragments`** — reads `berg_calved` and `berg_thickness` and writes one 10-column seed
+  row (`lon lat 0 release_sec weight_kg 0 3l l H scale`) per iceberg and record that
+  completes a portion of `--mass` kg (default: one mass quantum of the store), adding any
+  remainder to the row of the last record with a loss. Parents that melted out use the
+  latest earlier positive thickness (bergs with none are counted as `not placed`); parents
+  thinner than `1` m are written `1` m thick with `scale` preserving the exact mass. All
+  input stores must share `rho_berg`, `rho_water`, `mass_quantum_kg`, and calendar; the
+  seed file header prints those values for the fragment run (`breakup: none`).
+- **`meltwater`** — reads `berg_melt_basal` (`base`, depth = draft), `berg_melt_side`
+  (`side`, half the draft), and `berg_melt_erosion` (`waves`, depth = 0 m) — or any subset
+  selected by `--sources` — and writes 5-column passive water seeds (`lon lat depth
+  release_sec weight_kg`) of `--mass` kg each (plus one lighter remainder particle per
+  berg and source at its last loss). Depths are capped by `berg_water_depth` where that is
+  positive (`min(draft, berg_water_depth)` before applying the factor `1`, `0.5`, or `0`);
+  if no earlier record shows a draft, water starts at the surface. Stores with different
+  `mass_quantum_kg` are accepted as long as `--mass` is a whole multiple of each.
+
+**Accounting, clock, and limits:**
+
+- Reads in bounded blocks (at most 20 million values per variable in memory) in exact
+  integer quanta and prints `in the store = in seeds + not placed` per store and source.
+  Exceeding `--max-particles` (default `2 000 000`) refuses without writing and suggests a
+  `--mass` with which the seeds fit.
+- `--start` is the instant at which the next run starts, in the calendar of the store: its
+  `time.start_date` with temporal interpolation; without it, on time means, the middle of
+  its first averaging window (12:00 for daily means). `--dt` is its `numerics.dt`. Every record with a
+  loss must fall at or after `--start` on a whole multiple of `--dt`.
+- Prints the last release step `last` and the minimum `time.n_steps` (`last + 1`; choose a
+  multiple of `numerics.output_freq` at least that large). Losses after the last record of
+  a run (`time.n_steps` not a multiple of `numerics.output_freq`) are not in the store and
+  cannot be seen.
+- A run continued with `--resume` is one store and works directly; shards may be merged
+  first or passed as separate stores; segments of a chain with one store per segment must
+  be joined along time first (`docs/io_and_time.md` §5.7).
 
 ---
 

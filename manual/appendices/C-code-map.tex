@@ -64,6 +64,7 @@ Sea-ice masked advection, preflight \& velocity lock & numerics/ice\_drift.py, e
 Dynamic statistics weights & statistics/ (weights.py, weights\_kernel.py, config.py) & \cref{sec:col-bgc-weights,sec:oil-stats-weights} \\
 Compiled module drivers \& fingerprinting & backends/numba/ (ops\_numba.py, fingerprint.py, driver\_gen.py, hook\_drivers.py) & \cref{sec:mod-drivers} \\
 Built-in physics modules & modules/ (buoyancy.py, dvm.py, sea\_ice.py, windage.py, stokes.py, oil.py, oil\_record.py, bgc\_traits.py, biofouling.py, regulated\_sinking.py, iceberg.py), engine/coast.py, numerics/column\_mean.py & \cref{ch:modules,ch:seaice,ch:surface,ch:column,ch:oil,ch:iceberg} \\
+Iceberg fragment and meltwater seeds & utils/iceberg\_seeds.py & \cref{sec:berg-meltwater} \\
 \bottomrule
 \end{longtable}
 
@@ -210,7 +211,8 @@ OilRecord, UNIT\_FACTORS, read\_record, derive, record\_density\_fit, record\_kv
 BgcTraits, bgc\_draw\_m0, bgc\_decay\_plain, bgc\_decay\_q10, bgc\_decay\_field, bgc\_retire & modules/bgc\_traits.py & \cref{sec:col-bgc-traits} \\
 Biofouling, biofilm\_geometry, encounter\_kernel, loss\_rate, phi1, biofilm\_substep, bf\_w\_term & modules/biofouling.py & \cref{sec:col-biofouling} \\
 RegulatedSinking, rs\_relax, rs\_logistic, rs\_w\_term & modules/regulated\_\allowbreak sinking.py & \cref{sec:col-regulated} \\
-Iceberg, iceberg\_init\_*, iceberg\_drift, iceberg\_lock, iceberg\_lock\_strong, iceberg\_step, iceberg\_step\_2d, iceberg\_book & modules/iceberg.py & \cref{ch:iceberg} \\
+Iceberg, fragment\_factor, fragment\_length, foot\_factor, iceberg\_init\_*, iceberg\_drift, iceberg\_lock, iceberg\_lock\_strong, iceberg\_step, iceberg\_step\_2d, iceberg\_book, iceberg\_book\_england, iceberg\_book\_huth & modules/iceberg.py & \cref{ch:iceberg} \\
+Store, release\_seconds, cumulative, portions, last\_size, fragments, meltwater & utils/iceberg\_seeds.py & \cref{sec:berg-meltwater} \\
 shelf\_elements, hold\_at\_coast & engine/coast.py & \cref{sec:berg-capsize-grounding} \\
 ColumnTable, column\_table, column\_uv, column\_top\_uv, column\_scalar\_mean & numerics/column\_mean.py & \cref{sec:berg-column} \\
 TrajectoryWriter.declare\_statuses, TrajectoryWriter.declare\_reasons, TrajectoryWriter.declare\_properties, TrajectoryWriter.declare\_summaries, TrajectoryWriter.write\_summaries & writers.py & \cref{sec:out-schema,sec:mod-output} \\

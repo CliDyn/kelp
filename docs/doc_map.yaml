@@ -575,6 +575,11 @@ iceberg:
   - src/kelp/modules/iceberg.py:iceberg_step
   - src/kelp/modules/iceberg.py:iceberg_step_2d
   - src/kelp/modules/iceberg.py:iceberg_book
+  - src/kelp/modules/iceberg.py:iceberg_book_england
+  - src/kelp/modules/iceberg.py:iceberg_book_huth
+  - src/kelp/modules/iceberg.py:fragment_factor
+  - src/kelp/modules/iceberg.py:fragment_length
+  - src/kelp/modules/iceberg.py:foot_factor
   - src/kelp/engine/coast.py:shelf_elements
   - src/kelp/engine/coast.py:slide_along_edge
   - src/kelp/engine/coast.py:hold_at_coast
@@ -584,6 +589,9 @@ iceberg:
   - src/kelp/numerics/column_mean.py:column_top_uv
   - src/kelp/numerics/column_mean.py:column_scalar_mean
   - src/kelp/engine/velocity_terms.py:sample_columns
+  - utils/iceberg_seeds.py:Store
+  - utils/iceberg_seeds.py:fragments
+  - utils/iceberg_seeds.py:meltwater
   doc: docs/iceberg.md
   verified_at: 1b39521
 interpolation:
@@ -727,6 +735,8 @@ modules:
   - src/kelp/modules/iceberg.py:iceberg_step
   - src/kelp/modules/iceberg.py:iceberg_step_2d
   - src/kelp/modules/iceberg.py:iceberg_book
+  - src/kelp/modules/iceberg.py:iceberg_book_england
+  - src/kelp/modules/iceberg.py:iceberg_book_huth
   - tests/test_buoyancy_reentrain.py
   doc: docs/configuration.md
   verified_at: 1b39521

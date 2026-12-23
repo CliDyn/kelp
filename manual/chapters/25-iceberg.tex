@@ -11,7 +11,8 @@ for several equal icebergs that are released together. The module needs the curr
 salinity of the ocean model, the 10-m wind, and the sea ice.
 
 This chapter describes what an iceberg is in KELP, the order of the processes in a time step, the equations with their
-sources, the seed file, a complete configuration, the output and the statistics, and the limits.
+sources, the seed file, a complete configuration, the output and the statistics, fragment breakup, the three-run chain
+for following fragments and meltwater (\srcfile{utils/iceberg\_seeds.py}), and the limits.
 
 % =====================================================================
 \section{What an Iceberg Is, and Its States}\label{sec:berg-lifecycle}
@@ -106,7 +107,9 @@ does.}
 \end{figure}
 
 An iceberg is never \code{BEACHED}, also when \conf{numerics.beaching} is switched on. \Cref{tab:berg-props} lists the
-variables that belong to an iceberg. They take 144 bytes per particle, and all of them are in the restart file.
+variables that belong to an iceberg. They take 144~bytes per particle without breakup (\conf{breakup: none}),
+152~bytes with \conf{breakup: england2020}, and 176~bytes with \conf{breakup: huth2022}; all of them are stored in the
+restart file.
 
 \begin{table}[htbp]
 \centering
@@ -125,10 +128,15 @@ Property & Type & Written & Meaning \\
 \code{berg\_mass} & \code{float64} & every record & Present mass of all icebergs of the particle (\si{\kilogram}). \\
 \code{berg\_melt\_basal}, \code{berg\_melt\_side}, \code{berg\_melt\_erosion} & \code{int64} & every record &
   Mass lost since the release at the base, at the sides and by waves, in quanta. \\
-\code{berg\_dmelt} & \code{float64} & every record & Mass lost in the one step that ends at the record (\si{\kilogram}). \\
+\code{berg\_calved} & \code{int64} & every record (breakup only) &
+  Mass broken off as fragments since the release, in quanta. Declared only with \conf{breakup: england2020} or \code{huth2022}. \\
+\code{berg\_dmelt} & \code{float64} & every record & Mass melted in the one step that ends at the record (\si{\kilogram}); excludes calved mass. \\
 \code{berg\_scale} & \code{float64} & once & Icebergs per particle. \\
 \code{berg\_q0} & \code{int64} & once & Released mass, in quanta. \\
 \code{berg\_v0} & \code{float64} & restart only & Volume of one iceberg at the release (\si{\cubic\metre}). \\
+\code{berg\_foot} & \code{float64} & restart only (\code{huth2022}) & Area of the underwater foot of one iceberg (\si{\square\metre}). \\
+\code{berg\_foot\_erosion}, \code{berg\_foot\_side} & \code{int64} & restart only (\code{huth2022}) &
+  Cumulative eroded and side-melted quanta already accounted for in \code{berg\_foot}. \\
 \code{berg\_n\_grounded}, \code{berg\_n\_refloated}, \code{berg\_n\_capsized} & \code{int32} & once &
   How often the iceberg ran aground, floated again, capsized. \\
 \code{berg\_n\_held} & \code{int32} & once & Steps held at a coast, an ice shelf or an open edge of a regional mesh. \\
@@ -149,7 +157,8 @@ Property & Type & Written & Meaning \\
 \section{Order of the Processes in a Time Step}\label{sec:berg-step-order}
 
 \Cref{fig:berg-step-order} shows one time step. An iceberg first drifts, with the size it has at the start of the
-step. Then it melts, then it may capsize, and last the module tests whether it is aground.
+step. Then it melts, then it may capsize, then the module tests whether it is aground, and last, when breakup is
+enabled, a drifting iceberg may lose fragments.
 
 \begin{figure}[htbp]
 \centering
@@ -179,9 +188,8 @@ step. Then it melts, then it may capsize, and last the module tests whether it i
      draft against the water depth.}};
 
   \node[flowbox,text width=70mm,fill=laggreen!12,draw=laggreen!75!black,below=of s6] (s7)
-    {\textbf{Status and counters} (\fn{resolve\_state}, \fn{iceberg\_book})\\
-     {\scriptsize Drifting, aground or melted; counts of \code{berg\_n\_grounded} and
-     \code{berg\_n\_refloated}.}};
+    {\textbf{Status, counters and breakup} (\fn{resolve\_state}, \fn{iceberg\_book*})\\
+     {\scriptsize Drifting, aground or melted; grounding counters; optional fragment breakup (\code{berg\_calved}).}};
 
   \node[flowbox,text width=70mm,below=of s7] (s8)
     {\textbf{Clock, statistics, output}\\
@@ -221,7 +229,8 @@ Three points of this order matter for the results:
     that has melted therefore adds nothing in later steps.
 \end{enumerate}
 
-\codeanchor{\fn{Iceberg.kernels}, \fn{iceberg\_step}, \fn{iceberg\_step\_2d}, \fn{iceberg\_book}
+\codeanchor{\fn{Iceberg.kernels}, \fn{iceberg\_step}, \fn{iceberg\_step\_2d}, \fn{iceberg\_book},
+\fn{iceberg\_book\_england}, \fn{iceberg\_book\_huth}
 (\srcfile{modules/iceberg.py}); \fn{hold\_at\_coast}, \fn{shelf\_elements} (\srcfile{engine/coast.py});
 \fn{reset\_values} (\srcfile{core/properties.py}); \fn{expire\_aged} (\srcfile{core/release.py}).}
 
@@ -497,28 +506,33 @@ dbar (\SI{1}{} dbar per metre of depth):
 % ---------------------------------------------------------------------
 \subsection{The new size and the mass budget}\label{sec:berg-mass}
 
-The losses of a step of length $\dt$ are taken in the order of the NEMO code: the base, then the sides, then the
-erosion,
+The losses of a step of length $\dt$ are taken in the order of \citet{marsh2015nemo}: the base, then the sides, then
+the erosion,
 \begin{equation}\label{eq:berg-size-step}
   H_1 = H - M_b\,\dt, \qquad (L_1, W_1) = (L, W) - M_v\,\dt, \qquad (L_2, W_2) = (L_1, W_1) - M_e\,\dt,
 \end{equation}
-where no size becomes negative. The masses are whole multiples of a smallest amount, the quantum
+where no size becomes negative, followed after status resolution by any fragments lost through breakup
+(\cref{sec:berg-breakup}). The masses are whole multiples of a smallest amount, the quantum
 $q = \conf{mass\_quantum\_kg}$ (\SI{1000}{\kilogram} by default). With the volume $V_0$ of one iceberg at the release and
-$q_0 = \operatorname{rint}(\text{\conf{scale}}\;\rho_{\mathrm{berg}} V_0 / q)$ released quanta, the quanta that are left
-after each of the three processes are
+$q_0 = \operatorname{rint}(\text{\conf{scale}}\;\rho_{\mathrm{berg}} V_0 / q)$ released quanta, both kept fixed for
+the entire life of the iceberg, the quanta that are left after each of the three melt processes are
 \begin{equation}\label{eq:berg-quanta}
   q_1 = \operatorname{rint}\Bigl(q_0\,\frac{L W H_1}{V_0}\Bigr), \qquad
   q_2 = \operatorname{rint}\Bigl(q_0\,\frac{L_1 W_1 H_1}{V_0}\Bigr), \qquad
   q_3 = \operatorname{rint}\Bigl(q_0\,\frac{L_2 W_2 H_1}{V_0}\Bigr),
 \end{equation}
-each at most as large as the one before. The differences are the mass lost at the base, at the sides and by erosion.
-They are counted as whole numbers, so
+each at most as large as the one before (starting from $q_{\mathrm{old}} = q_0 - \code{berg\_melt\_basal} -
+\code{berg\_melt\_side} - \code{berg\_melt\_erosion} - \code{berg\_calved}$). The differences are the mass lost at the
+base, at the sides and by erosion; breakup books its own difference $q_3 - q_4$ into \code{berg\_calved} in the same
+way, so rounding errors never accumulate across steps. Because all counts are exact integers,
 \begin{equation}\label{eq:berg-budget}
   \code{berg\_q0} = \frac{\code{berg\_mass}}{q} + \code{berg\_melt\_basal} + \code{berg\_melt\_side}
-    + \code{berg\_melt\_erosion}
+    + \code{berg\_melt\_erosion} + \code{berg\_calved}
 \end{equation}
-holds exactly for every iceberg at every record. When $q_3 = 0$ the iceberg has melted. Every particle must have at least
-one quantum and fewer than $2^{53}$ at its release; otherwise the run is refused.
+holds exactly for every iceberg at every record. Without breakup (\conf{breakup: none}), \code{berg\_calved} is zero
+and is not declared in the output. \code{berg\_dmelt} records melt only and never includes calved mass. When $q_3 = 0$
+the iceberg has melted. Every particle must have at least one quantum and fewer than $2^{53}$ at its release; otherwise
+the run is refused.
 
 \codeanchor{\fn{iceberg\_init\_quanta}, \fn{iceberg\_init\_mass}, \fn{iceberg\_step}
 (\srcfile{modules/iceberg.py}).}
@@ -650,6 +664,11 @@ Key & Units & Default & Valid range and rules \\
 \conf{slip\_floor} & \si{\metre\per\second} & $0.01$ & In $[0, 0.1]$. Least speed of the water past the iceberg. \\
 \conf{basal\_factor}, \conf{side\_factor}, \conf{erosion\_\allowbreak factor} & $1$ & $1.0$ & In $[0, 100]$; multiply the melt at the base, at the sides and the erosion by waves. $0$: off. \\
 \conf{capsize} & --- & \code{true} & Icebergs may roll over \eqref{eq:berg-capsize}. \\
+\conf{breakup} & --- & \code{none} & \code{none}, \code{england2020}, or \code{huth2022} (\cref{sec:berg-breakup}); \code{huth2022} needs \conf{decay: true}. \\
+\conf{breakup\_rate\_\allowbreak per\_day} & \si{\per\day} & $4.0$ & In $(0, 100]$, with $\lambda = r\,\dt/\SI{86400}{\second} \le 8$. Only with \conf{breakup: england2020}. \\
+\conf{breakup\_youngs\_\allowbreak modulus} & \si{\pascal} & $10^{8}$ (\code{england2020}), $10^{7}$ (\code{huth2022}) & In $[10^{6}, 10^{10}]$; sets the fragment length $l$. Only with \conf{breakup: england2020} or \code{huth2022}. \\
+\conf{breakup\_yield\_\allowbreak stress} & \si{\pascal} & $2.5\times 10^{5}$ & In $[10^{3}, 10^{7}]$; sets the critical foot length $l_f$. Only with \conf{breakup: huth2022}. \\
+\conf{seed} & --- & \conf{diffusion.seed} ($0$) & Integer in $[0, 2^{64})$ for the Poisson breakup draw. Only with \conf{breakup: england2020}. \\
 \conf{grounding} & --- & \code{true} & Icebergs may run aground. \\
 \conf{boundaries\_as\_\allowbreak coast} & --- & \code{false} & Must be \code{true} on a regional mesh. \\
 \conf{rho\_berg} & \si{\kilogram\per\cubic\metre} & $850.0$ & Finite in $(800, 920)$. \\
@@ -754,6 +773,7 @@ modules:
     erosion: martin_adcroft2010
     slip_floor: 0.01
     capsize: true
+    breakup: none
     grounding: true
     boundaries_as_coast: false
     mass_quantum_kg: 1000.0
@@ -786,20 +806,23 @@ Many archives keep only the surface fields. A 2-D run needs \conf{current: surfa
 \section{Output and Statistics}\label{sec:berg-stats}
 
 \paragraph{Output.} Every setting is a global attribute \code{iceberg\_<key>}, together with the fixed numbers of the
-equations. \code{vel\_u} and \code{vel\_v} are the velocity of the drifting iceberg at the start of the step. In a step
-along a coast they are the velocity of the slide, and 0 for an iceberg that is held. At the end of a job one line in
-the log gives the numbers of drifting, grounded and melted icebergs, of the events, and of the steps held at a coast, slid along one
-and in the grip of the sea ice. A warning follows when wind, water
-or bed values were missing in more than \SI{1}{\percent} of the steps of the icebergs.
+equations; keys belonging to another law of the base or another breakup scheme are omitted, and the random seed of
+\conf{breakup: england2020} is written in the core attribute \code{modules\_seeds}. \code{vel\_u} and \code{vel\_v}
+are the velocity of the drifting iceberg at the start of the step. In a step along a coast they are the velocity of the
+slide, and 0 for an iceberg that is held. At the end of a job one line in the log gives the numbers of drifting,
+grounded and melted icebergs, of the events, and of the steps held at a coast, slid along one and in the grip of the
+sea ice (plus \code{, <n> kg calved} when breakup is enabled). A warning follows when wind, water or bed values were
+missing in more than \SI{1}{\percent} of the steps of the icebergs.
 
 \paragraph{How much ice is left.} \Cref{lst:berg-config} has the weight \code{berg\_mass} and a weighted \code{budget}
 item. \code{weight} divided by \code{steps\_in\_window} is the mean mass in each month, by status. The released mass
-minus the sum over all statuses has melted.
+minus the sum over all statuses has melted plus, when breakup is switched on, broken off as fragments
+(\code{berg\_calved} times $q$).
 
 \paragraph{Where the meltwater goes.} The weight \code{berg\_dmelt} with a weighted \code{counts} item over the cells of a
 grid gives a map of the meltwater in kilograms. The item needs \conf{by: [cell, window]},
 \conf{status: [surfaced, settled, retired]} and \conf{every\_steps: 1}. \code{retired} belongs to the list because the last
-melt of an iceberg falls in the step in which it ends. A complete example is in \srcfile{docs/iceberg.md}.
+melt of an iceberg falls in the step in which it ends; mass broken off as fragments is not in \code{berg\_dmelt}. A complete example is in \srcfile{docs/iceberg.md}.
 
 In both cases \conf{quantum} must equal \conf{mass\_quantum\_kg} and \conf{units} must be \code{kg}. A run has one
 weight, so the budget and the map need two runs. The item \code{failures} counts how often icebergs run aground, float
@@ -810,6 +833,134 @@ icebergs.
 \codeanchor{\fn{Iceberg.attributes}, \fn{Iceberg.leg\_summary}, \fn{Iceberg.leg\_monitor}
 (\srcfile{modules/iceberg.py}); \fn{check\_weights\_property}, \fn{check\_statuses} (\srcfile{statistics/config.py});
 \fn{failure\_transitions} (\srcfile{statistics/items.py}).}
+
+% =====================================================================
+\section{Breakup}\label{sec:berg-breakup}
+
+Wave erosion undercuts an iceberg at the waterline, leaving a submerged foot whose buoyancy bends the overhanging ice
+until a slab fractures and breaks off. In KELP, breakup executes in the \code{post\_resolve} hook after melt, capsize
+and grounding have been settled. The mass of the fragments leaves the parent iceberg in exact quanta into
+\code{berg\_calved}; the fragments themselves are not tracked inside the same run (\cref{sec:berg-meltwater}).
+
+Both schemes model rectangular fragments of length $3l$, width $l$, and parent thickness $H$, where $l$ follows from
+the flexural rigidity $B$ of an elastic plate floating on water of density $\rho_w$
+\citep{england2020modeling,huth2022breakup}:
+\begin{equation}\label{eq:berg-flexure}
+  B = \frac{E\,H^3}{12\,(1 - \nu^2)}, \qquad
+  l_w = \Bigl(\frac{B}{g\,\rho_w}\Bigr)^{1/4}, \qquad
+  l = \frac{\pi}{2\sqrt{2}}\,l_w,
+\end{equation}
+with $g = \SI{9.81}{\metre\per\square\second}$, Poisson's ratio $\nu = 0.3$, and effective Young's modulus
+$E = \conf{breakup\_youngs\_modulus}$. At $\rho_w = \SI{1025}{\kilogram\per\cubic\metre}$ and $H = \SIrange{200}{400}{\metre}$,
+$E = \SI{1e8}{\pascal}$ gives $l = \SIrange{324.5}{545.8}{\metre}$ ($3l = \SIrange{973.5}{1637.3}{\metre}$), while
+$E = \SI{1e7}{\pascal}$ gives $l = \SIrange{182.5}{306.9}{\metre}$ ($3l = \SIrange{547.5}{920.7}{\metre}$). An iceberg
+breaks only while $L > 3l$.
+
+\subsection{Poisson breakup (\texttt{england2020})}\label{sec:berg-england}
+
+With \conf{breakup: england2020} \citep[Eq.~4]{england2020modeling}, the number $k$ of fragments lost in a step of
+length $\dt$ (in days) is drawn from a Poisson distribution of mean $\lambda = r\,\dt$,
+\begin{equation}\label{eq:berg-poisson}
+  P(k, \dt) = \frac{(r\,\dt)^k\,e^{-r\,\dt}}{k!},
+\end{equation}
+where $r = \conf{breakup\_rate\_per\_day}$ (default \SI{4.0}{\per\day}). Breakup acts only while the iceberg is
+drifting, while $L > 3l$, and where the sea-ice concentration at the step end is at most $0.5$ (open water when no ice
+stream is configured or concentration is missing). The draw is capped at $32$ events per step and preflight refuses
+$\lambda > 8$ (where $P(K > 32) \approx 3.2\times 10^{-11}$); $k$ is further reduced if needed so that
+$L_1 = L - k\,(3l^2/W)$ stays strictly above $3l$, while $W$ stays unchanged and the two sides are reordered so that
+\code{berg\_length} remains the longer side. \citet{england2020modeling} do not print $E$; the default
+\SI{1e8}{\pascal} reproduces their stated $l \approx \SIrange{320}{550}{\metre}$ for $H = \SIrange{200}{400}{\metre}$.
+The draw uses the counter-based generator keyed by \conf{seed} (default \conf{numerics.diffusion.seed}), realization,
+global particle index, and global step, so shards, restarts, and thread counts agree bit for bit.
+
+\subsection{Foot-area breakup (\texttt{huth2022})}\label{sec:berg-huth}
+
+With \conf{breakup: huth2022} \citep[Eqs.~12--16]{huth2022breakup}, breakup is deterministic and tracks the underwater
+foot area $A_f$ of a single iceberg (\code{berg\_foot}, \si{\square\metre}, restart only). Wave erosion grows $A_f$
+while submerged side melt reduces it, and a fragment breaks off whenever $A_f \ge 3l\,l_f$, with critical foot length
+\begin{equation}\label{eq:berg-foot}
+  l_f = \frac{e^{\pi/4}\,\rho_w\,H\,\sigma_y}{6\,\rho_{\mathrm{berg}}\,l_w\,g\,(\rho_w - \rho_{\mathrm{berg}})},
+  \qquad \frac{\mathrm{d}A_f}{\mathrm{d}t} = \frac{\mathrm{d}A_e}{\mathrm{d}t} - \frac{\mathrm{d}A_v}{\mathrm{d}t},
+\end{equation}
+where $\sigma_y = \conf{breakup\_yield\_stress}$. With the defaults recommended in section~5 of
+\citet{huth2022breakup} ($E = \SI{1e7}{\pascal}$, $\sigma_y = \SI{2.5e5}{\pascal}$) and default densities, an iceberg
+of thickness $H = \SI{250}{\metre}$ has $l = \SI{215.7}{\metre}$, $l_f = \SI{82.6}{\metre}$, and
+$3l\,l_f = \SI{53475}{\square\metre}$. Because erosion drives the foot, \conf{breakup: huth2022} requires
+\conf{decay: true}.
+
+\citet{huth2022breakup} do not print how eroded and side-melted mass convert to foot area in Eq.~15. In KELP, the
+eroded volume of one iceberg is divided by the freeboard $H\,(1 - r)$ and the side-melt volume by the draft $H\,r$,
+matching the article's description that wave erosion removes ice from the freeboard while side melt acts below sea
+level (and the code published by the authors, which applies the same conversion to full-thickness masses; their
+recommended $E$ and $\sigma_y$ belong to this scaling). Dividing the eroded volume by the full thickness $H$ instead
+would make the foot grow $1/(1 - r) \approx 5.9$ times more slowly at default densities.
+
+When $W > 3l$, the whole perimeter contributes and $k$ simultaneous events shrink both sides by
+\begin{equation}\label{eq:berg-huth-ds}
+  \mathrm{d}s = \frac{(L + W) - \sqrt{(L + W)^2 - 12\,k\,l^2}}{2},
+\end{equation}
+with at most as many events in a step as bring $W$ to $3l$ or just below it \citep[Eq.~16]{huth2022breakup}. When
+$W \le 3l < L$, only the short ends contribute (perimeter share $W/(L + W)$), and only $L$ shrinks, by $k\,(3l^2/W)$,
+staying above $3l$. Unlike \code{england2020}, \code{huth2022} has no sea-ice concentration threshold; sea ice enters
+only by damping wave erosion.
+
+\paragraph{Choosing a scheme and KELP conventions.} Use \code{england2020} for multi-year simulations of large tabular
+icebergs where open-water breakup rates are desired without tuning wave erosion, and \code{huth2022} when fragmentation
+should follow wave erosion and sea-ice cover directly; both schemes use tuned parameters ($r$, $E$, $\sigma_y$) and
+neither has been validated against observed icebergs on real ocean forcing yet. Six choices are specific to KELP:
+(1)~\code{england2020} evaluates the $0.5$ sea-ice concentration limit at the step end;
+(2)~grounded icebergs neither grow a foot nor break (in \code{huth2022}, internal melt counters still advance while
+aground so erosion aground does not count later);
+(3)~all \code{berg\_scale} bergs of a particle break alike;
+(4)~\code{england2020} caps events at $32$ per step (refusing $\lambda > 8$);
+(5)~\code{huth2022} scales foot area by freeboard and draft as stated above; and
+(6)~capsize leaves \code{berg\_foot} unchanged.
+
+\codeanchor{\fn{fragment\_factor}, \fn{fragment\_length}, \fn{foot\_factor}, \fn{iceberg\_book\_england},
+\fn{iceberg\_book\_huth}, \fn{GRAVITY}, \fn{POISSON\_RATIO}, \fn{BREAKUP\_CONC}, \fn{LAM\_MAX},
+\fn{YOUNGS\_MODULI} (\srcfile{modules/iceberg.py}).}
+
+% =====================================================================
+\section{Following the Meltwater}\label{sec:berg-meltwater}
+
+An iceberg run tracks only the parent icebergs. To follow the fragments and then the meltwater in the same ocean
+output, KELP chains three runs using \srcfile{utils/iceberg\_seeds.py}:
+\begin{enumerate}[leftmargin=1.5em]
+  \item \emph{Run A (parent icebergs):} \conf{modules.iceberg} with \conf{breakup: england2020} or \code{huth2022}.
+  \item \emph{Run B (fragments):} \code{python utils/iceberg\_seeds.py fragments <store\_A> --output fragments.dat --start <ISO> --dt <S> [--mass <KG>]} writes 10-column seeds (\code{lon lat 0 release\_sec weight\_kg 0 3l l H scale}) for a second iceberg run with \conf{breakup: none} and the same \conf{rho\_berg}, \conf{rho\_water}, and \conf{mass\_quantum\_kg}.
+  \item \emph{Run C (meltwater):} \code{python utils/iceberg\_seeds.py meltwater <store\_A> <store\_B> --output water.dat --start <ISO> --dt <S> --mass <KG> [--sources base,side,waves]} writes 5-column passive water seeds (\code{lon lat depth release\_sec weight\_kg}) for a 3-D run without \conf{modules.iceberg}, with vertical mixing (\conf{az\_const}), scalar sampling, and \conf{statistics.weights} in kilograms (\srcfile{examples/config\_iceberg\_meltwater.yaml}; full configs for A, B, and C in \srcfile{docs/iceberg.md}).
+\end{enumerate}
+
+\paragraph{Clock, run lengths, and accounting.} A record in a trajectory store is the end of a step. Pass as
+\code{--start} the instant at which the next run starts, in the store's calendar: with \conf{temporal\_interp: true} its
+\conf{time.start\_date}; without it, on time means, the middle of its first averaging window (12:00 for daily means). Pass
+its \conf{numerics.dt} as \code{--dt}; every record with a loss must fall a whole number of steps after \code{--start}.
+Because a seed released at step $n$ of an $n$-step run never moves, the tool prints \code{last + 1} as the smallest
+\conf{time.n\_steps}; with \conf{numerics.output\_freq: f}, choose a multiple of $f$ at least that large. Losses
+occurring after the last written record of a run (\conf{time.n\_steps} not a multiple of \conf{numerics.output\_freq})
+are not in the store and cannot be seen by the tool. Furthermore, run~A must end at least two record intervals before
+the forcing ends, so that its last fragments (run~B) and their meltwater (run~C) still have currents to move in. A
+resumed run (\code{--resume}) is one store and works directly; shards may be merged first or passed as separate stores
+in order; segments of a chain with one store per segment must be joined along time first (\cref{sec:out-merge}), as a
+later segment given alone is refused when bergs already hold losses from earlier records.
+
+The tool reads cumulative integer quanta in bounded blocks (at most $2\times 10^7$ values per variable) and prints the
+exact balance \code{in the store = in seeds + not placed} per store and source. \code{--mass} must be a whole multiple
+of \conf{mass\_quantum\_kg} in every input store (default one quantum for \code{fragments}; required for
+\code{meltwater}); exceeding \code{--max-particles} (default $2\times 10^6$) refuses without writing and suggests a
+fitting \code{--mass}. Parents that melted out take their size or draft from the latest earlier record with a positive
+value; in \code{fragments}, parents thinner than \SI{1}{\metre} are raised to \SI{1}{\metre} with \code{scale}
+preserving the exact mass, and losses from bergs with no positive thickness record are counted as \code{not placed}.
+
+\paragraph{Immediate capsize in run~B and limits.} Each fragment starts at length $3l$, width $l$, and thickness $H$.
+By \eqref{eq:berg-capsize}, fragments capsize immediately in run~B whenever $l/H < 0.9217$ (at default densities):
+thicker than about \SI{192}{\metre} for $E = \SI{1e7}{\pascal}$ and about \SI{1920}{\metre} for
+$E = \SI{1e8}{\pascal}$. Birth times are known only to the record interval of runs~A and~B (daily records are usually
+sufficient); fragments and meltwater start at the parent's centre (base water at $\min(D, H_{\mathrm{col}})$, side
+melt at half that depth, wave erosion at the surface, without buoyant plume rise); and run~C does not read sea ice.
+
+\codeanchor{\fn{Store}, \fn{release\_seconds}, \fn{cumulative}, \fn{portions}, \fn{last\_size}, \fn{fragments},
+\fn{meltwater} (\srcfile{utils/iceberg\_seeds.py}).}
 
 % =====================================================================
 \section{Scope and Limits}\label{sec:berg-limits}
@@ -823,10 +974,12 @@ The module runs forward in time on FESOM2 meshes (node or element velocities) an
 output is written, also by \code{kelp info}. The limits of this version are:
 \end{sloppypar}
 \begin{enumerate}[leftmargin=1.5em]
-  \item \emph{No breakup.} Large icebergs also break apart \citep{england2020modeling}. This
-    process is missing, so large icebergs live too long.
-  \item \emph{Icebergs that stand still in reality often drift away in the model.} In 90-day runs from observed positions
-    of Antarctic icebergs \citep{budge2018database}, 2000--2020, icebergs that moved more than \SI{90}{\kilo\metre} went about
+  \item \emph{Breakup is off by default and not yet compared with observations.} Large icebergs break apart
+    \citep{england2020modeling,huth2022breakup}; with the default \conf{breakup: none} they live too long. When
+    \code{england2020} or \code{huth2022} is enabled, the parameters ($r$, $E$, $\sigma_y$) are tuned values, and
+    breakup in KELP runs on real ocean forcing has not been compared with observations yet.
+  \item \emph{Icebergs that stand still in reality often drift away in the model.} In 90-day runs without breakup from
+    observed positions of Antarctic icebergs \citep{budge2018database}, 2000--2020, icebergs that moved more than \SI{90}{\kilo\metre} went about
     as far as observed (medians 343 and \SI{305}{\kilo\metre}; median position error \SI{200}{\kilo\metre}). Of
     1569 starts at which the real iceberg stood still, only \SI{15}{\percent} stayed within \SI{10}{\kilo\metre}
     in the model. A coarse mesh smooths the banks on which icebergs rest: under the 98 icebergs that stood still the
@@ -834,7 +987,8 @@ output is written, also by \code{kelp info}. The limits of this version are:
     \SI{557}{\metre} (medians). In other places the minimum depth of the mesh holds an iceberg where the real sea is deep.
     The thickness is seldom known, and the module knows no fast ice. Check \code{berg\_water\_depth} against a real
     relief before reading grounding places or melt on the shelf from a run.
-  \item \emph{Only icebergs in a run.} Diffusion and all other physics modules are refused.
+  \item \emph{Only icebergs in a run.} Diffusion and all other physics modules are refused; use
+    \srcfile{utils/iceberg\_seeds.py} to chain fragment and passive 3-D meltwater runs (\cref{sec:berg-meltwater}).
   \item \emph{Forward runs only}, because melt and grounding cannot be undone.
   \item \emph{A 3-D run needs the vertical velocity,} although icebergs do not use it.
   \item \emph{The melt at the base of a giant iceberg} depends on \conf{basal\_law} and \conf{slip\_background}. Compare both
@@ -861,8 +1015,14 @@ output is written, also by \code{kelp info}. The limits of this version are:
 The tests use synthetic meshes and fields and known solutions:
 \begin{itemize}[leftmargin=1.5em]\raggedright
   \item \srcfile{tests/test\_iceberg\_kernels.py}: the wind drift, the ice ramps, the melt rates, the mass budget,
-    capsize and grounding;
-  \item \srcfile{tests/test\_iceberg\_config.py}: every key, the checks before a run, the refusals and the attributes;
+    capsize, grounding, and both breakup schemes (\code{england2020} and \code{huth2022});
+  \item \srcfile{tests/test\_iceberg\_config.py}: every key, the checks before a run, the refusals, the guide
+    configurations, and the attributes;
+  \item \srcfile{tests/test\_iceberg\_runs.py}, \srcfile{tests/test\_iceberg\_restart.py},
+    \srcfile{tests/test\_iceberg\_statistics.py}: full runs with and without breakup, restarts, shards, threads,
+    realizations, and mass-budget statistics;
+  \item \srcfile{tests/test\_iceberg\_seeds.py}: \srcfile{utils/iceberg\_seeds.py} (\code{fragments} and
+    \code{meltwater}), exact integer accounting, calendar clocks, thin parents, and refusals;
   \item \srcfile{tests/test\_column\_mean.py}, \srcfile{tests/test\_column\_requirements.py},
     \srcfile{tests/test\_column\_terms.py}, \srcfile{tests/test\_column\_loop.py}: the averages over the draft, alone and
     in runs, with restarts, shards and several threads;

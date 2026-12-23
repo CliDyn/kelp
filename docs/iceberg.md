@@ -1,12 +1,13 @@
-# Icebergs: drift, melt, capsize and grounding (`modules.iceberg`)
+# Icebergs: drift, melt, capsize, grounding and breakup (`modules.iceberg`)
 
 > **Covers:** the built-in `iceberg` physics module (`kelp.modules.iceberg`,
 > module id `41`, version `"1"`) — what an iceberg is in KELP and its statuses,
 > the current over the draft, the wind drift, the drift with sea ice, melt at the
 > base and at the sides, erosion by waves, the mass budget, capsize, grounding,
-> coasts, ice shelves and regional meshes, every configuration key, the fields the
-> module reads, sizes in the seed file, runs on 2-D output, output variables,
-> statistics, common mistakes, and limits.
+> breakup (`england2020` and `huth2022`), coasts, ice shelves and regional meshes,
+> every configuration key, the fields the module reads, sizes in the seed file,
+> runs on 2-D output, output variables, statistics, following fragments and
+> meltwater with `utils/iceberg_seeds.py`, common mistakes, and limits.
 > **Does not cover:** the setup of forcing streams in general
 > (`aux_streams.md`), in-run statistics in general (`statistics.md`), HEALPix
 > stores (`healpix.md`), or the internals for module authors (`dev/engine.md`,
@@ -19,6 +20,11 @@
 > `src/kelp/modules/iceberg.py:iceberg_step`,
 > `src/kelp/modules/iceberg.py:iceberg_step_2d`,
 > `src/kelp/modules/iceberg.py:iceberg_book`,
+> `src/kelp/modules/iceberg.py:iceberg_book_england`,
+> `src/kelp/modules/iceberg.py:iceberg_book_huth`,
+> `src/kelp/modules/iceberg.py:fragment_factor`,
+> `src/kelp/modules/iceberg.py:fragment_length`,
+> `src/kelp/modules/iceberg.py:foot_factor`,
 > `src/kelp/engine/coast.py:shelf_elements`,
 > `src/kelp/engine/coast.py:slide_along_edge`,
 > `src/kelp/engine/coast.py:hold_at_coast`,
@@ -26,19 +32,26 @@
 > `src/kelp/numerics/column_mean.py:column_table`,
 > `src/kelp/numerics/column_mean.py:column_uv`,
 > `src/kelp/numerics/column_mean.py:column_top_uv`,
-> `src/kelp/numerics/column_mean.py:column_scalar_mean`.
+> `src/kelp/numerics/column_mean.py:column_scalar_mean`,
+> `utils/iceberg_seeds.py:Store`,
+> `utils/iceberg_seeds.py:fragments`,
+> `utils/iceberg_seeds.py:meltwater`.
 > **Verified at:** see `docs/doc_map.yaml` (stamped via check_doc_sync --bless).
 
 With `modules.iceberg` every particle of a run is an iceberg, from a small berg of
 some tens of metres to a giant one. It drifts with the current, the wind and the
-sea ice. It melts, may capsize, and may run aground and float again. The run
-records its size and mass, and the meltwater of each process.
+sea ice. It melts, may capsize, may run aground and float again, and may break up
+into fragments. The run records its size and mass, the meltwater of each process,
+and the mass broken off as fragments. A companion tool (`utils/iceberg_seeds.py`)
+turns the trajectory store of an iceberg run into seed files for a follow-up run
+of the fragments and a passive 3-D run of the meltwater.
 
 The module needs three kinds of input: the ocean output of the run (currents,
 temperature, salinity), the 10-m wind, and the sea ice. One particle can also stand
 for several equal icebergs that are released together.
 
-Ready template: `examples/config_iceberg.yaml`.
+Ready templates: `examples/config_iceberg.yaml` (iceberg run) and
+`examples/config_iceberg_meltwater.yaml` (passive 3-D meltwater run).
 
 ---
 
@@ -78,8 +91,9 @@ Temperatures are in degrees Celsius; output in kelvin is converted. The melt rat
 are losses of ice thickness in metres per day.
 
 In each time step the iceberg first moves, with the size it has at the start of the
-step. Then it melts, then it may capsize, and at the end the module tests whether it
-is aground.
+step. Then it melts, then it may capsize, then the module tests whether it is aground,
+and last, when a breakup scheme is configured (§10), a drifting iceberg may lose
+fragments.
 
 ### 2.1 The current over the draft
 
@@ -303,18 +317,26 @@ pressure `p` in dbar (1 dbar per metre of depth):
 
 ### 2.5 The new size and the mass budget
 
-The losses are taken in the order of the NEMO code: first the base from the thickness,
-then the sides from length and width, then the erosion from length and width. Each
-process gets its own part of the lost mass.
+The losses are taken in the order of Marsh et al. (2015): first the base from the
+thickness, then the sides from length and width, then the erosion from length and
+width, and last, after grounding is settled, any fragments lost by breakup (§10).
+Each process gets its own part of the lost mass.
 
 The masses are whole multiples of a smallest amount, the quantum `mass_quantum_kg`
-(1000 kg by default). The sum of the present mass and the three melted masses
-therefore equals the released mass exactly, for every iceberg at every record:
+(1000 kg by default). The volume `berg_v0` and the released quanta `berg_q0` remain
+fixed at their release values for the entire life of the iceberg, so every melt or
+breakup step computes the remaining quanta by rounding the ratio of current volume to
+`berg_v0` times `berg_q0`. Rounding errors therefore never accumulate across steps.
+The sum of the present mass, the three melted masses, and the mass broken off as
+fragments equals the released mass exactly, for every iceberg at every record:
 
-    berg_q0 = berg_mass / mass_quantum_kg + berg_melt_basal + berg_melt_side + berg_melt_erosion
+    berg_q0 = berg_mass / mass_quantum_kg + berg_melt_basal + berg_melt_side + berg_melt_erosion + berg_calved
 
-`berg_q0` and the three `berg_melt_*` variables count quanta. The iceberg ends as
-`RETIRED` / `MELTED` when no more than half a quantum is left.
+`berg_q0`, the three `berg_melt_*` variables, and `berg_calved` count quanta. Without
+a breakup scheme (`breakup: none`), `berg_calved` is zero and is not written to the
+output. `berg_dmelt` counts meltwater only; mass broken off as fragments is not in
+`berg_dmelt`. The iceberg ends as `RETIRED` / `MELTED` when no more than half a
+quantum is left.
 
 ### 2.6 Capsize
 
@@ -389,6 +411,11 @@ the valid values. A key set to `null` counts as not given.
 | `slip_floor` | m s-1 | `0.01` | The least speed of the water past the iceberg; 0 to 0.1. |
 | `basal_factor`, `side_factor`, `erosion_factor` | 1 | `1.0` | Multiply the melt at the base, the melt at the sides and the erosion by waves; 0 to 100. 0 switches the process off. |
 | `capsize` | — | `true` | Icebergs may roll over. |
+| `breakup` | — | `none` | `none`, `england2020`, or `huth2022` (§10). `huth2022` needs `decay: true`. |
+| `breakup_rate_per_day` | day^-1 | `4.0` | Mean number of fragments broken off per day; in `(0, 100]`, and `breakup_rate_per_day * dt / 86400` at most `8`. Only with `breakup: england2020`; refused otherwise. |
+| `breakup_youngs_modulus` | Pa | `1.0e+8` (`england2020`), `1.0e+7` (`huth2022`) | Effective Young's modulus of ice; in `[1.0e+6, 1.0e+10]`. Sets the fragment length `l`. Only with `breakup: england2020` or `huth2022`; refused with `none`. |
+| `breakup_yield_stress` | Pa | `2.5e+5` | Yield stress of ice; in `[1.0e+3, 1.0e+7]`. Sets the critical underwater foot length `l_f`. Only with `breakup: huth2022`; refused otherwise. |
+| `seed` | — | `numerics.diffusion.seed` (default `0`) | Random seed for the Poisson breakup draw; integer in `[0, 2^64)`. Only with `breakup: england2020`; refused otherwise. |
 | `grounding` | — | `true` | Icebergs may run aground. |
 | `boundaries_as_coast` | — | `false` | Must be `true` on a regional mesh; every edge then acts as a coast, also the open ones (§7). |
 | `rho_berg` | kg m-3 | `850.0` | Density of the iceberg; between 800 and 920. |
@@ -530,7 +557,7 @@ The module asks only for the fields that the chosen options use.
 | Salinity at the keel | step start | `decay` with `basal_law: three_equation` and `basal_level: keel` |
 | Salinity averaged over the draft | step start | `decay` with `side_melt: rackow2017` |
 | 10-m wind | at every stage and at the step start | always |
-| Ice concentration | with `lock` at every stage; at the step end | `ice_stream` |
+| Ice concentration | with `lock` at every stage; at the step end | `ice_stream` (also wave damping and `breakup: england2020`) |
 | Ice velocity, ice volume or thickness | at every stage | `lock`, and `lock_strength` for the last two; without effect on icebergs longer than `lock_max_length_m` |
 | Bed depth and sea-surface elevation | step end, at the nearest node | `grounding`, `berg_water_depth` |
 
@@ -703,7 +730,8 @@ switched on.
 | `berg_water_depth` | every record | m | Depth of the water at the iceberg, as the grounding test uses it: the bed of the nearest node plus the elevation. 0 where the mesh has no bed depth. |
 | `berg_mass` | every record | kg | Present mass of all icebergs of the particle. |
 | `berg_melt_basal`, `berg_melt_side`, `berg_melt_erosion` | every record | quanta (`units` is e.g. `1000 kg`) | Mass lost since the release at the base, at the sides and by wave erosion. |
-| `berg_dmelt` | every record | kg | Mass lost in the one step that ends at the record. |
+| `berg_calved` | every record (with breakup only) | quanta (`units` is e.g. `1000 kg`) | Mass broken off as fragments since the release. Present only when `breakup` is `england2020` or `huth2022`. |
+| `berg_dmelt` | every record | kg | Mass melted in the one step that ends at the record (does not include calved mass). |
 | `berg_scale` | once | 1 | Icebergs per particle. |
 | `berg_q0` | once | quanta | Released mass. |
 | `berg_n_grounded`, `berg_n_refloated`, `berg_n_capsized` | once | 1 | How often the iceberg ran aground, floated again, capsized. |
@@ -726,25 +754,36 @@ melt_kg = (ds.berg_melt_basal + ds.berg_melt_side + ds.berg_melt_erosion) * quan
 are missing while it is aground. In a step along a coast they are the velocity of the slide,
 the distance over the length of the step, and 0 for an iceberg that is held.
 
-The state of an iceberg takes 144 bytes, all of it in the restart file. With
-`numerics.output_float32: true` the variables in metres and kilograms that are written at
-every record are stored in single precision. The melt in quanta stays exact.
+The state of an iceberg takes 144 bytes per particle without breakup (`breakup: none`),
+152 bytes with `breakup: england2020` (adding `berg_calved`), and 176 bytes with
+`breakup: huth2022` (adding `berg_calved` and the three restart-only foot properties
+`berg_foot`, `berg_foot_erosion`, and `berg_foot_side`). All of it is stored in the
+restart file. With `numerics.output_float32: true` the variables in metres and kilograms
+that are written at every record are stored in single precision. The melt and calved
+masses in quanta stay exact `int64` integers.
 
 Every setting is a global attribute `iceberg_<key>`, together with the fixed numbers of the
-equations. `iceberg_basal_law`, `iceberg_slip_background` and the three `iceberg_*_factor` tell
-how the iceberg melted. A key that belongs to the other law of the base is missing, for example
-`iceberg_basal_gate` with the three equations.
+equations. `iceberg_basal_law`, `iceberg_slip_background`, the three `iceberg_*_factor`,
+and `iceberg_breakup` tell how the iceberg melted and whether it broke up. A key that
+belongs to another law of the base or another breakup scheme is left out: for example,
+`iceberg_basal_gate` is absent with `three_equation`, and `iceberg_breakup_yield_stress`
+is present only with `huth2022`. The random seed of `breakup: england2020` is stored in
+the core attribute `modules_seeds` rather than in an `iceberg_seed` attribute, so merging
+shards that used different seeds is refused automatically.
 
-`kelp info` prints the ranges of size and draft, the chosen processes with their numbers, and
-the notes on missing sea ice, beaching and a stepped bed. At the end of a job the log has a line such as:
+`kelp info` prints the ranges of size and draft, the chosen processes with their numbers,
+the active breakup scheme (or, with `breakup: none`, a note whenever released icebergs
+are longer than three fragment lengths and would lose fragments), and the notes on
+missing sea ice, beaching and a stepped bed. At the end of a job the log has a line such as:
 
 ```text
-iceberg: 812 drifting, 41 aground, 147 melted; went aground 230 times, refloated 189, capsized 96, held at a coast in 1204 steps, slid along one in 5310, in the grip of the ice in 8450 steps
+iceberg: 812 drifting, 41 aground, 147 melted; went aground 230 times, refloated 189, capsized 96, held at a coast in 1204 steps, slid along one in 5310, in the grip of the ice in 8450 steps, 281457911000 kg calved
 ```
 
-The three numbers of steps at the end are sums over all icebergs since their release. If
-almost no step is in the grip of the ice although the region is covered, the ice is thinner
-than §2.3 needs.
+The trailing `, <n> kg calved` is printed only when a breakup scheme is switched on. The
+three numbers of steps are sums over all icebergs since their release. If almost no step
+is in the grip of the ice although the region is covered, the ice is thinner than §2.3
+needs.
 
 A warning follows when wind, water or bed values were missing in more than 1 % of the steps
 of the icebergs in this job.
@@ -778,7 +817,8 @@ statistics:
 
 `weight` divided by `steps_in_window` is the mean mass in each month, separately for drifting
 (`surfaced`), grounded (`settled`) and other icebergs. The released mass minus the sum over
-all statuses is the mass that has melted.
+all statuses is the mass that has melted plus, when breakup is switched on, the mass broken
+off as fragments (`berg_calved * mass_quantum_kg`).
 
 ### 9.2 Where the meltwater goes (`berg_dmelt`)
 
@@ -806,7 +846,8 @@ statistics:
 ```
 
 `weight` is the mass of meltwater in each cell and month, in kilograms. `retired` must be in
-the list, because the last melt of an iceberg falls in the step in which it ends. A value above
+the list, because the last melt of an iceberg falls in the step in which it ends. Mass
+broken off as fragments (`berg_calved`) is not in `berg_dmelt`. A value above
 `max` stops the run, so give a generous one.
 
 - The map must count every step. `every_steps` above 1 is refused with this weight.
@@ -822,7 +863,538 @@ run with icebergs.
 
 ---
 
-## 10. Common mistakes and what the refusal says
+## 10. Breakup
+
+Large tabular icebergs do not shrink by melting alone. Wave erosion undercuts the ice near
+the waterline, leaving a submerged foot whose upward buoyancy bends the overhanging ice
+until a slab fractures and breaks off. In KELP, breakup runs at the end of each time step
+after melt, capsize, and grounding have been settled. The mass of the fragments leaves the
+parent iceberg in whole quanta and is recorded in `berg_calved`. The fragments are not
+tracked inside the same run; §11 describes how to turn `berg_calved` into a follow-up run
+for the fragments and a third run for the meltwater.
+
+Both schemes describe rectangular fragments of length `3 l` and width `l`, with the
+thickness `H` of the parent iceberg at the end of the step. The flexural length scale
+`l_w` and fragment width `l` follow from the flexural rigidity `B` of an elastic plate
+floating on water of density `rho_water` (England, Wagner, & Eisenman, 2020, section
+"Proposed model of iceberg breakup", https://doi.org/10.1126/sciadv.abd1273; Huth,
+Adcroft, & Sergienko, 2022, Eqs. 13–14, https://doi.org/10.1029/2021MS002869):
+
+    B   = E * H^3 / (12 * (1 - nu^2))
+    l_w = (B / (g * rho_water))^(1/4)
+    l   = (pi / (2 * sqrt(2))) * l_w
+
+Here `g = 9.81` m s-2, Poisson's ratio is `nu = 0.3`, and `E` is the effective Young's
+modulus (`breakup_youngs_modulus`, in Pa). With `rho_water = 1025` kg m-3 and `E = 1.0e+8`
+Pa, an iceberg of thickness `H = 200` to `400` m produces fragments with `l` from `324.5`
+to `545.8` m (`3 l` from `973.5` to `1637.3` m). With `E = 1.0e+7` Pa, `l` ranges from
+`182.5` to `306.9` m (`3 l` from `547.5` to `920.7` m). An iceberg breaks only while its
+length `L` exceeds `3 l`.
+
+### 10.1 `breakup: england2020`
+
+With `breakup: england2020` (England, Wagner, & Eisenman, 2020, section "Proposed model of
+iceberg breakup", Eq. 4; https://doi.org/10.1126/sciadv.abd1273), the number `k` of
+fragments lost in a time step of length `dt` (in days) is drawn from a Poisson
+distribution with mean `lambda = r * dt`:
+
+    P(k, dt) = (r * dt)^k * exp(-r * dt) / k!
+
+`r` is `breakup_rate_per_day` (default `4.0` per day). The iceberg breaks only while it is
+drifting, while `L > 3 l`, and where the sea-ice concentration is at most `0.5`. The drawn
+number `k` is reduced if necessary so that the new length `L_1 = L - k * (3 * l^2 / W)`
+remains strictly above `3 l`. The width `W` stays unchanged, and if `L_1` falls below `W`
+the two horizontal sides exchange names so that `berg_length` always holds the longer
+side.
+
+England, Wagner, & Eisenman (2020) do not print a value for `E`; the default
+`breakup_youngs_modulus: 1.0e+8` Pa reproduces their reported fragment widths of about
+`320` to `550` m for thicknesses between `200` and `400` m. Both `r` and `E` are tuned
+parameters calibrated in that article to large Antarctic icebergs.
+
+The random draw uses the counter-based generator keyed by `seed` (default
+`numerics.diffusion.seed`, which defaults to `0`), realization index, global particle
+index, and global step. Shards, restarts, blocks, and different thread counts therefore
+reproduce the same breakup sequence bit for bit.
+
+### 10.2 `breakup: huth2022`
+
+With `breakup: huth2022` (Huth, Adcroft, & Sergienko, 2022, Eqs. 12–16;
+https://doi.org/10.1029/2021MS002869), breakup is deterministic and follows the area `A_f`
+of the underwater foot of a single iceberg (`berg_foot`, in m^2, kept in restarts only).
+Wave erosion lengthens the foot while submerged side melt shortens it. A fragment breaks
+off whenever the foot area reaches `3 * l * l_f`, where `l_f` is the critical foot length
+whose buoyant bending stress reaches the ice yield stress `sigma_y`
+(`breakup_yield_stress`, Eq. 12):
+
+    l_f = exp(pi / 4) * rho_water * H * sigma_y / (6 * rho_berg * l_w * g * (rho_water - rho_berg))
+    dA_f / dt = dA_e / dt - dA_v / dt                                                (Eq. 15)
+
+With the defaults recommended in section 5 of Huth, Adcroft, & Sergienko (2022)
+(`breakup_youngs_modulus: 1.0e+7` Pa and `breakup_yield_stress: 2.5e+5` Pa) and default
+densities, an iceberg of thickness `H = 250` m has `l = 215.7` m, `l_f = 82.6` m, and a
+threshold foot area `3 * l * l_f = 53 475` m^2. Because wave erosion drives the foot,
+`breakup: huth2022` requires `decay: true`.
+
+**How eroded and melted mass become foot area.** Huth, Adcroft, & Sergienko (2022) write
+Eq. 15 in terms of areas without printing how melted mass is converted to area. In KELP,
+for each single iceberg, the volume eroded by waves in the step is divided by the
+freeboard `H * (1 - r)` and the volume melted from the sides is divided by the draft
+`H * r`, where `r = rho_berg / rho_water`. This is our reading of Eq. 15: the article
+describes wave erosion as ice lost from the iceberg freeboard and side melt as melting
+along the side below sea level, so the foot under the eroded freeboard stays attached to
+the iceberg until a fragment breaks it off. The code published by the authors does the
+same conversion with masses computed over the full thickness, and their recommended
+Young's modulus (`1.0e+7` Pa) and yield stress (`2.5e+5` Pa) belong to this scaling.
+Dividing the eroded volume by the full thickness `H` instead would make the foot grow
+`1 / (1 - r)` — about `5.9` times — more slowly at default densities.
+
+When `W > 3 l`, erosion and side melt around the whole perimeter change `A_f`, and each
+calving event shrinks both `L` and `W` by (Eq. 16):
+
+    ds = ((L + W) - sqrt((L + W)^2 - 12 * l^2)) / 2
+
+If `k` events occur in one step, `12 * l^2` becomes `12 * k * l^2`, at most as many events
+as bring `W` to `3 l` or just below it. When `W <= 3 l < L`, only the
+foot along the two short ends contributes (a share `W / (L + W)` of the perimeter), and
+only `L` shrinks, by `k * (3 * l^2 / W)`, staying strictly above `3 l`. Unlike
+`england2020`, `huth2022` has no sea-ice concentration cutoff; sea ice enters only through
+its wave-damping factor in the erosion rate.
+
+```yaml
+modules:
+  iceberg:
+    length_m:    {source: seed_column, column: 7}
+    width_m:     {source: seed_column, column: 8}
+    thickness_m: {source: seed_column, column: 9}
+    scale:       {source: seed_column, column: 10}
+    temp_var: temp
+    salt_var: salt
+    atmos_stream: atmos
+    ice_stream: ice
+    breakup: huth2022
+    breakup_youngs_modulus: 1.0e+7     # Pa, default for huth2022
+    breakup_yield_stress: 2.5e+5       # Pa, default for huth2022
+```
+
+### 10.3 Choosing a scheme, and KELP's conventions
+
+- **When to choose `england2020`:** for multi-year simulations of large tabular icebergs
+  where the goal is realistic open-water fragmentation lifetimes without tuning wave
+  erosion. Keep in mind that `r` and `E` are tuned parameters.
+- **When to choose `huth2022`:** when fragmentation should respond directly to wave
+  erosion, water temperature, wind speed, and partial sea-ice cover rather than a fixed
+  open-water rate. Keep in mind that `E` and `sigma_y` are tuned parameters belonging to
+  the freeboard/draft foot scaling above.
+- **Validation status:** breakup in KELP runs on real ocean forcing has not been compared
+  with observed icebergs yet.
+
+Six implementation details are KELP's own choices and are worth noting when interpreting
+results:
+
+1. **Ice concentration at the step end.** `england2020` tests the `0.5` concentration
+   threshold against the sea-ice concentration at the end of the step, the same sample
+   that wave erosion uses. Where no ice stream is configured, or where the concentration is
+   missing, the water counts as open.
+2. **No breakup while aground.** An iceberg that is aground at the start or end of a step
+   does not break and does not grow a foot. In `huth2022`, the internal cumulative erosion
+   and side-melt counters still advance while aground so that erosion during grounding does
+   not accumulate for a later step.
+3. **Equal bergs break alike.** When `berg_scale` is greater than 1, all icebergs
+   represented by that particle lose the same number of fragments together.
+4. **At most 32 fragments per step in `england2020`.** The draw gives a number from `0`
+   to `32`. Preflight refuses any configuration whose mean `breakup_rate_per_day * dt /
+   86400` exceeds `8` per step, where the probability of more than 32 events is about
+   `3.2e-11`.
+5. **Foot area from freeboard and draft in `huth2022`.** Eroded volume is divided by
+   `H * (1 - r)` and side-melt volume by `H * r` (§10.2).
+6. **The foot survives a capsize.** When an iceberg rolls over in `huth2022`, `berg_foot`
+   is kept as it is.
+
+---
+
+## 11. Follow the meltwater
+
+An iceberg run records how much mass left each iceberg by melting (`berg_melt_basal`,
+`berg_melt_side`, `berg_melt_erosion`) and by breaking up (`berg_calved`), but it tracks
+only the parent icebergs. To follow the fragments and then the meltwater itself, KELP uses
+a chain of three runs linked by `utils/iceberg_seeds.py`:
+
+- **Run A (parent icebergs):** runs `modules.iceberg` with `breakup: england2020` (or
+  `huth2022`), recording `berg_calved` and the three melt variables.
+- **Run B (fragments):** seeds fragments from run A's store with
+  `utils/iceberg_seeds.py fragments` and runs `modules.iceberg` with `breakup: none`
+  (fragments do not break up again).
+- **Run C (meltwater):** seeds passive 3-D water particles from the stores of both run A
+  and run B with `utils/iceberg_seeds.py meltwater`, and tracks them in the same ocean
+  output without `modules.iceberg`, with vertical mixing (`az_const`), T/S sampling, and
+  in-run statistics weighted by particle mass in kilograms.
+
+If run A has `breakup: none`, skip run B and pass only run A's store to
+`utils/iceberg_seeds.py meltwater`.
+
+### 11.1 The commands
+
+```bash
+# 1. Parent icebergs (run A)
+kelp run config_bergs_a.yaml
+
+# 2. Build the fragment seed file from run A, then track the fragments (run B)
+python utils/iceberg_seeds.py fragments tracks_bergs_a.zarr \
+    --output fragments.dat --start 2005-01-01 --dt 21600 --mass 2.0e+10
+kelp run config_bergs_b.yaml
+
+# 3. Build the meltwater seed file from runs A and B, then track the water (run C)
+python utils/iceberg_seeds.py meltwater tracks_bergs_a.zarr tracks_bergs_b.zarr \
+    --output water.dat --start 2005-01-01 --dt 21600 --mass 1.0e+9
+kelp run config_meltwater_c.yaml
+```
+
+### 11.2 Complete configurations for runs A, B, and C
+
+All three configurations share the same ocean output, mesh, and calendar start date
+(`2005-01-01`). With forcing for the year 2005, run A stops after 360 days, so that runs B
+and C still have forcing for the last fragments and their meltwater. Replace the placeholder paths with the files on your system.
+
+**Run A (`config_bergs_a.yaml`) — parent icebergs with breakup:**
+
+```yaml
+mode:
+  Fdrift2D: false
+  Fdrift3D: true
+  time_dir: 1.0
+  var_u: unod
+  var_v: vnod
+  var_w: w
+  var_eta: ssh
+  track_failure_reason: true
+
+numerics:
+  dt: 21600.0
+  integrator: rk2
+  uv_interp: barycentric
+  w_interp: barycentric
+  sample_interp: barycentric
+  elem_search: local
+  temporal_interp: true
+  temporal_reconstruction: linear
+  output_freq: 4
+  checkpoint_freq: 120
+  diffusion:
+    enabled: false
+
+mesh:
+  type: fesom2
+  meshpath: path/to/fesom2_mesh/fesom.mesh.diag.nc
+  rotation: fesom2
+
+data:
+  ncinput: path/to/fesom2_output
+  inicloud: path/to/bergs.dat
+  output_path: tracks_bergs_a.zarr
+  time_averaging: mean
+  aux_streams:
+    atmos:
+      reader: cf_latlon
+      path: path/to/forcing/wind_10m_2005_*.nc
+      variables: {u10: u10, v10: v10}
+      time_averaging: instant
+    ice:
+      reader: fesom2
+      path: path/to/fesom2_output
+      variables: {conc: a_ice, u: uice, v: vice, volume: m_ice}
+      time_averaging: mean
+
+time:
+  start_date: "2005-01-01"
+  n_steps: 1440
+  on_exhausted: stop
+  num_runs: 1
+
+modules:
+  iceberg:
+    length_m:    {source: seed_column, column: 7}
+    width_m:     {source: seed_column, column: 8}
+    thickness_m: {source: seed_column, column: 9}
+    scale:       {source: seed_column, column: 10}
+    temp_var: temp
+    salt_var: salt
+    atmos_stream: atmos
+    ice_stream: ice
+    breakup: england2020
+    breakup_rate_per_day: 4.0
+    breakup_youngs_modulus: 1.0e+8
+    seed: 7
+    rho_berg: 850.0
+    rho_water: 1025.0
+    mass_quantum_kg: 1000.0
+```
+
+**Run B (`config_bergs_b.yaml`) — fragments from `fragments.dat`:**
+
+Keep `rho_berg`, `rho_water`, and `mass_quantum_kg` identical to run A (the header of
+`fragments.dat` prints the exact values read from run A's store) so that run B recovers
+the exact calved mass in quanta. Set `breakup: none`, and set `time.n_steps` to a
+multiple of `numerics.output_freq` that is at least the minimum printed by
+`utils/iceberg_seeds.py fragments`.
+
+```yaml
+mode:
+  Fdrift2D: false
+  Fdrift3D: true
+  time_dir: 1.0
+  var_u: unod
+  var_v: vnod
+  var_w: w
+  var_eta: ssh
+  track_failure_reason: true
+
+numerics:
+  dt: 21600.0
+  integrator: rk2
+  uv_interp: barycentric
+  w_interp: barycentric
+  sample_interp: barycentric
+  elem_search: local
+  temporal_interp: true
+  temporal_reconstruction: linear
+  output_freq: 4
+  checkpoint_freq: 120
+  diffusion:
+    enabled: false
+
+mesh:
+  type: fesom2
+  meshpath: path/to/fesom2_mesh/fesom.mesh.diag.nc
+  rotation: fesom2
+
+data:
+  ncinput: path/to/fesom2_output
+  inicloud: path/to/fragments.dat
+  output_path: tracks_bergs_b.zarr
+  time_averaging: mean
+  aux_streams:
+    atmos:
+      reader: cf_latlon
+      path: path/to/forcing/wind_10m_2005_*.nc
+      variables: {u10: u10, v10: v10}
+      time_averaging: instant
+    ice:
+      reader: fesom2
+      path: path/to/fesom2_output
+      variables: {conc: a_ice, u: uice, v: vice, volume: m_ice}
+      time_averaging: mean
+
+time:
+  start_date: "2005-01-01"
+  n_steps: 1444
+  on_exhausted: stop
+  num_runs: 1
+
+modules:
+  iceberg:
+    length_m:    {source: seed_column, column: 7}
+    width_m:     {source: seed_column, column: 8}
+    thickness_m: {source: seed_column, column: 9}
+    scale:       {source: seed_column, column: 10}
+    temp_var: temp
+    salt_var: salt
+    atmos_stream: atmos
+    ice_stream: ice
+    breakup: none
+    rho_berg: 850.0
+    rho_water: 1025.0
+    mass_quantum_kg: 1000.0
+```
+
+**Run C (`config_meltwater_c.yaml`) — passive 3-D meltwater with weighted statistics:**
+
+This configuration is also provided as `examples/config_iceberg_meltwater.yaml`.
+
+```yaml
+mode:
+  Fdrift2D: false
+  Fdrift3D: true
+  time_dir: 1.0
+  var_u: unod
+  var_v: vnod
+  var_w: w
+  var_eta: ssh
+  sample_vars: [temp, salt]
+  track_failure_reason: true
+
+numerics:
+  dt: 21600.0
+  integrator: rk2
+  uv_interp: barycentric
+  w_interp: barycentric
+  sample_interp: barycentric
+  elem_search: local
+  temporal_interp: true
+  temporal_reconstruction: linear
+  output_freq: 4
+  checkpoint_freq: 120
+  diffusion:
+    enabled: true
+    scheme: uniform
+    kh_zonal: 0.0
+    kh_meridional: 0.0
+    az_enabled: true
+    az_const: 1.0e-4
+    seed: 7
+
+mesh:
+  type: fesom2
+  meshpath: path/to/fesom2_mesh/fesom.mesh.diag.nc
+  rotation: fesom2
+
+data:
+  ncinput: path/to/fesom2_output
+  inicloud: path/to/water.dat
+  output_path: tracks_meltwater.zarr
+  time_averaging: mean
+
+time:
+  start_date: "2005-01-01"
+  n_steps: 1448
+  on_exhausted: stop
+  num_runs: 1
+
+statistics:
+  output_path: meltwater_statistics.zarr
+  trajectories: {sample: 0.05, seed: 7}
+  weights:
+    quantum: 1000.0
+    units: kg
+  grids:
+    so: {lonlat: {lon: [-180, 180, 1.0], lat: [-80, -40, 1.0]}}
+  depth_bins:
+    upper: [0.0, 50.0, 150.0, 300.0, 1000.0, 6000.0]
+  windows:
+    month: {every: 1M}
+  items:
+    - name: meltwater_mass
+      type: counts
+      grid: so
+      depth_bins: upper
+      by: [cell, depth, window]
+      window: month
+      weighted: true
+    - name: meltwater_budget
+      type: budget
+      by: [window]
+      window: month
+      weighted: true
+```
+
+### 11.3 Clock, run lengths, chains, and shards
+
+- **The clock (`--start` and `--dt`).** Record `g` of a trajectory store is the end of
+  step `g`. Each seed is released at the record in which its mass loss appears, with
+  `release_sec = t_record - start` computed in the calendar of the store. Pass as
+  `--start` the instant at which the next run starts, and as `--dt` its `numerics.dt`.
+  With `temporal_interp: true`, as here, a run starts at its `time.start_date`. With
+  `temporal_interp: false` on time means it starts in the middle of its first averaging
+  window, for example at 12:00 for daily means: pass that instant, and leave
+  `time.start_date` in the configuration as it is. Any record with a loss
+  that lies before `--start` or not a whole number of steps after `--start` is refused.
+- **Smallest `time.n_steps`.** A particle released at step `n` of a run of `n` steps never
+  moves. After writing the seed file, `utils/iceberg_seeds.py` prints the last release
+  step `last` and states that the next run needs `time.n_steps` of at least `last + 1`.
+  With `numerics.output_freq: f`, choose a multiple of `f` that is at least `last + 1`:
+  otherwise the last fragments of run B are not written to run B's store and their melt is
+  missing in run C.
+- **End run A on a record boundary.** Losses that occur in steps after the last written
+  record of a run (`time.n_steps` not a multiple of `numerics.output_freq`) are not in the
+  store, so `utils/iceberg_seeds.py` cannot see them. Make `time.n_steps` a multiple of
+  `numerics.output_freq` in both run A and run B.
+- **Leave forcing margin after run A.** Run A must end at least two record intervals before
+  the forcing ends, so that its last fragments (released at the last record of run A) and
+  their meltwater (released at the last record of run B) still have currents to move in.
+- **Resumes, shards, and chained segments.** A run continued with `kelp run --resume`
+  produces one store and works directly. Shards of a run may be merged first with
+  `utils/concat_trajectories.py` or passed to `utils/iceberg_seeds.py` as separate stores
+  in order. If a run was executed as a chain of separate stores (one store per time
+  segment), join the segments along time first (`docs/io_and_time.md` §5.7): passing a
+  later segment alone is refused whenever an iceberg already carries losses from earlier
+  records.
+
+### 11.4 Choosing `--mass`, the printed account, and run B capsizing
+
+`utils/iceberg_seeds.py` reads the cumulative integer quanta from the store in bounded
+blocks (at most 20 million values per variable in memory) and works in exact integer
+arithmetic.
+
+- **Choosing `--mass`.** `--mass` (in kilograms) must be a whole multiple of
+  `mass_quantum_kg` in every input store. Whenever a berg's cumulative loss passes another
+  multiple of `--mass`, the tool emits a portion at that record; any remainder is added to
+  the last record with a loss (for `fragments`, merged into that row; for `meltwater`,
+  emitted as one lighter particle). For `fragments`, `--mass` defaults to one quantum,
+  giving one seed row per iceberg and record with a breakup; passing a larger `--mass`
+  groups smaller losses into fewer rows. For `meltwater`, `--mass` is required and sets
+  the mass of each water particle (each source — `base`, `side`, `waves` — is cut into its
+  own portions; `--sources` selects any subset). If the total seed count exceeds
+  `--max-particles` (default `2 000 000`), the tool refuses without writing a file and
+  prints a `--mass` value with which the seeds fit.
+- **The printed account.** For every store and source, the tool prints the exact mass
+  balance in quanta:
+
+```text
+tracks_bergs_a.zarr: mass quantum 1000 kg
+  base: 10995660 quanta in the store = 10995660 in 14 seeds + 0 not placed
+  side: 254654 quanta in the store = 254654 in 4 seeds + 0 not placed
+  waves: 63205951 quanta in the store = 63205951 in 65 seeds + 0 not placed
+tracks_bergs_b.zarr: mass quantum 1000 kg
+  base: 11552513 quanta in the store = 11552513 in 20 seeds + 0 not placed
+  side: 875297 quanta in the store = 875297 in 18 seeds + 0 not placed
+  waves: 238197347 quanta in the store = 238197347 in 245 seeds + 0 not placed
+366 seeds
+wrote water.dat
+last release step 35: the next run needs time.n_steps of at least 36; with numerics.output_freq: f take a multiple of f, else the last particles are not in its store
+```
+
+  For `fragments`, "not placed" counts calved quanta from an iceberg that never appears in
+  any record with a positive thickness (for example, one that melted out before its first
+  record). An iceberg that melted out after earlier records takes its thickness (or draft)
+  from the latest earlier record with a positive value. Parents thinner than `1` m (the
+  smallest thickness `modules.iceberg` accepts) produce fragments written with thickness
+  `1` m and an adjusted `scale` so that the total mass stays exact; the tool prints how
+  many seeds were adjusted. For `meltwater`, if no earlier record shows a draft, the water
+  starts at the surface and the count is printed.
+- **Fragments rolling immediately in run B.** A fragment starts as a block of length `3 l`,
+  width `l`, and thickness `H`. The capsize criterion of §2.6 rolls any iceberg whose
+  `W / H` is below `sqrt(6 * r * (1 - r))` (`0.9217` at default densities). Fragments
+  therefore capsize at once in run B whenever `l / H < 0.9217`: for default densities this
+  occurs for thicknesses above about `192` m with `E = 1.0e+7` Pa (`huth2022` default) and
+  above about `1920` m with `E = 1.0e+8` Pa (`england2020` default, beyond the `1000` m
+  maximum thickness). This behaviour follows directly from applying the capsize rule to
+  blocks of width `l`.
+- **Statistics of run C weighted in kilograms.** Column 5 of `water.dat` holds each water
+  particle's mass in kilograms. Setting `statistics.weights: {quantum: 1000.0, units: kg}`
+  (a static seed-column weight, matching `mass_quantum_kg`) makes every `weighted: true`
+  item accumulate exact integer quanta of meltwater mass. In `meltwater_mass` above,
+  `weight` divided by `steps_in_window` gives the mean meltwater mass (in kg) present in
+  each grid cell and depth layer during each month, and `meltwater_budget` verifies that
+  all released meltwater mass is accounted for across `not_released`, `alive`, and
+  `outside` statuses.
+
+### 11.5 Limits of the meltwater chain
+
+- **Birth time resolution.** Fragments and meltwater particles are released at the record
+  time in which the loss appears, so birth times are known only to the record interval of
+  runs A and B. Daily records (`output_freq: 4` at 6-hour steps) are usually fine.
+- **Release positions and depths.** Fragments and meltwater start at the centre of the
+  parent iceberg (also when that centre is closer to a coast than the parent is long).
+  Meltwater from the base starts at the draft, side melt at half the draft, and wave
+  erosion at the surface, capped by `berg_water_depth` where that is positive (`min(draft,
+  berg_water_depth)` first, then multiplied by `1`, `0.5`, or `0`). Buoyant rise of
+  meltwater plumes along the submerged side of an iceberg is not computed.
+- **No sea ice in run C.** Run C is a passive ocean run without `modules.iceberg` and does
+  not read sea-ice fields.
+
+---
+
+## 12. Common mistakes and what the refusal says
 
 `kelp info` and `kelp run` refuse these before any output is written.
 
@@ -838,6 +1410,9 @@ run with icebergs.
 | A wrong name for the temperature or the salinity | `temp_var: the variable 'temp' is not in the run's dataset (...); valid: a variable of data.ncinput or data.ncinput_scalars (there: so, thetao, uo, vo, wo, zos)` |
 | `current: surface` with the default `slip_ref` | `slip_ref: keel takes the speed of the water past the base from the current at the keel, and current: surface leaves the run with that of the top layer; valid: slip_ref: current, or current: draft_mean (3-D runs)` |
 | A key of the other law of the base | `basal_gate: freezing belongs to basal_law: weeks_campbell1973, and this run has basal_law: three_equation; valid: no basal_gate, or basal_law: weeks_campbell1973` |
+| A key of another breakup scheme | `breakup_rate_per_day: 4.0 belongs to breakup: england2020, and this run has breakup: none; valid: no breakup_rate_per_day, or breakup: england2020` (and similarly for `breakup_youngs_modulus`, `breakup_yield_stress`, and `seed`) |
+| `breakup: huth2022` with `decay: false` | `breakup: huth2022 needs decay: true (the foot under the waterline grows by the erosion); valid: decay: true, or breakup: england2020` |
+| Too many breakups per step in `england2020` | `breakup_rate_per_day: 40 makes 10 breakups per step of 21600 s; valid: at most 8 per step (a shorter numerics.dt or a smaller rate)` |
 | Sizes in kilometres | `width_m of 1 of 1 bergs is outside [1, 500000] m, the first in seed row 1 (0.8); sizes are in metres; ...` |
 | A seed below the surface | `release depth 5 m in seed row 1; valid: 0 (an iceberg floats at the sea surface)` |
 | Daily wind | `... is 1 day (86400 s), longer than the limit of 21600 s of modules.iceberg; ... or raise modules.iceberg.max_forcing_interval_h` |
@@ -848,6 +1423,13 @@ run with icebergs.
 | `numerics.elem_search: walk` | `numerics.elem_search: walk keeps the element of a particle, which goes stale when it is held at a coast; ...` |
 | Backward run | `a berg cannot be un-melted or un-grounded: backward runs are refused; ...` |
 | Weight `max` below the largest iceberg | `statistics.weights.max 100000000000.0 is below the mass of the largest berg, 740013474000.0 kg; ...` |
+
+`utils/iceberg_seeds.py` also refuses inconsistent inputs before writing a seed file:
+stores without `iceberg_mass_quantum_kg`, `fragments` on a store without `berg_calved`,
+`meltwater` on a store with `decay: false`, a later segment of a chained run given alone,
+mixed calendars (or mixed densities/quanta for `fragments`), `--mass` not a whole
+multiple of a store's quantum, `--start` after a record with losses, `--dt` not dividing
+the release offsets evenly, and counts above `--max-particles`.
 
 **A warning, not a refusal:** when icebergs are narrower than a tenth of their thickness, the
 run says how many, and gives the three sizes of the first one with its row in the seed file.
@@ -860,7 +1442,7 @@ refused.
 
 ---
 
-## 11. Scope and limits
+## 13. Scope and limits
 
 **Where it runs.** FESOM2 meshes with node or element velocities and HEALPix meshes with
 `mesh.healpix_geometry: dual`, in 2-D or 3-D. `numerics.integrator` is `euler`, `rk2` or `rk4`,
@@ -871,11 +1453,15 @@ threads work as in every run.
 
 **Limits of this version:**
 
-1. **No breakup.** Large icebergs also break apart (England et al.,
-   2020). This process is missing, so large icebergs live too long.
+1. **Breakup is off by default and not yet compared with observations.** Large icebergs
+   break apart (England et al., 2020; Huth et al., 2022); with the default `breakup: none`
+   they live too long, and `kelp info` warns when released icebergs exceed three fragment
+   lengths. When `england2020` or `huth2022` is enabled, the parameters (`r`, `E`,
+   `sigma_y`) are tuned numbers, and breakup in KELP runs on real ocean forcing has not
+   been compared with observed icebergs yet.
 2. **Icebergs that stand still in reality often drift away in the model.** Observed Antarctic icebergs
    (tracking database of Budge and Long, 2018) were compared with 90-day runs on a global ocean
-   hindcast, 2000–2020, with an assumed thickness of 250 m. Icebergs that really moved more than 90 km went
+   hindcast, 2000–2020, with an assumed thickness of 250 m and without breakup. Icebergs that really moved more than 90 km went
    about as far as observed (medians 343 km observed, 305 km in the model), with a median position error
    of 200 km. Of 1,569 starts at which the real iceberg moved less than 5 km, only 15 % stayed within
    10 km in the model; the median way was 213 km. Three causes are likely, and they add up:
@@ -890,8 +1476,10 @@ threads work as in every run.
 
    Do not read grounding places, residence times on the shelf, or the melt there from such a run without
    a check of the bed. Compare `berg_water_depth` with a real relief first.
-3. **Only icebergs in a run.** Diffusion and all other physics modules are refused. For icebergs
-   and passive particles make two runs.
+3. **Only icebergs in a run.** Diffusion and all other physics modules are refused. To
+   track fragments and meltwater with passive 3-D advection and vertical mixing, use
+   `utils/iceberg_seeds.py` to chain the parent run, the fragment run, and the meltwater
+   run (§11).
 4. **Forward runs only**, because melt and grounding cannot be undone.
 5. **A 3-D run needs the vertical velocity `w`**, although icebergs do not use it. For a HEALPix
    store without `w`, see `w_reconstruction.md` §6.
@@ -919,7 +1507,7 @@ threads work as in every run.
 
 ---
 
-## 12. References
+## 14. References
 
 - Bigg, G. R., Wadley, M. R., Stevens, D. P., & Johnson, J. A. (1997). Modelling the dynamics and thermodynamics of icebergs. *Cold Regions Science and Technology*, 26(2), 113–135. https://doi.org/10.1016/S0165-232X(97)00012-8
 - Braakmann-Folgmann, A., Shepherd, A., & Ridout, A. (2021). Tracking changes in the area, thickness, and volume of the Thwaites tabular iceberg "B30" using satellite altimetry and imagery. *The Cryosphere*, 15, 3861–3876. https://doi.org/10.5194/tc-15-3861-2021
@@ -927,6 +1515,7 @@ threads work as in every run.
 - Budge, J. S., & Long, D. G. (2018). A comprehensive database for Antarctic iceberg tracking using scatterometer data. *IEEE Journal of Selected Topics in Applied Earth Observations and Remote Sensing*, 11(2), 434–442. https://doi.org/10.1109/JSTARS.2017.2784186
 - England, M. R., Wagner, T. J. W., & Eisenman, I. (2020). Modeling the breakup of tabular icebergs. *Science Advances*, 6(51), eabd1273. https://doi.org/10.1126/sciadv.abd1273
 - Gladstone, R. M., Bigg, G. R., & Nicholls, K. W. (2001). Iceberg trajectory modeling and meltwater injection in the Southern Ocean. *Journal of Geophysical Research: Oceans*, 106(C9), 19903–19915. https://doi.org/10.1029/2000JC000347
+- Huth, A., Adcroft, A., & Sergienko, O. (2022). Parameterizing tabular-iceberg decay in an ocean model. *Journal of Advances in Modeling Earth Systems*, 14, e2021MS002869. https://doi.org/10.1029/2021MS002869
 - Jenkins, A., Nicholls, K. W., & Corr, H. F. J. (2010). Observation and parameterization of ablation at the base of Ronne Ice Shelf, Antarctica. *Journal of Physical Oceanography*, 40(10), 2298–2312. https://doi.org/10.1175/2010JPO4317.1
 - Lichey, C., & Hellmer, H. H. (2001). Modeling giant-iceberg drift under the influence of sea ice in the Weddell Sea, Antarctica. *Journal of Glaciology*, 47(158), 452–460. https://doi.org/10.3189/172756501781832133
 - Marsh, R., Ivchenko, V. O., Skliris, N., Alderson, S., Bigg, G. R., Madec, G., Blaker, A. T., Aksenov, Y., Sinha, B., Coward, A. C., Le Sommer, J., Merino, N., & Zalesny, V. B. (2015). NEMO–ICB (v1.0): interactive icebergs in the NEMO ocean model globally configured at eddy-permitting resolution. *Geoscientific Model Development*, 8(5), 1547–1562. https://doi.org/10.5194/gmd-8-1547-2015

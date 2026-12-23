@@ -23,6 +23,7 @@ import xarray as xr
 import yaml
 
 from kelp.api import BackwardPolicy, RunShape, RunSubsteps
+from kelp.core.config import load_config
 from kelp.engine import capabilities, registry, resources
 from kelp.engine import preflight as pre
 from kelp.engine.capabilities import RunFacts
@@ -1097,12 +1098,16 @@ def test_info(tmp_path):
     assert "modules.iceberg:   numerics.beaching has no effect on icebergs" in _info(beached)
 
 
-def _blocks(heading: str) -> list:
-    """The sections ``modules.iceberg`` of the YAML blocks below ``heading`` of the guide."""
+def _yaml_blocks(heading: str) -> list:
+    """All YAML blocks below ``heading`` (a ``### `` heading) of ``docs/iceberg.md``."""
     text = (Path(__file__).resolve().parents[1] / "docs" / "iceberg.md").read_text()
     part = text.split(f"### {heading}\n")[1].split("\n## ")[0].split("\n### ")[0]
-    return [yaml.safe_load(block.split("```")[0])["modules"]["iceberg"]
-            for block in part.split("```yaml\n")[1:]]
+    return [block.split("```")[0] for block in part.split("```yaml\n")[1:]]
+
+
+def _blocks(heading: str) -> list:
+    """The sections ``modules.iceberg`` of the YAML blocks below ``heading`` of the guide."""
+    return [yaml.safe_load(raw)["modules"]["iceberg"] for raw in _yaml_blocks(heading)]
 
 
 @pytest.mark.parametrize("block, texts", [
@@ -1118,6 +1123,41 @@ def test_blocks_of_the_guide(tmp_path, block, texts):
     assert len(blocks) == 3
     text = _info(case(tmp_path, seeds=_seeds(1000.0, 800.0, 250.0), **blocks[block]))
     assert all(t in text for t in texts), text
+
+
+def test_breakup_and_chain_blocks_of_the_guide(tmp_path):
+    """The ``huth2022`` block (§10.2) and the three complete configurations of the meltwater chain
+    (§11.2) parse cleanly, and ``kelp info`` reports the configured breakup on the iceberg blocks."""
+    huth_blocks = _blocks("10.2 `breakup: huth2022`")
+    assert len(huth_blocks) == 1
+    (tmp_path / "huth").mkdir()
+    info_huth = _info(case(tmp_path / "huth", seeds=_seeds(1000.0, 800.0, 250.0, 1.0),
+                           **huth_blocks[0]))
+    assert "breakup: huth2022, Young's modulus 1e+07 Pa, yield stress 250000 Pa" in info_huth
+    assert "state: 176 bytes per particle" in info_huth
+
+    chain_raw = _yaml_blocks("11.2 Complete configurations for runs A, B, and C")
+    assert len(chain_raw) == 3
+    parsed = []
+    for idx, raw in enumerate(chain_raw):
+        cfg_path = tmp_path / f"chain_{idx}.yaml"
+        cfg_path.write_text(raw, encoding="utf-8")
+        parsed.append(load_config(str(cfg_path)))
+    run_a, run_b, run_c = parsed
+    assert run_a.modules["iceberg"]["breakup"] == "england2020"
+    assert run_b.modules["iceberg"]["breakup"] == "none"
+    assert run_c.modules == {} and run_c.statistics is not None
+    assert run_c.numerics.diffusion.az_enabled and run_c.numerics.diffusion.az_const == 1.0e-4
+
+    (tmp_path / "a").mkdir()
+    (tmp_path / "b").mkdir()
+    info_a = _info(case(tmp_path / "a", seeds=_seeds(3000.0, 2000.0, 250.0, 1.0),
+                        **run_a.modules["iceberg"]))
+    assert "breakup: england2020, 4 per day, Young's modulus 1e+08 Pa" in info_a
+    assert "state: 152 bytes per particle" in info_a
+    info_b = _info(case(tmp_path / "b", seeds=_seeds(1000.0, 800.0, 250.0, 1.0),
+                        **run_b.modules["iceberg"]))
+    assert "state: 144 bytes per particle" in info_b
 
 
 def _seeds(*columns, z=0.0):
@@ -1194,6 +1234,26 @@ _CONFIGURED = {
     "ice_cadence": (dict(ice_every=2 * DAY), "or raise modules.iceberg.ice_max_interval_d"),
     "no_decay_cadence": (dict(ocean_every=2 * DAY, decay=False),
                          "or raise modules.iceberg.ocean_max_interval_d"),
+    "breakup_rate_with_none": (dict(breakup_rate_per_day=4.0),
+                               "modules.iceberg: " + OTHER_BREAKUP.format(
+                                   "breakup_rate_per_day", 4.0, "england2020", "none")),
+    "breakup_modulus_with_none": (dict(breakup_youngs_modulus=1e8),
+                                  "modules.iceberg: " + OTHER_BREAKUP.format(
+                                      "breakup_youngs_modulus", 1e8,
+                                      "england2020 or huth2022", "none")),
+    "breakup_yield_stress_with_england": (
+        dict(breakup="england2020", breakup_yield_stress=1e5),
+        "modules.iceberg: " + OTHER_BREAKUP.format(
+            "breakup_yield_stress", 1e5, "huth2022", "england2020")),
+    "breakup_huth_without_decay": (
+        dict(breakup="huth2022", decay=False),
+        "modules.iceberg: breakup: huth2022 needs decay: true (the foot under the waterline grows "
+        "by the erosion); valid: decay: true, or breakup: england2020"),
+    "breakup_too_many_per_step": (
+        dict(breakup="england2020", breakup_rate_per_day=40.0, wind_every=6 * HOUR,
+             ice_every=6 * HOUR, ocean_every=6 * HOUR, numerics={"dt": 6 * HOUR}),
+        "modules.iceberg: breakup_rate_per_day: 40 makes 10 breakups per step of 21600 s; valid: "
+        "at most 8 per step (a shorter numerics.dt or a smaller rate)"),
 }
 
 

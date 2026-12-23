@@ -265,9 +265,13 @@
 \item[Emulsification] Water-in-oil uptake in a weathered surface slick once evaporation reaches the onset
   threshold $f_{\mathrm{bull}}$, raising bulk density and viscosity in \code{modules.oil}
   (\cref{sec:oil-weathering}).
-\item[Mass quantum] Fixed mass unit $q$ (\conf{mass\_quantum\_kg}) in which \code{modules.oil} stores each
-  parcel's initial and evaporated mass as exact integers $Q_0$ and $E_n$, guaranteeing bit-identical mass
-  conservation across threads, shards, and restarts (\cref{sec:oil-quanta}).
+\item[Mass quantum] Fixed mass unit $q$ (\conf{mass\_quantum\_kg}) in which \code{modules.oil} and
+  \code{modules.iceberg} store released, lost, and calved masses as exact integers, guaranteeing bit-identical mass
+  conservation across threads, shards, and restarts (\cref{sec:oil-quanta,sec:berg-mass}).
+\item[Iceberg breakup] Fragmentation of drifting tabular icebergs into blocks of length $3l$ and width $l$,
+  either stochastically by a Poisson draw (\conf{breakup: england2020}) or deterministically from the area of the
+  underwater foot (\conf{breakup: huth2022}), booking the lost mass in exact quanta into \code{berg\_calved} for
+  follow-up fragment and meltwater runs (\cref{sec:berg-breakup,sec:berg-meltwater}).
 \item[Oil record] External JSON file following the \code{adios\_db} schema supplying measured densities,
   viscosities, interfacial tension, distillation cuts, pour point, and emulsion parameters for \code{modules.oil},
   parsed and SHA-256 fingerprinted by \srcfile{modules/oil\_record.py} (\cref{sec:oil-records}).
