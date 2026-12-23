@@ -90,7 +90,7 @@ def test_another_law_of_the_basal_melt(whole, tmp_path):
     """A job with the three equations stopped after 12 of 32 steps goes on with the same settings
     only: another law, background speed, factor or transfer of heat is refused with the name of a
     key, and what the first job wrote stays.  Its two jobs, and its two shards, give the bytes of
-    the run in one job, whose base melts at another rate than with the law of NEMO.
+    the run in one job, whose base melts at another rate than with the law of Weeks and Campbell.
 
     Mutant: ``slip_background`` left out of the canonical configuration -> red."""
     law = {"basal_law": "three_equation", "slip_background": 0.03, "side_factor": 1.5}
@@ -105,7 +105,7 @@ def test_another_law_of_the_basal_melt(whole, tmp_path):
     cfg = _again(whole, two, **kw)
     assert oc.kelp("run", cfg, "--resume", "--stop-every", 12)[0] == 75
     # the record names the first key that differs, in alphabetical order: with another law the gate
-    for key, value, named in (("basal_law", "nemo", "basal_gate"),
+    for key, value, named in (("basal_law", "weeks_campbell1973", "basal_gate"),
                               ("slip_background", 0.05, "slip_background"),
                               ("side_factor", 1.0, "side_factor"),
                               ("heat_transfer", 2e-3, "heat_transfer")):

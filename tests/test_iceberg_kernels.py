@@ -468,7 +468,7 @@ def test_other_transfers_and_another_ice(numbers):
 
 
 @pytest.mark.parametrize("law", [dict(), dict(three_eq=1.0, gate=0.0, s_keel=34.5, england=1.0)],
-                         ids=["nemo", "three_equation"])
+                         ids=["weeks_campbell1973", "three_equation"])
 @pytest.mark.parametrize("term", ["basal", "side", "erosion"])
 def test_factors(law, term):
     """Each factor multiplies its own rate and leaves the bits of the other two; 0 takes the term
@@ -542,13 +542,13 @@ def test_three_equations_take_the_water_of_the_level():
 
 
 @pytest.mark.parametrize("law", [dict(), dict(three_eq=1.0, gate=0.0, s_keel=34.5)],
-                         ids=["nemo", "three_equation"])
+                         ids=["weeks_campbell1973", "three_equation"])
 def test_slip_background(law):
     """0.03 m/s past the base and a background of 0.04 m/s melt it as 0.05 m/s do, afloat and
     aground, and the floor comes after the sum; the sides and the waves do not feel it.
 
     Mutants: the background added to the slip -> red; the floor taken before the sum -> red; the
-    background in the nemo law only -> red."""
+    background in the law of Weeks and Campbell only -> red."""
     def lost(**changes):
         out = step(**law, capsize=0.0, grounding=0.0, **changes)
         return 250.0 - out["berg_thickness"], (out["berg_length"], out["berg_width"])

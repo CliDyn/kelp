@@ -8,7 +8,7 @@
 # (depth must be 0; thickness_m is total thickness, not draft).
 #
 # For 2-D ocean output only, set mode.Fdrift2D: true, mode.Fdrift3D: false,
-# remove mode.var_w, and set current: surface, side_melt: nemo,
+# remove mode.var_w, and set current: surface, side_melt: neshyba_josberger1980,
 # basal_level: surface, slip_ref: current (and grounding: false if the store has no bed).
 #
 # Paths below are placeholders -- edit them for the local machine.
@@ -81,7 +81,7 @@ modules:
     thickness_m: {source: seed_column, column: 9}
     scale:       {source: seed_column, column: 10}
     temp_var: temp                        # run's own ocean temperature (K or degC units)
-    salt_var: salt                        # run's own ocean salinity (basal_gate, three_equation, rackow)
+    salt_var: salt                        # run's own ocean salinity (basal_gate, three_equation, rackow2017)
     atmos_stream: atmos
     ice_stream: ice                       # optional only with lock: false
     current: draft_mean                   # draft_mean | surface
@@ -90,17 +90,17 @@ modules:
     # lock_max_length_m: 80000            # m; the ice does not carry longer bergs (default: no limit)
     thickness_source: volume              # volume (per area) | thickness
     decay: true
-    coeffs: nemo                          # nemo | england
-    basal_law: nemo                       # nemo | three_equation (by default for giant bergs, with slip_background)
+    coeffs: martin_adcroft2010            # martin_adcroft2010 | england2020
+    basal_law: weeks_campbell1973         # weeks_campbell1973 | three_equation (by default for giant bergs, with slip_background)
     slip_background: 0.0                  # m s-1, tides and eddies the ocean output does not have; giant bergs: 0.03
     basal_factor: 1.0                     # strength of the melt at the base ...
     side_factor: 1.0                      # ... at the sides ...
     erosion_factor: 1.0                   # ... and of the erosion by waves; 0 switches a term off
     basal_level: keel                     # keel | surface
     slip_ref: keel                        # keel | current: whose speed past the berg melts the base
-    basal_gate: freezing                  # freezing | none; with basal_law: nemo only
-    side_melt: nemo_m2016                 # nemo_m2016 | nemo | rackow
-    erosion: nemo                         # nemo | england
+    basal_gate: freezing                  # freezing | none; with basal_law: weeks_campbell1973 only
+    side_melt: merino2016                 # merino2016 | neshyba_josberger1980 | rackow2017
+    erosion: martin_adcroft2010           # martin_adcroft2010 | england2020
     slip_floor: 0.01                      # m s-1
     capsize: true
     grounding: true

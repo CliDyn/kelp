@@ -564,7 +564,7 @@ modules:
   #   atmos_stream: atmos         # u10, v10; at most 6 h between records
   #   ice_stream: ice             # conc, u, v, volume (per area, e.g. m_ice); at most 1 d
   #   # giant bergs: basal_law: three_equation, slip_background: 0.03
-  #   # 2-D output: also current: surface, side_melt: nemo, basal_level: surface, slip_ref: current
+  #   # 2-D output: also current: surface, side_melt: neshyba_josberger1980, basal_level: surface, slip_ref: current
   #   # regional mesh: boundaries_as_coast: true; no bed depth: grounding: false
 ```
 
@@ -788,10 +788,10 @@ modules:
   icebergs do not use it. Statistics: weight `berg_mass` with `budget`, or
   `berg_dmelt` with `counts` over cells and `status: [surfaced, settled, retired]`;
   `quantum` equals `mass_quantum_kg`. The melt is chosen by keys, never in the code:
-  `basal_law` (`nemo` | `three_equation`), `slip_background`, `side_melt`, `erosion`,
+  `basal_law` (`weeks_campbell1973` | `three_equation`), `slip_background`, `side_melt`, `erosion`,
   `coeffs`, and `basal_factor` / `side_factor` / `erosion_factor` (0 = off). For giant
   icebergs (tens of km) by default `basal_law: three_equation` with
-  `slip_background: 0.03` and without `basal_gate`: with `nemo` their base melts several
+  `slip_background: 0.03` and without `basal_gate`: with `weeks_campbell1973` their base melts several
   times too slowly; in dense sea ice `lock` makes this melt too large for them, so for
   icebergs longer than 80 km by default set `lock_max_length_m: 80000` (m; the ice then does
   not carry longer ones; refused with `lock: false`) and compare a run without it: the value

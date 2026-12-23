@@ -86,8 +86,8 @@ def calm(folder, days, **kw):
     return ic.wind(folder, days, 0.0, 0.0, **kw)
 
 
-@pytest.mark.parametrize("coeffs,want", [("nemo", (996.74785, 207.846671)),
-                                         ("england", (996.751792, 207.928087))])
+@pytest.mark.parametrize("coeffs,want", [("martin_adcroft2010", (996.74785, 207.846671)),
+                                         ("england2020", (996.751792, 207.928087))])
 def test_blocks_over_a_year(tmp_path, coeffs, want):
     """Two bergs in still water of 1 degC under a closed ice cover, which damps the waves of a wind
     of 2 m/s fully.  They drift slower than the least speed of the water past a berg (0.1 m/s) to
@@ -105,7 +105,8 @@ def test_blocks_over_a_year(tmp_path, coeffs, want):
         streams, dt=DAY, n_steps=365,
         berg={"lock": False, "slip_floor": 0.1, "coeffs": coeffs, "erosion": coeffs,
               "max_forcing_interval_h": 24.0}))
-    c, b = {"nemo": (0.58, (7.62e-3, 1.29e-3)), "england": (0.57888, (0.0076032, 0.001296))}[coeffs]
+    c, b = {"martin_adcroft2010": (0.58, (7.62e-3, 1.29e-3)),
+            "england2020": (0.57888, (0.0076032, 0.001296))}[coeffs]
     length, thick = 1000.0, 250.0
     for _ in range(365):
         thick -= basal(0.1, 1.0, length, c)
@@ -115,7 +116,7 @@ def test_blocks_over_a_year(tmp_path, coeffs, want):
     assert t["berg_width"][0, -1] == pytest.approx(length, abs=1e-8)
     assert t["berg_thickness"][0, -1] == pytest.approx(thick, abs=1e-8)
     assert t["berg_n_held"][0] + t["berg_n_slid"][0] > 100 and not t["berg_melt_erosion"].any()
-    if coeffs == "nemo":
+    if coeffs == "martin_adcroft2010":
         status = t["status"][1]
         assert (status[:272] == SURFACED).all() and (status[272:] == RETIRED).all()
         assert (t["failure_reason"][1, 272:] == MELTED).all()
@@ -179,7 +180,7 @@ def test_first_step(tmp_path, layout):
 def test_three_equations(tmp_path, layout):
     """The first step with ``basal_law: three_equation`` and ``slip_background: 0.04`` in water
     whose temperature and salinity change with depth: the base melts with both at the keel (70 m)
-    and with the background beside the slip; the sides and the waves do as with the law of NEMO.
+    and with the background beside the slip; the sides and the waves do as with the other law.
     The output, the run and ``kelp info`` name the law and the background.
 
     By hand for a slip of 0.05 m/s, 0.306667 degC, 34.346667 psu and 70 m: 0.0953069 m/day.
@@ -195,7 +196,7 @@ def test_three_equations(tmp_path, layout):
     seeds = [row(LON0 + 0.1 * i, LAT0, length, length / 1.5, H_70)
              for i, length in enumerate(WIND_DRIFT)]
     out = {}
-    for law in ("nemo", "three_equation"):
+    for law in ("weeks_campbell1973", "three_equation"):
         cfg = ic.berg_config(tmp_path, sea, seeds, streams, dt=6 * HOUR, n_steps=2,
                              output=f"out_{law}.nc", berg={"basal_law": law,
                                                            "slip_background": 0.04})
@@ -207,10 +208,11 @@ def test_three_equations(tmp_path, layout):
         assert not t["berg_n_no_water"].any()
     for i, length in enumerate(WIND_DRIFT):
         past = math.hypot(t["vel_u"][i, 0] - KEEL_70, t["vel_v"][i, 0] + 0.5 * KEEL_70, 0.04)
-        for law, rate in (("nemo", basal(past, t_keel, length)),
+        for law, rate in (("weeks_campbell1973", basal(past, t_keel, length)),
                           ("three_equation", three_equations(past, t_keel, s_keel, 70.0))):
             assert H_70 - out[law]["berg_thickness"][i, 0] == pytest.approx(rate / 4, abs=1e-8)
-    assert_bitwise(out["nemo"]["berg_length"][:, 0], out["three_equation"]["berg_length"][:, 0],
+    assert_bitwise(out["weeks_campbell1973"]["berg_length"][:, 0],
+                   out["three_equation"]["berg_length"][:, 0],
                    "length")
 
 
@@ -752,7 +754,8 @@ def _surface_run(folder, *, berg=ic.SURFACE, case=None, **kw):
 
 
 def test_surface_configuration(tmp_path):
-    """With ``current: surface``, ``side_melt: nemo`` and ``basal_level: surface`` the layers below
+    """With ``current: surface``, ``side_melt: neshyba_josberger1980`` and
+    ``basal_level: surface`` the layers below
     the first play no part: a store whose temperature and salinity are missing there, and a store
     with the top layer only, give the bytes of the full one.  With the default settings the
     missing layers mean no melt: every step is counted and the run warns.
@@ -777,7 +780,7 @@ def test_three_equations_on_surface_output(tmp_path):
     """With ``basal_level: surface`` the three equations take the temperature and the salinity of
     the top layer: a store with the top layer only gives the bytes of the full one.  With
     ``basal_level: keel`` a berg without a salinity at the keel stays as it is, and the steps are
-    counted; the law of NEMO does not look at it.
+    counted; the law of Weeks and Campbell does not look at it.
 
     Mutants: the salinity at the keel asked for in both levels -> red; ``s_keel_ok`` not read ->
     red."""
@@ -789,7 +792,7 @@ def test_three_equations_on_surface_output(tmp_path):
     for name in ("lon", "lat", "berg_mass", "berg_length", "berg_thickness", *ic.MELTS,
                  *ic.COUNTERS):
         assert_bitwise(flat[name], full[name], name)
-    for law, steps in (("three_equation", 12), ("nemo", 0)):
+    for law, steps in (("three_equation", 12), ("weeks_campbell1973", 0)):
         deep = _surface_run(tmp_path / law, salt=np.r_[34.0, np.full(5, np.nan)],
                             berg={"basal_law": law})
         np.testing.assert_array_equal(deep["berg_n_no_water"], steps)
@@ -861,7 +864,7 @@ def test_erosion_with_and_without_an_ice_stream(tmp_path):
 
 
 def test_melt_above_the_freezing_point(tmp_path):
-    """``side_melt: rackow`` with ``basal_gate: none`` over a surface below its freezing point: the
+    """``side_melt: rackow2017`` with ``basal_gate: none`` over a surface below its freezing point: the
     sides melt with the mean temperature above the freezing point of the mean salinity at half the
     draft (70 m), the base melts with the temperature at the keel, and the waves with that of the
     surface.
@@ -879,7 +882,7 @@ def test_melt_above_the_freezing_point(tmp_path):
     assert temp[0] < freezing(salt[0], 0.0) and drive > 1.0
     t = ic.run(ic.berg_config(tmp_path, sea, [row(LON0, LAT0, 1500, 1000, H_70)], streams,
                               dt=6 * HOUR, n_steps=2,
-                              berg={"side_melt": "rackow", "basal_gate": "none"}))
+                              berg={"side_melt": "rackow2017", "basal_gate": "none"}))
     past = math.hypot(t["vel_u"][0, 0] - KEEL_70, t["vel_v"][0, 0] + 0.5 * KEEL_70)
     assert H_70 - t["berg_thickness"][0, 0] == pytest.approx(basal(past, keel, 1500.0) / 4,
                                                              abs=1e-10)

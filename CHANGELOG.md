@@ -18,8 +18,9 @@ the tracker was developed privately from 2026-06.
     and Hellmer, 2001; Rackow et al., 2017). `lock_max_length_m` sets a length above
     which the ice does not carry an iceberg (`docs/iceberg.md` §2.3, §3.1).
   - It melts at its base and at its sides, and waves erode it. The formulas are
-    those of the NEMO iceberg model (Bigg et al., 1997; Marsh et al., 2015; Merino
-    et al., 2016). Forms of Rackow et al. (2017) and England et al. (2020) can be
+    those of Weeks and Campbell (1973), Neshyba and Josberger (1980; averaged over the
+    draft as Merino et al., 2016) and Martin and Adcroft (2010), as in most iceberg
+    models; the values of the keys carry these names. Forms of Rackow et al. (2017) and England et al. (2020) can be
     chosen instead.
   - It capsizes when it is too narrow for its thickness (Wagner et al., 2017b). It
     rests while its keel is on the bed, and floats again when it has become thin
@@ -31,7 +32,7 @@ the tracker was developed privately from 2026-06.
     steps, and those in the grip of the sea ice.
   - The melt at the base takes the speed of the water that passes the keel
     (`slip_ref: keel`); `slip_ref: current` takes the current that moves the iceberg.
-    It follows the law of the NEMO iceberg model or, with `basal_law: three_equation`,
+    It follows the law of Weeks and Campbell (1973) or, with `basal_law: three_equation`,
     the balances of heat and salt at the base (Jenkins et al., 2010).
     `slip_background` adds the speed of tides and eddies that the ocean output lacks.
   - The strength of the melt is set in the configuration too: a factor for the base,

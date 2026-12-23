@@ -382,7 +382,7 @@ def test_icebergs_are_refused(tmp_path, capsys, three_d):
                                    "atmos_stream": "atmos", "lock": False, "decay": False,
                                    "temp_var": "temp", "salt_var": "salt"}}
     if not three_d:
-        more["modules"]["iceberg"].update(current="surface", side_melt="nemo",
+        more["modules"]["iceberg"].update(current="surface", side_melt="neshyba_josberger1980",
                                           basal_level="surface", slip_ref="current")
     seeds = [[0.5, 0.5, 0.0]] if three_d else [[0.5, 0.5]]
     _refused(_config(tmp_path, "berg", seeds, more, three_d=three_d), capsys,

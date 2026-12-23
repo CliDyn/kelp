@@ -2984,7 +2984,7 @@ modules:
     scale:       {source: seed_column, column: 10}  # > 0; default 1.0
     temp_var: temp                       # ocean temperature (K or degC); needed with decay
     salt_var: salt                       # needed with basal_gate: freezing, basal_law: three_equation
-                                         # or side_melt: rackow
+                                         # or side_melt: rackow2017
     atmos_stream: atmos                  # 10-m wind stream (u10, v10)
     ice_stream: ice                      # sea-ice stream (conc, u, v, volume); needed with lock
     current: draft_mean                  # draft_mean | surface
@@ -2993,17 +2993,17 @@ modules:
     # lock_max_length_m: 80000           # m, > 0; the ice does not carry longer icebergs; default: no limit
     thickness_source: volume             # volume (per unit area) | thickness
     decay: true                          # false: no melt
-    coeffs: nemo                         # nemo | england
-    basal_law: nemo                      # nemo | three_equation
+    coeffs: martin_adcroft2010           # martin_adcroft2010 | england2020
+    basal_law: weeks_campbell1973        # weeks_campbell1973 | three_equation
     basal_level: keel                    # keel | surface
     slip_ref: keel                       # keel | current (needed with current: surface)
     slip_background: 0.0                 # m s-1, [0, 0.3]; for the melt at the base alone
-    basal_gate: freezing                 # freezing | none; with basal_law: nemo only
+    basal_gate: freezing                 # freezing | none; with basal_law: weeks_campbell1973 only
     # heat_transfer: 1.1e-3              # (0, 0.1]; these three with basal_law: three_equation only
     # salt_transfer: 3.1e-5              # (0, 0.1]
     # ice_temperature: -15.0             # degC, [-60, 0]
-    side_melt: nemo_m2016                # nemo_m2016 | nemo | rackow
-    erosion: nemo                        # nemo | england
+    side_melt: merino2016                # merino2016 | neshyba_josberger1980 | rackow2017
+    erosion: martin_adcroft2010          # martin_adcroft2010 | england2020
     basal_factor: 1.0                    # [0, 100]; multiplies the melt at the base; 0: off
     side_factor: 1.0                     # the same for the sides
     erosion_factor: 1.0                  # the same for the waves
@@ -3028,8 +3028,8 @@ modules:
   local`; `numerics.temporal_reconstruction: linear`; `mode.uv_vertical: layer`;
   `time.on_exhausted: stop`; `numerics.dt` at most `86400` s.
 - **`numerics.sample_interp`** must be `barycentric` or `nearest` with `side_melt:
-  nemo_m2016` (the default) or `rackow`; its own default `leastsq` is refused there.
-- **2-D runs** need `current: surface`, and with `decay: true` also `side_melt: nemo`,
+  merino2016` (the default) or `rackow2017`; its own default `leastsq` is refused there.
+- **2-D runs** need `current: surface`, and with `decay: true` also `side_melt: neshyba_josberger1980`,
   `basal_level: surface` and `slip_ref: current`; `grounding: false` where the store has no bed;
   `mode.sigma_layer` null or `0` and `mode.sigma_mean: false`.
 - **Regional meshes** (a regional extract, `mesh.crop_bbox`, or less than 55 % of the
@@ -3041,10 +3041,10 @@ modules:
 - **`lock_max_length_m`** (default: none) is a length in metres above which the sea ice does not
   carry an iceberg: while its present length is greater, it drifts as with `lock: false`. Refused
   with `lock: false`. `docs/iceberg.md` §3.1 says when giant icebergs need it.
-- **`basal_law`** is the law of the melt at the base: `nemo` as in the NEMO iceberg code, or
-  `three_equation`, the balances of heat and salt at the base with the freezing point there
+- **`basal_law`** is the law of the melt at the base: `weeks_campbell1973` (Weeks and Campbell,
+  1973, the law of most iceberg models), or `three_equation`, the balances of heat and salt at the base with the freezing point there
   (Jenkins et al., 2010). The second needs `salt_var` and refuses `basal_gate`, whose condition
-  it contains. `heat_transfer`, `salt_transfer` and `ice_temperature` are its numbers; `nemo`
+  it contains. `heat_transfer`, `salt_transfer` and `ice_temperature` are its numbers; `weeks_campbell1973`
   refuses them.
 - **`basal_factor`, `side_factor`, `erosion_factor`** multiply the three rates; 0 switches a
   process off. `docs/iceberg.md` §3.1 has a table of all choices and three ready blocks.

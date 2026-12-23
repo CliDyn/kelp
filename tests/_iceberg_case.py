@@ -255,7 +255,7 @@ def berg_config(folder, sea: Ocean, seeds: Union[Path, Sequence[tuple]],
 
 
 #: the settings of a run on the surface layer alone
-SURFACE = {"current": "surface", "side_melt": "nemo", "basal_level": "surface",
+SURFACE = {"current": "surface", "side_melt": "neshyba_josberger1980", "basal_level": "surface",
            "slip_ref": "current"}
 
 

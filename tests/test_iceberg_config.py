@@ -38,15 +38,17 @@ HOUR, DAY = 3600.0, 86400.0
 BASE = {"length_m": 1000.0, "width_m": 800.0, "thickness_m": 250.0, "temp_var": "temp",
         "salt_var": "salt", "atmos_stream": "atmos", "ice_stream": "ice"}
 THREE = {"basal_law": "three_equation"}
-SURFACE = {"current": "surface", "side_melt": "nemo", "basal_level": "surface",
+SURFACE = {"current": "surface", "side_melt": "neshyba_josberger1980", "basal_level": "surface",
            "slip_ref": "current"}
 DEFAULTS = {"scale": 1.0, "current": "draft_mean", "lock": True, "lock_strength": True,
             "lock_max_length_m": None,
-            "thickness_source": "volume", "decay": True, "coeffs": "nemo", "basal_level": "keel",
-            "slip_ref": "keel", "basal_gate": "freezing", "side_melt": "nemo_m2016",
-            "erosion": "nemo",
-            "basal_law": "nemo", "slip_background": 0.0, "basal_factor": 1.0, "side_factor": 1.0,
-            "erosion_factor": 1.0, "heat_transfer": None, "salt_transfer": None,
+            "thickness_source": "volume", "decay": True, "coeffs": "martin_adcroft2010",
+            "basal_level": "keel", "slip_ref": "keel", "basal_gate": "freezing",
+            "side_melt": "merino2016",
+            "erosion": "martin_adcroft2010",
+            "basal_law": "weeks_campbell1973", "slip_background": 0.0,
+            "basal_factor": 1.0, "side_factor": 1.0, "erosion_factor": 1.0, "heat_transfer": None,
+            "salt_transfer": None,
             "ice_temperature": None,
             "slip_floor": 0.01, "capsize": True, "grounding": True, "boundaries_as_coast": False,
             "rho_berg": 850.0, "rho_water": 1025.0, "c_air": 1.3, "c_water": 0.9, "gamma": None,
@@ -141,11 +143,12 @@ _NUMBERS = {
 }
 _CHOICES = {
     "current": ("draft_mean", "surface"), "thickness_source": ("volume", "thickness"),
-    "coeffs": ("nemo", "england"), "basal_law": ("nemo", "three_equation"),
+    "coeffs": ("martin_adcroft2010", "england2020"),
+    "basal_law": ("weeks_campbell1973", "three_equation"),
     "basal_level": ("keel", "surface"),
     "slip_ref": ("keel", "current"), "basal_gate": ("freezing", "none"),
-    "side_melt": ("nemo_m2016", "nemo", "rackow"),
-    "erosion": ("nemo", "england"),
+    "side_melt": ("merino2016", "neshyba_josberger1980", "rackow2017"),
+    "erosion": ("martin_adcroft2010", "england2020"),
 }
 _FLAGS = ("lock", "lock_strength", "decay", "capsize", "grounding", "boundaries_as_coast")
 _NAMES = ("temp_var", "salt_var", "atmos_stream", "ice_stream")
@@ -174,7 +177,7 @@ def test_choices_and_switches(key):
     for value in good:
         extra = {"slip_ref": "current"} if value == "surface" else {}
         assert Iceberg.parse_config(section(**{**extra, key: value})).settings[key] is value
-    bad = ("NEMO", 1, True) if key in _CHOICES else ("false", 0, 1.0)
+    bad = ("nemo", 1, True) if key in _CHOICES else ("false", 0, 1.0)
     listed = ", ".join(good) if key in _CHOICES else "true or false"
     for value in bad:
         assert refused(Iceberg.parse_config, section(**{key: value})) == (
@@ -205,10 +208,10 @@ def test_unknown_key():
 
 
 #: the refusals of a gate beside the three equations, and of their numbers beside the other law
-GATE = ("basal_gate: {} belongs to basal_law: nemo, and this run has basal_law: three_equation; "
-        "valid: no basal_gate, or basal_law: nemo")
-OTHER = ("{0}: {1} belongs to basal_law: three_equation, and this run has basal_law: nemo; valid: "
-         "no {0}, or basal_law: three_equation")
+GATE = ("basal_gate: {} belongs to basal_law: weeks_campbell1973, and this run has basal_law: "
+        "three_equation; valid: no basal_gate, or basal_law: weeks_campbell1973")
+OTHER = ("{0}: {1} belongs to basal_law: three_equation, and this run has basal_law: "
+         "weeks_campbell1973; valid: no {0}, or basal_law: three_equation")
 #: the refusal of a limit for a lock that is off
 NO_LOCK = ("lock_max_length_m: 80000.0 belongs to lock: true, and this run has lock: false; valid: "
            "no lock_max_length_m, or lock: true")
@@ -227,13 +230,13 @@ NO_LOCK = ("lock_max_length_m: 80000.0 belongs to lock: true, and this run has l
     ({"salt_var": None}, "salt_var is required with basal_gate: freezing (the freezing point "
                          "depends on the salinity); valid: the name of a variable of the run's "
                          "output, or basal_gate: none"),
-    ({"salt_var": None, "side_melt": "rackow", "basal_gate": "none"},
-     "salt_var is required with side_melt: rackow (the freezing point depends on the salinity); "
-     "valid: the name of a variable of the run's output, or side_melt: nemo_m2016"),
+    ({"salt_var": None, "side_melt": "rackow2017", "basal_gate": "none"},
+     "salt_var is required with side_melt: rackow2017 (the freezing point depends on the salinity); "
+     "valid: the name of a variable of the run's output, or side_melt: merino2016"),
     ({"salt_var": None, "basal_law": "three_equation"},
      "salt_var is required with basal_law: three_equation (the freezing point depends on the "
-     "salinity); valid: the name of a variable of the run's output, or basal_law: nemo with "
-     "basal_gate: none"),
+     "salinity); valid: the name of a variable of the run's output, or basal_law: "
+     "weeks_campbell1973 with basal_gate: none"),
     ({"basal_law": "three_equation", "basal_gate": "freezing"}, GATE.format("freezing")),
     ({"basal_law": "three_equation", "basal_gate": "none"}, GATE.format("none")),
     ({"heat_transfer": 1.1e-3}, OTHER.format("heat_transfer", 0.0011)),
@@ -283,7 +286,7 @@ SETS = {
                      _BOTH_ICE, "iceberg_lock_strong"),
     "surface_2d": (FLAT, SURFACE, {**_TOP, **_GATE}, _BOTH_ICE, "iceberg_lock_strong"),
     "surface_3d": (DEEP, SURFACE, {**_TOP, **_GATE}, _BOTH_ICE, "iceberg_lock_strong"),
-    "rackow_no_gate": (DEEP, {"side_melt": "rackow", "basal_gate": "none"},
+    "rackow_no_gate": (DEEP, {"side_melt": "rackow2017", "basal_gate": "none"},
                        {**_ANOM, **_REF, **_TOP, **_KEEL, "t_mean": ("column_mean", DRAFT),
                         "s_mean": ("column_mean", DRAFT)}, _BOTH_ICE, "iceberg_lock_strong"),
     "three_keel": (DEEP, THREE, {**_ANOM, **_REF, **_TOP, **_KEEL, **_SALT, **_SIDE}, _BOTH_ICE,
@@ -316,7 +319,7 @@ def test_option_sets(name):
 
     Mutants: ``s_top`` asked for without the gate -> red (read by no kernel); ``u_ref`` bound to 0
     with ``current: surface`` -> red; ``thick_ok`` bound to 0 without the strength -> red;
-    ``s_keel`` asked for with the law of NEMO -> red; the gate kept with the three equations -> red;
+    ``s_keel`` asked for with the other law -> red; the gate kept with the three equations -> red;
     ``slip_ref`` not read -> red (``slip_current``)."""
     shape, change, primary, ice, lock = SETS[name]
     mod = module(shape, **change)
@@ -373,7 +376,7 @@ def test_option_sets(name):
 def test_side_rate_and_limits():
     """The side melt is averaged with the coefficients of ``coeffs``, in degC; every limit names
     its own key.  Mutants: ``offset_const`` missing -> red; a ``cadence_key`` missing -> red."""
-    reqs = module(coeffs="england", thickness_source="thickness", max_forcing_interval_h=3,
+    reqs = module(coeffs="england2020", thickness_source="thickness", max_forcing_interval_h=3,
                   ocean_max_interval_d=5, ice_max_interval_d=2).required_fields()
     side = next(r for r in reqs if r.var == "side_rate")
     assert (dict(side.params), side.offset_const, side.source_var) == (
@@ -434,10 +437,10 @@ def test_resolved_module():
 @pytest.mark.parametrize("change, shape, text", [
     ({}, FLAT, "current: draft_mean averages the current over the draft and needs all layers; valid: "
                "mode.Fdrift3D: true, or for surface output only current: surface with side_melt: "
-               "nemo, basal_level: surface and slip_ref: current"),
-    ({**SURFACE, "side_melt": "rackow"}, FLAT,
-     "side_melt: rackow needs the temperature below the surface; valid: mode.Fdrift3D: true, or "
-     "for surface output only side_melt: nemo"),
+               "neshyba_josberger1980, basal_level: surface and slip_ref: current"),
+    ({**SURFACE, "side_melt": "rackow2017"}, FLAT,
+     "side_melt: rackow2017 needs the temperature below the surface; valid: mode.Fdrift3D: true, or "
+     "for surface output only side_melt: neshyba_josberger1980"),
     ({**SURFACE, "basal_level": "keel"}, FLAT,
      "basal_level: keel needs the temperature below the surface; valid: mode.Fdrift3D: true, or "
      "for surface output only basal_level: surface"),
@@ -548,7 +551,8 @@ def test_constants():
         b2=1.29e-3, t_offset=0, decay=1, basal_keel=1, gate=1, side_kind=0, england=0, capsize=1,
         grounding=1, lock_on=1, strength_on=1, length_m=1000, width_m=800, thickness_m=250,
         scale=1)
-    const = check(module(gamma=0.02, coeffs="england", erosion="england", side_melt="rackow",
+    const = check(module(gamma=0.02, coeffs="england2020", erosion="england2020",
+                         side_melt="rackow2017",
                          basal_gate="none", basal_level="surface", capsize=False, grounding=False,
                          lock=False, scale=column(9)), units="K", columns={9: [1, 2, 3]}).constants
     assert {k: const[k] for k in ("gamma", "cb", "b1", "b2", "t_offset", "side_kind", "england",
@@ -660,12 +664,12 @@ def test_deepest_keel():
     ({}, "salt", "basal_level: keel reads temp below the surface, and the variable has no layers; "
                  "valid: a temp_var with layers, or basal_level: surface"),
     ({"basal_level": "surface"}, "salt",
-     "side_melt: nemo_m2016 reads temp below the surface, and the variable has no layers; valid: a "
-     "temp_var with layers, or side_melt: nemo"),
-    ({"side_melt": "rackow", "basal_level": "surface"}, "salt",
-     "side_melt: rackow reads temp below the surface, and the variable has no layers; valid: a "
-     "temp_var with layers, or side_melt: nemo"),
-], ids=["keel", "side", "rackow"])
+     "side_melt: merino2016 reads temp below the surface, and the variable has no layers; valid: a "
+     "temp_var with layers, or side_melt: neshyba_josberger1980"),
+    ({"side_melt": "rackow2017", "basal_level": "surface"}, "salt",
+     "side_melt: rackow2017 reads temp below the surface, and the variable has no layers; valid: a "
+     "temp_var with layers, or side_melt: neshyba_josberger1980"),
+], ids=["keel", "side", "rackow2017"])
 def test_variables_with_layers(change, layers, text):
     assert refused(check, module(**change), layers=layers) == text
     check(module(**{**change, **SURFACE}), layers=layers)
@@ -679,12 +683,12 @@ def test_salinity_with_layers():
     assert refused(mod.preflight, ctx) == (
         "basal_level: keel reads salt below the surface, and the variable has no layers; valid: a "
         "salt_var with layers, or basal_level: surface")
-    mod = module(side_melt="rackow")
+    mod = module(side_melt="rackow2017")
     ctx = context(mod)
     ctx = dataclasses.replace(ctx, _field_has_depth=lambda _s, role: role != "s_mean")
     assert refused(mod.preflight, ctx) == (
-        "side_melt: rackow reads salt below the surface, and the variable has no layers; valid: a "
-        "salt_var with layers, or side_melt: nemo")
+        "side_melt: rackow2017 reads salt below the surface, and the variable has no layers; valid: a "
+        "salt_var with layers, or side_melt: neshyba_josberger1980")
 
 
 @pytest.mark.parametrize("units, has", [(None, "no units attribute"), ("degF", "units 'degF'")])
@@ -749,9 +753,11 @@ def test_notes():
     assert check(mod, columns=cols).notes == (
         "sizes: length 1000 m, width 800 m, thickness 40-250 m, draft 33.17-207.3 m; bergs per "
         "particle 1-2000",
-        "current draft_mean, wind drift gamma 0.018659; melt: coefficients nemo, basal law nemo at "
+        "current draft_mean, wind drift gamma 0.018659; melt: coefficients "
+        "martin_adcroft2010, basal law weeks_campbell1973 at "
         "the keel with the slip against the current at the keel, background speed 0 m/s, only "
-        "above the freezing point, side nemo_m2016, erosion nemo, factors basal 1, side 1, "
+        "above the freezing point, side merino2016, erosion martin_adcroft2010, "
+        "factors basal 1, side 1, "
         "erosion 1; capsize on, grounding on",
         "ice lock: concentration 0.86-0.90 and strength 7000-10000 N/m, from the volume",
         "state: 144 bytes per particle")
@@ -770,7 +776,8 @@ def test_notes():
         "ice lock: concentration 0.86-0.90; bergs longer than 80000 m are not carried by the ice"]
     assert ("basal law three_equation at the keel with the slip against the current at the keel, "
             "background speed 0.05 m/s, heat transfer 0.0011, salt transfer 5e-05, ice at -15 "
-            "degC, side nemo_m2016, erosion nemo, factors basal 1.5, side 1, erosion 0; ") in check(
+            "degC, side merino2016, erosion martin_adcroft2010, factors "
+            "basal 1.5, side 1, erosion 0; ") in check(
         module(**THREE, slip_background=0.05, salt_transfer=5e-5, basal_factor=1.5,
                erosion_factor=0)).notes[1]
     for change, words in (({}, "current over the draft, "),
@@ -797,7 +804,7 @@ def test_attributes():
     assert pre._check_attributes("iceberg", out) == out
     assert "iceberg_bed" not in mod.attributes(check(mod, columns={7: [900.0]}), None)
     assert (out["iceberg_basal_law"], out["iceberg_slip_background"], out["iceberg_basal_gate"],
-            out["iceberg_berg_temperature"]) == ("nemo", 0.0, "freezing", -4.0)
+            out["iceberg_berg_temperature"]) == ("weeks_campbell1973", 0.0, "freezing", -4.0)
     mod = module(**THREE, slip_background=0.05, salt_transfer=5e-5, side_factor=2)
     out = mod.attributes(check(mod), None)
     assert not {"iceberg_basal_gate", "iceberg_berg_temperature"} & set(out)
@@ -920,10 +927,11 @@ def _blocks(heading: str) -> list:
 
 
 @pytest.mark.parametrize("block, texts", [
-    (0, ("basal law nemo ", "background speed 0 m/s", "factors basal 1, side 1, erosion 1")),
+    (0, ("basal law weeks_campbell1973 ", "background speed 0 m/s",
+         "factors basal 1, side 1, erosion 1")),
     (1, ("basal law three_equation ", "background speed 0.03 m/s", "ice at -15 degC")),
-    (2, ("basal law nemo ", "factors basal 1, side 1, erosion 0")),
-], ids=["nemo", "three_equation", "one_term_off"])
+    (2, ("basal law weeks_campbell1973 ", "factors basal 1, side 1, erosion 0")),
+], ids=["weeks_campbell1973", "three_equation", "one_term_off"])
 def test_blocks_of_the_guide(tmp_path, block, texts):
     """The three ready blocks of ``docs/iceberg.md`` are taken as they stand, and ``kelp info``
     prints what they choose."""
@@ -945,7 +953,7 @@ _CONFIGURED = {
     "flat": (dict(mode={"Fdrift3D": False, "Fdrift2D": True}),
              "modules.iceberg: current: draft_mean averages the current over the draft and needs all "
              "layers; valid: mode.Fdrift3D: true, or for surface output only current: surface with "
-             "side_melt: nemo, basal_level: surface and slip_ref: current"),
+             "side_melt: neshyba_josberger1980, basal_level: surface and slip_ref: current"),
     "size": (dict(seeds=_seeds(1000.0, 0.8, 250.0), width_m=column(8)),
              "modules.iceberg: width_m of 1 of 1 bergs is outside [1, 500000] m, the first in seed "
              "row 1 (0.8); sizes are in metres; valid: length_m and width_m in [1, 500000], "
@@ -986,7 +994,7 @@ _CONFIGURED = {
         "modules.iceberg: salt_var: the variable 'so' is not in the run's dataset (needed once per "
         "step for s_keel); valid: a variable of data.ncinput or data.ncinput_scalars (there: salt, "
         "ssh, temp, unod, vnod, w)"),
-    "ice_temperature_with_the_law_of_nemo": (
+    "ice_temperature_with_the_law_of_weeks_campbell": (
         dict(ice_temperature=-10.0),
         "modules.iceberg: " + OTHER.format("ice_temperature", -10.0)),
     "limit_without_lock": (dict(lock=False, lock_max_length_m=80000.0),

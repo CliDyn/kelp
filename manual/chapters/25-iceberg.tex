@@ -391,8 +391,10 @@ The rates use the ocean and the wind at the start of the step, the size of the i
 the ice concentration at its end. When an ocean value that they need is missing, the iceberg does not melt in that
 step, and \code{berg\_n\_no\_water} counts it. A missing wind counts as calm air. \conf{decay: false} switches all three processes off.
 
-\paragraph{Base.} The melt at the base thins the iceberg. \conf{basal\_law} chooses between two laws. With \code{nemo},
-the default, it grows with the speed of the water past the iceberg \citep{bigg1997modelling,marsh2015nemo}:
+\paragraph{Base.} The melt at the base thins the iceberg. \conf{basal\_law} chooses between two laws. With
+\code{weeks\_campbell1973}, the default, it grows with the speed of the water past the iceberg. \citet{weeks1973icebergs}
+derived the formula from the turbulent flow along a flat plate; iceberg models use it for the base since
+\citet{bigg1997modelling}:
 \begin{equation}\label{eq:berg-mb}
   M_b = \max\Bigl(c_b\,U^{0.8}\,\frac{T_b + \SI{4}{\celsius}}{L^{0.2}},\; 0\Bigr), \qquad
   U = \max\Bigl(\bigl(\lvert\mathbf{u}_{\mathrm{berg}} - \mathbf{u}_b\rvert^2 + U_t^2\bigr)^{1/2},\; U_{\min}\Bigr).
@@ -414,7 +416,7 @@ output does not have, such as tides and eddies in daily means. In a run a giant 
 this speed decides much of its melt. No value holds for all regions. It enters the melt at the base alone.
 For giant icebergs, tens of kilometres long, take \conf{basal\_law: three\_equation} with \conf{slip\_background: 0.03}
 by default: along the observed tracks of B30 and A68A this comes much closer to the thinning seen by satellites than the
-law of NEMO (the table is in \srcfile{docs/iceberg.md}, section 3.1).
+other law (the table is in \srcfile{docs/iceberg.md}, section 3.1).
 
 \paragraph{Base, the three equations.} \conf{basal\_law: three\_equation} takes the balances of heat and salt at the base,
 where the water is at its freezing point \citep{jenkins2010observation}:
@@ -431,7 +433,7 @@ $c_w = \SI{3974}{\joule\per\kilogram\per\kelvin}$,
 $c_i = \SI{2009}{\joule\per\kilogram\per\kelvin}$ and $L_i = \SI{3.34e5}{\joule\per\kilogram}$. Three numbers are keys of
 the configuration: $\Gamma_T$ is \conf{heat\_transfer} (\num{1.1e-3}) and $\Gamma_S$ is \conf{salt\_transfer}
 (\num{3.1e-5}), both by default as in \citet{jenkins2010observation}, and the temperature inside the iceberg $T_i$ is \conf{ice\_temperature}
-(\SI{-15}{\celsius}, a choice of KELP). They are refused with \conf{basal\_law: nemo}. The three equations give one quadratic equation, which is solved
+(\SI{-15}{\celsius}, a choice of KELP). They are refused with \conf{basal\_law: weeks\_campbell1973}. The three equations give one quadratic equation, which is solved
 exactly. Water at or below its freezing point does not melt the base, and no ice grows there. This law needs
 \conf{salt\_var}; \conf{basal\_gate} is refused beside it, because the condition is part of the law. The melt is
 proportional to $U$ and does not depend on the length of the iceberg. The law was made for the base of an ice shelf, which
@@ -444,10 +446,11 @@ ready configurations.
 
 \paragraph{Sides.} Rising water melts the submerged sides. \conf{side\_melt} chooses the form:
 \begin{itemize}[leftmargin=1.5em]
-  \item \code{nemo\_m2016} (default): the mean over the draft of $\max(b_1 T + b_2 T^2, 0)$
+  \item \code{merino2016} (default): the mean over the draft of $\max(b_1 T + b_2 T^2, 0)$
     \citep[Appendix Eq.~3]{merino2016antarctic};
-  \item \code{nemo}: the same rate from the temperature of the top layer only \citep{bigg1997modelling,marsh2015nemo};
-  \item \code{rackow}: $M_v = (b_1 + b_2 T_d)\,T_d$ \citep[Eq.~7]{rackow2017simulation}, where
+  \item \code{neshyba\_josberger1980}: the same rate from the temperature of the top layer only; the formula is a fit to
+    the estimates of \citet{neshyba1980estimation};
+  \item \code{rackow2017}: $M_v = (b_1 + b_2 T_d)\,T_d$ \citep[Eq.~7]{rackow2017simulation}, where
     $T_d = \max\bigl(\overline{T} - T_f(\overline{S}, D/2),\, 0\bigr)$ is the mean temperature over the draft above the
     freezing point at half the draft.
 \end{itemize}
@@ -462,21 +465,21 @@ ready configurations.
 \conf{coeffs} & $c_b$ & $b_1$ & $b_2$ & Source \\
  & (m$^{0.4}$\,s$^{0.8}$\,day$^{-1}$\,$^\circ$C$^{-1}$) & (m\,day$^{-1}$\,$^\circ$C$^{-1}$) & (m\,day$^{-1}$\,$^\circ$C$^{-2}$) & \\
 \midrule
-\code{nemo} (default) & $0.58$ & $7.62\times 10^{-3}$ & $1.29\times 10^{-3}$ & \citet{bigg1997modelling} as in the NEMO code \\
-\code{england} & $0.57888$ & $7.6032\times 10^{-3}$ & $1.296\times 10^{-3}$ & \citet[Eqs.~2--3]{england2020modeling}, converted to days \\
+\code{martin\_adcroft2010} (default) & $0.58$ & $7.62\times 10^{-3}$ & $1.29\times 10^{-3}$ & \citet{martin2010parameterizing} \\
+\code{england2020} & $0.57888$ & $7.6032\times 10^{-3}$ & $1.296\times 10^{-3}$ & \citet[Eqs.~2--3]{england2020modeling}, converted to days \\
 \bottomrule
 \end{tabularx}
 \end{table}
 
 \paragraph{Waves.} Waves erode the sides near the water line. \conf{erosion} chooses the form:
 \begin{align}
-  \code{nemo}:\quad M_e &= \max\Bigl(\tfrac{1}{12}\,(T_0 + 2)\,\bigl(1.5\,w^{1/2} + 0.1\,w\bigr)\,
-     \bigl(1 + \cos(\pi A^3)\bigr),\; 0\Bigr), \label{eq:berg-me-nemo}\\
-  \code{england}:\quad M_e &= \tfrac{1}{2}\,\bigl(1 + \cos(\pi A^3)\bigr)\,
+  \code{martin\_adcroft2010}:\quad M_e &= \max\Bigl(\tfrac{1}{12}\,(T_0 + 2)\,\bigl(1.5\,w^{1/2} + 0.1\,w\bigr)\,
+     \bigl(1 + \cos(\pi A^3)\bigr),\; 0\Bigr), \label{eq:berg-me-martin}\\
+  \code{england2020}:\quad M_e &= \tfrac{1}{2}\,\bigl(1 + \cos(\pi A^3)\bigr)\,
      \bigl(a_1\,\lvert\mathbf{u}_a\rvert^{1/2} + a_2\,\lvert\mathbf{u}_a\rvert\bigr)\cdot\SI{86400}{\second\per\day}.
      \label{eq:berg-me-england}
 \end{align}
-In the first form \citep{marsh2015nemo} $T_0$ is the temperature of the top layer and $w$ the speed of the wind
+In the first form \citep{martin2010parameterizing} $T_0$ is the temperature of the top layer and $w$ the speed of the wind
 relative to the current of the top layer. The second form \citep[Eq.~2]{england2020modeling} uses the wind alone, with
 $a_1 = \SI{8.7e-6}{}\,$m$^{1/2}\,$s$^{-1/2}$ and $a_2 = \SI{5.8e-7}{}$. In both, dense ice damps the waves. At full ice
 cover there is no erosion; without an ice stream the erosion is that of open water.
@@ -625,7 +628,7 @@ Key & Units & Default & Valid range and rules \\
 \conf{thickness\_m} & \si{\metre} & required & Finite in $[1, 1000]$, or seed column $k \ge 7$. Total thickness, not draft. \\
 \conf{scale} & $1$ & $1.0$ & Finite $> 0$, or seed column $k \ge 7$. \\
 \conf{temp\_var} & --- & req.\ (\conf{decay}) & Temperature variable of the run's own output (\code{units} kelvin or Celsius). \\
-\conf{salt\_var} & --- & req.\ (gate/three eq./rackow) & Salinity variable of the run's own output; needed with \conf{basal\_gate: freezing}, \conf{basal\_law: three\_equation} or \conf{side\_melt: rackow}. \\
+\conf{salt\_var} & --- & req.\ (gate/three eq./rackow2017) & Salinity variable of the run's own output; needed with \conf{basal\_gate: freezing}, \conf{basal\_law: three\_equation} or \conf{side\_melt: rackow2017}. \\
 \conf{atmos\_stream} & --- & required & \conf{data.aux\_streams} name with the 10-m wind, roles \code{u10}, \code{v10}. \\
 \conf{ice\_stream} & --- & req.\ (\conf{lock}) & \conf{data.aux\_streams} name (\code{fesom2} or \code{healpix}) supplying \code{conc}, \code{u}, \code{v} (plus \code{volume} or \code{thickness} with \conf{lock\_strength: true}). \\
 \conf{current} & --- & \code{draft\_mean} & \code{draft\_mean} (3-D only) or \code{surface}. \\
@@ -634,16 +637,16 @@ Key & Units & Default & Valid range and rules \\
 \conf{lock\_max\_length\_m} & \si{\metre} & none & $> 0$; the ice does not carry longer icebergs. Refused with \conf{lock: false}. \\
 \conf{thickness\_source} & --- & \code{volume} & \code{volume} (volume per unit area, e.g.\ \code{m\_ice}) or \code{thickness} (floe thickness). \\
 \conf{decay} & --- & \code{true} & \code{false}: no melt and no erosion (capsize and grounding still work). \\
-\conf{coeffs} & --- & \code{nemo} & \code{nemo} or \code{england} (\cref{tab:berg-coeffs}). \\
-\conf{basal\_law} & --- & \code{nemo} & \code{nemo} \eqref{eq:berg-mb} or \code{three\_equation} \eqref{eq:berg-three-heat}. \\
+\conf{coeffs} & --- & \code{martin\_adcroft2010} & \code{martin\_adcroft2010} or \code{england2020} (\cref{tab:berg-coeffs}). \\
+\conf{basal\_law} & --- & \code{weeks\_campbell1973} & \code{weeks\_campbell1973} \eqref{eq:berg-mb} or \code{three\_equation} \eqref{eq:berg-three-heat}. \\
 \conf{basal\_level} & --- & \code{keel} & \code{keel} (3-D temperature at $D$) or \code{surface} ($T_{\mathrm{top}}$); for the three equations also the salinity. \\
 \conf{slip\_ref} & --- & \code{keel} & Water whose speed past the iceberg melts the base: \code{keel} (3-D with \conf{current: draft\_mean}) or \code{current}. \\
 \conf{slip\_background} & \si{\metre\per\second} & $0.0$ & In $[0, 0.3]$. Speed at the base that the ocean output does not have; only for the melt at the base. \\
-\conf{basal\_gate} & --- & \code{freezing} & \code{freezing} (no melt at the base in water at its freezing point) or \code{none}. Only with \conf{basal\_law: nemo}. \\
+\conf{basal\_gate} & --- & \code{freezing} & \code{freezing} (no melt at the base in water at its freezing point) or \code{none}. Only with \conf{basal\_law: weeks\_campbell1973}. \\
 \conf{heat\_transfer}, \conf{salt\_transfer} & $1$ & $1.1\times 10^{-3}$, $3.1\times 10^{-5}$ & In $(0, 0.1]$; $\Gamma_T$ and $\Gamma_S$. Only with \conf{basal\_law: three\_equation}. \\
 \conf{ice\_temperature} & \si{\celsius} & $-15.0$ & In $[-60, 0]$; $T_i$. Only with \conf{basal\_law: three\_equation}. \\
-\conf{side\_melt} & --- & \code{nemo\_m2016} & \code{nemo\_m2016} (3-D), \code{nemo} (surface), or \code{rackow} (3-D). \\
-\conf{erosion} & --- & \code{nemo} & \code{nemo} (relative wind and $T_{\mathrm{top}}+2$) or \code{england} (wind speed only). \\
+\conf{side\_melt} & --- & \code{merino2016} & \code{merino2016} (3-D), \code{neshyba\_josberger1980} (surface), or \code{rackow2017} (3-D). \\
+\conf{erosion} & --- & \code{martin\_adcroft2010} & \code{martin\_adcroft2010} (relative wind and $T_{\mathrm{top}}+2$) or \code{england2020} (wind speed only). \\
 \conf{slip\_floor} & \si{\metre\per\second} & $0.01$ & In $[0, 0.1]$. Least speed of the water past the iceberg. \\
 \conf{basal\_factor}, \conf{side\_factor}, \conf{erosion\_\allowbreak factor} & $1$ & $1.0$ & In $[0, 100]$; multiply the melt at the base, at the sides and the erosion by waves. $0$: off. \\
 \conf{capsize} & --- & \code{true} & Icebergs may roll over \eqref{eq:berg-capsize}. \\
@@ -738,8 +741,8 @@ modules:
     lock_strength: true
     thickness_source: volume
     decay: true
-    coeffs: nemo
-    basal_law: nemo
+    coeffs: martin_adcroft2010
+    basal_law: weeks_campbell1973
     slip_background: 0.0
     basal_factor: 1.0
     side_factor: 1.0
@@ -747,8 +750,8 @@ modules:
     basal_level: keel
     slip_ref: keel
     basal_gate: freezing
-    side_melt: nemo_m2016
-    erosion: nemo
+    side_melt: merino2016
+    erosion: martin_adcroft2010
     slip_floor: 0.01
     capsize: true
     grounding: true
@@ -775,7 +778,7 @@ statistics:
       weighted: true
 \end{lstlisting}
 
-Many archives keep only the surface fields. A 2-D run needs \conf{current: surface}, \conf{side\_melt: nemo},
+Many archives keep only the surface fields. A 2-D run needs \conf{current: surface}, \conf{side\_melt: neshyba\_josberger1980},
 \conf{basal\_level: surface} and \conf{slip\_ref: current}, and \conf{grounding: false} where the data have no bed depth. The defaults are refused in a
 2-D run, so the choice is always visible in the configuration.
 

@@ -12,23 +12,25 @@ Processes and their sources
   small berg moves with the wind at about 2 % of its speed; a large one moves with the current and
   slowly across the wind, to the right of it in the northern hemisphere and to the left in the
   southern one.  The article prints the two drag coefficients exchanged; 1.3 belongs to the air and
-  0.9 to the water, as in the NEMO iceberg code.
+  0.9 to the water, as in the iceberg models after Martin and Adcroft (2010).
 - **Sea ice**: in dense, strong ice the berg moves with the ice.  Its share grows from 0 to 1
   between the concentrations 0.86 and 0.90 and between the ice strengths 7000 and 10 000 N/m;
   the strength is ``20 000 h exp(-20 (1 - A))`` with the ice volume per area ``h`` (Rackow et al.
   2017, and the FESOM2 iceberg code, which starts the second ramp at 7000 N/m, not at the 8000
   N/m of the article).  A berg longer than ``lock_max_length_m`` takes no share of the ice velocity.
 - **Melt at the base**: ``0.58 du^0.8 (T + 4) / L^0.2`` m/day with the speed ``du`` of the water
-  that passes the keel and the length ``L`` (Bigg et al. 1997 as in the NEMO code), only where the
-  water at the surface is above its freezing point; or the balances of heat and salt at the base
+  that passes the keel and the length ``L`` (Weeks and Campbell 1973, the turbulent
+  flow along a flat plate; used for the base since Bigg et al. 1997), only where the water at the
+  surface is above its freezing point; or the balances of heat and salt at the base
   with the freezing point there (the three equations of Jenkins et al. 2010).  Either law takes
   ``sqrt(du^2 + slip_background^2)`` for the speed.
-- **Melt at the sides**: ``7.62e-3 T + 1.29e-3 T^2`` m/day, never below 0, averaged over the draft
-  (Merino et al. 2016) or at the surface; or with the temperature above the freezing point
+- **Melt at the sides**: ``7.62e-3 T + 1.29e-3 T^2`` m/day, never below 0, a fit to the melt of
+  icebergs by rising water (Neshyba and Josberger 1980), with the temperature at the surface or
+  averaged over the draft (Merino et al. 2016); or with the temperature above the freezing point
   in place of ``T`` (Rackow et al. 2017).
 - **Erosion by waves** at the sides: ``(T + 2)/12`` times the sea state ``1.5 w^0.5 + 0.1 w`` of the
-  wind ``w`` relative to the surface current (NEMO), or the form of England et al. (2020) with the
-  wind alone; both times ``1 + cos(pi A^3)``, so that dense ice damps the waves.
+  wind ``w`` relative to the surface current (Martin and Adcroft 2010), or the form of England et
+  al. (2020) with the wind alone; both times ``1 + cos(pi A^3)``, so that dense ice damps the waves.
 - Each of the three rates is multiplied by a factor of the settings.
 - **Capsize**: a berg rolls over its long side, and its width and thickness change places, when
   the width falls below ``sqrt(6 r (1 - r))`` times the thickness, ``r`` the density of the berg
@@ -39,7 +41,7 @@ Processes and their sources
   slides along (:func:`kelp.engine.coast.hold_at_coast`).
 
 The melt of a step is taken from the thickness first, then from the sides by melt and by erosion
-(the splitting of the NEMO code).  Masses are kept as whole multiples of a quantum, so that the
+(as Marsh et al. 2015).  Masses are kept as whole multiples of a quantum, so that the
 present mass and the three melted masses always add up exactly to the released mass.
 
 Settings (defaults shown, except for the sizes and the names)
@@ -53,7 +55,7 @@ Settings (defaults shown, except for the sizes and the names)
     scale: 1.0                  # bergs per particle; also {source: seed_column, column: k}
     temp_var: temp              # required with decay
     salt_var: salt              # required with basal_gate: freezing, basal_law: three_equation and
-    #                             side_melt: rackow
+    #                             side_melt: rackow2017
     atmos_stream: atmos         # the 10-m wind, roles u10 and v10
     ice_stream: ice             # required with lock: roles conc, u, v and the thickness_source
     current: draft_mean         # draft_mean | surface
@@ -62,20 +64,22 @@ Settings (defaults shown, except for the sizes and the names)
     # lock_max_length_m: 80000  # m, a longer berg is not carried by the ice; default: no limit
     thickness_source: volume    # the role of the ice stream: volume (per area) | thickness
     decay: true                 # false: the bergs do not melt
-    coeffs: nemo                # nemo | england: the coefficients of the basal and the side melt
-    basal_law: nemo             # nemo | three_equation
+    coeffs: martin_adcroft2010  # martin_adcroft2010 | england2020: the coefficients of the basal
+    #                             and the side melt
+    basal_law: weeks_campbell1973  # weeks_campbell1973 | three_equation (Jenkins et al. 2010)
     basal_level: keel           # keel | surface: the temperature of the basal melt, and for the
     #                             three equations the salinity
     slip_ref: keel              # keel | current: the water whose speed past the berg melts the base
     slip_background: 0.0        # m s-1, the rms speed at the base that the current does not have
     #                             (tides, eddies); only in the basal melt
-    basal_gate: freezing        # freezing | none; with basal_law: nemo only
+    basal_gate: freezing        # freezing | none; with basal_law: weeks_campbell1973 only
     # with basal_law: three_equation only:
     # heat_transfer: 1.1e-3     # the transfer of heat per speed (Stanton number)
     # salt_transfer: 3.1e-5     # the same for salt
     # ice_temperature: -15.0    # degC, inside the berg
-    side_melt: nemo_m2016       # nemo_m2016 (mean over the draft) | nemo (surface) | rackow
-    erosion: nemo               # nemo | england
+    side_melt: merino2016       # merino2016 (mean over the draft) | neshyba_josberger1980
+    #                             (surface) | rackow2017
+    erosion: martin_adcroft2010  # martin_adcroft2010 | england2020
     slip_floor: 0.01            # m s-1, the least speed of the water past the berg
     basal_factor: 1.0           # multiplies the melt at the base ...
     side_factor: 1.0            # ... at the sides ...
@@ -94,9 +98,9 @@ Settings (defaults shown, except for the sizes and the names)
     ocean_max_interval_d: 1.0   # the same for the run's own output ...
     ice_max_interval_d: 1.0     # ... and for the ice
 
-A 2-D run has the surface layer only and needs ``current: surface``, ``side_melt: nemo``,
-``basal_level: surface`` and ``slip_ref: current``. Every particle of a run is a berg: other physics
-modules, diffusion and backward runs are refused.
+A 2-D run has the surface layer only and needs ``current: surface``,
+``side_melt: neshyba_josberger1980``, ``basal_level: surface`` and ``slip_ref: current``. Every
+particle of a run is a berg: other physics modules, diffusion and backward runs are refused.
 
 References
 ==========
@@ -104,10 +108,14 @@ References
 - Bigg, G. R. et al. (1997), Cold Reg. Sci. Technol. 26, 113-135.
 - England, M. R., T. J. W. Wagner and I. Eisenman (2020), Sci. Adv. 6, eabd1273.
 - Jenkins, A., K. W. Nicholls and H. F. J. Corr (2010), J. Phys. Oceanogr. 40, 2298-2312.
+- Marsh, R. et al. (2015), Geosci. Model Dev. 8, 1547-1562.
+- Martin, T. and A. Adcroft (2010), Ocean Modelling 34, 111-124.
 - Merino, N. et al. (2016), Ocean Modelling 104, 99-110.
+- Neshyba, S. and E. G. Josberger (1980), J. Phys. Oceanogr. 10, 1681-1685.
 - Rackow, T. et al. (2017), J. Geophys. Res. Oceans 122, 3170-3190.
 - Wagner, T. J. W., R. W. Dell and I. Eisenman (2017a), J. Phys. Oceanogr. 47, 1605-1616.
 - Wagner, T. J. W., A. A. Stern, R. W. Dell and I. Eisenman (2017b), Ocean Modelling 117, 88-96.
+- Weeks, W. F. and W. J. Campbell (1973), J. Glaciol. 12(65), 207-233.
 
 This module imports only :mod:`kelp.api`, NumPy and the standard library.
 """
@@ -151,7 +159,7 @@ P_ZONE = 7000.0             # N m-1: the same for the strength of the ice
 P_SILL = 10000.0
 P_STAR = 20000.0            # N m-2: the ice strength per metre of ice ...
 C_STAR = 20.0               # ... and its decay with the open water
-T_ICE = -4.0                # degC: the temperature of the berg in the law of the NEMO code
+T_ICE = -4.0                # degC: the temperature of the berg in the law of Weeks and Campbell
 A1 = 8.7e-6                 # England et al. (2020): the erosion per (wind speed)^0.5 ...
 A2 = 5.8e-7                 # ... and per wind speed
 # the three equations (Jenkins et al. 2010): the freezing point at the base ...
@@ -294,7 +302,7 @@ def iceberg_lock_strong(lock_conc, lock_conc_ok, lock_uv_ok, lock_thick, lock_th
 
 def _t_freeze(s, p):
     """The freezing point of sea water, degC, at the practical salinity ``s`` and the pressure
-    ``p`` in dbar (UNESCO, as in the NEMO code)."""
+    ``p`` in dbar (UNESCO)."""
     return (-0.0575 + 1.710523e-3 * ops.sqrt(ops.abs(s)) - 2.154996e-4 * s) * s - 7.53e-4 * p
 
 
@@ -553,11 +561,12 @@ SIZE_RANGES: Mapping[str, Tuple[float, float]] = MappingProxyType({
     "length_m": (1.0, 500000.0), "width_m": (1.0, 500000.0), "thickness_m": (1.0, 1000.0)})
 _SIZES = tuple(SIZE_RANGES)
 #: ``const.side_kind`` by its index
-SIDE_MELTS = ("nemo_m2016", "nemo", "rackow")
+SIDE_MELTS = ("merino2016", "neshyba_josberger1980", "rackow2017")
 #: ``(cb, b1, b2)`` of the basal and the side melt (m, degC, day): Bigg et al. (1997) as in the
-#: NEMO code, and England et al. (2020)
+#: Martin and Adcroft (2010), and England et al. (2020)
 COEFFS: Mapping[str, Tuple[float, float, float]] = MappingProxyType({
-    "nemo": (0.58, 7.62e-3, 1.29e-3), "england": (0.57888, 0.0076032, 0.001296)})
+    "martin_adcroft2010": (0.58, 7.62e-3, 1.29e-3),
+    "england2020": (0.57888, 0.0076032, 0.001296)})
 RHO_AIR = 1.2               # kg m-3
 #: the ice concentration below which a node takes no part in the ice velocity
 ICE_CONC_FLOOR = 0.01
@@ -663,8 +672,8 @@ _KEYS: Mapping[str, Tuple[Callable[[str, Any], Any], Any]] = MappingProxyType({
     "lock_max_length_m": (_number("a finite number > 0 (m)", _above_zero), None),
     "thickness_source": (_one_of("volume", "thickness"), "volume"),
     "decay": (_flag, True),
-    "coeffs": (_one_of(*COEFFS), "nemo"),
-    "basal_law": (_one_of("nemo", "three_equation"), "nemo"),
+    "coeffs": (_one_of(*COEFFS), "martin_adcroft2010"),
+    "basal_law": (_one_of("weeks_campbell1973", "three_equation"), "weeks_campbell1973"),
     "basal_level": (_one_of("keel", "surface"), "keel"),
     "slip_ref": (_one_of("keel", "current"), "keel"),
     "slip_background": (_number("a number in [0, 0.3] (m s-1)", lambda x: 0.0 <= x <= 0.3), 0.0),
@@ -673,8 +682,8 @@ _KEYS: Mapping[str, Tuple[Callable[[str, Any], Any], Any]] = MappingProxyType({
     "salt_transfer": (_TRANSFER, 3.1e-5),
     "ice_temperature": (_number("a number in [-60, 0] (degC)", lambda x: -60.0 <= x <= 0.0),
                         -15.0),
-    "side_melt": (_one_of(*SIDE_MELTS), "nemo_m2016"),
-    "erosion": (_one_of("nemo", "england"), "nemo"),
+    "side_melt": (_one_of(*SIDE_MELTS), "merino2016"),
+    "erosion": (_one_of("martin_adcroft2010", "england2020"), "martin_adcroft2010"),
     "slip_floor": (_number("a number in [0, 0.1] (m s-1)", lambda x: 0.0 <= x <= 0.1), 0.01),
     "basal_factor": (_FACTOR, 1.0),
     "side_factor": (_FACTOR, 1.0),
@@ -698,7 +707,7 @@ _KEYS: Mapping[str, Tuple[Callable[[str, Any], Any], Any]] = MappingProxyType({
 KEYS: Tuple[str, ...] = tuple(_KEYS)
 #: the keys that only one of the laws of the basal melt reads
 _LAW_KEYS: Mapping[str, Tuple[str, ...]] = MappingProxyType({
-    "nemo": ("basal_gate",),
+    "weeks_campbell1973": ("basal_gate",),
     "three_equation": ("heat_transfer", "salt_transfer", "ice_temperature")})
 
 
@@ -727,9 +736,9 @@ def _check_required(cfg: Mapping[str, Any]) -> None:
     if cfg["temp_var"] is None:
         raise ValueError(f"temp_var is required with decay: true; valid: {_VARIABLE}")
     if cfg["salt_var"] is None:
-        for key, value, other in (("side_melt", "rackow", "side_melt: nemo_m2016"),
+        for key, value, other in (("side_melt", "rackow2017", "side_melt: merino2016"),
                                   ("basal_law", "three_equation",
-                                   "basal_law: nemo with basal_gate: none"),
+                                   "basal_law: weeks_campbell1973 with basal_gate: none"),
                                   ("basal_gate", "freezing", "basal_gate: none")):
             if cfg[key] == value:
                 raise ValueError(f"salt_var is required with {key}: {value} (the freezing point "
@@ -855,10 +864,12 @@ class Iceberg:
             if cfg["current"] == "draft_mean":
                 raise ValueError("current: draft_mean averages the current over the draft and "
                                  "needs all layers; valid: mode.Fdrift3D: true, or for surface "
-                                 "output only current: surface with side_melt: nemo, "
+                                 "output only current: surface with "
+                                 "side_melt: neshyba_josberger1980, "
                                  "basal_level: surface and slip_ref: current")
             if cfg["decay"]:
-                for key, value in (("side_melt", "nemo"), ("basal_level", "surface")):
+                for key, value in (("side_melt", "neshyba_josberger1980"),
+                                   ("basal_level", "surface")):
                     if cfg[key] != value:
                         raise ValueError(f"{key}: {cfg[key]} needs the temperature below the "
                                          "surface; valid: mode.Fdrift3D: true, or for surface "
@@ -957,11 +968,11 @@ class Iceberg:
                 primary("t_keel", **temp, **draft)
                 if self._three_eq:
                     primary("s_keel", **salt, **draft)
-            if cfg["side_melt"] == "nemo_m2016":
+            if cfg["side_melt"] == "merino2016":
                 _cb, b1, b2 = COEFFS[cfg["coeffs"]]
                 primary("side_rate", "column_mean", params={"c1": b1, "c2": b2},
                         offset_const="t_offset", **temp, **draft)
-            elif cfg["side_melt"] == "rackow":
+            elif cfg["side_melt"] == "rackow2017":
                 primary("t_mean", "column_mean", **temp, **draft)
                 primary("s_mean", "column_mean", **salt, **draft)
         # the sample of the step start also counts the steps without a wind, so without melt too
@@ -1173,9 +1184,12 @@ class Iceberg:
         for role, key, setting, other in (
                 ("t_keel", "temp_var", "basal_level: keel", "basal_level: surface"),
                 ("s_keel", "salt_var", "basal_level: keel", "basal_level: surface"),
-                ("side_rate", "temp_var", "side_melt: nemo_m2016", "side_melt: nemo"),
-                ("t_mean", "temp_var", "side_melt: rackow", "side_melt: nemo"),
-                ("s_mean", "salt_var", "side_melt: rackow", "side_melt: nemo")):
+                ("side_rate", "temp_var", "side_melt: merino2016",
+                 "side_melt: neshyba_josberger1980"),
+                ("t_mean", "temp_var", "side_melt: rackow2017",
+                 "side_melt: neshyba_josberger1980"),
+                ("s_mean", "salt_var", "side_melt: rackow2017",
+                 "side_melt: neshyba_josberger1980")):
             if role in asked and not context.field_has_depth("primary", role):
                 raise ValueError(f"{setting} reads {self.settings[key]} below the surface, and the "
                                  f"variable has no layers; valid: a {key} with layers, or {other}")
@@ -1249,13 +1263,14 @@ class Iceberg:
             "cb": cb, "b1": b1, "b2": b2, "t_offset": t_offset,
             "decay": cfg["decay"], "basal_keel": cfg["basal_level"] == "keel",
             "gate": cfg["basal_gate"] == "freezing", "three_eq": self._three_eq,
-            "side_kind": SIDE_MELTS.index(cfg["side_melt"]), "england": cfg["erosion"] == "england",
+            "side_kind": SIDE_MELTS.index(cfg["side_melt"]),
+            "england": cfg["erosion"] == "england2020",
             "capsize": cfg["capsize"], "grounding": cfg["grounding"], "lock_on": cfg["lock"],
             "strength_on": self._strength,
             "lock_max_length_m": (NO_LIMIT if cfg["lock_max_length_m"] is None
                                   else cfg["lock_max_length_m"]),
             **{key: cfg[key] for key in ("basal_factor", "side_factor", "erosion_factor")},
-            # with the law of NEMO the step works out the three equations too, and drops them
+            # with the other law the step works out the three equations too, and drops them
             **{key: _KEYS[key][1] if cfg[key] is None else cfg[key]
                for key in _LAW_KEYS["three_equation"]},
             **{key: cfg[key] for key in _SIZES + ("scale",) if isinstance(cfg[key], float)},
