@@ -62,9 +62,10 @@ KNOWN_HOOKS = ("init_particles", "update_state", "velocity_add", "velocity_lock"
 #: configured step |numerics.dt|; "g" the global index of the step;
 #: "lon_geo", "lat_geo" the geographic step-start position (with needs_geo_pos); "n_j2000" the solar
 #: time argument at "t"; "layer", "layer_dz" the step-start layer index of the run's 3-D step and the
-#: full thickness of that layer (3-D z-level runs only); "pid", "release_g", "seed", "real_id",
-#: "module_id" the keys of the random draws, as in post_step.  Outputs: properties of the module
-#: and write masks (KernelSpec.write_when).
+#: full thickness of that layer, "on_bed" 1 where the step-start depth is at or below the bed at
+#: which the column step holds a particle, else 0 (the three in 3-D z-level runs only); "pid",
+#: "release_g", "seed", "real_id", "module_id" the keys of the random draws, as in post_step.
+#: Outputs: properties of the module and write masks (KernelSpec.write_when).
 #: velocity_add (at every integrator stage k, for the particles the integrator moves): "t" the
 #: stage time, "age" the stage age, "dt" the length of the step being integrated (positive),
 #: "stage" k (0-based), "c_stage" the stage's fraction of the step, "lon", "lat" the stage
@@ -114,8 +115,8 @@ HOOK_INPUTS: Mapping[str, Tuple[str, ...]] = MappingProxyType({
                   "cal_md0", "cal_md", "cal_dyear", "ice_end_all_masked", "ice_thick",
                   "ice_thick_ok", "ice_thick0", "ice_thick0_ok"),
     "update_state": ("t", "age", "dt", "time_dir", "g", "z", "lon", "lat", "lon_geo", "lat_geo",
-                     "n_j2000", "status", "reason", "layer", "layer_dz", "pid", "release_g", "seed",
-                     "real_id", "module_id"),
+                     "n_j2000", "status", "reason", "layer", "layer_dz", "on_bed", "pid",
+                     "release_g", "seed", "real_id", "module_id"),
     "velocity_add": ("t", "age", "dt", "time_dir", "stage", "c_stage", "lon", "lat", "z",
                      "lon_geo", "lat_geo", "u_base", "v_base", "status"),
     "velocity_lock": ("t", "g", "dt", "time_dir", "status", "reason", "pid", "release_g",
