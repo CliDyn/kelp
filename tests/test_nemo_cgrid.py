@@ -1,5 +1,5 @@
 """Exact Arakawa C-grid u/v for NEMO (``mesh.nemo_grid: cgrid`` +
-``numerics.uv_interp: nemo_cgrid``), synthetic grids only.
+``numerics.uv_interp: side``), synthetic grids only.
 
 Grid frame: F(j,i) sits at (i, j) * d, T(j,i) at (i - 1/2, j - 1/2) * d, the
 frame is rotated by ``theta`` (and optionally sheared) and put at the equator,
@@ -16,8 +16,9 @@ from kelp.core.config import (
     NumericsConfig, TimeConfig)
 from kelp.core.geometry import METERS_PER_DEG_LAT
 from kelp.core.io import VelocityField
-from kelp.numerics.nemo_cgrid import interp_nemo_cgrid_single
+from kelp.numerics.side_velocity import interp_side_single
 from kelp.readers import get_reader
+from kelp.readers._sides import gather
 from kelp.readers.nemo._mesh import build_nemo_cgrid_mesh
 from tests._nemo_cgrid_orca import NC, NY, orca_grid, strip
 
@@ -36,6 +37,23 @@ def _grid(ny, nx, theta_deg=0.0, shear=0.0, mirror=False, lat0=0.0):
                 xg * np.sin(th) + yg * np.cos(th) + lat0)
     jj, ii = np.mgrid[0:ny, 0:nx].astype(float)
     return pos(jj, ii), pos(jj - 0.5, ii - 0.5)
+
+
+def _ji(mesh):
+    """The T-cell ``(j, i)`` of every element, (E, 2)."""
+    return np.stack(np.divmod(mesh.reader_data.cells, mesh.reader_data.layout.shape[1]), axis=1)
+
+
+def _field(mesh, u, v, w=None, **scalars):
+    """The record of face rasters ``u``, ``v`` (``(ny, nx)`` or ``(K, ny, nx)``)
+    and cell rasters ``w``, ``scalars``, gathered on the sides and cells."""
+    rd = mesh.reader_data
+    on = lambda a, ids: gather(a.reshape(a.shape[:-2] + (-1,)), ids)
+    return VelocityField(
+        u=np.concatenate([on(u, rd.u_faces), on(v, rd.v_faces)], axis=-1),
+        v=np.empty(0, u.dtype), w=None if w is None else on(w, rd.cells),
+        eta=np.zeros(mesh.n_nodes), uv_layout="side",
+        scalars={k: on(a, rd.cells) for k, a in scalars.items()} or None)
 
 
 def _edge_m(lon, lat, p, q):
@@ -119,7 +137,7 @@ def _write(tmp_path, ny, nx, theta, tmask, u, v, n_time=3, dt=3600.0,
     return str(tmp_path / "EXP_grid_T.nc"), str(tmp_path / "mesh_mask.nc")
 
 
-def _cfg(tmp_path, gt, mm, seeds, n_steps, dt=3600.0, uv_interp="nemo_cgrid",
+def _cfg(tmp_path, gt, mm, seeds, n_steps, dt=3600.0, uv_interp="side",
          nemo_grid="cgrid", integrator="rk4", **kw):
     sf = tmp_path / "seeds.dat"
     sf.write_text("".join(f"{a:.9f} {b:.9f}\n" for a, b in seeds))
@@ -130,7 +148,7 @@ def _cfg(tmp_path, gt, mm, seeds, n_steps, dt=3600.0, uv_interp="nemo_cgrid",
         numerics=NumericsConfig(dt=dt, integrator=integrator, output_freq=1,
                                 uv_interp=uv_interp,
                                 **kw.pop("numerics", {})),
-        mesh=MeshConfig(type="nemo", meshpath=mm, nemo_grid=nemo_grid),
+        mesh=MeshConfig(type="nemo", meshpath=mm, options={"nemo_grid": nemo_grid}),
         data=DataConfig(ncinput=gt, inicloud=str(sf), output_path=str(out),
                         time_averaging="instant"),
         time=TimeConfig(start_time_idx=0, n_steps=n_steps),
@@ -151,16 +169,15 @@ def test_uniform_flow_exact(theta, shear, mirror):
     vx, vy = 0.3, -0.2
     u, v = _faces(flon, flat, np.ones((ny, nx)), vx=vx, vy=vy)
     mesh = build_nemo_cgrid_mesh(flon, flat, tmask)
-    vel = VelocityField(u=u.ravel(), v=v.ravel(), eta=np.zeros(mesh.n_nodes),
-                        uv_layout="nemo_cgrid")
+    vel = _field(mesh, u, v)
     rng = np.random.default_rng(1)
-    ji = mesh._nemo_cgrid_elem_ji       # the raster's last row/column have a dry far face
+    ji = _ji(mesh)       # the raster's last row/column have a dry far face
     inner = np.flatnonzero((ji[:, 0] < ny - 1) & (ji[:, 1] < nx - 1))
     for e in rng.choice(inner, 12):
-        c = mesh._nemo_cgrid_corners[e]
+        c = mesh.elem_nodes[e]
         w = rng.dirichlet(np.ones(4) * 3)
         lon, lat = w @ mesh.nodes_lon[c], w @ mesh.nodes_lat[c]
-        U, V, ok = interp_nemo_cgrid_single(lon, lat, 0, mesh, vel,
+        U, V, ok = interp_side_single(lon, lat, 0, mesh, vel,
                                        _nearest(mesh, lon, lat))
         assert ok
         assert U == pytest.approx(vx, rel=1e-5) and V == pytest.approx(vy, rel=1e-5)
@@ -173,16 +190,14 @@ def test_axis_aligned_cell_returns_face_value():
     mesh = build_nemo_cgrid_mesh(flon, flat, np.ones((ny, nx)))
     u = np.zeros((ny, nx)); v = np.zeros((ny, nx))
     u[:, :] = 0.7
-    vel = VelocityField(u=u.ravel(), v=v.ravel(), eta=np.zeros(mesh.n_nodes),
-                        uv_layout="nemo_cgrid")
-    U, V, ok = interp_nemo_cgrid_single(2.4 * D, 2.6 * D, 0, mesh, vel,
+    vel = _field(mesh, u, v)
+    U, V, ok = interp_side_single(2.4 * D, 2.6 * D, 0, mesh, vel,
                                    _nearest(mesh, 2.4 * D, 2.6 * D))
     assert ok and U == pytest.approx(0.7, rel=1e-12) and V == pytest.approx(0.0, abs=1e-12)
     u[:, 2] = 0.3                          # uE of T(.,2) smaller: u linear in xi
-    vel = VelocityField(u=u.ravel(), v=v.ravel(), eta=np.zeros(mesh.n_nodes),
-                        uv_layout="nemo_cgrid")
+    vel = _field(mesh, u, v)
     # T(j,2) spans x in [1, 2] * D; xi = 0.25 -> u = 0.7 + 0.25 * (0.3 - 0.7)
-    U, _, ok = interp_nemo_cgrid_single(1.25 * D, 2.6 * D, 0, mesh, vel,
+    U, _, ok = interp_side_single(1.25 * D, 2.6 * D, 0, mesh, vel,
                                    _nearest(mesh, 1.25 * D, 2.6 * D))
     assert ok and U == pytest.approx(0.6, rel=2e-3)
 
@@ -313,8 +328,8 @@ def test_rotated_grid_accepted_only_in_nemo_cgrid(tmp_path):
     u, v = _faces(flon, flat, tmask, vx=0.1, vy=0.0)
     _gt, mm = _write(tmp_path, ny, nx, 45.0, tmask, u, v)
     reader = get_reader("nemo")
-    mesh = reader.load_mesh(SimpleNamespace(meshpath=mm, nemo_grid="cgrid"))
-    assert mesh._nemo_cgrid and mesh.n_elements == (ny - 1) * (nx - 1)
+    mesh = reader.load_mesh(MeshConfig(type="nemo", meshpath=mm, options={"nemo_grid": "cgrid"}))
+    assert mesh.sides is not None and mesh.n_elements == (ny - 1) * (nx - 1)
     with pytest.raises(NotImplementedError, match="east/north"):
         reader.load_mesh(SimpleNamespace(meshpath=mm))          # default tpoint
 
@@ -336,17 +351,17 @@ def _fail_case(name, tmp_path):
         kw["mode"] = ModeConfig(Fdrift2D=True, Fdrift3D=False, sample_vars=["thetao"])
     elif name == "pchip":
         extra["numerics"] = {"temporal_reconstruction": "pchip"}
-    elif name == "bary_on_nemo_cgrid":
+    elif name == "bary_on_cgrid":
         extra["uv_interp"] = "barycentric"
-    elif name == "nemo_cgrid_on_tpoint":
+    elif name == "side_on_tpoint":
         extra["nemo_grid"] = "tpoint"
     return _cfg(tmp_path, gt, mm, seeds, 1, **extra, **kw)[0]
 
 
 @pytest.mark.parametrize("name,match", [
-    ("no_f", "glamf"), ("rk45", "nemo_cgrid|rk45"), ("beaching", "beaching"),
-    ("sample", "sampl"), ("pchip", "temporal|nemo_cgrid"),
-    ("bary_on_nemo_cgrid", "nemo_cgrid"), ("nemo_cgrid_on_tpoint", "nemo_cgrid")])
+    ("no_f", "glamf"), ("rk45", "cell sides.*rk45"), ("beaching", "beaching"),
+    ("sample", "sampl"), ("pchip", "cell sides.*temporal"),
+    ("bary_on_cgrid", "uv_interp: side"), ("side_on_tpoint", "'side' and velocities on the cell")])
 def test_refusals(tmp_path, name, match):
     from kelp.tracking import run_tracking
     with pytest.raises((ValueError, NotImplementedError, KeyError), match=match):
@@ -360,7 +375,7 @@ def test_missing_sampled_variable_names_the_statistics_variables(tmp_path):
     u, v = _faces(flon, flat, tmask, vx=0.1, vy=0.0)
     gt, mm = _write(tmp_path, ny, nx, 0.0, tmask, u, v)
     reader = get_reader("nemo")
-    mesh = reader.load_mesh(MeshConfig(type="nemo", meshpath=mm, nemo_grid="cgrid"))
+    mesh = reader.load_mesh(MeshConfig(type="nemo", meshpath=mm, options={"nemo_grid": "cgrid"}))
     mode = ModeConfig(Fdrift2D=True, Fdrift3D=False)
     ds = reader.open_dataset(gt, mode_cfg=mode)
     with pytest.raises(ValueError, match=r"'thetao'.*mode\.sample_vars or statistics\.variables"):
@@ -368,11 +383,11 @@ def test_missing_sampled_variable_names_the_statistics_variables(tmp_path):
 
 
 def test_default_nemo_grid_is_tpoint():
-    assert MeshConfig(type="nemo").nemo_grid == "tpoint"
+    assert MeshConfig(type="nemo").options["nemo_grid"] == "tpoint"
     with pytest.raises(ValueError, match="nemo_grid"):
-        MeshConfig(type="nemo", nemo_grid="x")
+        MeshConfig(type="nemo", options={"nemo_grid": "x"})
     with pytest.raises(ValueError, match="nemo"):
-        MeshConfig(type="fesom2", nemo_grid="cgrid")
+        MeshConfig(type="fesom2", options={"nemo_grid": "cgrid"})
 
 
 def test_nemo_360d_calendar_alias_decodes(tmp_path):
@@ -396,7 +411,7 @@ def _loop_flux(mesh, vel, e, n=10, f=1e-3):
     """Outward flux of the interpolated field around a loop just inside
     element ``e`` in the sphere metric (``U dlat - V cos(lat) dlon``, 5-point
     Gauss on each segment), and the sum of |flux| through the loop."""
-    c = mesh._nemo_cgrid_corners[e]
+    c = mesh.elem_nodes[e]
     lon, lat = mesh.nodes_lon[c], mesh.nodes_lat[c]
     ctr = np.array([lon.mean(), lat.mean()])
     pts = []
@@ -411,7 +426,7 @@ def _loop_flux(mesh, vel, e, n=10, f=1e-3):
     for p, q in zip(pts[:-1], pts[1:]):
         for x, w in zip(xs, ws):
             m = p + (q - p) * (x + 1) / 2
-            U, V, ok = interp_nemo_cgrid_single(m[0], m[1], 0, mesh, vel, _nearest(mesh, *m))
+            U, V, ok = interp_side_single(m[0], m[1], 0, mesh, vel, _nearest(mesh, *m))
             assert ok
             d = w / 2 * (U * (q[1] - p[1]) - V * np.cos(np.deg2rad(m[1])) * (q[0] - p[0]))
             flux += d
@@ -438,9 +453,8 @@ def test_model_widths_carry_discrete_continuity(lat0):
     for widths in (True, False):
         mesh = build_nemo_cgrid_mesh(flon, flat, np.ones((ny, nx)),
                                 **(dict(e2u=e2u, e1v=e1v) if widths else {}))
-        vel = VelocityField(u=u.ravel(), v=v.ravel(), eta=np.zeros(mesh.n_nodes),
-                            uv_layout="nemo_cgrid")
-        ji = mesh._nemo_cgrid_elem_ji
+        vel = _field(mesh, u, v)
+        ji = _ji(mesh)
         e = int(np.flatnonzero((ji[:, 0] == 4) & (ji[:, 1] == 4))[0])
         flux, absflux = _loop_flux(mesh, vel, e)
         res[widths] = abs(flux) / absflux
@@ -512,12 +526,12 @@ def test_orca_mesh_topology_and_flux_continuity(tmp_path, fold, halo, capsys):
     from kelp.readers.nemo._layout import nemo_cgrid_canonical
     cfg, _out, u, v = _orca_case(tmp_path, fold, halo)
     mesh = get_reader("nemo").load_mesh(cfg.mesh)
-    lay = mesh._nemo_cgrid_layout
+    lay = mesh.reader_data.layout
     assert (lay.fold, lay.halo_cols, lay.periodic) == (fold, halo, True)
     assert f"NEMO C-grid layout: {lay.label()}" in capsys.readouterr().out      # the log line
     ny, nx = lay.shape
-    assert mesh._structured_shape == (NY, NC + 2) and lay.J == NY - 2
-    ji = mesh._nemo_cgrid_elem_ji
+    assert lay.shape == (NY, NC + 2) and lay.J == NY - 2
+    ji = _ji(mesh)
     nb = build_elem_neighbors(mesh)                       # raises if an edge has > 2 cells
     cell = {(int(a), int(b)): e for e, (a, b) in enumerate(ji)}
     for j in range(2, lay.J):                             # seam: W of i=1 is i=NC
@@ -534,7 +548,7 @@ def test_orca_mesh_topology_and_flux_continuity(tmp_path, fold, halo, capsys):
     j, i = ji[:, 0], ji[:, 1]
     fi = np.stack([(j - 1) * nx + i, j * nx + i, j * nx + i, j * nx + i - 1], 1)
     uf, vf = u.ravel(), v.ravel()
-    e2u, e1v = mesh._nemo_cgrid_e2u, mesh._nemo_cgrid_e1v
+    e2u, e1v = (a.ravel() for a in _orca_fields(fold, halo)[4:6])
     out = np.stack([-vf[fi[:, 0]] * e1v[fi[:, 0]], uf[fi[:, 1]] * e2u[fi[:, 1]],
                     vf[fi[:, 2]] * e1v[fi[:, 2]], -uf[fi[:, 3]] * e2u[fi[:, 3]]], 1)
     e, k = np.nonzero(nb >= 0)
@@ -542,16 +556,23 @@ def test_orca_mesh_topology_and_flux_continuity(tmp_path, fold, halo, capsys):
     k2 = np.array([int(np.flatnonzero(nb[b] == a)[0]) for a, b in zip(e, n)])
     assert np.abs(out[e, k] + out[n, k2]).max() <= 1e-9 * np.abs(out).max()
     # ...and so does the interpolated normal velocity at seam / fold edge midpoints
-    vel = VelocityField(u=uf, v=vf, eta=np.zeros(mesh.n_nodes), uv_layout="nemo_cgrid")
-    c, lo, la = mesh._nemo_cgrid_corners, mesh.nodes_lon, mesh.nodes_lat
+    vel = _field(mesh, u, v)
+    # the sides W, E, S, N of a cell carry the values of its own faces, whichever copy they name
+    wet, sd = slice(mesh.sides.n_wet), mesh.sides
+    own = [fi[wet, 3], fi[wet, 1], fi[wet, 0], fi[wet, 2]]
+    np.testing.assert_array_equal(sd.cell_side_sign[wet] * vel.u[sd.cell_sides[wet]],
+                                  np.stack([uf[own[0]], uf[own[1]], vf[own[2]], vf[own[3]]], 1))
+    np.testing.assert_array_equal(sd.side_width[sd.cell_sides[wet]],
+                                  np.stack([e2u[own[0]], e2u[own[1]], e1v[own[2]], e1v[own[3]]], 1))
+    c, lo, la = mesh.elem_nodes, mesh.nodes_lon, mesh.nodes_lat
     special = (np.abs(i[e] - i[n]) > 1) | (np.abs(j[e] - j[n]) > 1)
     assert special.sum() > 10
     for a, s, b, t in zip(e[special], k[special], n[special], k2[special]):
         p, q = c[a, s], c[a, (s + 1) % 4]
         mid = (0.5 * (lo[p] + lo[q]), 0.5 * (la[p] + la[q]))
         nrm = np.array([la[q] - la[p], -(lo[q] - lo[p])])
-        va = np.array(interp_nemo_cgrid_single(*mid, 0, mesh, vel, int(p), elem=int(a))[:2])
-        vb = np.array(interp_nemo_cgrid_single(*mid, 0, mesh, vel, int(p), elem=int(b))[:2])
+        va = np.array(interp_side_single(*mid, 0, mesh, vel, int(p), elem=int(a))[:2])
+        vb = np.array(interp_side_single(*mid, 0, mesh, vel, int(p), elem=int(b))[:2])
         assert abs((va - vb) @ nrm) <= 1e-9 * np.hypot(*nrm)
 
 
@@ -577,8 +598,8 @@ def test_orca_particles_cross_seam_and_fold_rotation_invariant(tmp_path):
         tracks[fold, halo, rotation] = np.stack([tr["lon"], tr["lat"]])
         import xarray as xr
         with xr.open_dataset(out) as ds:                      # the layout, open edges included
-            assert f"{fold}-pivot north fold" in ds.attrs["nemo_cgrid_layout"]
-            assert "unjoined raster edges (open where wet): S" in ds.attrs["nemo_cgrid_layout"]
+            assert f"{fold}-pivot north fold" in ds.attrs["mesh_layout"]
+            assert "unjoined raster edges (open where wet): S" in ds.attrs["mesh_layout"]
     for fold in "TF":
         np.testing.assert_array_equal(tracks[fold, False, None], tracks[fold, True, None])
         np.testing.assert_allclose(tracks[fold, True, "fesom2"], tracks[fold, True, None], atol=1e-4)
@@ -618,7 +639,7 @@ def test_orca_mismatched_copies_refuse(tmp_path):
 
 # --- dry ring (one ring of zero-velocity cells around the wet region) --------
 def _ring_ji(mesh):
-    return {tuple(x) for x in mesh._nemo_cgrid_elem_ji[int((mesh._nemo_cgrid_nlev > 0).sum()):].tolist()}
+    return {tuple(x) for x in _ji(mesh)[mesh.sides.n_wet:].tolist()}
 
 
 def test_ring_cells_8_neighbourhood():
@@ -628,7 +649,7 @@ def test_ring_cells_8_neighbourhood():
     tmask[4, 4:6] = 1.0
     tmask[7, 7] = 1.0
     m1 = build_nemo_cgrid_mesh(flon, flat, tmask)
-    np.testing.assert_array_equal(m1._nemo_cgrid_nlev, [1, 1, 1] + [0] * (m1.n_elements - 3))
+    np.testing.assert_array_equal(m1.sides.cell_levels, [1, 1, 1] + [0] * (m1.n_elements - 3))
     expect = set()
     for j, i in zip(*np.nonzero(tmask)):
         expect |= {(j + a, i + b) for a in (-1, 0, 1) for b in (-1, 0, 1)}
@@ -647,7 +668,7 @@ def test_ring_across_seam_and_fold(fold):
     tmask[J, 4] = 0.0                   # dry cell on the fold row (mirrored in the halo row)
     tmask = nemo_cgrid_to_canonical(tmask, g.canon, "T")
     mesh = build_nemo_cgrid_mesh(flon, flat, tmask, layout=g.canon)
-    ring = [tuple(x) for x in mesh._nemo_cgrid_elem_ji[int((mesh._nemo_cgrid_nlev > 0).sum()):].tolist()]
+    ring = [tuple(x) for x in _ji(mesh)[mesh.sides.n_wet:].tolist()]
     assert len(ring) == len(set(ring))                   # each canonical cell once
     assert (4, NC) in ring and (J, 4) in ring
     assert all(1 <= i <= NC for _j, i in ring) and all(1 <= j <= J for j, _i in ring)
@@ -655,7 +676,7 @@ def test_ring_across_seam_and_fold(fold):
     assert not {(j, i) for j, i in ring if piv[j, i]}
     build_elem_neighbors(mesh)                           # raises if an edge has > 2 cells
     # the wet cell east of the seam dry cell reaches it across the halo
-    ji = [tuple(x) for x in mesh._nemo_cgrid_elem_ji.tolist()]
+    ji = [tuple(x) for x in _ji(mesh).tolist()]
     nb = build_elem_neighbors(mesh)
     assert nb[ji.index((4, 1)), 3] == ji.index((4, NC))
 
@@ -678,13 +699,12 @@ def _step_corner():
     flon, flat, tmask, u, v = _corner_case()
     e2u, e1v = _widths(flon, flat)
     mesh = build_nemo_cgrid_mesh(flon, flat, tmask, e2u=e2u, e1v=e1v)
-    vel = VelocityField(u=u.ravel(), v=v.ravel(), eta=np.zeros(mesh.n_nodes),
-                        uv_layout="nemo_cgrid")
+    vel = _field(mesh, u, v)
     st = make_state([4.9 * D], [4.9 * D])
     st = st.replace(nearest_node=np.array([_nearest(mesh, 4.9 * D, 4.9 * D)], np.int32),
                     failure_reason=np.zeros(1, np.int8))
     dt = 0.3 * D * METERS_PER_DEG_LAT        # 1 m/s: the half step passes the corner by ~0.15 D
-    return rk4_step(st, vel, mesh, dt, 1.0, uv_interp="nemo_cgrid"), mesh
+    return rk4_step(st, vel, mesh, dt, 1.0, uv_interp="side"), mesh
 
 
 def test_convex_corner_stage_stays_alive_in_ring():
@@ -696,15 +716,15 @@ def test_convex_corner_stage_stays_alive_in_ring():
 
 def test_nemo_cgrid_mesh_derives_uv_interp_and_refuses_contradictions():
     from kelp.core.config import AppConfig, MeshConfig, NumericsConfig
-    mk = lambda **kw: AppConfig(mesh=MeshConfig(type="nemo", nemo_grid="cgrid"),
+    mk = lambda **kw: AppConfig(mesh=MeshConfig(type="nemo", options={"nemo_grid": "cgrid"}),
                                 numerics=NumericsConfig(**kw))
-    assert mk().numerics.uv_interp == "nemo_cgrid"
-    assert mk(uv_interp="nemo_cgrid").numerics.uv_interp == "nemo_cgrid"
-    with pytest.raises(ValueError, match="uv_interp: nemo_cgrid"):
+    assert mk().numerics.uv_interp == "side"
+    assert mk(uv_interp="side").numerics.uv_interp == "side"
+    with pytest.raises(ValueError, match="uv_interp: side"):
         mk(uv_interp="barycentric")
 
 
-@pytest.mark.parametrize("named,ok", [("leastsq", False), ("barycentric", False), ("nemo_cgrid", True), (None, True)])
+@pytest.mark.parametrize("named,ok", [("leastsq", False), ("barycentric", False), ("nemo_cgrid", True), ("side", True), (None, True)])
 def test_load_config_refuses_an_explicit_other_uv_interp_with_nemo_cgrid(tmp_path, named, ok):
     from kelp.core.config import load_config
     num = f", uv_interp: {named}" if named else ""
@@ -716,9 +736,9 @@ data: {{path: d.nc}}
 time: {{n_steps: 1}}
 """)
     if ok:
-        assert load_config(str(p)).numerics.uv_interp == "nemo_cgrid"
+        assert load_config(str(p)).numerics.uv_interp == "side"
     else:
-        with pytest.raises(ValueError, match="uv_interp: nemo_cgrid"):
+        with pytest.raises(ValueError, match="uv_interp: side"):
             load_config(str(p))
 
 
@@ -737,9 +757,9 @@ def test_checkpoint_restart_chain_equals_the_uncut_run(tmp_path):
     gt, mm = _write(tmp_path, n, n, 0.0, tmask, u, v, n_time=10)
     mode = ModeConfig(Fdrift2D=True, Fdrift3D=False, time_dir=1.0)
     rd = get_reader("nemo")
-    mesh = rd.load_mesh(MeshConfig(type="nemo", meshpath=mm, nemo_grid="cgrid"))
+    mesh = rd.load_mesh(MeshConfig(type="nemo", meshpath=mm, options={"nemo_grid": "cgrid"}))
     ds = rd.open_dataset(gt, mode_cfg=mode)
-    num = NumericsConfig(dt=3600.0, integrator="rk4", output_freq=1, uv_interp="nemo_cgrid")
+    num = NumericsConfig(dt=3600.0, integrator="rk4", output_freq=1, uv_interp="side")
     seeds = make_state(np.array([3.3, 4.6, 5.1]) * D, np.array([3.2, 5.2, 4.1]) * D)
 
     def run(name, state, n_steps, step0=0, checkpoint_freq=0):

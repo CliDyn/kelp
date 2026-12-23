@@ -538,8 +538,8 @@ def test_scope():
                 assert got.modules[0].capability.row_id == f"oil_{mesh}_{tail}"
     end = ("row 'oil_other': oil runs on fesom2 or healpix meshes (z-levels in 3-D) in this "
            "version")
-    for mesh, vertical in (("fesom14", "z_level"), ("fesom14", "2d"), ("nemo_tpoint", "2d"),
-                           ("nemo_cgrid", "2d"), ("fesomc", "sigma"), ("fesomc", "2d")):
+    for mesh, vertical in (("fesom14", "z_level"), ("fesom14", "2d"), ("nemo", "2d"),
+                           ("side", "2d"), ("fesomc", "sigma"), ("fesomc", "2d")):
         for raw in (section(), quiet):
             assert refused(resolve, raw, vertical, mesh=mesh).endswith(end), (mesh, vertical)
     assert refused(resolve, section(), integrator="rk45").endswith(

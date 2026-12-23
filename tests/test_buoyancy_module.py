@@ -808,8 +808,9 @@ def _facts(mesh="fesom2", vertical="z_level", integrator="rk2"):
 def test_capability_rows(tmp_path, monkeypatch):
     """Buoyancy is refused in 2-D (its row, from the configured entry), accepted on FESOM-C
     sigma in 3-D (its own row), on FESOM2, FESOM 1.4 and HEALPix z-levels (the default row);
-    a test module on sigma is still refused (``fesomc_sigma``); RK45 and the NEMO C-grid 3-D
-    refuse buoyancy; the table of ``docs/architecture.md`` is the rendered one.
+    a test module on sigma is still refused (``fesomc_sigma``); 3-D with velocities on the cell
+    sides has its own row; RK45 refuses buoyancy; the table of ``docs/architecture.md`` is the
+    rendered one.
 
     Mutants: the ``buoyancy_2d`` row dropped -> red; ``buoyancy_sigma`` placed after
     ``fesomc_sigma`` -> red."""
@@ -822,13 +823,14 @@ def test_capability_rows(tmp_path, monkeypatch):
     for mesh in ("fesom2", "fesom14", "healpix"):
         row = capabilities.verdict(_facts(mesh=mesh), "buoyancy")
         assert row.row_id == "default" and row.allowed
+    resolved = registry.resolve_modules({"buoyancy": _section()}, _facts(mesh="side"))
+    assert resolved.modules[0].capability.row_id == "side_3d_buoyancy"
     from tests._module_column import Sinker
     monkeypatch.setattr(registry, "_RUNTIME_MODULES", {})
     registry.register_module(Sinker)
     with pytest.raises(ValueError, match="row 'fesomc_sigma'"):
         registry.resolve_modules({"sinker": {}}, _facts(mesh="fesomc", vertical="sigma"))
     for facts, row in ((_facts(integrator="rk45"), "rk45"),
-                       (_facts(mesh="nemo_cgrid"), "nemo_cgrid_3d"),
                        (_facts(vertical="2d"), "buoyancy_2d")):
         with pytest.raises(ValueError, match=f"row '{row}'"):
             registry.resolve_modules({"buoyancy": _section()}, facts)

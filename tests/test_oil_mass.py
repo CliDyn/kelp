@@ -508,7 +508,9 @@ def test_seed_masses_of_a_run(tmp_path):
     assert refused(run_tracking, load_config(str(cfg))) == text
     assert not (tmp_path / "a" / "out.nc").exists()
     cfg = _slick_run(tmp_path / "b", seeds=seeds, mass_max_kg=1.0, particle_mass_kg=2.0)
-    (tmp_path / "b" / "seeds.dat").unlink()
+    doc = yaml.safe_load(cfg.read_text())
+    del doc["data"]["inicloud"]
+    cfg.write_text(yaml.safe_dump(doc))
     assert info_error(cfg).startswith("modules.oil: particle_mass_kg 2.0 is above")
 
 

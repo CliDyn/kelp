@@ -279,10 +279,10 @@ refused):
 - **`config`** (required) — the run configuration; it needs `time.start_date`
   and `numerics.dt`, and is refused with `time.n_pulses` other than 1,
   `time.release_dates` or `time.num_runs` above 1 (the release instants are rows of
-  the file). A 3-D NEMO C-grid run with `mesh.nemo_partial_cells: porous` is refused
-  before any data are opened, because the depth of a partial bottom cell then spans
-  the full reference layer and would overstate its transport; use `shrunk`, which
-  carries the same fluxes.
+  the file). A 3-D side-velocity run with `cell_metres == "porous"` (for NEMO,
+  `mesh.nemo_partial_cells: porous`) is refused before any data are opened,
+  because the depth of a partial bottom cell then spans the full reference layer
+  and would overstate its transport; use `shrunk`, which carries the same fluxes.
 - **`section`** (required) — `{file: path.geojson}` or `{inline: [{name, coords}]}`
   as `crossings.lines`; a line with `depth_range` is refused.
 - **`max_piece_km`** (default `5.0`) — the longest piece of the section.

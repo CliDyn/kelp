@@ -216,10 +216,10 @@ statistics:
   the model's own), NaN for a negative salinity or a value not finite, no
   warning outside the fitted range. How the inputs enter the polynomial follows
   `data.ts_convention` (default `eos80`, matched exactly): under `eos80`
-  (FESOM2, FESOM 1.4, FESOM-C, NEMO with `ln_eos80`) `theta` is potential
+  (FESOM2, FESOM 1.4, FESOM-C, NEMO with `ln_eos80`, MITgcm default) `theta` is potential
   temperature and `salinity` is practical salinity (using Reference Salinity in
   place of Absolute Salinity, up to ~0.007 kg m-3 in the Southern Ocean); under
-  `teos10` (NEMO with `ln_teos10`) `theta` is Conservative Temperature and
+  `teos10` (NEMO with `ln_teos10`, MITgcm TEOS-10) `theta` is Conservative Temperature and
   `salinity` is Absolute Salinity taken directly (`sigma2_teos10_ct_sa`). Set
   `data.ts_convention` from the model run's namelist or documentation (file
   labels cannot decide it: some stores call the salinity "practical salinity"
@@ -676,7 +676,7 @@ statistics:
 - **What it gives and what not:** the faces are geographic, not the model's: the result is the
   transport carried by KELP's trajectories, exact as bookkeeping and as free of divergence as
   the trajectories conserve volume (interpolated node velocities do not conserve volume
-  exactly; the NEMO C-grid path does by its flux scheme). One pass sums every trajectory,
+  exactly; side-velocity C-grid paths (NEMO, MITgcm) do by their flux scheme). One pass sums every trajectory,
   also those still under way at the end of the run: by default add a second pass with
   `statistics.groups` and `group` in `by` when the transport of complete paths or by fate is
   wanted (kelp-experiment, two-pass campaigns).

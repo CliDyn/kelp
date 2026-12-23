@@ -1141,7 +1141,7 @@ modules:
 
 \fn{SeaIce.capability\_name()} reports \code{"sea\_ice/pure"} or \code{"sea\_ice/two\_state"} to the
 capability matrix (\fn{ROWS} in \srcfile{engine/capabilities.py}), whose six sea-ice rows sit after
-\code{rk45}, \code{nemo\_cgrid\_3d}, and \code{fesomc\_sigma} and before \code{default}. \Cref{tab:ice-scope}
+\code{rk45}, \code{side\_3d}, and \code{fesomc\_sigma} and before \code{default}. \Cref{tab:ice-scope}
 summarizes what is supported and what is refused before any output by the capability matrix, the run-facts
 checks (\fn{\_check\_primary\_mask\_facts} and \fn{\_check\_velocity\_terms} in \srcfile{engine/registry.py}),
 and the pair-rule table (\fn{PAIR\_RULES} in \srcfile{engine/resources.py}).
@@ -1156,7 +1156,7 @@ and the pair-rule table (\fn{PAIR\_RULES} in \srcfile{engine/resources.py}).
 \toprule
 Axis & \conf{mode: pure} (\code{sea\_ice/pure}) & \conf{mode: two\_state} (\code{sea\_ice/two\_state}) \\
 \midrule
-Mesh & \code{fesom2} (node \code{u}/\code{v}) and \code{healpix} (\code{dual} + \conf{wet\_mask\_vars}). Refused: \code{fesom14}, \code{fesomc}, \code{nemo}, HEALPix \code{pixel}. & \code{fesom2} (node ice stream) and \code{healpix} (\code{dual}, same \code{nside}/ordering). Refused: \code{fesom14}, \code{fesomc}, \code{nemo}, HEALPix \code{pixel}, \code{cf\_latlon} ice streams. \\
+Mesh & \code{fesom2} (node \code{u}/\code{v}) and \code{healpix} (\code{dual} + \conf{wet\_mask\_vars}). Refused: \code{fesom14}, \code{fesomc}, \code{nemo}, \code{mitgcm}, HEALPix \code{pixel}. & \code{fesom2} (node ice stream) and \code{healpix} (\code{dual}, same \code{nside}/ordering). Refused: \code{fesom14}, \code{fesomc}, \code{nemo}, \code{mitgcm}, HEALPix \code{pixel}, \code{cf\_latlon} ice streams. \\
 Dimension & 2-D only (\conf{sigma\_layer} null or~0). Refused: 3-D. & 2-D (\conf{sigma\_layer} null or~0, \conf{sigma\_mean: false}) or 3-D z-level (\conf{uv\_vertical: layer}, \code{z\_levels[0] == 0}). Refused: sigma, \conf{uv\_vertical: linear}. \\
 Integrator \& time & \code{euler}, \code{rk2}, \code{rk4}; \conf{uv\_interp: barycentric}; \conf{elem\_search: local}; \conf{temporal\_reconstruction: linear}; declared clock; \conf{on\_exhausted: stop}. Refused: \code{rk45}, \code{walk}, \code{pchip}, \code{cycle}. & \code{euler}, \code{rk2}, \code{rk4}; any ocean \conf{uv\_interp} (\code{leastsq}, \code{barycentric}, \code{edge\_leastsq}); \conf{temporal\_reconstruction: linear}; \conf{on\_exhausted: stop}. Refused: \code{rk45}, \code{pchip}, \code{cycle}. \\
 Diffusion & Must be off (\code{diffusion.enabled: false}). & Off, \code{uniform} (\code{split}), or in 2-D \code{rk2}/\code{rk4} also \code{em}/\code{m1} (\code{split\_rk}). Refused: \code{combined} (\code{em}/\code{m1} with \code{euler}), 3-D non-\code{uniform}. \\

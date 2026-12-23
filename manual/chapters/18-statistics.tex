@@ -658,13 +658,14 @@ interpolation is undefined) that is a pure function of the sampled point and ins
   \item \emph{Vertical velocity ($\Wvel$).} Evaluated with \conf{numerics.w\_interp} in flow sense, in
     \si{m\,s^{-1}} positive downward (the sign of the trajectory output). Refused at start in two-dimensional
     runs and on sigma meshes, where the model's vertical velocity is the dia-sigma flux rather than $\dd\depx/\dd t$.
-  \item \emph{NEMO C-grid meshes (\conf{mesh.nemo\_grid: cgrid}).} In two dimensions, $u$ and $v$ call the
-    surface flux interpolator (\fn{interp\_nemo\_cgrid}). In three dimensions, because that registry function
-    reads only the surface faces, the sampler instead runs the first stage of \fn{nemo\_cgrid3d\_step} on the
-    compact subset of masked particles: nearest node, containing T-cell, fractional level
-    $s=\text{\fn{\_level\_coord}}$, \fn{interp\_nemo\_cgrid3d} at $\tdir=+1$, and
-    $\Wvel = (\dd s/\dd t)\cdot\Delta z_{\lfloor s\rfloor}$ via \fn{\_cell\_thickness} (positive down); scalars
-    use \fn{sample\_field\_nemo\_cgrid}. A point outside every wet cell returns \code{NaN}.
+  \item \emph{Side-velocity meshes (\code{Mesh.sides}, e.g.\ NEMO with \conf{mesh.nemo\_grid: cgrid}).} In two
+    dimensions, $u$ and $v$ call the surface flux interpolator (\fn{interp\_side\_velocity}). In three
+    dimensions, because that registry function reads only the surface sides, the sampler instead runs the first
+    stage of \fn{side\_step\_3d} on the compact subset of masked particles: nearest node, containing cell,
+    fractional level $s=\text{\fn{level\_coord}}$, \fn{interp\_side\_velocity\_3d} at $\tdir=+1$, and
+    $\Wvel = (\dd s/\dd t)\cdot\Delta z_{\lfloor s\rfloor}$ via \fn{cell\_thickness} (positive down); scalars
+    dispatch through \fn{sample\_field} to \fn{sample\_side\_cells}. A point outside every wet cell returns
+    \code{NaN}.
   \item \emph{Scalars.} Sampled per snapshot through \fn{sample\_field} with \conf{numerics.sample\_interp}
     (passing each snapshot's $\eta$ on sigma meshes).
   \item \emph{Temporal blend.} Each quantity is interpolated per particle in snapshot $a$ and snapshot $b$ of the
@@ -713,9 +714,9 @@ of the section and the compatibility record only when it is set, and a store wit
 
 \paragraph{Inputs, units and \texttt{data.ts\_convention}.} What the two input variables represent is set by
 \conf{data.ts\_convention} (accepted for every reader, matched exactly): \code{eos80} (the default) means
-potential temperature referenced to \SI{0}{dbar} and practical salinity (FESOM2, FESOM~1.4, FESOM-C, and NEMO
-run with \code{ln\_eos80}); \code{teos10} means Conservative Temperature and Absolute Salinity (NEMO run with
-\code{ln\_teos10}). Set \conf{data.ts\_convention} from the model run's namelist or documentation rather than
+potential temperature referenced to \SI{0}{dbar} and practical salinity (FESOM2, FESOM~1.4, FESOM-C, NEMO
+run with \code{ln\_eos80}, and MITgcm default); \code{teos10} means Conservative Temperature and Absolute
+Salinity (NEMO run with \code{ln\_teos10} or MITgcm TEOS-10). Set \conf{data.ts\_convention} from the model run's namelist or documentation rather than
 from file labels, since some stores call the salinity ``practical salinity'' with units \si{g\,kg^{-1}} either
 way; a wrong choice biases $\sigma_2$ by about \SIrange{0.02}{0.17}{kg\,m^{-3}} (\SI{0.13}{kg\,m^{-3}} at
 $\Theta=\SI{10}{\degreeCelsius}$ and $S_{\mathrm{A}}=\SI{35}{g\,kg^{-1}}$). The units of \conf{theta}
@@ -2938,7 +2939,7 @@ context manager), return the eastward and northward velocity in \si{m\,s^{-1}} t
 (an object or its YAML file, never changed) sees at the points when a particle is released there
 \code{release\_sec} seconds after the start: the velocity the run's step evaluates first, the field values of the
 two records blended in time and then interpolated in space with the run's \conf{uv\_interp}, its vertical rule
-and, on the NEMO C-grid path, its face fluxes, through the endpoint sampler of the statistics
+and, on a side-velocity mesh (such as the NEMO C-grid), its side fluxes, through the endpoint sampler of the statistics
 (\cref{sec:stats-sampler}). The components are geographic and in the sense of the flow, also in a backward run;
 NaN marks a point where the run has no velocity. \code{z} is required in a three-dimensional run and refused in a
 two-dimensional one. The offset stands for the release step $r=\operatorname{rint}(\code{release\_sec}/\dt)$, the
@@ -2963,8 +2964,8 @@ not used: the sampler reads, in the calling thread, the records of the instant (
 of the run: on a z-level mesh the bottom depth of the nearest node, never below the deepest level; on a sigma mesh
 the deepest interface the run keeps, $z_k=(1-\sigma_k)\,H$ of \cref{eq:sigma} for the last kept $k$, with the column
 height $H$ at the release instant: that is $H$ itself unless \conf{mode.max\_levels} cuts the levels above the bed;
-on the NEMO C-grid path the floor of the
-containing T cell (the partial bottom cell's own thickness), at and below which the run's velocity is zero.
+on a side-velocity mesh (such as the NEMO C-grid) the floor of the
+containing cell (the partial bottom cell's own thickness), at and below which the run's velocity is zero.
 
 \paragraph{Seeds weighted by transport.} \code{utils/seed\_by\_transport.py job.yaml [--force]} writes a
 five-column seed file \code{lon lat depth release\_sec weight} along a section whose weights are the volume
@@ -3027,8 +3028,9 @@ Refused before any data are read, each naming its key: unknown keys; a missing \
 \conf{thickness} in a three-dimensional one, both or neither; \conf{depth\_edges} that start above 0 (depth is
 positive down) or values out of range; numbers written as text (YAML reads \code{1e4} and \code{1.0e4} as text,
 so \conf{max\_transport} is written \code{1.0e+4} or \code{10000.0}); a section line with a \code{depth\_range};
-an existing output without \code{--force}; and the refusals of \fn{FlowSampler}. A three-dimensional NEMO C-grid
-run with \conf{mesh.nemo\_partial\_cells: porous} is refused before any data are opened: there the depth of a partial
+an existing output without \code{--force}; and the refusals of \fn{FlowSampler}. A three-dimensional
+side-velocity run with porous partial cells (for NEMO, \conf{mesh.nemo\_partial\_cells: porous}) is refused
+before any data are opened (and again against the loaded mesh): there the depth of a partial
 bottom cell spans the full reference layer while the velocity is the physical one, so velocity times layer
 thickness would overstate the bottom cell's transport; \code{shrunk} carries the same fluxes. After the sampling,
 a job that yields no seed is refused with the reason and the counts of the sub-cells without velocity, with zero

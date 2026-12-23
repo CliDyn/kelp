@@ -5,7 +5,7 @@ Uses pure NumPy + scipy (no JAX dependency).
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any, Dict, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Dict, Optional, Tuple
 import warnings
 
 import numpy as np
@@ -24,6 +24,9 @@ except ImportError:
         return range(*args)
 
 from .geometry import delta_lon, DEG2RAD, RAD2DEG, R_EARTH_STANDARD
+
+if TYPE_CHECKING:
+    from .side_grid import SideGrid
 
 
 # ---------------------------------------------------------------------------
@@ -77,6 +80,12 @@ class Mesh:
         file-parity with a specific model build.
     metadata : dict
         Model-specific metadata (e.g. number of triangles/quads).
+    sides : SideGrid or None
+        The cell sides of a mesh whose normal velocity sits on them
+        (:mod:`kelp.core.side_grid`); None = velocity on elements or nodes.
+    reader_data : object
+        What the reader keeps with the mesh for its later calls; only code
+        under ``readers/`` reads it.
     """
     name: str
     nodes_lon: np.ndarray
@@ -94,6 +103,8 @@ class Mesh:
     #: None = geographic.  Set by readers when mesh.rotation is configured.
     rotation_angles: Optional[Tuple[float, float, float]] = None
     metadata: Dict[str, Any] = field(default_factory=dict)
+    sides: Optional["SideGrid"] = field(default=None, repr=False, compare=False)
+    reader_data: Any = field(default=None, repr=False, compare=False)
 
     # Internal: populated by build_search()
     _node_tree: Optional[cKDTree] = field(default=None, repr=False)

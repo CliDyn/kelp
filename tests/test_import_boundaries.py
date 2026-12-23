@@ -7,7 +7,7 @@ The layers of the package import each other in one direction only:
   ``kelp.numerics.rng``, and of the third-party packages only NumPy;
 - ``kelp.core`` imports none of ``kelp.api``, ``kelp.engine``,
   ``kelp.writers``, ``kelp.tracking``, ``kelp.statistics``, ``kelp.readers``,
-  ``kelp.modules`` (three lazy imports of ``core/config.py`` and the lazy
+  ``kelp.modules`` (four lazy imports of ``core/config.py`` and the lazy
   registry import of ``load_config`` are the named exceptions);
 - ``kelp.engine`` and ``kelp.numerics`` import none of ``kelp.statistics``,
   ``kelp.writers``, ``kelp.modules`` (and ``kelp.engine`` not
@@ -35,6 +35,9 @@ states a boundary outcome but brings no kernel and no vertical kick. Neither
 do ``import kelp`` and ``import kelp.api``. Checked in a fresh interpreter,
 since an import by string is invisible to the walker below.
 
+The core knows no model by name: which words may appear where is in
+``_word_violations``.
+
 The test parses every source file (no import is executed) and collects every
 ``import`` and ``from ... import`` statement: at module level, inside
 functions and methods, in class bodies and in ``if TYPE_CHECKING:`` blocks.
@@ -43,6 +46,7 @@ the enclosing function and the target, never by a line number.
 
 Imports by string are not seen by this walker. The sites are:
 ``readers/__init__.py`` (``importlib.import_module`` of the reader modules),
+``readers/_declare.py`` (the declaration modules of the readers),
 ``statistics/__init__.py`` (``import_module`` of the item modules) and
 ``engine/registry.py`` (the lazy loading of the built-in module table).
 """
@@ -263,6 +267,8 @@ EXCEPTIONS: Dict[Tuple[str, str, str], str] = {
         "core/config.py, load_config (the modules section)",
     ("kelp.core.config", "parse_aux_streams", "kelp.readers"):
         "core/config.py, parse_aux_streams (the reader name of a stream)",
+    ("kelp.core.config", "_reader_declarations", "kelp.readers._declare"):
+        "core/config.py, _reader_declarations (what the readers declare; imports no reader)",
     ("kelp.engine.streams", "planned_steps", "kelp.tracking"):
         "engine/streams.py, planned_steps (the loop's step clock, replayed for the streams)",
     ("kelp.numerics.integrators", "_run_generic", "kelp.backends.numba.rk_driver"):
@@ -740,7 +746,8 @@ STREAM_FILES: Dict[str, Tuple[Tuple[str, ...], Tuple[str, ...], Tuple[Tuple[str,
                                       (("sample_primary", "kelp.core.io"),
                                        ("sample_primary", "kelp.core.mesh"),
                                        ("sample_primary", "kelp.core.particles"),
-                                       ("sample_primary", "kelp.numerics.sampling"))),
+                                       ("sample_primary", "kelp.numerics.sampling"),
+                                       ("sample_primary", "kelp.numerics.side_velocity"))),
     "kelp.readers.cf_latlon": (("kelp.readers",), ("numpy", "xarray"),
                                (("_open_raw", "fsspec"),)),
     "kelp.readers.streams": (("kelp.readers.fesom14._timeaxis",), ("cftime", "numpy", "xarray"),
@@ -769,7 +776,7 @@ def _stream_file_violations(root: Path) -> List[str]:
 def test_stream_files_import_only_their_sources():
     """The stream sampler imports NumPy, Numba and the rotation primitives
     only (``sample_primary``, the samples of the run's own scalars, lazily the
-    mesh search, the state, the payload and the scalar sampler); the
+    mesh search, the state, the payload and the two scalar samplers, of nodes and of cells); the
     latitude-longitude reader NumPy, xarray and the reader package (fsspec lazily, for a
     kerchunk reference); the stream combine the record-time resolver, cftime, NumPy and
     xarray.
@@ -786,3 +793,83 @@ def test_stream_files_rule_mutant(tree_copy):
     line = _append(tree_copy / "numerics" / "stream_sampling.py", "import scipy")
     assert _stream_file_violations(tree_copy) == [
         f"kelp/numerics/stream_sampling.py:{line} (<module>) imports scipy"]
+
+
+# ---------------------------------------------------------------------------
+# The words: a model's name stays with its reader
+# ---------------------------------------------------------------------------
+
+#: readers whose names the core may still hold
+_NAMED_IN_THE_CORE = {"fesomc", "fesom2", "fesom14", "healpix", "cf_latlon"}
+
+
+def _word_violations(src: Path, utils: Path) -> List[str]:
+    """"<file>:<line>: <word>" for every line (code, comments, docstrings and
+    documents) and "<file>: <word>" for every file name that breaks a rule:
+
+    - the name of a reader outside ``_NAMED_IN_THE_CORE`` is found in the source
+      tree only under ``readers/``; ``nemo`` only under ``readers/nemo/`` and once
+      in the reader table of ``readers/__init__.py``, and in no tool but the one
+      that fetches its test data;
+    - ``mesh.reader_data`` is read only under ``readers/``.
+    """
+    from kelp.readers import _KNOWN_READERS
+
+    names = set(_KNOWN_READERS) - _NAMED_IN_THE_CORE
+    assert "nemo" in names
+    out: List[str] = []
+
+    def look(file: Path, where: str, words) -> None:
+        out.extend(f"{where}: {w}" for w in words if w in where.lower())
+        for n, line in enumerate(file.read_text(encoding="utf-8").lower().splitlines(), 1):
+            out.extend(f"{where}:{n}: {w}" for w in words if w in line)
+
+    for file in sorted(p for p in src.rglob("*") if p.is_file() and "__pycache__" not in p.parts):
+        rel = file.relative_to(src).as_posix()
+        if not rel.startswith("readers/"):
+            look(file, rel, sorted(names) + [".reader_data", '"reader_data"'])
+        elif not rel.startswith("readers/nemo/"):
+            look(file, rel, ["nemo"])
+    for file in sorted(utils.glob("*.py")):
+        if file.name != "fetch_nemo_test_data.py":
+            look(file, f"utils/{file.name}", ["nemo"])
+    row = [v for v in out if v.startswith("readers/__init__.py:")]
+    if len(row) == 1:                       # the one row of the reader table
+        n = int(row[0].split(":")[1])
+        line = (src / "readers" / "__init__.py").read_text(encoding="utf-8").splitlines()[n - 1]
+        if line.strip().startswith('"nemo": ("'):
+            out.remove(row[0])
+    return out
+
+
+def test_a_model_name_stays_with_its_reader():
+    assert _word_violations(SRC, REPO / "utils") == []
+
+
+def test_word_mutants(tree_copy, tmp_path, monkeypatch):
+    """Every planted word is reported with its file and line, and nothing else; a
+    row added to the reader table keeps its name out of the core at once."""
+    from kelp import readers
+    monkeypatch.setitem(readers._KNOWN_READERS, "zzmodel", ".zzmodel")
+    utils = tmp_path / "utils"
+    shutil.copytree(REPO / "utils", utils, ignore=shutil.ignore_patterns("__pycache__"))
+    want = ["numerics/nemo_cgrid.py: nemo"]                     # the name of a file
+    _write(tree_copy / "numerics" / "nemo_cgrid.py", "")
+    for rel, text, word in [
+            ("tracking.py", "# as NEMO writes it", "nemo"),
+            ("core/config.py", "nemo_grid = 1", "nemo"),
+            ("visualization/README.md", "A Nemo grid.", "nemo"),
+            ("readers/structured.py", "# NEMO first", "nemo"),
+            ("readers/__init__.py", "# nemo", "nemo"),
+            ("resume.py", "x = mesh.reader_data.layout", ".reader_data"),
+            ("cli/main.py", 'x = getattr(mesh, "reader_data")', '"reader_data"'),
+            ("engine/capabilities.py", 'if mesh == "ZZmodel": pass', "zzmodel"),
+            ("utils/sort_seeds.py", "# NEMO", "nemo")]:
+        line = _append((tmp_path if rel.startswith("utils/") else tree_copy) / rel, text)
+        want.append(f"{rel}:{line}: {word}")
+    _append(tree_copy / "readers" / "_sides.py", "# zzmodel")       # a reader may name another
+    # with a second mention the row of the table is listed too
+    found = _word_violations(tree_copy, utils)
+    row = [v for v in found if v not in want]
+    assert len(row) == 1 and row[0].startswith("readers/__init__.py:"), row
+    assert sorted(found) == sorted(want + row)

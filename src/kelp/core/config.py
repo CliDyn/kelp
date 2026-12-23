@@ -131,7 +131,7 @@ _VALID_DIFFUSION_SCHEMES = ("uniform", "em", "m1")
 _VALID_DIFFUSION_COMPOSITIONS = ("split", "combined", "split_rk")
 _VALID_KH_EVAL_POSITIONS = ("start", "end")
 _VALID_SAMPLE_INTERP = ("nearest", "leastsq", "barycentric", "idw")
-_VALID_UV_INTERP = ("leastsq", "barycentric", "edge_leastsq", "nemo_cgrid")
+_VALID_UV_INTERP = ("leastsq", "barycentric", "edge_leastsq", "side")
 _VALID_EDGE_LSQ_BC = ("freeslip", "noslip")
 _VALID_ELEM_SEARCH = ("local", "walk")
 _VALID_TEMPORAL_RECONSTRUCTION = ("linear", "pchip")
@@ -644,6 +644,19 @@ class NumericsConfig:
                 )
 
 
+def _reader_declarations():
+    """What the readers declare (``kelp.readers._declare``), imported on first
+    use: the one place the configuration asks a model."""
+    from ..readers import _declare
+    return _declare
+
+
+def _side_interp_conflict(mesh_type: str, named) -> ValueError:
+    return ValueError(
+        f"mesh.type {mesh_type!r} with velocities on the cell sides uses "
+        f"numerics.uv_interp: side (set automatically); got {named!r}")
+
+
 #: mesh.grid_hash_cell_rule values (== core.mesh.GRID_HASH_CELL_RULES, pinned by test)
 _GRID_HASH_CELL_RULES = ("occupancy", "legacy")
 
@@ -651,7 +664,7 @@ _GRID_HASH_CELL_RULES = ("occupancy", "legacy")
 @dataclass
 class MeshConfig:
     """Mesh source settings."""
-    type: str = "fesomc"           # fesomc / fesom2 / nemo / healpix / fesom14
+    type: str = "fesomc"           # the name of a reader (kelp.readers): fesomc / fesom2 / healpix / ...
     meshpath: str = ""             # path to mesh files (ASCII dir or NC file)
     # Earth radius (m) for mesh-derived areas/metrics.  None -> the mesh
     # family default chosen by the reader: FESOM2 6_367_500.0 (the FESOM
@@ -679,8 +692,7 @@ class MeshConfig:
     # output metadata (grid_hash_cell, grid_hash_cell_rule).
     grid_hash_cell_rule: Optional[str] = "occupancy"
     # Coordinate-frame rotation for pole-safe tracking (FESOM2, HEALPix,
-    # FESOM 1.4 and NEMO with nemo_grid: cgrid; FESOM-C and NEMO tpoint
-    # refuse it).
+    # FESOM 1.4 and velocities on the cell sides; the other readers refuse it).
     # None (default) -> no rotation, byte-identical behaviour.
     # "fesom2"       -> the standard FESOM Euler angles (50, 15, -90):
     #                   the computational pole sits on Greenland.
@@ -713,14 +725,6 @@ class MeshConfig:
     # by a pure-ice HEALPix run.  Dropped from the run record, the statistics
     # compatibility record and the shared-fields tag while None.
     wet_mask_vars: Optional[List[str]] = None
-    # NEMO only: "tpoint" (default; quads of T-points + face->T averaging,
-    # uv_interp barycentric) or "cgrid" (exact Arakawa C-grid: F-point cells,
-    # needs glamf/gphif in meshpath, uv_interp nemo_cgrid).
-    nemo_grid: str = "tpoint"
-    # NEMO C-grid 3-D: metres of the fractional level in a partial bottom cell:
-    # "shrunk" (NEMO <= 4.2: the cell spans e3t_0) or "porous" (NEMO 5: the
-    # full reference layer e3t_1d).  Only depth in metres differs.
-    nemo_partial_cells: str = "shrunk"
     # --- fesom14-only key (refused for the other mesh types) ------------
     # Euler angles [alpha, beta, gamma] (degrees, as in the run's namelist)
     # of the rotated frame a FESOM 1.4 ASCII mesh is stored in; the reader
@@ -729,6 +733,9 @@ class MeshConfig:
     # without an Arctic node is loaded without it.  Unrelated to `rotation`
     # (the frame KELP tracks in).
     input_rotation: Optional[List[float]] = None
+    # The options the reader of ``type`` declares (kelp.readers._declare), with
+    # their defaults.  In a file they are keys of the mesh section itself.
+    options: Dict[str, Any] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         if self.r_earth is not None and self.r_earth <= 0:
@@ -761,18 +768,7 @@ class MeshConfig:
                     f"{self.grid_hash_cell_size!r}"
                 )
             self.grid_hash_cell_size = cell
-        if self.nemo_grid not in ("tpoint", "cgrid"):
-            raise ValueError(
-                "mesh.nemo_grid must be 'tpoint' or 'cgrid', got "
-                f"{self.nemo_grid!r}")
-        if self.nemo_grid != "tpoint" and self.type != "nemo":
-            raise ValueError("mesh.nemo_grid applies to mesh.type 'nemo' only")
-        if self.nemo_partial_cells not in ("shrunk", "porous"):
-            raise ValueError(
-                "mesh.nemo_partial_cells must be 'shrunk' or 'porous', got "
-                f"{self.nemo_partial_cells!r}")
-        if self.nemo_partial_cells != "shrunk" and self.type != "nemo":
-            raise ValueError("mesh.nemo_partial_cells applies to mesh.type 'nemo' only")
+        self.options = _reader_declarations().resolve_mesh_options(self.type, self.options)
         if self.healpix_geometry not in ("dual", "pixel"):
             raise ValueError(
                 "mesh.healpix_geometry must be 'dual' or 'pixel', got "
@@ -872,8 +868,8 @@ class MeshConfig:
 def ts_convention_refusal(value: object) -> str:
     """The message refusing ``value`` as ``data.ts_convention``."""
     return ("data.ts_convention must be 'eos80' (potential temperature and practical "
-            "salinity: FESOM2, FESOM 1.4, FESOM-C, NEMO with ln_eos80) or 'teos10' "
-            "(Conservative Temperature and Absolute Salinity: NEMO with ln_teos10), "
+            "salinity: FESOM2, FESOM 1.4, FESOM-C, every model run with EOS-80) or 'teos10' "
+            "(Conservative Temperature and Absolute Salinity: a model run with TEOS-10), "
             f"got {value!r}")
 
 
@@ -1240,9 +1236,9 @@ class DataConfig:
 
     ``ts_convention`` says what the model's temperature and salinity are:
     ``"eos80"`` (default; potential temperature and practical salinity, as
-    FESOM2, FESOM 1.4, FESOM-C and NEMO with ``ln_eos80`` write) or
-    ``"teos10"`` (Conservative Temperature and Absolute Salinity, NEMO with
-    ``ln_teos10``).  It is read by the derived densities of
+    FESOM2, FESOM 1.4, FESOM-C and every model run with EOS-80 write) or
+    ``"teos10"`` (Conservative Temperature and Absolute Salinity, of a model
+    run with TEOS-10).  It is read by the derived densities of
     ``statistics.derived`` and by the modules that say so
     (``reads_ts_convention()``: ``buoyancy`` with a settling law).  Only
     ``teos10`` is ever recorded, so no key and an explicit ``eos80`` are the
@@ -1258,7 +1254,7 @@ class DataConfig:
     given).
     """
     ncinput: str | list[str] = ""              # velocity NetCDF file or directory
-    ncinput_u: str | list[str] = ""            # nemo only: grid_U file(s) when their names lack the grid_T token
+    ncinput_u: str | list[str] = ""            # separate u file(s), for a reader that takes them (structured C-grid output)
     ncinput_v: str | list[str] = ""            # separate v file (empty = u+v in same ncinput)
     ncinput_w: str | list[str] = ""            # separate w file (empty = no w or w in ncinput)
     ncinput_eta: str | list[str] = ""          # separate ssh store (healpix: the 2-D store; empty = ssh in ncinput or auto-derived sibling)
@@ -1453,16 +1449,13 @@ class AppConfig:
     modules: Dict[str, Any] = field(default_factory=dict)
 
     def __post_init__(self):
-        # the exact C-grid scheme needs its own interpolator: ``mesh.nemo_grid:
-        # cgrid`` implies ``numerics.uv_interp: nemo_cgrid`` (the default ``leastsq``
-        # is replaced; naming any other interpolator is a contradiction)
-        if getattr(self.mesh, "nemo_grid", "tpoint") == "cgrid":
+        # velocities on the cell sides have one interpolator: it replaces the
+        # default ``leastsq``; naming any other one is a contradiction
+        if _reader_declarations().velocity_layout(self.mesh) == "side":
             if self.numerics.uv_interp == "leastsq":
-                self.numerics.uv_interp = "nemo_cgrid"
-            elif self.numerics.uv_interp != "nemo_cgrid":
-                raise ValueError(
-                    "mesh.nemo_grid: cgrid uses numerics.uv_interp: nemo_cgrid (set "
-                    f"automatically); got {self.numerics.uv_interp!r}")
+                self.numerics.uv_interp = "side"
+            elif self.numerics.uv_interp != "side":
+                raise _side_interp_conflict(self.mesh.type, self.numerics.uv_interp)
         # a raw data.aux_streams mapping set in code: parsed here, its relative
         # paths kept as given (load_config parses the YAML's with the config folder)
         streams = getattr(self.data, "aux_streams", None)
@@ -1518,6 +1511,9 @@ def unknown_keys(data: Any) -> List[Tuple[str, str]]:
         return []
     names = {"": tuple(f for f in AppConfig.__dataclass_fields__)}
     names.update({sec: tuple(cls.__dataclass_fields__) for sec, cls in _SECTION_CLASSES.items()})
+    # a file gives the options of the readers as keys of the mesh section
+    names["mesh"] = (*(k for k in names["mesh"] if k != "options"),
+                     *_reader_declarations().declared_options())
     out = []
     for section, known in names.items():
         block: Any = data
@@ -1580,6 +1576,8 @@ def _build_section(cls, data: dict, section: str):
             f"config section {section!r} must be a mapping of keys (or "
             f"empty), got {type(raw).__name__} {raw!r}")
     filtered = {k: v for k, v in raw.items() if k in valid_keys}
+    if cls is MeshConfig:
+        filtered["options"] = _reader_declarations().split_mesh_section(raw, valid_keys)
     return cls(**filtered)
 
 
@@ -1657,14 +1655,11 @@ def load_config(path: str) -> AppConfig:
     # before the sections are read: the misspelt name may be why one is missing or refused
     _warn_unknown_keys(data, config_path)
     data = _validate_config_dict(data)
-    # AppConfig cannot tell an explicit ``uv_interp: leastsq`` from the default,
-    # so the contradiction with ``nemo_grid: cgrid`` is refused on the raw dict
-    named = (data.get("numerics") or {}).get("uv_interp")
-    if ((data.get("mesh") or {}).get("nemo_grid") == "cgrid"
-            and named is not None and named != "nemo_cgrid"):
-        raise ValueError(
-            "mesh.nemo_grid: cgrid uses numerics.uv_interp: nemo_cgrid (set "
-            f"automatically); got {named!r}")
+    raw_mesh = data.get("mesh")
+    mesh_type = raw_mesh.get("type", MeshConfig.type) if isinstance(raw_mesh, dict) else None
+    normalise = _reader_declarations().declaration(mesh_type).normalise_yaml
+    if normalise is not None:
+        data = normalise(data)
     # TimeConfig.__post_init__ allows n_pulses == len(release_dates) so
     # dataclasses.replace works; refuse explicit n_pulses > 1 or any non-zero
     # pulse_interval alongside release_dates on the raw YAML mapping.
@@ -1698,6 +1693,11 @@ def load_config(path: str) -> AppConfig:
     mode_cfg = _build_section(ModeConfig, data, "mode")
     numerics_cfg = _build_section(NumericsConfig, data, "numerics")
     mesh_cfg = _build_section(MeshConfig, data, "mesh")
+    # AppConfig cannot tell an explicit ``uv_interp: leastsq`` from the default
+    named = (data.get("numerics") or {}).get("uv_interp")
+    if (named not in (None, "side")
+            and _reader_declarations().velocity_layout(mesh_cfg) == "side"):
+        raise _side_interp_conflict(mesh_cfg.type, named)
     data_cfg = _build_section(DataConfig, data, "data")
     data_cfg.aux_streams = aux_streams
     cfg = AppConfig(

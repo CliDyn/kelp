@@ -121,3 +121,41 @@ class TestGenerateAroundPoint:
         with pytest.raises(ValueError, match="No candidate particles"):
             generate_around_point(mesh, 90.0, 90.0, n=10,
                                   radius_km=1.0, seed=0)
+
+
+# ---------------------------------------------------------------------------
+# Meshes with velocities on the cell sides carry one ring of dry cells
+# ---------------------------------------------------------------------------
+
+def _make_side_mesh():
+    """A 3 x 4 water box of cells (0.1 degree) with one land cell in it."""
+    from kelp.readers.nemo._mesh import build_nemo_cgrid_mesh
+    jj, ii = np.mgrid[0:7, 0:8].astype(float)
+    tmask = np.zeros((7, 8))
+    tmask[2:5, 2:6] = 1
+    tmask[3, 3] = 0
+    return build_nemo_cgrid_mesh(0.1 * ii, 0.1 * jj, tmask), tmask
+
+
+class TestSeedsOnCellSides:
+    def _in_water(self, state, tmask):
+        # the F point (j, i) at (i, j)/10 is the north-east corner of the cell (j, i)
+        j, i = (np.ceil(10.0 * np.asarray(x)).astype(int) for x in (state.lat, state.lon))
+        return tmask[j, i] > 0
+
+    def test_a_grid_of_seeds_stays_in_water(self):
+        mesh, tmask = _make_side_mesh()
+        state = generate_grid(mesh, nx=24, ny=20, margin=0.013)     # none on a cell edge
+        assert state.n_particles > 50
+        assert self._in_water(state, tmask).all()
+
+    def test_seeds_around_a_shore_point_stay_in_water(self):
+        mesh, tmask = _make_side_mesh()
+        state = generate_around_point(mesh, 0.25, 0.15, n=400, radius_km=9.0, seed=3)
+        assert 50 < state.n_particles < 400
+        assert self._in_water(state, tmask).all()
+
+    def test_only_land_is_refused(self):
+        mesh, _ = _make_side_mesh()
+        with pytest.raises(ValueError, match="water"):
+            generate_around_point(mesh, 0.25, 0.25, n=20, radius_km=1.0, seed=3)

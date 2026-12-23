@@ -230,15 +230,15 @@ def test_rows():
                         assert (pure.row_id, pure.allowed) == ("sea_ice_other", False)
                     assert verdict(_facts(vertical, mesh, integ, diff), "sea_ice").row_id \
                         == "default"
-    for mesh, vertical in (("fesomc", "2d"), ("nemo_cgrid", "2d"), ("nemo_tpoint", "2d"),
+    for mesh, vertical in (("fesomc", "2d"), ("side", "2d"), ("nemo", "2d"),
                            ("fesom14", "2d"), ("fesom14", "z_level"),
-                           ("nemo_tpoint", "z_level")):
+                           ("nemo", "z_level")):
         row = verdict(_facts(vertical, mesh), "sea_ice/two_state")
         assert (row.row_id, row.allowed, row.reason) == ("sea_ice_two_state_other", False,
                                                         _OTHER), (mesh, vertical)
     for facts, row_id in ((_facts(integrator="rk45"), "rk45"),
                           (_facts("sigma", "fesomc"), "fesomc_sigma"),
-                          (_facts("z_level", "nemo_cgrid"), "nemo_cgrid_3d")):
+                          (_facts("z_level", "side"), "side_3d")):
         assert verdict(facts, "sea_ice/two_state").row_id == row_id
     ids = [r.row_id for r in capabilities.ROWS]
     assert ids.index("rk45") < ids.index("sea_ice_two_state_fesom2") \

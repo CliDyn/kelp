@@ -413,7 +413,7 @@ def test_pair_rules_through_the_registry(sandbox):
 
 @pytest.mark.parametrize("facts,row", [
     (_facts(integrator="rk45"), "rk45"),
-    (_facts(mesh="nemo_cgrid", vertical="z_level"), "nemo_cgrid_3d"),
+    (_facts(mesh="side", vertical="z_level"), "side_3d"),
     (_facts(mesh="fesomc", vertical="sigma"), "fesomc_sigma"),
 ])
 def test_capability_through_the_registry(sandbox, facts, row):

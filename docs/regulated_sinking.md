@@ -146,7 +146,7 @@ All keys live under `modules.regulated_sinking`. Unknown keys, keys belonging to
 
 When the step-start DIN sample is non-finite (`din_ok == 0`), `rs_s` is held at its value from the previous step, `rs_w` is computed from that held index (`w_min + (w_max - w_min) * rs_s`), and `rs_invalid_din_steps` increments by `1`. Layer crossing (`rs_layer_cross_steps`) is still tested on `rs_w` for that step.
 
-Near the bed no sample is lost: below the mid-depth of a node's last wet layer the value of that layer holds, whatever the store has below the bed (`docs/field_sampling.md` §2, "The scalars a module reads"), with `din_var` as with `bgc_stream`. A wet layer without data stays missing and is counted.
+Near the bed no sample is lost: below the mid-depth of a node's last wet layer the value of that layer holds, whatever the store has below the bed (`docs/field_sampling.md` §2, "The scalars a module reads"), with `din_var` as with `bgc_stream` (on a side-velocity C-grid mesh, the containing cell's lowest wet layer holds at the bed, `docs/nemo.md` §5b). A wet layer without data stays missing and is counted.
 
 `regulated_sinking` declares two record-scope `float64` properties (`to_write=True`, `restart=True`, written as `float32` under `numerics.output_float32: true`) and two 1-D `(trajectory,)` `int32` trajectory-scope counters (`to_write=True`, `restart=True`, unaffected by `output_float32`):
 
@@ -164,9 +164,9 @@ Total per-particle state is `24` bytes (all carried in restarts; no random draws
 
 ## 8. Supported setups, module combinations, and backward runs
 
-- **3-D z-level only:** requires `mode.Fdrift3D: true` on `fesom2`, `fesom14`, or `healpix` (`mesh.healpix_geometry: dual`) with `euler`, `rk2`, or `rk4`.
-  - Refused in 2-D, on FESOM-C sigma meshes, (capability rows `regulated_sinking_2d` and `fesomc_sigma`; the `update_state` kernel reads `layer_dz`, requiring a 3-D z-level run), and on HEALPix `pixel` geometry: it is 2-D only, so a 2-D run is refused for that reason, and a 3-D configuration asking for it is refused because a once-per-step sample of the run's own output, or a `healpix` stream, needs the dual geometry.
-  - Refused with `numerics.integrator: rk45` (row `rk45`) and `mesh.nemo_grid: cgrid` in 3-D (row `nemo_cgrid_3d`).
+- **3-D z-level only:** requires `mode.Fdrift3D: true` on `fesom2`, `fesom14`, `healpix` (`mesh.healpix_geometry: dual`), or a side-velocity C-grid mesh (`mesh.nemo_grid: cgrid` or `mesh.type: mitgcm`, capability row `side_3d_regulated_sinking`, `docs/nemo.md` §5b) with `euler`, `rk2`, or `rk4`.
+  - Refused in 2-D, on FESOM-C sigma meshes (capability rows `regulated_sinking_2d` and `fesomc_sigma`; the `update_state` kernel reads `layer_dz`, requiring a 3-D z-level run), and on HEALPix `pixel` geometry: it is 2-D only, so a 2-D run is refused for that reason, and a 3-D configuration asking for it is refused because a once-per-step sample of the run's own output, or a `healpix` stream, needs the dual geometry.
+  - Refused with `numerics.integrator: rk45` (row `rk45`).
   - When reading `din_var` from the primary dataset, `numerics.temporal_reconstruction: pchip` is refused and `time.on_exhausted: cycle` is allowed (checking the cycle seam); when reading `din` from `bgc_stream`, auxiliary streams never cycle (`time.on_exhausted: cycle` is refused).
 - **Incompatible modules:**
   - Refused with **`modules.oil`** (rule `oil_regulated`, regardless of `oil.vertical`): an oil particle starts at the surface as a slick rather than a cell in the water column.

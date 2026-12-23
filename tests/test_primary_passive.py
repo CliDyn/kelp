@@ -431,10 +431,6 @@ _HEAD = "modules.primary_probe: a once-per-step sample of 'temp' from the run's 
 _CONFIG_REFUSALS = {
     "pchip": (dict(numerics={"temporal_reconstruction": "pchip"}),
               "defined with temporal_reconstruction: pchip in this version; valid: linear"),
-    "nemo_cgrid": (dict(mesh={"type": "nemo", "nemo_grid": "cgrid"},
-                        numerics={"uv_interp": None}),
-                   "available on the NEMO C-grid path in this version; valid: the module's "
-                   "settings that read no field, or another mesh type"),
     "pixel": (dict(mesh={"type": "healpix", "healpix_geometry": "pixel"}),
               "available on the HEALPix pixel geometry in this version; valid: "
               "mesh.healpix_geometry: dual, or the module's settings that read no field"),
@@ -443,9 +439,9 @@ _CONFIG_REFUSALS = {
 
 @pytest.mark.parametrize("case", sorted(_CONFIG_REFUSALS))
 def test_configuration_refusals(tmp_path, monkeypatch, case):
-    """PCHIP in time, the NEMO C-grid and the HEALPix pixel geometry are refused from the
-    configuration, by ``load_config``, the resolution and ``kelp info``, before a dataset is
-    opened.  Mutant: a fact not checked -> red on its row."""
+    """PCHIP in time and the HEALPix pixel geometry are refused from the configuration, by
+    ``load_config``, the resolution and ``kelp info``, before a dataset is opened.  Mutant: a
+    fact not checked -> red on its row."""
     from kelp import readers, tracking
 
     def never(*a, **k):
@@ -464,6 +460,14 @@ def test_configuration_refusals(tmp_path, monkeypatch, case):
         load_config(str(cfg))
     assert str(exc.value).endswith(_HEAD + tail)
     assert info_error(cfg).endswith(_HEAD + tail)
+
+
+def test_velocities_on_the_cell_sides_are_accepted(tmp_path):
+    """The 2-D configuration of a C-grid run with a scalar of its own output loads (the runs:
+    ``tests/test_side_modules.py``).  Red while the mesh was refused."""
+    cfg = _edit(_fesom2(tmp_path, data="no_such_data.nc"),
+                mesh={"type": "nemo", "nemo_grid": "cgrid"}, numerics={"uv_interp": "side"})
+    assert load_config(str(cfg)).numerics.uv_interp == "side"
 
 
 def _missing(name, there, role="temp"):

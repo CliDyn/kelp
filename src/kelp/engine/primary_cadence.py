@@ -53,12 +53,14 @@ def _variable_files(config, mesh_type: str, ds, var: str) -> List[Tuple[str, Cal
 
     FESOM2: the yearly files of ``var`` in a folder of the yearly layout; in any other
     folder the ``u`` file, onto whose records the reader re-positions every other file of
-    it; else the single file or store.  HEALPix: the store that holds ``var``.  NEMO: the
-    grid_T files, whose axis the merged dataset takes.  Else ``data.ncinput``.
+    it; else the single file or store.  HEALPix: the store that holds ``var``.  A reader
+    with ``variable_files``: what it gives.  Else ``data.ncinput``.
     """
+    from ..readers import get_reader
     from .primary_ice import _conc_sources
-    if mesh_type == "nemo":
-        return [(str(config.data.ncinput), lambda: _open_nemo_t(config.data.ncinput))]
+    own = getattr(get_reader(mesh_type), "variable_files", None)
+    if own is not None:
+        return own(config, var)
     if mesh_type == "fesom2":
         from ..readers import _detect_engine
         from ..readers.fesom2 import _is_exact_layout
@@ -70,14 +72,6 @@ def _variable_files(config, mesh_type: str, ds, var: str) -> List[Tuple[str, Cal
             return [(str(first), lambda: xr.open_dataset(
                 str(first), engine=_detect_engine(first), decode_times=False))]
     return _conc_sources(mesh_type, ds, config, var)
-
-
-def _open_nemo_t(spec):
-    """The grid_T file(s) of a NEMO run, the time dimension renamed to ``time``."""
-    from ..readers.nemo.reader import _open_nemo
-    d = _open_nemo(spec)
-    name = next((n for n in d.dims if str(n).lower().startswith("time")), "time")
-    return d if name == "time" else d.rename({name: "time"})
 
 
 def _where(config, mesh_type: str, ds, var: str) -> str:

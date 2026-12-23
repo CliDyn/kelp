@@ -987,7 +987,10 @@ class TestTimeAveragingWarning:
             run_tracking(cfg, verbose=False)
             avg_warnings = [x for x in w if "time_averaging" in str(x.message)]
             assert len(avg_warnings) == 1
-            assert "instant" in str(avg_warnings[0].message)
+            assert str(avg_warnings[0].message) == (
+                "data.time_averaging is not set. FESOM-C typically writes instantaneous "
+                "snapshots — assuming 'instant'. Please set data.time_averaging explicitly to "
+                "'mean' or 'instant' in your config.")
 
 
 class TestVerbosePhaseBreakdown:

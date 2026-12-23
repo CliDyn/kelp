@@ -102,9 +102,9 @@ CORE_ATTRIBUTES = frozenset({
     "history", "ice_clock", "ice_conc_floor", "ice_conc_interp", "ice_conc_min",
     "ice_conc_units_attribute", "ice_conc_units_decision", "ice_conc_var", "ice_end_meaning",
     "ice_vector_frame", "ice_wet_mask_source", "integrator", "kelp_output_format", "kelp_run_record", "kelp_version",
-    "max_age_days", "max_age_steps", "mesh_type", "mode_3d", "modules", "modules_realization_id",
+    "max_age_days", "max_age_steps", "mesh_layout", "mesh_type", "mode_3d", "modules", "modules_realization_id",
     "modules_record", "modules_seeds", "n_particles_run",
-    "n_pulses", "n_steps", "nemo_cgrid_layout", "nemo_partial_cells", "output_float32",
+    "n_pulses", "n_steps", "output_float32", "partial_cells",
     "particle_offset", "periodic_lat", "periodic_lon", "prefetch_size", "random_draws",
     "release_dates", "rk45_h_min", "rk45_tol_m", "rotation_angles", "sample_interp",
     "start_time_idx", "statistics_trajectories", "temporal_interp", "temporal_reconstruction",
@@ -276,6 +276,28 @@ def dz_min(mesh_kind: str, z_levels, depth, z_lo: float, z_hi: float, *, sigma=N
     return float((bottom - top)[keep].min())
 
 
+#: the log line of a module that keeps particles moving at the bed, with velocities on the
+#: cell sides
+_BED_STEPS_TEXT = ("the floor is a staircase of cells: a particle held at the bed moves with the "
+                   "bottom current as far as the next higher step and stays in front of it while "
+                   "the current points there; the run gives no transport up a slope along the bed")
+
+
+def _dz_min_sides(mesh, z_lo: float, z_hi: float) -> float:
+    """:func:`dz_min` with velocities on the cell sides: the smallest thickness of the layers
+    of the wet cells that overlap ``[z_lo, z_hi]``, the lowest layer of each cell with its own
+    thickness (:func:`kelp.numerics.side_velocity.cell_thickness`)."""
+    from ..numerics.side_velocity import cell_thickness
+    n, zw = mesh.sides.n_wet, mesh.sides.vertical.zw
+    lowest, own = cell_thickness(mesh, np.arange(n), np.ones(n, dtype=bool),
+                                 mesh.sides.cell_levels[:n] - 1)
+    above = int(lowest.max())           # reference layers with a wet layer below them
+    top = np.concatenate([zw[lowest], zw[:above]])
+    thick = np.concatenate([own, np.diff(zw)[:above]])
+    keep = (top < z_hi) & (top + thick > z_lo)
+    return float(thick[keep].min()) if keep.any() else math.inf
+
+
 # ---------------------------------------------------------------------------
 # The context
 # ---------------------------------------------------------------------------
@@ -335,7 +357,8 @@ def build_context(config, mesh, *, dt, time_dir, integrator, time_units, calenda
         ``mesh.metadata`` gives ``mesh_cut`` and ``bed_stepped`` (set by the
         reader) and the level table before ``mode.max_levels``
         (``sigma_full``); the element areas are formed on the first
-        ``context.mesh_share()``.
+        ``context.mesh_share()``.  With
+        velocities on the cell sides ``depth`` holds the floors of the wet cells.
     dt, time_dir, integrator, time_units, calendar, t_first, t_last
         As the run resolved them.
     n_particles, particle_offset : int
@@ -408,6 +431,13 @@ def build_context(config, mesh, *, dt, time_dir, integrator, time_units, calenda
                                / (4.0 * math.pi * float(mesh.r_earth) ** 2)))
         return share[0]
 
+    on_sides = mesh.sides is not None and mesh.sides.vertical is not None
+    if on_sides:
+        # the bottom belongs to the cells: a node says nothing about it
+        from ..numerics.side_velocity import cell_floor
+        n_wet = mesh.sides.n_wet
+        depth = cell_floor(mesh, np.arange(n_wet), np.ones(n_wet, dtype=bool))
+
     def seed_column(k: int) -> np.ndarray:
         if not has_seeds:
             raise ValueError(f"seed_column_{k}: the run has no seed file (data.inicloud is "
@@ -438,10 +468,12 @@ def build_context(config, mesh, *, dt, time_dir, integrator, time_units, calenda
         return cache[0]
 
     def layer(z_lo: float, z_hi: float) -> float:
+        if on_sides:
+            return _dz_min_sides(mesh, z_lo, z_hi)
         return dz_min(kind, z_levels, depth, z_lo, z_hi, sigma=sigma)
 
     return PreflightContext(
-        mesh_type=facts.mesh, backend=facts.backend, vertical=facts.vertical,
+        mesh_type=str(config.mesh.type), backend=facts.backend, vertical=facts.vertical,
         z_levels=z_levels, depth=depth, Dmin=float(numerics.Dmin),
         z0b_min=float(numerics.z0b_min), dt=float(dt), time_dir=float(time_dir),
         integrator=str(integrator), time_units=str(time_units), calendar=calendar,
@@ -534,10 +566,14 @@ def _bind_field_units(m, context: PreflightContext):
     return field_units
 
 
-def primary_depths(resolved: Optional[ResolvedModules], ds, mesh_type: str) -> Dict[str, bool]:
+def primary_depths(resolved: Optional[ResolvedModules], ds, mesh_type: str,
+                   on_sides: bool = False) -> Dict[str, bool]:
     """``{source_var: whether it has a vertical dimension}`` of the scalars of the run's own
     output the modules read once per step, by the rule of the mesh type's reader (dimension
-    names only, no data read; the variables are in ``ds``: :func:`primary_units`)."""
+    names only, no data read; the variables are in ``ds``: :func:`primary_units`).
+
+    ``on_sides``: the mesh has velocities on the cell sides (``mesh.sides``); its readers
+    name the vertical dimension ``z``."""
     out: Dict[str, bool] = {}
     for name in getattr(resolved, "primary_scalars", ()):
         dims = tuple(ds[name].dims)
@@ -552,7 +588,8 @@ def primary_depths(resolved: Optional[ResolvedModules], ds, mesh_type: str) -> D
             out[name] = _classify(dims, _is_levelwise(ds)) in ("levelwise", "nodes3d")
         else:
             from ..readers import _VERTICAL_DIM_HINTS
-            out[name] = any(d in _VERTICAL_DIM_HINTS and d != "time" for d in dims)
+            out[name] = any((d in _VERTICAL_DIM_HINTS and d != "time") or (on_sides and d == "z")
+                            for d in dims)
     return out
 
 
@@ -848,10 +885,8 @@ def preflight_modules(resolved: Optional[ResolvedModules], context: PreflightCon
         raise ValueError(f"numerics.diffusion.var_az: {context.var_az!r}: an A_z field is not "
                          "supported on sigma meshes; valid: the constant az_const")
     if kick and context.var_az:
-        # the run's own refusal, before the first record is read (mesh.type: the
-        # run facts name the two NEMO grids nemo_cgrid and nemo_tpoint)
-        reader = "nemo" if context.mesh_type.startswith("nemo_") else context.mesh_type
-        refusal = var_az_refusal(reader)
+        # the run's own refusal, before the first record is read
+        refusal = var_az_refusal(context.mesh_type)
         if refusal is not None:
             raise ValueError(refusal)
     context = dataclasses.replace(
@@ -1013,6 +1048,8 @@ def preflight_modules(resolved: Optional[ResolvedModules], context: PreflightCon
         label = f"{label:<19}" if len(label) < 19 else f"{label} "
         for note in pf.notes:
             lines.append(f"  {label}{note}")
+        if m.capability.mesh == "side" and m.config.get("bed_outcome") == "clamp_alive":
+            lines.append(f"  {label}{_BED_STEPS_TEXT}")
     # the per-particle bounds served the lines only: the stored results keep none
     results = {name: _without_particle_bounds(pf) for name, pf in results.items()}
 

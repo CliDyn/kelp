@@ -22,8 +22,8 @@ import numpy as np
 # every raster to ONE canonical form -- NEMO's halo form: halo columns when
 # periodic, the halo row above the fold row when folded, every copy overwritten
 # from its canonical point (the vector sign flips across the fold) -- so the
-# kernels, the thickness / W helpers and the ring read each face as a plain
-# raster neighbour, at the seam and across the fold alike.
+# face masks and the dry ring read each point as a plain raster neighbour, at
+# the seam and across the fold alike.
 _KIND_OFFSET = {"T": (0, 0), "U": (0, 1), "V": (1, 0), "F": (1, 1)}   # (oy, ox) on the doubled lattice
 
 

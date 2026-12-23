@@ -749,7 +749,9 @@ declare `surfaced`, `settled` or `retired` also the module transitions of §4,
 such as `alive_to_settled`)
 and, when the run tracks failure reasons
 (`mode.track_failure_reason`), the dim `reason`: the run's declared `StatusReason` / `FailureReason` codes in code order, `0 … 4` in every run whose modules declare no other reason, `0 1 2 3 4 5 9` in a pure-ice run with `landfast: true` (`ICE_ABSENT` and `LANDFAST`), `0 1 2 3 4 11` in a two-state sea-ice run (`FROZEN_IN`), `0 1 2 3 4 9 11` in a two-state run with `landfast: true`, or `0 1 2 3 4 6 10 12` in an iceberg run (`MELTED`, `GROUNDED`, `ICEBERG`). The coordinate holds codes, not indices: a reason is binned at the position of its code in the coordinate. Stores whose `reason` coordinates differ are not merged.
-Binned at the post-step position and the step end (§4).
+Binned at the post-step position and the step end (§4). In a run with physics modules on a
+C-grid, particles pushed onto land or starting on land also count under
+`alive_to_outside` with reason `OUT_OF_BOUNDS` (`nemo.md` §5b).
 
 **`crossings`** — one count per crossing of a line (§5.4), binned by `line`,
 `line_segment`, `direction`, the interpolated depth, the window and age of the
@@ -1159,11 +1161,13 @@ instant alone (returning `NaN` outside the mask):
   the particle's layer or depth) with `time_dir = +1` (flow velocity in both
   forward and backward runs). `w` uses `numerics.w_interp` in m s⁻¹ **positive
   down** (matching the trajectory output) and is refused at start on sigma meshes
-  (where vertical velocity is a dia-sigma flux) and in 2-D runs. On the NEMO
-  C-grid path (`mesh.nemo_grid: cgrid`), 2-D runs evaluate surface face fluxes,
-  3-D runs evaluate the fractional level coordinate, the 3-D face fluxes and
-  `w = (ds/dt)·Δz` (m s⁻¹ positive down, only on the masked particles; points
-  outside wet cells return NaN), and scalars use `sample_field_nemo_cgrid`. Other
+  (where vertical velocity is a dia-sigma flux) and in 2-D runs. On side-velocity
+  meshes (`uv_interp: side`, such as NEMO with `mesh.nemo_grid: cgrid` or MITgcm
+  with `mesh.type: mitgcm`), 2-D runs
+  evaluate surface side fluxes, 3-D runs evaluate the fractional level coordinate,
+  the 3-D side fluxes and `w = (ds/dt)·Δz` (m s⁻¹ positive down, only on the
+  masked particles; points outside wet cells return NaN), and scalars use
+  `sample_side_cells` (dispatched by `sample_field`). Other
   meshes sample scalars via `sample_field` with `numerics.sample_interp` (using
   each snapshot's `eta` on sigma meshes). `z` and `age` come directly from the
   particle state and clock (no snapshot interpolation).
@@ -1941,7 +1945,9 @@ special sources `none` (`source_label = -1`), `released_inside` (`-2`) and
 (text). On the `cause` dimension, codes are `0` (`left`), `1` (`beached`) and
 `2` (`outside`), and in a run with `time.max_age_days` also `3` (`expired`): a
 particle inside a region at the end of its last step of motion leaves it with
-cause `expired` at the end of the next step.
+cause `expired` at the end of the next step. In a run with physics
+modules on a C-grid, a particle pushed onto land exits with cause
+`outside` (`nemo.md` §5b).
 
 **Dense arrays and binning instants.** With `by` drawn from `cohort`, `window`,
 `age` and `group` (all optional; default `[]`), the item writes int64 dense
@@ -2318,7 +2324,8 @@ status after the beaching hook: not released, alive, beached or outside, in a
 run with `time.max_age_days` also expired, and in a run whose modules declare
 `surfaced`, `settled` or `retired` also those declared statuses. It answers
 how many particles (or, with weights, how much mass) are still drifting, stranded or
-lost through an open boundary in each window, without the trajectories. It is
+lost through an open boundary (or pushed onto land in a run with
+physics modules on a C-grid, `nemo.md` §5b) in each window, without the trajectories. It is
 written like every other dense item: `by` lists `window`, which is required, and any
 of `cohort`, `class` and `group`; the item key `window` names the window definition:
 
@@ -2550,7 +2557,10 @@ time. `ftle_from_positions` applies the same rule to arrays given directly.
 
 With `statistics.end_record: true` the run keeps, for every particle, the outcome
 that stands at the end: whether it is still drifting, stranded or gone out of the
-domain, when and where that happened, and how often it was resuspended. The record
+domain (in a run with physics modules on a C-grid, `outside`
+with reason `OUT_OF_BOUNDS` also includes particles pushed onto land or starting
+on land, `nemo.md` §5b), when and where that happened, and how often it was
+resuspended. The record
 belongs to the set, not to an item, and is written as columns of the `_set` table:
 
 | Column | Type | Meaning |
@@ -3265,11 +3275,11 @@ with FlowSampler("run.yaml") as fs:
 **What it serves.** The sample is the velocity the run's step evaluates first at the
 point: the run's field at the instant (the two records blended in time, then
 interpolated in space with the run's `numerics.uv_interp`, its layer or depth rule
-and, on the NEMO C-grid path, its face fluxes). The time axis is the run's own: the
+and, on a side-velocity C-grid path (NEMO `nemo_grid: cgrid`, MITgcm), its face fluxes). The time axis is the run's own: the
 record times from the reader or from `data.time_stamp` / `data.time_window`, or
 shifted to the window centres under `data.time_averaging: mean`; without
 `data.time_averaging` the mesh type's default applies as in a run (`mean` for
-FESOM2 and HEALPix, `instant` for the others). The run starts at `time.start_date`,
+FESOM2, HEALPix, and MITgcm, `instant` for the others). The run starts at `time.start_date`,
 forward or backward. A release offset stands for the release step `r =
 rint(release_sec / dt)` (the rule of the seed file's fourth column), and
 `release_instant(release_sec)` returns `r` and its instant: with temporal
@@ -3316,7 +3326,7 @@ mesh (FESOM-C) the depth of the deepest interface the run keeps, `(1 − sigma[-
 with the column height `H = max(depth + eta, Dmin)` at the release instant,
 interpolated as the run's step interpolates it (`numerics.w_interp`): that is `H`
 itself unless `mode.max_levels` cuts the levels above the bed;
-on the NEMO C-grid path the floor of the T cell that holds the point (the partial
+on a side-velocity C-grid path (NEMO `nemo_grid: cgrid`, MITgcm) the floor of the cell that holds the point (the partial
 bottom cell's own thickness for shrunk partial cells), at and below which the run's
 velocity is zero (0 in a dry cell, NaN outside every cell).
 
@@ -3407,8 +3417,8 @@ line with `depth_range`, an existing output without `--force`, the refusals of
 `FlowSampler` (§6.18), and, after the sampling, a job that yields no seed (with the
 reason: every sub-cell below the run's bed, no velocity across the section, or the
 direction filter took every sub-cell; the message counts the sub-cells without
-velocity, with zero transport and below the bed). A 3-D NEMO C-grid run with
-`mesh.nemo_partial_cells: porous` is refused as well, before any data are opened:
+velocity, with zero transport and below the bed). A 3-D side-velocity run with `cell_metres == "porous"` (for NEMO,
+`mesh.nemo_partial_cells: porous`) is refused as well, before any data are opened:
 there the depth of a partial bottom cell spans the full reference layer while the
 velocity is the physical one, so velocity times layer thickness would overstate the
 bottom cell's transport. Use `shrunk`, which carries the same fluxes.
@@ -3430,7 +3440,7 @@ endpoint sample of §6.18; with `pchip`, the linear blend of the bracketing
 records), not the model's flux-form face transports: their signed sum converges to
 the transport of that velocity field through the section as `max_transport`
 shrinks, and differs from the model's own transport by the interpolation error on
-every grid but the NEMO C-grid path. A cell whose centre velocity is small is not
+every grid but a side-velocity C-grid path (NEMO `nemo_grid: cgrid`, MITgcm). A cell whose centre velocity is small is not
 split even where the flow inside it is not, so near a zero of the normal velocity
 (where the flow changes sign along the section) the transport of one sign alone
 converges more slowly than the net transport. The number of rows grows as `N²` per
@@ -3641,7 +3651,9 @@ step 48         15         4                    10                          1
 
 Each row adds up to its particles as long as every end is `settled`; count `outside`
 and `beached` the same way where they occur (in a regional mesh `outside` holds what
-left through the open boundary, §4). A particle that is not released yet has no end
+left through the open boundary, §4; in a run with physics modules on a
+C-grid, it also holds particles pushed onto land or starting on land, `nemo.md`
+§5b). A particle that is not released yet has no end
 either. Without a section line the split by `end_status` alone needs only
 `end_record`.
 

@@ -236,7 +236,7 @@ def test_context_release_z(sandbox, tmp_path):
                     modules={"core_probe": {"context": True}})
     assert _main("info", cfg)[0] == 0
     _only_seen([0.0, 0.0])
-    _edit(cfg, data={"inicloud": str(tmp_path / "none.dat")})
+    _edit(cfg, data={"inicloud": ""})
     assert _main("info", cfg)[0] == 0
     _only_seen([])
     # a direct caller

@@ -508,7 +508,7 @@ def _untimed(lines):
 
 
 def test_kelp_info_modules_block(tmp_path, probe):
-    """The block follows the release lines and comes before the float32 line;
+    """The block follows the release lines and the ``Run:`` line and comes before the float32 line;
     in a fresh interpreter ``kelp info`` prints it without importing the
     tracking loop. Mutants: the block printed after the float32 line;
     ``info_lines`` imported through ``kelp.tracking``."""
@@ -521,7 +521,8 @@ def test_kelp_info_modules_block(tmp_path, probe):
     assert lines[i:i + len(PROBE_BLOCK)] == PROBE_BLOCK
     release = next(k for k, ln in enumerate(lines) if ln.startswith("  Max age:"))
     float32 = next(k for k, ln in enumerate(lines) if ln.startswith("  Trajectory output: float32"))
-    assert release + 1 == i and i + len(PROBE_BLOCK) == float32
+    assert lines[release + 1].split()[0] == "Run:"
+    assert release + 2 == i and i + len(PROBE_BLOCK) == float32
     without = [ln for k, ln in enumerate(lines) if not i <= k < i + len(PROBE_BLOCK)]
     assert _untimed(without) == _untimed(plain.splitlines())
 

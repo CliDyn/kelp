@@ -98,7 +98,7 @@ _BLOSC_LOCK = threading.Lock()
 from ..core.geometry import DEG2RAD, wrap_lon
 from ..core.mesh import (Mesh, build_node_to_elems, build_search,
                          find_nonconvex_quads, validate_quad_convexity)
-from . import register, _detect_engine, resolve_w_sign, check_fesom_frame
+from . import register, _detect_engine, resolve_w_sign, check_fesom_frame, set_meshpath
 
 if TYPE_CHECKING:
     from .streams import MeshGrid
@@ -729,7 +729,7 @@ def _open_healpix_store(path, *, decode_times: bool = True):
 def _first(ds, aliases: Sequence[str], cfg_name: Optional[str] = None):
     """Variable-name resolution: explicit override (must exist) else aliases.
 
-    NEMO-reader pattern: a set-but-absent override raises ``KeyError`` — a
+    A set-but-absent override raises ``KeyError`` — a
     typoed ``var_u`` must never silently fall back to a different product.
     """
     if cfg_name:
@@ -867,8 +867,8 @@ def _derive_eta_sibling(path) -> Optional[str]:
     """Derive the 2-D store sibling by swapping a ``3D`` filename token.
 
     ng5 layout: ``3D_daily_healpix512_ocean.parq`` ↔
-    ``2D_daily_healpix512_ocean.parq``.  Basename-only swap (NEMO
-    ``_sibling`` pattern); returns None when nothing exists.
+    ``2D_daily_healpix512_ocean.parq``.  Only the file name is
+    changed, never a directory; returns None when nothing exists.
     """
     p = Path(str(path))
     name = p.name
@@ -2249,7 +2249,7 @@ class HealpixReader:
         interface below its deepest level with data (no depth variable).
         """
         hp = _require_healpy()
-        path = str(mesh_cfg.meshpath)
+        path = set_meshpath(mesh_cfg)
         ds = _open_healpix_store(path)
         try:
             nside, order = _find_crs(ds)

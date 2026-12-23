@@ -46,7 +46,10 @@ campaign order-of-operations and the setup pitfalls.
    resolves what time each record represents from the files (time bounds, the raw writer's schedule,
    or `data.time_stamp` + `data.time_window`), so leave it unset there. FESOM2
    output is time-averaged at EVERY cadence, daily included: write
-   `time_averaging: mean` (its timestamps are the window END). `instant` is for
+   `time_averaging: mean` (its timestamps are the window END). MITgcm
+   diagnostics averages are end-stamped too (`time_averaging: mean` is the
+   default with a warning; use `instant` for state files and snapshots; skill
+   `kelp-mitgcm`). `instant` is for
    true snapshot archives only (FESOM-C); if you cannot prove the file holds
    snapshots, write `mean`. Omitting it only produces a guess and a warning. Prefer
    explicit `numerics.dt` and `mode.var_u/var_v/var_w` when the
@@ -75,7 +78,8 @@ campaign order-of-operations and the setup pitfalls.
 
 1. **Interview / inspect.** Establish: model family (FESOM2 → z-levels,
    FESOM 1.4 → `mesh.type: fesom14`, z-levels, u/v/w on the levels — start from
-   `examples/config_fesom14_levelwise.yaml`; FESOM-C → sigma), 2D or 3D, forward or backward, mesh path, velocity
+   `examples/config_fesom14_levelwise.yaml`; FESOM-C → sigma; NEMO → skill
+   `kelp-nemo`; MITgcm → `mesh.type: mitgcm`, skill `kelp-mitgcm`), 2D or 3D, forward or backward, mesh path, velocity
    file(s), particle seed file, run length, output destination. If the data
    is on disk, look at it (`ncdump -h`, `ds.data_vars`) instead of guessing
    variable names and time cadence.
@@ -103,8 +107,8 @@ campaign order-of-operations and the setup pitfalls.
 4. **Check cross-key constraints** (full list in `docs/configuration.md`):
    - `var_u: unod`/`vnod` (node-layout velocities), HEALPix and the NEMO T-point
      path require `numerics.uv_interp: barycentric` — `leastsq`/`edge_leastsq` fail at
-     startup (element-centre math); NEMO `nemo_grid: cgrid` sets `uv_interp` itself
-     (skill `kelp-nemo`). FESOM-C `u2d`/`v2d` and FESOM2 `u`/`v` are
+     startup (element-centre math); NEMO `nemo_grid: cgrid` (skill `kelp-nemo`) and
+     `mesh.type: mitgcm` (skill `kelp-mitgcm`) set `uv_interp: side` themselves. FESOM-C `u2d`/`v2d` and FESOM2 `u`/`v` are
      ELEMENT layout: keep `leastsq` (default, fused); decide from the variable's
      dimension (`elem` vs `nod2`), never from the name.
    - 3-D horizontal diffusion: only `scheme: uniform` works; `em`/`m1` raise (vertical
@@ -228,7 +232,7 @@ numerics:
   # resume: auto           # with max_wall_minutes (or CLI --resume --max-wall 55m): a run longer than one job, exit 75 = continue
   # max_wall_minutes: 55.0 # the job's budget in minutes, sized from your own probe (docs/running.md)
   # stop_every: 2000       # several shards in one job: stop all at the same global step (multiples of N)
-  # uv_interp: leastsq       # leastsq (element-layout) / barycentric (node-layout) / edge_leastsq (element + edge neighbors, FESOM-style)
+  # uv_interp: leastsq       # leastsq (element-layout) / barycentric (node-layout) / edge_leastsq (element + edge neighbors, FESOM-style) / side (auto for C-grid)
   # w_interp: leastsq        # 3D node-layout + rk2: set barycentric/nearest explicitly to engage the fused 3-D kernel
   # edge_leastsq_bc: freeslip # edge_leastsq coastal ghosts: freeslip / noslip
   # elem_search: local       # walk = track the containing element across edges (identical results, faster; pair with barycentric/edge_leastsq)
@@ -242,7 +246,7 @@ numerics:
   #             kh_meridional: 100.0, seed: 42}
 
 mesh:
-  type: fesom2            # fesom2 / fesom14 / fesomc / healpix / nemo
+  type: fesom2            # fesom2 / fesom14 / fesomc / healpix / nemo / mitgcm
   meshpath: path/to/fesom.mesh.diag.nc
   # wet_mask_vars: [uo, vo] # healpix only: build the wet mask from record 0 of meshpath (required for pure sea-ice HEALPix runs)
   # rotation: fesom2      # default when the release or the expected drift reaches poleward of 60 °N/S (FESOM2/HEALPix): the lon/lat metric degenerates near the pole; output stays geographic
@@ -260,7 +264,7 @@ data:
   output_path: trajectories.zarr           # .zarr or .nc; empty = in-memory
   time_averaging: mean    # ALWAYS set: mean (averages stamped at the window END) / instant (snapshots) — stamps at the window START: time_stamp: start + time_window: calendar_day instead; fesom14: leave unset (refused)
   # aux_streams: ...      # optional auxiliary forcing streams (cf_latlon / fesom2 / healpix) for physics modules; docs/aux_streams.md
-  # ts_convention: eos80  # eos80 (default: potential T + practical S: FESOM2, FESOM 1.4, FESOM-C, NEMO ln_eos80) or teos10 (CT + SA: NEMO ln_teos10); read by statistics.derived and by modules declaring reads_ts_convention() (e.g. modules.buoyancy with law, modules.biofouling); set from the model run's namelist
+  # ts_convention: eos80  # eos80 (default: potential T + practical S: FESOM2, FESOM 1.4, FESOM-C, NEMO ln_eos80, MITgcm) or teos10 (CT + SA: NEMO ln_teos10, MITgcm TEOS-10); read by statistics.derived and by modules declaring reads_ts_convention() (e.g. modules.buoyancy with law, modules.biofouling); set from the model run's namelist
 
 time:
   start_date: "2005-01-01"   # temporal_interp: the run starts at this instant; discrete: must equal a RAW file timestamp (list them: `ncdump -t -v time FILE`; `kelp info` shows only the first and last) — with time_stamp/time_window (and fesom14) a RESOLVED one (window centre, e.g. 12:00)
@@ -388,9 +392,9 @@ statistics:
 An optional `modules:` section configures physics modules; unlike the five core
 sections it refuses unknown module names, unknown keys, and invalid values at
 load. This version ships ten built-in modules. For 3-D vertical motion
-(`mode.Fdrift3D: true` on FESOM2, FESOM 1.4, HEALPix z-levels, or — for
-prescribed-speed `buoyancy` and `dvm` — FESOM-C sigma; refused in 2-D, with
-`rk45`, and with NEMO C-grid 3-D), **`buoyancy`** (settling or rising
+(`mode.Fdrift3D: true` on FESOM2, FESOM 1.4, HEALPix, and side-velocity
+z-level meshes such as NEMO `cgrid`, or — for prescribed-speed `buoyancy` and
+`dvm` — FESOM-C sigma; refused in 2-D and with `rk45`), **`buoyancy`** (settling or rising
 particles: prescribed `w_sink` or nine seawater drag laws; a settling `law:`
 requires 3-D z-levels and refuses FESOM-C sigma) and **`dvm`** (diel vertical
 migration) write `velocity.vertical` and may run together in the same
@@ -405,7 +409,8 @@ pure 2-D sea-ice drift (FESOM2 node meshes or HEALPix dual meshes with
 horizontal diffusion off) or two-state ocean+ice switching (2-D or 3-D z-level
 with a `data.aux_streams` ice stream and optional horizontal diffusion), and
 **`windage`** (10-m wind drag) and **`stokes`** (wave-induced Stokes drift),
-for 2-D or 3-D z-level runs on FESOM2 or HEALPix dual meshes, read
+for 2-D or 3-D z-level runs on FESOM2 or HEALPix dual meshes and 2-D runs on
+side-velocity meshes (such as NEMO `cgrid`), read
 `data.aux_streams` (`velocity_add` scope, `docs/aux_streams.md` §9) and may
 run together or alongside `buoyancy`, `dvm`, `biofouling`,
 `regulated_sinking`, and `sea_ice` (`mode: two_state`; refused with
@@ -484,14 +489,14 @@ modules:
   #   # diagnostics: false        # both modes: write ice_time_in, ice_conc_min (+ thickness summaries if configured)
   #   # thickness_source: null    # mode: two_state with diagnostics: thickness | volume (pure uses thickness_var | volume_var)
   #   # backward: refuse          # mode: two_state: refuse | symmetric
-  # windage:                      # 2-D or 3-D z-level (fesom2 or healpix dual; needs data.aux_streams)
+  # windage:                      # 2-D or 3-D z-level (fesom2 or healpix dual), or 2-D on C-grid (needs data.aux_streams)
   #   stream: atmos               # required: data.aux_streams entry with roles u10, v10 (m s-1)
   #   wind_factor: 0.03           # required: fraction in [0, 0.1] (0.03 = 3 %), or {source: seed_column, column: 7}
   #   depth: 0.1                  # 3-D taper depth in (0, 10] m, or surface_only (2-D always w = 1)
   #   relative_wind: false        # true subtracts stage physical ocean velocity
   #   stokes_attribution: fitted_without_stokes   # required with stokes (source: waves); refused without stokes
   #   max_forcing_interval_h: 6.0 # longest accepted wind record interval, hours
-  # stokes:                       # 2-D or 3-D z-level (fesom2 or healpix dual; needs data.aux_streams)
+  # stokes:                       # 2-D or 3-D z-level (fesom2 or healpix dual), or 2-D on C-grid (needs data.aux_streams)
   #   source: waves               # waves (default) | wind_fraction (2-D only, refused with windage)
   #   stream: waves               # required: roles ust0, vst0 (+ hs, tm01/tm02/tp in 3-D) or u10, v10 (wind_fraction)
   #   profile: phillips           # phillips | exponential | monochromatic (waves)
@@ -675,11 +680,14 @@ modules:
     `examples/config_sea_ice_two_state.yaml`. Full guide: `docs/sea_ice.md`,
     `docs/configuration.md` §8.3.
 - **Key rules (`windage` and `stokes`):** 2-D or 3-D z-level (`mode.uv_vertical:
-  layer`) on `fesom2` or `healpix` (`dual`), `euler`/`rk2`/`rk4`, linear time
-  reconstruction, diffusion off or `uniform` with `split` (2-D RK2/RK4: also
-  `em`/`m1` with `split_rk`), any `mesh.rotation`,
-  forward or backward (`time.on_exhausted: stop`; refused on `fesomc`,
-  `fesom14`, `nemo`, HEALPix `pixel`, `rk45`, `pchip`, `combined`, with
+  layer`) on `fesom2` or `healpix` (`dual`), or 2-D only on side-velocity meshes
+  (such as NEMO `cgrid`, with `uniform` diffusion only and the coast rule ending
+  particles pushed onto land as `OUTSIDE`; keep `dt` below one cell width per
+  step), `euler`/`rk2`/`rk4`, linear time reconstruction, diffusion off or
+  `uniform` with `split` (2-D RK2/RK4 on `fesom2`/`healpix`: also `em`/`m1`
+  with `split_rk`), any `mesh.rotation`, forward or backward
+  (`time.on_exhausted: stop`; refused on `fesomc`, `fesom14`, `nemo` `tpoint`,
+  3-D side-velocity meshes (`nemo` `cgrid`, `mitgcm`), HEALPix `pixel`, `rk45`, `pchip`, `combined`, with
   `modules.sea_ice` in `mode: pure` — allowed with `mode: two_state`, where
   locked particles discard the terms — with horizontal-velocity statistics
   items, and in 2-D with `mode.sigma_layer` not null/0 or `mode.sigma_mean:
@@ -703,10 +711,11 @@ modules:
   summary `stokes_missing_steps` (unaffected by `output_float32`). Template:
   `examples/config_surface_drift.yaml`. Full guide: `docs/surface_drift.md`,
   `docs/configuration.md` §8.4–§8.5.
-- **Key rules (`bgc_traits`):** 2-D or 3-D on the default module capability row
-  (`fesom2`, `fesom14`, `healpix` dual, 2-D `nemo` T-point; refused on FESOM-C
-  sigma, 3-D NEMO C-grid, and `rk45`; primary scalar sampling also refused with
-  `pchip`, NEMO C-grid, and HEALPix pixel). Give **exactly one** mortality
+- **Key rules (`bgc_traits`):** 2-D or 3-D on the `default` and
+  `side_3d_bgc_traits` capability rows (`fesom2`, `fesom14`, `healpix` dual,
+  2-D `nemo` T-point, and 2-D or 3-D side-velocity meshes such as NEMO `cgrid`;
+  refused on FESOM-C sigma and `rk45`; primary scalar sampling also refused
+  with `pchip` and HEALPix pixel). Give **exactly one** mortality
   source: constant `m0 >= 0` (`s-1`), drawn `m0_median > 0` + `m0_sigma_ln >= 0`
   (optional `seed` in `[0, 2**64)`), or field `rate_var` (primary) /
   `rate_stream` (auxiliary role `rate`, no `rate_var`) with required
@@ -724,7 +733,7 @@ modules:
 - **Key rules (`oil`):** 2-D or 3-D z-level (`mode.uv_vertical: layer`) on
   `fesom2` or `healpix` (`dual`), `euler`/`rk2`/`rk4`, linear time
   reconstruction, diffusion off or `split`/`split_rk` (`combined` refused),
-  `time.on_exhausted: stop` when the run reads an auxiliary stream. Refused on `fesomc`, `fesom14`, `nemo`, HEALPix
+  `time.on_exhausted: stop` when the run reads an auxiliary stream. Refused on `fesomc`, `fesom14`, `nemo`, `mitgcm`, HEALPix
   `pixel`, `rk45`, and `pchip`, and in 2-D with `vertical: true`, `sigma_layer`
   not null/0, or `sigma_mean: true`. Every seed row must have depth `0`;
   `vertical: true` needs `z_levels[0] == 0`; beaching with `enabled: true`
@@ -745,8 +754,9 @@ modules:
   warns with the step to take. Template: `examples/config_oil_3d.yaml`. Full guide:
   `docs/oil.md`, `docs/configuration.md` §8.7.
 - **Key rules (`biofouling` and `regulated_sinking`):** 3-D z-level **forward
-  only** (`fesom2`, `fesom14`, `healpix` `dual`; refused in 2-D, on FESOM-C
-  sigma, on HEALPix `pixel`, with `rk45`, on NEMO C-grid 3-D, and backward).
+  only** (`fesom2`, `fesom14`, `healpix` `dual`, and side-velocity meshes such
+  as NEMO `cgrid`; refused in 2-D, on FESOM-C sigma, on HEALPix `pixel`, with
+  `rk45`, and backward).
   Both are exclusive vertical writers (refused with `buoyancy`, `dvm`, `oil`,
   and each other; allowed with `bgc_traits`, `windage`, `stokes`). Both
   require `surface_outcome: clamp_alive` (`to_surfaced` is refused), require
@@ -866,8 +876,8 @@ Counting strandings (which criterion can fire on this mesh, the default block, c
   `positive` attribute, and that fallback is not a decision; `down` for
   `utils/reconstruct_w.py` output written before 2026-09-23), `max_levels` ≥ 2?
 - With `statistics.derived`, `modules.buoyancy` (`law` set), or `modules.biofouling`: `data.ts_convention` set from the model run's
-  namelist (`eos80` for FESOM2, FESOM 1.4, FESOM-C, NEMO with `ln_eos80`;
-  `teos10` for NEMO with `ln_teos10`)?
+  namelist (`eos80` for FESOM2, FESOM 1.4, FESOM-C, NEMO with `ln_eos80`, MITgcm default;
+  `teos10` for NEMO with `ln_teos10` or MITgcm TEOS-10)?
 - Cross-key constraints from step 4 above?
 - Paths correct *relative to the config file location*? (absolute in generated configs)
 - Generated by a script and re-validated with `load_config` (resolved fields =

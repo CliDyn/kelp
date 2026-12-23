@@ -2066,21 +2066,6 @@ def compat_record(config, mesh, *, temporal_interp: bool, composition: Optional[
     return record
 
 
-def _resolved_time_averaging(config) -> str:
-    """The run's time averaging as ``run_tracking`` resolves it: a reader's or
-    the stamp options' resolution, else ``data.time_averaging``, else the
-    default ``run_tracking`` assumes for the mesh type."""
-    from ..readers import _record_time_mode
-
-    resolved = _record_time_mode(config)
-    if resolved is not None:
-        return str(resolved)
-    if config.data.time_averaging is not None:
-        return str(config.data.time_averaging)
-    mesh_type = str(config.mesh.type).lower()
-    return "mean" if ("fesom2" in mesh_type or "healpix" in mesh_type) else "instant"
-
-
 def _expected_particles(config, particle_offset: int,
                         n_particles: int) -> Optional[Tuple[int, int]]:
     """The full particle range the run belongs to.
@@ -2786,8 +2771,9 @@ def build_statistics_set(config, mesh, ds, *, n_particles: int, particle_offset:
     if numerics.diffusion.enabled:
         from ..tracking import _resolve_composition
         composition = _resolve_composition(numerics.diffusion, numerics.integrator)
+    from ..readers import resolved_time_averaging
     compat = compat_record(config, mesh, temporal_interp=tinterp, composition=composition,
-                           time_averaging=_resolved_time_averaging(config), inputs=inputs,
+                           time_averaging=resolved_time_averaging(config)[0], inputs=inputs,
                            weights=weights, pairs=pairs)
     pg = _particle_groups(stats, inputs, compat, expected, particle_groups,
                           particle_offset=particle_offset, n_particles=n_particles,

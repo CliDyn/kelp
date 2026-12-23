@@ -38,12 +38,13 @@ strictly by `kelp.statistics.config.parse_statistics`, and the optional
 `run_tracking` builds the run in the following order.
 
 1. **Pick the reader.** `get_reader(config.mesh.type)` returns the reader for
-   the model family named in the config — currently `"fesom2"` (z-level
+   the model family named in the config — `"fesom2"` (z-level
    coordinates), `"fesom14"` (FESOM 1.4: z-levels, u/v/w on the levels, the mesh
    from ASCII files or from the data's cell polygons; the reader resolves each
    record's time), `"fesomc"` (sigma coordinates), `"healpix"` (HEALPix products,
-   the mesh built from the data store; 2-D and 3-D — `healpix.md`), or `"nemo"`
-   (NEMO: exact C-grid, or a 2-D T-point path — `nemo.md`). The reader is a small set of
+   the mesh built from the data store; 2-D and 3-D — `healpix.md`), `"nemo"`
+   (NEMO: exact C-grid, or a 2-D T-point path — `nemo.md`), or `"mitgcm"`
+   (MITgcm: single-face exact C-grid, 2-D and 3-D fixed z-levels — `mitgcm.md`). The reader is a small set of
    static functions that know how to turn that model's files into the generic
    structures the rest of the code consumes, so no domain-specific knowledge
    leaks past this boundary.
@@ -160,7 +161,7 @@ held in memory, so long runs on large meshes stay bounded in memory.
 ```mermaid
 flowchart TD
     cfg[config.yaml] -->|load_config| AC[AppConfig]
-    AC -->|get_reader(mesh.type)| R[Reader: fesom2 / fesom14 / fesomc / healpix / nemo]
+    AC -->|get_reader(mesh.type)| R[Reader: fesom2 / fesom14 / fesomc / healpix / nemo / mitgcm]
     R -->|load_mesh| M[Mesh + build_search]
     R -->|open_dataset| DS[xarray Dataset]
     AC -->|build_release_state| PS[ParticleState]
@@ -250,7 +251,13 @@ rows are evaluated from top to bottom and the first matching row decides.
 | Row | Backend | Mesh | Vertical | Integrator | Diffusion | Module | Allowed | Reason |
 |---|---|---|---|---|---|---|---|---|
 | rk45 | numba | any | any | rk45 | any | any | no | the adaptive RK45 step has no module hooks |
-| nemo_cgrid_3d | numba | nemo_cgrid | z_level | any | any | any | no | the NEMO C-grid 3-D step is its own kernel, without module hooks |
+| side_3d_buoyancy | numba | side | z_level | any | any | buoyancy | yes | the bed, the layer and the fields of the containing cell |
+| side_3d_buoyancy_v3 | numba | side | z_level | any | any | buoyancy/v3 | yes | the bed, the layer and the fields of the containing cell |
+| side_3d_dvm | numba | side | z_level | any | any | dvm | yes | the bed, the layer and the fields of the containing cell |
+| side_3d_biofouling | numba | side | z_level | any | any | biofouling | yes | the bed, the layer and the fields of the containing cell |
+| side_3d_regulated_sinking | numba | side | z_level | any | any | regulated_sinking | yes | the bed, the layer and the fields of the containing cell |
+| side_3d_bgc_traits | numba | side | z_level | any | any | bgc_traits | yes | the bed, the layer and the fields of the containing cell |
+| side_3d | numba | side | z_level | any | any | any | no | with velocities on the cell sides a 3-D run takes buoyancy, dvm, biofouling, regulated_sinking and bgc_traits; windage and stokes run in 2-D |
 | buoyancy_2d | any | any | 2d | any | any | buoyancy | no | buoyancy needs a 3-D run (mode.Fdrift3D: true) |
 | buoyancy_sigma | numba | fesomc | sigma | any | any | buoyancy | yes | the vertical column step on the end-of-step sigma column |
 | dvm_2d | any | any | 2d | any | any | dvm | no | diel migration needs a 3-D run (mode.Fdrift3D: true) |
@@ -334,13 +341,13 @@ distinction matters for everything downstream.
 - *Discrete mode* (the default) advances exactly one file snapshot per tracking
   step: step `i` reads the velocity at file index `start + i·direction`, while
   the particles move by the configured `dt`; a `dt` unlike the record spacing is
-  therefore refused at startup (`tracking._check_discrete_dt`). The payload is a
+  therefore refused at startup (`readers._check_discrete_dt`). The payload is a
   plain `VelocityField` read straight from the reader.
 
 - *Temporal-interpolation mode* (`temporal_interp: true`) lets the tracking
   `dt` be smaller than the file spacing; with RK2/RK4/RK45 every record the run
   reaches must lie on the step grid (`readers._check_step_grid`, shared with
-  `kelp info` for pure-ice runs via `readers.refuse_step_grid_starts` and
+  `kelp info` via `readers.refuse_step_grid_starts` and
   re-imported by `tracking`; refused at startup otherwise). The simulation tracks its own clock in seconds, set to
   each record a step ends on; each step resolves which two adjacent snapshots bracket the current
   time (`_resolve_time_bracket`) and builds a blended payload from them
@@ -412,7 +419,7 @@ to their pre-step position and marked OUTSIDE.
   restores every kicked array where `kh_scale == 0` right after the horizontal
   kick and before any `A_z` kick. When every velocity term is zero and
   `alpha == 0`, the generic driver reproduces the reference step bit for bit.
-  Unsupported families (`pchip_*`, `*_dl` depth-linear, `nemo_cgrid`,
+  Unsupported families (`pchip_*`, `*_dl` depth-linear, `side_3d`,
   `euler_combined_em`, and `rk45`) are refused before any output.
 - In a pure sea-ice run
   (`ResolvedModules.primary_mask` set by `modules.sea_ice`), `euler_step` /

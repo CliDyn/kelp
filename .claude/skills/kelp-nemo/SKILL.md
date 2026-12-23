@@ -13,7 +13,7 @@ adaptation workflow. The run itself follows **kelp-run**; the YAML mechanics
 
 Use `mesh.nemo_grid: cgrid` (exact C-grid, 2-D and 3-D) for any real NEMO
 output. The default `tpoint` path is 2-D, E/N-aligned grids only.
-`numerics.uv_interp` follows from `nemo_cgrid`: do not set another interpolator.
+`numerics.uv_interp` is set to `side` automatically: do not set another interpolator.
 
 ## Input checklist
 
@@ -35,7 +35,8 @@ output. The default `tpoint` path is 2-D, E/N-aligned grids only.
    time (each file may carry its own epoch; the joined axis must be strictly
    increasing).
 4. **Halo / fold / crop**: nothing to set. The layout is detected from the
-   coordinates and printed at load and by `kelp info` (`nemo_cgrid_layout`): read that line.
+   coordinates, printed at load and by `kelp info` (`mesh layout:`), and written
+   as the output attribute `mesh_layout`: read that line.
    A crop (the file's `Iperio/NFold/NFtype` attributes claim more than the raster
    has) gets OPEN edges: a particle that reaches one is absorbed and ends
    `OUT_OF_BOUNDS` or `INTERPOLATION_FAILED`; count both as exits.
@@ -69,13 +70,31 @@ output. The default `tpoint` path is 2-D, E/N-aligned grids only.
 | `tmask`, `bottom_level`, `top_level` | wet mask | mesh file (`mesh_mask` / `domain_cfg`) |
 | `time_counter` | time axis | automatic; record times via `data.time_averaging` or `time_stamp`/`time_window`/`time_offset` |
 
-Density from temperature and salinity (`statistics.derived`, sigma2): set `data.ts_convention` from the run's
+Density from temperature and salinity (`statistics.derived`, `sigma2`) and seawater physics modules
+(`modules.buoyancy` settling laws, `modules.biofouling`): set `data.ts_convention` from the run's
 namelist (`nameos`), not from the variable names: `teos10` for `ln_teos10` (Conservative Temperature and Absolute
 Salinity, e.g. `thetao_con`, `so_abs`), the default `eos80` for `ln_eos80` (potential temperature, practical salinity).
 
 `sample_vars` and `statistics.variables` accept T-point fields only (U/V/W/F-point
 variables refuse) and return the T-cell value, NaN on land (3-D: also at or below the
 column's floor, where the velocity is zero).
+
+## Physics modules
+
+In 3-D (`mesh.nemo_grid: cgrid`, `mode.Fdrift3D: true`), `buoyancy` (constant speeds and settling laws), `dvm`,
+`biofouling`, `regulated_sinking`, and `bgc_traits` run on the containing cell's floor (held 1 mm above the
+floor; a particle clamped `ALIVE` moves with the bottom current on a flat floor but stops at the next step up, so
+read no transport of bed particles up a slope or over a shelf break from such a run), cell layer thickness, and cell
+scalars (linear in time; lowest wet layer holds at the bed; land is never valid; one thin partial bottom cell
+sets `dz_min` for `dvm` sub-steps and layer guards). In 2-D (`mode.Fdrift2D: true`), `windage`, `stokes`
+(with `cf_latlon` auxiliary streams and optional `uniform` horizontal diffusion), and `bgc_traits` run. With any
+physics module, a particle whose step (drift plus any diffusion kick) ends in a land cell
+becomes `OUTSIDE` / `OUT_OF_BOUNDS` at its step-start position and a particle released on land ends at once,
+with both counts printed at the end of the run (coast or open edge
+of a crop: the last position tells, `docs/nemo.md` §5b); choose `numerics.dt` so one step moves a particle by less than
+one cell width, because a step that jumps over a narrow strip of land and ends in water is not detected. Still
+refused on NEMO C-grid: `windage` and `stokes` in 3-D, `oil`, `iceberg`, `sea_ice`, and using the NEMO C-grid itself as a
+`data.aux_streams` reader (stream readers are `cf_latlon`, `fesom2`, `healpix`).
 
 ## Pitfalls
 
@@ -93,11 +112,16 @@ column's floor, where the velocity is zero).
   differs from its canonical point refuses the mesh or the record; it means a
   wrong grid file for the output, not a kelp problem.
 - **A `sample_vars` typo** is caught at the startup probe, not silently dropped.
-- **Refused combinations**: rk45, `temporal_reconstruction: pchip`, em/m1,
-  any diffusion in 3-D, beaching, `elem_search: walk` in 3-D,
-  `Fdrift3D` with `tpoint`. Euler / RK2 / RK4 only.
-- **Particles on land are not handled**: filter post hoc (the final or any
-  position in a dry column / below the floor; velocity stays zero).
+- **Refused combinations**: `rk45`, `temporal_reconstruction: pchip`, `em`/`m1`,
+  any diffusion in 3-D and vertical mixing `A_z`, beaching, `elem_search: walk`
+  in 3-D, `mode.uv_vertical: linear`, `mode.max_levels` below the mesh's full
+  interface count in 3-D, `Fdrift3D` with `tpoint`, `windage` and `stokes` in
+  3-D, `oil`, `iceberg`, `sea_ice`, and a `data.aux_streams` entry whose reader is the
+  NEMO C-grid. Euler / RK2 / RK4 only.
+- **Particles on land without physics modules**: a
+  seed on land or a diffusion kick onto the first dry cell stays `ALIVE`
+  without a current (only the kicks move it); filter post hoc. With them
+  a particle in a dry cell ends as `OUTSIDE`.
 - **Discrete mode** (`temporal_interp: false`): `dt` must equal the record step.
   Use `temporal_interp: true` to sub-step.
 - A run cost: ORCA05 global 3-D, ~9000 particles: ~14 ms per RK4 step on 4

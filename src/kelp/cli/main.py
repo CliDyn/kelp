@@ -214,23 +214,19 @@ def _release_lines(config, ds) -> list:
 
 
 def _read_seeds(config):
-    """``(lon, lat, z, release_sec)`` of the seed file, or ``None`` when there is none.
+    """``(lon, lat, z, release_sec)`` of the seed file, or ``None`` when the
+    configuration names none.
 
     Raises
     ------
-    ValueError
-        The run's refusal of a file that is not a table of numbers.
+    OSError, ValueError
+        The run's refusal of a file that is not there or is not a table of numbers.
     """
-    import os
-
     path = config.data.inicloud
-    if not path or not os.path.isfile(path):
+    if not path:
         return None
     from ..core.release import read_seeds_with_release
-    try:
-        return read_seeds_with_release(path)
-    except OSError:
-        return None
+    return read_seeds_with_release(path)
 
 
 def _goes_on(config, resume: bool) -> bool:
@@ -509,7 +505,7 @@ def _module_lines(config, reader, mesh, ds, primary_units=None, seeds=None):
                             print(f"warning: {text}", file=sys.stderr)
         return ice_decisions[start]
 
-    scalar_depths = primary_depths(resolved, ds, config.mesh.type)
+    scalar_depths = primary_depths(resolved, ds, config.mesh.type, mesh.sides is not None)
 
     def context(idx0, t_first, t_last, start=None):
         def first_record():
@@ -598,47 +594,55 @@ def _ice_lines(config, resolved, decisions, dt):
         yield from block[1:]
 
 
-def _check_realization_starts(config, ds) -> None:
-    """The run's refusals of the realizations' starts, on the start
-    :func:`kelp.readers.run_clock_start` resolves, with the functions the run
-    calls: under ``on_exhausted: stop`` a realization that starts outside the
-    records (:func:`kelp.readers.refuse_realization_starts`), and a
-    time-interpolated RK step grid that misses the records at any
-    realization's start (:func:`kelp.readers.refuse_step_grid_starts`; with
-    auxiliary streams before the stream block reports a coverage).  Nothing
-    is checked when the step or the step count is unknown or the start does
-    not resolve (the run reports those).
+def _masked_primary(config) -> bool:
+    """Whether the run's modules mask its primary velocity (pure sea ice);
+    False without modules or when they do not resolve (the ``Modules:``
+    block reports that)."""
+    if not config.modules:
+        return False
+    from ..engine.registry import resolve_config
+    try:
+        resolved = resolve_config(config)
+    except Exception:
+        return False
+    return resolved is not None and resolved.primary_mask is not None
+
+
+def _run_clock_lines(config, ds) -> list:
+    """The ``Run:`` line of the run (:func:`kelp.readers.run_lines`), after the run's own
+    refusals of its clock, with the functions the run calls: a ``time.start_date`` off the
+    axis, a step unlike the records of a discrete run, a realization that starts outside the
+    records, a time-interpolated RK step grid that misses them.  Empty when the step or the
+    step count is unknown.
 
     Raises
     ------
     ValueError
         The run's message.
     """
-    on_exhausted = config.time.on_exhausted
-    from ..readers import (exact_cycle, refuse_realization_starts, refuse_step_grid_starts,
-                           run_clock_start)
+    from ..readers import (_check_discrete_dt, _refuse_discrete_exact_cycle, exact_cycle,
+                           refuse_realization_starts, refuse_step_grid_starts, run_clock_start,
+                           run_lines)
     from ..statistics.config import _info_steps
 
     n_steps, dt = _info_steps(config, ds)
     if n_steps is None or not dt:
-        return
-    try:
-        times, start_idx, sim_time_start, n_clock = run_clock_start(config, ds,
-                                                                    dt=abs(float(dt)))
-    except ValueError:
-        return
+        return []
+    dt = abs(float(dt))
+    times, start_idx, sim_time_start, n_clock = run_clock_start(config, ds, dt=dt)
     n_time = int(ds.sizes["time"]) if "time" in ds.dims else 0
+    on_exhausted = config.time.on_exhausted
     temporal_interp = bool(config.numerics.temporal_interp)
-    if on_exhausted == "stop":
-        refuse_realization_starts(
-            config, start_idx=start_idx, sim_time_start=sim_time_start, file_times=times,
-            n_time_total=n_time, on_exhausted="stop", temporal_interp=temporal_interp,
-            dt=abs(float(dt)), cyc=None)
     cyc = exact_cycle(ds, times, n_time) if on_exhausted == "cycle" else None
-    refuse_step_grid_starts(
-        config, start_idx=start_idx, sim_time_start=sim_time_start, file_times=times,
-        n_time_total=n_time, on_exhausted=on_exhausted, temporal_interp=temporal_interp,
-        dt=abs(float(dt)), cyc=cyc, n_steps=n_clock)
+    if not temporal_interp:
+        _refuse_discrete_exact_cycle(cyc)
+    if not _masked_primary(config):     # a pure-ice run checks its records in its preflight
+        _check_discrete_dt(dt, temporal_interp, config.numerics.file_dt, times, n_records=n_time)
+    clock = dict(start_idx=start_idx, sim_time_start=sim_time_start, file_times=times,
+                 n_time_total=n_time, temporal_interp=temporal_interp, dt=dt, cyc=cyc)
+    refuse_realization_starts(config, on_exhausted=on_exhausted, **clock)
+    refuse_step_grid_starts(config, on_exhausted=on_exhausted, n_steps=n_clock, **clock)
+    return run_lines(config, ds, n_steps=n_clock, **clock)
 
 
 def _seed_release_column(config) -> bool:
@@ -811,7 +815,7 @@ def _cmd_info(args: argparse.Namespace) -> int:
     from ..core.config import load_config
     # the helpers a run uses too, from the registry: info never imports the
     # tracking loop and its integrators
-    from ..readers import (get_reader, _describe_record_times,
+    from ..readers import (averaging_warnings, get_reader, _describe_record_times,
                            _open_run_dataset, _prepare_dataset,
                            _scalar_names, _time_option_kwargs,
                            refuse_stream_only)
@@ -828,6 +832,8 @@ def _cmd_info(args: argparse.Namespace) -> int:
         # line, exit 1, as the later refusals of info
         print(f"error: {exc}", file=sys.stderr)
         return 1
+    if args.temporal_interp:
+        config.numerics.temporal_interp = True
     try:
         reader = get_reader(config.mesh.type)
     except KeyError as exc:
@@ -846,21 +852,6 @@ def _cmd_info(args: argparse.Namespace) -> int:
     except (TypeError, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
-    # spatially varying Kh in a 3-D run: refused as the run refuses it
-    from ..core.config import diffusion_3d_refusal
-    refusal = diffusion_3d_refusal(config.numerics.diffusion,
-                                   config.numerics.integrator, config.mode)
-    if refusal is not None:
-        print(f"error: {refusal}", file=sys.stderr)
-        return 1
-    # the scheme, integrator and composition of the diffusion: the run's own rules
-    from ..core.config import resolve_composition
-    try:
-        resolve_composition(config.numerics.diffusion, config.numerics.integrator)
-    except NotImplementedError as exc:
-        print(f"error: {exc}", file=sys.stderr)
-        return 1
-
     # auxiliary streams with no module to read them (load_config refuses them
     # for a YAML file; one function with the run)
     from ..core.config import refuse_unread_streams
@@ -895,8 +886,9 @@ def _cmd_info(args: argparse.Namespace) -> int:
     # its checkpoint placed its seeds at its first start
     try:
         seeds = _read_seeds(config)
-    except ValueError as exc:
-        print(f"error: {exc}", file=sys.stderr)
+    except (OSError, ValueError) as exc:
+        head = "data.inicloud: " if isinstance(exc, OSError) else ""
+        print(f"error: {head}{exc}", file=sys.stderr)
         return 1
     goes_on = seeds is not None and _goes_on(config, args.resume)
     if seeds is not None and config.mode.Fdrift3D and not goes_on:
@@ -930,8 +922,23 @@ def _cmd_info(args: argparse.Namespace) -> int:
     print(f"    elements: {mesh.n_elements}")
     print(f"    sigma:    {mesh.sigma.shape[0]} interfaces"
           f" ({mesh.vertical_coord})")
-    if getattr(mesh, "_nemo_cgrid_layout", None) is not None:
-        print(f"    NEMO C-grid layout: {mesh._nemo_cgrid_layout.label()}")
+    layout = reader.mesh_layout(mesh) if hasattr(reader, "mesh_layout") else None
+    if layout is not None:
+        print(f"    mesh layout: {layout}")
+    from ..core.config import diffusion_3d_refusal, resolve_composition
+    from ..side_checks import check_layout, refuse_run
+    try:
+        refuse_run(config, reader, mesh)
+        # the diffusion: spatially varying Kh in 3-D, then the scheme, integrator
+        # and composition, by the run's own rules
+        diffusion = config.numerics.diffusion
+        refusal = diffusion_3d_refusal(diffusion, config.numerics.integrator, config.mode)
+        if refusal is not None:
+            raise ValueError(refusal)
+        resolve_composition(diffusion, config.numerics.integrator)
+    except (NotImplementedError, ValueError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
     # the grid-hash cell the run would use (explicit pin, or the rule under
     # the exact-nearest flag), with its window statistics
     try:
@@ -968,6 +975,13 @@ def _cmd_info(args: argparse.Namespace) -> int:
             print(f"error: the dataset {config.data.ncinput!r} does not "
                   f"fit the mesh: {exc}", file=sys.stderr)
             return 1
+        if mesh.sides is not None or config.numerics.uv_interp == "side":
+            probe = getattr(reader, "probe_uv_layout", None)
+            try:
+                check_layout(config, mesh, probe and probe(ds, config.mode, mesh))
+            except ValueError as exc:
+                print(f"error: {exc}", file=sys.stderr)
+                return 1
         if config.mesh.type == "healpix":
             # the store of every variable the run reads, when v, w or the
             # scalars come from separate stores; the wet mask from u alone
@@ -987,6 +1001,12 @@ def _cmd_info(args: argparse.Namespace) -> int:
             record_times = _describe_record_times(ds, config.data)
             if record_times is not None:
                 print(f"    record times {record_times}")
+        try:
+            for text, _category in averaging_warnings(config, ds):
+                print(f"warning: {text}", file=sys.stderr)
+        except ValueError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 1
         # the seeds against the mesh, as the run counts them
         if seeds is not None:
             _print_seeds(config, mesh, seeds, goes_on)
@@ -1000,11 +1020,11 @@ def _cmd_info(args: argparse.Namespace) -> int:
             return 1
         for line in lines:
             print(line)
-        # every realization's start on the records under on_exhausted: stop,
-        # and the records on an RK run's step grid,
-        # refused as the run refuses it (one function with the run)
+        # the start, the step and the records of the run, refused as the run
+        # refuses them, and what the run can reach
         try:
-            _check_realization_starts(config, ds)
+            for line in _run_clock_lines(config, ds):
+                print(line)
         except ValueError as exc:
             print(f"error: {exc}", file=sys.stderr)
             return 1
@@ -1137,6 +1157,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         "info", help="show mesh stats and time range for a config",
     )
     p_info.add_argument("config", help="path to YAML config file")
+    p_info.add_argument(
+        "--temporal-interp", action="store_true",
+        help="describe the run that 'kelp run --temporal-interp' makes",
+    )
     p_info.add_argument(
         "--resume", action="store_true",
         help="print the resume state (checkpoint, steps done and left) even "

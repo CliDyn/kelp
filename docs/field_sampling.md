@@ -128,6 +128,10 @@ counted by the module.
 - *HEALPix and FESOM 1.4* need no rule: their readers continue every 3-D scalar
   downward from the column's last value. On *FESOM-C sigma meshes* the layers end
   at the bed of each column; nothing lies below.
+- *Side-velocity C-grid meshes* (`mesh.sides`, such as NEMO with `mesh.nemo_grid:
+  cgrid` or MITgcm with `mesh.type: mitgcm`, `nemo.md` §5b): the sample is the value of the containing wet cell and
+  layer (`sample_side_cells(..., hold_bed=True)`), with the lowest wet layer
+  holding at and below the cell's floor and dry cells returning no valid value.
 
 So on a FESOM2 mesh a variable listed in `mode.sample_vars` can be missing in the
 output near the bed while the module beside it had a value.
@@ -223,7 +227,8 @@ change a sample (pinned in `tests/test_uv_vertical_matrix.py`).
 The raw fields come from each reader's `read_scalar_fields` method
 (`src/kelp/readers/fesom2.py`, `src/kelp/readers/fesomc.py`,
 `src/kelp/readers/fesom14/reader.py`, `src/kelp/readers/healpix.py`,
-`src/kelp/readers/nemo/reader.py` (C-grid: the T-cell value, `nemo.md` §5); the HEALPix pixel geometry refuses sampling in v1;
+`src/kelp/readers/nemo/reader.py` (C-grid: the T-cell value, `nemo.md` §5),
+`src/kelp/readers/mitgcm/reader.py` (cell-centre value, `mitgcm.md` §5); the HEALPix pixel geometry refuses sampling in v1;
 the FESOM 1.4 reader returns 3-D scalars `(K, N)` on the levels, filled below
 each bed with the column's last value). It reads
 the named node-based variables for one timestep and trims the vertical
