@@ -19,12 +19,11 @@ the growth rate, the primary production per algae of the host model
 is the sum of Brownian motion, differential settling and shear (Kooi
 Eq. 14).  A particle held at the top of the column that would rise does not
 move relative to the water, so it meets no algae by settling.  A particle that
-lies on the bed (at the bed at the start of the step and not lighter than the
-water; ``bed_outcome: clamp_alive``) collects nothing and grows nothing: there
-``C = 0`` and ``lam`` is the loss alone, until the particle is lighter than the
-water and rises.  The step is cut into ``n_ode`` equal sub-steps; in each one
-the linear part is integrated exactly and ``C`` is taken at the sub-step's
-start:
+starts the step on the bed (``bed_outcome: clamp_alive``) collects nothing and
+grows nothing in the whole step: there ``C = 0`` and ``lam`` is the loss alone.
+Lighter than the water at the end of it, the particle rises in the same step.
+The step is cut into ``n_ode`` equal sub-steps; in each one the linear part is
+integrated exactly and ``C`` is taken at the sub-step's start:
 
     A <- A e^(lam h) + C h phi1(lam h),    phi1(x) = (e^x - 1) / x
 
@@ -222,16 +221,13 @@ def _water(temp, temp_ok, salt, salt_ok, z, temp_offset, teos10):
     return ts_ok, t_c, rho_w, nu
 
 
-def _grow(a, held, on_bed, r_tot, w, r_a, theta, mu, t_c, gamma, eps, a_amb, lam, loss, h):
+def _grow(a, held, r_tot, w, r_a, theta, mu, t_c, gamma, eps, a_amb, lam, h):
     """``a`` after one sub-step of ``h`` seconds, for a particle with the radius ``r_tot`` and
     the velocity ``w`` at its start.  ``held`` = 1 at the top of the column: a particle that
-    would rise there has no settling encounter.  ``on_bed`` = 1 at or below the bed: a particle
-    that is not lighter than the water lies there, collects nothing and grows nothing, and only
-    the ``loss`` is left of the rate ``lam`` = growth - ``loss``."""
-    rest = (on_bed > 0.0) & (w >= 0.0)
+    would rise there has no settling encounter."""
     u_set = ops.select((held > 0.0) & (w < 0.0), 0.0, ops.abs(w))
     coll = eps * encounter_kernel(r_tot, r_a, t_c, mu, u_set, gamma) * a_amb / theta
-    return biofilm_substep(a, h, ops.select(rest, -loss, lam), ops.select(rest, 0.0, coll))
+    return biofilm_substep(a, h, lam, coll)
 
 
 def _finish(ts_ok, bgc_ok, a, r_tot, rho_tot, w, bf_a, bf_r_tot, bf_rho_tot, bf_invalid_ts_steps,
@@ -254,13 +250,13 @@ def _finish(ts_ok, bgc_ok, a, r_tot, rho_tot, w, bf_a, bf_r_tot, bf_rho_tot, bf_
 
 def _body_dietrich1982(i, carry):
     """One sub-step: the carry with the new ``a``."""
-    (a, held, on_bed, r_pl, rho_pl, rho_bf, v_a, r_a, theta, rho_w, nu, mu, t_c, gamma, eps,
-     a_amb, lam, loss, h, csf, powers) = carry
+    (a, held, r_pl, rho_pl, rho_bf, v_a, r_a, theta, rho_w, nu, mu, t_c, gamma, eps,
+     a_amb, lam, h, csf, powers) = carry
     r_tot, rho_tot = biofilm_geometry(a, r_pl, rho_pl, rho_bf, v_a)
     w = settle_dietrich1982(r_tot, rho_tot, rho_w, nu, csf, powers)
-    a = _grow(a, held, on_bed, r_tot, w, r_a, theta, mu, t_c, gamma, eps, a_amb, lam, loss, h)
-    return (a, held, on_bed, r_pl, rho_pl, rho_bf, v_a, r_a, theta, rho_w, nu, mu, t_c, gamma, eps,
-            a_amb, lam, loss, h, csf, powers)
+    a = _grow(a, held, r_tot, w, r_a, theta, mu, t_c, gamma, eps, a_amb, lam, h)
+    return (a, held, r_pl, rho_pl, rho_bf, v_a, r_a, theta, rho_w, nu, mu, t_c, gamma, eps, a_amb,
+            lam, h, csf, powers)
 
 
 def _step_dietrich1982(n_ode, dt, z, layer_dz, on_bed, bf_a, bf_r_tot, bf_rho_tot,
@@ -271,12 +267,13 @@ def _step_dietrich1982(n_ode, dt, z, layer_dz, on_bed, bf_a, bf_r_tot, bf_rho_to
     """The step of a particle in the ambient cells ``a_amb`` (m-3) with the growth ``mu_a``."""
     ts_ok, t_c, rho_w, nu = _water(temp, temp_ok, salt, salt_ok, z, temp_offset, teos10)
     mu = nu * rho_w
-    loss = loss_rate(t_c, m_a, r20, q10)
-    lam = mu_a - loss
+    # on the bed no algae are met and none grow, whatever the velocity: C = 0, lam = -loss
+    a_amb = ops.select(on_bed > 0.0, 0.0, a_amb)
+    lam = ops.select(on_bed > 0.0, 0.0, mu_a) - loss_rate(t_c, m_a, r20, q10)
     held = ops.select(z <= z_top, 1.0, 0.0)
     h = dt / n_ode
-    carry = (bf_a, held, on_bed, r_pl, rho_pl, rho_bf, v_a, r_a, theta, rho_w, nu, mu, t_c, gamma,
-             eps, a_amb, lam, loss, h, csf, powers)
+    carry = (bf_a, held, r_pl, rho_pl, rho_bf, v_a, r_a, theta, rho_w, nu, mu, t_c, gamma, eps,
+             a_amb, lam, h, csf, powers)
     a = ops.fori_loop(0, n_ode, _body_dietrich1982, carry)[0]
     r_tot, rho_tot = biofilm_geometry(a, r_pl, rho_pl, rho_bf, v_a)
     w = settle_dietrich1982(r_tot, rho_tot, rho_w, nu, csf, powers)
@@ -346,13 +343,13 @@ def bf_dietrich1982_npp_denom(n_ode, dt, z, layer_dz, on_bed, bf_a, bf_r_tot, bf
 
 def _body_stokes(i, carry):
     """One sub-step: the carry with the new ``a``."""
-    (a, held, on_bed, r_pl, rho_pl, rho_bf, v_a, r_a, theta, rho_w, nu, mu, t_c, gamma, eps,
-     a_amb, lam, loss, h) = carry
+    (a, held, r_pl, rho_pl, rho_bf, v_a, r_a, theta, rho_w, nu, mu, t_c, gamma, eps,
+     a_amb, lam, h) = carry
     r_tot, rho_tot = biofilm_geometry(a, r_pl, rho_pl, rho_bf, v_a)
     w = settle_stokes(r_tot, rho_tot, rho_w, nu)
-    a = _grow(a, held, on_bed, r_tot, w, r_a, theta, mu, t_c, gamma, eps, a_amb, lam, loss, h)
-    return (a, held, on_bed, r_pl, rho_pl, rho_bf, v_a, r_a, theta, rho_w, nu, mu, t_c, gamma, eps,
-            a_amb, lam, loss, h)
+    a = _grow(a, held, r_tot, w, r_a, theta, mu, t_c, gamma, eps, a_amb, lam, h)
+    return (a, held, r_pl, rho_pl, rho_bf, v_a, r_a, theta, rho_w, nu, mu, t_c, gamma, eps, a_amb,
+            lam, h)
 
 
 def _step_stokes(n_ode, dt, z, layer_dz, on_bed, bf_a, bf_r_tot, bf_rho_tot, bf_invalid_ts_steps,
@@ -362,12 +359,13 @@ def _step_stokes(n_ode, dt, z, layer_dz, on_bed, bf_a, bf_r_tot, bf_rho_tot, bf_
     """The step of a particle in the ambient cells ``a_amb`` (m-3) with the growth ``mu_a``."""
     ts_ok, t_c, rho_w, nu = _water(temp, temp_ok, salt, salt_ok, z, temp_offset, teos10)
     mu = nu * rho_w
-    loss = loss_rate(t_c, m_a, r20, q10)
-    lam = mu_a - loss
+    # on the bed no algae are met and none grow, whatever the velocity: C = 0, lam = -loss
+    a_amb = ops.select(on_bed > 0.0, 0.0, a_amb)
+    lam = ops.select(on_bed > 0.0, 0.0, mu_a) - loss_rate(t_c, m_a, r20, q10)
     held = ops.select(z <= z_top, 1.0, 0.0)
     h = dt / n_ode
-    carry = (bf_a, held, on_bed, r_pl, rho_pl, rho_bf, v_a, r_a, theta, rho_w, nu, mu, t_c, gamma,
-             eps, a_amb, lam, loss, h)
+    carry = (bf_a, held, r_pl, rho_pl, rho_bf, v_a, r_a, theta, rho_w, nu, mu, t_c, gamma, eps,
+             a_amb, lam, h)
     a = ops.fori_loop(0, n_ode, _body_stokes, carry)[0]
     r_tot, rho_tot = biofilm_geometry(a, r_pl, rho_pl, rho_bf, v_a)
     w = settle_stokes(r_tot, rho_tot, rho_w, nu)
@@ -436,13 +434,13 @@ def bf_stokes_npp_denom(n_ode, dt, z, layer_dz, on_bed, bf_a, bf_r_tot, bf_rho_t
 
 def _body_cheng2009(i, carry):
     """One sub-step: the carry with the new ``a``."""
-    (a, held, on_bed, r_pl, rho_pl, rho_bf, v_a, r_a, theta, rho_w, nu, mu, t_c, gamma, eps,
-     a_amb, lam, loss, h) = carry
+    (a, held, r_pl, rho_pl, rho_bf, v_a, r_a, theta, rho_w, nu, mu, t_c, gamma, eps,
+     a_amb, lam, h) = carry
     r_tot, rho_tot = biofilm_geometry(a, r_pl, rho_pl, rho_bf, v_a)
     w = settle_cheng2009(r_tot, rho_tot, rho_w, nu)
-    a = _grow(a, held, on_bed, r_tot, w, r_a, theta, mu, t_c, gamma, eps, a_amb, lam, loss, h)
-    return (a, held, on_bed, r_pl, rho_pl, rho_bf, v_a, r_a, theta, rho_w, nu, mu, t_c, gamma, eps,
-            a_amb, lam, loss, h)
+    a = _grow(a, held, r_tot, w, r_a, theta, mu, t_c, gamma, eps, a_amb, lam, h)
+    return (a, held, r_pl, rho_pl, rho_bf, v_a, r_a, theta, rho_w, nu, mu, t_c, gamma, eps, a_amb,
+            lam, h)
 
 
 def _step_cheng2009(n_ode, dt, z, layer_dz, on_bed, bf_a, bf_r_tot, bf_rho_tot, bf_invalid_ts_steps,
@@ -452,12 +450,13 @@ def _step_cheng2009(n_ode, dt, z, layer_dz, on_bed, bf_a, bf_r_tot, bf_rho_tot, 
     """The step of a particle in the ambient cells ``a_amb`` (m-3) with the growth ``mu_a``."""
     ts_ok, t_c, rho_w, nu = _water(temp, temp_ok, salt, salt_ok, z, temp_offset, teos10)
     mu = nu * rho_w
-    loss = loss_rate(t_c, m_a, r20, q10)
-    lam = mu_a - loss
+    # on the bed no algae are met and none grow, whatever the velocity: C = 0, lam = -loss
+    a_amb = ops.select(on_bed > 0.0, 0.0, a_amb)
+    lam = ops.select(on_bed > 0.0, 0.0, mu_a) - loss_rate(t_c, m_a, r20, q10)
     held = ops.select(z <= z_top, 1.0, 0.0)
     h = dt / n_ode
-    carry = (bf_a, held, on_bed, r_pl, rho_pl, rho_bf, v_a, r_a, theta, rho_w, nu, mu, t_c, gamma,
-             eps, a_amb, lam, loss, h)
+    carry = (bf_a, held, r_pl, rho_pl, rho_bf, v_a, r_a, theta, rho_w, nu, mu, t_c, gamma, eps,
+             a_amb, lam, h)
     a = ops.fori_loop(0, n_ode, _body_cheng2009, carry)[0]
     r_tot, rho_tot = biofilm_geometry(a, r_pl, rho_pl, rho_bf, v_a)
     w = settle_cheng2009(r_tot, rho_tot, rho_w, nu)

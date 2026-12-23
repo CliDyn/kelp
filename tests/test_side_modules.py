@@ -582,7 +582,7 @@ def test_a_fouled_sphere_on_the_floor_of_its_cell(tmp_path, monkeypatch):
     """Plastic spheres made heavy by their biofilm, in lit water with algae, are carried over a
     floor of partial bottom cells 4 to 40 m thick.  A sphere held 1 mm above the floor of its cell
     at the end of a step is on the bed at the start of the next one, also after it has moved into
-    another cell; one above a deeper floor is not.  On the bed the biofilm of a heavy sphere is
+    another cell; one above a deeper floor is not.  In a step that starts on the bed the biofilm is
     only lost, by grazing and respiration at 10 degC; off the bed it grows; a sphere that has
     become light leaves the bed.  (The row ``side_3d``, which refuses the probe, is set aside.)
 
@@ -615,11 +615,7 @@ def test_a_fouled_sphere_on_the_floor_of_its_cell(tmp_path, monkeypatch):
     assert (held & came).sum() > 20 and (~held & came).sum() > 20
     a, w = out["bf_a"], out["bf_w"]
     survival = np.exp(-(0.39 + 0.1 * 2.0 ** ((10.0 - 20.0) / 10.0)) / DAY * HOUR)
-    ratio = a[:, 1:] / a[:, :-1]
-    # the sphere at the end of a step against the water at the depth where the next one starts
-    water, _ = np.vectorize(seawater.state)(10.0, 35.0, z[:, 1:-1], 0.0)
-    heavy = out["bf_rho_tot"][:, :-1] >= water
-    rest = held[:, 1:] & heavy
+    ratio, rest = a[:, 1:] / a[:, :-1], held[:, 1:]
     assert rest.sum() > 200 and (~rest).sum() > 50
     np.testing.assert_allclose(ratio[rest], survival, rtol=1e-12)
     assert (ratio[~rest] > 1.0).all()

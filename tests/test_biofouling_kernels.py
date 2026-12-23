@@ -388,48 +388,27 @@ def test_held_rule_rows():
 @pytest.mark.parametrize("growth", GROWTHS)
 @pytest.mark.parametrize("law", LAWS)
 def test_on_the_bed(law, growth):
-    """On the bed a sphere that is not lighter than the water only loses biofilm, as if there were
-    no algae at all: ``a e^(-loss dt)`` for any number of sub-steps, also when it is exactly as
-    dense as the water.  A lighter sphere has the bits of the same sphere off the bed.  A sphere
-    that turns light within the step collects and grows again from the next sub-step on.
+    """A sphere that starts the step on the bed only loses biofilm in the whole step, as if there
+    were no algae at all: ``a e^(-loss dt)`` for any number of sub-steps, for a heavy sphere, for
+    a light one and for one that turns light within the step.
 
     Mutants: the collisions kept on the bed -> red; the growth kept -> red (with production);
-    ``w > 0`` for ``w >= 0`` -> red (the neutral sphere); the rule read once at the start of the
-    step -> red (the last part); the rule for a light sphere too -> red."""
+    the rule only while ``w >= 0`` -> red (the light and the turning sphere)."""
     loss = (0.39 + 0.1) / DAY                                   # at 20 degC
     water = dict(z=50.0, z_top=0.0)
+    phi = (seawater.state(20.0, 35.0, 50.0, 0.0)[0] - 920.0)
+    phi /= P["rho_bf"] - 920.0 - phi
+    turning = 1.001 * phi * 1e-4 / (3.0 * P["v_a"])             # just heavier than the water
+    a = np.array([1e6, 1e9, turning, 1e12, 1e13])
     for n_ode, dt in ((1, 3600.0), (4, 3600.0), (3, DAY)):
-        heavy = dict(bf_a=[1e12, 1e13], n_ode=n_ode, dt=dt, **water)
-        got = run(law, growth, on_bed=1.0, **heavy)
-        assert (got["w"] > 0.0).all()
-        np.testing.assert_allclose(got["a"], np.array(heavy["bf_a"]) * math.exp(-loss * dt),
-                                   rtol=1e-14)
-        none = run(law, growth, on_bed=1.0, **heavy, algae=0.0, algae_ok=0.0)
+        step = dict(bf_a=a, n_ode=n_ode, dt=dt, **water)
+        got, off = run(law, growth, on_bed=1.0, **step), run(law, growth, **step)
+        np.testing.assert_allclose(got["a"], a * math.exp(-loss * dt), rtol=1e-14)
+        none = run(law, growth, on_bed=1.0, **step, algae=0.0, algae_ok=0.0)
         np.testing.assert_array_equal(got["a"], none["a"])
-        assert (run(law, growth, **heavy)["a"] > got["a"] * (1.0 + 1e-6)).all()
-        light = dict(bf_a=[0.0, 1e6, 1e9], n_ode=n_ode, dt=dt, **water)
-        off, on = run(law, growth, **light), run(law, growth, on_bed=1.0, **light)
-        assert (off["w"] < 0.0).all()
-        for name in OUT:
-            np.testing.assert_array_equal(on[name], off[name], err_msg=name)
-
-    rho_w = seawater.state(20.0, 35.0, 50.0, 0.0)[0]
-    neutral = dict(rho_pl=rho_w, bf_a=0.0, **water)
-    assert run(law, growth, on_bed=1.0, **neutral)["a"][0] == 0.0
-    assert run(law, growth, **neutral)["a"][0] > 0.0
-
-    # just heavier than the water, many algae: a day in 24 sub-steps is 24 steps of an hour
-    phi = (rho_w - 920.0) / (P["rho_bf"] - rho_w)
-    a = a0 = 1.05 * phi * 1e-4 / (3.0 * P["v_a"])
-    speeds = []
-    for _ in range(24):
-        one = run(law, growth, on_bed=1.0, bf_a=a, algae=20.0, **water)
-        a = one["a"][0]
-        speeds.append(one["w"][0])
-    day = run(law, growth, on_bed=1.0, bf_a=a0, n_ode=24, dt=DAY, algae=20.0, **water)
-    assert day["a"][0] == a
-    assert speeds[0] > 0.0 and min(speeds) < 0.0
-    assert a > a0 * math.exp(-loss * DAY) * (1.0 + 1e-3)
+        assert (off["a"] > got["a"] * (1.0 + 1e-6)).all()
+        assert (got["w"][:3] < 0.0).all() and (got["w"][3:] > 0.0).all()
+    assert run(law, growth, on_bed=1.0, bf_a=turning, dt=1.0, **water)["w"][0] > 0.0
 
 
 @pytest.mark.parametrize("growth", GROWTHS)

@@ -542,7 +542,7 @@ Paths are below `src/kelp/`.
   Updates `bf_a` (`m-2`), `bf_r_tot` (`m`), `bf_rho_tot` (`kg m-3`), and
   `bf_w` (`m s-1`, positive down) once per step via exponential sub-steps
   (`const_int.n_ode`, `ops.fori_loop`, `phi1`, held rule at `z <= z_top` for
-  rising particles, decay only on the bed (`on_bed`), `kelp.api.seawater`
+  rising particles, decay only in a step that starts on the bed (`on_bed`), `kelp.api.seawater`
   with `dietrich1982`/`stokes`/`cheng2009`), writes 1-D `int32` trajectory counters `bf_invalid_ts_steps`,
   `bf_invalid_bgc_steps`, `bf_layer_cross_steps` + `leg_summary`, enforces
   3-D fields (`field_has_depth`) and 5-day default BGC cadence, warns on outer

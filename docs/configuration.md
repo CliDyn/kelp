@@ -2840,7 +2840,7 @@ modules:
 | `temp_var`, `salt_var` | — | `temp`, `salt` | Non-empty primary dataset variable names (`temp_var` requires kelvin or Celsius `units`; `salt_var` units not checked; follows `data.ts_convention`). |
 | `guard` | `{layer_fraction: 0.5}` | `{layer_fraction: 0.5}` | Optional mapping with `w_max` (finite `> 0` `m s-1`, optional) and `layer_fraction` (finite in `(0, 1]`). |
 | `surface_outcome` | — | *(required)* | `clamp_alive` only (`to_surfaced` is refused). |
-| `bed_outcome` | — | *(required)* | `clamp_alive` (stays `ALIVE` on the bed, where it only loses biofilm, and rises when it is lighter than the water), `to_settled`, or `to_retired`. |
+| `bed_outcome` | — | *(required)* | `clamp_alive` (stays `ALIVE` on the bed, only loses biofilm there, and rises when it is lighter than the water), `to_settled`, or `to_retired`. |
 | `max_bgc_interval_s` | s | `432000.0` | Finite `> 0` (BGC record-interval limit, plus `60 s` tolerance; checked on unshifted source stamps; the refusal names this key). |
 
 - **Scope, incompatibilities, and output:**

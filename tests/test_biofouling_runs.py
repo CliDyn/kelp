@@ -22,6 +22,7 @@ import json
 import numpy as np
 import pytest
 
+from kelp.api import seawater
 from kelp.core.particles import FailureReason
 from tests import _biofouling_cases as cases
 from tests import _column_mesh as cm
@@ -122,6 +123,22 @@ def test_alive_on_the_bed(base, tmp_path):
     fr.check_rows(t, cases.BF1_FREE)
     assert (t["status"] == 1).all()
     assert fr.counters(t) == (0, 0, cases.BF1_FREE_LAYER_CROSS_STEPS)
+
+
+def test_leaves_the_bed_in_a_step_of_two_substeps(tmp_path):
+    """A sphere released on the bed (100 m, still water) a little heavier than the water is lighter
+    after a minute.  In a step of two minutes, two biofilm sub-steps, it loses film in both and
+    leaves the bed in that step: it does not foul in the second one at the depth of the bed.
+
+    Mutant: the bed rule in each sub-step, only while ``w >= 0`` -> red (it stays at 100 m)."""
+    rho_w = seawater.state(25.0, 35.0, 100.0, 0.0)[0]
+    neutral = (rho_w - 920.0) / (1388.0 - rho_w) * 1e-3 / (3.0 * 2e-16)
+    t = fr.run(fr.bf_run(tmp_path / "run", {
+        "bed_outcome": "clamp_alive", "law": "stokes", "a0": 1.0003 * neutral, "dt_ode": 60.0},
+        seeds=cm.seed_rows([100.0]), dt=120.0, n_steps=1))
+    assert t["z"][0, 0] < 100.0 and t["bf_w"][0, 0] < 0.0
+    np.testing.assert_allclose(t["bf_a"][0, 0], 1.0003 * neutral * np.exp(
+        -cases.BF1_LOSS / 86400.0 * 120.0), rtol=1e-12)
 
 
 def test_retired_on_the_bed(tmp_path):

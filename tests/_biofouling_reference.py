@@ -198,10 +198,11 @@ def biofilm_step(a, h, n_ode, r_pl, rho_pl, p, law, t_c, rho_w, mu, nu, a_amb, m
     The loss and growth rates are constant over the step; the collision term follows the current
     A.  ``held_top``: the particle is at the top of the column at the start of the step; while it
     is held there and rises, its settling encounter speed is 0 (Lobelle p. 5).  ``on_bed``: the
-    particle is on the bed at the start of the step; as long as it is at least as dense as the
-    water it lies there and ``dA/dt = -loss A``, whose solution is an exponential."""
-    survival = np.exp(-h * loss_rate(t_c, p["m_a"], p["r20"], p["q10"]))
-    lam = mu_a - loss_rate(t_c, p["m_a"], p["r20"], p["q10"])
+    particle is on the bed at the start of the step and only loses biofilm in it, light or heavy:
+    ``dA/dt = -loss A``, whose solution over the step is one exponential."""
+    loss = loss_rate(t_c, p["m_a"], p["r20"], p["q10"])
+    lam = mu_a - loss
+    a_bed = a * np.exp(-loss * (n_ode * h))
     r_a = algal_cell_radius(p["v_a"])
     theta = 4.0 * PI * r_pl * r_pl
     for _ in range(n_ode):
@@ -210,7 +211,8 @@ def biofilm_step(a, h, n_ode, r_pl, rho_pl, p, law, t_c, rho_w, mu, nu, a_amb, m
         u_set = ops.select(held_top & (w < 0.0), 0.0, ops.abs(w))
         beta = encounter_kernel(r_tot, r_a, t_c, mu, u_set, p["gamma"])
         coll = p["collision_eff"] * beta * a_amb / theta
-        a = np.where(on_bed & (rho_tot >= rho_w), a * survival, biofilm_substep(a, h, lam, coll))
+        a = biofilm_substep(a, h, lam, coll)
+    a = np.where(on_bed, a_bed, a)
     r_tot, rho_tot = biofilm_geometry(a, r_pl, rho_pl, p["rho_bf"], p["v_a"])
     w = settling_velocity(law, r_tot, rho_tot, rho_w, nu)
     return a, r_tot, rho_tot, w
