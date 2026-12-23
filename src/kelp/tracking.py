@@ -3504,10 +3504,11 @@ def _run_single_realization(
         check_az_step_keys(numerics.diffusion)
         az_n_sub = az_sub_steps(dt, numerics.diffusion.az_dt_sub_max)
         if numerics.diffusion.var_az and mesh.vertical_coord != "sigma":
+            columns = az_columns(mesh)
             az_monitor = AzRecordMonitor(
-                *az_columns(mesh), dt=dt, dt_sub=abs(float(dt)) / az_n_sub,
+                columns.z_levels, columns.depth, dt=dt, dt_sub=abs(float(dt)) / az_n_sub,
                 f=numerics.diffusion.az_guard_f, file_times=file_times,
-                epoch=time_axis_epoch(ds))
+                epoch=time_axis_epoch(ds), partial_bottom=columns.partial_bottom)
     # The post_step kernels of the modules: after the beaching hook, before the
     # resolver (None without a post_step kernel: the loop is unchanged)
     post_step = None

@@ -470,7 +470,7 @@ def test_the_kick_reads_the_partial_cell(tmp_path, monkeypatch):
     tops = rng.uniform(1e-3, 1e-1, (3, mesh.sides.n_wet))
     tops[:2, cell] = 0.02
     field = _az(mesh, tops)
-    z, floors = az_columns(mesh)
+    z, floors, _ = az_columns(mesh)
     assert z is mesh.sides.vertical.zw and floors[cell] == 12.0
     other = nn[0]
     assert other != cell and floors[other] < 9.0 and field[0, other] != 0.02

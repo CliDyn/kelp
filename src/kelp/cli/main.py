@@ -307,7 +307,9 @@ def _az_lines(config, reader, mesh, ds, resolved) -> list:
              else max(0, min(int(start), n_time - 1)))
     az = reader.read_velocities(ds, first, mesh, config.mode, diffusion=diffusion).az
     f = DEFAULT_AZ_GUARD_F if diffusion.az_guard_f is None else diffusion.az_guard_f
-    _ts, bound, share = az_curvature_bound(az, *az_columns(mesh), f, dt / n_sub)
+    columns = az_columns(mesh)
+    _ts, bound, share = az_curvature_bound(az, columns.z_levels, columns.depth, f, dt / n_sub,
+                                           partial_bottom=columns.partial_bottom)
     if share > 0.0:
         lines.append("  warning: " + az_warning_text(dt, dt / n_sub, bound, f, share,
                                                      "the first record"))

@@ -604,6 +604,12 @@ def side_column_at(mesh, lon, lat, nearest, mask, z_top: float) -> SideColumn:
     return side_column(mesh, e, ok, z_top)
 
 
+def into_column(z, column: SideColumn, z_top: float) -> np.ndarray:
+    """The depths ``z`` (m) with those of particles in a wet cell put between ``z_top`` and the
+    bed of their :class:`SideColumn`: where a vertical kick may start from."""
+    return np.where(column.wet, np.minimum(np.maximum(z, z_top), column.bed), z)
+
+
 def apply_side_kicks(start: ParticleState, post_det: ParticleState, mesh, vel, dt: float,
                      time_dir: float, diffusion, e: np.ndarray, ok: np.ndarray
                      ) -> ParticleState:
@@ -642,7 +648,7 @@ def apply_side_kicks(start: ParticleState, post_det: ParticleState, mesh, vel, d
         return post_det
     z_top = float(mesh.sides.vertical.zw[0])
     column = side_column(mesh, e, ok & post_det.alive_mask, z_top)
-    z = np.where(column.wet, np.minimum(np.maximum(post_det.z, z_top), column.bed), post_det.z)
+    z = into_column(post_det.z, column, z_top)
     if diffusion.surfaced is not None:
         z = np.where(column.wet & diffusion.surfaced, z_top, z)
     out = post_det.replace(z=z)
@@ -826,6 +832,7 @@ __all__ = [
     "interp_side_single",
     "interp_side_velocity",
     "interp_side_velocity_3d",
+    "into_column",
     "level_coord",
     "module_bed",
     "module_layer",

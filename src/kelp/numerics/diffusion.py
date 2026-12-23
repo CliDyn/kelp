@@ -497,13 +497,15 @@ def _loop_az_kick_sub_steps(z, alive, z_bot, z_top, nn, has_field, az_field,
 
 
 @njit(parallel=True, cache=True)
-def _az_curvature_scan(az, z, depth, dt_sub, f, of_node):
+def _az_curvature_scan(az, z, depth, dt_sub, f, of_node, partial_bottom):
     """The slope changes ``A''`` of Az at the interior interfaces of every node.
 
     ``of_node[n]`` gets the largest ``|A''|`` of node ``n`` (0 without a finite
     one); returns the number of finite entries whose two segments are wet and
     the number of those with ``dt_sub * |A''| > f``
-    (:func:`kelp.numerics.az_substeps.az_curvature_bound`).
+    (:func:`kelp.numerics.az_substeps.az_curvature_bound`).  With
+    ``partial_bottom`` the segment that holds the floor counts too, its slope
+    that of the stored line and its length the wet part.
     """
     K = z.shape[0]
     entries = 0
@@ -511,14 +513,15 @@ def _az_curvature_scan(az, z, depth, dt_sub, f, of_node):
     for n in prange(depth.shape[0]):
         largest = 0.0
         for k in range(1, K - 1):
-            if not z[k + 1] <= depth[n]:
+            if not (z[k + 1] <= depth[n] or (partial_bottom and z[k] < depth[n])):
                 continue
             below = z[k + 1] - z[k]
             above = z[k] - z[k - 1]
             if below == 0.0 or above == 0.0 or below + above == 0.0:
                 continue
+            wet = depth[n] - z[k] if z[k + 1] > depth[n] else below
             c = ((az[k + 1, n] - az[k, n]) / below
-                 - (az[k, n] - az[k - 1, n]) / above) / (0.5 * (below + above))
+                 - (az[k, n] - az[k - 1, n]) / above) / (0.5 * (wet + above))
             if not math.isfinite(c):
                 continue
             entries += 1
