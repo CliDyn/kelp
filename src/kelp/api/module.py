@@ -52,8 +52,8 @@ class Module(Protocol):
       ``arrays["status"]``, the final status of every particle, or None for no line; a
       ``warnings.warn`` in it is the run's closing warning; default: no line.
     - ``leg_monitor(dt) -> object or None``: a fresh observer of one leg of a run with the step
-      ``dt`` (s): its ``update(arrays)`` runs once per step, before the ``post_step`` kernels,
-      and gets the live properties, ``arrays["status0"]`` (the status at the step start),
+      ``dt`` (s): its ``update(arrays)`` runs once per step, after the ``post_step`` kernels
+      have written and before the statuses are settled, and gets the live properties, ``arrays["status0"]`` (the status at the step start),
       ``arrays["status"]`` (after stranding) and, where the run samples ice at the step end, the
       samples those kernels read (``ice_conc``, ``ice_conc_ok``, ...); its ``summary() ->
       Optional[str]`` gives a line after the one of ``leg_summary``.  It lives in memory only

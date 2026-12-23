@@ -2384,14 +2384,27 @@ def _field_text(f: StreamField) -> str:
     return text
 
 
+def _own_field_text(f) -> str:
+    """``primary t_mean (temp, mean over berg_draft)``: a field of the run's own output that is
+    an average over a depth, or belongs to one (:class:`ColumnField`, or a
+    :class:`PrimaryField` with ``depth_from``)."""
+    north = getattr(f, "north", None)
+    what = {None: f"at the depth {f.depth_from}", "column_top": "top layer",
+            "column_mean": f"mean over {f.depth_from}",
+            "column_anomaly": f"mean over {f.depth_from} minus top layer",
+            }[getattr(f, "evaluator", None)]
+    return (f"primary {f.role}" + (f"/{north}" if north else "")
+            + f" ({f.source_var or 'velocity'}, {what})")
+
+
 def info_lines(resolved: ResolvedModules) -> List[str]:
     """The ``Modules:`` block of ``kelp info``: the run order, then one block per
     module in run order (properties, then ``output:`` with the properties written
     to the trajectory output at every record when it has any, then ``per
     trajectory:`` with its properties of scope ``"trajectory"`` when it has any, ``fields:``
-    with the fields of auxiliary streams it reads when it has any, writes, reads, backward policy,
-    capability; then its outcomes when one is not ``clamp_alive`` and its
-    proposals when it has any); at the end the declared statuses when a module status (6-8) is
+    with the fields of auxiliary streams and the averages of the run's own output over a depth
+    it reads when it has any, writes, reads, backward policy, capability; then its outcomes when
+    one is not ``clamp_alive`` and its proposals when it has any); at the end the declared statuses when a module status (6-8) is
     declared, and a line on the failure reasons when the modules need them."""
     lines = [f"  {'Modules:':<19}" + ", ".join(m.name for m in resolved.modules)]
     for m in resolved.modules:
@@ -2405,6 +2418,9 @@ def info_lines(resolved: ResolvedModules) -> List[str]:
         if summaries:
             lines.append(f"      {'per trajectory:':<15} " + ", ".join(p.name for p in summaries))
         fields = [_field_text(f) for f in resolved.stream_fields if f.module == m.name]
+        fields += [_own_field_text(f) for f in (
+            *(f for f in resolved.primary_fields if f.depth_from is not None),
+            *resolved.column_fields) if f.module == m.name]
         if fields:
             lines.append(f"      {'fields:':<15}" + ", ".join(fields))
         lines.append(f"      {'writes:':<15}" + _listed(m.writes))
