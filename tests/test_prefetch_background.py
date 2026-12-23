@@ -261,10 +261,15 @@ def test_sigterm_checkpoints_without_an_unused_read(tmp_path, monkeypatch):
         return result
 
     def check_and_unlock():
+        # the checkpoint must come while the lock is held: a loaded machine gets time for it,
+        # one that waits for the lock never writes it
+        end = time.monotonic() + 30
+        while not restart.exists() and time.monotonic() < end:
+            time.sleep(0.05)
         while_locked.append(restart.exists())
         fcntl.flock(lock, fcntl.LOCK_UN)
 
-    release = threading.Timer(1, check_and_unlock)
+    release = threading.Thread(target=check_and_unlock)
 
     def read(ds, index, *args, **kwargs):
         reads.append(index)

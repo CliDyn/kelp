@@ -802,6 +802,10 @@ def test_stream_files_rule_mutant(tree_copy):
 #: readers whose names the core may still hold
 _NAMED_IN_THE_CORE = {"fesomc", "fesom2", "fesom14", "healpix", "cf_latlon"}
 
+#: a module that names published laws after the iceberg code of an ocean model
+#: (``basal_law: nemo``): the word is free there, the options of the reader are not
+_LAWS_OF_NEMO = "modules/iceberg.py"
+
 
 def _word_violations(src: Path, utils: Path) -> List[str]:
     """"<file>:<line>: <word>" for every line (code, comments, docstrings and
@@ -810,7 +814,8 @@ def _word_violations(src: Path, utils: Path) -> List[str]:
     - the name of a reader outside ``_NAMED_IN_THE_CORE`` is found in the source
       tree only under ``readers/``; ``nemo`` only under ``readers/nemo/`` and once
       in the reader table of ``readers/__init__.py``, and in no tool but the one
-      that fetches its test data;
+      that fetches its test data; ``_LAWS_OF_NEMO`` names laws, never the reader's
+      options;
     - ``mesh.reader_data`` is read only under ``readers/``.
     """
     from kelp.readers import _KNOWN_READERS
@@ -827,7 +832,11 @@ def _word_violations(src: Path, utils: Path) -> List[str]:
     for file in sorted(p for p in src.rglob("*") if p.is_file() and "__pycache__" not in p.parts):
         rel = file.relative_to(src).as_posix()
         if not rel.startswith("readers/"):
-            look(file, rel, sorted(names) + [".reader_data", '"reader_data"'])
+            words = sorted(names) + [".reader_data", '"reader_data"']
+            if rel == _LAWS_OF_NEMO:
+                words = [w for w in words if w != "nemo"] + ["nemo_grid", "nemo_cgrid",
+                                                             "nemo_partial_cells"]
+            look(file, rel, words)
         elif not rel.startswith("readers/nemo/"):
             look(file, rel, ["nemo"])
     for file in sorted(utils.glob("*.py")):
@@ -864,6 +873,9 @@ def test_word_mutants(tree_copy, tmp_path, monkeypatch):
             ("resume.py", "x = mesh.reader_data.layout", ".reader_data"),
             ("cli/main.py", 'x = getattr(mesh, "reader_data")', '"reader_data"'),
             ("engine/capabilities.py", 'if mesh == "ZZmodel": pass', "zzmodel"),
+            (_LAWS_OF_NEMO, 'if mesh == "ZZmodel": pass', "zzmodel"),
+            (_LAWS_OF_NEMO, "x = options['nemo_grid']", "nemo_grid"),
+            ("modules/buoyancy.py", "# the law of NEMO", "nemo"),
             ("utils/sort_seeds.py", "# NEMO", "nemo")]:
         line = _append((tmp_path if rel.startswith("utils/") else tree_copy) / rel, text)
         want.append(f"{rel}:{line}: {word}")
