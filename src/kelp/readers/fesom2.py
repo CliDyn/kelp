@@ -1930,6 +1930,15 @@ class Fesom2Reader:
             present=sorted(str(v) for v in ds.data_vars)))
 
     @staticmethod
+    def check_var_az(mesh: Mesh, ds: xr.Dataset, var_az: str, records: Sequence[int]) -> None:
+        """Refuse an ``A_z`` field on the mid-layers, from its dimensions (nothing is read)."""
+        if _az_var_is_mid_layer(ds, var_az):
+            raise ValueError(
+                f"diffusion.var_az={var_az!r} lives on the "
+                "mid-layers — Az must be interface-based (dim nz, "
+                "same layout as w)")
+
+    @staticmethod
     def read_velocities(ds: xr.Dataset, timestep: int, mesh: Mesh,
                         mode_cfg=None, diffusion=None,
                         sample_vars=None, velocity_float32=False) -> VelocityField:

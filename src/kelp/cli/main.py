@@ -277,7 +277,7 @@ def _az_lines(config, reader, mesh, ds, resolved) -> list:
     ValueError
         The run's refusal of ``az_dt_sub_max`` or ``az_guard_f``.
     """
-    from ..core.config import az_kick_runs, check_az_step_keys, var_az_refusal
+    from ..core.config import az_kick_runs, check_az_step_keys
     diffusion = config.numerics.diffusion
     if not config.mode.Fdrift3D or not az_kick_runs(diffusion):
         return []
@@ -298,7 +298,7 @@ def _az_lines(config, reader, mesh, ds, resolved) -> list:
     lines = []
     if n_sub > 1:
         lines.append(f"  {'A_z kick:':<19}{n_sub} sub-steps of {dt / n_sub:g} s in each step")
-    if not diffusion.var_az or var_az_refusal(config.mesh.type) is not None:
+    if not diffusion.var_az:
         return lines
     start = (run_clock_start(config, ds, dt=dt)[1] if n_steps is not None
              else getattr(config.time, "start_time_idx", 0) or 0)
@@ -815,7 +815,7 @@ def _cmd_info(args: argparse.Namespace) -> int:
     # the helpers a run uses too, from the registry: info never imports the
     # tracking loop and its integrators
     from ..readers import (averaging_warnings, get_reader, _describe_record_times,
-                           _open_run_dataset, _prepare_dataset,
+                           _open_run_dataset, _prepare_dataset, check_az_source,
                            _scalar_names, _time_option_kwargs,
                            refuse_stream_only)
 
@@ -981,6 +981,12 @@ def _cmd_info(args: argparse.Namespace) -> int:
             except ValueError as exc:
                 print(f"error: {exc}", file=sys.stderr)
                 return 1
+        # the source of the vertical A_z kick, refused as the run refuses it
+        try:
+            check_az_source(config, reader, mesh, ds)
+        except ValueError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 1
         if config.mesh.type == "healpix":
             # the store of every variable the run reads, when v, w or the
             # scalars come from separate stores; the wet mask from u alone

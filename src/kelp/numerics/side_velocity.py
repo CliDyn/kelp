@@ -422,8 +422,8 @@ def level_coord(mesh, e, ok, z=None, s=None):
     ``z -> s`` (given ``z``) or ``s -> z`` (given ``s``), measured with the
     thickness of :func:`cell_thickness`.
 
-    A bottom cell may be thicker than its reference layer (NEMO's deepest level): its water
-    below that layer belongs to it too, ``s < cell_levels`` down to its floor, and an ``s`` at or
+    A bottom cell may be thicker than its reference layer (the deepest level of some models):
+    its water below that layer belongs to it too, ``s < cell_levels`` down to its floor, and an ``s`` at or
     below the floor gives no depth above the floor."""
     zw = mesh.sides.vertical.zw
     n = mesh.sides.cell_levels[np.where(ok, e, 0)]

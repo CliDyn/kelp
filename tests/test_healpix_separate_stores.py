@@ -433,7 +433,7 @@ def test_without_separate_stores_nothing_is_joined(tmp_path):
 
 
 def test_scalars_key_refused_for_other_readers():
-    """``data.ncinput_scalars`` is a HEALPix key: another mesh type is
+    """``data.ncinput_scalars`` for a reader that takes no such files is
     refused before anything is opened."""
     from types import SimpleNamespace
 
@@ -449,7 +449,8 @@ def test_scalars_key_refused_for_other_readers():
                                     ncinput_scalars=["scalars.nc"]))
     mesh = SimpleNamespace(sigma=np.array([0.0]), metadata={})
     with pytest.raises(ValueError, match=re.escape(
-            "data.ncinput_scalars applies to mesh.type 'healpix' only")):
+            "data.ncinput_scalars: the reader of mesh.type 'fesom2' takes no "
+            "separate files for scalars")):
         _open_run_dataset(Never, mesh, cfg)
 
 

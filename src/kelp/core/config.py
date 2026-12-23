@@ -237,10 +237,6 @@ class DiffusionConfig:
             )
 
 
-#: the readers that read an A_z field (``diffusion.var_az``)
-VAR_AZ_READERS = ("fesom2",)
-
-
 def az_kick_runs(diffusion) -> bool:
     """The vertical ``A_z`` kick runs: diffusion and its ``A_z`` kick enabled, with a field or
     ``az_const > 0``."""
@@ -261,15 +257,19 @@ def check_az_step_keys(diffusion) -> None:
                          "(0, 1], or null")
 
 
-def var_az_refusal(mesh_type: str) -> Optional[str]:
+def var_az_refusal(mesh_type: str,
+                   options: Optional[Mapping[str, Any]] = None) -> Optional[str]:
     """The refusal of an ``A_z`` field (``diffusion.var_az``) on the reader
-    ``mesh_type`` (``mesh.type``), or None on a reader that reads one.
+    ``mesh_type`` (``mesh.type``) with the mesh ``options``, or None on a reader
+    that reads one (``ReaderDeclaration.var_az``).
 
     One text for the run's refusal and for the preflight of the modules (so
     ``kelp info`` refuses the run as the run does).
     """
-    if mesh_type in VAR_AZ_READERS:
-        return None
+    reads = _reader_declarations().declaration(mesh_type).var_az
+    if reads is not None:
+        why_not = reads(options or {})
+        return None if why_not is None else f"diffusion.var_az: {why_not}"
     return ("diffusion.var_az is supported on the fesom2 reader only (v1); "
             f"mesh.type={mesh_type!r} runs must use the constant az_const source")
 

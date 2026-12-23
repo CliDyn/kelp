@@ -53,7 +53,7 @@ from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 import numpy as np
 
 from ..api import Preflight, PreflightContext, RunSubsteps
-from ..core.config import az_kick_runs, check_az_step_keys, var_az_refusal
+from ..core.config import az_kick_runs, check_az_step_keys
 from ..core.particles import ParticleStatus
 from ..numerics.az_substeps import (DEFAULT_AZ_GUARD_F, az_curvature_bound, az_sub_steps,
                                     az_warning_text)
@@ -815,9 +815,9 @@ def preflight_modules(resolved: Optional[ResolvedModules], context: PreflightCon
         Before any output, naming the key and the valid values: when the
         column step is active, ``az_dt_sub_max`` not a finite number > 0 or
         ``az_guard_f`` not a finite number in ``(0, 1]``; an ``A_z`` field
-        on a sigma mesh, or on a reader the run refuses it on (the run's
-        text, :func:`kelp.core.config.var_az_refusal`), when the column step
-        kicks; a module's refusal
+        on a sigma mesh when the column step kicks (a reader without such a
+        field is refused before, :func:`kelp.readers.check_az_source`); a
+        module's refusal
         (``modules.<name>: ...``), a guard bound that is not a finite number
         > 0, a constant that is not a finite real number, a ``const.<name>``
         or ``const_int.<name>`` a kernel reads that its module's
@@ -852,11 +852,6 @@ def preflight_modules(resolved: Optional[ResolvedModules], context: PreflightCon
     if kick and context.vertical == "sigma" and context.var_az:
         raise ValueError(f"numerics.diffusion.var_az: {context.var_az!r}: an A_z field is not "
                          "supported on sigma meshes; valid: the constant az_const")
-    if kick and context.var_az:
-        # the run's own refusal, before the first record is read
-        refusal = var_az_refusal(context.mesh_type)
-        if refusal is not None:
-            raise ValueError(refusal)
     context = dataclasses.replace(
         context, modules={m.name: m.config for m in resolved.modules},
         statuses=frozenset(ParticleStatus(c).name for c in resolved.declared.statuses))

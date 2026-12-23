@@ -22,7 +22,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from functools import cached_property
-from typing import Optional
+from typing import Optional, Tuple
 
 import numpy as np
 
@@ -34,6 +34,8 @@ _NAMES = "WESN"
 _CORNERS = np.array([[0, 3], [1, 2], [0, 1], [3, 2]])
 #: speed along +xi / +eta leaves the cell through E and N, enters through W and S
 _OUTWARD = np.array([-1, 1, -1, 1])
+#: a floor this far (m) below the last interface lies below it, a smaller one by rounding
+_BELOW = 1e-3
 
 
 @dataclass(frozen=True)
@@ -103,6 +105,34 @@ class SideGrid:
         if self.vertical is not None:
             return int(self.vertical.side_kb.shape[0])
         return int(self.cell_sides.max(initial=-1)) + 1
+
+    @cached_property
+    def az_columns(self) -> Tuple[np.ndarray, np.ndarray]:
+        """The interfaces and the floors on which the vertical diffusivity ``A_z`` lives.
+
+        Returns
+        -------
+        z : np.ndarray, (M,) float64
+            ``vertical.zw``, and one more interface at the deepest floor of the mesh where a
+            floor lies below ``zw[-1]`` (a last layer thicker than the reference layer), so
+            that ``A_z`` falls to 0 at that floor.  Of ``A_z`` only: the layers, ``w`` and
+            the records stay on ``zw``.
+        floor : np.ndarray, (E,) float64
+            The floor (m) of every cell; 0 in dry cells.
+
+        Raises
+        ------
+        ValueError
+            A 2-D mesh.
+        """
+        zl = self.vertical
+        if zl is None:
+            raise ValueError("the axis of A_z needs a 3-D SideGrid (vertical is None)")
+        zw, k = zl.zw, np.maximum(self.cell_levels - 1, 0)
+        e3 = zl.cell_bottom_e3 if zl.cell_metres == "shrunk" else zw[k + 1] - zw[k]
+        floor = np.where(self.cell_levels > 0, zw[k] + e3, 0.0)
+        deepest = floor.max()
+        return (np.append(zw, deepest) if deepest - zw[-1] >= _BELOW else zw), floor
 
 
 def _first(bad: np.ndarray) -> Optional[int]:

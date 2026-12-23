@@ -9,12 +9,17 @@ import dataclasses
 import numpy as np
 import pytest
 
+from kelp.core.config import MeshConfig
 from kelp.core.mesh import Mesh
 from kelp.core.side_grid import E, N, S, W, SideGrid, ZLevelSides, check_side_grid
-from kelp.readers._sides import compact_sides, gather, w_from_side_fluxes
+from kelp.numerics.diffusion import az_column_value_gradient
+from kelp.numerics.side_velocity import cell_floor
+from kelp.readers._sides import az_at_interfaces, compact_sides, gather, w_from_side_fluxes
 from kelp.readers.nemo._layout import (NemoCgridLayout, detect_nemo_cgrid_layout,
                                        nemo_cgrid_canonical)
 from kelp.readers.nemo._mesh import build_nemo_cgrid_mesh
+from tests import _side_reader
+from tests import test_side_reader_contract as contract
 from tests._nemo_cgrid_orca import NC, NY
 from tests.test_nemo_cgrid import ORCA_IDS, ORCA_LAYOUTS, _orca_fields
 
@@ -402,3 +407,137 @@ def test_an_open_side_with_two_names_is_refused():
     for mask in (None, dry):
         with pytest.raises(ValueError, match=rf"cell {e - 1} side E .* and cell {e} side W .* two sides"):
             check_side_grid(grid, corners, mask)
+
+
+# ---------------------------------------------------------------------------
+# The vertical diffusivity at the interfaces, down to the floor of every cell
+# ---------------------------------------------------------------------------
+
+ZI = np.array([0.0, 10.0, 20.0, 30.0])
+
+
+def _columns(levels, floors, zw=ZI, metres="shrunk") -> SideGrid:
+    """Wet cells with the given levels and floors (m), and one dry cell after them."""
+    n, zw = np.array(levels), np.asarray(zw, dtype=float)
+    e3 = np.r_[np.asarray(floors, dtype=float) - zw[n - 1], 0.0]
+    return _block(cell_levels=np.r_[n, 0].astype(np.int32), n_wet=n.size,
+                  vertical=dataclasses.replace(VERT, zw=zw, cell_bottom_e3=e3, cell_metres=metres))
+
+
+def _az(sides, *columns):
+    return az_at_interfaces(np.array(columns, dtype=float).T, sides, "avt", "2001-01-16")
+
+
+def _at(az, sides, depth, cell=0):
+    """Value and slope as the kick reads them."""
+    z, floor = sides.az_columns
+    return az_column_value_gradient(az, z, cell, depth, floor[cell])
+
+
+def test_the_axis_of_az(tmp_path):
+    """The interfaces, and one more at the deepest floor when it lies below them; the floors of
+    the cells.  Mutant: a floor below the last interface by rounding makes one too -> red."""
+    zw = VERT.zw
+    z, floor = _block_3d().az_columns
+    np.testing.assert_array_equal(z, zw)
+    np.testing.assert_array_equal(floor, [16.0, 12.0, 8.0, 10.0, 0.0])
+    z, _ = _columns([3, 2], [30.0 + 1e-6, 12.0]).az_columns
+    np.testing.assert_array_equal(z, ZI)
+    z, floor = _columns([3, 3, 2], [35.0, 40.0, 25.0]).az_columns
+    np.testing.assert_array_equal(z, [0.0, 10.0, 20.0, 30.0, 40.0])
+    np.testing.assert_array_equal(floor, [35.0, 40.0, 25.0, 0.0])
+    z, floor = _columns([3, 2], [40.0, 12.0], metres="porous").az_columns
+    np.testing.assert_array_equal(z, ZI)
+    np.testing.assert_array_equal(floor, [30.0, 20.0, 0.0])
+    with pytest.raises(ValueError, match="needs a 3-D SideGrid"):
+        _block().az_columns
+
+    contract._write(tmp_path, contract.Flow.uniform(0.1, 0.0), three_d=True)
+    mesh = _side_reader.SideReader.load_mesh(MeshConfig(meshpath=str(tmp_path / "grid.nc")))
+    z, floor = mesh.sides.az_columns
+    want = cell_floor(mesh, np.arange(mesh.n_elements), np.ones(mesh.n_elements, bool))
+    assert floor.tobytes() == want.tobytes() and floor.dtype == z.dtype == np.float64
+    assert np.unique(floor[:mesh.sides.n_wet]).size > 1000
+    assert mesh.sides.n_wet < mesh.n_elements and not floor[mesh.sides.n_wet:].any()
+    assert mesh.sides.az_columns[1] is floor                    # made once
+
+
+def test_az_of_a_partial_cell():
+    """The line of the lowest wet layer goes to 0 at the floor and on; the number the file holds
+    below the floor is not read.
+    Mutants: 0 at the interface below the floor -> 0.018 at 11 m, red; the negative numbers of
+    the line made 0 -> red."""
+    s = _columns([2], [12.0])
+    az = _az(s, [0.02, 0.02, 7.0])
+    assert az.shape == (4, 2) and az.dtype == np.float64 and az.flags.c_contiguous
+    np.testing.assert_allclose(az[:, 0], [0.02, 0.02, -0.08, -0.18], rtol=1e-14)
+    np.testing.assert_allclose(_at(az, s, 11.0), (0.01, -0.01), rtol=1e-14)
+    for depth in (12.0, 13.0):
+        np.testing.assert_allclose(_at(az, s, depth), (0.0, -0.01), rtol=1e-14, atol=1e-17)
+    assert _at(az, s, 10.0) == (0.02, 0.0)                      # the segment above
+
+
+def test_az_of_a_thick_bottom_cell():
+    """The floor lies in the layer below the lowest wet one: the line goes through both.
+    Mutant: the second interface below the floor's layer top left at 0 -> 0.006 at 24 m, red."""
+    s = _columns([2], [25.0])
+    az = _az(s, [0.05, 0.03, 7.0])
+    np.testing.assert_allclose(az[:, 0], [0.05, 0.03, 0.01, -0.01], rtol=1e-13)
+    np.testing.assert_allclose(_at(az, s, 15.0), (0.02, -0.002), rtol=1e-13)
+    np.testing.assert_allclose(_at(az, s, 24.0), (0.002, -0.002), rtol=1e-13)
+    np.testing.assert_allclose(_at(az, s, 25.0), (0.0, -0.002), rtol=1e-13, atol=1e-15)
+
+
+def test_az_of_a_last_layer_thicker_than_the_table():
+    """The deepest floor is an interface of its own.
+    Mutant: the interfaces of the table alone -> (0.01, -0.001) at all three depths, red."""
+    s = _columns([3, 1], [40.0, 8.0])
+    az = _az(s, [0.04, 0.03, 0.02], [0.05, 7.0, 7.0])
+    np.testing.assert_array_equal(s.az_columns[0], [0.0, 10.0, 20.0, 30.0, 40.0])
+    np.testing.assert_allclose(az[:, 0], [0.04, 0.03, 0.02, 0.01, 0.0], rtol=1e-13)
+    for depth, value in ((35.0, 0.005), (39.0, 0.001), (40.0, 0.0)):
+        np.testing.assert_allclose(_at(az, s, depth), (value, -0.001), rtol=1e-13, atol=1e-17)
+    assert az.shape == (5, 3) and np.isfinite(az).all()
+    np.testing.assert_allclose(_at(az, s, 4.0, cell=1), (0.025, -0.00625), rtol=1e-13)
+
+
+def test_az_of_a_full_cell():
+    """Exactly 0 at the floor, in the last layer of the table too; 0 in dry cells.
+    Mutant: ``A - A * ((z - t) * (1 / (b - t)))`` -> 1e-18 and more in the layer of 49 m, red."""
+    zw = np.array([0.0, 3.0, 52.0, 101.0])
+    s = _columns([1, 2, 3], zw[1:], zw=zw)
+    az = _az(s, *np.random.default_rng(0).uniform(1e-5, 1e-1, (3, 3)))
+    assert [az[n, n - 1] for n in (1, 2, 3)] == [0.0, 0.0, 0.0]
+    assert (az[:, :3][np.arange(4)[:, None] < [1, 2, 3]] > 0).all()
+    assert not az[:, 3].any()
+
+
+def test_both_row_counts_give_one_field():
+    rows = np.random.default_rng(1).uniform(0.0, 0.1, (4, 2))
+    for floors in ([30.0, 12.0], [40.0, 12.0]):                 # without and with one interface more
+        s = _columns([3, 2], floors)
+        np.testing.assert_array_equal(az_at_interfaces(rows, s, "avt", "r"),
+                                      az_at_interfaces(rows[:3], s, "avt", "r"))
+        for bad in (rows[:2], np.r_[rows, rows[:1]], rows[:, :1]):
+            with pytest.raises(ValueError) as err:
+                az_at_interfaces(bad, s, "avt", "r")
+            assert str(err.value) == (f"diffusion.var_az='avt' has shape {bad.shape}, the cells "
+                                      "need (3, 2) or (4, 2)")
+
+
+def test_az_values_are_checked_before_the_line():
+    s = _columns([3, 2, 2], [30.0, 12.0, 20.0])
+    good = np.full((3, 3), 0.02)
+    a = _put(good, (1, 0), -1e-5)
+    a[2, 1:] = np.nan, -np.inf                                  # below the floors: not read
+    az = az_at_interfaces(a, s, "avt", "2001-01-16")
+    assert az[1, 0] == 0.0 and np.isfinite(az).all()
+    np.testing.assert_allclose(az[2:, 1], [-0.08, -0.18], rtol=1e-14)
+    low = az_at_interfaces(_put(good, (2, 0), -1e-5), s, "avt", "r")    # the top of the lowest layer
+    assert not low[2:, 0].any()
+    bad = _put(good, (0, 0), np.nan)
+    bad[:2, 2] = np.inf
+    with pytest.raises(ValueError) as err:
+        az_at_interfaces(bad, s, "avt", "2001-01-16")
+    assert str(err.value) == ("diffusion.var_az='avt': 2 wet cells have no value at an interface "
+                              "above their sea floor in 2001-01-16")

@@ -13,6 +13,7 @@ Supports two velocity modes:
 """
 from __future__ import annotations
 
+import copy
 import functools
 import time as _time
 import warnings
@@ -28,7 +29,7 @@ import numpy as np
 from .core.config import (
     AppConfig, ModeConfig, NumericsConfig, DiffusionConfig, TimeConfig,
     az_kick_runs, check_az_step_keys, diffusion_3d_refusal, refuse_unread_streams,
-    resolve_composition, resolve_n_steps, resolve_time_params, var_az_refusal,
+    resolve_composition, resolve_n_steps, resolve_time_params,
 )
 from . import seedcheck
 from .numerics.diffusion import DiffusionStepArgs
@@ -49,7 +50,7 @@ from .numerics.vertical_uv import (check_depth_linear_record,
                                    refuse_elem_cavities)
 from .readers import (get_reader, extract_time_info, time_axis_epoch,
                       NO_EPOCH_NOTE, _added_read_vars, _apply_max_levels, _open_mode,
-                      _describe_record_times, _open_run_dataset,
+                      _describe_record_times, _open_run_dataset, check_az_source,
                       _prepare_dataset, _record_time_mode,
                       _time_metadata, _time_option_kwargs, exact_cycle,
                       open_water_kwargs, refuse_stream_only)
@@ -1847,10 +1848,11 @@ def _refuse_run_options(config, reader, mesh, ds) -> None:
     """The refusals of option combinations a run makes before any output
     exists, on the loaded mesh and the opened dataset (metadata only): the
     u/v layout against ``numerics.uv_interp``, spatial Kh on the readers
-    without it and in 3-D, the combined diffusion drift, the periodic windows,
-    the rk45 limits and the Az source.  ``run_tracking`` and
+    without it and in 3-D, the combined diffusion drift, the periodic windows
+    and the rk45 limits.  ``run_tracking`` and
     ``kelp.statistics.FlowSampler`` call it, and before it, with the mesh just
-    loaded, ``side_checks.refuse_run``."""
+    loaded, ``side_checks.refuse_run`` and, with the dataset just opened,
+    ``readers.check_az_source``."""
     # -- uv_interp x uv_layout fail-fast (pre-writer; spec 2026-06-06) --
     # The probe is metadata-only (dims/sizes).  Readers without it keep
     # the step-0 in-loop guard as backstop.
@@ -1958,44 +1960,6 @@ def _refuse_run_options(config, reader, mesh, ds) -> None:
                 "elem_search='walk' is not supported with integrator "
                 "'rk45' (v1): carried elements would be neither used nor "
                 "updated")
-
-    # -- Az vertical diffusion fail-fasts (pre-writer, TODO 2.2b) --
-    # Gated on an ACTUAL source (var_az set or az_const > 0): az_enabled
-    # with a zero source is documented byte-identical/dormant, so it must
-    # neither raise here nor add metadata below (review 2026-08-15).
-    # Guard order matters for error clarity: an unsupported var_az reader
-    # is reported before the 2-D complaint (a fesomc config typically has
-    # both problems at once; the reader restriction is the deeper one).
-    _az_active = (
-        _diff_pre.enabled and getattr(_diff_pre, "az_enabled", False)
-        and (bool(getattr(_diff_pre, "var_az", None))
-             or getattr(_diff_pre, "az_const", 0.0) > 0.0))
-    if _az_active:
-        if getattr(_diff_pre, "var_az", None):
-            refusal = var_az_refusal(config.mesh.type)
-            if refusal is not None:
-                raise ValueError(refusal)
-        if not config.mode.Fdrift3D:
-            raise ValueError(
-                "diffusion.az_enabled requires 3-D tracking "
-                "(mode.Fdrift3D: true): the vertical Az kick is "
-                "meaningless in 2-D")
-        check_az_step_keys(_diff_pre)
-        if _diff_pre.var_az:
-            if _diff_pre.var_az not in ds:
-                raise ValueError(
-                    f"diffusion.var_az={_diff_pre.var_az!r} not found in "
-                    f"the dataset (variables: {sorted(ds.data_vars)})")
-            # Metadata-only layout probe (no data load), so a wrong-layout
-            # Az fails BEFORE the writer creates the output file — the
-            # same promise the sample_vars probe makes.
-            from .readers.fesom2 import _az_var_is_mid_layer
-            if _az_var_is_mid_layer(ds, _diff_pre.var_az):
-                raise ValueError(
-                    f"diffusion.var_az={_diff_pre.var_az!r} lives on the "
-                    "mid-layers — Az must be interface-based (dim nz, "
-                    "same layout as w)")
-
 
 
 def _refuse_run_starts(config, *, start_idx, sim_time_start, file_times,
@@ -6557,6 +6521,14 @@ def _run_tracking(config, verbose, output_path, checkpoint_freq, temporal_interp
     # and before the writer exists, so its refusals leave no output file;
     # run_single_realization runs it again at each realization's entry
     _prepare_dataset(reader, mesh, ds, config.mode)
+    # the source of the vertical kick, before any preflight (one function with
+    # `kelp info`); the start of a run depends on how it reads the time axis
+    az_config = config
+    if bool(temporal_interp) != bool(config.numerics.temporal_interp):
+        az_config = copy.copy(config)
+        az_config.numerics = copy.copy(config.numerics)
+        az_config.numerics.temporal_interp = bool(temporal_interp)
+    check_az_source(az_config, reader, mesh, ds)
 
     # The start values of a property with initial_from: the weight column, read
     # before the positions (a file with the column on some rows only is refused
@@ -6941,7 +6913,7 @@ def _run_tracking(config, verbose, output_path, checkpoint_freq, temporal_interp
         print(f"  Sampling:          {', '.join(user_sample_vars)} "
               f"(method={'cell value' if config.numerics.uv_interp == 'side' else sample_interp})")
 
-    # the option, layout, periodic-window, rk45 and Az refusals, before any
+    # the option, layout, periodic-window and rk45 refusals, before any
     # output exists (one function with kelp.statistics.sample_velocity)
     _refuse_run_options(config, reader, mesh, ds)
     if config.numerics.uv_interp != "leastsq":
