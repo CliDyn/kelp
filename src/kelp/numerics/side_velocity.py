@@ -13,8 +13,13 @@ speed per side (``uv_layout="side"``).
 - **Sampling** ``sample_side_cells``: the value of a scalar in the containing
   cell (3-D: NaN at or below the cell's floor, where the velocity is zero;
   for the scalars a module reads the lowest wet layer holds there).
-- **The column of a physics module** ``module_bed`` / ``module_layer``: the bed,
-  the layer and its thickness in the containing cell.
+- **The column of a particle** ``side_column`` / ``side_column_at``: the cell that
+  contains it and the bed of that cell; ``module_bed`` / ``module_layer`` give the
+  physics modules the bed, the layer and its thickness.
+- **Diffusion** ``apply_side_kicks``: the uniform horizontal kick and the vertical
+  ``A_z`` kick after the flow of the 3-D step.  A kick that would end on land or below
+  the bed of its end cell is not done, so a cloud that fills the water uniformly keeps
+  doing so.
 
 The 3-D step runs in the fractional level coordinate ``s = k + zeta`` (level ``k``,
 ``zeta`` the fraction within the containing cell's own thickness; the porous /
@@ -45,7 +50,7 @@ zero velocity.
 """
 from __future__ import annotations
 
-from typing import Tuple
+from typing import NamedTuple, Tuple
 
 import numpy as np
 try:
@@ -463,8 +468,8 @@ def side_step_3d(state: ParticleState, vel, mesh, dt: float, time_dir: float,
         Stage scheme.
     kwargs : dict
         Integrator options: ``vel_next`` / ``dt_to_next`` (temporal
-        interpolation between two records).  ``diffusion`` and ``recon``
-        (PCHIP) are refused.
+        interpolation between two records) and ``diffusion``
+        (:func:`apply_side_kicks`).  ``recon`` (PCHIP) is refused.
 
     Returns
     -------
@@ -477,13 +482,23 @@ def side_step_3d(state: ParticleState, vel, mesh, dt: float, time_dir: float,
     Raises
     ------
     NotImplementedError
-        ``kwargs`` carries diffusion or PCHIP reconstruction.
+        ``kwargs`` carries PCHIP reconstruction, or diffusion other than the uniform
+        scheme with one ``Kh`` for both axes.
+    ValueError
+        ``em`` / ``m1`` together with the ``A_z`` kick.
     """
     from . import integrators as I
-    if kwargs.get("diffusion") is not None or kwargs.get("recon") is not None:
+    if kwargs.get("recon") is not None:
         raise NotImplementedError(
-            "the 3-D step on cell sides supports neither diffusion nor temporal "
-            "(PCHIP) reconstruction")
+            "the 3-D step on cell sides does not support temporal (PCHIP) reconstruction")
+    diffusion = kwargs.get("diffusion")
+    if diffusion is not None:
+        I._reject_em_m1_az(diffusion)
+        if diffusion.scheme != "uniform" or diffusion.kh_x != diffusion.kh_y:
+            raise NotImplementedError(
+                "the 3-D step on cell sides supports diffusion of the scheme 'uniform' with "
+                f"kh_x == kh_y only; got {diffusion.scheme!r}, {diffusion.kh_x} and "
+                f"{diffusion.kh_y}")
     alive = state.alive_mask
     if not alive.any():
         return I._zero_dead_velocity(state)
@@ -535,17 +550,150 @@ def side_step_3d(state: ParticleState, vel, mesh, dt: float, time_dir: float,
     reason = I._update_failure_reason(
         state.failure_reason, {FailureReason.INTERPOLATION_FAILED: interp_failed,
                                FailureReason.OUT_OF_BOUNDS: domain_failed})
-    return state.replace(lon=lon, lat=lat, z=z, status=status, nearest_node=nn,
-                         u=first[0], v=first[1], w=w_ms, failure_reason=reason)
+    out = state.replace(lon=lon, lat=lat, z=z, status=status, nearest_node=nn,
+                        u=first[0], v=first[1], w=w_ms, failure_reason=reason)
+    if diffusion is None:
+        return out
+    return apply_side_kicks(state.replace(nearest_node=nn0), out, mesh, vel, dt, time_dir,
+                            diffusion, e1, in_dom)
+
+
+# ---------------------------------------------------------------------------
+# The column of a particle and the diffusion kicks
+# ---------------------------------------------------------------------------
+#: how far above the floor of its cell a module or a kick holds a particle (m).  At the
+#: floor itself (``s = cell_levels``) the velocity is zero, and rounding would decide on
+#: which side of it a particle lies; 1 mm above, it moves with the bottom current.
+BED_GAP = 1e-3
+
+
+class SideColumn(NamedTuple):
+    """The water column of every particle.
+
+    Attributes
+    ----------
+    cell : ndarray (P,) int32
+        The cell that contains the particle; 0 where ``wet`` is False.
+    wet : ndarray (P,) bool
+        A wet cell contains the particle.
+    bed : ndarray (P,) float64
+        :data:`BED_GAP` above the floor of that cell, not above ``z_top``; ``z_top`` where
+        ``wet`` is False.
+    """
+    cell: np.ndarray
+    wet: np.ndarray
+    bed: np.ndarray
+
+
+def side_column(mesh, e, ok, z_top: float) -> SideColumn:
+    """The :class:`SideColumn` of the cells ``e`` (``ok``: found) under a surface at
+    ``z_top`` (m)."""
+    cell = np.where(ok, e, 0)
+    wet = ok & (mesh.sides.cell_levels[cell] > 0)
+    bed = np.where(wet, np.fmax(cell_floor(mesh, e, ok) - BED_GAP, z_top), float(z_top))
+    return SideColumn(np.where(wet, cell, 0).astype(np.int32), wet, bed)
+
+
+def side_column_at(mesh, lon, lat, nearest, mask, z_top: float) -> SideColumn:
+    """The :class:`SideColumn` of the positions ``lon, lat`` (deg): the cells are searched
+    from the nearest nodes ``nearest`` where ``mask`` is True; elsewhere ``wet`` is False."""
+    e, ok = np.zeros(len(lon), dtype=np.int32), np.zeros(len(lon), dtype=bool)
+    idx = np.flatnonzero(mask)
+    if idx.size:
+        e[idx], ok[idx] = find_containing_elements(mesh, lon[idx], lat[idx], nearest[idx])
+    return side_column(mesh, e, ok, z_top)
+
+
+def into_column(z, column: SideColumn, z_top: float) -> np.ndarray:
+    """The depths ``z`` (m) with those of particles in a wet cell put between ``z_top`` and the
+    bed of their :class:`SideColumn`: where a vertical kick may start from."""
+    return np.where(column.wet, np.minimum(np.maximum(z, z_top), column.bed), z)
+
+
+def apply_side_kicks(start: ParticleState, post_det: ParticleState, mesh, vel, dt: float,
+                     time_dir: float, diffusion, e: np.ndarray, ok: np.ndarray
+                     ) -> ParticleState:
+    """The diffusion kicks after the flow of a 3-D step: horizontal, then vertical.
+
+    Both work in the wet column of the cell that contains the particle, from the surface to
+    the bed (:class:`SideColumn`).  First the depth is put into that column, the particles
+    of ``diffusion.surfaced`` at the surface.  The horizontal kick (great circle, the draws
+    of every other mesh) keeps the depth in metres.  Where it would end on land or below
+    the bed of its end cell it is not done: the particle keeps the end of the flow.  A
+    kick out of the mesh ends the particle at the start of the step, as the flow does.  The
+    vertical ``A_z`` kick then folds at the surface and the bed of the cell the particle is
+    in now; SURFACED particles get none.  On land nothing moves.
+
+    Parameters
+    ----------
+    start : ParticleState
+        The start of the step, with its nearest nodes.
+    post_det : ParticleState
+        The end of the flow.
+    mesh, vel, dt, time_dir
+        As for :func:`side_step_3d`.
+    diffusion : DiffusionStepArgs
+        Scheme ``uniform``, ``kh_x == kh_y``.
+    e, ok : ndarray (P,)
+        The cell of every particle at the end of the flow, and whether one was found.
+
+    Returns
+    -------
+    ParticleState
+        ``post_det`` itself without a source (``Kh`` = 0 and no ``A_z``).
+    """
+    from . import integrators as I
+    kh = float(diffusion.kh_x)
+    if not kh > 0.0 and I._az_source(diffusion, vel) is None:
+        return post_det
+    z_top = float(mesh.sides.vertical.zw[0])
+    column = side_column(mesh, e, ok & post_det.alive_mask, z_top)
+    z = into_column(post_det.z, column, z_top)
+    if diffusion.surfaced is not None:
+        z = np.where(column.wet & diffusion.surfaced, z_top, z)
+    out = post_det.replace(z=z)
+    if kh > 0.0:
+        out, column = _horizontal_side_kick(start, out, mesh, dt, diffusion, column, z_top)
+    return I._apply_split_az_kick(start, out, mesh, dt, diffusion, vel, time_dir=time_dir,
+                                  column=column)
+
+
+def _horizontal_side_kick(start, state, mesh, dt, diffusion, column, z_top):
+    """The horizontal part of :func:`apply_side_kicks`: the new state and its column."""
+    from .diffusion import _fill_uniform_kicks, sphere_displace_arrays
+    from .integrators import _update_failure_reason
+    kh = float(diffusion.kh_x)
+    dx, dy = _fill_uniform_kicks(
+        kh, kh, float(dt), np.uint64(diffusion.seed), np.uint64(diffusion.real_id),
+        np.uint64(diffusion.step_i), state.alive_mask, state.n_particles,
+        np.uint64(diffusion.pid_offset))
+    lon, lat = sphere_displace_arrays(np.ascontiguousarray(state.lon, dtype=np.float64),
+                                      np.ascontiguousarray(state.lat, dtype=np.float64),
+                                      dx, dy, column.wet)
+    nn, idx = state.nearest_node.copy(), np.flatnonzero(column.wet)
+    nn[idx] = find_nearest_nodes(mesh, lon[idx], lat[idx])
+    e, inside = np.zeros(nn.size, dtype=np.int32), np.zeros(nn.size, dtype=bool)
+    e[idx], inside[idx] = find_containing_elements(mesh, lon[idx], lat[idx], nn[idx])
+    end = side_column(mesh, e, inside, z_top)
+    lost = column.wet & ~inside
+    done = end.wet & (state.z <= end.bed)
+
+    def pick(kicked, name):
+        old = getattr(state, name)
+        return np.where(done, kicked, np.where(lost, getattr(start, name), old))
+    status = state.status.copy()
+    status[lost] = ParticleStatus.OUTSIDE
+    out = state.replace(
+        lon=pick(lon, "lon"), lat=pick(lat, "lat"), z=pick(state.z, "z"), status=status,
+        nearest_node=pick(nn, "nearest_node"), failure_reason=_update_failure_reason(
+            state.failure_reason, {FailureReason.OUT_OF_BOUNDS: lost}))
+    return out, SideColumn(np.where(done, end.cell, column.cell), column.wet & ~lost,
+                           np.where(done, end.bed, column.bed))
 
 
 # ---------------------------------------------------------------------------
 # The column of a physics module
 # ---------------------------------------------------------------------------
-#: how far above the floor of its cell a module holds a particle (m).  At the floor
-#: itself (``s = cell_levels``) the velocity is zero, and rounding would decide on which
-#: side of it a particle lies; 1 mm above, it moves with the bottom current.
-BED_GAP = 1e-3
 
 
 def module_bed(mesh, lon, lat, nearest, mask, z_top) -> np.ndarray:
@@ -570,12 +718,7 @@ def module_bed(mesh, lon, lat, nearest, mask, z_top) -> np.ndarray:
     ndarray (P,)
         Depths, float64; ``z_top`` outside ``mask``, in a dry cell and outside every cell.
     """
-    bed = np.full(len(lon), float(z_top))
-    idx = np.flatnonzero(mask)
-    if idx.size:
-        e, ok = find_containing_elements(mesh, lon[idx], lat[idx], nearest[idx])
-        bed[idx] = np.fmax(cell_floor(mesh, e, ok) - BED_GAP, z_top)
-    return bed
+    return side_column_at(mesh, lon, lat, nearest, mask, z_top).bed
 
 
 def module_layer(mesh, lon, lat, z, nearest, mask) -> Tuple[np.ndarray, np.ndarray]:
@@ -682,14 +825,19 @@ def sample_side_cells(values, mesh, lons, lats, zs=None, *, alive=None,
 
 __all__ = [
     "BED_GAP",
+    "SideColumn",
+    "apply_side_kicks",
     "cell_floor",
     "cell_thickness",
     "interp_side_single",
     "interp_side_velocity",
     "interp_side_velocity_3d",
+    "into_column",
     "level_coord",
     "module_bed",
     "module_layer",
     "sample_side_cells",
+    "side_column",
+    "side_column_at",
     "side_step_3d",
 ]

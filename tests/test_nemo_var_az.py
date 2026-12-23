@@ -259,4 +259,3 @@ def test_a_2d_run_does_not_join_the_field(tmp_path):
     ds = _open_run_dataset(NemoReader, NemoReader.load_mesh(config.mesh), config)
     assert "avt" not in ds
     assert "requires 3-D tracking" in _refusal(config)
-

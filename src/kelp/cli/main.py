@@ -286,8 +286,8 @@ def _az_lines(config, reader, mesh, ds, resolved) -> list:
         if column_active(resolved):
             return []                           # the modules' preflight says it
     check_az_step_keys(diffusion)
-    from ..numerics.az_substeps import (DEFAULT_AZ_GUARD_F, az_curvature_bound, az_sub_steps,
-                                        az_warning_text)
+    from ..numerics.az_substeps import (DEFAULT_AZ_GUARD_F, az_columns, az_curvature_bound,
+                                        az_sub_steps, az_warning_text)
     from ..readers import run_clock_start
     from ..statistics.config import _info_steps
     n_steps, dt = _info_steps(config, ds)
@@ -307,11 +307,28 @@ def _az_lines(config, reader, mesh, ds, resolved) -> list:
              else max(0, min(int(start), n_time - 1)))
     az = reader.read_velocities(ds, first, mesh, config.mode, diffusion=diffusion).az
     f = DEFAULT_AZ_GUARD_F if diffusion.az_guard_f is None else diffusion.az_guard_f
-    _ts, bound, share = az_curvature_bound(az, mesh.z_levels, mesh.depth, f, dt / n_sub)
+    columns = az_columns(mesh)
+    _ts, bound, share = az_curvature_bound(az, columns.z_levels, columns.depth, f, dt / n_sub,
+                                           partial_bottom=columns.partial_bottom)
     if share > 0.0:
         lines.append("  warning: " + az_warning_text(dt, dt / n_sub, bound, f, share,
                                                      "the first record"))
     return lines
+
+
+def _side_kick_lines(config, mesh, ds) -> list:
+    """What ``kelp info`` says of the horizontal diffusion kick on cell sides in 3-D: the run's
+    warning on its length, or that the step is not known; nothing for other runs."""
+    from ..side_checks import has_side_kick, kick_length_warning
+    if not has_side_kick(config, mesh):
+        return []
+    from ..statistics.config import _info_steps
+    _n_steps, dt = _info_steps(config, ds)
+    if not dt:
+        return [f"  {'Horizontal kick:':<19}its length is not compared with the cells (needs "
+                "numerics.dt)"]
+    text = kick_length_warning(config, mesh, dt)
+    return [] if text is None else [f"  warning: {text}"]
 
 
 def _needs_preflight_lines(resolved, diffusion) -> bool:
@@ -1073,6 +1090,8 @@ def _cmd_info(args: argparse.Namespace) -> int:
         except ValueError as exc:
             print(f"error: {exc}", file=sys.stderr)
             return 1
+        for line in _side_kick_lines(config, mesh, ds):
+            print(line)
         # only when a trajectory store is written (not with
         # statistics.trajectories: none; the path may still come from -o)
         if getattr(config.numerics, "output_float32", False) and (

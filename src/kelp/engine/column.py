@@ -78,7 +78,7 @@ import numpy as np
 
 from ..api import HOOK_INPUTS, Boundaries, Outcome
 from ..core.particles import ParticleState, ParticleStatus, StatusReason
-from ..numerics.az_substeps import AzRecordMonitor
+from ..numerics.az_substeps import AzRecordMonitor, az_columns
 from .preflight import NO_CALENDAR_EPOCH_TEXT, NO_EPOCH_TEXT, ColumnPlan
 from .status import IGNORE_PROPOSALS, NO_CHANGE, StatusProposal
 
@@ -553,12 +553,15 @@ class ColumnStep:
         self._mesh = mesh
         self._numerics = numerics
         self._sigma = getattr(mesh, "vertical_coord", "zlevel") == "sigma"
-        self._depth = np.ascontiguousarray(mesh.depth, dtype=np.float64)
         if self._sigma:
             self._z_levels = None
+            self._depth = np.ascontiguousarray(mesh.depth, dtype=np.float64)
             self._z_top = 0.0
         else:
-            self._z_levels = np.ascontiguousarray(mesh.z_levels, dtype=np.float64)
+            # the interfaces and the floors of an A_z field: of the nodes, or of the cells
+            columns = az_columns(mesh)
+            self._z_levels = np.ascontiguousarray(columns.z_levels, dtype=np.float64)
+            self._depth = np.ascontiguousarray(columns.depth, dtype=np.float64)
             self._z_top = float(self._z_levels[0])
         self._dt = abs(float(numerics.dt))
         self._multistage = numerics.integrator in ("rk2", "rk4")
@@ -570,7 +573,8 @@ class ColumnStep:
             self.az_monitor = AzRecordMonitor(
                 self._z_levels, self._depth, dt=self._dt, dt_sub=plan.dt_sub,
                 f=getattr(diffusion, "az_guard_f", None), file_times=file_times, epoch=epoch,
-                warned=plan.curvature is not None and plan.curvature[2] > 0.0)
+                warned=plan.curvature is not None and plan.curvature[2] > 0.0,
+                partial_bottom=columns.partial_bottom)
 
     def _kick(self, diff_args, vel):
         """``(kick, az_field, az_const)`` as the 1.3.1 kick decides them."""
@@ -617,6 +621,7 @@ class ColumnStep:
         """
         kick, az_field, az_const = self._kick(diff_args, vel)
         alive = np.ascontiguousarray(state.status == ParticleStatus.ALIVE)
+        z_in = state.z
         nn = np.ascontiguousarray(state.nearest_node, dtype=np.int32)
         settled = None
         if self._sigma:
@@ -624,6 +629,15 @@ class ColumnStep:
             z_bot = self._sigma_bed(state_pre, state, alive | settled, vel=vel, vel_next=vel_next,
                                     dt_to_next=dt_to_next, recon=recon, step_len=step_len,
                                     sigma_eta_start=sigma_eta_start, sigma_eta_end=sigma_eta_end)
+        elif self._mesh.sides is not None:
+            # the column is the cell that holds the particle at the end of the step; its
+            # bed is that of _zlevel_bed.  A kick starts inside the column: without Kh the
+            # step function did not know of it (hand_over_kick) and left the depth alone
+            from ..numerics.side_velocity import into_column, side_column_at
+            column = side_column_at(self._mesh, state.lon, state.lat, nn, alive, self._z_top)
+            z_bot, nn = column.bed, column.cell
+            if kick:
+                z_in = into_column(z_in, column, self._z_top)
         else:
             # the bed of each alive particle's column (the nearest node of the
             # post-step state); the driver reads no other entry
@@ -646,7 +660,7 @@ class ColumnStep:
             n_j2000 = np.ascontiguousarray(days_since_j2000(times, *self._epoch),
                                            dtype=np.float64)
         z_out, status, reason = self.driver(
-            alive, np.ascontiguousarray(state.z, dtype=np.float64), z_bot, nn, _release_g(state),
+            alive, np.ascontiguousarray(z_in, dtype=np.float64), z_bot, nn, _release_g(state),
             pid_offset=int(pid_offset), seed=int(seed), real_id=int(real), g=int(step_i),
             t_n=float(t_n), time_dir=float(time_dir), dt=self._dt,
             dt_sub=dt_sub, n_sub=n_sub, kick=kick, zlevel=not self._sigma,

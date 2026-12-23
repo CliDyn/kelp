@@ -55,8 +55,8 @@ import numpy as np
 from ..api import Preflight, PreflightContext, RunSubsteps
 from ..core.config import az_kick_runs, check_az_step_keys
 from ..core.particles import ParticleStatus
-from ..numerics.az_substeps import (DEFAULT_AZ_GUARD_F, az_curvature_bound, az_sub_steps,
-                                    az_warning_text)
+from ..numerics.az_substeps import (DEFAULT_AZ_GUARD_F, az_columns, az_curvature_bound,
+                                    az_sub_steps, az_warning_text)
 from .registry import ResolvedModules, column_active
 
 __all__ = ["CORE_ATTRIBUTES", "ColumnPlan", "DEFAULT_AZ_GUARD_F", "RESERVED_ATTRIBUTE_PREFIXES",
@@ -432,11 +432,14 @@ def build_context(config, mesh, *, dt, time_dir, integrator, time_units, calenda
         return share[0]
 
     on_sides = mesh.sides is not None and mesh.sides.vertical is not None
+    az_axis = None
     if on_sides:
         # the bottom belongs to the cells: a node says nothing about it
         from ..numerics.side_velocity import cell_floor
         n_wet = mesh.sides.n_wet
         depth = cell_floor(mesh, np.arange(n_wet), np.ones(n_wet, dtype=bool))
+        if az_kick_runs(diffusion) and diffusion.var_az:
+            az_axis = az_columns(mesh)          # a field of A_z has all cells, dry ones too
 
     def seed_column(k: int) -> np.ndarray:
         if not has_seeds:
@@ -492,7 +495,7 @@ def build_context(config, mesh, *, dt, time_dir, integrator, time_units, calenda
         mesh_cut=mesh_facts.get("mesh_cut"),
         beaching_enabled=bool(getattr(beaching, "enabled", False)),
         z_levels_full=z_levels_full, bed_stepped=bool(mesh_facts.get("bed_stepped", False)),
-        _mesh_share=mesh_share)
+        _mesh_share=mesh_share, _az_columns=az_axis)
 
 
 def primary_units(resolved: Optional[ResolvedModules], ds) -> Dict[str, Optional[str]]:
@@ -1054,7 +1057,8 @@ def preflight_modules(resolved: Optional[ResolvedModules], context: PreflightCon
     if kick and context.var_az:
         az = getattr(context.first_record(), "az", None)
         if az is not None:
-            curvature = az_curvature_bound(az, context.z_levels, context.depth, f, dt_sub)
+            z, floor, partial = context._az_columns or (context.z_levels, context.depth, False)
+            curvature = az_curvature_bound(az, z, floor, f, dt_sub, partial_bottom=partial)
             min_timescale, bound, share = curvature
             if math.isfinite(min_timescale):
                 lines.append(f"  {'A_z curvature:':<19}min 1/|A_z''| {min_timescale:g} s, "

@@ -65,7 +65,7 @@ from .readers import _index_to_sim_time, _realization_starts, refuse_realization
 from .readers import (_check_discrete_dt, _check_step_grid, _cycle_period,  # noqa: F401
                       _refuse_discrete_exact_cycle, _snapshot_band, forcing_end_text,
                       off_the_records, refuse_step_grid_starts, run_lines)
-from .side_checks import check_layout, refuse_run
+from .side_checks import check_layout, kick_length_warning, refuse_run
 
 
 # ---------------------------------------------------------------------------
@@ -2326,7 +2326,9 @@ def _step_mobile(step_fn, state, *args, **kwargs):
     ``z = 0`` (a vertical displacement of the step is dropped).  One that
     fails in the step stays as the step function left it (OUTSIDE, its
     position reverted, its reason set when reasons are tracked).  The
-    status array keeps its dtype.  Without a SURFACED particle:
+    status array keeps its dtype.  The step function cannot tell these
+    particles from the others, so the diffusion arguments name them
+    (``DiffusionStepArgs.surfaced``).  Without a SURFACED particle:
     ``step_fn(state, ...)`` itself, the same call (the same state object
     in, the step function's result object out).  The step functions
     called directly see no SURFACED handling: their kernels skip every
@@ -2335,6 +2337,8 @@ def _step_mobile(step_fn, state, *args, **kwargs):
     surfaced = state.status == ParticleStatus.SURFACED
     if not surfaced.any():
         return step_fn(state, *args, **kwargs)
+    if kwargs.get("diffusion") is not None:
+        kwargs["diffusion"] = kwargs["diffusion"]._replace(surfaced=surfaced)
     shown = state.status.copy()
     shown[surfaced] = ParticleStatus.ALIVE
     out = step_fn(state.replace(status=shown), *args, **kwargs)
@@ -3509,14 +3513,15 @@ def _run_single_realization(
     az_monitor = None if column_step is None else column_step.az_monitor
     if (column_hand_over is None and getattr(mode, "Fdrift3D", False)
             and az_kick_runs(numerics.diffusion)):
-        from .numerics.az_substeps import AzRecordMonitor, az_sub_steps
+        from .numerics.az_substeps import AzRecordMonitor, az_columns, az_sub_steps
         check_az_step_keys(numerics.diffusion)
         az_n_sub = az_sub_steps(dt, numerics.diffusion.az_dt_sub_max)
         if numerics.diffusion.var_az and mesh.vertical_coord != "sigma":
+            columns = az_columns(mesh)
             az_monitor = AzRecordMonitor(
-                mesh.z_levels, mesh.depth, dt=dt, dt_sub=abs(float(dt)) / az_n_sub,
+                columns.z_levels, columns.depth, dt=dt, dt_sub=abs(float(dt)) / az_n_sub,
                 f=numerics.diffusion.az_guard_f, file_times=file_times,
-                epoch=time_axis_epoch(ds))
+                epoch=time_axis_epoch(ds), partial_bottom=columns.partial_bottom)
     # The post_step kernels of the modules: after the beaching hook, before the
     # resolver (None without a post_step kernel: the loop is unchanged)
     post_step = None
@@ -6974,6 +6979,9 @@ def _run_tracking(config, verbose, output_path, checkpoint_freq, temporal_interp
         start_idx, sim_time_start, num_runs=config.time.num_runs,
         run_interval=config.time.run_interval, file_times=file_times,
         n_time_total=n_time_total, on_exhausted=on_exhausted, dt=dt, cyc=cyc)
+    kick_text = kick_length_warning(config, mesh, dt)
+    if kick_text is not None:
+        warnings.warn(kick_text, RuntimeWarning, stacklevel=2)
     # every realization preflighted at its own start (its context, constants,
     # guards and attributes), all before any output
     module_seed_columns = None
