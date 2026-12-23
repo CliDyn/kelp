@@ -695,6 +695,11 @@ max\_bgc\_interval\_s & float (s) & \code{432000.0} & Largest allowed DIN record
 \bottomrule
 \end{longtable}
 
+\subsection*{\texttt{modules.iceberg} --- icebergs}
+Built-in module id~41 (\cref{ch:iceberg}); FESOM2 and HEALPix dual-mesh runs in 2-D and 3-D z-levels, forward
+only, without diffusion and without any other physics module. All 31 keys with their defaults and ranges are in
+\cref{tab:berg-keys}.
+
 \section*{\texttt{utils/seed\_by\_transport.py} --- the job file}
 The tool writes a seed file weighted by the volume transport through a section (\cref{sec:stats-seeding}); its job
 file is strict (an unknown key is refused), relative paths resolve against the job file, and every refusal names

@@ -152,9 +152,9 @@
 \item[Physics module (module)] A plug-in component written against the \code{kelp.api.Module} structural
   protocol and configured under \conf{modules}; declares its per-particle properties, forcing-field requirements,
   resource reads and writes, random streams, backward policy, boundary outcomes, status proposals, initial states,
-  and hook kernels. The nine built-in modules are \code{buoyancy}, \code{dvm}, \code{sea\_ice}, \code{windage},
-  \code{stokes}, \code{oil}, \code{bgc\_traits}, \code{biofouling}, and \code{regulated\_sinking}
-  (\crefrange{ch:modules}{ch:oil}).
+  and hook kernels. The ten built-in modules are \code{buoyancy}, \code{dvm}, \code{sea\_ice}, \code{windage},
+  \code{stokes}, \code{oil}, \code{bgc\_traits}, \code{biofouling}, \code{regulated\_sinking}, and \code{iceberg}
+  (\crefrange{ch:modules}{ch:iceberg}).
 \item[Hook] A named stage of the tracking loop where physics-module kernels execute. Seven of the eight hooks
   in \fn{KNOWN\_HOOKS} are driven: \code{init\_particles}, \code{update\_state}, \code{velocity\_add},
   \code{velocity\_lock}, \code{vertical\_velocity}, \code{post\_step}, and \code{post\_resolve}; only

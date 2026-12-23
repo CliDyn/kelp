@@ -22,6 +22,7 @@
 > `src/kelp/modules/bgc_traits.py:BgcTraits`,
 > `src/kelp/modules/biofouling.py:Biofouling`,
 > `src/kelp/modules/regulated_sinking.py:RegulatedSinking`,
+> `src/kelp/modules/iceberg.py:Iceberg`,
 > `src/kelp/engine/solar_time.py:days_since_j2000`.
 > **Verified at:** see `docs/doc_map.yaml` (stamped via check_doc_sync --bless).
 
@@ -548,7 +549,7 @@ placed in `numerics.shared_fields_dir`.
 | `n_pulses` | `1` | **Delayed/staggered release.** Re-release the whole seed set this many times (pulses) at the *same* coordinates, `pulse_interval` seconds apart: pulse `p` is released `p·pulse_interval` after the run start. With `release_dates` it is set to the number of dates; leave it out there. Total particles = `n_pulses × (seeds in inicloud)`. `1` (default) = single release. Composes additively with the per-particle `release_sec` seed column (pulse `p` adds `p·pulse_interval` to each seed's own offset). Release time is an offset from the run start (→ step index `round(sec/dt)`), so it behaves identically forward and backward. Frozen particles are written as NaN with status `not_released` until they activate; the output's `release_time` holds each particle's rounded release instant (`io_and_time.md` §5.3). `1` + `pulse_interval=0` + no seed column → byte-identical to no feature. |
 | `pulse_interval` | `0.0` | Seconds between release pulses (see `n_pulses`). Must be `> 0` when `n_pulses > 1`, and 0 (or absent) with `release_dates`. |
 | `release_dates` | `null` | **Release at calendar dates.** A list of ISO dates or date-times (`"2001-01-31"`, `"2001-01-31T06:00"`) on the calendar of the dataset's time axis. The whole seed set is released once at each date, one pulse per date, in place of `n_pulses × pulse_interval`; `n_pulses` becomes the number of dates. Quote the dates: unquoted YAML dates are accepted too, but a quoted string is read exactly as written. Refused at load: an empty list, a value that is not an ISO date, an explicit `n_pulses > 1`, any `pulse_interval` other than 0 and `num_runs > 1`. When the run starts, before any output, each date is placed on the run's step grid: it must equal `T_g0 + k·|dt|` in the run direction, with `k` a whole number (to `1e-5·max(|dt|, 1 s)` seconds) from 0 to `n_steps − 1`. `T_g0` is the start of global step 0: the time of the start record (its window centre under `data.time_averaging: mean`, so daily means start at 12:00 and dates at 00:00 lie off the grid when `dt` is one day), or, with `temporal_interp: true` and `start_date`, the start date itself. Refused: a time axis without a calendar epoch (units and calendar), a date that the calendar does not have (29 February on `noleap`), dates that do not increase in a forward run or decrease in a backward run, two dates on the same step, a date before the run start or after its last step, and a date off the step grid (the message names the two nearest valid instants). Pulse `p` is released at step `k_p`, plus each seed's own 4th-column offset; a single date at `T_g0` releases everything at the start, as a run without the key does. The output attribute `release_dates` holds the dates joined by commas, and `release_time` (`io_and_time.md` §5.3) gives each particle its date. `kelp info` prints the pulse table with the release step of each date (`running.md`). |
-| `max_age_days` | `null` | **Maximum particle age.** Each particle moves for this many days after its own release and then stops for good with status `expired` (code 5). A finite number of days > 0 (checked at load). When the run starts it must be a whole number `N = max_age_days · 86400 / |dt|` of steps (to `1e-5·max(|dt|, 1 s)` seconds) and at least one step; otherwise the run is refused before any output, with the two nearest valid values in days. A particle released at global step `r` (its release step, 0 without a delayed release) moves in the steps `r … r+N−1` and is EXPIRED from the start of step `r+N`, before the integrator call: an ALIVE or SURFACED particle always; a BEACHED one when `numerics.beaching.resuspension` is not `never`, or when its reason is `LANDFAST` (`modules.sea_ice`, clearing the reason to `0`; with `never` any other stranded particle stays BEACHED); `SETTLED`, `RETIRED` and `OUTSIDE` stay as they are. A stranding or an exit in its last step of motion is therefore recorded as such. The first record written after step `r+N` (with `output_freq > 1`, the first record at or after it) shows the particle at its final position with status 5 and NaN velocities and sampled fields; later records show NaN positions with status 5, as for a particle not yet released. The integrators skip an expired particle, but it keeps its row in memory and in every record (`performance.md` §3). Output attributes `max_age_days` and `max_age_steps`; the `status` flags gain `5 expired` (`io_and_time.md` §5.1). Restarts store `N` (`load_restart(...)["max_age_steps"]`); `kelp run --resume` checks it automatically (and direct API callers check it with `tracking._validate_restart_max_age`), refusing another `max_age_days` or `dt` and the key added or removed, and `run_single_realization` refuses a restart state holding expired particles in a run without the key (`io_and_time.md` §6). The in-run statistics treat `expired` as an end state of its own (`statistics.md` §4); a particle is retired only when its step `r+N` is a step of the run, so a run of `N + 1` steps with one release at step 0 closes every pending pass, open stay and open interval of the statistics in its last step (`statistics.md` §4, "Closing every open interval inside the run"). `kelp info` prints the age in days and steps. `null` (default): no maximum age, and the run is byte-identical to one without the key. |
+| `max_age_days` | `null` | **Maximum particle age.** Each particle moves for this many days after its own release and then stops for good with status `expired` (code 5). A finite number of days > 0 (checked at load). When the run starts it must be a whole number `N = max_age_days · 86400 / |dt|` of steps (to `1e-5·max(|dt|, 1 s)` seconds) and at least one step; otherwise the run is refused before any output, with the two nearest valid values in days. A particle released at global step `r` (its release step, 0 without a delayed release) moves in the steps `r … r+N−1` and is EXPIRED from the start of step `r+N`, before the integrator call: an ALIVE or SURFACED particle always; a BEACHED one when `numerics.beaching.resuspension` is not `never`, or when its reason is `LANDFAST` (`modules.sea_ice`, clearing the reason to `0`; with `never` any other stranded particle stays BEACHED); a SETTLED one when its reason is `GROUNDED` (`modules.iceberg`, clearing the reason to `0`); any other `SETTLED`, `RETIRED` and `OUTSIDE` stay as they are. A stranding or an exit in its last step of motion is therefore recorded as such. The first record written after step `r+N` (with `output_freq > 1`, the first record at or after it) shows the particle at its final position with status 5 and NaN velocities and sampled fields; later records show NaN positions with status 5, as for a particle not yet released. The integrators skip an expired particle, but it keeps its row in memory and in every record (`performance.md` §3). Output attributes `max_age_days` and `max_age_steps`; the `status` flags gain `5 expired` (`io_and_time.md` §5.1). Restarts store `N` (`load_restart(...)["max_age_steps"]`); `kelp run --resume` checks it automatically (and direct API callers check it with `tracking._validate_restart_max_age`), refusing another `max_age_days` or `dt` and the key added or removed, and `run_single_realization` refuses a restart state holding expired particles in a run without the key (`io_and_time.md` §6). The in-run statistics treat `expired` as an end state of its own (`statistics.md` §4); a particle is retired only when its step `r+N` is a step of the run, so a run of `N + 1` steps with one release at step 0 closes every pending pass, open stay and open interval of the statistics in its last step (`statistics.md` §4, "Closing every open interval inside the run"). `kelp info` prints the age in days and steps. `null` (default): no maximum age, and the run is byte-identical to one without the key. |
 
 ## 7. `statistics` — in-run statistics
 
@@ -1283,12 +1284,12 @@ modules:
     masks only; in a 2-D run a `post_step` kernel may not read `z_top` or
     `z_bot` nor output `z`
     (`"modules.<m>: kernel <fn>: a post_step kernel in a 2-D run cannot read z_top or z_bot or write z; valid: mode.Fdrift3D: true, or a kernel without them"`);
-    a proposal may carry any reason 0–11; in a 3-D run whose module's
+    a proposal may carry any reason 0–12; in a 3-D run whose module's
     `proposals()` include `SURFACED` or `SETTLED` (and in any run for
-    `SETTLED`), every `post_step` kernel has the depth output
-    `(status, reason, z)` (in 2-D, `SURFACED` needs no depth output), and
-    during a 3-D run a fired `SURFACED` proposal whose depth is not the `z_top`
-    the kernel was given, or a fired `SETTLED` one not at the particle's
+    `SETTLED` with a reason other than `GROUNDED`), every `post_step` kernel has the depth output
+    `(status, reason, z)` (in 2-D, `SURFACED` and `SETTLED` / `GROUNDED` need no depth output), and
+    during a 3-D run a fired `SURFACED` or `SETTLED` / `GROUNDED` proposal whose depth is not the `z_top`
+    the kernel was given, or any other fired `SETTLED` one not at the particle's
     `z_bot`, refuses the run; `ALIVE`, `BEACHED`, `OUTSIDE` and `RETIRED`
     proposals keep the kernel's depth); any kernel on another hook
     (`base_velocity`) is refused.
@@ -2925,6 +2926,86 @@ modules:
   `tests/test_regulated_sinking_config.py`, `tests/test_pair_rules_vertical.py`,
   `tests/test_primary_cadence.py`, `tests/test_field_has_depth.py`,
   `tests/test_regulated_sinking_runs.py`, and `tests/test_physics_ast.py`.
+
+### 8.10 `modules.iceberg` — icebergs that drift, melt, capsize and run aground
+
+Full guide with the equations and their sources: `docs/iceberg.md`. Ready
+template: `examples/config_iceberg.yaml`.
+
+`iceberg` (`kelp.modules.iceberg`, built-in module id `41`, version `"1"`) makes
+every particle an iceberg, or `scale` equal ones. An iceberg drifts at the sea
+surface (`SURFACED` / `ICEBERG`, code `12`) with the current averaged over its
+draft and the wind drift of Wagner et al. (2017a), and moves with sea ice that is
+dense and strong (Rackow et al., 2017). It melts at the base and at the sides and
+is eroded by waves. It capsizes when it is too narrow for its thickness (Wagner et
+al., 2017b). It rests while its keel is on the bed (`SETTLED` / `GROUNDED`, code
+`10`), floats again when it is thin enough, and ends when it has melted (`RETIRED` /
+`MELTED`, code `6`).
+
+```yaml
+modules:
+  iceberg:
+    length_m:    {source: seed_column, column: 7}   # m, [1, 500000], or one number
+    width_m:     {source: seed_column, column: 8}   # m; length and width in either order
+    thickness_m: {source: seed_column, column: 9}   # m, [1, 1000] (total thickness, not draft)
+    scale:       {source: seed_column, column: 10}  # > 0; default 1.0
+    temp_var: temp                       # ocean temperature (K or degC); needed with decay
+    salt_var: salt                       # needed with basal_gate: freezing or side_melt: rackow
+    atmos_stream: atmos                  # 10-m wind stream (u10, v10)
+    ice_stream: ice                      # sea-ice stream (conc, u, v, volume); needed with lock
+    current: draft_mean                  # draft_mean | surface
+    lock: true                           # sea-ice velocity lock
+    lock_strength: true                  # false: concentration ramp alone
+    thickness_source: volume             # volume (per unit area) | thickness
+    decay: true                          # false: no melt
+    coeffs: nemo                         # nemo | england
+    basal_level: keel                    # keel | surface
+    basal_gate: freezing                 # freezing | none
+    side_melt: nemo_m2016                # nemo_m2016 | nemo | rackow
+    erosion: nemo                        # nemo | england
+    slip_floor: 0.01                     # m s-1, [0, 0.1]
+    capsize: true
+    grounding: true
+    boundaries_as_coast: false           # true required on regional meshes
+    rho_berg: 850.0                      # kg m-3, (800, 920)
+    rho_water: 1025.0                    # kg m-3, (1000, 1040)
+    c_air: 1.3                           # > 0
+    c_water: 0.9                         # > 0
+    # gamma: 0.018659                    # [0, 0.1]; default derived from densities and drags
+    mass_quantum_kg: 1000.0              # kg, > 0
+    max_forcing_interval_h: 6.0          # wind cadence limit, h
+    ocean_max_interval_d: 1.0            # ocean cadence limit, d
+    ice_max_interval_d: 1.0              # ice cadence limit, d
+```
+
+- **Where it runs:** `fesom2` (node or element velocities) and `healpix` (`dual`)
+  meshes, 2-D or 3-D z-levels, forward in time. `numerics.integrator` `euler`, `rk2`
+  or `rk4`; `numerics.uv_interp` `barycentric` or `leastsq`; `numerics.elem_search:
+  local`; `numerics.temporal_reconstruction: linear`; `mode.uv_vertical: layer`;
+  `time.on_exhausted: stop`; `numerics.dt` at most `86400` s.
+- **`numerics.sample_interp`** must be `barycentric` or `nearest` with `side_melt:
+  nemo_m2016` (the default) or `rackow`; its own default `leastsq` is refused there.
+- **2-D runs** need `current: surface`, and with `decay: true` also `side_melt: nemo`
+  and `basal_level: surface`; `grounding: false` where the store has no bed;
+  `mode.sigma_layer` null or `0` and `mode.sigma_mean: false`.
+- **Regional meshes** (a regional extract, `mesh.crop_bbox`, or less than 55 % of the
+  globe) need `boundaries_as_coast: true`; every edge of the mesh then holds the
+  icebergs.
+- **Refused:** diffusion, every other physics module, backward runs, a release depth
+  other than `0`. `numerics.beaching` has no effect on icebergs.
+- **Output:** the sizes, the mass and the melt by process at every record, the released
+  mass and eight counters once per trajectory (`docs/iceberg.md` §8); 128 bytes per
+  particle, all in the restart. Global attributes `iceberg_<key>`.
+- **Statistics weights:** with `statistics.weights` on `berg_mass` or `berg_dmelt`,
+  `quantum` must equal `mass_quantum_kg` and `units` must be `kg`. For `berg_mass`,
+  `max` must not be below the largest released mass of a particle. Weighted items with
+  `berg_dmelt` need `every_steps: 1`.
+- **Tests:** `tests/test_iceberg_kernels.py`, `tests/test_iceberg_config.py`,
+  `tests/test_column_mean.py`, `tests/test_coast_hold.py`,
+  `tests/test_grounded_status.py`, `tests/test_column_requirements.py`,
+  `tests/test_step_inputs.py`, `tests/test_property_reset.py`,
+  `tests/test_column_terms.py`, `tests/test_column_loop.py`, and
+  `tests/test_physics_ast.py`.
 
 ## 9. Command-line overrides
 

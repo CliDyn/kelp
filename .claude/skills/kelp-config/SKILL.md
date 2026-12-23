@@ -1,6 +1,6 @@
 ---
 name: kelp-config
-description: Use when a KELP YAML run configuration is written, edited, reviewed or debugged — mesh and velocity files, variable names, 2-D or 3-D, backward tracking, diffusion, beaching, sampling, the time window, release dates or a maximum age, the in-run statistics section, physics modules (buoyancy for settling or rising particles, dvm for diel vertical migration, biofouling for algal biofouling of microplastic spheres, regulated_sinking for nutrient-regulated phytoplankton sinking, sea_ice for pure or two-state sea-ice drift, windage for 10-m wind drag, stokes for wave-induced Stokes drift, oil for oil slick drift, evaporation, wave entrainment, and oil-record weathering, bgc_traits for decaying super-individual weights), auxiliary forcing streams, resumed runs — or when KELP opened the wrong file or variable, ignored a key, or failed at startup on a config value, even if the user never says config.
+description: Use when a KELP YAML run configuration is written, edited, reviewed or debugged — mesh and velocity files, variable names, 2-D or 3-D, backward tracking, diffusion, beaching, sampling, the time window, release dates or a maximum age, the in-run statistics section, physics modules (buoyancy for settling or rising particles, dvm for diel vertical migration, biofouling for algal biofouling of microplastic spheres, regulated_sinking for nutrient-regulated phytoplankton sinking, sea_ice for pure or two-state sea-ice drift, windage for 10-m wind drag, stokes for wave-induced Stokes drift, oil for oil slick drift, evaporation, wave entrainment, and oil-record weathering, iceberg for icebergs that drift, melt and run aground, bgc_traits for decaying super-individual weights), auxiliary forcing streams, resumed runs — or when KELP opened the wrong file or variable, ignored a key, or failed at startup on a config value, even if the user never says config.
 ---
 
 # Writing a KELP run config
@@ -387,7 +387,7 @@ statistics:
 
 An optional `modules:` section configures physics modules; unlike the five core
 sections it refuses unknown module names, unknown keys, and invalid values at
-load. This version ships nine built-in modules. For 3-D vertical motion
+load. This version ships ten built-in modules. For 3-D vertical motion
 (`mode.Fdrift3D: true` on FESOM2, FESOM 1.4, HEALPix z-levels, or — for
 prescribed-speed `buoyancy` and `dvm` — FESOM-C sigma; refused in 2-D, with
 `rk45`, and with NEMO C-grid 3-D), **`buoyancy`** (settling or rising
@@ -417,7 +417,9 @@ optional per-stage sea-ice drift ramp, 3-D breaking-wave entrainment and
 droplet rise, and optional `adios_db`-schema oil-record weathering and
 emulsification; combines with `stokes` (`source: waves`),
 refuses `bgc_traits`, `buoyancy`, `dvm`, `windage`, `sea_ice`, `biofouling`,
-`regulated_sinking`, and `stokes` with `wind_fraction`).
+`regulated_sinking`, `iceberg`, and `stokes` with `wind_fraction`). **`iceberg`**
+(icebergs of any size: drift, melt, capsize, grounding; 2-D or 3-D, forward, on
+FESOM2 or HEALPix dual meshes; no diffusion, no other module).
 
 ```yaml
 modules:
@@ -547,6 +549,17 @@ modules:
   #   din_var: DIN                # primary 3-D DIN, OR omit and set bgc_stream
   #   surface_outcome: clamp_alive  # required; only valid value
   #   bed_outcome: to_retired     # required: clamp_alive | to_settled | to_retired
+  # iceberg:                      # 2-D or 3-D, forward (fesom2, healpix dual); seeds at depth 0; alone, no diffusion
+  #   length_m: {source: seed_column, column: 7}     # m, or one number; length and width in either order
+  #   width_m: {source: seed_column, column: 8}      # m
+  #   thickness_m: {source: seed_column, column: 9}  # m, the whole thickness, not the draft
+  #   scale: {source: seed_column, column: 10}       # bergs per particle (default 1.0)
+  #   temp_var: temp              # the run's own output, K or degC
+  #   salt_var: salt
+  #   atmos_stream: atmos         # u10, v10; at most 6 h between records
+  #   ice_stream: ice             # conc, u, v, volume (per area, e.g. m_ice); at most 1 d
+  #   # 2-D output: also current: surface, side_melt: nemo, basal_level: surface
+  #   # regional mesh: boundaries_as_coast: true; no bed depth: grounding: false
 ```
 
 - **Key rules (`buoyancy`):** `w_sink` is in m/s, **positive down** (negative values rise),
@@ -757,6 +770,14 @@ modules:
     counters `rs_invalid_din_steps`, `rs_layer_cross_steps`.
   Full guides: `docs/biofouling.md`, `docs/regulated_sinking.md`,
   `docs/configuration.md` §8.8–§8.9.
+- **Key rules (`iceberg`):** set `numerics.sample_interp: barycentric` (the default
+  `leastsq` is refused in 3-D runs), `numerics.elem_search: local`, diffusion off,
+  `numerics.dt` at most one day. The `volume` of the ice stream is the ice volume per
+  area (`m_ice`, `sivolu`), not the floe thickness. A 3-D run needs `w`, though
+  icebergs do not use it. Statistics: weight `berg_mass` with `budget`, or
+  `berg_dmelt` with `counts` over cells and `status: [surfaced, settled, retired]`;
+  `quantum` equals `mass_quantum_kg`. Every key, the seed file with ten size classes
+  and the refusals: `docs/iceberg.md`. Template: `examples/config_iceberg.yaml`.
 
 ## Beaching on a coastal mesh
 

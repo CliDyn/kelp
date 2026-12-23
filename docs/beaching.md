@@ -56,7 +56,9 @@ too when `resuspension` is not `never`, or when its reason is `LANDFAST`
 (code 9, set by `modules.sea_ice` with `landfast: true` — clearing its reason
 to `0` so the reason reflects the current status); under `never` any other
 stranded particle stays BEACHED, so the beached count keeps every coastal
-stranding. A particle that strands in its last step of motion is
+stranding. A `SETTLED` particle with reason `GROUNDED` (code 10,
+`modules.iceberg`) likewise expires at its maximum age (clearing its reason to
+`0`). A particle that strands in its last step of motion is
 recorded as stranded in that step and expires at the start of the following
 one. The beaching hook leaves EXPIRED particles alone, so expiry cannot be
 undone (`configuration.md` §6).
@@ -76,10 +78,13 @@ set and the integrator picks it up again on the next step.
 
 A configuration chooses any subset of four criteria. They are **OR-combined**: a
 particle in the coastal set (`COASTAL_STATUSES`: `ALIVE`, and `SURFACED` when
-declared by physics modules) strands this step if *any* of the chosen criteria
+declared by physics modules, but not one frozen into sea ice, reason `FROZEN_IN`, and not an
+iceberg, reason `ICEBERG`) strands this step if *any* of the chosen criteria
 fires. Three of the criteria (`depth`, `coastal_element`, and `stochastic`) are
 evaluated inside `evaluate_beaching`; the fourth (`on_failure`) is applied first
-by `_apply_beaching_hook` (§5).
+by `_apply_beaching_hook` (§5). `on_failure` leaves icebergs alone too, so
+`numerics.beaching` has no effect on them: an iceberg that runs into a coast
+stays where the step began and may drift away later (`iceberg.md` §7).
 
 Throughout, the key quantity is the **raw column height** at the particle's
 nearest mesh node:

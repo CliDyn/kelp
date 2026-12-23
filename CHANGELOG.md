@@ -5,6 +5,53 @@ All notable changes to KELP are recorded here. The format follows
 [Semantic Versioning](https://semver.org/). Public history starts with 0.9.0;
 the tracker was developed privately from 2026-06.
 
+## [Unreleased]
+
+### Added
+
+- **Icebergs (`modules.iceberg`).** The particles of a run can now be icebergs of
+  any size, from small bergs to giant ones. The module runs forward in time on
+  FESOM2 and HEALPix output, in 3-D or with surface fields only (`docs/iceberg.md`,
+  `examples/config_iceberg.yaml`).
+  - An iceberg drifts with the current averaged over its draft and with the wind
+    (Wagner et al., 2017a). In dense, strong sea ice it moves with the ice (Lichey
+    and Hellmer, 2001; Rackow et al., 2017).
+  - It melts at its base and at its sides, and waves erode it. The formulas are
+    those of the NEMO iceberg model (Bigg et al., 1997; Marsh et al., 2015; Merino
+    et al., 2016). Forms of Rackow et al. (2017) and England et al. (2020) can be
+    chosen instead.
+  - It capsizes when it is too narrow for its thickness (Wagner et al., 2017b). It
+    rests while its keel is on the bed, and floats again when it has become thin
+    enough. A coast or the front of an ice shelf holds it until wind and current
+    carry it away.
+  - The sizes can be one number for all icebergs or stand in the seed file, from
+    column 7 on. The output has the size, the mass and the mass lost by each
+    process. Released mass, present mass and melted mass always add up exactly.
+  - The in-run statistics can sum the remaining ice by status, or make a map of the
+    meltwater.
+- **Maximum age and statistics of icebergs.** `time.max_age_days` also ends an
+  iceberg that is aground (`settled` with the reason `grounded`); other settled
+  particles are not affected. In a run with icebergs the `failures` item also counts
+  the changes from `settled` to `surfaced`, `retired` and `expired`.
+- **For authors of modules:**
+  - `FieldRequirement` can ask for the run's own output over a depth. `column_mean`
+    is the mean from the surface down to a depth, `column_anomaly` the mean of the
+    current minus its top layer, and `column_top` the current of the top layer.
+    `depth_from` names the property that holds the depth, `offset_const` a constant
+    to subtract first, and `cadence_key` the setting that a refusal of a too long
+    record interval names.
+  - `PropertySpec(reset=True)` sets a property back at the start of every step, for
+    an amount that belongs to one step. A weighted statistics item with
+    `every_steps` above 1 is refused for such a weight.
+  - New inputs of `post_step` kernels: `u_start`, `v_start`, `eta_nn`, `held`. New
+    inputs of `velocity_lock` kernels of kind `field`: `lock_thick`, `lock_thick_ok`.
+  - `PreflightContext` tells more about the run: `mesh_cut`, `mesh_share()`,
+    `bed_stepped`, `z_levels_full`, `beaching_enabled`.
+  - The observer of a job (`leg_monitor`) now runs after the `post_step` kernels, so
+    it sees the properties that the step has written.
+  - New reason code `ICEBERG` (12). A particle with it is held at coasts and ice
+    shelves (`kelp.engine.coast`) and never beaches.
+
 ## [1.4.0] - 2026-12-22
 
 ### Changed

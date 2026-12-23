@@ -1,0 +1,120 @@
+# =========================================================================
+# Example: 3-D iceberg drift, melt, capsize, and grounding on a FESOM2
+# global mesh with node velocities (unod, vnod), 6-hourly 10-m wind
+# (cf_latlon), daily sea ice (fesom2), and a monthly mass budget.
+#
+# Per-berg sizes come from columns 7-10 of the seed file:
+#   lon lat 0 release_s 0 0 length_m width_m thickness_m scale
+# (depth must be 0; thickness_m is total thickness, not draft).
+#
+# For 2-D ocean output only, set mode.Fdrift2D: true, mode.Fdrift3D: false,
+# remove mode.var_w, and set current: surface, side_melt: nemo,
+# basal_level: surface (and grounding: false if the store has no bed).
+#
+# Paths below are placeholders -- edit them for the local machine.
+# Full reference: docs/iceberg.md, docs/aux_streams.md,
+# docs/statistics.md, and docs/configuration.md.
+# =========================================================================
+mode:
+  Fdrift2D: false
+  Fdrift3D: true                # required for draft-mean current and 3-D melt
+  time_dir: 1.0                 # backward runs are refused
+  var_u: unod                   # daily node velocities; element u/v use uv_interp: leastsq
+  var_v: vnod
+  var_w: w                      # required by the 3-D reader (unused by icebergs)
+  var_eta: ssh                  # sea-surface elevation for grounding (depth_nn + eta_nn)
+  # max_levels: 24              # optional: read only down to at least the deepest keel
+  track_failure_reason: true
+
+numerics:
+  dt: 21600.0                   # 6 h step (at most 86400 s)
+  integrator: rk2               # euler / rk2 / rk4 (rk45 is refused)
+  uv_interp: barycentric        # required for node-layout unod/vnod
+  w_interp: barycentric         # engages the fused 3-D RK2 path
+  sample_interp: barycentric    # barycentric or nearest required for draft-mean T/S
+  elem_search: local            # walk is refused (held bergs at coasts)
+  temporal_interp: true
+  temporal_reconstruction: linear
+  output_freq: 4                # daily trajectory output at 6 h steps
+  checkpoint_freq: 120
+  diffusion:
+    enabled: false              # diffusion is refused in iceberg runs
+
+mesh:
+  type: fesom2
+  meshpath: path/to/fesom2_mesh/fesom.mesh.diag.nc
+  rotation: fesom2              # polar-safe tracking frame; geographic output
+
+data:
+  ncinput: path/to/fesom2_output          # directory holding unod, vnod, w, temp, salt, ssh
+  inicloud: path/to/bergs.dat             # columns 1-6 + length_m width_m thickness_m scale
+  output_path: tracks_bergs.zarr
+  time_averaging: mean                    # end-stamped daily ocean means
+  aux_streams:
+    atmos:                                # 6-hourly 10-m wind on a regular lat-lon grid
+      reader: cf_latlon
+      path: path/to/forcing/wind_10m_2005_*.nc
+      variables:
+        u10: u10                          # eastward 10-m wind, m s-1
+        v10: v10                          # northward 10-m wind, m s-1
+      time_averaging: instant
+    ice:                                  # daily sea-ice fields on the run's FESOM2 mesh
+      reader: fesom2
+      path: path/to/fesom2_output
+      variables:
+        conc: a_ice                       # ice concentration (fraction/percent auto-decided)
+        u: uice                           # eastward ice velocity, m s-1
+        v: vice                           # northward ice velocity, m s-1
+        volume: m_ice                     # ice volume per unit area, m (not floe thickness)
+      time_averaging: mean
+
+time:
+  start_time_idx: 0
+  n_steps: 1460                           # 365 days at 6 h steps
+  on_exhausted: stop                      # cycle is refused with auxiliary streams
+  num_runs: 1
+
+modules:
+  iceberg:
+    length_m:    {source: seed_column, column: 7}
+    width_m:     {source: seed_column, column: 8}
+    thickness_m: {source: seed_column, column: 9}
+    scale:       {source: seed_column, column: 10}
+    temp_var: temp                        # run's own ocean temperature (K or degC units)
+    salt_var: salt                        # run's own ocean salinity (for freezing gate / rackow)
+    atmos_stream: atmos
+    ice_stream: ice                       # optional only with lock: false
+    current: draft_mean                   # draft_mean | surface
+    lock: true                            # move with dense, strong sea ice
+    lock_strength: true                   # false: lock on concentration alone
+    thickness_source: volume              # volume (per area) | thickness
+    decay: true
+    coeffs: nemo                          # nemo | england
+    basal_level: keel                     # keel | surface
+    basal_gate: freezing                  # freezing | none
+    side_melt: nemo_m2016                 # nemo_m2016 | nemo | rackow
+    erosion: nemo                         # nemo | england
+    slip_floor: 0.01                      # m s-1
+    capsize: true
+    grounding: true
+    boundaries_as_coast: false            # set true on a regional mesh
+    mass_quantum_kg: 1000.0
+    max_forcing_interval_h: 6.0           # wind cadence limit, h
+    ocean_max_interval_d: 1.0             # ocean cadence limit, d
+    ice_max_interval_d: 1.0               # ice cadence limit, d
+
+statistics:
+  output_path: berg_statistics.zarr
+  weights:
+    property: berg_mass                   # dynamic weight read at every step end
+    quantum: 1000.0                       # must match iceberg.mass_quantum_kg
+    max: 1.0e+12                          # at least the largest released particle mass (kg)
+    units: kg                             # required
+  windows:
+    month: {every: 1M}
+  items:
+    - name: mass_by_status
+      type: budget
+      by: [window]
+      window: month
+      weighted: true                      # remaining iceberg mass by status (surfaced, settled, retired)

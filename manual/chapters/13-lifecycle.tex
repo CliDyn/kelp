@@ -34,7 +34,9 @@ physics module (\cref{sec:mod-statuses,sec:mod-column}):
     missing, and may return to \code{ALIVE} via a \code{post\_step} proposal (such as surface re-entrainment).
   \item \code{SETTLED} (7) holds a particle immobile on the sea floor, emitted by an absorbing bed outcome
     such as \code{to\_settled}. It neither drifts nor beaches nor expires in this version, tracks the moving
-    end-of-step bed depth on sigma meshes, and may become mobile again if a module proposes it.
+    end-of-step bed depth on sigma meshes, and may become mobile again if a module proposes it. An iceberg
+    aground (reason \code{GROUNDED}) is \code{SETTLED} too, but it stays at the sea surface and it does
+    expire (\cref{ch:iceberg}).
   \item \code{RETIRED} (8) removes a particle permanently at a boundary, emitted by \code{to\_retired}; like
     \code{OUTSIDE} and \code{EXPIRED}, it is terminal and ignores every later proposal.
 \end{itemize}
@@ -104,13 +106,13 @@ stage found no fit or no containing element), \code{OUT\_OF\_BOUNDS} (2; the fin
 \code{SURFACE\_HIT} (3) and \code{BOTTOM\_HIT} (4). In passive runs without absorbing module outcomes, codes 3
 and 4 never occur because vertical clamping does not change status (\cref{sec:life-bc}); in runs with physics
 modules, an absorbing surface outcome sets \code{SURFACE\_HIT} (for \code{SURFACED} or surface \code{RETIRED})
-and an absorbing bed outcome sets \code{BOTTOM\_HIT} (for \code{SETTLED} or bed \code{RETIRED}). Seven
+and an absorbing bed outcome sets \code{BOTTOM\_HIT} (for \code{SETTLED} or bed \code{RETIRED}). Eight
 further codes --- \code{ICE\_ABSENT} (5), \code{MELTED} (6), \code{MORTALITY} (7), \code{TRAPPED} (8),
-\code{LANDFAST} (9), \code{GROUNDED} (10), and \code{FROZEN\_IN} (11) --- are declared only when an active
+\code{LANDFAST} (9), \code{GROUNDED} (10), \code{FROZEN\_IN} (11), and \code{ICEBERG} (12) --- are declared only when an active
 physics module lists them in its status proposals or initial states: \code{modules.sea\_ice} sets
-\code{ICE\_ABSENT}, \code{LANDFAST}, and \code{FROZEN\_IN}, \code{modules.bgc\_traits} sets \code{MORTALITY}, and
-no built-in module sets \code{MELTED}, \code{TRAPPED}, or \code{GROUNDED}
-(\cref{sec:mod-statuses,ch:seaice,sec:col-bgc-retire}).
+\code{ICE\_ABSENT}, \code{LANDFAST}, and \code{FROZEN\_IN}, \code{modules.bgc\_traits} sets \code{MORTALITY},
+\code{modules.iceberg} sets \code{ICEBERG}, \code{GROUNDED}, and \code{MELTED}, and no built-in module sets
+\code{TRAPPED} (\cref{sec:mod-statuses,ch:seaice,sec:col-bgc-retire,ch:iceberg}).
 
 The field has sticky cause-of-death semantics inside the integrators: once set on removal it is never
 overwritten by later steps, and every integration path records it, fused and unfused alike (\cref{ch:fused}).
@@ -118,7 +120,7 @@ A beaching \conf{on\_failure} remap, stranding of a \code{SURFACED} particle, re
 expiry of a \code{SURFACED} particle clears the reason to \code{NONE} (an \code{ALIVE} particle that beaches
 under the criteria keeps its reason, and a winning module status proposal replaces it). The array is written to
 the trajectory output under the variable name \code{failure\_reason} (flag table 0--4, extended with any
-declared codes from 5--11) and to checkpoints.
+declared codes from 5--12) and to checkpoints.
 
 \section{Lateral removal versus vertical limits}\label{sec:life-bc}
 
@@ -307,7 +309,8 @@ A particle with release step $r$ (zero without a delayed release) moves in the s
 start of step $r+N$, after the releases of that step and before the integrator, it becomes \code{EXPIRED}. A mobile particle (\code{ALIVE} or \code{SURFACED}) always expires (an expiring \code{SURFACED} particle clears
 its failure reason to \code{NONE}); a \code{BEACHED} one expires only when resuspension is possible (under
 \conf{resuspension: never} it stays \code{BEACHED}); \code{OUTSIDE}, \code{SETTLED} and \code{RETIRED}
-particles never expire in this version. Because
+particles never expire in this version, except an iceberg aground (\code{SETTLED} with the reason
+\code{GROUNDED}, \cref{ch:iceberg}). Because
 the expiry comes at the start of the following step, a stranding or an exit in the last step of motion is
 recorded as such, and the state at age $N$ is an ordinary \code{ALIVE} state. The integrators copy an expired
 particle unchanged and the beaching hook leaves it alone, so the status cannot be undone. The first record

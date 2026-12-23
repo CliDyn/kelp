@@ -279,8 +279,13 @@ corresponding labels in code order (6, 7, 8) after the base entries (and after
   `beached_to_surfaced` last, after `beached_to_retired` (a landfast particle
   released back into mobile sea ice); a run whose `retired` or `surfaced` comes
   from a bed or surface outcome does not.
-  Transitions out of `settled` or between immobile statuses are not listed
-  because no module of this version produces them.
+  When `settled` is declared and the reason `GROUNDED` (code 10,
+  `modules.iceberg`) is among the run's reasons, `failures` appends
+  `settled_to_surfaced` (when `surfaced` is declared), `settled_to_retired`
+  (when `retired` is declared), and (with `time.max_age_days`)
+  `settled_to_expired` at the end of its `transition` coordinate. Any other
+  transition out of `settled` or `retired` is not listed, because no module of
+  this version produces it.
 - `counts` counts every particle whose post-hook status is in the item's
   `status` set (a string or list of status names, above; stored as a list in the
   item's `status` attribute whenever it is not `alive` or `alive_and_beached`).
@@ -328,7 +333,12 @@ the built-in `sea_ice` module (`modules.sea_ice`) emits `retired` (reason
 `ICE_ABSENT`, code 5) in `mode: pure`, `surfaced` (reason `FROZEN_IN`, code 11)
 in `mode: two_state`, and with `landfast: true` in either mode `beached` with
 reason `LANDFAST` (code 9), appending `beached_to_retired` in pure mode and
-`beached_to_surfaced` in two-state landfast runs to `failures` (§6.1). In a
+`beached_to_surfaced` in two-state landfast runs to `failures` (§6.1); the
+built-in `iceberg` module (`modules.iceberg`) emits `surfaced` (reason
+`ICEBERG`, code 12), `settled` (reason `GROUNDED`, code 10), and `retired`
+(reason `MELTED`, code 6), appending `settled_to_surfaced`,
+`settled_to_retired`, and (with `time.max_age_days`) `settled_to_expired` to
+`failures`. In a
 pure sea-ice run (any module masking the primary velocity), unmasked
 primary-velocity quantities (`u`, `v`, `u_eddy`, `v_eddy` and their
 `delta_`/`change_` forms in `sums`, `log_properties` or `along_path` `extrema`,
@@ -339,7 +349,7 @@ unmasked velocities rather than the concentration-masked ice stencil
 (`sea_ice.md` §8). The same horizontal velocity quantities, references, and
 `FlowSampler` / `sample_velocity` are also refused in runs with a velocity lock
 (`modules.sea_ice` in `mode: two_state`) or `velocity_add` terms (`windage`,
-`stokes`), because the sampler would report another velocity than the particle's
+`stokes`, `oil`, `iceberg`), because the sampler would report another velocity than the particle's
 (`sea_ice.md` §10).
 
 **Closing every open interval inside the run.** Whatever is still open at the
@@ -738,7 +748,7 @@ also `alive_to_expired` and `beached_to_expired`, and in a run whose modules
 declare `surfaced`, `settled` or `retired` also the module transitions of §4,
 such as `alive_to_settled`)
 and, when the run tracks failure reasons
-(`mode.track_failure_reason`), the dim `reason`: the run's declared `StatusReason` / `FailureReason` codes in code order, `0 … 4` in every run whose modules declare no other reason, `0 1 2 3 4 5 9` in a pure-ice run with `landfast: true` (`ICE_ABSENT` and `LANDFAST`), `0 1 2 3 4 11` in a two-state sea-ice run (`FROZEN_IN`), or `0 1 2 3 4 9 11` in a two-state run with `landfast: true`. The coordinate holds codes, not indices: a reason is binned at the position of its code in the coordinate. Stores whose `reason` coordinates differ are not merged.
+(`mode.track_failure_reason`), the dim `reason`: the run's declared `StatusReason` / `FailureReason` codes in code order, `0 … 4` in every run whose modules declare no other reason, `0 1 2 3 4 5 9` in a pure-ice run with `landfast: true` (`ICE_ABSENT` and `LANDFAST`), `0 1 2 3 4 11` in a two-state sea-ice run (`FROZEN_IN`), `0 1 2 3 4 9 11` in a two-state run with `landfast: true`, or `0 1 2 3 4 6 10 12` in an iceberg run (`MELTED`, `GROUNDED`, `ICEBERG`). The coordinate holds codes, not indices: a reason is binned at the position of its code in the coordinate. Stores whose `reason` coordinates differ are not merged.
 Binned at the post-step position and the step end (§4).
 
 **`crossings`** — one count per crossing of a line (§5.4), binned by `line`,
@@ -1090,6 +1100,18 @@ particle's mass or individual count changes during the run — such as
   (`n_pulses * sum(rint(w / q))`) or from `P * rint(particle_mass_kg / q)`:
   evaporated mass in a window with `S` sampled step ends is then
   `M_tot * q - sum_status(weight / S)` (`oil.md` §3).
+- **Weights that hold the amount of one step (`modules.iceberg`).** The weight
+  `berg_dmelt` is the mass that melted in the last step, not a mass that is still
+  there; it starts anew at every step (`PropertySpec.reset`). A weighted item with
+  `every_steps` above 1 would miss the melt of the steps between, so it is refused.
+  A weighted `snapshots` item is accepted, but it sums only the melt of the single
+  steps that end at its ages.
+- **Icebergs.** The weight `berg_mass` with a weighted `budget` item gives the mass
+  of ice that is left, by status. The weight `berg_dmelt` with a weighted `counts`
+  item over grid cells gives a map of the meltwater; the item needs `status:
+  [surfaced, settled, retired]`. `quantum` must equal the module's
+  `mass_quantum_kg` and `units` must be `kg`. A run has one weight, so the two need
+  two runs. Complete examples: `iceberg.md` §9.
 
 ### 6.3 Endpoint samples, quantities and row properties
 

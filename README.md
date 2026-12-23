@@ -26,7 +26,8 @@ terrain-following sigma layers in the vertical. Trajectories are integrated
 forward or backward in time, in two or three dimensions, with an optional random
 walk. A particle can follow the water, or have physics of its own: it can freeze into
 the sea ice, feel wind and waves, sink or rise, migrate between day and night, collect a
-biofilm, or be a parcel of oil that evaporates. The random draws of KELP are keyed to
+biofilm, be a parcel of oil that evaporates, or be an iceberg that melts and runs
+aground. The random draws of KELP are keyed to
 the particle and the time step, so stochastic trajectories are reproducible bit for bit
 across thread counts and restarts.
 
@@ -387,7 +388,7 @@ wind_factor: 0.03}}`. The keys, defaults and refused combinations are in
 [`docs/configuration.md`](docs/configuration.md) section 8; ready templates:
 `examples/config_sea_ice_*.yaml`, `config_surface_drift.yaml`,
 `config_dvm_field_light.yaml`, `config_biofouling.yaml`, `config_bgc_traits.yaml`,
-`config_oil_3d.yaml`.
+`config_oil_3d.yaml`, `config_iceberg.yaml`.
 
 ### `statistics` (optional)
 
@@ -526,6 +527,8 @@ the validation campaign and the `-m slow` cross-checks against Parcels.
     ([`docs/bgc_traits.md`](docs/bgc_traits.md)).
   - `oil` — evaporation, drift, mixing by breaking waves, rise and weathering of
     oil ([`docs/oil.md`](docs/oil.md)).
+  - `iceberg` — icebergs that drift with the current, the wind and the sea ice,
+    melt, capsize and run aground ([`docs/iceberg.md`](docs/iceberg.md)).
   - your own process as a small Python module
     ([`docs/dev/engine.md`](docs/dev/engine.md)).
 - **Forcing from other files** (`data.aux_streams`) — wind, waves, sea ice, light
