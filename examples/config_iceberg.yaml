@@ -81,7 +81,7 @@ modules:
     thickness_m: {source: seed_column, column: 9}
     scale:       {source: seed_column, column: 10}
     temp_var: temp                        # run's own ocean temperature (K or degC units)
-    salt_var: salt                        # run's own ocean salinity (for freezing gate / rackow)
+    salt_var: salt                        # run's own ocean salinity (basal_gate, three_equation, rackow)
     atmos_stream: atmos
     ice_stream: ice                       # optional only with lock: false
     current: draft_mean                   # draft_mean | surface

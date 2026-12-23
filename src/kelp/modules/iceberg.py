@@ -307,7 +307,7 @@ def _three_equations(speed, temp, salt, p, ratio, g_t, g_s, t_ice):
     heat = L_ICE + C_ICE * (fresh - t_ice)
     drive = C_SEA * g_t * ops.maximum(temp - (TF_S * salt + fresh), 0.0)
     b = g_s * heat - (C_SEA * g_t - C_ICE * g_s) * TF_S * salt - drive
-    # above 0: without a drive b is
+    # s is above 0: without a drive b is above 0
     s = ops.abs(b) + ops.sqrt(b * b + 4.0 * heat * g_s * drive)
     y = ops.select(b > 0.0, 2.0 * g_s * drive / s, s / (2.0 * heat))
     return ops.select(salt > 0.0, speed * y / ratio * DAY, 0.0)

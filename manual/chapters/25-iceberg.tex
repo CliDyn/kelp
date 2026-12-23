@@ -404,13 +404,16 @@ the base melts only where the water of the top layer is warmer than its freezing
 $U_t$ is \conf{slip\_background}, 0 by default. It stands for the root mean square speed of the motion that the ocean
 output does not have, such as tides and eddies in daily means. In a run a giant iceberg moves almost with the water, so
 this speed decides much of its melt. No value holds for all regions. It enters the melt at the base alone.
+For giant icebergs, tens of kilometres long, take \conf{basal\_law: three\_equation} with \conf{slip\_background: 0.03}
+by default: along the observed tracks of B30 and A68A this comes much closer to the thinning seen by satellites than the
+law of NEMO (the table is in \srcfile{docs/iceberg.md}, section 3.1).
 
 \paragraph{Base, the three equations.} \conf{basal\_law: three\_equation} takes the balances of heat and salt at the base,
 where the water is at its freezing point \citep{jenkins2010observation}:
 \begin{align}
   T_f &= \lambda_1 S_f + \lambda_2 + \lambda_3 D, \label{eq:berg-three-tf}\\
   c_w\,\Gamma_T\,U\,(T_b - T_f) &= w\,\bigl[L_i + c_i\,(T_f - T_i)\bigr], \label{eq:berg-three-heat}\\
-  \Gamma_S\,U\,(S_b - S_f) &= w\,S_f, \qquad M_b = \max\Bigl(w\,\frac{\rho_w}{\rho_b},\; 0\Bigr). \label{eq:berg-three-salt}
+  \Gamma_S\,U\,(S_b - S_f) &= w\,S_f, \qquad M_b = \max\Bigl(\SI{86400}{\second\per\day}\; w\,\frac{\rho_w}{\rho_{\mathrm{berg}}},\; 0\Bigr). \label{eq:berg-three-salt}
 \end{align}
 $T_f$ and $S_f$ are the temperature and the salinity of the water at the base itself, $w$ is the melt in metres of water
 per second, and the draft $D$ in metres is taken as dbar. $T_b$ and $S_b$ are the temperature and the salinity at the keel,
@@ -727,6 +730,11 @@ modules:
     thickness_source: volume
     decay: true
     coeffs: nemo
+    basal_law: nemo
+    slip_background: 0.0
+    basal_factor: 1.0
+    side_factor: 1.0
+    erosion_factor: 1.0
     basal_level: keel
     slip_ref: keel
     basal_gate: freezing
