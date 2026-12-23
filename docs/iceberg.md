@@ -430,8 +430,25 @@ modules:
     erosion_factor: 1.0
 ```
 
-**The three equations with a background speed**, for giant icebergs in water with tides. The
-0.05 m s-1 is an example; choose the speed for your region:
+**The three equations with a background speed**, by default for giant icebergs (tens of
+kilometres). A giant iceberg moves almost with the water, and daily means hold no tides, so the
+slip alone gives far too little melt. The table compares the laws, with the daily output of one
+ocean hindcast and hourly winds along the observed tracks of two icebergs, with the thinning
+seen by satellites (Braakmann-Folgmann et al. 2021, 2022), in metres per year:
+
+| | B30, Pacific sector, 2012–2018 | A68A, Weddell Sea | A68A, Scotia Sea |
+|---|---|---|---|
+| observed | 17.3 ± 1.8 | 7.8 ± 2.1 | 49.5 ± 6.5 |
+| `nemo` | 3 | 2 | 4 |
+| `nemo`, 0.03 m s-1 | 6 | 4 | 7 |
+| `three_equation` | 9 | 4 | 18 |
+| `three_equation`, 0.02 m s-1 | 14 | 7 | 26 |
+| `three_equation`, 0.03 m s-1 | 20 | 10 | 34 |
+| `three_equation`, 0.05 m s-1 | 30 | 16 | 52 |
+
+This is a calculation along the tracks with a constant draft, not a run. 0.02–0.03 m s-1 fits two
+of the three; the Scotia Sea needs more. Choose another speed when you know the tides of your
+region or your ocean output holds them:
 
 ```yaml
 modules:
@@ -444,7 +461,7 @@ modules:
     atmos_stream: atmos
     ice_stream: ice
     basal_law: three_equation
-    slip_background: 0.05          # m s-1
+    slip_background: 0.03          # m s-1
     heat_transfer: 1.1e-3          # Jenkins et al. (2010), the default
     salt_transfer: 3.1e-5          # Jenkins et al. (2010), the default
     ice_temperature: -15.0         # °C, the default
@@ -858,6 +875,8 @@ threads work as in every run.
 ## 12. References
 
 - Bigg, G. R., Wadley, M. R., Stevens, D. P., & Johnson, J. A. (1997). Modelling the dynamics and thermodynamics of icebergs. *Cold Regions Science and Technology*, 26(2), 113–135. https://doi.org/10.1016/S0165-232X(97)00012-8
+- Braakmann-Folgmann, A., Shepherd, A., & Ridout, A. (2021). Tracking changes in the area, thickness, and volume of the Thwaites tabular iceberg "B30" using satellite altimetry and imagery. *The Cryosphere*, 15, 3861–3876. https://doi.org/10.5194/tc-15-3861-2021
+- Braakmann-Folgmann, A., Shepherd, A., Gerrish, L., Izzard, J., & Ridout, A. (2022). Observing the disintegration of the A68A iceberg from space. *Remote Sensing of Environment*, 270, 112855. https://doi.org/10.1016/j.rse.2021.112855
 - England, M. R., Wagner, T. J. W., & Eisenman, I. (2020). Modeling the breakup of tabular icebergs. *Science Advances*, 6(51), eabd1273. https://doi.org/10.1126/sciadv.abd1273
 - Jenkins, A., Nicholls, K. W., & Corr, H. F. J. (2010). Observation and parameterization of ablation at the base of Ronne Ice Shelf, Antarctica. *Journal of Physical Oceanography*, 40(10), 2298–2312. https://doi.org/10.1175/2010JPO4317.1
 - Lichey, C., & Hellmer, H. H. (2001). Modeling giant-iceberg drift under the influence of sea ice in the Weddell Sea, Antarctica. *Journal of Glaciology*, 47(158), 452–460. https://doi.org/10.3189/172756501781832133

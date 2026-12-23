@@ -894,7 +894,7 @@ def _blocks(heading: str) -> list:
 
 @pytest.mark.parametrize("block, texts", [
     (0, ("basal law nemo ", "background speed 0 m/s", "factors basal 1, side 1, erosion 1")),
-    (1, ("basal law three_equation ", "background speed 0.05 m/s", "ice at -15 degC")),
+    (1, ("basal law three_equation ", "background speed 0.03 m/s", "ice at -15 degC")),
     (2, ("basal law nemo ", "factors basal 1, side 1, erosion 0")),
 ], ids=["nemo", "three_equation", "one_term_off"])
 def test_blocks_of_the_guide(tmp_path, block, texts):

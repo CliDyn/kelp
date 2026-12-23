@@ -558,6 +558,7 @@ modules:
   #   salt_var: salt
   #   atmos_stream: atmos         # u10, v10; at most 6 h between records
   #   ice_stream: ice             # conc, u, v, volume (per area, e.g. m_ice); at most 1 d
+  #   # giant bergs: basal_law: three_equation, slip_background: 0.03
   #   # 2-D output: also current: surface, side_melt: nemo, basal_level: surface, slip_ref: current
   #   # regional mesh: boundaries_as_coast: true; no bed depth: grounding: false
 ```
@@ -776,7 +777,12 @@ modules:
   area (`m_ice`, `sivolu`), not the floe thickness. A 3-D run needs `w`, though
   icebergs do not use it. Statistics: weight `berg_mass` with `budget`, or
   `berg_dmelt` with `counts` over cells and `status: [surfaced, settled, retired]`;
-  `quantum` equals `mass_quantum_kg`. Every key, the seed file with ten size classes
+  `quantum` equals `mass_quantum_kg`. The melt is chosen by keys, never in the code:
+  `basal_law` (`nemo` | `three_equation`), `slip_background`, `side_melt`, `erosion`,
+  `coeffs`, and `basal_factor` / `side_factor` / `erosion_factor` (0 = off). For giant
+  icebergs (tens of km) by default `basal_law: three_equation` with
+  `slip_background: 0.03` and without `basal_gate`: with `nemo` their base melts several
+  times too slowly (`docs/iceberg.md` §3.1). Every key, the seed file with ten size classes
   and the refusals: `docs/iceberg.md`. Template: `examples/config_iceberg.yaml`.
 
 ## Beaching on a coastal mesh

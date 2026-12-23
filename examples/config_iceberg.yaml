@@ -90,9 +90,14 @@ modules:
     thickness_source: volume              # volume (per area) | thickness
     decay: true
     coeffs: nemo                          # nemo | england
+    basal_law: nemo                       # nemo | three_equation (by default for giant bergs, with slip_background)
+    slip_background: 0.0                  # m s-1, tides and eddies the ocean output does not have; giant bergs: 0.03
+    basal_factor: 1.0                     # strength of the melt at the base ...
+    side_factor: 1.0                      # ... at the sides ...
+    erosion_factor: 1.0                   # ... and of the erosion by waves; 0 switches a term off
     basal_level: keel                     # keel | surface
     slip_ref: keel                        # keel | current: whose speed past the berg melts the base
-    basal_gate: freezing                  # freezing | none
+    basal_gate: freezing                  # freezing | none; with basal_law: nemo only
     side_melt: nemo_m2016                 # nemo_m2016 | nemo | rackow
     erosion: nemo                         # nemo | england
     slip_floor: 0.01                      # m s-1
