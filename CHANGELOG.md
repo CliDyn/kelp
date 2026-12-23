@@ -120,9 +120,6 @@ the tracker was developed privately from 2026-06.
   depth axis (such as sea surface height) listed in `mode.sample_vars` or
   `statistics.variables` now samples in a 3-D C-grid run instead of failing on
   its shape.
-
-### Fixed
-
 - **Auxiliary streams over many files.** A record of a latitude-longitude stream is read
   directly from the file that holds it. With ten years of hourly wind each record took
   about two seconds before, now milliseconds. The values are the same.
