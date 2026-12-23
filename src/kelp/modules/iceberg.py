@@ -37,6 +37,48 @@ The melt of a step is taken from the thickness first, then from the sides by mel
 (the splitting of the NEMO code).  Masses are kept as whole multiples of a quantum, so that the
 present mass and the three melted masses always add up exactly to the released mass.
 
+Settings (defaults shown, except for the sizes and the names)
+=============================================================
+
+::
+
+    length_m: {source: seed_column, column: 7}      # m, or one number for all bergs
+    width_m: {source: seed_column, column: 8}       # m; length and width in either order
+    thickness_m: {source: seed_column, column: 9}   # m, the whole thickness, not the draft
+    scale: 1.0                  # bergs per particle; also {source: seed_column, column: k}
+    temp_var: temp              # required with decay
+    salt_var: salt              # required with basal_gate: freezing and side_melt: rackow
+    atmos_stream: atmos         # the 10-m wind, roles u10 and v10
+    ice_stream: ice             # required with lock: roles conc, u, v and the thickness_source
+    current: draft_mean         # draft_mean | surface
+    lock: true                  # the berg moves with dense, strong ice
+    lock_strength: true         # false: the ice concentration alone decides
+    thickness_source: volume    # the role of the ice stream: volume (per area) | thickness
+    decay: true                 # false: the bergs do not melt
+    coeffs: nemo                # nemo | england: the coefficients of the basal and the side melt
+    basal_level: keel           # keel | surface: the temperature of the basal melt
+    basal_gate: freezing        # freezing | none
+    side_melt: nemo_m2016       # nemo_m2016 (mean over the draft) | nemo (surface) | rackow
+    erosion: nemo               # nemo | england
+    slip_floor: 0.01            # m s-1, the least speed of the water past the berg
+    capsize: true
+    grounding: true
+    boundaries_as_coast: false  # true: a regional mesh, every edge of which holds the bergs
+    rho_berg: 850.0             # kg m-3
+    rho_water: 1025.0           # kg m-3
+    c_air: 1.3                  # the drag coefficients of the wind drift
+    c_water: 0.9
+    # gamma: 0.018659           # the wind drift of a small berg per wind speed; default: from the
+    #                             densities and the drag coefficients
+    mass_quantum_kg: 1000.0
+    max_forcing_interval_h: 6.0 # the largest interval between two wind records
+    ocean_max_interval_d: 1.0   # the same for the run's own output ...
+    ice_max_interval_d: 1.0     # ... and for the ice
+
+A 2-D run has the surface layer only and needs ``current: surface``, ``side_melt: nemo`` and
+``basal_level: surface``.  Every particle of a run is a berg: other physics modules, diffusion
+and backward runs are refused.
+
 References
 ==========
 
@@ -47,17 +89,32 @@ References
 - Wagner, T. J. W., R. W. Dell and I. Eisenman (2017a), J. Phys. Oceanogr. 47, 1605-1616.
 - Wagner, T. J. W., A. A. Stern, R. W. Dell and I. Eisenman (2017b), Ocean Modelling 117, 88-96.
 
-This module imports only :mod:`kelp.api`.
+This module imports only :mod:`kelp.api`, NumPy and the standard library.
 """
 from __future__ import annotations
 
-from kelp.api import ops
+import inspect
+import math
+import numbers
+import warnings
+from types import MappingProxyType
+from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
 
-__all__ = ["KERNEL_FUNCTIONS", "iceberg_book", "iceberg_drift", "iceberg_init_draft",
+import numpy as np
+
+from kelp.api import ops, seawater
+from kelp.api import (BackwardPolicy, FieldRequirement, KernelSpec, Preflight, PropertySpec,
+                      Resources, RunShape)
+
+__all__ = ["KERNEL_FUNCTIONS", "KEYS", "MODULE_ID", "Iceberg", "iceberg_book",
+           "iceberg_drift", "iceberg_init_draft",
            "iceberg_init_longer", "iceberg_init_mass", "iceberg_init_quanta",
            "iceberg_init_shorter", "iceberg_init_status", "iceberg_init_value",
            "iceberg_init_volume", "iceberg_lock", "iceberg_lock_strong", "iceberg_step",
            "iceberg_step_2d"]
+
+#: the module id (kelp.api.ids.BUILTIN_MODULE_IDS["iceberg"])
+MODULE_ID = 41
 
 # Statuses in the kernels: 6 SURFACED, 7 SETTLED, 8 RETIRED; reasons: 6 MELTED, 10 GROUNDED,
 # 12 ICEBERG (kelp.api.ParticleStatus, StatusReason).
@@ -385,3 +442,706 @@ KERNEL_FUNCTIONS = (iceberg_init_status, iceberg_init_longer, iceberg_init_short
                     iceberg_init_value, iceberg_init_draft, iceberg_init_volume,
                     iceberg_init_quanta, iceberg_init_mass, iceberg_drift, iceberg_lock,
                     iceberg_lock_strong, iceberg_step, iceberg_step_2d, iceberg_book)
+
+
+# ---------------------------------------------------------------------------
+# The configuration
+# ---------------------------------------------------------------------------
+
+#: the ranges of the sizes of one berg, m
+SIZE_RANGES: Mapping[str, Tuple[float, float]] = MappingProxyType({
+    "length_m": (1.0, 500000.0), "width_m": (1.0, 500000.0), "thickness_m": (1.0, 1000.0)})
+_SIZES = tuple(SIZE_RANGES)
+#: ``const.side_kind`` by its index
+SIDE_MELTS = ("nemo_m2016", "nemo", "rackow")
+#: ``(cb, b1, b2)`` of the basal and the side melt (m, degC, day): Bigg et al. (1997) as in the
+#: NEMO code, and England et al. (2020)
+COEFFS: Mapping[str, Tuple[float, float, float]] = MappingProxyType({
+    "nemo": (0.58, 7.62e-3, 1.29e-3), "england": (0.57888, 0.0076032, 0.001296)})
+RHO_AIR = 1.2               # kg m-3
+#: the ice concentration below which a node takes no part in the ice velocity
+ICE_CONC_FLOOR = 0.01
+#: the longest time step, s
+DT_MAX = 86400.0
+#: a mesh that covers less of the globe is regional: the world ocean covers 0.71 of it, the ocean
+#: of one hemisphere about 0.40
+GLOBAL_SHARE = 0.55
+#: the share of the berg steps with a missing sample above which the end of a job warns
+MISSING_SHARE = 0.01
+_BACKWARD = ("a berg cannot be un-melted or un-grounded: backward runs are refused; valid: "
+             "mode.time_dir: 1.0")
+_COLUMN = "{source: seed_column, column: k} with k >= 7"
+_STREAM = "the name of a data.aux_streams entry"
+_VARIABLE = "the name of a variable of the run's output"
+_SEED_COLUMN_MIN = 7
+
+
+def _is_bool(value) -> bool:
+    return isinstance(value, (bool, np.bool_))
+
+
+def _real(key: str, value, valid: str, holds: Callable[[float], bool]) -> float:
+    """A finite real number (a boolean refused) for which ``holds`` is true, as a float."""
+    if not _is_bool(value) and isinstance(value, numbers.Real):
+        number = float(value)
+        if math.isfinite(number) and holds(number):
+            return number
+    raise ValueError(f"{key}: {value!r}; valid: {valid}")
+
+
+def _number(valid: str, holds: Callable[[float], bool]) -> Callable[[str, Any], float]:
+    return lambda key, value: _real(key, value, valid, holds)
+
+
+def _per_berg(valid: str, holds: Callable[[float], bool]) -> Callable[[str, Any], Any]:
+    """The parser of a number or ``{source: seed_column, column: k}``."""
+    def parse(key: str, value):
+        if not isinstance(value, Mapping):
+            return _real(key, value, f"{valid}, or {_COLUMN}", holds)
+        column = value.get("column")
+        if (set(value) != {"source", "column"} or value["source"] != "seed_column"
+                or _is_bool(column) or not isinstance(column, numbers.Integral)
+                or column < _SEED_COLUMN_MIN):
+            raise ValueError(f"{key}: {dict(value)!r}; valid: {_COLUMN} (columns 1-6 are the seed "
+                             "file's own)")
+        return {"source": "seed_column", "column": int(column)}
+    return parse
+
+
+def _size(key: str) -> Callable[[str, Any], Any]:
+    lo, hi = SIZE_RANGES[key]
+    return _per_berg(f"a number in [{lo:.0f}, {hi:.0f}] (m)", lambda x: lo <= x <= hi)
+
+
+def _flag(key: str, value) -> bool:
+    if not _is_bool(value):
+        raise ValueError(f"{key}: {value!r}; valid: true or false")
+    return bool(value)
+
+
+def _one_of(*valid: str) -> Callable[[str, Any], str]:
+    def parse(key: str, value) -> str:
+        if not isinstance(value, str) or value not in valid:
+            raise ValueError(f"{key}: {value!r}; valid: {', '.join(valid)}")
+        return value
+    return parse
+
+
+def _named(valid: str) -> Callable[[str, Any], str]:
+    def parse(key: str, value) -> str:
+        if not isinstance(value, str) or not value:
+            raise ValueError(f"{key}: {value!r}; valid: {valid}")
+        return value
+    return parse
+
+
+def _above_zero(x: float) -> bool:
+    return x > 0.0
+
+
+#: every key of the section with its parser ``(key, value) -> value`` and its default (None: none)
+_KEYS: Mapping[str, Tuple[Callable[[str, Any], Any], Any]] = MappingProxyType({
+    **{key: (_size(key), None) for key in _SIZES},
+    "scale": (_per_berg("a finite number > 0", _above_zero), 1.0),
+    "temp_var": (_named(_VARIABLE), None),
+    "salt_var": (_named(_VARIABLE), None),
+    "atmos_stream": (_named(_STREAM), None),
+    "ice_stream": (_named(_STREAM), None),
+    "current": (_one_of("draft_mean", "surface"), "draft_mean"),
+    "lock": (_flag, True),
+    "lock_strength": (_flag, True),
+    "thickness_source": (_one_of("volume", "thickness"), "volume"),
+    "decay": (_flag, True),
+    "coeffs": (_one_of(*COEFFS), "nemo"),
+    "basal_level": (_one_of("keel", "surface"), "keel"),
+    "basal_gate": (_one_of("freezing", "none"), "freezing"),
+    "side_melt": (_one_of(*SIDE_MELTS), "nemo_m2016"),
+    "erosion": (_one_of("nemo", "england"), "nemo"),
+    "slip_floor": (_number("a number in [0, 0.1] (m s-1)", lambda x: 0.0 <= x <= 0.1), 0.01),
+    "capsize": (_flag, True),
+    "grounding": (_flag, True),
+    "boundaries_as_coast": (_flag, False),
+    "rho_berg": (_number("a number in (800, 920) kg m-3", lambda x: 800.0 < x < 920.0), 850.0),
+    "rho_water": (_number("a number in (1000, 1040) kg m-3", lambda x: 1000.0 < x < 1040.0),
+                  1025.0),
+    "c_air": (_number("a finite number > 0", _above_zero), 1.3),
+    "c_water": (_number("a finite number > 0", _above_zero), 0.9),
+    "gamma": (_number("a fraction in [0, 0.1] (0.018659 is 1.8659 % of the wind speed)",
+                      lambda x: 0.0 <= x <= 0.1), None),
+    "mass_quantum_kg": (_number("a finite number > 0 (kg)", _above_zero), 1000.0),
+    "max_forcing_interval_h": (_number("a finite number of hours > 0", _above_zero), 6.0),
+    "ocean_max_interval_d": (_number("a finite number of days > 0", _above_zero), 1.0),
+    "ice_max_interval_d": (_number("a finite number of days > 0", _above_zero), 1.0),
+})
+#: the keys of the section
+KEYS: Tuple[str, ...] = tuple(_KEYS)
+
+
+def _check_required(cfg: Mapping[str, Any]) -> None:
+    """The keys without a default that the settings need."""
+    for key in _SIZES:
+        if cfg[key] is None:
+            raise ValueError(f"{key} is required; valid: a number of metres, or {_COLUMN}")
+    if cfg["atmos_stream"] is None:
+        raise ValueError("atmos_stream is required (the 10-m wind, roles u10 and v10); valid: "
+                         f"{_STREAM}")
+    if cfg["lock"] and cfg["ice_stream"] is None:
+        raise ValueError("lock: true needs ice_stream, the stream of the sea ice (conc, u, v) in "
+                         "data.aux_streams; valid: ice_stream: <name>, or lock: false (bergs then "
+                         "never move with the ice and no ice damps their erosion)")
+    if not cfg["decay"]:
+        return
+    if cfg["temp_var"] is None:
+        raise ValueError(f"temp_var is required with decay: true; valid: {_VARIABLE}")
+    if cfg["salt_var"] is None:
+        for key, value, other in (("side_melt", "rackow", "side_melt: nemo_m2016"),
+                                  ("basal_gate", "freezing", "basal_gate: none")):
+            if cfg[key] == value:
+                raise ValueError(f"salt_var is required with {key}: {value} (the freezing point "
+                                 f"depends on the salinity); valid: {_VARIABLE}, or {other}")
+
+
+# ---------------------------------------------------------------------------
+# The declaration
+# ---------------------------------------------------------------------------
+
+_SIZE_PROPERTIES = (("berg_length", "length of a berg"), ("berg_width", "width of a berg"),
+                    ("berg_thickness", "thickness of a berg"), ("berg_draft", "draft of a berg"))
+_MELTS = (("berg_melt_basal", "mass melted at the base since the release"),
+          ("berg_melt_side", "mass melted at the sides since the release"),
+          ("berg_melt_erosion", "mass eroded by waves since the release"))
+_COUNTERS = (("berg_n_grounded", "times the berg ran aground"),
+             ("berg_n_refloated", "times the berg floated again"),
+             ("berg_n_capsized", "times the berg capsized"),
+             ("berg_n_held", "steps held at a coast or at an ice shelf"),
+             ("berg_n_no_wind", "steps without a usable wind"),
+             ("berg_n_no_water", "steps without a usable current, temperature or salinity"),
+             ("berg_n_no_ice", "steps in dense sea ice without a usable ice velocity or thickness"),
+             ("berg_n_no_bed", "steps without a usable depth of the bed or elevation"))
+#: the properties the step kernels write, in the order of their outputs
+_STEP_WRITES = ("berg_length", "berg_width", "berg_thickness", "berg_draft", "berg_mass",
+                "berg_melt_basal", "berg_melt_side", "berg_melt_erosion", "berg_dmelt",
+                "berg_n_capsized", "berg_n_held", "berg_n_no_wind", "berg_n_no_water",
+                "berg_n_no_ice", "berg_n_no_bed")
+#: the fixed inputs of the step kernels, by parameter; the other parameters are fields, properties
+#: and constants
+_STEP_FIXED = ("dt", "status0", "held", "z_top", "depth_nn", "eta_nn", "u_start", "v_start")
+_STEP_CONSTANTS = ("ratio", "q", "eps_c", "slip_floor", "cb", "b1", "b2", "t_offset", "decay",
+                   "basal_keel", "gate", "side_kind", "england", "capsize", "grounding", "lock_on",
+                   "strength_on")
+#: what the closing warning calls the three counters it watches
+_WATCHED = (("berg_n_no_wind", "no usable wind (no wind drift and too little erosion)"),
+            ("berg_n_no_water", "no usable current, temperature or salinity (no melt)"),
+            ("berg_n_no_bed", "no usable depth of the bed or elevation (no grounding)"))
+
+
+class _MissingWatch:
+    """The share of the berg steps of one job in which a sample was missing.  In memory only."""
+
+    def __init__(self) -> None:
+        self.steps = 0
+        self.missing = {name: 0 for name, _text in _WATCHED}
+        self._before: Optional[Dict[str, int]] = None
+
+    def update(self, arrays: Mapping[str, np.ndarray]) -> None:
+        """One step, its counters already written.  A counter grows by at most 1 per step, so in
+        the first step of a job one above 1 holds steps of an earlier job."""
+        now = {name: int(np.sum(arrays[name], dtype=np.int64)) for name in self.missing}
+        for name in self.missing:
+            self.missing[name] += (int(np.count_nonzero(arrays[name] == 1))
+                                   if self._before is None else now[name] - self._before[name])
+        self._before = now
+        status0 = arrays["status0"]
+        self.steps += int(np.count_nonzero((status0 == 6) | (status0 == 7)))
+
+    def summary(self) -> None:
+        """Warns about each sample missing in more than 1 % of the berg steps; no line."""
+        for name, text in _WATCHED:
+            if self.missing[name] > MISSING_SHARE * self.steps:
+                warnings.warn(f"modules.iceberg: {self.missing[name] / self.steps:.0%} of the berg "
+                              f"steps of this job had {text}; {name} has the steps per berg",
+                              UserWarning, stacklevel=2)
+
+
+def _first_row(bad: np.ndarray) -> int:
+    """The first true row, from 1.  A pulsed release repeats the rows of the seed file, so the
+    first one is a row of the file."""
+    return int(np.flatnonzero(bad)[0]) + 1
+
+
+class Iceberg:
+    """Icebergs (the module docstring has the settings).  ``for_run`` decides between the kernels
+    of a 2-D and a 3-D run; the declaration is that of the instance it returns."""
+    name = "iceberg"
+    version = "1"
+    module_id = MODULE_ID
+
+    def __init__(self, settings: Mapping[str, Any], *, flat: Optional[bool] = None) -> None:
+        self.settings = {key: settings[key] for key in KEYS}
+        self._flat = flat
+
+    # --- the configuration ---------------------------------------------------------------------
+
+    @classmethod
+    def parse_config(cls, raw: Mapping[str, Any]) -> "Iceberg":
+        """The configured module; refuses (ValueError) naming the key and the valid values."""
+        for key in raw:
+            if key not in KEYS:
+                raise ValueError(f"{key}: unknown setting; valid: {', '.join(KEYS)}")
+        cfg = {key: default if raw.get(key) is None else parse(key, raw[key])
+               for key, (parse, default) in _KEYS.items()}
+        _check_required(cfg)
+        return cls(cfg)
+
+    def canonical_config(self) -> Dict[str, Any]:
+        """Every key at its value in effect; None for a name that is not set and for a ``gamma``
+        from the densities and the drag coefficients."""
+        return dict(self.settings)
+
+    def for_run(self, shape: RunShape) -> "Iceberg":
+        """The module in a 2-D or a 3-D run.  A 2-D run is refused with a setting that needs
+        layers, and when it tracks another level than the surface."""
+        flat = shape.vertical == "2d"
+        if flat:
+            cfg = self.settings
+            if cfg["current"] == "draft_mean":
+                raise ValueError("current: draft_mean averages the current over the draft and "
+                                 "needs all layers; valid: mode.Fdrift3D: true, or for surface "
+                                 "output only current: surface with side_melt: nemo and "
+                                 "basal_level: surface")
+            if cfg["decay"]:
+                for key, value in (("side_melt", "nemo"), ("basal_level", "surface")):
+                    if cfg[key] != value:
+                        raise ValueError(f"{key}: {cfg[key]} needs the temperature below the "
+                                         "surface; valid: mode.Fdrift3D: true, or for surface "
+                                         f"output only {key}: {value}")
+            if shape.sigma_layer not in (None, 0):
+                raise ValueError("icebergs drift at the sea surface; this 2-D run tracks layer "
+                                 f"{shape.sigma_layer} (mode.sigma_layer); valid: "
+                                 "mode.sigma_layer null or 0")
+            if shape.sigma_mean:
+                raise ValueError("icebergs drift at the sea surface; this 2-D run asks for the "
+                                 "vertical mean (mode.sigma_mean: true); valid: mode.sigma_mean "
+                                 "false")
+        return type(self)(self.settings, flat=flat)
+
+    # --- the effective settings ----------------------------------------------------------------
+
+    @property
+    def _strength(self) -> bool:
+        """The strength of the ice takes part in the lock."""
+        return self.settings["lock"] and self.settings["lock_strength"]
+
+    @property
+    def _gamma(self) -> float:
+        """The wind drift of a small berg per wind speed (Wagner et al. 2017a, Eq. 7)."""
+        cfg = self.settings
+        if cfg["gamma"] is not None:
+            return cfg["gamma"]
+        berg, water = cfg["rho_berg"], cfg["rho_water"]
+        return math.sqrt(RHO_AIR * (water - berg) / (water * berg) * cfg["c_air"] / cfg["c_water"])
+
+    @property
+    def _ratio(self) -> float:
+        """The density of the berg over that of the water."""
+        return self.settings["rho_berg"] / self.settings["rho_water"]
+
+    # --- the declaration -----------------------------------------------------------------------
+
+    def properties(self) -> Tuple[PropertySpec, ...]:
+        """The sizes and masses, the melt by process, and the counters: 128 bytes per particle."""
+        quanta = f"{self.settings['mass_quantum_kg']:g} kg"
+        return (
+            tuple(PropertySpec(name, "float64", initial=0.0, units="m", long_name=text)
+                  for name, text in _SIZE_PROPERTIES)
+            + (PropertySpec("berg_mass", "float64", initial=0.0, units="kg",
+                            long_name="mass of all bergs of the particle"),)
+            + tuple(PropertySpec(name, "int64", initial=0, units=quanta, long_name=text)
+                    for name, text in _MELTS)
+            + (PropertySpec("berg_dmelt", "float64", initial=0.0, units="kg", reset=True,
+                            long_name="mass melted in the step that ends at the record"),
+               PropertySpec("berg_scale", "float64", initial=0.0, units="1", scope="trajectory",
+                            long_name="bergs per particle"),
+               PropertySpec("berg_q0", "int64", initial=0, units=quanta, scope="trajectory",
+                            long_name="released mass"),
+               PropertySpec("berg_v0", "float64", initial=0.0, units="m3", to_write=False,
+                            long_name="volume of one berg at the release"))
+            + tuple(PropertySpec(name, "int32", initial=0, units="1", scope="trajectory",
+                                 long_name=text) for name, text in _COUNTERS))
+
+    def required_fields(self) -> Tuple[FieldRequirement, ...]:
+        """The current averaged over the draft (every stage), the water and the wind of the step
+        start for the melt, the wind at every stage, and the ice."""
+        cfg = self.settings
+        ocean = {"max_interval_s": 86400.0 * cfg["ocean_max_interval_d"],
+                 "cadence_key": "ocean_max_interval_d"}
+        wind = {"units": "m s-1", "max_interval_s": 3600.0 * cfg["max_forcing_interval_h"],
+                "cadence_key": "max_forcing_interval_h"}
+        ice = {"max_interval_s": 86400.0 * cfg["ice_max_interval_d"],
+               "cadence_key": "ice_max_interval_d"}
+        draft = {"depth_from": "berg_draft"}
+        temp, salt = {"source_var": cfg["temp_var"]}, {"source_var": cfg["salt_var"]}
+        out: List[FieldRequirement] = []
+
+        def primary(role: str, evaluator: Optional[str] = None, kind: str = "passive_step", **kw):
+            out.append(FieldRequirement("primary", role, kind, evaluator=evaluator, **ocean, **kw))
+        deep = cfg["current"] == "draft_mean"
+        if deep:
+            primary("u_anom", "column_anomaly", "active_stage", north="v_anom", **draft)
+        if cfg["decay"]:
+            if deep:
+                primary("u_ref", "column_mean", north="v_ref", **draft)
+            primary("u_top", "column_top", north="v_top")
+            primary("t_top", **temp)
+            if cfg["basal_gate"] == "freezing":
+                primary("s_top", **salt)
+            if cfg["basal_level"] == "keel":
+                primary("t_keel", **temp, **draft)
+            if cfg["side_melt"] == "nemo_m2016":
+                _cb, b1, b2 = COEFFS[cfg["coeffs"]]
+                primary("side_rate", "column_mean", params={"c1": b1, "c2": b2},
+                        offset_const="t_offset", **temp, **draft)
+            elif cfg["side_melt"] == "rackow":
+                primary("t_mean", "column_mean", **temp, **draft)
+                primary("s_mean", "column_mean", **salt, **draft)
+        # the sample of the step start also counts the steps without a wind, so without melt too
+        out += [FieldRequirement(cfg["atmos_stream"], "u10", kind, north="v10", **wind)
+                for kind in ("active_stage", "passive_step")]
+        if cfg["ice_stream"] is not None:
+            out.append(FieldRequirement(cfg["ice_stream"], "conc", "active_stage",
+                                        evaluator="masked_uv", params={"floor": ICE_CONC_FLOOR},
+                                        **ice))
+            if self._strength:
+                role = cfg["thickness_source"]
+                out.append(FieldRequirement(cfg["ice_stream"], role, "passive_step",
+                                            evaluator="conc_at",
+                                            params={"volume": float(role == "volume")}, **ice))
+        return tuple(out)
+
+    def kernels(self) -> Tuple[KernelSpec, ...]:
+        """The release, the drift, the ice lock (``lock``), the step and the two counters of the
+        resolved status."""
+        def init(function, inputs, *outputs):
+            return KernelSpec("init_particles", function, inputs, outputs)
+
+        def given(key):
+            value = self.settings[key]
+            return f"const.{key}" if isinstance(value, float) else f"seed_column_{value['column']}"
+        out = (
+            init(iceberg_init_status, (), "status", "reason"),
+            init(iceberg_init_longer, (given("length_m"), given("width_m")), "berg_length"),
+            init(iceberg_init_shorter, (given("length_m"), given("width_m")), "berg_width"),
+            init(iceberg_init_value, (given("thickness_m"),), "berg_thickness"),
+            init(iceberg_init_value, (given("scale"),), "berg_scale"),
+            init(iceberg_init_draft, ("berg_thickness", "const.ratio"), "berg_draft"),
+            init(iceberg_init_volume, ("berg_length", "berg_width", "berg_thickness"), "berg_v0"),
+            init(iceberg_init_quanta, ("berg_v0", "berg_scale", "const.rho", "const.q"),
+                 "berg_q0"),
+            init(iceberg_init_mass, ("berg_q0", "const.q"), "berg_mass"),
+            KernelSpec("velocity_add", iceberg_drift,
+                       ("status", "time_dir", "lat_geo") + self._sampled("u_anom", "v_anom")
+                       + ("field.u10", "field.v10", "field_ok.u10", "field_ok.v10", "berg_length",
+                          "berg_width", "const.gamma", "const.c_water"), ("du", "dv"),
+                       needs_geo_pos=True),
+        )
+        if self.settings["lock"]:
+            thick = ("lock_thick", "lock_thick_ok") if self._strength else ()
+            out += (KernelSpec("velocity_lock",
+                               iceberg_lock_strong if self._strength else iceberg_lock,
+                               ("lock_conc", "lock_conc_ok", "lock_uv_ok") + thick, ("alpha",),
+                               statuses=("SURFACED",), vel_lock_kind="field"),)
+        return out + (self._step(), KernelSpec(
+            "post_resolve", iceberg_book,
+            ("status0", "status", "reason", "berg_n_grounded", "berg_n_refloated"),
+            ("berg_n_grounded", "berg_n_refloated")))
+
+    def _sampled(self, *roles: str) -> Tuple[str, ...]:
+        """The inputs of the samples ``roles``, then of their validities; the constants 0 and 1
+        for a role the settings do not ask for."""
+        asked = {role for req in self.required_fields() for role in (req.var, req.north)}
+        return (tuple(f"field.{r}" if r in asked else "const.zero" for r in roles)
+                + tuple(f"field_ok.{r}" if r in asked else "const.one" for r in roles))
+
+    def _step(self) -> KernelSpec:
+        """The ``post_step`` kernel, its inputs by the names of its parameters."""
+        if self._flat is None:
+            raise RuntimeError("modules.iceberg: kernels() before for_run(); the step depends on "
+                               "the run")
+        current = ("u_ref", "v_ref") if self.settings["current"] == "draft_mean" else (
+            "u_top", "v_top")
+        source = {name: name for name in _STEP_FIXED}
+        source.update({name: f"const.{name}" for name in _STEP_CONSTANTS})
+        for names, roles in ((("u_ref", "v_ref", "u_ref_ok", "v_ref_ok"), current),
+                             (("u_top", "v_top", "u_top_ok", "v_top_ok"), ("u_top", "v_top")),
+                             (("u10", "v10", "u10_ok", "v10_ok"), ("u10", "v10")),
+                             (("side_rate", "side_ok"), ("side_rate",)),
+                             *(((r, f"{r}_ok"), (r,))
+                               for r in ("t_top", "t_keel", "t_mean", "s_top", "s_mean"))):
+            source.update(zip(names, self._sampled(*roles), strict=True))
+        ice = self.settings["ice_stream"] is not None
+        source.update(conc="ice_conc" if ice else "const.zero",
+                      conc_ok="ice_conc_ok" if ice else "const.zero",
+                      thick_ok="ice_thick_ok" if self._strength else "const.one",
+                      all_masked="ice_end_all_masked" if ice else "const.zero")
+        function = iceberg_step_2d if self._flat else iceberg_step
+        # what is left are properties, under their own names
+        inputs = tuple(source.get(p, p) for p in inspect.signature(function).parameters)
+        head = ("status", "reason") if self._flat else ("status", "reason", "z")
+        return KernelSpec("post_step", function, inputs, head + _STEP_WRITES)
+
+    def resources(self) -> Resources:
+        return Resources(writes=("velocity.add", "status.initial", "status.proposal")
+                         + (("velocity.lock",) if self.settings["lock"] else ()))
+
+    def proposals(self) -> Tuple[Tuple[int, int], ...]:
+        """Aground ``(SETTLED, GROUNDED)``, afloat again ``(SURFACED, ICEBERG)``, melted
+        ``(RETIRED, MELTED)``."""
+        return ((7, 10), (6, 12), (8, 6))
+
+    def initial_pairs(self) -> Tuple[Tuple[int, int], ...]:
+        """``((SURFACED, ICEBERG),)``."""
+        return ((6, 12),)
+
+    def rng_streams(self) -> Dict[str, int]:
+        return {}
+
+    def backward_policy(self) -> BackwardPolicy:
+        return BackwardPolicy.REFUSE
+
+    def backward_refusal(self) -> str:
+        return _BACKWARD
+
+    # --- before the run --------------------------------------------------------------------------
+
+    def _released(self, context) -> Dict[str, np.ndarray]:
+        """``length_m``, ``width_m``, ``thickness_m`` and ``scale`` of the released bergs, checked:
+        one value per particle from a seed column, one value for a number."""
+        out = {}
+        for key in _SIZES + ("scale",):
+            value = self.settings[key]
+            if isinstance(value, float):
+                out[key] = np.array([value])
+                continue
+            x = out[key] = np.asarray(context.seed_column(value["column"]), dtype=np.float64)
+            lo, hi = SIZE_RANGES.get(key, (0.0, np.inf))
+            bad = ~(x > 0.0) if key == "scale" else ~((x >= lo) & (x <= hi))
+            if not bad.any():
+                continue
+            row = _first_row(bad)
+            head = f"{key} of {np.count_nonzero(bad)} of {x.size} bergs is"
+            first = f"the first in seed row {row} ({x[row - 1]:g})"
+            if key == "scale":
+                raise ValueError(f"{head} not above 0, {first}; valid: the number of bergs of the "
+                                 "particle, > 0")
+            raise ValueError(f"{head} outside [{lo:.0f}, {hi:.0f}] m, {first}; sizes are in "
+                             "metres; valid: length_m and width_m in [1, 500000], thickness_m in "
+                             "[1, 1000]")
+        return out
+
+    def _masses(self, sizes: Mapping[str, np.ndarray]) -> np.ndarray:
+        """The released masses in quanta, as the release kernels form them; refuses a mass below
+        one quantum and one whose quanta are not exact in float64."""
+        q = self.settings["mass_quantum_kg"]
+        volume = iceberg_init_volume(np.maximum(sizes["length_m"], sizes["width_m"]),
+                                     np.minimum(sizes["length_m"], sizes["width_m"]),
+                                     sizes["thickness_m"])
+        quanta = np.rint(sizes["scale"] * self.settings["rho_berg"] * volume / q)
+        for bad, what, valid in (
+                (quanta < 1.0, f"below one quantum of {q:g} kg", "a smaller mass_quantum_kg"),
+                (quanta >= 2.0 ** 53, f"2**53 or more quanta of {q:g} kg",
+                 "a larger mass_quantum_kg")):
+            if bad.any():
+                raise ValueError(f"the mass of {np.count_nonzero(bad)} of {quanta.size} bergs is "
+                                 f"{what}, the first in seed row {_first_row(bad)}; valid: {valid}")
+        return quanta
+
+    def _check_mesh(self, context, keel: float) -> None:
+        """The top interface, the bed, and the layers down to the deepest keel."""
+        levels = context.z_levels
+        if not self._flat and float(levels[0]) != 0.0:
+            raise ValueError("icebergs need the sea surface at the top interface (z_levels[0] = "
+                             f"0); the mesh's z_levels[0] is {float(levels[0]):g} m; valid: a mesh "
+                             "whose first interface is 0")
+        if self.settings["grounding"] and not np.any(np.asarray(context.depth) > 0.0):
+            raise ValueError("grounding needs the bed depth and the mesh has none "
+                             "(zbar_n_bottom of the FESOM2 mesh file; a depth variable or 3-D "
+                             "output on HEALPix); valid: a mesh with depths, or grounding: false")
+        full = context.z_levels_full
+        if (full is None or len(full) <= len(levels) or keel <= float(levels[-1])
+                or not any(r.depth_from for r in self.required_fields())):
+            return
+        # the interfaces down to the first one at the keel or below it
+        enough = int(np.searchsorted(full, keel)) + 1
+        valid = (f"max_levels of at least {enough}, or no max_levels" if enough < len(full)
+                 else "no max_levels")
+        raise ValueError(f"mode.max_levels {len(levels)} ends at {float(levels[-1]):g} m and the "
+                         f"deepest keel is at {keel:.1f} m; valid: {valid}")
+
+    def _temp_offset(self, context) -> float:
+        """What to subtract from the temperature to get degC; refuses temperature or salinity
+        without layers where the settings need them, and an unknown unit."""
+        if not self.settings["decay"]:
+            return 0.0
+        asked = {req.var for req in self.required_fields()}
+        for role, key, setting, other in (
+                ("t_keel", "temp_var", "basal_level: keel", "basal_level: surface"),
+                ("side_rate", "temp_var", "side_melt: nemo_m2016", "side_melt: nemo"),
+                ("t_mean", "temp_var", "side_melt: rackow", "side_melt: nemo"),
+                ("s_mean", "salt_var", "side_melt: rackow", "side_melt: nemo")):
+            if role in asked and not context.field_has_depth("primary", role):
+                raise ValueError(f"{setting} reads {self.settings[key]} below the surface, and the "
+                                 f"variable has no layers; valid: a {key} with layers, or {other}")
+        units = context.field_units("primary", "t_top")
+        try:
+            return seawater.temp_offset(units)
+        except ValueError:
+            has = "no units attribute" if units is None else f"units {units!r}"
+            raise ValueError(f"the temperature variable {self.settings['temp_var']} has {has}; "
+                             "valid: " + ", ".join(seawater.TEMP_KELVIN + seawater.TEMP_CELSIUS)
+                             ) from None
+
+    def _check_edges(self, context) -> None:
+        """A regional mesh, whose open edges would hold the bergs, unless that is asked for."""
+        if self.settings["boundaries_as_coast"]:
+            return
+        if context.mesh_cut is not None:
+            what = f"the mesh is cut out of a larger one ({context.mesh_cut})"
+        else:
+            share = context.mesh_share()
+            if share >= GLOBAL_SHARE:
+                return
+            what = f"the mesh covers {100.0 * share:.2g} % of the globe"
+        raise ValueError(f"{what}, so some of its edges are open water and not coast, and the mesh "
+                         "does not say which; valid: a global mesh, or boundaries_as_coast: true "
+                         "to hold bergs at every edge")
+
+    def _check_statistics_weights(self, context, largest: float) -> None:
+        """The statistics weights ``berg_mass`` and ``berg_dmelt`` have the quantum of the module
+        and kg, and ``max`` leaves room for the largest berg (``largest``, kg)."""
+        weights = context.statistics_weights()
+        if weights is None or weights["property"] not in ("berg_mass", "berg_dmelt"):
+            return
+        q = self.settings["mass_quantum_kg"]
+        if weights["quantum"] != q:
+            raise ValueError(f"statistics.weights.quantum {weights['quantum']!r} differs from "
+                             f"mass_quantum_kg {q!r}; valid: the same value")
+        if weights["units"] != "kg":
+            raise ValueError(f"statistics.weights.units {weights['units']}; valid: kg "
+                             f"({weights['property']} is in kg)")
+        if weights["property"] == "berg_mass" and weights["max"] < largest:
+            raise ValueError(f"statistics.weights.max {weights['max']!r} is below the mass of the "
+                             f"largest berg, {largest!r} kg; valid: at least that")
+
+    def preflight(self, context) -> Preflight:
+        """The checks before any output, the run constants and the lines of ``kelp info``."""
+        cfg = self.settings
+        sizes = self._released(context)
+        z = np.asarray(context.release_z, dtype=np.float64)
+        if np.any(z != 0.0):
+            row = _first_row(z != 0.0)
+            raise ValueError(f"release depth {float(z[row - 1]):g} m in seed row {row}; valid: 0 "
+                             "(an iceberg floats at the sea surface)")
+        dt = abs(float(context.dt))
+        if dt > DT_MAX:
+            raise ValueError(f"numerics.dt {dt:g} s is longer than a day, too long for the melt "
+                             f"and the grounding of a step; valid: at most {DT_MAX:g} s")
+        drafts = self._ratio * sizes["thickness_m"]
+        self._check_mesh(context, float(drafts.max(initial=0.0)))
+        t_offset = self._temp_offset(context)
+        largest = float(self._masses(sizes).max(initial=0.0)) * cfg["mass_quantum_kg"]
+        self._check_edges(context)
+        self._check_statistics_weights(context, largest)
+        cb, b1, b2 = COEFFS[cfg["coeffs"]]
+        constants = {
+            "zero": 0.0, "one": 1.0, "ratio": self._ratio, "rho": cfg["rho_berg"],
+            "q": cfg["mass_quantum_kg"], "gamma": self._gamma, "c_water": cfg["c_water"],
+            "eps_c": math.sqrt(6.0 * self._ratio * (1.0 - self._ratio)),
+            "slip_floor": cfg["slip_floor"], "cb": cb, "b1": b1, "b2": b2, "t_offset": t_offset,
+            "decay": cfg["decay"], "basal_keel": cfg["basal_level"] == "keel",
+            "gate": cfg["basal_gate"] == "freezing",
+            "side_kind": SIDE_MELTS.index(cfg["side_melt"]), "england": cfg["erosion"] == "england",
+            "capsize": cfg["capsize"], "grounding": cfg["grounding"], "lock_on": cfg["lock"],
+            "strength_on": self._strength,
+            **{key: cfg[key] for key in _SIZES + ("scale",) if isinstance(cfg[key], float)},
+        }
+        return Preflight(constants={name: float(value) for name, value in constants.items()},
+                         notes=self._notes(context, sizes, drafts),
+                         metadata={"bed_stepped": int(context.bed_stepped)})
+
+    def _notes(self, context, sizes: Mapping[str, np.ndarray], drafts) -> Tuple[str, ...]:
+        cfg = self.settings
+
+        def span(x, unit=" m"):
+            lo, hi = (f"{float(v):.4g}" for v in (x.min(initial=np.inf), x.max(initial=0.0)))
+            return (lo if lo == hi else f"{lo}-{hi}") + unit
+        notes = []
+        if all(x.size for x in sizes.values()):
+            notes.append(
+                "sizes: length " + span(np.maximum(sizes["length_m"], sizes["width_m"]))
+                + ", width " + span(np.minimum(sizes["length_m"], sizes["width_m"]))
+                + f", thickness {span(sizes['thickness_m'])}, draft {span(drafts)}; "
+                + f"bergs per particle {span(sizes['scale'], '')}")
+        if cfg["decay"]:
+            basal = f"at the {cfg['basal_level']}, " + (
+                "only above the freezing point" if cfg["basal_gate"] == "freezing" else "always")
+            melt = (f"coefficients {cfg['coeffs']}, basal {basal}, side {cfg['side_melt']}, "
+                    f"erosion {cfg['erosion']}")
+        else:
+            melt = "off"
+        notes.append(f"current {cfg['current']}, wind drift gamma {self._gamma:.6g}; melt: {melt}; "
+                     f"capsize {_switch(cfg['capsize'])}, grounding {_switch(cfg['grounding'])}")
+        if cfg["lock"]:
+            notes.append(f"ice lock: concentration {A_ZONE:.2f}-{A_SILL:.2f}"
+                         + (f" and strength {P_ZONE:.0f}-{P_SILL:.0f} N/m, from the "
+                            f"{cfg['thickness_source']}"
+                            if self._strength else ""))
+        else:
+            notes.append("ice lock off")
+        if cfg["ice_stream"] is None and cfg["decay"]:
+            notes.append("no ice stream: erosion as in open water")
+        if context.beaching_enabled:
+            notes.append("numerics.beaching has no effect on icebergs")
+        if cfg["grounding"] and context.bed_stepped:
+            notes.append("bed: stepped, the lower interface of the deepest level with data (the "
+                         "store has no depth variable)")
+        size = sum(np.dtype(p.dtype).itemsize for p in self.properties())
+        return tuple(notes) + (f"state: {size} bytes per particle",)
+
+    def attributes(self, preflight, run) -> Dict[str, Any]:
+        """The global attributes: every setting at its value in effect (switches ``on`` or
+        ``off``; a name that is not set is left out), and the fixed numbers."""
+        values = {**self.settings, "gamma": self._gamma}
+        out: Dict[str, Any] = {}
+        for key, value in values.items():
+            if value is None:
+                continue
+            if isinstance(value, Mapping):
+                value = f"seed column {value['column']}"
+            out[f"iceberg_{key}"] = _switch(value) if _is_bool(value) else value
+        if preflight.metadata["bed_stepped"]:
+            out["iceberg_bed"] = "stepped"
+        out.update(iceberg_rho_air=RHO_AIR, iceberg_coriolis_min=F_MIN, iceberg_size_min_m=S_MIN,
+                   iceberg_lock_conc_limits=(A_ZONE, A_SILL),
+                   iceberg_lock_strength_limits=(P_ZONE, P_SILL), iceberg_ice_p_star=P_STAR,
+                   iceberg_ice_c_star=C_STAR, iceberg_berg_temperature=T_ICE,
+                   iceberg_england_a1=A1, iceberg_england_a2=A2)
+        return out
+
+    # --- the run log ---------------------------------------------------------------------------
+
+    def leg_monitor(self, dt: float) -> _MissingWatch:
+        """The watch on missing samples (:class:`_MissingWatch`)."""
+        return _MissingWatch()
+
+    def leg_summary(self, arrays: Mapping[str, np.ndarray]) -> str:
+        """The bergs by state and the totals of the events since the release."""
+        status = arrays["status"]
+        drifting, aground, melted = (int(np.count_nonzero(status == s)) for s in (6, 7, 8))
+        n = {name: int(np.sum(arrays[name], dtype=np.int64)) for name, _text in _COUNTERS}
+        return (f"iceberg: {drifting} drifting, {aground} aground, {melted} melted; went aground "
+                f"{n['berg_n_grounded']} times, refloated {n['berg_n_refloated']}, capsized "
+                f"{n['berg_n_capsized']}, held at a coast in {n['berg_n_held']} steps")
+
+
+def _switch(on) -> str:
+    return "on" if on else "off"

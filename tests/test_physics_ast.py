@@ -2024,7 +2024,7 @@ def _configured_modules():
     temperature scaling, and with a rate field and the retirement, the oil module with fixed
     properties and with a record (past its parser), in 3-D and in 2-D, with wind drag and ice,
     the biofouling module with each law and form of the growth, and the regulated-sinking module
-    with both laws."""
+    with both laws, the iceberg module with every option set of ``tests/test_iceberg_config.py``."""
     from kelp.modules import buoyancy
     from tests import _module_column, _physics_column
     out = []
@@ -2132,6 +2132,10 @@ def _configured_modules():
     for law in regulated_sinking.LAWS:
         out.append((regulated_sinking, regulated_sinking.RegulatedSinking.parse_config(
             {"law": law, **ends})))
+    from tests.test_iceberg_config import SETS
+    from tests.test_iceberg_config import module as iceberg_module
+    out += [(iceberg_kernels, iceberg_module(shape, **change))
+            for shape, change, *_declared in SETS.values()]
     return out
 
 
@@ -2164,7 +2168,7 @@ def test_kernels_name_only_kernel_functions():
     from kelp.modules import oil
     assert reached["kelp.modules.oil"] == {fn.__name__ for fn in oil.KERNEL_FUNCTIONS}
     from kelp.modules import biofouling, regulated_sinking
-    for physics in (biofouling, regulated_sinking):
+    for physics in (biofouling, regulated_sinking, iceberg_kernels):
         assert reached[physics.__name__] == {fn.__name__ for fn in physics.KERNEL_FUNCTIONS}
 
 

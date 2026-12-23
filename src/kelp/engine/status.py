@@ -8,7 +8,7 @@ statuses are ``ALIVE``, ``BEACHED``, ``OUTSIDE`` and ``NOT_RELEASED``, plus
 (6-8) are declared only by a run whose modules state a boundary outcome or a
 proposal that produces them (:func:`kelp.engine.registry.resolve_modules`
 passes them as extras); the module reason codes of
-:class:`~kelp.core.particles.StatusReason` (5-11) are declared, in the same way,
+:class:`~kelp.core.particles.StatusReason` (5-12) are declared, in the same way,
 only by a run whose modules propose them or give them as an initial state.  The
 declared sets equal the flag tables the trajectory writer puts on the
 ``status`` and ``failure_reason`` variables, and the declared reasons are the

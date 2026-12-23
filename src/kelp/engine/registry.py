@@ -88,6 +88,7 @@ BUILTIN_MODULES: Mapping[str, str] = MappingProxyType({
     "oil": "kelp.modules.oil:Oil",
     "biofouling": "kelp.modules.biofouling:Biofouling",
     "regulated_sinking": "kelp.modules.regulated_sinking:RegulatedSinking",
+    "iceberg": "kelp.modules.iceberg:Iceberg",
 })
 #: the hooks this version of KELP drives (their inputs: kelp.api.HOOK_INPUTS)
 DRIVEN_HOOKS: FrozenSet[str] = frozenset({"init_particles", "vertical_velocity", "post_step",
@@ -1300,7 +1301,7 @@ def _check_kernels(names, parts, properties: Tuple[PropertySpec, ...],
                     raise ValueError(f"{where}: a post_step kernel of a module that proposes "
                                      f"{names_} has the outputs (status, reason, z), got "
                                      f"{outputs!r}; valid: the depth output z, z_top for "
-                                     "surfaced and z_bot for settled")
+                                     "surfaced and grounded, z_bot for other settled")
                 continue
             if hook in ("update_state", "post_resolve"):
                 head = [o for o in outputs if o in POST_STEP_OUTPUTS[0]]
@@ -2299,7 +2300,8 @@ def resolve_module_paths(raw, config_dir: Path) -> None:
 
 
 #: what the ``velocity_add`` kernels of a built-in module add to the current
-_ADDED_VELOCITY = {"windage": "windage", "stokes": "Stokes drift", "oil": "wind drift"}
+_ADDED_VELOCITY = {"windage": "windage", "stokes": "Stokes drift", "oil": "wind drift",
+                   "iceberg": "the draft mean and the wind drift of an iceberg"}
 
 
 def velocity_long_names(resolved: Optional[ResolvedModules]) -> Dict[str, str]:

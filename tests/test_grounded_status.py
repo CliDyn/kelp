@@ -136,7 +136,7 @@ def test_2d_grounded_needs_no_depth(sandbox, tmp_path):
     ``GROUNDED`` -> red ("without a depth")."""
     text = ("modules.berg: kernel {}: a post_step kernel of a module that proposes {} has the "
             "outputs (status, reason, z), got ('status', 'reason'); valid: the depth output z, "
-            "z_top for surfaced and z_bot for settled")
+            "z_top for surfaced and grounded, z_bot for other settled")
     for proposals in ((ON_THE_BED,), (GROUNDED, ON_THE_BED)):
         _register(bottom_bare, None, proposals)
         with pytest.raises(ValueError) as exc:
