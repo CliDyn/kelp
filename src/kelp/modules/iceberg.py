@@ -710,8 +710,8 @@ def iceberg_book_huth(status0, status, reason, berg_length, berg_width, berg_thi
     w1 = berg_width - ops.select(wide, d, 0.0)
     length, width, calved, mass, k = _calve(k, l1, w1, berg_length, berg_width, berg_thickness,
                                             berg_v0, berg_q0, q3, q)
-    return (grounded, refloated, length, width, mass, berg_calved + calved, area - k * under,
-            berg_melt_erosion, berg_melt_side)
+    return (grounded, refloated, length, width, mass, berg_calved + calved,
+            ops.maximum(area - k * under, 0.0), berg_melt_erosion, berg_melt_side)
 
 
 #: every kernel of the module

@@ -1139,6 +1139,22 @@ def test_foot_rests():
         assert huth(**change, berg_foot=1e6)["berg_calved"] == 0.0
 
 
+def test_foot_at_three_pieces():
+    """A berg of exactly ``3 l`` is not longer, and one of exactly this width not wider, than that:
+    the first rests, the second loses its pieces from the length.  A foot one rounding short of nine
+    pieces never becomes negative.
+
+    Mutants: ``>=`` for ``>`` at the length -> red, at the width -> red; no lower limit of the foot
+    that stays -> red."""
+    three = 3.0 * (berg.fragment_factor(1e7, RHO_WATER) * 250.0 ** 0.75)
+    lost = dict(berg_melt_erosion=6e6, berg_foot=2.5 * PIECE)
+    assert huth(**lost, berg_length=three, berg_width=600.0)["berg_foot"] == 2.5 * PIECE
+    out = huth(**lost, berg_width=three)
+    assert out["berg_width"] == three and out["berg_length"] < 3000.0
+    under = three * (berg.foot_factor(1e7, 2.5e5, RHO_BERG, RHO_WATER) * 250.0 ** 0.25)
+    assert huth(berg_foot=math.nextafter(9.0 * under, 0.0))["berg_foot"] >= 0.0
+
+
 def test_foot_of_a_berg_that_does_not_break():
     """Where a piece would leave less than one quantum of the berg, the berg stays as it is and its
     foot too.  Mutant: the foot taken off all the same -> red."""
