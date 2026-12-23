@@ -31,6 +31,7 @@ from tests import _side_reader
 from tests import test_field_has_depth as fd
 from tests import test_nemo_cgrid3d as nemo3d
 from tests import test_side_reader_contract as contract
+from tests._stage2_modules import BedProbe
 from tests.test_primary_passive import _info
 from tests.test_side_reader_contract import two_names  # noqa: F401  (registers the reader)
 
@@ -574,6 +575,56 @@ def test_every_allowed_module_runs(tmp_path, monkeypatch, module):
     else:
         assert (np.abs(way(z[:, 0])) > 0.1).sum() >= 4
     np.testing.assert_allclose(z[:, 1] - z[:, 0], way(z[:, 0]), rtol=1e-9, atol=1e-12)
+
+
+@pytest.mark.filterwarnings("ignore:.*biofilm-depth coupling")
+def test_a_fouled_sphere_on_the_floor_of_its_cell(tmp_path, monkeypatch):
+    """Plastic spheres made heavy by their biofilm, in lit water with algae, are carried over a
+    floor of partial bottom cells 4 to 40 m thick.  A sphere held 1 mm above the floor of its cell
+    at the end of a step is on the bed at the start of the next one, also after it has moved into
+    another cell; one above a deeper floor is not.  On the bed the biofilm of a heavy sphere is
+    only lost, by grazing and respiration at 10 degC; off the bed it grows; a sphere that has
+    become light leaves the bed.  (The row ``side_3d``, which refuses the probe, is set aside.)
+
+    Mutants: the floor of the reference layer, or the floor without the 1 mm, for the bed -> red;
+    ``on_bed`` not read by the kernel -> red."""
+    monkeypatch.setattr(registry, "_RUNTIME_MODULES", {})
+    registry.register_module(BedProbe)
+    monkeypatch.setattr(capabilities, "ROWS",
+                        tuple(r for r in capabilities.ROWS if r.row_id != "side_3d"))
+    rng = np.random.default_rng(11)
+    fields = {**FIELDS, "NPPd3D": (2.4, "mmol m-3 d-1")}
+    _, floor = _case(tmp_path, monkeypatch, contract.Flow.uniform(0.25, 0.1),
+                     bottom=rng.uniform(4.0, 40.0, (2 * N, 2 * N)),
+                     fields={n: (np.full((4, 48, 48), a), u) for n, (a, u) in fields.items()})
+    i, j = np.divmod(rng.choice(4 * N * N, 80, replace=False), 2 * N)
+    px, py = 0.7 * (i - N + 0.3), 0.7 * (j - N + 0.5)
+    seeds = np.column_stack([px, py, floor[_cell(px, py)] - 2.0])
+    sphere = {**FIRST_STEPS["biofouling"][0], "r_pl": 1e-3, "a0": 5.1e11, "law": "dietrich1982",
+              "collision_eff": 1.0}
+    x, y, z, out, _ = _run(tmp_path, "fouled", seeds, {"biofouling": sphere, "bed_probe": {}},
+                           n_steps=10)
+    assert (out["status"] == contract.ALIVE).all()
+    cell = _cell(x, y)
+    bed = floor[cell] - BED_GAP
+    assert (z <= bed).all()
+    held = (z == bed)[:, :-1]
+    np.testing.assert_array_equal(out["bp_on_bed"], held)
+    came = np.zeros_like(held)
+    came[:, 1:] = ((np.diff(cell[0]) != 0) | (np.diff(cell[1]) != 0))[:, :-1]
+    assert (held & came).sum() > 20 and (~held & came).sum() > 20
+    a, w = out["bf_a"], out["bf_w"]
+    survival = np.exp(-(0.39 + 0.1 * 2.0 ** ((10.0 - 20.0) / 10.0)) / DAY * HOUR)
+    ratio = a[:, 1:] / a[:, :-1]
+    # the sphere at the end of a step against the water at the depth where the next one starts
+    water, _ = np.vectorize(seawater.state)(10.0, 35.0, z[:, 1:-1], 0.0)
+    heavy = out["bf_rho_tot"][:, :-1] >= water
+    rest = held[:, 1:] & heavy
+    assert rest.sum() > 200 and (~rest).sum() > 50
+    np.testing.assert_allclose(ratio[rest], survival, rtol=1e-12)
+    assert (ratio[~rest] > 1.0).all()
+    rises = held & (w < 0.0)
+    assert rises.sum() > 20 and (z[:, 1:] < bed[:, 1:])[rises].all()
 
 
 @pytest.mark.parametrize("bed", ["to_settled", "clamp_alive"])

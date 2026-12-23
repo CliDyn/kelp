@@ -103,15 +103,24 @@ def test_base_run(base):
 
 
 def test_alive_on_the_bed(base, tmp_path):
-    """``bed_outcome: clamp_alive``: the base run bit for bit up to step 9, then alive on the bed
-    with a biofilm that goes on growing, and three more steps with a layer crossing.
+    """``bed_outcome: clamp_alive`` over a lit bed with algae: the base run bit for bit up to
+    step 9, then alive on the bed, where it collects nothing and grows nothing: the biofilm falls
+    in every step by grazing and respiration alone.  When it has lost enough the sphere is lighter
+    than the water and leaves the bed, fouls again and comes back.
 
-    Mutant: the bed outcome fixed at ``to_settled`` -> red."""
-    t = fr.run(fr.bf_run(tmp_path / "run", {"bed_outcome": "clamp_alive"}))
-    before = np.s_[:, :cases.BF1_BED_STEP]
+    Mutants: the bed outcome fixed at ``to_settled`` -> red; ``on_bed`` always 0 (the biofilm
+    goes on growing on the bed) -> red; ``z > bed`` for ``z >= bed`` -> red."""
+    t = fr.run(fr.bf_run(tmp_path / "run", {"bed_outcome": "clamp_alive"}, n_steps=20))
+    bed, leaves = cases.BF1_BED_STEP, cases.BF1_FREE_LEAVES
+    before = np.s_[:, :bed]
     _assert_same(t, base, STATE + ("z", "status"), got_at=before, want_at=before)
+    a, z = t["bf_a"][0], t["z"][0]
+    assert (np.diff(a[bed:leaves + 1]) < 0.0).all()
+    np.testing.assert_allclose(a[bed:leaves + 1], a[bed] * np.exp(
+        -cases.BF1_LOSS / 86400.0 * fr.HOUR * np.arange(leaves - bed + 1)), rtol=1e-12)
+    assert (z[bed:leaves] == 100.0).all() and z[leaves] < 100.0 and t["bf_w"][0, leaves] < 0.0
     fr.check_rows(t, cases.BF1_FREE)
-    assert (t["status"] == 1).all() and (t["z"][0, cases.BF1_BED_STEP:] == 100.0).all()
+    assert (t["status"] == 1).all()
     assert fr.counters(t) == (0, 0, cases.BF1_FREE_LAYER_CROSS_STEPS)
 
 

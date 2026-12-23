@@ -770,7 +770,7 @@ statistics:
 Buoyant plastic spheres ($\rho_{\text{pl}} < \rho_w$) float until algal colonization raises their bulk
 density above seawater, after which they sink into darker, colder waters where grazing and respiration
 erode the biofilm and can restore buoyancy. The \conf{biofouling} module
-(\srcfile{modules/biofouling.py}, \fn{Biofouling}, \code{version = "1"}, \code{module\_id = 39})
+(\srcfile{modules/biofouling.py}, \fn{Biofouling}, \code{version = "2"}, \code{module\_id = 39})
 implements the biofilm model of \citet{kooi2017ups} in the 3-D host-model forcing formulation of
 \citet{lobelle2021global} and \citet{fischer2022modelling}. It carries four record-scope \code{float64}
 properties --- attached algal cell density \code{bf\_a} ($A$, \si{cells\,m^{-2}} of clean plastic area),
@@ -882,9 +882,19 @@ sub-step velocity is upward ($w < 0$), the kernel sets $u_{\text{set}} = 0$ in \
 sweep up algae by rising through water, though Brownian and shear encounters continue. Once
 $w \ge 0$ (or whenever $z > z_{\text{top}}$), $u_{\text{set}} = \lvert w\rvert$ is restored. Omitting
 this held rule causes a clean LDPE sphere of \SI{1}{mm} radius at \SI{25}{\degreeCelsius} and
-\SI{1}{mmol\,C\,m^{-3}} to sink in \SI{14.94}{d} instead of \SI{27.45}{d}. At the bed, \code{clamp\_alive}
-keeps particles \code{ALIVE} and able to defoul and re-float \citep{kreczak2021subsurface}, while
-\code{to\_settled} and \code{to\_retired} freeze or terminate them at $z_{\text{bot}}$.
+\SI{1}{mmol\,C\,m^{-3}} to sink in \SI{14.94}{d} instead of \SI{27.45}{d}.
+
+At the bed, \code{clamp\_alive} keeps particles \code{ALIVE}. A sphere that starts the step on the bed of
+its column and is not lighter than the water ($w \ge 0$) lies there: it does not move through the water, so
+it collects no algae and grows none, and \cref{eq:col-bf-ode} reduces to the loss by grazing and
+respiration,
+\begin{equation}\label{eq:col-bf-bed}
+  \frac{\dd A}{\dd t} = -\left(m_a + r_{20}\,Q_{10}^{(T - 20)/10}\right) A .
+\end{equation}
+Once it has become lighter than the bottom water it rises, and fouls again on its way
+\citep{kreczak2021subsurface}. With the settling speed kept in \cref{eq:col-bf-beta} a sphere on a shallow
+lit bed would grow without limit. \code{to\_settled} and \code{to\_retired} freeze or terminate particles at
+$z_{\text{bot}}$.
 
 \paragraph{Outer-step biofilm--depth coupling.} In a stratified water column, holding step-start $(T, S, c,
 \mathrm{NPP})$ and end-of-step \code{bf\_w} constant over the outer step $\dt$ introduces a splitting
@@ -1291,7 +1301,8 @@ at \SI{1}{mm} radius, the held onset is \SI{27.4519}{d} (hourly error \SI{-122.1
 the held rule. \fn{test\_positivity\_and\_exactness} confirms non-negativity over $10^5$ random sub-steps,
 $\varphi_1$ accuracy within $5\times 10^{-15}$ up to $x = 30$, and a 3-day dark decay ratio of $0.229925$
 at \SI{20}{\degreeCelsius}. Configured 100-m column runs (\srcfile{tests/\allowbreak test\_biofouling\_runs.py})
-verify sinking onset at step 4 and bed settlement at step 10 ($r_{\text{tot}} = \SI{1.0929}{mm}$,
+verify the loss of biofilm on the bed and the rise that follows it (\code{clamp\_alive}),
+sinking onset at step 4 and bed settlement at step 10 ($r_{\text{tot}} = \SI{1.0929}{mm}$,
 $\rho_{\text{tot}} = \SI{1029.50}{kg\,m^{-3}}$, $10$ layer-crossing steps), \SI{0.1}{\micro\metre}
 Brownian onset at step 9, invalid-temperature freeze and invalid-algae decay, TEOS-10 shift, auxiliary
 stream and separate \code{npp\_denom} in \si{mol\,m^{-3}}, a \SI{7200}{s} step whose two biofilm sub-steps

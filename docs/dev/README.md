@@ -537,13 +537,13 @@ Paths are below `src/kelp/`.
   guide [../bgc_traits.md](../bgc_traits.md),
   [../configuration.md](../configuration.md) §8.6.
 - **`modules/biofouling.py`** — built-in physics module (`Biofouling`, id `39`,
-  version `"1"`): algal biofouling of spherical microplastics (Kooi et al.
+  version `"2"`): algal biofouling of spherical microplastics (Kooi et al.
   2017; Lobelle et al. 2021; Fischer et al. 2022) in 3-D z-level forward runs.
   Updates `bf_a` (`m-2`), `bf_r_tot` (`m`), `bf_rho_tot` (`kg m-3`), and
   `bf_w` (`m s-1`, positive down) once per step via exponential sub-steps
   (`const_int.n_ode`, `ops.fori_loop`, `phi1`, held rule at `z <= z_top` for
-  rising particles, `kelp.api.seawater` with `dietrich1982`/`stokes`/
-  `cheng2009`), writes 1-D `int32` trajectory counters `bf_invalid_ts_steps`,
+  rising particles, decay only on the bed (`on_bed`), `kelp.api.seawater`
+  with `dietrich1982`/`stokes`/`cheng2009`), writes 1-D `int32` trajectory counters `bf_invalid_ts_steps`,
   `bf_invalid_bgc_steps`, `bf_layer_cross_steps` + `leg_summary`, enforces
   3-D fields (`field_has_depth`) and 5-day default BGC cadence, warns on outer
   steps above 120 / 600 / 3600 s by `r_pl`, and declares

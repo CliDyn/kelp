@@ -25,9 +25,9 @@ P = ref.KOOI_DEFAULTS
 R_A = float(ref.algal_cell_radius(P["v_a"]))
 
 # The arguments of the kernels, in order.
-HEAD = ("n_ode", "dt", "z", "layer_dz", "bf_a", "bf_r_tot", "bf_rho_tot", "bf_invalid_ts_steps",
-        "bf_invalid_bgc_steps", "bf_layer_cross_steps", "temp", "temp_ok", "salt", "salt_ok",
-        "algae", "algae_ok")
+HEAD = ("n_ode", "dt", "z", "layer_dz", "on_bed", "bf_a", "bf_r_tot", "bf_rho_tot",
+        "bf_invalid_ts_steps", "bf_invalid_bgc_steps", "bf_layer_cross_steps", "temp", "temp_ok",
+        "salt", "salt_ok", "algae", "algae_ok")
 NPP = ("npp", "npp_ok", "npp_f")
 DENOM = ("npp_denom", "npp_denom_ok", "denom_f")
 TAIL = ("r_pl", "rho_pl", "rho_bf", "v_a", "r_a", "theta", "m_a", "r20", "q10", "gamma", "mu_max",
@@ -85,10 +85,10 @@ def defaults(**over):
     """The arguments of a clean 0.1 mm sphere at the surface in water of 20 degC and 35, with
     the constants of Kooi et al. (2017); ``theta``, ``r_a`` and the fouled size and density
     follow ``r_pl``, ``v_a`` and ``bf_a`` unless given."""
-    v = dict(n_ode=1, dt=3600.0, z=0.0, layer_dz=5.0, bf_a=1e9, bf_invalid_ts_steps=0.0,
-             bf_invalid_bgc_steps=0.0, bf_layer_cross_steps=0.0, temp=20.0, temp_ok=1.0, salt=35.0,
-             salt_ok=1.0, algae=1.0, algae_ok=1.0, npp=0.5, npp_ok=1.0, npp_f=1.0 / DAY,
-             npp_denom=1.0, npp_denom_ok=1.0, denom_f=1.0, r_pl=1e-4, rho_pl=920.0,
+    v = dict(n_ode=1, dt=3600.0, z=0.0, layer_dz=5.0, on_bed=0.0, bf_a=1e9,
+             bf_invalid_ts_steps=0.0, bf_invalid_bgc_steps=0.0, bf_layer_cross_steps=0.0, temp=20.0,
+             temp_ok=1.0, salt=35.0, salt_ok=1.0, algae=1.0, algae_ok=1.0, npp=0.5, npp_ok=1.0,
+             npp_f=1.0 / DAY, npp_denom=1.0, npp_denom_ok=1.0, denom_f=1.0, r_pl=1e-4, rho_pl=920.0,
              rho_bf=P["rho_bf"], v_a=P["v_a"], m_a=P["m_a"], r20=P["r20"], q10=P["q10"],
              gamma=P["gamma"], mu_max=P["mu_max"], eps=1.0, cells=CARBON, z_top=0.0,
              temp_offset=0.0, teos10=0.0, algae_f=1.0, layer_fraction=0.5, csf=1.0, powers=6.0)
@@ -161,7 +161,8 @@ def _table(n=10_000):
         mu_max=rng.uniform(0.5, 3.0, n) / DAY, eps=rng.uniform(0.1, 1.0, n),
         cells=np.where(teos10 > 0, ref.cells_per_unit("nitrogen"), CARBON),
         bf_invalid_ts_steps=rng.integers(0, 1000, n), bf_invalid_bgc_steps=rng.integers(0, 1000, n),
-        bf_layer_cross_steps=rng.integers(0, 1000, n))
+        bf_layer_cross_steps=rng.integers(0, 1000, n),
+        on_bed=(rng.random(n) < 0.3).astype(float))
     return defaults(**values)
 
 
@@ -191,7 +192,8 @@ def _expected(v, law, growth):
             algae_f=[v["algae_f"][i]],
             npp_f=None if growth == "none" else [v["npp_f"][i]],
             denom=nan("npp_denom", i) if growth == "npp_denom" else None,
-            denom_f=[v["denom_f"][i]] if growth == "npp_denom" else None)
+            denom_f=[v["denom_f"][i]] if growth == "npp_denom" else None,
+            on_bed=v["on_bed"][i] > 0)
         out[i, :4] = np.stack(res[:4], axis=-1)
         # the reference counts at half a layer: a layer of 2·fraction·dz has its half there
         counts = ref.biofouling_counts(np.ones(i.size, dtype=bool), res[4], res[5], res[3],
@@ -211,7 +213,7 @@ def test_conformance_table(table, law, growth):
     diameter; the settling encounter without its 1/2; the growth plus the loss rate; ``w`` of the
     biofilm at the step start; the temperature offset of the Brownian term 0; the dynamic
     viscosity replaced by the kinematic one; an explicit Euler sub-step; the factor of the layer
-    test a fixed 1/2; the collision efficiency dropped."""
+    test a fixed 1/2; the collision efficiency dropped; ``on_bed`` not read."""
     got = run(law, growth, **table)
     want = _expected(table, law, growth)
     for name in ("a", "r_tot", "rho_tot"):
@@ -381,6 +383,53 @@ def test_held_rule_rows():
     assert heavy == run(bf_a=1e12, z=0.0, z_top=-1.0)["a"][0]
     assert heavy == pytest.approx(_one_step(1e12, w), rel=1e-12)
     assert heavy > _one_step(1e12, 0.0) * (1.0 + 1e-6)
+
+
+@pytest.mark.parametrize("growth", GROWTHS)
+@pytest.mark.parametrize("law", LAWS)
+def test_on_the_bed(law, growth):
+    """On the bed a sphere that is not lighter than the water only loses biofilm, as if there were
+    no algae at all: ``a e^(-loss dt)`` for any number of sub-steps, also when it is exactly as
+    dense as the water.  A lighter sphere has the bits of the same sphere off the bed.  A sphere
+    that turns light within the step collects and grows again from the next sub-step on.
+
+    Mutants: the collisions kept on the bed -> red; the growth kept -> red (with production);
+    ``w > 0`` for ``w >= 0`` -> red (the neutral sphere); the rule read once at the start of the
+    step -> red (the last part); the rule for a light sphere too -> red."""
+    loss = (0.39 + 0.1) / DAY                                   # at 20 degC
+    water = dict(z=50.0, z_top=0.0)
+    for n_ode, dt in ((1, 3600.0), (4, 3600.0), (3, DAY)):
+        heavy = dict(bf_a=[1e12, 1e13], n_ode=n_ode, dt=dt, **water)
+        got = run(law, growth, on_bed=1.0, **heavy)
+        assert (got["w"] > 0.0).all()
+        np.testing.assert_allclose(got["a"], np.array(heavy["bf_a"]) * math.exp(-loss * dt),
+                                   rtol=1e-14)
+        none = run(law, growth, on_bed=1.0, **heavy, algae=0.0, algae_ok=0.0)
+        np.testing.assert_array_equal(got["a"], none["a"])
+        assert (run(law, growth, **heavy)["a"] > got["a"] * (1.0 + 1e-6)).all()
+        light = dict(bf_a=[0.0, 1e6, 1e9], n_ode=n_ode, dt=dt, **water)
+        off, on = run(law, growth, **light), run(law, growth, on_bed=1.0, **light)
+        assert (off["w"] < 0.0).all()
+        for name in OUT:
+            np.testing.assert_array_equal(on[name], off[name], err_msg=name)
+
+    rho_w = seawater.state(20.0, 35.0, 50.0, 0.0)[0]
+    neutral = dict(rho_pl=rho_w, bf_a=0.0, **water)
+    assert run(law, growth, on_bed=1.0, **neutral)["a"][0] == 0.0
+    assert run(law, growth, **neutral)["a"][0] > 0.0
+
+    # just heavier than the water, many algae: a day in 24 sub-steps is 24 steps of an hour
+    phi = (rho_w - 920.0) / (P["rho_bf"] - rho_w)
+    a = a0 = 1.05 * phi * 1e-4 / (3.0 * P["v_a"])
+    speeds = []
+    for _ in range(24):
+        one = run(law, growth, on_bed=1.0, bf_a=a, algae=20.0, **water)
+        a = one["a"][0]
+        speeds.append(one["w"][0])
+    day = run(law, growth, on_bed=1.0, bf_a=a0, n_ode=24, dt=DAY, algae=20.0, **water)
+    assert day["a"][0] == a
+    assert speeds[0] > 0.0 and min(speeds) < 0.0
+    assert a > a0 * math.exp(-loss * DAY) * (1.0 + 1e-3)
 
 
 @pytest.mark.parametrize("growth", GROWTHS)
@@ -557,6 +606,7 @@ def test_rule3_and_ast(fn, monkeypatch):
     assert {(h, s) for h in (True, False) for s in (-1, 1)} <= seen_w
     assert 0.0 in seen_delta
     assert {0.0, 1e14} <= {v["bf_a"] for v in values}
+    assert {(1.0, 1e9), (1.0, 1e12)} <= {(v["on_bed"], v["bf_a"]) for v in values}
     assert {0.0, 1.0} <= {v["temp_ok"] for v in values} & {v["salt_ok"] for v in values} \
         & {v["algae_ok"] for v in values}
     assert any(v["algae"] < 0.0 for v in values) and any(v["algae"] == 0.0 for v in values)

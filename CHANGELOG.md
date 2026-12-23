@@ -129,6 +129,20 @@ the tracker was developed privately from 2026-06.
 - **Auxiliary streams over many files.** A record of a latitude-longitude stream is read
   directly from the file that holds it. With ten years of hourly wind each record took
   about two seconds before, now milliseconds. The values are the same.
+- **`modules.biofouling`: a sphere that lies on the bed no longer collects algae.**
+  With `bed_outcome: clamp_alive` a sphere resting on the bed went on collecting algae
+  as if it were still sinking. On a shallow bed with light and algae it grew heavier and
+  larger in every step, without limit. Now a sphere on the bed collects nothing and grows
+  nothing; it loses biofilm by grazing and respiration, and it rises when it has become
+  lighter than the water (`docs/biofouling.md` §3). **Whose results change:** runs with
+  `bed_outcome: clamp_alive` in which spheres reach the bed, most of all where the bed is
+  lit. In the water nothing changes, and runs with `to_settled` or `to_retired` keep their
+  results, except for a sphere released on the bed itself: it loses film in its first step
+  where it gained some before. The module has version `"2"`: a biofouling run begun with
+  1.4.0, whatever its `bed_outcome`, cannot be continued with `--resume` in this version,
+  and its statistics stores cannot be merged with those of this version; run all parts of
+  one experiment with one version. Module authors: the `update_state` hook has the new
+  input `on_bed` (`docs/aux_streams.md` §10).
 
 ## [1.4.0] - 2026-12-22
 

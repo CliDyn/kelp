@@ -191,12 +191,16 @@ def n_ode_substeps(dt_abs, dt_ode):
     return max(1, int(math.ceil(dt_abs / dt_ode)))
 
 
-def biofilm_step(a, h, n_ode, r_pl, rho_pl, p, law, t_c, rho_w, mu, nu, a_amb, mu_a, held_top):
+def biofilm_step(a, h, n_ode, r_pl, rho_pl, p, law, t_c, rho_w, mu, nu, a_amb, mu_a, held_top,
+                 on_bed=False):
     """n_ode sub-steps of length h of Kooi Eq. 11 in the water of the step start.
 
     The loss and growth rates are constant over the step; the collision term follows the current
     A.  ``held_top``: the particle is at the top of the column at the start of the step; while it
-    is held there and rises, its settling encounter speed is 0 (Lobelle p. 5)."""
+    is held there and rises, its settling encounter speed is 0 (Lobelle p. 5).  ``on_bed``: the
+    particle is on the bed at the start of the step; as long as it is at least as dense as the
+    water it lies there and ``dA/dt = -loss A``, whose solution is an exponential."""
+    survival = np.exp(-h * loss_rate(t_c, p["m_a"], p["r20"], p["q10"]))
     lam = mu_a - loss_rate(t_c, p["m_a"], p["r20"], p["q10"])
     r_a = algal_cell_radius(p["v_a"])
     theta = 4.0 * PI * r_pl * r_pl
@@ -206,7 +210,7 @@ def biofilm_step(a, h, n_ode, r_pl, rho_pl, p, law, t_c, rho_w, mu, nu, a_amb, m
         u_set = ops.select(held_top & (w < 0.0), 0.0, ops.abs(w))
         beta = encounter_kernel(r_tot, r_a, t_c, mu, u_set, p["gamma"])
         coll = p["collision_eff"] * beta * a_amb / theta
-        a = biofilm_substep(a, h, lam, coll)
+        a = np.where(on_bed & (rho_tot >= rho_w), a * survival, biofilm_substep(a, h, lam, coll))
     r_tot, rho_tot = biofilm_geometry(a, r_pl, rho_pl, p["rho_bf"], p["v_a"])
     w = settling_velocity(law, r_tot, rho_tot, rho_w, nu)
     return a, r_tot, rho_tot, w
@@ -219,7 +223,7 @@ def ts_valid(temp, salt):
 
 def biofouling_update(a, r_pl, rho_pl, z, z_top, temp, salt, algae, npp, dt_abs, n_ode, p,
                       ts_convention="eos80", temp_offset=0.0, basis="carbon", algae_f=None,
-                      npp_f=None, denom=None, denom_f=None):
+                      npp_f=None, denom=None, denom_f=None, on_bed=False):
     """One step of ALIVE particles: ``(A, r_tot, rho_tot, w, ts_ok, bgc_ok)``.
 
     algae, npp, denom: one array or a list of arrays, each with its own factor (to mmol m-3;
@@ -243,7 +247,7 @@ def biofouling_update(a, r_pl, rho_pl, z, z_top, temp, salt, algae, npp, dt_abs,
     held = z <= z_top
     h = dt_abs / n_ode
     a_new, r_tot, rho_tot, w = biofilm_step(a, h, n_ode, r_pl, rho_pl, p, p["law"], t_c, rho_w, mu,
-                                            nu, a_amb, mu_a, held)
+                                            nu, a_amb, mu_a, held, on_bed)
     a_out = ops.select(ts_ok, a_new, a)
     r0, rho0 = biofilm_geometry(a, r_pl, rho_pl, p["rho_bf"], p["v_a"])
     return (a_out, ops.select(ts_ok, r_tot, r0), ops.select(ts_ok, rho_tot, rho0),

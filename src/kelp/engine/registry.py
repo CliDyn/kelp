@@ -133,7 +133,7 @@ _FIELD_HOOKS: FrozenSet[str] = frozenset({"update_state", "velocity_add", "verti
 _FIELD_PREFIX = "field."
 _FIELD_OK_PREFIX = "field_ok."
 #: the inputs of update_state that exist only in a 3-D z-level run
-_LAYER_INPUTS: Tuple[str, ...] = ("layer", "layer_dz")
+_LAYER_INPUTS: Tuple[str, ...] = ("layer", "layer_dz", "on_bed")
 #: the stream evaluators of this version: requirements on a stream of the run's own mesh,
 #: expanded at resolution, exempt from the reader rule, evaluated by the core (the ice lock
 #: and the end-of-step evaluation)
@@ -1187,8 +1187,8 @@ def _check_kernels(names, parts, properties: Tuple[PropertySpec, ...],
                         # a run the capability matrix refuses is told so first
                         capabilities.check_capabilities(facts, names, capability_names={
                             n: parts[n].get("capability_name", n) for n in names})
-                    raise ValueError(f"{where}: reads {x}; layer and layer_dz need a 3-D z-level "
-                                     "run")
+                    raise ValueError(f"{where}: reads {x}; layer, layer_dz and on_bed need a "
+                                     "3-D z-level run")
             for x in kernel.inputs:
                 field = _field_input(x) if hook in _FIELD_HOOKS else None
                 if field is not None and field[0] == "field":
@@ -1798,8 +1798,8 @@ def resolve_modules(raw: Mapping[str, Any], facts: RunFacts) -> Optional[Resolve
        bool (``numpy.bool_`` accepted), true only on a ``vertical_velocity``
        or ``post_step`` kernel, and true exactly when the kernel reads
        ``lon_geo`` or ``lat_geo`` (``n_j2000`` needs no flag); an ``update_state`` kernel
-       reads ``layer`` or ``layer_dz`` only in a 3-D z-level run, and where the capability
-       matrix refuses such a run too, its text is the one raised;
+       reads ``layer``, ``layer_dz`` or ``on_bed`` only in a 3-D z-level run, and where the
+       capability matrix refuses such a run too, its text is the one raised;
     5. the capability matrix of the run, then, with a masked primary field
        (``ResolvedModules.primary_mask``), the run facts it needs
        (``numerics.uv_interp: barycentric``, no ``elem_search: walk``, no PCHIP,
