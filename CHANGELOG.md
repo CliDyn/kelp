@@ -61,6 +61,12 @@ the tracker was developed privately from 2026-06.
   - The refusal of a variable that the run's output does not have names the key of
     the module's section and lists the variables that are there.
 
+### Fixed
+
+- **Auxiliary streams over many files.** A record of a latitude-longitude stream is read
+  directly from the file that holds it. With ten years of hourly wind each record took
+  about two seconds before, now milliseconds. The values are the same.
+
 ## [1.4.0] - 2026-12-22
 
 ### Changed
