@@ -30,6 +30,12 @@ the tracker was developed privately from 2026-06.
     steps, and those in the grip of the sea ice.
   - The melt at the base takes the speed of the water that passes the keel
     (`slip_ref: keel`); `slip_ref: current` takes the current that moves the iceberg.
+    It follows the law of the NEMO iceberg model or, with `basal_law: three_equation`,
+    the balances of heat and salt at the base (Jenkins et al., 2010).
+    `slip_background` adds the speed of tides and eddies that the ocean output lacks.
+  - The strength of the melt is set in the configuration too: a factor for the base,
+    the sides and the waves, and the transfer of heat and salt and the temperature of
+    the ice in the three equations (`docs/iceberg.md` §3.1).
   - The sizes can be one number for all icebergs or stand in the seed file, from
     column 7 on. The output has the size, the mass and the mass lost by each
     process. Released mass, present mass and melted mass always add up exactly.

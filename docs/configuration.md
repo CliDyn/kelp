@@ -2950,7 +2950,8 @@ modules:
     thickness_m: {source: seed_column, column: 9}   # m, [1, 1000] (total thickness, not draft)
     scale:       {source: seed_column, column: 10}  # > 0; default 1.0
     temp_var: temp                       # ocean temperature (K or degC); needed with decay
-    salt_var: salt                       # needed with basal_gate: freezing or side_melt: rackow
+    salt_var: salt                       # needed with basal_gate: freezing, basal_law: three_equation
+                                         # or side_melt: rackow
     atmos_stream: atmos                  # 10-m wind stream (u10, v10)
     ice_stream: ice                      # sea-ice stream (conc, u, v, volume); needed with lock
     current: draft_mean                  # draft_mean | surface
@@ -2959,11 +2960,19 @@ modules:
     thickness_source: volume             # volume (per unit area) | thickness
     decay: true                          # false: no melt
     coeffs: nemo                         # nemo | england
+    basal_law: nemo                      # nemo | three_equation
     basal_level: keel                    # keel | surface
     slip_ref: keel                       # keel | current (needed with current: surface)
-    basal_gate: freezing                 # freezing | none
+    slip_background: 0.0                 # m s-1, [0, 0.3]; for the melt at the base alone
+    basal_gate: freezing                 # freezing | none; with basal_law: nemo only
+    # heat_transfer: 1.1e-3              # (0, 0.1]; these three with basal_law: three_equation only
+    # salt_transfer: 3.1e-5              # (0, 0.1]
+    # ice_temperature: -15.0             # degC, [-60, 0]
     side_melt: nemo_m2016                # nemo_m2016 | nemo | rackow
     erosion: nemo                        # nemo | england
+    basal_factor: 1.0                    # [0, 100]; multiplies the melt at the base; 0: off
+    side_factor: 1.0                     # the same for the sides
+    erosion_factor: 1.0                  # the same for the waves
     slip_floor: 0.01                     # m s-1, [0, 0.1]
     capsize: true
     grounding: true
@@ -2995,6 +3004,15 @@ modules:
   only where nothing is left of the motion along it (`berg_n_held`).
 - **`slip_ref`** is the water whose speed past the iceberg melts its base: `keel` the
   layer that holds the keel, `current` the current that moves the iceberg.
+- **`basal_law`** is the law of the melt at the base: `nemo` as in the NEMO iceberg code, or
+  `three_equation`, the balances of heat and salt at the base with the freezing point there
+  (Jenkins et al., 2010). The second needs `salt_var` and refuses `basal_gate`, whose condition
+  it contains. `heat_transfer`, `salt_transfer` and `ice_temperature` are its numbers; `nemo`
+  refuses them.
+- **`basal_factor`, `side_factor`, `erosion_factor`** multiply the three rates; 0 switches a
+  process off. `docs/iceberg.md` §3.1 has a table of all choices and three ready blocks.
+- **`slip_background`** is the speed of the water at the base that the ocean output does not
+  have, such as tides. Both laws add it in quadrature to the slip, before `slip_floor`.
 - **Warning:** icebergs narrower than a tenth of their thickness (sides in km beside a
   thickness in m).
 - **Refused:** diffusion, every other physics module, backward runs, a release depth

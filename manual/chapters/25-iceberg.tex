@@ -383,11 +383,11 @@ The rates use the ocean and the wind at the start of the step, the size of the i
 the ice concentration at its end. When an ocean value that they need is missing, the iceberg does not melt in that
 step, and \code{berg\_n\_no\_water} counts it. A missing wind counts as calm air. \conf{decay: false} switches all three processes off.
 
-\paragraph{Base.} The melt at the base thins the iceberg. It grows with the speed of the water past the iceberg
-\citep{bigg1997modelling,marsh2015nemo}:
+\paragraph{Base.} The melt at the base thins the iceberg. \conf{basal\_law} chooses between two laws. With \code{nemo},
+the default, it grows with the speed of the water past the iceberg \citep{bigg1997modelling,marsh2015nemo}:
 \begin{equation}\label{eq:berg-mb}
   M_b = \max\Bigl(c_b\,U^{0.8}\,\frac{T_b + \SI{4}{\celsius}}{L^{0.2}},\; 0\Bigr), \qquad
-  U = \max\bigl(\lvert\mathbf{u}_{\mathrm{berg}} - \mathbf{u}_b\rvert,\; U_{\min}\bigr).
+  U = \max\Bigl(\bigl(\lvert\mathbf{u}_{\mathrm{berg}} - \mathbf{u}_b\rvert^2 + U_t^2\bigr)^{1/2},\; U_{\min}\Bigr).
 \end{equation}
 With \conf{slip\_ref: keel}, the default, $\mathbf{u}_b$ is the current of the layer that holds the keel, as in the
 option of the NEMO iceberg code that averages over the draft; where the keel is below the bed, that of the deepest wet
@@ -400,6 +400,36 @@ default; without it an iceberg that moves with the water would not melt at its b
 at a coast has $\mathbf{u}_{\mathrm{berg}} = 0$. $T_b$ is the temperature at the keel, linear between the middles of the layers
 (\conf{basal\_level: keel}), or that of the top layer (\code{surface}). With \conf{basal\_gate: freezing}, the default,
 the base melts only where the water of the top layer is warmer than its freezing point.
+
+$U_t$ is \conf{slip\_background}, 0 by default. It stands for the root mean square speed of the motion that the ocean
+output does not have, such as tides and eddies in daily means. In a run a giant iceberg moves almost with the water, so
+this speed decides much of its melt. No value holds for all regions. It enters the melt at the base alone.
+
+\paragraph{Base, the three equations.} \conf{basal\_law: three\_equation} takes the balances of heat and salt at the base,
+where the water is at its freezing point \citep{jenkins2010observation}:
+\begin{align}
+  T_f &= \lambda_1 S_f + \lambda_2 + \lambda_3 D, \label{eq:berg-three-tf}\\
+  c_w\,\Gamma_T\,U\,(T_b - T_f) &= w\,\bigl[L_i + c_i\,(T_f - T_i)\bigr], \label{eq:berg-three-heat}\\
+  \Gamma_S\,U\,(S_b - S_f) &= w\,S_f, \qquad M_b = \max\Bigl(w\,\frac{\rho_w}{\rho_b},\; 0\Bigr). \label{eq:berg-three-salt}
+\end{align}
+$T_f$ and $S_f$ are the temperature and the salinity of the water at the base itself, $w$ is the melt in metres of water
+per second, and the draft $D$ in metres is taken as dbar. $T_b$ and $S_b$ are the temperature and the salinity at the keel,
+or those of the top layer with \conf{basal\_level: surface}. The constants are
+$\lambda_1 = \num{-0.0573}$, $\lambda_2 = \num{0.0832}$ and $\lambda_3 = \num{-7.53e-4}$ (in \si{\celsius} and dbar),
+$c_w = \SI{3974}{\joule\per\kilogram\per\kelvin}$,
+$c_i = \SI{2009}{\joule\per\kilogram\per\kelvin}$ and $L_i = \SI{3.34e5}{\joule\per\kilogram}$. Three numbers are keys of
+the configuration: $\Gamma_T$ is \conf{heat\_transfer} (\num{1.1e-3}) and $\Gamma_S$ is \conf{salt\_transfer}
+(\num{3.1e-5}), both by default as in \citet{jenkins2010observation}, and the temperature inside the iceberg $T_i$ is \conf{ice\_temperature}
+(\SI{-15}{\celsius}, a choice of KELP). They are refused with \conf{basal\_law: nemo}. The three equations give one quadratic equation, which is solved
+exactly. Water at or below its freezing point does not melt the base, and no ice grows there. This law needs
+\conf{salt\_var}; \conf{basal\_gate} is refused beside it, because the condition is part of the law. The melt is
+proportional to $U$ and does not depend on the length of the iceberg. The law was made for the base of an ice shelf, which
+is flat and wide as that of a giant iceberg.
+
+\paragraph{The strength of each process.} \conf{basal\_factor}, \conf{side\_factor} and \conf{erosion\_factor} multiply the
+rates $M_b$, $M_v$ and $M_e$ with a number from 0 to 100, 1 by default. A factor of 0 switches the process off. The melt can
+therefore be chosen without a change of the code; \srcfile{docs/iceberg.md}, Section~3.1, has a table of all choices and three
+ready configurations.
 
 \paragraph{Sides.} Rising water melts the submerged sides. \conf{side\_melt} chooses the form:
 \begin{itemize}[leftmargin=1.5em]
@@ -584,7 +614,7 @@ Key & Units & Default & Valid range and rules \\
 \conf{thickness\_m} & \si{\metre} & required & Finite in $[1, 1000]$, or seed column $k \ge 7$. Total thickness, not draft. \\
 \conf{scale} & $1$ & $1.0$ & Finite $> 0$, or seed column $k \ge 7$. \\
 \conf{temp\_var} & --- & req.\ (\conf{decay}) & Temperature variable of the run's own output (\code{units} kelvin or Celsius). \\
-\conf{salt\_var} & --- & req.\ (gate/rackow) & Salinity variable of the run's own output; needed with \conf{basal\_gate: freezing} or \conf{side\_melt: rackow}. \\
+\conf{salt\_var} & --- & req.\ (gate/three eq./rackow) & Salinity variable of the run's own output; needed with \conf{basal\_gate: freezing}, \conf{basal\_law: three\_equation} or \conf{side\_melt: rackow}. \\
 \conf{atmos\_stream} & --- & required & \conf{data.aux\_streams} name with the 10-m wind, roles \code{u10}, \code{v10}. \\
 \conf{ice\_stream} & --- & req.\ (\conf{lock}) & \conf{data.aux\_streams} name (\code{fesom2} or \code{healpix}) supplying \code{conc}, \code{u}, \code{v} (plus \code{volume} or \code{thickness} with \conf{lock\_strength: true}). \\
 \conf{current} & --- & \code{draft\_mean} & \code{draft\_mean} (3-D only) or \code{surface}. \\
@@ -593,12 +623,17 @@ Key & Units & Default & Valid range and rules \\
 \conf{thickness\_source} & --- & \code{volume} & \code{volume} (volume per unit area, e.g.\ \code{m\_ice}) or \code{thickness} (floe thickness). \\
 \conf{decay} & --- & \code{true} & \code{false}: no melt and no erosion (capsize and grounding still work). \\
 \conf{coeffs} & --- & \code{nemo} & \code{nemo} or \code{england} (\cref{tab:berg-coeffs}). \\
-\conf{basal\_level} & --- & \code{keel} & \code{keel} (3-D temperature at $D$) or \code{surface} ($T_{\mathrm{top}}$). \\
+\conf{basal\_law} & --- & \code{nemo} & \code{nemo} \eqref{eq:berg-mb} or \code{three\_equation} \eqref{eq:berg-three-heat}. \\
+\conf{basal\_level} & --- & \code{keel} & \code{keel} (3-D temperature at $D$) or \code{surface} ($T_{\mathrm{top}}$); for the three equations also the salinity. \\
 \conf{slip\_ref} & --- & \code{keel} & Water whose speed past the iceberg melts the base: \code{keel} (3-D with \conf{current: draft\_mean}) or \code{current}. \\
-\conf{basal\_gate} & --- & \code{freezing} & \code{freezing} (no melt at the base in water at its freezing point) or \code{none}. \\
+\conf{slip\_background} & \si{\metre\per\second} & $0.0$ & In $[0, 0.3]$. Speed at the base that the ocean output does not have; only for the melt at the base. \\
+\conf{basal\_gate} & --- & \code{freezing} & \code{freezing} (no melt at the base in water at its freezing point) or \code{none}. Only with \conf{basal\_law: nemo}. \\
+\conf{heat\_transfer}, \conf{salt\_transfer} & $1$ & $1.1\times 10^{-3}$, $3.1\times 10^{-5}$ & In $(0, 0.1]$; $\Gamma_T$ and $\Gamma_S$. Only with \conf{basal\_law: three\_equation}. \\
+\conf{ice\_temperature} & \si{\celsius} & $-15.0$ & In $[-60, 0]$; $T_i$. Only with \conf{basal\_law: three\_equation}. \\
 \conf{side\_melt} & --- & \code{nemo\_m2016} & \code{nemo\_m2016} (3-D), \code{nemo} (surface), or \code{rackow} (3-D). \\
 \conf{erosion} & --- & \code{nemo} & \code{nemo} (relative wind and $T_{\mathrm{top}}+2$) or \code{england} (wind speed only). \\
 \conf{slip\_floor} & \si{\metre\per\second} & $0.01$ & In $[0, 0.1]$. Least speed of the water past the iceberg. \\
+\conf{basal\_factor}, \conf{side\_factor}, \conf{erosion\_\allowbreak factor} & $1$ & $1.0$ & In $[0, 100]$; multiply the melt at the base, at the sides and the erosion by waves. $0$: off. \\
 \conf{capsize} & --- & \code{true} & Icebergs may roll over \eqref{eq:berg-capsize}. \\
 \conf{grounding} & --- & \code{true} & Icebergs may run aground. \\
 \conf{boundaries\_as\_\allowbreak coast} & --- & \code{false} & Must be \code{true} on a regional mesh. \\
@@ -774,6 +809,8 @@ output is written, also by \code{kelp info}. The limits of this version are:
   \item \emph{Only icebergs in a run.} Diffusion and all other physics modules are refused.
   \item \emph{Forward runs only}, because melt and grounding cannot be undone.
   \item \emph{A 3-D run needs the vertical velocity,} although icebergs do not use it.
+  \item \emph{The melt at the base of a giant iceberg} depends on \conf{basal\_law} and \conf{slip\_background}. Compare both
+    laws, and say which one and which background speed a result has.
   \item \emph{Practical salinity in the freezing point.} With the Absolute Salinity of TEOS-10 output
     \eqref{eq:berg-tf} is about \SI{0.01}{\celsius} off.
   \item \emph{\code{berg\_dmelt} holds one step.} With \conf{numerics.output\_freq} above 1 the steps between the records

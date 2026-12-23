@@ -1,8 +1,8 @@
 """The kernels of the iceberg module: wind drift, sea-ice lock, melt, capsize and grounding.
 
 The expected numbers are those of the published formulas (Wagner et al. 2017a, 2017b; Rackow et al.
-2017; Merino et al. 2016; England et al. 2020) and of the NEMO and FESOM2 iceberg code, worked out
-apart from the kernels.
+2017; Merino et al. 2016; England et al. 2020; Jenkins et al. 2010) and of the NEMO and FESOM2
+iceberg code, worked out apart from the kernels.
 
 Each test names the mutants of the source that turn it red.
 """
@@ -11,6 +11,7 @@ from __future__ import annotations
 import inspect
 import itertools
 import math
+from decimal import Decimal, localcontext
 
 import numpy as np
 import pytest
@@ -39,17 +40,18 @@ BASE = dict(
     u_ref=0.0, v_ref=0.0, u_ref_ok=1.0, v_ref_ok=1.0, u_top=0.0, v_top=0.0, u_top_ok=1.0,
     v_top_ok=1.0, t_top=1.0, t_top_ok=1.0,
     t_keel=0.5, t_keel_ok=1.0, side_rate=0.004, side_ok=1.0, t_mean=0.0, t_mean_ok=1.0, s_top=34.0,
-    s_top_ok=1.0, s_mean=0.0, s_mean_ok=1.0, u10=9.0, v10=0.0, u10_ok=1.0, v10_ok=1.0, conc=0.5,
-    conc_ok=1.0,
+    s_top_ok=1.0, s_keel=0.0, s_keel_ok=1.0, s_mean=0.0, s_mean_ok=1.0, u10=9.0, v10=0.0,
+    u10_ok=1.0, v10_ok=1.0, conc=0.5, conc_ok=1.0,
     thick=0.5, thick_ok=1.0, all_masked=0.0, berg_length=1000.0, berg_width=800.0,
     berg_thickness=250.0,
     berg_draft=RATIO * 250.0, berg_v0=2.0e8, berg_q0=170_000_000.0, berg_melt_basal=0.0,
     berg_melt_side=0.0, berg_melt_erosion=0.0, berg_n_capsized=0.0, berg_n_held=0.0,
     berg_n_slid=0.0, berg_n_locked=0.0,
     berg_n_no_wind=0.0, berg_n_no_water=0.0, berg_n_no_ice=0.0, berg_n_no_bed=0.0, ratio=RATIO,
-    q=1000.0, eps_c=EPS_C, slip_floor=0.01, cb=0.58, b1=7.62e-3, b2=1.29e-3, t_offset=0.0,
-    decay=1.0, basal_keel=1.0, gate=1.0, side_kind=0.0, england=0.0, capsize=1.0, grounding=1.0,
-    lock_on=1.0, strength_on=1.0)
+    q=1000.0, eps_c=EPS_C, slip_floor=0.01, slip_background=0.0, cb=0.58, b1=7.62e-3, b2=1.29e-3,
+    t_offset=0.0, decay=1.0, basal_keel=1.0, gate=1.0, three_eq=0.0, heat_transfer=1.1e-3,
+    salt_transfer=3.1e-5, ice_temperature=-15.0, side_kind=0.0, england=0.0, basal_factor=1.0,
+    side_factor=1.0, erosion_factor=1.0, capsize=1.0, grounding=1.0, lock_on=1.0, strength_on=1.0)
 #: no melt at all: nothing but the capsize and the grounding test
 NO_DECAY = dict(decay=0.0)
 
@@ -333,8 +335,203 @@ def test_kelvin():
         assert bits(*(cold[k] for k in names)) == bits(*(warm[k] for k in names))
 
 
+# ---------------------------------------------------------------------------
+# the three equations at the base (Jenkins et al. 2010)
+# ---------------------------------------------------------------------------
+
+#: the freezing point ``L1 S + L2 + L3 p``, the two transfer coefficients, the heat capacities of
+#: water and ice, the latent heat and the temperature of the ice
+L1, L2, L3 = "-0.0573", "0.0832", "-7.53e-4"
+GAMMA_HEAT, GAMMA_SALT, C_SEA, C_ICE, LATENT, T_INSIDE = "1.1e-3", "3.1e-5", "3974", "2009", \
+    "3.34e5", "-15"
+
+
+def by_bisection(speed, temp, salt, draft, heat=GAMMA_HEAT, salty=GAMMA_SALT, ice=T_INSIDE):
+    """The melt in m of water per second: the salinity at the base for which the salt balance and
+    the heat balance ask for the same melt, by bisection with 40 digits; 0 where the water freezes
+    on."""
+    with localcontext() as ctx:
+        ctx.prec = 40
+        l1, l2, l3, g_t, g_s, c_w, c_i, latent, inside = map(Decimal, (
+            L1, L2, L3, heat, salty, C_SEA, C_ICE, LATENT, ice))
+        u, t, s, p = map(Decimal, (speed, temp, salt, draft))
+
+        def melt(s_b):
+            return g_s * u * (s - s_b) / s_b
+
+        def surplus(s_b):
+            t_b = l1 * s_b + l2 + l3 * p
+            return c_w * g_t * u * (t - t_b) - melt(s_b) * (latent + c_i * (t_b - inside))
+        if surplus(s) <= 0:
+            return 0.0
+        low, high = s / 10 ** 6, s
+        assert surplus(low) < 0
+        for _ in range(120):
+            middle = (low + high) / 2
+            low, high = (middle, high) if surplus(middle) < 0 else (low, middle)
+        return float(melt((low + high) / 2))
+
+
+def three(speed, temp, salt, draft, **changes):
+    """The basal melt of the three equations, m/day, for the water at the keel."""
+    return melt_rates(three_eq=1.0, gate=0.0, slip_floor=0.0, u_start=speed, t_keel=temp,
+                      s_keel=salt, berg_draft=draft, **changes)[0]
+
+
+def test_three_equations_against_bisection():
+    """The rate against the solution of the three equations by bisection over the ocean's range,
+    from water that freezes on to 5 degC.  A cubic metre of water weighs 1/RATIO of one of the
+    berg.
+
+    Mutants: the pressure at half the draft -> red; the density ratio left out -> red; the sign of
+    the term of the salt in ``b`` turned -> red."""
+    seen = []
+    for speed, temp, salt, draft in itertools.product(
+            (0.0, 0.01, 0.13, 0.5), (-2.0, -1.8, -1.0, 0.0, 0.7, 2.0, 3.5, 5.0),
+            (30.0, 32.7, 34.5, 35.0), (20.0, 100.0, 207.3, 400.0)):
+        want = by_bisection(speed, temp, salt, draft) * DAY / RATIO
+        got = three(speed, temp, salt, draft)
+        assert got == pytest.approx(want, rel=1e-10, abs=0.0), (speed, temp, salt, draft)
+        seen.append(want)
+    assert min(x for x in seen if x) < 1e-3 and max(seen) > 3.0 and seen.count(0.0) > 128
+
+
+@pytest.mark.parametrize("numbers", [
+    ("6e-4", GAMMA_SALT, T_INSIDE), (GAMMA_HEAT, "9e-5", T_INSIDE), (GAMMA_HEAT, GAMMA_SALT, "-2"),
+    ("0.0118", "4.2e-4", "-60"), ("1e-5", "0.1", "0"), ("0.1", "1e-6", "-30")])
+def test_other_transfers_and_another_ice(numbers):
+    """The rate against the bisection with other transfers of heat and salt and another ice
+    temperature, as configured, up to the ends of their ranges.
+
+    Mutants: ``ice_temperature`` fixed at -15 -> red; the two transfers exchanged -> red."""
+    heat, salty, ice = map(float, numbers)
+    for speed, temp, salt, draft in itertools.product((0.02, 0.4), (-1.5, 0.3, 5.0), (30.0, 34.8),
+                                                      (20.0, 400.0)):
+        want = by_bisection(speed, temp, salt, draft, *numbers) * DAY / RATIO
+        assert want > 0.0
+        assert three(speed, temp, salt, draft, heat_transfer=heat, salt_transfer=salty,
+                     ice_temperature=ice) == pytest.approx(want, rel=1e-10, abs=0.0)
+
+
+@pytest.mark.parametrize("law", [dict(), dict(three_eq=1.0, gate=0.0, s_keel=34.5, england=1.0)],
+                         ids=["nemo", "three_equation"])
+@pytest.mark.parametrize("term", ["basal", "side", "erosion"])
+def test_factors(law, term):
+    """Each factor multiplies its own rate and leaves the bits of the other two; 0 takes the term
+    out of the sizes and the quanta.
+
+    Mutants: a factor on the wrong term -> red; the factor of the base in one law only -> red; the
+    side factor left out for the rate that comes as a mean over the draft -> red."""
+    i = ("basal", "side", "erosion").index(term)
+    for kind in (0.0, 1.0, 2.0):
+        water = {**law, "side_kind": kind, "t_mean": 0.6, "s_mean": 34.5}
+        plain = melt_rates(**water)
+        for factor in (0.0, 0.25, 2.0, 100.0):
+            got = melt_rates(**water, **{f"{term}_factor": factor})
+            assert plain[i] > 0.0 and got[i] == factor * plain[i]
+            assert [got[k] for k in range(3) if k != i] == [plain[k] for k in range(3) if k != i]
+    off = step(**law, **{f"{term}_factor": 0.0})
+    names = ("berg_melt_basal", "berg_melt_side", "berg_melt_erosion")
+    assert [off[name] == 0.0 for name in names] == [k == i for k in range(3)]
+
+
+def test_three_equations_close_the_balances():
+    """From the melt and the heat balance follows the temperature at the base, from its freezing
+    point the salinity there, and with that the salt balance closes.
+
+    Mutant: the heat that warms the ice left out -> red."""
+    l1, l2, l3, g_t, g_s, c_w, c_i, latent, inside = map(float, (
+        L1, L2, L3, GAMMA_HEAT, GAMMA_SALT, C_SEA, C_ICE, LATENT, T_INSIDE))
+    for speed, temp, salt, draft in itertools.product((0.02, 0.4), (-1.0, 1.0, 5.0), (30.0, 35.0),
+                                                      (20.0, 400.0)):
+        w = three(speed, temp, salt, draft) * RATIO / DAY
+        assert w > 0.0
+        # c_w g_t U (T - T_b) = w (L + c_i (T_b - T_i)) solved for T_b
+        t_b = ((c_w * g_t * speed * temp - w * (latent - c_i * inside))
+               / (c_w * g_t * speed + w * c_i))
+        s_b = (t_b - l2 - l3 * draft) / l1
+        assert 0.0 < s_b < salt and l1 * salt + l2 + l3 * draft < t_b < temp
+        assert g_s * speed * (salt - s_b) == pytest.approx(w * s_b, rel=1e-11)
+
+
+def test_three_equations_limits():
+    """More melt in warmer and in faster water; none at the freezing point of the water at the keel
+    and below it, without motion and without salt, always finite.
+
+    Mutants: no lower limit of the drive -> red (a negative melt); a melt in fresh water -> red."""
+    temps = [three(0.1, t, 34.5, 200.0) for t in np.linspace(-2.2, 5.0, 145)]
+    assert temps[0] == 0.0 and all(b > a or a == b == 0.0 for a, b in zip(temps, temps[1:]))
+    speeds = [three(u, 0.5, 34.5, 200.0) for u in np.linspace(0.0, 0.5, 51)]
+    assert speeds[0] == 0.0 and all(b > a for a, b in zip(speeds, speeds[1:]))
+    assert speeds[50] == pytest.approx(50.0 * speeds[1], rel=1e-13)
+    freezes = -0.0573 * 34.5 + 0.0832 - 7.53e-4 * 200.0
+    assert three(0.1, freezes - 1e-9, 34.5, 200.0) == 0.0
+    assert 0.0 < three(0.1, freezes + 1e-9, 34.5, 200.0) < 1e-8
+    for temp in (-300.0, -50.0, -3.0, 40.0):
+        for salt in (0.0, 1e-300, 34.5):
+            for speed in (0.0, 0.3):
+                got = three(speed, temp, salt, 200.0)
+                assert math.isfinite(got) and got >= 0.0
+                assert got == 0.0 or (speed and salt and temp > 0.0)
+
+
+def test_three_equations_take_the_water_of_the_level():
+    """At the keel its temperature and its salinity, at the surface those of the top layer; the
+    pressure is that at the keel in both; kelvin as degC.
+
+    Mutants: the salinity of the top layer in both -> red; the offset not taken off -> red."""
+    keel = three(0.1, 0.5, 34.5, 200.0, t_top=3.0, s_top=31.0)
+    assert keel == pytest.approx(by_bisection(0.1, 0.5, 34.5, 200.0) * DAY / RATIO, rel=1e-10)
+    top = three(0.1, 0.5, 34.5, 200.0, t_top=3.0, s_top=31.0, basal_keel=0.0)
+    assert top == pytest.approx(by_bisection(0.1, 3.0, 31.0, 200.0) * DAY / RATIO, rel=1e-10)
+    assert three(0.1, 273.65, 34.5, 200.0, t_offset=273.15) == pytest.approx(keel, rel=1e-12)
+
+
+@pytest.mark.parametrize("law", [dict(), dict(three_eq=1.0, gate=0.0, s_keel=34.5)],
+                         ids=["nemo", "three_equation"])
+def test_slip_background(law):
+    """0.03 m/s past the base and a background of 0.04 m/s melt it as 0.05 m/s do, afloat and
+    aground, and the floor comes after the sum; the sides and the waves do not feel it.
+
+    Mutants: the background added to the slip -> red; the floor taken before the sum -> red; the
+    background in the nemo law only -> red."""
+    def lost(**changes):
+        out = step(**law, capsize=0.0, grounding=0.0, **changes)
+        return 250.0 - out["berg_thickness"], (out["berg_length"], out["berg_width"])
+    still, sides = lost(u_start=0.03)
+    five, _ = lost(u_start=0.05)
+    both, same = lost(u_start=0.03, slip_background=0.04)
+    assert both == pytest.approx(five, rel=1e-11) and both > 1.3 * still
+    assert same == sides
+    aground = dict(status0=7.0, u_start=9.0, u_ref=0.03)
+    assert lost(**aground, slip_background=0.04)[0] == both
+    assert lost(u_start=0.03, slip_background=0.04, slip_floor=0.1)[0] == lost(u_start=0.1)[0]
+    assert lost(u_start=0.0, slip_background=0.04, slip_floor=0.0)[0] == lost(u_start=0.04)[0]
+
+
+def test_three_equations_book_every_quantum():
+    """The melt of a day in quanta: that of the base from the loss of the thickness, and the four
+    parts add up to the released mass over 200 steps.
+
+    Mutant: the side melt taken for the base -> red."""
+    law = dict(three_eq=1.0, gate=0.0, slip_background=0.05, s_keel=34.6)
+    out = step(**law)
+    lost = by_bisection(math.hypot(0.1, 0.05), 0.5, 34.6, RATIO * 250.0) * DAY / RATIO
+    assert 250.0 - out["berg_thickness"] == pytest.approx(lost, rel=1e-10)
+    assert out["berg_melt_basal"] == round(170_000_000.0 * lost / 250.0)
+    rng = np.random.default_rng(12)
+    state = new_berg(900.0, 700.0, 210.0)
+    for _ in range(200):
+        out = step(**state, **{**law, "s_keel": rng.uniform(30.0, 35.0)}, t_top=0.0,
+                   t_keel=rng.uniform(-2.5, 3.0), s_keel_ok=float(rng.random() > 0.1))
+        state = after(state, out)
+        assert state["berg_q0"] == out["berg_mass"] / 1000.0 + melted(out)
+    assert out["berg_melt_basal"] > 0.0 and out["berg_n_no_water"] > 0.0
+
+
 @pytest.mark.parametrize("flag", ["u_ref_ok", "v_ref_ok", "u_top_ok", "v_top_ok", "t_top_ok",
-                                  "t_keel_ok", "side_ok", "t_mean_ok", "s_top_ok", "s_mean_ok"])
+                                  "t_keel_ok", "side_ok", "t_mean_ok", "s_top_ok", "s_keel_ok",
+                                  "s_mean_ok"])
 def test_missing_water(flag):
     """Without a sample of the water the berg keeps its size, the step is counted, and the
     grounding test still runs.
@@ -596,13 +793,16 @@ def test_every_kernel_has_a_sample():
     assert set(_samples()) == {fn.__name__ for fn in berg.KERNEL_FUNCTIONS}
 
 
-@pytest.mark.parametrize("name", sorted(_samples()))
-def test_compiled(name):
+@pytest.mark.parametrize("name,changes", [*((name, {}) for name in sorted(_samples())), (
+    "iceberg_step", dict(three_eq=1.0, gate=0.0, s_keel=34.5, slip_background=0.04,
+                         basal_factor=1.7, side_factor=0.3, erosion_factor=0.9))])
+def test_compiled(name, changes):
     """Compiled code gives the bits of the Python body."""
     from numba import njit
     from kelp.backends.numba.ops_numba import register_physics_modules
     register_physics_modules(("kelp.modules.iceberg",))
-    args = _samples()[name]
+    args = tuple(float({**BASE, **changes}[p]) for p in inspect.signature(
+        berg.iceberg_step).parameters) if changes else _samples()[name]
     scope = {"berg": berg}
     exec(f"def run({', '.join(f'x{i}' for i in range(len(args)))}):\n"
          f"    return berg.{name}({', '.join(f'x{i}' for i in range(len(args)))})\n", scope)

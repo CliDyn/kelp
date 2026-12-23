@@ -177,19 +177,20 @@ and multiplies it with the concentration.
 
 The rates use the ocean and the wind at the start of the step, the size of the iceberg
 at the start of the step, and the ice concentration at its end. `decay: false` switches
-all three processes off.
+all three processes off. §3.1 shows how to choose the laws and the strength of each process.
 
-**Melt at the base** thins the iceberg. It grows with the speed of the water past the
-iceberg (Bigg et al., 1997, https://doi.org/10.1016/S0165-232X(97)00012-8, as in the
+**Melt at the base** thins the iceberg. `basal_law` chooses between two laws. With `nemo`
+(the default) the melt grows with the speed of the water past the iceberg and with its
+temperature (Bigg et al., 1997, https://doi.org/10.1016/S0165-232X(97)00012-8, as in the
 NEMO iceberg code, Marsh et al., 2015, https://doi.org/10.5194/gmd-8-1547-2015):
 
     M_b = c_b * slip^0.8 * (T_b + 4) / L^0.2,   never below 0
 
-- `slip` is the speed of the water that passes the base, and at least `slip_floor`
-  (0.01 m s-1). With `slip_ref: keel` (the default) it is the difference between the
-  velocity of the iceberg and the current of the layer that holds the keel, as in the
-  option of the NEMO iceberg code that averages over the draft. Where the keel is below
-  the bed, the deepest wet layer counts. With `slip_ref: current` it is the difference
+- `slip` is the speed of the water that passes the base, with the background speed
+  (below), and at least `slip_floor` (0.01 m s-1). With `slip_ref: keel` (the default) it
+  is the difference between the velocity of the iceberg and the current of the layer that
+  holds the keel, as in the option of the NEMO iceberg code that averages over the draft.
+  Where the keel is below the bed, the deepest wet layer counts. With `slip_ref: current` it is the difference
   from the current of §2.1.
 - An iceberg that is aground or held at a coast is at rest, so its slip is the speed of
   that current. One that slides along a coast has the velocity of the slide.
@@ -205,6 +206,50 @@ NEMO iceberg code, Marsh et al., 2015, https://doi.org/10.5194/gmd-8-1547-2015):
   of about five.
 - With `basal_gate: freezing` (the default) the base melts only where the water of the
   top layer is warmer than its freezing point. `basal_gate: none` drops this condition.
+
+**The three equations** (`basal_law: three_equation`; Jenkins et al., 2010,
+https://doi.org/10.1175/2010JPO4317.1) follow from what happens at the base. The water
+there is at its freezing point, and the heat and the salt that the current brings must
+balance the melt:
+
+    T_f = -0.0573 * S_f + 0.0832 - 7.53e-4 * D
+    c_w * G_T * slip * (T_b - T_f) = w * (L_i + c_i * (T_f - T_i))
+    G_S * slip * (S_b - S_f) = w * S_f
+    M_b = 86400 * w * rho_water / rho_berg,   never below 0
+
+- `T_f` and `S_f` are the temperature and the salinity of the water at the base itself, `w`
+  the melt in metres of water per second, `D` the draft in metres, taken as dbar. The
+  three equations are solved exactly.
+- `T_b` and `S_b` are the temperature and the salinity at the keel (`basal_level: keel`), or
+  those of the top layer (`surface`). The law therefore needs `salt_var`. The pressure is
+  that at the keel in both cases.
+- `G_T` and `G_S` are the transfer coefficients of heat and salt, `heat_transfer`
+  (`1.1e-3`) and `salt_transfer` (`3.1e-5`). The defaults are the values of Jenkins et al.
+  (2010). `c_w = 3974` and `c_i = 2009` J kg-1 K-1 are the heat capacities of water and ice,
+  and `L_i = 3.34e5` J kg-1 is the latent heat. The inside of the iceberg has the temperature
+  `T_i`, `ice_temperature`. Its default of -15 °C is a choice of KELP.
+- Water at or below its freezing point at the keel does not melt the base, and no ice
+  grows there. The condition is part of the law, so `basal_gate` is refused beside it. In the
+  same way the three keys of this law are refused with `basal_law: nemo`.
+- The melt is proportional to `slip` and does not depend on the length `L`. The law was
+  made for the base of an ice shelf, which is flat and wide as that of a giant iceberg.
+- The melt at the sides and the erosion do not change. `coeffs` then sets the melt at the
+  sides alone.
+
+**The background speed** (`slip_background`, in m s-1, 0 by default) stands for the motion
+of the water that the ocean output does not have, such as tides and eddies in daily means.
+It is a root mean square speed. Both laws use
+
+    slip = max((|u_berg - u_b|^2 + slip_background^2)^0.5, slip_floor)
+
+In a run a giant iceberg moves almost with the water, so this speed decides much of its
+melt. No value holds for all regions: take it from tides or currents that are known there.
+It enters the melt at the base alone, not the drift, the sides or the waves. An example:
+
+| Water 2 °C above its freezing point at a draft of 200 m, `S_b = 34.5` | slip 0.01 m s-1 | slip 0.05 m s-1 |
+|---|---|---|
+| `nemo`, `L` = 50 km | 2.4 m per year | 8.8 m per year |
+| `three_equation` | 6.1 m per year | 30.5 m per year |
 
 **Melt at the sides** by rising water makes the iceberg shorter and narrower. The key
 `side_melt` chooses the form:
@@ -307,7 +352,7 @@ the valid values. A key set to `null` counts as not given.
 | `thickness_m` | m | required | The whole thickness, not the draft; 1 to 1000. A number or a seed column. |
 | `scale` | 1 | `1.0` | Equal icebergs per particle; above 0. A number or a seed column. |
 | `temp_var` | — | required with `decay` | The temperature variable of the run's own output. Its `units` must be kelvin or degrees Celsius. |
-| `salt_var` | — | required with `decay` and `basal_gate: freezing` or `side_melt: rackow` | The salinity variable of the run's own output. |
+| `salt_var` | — | required with `decay` and `basal_gate: freezing`, `basal_law: three_equation` or `side_melt: rackow` | The salinity variable of the run's own output. |
 | `atmos_stream` | — | required | The entry of `data.aux_streams` with the 10-m wind, roles `u10` and `v10` in m s-1. |
 | `ice_stream` | — | required with `lock` | The entry of `data.aux_streams` with the sea ice, roles `conc`, `u`, `v`, and `volume` or `thickness`. |
 | `current` | — | `draft_mean` | `draft_mean` (3-D runs) or `surface`. |
@@ -316,12 +361,17 @@ the valid values. A key set to `null` counts as not given.
 | `thickness_source` | — | `volume` | The role read for the strength: `volume` (per area) or `thickness` (of the floes). |
 | `decay` | — | `true` | `false`: no melt and no erosion. Capsize and grounding still work. |
 | `coeffs` | — | `nemo` | `nemo` or `england`: the coefficients of the melt at the base and the sides. |
-| `basal_level` | — | `keel` | `keel` (3-D runs) or `surface`: the temperature for the base. |
+| `basal_law` | — | `nemo` | `nemo` or `three_equation`: the law of the melt at the base (§2.4). |
+| `basal_level` | — | `keel` | `keel` (3-D runs) or `surface`: the temperature for the base, and for the three equations also the salinity. |
 | `slip_ref` | — | `keel` | The water whose speed past the iceberg melts the base: `keel` (3-D runs with `current: draft_mean`), the layer that holds the keel; or `current`, the current that moves the iceberg. |
-| `basal_gate` | — | `freezing` | `freezing` or `none`. |
+| `slip_background` | m s-1 | `0.0` | The speed at the base that the ocean output does not have, such as tides; 0 to 0.3. Only for the melt at the base. |
+| `basal_gate` | — | `freezing` | `freezing` or `none`. Only with `basal_law: nemo`; refused with `three_equation`. |
+| `heat_transfer`, `salt_transfer` | 1 | `1.1e-3`, `3.1e-5` | The transfer of heat and of salt per speed; above 0, at most 0.1. Only with `basal_law: three_equation`; refused with `nemo`. |
+| `ice_temperature` | °C | `-15.0` | The temperature inside the iceberg; -60 to 0. Only with `basal_law: three_equation`; refused with `nemo`. |
 | `side_melt` | — | `nemo_m2016` | `nemo_m2016`, `rackow` (both 3-D runs) or `nemo`. |
 | `erosion` | — | `nemo` | `nemo` or `england`. |
 | `slip_floor` | m s-1 | `0.01` | The least speed of the water past the iceberg; 0 to 0.1. |
+| `basal_factor`, `side_factor`, `erosion_factor` | 1 | `1.0` | Multiply the melt at the base, the melt at the sides and the erosion by waves; 0 to 100. 0 switches the process off. |
 | `capsize` | — | `true` | Icebergs may roll over. |
 | `grounding` | — | `true` | Icebergs may run aground. |
 | `boundaries_as_coast` | — | `false` | Must be `true` on a regional mesh; every edge then acts as a coast, also the open ones (§7). |
@@ -333,6 +383,91 @@ the valid values. A key set to `null` counts as not given.
 | `max_forcing_interval_h` | h | `6.0` | The longest interval between two wind records; above 0. |
 | `ocean_max_interval_d` | days | `1.0` | The same for the run's own ocean output. |
 | `ice_max_interval_d` | days | `1.0` | The same for the sea ice. |
+
+### 3.1 Choosing the melt
+
+The configuration sets the laws of the melt and their strength. Nothing in the code has to be
+changed. With `decay: false` there is no melt at all, and these keys have no effect.
+
+| To choose | Set | What it does |
+|---|---|---|
+| The law at the base | `basal_law` | `nemo`: grows with `slip^0.8` and the temperature, and is smaller for a longer iceberg. `three_equation`: from the balances of heat and salt; proportional to the slip and, nearly, to the temperature above the freezing point. |
+| The water at the base | `basal_level`, `slip_ref` | The temperature and salinity, and the current, at the keel or nearer to the surface. |
+| Tides and eddies at the base | `slip_background` | A speed that the ocean output does not have; more melt at the base in both laws. |
+| The numbers of the three equations | `heat_transfer`, `salt_transfer`, `ice_temperature` | More transfer gives more melt; colder ice gives a little less. |
+| The melt in cold water with `nemo` | `basal_gate` | `freezing`: none where the top layer is at its freezing point. |
+| The law at the sides | `side_melt` | From the temperature over the draft, at the surface, or above the freezing point. |
+| The erosion by waves | `erosion` | From the wind and the temperature (`nemo`), or from the wind alone (`england`). |
+| The coefficients of the older laws | `coeffs` | `nemo` or `england`, for the sides and for the base with `basal_law: nemo`. |
+| The strength of one process | `basal_factor`, `side_factor`, `erosion_factor` | Multiplies the rate. 0 switches this process off, 2 doubles it. |
+
+A factor acts on the rate of melt in metres per day, not on the mass. The processes influence each
+other: an iceberg that gets smaller by erosion also loses less at its base. The module reads the
+fields of a process also when its factor is 0.
+
+**As in the NEMO iceberg code.** These are the defaults, written out:
+
+```yaml
+modules:
+  iceberg:
+    length_m:    {source: seed_column, column: 7}
+    width_m:     {source: seed_column, column: 8}
+    thickness_m: {source: seed_column, column: 9}
+    temp_var: temp
+    salt_var: salt
+    atmos_stream: atmos
+    ice_stream: ice
+    basal_law: nemo
+    basal_level: keel
+    slip_ref: keel
+    slip_background: 0.0
+    basal_gate: freezing
+    side_melt: nemo_m2016
+    erosion: nemo
+    coeffs: nemo
+    basal_factor: 1.0
+    side_factor: 1.0
+    erosion_factor: 1.0
+```
+
+**The three equations with a background speed**, for giant icebergs in water with tides. The
+0.05 m s-1 is an example; choose the speed for your region:
+
+```yaml
+modules:
+  iceberg:
+    length_m:    {source: seed_column, column: 7}
+    width_m:     {source: seed_column, column: 8}
+    thickness_m: {source: seed_column, column: 9}
+    temp_var: temp
+    salt_var: salt
+    atmos_stream: atmos
+    ice_stream: ice
+    basal_law: three_equation
+    slip_background: 0.05          # m s-1
+    heat_transfer: 1.1e-3          # Jenkins et al. (2010), the default
+    salt_transfer: 3.1e-5          # Jenkins et al. (2010), the default
+    ice_temperature: -15.0         # °C, the default
+```
+
+**One process switched off**, to see what it contributes. Here the waves do not erode; the base
+and the sides melt as usual:
+
+```yaml
+modules:
+  iceberg:
+    length_m:    {source: seed_column, column: 7}
+    width_m:     {source: seed_column, column: 8}
+    thickness_m: {source: seed_column, column: 9}
+    temp_var: temp
+    salt_var: salt
+    atmos_stream: atmos
+    ice_stream: ice
+    erosion_factor: 0.0
+```
+
+`kelp info`, the log of the run and the global attributes of the output name the laws and all
+these numbers. A run that is resumed with another value is refused.
 
 ---
 
@@ -348,7 +483,8 @@ The module asks only for the fields that the chosen options use.
 | Temperature of the top layer | step start | `decay` |
 | Temperature at the keel | step start | `decay` with `basal_level: keel` |
 | Temperature averaged over the draft | step start | `decay` with `side_melt: nemo_m2016` or `rackow` |
-| Salinity of the top layer | step start | `decay` with `basal_gate: freezing` |
+| Salinity of the top layer | step start | `decay` with `basal_gate: freezing`, or with `basal_law: three_equation` and `basal_level: surface` |
+| Salinity at the keel | step start | `decay` with `basal_law: three_equation` and `basal_level: keel` |
 | Salinity averaged over the draft | step start | `decay` with `side_melt: rackow` |
 | 10-m wind | at every stage and at the step start | always |
 | Ice concentration | with `lock` at every stage; at the step end | `ice_stream` |
@@ -459,7 +595,7 @@ modules:
     thickness_m: {source: seed_column, column: 9}
     scale:       {source: seed_column, column: 10}
     temp_var: temp
-    salt_var: salt                 # not needed with basal_gate: none
+    salt_var: salt                 # not needed with basal_law: nemo and basal_gate: none
     atmos_stream: atmos
     ice_stream: ice
     current: surface               # needed in 2-D
@@ -470,7 +606,9 @@ modules:
 ```
 
 `mode.sigma_layer` must be `null` or `0`, and `mode.sigma_mean` must be `false`. The same
-options also work in a 3-D run; the module then uses only the top layer.
+options also work in a 3-D run; the module then uses only the top layer. `basal_law:
+three_equation` works too, with the temperature and the salinity of the top layer. At a
+deep keel the water is often much colder or warmer than that.
 
 ---
 
@@ -550,10 +688,12 @@ The state of an iceberg takes 144 bytes, all of it in the restart file. With
 every record are stored in single precision. The melt in quanta stays exact.
 
 Every setting is a global attribute `iceberg_<key>`, together with the fixed numbers of the
-equations.
+equations. `iceberg_basal_law`, `iceberg_slip_background` and the three `iceberg_*_factor` tell
+how the iceberg melted. A key that belongs to the other law of the base is missing, for example
+`iceberg_basal_gate` with the three equations.
 
-`kelp info` prints the ranges of size and draft, the chosen processes, and the notes on
-missing sea ice, beaching and a stepped bed. At the end of a job the log has a line such as:
+`kelp info` prints the ranges of size and draft, the chosen processes with their numbers, and
+the notes on missing sea ice, beaching and a stepped bed. At the end of a job the log has a line such as:
 
 ```text
 iceberg: 812 drifting, 41 aground, 147 melted; went aground 230 times, refloated 189, capsized 96, held at a coast in 1204 steps, slid along one in 5310, in the grip of the ice in 8450 steps
@@ -653,6 +793,7 @@ run with icebergs.
 | Seed file without the size columns | `seed file 'bergs.dat': line 1 has 3 columns, no column 7; valid: at least 7 columns on every row` |
 | A wrong name for the temperature or the salinity | `temp_var: the variable 'temp' is not in the run's dataset (...); valid: a variable of data.ncinput or data.ncinput_scalars (there: so, thetao, uo, vo, wo, zos)` |
 | `current: surface` with the default `slip_ref` | `slip_ref: keel takes the speed of the water past the base from the current at the keel, and current: surface leaves the run with that of the top layer; valid: slip_ref: current, or current: draft_mean (3-D runs)` |
+| A key of the other law of the base | `basal_gate: freezing belongs to basal_law: nemo, and this run has basal_law: three_equation; valid: no basal_gate, or basal_law: nemo` |
 | Sizes in kilometres | `width_m of 1 of 1 bergs is outside [1, 500000] m, the first in seed row 1 (0.8); sizes are in metres; ...` |
 | A seed below the surface | `release depth 5 m in seed row 1; valid: 0 (an iceberg floats at the sea surface)` |
 | Daily wind | `... is 1 day (86400 s), longer than the limit of 21600 s of modules.iceberg; ... or raise modules.iceberg.max_forcing_interval_h` |
@@ -699,15 +840,18 @@ threads work as in every run.
    averaged over the draft (`side_melt: nemo_m2016` or `rackow`).
 7. **`berg_dmelt` in the trajectories is the melt of one step.** With `numerics.output_freq` above
    1 the steps between the records are not in it. Use the three cumulative melt variables.
-8. **The freezing point uses practical salinity.** With the Absolute Salinity of TEOS-10 output it
+8. **The melt at the base of a giant iceberg depends on `basal_law` and `slip_background`.** The
+   law of NEMO gives little melt when the iceberg moves with the water. Compare both laws, and
+   say which one and which background speed a result has.
+9. **The freezing point uses practical salinity.** With the Absolute Salinity of TEOS-10 output it
    is about 0.01 °C off.
-9. **Thin sea ice does not hold icebergs** (§2.3). Set `lock_strength: false` if the
+10. **Thin sea ice does not hold icebergs** (§2.3). Set `lock_strength: false` if the
    concentration alone should decide.
-10. **`ocean_max_interval_d` is checked only when the module reads the ocean itself.** With
+11. **`ocean_max_interval_d` is checked only when the module reads the ocean itself.** With
     `current: surface` and `decay: false` it does not.
-11. **The bed is that of the nearest node.** Where an iceberg runs aground, and how long it
+12. **The bed is that of the nearest node.** Where an iceberg runs aground, and how long it
     rests, therefore depend on the resolution of the mesh (§2.7).
-12. **The coast is that of the mesh.** Icebergs slide along its edges without friction (§7).
+13. **The coast is that of the mesh.** Icebergs slide along its edges without friction (§7).
 
 ---
 
@@ -715,6 +859,7 @@ threads work as in every run.
 
 - Bigg, G. R., Wadley, M. R., Stevens, D. P., & Johnson, J. A. (1997). Modelling the dynamics and thermodynamics of icebergs. *Cold Regions Science and Technology*, 26(2), 113–135. https://doi.org/10.1016/S0165-232X(97)00012-8
 - England, M. R., Wagner, T. J. W., & Eisenman, I. (2020). Modeling the breakup of tabular icebergs. *Science Advances*, 6(51), eabd1273. https://doi.org/10.1126/sciadv.abd1273
+- Jenkins, A., Nicholls, K. W., & Corr, H. F. J. (2010). Observation and parameterization of ablation at the base of Ronne Ice Shelf, Antarctica. *Journal of Physical Oceanography*, 40(10), 2298–2312. https://doi.org/10.1175/2010JPO4317.1
 - Lichey, C., & Hellmer, H. H. (2001). Modeling giant-iceberg drift under the influence of sea ice in the Weddell Sea, Antarctica. *Journal of Glaciology*, 47(158), 452–460. https://doi.org/10.3189/172756501781832133
 - Marsh, R., Ivchenko, V. O., Skliris, N., Alderson, S., Bigg, G. R., Madec, G., Blaker, A. T., Aksenov, Y., Sinha, B., Coward, A. C., Le Sommer, J., Merino, N., & Zalesny, V. B. (2015). NEMO–ICB (v1.0): interactive icebergs in the NEMO ocean model globally configured at eddy-permitting resolution. *Geoscientific Model Development*, 8(5), 1547–1562. https://doi.org/10.5194/gmd-8-1547-2015
 - Merino, N., Le Sommer, J., Durand, G., Jourdain, N. C., Madec, G., Mathiot, P., & Tournadre, J. (2016). Antarctic icebergs melt over the Southern Ocean: climatology and impact on sea ice. *Ocean Modelling*, 104, 99–110. https://doi.org/10.1016/j.ocemod.2016.05.001

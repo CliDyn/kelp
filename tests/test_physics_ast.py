@@ -1402,6 +1402,7 @@ def _iceberg_step_rows(two_d: bool) -> List[Tuple[Any, ...]]:
         u_top=0.1, v_top=0.0,
         u_top_ok=1.0, v_top_ok=1.0, t_top=1.0, t_top_ok=1.0, t_keel=0.5, t_keel_ok=1.0,
         side_rate=0.004, side_ok=1.0, t_mean=0.6, t_mean_ok=1.0, s_top=34.0, s_top_ok=1.0,
+        s_keel=34.4, s_keel_ok=1.0,
         s_mean=34.5, s_mean_ok=1.0, u10=9.0, v10=-3.0, u10_ok=1.0, v10_ok=1.0, conc=0.5,
         conc_ok=1.0, thick=0.5, thick_ok=1.0, all_masked=0.0, berg_length=1000.0, berg_width=800.0,
         berg_thickness=250.0, berg_draft=ratio * 250.0, berg_v0=2.0e8, berg_q0=170_000_000.0,
@@ -1409,24 +1410,30 @@ def _iceberg_step_rows(two_d: bool) -> List[Tuple[Any, ...]]:
         berg_n_capsized=0.0, berg_n_held=top, berg_n_slid=top, berg_n_locked=0.0,
         berg_n_no_wind=0.0, berg_n_no_water=top,
         berg_n_no_ice=0.0, berg_n_no_bed=top, ratio=ratio, q=1000.0, eps_c=0.9216801769605457,
-        slip_floor=0.01, cb=0.58, b1=7.62e-3, b2=1.29e-3, t_offset=0.0, decay=1.0, basal_keel=1.0,
-        gate=1.0, side_kind=0.0, england=0.0, capsize=1.0, grounding=1.0, lock_on=1.0,
-        strength_on=1.0)
+        slip_floor=0.01, slip_background=0.0, cb=0.58, b1=7.62e-3, b2=1.29e-3, t_offset=0.0,
+        decay=1.0, basal_keel=1.0, gate=1.0, three_eq=0.0, heat_transfer=1.1e-3,
+        salt_transfer=3.1e-5, ice_temperature=-15.0, side_kind=0.0, england=0.0, basal_factor=1.0,
+        side_factor=1.0, erosion_factor=1.0, capsize=1.0, grounding=1.0, lock_on=1.0, strength_on=1.0)
     options = (
         {}, dict(basal_keel=0.0, side_kind=1.0), dict(side_kind=2.0), dict(england=1.0, gate=0.0),
         dict(decay=0.0), dict(capsize=0.0, grounding=0.0, lock_on=0.0),
         dict(t_offset=273.15, t_top=274.15, t_keel=273.65, t_mean=273.75, side_kind=2.0),
-        dict(strength_on=0.0, slip_floor=0.0))
+        dict(strength_on=0.0, slip_floor=0.0),
+        dict(three_eq=1.0, gate=0.0, slip_background=0.03),
+        dict(three_eq=1.0, gate=0.0, basal_keel=0.0, slip_floor=0.0, heat_transfer=1e-5,
+             salt_transfer=0.1, ice_temperature=0.0, basal_factor=100.0),
+        dict(basal_factor=0.0, side_factor=0.0, erosion_factor=0.0))
     unmelted = dict(berg_melt_basal=0.0, berg_melt_side=0.0, berg_melt_erosion=0.0)
     changes = [
         {}, dict(u_ref=0.0, v_ref=0.0, u_ref_ok=0.0, v_ref_ok=0.0), dict(v_ref=0.0, v_ref_ok=0.0),
         dict(u_top=0.0, v_top=0.0, u_top_ok=0.0, v_top_ok=0.0), dict(t_top=0.0, t_top_ok=0.0),
         dict(t_keel=0.0, t_keel_ok=0.0), dict(side_rate=0.0, side_ok=0.0),
         dict(t_mean=0.0, t_mean_ok=0.0), dict(s_top=0.0, s_top_ok=0.0),
-        dict(s_mean=0.0, s_mean_ok=0.0), dict(u10=0.0, v10=0.0, u10_ok=0.0, v10_ok=0.0),
+        dict(s_mean=0.0, s_mean_ok=0.0), dict(s_keel=0.0, s_keel_ok=0.0),
+        dict(u10=0.0, v10=0.0, u10_ok=0.0, v10_ok=0.0),
         dict(conc=0.0, conc_ok=0.0), dict(t_top=-1.8650023084471001),
         dict(t_top=-1.9, t_keel=-5.0, t_mean=-2.0), dict(t_top=30.0, t_keel=30.0, t_mean=30.0),
-        dict(s_top=0.0, s_mean=0.0), dict(u10=0.0, v10=0.0, u_top=0.0), dict(u10=60.0),
+        dict(s_top=0.0, s_keel=0.0, s_mean=0.0), dict(u10=0.0, v10=0.0, u_top=0.0), dict(u10=60.0),
         dict(u_start=0.0, v_start=0.0, u_ref=0.0, v_ref=0.0), dict(conc=0.95, thick_ok=0.0),
         dict(conc=0.95, thick=1.2, eta_nn=0.5), dict(conc=0.89, thick=6.0),
         dict(conc=1.01, all_masked=1.0), dict(conc=0.0), dict(depth_nn=math.nan),

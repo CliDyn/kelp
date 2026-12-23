@@ -86,6 +86,45 @@ def test_stopped_on_the_grid(whole, tmp_path):
     rh.assert_runs_equal(tmp_path, whole.folder, label="stop-every")
 
 
+def test_another_law_of_the_basal_melt(whole, tmp_path):
+    """A job with the three equations stopped after 12 of 32 steps goes on with the same settings
+    only: another law, background speed, factor or transfer of heat is refused with the name of a
+    key, and what the first job wrote stays.  Its two jobs, and its two shards, give the bytes of
+    the run in one job, whose base melts at another rate than with the law of NEMO.
+
+    Mutant: ``slip_background`` left out of the canonical configuration -> red."""
+    law = {"basal_law": "three_equation", "slip_background": 0.03, "side_factor": 1.5}
+    kw = dict(statistics=None, berg=law)
+    one = _again(whole, tmp_path / "one", **kw)
+    oc.quietly(lambda: rh.uncut(one))
+    want = ic.read(tmp_path / "one" / "out.zarr")
+    ic.check_every_record(want)
+    assert (want["berg_melt_basal"][:, -1] != whole.t["berg_melt_basal"][:, -1]).all()
+
+    two = tmp_path / "two"
+    cfg = _again(whole, two, **kw)
+    assert oc.kelp("run", cfg, "--resume", "--stop-every", 12)[0] == 75
+    # the record names the first key that differs, in alphabetical order: with another law the gate
+    for key, value, named in (("basal_law", "nemo", "basal_gate"),
+                              ("slip_background", 0.05, "slip_background"),
+                              ("side_factor", 1.0, "side_factor"),
+                              ("heat_transfer", 2e-3, "heat_transfer")):
+        _again(whole, two, **{**kw, "berg": {**law, key: value}})
+        with pytest.raises(ValueError, match=rf" at modules\.iceberg\.config\.{named}: "):
+            oc.kelp("run", cfg, "--resume")
+    _again(whole, two, **kw)
+    assert oc.kelp("run", cfg, "--resume")[0] == 0
+    rh.assert_runs_equal(two, tmp_path / "one", label="three equations, stopped at 12")
+
+    parts = oc.split(one, tmp_path / "shards", 2)
+    for part in parts:
+        code, text = oc.kelp("run", part)
+        assert code == 0, text
+    oc.quietly(lambda: oc.utils("concat_trajectories").main(
+        [str(tmp_path / "out.zarr"), *(str(p.parent / "out.zarr") for p in parts)]))
+    _same(ic.read(tmp_path / "out.zarr"), want, "shards")
+
+
 def test_shards(whole, tmp_path):
     """Four shards of two bergs, merged: the trajectories and the melt map of the whole run."""
     from tests._gen_golden_stores import _shards_record_diffs

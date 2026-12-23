@@ -68,6 +68,19 @@ def freezing(s, p):
     return -0.0575 * s + 1.710523e-3 * s ** 1.5 - 2.154996e-4 * s ** 2 - 7.53e-4 * p
 
 
+def three_equations(slip, temp, salt, draft):
+    """Melt at the base, m/day, by the three equations of Jenkins et al. (2010), their salinity at
+    the base found by bisection."""
+    low, high = 1e-3, salt
+    for _ in range(200):
+        at_base = 0.5 * (low + high)
+        t_b = -0.0573 * at_base + 0.0832 - 7.53e-4 * draft
+        w = 3.1e-5 * slip * (salt - at_base) / at_base
+        warms = 3974.0 * 1.1e-3 * slip * (temp - t_b) > w * (3.34e5 + 2009.0 * (t_b + 15.0))
+        low, high = (low, at_base) if warms else (at_base, high)
+    return w * DAY / RATIO
+
+
 def calm(folder, days, **kw):
     """The stream of a still air at ``days``."""
     return ic.wind(folder, days, 0.0, 0.0, **kw)
@@ -160,6 +173,82 @@ def test_first_step(tmp_path, layout):
                 basal(past, keel, length) / 4, abs=1e-8)
             lost = (rate + waves(2.0, math.hypot(10.0 - 0.30, 3.0 + 0.15), conc)) / 4
             assert length - t["berg_length"][i, 0] == pytest.approx(lost, abs=1e-9)
+
+
+@pytest.mark.parametrize("layout", LAYOUTS)
+def test_three_equations(tmp_path, layout):
+    """The first step with ``basal_law: three_equation`` and ``slip_background: 0.04`` in water
+    whose temperature and salinity change with depth: the base melts with both at the keel (70 m)
+    and with the background beside the slip; the sides and the waves do as with the law of NEMO.
+    The output, the run and ``kelp info`` name the law and the background.
+
+    By hand for a slip of 0.05 m/s, 0.306667 degC, 34.346667 psu and 70 m: 0.0953069 m/day.
+
+    Mutants: the salinity of the top layer -> red; the background not read -> red."""
+    temp = np.array([2.0, 1.6, 1.0, 0.2, -0.5, -1.0])
+    salt = np.array([32.0, 33.0, 34.0, 34.4, 34.6, 34.7])
+    part = (70.0 - 37.5) / 37.5
+    t_keel, s_keel = temp[2] + part * (temp[3] - temp[2]), salt[2] + part * (salt[3] - salt[2])
+    assert three_equations(0.05, t_keel, s_keel, 70.0) == pytest.approx(
+        0.0953069, abs=5e-8)
+    sea, streams = _drifting(tmp_path, layout, days=1, conc=0.8, volume=1.0, temp=temp, salt=salt)
+    seeds = [row(LON0 + 0.1 * i, LAT0, length, length / 1.5, H_70)
+             for i, length in enumerate(WIND_DRIFT)]
+    out = {}
+    for law in ("nemo", "three_equation"):
+        cfg = ic.berg_config(tmp_path, sea, seeds, streams, dt=6 * HOUR, n_steps=2,
+                             output=f"out_{law}.nc", berg={"basal_law": law,
+                                                           "slip_background": 0.04})
+        out[law] = t = ic.run(cfg)
+        head = ic.attrs(tmp_path / f"out_{law}.nc")
+        assert (head["iceberg_basal_law"], head["iceberg_slip_background"]) == (law, 0.04)
+        for text in (info(cfg), t["log"]):
+            assert f"basal law {law} at the keel" in text and "background speed 0.04 m/s" in text
+        assert not t["berg_n_no_water"].any()
+    for i, length in enumerate(WIND_DRIFT):
+        past = math.hypot(t["vel_u"][i, 0] - KEEL_70, t["vel_v"][i, 0] + 0.5 * KEEL_70, 0.04)
+        for law, rate in (("nemo", basal(past, t_keel, length)),
+                          ("three_equation", three_equations(past, t_keel, s_keel, 70.0))):
+            assert H_70 - out[law]["berg_thickness"][i, 0] == pytest.approx(rate / 4, abs=1e-8)
+    assert_bitwise(out["nemo"]["berg_length"][:, 0], out["three_equation"]["berg_length"][:, 0],
+                   "length")
+
+
+def test_factors(tmp_path):
+    """One berg of 1000 x 1000 m with a draft of 70 m for one step of six hours, in water of 1 degC
+    that stands still, under a wind of 4 m/s. Its slip is the wind drift, 0.0240 m/s. By hand, per
+    step: 0.58 * 0.0240^0.8 * 5 / 1000^0.2 / 4 = 0.00922 m at the base, (7.62e-3 + 1.29e-3) / 4 =
+    0.0022275 m at the sides, and (1 + 2) / 12 (1.5 * 2 + 0.4) 2 / 4 = 0.425 m by waves. With a
+    factor of 2 a term takes twice that and with 0 nothing, neither from the sizes nor in quanta,
+    and the other two stay.
+
+    Mutant: the factors of the sides and of the waves exchanged -> red."""
+    days = np.arange(3.0)
+    sea = ic.ocean(tmp_path, days=days)
+    streams = {"atmos": ic.wind(tmp_path, np.arange(0.0, 2.1, 0.25), 4.0, 0.0)}
+
+    def losses(name, **berg):
+        t = ic.run(ic.berg_config(tmp_path, sea, [row(LON0, LAT0, 1000, 1000, H_70)], streams,
+                                  dt=6 * HOUR, n_steps=1, output=f"out_{name}.nc", berg=berg))
+        for key, value in berg.items():
+            assert ic.attrs(tmp_path / f"out_{name}.nc")[f"iceberg_{key}"] == value
+        past = math.hypot(t["vel_u"][0, 0], t["vel_v"][0, 0])
+        return (H_70 - t["berg_thickness"][0, 0], 1000.0 - t["berg_length"][0, 0], past,
+                [int(t[m][0, 0]) for m in ic.MELTS])
+    thick, length, past, quanta = losses("one")
+    base = basal(past, 1.0, 1000.0) / 4
+    assert base == pytest.approx(0.00922, abs=5e-6)
+    assert thick == pytest.approx(base, abs=1e-10) and length == pytest.approx(0.4272275, abs=1e-9)
+    assert all(quanta)
+    for term, i in (("basal", 0), ("side", 1), ("erosion", 2)):
+        for factor in (0.0, 2.0):
+            parts = [0.0022275, 0.425]
+            if i:
+                parts[i - 1] *= factor
+            got = losses(f"{term}{factor:g}", **{f"{term}_factor": factor})
+            assert got[0] == pytest.approx(base * (1.0 if i else factor), abs=1e-10)
+            assert got[1] == pytest.approx(sum(parts), abs=1e-9)
+            assert got[3][i] == pytest.approx(factor * quanta[i], rel=2e-3)
 
 
 @pytest.mark.parametrize("layout", LAYOUTS)
@@ -613,6 +702,29 @@ def test_surface_configuration(tmp_path):
     assert [w for w in deep["warnings"] if "modules.iceberg" in w] == [
         "modules.iceberg: 100% of the berg steps of this job had no usable current, temperature or "
         "salinity (no melt); berg_n_no_water has the steps per berg"]
+
+
+def test_three_equations_on_surface_output(tmp_path):
+    """With ``basal_level: surface`` the three equations take the temperature and the salinity of
+    the top layer: a store with the top layer only gives the bytes of the full one.  With
+    ``basal_level: keel`` a berg without a salinity at the keel stays as it is, and the steps are
+    counted; the law of NEMO does not look at it.
+
+    Mutants: the salinity at the keel asked for in both levels -> red; ``s_keel_ok`` not read ->
+    red."""
+    from tests._iceberg_case import SURFACE as surface
+    berg = {**surface, "basal_law": "three_equation", "slip_background": 0.05}
+    full = _surface_run(tmp_path / "full", berg=berg)
+    flat = _surface_run(tmp_path / "flat", three_d=False, berg=berg)
+    assert full["berg_melt_basal"][:, -1].all() and not full["berg_n_no_water"].any()
+    for name in ("lon", "lat", "berg_mass", "berg_length", "berg_thickness", *ic.MELTS,
+                 *ic.COUNTERS):
+        assert_bitwise(flat[name], full[name], name)
+    for law, steps in (("three_equation", 12), ("nemo", 0)):
+        deep = _surface_run(tmp_path / law, salt=np.r_[34.0, np.full(5, np.nan)],
+                            berg={"basal_law": law})
+        np.testing.assert_array_equal(deep["berg_n_no_water"], steps)
+        assert all(deep[m][:, -1].any() == (steps == 0) for m in ic.MELTS)
 
 
 def test_surface_store_without_a_bed(tmp_path):
