@@ -11,13 +11,13 @@ Processes and their sources
   air drag (Wagner et al. 2017a, Eqs. 6-9), added to the current averaged over the draft.  A
   small berg moves with the wind at about 2 % of its speed; a large one moves with the current and
   slowly across the wind, to the right of it in the northern hemisphere and to the left in the
-  southern one.  The paper prints the two drag coefficients exchanged; 1.3 belongs to the air and
+  southern one.  The article prints the two drag coefficients exchanged; 1.3 belongs to the air and
   0.9 to the water, as in the NEMO iceberg code.
 - **Sea ice**: in dense, strong ice the berg moves with the ice.  Its share grows from 0 to 1
   between the concentrations 0.86 and 0.90 and between the ice strengths 7000 and 10 000 N/m;
   the strength is ``20 000 h exp(-20 (1 - A))`` with the ice volume per area ``h`` (Rackow et al.
   2017, and the FESOM2 iceberg code, which starts the second ramp at 7000 N/m, not at the 8000
-  N/m of the paper).
+  N/m of the article).
 - **Melt at the base**: ``0.58 du^0.8 (T + 4) / L^0.2`` m/day with the speed ``du`` of the water
   past the berg and the length ``L`` (Bigg et al. 1997 as in the NEMO code), only where the water
   at the surface is above its freezing point.
