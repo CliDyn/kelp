@@ -111,11 +111,16 @@ campaign order-of-operations and the setup pitfalls.
      `mesh.type: mitgcm` (skill `kelp-mitgcm`) set `uv_interp: side` themselves. FESOM-C `u2d`/`v2d` and FESOM2 `u`/`v` are
      ELEMENT layout: keep `leastsq` (default, fused); decide from the variable's
      dimension (`elem` vs `nod2`), never from the name.
-   - 3-D horizontal diffusion: only `scheme: uniform` works; `em`/`m1` raise (vertical
-     Az mixing, next bullet, is separate and supported).
-   - Vertical mixing = `diffusion.az_enabled: true` + `az_const` (m²/s; or
-     `var_az` on FESOM2 z-levels): 3-D only, requires `enabled: true`, rejected
-     with `em`/`m1`; `az_const: 0` with no `var_az` is silently dormant.
+   - 3-D horizontal diffusion: only `scheme: uniform` works; `em`/`m1` raise (on
+     side-velocity meshes such as NEMO `cgrid` and MITgcm, `kh_zonal` and
+     `kh_meridional` must be equal in 3-D, `nemo_partial_cells` must be
+     `shrunk`, and kicks into land or below the bed are rejected; vertical `A_z`
+     mixing, next bullet, is separate and supported).
+   - Vertical mixing = `diffusion.az_enabled: true` + `az_const` (m^2/s; or
+     `var_az` on FESOM2 z-levels and NEMO `cgrid` 3-D W points, naming the
+     `grid_W` file in `data.ncinput_scalars` for NEMO): 3-D only, requires
+     `enabled: true`, rejected with `em`/`m1`; `az_const: 0` with no `var_az` is
+     silently dormant; MITgcm supports `az_const` only (`var_az` is refused).
    - `em`/`m1` + `rk2`/`rk4` requires explicit `composition: split_rk`.
    - `em`/`m1` + `euler` (auto-`combined`) requires `uv_interp: leastsq` —
      `barycentric`/`edge_leastsq` fail at startup, before the writer.
@@ -195,9 +200,10 @@ campaign order-of-operations and the setup pitfalls.
      kept restarts and per-chunk segments (`write_restart_file`) stays for chains that need
      them (kelp-experiment). Rules: `docs/running.md` ("Resumable runs"), `docs/io_and_time.md` §6.
 5. **Verify, don't assume — and never launch.** `load_config` and `kelp info`
-   are free (the mesh loads, the data open as in a run — `ncinput_v`/`ncinput_w`
-   and the HEALPix `ncinput_scalars` included, HEALPix lists the store of each
-   variable — and the time range prints). `kelp run` — a smoke run included — and
+   are free (the mesh loads, the data open as in a run -- `ncinput_v`/`ncinput_w`
+   and `ncinput_scalars` for HEALPix, NEMO `cgrid`, and MITgcm included, listing
+   `Separate stores:` or `Separate files:`, and `check_az_source` validating
+   `var_az` -- and the time range prints). `kelp run` — a smoke run included — and
    `sbatch` spend compute and need the user's explicit yes: PROPOSE the smoke
    run (`n_steps: 5`, `-v`; read the startup lines for the resolved dt, file
    step, time-averaging shift, diffusion composition, files used) in your
@@ -259,7 +265,7 @@ data:
   # ncinput_w: path/to/w.fesom.1958.nc    # 3D only
   # HEALPix: ncinput = u's store; ncinput_v / ncinput_w = the ONE store holding v / w (same time axis and cells; a list is refused)
   # ncinput_w: path/to/w.zarr              # HEALPix 3-D: e.g. utils/reconstruct_w_healpix.py output for a store without w
-  # ncinput_scalars: path/to/ts.zarr       # HEALPix only: store(s) searched for sample_vars, beaching.dry_mask_var, statistics.variables, and module primary scalars
+  # ncinput_scalars: path/to/ts.zarr       # HEALPix, NEMO cgrid, and MITgcm: separate store(s)/file(s)/glob(s) for sample_vars, statistics.variables, module primary scalars, HEALPix dry_mask_var, and NEMO cgrid grid_W files for diffusion.var_az
   inicloud:   particles.dat                # lon lat [depth] [release_sec] [weight] [cluster] [extra >= 7 for modules]   (weight: static statistics.weights, or optional start weight for modules.bgc_traits / modules.oil; cluster: statistics.pairs; extra: e.g. modules.buoyancy / modules.windage seed_column)
   output_path: trajectories.zarr           # .zarr or .nc; empty = in-memory
   time_averaging: mean    # ALWAYS set: mean (averages stamped at the window END) / instant (snapshots) — stamps at the window START: time_stamp: start + time_window: calendar_day instead; fesom14: leave unset (refused)
@@ -600,8 +606,8 @@ modules:
   curvature guard live on the core keys `numerics.diffusion.az_dt_sub_max` and
   `numerics.diffusion.az_guard_f` (not under `modules.buoyancy`; `dt_vert` and
   `guard.f` are refused); both also act in runs without modules, and an `A_z` field with a
-  mixed layer needs `az_dt_sub_max` at the usual `dt` (docs/diffusion.md §7). On FESOM-C sigma meshes (prescribed `w_sink` only)
-  use `az_const` (or no `A_z`), never `var_az`. Check `kelp info config.yaml`
+  mixed layer needs `az_dt_sub_max` at the usual `dt` (docs/diffusion.md Section 7). On FESOM-C sigma meshes (prescribed `w_sink` only) and MITgcm
+  use `az_const` (or no `A_z`), never `var_az` (supported on FESOM2 z-level and NEMO `cgrid` 3-D runs). Check `kelp info config.yaml`
   before launching to inspect `N_sub`, layer-crossing guard warnings (including
   fast-particle counts for non-constant `w_sink` sources) or the settling-law
   note line, and any `|w_sink| > 0.1 m/s` or `francalanci2021` `CSF < 0.068`

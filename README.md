@@ -310,7 +310,7 @@ annotated template: [`config.yaml`](config.yaml).
 | `kh_eval_position` | `end` | `split_rk` only: sample Kh at `start` or `end` of the step |
 | `az_enabled` | `false` | vertical Az diffusion (3D only): Itô-drift kick with reflective surface/bottom boundaries |
 | `az_const` | `0.0` | constant vertical diffusivity (m²/s), used when `var_az` unset |
-| `var_az` | `null` | dataset Az variable, e.g. FESOM2 `Av` (FESOM2 z-level runs only) |
+| `var_az` | `null` | dataset Az variable, e.g. FESOM2 `Av` or NEMO `cgrid` W-point `votkeavt`/`avt`/`difvho` (FESOM2 z-level and NEMO `cgrid` 3-D runs) |
 
 `numerics.beaching` (`enabled: false` → byte-identical to no beaching):
 
@@ -357,7 +357,7 @@ annotated template: [`config.yaml`](config.yaml).
 | `ncinput_v` | `""` | separate v file (NEMO and MITgcm: a file, glob or list; HEALPix: v's own store) |
 | `ncinput_w` | `""` | separate w file (3D); refused for `nemo` and `mitgcm` (W from continuity); HEALPix: a w-only store, e.g. from `utils/reconstruct_w_healpix.py` |
 | `ncinput_eta` | `""` | separate SSH store (HEALPix two-store recipes) |
-| `ncinput_scalars` | `""` | HEALPix only: one store or a list of stores for the sampled scalars and the beaching dry mask |
+| `ncinput_scalars` | `""` | HEALPix, NEMO `cgrid`, and MITgcm: separate file(s), glob(s), or store(s) for sampled scalars, module primary scalars, HEALPix beaching dry masks, and NEMO `cgrid` `grid_W` files for `diffusion.var_az` |
 | `inicloud` | `""` | **required**: seeds, one `lon lat [depth] [release_sec] [weight] [cluster]` per line (the weight only for `statistics.weights`, the cluster id only for `statistics.pairs`) |
 | `particle_offset` | `null` | global index of the file's first particle in a sharded release (default: the shard file's header, else 0) |
 | `output_path` | `""` | `.nc` → NetCDF, `.zarr` → Zarr; empty = in-memory only |
@@ -512,11 +512,13 @@ the validation campaign and the `-m slow` cross-checks against Parcels.
   idealized channel and doubly-periodic domains: particles fold back into the
   window after each step (the mesh carries a ghost band past the window; off =
   byte-identical).
-- **Stochastic diffusion** — horizontal: constant or spatially-varying Kh via
-  Euler–Maruyama / Milstein, with the Itô drift correction; vertical (3D): an
-  Az random walk with the Visser drift and reflective surface/bottom
-  boundaries, from a constant or a model field (FESOM2 `Av`); counter-based
-  RNG, so results are reproducible regardless of thread count.
+- **Stochastic diffusion** -- horizontal: constant or spatially-varying Kh via
+  Euler-Maruyama / Milstein, with the Ito drift correction (on C-grid meshes in
+  3-D: uniform isotropic Kh with kick rejection at dry cells and below the bed);
+  vertical (3D): an Az random walk with the Visser (1997) drift and reflective
+  surface/bottom boundaries, from a constant or a model field (FESOM2 `Av` or
+  NEMO `cgrid` W-point `votkeavt`/`avt`/`difvho`); counter-based RNG, so results
+  are reproducible regardless of thread count.
 - **Beaching and resuspension** by several combinable criteria.
 - **Pole-safe tracking** — an optional rotated frame moves the lon/lat
   singularity off the ocean for Arctic / transpolar runs; output is geographic.

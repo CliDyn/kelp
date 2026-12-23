@@ -1753,8 +1753,12 @@ rather than to its corner nodes. Three-dimensional runs support \conf{buoyancy} 
 laws), \conf{dvm}, \conf{biofouling}, \conf{regulated\_sinking}, and \conf{bgc\_traits} (capability rows
 \code{side\_3d\_*} in \cref{tab:mod-capabilities}; every other module is refused by \code{side\_3d}).
 Two-dimensional runs support \conf{windage}, \conf{stokes} (also with \code{uniform} horizontal diffusion),
-and \conf{bgc\_traits}. Still refused on a side-velocity mesh are \conf{windage} and \conf{stokes} in 3-D,
-\conf{oil}, \conf{sea\_ice}, beaching, 3-D diffusion and vertical mixing $A_z$, \conf{rk45}, \conf{pchip},
+and \conf{bgc\_traits}. Three-dimensional runs also support uniform isotropic horizontal diffusion
+(\conf{kh\_zonal} $= \conf{kh\_meridional}$ with shrunk partial cells) and vertical mixing $A_z$
+(\conf{az\_const} on every side-velocity reader, and W-point \conf{var\_az} on NEMO \conf{cgrid};
+\cref{ch:diffusion}). Still refused on a side-velocity mesh are \conf{windage} and \conf{stokes} in 3-D,
+\conf{oil}, \conf{iceberg}, \conf{sea\_ice}, beaching, unequal $K_h$ or porous partial cells with 3-D
+diffusion, \conf{em}/\conf{m1} diffusion, \conf{rk45}, \conf{pchip},
 and auxiliary streams whose reader is the C-grid mesh itself (stream readers are \code{cf\_latlon},
 \code{fesom2}, and \code{healpix}).
 

@@ -171,16 +171,19 @@ Two newer capabilities extend the directory case:
     2-D run, keep the vertical dimension and its depth coordinate.
 
 NEMO (`mesh.type: nemo`) has its own file rules (the grid_T token swap,
-`ncinput_u`/`ncinput_v`, globs and lists per grid): `nemo.md` §3 and
-`configuration.md` §5.1. MITgcm (`mesh.type: mitgcm`) takes a path, glob, or
-list in `data.ncinput` (and `data.ncinput_v` when V lives in separate files),
-decodes and concatenates only the requested variables along time per variable,
-and refuses `data.ncinput_w` (W is computed from side fluxes): `mitgcm.md` §2
-and `configuration.md` §5.1. HEALPix (`mesh.type: healpix`) takes one store per key:
-`ncinput` is u's store, and v, w and the sampled scalars may come from stores of
-their own (`ncinput_v`, `ncinput_w`, `ncinput_scalars`), each checked against
-`ncinput` (exact time axis, grid, cells) before its variable is joined:
-`healpix.md` §2, "Separate stores".
+`ncinput_u`/`ncinput_v`, separate scalar and `grid_W` files via
+`ncinput_scalars` on `nemo_grid: cgrid`, globs and lists of paths/globs per
+grid): `nemo.md` Section 3 and `configuration.md` Section 5.1. MITgcm
+(`mesh.type: mitgcm`) takes a path, glob, or list in `data.ncinput` (plus
+`data.ncinput_v` when V lives in separate files and `data.ncinput_scalars` for
+separate scalar files), decodes and concatenates only the requested variables
+along time per variable, and refuses `data.ncinput_w` (W is computed from side
+fluxes): `mitgcm.md` Section 2 and `configuration.md` Section 5.1. HEALPix
+(`mesh.type: healpix`) takes one store per key: `ncinput` is u's store, and v,
+w and the sampled scalars may come from stores of their own (`ncinput_v`,
+`ncinput_w`, `ncinput_scalars`), each checked against `ncinput` (exact time
+axis, grid, cells) before its variable is joined: `healpix.md` Section 2,
+"Separate stores".
 
 ### The vector frame of FESOM2 output
 

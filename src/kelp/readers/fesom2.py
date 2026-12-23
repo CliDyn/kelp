@@ -1283,7 +1283,7 @@ def _multifile_open(src, mode_cfg, diffusion=None, extra=()):
     ``<name>.fesom.*.nc``), else ``None`` (fall through to the broad-glob
     path).  Required variables with zero matching files raise a clear
     ``ValueError`` naming the var + glob.  ``diffusion`` (when the Az
-    kick is active) adds ``var_az`` to the assembled family — cycle1
+    kick is active) adds ``var_az`` to the assembled family: the model
     stores ``Av.fesom.<year>.nc`` per year like every other variable.
 
     ``extra`` (a pure-ice run: the concentration) adds required names after

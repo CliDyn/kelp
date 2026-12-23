@@ -2,7 +2,7 @@
 
 > **Covers:** tracking on native NEMO output (ORCA family, regional crops, GYRE-like boxes) with `mesh.nemo_grid: cgrid`: the scheme, the supported grid layouts, the input files, the vertical treatment, sampling, physics modules, refusals, validation and known limitations.
 > **Does not cover:** the option reference (see `configuration.md`, keys `nemo_grid`, `nemo_partial_cells`, `ncinput_u/v`), the interpolation formulas (see `velocity_interpolation.md` §8), writing another C-grid reader (see `writing_a_cgrid_reader.md`), NEMO file adaptation recipes (skill `kelp-nemo`), the default T-point path (`nemo_grid: tpoint`, 2-D only, E/N-aligned grids; `docs/dev/readers.md`).
-> **Code:** `src/kelp/readers/nemo/reader.py:NemoReader`, `src/kelp/readers/nemo/_mesh.py:build_nemo_cgrid_mesh`, `src/kelp/readers/nemo/_layout.py:detect_nemo_cgrid_layout`, `src/kelp/numerics/side_velocity.py:interp_side_velocity_3d`, `src/kelp/numerics/side_velocity.py:side_step_3d`, `src/kelp/numerics/side_velocity.py:module_bed`, `src/kelp/numerics/side_velocity.py:module_layer`, `src/kelp/numerics/side_velocity.py:sample_side_cells`, `src/kelp/tracking.py:_end_on_land`, `src/kelp/side_checks.py:refuse_run`.
+> **Code:** `src/kelp/readers/nemo/reader.py:NemoReader`, `src/kelp/readers/nemo/_mesh.py:build_nemo_cgrid_mesh`, `src/kelp/readers/nemo/_layout.py:detect_nemo_cgrid_layout`, `src/kelp/readers/_sides.py:az_at_interfaces`, `src/kelp/numerics/side_velocity.py:interp_side_velocity_3d`, `src/kelp/numerics/side_velocity.py:side_step_3d`, `src/kelp/numerics/side_velocity.py:apply_side_kicks`, `src/kelp/numerics/side_velocity.py:into_column`, `src/kelp/numerics/side_velocity.py:module_bed`, `src/kelp/numerics/side_velocity.py:module_layer`, `src/kelp/numerics/side_velocity.py:sample_side_cells`, `src/kelp/tracking.py:_end_on_land`, `src/kelp/side_checks.py:refuse_run`, `src/kelp/side_checks.py:kick_length_warning`.
 > **Verified at:** see `docs/doc_map.yaml` (stamped via check_doc_sync --bless).
 
 ## 1. What the path does
@@ -31,8 +31,9 @@ onto T-points and no vector rotation is needed:
   is undone and the particle ends OUTSIDE (`OUT_OF_BOUNDS`). On FESOM meshes
   the coast is the mesh edge, so a kick across it ends the particle at once;
   here the first land cell is open to the kick. With a physics module, any
-  step (including a diffusion kick) that ends on land ends the particle
-  OUTSIDE at its step-start position (§5b).
+  step (including a 2-D diffusion kick) that ends on land ends the particle
+  OUTSIDE at its step-start position (Section 5b). In 3-D, horizontal diffusion kicks
+  into a dry cell or below the end cell's bed are rejected instead (Section 4b).
 - **Frames.** The Jacobian is taken in whatever frame the mesh nodes are in, so
   `mesh.rotation` (e.g. `fesom2`) works for the Arctic without any vector
   rotation. Above about 88 N the lon/lat cell geometry degenerates and the
@@ -90,10 +91,32 @@ use the 3-D tables of a mesh file (levels, partial cells): a standard 3-D
 The model output is `data.ncinput` (the grid_T file(s)), with the grid_U /
 grid_V siblings derived by swapping the `grid_T` token in the file
 name. Files without that token take `ncinput_u`, `ncinput_v` explicitly
-(`ncinput_w` is refused: grid_W is never read). Each of these keys takes a file, a glob (sorted; no match
-refuses) or a list; several files per grid are joined along time (each file may
-have its own time epoch; the joined axis must be strictly increasing; grid_U/V
-must share grid_T's time axis). Velocity names `uo`/`vozocrtx`, `vo`/`vomecrty`
+(`ncinput_w` is refused: W velocity is always computed from continuity, Section 4).
+Variables that live outside `data.ncinput` (such as temperature, salinity,
+biogeochemical tracers, or a vertical diffusivity field `diffusion.var_az` in a
+`grid_W` file) can be supplied through `data.ncinput_scalars`. Each of these
+path keys (`ncinput`, `ncinput_u`, `ncinput_v`, `ncinput_scalars`) accepts a
+single file, a glob (sorted; no match refuses), or a list of files and globs
+(each glob entry is expanded in place); several files per grid or variable are
+joined along time (each file may have its own time epoch; the joined axis must
+be strictly increasing; grid_U, grid_V, and every scalar variable must share
+the same timestamps).
+
+For `data.ncinput_scalars`, a variable found in `data.ncinput` is taken from
+there (the main file wins); any remaining requested variable is read from the
+files of `data.ncinput_scalars` that hold it, grouped per variable so different
+variables may be split across time in different ways, while files holding none
+of the requested variables are not read further. Every variable read from
+`data.ncinput_scalars` must have the same horizontal raster size `(ny, nx)` as
+grid_U and the same timestamps record for record. For `diffusion.var_az` on the
+W points (`votkeavt`, `avt`, `difvho`), name the `grid_W` file(s) in
+`data.ncinput_scalars`: the reader never searches for a neighbouring `grid_W`
+file automatically, and the vertical velocity inside that `grid_W` file is
+never read. `kelp info` lists the files selected from `data.ncinput_scalars`
+under `Separate files:`. `data.ncinput_scalars` is supported with
+`mesh.nemo_grid: cgrid` only and is refused on the T-point path.
+
+Velocity names `uo`/`vozocrtx`, `vo`/`vomecrty`
 are found by alias, others by `mode.var_u`/`var_v`; `sample_vars` take exact
 names. Record times are set as for every reader. NEMO/XIOS stamps a mean at the
 CENTRE of its averaging window (`time_counter` == `time_centered`), so for means
@@ -144,6 +167,91 @@ Land values in the velocity files (0 or NaN) are irrelevant: the faces a
   with the deviation and uses the fixed `e3*_0` geometry: the field stays
   exactly non-divergent, transports are off by about eta/H. eORCA025 is such
   a case (up to 3 % in the Arctic).
+
+## 4b. Mixing in 3-D
+
+Horizontal and vertical turbulent mixing run on the 3-D C-grid path (both
+`mesh.nemo_grid: cgrid` and `mesh.type: mitgcm`, with `var_az` supported on
+NEMO `cgrid` and constant `az_const` on both):
+
+- **Allowed diffusion settings.** Horizontal mixing uses `diffusion.scheme:
+  uniform` with equal zonal and meridional diffusivity (`kh_zonal ==
+  kh_meridional`; unequal values are refused in 3-D, and `em`/`m1` are refused
+  in both 2-D and 3-D). Vertical mixing (`diffusion.az_enabled: true`) uses the
+  predictor-corrector step of Visser (1997) (`diffusion.md` Section 7) with either a
+  constant diffusivity (`diffusion.az_const`) or a time-varying 3-D model field
+  (`diffusion.var_az`). Enabling diffusion with `Kh = 0` and vertical mixing
+  off changes nothing.
+- **Wet domain and seeds below the floor.** In any 3-D run with an active kick
+  (`Kh > 0` or vertical mixing enabled), each wet cell's vertical domain is
+  `[z_top, bed]`, where `bed = floor - 1e-3 m` (`BED_GAP`, clamped not above the
+  surface). Before the kicks act at the end of a step, every wet alive particle
+  is projected into `[z_top, bed]` (`into_column`). A particle seeded below the
+  floor of a wet cell therefore moves to the bed at the end of its first step
+  and drifts with the bottom layer thereafter, whereas a particle seeded in a
+  dry land cell stays at rest without a physics module.
+- **Horizontal kick and rejection.** The horizontal kick displaces each wet
+  particle along a great circle using isotropic `Kh = kh_zonal = kh_meridional`
+  while keeping its depth `z` in metres, then searches the mesh at the end
+  point. If the end point lies outside the mesh, the particle reverts to its
+  step-start position and ends `OUTSIDE` (`OUT_OF_BOUNDS`). If the end point
+  lies in a dry cell, or its depth exceeds the end cell's bed (`z > end.bed`),
+  the horizontal kick is rejected: the particle keeps its projected end-of-flow
+  position and cell, and any vertical kick acts in that column. Because only
+  the end point is tested, a single kick longer than one cell width can cross a
+  wall one cell wide. When three standard deviations of one kick exceed the
+  shortest geometric side of the wet cells (`3 sqrt(2 Kh |dt|) > shortest`,
+  ignoring pole-touching edges shorter than 1 m), `run_tracking` emits a
+  `RuntimeWarning` once and `kelp info` prints a warning: `"the horizontal
+  kick: three standard deviations of one kick (3 sqrt(2 Kh dt) = <length> m)
+  exceed the shortest side of the wet cells (<shortest> m); only the end point
+  of a kick is tested, so a kick may pass a wall one cell wide; numerics.dt <=
+  <d> s satisfies the bound"`. When `numerics.dt` cannot be determined, `kelp
+  info` prints `"Horizontal kick:   its length is not compared with the cells
+  (needs numerics.dt)"`.
+- **Vertical diffusivity `var_az` on W points.** On `mesh.nemo_grid: cgrid`,
+  `diffusion.var_az` reads a 3-D diffusivity field at the layer interfaces (W
+  points such as `votkeavt`, `avt`, or `difvho`), either from `data.ncinput` or
+  from a `grid_W` file named in `data.ncinput_scalars` (Section 3). Before any output
+  is created (in `kelp run`, `kelp info`, and `FlowSampler`),
+  `readers.check_az_source` and `NemoReader.check_var_az` verify that the
+  variable exists, sits on the W axis (`K` rows at layer tops or `K + 1` rows
+  at all interfaces, with depths within 10 % of the layer thickness of `zw`, or
+  `nemo_point == "W"` when no depth coordinate is present), and has finite
+  values at every wet interface above the sea floor in every starting record of
+  the run. Negative values above the floor are clipped to zero; values at or
+  below the floor are not read. In a time-interpolated run, only the starting
+  record of each realization is checked before output; a missing value in a
+  later record (including the second record read on the first step) stops the
+  run when that record is read.
+- **Partial cells and bottom cells thicker than their layer.** At each wet
+  column's sea floor, `A_z` is zero. Inside the lowest wet layer, `A_z` varies
+  linearly from the model's value at the top of that layer to zero at the
+  cell's actual floor `floor` (whether the bottom cell is a shrunk partial cell
+  or extends deeper than its reference layer). Where any wet cell's floor lies
+  at least 1 mm below the last reference interface `zw[-1]`, the `A_z` vertical
+  axis appends the deepest floor depth (`SideGrid.az_columns`), and every axis
+  row at or below a cell's floor stores the continuation of that linear segment
+  so linear interpolation and its slope reach zero at the exact floor. Below
+  the floor the stored continuation goes negative on purpose and is never read
+  by any depth in `[z_top, bed]`. Between two records, `VelocityField.lerp` and
+  `LazyLerpField` blend the stored arrays linearly in time, so the value and
+  slope inside a partial bottom cell equal the linear blend of the two records.
+- **Curvature bound above partial cells.** The curvature check of Visser (1997)
+  (`diffusion.md` Section 7) counts the interface above every partial bottom cell
+  using the partial cell's actual thickness. Because partial bottom cells can
+  be thin, the curvature bound is often short on real grids (with `A_z` of
+  0.02 m^2/s and bottom cells of 12 to 36 m, about 126 s), so the curvature
+  warning is common. To respond, set `diffusion.az_dt_sub_max` to sub-step the
+  vertical kick, use a smaller `numerics.dt`, or accept the warning near the
+  bed.
+- **Surfaced particles.** A particle held at the sea surface by a buoyancy
+  module (`z = z_top`) receives the horizontal kick at `z = z_top` (rejected if
+  it ends in a dry cell) and skips the vertical `A_z` kick.
+- **Partial-cell depth convention.** 3-D diffusion requires `mesh.nemo_partial_cells:
+  shrunk` (the default) and is refused with `porous` (Section 6), because stretching a
+  partial cell over its full reference layer makes `A_z` in m^2/s inconsistent
+  with the cell's depth.
 
 ## 5. Sampling
 
@@ -216,11 +324,14 @@ regional mesh, look at its last position: within a cell of the edge of the domai
 it left, elsewhere it is ashore (a global grid has no open edge). A
 step that jumps over a strip of land and ends in water is not caught: choose
 `numerics.dt` so a particle moves by less than one cell per step. Without a
-physics module this rule is off and a horizontal diffusion kick may
-place a particle in the first land cell, where it stays `ALIVE` (§1).
+physics module this coast rule is off: in 2-D a horizontal diffusion kick may
+place a particle in the first land cell, where it stays `ALIVE` (Section 1), while in
+3-D a horizontal kick into a dry cell or below the end cell's bed is rejected
+(Section 4b).
 
 **Limits.** `oil`, `iceberg`, `sea_ice` (both `pure` and `two_state`), `windage` and
-`stokes` in 3-D, beaching, 3-D diffusion and vertical mixing `A_z`, `rk45`, and
+`stokes` in 3-D, beaching, unequal `kh_zonal` and `kh_meridional` in 3-D, 3-D
+diffusion with `nemo_partial_cells: porous`, `em`/`m1` diffusion, `rk45`, and
 `pchip` temporal reconstruction are refused (§6). Auxiliary streams
 (`data.aux_streams`) on a NEMO run use `reader: cf_latlon` (for example 10-m
 wind, wave fields, or shortwave radiation); NEMO itself is not a stream reader
@@ -314,7 +425,9 @@ modules:
 | `sample_vars` (and `statistics.variables`) on non-T points | reader |
 | `Fdrift3D` with `nemo_grid: tpoint` | reader (`NemoReader.check_run`, via `side_checks.refuse_run`, also in `kelp info`) |
 | `rk45`, `temporal_reconstruction` other than linear, `em`/`m1` diffusion | `side_checks.refuse_run` (also in `kelp info`) |
-| any diffusion in 3-D (including vertical mixing `A_z`; 2-D: uniform only), beaching | same |
+| `kh_zonal != kh_meridional` in 3-D (`"kh_zonal != kh_meridional in 3-D (...; give both the same value)"`), 3-D diffusion with `nemo_partial_cells: porous` (`"diffusion in 3-D with the depth of partial cells on the full layer (cell_metres 'porous')"`), beaching | same |
+| `diffusion.var_az` with `nemo_grid: tpoint` (`"diffusion.var_az: mesh.type 'nemo' reads A_z with nemo_grid: cgrid only; use the constant az_const"`), `diffusion.az_enabled` in 2-D, `var_az` absent from dataset, `var_az` not on W points (`"diffusion.var_az='...' ...; A_z must be given at the layer interfaces (the W points: votkeavt, avt, difvho)"`), or missing values at wet interfaces above the sea floor (`"diffusion.var_az='...': <n> wet cells have no value at an interface above their sea floor in ..."`) | `readers.check_az_source` / `NemoReader.check_var_az` (also in `kelp info` and `FlowSampler`) |
+| `data.ncinput_scalars` with `nemo_grid: tpoint` (`"data.ncinput_scalars: the reader of mesh.type 'nemo' with nemo_grid 'tpoint' takes no separate files for scalars"`), or scalar files whose horizontal size or timestamps differ from grid_U | `readers._open_run_dataset` / `NemoReader.open_dataset` |
 | `elem_search: walk` in 3-D, `mode.uv_vertical: linear`, cutting `mode.max_levels` in 3-D | same |
 | `oil`, `iceberg`, `sea_ice` (`pure` and `two_state`), and `windage` / `stokes` in 3-D (2-D allowed) | `engine/capabilities.py`, `engine/registry.py` (`load_config`, also in `kelp info`) |
 | `data.aux_streams` with `reader: nemo` (use `cf_latlon`; stream readers are `cf_latlon`, `fesom2`, `healpix`) | `load_config` (also in `kelp info`) |
@@ -387,10 +500,11 @@ library with DAP support (ORCA2). See `utils/README.md`.
   search); the fixed-geometry warning above is the current behaviour.
 - Eddy-induced (bolus) velocity as an option: only the file's resolved
   velocity is advected.
-- Diffusion in 3-D (including vertical mixing `A_z`) and beaching on the C-grid.
+- Beaching on the C-grid.
 - `windage` and `stokes` in 3-D, `oil`, `iceberg`, `sea_ice`, and auxiliary forcing streams
   on the C-grid mesh itself.
-- Mirror horizontal diffusion kicks at land faces (no-normal-flux coast).
+- Mirror horizontal diffusion kicks at land faces in 2-D (in 3-D, horizontal
+  kicks into land or below the bed are rejected, Section 4b).
 - In-kernel time blend for time-aware runs (the blend is a whole-field blend
   per stage) and region crops of the rasters in the loop.
 - AGRIF nests, s-coordinates, ice-shelf cavities, ORCA grids whose land
@@ -402,3 +516,4 @@ library with DAP support (ORCA2). See `utils/README.md`.
 ## 9. References
 
 - Delandmeter, P., & van Sebille, E. (2019). The Parcels v2.0 Lagrangian framework: new field interpolation schemes. *Geoscientific Model Development*, 12(8), 3571-3584. https://doi.org/10.5194/gmd-12-3571-2019
+- Visser, A. W. (1997). Using random walk models to simulate the vertical distribution of particles in a turbulent water column. *Marine Ecology Progress Series*, 158, 275-281. https://doi.org/10.3354/meps158275
