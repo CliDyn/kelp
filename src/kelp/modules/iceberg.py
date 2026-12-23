@@ -966,16 +966,26 @@ class Iceberg:
             raise ValueError("grounding needs the bed depth and the mesh has none "
                              "(zbar_n_bottom of the FESOM2 mesh file; a depth variable or 3-D "
                              "output on HEALPix); valid: a mesh with depths, or grounding: false")
-        full = context.z_levels_full
-        if (full is None or len(full) <= len(levels) or keel <= float(levels[-1])
-                or not any(r.depth_from for r in self.required_fields())):
+        full, kept = context.z_levels_full, len(levels)
+        asked = {r.var for r in self.required_fields() if r.depth_from}
+        if full is None or len(full) <= kept or not asked:
             return
         # the interfaces down to the first one at the keel or below it
         enough = int(np.searchsorted(full, keel)) + 1
+        if "t_keel" in asked:
+            # the temperature at the keel lies between the middles of two layers: both are read
+            full = np.asarray(full, dtype=np.float64)
+            enough = max(enough, int(np.searchsorted(0.5 * (full[1:] + full[:-1]), keel)) + 2)
+        if kept >= enough:
+            return
+        what = f"the deepest keel is at {keel:.1f} m"
+        if keel <= float(levels[-1]):
+            what += (", whose temperature is taken between the middles of two layers "
+                     "(basal_level: keel)")
         valid = (f"max_levels of at least {enough}, or no max_levels" if enough < len(full)
                  else "no max_levels")
-        raise ValueError(f"mode.max_levels {len(levels)} ends at {float(levels[-1]):g} m and the "
-                         f"deepest keel is at {keel:.1f} m; valid: {valid}")
+        raise ValueError(f"mode.max_levels {kept} ends at {float(levels[-1]):g} m and {what}; "
+                         f"valid: {valid}")
 
     def _temp_offset(self, context) -> float:
         """What to subtract from the temperature to get degC; refuses temperature or salinity

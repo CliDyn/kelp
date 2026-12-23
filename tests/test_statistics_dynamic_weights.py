@@ -889,7 +889,8 @@ def test_info_dynamic_weights(tmp_path, case):
     # the property does not start from the column, which is there
     rc, out, err = _info(_config(tmp_path / "own", case, probe={"from_seed": False}))
     assert rc == 0, err
-    assert _weight_lines(out)[1:] == [head + "the property's initial value 7 on every particle"]
+    assert _weight_lines(out)[1:] == [head + "the property's initial value 7 on every particle (a module may set its "
+        "own at the release)"]
 
     # a value that rounds to 0 at the quantum: accepted by a dynamic weight
     small = [0.4] + WEIGHTS[1:]
@@ -938,7 +939,8 @@ def test_start_values_follow_the_weights_property(tmp_path, case):
     rc, out, err = _info(cfg)
     assert rc == 0, err
     assert _weight_lines(out)[1:] == [
-        "      start values: the property's initial value 7 on every particle"]
+        "      start values: the property's initial value 7 on every particle (a module may set its "
+        "own at the release)"]
     gen = _generation(_run(cfg))
     assert int(gen["dense"]["c"]["weight"][0].sum()) == 2 * 8 * 7
 

@@ -537,13 +537,15 @@ def sample_columns(fields, vel, mesh, state, *, tables,
     layout = vel.uv_layout
     passes: Dict[Optional[str], Tuple[np.ndarray, ...]] = {}
     out: Dict[Tuple[str, int, str], Tuple[np.ndarray, np.ndarray]] = {}
-    for f in (f for f in fields if f.source_var is None):
-        if f.depth_from not in passes:
-            passes[f.depth_from] = (
-                column_top_uv(mesh, layout, arrays, alpha0, 0.0, lon, lat, sel)
-                if f.depth_from is None else
-                column_uv(mesh, column_table_of(tables, mesh, layout, arrays[0].shape[0]), layout,
-                          arrays, alpha0, 0.0, lon, lat, _float(state.extras[f.depth_from]), sel))
+    # the means first: their passes give the top layer too
+    for f in sorted((f for f in fields if f.source_var is None), key=lambda f: f.depth_from is None):
+        if f.depth_from not in passes and f.depth_from is None:
+            passes[None] = column_top_uv(mesh, layout, arrays, alpha0, 0.0, lon, lat, sel)
+        elif f.depth_from not in passes:
+            passes[f.depth_from] = u, v, _, _, ok = column_uv(
+                mesh, column_table_of(tables, mesh, layout, arrays[0].shape[0]), layout, arrays,
+                alpha0, 0.0, lon, lat, _float(state.extras[f.depth_from]), sel)
+            passes[None] = u, v, ok
         u, v, *anomaly, ok = passes[f.depth_from]
         if anomaly:
             u, v = u + anomaly[0], v + anomaly[1]

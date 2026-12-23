@@ -538,9 +538,15 @@ def test_deepest_keel():
     check(module(), levels=deeper, kept=17)
     check(module(**SURFACE), levels=deeper, kept=2)      # nothing below the top layer is read
     check(module(thickness_m=900.0))                     # an uncut table ends where it ends
-    # the keel exactly at an interface
-    exact = module(thickness_m=125.0, rho_berg=820.0)    # draft 100 m
-    check(exact, levels=deeper, kept=12)
+    # the keel exactly at an interface is enough for the averages; the temperature at the keel lies
+    # between the middles of the layers above and below it
+    exact = dict(thickness_m=125.0, rho_berg=820.0)      # draft 100 m
+    check(module(**exact, basal_level="surface"), levels=deeper, kept=12)
+    assert refused(check, module(**exact), levels=deeper, kept=12) == (
+        "mode.max_levels 12 ends at 100 m and the deepest keel is at 100.0 m, whose temperature is "
+        "taken between the middles of two layers (basal_level: keel); valid: max_levels of at least "
+        "13, or no max_levels")
+    check(module(**exact), levels=deeper, kept=13)
 
 
 @pytest.mark.parametrize("change, layers, text", [

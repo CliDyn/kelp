@@ -265,7 +265,8 @@ the bed at the nearest node plus the elevation of the sea surface there, both at
 of the step. An iceberg with a larger draft is aground and rests. It floats again as
 soon as its draft is no longer larger than the water depth, because it became thinner,
 capsized, or the sea surface rose (Rackow et al., 2017). An output without a sea-surface
-elevation counts as elevation 0. `grounding: false` switches the test off.
+elevation counts as elevation 0. An iceberg that is released over water that is too shallow
+drifts for one step before it rests. `grounding: false` switches the test off.
 
 **HEALPix stores without a depth variable.** KELP then takes the lower interface of the
 deepest level with data as the bed. Icebergs run aground on these steps. `kelp info`
@@ -341,7 +342,12 @@ The module asks only for the fields that the chosen options use.
   is then that of open water, and `kelp info` says so. An `ice_stream` that is given
   must have `conc`, `u` and `v`, also with `lock: false`, where only `conc` is used.
 - **`mode.max_levels`** saves memory in 3-D runs. The levels that are kept must reach
-  the deepest keel. The refusal names the smallest `max_levels` that is enough.
+  the deepest keel, and with `basal_level: keel` the middle of the layer below it, because
+  the temperature at the keel is taken between the middles of two layers. The refusal
+  names the smallest `max_levels` that is enough.
+- **An ice stream without any ice.** KELP decides from the values whether a concentration
+  is a fraction or a percentage. Where no record that the run reads has ice, it cannot, and
+  the run is refused. State the unit then: `conc: {name: a_ice, units: "1"}`.
 
 **Missing values.** A gap in a field does not stop the run. The module counts the steps
 for every iceberg:

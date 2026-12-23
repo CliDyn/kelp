@@ -3453,7 +3453,7 @@ def _info_dynamic_weights(config, spec: WeightsSpec, properties) -> List[str]:
     else:
         start = f"the property's initial value {float(prop.initial):.15g}"
         if prop.initial_from is None:
-            start += " on every particle"
+            start += " on every particle (a module may set its own at the release)"
         elif here:
             start += " on every particle (the seed file has no weight column)"
         else:
