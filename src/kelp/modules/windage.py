@@ -465,8 +465,8 @@ class Windage:
                           "a 2-D run", UserWarning,
                           stacklevel=3)
         elif below < z.size:
-            warnings.warn("modules.windage: nothing keeps the particles at the surface: the "
-                          "vertical velocity of the water takes them a few centimetres down, and "
+            warnings.warn("modules.windage: nothing keeps the particles at the surface: where the "
+                          "water moves down it takes them along, and "
                           f"the wind acts only {reach}; valid: modules.buoyancy with a w_sink "
                           "below 0 and surface_outcome: to_surfaced, or a 2-D run", UserWarning,
                           stacklevel=3)
