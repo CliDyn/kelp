@@ -64,8 +64,7 @@ modules:
     `side_3d_regulated_sinking`, [cgrid_modules.md](../cgrid_modules.md); `euler`/`rk2`/`rk4`). Refused
     in 2-D, on FESOM-C sigma, on HEALPix `pixel`, with `rk45`, and in backward
     runs (`BackwardPolicy.REFUSE`). Primary `din_var` also refuses
-    `temporal_reconstruction: pchip`, whereas `bgc_stream` refuses
-    `time.on_exhausted: cycle`. DIN must have a vertical dimension (2-D and
+    `temporal_reconstruction: pchip`. DIN must have a vertical dimension (2-D and
     `cf_latlon` stream fields are refused).
   - Refused with `modules.oil` (rule `oil_regulated`, regardless of
     `oil.vertical`) and with any other writer of `velocity.vertical`

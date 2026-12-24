@@ -477,6 +477,34 @@ def test_planned_steps_equal_loop(tmp_path, monkeypatch):
             np.testing.assert_array_equal(plan[:, 0], ft[start] + d * np.arange(30) * H)
 
 
+def test_planned_steps_under_cycle_equal_loop(tmp_path, monkeypatch):
+    """``on_exhausted: cycle`` on 10 hourly records, 25 steps, two realizations 9 records apart:
+    ``planned_steps`` equals the ``(t_start, step_len)`` of the loop over the seams; the second
+    realization starts on record 12, in the second pass.  Mutant: the start read from the record
+    times without the wrap -> red (no such record)."""
+    from kelp.readers import _realization_starts
+    mp, data, seeds = _primary(tmp_path, 10)
+    ft = np.arange(10, dtype=np.float64) * H
+    for k, (integ, tinterp, d) in enumerate((("rk4", True, 1), ("rk4", True, -1),
+                                             ("euler", False, 1))):
+        cfg = _yaml(tmp_path, mp, data, seeds, out=f"o{k}.nc",
+                    numerics={"integrator": integ, "temporal_interp": tinterp},
+                    mode={"time_dir": float(d)},
+                    time={"start_time_idx": 3, "n_steps": 25, "on_exhausted": "cycle",
+                          "num_runs": 2, "run_interval": 9})
+        loop = _spy_run(monkeypatch, cfg)
+        monkeypatch.undo()
+        starts = _realization_starts(3, None, num_runs=2, run_interval=9, file_times=ft,
+                                     n_time_total=10, on_exhausted="cycle", dt=H, cyc=None)
+        plan = [st.planned_steps(use_tinterp=tinterp, multistage=integ != "euler", file_times=ft,
+                                 n_time_total=10, on_exhausted="cycle", cycle=None, dt=H,
+                                 direction=d, sim_time_start=sim, t_g0=None, start_step=0,
+                                 n_steps=25, snap=None, start_time_idx=idx)
+                for idx, sim in starts]
+        assert plan[1][0, 0] == 12 * H
+        np.testing.assert_array_equal(np.concatenate(plan), loop)
+
+
 def test_planned_steps_discrete_stop_truncates(tmp_path, monkeypatch):
     """Discrete Euler, 10 records, ``start_time_idx = 6``, ``n_steps = 8``, ``on_exhausted:
     stop``: the loop makes 4 steps forward (records 6-9) and 7 backward (6 … 0); the plan has
@@ -828,18 +856,6 @@ def _stream_yaml(path, variables, **kw):
         kw["time_averaging"] = "instant"
     s.update(kw)
     return s
-
-
-def test_cycle_refused_with_a_stream(tmp_path, probe):
-    """``time.on_exhausted: cycle`` with a stream is refused before any output.  Mutant: the
-    refusal dropped -> red."""
-    mp, data, seeds = _primary(tmp_path, 12)
-    f = _cf_stream(tmp_path / "s.nc", {"PhyChl": 2}, list(range(12)))
-    cfg = _yaml(tmp_path, mp, data, seeds, numerics={"integrator": "euler"},
-                time={"n_steps": 3, "on_exhausted": "cycle"},
-                streams={"ocean": _stream_yaml(f, {"chl": "PhyChl"})},
-                modules={"stream_probe": {}})
-    _run_refused(cfg, r"data.aux_streams.ocean: time.on_exhausted: cycle is refused")
 
 
 def test_staggered_realization_outside_refused(tmp_path, probe):

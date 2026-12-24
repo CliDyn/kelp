@@ -1144,7 +1144,7 @@ The module runs forward in time on FESOM2 meshes (node or element velocities), H
 \conf{mesh.healpix\_geometry: dual}, and C-grid side-velocity meshes (\conf{mesh.nemo\_grid: cgrid} and
 \conf{mesh.type: mitgcm}), in 2-D and in 3-D z-levels. It needs
 \conf{numerics.integrator} \code{euler}, \code{rk2} or \code{rk4}, \conf{numerics.temporal\_reconstruction: linear},
-\conf{mode.uv\_vertical: layer}, \conf{numerics.elem\_search} \code{local} or \code{walk} (\cref{sec:loc-walk}), and \conf{time.on\_exhausted: stop}. A time
+\conf{mode.uv\_vertical: layer}, \conf{numerics.elem\_search} \code{local} or \code{walk} (\cref{sec:loc-walk}), and \conf{time.on\_exhausted} \code{stop} or \code{cycle} (wind and sea ice repeat with the ocean). A time
 step above one day gives a warning: a step reads the wind at one or a few instants, so where the wind changes within the step the
 icebergs drift too far, and melt and grounding are worked out once per step. A shorter step is more accurate. With
 \conf{breakup: england2020} the limit of 8 breakups per step ends at two days for the default rate. On FESOM2 and HEALPix, \conf{numerics.uv\_interp} is \code{barycentric} or \code{leastsq}; on

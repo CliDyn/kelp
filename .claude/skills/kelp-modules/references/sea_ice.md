@@ -44,7 +44,7 @@ supports two modes (`mode: pure`, default, and
 `mode: two_state`) on `fesom2`, `healpix` (`mesh.healpix_geometry: dual`),
 NEMO C-grid (`mesh.nemo_grid: cgrid`), and `mitgcm`
 with `euler`/`rk2`/`rk4`, `temporal_reconstruction: linear`, `time.on_exhausted:
-stop`, and a calendar epoch on the time axis.
+stop` (`two_state` also `cycle`: the ice repeats with the ocean), and a calendar epoch on the time axis.
 - *`mode: pure`* is 2-D only (`mode.Fdrift3D: false`, horizontal diffusion off,
   `numerics.uv_interp: barycentric` on `fesom2`/`healpix` or automatic `side` on
   C-grids, `mode.sigma_layer`

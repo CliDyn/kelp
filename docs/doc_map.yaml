@@ -40,6 +40,12 @@ aux_streams:
   - src/kelp/backends/numba/rk_driver.py:generic_step
   doc: docs/aux_streams.md
   verified_at: a85431d
+aux_streams_repeating:
+  code:
+  - src/kelp/engine/streams.py:cycle_pass
+  - src/kelp/engine/streams.py:repeat_axis
+  doc: docs/aux_streams/repeating.md
+  verified_at: 9d4e50c
 beaching:
   code:
   - src/kelp/numerics/beaching.py:coastal_set

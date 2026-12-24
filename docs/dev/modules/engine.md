@@ -165,7 +165,8 @@
   of a field of the run's own output that is longer than a module sets (`PrimaryAxis`,
   `primary_axis`, `check_primary_cadence`): checked on the source stamps
   over the records each realization reads, the seam of `on_exhausted: cycle`
-  included; imported only when a module sets an interval. Notes:
+  included (`check_seam`, shared with the streams); imported only when a module sets an
+  interval or a stream repeats. Notes:
   [engine.md](../engine.md).
 - **`engine/primary_ice.py`** — the clock and units of sea-ice runs, decided
   from the data before any output (`clock_text`, `SourceAxis`, `source_axis`,

@@ -5,6 +5,18 @@ All notable changes to KELP are recorded here. The format follows
 [Semantic Versioning](https://semver.org/). Public history starts with 0.9.0;
 the tracker was developed privately from 2026-06.
 
+## [Unreleased]
+
+### Added
+
+- **Auxiliary streams repeat with the ocean** (`docs/aux_streams/repeating.md`): a run with
+  `time.on_exhausted: cycle` may have wind, waves, sea ice, light and biogeochemical streams. Each
+  repeats with the period of the run's own records, so it stays in phase with the ocean, for
+  example for icebergs over hundreds of years on one year of forcing. Before, such a run was
+  refused. A stream shorter than the period or of another year is refused before any output. The
+  attribute `aux_stream_<name>_time` and `kelp info` name the period and the records used. Runs
+  without `cycle` are unchanged.
+
 ## [1.5.0] - 2026-12-24
 
 ### Added

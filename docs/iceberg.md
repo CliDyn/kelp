@@ -289,7 +289,8 @@ refused.
 `mesh.healpix_geometry: dual`, and C-grid meshes with velocities on the cell sides
 (`mesh.nemo_grid: cgrid` and `mesh.type: mitgcm`), in 2-D or 3-D z-levels, forward in time. `numerics.integrator` is `euler`, `rk2`
 or `rk4`, `numerics.temporal_reconstruction` `linear`, `mode.uv_vertical` `layer`,
-`numerics.elem_search` `local` or `walk` ([localization.md](localization.md) section 7), and `time.on_exhausted` `stop`. On FESOM2 and HEALPix,
+`numerics.elem_search` `local` or `walk` ([localization.md](localization.md) section 7), and `time.on_exhausted` `stop` or `cycle` (wind and ice repeat with the ocean, for runs
+over many years: [aux_streams/repeating.md](aux_streams/repeating.md)). On FESOM2 and HEALPix,
 `numerics.uv_interp` is `barycentric` or `leastsq` and `numerics.sample_interp` must be
 `barycentric` or `nearest` when temperature or salinity is averaged over the draft. On
 C-grid meshes, `numerics.uv_interp` is set to `side` automatically and

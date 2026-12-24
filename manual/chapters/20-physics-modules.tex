@@ -326,8 +326,8 @@ Modules request external or primary forcing through \fn{required\_fields()}:
     \srcfile{engine/streams.py}, \cref{sec:surf-streams}), explicit stream clocks, CF calendar classes,
     closed-span coverage checks, unshifted source-stamp cadence checks, and strict no-conversion verification
     across six unit classes (\code{W m-2}, \code{umol m-2 s-1}, \code{mg m-3}, \code{m s-1}, \code{m}, \code{s}
-    in \srcfile{engine/units.py}; accumulated energy \code{J m-2} is refused). Unused streams and
-    \conf{time.on\_exhausted: cycle} alongside auxiliary streams are refused; mesh-stream vectors are frame-checked
+    in \srcfile{engine/units.py}; accumulated energy \code{J m-2} is refused). Unused streams are
+    refused; under \conf{time.on\_exhausted: cycle} a stream repeats with the ocean; mesh-stream vectors are frame-checked
     and rotated at load, while \code{cf\_latlon} vectors are rotated at sample positions.
   \item \emph{Primary passive scalars} (\fn{PrimaryField}): declared with \code{stream} set to \code{"primary"},
     \code{role} set to \code{"passive\_step"}, \code{evaluator=None}, and \fn{source\_var} naming a dataset variable (such as
@@ -1845,8 +1845,9 @@ silent fallbacks:
     Primary passive scalars (\fn{PrimaryField}) are refused on \conf{pchip} and HEALPix
     \code{pixel} meshes.
   \item \emph{Auxiliary streams and cycling.} Three-dimensional fields on \code{cf\_latlon} streams require
-    \code{level: "top"} (full 3-D rectilinear sampling is refused). \conf{time.on\_exhausted: cycle} is refused
-    with any auxiliary stream and with pure sea-ice mode.
+    \code{level: "top"} (full 3-D rectilinear sampling is refused). Under \conf{time.on\_exhausted: cycle} a
+    stream repeats with the period of the ocean records and has none of its own; pure sea-ice mode refuses
+    \code{cycle}.
   \item \emph{Clear-sky light.} The \code{solar} light source of \conf{modules.dvm} knows neither clouds, sea-ice
     shading, nor refraction; use an auxiliary light stream where they matter.
   \item \emph{Lifecycle and oil-release scope.} Particles in \code{SETTLED} and \code{RETIRED} states do not

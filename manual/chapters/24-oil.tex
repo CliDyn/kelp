@@ -1499,9 +1499,8 @@ Partner module & Verdict & Enforcement and physical reason \\
 \end{tabularx}
 \end{table}
 
-A run that reads any auxiliary stream refuses \conf{time.on\_exhausted: cycle} (\fn{resolve\_streams}). This
-holds for \conf{oil} with wind drag, entrainment, MEDSLIK or \code{fractions} evaporation, emulsification,
-or the ice ramp; an \conf{oil} run without any stream can cycle its ocean records.
+Under \conf{time.on\_exhausted: cycle} the wind, the waves and the sea ice of an \conf{oil} run repeat with the
+period of the ocean records (\fn{resolve\_streams}).
 
 \codeanchor{\fn{ROWS} (\srcfile{engine/capabilities.py}); \fn{PAIR\_RULES} (\srcfile{engine/resources.py});
 \fn{\_check\_primary\_passive\_facts}, \fn{\_check\_velocity\_terms}, \fn{\_check\_resuspension}

@@ -101,7 +101,8 @@ from the run start, so they behave the same in both directions.
 ## When the file runs out (`time.on_exhausted`)
 
 `stop` (default) halts at the file boundary; `cycle` wraps around for periodic
-forcing.
+forcing. Auxiliary streams repeat with the same period
+([aux_streams/repeating.md](aux_streams/repeating.md)).
 
 ## Time-averaged input (`data.time_averaging`)
 

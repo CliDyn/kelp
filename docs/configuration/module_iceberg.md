@@ -80,7 +80,8 @@ modules:
   2-D or 3-D z-levels, forward in
   time. `numerics.integrator` `euler`, `rk2` or `rk4`; `numerics.elem_search`
   `local` or `walk` ([localization.md](../localization.md) section 7); `numerics.temporal_reconstruction: linear`; `mode.uv_vertical: layer`;
-  `time.on_exhausted: stop`. On `fesom2` and
+  `time.on_exhausted` `stop` or `cycle` (wind and ice repeat with the ocean,
+  [aux_streams/repeating.md](../aux_streams/repeating.md)). On `fesom2` and
   `healpix`, `numerics.uv_interp` is `barycentric` or `leastsq`; on C-grids,
   `numerics.uv_interp` is set to `side` automatically and cutting `mode.max_levels`
   in 3-D is refused.

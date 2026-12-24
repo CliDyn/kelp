@@ -1180,7 +1180,10 @@ class _VelCache:
 
 class _StreamCache:
     """The records of one auxiliary stream that the steps read
-    (``data.aux_streams``), keyed by stream record index.
+    (``data.aux_streams``), keyed by their entry on the stream's time axis
+    (``plan.axis.seconds``): the stream record index, but for a stream that
+    repeats (``time.on_exhausted: cycle``), where ``plan.axis.file_index``
+    gives the record and only the read (:meth:`_read`) needs it.
 
     Per step the loop asks :meth:`records_for_step` for the records the
     step's sample times need (from the stage clock of
@@ -1226,6 +1229,7 @@ class _StreamCache:
         self._mesh = mesh
         self._mode = mode
         self._T = np.asarray(plan.axis.seconds, dtype=np.float64)
+        self._file_index = getattr(plan.axis, "file_index", None)
         self._band = float(band)
         fields = tuple(plan.fields)
         self._passive = any(f.kind == "passive_step" and getattr(f, "evaluator", None) is None
@@ -1313,11 +1317,12 @@ class _StreamCache:
     def _read(self, index: int, *, cancel=None) -> Dict[int, Dict[str, np.ndarray]]:
         """``{index: record}`` (``{}`` when cancelled)."""
         from .numerics.stream_sampling import rotate_record_vectors
+        record = int(index if self._file_index is None else self._file_index[index])
         rec: Dict[str, np.ndarray] = {}
         for level, names in self._groups:
             if cancel is not None and cancel.is_set():
                 return {}
-            got = self._reader.read_stream_record(self.ds, int(index), self._grid, names,
+            got = self._reader.read_stream_record(self.ds, record, self._grid, names,
                                                   level, self._mode,
                                                   **self._read_kw.get(level, {}))
             for key, arr in got.items():
