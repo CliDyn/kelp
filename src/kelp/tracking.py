@@ -3805,6 +3805,11 @@ def _run_single_realization(
         if uv_vertical_option == "linear":
             # recorded only when on: option-off outputs carry no new attr
             writer.set_global_attr("uv_vertical", "linear")
+        moving = None if mesh.sides is None else mesh.sides.moving
+        if moving is not None:
+            writer.set_global_attr("moving_layers", "yes")
+            writer.set_global_attr("side_thickness", moving.side_thickness)
+            writer.set_depth_comment("metres below the moving surface")
     # Same pattern for periodic windows: caller-supplied writers get the
     # attrs too (run_tracking also sets them via construction metadata —
     # a doubled set overwrites with the same value).

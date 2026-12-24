@@ -1997,9 +1997,10 @@ def compat_record(config, mesh, *, temporal_interp: bool, composition: Optional[
       ``temporal_interp``, the diffusion composition, the time averaging,
       ``uv_interp``, ``w_interp``, ``sample_interp``,
       ``temporal_reconstruction``, the rotation angles, the grid-hash cell,
-      ``exact_nearest``, ``track_failure_reason`` and the kelp version, and
-      ``primary_scalars`` (the variables of the run's own output the modules
-      read once per step) only when there are any;
+      ``exact_nearest``, ``track_failure_reason`` and the kelp version,
+      ``moving_layers`` (where the thickness of the cell sides comes from) only
+      when the layers move, and ``primary_scalars`` (the variables of the
+      run's own output the modules read once per step) only when there are any;
     - ``data_stat``: ``(name, size, mtime)`` of the mesh path, of every
       set ``data.ncinput*`` path and of every path of each auxiliary stream
       (``aux_streams.<name>``) and map (``maps.<name>``) (``resume.path_fingerprint``);

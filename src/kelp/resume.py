@@ -218,7 +218,9 @@ def run_sections(config, mesh=None, *, temporal_interp: Optional[bool] = None,
           ``w_interp``, ``sample_interp``, ``temporal_reconstruction``, the
           rotation angles, the grid-hash cell, ``exact_nearest``,
           ``track_failure_reason`` (the effective value,
-          :func:`effective_track_failure_reason`) and the kelp version;
+          :func:`effective_track_failure_reason`), the kelp version and, only
+          when the layers move, ``moving_layers``: where the thickness of the
+          cell sides comes from (``MovingLayers.side_thickness``);
         - ``data_stat``: :func:`path_fingerprint` of the mesh path and of
           every set ``data.ncinput*`` path, and ``aux_streams.<name>``, the
           fingerprint of every path of each configured auxiliary stream, and
@@ -288,6 +290,9 @@ def run_sections(config, mesh=None, *, temporal_interp: Optional[bool] = None,
             "track_failure_reason": effective_track_failure_reason(config),
             "kelp_version": __version__,
         }
+        moving = getattr(getattr(mesh, "sides", None), "moving", None)
+        if moving is not None:
+            out["resolved"]["moving_layers"] = moving.side_thickness
     data_stat = {"mesh.meshpath": path_fingerprint(getattr(mesh_cfg, "meshpath", "") or "")}
     for key in _DATA_PATHS:
         value = getattr(config.data, key, "")
