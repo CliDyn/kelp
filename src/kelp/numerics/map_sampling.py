@@ -3,8 +3,8 @@
 A map (:class:`kelp.readers.maps.LonLatMap`) is sampled at the geographic position of a
 particle:
 
-- :func:`map_centre`: bilinear between the four surrounding cell centres, by the kernel of
-  the statistics fields (``statistics/fields.py``);
+- :func:`map_centre`: bilinear between the four surrounding cell centres
+  (``numerics/bilinear.py``);
 - :func:`map_least`: the smallest value under a disc, which is the smallest of the centre
   value and of the cells whose centre lies within the radius (great-circle distance on the
   sphere of 111 120 m per degree).
@@ -18,7 +18,7 @@ import math
 import numpy as np
 
 from ..core.geometry import DEG2RAD, METERS_PER_DEG_LAT
-from ..statistics.fields import _bilinear_at, _last_le, bilinear
+from .bilinear import _bilinear_at, _last_le, bilinear
 
 try:
     from numba import njit, prange

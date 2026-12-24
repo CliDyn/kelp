@@ -126,6 +126,8 @@ Entries: [modules/numerics.md](modules/numerics.md).
 | `numerics/beaching.py` | when a particle strands and when it returns | [numerics](numerics.md), [tracking](tracking.md) |
 | `numerics/sampling.py` | scalars at the particles | [numerics](numerics.md), [tracking](tracking.md) |
 | `numerics/stream_sampling.py` | values of a lon-lat stream at the particles, rotation of vectors | [numerics](numerics.md), [engine](engine.md) |
+| `numerics/bilinear.py` | bilinear value of a lon-lat field between cell centres (statistics fields, maps) | [statistics](statistics.md) |
+| `numerics/map_sampling.py` | value of a map of `data.maps` at a point, least value under a disc | [numerics](numerics.md) |
 | `numerics/integrators.py` | Euler, RK2, RK4, RK45; which compiled path a run takes | [integrators](integrators.md), [readers](readers.md) |
 | `numerics/ice_drift.py` | interpolation of the ice velocity with a mask, the ice step | [numerics](numerics.md), [integrators](integrators.md) |
 | `numerics/side_velocity.py` | velocity, w and scalars on C-grid cells | [numerics](numerics.md), [integrators](integrators.md) |

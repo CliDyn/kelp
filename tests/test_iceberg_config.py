@@ -436,6 +436,10 @@ SETS = {
                        {**_TOP, **_GATE}, (), None),
     "no_lock_ice": (DEEP, {"lock": False}, {**_ANOM, **_REF, **_TOP, **_GATE, **_KEEL, **_SIDE},
                     ("masked_uv",), None),
+    "map": (DEEP, {"bed_map": {"map": "bed"}},
+            {**_ANOM, **_REF, **_TOP, **_GATE, **_KEEL, **_SIDE}, _BOTH_ICE, "iceberg_lock_strong"),
+    "map_2d": (FLAT, {**SURFACE, "bed_map": {"map": "bed"}}, {**_TOP, **_GATE}, _BOTH_ICE,
+               "iceberg_lock_strong"),
 }
 #: parameter of the step kernel -> the role it is read from
 _ROLE = {"u_ref": "u_ref", "v_ref": "v_ref", "u_top": "u_top", "v_top": "v_top", "t_top": "t_top",
@@ -453,7 +457,7 @@ def test_option_sets(name):
     with ``current: surface`` -> red; ``thick_ok`` bound to 0 without the strength -> red;
     ``s_keel`` asked for with the other law -> red; the gate kept with the three equations -> red;
     ``slip_ref`` not read -> red (``slip_current``); the mass broken off not read by the step -> red
-    (``breakup``)."""
+    (``breakup``); the steps without a value of the map counted in a run without a map -> red."""
     shape, change, primary, ice, lock = SETS[name]
     mod = module(shape, **change)
     reqs = mod.required_fields()
@@ -461,10 +465,13 @@ def test_option_sets(name):
     assert tuple(r.evaluator for r in reqs if r.stream == "ice") == ice
     assert [(r.role, r.north, r.units) for r in reqs if r.stream == "atmos"] == [
         ("active_stage", "v10", "m s-1"), ("passive_step", "v10", "m s-1")]
-    resolved = resolve(section(**change), shape.vertical)
+    maps = {"maps": ("bed",)} if "bed_map" in change else {}
+    resolved = resolve(section(**change), shape.vertical, **maps)
     assert resolved.modules[0].module.required_fields() == reqs
 
-    kernels = {k.hook: k for k in mod.kernels()}
+    counts = berg.iceberg_no_map_2d if shape is FLAT else berg.iceberg_no_map
+    assert [k.function for k in mod.kernels()].count(counts) == ("bed_map" in change)
+    kernels = {k.hook: k for k in mod.kernels() if k.function is not counts}
     got = kernels.get("velocity_lock")
     assert (got and got.function.__name__) == lock
     if lock is not None:

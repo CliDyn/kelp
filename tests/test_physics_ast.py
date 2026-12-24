@@ -1670,6 +1670,10 @@ RULE3_INPUTS: Dict[str, List[Tuple[Any, ...]]] = {
     "kelp.modules.iceberg.iceberg_lock_strong": _iceberg_lock_rows(True),
     "kelp.modules.iceberg.iceberg_step": _iceberg_step_rows(False),
     "kelp.modules.iceberg.iceberg_step_2d": _iceberg_step_rows(True),
+    "kelp.modules.iceberg.iceberg_no_map": [(z, ok, n) for z in (0.0, 10.0) for ok in (0.0, 1.0)
+                                            for n in (0.0, 2.0 ** 31 - 2.0)],
+    "kelp.modules.iceberg.iceberg_no_map_2d": [(ok, n) for ok in (0.0, 1.0)
+                                               for n in (0.0, 2.0 ** 31 - 2.0)],
     "kelp.modules.iceberg.iceberg_book": [
         (status0, *pair, n, m) for status0 in (4.0, 6.0, 7.0)
         for pair in ((6.0, 12.0), (7.0, 10.0), (8.0, 6.0), (3.0, 2.0))
