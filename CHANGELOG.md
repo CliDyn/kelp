@@ -9,6 +9,28 @@ the tracker was developed privately from 2026-06.
 
 ### Added
 
+- **Sea ice (`modules.sea_ice`) on C-grid (side-velocity) meshes**
+  (`docs/sea_ice/cgrid.md` §14, `docs/nemo.md` §5b, `docs/mitgcm.md` §6,
+  `docs/aux_streams.md` §3, `docs/writing_a_cgrid_reader.md` §11). Both modes
+  of `modules.sea_ice` run on NEMO (`mesh.nemo_grid: cgrid`) and MITgcm
+  (`mesh.type: mitgcm`, verified on synthetic files) with automatic
+  `numerics.uv_interp: side`:
+  - `mode: pure` runs in 2-D with the sea-ice velocities as the run's own
+    velocity (`numerics/side_ice.py:side_ice_step`). `mode: two_state` runs in
+    2-D and 3-D z-level with the sea-ice fields supplied through a
+    `data.aux_streams` stream read by the reader of the run's own mesh
+    (`reader: nemo` or `reader: mitgcm`, via `readers/_sides.py:SideStreams`;
+    plain non-ice fields on those stream readers are refused).
+  - Sea-ice speeds must be the normal speeds at the U and V points; files with
+    cell-centre speeds are refused (`readers/_sides.py:refuse_speeds_on_land`)
+    at open on the first record read and at every later record read.
+  - The containing cell decides velocity validity (`A >= conc_floor` and four
+    finite side speeds, closed sides counting as 0), concentration, and
+    thickness (`ice_conc_interp = "cell value"`, linear in time; missing
+    thickness stays unknown). A stage in a dry cell has speed 0; a step ending
+    on land ends as in water (`OUTSIDE` or `BEACHED` with beaching) and adds no
+    time to `ice_time_in`. `landfast_gate: depth` and `H_entrain` use the floor
+    of the containing cell on C-grid meshes with levels.
 - **Beaching and resuspension on C-grid (side-velocity) meshes**
   (`docs/beaching.md` §6, `docs/nemo.md` §5b, `docs/mitgcm.md` §6,
   `docs/writing_a_cgrid_reader.md`). `numerics.beaching` runs in 2-D and 3-D on
@@ -56,9 +78,8 @@ the tracker was developed privately from 2026-06.
   `mesh.type: mitgcm` support uniform isotropic horizontal diffusion
   (`diffusion.scheme: uniform`, `kh_zonal == kh_meridional`, with
   `nemo_partial_cells: shrunk`) and vertical mixing (`diffusion.az_enabled:
-  true`, Visser (1997) predictor-corrector with `diffusion.az_const` on every
-  C-grid reader and `diffusion.var_az` on NEMO `cgrid` W points such as
-  `votkeavt`, `avt`, or `difvho`).
+  true`, with `diffusion.az_const` on every C-grid reader and `diffusion.var_az`
+  on NEMO `cgrid` W points such as `votkeavt`, `avt`, or `difvho`).
   - Wet alive particles are projected into each cell's wet column `[z_top, bed]`
     (`bed = floor - 1e-3 m`) before kicks act, so a particle seeded below a wet
     cell's floor moves to the bed on its first step when a kick runs.
@@ -74,8 +95,7 @@ the tracker was developed privately from 2026-06.
     partial bottom cells and bottom cells thicker than their reference layer
     (`SideGrid.az_columns`), and validates the W axis and finite wet values in
     every starting record before any output (`kelp run`, `kelp info`, and
-    `FlowSampler`). The curvature check includes the interface above every
-    partial bottom cell. Surfacing particles receive the horizontal kick at
+    `FlowSampler`). Surfacing particles receive the horizontal kick at
     `z = z_top` and skip the vertical kick.
   - Refused: unequal `kh_zonal` and `kh_meridional` in 3-D, 3-D diffusion with
     `nemo_partial_cells: porous`, `em`/`m1` diffusion, and `diffusion.var_az`
@@ -205,6 +225,22 @@ the tracker was developed privately from 2026-06.
 
 ### Changed
 
+- **Vertical random kick with a field `A_z` (`numerics.diffusion.var_az`)**
+  (`docs/diffusion.md` §7, `docs/configuration/diffusion_and_beaching.md` §3.1):
+  - Replaced the explicit drift-correction kick for `var_az` with a
+    Metropolis-adjusted Langevin step (`numerics/diffusion.py:az_field_kick`,
+    Roberts and Tweedie 1996, Hastings 1970, Bou-Rabee, Donev and
+    Vanden-Eijnden 2014) in the transformed coordinate `s = integral dz / sqrt(2 A_z)`.
+    A uniform column stays uniform at any sub-step and nothing crosses an
+    interface where `A_z = 0`; constant `az_const` and sigma meshes are
+    unchanged.
+  - `numerics.diffusion.az_dt_sub_max` defaults to `300.0` s with `var_az`
+    and to `null` (one kick per step) with `az_const`.
+  - Removed the option `numerics.diffusion.az_guard_f` and the `A_z`
+    curvature bound and record monitor.
+  - **Impact on results and restarts:** results change for runs with
+    `numerics.diffusion.var_az`, and a checkpoint written by an earlier run
+    with `var_az` cannot be continued.
 - **The documentation is cut into pages.** The configuration reference, the guides of the
   statistics, of input, output and time, of sea ice, icebergs, oil and surface drift, the
   developer notes and the skills for setting up runs, reading results and drawing figures are

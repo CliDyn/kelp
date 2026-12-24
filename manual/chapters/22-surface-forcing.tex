@@ -21,8 +21,8 @@ architecture, strict non-interference holds: a configuration without \conf{data.
 remains bit-for-bit identical to the passive engine.
 
 This chapter documents external forcing streams, velocity-term integration, and the two surface-drift modules
-directly from the source code. \Cref{sec:surf-streams} presents the auxiliary-stream configuration, the three
-stream readers, record clocks and calendar classes, spatial and temporal sampling, vector-frame rotation, and
+directly from the source code. \Cref{sec:surf-streams} presents the auxiliary-stream configuration, the stream
+readers, record clocks and calendar classes, spatial and temporal sampling, vector-frame rotation, and
 preflight checks. \Cref{sec:surf-rkdriver} details how \code{velocity\_add} terms enter the Runge--Kutta stages
 through blocked fused twins and unfused dispatch, together with the zero-term bit-identity guard and the
 benchmark structure. \Cref{sec:surf-windage,sec:surf-stokes} develop the governing equations, discrete
@@ -67,16 +67,19 @@ neither run records nor trajectory attributes carry any stream metadata. When po
     \conf{data.aux\_streams} is refused naming the module, stream, and role.
 \end{itemize}
 
-\subsection{The three stream readers and common file combining}\label{sec:surf-stream-readers}
+\subsection{The stream readers and common file combining}\label{sec:surf-stream-readers}
 
 Streams reuse the reader registry (\cref{sec:input-reader}) via a three-method protocol
 (\srcfile{readers/}\allowbreak\srcfile{streams.py}): \fn{open\_stream} opens and combines the files (given the
 stream specification, the run mesh, the mode configuration, and the vector roles), \fn{stream\_grid} describes the
-grid the values sit on, and \fn{read\_stream\_record} reads one record on that grid. Three readers implement this protocol: \code{cf\_latlon},
-\code{fesom2}, and \code{healpix}. Any other registered reader is refused as not a stream reader, and
-\code{cf\_latlon} sets \code{stream\_only = True} so \conf{mesh.type: cf\_latlon} is refused.
+grid the values sit on, and \fn{read\_stream\_record} reads one record on that grid. Five readers implement this protocol: \code{cf\_latlon},
+\code{fesom2}, \code{healpix}, \code{nemo}, and \code{mitgcm}. Any other registered reader is refused as not a stream reader, and
+\code{cf\_latlon} sets \code{stream\_only = True} so \conf{mesh.type: cf\_latlon} is refused. The two C-grid
+readers (\code{nemo} and \code{mitgcm}, via \fn{SideStreams} in \srcfile{readers/\_sides.py}) serve sea-ice
+streams on the run's own C-grid mesh alone (\cref{sec:ice-cgrid}); requesting a plain (non-ice) auxiliary field
+from either reader is refused by \srcfile{engine/registry.py}.
 
-All three stream readers share a common file-combining function,
+All stream readers share a common file-combining function,
 \fn{combine\_}\allowbreak\fn{source\_variables} (\srcfile{readers/}\allowbreak\srcfile{streams.py}),
 rather than \fn{xarray.open\_}\allowbreak\fn{mfdataset}:
 \begin{enumerate}[leftmargin=1.5em]
@@ -103,7 +106,7 @@ rather than \fn{xarray.open\_}\allowbreak\fn{mfdataset}:
     \conf{numerics.velocity\_}\allowbreak\conf{float32} does not apply to auxiliary streams.
 \end{enumerate}
 
-The three readers differ in how they discover grids, handle vertical axes, and check vector frames:
+The readers differ in how they discover grids, handle vertical axes, and check vector frames:
 \begin{itemize}[leftmargin=1.5em]
   \item \emph{\code{cf\_latlon} (\srcfile{readers/cf\_latlon.py}).} Reads NetCDF, Zarr, and kerchunk reference
     stores on rectilinear grids with 1-D coordinates (CF conventions \S4.1, \S4.2, \S5.1). Longitude is located
@@ -152,9 +155,14 @@ The three readers differ in how they discover grids, handle vertical axes, and c
     \code{FESOM\_*} attributes pass \fn{check\_fesom\_}\allowbreak\fn{frame}. Atmospheric or wave archives stored on a different
     HEALPix \code{nside} than the ocean mesh cannot be read directly by \code{healpix} and must be remapped
     offline onto a regular latitude--longitude NetCDF or Zarr grid for \code{cf\_latlon}.
+  \item \emph{\code{nemo} and \code{mitgcm} (\srcfile{readers/\_sides.py:SideStreams}).} Allowed only in
+    runs on the matching C-grid mesh (\conf{mesh.nemo\_grid: cgrid} or \conf{mesh.type: mitgcm}) for sea-ice
+    fields (\code{masked\_uv} and \code{conc\_at} roles; plain fields are refused). Both validate raster
+    shapes against the mesh, verify normal U/V side speeds with \fn{refuse\_speeds\_on\_land} on the first
+    record with finite non-zero \code{u} at open and on every later record read, return compact side speeds
+    under \code{u} (with empty \code{v}) and cell scalars with missing values preserved as \code{NaN}, and
+    need no vector rotation (\cref{sec:ice-cgrid}).
 \end{itemize}
-
-\subsection{Stream clocks, calendar classes, and record selection}\label{sec:surf-stream-clocks}
 
 Every auxiliary stream must declare its own record clock; the primary run's \conf{data.time\_*} settings never
 apply to streams. Exactly one of two forms is required (\srcfile{core/config.py}, \srcfile{engine/streams.py}),
@@ -480,7 +488,8 @@ an \code{area:} line gives its extent and the share of the mesh and the seeds ou
 \fn{MeshGrid}, \fn{LatLonGrid}, \fn{stream\_paths}, \fn{combine\_source\_variables}
 (\srcfile{readers/streams.py}). Readers: \fn{CfLatLonReader} (\srcfile{readers/cf\_latlon.py});
 \fn{Fesom2Reader.open\_stream}, \fn{stream\_grid}, \fn{read\_stream\_record} (\srcfile{readers/fesom2.py});
-\fn{HealpixReader.open\_stream}, \fn{stream\_grid}, \fn{read\_stream\_record} (\srcfile{readers/healpix.py}).
+\fn{HealpixReader.open\_stream}, \fn{stream\_grid}, \fn{read\_stream\_record} (\srcfile{readers/healpix.py});
+\fn{SideStreams}, \fn{refuse\_speeds\_on\_land} (\srcfile{readers/\_sides.py}).
 Placement, coverage, regularity, cadence, attributes, and \code{kelp info}: \fn{place\_stream},
 \fn{stream\_records}, \fn{planned\_steps}, \fn{records\_bound}, \fn{check\_coverage}, \fn{check\_mean\_stamps},
 \fn{check\_cadence}, \fn{resolve\_streams}, \fn{stream\_attributes}, \fn{info\_lines}
@@ -1241,7 +1250,8 @@ locked.
 \conf{mesh.nemo\_grid: cgrid} or MITgcm), \conf{windage} and \conf{stokes} execute in 2-D on the unfused path
 of \fn{generic\_step} and in 3-D (\conf{stokes} with \code{source: waves}) through \fn{side\_step\_3d} with
 \code{cf\_latlon} auxiliary streams and optional \code{uniform} horizontal diffusion (isotropic in 3-D) and
-vertical $A_z$ mixing; an auxiliary stream whose reader is the C-grid mesh itself is refused. In 3-D, the depth
+vertical $A_z$ mixing; \code{nemo} and \code{mitgcm} auxiliary streams carry sea ice on the run's own mesh
+alone (\cref{sec:ice-cgrid}) and refuse plain wind or wave fields. In 3-D, the depth
 $d$ is measured below the resting sea surface ($z = 0$) in the cell containing each stage (including partial
 bottom cells; on the full reference layer under \conf{mesh.nemo\_partial\_cells: porous}), and at the end of
 the drift \fn{into\_column} puts any wet alive particle below its cell's bed onto that bed (so waves and wind

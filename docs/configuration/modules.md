@@ -189,18 +189,17 @@ modules:
 - **Preflight, vertical column step, and `kelp info`.** Once the mesh, dataset,
   time axis, step, and seeds are known — and before any output is created —
   KELP runs `kelp.engine.preflight.preflight_modules`: it validates
-  `numerics.diffusion.az_dt_sub_max` and `az_guard_f` when the vertical column
-  step is active (a 3-D run whose modules write `velocity.vertical`,
-  `boundary.surface`, or `boundary.bottom`), checks each module's optional
+  `numerics.diffusion.az_dt_sub_max` when the vertical column step is active (a
+  3-D run whose modules write `velocity.vertical`, `boundary.surface`, or
+  `boundary.bottom`), checks each module's optional
   `preflight(context)` and `attributes(preflight, run_substeps)` (refusing
   names outside `<module>_*`, names written by the core, `restart_*` or
   `aux_stream_*` names, or
   duplicate names across modules), refuses an `A_z` field (`var_az`) with the
   column step's kick on a reader the run refuses it on (with the run's own
   message, before the first record is read), determines the sub-step count
-  `N_sub`, emits any guard or first-record `A_z` curvature warnings (an outer-step
-  guard warns whenever `|dt|` exceeds its bound, also when no column step
-  runs), and renders the compiled
+  `N_sub`, emits any guard warnings (an outer-step guard warns whenever `|dt|`
+  exceeds its bound, also when no column step runs), and renders the compiled
   drivers without writing any file yet. With `time.num_runs > 1` each
   realization is preflighted at its own start (`start_time_idx +
   k·run_interval`): its own `t_first`, first record, constants, guards,
@@ -211,9 +210,10 @@ modules:
   differ, its lines prefixed `Realization <n>:`. Under `on_exhausted: cycle`
   the first record is the wrapped start index and `t_first` the unwrapped run
   time (whole forcing periods added), as the tracking loop reads them. `kelp
-  info` runs the same preflights on the run's clock, prints the sub-step, guard, curvature, attribute, and driver-
-  folder lines (creating no folder, or printing `preflight: needs numerics.dt`
-  when `dt` is unknown and preflight lines would print); a module-resolution
+  info` runs the same preflights on the run's clock, prints the sub-step, guard,
+  attribute, and driver-folder lines (creating no folder, or printing
+  `preflight: needs numerics.dt` when `dt` is unknown and preflight lines would
+  print); a module-resolution
   refusal (like every configuration refusal of `load_config`) prints
   `error: <message>` on stderr, and a preflight refusal prints
   `error: <message>`, with `modules: ` in front of a message that does not
@@ -234,9 +234,8 @@ modules:
   the trajectory store with the global attribute `modules = "<name>:<version> ..."`
   in run order, together with the vertical column step's shard-invariant
   `column_*` attributes (when the column step runs: `column_n_sub`,
-  `column_dt_sub_s`, and with the `A_z` kick `column_az_guard_f`,
-  `column_az_dt_sub_max_s`, `column_az_curvature_timescale_s`,
-  `column_az_dt_sub_bound_s`) and each module's `<module>_*` attributes. (The
+  `column_dt_sub_s`, and when the `A_z` kick runs with a longest sub-step in
+  effect, `column_az_dt_sub_max_s`) and each module's `<module>_*` attributes. (The
   module name `column` and the prefix `column_` are reserved.) Any change to a
   module's settings, version, id, or presence (adding or removing the section)
   is refused before any output is touched by `kelp run --resume`, by statistics

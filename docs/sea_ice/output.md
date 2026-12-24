@@ -45,8 +45,10 @@ variable) and are never written as trajectory variables.
   `sea_ice_n_fast` when `landfast: true`) and the core's `ice_*` attributes:
   `ice_conc_var`, `ice_conc_min`, `ice_conc_floor`, `ice_conc_units_decision`,
   `ice_conc_units_attribute` (when the store carries a `units` attribute),
-  `ice_conc_interp = "masked_barycentric"`, `ice_vector_frame`,
-  `ice_wet_mask_source` (HEALPix only), `ice_clock`, and `ice_end_meaning`.
+  `ice_conc_interp = "masked_barycentric"` (or `"cell value"` on C-grid
+  meshes, [§14](cgrid.md)), `ice_vector_frame` (`"none: speeds through the cell
+  sides"` on C-grid meshes), `ice_wet_mask_source` (HEALPix only), `ice_clock`,
+  and `ice_end_meaning`.
 
 ### `kelp info`
 
@@ -63,9 +65,10 @@ with status 1.
 
 When `diagnostics: true` is paired with `thickness_var` or `volume_var` in pure
 mode, preflight probes the thickness or volume variable on the start record of the run alongside
-`conc_var` (with open-water reads allowed on HEALPix), refusing a missing
-variable, an element-layout variable, or a non-node shape before any output is
-opened and in `kelp info`.
+`conc_var` (with open-water reads allowed on HEALPix and missing side speeds
+kept on C-grids), refusing a missing variable, an element-layout variable on
+FESOM2, or a wrong shape (non-node on node meshes, non-cell on C-grid meshes)
+before any output is opened and in `kelp info`.
 
 ### In-run statistics (`statistics:`)
 
@@ -203,7 +206,7 @@ samples evaluated with the NaN-aware `conc_at` stencil:
 
 | Variable | Units | Initial | Modes | Rule |
 |---|---|---|---|---|
-| `ice_time_in` | `s` | `0.0` | both | Adds `dt` for each step that began in ice (`ALIVE` or `LANDFAST` in pure mode; `FROZEN_IN` or `LANDFAST` in two-state mode), had no all-masked stage (`ice_all_masked == 0`), and, in pure mode, did not leave the mesh (`ice_outside == 0`; a step stranded by depth, coastal element or chance adds its time) or, in two-state mode, resolved to `{WATER, ICE}` (so not outside or stranded). A release step (ICE → WATER) and a pure-mode threshold end (`RETIRED / ICE_ABSENT`) count their time. |
+| `ice_time_in` | `s` | `0.0` | both | Adds `dt` for each step that began in ice (`ALIVE` or `LANDFAST` in pure mode; `FROZEN_IN` or `LANDFAST` in two-state mode), had no all-masked stage (`ice_all_masked == 0`), and, in pure mode, did not leave the mesh (`ice_outside == 0`; a step stranded by depth, coastal element or chance adds its time) or, in two-state mode, resolved to `{WATER, ICE}` (so not outside or stranded). A release step (ICE -> WATER) and a pure-mode threshold end (`RETIRED / ICE_ABSENT`) count their time. With `beaching` `criteria: [on_failure]` and `resuspension: auto`, a particle that strands on land and is released back to `ALIVE` in the same step continues moving; `ice_time_in` counts that step in `two_state` and not in `pure`, on every mesh. |
 | `ice_conc_min` | `1` | `-1.0` | both | Smallest valid concentration `A_p` met at step ends where the particle is resolved in ice. The finite sentinel `-1.0` means "no sample in ice"; mask values `< 0` in analysis. |
 | `ice_thick_max` | `m` | `-1.0` | both (with thickness or volume) | Largest valid sea-ice thickness `h_p` met at step ends where the particle is resolved in ice. Sentinel `-1.0` means "no sample in ice". |
 | `ice_conc_release` | `1` | `NaN` | `pure` only | Concentration `A_p` at the release point and time (recorded in the particle's first step `g == release_g` when valid). |
@@ -219,15 +222,19 @@ threshold).
 pure mode; `thickness_source: thickness` with stream role `thickness` in
 two-state mode) or, when the model writes ice volume per unit area (`m_ice`,
 `avg_sivol`), supply it as a volume (`volume_var` in pure mode;
-`thickness_source: volume` with stream role `volume` in two-state mode). For a
-volume source, the core evaluates `m_p` and `A_p` with `conc_at` at the same
-point and time and converts to thickness in metres using FESOM2's concentration
-floor (`ice_setup_step.F90`):
+`thickness_source: volume` with stream role `volume` in two-state mode). For a volume source, the core evaluates `m_p` and `A_p` (`conc_at` on node
+meshes, cell values on C-grid meshes) at the same point and time and converts
+to thickness in metres using FESOM2's concentration floor
+(`ice_setup_step.F90`):
 
 ```text
 h_p = m_p / max(A_p, 0.001),       valid iff both m_p and A_p are valid
 ```
 
-Because vertex volume `m` and concentration `A` are each blended linearly in
-time between records, their ratio `m_p / max(A_p, 0.001)` at intermediate step
-ends is slightly nonlinear in time.
+Where a file holds no thickness in a cell or vertex (for example, published
+files that omit thickness where there is no ice), the thickness is unknown and
+`ice_thick_*` stay unset at that moment, including between a record with a
+number and one without a number. Because volume `m` and concentration `A` are
+each blended linearly in time between records, their ratio
+`m_p / max(A_p, 0.001)` at intermediate step ends is slightly nonlinear in
+time.

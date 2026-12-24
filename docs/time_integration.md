@@ -481,8 +481,10 @@ keep their cost and their bits.
 In a pure sea-ice run (`modules.sea_ice`), `euler_step`, `rk2_step`, and
 `rk4_step` receive `ice=IceStepArgs(...)` and dispatch before the normal 2-D
 gates to `numerics/ice_drift.py:ice_step_2d` (a 2-D node-layout barycentric
-step using the concentration-masked stencil at every stage, with no `recon`
-bundle and no diffusion; `rk45_step` refuses `ice=`; see `sea_ice/pure.md` §1).
+step using the concentration-masked stencil at every stage, or on C-grid side
+meshes delegating to `numerics/side_ice.py:side_ice_step` with the C-grid flux
+scheme; no `recon` bundle and no diffusion; `rk45_step` refuses `ice=`; see
+`sea_ice/pure.md` §1 and `sea_ice/cgrid.md` §14).
 
 After the deterministic step returns, the stochastic diffusion kick (if enabled)
 is applied as a separate stage; the schemes, composition modes, and the

@@ -53,7 +53,7 @@ The parser is strict: an unknown key is refused naming the valid keys, and every
 
 | Key | Default | Meaning |
 |---|---|---|
-| `reader` | required | `cf_latlon` (a CF latitude-longitude grid), `fesom2` or `healpix` (on the run's own mesh). Another registered reader is refused as "not a stream reader in this version"; an unknown name with the reader registry's message. |
+| `reader` | required | `cf_latlon` (a CF latitude-longitude grid), `fesom2`, `healpix` (on the run's own mesh), `nemo`, or `mitgcm` (sea ice on the run's own C-grid mesh only; any other registered reader with `open_stream` is also accepted). Another registered reader is refused as "not a stream reader in this version"; an unknown name with the reader registry's message. |
 | `path` | required | A file, a directory, a glob, a Zarr store, a kerchunk reference, or a list of these; `~` is expanded and relative paths are taken against the folder of the configuration file. A GRIB file (suffix `.grib`, `.grb`, `.grib2`, `.grb2`, or a file whose first four bytes are `GRIB`) is refused: convert it to NetCDF or Zarr first. |
 | `variables` | required | A mapping from a role name (`[a-z][a-z0-9_]*`) to a variable name, a list of variable names (summed elementwise at load), or `{name: <name or list>, units: <units>}`. An empty mapping, an empty list or a name that is not a string is refused. |
 | `time_averaging` | – | `mean` (end-stamped means moved to the midpoints between stamps) or `instant`; refused next to any of the three keys below, and as `none`. |

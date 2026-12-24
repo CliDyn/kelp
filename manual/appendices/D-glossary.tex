@@ -170,9 +170,8 @@
   $\dt_{\mathrm{sub}} = \dt_{\text{step}}/N_{\mathrm{sub}}$ inside the vertical column step, with $N_{\mathrm{sub}}$
   chosen at preflight from \conf{az\_dt\_sub\_max} and the modules' \code{"set"} guards (\cref{sec:mod-column}).
 \item[Guard] A preflight time-step diagnostic returned by a physics module (\fn{SubstepGuard} with action
-  \code{"set"} or \code{"warn"} on $\dt_{\mathrm{sub}}$, or warn-only \fn{OuterGuard} on $|\dt|$) or by the
-  core $A_z$ curvature check, enforcing $N_{\mathrm{sub}}$ or warning before any output is written
-  (\cref{sec:mod-column}).
+  \code{"set"} or \code{"warn"} on $\dt_{\mathrm{sub}}$, or warn-only \fn{OuterGuard} on $|\dt|$), enforcing
+  $N_{\mathrm{sub}}$ or warning before any output is written (\cref{sec:mod-column}).
 \item[Generated driver] A Python module (\code{kelp\_gen\_drv\_<32 hex>.py}) rendered by
   \srcfile{backends/numba/driver\_gen.py} and \srcfile{hook\_drivers.py} to call a run's physics-module
   kernels in a compiled Numba loop, named by a SHA-256 fingerprint of the in-memory code and values Numba
@@ -206,9 +205,10 @@
   (\fn{INT64\_GUARD}), halting the run deterministically at the smallest offending particle index otherwise
   (\cref{sec:mod-prop-out}).
 \item[Concentration-masked stencil (\code{masked\_uv})] Barycentric or Wachspress velocity interpolation in
-  \code{modules.sea\_ice} and \code{modules.oil} that excludes vertices with sea-ice concentration below
+  \code{modules.sea\_ice} and \code{modules.oil} on node meshes that excludes vertices with sea-ice concentration below
   a floor (\conf{conc\_floor}; fixed at 0.01 in \code{modules.oil}) or with non-finite velocity and renormalizes over valid ice-bearing vertices so open-water
-  zeros do not bias ice-edge drift (\cref{sec:ice-stencil}).
+  zeros do not bias ice-edge drift (\cref{sec:ice-stencil}); on Arakawa C-grid meshes, \code{modules.sea\_ice}
+  evaluates the containing cell and its four side speeds (\cref{sec:ice-cgrid}).
 \item[Landfast ice (\code{LANDFAST})] Reversible anchored sea-ice state (\code{BEACHED} with reason
   \code{LANDFAST}, code~9) entered when a particle remains inside a coastal or shallow-depth gate with high
   concentration and low drift speed for consecutive steps, and released when speed rises again
@@ -225,9 +225,9 @@
   trajectory crosses the hemispheric summer-minimum date (15~September in the Northern Hemisphere, 15~March in
   the Southern Hemisphere; \cref{sec:ice-pure-yearclass}).
 \item[Auxiliary forcing stream (\conf{data.aux\_streams})] External forcing archive with its own reader
-  (\code{cf\_latlon}, \code{fesom2}, or \code{healpix}), record clock, calendar class, strict unit checks, and
-  role-to-variable map, read by physics modules without altering the primary ocean velocity pipeline
-  (\cref{sec:surf-streams}).
+  (\code{cf\_latlon}, \code{fesom2}, \code{healpix}, or \code{nemo}/\code{mitgcm} for sea ice on the run's own
+  C-grid mesh), record clock, calendar class, strict unit checks, and role-to-variable map, read by physics
+  modules without altering the primary ocean velocity pipeline (\cref{sec:surf-streams}).
 \item[Generic RK driver] The Runge--Kutta step \fn{generic\_step} of \srcfile{rk\_driver.py}, which applies \code{velocity\_add} terms and a \code{velocity\_lock} at every stage of Euler, RK2, and RK4,
   in ten fused twin families (blocks of 16\,384 slots) or unfused passes over all particles, reproducing reference kernels bit for
   bit when terms vanish (\cref{sec:surf-rkdriver}).

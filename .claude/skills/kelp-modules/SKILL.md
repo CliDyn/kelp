@@ -36,7 +36,7 @@ vertical mixing (`numerics.diffusion.az_enabled`).
 | `bgc_traits` | 2-D, 3-D | z-levels, C-grid | weights frozen |
 | `windage`, `stokes` | 2-D, 3-D | `fesom2`, `healpix` dual, C-grid (`stokes` `wind_fraction`: 2-D only) | yes |
 | `oil` | 2-D, 3-D | `fesom2`, `healpix` dual | with `vertical: false` |
-| `sea_ice` | `pure` 2-D; `two_state` 2-D, 3-D | `fesom2`, `healpix` dual | `pure` yes; `two_state` with `backward: symmetric` |
+| `sea_ice` | `pure` 2-D; `two_state` 2-D, 3-D | `fesom2`, `healpix` dual, C-grid | `pure` yes; `two_state` with `backward: symmetric` |
 | `iceberg` | 2-D, 3-D | `fesom2`, `healpix` dual | no |
 
 None runs with `integrator: rk45`. The table that decides is in `docs/capabilities.md`; `kelp info` applies it.

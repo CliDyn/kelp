@@ -19,9 +19,12 @@ Sea-ice models handle velocity over open water and thin ice differently:
 
 Pure-ice mode therefore masks velocities and decides the ice end strictly from
 the sea-ice concentration field `conc_var`, never from the velocity magnitude.
-Every velocity component `u`, `v` and the concentration `A` are evaluated on
-the containing triangle (FESOM2) or quad (HEALPix dual mesh) using barycentric
-or Wachspress vertex weights `λ_k`.
+On node meshes (FESOM2, HEALPix dual), `u`, `v`, and `A` are evaluated on the
+containing triangle or quad using barycentric or Wachspress vertex weights
+`λ_k`. On C-grid meshes (`mesh.type: nemo` with `nemo_grid: cgrid`, and
+`mesh.type: mitgcm`), ice velocities are read as normal speeds on the cell
+sides and interpolated by the flux scheme, while `A` and thickness are cell
+values ([§14](cgrid.md)).
 
 ### Concentration-masked velocity (`masked_uv`)
 
@@ -109,7 +112,8 @@ A pure-ice run sets these core keys in addition to `modules.sea_ice`:
 - `mode.var_u` and `mode.var_v` **explicitly named** (e.g., `uice` / `vice` on
   FESOM2, `avg_siue` / `avg_sivn` on DestinE HEALPix). Leaving either unset is
   refused so a pure-ice run cannot silently read ocean velocities.
-- `numerics.uv_interp: barycentric` (required by the masked stencil).
+- `numerics.uv_interp: barycentric` on node meshes (required by the masked
+  stencil), or `numerics.uv_interp: side` on C-grid meshes ([§14](cgrid.md)).
 - `numerics.elem_search: local` (`walk` is refused),
   `numerics.temporal_reconstruction: linear` (`pchip` is refused),
   `numerics.diffusion.enabled: false` (horizontal diffusion is refused), and
@@ -316,11 +320,14 @@ concentration above 85 % and speed below 1 cm s⁻¹):
   `LANDFAST` wins.
 - **Spatial gate (`landfast_gate`).**
   - `coastal_element` (default): the containing element owns a coastline edge
-    (the same coastal flag used by `numerics.beaching`).
-  - `depth`: nearest-node bathymetry `mesh.depth[nn] <= depth_max` (default
-    25 m; on average the fast-ice edge lies within 10–25 m depth, Selyuzhenok
-    et al. 2015). Refused at preflight if the mesh has no bathymetry (every
-    `mesh.depth <= 0`, such as a 2-D HEALPix store without a depth variable).
+    (on a C-grid mesh, a wet cell with at least one closed side; the same
+    coastal flag used by `numerics.beaching`).
+  - `depth`: nearest-node bathymetry `mesh.depth[nn] <= depth_max`, or on a
+    C-grid mesh with levels the floor of the containing cell `<= depth_max`
+    ([§14](cgrid.md); default 25 m; on average the fast-ice edge lies within
+    10-25 m depth, Selyuzhenok et al. 2015). Refused at preflight if the mesh
+    has no bathymetry (every `mesh.depth <= 0`, such as a 2-D HEALPix store
+    without a depth variable).
   - `none`: no spatial gate.
 
   When particles stand still in fast ice and `landfast_entries` stays 0, the gate is
@@ -374,9 +381,9 @@ release dates instead).
 
 | Stage | Condition | Refusal |
 |---|---|---|
-| Config load (`resolve_config`) | 3-D run, diffusion enabled, `rk45`, or mesh other than `fesom2`/`healpix` | Capability rows `rk45` or `sea_ice_other`. |
-| Config load (`resolve_config`) | `numerics.uv_interp != "barycentric"`, `elem_search: walk`, `temporal_reconstruction: pchip`, `mode.sigma_layer` not null/0, `mode.var_u`/`var_v` unset, no declared clock, HEALPix `pixel` geometry, `time.on_exhausted: cycle`, or HEALPix without `mesh.wet_mask_vars` | Facts refusal naming `modules.sea_ice` and the key to set ([configuration/module_sea_ice.md](../configuration/module_sea_ice.md) §8.3). |
+| Config load (`resolve_config`) | 3-D run, diffusion enabled, `rk45`, or mesh other than `fesom2`, `healpix`, or C-grid (`side`) | Capability rows `rk45`, `side_3d`, or `sea_ice_other`. |
+| Config load (`resolve_config`) | `numerics.uv_interp` not `barycentric` (node meshes) or `side` (C-grid meshes), `elem_search: walk`, `temporal_reconstruction: pchip`, `mode.sigma_layer` not null/0, `mode.var_u`/`var_v` unset, no declared clock, HEALPix `pixel` geometry, `time.on_exhausted: cycle`, or HEALPix without `mesh.wet_mask_vars` | Facts refusal naming `modules.sea_ice` and the key to set ([configuration/module_sea_ice.md](../configuration/module_sea_ice.md) §8.3). |
 | Config load (`statistics`) | `u`/`v`/`u_eddy`/`v_eddy` quantities, `log_properties`, `extrema`, `references`, or items not handling `RETIRED` | Refused naming the offending key ([statistics.md](../statistics.md)). |
 | Reader open / `prepare` | FESOM2 `FESOM_autorotate_back_to_geo = 0` with `FESOM_force_rotation != 0`; non-yearly FESOM2 directory or year gap; missing `mode.var_v` in separate `v` file; HEALPix wet-mask grid mismatch | Refused before any output, naming the file or store. |
-| Preflight (`preflight_modules`, `preflight_ice`) | Element-layout `u`/`v`; missing `conc_var`; time axis without calendar epoch or unsupported calendar; fewer than 2 read records, cadence `> 86 460 s`, spread `> 60 s`, or CF bounds width differing by `> 60 s`; cumulative discrete-clock drift (on the run's origin, also for a resumed run); a time-interpolated RK `dt` whose steps miss a record (step grid, every realization start); ambiguous/ice-free first file, value `> 101`, or inconsistent units across files; `landfast_gate: depth` without bathymetry | Refused before any output (and by `kelp info`, exit 1), naming the realization when `time.num_runs > 1`. |
+| Preflight (`preflight_modules`, `preflight_ice`) | Element-layout `u`/`v` (FESOM2); C-grid speeds with non-zero finite values on closed sides ([§14](cgrid.md)); missing `conc_var`; time axis without calendar epoch or unsupported calendar; fewer than 2 read records, cadence `> 86 460 s`, spread `> 60 s`, or CF bounds width differing by `> 60 s`; cumulative discrete-clock drift (on the run's origin, also for a resumed run); a time-interpolated RK `dt` whose steps miss a record (step grid, every realization start); ambiguous/ice-free first file, value `> 101`, or inconsistent units across files; `landfast_gate: depth` without bathymetry | Refused before any output (and by `kelp info`, exit 1), naming the realization when `time.num_runs > 1`. |
 | Direct API (`run_single_realization`, `track_particles`) | Calling with a resolved `sea_ice` module without `preflight_ice` attached (`ResolvedModules.primary_ice`) | Refused by `check_preflighted`. |
