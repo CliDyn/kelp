@@ -245,8 +245,8 @@ def test_what_a_3d_run_takes(tmp_path, capsys):
     more["modules"]["sea_ice"] = {"mode": "pure", "conc_var": "a_ice"}
     _refused(_config(tmp_path, "ice", [[0.5, 0.5, 0.0]], more, three_d=True), capsys,
              "module 'sea_ice", "row 'side_3d': with velocities on the cell sides a 3-D run takes "
-             "buoyancy, dvm, biofouling, regulated_sinking, bgc_traits, windage, stokes, oil and "
-             "sea_ice with mode: two_state")
+             "buoyancy, dvm, biofouling, regulated_sinking, bgc_traits, windage, stokes, oil, "
+             "iceberg and sea_ice with mode: two_state")
 
 
 # ---------------------------------------------------------------------------

@@ -573,15 +573,21 @@ def test_backward_refused():
     (dict(diffusion="em", composition="split", mesh="healpix"), "iceberg_diffusion", "diffusion"),
     (dict(mesh="nemo_tpoint"), "iceberg_other", "mesh"),
     (dict(mesh="fesomc", vertical="sigma"), "iceberg_other", "mesh"),
+    (dict(mesh="side", diffusion="uniform", composition="split"), "iceberg_side_diffusion",
+     "diffusion"),
+    (dict(mesh="side", vertical="2d", diffusion="uniform", composition="split"),
+     "iceberg_side_diffusion", "diffusion"),
 ])
 def test_capability_rows(facts, row, reason):
-    """Mutant: the rows after ``fesomc_sigma`` -> red."""
+    """Mutants: the rows after ``fesomc_sigma``; the row of the diffusion on cell sides after
+    ``side_3d`` -> red."""
     facts = RunFacts(**{**dict(backend="numba", mesh="fesom2", vertical="z_level", integrator="rk2",
                                diffusion="off", composition=None, time_dir=1.0), **facts})
     text = {"diffusion": "numerics.diffusion.enabled: true; a random walk stands for unresolved "
                          "eddies acting on water parcels, not on a berg of hundreds of metres; "
                          "valid: numerics.diffusion.enabled: false",
-            "mesh": "icebergs run on fesom2 or healpix meshes (z-levels in 3-D) in this version"}
+            "mesh": "icebergs run on fesom2, on healpix or on meshes with velocities on the cell "
+                    "sides (z-levels in 3-D) in this version"}
     assert refused(capabilities.check_capabilities, facts, ["iceberg"]) == (
         f"modules: module 'iceberg' is not supported with {facts.describe()}: row {row!r}: "
         f"{text[reason]}")
@@ -589,6 +595,16 @@ def test_capability_rows(facts, row, reason):
 
 def test_healpix_allowed():
     assert resolve(section(), mesh="healpix").modules[0].capability.row_id == "iceberg_healpix"
+
+
+@pytest.mark.parametrize("vertical, shape, change", [("z_level", DEEP, {}), ("2d", FLAT, SURFACE)])
+def test_cell_sides_allowed(vertical, shape, change):
+    """With velocities on the cell sides icebergs run in 3-D and in 2-D, whatever
+    ``sample_interp``, which is ``leastsq`` there.  Red without the row, and with the check of the
+    interpolation for this mesh."""
+    got = resolve(section(**change), vertical=vertical, mesh="side", uv_interp="side",
+                  sample_interp="leastsq")
+    assert got.modules[0].capability.row_id == "iceberg_side"
 
 
 @pytest.mark.parametrize("other", sorted(set(registry.BUILTIN_MODULES) - {"iceberg"}))
@@ -766,8 +782,8 @@ def test_top_interface():
 def test_bed():
     assert refused(check, module(), depth=np.zeros(25)) == (
         "grounding needs the bed depth and the mesh has none (zbar_n_bottom of the FESOM2 mesh "
-        "file; a depth variable or 3-D output on HEALPix); valid: a mesh with depths, or "
-        "grounding: false")
+        "file; a depth variable or 3-D output on HEALPix; a bathymetry or a mesh file with levels "
+        "on a C-grid); valid: a mesh with depths, or grounding: false")
     check(module(grounding=False), depth=np.zeros(25))
 
 
@@ -859,6 +875,11 @@ def test_regional_mesh():
         "the mesh is cut out of a larger one (a regional extract (healpix_index))" + tail)
     check(module(), _mesh_share=lambda: 0.55)
     check(module(boundaries_as_coast=True), mesh_cut="mesh.crop_bbox", _mesh_share=never)
+    # a mesh that knows its open edges
+    check(module(), open_edges_known=True, _mesh_share=never)
+    assert refused(check, module(boundaries_as_coast=True), open_edges_known=True) == (
+        "boundaries_as_coast: true, and this mesh knows its open edges: bergs leave there and slide "
+        "along the coast; valid: no boundaries_as_coast")
 
 
 @pytest.mark.parametrize("prop, change, text", [

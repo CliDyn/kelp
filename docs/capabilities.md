@@ -84,7 +84,9 @@ rows are evaluated from top to bottom and the first matching row decides.
 | side_3d_stokes | numba | side | z_level | any | any | stokes | yes | the bed, the layer and the fields of the containing cell |
 | side_3d_oil | numba | side | z_level | any | any | oil | yes | the bed, the layer and the fields of the containing cell |
 | side_3d_sea_ice | numba | side | z_level | any | any | sea_ice/two_state | yes | the bed, the layer and the fields of the containing cell |
-| side_3d | numba | side | z_level | any | any | any | no | with velocities on the cell sides a 3-D run takes buoyancy, dvm, biofouling, regulated_sinking, bgc_traits, windage, stokes, oil and sea_ice with mode: two_state |
+| iceberg_side | numba | side | any | any | off | iceberg | yes | icebergs with the current, the bed and the ice of the containing cell |
+| iceberg_side_diffusion | numba | side | any | any | any | iceberg | no | numerics.diffusion.enabled: true; a random walk stands for unresolved eddies acting on water parcels, not on a berg of hundreds of metres; valid: numerics.diffusion.enabled: false |
+| side_3d | numba | side | z_level | any | any | any | no | with velocities on the cell sides a 3-D run takes buoyancy, dvm, biofouling, regulated_sinking, bgc_traits, windage, stokes, oil, iceberg and sea_ice with mode: two_state |
 | buoyancy_2d | any | any | 2d | any | any | buoyancy | no | buoyancy needs a 3-D run (mode.Fdrift3D: true) |
 | buoyancy_sigma | numba | fesomc | sigma | any | any | buoyancy | yes | the vertical column step on the end-of-step sigma column |
 | dvm_2d | any | any | 2d | any | any | dvm | no | diel migration needs a 3-D run (mode.Fdrift3D: true) |
@@ -98,7 +100,7 @@ rows are evaluated from top to bottom and the first matching row decides.
 | oil_other | any | any | any | any | any | oil | no | oil runs on fesom2, on healpix or on meshes with velocities on the cell sides (z-levels in 3-D) in this version |
 | iceberg_fesom2 | numba | fesom2 | any | any | off | iceberg | yes | icebergs on the FESOM2 mesh |
 | iceberg_healpix | numba | healpix | any | any | off | iceberg | yes | icebergs on the HEALPix dual mesh |
-| iceberg_other | any | any | any | any | off | iceberg | no | icebergs run on fesom2 or healpix meshes (z-levels in 3-D) in this version |
+| iceberg_other | any | any | any | any | off | iceberg | no | icebergs run on fesom2, on healpix or on meshes with velocities on the cell sides (z-levels in 3-D) in this version |
 | iceberg_diffusion | any | any | any | any | any | iceberg | no | numerics.diffusion.enabled: true; a random walk stands for unresolved eddies acting on water parcels, not on a berg of hundreds of metres; valid: numerics.diffusion.enabled: false |
 | biofouling_2d | any | any | 2d | any | any | biofouling | no | the module moves particles in the vertical and needs a 3-D run; valid: mode.Fdrift3D true |
 | regulated_sinking_2d | any | any | 2d | any | any | regulated_sinking | no | the module moves particles in the vertical and needs a 3-D run; valid: mode.Fdrift3D true |

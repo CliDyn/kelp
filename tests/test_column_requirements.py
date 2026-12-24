@@ -274,8 +274,8 @@ def test_other_forms_arrive_later(case):
 _MEAN = "modules.mean_probe: the mean of "
 _UV = "the current over a depth is taken with numerics.uv_interp barycentric or leastsq (got "
 _MESH = ("modules.mean_probe: averages over a depth and samples at a property's depth run on "
-         "FESOM2 and HEALPix dual meshes in this version (mesh {}); valid: mesh.type fesom2, or "
-         "healpix with mesh.healpix_geometry: dual")
+         "FESOM2 and HEALPix dual meshes and with velocities on the cell sides in this version "
+         "(mesh {}); valid: mesh.type fesom2, or healpix with mesh.healpix_geometry: dual")
 _3D = "modules.mean_probe: {} averages over layers and needs a 3-D run; valid: mode.Fdrift3D: true"
 _REFUSED = {
     "mean_2d": (MEAN_T, dict(vertical="2d"), _3D.format("column_mean")),

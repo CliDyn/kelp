@@ -1537,7 +1537,8 @@ def _check_column_facts(primary_fields: Sequence[PrimaryField],
     """The run facts the averages over a depth and the samples at a property's depth need;
     refuses (ValueError) the first that does not hold: a 3-D run (not for ``column_top``), a
     FESOM2 or HEALPix dual mesh, for a velocity ``numerics.uv_interp`` barycentric or leastsq,
-    for the mean of a scalar ``numerics.sample_interp`` barycentric or nearest."""
+    for the mean of a scalar ``numerics.sample_interp`` barycentric or nearest.  With velocities
+    on the cell sides only the first: there every field is taken from the containing cell."""
     at_depth = [f for f in primary_fields if f.depth_from is not None]
     if facts.vertical == "2d":
         for f in column_fields:
@@ -1549,14 +1550,16 @@ def _check_column_facts(primary_fields: Sequence[PrimaryField],
         for f in at_depth:
             raise ValueError(f"modules.{f.module}: a sample of '{f.source_var}' at the depth "
                              f"{f.depth_from} needs a 3-D run; valid: mode.Fdrift3D: true")
+    if facts.mesh == "side":
+        return
     for f in (*column_fields, *at_depth):
         if (facts.mesh not in ("fesom2", "healpix")
                 or (facts.mesh == "healpix" and facts.healpix_geometry != "dual")):
             shown = facts.mesh + (f" {facts.healpix_geometry}" if facts.mesh == "healpix" else "")
             raise ValueError(f"modules.{f.module}: averages over a depth and samples at a "
-                             "property's depth run on FESOM2 and HEALPix dual meshes in this "
-                             f"version (mesh {shown}); valid: mesh.type fesom2, or healpix with "
-                             "mesh.healpix_geometry: dual")
+                             "property's depth run on FESOM2 and HEALPix dual meshes and with "
+                             f"velocities on the cell sides in this version (mesh {shown}); valid: "
+                             "mesh.type fesom2, or healpix with mesh.healpix_geometry: dual")
     for f in column_fields:
         if f.source_var is None and facts.uv_interp not in ("barycentric", "leastsq"):
             what = {"column_top": "the current of the top layer",

@@ -484,6 +484,7 @@ def build_context(config, mesh, *, dt, time_dir, integrator, time_units, calenda
         mesh_cut=mesh_facts.get("mesh_cut"),
         beaching_enabled=bool(getattr(beaching, "enabled", False)),
         z_levels_full=z_levels_full, bed_stepped=bool(mesh_facts.get("bed_stepped", False)),
+        open_edges_known=mesh.sides is not None,
         _mesh_share=mesh_share)
 
 

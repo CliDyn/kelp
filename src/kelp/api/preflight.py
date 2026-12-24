@@ -330,6 +330,8 @@ class PreflightContext:
     bed_stepped : bool
         The bed depths are interface depths of the level table (the deepest
         level with data), because the mesh source holds no depth variable.
+    open_edges_known : bool
+        The mesh tells its open edges from its coast (velocities on the cell sides).
 
     :meth:`statistics_weights` gives the settings of ``statistics.weights``.
     Seven methods call what the engine supplied: :meth:`seed_column`
@@ -386,6 +388,7 @@ class PreflightContext:
     beaching_enabled: bool = False
     z_levels_full: Optional[np.ndarray] = None
     bed_stepped: bool = False
+    open_edges_known: bool = False
     _mesh_share: Callable[[], float] = field(default=_unbound_mesh_share, repr=False)
 
     def __post_init__(self) -> None:

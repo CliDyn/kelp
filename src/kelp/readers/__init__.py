@@ -35,7 +35,8 @@ More optional staticmethods; a reader without them needs no change:
     variable_files(config, var) -> [(path, opener)]
         the files whose time axis is the record axis of ``var``, in time order,
         where that is not simply ``data.ncinput``; each opener gives a dataset
-        with the time dimension named ``time``;
+        with the time dimension named ``time``; ``"u"`` is the run's velocity where
+        ``mode.var_u`` is not set, whatever its name in the files;
     check_var_az(mesh, ds, var_az, records) -> None
         raises for a variable of ``diffusion.var_az`` the reader cannot take as the
         vertical diffusivity; ``records`` are the starting records of the run

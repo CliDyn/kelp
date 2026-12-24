@@ -299,10 +299,16 @@ class MitgcmReader(SideStreams):
     def variable_files(config, var) -> list:
         """The files of ``data.ncinput`` that hold ``var``, else those of
         ``data.ncinput_scalars``, in the order of their times, with openers that name
-        the time dimension ``time``."""
+        the time dimension ``time``.  ``"u"``, the run's velocity without ``mode.var_u``,
+        goes by the names that U has in the files."""
+        def held(raw):
+            if var == "u":
+                return find(raw, *_U)
+            return var if var in raw.variables else None
+
         def opener(path):
             raw = _open(path)
-            ds = _decode(raw, var)
+            ds = _decode(raw, held(raw))
             ds.set_close(raw.close)
             return ds
 
@@ -310,8 +316,8 @@ class MitgcmReader(SideStreams):
         for key in ("ncinput", "ncinput_scalars"):
             for path in _files(getattr(config.data, key), key) if getattr(config.data, key, "") else []:
                 with _open(path) as raw:
-                    if var in raw.variables:
-                        found.append((_decode(raw, var)["time"].values[0], path))
+                    if (name := held(raw)) is not None:
+                        found.append((_decode(raw, name)["time"].values[0], path))
             if found:
                 break
         return [(path, partial(opener, path)) for _, path in sorted(found, key=lambda f: f[0])]

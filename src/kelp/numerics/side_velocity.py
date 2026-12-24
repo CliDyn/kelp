@@ -261,12 +261,22 @@ _ABSENT = np.empty(0)     # stands in for an absent w field (and, in 2-D, for zw
 _FLAT = ZLevelSides(_ABSENT, _ABSENT, np.empty(0, np.int32), _ABSENT, "shrunk")
 
 
+def _side_mesh_args(mesh, three_d):
+    """The mesh arguments of :func:`_interp_side_core`.  A 2-D evaluation
+    (``three_d`` false: the record has no layers) gets an empty ``zw``, so it never
+    takes the kernel's 3-D thickness branch, also on a 3-D mesh (whose partial cells
+    would weight the surface fluxes by ``e3side / e3cell``)."""
+    sides = mesh.sides
+    zl = _FLAT if sides.vertical is None else sides.vertical
+    return (mesh.node_to_elems, mesh.node_to_elems_count, mesh.elem_nodes,
+            mesh.nodes_lon, mesh.nodes_lat, sides.cell_sides, sides.cell_side_sign,
+            sides.cell_levels, sides.n_sides, sides.side_width, sides.cell_area,
+            zl.zw if three_d else _ABSENT, zl.cell_bottom_e3, zl.side_kb, zl.side_e3)
+
+
 def _side_args(mesh, vel, three_d):
-    """The mesh arguments of :func:`_interp_side_core`; refuses a record that
-    does not fit the mesh.  A 2-D evaluation (``three_d`` false: the field has
-    no ``w``) gets an empty ``zw``, so it never takes the kernel's 3-D thickness
-    branch, also on a 3-D mesh (whose partial cells would weight the surface
-    fluxes by ``e3side / e3cell``)."""
+    """:func:`_side_mesh_args` for the record ``vel`` (``three_d``: it has a ``w``);
+    refuses a record that does not fit the mesh."""
     sides = mesh.sides
     if sides is None:
         raise ValueError("uv_interp 'side' needs a mesh with velocities on the cell "
@@ -282,10 +292,7 @@ def _side_args(mesh, vel, three_d):
             f"the record does not fit the mesh: u {vel.u.shape}"
             + (f", w {vel.w.shape}" if three_d else "")
             + f" for {n_sides} sides, {n_elem} cells and {n_if} interfaces")
-    return (mesh.node_to_elems, mesh.node_to_elems_count, mesh.elem_nodes,
-            mesh.nodes_lon, mesh.nodes_lat, sides.cell_sides, sides.cell_side_sign,
-            sides.cell_levels, n_sides, sides.side_width, sides.cell_area,
-            zl.zw if three_d else _ABSENT, zl.cell_bottom_e3, zl.side_kb, zl.side_e3)
+    return _side_mesh_args(mesh, three_d)
 
 
 def interp_side_single(xp: float, yp: float, layer: int, mesh, vel, node_idx: int,

@@ -350,16 +350,12 @@ def _facts(**more):
 
 
 def test_the_rows():
-    """Both modes in 2-D, two-state ice alone in 3-D, oil in both; icebergs are refused, and the
-    text names no module that it refuses."""
+    """Both modes in 2-D, two-state ice alone in 3-D, oil and icebergs in both."""
     for vertical in ("2d", "z_level"):
         facts = _facts(vertical=vertical)
         assert verdict(facts, "sea_ice/two_state").allowed
         assert verdict(facts, "sea_ice/pure").allowed == (vertical == "2d")
-        assert verdict(facts, "oil").allowed
-        row = verdict(facts, "iceberg")
-        assert not row.allowed and "side" not in row.reason.replace("cell sides", "")
-        assert vertical == "2d" or "iceberg" not in row.reason
+        assert verdict(facts, "oil").allowed and verdict(facts, "iceberg").allowed
     assert not verdict(_facts(diffusion="uniform"), "sea_ice/pure").allowed
     for mode in ("pure", "two_state"):
         row = verdict(_facts(mesh="nemo", uv_interp="barycentric"), f"sea_ice/{mode}")

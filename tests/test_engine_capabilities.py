@@ -149,7 +149,7 @@ def test_healpix_and_fesom2_rows_for_sea_ice_and_buoyancy():
 
 
 SIDE_3D = ("buoyancy", "buoyancy/v3", "dvm", "biofouling", "regulated_sinking", "bgc_traits",
-           "windage", "stokes", "oil")
+           "windage", "stokes", "oil", "iceberg")
 
 
 @pytest.mark.parametrize("name", ["probe", "sea_ice"])
@@ -169,7 +169,8 @@ def test_side_3d_modules(name):
     """These modules run in 3-D with velocities on the cell sides, not with RK45; in 2-D
     they are taken or refused as on a node mesh.  Mutant: the row of a module dropped."""
     row = capabilities.verdict(_facts(mesh="side", vertical="z_level"), name)
-    assert (row.row_id, row.allowed) == ("side_3d_" + name.replace("/", "_"), True)
+    own = "iceberg_side" if name == "iceberg" else "side_3d_" + name.replace("/", "_")
+    assert (row.row_id, row.allowed) == (own, True)
     row = capabilities.verdict(_facts(mesh="side", vertical="z_level", integrator="rk45"), name)
     assert (row.row_id, row.allowed) == ("rk45", False)
     assert (capabilities.verdict(_facts(mesh="side", vertical="2d"), name).allowed
