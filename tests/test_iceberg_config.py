@@ -1248,7 +1248,6 @@ _CONFIGURED = {
     "background": (dict(slip_background=0.31),
                    "modules.iceberg: slip_background: 0.31; valid: a number in [0, 0.3] (m s-1)"),
     "edge_leastsq": (dict(numerics={"uv_interp": "edge_leastsq"}), "(got edge_leastsq)"),
-    "walk": (dict(numerics={"elem_search": "walk"}), "valid: numerics.elem_search: local"),
     "no_layers": (dict(scalars_2d=True),
                   "modules.iceberg: basal_level: keel reads temp below the surface, and the variable "
                   "has no layers; valid: a temp_var with layers, or basal_level: surface"),

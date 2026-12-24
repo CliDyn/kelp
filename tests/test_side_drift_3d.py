@@ -334,10 +334,10 @@ def test_the_coast_ends_the_same_particles_as_in_2d(tmp_path, sinking):
                                                        [y3[4, 0] * M] * (n + 1)], rtol=0, atol=1e-6)
 
 
-def _orca_3d(folder, n, dt):
+def _orca_3d(folder, n, dt, fold="F"):
     """The tripolar-like grid of ``tests/test_nemo_cgrid.py`` (seam and north fold) with two
     layers of 10 m and a current of 0.5 m/s to the north, at rest in time."""
-    g, flon, flat, tmask, e2u, e1v, u, v = _orca_fields("F", True)
+    g, flon, flat, tmask, e2u, e1v, u, v = _orca_fields(fold, True)
     ny, nx = g.raw.raw_shape
     times = np.datetime64("2020-01-01", "ns") + np.array([0, int(n * dt)]) * np.timedelta64(1, "s")
     deep = lambda a: np.stack([np.stack([strip(a, True)] * 2)] * 2)

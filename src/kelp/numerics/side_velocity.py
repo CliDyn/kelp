@@ -75,7 +75,8 @@ except ImportError:
 
 from ..core.geometry import DEG2RAD, METERS_PER_DEG_LAT, clamp_lat, wrap_lon
 from ..core.mesh import (_find_containing_element_local, build_boundary_info,
-                         find_containing_elements, find_nearest_nodes)
+                         find_containing_elements, find_containing_elements_walk,
+                         find_nearest_nodes)
 from ..core.particles import FailureReason, ParticleState, ParticleStatus
 from ..core.side_grid import E, N, S, W, ZLevelSides
 
@@ -349,8 +350,9 @@ def interp_side_velocity_3d(lon, lat, z, mask, mesh, vel, nn_nodes, time_dir=1.0
     vel : VelocityField
         ``u`` on the sides, ``(S,)`` or ``(K, S)``, and in 3-D ``w`` ``(K+1, E)``
         on the level interfaces of the cells.  Checked against the mesh.
-    nn_nodes : ndarray of int (P,)
-        Nearest-node hints for the containment search.
+    nn_nodes : ndarray of int (P,) or None
+        Nearest-node hints for the containment search; None where ``elems`` names the
+        element of every ``mask`` particle.
     time_dir : float
         ``+1`` forward, ``-1`` backward in time.
     elems : ndarray of int (P,) or None
@@ -372,6 +374,8 @@ def interp_side_velocity_3d(lon, lat, z, mask, mesh, vel, nn_nodes, time_dir=1.0
     ok = np.zeros(P, dtype=bool)
     el = (np.full(P, -1, dtype=np.int32) if elems is None
           else np.asarray(elems, dtype=np.int32))
+    if nn_nodes is None:
+        nn_nodes = el                            # not read
     uf = np.ascontiguousarray(vel.u).reshape(-1)
     _loop_interp_side(P, mask, lon, lat, np.asarray(z, dtype=np.float64), nn_nodes, el,
                       time_dir, *a, uf, w_f, U, V, W, ok)
@@ -463,6 +467,20 @@ def level_coord(mesh, e, ok, z=None, s=None):
     return depth if floor is None else np.where(low, np.maximum(depth, floor), depth)
 
 
+def locate_cells(mesh, lon, lat, hint=None):
+    """``(cell, found, nearest)`` of the positions ``lon, lat`` (deg): the cell that contains
+    each, int32, -1 where none does.
+
+    Without ``hint`` the cells are searched from the nearest nodes, which are returned too.
+    With ``hint``, a cell near each position (``numerics.elem_search: walk``; -1: none known),
+    the search crosses edges from there; it finds the same cells, and ``nearest`` is None.
+    """
+    if hint is not None:
+        return *find_containing_elements_walk(mesh, lon, lat, hint), None
+    nearest = find_nearest_nodes(mesh, lon, lat)
+    return *find_containing_elements(mesh, lon, lat, nearest), nearest
+
+
 def side_step_3d(state: ParticleState, vel, mesh, dt: float, time_dir: float,
                  scheme: str, kwargs: dict) -> ParticleState:
     """One Euler / RK2 / RK4 step in 3-D with velocities on the cell sides.
@@ -470,7 +488,8 @@ def side_step_3d(state: ParticleState, vel, mesh, dt: float, time_dir: float,
     Parameters
     ----------
     state : ParticleState
-        Particles with ``z`` in metres (positive down).
+        Particles with ``z`` in metres (positive down).  With ``elem`` (the edge walk) every
+        search of a cell starts from the last one known, and the new state has the end cells.
     vel : VelocityField
         Side speeds and interface w of the current record.
     mesh : Mesh
@@ -526,8 +545,10 @@ def side_step_3d(state: ParticleState, vel, mesh, dt: float, time_dir: float,
     stages = I._make_stage_vels(vel, kwargs.get("vel_next"),
                                 kwargs.get("dt_to_next"), dt, a)
     ok = alive.copy()
-    nn0 = find_nearest_nodes(mesh, state.lon, state.lat)     # fresh: a carried nearest_node may be stale (-1)
-    e0, ok0 = find_containing_elements(mesh, state.lon, state.lat, nn0)   # start cell: s0 and stage 1
+    walk = state.elem is not None
+    # start cell: s0 and stage 1; from a fresh nearest node, a carried one may be stale (-1)
+    e0, ok0, nn = locate_cells(mesh, state.lon, state.lat, state.elem)
+    e, found = e0, ok0
     s0 = level_coord(mesh, e0, ok0, z=state.z)
     hook, w_hold = kwargs.get("stage_hook"), kwargs.get("w_hold")
     ks, first = [], None
@@ -536,14 +557,14 @@ def side_step_3d(state: ParticleState, vel, mesh, dt: float, time_dir: float,
             lon = wrap_lon(state.lon + a[n] * ks[-1][0])
             lat = clamp_lat(state.lat + a[n] * ks[-1][1])
             s = s0 + a[n] * ks[-1][2]
-            nn, e, found = find_nearest_nodes(mesh, lon, lat), None, None
-            if hook is not None:                 # the depth of the terms needs the stage's cell
-                e, found = find_containing_elements(mesh, lon, lat, nn)
+            if walk or hook is not None:         # the depth of the terms needs the stage's cell
+                e, found, nn = locate_cells(mesh, lon, lat, e if walk else None)
+            else:                                # the interpolation searches it
+                e, found, nn = None, True, find_nearest_nodes(mesh, lon, lat)
         else:
-            lon, lat, s, nn, e, found = state.lon, state.lat, s0, nn0, e0, ok0
-        U, V, W, ok_n = interp_side_velocity_3d(
-            lon, lat, s, ok, mesh, sv, nn, time_dir,
-            elems=None if e is None else np.where(found, e, -1))
+            lon, lat, s = state.lon, state.lat, s0
+        U, V, W, ok_n = interp_side_velocity_3d(lon, lat, s, ok & found, mesh, sv, nn, time_dir,
+                                                elems=e)
         if w_hold is not None:
             W = np.where(w_hold, 0.0, W)
         if hook is not None:
@@ -562,14 +583,13 @@ def side_step_3d(state: ParticleState, vel, mesh, dt: float, time_dir: float,
         held = kwargs["final_hook"](lon, lat, s, alive & ~ok)
         lon, lat, s = (np.where(held, o, n_) for o, n_ in
                        ((state.lon, lon), (state.lat, lat), (s0, s)))
-    nn = find_nearest_nodes(mesh, lon, lat)
-    e1, in_dom = find_containing_elements(mesh, lon, lat, nn)       # end cell: the domain check and s -> z
+    e1, in_dom, _ = locate_cells(mesh, lon, lat, e if walk else None)   # end cell: the domain check and s -> z
     interp_failed = alive & ~ok
     domain_failed = ok & ~in_dom
     failed = interp_failed | domain_failed
     lon, lat, s = (np.where(failed, o, n_) for o, n_ in
                    ((state.lon, lon), (state.lat, lat), (s0, s)))
-    nn = np.where(failed, nn0, nn)
+    nn = find_nearest_nodes(mesh, lon, lat)
     status = state.status.copy()
     status[failed] = ParticleStatus.OUTSIDE
     # an unchanged s in the start cell keeps z (a particle at rest, or on land,
@@ -589,11 +609,12 @@ def side_step_3d(state: ParticleState, vel, mesh, dt: float, time_dir: float,
         state.failure_reason, {FailureReason.INTERPOLATION_FAILED: interp_failed,
                                FailureReason.OUT_OF_BOUNDS: domain_failed})
     out = state.replace(lon=lon, lat=lat, z=z, status=status, nearest_node=nn,
-                        u=first[0], v=first[1], w=w_ms, failure_reason=reason)
+                        u=first[0], v=first[1], w=w_ms, failure_reason=reason,
+                        elem=np.where(failed, e0, e1) if walk else None)
     if diffusion is None:
         return out
-    kicked = apply_side_kicks(state.replace(nearest_node=nn0), out, mesh, vel, dt, time_dir,
-                              diffusion, e1, in_dom)
+    kicked = apply_side_kicks(state.replace(elem=e0) if walk else state, out, mesh, vel, dt,
+                              time_dir, diffusion, e1, in_dom)
     kh_scale = kwargs.get("kh_scale")
     return kicked if kh_scale is None else I._restore_locked_kick(out, kicked, kh_scale)
 
@@ -670,7 +691,7 @@ def apply_side_kicks(start: ParticleState, post_det: ParticleState, mesh, vel, d
     Parameters
     ----------
     start : ParticleState
-        The start of the step, with its nearest nodes.
+        The start of the step; with the edge walk ``elem`` holds its cells.
     post_det : ParticleState
         The end of the flow.
     mesh, vel, dt, time_dir
@@ -714,9 +735,10 @@ def _horizontal_side_kick(start, state, mesh, dt, diffusion, column, z_top):
                                       np.ascontiguousarray(state.lat, dtype=np.float64),
                                       dx, dy, column.wet)
     nn, idx = state.nearest_node.copy(), np.flatnonzero(column.wet)
-    nn[idx] = find_nearest_nodes(mesh, lon[idx], lat[idx])
     e, inside = np.zeros(nn.size, dtype=np.int32), np.zeros(nn.size, dtype=bool)
-    e[idx], inside[idx] = find_containing_elements(mesh, lon[idx], lat[idx], nn[idx])
+    e[idx], inside[idx], near = locate_cells(
+        mesh, lon[idx], lat[idx], None if state.elem is None else column.cell[idx])
+    nn[idx] = find_nearest_nodes(mesh, lon[idx], lat[idx]) if near is None else near
     end = side_column(mesh, e, inside, z_top)
     build_boundary_info(mesh)       # out of the mesh from beside a closed side: onto land
     lost = column.wet & ~inside & ~mesh._elem_touches_coast[column.cell]
@@ -727,9 +749,12 @@ def _horizontal_side_kick(start, state, mesh, dt, diffusion, column, z_top):
         return np.where(done, kicked, np.where(lost, getattr(start, name), old))
     status = state.status.copy()
     status[lost] = ParticleStatus.OUTSIDE
+    nn = np.where(done, nn, state.nearest_node)
+    nn[lost] = find_nearest_nodes(mesh, start.lon[lost], start.lat[lost])
     out = state.replace(
         lon=pick(lon, "lon"), lat=pick(lat, "lat"), z=pick(state.z, "z"), status=status,
-        nearest_node=pick(nn, "nearest_node"), failure_reason=_update_failure_reason(
+        nearest_node=nn, elem=None if state.elem is None else pick(e, "elem"),
+        failure_reason=_update_failure_reason(
             state.failure_reason, {FailureReason.OUT_OF_BOUNDS: lost}))
     return out, SideColumn(np.where(done, end.cell, column.cell), column.wet & ~lost,
                            np.where(done, end.bed, column.bed))
@@ -876,6 +901,7 @@ __all__ = [
     "interp_side_single",
     "interp_side_velocity",
     "interp_side_velocity_3d",
+    "locate_cells",
     "into_column",
     "level_coord",
     "module_bed",

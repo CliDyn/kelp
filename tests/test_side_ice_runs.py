@@ -306,10 +306,9 @@ ON_SIDES = "meshes with velocities on the cell sides"
 @pytest.mark.parametrize("more, words", [
     (dict(three_d=True), ["sea_ice", "a 3-D run takes", "sea_ice with mode: two_state"]),
     (dict(numerics=UNIFORM), ["pure-ice mode", ON_SIDES, "horizontal diffusion off"]),
-    (dict(numerics={"elem_search": "walk"}), ["elem_search"]),
     (dict(numerics={"temporal_reconstruction": "pchip"}), ["pchip"]),
     (dict(numerics={"integrator": "rk45"}), ["rk45"]),
-], ids=["3d", "diffusion", "walk", "pchip", "rk45"])
+], ids=["3d", "diffusion", "pchip", "rk45"])
 def test_pure_ice_refuses(tmp_path, capsys, model, more, words):
     three_d = more.get("three_d", False)
     path = _config(tmp_path, model, _files(tmp_path, model), _seeds(model, three_d), pure={}, **more)

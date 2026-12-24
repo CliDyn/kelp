@@ -48,9 +48,8 @@ class RunFacts:
     sample_vars : tuple of str
         ``mode.sample_vars``, the sampled fields the trajectory output
         writes; ``()`` by default.  Not part of :meth:`describe`.
-    uv_interp, elem_search : str
-        ``numerics.uv_interp`` (default ``"leastsq"``) and
-        ``numerics.elem_search`` (default ``"local"``).
+    uv_interp : str
+        ``numerics.uv_interp`` (default ``"leastsq"``).
     pchip : bool
         ``numerics.temporal_reconstruction`` is ``"pchip"``.
     sigma_layer : int or None
@@ -95,7 +94,6 @@ class RunFacts:
     max_age: bool = False
     sample_vars: Tuple[str, ...] = ()
     uv_interp: str = "leastsq"
-    elem_search: str = "local"
     pchip: bool = False
     sigma_layer: Optional[int] = None
     healpix_geometry: str = "dual"
@@ -157,7 +155,6 @@ def run_facts(config) -> RunFacts:
                     sample_vars=tuple(str(v) for v in
                                       (getattr(config.mode, "sample_vars", None) or ())),
                     uv_interp=str(getattr(numerics, "uv_interp", "leastsq")),
-                    elem_search=str(getattr(numerics, "elem_search", "local")),
                     pchip=getattr(numerics, "temporal_reconstruction", "linear") == "pchip",
                     sigma_layer=getattr(mode, "sigma_layer", None),
                     healpix_geometry=str(getattr(mesh, "healpix_geometry", "dual")),

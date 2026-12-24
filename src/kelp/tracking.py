@@ -4359,7 +4359,7 @@ def _run_single_realization(
                 records=ice_stream_records(
                     stream_step_records[_lplan.axis.name], _lplan.axis.seconds, _lsrc,
                     _lplan.ice.scale, stream_band(dt)),
-                all_masked=np.zeros(state.n_particles, dtype=np.uint8),
+                all_masked=np.zeros(state.n_particles, dtype=np.uint8), hint=state.elem,
                 time_dir=float(time_dir))
         elif field_lock is not None:
             # a lock of kind "field": its inputs of this step (the real step-start pair,
@@ -4374,7 +4374,7 @@ def _run_single_realization(
                 _lplan.ice.scale, stream_band(dt))
             lock_terms = LockTerms(
                 alpha=np.zeros(state.n_particles), kh_scale=None, records=_lrecs,
-                all_masked=np.zeros(state.n_particles, dtype=np.uint8),
+                all_masked=np.zeros(state.n_particles, dtype=np.uint8), hint=state.elem,
                 time_dir=float(time_dir),
                 field=field_lock.terms(
                     state, status_after_activation, reason_after_activation, mesh=mesh,

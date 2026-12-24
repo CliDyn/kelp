@@ -271,7 +271,8 @@ class VelocityTerms:
         if field_lock is None:
             return U, V, ok
         from kelp.numerics.ice_drift import _field_lock_select
-        locked = stage_field_lock(field_lock, k, lon, lat, z, mask, step_len, time_dir, sl=sl)
+        locked = stage_field_lock(field_lock, k, lon, lat, z, mask, step_len, time_dir, sl=sl,
+                                  hint=self.lock.hint)
         return _field_lock_select(*locked, _float(U), _float(V), np.ascontiguousarray(ok))
 
 
@@ -698,7 +699,7 @@ def stage_terms(terms: VelocityTerms, k: int, lon, lat, z, U, V, ok, mask, step_
 
 
 def stage_field_lock(terms, k: int, lon, lat, z, mask, step_len: float, time_dir: float, *,
-                     sl: Optional[slice] = None):
+                     sl: Optional[slice] = None, hint: Optional[np.ndarray] = None):
     """The lock of kind ``field`` at stage ``k``: the ice of the stage (with the thickness
     where the stream's records hold one) and the kernel's ``alpha``.
 
@@ -723,6 +724,8 @@ def stage_field_lock(terms, k: int, lon, lat, z, mask, step_len: float, time_dir
         The particle slots of the arrays (a block of the fused twins): the
         per-particle arrays of ``terms`` are read at ``sl`` and the particle
         ids start at ``pid_offset + sl.start``; None: the whole arrays.
+    hint : int array or None
+        ``LockTerms.hint``, read on a mesh with velocities on the cell sides.
 
     Returns
     -------
@@ -744,7 +747,7 @@ def stage_field_lock(terms, k: int, lon, lat, z, mask, step_len: float, time_dir
     if mesh.sides is not None:
         from kelp.numerics.side_ice import side_ice
         sel = np.asarray(mask, dtype=bool) & (in_statuses != 0)
-        ice = side_ice(mesh, rec, t_k, float(time_dir), lon, lat, sel)
+        ice = side_ice(mesh, rec, t_k, float(time_dir), lon, lat, sel, hint=hint)
         U_lk, V_lk, ok_lock = ice.u, ice.v, ice.found.astype(np.uint8)
         conc, conc_ok, uv_ok, thick, thick_ok = (
             _float(x) for x in (ice.conc, ice.conc_ok, ice.uv_ok, ice.thick, ice.thick_ok))

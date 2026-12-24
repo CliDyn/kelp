@@ -27,7 +27,7 @@ WHERE = "modules.post2d: kernel post2d_kernel"
 TWO_D = (f"{WHERE}: a post_step kernel in a 2-D run cannot read z_top or z_bot or write z; "
          "valid: mode.Fdrift3D: true, or a kernel without them")
 #: the facts of a run with a masked primary field that the facts checks accept
-_PURE_ICE = dict(uv_interp="barycentric", elem_search="local", pchip=False, sigma_layer=None,
+_PURE_ICE = dict(uv_interp="barycentric", pchip=False, sigma_layer=None,
                  healpix_geometry="dual", on_exhausted="stop", var_uv_set=True,
                  clock_declared=True, wet_mask_vars_set=False)
 
