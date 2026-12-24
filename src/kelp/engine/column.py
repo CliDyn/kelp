@@ -65,10 +65,8 @@ is not ``NOT_RELEASED``; it reads the baseline, the step-start pair and the
 resolved pair, and its property writes come back as arrays the loop puts into
 the state.
 
-The column step keeps nothing between steps except the record monitor of the
-``A_z`` field (which records it has checked), and the post-step hook and the
-update step keep nothing, so a resumed, sharded or threaded run gives the
-bytes of the uncut run.
+The column step, the post-step hook and the update step keep nothing between
+steps, so a resumed, sharded or threaded run gives the bytes of the uncut run.
 """
 from __future__ import annotations
 
@@ -79,7 +77,7 @@ import numpy as np
 
 from ..api import HOOK_INPUTS, Boundaries, Outcome
 from ..core.particles import ParticleState, ParticleStatus, StatusReason
-from ..numerics.az_substeps import AzRecordMonitor, az_columns
+from ..numerics.az_substeps import az_columns
 from .preflight import NO_CALENDAR_EPOCH_TEXT, NO_EPOCH_TEXT, ColumnPlan
 from .status import IGNORE_PROPOSALS, NO_CHANGE, StatusProposal
 
@@ -507,12 +505,10 @@ class ColumnStep:
         The run's preflight (``plan.column`` is not None).
     mesh : Mesh
     numerics : NumericsConfig
-        ``w_interp``, ``Dmin``, ``z0b_min``, ``integrator``, ``dt`` and the
-        ``diffusion`` block (``var_az``, ``az_guard_f``).
+        ``w_interp``, ``Dmin``, ``z0b_min``, ``integrator``, ``dt`` and
+        ``diffusion.seed``.
     folder : Path or None
         The folder of the generated drivers (None: ``generated_dir()``).
-    file_times : float array or None
-        The record times, named by the ``A_z`` record monitor.
     constants : float64 array
         The run constants of the layout (:func:`run_constants`).
     outcomes : ((int, int, bool), (int, int, bool))
@@ -520,8 +516,7 @@ class ColumnStep:
     epoch : (str, str) or None
         ``(units, calendar)`` of the forcing time axis
         (:func:`kelp.readers.time_axis_epoch`): the run clock is seconds since
-        that epoch.  Read when a term reads ``n_j2000``, and for the dates in
-        the texts of the ``A_z`` record monitor.
+        that epoch.  Read when a term reads ``n_j2000``.
 
     Raises
     ------
@@ -530,7 +525,7 @@ class ColumnStep:
         not one :func:`kelp.engine.solar_time.calendar_mapping` maps.
     """
 
-    def __init__(self, plan: ColumnPlan, mesh, numerics, folder: Optional[Path], *, file_times,
+    def __init__(self, plan: ColumnPlan, mesh, numerics, folder: Optional[Path], *,
                  constants, outcomes, epoch: Optional[Tuple[str, str]] = None) -> None:
         from kelp.backends.numba.hook_drivers import ColumnDriver
         _source, _fp, layout, kernels = plan.column
@@ -556,29 +551,15 @@ class ColumnStep:
         self._sigma = getattr(mesh, "vertical_coord", "zlevel") == "sigma"
         if self._sigma:
             self._z_levels = None
-            self._depth = np.ascontiguousarray(mesh.depth, dtype=np.float64)
             self._z_top = 0.0
         else:
-            # the interfaces and the floors of an A_z field: of the nodes, or of the cells
-            columns = az_columns(mesh)
-            self._z_levels = np.ascontiguousarray(columns.z_levels, dtype=np.float64)
-            self._depth = np.ascontiguousarray(columns.depth, dtype=np.float64)
+            self._z_levels = np.ascontiguousarray(az_columns(mesh)[0], dtype=np.float64)
             self._z_top = float(self._z_levels[0])
         self._dt = abs(float(numerics.dt))
         self._multistage = numerics.integrator in ("rk2", "rk4")
-        diffusion = numerics.diffusion
-        #: the A_z record monitor of a run with the kick and an A_z field (z-level meshes);
-        #: the preflight warned of the first record
-        self.az_monitor: Optional[AzRecordMonitor] = None
-        if plan.kick and getattr(diffusion, "var_az", None) and not self._sigma:
-            self.az_monitor = AzRecordMonitor(
-                self._z_levels, self._depth, dt=self._dt, dt_sub=plan.dt_sub,
-                f=getattr(diffusion, "az_guard_f", None), file_times=file_times, epoch=epoch,
-                warned=plan.curvature is not None and plan.curvature[2] > 0.0,
-                partial_bottom=columns.partial_bottom)
 
     def _kick(self, diff_args, vel):
-        """``(kick, az_field, az_const)`` as the 1.3.1 kick decides them."""
+        """``(kick, az_field, az_const)`` as the core kick decides them."""
         if diff_args is None or not diff_args.az_enabled:
             return False, None, 0.0
         az_field = getattr(vel, "az", None)
@@ -668,7 +649,7 @@ class ColumnStep:
             has_field=has_field,
             az_field=np.ascontiguousarray(az_field, dtype=np.float64) if has_field else None,
             az_const=az_const, z_levels=self._z_levels if has_field else None,
-            node_depth=self._depth if has_field else None, z_top=self._z_top,
+            z_top=self._z_top,
             top=self._top, bottom=self._bottom,
             consts=self._constants if self._constants.size else None,
             particle=_particle_arrays(self._layout.particle, state, {},
@@ -731,8 +712,8 @@ def _initial_status(resolved, mesh, kernels) -> dict:
             "writer": by_id.get(setter.module_id, "")}
 
 
-def make_steps(resolved, mesh, numerics, folder: Optional[Path], *, file_times,
-               seed_columns, epoch: Optional[Tuple[str, str]] = None
+def make_steps(resolved, mesh, numerics, folder: Optional[Path], *, seed_columns,
+               epoch: Optional[Tuple[str, str]] = None
                ) -> Tuple[Optional[InitStep], Optional[ColumnStep]]:
     """The :class:`InitStep` and :class:`ColumnStep` of a preflighted run (None for
     the one it does not have); ``epoch`` is ``(units, calendar)`` of the forcing time
@@ -751,7 +732,7 @@ def make_steps(resolved, mesh, numerics, folder: Optional[Path], *, file_times,
                         module_of=_module_names(resolved),
                         **_initial_status(resolved, mesh, kernels))
     if plan.column is not None:
-        column = ColumnStep(plan, mesh, numerics, folder, file_times=file_times,
+        column = ColumnStep(plan, mesh, numerics, folder,
                             constants=run_constants(resolved, plan.column[2]),
                             outcomes=run_outcomes(resolved), epoch=epoch)
     return init, column

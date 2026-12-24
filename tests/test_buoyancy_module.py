@@ -155,7 +155,7 @@ _REFUSALS = [
      "surface_outcome: 'to_settled'; valid: clamp_alive, to_surfaced"),
     ("unknown_key", _set("speed", value=1.0), "unknown key speed; valid: w_sink"),
     ("dt_vert", _set("dt_vert", value=60.0), "numerics.diffusion.az_dt_sub_max"),
-    ("guard_f", _set("guard", "f", value=0.01), "numerics.diffusion.az_guard_f"),
+    ("guard_f", _set("guard", "f", value=0.01), "guard: unknown key f; valid: layer_fraction"),
     ("per_group", _source("per_group"), "per_group: KELP has no release groups"),
     ("unknown_source", _source("gamma"), "w_sink.source: 'gamma'; valid: constant, "
      "seed_column, uniform, normal, lognormal"),

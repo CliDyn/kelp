@@ -83,7 +83,7 @@ class Rig:
                                vertical_coord="zlevel", rotation=None)
         numerics = SimpleNamespace(dt=600.0, integrator="rk2", w_interp="nearest", Dmin=1.0,
                                    z0b_min=1e-3, diffusion=SimpleNamespace(seed=1))
-        self.init, _column = make_steps(resolved, mesh, numerics, folder, file_times=None,
+        self.init, _column = make_steps(resolved, mesh, numerics, folder,
                                         seed_columns={})
         self.update = make_update_step(resolved, mesh, numerics, folder)
         state = ParticleState(

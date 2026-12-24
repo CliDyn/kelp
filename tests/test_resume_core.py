@@ -150,9 +150,8 @@ def test_compat_record_unchanged(tmp_path):
         d.pop("prefetch_background", None)     # a later operational key, skipped too
         d.pop("output_float32", None)          # a later output key, skipped too
         d.pop("ts_convention", None)           # a later key: never in the run section (statistics only)
-        if name == "numerics":                 # later keys: only with an active vertical column step
+        if name == "numerics":                 # a later key: only with the vertical kick
             d["diffusion"].pop("az_dt_sub_max", None)
-            d["diffusion"].pop("az_guard_f", None)
         for key in _COMPAT_DROP_IF_NONE.get(name, ()):
             if d.get(key) is None:
                 d.pop(key, None)

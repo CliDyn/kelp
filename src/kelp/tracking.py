@@ -28,7 +28,7 @@ import numpy as np
 
 from .core.config import (
     AppConfig, ModeConfig, NumericsConfig, DiffusionConfig, TimeConfig,
-    az_kick_runs, check_az_step_keys, diffusion_3d_refusal, refuse_unread_streams,
+    az_kick_runs, check_az_dt_sub_max, diffusion_3d_refusal, refuse_unread_streams,
     resolve_composition, resolve_n_steps, resolve_time_params,
 )
 from . import seedcheck
@@ -3512,24 +3512,15 @@ def _run_single_realization(
         if module_plan.init is not None or module_plan.column is not None:
             # the epoch of the forcing axis: the solar time argument of a column term
             init_step, column_step = make_steps(
-                modules, mesh, numerics, generated_folder, file_times=file_times,
+                modules, mesh, numerics, generated_folder,
                 seed_columns=module_seed_columns, epoch=time_axis_epoch(ds))
-    # The A_z kick of the step function (no active column step): its sub-steps under
-    # numerics.diffusion.az_dt_sub_max, and the check of its step against every record
-    # of an A_z field (the column step brings its own monitor)
+    # The sub-steps of the A_z kick of the step function (no active column step)
     az_n_sub = 1
-    az_monitor = None if column_step is None else column_step.az_monitor
     if (column_hand_over is None and getattr(mode, "Fdrift3D", False)
             and az_kick_runs(numerics.diffusion)):
-        from .numerics.az_substeps import AzRecordMonitor, az_columns, az_sub_steps
-        check_az_step_keys(numerics.diffusion)
-        az_n_sub = az_sub_steps(dt, numerics.diffusion.az_dt_sub_max)
-        if numerics.diffusion.var_az and mesh.vertical_coord != "sigma":
-            columns = az_columns(mesh)
-            az_monitor = AzRecordMonitor(
-                columns.z_levels, columns.depth, dt=dt, dt_sub=abs(float(dt)) / az_n_sub,
-                f=numerics.diffusion.az_guard_f, file_times=file_times,
-                epoch=time_axis_epoch(ds), partial_bottom=columns.partial_bottom)
+        from .numerics.az_substeps import az_sub_steps
+        check_az_dt_sub_max(numerics.diffusion)
+        az_n_sub = az_sub_steps(dt, numerics.diffusion.az_dt_sub_max, numerics.diffusion.var_az)
     # The post_step kernels of the modules: after the beaching hook, before the
     # resolver (None without a post_step kernel: the loop is unchanged)
     post_step = None
@@ -4445,11 +4436,6 @@ def _run_single_realization(
         # function, before the periodic fold; its outcomes are the
         # resolver's proposal.  None without a running column step.
         module_proposals = ()
-        if az_monitor is not None:
-            _az_text = az_monitor.visit(_az_records(
-                vel, bracket if use_tinterp else None, file_idx))
-            if _az_text is not None:
-                warnings.warn(_az_text, RuntimeWarning, stacklevel=2)
         if column_step is not None:
             state, _proposal = column_step.step(
                 state_pre, state, vel=vel, vel_next=vel_next, dt_to_next=dt_to_next,
@@ -4916,13 +4902,6 @@ def _run_single_realization(
     if terms_setup is not None:
         for _line in _stream_stop_lines(terms_setup["stops"], aux_streams, state.status):
             print(_line)
-    if az_monitor is not None:
-        _az_line = az_monitor.summary_line()
-        if _az_line is not None:
-            print(_az_line)
-        _az_text = az_monitor.end_warning()
-        if _az_text is not None:
-            warnings.warn(_az_text, RuntimeWarning, stacklevel=2)
     # the leg's line of each module with a leg_summary method, from the live
     # arrays of its properties (every particle, whatever the records keep)
     if modules is not None:
@@ -5754,38 +5733,18 @@ def _activate_and_init(state, global_step_i, init_step, t, dt, direction, real_i
 
 
 def _az_sub_steps_of(config, run_modules, dt) -> int:
-    """The sub-steps of the ``A_z`` kick in the step function of a configured run: 1 without
-    ``numerics.diffusion.az_dt_sub_max``, without the kick, in 2-D, and when the column step of
-    the run's modules takes the kick over."""
+    """The sub-steps of the ``A_z`` kick in the step function of a configured run
+    (:func:`kelp.numerics.az_substeps.az_sub_steps`): 0 without the kick, in 2-D, and when the
+    column step of the run's modules takes the kick over."""
     d = config.numerics.diffusion
-    if (d.az_dt_sub_max is None or not config.mode.Fdrift3D or not az_kick_runs(d)):
-        return 1
+    if not config.mode.Fdrift3D or not az_kick_runs(d):
+        return 0
     if run_modules is not None:
         from .engine.registry import column_active
         if column_active(run_modules):
-            return 1
+            return 0
     from .numerics.az_substeps import az_sub_steps
-    return az_sub_steps(dt, d.az_dt_sub_max)
-
-
-def _az_records(vel, bracket, file_idx):
-    """The ``(record index, payload)`` pairs of the records a step reads, for
-    the ``A_z`` record monitor: time-interpolated (``bracket`` given), a
-    blend gives both of its records, a payload on one record that record
-    (the upper one when the step starts on it, ``|alpha - 1| < 1e-12``, as
-    ``_build_vel_payload`` decides); discrete mode the step's record."""
-    if bracket is None:
-        return ((int(file_idx), vel),)
-    idx_a, idx_b, ta, tb, t = bracket
-    if isinstance(vel, LazyLerpField):
-        return ((int(idx_a), vel.vel_a), (int(idx_b), vel.vel_b))
-    if idx_a == idx_b:
-        return ((int(idx_a), vel),)
-    interval = tb - ta
-    alpha = (t - ta) / interval if interval > 0 else 0.0
-    if abs(alpha) >= 1e-12 and abs(alpha - 1.0) < 1e-12:
-        return ((int(idx_b), vel),)
-    return ((int(idx_a), vel),)
+    return az_sub_steps(dt, d.az_dt_sub_max, d.var_az)
 
 
 def _drawing_modules(modules, *, column_runs: bool = False) -> list:
@@ -6982,8 +6941,9 @@ def _run_tracking(config, verbose, output_path, checkpoint_freq, temporal_interp
                       else f"const {d.az_const} m^2/s")
             line += f", Az={az_src}"
             az_n = _az_sub_steps_of(config, run_modules, dt)
-            if az_n > 1:
-                line += f" in {az_n} sub-steps of {abs(float(dt)) / az_n:g} s"
+            if az_n > 1 or (az_n and d.var_az):
+                from .numerics.az_substeps import sub_steps_text
+                line += f" in {sub_steps_text(dt, az_n)}"
         print(line)
 
     # -- Physics modules: the preflight (pure: no file), before any output;
@@ -7358,8 +7318,8 @@ def _run_tracking(config, verbose, output_path, checkpoint_freq, temporal_interp
                     meta["diffusion_az_const"] = d.az_const
                     if getattr(d, "var_az", None):
                         meta["diffusion_var_az"] = d.var_az
-                    # only with az_dt_sub_max in a run without the column step
-                    # (which writes column_n_sub)
+                    # only sub-steps of a run without the column step (which
+                    # writes column_n_sub)
                     if _az_sub_steps_of(config, run_modules, dt) > 1:
                         meta["diffusion_az_n_sub"] = _az_sub_steps_of(config, run_modules, dt)
             # Beaching metadata ONLY when enabled (dormant files carry no

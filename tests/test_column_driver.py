@@ -1,7 +1,7 @@
 """The generated driver of the vertical column step (``kelp.backends.numba.hook_drivers``).
 
-One sub-step of a particle in the column: the ``A_z`` kick with its Ito drift
-(Visser 1997), folded back into the column by specular reflection; the
+One sub-step of a particle in the column: the ``A_z`` kick, folded back into
+the column by specular reflection (in a field ``az_field_kick``); the
 vertical velocity terms at the folded depth; the advection, never reflected
 (Nordam et al. 2019); a strict crossing of the sea surface or the bed puts the
 particle on that boundary and, for an absorbing outcome, gives it a status and
@@ -11,7 +11,7 @@ The rule rows pin one sub-step on the plain-Python reference
 (``tests/_column_reference.py``) with an injected normal; the compiled driver
 equals that reference bit for bit over many particles, outcomes, sub-step
 counts and both time directions; a step without terms and with one sub-step
-is the 1.3.1 ``A_z`` kick (``_loop_az_kick_zlevel`` / ``_loop_az_kick_sigma``)
+is the core's ``A_z`` kick (``_loop_az_kick_zlevel`` / ``_loop_az_kick_sigma``)
 byte for byte, compiled and in plain Python, on 1 and several threads.
 
 Each test names in its docstring the mutant that turns it red.
@@ -103,39 +103,37 @@ def _consts(driver, values):
 C, S, RET = "clamp_alive", "to_surfaced", "to_retired"
 SET = "to_settled"
 
-#: (row, z, w, A_z, dA_z/dz, xi, z_top, z_bot, top, bed, z_out, status, reason); dt_sub = 60 s;
+#: (row, z, w, A_z, xi, z_top, z_bot, top, bed, z_out, status, reason); dt_sub = 60 s;
 #: status 1 = ALIVE (no change), 6 SURFACED, 7 SETTLED, 8 RETIRED; reason 3 surface, 4 bed
 RULE_ROWS = [
-    ("interior", 5.0, 1e-3, 1e-3, 0.0, 0.5, 0.0, 10.0, C, C, 5.233205080757, 1, 0),
-    ("kick folded at the bed", 9.9, 1e-3, 1e-3, 0.0, 1.0, 0.0, 10.0, C, SET, 9.813589838486, 1, 0),
-    ("settling crosses the bed, clamp", 9.97, 1e-3, 1e-3, 0.0, 0.0, 0.0, 10.0, C, C, 10.0, 1, 0),
-    ("settling crosses the bed, settled", 9.97, 1e-3, 1e-3, 0.0, 0.0, 0.0, 10.0, C, SET, 10.0, 7, 4),
-    ("settling crosses the bed, retired", 9.97, 1e-3, 1e-3, 0.0, 0.0, 0.0, 10.0, C, RET, 10.0, 8, 4),
-    ("rise crosses the surface, clamp", 0.03, -1e-3, 1e-3, 0.0, 0.0, 0.0, 10.0, C, C, 0.0, 1, 0),
-    ("rise crosses the surface, surfaced", 0.03, -1e-3, 1e-3, 0.0, 0.0, 0.0, 10.0, S, C, 0.0, 6, 3),
-    ("rise crosses the surface, retired", 0.03, -1e-3, 1e-3, 0.0, 0.0, 0.0, 10.0, RET, C, 0.0, 8, 3),
-    ("kick folded at the surface", 0.1, 1e-3, 1e-3, 0.0, -1.0, 0.0, 10.0, S, SET, 0.306410161514, 1, 0),
-    ("w = 0 on the bed", 10.0, 0.0, 1e-3, 0.0, 0.0, 0.0, 10.0, S, SET, 10.0, 1, 0),
-    ("w = 0 on the surface", 0.0, 0.0, 1e-3, 0.0, 0.0, 0.0, 10.0, S, SET, 0.0, 1, 0),
-    ("rise", 5.0, -1e-3, 1e-3, 0.0, 0.0, 0.0, 10.0, C, C, 4.94, 1, 0),
-    ("rise with drift", 5.0, -1e-3, 1e-3, 1e-4, 0.0, 0.0, 10.0, C, C, 4.946, 1, 0),
-    ("negative A_z drops the kick", 5.0, 1e-3, -1e-3, 1e-4, 1.0, 0.0, 10.0, C, C, 5.06, 1, 0),
-    ("bed above the surface, w = 0", 0.2, 0.0, 1e-3, 0.0, 0.0, 0.5, 0.2, S, SET, 0.5, 1, 0),
-    ("bed above the surface, w > 0", 0.2, 1e-3, 1e-3, 0.0, 0.0, 0.5, 0.2, S, SET, 0.5, 7, 4),
+    ("interior", 5.0, 1e-3, 1e-3, 0.5, 0.0, 10.0, C, C, 5.233205080757, 1, 0),
+    ("kick folded at the bed", 9.9, 1e-3, 1e-3, 1.0, 0.0, 10.0, C, SET, 9.813589838486, 1, 0),
+    ("settling crosses the bed, clamp", 9.97, 1e-3, 1e-3, 0.0, 0.0, 10.0, C, C, 10.0, 1, 0),
+    ("settling crosses the bed, settled", 9.97, 1e-3, 1e-3, 0.0, 0.0, 10.0, C, SET, 10.0, 7, 4),
+    ("settling crosses the bed, retired", 9.97, 1e-3, 1e-3, 0.0, 0.0, 10.0, C, RET, 10.0, 8, 4),
+    ("rise crosses the surface, clamp", 0.03, -1e-3, 1e-3, 0.0, 0.0, 10.0, C, C, 0.0, 1, 0),
+    ("rise crosses the surface, surfaced", 0.03, -1e-3, 1e-3, 0.0, 0.0, 10.0, S, C, 0.0, 6, 3),
+    ("rise crosses the surface, retired", 0.03, -1e-3, 1e-3, 0.0, 0.0, 10.0, RET, C, 0.0, 8, 3),
+    ("kick folded at the surface", 0.1, 1e-3, 1e-3, -1.0, 0.0, 10.0, S, SET, 0.306410161514, 1, 0),
+    ("w = 0 on the bed", 10.0, 0.0, 1e-3, 0.0, 0.0, 10.0, S, SET, 10.0, 1, 0),
+    ("w = 0 on the surface", 0.0, 0.0, 1e-3, 0.0, 0.0, 10.0, S, SET, 0.0, 1, 0),
+    ("rise", 5.0, -1e-3, 1e-3, 0.0, 0.0, 10.0, C, C, 4.94, 1, 0),
+    ("bed above the surface, w = 0", 0.2, 0.0, 1e-3, 0.0, 0.5, 0.2, S, SET, 0.5, 1, 0),
+    ("bed above the surface, w > 0", 0.2, 1e-3, 1e-3, 0.0, 0.5, 0.2, S, SET, 0.5, 7, 4),
 ]
 
 
 @pytest.mark.parametrize("row", RULE_ROWS, ids=[r[0] for r in RULE_ROWS])
 def test_one_substep_reference(row):
-    """One sub-step of the reference with an injected normal: the kick with its drift, the
+    """One sub-step of the reference with an injected normal: the kick, the
     fold of the kick alone, the never-reflected advection, the strict crossings and the
-    outcomes; a negative ``A_z`` drops drift and noise; a bed above the surface is raised.
+    outcomes; a bed above the surface is raised.
 
     Mutant of the reference: the advection inside the fold (``reflect(z + dz + w·dt_sub)``)
     -> the rows "kick folded at the bed", "settling crosses the bed" and "kick folded at the
     surface" red (settling folded with the kick keeps the particle in the water)."""
-    (_, z, w, az, gz, xi, z_top, z_bot, top, bed, z_exp, st_exp, rs_exp) = row
-    z_out, status, reason, _ = R.substep(z, w, az, gz, xi, 60.0, z_top, z_bot, R.TOP[top],
+    (_, z, w, az, xi, z_top, z_bot, top, bed, z_exp, st_exp, rs_exp) = row
+    z_out, status, reason, _ = R.substep(z, w, az, xi, 60.0, z_top, z_bot, R.TOP[top],
                                          R.BED[bed])
     assert abs(z_out - z_exp) <= 1e-12
     assert (status or 1, reason) == (st_exp, rs_exp)
@@ -184,7 +182,7 @@ def _call(driver, case, *, top, bed, n_sub, time_dir, field, kick=True, z_top, d
                   pid_offset=pid_offset, seed=seed, real_id=real_id, g=g, t_n=t_n,
                   time_dir=time_dir, dt=dt, dt_sub=dt / n_sub, n_sub=n_sub, kick=kick,
                   zlevel=True, has_field=field, az_field=case["az_field"], az_const=az_const,
-                  z_levels=case["z_levels"], node_depth=case["node_depth"], z_top=z_top,
+                  z_levels=case["z_levels"], z_top=z_top,
                   top=R.TOP[top], bottom=R.BED[bed], consts=consts, particle=particle)
 
 
@@ -205,7 +203,7 @@ def _reference(case, *, top, bed, n_sub, time_dir, field, z_top, coeffs, kick=Tr
                          pid_offset=pid_offset, seed=seed, real_id=real_id, g=g, n_sub=n_sub,
                          dt_sub=dt_sub, kick=kick, zlevel=True, has_field=field,
                          az_field=case["az_field"], az_const=az_const,
-                         z_levels=case["z_levels"], node_depth=case["node_depth"], z_top=z_top,
+                         z_levels=case["z_levels"], z_top=z_top,
                          top=R.TOP[top], bed=R.BED[bed], w_of=R.term_sum([echo, sink]))
 
 
@@ -263,7 +261,7 @@ def test_column_driver_strict_crossings(sinker, w_col):
     z = np.array([0.0, 10.0, 4.0, 0.0])
     case = dict(alive=np.ones(4, bool), z=z, z_bot=np.array([10.0, 10.0, 10.0, 0.0]),
                 nn=np.zeros(4, np.int32), release_g=np.zeros(4, np.uint64),
-                z_levels=LEVELS, node_depth=np.array([10.0]), az_field=None,
+                z_levels=LEVELS, az_field=None,
                 w_col=np.full(4, w_col))
     z_out, status, reason = _call(sinker, case, top=S, bed=SET, n_sub=2, time_dir=1.0,
                                   field=False, kick=False, z_top=0.0)
@@ -301,7 +299,7 @@ def test_substeps_g7(sinker):
         out = R.column_step(alive=[True], z=[z0], z_bot=[10.0], nn=[0], pid_offset=0, seed=0,
                             real_id=0, g=0, n_sub=3, dt_sub=60.0, kick=True, zlevel=True,
                             has_field=False, az_field=None, az_const=1e-3, z_levels=LEVELS,
-                            node_depth=None, z_top=0.0, top=R.TOP[C], bed=R.BED[bed],
+                            z_top=0.0, top=R.TOP[C], bed=R.BED[bed],
                             w_of=lambda i, k, zr, zb: 1e-3, xi_of=lambda i, k: xis[k])
         return float(out[0][0]), int(out[1][0] or 1), int(out[2][0])
 
@@ -313,7 +311,7 @@ def test_substeps_g7(sinker):
 
     case = dict(alive=np.ones(1, bool), z=np.array([5.0]), z_bot=np.array([10.0]),
                 nn=np.zeros(1, np.int32), release_g=np.zeros(1, np.uint64), z_levels=LEVELS,
-                node_depth=np.array([10.0]), az_field=None, w_col=np.array([1e-3]))
+                az_field=None, w_col=np.array([1e-3]))
     z_out, status, _ = _call(sinker, case, top=C, bed=SET, n_sub=3, time_dir=1.0, field=False,
                              z_top=0.0, pid_offset=0, seed=12345, real_id=0, g=0)
     want = 5.0
@@ -358,7 +356,7 @@ def _kick_zlevel(kick_only, case, *, field, time_dir, az_const, python=False):
     args = dict(pid_offset=1000, seed=99, real_id=2, g=17, t_n=0.0, time_dir=time_dir,
                 dt=600.0, dt_sub=600.0, n_sub=1, kick=True, zlevel=True, has_field=field,
                 az_field=case["az_field"] if field else None, az_const=az_const,
-                z_levels=case["z_levels"], node_depth=case["node_depth"], z_top=z_top,
+                z_levels=case["z_levels"], z_top=z_top,
                 top=R.TOP[C], bottom=R.BED[C], consts=None, particle={})
     z_bot = np.maximum(case["node_depth"][case["nn"]], z_top)
     if not python:
@@ -369,7 +367,7 @@ def _kick_zlevel(kick_only, case, *, field, time_dir, az_const, python=False):
         return kick_only(case["alive"], case["z"], z_bot, case["nn"], case["release_g"], **args)
 
 
-def _old_zlevel(case, *, field, time_dir, az_const, python=False):
+def _core_zlevel(case, *, field, time_dir, az_const, python=False):
     loop = dif._loop_az_kick_zlevel
     if python:
         loop = getattr(loop, "py_func", loop)
@@ -384,7 +382,7 @@ def _old_zlevel(case, *, field, time_dir, az_const, python=False):
 @pytest.mark.parametrize("z_top", [0.0, -0.0, 1.3], ids=["top0", "top-0", "top1.3"])
 @pytest.mark.parametrize("field", [False, True], ids=["az_const", "az_field"])
 @pytest.mark.parametrize("time_dir", [1.0, -1.0], ids=["forward", "backward"])
-def test_kick_only_equals_the_1_3_1_kick_zlevel(kick_only, z_top, field, time_dir):
+def test_kick_only_equals_the_core_kick_zlevel(kick_only, z_top, field, time_dir):
     """z-level, ``A_z`` constant and field: no term, one sub-step, the kick on: the driver's
     depths are the bytes of ``_loop_az_kick_zlevel`` (10 000 particles, ``pid_offset = 1000``,
     some not alive, some beds above the surface), compiled and in plain Python, on 1 thread
@@ -394,20 +392,20 @@ def test_kick_only_equals_the_1_3_1_kick_zlevel(kick_only, z_top, field, time_di
     turns the ``-0.0`` that a raised bed under a surface at ``-0.0`` folds to into ``+0.0``);
     a signed ``dt_sub`` in the kick (NaN in the backward rows) -> red."""
     case = _kick_case(10000, 3, z_top)
-    old = _old_zlevel(case, field=field, time_dir=time_dir, az_const=2.5e-3)
+    old = _core_zlevel(case, field=field, time_dir=time_dir, az_const=2.5e-3)
     for threads in sorted({1, THREADS}):
         z_out, status, reason = _with_threads(threads, lambda: _kick_zlevel(
             kick_only, case, field=field, time_dir=time_dir, az_const=2.5e-3))
         assert z_out.tobytes() == old.tobytes()
         assert not status.any() and not reason.any()
-    old_py = _old_zlevel(case, field=field, time_dir=time_dir, az_const=2.5e-3, python=True)
+    old_py = _core_zlevel(case, field=field, time_dir=time_dir, az_const=2.5e-3, python=True)
     z_py, _, _ = _kick_zlevel(kick_only, case, field=field, time_dir=time_dir, az_const=2.5e-3,
                               python=True)
     assert z_py.tobytes() == old_py.tobytes() == old.tobytes()
 
 
 @pytest.mark.parametrize("time_dir", [1.0, -1.0], ids=["forward", "backward"])
-def test_kick_only_equals_the_1_3_1_kick_sigma(kick_only, time_dir):
+def test_kick_only_equals_the_core_kick_sigma(kick_only, time_dir):
     """Sigma, ``A_z`` constant: the bed ``max(max(H, Dmin) - z0b_min, 0)`` of the step's end
     column, the surface at 0: the driver's depths are the bytes of ``_loop_az_kick_sigma``,
     compiled and in plain Python, on 1 thread and on several.
@@ -440,7 +438,7 @@ def test_kick_only_equals_the_1_3_1_kick_sigma(kick_only, time_dir):
             return kick_only(alive, z, z_bot, nn, release_g, pid_offset=1000, seed=99, real_id=2,
                              g=17, t_n=0.0, time_dir=time_dir, dt=600.0, dt_sub=600.0, n_sub=1,
                              kick=True, zlevel=False, has_field=False, az_field=None,
-                             az_const=2.5e-3, z_levels=None, node_depth=None, z_top=0.0,
+                             az_const=2.5e-3, z_levels=None, z_top=0.0,
                              top=R.TOP[C], bottom=R.BED[C], consts=None, particle={})
 
     want = old()
@@ -470,7 +468,7 @@ def test_kick_off_without_terms_is_the_identity(kick_only):
         case["alive"], case["z"], z_bot, case["nn"], case["release_g"], pid_offset=0, seed=1,
         real_id=0, g=0, t_n=0.0, time_dir=-1.0, dt=600.0, dt_sub=200.0, n_sub=3, kick=False,
         zlevel=True, has_field=False, az_field=None, az_const=1e-3, z_levels=LEVELS,
-        node_depth=case["node_depth"], z_top=0.0, top=R.TOP[S], bottom=R.BED[SET], consts=None,
+        z_top=0.0, top=R.TOP[S], bottom=R.BED[SET], consts=None,
         particle={})
     assert z_out.tobytes() == case["z"].tobytes()
     assert not status.any() and not reason.any()
@@ -535,7 +533,7 @@ def test_layout_and_argument_refusals(sinker):
     with pytest.raises(ValueError, match="exactly one output"):
         render_column_driver((two,), HookLayout(particle=("w_col",), constants=()))
     case = dict(alive=np.ones(2, bool), z=np.zeros(2), z_bot=np.ones(2), nn=np.zeros(2, np.int32),
-                release_g=np.zeros(2, np.uint64), z_levels=LEVELS, node_depth=np.ones(1),
+                release_g=np.zeros(2, np.uint64), z_levels=LEVELS,
                 az_field=None, w_col=np.zeros(2))
     for key, value, message in (("dt", 0.0, "dt must be a finite number > 0"),
                                 ("time_dir", 0.5, "time_dir must be 1.0 or -1.0")):
@@ -547,13 +545,13 @@ def test_layout_and_argument_refusals(sinker):
         sinker(case["alive"], case["z"], case["z_bot"], case["nn"], case["release_g"],
                pid_offset=0, seed=0, real_id=0, g=0, t_n=0.0, time_dir=1.0, dt=60.0, dt_sub=0.0,
                n_sub=1, kick=True, zlevel=True, has_field=False, az_field=None, az_const=0.0,
-               z_levels=None, node_depth=None, z_top=0.0, top=R.TOP[C], bottom=R.BED[C],
+               z_levels=None, z_top=0.0, top=R.TOP[C], bottom=R.BED[C],
                consts=None, particle={"w_col": case["w_col"]})
     with pytest.raises(ValueError, match="needs a z-level mesh"):
         sinker(case["alive"], case["z"], case["z_bot"], case["nn"], case["release_g"],
                pid_offset=0, seed=0, real_id=0, g=0, t_n=0.0, time_dir=1.0, dt=60.0, dt_sub=60.0,
                n_sub=1, kick=True, zlevel=False, has_field=True, az_field=np.zeros((7, 1)),
-               az_const=0.0, z_levels=LEVELS, node_depth=np.ones(1), z_top=0.0, top=R.TOP[C],
+               az_const=0.0, z_levels=LEVELS, z_top=0.0, top=R.TOP[C],
                bottom=R.BED[C], consts=None, particle={"w_col": case["w_col"]})
 
 
@@ -570,7 +568,7 @@ def test_constants_of_two_modules_with_one_name(tmp_path):
     values = {constant_key(71, "w"): 1.0e-3, constant_key(72, "w"): 2.0e-3}
     z = np.array([5.0, 20.0, 33.0])
     case = dict(alive=np.ones(3, bool), z=z, z_bot=np.full(3, 80.0), nn=np.zeros(3, np.int32),
-                release_g=np.zeros(3, np.uint64), z_levels=LEVELS, node_depth=np.array([80.0]),
+                release_g=np.zeros(3, np.uint64), z_levels=LEVELS,
                 az_field=None)
     z_out, status, _ = _call(driver, case, top=C, bed=C, n_sub=1, time_dir=1.0, field=False,
                              kick=False, z_top=0.0, dt=60.0, consts=_consts(driver, values))

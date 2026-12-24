@@ -577,9 +577,6 @@ def _parse_guard(raw) -> float:
     if raw is None:
         return DEFAULT_LAYER_FRACTION
     raw = _mapping("guard", raw, "a mapping with layer_fraction")
-    if "f" in raw:
-        raise ValueError("guard.f: the diffusion guard belongs to the vertical diffusion kick; "
-                         "valid: the core key numerics.diffusion.az_guard_f")
     _unknown("guard: ", raw, ("layer_fraction",))
     if "layer_fraction" not in raw:
         return DEFAULT_LAYER_FRACTION
