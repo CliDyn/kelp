@@ -26,23 +26,25 @@ MODELS = ("nemo", *mit.FORMS)
 # ---------------------------------------------------------------------------
 
 class Case:
-    """A run of one model: its configuration, and its scalars as datasets to be written."""
+    """A run of one model: its configuration, and its scalars as datasets to be written.
+    ``bottom`` (NEMO): the thickness of the lowest cells (m), by default that of the layer."""
 
-    def __init__(self, folder, model):
+    def __init__(self, folder, model, bottom=DZ):
         folder.mkdir(parents=True, exist_ok=True)
         self.folder, self.model, self.nemo = folder, model, model == "nemo"
         if self.nemo:
-            self._nemo()
+            self._nemo(np.broadcast_to(bottom, (NY, NX)))
         else:
             self._mitgcm()
 
-    def _nemo(self):
+    def _nemo(self, bottom):
         rng = np.random.default_rng(5)
         nl = rng.integers(3, K + 1, (NY, NX))
         nl[0], nl[-1], nl[:, 0], nl[:, -1] = 0, 0, 0, 0
         deep = np.arange(K)[:, None, None]
         u = np.where(deep < np.minimum(nl, np.roll(nl, -1, axis=1)), 0.3, 0.0)
-        _write_case(self.folder, nl, np.full((NY, NX), DZ), u, 0.0 * u, n_time=NT)
+        _write_case(self.folder, nl, bottom, u, 0.0 * u, n_time=NT)
+        self.floor = np.where(nl > 0, ZW[nl - 1] + bottom, 0.0)
         with xr.open_dataset(self.folder / "E_grid_T.nc") as ds:
             self.main = ds.load()
         self.time, self.scalars, layer = "time_counter", ("thetao", "so"), rng.uniform
@@ -60,6 +62,7 @@ class Case:
 
     def _mitgcm(self):
         b = mit.box(4.4, 0.1, 12, -0.5, 0.5, 10, islands=((3, 4),))
+        self.box = b
         grid, self.full = mit.make(self.model, _uneven_flow, b, amp=(1.0, -0.4, 1.3, 0.8),
                                    dt_file=3600)
         names = mit.NAMES[self.model]

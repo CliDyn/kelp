@@ -164,7 +164,8 @@ def test_the_blend_of_two_records(tmp_path):
 
 # -- what is refused ----------------------------------------------------------------------------
 
-@pytest.mark.parametrize("case,rows,dim,depths,text", [
+#: a field that is not on the W points: levels, dimension and depths in the file, the text
+LAYOUTS = [
     ("centres", K, "deptht", MID, "lies on the layer centres (deptht); "),
     ("centres without depths", K, "deptht", None, "lies on the layer centres (deptht); "),
     ("the name alone", K, "depthw", MID, "lies on the layer centres (depthw); "),
@@ -173,7 +174,10 @@ def test_the_blend_of_two_records(tmp_path):
      "lies at other depths than the interfaces of the mesh (depthw); "),
     ("a surface field", 0, None, None, "has no levels; "),
     ("too few", K - 1, "depthw", ZW[:K - 1], f"has {K - 1} levels (depthw), the mesh has {K} layers; "),
-])
+]
+
+
+@pytest.mark.parametrize("case,rows,dim,depths,text", LAYOUTS)
 def test_what_is_not_on_the_w_axis_is_refused(tmp_path, monkeypatch, case, rows, dim, depths, text):
     """Before any value is read."""
     a = _values(rows) if rows else _values(1)[:, 0]
