@@ -145,7 +145,7 @@ configuration:
   - src/kelp/core/config.py:AuxStreamConfig
   - src/kelp/core/config.py:parse_aux_streams
   doc: docs/configuration.md
-  verified_at: 1b39521
+  verified_at: 8b43213
 coordinate_frame:
   code:
   - src/kelp/core/rotation.py:euler_matrix
@@ -301,7 +301,7 @@ dev_engine:
   - src/kelp/modules/regulated_sinking.py:RegulatedSinking
   - src/kelp/modules/iceberg.py:Iceberg
   doc: docs/dev/engine.md
-  verified_at: 1b39521
+  verified_at: 8b43213
 dev_integrators:
   code:
   - src/kelp/numerics/integrators.py:get_integrator
@@ -585,31 +585,59 @@ healpix:
 iceberg:
   code:
   - src/kelp/modules/iceberg.py:Iceberg
+  doc: docs/iceberg.md
+  verified_at: 8b43213
+iceberg_inputs:
+  code:
+  - src/kelp/modules/iceberg.py:Iceberg
   - src/kelp/modules/iceberg.py:iceberg_init_status
   - src/kelp/modules/iceberg.py:iceberg_init_longer
   - src/kelp/modules/iceberg.py:iceberg_init_shorter
   - src/kelp/modules/iceberg.py:iceberg_init_value
   - src/kelp/modules/iceberg.py:iceberg_init_draft
   - src/kelp/modules/iceberg.py:iceberg_init_volume
+  - src/kelp/engine/coast.py:shelf_elements
+  - src/kelp/engine/coast.py:slide_along_edge
+  - src/kelp/engine/coast.py:hold_at_coast
+  doc: docs/iceberg_inputs.md
+  verified_at: 8b43213
+iceberg_meltwater:
+  code:
+  - utils/iceberg_seeds.py:Store
+  - utils/iceberg_seeds.py:portions
+  - utils/iceberg_seeds.py:fragments
+  - utils/iceberg_seeds.py:meltwater
+  doc: docs/iceberg_meltwater.md
+  verified_at: dd7223d
+iceberg_output:
+  code:
+  - src/kelp/modules/iceberg.py:Iceberg
   - src/kelp/modules/iceberg.py:iceberg_init_quanta
   - src/kelp/modules/iceberg.py:iceberg_init_mass
+  - src/kelp/modules/iceberg.py:iceberg_book
+  doc: docs/iceberg_output.md
+  verified_at: 8b43213
+iceberg_physics:
+  code:
   - src/kelp/modules/iceberg.py:iceberg_drift
   - src/kelp/modules/iceberg.py:iceberg_lock
   - src/kelp/modules/iceberg.py:iceberg_lock_strong
   - src/kelp/modules/iceberg.py:iceberg_step
   - src/kelp/modules/iceberg.py:iceberg_step_2d
   - src/kelp/modules/iceberg.py:iceberg_book
-  - src/kelp/engine/coast.py:shelf_elements
-  - src/kelp/engine/coast.py:slide_along_edge
-  - src/kelp/engine/coast.py:hold_at_coast
+  - src/kelp/modules/iceberg.py:iceberg_book_england
+  - src/kelp/modules/iceberg.py:iceberg_book_huth
+  - src/kelp/modules/iceberg.py:fragment_factor
+  - src/kelp/modules/iceberg.py:fragment_length
+  - src/kelp/modules/iceberg.py:foot_factor
   - src/kelp/numerics/column_mean.py:ColumnTable
   - src/kelp/numerics/column_mean.py:column_table
   - src/kelp/numerics/column_mean.py:column_uv
   - src/kelp/numerics/column_mean.py:column_top_uv
   - src/kelp/numerics/column_mean.py:column_scalar_mean
   - src/kelp/engine/velocity_terms.py:sample_columns
-  doc: docs/iceberg.md
-  verified_at: 1b39521
+  doc: docs/iceberg_physics.md
+  verified_at: 8b43213
 interpolation:
   code:
   - src/kelp/numerics/interpolate.py:_interp_leastsq_core
@@ -753,9 +781,11 @@ modules:
   - src/kelp/modules/iceberg.py:iceberg_step
   - src/kelp/modules/iceberg.py:iceberg_step_2d
   - src/kelp/modules/iceberg.py:iceberg_book
+  - src/kelp/modules/iceberg.py:iceberg_book_england
+  - src/kelp/modules/iceberg.py:iceberg_book_huth
   - tests/test_buoyancy_reentrain.py
   doc: docs/configuration.md
-  verified_at: 1b39521
+  verified_at: 8b43213
 nemo:
   code:
   - src/kelp/readers/nemo/reader.py:NemoReader

@@ -786,8 +786,10 @@ names the boundaries; the depth lives there.
   (`modules.regulated_sinking`): relaxation and logistic sinking-index laws
   driven by 3-D dissolved inorganic nitrogen.
 - **`iceberg.md`** — icebergs (`modules.iceberg`): drift with the current over the
-  draft, the wind and the sea ice, melt, capsize, grounding, coasts and ice
-  shelves, sizes in the seed file, and maps of the meltwater.
+  draft, the wind and the sea ice, melt, capsize, grounding, breakup: keys, choice of
+  the melt, refusals, and the index of `iceberg_inputs.md` (fields, seed file, coasts),
+  `iceberg_physics.md` (equations), `iceberg_output.md` (output, statistics) and
+  `iceberg_meltwater.md` (runs of the fragments and the meltwater).
 - **`interpolation.md`** *(exists)* — formula-level reference for every
   interpolation method, keyed by config option.
 - **`configuration.md`** *(exists)* — the full YAML configuration reference:

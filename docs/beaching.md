@@ -84,7 +84,7 @@ fires. Three of the criteria (`depth`, `coastal_element`, and `stochastic`) are
 evaluated inside `evaluate_beaching`; the fourth (`on_failure`) is applied first
 by `_apply_beaching_hook` (§5). `on_failure` leaves icebergs alone too, so
 `numerics.beaching` has no effect on them: an iceberg that runs into a coast
-stays where the step began and may drift away later (`iceberg.md` §7).
+stays where the step began and may drift away later (`iceberg_inputs.md` §7).
 
 Throughout, the key quantity is the **raw column height** at the particle's
 nearest mesh node:

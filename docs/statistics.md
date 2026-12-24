@@ -1103,17 +1103,18 @@ particle's mass or individual count changes during the run — such as
   evaporated mass in a window with `S` sampled step ends is then
   `M_tot * q - sum_status(weight / S)` (`oil.md` §3).
 - **Weights that hold the amount of one step (`modules.iceberg`).** The weight
-  `berg_dmelt` is the mass that melted in the last step, not a mass that is still
-  there; it starts anew at every step (`PropertySpec.reset`). A weighted item with
-  `every_steps` above 1 would miss the melt of the steps between, so it is refused.
-  A weighted `snapshots` item is accepted, but it sums only the melt of the single
-  steps that end at its ages.
+  `berg_dmelt` is the mass that melted in the last step (never including calved
+  fragments), not a mass that is still there; it starts anew at every step
+  (`PropertySpec.reset`). A weighted item with `every_steps` above 1 would miss the
+  melt of the steps between, so it is refused. A weighted `snapshots` item is
+  accepted, but it sums only the melt of the single steps that end at its ages.
 - **Icebergs.** The weight `berg_mass` with a weighted `budget` item gives the mass
-  of ice that is left, by status. The weight `berg_dmelt` with a weighted `counts`
+  of ice that is left, by status (released mass minus the sum over all statuses is
+  melted plus calved mass). The weight `berg_dmelt` with a weighted `counts`
   item over grid cells gives a map of the meltwater; the item needs `status:
   [surfaced, settled, retired]`. `quantum` must equal the module's
   `mass_quantum_kg` and `units` must be `kg`. A run has one weight, so the two need
-  two runs. Complete examples: `iceberg.md` §9.
+  two runs. Complete examples: `iceberg_output.md` §9.
 
 ### 6.3 Endpoint samples, quantities and row properties
 

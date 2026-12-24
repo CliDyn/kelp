@@ -14,7 +14,11 @@ import math
 import numpy as np
 import pytest
 
+from kelp.api import ops
+from kelp.modules import iceberg as berg
 from tests import _iceberg_case as ic
+from tests import _oil_case as oc
+from tests import _resume_helpers as rh
 from tests import _surface_drift_synth as sd
 from tests._bitwise import assert_bitwise
 from tests._iceberg_case import (DAY, HOUR, LAT0, LON0, MELTED, OUTSIDE, RATIO, RETIRED, SETTLED,
@@ -940,6 +944,95 @@ def test_missing_wind(tmp_path):
                       & (d < 0.25 * steps - 0.1))
         assert t["berg_n_no_wind"].tolist() == [steps] + [0] * 19
         assert said == want
+
+
+# ---------------------------------------------------------------------------
+# breakup
+# ---------------------------------------------------------------------------
+
+def test_breakup_in_a_run(tmp_path):
+    """200 bergs of 40 km x 30 km x 250 m, without melt, ice or lock, four steps of 6 h: the pieces
+    of each berg in each step are the Poisson number (mean 1) drawn for its number and the global
+    step, and the mass broken off follows from the length that is left.  Half of the bergs are
+    released at step 2 and lose pieces in that step.  The run is cut after step 2 into two jobs.
+
+    Mutant: the step of the job in place of the global step in the draw -> red."""
+    n, steps, width, thick = 200, 4, 30000.0, 250.0
+    sea = ic.ocean(tmp_path, days=np.arange(3.0), u=0.1)
+    streams = {"atmos": calm(tmp_path, np.arange(0.0, 2.1, 0.25))}
+    first = np.where(np.arange(n) < n // 2, 0, 2)
+    seeds = [row(LON0 - 0.5 + 0.005 * i, LAT0, 40000, width, thick, release=6 * HOUR * first[i])
+             for i in range(n)]
+    cfg = ic.berg_config(tmp_path, sea, seeds, streams, dt=6 * HOUR, n_steps=steps,
+                         output="out.zarr", berg={**ic.BREAK, "decay": False, "lock": False})
+    codes = []
+    oc.quietly(lambda: codes.extend(rh.jobs(cfg, (2,))))
+    assert codes == [75, 0]
+    t = ic.read(tmp_path / "out.zarr")
+    ic.check_every_record(t)
+
+    # England et al. (2020): the length of a piece; nu = 0.3, E = 1e8 Pa
+    piece = (math.pi / (2.0 * math.sqrt(2.0))
+             * (1e8 / (12.0 * (1.0 - 0.3 ** 2) * 9.81 * 1025.0)) ** 0.25 * thick ** 0.75)
+    code = ops.comp_code(0, 1, 41)
+    total = 0
+    for i in range(n):
+        length, q0 = 40000.0, int(t["berg_q0"][i])
+        volume = 40000.0 * width * thick
+        left = q0
+        for g in range(int(first[i]), steps):
+            k = berg._poisson(ops.rng_uniform01(7, 0, i, g, code), 1.0)
+            total += int(k)
+            length -= k * (3.0 * piece * piece / width)
+            if k:
+                left = int(round(q0 * (length * width * thick / volume)))
+            assert t["berg_calved"][i, g] == q0 - left, (i, g)
+    assert t["berg_calved"][n // 2:, 2].any()
+    lost = (40000.0 - t["berg_length"][:, -1]) / (3.0 * piece * piece / width)
+    assert int(np.rint(lost).sum()) == total > n
+
+
+def test_breaks_only_in_open_water(tmp_path):
+    """Of the two large bergs beside the fleet, the one in ice of 0.95 loses no piece in two days,
+    the one in ice of 0.1 does.
+
+    Mutant: the ice concentration not read by the breakup -> red."""
+    cfg = ic.fleet(tmp_path, berg=ic.BREAK, seeds=ic.FLEET + ic.BIG, days=2,
+                   change=lambda doc: doc["time"].update(n_steps=8))[0]
+    t = ic.run(cfg)
+    assert (t["lon"][-2] > -51.5).all() and (t["lon"][-1] < -51.5).all()
+    assert t["berg_calved"][-2, -1] > 0 and not t["berg_calved"][-1].any()
+
+
+@pytest.mark.parametrize("breakup,layout", [("england2020", "healpix"), ("huth2022", "node")])
+def test_breakup_in_2d(tmp_path, breakup, layout):
+    """The two large bergs on the surface layer alone for four days: pieces break off, and in
+    every record the mass, the melt and the mass broken off add up to the release in quanta
+    (``check_every_record``).
+
+    Mutant: the mass broken off not taken from ``berg_mass`` -> red."""
+    sea, streams = _drifting(tmp_path, layout, days=4, three_d=False, temp=4.0)
+    t = ic.run(ic.berg_config(tmp_path, sea, ic.BIG, streams, dt=6 * HOUR, n_steps=16,
+                              berg={"breakup": breakup}))
+    assert (t["berg_calved"][:, -1] > 0).all() and (sum(t[m][:, -1] for m in ic.MELTS) > 0).all()
+
+
+def test_seed_of_the_breakup(tmp_path):
+    """Without ``seed`` the pieces are drawn with ``numerics.diffusion.seed``.
+
+    Mutant: 0 in place of the diffusion seed -> red."""
+    sea, streams = _drifting(tmp_path, "node", days=2, temp=1.0)
+
+    def pieces(name, diffusion_seed, **seed):
+        return ic.run(ic.berg_config(
+            tmp_path / name, sea, ic.BIG, streams, dt=6 * HOUR, n_steps=8,
+            numerics={"diffusion": {"enabled": False, "seed": diffusion_seed}},
+            berg={"breakup": "england2020", **seed}))
+    taken, written, other = pieces("a", 11), pieces("b", 0, seed=11), pieces("c", 12)
+    assert taken["berg_calved"].any()
+    for name in set(taken) - {"log", "warnings"}:
+        assert_bitwise(taken[name], written[name], name)
+    assert not np.array_equal(taken["berg_calved"], other["berg_calved"])
 
 
 def info(cfg) -> str:

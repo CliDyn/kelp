@@ -429,7 +429,7 @@ droplet rise, and optional `adios_db`-schema oil-record weathering and
 emulsification; combines with `stokes` (`source: waves`),
 refuses `bgc_traits`, `buoyancy`, `dvm`, `windage`, `sea_ice`, `biofouling`,
 `regulated_sinking`, `iceberg`, and `stokes` with `wind_fraction`). **`iceberg`**
-(icebergs of any size: drift, melt, capsize, grounding; 2-D or 3-D, forward, on
+(version `"1"`, icebergs of any size: drift, melt, capsize, grounding, breakup; 2-D or 3-D, forward, on
 FESOM2 or HEALPix dual meshes; no diffusion, no other module).
 
 ```yaml
@@ -569,6 +569,7 @@ modules:
   #   salt_var: salt
   #   atmos_stream: atmos         # u10, v10; at most 6 h between records
   #   ice_stream: ice             # conc, u, v, volume (per area, e.g. m_ice); at most 1 d
+  #   breakup: none               # none | england2020 (rate/modulus/seed) | huth2022 (modulus/yield_stress, needs decay)
   #   # giant bergs: basal_law: three_equation, slip_background: 0.03
   #   # 2-D output: also current: surface, side_melt: neshyba_josberger1980, basal_level: surface, slip_ref: current
   #   # regional mesh: boundaries_as_coast: true; no bed depth: grounding: false
@@ -787,12 +788,13 @@ modules:
     counters `rs_invalid_din_steps`, `rs_layer_cross_steps`.
   Full guides: `docs/biofouling.md`, `docs/regulated_sinking.md`,
   `docs/configuration.md` §8.8–§8.9.
-- **Key rules (`iceberg`):** set `numerics.sample_interp: barycentric` (the default
+- **Key rules (`iceberg`, version `"1"`):** set `numerics.sample_interp: barycentric` (the default
   `leastsq` is refused in 3-D runs), `numerics.elem_search: local`, diffusion off,
   `numerics.dt` at most one day. The `volume` of the ice stream is the ice volume per
   area (`m_ice`, `sivolu`), not the floe thickness. A 3-D run needs `w`, though
-  icebergs do not use it. Statistics: weight `berg_mass` with `budget`, or
-  `berg_dmelt` with `counts` over cells and `status: [surfaced, settled, retired]`;
+  icebergs do not use it. Statistics: weight `berg_mass` with `budget` (released minus
+  sum over statuses = melted plus calved mass), or `berg_dmelt` (melt only, excludes
+  calved mass) with `counts` over cells and `status: [surfaced, settled, retired]`;
   `quantum` equals `mass_quantum_kg`. The melt is chosen by keys, never in the code:
   `basal_law` (`weeks_campbell1973` | `three_equation`), `slip_background`, `side_melt`, `erosion`,
   `coeffs`, and `basal_factor` / `side_factor` / `erosion_factor` (0 = off). For giant
@@ -801,8 +803,14 @@ modules:
   times too slowly; in dense sea ice `lock` makes this melt too large for them, so for
   icebergs longer than 80 km by default set `lock_max_length_m: 80000` (m; the ice then does
   not carry longer ones; refused with `lock: false`) and compare a run without it: the value
-  rests on 12 observed icebergs (`docs/iceberg.md` §3.1). Every key, the seed file with ten size
-  classes and the refusals: `docs/iceberg.md`. Template: `examples/config_iceberg.yaml`.
+  rests on 12 observed icebergs (`docs/iceberg.md` §3.1). Breakup: `breakup: none` (default,
+  23 properties, 144 B/particle), `england2020` (`breakup_rate_per_day`, `breakup_youngs_modulus`
+  default `1.0e+8` Pa, `seed` in `modules_seeds`, mean `<= 8`/step; 24 properties, 152 B/particle),
+  or `huth2022` (`breakup_youngs_modulus` default `1.0e+7` Pa, `breakup_yield_stress` default
+  `2.5e+5` Pa, needs `decay: true`; 27 properties, 176 B/particle with restart-only `berg_foot*`).
+  Follow fragments and meltwater with `utils/iceberg_seeds.py` (`docs/iceberg_meltwater.md`). Every key,
+  the seed file with ten size classes and the refusals: `docs/iceberg.md`. Templates:
+  `examples/config_iceberg.yaml`, `examples/config_iceberg_meltwater.yaml`.
 
 ## Beaching on a coastal mesh
 

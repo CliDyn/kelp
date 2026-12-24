@@ -587,13 +587,17 @@ Paths are below `src/kelp/`.
   drifting at `z = 0` (`SURFACED` / `ICEBERG` = 12) under draft-mean currents
   (`column_anomaly`), Wagner et al. (2017a) wind drift, and Rackow et al.
   (2017) sea-ice lock (`lock_thick`, `lock_thick_ok`), melting in exact integer
-  mass quanta (`berg_mass`, `berg_melt_basal` and its two siblings, `berg_dmelt` with `reset=True`), capsizing
-  (Wagner et al., 2017b), grounding (`SETTLED` / `GROUNDED` = 10 at `z = 0`)
-  and refloating against `depth_nn + eta_nn`, and retiring (`RETIRED` /
+  mass quanta (`berg_mass`, `berg_melt_basal` and its two siblings, `berg_dmelt`
+  with `reset=True`), capsizing (Wagner et al., 2017b), grounding (`SETTLED` /
+  `GROUNDED` = 10 at `z = 0`) and refloating against `depth_nn + eta_nn`,
+  optional breakup (`england2020` Poisson draw via `post_resolve` with `rng_streams() = {"breakup": 1}`,
+  or `huth2022` deterministic foot area with restart-only `berg_foot*`; booking
+  `berg_calved`; 144 / 152 / 176 B per particle), and retiring (`RETIRED` /
   `MELTED` = 6). Exclusive run particle type (refused with diffusion and every
   other physics module), forward only, `fesom2` and `healpix` `dual` meshes.
-  Notes: [engine.md](engine.md); user guide [../iceberg.md](../iceberg.md),
-  [../configuration.md](../configuration.md) §8.10.
+  Companion tool `utils/iceberg_seeds.py` turns stores into fragment and
+  meltwater seed files. Notes: [engine.md](engine.md); user guide
+  [../iceberg.md](../iceberg.md) (index of the five pages), [../configuration.md](../configuration.md) §8.10.
 
 ### numerics/
 

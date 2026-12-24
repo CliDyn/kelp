@@ -2970,10 +2970,12 @@ modules:
   `tests/test_primary_cadence.py`, `tests/test_field_has_depth.py`,
   `tests/test_regulated_sinking_runs.py`, and `tests/test_physics_ast.py`.
 
-### 8.10 `modules.iceberg` — icebergs that drift, melt, capsize and run aground
+### 8.10 `modules.iceberg` — icebergs that drift, melt, capsize, ground and break up
 
 Full guide with the equations and their sources: `docs/iceberg.md`. Ready
-template: `examples/config_iceberg.yaml`.
+templates: `examples/config_iceberg.yaml` (iceberg run) and
+`examples/config_iceberg_meltwater.yaml` (passive 3-D meltwater run seeded by
+`utils/iceberg_seeds.py`).
 
 `iceberg` (`kelp.modules.iceberg`, built-in module id `41`, version `"1"`) makes
 every particle an iceberg, or `scale` equal ones. An iceberg drifts at the sea
@@ -2981,9 +2983,10 @@ surface (`SURFACED` / `ICEBERG`, code `12`) with the current averaged over its
 draft and the wind drift of Wagner et al. (2017a), and moves with sea ice that is
 dense and strong (Rackow et al., 2017). It melts at the base and at the sides and
 is eroded by waves. It capsizes when it is too narrow for its thickness (Wagner et
-al., 2017b). It rests while its keel is on the bed (`SETTLED` / `GROUNDED`, code
-`10`), floats again when it is thin enough, and ends when it has melted (`RETIRED` /
-`MELTED`, code `6`).
+al., 2017b), may break up into fragments (England et al., 2020; Huth et al., 2022),
+rests while its keel is on the bed (`SETTLED` / `GROUNDED`, code `10`), floats
+again when it is thin enough, and ends when it has melted (`RETIRED` / `MELTED`,
+code `6`).
 
 ```yaml
 modules:
@@ -3019,6 +3022,11 @@ modules:
     erosion_factor: 1.0                  # the same for the waves
     slip_floor: 0.01                     # m s-1, [0, 0.1]
     capsize: true
+    breakup: none                        # none | england2020 | huth2022 (needs decay: true)
+    # breakup_rate_per_day: 4.0          # (0, 100], mean <= 8/step; breakup: england2020 only
+    # breakup_youngs_modulus: 1.0e+8     # Pa, [1e6, 1e10]; default 1e8 (england2020), 1e7 (huth2022)
+    # breakup_yield_stress: 2.5e+5       # Pa, [1e3, 1e7]; breakup: huth2022 only
+    # seed: 7                            # integer in [0, 2**64); breakup: england2020 only
     grounding: true
     boundaries_as_coast: false           # true required on regional meshes
     rho_berg: 850.0                      # kg m-3, (800, 920)
@@ -3060,18 +3068,32 @@ modules:
   process off. `docs/iceberg.md` §3.1 has a table of all choices and three ready blocks.
 - **`slip_background`** is the speed of the water at the base that the ocean output does not
   have, such as tides. Both laws add it in quadrature to the slip, before `slip_floor`.
+- **`breakup`** is `none` (default), `england2020` (Poisson draw with `breakup_rate_per_day`,
+  `breakup_youngs_modulus` default `1.0e+8` Pa, and `seed`; refused if mean pieces per step
+  exceeds `8`; active while drifting, `L > 3 l`, and step-end ice concentration `<= 0.5`),
+  or `huth2022` (deterministic underwater foot area with `breakup_youngs_modulus` default
+  `1.0e+7` Pa and `breakup_yield_stress` default `2.5e+5` Pa; requires `decay: true`;
+  no ice concentration cutoff). A key belonging to another breakup scheme is refused.
+  Both schemes: `docs/iceberg_physics.md` §10. Further runs with the fragments and the
+  meltwater (`utils/iceberg_seeds.py`): `docs/iceberg_meltwater.md`.
 - **Warning:** icebergs narrower than a tenth of their thickness (sides in km beside a
   thickness in m).
 - **Refused:** diffusion, every other physics module, backward runs, a release depth
   other than `0`. `numerics.beaching` has no effect on icebergs.
-- **Output:** the sizes, the depth of the water, the mass and the melt by process at every
-  record, the released mass and ten counters once per trajectory (`docs/iceberg.md` §8); 144 bytes per
-  particle, all in the restart. Global attributes `iceberg_<key>`.
+- **Output:** the sizes, the depth of the water, the mass, the melt by process, and
+  (with breakup) `berg_calved` at every record, plus the released mass and ten counters
+  once per trajectory (`docs/iceberg_output.md` §8); 144 bytes per particle with `breakup: none`,
+  152 bytes with `england2020`, and 176 bytes with `huth2022` (which also keeps three
+  restart-only foot properties), all in the restart. Global attributes `iceberg_<key>`
+  (random seed of `england2020` in `modules_seeds`).
 - **Statistics weights:** with `statistics.weights` on `berg_mass` or `berg_dmelt`,
   `quantum` must equal `mass_quantum_kg` and `units` must be `kg`. For `berg_mass`,
-  `max` must not be below the largest released mass of a particle. Weighted items with
-  `berg_dmelt` need `every_steps: 1`.
+  `max` must not be below the largest released mass of a particle (released minus sum over
+  statuses equals melted plus calved mass). Weighted items with `berg_dmelt` need
+  `every_steps: 1` (`berg_dmelt` holds melt only, not calved mass).
 - **Tests:** `tests/test_iceberg_kernels.py`, `tests/test_iceberg_config.py`,
+  `tests/test_iceberg_runs.py`, `tests/test_iceberg_restart.py`,
+  `tests/test_iceberg_statistics.py`, `tests/test_iceberg_seeds.py`, `tests/test_iceberg_chain.py`,
   `tests/test_column_mean.py`, `tests/test_coast_hold.py`,
   `tests/test_grounded_status.py`, `tests/test_column_requirements.py`,
   `tests/test_step_inputs.py`, `tests/test_property_reset.py`,

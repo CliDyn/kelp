@@ -136,3 +136,28 @@ def test_aground_at_the_maximum_age(files, tmp_path):
     f = f.sum([d for d in f.dims if d != "transition"])
     assert int(f.sel(transition="settled_to_expired")) == 1
     assert int(f.sel(transition="surfaced_to_expired")) == 1
+
+
+@pytest.mark.parametrize("berg", ic.BREAKS[1:])
+def test_mass_budget(files, tmp_path, berg):
+    """With a breakup the mass of the bergs in a budget weighted by ``berg_mass`` is the released
+    mass minus the melt and minus the mass broken off, in quanta at every step end; a map weighted
+    by ``berg_dmelt`` holds the melt alone.
+
+    Mutant: the mass broken off added to ``berg_dmelt`` -> red."""
+    large = dict(berg=berg, seeds=ic.FLEET + ic.BIG)
+    budget = {**BUDGET, "weights": {**BUDGET["weights"], "max": 1e13}, "items": BUDGET["items"][:1]}
+    t, items = _run(files, tmp_path / "mass", budget, **large)
+    status = t["status"]
+    started = status != NOT_RELEASED
+    q0 = np.where(started, t["berg_q0"][:, None], 0)
+    melted = np.where(started, sum(t[m] for m in ic.MELTS), 0)
+    calved = np.where(started, t["berg_calved"], 0)
+    assert calved[:, -1].sum() > 0
+    got = items["b"]["weight"].transpose("window", "status").values.sum(axis=1) / Q
+    np.testing.assert_array_equal(got, (q0 - melted - calved).sum(axis=0))
+
+    melt_map = {**MAP, "weights": {**MAP["weights"], "max": 1e11}}
+    t, items = _run(files, tmp_path / "melt", melt_map, **large)
+    assert t["berg_calved"][:, -1].sum() > 0
+    assert float(items["melt"]["weight"].sum()) / Q == sum(t[m][:, -1] for m in ic.MELTS).sum()
