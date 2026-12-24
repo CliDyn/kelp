@@ -5,6 +5,8 @@
 > **Code:** `src/kelp/engine/capabilities.py:ROWS`, `src/kelp/numerics/side_velocity.py:module_bed`, `src/kelp/numerics/side_velocity.py:module_layer`, `src/kelp/numerics/side_velocity.py:sample_side_cells`, `src/kelp/tracking.py:_end_on_land`, `src/kelp/side_checks.py:refuse_run`.
 > **Verified at:** see `docs/doc_map.yaml` (stamped via check_doc_sync --bless).
 
+**What "C-grid" means here.** A C-grid says where a model keeps its velocity: the normal component on each side of a cell. The cells can be structured, as in NEMO and MITgcm, or unstructured, as the triangles of ICON-O and the polygons of MPAS-Ocean. In these pages a C-grid mesh is always one of quadrilateral cells; triangles and polygons with velocities on their sides are not supported.
+
 ## 1. Which physics modules run on a C-grid
 
 Every reader that builds a `SideGrid` (`numerics.uv_interp: side`, set automatically for `mesh.nemo_grid: cgrid` and `mesh.type: mitgcm`) inherits the same physics-module support through the capability table ([capabilities.md](capabilities.md)).

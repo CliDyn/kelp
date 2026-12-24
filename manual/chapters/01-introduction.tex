@@ -70,7 +70,8 @@ fixed depth levels. FESOM~1.4 uses the same kind of mesh and levels, but it is a
 are piecewise linear and live together on the levels at the nodes. FESOM-C mixes triangles and quadrilaterals and
 has a terrain-following vertical coordinate. The HEALPix grid divides the sphere into pixels of equal area. NEMO and
 MITgcm use structured grids, addressed by row and column, with the velocity components on the sides of the cells
-(the Arakawa C-grid).
+(the Arakawa C-grid). The arrangement itself is not tied to structured grids: ICON-O uses it on triangles and MPAS-Ocean on
+polygons. In this manual ``C-grid'' always means quadrilateral cells; the other two are not supported.
 
 \textsf{KELP} brings all of them into one form: a list of nodes, and elements that are triangles or
 quadrilaterals. A HEALPix product becomes either a mesh whose nodes are the pixel centres (quadrilaterals, with

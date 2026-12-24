@@ -5,7 +5,7 @@
 > **Code:** `src/kelp/core/side_grid.py:SideGrid`, `src/kelp/readers/_sides.py:compact_sides`, `src/kelp/readers/_declare.py:ReaderDeclaration`, `src/kelp/side_checks.py:refuse_run`, `tests/_side_reader.py:SideReader`.
 > **Verified at:** see `docs/doc_map.yaml` (stamped via check_doc_sync --bless).
 
-A structured C-grid ocean model becomes an ordinary unstructured quadrilateral mesh in KELP. Each cell is a quadrilateral element defined by its four corner nodes, and each normal velocity sits on one of its four sides. Nothing outside `src/kelp/readers/` knows rows, columns, halos, seams, folds, tiles, or model index order; those exist only while the reader builds the mesh and gathers each record.
+A structured C-grid ocean model becomes an ordinary unstructured quadrilateral mesh in KELP. (Models with an unstructured C-grid of triangles or polygons, such as ICON-O and MPAS-Ocean, do not fit this path: the interpolation needs four sides per cell.) Each cell is a quadrilateral element defined by its four corner nodes, and each normal velocity sits on one of its four sides. Nothing outside `src/kelp/readers/` knows rows, columns, halos, seams, folds, tiles, or model index order; those exist only while the reader builds the mesh and gathers each record.
 
 **Shortest path to a working reader:** copy `tests/_side_reader.py`, declare `ReaderDeclaration(velocity_layout=lambda options: "side")`, build `Mesh` and `SideGrid` so `validate_quad_convexity` and `check_side_grid` pass, store your index maps in `mesh.reader_data`, and mirror `tests/test_side_reader_contract.py` plus `tests/test_import_boundaries.py`.
 
