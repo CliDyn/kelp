@@ -51,6 +51,8 @@ the tracker was developed privately from 2026-06.
   `numerics.prefetch_background: 1` the records of a stream for the next step waited behind the next ocean record, so
   the wait for the ocean record only moved by one step. The streams are now read one step further ahead. Results are
   the same bit for bit; a stream holds the records of one step more in memory.
+- **The example configurations read ahead**: `numerics.prefetch_background: 1` is set in `examples/`. The key stays off
+  when it is not given.
 - A 3-D NEMO run on output with a changing `e3t` gives other results than version 1.5.0, which kept the layers at rest.
   `mesh.moving_layers: off` gives the earlier ones.
 

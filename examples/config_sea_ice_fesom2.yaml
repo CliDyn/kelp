@@ -24,6 +24,7 @@ numerics:
   uv_interp: barycentric        # required for the concentration-masked stencil
   elem_search: local            # node sea-ice kernels search on their own; use walk on C-grid runs (docs/localization.md)
   temporal_interp: true         # recommended; discrete mode needs |dt| = record interval
+  prefetch_background: 1        # the next record is read while the steps run; one record more in memory, same results
   temporal_reconstruction: linear
   output_freq: 1
   checkpoint_freq: 30

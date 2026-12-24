@@ -24,6 +24,7 @@ numerics:
   integrator: rk4          # euler | rk2 | rk4 (no rk45, no PCHIP)
   output_freq: 1
   temporal_interp: true    # blend between snapshots
+  prefetch_background: 1        # the next record is read while the steps run; one record more in memory, same results
 
 mesh:
   type: nemo

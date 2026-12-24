@@ -22,6 +22,7 @@ numerics:
   uv_interp: barycentric        # required for node-layout unod/vnod
   w_interp: barycentric
   temporal_interp: true
+  prefetch_background: 1        # the next record is read while the steps run; one record more in memory, same results
   temporal_reconstruction: linear
   output_freq: 30               # record every hour
   checkpoint_freq: 720          # checkpoint daily
@@ -58,7 +59,7 @@ data:
 time:
   start_time_idx: 0
   n_steps: 21600                          # 30 days at dt = 120 s
-  on_exhausted: stop                      # cycle is refused with auxiliary streams
+  on_exhausted: stop                      # cycle: the streams repeat with the ocean (docs/aux_streams/repeating.md)
   num_runs: 1
 
 modules:

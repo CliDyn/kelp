@@ -21,9 +21,10 @@ storage, never the computation), and
 `prefetch_size: N` bulk-reads N snapshots per disk read instead of
 one-per-step. Pair them (float32 halves the prefetch window's RAM); size N so
 ~N snapshots fit in memory (global 3D u/v/w float32 ≈ 0.28 GB/snapshot →
-N≈8 ≈ 2.2 GB). When the log still shows a long `io=` on the read steps,
-`prefetch_background: 1` (or `2`) reads the next record or window on a helper thread
-while the steps run — bit-identical, one more resident snapshot (window) per depth step;
+N≈8 ≈ 2.2 GB). `prefetch_background: 1`, on in the template and the examples, off when the key
+is missing, reads the next record or window on a helper thread
+while the steps run — bit-identical, one more resident snapshot (window) per depth step
+(leave it out when memory is short; `2` when the log still shows a long `io=` on the read steps);
 with NetCDF or HDF5 inputs the NetCDF trajectory appends and the checkpoints wait for a read
 in flight (Zarr inputs never wait; `docs/performance.md` §3).
 With `temporal_reconstruction: pchip` set `prefetch_size >= 4` —

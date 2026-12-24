@@ -34,6 +34,7 @@ numerics:
   uv_interp: barycentric      # REQUIRED for node-layout HEALPix velocities
   elem_search: local          # node-layout barycentric + temporal interp runs the fused kernel; walk would switch it off
   temporal_interp: true
+  prefetch_background: 1        # the next record is read while the steps run; one record more in memory, same results
   output_freq: 1
 
 mesh:

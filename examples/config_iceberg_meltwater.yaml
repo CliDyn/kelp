@@ -36,6 +36,7 @@ numerics:
   sample_interp: barycentric
   elem_search: local
   temporal_interp: true
+  prefetch_background: 1        # the next record is read while the steps run; one record more in memory, same results
   temporal_reconstruction: linear
   output_freq: 4                # daily trajectory output at 6 h steps
   checkpoint_freq: 120

@@ -28,6 +28,7 @@ numerics:
   integrator: rk2               # euler / rk2 / rk4 (rk45 is refused)
   uv_interp: barycentric        # required for node-layout unod/vnod; ice uses its own masked stencil
   temporal_interp: true
+  prefetch_background: 1        # the next record is read while the steps run; one record more in memory, same results
   temporal_reconstruction: linear
   output_freq: 4                # daily output at 6 h steps
   checkpoint_freq: 120
@@ -62,7 +63,7 @@ data:
 time:
   start_time_idx: 0
   n_steps: 360                            # 90 days at 6 h steps
-  on_exhausted: stop                      # cycle is refused with auxiliary streams
+  on_exhausted: stop                      # cycle: the streams repeat with the ocean (docs/aux_streams/repeating.md)
   num_runs: 1
 
 modules:

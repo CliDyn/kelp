@@ -17,6 +17,7 @@ numerics:
   integrator: rk4
   output_freq: 24
   temporal_interp: true        # blend between records; false = discrete (dt must equal the record step)
+  prefetch_background: 1        # the next record is read while the steps run; one record more in memory, same results
 
 mesh:
   type: mitgcm                 # numerics.uv_interp: side is set automatically

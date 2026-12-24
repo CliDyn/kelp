@@ -17,6 +17,7 @@ numerics:
   integrator: rk4
   output_freq: 24
   temporal_interp: true        # blend between records; false = discrete (dt must equal the record step)
+  prefetch_background: 1        # the next record is read while the steps run; one record more in memory, same results
   # Optional 3-D horizontal and vertical mixing (requires nemo_partial_cells: shrunk):
   # diffusion:
   #   enabled: true

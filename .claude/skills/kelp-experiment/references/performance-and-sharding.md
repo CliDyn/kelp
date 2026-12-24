@@ -80,7 +80,8 @@ the memory-bound unfused 3-D path (2026-08: 1×128 3.87 s → 32×4 1.13 s slowe
   read ahead, `2` two): a helper thread reads the next snapshot (velocities, every
   sampled scalar including `statistics.variables`, and any `data.aux_streams` records)
   while the steps run; the outputs are
-  bit-identical. By default turn it on when the verbose log shows `io=` spikes on the
+  bit-identical. Turn it on by default, and leave it off only when one more snapshot (window) per process does not fit in memory:
+  it removes the `io=` spikes on the
   read steps (a day-boundary read of seconds between steps of milliseconds): measured on a
   synthetic 3-D HEALPix run (zoom 8, 200 k particles, 11 statistics items, 32 threads) the
   boundary read fell from 1,339 ms to 17 ms and the model day from 9.8 to 7.9 s, peak RSS

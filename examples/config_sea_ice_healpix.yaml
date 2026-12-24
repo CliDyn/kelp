@@ -30,6 +30,7 @@ numerics:
   uv_interp: barycentric        # required for the concentration-masked stencil
   elem_search: local
   temporal_interp: true
+  prefetch_background: 1        # the next record is read while the steps run; one record more in memory, same results
   output_freq: 1
 
 mesh:

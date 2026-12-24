@@ -32,6 +32,7 @@ numerics:
   sample_interp: leastsq      # scalar-sampling horizontal blend
   output_freq: 5              # record every 5 days
   temporal_interp: true
+  prefetch_background: 1        # the next record is read while the steps run; one record more in memory, same results
   temporal_reconstruction: linear
   checkpoint_freq: 365        # yearly restart checkpoint (resumed by a driver, docs/io_and_time.md)
 

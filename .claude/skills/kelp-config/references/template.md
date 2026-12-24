@@ -19,7 +19,7 @@ numerics:
   dt: 3600.0              # seconds; omit for auto-detect from the file
   integrator: rk2         # euler / rk2 / rk4
   prefetch_size: 8        # >= 2 keeps reads overlapped on multi-year / 3-D input; pchip needs >= 4; shared_fields_dir forces 1
-  # prefetch_background: 1  # read the next record (window) on a helper thread while steps run: for io= spikes on read steps; +1 resident snapshot per depth step; bit-identical
+  prefetch_background: 1  # the next record (window) is read by a helper thread while the steps run; bit-identical; holds one snapshot (with prefetch_size > 1 one window) more: 0 when memory is short
   output_freq: 1           # record every N steps
   # STORAGE = n_steps / output_freq × n_seeds × n_pulses × 66 B = <TBD> GB vs QUOTA <TBD> GB  ← compute it HERE; raise output_freq ONLY if the brief leaves the cadence free — a cadence the brief fixes is never coarsened silently: put both numbers in the launch gate for the owner; no key drops vel_* (strip in post-processing)
   # output_float32: false  # true: lon/lat/z, vel_* and sampled fields written in float32 (4 B less per variable and record; rounding at most 0.85 m in lon beyond ±128°, 0.42 m in lat beyond ±64°, 0.24 mm in z at 4-8 km); the run, restarts and statistics stay float64

@@ -413,6 +413,9 @@ other meshes, and real forcing archives.
     `rk2 + pchip`, 48 steps): day-boundary read dropped from `1,339 ms` (default) to `17 ms` with
     `prefetch_background: true` (`9.8` → `7.9 s/model day`, peak RSS `10.6` → `10.7 GB`, outputs
     bit-identical).
+  - *Real 3-D NEMO run with waves* (hourly NetCDF currents, 40 levels of 150 × 150 cells, half-hourly
+    waves as an auxiliary stream, 20,000 settling particles, `rk4`, 1080 steps of 120 s, 16 threads,
+    compiled kernels cached): off 33–34 s, depth `1` 27 s, depth `2` 27 s, outputs bit-identical.
 - **Node-shared snapshots and statistics inputs (`numerics.shared_fields_dir`):** when the cache
   opens with a valid generation (`shared_fields_generation`), one co-resident process publishes
   each velocity+scalar snapshot, the startup variable-size probe (`probe<index>`), and the decoded

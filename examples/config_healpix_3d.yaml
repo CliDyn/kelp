@@ -41,6 +41,7 @@ numerics:
   w_interp: barycentric       # nearest/barycentric take the fused 3-D RK2 kernel; leastsq runs unfused
   sample_interp: leastsq
   temporal_interp: true
+  prefetch_background: 1        # the next record is read while the steps run; one record more in memory, same results
   velocity_float32: true      # halves 3-D snapshot memory
 
 mesh:

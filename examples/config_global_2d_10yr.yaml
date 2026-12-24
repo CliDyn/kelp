@@ -30,6 +30,7 @@ numerics:
   uv_interp: barycentric      # REQUIRED for node-layout unod/vnod
   output_freq: 5              # record every 5 days
   temporal_interp: true       # blend velocity between file snapshots
+  prefetch_background: 1        # the next record is read while the steps run; one record more in memory, same results
   temporal_reconstruction: linear   # 'pchip' = smoother 4-snapshot cubic (then set prefetch_size >= 4)
   prefetch_size: 8            # bulk-read 8 snapshots per disk read (big-mesh I/O)
   checkpoint_freq: 365        # restart checkpoint ~yearly (overwritten in the store)
