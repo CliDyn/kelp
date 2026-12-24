@@ -32,10 +32,13 @@ from kelp.numerics.diffusion import (COMP_VERTICAL, DiffusionStepArgs, _fill_uni
 from kelp.numerics.integrators import euler_step, rk2_step, rk4_step
 from kelp.numerics.side_velocity import BED_GAP
 from kelp.readers._sides import az_at_interfaces
+from kelp.readers.mitgcm._grid import build_mesh, load_grid
+from kelp.readers.nemo._mesh import build_nemo_cgrid_mesh
 from kelp.side_checks import kick_length_warning
 from kelp.tracking import _step_mobile
-from tests import _side_reader
+from tests import _mitgcm_files, _side_reader, test_nemo_cgrid3d
 from tests import test_side_reader_contract as contract
+from tests.test_nemo_cgrid import _grid
 from tests.test_side_modules import _case
 from tests.test_side_reader_contract import two_names  # noqa: F401  (registers the reader)
 
@@ -303,6 +306,101 @@ def test_on_land_nothing_is_drawn(tmp_path, monkeypatch):
     np.testing.assert_array_equal(end.lon, np.where(out, edge.lon, lon))
     np.testing.assert_array_equal(end.lat, np.where(out, edge.lat, lat))
     np.testing.assert_array_equal(end.z, 20.0)
+
+
+# ---------------------------------------------------------------------------
+# the border of the raster: land there has no cells
+# ---------------------------------------------------------------------------
+
+def _nemo_mesh(levels=None):
+    """The mesh of ``test_nemo_cgrid3d``, closed all round without ``levels``: rows 1 to 4 and
+    columns 1 to 8 are wet, the land in row 0 and in column 0 has no cells in the mesh."""
+    if levels is None:
+        return test_nemo_cgrid3d._box()[0]
+    ny, nx = levels.shape
+    (lon, lat), _ = _grid(ny, nx)
+    return build_nemo_cgrid_mesh(lon, lat, levels > 0, nlev2d=levels, zw=test_nemo_cgrid3d.ZW,
+                                 area=np.full((ny, nx), 1.2e8))
+
+
+def _mitgcm_mesh(folder):
+    """11 x 9 wet cells; the land in the last row and column has none, on no side."""
+    b = _mitgcm_files.box(0.0, 0.1, 12, 0.0, 1.0, 10)
+    b.levels[:] = 4
+    b.levels[-1] = b.levels[:, -1] = 0
+    _mitgcm_files.write(folder, "xmitgcm", _mitgcm_files.uniform(0.0, 0.0), b)
+    return build_mesh(load_grid(str(folder / "grid.nc")), "box")
+
+
+def _at_rest(mesh):
+    s = mesh.sides
+    K = s.vertical.zw.size - 1
+    return VelocityField(u=np.zeros((K, s.n_sides)), v=np.empty(0), eta=np.zeros(mesh.n_nodes),
+                         w=np.zeros((K + 1, mesh.n_elements)), uv_layout="side")
+
+
+def _rectangle(mesh):
+    """West, east, south and north end of the wet cells."""
+    q = mesh.elem_nodes[:mesh.sides.n_wet]
+    return tuple(f(a[q]) for a in (mesh.nodes_lon, mesh.nodes_lat) for f in (np.min, np.max))
+
+
+def _at_the_walls(mesh, P=100, metres=111.0):
+    """``P`` particles along each of the four walls: west, east, south, north."""
+    w, e, s, n = _rectangle(mesh)
+    d = metres / METERS_PER_DEG_LAT
+    x, y = (np.linspace(a + 0.1 * (b - a), b - 0.1 * (b - a), P) for a, b in ((w, e), (s, n)))
+    one = np.ones(P)
+    return make_state(_exact(np.concatenate([(w + d) * one, (e - d) * one, x, x])),
+                      np.concatenate([y, y, (s + d) * one, (n - d) * one]), np.full(4 * P, 5.0))
+
+
+@pytest.mark.parametrize("model", ["nemo", "mitgcm"])
+def test_closed_box(tmp_path, model):
+    """Kicks of 190 m, 8 of them, 111 m from each wall: a wall is a wall, also where the land
+    behind it is the border of the raster and has no cells.
+    Mutant: a kick out of the mesh from a cell at a closed side as a loss -> red."""
+    mesh = _nemo_mesh() if model == "nemo" else _mitgcm_mesh(tmp_path)
+    end = _steps(_at_the_walls(mesh), _at_rest(mesh), mesh, 900.0, 8, kh=20.0)
+    lost = (end.status != ALIVE).reshape(4, -1).sum(axis=1)
+    assert lost.tolist() == [0, 0, 0, 0]
+    cell, inside = find_containing_elements(mesh, end.lon, end.lat, end.nearest_node)
+    assert inside.all() and (cell < mesh.sides.n_wet).all()
+
+
+def test_uniform_cloud_in_a_box_closed_by_the_raster():
+    """60 kicks of 1700 m in cells of 11 km: nobody is lost, and the cloud stays uniform."""
+    mesh, P = _nemo_mesh(), 40_000
+    n, rng = mesh.sides.n_wet, np.random.default_rng(2)
+    q = mesh.elem_nodes[:n]
+    e = rng.integers(0, n, P)
+    lon, lat = (a[q[e, 0]] + rng.random(P) * (a[q[e, 2]] - a[q[e, 0]])
+                for a in (mesh.nodes_lon, mesh.nodes_lat))
+    end = _steps(make_state(lon, lat, rng.uniform(0.0, 40.0, P)), _at_rest(mesh), mesh, 3600.0, 60,
+                 kh=400.0)
+    assert (end.status != ALIVE).sum() == 0
+    cell, _ = find_containing_elements(mesh, end.lon, end.lat, end.nearest_node)
+    count = np.bincount(cell, minlength=mesh.n_elements)[:n]
+    assert _chi2(count, np.full(n, 1.0 / n)) < 1.5
+
+
+def test_open_edges_still_lose():
+    """A crop wet to its border, with land in the second row: a kick that ends beyond the edge
+    loses the particle, the others stay, also from the cells of the first row beside the land.
+    Mutants, each red: no regard to the open sides of the cell; the edge of the mesh as coast."""
+    levels = np.full((6, 10), 5)
+    levels[2, 4:6] = 0
+    mesh = _nemo_mesh(levels)
+    west, east, south, north = _rectangle(mesh)
+    start = _at_the_walls(mesh)
+    end = _steps(start, _at_rest(mesh), mesh, 900.0, 1, kh=20.0)
+    lon, lat = _draws(start, 20.0, 900.0)
+    out = (lon < west) | (lon > east) | (lat < south) | (lat > north)
+    assert (out.reshape(4, -1).sum(axis=1) > 15).all()
+    beside = (start.lat < south + 0.1) & (np.abs(start.lon - 0.4) < 0.1)
+    assert (out & beside).sum() > 3
+    np.testing.assert_array_equal(end.status, np.where(out, OUTSIDE, ALIVE))
+    np.testing.assert_array_equal(end.lon, np.where(out, start.lon, lon))
 
 
 def test_same_draws_as_on_other_meshes(tmp_path, monkeypatch):

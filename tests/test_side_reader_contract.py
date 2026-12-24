@@ -542,7 +542,7 @@ def test_seeds_by_transport(rotation_3d, monkeypatch):
                                         "variables": {"u10": "u10", "v10": "v10"}}}}},
      ValueError, "side_3d"),
     ({"numerics": {"dt": 3600, "beaching": {"enabled": True, "criteria": ["coastal_element"]}}},
-     NotImplementedError, "beaching")], ids=["module", "beaching"])
+     NotImplementedError, "beaching.criteria .*give on_failure")], ids=["module", "beaching"])
 def test_refused_before_any_output(uneven, more, kind, text):
     d, _, _, seeds = uneven
     path = _yaml(d, "sidea", "refused", seeds, three_d=True, **more)

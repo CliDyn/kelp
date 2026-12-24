@@ -123,8 +123,9 @@ class SideReader:
                     elem_nodes=elem, elem_center_lon=lon[elem].mean(1),
                     elem_center_lat=lat[elem].mean(1), node_to_elems=n2e,
                     node_to_elems_count=count, sigma=zw)
-        mesh.sides = SideGrid(t.cell_sides, t.cell_side_sign, width, area, lev, n_wet, vertical)
-        check_side_grid(mesh.sides, elem, t.side_levels == 0)
+        mesh.sides = SideGrid(t.cell_sides, t.cell_side_sign, width, area, lev, n_wet,
+                              t.side_levels == 0, vertical)
+        check_side_grid(mesh.sides, elem)
         build_search(mesh)
         return mesh
 
