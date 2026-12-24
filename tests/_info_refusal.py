@@ -8,7 +8,8 @@ import io
 
 def info_error(cfg) -> str:
     """The message ``kelp info cfg`` refuses ``cfg`` with: the command exits with
-    status 1 and prints one ``error: <message>`` line to stderr (no traceback)."""
+    status 1 and prints one ``error: <message>`` line to stderr (no traceback), after the
+    warnings of the run, if any."""
     from kelp.cli.main import main
     err = io.StringIO()
     with contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
@@ -16,5 +17,7 @@ def info_error(cfg) -> str:
     text = err.getvalue()
     assert rc == 1, (rc, text)
     assert "Traceback" not in text, text
+    while text.startswith("warning: "):
+        text = text.partition("\n")[2]
     assert text.startswith("error: ") and text.endswith("\n"), text
     return text[len("error: "):-1]

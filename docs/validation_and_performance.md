@@ -201,6 +201,11 @@ allowed to exist — the optimised and parallel paths are held to the standard o
 producing the reference answer unchanged.
 
 
+**Agreement with the Fortran tracker.** KELP began as a port. With 10 particles and 10 Euler steps of 3600 s, forward and
+backward runs agreed with the Fortran program to 0.6 mm while both used 111 300 m per degree of latitude. KELP now uses
+111 120 m per degree, so that comparison is skipped in the suite: the constant alone moves a particle by about 11.6 m in
+2 h at 1 m/s. Details: [dev/fortran_reference.md](dev/fortran_reference.md).
+
 ## 5. Performance characterisation
 
 Performance is reported in **absolute terms** — how many particle-updates per
@@ -316,16 +321,16 @@ python -m pytest tests/          # synthetic data, no external files needed
 ```
 
 The default selection runs the analytical, statistical, determinism, and
-regression tests described above. The slow diffusion cross-checks need a sibling
-reference setup and are run separately:
+regression tests described above. The slow suites (comparisons with Parcels and with
+real model output, long validations of single modules) are run separately:
 
 ```bash
 python -m pytest tests/ -m slow
 ```
 
 The real-mesh smoke test (`tests/test_real_mesh.py`) runs on committed fixtures;
-the data-gated suites skip without `KELP_TEST_DATA`, so a clean checkout still
-gets a green run.
+the tests on real model output skip unless an environment variable names the data
+([dev/testing.md](dev/testing.md)), so a clean checkout still gets a green run.
 
 For run timing, use `kelp run --verbose`, which prints per-step milliseconds
 and a first-25%/last-25% slowdown comparison. The cost model, thread-scaling

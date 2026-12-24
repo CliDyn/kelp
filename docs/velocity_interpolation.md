@@ -30,8 +30,9 @@ perturbation, not a failure — unless `mesh.exact_nearest` is on (2026-09-12).
 
 ## 1. Three methods, one registry
 
-There are three horizontal velocity interpolators, and the configuration key
-`numerics.uv_interp` chooses between them:
+There are three horizontal velocity interpolators for velocities on elements and
+nodes, and the configuration key `numerics.uv_interp` chooses between them (the
+fourth value, `side`, belongs to C-grid meshes and is set by the reader: §8):
 
 - **`leastsq`** (the default) — a least-squares plane fitted to the velocities
   of the elements surrounding the nearest node (§2).

@@ -21,28 +21,34 @@ File layout: NEMO splits output by C-grid point into ``*_grid_T.nc`` (temp/salt/
 ssh), ``*_grid_U.nc`` (u), ``*_grid_V.nc`` (v), ``*_grid_W.nc`` (w).  Point
 ``data.ncinput`` at the **grid_T** file; the grid_U/grid_V siblings are derived by
 swapping the ``grid_T`` token in the basename (override with
-``data.ncinput_u`` / ``data.ncinput_v``).  ``grid_W`` is never read: in 3-D, W is
-recomputed from the u/v fluxes (``data.ncinput_w`` / ``open_dataset``'s
-``w_path`` are refused).  The land-sea mask + coordinates come from
+``data.ncinput_u`` / ``data.ncinput_v``).  In 3-D, W is recomputed from the u/v
+fluxes: that of ``grid_W`` is never read (``data.ncinput_w`` / ``open_dataset``'s
+``w_path`` are refused).  On the C-grid path scalars that grid_T does not hold, and the
+vertical diffusivity of ``diffusion.var_az`` (a grid_W file), come from the files of
+``data.ncinput_scalars``.  The land-sea mask + coordinates come from
 ``mesh.meshpath`` (``mesh_mask.nc`` / ``domain_cfg.nc``); the T-point path falls
 back to the grid_T file's ``nav_lon``/``nav_lat`` with an all-wet mask.
 """
 from __future__ import annotations
 
+import json
+from functools import partial
 from pathlib import Path
 from typing import Optional, Sequence
 
 import numpy as np
 import xarray as xr
 
+from ...core.config import az_kick_runs
 from ...core.io import VelocityField
 from ...core.mesh import Mesh
-from .. import register, _detect_engine, set_meshpath
-from .._sides import gather, w_from_side_fluxes
+from .. import register, _detect_engine, files_text, set_meshpath
+from .._sides import (SideStreams, az_at_interfaces, gather, refuse_other_times,
+                      refuse_speeds_on_land, velocity_names, w_from_side_fluxes)
 from ..structured import build_structured_mesh, c_grid_to_t, field_to_nodes
 from ._declare import is_cgrid
 from ._layout import _read_layout_flags, detect_nemo_cgrid_layout, nemo_cgrid_to_canonical
-from ._mesh import build_nemo_cgrid_mesh
+from ._mesh import NemoReaderData, build_nemo_cgrid_mesh
 from ._vertical import _check_zps_rule, _refuse_unsupported_vertical
 
 
@@ -63,40 +69,65 @@ def _engine(path):
 _CALENDAR_ALIASES = {"360d": "360_day", "365d": "noleap", "366d": "all_leap"}
 
 
+def _fix_calendars(raw) -> bool:
+    """Give the undecoded times of ``raw`` the CF names of their calendars; whether one
+    had another spelling."""
+    fix = {n: _CALENDAR_ALIASES[str(v.attrs["calendar"]).lower()]
+           for n, v in raw.variables.items()
+           if str(v.attrs.get("calendar", "")).lower() in _CALENDAR_ALIASES}
+    for n, cal in fix.items():
+        raw[n].attrs["calendar"] = cal
+    return bool(fix)
+
+
 def _expand(spec) -> list:
-    """One grid's files: a list/tuple as given, a string with glob characters
-    expanded (sorted; no match refuses), else the one path."""
-    if isinstance(spec, (list, tuple)):
-        files = [str(f) for f in spec]
-    elif any(c in str(spec) for c in "*?["):
-        import glob
-        files = sorted(glob.glob(str(spec)))
-        if not files:
-            raise FileNotFoundError(f"NEMO reader: no file matches {str(spec)!r}")
-    else:
-        files = [str(spec)]
+    """One grid's files: a path, a glob, or a list of both; every entry with glob
+    characters is expanded in its place (sorted; no match refuses)."""
+    import glob
+    files = []
+    for entry in spec if isinstance(spec, (list, tuple)) else [spec]:
+        found = (sorted(glob.glob(str(entry))) if any(c in str(entry) for c in "*?[")
+                 else [str(entry)])
+        if not found:
+            raise FileNotFoundError(f"NEMO reader: no file matches {str(entry)!r}")
+        files += found
     if not files:
         raise FileNotFoundError("NEMO reader: an empty file list")
     return files
 
 
-def _open_nemo(spec) -> xr.Dataset:
+def _refuse_other_variables(files) -> None:
+    """Refuse a list of files that hold different fields (each on time, y and x)."""
+    held = []
+    for f in files:
+        with xr.open_dataset(f, engine=_engine(f), decode_times=False) as raw:
+            held.append([str(n) for n, v in raw.data_vars.items()
+                         if v.ndim > 2 and str(v.dims[0]).lower().startswith("time")])
+    other = next((k for k, names in enumerate(held) if set(names) != set(held[0])), None)
+    if other is None:
+        return
+    first, second = (f"{', '.join(held[k]) or 'no field'} in {files[k]!r}" for k in (0, other))
+    raise ValueError(
+        f"NEMO reader: the {len(files)} files of one list hold different variables ({first}, "
+        f"{second}); the files of a list are joined along time and must hold the same ones. Give "
+        "the file of u as data.ncinput_u, that of v as data.ncinput_v, one file of T-points as "
+        "data.ncinput and the other variables as data.ncinput_scalars")
+
+
+def _open_nemo(spec, names=None) -> xr.Dataset:
     """Open one grid's file(s); ``xr.open_dataset`` that accepts NEMO/XIOS
     calendar spellings (``360d`` -> ``360_day``, ``365d`` -> ``noleap``,
     ``366d`` -> ``all_leap``), which cftime rejects.  Several files (a list or
     a glob) are joined along time with ``open_mfdataset`` (lazy, one chunk per
     file) and must be in strictly increasing time order.  A single file
-    without such an alias opens as one dataset."""
+    without such an alias opens as one dataset.  ``names``: join these variables
+    of several files alone."""
     files = _expand(spec)
     eng = _engine(files[0])
 
     def decode(raw):
-        fix = {n: _CALENDAR_ALIASES[str(v.attrs["calendar"]).lower()]
-               for n, v in raw.variables.items()
-               if str(v.attrs.get("calendar", "")).lower() in _CALENDAR_ALIASES}
-        for n, cal in fix.items():
-            raw[n].attrs["calendar"] = cal
-        return xr.decode_cf(raw), bool(fix)
+        fixed = _fix_calendars(raw)
+        return xr.decode_cf(raw), fixed
 
     if len(files) == 1:
         raw = xr.open_dataset(files[0], engine=eng, decode_times=False)
@@ -115,11 +146,13 @@ def _open_nemo(spec) -> xr.Dataset:
     ds = xr.open_mfdataset(files, engine=eng, decode_times=False, combine="nested",
                            concat_dim=tname, data_vars="minimal", coords="minimal",
                            compat="override", chunks={},
-                           preprocess=lambda d: decode(d)[0])
+                           preprocess=lambda d: decode(d)[0] if names is None
+                           else decode(d)[0][names])
     if tname in ds.indexes:
         ix = ds.indexes[tname]
         if not (ix.is_monotonic_increasing and ix.is_unique):
             ds.close()
+            _refuse_other_variables(files)
             raise ValueError(
                 f"NEMO reader: the time axis of {len(files)} files (first "
                 f"{files[0]!r}) is not strictly increasing: overlapping, repeated "
@@ -185,7 +218,8 @@ def _surface_2d(da: xr.DataArray) -> np.ndarray:
     return _squeeze_to_2d(da.values)
 
 
-def _read_raster(da, layout, kind, name, *, vector=False, check=False, surface=False):
+def _read_raster(da, layout, kind, name, *, vector=False, check=False, surface=False,
+                 keep_gaps=False):
     """The ONLY way the C-grid path reads a raster: ``da`` (a DataArray or array,
     trailing dims the raw ``(ny, nx)`` of ``layout``; ``surface`` takes the
     surface level of a depth dimension) -> its canonical float64 form
@@ -196,31 +230,45 @@ def _read_raster(da, layout, kind, name, *, vector=False, check=False, surface=F
     every raster that defines the flux (u, v of every record, tmask, e1t / e2t,
     e2u / e1v, e3t_0 / e3u_0 / e3v_0).  The T / S samples, bathymetry
     and the file's ``e3t`` are canonicalised silently (their stale copies
-    -- ``bathy_metry`` on the fold row, eddy-induced velocities -- are real)."""
+    -- ``bathy_metry`` on the fold row, eddy-induced velocities -- are real).
+    ``keep_gaps`` keeps missing values, which are 0 otherwise."""
     a = _surface_2d(da) if surface else np.asarray(da)
-    return nemo_cgrid_to_canonical(a, layout, kind, vector=vector, check=check, name=name)
+    return nemo_cgrid_to_canonical(a, layout, kind, vector=vector, check=check, name=name,
+                                   keep_gaps=keep_gaps)
 
 
-def _read_sides(ds, timestep, mesh, vd, *, surface) -> np.ndarray:
+def _read_sides(ds, timestep, mesh, vd, *, surface, ice_names=None) -> np.ndarray:
     """u and v of one record on the sides of the mesh, ``(S,)`` (``surface``) or
     ``(K, S)``, dtype ``vd``.  Zero wherever the face mask (derived from tmask,
-    not from what the file holds on land faces) says land."""
-    rd = mesh.reader_data
+    not from what the file holds on land faces) says land.
+
+    ``ice_names``: the record holds ice speeds, under these names in the file.  A side
+    without a number stays NaN, and speeds that are not on the U and V points are refused."""
+    rd, ice = mesh.reader_data, ice_names is not None
     if surface:
         closed = rd.face_levels == 0
     else:
         K = mesh.sides.vertical.zw.size - 1
         closed = np.arange(K)[:, None] >= rd.face_levels
     out = np.empty(closed.shape, vd)
-    n_u = rd.u_faces.size
+    n_u, recs = rd.u_faces.size, []
     for nm, kind, faces, part in (("u", "U", rd.u_faces, np.s_[..., :n_u]),
                                   ("v", "V", rd.v_faces, np.s_[..., n_u:])):
-        a = _read_raster(ds[nm].isel(time=timestep), rd.layout, kind, nm, vector=True,
-                         check=True, surface=surface)
+        rec = ds[nm].isel(time=timestep)
+        if ice:
+            rec = rec.load()
+            recs.append((rec, kind, nm))
+        a = _read_raster(rec, rd.layout, kind, nm, vector=True, check=not ice, surface=surface,
+                         keep_gaps=ice)
         if not surface and a.shape != (K,) + rd.layout.shape:
             raise ValueError(f"NEMO {nm} shape {a.shape} != (K, ny, nx) "
                              f"{(K,) + rd.layout.shape}")
         out[part] = gather(a.reshape(a.shape[:-2] + (-1,)), faces)
+    if ice:
+        refuse_speeds_on_land(out[closed], ice_names)
+        for rec, kind, nm in recs:      # after it: at other points the copies across the fold differ too
+            _read_raster(rec, rd.layout, kind, nm, vector=True, check=True, surface=surface,
+                         keep_gaps=True)
     out[closed] = 0.0
     return out
 
@@ -308,6 +356,62 @@ def _grid_point(da) -> str:
     return "T"
 
 
+def _holding(files, names) -> dict:
+    """``{name: files}``: the files that hold each of ``names``, for those that are in one."""
+    held = {}
+    for f in files:
+        with xr.open_dataset(f, engine=_engine(f), decode_times=False) as raw:
+            for nm in names:
+                if nm in raw.variables:
+                    held.setdefault(nm, []).append(f)
+    return held
+
+
+def _open_scalars(spec, names, dsU, u, u_files) -> tuple:
+    """The variables ``names`` from the files of ``data.ncinput_scalars``, each joined from
+    the files that hold it: ``{name: DataArray}`` as opened, but the two last dimensions under
+    the names of ``u``, and ``{name: files}``.  Refused: a name in no file, another raster
+    than that of ``u``, other records than those of ``dsU``."""
+    def stamps(ds):
+        t = _time_values(ds)
+        return np.full(_time_len(ds) or 0, "no time coordinate") if t is None else t
+
+    held = _holding(files := _expand(spec), names)
+    fields = {}
+    for nm in names:
+        if nm not in held:
+            raise ValueError(f"NEMO reader: the variable {nm!r} is neither in the grid_T files of "
+                             f"data.ncinput nor in those of data.ncinput_scalars ({files_text(files)})")
+        if nm in fields:
+            continue
+        group = [n for n in dict.fromkeys(names) if held.get(n) == held[nm]]
+        ds = _open_nemo(held[nm], group)
+        for n in group:
+            da, what = ds[n], f"{n} ({files_text(held[n])})"
+            u_what = f"{u.name} ({files_text(u_files)})"
+            if da.shape[-2:] != u.shape[-2:]:
+                raise ValueError(f"NEMO reader: {what} has {' x '.join(map(str, da.shape[-2:]))} "
+                                 f"points, {u_what} {' x '.join(map(str, u.shape[-2:]))}")
+            refuse_other_times("NEMO reader", what, stamps(ds), u_what, stamps(dsU))
+            fields[n] = da.rename({a: b for a, b in zip(da.dims[-2:], u.dims[-2:]) if a != b})
+    return fields, held
+
+
+def _join_az(merged, da, name) -> xr.Dataset:
+    """``merged`` with the ``A_z`` field ``da`` of a file as it was opened: under ``name``, on
+    ``(time, z_az, y, x)`` with the depths of its own levels, which may be one more than the
+    layers.  The attributes ``nemo_point`` and ``nemo_axis`` keep the point and the name of the
+    vertical dimension for :meth:`NemoReader.check_var_az`."""
+    axis = da.dims[1:-2]
+    var = da.variable.copy(deep=False)
+    var.attrs = {**var.attrs, "nemo_point": _grid_point(da), "nemo_axis": ", ".join(axis)}
+    var.dims = ("time", *(("z_az",) if len(axis) == 1 else axis), *merged["u"].dims[-2:])
+    merged[name] = var
+    if len(axis) == 1 and axis[0] in da.coords:
+        merged = merged.assign_coords(z_az=("z_az", da[axis[0]].values))
+    return merged
+
+
 def _refuse_unsupported_mode(mode_cfg, where):
     """Fail fast on mode settings the T-point path cannot honour."""
     if mode_cfg is None:
@@ -336,7 +440,7 @@ def _refuse_mesh_without_3d(mesh) -> None:
 
 
 @register("nemo")
-class NemoReader:
+class NemoReader(SideStreams):
     """Reader for NEMO output: the exact C-grid path and the T-point path."""
 
     @staticmethod
@@ -536,7 +640,8 @@ class NemoReader:
         return mesh
 
     @staticmethod
-    def open_dataset(path, v_path=None, w_path=None, mode_cfg=None, u_path=None) -> xr.Dataset:
+    def open_dataset(path, v_path=None, w_path=None, mode_cfg=None, u_path=None,
+                     diffusion=None, scalar_paths=None, scalar_names=None) -> xr.Dataset:
         """Assemble grid_T (+ derived/overridden grid_U, grid_V) into
         ONE dataset with vars u, v, ssh, temp, salt sharing (time, [z],
         y, x) — so the per-step reader and the prefetch ``isel(time=slice)`` work.
@@ -544,8 +649,17 @@ class NemoReader:
         Every path argument may be a glob or a list: the files of one grid are
         joined along time.  grid_U/grid_V default to the name-siblings of
         each grid_T file (the ``grid_T`` token swapped); ``u_path`` / ``v_path``
-        replace that for files without the token.  grid_W is never read and
+        replace that for files without the token.  grid_W is never looked for and
         ``w_path`` is refused (W comes from continuity).
+
+        ``diffusion`` (a ``DiffusionConfig``): in a 3-D run whose vertical kick reads a
+        field, ``var_az`` of grid_T is joined under its own name with a vertical dimension
+        of its own (:func:`_join_az`); a name that is not there is left out.
+
+        ``scalar_paths`` (``data.ncinput_scalars``): the files of the variables that the
+        files above do not hold, of ``scalar_names`` (in place of ``mode_cfg.sample_vars``,
+        ``var_az`` included); a name in none of them is refused.  The attribute
+        ``scalar_sources`` names the files (:func:`kelp.readers.scalar_sources`).
         """
         _refuse_unsupported_mode(mode_cfg, "open_dataset")
         if w_path:
@@ -613,9 +727,20 @@ class NemoReader:
         # A missing/typoed sample_var is dropped silently HERE but caught at the
         # run_tracking startup probe (read_scalar_fields raises ValueError on an
         # absent var before any I/O), so it is never a silent wrong answer.
-        for nm in (getattr(cfg, "sample_vars", None) or []):
-            for ds_x, g in ((dsT, "T"), (dsU, "U"), (dsV, "V")):
-                if nm in ds_x.variables:
+        var_az = (diffusion.var_az if getattr(cfg, "Fdrift3D", False) and az_kick_runs(diffusion)
+                  else None)
+        sampled = list(getattr(cfg, "sample_vars", None) or [])
+        scalars, sources = {}, {}
+        if scalar_paths:
+            names = sampled + ([var_az] if var_az else []) if scalar_names is None else scalar_names
+            sampled = [nm for nm in names if nm != var_az or nm in sampled]
+            absent = [nm for nm in names if nm not in dsT.variables and (
+                nm not in sampled or not (nm in dsU.variables or nm in dsV.variables))]
+            if absent:
+                scalars, sources = _open_scalars(scalar_paths, absent, dsU, dsU[u_n], u_files)
+        for nm in sampled:
+            for ds_x, g in ((dsT, "T"), (dsU, "U"), (dsV, "V"), (scalars, "T")):
+                if nm in ds_x:
                     pt = _grid_point(ds_x[nm])
                     if g != "T" or pt != "T":
                         raise ValueError(
@@ -624,12 +749,21 @@ class NemoReader:
                             f"the {pt if g == 'T' else g}-points; only T-point "
                             "fields (grid_T: temperature, salinity, ...) can be "
                             "sampled")
-                    data[nm] = _rename_tz_da(dsT[nm])
+                    data[nm] = _rename_tz_da(ds_x[nm])
                     break
+        levels = data["u"].sizes.get("z")
+        for nm in scalars.keys() & data.keys():
+            if levels is not None and data[nm].sizes.get("z", levels) != levels:
+                raise ValueError(f"NEMO reader: {nm} ({files_text(sources[nm])}) has "
+                                 f"{data[nm].sizes['z']} levels, {u_n} ({files_text(u_files)}) {levels}")
 
         merged = xr.Dataset({k: v.variable for k, v in data.items()})
         if getattr(cfg, "Fdrift3D", False) and "e3t" in dsT.variables:
             merged.attrs["nemo_t_files"] = t_files     # prepare() reads e3t from them (z*/vvl check)
+        if sources:
+            merged.attrs["scalar_sources"] = json.dumps(sources)
+        if var_az and (var_az in dsT.variables or var_az in scalars):
+            merged = _join_az(merged, (dsT if var_az in dsT.variables else scalars)[var_az], var_az)
         # Preserve a usable time axis (``.variable`` dropped coords) so dt
         # auto-detect / temporal_interp work, mirroring the other readers.
         tname = next((d for d in dsT.dims if d.lower().startswith("time")), None)
@@ -660,20 +794,36 @@ class NemoReader:
             _refuse_mesh_without_3d(mesh)
 
     @staticmethod
+    def _open_stream_file(path) -> xr.Dataset:
+        raw = xr.open_dataset(path, engine=_engine(path), decode_times=False)
+        _fix_calendars(raw)
+        name = next((d for d in raw.dims if str(d).lower().startswith("time")), "time")
+        return raw if name == "time" else raw.rename({name: "time"})
+
+    @staticmethod
+    def _stream_shapes(mesh, role) -> list:
+        rd = mesh.reader_data
+        return [tuple(rd.layout.raw_shape)] if isinstance(rd, NemoReaderData) else []
+
+    @staticmethod
     def mesh_layout(mesh) -> Optional[str]:
         """How a C-grid was read, the open edges included."""
         return None if mesh.sides is None else mesh.reader_data.layout.label()
 
     @staticmethod
     def variable_files(config, var) -> list:
-        """The grid_T file(s), whose time axis the merged dataset takes."""
-        spec = config.data.ncinput
-
-        def opener():
+        """The grid_T file(s), whose time axis the merged dataset takes; for a variable
+        that only files of ``data.ncinput_scalars`` hold, each of these."""
+        def opener(spec):
             ds = _open_nemo(spec)
             name = next((n for n in ds.dims if str(n).lower().startswith("time")), "time")
             return ds if name == "time" else ds.rename({name: "time"})
-        return [(str(spec), opener)]
+        spec, scalars = config.data.ncinput, getattr(config.data, "ncinput_scalars", "")
+        if scalars and not _holding(_expand(spec), [var]):
+            files = _holding(_expand(scalars), [var]).get(var, [])
+            if files:
+                return [(f, partial(opener, f)) for f in files]
+        return [(str(spec), partial(opener, spec))]
 
     @staticmethod
     def probe_uv_layout(ds, mode_cfg=None, mesh=None) -> str:
@@ -686,7 +836,10 @@ class NemoReader:
 
     @staticmethod
     def read_velocities(ds, timestep, mesh, mode_cfg=None, diffusion=None,
-                        sample_vars=None, velocity_float32=False) -> VelocityField:
+                        sample_vars=None, velocity_float32=False,
+                        keep_gaps=False) -> VelocityField:
+        """One record.  ``keep_gaps`` (C-grid path): u and v are ice speeds
+        (:func:`_read_sides`, ``ice_names``)."""
         _refuse_unsupported_mode(mode_cfg, "read_velocities")
         # em/m1 spatial diffusion would need Kh fields read onto T-points (node
         # layout); not wired yet -> fail fast (uniform diffusion works: its Kh is
@@ -702,10 +855,14 @@ class NemoReader:
             scal = (NemoReader.read_scalar_fields(ds, timestep, mesh, sample_vars,
                                                   mode_cfg) if sample_vars else None)
             if getattr(mode_cfg, "Fdrift3D", False):
-                return NemoReader._read_nemo_cgrid_3d(ds, timestep, mesh, vd, scal)
+                vel = NemoReader._read_nemo_cgrid_3d(ds, timestep, mesh, vd, scal)
+                if az_kick_runs(diffusion) and diffusion.var_az:
+                    vel.az = NemoReader._az_field(ds, timestep, mesh, diffusion.var_az)
+                return vel
             return VelocityField(
-                u=_read_sides(ds, timestep, mesh, vd, surface=True), v=np.empty(0, vd),
-                eta=np.zeros(mesh.n_nodes), w=None, uv_layout="side", scalars=scal)
+                u=_read_sides(ds, timestep, mesh, vd, surface=True,
+                              ice_names=velocity_names(mode_cfg) if keep_gaps else None),
+                v=np.empty(0, vd), eta=np.zeros(mesh.n_nodes), w=None, uv_layout="side", scalars=scal)
         if getattr(mode_cfg, "Fdrift3D", False):
             raise NotImplementedError(
                 "NEMO reader: mode.Fdrift3D needs mesh.nemo_grid: cgrid; the T-point "
@@ -780,10 +937,53 @@ class NemoReader:
             eta=np.zeros(mesh.n_nodes), uv_layout="side", scalars=scalars)
 
     @staticmethod
+    def check_var_az(mesh, ds, var_az: str, records: Sequence[int]) -> None:
+        """Refuse an ``A_z`` field (``diffusion.var_az``) that is not on the W points, or has
+        no value in the water at one of ``records``, the starting records of the run.
+
+        On the W points: one row per layer (its top) or per interface, at the depths of the
+        interfaces of the mesh within a tenth of a layer; without depths the names of the
+        file decide.
+        """
+        zw, da = mesh.sides.vertical.zw, ds[var_az]
+        point, axis = (da.attrs.get(k) for k in ("nemo_point", "nemo_axis"))
+        rows, K = da.sizes.get("z_az", 0), zw.size - 1
+        why = None
+        if not rows:
+            why = "has no levels"
+        elif rows not in (K, K + 1):
+            why = f"has {rows} levels ({axis}), the mesh has {K} layers"
+        elif point in ("U", "V", "F"):
+            why = f"lies on the {point} points ({axis})"
+        elif "z_az" in da.coords:
+            depth, thick = da["z_az"].values.astype(float), np.diff(zw)
+            if (np.abs(depth - zw[:rows]) > 0.1 * np.append(thick, thick[-1])[:rows]).any():
+                centres = ((zw[:-1] < depth[:K]) & (depth[:K] < zw[1:])).all()
+                why = (f"lies on the layer centres ({axis})" if centres else
+                       f"lies at other depths than the interfaces of the mesh ({axis})")
+        elif point != "W":
+            why = f"lies on the layer centres ({axis})"
+        if why is not None:
+            raise ValueError(f"diffusion.var_az={var_az!r} {why}; A_z must be given at the layer "
+                             "interfaces (the W points: votkeavt, avt, difvho)")
+        for record in records:
+            NemoReader._az_field(ds, record, mesh, var_az)
+
+    @staticmethod
+    def _az_field(ds, timestep, mesh, var_az: str) -> np.ndarray:
+        """``VelocityField.az`` of one record (:func:`~kelp.readers._sides.az_at_interfaces`)."""
+        rd = mesh.reader_data
+        a = _read_raster(ds[var_az].isel(time=timestep), rd.layout, "T", var_az, keep_gaps=True)
+        a = gather(a.reshape(a.shape[0], -1), rd.cells[:mesh.sides.n_wet])
+        return az_at_interfaces(a, mesh.sides, var_az,
+                                f"the record of {ds['time'].values[timestep]}")
+
+    @staticmethod
     def read_scalar_fields(ds, timestep, mesh, varnames, mode_cfg=None) -> dict:
         _refuse_unsupported_mode(mode_cfg, "read_scalar_fields")
         if mesh.sides is not None:
-            # the values of the wet cells, NaN on land (the files carry 0.0 there)
+            # the values of the wet cells, NaN on land (the files carry 0.0 there) and where a
+            # wet cell has no number (the thickness of the ice where there is none)
             three, n = getattr(mode_cfg, "Fdrift3D", False), mesh.sides.n_wet
             rd, out = mesh.reader_data, {}
             for nm in varnames:
@@ -792,7 +992,7 @@ class NemoReader:
                                      "in the dataset (grid_T, mode.sample_vars or "
                                      "statistics.variables).")
                 a = _read_raster(ds[nm].isel(time=timestep), rd.layout, "T", nm,
-                                 surface=not three)
+                                 surface=not three, keep_gaps=True)
                 a = a.reshape(a.shape[:-2] + (-1,))
                 if three and a.ndim == 1:      # no depth axis (sea surface height): one level
                     a = a[None]

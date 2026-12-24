@@ -21,8 +21,8 @@ architecture, strict non-interference holds: a configuration without \conf{data.
 remains bit-for-bit identical to the passive engine.
 
 This chapter documents external forcing streams, velocity-term integration, and the two surface-drift modules
-directly from the source code. \Cref{sec:surf-streams} presents the auxiliary-stream configuration, the three
-stream readers, record clocks and calendar classes, spatial and temporal sampling, vector-frame rotation, and
+directly from the source code. \Cref{sec:surf-streams} presents the auxiliary-stream configuration, the stream
+readers, record clocks and calendar classes, spatial and temporal sampling, vector-frame rotation, and
 preflight checks. \Cref{sec:surf-rkdriver} details how \code{velocity\_add} terms enter the Runge--Kutta stages
 through blocked fused twins and unfused dispatch, together with the zero-term bit-identity guard and the
 benchmark structure. \Cref{sec:surf-windage,sec:surf-stokes} develop the governing equations, discrete
@@ -67,16 +67,19 @@ neither run records nor trajectory attributes carry any stream metadata. When po
     \conf{data.aux\_streams} is refused naming the module, stream, and role.
 \end{itemize}
 
-\subsection{The three stream readers and common file combining}\label{sec:surf-stream-readers}
+\subsection{The stream readers and common file combining}\label{sec:surf-stream-readers}
 
 Streams reuse the reader registry (\cref{sec:input-reader}) via a three-method protocol
 (\srcfile{readers/}\allowbreak\srcfile{streams.py}): \fn{open\_stream} opens and combines the files (given the
 stream specification, the run mesh, the mode configuration, and the vector roles), \fn{stream\_grid} describes the
-grid the values sit on, and \fn{read\_stream\_record} reads one record on that grid. Three readers implement this protocol: \code{cf\_latlon},
-\code{fesom2}, and \code{healpix}. Any other registered reader is refused as not a stream reader, and
-\code{cf\_latlon} sets \code{stream\_only = True} so \conf{mesh.type: cf\_latlon} is refused.
+grid the values sit on, and \fn{read\_stream\_record} reads one record on that grid. Five readers implement this protocol: \code{cf\_latlon},
+\code{fesom2}, \code{healpix}, \code{nemo}, and \code{mitgcm}. Any other registered reader is refused as not a stream reader, and
+\code{cf\_latlon} sets \code{stream\_only = True} so \conf{mesh.type: cf\_latlon} is refused. The two C-grid
+readers (\code{nemo} and \code{mitgcm}, via \fn{SideStreams} in \srcfile{readers/\_sides.py}) serve sea-ice
+streams on the run's own C-grid mesh alone (\cref{sec:ice-cgrid}); requesting a plain (non-ice) auxiliary field
+from either reader is refused by \srcfile{engine/registry.py}.
 
-All three stream readers share a common file-combining function,
+All stream readers share a common file-combining function,
 \fn{combine\_}\allowbreak\fn{source\_variables} (\srcfile{readers/}\allowbreak\srcfile{streams.py}),
 rather than \fn{xarray.open\_}\allowbreak\fn{mfdataset}:
 \begin{enumerate}[leftmargin=1.5em]
@@ -103,7 +106,7 @@ rather than \fn{xarray.open\_}\allowbreak\fn{mfdataset}:
     \conf{numerics.velocity\_}\allowbreak\conf{float32} does not apply to auxiliary streams.
 \end{enumerate}
 
-The three readers differ in how they discover grids, handle vertical axes, and check vector frames:
+The readers differ in how they discover grids, handle vertical axes, and check vector frames:
 \begin{itemize}[leftmargin=1.5em]
   \item \emph{\code{cf\_latlon} (\srcfile{readers/cf\_latlon.py}).} Reads NetCDF, Zarr, and kerchunk reference
     stores on rectilinear grids with 1-D coordinates (CF conventions \S4.1, \S4.2, \S5.1). Longitude is located
@@ -152,13 +155,18 @@ The three readers differ in how they discover grids, handle vertical axes, and c
     \code{FESOM\_*} attributes pass \fn{check\_fesom\_}\allowbreak\fn{frame}. Atmospheric or wave archives stored on a different
     HEALPix \code{nside} than the ocean mesh cannot be read directly by \code{healpix} and must be remapped
     offline onto a regular latitude--longitude NetCDF or Zarr grid for \code{cf\_latlon}.
+  \item \emph{\code{nemo} and \code{mitgcm} (\srcfile{readers/\_sides.py:SideStreams}).} Allowed only in
+    runs on the matching C-grid mesh (\conf{mesh.nemo\_grid: cgrid} or \conf{mesh.type: mitgcm}) for sea-ice
+    fields (\code{masked\_uv} and \code{conc\_at} roles; plain fields are refused). Both validate raster
+    shapes against the mesh, verify normal U/V side speeds with \fn{refuse\_speeds\_on\_land} on the first
+    record with finite non-zero \code{u} at open and on every later record read, return compact side speeds
+    under \code{u} (with empty \code{v}) and cell scalars with missing values preserved as \code{NaN}, and
+    need no vector rotation (\cref{sec:ice-cgrid}).
 \end{itemize}
-
-\subsection{Stream clocks, calendar classes, and record selection}\label{sec:surf-stream-clocks}
 
 Every auxiliary stream must declare its own record clock; the primary run's \conf{data.time\_*} settings never
 apply to streams. Exactly one of two forms is required (\srcfile{core/config.py}, \srcfile{engine/streams.py}),
-covering the three conventions encountered in ocean and atmospheric archives:
+covering the conventions encountered in ocean and atmospheric archives:
 \begin{enumerate}[leftmargin=1.5em]
   \item \emph{Means stamped at the window end.} Fixed-cadence means may set \conf{time\_averaging: mean} (which
     shifts each timestamp to the midpoint between consecutive stamps, placing record~0 half an interval before
@@ -169,6 +177,9 @@ covering the three conventions encountered in ocean and atmospheric archives:
     exact calendar window centre and refuses missing months; \conf{time\_averaging: mean} accepts regular
     calendar months or years with a warning because its extrapolated first-record midpoint can differ from the
     true calendar centre by up to \SI{1.5}{\day}.
+  \item \emph{Means stamped at the window centre.} NEMO and CMIP6 output takes \conf{time\_stamp: centre} with
+    \conf{time\_window}; \conf{time\_averaging: mean} would place every record half a window early and is warned of
+    where the time bounds or the reader show the centre (\cref{sec:input-timeavg}).
   \item \emph{Means stamped at the window start.} Archives converted from GRIB often carry the reference time at
     the start of each averaging window; setting \conf{time\_stamp: start} with \conf{time\_window} places each
     record at its window centre (whereas \conf{time\_averaging: mean} would place every record a full window
@@ -412,11 +423,14 @@ checks every active stream across every realization (\conf{time.num\_runs}, stag
     single regular pattern determined by the first interval --- fixed ($< 28\,\si{\day} - \SI{60}{\second}$,
     all intervals within $\pm\SI{60}{\second}$), consecutive calendar months ($28\text{--}31\,\si{\day} \pm
     \SI{60}{\second}$), or consecutive calendar years ($360\text{--}366\,\si{\day} \pm \SI{60}{\second}$) ---
-    refusing any gap. Independently, \fn{check\_cadence} enforces each module requirement's
-    \code{max\_interval\_s} and \code{warn\_interval\_s} with a \SI{60}{\second} tolerance: any source interval
-    exceeding $\code{max\_interval\_s} + \SI{60}{\second}$ is refused (naming \code{modules.<m>} and
-    its key \code{max\_forcing\_interval\_h} or \code{max\_bgc\_interval\_s} when the module has one), and a one-record stream is
-    refused whenever a cadence limit is active.
+    refusing any gap. Independently, \fn{check\_cadence} compares the source intervals with the one a module sets,
+    with a \SI{60}{\second} tolerance. Records further apart give a warning, and the run goes on with linear
+    interpolation in time. The keys \conf{max\_forcing\_interval\_h} (wind and waves, \SI{6}{\hour}),
+    \conf{ice\_max\_interval\_d} and \conf{ocean\_max\_interval\_d} (\SI{1}{\day}) and \conf{max\_bgc\_interval\_s}
+    (\SI{5}{\day}) say from which interval on the run warns; a higher value silences the warning. \conf{sea\_ice} has no
+    key and warns above one day. Only \conf{dvm} refuses: light records more than \SI{3}{\hour} apart. A stream
+    with one record has no interval; \conf{dvm} refuses it as light, for the other modules the coverage check decides. Roles
+    and realizations that meet the same length of interval in one stream share one warning (\fn{merge\_roles}).
   \item \emph{Strict units without conversion.} \fn{check\_units} (\srcfile{engine/units.py}) checks each role
     against the module's required units class (\cref{tab:surf-units}). KELP converts no units. The units come
     from \conf{variables.<role>.units} when set, otherwise from the source variable's \code{units} attribute
@@ -480,7 +494,8 @@ an \code{area:} line gives its extent and the share of the mesh and the seeds ou
 \fn{MeshGrid}, \fn{LatLonGrid}, \fn{stream\_paths}, \fn{combine\_source\_variables}
 (\srcfile{readers/streams.py}). Readers: \fn{CfLatLonReader} (\srcfile{readers/cf\_latlon.py});
 \fn{Fesom2Reader.open\_stream}, \fn{stream\_grid}, \fn{read\_stream\_record} (\srcfile{readers/fesom2.py});
-\fn{HealpixReader.open\_stream}, \fn{stream\_grid}, \fn{read\_stream\_record} (\srcfile{readers/healpix.py}).
+\fn{HealpixReader.open\_stream}, \fn{stream\_grid}, \fn{read\_stream\_record} (\srcfile{readers/healpix.py});
+\fn{SideStreams}, \fn{refuse\_speeds\_on\_land} (\srcfile{readers/\_sides.py}).
 Placement, coverage, regularity, cadence, attributes, and \code{kelp info}: \fn{place\_stream},
 \fn{stream\_records}, \fn{planned\_steps}, \fn{records\_bound}, \fn{check\_coverage}, \fn{check\_mean\_stamps},
 \fn{check\_cadence}, \fn{resolve\_streams}, \fn{stream\_attributes}, \fn{info\_lines}
@@ -798,10 +813,22 @@ area in the middle of the ocean, with the status \code{OUTSIDE} of a particle th
 run names such a file and warns of seeds outside it; the end of the run counts the particles stopped there, apart
 from those that left the mesh.
 
-\paragraph{Floating objects in 3-D.} The wind acts only within the depth $D$, and \conf{windage} lifts nothing: seeds
-below $D$, or particles that vertical diffusion mixes down, drift with the current alone (the run warns). A
-floating object needs \conf{buoyancy} beside \conf{windage}, with a small upward speed (\SI{4}{mm\,s^{-1}} is
-enough) and \conf{surface\_outcome: to\_surfaced}, or a 2-D run.
+\paragraph{Wind averaged over days or months.} A mean wind is the mean of a vector: where the wind turns within the
+averaging period, its parts cancel. A monthly mean wind is therefore much weaker than the wind itself and has no
+storms. The drift of \conf{windage}, and of \conf{stokes} with \conf{source: wind\_fraction}, is then too slow: the steady
+part of the wind still acts, but the way back and forth and the spreading by changing winds are lost. Waves worked out
+from the wind, entrainment of oil and the erosion of icebergs by waves grow with the speed of the wind and come out too
+small. KELP warns where records are further apart than \conf{max\_forcing\_interval\_h} (default \SI{6}{\hour}) and goes on;
+interpolating the means to shorter intervals does not bring the loss back.
+
+\paragraph{Floating objects in 3-D.} The wind acts only within the depth $D$, and \conf{windage} lifts nothing:
+a passive particle follows downward water out of the wind's reach even when seeded at $z = 0$ (a few
+centimetres of sinking already weaken the default \SI{0.1}{\metre} taper, and under \code{surface\_only} the
+wind is lost in the first steps on every mesh). Without a lifting module, the run and \code{kelp info} warn
+for seeds below the wind's reach, for active vertical diffusion, or when seeds start at the surface with no
+vertical mixing (\fn{Windage.\_warn\_below}). A floating object needs a 2-D run, or \conf{buoyancy} beside
+\conf{windage} with a small upward speed (\SI{4}{mm\,s^{-1}} is enough) and \conf{surface\_outcome: to\_surfaced}
+(or \conf{clamp\_alive} without vertical mixing, which gives practically the 2-D tracks).
 
 \paragraph{Exactness versus approximation.} With a spatially uniform, constant wind, a spatially uniform zonal ocean
 velocity at most linear in time, and a particle on the equator ($\cos\latx = 1$) at $w(d) = 1$, RK2 and RK4
@@ -1212,10 +1239,10 @@ summarizes every allowed and refused axis.
 \toprule
 Axis & Allowed & Refused before output \\
 \midrule
-Mesh & \code{fesom2}, \code{healpix} (\code{healpix\_geometry: dual}), and side-velocity meshes (e.g.\ \code{nemo} with \conf{mesh.nemo\_grid: cgrid}, \code{mitgcm}) in 2-D only; any \conf{mesh.rotation} & \code{fesomc}, \code{fesom14}, \code{nemo} (\code{tpoint}, and \code{cgrid} in 3-D), \code{mitgcm} (in 3-D), HEALPix \code{pixel} geometry. \\
-Dimension / vertical & 2-D surface (\conf{sigma\_layer} null or 0, \conf{sigma\_mean: false}); 3-D z-level on \code{fesom2}/\code{healpix} with \conf{uv\_vertical: layer} & 2-D with \conf{sigma\_layer} $> 0$ or \conf{sigma\_mean: true}; 3-D on side-velocity meshes; 3-D with \conf{uv\_vertical: linear}; \code{stokes} \code{wind\_fraction} in 3-D. \\
+Mesh & \code{fesom2}, \code{healpix} (\code{healpix\_geometry: dual}), and side-velocity meshes (\code{nemo} with \conf{mesh.nemo\_grid: cgrid}, \code{mitgcm}) in 2-D and 3-D; any \conf{mesh.rotation} & \code{fesomc}, \code{fesom14}, \code{nemo} (\code{tpoint}), HEALPix \code{pixel} geometry. \\
+Dimension / vertical & 2-D surface (\conf{sigma\_layer} null or 0, \conf{sigma\_mean: false}); 3-D z-level on \code{fesom2}, \code{healpix} (\code{dual}), and side-velocity meshes with \conf{uv\_vertical: layer} & 2-D with \conf{sigma\_layer} $> 0$ or \conf{sigma\_mean: true}; 3-D with \conf{uv\_vertical: linear}; \code{stokes} \code{wind\_fraction} in 3-D. \\
 Integrator / time & \code{euler}, \code{rk2}, \code{rk4}; \conf{temporal\_reconstruction: linear}; \conf{on\_exhausted: stop}; forward or backward & \code{rk45}; \code{pchip}; \conf{time.on\_exhausted: cycle}. \\
-Diffusion & Off, \code{split} (\code{uniform}), \code{split\_rk} (2-D RK2/RK4 \code{em}/\code{m1} on \code{fesom2}/\code{healpix}), vertical $A_z$ kick (3-D \code{fesom2}/\code{healpix}) & \code{composition: combined}; non-\code{uniform} diffusion on side-velocity meshes. \\
+Diffusion & Off, \code{split} (\code{uniform}; isotropic in 3-D on side-velocity meshes), \code{split\_rk} (2-D RK2/RK4 \code{em}/\code{m1} on \code{fesom2}/\code{healpix}), vertical $A_z$ kick (3-D) & \code{composition: combined}; non-\code{uniform} diffusion on side-velocity meshes; unequal $K_h$ or porous partial cells in 3-D on side-velocity meshes. \\
 Other modules & \code{stokes (waves)} + \code{windage} (with \conf{stokes\_attribution}), \code{buoyancy}, \code{dvm}, \code{sea\_ice (two\_state)}, \code{bgc\_traits}, \code{biofouling}, \code{regulated\_sinking} & \code{windage} + \code{stokes (wind\_fraction)}; either with \code{sea\_ice (pure)} (\code{masked\_primary\_add}); \code{windage} + \code{oil} (\code{oil\_windage}). \\
 In-run statistics & All position-based items (\code{counts}, \code{crossings}, \code{regions}, \code{snapshots}, \code{face\_transports}, \code{budget}, \code{failures}, and \code{w}) & Every consumer of horizontal velocity (\code{u}, \code{v}, \code{u\_eddy}, \code{v\_eddy}, \code{delta\_u/v}, \code{change\_u/v}, \conf{references}, \code{age\_moments} \code{velocity}/\code{davis}, \conf{log\_properties} or \conf{along\_path.extrema} naming \code{u}/\code{v}, and \fn{FlowSampler}/\fn{sample\_velocity}). \\
 \bottomrule
@@ -1233,15 +1260,23 @@ plus windage and Stokes drift, whereas particles locked in sea ice (\code{SURFAC
 \code{FROZEN\_IN}) move at the sea-ice stream velocity alone and discard any windage or Stokes terms while
 locked.
 
-\paragraph{Side-velocity (C-grid) meshes and the coast rule.} In 2-D runs on a side-velocity mesh (such as
-NEMO with \conf{mesh.nemo\_grid: cgrid}), \conf{windage} and \conf{stokes} execute on the unfused path of
-\fn{generic\_step} with \code{cf\_latlon} auxiliary streams and optional \code{uniform} horizontal diffusion;
-in 3-D runs they are refused, and an auxiliary stream whose reader is the C-grid mesh itself is refused.
-Because wind, waves, and diffusion kicks can carry a particle across a closed coastal side, \fn{\_end\_on\_land}
-ends any particle whose step finishes in a dry cell as \code{OUTSIDE} / \code{OUT\_OF\_BOUNDS} at its
-step-start position (and ends seeds on land at once), printing both counts at the end of the run
-(\cref{sec:mod-sides}). Choose \conf{numerics.dt} so a particle moves less than one cell width per step to
-avoid jumping across a narrow strip of land.
+\paragraph{Side-velocity (C-grid) meshes and the coast rule.} On a side-velocity mesh (NEMO with
+\conf{mesh.nemo\_grid: cgrid} or MITgcm), \conf{windage} and \conf{stokes} execute in 2-D on the unfused path
+of \fn{generic\_step} and in 3-D (\conf{stokes} with \code{source: waves}) through \fn{side\_step\_3d} with
+\code{cf\_latlon} auxiliary streams and optional \code{uniform} horizontal diffusion (isotropic in 3-D) and
+vertical $A_z$ mixing; \code{nemo} and \code{mitgcm} auxiliary streams carry sea ice on the run's own mesh
+alone (\cref{sec:ice-cgrid}) and refuse plain wind or wave fields. In 3-D, the depth
+$d$ is measured below the resting sea surface ($z = 0$) in the cell containing each stage (including partial
+bottom cells; on the full reference layer under \conf{mesh.nemo\_partial\_cells: porous}), and at the end of
+the drift \fn{into\_column} puts any wet alive particle below its cell's bed onto that bed (so waves and wind
+can lift a particle at the bed over a bottom step, which the current alone cannot do). Because wind, waves, and
+two-dimensional diffusion kicks can carry a particle across a closed coastal side, \fn{crossed\_land} and
+\fn{\_end\_on\_land} end any particle whose step finishes in a dry cell or crosses land without a short way
+round through water as \code{OUTSIDE} / \code{OUT\_OF\_BOUNDS} at its step-start position when beaching is off,
+or strand it as \code{BEACHED} / \code{NONE} when \conf{numerics.beaching} is enabled
+(\cref{sec:mod-sides,sec:life-beach}; seeds on land end \code{OUTSIDE} at once). Keep \conf{numerics.dt} short
+against the scales of the flow and the coast: a step spanning several cells can no longer jump over land, but
+when stopped it ends at its start position.
 
 \paragraph{Backward tracking and particle densities.} Both \conf{windage} and \conf{stokes} declare
 \code{BackwardPolicy.}\allowbreak\code{ALLOW}. In backward runs ($\tdir = -1$), every velocity increment is multiplied by $\tdir$,

@@ -216,10 +216,13 @@ def build_nemo_cgrid_mesh(glamf, gphif, tmask2d, *, depth2d=None, e2u=None, e1v=
     pairs = cKDTree(_unit_xyz(nodes_lon, nodes_lat)).query_pairs(SAME_POINT_CHORD)
     if pairs:
         a_, b_ = min(pairs)
+        why = ("the raster is full width: a north fold whose repeated points do not coincide?"
+               if layout.periodic and not layout.fold else
+               "a crop through the fold that is not full width?")
         raise ValueError(
             f"NEMO C-grid mesh: {len(pairs)} pairs of mesh nodes coincide (e.g. "
             f"({nodes_lon[a_]:.4f}, {nodes_lat[a_]:.4f})): the layout does not merge them "
-            "(a crop through the fold that is not full width?)")
+            f"({why})")
     validate_quad_convexity(corners, nodes_lon, nodes_lat,
                             source=f"NEMO C-grid mesh '{name}'")
     n2e, n2e_count = build_node_to_elems(n_nodes, corners)
@@ -284,8 +287,9 @@ def build_nemo_cgrid_mesh(glamf, gphif, tmask2d, *, depth2d=None, e2u=None, e1v=
     mesh.sides = SideGrid(
         cell_sides=cell_sides, cell_side_sign=cell_side_sign, side_width=width,
         cell_area=np.empty(0) if area is None else on_cells(np.asarray(area, np.float64)),
-        cell_levels=on_cells(lev), n_wet=n_wet, vertical=vertical)
-    check_side_grid(mesh.sides, corners, face_levels == 0)
+        cell_levels=on_cells(lev), n_wet=n_wet, closed_sides=face_levels == 0,
+        vertical=vertical)
+    check_side_grid(mesh.sides, corners)
     mesh.reader_data = NemoReaderData(layout, *faces, face_levels, ej * nx + ei, zps_refusal)
     build_search(mesh)
     return mesh

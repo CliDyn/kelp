@@ -23,6 +23,7 @@ from kelp.readers.mitgcm.reader import MitgcmReader
 from kelp.statistics import FlowSampler, open_statistics
 from kelp.writers import load_trajectories
 from tests import _surface_drift_synth as sd
+from tests._interval_warning import interval_warnings
 from tests._mitgcm_files import DZ, FORMS, M, ZW, around, box, cell_mark, make, save, uniform, write
 from tests.test_side_modules import LAW, _grain_speed
 
@@ -136,6 +137,7 @@ def _hand_made():
         "hFacS": (("Z", "YG", "XC"), hs), "drF": ("Z", [10.0, 20.0]),
         "dxG": (("YG", "XC"), deg * np.array([[1.001, 1.002, 1.003], [1.004, 1.005, 1.006]])),
         "dyG": (("YC", "XG"), deg * np.array([[0.991, 0.992, 0.993], [0.994, 0.995, 0.996]])),
+        "maskInC": (("YC", "XC"), np.ones((2, 3))),
         "rA": (("YC", "XC"), np.array([[11.0, 12, 13], [21, 22, 23]]) * 1e8)},
         coords={"XG": [10.0, 11.0, 12.0], "YG": [0.0, 1.0]})
 
@@ -798,6 +800,25 @@ def test_an_open_boundary_with_water_beyond_it(tmp_path, regional):
         (grid.hFacW.values[:, keep, 9] > 0).sum(0))
 
 
+def test_first_row_and_column_without_the_mask(tmp_path, regional):
+    """Without ``maskInC`` the first row, and the first column of a box, may be an open boundary
+    of the model, where continuity gives a false vertical velocity: they are left out, and the
+    layout says so.  A grid that closes in longitude keeps its first column."""
+    for name, b, closes in (("box", regional, False), ("globe", box(0.0, 10.0, 36, -60.0, 60.0, 12, lowest=4), True)):
+        write(tmp_path / name, "xmitgcm", uniform(0.5, 0.0), b, inside=None)
+        mesh = _mesh(tmp_path / name)
+        water = b.levels > 0
+        wet = water.copy()
+        wet[[0, -1]] = False
+        if not closes:
+            wet[:, [0, -1]] = False
+        np.testing.assert_array_equal(mesh.reader_data.cells[:mesh.sides.n_wet], np.flatnonzero(wet))
+        n = int(water[0].sum() if closes else water[0].sum() + water[1:, 0].sum())
+        assert (f"no maskInC: {n} wet cells of the first row or column" in mesh.reader_data.layout) == (n > 0)
+        write(tmp_path / f"{name}_mask", "xmitgcm", uniform(0.5, 0.0), b)
+        assert "maskInC" not in _mesh(tmp_path / f"{name}_mask").reader_data.layout
+
+
 def _to_pole(lon, lat):
     """The sphere turned so that (5 E, 0 N) becomes the north pole."""
     a, b = np.deg2rad(lon - 5.0), np.deg2rad(lat)
@@ -901,7 +922,7 @@ def test_wind_on_a_2d_run(tmp_path, turning):
 @pytest.mark.parametrize("how", ["glob", "list"])
 def test_the_record_interval_of_a_module_scalar(tmp_path, flat, capsys, how):
     """The stamps come from the files that hold the scalar, in the order of their times:
-    accepted at 5 days, refused at 4."""
+    silent with a key of 5 days, a warning with 4."""
     grid, data = make("xmitgcm", uniform(0.0, 0.0), flat, amp=(1.0,) * 4, dt_file=5 * DAY)
     data["DIN"] = data.THETA.dims, np.full(data.THETA.shape, 2.0), {"units": "mmol m-3"}
     save(tmp_path, grid, data[["UVEL", "VVEL"]])
@@ -914,10 +935,11 @@ def test_the_record_interval_of_a_module_scalar(tmp_path, flat, capsys, how):
     path = _yaml(tmp_path, [5.03, 0.03, 1.0], modules={"regulated_sinking": module}, **more)
     assert kelp(["info", str(path)]) == 0
     assert "regulated_sinking" in capsys.readouterr().out
-    assert kelp(["run", str(path)]) == 0
+    assert interval_warnings(path) == []
     path = _yaml(tmp_path, [5.03, 0.03, 1.0], tag="short", modules={
         "regulated_sinking": {**module, "max_bgc_interval_s": 4.0 * DAY}}, **more)
-    _refused(path, capsys, "records 0 and 1 (2020-01-01T00:00:00 .. 2020-01-06T00:00:00) is 5 days")
+    (text,) = interval_warnings(path)
+    assert "records 0 and 1 (2020-01-01T00:00:00 .. 2020-01-06T00:00:00) is 5 days" in text
 
 
 # ---------------------------------------------------------------------------

@@ -26,9 +26,22 @@ SRC = Path(kelp.__file__).resolve().parents[1]
 UNIFORM = {"enabled": True, "scheme": "uniform", "kh_zonal": 1.0, "kh_meridional": 1.0}
 EM = {"enabled": True, "scheme": "em", "var_kh_zonal": "kh", "var_kh_meridional": "kh"}
 HEAD = "velocities on the cell sides (a C-grid) do not support: "
+DRY = "beaching.use_eta, dry_mask_var and zone_depth (nothing falls dry on fixed levels)"
 
 
-def _yaml(tmp_path, *, three_d=True, mode=None, data=None, case=None, **numerics):
+def _beach(*criteria, **more):
+    return {"beaching": {"enabled": True, **({"criteria": list(criteria)} if criteria else {}),
+                         **more}}
+
+
+def _criteria(*criteria):
+    return (f"beaching.criteria {list(criteria)} (give on_failure, which strands a step that ends "
+            "on land, alone or with coastal_element or stochastic; depth has no meaning on fixed "
+            "levels)")
+
+
+def _yaml(tmp_path, *, three_d=True, mode=None, data=None, case=None, partial_cells="shrunk",
+          **numerics):
     """The configuration file of a small closed C-grid box of ``K`` layers."""
     u = np.full((K, NY, NX), 0.1)
     gt, mm = _write_case(tmp_path, np.full((NY, NX), K), np.full((NY, NX), DZ), u, 0.0 * u,
@@ -36,7 +49,8 @@ def _yaml(tmp_path, *, three_d=True, mode=None, data=None, case=None, **numerics
     (tmp_path / "seeds.dat").write_text(f"{1.5 * D} {2.5 * D} 5.0\n")
     doc = {"mode": {"Fdrift2D": not three_d, "Fdrift3D": three_d, **(mode or {})},
            "numerics": {"dt": 600.0, "integrator": "rk4", "temporal_interp": True, **numerics},
-           "mesh": {"type": "nemo", "meshpath": mm, "nemo_grid": "cgrid"},
+           "mesh": {"type": "nemo", "meshpath": mm, "nemo_grid": "cgrid",
+                    "nemo_partial_cells": partial_cells},
            "data": {"ncinput": gt, "inicloud": str(tmp_path / "seeds.dat"),
                     "output_path": str(tmp_path / "out.nc"), "time_averaging": "instant",
                     **(data or {})},
@@ -61,26 +75,38 @@ def _refusals(path, capsys):
     return said
 
 
+EM_TEXT = "numerics.diffusion.scheme 'em' (valid: 'uniform')"
+
+
 @pytest.mark.parametrize("three_d,change,text", [
     (False, {"integrator": "rk45"}, HEAD + "integrator rk45"),
     (False, {"temporal_reconstruction": "pchip"}, HEAD + "numerics.temporal_reconstruction"),
-    (False, {"beaching": {"enabled": True}}, HEAD + "beaching"),
-    (False, {"integrator": "euler", "diffusion": EM}, HEAD + "diffusion scheme 'em'"),
-    (False, {"diffusion": EM}, HEAD + "diffusion scheme 'em'"),
-    (True, {"diffusion": EM}, HEAD + "diffusion scheme 'em', diffusion in 3-D (A_z included)"),
-    (True, {"diffusion": UNIFORM}, HEAD + "diffusion in 3-D (A_z included)"),
-    (True, {"elem_search": "walk"}, HEAD + "elem_search 'walk' in 3-D"),
+    (False, _beach(), HEAD + _criteria("depth")),
+    (False, _beach("stochastic"), HEAD + _criteria("stochastic")),
+    (True, _beach("on_failure", "depth"), HEAD + _criteria("on_failure", "depth")),
+    (True, _beach("on_failure", use_eta=True), HEAD + DRY),
+    (False, _beach("on_failure", dry_mask_var="mask"), HEAD + DRY),
+    (False, _beach("on_failure", "stochastic", zone_depth=20.0), HEAD + DRY),
+    (False, {"integrator": "euler", "diffusion": EM}, HEAD + EM_TEXT),
+    (False, {"diffusion": EM}, HEAD + EM_TEXT),
+    (True, {"diffusion": EM}, HEAD + EM_TEXT),
+    (True, {"diffusion": {**UNIFORM, "kh_meridional": 2.5}},
+     HEAD + "kh_zonal != kh_meridional in 3-D (1 and 2.5 m2/s; give both the same value)"),
+    (True, {"diffusion": UNIFORM, "partial_cells": "porous"},
+     HEAD + "diffusion in 3-D with the depth of partial cells on the full layer (cell_metres "
+            "'porous')"),
     (True, {"mode": {"uv_vertical": "linear"}}, HEAD + "mode.uv_vertical 'linear'"),
     (True, {"mode": {"max_levels": K}}, HEAD + f"mode.max_levels {K} in 3-D (the step uses all "
                                                f"{K + 1} interfaces of the mesh; remove the key)"),
-    (True, {"mode": {"max_levels": 2}, "beaching": {"enabled": True}},
-     HEAD + f"beaching, mode.max_levels 2 in 3-D (the step uses all {K + 1} interfaces of the "
-            "mesh; remove the key)"),
+    (True, {"mode": {"max_levels": 2}, **_beach("on_failure", "depth", zone_depth=20.0)},
+     HEAD + _criteria("on_failure", "depth") + ", " + DRY + ", mode.max_levels 2 in 3-D (the step "
+            f"uses all {K + 1} interfaces of the mesh; remove the key)"),
     (False, {"diffusion": {**UNIFORM, "composition": "combined"}},
      "diffusion.composition='combined' on scheme='uniform' is not supported; uniform always "
      "uses 'split'."),
-], ids=["rk45", "pchip", "beaching", "em-euler", "em-rk4", "em-3d", "uniform-3d", "walk-3d",
-        "uv_vertical", "max_levels", "two", "combined"])
+], ids=["rk45", "pchip", "beaching", "beaching-stochastic", "beaching-depth", "beaching-eta",
+        "beaching-dry-mask", "beaching-zone", "em-euler", "em-rk4", "em-3d", "unequal-3d",
+        "porous-3d", "uv_vertical", "max_levels", "two", "combined"])
 def test_run_info_and_sampler_refuse_alike(tmp_path, capsys, three_d, change, text):
     assert _refusals(_yaml(tmp_path, three_d=three_d, **change), capsys) == [text] * 3
 
@@ -88,9 +114,16 @@ def test_run_info_and_sampler_refuse_alike(tmp_path, capsys, three_d, change, te
 @pytest.mark.parametrize("three_d,change", [
     (True, {"mode": {"max_levels": K + 1}}), (True, {"mode": {"max_levels": 99}}),
     (False, {"mode": {"max_levels": 2}}), (False, {"elem_search": "walk"}),
-    (False, {"diffusion": UNIFORM}), (True, {"integrator": "euler"}), (True, {"integrator": "rk2"})],
-    ids=["max_levels-all", "max_levels-more", "max_levels-2d", "walk-2d", "uniform-2d", "euler",
-         "rk2"])
+    (True, {"elem_search": "walk"}),
+    (False, {"diffusion": UNIFORM}), (True, {"integrator": "euler"}), (True, {"integrator": "rk2"}),
+    (True, {"diffusion": UNIFORM}),
+    (True, {"diffusion": {**UNIFORM, "az_enabled": True, "az_const": 1e-3}}),
+    (True, {"partial_cells": "porous"}), (False, {"diffusion": {**UNIFORM, "kh_zonal": 2.0}}),
+    (False, _beach("on_failure", resuspension="auto")),
+    (True, _beach("on_failure", "coastal_element", "stochastic"))],
+    ids=["max_levels-all", "max_levels-more", "max_levels-2d", "walk-2d", "walk-3d", "uniform-2d",
+         "euler", "rk2", "uniform-3d", "az-3d", "porous", "unequal-2d", "beaching-2d",
+         "beaching-3d"])
 def test_what_a_side_run_may_use(tmp_path, three_d, change):
     path = _yaml(tmp_path, three_d=three_d, **change)
     assert main(["info", str(path)]) == 0

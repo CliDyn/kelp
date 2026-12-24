@@ -343,7 +343,7 @@ units; the driver writes the rest, and `run_single_realization` stamps `particle
 `kelp info` / short CLI smoke on the same config first, and add the metadata if the
 analysis reads it.
 
-**With a `statistics:` section** (`docs/statistics.md` §7) the driver needs nothing more:
+**With a `statistics:` section** (`docs/statistics/store.md` §7) the driver needs nothing more:
 
 - The scalars of `statistics.variables` are read with every snapshot and never written to the
   segments: `read_sv` takes them (`added_read_vars(cfg)`, the names the run does not read already),

@@ -524,7 +524,8 @@ def test_written_dtypes_in_layout():
     assert tuple(hd._ARRAY_INPUTS["post_step"]) == (
         "z", "lon", "lat", "lon_geo", "lat_geo", "ice_conc", "ice_conc_ok", "ice_conc0",
         "ice_conc0_ok", "ice_speed", "ice_all_masked", "ice_outside", "coastal", "depth_nn",
-        "ice_end_all_masked", "ice_thick", "ice_thick_ok", "ice_thick0", "ice_thick0_ok")
+        "ice_end_all_masked", "ice_thick", "ice_thick_ok", "ice_thick0", "ice_thick0_ok",
+        "u_start", "v_start", "eta_nn", "held", "slid", "depth_map_ok")
     from kelp.engine.preflight import _render
     from kelp.modules.buoyancy import Buoyancy
     reen = Buoyancy.parse_config({"w_sink": {"source": "lognormal", "median": 1e-3,

@@ -1,11 +1,11 @@
 # Biofouling (`modules.biofouling`)
 
-> **Covers:** algal biofouling of spherical microplastics in 3-D z-level runs (`kelp.modules.biofouling`, module id `39`, `version = "1"`) — the physical model, equations, and published sources; surface clamping and the held rule; biofilm sub-steps (`dt_ode`) and the outer-step coupling limit; model variable mappings, accepted units, `data.ts_convention`, and record-interval limits; invalid samples and trajectory counters; supported setups, module incompatibilities, backward refusal, output attributes, and `kelp info`.
+> **Covers:** algal biofouling of spherical microplastics in 3-D z-level runs (`kelp.modules.biofouling`, module id `39`, `version = "2"`) — the physical model, equations, and published sources; surface clamping, the held rule, and the biofilm on the bed; biofilm sub-steps (`dt_ode`) and the outer-step coupling limit; model variable mappings, accepted units, `data.ts_convention`, and the interval of the records; invalid samples and trajectory counters; supported setups, module incompatibilities, backward refusal, output attributes, and `kelp info`.
 > **Does not cover:** fixed-speed or unfouled settling laws (see `buoyancy.md`), auxiliary stream clock and grid rules (see `aux_streams.md`), vertical column integration and `A_z` diffusion (see `vertical.md`, `diffusion.md`), or internal module-author contracts (see `dev/engine.md`).
 > **Code:** `src/kelp/modules/biofouling.py:Biofouling`, `src/kelp/modules/biofouling.py:biofilm_geometry`, `src/kelp/modules/biofouling.py:encounter_kernel`, `src/kelp/modules/biofouling.py:loss_rate`, `src/kelp/modules/biofouling.py:phi1`, `src/kelp/modules/biofouling.py:biofilm_substep`, `src/kelp/modules/biofouling.py:bf_dietrich1982_npp`, `src/kelp/modules/biofouling.py:bf_w_term`, `src/kelp/engine/primary_cadence.py:check_primary_cadence`, `src/kelp/api/seawater.py:state` (authoritative implementation).
 > **Verified at:** see `docs/doc_map.yaml` (stamped via check_doc_sync --bless).
 
-The `biofouling` module (`kelp.modules.biofouling`, built-in module id `39`, `version = "1"`) models spherical microplastic particles that accumulate an algal biofilm, grow heavier, and sink through the water column, then lose biofilm through grazing and respiration in dark or cold water and may rise again. It implements the biofilm model of Kooi et al. (2017) in the 3-D host-model forcing form of Lobelle et al. (2021) and Fischer et al. (2022).
+The `biofouling` module (`kelp.modules.biofouling`, built-in module id `39`, `version = "2"`) models spherical microplastic particles that accumulate an algal biofilm, grow heavier, and sink through the water column, then lose biofilm through grazing and respiration in dark or cold water and may rise again. It implements the biofilm model of Kooi et al. (2017) in the 3-D host-model forcing form of Lobelle et al. (2021) and Fischer et al. (2022).
 
 Each particle carries its attached algal cell density `bf_a` (`A`, in `cells m-2` of clean plastic surface), its fouled radius `bf_r_tot` (m), its fouled bulk density `bf_rho_tot` (`kg m-3`), and its settling velocity `bf_w` (`m s-1`, **positive down**). The module sets the entire vertical settling velocity of its particles inside the vertical column step (`vertical.md`) on top of ocean vertical advection `w` and any vertical `A_z` diffusion kick.
 
@@ -106,7 +106,7 @@ beta_A = 4 pi (D_pl + D_a)(r_tot + r_a) + 0.5 pi r_tot^2 u_set + 1.3 gamma (r_to
 D_x    = k_B (T + 273.16) / (6 pi mu r_x)
 ```
 
-where `T` is temperature in °C, `mu = nu * rho_w` is dynamic viscosity (`kg m-1 s-1`), `k_B = 1.380649e-23 J K-1` is the Boltzmann constant, `eps = collision_eff`, `gamma` is the advective shear rate (`s-1`), `m_a` is grazing loss (`d-1` in configuration, converted to `s-1`), `r20` and `q10` set temperature-dependent respiration (`d-1` converted to `s-1`), and `u_set` is the differential-settling speed (equal to `|w|`, except zero under the held rule in §3). The three terms of `beta_A` represent Brownian motion, differential settling, and shear encounter. The `273.16` offset in the Brownian term follows Lobelle et al. (2021) and Fischer et al. (2022).
+where `T` is temperature in °C, `mu = nu * rho_w` is dynamic viscosity (`kg m-1 s-1`), `k_B = 1.380649e-23 J K-1` is the Boltzmann constant, `eps = collision_eff`, `gamma` is the advective shear rate (`s-1`), `m_a` is grazing loss (`d-1` in configuration, converted to `s-1`), `r20` and `q10` set temperature-dependent respiration (`d-1` converted to `s-1`), and `u_set` is the differential-settling speed (equal to `|w|`, except zero under the held rule in §3). A sphere that starts the step on the bed collects and grows nothing in that step: there `C = 0` and `mu_A = 0`, so `dA/dt = -(m_a + r20 * q10^((T - 20) / 10)) A` (§3). The three terms of `beta_A` represent Brownian motion, differential settling, and shear encounter. The `273.16` offset in the Brownian term follows Lobelle et al. (2021) and Fischer et al. (2022).
 
 Ambient algal concentration `c` (`mmol m-3`, clipped at `0`) is converted to cell number density `A_A` (`cells m-3`) using `basis` (Menden-Deuer and Lessard 2000; Kooi et al. 2017; Lobelle et al. 2021):
 
@@ -136,7 +136,10 @@ A clean buoyant plastic sphere (`rho_pl < rho_w`) starts with `bf_w < 0` and ris
 
 - **`surface_outcome` must be `clamp_alive`.** Setting `surface_outcome: to_surfaced` is refused (`surface_outcome: to_surfaced; a surfaced particle stops fouling, and fouling is what ends its floating; valid: clamp_alive`). Because `update_state` runs only on `ALIVE` particles, transitioning to `SURFACED` would halt biofilm growth permanently and prevent the particle from ever becoming negatively buoyant.
 - **The held rule at `z <= z_top`:** when a particle sits at or above the column top (`z <= z_top`) at the start of a step and its instantaneous velocity in a sub-step is upward (`w < 0`), the module sets `u_set = 0` in the encounter kernel `beta_A` (following Lobelle et al. 2021 and Fischer et al. 2022). A floating particle clamped at the surface is not moving vertically through the water and therefore cannot sweep up algae by differential settling. Brownian motion and advective shear remain active, so the biofilm grows until `rho_tot > rho_w` (`w >= 0`), at which point `u_set = |w|` is restored and the particle begins to sink. Without this rule, a stationary `1 mm` sphere at the surface would collect algae at its full rise speed and sink almost twice as early (about `14.9 d` instead of `27.5 d` under idealised `25 °C`, `1 mmol C m-3` conditions). A particle below `z_top`, or one at `z_top` that is already sinking (`w >= 0`), keeps `u_set = |w|`.
-- **At the bed (`bed_outcome`):** `clamp_alive` keeps a heavy particle resting `ALIVE` on the bed where its biofilm continues to decay (so it can re-float if it becomes lighter than bottom water, as Kreczak et al. 2021 analyse for subsurface trapping); `to_settled` freezes it at `z_bot` as `SETTLED` (`BOTTOM_HIT`) with its biofilm state unchanged; `to_retired` terminates it as `RETIRED` (`BOTTOM_HIT`).
+- **At the bed (`bed_outcome: clamp_alive`):** a heavy particle stays `ALIVE` on the bed. In every step that starts on the bed it only loses biofilm, by grazing and respiration: `dA/dt = -(m_a + r20 * q10^((T - 20) / 10)) A`. If it is lighter than the bottom water at the end of the step it rises in that same step, and from the next step on it collects algae and grows again in the water (Kreczak et al. 2021 analyse such trapping below the surface). In shallow lit water a sphere can therefore go up and down between the bed and the water above it.
+  - *Why nothing is collected:* the equations of §2.2 describe a sphere that moves through the water. One that lies on the bed does not move, so its settling speed `|w|` brings no algae to it. With that speed kept in `beta_A` a sphere on a shallow lit bed would grow heavier, count as faster, collect more, and grow without limit. That algae settle or grow on a sphere at the bed itself is not described by the model; the rule leaves it out.
+  - *When a sphere is on the bed:* at the start of a step its depth is that of the bed of its column (the depth at which the previous step stopped it). The rule holds for the whole step and all its biofilm sub-steps, whatever the settling velocity, so on the bed the result does not depend on `dt_ode`. A light sphere that a downward current or a mixing kick has pressed onto the bed loses film for that step too. A sphere carried over a deeper column is above the bed again and falls on. With vertical mixing `A_z` a sphere that a kick has lifted off the bed is in the water.
+- **At the bed (`bed_outcome: to_settled` or `to_retired`):** `to_settled` freezes it at `z_bot` as `SETTLED` (`BOTTOM_HIT`) with its biofilm state unchanged; `to_retired` terminates it as `RETIRED` (`BOTTOM_HIT`).
 
 ---
 
@@ -183,11 +186,11 @@ On every step where a particle starts `ALIVE` with valid temperature and salinit
 
 Because `r_tot` and `bf_w` grow dynamically with the biofilm, `biofouling` has no built-in static speed bound. If you supply `guard.w_max` (m s⁻¹, positive), preflight emits an `OuterGuard("layer crossing", ...)` warning whenever `|dt| > guard.layer_fraction * dz_min / guard.w_max` and (when vertical `A_z` diffusion is enabled) a `"warn"` `SubstepGuard("layer crossing", ...)` against `dt_sub`. Without `guard.w_max`, `biofouling_guard_w_max` is recorded as `"none"` and only `bf_layer_cross_steps` monitors layer crossings.
 
-**When `bf_layer_cross_steps` is large:** particles are crossing more than half a model layer (or multiple layers) on a single step-start sample of `T`, `S`, and biogeochemistry. **Shorten `numerics.dt`** until the count is small — increasing `N_sub` does not re-sample fields within a step and does not reduce `bf_layer_cross_steps`.
+**When `bf_layer_cross_steps` is large:** particles are crossing more than half a model layer (or multiple layers) on a single step-start sample of `T`, `S`, and biogeochemistry. **Shorten `numerics.dt`** until the count is small — increasing `N_sub` does not re-sample fields within a step and does not reduce `bf_layer_cross_steps`. What a step over several layers does to the result, and how to test it: [running.md](running.md), "Time step".
 
 ---
 
-## 5. Forcing fields, units, and record-interval limit
+## 5. Forcing fields, units, and interval of the records
 
 ### 5.1 Which model variables to supply
 
@@ -229,13 +232,13 @@ Rules on units:
 - For a list role on `bgc_stream` (e.g. `npp: [NPPd3D, NPPn3D]`), all members must share the same `units` attribute unless `data.aux_streams.<name>.variables.<role>.units` overrides it; disagreeing members are refused even when `algae_units` or `npp_units` is set (`data.aux_streams.<name>: the variables of role <role> carry different units ...`).
 - `biofouling` declares `reads_ts_convention() = True`: set `data.ts_convention` (`eos80` default for FESOM2, FESOM 1.4, and NEMO `ln_eos80`; `teos10` for NEMO `ln_teos10`). Under `teos10`, `biofouling_ts_convention = "teos10"` is written to trajectory attributes and `data.ts_convention = "teos10"` enters the resume run record and statistics compatibility record, so changing it across legs or shards is refused.
 
-### 5.3 Record-interval limit (`max_bgc_interval_s`)
+### 5.3 Interval of the records (`max_bgc_interval_s`)
 
-Every biogeochemical role (`algae`, and `npp` / `npp_denom` under `growth: npp`) carries a record-interval limit of `max_bgc_interval_s` (default `432000 s` = `5 days`, matching the 5-day means of Lobelle et al. 2021 and Fischer et al. 2022, with a `60 s` tolerance). Temperature and salinity have no module-specific cadence limit.
+Every biogeochemical role (`algae`, and `npp` / `npp_denom` under `growth: npp`) is compared with `max_bgc_interval_s` (default `432000 s` = `5 days`, matching the 5-day means of Lobelle et al. 2021 and Fischer et al. 2022, with a `60 s` tolerance). Where records are further apart, `kelp info` and the run give a warning, and the run goes on with the fields interpolated linearly in time. Temperature and salinity have no such interval.
 
-The limit is checked before any output and in `kelp info` for every realization on the **unshifted source timestamps** over the records the realization reads (before the midpoint shift of `data.time_averaging: mean` or `data.time_stamp`), whether the fields come from `bgc_stream` or from the run's primary dataset (`kelp.engine.primary_cadence`). On primary output with `time.on_exhausted: cycle`, a realization that wraps around the axis also checks every interval and the cycle seam. A single-record dataset cannot establish a cadence and is refused.
+The interval is measured before any output and in `kelp info` for every realization on the **unshifted source timestamps** over the records the realization reads (before the midpoint shift of `data.time_averaging: mean` or `data.time_stamp`), whether the fields come from `bgc_stream` or from the run's primary dataset (`kelp.engine.primary_cadence`). On primary output with `time.on_exhausted: cycle`, a realization that wraps around the axis also checks every interval and the cycle seam. A single record has no interval and gives no warning.
 
-Many archived biogeochemical runs (such as standard REcoM monthly output) write monthly means. To run with monthly forcing, raise `max_bgc_interval_s` explicitly (for example to `2764800.0`, 32 days); whenever `max_bgc_interval_s` differs from `432000.0`, it is recorded in the output attribute `biofouling_max_bgc_interval_s`. Note that monthly forcing preserves the qualitative sinking–resurfacing cycle but smooths out individual bloom timing.
+Many archived biogeochemical runs (such as standard REcoM monthly output) write monthly means. Raising `max_bgc_interval_s` (for example to `2764800.0`, 32 days) silences the warning for them; whenever `max_bgc_interval_s` differs from `432000.0`, it is recorded in the output attribute `biofouling_max_bgc_interval_s`. Monthly forcing preserves the qualitative sinking–resurfacing cycle but smooths out individual bloom timing.
 
 ---
 
@@ -272,7 +275,7 @@ All keys live under `modules.biofouling`. Unknown keys, booleans in numeric fiel
 | `guard.layer_fraction` | — | `0.5` | `(0, 1]` (fraction of `layer_dz` defining `bf_layer_cross_steps` and layer guards) |
 | `surface_outcome` | — | *(required)* | `clamp_alive` only |
 | `bed_outcome` | — | *(required)* | `clamp_alive`, `to_settled`, `to_retired` |
-| `max_bgc_interval_s` | s | `432000.0` | `> 0` (largest allowed BGC record interval, plus `60 s` tolerance) |
+| `max_bgc_interval_s` | s | `432000.0` | `> 0`; the run warns where BGC records are further apart (plus `60 s`, §5.3) |
 
 Under `growth: none` without `bgc_stream`, `npp_vars`, `npp_denom_vars`, `npp_denom`, and `npp_units` are ignored and omitted from the canonical run record (and no `biofouling_npp_*` attributes are written). Beside `bgc_stream`, any presence of `algae_vars`, `npp_vars`, or `npp_denom_vars` (even set to `null`) is refused.
 
@@ -288,7 +291,7 @@ Under `growth: none` without `bgc_stream`, `npp_vars`, `npp_denom_vars`, `npp_de
 | Valid `T`/`S`, and `algae`, `npp`, or `npp_denom` non-finite | `A_A = 0` and `mu_A = 0`: biofilm decays by grazing and respiration only; `bf_w` is computed from the decayed biofilm | `bf_invalid_bgc_steps` |
 | `algae < 0` or `npp < 0` (finite) | Clipped to `0` (`c = max(algae, 0)`, `mu_A >= 0`) | None |
 
-Near the bed no sample is lost: below the mid-depth of a node's last wet layer the value of that layer holds, whatever the store has below the bed (`docs/field_sampling.md` §2, "The scalars a module reads") — for temperature and salinity as for `algae`, `npp` and `npp_denom`, from the run's own output or from `bgc_stream` (on a side-velocity C-grid mesh, the containing cell's lowest wet layer holds at the bed, `docs/nemo.md` §5b). A wet layer without data stays missing and is counted.
+Near the bed no sample is lost: below the mid-depth of a node's last wet layer the value of that layer holds, whatever the store has below the bed (`docs/field_sampling.md` §2, "The scalars a module reads") — for temperature and salinity as for `algae`, `npp` and `npp_denom`, from the run's own output or from `bgc_stream` (on a side-velocity C-grid mesh, the containing cell's lowest wet layer holds at the bed, `docs/cgrid_modules.md`). A wet layer without data stays missing and is counted.
 
 ### 7.2 Output variables and where to read counts
 
@@ -308,10 +311,10 @@ Total per-particle state is `44` bytes (all carried in restarts; the module make
 
 ## 8. Supported setups, module combinations, and backward runs
 
-- **3-D z-level only:** requires `mode.Fdrift3D: true` on `fesom2`, `fesom14`, `healpix` (`mesh.healpix_geometry: dual`), or a side-velocity C-grid mesh (`mesh.nemo_grid: cgrid` or `mesh.type: mitgcm`, capability row `side_3d_biofouling`, `docs/nemo.md` §5b) with `euler`, `rk2`, or `rk4` and `numerics.temporal_reconstruction: linear`.
+- **3-D z-level only:** requires `mode.Fdrift3D: true` on `fesom2`, `fesom14`, `healpix` (`mesh.healpix_geometry: dual`), or a side-velocity C-grid mesh (`mesh.nemo_grid: cgrid` or `mesh.type: mitgcm`, capability row `side_3d_biofouling`, `docs/cgrid_modules.md`) with `euler`, `rk2`, or `rk4` and `numerics.temporal_reconstruction: linear`.
   - Refused in 2-D, on FESOM-C sigma meshes (capability rows `biofouling_2d` and `fesomc_sigma`; the `update_state` kernel reads `layer_dz`, which requires a 3-D z-level run), and on HEALPix `pixel` geometry: it is 2-D only, so a 2-D run is refused for that reason, and a 3-D configuration asking for it is refused because a once-per-step sample of the run's own output, or a `healpix` stream, needs the dual geometry.
   - Refused with `numerics.integrator: rk45` (row `rk45`) and `numerics.temporal_reconstruction: pchip` (because primary passive `temp`/`salt` sampling is not defined with PCHIP).
-  - `time.on_exhausted: cycle` is allowed when BGC fields come from the primary dataset (with the seam checked by cadence preflight) and refused when `bgc_stream` is used (auxiliary streams never cycle).
+  - `time.on_exhausted: cycle` is allowed when BGC fields come from the primary dataset (the seam then counts as an interval between records) and refused when `bgc_stream` is used (auxiliary streams never cycle).
 - **Incompatible modules:**
   - Refused with **`modules.oil`** (rule `oil_biofouling`, regardless of `oil.vertical`): an oil particle starts at the surface as a slick rather than a plastic sphere in the water column.
   - Refused with any other writer of `velocity.vertical` — **`modules.buoyancy`**, **`modules.dvm`**, and **`modules.regulated_sinking`** (rule `vertical_biofouling`): `biofouling` computes the complete vertical settling speed from the particle's biofilm, and adding a second vertical velocity would move particles inconsistently with that biofilm state.

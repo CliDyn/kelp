@@ -301,6 +301,19 @@ def parse_output_schedule(text: str) -> Tuple[str, int, int]:
 # small time helpers (cftime, any calendar)
 # ----------------------------------------------------------------------------
 
+def stamps_centred(leads, widths) -> bool:
+    """Whether time bounds put every stamp at the middle of its averaging window, within a
+    tenth of the window (a calendar month stamped on its 15th or 16th).
+
+    ``leads``: the stamp minus the lower bound of each record, ``widths``: the upper minus the
+    lower bound, in one unit.  Records with bounds of no width are left out; False when no
+    record is left."""
+    leads, widths = np.asarray(leads, dtype=np.float64), np.asarray(widths, dtype=np.float64)
+    window = widths > 0.0
+    return bool(window.any()
+                and (np.abs(leads[window] / widths[window] - 0.5) <= 0.1).all())
+
+
 def _iso(t) -> str:
     return t.isoformat()
 

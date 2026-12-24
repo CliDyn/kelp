@@ -130,7 +130,7 @@ def test_wind_and_current_add(tmp_path, how):
     current, wind, n = (-0.2, 0.25), (12.0, -3.0), 12
     _write(tmp_path, Flow.uniform(*current), dt_file=n * DT)
     more = _wind(tmp_path, *wind, n=3)
-    numerics = {"local": {}, "walk": {"elem_search": "walk"}, "split diffusion of zero": {
+    numerics = {"local": {"elem_search": "local"}, "walk": {"elem_search": "walk"}, "split diffusion of zero": {
         "diffusion": {"enabled": True, "scheme": "uniform", "composition": "split",
                       "kh_zonal": 0.0, "kh_meridional": 0.0, "seed": 3}}}[how]
     x, y, out, _ = _run(_config(tmp_path, "both", TILES, more, n_steps=n, **numerics))
@@ -140,7 +140,7 @@ def test_wind_and_current_add(tmp_path, how):
     assert (out["status"] == ALIVE).all()
     assert (np.sign(x[:, 0]) != np.sign(x[:, -1])).any()
     if how != "local":
-        x0, y0, *_ = _run(_config(tmp_path, "plain", TILES, more, n_steps=n))
+        x0, y0, *_ = _run(_config(tmp_path, "plain", TILES, more, n_steps=n, elem_search="local"))
         np.testing.assert_array_equal([x, y], [x0, y0])
 
 
@@ -211,7 +211,7 @@ def test_wind_onto_land_ends_the_particle(tmp_path, capsys, search):
     np.testing.assert_allclose([x[1, :2], y[1, :2]], want[:, 1, :2], atol=1e-9)
     assert want[0, 0, 3] < SHORE < x[0, -1] and want[0, 1, 2] < -21.0 < x[1, -1]
     assert "alive 1, outside (interpolation_failed) 1, outside (out_of_bounds) 2\n" in log
-    assert "outside: 2 left the water at the coast in this call (pushed onto land)\n" in log
+    assert "outside: 2 left the water at the coast in this call (pushed onto or across land)\n" in log
 
 
 def test_a_cut_run_ends_the_same_particles(tmp_path, capsys):
@@ -360,30 +360,19 @@ def _refused(path, capsys, *words):
     assert not path.with_suffix(".zarr").exists()
 
 
-@pytest.mark.parametrize("module", ["windage", "stokes"])
-def test_refused_in_3d(tmp_path, capsys, module):
-    _write(tmp_path, Flow.uniform(0.0, 0.0), three_d=True, dt_file=SPAN)
-    more = _wind(tmp_path, 5.0, 0.0)
-    if module == "stokes":
-        sd.wave_file(tmp_path / "waves.nc", T0 + SPAN * np.arange(2), 0.1, 0.0, 2.0, 6.0, **GRID)
-        more = {"modules": {"stokes": {"stream": "waves"}}, "data": {"aux_streams": {
-            "waves": sd.stream(tmp_path / "waves.nc", sd.WAVE_ROLES)}}}
-    _refused(_config(tmp_path, "deep", [[0.5, 0.5, 5.0]], more, three_d=True), capsys,
-             f"module '{module}' is not supported", "mesh side, vertical z_level")
-
-
 def test_the_scope_of_velocity_terms():
     """The check behind the capability row, and its text for the other meshes."""
     from tests.test_module_registry import _facts
     from kelp.engine import registry
     scope = registry._VelocityScope(("windage",), None)
-    registry._check_velocity_terms(scope, _facts(mesh="side", vertical="2d"))
-    for mesh, vertical in (("side", "z_level"), ("fesomc", "2d")):
-        with pytest.raises(ValueError, match="in 2-D, with velocities on the cell sides"):
-            registry._check_velocity_terms(scope, _facts(mesh=mesh, vertical=vertical))
+    for vertical in ("2d", "z_level"):
+        registry._check_velocity_terms(scope, _facts(mesh="side", vertical=vertical))
+    with pytest.raises(ValueError, match="FESOM2 and HEALPix meshes and with velocities on the "
+                                         "cell sides in this version .mesh fesomc, vertical 2d"):
+        registry._check_velocity_terms(scope, _facts(mesh="fesomc", vertical="2d"))
 
 
-@pytest.mark.parametrize("reader,words", [(NAME, ("cf_latlon, fesom2, healpix",)),
+@pytest.mark.parametrize("reader,words", [(NAME, ("sea ice", "reader cf_latlon")),
                                           ("fesom2", ("atmos", "mesh"))])
 def test_refused_wind_on_a_mesh(tmp_path, capsys, reader, words):
     """A stream on the C-grid itself, or on the nodes of a mesh the run does not have."""

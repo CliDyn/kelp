@@ -19,23 +19,28 @@ a joint is stored twice, with opposite signs where the axes turn round (tiles
 0/1 and 2/3).  The record of a joint is taken from the tile named first.
 
 The reader is what ``kelp.readers`` asks for and nothing more: ``load_mesh``,
-``open_dataset``, ``read_velocities`` and, for sampling, ``read_scalar_fields``.
-It keeps nothing on the mesh: the data file holds the bathymetry too, and the sides
-are numbered again for every record.  A reader for real output keeps the numbers in
-``mesh.reader_data``.
+``open_dataset``, ``read_velocities`` and, for sampling, ``read_scalar_fields``;
+``read_velocities`` hands over a field of ``A_z`` (``(time, zi, tile, y, x)``, at the
+interfaces) when the run has one.
+The data file holds the bathymetry too, and the sides are numbered again for every record;
+a file of the sea ice (``SideStreams``) has none, and the numbers kept in
+``mesh.reader_data`` serve.  A reader for real output takes them from there always.
 """
 from typing import NamedTuple
 
 import numpy as np
 import xarray as xr
 
+from kelp.core.config import az_kick_runs
 from kelp.core.io import VelocityField
 from kelp.core.mesh import Mesh, build_node_to_elems, build_search
 from kelp.core.side_grid import SideGrid, ZLevelSides, check_side_grid
 from kelp.readers._declare import ReaderDeclaration
-from kelp.readers._sides import compact_sides, gather, w_from_side_fluxes
+from kelp.readers._sides import (SideStreams, az_at_interfaces, compact_sides, gather,
+                                 refuse_speeds_on_land, velocity_names, w_from_side_fluxes)
 
-DECLARATION = ReaderDeclaration(velocity_layout=lambda options: "side")
+DECLARATION = ReaderDeclaration(velocity_layout=lambda options: "side",
+                                var_az=lambda options: None)
 
 #: (tile, edge) that owns the points, (tile, edge) of their copies, the sign between
 #: their axes; the points of the two edges run in opposite order at every joint
@@ -81,13 +86,17 @@ def topology(levels: np.ndarray) -> Topology:
     return Topology(cells, corners[cells], sides, side_sign, used, open_to[used])
 
 
+def _numbers(ds, mesh) -> Topology:
+    return topology(ds["levels"].values) if "levels" in ds else mesh.reader_data
+
+
 def _flat(ds, name: str) -> np.ndarray:
     """``(..., tile, y, x)`` -> ``(..., points)``."""
     a = ds[name].values
     return a.reshape(a.shape[:-3] + (-1,))
 
 
-class SideReader:
+class SideReader(SideStreams):
     """2-D and, with layer thicknesses ``dz`` in the grid file, 3-D."""
 
     @staticmethod
@@ -119,9 +128,11 @@ class SideReader:
                     elem_nodes=elem, elem_center_lon=lon[elem].mean(1),
                     elem_center_lat=lat[elem].mean(1), node_to_elems=n2e,
                     node_to_elems_count=count, sigma=zw)
-        mesh.sides = SideGrid(t.cell_sides, t.cell_side_sign, width, area, lev, n_wet, vertical)
-        check_side_grid(mesh.sides, elem, t.side_levels == 0)
+        mesh.sides = SideGrid(t.cell_sides, t.cell_side_sign, width, area, lev, n_wet,
+                              t.side_levels == 0, vertical)
+        check_side_grid(mesh.sides, elem)
         build_search(mesh)
+        mesh.reader_data = t
         return mesh
 
     @staticmethod
@@ -131,24 +142,40 @@ class SideReader:
         return xr.open_dataset(path)
 
     @staticmethod
+    def _open_stream_file(path):
+        return xr.open_dataset(path, decode_times=False)
+
+    @staticmethod
+    def _stream_shapes(mesh, role):
+        nt = 1 + max(max(a, b) for a, _, b, _, _ in JOINTS)
+        n = round((mesh.n_elements / nt) ** 0.5)
+        return [(nt, n + (role == "v"), n + (role == "u"))]
+
+    @staticmethod
     def read_velocities(ds, timestep, mesh, mode_cfg=None, diffusion=None, sample_vars=None,
-                        velocity_float32=False) -> VelocityField:
-        rec, t = ds.isel(time=timestep), topology(ds["levels"].values)
-        u = gather(np.concatenate([_flat(rec, "U"), _flat(rec, "V")], axis=-1), t.points)
+                        velocity_float32=False, keep_gaps=False) -> VelocityField:
+        rec, t = ds.isel(time=timestep), _numbers(ds, mesh)
+        pair = ("u", "v") if keep_gaps else ("U", "V")
+        u = np.atleast_2d(gather(np.concatenate([_flat(rec, n) for n in pair], axis=-1), t.points))
         u = u.astype(np.float32 if velocity_float32 else np.float64)
+        if keep_gaps:
+            refuse_speeds_on_land(u[0, t.side_levels == 0], velocity_names(mode_cfg))
         u[np.arange(u.shape[0])[:, None] >= t.side_levels] = 0.0       # land holds no number
-        three_d = mode_cfg is not None and mode_cfg.Fdrift3D
+        three_d, az = mode_cfg is not None and mode_cfg.Fdrift3D, None
+        if az_kick_runs(diffusion) and diffusion.var_az:
+            az = az_at_interfaces(gather(_flat(rec, diffusion.var_az), t.cells[:mesh.sides.n_wet]),
+                                  mesh.sides, diffusion.var_az, str(rec["time"].values))
         return VelocityField(
             u=u if three_d else u[0], v=np.empty(0, u.dtype), eta=np.zeros(mesh.n_nodes),
             w=w_from_side_fluxes(u, mesh.sides).astype(u.dtype) if three_d else None,
-            uv_layout="side", scalars=SideReader.read_scalar_fields(
+            az=az, uv_layout="side", scalars=SideReader.read_scalar_fields(
                 ds, timestep, mesh, sample_vars, mode_cfg) if sample_vars else None)
 
     @staticmethod
     def read_scalar_fields(ds, timestep, mesh, varnames, mode_cfg=None) -> dict:
-        t, lev, out = topology(ds["levels"].values), mesh.sides.cell_levels, {}
+        t, lev, out = _numbers(ds, mesh), mesh.sides.cell_levels, {}
         for name in varnames:
-            a = gather(_flat(ds.isel(time=timestep), name), t.cells)
+            a = np.atleast_2d(gather(_flat(ds.isel(time=timestep), name), t.cells))
             a[np.arange(a.shape[0])[:, None] >= lev] = np.nan
             out[name] = a if mode_cfg is not None and mode_cfg.Fdrift3D else a[0]
         return out

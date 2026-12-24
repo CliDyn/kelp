@@ -727,6 +727,12 @@ def _zero_in_the_ground(a: np.ndarray, name: str, mesh, layout: str, layers,
     raise ValueError(text)
 
 
+def _mesh_cut(extract: bool) -> dict:
+    """The metadata of a mesh file the regional extraction tool wrote (its global attribute
+    ``subset_tool``): what cut the mesh out of a larger one; nothing for any other file."""
+    return {"mesh_cut": "a regional extract (subset_tool)"} if extract else {}
+
+
 def _print_elem_levels(meta: dict) -> None:
     """The loaders' progress line on the element bottoms."""
     if meta:
@@ -835,6 +841,7 @@ def _load_mesh_nc(nc_path: Path, r_earth: float = 6_367_500.0,
         ds.close()
         raise
     _print_elem_levels(elem_levels)
+    cut = _mesh_cut("subset_tool" in ds.ncattrs())
 
     ds.close()
 
@@ -869,7 +876,7 @@ def _load_mesh_nc(nc_path: Path, r_earth: float = 6_367_500.0,
         r_earth=r_earth,
         rotation_angles=rotation_angles,
         metadata={"meshpath": str(nc_path), "source": "netcdf",
-                  **elem_levels, **node_levels},
+                  **elem_levels, **node_levels, **cut},
     )
     if elem_areas is not None:
         mesh._elem_areas = elem_areas
@@ -990,6 +997,7 @@ def _load_mesh_zarr(zarr_path: Path, r_earth: float = 6_367_500.0,
         ds.close()
         raise
     _print_elem_levels(elem_levels)
+    cut = _mesh_cut("subset_tool" in ds.attrs)
 
     ds.close()
     print(f"    Zarr mesh loaded  ({_time.perf_counter() - t0:.1f}s)")
@@ -1021,7 +1029,7 @@ def _load_mesh_zarr(zarr_path: Path, r_earth: float = 6_367_500.0,
         r_earth=r_earth,
         rotation_angles=rotation_angles,
         metadata={"meshpath": str(zarr_path), "source": "zarr",
-                  **elem_levels, **node_levels},
+                  **elem_levels, **node_levels, **cut},
     )
     if elem_areas is not None:
         mesh._elem_areas = elem_areas
@@ -1275,7 +1283,7 @@ def _multifile_open(src, mode_cfg, diffusion=None, extra=()):
     ``<name>.fesom.*.nc``), else ``None`` (fall through to the broad-glob
     path).  Required variables with zero matching files raise a clear
     ``ValueError`` naming the var + glob.  ``diffusion`` (when the Az
-    kick is active) adds ``var_az`` to the assembled family — cycle1
+    kick is active) adds ``var_az`` to the assembled family: the model
     stores ``Av.fesom.<year>.nc`` per year like every other variable.
 
     ``extra`` (a pure-ice run: the concentration) adds required names after
@@ -1928,6 +1936,15 @@ class Fesom2Reader:
         raise ValueError(_missing_w_message(
             mode_cfg, where="the dataset",
             present=sorted(str(v) for v in ds.data_vars)))
+
+    @staticmethod
+    def check_var_az(mesh: Mesh, ds: xr.Dataset, var_az: str, records: Sequence[int]) -> None:
+        """Refuse an ``A_z`` field on the mid-layers, from its dimensions (nothing is read)."""
+        if _az_var_is_mid_layer(ds, var_az):
+            raise ValueError(
+                f"diffusion.var_az={var_az!r} lives on the "
+                "mid-layers — Az must be interface-based (dim nz, "
+                "same layout as w)")
 
     @staticmethod
     def read_velocities(ds: xr.Dataset, timestep: int, mesh: Mesh,

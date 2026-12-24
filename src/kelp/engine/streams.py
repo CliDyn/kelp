@@ -32,6 +32,7 @@ from __future__ import annotations
 import dataclasses
 import json
 import math
+import re
 import warnings
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -641,6 +642,42 @@ def cadence_keys(resolved) -> Dict[str, str]:
             for key in CADENCE_KEYS if key in (rm.config or {})}
 
 
+#: the end of the warning on ice records more than a day apart (Docquier et al., 2017: monthly
+#: means drift at about half the speed of daily ones)
+SLOW_ICE_TEXT = ("means over longer periods give too slow a drift of the ice, and interpolation in "
+                 "time does not bring it back")
+
+
+def long_interval_text(limit: float, module: Optional[str], key: Optional[str]) -> str:
+    """What the warning on a long record interval says after the interval: the threshold, its key
+    and what the run does.  Without a key the threshold is the module's own; one of a day is that
+    of the ice."""
+    limit = float(limit)
+    if module and key:
+        return (f"longer than the {limit:g} s of modules.{module}.{key}; the run interpolates "
+                "linearly in time between the records and misses all that is shorter (a larger "
+                f"{key} silences this warning)")
+    if limit == _DAY:
+        return f"longer than a day; {SLOW_ICE_TEXT}"
+    return f"longer than the {limit:g} s the module's sources resolve"
+
+
+def merge_roles(texts: Sequence[str]) -> List[str]:
+    """The texts with one for the roles and the realizations whose interval has the same source, the
+    same length and the same threshold: ``roles <a>, <b>: the interval between <the first>``."""
+    merged: Dict[Any, Tuple[str, List[str]]] = {}
+    for text in texts:
+        found = re.search(r"\brole (\S+): the interval between .*? is ", text)
+        if found is None:
+            merged.setdefault(text, (text, []))
+            continue
+        key = (text[:found.start()], text[found.end():])
+        merged.setdefault(key, (text[found.end(1):], []))[1].append(found.group(1))
+    return [rest if not roles else
+            f"{key[0]}role{'s' if len(set(roles)) > 1 else ''} {', '.join(dict.fromkeys(roles))}"
+            f"{rest}" for key, (rest, roles) in merged.items()]
+
+
 def check_cadence(seconds: np.ndarray, labels: Sequence[str], indices: np.ndarray, *,
                   max_interval_s: Optional[float], warn_interval_s: Optional[float], name: str,
                   role: str, n_records: int, module: Optional[str] = None,
@@ -649,10 +686,10 @@ def check_cadence(seconds: np.ndarray, labels: Sequence[str], indices: np.ndarra
 
     ``seconds`` are the source stamps (before any midpoint shift or
     placement), ``indices`` the cadence range; a one-index range is checked
-    on its adjacent intervals.  A stream with one record has no interval: a
-    limit then refuses it.  An interval longer than ``max_interval_s + 60``
+    on its adjacent intervals.  A stream with one record has no interval: with
+    ``max_interval_s`` it is refused.  An interval longer than ``max_interval_s + 60``
     is refused; the first longer than ``warn_interval_s + 60`` gives the
-    returned warning.  When the module has a key that sets the limit
+    returned warning (:func:`long_interval_text`).  When the module has a key that sets the limit
     (``key``), the refusal names ``modules.<module>`` and that key.
     ``where`` (a variable of the run's own output) takes the place of the
     stream in every text, e.g. ``data.ncinput``; without it the texts name
@@ -668,6 +705,8 @@ def check_cadence(seconds: np.ndarray, labels: Sequence[str], indices: np.ndarra
     head = _prefix(name) if where is None else where
     records = "the stream records" if where is None else "the records"
     if n_records == 1:
+        if max_interval_s is None:
+            return None
         if where is not None:
             raise ValueError(f"{where}: the record interval of {role} cannot be established: it "
                              "has one record")
@@ -695,8 +734,8 @@ def check_cadence(seconds: np.ndarray, labels: Sequence[str], indices: np.ndarra
                              "the module's cadence")
         if (warning is None and warn_interval_s is not None
                 and d > float(warn_interval_s) + tol):
-            warning = (f"{head}: role {role}: {interval}, longer than the "
-                       f"{float(warn_interval_s):g} s the module's sources resolve")
+            warning = (f"{head}: role {role}: {interval}, "
+                       f"{long_interval_text(warn_interval_s, module, key)}")
     return warning
 
 
@@ -953,8 +992,8 @@ def _area(grid, mesh, particles, stopping: List[str]) -> Tuple[Optional[str], Op
     if not (n and stopping):
         return text, None
     return text, (f"{n} of {total} particles start outside the area of the stream "
-                  f"({area_text(grid)}); {who} stops them in their first step (status 'outside'): "
-                  "take a forcing file that covers the seeds")
+                  f"({area_text(grid)}); {who} stops such a particle in the first step that "
+                  "needs a value there (status 'outside'): take a forcing file that covers the seeds")
 
 
 def resolve_streams(config, mesh, resolved, ds_primary, *, starts,
@@ -1010,7 +1049,7 @@ def resolve_streams(config, mesh, resolved, ds_primary, *, starts,
     keys = cadence_keys(resolved)
     if not streams or not all_fields:
         return {}
-    from ..readers import get_reader, time_axis_epoch
+    from ..readers import centred_mean_text, get_reader, time_axis_epoch
     from ..readers.streams import source_vars
     from .units import check_units
 
@@ -1042,6 +1081,11 @@ def resolve_streams(config, mesh, resolved, ds_primary, *, starts,
         if unread:
             notes.append(f"{where}: no module reads the variables {', '.join(unread)}; they are "
                          "not opened")
+        if (spec.time_averaging == "mean" and spec.time_offset is None
+                and axis.seconds.size > 1):
+            text = centred_mean_text(f"{where}.", spec.reader, first.centred)
+            if text is not None:
+                notes.append(text)
 
         # units, per requirement (a role read by two modules is checked for each)
         units: Dict[str, Optional[str]] = {}
@@ -1116,7 +1160,7 @@ def resolve_streams(config, mesh, resolved, ds_primary, *, starts,
                                          max_interval_s=f.max_interval_s,
                                          warn_interval_s=f.warn_interval_s, name=name,
                                          role=f.role, n_records=n_rec, module=f.module,
-                                         key=keys.get(f.module))
+                                         key=f.cadence_key or keys.get(f.module))
                     if text is not None and text not in notes:
                         notes.append(text)
             if spans:
@@ -1158,6 +1202,7 @@ def resolve_streams(config, mesh, resolved, ds_primary, *, starts,
                              masked[0], read_records, clock, int(axis.seconds.size))
             if ice.units_warning is not None and ice.units_warning not in notes:
                 notes.append(ice.units_warning)
+        notes = merge_roles(notes)
         if warn:
             for text in notes:
                 warnings.warn(text, UserWarning, stacklevel=2)
@@ -1260,7 +1305,7 @@ def _grid_text(plan: StreamPlan, mode_cfg) -> str:
         if g.flip_lon:
             text += "; longitudes flipped (descending in the files)"
         return text
-    text = f"the run mesh ({g.n_nodes} nodes)"
+    text = f"the run mesh ({g.n_nodes} {'cells' if g.kind == 'side' else 'nodes'})"
     sizes = sorted({_vertical_size(plan.ds, n) for n, k in g.layouts.items() if k != "2d"}
                    - {None})
     if sizes:
@@ -1312,6 +1357,9 @@ def info_lines(plans: Mapping[str, StreamPlan], mode_cfg=None, *,
         lines.append(f"    {'variables:':<11}" + parts[0])
         for p in parts[1:]:
             lines.append(f"    {'':<11}{p}")
+        if getattr(plan.grid, "kind", None) == "side" and plan.ice is not None:
+            from .primary_ice import SIDE_SPEEDS_TEXT
+            lines.append(f"    {'':<11}ice velocity: {SIDE_SPEEDS_TEXT}")
         lines.append(f"    {'resident:':<11}up to {plan.resident_records} record"
                      f"{'s' if plan.resident_records != 1 else ''}, "
                      f"{plan.resident_bytes / 1e6:.1f} MB")

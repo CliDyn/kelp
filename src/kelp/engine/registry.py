@@ -28,8 +28,9 @@ none), ``capability_name()`` (the name the capability matrix matches,
 default the module's name), ``reads_ts_convention()`` (whether the module
 depends on ``data.ts_convention``, default no), ``refuses_resuspension()`` (a reason to
 refuse the resuspension of beached particles, default None; checked by
-:func:`resolve_config`) and ``backward_refusal()`` (the text of the refusal of
-a backward run, default None: the registry's own texts); the boundaries, the proposals and the initial
+:func:`resolve_config`), ``backward_refusal()`` (the text of the refusal of
+a backward run, default None: the registry's own texts) and ``bed_map()`` (the map of
+``data.maps`` that gives the bed, default None; :class:`BedMapUse`); the boundaries, the proposals and the initial
 pairs are checked against the module's resources (``boundary.surface``,
 ``boundary.bottom``, ``status.proposal``, ``status.initial``) and decide the
 declared codes.
@@ -69,7 +70,7 @@ from .capabilities import CapabilityRow, RunFacts
 from .primary_ice import CLOCK_REFUSAL
 from .status import DeclaredCodes, declared_codes
 
-__all__ = ["BOTTOM_OUTCOMES", "BUILTIN_MODULES", "DRIVEN_HOOKS", "ID_LIMIT", "IceSource",
+__all__ = ["BED_MAP_RULES", "BOTTOM_OUTCOMES", "BedMapUse", "BUILTIN_MODULES", "DRIVEN_HOOKS", "ID_LIMIT", "IceSource",
            "LOCK_OUTPUTS", "OPTIONAL_METHODS",
            "POST_STEP_OUTPUTS", "PROPOSABLE", "REASON_INPUTS", "ResolvedModule", "ResolvedModules",
            "SURFACE_OUTCOMES", "StreamField", "VELOCITY_ADD_OUTPUTS", "VELOCITY_WRITER_HOOKS",
@@ -88,6 +89,7 @@ BUILTIN_MODULES: Mapping[str, str] = MappingProxyType({
     "oil": "kelp.modules.oil:Oil",
     "biofouling": "kelp.modules.biofouling:Biofouling",
     "regulated_sinking": "kelp.modules.regulated_sinking:RegulatedSinking",
+    "iceberg": "kelp.modules.iceberg:Iceberg",
 })
 #: the hooks this version of KELP drives (their inputs: kelp.api.HOOK_INPUTS)
 DRIVEN_HOOKS: FrozenSet[str] = frozenset({"init_particles", "vertical_velocity", "post_step",
@@ -101,7 +103,8 @@ LOCK_OUTPUTS: Tuple[Tuple[str, ...], ...] = (("alpha",), ("alpha", "kh_scale"))
 _LOCK_KINDS: Tuple[str, ...] = ("state", "field")
 #: the velocity_lock inputs of a stage: read only by a kernel of kind "field"
 _FIELD_LOCK_INPUTS: Tuple[str, ...] = ("stage", "c_stage", "lon", "lat", "z", "lock_conc",
-                                       "lock_conc_ok", "lock_uv_ok")
+                                       "lock_conc_ok", "lock_uv_ok", "lock_thick",
+                                       "lock_thick_ok")
 #: the statuses a velocity_lock kernel of kind "field" may run on (the particles the
 #: integrator moves)
 _FIELD_LOCK_STATUSES: Tuple[str, ...] = ("ALIVE", "SURFACED")
@@ -133,13 +136,15 @@ _FIELD_HOOKS: FrozenSet[str] = frozenset({"update_state", "velocity_add", "verti
 _FIELD_PREFIX = "field."
 _FIELD_OK_PREFIX = "field_ok."
 #: the inputs of update_state that exist only in a 3-D z-level run
-_LAYER_INPUTS: Tuple[str, ...] = ("layer", "layer_dz")
+_LAYER_INPUTS: Tuple[str, ...] = ("layer", "layer_dz", "on_bed")
 #: the stream evaluators of this version: requirements on a stream of the run's own mesh,
 #: expanded at resolution, exempt from the reader rule, evaluated by the core (the ice lock
 #: and the end-of-step evaluation)
 _STREAM_EVALUATORS: Tuple[str, ...] = ("masked_uv", "conc_at")
-#: the stream readers on the run's own mesh
-_MESH_STREAM_READERS: Tuple[str, ...] = ("fesom2", "healpix")
+#: the stream readers whose fields the core samples for a module: a latitude-longitude grid,
+#: and the nodes of the run's own mesh.  Any other reads the sea ice on the cells and sides of
+#: that mesh (``readers._sides.SideStreams``)
+_SAMPLED_STREAM_READERS: Tuple[str, ...] = ("cf_latlon", "fesom2", "healpix")
 #: the fixed head of the outputs of a post_step kernel: a status proposal and, optionally, its
 #: depth; the writes (properties of the kernel's module and mask.<name> outputs) follow the head
 POST_STEP_OUTPUTS: Tuple[Tuple[str, ...], ...] = (("status", "reason", "z"), ("status", "reason"))
@@ -195,7 +200,13 @@ OPTIONAL_METHODS: Mapping[str, Callable[[Any], Any]] = MappingProxyType({
     "reads_ts_convention": lambda m: False,
     "refuses_resuspension": lambda m: None,
     "backward_refusal": lambda m: None,
+    "bed_map": lambda m: None,
 })
+#: how a map of the bed is read under a particle: the least depth within half of its length, or
+#: the depth at its centre
+BED_MAP_RULES: Tuple[str, ...] = ("footprint", "centre")
+#: the post_step input that says whether depth_nn is that of the map
+_MAP_OK = "depth_map_ok"
 #: the outcomes accepted at the sea surface and at the bed
 SURFACE_OUTCOMES: Tuple[Outcome, ...] = (Outcome.CLAMP_ALIVE, Outcome.TO_SURFACED,
                                          Outcome.TO_RETIRED)
@@ -205,7 +216,7 @@ BOTTOM_OUTCOMES: Tuple[Outcome, ...] = (Outcome.CLAMP_ALIVE, Outcome.TO_SETTLED,
 PROPOSABLE: Tuple[int, ...] = (int(ParticleStatus.ALIVE), int(ParticleStatus.BEACHED),
                                int(ParticleStatus.OUTSIDE), int(ParticleStatus.SURFACED),
                                int(ParticleStatus.SETTLED), int(ParticleStatus.RETIRED))
-#: the reasons a proposal may carry: every StatusReason member (0-11)
+#: the reasons a proposal may carry: every StatusReason member (0-12)
 _PROPOSABLE_REASONS: Tuple[int, ...] = tuple(int(r) for r in StatusReason)
 #: the status each non-default outcome declares
 _OUTCOME_STATUS: Mapping[Outcome, int] = MappingProxyType({
@@ -221,6 +232,9 @@ _THICK_PRIMARY = ("primary", "passive_step", "conc_at")
 #: a scalar of the run's own output sampled once per step: (stream, role, evaluator); its
 #: source_var names the dataset's variable
 _PASSIVE_PRIMARY = ("primary", "passive_step", None)
+#: the evaluators of the run's own output over a depth (stream="primary")
+_COLUMN_EVALUATORS: Tuple[str, ...] = ("column_anomaly", "column_mean", "column_at",
+                                      "column_top")
 #: the refusal of a conc_at requirement whose params are not {"volume": 0 or 1}
 _VOLUME_REFUSAL = 'conc_at needs params {"volume": 0 or 1}'
 #: the refusal of a conc_at requirement without a masked_uv one on its source
@@ -376,6 +390,7 @@ class StreamField:
     max_interval_s: Optional[float]
     warn_interval_s: Optional[float]
     evaluator: Optional[str]
+    cadence_key: Optional[str] = None    # the module's key a cadence refusal names
 
 
 @dataclass(frozen=True)
@@ -425,11 +440,57 @@ class PrimaryField:
         The variable in the run's dataset.
     units : str or None
         The units class the variable must have (None: not checked).
+    depth_from : str or None
+        The property of the module that gives the depth of the sample, m
+        (None: the particle's own depth).
     """
     module: str
     module_id: int
     role: str
     source_var: str
+    units: Optional[str] = None
+    depth_from: Optional[str] = None
+
+
+@dataclass(frozen=True)
+class ColumnField:
+    """One field of the run's own output a module reads as an average over a depth, as the
+    velocity at that depth, or as the top layer beside one (the evaluators ``column_*`` of
+    ``FieldRequirement``).
+
+    Attributes
+    ----------
+    module, module_id
+        The requesting module.
+    kind : str
+        ``"active_stage"`` or ``"passive_step"``.
+    evaluator : str
+        ``"column_anomaly"``, ``"column_mean"``, ``"column_at"`` or ``"column_top"``.
+    role : str
+        The name its kernels read; of a velocity the east component.
+    north : str or None
+        The role of the north component; None for a scalar.
+    source_var : str or None
+        The variable of a scalar in the run's dataset; None: the run's own velocity.
+    depth_from : str or None
+        The property of the module that gives the depth, m; None for ``column_top``.
+    params : (float, float) or None
+        ``(c1, c2)`` of the mean of ``max(c1 x + c2 x**2, 0)``; None: the plain mean.
+    offset_const : str or None
+        The constant of the module's preflight subtracted from a scalar first.
+    units : str or None
+        The units class the variable of a scalar must have (None: not checked).
+    """
+    module: str
+    module_id: int
+    kind: str
+    evaluator: str
+    role: str
+    north: Optional[str]
+    source_var: Optional[str]
+    depth_from: Optional[str]
+    params: Optional[Tuple[float, float]]
+    offset_const: Optional[str]
     units: Optional[str] = None
 
 
@@ -464,14 +525,23 @@ class ResolvedModules:
     # the (status, reason) pairs of every initial_pairs() of the run, sorted
     initial: Tuple[Tuple[int, int], ...] = ()
     # the scalars of the run's own output the modules read once per step, in run order (never
-    # among stream_fields), and their distinct source_var names, first appearance first
+    # among stream_fields); primary_scalars: the distinct source_var names of primary_fields,
+    # then of column_fields, first appearance first
     primary_fields: Tuple[PrimaryField, ...] = ()
     primary_scalars: Tuple[str, ...] = ()
     # the velocity_lock kernel is of kind "field" (evaluated at every integrator stage)
     field_lock: bool = False
     # (module, role, source_var, max_interval_s, warn_interval_s) of every primary field with a
-    # limit on its record interval, in run order (checked by engine.primary_cadence)
-    primary_cadence: Tuple[Tuple[str, str, str, Optional[float], Optional[float]], ...] = ()
+    # limit on its record interval, in run order (checked by engine.primary_cadence);
+    # source_var None: the run's own velocity, one entry per module and limit
+    primary_cadence: Tuple[Tuple[str, str, Optional[str], Optional[float], Optional[float]],
+                           ...] = ()
+    # FieldRequirement.cadence_key of each entry of primary_cadence
+    primary_cadence_keys: Tuple[Optional[str], ...] = ()
+    # the averages over a depth of the run's own output, in run order
+    column_fields: Tuple[ColumnField, ...] = ()
+    # the map that gives the bed under the particles; None = the bed of the mesh
+    bed_map: Optional["BedMapUse"] = None
 
     @property
     def property_modules(self) -> Dict[str, str]:
@@ -640,7 +710,7 @@ def _pairs(name: str, method: str, props) -> Tuple[Tuple[int, int], ...]:
     """The (status, reason) pairs ``props`` that the method ``method`` of module ``name`` returned,
     as the sorted tuple of unique int pairs.  TypeError: not a tuple or list, an item not a
     2-tuple, an element not an integer or a bool; ValueError: a status not in PROPOSABLE, a reason
-    not in 0-11 (every StatusReason)."""
+    not in 0-12 (every StatusReason)."""
     if not isinstance(props, (tuple, list)):
         raise TypeError(f"modules.{name}: {method} must return a tuple of (status, reason) "
                         f"pairs, got {_type_name(props)}")
@@ -905,12 +975,24 @@ def _check_write_when(where: str, kernel: KernelSpec, props: List[str], masks: L
                              f"an entry (<property>, {mask}), or no such output")
 
 
+def _kernel_reads(req: FieldRequirement) -> bool:
+    """Whether the kernels of the module read the field as ``field.<role>`` (the ice evaluators
+    are read by the core)."""
+    return req.evaluator is None or req.evaluator in _COLUMN_EVALUATORS
+
+
+def _primary_source(req: FieldRequirement) -> Optional[str]:
+    """The variable of a once-per-step scalar of the run's own output, whatever its evaluator;
+    None for every other requirement."""
+    return req.source_var if (req.stream, req.role) == _PASSIVE_PRIMARY[:2] else None
+
+
 def _field_roles(reqs: List[FieldRequirement]) -> Dict[str, Dict[str, int]]:
-    """kind -> {role: index into ``reqs``} of the requirements a kernel may read (those without
-    an evaluator); a vector gives both its roles."""
+    """kind -> {role: index into ``reqs``} of the requirements a kernel may read
+    (:func:`_kernel_reads`); a vector gives both its roles."""
     out: Dict[str, Dict[str, int]] = {kind: {} for kind in FIELD_ROLES}
     for i, req in enumerate(reqs):
-        if req.evaluator is not None:
+        if not _kernel_reads(req):
             continue
         for role in (req.var, req.north):
             if role is not None:
@@ -983,8 +1065,8 @@ def _check_lock_kernel(where: str, name: str, kernel: KernelSpec, writes: Frozen
     """A ``velocity_lock`` kernel of module ``name``: its kind (:data:`_LOCK_KINDS`), its outputs
     (:data:`LOCK_OUTPUTS` of kind ``"state"``, ``(alpha)`` of kind ``"field"``), ``alpha`` exactly
     with ``velocity.lock`` and ``kh_scale`` exactly with ``diffusion.kh_scale`` in the module's
-    writes, and the run's ice velocity.  Refuses (ValueError) naming the kernel, the output and
-    the resource."""
+    writes, the run's ice velocity, and for ``lock_thick`` its validity and the run's ice
+    thickness.  Refuses (ValueError) naming the kernel, the output and the resource."""
     kind = kernel.vel_lock_kind
     if not (isinstance(kind, str) and kind in _LOCK_KINDS):
         raise ValueError(f"{where}: vel_lock_kind: {kind!r}; valid: {', '.join(_LOCK_KINDS)}")
@@ -1017,6 +1099,12 @@ def _check_lock_kernel(where: str, name: str, kernel: KernelSpec, writes: Frozen
     if ice_source is None:
         raise ValueError(f"modules.{name}: velocity_lock needs the ice velocity: a masked_uv "
                          "field requirement")
+    if "lock_thick" in kernel.inputs and "lock_thick_ok" not in kernel.inputs:
+        raise ValueError(f"{where}: reads lock_thick without lock_thick_ok; valid: both (the "
+                         "kernel decides what a missing thickness means)")
+    if "lock_thick_ok" in kernel.inputs and ice_source.thick is None:
+        raise ValueError(f"{where}: lock_thick needs a conc_at field requirement (the ice "
+                         "thickness or volume) beside masked_uv")
 
 
 def _check_init_outputs(where: str, name: str, outputs: Tuple[str, ...], own: List[str],
@@ -1187,8 +1275,8 @@ def _check_kernels(names, parts, properties: Tuple[PropertySpec, ...],
                         # a run the capability matrix refuses is told so first
                         capabilities.check_capabilities(facts, names, capability_names={
                             n: parts[n].get("capability_name", n) for n in names})
-                    raise ValueError(f"{where}: reads {x}; layer and layer_dz need a 3-D z-level "
-                                     "run")
+                    raise ValueError(f"{where}: reads {x}; layer, layer_dz and on_bed need a "
+                                     "3-D z-level run")
             for x in kernel.inputs:
                 field = _field_input(x) if hook in _FIELD_HOOKS else None
                 if field is not None and field[0] == "field":
@@ -1215,17 +1303,18 @@ def _check_kernels(names, parts, properties: Tuple[PropertySpec, ...],
                 if "status.proposal" not in parts[name]["writes"]:
                     raise ValueError(f"{where}: a post_step kernel needs the resource "
                                      "status.proposal in resources().writes")
-                # SURFACED needs the depth output in 3-D only (a 2-D run has no column:
-                # the particle stays at z 0); SETTLED always
-                bound = sorted({s for s, _r in parts[name]["optional"].get("proposals", ())
+                # SURFACED and (SETTLED, GROUNDED) need the depth output in 3-D only (a 2-D run
+                # has no column: the particle stays at z 0); any other SETTLED always
+                bound = sorted({s for s, r in parts[name]["optional"].get("proposals", ())
                                 if s in _BOUND_STATUSES
-                                and not (two_d and s == int(ParticleStatus.SURFACED))})
+                                and not (two_d and (s == int(ParticleStatus.SURFACED)
+                                                    or r == int(StatusReason.GROUNDED)))})
                 if bound and head != 3:
                     names_ = " and ".join(status_to_string(s) for s in bound)
                     raise ValueError(f"{where}: a post_step kernel of a module that proposes "
                                      f"{names_} has the outputs (status, reason, z), got "
                                      f"{outputs!r}; valid: the depth output z, z_top for "
-                                     "surfaced and z_bot for settled")
+                                     "surfaced and grounded, z_bot for other settled")
                 continue
             if hook in ("update_state", "post_resolve"):
                 head = [o for o in outputs if o in POST_STEP_OUTPUTS[0]]
@@ -1283,7 +1372,7 @@ def _check_kernels(names, parts, properties: Tuple[PropertySpec, ...],
         _check_int64_writers(name, own_specs, prop_writers)
         _check_restart_free(name, parts[name]["specs"], prop_writers)
         for i, req in enumerate(reqs):
-            if req.evaluator is None and i not in read:
+            if _kernel_reads(req) and i not in read:
                 raise ValueError(f"modules.{name}: field requirement {req!r} is read by no kernel "
                                  "of the module; valid: a kernel input field.<role> or "
                                  "field_ok.<role> (of a velocity_add kernel for an active_stage "
@@ -1319,7 +1408,8 @@ def _expand_stream_fields(module: str, module_id: int,
     ice velocity and its mask are read together); for ``conc_at`` the scalar ``var``."""
     def entry(role, north, level, units):
         return StreamField(module, module_id, req.stream, role, north, level, units, req.role,
-                           req.max_interval_s, req.warn_interval_s, req.evaluator)
+                           req.max_interval_s, req.warn_interval_s, req.evaluator,
+                           req.cadence_key)
     if req.evaluator == "masked_uv":
         return (entry("u", "v", req.level, None), entry(req.var, None, req.level, req.units))
     return (entry(req.var, req.north, req.level, req.units),)
@@ -1337,8 +1427,9 @@ def _check_primary_thick(name: str, req: FieldRequirement, found) -> Tuple[str, 
     "arrives in a later version"."""
     shaped = (found is None
               and (req.stream, req.role, req.evaluator) == _THICK_PRIMARY
-              and (req.north, req.level, req.units, req.max_interval_s,
-                   req.warn_interval_s, req.source_var) == (None,) * 6)
+              and (req.north, req.level, req.units, req.max_interval_s, req.warn_interval_s,
+                   req.source_var, req.depth_from, req.offset_const,
+                   req.cadence_key) == (None,) * 9)
     if not shaped:
         raise ValueError(f"modules.{name}: field requirement {req!r} arrives in a later "
                          "version of KELP")
@@ -1357,7 +1448,8 @@ def _check_primary(name: str, req: FieldRequirement, found) -> Tuple[str, float]
                 and params is not None and set(params) == {"floor"}
                 and 0.0 < params["floor"] < 1.0
                 and (req.north, req.level, req.units, req.max_interval_s,
-                     req.warn_interval_s, req.source_var) == (None,) * 6)
+                     req.warn_interval_s, req.source_var, req.depth_from, req.offset_const,
+                     req.cadence_key) == (None,) * 9)
     if not accepted:
         raise ValueError(f"modules.{name}: field requirement {req!r} arrives in a later "
                          "version of KELP")
@@ -1368,31 +1460,127 @@ def _check_primary_passive(name: str, module_id: int, req: FieldRequirement) -> 
     """A ``passive_step`` requirement on the primary stream without an evaluator: a scalar of
     the run's own output, ``source_var`` its variable, ``units`` None or a units class
     (``engine.units.UNIT_CLASSES``), ``max_interval_s`` and ``warn_interval_s`` the limits of
-    its record interval (``ResolvedModules.primary_cadence``), no other field set.
+    its record interval (``ResolvedModules.primary_cadence``), ``depth_from`` the property with
+    the depth of the sample, no other field set.
     Refuses (ValueError) another shape ("arrives in a later version"), a missing
     ``source_var`` and an unknown units class."""
     head = f"modules.{name}: field requirement {req!r}"
-    if (req.params, req.north, req.level) != (None,) * 3:
+    if (req.params, req.north, req.level, req.offset_const) != (None,) * 4:
         raise ValueError(f"{head} arrives in a later version of KELP")
     if req.source_var is None:
         raise ValueError(f"{head} reads the run's own output and needs source_var (the variable's "
                          "name in the run's dataset)")
-    if req.units is not None:
-        from .units import UNIT_CLASSES
-        if req.units not in UNIT_CLASSES:
-            raise ValueError(f"{head}: the units class {req.units!r} is not known; valid: "
-                             f"{', '.join(UNIT_CLASSES)}")
+    _check_units_class(head, req.units)
     return PrimaryField(module=name, module_id=int(module_id), role=req.var,
-                        source_var=req.source_var, units=req.units)
+                        source_var=req.source_var, units=req.units, depth_from=req.depth_from)
 
 
-def _check_primary_passive_facts(fields: Sequence[PrimaryField], facts: RunFacts) -> None:
-    """The run facts a once-per-step sample of the run's own output needs; refuses (ValueError)
-    the first that does not hold, naming the module and the variable."""
+def _check_units_class(head: str, units: Optional[str]) -> None:
+    """``units`` is None or a units class (``engine.units.UNIT_CLASSES``), else ValueError."""
+    if units is None:
+        return
+    from .units import UNIT_CLASSES
+    if units not in UNIT_CLASSES:
+        raise ValueError(f"{head}: the units class {units!r} is not known; valid: "
+                         f"{', '.join(UNIT_CLASSES)}")
+
+
+def _check_column(name: str, module_id: int, req: FieldRequirement) -> ColumnField:
+    """A requirement with an evaluator of :data:`_COLUMN_EVALUATORS` on the primary stream.
+    Accepted: ``column_anomaly`` (``active_stage``) and ``column_mean`` (``passive_step``) of the
+    run's velocity (``north``, no ``source_var``) with ``depth_from``; ``column_at``
+    (``passive_step``) of the velocity with it, ``column_top`` without it; ``column_mean`` of a
+    scalar (``source_var``, no ``north``) with ``depth_from``, ``params`` None or exactly
+    ``{c1, c2}``, and optionally ``offset_const`` and ``units``.  Refuses (ValueError) another shape ("arrives in a later
+    version") and an unknown units class."""
+    head = f"modules.{name}: field requirement {req!r}"
+    scalar = req.source_var is not None and req.north is None
+    velocity = (req.source_var is None and req.north is not None
+                and (req.params, req.offset_const, req.units) == (None,) * 3)
+    deep = req.depth_from is not None
+    if req.evaluator == "column_anomaly":
+        shaped = req.role == "active_stage" and velocity and deep
+    elif req.evaluator in ("column_at", "column_top"):
+        shaped = (req.role == "passive_step" and velocity
+                  and deep == (req.evaluator == "column_at"))
+    else:
+        shaped = (req.role == "passive_step" and deep and (velocity or scalar)
+                  and (req.params is None or set(req.params) == {"c1", "c2"}))
+    if not shaped or req.level is not None:
+        raise ValueError(f"{head} arrives in a later version of KELP")
+    _check_units_class(head, req.units)
+    return ColumnField(
+        module=name, module_id=int(module_id), kind=req.role, evaluator=req.evaluator,
+        role=req.var, north=req.north, source_var=req.source_var, depth_from=req.depth_from,
+        params=None if req.params is None else (req.params["c1"], req.params["c2"]),
+        offset_const=req.offset_const, units=req.units)
+
+
+def _check_depth_property(name: str, requirements: Sequence[FieldRequirement],
+                          specs: Sequence[PropertySpec]) -> None:
+    """Every ``depth_from`` names a float64 record property of the module that a restart keeps
+    (it is read at the start of a step); refuses (ValueError) the first that does not."""
+    valid = [s.name for s in specs
+             if s.dtype == "float64" and s.scope == "record" and s.restart]
+    for req in requirements:
+        if req.depth_from is not None and req.depth_from not in valid:
+            raise ValueError(f"modules.{name}: field requirement {req!r}: depth_from "
+                             f"{req.depth_from!r} is no float64 property of the module with scope "
+                             f"record and restart=True; valid: {_listed(valid)}")
+
+
+def _check_column_facts(primary_fields: Sequence[PrimaryField],
+                        column_fields: Sequence[ColumnField], facts: RunFacts) -> None:
+    """The run facts the averages over a depth and the samples at a property's depth need;
+    refuses (ValueError) the first that does not hold: a 3-D run (not for ``column_top``), a
+    FESOM2 or HEALPix dual mesh, for a velocity ``numerics.uv_interp`` barycentric or leastsq,
+    for the mean of a scalar ``numerics.sample_interp`` barycentric or nearest.  With velocities
+    on the cell sides only the first: there every field is taken from the containing cell."""
+    at_depth = [f for f in primary_fields if f.depth_from is not None]
+    if facts.vertical == "2d":
+        for f in column_fields:
+            if f.depth_from is not None:
+                does = ("reads the layer at a depth" if f.evaluator == "column_at"
+                        else "averages over layers")
+                raise ValueError(f"modules.{f.module}: {f.evaluator} {does} and "
+                                 "needs a 3-D run; valid: mode.Fdrift3D: true")
+        for f in at_depth:
+            raise ValueError(f"modules.{f.module}: a sample of '{f.source_var}' at the depth "
+                             f"{f.depth_from} needs a 3-D run; valid: mode.Fdrift3D: true")
+    if facts.mesh == "side":
+        return
+    for f in (*column_fields, *at_depth):
+        if (facts.mesh not in ("fesom2", "healpix")
+                or (facts.mesh == "healpix" and facts.healpix_geometry != "dual")):
+            shown = facts.mesh + (f" {facts.healpix_geometry}" if facts.mesh == "healpix" else "")
+            raise ValueError(f"modules.{f.module}: averages over a depth and samples at a "
+                             "property's depth run on FESOM2 and HEALPix dual meshes and with "
+                             f"velocities on the cell sides in this version (mesh {shown}); valid: "
+                             "mesh.type fesom2, or healpix with mesh.healpix_geometry: dual, "
+                             "or one with velocities on the cell sides")
+    for f in column_fields:
+        if f.source_var is None and facts.uv_interp not in ("barycentric", "leastsq"):
+            what = {"column_top": "the current of the top layer",
+                    "column_at": "the current at a depth",
+                    }.get(f.evaluator, "the mean of the current over a depth")
+            raise ValueError(f"modules.{f.module}: {what} is taken with numerics.uv_interp "
+                             f"barycentric or leastsq (got {facts.uv_interp})")
+    for f in column_fields:
+        if f.source_var is not None and facts.sample_interp not in ("barycentric", "nearest"):
+            raise ValueError(f"modules.{f.module}: the mean of '{f.source_var}' over a depth is "
+                             "taken with numerics.sample_interp barycentric or nearest (got "
+                             f"{facts.sample_interp})")
+
+
+def _check_primary_passive_facts(fields: Sequence, facts: RunFacts) -> None:
+    """The run facts a once-per-step sample of the run's own output needs (``fields``: the
+    :class:`PrimaryField` entries, then the ``passive_step`` :class:`ColumnField` entries);
+    refuses (ValueError) the first that does not hold, naming the module and the variable."""
     if not fields:
         return
-    head = (f"modules.{fields[0].module}: a once-per-step sample of '{fields[0].source_var}' from "
-            "the run's own output is not")
+    var = fields[0].source_var
+    head = (f"modules.{fields[0].module}: a once-per-step sample of "
+            + ("the velocity" if var is None else f"'{var}'") + " from the run's own output is not")
     if facts.pchip:
         raise ValueError(f"{head} defined with temporal_reconstruction: pchip in this version; "
                          "valid: linear")
@@ -1427,15 +1615,21 @@ def _check_stream_requirement(name: str, req: FieldRequirement,
         if req.params is not None:
             raise ValueError(f"{head}: params are read by an evaluator; valid: params=None "
                              "without one")
+        if reader not in _SAMPLED_STREAM_READERS:
+            raise ValueError(f"modules.{name}: data.aux_streams.{req.stream} has the reader "
+                             f"{reader}, whose streams carry the sea ice of the run's own mesh "
+                             f"alone, and the module reads the {named} as a plain field; valid: "
+                             "an aux stream with reader cf_latlon")
     else:
         if req.evaluator not in _STREAM_EVALUATORS:
             raise ValueError(f"{head}: evaluator {req.evaluator!r} on stream {req.stream!r} "
                              "arrives in a later version of KELP")
-        if reader not in _MESH_STREAM_READERS:
+        if reader == "cf_latlon":
             raise ValueError(f"modules.{name}: the ice velocity ({named}) of data.aux_streams."
                              f"{req.stream} must be on the run's own mesh, and the stream has the "
-                             f"reader {reader}; valid: an aux stream with reader fesom2 or "
-                             "healpix")
+                             f"reader {reader}; valid: an aux stream with the reader of the "
+                             "run's mesh (fesom2, healpix, or one with velocities on the cell "
+                             "sides)")
         params = req.params
         if req.evaluator == "masked_uv":
             shaped = (req.role == "active_stage" and params is not None
@@ -1462,22 +1656,26 @@ def _check_fields(name: str, fields, module_id: int = 0,
     exactly ``{"floor": f}`` with ``0 < f < 1``) and, beside it, at most one ``conc_at`` on the
     primary stream (``role="passive_step"``, ``params`` exactly ``{"volume": 0 or 1}``),
     scalars of the run's own output (``stream="primary"``, ``role="passive_step"``, no
-    evaluator, ``source_var`` set: :func:`_check_primary_passive`), and
+    evaluator, ``source_var`` set: :func:`_check_primary_passive`), averages of the run's own
+    output over a depth (:func:`_check_column`), and
     requirements on the run's auxiliary streams (:func:`_check_stream_requirement`).  Returns
-    ``(masked, requirements, stream_fields, thick, primary_fields)``: ``(var, floor)`` of the
-    masked primary field or None, the stream and primary scalar requirements in order, the
-    expanded :class:`StreamField` entries of the former, ``(var, is_volume)`` of the primary
+    ``(masked, requirements, stream_fields, thick, primary_fields, column_fields)``:
+    ``(var, floor)`` of the masked primary field or None, the stream, primary scalar and column
+    requirements in order, the expanded :class:`StreamField` entries of the stream ones,
+    ``(var, is_volume)`` of the primary
     ``conc_at`` or None (the ``masked_uv`` beside it is checked across the run by
-    :func:`_ice_source`), and the :class:`PrimaryField` entries.  Refuses (TypeError) an item
-    that is not a FieldRequirement; (ValueError) any other requirement on the primary stream, a
-    second masked one or a second ``conc_at``: "modules.<name>: field requirement <repr>
-    arrives in a later version of KELP"; a stream requirement the run cannot read."""
+    :func:`_ice_source`), and the :class:`PrimaryField` and :class:`ColumnField` entries.
+    Refuses (TypeError) an item that is not a FieldRequirement; (ValueError) any other
+    requirement on the primary stream, a second masked one or a second ``conc_at``:
+    "modules.<name>: field requirement <repr> arrives in a later version of KELP"; a stream
+    requirement the run cannot read."""
     streams = _stream_table(facts) if facts is not None else {}
     found: Optional[Tuple[str, float]] = None
     thick: Optional[Tuple[str, bool]] = None
     requirements: List[FieldRequirement] = []
     stream_fields: List[StreamField] = []
     primary_fields: List[PrimaryField] = []
+    column_fields: List[ColumnField] = []
     for req in fields:
         if not isinstance(req, FieldRequirement):
             raise TypeError(f"modules.{name}: required_fields must give FieldRequirement items, "
@@ -1490,12 +1688,31 @@ def _check_fields(name: str, fields, module_id: int = 0,
                 primary_fields.append(_check_primary_passive(name, module_id, req))
                 requirements.append(req)
                 continue
+            if req.evaluator in _COLUMN_EVALUATORS:
+                column_fields.append(_check_column(name, module_id, req))
+                requirements.append(req)
+                continue
             found = _check_primary(name, req, found)
             continue
         _check_stream_requirement(name, req, streams)
         requirements.append(req)
         stream_fields.extend(_expand_stream_fields(name, module_id, req))
-    return found, requirements, stream_fields, thick, primary_fields
+    return found, requirements, stream_fields, thick, primary_fields, column_fields
+
+
+def _primary_cadence(name: str, requirements: Sequence[FieldRequirement]) -> List[Tuple]:
+    """``[(entry of ResolvedModules.primary_cadence, cadence_key)]`` of the module's
+    requirements on the primary stream with a limit on the record interval; requirements of the
+    velocity with the same limits and key share one entry (u and v have one time axis)."""
+    out: List[Tuple] = []
+    for r in requirements:
+        if r.stream != "primary" or (r.max_interval_s, r.warn_interval_s) == (None, None):
+            continue
+        limits = (r.source_var, r.max_interval_s, r.warn_interval_s)
+        if r.source_var is None and any(e[2:] == limits and k == r.cadence_key for e, k in out):
+            continue
+        out.append(((name, r.var) + limits, r.cadence_key))
+    return out
 
 
 def _ice_source(names, parts) -> Optional[IceSource]:
@@ -1587,16 +1804,19 @@ def _check_stream_roles(fields: List[StreamField]) -> None:
 def _requirement_source(req: FieldRequirement) -> str:
     """Where a requirement's field comes from, for a message."""
     if req.stream == "primary":
-        return f"the run's dataset (variable '{req.source_var}')"
+        what = "the velocity" if req.source_var is None else f"variable '{req.source_var}'"
+        if req.evaluator is not None:
+            what += f", {req.evaluator}"
+        return f"the run's dataset ({what})"
     return f"data.aux_streams.{req.stream}"
 
 
 def _check_module_roles(name: str, requirements: List[FieldRequirement]) -> None:
-    """Within one module: two requirements of one kind (without an evaluator) give a role once,
-    so ``field.<role>`` names one sample."""
+    """Within one module: two requirements of one kind that a kernel reads
+    (:func:`_kernel_reads`) give a role once, so ``field.<role>`` names one sample."""
     owner: Dict[Tuple[str, str], FieldRequirement] = {}
     for req in requirements:
-        if req.evaluator is not None:
+        if not _kernel_reads(req):
             continue
         for role in (req.var, req.north):
             if role is None:
@@ -1620,8 +1840,50 @@ def _check_stream_use(fields: List[StreamField], facts: RunFacts) -> None:
             raise ValueError(f"data.aux_streams.{stream} is read by no module; remove it")
 
 
+@dataclass(frozen=True)
+class BedMapUse:
+    """The map of the bed a module asks for (its ``bed_map()``): the module, the name of the map
+    in ``data.maps``, one of :data:`BED_MAP_RULES`, and the module's property that holds the
+    length of a particle (m), read with ``"footprint"``."""
+    module: str
+    map: str
+    under: str
+    length: str
+
+
+def _check_bed_map(names: Sequence[str], parts: Mapping[str, Dict[str, Any]],
+                   facts: RunFacts) -> Optional[BedMapUse]:
+    """The one map of the bed the modules ask for, or None; refuses (ValueError) a map
+    ``data.maps`` does not hold, a second module with one, and a map no module reads."""
+    use = None
+    for name in names:
+        asked = parts[name]["optional"].get("bed_map")
+        if asked is None:
+            if any(_MAP_OK in k.inputs for k in parts[name]["kernels"]):
+                raise ValueError(f"modules.{name}: a kernel reads {_MAP_OK} and bed_map() is None")
+            continue
+        if not (isinstance(asked, tuple) and len(asked) == 3
+                and all(isinstance(a, str) for a in asked) and asked[1] in BED_MAP_RULES):
+            raise TypeError(f"modules.{name}: bed_map must return None or (map, "
+                            f"{' | '.join(BED_MAP_RULES)}, length property), got {asked!r}")
+        if not any(s.name == asked[2] and s.dtype == "float64" for s in parts[name]["specs"]):
+            raise ValueError(f"modules.{name}: bed_map: {asked[2]!r} is not a float64 property "
+                             "of the module")
+        if asked[0] not in facts.maps:
+            raise ValueError(f"modules.{name}: bed_map: data.maps has no map {asked[0]!r}; valid: "
+                             + (", ".join(facts.maps) or f"a map data.maps.{asked[0]}"))
+        if use is not None:
+            raise ValueError(f"modules: one map of the bed per run: {use.module} and {name} both "
+                             "ask for one")
+        use = BedMapUse(name, *asked)
+    for name in facts.maps:
+        if use is None or name != use.map:
+            raise ValueError(f"data.maps.{name} is read by no module; remove it")
+    return use
+
+
 #: the meshes a run with velocity terms runs on (the generic RK driver's twins; "side", the
-#: velocities on the cell sides, in 2-D only: its unfused path)
+#: velocities on the cell sides: its unfused path in 2-D, the 3-D step on cell sides)
 _VELOCITY_TERM_MESHES: Tuple[str, ...] = ("fesom2", "healpix", "side")
 
 
@@ -1643,10 +1905,9 @@ def _check_velocity_terms(resolved, facts: RunFacts) -> None:
     """The run facts a run with velocity terms runs with (``resolved.velocity_writers``,
     the modules with a kernel of :data:`VELOCITY_WRITER_HOOKS`; nothing to check without
     one); refuses (ValueError, naming the first writer) the first that does not hold, in
-    this order: a mesh other than FESOM2, HEALPix or (2-D only) velocities on the cell
-    sides, the HEALPix pixel geometry, the
-    adaptive RK45 step, the PCHIP reconstruction in time, depth-linear u/v, the combined
-    diffusion composition, and a writer that also holds the masked primary field
+    this order: a mesh other than FESOM2, HEALPix or one with velocities on the cell
+    sides, the HEALPix pixel geometry, the adaptive RK45 step, the PCHIP
+    reconstruction in time, depth-linear u/v, the combined diffusion composition, and a writer that also holds the masked primary field
     (``resolved.primary_mask``; a masked primary field in another module is the pair rule
     ``masked_primary_add`` or ``masked_primary_lock`` of
     :data:`kelp.engine.resources.PAIR_RULES`).  A ``velocity_lock`` writer is a velocity
@@ -1657,12 +1918,11 @@ def _check_velocity_terms(resolved, facts: RunFacts) -> None:
     if not writers:
         return
     m = writers[0]
-    if (facts.mesh not in _VELOCITY_TERM_MESHES
-            or (facts.mesh == "side" and facts.vertical != "2d")):
-        raise ValueError(f"modules.{m}: velocity terms run on FESOM2 and HEALPix meshes and, in "
-                         "2-D, with velocities on the cell sides in this version (mesh "
+    if facts.mesh not in _VELOCITY_TERM_MESHES:
+        raise ValueError(f"modules.{m}: velocity terms run on FESOM2 and HEALPix meshes and with "
+                         "velocities on the cell sides in this version (mesh "
                          f"{facts.mesh}, vertical {facts.vertical}); valid: mesh.type fesom2 or "
-                         "healpix, or a 2-D run with velocities on the cell sides")
+                         "healpix, or a mesh with velocities on the cell sides")
     if facts.mesh == "healpix" and facts.healpix_geometry != "dual":
         raise ValueError(f"modules.{m}: velocity terms on a HEALPix mesh need the dual geometry "
                          f"(mesh.healpix_geometry {facts.healpix_geometry}); valid: "
@@ -1709,12 +1969,10 @@ def _check_primary_mask_facts(primary_mask: Tuple[str, str, float], facts: RunFa
     hold, naming the module and the key to set."""
     m = primary_mask[0]
     healpix = facts.mesh == "healpix"
-    if facts.uv_interp != "barycentric":
+    # with velocities on the cell sides the configuration has set uv_interp to "side"
+    if facts.uv_interp != "barycentric" and facts.mesh != "side":
         raise ValueError(f"modules.{m}: the masked stencil is barycentric; set "
                          f"numerics.uv_interp: barycentric (got {facts.uv_interp})")
-    if facts.elem_search == "walk":
-        raise ValueError(f"modules.{m}: numerics.elem_search: walk is not supported with pure "
-                         "ice in this version")
     if facts.pchip:
         raise ValueError(f"modules.{m}: numerics.temporal_reconstruction: pchip is not "
                          "supported with pure ice in this version")
@@ -1751,14 +2009,15 @@ def resolve_modules(raw: Mapping[str, Any], facts: RunFacts) -> Optional[Resolve
        trajectory, has a name not in ``mode.sample_vars``, ``facts.sample_vars``;
        both may be float or integer; an unwritten property passes), its field
        requirements (:func:`_check_fields`: the masked primary field, the
-       concentration beside it, scalars of the run's own output, roles of
-       auxiliary streams), its kernels (KernelSpec
+       concentration beside it, scalars of the run's own output, its averages
+       over a depth, roles of auxiliary streams; the depth of an average a
+       property of the module, :func:`_check_depth_property`), its kernels (KernelSpec
        items of a known hook the version drives; stored), its random streams,
        its backward policy, its resources, the optional methods: the boundaries
        (a Boundaries of Outcome members, each accepted at its side, a
        non-default outcome exactly with the side's resource), then the
        proposals (integer (status, reason) pairs, a proposable status, a reason
-       in 0-11, non-empty exactly with ``status.proposal``), then the
+       in 0-12, non-empty exactly with ``status.proposal``), then the
        backward proposals (``backward_proposals()``, default none: pairs of
        the proposals); then the backward rules of a backward run: none but
        ``clamp_alive`` at both boundaries in 3-D, no proposal outside the
@@ -1798,14 +2057,16 @@ def resolve_modules(raw: Mapping[str, Any], facts: RunFacts) -> Optional[Resolve
        bool (``numpy.bool_`` accepted), true only on a ``vertical_velocity``
        or ``post_step`` kernel, and true exactly when the kernel reads
        ``lon_geo`` or ``lat_geo`` (``n_j2000`` needs no flag); an ``update_state`` kernel
-       reads ``layer`` or ``layer_dz`` only in a 3-D z-level run, and where the capability
-       matrix refuses such a run too, its text is the one raised;
+       reads ``layer``, ``layer_dz`` or ``on_bed`` only in a 3-D z-level run, and where the
+       capability matrix refuses such a run too, its text is the one raised;
     5. the capability matrix of the run, then, with a masked primary field
        (``ResolvedModules.primary_mask``), the run facts it needs
-       (``numerics.uv_interp: barycentric``, no ``elem_search: walk``, no PCHIP,
+       (``numerics.uv_interp: barycentric``, or velocities on the cell sides, no PCHIP,
        ``mode.sigma_layer`` null or 0, ``mode.var_u`` and ``mode.var_v`` named, a
        declared clock, the HEALPix dual geometry, no ``on_exhausted: cycle``,
-       ``mesh.wet_mask_vars`` on HEALPix), then in a 2-D run no ``post_step``
+       ``mesh.wet_mask_vars`` on HEALPix), then the facts of averages over a
+       depth (:func:`_check_column_facts`) and of once-per-step samples of the
+       run's own output, then in a 2-D run no ``post_step``
        kernel that reads ``z_top`` or ``z_bot`` or outputs ``z``; then, with a
        velocity writer (a ``velocity_add`` or ``velocity_lock`` kernel), the facts of
        :func:`_check_velocity_terms`;
@@ -1863,8 +2124,9 @@ def resolve_modules(raw: Mapping[str, Any], facts: RunFacts) -> Optional[Resolve
                                  "trajectory output, and mode.sample_vars writes a sampled field "
                                  "of the same name; valid: a property name not in "
                                  "mode.sample_vars, or PropertySpec(..., to_write=False)")
-        masked, requirements, stream_fields, thick, primary_fields = _check_fields(
+        masked, requirements, stream_fields, thick, primary_fields, column_fields = _check_fields(
             name, tuple(inst.required_fields()), cls.module_id, facts)
+        _check_depth_property(name, requirements, specs)
         _check_module_roles(name, requirements)
         kernels = tuple(inst.kernels())
         for kernel in kernels:
@@ -1946,7 +2208,7 @@ def resolve_modules(raw: Mapping[str, Any], facts: RunFacts) -> Optional[Resolve
                            needs_reasons=needs, kernels=kernels, masked=masked,
                            requirements=requirements, stream_fields=stream_fields,
                            thick=thick, initial=initial, capability_name=cap_name,
-                           primary_fields=primary_fields)
+                           primary_fields=primary_fields, column_fields=column_fields)
     # 4. across modules
     masked_names = [n for n in names if parts[n]["masked"] is not None]
     if len(masked_names) > 1:
@@ -1970,12 +2232,17 @@ def resolve_modules(raw: Mapping[str, Any], facts: RunFacts) -> Optional[Resolve
         facts, names, capability_names={n: parts[n]["capability_name"] for n in names})
     if primary_mask is not None:
         _check_primary_mask_facts(primary_mask, facts)
-    # the once-per-step samples of the run's own output
+    # the once-per-step samples of the run's own output and its averages over a depth (an
+    # active_stage one belongs to a velocity term: _check_velocity_terms has its other facts)
     primary_fields = tuple(f for n in order for f in parts[n]["primary_fields"])
-    _check_primary_passive_facts(primary_fields, facts)
+    column_fields = tuple(f for n in order for f in parts[n]["column_fields"])
+    _check_column_facts(primary_fields, column_fields, facts)
+    _check_primary_passive_facts(
+        primary_fields + tuple(f for f in column_fields if f.kind == "passive_step"), facts)
     _check_post_step_2d(names, parts, facts)
     # the streams of data.aux_streams the modules read (a stream read by none refused)
     _check_stream_use(all_fields, facts)
+    bed_map = _check_bed_map(names, parts, facts)
     # the velocity writers in run order: the facts a run with velocity terms needs
     velocity_writers = tuple(n for n in order
                              if any(k.hook in VELOCITY_WRITER_HOOKS for k in parts[n]["kernels"]))
@@ -2016,6 +2283,7 @@ def resolve_modules(raw: Mapping[str, Any], facts: RunFacts) -> Optional[Resolve
     field_lock = any(k.hook == "velocity_lock" and k.vel_lock_kind == "field"
                      for n in names for k in parts[n]["kernels"])
     initial = tuple(sorted({p for n in names for p in parts[n]["initial"]}))
+    cadence = [e for n in order for e in _primary_cadence(n, parts[n]["requirements"])]
     return ResolvedModules(modules=tuple(resolved), properties=properties, record=record,
                            attribute=attribute, facts=facts, declared=declared_set,
                            needs_reasons=needs_reasons, primary_mask=primary_mask,
@@ -2023,14 +2291,13 @@ def resolve_modules(raw: Mapping[str, Any], facts: RunFacts) -> Optional[Resolve
                            restart_free=restart_free, frozen_backward=frozen_backward,
                            ice_source=ice_source, lock_writer=lock_writer, initial=initial,
                            primary_fields=primary_fields,
-                           primary_scalars=tuple(dict.fromkeys(f.source_var
-                                                               for f in primary_fields)),
+                           primary_scalars=tuple(dict.fromkeys(
+                               f.source_var for f in primary_fields + column_fields
+                               if f.source_var is not None)),
                            field_lock=field_lock,
-                           primary_cadence=tuple(
-                               (n, r.var, r.source_var, r.max_interval_s, r.warn_interval_s)
-                               for n in order for r in parts[n]["requirements"]
-                               if (r.stream, r.role, r.evaluator) == _PASSIVE_PRIMARY
-                               and (r.max_interval_s, r.warn_interval_s) != (None, None)))
+                           primary_cadence=tuple(entry for entry, _key in cadence),
+                           primary_cadence_keys=tuple(key for _entry, key in cadence),
+                           column_fields=column_fields, bed_map=bed_map)
 
 
 def resolve_config(config) -> Optional[ResolvedModules]:
@@ -2088,7 +2355,8 @@ def resolve_module_paths(raw, config_dir: Path) -> None:
 
 
 #: what the ``velocity_add`` kernels of a built-in module add to the current
-_ADDED_VELOCITY = {"windage": "windage", "stokes": "Stokes drift", "oil": "wind drift"}
+_ADDED_VELOCITY = {"windage": "windage", "stokes": "Stokes drift", "oil": "wind drift",
+                   "iceberg": "the draft mean and the wind drift of an iceberg"}
 
 
 def velocity_long_names(resolved: Optional[ResolvedModules]) -> Dict[str, str]:
@@ -2171,14 +2439,27 @@ def _field_text(f: StreamField) -> str:
     return text
 
 
+def _own_field_text(f) -> str:
+    """``primary t_mean (temp, mean over berg_draft)``: a field of the run's own output that is
+    an average over a depth, or belongs to one (:class:`ColumnField`, or a
+    :class:`PrimaryField` with ``depth_from``)."""
+    north = getattr(f, "north", None)
+    what = {None: f"at the depth {f.depth_from}", "column_top": "top layer",
+            "column_mean": f"mean over {f.depth_from}", "column_at": f"layer at {f.depth_from}",
+            "column_anomaly": f"mean over {f.depth_from} minus top layer",
+            }[getattr(f, "evaluator", None)]
+    return (f"primary {f.role}" + (f"/{north}" if north else "")
+            + f" ({f.source_var or 'velocity'}, {what})")
+
+
 def info_lines(resolved: ResolvedModules) -> List[str]:
     """The ``Modules:`` block of ``kelp info``: the run order, then one block per
     module in run order (properties, then ``output:`` with the properties written
     to the trajectory output at every record when it has any, then ``per
     trajectory:`` with its properties of scope ``"trajectory"`` when it has any, ``fields:``
-    with the fields of auxiliary streams it reads when it has any, writes, reads, backward policy,
-    capability; then its outcomes when one is not ``clamp_alive`` and its
-    proposals when it has any); at the end the declared statuses when a module status (6-8) is
+    with the fields of auxiliary streams and the averages of the run's own output over a depth
+    it reads when it has any, writes, reads, backward policy, capability; then its outcomes when
+    one is not ``clamp_alive`` and its proposals when it has any); at the end the declared statuses when a module status (6-8) is
     declared, and a line on the failure reasons when the modules need them."""
     lines = [f"  {'Modules:':<19}" + ", ".join(m.name for m in resolved.modules)]
     for m in resolved.modules:
@@ -2192,6 +2473,9 @@ def info_lines(resolved: ResolvedModules) -> List[str]:
         if summaries:
             lines.append(f"      {'per trajectory:':<15} " + ", ".join(p.name for p in summaries))
         fields = [_field_text(f) for f in resolved.stream_fields if f.module == m.name]
+        fields += [_own_field_text(f) for f in (
+            *(f for f in resolved.primary_fields if f.depth_from is not None),
+            *resolved.column_fields) if f.module == m.name]
         if fields:
             lines.append(f"      {'fields:':<15}" + ", ".join(fields))
         lines.append(f"      {'writes:':<15}" + _listed(m.writes))

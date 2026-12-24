@@ -426,14 +426,12 @@ def test_speed_warning(tmp_path):
     ("ambiguous", 5.0, 1, "cannot be decided from the values"),
     ("too_large", 150.0, 1, "150"),
     ("no_ice", 0.0, 1, "no record with ice"),
-    ("two_day_records", 0.9, 2, "more than one day apart"),
 ])
 def test_info_refusal_exit_code(tmp_path, case, a_ice, every, gist):
     """Each data refusal of a pure-ice run prints ``error: modules.sea_ice:
     modules.sea_ice: <message>`` on stderr, no block on stdout, and ``kelp
     info`` exits 1: concentration maxima of 5 (neither a fraction nor surely
-    percent), of 150 (above 101 %), no ice in any record, and records two days
-    apart.
+    percent), of 150 (above 101 %), and no ice in any record.
 
     Mutant: the ice preflight dropped from ``kelp info`` -> red (exit 0)."""
     tmp = Path(tmp_path)

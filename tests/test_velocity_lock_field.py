@@ -253,15 +253,16 @@ def test_field_lock_rule_rows(tmp_path, monkeypatch, mode):
 
 
 def test_field_driver_inputs(tmp_path):
-    """Every fixed input of the hook reaches the kernel: a kernel that returns 1 when its
+    """Every input the call names reaches the kernel: a kernel that returns 1 when its
     input number ``code`` has the value given here, for each of the eighteen, and 0.0 for the
     particles outside the mask.  Red before the feature: no ``FieldLockDriver``.  Mutant: two
     scalars or two arrays of the call exchanged -> red."""
     from kelp import api
     from kelp.backends.numba import hook_drivers as hd
     from kelp.backends.numba.driver_gen import bind_kernel
-    names = api.HOOK_INPUTS["velocity_lock"]
-    assert len(names) == 18
+    names = api.HOOK_INPUTS["velocity_lock"][:18]
+    # the thickness pair is an array pair of the layout (tests/test_step_inputs.py)
+    assert api.HOOK_INPUTS["velocity_lock"][18:] == ("lock_thick", "lock_thick_ok")
     kernel = bind_kernel(KernelSpec("velocity_lock", fp.field_all, (*names, "const.code"),
                                     ("alpha",), vel_lock_kind="field"), fp.MODULE_ID)
     layout = hd.layout_of((kernel,), "velocity_lock")

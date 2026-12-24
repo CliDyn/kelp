@@ -35,7 +35,12 @@ More optional staticmethods; a reader without them needs no change:
     variable_files(config, var) -> [(path, opener)]
         the files whose time axis is the record axis of ``var``, in time order,
         where that is not simply ``data.ncinput``; each opener gives a dataset
-        with the time dimension named ``time``.
+        with the time dimension named ``time``; ``"u"`` is the run's velocity where
+        ``mode.var_u`` is not set, whatever its name in the files;
+    check_var_az(mesh, ds, var_az, records) -> None
+        raises for a variable of ``diffusion.var_az`` the reader cannot take as the
+        vertical diffusivity; ``records`` are the starting records of the run
+        (:func:`check_az_source`).
 """
 from __future__ import annotations
 
@@ -73,10 +78,10 @@ def register(name: str, declaration: Optional[ReaderDeclaration] = None):
 
 #: reader modules imported on first use by ``get_reader``; a pair: the reader
 #: module and the light module of its declaration
-_KNOWN_READERS = {"fesomc": ".fesomc", "fesom2": ".fesom2",
+_KNOWN_READERS = {"fesomc": ".fesomc", "fesom2": (".fesom2", "._fesom2_declare"),
                   "nemo": (".nemo.reader", ".nemo._declare"),
                   "mitgcm": (".mitgcm.reader", ".mitgcm._declare"),
-                  "healpix": ".healpix", "fesom14": ".fesom14",
+                  "healpix": (".healpix", "._healpix_declare"), "fesom14": ".fesom14",
                   "cf_latlon": ".cf_latlon"}
 
 
@@ -111,6 +116,11 @@ def get_reader(name: str):
     return _READERS[name]
 
 
+def stream_reader_names() -> list:
+    """The readers that ``data.aux_streams`` can name: those with ``open_stream``."""
+    return [n for n in sorted(set(_READERS) | set(_KNOWN_READERS)) if hasattr(get_reader(n), "open_stream")]
+
+
 def refuse_stream_only(reader, name: str) -> None:
     """Refuse a reader that reads auxiliary streams only (``stream_only =
     True``, e.g. ``cf_latlon``) as the reader of ``mesh.type``.
@@ -143,24 +153,32 @@ def mesh_reader(name: str):
     return reader
 
 
-def set_meshpath(mesh_cfg) -> str:
+def set_meshpath(mesh_cfg, holds: str = "") -> str:
     """``mesh.meshpath``, for the readers that need it: refused when empty, before a
-    file library (or the working directory) is asked for ``""``."""
+    file library (or the working directory) is asked for ``""``, and as a list; ``holds``
+    says what the one file must hold."""
+    if isinstance(mesh_cfg.meshpath, (list, tuple)):
+        raise ValueError(f"mesh.meshpath is a list of {len(mesh_cfg.meshpath)} files, and the mesh "
+                         "is read from one file" + (f", which must hold {holds}" if holds else "")
+                         + ": put the variables of the list into one file")
     path = str(mesh_cfg.meshpath or "")
     if not path.strip():
         raise ValueError("mesh.meshpath is not set: give the mesh or grid file of the model run")
     return path
 
 
-def _prepare_dataset(reader, mesh, ds, mode=None) -> None:
-    """Run the reader's optional ``prepare(mesh, ds[, *, mode_cfg])`` hook.
+def _prepare_dataset(reader, mesh, ds, mode=None, *, ice: bool = False) -> None:
+    """Run the reader's optional ``prepare(mesh, ds[, *, mode_cfg][, keep_gaps])`` hook.
 
     A hook whose signature has a parameter named ``mode_cfg`` (the
     convention of ``load_mesh``) gets ``mode`` — the run's ``ModeConfig``
     — by keyword; every other hook is called with ``(mesh, ds)``, so
     two-argument hooks work as before.  A call without a mode passes
     ``mode_cfg=None``, with which such a hook checks nothing that needs
-    the mode (the HEALPix hook checks u, v and w of a 3-D run).
+    the mode (the HEALPix hook checks u, v and w of a 3-D run).  ``ice``: the
+    run's own velocity is that of the sea ice (``ResolvedModules.primary_mask``);
+    a hook with a parameter ``keep_gaps``, that of ``read_velocities``, gets it
+    as True.
 
     The hook runs at every call: the engine keeps no record of what a mesh
     was prepared for (no dataset token, no level table, bed or reader
@@ -179,10 +197,11 @@ def _prepare_dataset(reader, mesh, ds, mode=None) -> None:
     prep = getattr(reader, "prepare", None)
     if prep is None:
         return
-    if "mode_cfg" in inspect.signature(prep).parameters:
-        prep(mesh, ds, mode_cfg=mode)
-    else:
-        prep(mesh, ds)
+    takes = inspect.signature(prep).parameters
+    kw = {"mode_cfg": mode} if "mode_cfg" in takes else {}
+    if ice and "keep_gaps" in takes:
+        kw["keep_gaps"] = True
+    prep(mesh, ds, **kw)
 
 
 def _apply_max_levels(mesh, mode, verbose: bool = False) -> None:
@@ -252,10 +271,12 @@ def _open_run_dataset(reader, mesh, config, verbose: bool = False, *,
     only the keywords that are set — ``eta_path`` (``data.ncinput_eta``;
     only readers with a separate surface-elevation store accept it, another
     reader fails loudly naming it), ``scalar_paths`` / ``scalar_names``
-    (``data.ncinput_scalars``, HEALPix only — refused for another mesh type
-    before anything is cut or opened — with :func:`_scalar_names`), the
-    diffusion block for the FESOM2
-    ``var_az`` field, the stamp options (:func:`_time_option_kwargs`) and
+    (``data.ncinput_scalars``, refused before anything is cut or opened for a
+    reader that does not declare ``scalar_files`` — with
+    :func:`_scalar_names`, and ``diffusion.var_az`` in a 3-D run whose reader
+    reads that field), the diffusion block for a ``var_az`` field (a
+    reader whose ``open_dataset`` has a parameter ``diffusion``), the stamp options
+    (:func:`_time_option_kwargs`) and
     the beaching dry mask (:func:`_dry_mask_kwargs`) — so the other
     readers' signatures stay untouched.  The mode handed to ``open_dataset``
     is ``config.mode`` itself, or — when ``statistics.variables`` names
@@ -273,6 +294,7 @@ def _open_run_dataset(reader, mesh, config, verbose: bool = False, *,
     reader gets them as ``extra_vars`` (assembled like ``mode.sample_vars``
     in the yearly layout, and the pure-ice layout rules), the HEALPix
     reader's ``scalar_names`` end with them (:func:`_scalar_names`); with
+    velocities on the cell sides they are opened like ``passive_vars``.  With
     ``()`` (every other run) nothing changes.
 
     ``passive_vars`` (``ResolvedModules.primary_scalars``: the scalars of the
@@ -305,29 +327,41 @@ def _open_run_dataset(reader, mesh, config, verbose: bool = False, *,
     ValueError
         The rules of :func:`_time_option_kwargs`; a refusal of
         :func:`apply_time_options` (the dataset is closed first);
-        ``data.ncinput_scalars`` for a mesh type other than ``healpix``;
+        ``data.ncinput_scalars`` for a reader that takes no such files;
         ``data.ncinput_u`` for a reader whose ``open_dataset`` has no ``u_path``.
     """
     scalar_paths = getattr(config.data, "ncinput_scalars", "")
-    if scalar_paths and config.mesh.type != "healpix":
-        raise ValueError(
-            "data.ncinput_scalars applies to mesh.type 'healpix' only")
+    if scalar_paths:
+        from ._declare import declaration
+        declared, options = declaration(config.mesh.type), getattr(config.mesh, "options", {})
+        if not declared.scalar_files(options):
+            # an option with another value of which the reader would take them
+            because = "".join(f" with {o.name} {options.get(o.name, o.default)!r}"
+                              for o in declared.mesh_options
+                              if any(declared.scalar_files({**options, o.name: v}) for v in o.valid))
+            raise ValueError(f"data.ncinput_scalars: the reader of mesh.type {config.mesh.type!r}"
+                             f"{because} takes no separate files for scalars")
     _apply_max_levels(mesh, config.mode, verbose)
     extra = {}
+    diff = config.numerics.diffusion
+    reads_az = bool(diff.enabled and getattr(diff, "az_enabled", False)
+                    and getattr(diff, "var_az", None))
     if scalar_paths:
         # the stores searched for exactly the variables the run reads as
         # scalars: a prefetch window loads every variable of the dataset
         extra["scalar_paths"] = scalar_paths
         extra["scalar_names"] = _scalar_names(config, extra=extra_vars,
                                               passive=passive_vars)
+        if reads_az and config.mode.Fdrift3D:
+            from ..core.config import var_az_refusal
+            if (var_az_refusal(config.mesh.type, options) is None
+                    and diff.var_az not in extra["scalar_names"]):
+                extra["scalar_names"].append(diff.var_az)
     if getattr(config.data, "ncinput_eta", ""):
         extra["eta_path"] = config.data.ncinput_eta
-    diff = config.numerics.diffusion
-    if (config.mesh.type == "fesom2" and diff.enabled
-            and getattr(diff, "az_enabled", False)
-            and getattr(diff, "var_az", None)):
-        # the multi-year exact layout (Av.fesom.<year>.nc) is discovered
-        # from it
+    if reads_az and "diffusion" in inspect.signature(reader.open_dataset).parameters:
+        # the reader finds the files of the field from it (FESOM2: the
+        # multi-year exact layout, Av.fesom.<year>.nc)
         extra["diffusion"] = diff
     if getattr(config.data, "ncinput_u", ""):
         if "u_path" not in inspect.signature(reader.open_dataset).parameters:
@@ -338,15 +372,35 @@ def _open_run_dataset(reader, mesh, config, verbose: bool = False, *,
         extra["extra_vars"] = tuple(str(n) for n in extra_vars)
     extra.update(_time_option_kwargs(config))
     extra.update(_dry_mask_kwargs(config))
+    in_mode = ((*extra_vars, *passive_vars) if extra_vars and mesh.sides is not None
+               else passive_vars)
     ds = reader.open_dataset(config.data.ncinput,
                              v_path=config.data.ncinput_v or None,
                              w_path=config.data.ncinput_w or None,
-                             mode_cfg=_open_mode(config, extra=passive_vars), **extra)
+                             mode_cfg=_open_mode(config, extra=in_mode), **extra)
     try:
         return apply_time_options(ds, config.data, config.mesh.type)
     except Exception:
         ds.close()
         raise
+
+
+def scalar_sources(ds) -> Dict[str, List[str]]:
+    """``{variable: [files of data.ncinput_scalars that hold it]}``, in time order, of the
+    variables a reader joined from files of their own.
+
+    Read from the attribute ``scalar_sources`` (JSON) of the opened dataset; ``{}`` when
+    nothing was joined.  The HEALPix reader keeps its own record of its stores.
+    """
+    import json
+    return json.loads(getattr(ds, "attrs", {}).get("scalar_sources", "{}"))
+
+
+def files_text(files: Sequence[str]) -> str:
+    """The one file, or the first and the last of several and their number."""
+    if len(files) == 1:
+        return str(files[0])
+    return f"{files[0]} … {files[-1]} ({len(files)} files)"
 
 
 #: U in the dataset a reader opens, where ``mode.var_u`` does not name it
@@ -1299,10 +1353,87 @@ def resolved_time_averaging(config) -> Tuple[str, bool]:
     return str(value), False
 
 
+def centred_mean_text(where: str, reader: str, centred: Optional[bool]) -> Optional[str]:
+    """The warning of a clock with ``time_averaging: mean``, which takes a stamp as the END of
+    its averaging window, on records stamped at the CENTRE; None without a sign of that.
+
+    ``where``: the configuration keys' prefix (``"data."``, ``"data.aux_streams.<name>."``);
+    ``reader``: the reader's name; ``centred``: what the time bounds of the files say
+    (:func:`.fesom14._timeaxis.stamps_centred`), None without bounds, where the reader's
+    declaration decides.
+    """
+    from ._declare import declaration
+    if centred is None:
+        declared = declaration(reader)
+        if not declared.stamps_centred:
+            return None
+        why = (f"{declared.time_stamp_hint[0]}. Unless these files are stamped otherwise, the "
+               "records are placed half a window early")
+    elif centred:
+        why = ("the time bounds of the files put it at the CENTRE. The records are placed half a "
+               "window early")
+    else:
+        return None
+    return (f"{where}time_averaging is 'mean', which takes each stamp as the END of its averaging "
+            f"window, but {why}. Set {where}time_stamp: centre and {where}time_window "
+            "(calendar_month, calendar_day or a length such as '5 d') in place of "
+            f"{where}time_averaging")
+
+
+def _stamps_centred(config, ds) -> Optional[bool]:
+    """What the time bounds of the run's files say about its stamps
+    (:func:`.fesom14._timeaxis.stamps_centred`); None without readable bounds.  They are
+    read from ``ds``, or from the first file of U where the reader did not take them over."""
+    time = ds["time"]
+    name = time.attrs.get("bounds") or time.encoding.get("bounds")
+    if not name:
+        return None
+    from ..engine.primary_cadence import _variable_files
+    from ..engine.primary_ice import source_axis
+    from .fesom14._timeaxis import stamps_centred
+
+    def said(path, source):
+        axis = source_axis([(path, source)])
+        return None if axis.widths is None else stamps_centred(axis.leads, axis.widths)
+
+    try:
+        if name in ds.variables:
+            return said("the dataset", ds)
+        var = next((n for n in (config.mode.var_u, *_U_NAMES) if n in ds.variables), "u")
+        path, opener = _variable_files(config, config.mesh.type, ds, var)[0]
+        with opener() as first:
+            return said(path, first)
+    except Exception:       # a hint only: bounds that cannot be read never stop a run
+        return None
+
+
+def missing_mean_text(ds) -> Optional[str]:
+    """The warning of the run's clock with ``time_averaging: mean``, which takes the interval to
+    the record before as the averaging window, on an interval more than 1.5 times the usual one (a
+    missing record; months and years differ by less); None without one."""
+    times = extract_time_info(ds)[0]
+    if times is None or len(times) < 3:
+        return None
+    gaps = np.diff(times)
+    usual = float(np.median(gaps))
+    wide = np.flatnonzero(gaps > 1.5 * usual)
+    if not wide.size:
+        return None
+    k, epoch = int(wide[0]), time_axis_epoch(ds)
+    more = f" ({wide.size} such intervals, this is the first)" if wide.size > 1 else ""
+    return (f"data.time_averaging is 'mean', which places each record half the interval to the "
+            f"record before it back, but {gaps[k] / 86400.0:.6g} days lie between the stamps "
+            f"{_instant_text(float(times[k]), epoch)} and {_instant_text(float(times[k + 1]), epoch)}"
+            f"{more}, usually {usual / 86400.0:.6g}. Where a record is missing, the one after it is "
+            "placed too early: complete the files, or run the parts before and after separately")
+
+
 def averaging_warnings(config, ds) -> List[Tuple[str, type]]:
     """What ``kelp run`` and ``kelp info`` warn about ``data.time_averaging``, each text with
-    its category: the key is not set, or the ``cell_methods`` of U say the opposite.  Empty when
-    the reader or the stamp options resolved the record times.
+    its category: the key is not set, the ``cell_methods`` of U say the opposite, the stamps of
+    the means lie at the centre of their windows (:func:`centred_mean_text`), or a mean is missing
+    (:func:`missing_mean_text`).  Empty when the reader or the stamp options resolved the record
+    times.
     """
     averaging, assumed = resolved_time_averaging(config)
     if averaging not in ("mean", "instant"):
@@ -1348,6 +1479,11 @@ def averaging_warnings(config, ds) -> List[Tuple[str, type]]:
     elif averaging == "mean" and said == {"point"} and ds.sizes.get("time", 1) > 1:
         out.append((head + "snapshots, taken here as means, half an interval before their stamps. "
                     "Set data.time_averaging: instant", RuntimeWarning))
+    elif averaging == "mean" and ds.sizes.get("time", 1) > 1:
+        for text in (centred_mean_text("data.", config.mesh.type, _stamps_centred(config, ds)),
+                     missing_mean_text(ds)):
+            if text is not None:
+                out.append((text, RuntimeWarning))
     return out
 
 
@@ -1605,6 +1741,76 @@ def run_clock_start(config, ds, *, dt: float
             and t.end_time_idx is not None and config.mode.time_dir < 0):
         start_idx = t.end_time_idx
     return file_times, int(start_idx), sim_time_start, n_steps
+
+
+def start_records(config, ds) -> List[int]:
+    """The record the first step of every realization reads: one index per realization, in
+    their order, without repeats.
+
+    The start of :func:`run_clock_start`, ``time.run_interval`` further for each later
+    realization, wrapped into the records (``on_exhausted: cycle``) or clipped into them, as
+    :func:`kelp.engine.preflight.preflight_clock` gives it.  No step length is needed: only
+    the number of steps depends on it.
+    """
+    dt = config.numerics.dt
+    start = run_clock_start(config, ds, dt=1.0 if dt is None else dt)[1]
+    n_time = int(ds.sizes["time"]) if "time" in ds.dims else 1
+    t = config.time
+    every = (start + i * int(t.run_interval) for i in range(int(t.num_runs)))
+    return list(dict.fromkeys(i % n_time if t.on_exhausted == "cycle"
+                              else max(0, min(i, n_time - 1)) for i in every))
+
+
+def check_az_source(config, reader, mesh, ds) -> None:
+    """Refuse a run whose vertical kick (``numerics.diffusion.az_enabled``) has a source it
+    cannot use.
+
+    One check for ``run_tracking``, ``kelp info`` and ``FlowSampler``, right after the dataset
+    is opened and prepared: before any preflight and any output.  A run without the kick
+    (:func:`kelp.core.config.az_kick_runs`) returns at once.
+
+    Raises
+    ------
+    ValueError
+        A field on a reader that reads none; a 2-D run; the range of ``az_dt_sub_max``; a
+        field that is not in the dataset; what the reader's ``check_var_az`` refuses.
+
+    Warns
+    -----
+    RuntimeWarning
+        ``mode.max_levels`` cuts the field above the sea floor.
+    """
+    from ..core.config import az_kick_runs, check_az_dt_sub_max, var_az_refusal
+    diffusion = config.numerics.diffusion
+    if not az_kick_runs(diffusion):
+        return
+    var_az = diffusion.var_az
+    if var_az:
+        refusal = var_az_refusal(config.mesh.type, config.mesh.options)
+        if refusal is not None:
+            raise ValueError(refusal)
+    if not config.mode.Fdrift3D:
+        raise ValueError(
+            "diffusion.az_enabled requires 3-D tracking "
+            "(mode.Fdrift3D: true): the vertical Az kick is "
+            "meaningless in 2-D")
+    check_az_dt_sub_max(diffusion)
+    if not var_az:
+        return
+    if var_az not in ds:
+        raise ValueError(
+            f"diffusion.var_az={var_az!r} not found in "
+            f"the dataset (variables: {sorted(ds.data_vars)})")
+    check = getattr(reader, "check_var_az", None)
+    if check is not None:
+        check(mesh, ds, var_az, start_records(config, ds))
+    full = mesh.metadata.get("sigma_full")
+    if full is not None and mesh.sigma[-1] < min(float(np.max(mesh.depth)), full[-1]):
+        warnings.warn(
+            f"mode.max_levels: {config.mode.max_levels} with diffusion.var_az: the field ends at "
+            f"{mesh.sigma[-1]:g} m, which is the bottom of the vertical kick; a particle below it "
+            "is moved up to it. Keep the levels down to the depths the particles reach",
+            RuntimeWarning, stacklevel=2)
 
 
 # ---------------------------------------------------------------------------
@@ -1892,6 +2098,78 @@ def _cycle_period(file_times, n_time_total, cycle):
     return file_times[-1] - file_times[0] + last_dt
 
 
+def _reached_records(ft, *, on_exhausted, cycle, dt, sim_time, n_steps, direction):
+    """``(records, period)``: the times of the records a run reaches from ``sim_time``, in the
+    order it does, to within :func:`_snapshot_band`; ``n_steps`` None: to the end of the
+    records (one period under ``cycle``).  ``period`` is None without ``cycle``."""
+    band = _snapshot_band(dt)
+    d = 1.0 if direction >= 0 else -1.0
+    t0 = float(sim_time)
+    if on_exhausted == "cycle":
+        period = float(_cycle_period(ft, len(ft), cycle))
+        span = period if n_steps is None else float(n_steps) * dt
+    else:
+        period = None
+        span = (float(ft[-1] - t0) if d > 0 else float(t0 - ft[0])) \
+            if n_steps is None else float(n_steps) * dt
+    t1 = t0 + d * span
+    lo, hi = min(t0, t1), max(t0, t1)
+    if period is not None:
+        m0 = int(np.floor((lo - ft[0]) / period)) - 1
+        m1 = int(np.floor((hi - ft[0]) / period)) + 1
+        rec = (ft[None, :] + period * np.arange(m0, m1 + 1)[:, None]).ravel()
+    else:
+        rec = ft
+    rec = np.unique(rec[(rec >= lo - band) & (rec <= hi + band)])
+    return (rec if d > 0 else rec[::-1]), period
+
+
+def _whole_second_steps(offs) -> Tuple[int, List[int]]:
+    """``(gcd, its divisors)`` of distances to records in seconds: the whole-second steps that
+    land on every one of them; ``(0, [])`` when a distance is no whole number of seconds."""
+    if not offs.size or not np.all(np.abs(offs - np.rint(offs)) <= 1e-6):
+        return 0, []
+    gcd = int(np.gcd.reduce(np.rint(offs).astype(np.int64)))
+    small = [q for q in range(1, int(np.sqrt(gcd)) + 1) if gcd % q == 0]
+    return gcd, sorted(set(small + [gcd // q for q in small]))
+
+
+def fitting_dt(limit, *, temporal_interp, file_times, n_time_total, on_exhausted, cycle, dt,
+               starts, n_steps, direction) -> Optional[str]:
+    """``"dt = <s> s"``: the largest whole-second step of at most ``limit`` seconds that lands on
+    every record a run of the length ``n_steps * dt`` reaches, as :func:`_check_step_grid` wants
+    it.  Discrete mode takes no step but the record interval: the text then names
+    ``numerics.temporal_interp: true`` too.
+
+    ``starts`` are pairs of a record index and a clock (None: the clock of that record), one per
+    realization.  A run that reaches no record is taken to the end of the records.  None where
+    there is no such step: no usable time axis, records that are not whole seconds away.
+    """
+    n = int(n_time_total)
+    if file_times is None or n < 2:
+        return None
+    ft = np.asarray(file_times, dtype=np.float64)[:n]
+    dt = abs(float(dt))
+    away = []
+    for idx, t0 in starts:
+        if t0 is None:
+            t0 = _index_to_sim_time(idx, ft, n, on_exhausted, dt=dt, cycle=cycle)
+        # one step more: a run of a set duration may end up to one old step later with a new one
+        for steps in (None if n_steps is None else n_steps + 1, None):
+            rec, _ = _reached_records(ft, on_exhausted=on_exhausted, cycle=cycle, dt=dt,
+                                      sim_time=t0, n_steps=steps, direction=direction)
+            offs = np.abs(rec - float(t0))
+            offs = offs[offs > _snapshot_band(dt)]
+            if offs.size:
+                break
+        away.append(offs)
+    fit = [q for q in _whole_second_steps(np.concatenate(away))[1] if q <= limit]
+    if not fit:
+        return None
+    return f"dt = {fit[-1]} s" + ("" if temporal_interp else
+                                  " with numerics.temporal_interp: true")
+
+
 def _check_step_grid(*, integrator, temporal_interp, file_times, n_time_total,
                      on_exhausted, cycle, dt, sim_time, n_steps, direction):
     """Refuse a time-interpolated RK run whose steps do not land on the records.
@@ -1918,28 +2196,11 @@ def _check_step_grid(*, integrator, temporal_interp, file_times, n_time_total,
     ft = np.asarray(file_times, dtype=np.float64)[:n]
     dt = abs(float(dt))
     band = _snapshot_band(dt)
-    d = 1.0 if direction >= 0 else -1.0
     t0 = float(sim_time)
-    if on_exhausted == "cycle":
-        period = float(_cycle_period(ft, n, cycle))
-        span = period if n_steps is None else float(n_steps) * dt
-    else:
-        period = None
-        span = (float(ft[-1] - t0) if d > 0 else float(t0 - ft[0])) \
-            if n_steps is None else float(n_steps) * dt
-    t1 = t0 + d * span
-    lo, hi = min(t0, t1), max(t0, t1)
-    if period is not None:
-        m0 = int(np.floor((lo - ft[0]) / period)) - 1
-        m1 = int(np.floor((hi - ft[0]) / period)) + 1
-        rec = (ft[None, :] + period * np.arange(m0, m1 + 1)[:, None]).ravel()
-    else:
-        rec = ft
-    rec = np.unique(rec[(rec >= lo - band) & (rec <= hi + band)])
+    rec, period = _reached_records(ft, on_exhausted=on_exhausted, cycle=cycle, dt=dt,
+                                   sim_time=t0, n_steps=n_steps, direction=direction)
     if rec.size == 0:
         return
-    if d < 0:
-        rec = rec[::-1]
     # from the start (the output's record times, start + n dt, stay on the
     # records) and from the previous record (the loop sets the clock to each
     # record it reaches, so the misses of two records must not add up)
@@ -1968,11 +2229,8 @@ def _check_step_grid(*, integrator, temporal_interp, file_times, n_time_total,
     # suggest whole-second steps that fit every record, when the distances
     # are whole seconds
     hint = ""
-    g = offs[offs > band]
-    if g.size and np.all(np.abs(g - np.rint(g)) <= 1e-6):
-        gcd = int(np.gcd.reduce(np.rint(g).astype(np.int64)))
-        small = [q for q in range(1, int(np.sqrt(gcd)) + 1) if gcd % q == 0]
-        divs = sorted(set(small + [gcd // q for q in small]))
+    gcd, divs = _whole_second_steps(offs[offs > band])
+    if divs:
         above = [q for q in divs if q > dt][:2]
         below = [q for q in divs if q < dt][-2:]
         fits = sorted(above + below, reverse=True)
@@ -2791,6 +3049,8 @@ __all__ = [
     "refuse_realization_starts",
     "refuse_step_grid_starts",
     "run_clock_start",
+    "start_records",
+    "check_az_source",
     "info_release_offsets",
     "resolve_w_sign",
     "check_fesom_frame",

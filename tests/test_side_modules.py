@@ -21,8 +21,8 @@ from kelp.core.io import LazyLerpField, VelocityField
 from kelp.core.particles import ParticleStatus, make_state
 from kelp.engine import capabilities, registry
 from kelp.numerics import side_velocity
-from kelp.numerics.side_velocity import (BED_GAP, cell_floor, module_bed, module_layer,
-                                         sample_side_cells)
+from kelp.numerics.side_velocity import (BED_GAP, cell_floor, level_coord, module_bed,
+                                         module_layer, sample_side_cells)
 from kelp.numerics.stream_sampling import sample_primary
 from kelp.readers import get_reader
 from kelp.writers import load_trajectories
@@ -31,6 +31,7 @@ from tests import _side_reader
 from tests import test_field_has_depth as fd
 from tests import test_nemo_cgrid3d as nemo3d
 from tests import test_side_reader_contract as contract
+from tests._stage2_modules import BedProbe
 from tests.test_primary_passive import _info
 from tests.test_side_reader_contract import two_names  # noqa: F401  (registers the reader)
 
@@ -306,6 +307,47 @@ def test_bed_and_layer_of_a_cell(mosaic):
     np.testing.assert_array_equal(dz, np.r_[bottom[e], 10.0, 10.0, 10.0])
 
 
+def test_a_bottom_cell_thicker_than_its_layer(tmp_path, monkeypatch):
+    """The lowest layer (30 to 60 m on the table) reaches to 75 m, as NEMO's deepest level may:
+    down to the floor the depth belongs to this layer, for the level coordinate, the samples and
+    the step; the way back from below the floor ends on the floor, not in the water."""
+    _case(tmp_path, monkeypatch, contract.Flow.uniform(0.1, 0.0), levels=3, bottom=45.0)
+    cfg = load_config(str(contract._yaml(tmp_path, "sidea", "mesh", three_d=True)))
+    mesh = get_reader("sidea").load_mesh(cfg.mesh)
+    z = np.array([45.0, 60.0, 72.0, 75.0 - BED_GAP, 75.0, 80.0])
+    e, ok = np.full(6, 10), np.ones(6, bool)
+    s = level_coord(mesh, e, ok, z=z)
+    np.testing.assert_allclose(s[:4], 2.0 + (z[:4] - 30.0) / 45.0, rtol=1e-14)
+    assert (s[4:] >= 3.0).all()
+    np.testing.assert_allclose(level_coord(mesh, e, ok, s=s[:4].repeat(2)[:6]),
+                               z[:4].repeat(2)[:6], rtol=1e-14)
+    np.testing.assert_array_equal(level_coord(mesh, e, ok, s=np.full(6, 3.01)), 75.0)
+    field = _cell_field(mesh, 1)
+    got = sample_side_cells(field, mesh, mesh.elem_center_lon[e], mesh.elem_center_lat[e], z)
+    np.testing.assert_array_equal(got, np.r_[np.full(4, field[2, 10]), np.nan, np.nan])
+    # the same current in the whole layer: 0.1 m/s times 30 m over 45 m
+    seeds = np.column_stack([np.full(4, 0.5), [0.5, 1.5, 2.5, 3.5], z[:4]])
+    x, y, depth, _, _ = _run(tmp_path, "thick", seeds, {}, n_steps=3)
+    way = (x[:, -1] - x[:, 0]) * contract.M * np.cos(np.deg2rad(y[:, 0] * contract.H))
+    np.testing.assert_allclose(way, 3 * HOUR * 0.1 * 30.0 / 45.0, rtol=1e-6)
+    np.testing.assert_allclose(depth[:, -1], z[:4], rtol=1e-12)
+
+
+def test_other_cells_keep_their_level_coordinate(mosaic):
+    """Bottom cells no thicker than their layer: the numbers of the plain table, bit for bit."""
+    rng = np.random.default_rng(4)
+    e = rng.integers(0, mosaic.n_elements, 4000)
+    z, s = rng.uniform(-1, 120, 4000), rng.uniform(0, 4.5, 4000)
+    z[:200] = cell_floor(mosaic, e[:200], np.ones(200, bool))
+    zw, lev, own = contract.ZW, mosaic.sides.cell_levels[e], mosaic.sides.vertical.cell_bottom_e3[e]
+    for given, k in ((z, np.searchsorted(zw, z, side="right") - 1), (s, np.floor(s).astype(int))):
+        k = np.clip(k, 0, zw.size - 2)
+        e3 = np.where(k == lev - 1, own, zw[k + 1] - zw[k])
+        plain = k + (z - zw[k]) / e3 if given is z else zw[k] + (s - k) * e3
+        got = level_coord(mosaic, e, np.ones(e.size, bool), **({"z": z} if given is z else {"s": s}))
+        np.testing.assert_array_equal(got, plain)
+
+
 @pytest.mark.parametrize("bottom,floor", [(24.0, 84.0), (40.0, 100.0)], ids=["partial", "full"])
 def test_a_grain_reaches_the_bed_on_time(tmp_path, monkeypatch, bottom, floor):
     """7.2 m per step onto a flat floor: the step of contact, the way of the current until then
@@ -533,6 +575,52 @@ def test_every_allowed_module_runs(tmp_path, monkeypatch, module):
     else:
         assert (np.abs(way(z[:, 0])) > 0.1).sum() >= 4
     np.testing.assert_allclose(z[:, 1] - z[:, 0], way(z[:, 0]), rtol=1e-9, atol=1e-12)
+
+
+@pytest.mark.filterwarnings("ignore:.*biofilm-depth coupling")
+def test_a_fouled_sphere_on_the_floor_of_its_cell(tmp_path, monkeypatch):
+    """Plastic spheres made heavy by their biofilm, in lit water with algae, are carried over a
+    floor of partial bottom cells 4 to 40 m thick.  A sphere held 1 mm above the floor of its cell
+    at the end of a step is on the bed at the start of the next one, also after it has moved into
+    another cell; one above a deeper floor is not.  In a step that starts on the bed the biofilm is
+    only lost, by grazing and respiration at 10 degC; off the bed it grows; a sphere that has
+    become light leaves the bed.  (The row ``side_3d``, which refuses the probe, is set aside.)
+
+    Mutants: the floor of the reference layer, or the floor without the 1 mm, for the bed -> red;
+    ``on_bed`` not read by the kernel -> red."""
+    monkeypatch.setattr(registry, "_RUNTIME_MODULES", {})
+    registry.register_module(BedProbe)
+    monkeypatch.setattr(capabilities, "ROWS",
+                        tuple(r for r in capabilities.ROWS if r.row_id != "side_3d"))
+    rng = np.random.default_rng(11)
+    fields = {**FIELDS, "NPPd3D": (2.4, "mmol m-3 d-1")}
+    _, floor = _case(tmp_path, monkeypatch, contract.Flow.uniform(0.25, 0.1),
+                     bottom=rng.uniform(4.0, 40.0, (2 * N, 2 * N)),
+                     fields={n: (np.full((4, 48, 48), a), u) for n, (a, u) in fields.items()})
+    i, j = np.divmod(rng.choice(4 * N * N, 80, replace=False), 2 * N)
+    px, py = 0.7 * (i - N + 0.3), 0.7 * (j - N + 0.5)
+    seeds = np.column_stack([px, py, floor[_cell(px, py)] - 2.0])
+    sphere = {**FIRST_STEPS["biofouling"][0], "r_pl": 1e-3, "a0": 5.1e11, "law": "dietrich1982",
+              "collision_eff": 1.0}
+    x, y, z, out, _ = _run(tmp_path, "fouled", seeds, {"biofouling": sphere, "bed_probe": {}},
+                           n_steps=10)
+    assert (out["status"] == contract.ALIVE).all()
+    cell = _cell(x, y)
+    bed = floor[cell] - BED_GAP
+    assert (z <= bed).all()
+    held = (z == bed)[:, :-1]
+    np.testing.assert_array_equal(out["bp_on_bed"], held)
+    came = np.zeros_like(held)
+    came[:, 1:] = ((np.diff(cell[0]) != 0) | (np.diff(cell[1]) != 0))[:, :-1]
+    assert (held & came).sum() > 20 and (~held & came).sum() > 20
+    a, w = out["bf_a"], out["bf_w"]
+    survival = np.exp(-(0.39 + 0.1 * 2.0 ** ((10.0 - 20.0) / 10.0)) / DAY * HOUR)
+    ratio, rest = a[:, 1:] / a[:, :-1], held[:, 1:]
+    assert rest.sum() > 200 and (~rest).sum() > 50
+    np.testing.assert_allclose(ratio[rest], survival, rtol=1e-12)
+    assert (ratio[~rest] > 1.0).all()
+    rises = held & (w < 0.0)
+    assert rises.sum() > 20 and (z[:, 1:] < bed[:, 1:])[rises].all()
 
 
 @pytest.mark.parametrize("bed", ["to_settled", "clamp_alive"])

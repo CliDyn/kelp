@@ -33,25 +33,37 @@ if _src not in sys.path:
 
 
 def pytest_collection_modifyitems(config, items):
-    """Keep one shard of the collected tests when ``KELP_TEST_SHARD=i/n``.
+    """Keep a part of the collected tests when the environment asks for one.
 
-    The CI runs the suite as ``n`` jobs side by side; a test belongs to shard
-    ``crc32(node id) % n``, so every job (and every xdist worker of a job)
-    selects the same tests without a shared list.  Unset: every test runs.
+    ``KELP_TEST_CASES=k`` keeps the first ``k`` cases of each parametrized test
+    function: every function runs, not every combination of its parameters.
+    ``KELP_TEST_SHARD=i/n`` then keeps one of ``n`` parts: a test belongs to
+    part ``crc32(file) % n``, so every job (and every xdist worker of a job)
+    selects the same tests without a shared list, and a file stays whole: its
+    tests share their compiled kernels.  Unset: every test runs.
     """
-    spec = os.environ.get("KELP_TEST_SHARD")
-    if not spec:
-        return
-    import zlib
-    try:
-        index, count = (int(x) for x in spec.split("/"))
-    except ValueError:
-        raise ValueError(f"KELP_TEST_SHARD={spec!r}: expected 'i/n', e.g. '0/3'") from None
-    if count < 1 or not 0 <= index < count:
-        raise ValueError(f"KELP_TEST_SHARD={spec!r}: need 0 <= i < n")
-    keep, drop = [], []
-    for item in items:
-        (keep if zlib.crc32(item.nodeid.encode()) % count == index else drop).append(item)
-    if drop:
-        config.hook.pytest_deselected(items=drop)
-        items[:] = keep
+    cases, shard = os.environ.get("KELP_TEST_CASES"), os.environ.get("KELP_TEST_SHARD")
+    kept = list(items)
+    if cases:
+        if not cases.isdigit() or int(cases) < 1:
+            raise ValueError(f"KELP_TEST_CASES={cases!r}: expected a whole number >= 1")
+        seen, first = {}, []
+        for item in kept:
+            function = item.nodeid.split("[", 1)[0]
+            seen[function] = seen.get(function, 0) + 1
+            if seen[function] <= int(cases):
+                first.append(item)
+        kept = first
+    if shard:
+        import zlib
+        try:
+            index, count = (int(x) for x in shard.split("/"))
+        except ValueError:
+            raise ValueError(f"KELP_TEST_SHARD={shard!r}: expected 'i/n', e.g. '0/3'") from None
+        if count < 1 or not 0 <= index < count:
+            raise ValueError(f"KELP_TEST_SHARD={shard!r}: need 0 <= i < n")
+        kept = [item for item in kept if zlib.crc32(item.nodeid.split("::", 1)[0].encode()) % count == index]
+    if len(kept) < len(items):
+        chosen = {id(item) for item in kept}
+        config.hook.pytest_deselected(items=[item for item in items if id(item) not in chosen])
+        items[:] = kept

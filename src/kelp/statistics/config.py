@@ -3453,7 +3453,7 @@ def _info_dynamic_weights(config, spec: WeightsSpec, properties) -> List[str]:
     else:
         start = f"the property's initial value {float(prop.initial):.15g}"
         if prop.initial_from is None:
-            start += " on every particle"
+            start += " on every particle (a module may set its own at the release)"
         elif here:
             start += " on every particle (the seed file has no weight column)"
         else:
@@ -3795,7 +3795,10 @@ def check_weights_property(stats, properties: Optional[Tuple["PropertySpec", ...
     """Refuse a ``statistics.weights.property`` the run cannot weight with.
 
     The property must be one of the run's modules', ``float64``, of scope
-    ``record`` and kept in the restart.  Pure (nothing is read, ``kelp.engine``
+    ``record`` and kept in the restart.  A property set back at every step
+    (``PropertySpec.reset``) holds the amount of one step: a weighted item
+    that samples only some steps (``every_steps`` above 1) would leave out the
+    amounts between and is refused.  Pure (nothing is read, ``kelp.engine``
     is not imported) and a no-op without ``statistics.weights.property``.
 
     Parameters
@@ -3841,6 +3844,13 @@ def check_weights_property(stats, properties: Optional[Tuple["PropertySpec", ...
         _fail(path, f"{name!r} is a {spec.dtype} property (scope {spec.scope}, restart "
                     f"{spec.restart})",
               "a float64 property of scope record kept in the restart")
+    if spec.reset:
+        for item in stats.items:
+            n = item.options.get("every_steps", 1)
+            if item.options.get("weighted", False) and n > 1:
+                _fail(f"statistics.items.{item.name}",
+                      f"every_steps: {n} with the weight {name!r}, the amount of one step, would "
+                      "leave out the steps between", "every_steps: 1")
 
 
 def check_statuses(stats, *, declared, expiry, primary_mask=None,

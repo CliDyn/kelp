@@ -117,6 +117,10 @@ def _base_cfg_and_mesh(tmp_path: Path, **kw: Any):
     return cfg, mesh
 
 
+#: the key of ``_record("healpix", ...)`` below, computed by version 1.4.0
+HEALPIX_KEY = "ba9402ffb81eff02fc864bcf4a4b9277c93578d74d63e7f4546e21d433293755"
+
+
 # ---------------------------------------------------------------------------
 # File reading, shards, jobs, refusals
 # ---------------------------------------------------------------------------
@@ -267,6 +271,34 @@ def test_trajectory_key(tmp_path):
     dry_a = _compat_of(_replace_cfg(cfg0, beaching=beach_dry, ncinput_scalars=str(scal_a)), mesh)
     dry_b = _compat_of(_replace_cfg(cfg0, beaching=beach_dry, ncinput_scalars=str(scal_b)), mesh)
     assert trajectory_key(dry_a) != trajectory_key(dry_b)
+
+
+def _record(mesh_type, scalars, **diffusion):
+    """A compatibility record written by hand."""
+    sections = {
+        "run": {"mode": {"Fdrift3D": True, "sample_vars": ["so"]},
+                "numerics": {"dt": 600.0, "sample_interp": "nearest", "diffusion": diffusion,
+                             "beaching": {"enabled": False, "dry_mask_var": None}},
+                "mesh": {"type": mesh_type}, "time": {"n_steps": 4, "on_exhausted": "stop"},
+                "data": {"ncinput": "u.nc", "ncinput_scalars": scalars}},
+        "resolved": {"kelp_version": "1.4.0", "sample_interp": "nearest", "integrator": "rk4"},
+        "data_stat": {"data.ncinput": ["u.nc", 1, 2], "data.ncinput_scalars": [scalars, 3, 4]}}
+    return {k: {"text": json.dumps(v), "sha256": ""} for k, v in sections.items()}
+
+
+def test_the_trajectory_key_keeps_a_field_file():
+    """The files of the scalars count where the vertical kick reads its field, which they may
+    hold; with a constant, or without the kick, they move no particle.  The key of a HEALPix run
+    is the one of version 1.4.0.  Mutant: the files always kept -> red."""
+    from kelp.statistics.groups import trajectory_key
+    field = {"enabled": True, "az_enabled": True, "var_az": "avt"}
+    keys = lambda **diffusion: {trajectory_key(_record("nemo", f, **diffusion))
+                                for f in ("W_a.nc", "W_b.nc")}
+    assert len(keys(**field)) == 2
+    for off in ({"enabled": False}, {"az_enabled": False}, {"var_az": None}):
+        assert len(keys(**{**field, **off})) == 1
+    healpix = _record("healpix", "t.zarr", enabled=True, az_enabled=True, var_az=None, az_const=1e-3)
+    assert trajectory_key(healpix) == HEALPIX_KEY
 
 
 def test_second_pass_with_an_added_scalar_store_is_accepted(tmp_path):

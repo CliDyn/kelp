@@ -27,7 +27,8 @@ terrain-following sigma layers in the vertical. Trajectories are integrated
 forward or backward in time, in two or three dimensions, with an optional random
 walk. A particle can follow the water, or have physics of its own: it can freeze into
 the sea ice, feel wind and waves, sink or rise, migrate between day and night, collect a
-biofilm, or be a parcel of oil that evaporates. The random draws of KELP are keyed to
+biofilm, be a parcel of oil that evaporates, or be an iceberg that melts, breaks up and runs
+aground. The random draws of KELP are keyed to
 the particle and the time step, so stochastic trajectories are reproducible bit for bit
 across thread counts and restarts.
 
@@ -51,7 +52,7 @@ the data you pointed it at, and gives you the launch command or the batch job.
 Afterwards it reads the output, draws the figures and answers questions about
 them. You stay in the conversation instead of in the file format.
 
-What makes this work is not the model but nine **skills** under
+What makes this work is not the model but ten **skills** under
 [`.claude/skills/`](.claude/skills/). A skill is a plain Markdown instruction
 file that tells an agent how to do one part of the job properly, including the
 traps we have already walked into.
@@ -60,6 +61,7 @@ traps we have already walked into.
 |---|---|
 | `kelp-run` | turn a described experiment into seeds, a config and the exact launch command |
 | `kelp-config` | write or review one configuration file, option by option |
+| `kelp-modules` | choose and set a physics module: particles that sink, swim, melt, evaporate, float or freeze in; which modules run together, where each runs |
 | `kelp-experiment` | the campaign layer for a big or long run: isolate the setup, crop a region, validate before scaling, run as a resumable chain across wall-clock limits |
 | `kelp-analysis` | read trajectory output at the chunking the writer used, and the statistics store of a run with in-run statistics; cohort statistics, denominators, censoring |
 | `kelp-visualize` | figures, montages and videos from trajectory output |
@@ -139,7 +141,7 @@ then `ds.sel(time="2005-03-01")`); the release position and release time of
 every particle (`release_lon`, `release_lat`, `release_z`, `release_time`); and
 velocities that are NaN wherever a particle was not alive through the step.
 Files written by earlier versions (record dimension `obs`) stay readable. The
-layout is described in [`docs/io_and_time.md`](docs/io_and_time.md) §5.
+layout is described in [`docs/io_and_time/output.md`](docs/io_and_time/output.md) §5.
 
 Read streamed output back with `kelp.writers.load_trajectories(path)` (or
 xarray) and resume from a checkpoint with `kelp.writers.load_restart(path)`. A run
@@ -149,7 +151,7 @@ statistics store. For a custom driver, `kelp.writers.write_restart_file` drops a
 standalone, numbered restart per checkpoint — the building block for a
 resumable chain of segments (segments + numbered restarts + resubmit + concat,
 bit-for-bit identical to one uninterrupted run); see
-[`docs/io_and_time.md`](docs/io_and_time.md) §6.
+[`docs/io_and_time/restarts.md`](docs/io_and_time/restarts.md) §6.
 
 ### CLI overrides
 
@@ -219,7 +221,7 @@ makes the thing usable.
 ## Documentation
 
 - **[`CLAUDE.md`](CLAUDE.md)** — the package as an agent needs to see it:
-  conventions, what is and is not implemented, and the way into the per-module
+  an index of the guides and the skills, the conventions, and the way into the per-module
   notes in [`docs/dev/`](docs/dev/README.md) (module contracts, data shapes, traps).
 - **[`docs/`](docs/)** — the topic documentation. Start at
   [`docs/architecture.md`](docs/architecture.md) for the data flow and the core
@@ -274,7 +276,7 @@ annotated template: [`config.yaml`](config.yaml).
 | `temporal_reconstruction` | `linear` | `linear` / `pchip` (4-snapshot monotone cubic; lets RK4 beat RK2 at coarse cadence) |
 | `uv_interp` | `leastsq` | u/v interpolation: `leastsq` (element-layout only) / `barycentric` (node-layout, e.g. FESOM2 `unod`/`vnod` or HEALPix) / `edge_leastsq` (FESOM-style: containing element + edge neighbors; element-layout only) / `side` (velocities on cell sides of an Arakawa C-grid mesh; set automatically by `mesh.nemo_grid: cgrid` and `mesh.type: mitgcm`, no need to name it; legacy YAML value `nemo_cgrid` accepted for NEMO) |
 | `edge_leastsq_bc` | `freeslip` | `edge_leastsq` coastal ghosts: `freeslip` / `noslip` (inert for other methods) |
-| `elem_search` | `local` | containing-element search: `local` (per-step scan) / `walk` (search once at release, then cross edges; identical results; faster on unfused runs — element-layout `barycentric`, `edge_leastsq` — but it switches off the fused node-layout barycentric kernels) |
+| `elem_search` | `null` (auto) | containing-element search: `local` (per-step scan) or `walk` (search once at release, then cross edges); unset/`null` selects `walk` on C-grid side-velocity meshes (writing `elem_search = "walk"` and `restart_elem`) and `local` on every other mesh, with bit-identical results; choose `walk` on unfused paths and `local` on whole-step fused kernels ([docs/localization.md](docs/localization.md) section 7) |
 | `w_interp` | `leastsq` | 3D W: `nearest` / `leastsq` / `barycentric` / `idw` |
 | `sample_interp` | `leastsq` | `sample_vars`: `nearest` / `leastsq` / `barycentric` / `idw` |
 | `velocity_float32` | `false` | keep u/v/w in float32 to halve snapshot memory / I/O |
@@ -309,7 +311,7 @@ annotated template: [`config.yaml`](config.yaml).
 | `kh_eval_position` | `end` | `split_rk` only: sample Kh at `start` or `end` of the step |
 | `az_enabled` | `false` | vertical Az diffusion (3D only): Itô-drift kick with reflective surface/bottom boundaries |
 | `az_const` | `0.0` | constant vertical diffusivity (m²/s), used when `var_az` unset |
-| `var_az` | `null` | dataset Az variable, e.g. FESOM2 `Av` (FESOM2 z-level runs only) |
+| `var_az` | `null` | dataset Az variable, e.g. FESOM2 `Av` or NEMO `cgrid` W-point `votkeavt`/`avt`/`difvho` (FESOM2 z-level and NEMO `cgrid` 3-D runs) |
 
 `numerics.beaching` (`enabled: false` → byte-identical to no beaching):
 
@@ -356,14 +358,14 @@ annotated template: [`config.yaml`](config.yaml).
 | `ncinput_v` | `""` | separate v file (NEMO and MITgcm: a file, glob or list; HEALPix: v's own store) |
 | `ncinput_w` | `""` | separate w file (3D); refused for `nemo` and `mitgcm` (W from continuity); HEALPix: a w-only store, e.g. from `utils/reconstruct_w_healpix.py` |
 | `ncinput_eta` | `""` | separate SSH store (HEALPix two-store recipes) |
-| `ncinput_scalars` | `""` | HEALPix only: one store or a list of stores for the sampled scalars and the beaching dry mask |
+| `ncinput_scalars` | `""` | HEALPix, NEMO `cgrid`, and MITgcm: separate file(s), glob(s), or store(s) for sampled scalars, module primary scalars, HEALPix beaching dry masks, and NEMO `cgrid` `grid_W` files for `diffusion.var_az` |
 | `inicloud` | `""` | **required**: seeds, one `lon lat [depth] [release_sec] [weight] [cluster]` per line (the weight only for `statistics.weights`, the cluster id only for `statistics.pairs`) |
 | `particle_offset` | `null` | global index of the file's first particle in a sharded release (default: the shard file's header, else 0) |
 | `output_path` | `""` | `.nc` → NetCDF, `.zarr` → Zarr; empty = in-memory only |
-| `time_averaging` | `null` (warns) | `mean` (time-averaged output stamped at the window end; timestamps shifted to window midpoints) / `instant`; leave unset when `time_stamp`/`time_window` are set, and for FESOM 1.4 (the reader resolves each record's time; refused) |
+| `time_averaging` | `null` (warns) | `mean` (time-averaged output stamped at the window end; timestamps shifted to window midpoints) / `instant`; leave unset when `time_stamp`/`time_window` are set (NEMO means: `centre`), and for FESOM 1.4 (the reader resolves each record's time; refused) |
 | `time_stamp`, `time_window`, `time_offset` | `null` | where each stamp sits in its averaging window, for every mesh type: `start`/`centre`/`end`/`instant` + `calendar_month`/`calendar_year`/`calendar_day`/`"<n> <s\|min\|h\|d>"`, and a fixed `"<±n> <unit>"` shift of the raw stamps; each record then sits at its window centre (e.g. means stamped at the window start: `start` + `calendar_day`). FESOM 1.4 needs them only for files that do not say what their stamps mean |
 | `ts_convention` | `eos80` | what the model's temperature and salinity are, for `statistics.derived` and the modules that need the density of seawater: `eos80` (potential temperature and practical salinity: FESOM2, FESOM 1.4, FESOM-C, MITgcm with EOS-80, NEMO with `ln_eos80`) or `teos10` (Conservative Temperature and Absolute Salinity: NEMO with `ln_teos10`, MITgcm with TEOS-10); exact case-sensitive match, set from the model run's namelist |
-| `aux_streams` | `null` | auxiliary forcing streams (`cf_latlon`, `fesom2`, or `healpix` on the run's mesh) read on their own clocks for physics modules (e.g. light for `modules.dvm`, 10-m wind for `modules.windage` and `modules.oil`, waves for `modules.stokes`); strict parser, unused streams refused ([`docs/aux_streams.md`](docs/aux_streams.md)) |
+| `aux_streams` | `null` | auxiliary forcing streams (`cf_latlon`, `fesom2`, `healpix`, or `nemo`/`mitgcm` for sea ice on the run's C-grid mesh) read on their own clocks for physics modules (e.g. light for `modules.dvm`, 10-m wind for `modules.windage` and `modules.oil`, waves for `modules.stokes`, sea ice for `modules.sea_ice` and `modules.oil`); strict parser, unused streams refused ([`docs/aux_streams.md`](docs/aux_streams.md)) |
 
 ### `time`
 
@@ -386,15 +388,15 @@ annotated template: [`config.yaml`](config.yaml).
 
 One section per physics module, for example `modules: {windage: {stream: wind,
 wind_factor: 0.03}}`. The keys, defaults and refused combinations are in
-[`docs/configuration.md`](docs/configuration.md) section 8; ready templates:
+[`docs/configuration/modules.md`](docs/configuration/modules.md) section 8; ready templates:
 `examples/config_sea_ice_*.yaml`, `config_surface_drift.yaml`,
 `config_dvm_field_light.yaml`, `config_biofouling.yaml`, `config_bgc_traits.yaml`,
-`config_oil_3d.yaml`.
+`config_oil_3d.yaml`, `config_iceberg.yaml`, `config_iceberg_meltwater.yaml`.
 
 ### `statistics` (optional)
 
 The in-run statistics ([`docs/statistics.md`](docs/statistics.md)); every key, item
-option and refusal: [`docs/configuration.md`](docs/configuration.md) §7; a complete
+option and refusal: [`docs/configuration/statistics_section.md`](docs/configuration/statistics_section.md) §7; a complete
 example: [`examples/config_statistics.yaml`](examples/config_statistics.yaml).
 Unknown keys, wrong types and an explicit `null` are refused at load.
 
@@ -479,10 +481,11 @@ the validation campaign and the `-m slow` cross-checks against Parcels.
 - **NEMO reader and C-grid meshes** — NEMO output on its own Arakawa C-grid
   (`mesh.nemo_grid: cgrid`), with the side fluxes interpolated exactly
   (`uv_interp: side`); 2D and 3D (z-levels with partial cells), regional boxes
-  and global ORCA layouts (seam, north fold), and physics modules in 3D
-  (`buoyancy`, `dvm`, `biofouling`, `regulated_sinking`, `bgc_traits`) and 2D
-  (`windage`, `stokes`, `bgc_traits`); transport and topology validated on
-  ORCA05 and eORCA025 output ([`docs/nemo.md`](docs/nemo.md)). Structured
+  and global ORCA layouts (seam, north fold), beaching and resuspension
+  ([`docs/beaching.md`](docs/beaching.md) §6), and the C-grid physics modules
+  ([`docs/cgrid_modules.md`](docs/cgrid_modules.md)); transport
+  and topology validated on ORCA05 and eORCA025 output
+  ([`docs/nemo.md`](docs/nemo.md)). Structured
   C-grid models map onto an unstructured quadrilateral mesh with `Mesh.sides`
   ([`docs/writing_a_cgrid_reader.md`](docs/writing_a_cgrid_reader.md)). The
   default NEMO T-point path (`nemo_grid: tpoint`) is early 2D work.
@@ -492,8 +495,8 @@ the validation campaign and the `-m slow` cross-checks against Parcels.
   (fixed z-levels with partial bottom cells at rest, W from continuity),
   regional boxes (with optional `maskInC` open boundaries) and global periodic
   grids detected from the grid file, rotated-frame tracking for polar grids,
-  cell scalar sampling, and the same physics modules as NEMO C-grid
-  ([`docs/mitgcm.md`](docs/mitgcm.md)).
+  cell scalar sampling, and the shared C-grid physics modules
+  ([`docs/mitgcm.md`](docs/mitgcm.md), [`docs/cgrid_modules.md`](docs/cgrid_modules.md)).
 - **Time integrators** Euler / RK2 / RK4, with time-aware stages and an optional
   4-snapshot PCHIP temporal reconstruction; plus an adaptive RK45
   (Dormand–Prince, per-particle substepping under a metre error tolerance —
@@ -503,20 +506,28 @@ the validation campaign and the `-m slow` cross-checks against Parcels.
   FESOM-style edge-neighbor least squares (`edge_leastsq`, with freeslip /
   noslip coastal boundary ghosts) for u/v; four schemes (nearest,
   least-squares, barycentric, inverse-distance) for W and sampled scalars.
-- **Incremental element tracking** (`numerics.elem_search: walk`) — the
+- **Incremental element tracking** (`numerics.elem_search: walk`) -- the
   containing element is searched once at release and then tracked by crossing
-  edges (FESOM-style), with identical results to the per-step search and
-  ~3.6× faster containment on the paths that need it.
+  edges everywhere `local` runs except `rk45`, giving bit-identical results to
+  `local` (including on edges); enabled automatically when `elem_search` is
+  unset on C-grid meshes and worthwhile on unfused runs with many particles,
+  while whole-step fused runs keep `local` ([`docs/localization.md`](docs/localization.md)
+  section 7).
 - **Periodic boundary windows** (`numerics.periodic_lon` / `periodic_lat`) for
   idealized channel and doubly-periodic domains: particles fold back into the
   window after each step (the mesh carries a ghost band past the window; off =
   byte-identical).
-- **Stochastic diffusion** — horizontal: constant or spatially-varying Kh via
-  Euler–Maruyama / Milstein, with the Itô drift correction; vertical (3D): an
-  Az random walk with the Visser drift and reflective surface/bottom
-  boundaries, from a constant or a model field (FESOM2 `Av`); counter-based
-  RNG, so results are reproducible regardless of thread count.
-- **Beaching and resuspension** by several combinable criteria.
+- **Stochastic diffusion** -- horizontal: constant or spatially-varying Kh via
+  Euler-Maruyama / Milstein, with the Ito drift correction (on C-grid meshes in
+  3-D: uniform isotropic Kh with kick rejection at dry cells and below the bed);
+  vertical (3D): constant-`A_z` Brownian walk with reflective surface/bottom
+  boundaries, or a Metropolis-adjusted Langevin step in transformed coordinate
+  `s` (Roberts and Tweedie, 1996; Hastings, 1970; Bou-Rabee, Donev and
+  Vanden-Eijnden, 2014) for a model `A_z` field (FESOM2 `Av` or NEMO `cgrid`
+  W-point `votkeavt`/`avt`/`difvho`); counter-based RNG, so results are
+  reproducible regardless of thread count.
+- **Beaching and resuspension** by several combinable criteria, in 2D and 3D on
+  node, element, and C-grid side-velocity meshes ([`docs/beaching.md`](docs/beaching.md)).
 - **Pole-safe tracking** — an optional rotated frame moves the lon/lat
   singularity off the ocean for Arctic / transpolar runs; output is geographic.
 - **Scalar sampling along trajectories** — temperature, salinity, or any
@@ -524,8 +535,8 @@ the validation campaign and the `-m slow` cross-checks against Parcels.
 - **Physics modules** (`modules:`) — processes that act on the particles beside the
   current. A run without this section is unchanged; several modules can run
   together, and `kelp info` names every combination that is refused (for the
-  subset running on NEMO and MITgcm C-grid meshes in 2-D and 3-D, see
-  [`docs/nemo.md`](docs/nemo.md) §5b).
+  modules running on NEMO and MITgcm C-grid meshes in 2-D and 3-D, see
+  [`docs/cgrid_modules.md`](docs/cgrid_modules.md)).
   - `sea_ice` — drift with the sea ice until it melts, or two states with
     freezing in and release; landfast ice ([`docs/sea_ice.md`](docs/sea_ice.md)).
   - `windage`, `stokes` — wind drag and Stokes drift, added to the current at
@@ -542,6 +553,9 @@ the validation campaign and the `-m slow` cross-checks against Parcels.
     ([`docs/bgc_traits.md`](docs/bgc_traits.md)).
   - `oil` — evaporation, drift, mixing by breaking waves, rise and weathering of
     oil ([`docs/oil.md`](docs/oil.md)).
+  - `iceberg` — icebergs that drift with the current, the wind and the sea ice,
+    melt, capsize, break up and run aground ([`docs/iceberg.md`](docs/iceberg.md);
+    fragment and meltwater seeds via `utils/iceberg_seeds.py`).
   - your own process as a small Python module
     ([`docs/dev/engine.md`](docs/dev/engine.md)).
 - **Forcing from other files** (`data.aux_streams`) — wind, waves, sea ice, light

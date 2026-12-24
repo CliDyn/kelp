@@ -125,6 +125,10 @@ class SourceVar:
         The number of records of each file of ``files``, in that order (file
         ``j`` holds the records ``sum(file_counts[:j]) .. + file_counts[j] − 1``);
         empty when not known.
+    centred : bool or None
+        Under ``time_averaging: mean``, whether the time bounds of the first file put every
+        stamp at the middle of its window (:func:`~kelp.readers.fesom14._timeaxis.stamps_centred`);
+        None without bounds that can be read, and under every other clock.
     """
 
     name: str
@@ -136,6 +140,7 @@ class SourceVar:
     calendar: str
     units_attr: Optional[str]
     file_counts: Tuple[int, ...] = ()
+    centred: Optional[bool] = None
 
 
 @dataclass(frozen=True)
@@ -145,7 +150,8 @@ class MeshGrid:
     Attributes
     ----------
     kind : str
-        ``"fesom2"`` or ``"healpix"``.
+        ``"fesom2"``, ``"healpix"``, or ``"side"``: 2-D values on the cells and
+        sides of a mesh with ``sides`` (``readers._sides.SideStreams``).
     layouts : Mapping[str, str]
         Per source variable, its vertical layout on the source axis:
         ``"2d"`` (no vertical dimension), ``"layer"`` (``K - 1`` layers of
@@ -155,7 +161,7 @@ class MeshGrid:
         always ``"layer"`` (the reader's scalar rule: ``K - 1`` entries, or
         ``K`` with an empty last level).
     n_nodes : int
-        The number of mesh nodes.
+        The number of mesh nodes; of cells with ``"side"``.
     data_idx, ncells, order
         HEALPix only: the store index of each node pixel, the store's number
         of cells and its ordering.
@@ -391,6 +397,18 @@ def stream_record(ds: xr.Dataset, name: str, index: int) -> xr.DataArray:
     return files[k].isel({time_name: int(index) - (ends[k - 1] if k else 0)})
 
 
+def _centred(ds: xr.Dataset, time_name: str) -> Optional[bool]:
+    """What the time bounds of one file, its times not decoded, say about its stamps
+    (``SourceVar.centred``): the bounds are numbers in the units of the time coordinate (CF)."""
+    time = ds[time_name]
+    bounds = ds.variables.get(time.attrs.get("bounds"))
+    if (bounds is None or bounds.shape != (time.size, 2) or not np.issubdtype(time.dtype, np.number)
+            or bounds.attrs.get("units", time.attrs.get("units")) != time.attrs.get("units")):
+        return None
+    t, low, high = (np.asarray(a, dtype=np.float64) for a in (time.values, *bounds.values.T))
+    return _ta.stamps_centred(t - low, high - low)
+
+
 def combine_source_variables(spec: "AuxStreamConfig", names: Sequence[str],
                              open_file: Callable[[str], xr.Dataset], *,
                              time_name: str = "time",
@@ -405,8 +423,8 @@ def combine_source_variables(spec: "AuxStreamConfig", names: Sequence[str],
        file in the forcing folder) is never read further.  A variable in no file is
        refused, listing the variables present.
     2. **Decode**: one ``_timeaxis.FileAxis`` per (file, variable), its raw
-       numbers with the file's own ``units`` and ``calendar`` (time bounds
-       and output schedules are never read), decoded by
+       numbers with the file's own ``units`` and ``calendar`` (output schedules
+       are never read, time bounds only for ``SourceVar.centred``), decoded by
        ``_timeaxis.decode_files`` with the stream's ``time_offset``.
     3. **One calendar**: ``_timeaxis._unify_calendars`` over the decoded files
        of ALL variables together, in both clock forms; the files' epochs are
@@ -560,7 +578,9 @@ def combine_source_variables(spec: "AuxStreamConfig", names: Sequence[str],
             instants=axis.instants, source_labels=tuple(_ta._iso(t) for t in source),
             windows=axis.windows, calendar=ordered[0].calendar,
             units_attr=None if units_attr is None else str(units_attr),
-            file_counts=tuple(len(d.stamps) for d in ordered)))
+            file_counts=tuple(len(d.stamps) for d in ordered),
+            centred=(_centred(first_file, time_name)
+                     if spec.time_averaging == "mean" else None)))
         axes_resolved.append(axis)
     # 5. one axis for the stream
     for sv, axis in zip(result[1:], axes_resolved[1:]):

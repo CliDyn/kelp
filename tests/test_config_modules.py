@@ -73,10 +73,10 @@ def test_appconfig_fields():
 
 
 def test_examples_are_there():
-    assert len(EXAMPLES) == 10
+    assert len(EXAMPLES) == 11
     assert [p.name for p in MODULE_EXAMPLES] == [
         "config_bgc_traits.yaml", "config_biofouling.yaml", "config_dvm_field_light.yaml",
-        "config_oil_3d.yaml",
+        "config_iceberg.yaml", "config_oil_3d.yaml",
         "config_sea_ice_fesom2.yaml", "config_sea_ice_healpix.yaml",
         "config_sea_ice_two_state.yaml", "config_surface_drift.yaml"]
 
@@ -88,6 +88,7 @@ def test_module_examples_load(path):
     expected = {"config_bgc_traits.yaml": {"bgc_traits"},
                 "config_biofouling.yaml": {"biofouling"},
                 "config_dvm_field_light.yaml": {"dvm"},
+                "config_iceberg.yaml": {"iceberg"},
                 "config_oil_3d.yaml": {"oil", "stokes"},
                 "config_surface_drift.yaml": {"windage", "stokes"},
                 }.get(path.name, {"sea_ice"})

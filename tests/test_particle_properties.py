@@ -123,14 +123,15 @@ def test_initial_rule_accepted(dtype, value):
 
 
 def test_spec_fields():
-    """The dataclass holds exactly the thirteen fields with a consumer: a field
+    """The dataclass holds exactly the fourteen fields with a consumer: a field
     whose behaviour no code performs is not added by accident (``scope``,
     ``flags`` and ``comment``: the per-trajectory variables of the writer;
     ``restart``: the checkpoint and restart writers; ``initial_from``: the
-    start values of a run)."""
+    start values of a run; ``reset``: the start values of a step)."""
     assert [f.name for f in dataclasses.fields(PropertySpec)] == [
         "name", "dtype", "shape_tail", "initial", "units", "standard_name", "long_name",
-        "to_write", "scope", "flags", "comment", "restart", "initial_from"]
+        "to_write", "scope", "flags", "comment", "restart", "initial_from",
+        "reset"]
     with pytest.raises(dataclasses.FrozenInstanceError):
         WET_STREAK.initial = 1
 
@@ -207,7 +208,7 @@ def test_state_default_empty():
     # positional construction (the 14 fields before ``extras``) still works
     st4 = ParticleState(st.lon, st.lat, st.z, st.status, st.nearest_node)
     assert st4.extras == {}
-    assert [f.name for f in dataclasses.fields(ParticleState)][-1] == "extras"
+    assert [f.name for f in dataclasses.fields(ParticleState)][-2:] == ["extras", "tried"]
 
 
 def test_state_carries_extras():

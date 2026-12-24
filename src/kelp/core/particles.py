@@ -82,8 +82,11 @@ class StatusReason(IntEnum):
     * ``FROZEN_IN`` (11) — a particle frozen into the sea ice (``SURFACED``
       with this reason): set by a module's proposal or initial state, and
       declared, like 5-10, only by a run whose modules give it.
+    * ``ICEBERG`` (12) — a drifting iceberg (``SURFACED`` with this reason),
+      set and declared like 11.  It never beaches; a step that fails at a
+      coast leaves it where it was (``kelp.engine.coast.hold_at_coast``).
 
-    A ``post_step`` status proposal may carry any of the codes 0-11.
+    A ``post_step`` status proposal may carry any of the codes 0-12.
 
     ``FailureReason`` is the same class under its earlier name, so
     ``FailureReason.OUT_OF_BOUNDS is StatusReason.OUT_OF_BOUNDS``.
@@ -112,6 +115,7 @@ class StatusReason(IntEnum):
     LANDFAST = 9      # set only by module proposals
     GROUNDED = 10     # set only by module proposals
     FROZEN_IN = 11    # set only by module proposals and initial states
+    ICEBERG = 12      # set only by module proposals and initial states
 
 
 #: The earlier name of :class:`StatusReason`: the same class.
@@ -148,6 +152,7 @@ def failure_reason_to_string(code: int) -> str:
         StatusReason.LANDFAST: "landfast",
         StatusReason.GROUNDED: "grounded",
         StatusReason.FROZEN_IN: "frozen_in",
+        StatusReason.ICEBERG: "iceberg",
     }
     return _map.get(code, f"unknown({code})")
 
@@ -236,7 +241,7 @@ def count_failure_reasons(failure_reason: Optional[np.ndarray]) -> dict:
 
     Returns an empty dict when ``failure_reason`` is ``None`` (i.e. the
     integrator was not asked to track per-failure diagnostics).  The
-    codes 5-11 (set only by module proposals) add their keys after
+    codes 5-12 (set only by module proposals) add their keys after
     ``"total"``, each only when its count is above zero.
     """
     if failure_reason is None:
@@ -255,7 +260,7 @@ def count_failure_reasons(failure_reason: Optional[np.ndarray]) -> dict:
     }
     for code in (StatusReason.ICE_ABSENT, StatusReason.MELTED, StatusReason.MORTALITY,
                  StatusReason.TRAPPED, StatusReason.LANDFAST, StatusReason.GROUNDED,
-                 StatusReason.FROZEN_IN):
+                 StatusReason.FROZEN_IN, StatusReason.ICEBERG):
         n = int(np.sum(failure_reason == code))
         if n:
             counts[failure_reason_to_string(code)] = n
@@ -356,6 +361,12 @@ class ParticleState:
         ``replace`` (the same arrays), ``subset`` (sliced copies) and
         ``snapshot`` (copies, under ``"extras"``, only when not empty);
         updated only through :meth:`with_extras`, which returns a new state.
+    tried : tuple of four np.ndarray or None
+        Scratch of one step, set and taken off again by the step loop on a mesh with open
+        edges: the step functions put the longitude and latitude in it that a failed step
+        tried to reach, and those where its last part began (the start of the step, or of the
+        diffusion kick), which the state itself does not keep.  Not in ``snapshot`` and
+        ``subset``, never written.
     """
     lon: np.ndarray
     lat: np.ndarray
@@ -372,6 +383,7 @@ class ParticleState:
     release_lat: Optional[np.ndarray] = None
     release_z: Optional[np.ndarray] = None
     extras: Mapping[str, np.ndarray] = field(default_factory=Extras)
+    tried: Optional[Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]] = None
 
     #: every optional per-particle array (``replace``/``snapshot``/``subset``)
     _OPTIONAL_ARRAYS = ("u", "v", "w", "failure_reason", "release_step",
@@ -583,6 +595,7 @@ class ParticleState:
             "release_lat": self.release_lat,
             "release_z": self.release_z,
             "extras": self.extras,
+            "tried": self.tried,
         }
         fields.update(kwargs)
         return ParticleState(**fields)

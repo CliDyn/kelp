@@ -68,14 +68,8 @@ RUN_RECORD_SKIP: Dict[str, Tuple[str, ...]] = {
 RUN_RECORD_DROP_IF_NONE: Dict[str, Tuple[str, ...]] = {
     "time": ("max_age_days", "release_dates"),
     "mesh": ("wet_mask_vars",),
-    "data": ("aux_streams",),
+    "data": ("aux_streams", "maps"),
 }
-#: Keys of ``numerics.diffusion`` that :func:`run_sections` leaves out of the
-#: run section of both records when the vertical column step is not active
-#: (``kelp.engine.registry.column_active_config``), and while ``None`` when
-#: it is.  Without the column step ``az_dt_sub_max`` counts in a 3-D run with
-#: the ``A_z`` kick alone, ``az_guard_f`` (the factor of a warning) never.
-_COLUMN_DIFFUSION_KEYS: Tuple[str, ...] = ("az_dt_sub_max", "az_guard_f")
 #: The configuration sections of the ``run`` section, in this order.
 _RUN_SECTIONS = ("mode", "numerics", "mesh", "data", "time")
 #: The dataset paths ``data_stat`` fingerprints (those that are set).
@@ -141,9 +135,11 @@ def resume_mode(numerics) -> bool:
 # the run record
 # ---------------------------------------------------------------------------
 
-def path_fingerprint(path) -> list:
+def path_fingerprint(path, *, nested: bool = False) -> list:
     """(name, size, mtime_ns) of a file, or of each top-level entry of a
-    directory (a Zarr store, a multi-year directory); 'missing' otherwise."""
+    directory (a Zarr store, a multi-year directory); 'missing' otherwise.
+    ``nested``: of every file below the directory, so that a store whose chunks
+    were written again differs (for a small store: each file is looked at)."""
     if isinstance(path, (list, tuple)):          # a YAML list: each entry in turn
         return [f for p in path for f in path_fingerprint(p)]
     if any(c in str(path) for c in "*?["):      # a glob: its files, each stat'ed
@@ -155,6 +151,10 @@ def path_fingerprint(path) -> list:
         return ["missing"]
     if not os.path.isdir(path):
         return [[os.path.basename(str(path)), st.st_size, st.st_mtime_ns]]
+    if nested:
+        files = sorted(os.path.join(d, f) for d, _, names in os.walk(path) for f in names)
+        return [[os.path.relpath(f, path), os.stat(f).st_size, os.stat(f).st_mtime_ns]
+                for f in files]
     out = []            # the directory's own mtime churns while it is written
     try:
         with os.scandir(path) as it:
@@ -208,12 +208,10 @@ def run_sections(config, mesh=None, *, temporal_interp: Optional[bool] = None,
         - ``run``: ``mode``, ``numerics``, ``mesh``, ``data`` and ``time``
           (``dataclasses.asdict``; the mesh section by
           :func:`kelp.readers._declare.record_mesh_section`) without the
-          ``skip`` keys, and without
-          ``numerics.diffusion.az_dt_sub_max`` / ``az_guard_f`` unless the
-          vertical column step is active and they are set (the registry is
-          imported only when ``config.modules`` is non-empty); a set
-          ``az_dt_sub_max`` also in any 3-D run with the ``A_z`` kick, whose
-          sub-steps it gives;
+          ``skip`` keys;
+          ``numerics.diffusion.az_dt_sub_max`` only in a 3-D run with the
+          ``A_z`` kick, as the longest sub-step in effect
+          (:func:`kelp.numerics.az_substeps.az_dt_sub_max`; none: no key);
           ``data.ts_convention`` only as ``teos10`` with a module that reads it;
         - ``resolved``: ``dt``, ``integrator``, ``temporal_interp``, the
           diffusion composition, the time averaging, ``uv_interp``,
@@ -223,10 +221,12 @@ def run_sections(config, mesh=None, *, temporal_interp: Optional[bool] = None,
           :func:`effective_track_failure_reason`) and the kelp version;
         - ``data_stat``: :func:`path_fingerprint` of the mesh path and of
           every set ``data.ncinput*`` path, and ``aux_streams.<name>``, the
-          fingerprint of every path of each configured auxiliary stream.
+          fingerprint of every path of each configured auxiliary stream, and
+          ``maps.<name>``, that of the file of each map.
 
         ``run.data.aux_streams`` (present when set) holds
-        ``AuxStreamConfig.canonical()`` of each stream.
+        ``AuxStreamConfig.canonical()`` of each stream, ``run.data.maps``
+        ``MapConfig.canonical()`` of each map.
     """
     from . import __version__
     from .readers._declare import record_mesh_section
@@ -247,23 +247,19 @@ def run_sections(config, mesh=None, *, temporal_interp: Optional[bool] = None,
     streams = getattr(config.data, "aux_streams", None)
     if streams is not None and "aux_streams" in run["data"]:
         run["data"]["aux_streams"] = {name: spec.canonical() for name, spec in streams.items()}
-    # The keys of the vertical column step: only while it is active, and then
-    # only the set ones; a run without modules never loads the registry.
+    maps = getattr(config.data, "maps", None)
+    if maps is not None and "maps" in run["data"]:
+        run["data"]["maps"] = {name: spec.canonical() for name, spec in maps.items()}
+    # The longest sub-step of the vertical kick, as in effect, where it runs.
     diffusion = run.get("numerics", {}).get("diffusion")
     if isinstance(diffusion, dict):
-        active = False
-        if getattr(config, "modules", None):
-            from .engine.registry import column_active_config
-            active = column_active_config(config)
         from .core.config import az_kick_runs
-        acts = {key: active for key in _COLUMN_DIFFUSION_KEYS}
-        # the sub-steps of the kick also without the column step (az_guard_f
-        # is then the factor of a warning only)
+        from .numerics.az_substeps import az_dt_sub_max
+        longest = diffusion.pop("az_dt_sub_max", None)
         if config.mode.Fdrift3D and az_kick_runs(config.numerics.diffusion):
-            acts["az_dt_sub_max"] = True
-        for key, acting in acts.items():
-            if not acting or diffusion.get(key) is None:
-                diffusion.pop(key, None)
+            longest = az_dt_sub_max(longest, diffusion.get("var_az"))
+            if longest is not None:
+                diffusion["az_dt_sub_max"] = longest
     # The meaning of temperature and salinity: only as teos10, and only when a
     # module's physics reads it.
     if (getattr(config, "modules", None)
@@ -299,6 +295,8 @@ def run_sections(config, mesh=None, *, temporal_interp: Optional[bool] = None,
             data_stat[f"data.{key}"] = path_fingerprint(value)
     for name, spec in (streams or {}).items():   # only the configured streams
         data_stat[f"aux_streams.{name}"] = path_fingerprint(list(spec.path))
+    for name, spec in (maps or {}).items():
+        data_stat[f"maps.{name}"] = path_fingerprint(spec.path, nested=True)
     out["data_stat"] = data_stat
     return out
 
@@ -530,6 +528,31 @@ class RunDestinations:
     restart: str
     trajectory: Optional[str]
     statistics: Optional[str]
+
+
+def realization_path(output_path: str, realization: int, num_runs: int) -> str:
+    """``output_path``, with ``_r<realization>`` added to its stem when the run has more than
+    one realization."""
+    if num_runs <= 1:
+        return output_path
+    from pathlib import Path
+    p = Path(output_path)
+    return str(p.with_stem(f"{p.stem}_r{realization}"))
+
+
+def replaced_stores(config, output_path: Optional[str]) -> List[str]:
+    """The trajectory files and statistics stores of a run that starts at step 0 which exist
+    already and which the run replaces, in the order of its realizations."""
+    stats, n = getattr(config, "statistics", None), int(config.time.num_runs)
+    out = []
+    for k in range(n):
+        path = realization_path(str(output_path), k, n) if output_path else None
+        if path is not None and (stats is None or stats.trajectories.kind != "none"):
+            out.append(path)
+        if stats is not None:
+            from .statistics.config import resolve_destination
+            out.append(resolve_destination(stats, path, k, n))
+    return [p for p in out if os.path.lexists(p)]
 
 
 def run_destinations(config, output_path: Optional[str], *, trajectories: bool

@@ -215,8 +215,9 @@ def test_stream_smaller_than_the_mesh(rotation, tmp_path):
                     rotation=rotation, streams={"atmos": sd.stream(small, sd.WIND_ROLES)})
     texts, log = _told(cfg, "data.aux_streams.atmos: ")
     assert texts == ["data.aux_streams.atmos: 1 of 4 particles start outside the area of the "
-                     "stream (longitude -2 .. 0.5, latitude -2 .. 2); windage stops them in their "
-                     "first step (status 'outside'): take a forcing file that covers the seeds"]
+                     "stream (longitude -2 .. 0.5, latitude -2 .. 2); windage stops such a particle "
+                     "in the first step that needs a value there (status 'outside'): take a forcing "
+                     "file that covers the seeds"]
     area = ("    area:      longitude -2 .. 0.5, latitude -2 .. 2: smaller than the ocean mesh "
             "(46.2 % of the mesh nodes lie outside, 1 of 4 particles start outside); a particle "
             "that leaves the area is stopped by windage and gets the status 'outside'")
@@ -343,18 +344,20 @@ _REACH = "modules.windage: "
 
 
 def test_windage_out_of_reach(water, tmp_path):
-    """In 3-D the wind acts in the top 0.1 m: seeds below it and vertical mixing are warned of;
-    with a rising ``buoyancy`` neither is, nor are seeds at the surface without mixing, nor a 2-D
-    run.  Mutants: the seeds' depth not read -> red; the check without its ``buoyancy``
-    exception -> red; a sinking ``buoyancy`` taken for one -> red."""
+    """In 3-D the wind acts in the top 0.1 m: seeds below it, vertical mixing and, without
+    mixing, seeds at the surface that nothing keeps there are warned of; with a rising
+    ``buoyancy`` none is, nor is a 2-D run.  Mutants: the seeds' depth not read -> red; the
+    check without its ``buoyancy`` exception -> red; a sinking ``buoyancy`` taken for one -> red."""
     aux = oc.streams(water, "atmos")
     rises = {"buoyancy": _speed(-0.05)}
     sinks = {"buoyancy": _speed(0.0005)}
     below = "modules.windage: 4 of 4 seeds lie below the reach of the wind"
     mixed = "modules.windage: the vertical diffusion mixes the particles down"
+    leaves = "modules.windage: nothing keeps the particles at the surface"
     for name, z, more, numerics, want in (
             ("deep", 1.0, {}, None, [below]), ("mixed", 0.0, {}, MIXING, [mixed]),
-            ("both", 1.0, sinks, MIXING, [below, mixed]), ("surface", 0.0, {}, None, []),
+            ("both", 1.0, sinks, MIXING, [below, mixed]), ("surface", 0.0, {}, None, [leaves]),
+            ("held", 0.0, rises, None, []),
             ("floats", 1.0, rises, MIXING, [])):
         cfg = _drifters(tmp_path / name, water, {**WINDAGE, **more}, z=z, n_steps=2, aux=aux,
                         numerics=numerics)

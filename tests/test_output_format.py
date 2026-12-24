@@ -1,4 +1,4 @@
-"""Trajectory output format 2 (release 1.0) — docs/io_and_time.md §5."""
+"""Trajectory output format 2 (release 1.0) — docs/io_and_time/output.md §5."""
 import numpy as np
 import pytest
 import xarray as xr

@@ -152,9 +152,9 @@
 \item[Physics module (module)] A plug-in component written against the \code{kelp.api.Module} structural
   protocol and configured under \conf{modules}; declares its per-particle properties, forcing-field requirements,
   resource reads and writes, random streams, backward policy, boundary outcomes, status proposals, initial states,
-  and hook kernels. The nine built-in modules are \code{buoyancy}, \code{dvm}, \code{sea\_ice}, \code{windage},
-  \code{stokes}, \code{oil}, \code{bgc\_traits}, \code{biofouling}, and \code{regulated\_sinking}
-  (\crefrange{ch:modules}{ch:oil}).
+  and hook kernels. The ten built-in modules are \code{buoyancy}, \code{dvm}, \code{sea\_ice}, \code{windage},
+  \code{stokes}, \code{oil}, \code{bgc\_traits}, \code{biofouling}, \code{regulated\_sinking}, and \code{iceberg}
+  (\crefrange{ch:modules}{ch:iceberg}).
 \item[Hook] A named stage of the tracking loop where physics-module kernels execute. Seven of the eight hooks
   in \fn{KNOWN\_HOOKS} are driven: \code{init\_particles}, \code{update\_state}, \code{velocity\_add},
   \code{velocity\_lock}, \code{vertical\_velocity}, \code{post\_step}, and \code{post\_resolve}; only
@@ -170,9 +170,8 @@
   $\dt_{\mathrm{sub}} = \dt_{\text{step}}/N_{\mathrm{sub}}$ inside the vertical column step, with $N_{\mathrm{sub}}$
   chosen at preflight from \conf{az\_dt\_sub\_max} and the modules' \code{"set"} guards (\cref{sec:mod-column}).
 \item[Guard] A preflight time-step diagnostic returned by a physics module (\fn{SubstepGuard} with action
-  \code{"set"} or \code{"warn"} on $\dt_{\mathrm{sub}}$, or warn-only \fn{OuterGuard} on $|\dt|$) or by the
-  core $A_z$ curvature check, enforcing $N_{\mathrm{sub}}$ or warning before any output is written
-  (\cref{sec:mod-column}).
+  \code{"set"} or \code{"warn"} on $\dt_{\mathrm{sub}}$, or warn-only \fn{OuterGuard} on $|\dt|$), enforcing
+  $N_{\mathrm{sub}}$ or warning before any output is written (\cref{sec:mod-column}).
 \item[Generated driver] A Python module (\code{kelp\_gen\_drv\_<32 hex>.py}) rendered by
   \srcfile{backends/numba/driver\_gen.py} and \srcfile{hook\_drivers.py} to call a run's physics-module
   kernels in a compiled Numba loop, named by a SHA-256 fingerprint of the in-memory code and values Numba
@@ -206,9 +205,10 @@
   (\fn{INT64\_GUARD}), halting the run deterministically at the smallest offending particle index otherwise
   (\cref{sec:mod-prop-out}).
 \item[Concentration-masked stencil (\code{masked\_uv})] Barycentric or Wachspress velocity interpolation in
-  \code{modules.sea\_ice} and \code{modules.oil} that excludes vertices with sea-ice concentration below
+  \code{modules.sea\_ice} and \code{modules.oil} on node meshes that excludes vertices with sea-ice concentration below
   a floor (\conf{conc\_floor}; fixed at 0.01 in \code{modules.oil}) or with non-finite velocity and renormalizes over valid ice-bearing vertices so open-water
-  zeros do not bias ice-edge drift (\cref{sec:ice-stencil}).
+  zeros do not bias ice-edge drift (\cref{sec:ice-stencil}); on Arakawa C-grid meshes, \code{modules.sea\_ice}
+  evaluates the containing cell and its four side speeds (\cref{sec:ice-cgrid}).
 \item[Landfast ice (\code{LANDFAST})] Reversible anchored sea-ice state (\code{BEACHED} with reason
   \code{LANDFAST}, code~9) entered when a particle remains inside a coastal or shallow-depth gate with high
   concentration and low drift speed for consecutive steps, and released when speed rises again
@@ -225,9 +225,9 @@
   trajectory crosses the hemispheric summer-minimum date (15~September in the Northern Hemisphere, 15~March in
   the Southern Hemisphere; \cref{sec:ice-pure-yearclass}).
 \item[Auxiliary forcing stream (\conf{data.aux\_streams})] External forcing archive with its own reader
-  (\code{cf\_latlon}, \code{fesom2}, or \code{healpix}), record clock, calendar class, strict unit checks, and
-  role-to-variable map, read by physics modules without altering the primary ocean velocity pipeline
-  (\cref{sec:surf-streams}).
+  (\code{cf\_latlon}, \code{fesom2}, \code{healpix}, or \code{nemo}/\code{mitgcm} for sea ice on the run's own
+  C-grid mesh), record clock, calendar class, strict unit checks, and role-to-variable map, read by physics
+  modules without altering the primary ocean velocity pipeline (\cref{sec:surf-streams}).
 \item[Generic RK driver] The Runge--Kutta step \fn{generic\_step} of \srcfile{rk\_driver.py}, which applies \code{velocity\_add} terms and a \code{velocity\_lock} at every stage of Euler, RK2, and RK4,
   in ten fused twin families (blocks of 16\,384 slots) or unfused passes over all particles, reproducing reference kernels bit for
   bit when terms vanish (\cref{sec:surf-rkdriver}).
@@ -265,9 +265,13 @@
 \item[Emulsification] Water-in-oil uptake in a weathered surface slick once evaporation reaches the onset
   threshold $f_{\mathrm{bull}}$, raising bulk density and viscosity in \code{modules.oil}
   (\cref{sec:oil-weathering}).
-\item[Mass quantum] Fixed mass unit $q$ (\conf{mass\_quantum\_kg}) in which \code{modules.oil} stores each
-  parcel's initial and evaporated mass as exact integers $Q_0$ and $E_n$, guaranteeing bit-identical mass
-  conservation across threads, shards, and restarts (\cref{sec:oil-quanta}).
+\item[Mass quantum] Fixed mass unit $q$ (\conf{mass\_quantum\_kg}) in which \code{modules.oil} and
+  \code{modules.iceberg} store released, lost, and calved masses as exact integers, guaranteeing bit-identical mass
+  conservation across threads, shards, and restarts (\cref{sec:oil-quanta,sec:berg-mass}).
+\item[Iceberg breakup] Fragmentation of drifting tabular icebergs into blocks of length $3l$ and width $l$,
+  either stochastically by a Poisson draw (\conf{breakup: england2020}) or deterministically from the area of the
+  underwater foot (\conf{breakup: huth2022}), booking the lost mass in exact quanta into \code{berg\_calved} for
+  follow-up fragment and meltwater runs (\cref{sec:berg-breakup,sec:berg-meltwater}).
 \item[Oil record] External JSON file following the \code{adios\_db} schema supplying measured densities,
   viscosities, interfacial tension, distillation cuts, pour point, and emulsion parameters for \code{modules.oil},
   parsed and SHA-256 fingerprinted by \srcfile{modules/oil\_record.py} (\cref{sec:oil-records}).

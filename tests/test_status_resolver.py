@@ -373,7 +373,7 @@ _BAD = {
     "status 99": ("status", lambda P: np.array([1] * (P - 1) + [99], np.int32)),
     "status -1": ("status", lambda P: np.array([-1] + [1] * (P - 1), np.int32)),
     "reason -1": ("reason", lambda P: np.array([-1] + [0] * (P - 1), np.int8)),
-    "reason 12": ("reason", lambda P: np.array([0] * (P - 1) + [12], np.int8)),
+    "reason 13": ("reason", lambda P: np.array([0] * (P - 1) + [13], np.int8)),
 }
 
 

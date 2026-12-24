@@ -18,7 +18,7 @@
 # Time: no data.time_averaging -- the reader resolves what time each record
 # represents from the files' time_bnds (the centre of each month) and
 # refuses the key.  Files without time bounds need data.time_stamp and
-# data.time_window (docs/configuration.md section 5).
+# data.time_window (docs/configuration/data.md section 5).
 #
 # Check the setup first: kelp info config_fesom14_levelwise.yaml
 # Paths are placeholders -- edit them for your machine.

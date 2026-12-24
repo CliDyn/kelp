@@ -27,7 +27,9 @@ ocean's verdict) and for no other particle:
    sample position, a mesh-stream vector was rotated at load.  Where a
    sample is not finite the field is 0 and its ``field_ok`` 0 (for a vector
    both components carry one ``ok``).  A field the module also reads as a
-   passive field is read from the stage sample;
+   passive field is read from the stage sample.  The means of the run's own
+   velocity over a depth (:class:`ColumnSource`) are formed here too, at the
+   stage position, with the time weights of the ocean velocity of the stage;
 2. **term**: each driver in module order gets the stage time, the stage age
    ``age0 + c_k·step_len``, ``dt = step_len``, the stage position, the
    geographic stage position (``needs_geo_pos``), the PHYSICAL ocean velocity
@@ -62,8 +64,9 @@ from kelp.core.particles import ParticleStatus
 from kelp.core.rotation import euler_matrix
 from kelp.engine.streams import stage_times, stream_records
 
-__all__ = ["PASSIVE_STATUSES", "ActiveSource", "VelocityTerms", "StreamStops", "outside_grid",
-           "passive_mask", "sample_passive", "stage_field_lock", "stage_terms"]
+__all__ = ["PASSIVE_STATUSES", "ActiveSource", "ColumnSource", "VelocityTerms", "StreamStops",
+           "column_payload", "column_table_of", "outside_grid", "passive_mask", "sample_columns",
+           "sample_passive", "stage_field_lock", "stage_terms"]
 
 _EMPTY: Mapping = MappingProxyType({})
 
@@ -102,6 +105,39 @@ class ActiveSource:
     band: float
     fields: Tuple[Tuple[int, str, Optional[str]], ...]
     method: str = "leastsq"
+
+
+@dataclass(frozen=True, eq=False)
+class ColumnSource:
+    """The run's own ``u, v`` of a step, for the ``column_anomaly`` fields: the mean over
+    ``[0, D]`` minus the top layer (:func:`kelp.numerics.column_mean.column_uv`), at every
+    stage.
+
+    Attributes
+    ----------
+    mesh : Mesh
+    layout : str
+        ``"node"``, ``"element"`` or ``"side"``, where ``u, v`` live; on the sides ``v`` is
+        empty and the columns are those of the cells.
+    table : kelp.numerics.column_mean.ColumnTable
+        The columns of that layout (:func:`column_table_of`).
+    arrays : tuple of six arrays
+        ``u_a, v_a, u_b, v_b, u_t, v_t`` of :func:`column_payload`.
+    alpha0 : float
+        The weight of ``b`` at the step start.
+    dt_to_next : float or None
+        The seconds from the step start to the record ``t``; None: the velocity of the step
+        start at every stage.
+    fields : tuple of (module_id, role, north, depth_property)
+        The fields; ``D`` is the property ``depth_property`` of ``VelocityTerms.properties``.
+    """
+    mesh: Any
+    layout: str
+    table: Any
+    arrays: Tuple[np.ndarray, ...]
+    alpha0: float
+    dt_to_next: Optional[float]
+    fields: Tuple[Tuple[int, str, str, str], ...]
 
 
 def outside_grid(grid, lon, lat) -> np.ndarray:
@@ -192,6 +228,8 @@ class VelocityTerms:
     stops : StreamStops or None
         Books the particles a term fails for want of a stream's value; None: not
         booked.
+    columns : ColumnSource or None
+        The means of the run's own velocity over a depth; None: no driver reads one.
     """
     adds: Tuple[Any, ...] = ()
     active: Tuple[ActiveSource, ...] = ()
@@ -208,6 +246,7 @@ class VelocityTerms:
     on_family: Optional[Callable[[str], None]] = None
     lock: Optional[Any] = None
     stops: Optional[StreamStops] = None
+    columns: Optional[ColumnSource] = None
 
     def __post_init__(self):
         object.__setattr__(self, "adds", tuple(self.adds))
@@ -232,7 +271,8 @@ class VelocityTerms:
         if field_lock is None:
             return U, V, ok
         from kelp.numerics.ice_drift import _field_lock_select
-        locked = stage_field_lock(field_lock, k, lon, lat, z, mask, step_len, time_dir, sl=sl)
+        locked = stage_field_lock(field_lock, k, lon, lat, z, mask, step_len, time_dir, sl=sl,
+                                  hint=self.lock.hint)
         return _field_lock_select(*locked, _float(U), _float(V), np.ascontiguousarray(ok))
 
 
@@ -427,10 +467,136 @@ def sample_passive(plan, cache, mesh, state, t_start: float, band: float, *,
     return out
 
 
-def _field_arrays(terms: VelocityTerms, k: int, t_k: float, lon, lat, z, sel, n, sl
-                  ) -> Dict[str, np.ndarray]:
-    """The ``field_key`` / ``field_ok_key`` arrays of the stage (active samples
-    first, then the held passive samples of the roles no active source feeds)."""
+def column_payload(vel, vel_next, dt_to_next):
+    """``(arrays, alpha0, dt_to_next)`` of the step's velocity for :class:`ColumnSource`.
+
+    ``arrays = (u_a, v_a, u_b, v_b, u_t, v_t)``: ``a`` and ``b`` are the two records of a
+    :class:`~kelp.core.io.LazyLerpField` with its weight ``alpha0``, else the field itself
+    twice with 0; ``t`` is ``vel_next``, the record the step moves to, else ``b``
+    (``dt_to_next`` is then None).  Nothing is blended here."""
+    from kelp.core.io import LazyLerpField
+    a = b = vel
+    alpha0 = 0.0
+    if isinstance(vel, LazyLerpField):
+        a, b, alpha0 = vel.vel_a, vel.vel_b, float(vel.alpha)
+    t = b if vel_next is None else vel_next
+    return ((a.u, a.v, b.u, b.v, t.u, t.v), alpha0, None if vel_next is None else dt_to_next)
+
+
+def column_table_of(tables: Dict[Tuple[str, int], Any], mesh, layout: str, n_layers: int):
+    """The :func:`~kelp.numerics.column_mean.column_table` of a layout and a number of layers,
+    built at its first use and kept in ``tables`` (one mapping per mesh)."""
+    from kelp.numerics.column_mean import column_table
+    key = (layout, int(n_layers))
+    if key not in tables:
+        tables[key] = column_table(mesh, *key)
+    return tables[key]
+
+
+def sample_columns(fields, vel, mesh, state, *, tables,
+                   constants: Mapping[str, Mapping[str, float]], sample_interp: str
+                   ) -> Dict[Tuple[str, int, str], Tuple[np.ndarray, np.ndarray]]:
+    """The Stage-2 samples of the ``column_mean``, ``column_at`` and ``column_top`` fields at
+    the step start.
+
+    They are taken for the particles of :func:`passive_mask` at the position of ``state``,
+    with the records and the weight of the step-start velocity ``vel``.  The mean of the
+    velocity is the top layer plus the anomaly of
+    :func:`kelp.numerics.column_mean.column_uv`, and so is the velocity at a depth; the mean of
+    a scalar is :func:`~kelp.numerics.column_mean.column_scalar_mean`.  Fields with the same
+    depth and evaluator share one pass over the velocity.
+
+    Parameters
+    ----------
+    fields : sequence of kelp.engine.registry.ColumnField
+        The ``passive_step`` ones.
+    vel : VelocityField or LazyLerpField
+        The step-start velocity, with every ``source_var`` in its ``scalars``.
+    mesh : Mesh
+    state : ParticleState
+        The step-start state with the depth properties in its ``extras``.
+    tables : dict
+        The column tables of the run (:func:`column_table_of`).
+    constants : mapping
+        ``{module: {name: value}}`` of the preflight, for ``offset_const``.
+    sample_interp : str
+        ``numerics.sample_interp``, ``"barycentric"`` or ``"nearest"`` where a scalar is
+        averaged; not looked at with velocities on the cell sides, where the containing cell
+        has the value.
+
+    Returns
+    -------
+    dict
+        ``("primary", module_id, role) -> (field, ok)`` as :func:`sample_passive` gives them.
+
+    Raises
+    ------
+    ValueError
+        A scalar to average that is not on the layers of the mesh.
+    """
+    from kelp.numerics.column_mean import column_scalar_mean, column_top_uv, column_uv
+    lon, lat = _float(state.lon), _float(state.lat)
+    sel = np.ascontiguousarray(passive_mask(state.status))
+    arrays, alpha0, _ = column_payload(vel, None, None)
+    layout = vel.uv_layout
+    passes: Dict[Optional[Tuple[str, bool]], Tuple[np.ndarray, ...]] = {}
+    out: Dict[Tuple[str, int, str], Tuple[np.ndarray, np.ndarray]] = {}
+    # the fields with a depth first: their passes give the top layer too
+    for f in sorted((f for f in fields if f.source_var is None), key=lambda f: f.depth_from is None):
+        key = None if f.depth_from is None else (f.depth_from, f.evaluator == "column_at")
+        if key not in passes and key is None:
+            passes[None] = column_top_uv(mesh, layout, arrays, alpha0, 0.0, lon, lat, sel)
+        elif key not in passes:
+            passes[key] = u, v, _, _, ok = column_uv(
+                mesh, column_table_of(tables, mesh, layout, arrays[0].shape[0]), layout, arrays,
+                alpha0, 0.0, lon, lat, _float(state.extras[f.depth_from]), sel, at_depth=key[1])
+            passes[None] = u, v, ok
+        u, v, *anomaly, ok = passes[key]
+        if anomaly:
+            u, v = u + anomaly[0], v + anomaly[1]
+        for role, value in ((f.role, u), (f.north, v)):
+            out[("primary", int(f.module_id), role)] = (value, ok)
+    snap_a, snap_b = getattr(vel, "vel_a", vel), getattr(vel, "vel_b", vel)
+    for f in (f for f in fields if f.source_var is not None):
+        x_a, x_b = snap_a.scalars[f.source_var], snap_b.scalars[f.source_var]
+        n_layers = mesh.z_levels.size - 1
+        if x_a.ndim != 2 or x_a.shape[0] != n_layers:
+            raise ValueError(f"modules.{f.module}: the mean of '{f.source_var}' over a depth needs "
+                             f"a field on the {n_layers} layers of the mesh (its shape is "
+                             f"{x_a.shape})")
+        out[("primary", int(f.module_id), f.role)] = column_scalar_mean(
+            mesh, column_table_of(tables, mesh, "node", n_layers), x_a, x_b, alpha0, lon, lat,
+            _float(state.extras[f.depth_from]), sel, method=sample_interp, params=f.params,
+            offset=(0.0 if f.offset_const is None
+                    else float(constants[f.module][f.offset_const])))
+    return out
+
+
+def _stage_columns(terms: VelocityTerms, k: int, step_len: float, lon, lat, sel, sl
+                   ) -> Dict[Tuple[int, str], Tuple[np.ndarray, np.ndarray]]:
+    """``(module_id, role) -> (anomaly, ok)`` of the fields of ``terms.columns`` at stage ``k``,
+    one pass per depth property."""
+    from kelp.numerics.column_mean import column_uv
+    src = terms.columns
+    # the time weight of the ocean velocity of the stage (rk_driver._inputs_2d)
+    alpha = (0.0 if src.dt_to_next is None
+             else float(terms.c[k]) * float(step_len) / src.dt_to_next)
+    passes: Dict[str, Tuple[np.ndarray, ...]] = {}
+    out = {}
+    for mid, role, north, name in src.fields:
+        if name not in passes:
+            passes[name] = column_uv(src.mesh, src.table, src.layout, src.arrays, src.alpha0,
+                                     alpha, lon, lat, _float(_part(terms.properties[name], sl)),
+                                     np.ascontiguousarray(sel, dtype=bool))[2:]
+        u, v, ok = passes[name]
+        out[(mid, role)], out[(mid, north)] = (u, ok), (v, ok)
+    return out
+
+
+def _field_arrays(terms: VelocityTerms, k: int, t_k: float, lon, lat, z, sel, n, sl,
+                  step_len: float) -> Dict[str, np.ndarray]:
+    """The ``field_key`` / ``field_ok_key`` arrays of the stage (active samples and the means
+    over a depth first, then the held passive samples of the roles none of them feeds)."""
     from_key = {}
     for (_stream, mid, role), (f, okf) in terms.passive.items():
         from_key[(int(mid), role)] = (_float(_part(f, sl)), _float(_part(okf, sl)))
@@ -442,6 +608,8 @@ def _field_arrays(terms: VelocityTerms, k: int, t_k: float, lon, lat, z, sel, n,
                 from_key[(int(mid), role)] = (got[0], got[-1])
                 if north is not None:
                     from_key[(int(mid), north)] = (got[1], got[-1])
+    if terms.columns is not None:
+        from_key.update(_stage_columns(terms, k, step_len, lon, lat, sel, sl))
     out = {}
     for (mid, role), (f, okf) in from_key.items():
         out[f"field:{mid}:{role}"] = f
@@ -509,7 +677,7 @@ def stage_terms(terms: VelocityTerms, k: int, lon, lat, z, U, V, ok, mask, step_
     lon_geo, lat_geo = lon, lat
     if terms.needs_geo_pos and terms.angles is not None:
         lon_geo, lat_geo = _geographic(lon, lat, terms.angles)
-    fields = _field_arrays(terms, k, t_k, lon, lat, z, sel, n, sl)
+    fields = _field_arrays(terms, k, t_k, lon, lat, z, sel, n, sl, step_len)
     properties = {name: _float(_part(a, sl)) for name, a in terms.properties.items()}
     S_u = S_v = fail = None
     for driver, consts in zip(terms.adds, terms.constants):
@@ -531,9 +699,9 @@ def stage_terms(terms: VelocityTerms, k: int, lon, lat, z, U, V, ok, mask, step_
 
 
 def stage_field_lock(terms, k: int, lon, lat, z, mask, step_len: float, time_dir: float, *,
-                     sl: Optional[slice] = None):
-    """The lock of kind ``field`` at stage ``k``: the ice of the stage and the kernel's
-    ``alpha``.
+                     sl: Optional[slice] = None, hint: Optional[np.ndarray] = None):
+    """The lock of kind ``field`` at stage ``k``: the ice of the stage (with the thickness
+    where the stream's records hold one) and the kernel's ``alpha``.
 
     Runs for the particles of ``mask`` whose step-start status is one of the kernel's
     (``terms.in_statuses``), whatever the ocean's verdict of the stage.
@@ -556,6 +724,8 @@ def stage_field_lock(terms, k: int, lon, lat, z, mask, step_len: float, time_dir
         The particle slots of the arrays (a block of the fused twins): the
         per-particle arrays of ``terms`` are read at ``sl`` and the particle
         ids start at ``pid_offset + sl.start``; None: the whole arrays.
+    hint : int array or None
+        ``LockTerms.hint``, read on a mesh with velocities on the cell sides.
 
     Returns
     -------
@@ -572,14 +742,26 @@ def stage_field_lock(terms, k: int, lon, lat, z, mask, step_len: float, time_dir
     lon = _float(lon)
     lat = _float(lat)
     mesh, rec = terms.mesh, terms.records
-    sel, U_lk, V_lk, ok_lock, conc, conc_ok, uv_ok = _ice._stream_masked_stage(
-        np.ascontiguousarray(mask), np.ascontiguousarray(_part(terms.in_statuses, sl)),
-        lon, lat, t_k, float(time_dir), *_ice._mesh_gh_args(mesh),
-        mesh.node_to_elems_count, mesh.node_to_elems,
-        mesh.elem_nodes, mesh.nodes_lon, mesh.nodes_lat,
-        _ice._require_node_xyz(mesh), _ice._anchor_exact(mesh),
-        rec.times, rec.u, rec.v, rec.conc, float(rec.scale), float(rec.floor),
-        float(rec.band), float(mesh.r_earth))
+    has_thick = rec.thick is not None
+    in_statuses = np.ascontiguousarray(_part(terms.in_statuses, sl))
+    if mesh.sides is not None:
+        from kelp.numerics.side_ice import side_ice
+        sel = np.asarray(mask, dtype=bool) & (in_statuses != 0)
+        ice = side_ice(mesh, rec, t_k, float(time_dir), lon, lat, sel, hint=hint)
+        U_lk, V_lk, ok_lock = ice.u, ice.v, ice.found.astype(np.uint8)
+        conc, conc_ok, uv_ok, thick, thick_ok = (
+            _float(x) for x in (ice.conc, ice.conc_ok, ice.uv_ok, ice.thick, ice.thick_ok))
+    else:
+        (sel, U_lk, V_lk, ok_lock, conc, conc_ok, uv_ok, thick,
+         thick_ok) = _ice._stream_masked_stage(
+            np.ascontiguousarray(mask), in_statuses,
+            lon, lat, t_k, float(time_dir), *_ice._mesh_gh_args(mesh),
+            mesh.node_to_elems_count, mesh.node_to_elems,
+            mesh.elem_nodes, mesh.nodes_lon, mesh.nodes_lat,
+            _ice._require_node_xyz(mesh), _ice._anchor_exact(mesh),
+            rec.times, rec.u, rec.v, rec.conc, rec.thick if has_thick else rec.conc, has_thick,
+            bool(rec.thick_is_volume), float(rec.scale), float(rec.floor),
+            float(rec.band), float(mesh.r_earth))
     alpha = terms.lock.stage(
         sel, int(k), t_k, float(c[k]), dt=float(step_len), time_dir=float(time_dir),
         g=int(terms.g), status=_float(_part(terms.status, sl)),
@@ -587,5 +769,6 @@ def stage_field_lock(terms, k: int, lon, lat, z, mask, step_len: float, time_dir
         lock_conc=conc, lock_conc_ok=conc_ok, lock_uv_ok=uv_ok,
         pid_offset=int(terms.pid_offset) + (0 if sl is None else int(sl.start)),
         release_g=np.ascontiguousarray(_part(terms.release_g, sl)), real_id=int(terms.real_id),
-        properties=tuple(_float(_part(a, sl)) for a in terms.properties))
+        properties=tuple(_float(_part(a, sl)) for a in terms.properties),
+        lock_thick=thick if has_thick else None, lock_thick_ok=thick_ok if has_thick else None)
     return alpha, U_lk, V_lk, ok_lock

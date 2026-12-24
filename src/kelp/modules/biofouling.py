@@ -18,8 +18,11 @@ the growth rate, the primary production per algae of the host model
 (Lobelle et al. 2021; Fischer et al. 2022).  The encounter kernel ``beta``
 is the sum of Brownian motion, differential settling and shear (Kooi
 Eq. 14).  A particle held at the top of the column that would rise does not
-move relative to the water, so it meets no algae by settling.  The step is
-cut into ``n_ode`` equal sub-steps; in each one the linear part is
+move relative to the water, so it meets no algae by settling.  A particle that
+starts the step on the bed (``bed_outcome: clamp_alive``) collects nothing and
+grows nothing in the whole step: there ``C = 0`` and ``lam`` is the loss alone.
+Lighter than the water at the end of it, the particle rises in the same step.
+The step is cut into ``n_ode`` equal sub-steps; in each one the linear part is
 integrated exactly and ``C`` is taken at the sub-step's start:
 
     A <- A e^(lam h) + C h phi1(lam h),    phi1(x) = (e^x - 1) / x
@@ -75,6 +78,7 @@ import numpy as np
 from kelp.api import ops, seawater
 from kelp.api import (BackwardPolicy, Boundaries, FieldRequirement, KernelSpec, OuterGuard,
                       Outcome, Preflight, PropertySpec, Resources, SubstepGuard)
+from kelp.api.preflight import START_SAMPLE_TEXT
 
 __all__ = ["Biofouling", "KERNEL_FUNCTIONS", "LAWS", "MODULE_ID", "OUTER_STEP_LIMITS", "DAY",
            "K_BOLTZMANN", "PHI1_MID", "PHI1_SMALL", "PI",
@@ -256,14 +260,17 @@ def _body_dietrich1982(i, carry):
             lam, h, csf, powers)
 
 
-def _step_dietrich1982(n_ode, dt, z, layer_dz, bf_a, bf_r_tot, bf_rho_tot, bf_invalid_ts_steps,
-                       bf_invalid_bgc_steps, bf_layer_cross_steps, temp, temp_ok, salt, salt_ok,
-                       a_amb, mu_a, bgc_ok, r_pl, rho_pl, rho_bf, v_a, r_a, theta, m_a, r20, q10,
-                       gamma, eps, z_top, temp_offset, teos10, layer_fraction, csf, powers):
+def _step_dietrich1982(n_ode, dt, z, layer_dz, on_bed, bf_a, bf_r_tot, bf_rho_tot,
+                       bf_invalid_ts_steps, bf_invalid_bgc_steps, bf_layer_cross_steps, temp,
+                       temp_ok, salt, salt_ok, a_amb, mu_a, bgc_ok, r_pl, rho_pl, rho_bf, v_a, r_a,
+                       theta, m_a, r20, q10, gamma, eps, z_top, temp_offset, teos10, layer_fraction,
+                       csf, powers):
     """The step of a particle in the ambient cells ``a_amb`` (m-3) with the growth ``mu_a``."""
     ts_ok, t_c, rho_w, nu = _water(temp, temp_ok, salt, salt_ok, z, temp_offset, teos10)
     mu = nu * rho_w
-    lam = mu_a - loss_rate(t_c, m_a, r20, q10)
+    # on the bed no algae are met and none grow, whatever the velocity: C = 0, lam = -loss
+    a_amb = ops.select(on_bed > 0.0, 0.0, a_amb)
+    lam = ops.select(on_bed > 0.0, 0.0, mu_a) - loss_rate(t_c, m_a, r20, q10)
     held = ops.select(z <= z_top, 1.0, 0.0)
     h = dt / n_ode
     carry = (bf_a, held, r_pl, rho_pl, rho_bf, v_a, r_a, theta, rho_w, nu, mu, t_c, gamma, eps,
@@ -276,42 +283,42 @@ def _step_dietrich1982(n_ode, dt, z, layer_dz, bf_a, bf_r_tot, bf_rho_tot, bf_in
                    layer_fraction)
 
 
-def bf_dietrich1982_none(n_ode, dt, z, layer_dz, bf_a, bf_r_tot, bf_rho_tot, bf_invalid_ts_steps,
-                         bf_invalid_bgc_steps, bf_layer_cross_steps, temp, temp_ok, salt, salt_ok,
-                         algae, algae_ok, r_pl, rho_pl, rho_bf, v_a, r_a, theta, m_a, r20, q10,
-                         gamma, mu_max, eps, cells, z_top, temp_offset, teos10, algae_f,
-                         layer_fraction, csf, powers):
+def bf_dietrich1982_none(n_ode, dt, z, layer_dz, on_bed, bf_a, bf_r_tot, bf_rho_tot,
+                         bf_invalid_ts_steps, bf_invalid_bgc_steps, bf_layer_cross_steps, temp,
+                         temp_ok, salt, salt_ok, algae, algae_ok, r_pl, rho_pl, rho_bf, v_a, r_a,
+                         theta, m_a, r20, q10, gamma, mu_max, eps, cells, z_top, temp_offset,
+                         teos10, algae_f, layer_fraction, csf, powers):
     """``update_state`` without growth.
 
     Returns ``(bf_a, bf_r_tot, bf_rho_tot, bf_w, bf_invalid_ts_steps, bf_invalid_bgc_steps,
     bf_layer_cross_steps)``, the counters as whole numbers."""
     a_amb, mu_a, bgc_ok = _rates_none(algae, algae_ok, algae_f, cells)
-    return _step_dietrich1982(n_ode, dt, z, layer_dz, bf_a, bf_r_tot, bf_rho_tot,
+    return _step_dietrich1982(n_ode, dt, z, layer_dz, on_bed, bf_a, bf_r_tot, bf_rho_tot,
                               bf_invalid_ts_steps, bf_invalid_bgc_steps, bf_layer_cross_steps, temp,
                               temp_ok, salt, salt_ok, a_amb, mu_a, bgc_ok, r_pl, rho_pl, rho_bf,
                               v_a, r_a, theta, m_a, r20, q10, gamma, eps, z_top, temp_offset,
                               teos10, layer_fraction, csf, powers)
 
 
-def bf_dietrich1982_npp(n_ode, dt, z, layer_dz, bf_a, bf_r_tot, bf_rho_tot, bf_invalid_ts_steps,
-                        bf_invalid_bgc_steps, bf_layer_cross_steps, temp, temp_ok, salt, salt_ok,
-                        algae, algae_ok, npp, npp_ok, npp_f, r_pl, rho_pl, rho_bf, v_a, r_a, theta,
-                        m_a, r20, q10, gamma, mu_max, eps, cells, z_top, temp_offset, teos10,
-                        algae_f, layer_fraction, csf, powers):
+def bf_dietrich1982_npp(n_ode, dt, z, layer_dz, on_bed, bf_a, bf_r_tot, bf_rho_tot,
+                        bf_invalid_ts_steps, bf_invalid_bgc_steps, bf_layer_cross_steps, temp,
+                        temp_ok, salt, salt_ok, algae, algae_ok, npp, npp_ok, npp_f, r_pl, rho_pl,
+                        rho_bf, v_a, r_a, theta, m_a, r20, q10, gamma, mu_max, eps, cells, z_top,
+                        temp_offset, teos10, algae_f, layer_fraction, csf, powers):
     """``update_state`` with the growth ``npp / algae``.
 
     Returns ``(bf_a, bf_r_tot, bf_rho_tot, bf_w, bf_invalid_ts_steps, bf_invalid_bgc_steps,
     bf_layer_cross_steps)``, the counters as whole numbers."""
     a_amb, mu_a, bgc_ok = _rates_npp(algae, algae_ok, algae_f, npp, npp_ok, npp_f,
                                      algae, algae_ok, algae_f, mu_max, cells)
-    return _step_dietrich1982(n_ode, dt, z, layer_dz, bf_a, bf_r_tot, bf_rho_tot,
+    return _step_dietrich1982(n_ode, dt, z, layer_dz, on_bed, bf_a, bf_r_tot, bf_rho_tot,
                               bf_invalid_ts_steps, bf_invalid_bgc_steps, bf_layer_cross_steps, temp,
                               temp_ok, salt, salt_ok, a_amb, mu_a, bgc_ok, r_pl, rho_pl, rho_bf,
                               v_a, r_a, theta, m_a, r20, q10, gamma, eps, z_top, temp_offset,
                               teos10, layer_fraction, csf, powers)
 
 
-def bf_dietrich1982_npp_denom(n_ode, dt, z, layer_dz, bf_a, bf_r_tot, bf_rho_tot,
+def bf_dietrich1982_npp_denom(n_ode, dt, z, layer_dz, on_bed, bf_a, bf_r_tot, bf_rho_tot,
                               bf_invalid_ts_steps, bf_invalid_bgc_steps, bf_layer_cross_steps, temp,
                               temp_ok, salt, salt_ok, algae, algae_ok, npp, npp_ok, npp_f,
                               npp_denom, npp_denom_ok, denom_f, r_pl, rho_pl, rho_bf, v_a, r_a,
@@ -323,7 +330,7 @@ def bf_dietrich1982_npp_denom(n_ode, dt, z, layer_dz, bf_a, bf_r_tot, bf_rho_tot
     bf_layer_cross_steps)``, the counters as whole numbers."""
     a_amb, mu_a, bgc_ok = _rates_npp(algae, algae_ok, algae_f, npp, npp_ok, npp_f,
                                      npp_denom, npp_denom_ok, denom_f, mu_max, cells)
-    return _step_dietrich1982(n_ode, dt, z, layer_dz, bf_a, bf_r_tot, bf_rho_tot,
+    return _step_dietrich1982(n_ode, dt, z, layer_dz, on_bed, bf_a, bf_r_tot, bf_rho_tot,
                               bf_invalid_ts_steps, bf_invalid_bgc_steps, bf_layer_cross_steps, temp,
                               temp_ok, salt, salt_ok, a_amb, mu_a, bgc_ok, r_pl, rho_pl, rho_bf,
                               v_a, r_a, theta, m_a, r20, q10, gamma, eps, z_top, temp_offset,
@@ -346,14 +353,16 @@ def _body_stokes(i, carry):
             lam, h)
 
 
-def _step_stokes(n_ode, dt, z, layer_dz, bf_a, bf_r_tot, bf_rho_tot, bf_invalid_ts_steps,
+def _step_stokes(n_ode, dt, z, layer_dz, on_bed, bf_a, bf_r_tot, bf_rho_tot, bf_invalid_ts_steps,
                  bf_invalid_bgc_steps, bf_layer_cross_steps, temp, temp_ok, salt, salt_ok, a_amb,
                  mu_a, bgc_ok, r_pl, rho_pl, rho_bf, v_a, r_a, theta, m_a, r20, q10, gamma, eps,
                  z_top, temp_offset, teos10, layer_fraction):
     """The step of a particle in the ambient cells ``a_amb`` (m-3) with the growth ``mu_a``."""
     ts_ok, t_c, rho_w, nu = _water(temp, temp_ok, salt, salt_ok, z, temp_offset, teos10)
     mu = nu * rho_w
-    lam = mu_a - loss_rate(t_c, m_a, r20, q10)
+    # on the bed no algae are met and none grow, whatever the velocity: C = 0, lam = -loss
+    a_amb = ops.select(on_bed > 0.0, 0.0, a_amb)
+    lam = ops.select(on_bed > 0.0, 0.0, mu_a) - loss_rate(t_c, m_a, r20, q10)
     held = ops.select(z <= z_top, 1.0, 0.0)
     h = dt / n_ode
     carry = (bf_a, held, r_pl, rho_pl, rho_bf, v_a, r_a, theta, rho_w, nu, mu, t_c, gamma, eps,
@@ -366,7 +375,7 @@ def _step_stokes(n_ode, dt, z, layer_dz, bf_a, bf_r_tot, bf_rho_tot, bf_invalid_
                    layer_fraction)
 
 
-def bf_stokes_none(n_ode, dt, z, layer_dz, bf_a, bf_r_tot, bf_rho_tot, bf_invalid_ts_steps,
+def bf_stokes_none(n_ode, dt, z, layer_dz, on_bed, bf_a, bf_r_tot, bf_rho_tot, bf_invalid_ts_steps,
                    bf_invalid_bgc_steps, bf_layer_cross_steps, temp, temp_ok, salt, salt_ok, algae,
                    algae_ok, r_pl, rho_pl, rho_bf, v_a, r_a, theta, m_a, r20, q10, gamma, mu_max,
                    eps, cells, z_top, temp_offset, teos10, algae_f, layer_fraction):
@@ -375,13 +384,14 @@ def bf_stokes_none(n_ode, dt, z, layer_dz, bf_a, bf_r_tot, bf_rho_tot, bf_invali
     Returns ``(bf_a, bf_r_tot, bf_rho_tot, bf_w, bf_invalid_ts_steps, bf_invalid_bgc_steps,
     bf_layer_cross_steps)``, the counters as whole numbers."""
     a_amb, mu_a, bgc_ok = _rates_none(algae, algae_ok, algae_f, cells)
-    return _step_stokes(n_ode, dt, z, layer_dz, bf_a, bf_r_tot, bf_rho_tot, bf_invalid_ts_steps,
-                        bf_invalid_bgc_steps, bf_layer_cross_steps, temp, temp_ok, salt, salt_ok,
-                        a_amb, mu_a, bgc_ok, r_pl, rho_pl, rho_bf, v_a, r_a, theta, m_a, r20, q10,
-                        gamma, eps, z_top, temp_offset, teos10, layer_fraction)
+    return _step_stokes(n_ode, dt, z, layer_dz, on_bed, bf_a, bf_r_tot, bf_rho_tot,
+                        bf_invalid_ts_steps, bf_invalid_bgc_steps, bf_layer_cross_steps, temp,
+                        temp_ok, salt, salt_ok, a_amb, mu_a, bgc_ok, r_pl, rho_pl, rho_bf, v_a, r_a,
+                        theta, m_a, r20, q10, gamma, eps, z_top, temp_offset, teos10,
+                        layer_fraction)
 
 
-def bf_stokes_npp(n_ode, dt, z, layer_dz, bf_a, bf_r_tot, bf_rho_tot, bf_invalid_ts_steps,
+def bf_stokes_npp(n_ode, dt, z, layer_dz, on_bed, bf_a, bf_r_tot, bf_rho_tot, bf_invalid_ts_steps,
                   bf_invalid_bgc_steps, bf_layer_cross_steps, temp, temp_ok, salt, salt_ok, algae,
                   algae_ok, npp, npp_ok, npp_f, r_pl, rho_pl, rho_bf, v_a, r_a, theta, m_a, r20,
                   q10, gamma, mu_max, eps, cells, z_top, temp_offset, teos10, algae_f,
@@ -392,27 +402,30 @@ def bf_stokes_npp(n_ode, dt, z, layer_dz, bf_a, bf_r_tot, bf_rho_tot, bf_invalid
     bf_layer_cross_steps)``, the counters as whole numbers."""
     a_amb, mu_a, bgc_ok = _rates_npp(algae, algae_ok, algae_f, npp, npp_ok, npp_f,
                                      algae, algae_ok, algae_f, mu_max, cells)
-    return _step_stokes(n_ode, dt, z, layer_dz, bf_a, bf_r_tot, bf_rho_tot, bf_invalid_ts_steps,
-                        bf_invalid_bgc_steps, bf_layer_cross_steps, temp, temp_ok, salt, salt_ok,
-                        a_amb, mu_a, bgc_ok, r_pl, rho_pl, rho_bf, v_a, r_a, theta, m_a, r20, q10,
-                        gamma, eps, z_top, temp_offset, teos10, layer_fraction)
+    return _step_stokes(n_ode, dt, z, layer_dz, on_bed, bf_a, bf_r_tot, bf_rho_tot,
+                        bf_invalid_ts_steps, bf_invalid_bgc_steps, bf_layer_cross_steps, temp,
+                        temp_ok, salt, salt_ok, a_amb, mu_a, bgc_ok, r_pl, rho_pl, rho_bf, v_a, r_a,
+                        theta, m_a, r20, q10, gamma, eps, z_top, temp_offset, teos10,
+                        layer_fraction)
 
 
-def bf_stokes_npp_denom(n_ode, dt, z, layer_dz, bf_a, bf_r_tot, bf_rho_tot, bf_invalid_ts_steps,
-                        bf_invalid_bgc_steps, bf_layer_cross_steps, temp, temp_ok, salt, salt_ok,
-                        algae, algae_ok, npp, npp_ok, npp_f, npp_denom, npp_denom_ok, denom_f, r_pl,
-                        rho_pl, rho_bf, v_a, r_a, theta, m_a, r20, q10, gamma, mu_max, eps, cells,
-                        z_top, temp_offset, teos10, algae_f, layer_fraction):
+def bf_stokes_npp_denom(n_ode, dt, z, layer_dz, on_bed, bf_a, bf_r_tot, bf_rho_tot,
+                        bf_invalid_ts_steps, bf_invalid_bgc_steps, bf_layer_cross_steps, temp,
+                        temp_ok, salt, salt_ok, algae, algae_ok, npp, npp_ok, npp_f, npp_denom,
+                        npp_denom_ok, denom_f, r_pl, rho_pl, rho_bf, v_a, r_a, theta, m_a, r20, q10,
+                        gamma, mu_max, eps, cells, z_top, temp_offset, teos10, algae_f,
+                        layer_fraction):
     """``update_state`` with the growth ``npp / npp_denom``.
 
     Returns ``(bf_a, bf_r_tot, bf_rho_tot, bf_w, bf_invalid_ts_steps, bf_invalid_bgc_steps,
     bf_layer_cross_steps)``, the counters as whole numbers."""
     a_amb, mu_a, bgc_ok = _rates_npp(algae, algae_ok, algae_f, npp, npp_ok, npp_f,
                                      npp_denom, npp_denom_ok, denom_f, mu_max, cells)
-    return _step_stokes(n_ode, dt, z, layer_dz, bf_a, bf_r_tot, bf_rho_tot, bf_invalid_ts_steps,
-                        bf_invalid_bgc_steps, bf_layer_cross_steps, temp, temp_ok, salt, salt_ok,
-                        a_amb, mu_a, bgc_ok, r_pl, rho_pl, rho_bf, v_a, r_a, theta, m_a, r20, q10,
-                        gamma, eps, z_top, temp_offset, teos10, layer_fraction)
+    return _step_stokes(n_ode, dt, z, layer_dz, on_bed, bf_a, bf_r_tot, bf_rho_tot,
+                        bf_invalid_ts_steps, bf_invalid_bgc_steps, bf_layer_cross_steps, temp,
+                        temp_ok, salt, salt_ok, a_amb, mu_a, bgc_ok, r_pl, rho_pl, rho_bf, v_a, r_a,
+                        theta, m_a, r20, q10, gamma, eps, z_top, temp_offset, teos10,
+                        layer_fraction)
 
 
 # ---------------------------------------------------------------------------
@@ -431,14 +444,16 @@ def _body_cheng2009(i, carry):
             lam, h)
 
 
-def _step_cheng2009(n_ode, dt, z, layer_dz, bf_a, bf_r_tot, bf_rho_tot, bf_invalid_ts_steps,
+def _step_cheng2009(n_ode, dt, z, layer_dz, on_bed, bf_a, bf_r_tot, bf_rho_tot, bf_invalid_ts_steps,
                     bf_invalid_bgc_steps, bf_layer_cross_steps, temp, temp_ok, salt, salt_ok, a_amb,
                     mu_a, bgc_ok, r_pl, rho_pl, rho_bf, v_a, r_a, theta, m_a, r20, q10, gamma, eps,
                     z_top, temp_offset, teos10, layer_fraction):
     """The step of a particle in the ambient cells ``a_amb`` (m-3) with the growth ``mu_a``."""
     ts_ok, t_c, rho_w, nu = _water(temp, temp_ok, salt, salt_ok, z, temp_offset, teos10)
     mu = nu * rho_w
-    lam = mu_a - loss_rate(t_c, m_a, r20, q10)
+    # on the bed no algae are met and none grow, whatever the velocity: C = 0, lam = -loss
+    a_amb = ops.select(on_bed > 0.0, 0.0, a_amb)
+    lam = ops.select(on_bed > 0.0, 0.0, mu_a) - loss_rate(t_c, m_a, r20, q10)
     held = ops.select(z <= z_top, 1.0, 0.0)
     h = dt / n_ode
     carry = (bf_a, held, r_pl, rho_pl, rho_bf, v_a, r_a, theta, rho_w, nu, mu, t_c, gamma, eps,
@@ -451,53 +466,58 @@ def _step_cheng2009(n_ode, dt, z, layer_dz, bf_a, bf_r_tot, bf_rho_tot, bf_inval
                    layer_fraction)
 
 
-def bf_cheng2009_none(n_ode, dt, z, layer_dz, bf_a, bf_r_tot, bf_rho_tot, bf_invalid_ts_steps,
-                      bf_invalid_bgc_steps, bf_layer_cross_steps, temp, temp_ok, salt, salt_ok,
-                      algae, algae_ok, r_pl, rho_pl, rho_bf, v_a, r_a, theta, m_a, r20, q10, gamma,
-                      mu_max, eps, cells, z_top, temp_offset, teos10, algae_f, layer_fraction):
+def bf_cheng2009_none(n_ode, dt, z, layer_dz, on_bed, bf_a, bf_r_tot, bf_rho_tot,
+                      bf_invalid_ts_steps, bf_invalid_bgc_steps, bf_layer_cross_steps, temp,
+                      temp_ok, salt, salt_ok, algae, algae_ok, r_pl, rho_pl, rho_bf, v_a, r_a,
+                      theta, m_a, r20, q10, gamma, mu_max, eps, cells, z_top, temp_offset, teos10,
+                      algae_f, layer_fraction):
     """``update_state`` without growth.
 
     Returns ``(bf_a, bf_r_tot, bf_rho_tot, bf_w, bf_invalid_ts_steps, bf_invalid_bgc_steps,
     bf_layer_cross_steps)``, the counters as whole numbers."""
     a_amb, mu_a, bgc_ok = _rates_none(algae, algae_ok, algae_f, cells)
-    return _step_cheng2009(n_ode, dt, z, layer_dz, bf_a, bf_r_tot, bf_rho_tot, bf_invalid_ts_steps,
-                           bf_invalid_bgc_steps, bf_layer_cross_steps, temp, temp_ok, salt, salt_ok,
-                           a_amb, mu_a, bgc_ok, r_pl, rho_pl, rho_bf, v_a, r_a, theta, m_a, r20,
-                           q10, gamma, eps, z_top, temp_offset, teos10, layer_fraction)
+    return _step_cheng2009(n_ode, dt, z, layer_dz, on_bed, bf_a, bf_r_tot, bf_rho_tot,
+                           bf_invalid_ts_steps, bf_invalid_bgc_steps, bf_layer_cross_steps, temp,
+                           temp_ok, salt, salt_ok, a_amb, mu_a, bgc_ok, r_pl, rho_pl, rho_bf, v_a,
+                           r_a, theta, m_a, r20, q10, gamma, eps, z_top, temp_offset, teos10,
+                           layer_fraction)
 
 
-def bf_cheng2009_npp(n_ode, dt, z, layer_dz, bf_a, bf_r_tot, bf_rho_tot, bf_invalid_ts_steps,
-                     bf_invalid_bgc_steps, bf_layer_cross_steps, temp, temp_ok, salt, salt_ok,
-                     algae, algae_ok, npp, npp_ok, npp_f, r_pl, rho_pl, rho_bf, v_a, r_a, theta,
-                     m_a, r20, q10, gamma, mu_max, eps, cells, z_top, temp_offset, teos10, algae_f,
-                     layer_fraction):
+def bf_cheng2009_npp(n_ode, dt, z, layer_dz, on_bed, bf_a, bf_r_tot, bf_rho_tot,
+                     bf_invalid_ts_steps, bf_invalid_bgc_steps, bf_layer_cross_steps, temp, temp_ok,
+                     salt, salt_ok, algae, algae_ok, npp, npp_ok, npp_f, r_pl, rho_pl, rho_bf, v_a,
+                     r_a, theta, m_a, r20, q10, gamma, mu_max, eps, cells, z_top, temp_offset,
+                     teos10, algae_f, layer_fraction):
     """``update_state`` with the growth ``npp / algae``.
 
     Returns ``(bf_a, bf_r_tot, bf_rho_tot, bf_w, bf_invalid_ts_steps, bf_invalid_bgc_steps,
     bf_layer_cross_steps)``, the counters as whole numbers."""
     a_amb, mu_a, bgc_ok = _rates_npp(algae, algae_ok, algae_f, npp, npp_ok, npp_f,
                                      algae, algae_ok, algae_f, mu_max, cells)
-    return _step_cheng2009(n_ode, dt, z, layer_dz, bf_a, bf_r_tot, bf_rho_tot, bf_invalid_ts_steps,
-                           bf_invalid_bgc_steps, bf_layer_cross_steps, temp, temp_ok, salt, salt_ok,
-                           a_amb, mu_a, bgc_ok, r_pl, rho_pl, rho_bf, v_a, r_a, theta, m_a, r20,
-                           q10, gamma, eps, z_top, temp_offset, teos10, layer_fraction)
+    return _step_cheng2009(n_ode, dt, z, layer_dz, on_bed, bf_a, bf_r_tot, bf_rho_tot,
+                           bf_invalid_ts_steps, bf_invalid_bgc_steps, bf_layer_cross_steps, temp,
+                           temp_ok, salt, salt_ok, a_amb, mu_a, bgc_ok, r_pl, rho_pl, rho_bf, v_a,
+                           r_a, theta, m_a, r20, q10, gamma, eps, z_top, temp_offset, teos10,
+                           layer_fraction)
 
 
-def bf_cheng2009_npp_denom(n_ode, dt, z, layer_dz, bf_a, bf_r_tot, bf_rho_tot, bf_invalid_ts_steps,
-                           bf_invalid_bgc_steps, bf_layer_cross_steps, temp, temp_ok, salt, salt_ok,
-                           algae, algae_ok, npp, npp_ok, npp_f, npp_denom, npp_denom_ok, denom_f,
-                           r_pl, rho_pl, rho_bf, v_a, r_a, theta, m_a, r20, q10, gamma, mu_max, eps,
-                           cells, z_top, temp_offset, teos10, algae_f, layer_fraction):
+def bf_cheng2009_npp_denom(n_ode, dt, z, layer_dz, on_bed, bf_a, bf_r_tot, bf_rho_tot,
+                           bf_invalid_ts_steps, bf_invalid_bgc_steps, bf_layer_cross_steps, temp,
+                           temp_ok, salt, salt_ok, algae, algae_ok, npp, npp_ok, npp_f, npp_denom,
+                           npp_denom_ok, denom_f, r_pl, rho_pl, rho_bf, v_a, r_a, theta, m_a, r20,
+                           q10, gamma, mu_max, eps, cells, z_top, temp_offset, teos10, algae_f,
+                           layer_fraction):
     """``update_state`` with the growth ``npp / npp_denom``.
 
     Returns ``(bf_a, bf_r_tot, bf_rho_tot, bf_w, bf_invalid_ts_steps, bf_invalid_bgc_steps,
     bf_layer_cross_steps)``, the counters as whole numbers."""
     a_amb, mu_a, bgc_ok = _rates_npp(algae, algae_ok, algae_f, npp, npp_ok, npp_f,
                                      npp_denom, npp_denom_ok, denom_f, mu_max, cells)
-    return _step_cheng2009(n_ode, dt, z, layer_dz, bf_a, bf_r_tot, bf_rho_tot, bf_invalid_ts_steps,
-                           bf_invalid_bgc_steps, bf_layer_cross_steps, temp, temp_ok, salt, salt_ok,
-                           a_amb, mu_a, bgc_ok, r_pl, rho_pl, rho_bf, v_a, r_a, theta, m_a, r20,
-                           q10, gamma, eps, z_top, temp_offset, teos10, layer_fraction)
+    return _step_cheng2009(n_ode, dt, z, layer_dz, on_bed, bf_a, bf_r_tot, bf_rho_tot,
+                           bf_invalid_ts_steps, bf_invalid_bgc_steps, bf_layer_cross_steps, temp,
+                           temp_ok, salt, salt_ok, a_amb, mu_a, bgc_ok, r_pl, rho_pl, rho_bf, v_a,
+                           r_a, theta, m_a, r20, q10, gamma, eps, z_top, temp_offset, teos10,
+                           layer_fraction)
 
 
 # ---------------------------------------------------------------------------
@@ -584,7 +604,7 @@ _STATE = ("bf_a", "bf_r_tot", "bf_rho_tot")
 _COUNTERS = (_N_TS, _N_BGC, _N_CROSS)
 #: the inputs of an update_state kernel, in the order of its arguments: _HEAD, the fields of the
 #: growth, _TAIL and, for dietrich1982, the constants of _SPHERE
-_HEAD = (("const_int.n_ode", "dt", "z", "layer_dz") + _STATE + _COUNTERS
+_HEAD = (("const_int.n_ode", "dt", "z", "layer_dz", "on_bed") + _STATE + _COUNTERS
          + tuple(f"{kind}.{role}" for role in ("temp", "salt", "algae")
                  for kind in ("field", "field_ok")))
 _NPP = ("field.npp", "field_ok.npp", "const.npp_f")
@@ -759,7 +779,7 @@ class Biofouling:
     the density and the settling velocity that follow from it (the module docstring has the
     settings and the equations)."""
     name = "biofouling"
-    version = "1"
+    version = "2"
     module_id = MODULE_ID
 
     def __init__(self, settings: Mapping[str, Any]) -> None:
@@ -854,7 +874,7 @@ class Biofouling:
         out = []
         for role in ("temp", "salt") + self._bgc_roles():
             stream, var = self._source(role)
-            cadence = {} if role in ("temp", "salt") else {"max_interval_s": limit}
+            cadence = {} if role in ("temp", "salt") else {"warn_interval_s": limit}
             out.append(FieldRequirement(stream, role, "passive_step", source_var=var, **cadence))
         return tuple(out)
 
@@ -969,7 +989,7 @@ class Biofouling:
         detail = f"c_w·Δz_min / guard.w_max = {fraction:g}·{dz:g} m / {w_max:g} m/s"
         substep = ((SubstepGuard("layer crossing", bound, "warn", detail),)
                    if context.az_enabled else ())
-        return substep, (OuterGuard("layer crossing", bound, detail),)
+        return substep, (OuterGuard("layer crossing", bound, f"{detail}; {START_SAMPLE_TEXT}"),)
 
     def _note(self, n_ode: int, limit: float, temp_units: Optional[str], convention: str,
               factors: Mapping[str, float]) -> str:

@@ -41,8 +41,11 @@ DECLARATION = ReaderDeclaration(
         # layer e3t_1d).  Only the depth in metres differs.
         MeshOption("nemo_partial_cells", "shrunk", ("shrunk", "porous"), in_every_record=True)),
     velocity_layout=lambda options: "side" if is_cgrid(options) else None,
-    normalise_yaml=_normalise_yaml, needs=_needs,
+    normalise_yaml=_normalise_yaml, needs=_needs, scalar_files=is_cgrid,
+    var_az=lambda options: None if is_cgrid(options) else (
+        "mesh.type 'nemo' reads A_z with nemo_grid: cgrid only; use the constant az_const"),
     time_averaging_default="instant",
     time_stamp_hint=("NEMO (XIOS) stamps a mean at the CENTRE of its averaging window, which needs "
                      "no midpoint shift",
-                     " To say so explicitly, set data.time_stamp: centre and data.time_window."))
+                     " To say so explicitly, set data.time_stamp: centre and data.time_window."),
+    stamps_centred=True)

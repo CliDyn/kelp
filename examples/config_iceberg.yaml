@@ -1,0 +1,140 @@
+# =========================================================================
+# Example: 3-D iceberg drift, melt, capsize, and grounding on a FESOM2
+# global mesh with node velocities (unod, vnod), 6-hourly 10-m wind
+# (cf_latlon), daily sea ice (fesom2), and a monthly mass budget.
+#
+# Per-berg sizes come from columns 7-10 of the seed file:
+#   lon lat 0 release_s 0 0 length_m width_m thickness_m scale
+# (depth must be 0; thickness_m is total thickness, not draft).
+#
+# For 2-D ocean output only, set mode.Fdrift2D: true, mode.Fdrift3D: false,
+# remove mode.var_w, and set current: surface, side_melt: neshyba_josberger1980,
+# basal_level: surface, slip_ref: current (and grounding: false if the store has no bed).
+#
+# Paths below are placeholders -- edit them for the local machine.
+# Full reference: docs/iceberg.md (NEMO cgrid and MITgcm examples in
+# docs/iceberg/inputs.md §7), docs/aux_streams.md, docs/statistics.md, and
+# docs/configuration.md.
+# =========================================================================
+mode:
+  Fdrift2D: false
+  Fdrift3D: true                # required for draft-mean current and 3-D melt
+  time_dir: 1.0                 # backward runs are refused
+  var_u: unod                   # daily node velocities; element u/v use uv_interp: leastsq
+  var_v: vnod
+  var_w: w                      # required by the 3-D reader (unused by icebergs)
+  var_eta: ssh                  # sea-surface elevation for grounding (depth_nn + eta_nn)
+  # max_levels: 24              # optional: read only down to at least the deepest keel
+  track_failure_reason: true
+
+numerics:
+  dt: 21600.0                   # 6 h step (at most 86400 s)
+  integrator: rk2               # euler / rk2 / rk4 (rk45 is refused)
+  uv_interp: barycentric        # required for node-layout unod/vnod
+  w_interp: barycentric         # engages the fused 3-D RK2 path
+  sample_interp: barycentric    # barycentric or nearest required for draft-mean T/S
+  elem_search: local            # keep local for fused 3-D RK2 barycentric; use walk on C-grid or unfused runs (docs/localization.md)
+  temporal_interp: true
+  temporal_reconstruction: linear
+  output_freq: 4                # daily trajectory output at 6 h steps
+  checkpoint_freq: 120
+  diffusion:
+    enabled: false              # diffusion is refused in iceberg runs
+
+mesh:
+  type: fesom2
+  meshpath: path/to/fesom2_mesh/fesom.mesh.diag.nc
+  rotation: fesom2              # polar-safe tracking frame; geographic output
+
+data:
+  ncinput: path/to/fesom2_output          # directory holding unod, vnod, w, temp, salt, ssh
+  inicloud: path/to/bergs.dat             # columns 1-6 + length_m width_m thickness_m scale
+  output_path: tracks_bergs.zarr
+  time_averaging: mean                    # end-stamped daily ocean means
+  aux_streams:
+    atmos:                                # 6-hourly 10-m wind on a regular lat-lon grid
+      reader: cf_latlon
+      path: path/to/forcing/wind_10m_2005_*.nc
+      variables:
+        u10: u10                          # eastward 10-m wind, m s-1
+        v10: v10                          # northward 10-m wind, m s-1
+      time_averaging: instant
+    ice:                                  # daily sea-ice fields on the run's FESOM2 mesh
+      reader: fesom2
+      path: path/to/fesom2_output
+      variables:
+        conc: a_ice                       # ice concentration (fraction/percent auto-decided)
+        u: uice                           # eastward ice velocity, m s-1
+        v: vice                           # northward ice velocity, m s-1
+        volume: m_ice                     # ice volume per unit area, m (not floe thickness)
+      time_averaging: mean
+  # maps:                                 # optional: static 2-D lon-lat relief for iceberg grounding
+  #   bed:
+  #     path: path/to/ETOPO_2022_bedrock.nc
+  #     variable: z
+  #     positive: up                      # up (heights, sea bed negative) | down (depths)
+  #     units: m                          # optional if the variable carries a metres attribute
+
+time:
+  start_time_idx: 0
+  n_steps: 1460                           # 365 days at 6 h steps
+  on_exhausted: stop                      # cycle is refused with auxiliary streams
+  num_runs: 1
+
+modules:
+  iceberg:
+    length_m:    {source: seed_column, column: 7}
+    width_m:     {source: seed_column, column: 8}
+    thickness_m: {source: seed_column, column: 9}
+    scale:       {source: seed_column, column: 10}
+    temp_var: temp                        # run's own ocean temperature (K or degC units)
+    salt_var: salt                        # run's own ocean salinity (basal_gate, three_equation, rackow2017)
+    atmos_stream: atmos
+    ice_stream: ice                       # optional only with lock: false
+    current: draft_mean                   # draft_mean | surface
+    lock: true                            # move with dense, strong sea ice
+    lock_strength: true                   # false: lock on concentration alone
+    # lock_max_length_m: 80000            # m; the ice does not carry longer bergs (default: no limit)
+    thickness_source: volume              # volume (per area) | thickness
+    decay: true
+    coeffs: martin_adcroft2010            # martin_adcroft2010 | england2020
+    basal_law: weeks_campbell1973         # weeks_campbell1973 | three_equation (by default for giant bergs, with slip_background)
+    slip_background: 0.0                  # m s-1, tides and eddies the ocean output does not have; giant bergs: 0.03
+    basal_factor: 1.0                     # strength of the melt at the base ...
+    side_factor: 1.0                      # ... at the sides ...
+    erosion_factor: 1.0                   # ... and of the erosion by waves; 0 switches a term off
+    basal_level: keel                     # keel | surface
+    slip_ref: keel                        # keel | current: whose speed past the berg melts the base
+    basal_gate: freezing                  # freezing | none; with basal_law: weeks_campbell1973 only
+    side_melt: merino2016                 # merino2016 | neshyba_josberger1980 | rackow2017
+    erosion: martin_adcroft2010           # martin_adcroft2010 | england2020
+    slip_floor: 0.01                      # m s-1
+    capsize: true
+    breakup: none                         # none | england2020 | huth2022 (needs decay: true)
+    # breakup_rate_per_day: 4.0           # with breakup: england2020 only; mean pieces per day
+    # breakup_youngs_modulus: 1.0e+8      # Pa; default 1.0e+8 (england2020), 1.0e+7 (huth2022)
+    # breakup_yield_stress: 2.5e+5        # Pa; with breakup: huth2022 only
+    # seed: 7                             # with breakup: england2020 only (default: diffusion.seed)
+    grounding: true
+    # bed_map: {map: bed, under: footprint}  # bed from data.maps.bed; under: footprint (default) | centre
+    boundaries_as_coast: false            # set true on a regional FESOM2/HEALPix mesh; refused on C-grids (which know open edges)
+    mass_quantum_kg: 1000.0
+    max_forcing_interval_h: 6.0           # h; a warning where wind records are further apart
+    ocean_max_interval_d: 1.0             # d; the same for the ocean
+    ice_max_interval_d: 1.0               # d; the same for the sea ice
+
+statistics:
+  output_path: berg_statistics.zarr
+  weights:
+    property: berg_mass                   # dynamic weight read at every step end
+    quantum: 1000.0                       # must match iceberg.mass_quantum_kg
+    max: 1.0e+12                          # at least the largest released particle mass (kg)
+    units: kg                             # required
+  windows:
+    month: {every: 1M}
+  items:
+    - name: mass_by_status
+      type: budget
+      by: [window]
+      window: month
+      weighted: true                      # remaining iceberg mass by status (surfaced, settled, retired)

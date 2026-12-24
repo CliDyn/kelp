@@ -207,7 +207,7 @@ The rule at one column `c` (a vertex or an element) and particle depth `z`:
   0);
 - points below `last_c` are **never read**, not even multiplied by zero, so
   dry or fill values there are harmless (FESOM2: a bottom layer the bed cuts is
-  still water, and the reader refuses a NaN in it; `io_and_time.md` §2). Points
+  still water, and the reader refuses a NaN in it; `io_and_time/finding_files.md` §2). Points
   `<= last_c` must be finite: the
   record check (`check_depth_linear_record`) refuses a record with a
   non-finite `u` or `v` there, naming the component, node or element, point
@@ -325,7 +325,7 @@ with `numerics.uv_interp: barycentric`, and on FESOM2 element-layout u/v
 is 2-D only. On FESOM-C sigma meshes the same table of layouts and
 interpolators: element u/v (`u`/`v`) with `leastsq`, `edge_leastsq` or
 `barycentric`, node u/v with `barycentric` (no element bottoms needed). The
-configuration keys and refusals are in `configuration.md` §2.
+configuration keys and refusals are in `configuration/mode.md` §2.
 
 **FESOM 1.4 is approximated prism-wise.** FESOM 1.4 is a P1 finite-element
 model: u, v, w, T and S live on the same 3-D nodes, on the levels, and vary
@@ -416,7 +416,7 @@ instead of `z_t Wvel_t − z_b Wvel_b`, so it lacks the dia-sigma part of the
 Cartesian velocity. On sigma meshes the recorded `vel_w` is `W = −Wvel`, the
 dia-sigma flux positive down, not the rate of `z` (the flow value: the same sign in forward and
 backward runs, like `vel_u`/`vel_v`). As for every recorded velocity (output format 2,
-`io_and_time.md` §5.4), it is the value evaluated at the start of the step that
+`io_and_time/output_details.md` §5.4), it is the value evaluated at the start of the step that
 ends at the record, NaN wherever the particle was not alive through that step,
 and a 2-D run writes no `vel_w` variable at all.
 
@@ -506,6 +506,10 @@ held inside the water column: not above the surface, not below the bottom. This
 clamp runs **after** the step has moved the depth (see `time_integration.md` for
 where in the step sequence it sits), against the per-node bottom at the
 particle's nearest node.
+
+Without a physics module this is all that happens at the bed and at the surface: the
+particle stays `ALIVE` and keeps moving. Statuses for contact with the bed or the surface
+exist only as boundary outcomes of a module.
 
 For z-levels, `clamp_depth` (`src/kelp/numerics/vertical.py:clamp_depth`)
 clamps the depth into `[z_levels[0], node_depths[nearest_node]]` — the surface

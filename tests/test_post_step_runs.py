@@ -285,7 +285,7 @@ def test_sigma_bounds(sandbox, tmp_path):
     np.testing.assert_allclose(proposal.z_override, [bed, bed], rtol=0, atol=1e-12)
 
     sink = _plan(sandbox, tmp_path / "s", {"sinker": {"w": 1.0}})
-    _init, column = make_steps(sink, mesh, cfg.numerics, tmp_path / "gen", file_times=None,
+    _init, column = make_steps(sink, mesh, cfg.numerics, tmp_path / "gen",
                                seed_columns=None)
     from kelp.core.properties import build_extras
     alive = make_state(lon, lat, np.full(2, 5.0)).replace(
@@ -691,7 +691,7 @@ def test_step_start_reason_retires_a_stranded_particle(sandbox, tmp_path):
 def _bare_message(kernel: str, status: str) -> str:
     return (f"modules.post_only: kernel post_{kernel}: a post_step kernel of a module that "
             f"proposes {status} has the outputs (status, reason, z), got ('status', 'reason'); "
-            "valid: the depth output z, z_top for surfaced and z_bot for settled")
+            "valid: the depth output z, z_top for surfaced and grounded, z_bot for other settled")
 
 
 @pytest.mark.parametrize("kernel, status", [("surface_bare", "surfaced"),

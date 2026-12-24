@@ -208,7 +208,7 @@ def seed_warnings(check: SeedCheck, lon: np.ndarray, lat: np.ndarray, z: np.ndar
                 f"{check.below} of {check.n} seeds lie on land or below the floor of their "
                 f"cell, the first in row {i + 1} (lon {float(lon[i]):g}, lat {float(lat[i]):g}, "
                 f"{float(z[i]):g} m); the velocity is zero there and without a physics module "
-                "they never move (with one, those on land end as outside and those below the "
-                "floor are brought back to it or above it when the module moves them): take "
-                "them out of the seed file, or correct their depth")
+                "and without diffusion they never move (with a module or beaching, those on "
+                "land end as outside; a module brings those below the floor back to it or above "
+                "it when it moves them): take them out of the seed file, or correct their depth")
     return out

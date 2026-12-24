@@ -10,7 +10,7 @@
 > trajectory precision, configuration, properties, global attributes,
 > `kelp info`, restarts, sharding, and module combinations.
 > **Does not cover:** dynamic statistics weights across all statistics items,
-> headroom bounds, and merges in full (see `statistics.md` §6.2, §7.3, §8),
+> headroom bounds, and merges in full (see `statistics/weights.md` §6.2, `statistics/store.md` §7.3, `statistics/merging.md` §8),
 > auxiliary forcing stream setup (see `aux_streams.md`), general run
 > configuration (see `configuration.md`), or internal module-author contracts
 > (see `dev/engine.md`, `dev/statistics.md`).
@@ -191,7 +191,7 @@ auxiliary stream. `bgc_traits` uses this path by default for `temp_var` (when
   Below the mid-depth of a node's last wet layer the value of that layer holds,
   whatever the store has below the bed (`field_sampling.md` §2, "The scalars a
   module reads"); a wet layer without data is an invalid sample. On a
-  side-velocity C-grid mesh (`mesh.nemo_grid: cgrid` or `mesh.type: mitgcm`, `nemo.md` §5b), the
+  side-velocity C-grid mesh (`mesh.nemo_grid: cgrid` or `mesh.type: mitgcm`, `cgrid_modules.md`), the
   sample is the containing wet cell and layer without spatial interpolation
   between cells, the lowest wet layer holds at and below the cell floor, and a
   dry cell gives an invalid sample.
@@ -208,8 +208,10 @@ auxiliary stream. `bgc_traits` uses this path by default for `temp_var` (when
   FESOM2 (single file, directory, and multi-year `<var>.fesom.<YYYY>.nc`),
   FESOM 1.4, HEALPix dual meshes (including `data.ncinput_scalars`, listed
   under `Separate stores:` in `kelp info`), NEMO C-grid (`mesh.nemo_grid:
-  cgrid`, 2-D and 3-D, `nemo.md` §5b), MITgcm (`mesh.type: mitgcm`, 2-D and
-  3-D, `mitgcm.md`), NEMO T-point meshes, and FESOM-C in
+  cgrid`, 2-D and 3-D, including `data.ncinput_scalars` listed under `Separate
+  files:` in `kelp info`, `nemo/inputs_and_layouts.md` §3 and `cgrid_modules.md`), MITgcm (`mesh.type:
+  mitgcm`, 2-D and 3-D, including `data.ncinput_scalars` listed under `Separate
+  files:` in `kelp info`, `mitgcm/inputs.md` §2), NEMO T-point meshes, and FESOM-C in
   2-D (in 3-D the sigma run refuses the module). Sampling a
   scalar of the run's own output is refused before any output (at load and in
   `kelp info`) with `numerics.temporal_reconstruction: pchip` and on HEALPix
@@ -316,7 +318,7 @@ In a backward run (`mode.time_dir < 0`), `bgc_traits` uses
 
 ## 6. Dynamic statistics weights and trajectory precision
 
-`bgc_n` is designed to feed dynamic in-run statistics weights (`statistics.md`
+`bgc_n` is designed to feed dynamic in-run statistics weights (`statistics/weights.md`
 §6.2):
 
 ```yaml
@@ -336,7 +338,7 @@ statistics:
   quantum)` (half to even).
 - **Start values and bounds.** `bgc_traits` refuses any seed weight `<= 0`
   (or `n0 <= 0`), while the statistics core refuses any start or in-run value
-  that is not finite or has `|bgc_n| > max` (see `statistics.md` §6.2 for
+  that is not finite or has `|bgc_n| > max` (see `statistics/weights.md` §6.2 for
   quantisation, headroom sizing, refused interval items, and store merges).
 - **Static weights alongside `bgc_traits`.** Configuring `statistics.weights`
   without `property` alongside `modules.bgc_traits` is allowed: the fifth seed
@@ -385,7 +387,7 @@ are refused). Unknown keys are refused; keys given as `null` count as unset.
 
 - **Grids and integrators:** runs in 2-D and 3-D on `fesom2`, `fesom14`,
   `healpix` dual, NEMO C-grid (`mesh.nemo_grid: cgrid`), and `mitgcm`
-  (capability row `side_3d_bgc_traits` in 3-D, `nemo.md` §5b), and in 2-D on
+  (capability row `side_3d_bgc_traits` in 3-D, `cgrid_modules.md`), and in 2-D on
   `nemo` T-point
   and `fesomc`, with `euler`, `rk2`, or `rk4`. Refused on 3-D FESOM-C (sigma)
   and with `rk45`. On HEALPix pixel geometry, runs only when no primary scalar

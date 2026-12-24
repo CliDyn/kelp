@@ -165,8 +165,23 @@ def _copy_sets(layout: NemoCgridLayout, kind: str):
     return ((jj * nc + ii)[moved], (cj * nc + ci)[moved], s[moved], present.reshape(-1))
 
 
+def _missing_copies(flat, dst, layout: NemoCgridLayout) -> np.ndarray:
+    """Which copies ``dst`` belong to a group without any finite value in the raw
+    raster ``flat`` ``(..., nr * nc)``.  The groups: west halo column, east halo
+    column, the copies on the fold row, the row beyond it."""
+    nr, nc = layout.shape
+    j, i = dst // nc, dst % nc
+    inner = (i > 0) & (i < nc - 1)
+    out = np.zeros(dst.size, dtype=bool)
+    for g in (i == 0, i == nc - 1, inner & (j == nr - 2), inner & (j == nr - 1)):
+        if g.any() and not np.isfinite(flat[..., dst[g]]).any():
+            out |= g
+    return out
+
+
 def nemo_cgrid_to_canonical(a, layout: NemoCgridLayout, kind: str, *, vector: bool = False,
-                       check: bool = False, name: str = "raster") -> np.ndarray:
+                       check: bool = False, name: str = "raster",
+                       keep_gaps: bool = False) -> np.ndarray:
     """Bring a raw raster to the canonical (halo) form of ``layout``.
 
     The raster is padded to ``layout.shape``, NaN / inf become 0, and every
@@ -185,8 +200,16 @@ def nemo_cgrid_to_canonical(a, layout: NemoCgridLayout, kind: str, *, vector: bo
     check : bool
         First compare the copies the raw raster carries with their canonical
         points (exact: NEMO writes bit copies).
+        A halo column, the halo row or the mirrored half of the fold row without
+        any finite value (published global files may write every point once)
+        carries no copies and is only filled.  With ``keep_gaps`` a copy is compared
+        where it and its canonical point both have a number (published ice files
+        have one only where the cell with the same indices has ice).
     name : str
         Name used in error messages.
+    keep_gaps : bool
+        Leave NaN / inf as they are, for a field whose missing values mean something
+        or are refused.  A copy takes that of its canonical point.
 
     Returns
     -------
@@ -208,21 +231,26 @@ def nemo_cgrid_to_canonical(a, layout: NemoCgridLayout, kind: str, *, vector: bo
     pc = int(layout.pad_cols)
     out = np.zeros(a.shape[:-2] + (nr, nc))
     out[..., :ny, pc:pc + nx] = a
-    np.nan_to_num(out, copy=False, nan=0.0, posinf=0.0, neginf=0.0)
     flat = out.reshape(a.shape[:-2] + (-1,))
     dst, src, sgn, present = _copy_sets(layout, kind)
+    if check:
+        k = present[dst]
+        k[k] = ~_missing_copies(flat, dst[k], layout)
+    if not keep_gaps:
+        np.nan_to_num(out, copy=False, nan=0.0, posinf=0.0, neginf=0.0)
     if not vector:
         sgn = np.ones_like(sgn)
     if check:
-        k = present[dst]
         bad = flat[..., dst[k]] != flat[..., src[k]] * sgn[k]
+        if keep_gaps:
+            bad &= np.isfinite(flat[..., dst[k]]) & np.isfinite(flat[..., src[k]])
         if bad.any():
             first = np.argwhere(bad)[0]
             d = int(dst[k][first[-1]])
             diff = np.abs(flat[..., dst[k]] - flat[..., src[k]] * sgn[k])
             raise ValueError(
                 f"{name}: {int(bad.sum())} halo / fold copies differ from their "
-                f"canonical points (max |diff| {float(diff.max()):.3g}, first at "
+                f"canonical points (max |diff| {float(diff[bad].max()):.3g}, first at "
                 f"{tuple(int(x) for x in first[:-1]) + divmod(d, nc)} of the "
                 f"canonical raster): stale copies, a wrong layout, or a field "
                 f"from another grid file")
@@ -256,6 +284,11 @@ def _unit_xyz(lon_deg, lat_deg):
 #: chord distance (unit sphere, ~6 m) under which two raster points are the
 #: same physical point (the halo / fold copies are exact in model output)
 SAME_POINT_CHORD = 1e-6
+
+#: one T point in this many may lie elsewhere than the cell it repeats: the coordinates of
+#: ORCA1, as published by several models, hold one corner of the halo row 775 m off (two of 948
+#: copies); a wrong layout misses hundreds
+_COPIES_PER_STRAY = 200
 
 
 def _read_layout_flags(ds) -> dict:
@@ -299,7 +332,8 @@ def detect_nemo_cgrid_layout(tlon, tlat, flon=None, flat=None, flags=None
     The coordinates decide what the raster contains: the E-W halo columns, the
     north halo row and the fold are identities between points (the copies NEMO's
     ``lbc_lnk`` writes), checked exactly for the T points and the F points of
-    the real rows (the halo-row F is not reliable in ORCA05; F optional), no thresholds.
+    the real rows (the halo-row F is not reliable in ORCA05; F optional).  One T copy in 200 may
+    lie elsewhere (ORCA1): it is taken from the cell it repeats, with a line in ``notes``.
     The nine candidates ``{halo columns, none} x {no fold, T / F fold, with /
     without the halo row}`` are tried; the passing one with the most copies wins
     (no-halo and halo F-pivot share a fold centre, so the count is the
@@ -365,8 +399,10 @@ def detect_nemo_cgrid_layout(tlon, tlat, flon=None, flat=None, flags=None
         return NemoCgridLayout(raw), notes
 
     def copies(lay):
-        """Number of copy pairs compared, or None when one does not coincide."""
-        n = 0
+        """``(pairs compared, T pairs that do not coincide, the largest distance of those as
+        a chord)``, or None when the points are not those of the layout."""
+        n = stray = 0
+        far = 0.0
         for kind, xyz in (("T", xt), ("F", xf)):
             if xyz is None:                                # no F coordinates (CMIP output)
                 continue
@@ -378,10 +414,14 @@ def detect_nemo_cgrid_layout(tlon, tlat, flon=None, flat=None, flags=None
             d, s_ = dst[k], src[k]
             a = xyz[d // nc, d % nc - pc]
             b = xyz[s_ // nc, s_ % nc - pc]
-            if d.size and np.linalg.norm(a - b, axis=-1).max() > SAME_POINT_CHORD:
+            chord = np.linalg.norm(a - b, axis=-1)
+            off = chord > SAME_POINT_CHORD
+            if off.sum() > (d.size // _COPIES_PER_STRAY if kind == "T" else 0):
                 return None
+            if off.any():
+                stray, far = int(off.sum()), float(chord.max())
             n += int(d.size)
-        return n
+        return n, stray, far
 
     found = []
     for halo_cols in (True, False):
@@ -389,9 +429,9 @@ def detect_nemo_cgrid_layout(tlon, tlat, flon=None, flat=None, flags=None
             if fold is None and not halo_cols:
                 continue                                   # implies no copy at all
             lay = NemoCgridLayout(raw, halo_cols, halo_row, True, fold)
-            n = copies(lay)
-            if n:
-                found.append((n, lay))
+            fit = copies(lay)
+            if fit and fit[0]:
+                found.append((fit[0], lay, fit[1:]))
     found.sort(key=lambda t: -t[0])
     if len(found) > 1 and found[0][0] == found[1][0]:
         raise ValueError("the raster matches two layouts equally well: "
@@ -399,7 +439,10 @@ def detect_nemo_cgrid_layout(tlon, tlat, flon=None, flat=None, flags=None
     iperio, nfold, nftype = flags.get("Iperio"), flags.get("NFold"), flags.get("NFtype")
     ratio = _wrap_ratio(xt)
     if found:
-        lay = found[0][1]
+        _, lay, (stray, far) = found[0]
+        if stray:
+            notes.append(f"T coordinates up to {np.rad2deg(far) * 111120.0:.0f} m from those of the "
+                         f"cell they repeat, at {stray} halo or fold points: taken from that cell")
         if lay.fold and (nfold == 0 or nftype not in (None, lay.fold)):
             raise ValueError(f"the coordinates show a {lay.fold}-pivot fold, the file's flags say "
                              f"NFold={nfold}, NFtype={nftype!r}")
@@ -427,5 +470,8 @@ def detect_nemo_cgrid_layout(tlon, tlat, flon=None, flat=None, flags=None
         raise ValueError(
             "the raster looks E-W periodic without halo columns (the last column is "
             f"{ratio:.1f} grid spacings from the first) but the file says nothing: add Iperio=1 "
-            "(and NFold / NFtype for a fold) to the mesh file's attributes, or crop it")
+            "(and NFold / NFtype for a fold) to the mesh file's attributes, or crop it. In a "
+            "global grid with a north fold this means that the points of the last rows, the "
+            "corners (glamf, gphif) included, do not repeat each other as in the model: take the "
+            "mesh file of the model run")
     return NemoCgridLayout(raw), notes

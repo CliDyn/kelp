@@ -9,6 +9,7 @@ turns it red.
 
 from __future__ import annotations
 
+import dataclasses
 import datetime
 import types
 
@@ -21,6 +22,8 @@ from kelp.engine.primary_ice import (
     SourceAxis,
     bounds_check,
     cadence_decision,
+    cadence_warning,
+    calendar_form,
     check_discrete_clock,
     clock_text,
     records_read,
@@ -100,7 +103,7 @@ _CADENCE_ROWS = [
     # 6-hourly
     ("six_hourly", lambda: [("a.nc", _ds(_days((2005, 1, 1, 0, 0, 0), 101, 0.25)))], "accept"),
     # monthly means
-    ("monthly", lambda: [("a.nc", _ds(_MONTH_STARTS_2005))], "refuse"),
+    ("monthly", lambda: [("a.nc", _ds(_MONTH_STARTS_2005))], 31),
     # daily with one missing day after record 100
     ("missing_day", lambda: [("a.nc", _ds(
         _days((2005, 1, 1, 12, 0, 0), 101) + _days((2005, 4, 13, 12, 0, 0), 101)))], "refuse"),
@@ -110,10 +113,10 @@ _CADENCE_ROWS = [
         ("y2006.nc", _ds(_days((2006, 1, 1, 0, 0, 0), 731, 0.5), units="days since 2006-01-01"))],
      "refuse"),
     # 5-day means
-    ("five_day", lambda: [("a.nc", _ds(_days((2005, 1, 3, 0, 0, 0), 73, 5.0)))], "refuse"),
+    ("five_day", lambda: [("a.nc", _ds(_days((2005, 1, 3, 0, 0, 0), 73, 5.0)))], 5),
     # monthly means, 360-day calendar
     ("monthly_360", lambda: [("a.nc", _ds([(2005, m, 1, 0, 0, 0) for m in range(1, 13)],
-                                          calendar="360_day"))], "refuse"),
+                                          calendar="360_day"))], 30),
     # noleap daily across 28 February 2004 (a leap year in the standard calendar)
     ("noleap_feb", lambda: [("a.nc", _ds(_daily_noleap(2004, 2, 20, 20), calendar="noleap",
                                          units="days since 2004-01-01"))], "accept"),
@@ -130,8 +133,8 @@ _CADENCE_ROWS = [
 @pytest.mark.parametrize("name, build, expected", _CADENCE_ROWS, ids=[r[0] for r in _CADENCE_ROWS])
 def test_cadence_table(name, build, expected):
     """The cadence rows of the preflight table: daily and 6-hourly accepted;
-    monthly, a missing day, daily then 12-hourly, 5-day, 360-day monthly, a
-    standard-calendar 29 February gap and intervals of 86 340, 86 280,
+    5-day, monthly and 360-day monthly too, with their longest interval in
+    days; a missing day, daily then 12-hourly, a standard-calendar 29 February gap and intervals of 86 340, 86 280,
     86 400 s refused; ``noleap`` daily stamps across 28 February 2004
     accepted (86 400 s in their own calendar; coerced to the standard
     calendar the interval is 172 800 s).
@@ -141,10 +144,10 @@ def test_cadence_table(name, build, expected):
     to the Gregorian calendar -> red on ``noleap_feb``.
     """
     sources = build()
-    if expected == "accept":
+    if expected != "refuse":
         cad, n = _cadence(sources)
         assert n == source_axis(sources).seconds.size
-        assert cad in (DAY, DAY / 4)
+        assert cad in ((DAY, DAY / 4) if expected == "accept" else (expected * DAY,))
     else:
         with pytest.raises(ValueError):
             _cadence(sources)
@@ -155,20 +158,11 @@ def test_cadence_messages_name_records_and_stamps():
     two records with their stamps; a spread refusal names the smallest
     interval too.
 
-    Monthly stamps from 1 January 2005: the largest interval is 31 days
-    (2 678 400 s), first between records 0 and 1.  Intervals 86 340, 86 280,
+    Intervals 86 340, 86 280,
     86 400 s: the largest 86 400 s between records 2 and 3, the smallest
     86 280 s between records 1 and 2.  A missing day after record 100:
     172 800 s between records 100 and 101.
     """
-    with pytest.raises(ValueError) as e:
-        _cadence([("a.nc", _ds(_MONTH_STARTS_2005))])
-    msg = str(e.value)
-    assert "2678400 s" in msg
-    assert "record 0 (2005-01-01T00:00:00)" in msg
-    assert "record 1 (2005-02-01T00:00:00)" in msg
-    assert "more than one day" in msg
-
     with pytest.raises(ValueError) as e:
         _cadence(_CADENCE_ROWS[-1][1]())
     msg = str(e.value)
@@ -590,19 +584,53 @@ def _axis_of(seconds, widths=None):
 
 
 def test_cadence_band_edges():
-    """One day plus 60 s: an interval of 86 460 s is accepted, 86 461 s
-    refused.  The spread: intervals 86 340 and 86 400 s (60 s apart)
+    """One day plus 60 s: an interval of 86 460 s is silent, 86 461 s
+    gives a warning.  The spread: intervals 86 340 and 86 400 s (60 s apart)
     accepted, 86 339 and 86 400 s (61 s) refused.
 
-    Mutant: no 60 s on the one-day bound -> red (86 460 refused).  Mutant: no
+    Mutant: no 60 s on the one-day bound -> red (86 460 warned about).  Mutant: no
     60 s on the spread -> red (86 340 / 86 400 refused).
     """
     assert cadence_decision(_axis_of([0.0, 86460.0]), np.arange(2)) == (86460.0, 2)
-    with pytest.raises(ValueError, match="more than one day apart"):
-        cadence_decision(_axis_of([0.0, 86461.0]), np.arange(2))
+    assert cadence_decision(_axis_of([0.0, 86461.0]), np.arange(2)) == (86461.0, 2)
+    assert cadence_warning(86460.0) is None
+    assert cadence_warning(5 * DAY) == (
+        "the records of the ice velocity are up to 5 days (432000 s) apart, more than a day; means "
+        "over longer periods give too slow a drift of the ice, and interpolation in time does not "
+        "bring it back")
     assert cadence_decision(_axis_of([0.0, 86340.0, 172740.0]), np.arange(3)) == (86400.0, 3)
     with pytest.raises(ValueError, match="not evenly spaced"):
         cadence_decision(_axis_of([0.0, 86339.0, 172739.0]), np.arange(3))
+
+
+def _calendar_axis(stamps, widths=None):
+    t = [cftime.datetime(*s, calendar="standard") for s in stamps]
+    axis = _axis_of([(x - t[0]).total_seconds() for x in t], widths=widths)
+    return dataclasses.replace(axis, months=np.asarray([12 * x.year + x.month for x in t]))
+
+
+def test_calendar_months_are_evenly_spaced():
+    """Month ends 28 to 31 days apart, forward and backward, and years; a month left out, and
+    intervals that happen to lie between 28 and 31 days without being months, are refused.  Bounds
+    of one month pass, a window of two days does not.
+
+    Mutants: the calendar not asked -> red (February); the length alone asked -> red (the last
+    case); the bounds against the longest month -> red."""
+    ends = [(2005, 1, 31), (2005, 2, 28), (2005, 3, 31), (2005, 4, 30)]
+    month = [31 * DAY, 28 * DAY, 31 * DAY, 30 * DAY]
+    axis = _calendar_axis(ends, widths=month)
+    for idx in (np.arange(4), np.arange(4)[::-1]):
+        assert cadence_decision(axis, idx) == (31 * DAY, 4)
+        assert calendar_form(axis, idx) == "month"
+        bounds_check(axis, idx, 31 * DAY)
+    with pytest.raises(ValueError, match="averaging window of record 1"):
+        bounds_check(_calendar_axis(ends, widths=[month[0], 2 * DAY] + month[2:]), np.arange(4),
+                     31 * DAY)
+    years = _calendar_axis([(2003, 7, 1), (2004, 7, 1), (2005, 7, 1)])
+    assert cadence_decision(years, np.arange(3)) == (366 * DAY, 3)
+    for stamps in (ends[:1] + ends[2:], [(2005, 1, 1), (2005, 1, 31), (2005, 3, 1)]):
+        with pytest.raises(ValueError, match="not evenly spaced"):
+            cadence_decision(_calendar_axis(stamps), np.arange(3))
 
 
 @pytest.mark.parametrize("width, ok", [(86340.0, True), (86460.0, True), (86339.0, False),

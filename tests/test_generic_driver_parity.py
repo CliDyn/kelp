@@ -33,7 +33,6 @@ source that turn it red (the mutant runner lives beside the task report).
 """
 from __future__ import annotations
 
-import dataclasses
 import warnings
 from functools import lru_cache
 
@@ -962,8 +961,7 @@ def test_empty_adds(cell, gen):
 
 def test_rk45_and_refused_families(gen):
     """``rk45_step`` refuses terms; ``generic_step`` refuses a family without
-    a twin (``pchip_rk4_2d``) naming it; a 3-D step on cell sides with terms
-    is refused; terms with the pure-ice step are refused."""
+    a twin (``pchip_rk4_2d``) naming it; terms with the pure-ice step are refused."""
     from kelp.backends.numba.rk_driver import generic_step
     from kelp.engine.velocity_terms import VelocityTerms
     from tests.test_integrator_dispatch import _mesh, _rng_field, _state
@@ -974,10 +972,6 @@ def test_rk45_and_refused_families(gen):
         integ.rk45_step(st, vel, m, 600.0, 1.0, 0, terms=VelocityTerms(c=C["rk4"]))
     with pytest.raises(ValueError, match="pchip_rk4_2d"):
         generic_step("pchip_rk4_2d", st, vel, m, 600.0, 1.0, 0, VelocityTerms(c=C["rk4"]))
-    vel3 = dataclasses.replace(_rng_field(m, 1, three_d=True), uv_layout="side")
-    with pytest.raises(ValueError, match="side_3d"):
-        integ.rk2_step(_state(m, three_d=True), vel3, m, 600.0, 1.0, 0, uv_interp="side",
-                       terms=VelocityTerms(c=C["rk2"]))
     with pytest.raises(ValueError, match="terms and ice cannot be combined"):
         integ.euler_step(st, vel, m, 600.0, 1.0, 0, ice=object(),
                          terms=VelocityTerms(c=C["euler"]))

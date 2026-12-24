@@ -80,6 +80,7 @@ import pytest
 
 from kelp.api import ops as kelp_ops
 from kelp.api import seawater as kelp_seawater
+from kelp.modules import iceberg as iceberg_kernels
 from kelp.modules import oil as oil_kernels
 from tests import _seawater_reference as seawater_reference
 
@@ -91,7 +92,7 @@ PHYSICS_MODULES = ("tests._physics_settling", "tests._physics_drag", "tests._phy
                    "kelp.modules.sea_ice", "kelp.modules.windage",
                    "kelp.modules.stokes", "kelp.modules.bgc_traits", "kelp.modules.oil",
                    "kelp.modules.biofouling",
-                   "kelp.modules.regulated_sinking")
+                   "kelp.modules.regulated_sinking", "kelp.modules.iceberg")
 
 # ---------------------------------------------------------------------------
 # The checker
@@ -1251,6 +1252,31 @@ def _oil_record_rows(column: bool) -> List[Tuple[Any, ...]]:
     return [tuple(row[name] for name in v2) for row in rows]
 
 
+def _oil_fraction_rows(column: bool) -> List[Tuple[Any, ...]]:
+    """The inputs of ``oil_stage2_v3_surface`` (``column``: ``oil_stage2_v3_column``): those of the
+    kernels of a record, a droplet and a slick with fresh oil, oil without its light end, a residue
+    alone, nothing left at all, fractions at the lowest and at the highest boiling points, a film of
+    a micrometre over eleven days, a thick one, a short slick and a calm."""
+    v2 = getattr(oil_kernels, f"oil_stage2_v2_{'column' if column else 'surface'}")
+    v3 = getattr(oil_kernels, f"oil_stage2_v3_{'column' if column else 'surface'}")
+    v2, v3 = (list(inspect.signature(fn).parameters) for fn in (v2, v3))
+    cuts = [f"oil_c{i}" for i in range(1, 8)]
+    oil = dict(w_res=0.4, tb_0=310.0, tb_step=45.0, volume0=1.2e-3, slick_diam_m=100.0,
+               film_m=1e-3, **dict(zip(cuts, (0.05, 0.05, 0.1, 0.1, 0.1, 0.1, 0.1))))
+    gone = dict.fromkeys(cuts, 0.0)
+    changes = (
+        dict.fromkeys(cuts[:3], 0.0), dict(gone, w_res=1.0), dict(gone, w_res=0.0),
+        dict(w_res=0.0), dict(gone, oil_c7=5e-324, w_res=0.0), dict(tb_0=266.72, tb_step=10.0 / 7),
+        dict(tb_0=640.71, tb_step=10.0 / 7), dict(film_m=1e-6, dt=1e6),
+        dict(film_m=1e-6, dt=1e6, w_res=0.0), dict(film_m=10.0), dict(slick_diam_m=1.0),
+        dict(u10=0.0, v10=0.0), dict(temp=0.0, temp_ok=0.0))
+    rows = [{**dict(zip(v2, row)), **oil} for row in _oil_record_rows(column)]
+    first = [rows[0], rows[len(rows) // 2]]
+    assert [row["status"] for row in first] == [1.0, 6.0]
+    rows += [{**row, **change} for row in first for change in changes]
+    return [tuple(row[name] for name in v3) for row in rows]
+
+
 #: the parameters each settling law of the buoyancy module reads, in the order of its kernels
 _LAW_PARAMETERS = {
     **{law: ("a", "b", "c", "rho_p") for law in ("stokes", "cheng1997", "cheng2009", "zhiyao2008",
@@ -1303,12 +1329,12 @@ def _biofouling_rows(law: str, growth: str) -> List[Tuple[Any, ...]]:
     """The inputs of ``bf_<law>_<growth>``, one deviation at a time from a rising 0.1 mm sphere
     at the surface: the exponent ``x = lam h`` at the branch ends of ``phi1`` and above its clip
     (the loss rate ``m_a = -x`` alone, a step of 1 s); no biofilm and a very thick one, held and
-    free; a density equal to the water's; no algae, negative algae and a zero denominator; each
+    free, and on the bed; a density equal to the water's; no algae, negative algae and a zero denominator; each
     sample not valid (0.0, as the driver gives it) and a negative salinity; both conventions,
     kelvin, three sub-steps of a day, the smallest and the largest sphere, and the counters at
     the top of int32."""
     rho_w = kelp_seawater.state(20.0, 35.0, 0.0, 0.0)[0]
-    base = dict(n_ode=1, dt=3600.0, z=0.0, layer_dz=5.0, bf_a=1e9, bf_r_tot=1e-4,
+    base = dict(n_ode=1, dt=3600.0, z=0.0, layer_dz=5.0, on_bed=0.0, bf_a=1e9, bf_r_tot=1e-4,
                 bf_rho_tot=920.0, bf_invalid_ts_steps=0.0, bf_invalid_bgc_steps=0.0,
                 bf_layer_cross_steps=0.0, temp=20.0, temp_ok=1.0, salt=35.0, salt_ok=1.0,
                 algae=1.0, algae_ok=1.0)
@@ -1328,6 +1354,7 @@ def _biofouling_rows(law: str, growth: str) -> List[Tuple[Any, ...]]:
     changes += [dict(no_growth, dt=1.0, m_a=-x, r20=0.0)
                 for y in (0.0, 1e-9, 1e-8, 0.3, 0.5, 0.7, 30.0, 31.0) for x in (y, -y)]
     changes += [{"bf_a": a, "z": z} for a in (0.0, 1e12, 1e14) for z in (0.0, 10.0)]
+    changes += [{"bf_a": a, "on_bed": 1.0} for a in (1e9, 1e12)]
     changes += [{"z": 10.0}, {"rho_pl": rho_w, "bf_a": 0.0}, {"algae": 0.0}, {"algae": -0.1},
                 {"temp": 0.0, "temp_ok": 0.0}, {"salt": 0.0, "salt_ok": 0.0}, {"salt": -1e-9},
                 {"salt": 0.0}, {"algae": 0.0, "algae_ok": 0.0}, {"teos10": 1.0},
@@ -1359,6 +1386,166 @@ def _regulated_sinking_rows(law: str) -> List[Tuple[Any, ...]]:
             for s in (0.0, s_floor, 0.3, 1.0)
             for din, ok in dins for n in (0.0, 2.0 ** 31 - 2.0)
             for w_min in (0.0, -2.0 / 86400.0) for din_f in (1.0, 1000.0)]
+
+
+def _iceberg_drift_rows() -> List[Tuple[Any, ...]]:
+    """The inputs of ``iceberg_drift``: every status; both hemispheres, the equator and the pole; a
+    calm, a storm, a tiny wind, a missing one (0 beside ``ok = 0``) and one missing component; bergs
+    of no size, of 1 m and of 100 km; no, a missing and a common column term."""
+    gamma, c_water = 0.01865901325647753, 0.9
+    winds = ((0.0, 0.0, 1.0, 1.0), (0.0, 0.0, 0.0, 0.0), (10.0, 3.0, 1.0, 1.0),
+             (-60.0, 60.0, 1.0, 1.0), (1e-9, 0.0, 1.0, 1.0), (8.0, 0.0, 1.0, 0.0))
+    sizes = ((0.0, 0.0), (1.0, 1.0), (2000.0, 1500.0), (1e5, 1e5))
+    columns = ((0.0, 0.0, 1.0, 1.0), (0.0, 0.0, 0.0, 0.0), (0.1, -0.2, 1.0, 1.0))
+    return [(status, time_dir, lat, *column, *wind, *size, gamma, c_water)
+            for status in (0.0, 1.0, 6.0, 7.0, 8.0) for time_dir in (1.0, -1.0)
+            for lat in (-90.0, -65.0, 0.0, 65.0) for column in columns
+            for wind in winds for size in sizes]
+
+
+def _iceberg_lock_rows(strong: bool) -> List[Tuple[Any, ...]]:
+    """The inputs of ``iceberg_lock`` (``strong``: ``iceberg_lock_strong``): both ends of the ramp
+    and values beside them, a concentration above 1, every sample missing (0 beside ``ok = 0``),
+    no ice, thin and very thick ice; bergs below, at and above the limit of the length, and no
+    limit."""
+    concs = ((0.0, 0.0), (0.0, 1.0), (_below(0.86), 1.0), (0.86, 1.0), (0.88, 1.0),
+             (_below(0.9), 1.0), (0.9, 1.0), (1.0, 1.0), (1.01, 1.0))
+    thick = ((0.0, 0.0), (0.0, 1.0), (0.5, 1.0), (50.0, 1.0)) if strong else ((),)
+    lengths = ((0.0, 8e4), (_below(8e4), 8e4), (8e4, 8e4), (5e5, 8e4),
+               (5e5, iceberg_kernels.NO_LIMIT))
+    return [(*conc, uv, *h, *length) for conc in concs for uv in (0.0, 1.0) for h in thick
+            for length in lengths]
+
+
+def _iceberg_step_rows(two_d: bool) -> List[Tuple[Any, ...]]:
+    """The inputs of ``iceberg_step`` (``two_d``: ``iceberg_step_2d``): drifting, aground and held
+    bergs under every option of the melt; each sample missing (0 beside ``ok = 0``), kelvin, water
+    at the freezing point, fresh water, a calm and a storm, concentrations of 0 to 1.01; a bed of
+    unknown depth, above and below the keel; bergs that roll, melt out in the step, are of no size
+    or hold no quantum; the largest masses and counts."""
+    import itertools
+    top = 2.0 ** 31 - 2.0
+    ratio = 850.0 / 1025.0
+    base = dict(
+        dt=21600.0, status0=6.0, held=0.0, slid=0.0, z_top=0.0, depth_nn=4000.0, eta_nn=-0.5,
+        u_start=0.1, v_start=-0.1, u_ref=0.05, v_ref=0.02, u_ref_ok=1.0, v_ref_ok=1.0,
+        u_top=0.1, v_top=0.0,
+        u_top_ok=1.0, v_top_ok=1.0, t_top=1.0, t_top_ok=1.0, t_keel=0.5, t_keel_ok=1.0,
+        side_rate=0.004, side_ok=1.0, t_mean=0.6, t_mean_ok=1.0, s_top=34.0, s_top_ok=1.0,
+        s_keel=34.4, s_keel_ok=1.0,
+        s_mean=34.5, s_mean_ok=1.0, u10=9.0, v10=-3.0, u10_ok=1.0, v10_ok=1.0, conc=0.5,
+        conc_ok=1.0, thick=0.5, thick_ok=1.0, all_masked=0.0, berg_length=1000.0, berg_width=800.0,
+        berg_thickness=250.0, berg_draft=ratio * 250.0, berg_v0=2.0e8, berg_q0=170_000_000.0,
+        berg_melt_basal=1000.0, berg_melt_side=10.0, berg_melt_erosion=5000.0, berg_calved=0.0,
+        berg_n_capsized=0.0, berg_n_held=top, berg_n_slid=top, berg_n_locked=0.0,
+        berg_n_no_wind=0.0, berg_n_no_water=top,
+        berg_n_no_ice=0.0, berg_n_no_bed=top, ratio=ratio, q=1000.0, eps_c=0.9216801769605457,
+        slip_floor=0.01, slip_background=0.0, cb=0.58, b1=7.62e-3, b2=1.29e-3, t_offset=0.0,
+        decay=1.0, basal_keel=1.0, gate=1.0, three_eq=0.0, heat_transfer=1.1e-3,
+        salt_transfer=3.1e-5, ice_temperature=-15.0, side_kind=0.0, england=0.0, basal_factor=1.0,
+        side_factor=1.0, erosion_factor=1.0, capsize=1.0, grounding=1.0, lock_on=1.0,
+        strength_on=1.0, lock_max_length_m=iceberg_kernels.NO_LIMIT)
+    options = (
+        {}, dict(basal_keel=0.0, side_kind=1.0), dict(side_kind=2.0), dict(england=1.0, gate=0.0),
+        dict(decay=0.0), dict(capsize=0.0, grounding=0.0, lock_on=0.0),
+        dict(t_offset=273.15, t_top=274.15, t_keel=273.65, t_mean=273.75, side_kind=2.0),
+        dict(strength_on=0.0, slip_floor=0.0), dict(lock_max_length_m=999.0),
+        dict(three_eq=1.0, gate=0.0, slip_background=0.03),
+        dict(three_eq=1.0, gate=0.0, basal_keel=0.0, slip_floor=0.0, heat_transfer=1e-5,
+             salt_transfer=0.1, ice_temperature=0.0, basal_factor=100.0),
+        dict(basal_factor=0.0, side_factor=0.0, erosion_factor=0.0))
+    unmelted = dict(berg_melt_basal=0.0, berg_melt_side=0.0, berg_melt_erosion=0.0)
+    changes = [
+        {}, dict(u_ref=0.0, v_ref=0.0, u_ref_ok=0.0, v_ref_ok=0.0), dict(v_ref=0.0, v_ref_ok=0.0),
+        dict(u_top=0.0, v_top=0.0, u_top_ok=0.0, v_top_ok=0.0), dict(t_top=0.0, t_top_ok=0.0),
+        dict(t_keel=0.0, t_keel_ok=0.0), dict(side_rate=0.0, side_ok=0.0),
+        dict(t_mean=0.0, t_mean_ok=0.0), dict(s_top=0.0, s_top_ok=0.0),
+        dict(s_mean=0.0, s_mean_ok=0.0), dict(s_keel=0.0, s_keel_ok=0.0),
+        dict(u10=0.0, v10=0.0, u10_ok=0.0, v10_ok=0.0),
+        dict(conc=0.0, conc_ok=0.0), dict(t_top=-1.8650023084471001),
+        dict(t_top=-1.9, t_keel=-5.0, t_mean=-2.0), dict(t_top=30.0, t_keel=30.0, t_mean=30.0),
+        dict(s_top=0.0, s_keel=0.0, s_mean=0.0), dict(u10=0.0, v10=0.0, u_top=0.0), dict(u10=60.0),
+        dict(u_start=0.0, v_start=0.0, u_ref=0.0, v_ref=0.0), dict(conc=0.95, thick_ok=0.0),
+        dict(conc=0.95, thick=1.2, eta_nn=0.5), dict(conc=0.89, thick=6.0),
+        dict(conc=1.01, all_masked=1.0), dict(conc=0.0), dict(depth_nn=math.nan),
+        dict(depth_nn=0.0, eta_nn=0.0), dict(depth_nn=205.0), dict(dt=86400.0), dict(dt=1.0),
+        dict(berg_width=230.0), dict(berg_length=100.0, berg_width=90.0),
+        dict(berg_length=1.0, berg_width=1.0, berg_thickness=0.01, berg_draft=ratio * 0.01),
+        dict(berg_length=0.0, berg_width=0.0, berg_thickness=0.0, berg_draft=0.0),
+        dict(berg_v0=0.0, berg_q0=0.0, **unmelted), dict(berg_q0=2.0 ** 53 - 1.0),
+        dict(berg_q0=1.0, **unmelted), dict(berg_calved=9e7)]
+    states = (dict(status0=6.0), dict(status0=7.0), dict(held=1.0), dict(slid=1.0))
+    names = list(inspect.signature(iceberg_kernels.iceberg_step_2d if two_d else
+                                   iceberg_kernels.iceberg_step).parameters)
+    return [tuple({**base, **option, **change, **state}[name] for name in names)
+            for option, change, state in itertools.product(options, changes, states)]
+
+
+def _iceberg_breakup_rows() -> List[Tuple[Any, ...]]:
+    """The inputs of ``iceberg_book_england``: a release, drifting and aground bergs and every end
+    of the step; open water, ice at the limit and above it and no ice sample; draws from no piece to
+    many; bergs below and above three pieces, wide and narrow, of no size, of one quantum and of the
+    most quanta; the smallest and the largest mean number of pieces and size of a piece."""
+    import itertools
+    top = 2.0 ** 31 - 2.0
+    base = dict(conc=0.0, conc_ok=1.0, seed=7, real_id=0, pid=0,
+                module_id=iceberg_kernels.MODULE_ID, berg_length=3000.0, berg_width=2000.0,
+                berg_thickness=250.0, berg_v0=1.5e9,
+                berg_q0=1_275_000_000.0, berg_melt_basal=0.0, berg_melt_side=0.0,
+                berg_melt_erosion=0.0, berg_calved=0.0, berg_n_grounded=0.0, berg_n_refloated=top,
+                q=1000.0, frag=iceberg_kernels.fragment_factor(1e8, 1025.0), lam=4.0)
+    ends = ((4.0, 6.0, 12.0), (6.0, 6.0, 12.0), (6.0, 7.0, 10.0), (7.0, 6.0, 12.0),
+            (7.0, 7.0, 10.0), (6.0, 8.0, 6.0), (6.0, 3.0, 2.0))
+    empty = dict(berg_length=0.0, berg_width=0.0, berg_thickness=0.0)
+    changes = [
+        {}, dict(conc=0.5), dict(conc=0.51), dict(conc=1.01), dict(conc=0.0, conc_ok=0.0),
+        dict(berg_length=1150.0, berg_width=1100.0), dict(berg_length=1200.0, berg_width=600.0),
+        dict(berg_length=5e5, berg_width=1.0), dict(berg_length=5e5, berg_width=5e5),
+        dict(berg_thickness=1e-3),
+        dict(berg_melt_basal=1e8, berg_melt_erosion=1e8, berg_calved=1e8),
+        dict(berg_melt_basal=1_274_999_999.0), dict(berg_melt_basal=1_275_000_000.0, **empty),
+        dict(berg_q0=2.0 ** 53 - 1.0), dict(berg_v0=0.0, berg_q0=0.0, **empty),
+        dict(berg_width=0.0), dict(berg_thickness=0.0), dict(lam=1e-6), dict(lam=8.0),
+        dict(frag=iceberg_kernels.fragment_factor(1e6, 1040.0)),
+        dict(frag=iceberg_kernels.fragment_factor(1e10, 1000.0))]
+    names = list(inspect.signature(iceberg_kernels.iceberg_book_england).parameters)
+    return [tuple({**base, **change, "status0": status0, "status": status, "reason": reason,
+                   "g": g}[name] for name in names)
+            for change, (status0, status, reason), g in itertools.product(changes, ends, range(6))]
+
+
+def _iceberg_foot_rows() -> List[Tuple[Any, ...]]:
+    """The inputs of ``iceberg_book_huth``: the ends of the step of :func:`_iceberg_breakup_rows`;
+    no foot, one of a few pieces and one of thousands; more eroded or more melted at the sides since
+    the last step; bergs above and below three pieces on either side, of no size, of one quantum and
+    of the most quanta; many bergs per particle; the smallest and the largest moduli."""
+    import itertools
+    top = 2.0 ** 31 - 2.0
+    factors = iceberg_kernels.fragment_factor, iceberg_kernels.foot_factor
+    base = dict(berg_length=3000.0, berg_width=2000.0, berg_thickness=250.0, berg_scale=1.0,
+                berg_v0=1.5e9, berg_q0=1_275_000_000.0, berg_melt_basal=0.0, berg_melt_side=1e6,
+                berg_melt_erosion=6e6, berg_calved=0.0, berg_foot_erosion=0.0, berg_foot_side=0.0,
+                berg_n_grounded=0.0, berg_n_refloated=top, ratio=850.0 / 1025.0, rho=850.0,
+                q=1000.0, frag=factors[0](1e7, 1025.0), foot=factors[1](1e7, 2.5e5, 850.0, 1025.0))
+    ends = ((4.0, 6.0, 12.0), (6.0, 6.0, 12.0), (6.0, 7.0, 10.0), (7.0, 6.0, 12.0),
+            (7.0, 7.0, 10.0), (6.0, 8.0, 6.0), (6.0, 3.0, 2.0))
+    empty = dict(berg_length=0.0, berg_width=0.0, berg_thickness=0.0)
+    changes = [
+        {}, dict(berg_foot_erosion=6e6, berg_foot_side=1e6), dict(berg_melt_side=9e7),
+        dict(berg_melt_basal=1e8, berg_calved=1e8), dict(berg_scale=500.0),
+        dict(berg_width=650.0), dict(berg_width=600.0), dict(berg_length=640.0, berg_width=600.0),
+        dict(berg_length=5e5, berg_width=1.0), dict(berg_length=5e5, berg_width=5e5),
+        dict(berg_thickness=1e-3), dict(berg_melt_basal=1_267_999_999.0),
+        dict(berg_melt_basal=1_268_000_000.0, **empty), dict(berg_q0=2.0 ** 53 - 1.0),
+        dict(berg_v0=0.0, berg_q0=0.0, berg_scale=0.0, berg_melt_side=0.0, berg_melt_erosion=0.0,
+             **empty), dict(berg_width=0.0), dict(berg_thickness=0.0),
+        dict(frag=factors[0](1e6, 1040.0), foot=factors[1](1e6, 1e7, 801.0, 1001.0)),
+        dict(frag=factors[0](1e10, 1001.0), foot=factors[1](1e10, 1e3, 919.0, 1001.0))]
+    names = list(inspect.signature(iceberg_kernels.iceberg_book_huth).parameters)
+    return [tuple({**base, **change, "status0": status0, "status": status, "reason": reason,
+                   "berg_foot": foot}[name] for name in names)
+            for change, (status0, status, reason), foot in itertools.product(
+                changes, ends, (0.0, 1.5e5, 1e9))]
 
 
 RULE3_INPUTS: Dict[str, List[Tuple[Any, ...]]] = {
@@ -1484,6 +1671,8 @@ RULE3_INPUTS: Dict[str, List[Tuple[Any, ...]]] = {
     "kelp.modules.oil.oil_book_column_ice": _oil_book_rows(True, True),
     "kelp.modules.oil.oil_stage2_v2_surface": _oil_record_rows(False),
     "kelp.modules.oil.oil_stage2_v2_column": _oil_record_rows(True),
+    "kelp.modules.oil.oil_stage2_v3_surface": _oil_fraction_rows(False),
+    "kelp.modules.oil.oil_stage2_v3_column": _oil_fraction_rows(True),
     "kelp.modules.stokes.count_missing": [
         (n, status, reason, ok) for n in (0.0, 5.0, 2.0 ** 31 - 2.0)
         for status, reason in ((1.0, 0.0), (6.0, 3.0), (6.0, 11.0), (-128.0, 127.0))
@@ -1492,6 +1681,32 @@ RULE3_INPUTS: Dict[str, List[Tuple[Any, ...]]] = {
     "kelp.modules.regulated_sinking.rs_logistic": _regulated_sinking_rows("logistic"),
     "kelp.modules.regulated_sinking.rs_w_term": [(w, d) for (w,) in _speed_rows()
                                                  for d in (1.0, -1.0)],
+    "kelp.modules.iceberg.iceberg_init_status": [()],
+    "kelp.modules.iceberg.iceberg_init_longer": [(300.0, 500.0), (500.0, 300.0), (1.0, 1.0)],
+    "kelp.modules.iceberg.iceberg_init_shorter": [(300.0, 500.0), (500.0, 300.0), (1.0, 1.0)],
+    "kelp.modules.iceberg.iceberg_init_value": [(0.0,), (250.0,), (1e6,)],
+    "kelp.modules.iceberg.iceberg_init_draft": [(0.0, 0.83), (250.0, 850.0 / 1025.0)],
+    "kelp.modules.iceberg.iceberg_init_volume": [(0.0, 0.0, 0.0), (1.0, 1.0, 1.0),
+                                                 (5e5, 5e5, 1000.0)],
+    "kelp.modules.iceberg.iceberg_init_quanta": [
+        (0.0, 1.0, 850.0, 1000.0), (2.0e8, 1.0, 850.0, 1000.0), (10.0, 3.0, 850.0, 1000.0),
+        (2.5e14, 1.0, 850.0, 1000.0)],
+    "kelp.modules.iceberg.iceberg_init_mass": [(0.0, 1000.0), (2.0 ** 53 - 1.0, 1000.0)],
+    "kelp.modules.iceberg.iceberg_drift": _iceberg_drift_rows(),
+    "kelp.modules.iceberg.iceberg_lock": _iceberg_lock_rows(False),
+    "kelp.modules.iceberg.iceberg_lock_strong": _iceberg_lock_rows(True),
+    "kelp.modules.iceberg.iceberg_step": _iceberg_step_rows(False),
+    "kelp.modules.iceberg.iceberg_step_2d": _iceberg_step_rows(True),
+    "kelp.modules.iceberg.iceberg_no_map": [(z, ok, n) for z in (0.0, 10.0) for ok in (0.0, 1.0)
+                                            for n in (0.0, 2.0 ** 31 - 2.0)],
+    "kelp.modules.iceberg.iceberg_no_map_2d": [(ok, n) for ok in (0.0, 1.0)
+                                               for n in (0.0, 2.0 ** 31 - 2.0)],
+    "kelp.modules.iceberg.iceberg_book": [
+        (status0, *pair, n, m) for status0 in (4.0, 6.0, 7.0)
+        for pair in ((6.0, 12.0), (7.0, 10.0), (8.0, 6.0), (3.0, 2.0))
+        for n, m in ((0.0, 0.0), (2.0 ** 31 - 2.0,) * 2)],
+    "kelp.modules.iceberg.iceberg_book_england": _iceberg_breakup_rows(),
+    "kelp.modules.iceberg.iceberg_book_huth": _iceberg_foot_rows(),
 }
 
 RULE3_INPUTS.update((f"kelp.modules.biofouling.bf_{law}_{growth}", _biofouling_rows(law, growth))
@@ -1925,7 +2140,7 @@ def _configured_modules():
     temperature scaling, and with a rate field and the retirement, the oil module with fixed
     properties and with a record (past its parser), in 3-D and in 2-D, with wind drag and ice,
     the biofouling module with each law and form of the growth, and the regulated-sinking module
-    with both laws."""
+    with both laws, the iceberg module with every option set of ``tests/test_iceberg_config.py``."""
     from kelp.modules import buoyancy
     from tests import _module_column, _physics_column
     out = []
@@ -2014,6 +2229,7 @@ def _configured_modules():
         out.append((bgc_traits, bgc_traits.BgcTraits.parse_config(
             {**field, "rate_units": "d-1", "retire_below": 10.0})))
     from kelp.modules import oil
+    from kelp.modules.oil_record import Fractions
     plain = oil.Oil.parse_config({
         "rho_kgm3": 880.0, "mu_pas": 0.05, "sigma_ow": 0.022, "temp_var": "temp",
         "salt_var": "salt", "pct_d": 15.0, "f_max": 0.6, "atmos_stream": "atmos",
@@ -2021,7 +2237,13 @@ def _configured_modules():
     out += [(oil, oil.Oil({**plain.settings, "ice_ramp": False}).for_run(shape))
             for shape in (deep, flat)]
     record = oil.Oil({**plain.settings, "record": "medium.json", "emulsification": True})
-    out += [(oil, module.for_run(shape)) for module in (plain, record) for shape in (deep, flat)]
+    fractions = oil.Oil(
+        {**record.settings, "evaporation": "fractions", "film_m": 1e-3, "f_max": None,
+         "pct_d": None, "slick_diam_m": 100.0, "write_fractions": False},
+        record=types.SimpleNamespace(
+            fractions=Fractions(310.0, 45.0, (0.1,) * 7, 0.3, 350.0, False)))
+    out += [(oil, module.for_run(shape)) for module in (plain, record, fractions)
+            for shape in (deep, flat)]
     from kelp.modules import biofouling, regulated_sinking
     ends = {"surface_outcome": "clamp_alive", "bed_outcome": "to_settled"}
     sphere = {"r_pl": 1e-4, "rho_pl": 920.0, "algae_vars": ["DiaC"], **ends}
@@ -2033,6 +2255,10 @@ def _configured_modules():
     for law in regulated_sinking.LAWS:
         out.append((regulated_sinking, regulated_sinking.RegulatedSinking.parse_config(
             {"law": law, **ends})))
+    from tests.test_iceberg_config import SETS
+    from tests.test_iceberg_config import module as iceberg_module
+    out += [(iceberg_kernels, iceberg_module(shape, **change))
+            for shape, change, *_declared in SETS.values()]
     return out
 
 
@@ -2065,7 +2291,7 @@ def test_kernels_name_only_kernel_functions():
     from kelp.modules import oil
     assert reached["kelp.modules.oil"] == {fn.__name__ for fn in oil.KERNEL_FUNCTIONS}
     from kelp.modules import biofouling, regulated_sinking
-    for physics in (biofouling, regulated_sinking):
+    for physics in (biofouling, regulated_sinking, iceberg_kernels):
         assert reached[physics.__name__] == {fn.__name__ for fn in physics.KERNEL_FUNCTIONS}
 
 

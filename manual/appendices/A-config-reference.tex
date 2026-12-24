@@ -73,7 +73,7 @@ output\_flush\_every & int & \code{0} & NetCDF only: flush every $N$ records so 
 output\_float32 & bool & \code{false} & Write the trajectory record variables (\code{lon}, \code{lat}, \code{z}, \code{vel\_*}, sampled fields and written float module properties) in float32, half the bytes; computation, \code{time}, release variables, restarts and statistics stay float64; part of the run record, so a resume cannot flip it (\cref{sec:out-schema}). \\
 uv\_interp & str & \code{leastsq} & \code{leastsq} (element centres), \code{edge\_leastsq} (containing element and edge neighbours), \code{barycentric} (vertex blend; required for node velocities) (\cref{ch:hvel}), or \code{side} (flux scheme on quadrilateral cell sides; set automatically for \conf{mesh.nemo\_grid: cgrid} and \conf{mesh.type: mitgcm}; \cref{sec:mesh-sides}). \\
 edge\_leastsq\_bc & str & \code{freeslip} & Wall ghost of \code{edge\_leastsq}: \code{freeslip} or \code{noslip}. \\
-elem\_search & str & \code{local} & Containing element: \code{local} (search each step) or \code{walk} (track across edges; \cref{sec:loc-walk}). \\
+elem\_search & str & \code{null} (auto) & Containing element: \code{local} (search each step) or \code{walk} (track across edges; \cref{sec:loc-walk}). Unset/\code{null} selects \code{walk} on C-grid side-velocity meshes and \code{local} elsewhere. \\
 w\_interp & str & \code{leastsq} & 3-D vertical-velocity horizontal combine: \code{nearest}/\code{leastsq}/\code{barycentric}/\code{idw}. \\
 sample\_interp & str & \code{leastsq} & Horizontal method for sampled scalars (same options). \\
 Dmin & float (m) & \code{0.5} & Minimum water-column thickness (sigma meshes only; \cref{sec:vert-clamp}). \\
@@ -92,7 +92,7 @@ beaching & map & off & Beaching sub-configuration (below). \\
 \midrule \endhead
 enabled & bool & \code{false} & Master switch; when off, byte-identical to no diffusion. \\
 scheme & str & \code{uniform} & \code{uniform} / \code{em} (Euler--Maruyama) / \code{m1} (Milstein). Only \code{uniform} for the horizontal kick in 3-D. \\
-kh\_zonal, kh\_meridional & float & \code{0.0} & Constant diffusivities (\code{uniform} only), m$^2$/s. Every coast absorbs the random walk unless beaching closes it (\cref{sec:diff-sphere}). \\
+kh\_zonal, kh\_meridional & float & \code{0.0} & Constant diffusivities (\code{uniform} only), m$^2$/s. Every coast absorbs the random walk on node and element meshes (and in 2-D on side-velocity meshes) unless beaching closes it (\cref{sec:diff-sphere,sec:life-beach}); in 3-D on side-velocity meshes the two values must be equal, and kicks into dry cells, over closed raster borders, or below the bed are rejected. \\
 var\_kh\_zonal, var\_kh\_meridional & str & auto & Dataset diffusivity variable names (\code{em}/\code{m1}). \\
 dres\_m & float (m) & auto & Central-difference offset for the diffusivity gradient. \\
 seed & int & \code{0} & Counter-based RNG seed (\cref{sec:diff-rng}); restart-safe. \\
@@ -100,9 +100,8 @@ composition & str & \code{split} & How the kick composes with the step: \code{sp
 kh\_eval\_position & str & \code{end} & \code{split\_rk} only: sample diffusivity at \code{start} or \code{end} of step. \\
 az\_enabled & bool & \code{false} & Vertical random walk (\cref{sec:diff-vertical}); needs \conf{enabled} and the \code{uniform} scheme. \\
 az\_const & float & \code{0.0} & Constant vertical diffusivity, m$^2$/s, $\ge 0$. \\
-var\_az & str & \code{null} & Vertical diffusivity variable on the interfaces (FESOM2 z-level). \\
-az\_dt\_sub\_max & float (s) & \code{null} & Longest sub-step of the vertical $A_z$ kick, with and without physics modules ($N_{\mathrm{sub}} \ge \lceil|\dt|/\text{\conf{az\_dt\_sub\_max}}\rceil$; \cref{sec:diff-vertical,sec:mod-column}). Must be a finite number $>0$ (booleans refused; the range is checked in runs with the kick, before any output). With modules that move particles vertically and the kick off, a warning of no effect. In the run records when set and the kick runs. \\
-az\_guard\_f & float & \code{null} (\code{0.01}) & Factor $f$ of the bound $f\,\min 1/|A_z''|$ of the kick's step, checked on every record of \conf{var\_az}; a longer step draws one warning per run (\cref{sec:diff-vertical,sec:mod-column}). A finite number in $(0,1]$. In the run records only when the vertical column step is active. \\
+var\_az & str & \code{null} & Vertical diffusivity variable on the interfaces (FESOM2 z-level and NEMO \conf{cgrid} 3-D W points; MITgcm and other readers support \conf{az\_const} only). \\
+az\_dt\_sub\_max & float (s) & \code{null} (\code{300.0} with \conf{var\_az}) & Longest sub-step of the vertical $A_z$ kick, with and without physics modules ($N_{\mathrm{sub}} \ge \lceil|\dt|/\dt_{\mathrm{sub,max}}\rceil$; \cref{sec:diff-vertical,sec:mod-column}). Defaults to \SI{300}{\second} with a diffusivity field (\conf{var\_az}) and to \code{null} (one kick per step) with constant \conf{az\_const}. Must be a finite number $>0$, or \code{null} (booleans refused; checked in runs with the kick before any output). With modules that move particles vertically and the kick off, draws a warning of no effect. Recorded in the run record as the effective sub-step limit whenever the 3-D kick runs. \\
 \bottomrule
 \end{longtable}
 
@@ -112,14 +111,14 @@ az\_guard\_f & float & \code{null} (\code{0.01}) & Factor $f$ of the bound $f\,\
 \normalfont Key & Type & Default & Description \\
 \midrule \endhead
 enabled & bool & \code{false} & Master switch (\cref{sec:life-beach}). \\
-criteria & list & \code{[depth]} & Any of \code{depth}, \code{coastal\_element}, \code{on\_failure}, \code{stochastic}; combined inclusively. \\
-depth\_min & float (m) & \code{0.3} & Strand when the column height falls below this. \\
-use\_eta & bool & \code{false} & Include sea level in the column height (needs an ssh field). \\
-dry\_mask\_var & str & none & Node variable marking dry cells ($>0.5$); strands (with the \code{depth} criterion) and blocks resuspension. \\
-zone\_depth & float (m) & auto & Near-shore zone for stochastic stranding; defaults to twice \conf{depth\_min}. \\
+criteria & list & \code{[depth]} & Any of \code{depth}, \code{coastal\_element}, \code{on\_failure}, \code{stochastic}; combined inclusively. On side-velocity C-grid meshes, \code{on\_failure} is required and \code{depth} is refused (\cref{sec:life-beach}). \\
+depth\_min & float (m) & \code{0.3} & Strand when the column height falls below this (no effect on side-velocity C-grid meshes). \\
+use\_eta & bool & \code{false} & Include sea level in the column height (needs an ssh field; refused on side-velocity C-grid meshes). \\
+dry\_mask\_var & str & none & Node variable marking dry cells ($>0.5$); strands (with the \code{depth} criterion) and blocks resuspension (refused on side-velocity C-grid meshes). \\
+zone\_depth & float (m) & auto & Near-shore zone for stochastic stranding; defaults to twice \conf{depth\_min} (refused on side-velocity C-grid meshes). \\
 t\_beach & float (s) & \code{86400} & Stochastic stranding timescale: $P=1-\exp(-|\dt|/t_{\text{beach}})$ per step. \\
 resuspension & str & \code{never} & One of \code{never}, \code{auto}, \code{stochastic}, or \code{auto\_or\_stochastic}. \\
-rewet\_hysteresis & float (m) & \code{0.1} & Margin above \conf{depth\_min} to count as re-wetted. \\
+rewet\_hysteresis & float (m) & \code{0.1} & Margin above \conf{depth\_min} to count as re-wetted (no effect on side-velocity C-grid meshes). \\
 min\_wet\_steps & int & \code{1} & Consecutive wet steps before automatic release. \\
 t\_resuspend & float (s) & none & Stochastic-release timescale (required for stochastic resuspension). \\
 seed & int & none & Beaching RNG seed; defaults to the diffusion seed. \\
@@ -143,7 +142,7 @@ healpix\_zoom & int & \code{null} & HEALPix: zoom level when the store carries n
 healpix\_geometry & str & \code{dual} & HEALPix: \code{dual} (nodes at pixel centres) or \code{pixel} (elements are pixels; 2-D). \\
 crop\_bbox & [W, E, S, N] & \code{null} & HEALPix: crop to a box; $W>E$ crosses the dateline. \\
 nemo\_grid & str & \code{tpoint} & NEMO reader option (\code{MeshConfig.options}): \code{tpoint} (quadrilaterals of T-points, 2-D, grids aligned with east and north) or \code{cgrid} (exact C-grid, 2-D and 3-D; sets \conf{uv\_interp: side}). \\
-nemo\_partial\_cells & str & \code{shrunk} & NEMO reader option (\code{MeshConfig.options}), 3-D C-grid: depth in metres inside a partial bottom cell, \code{shrunk} (NEMO $\le$ 4.2) or \code{porous} (NEMO 5); recorded in output as \code{partial\_cells}. \\
+nemo\_partial\_cells & str & \code{shrunk} & NEMO reader option (\code{MeshConfig.options}), 3-D C-grid: depth in metres inside a partial bottom cell, \code{shrunk} (NEMO $\le$ 4.2) or \code{porous} (NEMO 5; refused with 3-D diffusion); recorded in output as \code{partial\_cells}. \\
 levels & path or list & \code{null} & HEALPix: the $K$ interface depths (not the layer mid-depths), a level-table path or an inline list; needed in 3-D unless the store carries its own table, and every vertical axis is then checked against them (\cref{sec:vert-coord}); in 2-D it sets the node depths when the store has no bathymetry variable. \\
 \bottomrule
 \end{longtable}
@@ -158,7 +157,7 @@ ncinput\_u & str & \code{""} & Separate $u$-velocity file, accepted by readers w
 ncinput\_v & str or list & \code{""} & Separate $v$-velocity file, if not in \conf{ncinput} (NEMO: overrides grid-V; MITgcm: file, glob or list when $v$ lies elsewhere; HEALPix: $v$'s own store, checked against the main store's time axis and cells). \\
 ncinput\_w & str & \code{""} & Separate vertical-velocity file (3-D), if applicable (HEALPix: a $w$-only store, e.g.\ written by \code{utils/reconstruct\_w\_healpix.py}; refused by NEMO C-grid and MITgcm). \\
 ncinput\_eta & str & \code{""} & HEALPix: separate sea-surface-height store. \\
-ncinput\_scalars & str or list & \code{""} & HEALPix only: stores for the sampled scalars and the beaching dry mask. \\
+ncinput\_scalars & str or list & \code{""} & HEALPix, NEMO \conf{cgrid} and MITgcm: separate store(s), file(s) or glob(s) for sampled scalars, module primary scalars, HEALPix beaching dry masks, and NEMO \conf{cgrid} \code{grid\_W} files for \conf{diffusion.var\_az}. \\
 inicloud & str & required & Release positions: rows of \code{lon lat [depth] [release\_sec] [weight] [cluster] [extra...]}, geographic (\cref{sec:life-release}); column~5 is read with \conf{statistics.weights} (\cref{sec:stats-weights}), column~6 with \conf{statistics.pairs} (\cref{sec:stats-pairs}), and columns $\ge 7$ by physics-module \code{init\_particles} kernels such as \code{modules.buoyancy} \code{seed\_column}. \\
 particle\_offset & int & \code{null} & Global index of the file's first particle in a sharded release (\cref{sec:perf-shard}); \code{null} = the file's \code{\# kelp particle\_offset N} header, else 0. Keys every random draw. \\
 output\_path & str & memory & Output; \code{.zarr} selects Zarr, otherwise NetCDF4 (\cref{ch:output}). \\
@@ -183,7 +182,7 @@ opened.
 \toprule
 \normalfont Key & Type & Default & Description \\
 \midrule \endhead
-reader & str & required & Stream reader: \code{cf\_latlon} (CF rectilinear latitude--longitude files, stream-only), \code{fesom2} (node fields on the run's FESOM2 mesh), or \code{healpix} (dual-mesh fields at the run's \code{nside} and pixel ordering). \\
+reader & str & required & Stream reader: \code{cf\_latlon} (CF rectilinear latitude--longitude files, stream-only), \code{fesom2} (node fields on the run's FESOM2 mesh), \code{healpix} (dual-mesh fields at the run's \code{nside} and pixel ordering), or \code{nemo} / \code{mitgcm} (sea-ice streams on the run's own C-grid mesh alone). \\
 path & str or list & required & File, directory, glob pattern, Zarr store, kerchunk reference (\code{.json}, \code{.parq}, \code{.parquet}), or list of these. Relative paths resolve against the configuration directory; leading home-directory shorthand expands. GRIB files (by suffix or leading bytes \code{GRIB}) are refused. \\
 variables & map & required & Non-empty mapping from role name (\code{[a-z][a-z0-9\_]*}) to a variable name string, a non-empty list of variable name strings (summed elementwise at load, NaN where any member is NaN), or \code{\{name: <str or list>, units: <str>\}}. \\
 time\_averaging & str & --- & Stream clock: \code{mean} (end-stamped means shifted to consecutive-stamp midpoints) or \code{instant}. Exactly one clock form is required; refused next to \conf{time\_stamp}, \conf{time\_window}, or \conf{time\_offset}, and as \code{none}. \\
@@ -405,7 +404,7 @@ before any output exists. Compiled drivers are written into \code{\$KELP\_GENERA
 
 \subsection*{\texttt{modules.buoyancy} --- settling and rising particles}
 Built-in module id~32 (\cref{sec:mod-buoyancy,sec:col-buoyancy}); 3-D z-level meshes and (in prescribed-speed mode only) FESOM-C sigma meshes (an $A_z$ field
-\conf{var\_az} is read on FESOM2 only). Either assigns each particle a fixed settling velocity \code{w\_sink} (m/s,
+\conf{var\_az} is read on FESOM2 z-level and NEMO \conf{cgrid} 3-D runs; use \conf{az\_const} on MITgcm and other readers). Either assigns each particle a fixed settling velocity \code{w\_sink} (m/s,
 positive down; negative rises) once at release, or computes \code{w\_sink} once per step from a published settling law (\conf{law}) and local seawater density and viscosity (3-D z-level meshes only; capability name \code{buoyancy/v3}; reads \conf{data.ts\_convention}); \code{w\_sink} is carried in restarts as \code{restart\_extra\_w\_sink} and
 written as a trajectory record variable.
 
@@ -429,7 +428,7 @@ bed\_outcome & str & required & \code{clamp\_alive}, \code{to\_settled} or \code
 reentrain & map & \code{null} & Optional surface-slick re-entrainment \code{\{tau, depth\}} (\code{null} = off); requires \code{surface\_outcome: to\_surfaced}, prescribed \conf{w\_sink} (refused with \conf{law}), and a forward run. \\
 reentrain.tau & float (s) & for \code{reentrain} & Finite real number $>0$; mean re-entrainment timescale $\tau$ (per-step probability $1-\exp(-|\dt|/\tau)$; keep $|\dt|\ll\tau$). \\
 reentrain.depth & [d1, d2] & for \code{reentrain} & Two finite real numbers in metres (positive down) with $0 \le d_1 < d_2$; uniform re-entry depth clipped to the end-of-step column. \\
-guard.layer\_fraction & float & \code{0.5} & Finite real number $c_w\in(0,1]$ in the layer-crossing guards $c_w\,\Delta z_{\min}/\max|w_{\text{sink}}|$ (prescribed mode) or the \code{buoyancy\_layer\_cross\_steps} test $|w_{\text{sink}}||\dt|>c_w\,\Delta z$ (settling-law mode); \code{guard.f} and \code{dt\_vert} are refused. \\
+guard.layer\_fraction & float & \code{0.5} & Finite real number $c_w\in(0,1]$ in the layer-crossing guards $c_w\,\Delta z_{\min}/\max|w_{\text{sink}}|$ (prescribed mode) or the \code{buoyancy\_layer\_cross\_steps} test $|w_{\text{sink}}||\dt|>c_w\,\Delta z$ (settling-law mode); \code{dt\_vert} is refused. \\
 seed & int & \code{null} & Optional RNG seed in $[0,2^{64})$ (booleans refused); defaults to \conf{numerics.diffusion.seed} (0). \\
 \bottomrule
 \end{longtable}
@@ -461,8 +460,9 @@ write\_phase & bool & \code{false} (\code{solar\_switch}) & Writes the \code{uin
 \end{longtable}
 
 \subsection*{\texttt{modules.sea\_ice} --- sea-ice drift and two-state ocean/ice switching}
-Built-in module id~34, version~\code{"3"} (\cref{ch:seaice}); FESOM2 node meshes and HEALPix dual meshes
-(\conf{mesh.healpix\_geometry: dual}) only, with Euler, RK2, or RK4 time stepping (\code{rk45} and
+Built-in module id~34, version~\code{"3"} (\cref{ch:seaice}); FESOM2 node meshes, HEALPix dual meshes
+(\conf{mesh.healpix\_geometry: dual}), NEMO C-grid (\conf{mesh.nemo\_grid: cgrid}), and MITgcm
+(\conf{mesh.type: mitgcm}), with Euler, RK2, or RK4 time stepping (\code{rk45} and
 \conf{temporal\_reconstruction: pchip} are refused). All concentration thresholds are fractions of~1
 regardless of whether the input files store fractions or percentages; concentration units are decided from
 the values at preflight. Strict parser: unknown keys, keys belonging to the other mode, booleans passed as
@@ -470,7 +470,8 @@ numbers, and non-finite numbers are refused with \code{"modules.sea\_ice: ..."} 
 \code{kelp info}.
 
 \noindent\textit{Keys of \code{mode: pure}} (2-D only, horizontal diffusion off, \conf{mode.var\_u} and
-\conf{mode.var\_v} explicitly set, \conf{uv\_interp: barycentric}, \conf{elem\_search: local},
+\conf{mode.var\_v} explicitly set, \conf{uv\_interp: barycentric} on \code{fesom2}/\code{healpix} or
+automatic \code{side} on C-grids, \conf{elem\_search} \code{local} or \code{walk} (\cref{sec:loc-walk}),
 declared time clock, \conf{on\_exhausted: stop}, and \conf{wet\_mask\_vars} on HEALPix):
 
 \begin{longtable}{@{}>{\ttfamily\footnotesize\raggedright\arraybackslash}p{0.21\linewidth} >{\footnotesize\raggedright\arraybackslash}p{0.10\linewidth} >{\footnotesize\raggedright\arraybackslash}p{0.18\linewidth} >{\footnotesize\raggedright\arraybackslash}p{0.41\linewidth}@{}}
@@ -489,7 +490,7 @@ A\_fast & float & \code{0.85} & Packed-ice concentration threshold ($\text{\conf
 n\_fast & int & \code{null} & Consecutive slow, packed steps inside the gate ($\ge 1$); \code{null} resolves at preflight to $\lceil 7\,\mathrm{d} / |\dt| \rceil$. Refused with \code{landfast: false}. \\
 release\_steps & int & \code{1} & Consecutive steps ($\ge 1$) with anchor ice speed $\ge u_{\mathrm{fast}}$ to release \code{LANDFAST} to \code{ALIVE}; refused with \code{landfast: false}. \\
 landfast\_gate & str & \code{coastal\_element} & Spatial gate for \code{LANDFAST} entry: \code{coastal\_element}, \code{depth}, or \code{none}; refused with \code{landfast: false}. \\
-depth\_max & float (m) & \code{25.0} & Maximum nearest-node bed depth ($> 0$) for \code{landfast\_gate: depth}; refused without \code{landfast: true} and \code{landfast\_gate: depth}, or without mesh bathymetry. \\
+depth\_max & float (m) & \code{25.0} & Maximum bed depth ($> 0$, containing-cell floor on C-grids with levels, else nearest-node depth) for \code{landfast\_gate: depth}; refused without \code{landfast: true} and \code{landfast\_gate: depth}, or without mesh bathymetry. \\
 year\_class & bool & \code{false} & Counts survived summer minima (15~September north, 15~March south) in forward runs; stays~0 in backward runs. \\
 diagnostics & bool & \code{false} & Enables 1-D trajectory diagnostics (\code{ice\_time\_in}, \code{ice\_conc\_min}, \code{ice\_conc\_release}, plus thickness summaries when a thickness or volume variable is set). \\
 thickness\_var & str & \code{null} & Primary-dataset sea-ice thickness variable in metres; refused without \code{diagnostics: true} or alongside \conf{volume\_var}. \\
@@ -507,14 +508,14 @@ with \code{split\_rk}, \conf{time.on\_exhausted: stop}; in 2-D \conf{mode.sigma\
 \normalfont Key & Type & Default & Description \\
 \midrule \endhead
 mode & str & required (\code{two\_state}) & Must be \code{two\_state}; pure-mode keys (\conf{conc\_var}, \conf{conc\_min}, \conf{min\_ice\_free\_steps}, \conf{year\_class}, \conf{thickness\_var}, \conf{volume\_var}) are refused. \\
-stream & str & required & Name of a \conf{data.aux\_streams} entry (\code{reader: fesom2} or \code{healpix}) carrying roles \code{u}, \code{v}, and \code{conc}. \\
+stream & str & required & Name of a \conf{data.aux\_streams} entry (\code{reader: fesom2}, \code{healpix}, \code{nemo}, or \code{mitgcm}) carrying roles \code{u}, \code{v}, and \code{conc}. \\
 conc\_floor & float & \code{0.01} & Inclusive stencil mask threshold (fraction), $0 < \text{\conf{conc\_floor}} \le A_{\mathrm{out}}$. \\
 A\_in & float & \code{0.40} & Freeze-in threshold (fraction), $A_{\mathrm{out}} \le A_{\mathrm{in}} < 1$; setting $A_{\mathrm{in}} = A_{\mathrm{out}}$ emits a parse-time warning. \\
 A\_out & float & \code{0.15} & Release threshold (fraction), $\text{\conf{conc\_floor}} \le A_{\mathrm{out}} \le A_{\mathrm{in}}$. \\
 n\_in, N\_out & int & \code{1} & Consecutive step ends ($\ge 1$) meeting the entry ($A_p \ge A_{\mathrm{in}}$) or release ($A_p < A_{\mathrm{out}}$ or invalid) test before proposing a switch. \\
 N\_res\_water, N\_res\_ice & int & \code{1} & Minimum residence in steps ($\ge 1$, duration $N_{\mathrm{res}}|\dt|$) in water before entry or in ice before concentration release. \\
 z\_entrain & float (m) & \code{null} (\code{z\_levels[1]} in 3-D) & Deepest depth ($\ge 0$, positive down) eligible to freeze in ($z \le z_{\mathrm{entrain}}$); \code{null} resolves to \code{mesh.z\_levels[1]} in 3-D. Refused in 2-D when set. \\
-H\_entrain & float (m) & \code{null} & Optional nearest-node bed-depth gate ($> 0$, entry requires $H_p \le H_{\mathrm{entrain}}$); refused at preflight if the mesh has no bathymetry. \\
+H\_entrain & float (m) & \code{null} & Optional bed-depth gate ($> 0$, containing-cell floor on C-grids with levels, else nearest-node depth; entry requires $H_p \le H_{\mathrm{entrain}}$); refused at preflight if the mesh has no bathymetry. \\
 z\_release & float (m) & \code{0.0} & Target depth upon release from ice in 3-D ($0 \le z_{\mathrm{release}} \le z_{\mathrm{entrain}}$, clamped to $\min(z_{\mathrm{release}}, z_{\mathrm{bot}})$); refused in 2-D when explicitly set. \\
 initial\_state & str & \code{water} & State at particle activation: \code{water} (\code{ALIVE}) or \code{ice} (\code{SURFACED} / \code{FROZEN\_IN} at $z = 0$; \code{release\_z} retains the seed depth). \\
 backward & str & \code{refuse} & Backward-tracking policy (\conf{mode.time\_dir} $< 0$): \code{refuse} or \code{symmetric} (same thresholds in reverse time; \code{freeze\_state} is refused). \\
@@ -529,7 +530,7 @@ counts & bool & \code{false} & Writes nine \code{int32} per-particle switch coun
 Built-in module id~35 (\cref{sec:surf-windage}); adds horizontal wind drag at every Runge--Kutta stage through
 \code{velocity\_add}. Supported on FESOM2 and HEALPix (\code{dual}) meshes in 2-D (surface only:
 \conf{mode.sigma\_layer} null or 0, \conf{mode.sigma\_mean: false}) or 3-D z-level with \conf{mode.uv\_vertical:
-layer}, and on side-velocity meshes (such as NEMO with \conf{mesh.nemo\_grid: cgrid}) in 2-D only (with the
+layer}, and on side-velocity meshes (such as NEMO with \conf{mesh.nemo\_grid: cgrid} and MITgcm) in 2-D and 3-D (with the
 coast rule of \cref{sec:mod-sides} and \code{uniform} diffusion only), with fixed-step \code{euler},
 \code{rk2}, or \code{rk4}, \conf{numerics.temporal\_reconstruction: linear}, diffusion off or
 \code{split}/\code{split\_rk}, and \conf{time.on\_exhausted: stop}. Backward runs are allowed
@@ -544,7 +545,7 @@ wind\_factor & float or map & required & Dimensionless fraction $\alpha \in [0, 
 depth & float (m) or str & \code{0.1} & Finite taper depth $D \in (0, 10]$~m giving $w(d)=\operatorname{clip}(1-d/D,0,1)$ in 3-D, or \code{surface\_only} ($w(d)=1$ for $d \le 0$, else $0$). In 2-D runs, $w = 1$ unconditionally and particle depth is not read. \\
 relative\_wind & bool & \code{false} & When \code{false}, uses absolute 10-m wind; when \code{true}, subtracts the stage's physical ocean velocity $(\code{u\_base}, \code{v\_base})$ before multiplying by $\alpha\,w(d)\,\tdir$. \\
 stokes\_attribution & str & unset & One of \code{fitted\_with\_stokes}, \code{fitted\_without\_stokes}, or \code{unknown}. Required when \conf{modules.stokes} (\code{source: waves}) is active in the same run; refused without \conf{modules.stokes}. \\
-max\_forcing\_\allowbreak interval\_h & float (h) & \code{6.0} & Finite positive maximum interval (hours) between consecutive unshifted wind records; mapped to \code{max\_interval\_s} $= 3600\times$ this value on the stream requirement. \\
+max\_forcing\_\allowbreak interval\_h & float (h) & \code{6.0} & Finite positive. The run warns where consecutive unshifted wind records are further apart (\cref{sec:surf-stream-checks}). \\
 \bottomrule
 \end{longtable}
 
@@ -565,12 +566,13 @@ transport\_factor & float & \code{0.86} (\code{waves}) & Directional-spreading r
 period\_kind & str & \code{tm01} (\code{waves}) & Names the 3-D period role: \code{tm01} (first-moment mean period), \code{tm02}, or \code{tp}. Recorded in output attributes without conversion. \\
 on\_missing & str & \code{zero} (\code{waves}) & Action when \code{ust0}/\code{vst0} is missing: \code{zero} (adds $+0.0$ and counts step-start missingness in trajectory-scope \code{int32} \code{stokes\_missing\_steps}) or \code{fail} (triggers failed-stage reversion). \\
 wind\_fraction & float & required (\code{wind\_}\allowbreak\code{fraction}) & Dimensionless fraction $c_s \in (0, 0.03]$ (not percent) of 10-m wind; refused with \code{source: waves}. \\
-max\_forcing\_\allowbreak interval\_h & float (h) & \code{6.0} (all) & Finite positive maximum interval (hours) between consecutive unshifted wave or wind records; mapped to \code{max\_interval\_s} $= 3600\times$ this value. \\
+max\_forcing\_\allowbreak interval\_h & float (h) & \code{6.0} (all) & Finite positive. The run warns where consecutive unshifted wave or wind records are further apart (\cref{sec:surf-stream-checks}). \\
 \bottomrule
 \end{longtable}
 
 \subsection*{\texttt{modules.oil} --- oil spill drift, weathering, and wave entrainment}
-Built-in module id~37 (\cref{ch:oil}); FESOM2 and HEALPix dual-mesh runs in 2-D and 3-D z-levels
+Built-in module id~37 (\cref{ch:oil}); FESOM2, HEALPix dual-mesh, and C-grid side-velocity (NEMO
+\conf{nemo\_grid: cgrid}, MITgcm) runs in 2-D and 3-D z-levels
 (\conf{mode.uv\_vertical: layer}, \conf{euler}, \conf{rk2}, or \conf{rk4}, linear time reconstruction,
 diffusion off or \code{split}, \code{split\_rk}). Unknown keys, booleans for numbers, and non-finite values
 are refused; \code{null} counts as unset; legacy keys \conf{medslik\_n\_sub} and \conf{dt\_vert} are refused.
@@ -587,11 +589,13 @@ mu\_pas & float (\si{Pa\,s}) & req.\ without \conf{record} & Fixed dynamic visco
 sigma\_ow & float (\si{N\,m^{-1}}) & req.\ without \conf{record} & Fixed oil--water interfacial tension in $(0.001, 0.1)$. Refused with \conf{record}. \\
 temp\_var & str & required & Temperature variable in the run's own ocean dataset (kelvin or Celsius \code{units} attribute required). \\
 salt\_var & str & required & Salinity variable in the run's own ocean dataset (respects \conf{data.ts\_convention}). \\
-evaporation & str & \code{fingas\_log} & Evaporation law: \code{fingas\_log}, \code{medslik}, or \code{none}. \\
-pct\_d & float (\%) & from \conf{record} (req.\ for \code{fingas\_log} without \conf{record}) & Mass percentage distilled at \SI{180}{\celsius}, in $[0, 100]$. Overrides a record's distillation cuts when set. \\
-f\_max & float (1) & req.\ unless \code{none} & Maximum evaporable mass fraction, in $(0, 1]$. \\
-p0\_bar & float (bar) & req.\ with \code{medslik} & Initial vapour pressure $> 0$ for MEDSLIK evaporation. \\
-film\_m & float (m) & req.\ with \code{medslik} & Slick thickness $> 0$ for MEDSLIK evaporation. \\
+evaporation & str & \code{fingas\_log} & Evaporation law: \code{fingas\_log}, \code{medslik}, \code{fractions} (requires \conf{record} with distillation cuts, \conf{film\_m}, and \conf{atmos\_stream}), or \code{none}. \\
+pct\_d & float (\%) & from \conf{record} (req.\ for \code{fingas\_log} without \conf{record}) & Mass percentage distilled at \SI{180}{\celsius}, in $[0, 100]$. Overrides a record's distillation cuts when set. Refused with \conf{evaporation: fractions}. \\
+f\_max & float (1) & req.\ with \code{fingas\_log}, \code{medslik} & Maximum evaporable mass fraction, in $(0, 1]$. Refused with \conf{evaporation: fractions}. \\
+p0\_bar & float (bar) & req.\ with \code{medslik} & Initial vapour pressure $> 0$ for MEDSLIK evaporation. Refused with \conf{evaporation: fractions}. \\
+film\_m & float (m) & req.\ with \code{medslik}, \code{fractions} & Constant slick thickness $> 0$ for \code{medslik} and \code{fractions} evaporation. \\
+slick\_diam\_m & float (m) & \code{100.0} (with \code{fractions}) & Along-wind slick length $> 0$ for \code{fractions} evaporation (weak power $-1/9$). Refused with any other evaporation law. \\
+write\_fractions & bool & \code{false} (with \code{fractions}) & Writes \code{oil\_c1} through \code{oil\_c7} to trajectory output when \code{true}. Refused with any other evaporation law. \\
 vertical & bool & \code{true} (3-D), \code{false} (2-D) & Enables 3-D droplet column (\code{z\_levels[0] == 0} required); \code{true} refused in 2-D and in backward runs. \\
 entrainment & bool & same as \conf{vertical} & Breaking-wave entrainment into droplets; \code{true} requires \conf{vertical: true}, \conf{atmos\_stream}, and either \conf{waves\_stream} or \conf{sea\_state: jonswap\_from\_wind}. \\
 sea\_state & str & \code{waves} & Sea-state source for entrainment: \code{waves} or \code{jonswap\_from\_wind}. \\
@@ -610,10 +614,10 @@ mass\_max\_kg & float (kg) & \code{particle\_\allowbreak mass\_kg} (req.\ with s
 mass\_quantum\_kg & float (kg) & $\text{\conf{mass\_max\_kg}}\cdot 2^{-24}$ & Mass quantum $\ge \text{\code{sys.float\_info.min}}$; $\operatorname{rint}(\text{\conf{mass\_max\_kg}}/q)$ must be $< 2^{53}$ (power of two) or $< 2^{51}$ (otherwise). \\
 atmos\_stream & str & \code{null} & Entry of \conf{data.aux\_streams} supplying vector roles \code{u10}, \code{v10} (\si{m\,s^{-1}}). \\
 waves\_stream & str & \code{null} & Entry of \conf{data.aux\_streams} supplying roles \code{hs} (m) and \code{<period\_kind>} (s). \\
-ice\_stream & str & \code{null} & Entry of \conf{data.aux\_streams} (\code{fesom2} or \code{healpix}) supplying roles \code{conc}, \code{u}, \code{v}. \\
+ice\_stream & str & \code{null} & Entry of \conf{data.aux\_streams} with the reader of the run's own mesh (\code{fesom2}, \code{healpix}, \code{nemo}, or \code{mitgcm}) supplying roles \code{conc}, \code{u}, \code{v}. \\
 dt\_vert\_s & float (s) & \code{60.0} & Target vertical sub-step $> 0$ for droplet rise ($N_{\mathrm{sub}} = \max(1, \lceil|\dt|/\text{\conf{dt\_vert\_s}}\rceil)$). \\
-max\_forcing\_\allowbreak interval\_h & float (h) & \code{6.0} & Maximum accepted interval $> 0$ between consecutive \conf{atmos\_stream} or \conf{waves\_stream} records. \\
-ice\_max\_interval\_d & float (d) & \code{1.0} & Maximum accepted interval $> 0$ between consecutive \conf{ice\_stream} records. \\
+max\_forcing\_\allowbreak interval\_h & float (h) & \code{6.0} & $> 0$; the run warns where consecutive \conf{atmos\_stream} or \conf{waves\_stream} records are further apart. \\
+ice\_max\_interval\_d & float (d) & \code{1.0} & $> 0$; the same for the \conf{ice\_stream} records. \\
 seed & int & \code{numerics.\allowbreak diffusion.seed} & Unsigned integer seed in $[0, 2^{64})$ for entrainment and droplet-size draws. \\
 \bottomrule
 \end{longtable}
@@ -675,7 +679,7 @@ guard.w\_max & float (\si{m\,s^{-1}}) & \code{null} & Optional bound $>0$ for ou
 guard.layer\_fraction & float & \code{0.5} & Fraction $c_w\in(0,1]$ for \code{bf\_layer\_cross\_steps} and layer guards. \\
 surface\_outcome & str & required & \code{clamp\_alive} only (\code{to\_surfaced} is refused). \\
 bed\_outcome & str & required & \code{clamp\_alive}, \code{to\_settled}, or \code{to\_retired}. \\
-max\_bgc\_interval\_s & float (s) & \code{432000.0} & Largest allowed BGC record interval $>0$ (5~days default, plus \SI{60}{s} tolerance), checked on unshifted source stamps. \\
+max\_bgc\_interval\_s & float (s) & \code{432000.0} & $>0$ (5~days); the run warns where BGC records are further apart (plus \SI{60}{s} tolerance, on unshifted source stamps). \\
 \bottomrule
 \end{longtable}
 
@@ -703,9 +707,16 @@ din\_units & str & \code{null} & Optional override \code{mmol\_m3} or \code{mol\
 guard.\allowbreak layer\_fraction & float & \code{0.5} & Fraction $c_w\in(0,1]$ for \code{rs\_layer\_cross\_steps} and automatic layer guards from $\max(|w_{\min}|,|w_{\max}|)$ (\code{guard.w\_max} is refused). \\
 surface\_outcome & str & required & \code{clamp\_alive} only (\code{to\_surfaced} is refused). \\
 bed\_outcome & str & required & \code{clamp\_alive}, \code{to\_settled}, or \code{to\_retired}. \\
-max\_bgc\_interval\_s & float (s) & \code{432000.0} & Largest allowed DIN record interval $>0$ (5~days default, plus \SI{60}{s} tolerance), checked on unshifted source stamps. \\
+max\_bgc\_interval\_s & float (s) & \code{432000.0} & $>0$ (5~days); the run warns where DIN records are further apart (plus \SI{60}{s} tolerance, on unshifted source stamps). \\
 \bottomrule
 \end{longtable}
+
+\subsection*{\texttt{modules.iceberg} --- icebergs}
+Built-in module id~41 (\cref{ch:iceberg}); FESOM2, HEALPix dual-mesh, and C-grid side-velocity (NEMO \conf{nemo\_grid: cgrid}, MITgcm) runs in 2-D and 3-D z-levels, forward
+only, without diffusion and without any other physics module. All 46 keys with their defaults and ranges are in
+\cref{tab:berg-keys}. The companion command-line tool \srcfile{utils/iceberg\_seeds.py} (\code{fragments} and
+\code{meltwater} subcommands; \cref{sec:berg-meltwater}) turns iceberg trajectory stores into seed files for fragment
+and meltwater runs.
 
 \section*{\texttt{utils/seed\_by\_transport.py} --- the job file}
 The tool writes a seed file weighted by the volume transport through a section (\cref{sec:stats-seeding}); its job

@@ -6,7 +6,7 @@ claim linked to the source (`file:function`), with a purpose-built schematic for
 each non-trivial method. Scope is the engine's numerics and code linkage (no
 experiment results; engineering measurements of speed and memory are in chapter 17), plus a
 final part on the in-run statistics (chapter 18), the agent skills (chapter 19) and physics
-modules (chapter 20). The built `main.pdf` is ~244 pages (before chapter 20 is included).
+modules (chapters 20-25). The built `main.pdf` has about 440 pages.
 
 ## Build
 
@@ -23,7 +23,7 @@ overfull boxes, all references and citations resolved**.
 
 - `main.tex` — document root (parts → `\include`d chapters); `preamble.tex`,
   `notation.tex`, `style/` — packages, symbols, and the shared TikZ conventions.
-- `frontmatter/`, `chapters/` (01–20), `appendices/` (A–D) — one file each.
+- `frontmatter/`, `chapters/` (01–25), `appendices/` (A–D) — one file each.
 - `figs/` — the one reused result PNG (`revtest_roundtrip.png`); every other figure is inline TikZ
   or pgfplots.
   `\graphicspath` is `{figs/}`, so the manual builds standalone.

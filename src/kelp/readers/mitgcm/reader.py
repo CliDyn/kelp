@@ -9,6 +9,7 @@ their fluxes through the open sides, with the layer thicknesses at rest.
 from __future__ import annotations
 
 import glob
+import json
 import warnings
 from dataclasses import replace
 from functools import partial
@@ -20,9 +21,10 @@ import xarray as xr
 
 from ...core.io import VelocityField
 from ...core.mesh import Mesh
-from .. import _detect_engine, register, set_meshpath
-from .._sides import gather, w_from_side_fluxes
-from ._grid import TIME_DIMS, build_mesh, find, load_grid
+from .. import _detect_engine, files_text, register, set_meshpath
+from .._sides import (SideStreams, gather, refuse_other_times, refuse_speeds_on_land, velocity_names,
+                      w_from_side_fluxes)
+from ._grid import GRID_NAMES, TIME_DIMS, ReaderData, build_mesh, find, load_grid
 
 _U = ("UVEL", "U", "uVeltave")
 _V = ("VVEL", "V", "vVeltave")
@@ -94,7 +96,7 @@ def _velocity_name(raws: list, names: tuple, key: str, given: Optional[str], hin
         raise ValueError(f"MITgcm reader: {mass[0]} is the velocity times hFac, no velocity; give "
                          f"{names[0]}. Without it: divide UVELMASS by hFacW and VVELMASS by hFacS of the "
                          "grid file where these are above zero, and write the results as UVEL and VVEL "
-                         "(docs/mitgcm.md section 2)")
+                         "(docs/mitgcm/inputs.md section 2)")
     if not found:
         raise ValueError(f"MITgcm reader: none of {', '.join(names)} is in the files, which hold "
                          f"{_held(raws)}; set mode.{key}{hint}")
@@ -128,15 +130,17 @@ def _scalar(da: xr.DataArray, u: xr.DataArray, v: xr.DataArray, levels: dict) ->
     return _with_dims(da, ("time", "z", "y", "x")[:da.ndim - 2] + ("y", "x"))
 
 
-def _refuse_other_times(da: xr.DataArray, u: xr.DataArray) -> None:
-    t, want = da["time"].values, u["time"].values
-    if np.array_equal(t, want):
-        return
-    k = next((k for k, (a, b) in enumerate(zip(t, want)) if a != b), min(t.size, want.size))
-    a, b = (x[k] if k < x.size else "missing" for x in (t, want))
-    raise ValueError(f"MITgcm reader: {da.name} has {t.size} records and {u.name} {want.size}; the "
-                     f"first difference is record {k}: {a} against {b}. All variables of a run must "
-                     "have the same times")
+def _refuse_other_times(da: xr.DataArray, u: xr.DataArray, files=(), u_files=()) -> None:
+    """``files``, ``u_files``: named in the message for a variable from files of its own."""
+    what, u_what = (f"{a.name} ({files_text(f)})" if f else a.name
+                    for a, f in ((da, files), (u, u_files)))
+    refuse_other_times("MITgcm reader", what, da["time"].values, u_what, u["time"].values)
+
+
+def _holders(files: list, raws: list, name: str) -> list:
+    """``(file, dataset)`` of those that hold ``name``, in the order of their times."""
+    found = [(f, r) for f, r in zip(files, raws) if name in r.variables]
+    return sorted(found, key=lambda h: _decode(h[1], name)["time"].values[0])
 
 
 def _levels(raws: list, da: xr.DataArray) -> dict:
@@ -158,7 +162,7 @@ def _refuse_other_levels(da: xr.DataArray, levels: dict, u: xr.DataArray, want: 
 
 
 @register("mitgcm")
-class MitgcmReader:
+class MitgcmReader(SideStreams):
     """Reader for the output of one MITgcm run."""
 
     @staticmethod
@@ -166,7 +170,8 @@ class MitgcmReader:
         if mesh_cfg.crop_bbox is not None:
             raise ValueError("mesh.crop_bbox is not supported by mesh.type mitgcm; cut the files")
         from ..fesom2 import _resolve_rotation_angles
-        grid, angles = load_grid(set_meshpath(mesh_cfg)), _resolve_rotation_angles(mesh_cfg)
+        grid = load_grid(set_meshpath(mesh_cfg, holds=", ".join(GRID_NAMES)))
+        angles = _resolve_rotation_angles(mesh_cfg)
         if angles is not None:
             # points only: the speeds are normal to the sides in any frame
             from ...core.rotation import euler_matrix, rotate_lonlat
@@ -196,7 +201,8 @@ class MitgcmReader:
                              "mode.Fdrift3D: false or give the grid with all levels")
 
     @staticmethod
-    def open_dataset(path, v_path=None, w_path=None, mode_cfg=None) -> xr.Dataset:
+    def open_dataset(path, v_path=None, w_path=None, mode_cfg=None, scalar_paths=None,
+                     scalar_names=None) -> xr.Dataset:
         """U, V and the sampled scalars of one run, lazily, on U's times.
 
         Parameters
@@ -208,17 +214,26 @@ class MitgcmReader:
             Refused: W comes from continuity.
         mode_cfg : ModeConfig, optional
             ``var_u``, ``var_v`` and ``sample_vars`` are read.
+        scalar_paths : str or list of str, optional
+            Files, stores or globs with scalars that ``path`` does not hold
+            (``data.ncinput_scalars``), on U's times and the same cells; the files of
+            each variable are joined on their own.
+        scalar_names : list of str, optional
+            With ``scalar_paths``: the scalars to open, in place of ``sample_vars``.
 
         Returns
         -------
         xr.Dataset
             ``u (time[, z], y, xg)``, ``v (time[, z], yg, x)`` and the scalars
-            ``(time[, z], y, x)`` under their own names.
+            ``(time[, z], y, x)`` under their own names; the attribute
+            ``scalar_sources`` names the files of those from ``scalar_paths``
+            (:func:`kelp.readers.scalar_sources`).
         """
         if w_path:
             raise ValueError("data.ncinput_w is not used by mesh.type mitgcm: W comes from the fluxes "
                              "of U and V; remove it")
-        raws = [_open(f) for f in _files(path)]
+        files = _files(path)
+        raws = [_open(f) for f in files]
         v_raws = [_open(f) for f in _files(v_path, "ncinput_v")] if v_path else raws
         three_d = bool(getattr(mode_cfg, "Fdrift3D", False))
         u_name = _velocity_name(raws, _U, "var_u", getattr(mode_cfg, "var_u", None))
@@ -234,14 +249,31 @@ class MitgcmReader:
         z = ("z",)[:u.ndim - 3]
         data = {"u": _with_dims(u, ("time", *z, "y", "xg")),
                 "v": _with_dims(v, ("time", *z, "yg", "x"))}
-        for name in dict.fromkeys(getattr(mode_cfg, "sample_vars", None) or ()):
-            if not any(name in r.variables for r in raws):
+        s_files = _files(scalar_paths, "ncinput_scalars") if scalar_paths else []
+        s_raws, sources = [_open(f) for f in s_files], {}
+        names = scalar_names if scalar_names is not None else getattr(mode_cfg, "sample_vars", None)
+        for name in dict.fromkeys(names or ()):
+            if any(name in r.variables for r in raws):
+                held = raws
+                da = _join(held, name, three_d)
+                _refuse_other_times(da, u)
+            elif held := _holders(s_files, s_raws, name):
+                sources[name], held = map(list, zip(*held))
+                da = _join(held, name, three_d)
+                u_files = [f for f, _ in _holders(files, raws, u_name)]
+                want = (u.shape[-2], v.shape[-1])       # U and V may have one column or row more
+                if da.shape[-2:] != want:
+                    raise ValueError(f"MITgcm reader: {name} ({files_text(sources[name])}) has "
+                                     f"{da.shape[-2]} x {da.shape[-1]} points, the cells of {u_name} "
+                                     f"({files_text(u_files)}) are {want[0]} x {want[1]}")
+                _refuse_other_times(da, u, sources[name], u_files)
+            else:
                 raise ValueError(f"MITgcm reader: the sampled variable {name!r} (mode.sample_vars, "
                                  "statistics.variables or a module) is not in the files of "
-                                 f"data.ncinput, which hold {_held(raws)}")
-            da = _join(raws, name, three_d)
-            _refuse_other_times(da, u)
-            own = _levels(raws, da)
+                                 f"data.ncinput, which hold {_held(raws)}"
+                                 + (f", nor in those of data.ncinput_scalars, which hold {_held(s_raws)}"
+                                    if s_files else ""))
+            own = _levels(held, da)
             data[name] = _scalar(da, u, v, own)
             if "z" in data[name].dims:
                 _refuse_other_levels(da, own, u, levels)
@@ -258,33 +290,61 @@ class MitgcmReader:
                           "with delta_t (xmitgcm) and write the files again", RuntimeWarning,
                           stacklevel=2)
         out = xr.Dataset(data, coords=coords)
-        out.set_close(lambda: [r.close() for r in {id(r): r for r in raws + v_raws}.values()])
+        if sources:
+            out.attrs["scalar_sources"] = json.dumps(sources)
+        out.set_close(lambda: [r.close() for r in
+                               {id(r): r for r in raws + v_raws + s_raws}.values()])
         return out
 
     @staticmethod
     def variable_files(config, var) -> list:
-        """The files that hold ``var``, in the order of their times, with openers
-        that name the time dimension ``time``."""
+        """The files of ``data.ncinput`` that hold ``var``, else those of
+        ``data.ncinput_scalars``, in the order of their times, with openers that name
+        the time dimension ``time``.  ``"u"``, the run's velocity without ``mode.var_u``,
+        goes by the names that U has in the files."""
+        def held(raw):
+            if var == "u":
+                return find(raw, *_U)
+            return var if var in raw.variables else None
+
         def opener(path):
             raw = _open(path)
-            ds = _decode(raw, var)
+            ds = _decode(raw, held(raw))
             ds.set_close(raw.close)
             return ds
 
         found = []
-        for path in _files(config.data.ncinput):
-            with _open(path) as raw:
-                if var in raw.variables:
-                    found.append((_decode(raw, var)["time"].values[0], path))
+        for key in ("ncinput", "ncinput_scalars"):
+            for path in _files(getattr(config.data, key), key) if getattr(config.data, key, "") else []:
+                with _open(path) as raw:
+                    if (name := held(raw)) is not None:
+                        found.append((_decode(raw, name)["time"].values[0], path))
+            if found:
+                break
         return [(path, partial(opener, path)) for _, path in sorted(found, key=lambda f: f[0])]
+
+    @staticmethod
+    def _open_stream_file(path) -> xr.Dataset:
+        raw = xr.open_dataset(path, engine=_detect_engine(path), decode_times=False)
+        dim = next((d for d in raw.dims if str(d).lower() in TIME_DIMS), "time")
+        return raw if dim == "time" else raw.rename({dim: "time"})
+
+    @staticmethod
+    def _stream_shapes(mesh, role) -> list:
+        if not isinstance(mesh.reader_data, ReaderData):
+            return []
+        ny, nx = mesh.reader_data.shape
+        more = (0, 1) if role in ("u", "v") else (0,)       # a joined file has one more corner
+        return [(ny + a, nx + b) for a in more for b in more]
 
     @staticmethod
     def probe_uv_layout(ds, mode_cfg=None, mesh=None) -> str:
         return "side"
 
     @staticmethod
-    def prepare(mesh, ds, *, mode_cfg=None) -> None:
-        """Refuse records of another grid or of the wrong levels; read the first one."""
+    def prepare(mesh, ds, *, mode_cfg=None, keep_gaps=False) -> None:
+        """Refuse records of another grid or of the wrong levels; read the first one
+        (``keep_gaps`` as for :meth:`read_velocities`)."""
         rd = mesh.reader_data
         ny, nx = rd.shape
         for name in ("u", "v"):
@@ -319,11 +379,13 @@ class MitgcmReader:
                 at = f"at {depth[b]:g} m" if depth is not None else f"level {level[b]:g}"
                 raise ValueError(f"MITgcm reader: level {b + 1} of the velocities is {at}, that of the "
                                  f"grid goes from {zw[b]:g} to {zw[b + 1]:g} m")
-        MitgcmReader.read_velocities(ds, 0, mesh, mode_cfg)
+        MitgcmReader.read_velocities(ds, 0, mesh, mode_cfg, keep_gaps=keep_gaps)
 
     @staticmethod
     def read_velocities(ds, timestep, mesh, mode_cfg=None, diffusion=None, sample_vars=None,
-                        velocity_float32=False) -> VelocityField:
+                        velocity_float32=False, keep_gaps=False) -> VelocityField:
+        """One record.  ``keep_gaps``: U and V are ice speeds; an open side without a number
+        stays NaN, and speeds that are not on the U and V points are refused."""
         rd, three_d = mesh.reader_data, bool(getattr(mode_cfg, "Fdrift3D", False))
         ny, nx = rd.shape
         closed = (np.arange(ds.sizes["z"])[:, None] >= rd.side_levels if three_d
@@ -338,10 +400,12 @@ class MitgcmReader:
             a = rec.values[..., :ny, :nx]
             out[part] = gather(a.reshape(a.shape[:-2] + (-1,)), ids)
             gaps = int(np.count_nonzero(np.isnan(out[part]) & ~closed[part]))
-            if gaps:
+            if gaps and not keep_gaps:
                 raise ValueError(f"MITgcm reader: {name.upper()} has no number at {gaps} open sides in "
                                  f"the record of {ds['time'].values[timestep]}: a grid file of "
                                  "another run?")
+        if keep_gaps:
+            refuse_speeds_on_land(out[closed], velocity_names(mode_cfg))
         out[closed] = 0.0
         return VelocityField(
             u=out, v=np.empty(0, out.dtype), eta=np.zeros(mesh.n_nodes), uv_layout="side",

@@ -27,7 +27,7 @@ WHERE = "modules.post2d: kernel post2d_kernel"
 TWO_D = (f"{WHERE}: a post_step kernel in a 2-D run cannot read z_top or z_bot or write z; "
          "valid: mode.Fdrift3D: true, or a kernel without them")
 #: the facts of a run with a masked primary field that the facts checks accept
-_PURE_ICE = dict(uv_interp="barycentric", elem_search="local", pchip=False, sigma_layer=None,
+_PURE_ICE = dict(uv_interp="barycentric", pchip=False, sigma_layer=None,
                  healpix_geometry="dual", on_exhausted="stop", var_uv_set=True,
                  clock_declared=True, wet_mask_vars_set=False)
 
@@ -320,7 +320,7 @@ def test_init_particles_keeps_one_float64_output(sandbox):
 def test_reasons_up_to_ten_proposable(sandbox, tmp_path):
     """The proposals ``(RETIRED, ICE_ABSENT)`` and ``(BEACHED, LANDFAST)`` resolve, the run then
     declares the reasons 5 and 9 next to 0-4 (in code order) and the statuses ``RETIRED`` and
-    ``BEACHED``; ``GROUNDED`` (10) is proposable too, a reason 12 or -1 is not.
+    ``BEACHED``; ``GROUNDED`` (10) is proposable too, a reason 13 or -1 is not.
 
     Mutants: the reasons limited to 0-4 -> red (refused); the reasons of the proposals not
     passed to the declared codes -> red (5 and 9 missing)."""
@@ -333,12 +333,12 @@ def test_reasons_up_to_ten_proposable(sandbox, tmp_path):
     registry.register_module(make_post2d(proposals=((int(S.ALIVE), int(R.GROUNDED)),),
                                          name="grounded", module_id=63))
     assert _resolve({"grounded": {}}).declared.reasons == (0, 1, 2, 3, 4, 10)
-    for k, reason in enumerate((12, -1)):
+    for k, reason in enumerate((13, -1)):
         registry.register_module(make_post2d(proposals=((int(S.ALIVE), reason),),
                                              name=f"bad{k}", module_id=64 + k))
         assert _refused({f"bad{k}": {}}) == (
             f"modules.bad{k}: proposals[0]: reason {reason} is not written by this version of "
-            "KELP; valid: 0-11")
+            "KELP; valid: 0-12")
 
 
 # --- 6: backward proposals -------------------------------------------------------------------
@@ -395,14 +395,14 @@ _ICE_INPUTS = ("ice_conc", "ice_conc_ok", "ice_conc0", "ice_conc0_ok", "ice_spee
 
 def test_new_post_step_inputs_table():
     """``HOOK_INPUTS["post_step"]`` holds the fourteen inputs of this version, in order,
-    after the older names and before the five ice inputs of two-state ice
-    (``tests/test_module_lock_contract.py``); each is a reserved property name.
+    after the older names and before the five ice inputs of two-state ice and the five step
+    inputs (``tests/test_module_lock_contract.py``); each is a reserved property name.
 
     Mutant: a name dropped or the order changed -> red."""
     from kelp.api import HOOK_INPUTS
     new = _ICE_INPUTS + ("depth_nn", "lon_geo", "lat_geo", "cal_md0", "cal_md", "cal_dyear")
-    assert HOOK_INPUTS["post_step"][-19:-5] == new
-    assert HOOK_INPUTS["post_step"][:-19] == (
+    assert HOOK_INPUTS["post_step"][-25:-11] == new
+    assert HOOK_INPUTS["post_step"][:-25] == (
         "t", "age", "dt", "time_dir", "z", "lon", "lat", "pid", "release_g", "g", "seed",
         "real_id", "module_id", "z_top", "z_bot", "status0", "reason0", "status", "reason")
     assert set(new) <= registry._HOOK_INPUT_NAMES

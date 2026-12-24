@@ -144,7 +144,7 @@ time and builds a velocity field blended between them. Two helpers in
   records' averaging windows are known and differ in length — the sum of the
   windows, e.g. 365 days and a 31-day seam for twelve monthly means — and are
   otherwise the span of the snapshots plus the last interval, with that interval
-  as the seam (`io_and_time.md` §3).
+  as the seam (`io_and_time/time_axis.md` §3).
 - `_build_vel_payload` turns that bracket into the actual payload. It reads the
   two snapshots through the snapshot cache, computes the blend fraction `alpha`
   from where the query time sits in the interval, and returns the blended
@@ -314,7 +314,10 @@ below). In 3-D there is a fused **Euler** kernel for z-level
 leastsq runs (`_run_fused_euler_3d`) and a fused **RK2 barycentric** kernel for
 z-level node-layout runs with `w_interp` nearest/barycentric, in a linear-blend
 and a PCHIP variant (`_fused_rk2_step_3d_bary_tinterp`,
-`_fused_rk2_step_3d_bary_pchip`). This is a performance structure only: the
+`_fused_rk2_step_3d_bary_pchip`). RK4 in 3-D has no whole-step (fused) kernel on
+any mesh or interpolation scheme (see the measured `3d_rk2_fused` and
+`3d_rk4_unfused` rows in `performance.md` section 1, and `localization.md`
+section 7). This is a performance structure only: the
 fused kernels compute the same result as the unfused path without materializing
 intermediate per-particle arrays. Under the default `mesh.exact_nearest: true`
 every fused kernel anchors each evaluation site through the exact in-kernel
@@ -461,10 +464,12 @@ the integrator, whether the run is 3-D, the vertical coordinate, and
   bundle is supplied, else the linear/steady variant; a depth-linear field
   runs their `_dl` twins (`_fused_rk2_step_3d_bary_{tinterp,pchip}_dl`: per
   vertex the time blend first, then the vertical rule, then the vertex sum;
-  the anchor heal and the terminal splice keep the placement). Everything else — the
+  the anchor heal and the terminal splice keep the placement). RK4 in 3-D has
+  no whole-step kernel (measured rows `3d_rk2_fused` and `3d_rk4_unfused` in
+  `performance.md` section 1). Everything else -- the
   other 3-D runs (RK4 3-D, leastsq or idw `W`, sigma coordinates),
   element-layout barycentric, steady 2-D barycentric, edge_leastsq,
-  certificate-denied meshes with the guard off — takes the unfused multi-stage path through `_make_stage_vels` /
+  certificate-denied meshes with the guard off -- takes the unfused multi-stage path through `_make_stage_vels` /
   `make_stage_vels_recon` and the interpolator registry.
 
 Before any of this, every step function runs `_check_depth_linear_entry`: a
@@ -481,8 +486,10 @@ keep their cost and their bits.
 In a pure sea-ice run (`modules.sea_ice`), `euler_step`, `rk2_step`, and
 `rk4_step` receive `ice=IceStepArgs(...)` and dispatch before the normal 2-D
 gates to `numerics/ice_drift.py:ice_step_2d` (a 2-D node-layout barycentric
-step using the concentration-masked stencil at every stage, with no `recon`
-bundle and no diffusion; `rk45_step` refuses `ice=`; see `sea_ice.md` §1).
+step using the concentration-masked stencil at every stage, or on C-grid side
+meshes delegating to `numerics/side_ice.py:side_ice_step` with the C-grid flux
+scheme; no `recon` bundle and no diffusion; `rk45_step` refuses `ice=`; see
+`sea_ice/pure.md` §1 and `sea_ice/cgrid.md` §14).
 
 After the deterministic step returns, the stochastic diffusion kick (if enabled)
 is applied as a separate stage; the schemes, composition modes, and the
@@ -529,12 +536,12 @@ v1 scope — everything else is rejected at startup, never silently: 2-D
 runs only, element-layout velocities with `uv_interp: leastsq`, linear
 temporal interpolation only (no `pchip`), no `elem_search: walk`, no
 `em`/`m1` diffusion (the uniform split kick composes after the full step
-like for rk2/rk4). Authoritative code:
+like for rk2/rk4).
 The recorded `vel_u`/`vel_v` diagnostics are the velocity at the accepted
 **end** of the last substep (the FSAL stage); the fixed-step integrators
 record their first stage, at the start of the step, so the diagnostic is
 integrator-dependent (as it always was). The output's NaN rule for particles
-not alive through the step applies to both (`io_and_time.md` §5.4). Authoritative code:
+not alive through the step applies to both (`io_and_time/output_details.md` §5.4). Authoritative code:
 `src/kelp/numerics/integrators.py:rk45_step` (kernel
 `_rk45_kernel_2d`); tests: `tests/test_rk45.py`.
 

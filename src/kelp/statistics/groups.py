@@ -336,7 +336,9 @@ def trajectory_key(compat: Mapping[str, Any]) -> str:
     - where ``resolved`` holds ``primary_scalars`` (modules that sample
       scalars of the run's own output, whose values may act on the
       particles), ``sample_interp`` (both) and ``data.ncinput_scalars``
-      (both) are kept;
+      (both) are kept; ``data.ncinput_scalars`` (both) also where the
+      vertical kick reads a field (``numerics.diffusion.var_az``), which
+      these files may hold;
     - ``modules`` as it is, only when the record holds it (a run with a
       non-empty ``modules:`` section), so the key of a run without modules
       is the one of earlier versions.
@@ -370,7 +372,7 @@ def trajectory_key(compat: Mapping[str, Any]) -> str:
 
     samples_primary = bool(isinstance(resolved, dict) and resolved.get("primary_scalars"))
     num_d = run.get("numerics")
-    uses_dry_mask = False
+    uses_dry_mask = kicks_by_field = False
     if isinstance(num_d, dict):
         if not samples_primary:
             num_d.pop("sample_interp", None)
@@ -378,8 +380,11 @@ def trajectory_key(compat: Mapping[str, Any]) -> str:
         uses_dry_mask = bool(
             isinstance(beach, dict) and beach.get("enabled") and beach.get("dry_mask_var")
         )
+        diff = num_d.get("diffusion")
+        kicks_by_field = bool(isinstance(diff, dict) and diff.get("enabled")
+                              and diff.get("az_enabled") and diff.get("var_az"))
 
-    if not (uses_dry_mask or samples_primary):
+    if not (uses_dry_mask or samples_primary or kicks_by_field):
         data_d = run.get("data")
         if isinstance(data_d, dict):
             data_d.pop("ncinput_scalars", None)

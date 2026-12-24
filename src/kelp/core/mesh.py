@@ -149,6 +149,11 @@ class Mesh:
     # Internal: populated by build_elem_neighbors() — element adjacency
     # across shared edges, (E, max_verts) int32, -1 = boundary/unused slot.
     _elem_neighbors: Optional[np.ndarray] = field(default=None, repr=False)
+    # Internal: populated by build_walk_tie() — the tie band of the edge walk, (E,) float64.
+    _walk_tie: Optional[np.ndarray] = field(default=None, repr=False)
+    # Internal: populated by engine.coast.water_neighbors() with ``sides`` — the same with the
+    # closed sides (-1) and the open edges of a regional grid (-2)
+    _water_neighbors: Optional[np.ndarray] = field(default=None, repr=False)
 
     # Internal: populated by build_elem_areas() — element areas (m^2).
     # When the reader finds a model-provided area variable it pre-fills
@@ -2497,12 +2502,20 @@ WALK_MAX_STEPS = 256
 #: area-normalized), keeping walk accept semantics aligned with the fan
 #: containment test.
 _WALK_EPS = 1e-6
+#: the least normalized distance to the nearest edge below which the walk does
+#: not decide.  There a neighbour may contain the point too (each accepts up to
+#: 1e-6 of its own size beyond its edge), the walk would keep the element it
+#: comes from and ``local`` takes the first in the ring of the nearest node; on
+#: cell sides the two can have different depths.  Beside a larger element, and
+#: in a sliver, the band is wider (:func:`build_walk_tie`).
+_WALK_TIE = 1e-5
 #: normalized margin above which a walk accept skips the exact-predicate
 #: verification: at >= 1e-2 the point sits >= ~5e-3*L from every edge
 #: (metric), while the walk's and the local test's projections disagree by
 #: only O((L/R)^2 * L) — ~25 m for 100-km elements, safe up to ~800-km
-#: cells.  Only the thin band [-_WALK_EPS, _WALK_VERIFY_BAND) pays the
-#: verification, so the accept fast path stays one ring test.
+#: cells.  Only the thin band from the tie band to _WALK_VERIFY_BAND pays the
+#: verification, so the accept fast path stays one ring test.  A tie band
+#: above it is asked first, so no verification is skipped there.
 _WALK_VERIFY_BAND = 1e-2
 
 
@@ -2515,6 +2528,7 @@ def _walk_containing_element(
     nodes_lon: np.ndarray,
     nodes_lat: np.ndarray,
     elem_neighbors: np.ndarray,
+    tie: np.ndarray,
     max_steps: int = WALK_MAX_STEPS,
 ) -> tuple[int, bool]:
     """Find the containing element by walking across edges from a start guess.
@@ -2523,19 +2537,20 @@ def _walk_containing_element(
     a local metric plane (``_project_to_local_xy`` — dateline-safe), form
     the signed area ``A_k`` of triangle ``(v_k, v_{k+1}, p)`` per edge
     (winding-corrected by the polygon's own signed area) and normalize by
-    the polygon area.  All normalized coordinates ``>= -_WALK_EPS`` means
-    the point is inside (same tolerance class as the fan containment test);
-    otherwise the point left through the MOST NEGATIVE edge — cross to
-    ``elem_neighbors[e, k]`` and repeat.
+    the polygon area.  All normalized coordinates ``>= tie[e]``
+    (:func:`build_walk_tie`) means the point is inside; below ``-_WALK_EPS`` it left through the MOST
+    NEGATIVE edge — cross to ``elem_neighbors[e, k]`` and repeat; in between
+    it lies on an edge, where the walk does not decide.
 
-    Returns ``(elem_id, True)`` when contained.  Every non-contained
-    outcome returns ``(-1, False)`` and the CALLER must fall back to the
-    global search — this covers: a boundary edge crossed (the point may
-    still be inside across a bay: concave domain boundary), the iteration
-    cap, a degenerate cell, re-crossing the same shared edge (per-element
-    projection noise on near-edge points), or an invalid start.  The walk
-    is therefore a pure fast path: containment VERDICTS are identical to
-    the global machinery.
+    Returns ``(elem_id, True)`` when contained.  Every other outcome
+    returns ``(-1, False)`` and the CALLER must ask the global search —
+    this covers: a point on an edge or vertex (more than one element can
+    contain it, and the choice must not depend on ``start_elem``), a
+    boundary edge crossed (the point may still be inside across a bay:
+    concave domain boundary), the iteration cap, a degenerate cell,
+    re-crossing the same shared edge, or an invalid start.  The walk is
+    therefore a pure fast path: verdicts AND elements are those of the
+    global machinery.
     """
     e = int(start_elem)
     n_elems = elem_nodes.shape[0]
@@ -2587,19 +2602,20 @@ def _walk_containing_element(
                 worst = w
                 worst_k = k
         if worst >= -_WALK_EPS:
+            # On an edge the global path decides always: the element there is
+            # a matter of the search order, and just outside a boundary edge
+            # the bbox prefilter rejects what the signed areas accept.
+            if worst < tie[e]:
+                return -1, False
             if worst >= _WALK_VERIFY_BAND:
                 # Comfortably interior: the two predicates provably agree
                 # (margin >> projection disagreement) — skip the verify.
                 return e, True
             # Near-edge accept: verify with the EXACT local predicate
-            # (strict bbox prefilter + fan test).  The signed-area accept
-            # admits a ~_WALK_EPS-normalized OUTSIDE band that the local
-            # machinery rejects at boundary edges — a life/death verdict
-            # divergence, not an on-edge tie (review 2026-07-02).
-            # Any disagreement falls back to the global path, which
-            # reproduces the local verdict exactly.
-            if _element_contains(e, lon_p, lat_p, elem_nodes,
-                                 nodes_lon, nodes_lat):
+            # (strict bbox prefilter + fan test); any disagreement goes to
+            # the global path.
+            if _element_contains(
+                    e, lon_p, lat_p, elem_nodes, nodes_lon, nodes_lat):
                 return e, True
             return -1, False
         nb = int(elem_neighbors[e, worst_k])
@@ -2615,35 +2631,14 @@ def _walk_containing_element(
 @njit(parallel=True, cache=True)
 def _loop_walk_containing(
     P, lons, lats, starts,
-    elem_nodes, nodes_lon, nodes_lat, node_xyz, elem_neighbors,
-    gh_offsets, gh_node_ids, gh_cell_size, gh_lon_min, gh_lat_min,
-    gh_nx, gh_ny, gh_wrap_lon,
-    node_to_elems, node_to_elems_count,
+    elem_nodes, nodes_lon, nodes_lat, elem_neighbors, tie,
     elem_ids, in_domain,
 ):
     for i in prange(P):
-        e0 = int(starts[i])
-        if e0 >= 0:
-            e, ok = _walk_containing_element(
-                lons[i], lats[i], e0,
-                elem_nodes, nodes_lon, nodes_lat, elem_neighbors,
-                WALK_MAX_STEPS)
-            if ok:
-                elem_ids[i] = e
-                in_domain[i] = True
-                continue
-        # Fallback: the existing global machinery (grid-hash nearest node
-        # + 1/2-ring containment scan) — identical verdicts to
-        # find_containing_elements.
-        nn = _grid_hash_nearest_widened(
-            lons[i], lats[i],
-            gh_offsets, gh_node_ids, gh_cell_size,
-            gh_lon_min, gh_lat_min, gh_nx, gh_ny, gh_wrap_lon,
-            nodes_lon, nodes_lat, node_xyz)
-        e, ok = _find_containing_element_local(
-            lons[i], lats[i], nn,
-            node_to_elems, node_to_elems_count,
-            elem_nodes, nodes_lon, nodes_lat)
+        e, ok = _walk_containing_element(
+            lons[i], lats[i], int(starts[i]),
+            elem_nodes, nodes_lon, nodes_lat, elem_neighbors, tie,
+            WALK_MAX_STEPS)
         if ok:
             elem_ids[i] = e
             in_domain[i] = True
@@ -2657,25 +2652,20 @@ def find_containing_elements_walk(
 ) -> Tuple[np.ndarray, np.ndarray]:
     """Batch containing-element lookup via the edge walk, with fallback.
 
-    Walks from each particle's carried element (``start_elems``); any
-    non-contained walk outcome (boundary crossing, cap, invalid start,
-    degenerate cell) falls back to the global search for that particle,
-    so the returned verdicts are identical to
-    :func:`find_containing_elements` wherever the local 1/2-ring scan is
-    itself exhaustive — all realistic FESOM meshes (up to on-edge ties,
-    where the containing element is not unique).  On extremely distorted
+    Walks from each particle's carried element (``start_elems``).  What the
+    walk does not decide (a point on an edge, boundary crossing, cap, invalid
+    start, degenerate cell) goes through :func:`find_nearest_nodes` and
+    :func:`find_containing_elements`, the code of ``elem_search: local``.
+    So elements and verdicts are those of ``local`` wherever its 1/2-ring scan
+    is exhaustive — all realistic meshes.  On extremely distorted
     triangulations the walk finds beyond-2-ring containing elements the
-    local scan falsely rejects (strictly more complete).  In no-numba
-    environments the FALLBACK anchors on the grid hash while
-    ``find_nearest_nodes`` falls back to the KD-tree — near-tie anchors
-    can differ, so pure-Python runs may rarely diverge from ``local`` for
-    off-mesh queries.
+    local scan falsely rejects (strictly more complete).
 
     Parameters
     ----------
     mesh : Mesh
         Mesh with search structures built (``build_search``); the
-        edge-adjacency table is built lazily on first call.
+        edge-adjacency table and the tie band are built lazily on first call.
     lons, lats : np.ndarray, shape (P,)
         Query positions (degrees).
     start_elems : np.ndarray, shape (P,)
@@ -2698,33 +2688,21 @@ def find_containing_elements_walk(
     in_domain = np.zeros(P, dtype=np.bool_)
     if P == 0:
         return elem_ids, in_domain
-    neighbors = build_elem_neighbors(mesh)
-    if mesh._gh_offsets is None:
-        build_grid_hash(mesh)
-    node_xyz = _require_node_xyz(mesh)
     _loop_walk_containing(
         P, lons, lats, starts,
-        mesh.elem_nodes, mesh.nodes_lon, mesh.nodes_lat, node_xyz, neighbors,
-        mesh._gh_offsets, mesh._gh_node_ids, mesh._gh_cell_size,
-        mesh._gh_lon_min, mesh._gh_lat_min, mesh._gh_nx,
-        mesh._gh_ny, mesh._gh_wrap_lon,
-        mesh.node_to_elems, mesh.node_to_elems_count,
+        mesh.elem_nodes, mesh.nodes_lon, mesh.nodes_lat,
+        build_elem_neighbors(mesh), build_walk_tie(mesh),
         elem_ids, in_domain,
     )
-    # Exactness heal (review 2026-08-16): the in-loop fallback anchors on
-    # the numba-only WIDENED nearest (no KD-tree is reachable inside the
-    # loop); on empty-window geometries that anchor is approximate and
-    # its ring scan can miss an element the KD-exact anchor would find.
-    # Re-run the not-contained remainder through the exact global
-    # machinery so the returned verdicts stay identical-or-more-complete
-    # vs find_containing_elements (the documented walk contract).
+    # Everything the walk did not decide: the very code of ``local``, so the
+    # element never depends on the start element.
     miss = ~in_domain
     if np.any(miss):
         idx = np.where(miss)[0]
         nn_exact = find_nearest_nodes(mesh, lons[idx], lats[idx])
         e2, ok2 = find_containing_elements(mesh, lons[idx], lats[idx],
                                            nn_exact)
-        elem_ids[idx] = np.where(ok2, e2, elem_ids[idx])
+        elem_ids[idx] = e2
         in_domain[idx] = ok2
     return elem_ids, in_domain
 
@@ -2794,6 +2772,8 @@ def build_boundary_info(mesh: Mesh) -> None:
     Also flags the elements that touch the boundary with a node
     (``_elem_touches_coast``: the coastal elements and the ones between them
     that have only a corner on it).
+    On a mesh with velocities on the cell sides (``mesh.sides``) the closed sides are
+    the coast, not the edge of the mesh (:func:`kelp.core.side_grid.coast_cells`).
     Cached on the mesh; idempotent.  Deliberately NOT @njit: the
     tuple-append loop + np.unique(return_inverse) aren't numba-friendly
     and this runs once at startup (~3.7 s for 1M elements).
@@ -2805,6 +2785,10 @@ def build_boundary_info(mesh: Mesh) -> None:
         arrays are populated in place.  No-op if they are already set.
     """
     if mesh._elem_is_coastal is not None and mesh._elem_touches_coast is not None:
+        return
+    if mesh.sides is not None:
+        from .side_grid import coast_cells
+        mesh._elem_is_coastal, mesh._elem_touches_coast = coast_cells(mesh.sides, mesh.elem_nodes)
         return
     E = mesh.n_elements
     if E == 0:
@@ -2851,6 +2835,42 @@ def build_boundary_info(mesh: Mesh) -> None:
     mesh._elem_touches_coast = np.any((nodes >= 0) & on_edge[np.maximum(nodes, 0)], axis=1)
 
 
+@njit(cache=True)
+def _element_edges(elem_nodes):
+    """The edges of the compacted vertex rings of all elements, element by element:
+    ``(smaller node, larger node, element, slot)``, each int64.  ``-1`` pads and a repeated
+    first vertex are dropped; a ring of fewer than three vertices has no edge, an edge that a
+    malformed ring repeats counts once."""
+    n_elements, width = elem_nodes.shape
+    size = n_elements * width
+    lo = np.empty(size, dtype=np.int64)
+    hi = np.empty(size, dtype=np.int64)
+    elem = np.empty(size, dtype=np.int64)
+    slot = np.empty(size, dtype=np.int64)
+    verts = np.empty(width, dtype=np.int64)
+    m = 0
+    for e in range(n_elements):
+        nv = 0
+        for nd in elem_nodes[e]:
+            if nd >= 0 and not (nv > 0 and nd == verts[0]):
+                verts[nv] = nd
+                nv += 1
+        if nv < 3:
+            continue
+        first = m
+        for k in range(nv):
+            a, b = verts[k], verts[(k + 1) % nv]
+            if a > b:
+                a, b = b, a
+            known = a == b
+            for q in range(first, m):
+                known = known or (lo[q] == a and hi[q] == b)
+            if not known:
+                lo[m], hi[m], elem[m], slot[m] = a, b, e, k
+                m += 1
+    return lo[:m], hi[:m], elem[:m], slot[:m]
+
+
 def build_elem_neighbors(mesh: Mesh) -> np.ndarray:
     """Element adjacency across shared edges (FESOM's ``elem_neighbors``).
 
@@ -2871,8 +2891,8 @@ def build_elem_neighbors(mesh: Mesh) -> np.ndarray:
     ``ValueError`` — fail fast rather than silently mis-pairing.
 
     Lazy/idempotent: cached as ``mesh._elem_neighbors`` (pattern of
-    ``build_boundary_info``).  Deliberately NOT ``@njit``: one-time
-    startup cost, same order as ``build_boundary_info``.
+    ``build_boundary_info``).  The edges are listed by a compiled loop and
+    paired by one sort, so a mesh of millions of elements takes seconds.
 
     Parameters
     ----------
@@ -2892,51 +2912,85 @@ def build_elem_neighbors(mesh: Mesh) -> np.ndarray:
         mesh._elem_neighbors = out
         return out
     en = mesh.elem_nodes
-    rows = []      # (min_node, max_node, elem_id, local_edge_slot)
-    for e in range(E):
-        verts = []
-        for j in range(max_verts):
-            nd = int(en[e, j])
-            if nd < 0:
-                continue
-            if verts and nd == verts[0]:
-                continue          # FESOM-C tri stored as quad repeats vertex 0
-            verts.append(nd)
-        nv = len(verts)
-        if nv < 3:
-            continue              # degenerate row: no polygon ring
-        seen = set()
-        for k in range(nv):
-            a = verts[k]; b = verts[(k + 1) % nv]
-            if a == b:
-                continue
-            ek = (a, b) if a < b else (b, a)
-            if ek in seen:
-                continue          # malformed ring repeating an edge
-            seen.add(ek)
-            rows.append((ek[0], ek[1], e, k))
-    if rows:
-        arr = np.asarray(rows, dtype=np.int64)
-        # radix n_nodes+1 > max node id => (a, b) packs collision-free
-        key = arr[:, 0] * np.int64(mesh.n_nodes + 1) + arr[:, 1]
+    lo, hi, elem, slot = _element_edges(np.ascontiguousarray(en))
+    if lo.size:
+        # radix n_nodes+1 > max node id => (lo, hi) packs collision-free
+        key = lo * np.int64(mesh.n_nodes + 1) + hi
         order = np.argsort(key, kind="stable")
         key_s = key[order]
-        arr_s = arr[order]
         starts = np.flatnonzero(np.r_[True, key_s[1:] != key_s[:-1]])
         counts = np.diff(np.r_[starts, key_s.size])
         if (counts > 2).any():
-            bad = arr_s[starts[counts > 2][0]]
+            bad = order[starts[counts > 2][0]]
             raise ValueError(
-                f"non-manifold mesh: edge ({bad[0]}, {bad[1]}) is shared "
+                f"non-manifold mesh: edge ({lo[bad]}, {hi[bad]}) is shared "
                 "by more than two elements"
             )
         two = starts[counts == 2]
-        e1, k1 = arr_s[two, 2], arr_s[two, 3]
-        e2, k2 = arr_s[two + 1, 2], arr_s[two + 1, 3]
-        out[e1, k1] = e2
-        out[e2, k2] = e1
+        one, other = order[two], order[two + 1]
+        out[elem[one], slot[one]] = elem[other]
+        out[elem[other], slot[other]] = elem[one]
     mesh._elem_neighbors = out
     return out
+
+
+@njit(cache=True)
+def _walk_tie_band(elem_nodes, nodes_lon, nodes_lat):
+    """:func:`build_walk_tie`."""
+    n_elems, max_v = elem_nodes.shape
+    across, area = np.zeros(n_elems), np.zeros(n_elems)
+    largest = np.zeros(nodes_lon.shape[0])
+    x, y = np.empty(max_v), np.empty(max_v)
+    for e in range(n_elems):
+        nv, first = 0, 0
+        for nd in elem_nodes[e]:
+            if nd >= 0:
+                first = nd if nv == 0 else first
+                x[nv] = ((nodes_lon[nd] - nodes_lon[first] + 180.0) % 360.0) - 180.0
+                y[nv] = nodes_lat[nd]
+                nv += 1
+        d2 = twice = 0.0
+        for k in range(nv):
+            j = (k + 1) % nv
+            twice += (x[k] - x[0]) * (y[j] - y[0]) - (x[j] - x[0]) * (y[k] - y[0])
+            for i in range(k):
+                d2 = max(d2, (x[k] - x[i]) ** 2 + (y[k] - y[i]) ** 2)
+        across[e], area[e] = np.sqrt(d2), abs(twice)
+        for nd in elem_nodes[e]:
+            if nd >= 0:
+                largest[nd] = max(largest[nd], across[e])
+    out = np.full(n_elems, np.inf)
+    for e in range(n_elems):
+        around = 0.0
+        for nd in elem_nodes[e]:
+            if nd >= 0:
+                around = max(around, largest[nd])
+        if area[e] > 0.0:
+            out[e] = max(_WALK_TIE, 0.5 * _WALK_TIE * across[e] * around / area[e])
+    return out
+
+
+def build_walk_tie(mesh: Mesh) -> np.ndarray:
+    """The tie band of the edge walk, float64 ``(E,)``: a point whose normalized distance to
+    every edge of an element is at least this lies in no other element, tolerances included.
+
+    An element accepts a point whose barycentric coordinates in one of its triangles are
+    ``-1e-6`` or more.  At most two of them are negative, so the point lies within
+    ``2e-6 D`` of the element, ``D`` its longest side or diagonal.  When it also lies in
+    another element ``e``, the way to the first one leads over an edge of ``e``, which is
+    therefore as near.  That edge is not longer than ``D_e``, so with twice the area ``S_e``
+    the normalized distance to it is at most ``2e-6 D_e D / S_e``, whether the two share an
+    edge or a node only, and however narrow they are.  The band is 2.5 times that with the
+    largest ``D`` of the elements that share a node with ``e``, and at least
+    :data:`_WALK_TIE`; an element that shares no node with ``e`` is taken to be farther away
+    than that.  Normalized distances are the same in every plane that is linear in longitude and
+    latitude, so the bound may be formed in any of them; here it is that of degrees.
+
+    Cached as ``mesh._walk_tie``, as :func:`build_elem_neighbors`.
+    """
+    if mesh._walk_tie is None:
+        mesh._walk_tie = _walk_tie_band(mesh.elem_nodes, mesh.nodes_lon, mesh.nodes_lat)
+    return mesh._walk_tie
 
 
 #: relative corner-quality floor for the load-time convexity check: a corner
@@ -3150,6 +3204,7 @@ __all__ = [
     "build_boundary_info",
     "build_elem_areas",
     "build_elem_neighbors",
+    "build_walk_tie",
     "find_nonconvex_quads",
     "validate_quad_convexity",
     "_walk_containing_element",

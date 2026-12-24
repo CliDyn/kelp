@@ -30,7 +30,9 @@ into the sea ice) is left out of the coastal set of the criteria
 (:func:`coastal_set`): the depth, coastal-element and stochastic criteria
 never beach it; a failed step can still strand it (the tracking layer's
 ``on_failure`` remap).  Without that reason in a run the set is
-``COASTAL_STATUSES`` itself.
+``COASTAL_STATUSES`` itself.  A ``SURFACED`` particle whose reason is
+``StatusReason.ICEBERG`` is left out in the same way, and the ``on_failure``
+remap leaves it alone too: an iceberg never beaches.
 
 A ``BEACHED`` particle whose reason is ``StatusReason.LANDFAST`` (tracked
 reasons only) is left out of the whole resuspension block: it never
@@ -40,7 +42,8 @@ that reason, so every run without it is unchanged.
 ``H_raw = mesh.depth[nn] + vel.eta[nn]`` (when use_eta) is the UNCLAMPED
 column height: the sigma machinery clamps columns to Dmin for geometry,
 but drying detection must see raw near-zero/negative columns (tidal
-flats).
+flats).  With velocities on the cell sides (``mesh.sides``) nothing falls
+dry: ``H_raw`` is infinite there.
 
 Same-step flicker (accepted v1 behaviour): a particle remapped
 OUTSIDE->BEACHED by the tracking hook enters this evaluation as BEACHED in
@@ -158,18 +161,23 @@ class BeachRunConfig(NamedTuple):
     # mesh._elem_touches_coast with the on_failure criterion: the elements a
     # failed step ends in at a coast (None: the elem_coastal flags, if any)
     elem_touches: Optional[np.ndarray] = None
+    # with the on_failure criterion on a mesh with open edges: ``neighbors`` and ``closed`` of
+    # engine.coast.left_the_mesh (None: every edge of the mesh counts as coast)
+    open_edges: Optional[dict] = None
 
 
 def coastal_set(status: np.ndarray, reason: Optional[np.ndarray]) -> np.ndarray:
     """The particles the beaching criteria apply to: ``COASTAL_STATUSES`` (ALIVE and
     SURFACED) without a ``SURFACED`` particle whose reason is ``FROZEN_IN`` (ice holds it
-    off the coast).  ``reason`` None (reasons not tracked): ``COASTAL_STATUSES`` alone."""
+    off the coast) or ``ICEBERG`` (an iceberg runs aground on the bed, it does not beach).
+    ``reason`` None (reasons not tracked): ``COASTAL_STATUSES`` alone."""
     out = in_set(status, COASTAL_STATUSES)
     if reason is None:
         return out
-    frozen = (status == ParticleStatus.SURFACED) & (reason == StatusReason.FROZEN_IN)
-    if frozen.any():
-        out = out & ~frozen
+    ice = (status == ParticleStatus.SURFACED) & ((reason == StatusReason.FROZEN_IN)
+                                                 | (reason == StatusReason.ICEBERG))
+    if ice.any():
+        out = out & ~ice
     return out
 
 
@@ -196,7 +204,8 @@ def evaluate_beaching(state, mesh, vel, args: BeachingStepArgs, *,
     valid_nn = nn >= 0
 
     h_raw = np.full(P, np.inf)
-    sel = valid_nn
+    # velocities on the cell sides: every wet cell is under water, whatever the sea level
+    sel = valid_nn & (mesh.sides is None)
     h_raw[sel] = mesh.depth[nn[sel]]
     if args.use_eta:
         h_raw[sel] = h_raw[sel] + vel.eta[nn[sel]]

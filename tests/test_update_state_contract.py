@@ -121,7 +121,8 @@ _REFUSALS = {
         dict(fields=(_req("primary", "temp", "passive_step"),)), (ATMOS,),
         "modules.f: field requirement FieldRequirement(stream='primary', var='temp', "
         "role='passive_step', evaluator=None, params=None, north=None, level=None, units=None, "
-        "max_interval_s=None, warn_interval_s=None, source_var=None) reads the run's own output "
+        "max_interval_s=None, warn_interval_s=None, source_var=None, depth_from=None, "
+        "offset_const=None, cadence_key=None) reads the run's own output "
         "and needs source_var (the variable's name in the run's dataset)"),
     "unconfigured_stream": (
         dict(fields=(_CHL,)), (ATMOS,),
@@ -161,7 +162,8 @@ _REFUSALS = {
     "layer_in_2d": (
         dict(fields=(_CHL,), props=(_P,),
              kernels=(_update(inputs=("field.chl", "field_ok.chl", "layer")),)), (OCEAN,),
-        "modules.f: kernel kern: reads layer; layer and layer_dz need a 3-D z-level run"),
+        "modules.f: kernel kern: reads layer; layer, layer_dz and on_bed need a "
+        "3-D z-level run"),
     "statuses_on_post_step": (
         dict(writes=("status.proposal",), kernels=(_post(statuses=("BEACHED",)),)), (),
         "modules.f: kernel kern: statuses are driven for update_state and field-kind "
@@ -316,7 +318,7 @@ def test_layer_inputs_in_3d_z_level(sandbox):
     assert "layer_dz" in got.modules[0].kernels[0].inputs
     with pytest.raises(ValueError, match="row 'fesomc_sigma'"):
         _resolve(raw, _facts(streams=(OCEAN,), vertical="sigma", mesh="fesomc"))
-    with pytest.raises(ValueError, match="layer and layer_dz need a 3-D z-level run"):
+    with pytest.raises(ValueError, match="layer, layer_dz and on_bed need a 3-D z-level run"):
         _resolve(raw, _facts(streams=(OCEAN,), vertical="2d"))
 
 
@@ -429,7 +431,8 @@ def test_evaluator_forms_expand_then_refuse(sandbox):
     assert str(exc.value) == (
         "modules.ice_mod: the ice velocity (roles 'u', 'v', 'a_ice') of data.aux_streams.ice "
         "must be on the run's own mesh, and the stream has the reader cf_latlon; valid: an aux "
-        "stream with reader fesom2 or healpix")
+        "stream with the reader of the run's mesh (fesom2, healpix, or one with velocities on the "
+        "cell sides)")
     foo = dataclasses.replace(_ICE_MASKED, evaluator="foo")
     registry.register_module(make_module("other", 51, fields=(foo,)))
     with pytest.raises(ValueError) as exc:
@@ -451,7 +454,7 @@ def test_driven_hooks_and_inputs():
     assert not {"base_velocity"} & registry.DRIVEN_HOOKS
     assert api.HOOK_INPUTS["update_state"] == (
         "t", "age", "dt", "time_dir", "g", "z", "lon", "lat", "lon_geo", "lat_geo", "n_j2000",
-        "status", "reason", "layer", "layer_dz", "pid", "release_g", "seed", "real_id",
+        "status", "reason", "layer", "layer_dz", "on_bed", "pid", "release_g", "seed", "real_id",
         "module_id")
     assert api.HOOK_INPUTS["velocity_add"] == (
         "t", "age", "dt", "time_dir", "stage", "c_stage", "lon", "lat", "z", "lon_geo",
@@ -517,7 +520,8 @@ def test_api_surface_new_fields():
     constructions are unchanged.  Mutant: a field inserted before the old ones -> red."""
     names = [f.name for f in dataclasses.fields(FieldRequirement)]
     assert names == ["stream", "var", "role", "evaluator", "params", "north", "level", "units",
-                     "max_interval_s", "warn_interval_s", "source_var"]
+                     "max_interval_s", "warn_interval_s", "source_var", "depth_from", "offset_const",
+                     "cadence_key"]
     names = [f.name for f in dataclasses.fields(KernelSpec)]
     assert names == ["hook", "function", "inputs", "outputs", "needs_geo_pos", "write_when",
                      "statuses", "vel_lock_kind"]
@@ -525,10 +529,10 @@ def test_api_surface_new_fields():
     names = [f.name for f in dataclasses.fields(PropertySpec)]
     assert names == ["name", "dtype", "shape_tail", "initial", "units", "standard_name",
                      "long_name", "to_write", "scope", "flags", "comment", "restart",
-                     "initial_from"]
+                     "initial_from", "reset"]
     assert PropertySpec("p", "float64").restart is True
-    names = [f.name for f in dataclasses.fields(RunFacts)][-3:]
-    assert names == ["uv_vertical", "aux_streams", "sigma_mean"]
+    names = [f.name for f in dataclasses.fields(RunFacts)][-4:]
+    assert names == ["aux_streams", "sigma_mean", "sample_interp", "maps"]
     assert RunFacts("numba", "fesom2", "2d", "rk4", "off", None, 1.0).describe() == (
         "backend numba, mesh fesom2, vertical 2d, integrator rk4, diffusion off")
 

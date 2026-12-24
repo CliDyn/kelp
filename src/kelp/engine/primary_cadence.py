@@ -1,9 +1,10 @@
-"""The record interval of the scalars a module reads from the run's own output.
+"""The record interval of the fields a module reads from the run's own output.
 
-A module may limit the interval between the records of a once-per-step scalar
-of the run's own output (``FieldRequirement(stream="primary",
-role="passive_step", max_interval_s=..., warn_interval_s=...)``, collected in
-``ResolvedModules.primary_cadence``).  :func:`check_primary_cadence` checks
+A module may limit the interval between the records of a scalar of the run's own
+output or of the run's own velocity (``FieldRequirement(stream="primary",
+max_interval_s=..., warn_interval_s=...)``, collected in
+``ResolvedModules.primary_cadence``; ``source_var`` None: the velocity, checked on
+the variable of u).  :func:`check_primary_cadence` checks
 it for every realization before any output, on the source stamps: the time axis
 as the files hold it, before the midpoint shift of ``data.time_averaging:
 mean`` and before the record-time options place anything.  The FESOM 1.4
@@ -55,11 +56,7 @@ def _variable_files(config, mesh_type: str, ds, var: str) -> List[Tuple[str, Cal
     it; else the single file or store.  HEALPix: the store that holds ``var``.  A reader
     with ``variable_files``: what it gives.  Else ``data.ncinput``.
     """
-    from ..readers import get_reader
     from .primary_ice import _conc_sources
-    own = getattr(get_reader(mesh_type), "variable_files", None)
-    if own is not None:
-        return own(config, var)
     if mesh_type == "fesom2":
         from ..readers import _detect_engine
         from ..readers.fesom2 import _is_exact_layout
@@ -80,7 +77,8 @@ def _where(config, mesh_type: str, ds, var: str) -> str:
         stores = [str(p) for p in _scalar_store_list(config.data.ncinput_scalars)]
         if path is not None and str(path) in stores:
             return "data.ncinput_scalars"
-    return "data.ncinput"
+    from ..readers import scalar_sources
+    return "data.ncinput_scalars" if str(var) in scalar_sources(ds) else "data.ncinput"
 
 
 def primary_axis(config, mesh_type: str, ds, var: str, file_times) -> PrimaryAxis:
@@ -129,6 +127,15 @@ def primary_axis(config, mesh_type: str, ds, var: str, file_times) -> PrimaryAxi
     return PrimaryAxis(axis.seconds, axis.labels, where)
 
 
+def _velocity_name(config, mesh_type: str, ds) -> str:
+    """The variable of the run's eastward velocity, as the reader of the mesh type names it."""
+    if mesh_type == "healpix":
+        from ..readers.healpix import _uv_names
+        return str(_uv_names(ds, config.mode)[0])
+    from ..readers.fesom2 import _resolve_uv_names
+    return str(_resolve_uv_names(ds, config.mode)[0])
+
+
 def _plain_labels(seconds: np.ndarray) -> Tuple[str, ...]:
     return tuple(f"{t:g} s" for t in seconds)
 
@@ -157,7 +164,7 @@ def _seam_text(axis: PrimaryAxis, role: str, seam: float) -> str:
 def _check_seam(axis: PrimaryAxis, role: str, seam: float, max_s: Optional[float],
                 warn_s: Optional[float], module: str, key: Optional[str]) -> Optional[str]:
     """The rule of ``check_cadence`` on the seam of ``on_exhausted: cycle``."""
-    from .streams import INTERVAL_TOLERANCE_S
+    from .streams import INTERVAL_TOLERANCE_S, long_interval_text
     if max_s is not None and seam > float(max_s) + INTERVAL_TOLERANCE_S:
         if key:
             raise ValueError(f"{_seam_text(axis, role, seam)}, longer than the limit of "
@@ -166,8 +173,7 @@ def _check_seam(axis: PrimaryAxis, role: str, seam: float, max_s: Optional[float
         raise ValueError(f"{_seam_text(axis, role, seam)}, longer than the module's limit of "
                          f"{float(max_s):g} s; give the records at the module's cadence")
     if warn_s is not None and seam > float(warn_s) + INTERVAL_TOLERANCE_S:
-        return (f"{_seam_text(axis, role, seam)}, longer than the {float(warn_s):g} s the "
-                "module's sources resolve")
+        return f"{_seam_text(axis, role, seam)}, {long_interval_text(warn_s, module, key)}"
     return None
 
 
@@ -175,8 +181,9 @@ def check_primary_cadence(config, mesh_type: str, ds, resolved, *, starts: Seque
                           file_times, n_time_total: int, n_steps: int, dt: float,
                           time_dir: int, temporal_interp: bool, on_exhausted: str,
                           cyc: Optional[Tuple[float, float]]) -> List[str]:
-    """Check the record interval of every scalar of ``resolved.primary_cadence`` over the
-    records each realization reads.
+    """Check the record interval of every field of ``resolved.primary_cadence`` over the
+    records each realization reads.  A refusal names the entry's key
+    (``resolved.primary_cadence_keys``), else the module's own (``streams.cadence_keys``).
 
     Parameters
     ----------
@@ -194,7 +201,7 @@ def check_primary_cadence(config, mesh_type: str, ds, resolved, *, starts: Seque
     Returns
     -------
     list of str
-        The warnings, each once.
+        The warnings, each once, one for the roles with the same interval.
 
     Raises
     ------
@@ -204,7 +211,7 @@ def check_primary_cadence(config, mesh_type: str, ds, resolved, *, starts: Seque
     from ..readers import resolved_time_averaging
     from .preflight import _module_error, preflight_clock
     from .primary_ice import _snap_band, records_read
-    from .streams import cadence_keys, check_cadence
+    from .streams import cadence_keys, check_cadence, merge_roles
 
     direction = 1 if time_dir >= 0 else -1
     integrator = config.numerics.integrator
@@ -215,7 +222,7 @@ def check_primary_cadence(config, mesh_type: str, ds, resolved, *, starts: Seque
     axes = {}
     notes: List[str] = []
 
-    def check(start, module, var, role, max_s, warn_s) -> List[Optional[str]]:
+    def check(start, module, var, role, max_s, warn_s, key) -> List[Optional[str]]:
         if var not in axes:
             axes[var] = primary_axis(config, mesh_type, ds, var, file_times)
         axis = axes[var]
@@ -244,18 +251,21 @@ def check_primary_cadence(config, mesh_type: str, ds, resolved, *, starts: Seque
                 indices = np.concatenate([[indices[0] - 1], indices])
         out = [check_cadence(axis.seconds, axis.labels, indices, max_interval_s=max_s,
                              warn_interval_s=warn_s, name=axis.where, role=role, n_records=n,
-                             where=axis.where, module=module, key=keys.get(module))]
+                             where=axis.where, module=module, key=key)]
         if wrapped and cyc is not None:
             # without the exact period the cycle repeats the last interval, checked above
             seam = float(cyc[0]) - float(axis.seconds[-1] - axis.seconds[0])
-            out.append(_check_seam(axis, role, seam, max_s, warn_s, module,
-                                   keys.get(module)))
+            out.append(_check_seam(axis, role, seam, max_s, warn_s, module, key))
         return out
 
-    for module, role, var, max_s, warn_s in resolved.primary_cadence:
+    for (module, role, var, max_s, warn_s), key in zip(
+            resolved.primary_cadence, resolved.primary_cadence_keys, strict=True):
+        if var is None:
+            var = role = _velocity_name(config, mesh_type, ds)
+        key = key or keys.get(module)
         for k, start in enumerate(starts):
             try:
-                texts = check(start, module, var, role, max_s, warn_s)
+                texts = check(start, module, var, role, max_s, warn_s, key)
             except ValueError as exc:
                 text = str(exc)
                 if int(getattr(config.time, "num_runs", 1) or 1) > 1:
@@ -264,11 +274,17 @@ def check_primary_cadence(config, mesh_type: str, ds, resolved, *, starts: Seque
             for text in texts:
                 if text is not None and f"modules.{module}: {text}" not in notes:
                     notes.append(f"modules.{module}: {text}")
-    return notes
+    return merge_roles(notes)
 
 
-def not_checked_lines(resolved) -> List[str]:
+def not_checked_lines(resolved, config=None, ds=None) -> List[str]:
     """The lines of ``kelp info`` when the step or the step count of the run is not known,
-    so the records it reads are not known: one per variable."""
+    so the records it reads are not known: one per variable.  With ``config`` and the opened
+    dataset ``ds`` the velocity is named by its variable, else as "the velocity"."""
+    names = dict.fromkeys(c[2] for c in resolved.primary_cadence)
+    velocity = "the velocity"
+    if None in names and config is not None:
+        velocity = _velocity_name(config, config.mesh.type, ds)
     return [f"  the record interval of {var}: not checked (kelp info needs numerics.dt and the "
-            "step count)" for var in dict.fromkeys(c[2] for c in resolved.primary_cadence)]
+            "step count)" for var in dict.fromkeys(
+                velocity if name is None else name for name in names)]

@@ -119,6 +119,17 @@ class SubstepGuard:
                            _bounds(f"SubstepGuard {self.name!r}", self.particle_bounds))
 
 
+#: why a guard bounds the layers a particle crosses in one outer step; the end of its ``detail``
+START_DEPTH_TEXT = ("the depth stays right in a longer step, but the current of the whole step is "
+                    "taken near the depth where it starts, so a particle that crosses several "
+                    "layers misses the change of the current over them")
+
+#: the same where the vertical speed follows from the water sampled at the start of the step
+START_SAMPLE_TEXT = ("the current and the water of the whole step are taken near the depth where "
+                     "it starts, so a particle that crosses several layers misses their change "
+                     "over them, in its way and in its vertical speed")
+
+
 @dataclass(frozen=True)
 class OuterGuard:
     """A bound on the outer time step: a warning when ``|dt| > dt_max`` (s).
@@ -252,6 +263,10 @@ def _unbound_field_has_depth(stream: str, role: str) -> bool:
     raise ValueError("field_has_depth: no module bound")
 
 
+def _unbound_mesh_share() -> float:
+    raise ValueError("mesh_share: the context was built without a mesh")
+
+
 def _no_seed_weights() -> Optional[np.ndarray]:
     """The weight column of a context built without one."""
     return None
@@ -272,8 +287,8 @@ class PreflightContext:
         The interface depths on z-level and HEALPix meshes; None on sigma
         meshes.
     depth : ndarray
-        The bed depth per node; with velocities on the cell sides in 3-D the floors of the
-        wet cells.
+        The bed depth per node; with velocities on the cell sides, where the mesh has levels,
+        the floors of the wet cells.
     Dmin, z0b_min : float
         The run's minimum water depth and minimum bed roughness length, m.
     dt, time_dir : float
@@ -315,16 +330,31 @@ class PreflightContext:
         of the run gives them.
     resuspension : str
         ``numerics.beaching.resuspension``; ``"never"`` without beaching.
+    mesh_cut : str or None
+        What cut the mesh out of a larger one, as the reader saw it (a
+        regional extract, ``mesh.crop_bbox``); None where the reader saw no cut.
+    beaching_enabled : bool
+        ``numerics.beaching.enabled``.
+    z_levels_full : ndarray or None
+        The interface depths before ``mode.max_levels`` cut them
+        (``z_levels`` itself in a run that cuts nothing); None on sigma meshes.
+    bed_stepped : bool
+        The bed depths are interface depths of the level table (the deepest
+        level with data), because the mesh source holds no depth variable.
+    open_edges_known : bool
+        The mesh tells its open edges from its coast (velocities on the cell sides).
+    maps : mapping of str to str
+        ``"<file name>, <variable>"`` of every map of ``data.maps`` (empty without).
 
     :meth:`statistics_weights` gives the settings of ``statistics.weights``.
-    Six methods call what the engine supplied: :meth:`seed_column`
+    Seven methods call what the engine supplied: :meth:`seed_column`
     (column ``k`` of the seed file, tiled to the particles), :meth:`seed_weights`
     (its weight column, or None), :meth:`first_record`
     (the payload of the run's global step 0, read on the first call),
     :meth:`dz_min` (the smallest full layer thickness in a depth range),
-    :meth:`field_units` (the units of a field the module requests) and
+    :meth:`field_units` (the units of a field the module requests),
     :meth:`field_has_depth` (whether that field is sampled at the particle's
-    depth).
+    depth) and :meth:`mesh_share` (the share of the sphere the mesh covers).
     """
     mesh_type: str
     backend: str
@@ -367,9 +397,16 @@ class PreflightContext:
     _primary_depths: Mapping[str, bool] = field(default_factory=dict, repr=False)
     statuses: FrozenSet[str] = frozenset()
     resuspension: str = "never"
+    mesh_cut: Optional[str] = None
+    beaching_enabled: bool = False
+    z_levels_full: Optional[np.ndarray] = None
+    bed_stepped: bool = False
+    open_edges_known: bool = False
+    _mesh_share: Callable[[], float] = field(default=_unbound_mesh_share, repr=False)
+    maps: Mapping[str, str] = field(default_factory=lambda: MappingProxyType({}))
 
     def __post_init__(self) -> None:
-        for name in ("z_levels", "depth", "release_step", "release_z"):
+        for name in ("z_levels", "depth", "release_step", "release_z", "z_levels_full"):
             object.__setattr__(self, name, _read_only(getattr(self, name)))
         object.__setattr__(self, "modules", MappingProxyType(dict(self.modules)))
         object.__setattr__(self, "stream_fields", MappingProxyType(dict(self.stream_fields)))
@@ -419,3 +456,8 @@ class PreflightContext:
         ``StreamFieldInfo.has_depth`` of a role not read with ``level: top``.  ValueError for
         a field the module does not request."""
         return self._field_has_depth(stream, role)
+
+    def mesh_share(self) -> float:
+        """The area of the mesh elements over the area of the sphere (the world ocean covers
+        about 0.71), computed on the first call and kept."""
+        return self._mesh_share()

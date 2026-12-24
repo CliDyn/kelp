@@ -36,6 +36,7 @@ import pytest
 import xarray as xr
 
 from kelp.engine import registry
+from tests._interval_warning import interval_warnings
 from tests._module_masked import Masked
 from tests._sea_ice_meshes import lonlat_mesh
 from tests._sea_ice_synth import (healpix_ice_seeds, healpix_ice_set, pixel_field,
@@ -458,11 +459,29 @@ def _refused_before_output(cfg, tmp_path, match):
     return str(exc.value), err
 
 
+def test_monthly_means_run_with_a_warning(tmp_path, masked):
+    """Means of January to April stamped at the month ends, with their bounds: one warning in the
+    run and in ``kelp info``, and a floe that goes with the constant 0.02 m/s.  Mutants: the refusal
+    of more than a day -> red; the months refused as uneven -> red."""
+    ends = np.cumsum([0, 31, 28, 31, 30]) * DAY
+    cfg = _case(tmp_path, _patch(), ends[1:], {"uice": 0.02, "vice": 0.0, "a_ice": 0.9},
+                seeds=[(0.5, 71.0)], bounds=np.stack([ends[:-1], ends[1:]], axis=1),
+                data={"time_averaging": "mean"},
+                time={"start_date": "2005-02-14", "n_steps": 10},
+                numerics={"integrator": "euler", "dt": DAY, "temporal_interp": True})
+    (text,) = interval_warnings(cfg)
+    assert "up to 31 days (2678400 s) apart, more than a day; means over longer" in text
+    (store,) = [p for p in tmp_path.glob("*.nc") if p.name != "data.nc"]
+    with xr.open_dataset(store) as t:
+        way = float(t["lon"][0, -1]) - 0.5
+    assert way == pytest.approx(0.02 * 10 * DAY / (111120.0 * np.cos(np.deg2rad(71.0))), rel=1e-3)
+
+
 def test_preflight_refusals_before_output(tmp_path, masked):
     """Each refused before any file is written, and by ``kelp info`` with
     exit 1: a HEALPix pure-ice run without ``mesh.wet_mask_vars`` (also when
     ``mesh.meshpath`` is an ocean store without ``uice``); element-layout
-    ``uice``, ``vice``; monthly records (30 days apart); discrete mode with
+    ``uice``, ``vice``; discrete mode with
     ``dt = 43200`` on daily records (record 1 is 43200 s off the step grid at
     boundary 1).
 
@@ -488,12 +507,6 @@ def test_preflight_refusals_before_output(tmp_path, masked):
     cfg = _case(el, mesh, _daily(4), {"uice": 0.02, "vice": 0.0, "a_ice": 0.9},
                 seeds=[(1.0, 71.0)], dims={"uice": "elem", "vice": "elem"})
     _refused_before_output(cfg, el, "element u, v are refused: FESIM velocities are node fields")
-
-    mo = tmp_path / "monthly"
-    cfg = _case(mo, mesh, np.arange(4) * 30 * DAY + STAMP,
-                {"uice": 0.02, "vice": 0.0, "a_ice": 0.9}, seeds=[(1.0, 71.0)],
-                data={"time_averaging": "instant"}, numerics={"integrator": "euler"})
-    _refused_before_output(cfg, mo, "more than one day apart")
 
     di = tmp_path / "discrete"
     cfg = _case(di, mesh, _daily(6), {"uice": 0.02, "vice": 0.0, "a_ice": 0.9},
@@ -527,8 +540,8 @@ def test_preflight_runs_per_realization_window(tmp_path, masked):
     bad = tmp_path / "bad"
     cfg = _case(bad, mesh, _gap_stamps(10, 5), fields, seeds=[(1.0, 71.0)], **sections)
     text, err = _refused_before_output(
-        cfg, bad, "modules.masked: realization 1: the ice velocity records are more than one "
-                  "day apart")
+        cfg, bad, "modules.masked: realization 1: the ice velocity records are not evenly "
+                  "spaced")
     assert "record 5 (2005-01-06T23:15:00) and record 6 (2005-01-08T23:15:00)" in text
     assert text in err
 

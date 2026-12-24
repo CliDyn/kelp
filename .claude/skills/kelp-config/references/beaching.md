@@ -18,7 +18,7 @@ Two setups: counting strandings ("how many wash up, and where") and the "revert 
    | criterion | a particle becomes BEACHED when | trap |
    |---|---|---|
    | `on_failure` | the integrator kills it (its step leaves the water) and it stops in an element that touches the rim (a side or a corner on it), at any depth, or over a node shallower than `zone_depth` (default 2·`depth_min` = 0.6 m) | a step longer than an element may begin further inside: that particle stays `outside` with the default `zone_depth`. Runs of KELP before 1.4.0 with `on_failure` alone or with `depth` beached nothing over deep water |
-   | `coastal_element` | it is inside any rim element | the rim includes the open-sea boundary; a seed in a rim element beaches on the first step |
+   | `coastal_element` | it is inside any rim element | on node/element meshes the rim includes the open-sea boundary (not on side-velocity C-grid meshes, see below); a seed in a rim element beaches on the first step |
    | `depth` | its node is shallower than `depth_min` (0.3 m) | needs drying nodes (or `use_eta` with an ssh variable) |
 
    `failure_reason` does not separate the coast from the open sea: a step that leaves the mesh is `OUT_OF_BOUNDS` on
@@ -144,3 +144,30 @@ later is this block, copied literally (values are the gates, not examples):
   every particle over shallower water). Verified on a micro run: a drifter at
   the coast keeps ALIVE with a frozen position and moves again when the flow
   turns; the hook's cost was negligible (re-measure on your run).
+
+## Side-velocity C-grid meshes (`mesh.nemo_grid: cgrid`, `mesh.type: mitgcm`)
+
+On side-velocity meshes (`docs/beaching.md` §6), the rim does **not** include
+open edges: `SideGrid.closed_sides` tells closed coasts (including closed walls
+at the border of the model's arrays) apart from open edges of a regional crop.
+Because levels are fixed and nothing falls dry:
+
+- **`criteria` must include `on_failure`** (alone or with `coastal_element` or
+  `stochastic`). `depth`, `use_eta`, `dry_mask_var`, and `zone_depth` are
+  refused before any output; `depth_min` and `rewet_hysteresis` have no effect.
+- Every wet cell counts as under water (`H_raw` stays infinite), so the
+  "revert and retry" wall needs none of the depth gates above -- only
+  `criteria: [on_failure]`, `resuspension: auto`, and `min_wet_steps: 1` (and
+  for counting strandings, `criteria: [on_failure]` with `resuspension: never`).
+  Particles exiting through an open crop edge stay `OUTSIDE` rather than
+  beaching, also when their step began beside a coast (no post-hoc `OPEN_ARC`
+  split needed; `docs/beaching.md` section 6).
+- On every mesh (not only C-grids), KELP checks the straight line of each step
+  against the coast whenever wind, waves, sea ice, icebergs, or horizontal
+  diffusion are active (except 2-D C-grid runs with diffusion alone, without
+  modules and without beaching), stopping steps across land unless the water
+  leads to the end of the step close by: a step through the middle of a square
+  island passes when the island is narrower than 0.90 of the step
+  (`docs/beaching.md` section 7). Still keep `numerics.dt` short against the
+  scales of the flow and the coast because a stopped step ends at its start
+  position.

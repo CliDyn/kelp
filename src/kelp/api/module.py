@@ -41,7 +41,7 @@ class Module(Protocol):
       the run with a ``ValueError``; default: the parsed instance itself.
     - ``initial_pairs() -> Sequence[Tuple[int, int]]``: the ``(status, reason)`` pairs the
       module's ``init_particles`` kernel may give a particle at its release, each of ``ALIVE``
-      or ``SURFACED`` with a reason 0-11; non-empty exactly when the module writes the resource
+      or ``SURFACED`` with a reason 0-12; non-empty exactly when the module writes the resource
       ``status.initial``.  The pairs join the run's declared statuses and reasons as the
       proposals do; default ``()``.
     - ``capability_name() -> str``: the name the capability matrix matches the module by (a
@@ -52,8 +52,8 @@ class Module(Protocol):
       ``arrays["status"]``, the final status of every particle, or None for no line; a
       ``warnings.warn`` in it is the run's closing warning; default: no line.
     - ``leg_monitor(dt) -> object or None``: a fresh observer of one leg of a run with the step
-      ``dt`` (s): its ``update(arrays)`` runs once per step, before the ``post_step`` kernels,
-      and gets the live properties, ``arrays["status0"]`` (the status at the step start),
+      ``dt`` (s): its ``update(arrays)`` runs once per step, after the ``post_step`` kernels
+      have written and before the statuses are settled, and gets the live properties, ``arrays["status0"]`` (the status at the step start),
       ``arrays["status"]`` (after stranding) and, where the run samples ice at the step end, the
       samples those kernels read (``ice_conc``, ``ice_conc_ok``, ...); its ``summary() ->
       Optional[str]`` gives a line after the one of ``leg_summary``.  It lives in memory only
@@ -66,12 +66,18 @@ class Module(Protocol):
       (``mode.time_dir < 0``) of a module whose ``backward_policy()`` is ``REFUSE``, with the
       setting that allows one; it stands before the checks of the module's outcomes and
       proposals.  Default None: the texts of those checks.
+    - ``bed_map() -> Optional[Tuple[str, str, str]]``: the map of the sea bed the module asks
+      for, ``(name in data.maps, "footprint" | "centre", property)``, or None (the default: the
+      bed of the mesh).  ``depth_nn`` of every ``post_step`` kernel of the run is then the depth
+      of the map where it has a value, with ``"footprint"`` the least one within half of the
+      length that the float64 ``property`` of the module holds (m) at the step start; ground
+      above 1 m counts as 1 m.  ``depth_map_ok`` tells the kernels of this module where.
 
     - ``boundaries() -> Boundaries``: the outcomes at the sea surface and the bed, checked
       against ``boundary.surface`` and ``boundary.bottom`` in ``resources().writes``; default
       ``Boundaries()`` (both ``CLAMP_ALIVE``).
     - ``proposals() -> Sequence[Tuple[int, int]]``: the ``(status, reason)`` pairs the module
-      may propose (any reason 0-11), checked against ``status.proposal`` in
+      may propose (any reason 0-12), checked against ``status.proposal`` in
       ``resources().writes``; default ``()``.
     - ``backward_proposals() -> Sequence[Tuple[int, int]]``: the pairs of ``proposals()`` the
       module's ``post_step`` kernel may propose in a backward run (``mode.time_dir < 0``); a
@@ -133,11 +139,13 @@ class Module(Protocol):
       knows which part of its term reverses (a wind drift ``alpha * (u10 - u_base)`` is
       ``+0.285`` m/s forward and ``-0.285`` backward for a 10 m/s wind over a 0.5 m/s current
       and ``alpha = 0.03``).  It writes the resource ``velocity.add``.
-    - **Random draws.** ``init_particles``, ``update_state`` and ``post_step`` kernels draw with
+    - **Random draws.** ``init_particles``, ``update_state``, ``post_step`` and ``post_resolve``
+      kernels draw with
       ``ops.rng_uniform01`` / ``rng_uniform_pair`` / ``rng_normal(seed, real_id, pid, g,
       ops.comp_code(0, stream_id, module_id))``, ``stream_id`` from ``rng_streams()``.  The
-      ``update_state`` and ``post_step`` kernels of one step share the key ``(seed, real_id,
-      pid, g)``, so a module that draws in both hooks uses a different stream in each.  A draw
+      ``update_state``, ``post_step`` and ``post_resolve`` kernels of one step share the key
+      ``(seed, real_id, pid, g)``, so a module that draws in more than one of them uses a
+      different stream in each.  A draw
       does not depend on the shard layout, the block or the thread count; an ``update_state``
       kernel skipped in a backward run (``FREEZE_STATE``) draws nothing.  ``velocity_add``
       kernels draw no random numbers.

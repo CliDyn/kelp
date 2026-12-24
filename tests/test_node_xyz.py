@@ -289,7 +289,7 @@ class TestNodeXyzTable:
             find_nearest_nodes(mesh, np.array([0.1]), np.array([0.2]))
         with pytest.raises(RuntimeError, match="build_search"):
             find_containing_elements_walk(mesh, np.array([0.1]), np.array([0.2]),
-                                          np.array([0], dtype=np.int32))
+                                          np.array([-1], dtype=np.int32))
         # the integrators' launch sites all go through _require_node_xyz
         # (pinned by the AST test below)
 
@@ -407,8 +407,7 @@ _KERNEL_CALLS = {
     "_grid_hash_nearest_3x3", "_grid_hash_nearest_widened",
     "_grid_hash_nearest_exact", "_grid_hash_nearest_batch",
     "_gh_scan_cell", "_gh_scan_row_range", "_gh_scan_row_window",
-    "_loop_walk_containing", "_fused_site_anchor", "_rk45_eval",
-    "_rk45_kernel_2d",
+    "_fused_site_anchor", "_rk45_eval", "_rk45_kernel_2d",
     "fused_kernel",                 # the generic launch of the 2-D runners
 }
 _DEF_MARKERS = {"gh_node_ids", "gh_far_rows", "far_rows"}

@@ -540,7 +540,7 @@ def test_lock_driver_rendered(tmp_path, mods):
 
     spec = KernelSpec("velocity_lock", lp.lock_never, ("time_dir",), ("alpha",),
                       vel_lock_kind="state")
-    plan = ColumnPlan(active=False, runs=False, kick=False, n_sub=1, dt_sub=H, curvature=None,
+    plan = ColumnPlan(active=False, runs=False, kick=False, n_sub=1, dt_sub=H,
                       attributes={}, lines=(), init=None, column=None, constants={})
     module = SimpleNamespace(kernels=(spec,))
     for p in (plan, None):

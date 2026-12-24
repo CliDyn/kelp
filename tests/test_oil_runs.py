@@ -24,6 +24,7 @@ from tests import _resume_helpers as rh
 from tests import _surface_drift_synth as sd
 from tests._bitwise import assert_bitwise
 from tests._info_refusal import info_error
+from tests._interval_warning import interval_warnings, long_interval
 from tests._oil_case import (ALIVE, BEACHED, CURRENT, DT, H, HS, NOT_RELEASED, OUTSIDE, SALT,
                              SURFACED, TP, UST, WIND)
 
@@ -396,18 +397,17 @@ def test_kelvin_and_celsius_oil(spill_files, spill, tmp_path):
     assert [_attrs(o.store)["oil_temp_offset"] for o in (out, spill)] == [273.15, 0.0]
 
 
-def test_daily_forcing_refused(tmp_path):
-    """Daily records of the wind, or of the waves, are refused before any output, naming the key;
-    with ``max_forcing_interval_h: 24`` the run is accepted and the store records the limit.
+def test_daily_forcing_warns(tmp_path):
+    """Daily records of the wind, or of the waves, give a warning that names the key; with
+    ``max_forcing_interval_h: 24`` there is none and the store records the value.
 
     Changes of the source that turn it red: the limit not passed on with the wind, or with the
     waves; the attribute from the default."""
     for name, every in (("wind", {"wind_every": 24.0}), ("waves", {"waves_every": 24.0})):
         files = oc.box(tmp_path / name / "files", hours=48, **every)
-        cfg = _storm_config(tmp_path / name / "refused", files, n=2, n_steps=2)
-        text = _refused(cfg)
-        assert "longer than the limit of 21600 s of modules.oil" in text
-        assert text.endswith("or raise modules.oil.max_forcing_interval_h")
+        texts = interval_warnings(_storm_config(tmp_path / name / "warned", files, n=2, n_steps=2))
+        assert texts and all(t.endswith(long_interval("oil", "max_forcing_interval_h", 21600))
+                             for t in texts), texts
         cfg = _storm_config(tmp_path / name / "run", files, n=2, n_steps=2,
                             max_forcing_interval_h=24)
         oc.tracked(cfg)

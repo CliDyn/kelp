@@ -34,6 +34,36 @@ is in the README's *Config file reference* and, with full prose, in
   interval, the start a whole number of steps from a record), or the run is
   refused at startup.
 
+**Choosing a step.** A step should carry a particle over less than one mesh cell,
+and it should be shorter than the interval of the wind, currents and tides that
+matter. The first limit is the cell width divided by the fastest speed; take a
+fraction of it. A 1/6 degree cell at 40 N is about 14 km wide, a current of 1 m/s
+crosses it in 4 h, so 1 h is a good start. The test is a second run with half the
+step. Nothing warns of a step that is too long: on a 1/6 degree box with 3-hourly
+wind, after 10 days, particles lay 7 km (median) from those of a run at 1 h when
+the step was 1 day, and 21 km when it was 5 days; the largest distances were 210
+to 250 km.
+
+**The layer-crossing warning of settling and swimming particles.** `buoyancy`
+with prescribed speeds, `dvm`, `regulated_sinking` and, with `guard.w_max`,
+`biofouling` warn when a particle can cross more than a set part (half by
+default) of the thinnest layer in one step. In every step the current moves the
+particle first, near the depth where the step starts, and the vertical motion of
+the module follows. In a step over several layers the particle therefore misses
+the change of the current over them. With `buoyancy` at prescribed speeds and
+`dvm` the depth stays right. With `biofouling`, `regulated_sinking` and the
+settling laws of `buoyancy` (which count such steps in the output instead of
+warning) the vertical speed too follows from the water where the step starts.
+
+The limit is often much stricter than the result needs, because it takes the
+thinnest layer of the whole mesh: a thin layer at the surface, or one thin bottom
+cell of a C-grid. The warning names a `dt` that satisfies it and lands on the
+records; more vertical sub-steps do not help. Whether you need that `dt` shows
+the run with half the step. Two examples: sinking beads ended the same at 1800 s
+and at 450 s (348 alive, 34 outside, 3618 settled against 350, 32 and 3618), and
+larvae with `dvm` on a grid of 75 levels were at the right depths at 900 s where
+the warning asked for 10 s.
+
 Mechanics of the time axis (auto-detection, `file_dt`, the time-averaging
 midpoint shift) are in [`io_and_time.md`](io_and_time.md).
 
@@ -80,14 +110,20 @@ the **end** of the averaging window. Set `time_averaging: mean` to shift each
 timestamp to the window midpoint; `instant` for snapshots. If unset, KELP
 warns and suggests a default by mesh type (FESOM2, HEALPix, and MITgcm → `mean`, FESOM-C and NEMO → `instant`; for MITgcm state files and snapshots set `instant`).
 Output whose stamps are not the end of the window — a mean stamped at the START of its day or
-month, as stores written from GRIB with the reference time are (`healpix.md` §2) — needs
-`data.time_stamp` + `data.time_window` (e.g. `start` + `calendar_day`) in place of
+month, as stores written from GRIB with the reference time are (`healpix.md` §2), or at the CENTRE
+of its window, as NEMO (XIOS) and CMIP6 means are (`nemo/inputs_and_layouts.md` §3) — needs
+`data.time_stamp` + `data.time_window` (e.g. `start` + `calendar_day`, or `centre` + `calendar_month`) in place of
 `time_averaging`, for every mesh type: each record then sits at the centre of its window, and no
-midpoint shift follows (`configuration.md` §5, `io_and_time.md` §3).
+midpoint shift follows (`configuration/data.md` §5, `io_and_time/time_axis.md` §3).
+`kelp run` and `kelp info` warn when `mean` meets stamps at the centre: where the time bounds of the
+files show it, or, in files without bounds, where the model is known to stamp so (NEMO). The run goes
+on with the records half a window early. They warn too when a record is missing (an interval more than
+1.5 times the usual one): `mean` takes the window of the record after the gap from the record before
+it and places it too early. Complete the files, or run the parts before and after the gap separately.
 FESOM 1.4 (`mesh.type: fesom14`) is the exception: its reader resolves what time each record
 represents (the window centre of a mean, from the files' time bounds or the raw output schedule, or
 from `data.time_stamp` + `data.time_window`), so leave `time_averaging` unset — it is refused there
-(`io_and_time.md` §3).
+(`io_and_time/time_axis.md` §3).
 
 ## Multiple realizations (`time.num_runs`)
 
@@ -104,7 +140,7 @@ Release tracers from the same place(s) at different times in one run/output file
 — a pulsed or continuous source. All particles are pre-allocated and **frozen**
 (status `not_released`, written as NaN gaps) until their release time. The
 output records each particle's release position and release instant
-(`release_lon/lat/z`, `release_time`; see [`io_and_time.md`](io_and_time.md)
+(`release_lon/lat/z`, `release_time`; see [`io_and_time/output.md`](io_and_time/output.md)
 §5.3). Three ways; a seed-file offset adds to either kind of pulse:
 
 - **Repeated pulses** (config): `time.n_pulses` re-releases the whole seed set,
@@ -120,7 +156,7 @@ output records each particle's release position and release instant
 - **Per-particle release time** (seed file): a 4th column `release_sec` — an
   offset in seconds from the run start — per seed line. A 5th column, the
   particle's weight, is read only by the in-run statistics with
-  `statistics.weights` (`statistics.md` §6.2) and ignored otherwise; with it the
+  `statistics.weights` (`statistics/weights.md` §6.2) and ignored otherwise; with it the
   depth and `release_sec` columns must be written (0 allowed).
 
 ```yaml
@@ -137,8 +173,8 @@ its own release: it moves for `N = max_age_days · 86400 / dt` steps (a whole
 number, refused otherwise) and is then marked `expired` (status 5) for the rest
 of the run. Its last position is written once with status 5, then the records
 hold NaN like those of a particle not yet released. With beaching on, a
-stranded particle expires too unless `resuspension: never`, and a `LANDFAST`
-particle (`modules.sea_ice`) always expires. A long pulsed run
+stranded particle expires too unless `resuspension: never`; a `LANDFAST`
+particle (`modules.sea_ice`) and a `GROUNDED` iceberg (`modules.iceberg`) always expire. A long pulsed run
 with a maximum age keeps only the pulses still within their age moving; the
 expired ones no longer cost integrator time, but every particle keeps its row
 in memory and in the output (`performance.md` §3). Monthly releases on a daily
@@ -177,7 +213,7 @@ reads
 and a date or an age that the run would refuse is refused there too
 (`error: time: …`, exit status 1). A pulsed release cannot be sharded through
 the seed file: a shard header or `data.particle_offset` next to more than one
-pulse is refused, shard 0 included (`configuration.md` §5).
+pulse is refused, shard 0 included (`configuration/data.md` §5).
 
 ## What the run says about its particles
 
@@ -196,12 +232,12 @@ pulse is refused, shard 0 included (`configuration.md` §5).
   true depth of a slope can lie some metres under it. On a sigma mesh (FESOM-C) the line
   says "deeper than the still-water depth" and gives no warning, because the sea surface
   may stand higher; on a C-grid path (NEMO `nemo_grid: cgrid`, MITgcm) it says "on land or below the floor", where
-  the velocity is zero and a particle never moves; in a run with physics modules,
-  one on land ends as `outside` and one below the floor is brought back to it or above it
-  (`nemo.md` §5b).
+  the velocity is zero and a particle never moves; in a run with physics modules
+  or beaching, one on land ends as `outside` and a module brings one below the
+  floor back to it or above it (`cgrid_modules.md`, `beaching.md` §6).
 - **A line that is no numbers** (a header line, commas between the columns) is refused with
   the file, the line and the way out: `remove the header line or start it with #`.
-- **A negative depth** is refused (`configuration.md` §5, `inicloud`), except when a
+- **A negative depth** is refused (`configuration/data.md` §5, `inicloud`), except when a
   run begun before this rule continues from its checkpoint: it goes on with a warning.
 
 With pulses the line reads `500 x 12 pulses = 6000 particles`; a shard counts the seeds
@@ -249,14 +285,20 @@ leaves the mesh like one that drifts out through an open boundary, and both are
 true`) tells them apart by its `criteria`: `coastal_element` and `on_failure` strand a
 particle at every edge of the mesh, at any depth, so the open boundary of a regional mesh
 counts as coast too, `depth` in water shallower than `depth_min` (`beaching.md`). On a
-C-grid path (NEMO `nemo_grid: cgrid`, MITgcm) no flow crosses a coast, so without physics modules `outside` is the open edge
-and the note is absent. In a run with physics modules,
-wind, waves, or a horizontal diffusion kick can carry a particle onto land, where it ends
+C-grid path (NEMO `nemo_grid: cgrid`, MITgcm) no flow crosses a coast, so without physics modules and without beaching `outside` is the open edge
+and the note is absent. `outside (interpolation_failed)` is then no error: it counts the particles that left
+over an open edge of a crop when a trial point of the Runge-Kutta step crossed the edge first
+(`out_of_bounds` when only the end of the step did, so add the two), and the seeds outside the mesh.
+In a run with physics modules and beaching off,
+wind, waves, or a horizontal diffusion kick can carry a particle onto or across land (`beaching.md` section 7), where it ends
 `outside` (`OUT_OF_BOUNDS`) at its step-start position; the end of the run prints how many
-particles were pushed onto land and how many started in a land cell. How to tell the coast from the
-open edge in the output: `nemo.md` §5b.
+particles left the water at the coast (`pushed onto or across land`, counted on C-grid meshes only) and how many started in a land cell. With `numerics.beaching`
+enabled (`criteria: [on_failure]`, `beaching.md` section 6), steps that end on or cross land (in a dry cell,
+over a closed border of the raster, or across a strip of land) strand as `beached` instead and are counted on the `beached`
+line of the end report rather than under `outside`, while seeds that started in a land cell
+stay `outside`; open edges of a regional crop stay `outside`.
 
-On such a mesh a run without physics modules also counts, in a line of its own, the alive
+On such a mesh a run without physics modules and without beaching also counts, in a line of its own, the alive
 particles that `are on land or below the floor of their cell, where the velocity is zero`: seeds placed there,
 and the few whose step cut a corner of the coast (`mitgcm.md` §1).
 
@@ -276,9 +318,10 @@ README reference and [`configuration.md`](configuration.md); the mechanics are i
   `barycentric` / `edge_leastsq`, plus `edge_leastsq_bc` coastal ghosts) —
   [`interpolation.md`](interpolation.md) §1 (the edge-neighbor method is
   §1.2).
-- **Edge-walk element tracking** (`numerics.elem_search: walk` — search once
-  at release, then cross edges; identical results, faster) —
-  [`localization.md`](localization.md) §7.
+- **Edge-walk element tracking** (`numerics.elem_search: walk` -- search once
+  at release, then cross edges; bit-identical to `local`; choose `walk` on
+  C-grid and unfused runs with many particles and `local` on fused runs) --
+  [`localization.md`](localization.md) section 7.
 - **Horizontal velocity linear in depth** (`mode.uv_vertical: linear`, 3-D
   runs on z-level meshes and on FESOM-C sigma meshes, where it is linear in
   the sigma fraction: node-layout u/v with `uv_interp: barycentric`,
@@ -290,7 +333,9 @@ README reference and [`configuration.md`](configuration.md); the mechanics are i
 ## Output and restart
 
 Set `data.output_path` to stream trajectories to disk (backend by extension:
-`.nc` → NetCDF, `.zarr` → Zarr; empty = keep in RAM). Enable periodic restart
+`.nc` → NetCDF, `.zarr` → Zarr; empty = keep in RAM). A run without `--resume`
+**replaces** an output that already exists there, the statistics store included;
+`kelp run` and `kelp info` name every file it replaces. Enable periodic restart
 checkpoints with `numerics.checkpoint_freq: N` (written into the same file).
 
 ```python
@@ -309,7 +354,7 @@ that record's date as CF epoch and the forcing's calendar, release positions
 and times per particle, velocities NaN where a particle was not alive through
 the step (in a run whose modules declare `surfaced`: `vel_u`/`vel_v` also kept
 for a surfaced particle, `vel_w` NaN for it). Files written by earlier engines (record dimension `obs`) stay
-readable. The full layout is in [`io_and_time.md`](io_and_time.md) §5.
+readable. The full layout is in [`io_and_time/output.md`](io_and_time/output.md) §5.
 
 `numerics.output_float32: true` writes the float record variables (`lon`, `lat`,
 `z`, the velocities, the sampled fields, and written record-scope float module
@@ -320,14 +365,14 @@ carries `output_float32 = 1`, and `kelp info`
 prints a `Trajectory output: float32` line). Stored positions are then rounded to
 below a metre, so keep the default for analyses of sub-metre position differences.
 A resumed job must keep the precision the store was written with
-([`io_and_time.md`](io_and_time.md) §5.1).
+([`io_and_time/output.md`](io_and_time/output.md) §5.1).
 
 NetCDF holds a write lock while open (unreadable mid-run, and a hard-killed run
 leaves it unclosed); set `numerics.output_flush_every: N` for periodic
 close/append so it stays readable. Zarr is lock-free. The writer/restart
 mechanics and the resume recipe are in [`io_and_time.md`](io_and_time.md).
 
-For a long run that spans multiple compute jobs, use **`kelp run --resume --max-wall`** (next subsection), which appends to the same trajectory store and continues the same statistics store in place. The lower-level `write_restart_file(...)` function remains available for custom drivers that want separate numbered restarts and per-segment stores ([`io_and_time.md`](io_and_time.md) §6).
+For a long run that spans multiple compute jobs, use **`kelp run --resume --max-wall`** (next subsection), which appends to the same trajectory store and continues the same statistics store in place. The lower-level `write_restart_file(...)` function remains available for custom drivers that want separate numbered restarts and per-segment stores ([`io_and_time/restarts.md`](io_and_time/restarts.md) §6).
 
 ### Resumable runs: `--resume`, `--max-wall` and `--stop-every`
 
@@ -348,6 +393,8 @@ Setting `numerics.resume: auto` (or `--resume`), `numerics.max_wall_minutes` (or
 | `0` | Run finished (step count reached, or forcing exhausted under `on_exhausted: stop`). With `--resume` (`numerics.resume: auto`), a further submission sees the completed checkpoint, prints one line and exits `0` without reading the mesh or forcing, leaving committed outputs untouched (any leftover `.tmp*` partial restart sibling may be removed). Without `--resume`, a repeat submission removes the old restart and starts fresh from step 0. |
 | `75` | Scheduled `--stop-every` multiple reached, emergency wall budget reached, or `SIGTERM` received (when `--max-wall` or `--stop-every` is set); a complete checkpoint was written. Submit again with `--resume` to continue. |
 | Other (`1`, `2`, …) | Failure (configuration/refusal error, bad CLI argument, or runtime error). |
+
+KELP uses **no lock file**: ensure **one job per shard at a time** through the scheduler (for example with Slurm `--dependency=singleton` below).
 
 **Fixed-length legs (`--stop-every N`).** When `numerics.stop_every` (CLI `--stop-every N`) is set, each job stops at the **first global step `g > start_step_i` that is a multiple of `N`** (`g % N == 0`), writes a complete standalone checkpoint, and exits `75`. All shards of a run therefore stop at the exact same global step by construction, regardless of per-shard speed differences. The natural end is unchanged: if the run reaches `n_steps` first, or if forcing is already exhausted for the next step under `on_exhausted: stop` when `g` hits the grid, the run completes normally (`restart_run_complete`, exit `0`). `--stop-every N` does not require `--max-wall` and does not alter `checkpoint_freq`. When paired with `--max-wall`, the wall budget serves only as an **emergency stop**: if `--max-wall` (or `SIGTERM`) stops a leg off the grid (`c % N != 0`), the exit line prints a warning noting that shards may be out of step and naming the next multiple `((c + 1) // N + 1) * N` where the following job realigns. `SIGTERM` always stops immediately at the next step boundary (even without `--max-wall`, via `resume.StopFlag`, cancelling any queued background read or shared-cache lock wait). `--stop-every` is an operational key (excluded from the run record and statistics compatibility record), so adding, changing, or removing it between legs preserves compatibility and bit-identical outputs. When `stop_every` is omitted, stdout and diagnostics are unchanged.
 
@@ -372,11 +419,11 @@ A budget or `--stop-every` exit follows at least one executed step (a run can st
 **What a user meets in practice.**
 
 - **Same-run contract.** A resumed job must be the same run. Before writing any byte, KELP compares the canonical run record stored in the restart and on the trajectory store (`kelp_run_record`) and refuses any mismatch, naming the first differing key. Run-defining keys include `mode`, `mesh` (with `mesh.wet_mask_vars` entering the
-record only when set), `time`, `numerics` (including `dt`, `output_freq`, `diffusion.seed`, `temporal_interp`; the keys `diffusion.az_dt_sub_max` (a 3-D run with the `A_z` kick) and `diffusion.az_guard_f` (only when the vertical column step is active) only when set, so configs without them keep their records), the `data.ncinput*` / `data.inicloud` / `mesh.meshpath` fingerprints (file names, sizes and mtimes), `data.particle_offset`, `n_particles`, the resolved settings (including `kelp_version`), the `modules` section when physics modules are configured (module names, versions, ids and canonical settings), and the `statistics` compatibility dict (which carries `derived.<name>.ts_convention: "teos10"` inside `outputs.statistics` only when `data.ts_convention: teos10` and `statistics.derived` is configured; in `run.data`, `data.ts_convention` is recorded as `"teos10"` only when a configured physics module reads it — such as `modules.buoyancy` with `law` — and omitted otherwise, so omitting it and setting `eos80` explicitly share one run record, and changing it without `statistics.derived` or a reading module changes no record), `trajectories` selection, trajectory format and, when set, the trajectory precision (`numerics.output_float32`, recorded as `trajectory_dtype`). Keys free to change between jobs are `numerics.resume`, `numerics.max_wall_minutes`, `numerics.stop_every`, `numerics.checkpoint_freq`, `numerics.output_flush_every`, `numerics.prefetch_size`, `numerics.prefetch_background`, `numerics.shared_fields_dir`, `numerics.shared_fields_generation`, `-v`, and the statistics keys already excluded from compatibility (e.g. `statistics.max_memory_gb`, `field_events` `pending_capacity`). Checkpoint discovery follows the restart path: without statistics that path is derived from `-o` / `data.output_path`, so changing `-o` points at a different destination with no checkpoint and starts fresh at step 0; with a `statistics:` section, the statistics destination (`statistics.output_path`, or `<trajectory stem>_stats.zarr` when omitted) controls checkpoint discovery (`<store>_restart.nc`), so if `statistics.output_path` is explicit and only `-o` changes, `--resume` still finds the existing checkpoint and refuses the missing or incompatible trajectory store — change the statistics destination as well when starting a separate run.
-- **Kills and recovery.** A process kill (`SIGKILL`, scheduler timeout) with a valid checkpoint and surviving stores falls back to the previous complete checkpoint. The next `--resume` job removes any `.tmp*` restart siblings, truncates any extra trajectory records written past the checkpoint (in-place for Zarr; one-time same-directory copy-truncate for NetCDF when the file holds more records than the checkpoint — see [`io_and_time.md`](io_and_time.md) §6), and reopens the statistics store at the checkpoint's generation, removing any uncommitted or later generations and unreferenced row parts. After a node crash or filesystem loss where a store holds fewer records than the checkpoint names, or when a restart file under its final name is incomplete or disagrees with its stores, resume always refuses rather than silently skipping or overwriting.
+record only when set), `time`, `numerics` (including `dt`, `output_freq`, `diffusion.seed`, `temporal_interp`; in a 3-D run with the `A_z` kick, `diffusion.az_dt_sub_max` records the longest sub-step in effect — `300.0` by default with `var_az`, or the explicit value when set — and is omitted otherwise), the `data.ncinput*` / `data.inicloud` / `mesh.meshpath` fingerprints (file names, sizes and mtimes), `data.particle_offset`, `n_particles`, the resolved settings (including `kelp_version`), the `modules` section when physics modules are configured (module names, versions, ids and canonical settings), and the `statistics` compatibility dict (which carries `derived.<name>.ts_convention: "teos10"` inside `outputs.statistics` only when `data.ts_convention: teos10` and `statistics.derived` is configured; in `run.data`, `data.ts_convention` is recorded as `"teos10"` only when a configured physics module reads it — such as `modules.buoyancy` with `law` — and omitted otherwise, so omitting it and setting `eos80` explicitly share one run record, and changing it without `statistics.derived` or a reading module changes no record), `trajectories` selection, trajectory format and, when set, the trajectory precision (`numerics.output_float32`, recorded as `trajectory_dtype`). Keys free to change between jobs are `numerics.resume`, `numerics.max_wall_minutes`, `numerics.stop_every`, `numerics.checkpoint_freq`, `numerics.output_flush_every`, `numerics.prefetch_size`, `numerics.prefetch_background`, `numerics.shared_fields_dir`, `numerics.shared_fields_generation`, `-v`, and the statistics keys already excluded from compatibility (e.g. `statistics.max_memory_gb`, `field_events` `pending_capacity`). Checkpoint discovery follows the restart path: without statistics that path is derived from `-o` / `data.output_path`, so changing `-o` points at a different destination with no checkpoint and starts fresh at step 0; with a `statistics:` section, the statistics destination (`statistics.output_path`, or `<trajectory stem>_stats.zarr` when omitted) controls checkpoint discovery (`<store>_restart.nc`), so if `statistics.output_path` is explicit and only `-o` changes, `--resume` still finds the existing checkpoint and refuses the missing or incompatible trajectory store — change the statistics destination as well when starting a separate run.
+- **Kills and recovery.** A process kill (`SIGKILL`, scheduler timeout) with a valid checkpoint and surviving stores falls back to the previous complete checkpoint. The next `--resume` job removes any `.tmp*` restart siblings, truncates any extra trajectory records written past the checkpoint (in-place for Zarr; one-time same-directory copy-truncate for NetCDF when the file holds more records than the checkpoint — see [`io_and_time/restarts.md`](io_and_time/restarts.md) §6), and reopens the statistics store at the checkpoint's generation, removing any uncommitted or later generations and unreferenced row parts. After a node crash or filesystem loss where a store holds fewer records than the checkpoint names, or when a restart file under its final name is incomplete or disagrees with its stores, resume always refuses rather than silently skipping or overwriting.
 - **Pulses at the end of forcing.** In resume mode, delayed-release activation runs after the forcing-availability check: a pulse due on a step without forcing (under `on_exhausted: stop`) is not released, so an uncut run and a run cut right before that step end with identical states.
 - **Module seed columns and counters on resume.** In runs whose physics modules read extra seed-file columns (such as `modules.buoyancy` with a settling `law` and `particle.<p>.source: seed_column`), preflight still reads and validates the seed columns on every leg, but particles already released take their parameter values from the restart file rather than re-running init kernels; delayed particles released during a later leg take their values from the seed columns. Trajectory-scope module counters (such as `buoyancy_invalid_ts_steps` and `buoyancy_layer_cross_steps`) continue accumulating from their checkpointed values across resumed legs, and each leg's summary line in the run log prints the running total of the run so far.
-- **Sharded runs.** Each shard has its own seed file, output path, standalone restart and statistics store, so shards resume independently with the same `--resume` command and merge afterwards with `utils/concat_trajectories.py` and `utils/concat_statistics.py --kind shards` as before. KELP uses **no lock file**: ensure **one job per shard at a time** through the scheduler. When co-resident shards share snapshots through `numerics.shared_fields_dir` in a directory on a node-local tmpfs, remember that tmpfs files count against the job's cgroup memory limit (and mapped pages can also appear in each process's RSS) with no cache-enforced size cap; if shards drift apart (for example, each stopping on its own wall budget and resuming at different steps), they map separate record windows and lose the sharing. Use `--stop-every N` (with `--max-wall` as an emergency backstop) so every shard stops at the exact same global step and resumes in step.
+- **Sharded runs.** Each shard has its own seed file, output path, standalone restart and statistics store, so shards resume independently with the same `--resume` command and merge afterwards with `utils/concat_trajectories.py` and `utils/concat_statistics.py --kind shards` as before. When co-resident shards share snapshots through `numerics.shared_fields_dir` in a directory on a node-local tmpfs, remember that tmpfs files count against the job's cgroup memory limit (and mapped pages can also appear in each process's RSS) with no cache-enforced size cap; if shards drift apart (for example, each stopping on its own wall budget and resuming at different steps), they map separate record windows and lose the sharing. Use `--stop-every N` (with `--max-wall` as an emergency backstop) so every shard stops at the exact same global step and resumes in step.
 
 **Checking progress with `kelp info`.** When resume mode is configured (or with `kelp info --resume config.yaml`), `kelp info` prints a `Resume:` block showing `resume`, `max wall` and (when set) `stop every <N> step(s)`, the restart file, last checkpoint (global step, steps done, steps left), trajectory record count (and whether extra records will be truncated), statistics generation, and state (`resumable`, `run complete (exit 0 without work)`, `no checkpoint: the next run starts at step 0`, or `not resumable: <reason>`).
 

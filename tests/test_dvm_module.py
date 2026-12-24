@@ -27,6 +27,7 @@ import pytest
 import yaml
 
 from kelp.api import BackwardPolicy, Boundaries, KernelSpec, OuterGuard, SubstepGuard
+from kelp.api.preflight import START_DEPTH_TEXT
 from kelp.core.config import load_config
 from kelp.engine import capabilities, registry
 from kelp.engine import preflight as pre
@@ -181,7 +182,7 @@ def _drive(driver, consts, z, z_bot, *, dt_sub, n_sub=1, kick=False, az_const=0.
                   np.zeros(n, np.uint64), pid_offset=0, seed=seed, real_id=0, g=g, t_n=0.0,
                   time_dir=1.0, dt=dt_sub * n_sub, dt_sub=dt_sub, n_sub=n_sub, kick=kick,
                   zlevel=True, has_field=False, az_field=None, az_const=az_const,
-                  z_levels=None, node_depth=None, z_top=0.0, top=top, bottom=bed,
+                  z_levels=None, z_top=0.0, top=top, bottom=bed,
                   consts=consts, particle={})
 
 
@@ -293,7 +294,7 @@ def _one_substep(z0, band, xi):
     z, status, reason = cr.column_step(
         alive=[True], z=[z0], z_bot=[300.0], nn=[0], pid_offset=0, seed=1, real_id=0, g=0,
         n_sub=1, dt_sub=60.0, kick=True, zlevel=True, has_field=False, az_field=None,
-        az_const=1.0e-2, z_levels=None, node_depth=None, z_top=0.0, top=cr.TOP["to_surfaced"],
+        az_const=1.0e-2, z_levels=None, z_top=0.0, top=cr.TOP["to_surfaced"],
         bed=cr.BED["to_settled"], w_of=w_of, xi_of=lambda i, k: xi)
     return float(z[0]), int(status[0]), int(reason[0])
 
@@ -337,7 +338,7 @@ def test_band_velocity_rows(tmp_path):
             alive=np.ones(z0.size, bool), z=z0, z_bot=bed, nn=np.zeros(z0.size, np.int32),
             pid_offset=0, seed=7, real_id=0, g=3, n_sub=4, dt_sub=60.0, kick=True,
             zlevel=True, has_field=False, az_field=None, az_const=1.0e-2, z_levels=None,
-            node_depth=None, z_top=0.0, top=cr.TOP["to_surfaced"], bed=cr.BED["to_settled"],
+            z_top=0.0, top=cr.TOP["to_surfaced"], bed=cr.BED["to_settled"],
             w_of=w_of)
     np.testing.assert_allclose(got, want, rtol=0, atol=1e-12)
     assert status.tolist() == want_status.tolist()
@@ -653,7 +654,7 @@ def test_declaration_and_capability(rule, tmp_path):
     2-D (row ``dvm_2d``), with RK45 (row ``rk45``), on the NEMO C-grid in 3-D and backward
     (``mode.time_dir: -1``, from ``kelp run`` too); allowed on FESOM-C sigma (row
     ``dvm_sigma``) and on FESOM2, FESOM 1.4 and HEALPix z-levels; the table of
-    ``docs/architecture.md`` is the rendered one.
+    ``docs/capabilities.md`` is the rendered one.
 
     Mutants: the ``dvm_sigma`` row after ``fesomc_sigma`` -> red; ``BackwardPolicy.ALLOW`` ->
     red."""
@@ -699,7 +700,7 @@ def test_declaration_and_capability(rule, tmp_path):
     ids = [r.row_id for r in capabilities.ROWS]
     assert ids.index("dvm_2d") < ids.index("fesomc_sigma")
     assert ids.index("dvm_sigma") < ids.index("fesomc_sigma")
-    text = (Path(__file__).parents[1] / "docs" / "architecture.md").read_text()
+    text = (Path(__file__).parents[1] / "docs" / "capabilities.md").read_text()
     block = text.split("do not edit by hand -->", 1)[1].split("<!-- end of capability-matrix",
                                                               1)[0]
     assert block.strip() == capabilities.render_markdown().strip()
@@ -749,11 +750,12 @@ def test_preflight_guards(tmp_path, capsys):
     assert guards == {"layer crossing": SubstepGuard("layer crossing", 250.0, "set", detail),
                       "switch timing": SubstepGuard("switch timing", 600.0, "set",
                                                     "dt_switch = 600 s")}
-    assert pf.outer_guards == (OuterGuard("layer crossing per step", 250.0, detail),)
+    why = f"{detail}; {START_DEPTH_TEXT}"
+    assert pf.outer_guards == (OuterGuard("layer crossing per step", 250.0, why),)
     outer = [t for t in warned if "outer-step guard" in t]
-    assert outer == [f"modules.dvm: the outer-step guard 'layer crossing per step' ({detail}) "
-                     "needs |dt| <= 250 s; the run's dt is 3600 s; dt = 250 s satisfies it "
-                     "(more sub-steps do not)"]
+    assert outer == [f"modules.dvm: the outer-step guard 'layer crossing per step' ({why}) "
+                     "needs |dt| <= 250 s; the run's dt is 3600 s; a dt of at most 250 s that "
+                     "fits the records satisfies it (more sub-steps do not help)"]
     got, _ = _preflight(tmp_path, {"dvm": _section("fixed_band")})
     pf, guards = _guards(got)
     assert got.plan.n_sub == 15 and set(guards) == {"layer crossing"}

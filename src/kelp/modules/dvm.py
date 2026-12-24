@@ -121,6 +121,7 @@ import numpy as np
 from kelp.api import ops
 from kelp.api import (BackwardPolicy, FieldRequirement, KernelSpec, OuterGuard, Preflight,
                       PropertySpec, Resources, SubstepGuard)
+from kelp.api.preflight import START_DEPTH_TEXT
 
 __all__ = ["CALENDAR_MAPPINGS", "D2R", "DielMigration", "GAMMA", "KERNEL_FUNCTIONS",
            "MODULE_ID", "TWO_PI", "band_velocity", "chl_attenuation", "dvm_phase_of",
@@ -795,7 +796,8 @@ class DielMigration:
             detail = (f"{LAYER_FRACTION:g}·Δz_min / max(w_down, w_up) = {LAYER_FRACTION:g}·"
                       f"{dz:g} m / {w_max:g} m/s")
             substep.append(SubstepGuard("layer crossing", bound, "set", detail))
-            outer.append(OuterGuard("layer crossing per step", bound, detail))
+            outer.append(OuterGuard("layer crossing per step", bound,
+                                    f"{detail}; {START_DEPTH_TEXT}"))
         if self._solar_time():
             dt_switch = float(self.params["dt_switch"])
             substep.append(SubstepGuard("switch timing", dt_switch, "set",

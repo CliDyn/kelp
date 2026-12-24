@@ -47,8 +47,8 @@ mode:
   # (FESOM2 and FESOM-C u/v), leastsq, edge_leastsq or barycentric — FESOM2
   # with a mesh diagnostic that has nlevels or zbar_e_bottom (no ice-shelf
   # cavities).  The output then has the attribute
-  # uv_vertical = "linear" (a misspelled key is ignored silently — check that
-  # attribute).
+  # uv_vertical = "linear" (a misspelled key has no effect; the run and
+  # `kelp info` list it in one warning).
   # uv_vertical: layer
 
   # Scalar fields sampled along trajectories (node-based dataset vars):
@@ -73,9 +73,9 @@ numerics:
 
   # uv_interp: leastsq        # leastsq (default; element-layout u/v only) / barycentric / edge_leastsq / side (auto for C-grid)
   # edge_leastsq_bc: freeslip # edge_leastsq boundary ghosts: freeslip / noslip (inert for other methods)
-  # elem_search: local        # local (default) / walk (track the containing element across edges;
-                              #   pays off on unfused runs: element-layout barycentric, edge_leastsq;
-                              #   node-layout barycentric with a next snapshot runs fused only under local)
+  # elem_search: null         # auto (default): walk on C-grid side-velocity meshes, local elsewhere;
+                              #   bit-identical to local; choose walk on unfused paths (incl. 3-D rk4)
+                              #   and keep local on whole-step fused kernels -- docs/localization.md
   # periodic_lon: [0.0, 10.0] # periodic fold window (idealized channels; mesh needs a ghost band past the window; strictly inside (-180,180))
   # periodic_lat: [0.0, 2.0]  # same for latitude (doubly-periodic boxes; strictly inside (-90,90))
   # w_interp: leastsq         # 3D W: nearest / leastsq / barycentric / idw
@@ -106,7 +106,7 @@ numerics:
   # stop_every: null          # integer >= 1: stop at first global step g > start_step with g % N == 0
   #                           #   (checkpoint & exit 75) so shards stay aligned; --max-wall is emergency only
 
-  # Stochastic horizontal diffusion (docs/configuration.md §3.1):
+  # Stochastic horizontal diffusion (docs/configuration/diffusion_and_beaching.md §3.1):
   # diffusion:
   #   enabled: true
   #   scheme: uniform         # uniform / em / m1 (em+m1 read Kh from the dataset)
@@ -118,11 +118,11 @@ numerics:
   #   # var_kh_meridional: Kh_meridional
   #   # dres_m: 1000.0        # Kh gradient offset, m (default mesh-derived)
   #   # kh_eval_position: end # split_rk only: sample Kh at 'start' or 'end' of step
-  #   # az_enabled: true      # vertical Az kick (3D only; Ito drift + reflective boundaries; refused on C-grid)
-  #   # az_const: 1.0e-4      # m^2/s, used when var_az unset (all readers except C-grid 3-D)
-  #   # var_az: Av            # 3D Az field from the dataset (FESOM2 z-level only, v1)
+  #   # az_enabled: true      # vertical Az kick (3D only; reflective boundaries)
+  #   # az_const: 1.0e-4      # m^2/s, used when var_az unset (all readers)
+  #   # var_az: Av            # 3D Az field from the dataset (FESOM2 z-level, NEMO C-grid)
 
-  # Beaching model (docs/configuration.md §3.2):
+  # Beaching model (docs/configuration/diffusion_and_beaching.md §3.2):
   # beaching:
   #   enabled: true
   #   criteria: [depth]       # depth / coastal_element / on_failure / stochastic
@@ -166,7 +166,7 @@ mesh:
 
 # --- Input / output -------------------------------------------------------
 data:
-  # Prefer EXPLICIT files (see docs/configuration.md §5.1 for the directory
+  # Prefer EXPLICIT files (see docs/configuration/input_files.md §5.1 for the directory
   # discovery rules and their traps — prefix globs, first-match-only, ...).
   ncinput: path/to/u.nc       # [REQUIRED] velocity file (or u-file if split)
   # ncinput_v: path/to/v.nc   # separate v file
@@ -234,7 +234,7 @@ time:
 # sigma2), optionally split by particle groups), written to a
 # Zarr store beside the trajectories: <trajectory stem>_stats.zarr. Unlike the
 # five sections above it refuses unknown keys, wrong types and explicit nulls
-# at load. Every key: docs/configuration.md §7; what is counted and how to read
+# at load. Every key: docs/configuration/statistics_section.md §7; what is counted and how to read
 # it: docs/statistics.md; a complete example: examples/config_statistics.yaml.
 # Without the section nothing of it runs.
 # statistics:

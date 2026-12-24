@@ -19,6 +19,7 @@ from kelp.core.io import VelocityField
 from kelp.numerics.side_velocity import interp_side_single
 from kelp.readers import get_reader
 from kelp.readers._sides import gather
+from kelp.readers.nemo._layout import NemoCgridLayout
 from kelp.readers.nemo._mesh import build_nemo_cgrid_mesh
 from tests._nemo_cgrid_orca import NC, NY, orca_grid, strip
 
@@ -276,7 +277,7 @@ def test_box_edges_are_open(tmp_path, vx, vy, capsys):
     """A raster edge is open where water reaches it: the face flux of the edge is
     read from the raster and the particle leaves (a stage or the end point
     outside the mesh).  No flag, no config key.  The run ends without the note on
-    the coast (no flow crosses one on this grid, and beaching is refused)."""
+    the coast (no flow crosses one on this grid)."""
     from kelp.tracking import run_tracking
     from kelp.writers import load_trajectories
     ny = nx = 10
@@ -311,8 +312,12 @@ def test_fold_slab_south_edge_is_open(tmp_path):
 
 def test_duplicate_nodes_and_wet_pivots_refuse():
     g, flon, flat, tmask, *_ = _orca_fields("F", True)
-    with pytest.raises(ValueError, match="pairs of mesh nodes coincide"):
+    with pytest.raises(ValueError, match="pairs of mesh nodes coincide.*not full width"):
         build_nemo_cgrid_mesh(flon, flat, tmask)               # the fold raster taken for a regional one
+    round_only = NemoCgridLayout(flon.shape, True, False, True, None)
+    with pytest.raises(ValueError, match="does not merge them .the raster is full width: a north "
+                                         "fold whose repeated points do not coincide"):
+        build_nemo_cgrid_mesh(flon, flat, tmask, layout=round_only)
     from kelp.readers.nemo._layout import nemo_fold_pivot_cells
     wet = tmask.copy()
     wet[nemo_fold_pivot_cells(g.canon)] = 1.0
@@ -359,7 +364,7 @@ def _fail_case(name, tmp_path):
 
 
 @pytest.mark.parametrize("name,match", [
-    ("no_f", "glamf"), ("rk45", "cell sides.*rk45"), ("beaching", "beaching"),
+    ("no_f", "glamf"), ("rk45", "cell sides.*rk45"), ("beaching", "beaching.criteria.*give on_failure"),
     ("sample", "sampl"), ("pchip", "cell sides.*temporal"),
     ("bary_on_cgrid", "uv_interp: side"), ("side_on_tpoint", "'side' and velocities on the cell")])
 def test_refusals(tmp_path, name, match):
@@ -722,6 +727,19 @@ def test_nemo_cgrid_mesh_derives_uv_interp_and_refuses_contradictions():
     assert mk(uv_interp="side").numerics.uv_interp == "side"
     with pytest.raises(ValueError, match="uv_interp: side"):
         mk(uv_interp="barycentric")
+
+
+@pytest.mark.parametrize("mesh,options,default", [
+    ("nemo", {"nemo_grid": "cgrid"}, "walk"), ("mitgcm", {}, "walk"),
+    ("nemo", {"nemo_grid": "tpoint"}, "local"), ("fesom2", {}, "local"), ("healpix", {}, "local")])
+def test_the_edge_walk_is_the_default_on_cell_sides_only(mesh, options, default):
+    """Whole-step kernels, which the walk would switch off, exist on the other meshes only; a value
+    named in the configuration stays."""
+    from kelp.core.config import AppConfig, MeshConfig, NumericsConfig
+    mk = lambda **kw: AppConfig(mesh=MeshConfig(type=mesh, options=options),
+                                numerics=NumericsConfig(**kw)).numerics.elem_search
+    assert mk() == default
+    assert [mk(elem_search=how) for how in ("local", "walk")] == ["local", "walk"]
 
 
 @pytest.mark.parametrize("named,ok", [("leastsq", False), ("barycentric", False), ("nemo_cgrid", True), ("side", True), (None, True)])

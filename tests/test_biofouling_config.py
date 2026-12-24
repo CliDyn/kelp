@@ -20,6 +20,7 @@ from kelp.modules import biofouling as bio
 from tests._fouling_config import (BF, BF_STREAM, DAY, HOUR, SECTIONS, attributes,
                                    column_run, load, load_refusal, planned, preflight_refusal,
                                    run_refusal, without)
+from tests._interval_warning import interval_warnings, long_interval
 
 NAN, INF = math.nan, math.inf
 LAWS = ("dietrich1982", "stokes", "cheng2009")
@@ -228,7 +229,7 @@ def test_declaration():
     outcomes, the refusal of backward runs.  Mutants: ``backward_policy`` ALLOW; the bed's
     resource written with ``clamp_alive`` -> red."""
     m = _parse()
-    assert (m.name, m.version, m.module_id) == ("biofouling", "1", 39)
+    assert (m.name, m.version, m.module_id) == ("biofouling", "2", 39)
     assert ids.BUILTIN_MODULE_IDS["biofouling"] == 39
     props = m.properties()
     assert [(p.name, p.dtype, p.units, p.scope) for p in props] == [
@@ -260,7 +261,7 @@ def test_required_fields():
     record interval; the others from there or from the stream, with it.  Mutants: ``npp_denom:
     true`` not requested -> red; the limit left out -> red."""
     def fields(section):
-        return [(f.stream, f.var, f.source_var, f.role, f.max_interval_s)
+        return [(f.stream, f.var, f.source_var, f.role, f.warn_interval_s)
                 for f in bio.Biofouling.parse_config(section).required_fields()]
 
     water = [("primary", "temp", "thetao", "passive_step", None),
@@ -475,12 +476,16 @@ def test_temperature_units_refused(units, has, tmp_path):
 # the fields of a run
 # ---------------------------------------------------------------------------
 
-@pytest.mark.parametrize("name,role", [("DiaC", "algae"), ("temp", "temp"), ("NPPd3D", "npp")])
-def test_missing_variable(name, role, tmp_path):
+@pytest.mark.parametrize("name,role,key", [
+    ("DiaC", "algae", "algae_vars"), ("temp", "temp", "temp_var"), ("NPPd3D", "npp", "npp_vars")])
+def test_missing_variable(name, role, key, tmp_path):
     cfg = column_run(tmp_path, "biofouling", BF, drop=(name,))
-    assert run_refusal(cfg) == (
-        f"modules.biofouling: the variable '{name}' is not in the run's dataset (needed once per "
-        f"step for {role}); valid: a variable of data.ncinput or data.ncinput_scalars")
+    text = run_refusal(cfg)
+    assert text.startswith(
+        f"modules.biofouling: {key}: the variable '{name}' is not in the run's dataset "
+        f"(needed once per step for {role}); valid: a variable of data.ncinput or "
+        "data.ncinput_scalars (there: ")
+    assert name not in text.split("(there: ")[1]
 
 
 NO_DEPTH = ("modules.biofouling: {} has no vertical dimension; the module samples it at the "
@@ -559,17 +564,16 @@ def test_stream_roles(tmp_path):
 
 
 def test_record_interval(tmp_path):
-    """Records six days apart are refused by the limit of five days and pass a raised one; the
+    """Records six days apart give a warning above five days and none with a larger key; the
     temperature alone has no limit.  Mutant: the limit not passed to the requirement -> red."""
     kw = dict(record_dt=6 * DAY, dt=HOUR)
-    text = run_refusal(column_run(tmp_path / "a", "biofouling", BF, **kw))
-    assert text.startswith("modules.biofouling: data.ncinput: role algae: the interval between "
+    (text,) = interval_warnings(column_run(tmp_path / "a", "biofouling", BF, **kw))
+    assert text.startswith("modules.biofouling: data.ncinput: roles algae, npp: the interval between "
                            "records 0 and 1 ")
-    assert text.endswith("longer than the limit of 432000 s of modules.biofouling; give the "
-                         "records at the module's cadence, or raise "
-                         "modules.biofouling.max_bgc_interval_s")
+    assert text.endswith(long_interval("biofouling", "max_bgc_interval_s", 432000))
     from tests.test_primary_passive import _info
     raised = {**BF, "max_bgc_interval_s": 6 * DAY}
+    assert interval_warnings(column_run(tmp_path / "c", "biofouling", raised, **kw)) == []
     text = _info(column_run(tmp_path / "b", "biofouling", raised, **kw))
     assert re.search("  warning: modules.biofouling: .*biofilm-depth coupling", text)
     assert "biofouling_max_bgc_interval_s = 518400" in text

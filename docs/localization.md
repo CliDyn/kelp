@@ -422,10 +422,10 @@ the vectorised batch functions. Both compute the same two facts in the same orde
 (and moved) subset: `find_nearest_nodes` at the start position, then after
 displacement `find_nearest_nodes` at the new position and
 `find_containing_elements` (equivalently `_check_in_domain`) for the domain check
-— failures reverted to OUTSIDE the same way. With `numerics.elem_search: walk`
-(§7) the domain check — and, for the `barycentric`/`edge_leastsq` methods, the
-interpolation-time containment search — is replaced by the edge walk from each
-particle's carried element.
+-- failures reverted to OUTSIDE the same way. With `numerics.elem_search: walk`
+(section 7), the domain check and the interpolation-time containment search
+(`barycentric`, `edge_leastsq`, and C-grid `side` in 2-D and 3-D) are replaced
+by the edge walk from each particle's carried element.
 
 Localization runs only on particles that are alive (and, for the post-step
 domain check, only on those that actually moved), so the work per step shrinks as
@@ -434,69 +434,119 @@ particles leave the domain.
 
 ## 7. Edge-walk element tracking (`numerics.elem_search: walk`)
 
-The per-step containment machinery above searches from scratch every step. The
-walk option searches **once, at release**: the tracking layer seeds each
-particle's containing element with one global search
-(`ParticleState.elem`, checkpointed as `restart_elem`), and afterwards the
-element is *tracked* rather than re-found.
+The per-step containment machinery above searches from scratch at every step.
+With `numerics.elem_search: walk`, the tracking layer searches **once at
+release** to seed each particle's containing element (`ParticleState.elem`,
+checkpointed as `restart_elem`), and afterwards tracks the element by crossing
+edges.
 
-**The walk** (`core.mesh._walk_containing_element`): per visited element,
-project the compacted vertex ring and the point to the local metric plane
-(the same dateline-safe `_project_to_local_xy` as §5) and form the signed area
-`A_k` of triangle `(v_k, v_{k+1}, p)` for every edge, winding-corrected by the
-polygon's own signed area. If every normalized coordinate `A_k·sgn(S)/|S|` is
-`≥ −1e-6` (the same tolerance class as `_BARY_EPS`), the point is inside —
-done. Otherwise the point left through the **most negative** edge: cross to
-`elem_neighbors[e, k]` (`build_elem_neighbors`, FESOM's elements-on-both-sides
-table) and repeat. A particle that stayed in its element costs one ring test;
-a crossing costs one or two more.
+**The walk** (`core.mesh._walk_containing_element`): for each visited element,
+the compacted vertex ring and the query point are projected to the local metric
+plane (the dateline-safe `_project_to_local_xy` of section 5), and the signed
+area `A_k` of triangle `(v_k, v_{k+1}, p)` is computed for each edge,
+winding-corrected by the polygon's signed area `S` and normalized by `|S|`:
 
-**Verdict-preserving by construction.** Every non-contained outcome — a
-boundary edge crossed (the point may still be inside across a bay), the
-iteration cap (256), a degenerate cell, re-crossing the same shared edge
-(projection noise on near-edge points), an invalid start — returns *not found*
-and the caller **falls back to the global machinery** (grid-hash nearest node
-+ §5 scan) inside `find_containing_elements_walk`. A NEAR-EDGE accept
-(normalized margin below `_WALK_VERIFY_BAND = 1e-2`) is additionally verified
-with the exact §5 predicate (strict bbox + fan test) before being trusted —
-the signed-area accept alone admits a ~1e-6 outside band that the local
-machinery rejects at boundary edges, a life/death divergence, not a tie;
-comfortably-interior accepts skip the verify (the two predicates provably
-agree there). Containment verdicts are
-therefore identical to `elem_search: local` **wherever the local 1/2-ring
-scan is itself exhaustive — all realistic FESOM meshes** (up to on-edge
-ties, where the containing element is not unique); the walk == local
-**bit-identical trajectory equivalence** is pinned by
-`tests/test_edge_walk.py` across integrators, methods and directions,
-including points just outside the domain boundary. On *extremely* distorted
-triangulations (node jitter approaching half the grid spacing — the regime
-§5 already flags as the local scan's known limitation) the walk finds
-beyond-2-ring containing elements that the local scan falsely rejects: it is
-strictly **more complete** there, and walk-vs-local A/B comparisons can
-diverge for particles the local path would spuriously kill. Cycles longer
-than two elements (possible on non-Delaunay meshes for the deterministic
-most-negative-edge descent) are bounded only by the 256-step cap — worst
-case one wasted ring-test sequence before the fallback resolves the query.
+- If every normalized coordinate `w_k = A_k * sgn(S) / |S|` is at least the tie
+  band of the element, the point is strictly inside it. The band is
+  `_WALK_TIE = 1e-5`, and wider in an element that has much larger neighbours
+  (below). Above `_WALK_VERIFY_BAND = 1e-2` the walk accepts directly; below it
+  the walk re-verifies with the exact `_element_contains` predicate of section 5
+  before accepting.
+- If the minimum coordinate is below `-_WALK_EPS = -1e-6`, the point left
+  through the most negative edge: the walk crosses to `elem_neighbors[e, k]`
+  (`build_elem_neighbors`) and repeats.
+- If the minimum coordinate lies between `-1e-6` and the tie band, the walk does
+  not decide.
 
-**Carried elements are warm hints, never trusted blindly**: the unfused step
-paths re-validate them by walking at every evaluation position (start, RK
-stage midpoints, final domain check — `_walk_update_elems` in
-`numerics/integrators.py`), so diffusion kicks, restarts or beaching moves
-that shifted a particle since its last validation are self-corrected. The
-pre-validated element is handed to the `barycentric`/`edge_leastsq`
-interpolators (`elems=` argument), which then skip their internal §5 search
-entirely.
+**Exact parity with `local`, including on edges.** Every outcome that the walk
+does not decide -- a point within the tie band of an edge or vertex, a crossed boundary edge (the point may still be inside across a bay),
+the 256-step cap, a 2-element cycle, a degenerate cell, or an invalid start --
+returns *not found* (`-1, False`). The batch wrapper
+`find_containing_elements_walk` sends all undecided queries through
+`find_nearest_nodes` and `find_containing_elements`, the exact functions of
+`elem_search: local` (there is no separate in-loop grid-hash fallback).
 
-**Scope**: the walk lives in the **unfused** integrator paths; the fused
-leastsq kernels keep the grid-hash search of §6 (a one-time `RuntimeWarning`
-flags the `walk` + `leastsq` combination). Measured on a 28k-triangle mesh
-with 200k particles (8 threads): containment 35 ns/particle vs 126 ns for the
-§5 scan (~3.6×); a full rk2 + barycentric step ~1.3× faster end-to-end on the
-unfused path. **The walk also switches the fused barycentric kernels off** (they
-require `state.elem is None`): a node-layout barycentric run with a next
-snapshot — HEALPix, NEMO, FESOM2 `unod`/`vnod`, FESOM 1.4, discrete or interpolated in
-time — runs fused under `local` and unfused under `walk`, so keep `local` there
-(the fused bary-tinterp step measured ~×9 against its unfused path, §5 of
-`time_integration.md`). The walk pays off where the step is unfused anyway:
-element-layout barycentric, `edge_leastsq`, steady barycentric, and the 3-D
-paths that are not fused.
+Beside a shared edge or corner two elements can both accept a point, each within
+`1e-6` of its own size. In a small element beside a large one, that tolerance of
+the large one is a wide strip. The tie band is therefore computed once for each
+element from its own size and that of the largest element with which it shares a
+node (`core.mesh.build_walk_tie`), so that it covers such points at any ratio of
+sizes. On a mesh of evenly sized elements it is `1e-5`, and the walk is as fast as
+with one band for all; where the sizes jump, more points go through `local`.
+Sending those queries to `local`
+ensures that the chosen element never depends on the starting element. Elements
+and containment verdicts are therefore those of `local` everywhere, also on
+edges, and a run gives bit-for-bit the same results as `local` wherever the
+local 1/2-ring scan is exhaustive (all realistic meshes; pinned by
+`tests/test_edge_walk.py`, `tests/test_side_walk_3d.py`, and
+`tests/test_walk_runs.py`). On extremely distorted triangulations where node
+jitter approaches half the grid spacing, the walk can find containing elements
+beyond the 2-ring that the local scan rejects, so it is strictly more complete
+there.
+
+**Carried elements are warm hints, never trusted blindly.** Each step
+re-validates them by walking at every evaluation position (step start, RK
+stages, final domain check, and 3-D side diffusion kicks; `_walk_update_elems`
+in `numerics/integrators.py` and `locate_cells` in `numerics/side_velocity.py`).
+Diffusion kicks, restarts, periodic folds, and coastal holds self-correct.
+`barycentric`, `edge_leastsq`, and C-grid `side` interpolation take the
+pre-validated elements via `elems=` and skip their internal search.
+
+**Default and outputs.** When `numerics.elem_search` is unset or `null`, KELP
+chooses `walk` on meshes with velocities on the cell sides (NEMO
+`nemo_grid: cgrid`, `mesh.type: mitgcm`, or any reader with
+`velocity_layout == "side"`) and `local` on every other mesh; a value named
+explicitly in the YAML is kept. On cell-side meshes the results are bit for bit
+the same as `local`, and there is no whole-step compiled kernel that `walk`
+would switch off, so trajectories write the output attribute
+`elem_search = "walk"` and checkpoints write `restart_elem` there by default.
+The Python API `track_particles(..., elem_search=None)` applies the same rule.
+
+**Where `walk` runs.** `elem_search: walk` runs wherever `local` runs except
+`numerics.integrator: rk45` (refused at startup). That includes 2-D and 3-D
+C-grid (side-velocity) runs (also with horizontal diffusion kicks and C-grid
+sea-ice stages), `modules.iceberg` on every supported mesh (`engine/coast.py`
+updates `elem` when an iceberg is held, slid, or ended at a coast), and
+`modules.sea_ice` in `mode: pure`. On C-grid meshes, pure sea ice and two-state
+sea-ice locks walk; on node meshes (FESOM2, HEALPix), the pure-ice kernels
+accept `walk` and renew `state.elem` at the end of each step, but search on
+their own so there is no speedup.
+
+**Whole-step ("fused") kernels and when to choose `local` or `walk`.** A
+whole-step ("fused") kernel compiles the full step of one particle -- nearest
+node, stage interpolation, displacement, and domain check -- into a single
+parallel Numba loop without intermediate per-particle arrays. The fused
+least-squares kernels do not read carried elements (they keep their own search
+and emit a one-time `RuntimeWarning`), and the fused barycentric kernels
+require `state.elem is None` so enabling `walk` switches them off and falls
+back to the slower unfused path. Note that RK4 in 3-D has no whole-step kernel
+on any mesh (see the measured `3d_rk2_fused` and `3d_rk4_unfused` rows in
+[performance.md](performance.md) section 1, and [time_integration.md](time_integration.md)
+section 5).
+
+The table below follows `src/kelp/numerics/integrators.py:_fused_choice` (plus
+`rk45` and pure sea ice):
+
+| Mesh and velocity layout | Dimension | Integrator | Interpolation | Whole-step compiled kernel | Better choice |
+|---|---|---|---|---|---|
+| Element layout (`fesom2` `u`/`v`, `fesomc` `u2d`/`v2d`) | 2-D | `euler`, `rk2`, `rk4` | `leastsq` (steady, linear, or PCHIP for `rk2`/`rk4`) | yes | `local` (`walk` is ignored and warns once) |
+| Element layout | 2-D | `rk45` | `leastsq` | yes | `local` (`walk` is refused) |
+| Element layout | 2-D | `euler`, `rk2`, `rk4` | `barycentric`, `edge_leastsq` | no | `walk` |
+| Node layout (`fesom2` `unod`/`vnod`, `healpix`, `fesom14`, NEMO `tpoint`) | 2-D | `rk2`, `rk4` | `barycentric` (next snapshot present, linear in time) | yes | `local` (`walk` switches the kernel off) |
+| Node layout | 2-D | `euler`; or steady / PCHIP `rk2`, `rk4` | `barycentric` | no | `walk` |
+| Node layout (`fesom2`, `healpix`), pure sea ice (`modules.sea_ice`, `mode: pure`) | 2-D | `euler`, `rk2`, `rk4` | `barycentric` | yes (masked ice kernel) | `local` (accepted, no gain: kernel searches on its own) |
+| Element layout | 3-D z-level | `euler` | `leastsq` with `w_interp` `nearest` or `leastsq` | yes | `local` (`walk` is ignored and warns once) |
+| Element layout | 3-D z-level | `euler` (`w_interp` `barycentric`/`idw`); `rk2`, `rk4` (any `w_interp`) | `barycentric`, `edge_leastsq`, `leastsq` | no (RK4 in 3-D has none) | `walk` (`leastsq` warns once and uses `walk` for the domain check only) |
+| Node layout | 3-D z-level | `rk2` | `barycentric` with `w_interp` `nearest` or `barycentric` (steady, linear, or PCHIP) | yes | `local` (`walk` switches the kernel off) |
+| Node layout | 3-D z-level | `rk4` (any `w_interp`); `euler`; `rk2` with `w_interp` `leastsq`/`idw` | `barycentric` | no (RK4 in 3-D has none) | `walk` |
+| Sigma (`fesomc`, element or node layout) | 3-D sigma | `euler`, `rk2`, `rk4` | any | no | `walk` (`leastsq` warns once and uses `walk` for the domain check only) |
+| Cell sides (NEMO `nemo_grid: cgrid`, `mitgcm`, any `velocity_layout == "side"`) | 2-D and 3-D | `euler`, `rk2`, `rk4` | `side` (including diffusion, sea ice, icebergs) | no | `walk` (automatic default when unset or `null`) |
+
+**Measured speed** (1e6 particles, 4 threads, nanoseconds per particle and step):
+
+| Operation | `local` | `walk` |
+|---|---|---|
+| 3-D `rk4` step on cell sides (2 layers) | 1940 ns | 1020 ns |
+| 3-D `rk4` step on cell sides (2 layers) with a horizontal kick | 2400 ns | 1300 ns |
+| 2-D `rk4` step on cell sides | 2580 ns | 1760 ns |
+| Containment alone on triangles | 324 ns | 102 ns |

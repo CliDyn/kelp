@@ -40,34 +40,22 @@ from typing import Dict, List, Mapping, Optional, Sequence, Tuple, Union
 import numpy as np
 import xarray as xr
 
-from . import _detect_engine, register
+from . import register
+from ._lonlat import (TIME_DIMS, AxisNames, check_mapping, find_coord, lonlat_axes,
+                      open_raw)
 from .streams import LatLonGrid, combine_source_variables, role_names, stream_record
 
 __all__ = ["CfLatLonReader", "level_index"]
 
-#: CF §4.1 / §4.2 units of a longitude / latitude coordinate
-_LON_UNITS = ("degrees_east", "degree_east", "degree_E", "degrees_E", "degreeE", "degreesE")
-_LAT_UNITS = ("degrees_north", "degree_north", "degree_N", "degrees_N", "degreeN", "degreesN")
-_TIME_DIMS = ("time", "valid_time")
 _VERTICAL_DIMS = ("depth", "lev", "level", "z", "deptht", "plev", "height")
-_REFERENCE_SUFFIXES = (".json", ".parq", ".parquet")
-# the dimension of a CF bounds variable (§7.1): the two or more vertices
-_BOUNDS_DIMS = ("bnds", "bounds", "nv", "nbnd", "nbnds", "nb2", "axis_nbounds",
-                "vertices", "nvertex")
-
-
 def _prefix(name: str) -> str:
     return f"data.aux_streams.{name}: "
 
 
-def _open_raw(path: str) -> xr.Dataset:
-    """Open one file or store lazily with ``decode_times=False``."""
-    if Path(path).suffix.lower() in _REFERENCE_SUFFIXES:
-        import fsspec
-        fs = fsspec.filesystem("reference", fo=path, remote_protocol="file", lazy=True)
-        return xr.open_dataset(fs.get_mapper(""), engine="zarr", consolidated=False,
-                               decode_times=False)
-    return xr.open_dataset(path, engine=_detect_engine(path), decode_times=False)
+def _axes_of(spec) -> AxisNames:
+    """How the shared rules (``readers/_lonlat.py``) name this stream."""
+    return AxisNames(_prefix(spec.name), "a latitude-longitude stream", spec.lon_name,
+                     spec.lat_name)
 
 
 def _find_time(ds: xr.Dataset, spec, path: str) -> str:
@@ -76,7 +64,7 @@ def _find_time(ds: xr.Dataset, spec, path: str) -> str:
             raise ValueError(f"{_prefix(spec.name)}time_name {spec.time_name!r} is not in "
                              f"{path}")
         return spec.time_name
-    for name in _TIME_DIMS:
+    for name in TIME_DIMS:
         if name in ds.dims:
             return name
     for name, var in ds.variables.items():
@@ -88,51 +76,6 @@ def _find_time(ds: xr.Dataset, spec, path: str) -> str:
                      "time); set time_name")
 
 
-def _bounds_variables(ds: xr.Dataset) -> set:
-    """The bounds variables of ``ds`` (CF §7.1): named by a variable's
-    ``bounds`` attribute, or 2-D with a bounds dimension last.  Never taken as
-    a coordinate (they carry the coordinate's units)."""
-    named = {str(v.attrs["bounds"]) for v in ds.variables.values()
-             if isinstance(v.attrs.get("bounds"), str)}
-    shaped = {str(n) for n, v in ds.variables.items()
-              if v.ndim == 2 and str(v.dims[-1]).lower() in _BOUNDS_DIMS}
-    return named | shaped
-
-
-def _find_coord(ds: xr.Dataset, spec, which: str, where: str) -> Tuple[str, str]:
-    """``(variable name, its dimension)`` of the longitude or latitude axis."""
-    given = spec.lon_name if which == "longitude" else spec.lat_name
-    key = "lon_name" if which == "longitude" else "lat_name"
-    units_ok = _LON_UNITS if which == "longitude" else _LAT_UNITS
-    if given:
-        if given not in ds.variables:
-            raise ValueError(f"{_prefix(spec.name)}{key} {given!r} is not in {where}")
-        name = given
-    else:
-        bounds = _bounds_variables(ds)
-        found = [str(n) for n, v in ds.variables.items()
-                 if str(n) not in bounds
-                 and (v.attrs.get("standard_name") == which
-                      or str(v.attrs.get("units", "")).strip() in units_ok)]
-        if not found:
-            raise ValueError(
-                f"{_prefix(spec.name)}cannot find the {which} coordinate of {where} "
-                f"(standard_name {which} or units {units_ok[0]}); set {key}")
-        dim_coords = [n for n in found if ds[n].dims == (n,)]
-        name = (dim_coords or found)[0]
-    var = ds[name]
-    units = str(var.attrs.get("units", "")).strip().lower()
-    if "radian" in units:
-        raise ValueError(f"{_prefix(spec.name)}the {which} coordinate {name!r} of {where} is "
-                         "in radians; a latitude-longitude stream needs degrees")
-    if var.ndim != 1:
-        raise ValueError(
-            f"{_prefix(spec.name)}{where} has 2-D latitude or longitude coordinates ({name!r} "
-            f"on {var.dims}): a curvilinear grid, which a latitude-longitude stream does not "
-            "read in this version")
-    return name, str(var.dims[0])
-
-
 def _is_vertical(ds: xr.Dataset, dim: str) -> bool:
     if str(dim).lower() in _VERTICAL_DIMS:
         return True
@@ -140,22 +83,6 @@ def _is_vertical(ds: xr.Dataset, dim: str) -> bool:
         attrs = ds[dim].attrs
         return attrs.get("axis") == "Z" or "positive" in attrs
     return False
-
-
-def _check_mapping(ds: xr.Dataset, spec, name: str, where: str) -> None:
-    da = ds[name]
-    gm = da.attrs.get("grid_mapping", da.encoding.get("grid_mapping"))
-    if not gm:
-        return
-    mapping = str(gm).split()[0].rstrip(":")
-    if mapping not in ds.variables:
-        return
-    kind = ds[mapping].attrs.get("grid_mapping_name")
-    if kind is not None and kind != "latitude_longitude":
-        raise ValueError(
-            f"{_prefix(spec.name)}{name}: grid_mapping {kind!r} in {where}; a "
-            "latitude-longitude stream reads only latitude_longitude grids (no rotated pole "
-            "or projection) in this version")
 
 
 def _normalise(ds: xr.Dataset, spec, path: str, names: Sequence[str]) -> xr.Dataset:
@@ -171,8 +98,8 @@ def _normalise(ds: xr.Dataset, spec, path: str, names: Sequence[str]) -> xr.Data
         if "time" in ds.variables or "time" in ds.dims:
             ds = ds.drop_vars([v for v in ("time",) if v in ds.variables])
         ds = ds.rename({tname: "time"})
-    lon_name, lon_dim = _find_coord(ds, spec, "longitude", path)
-    lat_name, lat_dim = _find_coord(ds, spec, "latitude", path)
+    lon_name, lon_dim = find_coord(ds, _axes_of(spec), "longitude", path)
+    lat_name, lat_dim = find_coord(ds, _axes_of(spec), "latitude", path)
     ds = ds.set_coords([n for n in (lon_name, lat_name) if n not in ds.coords])
     if lon_dim != lon_name:
         ds = ds.swap_dims({lon_dim: lon_name})
@@ -182,7 +109,7 @@ def _normalise(ds: xr.Dataset, spec, path: str, names: Sequence[str]) -> xr.Data
     for n in names:
         if n not in ds.data_vars:
             continue
-        _check_mapping(ds, spec, n, path)
+        check_mapping(ds, _axes_of(spec), n, path)
         dims = ds[n].dims
         for need in ("time", lat_name, lon_name):
             if need not in dims:
@@ -213,24 +140,9 @@ def _normalise(ds: xr.Dataset, spec, path: str, names: Sequence[str]) -> xr.Data
 
 
 def _grid_axes(ds: xr.Dataset, spec) -> Tuple[str, str]:
-    lon_name, _ = _find_coord(ds, spec, "longitude", "the stream")
-    lat_name, _ = _find_coord(ds, spec, "latitude", "the stream")
+    lon_name, _ = find_coord(ds, _axes_of(spec), "longitude", "the stream")
+    lat_name, _ = find_coord(ds, _axes_of(spec), "latitude", "the stream")
     return lon_name, lat_name
-
-
-def _axis(values: np.ndarray, what: str, spec) -> Tuple[np.ndarray, bool]:
-    """The axis increasing, and whether it was flipped."""
-    a = np.asarray(values, dtype=np.float64)
-    if a.size < 2:
-        raise ValueError(f"{_prefix(spec.name)}fewer than two {what}s ({a.size}): no grid cell")
-    if not np.isfinite(a).all():
-        raise ValueError(f"{_prefix(spec.name)}the {what}s are not all finite")
-    d = np.diff(a)
-    if np.all(d > 0):
-        return a, False
-    if np.all(d < 0):
-        return a[::-1].copy(), True
-    raise ValueError(f"{_prefix(spec.name)}the {what}s are not monotonic")
 
 
 def level_index(ds: xr.Dataset, name: str, vdim: str, prefix: str = "") -> int:
@@ -268,7 +180,7 @@ class CfLatLonReader:
 
         def open_file(path: str) -> xr.Dataset:
             try:
-                raw = _open_raw(path)
+                raw = open_raw(path)
             except Exception as exc:  # the backend's own error, any type
                 raise ValueError(f"{_prefix(spec.name)}cannot open {path}: {exc}") from exc
             return _normalise(raw, spec, path, names)
@@ -284,15 +196,7 @@ class CfLatLonReader:
         gap; the vertical axis of each 3-D variable (``verticals``; the
         first one also as ``vertical``)."""
         lon_name, lat_name = _grid_axes(ds, spec)
-        lat, flip_lat = _axis(ds[lat_name].values, "latitude", spec)
-        lon, flip_lon = _axis(ds[lon_name].values, "longitude", spec)
-        drop = bool(abs((lon[-1] - lon[0]) - 360.0) <= 1e-9 * 360.0)
-        if drop:
-            lon = lon[:-1].copy()
-            if lon.size < 2:
-                raise ValueError(f"{_prefix(spec.name)}fewer than two longitudes after the "
-                                 "cyclic column: no grid cell")
-        periodic = bool(lon[0] + 360.0 - lon[-1] <= (1.0 + 1e-9) * float(np.max(np.diff(lon))))
+        axes = lonlat_axes(ds[lon_name].values, ds[lat_name].values, _prefix(spec.name))
         verticals: Dict[str, Tuple[str, np.ndarray]] = {}
         for n in ds.data_vars:
             extra = [d for d in ds[n].dims if d not in ("time", lat_name, lon_name)]
@@ -304,9 +208,10 @@ class CfLatLonReader:
                           else np.empty(0))
                 verticals[str(n)] = (str(d), values)
         vertical = next(iter(verticals.values()), None)
-        return LatLonGrid(lon=lon, lat=lat, periodic=periodic, flip_lat=flip_lat,
-                          flip_lon=flip_lon, drop_last_lon=drop, nlon=int(lon.size),
-                          nlat=int(lat.size), vertical=vertical, lon_dim=lon_name,
+        return LatLonGrid(lon=axes.lon, lat=axes.lat, periodic=axes.periodic,
+                          flip_lat=axes.flip_lat, flip_lon=axes.flip_lon,
+                          drop_last_lon=axes.drop_last_lon, nlon=int(axes.lon.size),
+                          nlat=int(axes.lat.size), vertical=vertical, lon_dim=lon_name,
                           lat_dim=lat_name, verticals=verticals)
 
     @staticmethod

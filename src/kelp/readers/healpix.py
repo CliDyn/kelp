@@ -2242,6 +2242,11 @@ class HealpixReader:
         the mesh records ``metadata["healpix_meshpath"]`` and
         ``metadata["healpix_wet_mask_vars"]`` (for the grid check of
         :meth:`prepare`) and never the ``"u"`` stamp.
+
+        ``metadata["mesh_cut"]`` names what cut the mesh out of the globe (a
+        regional extract, ``mesh.crop_bbox``; absent otherwise);
+        ``metadata["bed_stepped"]`` is True where the bed of a cell is the
+        interface below its deepest level with data (no depth variable).
         """
         hp = _require_healpy()
         path = set_meshpath(mesh_cfg)
@@ -2403,6 +2408,7 @@ class HealpixReader:
                     "set mesh.levels (a FESOM aux3d.out path or an inline "
                     "list of metres) — GRIB level axes carry only indices.")
             dep = None
+            bed_stepped = False
             d_name = _first(ds, _DEPTH_ALIASES)
             if d_name is not None:
                 dd = ds[d_name]
@@ -2439,6 +2445,7 @@ class HealpixReader:
                     nfin = np.isfinite(u0).sum(dim=lev_dim).values
                     nfin = np.minimum(nfin.reshape(-1), levels.size - 1)
                     dep = levels[nfin]
+                    bed_stepped = True
                     if sub_idx is not None:
                         full = np.zeros(npix, dtype=np.float64)
                         full[sub_idx] = dep
@@ -2492,6 +2499,12 @@ class HealpixReader:
                 mesh._healpix_data_idx = carrier_pix
             mesh._healpix_data_order = order
             mesh._healpix_data_ncells = ncells
+            if sub_idx is not None:
+                mesh.metadata["mesh_cut"] = "a regional extract (healpix_index)"
+            elif bbox is not None:
+                mesh.metadata["mesh_cut"] = "mesh.crop_bbox"
+            if bed_stepped:
+                mesh.metadata["bed_stepped"] = True
             if mask_vars:
                 mesh.metadata["healpix_meshpath"] = path
                 mesh.metadata["healpix_wet_mask_vars"] = list(mask_vars)

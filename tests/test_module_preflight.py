@@ -1,5 +1,5 @@
 """The preflight of physics modules: the sub-steps of the vertical column step,
-the guards and their warnings, the ``A_z`` curvature bound, the thinnest
+the guards and their warnings, the thinnest
 layer, the seed columns, the global attributes, the refusals before any
 output, the direct-API refusal of modules without a preflight, and the run
 folder of the generated drivers.
@@ -8,10 +8,6 @@ The functions of :mod:`kelp.engine.preflight` are called directly, on
 contexts from :func:`~kelp.engine.preflight.build_context` with configurations
 read by ``load_config`` and synthetic meshes.  Each test names the mutant of
 the source that turns it red.
-
-The curvature numbers are those of the published profiles: Visser (1997)
-``A_z = 1e-3 + 6e-3·d·exp(-0.5·d)`` and Nordam et al. (2019, Eq. 17)
-``0.00636·x·exp(-(0.088·x)^1.54)``, ``x = 1.3 + d``.
 """
 from __future__ import annotations
 
@@ -164,35 +160,6 @@ def _preflight(tmp_path, modules, *, dt=600.0, three_d=True, diffusion=None, mes
     return got, [str(w.message) for w in caught if w.category is UserWarning]
 
 
-def _visser(d):
-    return 1e-3 + 6e-3 * d * np.exp(-0.5 * d)
-
-
-def _nordam(d):
-    x = 1.3 + d
-    return 0.00636 * x * np.exp(-(0.088 * x) ** 1.54)
-
-
-def _reference_curvature(az, z, depth, f, dt_sub=None):
-    """The curvature bound by plain loops, written from the rule's text."""
-    entries = []
-    for n in range(az.shape[1]):
-        for k in range(1, len(z) - 1):
-            if not z[k + 1] <= depth[n]:
-                continue
-            s_lo = (az[k, n] - az[k - 1, n]) / (z[k] - z[k - 1])
-            s_hi = (az[k + 1, n] - az[k, n]) / (z[k + 1] - z[k])
-            c = (s_hi - s_lo) / (0.5 * ((z[k + 1] - z[k]) + (z[k] - z[k - 1])))
-            if math.isfinite(c):
-                entries.append(abs(c))
-    nonzero = [c for c in entries if c > 0.0]
-    if not nonzero:
-        return math.inf, math.inf, 0.0
-    ts = 1.0 / max(nonzero)
-    share = 0.0 if dt_sub is None else sum(dt_sub * c > f for c in entries) / len(entries)
-    return ts, f * ts, share
-
-
 # --- 1. N_sub ------------------------------------------------------------------------------------
 
 @pytest.mark.parametrize("settings, diffusion, expected, no_effect", [
@@ -203,9 +170,7 @@ def _reference_curvature(az, z, depth, f, dt_sub=None):
     ({"n_sub": 5}, None, 5, False),
     ({"n_sub": 2, "guard_set": 7.0}, {**KICK, "az_dt_sub_max": 200.0}, 86, False),
     ({}, {"az_dt_sub_max": 200.0}, 1, True),                       # the kick off: no effect
-    ({}, {"az_guard_f": 0.5}, 1, True),
-], ids=["kick-200", "kick-250", "set-7", "set-250", "module-5", "largest", "key-kick-off",
-        "f-kick-off"])
+], ids=["kick-200", "kick-250", "set-7", "set-250", "module-5", "largest", "key-kick-off"])
 def test_n_sub(sandbox, tmp_path, settings, diffusion, expected, no_effect):
     """``N_sub = max(1, N_Az, every module's n_sub, ceil(|dt| / dt_sub_max) of each "set"
     guard)`` at ``dt = 600``, ``N_Az = ceil(|dt| / az_dt_sub_max)`` only with the kick; a key set
@@ -219,8 +184,7 @@ def test_n_sub(sandbox, tmp_path, settings, diffusion, expected, no_effect):
     assert plan.dt_sub == 600.0 / expected
     assert plan.runs and plan.active
     assert plan.kick == bool(diffusion and diffusion.get("az_enabled"))
-    text = ("numerics.diffusion.az_dt_sub_max / az_guard_f: no effect in this run (the A_z kick "
-            "is off)")
+    text = "numerics.diffusion.az_dt_sub_max: no effect in this run (the A_z kick is off)"
     assert (text in warned) == no_effect
     assert (f"  warning: {text}" in plan.lines) == no_effect
     assert plan.lines[0] == (f"  Column step:       N_sub {expected}, "
@@ -253,84 +217,30 @@ def test_guard_warnings_g6(sandbox, tmp_path, w, need):
 
 
 def test_outer_guard_warning(sandbox, tmp_path):
-    """An outer-step guard of 250 s at ``dt = 600`` names ``dt = 250``; at ``dt = 200`` it is
+    """An outer-step guard of 250 s at ``dt = 600`` names 250 s; at ``dt = 200`` it is
     silent; more sub-steps do not satisfy it (``N_sub`` stays 1).
 
     Mutant: the outer guard compared with ``dt_sub`` -> red (silent at ``N_sub`` 3)."""
     got, warned = _preflight(tmp_path, {"outer_sinker": {"guard_warn": 250.0, "n_sub": 3}})
     assert warned == ["modules.outer_sinker: the outer-step guard 'layer crossing' needs |dt| <= "
-                      "250 s; the run's dt is 600 s; dt = 250 s satisfies it (more sub-steps do "
-                      "not)"]
+                      "250 s; the run's dt is 600 s; a dt of at most 250 s that fits the records "
+                      "satisfies it (more sub-steps do not help)"]
     assert got.plan.n_sub == 3
     _, warned = _preflight(tmp_path, {"outer_sinker": {"guard_warn": 250.0}}, dt=200.0)
     assert warned == []
 
 
-# --- 3. the A_z curvature bound ------------------------------------------------------------------
+# --- 3. the sub-steps of the A_z kick -------------------------------------------------------------
 
-def test_curvature_bound(sandbox, tmp_path):
-    """``min 1/|A''|`` over the wet interior interfaces: 241.9 s for Visser's profile on 0.5 m
-    interfaces of a 10 m column (bound 2.42 s at ``f = 0.01``), 1122.0 s for Nordam's on 1 m
-    interfaces of 50 m; infinite for a constant ``A_z``; the surface interface and the interfaces
-    at or below the bed never enter; the violating share at ``dt_sub = 300``.
-
-    Mutants: the surface interface counted -> red (53.5 s); ``0.5·(Δz_k + Δz_{k+1})`` -> red
-    (the uneven grid); an interface counted when its upper segment is wet (``z_levels[k] <=
-    depth``) -> red (the partial bottom layer: the fill enters)."""
-    az = _visser(Z10)[:, None]
-    ts, bound, share = pre.az_curvature_bound(az, Z10, np.array([10.0]), 0.01)
-    assert abs(ts - 241.9) < 0.05 and abs(bound - 2.419) < 0.0005 and share == 0.0
-    z50 = np.arange(0.0, 50.0 + 1e-9, 1.0)
-    ts, _, _ = pre.az_curvature_bound(_nordam(z50)[:, None], z50, np.array([50.0]), 0.01)
-    assert abs(ts - 1122.0) < 0.05
-    # constant A_z: no curvature at all
-    assert pre.az_curvature_bound(np.full((21, 2), 1e-3), Z10, np.array([10.0, 10.0]),
-                                  0.01, 300.0) == (math.inf, math.inf, 0.0)
-    # a kink at 8 m dominates a 10 m column; a bed at 7 m leaves it out (and the fill below it)
-    kinked = _visser(Z10) + 0.05 * np.maximum(Z10 - 8.0, 0.0)
-    deep = pre.az_curvature_bound(kinked[:, None], Z10, np.array([10.0]), 0.01)
-    assert deep == pytest.approx(_reference_curvature(kinked[:, None], Z10, [10.0], 0.01))
-    assert 9.9 < deep[0] < 10.0                   # 1/(0.05/0.5 + the profile's own curvature)
-    filled = np.where(Z10 > 7.5, np.nan, kinked)[:, None]
-    shallow = pre.az_curvature_bound(filled, Z10, np.array([7.0]), 0.01)
-    assert shallow == pytest.approx(_reference_curvature(filled, Z10, [7.0], 0.01))
-    assert abs(shallow[0] - 241.9) < 0.05
-    # the share at dt_sub = 300 s, counted here; two nodes, two beds, an uneven grid
-    z = np.array([0.0, 1.0, 3.0, 6.0, 7.0, 10.0, 12.0])
-    two = np.stack([_visser(z), _nordam(z)], axis=1)
-    depth = np.array([12.0, 7.0])
-    for f in (0.01, 1.0):
-        got = pre.az_curvature_bound(two, z, depth, f, 300.0)
-        want = _reference_curvature(two, z, depth, f, 300.0)
-        assert got == pytest.approx(want, rel=1e-13)
-    partial = pre.az_curvature_bound(az, Z10, np.array([10.0]), 1.0, 300.0)
-    assert partial == pytest.approx(_reference_curvature(az, Z10, [10.0], 1.0, 300.0), rel=1e-13)
-    assert 0.0 < partial[2] < 1.0
-    # a partial bottom layer: the bed at 7.8 m between the interfaces 7.5 and 8.0 m, a large
-    # finite fill from 8.0 m down; the interface at 7.5 m (its lower segment reaches below the
-    # bed) enters neither the timescale nor the share, so the result is that of a column whose
-    # interfaces end at 7.5 m
-    fill = np.where(Z10 >= 8.0, 1.0e3, _visser(Z10))[:, None]
-    above = Z10 <= 7.5
-    cut = pre.az_curvature_bound(fill[above], Z10[above], np.array([7.8]), 1.0, 300.0)
-    got = pre.az_curvature_bound(fill, Z10, np.array([7.8]), 1.0, 300.0)
-    assert got == cut
-    assert got == pytest.approx(_reference_curvature(fill, Z10, [7.8], 1.0, 300.0), rel=1e-13)
-    assert abs(got[0] - 241.9) < 0.05 and 0.0 < got[2] < 1.0
-
-
-@pytest.mark.parametrize("key, value", [("az_guard_f", 0.0), ("az_guard_f", 1.5),
-                                        ("az_guard_f", math.inf), ("az_guard_f", math.nan),
-                                        ("az_dt_sub_max", math.inf), ("az_dt_sub_max", math.nan),
+@pytest.mark.parametrize("key, value", [("az_dt_sub_max", math.inf), ("az_dt_sub_max", math.nan),
                                         ("az_dt_sub_max", 0.0), ("az_dt_sub_max", -5.0)])
-def test_curvature_keys_refused_when_active(sandbox, tmp_path, key, value):
-    """The two keys are range-checked (finiteness first) only when the column step is active:
+def test_the_key_is_refused_when_active(sandbox, tmp_path, key, value):
+    """The key is range-checked (finiteness first) only when the column step is active:
     refused with the kick in a 3-D ``Sinker`` run, any value accepted in a 2-D ``Sinker`` run and
     a 3-D ``Probe`` run.
 
     Mutant: ``x > 0`` without ``math.isfinite`` -> red (``az_dt_sub_max: inf`` accepted)."""
-    valid = ("a finite number > 0 (s), or null" if key == "az_dt_sub_max"
-             else "a finite number in (0, 1], or null")
+    valid = "a finite number > 0 (s), or null"
     with pytest.raises(ValueError) as err:
         _preflight(tmp_path, {"sinker": {}}, diffusion={**KICK, key: value})
     assert str(err.value) == f"numerics.diffusion.{key}: {value!r}; valid: {valid}"
@@ -340,32 +250,20 @@ def test_curvature_keys_refused_when_active(sandbox, tmp_path, key, value):
         assert not got.plan.active and got.plan.attributes.get("column_n_sub") is None
 
 
-def test_curvature_in_preflight(sandbox, tmp_path):
-    """With the kick and an ``A_z`` field the first record is read once: the attributes carry its
-    ``min_timescale`` and ``bound``, ``f`` defaults to 0.01, and a violated bound warns naming the
-    ``az_dt_sub_max`` and the ``N_sub`` that keep it; ``az_const`` computes nothing and prints no curvature line."""
-    calls = []
-
+def test_a_field_has_sub_steps_of_300_s(sandbox, tmp_path):
+    """With an ``A_z`` field and the key unset the kick sets ``N_sub`` 2 at ``dt = 600`` and the
+    attributes name the 300 s; a set key wins; no record is read; a constant ``A_z`` keeps one
+    kick.  Mutant: the default given to a constant ``A_z`` too -> red."""
     def first():
-        calls.append(1)
-        return SimpleNamespace(az=np.repeat(_visser(Z10)[:, None], 9, axis=1))
+        raise AssertionError("the first record is read")
 
-    got, warned = _preflight(tmp_path, {"sinker": {}}, diffusion={**KICK, "var_az": "Kv"},
-                             first_record=first)
-    plan = got.plan
-    assert calls == [1]
-    ts, bound, share = plan.curvature
-    assert abs(ts - 241.9) < 0.05 and bound == 0.01 * ts and share > 0.0
-    assert plan.attributes["column_az_curvature_timescale_s"] == ts
-    assert plan.attributes["column_az_dt_sub_bound_s"] == bound
-    assert plan.attributes["column_az_guard_f"] == 0.01
-    # the step to take, two digits of the bound (2.4187 s)
-    assert len(warned) == 1 and "numerics.diffusion.az_dt_sub_max: 2.4 (N_sub = 250 " in warned[0]
-    assert any(line.startswith("  A_z curvature:") for line in plan.lines)
-    got, warned = _preflight(tmp_path, {"sinker": {}}, diffusion=KICK, first_record=first)
-    assert got.plan.curvature is None and calls == [1] and warned == []
-    assert not any("curvature" in line for line in got.plan.lines)
-    assert "column_az_curvature_timescale_s" not in got.plan.attributes
+    for key, n_sub, longest in ((None, 2, 300.0), (600.0, 1, 600.0), (200.0, 3, 200.0)):
+        got, warned = _preflight(tmp_path, {"sinker": {}}, first_record=first,
+                                 diffusion={**KICK, "var_az": "Kv", "az_dt_sub_max": key})
+        assert got.plan.n_sub == n_sub and warned == []
+        assert got.plan.attributes["column_az_dt_sub_max_s"] == longest
+    got, _ = _preflight(tmp_path, {"sinker": {}}, diffusion=KICK)
+    assert got.plan.n_sub == 1 and "column_az_dt_sub_max_s" not in got.plan.attributes
 
 
 # --- 4. the thinnest layer -----------------------------------------------------------------------
@@ -457,7 +355,7 @@ def test_seed_column(sandbox, tmp_path):
 
 def test_attributes(sandbox, tmp_path):
     """``column_n_sub`` and ``column_dt_sub_s`` exactly when the column step runs; the ``A_z``
-    ones with the kick (``column_az_dt_sub_max_s`` only when set); each module's
+    one, ``column_az_dt_sub_max_s``, with the kick when it is set; each module's
     ``<module>_*``; nothing for a 3-D outcome module without kick or term."""
     got, _ = _preflight(tmp_path, {"sinker": {}})
     assert dict(got.plan.attributes) == {"column_n_sub": 1, "column_dt_sub_s": 600.0,
@@ -471,9 +369,8 @@ def test_attributes(sandbox, tmp_path):
     assert dict(got.plan.attributes) == {} and got.plan.lines == ()
     assert got.plan.init is None and got.plan.column is None
     got, _ = _preflight(tmp_path, {"outcomes": {"bottom": "to_settled"}},
-                        diffusion={**KICK, "az_dt_sub_max": 200.0, "az_guard_f": 0.05})
+                        diffusion={**KICK, "az_dt_sub_max": 200.0})
     assert dict(got.plan.attributes) == {"column_n_sub": 3, "column_dt_sub_s": 200.0,
-                                         "column_az_guard_f": 0.05,
                                          "column_az_dt_sub_max_s": 200.0}
     assert got.plan.kick and got.plan.column is not None and got.plan.column[3] == ()
 
@@ -761,12 +658,8 @@ def test_backends_imported_only_for_drivers(tmp_path):
 def test_var_az_off_fesom2_refused_before_the_first_record(sandbox, tmp_path, monkeypatch,
                                                            capsys):
     """An ``A_z`` field (``var_az``) with the column step's kick on a reader the run refuses it on
-    (a 3-D HEALPix run with ``sinker``): ``kelp info`` exits 1 with ``error: modules:`` and the
-    run's own refusal text, and ``run_tracking`` raises the same text from the preflight, before
-    the first record is read.
-
-    Mutant: the check of the preflight dropped -> red (``kelp info`` exits 0; the run reads the
-    first record for the curvature bound, then refuses later)."""
+    (a 3-D HEALPix run with ``sinker``): ``kelp info`` exits 1 with ``error:`` and the run's own
+    refusal text, and ``run_tracking`` raises the same text, before the first record is read."""
     pytest.importorskip("healpy")
     from kelp.cli.main import main as cli_main
     from kelp.tracking import run_tracking
@@ -800,13 +693,13 @@ def test_var_az_off_fesom2_refused_before_the_first_record(sandbox, tmp_path, mo
 
     monkeypatch.setattr(pre, "build_context", spied)
     assert cli_main(["info", str(path)]) == 1
-    assert f"error: modules: {message}" in capsys.readouterr().err
+    assert f"error: {message}" in capsys.readouterr().err
     with pytest.raises(ValueError) as err:
         run_tracking(load_config(str(path)))
     assert str(err.value) == message
     assert reads == []
     assert not (tmp_path / "out.zarr").exists()
-    # one text, the run's, shared by the run and the preflight
+    # one text for the run and `kelp info`
     from kelp.core.config import var_az_refusal
     assert var_az_refusal("healpix") == message
     assert var_az_refusal("fesom2") is None
@@ -893,7 +786,8 @@ def test_outer_guard_warns_without_the_column_step(sandbox, tmp_path, capsys):
 
     registry.register_module(GuardOnly)
     text = ("modules.guard_only: the outer-step guard 'step limit' (a 60 s process) needs |dt| "
-            "<= 60 s; the run's dt is 3600 s; dt = 60 s satisfies it (more sub-steps do not)")
+            "<= 60 s; the run's dt is 3600 s; dt = 60 s satisfies it and fits the records "
+            "(more sub-steps do not help)")
     mesh_path, data_path = cr.zlevel_case(tmp_path / "data")
     path = cr.config(tmp_path / "run", mesh_path, data_path, n_steps=2,
                      mode={"Fdrift2D": True, "Fdrift3D": False}, modules={"guard_only": {}})

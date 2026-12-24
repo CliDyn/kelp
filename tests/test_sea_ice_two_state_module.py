@@ -349,7 +349,7 @@ def test_properties_pure():
 
 
 def test_fields_resources_proposals():
-    """The stream requirements (the masked velocity with its floor and the 1-day record interval;
+    """The stream requirements (the masked velocity with its floor and the one-day record interval of its warning;
     the thickness role with its kind), the resources, the pairs and the capability name per
     option.
 
@@ -357,7 +357,7 @@ def test_fields_resources_proposals():
     ``initial_state: water`` -> red."""
     module = _parse(conc_floor=0.02)
     (req,) = module.required_fields()
-    assert (req.stream, req.var, req.role, req.evaluator, dict(req.params), req.max_interval_s) \
+    assert (req.stream, req.var, req.role, req.evaluator, dict(req.params), req.warn_interval_s) \
         == ("ice", "conc", "active_stage", "masked_uv", {"floor": 0.02}, 86400.0)
     for source, volume in (("thickness", 0.0), ("volume", 1.0)):
         _velocity, req = _parse(diagnostics=True, thickness_source=source).required_fields()
@@ -366,7 +366,7 @@ def test_fields_resources_proposals():
         key = "thickness_var" if source == "thickness" else "volume_var"
         pure = SeaIce.parse_config({"conc_var": "a_ice", "diagnostics": True, key: "x_ice"})
         velocity, req = pure.required_fields()
-        assert (velocity.stream, velocity.var, velocity.max_interval_s) == ("primary", "a_ice",
+        assert (velocity.stream, velocity.var, velocity.warn_interval_s) == ("primary", "a_ice",
                                                                             None)
         assert (req.stream, req.var, req.role, req.evaluator, dict(req.params)) \
             == ("primary", "x_ice", "passive_step", "conc_at", {"volume": volume})
@@ -639,7 +639,8 @@ def _block(settings):
     decision = SimpleNamespace(
         module="sea_ice", floor=0.01, conc_var="a_ice", units_attribute=None, scale=1.0,
         units_text="fraction (max 0.9)", frame_text="geographic", discrete=False,
-        clock_text="mean", cadence_s=86400.0, n_records=3, wet_mask_text=None)
+        clock_text="mean", cadence_s=86400.0, n_records=3, wet_mask_text=None,
+        on_sides=False)
     config = SimpleNamespace(mode=SimpleNamespace(var_u="uice", var_v="vice"),
                              numerics=SimpleNamespace(dt=3600.0))
     return info_block(decision, config, SeaIce.parse_config({"conc_var": "a_ice", **settings}))

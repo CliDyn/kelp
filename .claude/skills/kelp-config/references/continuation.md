@@ -19,7 +19,7 @@ that is `kelp run config.yaml --resume --max-wall <budget>` (kelp-config SKILL.m
   st = st.replace(nearest_node=nn, elem=None)          # elem re-seeded by the run (elem_search: local)
   ```
   `exact_nearest` lives under `mesh:` only — a copy under `numerics:` is
-  silently dropped by the loader. A continuation never goes through
+  without effect and only named in the warning on unknown keys. A continuation never goes through
   `kelp run --resume`: that resumes only the same run and refuses a changed run-defining
   key (`n_steps`, the mesh, the input files, the kelp version), and `data.inicloud` can
   never point at a restart `.nc` — a driver loads it with `load_restart` (the leg driver

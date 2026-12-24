@@ -34,10 +34,13 @@ POST_FIXED = ("t", "age", "dt", "time_dir", "z", "lon", "lat", "pid", "release_g
               "ice_conc", "ice_conc_ok", "ice_conc0", "ice_conc0_ok", "ice_speed",
               "ice_all_masked", "ice_outside", "coastal", "depth_nn", "lon_geo", "lat_geo",
               "cal_md0", "cal_md", "cal_dyear", "ice_end_all_masked", "ice_thick",
-              "ice_thick_ok", "ice_thick0", "ice_thick0_ok")
-#: the post_step inputs a run without a masked primary field, without needs_geo_pos, may read
+              "ice_thick_ok", "ice_thick0", "ice_thick0_ok", "u_start", "v_start", "eta_nn",
+              "held", "slid", "depth_map_ok")
+#: the post_step inputs a run without a masked primary field, without needs_geo_pos and without a
+#: map of the bed may read
 POST_PLAIN = tuple(x for x in POST_FIXED
-                   if not x.startswith("ice_") and x not in ("coastal", "lon_geo", "lat_geo"))
+                   if not x.startswith("ice_") and x not in ("coastal", "lon_geo", "lat_geo",
+                                                             "depth_map_ok"))
 FIXED = {"init_particles": INIT_FIXED, "vertical_velocity": VERTICAL_FIXED,
          "post_step": POST_FIXED}
 

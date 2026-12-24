@@ -69,7 +69,7 @@ $A_{\mathrm{in}},\ A_{\mathrm{out}},\ n_{\mathrm{in}},\ N_{\mathrm{out}}$ & Two-
 $z_{\mathrm{entrain}},\ H_{\mathrm{entrain}},\ z_{\mathrm{release}}$ & Three-dimensional two-state entrainment depth window, bed-depth gate, and release depth (m; \cref{sec:ice-two-state-3d}). \\
 $\alpha,\ k_h$ & Velocity-lock share ($\{0,1\}$ in state lock, $[0,1]$ in field lock) and horizontal diffusivity scale factor (\cref{sec:ice-two-state-lock,sec:oil-drift}). \\
 $h_p,\ m_p$ & Effective sea-ice thickness and grid-cell mean ice volume per unit area (m; \cref{sec:ice-diagnostics}). \\
-$T_k,\ b,\ R_{\max}$ & Placed auxiliary-stream record timestamp (s), snapshot tolerance band (s), and cached-record bound (\cref{sec:surf-stream-clocks,sec:surf-stream-checks}). \\
+$T_k,\ b,\ R_{\max}$ & Placed auxiliary-stream record timestamp (s), snapshot tolerance band (s), and cached-record bound (\cref{sec:surf-stream-cfg,sec:surf-stream-checks}). \\
 $S_u,\ S_v,\ U_{\text{eff}},\ V_{\text{eff}}$ & Summed horizontal \code{velocity\_add} increments and guarded effective stage velocity (m\,s$^{-1}$; \cref{sec:surf-rk-stages}). \\
 $\mathbf{U}_{10},\ \alpha_w,\ D$ & 10-m wind vector (m\,s$^{-1}$), windage factor, and windage vertical taper depth (m; \cref{sec:surf-wind-eq,sec:oil-drift}). \\
 $\mathbf{u}_{s0},\ V_s,\ H_s,\ T$ & Surface Stokes drift (m\,s$^{-1}$), depth-integrated Stokes transport (m$^2$\,s$^{-1}$), significant wave height (m), and wave period (s; \cref{sec:surf-stokes-profiles,sec:oil-seastate}). \\
@@ -90,5 +90,8 @@ $\rho_o,\ \mu_o,\ \sigma_{ow}$ & Oil density (kg\,m$^{-3}$), dynamic viscosity (
 $d_o,\ \mathrm{We},\ \mathrm{Oh},\ F_{\mathrm{bw}}$ & Rayleigh--Taylor droplet diameter (m), Weber and Ohnesorge numbers, and breaking-wave frequency (s$^{-1}$; \cref{sec:oil-entrainment}). \\
 $Q,\ d_{V50}$ & Breaking-wave entrainment rate (s$^{-1}$) and volume median droplet diameter (m; \cref{sec:oil-entrainment}). \\
 $Q_0,\ E_{n+1},\ M_{\max},\ N_{\max}$ & Initial and cumulatively evaporated oil mass quanta, per-particle mass cap (kg), and quantum bound (\cref{sec:oil-quanta}). \\
+$L,\ W,\ H,\ D,\ r$ & Length, width, thickness, and draft of an iceberg (m), and the density of the berg over that of the water (\cref{sec:berg-lifecycle}). \\
+$\gamma,\ \Lambda,\ a,\ b$ & Wind drift of a small iceberg per wind speed, dimensionless wind number, and the shares of the drift across and along the wind (\cref{sec:berg-wind}). \\
+$M_b,\ M_v,\ M_e$ & Loss of ice at the base, at the sides, and by wave erosion (m\,day$^{-1}$; \cref{sec:berg-melt}). \\
 \bottomrule
 \end{longtable}

@@ -5,7 +5,10 @@ speeds through the cell's sides are stored (order W, E, S, N) and the sign that
 turns each stored speed into the cell's own axes.  :func:`compact_sides` makes
 the arrays of :class:`~kelp.core.side_grid.SideGrid` from them, :func:`gather`
 brings a record into the same compact form, :func:`w_from_side_fluxes` gives the
-vertical velocity.
+vertical velocity, :func:`az_at_interfaces` the vertical diffusivity down to the
+floor of every cell.  :func:`refuse_other_times` compares the records of a variable
+from files of its own with those of U.  :class:`SideStreams` gives a reader the auxiliary
+stream on the run's own cells and sides: the sea ice of the model.
 
 The identity of a side is the point the reader names, not the edge of the mesh
 it lies on: where a model stores one side twice (a halo, a fold), both cells
@@ -14,9 +17,11 @@ sides.
 """
 from __future__ import annotations
 
+import dataclasses
 from typing import Tuple
 
 import numpy as np
+import xarray as xr
 
 from ..core.side_grid import E, N, S, W, SideGrid
 
@@ -76,6 +81,34 @@ def gather(a: np.ndarray, ids: np.ndarray) -> np.ndarray:
     return np.take(a, ids, axis=-1)
 
 
+def refuse_other_times(reader: str, what: str, times: np.ndarray, u_what: str,
+                       want: np.ndarray) -> None:
+    """Refuse a variable whose records are not those of U, which every record index of a run
+    means.
+
+    Parameters
+    ----------
+    reader, what, u_what : str
+        The head of the message, the variable and U with their files.
+    times, want : np.ndarray
+        The time coordinate of the variable and that of U.
+
+    Raises
+    ------
+    ValueError
+        With both numbers of records and the first difference.
+    """
+    alike = times.dtype.kind == want.dtype.kind
+    if alike and np.array_equal(times, want):
+        return
+    k = next((k for k, (a, b) in enumerate(zip(times, want)) if a != b),
+             min(times.size, want.size)) if alike else 0
+    a, b = (x[k] if k < x.size else "missing" for x in (times, want))
+    raise ValueError(f"{reader}: {what} has {times.size} records and {u_what} {want.size}; the "
+                     f"first difference is record {k}: {a} against {b}. All variables of a run must "
+                     "have the same times")
+
+
 def w_from_side_fluxes(u: np.ndarray, sides: SideGrid) -> np.ndarray:
     """Vertical velocity from the continuity of the fluxes through the sides.
 
@@ -123,3 +156,181 @@ def w_from_side_fluxes(u: np.ndarray, sides: SideGrid) -> np.ndarray:
         total += out
         w[k, :n] = total / area
     return w
+
+
+def az_at_interfaces(a: np.ndarray, sides: SideGrid, name: str, record: str) -> np.ndarray:
+    """``VelocityField.az`` from the ``A_z`` of the model at the interfaces of its layers.
+
+    The model holds ``A_z`` at the interfaces above the floor of a cell and 0 at the
+    floor.  The kick interpolates linearly between two interfaces and takes the slope of
+    that segment, and the floor of a partial cell lies between two of them.  So every
+    interface at or below the floor carries the line of the lowest wet layer, from the
+    value at its top to 0 at the floor and on: it is negative below the floor, on
+    purpose, and no depth in the water reads that part.
+
+    Parameters
+    ----------
+    a : np.ndarray, (K, n_wet) or (K+1, n_wet)
+        ``A_z`` (m^2/s) of the wet cells at the tops of the K layers, or at all interfaces
+        ``vertical.zw``.  What it holds at and below the floor is not read; a negative
+        value above the floor counts as 0.
+    sides : SideGrid
+        The cells, with ``vertical``.
+    name, record : str
+        ``diffusion.var_az`` and the record, for the message.
+
+    Returns
+    -------
+    np.ndarray, (M, E) float64
+        On the interfaces of ``sides.az_columns``; 0 in dry cells.
+
+    Raises
+    ------
+    ValueError
+        Another shape; no finite value at an interface above the floor.
+    """
+    z, floor = sides.az_columns
+    K, n_wet = sides.vertical.zw.size - 1, sides.n_wet
+    if a.shape not in ((K, n_wet), (K + 1, n_wet)):
+        raise ValueError(f"diffusion.var_az={name!r} has shape {a.shape}, the cells need "
+                         f"{(K, n_wet)} or {(K + 1, n_wet)}")
+    n, b = sides.cell_levels[:n_wet], floor[:n_wet]
+    missing = np.zeros(n_wet, dtype=bool)
+    for k in range(K):
+        missing |= (k < n) & ~np.isfinite(a[k])
+    if missing.any():
+        raise ValueError(f"diffusion.var_az={name!r}: {np.count_nonzero(missing)} wet cells have "
+                         f"no value at an interface above their sea floor in {record}")
+    t = sides.vertical.zw[n - 1]
+    lowest = np.maximum(a[n - 1, np.arange(n_wet)].astype(np.float64), 0.0)
+    az = np.zeros((z.size, sides.cell_levels.size))
+    for k in range(z.size):
+        az[k, :n_wet] = lowest * ((b - z[k]) / (b - t))      # exactly 0 at the floor
+        if k < K:
+            np.copyto(az[k, :n_wet], np.maximum(a[k], 0.0), where=k < n)
+    return az
+
+
+def velocity_names(mode_cfg) -> Tuple[str, str]:
+    """``mode.var_u`` and ``mode.var_v``, ``"u"`` and ``"v"`` where not set: for messages."""
+    return tuple(getattr(mode_cfg, f"var_{c}", None) or c for c in "uv")
+
+
+def refuse_speeds_on_land(speeds: np.ndarray, names: Tuple[str, str]) -> None:
+    """Refuse ice speeds that are not on the U and V points.
+
+    A C-grid model masks them there: ``speeds``, those of the closed sides, are 0 or no
+    number.  Speeds at the cell centres or corners, read as if they were on the sides,
+    are not.
+
+    Raises
+    ------
+    ValueError
+        With the number of such sides and the ``names`` of the variables.
+    """
+    n = int(np.count_nonzero(np.isfinite(speeds) & (speeds != 0)))
+    if n:
+        raise ValueError(f"sea ice: {n} closed cell sides have a speed: these are not the normal "
+                         f"speeds at the U and V points of the grid ({', '.join(names)})")
+
+
+class SideStreams:
+    """The sea ice of a C-grid model as an auxiliary stream (:mod:`kelp.readers.streams`) on the
+    run's own mesh: a mixin of its reader.
+
+    The roles ``u`` and ``v`` are the ice speeds at the U and V points, every other role lies on
+    the cells; all are 2-D.  The class it is mixed into has ``read_scalar_fields``,
+    ``read_velocities`` with the keyword ``keep_gaps`` (an open side without a number stays NaN;
+    :func:`refuse_speeds_on_land`), which finds the speeds of a dataset as ``u`` and ``v``, and
+
+    - ``_open_stream_file(path) -> xr.Dataset``: one file, its times not decoded, its time
+      dimension named ``time``;
+    - ``_stream_shapes(mesh, role) -> list of tuple``: the raster shapes a variable of the role
+      may have; empty for a mesh that this reader did not make.
+    """
+
+    @classmethod
+    def open_stream(cls, spec, mesh, mode_cfg, *, vector_roles=()) -> xr.Dataset:
+        """The variables of ``spec``, combined over their files.
+
+        Refused, before the run writes anything: a mesh of another reader or without sides, a
+        raster of another size, a variable with levels (a level dimension of length 1 is
+        dropped), and speeds that are not on the U and V points, told by the first record that
+        has any.
+        """
+        from .streams import combine_source_variables
+        prefix = f"data.aux_streams.{spec.name}: "
+        names = {v.role: v.names for v in spec.variables}
+        roles = {n: r for r, members in names.items() for n in members}
+        if mesh.sides is None or not cls._stream_shapes(mesh, "u"):
+            raise ValueError(f"{prefix}reader {spec.reader} reads sea ice on the run's own cells: it "
+                             "must be the reader of the run's mesh, and the mesh one with velocities "
+                             "on the cell sides")
+        for role in ("u", "v"):
+            if len(names.get(role, ("one",))) != 1:
+                raise ValueError(f"{prefix}variables.{role}: the ice velocity is one variable, got "
+                                 f"{', '.join(names[role])}")
+
+        def open_file(path: str) -> xr.Dataset:
+            try:
+                ds = cls._open_stream_file(path)
+            except Exception as exc:  # the backend's own error, any type
+                raise ValueError(f"{prefix}cannot open {path}: {exc}") from exc
+            for n in (n for n in roles if n in ds.data_vars):
+                want = cls._stream_shapes(mesh, roles[n])
+                var, ndim = ds[n].variable, len(want[0])
+                if var.shape[-ndim:] not in want:
+                    raise ValueError(f"{prefix}{n} ({path}) has the raster {var.shape[-ndim:]}, the "
+                                     f"run's mesh {want[0]}")
+                for d in [d for d in var.dims[:-ndim] if d != "time"]:
+                    if ds.sizes[d] != 1:
+                        raise ValueError(f"{prefix}{n} ({path}) has {ds.sizes[d]} levels ({d}); sea "
+                                         "ice on the run's own cells has none")
+                    var = var.isel({d: 0})
+                ds[n] = var
+            return ds
+
+        ds, _ = combine_source_variables(spec, list(roles), open_file)
+        if "u" in names and "v" in names:
+            grid, pair = cls.stream_grid(ds, spec, mesh, mode_cfg), {r: names[r] for r in ("u", "v")}
+            for k in range(ds.sizes["time"]):
+                if np.nan_to_num(cls.read_stream_record(ds, k, grid, pair, None, mode_cfg)["u"]).any():
+                    break
+        return ds
+
+    @staticmethod
+    def stream_grid(ds, spec, mesh, mode_cfg):
+        """The grid ``"side"``: 2-D values on the cells and sides of ``mesh``."""
+        from .streams import MeshGrid
+        return MeshGrid(kind="side", layouts={str(n): "2d" for n in ds.data_vars},
+                        n_nodes=int(mesh.n_elements), mesh=mesh)
+
+    @classmethod
+    def read_stream_record(cls, ds, index, grid, names, level, mode_cfg, *, open_water_ok=(),
+                           ice_guard=None) -> dict:
+        """One record, float64.
+
+        ``u``: the speeds of all sides ``(S,)``, NaN where the file has no number, 0 on closed
+        sides; ``v``: empty; every other role: the cells ``(E,)``, its variables summed.
+        ``open_water_ok`` and ``ice_guard`` change nothing: a missing side is not refused.
+        """
+        from .streams import role_names, stream_record, surface_view
+        members, mode, out = role_names(names), surface_view(mode_cfg), {}
+
+        def record(**variables) -> xr.Dataset:
+            recs = {new: stream_record(ds, n, index).variable for new, n in variables.items()}
+            return xr.Dataset({n: r.set_dims(("time", *r.dims)) for n, r in recs.items()}).load()
+
+        if "u" in members and "v" in members:
+            (u,), (v,) = members.pop("u"), members.pop("v")
+            try:
+                out["u"] = cls.read_velocities(
+                    record(u=u, v=v), 0, grid.mesh, dataclasses.replace(mode, var_u=u, var_v=v),
+                    keep_gaps=True).u
+            except ValueError as exc:
+                raise ValueError(f"data.aux_streams.{ds.attrs.get('kelp_stream', '?')}: {exc}") from None
+            out["v"] = out["u"][:0]
+        for role, group in members.items():
+            got = cls.read_scalar_fields(record(**{n: n for n in group}), 0, grid.mesh, group, mode)
+            out[role] = sum(got[n] for n in group)
+        return out

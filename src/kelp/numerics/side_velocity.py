@@ -13,8 +13,13 @@ speed per side (``uv_layout="side"``).
 - **Sampling** ``sample_side_cells``: the value of a scalar in the containing
   cell (3-D: NaN at or below the cell's floor, where the velocity is zero;
   for the scalars a module reads the lowest wet layer holds there).
-- **The column of a physics module** ``module_bed`` / ``module_layer``: the bed,
-  the layer and its thickness in the containing cell.
+- **The column of a particle** ``side_column`` / ``side_column_at``: the cell that
+  contains it and the bed of that cell; ``module_bed`` / ``module_layer`` give the
+  physics modules the bed, the layer and its thickness.
+- **Diffusion** ``apply_side_kicks``: the uniform horizontal kick and the vertical
+  ``A_z`` kick after the flow of the 3-D step.  A kick that would lead over land, end on
+  land or below the bed of its end cell is not done, so a cloud that fills the water uniformly keeps
+  doing so.
 
 The 3-D step runs in the fractional level coordinate ``s = k + zeta`` (level ``k``,
 ``zeta`` the fraction within the containing cell's own thickness; the porous /
@@ -24,11 +29,11 @@ crossing keeps ``s`` (the same flux per unit ``zeta`` on both sides), so a
 crossing into a thinner partial bottom cell at the same level lands inside it,
 above its floor.  A side that is closed at the particle's level (a neighbour
 with fewer levels) carries no flux, but a large step can overshoot it like a
-coast in 2-D and end below that column's floor: the particle stays there,
-ALIVE, with zero velocity (land is not handled in the code; such particles are
-filtered post hoc).  ``state.z`` stays metres everywhere else: ``z`` -> ``s``
-with the start cell, ``s`` -> ``z`` with the end cell (an unchanged ``s`` in an
-unchanged cell keeps ``z``).  The metres are measured on the reference
+coast in 2-D and end below that column's floor: in the flow alone the particle
+stays there, ALIVE, with zero velocity (land is not handled in the code; such
+particles are filtered post hoc).  ``state.z`` stays metres everywhere else:
+``z`` -> ``s`` with the start cell, ``s`` -> ``z`` with the end cell (an unchanged
+``s`` in an unchanged cell keeps ``z``).  The metres are measured on the reference
 interfaces ``mesh.sides.vertical.zw`` (a diagnostic of ``s``, the dynamics use
 the thicknesses), plus the partial bottom cell's own thickness; depth in metres
 therefore jumps at a side between cells of different bottom thickness (bottom
@@ -42,10 +47,18 @@ outside the mesh is ``OUT_OF_BOUNDS``, as in every other path.  ``s`` is
 clamped at the surface only (``s >= 0``; the continuity W leaves a surface
 residual), never at the bottom: a level at or below a column's floor is land,
 zero velocity.
+
+**Velocity terms** (wind and wave drift; ``stage_hook``) are added to ``U`` and
+``V`` of every stage, at the stage's position and at the depth in metres its
+``s`` has in the cell it lies in; ``s`` is kept at a side crossing, as for the
+flow.  At a trial point on land or under a floor only the terms count.  They
+know of no closed side, so in a step with terms an end in a wet cell below its
+bed is put on that bed (:func:`into_column`), before any kick; an end in a dry
+cell is left to the caller.
 """
 from __future__ import annotations
 
-from typing import Tuple
+from typing import NamedTuple, Tuple
 
 import numpy as np
 try:
@@ -62,7 +75,7 @@ except ImportError:
 
 from ..core.geometry import DEG2RAD, METERS_PER_DEG_LAT, clamp_lat, wrap_lon
 from ..core.mesh import (_find_containing_element_local, find_containing_elements,
-                         find_nearest_nodes)
+                         find_containing_elements_walk, find_nearest_nodes)
 from ..core.particles import FailureReason, ParticleState, ParticleStatus
 from ..core.side_grid import E, N, S, W, ZLevelSides
 
@@ -248,12 +261,22 @@ _ABSENT = np.empty(0)     # stands in for an absent w field (and, in 2-D, for zw
 _FLAT = ZLevelSides(_ABSENT, _ABSENT, np.empty(0, np.int32), _ABSENT, "shrunk")
 
 
+def _side_mesh_args(mesh, three_d):
+    """The mesh arguments of :func:`_interp_side_core`.  A 2-D evaluation
+    (``three_d`` false: the record has no layers) gets an empty ``zw``, so it never
+    takes the kernel's 3-D thickness branch, also on a 3-D mesh (whose partial cells
+    would weight the surface fluxes by ``e3side / e3cell``)."""
+    sides = mesh.sides
+    zl = _FLAT if sides.vertical is None else sides.vertical
+    return (mesh.node_to_elems, mesh.node_to_elems_count, mesh.elem_nodes,
+            mesh.nodes_lon, mesh.nodes_lat, sides.cell_sides, sides.cell_side_sign,
+            sides.cell_levels, sides.n_sides, sides.side_width, sides.cell_area,
+            zl.zw if three_d else _ABSENT, zl.cell_bottom_e3, zl.side_kb, zl.side_e3)
+
+
 def _side_args(mesh, vel, three_d):
-    """The mesh arguments of :func:`_interp_side_core`; refuses a record that
-    does not fit the mesh.  A 2-D evaluation (``three_d`` false: the field has
-    no ``w``) gets an empty ``zw``, so it never takes the kernel's 3-D thickness
-    branch, also on a 3-D mesh (whose partial cells would weight the surface
-    fluxes by ``e3side / e3cell``)."""
+    """:func:`_side_mesh_args` for the record ``vel`` (``three_d``: it has a ``w``);
+    refuses a record that does not fit the mesh."""
     sides = mesh.sides
     if sides is None:
         raise ValueError("uv_interp 'side' needs a mesh with velocities on the cell "
@@ -269,10 +292,7 @@ def _side_args(mesh, vel, three_d):
             f"the record does not fit the mesh: u {vel.u.shape}"
             + (f", w {vel.w.shape}" if three_d else "")
             + f" for {n_sides} sides, {n_elem} cells and {n_if} interfaces")
-    return (mesh.node_to_elems, mesh.node_to_elems_count, mesh.elem_nodes,
-            mesh.nodes_lon, mesh.nodes_lat, sides.cell_sides, sides.cell_side_sign,
-            sides.cell_levels, n_sides, sides.side_width, sides.cell_area,
-            zl.zw if three_d else _ABSENT, zl.cell_bottom_e3, zl.side_kb, zl.side_e3)
+    return _side_mesh_args(mesh, three_d)
 
 
 def interp_side_single(xp: float, yp: float, layer: int, mesh, vel, node_idx: int,
@@ -329,8 +349,9 @@ def interp_side_velocity_3d(lon, lat, z, mask, mesh, vel, nn_nodes, time_dir=1.0
     vel : VelocityField
         ``u`` on the sides, ``(S,)`` or ``(K, S)``, and in 3-D ``w`` ``(K+1, E)``
         on the level interfaces of the cells.  Checked against the mesh.
-    nn_nodes : ndarray of int (P,)
-        Nearest-node hints for the containment search.
+    nn_nodes : ndarray of int (P,) or None
+        Nearest-node hints for the containment search; None where ``elems`` names the
+        element of every ``mask`` particle.
     time_dir : float
         ``+1`` forward, ``-1`` backward in time.
     elems : ndarray of int (P,) or None
@@ -352,6 +373,8 @@ def interp_side_velocity_3d(lon, lat, z, mask, mesh, vel, nn_nodes, time_dir=1.0
     ok = np.zeros(P, dtype=bool)
     el = (np.full(P, -1, dtype=np.int32) if elems is None
           else np.asarray(elems, dtype=np.int32))
+    if nn_nodes is None:
+        nn_nodes = el                            # not read
     uf = np.ascontiguousarray(vel.u).reshape(-1)
     _loop_interp_side(P, mask, lon, lat, np.asarray(z, dtype=np.float64), nn_nodes, el,
                       time_dir, *a, uf, w_f, U, V, W, ok)
@@ -420,12 +443,41 @@ def cell_floor(mesh, e, ok):
 def level_coord(mesh, e, ok, z=None, s=None):
     """Metres <-> fractional level in the cell ``e`` (``ok``: found):
     ``z -> s`` (given ``z``) or ``s -> z`` (given ``s``), measured with the
-    thickness of :func:`cell_thickness`."""
+    thickness of :func:`cell_thickness`.
+
+    A bottom cell may be thicker than its reference layer (the deepest level of some models):
+    its water below that layer belongs to it too, ``s < cell_levels`` down to its floor, and an ``s`` at or
+    below the floor gives no depth above the floor."""
     zw = mesh.sides.vertical.zw
+    n = mesh.sides.cell_levels[np.where(ok, e, 0)]
     k = (np.searchsorted(zw, z, side="right") - 1 if s is None
          else np.floor(s).astype(int))
+    low, floor = ok & (n > 0) & (k >= n), None
+    if low.any():
+        floor = cell_floor(mesh, e, ok)
+        low &= floor - zw[n] >= BED_GAP          # thicker than its layer, not by rounding
+    if s is None:
+        if floor is not None:
+            k = np.where(low & (z < floor), n - 1, k)
+        k, e3 = cell_thickness(mesh, e, ok, k)
+        return k + (z - zw[k]) / e3
     k, e3 = cell_thickness(mesh, e, ok, k)
-    return k + (z - zw[k]) / e3 if s is None else zw[k] + (s - k) * e3
+    depth = zw[k] + (s - k) * e3
+    return depth if floor is None else np.where(low, np.maximum(depth, floor), depth)
+
+
+def locate_cells(mesh, lon, lat, hint=None):
+    """``(cell, found, nearest)`` of the positions ``lon, lat`` (deg): the cell that contains
+    each, int32, -1 where none does.
+
+    Without ``hint`` the cells are searched from the nearest nodes, which are returned too.
+    With ``hint``, a cell near each position (``numerics.elem_search: walk``; -1: none known),
+    the search crosses edges from there; it finds the same cells, and ``nearest`` is None.
+    """
+    if hint is not None:
+        return *find_containing_elements_walk(mesh, lon, lat, hint), None
+    nearest = find_nearest_nodes(mesh, lon, lat)
+    return *find_containing_elements(mesh, lon, lat, nearest), nearest
 
 
 def side_step_3d(state: ParticleState, vel, mesh, dt: float, time_dir: float,
@@ -435,7 +487,8 @@ def side_step_3d(state: ParticleState, vel, mesh, dt: float, time_dir: float,
     Parameters
     ----------
     state : ParticleState
-        Particles with ``z`` in metres (positive down).
+        Particles with ``z`` in metres (positive down).  With ``elem`` (the edge walk) every
+        search of a cell starts from the last one known, and the new state has the end cells.
     vel : VelocityField
         Side speeds and interface w of the current record.
     mesh : Mesh
@@ -448,27 +501,42 @@ def side_step_3d(state: ParticleState, vel, mesh, dt: float, time_dir: float,
         Stage scheme.
     kwargs : dict
         Integrator options: ``vel_next`` / ``dt_to_next`` (temporal
-        interpolation between two records).  ``diffusion`` and ``recon``
-        (PCHIP) are refused.
+        interpolation between two records), ``diffusion``
+        (:func:`apply_side_kicks`) and ``stage_hook`` (the velocity terms,
+        ``stage_hook(n, lon, lat, z, U, V, ok, mask) -> (U, V, ok)`` with ``z``
+        in metres; from the generic RK driver).  With a velocity lock also
+        ``w_hold`` (no vertical motion where True), ``final_hook`` (the hold of
+        ``_rk4_step_unfused``, its ``z_new`` in levels) and ``kh_scale`` (no kick
+        where 0, or None).  ``recon`` (PCHIP) is refused.
 
     Returns
     -------
     ParticleState
         New state.  A stage or end point that leaves the mesh keeps the start
         position and gets ``status = OUTSIDE`` with the matching
-        ``FailureReason``.  ``u``, ``v`` are the first stage's velocities (m/s)
-        and ``w`` is dz/dt (m/s) in the start cell.
+        ``FailureReason``.  ``u``, ``v`` are the first stage's velocities (m/s),
+        the terms included, and ``w`` is dz/dt (m/s) in the start cell.
 
     Raises
     ------
     NotImplementedError
-        ``kwargs`` carries diffusion or PCHIP reconstruction.
+        ``kwargs`` carries PCHIP reconstruction, or diffusion other than the uniform
+        scheme with one ``Kh`` for both axes.
+    ValueError
+        ``em`` / ``m1`` together with the ``A_z`` kick.
     """
     from . import integrators as I
-    if kwargs.get("diffusion") is not None or kwargs.get("recon") is not None:
+    if kwargs.get("recon") is not None:
         raise NotImplementedError(
-            "the 3-D step on cell sides supports neither diffusion nor temporal "
-            "(PCHIP) reconstruction")
+            "the 3-D step on cell sides does not support temporal (PCHIP) reconstruction")
+    diffusion = kwargs.get("diffusion")
+    if diffusion is not None:
+        I._reject_em_m1_az(diffusion)
+        if diffusion.scheme != "uniform" or diffusion.kh_x != diffusion.kh_y:
+            raise NotImplementedError(
+                "the 3-D step on cell sides supports diffusion of the scheme 'uniform' with "
+                f"kh_x == kh_y only; got {diffusion.scheme!r}, {diffusion.kh_x} and "
+                f"{diffusion.kh_y}")
     alive = state.alive_mask
     if not alive.any():
         return I._zero_dead_velocity(state)
@@ -476,36 +544,53 @@ def side_step_3d(state: ParticleState, vel, mesh, dt: float, time_dir: float,
     stages = I._make_stage_vels(vel, kwargs.get("vel_next"),
                                 kwargs.get("dt_to_next"), dt, a)
     ok = alive.copy()
-    nn0 = find_nearest_nodes(mesh, state.lon, state.lat)     # fresh: a carried nearest_node may be stale (-1)
-    e0, ok0 = find_containing_elements(mesh, state.lon, state.lat, nn0)   # start cell: s0 and stage 1
+    walk = state.elem is not None
+    # start cell: s0 and stage 1; from a fresh nearest node, a carried one may be stale (-1)
+    e0, ok0, nn = locate_cells(mesh, state.lon, state.lat, state.elem)
+    e, found = e0, ok0
     s0 = level_coord(mesh, e0, ok0, z=state.z)
+    hook, w_hold = kwargs.get("stage_hook"), kwargs.get("w_hold")
     ks, first = [], None
     for n, sv in enumerate(stages):
         if n:
             lon = wrap_lon(state.lon + a[n] * ks[-1][0])
             lat = clamp_lat(state.lat + a[n] * ks[-1][1])
             s = s0 + a[n] * ks[-1][2]
+            if walk or hook is not None:         # the depth of the terms needs the stage's cell
+                e, found, nn = locate_cells(mesh, lon, lat, e if walk else None)
+            else:                                # the interpolation searches it
+                e, found, nn = None, True, find_nearest_nodes(mesh, lon, lat)
         else:
             lon, lat, s = state.lon, state.lat, s0
-        U, V, W, ok_n = interp_side_velocity_3d(
-            lon, lat, s, ok, mesh, sv, nn0 if n == 0 else find_nearest_nodes(mesh, lon, lat),
-            time_dir, elems=np.where(ok0, e0, -1) if n == 0 else None)
+        U, V, W, ok_n = interp_side_velocity_3d(lon, lat, s, ok & found, mesh, sv, nn, time_dir,
+                                                elems=e)
+        if w_hold is not None:
+            W = np.where(w_hold, 0.0, W)
+        if hook is not None:
+            z = np.where((s == s0) & (e == e0), state.z, level_coord(mesh, e, found, s=s))
+            U, V, ok_n = hook(n, lon, lat, z, U, V, ok_n, ok)
         if n == 0:
             first = (U, V, W)
+        I._note_tried(state, ok & ~ok_n, lon, lat)
         ok = ok & ok_n
         ks.append((dt * U / I._z0(lat), dt * V / METERS_PER_DEG_LAT, dt * W))
     d = [sum(bn * k[c] for bn, k in zip(b, ks)) for c in range(3)]
     lon = np.where(ok, wrap_lon(state.lon + d[0]), state.lon)
     lat = np.where(ok, clamp_lat(state.lat + d[1]), state.lat)
     s = np.where(ok, np.maximum(s0 + d[2], 0.0), s0)
-    nn = find_nearest_nodes(mesh, lon, lat)
-    e1, in_dom = find_containing_elements(mesh, lon, lat, nn)       # end cell: the domain check and s -> z
+    held = np.zeros(ok.size, dtype=bool)
+    if kwargs.get("final_hook") is not None:
+        held = kwargs["final_hook"](lon, lat, s, alive & ~ok)
+        lon, lat, s = (np.where(held, o, n_) for o, n_ in
+                       ((state.lon, lon), (state.lat, lat), (s0, s)))
+    e1, in_dom, _ = locate_cells(mesh, lon, lat, e if walk else None)   # end cell: the domain check and s -> z
     interp_failed = alive & ~ok
     domain_failed = ok & ~in_dom
     failed = interp_failed | domain_failed
+    I._note_tried(state, domain_failed, lon, lat)
     lon, lat, s = (np.where(failed, o, n_) for o, n_ in
                    ((state.lon, lon), (state.lat, lat), (s0, s)))
-    nn = np.where(failed, nn0, nn)
+    nn = find_nearest_nodes(mesh, lon, lat)
     status = state.status.copy()
     status[failed] = ParticleStatus.OUTSIDE
     # an unchanged s in the start cell keeps z (a particle at rest, or on land,
@@ -514,23 +599,178 @@ def side_step_3d(state: ParticleState, vel, mesh, dt: float, time_dir: float,
     # the end cell
     keep = ~alive | failed | ((s == s0) & (e1 == e0))
     z = np.where(keep, state.z, level_coord(mesh, e1, in_dom, s=s))
+    if hook is not None:
+        # a push over a bottom step ends on the bed of the shallower cell, as on node meshes
+        z_top = float(mesh.sides.vertical.zw[0])
+        z = into_column(z, side_column(mesh, e1, in_dom & alive & ~(failed | held), z_top), z_top)
     # vel_w in m/s: the first stage's ds/dt times the start cell's thickness
     _, e3 = cell_thickness(mesh, e0, ok0, np.floor(s0).astype(int))
     w_ms = first[2] * e3
     reason = I._update_failure_reason(
         state.failure_reason, {FailureReason.INTERPOLATION_FAILED: interp_failed,
                                FailureReason.OUT_OF_BOUNDS: domain_failed})
-    return state.replace(lon=lon, lat=lat, z=z, status=status, nearest_node=nn,
-                         u=first[0], v=first[1], w=w_ms, failure_reason=reason)
+    out = state.replace(lon=lon, lat=lat, z=z, status=status, nearest_node=nn,
+                        u=first[0], v=first[1], w=w_ms, failure_reason=reason,
+                        elem=np.where(failed, e0, e1) if walk else None)
+    if diffusion is None:
+        return out
+    kicked = apply_side_kicks(state.replace(elem=e0) if walk else state, out, mesh, vel, dt,
+                              time_dir, diffusion, e1, in_dom)
+    kh_scale = kwargs.get("kh_scale")
+    return kicked if kh_scale is None else I._restore_locked_kick(out, kicked, kh_scale)
+
+
+# ---------------------------------------------------------------------------
+# The column of a particle and the diffusion kicks
+# ---------------------------------------------------------------------------
+#: how far above the floor of its cell a module or a kick holds a particle (m).  At the
+#: floor itself (``s = cell_levels``) the velocity is zero, and rounding would decide on
+#: which side of it a particle lies; 1 mm above, it moves with the bottom current.
+BED_GAP = 1e-3
+
+
+class SideColumn(NamedTuple):
+    """The water column of every particle.
+
+    Attributes
+    ----------
+    cell : ndarray (P,) int32
+        The cell that contains the particle; 0 where ``wet`` is False.
+    wet : ndarray (P,) bool
+        A wet cell contains the particle.
+    bed : ndarray (P,) float64
+        :data:`BED_GAP` above the floor of that cell, not above ``z_top``; ``z_top`` where
+        ``wet`` is False.
+    """
+    cell: np.ndarray
+    wet: np.ndarray
+    bed: np.ndarray
+
+
+def side_column(mesh, e, ok, z_top: float) -> SideColumn:
+    """The :class:`SideColumn` of the cells ``e`` (``ok``: found) under a surface at
+    ``z_top`` (m)."""
+    cell = np.where(ok, e, 0)
+    wet = ok & (mesh.sides.cell_levels[cell] > 0)
+    bed = np.where(wet, np.fmax(cell_floor(mesh, e, ok) - BED_GAP, z_top), float(z_top))
+    return SideColumn(np.where(wet, cell, 0).astype(np.int32), wet, bed)
+
+
+def side_column_at(mesh, lon, lat, nearest, mask, z_top: float) -> SideColumn:
+    """The :class:`SideColumn` of the positions ``lon, lat`` (deg): the cells are searched
+    from the nearest nodes ``nearest`` where ``mask`` is True; elsewhere ``wet`` is False."""
+    e, ok = np.zeros(len(lon), dtype=np.int32), np.zeros(len(lon), dtype=bool)
+    idx = np.flatnonzero(mask)
+    if idx.size:
+        e[idx], ok[idx] = find_containing_elements(mesh, lon[idx], lat[idx], nearest[idx])
+    return side_column(mesh, e, ok, z_top)
+
+
+def into_column(z, column: SideColumn, z_top: float) -> np.ndarray:
+    """The depths ``z`` (m) with those of particles in a wet cell put between ``z_top`` and the
+    bed of their :class:`SideColumn`: where a vertical kick may start from, and where a step
+    with velocity terms ends."""
+    return np.where(column.wet, np.minimum(np.maximum(z, z_top), column.bed), z)
+
+
+def apply_side_kicks(start: ParticleState, post_det: ParticleState, mesh, vel, dt: float,
+                     time_dir: float, diffusion, e: np.ndarray, ok: np.ndarray
+                     ) -> ParticleState:
+    """The diffusion kicks after the flow of a 3-D step: horizontal, then vertical.
+
+    Both work in the wet column of the cell that contains the particle, from the surface to
+    the bed (:class:`SideColumn`).  First the depth is put into that column, the particles
+    of ``diffusion.surfaced`` at the surface.  The horizontal kick (great circle, the draws
+    of every other mesh) keeps the depth in metres.  Where it would end on land or below
+    the bed of its end cell, or lead over land into the water behind
+    (:func:`kelp.engine.coast.stopped_on_the_way`, the same for a kick and the one back), it is
+    not done: the particle keeps the end of the flow.  Land at the border of the raster has no
+    cells: a kick out of the mesh whose line comes to a closed side first is one onto land.  Any
+    other kick out of the mesh ends the particle at the start of the step, as the flow does.
+    The vertical ``A_z`` kick then folds at the surface and the bed of the cell the particle is
+    in now; SURFACED particles get none.  On land nothing moves.
+
+    Parameters
+    ----------
+    start : ParticleState
+        The start of the step; with the edge walk ``elem`` holds its cells.
+    post_det : ParticleState
+        The end of the flow.
+    mesh, vel, dt, time_dir
+        As for :func:`side_step_3d`.
+    diffusion : DiffusionStepArgs
+        Scheme ``uniform``, ``kh_x == kh_y``.
+    e, ok : ndarray (P,)
+        The cell of every particle at the end of the flow, and whether one was found.
+
+    Returns
+    -------
+    ParticleState
+        ``post_det`` itself without a source (``Kh`` = 0 and no ``A_z``).
+    """
+    from . import integrators as I
+    kh = float(diffusion.kh_x)
+    if not kh > 0.0 and I._az_source(diffusion, vel) is None:
+        return post_det
+    z_top = float(mesh.sides.vertical.zw[0])
+    column = side_column(mesh, e, ok & post_det.alive_mask, z_top)
+    z = into_column(post_det.z, column, z_top)
+    if diffusion.surfaced is not None:
+        z = np.where(column.wet & diffusion.surfaced, z_top, z)
+    out = post_det.replace(z=z)
+    if kh > 0.0:
+        out, column = _horizontal_side_kick(start, out, mesh, dt, diffusion, column, z_top)
+    return I._apply_split_az_kick(start, out, mesh, dt, diffusion, vel, time_dir=time_dir,
+                                  column=column)
+
+
+def _horizontal_side_kick(start, state, mesh, dt, diffusion, column, z_top):
+    """The horizontal part of :func:`apply_side_kicks`: the new state and its column."""
+    from ..engine.coast import COAST, shelf_elements, stopped_on_the_way, water_neighbors
+    from .diffusion import _fill_uniform_kicks, sphere_displace_arrays
+    from .integrators import _note_tried, _update_failure_reason
+    kh = float(diffusion.kh_x)
+    dx, dy = _fill_uniform_kicks(
+        kh, kh, float(dt), np.uint64(diffusion.seed), np.uint64(diffusion.real_id),
+        np.uint64(diffusion.step_i), state.alive_mask, state.n_particles,
+        np.uint64(diffusion.pid_offset))
+    lon, lat = sphere_displace_arrays(np.ascontiguousarray(state.lon, dtype=np.float64),
+                                      np.ascontiguousarray(state.lat, dtype=np.float64),
+                                      dx, dy, column.wet)
+    nn, idx = state.nearest_node.copy(), np.flatnonzero(column.wet)
+    e, inside = np.zeros(nn.size, dtype=np.int32), np.zeros(nn.size, dtype=bool)
+    e[idx], inside[idx], near = locate_cells(
+        mesh, lon[idx], lat[idx], None if state.elem is None else column.cell[idx])
+    nn[idx] = find_nearest_nodes(mesh, lon[idx], lat[idx]) if near is None else near
+    end = side_column(mesh, e, inside, z_top)
+    done, lost = end.wet & (state.z <= end.bed), column.wet & ~inside
+    idx = np.flatnonzero(done | lost)
+    free = stopped_on_the_way(
+        mesh, state.lon[idx], state.lat[idx], lon[idx], lat[idx], column.cell[idx],
+        neighbors=water_neighbors(mesh), closed=shelf_elements(mesh)) != COAST
+    done[idx] &= free
+    lost[idx] &= free               # out of the mesh over a closed side: onto land
+    _note_tried(state, lost, lon, lat, (state.lon, state.lat))
+
+    def pick(kicked, name):
+        old = getattr(state, name)
+        return np.where(done, kicked, np.where(lost, getattr(start, name), old))
+    status = state.status.copy()
+    status[lost] = ParticleStatus.OUTSIDE
+    nn = np.where(done, nn, state.nearest_node)
+    nn[lost] = find_nearest_nodes(mesh, start.lon[lost], start.lat[lost])
+    out = state.replace(
+        lon=pick(lon, "lon"), lat=pick(lat, "lat"), z=pick(state.z, "z"), status=status,
+        nearest_node=nn, elem=None if state.elem is None else pick(e, "elem"),
+        failure_reason=_update_failure_reason(
+            state.failure_reason, {FailureReason.OUT_OF_BOUNDS: lost}))
+    return out, SideColumn(np.where(done, end.cell, column.cell), column.wet & ~lost,
+                           np.where(done, end.bed, column.bed))
 
 
 # ---------------------------------------------------------------------------
 # The column of a physics module
 # ---------------------------------------------------------------------------
-#: how far above the floor of its cell a module holds a particle (m).  At the floor
-#: itself (``s = cell_levels``) the velocity is zero, and rounding would decide on which
-#: side of it a particle lies; 1 mm above, it moves with the bottom current.
-BED_GAP = 1e-3
 
 
 def module_bed(mesh, lon, lat, nearest, mask, z_top) -> np.ndarray:
@@ -555,12 +795,7 @@ def module_bed(mesh, lon, lat, nearest, mask, z_top) -> np.ndarray:
     ndarray (P,)
         Depths, float64; ``z_top`` outside ``mask``, in a dry cell and outside every cell.
     """
-    bed = np.full(len(lon), float(z_top))
-    idx = np.flatnonzero(mask)
-    if idx.size:
-        e, ok = find_containing_elements(mesh, lon[idx], lat[idx], nearest[idx])
-        bed[idx] = np.fmax(cell_floor(mesh, e, ok) - BED_GAP, z_top)
-    return bed
+    return side_column_at(mesh, lon, lat, nearest, mask, z_top).bed
 
 
 def module_layer(mesh, lon, lat, z, nearest, mask) -> Tuple[np.ndarray, np.ndarray]:
@@ -610,8 +845,8 @@ def sample_side_cells(values, mesh, lons, lats, zs=None, *, alive=None,
         Depths (m); required for layer-wise ``values``.  The depth is converted
         to the fractional level ``s`` of the containing cell (as the 3-D step
         does, :func:`level_coord`): the layer is ``floor(s)``, and a depth at
-        or below the column's floor (``s >= cell_levels``: below the partial bottom
-        cell's own thickness, or below ``zw[K]``) samples NaN.
+        or below the column's floor (``s >= cell_levels``: below the bottom
+        cell's own thickness) samples NaN.
     alive : ndarray of bool (P,) or None
         Particles to sample (default: all).
     nearest : ndarray of int (P,) or None
@@ -667,14 +902,20 @@ def sample_side_cells(values, mesh, lons, lats, zs=None, *, alive=None,
 
 __all__ = [
     "BED_GAP",
+    "SideColumn",
+    "apply_side_kicks",
     "cell_floor",
     "cell_thickness",
     "interp_side_single",
     "interp_side_velocity",
     "interp_side_velocity_3d",
+    "locate_cells",
+    "into_column",
     "level_coord",
     "module_bed",
     "module_layer",
     "sample_side_cells",
+    "side_column",
+    "side_column_at",
     "side_step_3d",
 ]

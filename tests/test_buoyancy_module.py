@@ -24,6 +24,7 @@ import pytest
 import yaml
 
 from kelp.api import ops as kelp_ops
+from kelp.api.preflight import START_DEPTH_TEXT
 from kelp.api import (BackwardPolicy, FailureReason, KernelSpec, OuterGuard, ParticleStatus,
                       PropertySpec, SubstepGuard)
 from kelp.core.config import load_config
@@ -155,7 +156,7 @@ _REFUSALS = [
      "surface_outcome: 'to_settled'; valid: clamp_alive, to_surfaced"),
     ("unknown_key", _set("speed", value=1.0), "unknown key speed; valid: w_sink"),
     ("dt_vert", _set("dt_vert", value=60.0), "numerics.diffusion.az_dt_sub_max"),
-    ("guard_f", _set("guard", "f", value=0.01), "numerics.diffusion.az_guard_f"),
+    ("guard_f", _set("guard", "f", value=0.01), "guard: unknown key f; valid: layer_fraction"),
     ("per_group", _source("per_group"), "per_group: KELP has no release groups"),
     ("unknown_source", _source("gamma"), "w_sink.source: 'gamma'; valid: constant, "
      "seed_column, uniform, normal, lognormal"),
@@ -559,7 +560,8 @@ def test_preflight_layer_crossing_guards(w, need, outer, tmp_path):
     pf = got.modules[0].preflight
     assert pf.n_sub == 1 and got.plan.n_sub == 1
     assert pf.substep_guards == (SubstepGuard("layer crossing", bound, "warn", detail),)
-    assert pf.outer_guards == (OuterGuard("layer crossing", bound, detail),)
+    why = f"{detail}; {START_DEPTH_TEXT}"
+    assert pf.outer_guards == (OuterGuard("layer crossing", bound, why),)
     assert pf.constants == {"value": w}
     sub = [t for t in warned if "sub-step guard" in t]
     out = [t for t in warned if "outer-step guard" in t]
@@ -569,9 +571,9 @@ def test_preflight_layer_crossing_guards(w, need, outer, tmp_path):
         assert sub == [f"modules.buoyancy: the sub-step guard 'layer crossing' ({detail}) needs "
                        f"dt_sub <= {bound:g} s; the run's dt_sub is 600 s; N_sub = {need} "
                        "satisfies it"]
-    assert out == ([f"modules.buoyancy: the outer-step guard 'layer crossing' ({detail}) needs "
-                    f"|dt| <= {bound:g} s; the run's dt is 600 s; dt = {bound:g} s satisfies it "
-                    "(more sub-steps do not)"] if outer else [])
+    assert out == ([f"modules.buoyancy: the outer-step guard 'layer crossing' ({why}) needs "
+                    f"|dt| <= {bound:g} s; the run's dt is 600 s; a dt of at most {bound:g} s that "
+                    "fits the records satisfies it (more sub-steps do not help)"] if outer else [])
     for text in sub + out:
         assert f"  warning: {text}" in got.plan.lines
     got, warned = _preflight(tmp_path, section)
@@ -625,7 +627,7 @@ def test_guard_line_counts_fast_particles(tmp_path):
     assert sub[0].endswith(f"N_sub = {math.ceil(600.0 / (reach / speed.max()))} satisfies it; "
                            f"the dt_sub of 200 s exceeds the own bound of {sub_n} of {n} "
                            f"particles ({sub_n / n:.3%})"), sub[0]
-    assert out[0].endswith(f"(more sub-steps do not); the dt of 600 s exceeds the own bound of "
+    assert out[0].endswith(f"(more sub-steps do not help); the dt of 600 s exceeds the own bound of "
                            f"{out_n} of {n} particles ({out_n / n:.3%})"), out[0]
     for text in sub + out:
         assert f"  warning: {text}" in got.plan.lines
@@ -649,7 +651,7 @@ def test_guard_count_excludes_a_particle_on_its_bound(tmp_path):
     got, warned = _preflight(tmp_path, _section("seed_column"), n=3, columns=[values])
     out = [t for t in warned if "outer-step guard" in t]
     assert len(out) == 1
-    assert out[0].endswith("(more sub-steps do not); the dt of 600 s exceeds the own bound of "
+    assert out[0].endswith("(more sub-steps do not help); the dt of 600 s exceeds the own bound of "
                            "1 of 3 particles (33.333%)"), out[0]
 
 
@@ -694,7 +696,8 @@ def test_preflight_seed_column_and_sources(tmp_path, capsys):
         else:
             assert "Column step:       N_sub 1, dt_sub 600 s, 1 vertical velocity term" in out
             assert ("warning: modules.buoyancy: the outer-step guard 'layer crossing' "
-                    "(c_w·Δz_min / max|w_sink| = 0.5·5 m / 0.01 m/s) needs |dt| <= 250 s") in out
+                    f"(c_w·Δz_min / max|w_sink| = 0.5·5 m / 0.01 m/s; {START_DEPTH_TEXT}) needs "
+                    "|dt| <= 250 s") in out
 
 
 def test_preflight_var_az_on_sigma_refused(tmp_path):
@@ -809,7 +812,7 @@ def test_capability_rows(tmp_path, monkeypatch):
     """Buoyancy is refused in 2-D (its row, from the configured entry), accepted on FESOM-C
     sigma in 3-D (its own row), on FESOM2, FESOM 1.4 and HEALPix z-levels (the default row);
     a test module on sigma is still refused (``fesomc_sigma``); 3-D with velocities on the cell
-    sides has its own row; RK45 refuses buoyancy; the table of ``docs/architecture.md`` is the
+    sides has its own row; RK45 refuses buoyancy; the table of ``docs/capabilities.md`` is the
     rendered one.
 
     Mutants: the ``buoyancy_2d`` row dropped -> red; ``buoyancy_sigma`` placed after
@@ -836,7 +839,7 @@ def test_capability_rows(tmp_path, monkeypatch):
             registry.resolve_modules({"buoyancy": _section()}, facts)
     ids = [r.row_id for r in capabilities.ROWS]
     assert ids.index("buoyancy_2d") < ids.index("buoyancy_sigma") < ids.index("fesomc_sigma")
-    text = (Path(__file__).parents[1] / "docs" / "architecture.md").read_text()
+    text = (Path(__file__).parents[1] / "docs" / "capabilities.md").read_text()
     block = text.split("do not edit by hand -->", 1)[1].split("<!-- end of capability-matrix",
                                                               1)[0]
     assert block.strip() == capabilities.render_markdown().strip()

@@ -111,7 +111,9 @@ well below the remap-vs-native error.
 
 `@register("healpix")`. The mesh is derived FROM the data store
 (`mesh.meshpath` points at the store carrying u/v): nside/ordering from the
-`crs` attrs (`mesh.healpix_zoom` fallback), wet mask = finite u∧v at t=0
+`crs` attrs (any variable with `grid_mapping_name = "healpix"` and
+`healpix_nside`; the pixel order in `healpix_order`, `"nest"` or `"ring"`, taken
+as `nest` when absent; `mesh.healpix_zoom` fallback), wet mask = finite u∧v at t=0
 **on the tracked level** (`run_tracking` threads `mode_cfg` into
 `load_mesh` — signature-inspected, other readers keep the plain call — so
 `mode.var_u`/`var_v` overrides and the `mode.sigma_layer` pick shape the
@@ -183,7 +185,8 @@ main store (plus the eta store), and runs are unchanged. The rules:
   without the check the NaN rule below would track them with w = 0.
 - *Not opened.* In a 2-D run the w store is not opened (one warning); the
   scalar stores are not opened when the run reads no scalar (one warning).
-  `data.ncinput_scalars` is refused for every other mesh type.
+  `data.ncinput_scalars` is supported for `healpix`, `nemo` with `nemo_grid:
+  cgrid`, and `mitgcm`, and is refused for every other mesh type.
 - *`kelp info`* prints a `Separate stores:` block with one line per variable the
   run reads (u, v, w in 3-D, the sea-surface height, the sampled scalars and the
   dry mask) and the store it comes from. The time options apply to the joined
@@ -205,7 +208,7 @@ run is refused before any output, naming the store: the main store in the
 reader hook `prepare`, a `data.ncinput_v` store when it is joined. Stores with
 the vectors rotated back (−1 or 1), from an unrotated mesh, or without the
 attributes (the DestinE stores) are read as before. The rule and its reasons:
-`io_and_time.md` §2, "The vector frame of FESOM2 output".
+`io_and_time/finding_files.md` §2, "The vector frame of FESOM2 output".
 
 **The wet mask from another store** (`mesh.wet_mask_vars`, 2026-12). An ice
 velocity is NaN over open water in some stores (SIMIP-style `siu`/`siv`), so
@@ -278,7 +281,7 @@ them with the stamp the store shows for the same record. The settings:
   `data.time_window: calendar_month` and `numerics.temporal_interp: true`
   (months differ in length); with `time.on_exhausted: cycle` such records
   repeat after the sum of the months, 365 d for a common year
-  (`io_and_time.md` §3).
+  (`io_and_time/time_axis.md` §3).
 
 A wrong choice does not fail: under `mean`, daily means stamped at the window
 start are placed 24 h early and monthly means a month early (a January mean in
@@ -286,7 +289,7 @@ mid-December), and the statistical validation of §5 cannot see a uniform
 offset of the time axis. With the two-store recipe the options apply to the
 joined dataset, and a refusal names both stores. `kelp info` prints the first
 and last resolved instant; compare them with a record whose window you know.
-The options are described in `configuration.md` §5 and `io_and_time.md` §3.
+The options are described in `configuration/data.md` §5 and `io_and_time/time_axis.md` §3.
 
 **3-D** (`mode.Fdrift3D`): the vertical conventions were
 verified on the real ng5 store — u/v sit on the **K−1 layer mids** (the
@@ -520,7 +523,7 @@ via `searchsorted`, `mesh.crop_bbox` composes as a further crop.
 Extracts are the memory lever for zoom ≥ 10 3-D and PCHIP (4 snapshots).
 
 **Auxiliary streams** (`data.aux_streams.<name>` with `reader: healpix`,
-`docs/configuration.md` §5.2) are read on the run's own mesh: each stream
+`docs/configuration/data.md` §5.2) are read on the run's own mesh: each stream
 store must be at the run's nside and ordering (its `crs`, else the stream's
 `healpix_zoom`), full sphere or a regional extract, and an extract used as a
 stream must **keep every pixel of the run's mesh nodes** (a stream store cut

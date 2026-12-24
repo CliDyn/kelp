@@ -534,13 +534,9 @@ def test_seeds_by_transport(rotation_3d, monkeypatch):
 # ---------------------------------------------------------------------------
 
 @pytest.mark.parametrize("more,kind,text", [
-    ({"modules": {"windage": {"stream": "wind", "wind_factor": 0.02}},
-      "data": {"aux_streams": {"wind": {"reader": "cf_latlon", "path": "wind.nc",
-                                        "time_averaging": "instant",
-                                        "variables": {"u10": "u10", "v10": "v10"}}}}},
-     ValueError, "side_3d"),
+    ({"modules": {"sea_ice": {"mode": "pure", "conc_var": "a_ice"}}}, ValueError, "side_3d"),
     ({"numerics": {"dt": 3600, "beaching": {"enabled": True, "criteria": ["coastal_element"]}}},
-     NotImplementedError, "beaching")], ids=["module", "beaching"])
+     NotImplementedError, "beaching.criteria .*give on_failure")], ids=["module", "beaching"])
 def test_refused_before_any_output(uneven, more, kind, text):
     d, _, _, seeds = uneven
     path = _yaml(d, "sidea", "refused", seeds, three_d=True, **more)

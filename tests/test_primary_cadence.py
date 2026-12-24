@@ -18,6 +18,7 @@ import xarray as xr
 from kelp.engine import registry
 from tests import _primary_probe as pp
 from tests._info_refusal import info_error
+from tests._interval_warning import interval_warnings, long_interval
 from tests._sea_ice_synth import write_fesom2_single
 from tests.test_primary_passive import _edit, _fesom2, _healpix, _info, _patch, _run
 
@@ -397,6 +398,54 @@ def test_cadence_nemo_sources(tmp_path, form):
     axis = pc.primary_axis(config, "nemo", ds, "thetao", None)
     np.testing.assert_array_equal(axis.seconds, np.arange(4) * 3600.0)
     assert axis.labels[1] == "2020-01-01T01:00:00" and axis.where == "data.ncinput"
+
+
+@pytest.mark.parametrize("model", ["nemo", "xmitgcm", "gluemncbig"])
+def test_the_cadence_check_opens_the_right_file(tmp_path, model):
+    """Records five days apart, the nutrient in two files of its own, the later one with another
+    epoch: the interval is read from these files, and the text names their key.  Mutant: the
+    files of ``data.ncinput`` -> red."""
+    from kelp.readers import get_reader
+    from kelp.core.config import load_config
+    from tests.test_scalar_files_cgrid import Case
+    case = Case(tmp_path / "run", model)
+    name = case.scalars[1]
+    case.every(5)
+    case.full[name].attrs["units"] = "mmol m-3"
+    case.write("n_1.nc", [name], slice(0, 1))
+    case.write("n_2.nc", [name], slice(1, None), epoch="2019-12-25")
+
+    def config(limit):
+        return case.config(f"d{limit}", scalars="n_*.nc", mode={"sample_vars": []}, modules={
+            "regulated_sinking": {"tau": 5.0, "w_min": 0.0, "w_max": 1.0, "din_var": name,
+                                  "surface_outcome": "clamp_alive", "bed_outcome": "clamp_alive",
+                                  "max_bgc_interval_s": limit * DAY}})
+
+    kind = "nemo" if model == "nemo" else "mitgcm"
+    files = get_reader(kind).variable_files(load_config(str(config(4))), name)
+    assert [Path(f).name for f, _ in files] == ["n_1.nc", "n_2.nc"]
+    main = get_reader(kind).variable_files(load_config(str(config(4))), "uo" if model == "nemo"
+                                           else case.u)
+    assert [Path(f).name for f, _ in main] == [case.files["main"]]
+    texts = interval_warnings(config(4))
+    (text,) = [t for t in texts if "role din:" in t]
+    assert "data.ncinput_scalars: role din: the interval between records 0 and 1 (2020-01-01T" in text
+    assert "2020-01-06T" in text and "is 5 days (432000 s)" in text
+    assert text.endswith(long_interval("regulated_sinking", "max_bgc_interval_s", 345600))
+    assert interval_warnings(config(5)) == []
+
+
+def test_one_warning_for_the_roles_of_one_interval():
+    """Texts that differ in the role, or in the records of another realization, become one with the
+    records of the first; another length or source stays, in the order given.  Mutants: the length
+    left out of the comparison -> red; the records in it -> red."""
+    from kelp.engine.streams import merge_roles
+    text = "modules.m: data.{}: role {}: the interval between records {} and 9 (a .. b) is {} days"
+    assert merge_roles([text.format("ncinput", "u", 0, 5), "another", text.format("ncinput", "t", 0, 5),
+                        text.format("ncinput", "u", 4, 5), text.format("ncinput", "s", 0, 6),
+                        text.format("ncinput_w", "t", 0, 5)]) == [
+        text.format("ncinput", "u, t", 0, 5).replace("role ", "roles "), "another",
+        text.format("ncinput", "s", 0, 6), text.format("ncinput_w", "t", 0, 5)]
 
 
 # ---------------------------------------------------------------------------

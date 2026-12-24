@@ -49,17 +49,27 @@ def refuse_run(config, reader, mesh) -> None:
 def _refuse_side_options(config, mesh) -> None:
     """The list of what the step of velocities on the cell sides supports."""
     n, mode, diff = config.numerics, config.mode, config.numerics.diffusion
-    three_d = bool(mode.Fdrift3D)
+    three_d, beach = bool(mode.Fdrift3D), n.beaching
     vertical = None if mesh.sides is None else mesh.sides.vertical
     # the step reads this whole table, whatever mode.max_levels keeps of mesh.sigma
     n_levels = vertical.zw.size if three_d and isinstance(vertical, ZLevelSides) else 0
     allowed = {
         f"integrator {n.integrator}": n.integrator in ("euler", "rk2", "rk4"),
         "numerics.temporal_reconstruction": n.temporal_reconstruction == "linear",
-        f"diffusion scheme {diff.scheme!r}": not diff.enabled or diff.scheme == "uniform",
-        "diffusion in 3-D (A_z included)": not (diff.enabled and three_d),
-        "beaching": not getattr(n.beaching, "enabled", False),
-        f"elem_search {n.elem_search!r} in 3-D": n.elem_search == "local" or not three_d,
+        f"numerics.diffusion.scheme {diff.scheme!r} (valid: 'uniform')": (
+            not diff.enabled or diff.scheme == "uniform"),
+        f"kh_zonal != kh_meridional in 3-D ({diff.kh_zonal:g} and {diff.kh_meridional:g} m2/s; "
+        "give both the same value)": (not (diff.enabled and three_d and diff.scheme == "uniform")
+                                      or diff.kh_zonal == diff.kh_meridional),
+        "diffusion in 3-D with the depth of partial cells on the full layer (cell_metres "
+        "'porous')": (not (diff.enabled and three_d)
+                      or getattr(vertical, "cell_metres", None) != "porous"),
+        f"beaching.criteria {beach.criteria} (give on_failure, which strands a step that ends on "
+        "land, alone or with coastal_element or stochastic; depth has no meaning on fixed levels)":
+            not beach.enabled or ("on_failure" in beach.criteria and "depth" not in beach.criteria),
+        "beaching.use_eta, dry_mask_var and zone_depth (nothing falls dry on fixed levels)":
+            not beach.enabled or not (beach.use_eta or beach.dry_mask_var
+                                      or beach.zone_depth is not None),
         f"mode.uv_vertical {mode.uv_vertical!r}": mode.uv_vertical == "layer",
         f"mode.max_levels {mode.max_levels} in 3-D (the step uses all {n_levels} interfaces of the "
         "mesh; remove the key)": mode.max_levels is None or mode.max_levels >= n_levels,

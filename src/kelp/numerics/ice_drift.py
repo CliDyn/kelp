@@ -74,6 +74,7 @@ from .integrators import (
     _mesh_gh_args,
     _validate_time_aware_inputs,
     _validate_time_aware_kwargs,
+    _walk_update_elems,
 )
 
 _SLM = METERS_PER_DEG_LAT
@@ -1120,7 +1121,8 @@ class FieldLockTerms:
     status, reason : float64 arrays (P,)
         The real status and reason at the step start.
     properties : tuple of float64 arrays (P,)
-        The properties the kernel reads, in its layout's order.
+        The properties the kernel reads, in its layout's order (without the
+        ice thickness, which is sampled at every stage).
     release_g : uint64 array (P,)
         ``max(release step, 0)`` of each particle.
     pid_offset, real_id, g : int
@@ -1172,6 +1174,10 @@ class LockTerms:
         the velocity terms' stage function; the ``alpha`` above is then all 0
         and not read, ``kh_scale`` None and ``all_masked`` stays 0 (no hold).
         None: the lock of kind ``state`` above.
+    hint : int array (P,) or None
+        The element of each particle at the step start (``numerics.elem_search: walk``), from
+        which a mesh with velocities on the cell sides searches the cells of the stages.  The
+        kernels for ice on the nodes have their own search and do not read it.
     """
     alpha: np.ndarray
     kh_scale: Optional[np.ndarray]
@@ -1179,6 +1185,7 @@ class LockTerms:
     all_masked: np.ndarray
     time_dir: float
     field: Optional[FieldLockTerms] = None
+    hint: Optional[np.ndarray] = None
 
     def __post_init__(self):
         alpha = np.asarray(self.alpha)
@@ -1285,7 +1292,12 @@ def lock_stage(lock: LockTerms, mesh, s: float, time_dir: float, lon, lat, U, V,
     -------
     (U_eff, V_eff, ok_eff)
         New float64 arrays and an array of ``ok``'s dtype.
+
+    With velocities on the cell sides: :func:`kelp.numerics.side_ice.side_lock_stage`.
     """
+    if mesh.sides is not None:
+        from .side_ice import side_lock_stage
+        return side_lock_stage(lock, mesh, s, time_dir, lon, lat, U, V, ok, mask, am=am)
     alpha = lock.alpha if sl is None else lock.alpha[sl]
     alpha = np.ascontiguousarray(alpha, dtype=np.float64)
     n = alpha.shape[0]
@@ -1318,16 +1330,20 @@ def _stream_masked_stage(mask, in_statuses, lons, lats, s, time_dir,
                          gh_nx, gh_ny, gh_wrap_lon, gh_far_rows,
                          node_to_elems_count, node_to_elems,
                          elem_nodes, nodes_lon, nodes_lat, node_xyz, exact,
-                         T, U, V, A, scale, floor, band, r_earth):
+                         T, U, V, A, H, has_h, h_volume, scale, floor, band, r_earth):
     """The ice of one stage for a lock of kind ``field``, per particle of ``sel = mask &
     in_statuses`` (whatever the ocean's verdict), at the stage position and the stage time
-    ``s``; one containment for the velocity and the concentration.
+    ``s``; one containment for the velocity, the concentration and the thickness.  ``H`` the
+    thickness, or with ``h_volume`` the volume per area, read only with ``has_h``.
 
-    Returns ``(sel, U_lk, V_lk, ok_lock, lock_conc, lock_conc_ok, lock_uv_ok)``: ``U_lk =
+    Returns ``(sel, U_lk, V_lk, ok_lock, lock_conc, lock_conc_ok, lock_uv_ok, lock_thick,
+    lock_thick_ok)``: ``U_lk =
     time_dir·masked_uv`` where finite, else 0 (``V_lk`` likewise); ``ok_lock`` (uint8) a
     containing element was found; ``lock_conc`` the concentration over the stencil nodes with
     a finite value and ``lock_conc_ok`` (0/1) that there is one; ``lock_uv_ok`` (0/1) the
-    masked stencil has a valid node.  All 0 outside ``sel``."""
+    masked stencil has a valid node; ``lock_thick`` the thickness (m) as :func:`_thick_of`
+    forms it, 0 where not valid, and ``lock_thick_ok`` its validity (0/1), both 0 without
+    ``has_h``.  All 0 outside ``sel``."""
     n = lons.shape[0]
     sel = np.empty(n, dtype=np.bool_)
     U_lk = np.zeros(n, dtype=np.float64)
@@ -1336,6 +1352,8 @@ def _stream_masked_stage(mask, in_statuses, lons, lats, s, time_dir,
     conc = np.zeros(n, dtype=np.float64)
     conc_ok = np.zeros(n, dtype=np.float64)
     uv_ok = np.zeros(n, dtype=np.float64)
+    thick = np.zeros(n, dtype=np.float64)
+    thick_ok = np.zeros(n, dtype=np.float64)
     for i in prange(n):
         sel[i] = (mask[i] != 0) and (in_statuses[i] != 0)
         if not sel[i]:
@@ -1346,11 +1364,11 @@ def _stream_masked_stage(mask, in_statuses, lons, lats, s, time_dir,
             gh_lon_min, gh_lat_min, gh_nx, gh_ny, gh_wrap_lon,
             nodes_lon, nodes_lat, node_xyz, exact, gh_far_rows,
         )
-        _elem, U_p, V_p, okl, all_m, A_p, a_ok, _h, _h_ok = _stream_masked_at(
+        _elem, U_p, V_p, okl, all_m, A_p, a_ok, h, h_ok = _stream_masked_at(
             lons[i], lats[i], nn, s, time_dir,
             node_to_elems, node_to_elems_count,
             elem_nodes, nodes_lon, nodes_lat,
-            T, U, V, A, A, False, False,
+            T, U, V, A, H, has_h, h_volume,
             scale, floor, band, r_earth)
         if not okl:
             continue
@@ -1362,7 +1380,10 @@ def _stream_masked_stage(mask, in_statuses, lons, lats, s, time_dir,
             conc_ok[i] = 1.0
         if not all_m:
             uv_ok[i] = 1.0
-    return sel, U_lk, V_lk, ok_lock, conc, conc_ok, uv_ok
+        if h_ok:
+            thick[i] = h
+            thick_ok[i] = 1.0
+    return sel, U_lk, V_lk, ok_lock, conc, conc_ok, uv_ok, thick, thick_ok
 
 
 @njit(parallel=True, cache=True)
@@ -1575,7 +1596,9 @@ def ice_step_2d(state: ParticleState, vel, vel_next, dt_to_next, mesh,
     the stage fractions (interpolation mode ``c * dt / dt_to_next``, 0
     without a next record; discrete mode 1), runs the kernel on
     ``state.alive_mask`` and returns the new state with the stage-1 masked
-    velocity as ``u``, ``v``.
+    velocity as ``u``, ``v``; the kernels search every element themselves, a
+    carried ``state.elem`` is renewed at the end.  With velocities on the cell sides:
+    :func:`kelp.numerics.side_ice.side_ice_step`.
     """
     if order not in _KERNELS:
         raise ValueError(f"ice step order must be 1, 2 or 4, got {order!r}")
@@ -1589,6 +1612,9 @@ def ice_step_2d(state: ParticleState, vel, vel_next, dt_to_next, mesh,
         _validate_time_aware_kwargs(vel_next, dt_to_next)
     else:
         _validate_time_aware_inputs(vel, vel_next, dt_to_next, dt)
+    if mesh.sides is not None:
+        from .side_ice import side_ice_step
+        return side_ice_step(state, vel, vel_next, dt_to_next, mesh, dt, time_dir, ice, order)
     fields = _ice_fields(vel, vel_next, ice.conc_name,
                          discrete=ice.discrete, start=False)
     start = _ice_fields(vel, vel_next, ice.conc_name,
@@ -1666,4 +1692,6 @@ def ice_step_2d(state: ParticleState, vel, vel_next, dt_to_next, mesh,
         status=status_out, nearest_node=nn_out,
         u=U_out, v=V_out, w=None,
         failure_reason=_merge_fused_failure(state.failure_reason, fr_out),
+        elem=(None if state.elem is None else
+              _walk_update_elems(mesh, lon_out, lat_out, state.elem, alive)[0]),
     )

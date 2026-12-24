@@ -303,5 +303,8 @@ def test_pair_rule_table_is_valid():
                 assert s.resource in vocab
         assert r.reason
     assert ids == ["lock_combined", "oil_buoyancy", "oil_dvm", "oil_windage", "oil_sea_ice",
-                   "oil_combined", "oil_biofouling", "oil_regulated", "vertical_biofouling",
+                   "oil_combined", "oil_biofouling", "oil_regulated", "iceberg_windage",
+                   "iceberg_stokes", "iceberg_oil", "iceberg_sea_ice", "iceberg_buoyancy",
+                   "iceberg_dvm", "iceberg_biofouling", "iceberg_regulated_sinking",
+                   "iceberg_bgc_traits", "vertical_biofouling",
                    "vertical_regulated", "masked_primary_add", "masked_primary_lock"]

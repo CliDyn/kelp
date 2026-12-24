@@ -5,7 +5,7 @@
 resolved composition, time direction, maximum age, and the facts a masked
 primary field needs); :data:`ROWS` is the table of
 verdicts, the first matching row decides.  :func:`render_markdown` prints
-the table that ``docs/architecture.md`` carries.
+the table that ``docs/capabilities.md`` carries.
 
 This module imports only the standard library and ``kelp.core.config``.
 """
@@ -48,9 +48,8 @@ class RunFacts:
     sample_vars : tuple of str
         ``mode.sample_vars``, the sampled fields the trajectory output
         writes; ``()`` by default.  Not part of :meth:`describe`.
-    uv_interp, elem_search : str
-        ``numerics.uv_interp`` (default ``"leastsq"``) and
-        ``numerics.elem_search`` (default ``"local"``).
+    uv_interp : str
+        ``numerics.uv_interp`` (default ``"leastsq"``).
     pchip : bool
         ``numerics.temporal_reconstruction`` is ``"pchip"``.
     sigma_layer : int or None
@@ -76,6 +75,11 @@ class RunFacts:
     sigma_mean : bool
         ``mode.sigma_mean``; False by default.  The module registry passes it,
         with ``vertical`` and ``sigma_layer``, to a module's ``for_run``.
+    sample_interp : str
+        ``numerics.sample_interp`` (default ``"leastsq"``), read by the checks
+        of a scalar averaged over a depth.
+    maps : tuple of str
+        The names of the maps of ``data.maps``, in configuration order.
 
     The fields from ``uv_interp`` to ``wet_mask_vars_set`` are read only by
     the checks of a masked primary field (``ResolvedModules.primary_mask``);
@@ -92,7 +96,6 @@ class RunFacts:
     max_age: bool = False
     sample_vars: Tuple[str, ...] = ()
     uv_interp: str = "leastsq"
-    elem_search: str = "local"
     pchip: bool = False
     sigma_layer: Optional[int] = None
     healpix_geometry: str = "dual"
@@ -103,6 +106,8 @@ class RunFacts:
     uv_vertical: str = "layer"
     aux_streams: Tuple[Tuple[str, str, Tuple[str, ...]], ...] = ()
     sigma_mean: bool = False
+    sample_interp: str = "leastsq"
+    maps: Tuple[str, ...] = ()
 
     def describe(self) -> str:
         """``"backend numba, mesh fesom2, vertical 2d, integrator rk2, diffusion off"``."""
@@ -153,7 +158,6 @@ def run_facts(config) -> RunFacts:
                     sample_vars=tuple(str(v) for v in
                                       (getattr(config.mode, "sample_vars", None) or ())),
                     uv_interp=str(getattr(numerics, "uv_interp", "leastsq")),
-                    elem_search=str(getattr(numerics, "elem_search", "local")),
                     pchip=getattr(numerics, "temporal_reconstruction", "linear") == "pchip",
                     sigma_layer=getattr(mode, "sigma_layer", None),
                     healpix_geometry=str(getattr(mesh, "healpix_geometry", "dual")),
@@ -165,7 +169,9 @@ def run_facts(config) -> RunFacts:
                     wet_mask_vars_set=bool(getattr(mesh, "wet_mask_vars", None)),
                     uv_vertical=str(getattr(mode, "uv_vertical", "layer")),
                     aux_streams=_stream_facts(getattr(data_cfg, "aux_streams", None)),
-                    sigma_mean=bool(getattr(mode, "sigma_mean", False)))
+                    maps=tuple(getattr(data_cfg, "maps", None) or ()),
+                    sigma_mean=bool(getattr(mode, "sigma_mean", False)),
+                    sample_interp=str(getattr(numerics, "sample_interp", "leastsq")))
 
 
 def _stream_facts(streams) -> Tuple[Tuple[str, str, Tuple[str, ...]], ...]:
@@ -199,6 +205,10 @@ class CapabilityRow:
 
 #: the reason of the rows that allow a module with velocities on the cell sides in 3-D
 _SIDE_3D = "the bed, the layer and the fields of the containing cell"
+#: the reason of the rows that refuse icebergs in a run with diffusion
+_ICEBERG_DIFFUSION = (
+    "numerics.diffusion.enabled: true; a random walk stands for unresolved eddies acting on water "
+    "parcels, not on a berg of hundreds of metres; valid: numerics.diffusion.enabled: false")
 
 ROWS: Tuple[CapabilityRow, ...] = (
     CapabilityRow("rk45", "numba", "*", "*", "rk45", "*", "*", False,
@@ -215,9 +225,22 @@ ROWS: Tuple[CapabilityRow, ...] = (
                   "regulated_sinking", True, _SIDE_3D),
     CapabilityRow("side_3d_bgc_traits", "numba", "side", "z_level", "*", "*",
                   "bgc_traits", True, _SIDE_3D),
+    CapabilityRow("side_3d_windage", "numba", "side", "z_level", "*", "*",
+                  "windage", True, _SIDE_3D),
+    CapabilityRow("side_3d_stokes", "numba", "side", "z_level", "*", "*",
+                  "stokes", True, _SIDE_3D),
+    CapabilityRow("side_3d_oil", "numba", "side", "z_level", "*", "*",
+                  "oil", True, _SIDE_3D),
+    CapabilityRow("side_3d_sea_ice", "numba", "side", "z_level", "*", "*",
+                  "sea_ice/two_state", True, _SIDE_3D),
+    CapabilityRow("iceberg_side", "numba", "side", "*", "*", "off", "iceberg", True,
+                  "icebergs with the current, the bed and the ice of the containing cell"),
+    CapabilityRow("iceberg_side_diffusion", "numba", "side", "*", "*", "*", "iceberg", False,
+                  _ICEBERG_DIFFUSION),
     CapabilityRow("side_3d", "numba", "side", "z_level", "*", "*", "*", False,
                   "with velocities on the cell sides a 3-D run takes buoyancy, dvm, biofouling, "
-                  "regulated_sinking and bgc_traits; windage and stokes run in 2-D"),
+                  "regulated_sinking, bgc_traits, windage, stokes, oil, iceberg and sea_ice with mode: "
+                  "two_state"),
     CapabilityRow("buoyancy_2d", "*", "*", "2d", "*", "*", "buoyancy", False,
                   "buoyancy needs a 3-D run (mode.Fdrift3D: true)"),
     CapabilityRow("buoyancy_sigma", "numba", "fesomc", "sigma", "*", "*", "buoyancy", True,
@@ -236,8 +259,20 @@ ROWS: Tuple[CapabilityRow, ...] = (
                   "oil on the HEALPix dual mesh"),
     CapabilityRow("oil_healpix_z", "numba", "healpix", "z_level", "*", "*", "oil", True,
                   "oil on the HEALPix dual mesh"),
+    CapabilityRow("oil_side_2d", "numba", "side", "2d", "*", "*", "oil", True,
+                  "oil with the water and the ice of the containing cell"),
     CapabilityRow("oil_other", "*", "*", "*", "*", "*", "oil", False,
-                  "oil runs on fesom2 or healpix meshes (z-levels in 3-D) in this version"),
+                  "oil runs on fesom2, on healpix or on meshes with velocities on the cell sides "
+                  "(z-levels in 3-D) in this version"),
+    CapabilityRow("iceberg_fesom2", "numba", "fesom2", "*", "*", "off", "iceberg", True,
+                  "icebergs on the FESOM2 mesh"),
+    CapabilityRow("iceberg_healpix", "numba", "healpix", "*", "*", "off", "iceberg", True,
+                  "icebergs on the HEALPix dual mesh"),
+    CapabilityRow("iceberg_other", "*", "*", "*", "*", "off", "iceberg", False,
+                  "icebergs run on fesom2, on healpix or on meshes with velocities on the cell "
+                  "sides (z-levels in 3-D) in this version"),
+    CapabilityRow("iceberg_diffusion", "*", "*", "*", "*", "*", "iceberg", False,
+                  _ICEBERG_DIFFUSION),
     CapabilityRow("biofouling_2d", "*", "*", "2d", "*", "*", "biofouling", False,
                   "the module moves particles in the vertical and needs a 3-D run; valid: "
                   "mode.Fdrift3D true"),
@@ -250,15 +285,20 @@ ROWS: Tuple[CapabilityRow, ...] = (
                   "sea_ice/two_state", True, "two-state ice on the FESOM2 node mesh"),
     CapabilityRow("sea_ice_two_state_healpix", "numba", "healpix", "*", "*", "*",
                   "sea_ice/two_state", True, "two-state ice on the HEALPix dual mesh"),
+    CapabilityRow("sea_ice_two_state_side", "numba", "side", "2d", "*", "*",
+                  "sea_ice/two_state", True, "two-state ice of the containing cell"),
     CapabilityRow("sea_ice_two_state_other", "*", "*", "*", "*", "*", "sea_ice/two_state", False,
-                  "two-state ice runs on fesom2 or healpix (z-levels in 3-D) in this version"),
+                  "two-state ice runs on fesom2, on healpix or on meshes with velocities on the "
+                  "cell sides (z-levels in 3-D) in this version"),
     CapabilityRow("sea_ice_fesom2", "numba", "fesom2", "2d", "*", "off", "sea_ice/pure", True,
                   "pure-ice mode on the FESOM2 node mesh"),
     CapabilityRow("sea_ice_healpix", "numba", "healpix", "2d", "*", "off", "sea_ice/pure", True,
                   "pure-ice mode on the HEALPix dual mesh"),
+    CapabilityRow("sea_ice_side", "numba", "side", "2d", "*", "off", "sea_ice/pure", True,
+                  "pure-ice mode with the ice of the containing cell"),
     CapabilityRow("sea_ice_other", "*", "*", "*", "*", "*", "sea_ice/pure", False,
-                  "pure-ice mode runs 2-D on fesom2 or healpix with horizontal diffusion off in "
-                  "this version"),
+                  "pure-ice mode runs 2-D on fesom2, on healpix or on meshes with velocities on "
+                  "the cell sides, with horizontal diffusion off, in this version"),
     CapabilityRow("default", "*", "*", "*", "*", "*", "*", True,
                   "the fixed-step Euler, RK2 and RK4 paths"),
 )
@@ -297,7 +337,7 @@ def check_capabilities(facts: RunFacts, module_names: Iterable[str],
 
 
 def render_markdown(rows=None) -> str:
-    """The Markdown table of docs/architecture.md: columns Row, Backend, Mesh, Vertical, Integrator,
+    """The Markdown table of docs/capabilities.md: columns Row, Backend, Mesh, Vertical, Integrator,
     Diffusion, Module, Allowed, Reason; "*" printed as "any", allowed as "yes" / "no"; one row per
     CapabilityRow in table order; a final line "The first matching row decides." """
     if rows is None:

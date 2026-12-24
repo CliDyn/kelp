@@ -30,6 +30,7 @@ from tests import _oil_records as rec
 from tests import _oil_reference as ref
 from tests import _surface_drift_synth as sd
 from tests._info_refusal import info_error
+from tests._interval_warning import interval_warnings, long_interval
 
 FLAT, DEEP = RunShape("2d"), RunShape("z_level")
 BASE = {"rho_kgm3": 880, "mu_pas": 0.05, "sigma_ow": 0.022, "temp_var": "temp", "salt_var": "salt",
@@ -284,7 +285,7 @@ PARSE = {
     "p0_bar": ({**MEDSLIK, "p0_bar": -1.0}, "p0_bar: -1.0; valid: a finite number > 0 (bar)"),
     "film_m": ({**MEDSLIK, "film_m": 0.0}, "film_m: 0.0; valid: a finite number > 0 (m)"),
     "evaporation": ({"evaporation": "fingas"}, "evaporation: 'fingas'; valid: fingas_log, medslik, "
-                                               "none"),
+                                               "fractions, none"),
     "fetch": ({"fetch_m": 0.0}, "fetch_m: 0.0; valid: a finite number > 0 (m)"),
     "droplet width": ({"sigma_log10": 1.5}, "sigma_log10: 1.5; valid: a number in [0.1, 1]"),
     "droplet width below": ({"sigma_log10": 0.05}, "sigma_log10: 0.05; valid: a number in [0.1, "
@@ -391,7 +392,7 @@ def test_initial_mass(given, initial):
 
 
 def _wants(module):
-    return [(f.stream, f.var, f.north, f.role, f.units, f.max_interval_s)
+    return [(f.stream, f.var, f.north, f.role, f.units, f.warn_interval_s)
             for f in module.required_fields()][2:]
 
 
@@ -420,10 +421,10 @@ def test_field_requirements():
         ("waves", "hs", None, "passive_step", "m", 86400.0),
         ("waves", "tm02", None, "passive_step", "s", 86400.0)]
     ice = shaped(FLAT, **BARE, **ICE).required_fields()[2]
-    assert (ice.stream, ice.var, ice.role, ice.evaluator, dict(ice.params), ice.max_interval_s) == (
+    assert (ice.stream, ice.var, ice.role, ice.evaluator, dict(ice.params), ice.warn_interval_s) == (
         "ice", "conc", "active_stage", "masked_uv", {"floor": 0.01}, 86400.0)
-    assert shaped(FLAT, **BARE, **ICE, ice_max_interval_d=2).required_fields()[
-        2].max_interval_s == 172800.0
+    ice = shaped(FLAT, **BARE, **ICE, ice_max_interval_d=2).required_fields()[2]
+    assert (ice.warn_interval_s, ice.cadence_key) == (172800.0, "ice_max_interval_d")
 
 
 def test_resources_and_boundaries():
@@ -524,9 +525,9 @@ def test_for_run_refusals(tmp_path):
 
 
 def test_scope():
-    """FESOM2 and HEALPix, 2-D and 3-D, are the module's own allowed rows; every other mesh is
-    refused, also where no wind or ice term would be refused by its own check; the adaptive step
-    by its own row.
+    """FESOM2, HEALPix and velocities on the cell sides, 2-D and 3-D, are the module's own allowed
+    rows; every other mesh is refused, also where no wind or ice term would be refused by its own
+    check; the adaptive step by its own row.
 
     Mutant: the oil rows left out of the matrix -> red (a run on FESOM 1.4 accepted)."""
     quiet = section(windage=0, evaporation="none", atmos_stream=None, waves_stream=None,
@@ -536,10 +537,14 @@ def test_scope():
             for raw in (section(), quiet):
                 got = resolve(raw, vertical, mesh=mesh)
                 assert got.modules[0].capability.row_id == f"oil_{mesh}_{tail}"
-    end = ("row 'oil_other': oil runs on fesom2 or healpix meshes (z-levels in 3-D) in this "
-           "version")
+    for vertical, row in (("2d", "oil_side_2d"), ("z_level", "side_3d_oil")):
+        for raw in (section(), quiet):
+            got = resolve(raw, vertical, mesh="side", uv_interp="side")
+            assert got.modules[0].capability.row_id == row
+    end = ("row 'oil_other': oil runs on fesom2, on healpix or on meshes with velocities on the "
+           "cell sides (z-levels in 3-D) in this version")
     for mesh, vertical in (("fesom14", "z_level"), ("fesom14", "2d"), ("nemo", "2d"),
-                           ("side", "2d"), ("fesomc", "sigma"), ("fesomc", "2d")):
+                           ("fesomc", "sigma"), ("fesomc", "2d")):
         for raw in (section(), quiet):
             assert refused(resolve, raw, vertical, mesh=mesh).endswith(end), (mesh, vertical)
     assert refused(resolve, section(), integrator="rk45").endswith(
@@ -994,20 +999,19 @@ def test_backward_slick(tmp_path):
 
 
 def test_forcing_cadence(tmp_path):
-    """Daily winds are refused with the default limit of 6 h, naming the key; accepted, and the
-    limit recorded, where it is raised to 24 h; 6-hourly winds are accepted.
+    """Daily winds give a warning above the default of 6 h, naming the key; none, and the value
+    recorded, with 24 h; none for 6-hourly winds.
 
     Mutant: the limit not passed on -> red."""
     seeds = [(5.0, 5.0)]
     daily = _run_config(tmp_path / "a", section(), seeds=seeds, wind_every=24.0)
-    text = info_error(daily)
-    assert "longer than the limit of 21600 s of modules.oil" in text
-    assert text.endswith("or raise modules.oil.max_forcing_interval_h")
-    assert not (tmp_path / "a" / "out.nc").exists()
+    (text,) = interval_warnings(daily)
+    assert text.endswith(long_interval("oil", "max_forcing_interval_h", 21600))
     raised = _run_config(tmp_path / "b", section(max_forcing_interval_h=24), seeds=seeds,
                          wind_every=24.0)
     assert sd.attrs(sd.run(raised)["traj"])["oil_max_forcing_interval_s"] == 86400.0
-    _info(_run_config(tmp_path / "c", section(), seeds=seeds, wind_every=6.0))
+    assert interval_warnings(_run_config(tmp_path / "c", section(), seeds=seeds,
+                                         wind_every=6.0)) == []
 
 
 @pytest.mark.parametrize("three_d", [False, True], ids=["2-D", "3-D"])

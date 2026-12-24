@@ -28,7 +28,8 @@ column step forms them only when a term reads them.
 
 A ``post_step`` kernel also runs in 2-D runs (where it reads no column bound),
 and may read the geographic position, ``depth_nn`` (the depth of each
-particle's nearest node), the pure-ice arrays of the step (the ``ice``
+particle's nearest node; on a mesh with velocities on the cell sides and
+levels, in 2-D too, the floor of its cell), the pure-ice arrays of the step (the ``ice``
 mapping of :meth:`PostStep.step`) and the calendar inputs ``cal_md0``,
 ``cal_md``, ``cal_dyear`` (:func:`kelp.engine.solar_time.calendar_md` of the
 step's start and end on the epoch and calendar of the forcing time axis);
@@ -46,7 +47,7 @@ A run whose modules have an ``update_state`` kernel runs Stage 2 of the step
 (:class:`UpdateStep`) after activation, expiry and the init pass, before the
 integrator: each kernel, in module order, for the particles of its
 ``KernelSpec.statuses``, with the step-start inputs (``t``, ``age``, the
-position, ``status``, ``reason``, ``layer``/``layer_dz`` of a 3-D z-level run, the solar
+position, ``status``, ``reason``, ``layer``/``layer_dz``/``on_bed`` of a 3-D z-level run, the solar
 time ``n_j2000`` at ``t``) and the held samples of the passive fields
 (:func:`kelp.engine.velocity_terms.sample_passive`); its property writes come
 back as arrays the loop puts into the state, with one "stored this step"
@@ -64,10 +65,8 @@ is not ``NOT_RELEASED``; it reads the baseline, the step-start pair and the
 resolved pair, and its property writes come back as arrays the loop puts into
 the state.
 
-The column step keeps nothing between steps except the record monitor of the
-``A_z`` field (which records it has checked), and the post-step hook and the
-update step keep nothing, so a resumed, sharded or threaded run gives the
-bytes of the uncut run.
+The column step, the post-step hook and the update step keep nothing between
+steps, so a resumed, sharded or threaded run gives the bytes of the uncut run.
 """
 from __future__ import annotations
 
@@ -78,7 +77,7 @@ import numpy as np
 
 from ..api import HOOK_INPUTS, Boundaries, Outcome
 from ..core.particles import ParticleState, ParticleStatus, StatusReason
-from ..numerics.az_substeps import AzRecordMonitor
+from ..numerics.az_substeps import az_columns
 from .preflight import NO_CALENDAR_EPOCH_TEXT, NO_EPOCH_TEXT, ColumnPlan
 from .status import IGNORE_PROPOSALS, NO_CHANGE, StatusProposal
 
@@ -94,6 +93,8 @@ _SEED_COLUMN = "seed_column_"
 _FIELD_PREFIXES = ("field:", "field_ok:")
 #: the update_state inputs of the step-start layer (3-D z-level runs)
 _LAYERS = ("layer", "layer_dz")
+#: the update_state input "the particle is at or below the bed" (3-D z-level runs)
+_ON_BED = "on_bed"
 #: the column inputs of the geographic position (the post-step position, un-rotated)
 _GEO = ("lon_geo", "lat_geo")
 #: the post_step ice inputs (from the ``ice`` mapping of PostStep.step): the pure-ice eight,
@@ -101,6 +102,10 @@ _GEO = ("lon_geo", "lat_geo")
 _ICE = ("ice_conc", "ice_conc_ok", "ice_conc0", "ice_conc0_ok", "ice_speed", "ice_all_masked",
         "ice_outside", "coastal", "ice_end_all_masked", "ice_thick", "ice_thick_ok",
         "ice_thick0", "ice_thick0_ok")
+#: the post_step inputs the step loop forms (the ``step_inputs`` mapping of PostStep.step)
+_STEP = ("u_start", "v_start", "eta_nn", "held", "slid")
+#: the velocity_lock inputs of the ice thickness at a stage (arguments of FieldLock.stage)
+_LOCK_THICK = ("lock_thick", "lock_thick_ok")
 #: the post_resolve inputs of the ice source (the ``ice`` mapping of ResolveStep.run)
 _RESOLVE_ICE = tuple(name for name in HOOK_INPUTS["post_resolve"] if name.startswith("ice_"))
 #: the statuses whose particle a post_resolve kernel no longer books (the baseline's)
@@ -248,8 +253,9 @@ def _particle_arrays(names: Sequence[str], state: ParticleState,
                      extra: Optional[Mapping[str, np.ndarray]] = None,
                      samples=None) -> Dict[str, np.ndarray]:
     """The float64 arrays of the layout ``names``: positions, the geographic position
-    (``geo``), seed columns, the arrays of ``extra`` (``depth_nn``, the pure-ice arrays of
-    the post step, ``reason`` and ``layer``/``layer_dz`` of the update step), the field samples of
+    (``geo``), seed columns, the arrays of ``extra`` (``depth_nn``, the pure-ice arrays and
+    the step inputs of the post step, ``reason`` and ``layer``/``layer_dz``/``on_bed`` of the
+    update step), the field samples of
     ``samples`` (``(stream, module_id, role) -> (field, ok)``, the held Stage-2 samples,
     under ``field:<mid>:<role>`` / ``field_ok:<mid>:<role>``) and properties (a float64 copy
     of any dtype).
@@ -461,6 +467,20 @@ def _sigma_bed(mesh, numerics, multistage: bool, state_pre, state, mask, *, vel,
     return np.maximum(np.maximum(H, float(numerics.Dmin)) - float(numerics.z0b_min), 0.0)
 
 
+def _zlevel_bed(mesh, state: ParticleState, nn: np.ndarray, mask: np.ndarray,
+                z_top: float) -> np.ndarray:
+    """The bed (m) at which the column step holds each particle of ``mask`` on a z-level mesh, not
+    above ``z_top`` (``z_top`` outside ``mask``): the depth of the nearest node ``nn``; with
+    velocities on the cell sides :func:`kelp.numerics.side_velocity.module_bed` of the
+    containing cell."""
+    if mesh.sides is not None:
+        from ..numerics.side_velocity import module_bed
+        return module_bed(mesh, state.lon, state.lat, nn, mask, z_top)
+    bed = np.full(state.n_particles, z_top, dtype=np.float64)
+    bed[mask] = np.maximum(np.asarray(mesh.depth)[nn[mask]].astype(np.float64), z_top)
+    return bed
+
+
 def hand_over_kick(diff_args):
     """The diffusion arguments of the step function of a run whose column step is active.
 
@@ -485,12 +505,10 @@ class ColumnStep:
         The run's preflight (``plan.column`` is not None).
     mesh : Mesh
     numerics : NumericsConfig
-        ``w_interp``, ``Dmin``, ``z0b_min``, ``integrator``, ``dt`` and the
-        ``diffusion`` block (``var_az``, ``az_guard_f``).
+        ``w_interp``, ``Dmin``, ``z0b_min``, ``integrator``, ``dt`` and
+        ``diffusion.seed``.
     folder : Path or None
         The folder of the generated drivers (None: ``generated_dir()``).
-    file_times : float array or None
-        The record times, named by the ``A_z`` record monitor.
     constants : float64 array
         The run constants of the layout (:func:`run_constants`).
     outcomes : ((int, int, bool), (int, int, bool))
@@ -498,8 +516,7 @@ class ColumnStep:
     epoch : (str, str) or None
         ``(units, calendar)`` of the forcing time axis
         (:func:`kelp.readers.time_axis_epoch`): the run clock is seconds since
-        that epoch.  Read when a term reads ``n_j2000``, and for the dates in
-        the texts of the ``A_z`` record monitor.
+        that epoch.  Read when a term reads ``n_j2000``.
 
     Raises
     ------
@@ -508,7 +525,7 @@ class ColumnStep:
         not one :func:`kelp.engine.solar_time.calendar_mapping` maps.
     """
 
-    def __init__(self, plan: ColumnPlan, mesh, numerics, folder: Optional[Path], *, file_times,
+    def __init__(self, plan: ColumnPlan, mesh, numerics, folder: Optional[Path], *,
                  constants, outcomes, epoch: Optional[Tuple[str, str]] = None) -> None:
         from kelp.backends.numba.hook_drivers import ColumnDriver
         _source, _fp, layout, kernels = plan.column
@@ -532,27 +549,17 @@ class ColumnStep:
         self._mesh = mesh
         self._numerics = numerics
         self._sigma = getattr(mesh, "vertical_coord", "zlevel") == "sigma"
-        self._depth = np.ascontiguousarray(mesh.depth, dtype=np.float64)
         if self._sigma:
             self._z_levels = None
             self._z_top = 0.0
         else:
-            self._z_levels = np.ascontiguousarray(mesh.z_levels, dtype=np.float64)
+            self._z_levels = np.ascontiguousarray(az_columns(mesh)[0], dtype=np.float64)
             self._z_top = float(self._z_levels[0])
         self._dt = abs(float(numerics.dt))
         self._multistage = numerics.integrator in ("rk2", "rk4")
-        diffusion = numerics.diffusion
-        #: the A_z record monitor of a run with the kick and an A_z field (z-level meshes);
-        #: the preflight warned of the first record
-        self.az_monitor: Optional[AzRecordMonitor] = None
-        if plan.kick and getattr(diffusion, "var_az", None) and not self._sigma:
-            self.az_monitor = AzRecordMonitor(
-                self._z_levels, self._depth, dt=self._dt, dt_sub=plan.dt_sub,
-                f=getattr(diffusion, "az_guard_f", None), file_times=file_times, epoch=epoch,
-                warned=plan.curvature is not None and plan.curvature[2] > 0.0)
 
     def _kick(self, diff_args, vel):
-        """``(kick, az_field, az_const)`` as the 1.3.1 kick decides them."""
+        """``(kick, az_field, az_const)`` as the core kick decides them."""
         if diff_args is None or not diff_args.az_enabled:
             return False, None, 0.0
         az_field = getattr(vel, "az", None)
@@ -596,6 +603,7 @@ class ColumnStep:
         """
         kick, az_field, az_const = self._kick(diff_args, vel)
         alive = np.ascontiguousarray(state.status == ParticleStatus.ALIVE)
+        z_in = state.z
         nn = np.ascontiguousarray(state.nearest_node, dtype=np.int32)
         settled = None
         if self._sigma:
@@ -604,13 +612,18 @@ class ColumnStep:
                                     dt_to_next=dt_to_next, recon=recon, step_len=step_len,
                                     sigma_eta_start=sigma_eta_start, sigma_eta_end=sigma_eta_end)
         elif self._mesh.sides is not None:
-            from ..numerics.side_velocity import module_bed
-            z_bot = module_bed(self._mesh, state.lon, state.lat, nn, alive, self._z_top)
+            # the column is the cell that holds the particle at the end of the step; its
+            # bed is that of _zlevel_bed.  A kick starts inside the column: without Kh the
+            # step function did not know of it (hand_over_kick) and left the depth alone
+            from ..numerics.side_velocity import into_column, side_column_at
+            column = side_column_at(self._mesh, state.lon, state.lat, nn, alive, self._z_top)
+            z_bot, nn = column.bed, column.cell
+            if kick:
+                z_in = into_column(z_in, column, self._z_top)
         else:
             # the bed of each alive particle's column (the nearest node of the
             # post-step state); the driver reads no other entry
-            z_bot = np.full(state.n_particles, self._z_top, dtype=np.float64)
-            z_bot[alive] = np.maximum(self._depth[nn[alive]], self._z_top)
+            z_bot = _zlevel_bed(self._mesh, state, nn, alive, self._z_top)
         z_bot = np.ascontiguousarray(z_bot, dtype=np.float64)
         has_field = bool(kick and az_field is not None)
         if diff_args is not None:
@@ -629,14 +642,14 @@ class ColumnStep:
             n_j2000 = np.ascontiguousarray(days_since_j2000(times, *self._epoch),
                                            dtype=np.float64)
         z_out, status, reason = self.driver(
-            alive, np.ascontiguousarray(state.z, dtype=np.float64), z_bot, nn, _release_g(state),
+            alive, np.ascontiguousarray(z_in, dtype=np.float64), z_bot, nn, _release_g(state),
             pid_offset=int(pid_offset), seed=int(seed), real_id=int(real), g=int(step_i),
             t_n=float(t_n), time_dir=float(time_dir), dt=self._dt,
             dt_sub=dt_sub, n_sub=n_sub, kick=kick, zlevel=not self._sigma,
             has_field=has_field,
             az_field=np.ascontiguousarray(az_field, dtype=np.float64) if has_field else None,
             az_const=az_const, z_levels=self._z_levels if has_field else None,
-            node_depth=self._depth if has_field else None, z_top=self._z_top,
+            z_top=self._z_top,
             top=self._top, bottom=self._bottom,
             consts=self._constants if self._constants.size else None,
             particle=_particle_arrays(self._layout.particle, state, {},
@@ -699,8 +712,8 @@ def _initial_status(resolved, mesh, kernels) -> dict:
             "writer": by_id.get(setter.module_id, "")}
 
 
-def make_steps(resolved, mesh, numerics, folder: Optional[Path], *, file_times,
-               seed_columns, epoch: Optional[Tuple[str, str]] = None
+def make_steps(resolved, mesh, numerics, folder: Optional[Path], *, seed_columns,
+               epoch: Optional[Tuple[str, str]] = None
                ) -> Tuple[Optional[InitStep], Optional[ColumnStep]]:
     """The :class:`InitStep` and :class:`ColumnStep` of a preflighted run (None for
     the one it does not have); ``epoch`` is ``(units, calendar)`` of the forcing time
@@ -719,7 +732,7 @@ def make_steps(resolved, mesh, numerics, folder: Optional[Path], *, file_times,
                         module_of=_module_names(resolved),
                         **_initial_status(resolved, mesh, kernels))
     if plan.column is not None:
-        column = ColumnStep(plan, mesh, numerics, folder, file_times=file_times,
+        column = ColumnStep(plan, mesh, numerics, folder,
                             constants=run_constants(resolved, plan.column[2]),
                             outcomes=run_outcomes(resolved), epoch=epoch)
     return init, column
@@ -763,6 +776,8 @@ class PostStep:
         ``cal_md0``, ``cal_md`` or ``cal_dyear``.
     module_of : mapping of int to str, or None
         Module id -> module name (:class:`InitStep`).
+    bed : BedMap or None
+        The map of the bed (:mod:`kelp.engine.maps`); None = the bed of the mesh.
 
     Raises
     ------
@@ -776,7 +791,7 @@ class PostStep:
                  seeds: Tuple[int, ...],
                  proposals: Tuple[Tuple[str, Tuple[Tuple[int, int], ...]], ...],
                  two_d: bool = False, epoch: Optional[Tuple[str, str]] = None,
-                 module_of: Optional[Mapping[int, str]] = None) -> None:
+                 module_of: Optional[Mapping[int, str]] = None, bed=None) -> None:
         from kelp.backends.numba.hook_drivers import PostDriver
         _source, _fp, layout, kernels = plan.post
         self.driver = PostDriver(kernels, layout, folder=folder, module_of=module_of)
@@ -808,7 +823,10 @@ class PostStep:
         self._geo = any(name in layout.particle for name in _GEO)
         self._rotation = _rotation_of(mesh, self._geo)
         self._ice = tuple(name for name in layout.particle if name in _ICE)
-        self._reads_depth = "depth_nn" in layout.particle
+        self._step = tuple(name for name in layout.particle if name in _STEP)
+        self._reads_depth = "depth_nn" in layout.particle or "depth_map_ok" in layout.particle
+        self._bed = bed
+        self._bed_rotation = _rotation_of(mesh, bed is not None)
         self._mesh = mesh
         self._numerics = numerics
         self._two_d = bool(two_d)
@@ -839,21 +857,16 @@ class PostStep:
                              step_len=step_len, sigma_eta_start=sigma_eta_start,
                              sigma_eta_end=sigma_eta_end)
             return np.ascontiguousarray(np.maximum(bed, self._z_top), dtype=np.float64)
-        nn = np.asarray(state.nearest_node)
-        if self._mesh.sides is not None:
-            from ..numerics.side_velocity import module_bed
-            return module_bed(self._mesh, state.lon, state.lat, nn, mask, self._z_top)
-        z_bot = np.full(state.n_particles, self._z_top, dtype=np.float64)
-        z_bot[mask] = np.maximum(self._depth[nn[mask]], self._z_top)
-        return z_bot
+        return _zlevel_bed(self._mesh, state, np.asarray(state.nearest_node), mask, self._z_top)
 
     def _check(self, k: int, status: np.ndarray, reason: np.ndarray, z: Optional[np.ndarray],
                z_bot: np.ndarray) -> None:
         """Refuse a pair kernel ``k`` proposed that its module's ``proposals()`` does not list,
         then a fired ``SURFACED`` proposal whose depth is not ``z_top`` (3-D only: a 2-D run
-        has no column, its kernels output no depth and the particle stays at z 0) or a fired
-        ``SETTLED`` one whose depth is not the particle's ``z_bot`` (exactly the bound the
-        kernel was given; no depth, ``z`` None or NaN, is refused too)."""
+        has no column, its kernels output no depth and the particle stays at z 0), a fired
+        (``SETTLED``, ``GROUNDED``) one (aground, but still at the surface) by the same rule,
+        or any other fired ``SETTLED`` one whose depth is not the particle's ``z_bot`` (exactly
+        the bound the kernel was given; no depth, ``z`` None or NaN, is refused too)."""
         fired = status != NO_CHANGE
         if not fired.any():
             return
@@ -867,29 +880,35 @@ class PostStep:
                                  f"which is not among the module's proposals(); valid: "
                                  f"{_pairs_text(pairs)}")
         depth = np.full(status.shape, np.nan) if z is None else np.asarray(z, dtype=np.float64)
-        bounds = ((int(ParticleStatus.SURFACED), np.full(status.shape, self._z_top),
-                   "the sea surface z_top", "", "z_top"),
-                  (int(ParticleStatus.SETTLED), z_bot, "the bed z_bot", " of the particle",
-                   "z_bot"))
+        settled = status == int(ParticleStatus.SETTLED)
+        grounded = settled & (reason == int(StatusReason.GROUNDED))
+        z_top = np.full(status.shape, self._z_top)
+        surface = "the sea surface z_top"
+        bounds = ((status == int(ParticleStatus.SURFACED), "surfaced", "surfaced", z_top,
+                   surface, "", "z_top"),
+                  (grounded, "settled (grounded)", "grounded", z_top, surface, "", "z_top"),
+                  (settled & ~grounded, "settled", "settled", z_bot, "the bed z_bot",
+                   " of the particle", "z_bot"))
         if self._two_d:
-            bounds = bounds[1:]
-        for code, bound, where, whose, given in bounds:
-            off = np.flatnonzero((status == code) & ~(depth == bound))
+            bounds = bounds[2:]
+        for asked, label, kind, bound, where, whose, given in bounds:
+            off = np.flatnonzero(asked & ~(depth == bound))
             if off.size:
                 i = int(off[0])
                 at = ("without a depth" if np.isnan(depth[i])
                       else f"at the depth {float(depth[i])!r} m")
-                label = ParticleStatus(code).name.lower()
                 raise ValueError(f"modules.{name}: kernel {self._names[k]} proposed {label} "
                                  f"{at}, not at {where} = {float(bound[i])!r} m{whose}; valid: a "
-                                 f"{label} proposal returns the input {given} as its depth")
+                                 f"{kind} proposal returns the input {given} as its depth")
 
     def _extra(self, state: ParticleState, mask: np.ndarray,
-               ice: Optional[Mapping[str, np.ndarray]]) -> Optional[Dict[str, np.ndarray]]:
-        """``depth_nn`` and the pure-ice arrays the layout reads (None when it reads none)."""
-        if not self._ice and not self._reads_depth:
+               ice: Optional[Mapping[str, np.ndarray]],
+               step_inputs: Optional[Mapping[str, np.ndarray]] = None
+               ) -> Optional[Dict[str, np.ndarray]]:
+        """``depth_nn``, the pure-ice arrays and the step inputs the layout reads (None when it
+        reads none)."""
+        if not self._ice and not self._reads_depth and not self._step:
             return None
-        n = state.n_particles
         extra: Dict[str, np.ndarray] = {}
         if self._ice:
             if ice is None:
@@ -900,14 +919,49 @@ class PostStep:
                     raise ValueError(f"ice: the array {name!r} is missing; the post_step "
                                      f"kernels read {', '.join(self._ice)}")
                 extra[name] = np.ascontiguousarray(ice[name], dtype=np.float64)
+        if self._step:
+            if step_inputs is None:
+                raise ValueError(f"step_inputs: the post_step kernels read "
+                                 f"{', '.join(self._step)}; valid: the mapping of these inputs "
+                                 "of the step")
+            for name in self._step:
+                if name not in step_inputs:
+                    raise ValueError(f"step_inputs: the array {name!r} is missing; the post_step "
+                                     f"kernels read {', '.join(self._step)}")
+                extra[name] = np.ascontiguousarray(step_inputs[name], dtype=np.float64)
         if self._reads_depth:
-            # the depth of each nearest node, for the particles the kernels run on (0 elsewhere)
-            nn = np.asarray(state.nearest_node)
-            depth_nn = np.zeros(n, dtype=np.float64)
-            on = mask & (nn >= 0)
-            depth_nn[on] = self._depth[nn[on]]
-            extra["depth_nn"] = depth_nn
+            extra["depth_nn"], extra["depth_map_ok"] = self._bed_depth(state, mask)
         return extra
+
+    def _mesh_depth(self, state: ParticleState, mask: np.ndarray) -> np.ndarray:
+        """The depth of each nearest node, for the particles the kernels run on (0 elsewhere); on a
+        mesh with velocities on the cell sides and levels the floor of the containing cell."""
+        nn = np.asarray(state.nearest_node)
+        depth_nn = np.zeros(state.n_particles, dtype=np.float64)
+        on = mask & (nn >= 0)
+        if self._mesh.sides is not None and self._mesh.sides.vertical is not None:
+            from ..core.mesh import find_containing_elements
+            from ..numerics.side_velocity import cell_floor
+            floor = cell_floor(self._mesh, *find_containing_elements(
+                self._mesh, state.lon[on], state.lat[on], nn[on]))
+            depth_nn[on] = np.nan_to_num(floor)         # outside every cell: 0
+        else:
+            depth_nn[on] = self._depth[nn[on]]
+        return depth_nn
+
+    def _bed_depth(self, state: ParticleState, mask: np.ndarray
+                   ) -> Tuple[np.ndarray, np.ndarray]:
+        """The depth of the bed at the particles the kernels run on, that of the mesh or, where
+        the run's map has a value, of the map; and 1.0 where it is the map's (0.0 elsewhere)."""
+        depth, from_map = self._mesh_depth(state, mask), np.zeros(state.n_particles)
+        if self._bed is not None:
+            on = np.flatnonzero(mask)
+            geo = _geo_position(state, self._bed_rotation)
+            found = self._bed.depth(geo["lon_geo"][on], geo["lat_geo"][on],
+                                    state.extras[self._bed.length][on])
+            has = np.isfinite(found)
+            depth[on[has]], from_map[on[has]] = found[has], 1.0
+        return depth, from_map
 
     def _calendar(self, t_n: float, step_len: float, time_dir: float):
         """``(cal_md0, cal_md, cal_dyear)`` of the step from ``t_n`` to
@@ -924,10 +978,16 @@ class PostStep:
         """The ice inputs the kernels read (names of :data:`_ICE`, in layout order)."""
         return self._ice
 
+    @property
+    def step_names(self) -> Tuple[str, ...]:
+        """The step inputs the kernels read (names of :data:`_STEP`, in layout order)."""
+        return self._step
+
     def step(self, state: ParticleState, status0: np.ndarray, reason0: Optional[np.ndarray], *,
              vel, vel_next, dt_to_next, recon, step_len: float, sigma_eta_start, sigma_eta_end,
              t_n: float, g: int, time_dir: float, real_id: int, particle_offset: int,
-             ice: Optional[Mapping[str, np.ndarray]] = None, samples=None
+             ice: Optional[Mapping[str, np.ndarray]] = None, samples=None,
+             step_inputs: Optional[Mapping[str, np.ndarray]] = None
              ) -> Tuple[Tuple[StatusProposal, ...], Dict[str, np.ndarray]]:
         """The proposals of the kernels for the post-hook ``state`` (after the periodic fold)
         and the properties they write.
@@ -939,7 +999,8 @@ class PostStep:
         others get ``NO_CHANGE``.  ``ice`` maps the pure-ice inputs the layout
         reads (``ice_*``, ``coastal``) to arrays of length ``P``; ``samples``
         are the held Stage-2 samples of the step (required when a kernel reads
-        a field).
+        a field); ``step_inputs`` maps the names of :attr:`step_names` to
+        arrays of length ``P`` (required when a kernel reads one).
 
         Returns
         -------
@@ -956,7 +1017,8 @@ class PostStep:
             ``proposals()`` does not list, ``SURFACED`` at a depth other
             than ``z_top`` or ``SETTLED`` at a depth other than the
             particle's ``z_bot``; the layout reads a pure-ice input and
-            ``ice`` does not give it.
+            ``ice`` does not give it, or a step input and ``step_inputs``
+            does not give it.
         """
         n = state.n_particles
         mask = np.ascontiguousarray(~np.isin(state.status, self._ignore))
@@ -968,7 +1030,7 @@ class PostStep:
         def codes(a):
             return zeros if a is None else np.ascontiguousarray(a, dtype=np.int8)
 
-        extra = self._extra(state, mask, ice)
+        extra = self._extra(state, mask, ice, step_inputs)
         geo = _geo_position(state, self._rotation) if self._geo else None
         writes = {name: np.array(state.extras[name], dtype=np.dtype(dtype), copy=True, order="C")
                   for name, dtype in self.driver.written}
@@ -990,11 +1052,12 @@ class PostStep:
 
 
 def make_post_step(resolved, mesh, numerics, folder: Optional[Path], *,
-                   epoch: Optional[Tuple[str, str]] = None) -> Optional[PostStep]:
+                   epoch: Optional[Tuple[str, str]] = None, bed=None) -> Optional[PostStep]:
     """The :class:`PostStep` of a preflighted run; None when its plan has no ``post_step``
     driver (no module has a ``post_step`` kernel).  ``epoch`` is ``(units, calendar)`` of the
     forcing time axis (:func:`kelp.readers.time_axis_epoch`), read only when a kernel reads a
-    calendar input (refused without one, as the preflight refuses it)."""
+    calendar input (refused without one, as the preflight refuses it).  ``bed`` is the map of the
+    bed (:class:`kelp.engine.maps.BedMap`), None = the bed of the mesh."""
     plan = getattr(resolved, "plan", None)
     if plan is None or plan.post is None:
         return None
@@ -1007,7 +1070,7 @@ def make_post_step(resolved, mesh, numerics, folder: Optional[Path], *,
     return PostStep(plan, mesh, numerics, folder, constants=run_constants(resolved, layout),
                     seeds=kernel_seeds(resolved, kernels, int(numerics.diffusion.seed)),
                     proposals=proposals, two_d=getattr(facts, "vertical", None) == "2d",
-                    epoch=epoch, module_of=_module_names(resolved))
+                    epoch=epoch, module_of=_module_names(resolved), bed=bed)
 
 
 # ---------------------------------------------------------------------------
@@ -1023,7 +1086,7 @@ class UpdateStep:
     plan : ColumnPlan
         The run's preflight (``plan.update`` is not None).
     mesh : Mesh
-        The run's mesh: the levels and the bed of ``layer`` / ``layer_dz``,
+        The run's mesh: the levels and the bed of ``layer`` / ``layer_dz`` / ``on_bed``,
         the rotation of ``lon_geo`` / ``lat_geo``.
     folder : Path or None
         The folder of the generated drivers (None: ``generated_dir()``).
@@ -1063,32 +1126,47 @@ class UpdateStep:
         self._geo = any(name in layout.particle for name in _GEO)
         self._rotation = _rotation_of(mesh, self._geo)
         self._layers = any(name in layout.particle for name in _LAYERS)
+        self._on_bed = _ON_BED in layout.particle
         self._reason = "reason" in layout.particle
         self._mesh = mesh
-        #: the status codes some kernel runs on (the layer is found for these particles)
+        #: the status codes some kernel runs on (the layer and the bed are found for these)
         self._codes = tuple(sorted({int(ParticleStatus[name]) for k in self.driver.kernels
                                     for name in (k.spec.statuses or ("ALIVE",))}))
         #: the restart=False properties whose stored flag the step returns
         self.stored_names = tuple(self.driver.stored)
 
-    def _layer_arrays(self, state: ParticleState) -> Dict[str, np.ndarray]:
-        """``layer`` and ``layer_dz`` of every particle at the step start: the layer of the
-        run's 3-D step (``numerics.integrators._compute_layers`` with the step-start
-        nearest node) and the full thickness of that layer of the level table; with
-        velocities on the cell sides the layer of the containing cell and its thickness
-        there (:func:`kelp.numerics.side_velocity.module_layer`).
+    def _columns(self, state: ParticleState) -> Tuple[np.ndarray, np.ndarray]:
+        """``(mask, nn)``: the particles some kernel runs on and the step-start nearest node.
 
         A particle that has not moved yet (released at this step, or seeded
         without an anchor) carries no nearest node (-1): its node is found
         here from its position, for this call only; the carried state is
         not changed (the integrator anchors it as before)."""
-        from ..numerics.integrators import _compute_layers, _get_z_levels
         mask = np.ascontiguousarray(np.isin(state.status, self._codes))
         nn = np.array(state.nearest_node, dtype=np.int32, copy=True, order="C")
         unset = mask & (nn < 0)
         if unset.any():
             from ..core.mesh import find_nearest_nodes
             nn[unset] = find_nearest_nodes(self._mesh, state.lon[unset], state.lat[unset])
+        return mask, nn
+
+    def _bed_array(self, state: ParticleState, mask: np.ndarray, nn: np.ndarray) -> np.ndarray:
+        """``on_bed``: 1 where the step-start depth is at or below the bed of the column step.
+
+        The comparison is exact: the column step gives a particle it clamps the depth of the bed
+        itself, after the horizontal move of the step, and the next step starts from that position
+        and nearest node, so :func:`_zlevel_bed` returns the same number."""
+        bed = _zlevel_bed(self._mesh, state, nn, mask, float(self._mesh.z_levels[0]))
+        return np.ascontiguousarray(mask & (np.asarray(state.z) >= bed), dtype=np.float64)
+
+    def _layer_arrays(self, state: ParticleState, mask: np.ndarray,
+                      nn: np.ndarray) -> Dict[str, np.ndarray]:
+        """``layer`` and ``layer_dz`` of every particle at the step start: the layer of the
+        run's 3-D step (``numerics.integrators._compute_layers`` with the step-start
+        nearest node) and the full thickness of that layer of the level table; with
+        velocities on the cell sides the layer of the containing cell and its thickness
+        there (:func:`kelp.numerics.side_velocity.module_layer`)."""
+        from ..numerics.integrators import _compute_layers, _get_z_levels
         if self._mesh.sides is not None:
             from ..numerics.side_velocity import module_layer
             layer, dz = module_layer(self._mesh, state.lon, state.lat, state.z, nn, mask)
@@ -1139,7 +1217,13 @@ class UpdateStep:
         writes = {name: np.array(state.extras[name], dtype=np.dtype(dtype), copy=True, order="C")
                   for name, dtype in self.driver.written}
         stored = {name: np.zeros(n, dtype=np.uint8) for name in self.driver.stored}
-        extra = self._layer_arrays(state) if self._layers else {}
+        extra = {}
+        if self._layers or self._on_bed:
+            mask, nn = self._columns(state)
+            if self._layers:
+                extra = self._layer_arrays(state, mask, nn)
+            if self._on_bed:
+                extra[_ON_BED] = self._bed_array(state, mask, nn)
         if self._reason:
             # untracked reasons (no module of the run gives one): 0
             extra["reason"] = (np.zeros(n) if state.failure_reason is None else
@@ -1314,6 +1398,9 @@ class FieldLock:
         from kelp.backends.numba.hook_drivers import FieldLockDriver
         _source, _fp, layout, kernels = plan.lock
         self.driver = FieldLockDriver(kernels, layout, folder=folder)
+        #: the properties and the thickness arrays among the layout's arrays, each in its order
+        self._properties = tuple(n for n in self.driver.particle if n not in _LOCK_THICK)
+        self._thick = tuple(n for n in self.driver.particle if n in _LOCK_THICK)
         self._constants = np.asarray(constants, dtype=np.float64)
         self.module_name = str(module_name)
         self.statuses = tuple(statuses)
@@ -1329,44 +1416,55 @@ class FieldLock:
         arrays), ``status0``, ``reason0`` the real pair at the step start (``reason0`` None:
         zeros), ``records`` the ice stream's records of the step, ``c`` the stage fractions."""
         from kelp.numerics.ice_drift import FieldLockTerms
-        particle = _particle_arrays(self.driver.particle, state, {})
+        particle = _particle_arrays(self._properties, state, {})
         reason = (np.zeros(state.n_particles) if reason0 is None
                   else np.asarray(reason0).astype(np.float64))
         return FieldLockTerms(
             lock=self, mesh=mesh, records=records,
             in_statuses=np.isin(np.asarray(status0), self._codes).astype(np.uint8),
             status=np.asarray(status0).astype(np.float64), reason=reason,
-            properties=tuple(particle[name] for name in self.driver.particle),
+            properties=tuple(particle[name] for name in self._properties),
             release_g=_release_g(state), pid_offset=int(particle_offset), real_id=int(real_id),
             g=int(g), t_start=float(t_start), c=tuple(float(x) for x in c))
 
     def stage(self, alpha_mask: np.ndarray, k: int, t_k: float, c_k: float, *, dt: float,
               time_dir: float, g: int, status, reason, lon, lat, z, lock_conc, lock_conc_ok,
               lock_uv_ok, pid_offset: int, release_g, real_id: int,
-              properties: Sequence[np.ndarray] = ()) -> np.ndarray:
+              properties: Sequence[np.ndarray] = (), lock_thick: Optional[np.ndarray] = None,
+              lock_thick_ok: Optional[np.ndarray] = None) -> np.ndarray:
         """``alpha`` of stage ``k`` (time ``t_k``, fraction ``c_k``) for the particles of
         ``alpha_mask``, 0.0 for the others and where ``lock_uv_ok`` is 0 (whatever the kernel
         returned there).
 
         The arrays (float64; ``release_g`` uint64) hold the slots of one block or of the whole
-        run, ``pid_offset`` the global id of their first slot; ``properties`` in the order of
-        the driver's layout.
+        run, ``pid_offset`` the global id of their first slot; ``properties`` the properties
+        the kernel reads, in the order of :meth:`terms`; ``lock_thick``, ``lock_thick_ok`` the
+        ice thickness at the stage and its validity, needed only where the kernel reads them.
 
         Raises
         ------
         ValueError
+            The kernel reads ``lock_thick`` or ``lock_thick_ok`` and it is not given.
             A returned value outside ``[0, 1]`` or not finite: "modules.<m>: kernel <fn>
             returned alpha <x> for particle <pid> at step <g>, stage <k>; valid: a value in
             [0, 1] for vel_lock_kind field" (the first such slot).
         """
         from kelp.numerics.ice_drift import _field_alpha_rule
+        particle = dict(zip(self._properties, properties))
+        given = {"lock_thick": lock_thick, "lock_thick_ok": lock_thick_ok}
+        for name in self._thick:
+            if given[name] is None:
+                raise ValueError(f"modules.{self.module_name}: kernel {self._name} reads {name}, "
+                                 "which this stage does not give; valid: the ice thickness of "
+                                 "the run's conc_at field requirement")
+            particle[name] = given[name]
         alpha = self.driver(
             alpha_mask, t=t_k, stage=k, c_stage=c_k, dt=dt, time_dir=time_dir, g=g,
             status=status, reason=reason, lon=lon, lat=lat, z=z, lock_conc=lock_conc,
             lock_conc_ok=lock_conc_ok, lock_uv_ok=lock_uv_ok, pid_offset=pid_offset,
             release_g=release_g, real_id=real_id,
             consts=self._constants if self._constants.size else None,
-            particle=dict(zip(self.driver.particle, properties)))
+            particle=particle)
         bad = int(_field_alpha_rule(alpha_mask, alpha, lock_uv_ok))
         if bad < alpha.shape[0]:
             raise ValueError(f"modules.{self.module_name}: kernel {self._name} returned alpha "

@@ -136,9 +136,9 @@ capability matrix, auxiliary-stream resolution and unit checks, horizontal veloc
 primary-ice and primary-cadence preflight, host solar-time conversion, data-aware preflight, and runtime hook
 runners; \srcfile{backends/} holds the Numba lowering of kernel operations, in-memory code fingerprinting,
 generated hook drivers, and the generic Runge--Kutta driver (loaded lazily only when a run has module
-kernels or a running column step); and \srcfile{modules/} holds the nine built-in physics modules
+kernels or a running column step); and \srcfile{modules/} holds the ten built-in physics modules
 (\code{buoyancy}, \code{dvm}, \code{sea\_ice}, \code{windage}, \code{stokes}, \code{oil}, \code{bgc\_traits},
-\code{biofouling}, and \code{regulated\_sinking}), imported lazily only when named under \conf{modules}.
+\code{biofouling}, \code{regulated\_sinking}, and \code{iceberg}), imported lazily only when named under \conf{modules}.
 
 \codeanchor{The assembly order is implemented in \fn{run\_tracking}
 (\srcfile{tracking.py}), the statistics preflight in \fn{\_build\_run\_statistics} there, module resolution in

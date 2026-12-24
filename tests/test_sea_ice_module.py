@@ -60,7 +60,7 @@ def _facts():
     from kelp.engine.capabilities import RunFacts
     return RunFacts(backend="numba", mesh="fesom2", vertical="2d", integrator="rk4",
                     diffusion="off", composition=None, time_dir=1.0, uv_interp="barycentric",
-                    elem_search="local", pchip=False, sigma_layer=None, healpix_geometry="dual",
+                    pchip=False, sigma_layer=None, healpix_geometry="dual",
                     on_exhausted="stop", var_uv_set=True, clock_declared=True,
                     wet_mask_vars_set=False)
 

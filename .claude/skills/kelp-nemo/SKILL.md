@@ -5,9 +5,10 @@ description: Use when KELP is to track particles on NEMO output (ORCA family, re
 
 # Adapting NEMO output to a KELP run
 
-Authoritative references: **`docs/nemo.md`** (what the C-grid path does, layouts,
-refusals, validation) and **`docs/configuration.md`** (keys `mesh.nemo_grid`,
-`nemo_partial_cells`, `data.ncinput`, `ncinput_u/v`). This skill is the
+Authoritative references: **`docs/nemo.md`** (index of the C-grid path, layouts,
+3-D mixing, refusals, validation), **`docs/cgrid_modules.md`** (physics modules,
+bed and coast rules common to all C-grid meshes), and **`docs/configuration.md`** (keys `mesh.nemo_grid`,
+`nemo_partial_cells`, `data.ncinput`, `ncinput_u/v`, `ncinput_scalars`). This skill is the
 adaptation workflow. The run itself follows **kelp-run**; the YAML mechanics
 **kelp-config**.
 
@@ -25,15 +26,27 @@ output. The default `tpoint` path is 2-D, E/N-aligned grids only.
    cells are assumed — wrong on zps output, check `VertCoord` / `ncdump -h`).
    A 2-D run uses the surface faces only: a 3-D `mesh_mask` / `domain_cfg`
    gives the same trajectories as its 2-D form.
-2. **Velocity files**: u in grid_U, v in grid_V; T/S and `ssh` in grid_T. W is
-   NOT read: the reader computes it from continuity (equal to the model's W
-   on ORCA05); grid_W is never read (`ncinput_w` is refused).
+   Only published output (CMIP6) and no mesh file: `docs/nemo/preparing_files.md` has the scripts and the checks.
+2. **Velocity, scalar, and `A_z` files**: u in grid_U, v in grid_V; T/S and `ssh`
+   in grid_T. W velocity is NOT read: the reader computes it from continuity
+   (equal to the model's W on ORCA05), and `data.ncinput_w` is refused.
+   Variables that live outside `data.ncinput` (temperature, salinity, BGC
+   tracers, or a W-point vertical diffusivity field `diffusion.var_az` such as
+   `votkeavt`, `avt`, or `difvho` in a `grid_W` file) can be supplied via
+   `data.ncinput_scalars` (`nemo_grid: cgrid` only): `data.ncinput` wins if a
+   variable is present there, remaining variables are grouped per variable from
+   the files of `data.ncinput_scalars` that hold them, horizontal size must
+   match grid_U, and timestamps must match grid_U record for record. The reader
+   never searches for a neighbouring `grid_W` file on its own, and the vertical
+   velocity of a `grid_W` file in `data.ncinput_scalars` is never read.
 3. **File names**: the reader finds grid_U/V by swapping the `grid_T` token in
    the `data.ncinput` name. Files without that token (crops, renamed
    files): set `data.ncinput_u`, `ncinput_v` explicitly. Each of `ncinput`,
-   `ncinput_u`, `ncinput_v` takes a file, a glob or a list; several files per grid join along
-   time (each file may carry its own epoch; the joined axis must be strictly
-   increasing).
+   `ncinput_u`, `ncinput_v`, and `ncinput_scalars` takes a file, a glob, or a
+   list of files and globs (glob entries inside a list expand in place, sorted);
+   several files per grid or variable join along time (each file may carry its
+   own epoch; the joined axis must be strictly increasing). `kelp info` lists
+   variables opened from `data.ncinput_scalars` under `Separate files:`.
 4. **Halo / fold / crop**: nothing to set. The layout is detected from the
    coordinates, printed at load and by `kelp info` (`mesh layout:`), and written
    as the output attribute `mesh_layout`: read that line.
@@ -42,15 +55,28 @@ output. The default `tpoint` path is 2-D, E/N-aligned grids only.
    `OUT_OF_BOUNDS` or `INTERPOLATION_FAILED`; count both as exits.
    Land-processor-eliminated output (zero-filled coordinate tiles) is refused:
    rebuild the global files (`rebuild_nemo`) first.
-5. **Vertical**: `zco`/`zps` only. s-coordinates and ice-shelf cavities are
-   refused. Partial cells: `mesh.nemo_partial_cells: shrunk` (NEMO <= 4.2) or
-   `porous` (NEMO 5); only the depth in metres differs. z*/vvl output (a
-   time-varying `e3t` in grid_T): a warning with the deviation, fixed `e3*_0`
-   geometry is used (transports off by ~eta/H) — decide whether that is
-   acceptable; there is no real z* yet.
-6. **Seeds**: `lon lat depth_m` with depth positive down (3-D). A seed in
-   land or below the floor stays put with zero velocity: check the seed
-   cells with the mesh's `tmask` first.
+5. **Vertical and 3-D mixing**: `zco`/`zps` only. s-coordinates and ice-shelf
+   cavities are refused. Partial cells: `mesh.nemo_partial_cells: shrunk`
+   (NEMO <= 4.2) or `porous` (NEMO 5); only the depth in metres differs, and
+   3-D diffusion requires `shrunk` (`porous` with 3-D diffusion is refused).
+   z*/vvl output (a time-varying `e3t` in grid_T): a warning with the
+   deviation, fixed `e3*_0` geometry is used (transports off by ~eta/H) --
+   decide whether that is acceptable; there is no real z* yet. In 3-D,
+   `diffusion.scheme: uniform` with `kh_zonal == kh_meridional` and vertical
+   mixing (`diffusion.az_enabled: true` with `az_const` or W-point `var_az`)
+   run on `[z_top, bed]` (`bed = floor - 1e-3 m`): kicks into dry cells, across
+   land or a closed raster border (`docs/beaching.md` section 7), or below the
+   end cell's bed are rejected (keeping the projected end-of-flow position),
+   and `A_z` goes linearly to zero at each cell's actual floor (including
+   partial and thick bottom cells). With `var_az`,
+   `numerics.diffusion.az_dt_sub_max` defaults to `300.0` s
+   (`docs/diffusion.md` section 7, `docs/nemo/vertical_and_mixing.md` section 4b).
+6. **Seeds**: `lon lat depth_m` with depth positive down (3-D). A seed on land
+   stays put with zero velocity without a physics module and without beaching
+   (with a module or beaching, it ends `OUTSIDE`); in a 3-D run with a
+   diffusion kick (`Kh > 0` or vertical mixing active), a seed below a wet
+   cell's floor moves up to the bed on its first step and drifts thereafter.
+   Check seed cells against the mesh's `tmask` first.
 7. **Arctic / transpolar**: add `mesh.rotation: fesom2` (cells degenerate above
    ~88 N; the reader warns).
 
@@ -61,6 +87,7 @@ output. The default `tpoint` path is 2-D, E/N-aligned grids only.
 | `uo`, `vozocrtx`, `uos` (grid_U) | zonal velocity | auto alias; `mode.var_u` for others |
 | `vo`, `vomecrty`, `vos` (grid_V) | meridional velocity | auto alias; `mode.var_v` |
 | `wo`, `vovecrtz` (grid_W) | model W | not used (continuity W); `ncinput_w` is refused |
+| `votkeavt`, `avt`, `difvho` (grid_W) | vertical diffusivity `A_z` on W points | `numerics.diffusion.var_az` with the `grid_W` file in `data.ncinput_scalars` (`cgrid` 3-D only; W velocity is never read) |
 | `ssh`, `zos`, `sossheig`, `sshn` | free surface | auto alias; `mode.var_eta` |
 | `votemper`, `thetao`, `thetao_con`, `toce` | temperature | `mode.sample_vars` — EXACT name in grid_T, no alias |
 | `vosaline`, `so`, `so_abs`, `soce` | salinity | `mode.sample_vars` — exact name |
@@ -68,10 +95,12 @@ output. The default `tpoint` path is 2-D, E/N-aligned grids only.
 | `glamf`, `gphif`, `glamt`, `gphit`, `nav_lon`, `nav_lat` | F / T coordinates | mesh file; F coordinates are required |
 | `e2u`, `e1v`, `e1t`, `e2t` | model face / cell widths | mesh file |
 | `tmask`, `bottom_level`, `top_level` | wet mask | mesh file (`mesh_mask` / `domain_cfg`) |
+| `sivelu`, `iicevelu`, `siu` / `sivelv`, `iicevelv`, `siv` | sea-ice velocity at U and V points | `mode.var_u`/`var_v` (`pure`) or `data.aux_streams.<name>` `u`/`v` (`two_state`, `oil`, `iceberg`; cell-centre speeds are refused) |
+| `siconc`, `ileadfra` / `sithic`, `sithick`, `sivol`, `sivolu` | sea-ice concentration / thickness or volume on T points | `modules.sea_ice.conc_var` (+ `thickness_var`/`volume_var`) or stream `conc` (+ `thickness`/`volume`) |
 | `time_counter` | time axis | automatic; record times via `data.time_averaging` or `time_stamp`/`time_window`/`time_offset` |
 
 Density from temperature and salinity (`statistics.derived`, `sigma2`) and seawater physics modules
-(`modules.buoyancy` settling laws, `modules.biofouling`): set `data.ts_convention` from the run's
+(`modules.buoyancy` settling laws, `modules.biofouling`, `modules.oil`): set `data.ts_convention` from the run's
 namelist (`nameos`), not from the variable names: `teos10` for `ln_teos10` (Conservative Temperature and Absolute
 Salinity, e.g. `thetao_con`, `so_abs`), the default `eos80` for `ln_eos80` (potential temperature, practical salinity).
 
@@ -79,22 +108,15 @@ Salinity, e.g. `thetao_con`, `so_abs`), the default `eos80` for `ln_eos80` (pote
 variables refuse) and return the T-cell value, NaN on land (3-D: also at or below the
 column's floor, where the velocity is zero).
 
-## Physics modules
+## Physics modules and beaching
 
-In 3-D (`mesh.nemo_grid: cgrid`, `mode.Fdrift3D: true`), `buoyancy` (constant speeds and settling laws), `dvm`,
-`biofouling`, `regulated_sinking`, and `bgc_traits` run on the containing cell's floor (held 1 mm above the
-floor; a particle clamped `ALIVE` moves with the bottom current on a flat floor but stops at the next step up, so
-read no transport of bed particles up a slope or over a shelf break from such a run), cell layer thickness, and cell
-scalars (linear in time; lowest wet layer holds at the bed; land is never valid; one thin partial bottom cell
-sets `dz_min` for `dvm` sub-steps and layer guards). In 2-D (`mode.Fdrift2D: true`), `windage`, `stokes`
-(with `cf_latlon` auxiliary streams and optional `uniform` horizontal diffusion), and `bgc_traits` run. With any
-physics module, a particle whose step (drift plus any diffusion kick) ends in a land cell
-becomes `OUTSIDE` / `OUT_OF_BOUNDS` at its step-start position and a particle released on land ends at once,
-with both counts printed at the end of the run (coast or open edge
-of a crop: the last position tells, `docs/nemo.md` §5b); choose `numerics.dt` so one step moves a particle by less than
-one cell width, because a step that jumps over a narrow strip of land and ends in water is not detected. Still
-refused on NEMO C-grid: `windage` and `stokes` in 3-D, `oil`, `sea_ice`, and using the NEMO C-grid itself as a
-`data.aux_streams` reader (stream readers are `cf_latlon`, `fesom2`, `healpix`).
+Which physics modules run on NEMO `cgrid` in 2-D and 3-D, what they read from the cell and bed (`floor - 1 mm`), how coast and open edges work, and YAML examples stand in **`docs/cgrid_modules.md`**.
+
+NEMO-specific points to check before running:
+
+- **Auxiliary streams**: use `reader: cf_latlon` for wind, waves, or radiation; `reader: nemo` streams carry sea ice on the run's own C-grid only (plain non-ice fields on `reader: nemo` are refused; `docs/aux_streams.md` §3).
+- **Sea ice and icebergs**: ice speeds must be the normal speeds at the U and V points (cell-centre speeds are refused; `docs/sea_ice/cgrid.md` §14). For icebergs in 2-D, a `zps` mesh file without `e3t_0`, `e3u_0`, `e3v_0` gives full reference cell floors that are too deep for grounding (`docs/iceberg/inputs.md` §7, `docs/iceberg/physics.md` §2.7).
+- **Beaching**: `numerics.beaching` runs in 2-D and 3-D with `on_failure` in `criteria` (alone or with `coastal_element` or `stochastic`; `depth`, `use_eta`, `dry_mask_var`, and `zone_depth` are refused; `resuspension: never` required with `oil`; no effect on `iceberg`; `docs/beaching.md` section 6). KELP checks the straight line of a step against the coast on every mesh (`docs/beaching.md` section 7), so steps do not jump across land; still keep `numerics.dt` short against the scales of the flow and the coast because a stopped step ends at its start position (`docs/cgrid_modules.md` section 3).
 
 ## Pitfalls
 
@@ -113,19 +135,33 @@ refused on NEMO C-grid: `windage` and `stokes` in 3-D, `oil`, `sea_ice`, and usi
   wrong grid file for the output, not a kelp problem.
 - **A `sample_vars` typo** is caught at the startup probe, not silently dropped.
 - **Refused combinations**: `rk45`, `temporal_reconstruction: pchip`, `em`/`m1`,
-  any diffusion in 3-D and vertical mixing `A_z`, beaching, `elem_search: walk`
-  in 3-D, `mode.uv_vertical: linear`, `mode.max_levels` below the mesh's full
-  interface count in 3-D, `Fdrift3D` with `tpoint`, `windage` and `stokes` in
-  3-D, `oil`, `sea_ice`, and a `data.aux_streams` entry whose reader is the
-  NEMO C-grid. Euler / RK2 / RK4 only.
-- **Particles on land without physics modules**: a
-  seed on land or a diffusion kick onto the first dry cell stays `ALIVE`
-  without a current (only the kicks move it); filter post hoc. With them
-  a particle in a dry cell ends as `OUTSIDE`.
+  unequal `kh_zonal` and `kh_meridional` in 3-D, 3-D diffusion with
+  `nemo_partial_cells: porous`, beaching without `on_failure` or with `depth` /
+  `use_eta` / `dry_mask_var` / `zone_depth`,
+  `mode.uv_vertical: linear`, `mode.max_levels` below the mesh's full
+  interface count in 3-D, `Fdrift3D` / `var_az` / `ncinput_scalars` with
+  `tpoint`, `var_az` not on W points or with missing values in wet cells at a
+  starting record, `iceberg` with diffusion or another module or `boundaries_as_coast: true`, and plain (non-ice) auxiliary fields on a
+  `reader: nemo` stream. Euler / RK2 /
+  RK4 only.
+- **Particles on land without physics modules and without beaching**: in 2-D, a
+  seed on land or a diffusion kick onto the first dry cell stays `ALIVE` without
+  a current (only later kicks move it); filter post hoc, or enable
+  `numerics.beaching` (`criteria: [on_failure]`, `resuspension: auto`,
+  `min_wet_steps: 1` to hold particles at the coast). In 3-D, horizontal
+  diffusion kicks into a dry cell, across land or a closed raster border, or
+  below the end cell's bed are rejected (`docs/nemo/vertical_and_mixing.md`
+  section 4b, `docs/beaching.md` section 7). With physics modules
+  (beaching off) a particle whose step ends in a dry cell or crosses land ends
+  `OUTSIDE`; with beaching it strands as `BEACHED`.
 - **Discrete mode** (`temporal_interp: false`): `dt` must equal the record step.
   Use `temporal_interp: true` to sub-step.
 - A run cost: ORCA05 global 3-D, ~9000 particles: ~14 ms per RK4 step on 4
-  threads (`docs/nemo.md` §8; measure on your machine with `kelp-bench`).
+  threads (`docs/nemo/refusals.md` §8; measure on your machine with `kelp-bench`).
+  Leave `numerics.elem_search` unset on C-grid runs: KELP selects `walk`
+  automatically in 2-D and 3-D (there is no whole-step kernel on cell sides,
+  results are bit-identical to `local`, and outputs write `elem_search = "walk"`
+  and `restart_elem`; `docs/localization.md` section 7).
 
 ## Minimal config (2-D surface, ORCA output)
 

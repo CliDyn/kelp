@@ -11,8 +11,8 @@
 # mode.var_v: avg_sivn, modules.sea_ice.conc_var: avg_siconc, set
 # mesh.healpix_zoom (stores without a crs variable), and replace
 # data.time_averaging: mean with data.time_stamp: start and
-# data.time_window: calendar_day (monthly ice is refused by the cadence
-# rule).
+# data.time_window: calendar_day. Monthly ice (calendar_month) runs with a
+# warning: its drift is about half as fast as that of daily ice.
 #
 # Paths below are placeholders -- edit them for your machine.
 # Full reference: docs/sea_ice.md, docs/healpix.md and docs/configuration.md (§8.3)

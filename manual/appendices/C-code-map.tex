@@ -58,12 +58,13 @@ Agent skills & .claude/skills/ & \cref{ch:skills} \\
 Physics-module public API & api/ (ids.py, specs.py, preflight.py, module.py, ops.py, seawater.py) & \cref{sec:mod-layer,sec:col-seawater} \\
 Module registry, resources, capabilities \& status resolver & engine/ (status.py, registry.py, resources.py, capabilities.py) & \cref{sec:mod-layer,sec:mod-statuses} \\
 Module preflight, solar time, primary cadence \& column step & engine/ (preflight.py, solar\_time.py, primary\_cadence.py, column.py) & \cref{sec:mod-column,sec:col-bf-forcing} \\
-Auxiliary forcing streams, units \& sampling & readers/ (streams.py, cf\_latlon.py, fesom2.py, healpix.py), engine/ (streams.py, units.py), numerics/stream\_sampling.py & \cref{sec:surf-streams} \\
+Auxiliary forcing streams, units \& sampling & readers/ (streams.py, \_sides.py, cf\_latlon.py, fesom2.py, healpix.py), engine/ (streams.py, units.py), numerics/stream\_sampling.py & \cref{sec:surf-streams} \\
 Generic RK driver \& horizontal velocity terms & backends/numba/rk\_driver.py, engine/velocity\_terms.py, numerics/integrators.py & \cref{sec:surf-rkdriver} \\
-Sea-ice masked advection, preflight \& velocity lock & numerics/ice\_drift.py, engine/primary\_ice.py, modules/sea\_ice.py & \cref{ch:seaice} \\
+Sea-ice masked advection, C-grid ice, preflight \& velocity lock & numerics/ice\_drift.py, numerics/side\_ice.py, engine/primary\_ice.py, modules/sea\_ice.py & \cref{ch:seaice} \\
 Dynamic statistics weights & statistics/ (weights.py, weights\_kernel.py, config.py) & \cref{sec:col-bgc-weights,sec:oil-stats-weights} \\
 Compiled module drivers \& fingerprinting & backends/numba/ (ops\_numba.py, fingerprint.py, driver\_gen.py, hook\_drivers.py) & \cref{sec:mod-drivers} \\
-Built-in physics modules & modules/ (buoyancy.py, dvm.py, sea\_ice.py, windage.py, stokes.py, oil.py, oil\_record.py, bgc\_traits.py, biofouling.py, regulated\_sinking.py) & \cref{ch:modules,ch:seaice,ch:surface,ch:column,ch:oil} \\
+Built-in physics modules & modules/ (buoyancy.py, dvm.py, sea\_ice.py, windage.py, stokes.py, oil.py, oil\_record.py, bgc\_traits.py, biofouling.py, regulated\_sinking.py, iceberg.py), engine/coast.py, numerics/column\_mean.py & \cref{ch:modules,ch:seaice,ch:surface,ch:column,ch:oil,ch:iceberg} \\
+Iceberg fragment and meltwater seeds & utils/iceberg\_seeds.py & \cref{sec:berg-meltwater} \\
 \bottomrule
 \end{longtable}
 
@@ -185,10 +186,10 @@ RunFacts, run\_facts, ROWS, verdict, check\_capabilities, render\_markdown & eng
 CALENDAR\_MAPPINGS, calendar\_mapping, days\_since\_j2000, calendar\_md & engine/solar\_time.py & \cref{sec:mod-column,sec:mod-dvm,sec:ice-pure-yearclass} \\
 ColumnPlan, build\_context, preflight\_modules, preflight\_realizations, primary\_units, primary\_depths, dz\_min, run\_folder\_of, check\_preflighted & engine/preflight.py & \cref{sec:mod-column,sec:mod-drivers} \\
 check\_primary\_cadence & engine/primary\_cadence.py & \cref{sec:col-bf-forcing,sec:col-rs-detail} \\
-calendar\_class, place\_stream, stream\_records, planned\_steps, stage\_times, records\_bound, check\_coverage, check\_mean\_stamps, check\_cadence, resolve\_streams, stream\_attributes & engine/streams.py & \cref{sec:surf-streams} \\
+calendar\_class, place\_stream, stream\_records, planned\_steps, stage\_times, records\_bound, check\_coverage, check\_mean\_stamps, check\_cadence, long\_interval\_text, merge\_roles, resolve\_streams, stream\_attributes & engine/streams.py & \cref{sec:surf-streams} \\
 UNIT\_CLASSES, ACCUMULATED\_SPELLINGS, check\_units & engine/units.py & \cref{sec:surf-stream-checks} \\
 ActiveSource, VelocityTerms, sample\_passive, stage\_terms, stage\_field\_lock & engine/velocity\_terms.py & \cref{sec:surf-rk-stages,sec:oil-drift} \\
-IceDecision, SourceAxis, source\_axis, cadence\_decision, bounds\_check, check\_discrete\_clock, units\_scan, decide\_units, stream\_units, speed\_warning, preflight\_ice, post\_eval, ice\_stream\_records, stream\_ice\_inputs & engine/primary\_ice.py & \cref{sec:ice-masked,sec:ice-preflight,sec:ice-two-state} \\
+IceDecision, SourceAxis, source\_axis, calendar\_form, cadence\_decision, cadence\_warning, bounds\_check, check\_discrete\_clock, units\_scan, decide\_units, stream\_units, speed\_warning, preflight\_ice, post\_eval, ice\_stream\_records, stream\_ice\_inputs & engine/primary\_ice.py & \cref{sec:ice-masked,sec:ice-preflight,sec:ice-two-state} \\
 InitStep, UpdateStep, LockStep, FieldLock, ColumnStep, PostStep, ResolveStep, build\_drivers, hand\_over\_kick, make\_add\_drivers, make\_steps, make\_post\_step, make\_resolve\_step & engine/column.py & \cref{sec:mod-hooks,sec:mod-column,sec:ice-two-state-lock} \\
 SourceVar, MeshGrid, LatLonGrid, stream\_paths, combine\_source\_variables; CfLatLonReader; check\_fesom\_frame & readers/ (streams.py, cf\_latlon.py, \_\_init\_\_.py) & \cref{sec:surf-stream-readers,sec:ice-frame-wet} \\
 latlon\_locate, sample\_latlon, sample\_latlon\_vector, sample\_latlon\_stage, sample\_latlon\_vector\_stage, rotate\_record\_vectors, sample\_primary, stage\_inputs, stage\_guard & numerics/stream\_\allowbreak sampling.py & \cref{sec:surf-stream-space,sec:surf-rk-stages} \\
@@ -210,6 +211,10 @@ OilRecord, UNIT\_FACTORS, read\_record, derive, record\_density\_fit, record\_kv
 BgcTraits, bgc\_draw\_m0, bgc\_decay\_plain, bgc\_decay\_q10, bgc\_decay\_field, bgc\_retire & modules/bgc\_traits.py & \cref{sec:col-bgc-traits} \\
 Biofouling, biofilm\_geometry, encounter\_kernel, loss\_rate, phi1, biofilm\_substep, bf\_w\_term & modules/biofouling.py & \cref{sec:col-biofouling} \\
 RegulatedSinking, rs\_relax, rs\_logistic, rs\_w\_term & modules/regulated\_\allowbreak sinking.py & \cref{sec:col-regulated} \\
+Iceberg, fragment\_factor, fragment\_length, foot\_factor, iceberg\_init\_*, iceberg\_drift, iceberg\_lock, iceberg\_lock\_strong, iceberg\_step, iceberg\_step\_2d, iceberg\_book, iceberg\_book\_england, iceberg\_book\_huth & modules/iceberg.py & \cref{ch:iceberg} \\
+Store, release\_seconds, cumulative, portions, last\_size, fragments, meltwater & utils/iceberg\_seeds.py & \cref{sec:berg-meltwater} \\
+shelf\_elements, hold\_at\_coast & engine/coast.py & \cref{sec:berg-capsize-grounding} \\
+ColumnTable, column\_table, column\_uv, column\_top\_uv, column\_scalar\_mean & numerics/column\_mean.py & \cref{sec:berg-column} \\
 TrajectoryWriter.declare\_statuses, TrajectoryWriter.declare\_reasons, TrajectoryWriter.declare\_properties, TrajectoryWriter.declare\_summaries, TrajectoryWriter.write\_summaries & writers.py & \cref{sec:out-schema,sec:mod-output} \\
 \bottomrule
 \end{longtable}

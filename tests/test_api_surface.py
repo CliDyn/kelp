@@ -117,13 +117,14 @@ def test_preflight_field_lists():
         "diffusion_seed", "_seed_column", "_first_record", "_dz_min", "stream_fields",
         "_seed_weights", "_field_units", "_primary_units", "ts_convention",
         "release_z", "_statistics_weights", "_field_has_depth", "_primary_depths",
-        "statuses", "resuspension"]
+        "statuses", "resuspension", "mesh_cut", "beaching_enabled", "z_levels_full",
+        "bed_stepped", "open_edges_known", "_mesh_share", "maps"]
     assert [f.name for f in dataclasses.fields(StreamFieldInfo)] == [
         "stream", "role", "source_names", "units", "has_depth", "ice_units"]
     assert dataclasses.fields(StreamFieldInfo)[-1].default is None
     from kelp.readers.streams import SourceVar
-    assert [f.name for f in dataclasses.fields(SourceVar)][-1] == "file_counts"
-    assert dataclasses.fields(SourceVar)[-1].default == ()
+    assert [(f.name, f.default) for f in dataclasses.fields(SourceVar)][-2:] == [
+        ("file_counts", ()), ("centred", None)]
     pf = api.Preflight()
     assert pf.notes == () and dict(pf.metadata) == {}
     with pytest.raises(TypeError):
@@ -136,6 +137,12 @@ def test_preflight_field_lists():
     assert added["ts_convention"].default == "eos80"
     assert added["_primary_depths"].default_factory is dict
     assert added["statuses"].default == frozenset() and added["resuspension"].default == "never"
+    assert added["mesh_cut"].default is None and added["z_levels_full"].default is None
+    assert added["beaching_enabled"].default is False and added["bed_stepped"].default is False
+    assert added["open_edges_known"].default is False
+    assert dict(added["maps"].default_factory()) == {}
+    with pytest.raises(ValueError, match="built without a mesh"):
+        added["_mesh_share"].default()
 
 
 def test_builtin_ids_in_range_and_unique():

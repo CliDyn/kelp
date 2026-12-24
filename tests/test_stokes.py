@@ -443,7 +443,7 @@ def _resolve(raw, vertical, **kw):
 
 
 def _requirements(resolved):
-    return [(f.stream, f.role, f.north, f.kind, f.units, f.max_interval_s)
+    return [(f.stream, f.role, f.north, f.kind, f.units, f.warn_interval_s)
             for f in resolved.stream_fields]
 
 

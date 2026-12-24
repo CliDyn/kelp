@@ -448,12 +448,14 @@ def test_vel_w_is_dz_dt_also_in_a_partial_bottom_cell(z0):
     assert dzdt != 0 and abs(out.w[0] - dzdt) < 1e-6 * abs(dzdt)
 
 
-def test_side_step_3d_refuses_diffusion_and_reconstruction():
+def test_side_step_3d_refuses_em_diffusion_and_reconstruction():
+    from kelp.numerics.diffusion import DiffusionStepArgs
+    em = DiffusionStepArgs(scheme="em", kh_x=1.0, kh_y=1.0, seed=0, real_id=0, step_i=0)
     mesh, *_ = _box()
     z = np.zeros((K, NY, NX))
     vel = _field(mesh, z, z, np.zeros((K + 1, NY, NX)))
     st = make_state([3.5 * D], [2.5 * D], [5.0])
-    for kw in ({"diffusion": object()}, {"recon": object()}):
+    for kw in ({"diffusion": em}, {"recon": object()}):
         with pytest.raises(NotImplementedError):
             side_step_3d(st, vel, mesh, 1.0, 1.0, "euler", kw)
 

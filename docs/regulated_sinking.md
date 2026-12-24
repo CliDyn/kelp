@@ -95,13 +95,13 @@ With the defaults `s_floor = 1 / 101` (matching `1 / (1 + 100)` at depletion in 
 
 ---
 
-## 4. DIN forcing, units, and record-interval limit
+## 4. DIN forcing, units, and interval of the records
 
 DIN is read either from the run's primary dataset (`din_var`, default `"DIN"`) or from role `din` of an auxiliary stream (`bgc_stream`, e.g. `NO3` in NEMO–PISCES or `DIN` in FESOM2–REcoM). Unlike `biofouling`, `regulated_sinking` does not read temperature, salinity, or `data.ts_convention`.
 
 - **3-D field required:** DIN must have a vertical dimension. A 2-D surface DIN map, a `level: top` stream role, or any `cf_latlon` stream role is refused before any output and in `kelp info` (`din (<source>) has no vertical dimension; the module samples it at the particle's depth and does not spread a surface or column field over the water column; valid: a 3-D variable`).
 - **Accepted units:** `mmol/m3` and `mmol m-3` (factor `1.0`) or `mol/m3` and `mol m-3` (factor `1e3`) are recognised automatically from the `units` attribute. Any other or missing `units` attribute is refused unless `din_units` is set to `mmol_m3` (`1.0`) or `mol_m3` (`1e3`). On an auxiliary stream whose `din` role sums multiple variables, all members must agree in units unless the stream role sets `units:` (checked even when `din_units` is set).
-- **Record-interval limit (`max_bgc_interval_s`):** defaults to `432000.0 s` (`5 days`, with a `60 s` tolerance), checked on the unshifted source timestamps over the records each realization reads (including the cycle seam under `time.on_exhausted: cycle` on primary output, and in `kelp info`). Raise `max_bgc_interval_s` explicitly for monthly DIN archives; any value other than `432000.0` is recorded as `regulated_sinking_max_bgc_interval_s`.
+- **Interval of the records (`max_bgc_interval_s`):** where DIN records are further apart than `432000.0 s` (the default, `5 days`, with a `60 s` tolerance), `kelp info` and the run give a warning, and the run goes on with DIN interpolated linearly in time. The interval is measured on the unshifted source timestamps over the records each realization reads (including the cycle seam under `time.on_exhausted: cycle` on primary output, and in `kelp info`). Monthly DIN smooths single blooms in time; a higher `max_bgc_interval_s` silences the warning. Any value other than `432000.0` is recorded as `regulated_sinking_max_bgc_interval_s`.
 
 ---
 
@@ -113,7 +113,7 @@ Because `rs_w` is bounded by `w_bound = max(|w_min|, |w_max|)` (in `m s-1`), pre
 - When vertical `A_z` diffusion is enabled, it also emits a `"warn"` `SubstepGuard("layer crossing", ...)` against `dt_sub`.
 - When `w_min = w_max = 0`, no guard is emitted and `regulated_sinking_guard_w_max = 0.0`.
 
-During the run, every `ALIVE` particle-step with `|rs_w| * |dt| > guard.layer_fraction * layer_dz` (strict inequality, default `layer_fraction = 0.5`) increments `rs_layer_cross_steps`. If `rs_layer_cross_steps` is large, **shorten `numerics.dt`** so particles do not cross a large fraction of a model layer on one step-start DIN sample; raising `N_sub` does not re-sample DIN within a step and does not reduce `rs_layer_cross_steps`.
+During the run, every `ALIVE` particle-step with `|rs_w| * |dt| > guard.layer_fraction * layer_dz` (strict inequality, default `layer_fraction = 0.5`) increments `rs_layer_cross_steps`. If `rs_layer_cross_steps` is large, **shorten `numerics.dt`** so particles do not cross a large fraction of a model layer on one step-start DIN sample; raising `N_sub` does not re-sample DIN within a step and does not reduce `rs_layer_cross_steps`. What a step over several layers does to the result, and how to test it: [running.md](running.md), "Time step".
 
 ---
 
@@ -138,7 +138,7 @@ All keys live under `modules.regulated_sinking`. Unknown keys, keys belonging to
 | `guard.layer_fraction` | — | `0.5` | `(0, 1]` (fraction of `layer_dz` defining `rs_layer_cross_steps` and layer guards) |
 | `surface_outcome` | — | *(required)* | `clamp_alive` only |
 | `bed_outcome` | — | *(required)* | `clamp_alive`, `to_settled`, `to_retired` |
-| `max_bgc_interval_s` | s | `432000.0` | `> 0` (largest allowed DIN record interval, plus `60 s` tolerance) |
+| `max_bgc_interval_s` | s | `432000.0` | `> 0`; the run warns where DIN records are further apart (plus `60 s`, §4) |
 
 ---
 
@@ -146,7 +146,7 @@ All keys live under `modules.regulated_sinking`. Unknown keys, keys belonging to
 
 When the step-start DIN sample is non-finite (`din_ok == 0`), `rs_s` is held at its value from the previous step, `rs_w` is computed from that held index (`w_min + (w_max - w_min) * rs_s`), and `rs_invalid_din_steps` increments by `1`. Layer crossing (`rs_layer_cross_steps`) is still tested on `rs_w` for that step.
 
-Near the bed no sample is lost: below the mid-depth of a node's last wet layer the value of that layer holds, whatever the store has below the bed (`docs/field_sampling.md` §2, "The scalars a module reads"), with `din_var` as with `bgc_stream` (on a side-velocity C-grid mesh, the containing cell's lowest wet layer holds at the bed, `docs/nemo.md` §5b). A wet layer without data stays missing and is counted.
+Near the bed no sample is lost: below the mid-depth of a node's last wet layer the value of that layer holds, whatever the store has below the bed (`docs/field_sampling.md` §2, "The scalars a module reads"), with `din_var` as with `bgc_stream` (on a side-velocity C-grid mesh, the containing cell's lowest wet layer holds at the bed, `docs/cgrid_modules.md`). A wet layer without data stays missing and is counted.
 
 `regulated_sinking` declares two record-scope `float64` properties (`to_write=True`, `restart=True`, written as `float32` under `numerics.output_float32: true`) and two 1-D `(trajectory,)` `int32` trajectory-scope counters (`to_write=True`, `restart=True`, unaffected by `output_float32`):
 
@@ -164,7 +164,7 @@ Total per-particle state is `24` bytes (all carried in restarts; no random draws
 
 ## 8. Supported setups, module combinations, and backward runs
 
-- **3-D z-level only:** requires `mode.Fdrift3D: true` on `fesom2`, `fesom14`, `healpix` (`mesh.healpix_geometry: dual`), or a side-velocity C-grid mesh (`mesh.nemo_grid: cgrid` or `mesh.type: mitgcm`, capability row `side_3d_regulated_sinking`, `docs/nemo.md` §5b) with `euler`, `rk2`, or `rk4`.
+- **3-D z-level only:** requires `mode.Fdrift3D: true` on `fesom2`, `fesom14`, `healpix` (`mesh.healpix_geometry: dual`), or a side-velocity C-grid mesh (`mesh.nemo_grid: cgrid` or `mesh.type: mitgcm`, capability row `side_3d_regulated_sinking`, `docs/cgrid_modules.md`) with `euler`, `rk2`, or `rk4`.
   - Refused in 2-D, on FESOM-C sigma meshes (capability rows `regulated_sinking_2d` and `fesomc_sigma`; the `update_state` kernel reads `layer_dz`, requiring a 3-D z-level run), and on HEALPix `pixel` geometry: it is 2-D only, so a 2-D run is refused for that reason, and a 3-D configuration asking for it is refused because a once-per-step sample of the run's own output, or a `healpix` stream, needs the dual geometry.
   - Refused with `numerics.integrator: rk45` (row `rk45`).
   - When reading `din_var` from the primary dataset, `numerics.temporal_reconstruction: pchip` is refused and `time.on_exhausted: cycle` is allowed (checking the cycle seam); when reading `din` from `bgc_stream`, auxiliary streams never cycle (`time.on_exhausted: cycle` is refused).

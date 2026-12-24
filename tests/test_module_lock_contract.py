@@ -43,7 +43,7 @@ def no_last_refusal(sandbox):
 ICE = ("ice", "fesom2", ("u", "v", "a_ice"))
 ICE_T = ("ice", "fesom2", ("u", "v", "a_ice", "m_ice"))
 #: the facts a masked primary field accepts (pure-ice mode)
-_PURE = dict(uv_interp="barycentric", elem_search="local", pchip=False, sigma_layer=None,
+_PURE = dict(uv_interp="barycentric", pchip=False, sigma_layer=None,
              healpix_geometry="dual", on_exhausted="stop", var_uv_set=True,
              clock_declared=True, wet_mask_vars_set=False)
 
@@ -116,7 +116,7 @@ def test_frozen_in_code():
 
     Red on the old source: ``StatusReason`` has no ``FROZEN_IN`` (AttributeError)."""
     assert int(StatusReason.FROZEN_IN) == 11
-    assert [int(r) for r in StatusReason][-2:] == [10, 11]
+    assert [int(r) for r in StatusReason][10:12] == [10, 11]
     assert failure_reason_to_string(11) == "frozen_in"
     reasons = np.array([0, 11, 0], dtype=np.int8)
     counts = count_failure_reasons(reasons)
@@ -129,8 +129,8 @@ def test_frozen_in_code():
 
 def test_driven_hooks():
     """``velocity_lock`` and ``post_resolve`` are driven, with the fixed inputs of the
-    contract (the last eight of ``velocity_lock`` for a kernel of kind ``field`` only);
-    ``post_step`` gains the five ice inputs.
+    contract (the last ten of ``velocity_lock`` for a kernel of kind ``field`` only);
+    ``post_step`` gains the five ice inputs and, at the end, the four inputs of the step.
 
     Red on the old source: neither hook in ``DRIVEN_HOOKS`` nor in ``HOOK_INPUTS``."""
     assert {"velocity_lock", "post_resolve"} <= registry.DRIVEN_HOOKS
@@ -139,16 +139,17 @@ def test_driven_hooks():
     assert api.HOOK_INPUTS["velocity_lock"] == (
         "t", "g", "dt", "time_dir", "status", "reason", "pid", "release_g", "real_id",
         "module_id", "stage", "c_stage", "lon", "lat", "z", "lock_conc", "lock_conc_ok",
-        "lock_uv_ok")
+        "lock_uv_ok", "lock_thick", "lock_thick_ok")
     assert api.HOOK_INPUTS["post_resolve"] == (
         "t", "g", "dt", "time_dir", "status_base", "reason_base", "status0", "reason0",
         "status", "reason", "lon", "lat", "lon_geo", "lat_geo", "pid", "release_g", "seed",
         "real_id", "module_id", "ice_conc", "ice_conc_ok", "ice_speed", "ice_all_masked",
         "ice_end_all_masked", "ice_outside", "ice_conc0", "ice_conc0_ok", "ice_thick",
         "ice_thick_ok", "ice_thick0", "ice_thick0_ok")
-    assert api.HOOK_INPUTS["post_step"][-5:] == (
-        "ice_end_all_masked", "ice_thick", "ice_thick_ok", "ice_thick0", "ice_thick0_ok")
-    assert api.HOOK_INPUTS["post_step"][:-5] == (
+    assert api.HOOK_INPUTS["post_step"][-11:-1] == (
+        "ice_end_all_masked", "ice_thick", "ice_thick_ok", "ice_thick0", "ice_thick0_ok",
+        "u_start", "v_start", "eta_nn", "held", "slid")
+    assert api.HOOK_INPUTS["post_step"][:-11] == (
         "t", "age", "dt", "time_dir", "z", "lon", "lat", "pid", "release_g", "g", "seed",
         "real_id", "module_id", "z_top", "z_bot", "status0", "reason0", "status", "reason",
         "ice_conc", "ice_conc_ok", "ice_conc0", "ice_conc0_ok", "ice_speed", "ice_all_masked",

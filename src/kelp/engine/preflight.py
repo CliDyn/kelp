@@ -11,15 +11,13 @@ module of a :class:`~kelp.engine.registry.ResolvedModules` for its
   and whether it *runs* (active, with a ``vertical_velocity`` term or the
   ``A_z`` kick);
 - its number of sub-steps ``N_sub = max(1, N_Az, every module's n_sub,
-  ceil(|dt| / dt_sub_max) of every "set" guard)``, with ``N_Az = ceil(|dt| /
-  numerics.diffusion.az_dt_sub_max)`` when the column step runs with the
-  ``A_z`` kick and the key is set, and the nominal sub-step ``|dt| / N_sub``;
+  ceil(|dt| / dt_sub_max) of every "set" guard)``, with ``N_Az`` the
+  sub-steps of the ``A_z`` kick (:func:`kelp.numerics.az_substeps.az_sub_steps`)
+  when the column step runs with it, and the nominal sub-step ``|dt| / N_sub``;
 - the warnings of the modules' "warn" sub-step guards and outer-step guards
   (with a guard's ``particle_bounds``, also the number and share of the
   particles whose own bound the step exceeds; the bounds are dropped from
-  the stored results) and of the core's ``A_z`` curvature guard
-  (:func:`az_curvature_bound`, from the first record, with an ``A_z`` field
-  only);
+  the stored results);
 - the global attributes: the core's ``column_*`` (only when the column step
   runs) and each module's ``<module>_*``, all independent of the particles
   of a shard;
@@ -53,14 +51,12 @@ from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 import numpy as np
 
 from ..api import Preflight, PreflightContext, RunSubsteps
-from ..core.config import az_kick_runs, check_az_step_keys, var_az_refusal
+from ..core.config import az_kick_runs, check_az_dt_sub_max
 from ..core.particles import ParticleStatus
-from ..numerics.az_substeps import (DEFAULT_AZ_GUARD_F, az_curvature_bound, az_sub_steps,
-                                    az_warning_text)
+from ..numerics.az_substeps import az_dt_sub_max, az_sub_steps
 from .registry import ResolvedModules, column_active
 
-__all__ = ["CORE_ATTRIBUTES", "ColumnPlan", "DEFAULT_AZ_GUARD_F", "RESERVED_ATTRIBUTE_PREFIXES",
-           "az_curvature_bound", "build_context",
+__all__ = ["CORE_ATTRIBUTES", "ColumnPlan", "RESERVED_ATTRIBUTE_PREFIXES", "build_context",
            "check_preflighted", "dz_min", "preflight_clock", "preflight_lines",
            "preflight_modules", "preflight_realizations", "primary_depths", "primary_units",
            "realization_lines", "resolve_generated_dir", "run_folder_of"]
@@ -136,9 +132,6 @@ class ColumnPlan:
         The run's number of sub-steps.
     dt_sub : float
         The nominal sub-step ``|dt| / n_sub``, s.
-    curvature : tuple of three floats or None
-        :func:`az_curvature_bound` of the first record (the column step
-        runs with the kick and an ``A_z`` field); None when not computed.
     attributes : mapping
         The global attributes of the trajectory store: ``column_*`` and
         ``<module>_*``.
@@ -177,7 +170,6 @@ class ColumnPlan:
     kick: bool
     n_sub: int
     dt_sub: float
-    curvature: Optional[Tuple[float, float, float]]
     attributes: Mapping[str, object]
     lines: Tuple[str, ...]
     init: Optional[Tuple[str, str, Any, Tuple[Any, ...]]]
@@ -353,7 +345,11 @@ def build_context(config, mesh, *, dt, time_dir, integrator, time_units, calenda
     config : AppConfig
     mesh : Mesh
         ``z_levels`` is ``mesh.z_levels`` on z-level and HEALPix meshes and
-        None on sigma meshes, where ``dz_min`` reads ``mesh.sigma``.  With
+        None on sigma meshes, where ``dz_min`` reads ``mesh.sigma``.
+        ``mesh.metadata`` gives ``mesh_cut`` and ``bed_stepped`` (set by the
+        reader) and the level table before ``mode.max_levels``
+        (``sigma_full``); the element areas are formed on the first
+        ``context.mesh_share()``.  With
         velocities on the cell sides ``depth`` holds the floors of the wet cells.
     dt, time_dir, integrator, time_units, calendar, t_first, t_last
         As the run resolved them.
@@ -413,6 +409,20 @@ def build_context(config, mesh, *, dt, time_dir, integrator, time_units, calenda
     depth = np.asarray(mesh.depth, dtype=np.float64)
     sigma = np.asarray(mesh.sigma, dtype=np.float64) if sigma_mesh else None
     kind = "sigma" if sigma_mesh else "z_level"
+    mesh_facts = getattr(mesh, "metadata", None) or {}
+    full = mesh_facts.get("sigma_full")
+    z_levels_full = (z_levels if sigma_mesh or full is None
+                     else np.abs(np.asarray(full, dtype=np.float64)))
+
+    share: List[float] = []
+
+    def mesh_share() -> float:
+        if not share:
+            from ..core.mesh import build_elem_areas
+            share.append(float(build_elem_areas(mesh).sum()
+                               / (4.0 * math.pi * float(mesh.r_earth) ** 2)))
+        return share[0]
+
     on_sides = mesh.sides is not None and mesh.sides.vertical is not None
     if on_sides:
         # the bottom belongs to the cells: a node says nothing about it
@@ -470,7 +480,21 @@ def build_context(config, mesh, *, dt, time_dir, integrator, time_units, calenda
         resuspension=(str(beaching.resuspension) if getattr(beaching, "enabled", False)
                       else "never"),
         release_z=np.asarray(release_z, dtype=np.float64), _statistics_weights=stat_weights,
-        _primary_depths=dict(primary_depths or {}))
+        _primary_depths=dict(primary_depths or {}),
+        mesh_cut=mesh_facts.get("mesh_cut"),
+        beaching_enabled=bool(getattr(beaching, "enabled", False)),
+        z_levels_full=z_levels_full, bed_stepped=bool(mesh_facts.get("bed_stepped", False)),
+        open_edges_known=mesh.sides is not None,
+        maps=_map_texts(getattr(config.data, "maps", None)),
+        _mesh_share=mesh_share)
+
+
+def _map_texts(maps) -> Mapping[str, str]:
+    """``context.maps`` of ``data.maps``."""
+    if not maps:
+        return MappingProxyType({})
+    from .maps import map_text
+    return MappingProxyType({name: map_text(spec) for name, spec in maps.items()})
 
 
 def primary_units(resolved: Optional[ResolvedModules], ds) -> Dict[str, Optional[str]]:
@@ -487,11 +511,20 @@ def primary_units(resolved: Optional[ResolvedModules], ds) -> Dict[str, Optional
         class its requirement names.
     """
     out: Dict[str, Optional[str]] = {}
-    for f in getattr(resolved, "primary_fields", ()):
+    fields = (*getattr(resolved, "primary_fields", ()), *getattr(resolved, "column_fields", ()))
+    for f in fields:
+        if f.source_var is None:        # the run's own velocity
+            continue
         if f.source_var not in ds.variables:
-            raise ValueError(f"modules.{f.module}: the variable '{f.source_var}' is not in the "
-                             f"run's dataset (needed once per step for {f.role}); valid: a "
-                             "variable of data.ncinput or data.ncinput_scalars")
+            # the key of the module's section that names it
+            section = getattr(resolved, "record", {}).get(f.module, {}).get("config", {})
+            key = next((k for k, v in section.items() if v == f.source_var
+                        or isinstance(v, (list, tuple)) and f.source_var in v), None)
+            key = "" if key is None else f"{key}: "
+            has = ", ".join(sorted(str(v) for v in ds.data_vars)) or "none"
+            raise ValueError(f"modules.{f.module}: {key}the variable '{f.source_var}' is not in "
+                             f"the run's dataset (needed once per step for {f.role}); valid: a "
+                             f"variable of data.ncinput or data.ncinput_scalars (there: {has})")
         units = ds[f.source_var].attrs.get("units")
         units = None if units is None else str(units).strip()
         if f.units is not None:
@@ -509,12 +542,12 @@ def _bind_field_units(m, context: PreflightContext):
     """``context.field_units`` of the resolved module ``m``: the units of a field ``m``
     requests, by stream and role.  A primary role goes through the module's own
     requirement to its ``source_var``, so two modules may give one role to two variables."""
-    from .registry import _PASSIVE_PRIMARY, _expand_stream_fields
+    from .registry import _PASSIVE_PRIMARY, _expand_stream_fields, _primary_source
     source: Dict[str, str] = {}
     streams = set()
     for req in m.module.required_fields():
-        if (req.stream, req.role, req.evaluator) == _PASSIVE_PRIMARY:
-            source[req.var] = req.source_var
+        if _primary_source(req) is not None:
+            source[req.var] = _primary_source(req)
         elif req.stream != _PASSIVE_PRIMARY[0]:
             for f in _expand_stream_fields(m.name, m.module_id, req):
                 streams.update((f.stream, r) for r in (f.role, f.north) if r is not None)
@@ -565,12 +598,12 @@ def primary_depths(resolved: Optional[ResolvedModules], ds, mesh_type: str,
 def _bind_field_has_depth(m, context: PreflightContext):
     """``context.field_has_depth`` of the resolved module ``m``, bound as
     :func:`_bind_field_units`."""
-    from .registry import _PASSIVE_PRIMARY, _expand_stream_fields
+    from .registry import _PASSIVE_PRIMARY, _expand_stream_fields, _primary_source
     source: Dict[str, str] = {}
     levels: Dict[tuple, Optional[str]] = {}
     for req in m.module.required_fields():
-        if (req.stream, req.role, req.evaluator) == _PASSIVE_PRIMARY:
-            source[req.var] = req.source_var
+        if _primary_source(req) is not None:
+            source[req.var] = _primary_source(req)
         elif req.stream != _PASSIVE_PRIMARY[0]:
             for f in _expand_stream_fields(m.name, m.module_id, req):
                 levels.update({(f.stream, r): f.level for r in (f.role, f.north)
@@ -785,8 +818,9 @@ def _value_text(value) -> str:
 
 
 def preflight_modules(resolved: Optional[ResolvedModules], context: PreflightContext, *,
-                      diffusion=None, warn: bool = True,
-                      told: Optional[set] = None) -> Optional[ResolvedModules]:
+                      diffusion=None, warn: bool = True, told: Optional[set] = None,
+                      fits: Optional[Callable[[float], Optional[str]]] = None
+                      ) -> Optional[ResolvedModules]:
     """The preflight of the modules of a run: a new ``ResolvedModules`` with each module's
     ``preflight`` and the run's ``plan`` (a :class:`ColumnPlan`).
 
@@ -800,28 +834,31 @@ def preflight_modules(resolved: Optional[ResolvedModules], context: PreflightCon
     context : PreflightContext
         From :func:`build_context`.
     diffusion : DiffusionConfig, optional
-        ``numerics.diffusion``: the keys ``az_dt_sub_max`` and
-        ``az_guard_f`` (unset without it).
+        ``numerics.diffusion``: the key ``az_dt_sub_max`` (unset without it).
     warn : bool
         Issue the warnings (the guards' and the modules' own) as UserWarnings;
         False (``kelp info``, which prints the lines): only their lines
         ``  warning: ...`` in ``plan.lines``.
     told : set, optional
         The warning texts already issued (updated): none is issued twice.
+    fits : callable, optional
+        ``limit -> "dt = <s> s"``: the largest step at most ``limit`` seconds long that lands on
+        the records of the run, or None (:func:`kelp.readers.fitting_dt`); the text of an outer
+        guard names it.  Without it the text gives the guard's limit alone.
 
     Raises
     ------
     ValueError
         Before any output, naming the key and the valid values: when the
-        column step is active, ``az_dt_sub_max`` not a finite number > 0 or
-        ``az_guard_f`` not a finite number in ``(0, 1]``; an ``A_z`` field
-        on a sigma mesh, or on a reader the run refuses it on (the run's
-        text, :func:`kelp.core.config.var_az_refusal`), when the column step
-        kicks; a module's refusal
+        column step is active, ``az_dt_sub_max`` not a finite number > 0; an ``A_z`` field
+        on a sigma mesh when the column step kicks (a reader without such a
+        field is refused before, :func:`kelp.readers.check_az_source`); a
+        module's refusal
         (``modules.<name>: ...``), a guard bound that is not a finite number
         > 0, a constant that is not a finite real number, a ``const.<name>``
         or ``const_int.<name>`` a kernel reads that its module's
-        ``Preflight.constants`` does not give, a ``const_int.<name>`` whose
+        ``Preflight.constants`` does not give, an ``offset_const`` of a
+        field requirement it does not give, a ``const_int.<name>`` whose
         value is not integral with a magnitude <= 2**53, a seed
         column an init kernel reads that the seed file lacks,
         a module attribute with a name outside ``<module>_*``, a name the
@@ -846,17 +883,11 @@ def preflight_modules(resolved: Optional[ResolvedModules], context: PreflightCon
                                for spec in m.kernels)
     runs = has_terms or kick
     sub_key = getattr(diffusion, "az_dt_sub_max", None)
-    f_key = getattr(diffusion, "az_guard_f", None)
     if active:
-        check_az_step_keys(diffusion)
+        check_az_dt_sub_max(diffusion)
     if kick and context.vertical == "sigma" and context.var_az:
         raise ValueError(f"numerics.diffusion.var_az: {context.var_az!r}: an A_z field is not "
                          "supported on sigma meshes; valid: the constant az_const")
-    if kick and context.var_az:
-        # the run's own refusal, before the first record is read
-        refusal = var_az_refusal(context.mesh_type)
-        if refusal is not None:
-            raise ValueError(refusal)
     context = dataclasses.replace(
         context, modules={m.name: m.config for m in resolved.modules},
         statuses=frozenset(ParticleStatus(c).name for c in resolved.declared.statuses))
@@ -877,6 +908,13 @@ def preflight_modules(resolved: Optional[ResolvedModules], context: PreflightCon
             raise _module_error(m.name, exc) from exc
         constants[m.name] = _check_result(m.name, pf)
         results[m.name] = pf
+        for f in getattr(resolved, "column_fields", ()):
+            if (f.module == m.name and f.offset_const is not None
+                    and f.offset_const not in constants[m.name]):
+                raise ValueError(f"modules.{m.name}: {f.evaluator} of '{f.source_var}' ({f.role}): "
+                                 f"offset_const {f.offset_const!r} is not a run constant of the "
+                                 "module; valid: the names of its Preflight.constants "
+                                 f"({', '.join(sorted(constants[m.name])) or 'none'})")
         for spec in m.kernels:
             for x in spec.inputs:
                 if not x.startswith((_CONST, _CONST_INT)):
@@ -959,8 +997,8 @@ def preflight_modules(resolved: Optional[ResolvedModules], context: PreflightCon
 
     # the number of sub-steps
     n_sub = 1
-    if kick and sub_key is not None:
-        n_sub = max(n_sub, az_sub_steps(dt, sub_key))
+    if kick:
+        n_sub = max(n_sub, az_sub_steps(dt, sub_key, context.var_az))
     for pf in results.values():
         n_sub = max(n_sub, pf.n_sub)
         for g in pf.substep_guards:
@@ -980,9 +1018,9 @@ def preflight_modules(resolved: Optional[ResolvedModules], context: PreflightCon
                      + " and ".join(what))
     if solar_mapping is not None:
         lines.append(f"  {'Solar time:':<19}calendar {context.calendar}, mapping {solar_mapping}")
-    if active and not kick and (sub_key is not None or f_key is not None):
-        _warn("numerics.diffusion.az_dt_sub_max / az_guard_f: no effect in this run (the A_z "
-              "kick is off)", lines, told)
+    if active and not kick and sub_key is not None:
+        _warn("numerics.diffusion.az_dt_sub_max: no effect in this run (the A_z kick is off)",
+              lines, told)
     # the sub-step guards only when sub-steps run; the outer guards always
     for m in resolved.modules:
         pf = results[m.name]
@@ -998,9 +1036,13 @@ def preflight_modules(resolved: Optional[ResolvedModules], context: PreflightCon
         for g in pf.outer_guards:
             if dt > float(g.dt_max):
                 detail = f" ({g.detail})" if g.detail else ""
+                step = None if fits is None else fits(float(g.dt_max))
+                cure = (f"a dt of at most {float(g.dt_max):g} s that fits the records satisfies it"
+                        if step is None else
+                        f"{step} satisfies it and fits the records")
                 _warn(f"modules.{m.name}: the outer-step guard {g.name!r}{detail} needs "
                       f"|dt| <= {float(g.dt_max):g} s; the run's dt is {dt:g} s; "
-                      f"dt = {float(g.dt_max):g} s satisfies it (more sub-steps do not)"
+                      f"{cure} (more sub-steps do not help)"
                       + _beyond(g.particle_bounds, dt, "dt"), lines, told)
         for text in module_warnings[m.name]:
             _warn(text, lines, told)
@@ -1014,33 +1056,15 @@ def preflight_modules(resolved: Optional[ResolvedModules], context: PreflightCon
     # the per-particle bounds served the lines only: the stored results keep none
     results = {name: _without_particle_bounds(pf) for name, pf in results.items()}
 
-    # the A_z curvature guard of the first record
-    f = DEFAULT_AZ_GUARD_F if f_key is None else float(f_key)
-    curvature = None
-    if kick and context.var_az:
-        az = getattr(context.first_record(), "az", None)
-        if az is not None:
-            curvature = az_curvature_bound(az, context.z_levels, context.depth, f, dt_sub)
-            min_timescale, bound, share = curvature
-            if math.isfinite(min_timescale):
-                lines.append(f"  {'A_z curvature:':<19}min 1/|A_z''| {min_timescale:g} s, "
-                             f"bound {bound:g} s (f {f:g}, first record)")
-            if share > 0.0:
-                _warn(az_warning_text(dt, dt_sub, bound, f, share, "the first record"),
-                      lines, told)
-
     # the attributes
     attributes: Dict[str, object] = {}
     if runs:
         attributes["column_n_sub"] = int(n_sub)
         attributes["column_dt_sub_s"] = float(dt_sub)
         if kick:
-            attributes["column_az_guard_f"] = float(f)
-            if sub_key is not None:
-                attributes["column_az_dt_sub_max_s"] = float(sub_key)
-            if curvature is not None and math.isfinite(curvature[0]):
-                attributes["column_az_curvature_timescale_s"] = float(curvature[0])
-                attributes["column_az_dt_sub_bound_s"] = float(curvature[1])
+            longest = az_dt_sub_max(sub_key, context.var_az)
+            if longest is not None:
+                attributes["column_az_dt_sub_max_s"] = float(longest)
     run_substeps = RunSubsteps(n_sub=int(n_sub), dt_sub=float(dt_sub))
     for m in resolved.modules:
         method = getattr(m.module, "attributes", None)
@@ -1098,8 +1122,7 @@ def preflight_modules(resolved: Optional[ResolvedModules], context: PreflightCon
 
     plan = ColumnPlan(
         active=active, runs=runs, kick=kick, n_sub=int(n_sub), dt_sub=float(dt_sub),
-        curvature=curvature, attributes=MappingProxyType(attributes), lines=tuple(lines),
-        init=init, column=column,
+        attributes=MappingProxyType(attributes), lines=tuple(lines), init=init, column=column,
         constants=MappingProxyType({k: MappingProxyType(v) for k, v in constants.items()}),
         post=post, add=add, update=update, resolve=resolve, lock=lock)
     modules = tuple(dataclasses.replace(m, preflight=results[m.name]) for m in resolved.modules)
@@ -1121,7 +1144,9 @@ def _driver_names(resolved: ResolvedModules) -> Tuple[Optional[str], ...]:
 
 def preflight_realizations(resolved: Optional[ResolvedModules], starts: Sequence[Any],
                            context_of: Callable[[Any], PreflightContext], *,
-                           diffusion=None, warn: bool = True) -> Tuple[Optional[ResolvedModules], ...]:
+                           diffusion=None, warn: bool = True,
+                           fits: Optional[Callable[[float], Optional[str]]] = None
+                           ) -> Tuple[Optional[ResolvedModules], ...]:
     """The preflight of every realization of a run (``time.num_runs``), in order.
 
     Each realization starts at its own record, so each gets its own
@@ -1147,6 +1172,8 @@ def preflight_realizations(resolved: Optional[ResolvedModules], starts: Sequence
     warn : bool
         As for :func:`preflight_modules`; a text several realizations give is
         issued once.
+    fits : callable, optional
+        As for :func:`preflight_modules`; one step for all realizations.
 
     Raises
     ------
@@ -1164,7 +1191,7 @@ def preflight_realizations(resolved: Optional[ResolvedModules], starts: Sequence
     for start in starts:
         if start not in done:
             done[start] = preflight_modules(resolved, context_of(start), diffusion=diffusion,
-                                            warn=warn, told=told)
+                                            warn=warn, told=told, fits=fits)
         out.append(done[start])
     first = _driver_names(out[0])
     for n, r in enumerate(out[1:], 1):

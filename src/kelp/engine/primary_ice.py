@@ -12,10 +12,11 @@ from the data before any output.  The time axis:
   CF time bounds where the time coordinate names them;
 - :func:`records_read` — the record indices a run reads, in travel order;
 - :func:`cadence_decision` — the record interval on the source stamps over
-  those records: at most one day (with 60 s of tolerance) and regular to
-  60 s;
+  those records, regular to 60 s or by calendar months or years
+  (:func:`calendar_form`); above one day it draws a warning
+  (:func:`cadence_warning`);
 - :func:`bounds_check` — a record whose averaging window (its CF bounds)
-  differs from the cadence by more than 60 s is refused;
+  differs from the cadence by more than 60 s, or is no calendar month or year, is refused;
 - :func:`check_discrete_clock` — discrete mode reads one record per step,
   so every record the run reads must sit on the step grid, cumulatively.
 
@@ -45,10 +46,13 @@ from typing import Mapping, Optional, Sequence, Tuple
 
 import numpy as np
 
-#: the largest record interval of an ice velocity, s (one day)
-MAX_INTERVAL_S = 86400.0
+#: a longer record interval of an ice velocity draws a warning, s (one day)
+WARN_INTERVAL_S = 86400.0
 #: tolerance of the cadence, of the spread of the intervals and of a bounds width, s
 CADENCE_TOL_S = 60.0
+#: how the ice velocity of a mesh with velocities on the cell sides is read; a file does not
+#: say whether that is where its speeds are
+SIDE_SPEEDS_TEXT = "taken as normal speeds at the U and V points"
 
 #: why a pure-ice run needs a declared clock, and the three cases
 CLOCK_REFUSAL = (
@@ -132,6 +136,11 @@ class SourceAxis:
     bounds : tuple or None
         ``(lower, upper)`` ISO text of each record's bounds, None for a record
         without; None when no source has bounds.
+    leads : float64 array (N,) or None
+        The stamp minus the lower bound of each record in seconds, NaN and None as
+        ``widths``.
+    months : int64 array (N,) or None
+        ``12·year + month`` of each stamp.
     """
 
     seconds: np.ndarray
@@ -139,6 +148,8 @@ class SourceAxis:
     files: Tuple[Tuple[str, int, int], ...]
     widths: Optional[np.ndarray] = None
     bounds: Optional[Tuple[Optional[Tuple[str, str]], ...]] = None
+    leads: Optional[np.ndarray] = None
+    months: Optional[np.ndarray] = None
 
 
 def _decode_numbers(values, units: str, calendar: str, path: str, what: str):
@@ -242,7 +253,7 @@ def source_axis(sources: Sequence[Tuple[str, object]], time_name: str = "time") 
         naming the path).
     """
     instants, labels, files = [], [], []
-    widths, bounds = [], []
+    widths, bounds, leads = [], [], []
     any_bounds = False
     ref_cal, ref_path = None, None
     merged = 0
@@ -276,9 +287,11 @@ def source_axis(sources: Sequence[Tuple[str, object]], time_name: str = "time") 
                                  f"than the time coordinate ({cal!r})")
             any_bounds = True
             widths.extend((b - a).total_seconds() for a, b in zip(lo, hi))
+            leads.extend((t - a).total_seconds() for t, a in zip(inst, lo))
             bounds.extend((_iso(a), _iso(b)) for a, b in zip(lo, hi))
         else:
             widths.extend([math.nan] * n)
+            leads.extend([math.nan] * n)
             bounds.extend([None] * n)
     if instants:
         t0 = instants[0]
@@ -288,7 +301,9 @@ def source_axis(sources: Sequence[Tuple[str, object]], time_name: str = "time") 
     return SourceAxis(
         seconds=seconds, labels=tuple(labels), files=tuple(files),
         widths=(np.asarray(widths, dtype=np.float64) if any_bounds else None),
-        bounds=(tuple(bounds) if any_bounds else None))
+        bounds=(tuple(bounds) if any_bounds else None),
+        leads=(np.asarray(leads, dtype=np.float64) if any_bounds else None),
+        months=np.asarray([12 * t.year + t.month for t in instants], dtype=np.int64))
 
 
 # ---------------------------------------------------------------------------
@@ -371,13 +386,38 @@ def _record_text(axis: SourceAxis, k: int) -> str:
     return f"record {int(k)} ({axis.labels[int(k)]})"
 
 
+def calendar_form(axis: SourceAxis, indices: np.ndarray) -> Optional[str]:
+    """``"month"`` or ``"year"`` when every two consecutive records of ``indices`` are one calendar
+    month (28 to 31 days) or one calendar year (360 to 366 days) apart, else None."""
+    from .streams import _is_month, _is_year
+    idx = np.asarray(indices, dtype=np.int64)
+    if axis.months is None or idx.size < 2:
+        return None
+    steps = list(zip(np.abs(np.diff(np.asarray(axis.seconds, dtype=np.float64)[idx])),
+                     np.abs(np.diff(np.asarray(axis.months, dtype=np.int64)[idx])), strict=True))
+    for form, holds in (("month", _is_month), ("year", _is_year)):
+        if all(holds(float(d), int(dm)) for d, dm in steps):
+            return form
+    return None
+
+
+def cadence_warning(cadence_s: float) -> Optional[str]:
+    """The warning on ice records more than a day (and 60 s) apart, None for shorter intervals."""
+    if cadence_s <= WARN_INTERVAL_S + CADENCE_TOL_S:
+        return None
+    from .streams import SLOW_ICE_TEXT, _interval_text
+    return (f"the records of the ice velocity are up to {_interval_text(cadence_s)} apart, more "
+            f"than a day; {SLOW_ICE_TEXT}")
+
+
 def cadence_decision(axis: SourceAxis, indices: np.ndarray) -> Tuple[float, int]:
     """The record interval of the ice velocity on its source stamps.
 
     The intervals ``|Δt|`` between consecutive entries of ``indices`` (the
     records the run reads, :func:`records_read`) are taken on
-    ``axis.seconds``.  At least one interval is needed; the largest must be at
-    most one day plus 60 s, and the largest minus the smallest at most 60 s.
+    ``axis.seconds``.  At least one interval is needed; the largest minus the
+    smallest is at most 60 s, except between records one calendar month or
+    year apart (:func:`calendar_form`).
 
     Returns
     -------
@@ -387,10 +427,9 @@ def cadence_decision(axis: SourceAxis, indices: np.ndarray) -> Tuple[float, int]
     Raises
     ------
     ValueError
-        Fewer than two records; an interval above 86 460 s; a spread above
-        60 s.  The message names the largest interval (the first on a tie),
-        its two records and their stamps; the spread refusal the smallest
-        interval too.
+        Fewer than two records; a spread above 60 s.  The message names the
+        largest and the smallest interval (the first on a tie), their records
+        and the stamps.
     """
     idx = np.asarray(indices, dtype=np.int64)
     if idx.size < 2:
@@ -401,13 +440,9 @@ def cadence_decision(axis: SourceAxis, indices: np.ndarray) -> Tuple[float, int]
     d_max = float(d[i_max])
     largest = (f"{_seconds_text(d_max)} s between {_record_text(axis, idx[i_max])} and "
                f"{_record_text(axis, idx[i_max + 1])}")
-    if d_max > MAX_INTERVAL_S + CADENCE_TOL_S:
-        raise ValueError(
-            f"the ice velocity records are more than one day apart (at most "
-            f"{_seconds_text(MAX_INTERVAL_S + CADENCE_TOL_S)} s): {largest}")
     i_min = int(np.argmin(d))
     d_min = float(d[i_min])
-    if d_max - d_min > CADENCE_TOL_S:
+    if d_max - d_min > CADENCE_TOL_S and calendar_form(axis, idx) is None:
         raise ValueError(
             f"the ice velocity records are not evenly spaced (to within "
             f"{_seconds_text(CADENCE_TOL_S)} s): the largest interval is {largest}, the "
@@ -417,7 +452,8 @@ def cadence_decision(axis: SourceAxis, indices: np.ndarray) -> Tuple[float, int]
 
 
 def bounds_check(axis: SourceAxis, indices: np.ndarray, cadence_s: float) -> None:
-    """Refuse a record whose CF bounds width differs from the cadence by more than 60 s.
+    """Refuse a record whose CF bounds width differs from the cadence by more than 60 s; between
+    records one calendar month or year apart, one whose width is not that of a month or a year.
 
     No-op when no source has bounds (``axis.widths is None``); records of a
     source without bounds (NaN widths) are not checked.  Only ``indices``
@@ -432,9 +468,12 @@ def bounds_check(axis: SourceAxis, indices: np.ndarray, cadence_s: float) -> Non
     if axis.widths is None:
         return
     w = np.asarray(axis.widths, dtype=np.float64)
+    form = calendar_form(axis, indices)
+    lo_w, hi_w = {"month": (28 * 86400.0, 31 * 86400.0), "year": (360 * 86400.0, 366 * 86400.0),
+                  None: (float(cadence_s), float(cadence_s))}[form]
     for k in np.asarray(indices, dtype=np.int64):
         width = float(w[k])
-        if math.isfinite(width) and abs(width - float(cadence_s)) > CADENCE_TOL_S:
+        if math.isfinite(width) and not (lo_w - CADENCE_TOL_S <= width <= hi_w + CADENCE_TOL_S):
             lo, hi = (axis.bounds[k] if axis.bounds is not None and axis.bounds[k] is not None
                       else ("?", "?"))
             raise ValueError(
@@ -791,10 +830,14 @@ class Segment:
 
 
 def _conc_sources(reader_name: str, ds, config, conc_var: str):
-    """``[(path, opener)]`` of the sources of ``conc_var``, in time order."""
+    """``[(path, opener)]`` of the sources of ``conc_var``, in time order; those of
+    ``variable_files`` where the reader has it."""
     from pathlib import Path
     import xarray as xr
-    from kelp.readers import _detect_engine
+    from kelp.readers import _detect_engine, get_reader
+    own = getattr(get_reader(reader_name), "variable_files", None)
+    if own is not None:
+        return own(config, conc_var)
 
     def plain(p):
         return lambda: xr.open_dataset(str(p), engine=_detect_engine(p), decode_times=False)
@@ -1122,6 +1165,8 @@ class IceDecision:
         The run's time mode (``numerics.temporal_interp: false``).
     wet_mask_text : str or None
         HEALPix: where the wet mask comes from; None otherwise.
+    on_sides : bool
+        The ice velocity is on the cell sides, and the ice that of the containing cell.
     """
 
     module: str
@@ -1137,6 +1182,7 @@ class IceDecision:
     n_records: int
     discrete: bool
     wet_mask_text: Optional[str]
+    on_sides: bool = False
 
 
 def _vector_sources(reader_name: str, ds, config, var: str, separate):
@@ -1291,9 +1337,11 @@ def _decide(config, mesh, reader, ds, conc_var: str, floor: float, module: str, 
     if thick_var is not None and thick_var not in ds.variables:
         raise ValueError(f"the {_thick_what(thick_is_volume)} {thick_var!r} (the conc_at "
                          "field requirement) is not in the dataset")
-    # the velocity layout: FESIM writes its velocities on the nodes
+    # the velocity layout: FESIM writes its velocities on the nodes, a C-grid model on the
+    # cell sides
+    on_sides = mesh.sides is not None
     probe = getattr(reader, "probe_uv_layout", None)
-    if probe is not None and probe(ds, config.mode, mesh) != "node":
+    if probe is not None and probe(ds, config.mode, mesh) != ("side" if on_sides else "node"):
         raise ValueError("element u, v are refused: FESIM velocities are node fields")
     clock = clock_text(config.data)
     if file_times is None:
@@ -1304,7 +1352,8 @@ def _decide(config, mesh, reader, ds, conc_var: str, floor: float, module: str, 
     u_sources = ice_sources(config, reader_name, ds)
     try:
         axis = source_axis(u_sources)
-        frame = frame_summary(config, reader_name, ds, u_sources=u_sources)
+        frame = ("none: speeds through the cell sides" if on_sides
+                 else frame_summary(config, reader_name, ds, u_sources=u_sources))
     finally:
         for _, d in u_sources:
             d.close()
@@ -1318,6 +1367,9 @@ def _decide(config, mesh, reader, ds, conc_var: str, floor: float, module: str, 
                          f"the dataset {np.asarray(file_times).size}")
     cadence_s, n_records = cadence_decision(axis, indices)
     bounds_check(axis, indices, cadence_s)
+    text = cadence_warning(cadence_s)
+    if text is not None:
+        warnings.warn(f"modules.{module}: {text}", UserWarning, stacklevel=3)
     if not temporal_interp:
         check_discrete_clock(file_times, axis.labels, start_idx=int(start_idx),
                              n_steps=int(n_steps), dt=float(dt), time_dir=direction)
@@ -1330,15 +1382,18 @@ def _decide(config, mesh, reader, ds, conc_var: str, floor: float, module: str, 
         names = list(getattr(config.mesh, "wet_mask_vars", None) or ())
         wet_mask_text = f"{', '.join(names)} at record 0 of {config.mesh.meshpath}"
     # the step-length warning on the start record, read with the concentration
-    # (and on HEALPix as the steps read it: open water allowed, no zeroing)
+    # (on HEALPix and on cell sides as the steps read it: open water allowed, no zeroing)
     n_time = int(np.asarray(file_times).size)
     k0 = max(0, min(int(start_idx), n_time - 1))
-    # the thickness or volume (conc_at) is probed in the same read: present and on the nodes
+    # the thickness or volume (conc_at) is probed in the same read: present and on the nodes,
+    # with velocities on the cell sides on the cells
     read_kw = {"sample_vars": [conc_var] + ([thick_var] if thick_var is not None else [])}
     if reader_name == "healpix":
         from kelp.readers.healpix import IceReadArgs
         read_kw["ice"] = IceReadArgs(conc_var=conc_var, floor=float(floor), scale=float(scale),
                                      thick_var=thick_var)
+    elif on_sides:
+        read_kw["keep_gaps"] = True
     try:
         rec = reader.read_velocities(ds, k0, mesh, config.mode, **read_kw)
     except ValueError as exc:
@@ -1347,18 +1402,20 @@ def _decide(config, mesh, reader, ds, conc_var: str, floor: float, module: str, 
         raise ValueError(f"the {_thick_what(thick_is_volume)} {thick_var!r}: {exc}") from exc
     if thick_var is not None:
         h = np.asarray((rec.scalars or {}).get(thick_var))
-        if h.ndim != 1 or h.size != int(mesh.n_nodes):
-            raise ValueError(f"the {_thick_what(thick_is_volume)} {thick_var!r} is not a node "
-                             f"field: shape {h.shape} at record {k0}, expected "
-                             f"({int(mesh.n_nodes)},)")
-    text = speed_warning(mesh, rec.u, rec.v, (rec.scalars or {})[conc_var], scale, floor, dt)
+        n, what = ((mesh.n_elements, "cell") if on_sides else (mesh.n_nodes, "node"))
+        if h.ndim != 1 or h.size != int(n):
+            raise ValueError(f"the {_thick_what(thick_is_volume)} {thick_var!r} is not a {what} "
+                             f"field: shape {h.shape} at record {k0}, expected ({int(n)},)")
+    text = None if on_sides else speed_warning(mesh, rec.u, rec.v, (rec.scalars or {})[conc_var],
+                                               scale, floor, dt)
     if text is not None:
         warnings.warn(text, UserWarning, stacklevel=3)
     return IceDecision(module=str(module), conc_var=str(conc_var), floor=float(floor),
                        scale=float(scale), units_text=units_text, units_warning=units_warning,
                        units_attribute=units_attribute(ds, conc_var), frame_text=frame,
                        clock_text=clock, cadence_s=float(cadence_s), n_records=int(n_records),
-                       discrete=not bool(temporal_interp), wet_mask_text=wet_mask_text)
+                       discrete=not bool(temporal_interp), wet_mask_text=wet_mask_text,
+                       on_sides=on_sides)
 
 
 def preflight_ice(config, mesh, reader, ds, resolved, *, start_idx: int,
@@ -1366,20 +1423,23 @@ def preflight_ice(config, mesh, reader, ds, resolved, *, start_idx: int,
                   time_dir: int, temporal_interp: bool, realization: int) -> IceDecision:
     """The data checks and decisions of a pure-ice run for one realization.
 
-    In order: the velocity layout (node fields only); the header pass over
+    In order: the velocity layout (node fields, or speeds on the sides of a
+    mesh with ``sides``); the header pass over
     the sources of ``mode.var_u`` (:func:`ice_sources`, :func:`source_axis`);
     the records the realization reads (:func:`records_read`, with the run
     loop's snap band); the cadence on the source stamps
     (:func:`cadence_decision`) and the bounds (:func:`bounds_check`); in
     discrete mode the cumulative clock (:func:`check_discrete_clock`) on the
     resolved axis; the units (:func:`decide_units`; its warning is emitted);
-    the vector frame (:func:`frame_summary`); the wet-mask text (HEALPix);
-    the step-length warning (:func:`speed_warning`) on the start record,
-    read with the concentration (and, on HEALPix, the pure-ice read
-    ``ice=``).  With a ``conc_at`` thickness or volume on the primary
+    the vector frame (:func:`frame_summary`; speeds through cell sides have
+    none); the wet-mask text (HEALPix);
+    the start record, read with the concentration (on HEALPix the pure-ice
+    read ``ice=``, on cell sides ``keep_gaps=True``), and on it the
+    step-length warning (:func:`speed_warning`; not on cell sides).
+    With a ``conc_at`` thickness or volume on the primary
     stream (``resolved.ice_source.thick``) the variable is probed in the
-    same read: missing from the dataset, or not a node field, it is refused
-    with its name.  Nothing is written.
+    same read: missing from the dataset, or not a field of the nodes (the
+    cells), it is refused with its name.  Nothing is written.
 
     Parameters
     ----------
@@ -1470,8 +1530,14 @@ def post_eval(state, mesh, vel, vel_next, dt_to_next, dt, time_dir, ice, run_mas
         ``ice_thick_ok``: float64 arrays of length ``P``, zeros outside
         ``run_mask`` (and where no element contains the position).  The first
         four are those of :func:`kelp.numerics.ice_drift.ice_post_eval`, bit
-        for bit.
+        for bit.  With velocities on the cell sides:
+        :func:`kelp.numerics.side_ice.side_ice_inputs` on the same fields.
     """
+    if mesh.sides is not None:
+        from kelp.numerics.side_ice import side_ice_inputs, side_step_records
+        return side_ice_inputs(
+            mesh, side_step_records(ice, vel, vel_next, dt_to_next, dt, time_dir),
+            float(time_dir) * float(dt), time_dir, state.lon, state.lat, run_mask)
     from kelp.core.mesh import build_boundary_info
     from kelp.numerics import ice_drift
     from kelp.numerics.ice_drift import _ice_fields, _thick_fields
@@ -1595,6 +1661,12 @@ def stream_ice_inputs(state, mesh, records, t_end: float, time_dir, run_mask,
         arrays of length ``P``.  ``ice_conc0*``, ``ice_outside``, ``ice_thick0*`` are
         pure-ice inputs and absent.
     """
+    if mesh.sides is not None:
+        from kelp.numerics.side_ice import side_ice_inputs
+        out = side_ice_inputs(mesh, records, t_end, time_dir, state.lon, state.lat, run_mask)
+        out["ice_all_masked"] = (np.zeros(state.n_particles) if all_masked is None
+                                 else np.asarray(all_masked, dtype=np.float64))
+        return out
     from kelp.core.mesh import build_boundary_info
     from kelp.numerics.ice_drift import ice_post_eval_stream
     build_boundary_info(mesh)
@@ -1638,6 +1710,8 @@ def stream_ice_inputs(state, mesh, records, t_end: float, time_dir, run_mask,
 #: the meaning of the ice end, per time direction (the ``ice_end_meaning`` attribute)
 END_MEANING_FORWARD = ("concentration below conc_min at the particle (melt, divergence or "
                        "drift into open water), or no ice node in the element")
+END_MEANING_SIDES = ("concentration below conc_min at the particle (melt, divergence or "
+                     "drift into open water), or no ice velocity in the cell")
 END_MEANING_BACKWARD = "concentration below conc_min going back in time: formation"
 
 #: every global attribute :func:`ice_attributes` can set (each is a core attribute name)
@@ -1716,8 +1790,10 @@ def info_block(decision: IceDecision, config, module_cfg, *,
         lines.append(f"  {label + ':':<{_LABEL_WIDTH}}{value}")
 
     floor = _num_short(decision.floor)
-    row("velocity", f"{config.mode.var_u}, {config.mode.var_v} (primary 2-D field), stencil "
-                    f"masked where {decision.conc_var} < {floor} (masked_barycentric)")
+    row("velocity", f"{config.mode.var_u}, {config.mode.var_v} (primary 2-D field), " + (
+        f"{SIDE_SPEEDS_TEXT}; none in a cell with {decision.conc_var} < {floor}"
+        if decision.on_sides else
+        f"stencil masked where {decision.conc_var} < {floor} (masked_barycentric)"))
     attr = decision.units_attribute
     if attr is None:
         note = "no units attribute"
@@ -1737,7 +1813,8 @@ def info_block(decision: IceDecision, config, module_cfg, *,
     n_free = _setting(module_cfg, "min_ice_free_steps")
     if conc_min is not None and n_free is not None:
         row("end", f"RETIRED/ICE_ABSENT after {_plural(n_free, 'step end')} with "
-                   f"A < {_num_short(conc_min)}, or at once when a stage has no ice node")
+                   f"A < {_num_short(conc_min)}, or at once when a stage has no ice "
+                   + ("velocity in its cell" if decision.on_sides else "node"))
     landfast = _setting(module_cfg, "landfast")
     if landfast is not None:
         if not landfast:
@@ -1791,10 +1868,12 @@ def ice_attributes(decision: IceDecision, config, module_cfg, time_dir) -> dict:
         ``ice_conc_var``, ``ice_conc_floor`` (float), ``ice_conc_min``
         (float; with a ``conc_min`` setting), ``ice_conc_units_decision``,
         ``ice_conc_units_attribute`` (only when the store has one),
-        ``ice_conc_interp = "masked_barycentric"``, ``ice_vector_frame``,
+        ``ice_conc_interp = "masked_barycentric"`` (with velocities on the
+        cell sides ``"cell value"``), ``ice_vector_frame``,
         ``ice_wet_mask_source`` (HEALPix), ``ice_clock``,
         ``ice_end_meaning`` (with a ``conc_min`` setting; forward: melt,
-        divergence or drift into open water, or no ice node; backward:
+        divergence or drift into open water, or no ice node, on cell sides
+        no ice velocity in the cell; backward:
         formation).  Every name is in :data:`ICE_ATTRIBUTE_NAMES`.
     """
     out = {"ice_conc_var": str(decision.conc_var)}
@@ -1805,12 +1884,12 @@ def ice_attributes(decision: IceDecision, config, module_cfg, time_dir) -> dict:
     out["ice_conc_units_decision"] = str(decision.units_text)
     if decision.units_attribute is not None:
         out["ice_conc_units_attribute"] = str(decision.units_attribute)
-    out["ice_conc_interp"] = "masked_barycentric"
+    out["ice_conc_interp"] = "cell value" if decision.on_sides else "masked_barycentric"
     out["ice_vector_frame"] = str(decision.frame_text)
     if decision.wet_mask_text is not None:
         out["ice_wet_mask_source"] = str(decision.wet_mask_text)
     out["ice_clock"] = str(decision.clock_text)
     if conc_min is not None:
-        out["ice_end_meaning"] = (END_MEANING_FORWARD if float(time_dir) >= 0
-                                  else END_MEANING_BACKWARD)
+        forward = END_MEANING_SIDES if decision.on_sides else END_MEANING_FORWARD
+        out["ice_end_meaning"] = forward if float(time_dir) >= 0 else END_MEANING_BACKWARD
     return out

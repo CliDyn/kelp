@@ -5,10 +5,304 @@ All notable changes to KELP are recorded here. The format follows
 [Semantic Versioning](https://semver.org/). Public history starts with 0.9.0;
 the tracker was developed privately from 2026-06.
 
-## [Unreleased]
+## [1.5.0] - 2026-12-24
 
 ### Added
 
+- **A NEMO mesh file from published output** (`docs/nemo/preparing_files.md`): CMIP6 publishes no
+  `mesh_mask`; the page gives a script that makes one from `thetao` and `thkcello`, a second one that takes the true
+  lengths of the sides in narrow straits from `umo` and `vmo`, and the checks of the result. Run on six models in 3-D.
+- **Oil evaporation by boiling fractions (`modules.oil.evaporation: fractions`)**
+  (`docs/oil/physics.md` §2.2, `docs/oil/records.md` §2.6, `docs/oil/setup.md` §4.1,
+  `docs/oil/output.md` §7, `docs/configuration/module_oil.md` §8.7):
+  - Partitions an oil record's distillation curve (`mass fraction` or `volume
+    fraction`, at least two cuts; `modules/oil_record.py:record_fractions`,
+    `Fractions`) into seven equal-width volatile boiling-point bins up to 650 K
+    and a non-evaporating residue `w_res` (mass-fraction cuts remain required
+    for `fingas_log`'s `%D`).
+  - Evaporates each fraction (`oil_c1` to `oil_c7`, +56 bytes per particle,
+    written when `write_fractions: true`, internal `restart=True` otherwise) at
+    its own rate by Raoult's law (Jones 1997, Lehr et al. 2002), Mackay and
+    Matsugu (1973) mass transfer (`U = max(U10, 1 m s-1)`, constant `film_m`,
+    along-wind length `slick_diam_m` default `100.0` m), Lyman et al. (1982)
+    and Thomson (1946) vapour pressures, and Riazi (2005) molar masses and
+    densities, integrated by a two-stage midpoint-exponential step with no
+    stability limit on `dt` (`oil_stage2_v3_surface`, `oil_stage2_v3_column`).
+    The dry oil density follows the remaining composition (`_fractions_density`),
+    matching the record's linear fit at release and increasing as light
+    fractions leave.
+  - Refuses `f_max`, `pct_d`, and `p0_bar` with `evaporation: fractions`, and
+    refuses `slick_diam_m` and `write_fractions` with other evaporation laws;
+    requires `record`, `film_m`, and `atmos_stream`. Writes global attributes
+    `oil_fractions_tb_k`, `oil_fractions_w`, `oil_residue`, `oil_film_m`, and
+    `oil_slick_diam_m` (omitting `oil_f_max`).
+- **Static user maps (`data.maps`) and iceberg grounding on a sea-bed map (`modules.iceberg.bed_map`)**
+  (`docs/configuration/data.md` §5.3, `docs/iceberg/bed_map.md` §15,
+  `docs/configuration/module_iceberg.md` §8.10):
+  - `data.maps.<name>` declares a static 2-D variable on a rectilinear
+    longitude-latitude grid in degrees (one NetCDF file, Zarr store, or
+    kerchunk reference; lists, globs, GRIB files, multi-record time axes,
+    curvilinear grids, and maps read by no module are refused). Grid checks
+    are shared with `cf_latlon` streams in `readers/_lonlat.py`. Only the
+    cells over the mesh's geographic bounding box plus a margin (1 degree;
+    250 km, half of the longest iceberg, for `under: footprint`) are read once per run as C-contiguous `float32` (`readers/maps.py`); sea-bed
+    maps require metres units (no unit conversion) and an explicit or file
+    `positive` (`up` or `down`) attribute.
+  - `modules.iceberg.bed_map: {map: <name>, under: footprint | centre}`
+    (`under` defaults to `footprint`; refused with `grounding: false`) supplies
+    the sea-bed depth for iceberg grounding at each step end from `data.maps`
+    via `engine/maps.py` (`BedMap`, `load_run_map`), `numerics/bilinear.py`
+    (shared with `statistics/fields.py`), and `numerics/map_sampling.py`
+    (`map_centre`, `map_least`). `footprint` takes the least finite depth among
+    the centre bilinear value and map cell centres within half the step-start
+    length (`L / 2`); `centre` uses the bilinear value at the centre. Land and
+    shallow water above 1 m count as 1 m deep (`LEAST_DEPTH = 1.0`); where the
+    map has no value, grounding falls back to the mesh bed and increments the
+    per-trajectory counter `berg_n_no_map` (+4 bytes per particle).
+  - Output files carry `iceberg_bed = "map"` and
+    `iceberg_bed_map = "<file>, <variable>, <under>"`. `kelp info` and run
+    startup print a `Maps (data.maps):` block (box, cell size, memory, depth
+    range, release points without a map value, and a warning when the map is
+    coarser than the mesh). Resume run records and statistics compatibility
+    records store canonical map settings (`run.data.maps`) and file
+    fingerprints (`data_stat["maps.<name>"]`).
+- **Edge-walk element tracking (`numerics.elem_search: walk`) in 3-D C-grid runs, with icebergs, and with pure sea ice**
+  (`docs/localization.md` section 7, `docs/configuration/numerics.md`,
+  `docs/cgrid_modules.md`). `elem_search: walk` now runs wherever `local` runs
+  except `rk45`: 2-D and 3-D C-grid (side-velocity) runs including horizontal
+  diffusion kicks and C-grid sea-ice stages, `modules.iceberg` on every
+  supported mesh (carried elements are updated when icebergs are held, slid, or
+  ended at coasts), and `modules.sea_ice` in `mode: pure` (C-grid ice steps
+  walk; node-mesh pure-ice kernels accept `walk` and search on their own).
+  Results are bit for bit those of `local`, also on edges. Measured with 1e6
+  particles on 4 threads: 3-D `rk4` on cell sides (2 layers) drops from 1940 to
+  1020 ns per particle and step (2400 to 1300 ns with a horizontal kick), 2-D
+  `rk4` on cell sides from 2580 to 1760 ns, and containment alone on triangles
+  from 324 to 102 ns.
+- **Icebergs (`modules.iceberg`) on C-grid (side-velocity) meshes**
+  (`docs/iceberg.md`, `docs/iceberg/inputs.md` §7, `docs/iceberg/physics.md`
+  §2.1 and §2.7, `docs/cgrid_modules.md`,
+  `docs/writing_a_cgrid_reader/declaration.md` §11,
+  `docs/writing_a_cgrid_reader/checks_and_tests.md` §13). `modules.iceberg` runs in 2-D
+  and 3-D z-level forward runs (diffusion off, alone) on NEMO
+  (`mesh.nemo_grid: cgrid`) and MITgcm (`mesh.type: mitgcm`; capability row `iceberg_side`, with `iceberg_side_diffusion`
+  refusing diffusion) with automatic `numerics.uv_interp: side`:
+  - Draft-mean currents (`numerics/column_mean.py`) evaluate each wet layer of
+    the containing cell with the C-grid flux scheme (Delandmeter and van
+    Sebille, 2019), including side-to-cell thickness weights `e3_side / e3_cell`,
+    zero normal flow at closed sides, and zero current below the cell floor
+    (jumping across a bottom step where the side is thinner than the deeper
+    cell, as the 3-D step itself does). Draft-mean temperature and salinity read
+    the containing cell's own column (`numerics.sample_interp` ignored).
+  - Grounding uses the floor of the containing cell (partial bottom cells
+    included) in 3-D and in 2-D whenever the mesh file carries vertical levels,
+    or the depth of the nearest node on a surface-only mesh file with a
+    bathymetry, with sea-surface elevation 0 m (`berg_water_depth` reports the
+    cell floor; a NEMO `zps` mesh file without `e3t_0`, `e3u_0`, `e3v_0` is
+    refused in 3-D and loads full reference cells in 2-D).
+  - Icebergs cannot enter dry cells, slide along closed sides
+    (`engine/coast.py:water_neighbors`, `SideGrid.closed_sides`), and leave
+    through open edges of regional grids as `OUTSIDE` (`OUT_OF_BOUNDS`).
+    Regional C-grid meshes need no `boundaries_as_coast` key, and
+    `boundaries_as_coast: true` is refused. Ice-shelf cavities are refused by
+    both readers; where ice shelves are land, their front is a closed coast.
+    `numerics.beaching` has no effect on icebergs.
+  - Sea ice is read from an auxiliary stream on the run's own C-grid
+    (`reader: nemo` or `reader: mitgcm`, normal ice speeds at U and V points;
+    cell-centre speeds and `cf_latlon` ice streams are refused), and 10-m wind
+    from `reader: cf_latlon`.
+  - `MitgcmReader.variable_files` recognises `"u"` as the run's velocity names
+    (`UVEL`, `U`, `uVeltave`) so `engine/primary_cadence.py` checks the ocean
+    velocity record interval when `mode.var_u` is unset.
+- **Oil (`modules.oil`) on C-grid (side-velocity) meshes**
+  (`docs/oil/setup.md` §6.4-§6.5, `docs/cgrid_modules.md`,
+  `docs/writing_a_cgrid_reader/checks_and_tests.md` §13). `modules.oil` runs in 2-D and 3-D
+  z-level runs on NEMO (`mesh.nemo_grid: cgrid`) and MITgcm
+  (`mesh.type: mitgcm`; capability rows `oil_side_2d` and `side_3d_oil`) with
+  automatic `numerics.uv_interp: side`:
+  - Reads temperature and salinity from the containing cell and layer (lowest
+    wet layer holding at the bed), sea-ice velocity (normal speeds at U and V
+    points) and concentration from the containing cell via an auxiliary stream
+    using the reader of the run's own mesh (`reader: nemo` or `reader: mitgcm`,
+    `docs/sea_ice/cgrid.md` §14), 10-m wind and waves at the particle position
+    from `reader: cf_latlon` streams, and droplet bed depth as the containing
+    cell's floor minus 1 mm (`BED_GAP`, `numerics/side_velocity.py:module_bed`).
+  - Steps taking a slick or droplet onto or across land strand as `BEACHED` (`NONE`) with
+    `numerics.beaching` (`criteria: [on_failure]`, `resuspension: never`) or
+    end as `OUTSIDE` (`OUT_OF_BOUNDS`) without beaching, keeping the remaining
+    `oil_mass` in that status of the weighted `budget` item.
+    `numerics.beaching.resuspension` other than `never` stays refused with
+    `oil` on every mesh.
+- **Sea ice (`modules.sea_ice`) on C-grid (side-velocity) meshes**
+  (`docs/sea_ice/cgrid.md` §14, `docs/cgrid_modules.md`,
+  `docs/aux_streams.md` §3, `docs/writing_a_cgrid_reader/declaration.md` §11). Both modes
+  of `modules.sea_ice` run on NEMO (`mesh.nemo_grid: cgrid`) and MITgcm
+  (`mesh.type: mitgcm`) with automatic
+  `numerics.uv_interp: side`:
+  - `mode: pure` runs in 2-D with the sea-ice velocities as the run's own
+    velocity (`numerics/side_ice.py:side_ice_step`). `mode: two_state` runs in
+    2-D and 3-D z-level with the sea-ice fields supplied through a
+    `data.aux_streams` stream read by the reader of the run's own mesh
+    (`reader: nemo` or `reader: mitgcm`, via `readers/_sides.py:SideStreams`;
+    plain non-ice fields on those stream readers are refused).
+  - Sea-ice speeds must be the normal speeds at the U and V points; files with
+    cell-centre speeds are refused (`readers/_sides.py:refuse_speeds_on_land`)
+    at open on the first record read and at every later record read.
+  - The containing cell decides velocity validity (`A >= conc_floor` and four
+    finite side speeds, closed sides counting as 0), concentration, and
+    thickness (`ice_conc_interp = "cell value"`, linear in time; missing
+    thickness stays unknown). A stage in a dry cell has speed 0; a step ending
+    on land ends as in water (`OUTSIDE` or `BEACHED` with beaching) and adds no
+    time to `ice_time_in`. `landfast_gate: depth` and `H_entrain` use the floor
+    of the containing cell on C-grid meshes with levels.
+- **Beaching and resuspension on C-grid (side-velocity) meshes**
+  (`docs/beaching.md` §6, `docs/cgrid_modules.md`,
+  `docs/writing_a_cgrid_reader.md`). `numerics.beaching` runs in 2-D and 3-D on
+  `mesh.nemo_grid: cgrid` and `mesh.type: mitgcm`:
+  - `SideGrid.closed_sides` (`(S,)` bool, required; replaces the `dry_sides`
+    argument of `check_side_grid`) records which cell sides are closed (land
+    behind the side, including closed walls at the border of a model raster
+    without dry cells) and distinguishes coasts from open edges of regional
+    crops (`core/side_grid.py:coast_cells`, called by `build_boundary_info`).
+  - `beaching.criteria` must include `on_failure` (alone or with
+    `coastal_element` or `stochastic`); `depth`, `use_eta`, `dry_mask_var`, and
+    `zone_depth` are refused on fixed levels (`depth_min` and
+    `rewet_hysteresis` have no effect). Every wet cell counts as under water
+    for resuspension (`never`, `auto`, `stochastic`, `auto_or_stochastic`), so
+    `auto` with `min_wet_steps: 1` turns the coast into a wall where particles
+    wait.
+  - A step ending in a dry cell, leaving the mesh over a closed raster border,
+    or crossing land strands as `BEACHED` (reason `NONE`) at the step-start
+    position and depth, with or without physics modules; seeds placed on land
+    stay `OUTSIDE` / `OUT_OF_BOUNDS`. In 3-D horizontal mixing, kicks across
+    land or over a closed raster border are rejected like kicks into dry cells
+    instead of losing particles as `OUTSIDE`.
+- **3-D windage and Stokes drift on C-grid (side-velocity) meshes**
+  (`docs/surface_drift/physics.md` §1.5, `docs/cgrid_modules.md`). `modules.windage` and `modules.stokes` (`source: waves`) run in 3-D
+  z-level runs on `mesh.nemo_grid: cgrid` and `mesh.type: mitgcm` through
+  `side_step_3d` (`rk_driver.generic_step` family `"side_3d"`, refusing
+  velocity locks):
+  - At every Runge-Kutta stage, the depth in metres below the resting sea
+    surface (`z = 0`) is measured in the cell containing the stage position
+    (including partial bottom cells; on the full reference layer under
+    `mesh.nemo_partial_cells: porous`).
+  - At the end of a step with velocity terms, every wet alive particle below
+    its cell's bed is placed on that bed (`floor - 1 mm`, before any diffusion
+    kick and before the column step), so waves and wind can lift a particle at
+    the bed over a bottom step.
+  - `modules.windage` adds a third preflight warning in 3-D runs without a
+    lifting module and without vertical diffusion when seeds lie within the
+    wind's reach (including `z = 0`), noting that downward ocean motion carries
+    passive particles out of the wind's reach and advising `modules.buoyancy`
+    with negative `w_sink` and `surface_outcome: to_surfaced`, or a 2-D run.
+- **3-D horizontal and vertical mixing on C-grid (side-velocity) meshes**
+  (`docs/nemo/vertical_and_mixing.md` §4b, `docs/mitgcm/vertical_and_sampling.md` §4, `docs/diffusion.md`
+  Sections 3, 5, 6, 7). Three-dimensional runs on `mesh.nemo_grid: cgrid` and
+  `mesh.type: mitgcm` support uniform isotropic horizontal diffusion
+  (`diffusion.scheme: uniform`, `kh_zonal == kh_meridional`, with
+  `nemo_partial_cells: shrunk`) and vertical mixing (`diffusion.az_enabled:
+  true`, with `diffusion.az_const` on every C-grid reader and `diffusion.var_az`
+  on NEMO `cgrid` W points such as `votkeavt`, `avt`, or `difvho`).
+  - Wet alive particles are projected into each cell's wet column `[z_top, bed]`
+    (`bed = floor - 1e-3 m`) before kicks act, so a particle seeded below a wet
+    cell's floor moves to the bed on its first step when a kick runs.
+  - Horizontal kicks that end in a dry cell, lead across land (including over a
+    closed raster border), or end below the end cell's bed are rejected
+    (keeping the projected end-of-flow state and column), while kicks leaving
+    the mesh over an open edge revert to step start as `OUTSIDE`
+    (`OUT_OF_BOUNDS`).
+  - On NEMO `cgrid`, `diffusion.var_az` reads W-point diffusivity from
+    `data.ncinput` or a `grid_W` file named in `data.ncinput_scalars` (without
+    reading its W velocity), sets `A_z = 0` at each cell's actual floor across
+    partial bottom cells and bottom cells thicker than their reference layer
+    (`SideGrid.az_columns`), and validates the W axis and finite wet values in
+    every starting record before any output (`kelp run`, `kelp info`, and
+    `FlowSampler`). Surfacing particles receive the horizontal kick at
+    `z = z_top` and skip the vertical kick.
+  - Refused: unequal `kh_zonal` and `kh_meridional` in 3-D, 3-D diffusion with
+    `nemo_partial_cells: porous`, `em`/`m1` diffusion, and `diffusion.var_az`
+    for `mesh.type: mitgcm` or `mesh.nemo_grid: tpoint`.
+- **Separate scalar files (`data.ncinput_scalars`) for NEMO `cgrid` and MITgcm**
+  (`docs/nemo/inputs_and_layouts.md` §3, `docs/mitgcm/inputs.md` §2). Both readers accept a
+  file, a glob, or a list of files and globs in `data.ncinput_scalars` for
+  sampled scalars, statistics variables, module primary scalars, and (on NEMO
+  `cgrid`) `diffusion.var_az` from `grid_W` files. Variables present in
+  `data.ncinput` take precedence, remaining variables are grouped per variable
+  with their own file epochs and checked for cell-centre horizontal size and
+  exact timestamp match against U, unrelated files are ignored, `kelp info`
+  lists the selected files under `Separate files:`, and `statistics.groups`
+  keeps `data.ncinput_scalars` in `trajectory_key` whenever `var_az` runs. For
+  NEMO, glob patterns inside a list also expand in place for `ncinput`,
+  `ncinput_u`, and `ncinput_v`.
+- **Icebergs (`modules.iceberg`).** The particles of a run can be icebergs of
+  any size, from small bergs to giant ones. The module runs forward in time on
+  FESOM2, HEALPix (`dual`), and C-grid (NEMO `cgrid`, MITgcm) output, in 3-D
+  or with surface fields only (`docs/iceberg.md`, `examples/config_iceberg.yaml`).
+  - An iceberg drifts with the current averaged over its draft and with the wind
+    (Wagner et al., 2017a). In dense, strong sea ice it moves with the ice (Lichey
+    and Hellmer, 2001; Rackow et al., 2017). `lock_max_length_m` sets a length above
+    which the ice does not carry an iceberg (`docs/iceberg.md` §3.1).
+  - It melts at its base and at its sides, and waves erode it. The formulas are
+    those of Weeks and Campbell (1973), Neshyba and Josberger (1980; averaged over the
+    draft as Merino et al., 2016) and Martin and Adcroft (2010), as in most iceberg
+    models; the values of the keys carry these names. Forms of Rackow et al. (2017) and England et al. (2020) can be
+    chosen instead.
+  - It capsizes when it is too narrow for its thickness (Wagner et al., 2017b). It
+    rests while its keel is on the bed, and floats again when it has become thin
+    enough. The output has the depth of the water that this test uses
+    (`berg_water_depth`).
+  - A coast or the front of an ice shelf stops only the motion against it: the
+    iceberg slides along the edge of the mesh. Where nothing is left of the motion,
+    it stays until wind and current carry it away. The output counts both kinds of
+    steps, and those in the grip of the sea ice.
+  - The melt at the base takes the speed of the water that passes the keel
+    (`slip_ref: keel`); `slip_ref: current` takes the current that moves the iceberg.
+    It follows the law of Weeks and Campbell (1973) or, with `basal_law: three_equation`,
+    the balances of heat and salt at the base (Jenkins et al., 2010).
+    `slip_background` adds the speed of tides and eddies that the ocean output lacks.
+  - The strength of the melt is set in the configuration too: a factor for the base,
+    the sides and the waves, and the transfer of heat and salt and the temperature of
+    the ice in the three equations (`docs/iceberg.md` §3.1).
+  - The sizes can be one number for all icebergs or stand in the seed file, from
+    column 7 on. The output has the size, the mass and the mass lost by each
+    process. Released mass, present mass, melted mass, and calved mass always add
+    up exactly.
+  - Breakup (`breakup: england2020 | huth2022`, default `none`) removes fragments
+    in whole quanta into `berg_calved` (`england2020`: Poisson draw after England
+    et al., 2020, with `seed` in `modules_seeds`; `huth2022`: deterministic
+    underwater foot area after Huth et al., 2022, requiring `decay: true`; 144,
+    152, or 176 bytes per particle; `version = "1"`).
+  - `utils/iceberg_seeds.py` (`fragments`, `meltwater`) turns iceberg trajectory
+    stores into exact-mass seed files for follow-up fragment runs and passive 3-D
+    meltwater runs (`examples/config_iceberg_meltwater.yaml`, `docs/iceberg/meltwater.md`
+    §11).
+  - The in-run statistics can sum the remaining ice by status, or make a map of the
+    meltwater.
+- **Maximum age and statistics of icebergs.** `time.max_age_days` also ends an
+  iceberg that is aground (`settled` with the reason `grounded`); other settled
+  particles are not affected. In a run with icebergs the `failures` item also counts
+  the changes from `settled` to `surfaced`, `retired` and `expired`.
+- **For authors of modules:**
+  - `FieldRequirement` can ask for the run's own output over a depth. `column_mean`
+    is the mean from the surface down to a depth, `column_anomaly` the mean of the
+    current minus its top layer, `column_at` the current of the layer that holds the
+    depth, and `column_top` the current of the top layer.
+    `depth_from` names the property that holds the depth, `offset_const` a constant
+    to subtract first, and `cadence_key` the setting that the message on a too long
+    record interval names.
+  - `PropertySpec(reset=True)` sets a property back at the start of every step, for
+    an amount that belongs to one step. A weighted statistics item with
+    `every_steps` above 1 is refused for such a weight.
+  - New inputs of `post_step` kernels: `u_start`, `v_start`, `eta_nn`, `held`,
+    `slid`. New inputs of `velocity_lock` kernels of kind `field`: `lock_thick`, `lock_thick_ok`.
+  - `PreflightContext` tells more about the run: `mesh_cut`, `mesh_share()`,
+    `bed_stepped`, `z_levels_full`, `beaching_enabled`.
+  - The observer of a job (`leg_monitor`) now runs after the `post_step` kernels, so
+    it sees the properties that the step has written.
+  - New reason code `ICEBERG` (12). A particle with it slides along coasts and
+    ice shelves or is held there (`kelp.engine.coast`), and never beaches.
+  - The refusal of a variable that the run's output does not have names the key of
+    the module's section and lists the variables that are there.
 - **MITgcm reader (`mesh.type: mitgcm`)** (`docs/mitgcm.md`,
   `examples/config_mitgcm.yaml`). Reads single-face longitude-latitude or
   curvilinear MITgcm output on its Arakawa C-grid (`numerics.uv_interp: side`
@@ -19,11 +313,11 @@ the tracker was developed privately from 2026-06.
   periodic grids recognised automatically from the grid file, rotated-frame
   tracking for polar grids (`mesh.rotation`), cell-centre scalar sampling,
   in-run statistics, and the physics modules supported on C-grid meshes
-  (`docs/nemo.md` §5b). Refuses multi-face/tile grids (cubed sphere, llc),
+  (`docs/cgrid_modules.md`). Refuses multi-face/tile grids (cubed sphere, llc),
   Cartesian grids, pressure coordinates, ice shelves, `UVELMASS`/`VVELMASS`,
   `data.ncinput_w`, and `mesh.crop_bbox`.
-- **Physics modules on C-grid (side-velocity) meshes** (`docs/nemo.md` §5b,
-  `docs/writing_a_cgrid_reader.md` §13). On meshes with normal velocities on
+- **Physics modules on C-grid (side-velocity) meshes** (`docs/cgrid_modules.md`,
+  `docs/writing_a_cgrid_reader/checks_and_tests.md` §13). On meshes with normal velocities on
   cell sides (such as NEMO with `mesh.nemo_grid: cgrid`), 3-D runs support
   `buoyancy` (prescribed speeds and settling laws), `dvm`, `biofouling`,
   `regulated_sinking`, and `bgc_traits` (capability rows `side_3d_*`), and 2-D
@@ -33,16 +327,15 @@ the tracker was developed privately from 2026-06.
   lowest wet layer holding at the bed and dry cells returning no valid value),
   and use each cell's floor minus a 1 mm clearance (`BED_GAP`), its own
   partial-cell layer thickness, and `dz_min` across all wet cells. In runs with physics
-  modules, a particle starting or ending a step (including
-  any horizontal diffusion kick) in a dry cell ends `OUTSIDE` (`OUT_OF_BOUNDS`)
-  at its step-start position, one released there before the modules act on it, and
-  the run log prints how many were pushed onto land and how many started in a land
+  modules, a particle starting in a dry cell, or whose step (including
+  any horizontal diffusion kick) ends in a dry cell or crosses land, ends
+  `OUTSIDE` (`OUT_OF_BOUNDS`) at its step-start position, one released there
+  before the modules act on it, and the run log prints how many left the water
+  at the coast (pushed onto or across land) and how many started in a land
   cell. A particle held at the bed stops in front of the next higher step of the
   floor (the log says so).
-  `windage` and `stokes` in 3-D, `oil`,
-  `sea_ice`, beaching, 3-D diffusion and vertical mixing `A_z`, `rk45`,
-  `pchip`, and auxiliary streams on a C-grid mesh itself stay refused. Runs
-  possible before are bit for bit unchanged.
+  `rk45` and `pchip` stay refused; the entries above describe `windage` and
+  `stokes` in 3-D, `oil`, `iceberg`, `sea_ice`, beaching and mixing.
 - **Guide for writing an Arakawa C-grid reader**
   (`docs/writing_a_cgrid_reader.md`). Structured C-grid models now map onto
   unstructured quadrilateral meshes carrying normal velocities on cell sides
@@ -54,6 +347,97 @@ the tracker was developed privately from 2026-06.
 
 ### Changed
 
+- **Records far apart give a warning, no longer a refusal**
+  (`docs/surface_drift/setup.md` §3.3, `docs/sea_ice/pure.md` §3, `docs/biofouling.md` §5.3).
+  Runs over decades on 5-day or monthly output are now possible with `sea_ice` (both
+  modes), `oil`, `windage`, `stokes`, `biofouling`, `regulated_sinking` and the new
+  `iceberg`: the run and `kelp info` warn and interpolate linearly in time.
+  - `max_forcing_interval_h`, `ice_max_interval_d` and `max_bgc_interval_s` keep their
+    names and defaults. They now say from which interval on the run warns; a higher value
+    silences the warning. `sea_ice` has no key and warns above one day.
+  - `sea_ice` with `mode: pure` takes records one calendar month or one calendar year apart
+    as evenly spaced. A missing record is still refused.
+  - A stream with one record is no longer refused for its missing interval, except as the light
+    of `dvm`; it must still cover the run.
+  - The pages say what longer means lose: monthly mean ice drifts at about half the speed
+    of daily ice, and a monthly mean wind is much weaker than the wind.
+  - Unchanged: `dvm` refuses light records more than 3 h apart.
+- **Coast along the whole step (`src/kelp/engine/coast.py`, `docs/beaching.md`
+  section 7).** Previously only the end point of a step was tested for land, so
+  a step pushed by wind, waves, sea ice, icebergs, or a horizontal diffusion
+  kick could jump across a strip of land into water behind it. KELP now follows
+  the straight line from the start to the end of each step from element to
+  element on every mesh (FESOM2, HEALPix, C-grid, and others) and stops the
+  step when it meets a coast (or an ice shelf for icebergs) and the water
+  does not lead to the end close by, over edges inside an ellipse 1.5 times as
+  long as the step (`WAY_ROUND = 1.5`; a step through the middle of a square
+  island passes when the island is narrower than 0.90 of the step).
+  A line that meets an open edge of a regional C-grid mesh first leaves as
+  `OUTSIDE` (`OUT_OF_BOUNDS`), never `BEACHED`, also from a cell beside a coast; a
+  diffusion kick that leaves over an open edge after the flow has passed an island ends
+  `OUTSIDE` too. Stopped icebergs slide along
+  the coast or are held; 3-D horizontal diffusion kicks on C-grid meshes over
+  land are rejected (keeping the end of the flow); every other stopped particle
+  reverts to the step start and ends as `BEACHED` with beaching enabled or
+  `OUTSIDE` (`OUT_OF_BOUNDS`) otherwise. **Results change** in runs with wind,
+  waves, sea ice, icebergs, or horizontal diffusion where a step crossed land,
+  on every mesh (except 2-D C-grid runs with diffusion alone, without physics
+  modules and without beaching, which stay as before). Runs with ocean currents
+  only are byte-for-byte unchanged.
+- **Default of `numerics.elem_search` (`null` / auto)** (`docs/localization.md`
+  section 7, `docs/configuration/numerics.md`). When `numerics.elem_search` is
+  unset or `null`, KELP now sets `walk` on C-grid side-velocity meshes (NEMO
+  `nemo_grid: cgrid`, `mesh.type: mitgcm`, or any reader with
+  `velocity_layout == "side"`) and `local` on every other mesh; a value named
+  explicitly in the YAML stays, and `track_particles(..., elem_search=None)`
+  applies the same rule. C-grid runs give bit-for-bit the same results and now
+  write the output attribute `elem_search = "walk"` and the restart variable
+  `restart_elem` by default.
+- **Edge-walk element tracking (`numerics.elem_search: walk`) on element edges**
+  (`docs/localization.md` section 7). Whenever a query lies within a narrow band
+  at an edge (1e-5 of the element's size, wider in an element beside much larger
+  ones), the walk no longer decides and delegates to
+  the same search functions as `local` (`find_nearest_nodes` and
+  `find_containing_elements`, with no separate in-loop grid-hash fallback).
+  Both elements and verdicts now match `local` everywhere, including on edges.
+  In an existing `walk` run with particles landing exactly on an edge, the last
+  digits of trajectories can change to match `local`.
+- **The element after a horizontal kick:** with `uniform` diffusion or
+  `split_rk`, a run with element tracking kept the element from before the kick
+  in the state and wrote it to `restart_elem`; it is now the element of the
+  position. Trajectories do not change.
+- **Sampled scalars on C-grid meshes:** a wet cell without a number in the file
+  is sampled as missing (`NaN`), no longer as `0.0` (for example an ice
+  thickness that is not written where there is no ice).
+- **`mode.max_levels` with `diffusion.var_az`:** a cut above the sea floor makes
+  the last kept interface the bottom of the vertical kick, as before; the run
+  and `kelp info` now warn about it.
+- **Vertical random kick with a field `A_z` (`numerics.diffusion.var_az`)**
+  (`docs/diffusion.md` §7, `docs/configuration/diffusion_and_beaching.md` §3.1):
+  - Replaced the explicit drift-correction kick for `var_az` with a
+    Metropolis-adjusted Langevin step (`numerics/diffusion.py:az_field_kick`,
+    Roberts and Tweedie 1996, Hastings 1970, Bou-Rabee, Donev and
+    Vanden-Eijnden 2014) in the transformed coordinate `s = integral dz / sqrt(2 A_z)`.
+    A uniform column stays uniform at any sub-step and nothing crosses an
+    interface where `A_z = 0`; constant `az_const` and sigma meshes are
+    unchanged.
+  - `numerics.diffusion.az_dt_sub_max` defaults to `300.0` s with `var_az`
+    and to `null` (one kick per step) with `az_const`.
+  - Removed the option `numerics.diffusion.az_guard_f` and the `A_z`
+    curvature bound and record monitor.
+  - **Impact on results and restarts:** results change for runs with
+    `numerics.diffusion.var_az`, and a checkpoint written by an earlier run
+    with `var_az` cannot be continued.
+- **The documentation is cut into pages.** The configuration reference, the guides of the
+  statistics, of input, output and time, of sea ice, icebergs, oil and surface drift, the
+  developer notes and the skills for setting up runs, reading results and drawing figures are
+  now a short index and one page per question. The section numbers have not changed.
+  `CLAUDE.md` is an index of 9 KB instead of a text of 85 KB; `examples/README.md` lists the
+  examples. `docs/check_doc_sync.py` also checks the links, the numbers of the sections that a
+  text points to, the indexes and the length of every page.
+- **New skill `kelp-modules`**: which physics module fits which particles, on which meshes and
+  in which direction it runs, which modules run together, and one page of keys, template and
+  refusals for each.
 - **A run says when it starts, how far its records reach and why it ended**
   (`docs/running.md`), for every reader. New `Run:` line in the run log and in
   `kelp info`; `Ended early:` when the records are used up, with a warning when
@@ -90,8 +474,7 @@ the tracker was developed privately from 2026-06.
 - **`kelp info` refuses what a C-grid or NEMO run refuses.** `kelp info` now
   runs the same option allow-list, layout consistency check, and reader
   `check_run` hook as `kelp run` and `FlowSampler`, refusing unsupported
-  combinations (`rk45`, `pchip`, `em`/`m1` diffusion, 3-D diffusion, beaching,
-  3-D `elem_search: walk`, `mode.uv_vertical: linear`, 3-D on the NEMO T-point
+  combinations (`rk45`, `pchip`, `em`/`m1` diffusion, `mode.uv_vertical: linear`, 3-D on the NEMO T-point
   grid, and a 3-D C-grid run on a 2-D mesh file or a partial-step mesh lacking
   `e3t_0`/`e3u_0`/`e3v_0`) before any output exists.
 - **`mode.max_levels` cutting a 3-D C-grid mesh is refused.** Setting
@@ -103,12 +486,47 @@ the tracker was developed privately from 2026-06.
   records now store only the active cell sides rather than full model rasters,
   reducing memory use per record and speeding up 3-D C-grid reads with
   bit-identical results.
+- **Warnings and messages of `kelp run` and `kelp info`** (`docs/running.md`):
+  - `data.time_averaging: mean` on means stamped at the centre of their window gives a
+    warning, for the run and for auxiliary streams: where the time bounds of the files show
+    it or, without bounds, for NEMO. The records are then placed half a window early.
+  - `mean` also gives a warning when a record is missing: the one after the gap is placed too
+    early, because its window is taken from the record before.
+  - An existing trajectory file or statistics store that the run replaces is named.
+  - The layer-crossing warning of `buoyancy`, `dvm`, `biofouling` and `regulated_sinking`
+    says what a longer step does to the result and names a `dt` that lands on the records.
+  - A list of NEMO files with different variables, and a list in `mesh.meshpath`, are refused
+    with the keys that take the files.
 - **Names seen by physics modules.** `RunFacts.mesh` and the 3-D capability row
   are now `side` and `side_3d` (previously `nemo_cgrid` and `nemo_cgrid_3d`),
   and `PreflightContext.mesh_type` is always `mesh.type`.
 
 ### Fixed
 
+- A configuration with `numerics.diffusion.az_const` above 0 and `az_enabled: false` gives a
+  warning: the value was ignored without a word.
+
+- **Global NEMO files that write every point once are read.** Several published global
+  CMIP6 files leave the repeated halo columns, the halo row and the mirrored half of the
+  fold row empty; with `mesh.nemo_grid: cgrid` such a run stopped with "halo / fold copies
+  differ". They are now filled from the cells they repeat. A copy with a different value is
+  still refused.
+- **NEMO grids with a few stray halo copies are read.** Some published ORCA1 grids hold
+  one or two repeated T points in the wrong place. With `mesh.nemo_grid: cgrid`, up to one
+  copy in 200 may now differ; it takes the position of the cell it repeats, and KELP says
+  so. The corner points must still agree exactly.
+- **`modules.oil`: a wind too weak for waves is a calm sea.** With
+  `sea_state: jonswap_from_wind`, steps with a wind below about 0.12 m/s were counted in
+  `oil_n_sea_state_invalid`. They no longer are; the entrainment is zero there as before.
+- **Written longitudes stay in -180 .. 180.** A particle seeded in 0 .. 360 that ended in
+  its first step was written with the longitude of the seed file. `release_lon` still holds
+  the number of the seed file.
+- **3-D NEMO C-grid: particles move again in the deepest part of very deep columns.**
+  NEMO's deepest wet level may be thicker than its reference layer. Below the depth of the
+  reference layer particles stood still there and sampled fields were missing. **Whose
+  results change:** 3-D runs with `mesh.nemo_grid: cgrid` with particles in such water
+  (ORCA05: deeper than 5750 m, eORCA025: deeper than 5800 m, in the columns whose
+  floor lies below that). All other runs give the same numbers.
 - **Seeds made with KELP's Python functions stay in the water on a C-grid.**
   `ParticleState.from_grid` and `ParticleState.from_around_point`
   (`generate_grid`, `generate_around_point`) also placed seeds on the ring of dry
@@ -123,6 +541,17 @@ the tracker was developed privately from 2026-06.
 - **Auxiliary streams over many files.** A record of a latitude-longitude stream is read
   directly from the file that holds it. With ten years of hourly wind each record took
   about two seconds before, now milliseconds. The values are the same.
+- **`modules.biofouling`: a sphere that lies on the bed no longer collects algae.**
+  With `bed_outcome: clamp_alive` a sphere resting on the bed went on collecting algae
+  as if it were still sinking. On a shallow bed with light and algae it grew heavier and
+  larger in every step, without limit. Now a sphere that starts a step on the bed
+  collects nothing and grows nothing in that step; it loses biofilm by grazing and
+  respiration, and it rises when it has become lighter than the water
+  (`docs/biofouling.md` §3). **Whose results change:** runs with `bed_outcome: clamp_alive`
+  in which spheres reach the bed, most of all where the bed is lit; runs with `to_settled`
+  or `to_retired` keep their results. A biofouling run begun with 1.4.0 cannot be continued
+  with `--resume`. Module authors: the `update_state` hook has the new input `on_bed`
+  (`docs/aux_streams.md` §10).
 
 ## [1.4.0] - 2026-12-22
 

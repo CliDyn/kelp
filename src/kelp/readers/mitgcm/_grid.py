@@ -6,7 +6,9 @@ west and V ``(j, i)`` on its south side.  What lies east of the last column and
 north of the last row is in no array the reader can trust (a joined mnc file
 holds there the value from the other side of the domain), so every array is cut
 to the size of ``hFacC``: the columns are periodic or the last one is left out,
-the last row always is.
+the last row always is.  The first row and, where the columns are not periodic,
+the first column may be an open boundary of the model, where continuity gives
+no vertical velocity: they are left out too, unless the file has ``maskInC``.
 """
 from __future__ import annotations
 
@@ -39,7 +41,7 @@ class Grid:
     hc: np.ndarray              #: (K, ny, nx) open part of cells, west and south sides
     hw: np.ndarray
     hs: np.ndarray
-    inside: np.ndarray          #: False beyond an open boundary (``maskInC``)
+    inside: np.ndarray          #: False on and beyond an open boundary (``maskInC``)
     dxg: np.ndarray             #: lengths (m) of the south and west sides
     dyg: np.ndarray
     area: np.ndarray
@@ -48,6 +50,7 @@ class Grid:
     x1d: Optional[np.ndarray]   #: 1-D corner coordinates, where the file has them
     y1d: Optional[np.ndarray]
     has_levels: bool
+    has_mask: bool              #: the file has ``maskInC``
 
 
 @dataclass(frozen=True)
@@ -117,6 +120,10 @@ def _layers(ds, drf: np.ndarray) -> None:
                          "coordinates and a cut of the levels are not supported")
 
 
+#: the variables of the grid file
+GRID_NAMES = ("XG", "YG", "hFacC", "hFacW", "hFacS", "dxG", "dyG", "drF", "rA")
+
+
 def load_grid(path) -> Grid:
     """Read the grid of one run (NetCDF or Zarr; names of mnc and of xmitgcm).
 
@@ -139,8 +146,7 @@ def load_grid(path) -> Grid:
             if str(d).lower() in ("face", "tile"):
                 raise ValueError(f"MITgcm grid: the dimension {d!r}: grids of several faces or tiles "
                                  "(cubed sphere, llc) are not supported")
-        name = {n: find(ds, n) for n in ("XG", "YG", "hFacC", "hFacW", "hFacS", "dxG", "dyG", "drF")}
-        name["rA"] = find(ds, "rA", "rAc")
+        name = {n: find(ds, n, *(("rAc",) if n == "rA" else ())) for n in GRID_NAMES}
         missing = [n for n, v in name.items() if v is None]
         if missing:
             raise ValueError(f"MITgcm grid: {path} has no {', '.join(missing)}; it holds "
@@ -178,10 +184,16 @@ def load_grid(path) -> Grid:
         wrap = (bool(there.any()) and _error(dxg[there, -1], last) < SAME_LENGTH
                 and bool(np.median(before - last) > 0))
         mask = find(ds, "maskInC")
+        if mask is None:
+            inside = np.ones((ny, nx), bool)
+            inside[0] = False
+            inside[:, 0] = wrap and inside[:, 0]
+        else:
+            inside = _array(ds, mask)[:ny, :nx] > 0
         return Grid(
             lon=lon, lat=lat, **{f"h{n[-1].lower()}": a.reshape((-1,) + a.shape[-2:])[:, :ny, :nx]
                                  for n, a in hfac.items()},
-            inside=np.ones((ny, nx), bool) if mask is None else _array(ds, mask)[:ny, :nx] > 0,
+            inside=inside, has_mask=mask is not None,
             dxg=dxg, dyg=flat("dyG"), area=flat("rA"), drf=drf, wrap=wrap,
             x1d=axis_values(ds[name["hFacW"]].dims[-1], nx),
             y1d=axis_values(ds[name["hFacS"]].dims[-2], ny), has_levels=has_levels)
@@ -295,12 +307,15 @@ def build_mesh(grid: Grid, name: str, r_earth: Optional[float] = None) -> Mesh:
                 vertical_coord="zlevel", **({} if r_earth is None else {"r_earth": r_earth}))
     mesh.sides = SideGrid(
         cell_sides, sign, np.concatenate([grid.dyg.reshape(-1)[pu], grid.dxg.reshape(-1)[pv]]),
-        grid.area.reshape(-1)[cells], levels, n_wet, vertical)
-    check_side_grid(mesh.sides, elem, side_levels == 0)
+        grid.area.reshape(-1)[cells], levels, n_wet, side_levels == 0, vertical)
+    check_side_grid(mesh.sides, elem)
     layout = (f"{ny} x {nx} cells (rows x columns), {len(grid.hc)} levels, "
               f"{'periodic' if grid.wrap else 'open'} in x, layer thicknesses at rest; "
               f"{int((water & ~beyond & ~has_sides).sum())} wet cells left out, whose east or north "
               "side is not in the file")
+    if not grid.has_mask and beyond.any():
+        layout += (f"; no maskInC: {int(beyond.sum())} wet cells of the first row or column left out, "
+                   "which may be an open boundary of the model")
     mesh.reader_data = ReaderData(cells, used, side_levels, (ny, nx), layout, grid.x1d, grid.y1d,
                                   grid.has_levels)
     build_search(mesh)

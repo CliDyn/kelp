@@ -25,7 +25,7 @@ import yaml
 
 from tests import _column_runs as cr
 from tests import _resume_helpers as rh
-from tests._stage2_modules import FieldReader, PhaseModule
+from tests._stage2_modules import BedProbe, FieldReader, PhaseModule
 from tests._update_probe import UpdateProbe, UpdateProbeFrozen
 
 #: the epoch and calendar of the z-level case (tests/_gen_golden_stores._cf_time)
@@ -46,7 +46,7 @@ def modules(monkeypatch):
     """The test modules registered for the duration of a test."""
     from kelp.engine import registry
     monkeypatch.setattr(registry, "_RUNTIME_MODULES", {})
-    for cls in (UpdateProbe, UpdateProbeFrozen, PhaseModule, FieldReader):
+    for cls in (UpdateProbe, UpdateProbeFrozen, PhaseModule, FieldReader, BedProbe):
         registry.register_module(cls)
 
 
@@ -250,6 +250,75 @@ def test_layer_and_layer_dz_delayed_release(tmp_path, modules):
     np.testing.assert_array_equal([layer[0, 0], layer[1, 1]], [2.0, 2.0])
     np.testing.assert_array_equal([dz[0, 0], dz[1, 1]], [25.0, 25.0])
     assert _reference_layer(45.0, 80.0) == 2
+
+
+def test_on_bed(tmp_path, modules):
+    """``on_bed`` of the first step: 1 at the bed (80 m) and below it, 0 a metre above; the same
+    for particles released a step later, which carry no nearest node yet, and at the 20 m bed of
+    the north-east corner.  Mutants: the carried node of a particle not yet moved (-1: the last
+    node, bed 20 m) -> 1 at 79 m; ``z > bed`` -> 0 at the bed; the deepest level (100 m) for the
+    bed -> 0."""
+    here = [(4.6, 4.8, z, t) for t in (0.0, 1800.0) for z in (80.0, 79.0, 85.0)]
+    seeds = here + [(5.9, 5.9, 20.0, 0.0), (5.9, 5.9, 19.0, 1800.0)]
+    cfg = _case(tmp_path, modules_cfg={"bed_probe": {}}, seeds=seeds, n_steps=2,
+                stream=(None, None),
+                depth=lambda lon, lat: np.where(np.asarray(lon) + np.asarray(lat) > 11.2,
+                                                20.0, 80.0))
+    traj, _ = _run(cfg)
+    first = np.array([int(row[3] / 1800.0) for row in seeds])
+    got = np.asarray(traj["bp_on_bed"])[np.arange(len(seeds)), first]
+    np.testing.assert_array_equal(got, [1.0, 0.0, 1.0, 1.0, 0.0, 1.0, 1.0, 0.0])
+
+
+def test_on_bed_of_a_held_particle(tmp_path, modules):
+    """Grains that sink onto an uneven bed (another depth at every node) and are carried along it:
+    a grain the column step holds on the bed at the end of a step is on it at the start of the
+    next one, whichever column it has moved into; one that came over a deeper column and has not
+    reached its bed yet is not.  The bed is that of the node nearest in a brute-force search.
+
+    Mutant: the bed of the node the grain had one step earlier -> red."""
+    from tests._gen_golden_3d import _run_mesh
+
+    def depth(lon, lat):
+        return 45.0 + 22.0 * np.sin(5.0 * np.asarray(lon)) * np.cos(7.0 * np.asarray(lat))
+    seeds = [(x, y, 20.0) for x in np.linspace(4.4, 5.6, 7) for y in np.linspace(4.4, 5.6, 7)]
+    sink = {"w_sink": {"source": "constant", "value": 0.0012}, "surface_outcome": "clamp_alive",
+            "bed_outcome": "clamp_alive"}
+    cfg = _case(tmp_path, modules_cfg={"bed_probe": {}, "buoyancy": sink}, seeds=seeds,
+                n_steps=40, n_time=24, stream=(None, None), depth=depth)
+    traj, _ = _run(cfg)
+    mesh = _run_mesh(depth)
+    lon, lat, z = (np.asarray(traj[k]) for k in ("lon", "lat", "z"))
+    x, y, d = np.deg2rad(mesh.nodes_lon), np.deg2rad(mesh.nodes_lat), np.asarray(mesh.depth)
+    a, b = np.deg2rad(lon)[..., None], np.deg2rad(lat)[..., None]
+    node = np.argmax(np.sin(b) * np.sin(y) + np.cos(b) * np.cos(y) * np.cos(a - x), axis=-1)
+    alive = np.asarray(traj["status"])[:, 1:] == 1
+    on = np.asarray(traj["bp_on_bed"])[:, 1:]
+    held = z == d[node]
+    np.testing.assert_array_equal(on[alive], held[:, :-1][alive])
+    change = (node[:, 1:-1] != node[:, :-2]) & alive[:, 1:]
+    assert (change & held[:, 1:-1]).sum() > 5 and (change & held[:, :-2] & ~held[:, 1:-1]).sum() > 5
+
+
+def test_on_bed_is_formed_only_when_read(tmp_path, modules, monkeypatch):
+    """A kernel that reads the layer but not ``on_bed`` has no such argument in its driver, and
+    the bed is not looked up.  Mutant: ``on_bed`` formed in every run -> red."""
+    from kelp.engine.column import UpdateStep
+
+    def never(*args):
+        raise AssertionError("on_bed formed for a kernel that does not read it")
+    monkeypatch.setattr(UpdateStep, "_bed_array", never)
+    drivers = {}
+    none = (None, None)
+    for name, section, stream in (
+            ("update_probe", {"var": "swr", "layers": True, "post": False}, ("ocean", "swr")),
+            ("phase_mod", {}, none)):
+        cfg = _case(tmp_path / name, modules_cfg={name: section}, n_steps=1, stream=stream)
+        _run(cfg)
+        drivers[name] = "".join(p.read_text() for p in cfg.parent.rglob("*.py"))
+        assert "def drive(" in drivers[name] and "on_bed" not in drivers[name]
+    with pytest.raises(AssertionError, match="on_bed formed"):
+        _run(_case(tmp_path / "bed", modules_cfg={"bed_probe": {}}, n_steps=1, stream=none))
 
 
 # ---------------------------------------------------------------------------

@@ -149,7 +149,7 @@ def test_hook_vocabulary_and_kernel_flag():
     assert {"lon_geo", "lat_geo"} <= set(api.HOOK_INPUTS["post_step"])
     assert "n_j2000" not in api.HOOK_INPUTS["post_step"]
     assert len(api.HOOK_INPUTS["init_particles"]) == 13
-    assert len(api.HOOK_INPUTS["post_step"]) == 38
+    assert len(api.HOOK_INPUTS["post_step"]) == 44
     assert KernelSpec("vertical_velocity", kern).needs_geo_pos is False
     assert [f.name for f in dataclasses.fields(KernelSpec)][4] == "needs_geo_pos"
     # positional construction of the four older fields is unchanged
@@ -242,11 +242,12 @@ def test_reserved_property_names(sandbox, tmp_path, prop):
 # ---------------------------------------------------------------------------
 
 #: sha256 of the driver texts rendered before the three inputs existed, by the
-#: preflight's own rendering (``engine.preflight._render``)
+#: preflight's own rendering (``engine.preflight._render``); the column drivers with the
+#: present kick in an ``A_z`` field
 TEXT_SHA256 = {
-    "buoyancy column": "7d7253b2d84b845132c88dc00baa70db370149e008d49f20e6f29274bfbbbc2c",
-    "echo and sinker column": "1db60a814861b6d983ffec25b5b76ba08840289cfde4d98f232a76510faa8b6e",
-    "kick column": "ecbb5d2cd1a20e431362cb4460f1bb8312bb3e0f7d86cb74309c2ca90b8a278c",
+    "buoyancy column": "70114f8bc08370b4cd0ee327f7d228106a12589255cf09948d81b5bddc1bfd30",
+    "echo and sinker column": "cddc521f5959f9360adb8c6344c55e3264093686ca5b40782104135ec9ad38ea",
+    "kick column": "752e2c9bf43f580160bd3380fa9ad84800c97ad8aa7c2e5d192931d822728649",
     "buoyancy reentrain init": "d69bfdd7c1decc35a5b9b07ee1559edd2f7b04b4cc4f9a771559c61b7ff75f81",
     "buoyancy reentrain post": "9eede48e6206a8434d43e2e8648fa4eed8e246e6af36b2b26ed72902b6716e71",
 }
@@ -296,7 +297,7 @@ def test_existing_drivers_unchanged():
         assert fp == fingerprint(source, [k.spec.function for k in kernels],
                                  hd.TEMPLATE_ROOTS[kind]), name
     assert [getattr(f, "__name__", f) for f in hd.TEMPLATE_ROOTS["column"]] == [
-        "_standard_normal", "reflect_depth", "az_column_value_gradient"]
+        "_standard_normal", "reflect_depth", "az_field_kick"]
     assert hd.TEMPLATE_ROOTS["init"] == () and hd.TEMPLATE_ROOTS["post"] == ()
 
 
@@ -339,7 +340,7 @@ def _drive(driver, z, *, n_sub, n_j2000, dt=None):
                   np.zeros(n, np.uint64), pid_offset=0, seed=1, real_id=0, g=3, t_n=0.0,
                   time_dir=1.0, dt=dt, dt_sub=dt / n_sub, n_sub=n_sub, kick=False,
                   zlevel=True, has_field=False, az_field=None, az_const=0.0, z_levels=None,
-                  node_depth=None, z_top=0.0, top=(1, 0, False), bottom=(1, 0, False),
+                  z_top=0.0, top=(1, 0, False), bottom=(1, 0, False),
                   consts=None, particle={}, n_j2000=n_j2000)
 
 

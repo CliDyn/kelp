@@ -1,20 +1,20 @@
 \chapter{Introduction}\label{ch:intro}
 
-\textsf{KELP} is a Lagrangian particle-tracking engine for the velocity
-fields produced by unstructured-mesh ocean circulation models, with first-class
-support for the FESOM family: the Finite-volumE Sea ice--Ocean Model in its second
-version \citep[FESOM2;][]{danilov2017fesom2}, on purely triangular meshes, its finite-element
-predecessor FESOM~1.4 \citep{wang2014fesom14}, and its coastal relative FESOM-C, on mixed
-triangular--quadrilateral meshes. It also reads ocean fields
-remapped to the HEALPix grid. Given a time sequence of stored model
-velocity snapshots and a set of release positions, it integrates the trajectories
-of passive particles either forward or backward in time, optionally in three
-dimensions, optionally subject to a stochastic eddy-diffusion term, and optionally
-coupled to plug-in physics modules --- covering particle buoyancy and settling laws,
-diel vertical migration, sea-ice drift, direct wind drag and wave-induced Stokes drift
-driven by auxiliary forcing streams, super-individual mortality, algal biofouling,
-nutrient-regulated sinking, and oil-spill weathering and transport
-(\crefrange{ch:modules}{ch:oil}). This manual
+\textsf{KELP} is a Lagrangian particle-tracking engine for the velocity fields of ocean circulation models, on
+unstructured and on structured meshes. It reads the output of
+\begin{itemize}
+  \item the FESOM family: FESOM2 \citep{danilov2017fesom2} and its predecessor FESOM~1.4
+    \citep{wang2014fesom14} on triangular meshes, and the coastal model FESOM-C \citep{androsov2019fesomc} on meshes
+    that mix triangles and quadrilaterals;
+  \item any model whose fields were remapped to the HEALPix grid \citep{gorski2005healpix};
+  \item the structured C-grid models NEMO \citep{madec2026nemo}, in regional and global configurations, and
+    MITgcm \citep{marshall1997mitgcm}, on grids of a single face.
+\end{itemize}
+Given a time sequence of stored velocity snapshots and a set of release positions, it integrates the trajectories
+of particles forward or backward in time, in two or three dimensions, optionally with a random walk that stands for
+unresolved mixing. A particle can be passive, or have physics of its own through plug-in modules: buoyancy and
+settling, diel vertical migration, sea-ice drift, wind drag and Stokes drift, mortality, biofouling,
+nutrient-regulated sinking, oil spills, and icebergs (\crefrange{ch:modules}{ch:iceberg}). This manual
 documents the numerical methods that the engine implements and links each method
 to the Python source that realizes it.
 
@@ -55,46 +55,47 @@ the stochastic-diffusion extension of \cref{eq:lagrangian-ode}
 the whole (\crefrange{ch:input}{ch:performance}); a further part covers the in-run
 statistics (\cref{ch:stats}) and the agent skills through which runs are set up and
 analysed (\cref{ch:skills}), and a final part documents the physics-module layer and its
-built-in modules (\crefrange{ch:modules}{ch:oil}).
+built-in modules (\crefrange{ch:modules}{ch:iceberg}).
 
 For a broad survey of Lagrangian ocean analysis --- its applications, its
 numerical pitfalls, and the conventions adopted in the field --- we refer the
 reader to \citet{vansebille2018lagrangian}; the present manual is concerned
-specifically with how \textsf{KELP} solves \cref{eq:lagrangian-ode} on an
-unstructured mesh.
+specifically with how \textsf{KELP} solves \cref{eq:lagrangian-ode} on the meshes of
+ocean models.
 
-\section{Unstructured-mesh ocean models and the FESOM family}\label{sec:intro-fesom2}
+\section{Unstructured and structured meshes in one form}\label{sec:intro-fesom2}
 
-FESOM2 discretizes the ocean horizontally on an unstructured triangular mesh and
-vertically on a set of fixed depth levels \citep{danilov2017fesom2}; its coastal
-relative FESOM-C uses a \emph{mixed} mesh, in which an element may be a triangle or
-a quadrilateral, together with a terrain-following vertical coordinate.
-Its predecessor FESOM~1.4 \citep{wang2014fesom14} uses the same kind of triangular surface mesh and
-fixed levels, but it is a finite-element model of the P1 type: $u$, $v$, $\Wvel$, temperature and
-salinity are piecewise linear on the tetrahedra of a three-dimensional mesh and live together \emph{on
-the levels at the nodes}, rather than at layer centres and element centroids. \textsf{KELP} supports all
-three, and represents HEALPix products on the same kind of mesh: a HEALPix
-product becomes either a mesh whose nodes are the pixel centres (quadrilaterals, with triangles at the
-eight points where only three pixels meet) or a mesh whose elements are the pixels themselves
-(\cref{ch:mesh}). We therefore treat an element as
-a triangle or a quadrilateral throughout. The unstructured
-horizontal mesh permits the spatial resolution to vary smoothly across the domain
---- fine where the dynamics demand it, coarse elsewhere --- but it removes the
-regular row-and-column addressing of a latitude--longitude grid. As a result,
-identifying the element that contains a given particle position is itself a
-search problem rather than an arithmetic indexing operation; we treat it in
-\cref{ch:localization}.
+The models differ in how they divide the ocean into cells. FESOM2 uses an unstructured triangular mesh and
+fixed depth levels. FESOM~1.4 uses the same kind of mesh and levels, but it is a finite-element model: all its fields
+are piecewise linear and live together on the levels at the nodes. FESOM-C mixes triangles and quadrilaterals and
+has a terrain-following vertical coordinate. The HEALPix grid divides the sphere into pixels of equal area. NEMO and
+MITgcm use structured grids, addressed by row and column, with the velocity components on the sides of the cells
+(the Arakawa C-grid). The arrangement itself is not tied to structured grids: ICON-O uses it on triangles and MPAS-Ocean on
+polygons. In this manual ``C-grid'' always means quadrilateral cells; the other two are not supported.
 
-A second feature of the unstructured mesh bears directly on interpolation: the
-model stores different quantities at different geometric locations. The two
-horizontal velocity components may be defined either at the element vertices
+\textsf{KELP} brings all of them into one form: a list of nodes, and elements that are triangles or
+quadrilaterals. A HEALPix product becomes either a mesh whose nodes are the pixel centres (quadrilaterals, with
+triangles at the eight points where only three pixels meet) or a mesh whose elements are the pixels themselves. A
+structured grid becomes a mesh of quadrilaterals, one per ocean cell, that keeps the velocities on their sides; its rows
+and columns, periodic seams and north fold are resolved by the reader and are unknown to the rest of the engine
+(\cref{sec:mesh-sides}). A model is therefore a matter of its reader alone, and everything after the reader is shared
+(\cref{ch:mesh}).
+
+A mesh in this form has no regular row-and-column addressing. Its resolution may vary smoothly across the domain, but
+identifying the element that contains a given particle position is a search problem rather than an
+arithmetic indexing operation; we treat it in \cref{ch:localization}.
+
+A second feature bears directly on interpolation: the
+models store different quantities at different geometric locations. The
+horizontal velocity may be defined at the element vertices
 (``node-layout'' fields, such as the FESOM2 variables \conf{unod} and
-\conf{vnod}, the FESOM~1.4 velocities and the HEALPix pixel-centre mesh) or at the element centroids
+\conf{vnod}, the FESOM~1.4 velocities and the HEALPix pixel-centre mesh), at the element centroids
 (``element-layout'' fields, such as the FESOM2 variables \conf{u} and \conf{v} and the FESOM-C
-velocities). The
+velocities), or as one normal component on each side of a cell (``side-layout'' fields, the C-grids of NEMO and
+MITgcm). The
 vertical velocity and other interface quantities are defined at the vertical
 interfaces that bound the depth layers, while scalar fields such as temperature
-and salinity are defined at the nodes. In the vertical, most producers store the three-dimensional
+and salinity are defined at the nodes or, on a C-grid, for the whole cell. In the vertical, most producers store the three-dimensional
 horizontal velocity once per layer, which the engine reads either as constant within the layer or
 linearly in depth between the layer centres; the FESOM~1.4 velocities, stored on the levels, are always
 read linearly in depth (\cref{sec:vert-uvdepth}). Each storage location calls for a
@@ -103,8 +104,8 @@ different interpolation stencil, a distinction that recurs throughout
 
 The engine ships with ready configurations that make these choices concrete: global two-dimensional
 runs on node velocities, a regional three-dimensional run with vertical velocity and sampled temperature
-and salinity, HEALPix runs and a three-dimensional run on level-wise FESOM~1.4
-output, its mesh recovered from the cell polygons of the data files. Where this manual quotes a size it is usually that of
+and salinity, HEALPix runs, a three-dimensional run on level-wise FESOM~1.4
+output, its mesh recovered from the cell polygons of the data files, and runs on the C-grids of NEMO and MITgcm. Where this manual quotes a size it is usually that of
 the FESOM2 \emph{core2} global mesh (\num{126858} nodes, 48 vertical interfaces reaching to about
 \SI{6250}{\metre}). The object of this document is the engine, not any experiment run with it.
 
@@ -149,7 +150,7 @@ resolution, sub-stepped vertical column step, generated compiled drivers, proper
 and diel vertical migration (\cref{ch:modules}), followed by chapters on sea-ice drift (\cref{ch:seaice}),
 auxiliary forcing streams, the generic Runge--Kutta driver, wind drag, and Stokes drift (\cref{ch:surface}),
 water-column seawater properties, settling laws, super-individuals, biofouling, and nutrient-regulated sinking
-(\cref{ch:column}), and oil spills (\cref{ch:oil}). The appendices provide an exhaustive configuration-key reference, the symbol list,
+(\cref{ch:column}), oil spills (\cref{ch:oil}), and icebergs (\cref{ch:iceberg}). The appendices provide an exhaustive configuration-key reference, the symbol list,
 the source-code map, and a glossary. Readers seeking a particular topic should
 consult the front-matter guide ``How to use this manual'' or the source-code map
 in \cref{app:codemap}.

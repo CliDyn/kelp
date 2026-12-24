@@ -184,6 +184,15 @@ def test_sea_state_and_li(monkeypatch):
     assert calm["oil_d50"] == calm["oil_d_o"]
     assert oil_mod._sea_state(0.0, 0.0, 1.0, 1.0, 1.0, 1.0, 170000.0) == (0.0, 1.0, True)
 
+    # a wind too weak for a wave of 0.1 s is a calm sea too, and no unusable sample
+    for u10 in (1e-3, 0.12):
+        weak = step(u10=u10, **wind)
+        assert {k: v for k, v in weak.items() if k in ("oil_hs", "oil_q_ent", "oil_sea_ok",
+                                                       "oil_d50")} == {
+            k: calm[k] for k in ("oil_hs", "oil_q_ent", "oil_sea_ok", "oil_d50")}
+        assert oil_mod._sea_state(u10, 0.0, 1.0, 1.0, 1.0, 1.0, 170000.0) == (0.0, 1.0, True)
+    assert oil_mod._sea_state(0.13, 0.0, 1.0, 1.0, 1.0, 1.0, 170000.0)[0] > 0.0
+
     # a sample that is missing arrives as 0 with the flag 0
     rows = [(1.0, 1.0, 7.0), (0.0, 0.0, 7.0), (-0.1, 1.0, 7.0), (1.0, 1.0, 0.05),
             (101.0, 1.0, 7.0), (0.0, 1.0, 0.1), (100.0, 1.0, 7.0)]

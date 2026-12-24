@@ -34,7 +34,9 @@ physics module (\cref{sec:mod-statuses,sec:mod-column}):
     missing, and may return to \code{ALIVE} via a \code{post\_step} proposal (such as surface re-entrainment).
   \item \code{SETTLED} (7) holds a particle immobile on the sea floor, emitted by an absorbing bed outcome
     such as \code{to\_settled}. It neither drifts nor beaches nor expires in this version, tracks the moving
-    end-of-step bed depth on sigma meshes, and may become mobile again if a module proposes it.
+    end-of-step bed depth on sigma meshes, and may become mobile again if a module proposes it. An iceberg
+    aground (reason \code{GROUNDED}) is \code{SETTLED} too, but it stays at the sea surface and it does
+    expire (\cref{ch:iceberg}).
   \item \code{RETIRED} (8) removes a particle permanently at a boundary, emitted by \code{to\_retired}; like
     \code{OUTSIDE} and \code{EXPIRED}, it is terminal and ignores every later proposal.
 \end{itemize}
@@ -100,17 +102,18 @@ Every particle can also carry an 8-bit reason code from \fn{StatusReason} (kept 
 \fn{FailureReason}), allocated when \conf{mode.track\_failure\_reason: true} or automatically whenever
 configured physics modules require reasons (non-default boundary outcomes, status proposals, or kernels reading
 reasons). Every run declares the five base codes 0--4: \code{NONE} (0), \code{INTERPOLATION\_FAILED} (1; a
-stage found no fit or no containing element), \code{OUT\_OF\_BOUNDS} (2; the final position lies in no element),
+stage found no fit or no containing element), \code{OUT\_OF\_BOUNDS} (2; the final position lies in no element; a particle that leaves over an open edge
+of a regional mesh has the one or the other, depending on whether a stage or only the end of the step lay outside),
 \code{SURFACE\_HIT} (3) and \code{BOTTOM\_HIT} (4). In passive runs without absorbing module outcomes, codes 3
 and 4 never occur because vertical clamping does not change status (\cref{sec:life-bc}); in runs with physics
 modules, an absorbing surface outcome sets \code{SURFACE\_HIT} (for \code{SURFACED} or surface \code{RETIRED})
-and an absorbing bed outcome sets \code{BOTTOM\_HIT} (for \code{SETTLED} or bed \code{RETIRED}). Seven
+and an absorbing bed outcome sets \code{BOTTOM\_HIT} (for \code{SETTLED} or bed \code{RETIRED}). Eight
 further codes --- \code{ICE\_ABSENT} (5), \code{MELTED} (6), \code{MORTALITY} (7), \code{TRAPPED} (8),
-\code{LANDFAST} (9), \code{GROUNDED} (10), and \code{FROZEN\_IN} (11) --- are declared only when an active
+\code{LANDFAST} (9), \code{GROUNDED} (10), \code{FROZEN\_IN} (11), and \code{ICEBERG} (12) --- are declared only when an active
 physics module lists them in its status proposals or initial states: \code{modules.sea\_ice} sets
-\code{ICE\_ABSENT}, \code{LANDFAST}, and \code{FROZEN\_IN}, \code{modules.bgc\_traits} sets \code{MORTALITY}, and
-no built-in module sets \code{MELTED}, \code{TRAPPED}, or \code{GROUNDED}
-(\cref{sec:mod-statuses,ch:seaice,sec:col-bgc-retire}).
+\code{ICE\_ABSENT}, \code{LANDFAST}, and \code{FROZEN\_IN}, \code{modules.bgc\_traits} sets \code{MORTALITY},
+\code{modules.iceberg} sets \code{ICEBERG}, \code{GROUNDED}, and \code{MELTED}, and no built-in module sets
+\code{TRAPPED} (\cref{sec:mod-statuses,ch:seaice,sec:col-bgc-retire,ch:iceberg}).
 
 The field has sticky cause-of-death semantics inside the integrators: once set on removal it is never
 overwritten by later steps, and every integration path records it, fused and unfused alike (\cref{ch:fused}).
@@ -118,7 +121,7 @@ A beaching \conf{on\_failure} remap, stranding of a \code{SURFACED} particle, re
 expiry of a \code{SURFACED} particle clears the reason to \code{NONE} (an \code{ALIVE} particle that beaches
 under the criteria keeps its reason, and a winning module status proposal replaces it). The array is written to
 the trajectory output under the variable name \code{failure\_reason} (flag table 0--4, extended with any
-declared codes from 5--11) and to checkpoints.
+declared codes from 5--12) and to checkpoints.
 
 \section{Lateral removal versus vertical limits}\label{sec:life-bc}
 
@@ -131,10 +134,15 @@ in the same way, and so does a diffusive kick that ends outside the mesh (\cref{
 Because the test is geometric, an open boundary and a coastline are indistinguishable to it; both produce an
 \code{OUTSIDE} result unless the beaching model says otherwise. On a side-velocity mesh (\cref{sec:mesh-sides}),
 no ocean current crosses a closed coastal side, so \code{OUTSIDE} marks an open boundary of a regional crop
-except in runs with physics modules: there, a particle whose step (drift and any diffusion kick) ends in a
-dry cell is set to \code{OUTSIDE} (\code{OUT\_OF\_BOUNDS}) at its step-start position, and a particle released
-on land ends at once (\cref{sec:mod-sides}). Without those modules, a
-diffusive kick may still place a particle in the first dry cell, where it stays \code{ALIVE} without a current. The surface and the sea floor, by contrast,
+except in runs with physics modules (beaching off): there, a particle whose step (drift and any diffusion kick)
+ends in a dry cell is set to \code{OUTSIDE} (\code{OUT\_OF\_BOUNDS}) at its step-start position, and a
+particle released on land ends at once (\cref{sec:mod-sides}). With \conf{numerics.beaching} enabled
+(\cref{sec:life-beach}), steps ending on land strand as \code{BEACHED} (reason \code{NONE}) at the step-start
+position instead, with or without physics modules, while seeds placed on land stay \code{OUTSIDE}. Without
+physics modules and without beaching, a two-dimensional diffusive kick may still place a particle in the first
+dry cell, where it stays \code{ALIVE} without a current (in three dimensions, kicks into dry cells, over closed
+raster borders, or below the bed are rejected). Without beaching, a Runge--Kutta stage that leaves the model
+arrays over a closed border keeps the reason \code{INTERPOLATION\_FAILED}. The surface and the sea floor, by contrast,
 are enforced in passive runs by \emph{clamping} after the advective step (\cref{sec:vert-clamp}): a particle
 that would cross either limit is held at it and continues to be advected. The vertical diffusive kick is an
 exception: it \emph{reflects} at the limits, because a clamp would pile particles up there
@@ -199,6 +207,49 @@ coastal flags are built only when a criterion needs them. A configuration asking
 sea-surface height in the dataset, or naming a dry-mask variable that is absent, is refused at startup. On a
 HEALPix mesh with neither a bathymetry variable nor \conf{mesh.levels} the node depths are zero, and the depth criterion would strand every particle.
 
+\paragraph{Side-velocity (C-grid) meshes.} On a mesh with \code{Mesh.sides} (\cref{sec:mesh-sides}), beaching
+and resuspension run in both two and three dimensions. Because the vertical levels are fixed and nothing falls
+dry, $H_{\text{raw}}$ stays infinite (every wet cell counts as under water for criteria and resuspension):
+\conf{on\_failure} is required in \conf{beaching.criteria} (alone or with \conf{coastal\_element} or
+\conf{stochastic}), while \conf{depth}, \conf{use\_eta}, \conf{dry\_mask\_var} and \conf{zone\_depth} are
+refused before any output (\srcfile{side\_checks.py}), and \conf{depth\_min} and \conf{rewet\_hysteresis} have
+no effect. Wind, waves and two-dimensional horizontal diffusion kicks reach land and strand under
+\conf{on\_failure} (\code{BEACHED}, reason \code{NONE}, at the step-start position and depth, before the column
+step so a stranded particle does not settle; seeds placed on land stay \code{OUTSIDE} / \code{OUT\_OF\_BOUNDS});
+three-dimensional horizontal kicks onto or across land are rejected, so three-dimensional mixing alone strands no
+particle under \conf{on\_failure} (only under \conf{stochastic}). \fn{coast\_cells}
+(\srcfile{core/side\_grid.py}) builds the coast flags from \code{SideGrid.closed\_sides}: \code{at\_side}
+flags wet cells with a closed side (\conf{coastal\_element} and \conf{stochastic}, at any depth), and
+\code{near} flags wet cells that touch a closed side by a side or corner and have no open edge of their own
+(\conf{on\_failure} for steps leaving the arrays). Whether a step that left the arrays ended on land or left over
+an open edge is decided by the straight line from its start to where it tried to go, with wind, waves, ice, and
+kick (\fn{left\_the\_mesh} in \srcfile{engine/coast.py}): where the line meets an open edge before any coast, the
+particle stays \code{OUTSIDE}, also when the step began in a coastal cell; otherwise a step that began in a
+\code{near} cell is stranded. A step that leaves from a corner cell where a coast and an open crop edge meet stays
+\code{OUTSIDE}. With \conf{resuspension: auto} and
+\conf{min\_wet\_steps: 1}, the coast acts as a waiting wall; a particle waiting there can lie a few centimetres
+over the side of its cell because containment accepts points up to $10^{-6}$ of the cell size outside a side.
+
+\paragraph{Steps that cross land.} Ocean currents follow the mesh, but wind, waves, sea ice, icebergs, and
+horizontal diffusion kicks move particles without regard to the coastline. In any run with those forcings or a
+horizontal diffusion kick (on every mesh: FESOM2, HEALPix, C-grid, and others; except a two-dimensional C-grid
+run with diffusion alone, without physics modules and without beaching), KELP follows the straight line in
+longitude and latitude from the start to the end of the step from element to element
+(\fn{stopped\_on\_the\_way}, \fn{crossed\_land} in \srcfile{engine/coast.py}, after pre-screening with
+\fn{coast\_distance}). When the line meets a coast (or an ice shelf for icebergs) and the water does not lead
+to the end element close by, the step is stopped. Close by means over edges that each have a point inside the
+ellipse with the two ends of the step as foci and a long axis of $1.5$ times the straight line
+(\code{WAY\_ROUND = 1.5}); the way itself may be somewhat longer. A step through the middle of a square island is
+stopped when the island is wider than $0.90$ of the step, and a step over a thin cape when the cape reaches more
+than about $0.56$ of the step beyond the line. A line that meets an open edge of a regional C-grid mesh first counts as
+leaving the mesh (\code{OUTSIDE}, reason \code{OUT\_OF\_BOUNDS}), never \code{BEACHED}. A stopped iceberg
+slides along the coast or is held; a three-dimensional C-grid horizontal diffusion kick over land is rejected
+(keeping the end of the flow); every other particle reverts to the step start and ends as at the coast
+(\code{BEACHED} with beaching on, else \code{OUTSIDE} / \code{OUT\_OF\_BOUNDS}). Runs with ocean currents only
+are byte-for-byte unchanged. Keep $\dt$ short relative to the scales of the flow and the coast: a step spanning
+several cells can no longer jump over land, but when stopped it ends at its start position, placing the
+stranding or exit position that far from the coast.
+
 \paragraph{The status resolver.} Immediately after the beaching hook (and after any \code{post\_step} module
 kernels run on the post-hook state), every step settles all proposed status changes through \fn{resolve\_state}
 (\srcfile{engine/status.py}; \cref{sec:mod-statuses}) before the clock advances and before the in-run
@@ -262,7 +313,7 @@ The last line of a run, realization or leg gives the number
 of particles in each status, with the reason where the run tracks it, and a warning follows the first step when it left
 no particle moving and none that resuspension or a module can bring back. Without the beaching model \code{OUTSIDE} also holds the particles that reached the coast, and the
 log says so. On a side-velocity mesh with physics modules, the end of the run prints
-separately how many \code{OUTSIDE} particles were pushed onto land and how many started in a land cell
+separately how many \code{OUTSIDE} particles were pushed onto or across land and how many started in a land cell
 (\cref{sec:mod-sides}). \codeanchor{\fn{check\_seeds} in \srcfile{seedcheck.py}; \fn{\_end\_on\_land} and \fn{\_end\_lines} in \srcfile{tracking.py}.}
 
 Particles need not all enter at the start of the run. A per-particle release offset (a fourth column of the
@@ -319,7 +370,8 @@ A particle with release step $r$ (zero without a delayed release) moves in the s
 start of step $r+N$, after the releases of that step and before the integrator, it becomes \code{EXPIRED}. A mobile particle (\code{ALIVE} or \code{SURFACED}) always expires (an expiring \code{SURFACED} particle clears
 its failure reason to \code{NONE}); a \code{BEACHED} one expires only when resuspension is possible (under
 \conf{resuspension: never} it stays \code{BEACHED}); \code{OUTSIDE}, \code{SETTLED} and \code{RETIRED}
-particles never expire in this version. Because
+particles never expire in this version, except an iceberg aground (\code{SETTLED} with the reason
+\code{GROUNDED}, \cref{ch:iceberg}). Because
 the expiry comes at the start of the following step, a stranding or an exit in the last step of motion is
 recorded as such, and the state at age $N$ is an ordinary \code{ALIVE} state. The integrators copy an expired
 particle unchanged and the beaching hook leaves it alone, so the status cannot be undone. The first record

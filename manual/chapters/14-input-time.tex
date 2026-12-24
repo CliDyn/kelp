@@ -76,15 +76,24 @@ without loading the field arrays, and a snapshot is materialized only when a ste
     \code{kelp info} names the store of each variable.
   \item[NEMO] The grid-T file is the input; the grid-U and grid-V files are found by substituting the grid
     token in its name, or given by \conf{data.ncinput\_u} and \conf{data.ncinput\_v}, and must share its
-    time axis exactly; several files per grid are joined along time. The mesh file is a \code{mesh\_mask.nc}
-    or \code{domain\_cfg.nc}. The T-point path is two-dimensional and requires a grid aligned with east and
-    north; the C-grid path (\conf{mesh.nemo\_grid: cgrid}) builds a side-velocity mesh (\cref{sec:mesh-sides})
-    from the face velocities of any NEMO grid, in two and three dimensions, and recomputes the vertical
-    velocity from continuity (\conf{data.ncinput\_w} is refused).
+    time axis exactly; each path key takes a file, a glob, or a list of files and globs (glob entries inside
+    a list expand in place), and several files per grid are joined along time (a list of files
+    with different variables is refused: each variable has its own key). The mesh file is a
+    \code{mesh\_mask.nc} or \code{domain\_cfg.nc}. The T-point path is two-dimensional and requires a grid
+    aligned with east and north; the C-grid path (\conf{mesh.nemo\_grid: cgrid}) builds a side-velocity mesh
+    (\cref{sec:mesh-sides}) from the face velocities of any NEMO grid, in two and three dimensions, and
+    recomputes the vertical velocity from continuity (\conf{data.ncinput\_w} is refused). On the C-grid path,
+    \conf{data.ncinput\_scalars} accepts a file, a glob, or a list of both for scalars not present in
+    \conf{data.ncinput} (the main file wins; horizontal size and timestamps must match grid-U) and for
+    \conf{diffusion.var\_az} on W points (\code{votkeavt}, \code{avt}, \code{difvho}) from a \code{grid\_W}
+    file whose vertical velocity is never read; \code{kelp info} lists those files under \code{Separate files:}.
   \item[MITgcm] One grid file or Zarr store (\conf{mesh.meshpath}) supplies the corners, open-thickness
     factors and metrics (\cref{sec:mesh-sources}); \conf{data.ncinput} takes a file, glob or list of
     joined \code{mnc} NetCDF or \code{xmitgcm} NetCDF/Zarr files, with optional \conf{data.ncinput\_v}
-    when $v$ lies in separate files. Velocity names \code{UVEL}/\code{U}/\code{uVeltave} and
+    when $v$ lies in separate files and optional \conf{data.ncinput\_scalars} (file, glob or list of both)
+    when sampled scalars lie in separate files (the main file wins; horizontal size must match the cell
+    centres rather than $u$'s extra column, and timestamps must match $u$; listed under \code{Separate files:}
+    in \code{kelp info}). Velocity names \code{UVEL}/\code{U}/\code{uVeltave} and
     \code{VVEL}/\code{V}/\code{vVeltave} are detected automatically (\code{UVELMASS}/\code{VVELMASS}
     are refused); cell-centre scalars are read by exact name. All variables of a run must share the
     times and vertical levels of $u$, and $w$ is recomputed from side fluxes with thicknesses at rest
@@ -92,13 +101,16 @@ without loading the field arrays, and a snapshot is materialized only when a ste
 \end{description}
 A reader may supply a light \fn{ReaderDeclaration} (\srcfile{readers/\_declare.py}) naming its own keys of
 the \conf{mesh} section, its velocity layout, any YAML spelling normalizations, transport-seeding checks,
-and its default \conf{time\_averaging} and stamp hint, without importing \code{xarray} or the reader itself;
-a separate \conf{data.ncinput\_u} is accepted by any reader whose \fn{open\_dataset} takes \code{u\_path}.
-A reader may also provide optional static methods: \fn{check\_run} (run-level refusals before the dataset is
-opened, called through \fn{refuse\_run} in \srcfile{side\_checks.py}), \fn{mesh\_layout} (a one-line grid
-summary for \code{kelp info} and the \code{mesh\_layout} trajectory attribute), \fn{variable\_files} (per-variable
-file list and openers for primary cadence checks), and \fn{prepare}, which checks the opened data against the
-mesh. It runs at every
+its default \conf{time\_averaging} and stamp hint, whether the model stamps its means at the centre of the
+averaging window (\code{stamps\_centred}), whether it reads \conf{diffusion.var\_az} (\code{var\_az}),
+and whether it accepts \conf{data.ncinput\_scalars} (\code{scalar\_files}), without importing \code{xarray} or
+the reader itself; a separate \conf{data.ncinput\_u} is accepted by any reader whose \fn{open\_dataset} takes
+\code{u\_path}. A reader may also provide optional static methods: \fn{check\_run} (run-level refusals before
+the dataset is opened, called through \fn{refuse\_run} in \srcfile{side\_checks.py}), \fn{check\_var\_az}
+(validating \conf{diffusion.var\_az} and starting records before output, called through
+\fn{readers.check\_az\_source}), \fn{mesh\_layout} (a one-line grid summary for \code{kelp info} and the
+\code{mesh\_layout} trajectory attribute), \fn{variable\_files} (per-variable file list and openers for
+primary cadence checks), and \fn{prepare}, which checks the opened data against the mesh. It runs at every
 entry: right after the data are opened, before any output file exists, and again at the entry of each
 realization, after the \conf{max\_levels} cut, so it always sees the levels in use. The FESOM~1.4 hook only
 checks --- the horizontal sizes, the full level axis, the node coordinates and the wet mask of the first record
@@ -183,6 +195,29 @@ file. Under \conf{on\_exhausted: stop}, every realization must start within the 
 start outside them (or a \conf{start\_date} shifted past them in the interpolated mode) is refused before any
 output exists and by \code{kelp info}; under \conf{cycle}, starts wrap by whole forcing periods.
 
+\section{Choosing the time step}\label{sec:input-step}
+
+A step should carry a particle over less than one mesh cell, and it should be shorter than the interval of the wind,
+the currents and the tides that matter. The first limit is the cell width divided by the fastest speed, of which a
+fraction is taken: a cell of $1/6^\circ$ at \ang{40}N is about \SI{14}{\kilo\metre} wide, a current of
+\SI{1}{\metre\per\second} crosses it in \SI{4}{\hour}, and \SI{1}{\hour} is a good start. The test is a second run
+with half the step. Nothing warns of a step that is too long. On a box of $1/6^\circ$ with 3-hourly wind, particles
+lay after 10~days \SI{7}{\kilo\metre} (median) from those of a run at \SI{1}{\hour} when the step was one day, and
+\SI{21}{\kilo\metre} when it was five days; the largest distances were 210 to \SI{250}{\kilo\metre}.
+
+\paragraph{The layer-crossing warning.} \conf{buoyancy} with prescribed speeds, \conf{dvm},
+\conf{regulated\_sinking} and, with \conf{guard.w\_max}, \conf{biofouling} warn when a particle can cross more than a
+set part (half by default) of the thinnest layer in one step. In every step the current moves the particle first, near
+the depth where the step starts, and the vertical motion of the module follows, so a step over several layers misses the
+change of the current over them. With \conf{buoyancy} at prescribed speeds and \conf{dvm} the depth stays right. With
+\conf{biofouling}, \conf{regulated\_sinking} and the settling laws of \conf{buoyancy}, which count such steps instead
+of warning, the vertical speed too follows from the water where the step starts. The limit takes the thinnest layer of
+the whole mesh and is therefore often much stricter than the result needs. The warning names a $\dt$ that satisfies it
+and lands on the records; more vertical sub-steps do not help. The run with half the step shows whether that $\dt$ is
+needed. Sinking beads ended the same at \SI{1800}{\second} and at \SI{450}{\second} (348 alive, 34 outside, 3618
+settled against 350, 32 and 3618), and larvae with \conf{dvm} on a grid of 75~levels were at the right depths at
+\SI{900}{\second} where the warning asked for \SI{10}{\second}.
+
 \section{Time-averaged forcing}\label{sec:input-timeavg}
 
 Forcing is often stored as time averages --- daily or monthly means --- and the engine must know this to place
@@ -203,6 +238,19 @@ the run then starts at the named instant (until 2026-10-04 a date equal to a sto
 window earlier, at the shifted midpoint, while a date one second later started on time); a date in the last
 half window, past the last midpoint, starts at the last record with a warning. In the discrete mode the run
 starts at the matched record.
+
+\paragraph{Means stamped at the centre (NEMO).} The rule above fits FESOM2, MITgcm and most other output, but not
+NEMO: its output server XIOS stamps a mean at the \emph{centre} of the averaging window, and CMIP6 output follows the
+same convention. Such means need \conf{data.time\_stamp: centre} and \conf{data.time\_window} (for example
+\conf{calendar\_month} or \code{"5 d"}) in place of \conf{time\_averaging}; under \conf{mean} every record lies half a
+window early. The run and \code{kelp info} warn of this (\fn{centred\_mean\_text}) where the time bounds of the
+first file show stamps at the centre or, for files without bounds, where the reader declares it, as the NEMO reader does.
+
+\paragraph{Thinned means.} The shift of \conf{mean} takes the averaging length from the distance of the records.
+Where an archive keeps only some of the means, this is too long. With every eighth 5-day mean of an MITgcm run the
+records are 40~days apart, and \conf{mean} places each of them 17.5~days too early, without a warning. The right
+setting is \conf{time\_stamp: instant}, \conf{time\_window: 40 d} and \conf{time\_offset: -60 h}: the window is the
+distance of the records, and the offset is minus half the averaging length.
 
 \paragraph{Record times resolved by the reader (FESOM~1.4).} The FESOM~1.4 reader does not hand on the
 stamps as written. It decodes every file with its own epoch and calendar --- the published CMIP6 files start a

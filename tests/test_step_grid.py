@@ -306,3 +306,36 @@ def test_the_end_on_a_record_across_the_cycle_wrap():
                               snap=0.036)
     assert _step_end_on_record(q, b[4], HOUR, 1, ft, 4, "cycle",
                                None) == 5 * HOUR
+
+
+def test_the_step_named_holds_for_a_duration_that_is_no_whole_number_of_steps():
+    """2.523 days are 22 steps of 9600 s and end before the record at 2.5 days; with 3200 s the
+    run reaches it."""
+    from kelp.readers import fitting_dt
+    times = np.array([0.0, 1.0, 2.5, 3.5]) * 86400.0
+    kw = dict(temporal_interp=True, file_times=times, n_time_total=4, on_exhausted="stop",
+              cycle=None, direction=1)
+    text = fitting_dt(3333.0, dt=9600.0, starts=[(0, None)], n_steps=int(218000 // 9600), **kw)
+    assert text == "dt = 2880 s"
+    _check_step_grid(integrator="rk2", dt=2880.0, sim_time=0.0, n_steps=int(218000 // 2880), **kw)
+
+
+@pytest.mark.parametrize("starts, direction, on_exhausted, limit, want", [
+    ([(0, None)], 1, "stop", 500.0, 480), ([(1, 40.0 * 86400.0)], -1, "stop", 500.0, 480),
+    ([(0, 0.0), (0, 3600.0 * 7)], 1, "stop", 1000.0, 900), ([(0, None)], 1, "cycle", 500.0, 480),
+    ([(0, 0.5)], 1, "stop", 500.0, None), ([(0, None)], 1, "stop", 0.5, None)])
+def test_the_step_named_is_one_the_grid_takes(starts, direction, on_exhausted, limit, want):
+    """Records of 31, 28 and 31 days; the step holds for every start of the run."""
+    from kelp.readers import fitting_dt
+    times = np.array([0.0, 31.0, 59.0, 90.0]) * 86400.0
+    kw = dict(file_times=times, n_time_total=4, on_exhausted=on_exhausted, cycle=None,
+              direction=direction)
+    text = fitting_dt(limit, temporal_interp=True, dt=3600.0, starts=starts, n_steps=2000, **kw)
+    assert text == (None if want is None else f"dt = {want} s")
+    if want is None:
+        return
+    assert fitting_dt(limit, temporal_interp=False, dt=3600.0, starts=starts, n_steps=2000,
+                      **kw) == f"dt = {want} s with numerics.temporal_interp: true"
+    for _idx, t0 in starts:
+        _check_step_grid(integrator="rk4", temporal_interp=True, dt=float(want),
+                         sim_time=t0 or 0.0, n_steps=2000 * 3600 // want, **kw)

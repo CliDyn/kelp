@@ -778,7 +778,8 @@ def rotate_record_vectors(record: Mapping[str, np.ndarray], grid,
         rotated mesh rotates the pairs node by node
         (:func:`rotate_node_vectors`); a latitude-longitude grid (no
         ``mesh``) keeps geographic components, which
-        :func:`sample_latlon_vector` rotates at the sample position.
+        :func:`sample_latlon_vector` rotates at the sample position; a speed
+        through a cell side (``mesh.sides``) is the same in every frame.
     pairs : sequence of (east key, north key)
         The vector roles of the stream (``StreamField.role``,
         ``StreamField.north``).  A pair listed twice is rotated once; a key
@@ -802,7 +803,8 @@ def rotate_record_vectors(record: Mapping[str, np.ndarray], grid,
                     "a component belongs to one vector")
     out = dict(record)
     mesh = getattr(grid, "mesh", None)
-    if mesh is None or getattr(mesh, "rotation_angles", None) is None:
+    if (mesh is None or getattr(mesh, "rotation_angles", None) is None
+            or getattr(mesh, "sides", None) is not None):
         return out
     for e, n in unique:
         out[e], out[n] = rotate_node_vectors(record[e], record[n], mesh)
@@ -858,7 +860,8 @@ def _to_slots(values, rows, n):
 
 
 def sample_primary(fields, payload, mesh, state, *, sample_interp: str, Dmin: float,
-                   three_d: bool) -> Dict[Tuple[str, int, str], Tuple[np.ndarray, np.ndarray]]:
+                   three_d: bool, depths: Optional[Mapping[str, np.ndarray]] = None
+                   ) -> Dict[Tuple[str, int, str], Tuple[np.ndarray, np.ndarray]]:
     """The once-per-step samples of scalars of the run's own output, at the step start.
 
     **In time** a sample takes the records and the weight of the step-start
@@ -903,13 +906,16 @@ def sample_primary(fields, payload, mesh, state, *, sample_interp: str, Dmin: fl
         ``numerics.Dmin``.
     three_d : bool
         A 3-D run: fields with a vertical dimension are read at ``state.z``.
+    depths : mapping, optional
+        ``{property: depth of every particle, m}`` for the fields whose ``depth_from`` names
+        a property: they are read there in place of ``state.z``.
 
     Returns
     -------
     dict
         ``("primary", module_id, role) -> (field, ok)`` (float64 arrays of
         length ``P``; field 0 where ``ok`` is 0).  Fields of one variable
-        share their arrays.
+        at one depth share their arrays.
 
     Raises
     ------
@@ -923,6 +929,18 @@ def sample_primary(fields, payload, mesh, state, *, sample_interp: str, Dmin: fl
     from kelp.numerics.sampling import sample_scalars_bracketed_compact
     from kelp.numerics.side_velocity import sample_side_cells
 
+    if depths is not None:
+        # one call per depth: the particle's own, then every property that gives one
+        by_depth: Dict[Optional[str], list] = {}
+        for f in fields:
+            by_depth.setdefault(f.depth_from, []).append(f)
+        out: Dict[Tuple[str, int, str], Tuple[np.ndarray, np.ndarray]] = {}
+        for name, group in by_depth.items():
+            at = state if name is None else state.replace(
+                z=np.ascontiguousarray(depths[name], dtype=np.float64))
+            out.update(sample_primary(group, payload, mesh, at, sample_interp=sample_interp,
+                                      Dmin=Dmin, three_d=three_d))
+        return out
     names = list(dict.fromkeys(f.source_var for f in fields))
     if not names:
         return {}

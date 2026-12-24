@@ -12,6 +12,16 @@ Processes and their sources
   ``pct_d`` distilled at 180 degC; or ``medslik``, the law of MEDSLIK-II (De Dominicis et al.
   2013, after Mackay and Matsugu 1973 and Reed 1989) with the vapour pressure ``p0_bar``, the
   slick thickness ``film_m`` and the 10-m wind.
+- **Evaporation by boiling fractions** (``fractions``, with an oil record that has distillation
+  cuts): seven volatile fractions leave the slick each at its own rate, the residue stays, and no
+  ``f_max`` is needed.  The mass transfer is that of Mackay and Matsugu (1973) with the slick
+  thickness ``film_m``, its length along the wind ``slick_diam_m`` and a wind of at least 1 m/s;
+  the fractions evaporate from their mixture by Raoult's law (Jones 1997, Lehr et al. 2002); the
+  vapour pressures are those of Lyman, Reehl and Rosenblatt (1982) with the shift of Thomson
+  (1946), the molar masses and densities those of Riazi (2005).  These formulas were taken from
+  the public source code of PyGNOME and adios_db, not from the articles.  The density of the oil
+  follows its composition.  Water in the slick does not slow the evaporation, and ``film_m`` stays
+  as it is set: the thickness is the largest uncertainty of this law.
 - **Entrainment** by breaking waves (3-D): the rate of Li et al. (2017) as given by Roehrs et al.
   (2018, Eqs. 1-6), from the significant wave height, the wave period and the 10-m wind; the
   intrusion depth of Delvigne and Sweeney (1988), 1.15 to 1.85 wave heights.  Without a wave
@@ -29,8 +39,8 @@ Processes and their sources
 - **A real oil** (``record``): the density and the viscosity follow the water temperature by the
   fits of an oil record (:mod:`kelp.modules.oil_record`).  The viscosity grows with the evaporated
   fraction ``F`` by ``exp(4 F)`` (De Dominicis et al. 2013, Eq. B7).  They act on the entrainment
-  and on the rise in the same step.  The density does not change with ``F``, and a slick below its
-  pour point is counted, not stopped.
+  and on the rise in the same step.  The density changes with ``F`` only by the law ``fractions``,
+  and a slick below its pour point is counted, not stopped.
 - **Emulsification**, with an oil record only: from the evaporated fraction ``f_bull`` on, the slick
   takes up water, at a rate that grows with the wind, up to the content ``y_max`` (Mackay 1980 as
   in De Dominicis et al. 2013, Eq. B15); the emulsion has the density of the mixture and the
@@ -49,11 +59,13 @@ Configuration (``modules.oil``)::
     #                           # relative to the folder of the configuration file
     temp_var: temp              # required: variables of the run's own output
     salt_var: salt
-    evaporation: fingas_log     # fingas_log | medslik | none
+    evaporation: fingas_log     # fingas_log | medslik | fractions (with a record) | none
     pct_d: 18.0                 # %, required for fingas_log without a record; replaces a record's
-    f_max: 0.6                  # (0, 1], required unless evaporation: none
+    f_max: 0.6                  # (0, 1], required with fingas_log and medslik
     # p0_bar: 0.05              # bar, required with medslik
-    # film_m: 1.0e-3            # m, required with medslik
+    # film_m: 1.0e-3            # m, required with medslik and fractions
+    # slick_diam_m: 100.0       # m, with fractions: length of the slick along the wind
+    # write_fractions: false    # with fractions: oil_c1 ... oil_c7 in the trajectory output
     # vertical: true            # droplets in the water; default: true in 3-D, false in 2-D
     # entrainment: true         # default: as vertical
     sea_state: waves            # waves | jonswap_from_wind
@@ -71,7 +83,7 @@ Configuration (``modules.oil``)::
     # mass_quantum_kg: 1.2e-7   # default mass_max_kg * 2**-24
     # atmos_stream, waves_stream, ice_stream: names of data.aux_streams entries
     dt_vert_s: 60.0             # s, the sub-step of the droplet rise
-    max_forcing_interval_h: 6.0 # largest interval between two wind or wave records
+    max_forcing_interval_h: 6.0 # wind or wave records further apart than this give a warning
     ice_max_interval_d: 1.0     # the same for the ice records
     # seed: 7                   # default: numerics.diffusion.seed
 
@@ -95,13 +107,14 @@ import numpy as np
 from kelp.api import ops, seawater
 from kelp.api import (BackwardPolicy, Boundaries, FieldRequirement, KernelSpec, Outcome,
                       Preflight, PropertySpec, Resources, RunShape)
-from kelp.modules.oil_record import OilRecord, read_record
+from kelp.modules.oil_record import N_FRACTIONS, OilRecord, read_record
 
 __all__ = ["KERNEL_FUNCTIONS", "KEYS", "MODULE_ID", "Oil", "oil_book_column",
            "oil_book_column_ice", "oil_book_surface", "oil_book_surface_ice", "oil_entrain",
            "oil_entrain_ice", "oil_ice_lock", "oil_init_mass", "oil_init_mu", "oil_init_q0",
            "oil_init_rho", "oil_init_status", "oil_stage2_v1_column", "oil_stage2_v1_surface",
-           "oil_stage2_v2_column", "oil_stage2_v2_surface", "oil_w_term", "oil_wind_drag"]
+           "oil_stage2_v2_column", "oil_stage2_v2_surface", "oil_stage2_v3_column",
+           "oil_stage2_v3_surface", "oil_w_term", "oil_wind_drag"]
 
 #: the module id (kelp.api.ids.BUILTIN_MODULE_IDS["oil"]): the low 16 bits of its draws' codes
 MODULE_ID = 37
@@ -210,6 +223,12 @@ def _water(temp, temp_ok, salt, salt_ok, z, teos10, temp_offset):
     return ts_ok, rho_w, nu, t
 
 
+def _wind(u10, v10, u10_ok, v10_ok):
+    """``(wind_ok, speed)`` of the 10-m wind at a particle; the speed is 0 without a usable wind."""
+    wind_ok = (u10_ok != 0.0) & (v10_ok != 0.0)
+    return wind_ok, ops.select(wind_ok, ops.sqrt(u10 * u10 + v10 * v10), 0.0)
+
+
 def _fingas(f, t, pct_d, dt, f_max):
     """The evaporated fraction after ``dt`` seconds at ``t`` degC: ``F = B ln(1 + minutes)`` of
     Fingas (2004), continued from the present ``f`` (no exposure clock), at most ``f_max``;
@@ -267,16 +286,18 @@ def _masses(surf, f, oil_q0, q, oil_mass, oil_mass_evap):
 
 def _sea_state(u10, hs, hs_ok, per, per_ok, jonswap, fetch):
     """``(hs, tp, sea_ok)``: the sample of the waves, or with ``jonswap`` the fetch-limited sea of
-    Carter (1982) from the 10-m wind (a calm sea of 0 m and 1 s without wind); an unusable sea
-    state is replaced by that calm sea."""
+    Carter (1982) from the 10-m wind (a calm sea of 0 m and 1 s without wind and in a wind too
+    weak for a period of 0.1 s, below 0.12 m/s); an unusable sea state is replaced by that calm
+    sea."""
     pos = u10 > 0.0
     u = ops.select(pos, ops.maximum(u10, 1e-3), 1.0)
     x = seawater.G * fetch / (u * u)
     hs_j = ops.minimum(JONSWAP_HS_CAP, JONSWAP_HS * ops.sqrt(x)) * u * u / seawater.G
     tp_j = ops.minimum(JONSWAP_TP_CAP, JONSWAP_TP * ops.cbrt(x)) * u / seawater.G
     own = jonswap != 0.0
-    h = ops.select(own, ops.select(pos, hs_j, 0.0), hs)
-    p = ops.select(own, ops.select(pos, tp_j, 1.0), per)
+    waves = pos & (tp_j >= TP_MIN)
+    h = ops.select(own, ops.select(waves, hs_j, 0.0), hs)
+    p = ops.select(own, ops.select(waves, tp_j, 1.0), per)
     ok = ((hs_ok != 0.0) & (per_ok != 0.0) & ops.isfinite(h) & ops.isfinite(p)
           & (h >= 0.0) & (h <= HS_MAX) & (p >= TP_MIN))
     return ops.select(ok, h, 0.0), ops.select(ok, p, 1.0), ok
@@ -327,36 +348,33 @@ def _stage2_v1(dt, status, z, temp, temp_ok, salt, salt_ok, u10, v10, u10_ok, v1
     """One step of oil with fixed properties: :func:`_step` in the water of the particle
     (:func:`_water`)."""
     ts_ok, rho_w, nu, t = _water(temp, temp_ok, salt, salt_ok, z, teos10, temp_offset)
+    wind_ok, speed = _wind(u10, v10, u10_ok, v10_ok)
+    f = _evaporation(oil_f_evap, status == 6, ts_ok, wind_ok, t, speed, dt, evap_scheme, pct_d,
+                     f_max, p0_bar, film_m)
     return _step(
-        dt, status, ts_ok, rho_w, nu, t, u10, v10, u10_ok, v10_ok, hs, hs_ok, per, per_ok, oil_d,
-        oil_mass, oil_q0, oil_mass_evap, oil_f_evap, n_ts, n_wind, n_light, n_pour, evap_scheme,
-        pct_d, f_max, p0_bar, film_m, entrain, jonswap, fetch, johansen, wind_used, q, rho_o, mu_o,
-        sigma_ow)
+        dt, status, ts_ok, rho_w, nu, wind_ok, speed, hs, hs_ok, per, per_ok, oil_d, oil_mass,
+        oil_q0, oil_mass_evap, f, n_ts, n_wind, n_light, n_pour, entrain, jonswap, fetch, johansen,
+        wind_used, q, rho_o, mu_o, sigma_ow)
 
 
-def _step(dt, status, ts_ok, rho_w, nu, t, u10, v10, u10_ok, v10_ok, hs, hs_ok, per, per_ok, oil_d,
-          oil_mass, oil_q0, oil_mass_evap, oil_f_evap, n_ts, n_wind, n_light, n_pour, evap_scheme,
-          pct_d, f_max, p0_bar, film_m, entrain, jonswap, fetch, johansen, wind_used, q, rho_o,
-          mu_o, sigma_ow):
-    """One step of oil from the samples, the water and the state at the step start:
-    the entrainment rate and the rise velocity, then the evaporation, then the masses from the new
-    fraction, then the counters.
+def _step(dt, status, ts_ok, rho_w, nu, wind_ok, speed, hs, hs_ok, per, per_ok, oil_d, oil_mass,
+          oil_q0, oil_mass_evap, f, n_ts, n_wind, n_light, n_pour, entrain, jonswap, fetch,
+          johansen, wind_used, q, rho_o, mu_o, sigma_ow):
+    """One step of oil from the samples, the water, the wind (:func:`_wind`) and the state at the
+    step start: the entrainment rate and the rise velocity, then the masses from the evaporated
+    fraction ``f`` at the step end, then the counters.
 
     Returns the seven outputs of the surface kernel and the six more of the column kernel.  The
     rate is 0 in a droplet and the rise velocity 0 in the slick; the sea state and the two
     diameters are those at the particle, read only for the slick."""
     surf = status == 6
     alive = status == 1
-    wind_ok = (u10_ok != 0.0) & (v10_ok != 0.0)
-    speed = ops.select(wind_ok, ops.sqrt(u10 * u10 + v10 * v10), 0.0)
 
     h, p, sea_ok = _sea_state(speed, hs, hs_ok, per, per_ok, jonswap, fetch)
     rate, d50, d_o = _li_rate(rho_w, rho_o, mu_o, sigma_ow, h, p, speed)
     rate = ops.select(surf & ts_ok & wind_ok & sea_ok, rate, 0.0)
     w = ops.select(alive & ts_ok, _rise(oil_d, rho_o, rho_w, nu, johansen), 0.0)
 
-    f = _evaporation(oil_f_evap, surf, ts_ok, wind_ok, t, speed, dt, evap_scheme, pct_d, f_max,
-                     p0_bar, film_m)
     mass, evap = _masses(surf, f, oil_q0, q, oil_mass, oil_mass_evap)
 
     n_ts = n_ts + ops.select(ts_ok, 0.0, ops.select(surf | alive, 1.0, 0.0))
@@ -539,12 +557,11 @@ MOONEY = 0.65               # ... of an emulsion
 EMUL_K = 1.6e-6             # De Dominicis et al. (2013) Eq. B15: the uptake of water, s-1
 
 
-def _oil_state(t, f, y, rho_w, rho_a, rho_b, nu_a, nu_k):
-    """``(rho, mu)`` at ``t`` degC of oil of which the fraction ``f`` has evaporated and that holds
-    the water content ``y``: the fits of the record, the viscosity times ``exp(4 f)`` and Mooney's
-    factor, the density of the mixture with the water."""
+def _oil_state(t, f, y, rho_w, rho_oil, nu_a, nu_k):
+    """``(rho, mu)`` at ``t`` degC of oil of the density ``rho_oil`` of which the fraction ``f`` has
+    evaporated and that holds the water content ``y``: the viscosity by the fit of the record times
+    ``exp(4 f)`` and Mooney's factor, the density of the mixture with the water."""
     t_k = t + ZERO_CELSIUS
-    rho_oil = rho_a + rho_b * t_k
     mu_oil = rho_oil * nu_a * ops.exp(nu_k / t_k)
     mu = mu_oil * ops.exp(EVAP_VISCOSITY * f) * ops.exp(MOONEY_A * y / (1.0 - MOONEY * y))
     return (1.0 - y) * rho_oil + y * rho_w, mu
@@ -566,30 +583,44 @@ def _stage2_v2(dt, status, z, temp, temp_ok, salt, salt_ok, u10, v10, u10_ok, v1
                oil_mu, n_ts, n_wind, n_light, n_pour, teos10, temp_offset, evap_scheme, pct_d,
                f_max, p0_bar, film_m, entrain, jonswap, fetch, johansen, wind_used, q, rho_a, rho_b,
                nu_a, nu_k, sigma_ow, y_max, f_bull, pour_c, emulsify):
-    """One step of a record's oil.  Its density and viscosity come first, from the present water
-    and the evaporated fraction and water content of the step start, and :func:`_step` runs with
-    them in the same water.  The water content grows from the fraction of the step
+    """One step of a record's oil that evaporates as a whole: :func:`_record_step` with the density
+    of the record's line and the fraction of :func:`_evaporation`."""
+    ts_ok, rho_w, nu, t = _water(temp, temp_ok, salt, salt_ok, z, teos10, temp_offset)
+    wind_ok, speed = _wind(u10, v10, u10_ok, v10_ok)
+    f = _evaporation(oil_f_evap, status == 6, ts_ok, wind_ok, t, speed, dt, evap_scheme, pct_d,
+                     f_max, p0_bar, film_m)
+    return _record_step(
+        dt, status, ts_ok, rho_w, nu, t, wind_ok, speed, hs, hs_ok, per, per_ok, oil_d, oil_mass,
+        oil_q0, oil_mass_evap, oil_f_evap, f, oil_y, oil_rho, oil_mu, n_ts, n_wind, n_light, n_pour,
+        entrain, jonswap, fetch, johansen, wind_used, q, rho_a + rho_b * (t + ZERO_CELSIUS), nu_a,
+        nu_k, sigma_ow, y_max, f_bull, pour_c, emulsify)
+
+
+def _record_step(dt, status, ts_ok, rho_w, nu, t, wind_ok, speed, hs, hs_ok, per, per_ok, oil_d,
+                 oil_mass, oil_q0, oil_mass_evap, oil_f_evap, f, oil_y, oil_rho, oil_mu, n_ts,
+                 n_wind, n_light, n_pour, entrain, jonswap, fetch, johansen, wind_used, q, rho_oil,
+                 nu_a, nu_k, sigma_ow, y_max, f_bull, pour_c, emulsify):
+    """One step of a record's oil.  Its density and viscosity come first, from the present water,
+    the density ``rho_oil`` of the oil without water and the evaporated fraction ``oil_f_evap`` and
+    the water content of the step start, and :func:`_step` runs with them in the same water and with
+    the fraction ``f`` of the step end.  The water content grows from the fraction of the step
     start too, so weathering acts on the entrainment one step later.  Without a usable temperature
     and salinity the oil keeps its density and viscosity bit for bit.
 
     Returns the outputs of :func:`_step`, then ``(oil_y, oil_rho, oil_mu)``."""
     surf = status == 6
-    ts_ok, rho_w, nu, t = _water(temp, temp_ok, salt, salt_ok, z, teos10, temp_offset)
-    rho, mu = _oil_state(t, oil_f_evap, oil_y, rho_w, rho_a, rho_b, nu_a, nu_k)
+    rho, mu = _oil_state(t, oil_f_evap, oil_y, rho_w, rho_oil, nu_a, nu_k)
     use = (surf | (status == 1)) & ts_ok
     rho = ops.select(use, rho, oil_rho)
     mu = ops.select(use, mu, oil_mu)
 
-    wind_ok = (u10_ok != 0.0) & (v10_ok != 0.0)
-    speed = ops.select(wind_ok, ops.sqrt(u10 * u10 + v10 * v10), 0.0)
     y = _emulsify(oil_y, oil_f_evap, speed, dt, y_max, f_bull,
                   (emulsify != 0.0) & surf & wind_ok)
     n_pour = n_pour + ops.select(surf & ts_ok & (t < pour_c), 1.0, 0.0)
     return _step(
-        dt, status, ts_ok, rho_w, nu, t, u10, v10, u10_ok, v10_ok, hs, hs_ok, per, per_ok, oil_d,
-        oil_mass, oil_q0, oil_mass_evap, oil_f_evap, n_ts, n_wind, n_light, n_pour, evap_scheme,
-        pct_d, f_max, p0_bar, film_m, entrain, jonswap, fetch, johansen, wind_used, q, rho, mu,
-        sigma_ow) + (y, rho, mu)
+        dt, status, ts_ok, rho_w, nu, wind_ok, speed, hs, hs_ok, per, per_ok, oil_d, oil_mass,
+        oil_q0, oil_mass_evap, f, n_ts, n_wind, n_light, n_pour, entrain, jonswap, fetch, johansen,
+        wind_used, q, rho, mu, sigma_ow) + (y, rho, mu)
 
 
 def oil_stage2_v2_surface(dt, status, z, temp, temp_ok, salt, salt_ok, u10, v10, u10_ok, v10_ok,
@@ -626,12 +657,195 @@ def oil_stage2_v2_column(dt, status, z, temp, temp_ok, salt, salt_ok, u10, v10, 
         f_bull, pour_c, emulsify)
 
 
+# --- the oil of a record by boiling fractions ----------------------------------------------------
+#
+# Seven volatile fractions, numbered from the lightest, with the boiling points tb_0 + i tb_step
+# (K), and a residue that does not evaporate.  c1 ... c7 and w_res are masses over the released
+# mass.  The formulas were taken from the public source code of PyGNOME and adios_db, not from the
+# articles named beside them.
+
+GAS_R = 8.314462618         # gas constant, J mol-1 K-1
+ATMOSPHERE = 101325.0       # Pa
+RESIDUE_DENSITY = 1050.0    # kg m-3
+RESIDUE_MOLAR_MASS = 0.8    # kg mol-1
+MASS_K = 0.0048 * 1.380277  # Mackay and Matsugu (1973): the mass transfer, m s-1 ...
+MASS_K_U = 0.78             # ... with the wind ...
+MASS_K_X = -1.0 / 9.0       # ... and the length of the slick along it
+WATER_MOLAR_MASS = 0.018    # kg mol-1
+WIND_MIN = 1.0              # m s-1: the oil evaporates in a calm as at this wind
+TRACE = 1e-200              # a mass, over the released one, that counts as nothing left
+
+
+def fraction_density(tb):
+    """The density (kg m-3) of a fraction that boils at ``tb`` K, by the characterization factor of
+    Watson with the value 11.8 (Riazi 2005)."""
+    return 1000.0 * ops.cbrt(1.8 * tb) / 11.8
+
+
+def fraction_molar_mass(tb):
+    """The molar mass (kg mol-1) of a fraction that boils at ``tb`` K, below 1070 K (Riazi 2005)."""
+    x = 49.677 * (6.98291 - ops.log(1070.0 - tb))
+    return 1e-3 * x * ops.sqrt(x)
+
+
+def fraction_vapour_pressure(tb, t_k):
+    """The vapour pressure (Pa) at ``t_k`` K of a fraction that boils at ``tb`` K: Antoine's
+    equation with the constants of Lyman et al. (1982) and the shift ``0.19 tb - 18`` of Thomson
+    (1946)."""
+    shift = 0.19 * tb - 18.0
+    d = tb - shift
+    return ATMOSPHERE * ops.exp((4.4036 + ops.log(tb)) * d * d / (0.97 * tb)
+                                * (1.0 / d - 1.0 / (t_k - shift)))
+
+
+def _fraction_rate(tb, t_k, u10, film_m, slick_diam_m):
+    """``a`` (mol m-3 s-1) of ``dc/dt = -a v c`` of a fraction, ``v`` the molar volume of the whole
+    oil: the mass transfer of Mackay and Matsugu (1973) in a wind of at least 1 m/s, over a slick
+    ``film_m`` thick and ``slick_diam_m`` long, driven by the vapour pressure of the fraction."""
+    k = (MASS_K * ops.pow(ops.maximum(u10, WIND_MIN), MASS_K_U) * ops.pow(slick_diam_m, MASS_K_X)
+         * ops.cbrt(WATER_MOLAR_MASS / fraction_molar_mass(tb)))
+    return k * fraction_vapour_pressure(tb, t_k) / (film_m * GAS_R * t_k)
+
+
+def _mixture(c1, c2, c3, c4, c5, c6, c7, w_res, tb_0, tb_step):
+    """``(mass, volume, moles)`` of the oil per released kg, the residue included: the volume of the
+    densities :func:`fraction_density` (m3) and the amount (mol).  Where nothing is left it is an
+    oil of the heaviest fraction alone, so that the ratios of the three stay finite."""
+    light = w_res + c1 + c2 + c3 + c4 + c5 + c6
+    h7 = ops.select(light + c7 > TRACE, c7, 1.0)
+    tb2 = tb_0 + tb_step
+    tb3 = tb_0 + 2.0 * tb_step
+    tb4 = tb_0 + 3.0 * tb_step
+    tb5 = tb_0 + 4.0 * tb_step
+    tb6 = tb_0 + 5.0 * tb_step
+    tb7 = tb_0 + 6.0 * tb_step
+    volume = (w_res / RESIDUE_DENSITY + c1 / fraction_density(tb_0) + c2 / fraction_density(tb2)
+              + c3 / fraction_density(tb3) + c4 / fraction_density(tb4)
+              + c5 / fraction_density(tb5) + c6 / fraction_density(tb6)
+              + h7 / fraction_density(tb7))
+    moles = (w_res / RESIDUE_MOLAR_MASS + c1 / fraction_molar_mass(tb_0)
+             + c2 / fraction_molar_mass(tb2) + c3 / fraction_molar_mass(tb3)
+             + c4 / fraction_molar_mass(tb4) + c5 / fraction_molar_mass(tb5)
+             + c6 / fraction_molar_mass(tb6) + h7 / fraction_molar_mass(tb7))
+    return light + h7, volume, moles
+
+
+def _fractions_density(c1, c2, c3, c4, c5, c6, c7, rho_line, w_res, tb_0, tb_step, volume0):
+    """The density (kg m-3) of the oil without water: that of the record's line, ``rho_line``, times
+    the density of the present mixture over that of the released one, ``1/volume0``."""
+    mass, volume, _moles = _mixture(c1, c2, c3, c4, c5, c6, c7, w_res, tb_0, tb_step)
+    return rho_line * (volume0 * mass / volume)
+
+
+def _decay(c1, c2, c3, c4, c5, c6, c7, a1, a2, a3, a4, a5, a6, a7, x):
+    """The fractions after the exposure ``x`` (m3 s mol-1)."""
+    return (c1 * ops.exp(-a1 * x), c2 * ops.exp(-a2 * x), c3 * ops.exp(-a3 * x),
+            c4 * ops.exp(-a4 * x), c5 * ops.exp(-a5 * x), c6 * ops.exp(-a6 * x),
+            c7 * ops.exp(-a7 * x))
+
+
+def _fractions(c1, c2, c3, c4, c5, c6, c7, f, t_k, u10, dt, rho_line, w_res, tb_0, tb_step,
+               volume0, film_m, slick_diam_m):
+    """``(c1, ..., c7, f)`` after ``dt`` seconds at ``t_k`` K: every fraction evaporates by Raoult's
+    law from the mixture (Jones 1997, Lehr et al. 2002), ``dc_i/dt = -a_i v(c) c_i`` with the molar
+    volume ``v`` of the whole oil.  Two exponentials, the second with the molar volume in the
+    middle of the step: exact for a constant ``v``, of second order, and no fraction grows or falls
+    below 0 at any step.  ``f`` is the evaporated fraction, never less than it was."""
+    a1 = _fraction_rate(tb_0, t_k, u10, film_m, slick_diam_m)
+    a2 = _fraction_rate(tb_0 + tb_step, t_k, u10, film_m, slick_diam_m)
+    a3 = _fraction_rate(tb_0 + 2.0 * tb_step, t_k, u10, film_m, slick_diam_m)
+    a4 = _fraction_rate(tb_0 + 3.0 * tb_step, t_k, u10, film_m, slick_diam_m)
+    a5 = _fraction_rate(tb_0 + 4.0 * tb_step, t_k, u10, film_m, slick_diam_m)
+    a6 = _fraction_rate(tb_0 + 5.0 * tb_step, t_k, u10, film_m, slick_diam_m)
+    a7 = _fraction_rate(tb_0 + 6.0 * tb_step, t_k, u10, film_m, slick_diam_m)
+    scale = volume0 * rho_line
+    _mass, volume, moles = _mixture(c1, c2, c3, c4, c5, c6, c7, w_res, tb_0, tb_step)
+    d1, d2, d3, d4, d5, d6, d7 = _decay(c1, c2, c3, c4, c5, c6, c7, a1, a2, a3, a4, a5, a6, a7,
+                                        0.5 * dt * (volume / scale / moles))
+    _mass, volume, moles = _mixture(d1, d2, d3, d4, d5, d6, d7, w_res, tb_0, tb_step)
+    n1, n2, n3, n4, n5, n6, n7 = _decay(c1, c2, c3, c4, c5, c6, c7, a1, a2, a3, a4, a5, a6, a7,
+                                        dt * (volume / scale / moles))
+    left = w_res + (n1 + n2 + n3 + n4 + n5 + n6 + n7)
+    return n1, n2, n3, n4, n5, n6, n7, ops.maximum(f, 1.0 - left)
+
+
+def _stage2_v3(dt, status, z, temp, temp_ok, salt, salt_ok, u10, v10, u10_ok, v10_ok, hs, hs_ok,
+               per, per_ok, oil_d, oil_mass, oil_q0, oil_mass_evap, oil_f_evap, oil_y, oil_rho,
+               oil_mu, oil_c1, oil_c2, oil_c3, oil_c4, oil_c5, oil_c6, oil_c7, n_ts, n_wind,
+               n_light, n_pour, teos10, temp_offset, film_m, entrain, jonswap, fetch, johansen,
+               wind_used, q, rho_a, rho_b, nu_a, nu_k, sigma_ow, y_max, f_bull, pour_c, emulsify,
+               w_res, tb_0, tb_step, volume0, slick_diam_m):
+    """One step of a record's oil that evaporates by boiling fractions: :func:`_record_step` with
+    the density of the mixture at the step start (:func:`_fractions_density`) and the fraction of
+    :func:`_fractions`.  The fractions keep their bits in a droplet and without a usable
+    temperature, salinity or wind.
+
+    Returns the outputs of :func:`_record_step`, then the seven fractions."""
+    ts_ok, rho_w, nu, t = _water(temp, temp_ok, salt, salt_ok, z, teos10, temp_offset)
+    wind_ok, speed = _wind(u10, v10, u10_ok, v10_ok)
+    t_k = t + ZERO_CELSIUS
+    rho_line = rho_a + rho_b * t_k
+    n1, n2, n3, n4, n5, n6, n7, f_new = _fractions(
+        oil_c1, oil_c2, oil_c3, oil_c4, oil_c5, oil_c6, oil_c7, oil_f_evap, t_k, speed, dt,
+        rho_line, w_res, tb_0, tb_step, volume0, film_m, slick_diam_m)
+    on = (status == 6) & ts_ok & wind_ok
+    rho_oil = _fractions_density(oil_c1, oil_c2, oil_c3, oil_c4, oil_c5, oil_c6, oil_c7, rho_line,
+                                 w_res, tb_0, tb_step, volume0)
+    return _record_step(
+        dt, status, ts_ok, rho_w, nu, t, wind_ok, speed, hs, hs_ok, per, per_ok, oil_d, oil_mass,
+        oil_q0, oil_mass_evap, oil_f_evap, ops.select(on, f_new, oil_f_evap), oil_y, oil_rho,
+        oil_mu, n_ts, n_wind, n_light, n_pour, entrain, jonswap, fetch, johansen, wind_used, q,
+        rho_oil, nu_a, nu_k, sigma_ow, y_max, f_bull, pour_c, emulsify) + (
+        ops.select(on, n1, oil_c1), ops.select(on, n2, oil_c2), ops.select(on, n3, oil_c3),
+        ops.select(on, n4, oil_c4), ops.select(on, n5, oil_c5), ops.select(on, n6, oil_c6),
+        ops.select(on, n7, oil_c7))
+
+
+def oil_stage2_v3_surface(dt, status, z, temp, temp_ok, salt, salt_ok, u10, v10, u10_ok, v10_ok,
+                          hs, hs_ok, per, per_ok, oil_mass, oil_q0, oil_mass_evap, oil_f_evap,
+                          oil_y, oil_rho, oil_mu, oil_c1, oil_c2, oil_c3, oil_c4, oil_c5, oil_c6,
+                          oil_c7, n_ts, n_wind, n_light, n_pour, teos10, temp_offset, film_m,
+                          entrain, jonswap, fetch, johansen, wind_used, q, rho_a, rho_b, nu_a, nu_k,
+                          sigma_ow, y_max, f_bull, pour_c, emulsify, w_res, tb_0, tb_step, volume0,
+                          slick_diam_m):
+    """The step of an oil by boiling fractions without entrainment: the outputs of
+    :func:`oil_stage2_v2_surface`, then the seven fractions (:func:`_stage2_v3`)."""
+    (mass, evap, f, c_ts, c_wind, c_light, c_pour, _w, _rate, _h, _d50, _d_o, _sea_ok, y, rho, mu,
+     n1, n2, n3, n4, n5, n6, n7) = _stage2_v3(
+        dt, status, z, temp, temp_ok, salt, salt_ok, u10, v10, u10_ok, v10_ok, hs, hs_ok, per,
+        per_ok, 0.0, oil_mass, oil_q0, oil_mass_evap, oil_f_evap, oil_y, oil_rho, oil_mu, oil_c1,
+        oil_c2, oil_c3, oil_c4, oil_c5, oil_c6, oil_c7, n_ts, n_wind, n_light, n_pour, teos10,
+        temp_offset, film_m, entrain, jonswap, fetch, johansen, wind_used, q, rho_a, rho_b, nu_a,
+        nu_k, sigma_ow, y_max, f_bull, pour_c, emulsify, w_res, tb_0, tb_step, volume0,
+        slick_diam_m)
+    return (mass, evap, f, c_ts, c_wind, c_light, c_pour, y, rho, mu, n1, n2, n3, n4, n5, n6, n7)
+
+
+def oil_stage2_v3_column(dt, status, z, temp, temp_ok, salt, salt_ok, u10, v10, u10_ok, v10_ok,
+                         hs, hs_ok, per, per_ok, oil_d, oil_mass, oil_q0, oil_mass_evap,
+                         oil_f_evap, oil_y, oil_rho, oil_mu, oil_c1, oil_c2, oil_c3, oil_c4,
+                         oil_c5, oil_c6, oil_c7, n_ts, n_wind, n_light, n_pour, teos10, temp_offset,
+                         film_m, entrain, jonswap, fetch, johansen, wind_used, q, rho_a, rho_b,
+                         nu_a, nu_k, sigma_ow, y_max, f_bull, pour_c, emulsify, w_res, tb_0,
+                         tb_step, volume0, slick_diam_m):
+    """The step of an oil by boiling fractions with entrainment: the outputs of
+    :func:`oil_stage2_v2_column`, then the seven fractions (:func:`_stage2_v3`)."""
+    return _stage2_v3(
+        dt, status, z, temp, temp_ok, salt, salt_ok, u10, v10, u10_ok, v10_ok, hs, hs_ok, per,
+        per_ok, oil_d, oil_mass, oil_q0, oil_mass_evap, oil_f_evap, oil_y, oil_rho, oil_mu, oil_c1,
+        oil_c2, oil_c3, oil_c4, oil_c5, oil_c6, oil_c7, n_ts, n_wind, n_light, n_pour, teos10,
+        temp_offset, film_m, entrain, jonswap, fetch, johansen, wind_used, q, rho_a, rho_b, nu_a,
+        nu_k, sigma_ow, y_max, f_bull, pour_c, emulsify, w_res, tb_0, tb_step, volume0,
+        slick_diam_m)
+
+
 #: every function a KernelSpec of this module may hold
 KERNEL_FUNCTIONS = (oil_init_status, oil_init_q0, oil_init_mass, oil_init_rho, oil_init_mu,
                     oil_wind_drag, oil_ice_lock, oil_stage2_v1_surface, oil_stage2_v1_column,
                     oil_w_term, oil_entrain, oil_entrain_ice, oil_book_surface,
                     oil_book_surface_ice, oil_book_column, oil_book_column_ice,
-                    oil_stage2_v2_surface, oil_stage2_v2_column)
+                    oil_stage2_v2_surface, oil_stage2_v2_column, oil_stage2_v3_surface,
+                    oil_stage2_v3_column)
 
 
 # ---------------------------------------------------------------------------
@@ -639,7 +853,9 @@ KERNEL_FUNCTIONS = (oil_init_status, oil_init_q0, oil_init_mass, oil_init_rho, o
 # ---------------------------------------------------------------------------
 
 #: the evaporation laws by the value of ``const.evap_scheme``
-EVAPORATION = ("none", "fingas_log", "medslik")
+EVAPORATION = ("none", "fingas_log", "medslik", "fractions")
+#: those that read the 10-m wind
+_WIND_LAWS = ("medslik", "fractions")
 SEA_STATES = ("waves", "jonswap_from_wind")
 PERIOD_KINDS = ("tp", "tm02", "tm01")
 RISE_LAWS = ("tkalich", "johansen2000")
@@ -647,9 +863,10 @@ STOKES_ATTRIBUTIONS = ("fitted_with_stokes", "fitted_without_stokes", "unknown")
 #: the wind drag with and without the stokes module, where ``windage`` is not set
 WINDAGE_WITH_STOKES, WINDAGE_ALONE = 0.02, 0.03
 DEFAULT_FETCH_M = 170000.0
+DEFAULT_SLICK_DIAM_M = 100.0
 #: the default quantum is this fraction of the largest release mass
 QUANTUM_FRACTION = 2.0 ** -24
-#: the ice concentration below which a node takes no part in the ice velocity
+#: the ice concentration below which a node, or a cell, takes no part in the ice velocity
 ICE_CONC_FLOOR = 0.01
 #: the ice concentrations where the slick starts to follow the ice and follows it fully
 ICE_RAMP_LIMITS = (ICE_LO, ICE_LO + ICE_SPAN)
@@ -737,12 +954,14 @@ _PARSERS: Mapping[str, Callable[[str, Any], Any]] = MappingProxyType({
     "sigma_ow": _number("a number in (0.001, 0.1) N m-1", lambda x: 0.001 < x < 0.1),
     "temp_var": _named(_VARIABLE),
     "salt_var": _named(_VARIABLE),
-    "evaporation": _one_of(("fingas_log", "medslik", "none")),
+    "evaporation": _one_of(("fingas_log", "medslik", "fractions", "none")),
     "pct_d": _number("a number in [0, 100] (% of the mass distilled at 180 degC)",
                      lambda x: 0.0 <= x <= 100.0),
     "f_max": _number("a fraction in (0, 1]", lambda x: 0.0 < x <= 1.0),
     "p0_bar": _number("a finite number > 0 (bar)", _above_zero),
     "film_m": _number("a finite number > 0 (m)", _above_zero),
+    "slick_diam_m": _number("a finite number > 0 (m)", _above_zero),
+    "write_fractions": _flag,
     "vertical": _flag,
     "entrainment": _flag,
     "sea_state": _one_of(SEA_STATES),
@@ -778,6 +997,11 @@ _DEFAULTS: Mapping[str, Any] = MappingProxyType({
     "particle_mass_kg": 1.0, "dt_vert_s": 60.0, "max_forcing_interval_h": 6.0,
     "ice_max_interval_d": 1.0,
 })
+#: the keys of the law ``fractions`` alone, with their defaults there
+_FRACTION_DEFAULTS: Mapping[str, Any] = MappingProxyType({
+    "slick_diam_m": DEFAULT_SLICK_DIAM_M, "write_fractions": False})
+#: the numbers of the other laws, which ``fractions`` refuses
+_NOT_FOR_FRACTIONS: Tuple[str, ...] = ("f_max", "pct_d", "p0_bar")
 #: the keys whose default depends on the run or on another module: kept as given in the canonical
 #: configuration, None where omitted
 _AS_GIVEN: Tuple[str, ...] = ("vertical", "entrainment", "windage", "stokes_attribution",
@@ -805,6 +1029,9 @@ def _check_oil(cfg: Mapping[str, Any]) -> None:
                 raise ValueError(f"{key} has no effect with a record (the record gives {what}); "
                                  "remove it")
         return
+    if cfg["evaporation"] == "fractions":
+        raise ValueError("evaporation: fractions needs an oil record (its distillation cuts); "
+                         "valid: with record, or another oil.evaporation")
     for key in _OIL_NUMBERS:
         if cfg[key] is None:
             raise ValueError(f"{key} is required without a record; valid: {_VALID_NUMBERS[key]}")
@@ -820,28 +1047,39 @@ def _check_oil(cfg: Mapping[str, Any]) -> None:
 
 def _check_evaporation(cfg: Mapping[str, Any]) -> None:
     law = cfg["evaporation"]
+    if law == "fractions":
+        for key in _NOT_FOR_FRACTIONS:
+            if cfg[key] is not None:
+                raise ValueError(f"{key} has no effect with evaporation: fractions (the record's "
+                                 "distillation cuts say how much evaporates and how fast); remove "
+                                 "it")
+    else:
+        for key in _FRACTION_DEFAULTS:
+            if cfg[key] is not None:
+                raise ValueError(f"{key} has no effect with evaporation: {law}; remove it, or set "
+                                 "oil.evaporation: fractions")
     if law == "none":
         return
-    if cfg["f_max"] is None:
+    if cfg["f_max"] is None and law != "fractions":
         raise ValueError(f"f_max is required with evaporation: {law} (the fraction of the oil "
                          "that can evaporate; it has no published default); valid: a fraction in "
                          "(0, 1]")
     if law == "fingas_log" and cfg["pct_d"] is None and cfg["record"] is None:
         raise ValueError("pct_d is required with evaporation: fingas_log without a record; valid: "
                          "a number in [0, 100] (% of the mass distilled at 180 degC)")
-    if law == "medslik":
-        for key, unit in (("p0_bar", "bar"), ("film_m", "m")):
-            if cfg[key] is None:
-                raise ValueError(f"{key} is required with evaporation: medslik; valid: a finite "
-                                 f"number > 0 ({unit})")
+    needs = {"medslik": (("p0_bar", "bar"), ("film_m", "m")), "fractions": (("film_m", "m"),)}
+    for key, unit in needs.get(law, ()):
+        if cfg[key] is None:
+            raise ValueError(f"{key} is required with evaporation: {law}; valid: a finite "
+                             f"number > 0 ({unit})")
 
 
 def _check_streams(cfg: Mapping[str, Any]) -> None:
     """The streams that a process needs whatever the shape of the run is."""
     if cfg["atmos_stream"] is None:
-        if cfg["evaporation"] == "medslik":
-            raise ValueError("evaporation: medslik needs the 10-m wind: set oil.atmos_stream, or "
-                             "oil.evaporation: fingas_log or none")
+        if cfg["evaporation"] in _WIND_LAWS:
+            raise ValueError(f"evaporation: {cfg['evaporation']} needs the 10-m wind: set "
+                             "oil.atmos_stream, or oil.evaporation: fingas_log or none")
         if cfg["emulsification"]:
             raise ValueError("emulsification needs the 10-m wind: set oil.atmos_stream, or "
                              "oil.emulsification: false")
@@ -886,6 +1124,14 @@ _RECORD_CONSTANTS = _STAGE2_CONSTANTS[:-3] + tuple(f"const.{name}" for name in (
     "rho_a", "rho_b", "nu_a", "nu_k", "sigma_ow", "y_max", "f_bull", "pour_c", "emulsify"))
 #: the state of a record's oil
 _RECORD_STATE = ("oil_y", "oil_rho", "oil_mu")
+#: the same with the boiling fractions, which need no number of the other laws
+_FRACTION_CONSTANTS = tuple(name for name in _RECORD_CONSTANTS if name not in (
+    "const.evap_scheme", "const.pct_d", "const.f_max", "const.p0_bar")) + tuple(
+    f"const.{name}" for name in ("w_res", "tb_0", "tb_step", "volume0", "slick_diam_m"))
+#: the state of the boiling fractions, from the lightest
+_FRACTION_STATE = tuple(f"oil_c{i + 1}" for i in range(N_FRACTIONS))
+#: degC: a record whose last cut lies below this and is not 100 % gets a line of its own
+_LAST_CUT_LOW = 250.0
 #: the counters in the order of the run-log line
 _SUMMARY = ("oil_n_entrained", "oil_n_surfaced", "oil_n_beached", "oil_n_ts_invalid",
             "oil_n_wind_invalid", "oil_n_sea_state_invalid", "oil_n_ice_invalid",
@@ -987,6 +1233,10 @@ class Oil:
         for key, value in _DEFAULTS.items():
             if cfg[key] is None:
                 cfg[key] = value
+        if cfg["evaporation"] == "fractions":
+            for key, value in _FRACTION_DEFAULTS.items():
+                if cfg[key] is None:
+                    cfg[key] = value
         if cfg["emulsification"] is None:
             cfg["emulsification"] = cfg["record"] is not None
         if cfg["entrainment"] and cfg["vertical"] is False:
@@ -999,10 +1249,11 @@ class Oil:
         _check_streams(cfg)
         if cfg["record"] is None:
             return cls(cfg)
-        # the distillation cuts of a record are read only where their percentage is used
+        # the distillation cuts of a record are read only where a law uses them
         from_cuts = cfg["evaporation"] == "fingas_log" and cfg["pct_d"] is None
         return cls(cfg, record=read_record(cfg["record"], with_pct_d=from_cuts,
-                                           with_f_bull=cfg["f_bull"] is None))
+                                           with_f_bull=cfg["f_bull"] is None,
+                                           with_fractions=cfg["evaporation"] == "fractions"))
 
     def canonical_config(self) -> Dict[str, Any]:
         """The keys given and the defaults that need nothing but the section; the keys whose
@@ -1069,8 +1320,13 @@ class Oil:
     @property
     def _stage2_wind(self) -> bool:
         """A process of the weathering at the step start reads the wind."""
-        return (self._entrainment or self.settings["evaporation"] == "medslik"
+        return (self._entrainment or self.settings["evaporation"] in _WIND_LAWS
                 or self.settings["emulsification"])
+
+    @property
+    def _by_fractions(self) -> bool:
+        """The oil evaporates by the boiling fractions of its record."""
+        return self.settings["evaporation"] == "fractions"
 
     def _record_value(self, key: str) -> Tuple[float, str]:
         """``y_max``, ``f_bull`` or ``pct_d`` in effect and its source: ``configured`` where the
@@ -1092,7 +1348,8 @@ class Oil:
 
     def properties(self) -> Tuple[PropertySpec, ...]:
         """The masses and the nine counters; with entrainment also the droplet and the values
-        its kernels hand on within a step; with a record the state of the emulsion."""
+        its kernels hand on within a step; with a record the state of the emulsion; with the law
+        ``fractions`` the seven fractions, which start at those of the record."""
         cfg = self.settings
         out = (
             _float("oil_mass", "kg", "mass of oil of the particle",
@@ -1119,6 +1376,13 @@ class Oil:
             out += (_float("oil_y", "1", "water content of the emulsion"),
                     _float("oil_rho", "kg m-3", "density of the oil"),
                     _float("oil_mu", "Pa s", "dynamic viscosity of the oil"))
+        if self._by_fractions:
+            oil = self.record.fractions
+            out += tuple(
+                _float(name, "1", "mass of the oil that boils near "
+                                  f"{oil.tb_0 + i * oil.tb_step:.0f} K over the released mass",
+                       initial=oil.w[i], to_write=cfg["write_fractions"])
+                for i, name in enumerate(_FRACTION_STATE))
         return out + tuple(
             PropertySpec(name, "int32", initial=0, scope="trajectory", units="1", long_name=text)
             for name, text in _BOOKED + _WEATHERED)
@@ -1134,15 +1398,16 @@ class Oil:
         roles = ((("active_stage",) if self._has_wind_drag() else ())
                  + (("passive_step",) if self._stage2_wind else ()))
         out += tuple(FieldRequirement(cfg["atmos_stream"], "u10", role, north="v10",
-                                      units="m s-1", max_interval_s=interval) for role in roles)
+                                      units="m s-1", warn_interval_s=interval) for role in roles)
         if self._reads_waves():
             out += tuple(FieldRequirement(cfg["waves_stream"], var, "passive_step", units=units,
-                                          max_interval_s=interval)
+                                          warn_interval_s=interval)
                          for var, units in (("hs", "m"), (cfg["period_kind"], "s")))
         if cfg["ice_ramp"]:
             out += (FieldRequirement(cfg["ice_stream"], "conc", "active_stage",
                                      evaluator="masked_uv", params={"floor": ICE_CONC_FLOOR},
-                                     max_interval_s=86400.0 * cfg["ice_max_interval_d"]),)
+                                     warn_interval_s=86400.0 * cfg["ice_max_interval_d"],
+                                     cadence_key="ice_max_interval_d"),)
         return out
 
     def _has_wind_drag(self) -> bool:
@@ -1215,14 +1480,21 @@ class Oil:
             inputs += ("const.zero", "const.one", "const.one", "const.one")
         counters = tuple(name for name, _text in _WEATHERED)
         own = _RECORD_STATE if self.settings["record"] is not None else ()
+        if self._by_fractions:
+            own += _FRACTION_STATE
         state = ("oil_mass", "oil_q0", "oil_mass_evap", "oil_f_evap") + own + counters
         outputs = ("oil_mass", "oil_mass_evap", "oil_f_evap") + counters
         kernel = oil_stage2_v2_surface if own else oil_stage2_v1_surface
+        if self._by_fractions:
+            kernel = oil_stage2_v3_surface
         if self._entrainment:
             kernel = oil_stage2_v2_column if own else oil_stage2_v1_column
+            if self._by_fractions:
+                kernel = oil_stage2_v3_column
             state = ("oil_d",) + state
             outputs += ("oil_w", "oil_q_ent", "oil_hs", "oil_d50", "oil_d_o", "oil_sea_ok")
-        constants = _RECORD_CONSTANTS if own else _STAGE2_CONSTANTS
+        constants = (_FRACTION_CONSTANTS if self._by_fractions else
+                     _RECORD_CONSTANTS if own else _STAGE2_CONSTANTS)
         return KernelSpec("update_state", kernel, inputs + state + constants, outputs + own,
                           statuses=("ALIVE", "SURFACED"))
 
@@ -1392,15 +1664,16 @@ class Oil:
         law, entrain = cfg["evaporation"], self._entrainment
         jonswap = entrain and cfg["sea_state"] == "jonswap_from_wind"
         medslik = law == "medslik"
+        by_fractions = law == "fractions"
         out = {
             "zero": 0.0, "one": 1.0,
             "teos10": context.ts_convention == "teos10",
             "temp_offset": self._temp_offset(context),
             "evap_scheme": EVAPORATION.index(law),
             "pct_d": self._record_value("pct_d")[0] if law == "fingas_log" else 0.0,
-            "f_max": 1.0 if law == "none" else cfg["f_max"],
+            "f_max": 1.0 if law == "none" or by_fractions else cfg["f_max"],
             "p0_bar": cfg["p0_bar"] if medslik else 0.0,
-            "film_m": cfg["film_m"] if medslik else 1.0,
+            "film_m": cfg["film_m"] if medslik or by_fractions else 1.0,
             "entrain": entrain, "jonswap": jonswap,
             "fetch": cfg["fetch_m"] if jonswap else DEFAULT_FETCH_M,
             "johansen": entrain and cfg["rise_law"] == "johansen2000",
@@ -1420,6 +1693,12 @@ class Oil:
                        f_bull=self._record_value("f_bull")[0], 
                        # without a pour point no temperature lies below it
                        pour_c=-ZERO_CELSIUS if math.isnan(oil.pour_c) else oil.pour_c)
+        if by_fractions:
+            parts = oil.fractions
+            _mass, volume0, _moles = _mixture(*parts.w, parts.w_res, parts.tb_0, parts.tb_step)
+            out.update(w_res=parts.w_res, tb_0=parts.tb_0, tb_step=parts.tb_step, volume0=volume0,
+                       slick_diam_m=cfg["slick_diam_m"],
+                       **{f"w{i + 1}": w for i, w in enumerate(parts.w)})
         return {name: float(value) for name, value in out.items()}
 
     def preflight(self, context) -> Preflight:
@@ -1461,8 +1740,8 @@ class Oil:
                 rho_b_source=self.record.rho_b_source, nu_k_source=self.record.nu_k_source,
                 **{f"{key}_source": self._record_value(key)[1]
                    for key in ("pct_d", "y_max", "f_bull")})
-        notes = (self._oil_note(), self._mass_note(weights),
-                 self._process_note(windage, attribution))
+        notes = ((self._oil_note(),) + self._fraction_notes()
+                 + (self._mass_note(weights), self._process_note(windage, attribution)))
         if self._vertical:
             notes += (f"sub-steps: {n_sub} (dt {dt:g} s / dt_vert_s {cfg['dt_vert_s']:g} s)",)
         return Preflight(n_sub=n_sub, constants=constants, notes=notes, metadata=metadata)
@@ -1488,6 +1767,19 @@ class Oil:
             value, source = self._record_value("pct_d")
             parts.append(f"%D {value:.4g} ({source})")
         return f"record: {oil.name} ({oil.product_type}, API {oil.api:g}): " + ", ".join(parts)
+
+    def _fraction_notes(self) -> Tuple[str, ...]:
+        """With the law ``fractions``: the range of the fractions and the residue, and what a curve
+        that ends early means."""
+        if not self._by_fractions:
+            return ()
+        oil = self.record.fractions
+        out = (f"fractions: {N_FRACTIONS} to {oil.high_c:.4g} degC, residue "
+               f"{100.0 * oil.w_res:.3g} %",)
+        if oil.last_c < _LAST_CUT_LOW and not oil.complete:
+            out += (f"the last distillation cut of the record is at {oil.last_c:.4g} degC and "
+                    "below 100 %: the rest of the oil is counted as not evaporating",)
+        return out
 
     def _mass_note(self, weights) -> str:
         q, largest = self._mass_quantum(), self._mass_max()
@@ -1520,7 +1812,7 @@ class Oil:
         law = EVAPORATION[int(const["evap_scheme"])]
         out: Dict[str, Any] = {"oil_form": "record" if const["v2"] else "properties",
                                "oil_evaporation": law}
-        if law != "none":
+        if law in ("fingas_log", "medslik"):
             out["oil_f_max"] = const["f_max"]
         if law == "fingas_log":
             out["oil_pct_d"] = const["pct_d"]
@@ -1528,6 +1820,14 @@ class Oil:
         if law == "medslik":
             out["oil_p0_bar"] = const["p0_bar"]
             out["oil_film_m"] = const["film_m"]
+        if law == "fractions":
+            numbers = range(N_FRACTIONS)
+            out["oil_fractions_tb_k"] = tuple(const["tb_0"] + i * const["tb_step"]
+                                              for i in numbers)
+            out["oil_fractions_w"] = tuple(const[f"w{i + 1}"] for i in numbers)
+            out["oil_residue"] = const["w_res"]
+            out["oil_film_m"] = const["film_m"]
+            out["oil_slick_diam_m"] = const["slick_diam_m"]
         out["oil_vertical"] = _switch(facts["vertical"])
         out["oil_entrainment"] = _switch(const["entrain"])
         if const["entrain"]:

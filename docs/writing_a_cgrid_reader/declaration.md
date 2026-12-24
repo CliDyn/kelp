@@ -1,0 +1,61 @@
+# Writing a C-grid reader: declaration and optional methods
+
+> **Covers:** `ReaderDeclaration`, registering a reader outside the package, optional reader methods (`read_scalar_fields`, `probe_uv_layout`, `prepare`, `check_run`, `mesh_layout`, `variable_files`, `check_var_az`), and the `SideStreams` mixin for sea-ice streams.
+> **Index of the guide:** [writing_a_cgrid_reader.md](../writing_a_cgrid_reader.md); the sections keep their numbers over all its pages.
+> **Code:** `src/kelp/readers/_declare.py:ReaderDeclaration`, `src/kelp/readers/_declare.py:MeshOption`, `src/kelp/readers/_sides.py:SideStreams`, `src/kelp/readers/_sides.py:refuse_speeds_on_land`.
+> **Verified at:** see `docs/doc_map.yaml` (stamped via check_doc_sync --bless).
+
+## 10. Reader declaration (`ReaderDeclaration`)
+
+A reader declares what the core needs before opening any file using `kelp.readers._declare.ReaderDeclaration` and `MeshOption`. Place `DECLARATION` in a light module that imports neither `xarray` nor the reader itself, and register the pair in `kelp.readers._KNOWN_READERS` (or pass `declaration=` to `@kelp.readers.register(name, declaration=...)`).
+
+For a reader whose velocities always sit on cell sides, the minimal declaration is:
+
+```python
+from kelp.readers._declare import ReaderDeclaration
+
+DECLARATION = ReaderDeclaration(velocity_layout=lambda options: "side")
+```
+
+**A reader outside the package.** `kelp run` finds the readers of the package by itself. The module of any other reader has to be imported before the configuration is read. Put the reader, decorated with `@register("mymodel", declaration=DECLARATION)`, into a file `mymodel_reader.py`, and start KELP through a small script beside it:
+
+```python
+# my_kelp.py
+import sys
+import mymodel_reader                   # registers mesh.type: mymodel
+from kelp.cli.main import main
+sys.exit(main())
+```
+
+`python my_kelp.py info run.yaml` and `python my_kelp.py run run.yaml` then work like the `kelp` command with `mesh.type: mymodel`. A reader that becomes part of the package gets one row in `_KNOWN_READERS` and needs no script.
+
+Fields of `ReaderDeclaration`:
+
+- `mesh_options` (`tuple[MeshOption, ...]`, default `()`): model-specific keys accepted in the YAML `mesh:` section and stored in `MeshConfig.options` in Python (`MeshOption(name, default, valid=(), in_every_record=False)`).
+- `velocity_layout` (`(options) -> "side" | None`, default returns `None`): returns `"side"` when the configured options select velocities on cell sides, which sets `numerics.uv_interp` to `"side"` automatically and tells the module engine that `RunFacts.mesh == "side"`.
+- `normalise_yaml` (`(raw_dict) -> dict`, optional): rewrites deprecated spellings in a raw YAML dictionary before validation.
+- `needs` (`(config) -> None`, optional): raises `ValueError` before opening data if velocity times depth in metres does not equal transport (asked by `utils/seed_by_transport.py`).
+- `time_averaging_default` (`"mean" | "instant" | None`, optional): default assumed when `data.time_averaging` is omitted (`None` uses the registry default `"instant"`).
+- `time_stamp_hint` (`(str, str) | None`, optional): two sentences for the warning emitted when `data.time_averaging` is omitted (how the model stamps records, and closing advice with leading space).
+- `stamps_centred` (`bool`, default `False`): set `True` when the model stamps its means at the centre of the averaging window, as NEMO does. `kelp run` and `kelp info` then warn about `data.time_averaging: mean` for files without time bounds, quoting the first sentence of `time_stamp_hint`; where the first file has time bounds, these decide for every reader.
+- `var_az` (`Optional[Callable[[Mapping[str, Any]], Optional[str]]]`, default `None`): called by `kelp.core.config.var_az_refusal(mesh_type, options)` when `diffusion.var_az` is set with the vertical kick active. Return `None` when the reader reads `var_az` for those options, or a refusal reason string (without the `"diffusion.var_az: "` prefix) when it does not. Leaving `var_az` as `None` refuses `diffusion.var_az` with the default message.
+- `scalar_files` (`Callable[[Mapping[str, Any]], bool]`, default returns `False`): returns `True` when the reader accepts `data.ncinput_scalars` for those mesh options (and its `open_dataset` accepts `scalar_paths` and `scalar_names`). Returning `False` causes `kelp.readers._open_run_dataset` to refuse `data.ncinput_scalars` before calling `open_dataset`.
+
+---
+
+## 11. Optional reader methods
+
+Besides `load_mesh`, `open_dataset`, and `read_velocities`, a reader may define any of these optional `@staticmethod`s:
+
+- **`read_scalar_fields(ds, timestep, mesh, varnames, mode_cfg=None) -> dict`**: required for `mode.sample_vars`, `statistics.variables`, and physics modules that read scalars of the run's own output; returns `{name: (E,) or (K, E)}` with `NaN` on dry cells and below each column's floor. For a 3-D scalar read by a physics module (`PreflightContext.field_has_depth` / `engine/preflight.py:primary_depths`), its vertical dimension in `ds` must be named `z` or one of the standard depth dimension names in `kelp.readers._VERTICAL_DIM_HINTS`.
+- **`probe_uv_layout(ds, mode_cfg=None, mesh=None) -> str`**: metadata-only layout probe called before any output file is created. For a side-velocity mesh it **must return `"side"`**. `kelp.side_checks.check_layout` verifies that the declaration's `velocity_layout`, `mesh.sides is not None`, and `probe_uv_layout` (when present) all agree, and in 3-D that `mesh.sigma` equals `sides.vertical.zw`.
+- **`prepare(mesh, ds[, *, mode_cfg=None][, keep_gaps=False]) -> None`**: check-only validation of the opened dataset against the mesh, run by `run_tracking` and `kelp info` before output files are created. If `prepare` accepts `keep_gaps`, `_prepare_dataset` passes `keep_gaps=True` in a pure sea-ice run so missing ice speeds on open sides are kept as `NaN` rather than refused (and `refuse_speeds_on_land` checks the closed sides).
+- **Sea-ice auxiliary streams (`kelp.readers._sides.SideStreams`)**: mix `SideStreams` into the reader class to provide `open_stream`, `stream_grid`, and `read_stream_record` for `modules.sea_ice` (`mode: two_state`), `modules.oil` (`ice_ramp: true`), and `modules.iceberg` on the run's own cells and sides. The reader must provide:
+  - `read_velocities(ds, timestep, mesh, mode_cfg=..., keep_gaps=False)`: reads variables named `u` and `v` from `ds`; when `keep_gaps=True`, leaves missing speeds on open sides as `NaN`, calls `kelp.readers._sides.refuse_speeds_on_land(out[closed], velocity_names(mode_cfg))`, and zeroes closed sides afterwards;
+  - `read_scalar_fields` returning cell arrays `(E,)` with `NaN` on dry cells (and where a wet cell has no number, e.g. missing ice thickness);
+  - `_open_stream_file(path) -> xr.Dataset`: opens one file with `decode_times=False` and its time dimension named `time`;
+  - `_stream_shapes(mesh, role) -> list of tuple`: returns the allowed trailing raster shapes for `role` (`"u"`, `"v"`, or cell scalars), or an empty list when `mesh` was not built by this reader.
+- **`check_run(mesh, config) -> None`**: raises `ValueError` or `NotImplementedError` for unsupported run combinations before the dataset is opened (called by `kelp.side_checks.refuse_run` in `run_tracking`, `kelp info`, and `FlowSampler`).
+- **`mesh_layout(mesh) -> Optional[str]`**: returns a short description printed as `mesh layout: <text>` by `kelp info` and written to the trajectory global attribute `mesh_layout`.
+- **`variable_files(config, var) -> list[(path, opener)]`**: returns the files and openers carrying the time axis of `var` when a reader reads a variable outside `data.ncinput` (including `data.ncinput_scalars`; used by `engine/primary_cadence.py`). It **must recognise `"u"` as the run's velocity** (when `mode.var_u` is unset, `primary_cadence.py` queries `"u"` for modules such as `iceberg`; map `"u"` to the file's U names, such as `UVEL`/`U`/`uVeltave` in MITgcm).
+- **`check_var_az(mesh, ds, var_az, records) -> None`**: validates a `diffusion.var_az` variable before any output file is created. Called by `kelp.readers.check_az_source(config, reader, mesh, ds)` in `run_tracking`, `kelp info`, and `FlowSampler` with `records = kelp.readers.start_records(config, ds)` (the deduplicated starting record indices of all realizations, computed even when `numerics.dt` is unset). Use this hook to refuse wrong vertical staggerings or grids from metadata and to probe-read `records` so missing wet values fail before output.

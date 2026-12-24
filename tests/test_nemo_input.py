@@ -127,6 +127,18 @@ def test_glob_and_list_join_the_files_along_time(tmp_path):
         assert (ds["thetao"].values == rd.open_dataset(str(tmp_path / "ref_grid_T.nc"), mode_cfg=mode)["thetao"].values).all()
 
 
+def test_globs_inside_a_list(tmp_path):
+    """Every pattern of a list is expanded in its place; one without a match is named."""
+    _files(tmp_path)
+    rd = get_reader("nemo")
+    ref = rd.open_dataset(str(tmp_path / "ref_grid_T.nc"))
+    ds = rd.open_dataset([str(tmp_path / "run_0_*_grid_T.nc"), str(tmp_path / "run_2_*_grid_T.nc")])
+    assert (ds["time"].values == ref["time"].values).all()
+    assert (ds["u"].values == ref["u"].values).all()
+    with pytest.raises(FileNotFoundError, match=r"no file matches '.*run_7_\*_grid_T\.nc'"):
+        rd.open_dataset([str(tmp_path / "run_0_*_grid_T.nc"), str(tmp_path / "run_7_*_grid_T.nc")])
+
+
 def test_out_of_order_or_overlapping_files_refused(tmp_path):
     _files(tmp_path)
     rd = get_reader("nemo")
@@ -214,3 +226,19 @@ def test_3d_mesh_without_face_widths_is_refused_but_2d_loads(tmp_path):
     ds.drop_vars(["e2u", "e1v"]).to_netcdf(p)
     with pytest.raises(KeyError, match="e2u and e1v"):
         _load(p)
+
+
+def test_a_list_with_one_variable_per_file_names_the_keys(tmp_path):
+    t = {"time_counter": pd.date_range("2020-01-01", periods=2, freq="D")}
+    files = []
+    for name in ("siu", "siconc"):
+        files.append(str(tmp_path / f"{name}.nc"))
+        xr.Dataset({name: (("time_counter", "y", "x"), np.zeros((2, NY, NX))),
+                    "area": (("y", "x"), np.ones((NY, NX)))}, coords=t).to_netcdf(files[-1])
+    with pytest.raises(ValueError) as exc:
+        get_reader("nemo").open_dataset(files, u_path=files[0], v_path=files[0])
+    assert str(exc.value) == (
+        f"NEMO reader: the 2 files of one list hold different variables (siu in {files[0]!r}, "
+        f"siconc in {files[1]!r}); the files of a list are joined along time and must hold the "
+        "same ones. Give the file of u as data.ncinput_u, that of v as data.ncinput_v, one file "
+        "of T-points as data.ncinput and the other variables as data.ncinput_scalars")

@@ -28,7 +28,7 @@ from __future__ import annotations
 
 import math
 import warnings
-from typing import Optional
+from typing import TYPE_CHECKING, Optional, Tuple
 
 import numpy as np
 
@@ -86,6 +86,8 @@ from .diffusion import (
     SCHEME_EM, SCHEME_M1,
     sphere_displace_arrays, R_METRIC, _ANISO_LAT_CAP,
 )
+if TYPE_CHECKING:
+    from .side_velocity import SideColumn
 
 
 # ---------------------------------------------------------------------------
@@ -111,6 +113,16 @@ def _check_in_domain(mesh, lon_new, lat_new, nn):
     """Check which particles are still inside the mesh after displacement."""
     _, in_domain = find_containing_elements(mesh, lon_new, lat_new, nn)
     return in_domain
+
+
+def _note_tried(state, failed, lon, lat, start=None):
+    """Put the positions ``lon, lat`` that the ``failed`` particles could not take into
+    ``state.tried`` (None, as on every mesh without open edges: nothing), and with ``start``
+    (lon, lat) where a diffusion kick began: the end of the flow, not the start of the step."""
+    if state.tried is not None:
+        state.tried[0][failed], state.tried[1][failed] = lon[failed], lat[failed]
+        if start is not None:
+            state.tried[2][failed], state.tried[3][failed] = start[0][failed], start[1][failed]
 
 
 def _walk_update_elems(mesh, lons, lats, prev_elems, mask):
@@ -289,7 +301,8 @@ def _ice_dispatch(state: ParticleState, vel: VelocityField, mesh: Mesh,
     (``ice`` set): checked, then :func:`kelp.numerics.ice_drift.ice_step_2d`.
 
     The ice step is 2-D, on node-layout velocities interpolated
-    barycentrically, without a PCHIP bundle and without diffusion; anything
+    barycentrically or on velocities on the cell sides (``uv_interp``
+    ``"side"``), without a PCHIP bundle and without diffusion; anything
     else is refused (the backstop for direct callers: a configured run is
     refused at resolution).  With no particle alive the scratch flags are
     zeroed and the state comes back as from every other path
@@ -303,11 +316,12 @@ def _ice_dispatch(state: ParticleState, vel: VelocityField, mesh: Mesh,
     if _is_3d(vel):
         raise ValueError("ice: the pure-ice step is 2-D only (a 3-D velocity field was given)")
     uv_interp = kwargs.get("uv_interp", "leastsq")
-    if uv_interp != "barycentric":
+    layout = getattr(vel, "uv_layout", "element")
+    on_sides = uv_interp == layout == "side"
+    if uv_interp != "barycentric" and not on_sides:
         raise ValueError(f"ice: the pure-ice step interpolates barycentrically, got "
                          f"uv_interp={uv_interp!r}")
-    layout = getattr(vel, "uv_layout", "element")
-    if layout != "node":
+    if layout != "node" and not on_sides:
         raise ValueError(f"ice: the pure-ice step needs node-layout velocities, got {layout!r}")
     if kwargs.get("recon", None) is not None:
         raise ValueError("ice: the pure-ice step has no PCHIP reconstruction (recon must be None)")
@@ -671,17 +685,20 @@ def _apply_split_rk_em_kick(pre_state: ParticleState,
 
     # Re-validate the kicked positions.
     nn_new = post_det.nearest_node.copy()
+    elem_new = None if post_det.elem is None else post_det.elem.copy()
     in_domain_full = np.ones(P, dtype=bool)
     survivors_idx = np.where(ok_out)[0]
     if survivors_idx.size > 0:
         m_nn = find_nearest_nodes(
             mesh, lon_out[survivors_idx], lat_out[survivors_idx]
         )
-        m_in = _check_in_domain(
+        m_elem, m_in = find_containing_elements(
             mesh, lon_out[survivors_idx], lat_out[survivors_idx], m_nn
         )
         nn_new[survivors_idx] = m_nn
         in_domain_full[survivors_idx] = m_in
+        if elem_new is not None:
+            elem_new[survivors_idx] = m_elem
 
     # Failure modes:
     #   * Kh interp failed at eval position (~ok_out) → INTERPOLATION_FAILED
@@ -697,6 +714,8 @@ def _apply_split_rk_em_kick(pre_state: ParticleState,
     lon_final = np.where(failed, pre_state.lon, lon_out)
     lat_final = np.where(failed, pre_state.lat, lat_out)
     nn_final = np.where(failed, pre_state.nearest_node, nn_new)
+    if elem_new is not None:
+        elem_new = np.where(failed, pre_state.elem, elem_new)
 
     new_failure_reason = _update_failure_reason(
         post_det.failure_reason,
@@ -707,7 +726,7 @@ def _apply_split_rk_em_kick(pre_state: ParticleState,
     return post_det.replace(
         lon=lon_final, lat=lat_final,
         z=post_det.z,
-        status=new_status, nearest_node=nn_final,
+        status=new_status, nearest_node=nn_final, elem=elem_new,
         failure_reason=new_failure_reason,
     )
 
@@ -805,15 +824,20 @@ def _apply_split_diffusion_kick(pre_state: ParticleState,
 
     # Re-validate only the kicked particles.
     nn_new = post_det.nearest_node.copy()
+    elem_new = None if post_det.elem is None else post_det.elem.copy()
     in_domain_full = np.ones(P, dtype=bool)  # untouched slots stay valid
     moved_idx = np.where(alive_post)[0]
     if moved_idx.size > 0:
         m_nn = find_nearest_nodes(mesh, lon_kicked[moved_idx], lat_kicked[moved_idx])
-        m_in = _check_in_domain(mesh, lon_kicked[moved_idx], lat_kicked[moved_idx], m_nn)
+        m_elem, m_in = find_containing_elements(mesh, lon_kicked[moved_idx],
+                                                lat_kicked[moved_idx], m_nn)
         nn_new[moved_idx] = m_nn
         in_domain_full[moved_idx] = m_in
+        if elem_new is not None:
+            elem_new[moved_idx] = m_elem
 
     kick_failed = alive_post & ~in_domain_full
+    _note_tried(post_det, kick_failed, lon_kicked, lat_kicked, (post_det.lon, post_det.lat))
     new_status = post_det.status.copy()
     new_status[kick_failed] = ParticleStatus.OUTSIDE
 
@@ -821,6 +845,8 @@ def _apply_split_diffusion_kick(pre_state: ParticleState,
     lat_final = np.where(kick_failed, pre_state.lat, lat_kicked)
     z_final = np.where(kick_failed, pre_state.z, post_det.z)
     nn_final = np.where(kick_failed, pre_state.nearest_node, nn_new)
+    if elem_new is not None:
+        elem_new = np.where(kick_failed, pre_state.elem, elem_new)
 
     # 3D: reclamp z in the column at the kicked position (z-level: the
     # nearest node's bottom; sigma with the step's column: keep s = z/H_p
@@ -853,7 +879,7 @@ def _apply_split_diffusion_kick(pre_state: ParticleState,
 
     return post_det.replace(
         lon=lon_final, lat=lat_final, z=z_final,
-        status=new_status, nearest_node=nn_final,
+        status=new_status, nearest_node=nn_final, elem=elem_new,
         failure_reason=new_failure_reason,
     )
 
@@ -941,6 +967,35 @@ def _reject_em_m1_az(diffusion: Optional[DiffusionStepArgs]) -> None:
         )
 
 
+def _az_source(diffusion: Optional[DiffusionStepArgs],
+               vel: "VelocityField") -> Optional[Tuple[Optional[np.ndarray], float]]:
+    """The source of the vertical Az kick: ``(vel.az or None, az_const)``, or None
+    without a kick (no diffusion, ``az_enabled`` false, no field and ``az_const``
+    not above 0).
+
+    Raises
+    ------
+    ValueError
+        ``az_requires_field`` and no field in ``vel``.
+    """
+    if diffusion is None or not getattr(diffusion, "az_enabled", False):
+        return None
+    az_field = getattr(vel, "az", None)
+    # Config validates az_const >= 0; a hand-built negative value is
+    # treated as "no source" (the sigma loop has no per-value guard
+    # and would hit sqrt(negative)).
+    az_const = max(float(getattr(diffusion, "az_const", 0.0)), 0.0)
+    if az_field is None and getattr(diffusion, "az_requires_field", False):
+        raise ValueError(
+            "diffusion.var_az is configured but the velocity payload "
+            "carries no az field — refusing to silently fall back to "
+            "az_const (check the reader / temporal-interp payload)"
+        )
+    if az_field is None and az_const == 0.0:
+        return None
+    return az_field, az_const
+
+
 def _apply_split_az_kick(pre_state: ParticleState,
                          post_det: ParticleState,
                          mesh: Mesh, dt: float,
@@ -950,49 +1005,42 @@ def _apply_split_az_kick(pre_state: ParticleState,
                          time_dir: float = 1.0,
                          Dmin: float = 0.5,
                          z0b_min: float = 0.1,
-                         sigma_col=None) -> ParticleState:
+                         sigma_col=None,
+                         column: Optional["SideColumn"] = None) -> ParticleState:
     """Apply the vertical Az kick after the deterministic step (+ the
     horizontal split kick), TODO 2.2b.  On sigma meshes the reflective
     bounds are the particle's END-of-step column (``sigma_col = (eta_end,
     w_interp)`` from the step; the nearest node's column from ``vel.eta``
-    when absent).
+    when absent).  On meshes with velocities on the cell sides ``column``
+    names the cell of every particle and its bed (a
+    :class:`.side_velocity.SideColumn`): the kick reads Az in that cell
+    (``mesh.sides.az_columns``) and folds at that bed; particles on land and
+    SURFACED ones (``diffusion.surfaced``) get none.
 
-    ``Δz = ∂Az/∂z·|dt| + sqrt(2·Az·|dt|)·ξ`` with the mandatory Itô drift
-    (Visser 1997), reflective surface/bottom boundaries (specular fold —
-    never a clamp, which would violate the well-mixed condition), drawn
-    from the counter-RNG's ``COMP_VERTICAL`` component.  The kick moves
+    A constant source: ``Δz = sqrt(2·Az·|dt|)·ξ``; a field:
+    :func:`.diffusion.az_field_kick`, which keeps an even column even.
+    Reflective surface/bottom boundaries (specular fold — never a clamp,
+    which would violate the well-mixed condition), drawn from the
+    counter-RNG's ``COMP_VERTICAL`` component.  The kick moves
     only ``z`` and always stays inside the local column, so lon/lat/
     status/nearest_node pass through untouched and no re-validation is
     needed.
 
-    Az source: ``vel.az`` (node-based ``(K, N)`` at interfaces, set by
-    the reader for ``var_az`` runs) when present, else the scalar
+    Az source: ``vel.az`` (``(K, N)`` at interfaces per node, or per cell
+    with ``column``; set by the reader for ``var_az`` runs) when present, else the scalar
     ``diffusion.az_const``.  Sigma meshes support the constant source
     only (v1); a sigma mesh with a field raises.
 
     Byte-identity short-circuits: ``diffusion is None``, ``az_enabled``
     false, or a zero source (no field and ``az_const == 0``) return
-    ``post_det`` unchanged (same object).  ``az_n_sub > 1`` (the key
-    ``numerics.diffusion.az_dt_sub_max``) splits the kick into that many
+    ``post_det`` unchanged (same object).  ``az_n_sub > 1``
+    (:func:`.az_substeps.az_sub_steps`) splits the kick into that many
     equal parts, Az read again at the depth of each; 1 is the single kick.
     """
-    if diffusion is None or not getattr(diffusion, "az_enabled", False):
+    source = _az_source(diffusion, vel)
+    if source is None:
         return post_det
-    az_field = getattr(vel, "az", None)
-    az_const = float(getattr(diffusion, "az_const", 0.0))
-    if az_const < 0.0:
-        # Config validates az_const >= 0; a hand-built negative value is
-        # treated as "no source" (the sigma loop has no per-value guard
-        # and would hit sqrt(negative)).
-        az_const = 0.0
-    if az_field is None and getattr(diffusion, "az_requires_field", False):
-        raise ValueError(
-            "diffusion.var_az is configured but the velocity payload "
-            "carries no az field — refusing to silently fall back to "
-            "az_const (check the reader / temporal-interp payload)"
-        )
-    if az_field is None and az_const == 0.0:
-        return post_det
+    az_field, az_const = source
     if not _is_3d(vel):
         raise ValueError(
             "diffusion.az_enabled requires a 3-D run (Fdrift3D): the "
@@ -1006,11 +1054,19 @@ def _apply_split_az_kick(pre_state: ParticleState,
     # House convention (mirrors the em/m1 drift kernels, lines passing
     # ``float(time_dir * dt)``): tracking always hands a POSITIVE dt and
     # carries the direction in time_dir; the kernel receives the SIGNED dt
-    # and takes |dt| for the Itô drift and the noise (the drift belongs to
-    # the diffusion — review 2026-09-22).
+    # and takes |dt|: diffusion mixes in a backward run too.
     sdt = float(time_dir) * float(dt)
     z_out = np.empty(post_det.n_particles, dtype=np.float64)
     n_sub = int(getattr(diffusion, "az_n_sub", 1))
+    if column is not None:
+        # always the sub-step loop, also for one kick: it takes the bed of each particle
+        moving = alive & column.wet
+        if diffusion.surfaced is not None:
+            moving &= ~diffusion.surfaced
+        z_levels = mesh.sides.az_columns[0]
+        return post_det.replace(z=_az_sub_steps(
+            post_det.z, moving, column.bed, z_levels[0], column.cell, az_field, az_const,
+            z_levels, abs(sdt), n_sub, diffusion, z_out))
     if mesh.vertical_coord == "sigma":
         if az_field is not None:
             raise ValueError(
@@ -1028,8 +1084,9 @@ def _apply_split_az_kick(pre_state: ParticleState,
                 np.asarray(vel.eta, dtype=np.float64)[nn_c]
         if n_sub > 1:
             bed = np.maximum(np.maximum(H_col, float(Dmin)) - float(z0b_min), 0.0)
-            return post_det.replace(z=_az_sub_steps(post_det, alive, bed, 0.0, None, az_const,
-                                                    mesh, abs(sdt), n_sub, diffusion, z_out))
+            return post_det.replace(z=_az_sub_steps(
+                post_det.z, alive, bed, 0.0, post_det.nearest_node, None, az_const, None,
+                abs(sdt), n_sub, diffusion, z_out))
         _loop_az_kick_sigma(
             post_det.z, alive, np.ascontiguousarray(H_col, dtype=np.float64),
             az_const, float(Dmin), float(z0b_min), sdt,
@@ -1041,12 +1098,14 @@ def _apply_split_az_kick(pre_state: ParticleState,
         has_field = az_field is not None
         field = az_field if has_field else _AZ_DUMMY_FIELD
         if n_sub > 1:
-            top = float(_get_z_levels(mesh)[0])
+            z_levels = _get_z_levels(mesh)
+            top = float(z_levels[0])
             bed = np.full(post_det.n_particles, top)
             bed[alive] = np.maximum(
                 np.asarray(mesh.depth, dtype=np.float64)[post_det.nearest_node[alive]], top)
-            return post_det.replace(z=_az_sub_steps(post_det, alive, bed, top, az_field, az_const,
-                                                    mesh, abs(sdt), n_sub, diffusion, z_out))
+            return post_det.replace(z=_az_sub_steps(
+                post_det.z, alive, bed, top, post_det.nearest_node, az_field, az_const, z_levels,
+                abs(sdt), n_sub, diffusion, z_out))
         _loop_az_kick_zlevel(
             post_det.z, alive, post_det.nearest_node, has_field,
             np.ascontiguousarray(field), az_const,
@@ -1058,19 +1117,22 @@ def _apply_split_az_kick(pre_state: ParticleState,
     return post_det.replace(z=z_out)
 
 
-def _az_sub_steps(state, alive, bed, top, az_field, az_const, mesh, dt, n_sub, diffusion, z_out):
+def _az_sub_steps(z, alive, bed, top, index, az_field, az_const, z_levels, dt, n_sub, diffusion,
+                  z_out):
     """The kick of :func:`_apply_split_az_kick` in ``n_sub`` equal parts of ``dt`` seconds
-    (``numerics.diffusion.az_dt_sub_max``): the new depths, written into ``z_out``."""
+    (:func:`.az_substeps.az_sub_steps`): the new depths, written into ``z_out``.
+
+    ``index`` is each particle's column (a node or a cell) of ``az_field``, whose interfaces
+    are ``z_levels``; ``bed`` is the lower end of each particle's fold."""
     has_field = az_field is not None
     _loop_az_kick_sub_steps(
-        np.ascontiguousarray(state.z, dtype=np.float64), alive,
+        np.ascontiguousarray(z, dtype=np.float64), alive,
         np.ascontiguousarray(bed, dtype=np.float64), float(top),
-        np.ascontiguousarray(state.nearest_node), has_field,
+        np.ascontiguousarray(index), has_field,
         np.ascontiguousarray(az_field if has_field else _AZ_DUMMY_FIELD, dtype=np.float64),
         float(az_const),
-        np.ascontiguousarray(_get_z_levels(mesh) if has_field else _AZ_DUMMY_FIELD[0],
-                             dtype=np.float64),
-        np.ascontiguousarray(mesh.depth, dtype=np.float64), dt / n_sub, int(n_sub),
+        np.ascontiguousarray(z_levels if has_field else _AZ_DUMMY_FIELD[0], dtype=np.float64),
+        dt / n_sub, int(n_sub),
         np.uint64(diffusion.seed), np.uint64(diffusion.real_id), np.uint64(diffusion.step_i),
         z_out, np.uint64(diffusion.pid_offset))
     return z_out
@@ -5302,6 +5364,7 @@ def _euler_step_unfused(state, vel, mesh, dt, time_dir, layer, is3d,
         interp_failed = interp_failed & ~hold
     domain_failed = alive & ok & moves & ~in_domain_full
     failed = interp_failed | domain_failed
+    _note_tried(state, domain_failed, lon_new, lat_new)
     new_status = state.status.copy()
     new_status[failed] = ParticleStatus.OUTSIDE
     lon_new = np.where(failed, old_lon, lon_new)
@@ -5366,11 +5429,10 @@ FUSED_TWIN_FAMILIES = (
     "rk4_2d_ls", "rk4_2d_ls_tinterp", "rk4_2d_bary_tinterp",
 )
 
-#: Families of :func:`_fused_choice` without such a twin: the PCHIP kernels,
-#: the depth-linear kernels, the 3-D step on cell sides and the combined
-#: Euler-Maruyama step.
+#: Families of :func:`_fused_choice` the generic RK driver refuses: the PCHIP
+#: kernels, the depth-linear kernels and the combined Euler-Maruyama step.
 REFUSED_FAMILIES = (
-    "side_3d", "euler_combined_em", "euler_3d_dl",
+    "euler_combined_em", "euler_3d_dl",
     "pchip_rk2_2d", "pchip_rk4_2d",
     "pchip_rk2_3d_bary", "pchip_rk2_3d_bary_dl",
     "rk2_3d_bary_tinterp_dl",
@@ -5404,8 +5466,8 @@ def _fused_choice(state, vel, vel_next, mesh, integrator: str,
     Returns
     -------
     str
-        ``"unfused"``, a name of :data:`FUSED_TWIN_FAMILIES` or of
-        :data:`REFUSED_FAMILIES`.  The ``_dl`` names follow the step
+        ``"unfused"``, ``"side_3d"``, a name of :data:`FUSED_TWIN_FAMILIES`
+        or of :data:`REFUSED_FAMILIES`.  The ``_dl`` names follow the step
         field's ``uv_vertical`` (anything but ``"layer"``), as the fused 3-D
         runners pick their depth-linear kernel.
 
@@ -5487,9 +5549,10 @@ def _run_generic(family, state, vel, mesh, dt, time_dir, layer, terms, **kwargs)
     """The step of ``family`` with the velocity terms ``terms``: the generic RK
     driver (:func:`kelp.backends.numba.rk_driver.generic_step`, imported here
     and only here, lazily); ``kwargs`` are the step function's keyword
-    arguments without ``diffusion`` (its kicks run on the result) and with
-    ``integrator``.  ``terms.on_family`` (when set) is told ``family`` first
-    (the run's family log)."""
+    arguments without ``diffusion`` (its kicks run on the result; kept for
+    ``"side_3d"``, whose step makes them) and with ``integrator``.
+    ``terms.on_family`` (when set) is told ``family`` first (the run's family
+    log)."""
     from kelp.backends.numba.rk_driver import generic_step
     on_family = getattr(terms, "on_family", None)
     if on_family is not None:
@@ -5964,6 +6027,8 @@ def _rk2_step_unfused(state, vel, mesh, dt, time_dir, layer, is3d,
         interp_failed = interp_failed & ~hold
     domain_failed = alive & ok & moves & ~in_domain_full
     failed = interp_failed | domain_failed
+    _note_tried(state, moves1 & ~ok2, lon_mid, lat_mid)
+    _note_tried(state, domain_failed, lon_new, lat_new)
     new_status = state.status.copy()
     new_status[failed] = ParticleStatus.OUTSIDE
     lon_new = np.where(failed, old_lon, lon_new)
@@ -6444,6 +6509,9 @@ def _rk4_step_unfused(state, vel, mesh, dt, time_dir, layer, is3d,
         interp_failed = interp_failed & ~hold
     domain_failed = alive & ok & moves & ~in_domain_full
     failed = interp_failed | domain_failed
+    for missed, lon_k, lat_k in ((mask2 & ~ok2, lon2, lat2), (mask3 & ~ok3, lon3, lat3),
+                                 (mask4 & ~ok4, lon4, lat4), (domain_failed, lon_new, lat_new)):
+        _note_tried(state, missed, lon_k, lat_k)
     new_status = state.status.copy()
     new_status[failed] = ParticleStatus.OUTSIDE
     lon_new = np.where(failed, old_lon, lon_new)

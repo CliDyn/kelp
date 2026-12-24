@@ -33,24 +33,21 @@ convention ($1852\times 60$), the value used by Parcels; the original Fortran tr
 (\cref{ch:validation}). Diffusive kicks are the exception: they move along great circles
 (\cref{sec:diff-sphere}).
 
-\paragraph{The FESOM family.} \textsf{KELP} targets the unstructured-mesh ocean
-models of the FESOM family: \emph{FESOM2}, whose meshes are purely triangular and
-whose vertical coordinate is a set of fixed depth levels (z-levels); its finite-element predecessor
-\emph{FESOM~1.4}, on the same kind of mesh and levels, whose fields live on the levels at the nodes; and
-\emph{FESOM-C}, whose meshes are \emph{mixed} --- each element being a triangle or a
-quadrilateral --- and whose vertical coordinate is terrain-following (sigma). The
-engine additionally reads ocean fields remapped to the HEALPix grid, which it
-represents as meshes of quadrilaterals (with a few triangles). Accordingly, throughout this manual an \emph{element} is a
-triangle or a quadrilateral, and a ``FESOM mesh'' means a mesh of any of these models;
-statements that hold for only one of them name it explicitly. Sizes quoted as examples are those of the
-FESOM2 \emph{core2} (triangular, z-level) mesh.
+\paragraph{Meshes and models.} An \emph{element} is a triangle or a quadrilateral throughout this manual,
+whatever the model. The meshes of \emph{FESOM2} and of its predecessor \emph{FESOM~1.4} are triangular, those of
+\emph{FESOM-C} mix triangles and quadrilaterals, a \emph{HEALPix} product becomes quadrilaterals with a few
+triangles, and the structured grids of \emph{NEMO} and \emph{MITgcm} become quadrilaterals. The vertical
+coordinate is a set of fixed depth levels (z-levels), except in FESOM-C, where it follows the terrain (sigma). A
+``FESOM mesh'' means a mesh of any of the three FESOM models; statements that hold for only one model name it. Sizes
+quoted as examples are those of the FESOM2 \emph{core2} mesh (triangular, z-level).
 
 \paragraph{Where fields live.} On a FESOM mesh, scalar fields and node-layout
 velocities are defined at the element \emph{vertices} (nodes); element-layout
 velocities are defined at element \emph{centroids} (elements); and the vertical
 velocity and other interface quantities are defined at the \emph{vertical
 interfaces} that bound the depth layers, the three-dimensional horizontal velocity at the layer centres
-(FESOM~1.4: on the levels, with the vertical velocity). The distinction governs which
+(FESOM~1.4: on the levels, with the vertical velocity). On a C-grid the horizontal velocity is stored as one normal
+component on each \emph{side} of a cell, and scalars belong to the whole cell (\cref{sec:mesh-sides}). The distinction governs which
 interpolation stencil applies and is made explicit in every schematic.
 
 \paragraph{Typographic conventions.} Source files, functions, and configuration

@@ -49,7 +49,7 @@ class Echo(Probe):
     """Records its one setting `value` as given and declares no property, so any JSON value (and any
     value the registry refuses) reaches the check of the record without passing PropertySpec.initial."""
     name = "echo"
-    module_id = 41
+    module_id = 141
 
     def __init__(self, value):
         self.value = value

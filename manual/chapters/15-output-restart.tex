@@ -22,6 +22,9 @@ still writing. It buffers records in memory and writes one chunk of records at a
 in chunk-sized increments and a killed run loses at most one chunk of records; a checkpoint and the end of the
 run flush the buffer. For multi-hour runs that one may wish to monitor, Zarr is the more convenient choice.
 
+A run without \code{--resume} replaces an output that already exists at \conf{data.output\_path}, the statistics store
+included; \code{kelp run} and \code{kelp info} name every file it replaces.
+
 \paragraph{The Zarr layout.} Each variable is chunked in blocks of $n_t$ particles by $n_o$ records,
 \begin{equation}\label{eq:out-chunks}
   n_t=\min(P,\ \num{500000}),\qquad
@@ -64,8 +67,8 @@ Integer properties keep their own integer dtype, with optional CF flags. A prope
 \code{scope="trajectory"} is written once per trajectory, as a one-dimensional summary in its own dtype declared by
 \fn{TrajectoryWriter.declare\_summaries}; neither integers nor summaries are ever cast to \code{float32}
 (\cref{sec:mod-output,sec:ice-two-state-book,sec:oil-counters}).
-Positions carry the CF names and units (\code{longitude}, \code{latitude}, and
-\code{depth} with \code{positive = "down"}), the status, failure reason, sampled fields and written module
+Positions carry the CF names and units (\code{longitude}, in $-180$ to $180$ also for seeds given in $0$ to $360$,
+\code{latitude}, and \code{depth} with \code{positive = "down"}), the status, failure reason, sampled fields and written module
 properties name the
 positions as their coordinates, and both backends write the same attributes. The one known departure from
 CF is the order of the dimensions: CF wants the unlimited record dimension to be the outer one, while here

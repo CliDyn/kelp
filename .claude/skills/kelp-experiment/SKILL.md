@@ -13,7 +13,7 @@ long, or on a big mesh. It does not replace them:
 - **kelp-config** — the **YAML** mechanics for one config.
 - **`docs/performance.md`** — measured cost model, big-mesh I/O knobs, SLURM ops.
 - **`docs/running.md`, "Resumable runs"** — `kelp run --resume`, `--max-wall`, `--stop-every`,
-  exit status 75 and the sizing of a leg; **`docs/io_and_time.md` §6** — the restart mechanics
+  exit status 75 and the sizing of a leg; **`docs/io_and_time/restarts.md` §6** — the restart mechanics
   (resume mode, truncation, the standalone restart files of a custom driver).
 
 Keep the methodology here **generic**: concrete paths, mesh names, and data
@@ -151,8 +151,8 @@ Each step exists because skipping it cost a rerun at least once.
    **After generating configs, run the config check (references/campaign-templates.md) immediately,
    on every config** — a failing assert is the expected outcome the first time;
    an assert that can pass while the key is unset (`is None or …`) is not a
-   check; a `grep` is not a check (a key in the wrong section is silently
-   ignored and the grep still finds it).
+   check; a `grep` is not a check (a key in the wrong section has no
+   effect, and the grep still finds it).
 
 5. **Load-probe at the TARGET particle count before committing compute.** Measure
    peak **RAM**, **per-step** wall time, **per-record output size**, and — easy to
@@ -174,7 +174,7 @@ Each step exists because skipping it cost a rerun at least once.
    never "the mean of the last 5 steps" (that convention caught a snapshot-read
    step and inflated a reported number: 1.187 → 0.997 s clean). With a `statistics:`
    section the line also carries `stat=`, the statistics' time in that step, outside
-   `step=`: take the median of `step=` + `stat=` (cost per item: `docs/statistics.md` §11; the
+   `step=`: take the median of `step=` + `stat=` (cost per item: `docs/statistics/memory_and_cost.md` §11; the
    per-item rows there were measured before the accumulation and the endpoint sampling became
    parallel loops, so take the statistics' share from your own probe, never from the table). When reads
    are NOT rare (a kerchunk store at ~10 s every k-th step), the filtered median
@@ -339,8 +339,9 @@ Each step exists because skipping it cost a rerun at least once.
         per-job `n_particles`, `t_g0_hex`, `release_fingerprint`).
      3. Run pass 2 with the SAME flow setup (mesh, velocity/eta stores, `dt`, integrator,
         temporal settings, `on_exhausted`, diffusion + seed, beaching + dry mask,
-        rotation; `sample_vars`, `sample_interp`, and non-dry-mask `ncinput_scalars` may
-        differ), adding `statistics.groups: {file, var}` and `group` in `by` on any dense
+        rotation; `sample_vars`, `sample_interp`, and `ncinput_scalars` when
+        neither beaching dry-mask, module primary scalars, nor `var_az` use it
+        may differ), adding `statistics.groups: {file, var}` and `group` in `by` on any dense
         item — trajectories are bit-for-bit identical to pass 1.
      4. The groups file is **never checkpointed** and is **read on every leg** (its
         SHA-256 is verified on resume; keep the file unchanged for the whole chain and

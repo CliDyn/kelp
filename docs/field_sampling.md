@@ -101,8 +101,8 @@ then computed per neighbour node as `H = max(depth + eta, Dmin)` — `Dmin` is a
 `sample_field` keyword, passed the run's `numerics.Dmin` by the record sampler
 (until 2026-09-24 it was a hard-coded 0.5 m) — and the interface/midpoint depths
 follow from the sigma levels. See
-`vertical.md` for the sigma column geometry and `project_vertical_coords` for
-which model uses which.
+`vertical.md` for the sigma column geometry (§1: which model uses which
+coordinate).
 
 **The scalars a module reads** (`modules:`; once per step, from the run's own
 output or from a stream on the run's mesh) end at the bed (`hold_bed=True` of
@@ -129,7 +129,7 @@ counted by the module.
   downward from the column's last value. On *FESOM-C sigma meshes* the layers end
   at the bed of each column; nothing lies below.
 - *Side-velocity C-grid meshes* (`mesh.sides`, such as NEMO with `mesh.nemo_grid:
-  cgrid` or MITgcm with `mesh.type: mitgcm`, `nemo.md` §5b): the sample is the value of the containing wet cell and
+  cgrid` or MITgcm with `mesh.type: mitgcm`, `cgrid_modules.md` §2): the sample is the value of the containing wet cell and
   layer (`sample_side_cells(..., hold_bed=True)`), with the lowest wet layer
   holding at and below the cell's floor and dry cells returning no valid value.
 
@@ -191,7 +191,7 @@ particle's *post-step* position and its *post-step* nearest node
 (`state.nearest_node`), so the value is read where the particle ended up.
 
 The record is labelled with the time at the **end** of the step
-(`io_and_time.md` §5.2), and the field is read, as far as the forcing allows,
+(`io_and_time/output.md` §5.2), and the field is read, as far as the forcing allows,
 at that same instant. Which snapshot of the field is read depends on the time
 mode (see `io_and_time.md` for the two modes):
 
@@ -205,7 +205,7 @@ mode (see `io_and_time.md` for the two modes):
   variable's `comment` attribute says so. Until output format 2 every
   discrete-mode sample came from the start-of-step record (a lag of one
   record). The velocity diagnostics `vel_u`/`vel_v`/`vel_w` still belong to
-  the start of the step (`io_and_time.md` §5.4).
+  the start of the step (`io_and_time/output_details.md` §5.4).
 
 - **Temporal-interpolation mode** (velocity blended between snapshots, allowing
   a sub-file timestep). The scalars *and* `eta` are **re-interpolated in time**
@@ -227,8 +227,8 @@ change a sample (pinned in `tests/test_uv_vertical_matrix.py`).
 The raw fields come from each reader's `read_scalar_fields` method
 (`src/kelp/readers/fesom2.py`, `src/kelp/readers/fesomc.py`,
 `src/kelp/readers/fesom14/reader.py`, `src/kelp/readers/healpix.py`,
-`src/kelp/readers/nemo/reader.py` (C-grid: the T-cell value, `nemo.md` §5),
-`src/kelp/readers/mitgcm/reader.py` (cell-centre value, `mitgcm.md` §5); the HEALPix pixel geometry refuses sampling in v1;
+`src/kelp/readers/nemo/reader.py` (C-grid: the T-cell value, `nemo/vertical_and_mixing.md` §5),
+`src/kelp/readers/mitgcm/reader.py` (cell-centre value, `mitgcm/vertical_and_sampling.md` §5); the HEALPix pixel geometry refuses sampling in v1;
 the FESOM 1.4 reader returns 3-D scalars `(K, N)` on the levels, filled below
 each bed with the column's last value). It reads
 the named node-based variables for one timestep and trims the vertical
@@ -246,11 +246,12 @@ a field that happens to be square (number of layers equal to number of nodes)
 is never silently transposed. A variable that is **missing** from the dataset,
 or that turns out to be **element-based** rather than node-based, raises a
 `ValueError`. This check runs once at the very start of `run_tracking` — before
-any tracking I/O or output file is created — so a typo in a variable name fails
-fast rather than partway through a long run. On HEALPix a sampled variable may
-come from a store of its own (`data.ncinput_scalars`, `healpix.md` §2); it is
-joined to the dataset when the data are opened, and a name found in no store is
-refused there.
+any tracking I/O or output file is created -- so a typo in a variable name fails
+fast rather than partway through a long run. On HEALPix (`healpix.md` Section 2),
+NEMO `cgrid` (`nemo/inputs_and_layouts.md` §3), and MITgcm (`mitgcm/inputs.md` §2), a
+sampled variable may come from separate files or stores via
+`data.ncinput_scalars`; it is joined to the dataset when the data are opened,
+and a name found in no file or store is refused there.
 
 Once read, the fields ride along on the velocity payload as
 `VelocityField.scalars`, a `{variable_name: array}` dictionary. When two
@@ -290,6 +291,6 @@ At each record point, with sampling switched on:
 4. The resulting `{variable_name: (P,) array}` is written into the trajectory
    output as a per-particle, per-record column next to the positions: a
    `(trajectory, time)` float64 variable (float32 with
-   `numerics.output_float32`, `io_and_time.md` §5.1) with NaN as fill value, the source
+   `numerics.output_float32`, `io_and_time/output.md` §5.1) with NaN as fill value, the source
    variable's `units` and `long_name`, `coordinates = "lat lon z"` and a
-   `comment` on the sampling instant (`io_and_time.md` §5.5).
+   `comment` on the sampling instant (`io_and_time/output_details.md` §5.5).

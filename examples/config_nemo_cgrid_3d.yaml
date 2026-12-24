@@ -2,9 +2,10 @@
 # kelp example — NEMO, exact C-grid path, 3-D (z-levels / zps), docs/nemo.md
 # ==========================================================================
 # Needs a 3-D mesh_mask (or domain_cfg): tmask, e3t_1d, e1t, e2t, e2u, e1v and,
-# for partial cells, e3t_0 / e3u_0 / e3v_0. W is computed by the reader from
-# continuity (== the model's W); grid_W is not needed. Seeds: "lon lat depth_m"
-# with depth positive down.
+# for partial cells, e3t_0 / e3u_0 / e3v_0. W velocity is computed by the reader
+# from continuity (== the model's W); a grid_W file is only needed when vertical
+# mixing reads a W-point diffusivity field (diffusion.var_az) via
+# data.ncinput_scalars. Seeds: "lon lat depth_m" with depth positive down.
 
 mode:
   Fdrift3D: true
@@ -16,6 +17,16 @@ numerics:
   integrator: rk4
   output_freq: 24
   temporal_interp: true        # blend between records; false = discrete (dt must equal the record step)
+  # Optional 3-D horizontal and vertical mixing (requires nemo_partial_cells: shrunk):
+  # diffusion:
+  #   enabled: true
+  #   scheme: uniform          # uniform only on C-grid; kh_zonal must equal kh_meridional in 3-D
+  #   kh_zonal: 10.0           # m^2/s (set both to 0.0 for vertical mixing alone)
+  #   kh_meridional: 10.0      # m^2/s
+  #   az_enabled: true         # vertical mixing in [z_top, bed]
+  #   var_az: votkeavt         # W-point field (or omit var_az and set az_const: 1.0e-4)
+  #   az_dt_sub_max: 300.0     # longest sub-step (s) of the kick; 300 s is the default with var_az
+  #   seed: 0
 
 mesh:
   type: nemo
@@ -25,6 +36,8 @@ mesh:
 
 data:
   ncinput: path/to/EXP_grid_T.nc     # thetao, so, (e3t: z*/vvl check)
+  # ncinput_scalars: path/to/EXP_grid_W.nc   # separate scalar files or grid_W for diffusion.var_az
+  #                                          # (file, glob, or list of both; W velocity is never read)
   inicloud: particles_3d.dat
   output_path: ./.tmp/nemo_tracks_3d.zarr
   # NEMO/XIOS stamps a record at the CENTRE of its averaging window (time_counter ==

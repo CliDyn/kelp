@@ -267,17 +267,16 @@ def _print_seeds(config, mesh, seeds, goes_on: bool) -> None:
         print(f"warning: {text}", file=sys.stderr)
 
 
-def _az_lines(config, reader, mesh, ds, resolved) -> list:
-    """The ``A_z kick:`` lines of a 3-D run whose step function makes the kick (no column step
-    of physics modules): its sub-steps under ``numerics.diffusion.az_dt_sub_max`` and, with an
-    ``A_z`` field, its step against the curvature of the first record, as the run checks it.
+def _az_lines(config, ds, resolved) -> list:
+    """The ``A_z kick:`` line of a 3-D run whose step function makes the kick (no column step of
+    physics modules): its sub-steps, with an ``A_z`` field always, else when there are several.
 
     Raises
     ------
     ValueError
-        The run's refusal of ``az_dt_sub_max`` or ``az_guard_f``.
+        The run's refusal of ``az_dt_sub_max``.
     """
-    from ..core.config import az_kick_runs, check_az_step_keys, var_az_refusal
+    from ..core.config import az_kick_runs, check_az_dt_sub_max
     diffusion = config.numerics.diffusion
     if not config.mode.Fdrift3D or not az_kick_runs(diffusion):
         return []
@@ -285,33 +284,16 @@ def _az_lines(config, reader, mesh, ds, resolved) -> list:
         from ..engine.registry import column_active
         if column_active(resolved):
             return []                           # the modules' preflight says it
-    check_az_step_keys(diffusion)
-    from ..numerics.az_substeps import (DEFAULT_AZ_GUARD_F, az_curvature_bound, az_sub_steps,
-                                        az_warning_text)
-    from ..readers import run_clock_start
+    check_az_dt_sub_max(diffusion)
+    from ..numerics.az_substeps import az_sub_steps, sub_steps_text
     from ..statistics.config import _info_steps
-    n_steps, dt = _info_steps(config, ds)
+    _n_steps, dt = _info_steps(config, ds)
     if not dt:
         return []
-    dt = abs(float(dt))
-    n_sub = az_sub_steps(dt, diffusion.az_dt_sub_max)
-    lines = []
-    if n_sub > 1:
-        lines.append(f"  {'A_z kick:':<19}{n_sub} sub-steps of {dt / n_sub:g} s in each step")
-    if not diffusion.var_az or var_az_refusal(config.mesh.type) is not None:
-        return lines
-    start = (run_clock_start(config, ds, dt=dt)[1] if n_steps is not None
-             else getattr(config.time, "start_time_idx", 0) or 0)
-    n_time = int(ds.sizes["time"]) if "time" in ds.dims else 1
-    first = (int(start) % n_time if config.time.on_exhausted == "cycle"
-             else max(0, min(int(start), n_time - 1)))
-    az = reader.read_velocities(ds, first, mesh, config.mode, diffusion=diffusion).az
-    f = DEFAULT_AZ_GUARD_F if diffusion.az_guard_f is None else diffusion.az_guard_f
-    _ts, bound, share = az_curvature_bound(az, mesh.z_levels, mesh.depth, f, dt / n_sub)
-    if share > 0.0:
-        lines.append("  warning: " + az_warning_text(dt, dt / n_sub, bound, f, share,
-                                                     "the first record"))
-    return lines
+    n_sub = az_sub_steps(dt, diffusion.az_dt_sub_max, diffusion.var_az)
+    if n_sub == 1 and not diffusion.var_az:
+        return []
+    return [f"  {'A_z kick:':<19}{sub_steps_text(dt, n_sub)} in each step"]
 
 
 def _needs_preflight_lines(resolved, diffusion) -> bool:
@@ -321,10 +303,9 @@ def _needs_preflight_lines(resolved, diffusion) -> bool:
     auxiliary stream (the driver-folder line, and the refusals the
     run gives, e.g. a ``const.<name>`` no ``Preflight.constants`` gives), a
     column step that runs, an active column step with
-    ``numerics.diffusion.az_dt_sub_max`` or ``az_guard_f`` set (checked, or
-    without effect), or a module with its own ``preflight`` or
-    ``attributes``; or a masked primary field (pure ice: the data checks of
-    its preflight); or a scalar of the run's own output read once per step."""
+    ``numerics.diffusion.az_dt_sub_max`` set (checked, or without effect), or
+    a module with its own ``preflight`` or ``attributes``; or a masked primary field (pure ice: the data checks of
+    its preflight); or a field of the run's own output a module reads."""
     from ..core.config import az_kick_runs
     from ..engine.registry import column_active
 
@@ -335,12 +316,12 @@ def _needs_preflight_lines(resolved, diffusion) -> bool:
             or "update_state" in hooks or "post_resolve" in hooks
             or "velocity_lock" in hooks):
         return True
-    if getattr(resolved, "stream_fields", ()) or getattr(resolved, "primary_fields", ()):
+    if any(getattr(resolved, name, ())
+           for name in ("stream_fields", "primary_fields", "column_fields")):
         return True
     if column_active(resolved) and (
             "vertical_velocity" in hooks or az_kick_runs(diffusion)
-            or getattr(diffusion, "az_dt_sub_max", None) is not None
-            or getattr(diffusion, "az_guard_f", None) is not None):
+            or getattr(diffusion, "az_dt_sub_max", None) is not None):
         return True
     return any(hasattr(m.module, "preflight") or hasattr(m.module, "attributes")
                for m in resolved.modules)
@@ -397,6 +378,29 @@ def _stream_lines(config, mesh, resolved, ds, seeds=None):
     return stream_field_infos(plans)
 
 
+def _map_lines(config, mesh, resolved, seeds=None):
+    """The ``Maps`` block of ``kelp info``: the map of the bed over the mesh, and the release
+    points on it.
+
+    Raises
+    ------
+    ValueError
+        The run's refusals, each beginning ``data.maps.<name>:``.
+    """
+    import os
+
+    import numpy as np
+
+    from ..engine.maps import info_lines, load_run_map
+    path = config.data.inicloud
+    if seeds is None and path and os.path.isfile(path):
+        from ..core.release import read_seeds_with_release
+        seeds = read_seeds_with_release(path)
+    if seeds is not None:
+        seeds = tuple(np.tile(a, int(config.time.n_pulses)) for a in seeds[:2])
+    return info_lines(load_run_map(config, mesh, resolved), seeds, warn=False)
+
+
 def _module_lines(config, reader, mesh, ds, primary_units=None, seeds=None):
     """The ``Modules:`` block of ``kelp info`` and the preflight lines of the
     run's modules, one by one (the resolution's lines come before a refusal
@@ -420,7 +424,7 @@ def _module_lines(config, reader, mesh, ds, primary_units=None, seeds=None):
     from ..engine.preflight import (build_context, preflight_clock, preflight_realizations,
                                     primary_depths, realization_lines, run_folder_of)
     from ..engine.registry import info_lines, resolve_config, velocity_terms_line
-    from ..readers import (_realization_starts, exact_cycle, extract_time_info,
+    from ..readers import (_realization_starts, exact_cycle, extract_time_info, fitting_dt,
                            info_release_offsets, run_clock_start, time_axis_epoch)
     from ..statistics.config import _info_steps
 
@@ -431,6 +435,9 @@ def _module_lines(config, reader, mesh, ds, primary_units=None, seeds=None):
     stream_fields = {}
     if getattr(config.data, "aux_streams", None):
         stream_fields = yield from _stream_lines(config, mesh, resolved, ds, seeds)
+    # the map of the bed (only with data.maps), read as the run reads it
+    if getattr(resolved, "bed_map", None) is not None:
+        yield from _map_lines(config, mesh, resolved, seeds)
     # the velocity terms (only with a velocity_add kernel)
     terms_line = velocity_terms_line(resolved)
     if terms_line is not None:
@@ -442,7 +449,7 @@ def _module_lines(config, reader, mesh, ds, primary_units=None, seeds=None):
     limited = resolved is not None and bool(resolved.primary_cadence)
     if limited and (not dt or n_steps is None):
         from ..engine.primary_cadence import not_checked_lines
-        yield from not_checked_lines(resolved)
+        yield from not_checked_lines(resolved, config, ds)
     if not dt:
         yield "  preflight: needs numerics.dt"
         return
@@ -517,6 +524,8 @@ def _module_lines(config, reader, mesh, ds, primary_units=None, seeds=None):
                 thick = (src.thick if src is not None and src.kind == "primary" else None)
                 kw["ice"] = IceReadArgs(conc_var=d.conc_var, floor=d.floor, scale=d.scale,
                                         thick_var=thick)
+            elif resolved.primary_mask is not None and mesh.sides is not None:
+                kw["keep_gaps"] = True
             return reader.read_velocities(ds, idx0, mesh, config.mode, diffusion=diffusion,
                                           **kw)
 
@@ -547,6 +556,12 @@ def _module_lines(config, reader, mesh, ds, primary_units=None, seeds=None):
                     on_exhausted=on_exhausted, cyc=cyc):
                 yield f"  warning: {text}"
 
+        def fits(limit):
+            return fitting_dt(limit, temporal_interp=bool(config.numerics.temporal_interp),
+                              file_times=times, n_time_total=n_time, on_exhausted=on_exhausted,
+                              cycle=cyc, dt=dt, starts=starts, n_steps=n_clock,
+                              direction=direction)
+
         def context_of(start):
             return context(*preflight_clock(
                 temporal_interp=bool(config.numerics.temporal_interp),
@@ -558,12 +573,13 @@ def _module_lines(config, reader, mesh, ds, primary_units=None, seeds=None):
         idx0 = max(0, min(int(getattr(config.time, "start_time_idx", 0) or 0), n_time - 1))
         t_first = float(times[idx0]) if times is not None and len(times) > idx0 else idx0 * dt
         t_last = t_first + float(n_steps or 0) * dt * direction
-        starts = [None]
+        starts, fits = [None], None
 
         def context_of(start):
             return context(idx0, t_first, t_last)
 
-    plans = preflight_realizations(resolved, starts, context_of, diffusion=diffusion, warn=False)
+    plans = preflight_realizations(resolved, starts, context_of, diffusion=diffusion, warn=False,
+                                   fits=fits)
     if resolved.primary_mask is not None and ice_clock:
         # every realization start the run preflights (a refusal: exit 1)
         for k, start in enumerate(starts):
@@ -815,9 +831,9 @@ def _cmd_info(args: argparse.Namespace) -> int:
     # the helpers a run uses too, from the registry: info never imports the
     # tracking loop and its integrators
     from ..readers import (averaging_warnings, get_reader, _describe_record_times,
-                           _open_run_dataset, _prepare_dataset,
-                           _scalar_names, _time_option_kwargs,
-                           refuse_stream_only)
+                           _open_run_dataset, _prepare_dataset, check_az_source,
+                           _scalar_names, _time_option_kwargs, files_text,
+                           refuse_stream_only, scalar_sources)
 
     config_path = Path(args.config).expanduser()
     if not config_path.exists():
@@ -969,7 +985,8 @@ def _cmd_info(args: argparse.Namespace) -> int:
         # the reader's mesh-relative checks, as a run makes them, with the
         # run's mode (a reader without the hook: nothing happens)
         try:
-            _prepare_dataset(reader, mesh, ds, config.mode)
+            _prepare_dataset(reader, mesh, ds, config.mode,
+                             ice=resolved is not None and resolved.primary_mask is not None)
         except Exception as exc:
             print(f"error: the dataset {config.data.ncinput!r} does not "
                   f"fit the mesh: {exc}", file=sys.stderr)
@@ -981,6 +998,12 @@ def _cmd_info(args: argparse.Namespace) -> int:
             except ValueError as exc:
                 print(f"error: {exc}", file=sys.stderr)
                 return 1
+        # the source of the vertical A_z kick, refused as the run refuses it
+        try:
+            check_az_source(config, reader, mesh, ds)
+        except ValueError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 1
         if config.mesh.type == "healpix":
             # the store of every variable the run reads, when v, w or the
             # scalars come from separate stores; the wet mask from u alone
@@ -990,6 +1013,12 @@ def _cmd_info(args: argparse.Namespace) -> int:
                                         _scalar_names(config, extra=extra_vars,
                                                       passive=passive_vars)):
                 print(line)
+        # the variables a reader joined from the files of data.ncinput_scalars
+        joined = scalar_sources(ds)
+        if joined:
+            print("  Separate files:")
+            for name, files in joined.items():
+                print(f"    {name}: {files_text(files)}")
         if "time" in ds.dims:
             n_time = ds.sizes["time"]
             print(f"  Time range: {n_time} steps")
@@ -1049,13 +1078,14 @@ def _cmd_info(args: argparse.Namespace) -> int:
                     print(line)
             except ValueError as exc:
                 # a stream's refusal names its stream (data.aux_streams.<name>: ...)
-                own = ("data.aux_streams.", "modules.", "modules:")
+                # and a map's its map
+                own = ("data.aux_streams.", "data.maps.", "modules.", "modules:")
                 head = "" if str(exc).startswith(own) else "modules: "
                 print(f"error: {head}{exc}", file=sys.stderr)
                 return 1
         # the vertical A_z kick of a run without a vertical module
         try:
-            for line in _az_lines(config, reader, mesh, ds, resolved):
+            for line in _az_lines(config, ds, resolved):
                 print(line)
         except ValueError as exc:
             print(f"error: {exc}", file=sys.stderr)
@@ -1078,7 +1108,10 @@ def _cmd_info(args: argparse.Namespace) -> int:
                 return 1
             for line in lines:
                 print(line)
-        from ..resume import resume_mode
+        from ..resume import replaced_stores, resume_mode
+        if not (goes_on or _goes_on(config, args.resume)):
+            for path in replaced_stores(config, config.data.output_path or None):
+                print(f"  Output: replaces the existing {path}")
         if args.resume or resume_mode(config.numerics):
             for line in _info_resume(config, ds):
                 print(line)

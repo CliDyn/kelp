@@ -1,8 +1,8 @@
 # Auxiliary forcing streams (`data.aux_streams`)
 
 > **Covers:** auxiliary forcing streams (`data.aux_streams`) — YAML
-> configuration, stream clocks, the three stream readers (`cf_latlon`,
-> `fesom2`, `healpix`), calendars, coverage, cadence, units, vector frames,
+> configuration, stream clocks, the stream readers (`cf_latlon`, `fesom2`,
+> `healpix`, `nemo`, `mitgcm`), calendars, coverage, cadence, units, vector frames,
 > the `kelp info` block, memory and read-ahead, limits, and how physics
 > modules declare stream requirements, `update_state`, and `velocity_add`
 > kernels.
@@ -88,11 +88,11 @@ data:
 | Key | Default | Valid values and refusals |
 |---|---|---|
 | *(stream name)* | — | `[a-z][a-z0-9_]{0,31}`, never `primary` (reserved for the run's own velocity data); never both `x` and `x_time` (their trajectory attributes `aux_stream_x_time` would collide; refused naming both). |
-| `reader` | *(required)* | `cf_latlon` (CF rectilinear latitude-longitude files), `fesom2`, or `healpix` (both on the run's own mesh). Another registered reader is refused as `"not a stream reader in this version"`; an unknown name raises the reader registry's error. |
+| `reader` | *(required)* | `cf_latlon` (CF rectilinear latitude-longitude files), `fesom2`, `healpix` (both on the run's own mesh), `nemo`, or `mitgcm` (sea ice on the run's own C-grid mesh only; any other registered reader with `open_stream` is also accepted). Another registered reader is refused as `"not a stream reader in this version"`; an unknown name raises the reader registry's error. |
 | `path` | *(required)* | A file, a directory, a glob pattern, a Zarr store, a kerchunk reference (`.json`, `.parq`, `.parquet`), or a list of these. Relative paths resolve against the configuration file's directory and a leading tilde expands. GRIB files (`.grib`, `.grb`, `.grib2`, `.grb2`, or regular files starting with the four bytes `GRIB`) are refused: convert to NetCDF or Zarr first. |
 | `variables` | *(required)* | A non-empty mapping from a role name (`[a-z][a-z0-9_]*`) to: a variable name string, a non-empty list of variable name strings (summed elementwise at load, `NaN` where any member is `NaN`), or `{name: <str or list>, units: <str>}`. |
 | `time_averaging` | — | `mean` (end-stamped means shifted to window midpoints) or `instant`. Refused next to `time_stamp`, `time_window`, or `time_offset`, and `none` is refused. |
-| `time_stamp`, `time_window`, `time_offset` | — | Same syntax and rules as `data.time_stamp`, `data.time_window`, and `data.time_offset` (`configuration.md` §5): places each record at its exact window centre. `time_stamp` and `time_window` come together; `time_offset` requires them. Refused next to `time_averaging`. |
+| `time_stamp`, `time_window`, `time_offset` | — | Same syntax and rules as `data.time_stamp`, `data.time_window`, and `data.time_offset` (`configuration/data.md` §5): places each record at its exact window centre. `time_stamp` and `time_window` come together; `time_offset` requires them. Refused next to `time_averaging`. |
 | `vector_frame` | `geographic` | Only `geographic` is accepted in this version; `grid` is refused (`"grid-relative vectors are not rotated in this version"`). |
 | `lon_name`, `lat_name`, `time_name` | `null` | Explicit coordinate variable names; `cf_latlon` only (refused with another reader). |
 | `healpix_zoom` | `null` | Non-negative integer zoom level (`nside = 2**zoom`) used when a HEALPix store carries no `crs`; `healpix` only (refused with another reader). |
@@ -119,10 +119,10 @@ is created:
 
 A stream must always declare what its timestamps represent; the primary run's
 `data.time_*` settings do **not** apply to streams. Omitting both clock forms
-is refused with guidance naming the three common cases:
+is refused with guidance naming the common cases:
 
-1. **Means stamped at the window end** (typical ocean or biogeochemistry model
-   output):
+1. **Means stamped at the window end** (FESOM2, MITgcm and most other model
+   output, but not NEMO):
    - fixed-cadence means: `time_averaging: mean` shifts each timestamp to the
      midpoint between consecutive stamps (the first record half an interval
      earlier), or declare the exact window with `time_stamp: end` and
@@ -135,12 +135,18 @@ is refused with guidance naming the three common cases:
      calendar months or years are accepted with one warning pointing to the
      stamp options (because the first record's midpoint is extrapolated from
      the first interval, which can be up to 1.5 days off for a calendar month).
-2. **Means stamped at the window start** (for example stores written from GRIB
+2. **Means stamped at the window centre** (NEMO, whose XIOS server writes the
+   centre into `time_counter`, and CMIP6 output):
+   - set `time_stamp: centre` and `time_window: <window>` (such as `5 d` or
+     `calendar_month`). `time_averaging: mean` would place every record half a
+     window early; KELP warns of that where the time bounds of the files show
+     the centre or, without bounds, where the reader is `nemo`.
+3. **Means stamped at the window start** (for example stores written from GRIB
    using the reference time):
    - set `time_stamp: start` and `time_window: <window>` (such as `1 h` or
      `calendar_day`). Using `time_averaging: mean` on start-stamped data would
      place every record a whole window early.
-3. **Instantaneous snapshots**:
+4. **Instantaneous snapshots**:
    - set `time_averaging: instant` (or `time_stamp: instant` with
      `time_window`). Each record stays at its decoded timestamp.
 
@@ -182,7 +188,7 @@ stage times `t_k = t_start + time_dir · c_k · step_len` (`c = (0)` for Euler,
 ## 3. Stream readers
 
 Streams reuse the reader registry through a three-method stream protocol
-(`open_stream`, `stream_grid`, `read_stream_record`). All three stream readers
+(`open_stream`, `stream_grid`, `read_stream_record`). All stream readers
 share one file-combining path (`readers/streams.py:combine_source_variables`):
 
 - Each file's raw time numbers are decoded with `cftime` using that file's own
@@ -289,6 +295,28 @@ share one file-combining path (`readers/streams.py:combine_source_variables`):
 - Vector roles pass `check_fesom_frame` on stores that carry `FESOM_*`
   attributes.
 
+### `nemo` and `mitgcm` — sea-ice streams on the run's own C-grid mesh
+
+- Provided by the `readers._sides.SideStreams` mixin (`writing_a_cgrid_reader/declaration.md`
+  §11). Allowed only when the stream's `reader` matches the reader of the run's
+  own mesh and that mesh has velocities on the cell sides (`mesh.nemo_grid:
+  cgrid` or `mesh.type: mitgcm`; a `nemo_grid: tpoint` mesh or another reader's
+  mesh is refused).
+- **Sea ice only:** `nemo` and `mitgcm` streams carry sea-ice fields
+  (`masked_uv` and `conc_at` evaluators: `u`, `v`, `conc`, and optional
+  `thickness` or `volume`) on the run's own cells and sides. Reading any plain
+  field (such as wind or waves) from a `nemo` or `mitgcm` stream is refused:
+  use `reader: cf_latlon` for atmospheric and wave fields.
+- **Layout and checks:** `u` and `v` must each be a single 2-D variable (a
+  length-1 level dimension such as MITgcm `mnc` diagnostics is dropped; more
+  levels are refused) on the run's own horizontal raster, storing the normal
+  ice speeds at the U and V points (`sea_ice/cgrid.md` §14). Missing speeds on
+  open sides stay `NaN`, closed sides are zeroed, and finite non-zero speeds on
+  closed sides are refused at open (first record with any non-zero speed) and
+  at every subsequent record read. Non-velocity roles (`conc`, `thickness`,
+  `volume`) sit on the cell centres (`(E,)`). Side speeds need no vector
+  rotation under `mesh.rotation`.
+
 ---
 
 ## 4. Calendars, coverage, and cadence
@@ -323,9 +351,9 @@ wind.convert_calendar("noleap").to_netcdf("wind_2004_noleap.nc")
 
 The dates stay, 29 February is dropped, and the run blends from the last record of
 28 February to the first of 1 March. The other way round (a no-leap wind for a standard
-ocean) leaves 29 February without records in leap years, a gap longer than the 6 h
-`windage` and `stokes` accept: add that day to the converted file, for example as the mean
-of the two days beside it. A `360_day` calendar on either side needs `align_on`
+ocean) leaves 29 February without records in leap years, a gap that KELP interpolates
+over with a warning or, under `time_averaging: mean`, refuses: add that day to the
+converted file, for example as the mean of the two days beside it. A `360_day` calendar on either side needs `align_on`
 (`convert_calendar("360_day", align_on="date")`; see the xarray documentation for what is
 dropped or repeated).
 
@@ -358,23 +386,26 @@ one record earlier under `time_averaging: mean` when that record exists):
   regardless of module limits. Calendar month and year series under
   `time_averaging: mean` also emit one warning recommending `time_stamp` +
   `time_window`.
-- **Module cadence limits (`max_interval_s`, `warn_interval_s`):** any source
-  interval exceeding `max_interval_s + 60 s` is refused and any interval
-  exceeding `warn_interval_s + 60 s` draws a warning, naming the interval and
-  the two source stamps. When a module configures its cadence limit through
-  `max_forcing_interval_h` (such as `modules.windage` or `modules.stokes`) or
-  `max_bgc_interval_s` (`modules.biofouling`, `modules.regulated_sinking`),
-  the refusal names both the module and that key
-  (`longer than the limit of <limit> s of modules.<m>; give the stream records
-  at the module's cadence, or raise modules.<m>.<key>`); a module
-  without that key (such as `modules.dvm`) gets `longer than the module's limit of <limit> s`. If
-  every planned sample lands on a single record, the
-  check inspects the record's adjacent source intervals instead; a stream with
-  only one record total is refused when a module sets a cadence limit. For
-  example, `modules.dvm` requires light records at most 3 h apart (refused
-  above 3 h, warns above 1 h) and sets no cadence limit on chlorophyll, while
-  `modules.windage` and `modules.stokes` default to 6 h
-  (`max_forcing_interval_h: 6`).
+- **Records far apart:** source records further apart (by more than `60 s`)
+  than the interval a module sets give a warning, and the run goes on; the
+  fields are interpolated linearly in time as always. Roles and realizations
+  that meet the same length of interval in one stream (or one file key of the
+  run's own output) share one warning per module. The interval is a key of
+  the module, and a higher value silences the warning:
+  `max_forcing_interval_h` (`windage`, `stokes`, `oil`, `iceberg`; 6 h),
+  `ice_max_interval_d` (`oil`, `iceberg`; 1 day), `ocean_max_interval_d`
+  (`iceberg`, the run's own output; 1 day) and `max_bgc_interval_s`
+  (`biofouling`, `regulated_sinking`; 5 days). `sea_ice` has no key and warns
+  above one day. What longer means lose stands with the modules:
+  [wind](surface_drift/setup.md) §3.3, [sea ice](sea_ice/pure.md) §3,
+  [icebergs](iceberg/inputs.md) §4.
+- **Light is the exception:** `modules.dvm` refuses light records more than 3 h
+  apart and warns above 1 h; it sets no interval for chlorophyll.
+- If every planned sample lands on a single record, the check looks at the
+  record's adjacent source intervals instead. A stream with only one record in
+  total has no interval: `dvm` refuses it as light, for the other modules the
+  coverage rule above decides, which needs every sample at that instant.
+
 
 ---
 
@@ -427,7 +458,8 @@ never rotate vectors themselves:
   vector pair is rotated once into the tracking frame when loaded into the
   stream cache (`numerics/stream_sampling.py:rotate_record_vectors`), using the
   mesh nodes' geographic coordinates and the same rotation as the primary
-  readers.
+  readers. On C-grid sea-ice streams (`nemo`, `mitgcm`, `grid.mesh.sides` set),
+  side speeds are normal to the cell sides and are not rotated.
 - **Latitude-longitude streams (`cf_latlon`) under `mesh.rotation`:** the
   sampler (`sample_latlon_vector`) un-rotates each sample position to
   geographic coordinates, samples both components there, and rotates the vector
@@ -437,7 +469,7 @@ never rotate vectors themselves:
   frame).
 - **FESOM2 vector-frame rule:** vector roles in FESOM2 files and in HEALPix
   stores carrying `FESOM_*` attributes are checked with
-  `readers.check_fesom_frame` (`io_and_time.md` §2).
+  `readers.check_fesom_frame` (`io_and_time/finding_files.md` §2).
 
 ---
 
@@ -494,7 +526,7 @@ mesh, the block has one more line:
 The last part stands only where a module of the run stops a particle without a
 value (`windage`, the wind drag of `oil`, `stokes` with `on_missing: fail` or
 `source: wind_fraction`); then seeds outside the area draw a warning, and the end
-of the run counts the particles stopped (`surface_drift.md` §4.1).
+of the run counts the particles stopped (`surface_drift/missing_data.md` §4.1).
 
 ### Output attributes, run records, and restarts
 
@@ -569,14 +601,15 @@ of the run counts the particles stopped (`surface_drift.md` §4.1).
   fields only; stream fields are not written to trajectory stores.
 - **No forcing cycling:** `time.on_exhausted: cycle` is refused when any
   auxiliary stream is configured.
-- **Scope with `velocity_add` kernels:** supported on `fesom2` and `healpix`
-  (`dual`) meshes in 2-D or 3-D z-level with `mode.uv_vertical: layer`, and on
-  side-velocity C-grid meshes (`mesh.nemo_grid: cgrid` or `mesh.type: mitgcm`, `nemo.md` §5b) in 2-D
-  only (with diffusion off or `uniform` horizontal diffusion), with integrators
-  `euler`/`rk2`/`rk4`, `temporal_reconstruction: linear`, and diffusion off or
-  `split`/`split_rk` (not `combined`, not `rk45`, not `pchip`, not
-  `uv_vertical: linear`, not 3-D C-grid, not NEMO T-point, not FESOM-C or
-  FESOM 1.4, and not combined with a masked primary sea-ice velocity). In runs
+- **Scope with `velocity_add` kernels:** supported on `fesom2`, `healpix`
+  (`dual`), and side-velocity C-grid meshes (`mesh.nemo_grid: cgrid` or
+  `mesh.type: mitgcm`, `cgrid_modules.md`) in 2-D and 3-D z-level with
+  `mode.uv_vertical: layer`, with integrators `euler`/`rk2`/`rk4`,
+  `temporal_reconstruction: linear`, and diffusion off or `split`/`split_rk`
+  (`uniform` only on side-velocity meshes, isotropic `kh_zonal == kh_meridional`
+  and optional `A_z` in 3-D; not `combined`, not `rk45`, not `pchip`, not
+  `uv_vertical: linear`, not NEMO T-point, not FESOM-C or FESOM 1.4, and not
+  combined with a masked primary sea-ice velocity). In runs
   with a `velocity_add` kernel, every in-run statistics consumer of the primary
   horizontal velocity (`u`, `v`, `u_eddy`, `v_eddy`, `delta_u`/`delta_v`,
   `change_u`/`change_v`, `statistics.references`, `age_moments`
@@ -594,23 +627,33 @@ through `kelp.api` (full developer contracts, signatures, and traps live in
 [`docs/dev/engine.md`](dev/engine.md), [`docs/dev/integrators.md`](dev/integrators.md),
 and [`docs/dev/readers.md`](dev/readers.md)):
 
-- **Declaring a stream field (`FieldRequirement`):** return
-  `FieldRequirement(stream, var, role, north=None, level=None, units=None,
-  max_interval_s=None, warn_interval_s=None)` from `required_fields()`, where
-  `role` is `"passive_step"` (Stage 2, step start, held over the whole step) or
-  `"active_stage"` (Stage 3, every RK stage). Every declared requirement must
+- **Declaring a stream or primary field (`FieldRequirement`):** return
+  `FieldRequirement(stream, var, role, evaluator=None, params=None, north=None,
+  level=None, units=None, max_interval_s=None, warn_interval_s=None,
+  source_var=None, depth_from=None, offset_const=None, cadence_key=None)` from
+  `required_fields()`, where `role` is `"passive_step"` (Stage 2, step start,
+  held over the whole step) or `"active_stage"` (Stage 3, every RK stage). On
+  `stream="primary"`, `source_var` reads a scalar from the run's own ocean
+  output (at the particle's depth or at a `float64` property named by
+  `depth_from`). Four evaluators read the run's own output over a depth or at it:
+  `column_mean` gives the mean of the velocity or of a scalar from the surface
+  down to `depth_from`, `column_anomaly` the mean of the velocity minus its top
+  layer, `column_at` the velocity of the layer that holds `depth_from`, and `column_top` the velocity of the top layer (`dev/engine.md`,
+  `dev/numerics.md`). Every declared requirement must
   be read by at least one kernel of the module (`field.<v>` and `field_ok.<v>`,
   or `field_ok.<v>` alone). The driver guarantees finite values: where a sample
   is missing or invalid, `field.<v> = 0.0` and `field_ok.<v> = 0.0` (both
-  components of a vector share one `ok`). Any kernel reading `field.<v>` must
-  also read `field_ok.<v>`.
+  components of a vector share one `ok`). Any kernel reading
+  `field.<v>` must also read `field_ok.<v>`.
 - **`update_state` (Stage 2):** runs once per step after activation, expiry,
   and `init_particles`, before the integrator, on particles whose step-start
   status is in `KernelSpec.statuses` (default `("ALIVE",)`). Writes the
   module's own properties (record-scope float or integer, or trajectory-scope,
   with optional `write_when` masks); supports counter-based random draws keyed
   by `(seed, real_id, pid, g)`, the step-start `status` and `reason`,
-  `n_j2000`, `lon_geo`/`lat_geo` (with `needs_geo_pos=True`), and `layer`/`layer_dz` on 3-D z-level runs.
+  `n_j2000`, `lon_geo`/`lat_geo` (with `needs_geo_pos=True`), and `layer`/`layer_dz` and
+  `on_bed` (1 for a particle at or below the bed of its column at the step
+  start, else 0) on 3-D z-level runs.
   Diagnostic record properties that need not persist across restarts can set
   `PropertySpec(..., restart=False)` (e.g. `dvm_phase` in `modules.dvm`): they
   are omitted from checkpoints and hold the record fill wherever the kernel did

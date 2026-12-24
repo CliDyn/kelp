@@ -59,6 +59,17 @@ class ReaderDeclaration:
     time_stamp_hint : (str, str), optional
         For the warning of such a run: how the model stamps its records, and a
         closing sentence (with its leading space) on the options that say so.
+    stamps_centred : bool
+        The model stamps a mean at the CENTRE of its averaging window, as the first text of
+        ``time_stamp_hint`` says: a run with ``time_averaging: mean`` on files without time
+        bounds is warned with that text.
+    var_az : callable, optional
+        The mesh options -> None when the reader reads a field of the vertical
+        diffusivity (``diffusion.var_az``), else a sentence that says why not.  None:
+        it reads no such field.
+    scalar_files : callable
+        The mesh options -> True when the reader takes its scalars from files of
+        their own (``data.ncinput_scalars``).
     """
     mesh_options: Tuple[MeshOption, ...] = ()
     velocity_layout: Callable[[Mapping[str, Any]], Optional[str]] = lambda options: None
@@ -66,6 +77,9 @@ class ReaderDeclaration:
     needs: Optional[Callable[[Any], None]] = None
     time_averaging_default: Optional[str] = None
     time_stamp_hint: Optional[Tuple[str, str]] = None
+    stamps_centred: bool = False
+    var_az: Optional[Callable[[Mapping[str, Any]], Optional[str]]] = None
+    scalar_files: Callable[[Mapping[str, Any]], bool] = lambda options: False
 
 
 def declaration(mesh_type: str) -> ReaderDeclaration:

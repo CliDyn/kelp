@@ -1,10 +1,11 @@
 """Tests for vertical Az diffusion (TODO 2.2b).
 
-Covers, in TDD order: the scalar kick kernel (moments, Itô drift,
+Covers, in TDD order: the scalar kick kernel of a constant Az (moments,
 forward/backward symmetry, determinism), the reflective boundary fold,
 nearest-node column Az evaluation, the state-level split hook (incl. the
 well-mixed condition), config validation, VelocityField/LazyLerpField
-plumbing, the FESOM2 ``var_az`` read, and tracking-level wiring.
+plumbing, the FESOM2 ``var_az`` read, and tracking-level wiring.  The kick
+in an Az field: ``test_az_field_kick.py``.
 
 Design notes: docs/diffusion.md (vertical Az section).
 """
@@ -50,11 +51,11 @@ def _state_at(mesh, P, z0):
 # Scalar kick kernel
 # ---------------------------------------------------------------------------
 
-def _collect_kicks(az, daz_dz, dt, P, seed=42, real_id=0, step_i=3):
+def _collect_kicks(az, dt, P, seed=42, real_id=0, step_i=3):
     dz = np.empty(P, dtype=np.float64)
     for i in range(P):
         dz[i] = diffusion_az_step_meters(
-            az, daz_dz, dt,
+            az, dt,
             np.uint64(seed), np.uint64(real_id), np.uint64(i),
             np.uint64(step_i),
         )
@@ -68,45 +69,22 @@ class TestAzKickKernel:
         assert COMP_VERTICAL != COMP_HORIZONTAL
 
     def test_constant_az_moments(self):
-        """Zero-gradient kick is unbiased with variance 2·Az·dt."""
+        """The kick is unbiased with variance 2·Az·dt."""
         az, dt, P = 0.01, 600.0, 100_000
-        dz = _collect_kicks(az, 0.0, dt, P)
+        dz = _collect_kicks(az, dt, P)
         expected_var = 2.0 * az * dt
         # SE of the mean ≈ sqrt(var/P) ≈ 0.011 m — allow ~4σ.
         assert abs(dz.mean()) < 0.045
         assert abs(dz.var() / expected_var - 1.0) < 0.05
 
-    def test_ito_drift_shifts_mean(self):
-        """A nonzero ∂Az/∂z contributes the deterministic drift b·dt.
-
-        Visser (1997): without this term particles pile up in Az minima.
-        """
-        az, b, dt, P = 1.0e-4, 1.0e-4, 600.0, 100_000
-        dz = _collect_kicks(az, b, dt, P)
-        drift = b * dt  # 0.06 m; noise SE of the mean ≈ 0.0011 m
-        assert abs(dz.mean() - drift) < 0.1 * drift
-        # The drift must not change the spread.
-        assert abs(dz.var() / (2.0 * az * dt) - 1.0) < 0.05
-
-    def test_backward_dt_keeps_the_drift(self):
-        """The Itô drift is part of the diffusion, not of the advection.
-
-        Backward tracking reverses the advection only: the adjoint of the
-        advection-diffusion operator keeps ``+dAz/dz`` (review 2026-09-22,
-        M06).  A signed drift would give a backward stationary density
-        proportional to Az**-2 in a closed column.
-        """
-        az, b, dt, P = 1.0e-4, 1.0e-4, 600.0, 100_000
-        dz_fwd = _collect_kicks(az, b, dt, P)
-        dz_back = _collect_kicks(az, b, -dt, P)
-        # same RNG keys, drift and noise both direction-free
-        np.testing.assert_array_equal(dz_back, dz_fwd)
-        assert abs(dz_back.mean() - b * dt) < 0.1 * b * dt
-        assert abs(dz_back.var() / (2.0 * az * dt) - 1.0) < 0.05
+    def test_backward_dt_is_the_forward_kick(self):
+        """Diffusion mixes in both directions of time (review 2026-09-22, M06)."""
+        np.testing.assert_array_equal(_collect_kicks(1.0e-4, -600.0, 1000),
+                                      _collect_kicks(1.0e-4, 600.0, 1000))
 
     def test_deterministic_and_component_independent(self):
         """Same key → identical kick; the draw sits on COMP_VERTICAL."""
-        args = (0.01, 0.0, 600.0, np.uint64(7), np.uint64(1),
+        args = (0.01, 600.0, np.uint64(7), np.uint64(1),
                 np.uint64(123), np.uint64(9))
         a = diffusion_az_step_meters(*args)
         b = diffusion_az_step_meters(*args)
@@ -166,100 +144,6 @@ class TestReflectDepth:
         for z in rng.uniform(-100.0, 100.0, size=500):
             r = reflect_depth(float(z), 1.0, 7.5)
             assert 1.0 <= r <= 7.5
-
-
-# ---------------------------------------------------------------------------
-# Nearest-node column Az evaluation (field mode, z-level)
-# ---------------------------------------------------------------------------
-
-class TestAzColumnValueGradient:
-    """Az field is node-based (K, N) at interfaces, like ``w``."""
-
-    Z_LEVELS = np.array([0.0, 10.0, 20.0, 30.0, 40.0])
-
-    def _field(self, col):
-        """One-node mesh column → (K, 1) field."""
-        return np.asarray(col, dtype=np.float64).reshape(-1, 1)
-
-    def test_linear_profile_exact(self):
-        from kelp.numerics.diffusion import az_column_value_gradient
-        a, b = 2.0e-3, 1.0e-4
-        field = self._field(a + b * self.Z_LEVELS)
-        az, g = az_column_value_gradient(field, self.Z_LEVELS, 0, 15.0, 40.0)
-        assert az == pytest.approx(a + b * 15.0)
-        assert g == pytest.approx(b)
-
-    def test_quadratic_profile_layer_slope(self):
-        from kelp.numerics.diffusion import az_column_value_gradient
-        field = self._field((self.Z_LEVELS / 10.0) ** 2)  # 0, 1, 4, 9, 16
-        az, g = az_column_value_gradient(field, self.Z_LEVELS, 0, 15.0, 40.0)
-        # Value: lerp inside layer [10, 20] → 2.5.
-        assert az == pytest.approx(2.5)
-        # Gradient: slope of the segment [10, 20] → (4 − 1) / 10 = 0.3.
-        assert g == pytest.approx(0.3)
-
-    def test_surface_one_sided(self):
-        from kelp.numerics.diffusion import az_column_value_gradient
-        field = self._field((self.Z_LEVELS / 10.0) ** 2)
-        az, g = az_column_value_gradient(field, self.Z_LEVELS, 0, 0.0, 40.0)
-        assert az == pytest.approx(0.0)
-        # Slope of the top segment [0, 10]: (1 − 0) / 10 = 0.1 (the field
-        # is linear BETWEEN interfaces, not the continuous quadratic).
-        assert g == pytest.approx(0.1)
-
-    def test_bottom_aware_clamp(self):
-        from kelp.numerics.diffusion import az_column_value_gradient
-        a, b = 2.0e-3, 1.0e-4
-        field = self._field(a + b * self.Z_LEVELS)
-        # Node bottom at 25 m — evaluation below bottom clamps to 25.
-        az, g = az_column_value_gradient(field, self.Z_LEVELS, 0, 28.0, 25.0)
-        assert az == pytest.approx(a + b * 25.0)
-        assert g == pytest.approx(b)  # one-sided upward, linear → exact
-
-    def test_gradient_is_slope_of_the_interpolant(self):
-        """The drift is dAz/dz of the SAME piecewise-linear Az the noise
-        uses (review 2026-09-22, M03).  The old half-layer central
-        difference straddled the next interface: at 0.75 m on
-        Az = 1, 2, 1 at 0, 1, 2 m it returned 0.5 instead of 1.0."""
-        from kelp.numerics.diffusion import az_column_value_gradient
-        field = self._field([1.0, 2.0, 1.0])
-        z = np.array([0.0, 1.0, 2.0])
-        az, g = az_column_value_gradient(field, z, 0, 0.75, 2.0)
-        assert az == pytest.approx(1.75)
-        assert g == pytest.approx(1.0)
-        az, g = az_column_value_gradient(field, z, 0, 1.25, 2.0)
-        assert az == pytest.approx(1.75)
-        assert g == pytest.approx(-1.0)
-        # exactly on an interface: the segment above it (the layer search)
-        _, g = az_column_value_gradient(field, z, 0, 1.0, 2.0)
-        assert g == pytest.approx(1.0)
-
-    def test_uniform_density_is_stationary_for_the_generator(self):
-        """Generator check, free of Monte-Carlo noise: for a closed column
-        and any f with f' = 0 at both walls, the uniform density is
-        stationary iff  ∫ (b f' + Az f'') dz = 0.  With b the derivative of
-        the interpolant this is integration by parts; the old stencil gave
-        0.363 (normalised) on this profile."""
-        from kelp.numerics.diffusion import az_column_value_gradient
-        field = self._field([1.0, 2.0, 1.0])
-        zl = np.array([0.0, 1.0, 2.0])
-        n = 20000
-        zc = (np.arange(n) + 0.5) * (2.0 / n)
-        fp = -np.pi * np.sin(np.pi * zc)
-        fpp = -np.pi ** 2 * np.cos(np.pi * zc)
-        acc = 0.0
-        for zi, a1, a2 in zip(zc, fp, fpp):
-            az, b = az_column_value_gradient(field, zl, 0, float(zi), 2.0)
-            acc += b * a1 + az * a2
-        assert abs(acc * (2.0 / n) / 2.0) < 1e-5
-
-    def test_single_interface_column(self):
-        from kelp.numerics.diffusion import az_column_value_gradient
-        field = self._field([3.0e-3])
-        az, g = az_column_value_gradient(
-            field, np.array([0.0]), 0, 5.0, 40.0)
-        assert az == pytest.approx(3.0e-3)
-        assert g == 0.0
 
 
 # ---------------------------------------------------------------------------
@@ -336,12 +220,11 @@ class TestApplySplitAzKick:
         assert np.array_equal(out.z[::2], post.z[::2])
         assert not np.allclose(out.z[1::2], post.z[1::2])
 
-    def test_backward_drift_kept_at_hook_level(self):
-        """time_dir=-1 with POSITIVE dt must NOT reverse the Itô drift.
-
-        Tracking passes a positive dt and carries the direction in
-        time_dir; the hook receives the signed dt, and the kernel must
-        use |dt| for the drift as for the noise (review 2026-09-22, M06).
+    def test_backward_mean_displacement_at_hook_level(self):
+        """time_dir=-1 with POSITIVE dt: the mean displacement stays
+        ``+dAz/dz |dt|``, as forward: diffusion mixes in both directions of
+        time (review 2026-09-22, M06).  Tracking passes a positive dt and
+        carries the direction in time_dir.
         """
         from kelp.numerics.integrators import _apply_split_az_kick
         mesh = _make_mesh(5.0, 5.0)
@@ -373,7 +256,7 @@ class TestApplySplitAzKick:
             _apply_split_az_kick(post, post, mesh, 600.0, args, vel)
 
     def test_negative_az_zeroes_kick_entirely(self):
-        """Corrupt negative Az must not leave a live gradient drift."""
+        """Corrupt negative Az must not move anybody."""
         from kelp.numerics.integrators import _apply_split_az_kick
         mesh = _make_mesh(5.0, 5.0)
         vel = _make_vel_3d(mesh)
@@ -397,8 +280,9 @@ class TestApplySplitAzKick:
         assert np.array_equal(out.status, post.status)
         assert np.array_equal(out.nearest_node, post.nearest_node)
 
-    def test_field_az_drift(self):
-        """With a field Az the Itô drift pushes the mean by ∂Az/∂z·dt."""
+    def test_field_az_mean_displacement(self):
+        """In a field Az the mean displacement is ∂Az/∂z·dt: the refused
+        kicks give it, the proposal has none."""
         from kelp.numerics.integrators import _apply_split_az_kick
         mesh = _make_mesh(5.0, 5.0)
         vel = _make_vel_3d(mesh)
@@ -420,11 +304,10 @@ class TestApplySplitAzKick:
         only (review 2026-09-22, M06); with the old signed drift a
         backward ensemble drifted towards the Az minimum.
 
-        The standard Visser criterion: with the Itô drift in place the
-        equilibrium density in a closed column is uniform.  Without the
-        drift the density would pile up toward the Az minimum
-        (p ∝ 1/Az — a factor-10 surface excess for this profile),
-        which the bin bounds below reject by a wide margin.
+        Kicks of the size of the local Az that are all done pile the
+        particles up toward the Az minimum (p ∝ 1/Az — a factor-10 surface
+        excess for this profile), which the bin bounds below reject by a
+        wide margin.
         """
         from kelp.numerics.integrators import _apply_split_az_kick
         mesh = _make_mesh(5.0, 5.0)          # column [0, 200] m
@@ -902,7 +785,7 @@ class TestMultiyearVarAz:
                             vertical="nz")
 
     def test_exact_layout_assembles_av(self, tmp_path):
-        """cycle1-style per-var-per-year output: Av.fesom.<year>.nc must
+        """Output in one file per variable and year: Av.fesom.<year>.nc must
         join the assembled family when the az kick is on (review B4 —
         without this the feature is unusable on its target dataset)."""
         from tests.test_fesom2_multiyear import _mode
@@ -1061,6 +944,19 @@ class TestTrackingGuardsAndE2E:
             assert nc.getncattr("diffusion_var_az") == "Av"
             z = np.array(nc.variables["z"][:])
         assert np.std(z[:, -1] - z[:, 0]) > 0.1
+
+    @pytest.mark.parametrize("keep, warns", [(2, True), (None, False)])
+    def test_a_level_cut_above_the_floor_warns(self, tmp_path, keep, warns):
+        """The field ends at the last kept interface, and the kick with it."""
+        import warnings
+        from kelp.tracking import run_tracking
+        cfg = self._fesom2_3d_cfg(tmp_path, az_profile=np.full(5, 1.0e-3), var_az="Av")
+        cfg.mode.max_levels = keep
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            run_tracking(cfg)
+        texts = [str(w.message) for w in caught if "the field ends at 10 m" in str(w.message)]
+        assert len(texts) == warns
 
     def test_probe_rejects_mid_layer_before_writer(self, tmp_path):
         """A wrong-layout Av must fail BEFORE the output file exists
