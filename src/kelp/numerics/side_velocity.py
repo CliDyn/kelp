@@ -479,7 +479,10 @@ def side_step_3d(state: ParticleState, vel, mesh, dt: float, time_dir: float,
         interpolation between two records), ``diffusion``
         (:func:`apply_side_kicks`) and ``stage_hook`` (the velocity terms,
         ``stage_hook(n, lon, lat, z, U, V, ok, mask) -> (U, V, ok)`` with ``z``
-        in metres; from the generic RK driver).  ``recon`` (PCHIP) is refused.
+        in metres; from the generic RK driver).  With a velocity lock also
+        ``w_hold`` (no vertical motion where True), ``final_hook`` (the hold of
+        ``_rk4_step_unfused``, its ``z_new`` in levels) and ``kh_scale`` (no kick
+        where 0, or None).  ``recon`` (PCHIP) is refused.
 
     Returns
     -------
@@ -519,7 +522,7 @@ def side_step_3d(state: ParticleState, vel, mesh, dt: float, time_dir: float,
     nn0 = find_nearest_nodes(mesh, state.lon, state.lat)     # fresh: a carried nearest_node may be stale (-1)
     e0, ok0 = find_containing_elements(mesh, state.lon, state.lat, nn0)   # start cell: s0 and stage 1
     s0 = level_coord(mesh, e0, ok0, z=state.z)
-    hook = kwargs.get("stage_hook")
+    hook, w_hold = kwargs.get("stage_hook"), kwargs.get("w_hold")
     ks, first = [], None
     for n, sv in enumerate(stages):
         if n:
@@ -534,6 +537,8 @@ def side_step_3d(state: ParticleState, vel, mesh, dt: float, time_dir: float,
         U, V, W, ok_n = interp_side_velocity_3d(
             lon, lat, s, ok, mesh, sv, nn, time_dir,
             elems=None if e is None else np.where(found, e, -1))
+        if w_hold is not None:
+            W = np.where(w_hold, 0.0, W)
         if hook is not None:
             z = np.where((s == s0) & (e == e0), state.z, level_coord(mesh, e, found, s=s))
             U, V, ok_n = hook(n, lon, lat, z, U, V, ok_n, ok)
@@ -545,6 +550,11 @@ def side_step_3d(state: ParticleState, vel, mesh, dt: float, time_dir: float,
     lon = np.where(ok, wrap_lon(state.lon + d[0]), state.lon)
     lat = np.where(ok, clamp_lat(state.lat + d[1]), state.lat)
     s = np.where(ok, np.maximum(s0 + d[2], 0.0), s0)
+    held = np.zeros(ok.size, dtype=bool)
+    if kwargs.get("final_hook") is not None:
+        held = kwargs["final_hook"](lon, lat, s, alive & ~ok)
+        lon, lat, s = (np.where(held, o, n_) for o, n_ in
+                       ((state.lon, lon), (state.lat, lat), (s0, s)))
     nn = find_nearest_nodes(mesh, lon, lat)
     e1, in_dom = find_containing_elements(mesh, lon, lat, nn)       # end cell: the domain check and s -> z
     interp_failed = alive & ~ok
@@ -564,7 +574,7 @@ def side_step_3d(state: ParticleState, vel, mesh, dt: float, time_dir: float,
     if hook is not None:
         # a push over a bottom step ends on the bed of the shallower cell, as on node meshes
         z_top = float(mesh.sides.vertical.zw[0])
-        z = into_column(z, side_column(mesh, e1, in_dom & alive & ~failed, z_top), z_top)
+        z = into_column(z, side_column(mesh, e1, in_dom & alive & ~(failed | held), z_top), z_top)
     # vel_w in m/s: the first stage's ds/dt times the start cell's thickness
     _, e3 = cell_thickness(mesh, e0, ok0, np.floor(s0).astype(int))
     w_ms = first[2] * e3
@@ -575,8 +585,10 @@ def side_step_3d(state: ParticleState, vel, mesh, dt: float, time_dir: float,
                         u=first[0], v=first[1], w=w_ms, failure_reason=reason)
     if diffusion is None:
         return out
-    return apply_side_kicks(state.replace(nearest_node=nn0), out, mesh, vel, dt, time_dir,
-                            diffusion, e1, in_dom)
+    kicked = apply_side_kicks(state.replace(nearest_node=nn0), out, mesh, vel, dt, time_dir,
+                              diffusion, e1, in_dom)
+    kh_scale = kwargs.get("kh_scale")
+    return kicked if kh_scale is None else I._restore_locked_kick(out, kicked, kh_scale)
 
 
 # ---------------------------------------------------------------------------

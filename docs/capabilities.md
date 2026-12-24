@@ -82,7 +82,8 @@ rows are evaluated from top to bottom and the first matching row decides.
 | side_3d_bgc_traits | numba | side | z_level | any | any | bgc_traits | yes | the bed, the layer and the fields of the containing cell |
 | side_3d_windage | numba | side | z_level | any | any | windage | yes | the bed, the layer and the fields of the containing cell |
 | side_3d_stokes | numba | side | z_level | any | any | stokes | yes | the bed, the layer and the fields of the containing cell |
-| side_3d | numba | side | z_level | any | any | any | no | with velocities on the cell sides a 3-D run takes buoyancy, dvm, biofouling, regulated_sinking, bgc_traits, windage and stokes |
+| side_3d_sea_ice | numba | side | z_level | any | any | sea_ice/two_state | yes | the bed, the layer and the fields of the containing cell |
+| side_3d | numba | side | z_level | any | any | any | no | with velocities on the cell sides a 3-D run takes buoyancy, dvm, biofouling, regulated_sinking, bgc_traits, windage, stokes and sea_ice with mode: two_state |
 | buoyancy_2d | any | any | 2d | any | any | buoyancy | no | buoyancy needs a 3-D run (mode.Fdrift3D: true) |
 | buoyancy_sigma | numba | fesomc | sigma | any | any | buoyancy | yes | the vertical column step on the end-of-step sigma column |
 | dvm_2d | any | any | 2d | any | any | dvm | no | diel migration needs a 3-D run (mode.Fdrift3D: true) |
@@ -102,10 +103,12 @@ rows are evaluated from top to bottom and the first matching row decides.
 | fesomc_sigma | numba | fesomc | sigma | any | any | any | no | no other module supports sigma coordinates in this version |
 | sea_ice_two_state_fesom2 | numba | fesom2 | any | any | any | sea_ice/two_state | yes | two-state ice on the FESOM2 node mesh |
 | sea_ice_two_state_healpix | numba | healpix | any | any | any | sea_ice/two_state | yes | two-state ice on the HEALPix dual mesh |
-| sea_ice_two_state_other | any | any | any | any | any | sea_ice/two_state | no | two-state ice runs on fesom2 or healpix (z-levels in 3-D) in this version |
+| sea_ice_two_state_side | numba | side | 2d | any | any | sea_ice/two_state | yes | two-state ice of the containing cell |
+| sea_ice_two_state_other | any | any | any | any | any | sea_ice/two_state | no | two-state ice runs on fesom2, on healpix or on meshes with velocities on the cell sides (z-levels in 3-D) in this version |
 | sea_ice_fesom2 | numba | fesom2 | 2d | any | off | sea_ice/pure | yes | pure-ice mode on the FESOM2 node mesh |
 | sea_ice_healpix | numba | healpix | 2d | any | off | sea_ice/pure | yes | pure-ice mode on the HEALPix dual mesh |
-| sea_ice_other | any | any | any | any | any | sea_ice/pure | no | pure-ice mode runs 2-D on fesom2 or healpix with horizontal diffusion off in this version |
+| sea_ice_side | numba | side | 2d | any | off | sea_ice/pure | yes | pure-ice mode with the ice of the containing cell |
+| sea_ice_other | any | any | any | any | any | sea_ice/pure | no | pure-ice mode runs 2-D on fesom2, on healpix or on meshes with velocities on the cell sides, with horizontal diffusion off, in this version |
 | default | any | any | any | any | any | any | yes | the fixed-step Euler, RK2 and RK4 paths |
 
 The first matching row decides.

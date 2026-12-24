@@ -738,16 +738,25 @@ def stage_field_lock(terms, k: int, lon, lat, z, mask, step_len: float, time_dir
     lat = _float(lat)
     mesh, rec = terms.mesh, terms.records
     has_thick = rec.thick is not None
-    (sel, U_lk, V_lk, ok_lock, conc, conc_ok, uv_ok, thick,
-     thick_ok) = _ice._stream_masked_stage(
-        np.ascontiguousarray(mask), np.ascontiguousarray(_part(terms.in_statuses, sl)),
-        lon, lat, t_k, float(time_dir), *_ice._mesh_gh_args(mesh),
-        mesh.node_to_elems_count, mesh.node_to_elems,
-        mesh.elem_nodes, mesh.nodes_lon, mesh.nodes_lat,
-        _ice._require_node_xyz(mesh), _ice._anchor_exact(mesh),
-        rec.times, rec.u, rec.v, rec.conc, rec.thick if has_thick else rec.conc, has_thick,
-        bool(rec.thick_is_volume), float(rec.scale), float(rec.floor),
-        float(rec.band), float(mesh.r_earth))
+    in_statuses = np.ascontiguousarray(_part(terms.in_statuses, sl))
+    if mesh.sides is not None:
+        from kelp.numerics.side_ice import side_ice
+        sel = np.asarray(mask, dtype=bool) & (in_statuses != 0)
+        ice = side_ice(mesh, rec, t_k, float(time_dir), lon, lat, sel)
+        U_lk, V_lk, ok_lock = ice.u, ice.v, ice.found.astype(np.uint8)
+        conc, conc_ok, uv_ok, thick, thick_ok = (
+            _float(x) for x in (ice.conc, ice.conc_ok, ice.uv_ok, ice.thick, ice.thick_ok))
+    else:
+        (sel, U_lk, V_lk, ok_lock, conc, conc_ok, uv_ok, thick,
+         thick_ok) = _ice._stream_masked_stage(
+            np.ascontiguousarray(mask), in_statuses,
+            lon, lat, t_k, float(time_dir), *_ice._mesh_gh_args(mesh),
+            mesh.node_to_elems_count, mesh.node_to_elems,
+            mesh.elem_nodes, mesh.nodes_lon, mesh.nodes_lat,
+            _ice._require_node_xyz(mesh), _ice._anchor_exact(mesh),
+            rec.times, rec.u, rec.v, rec.conc, rec.thick if has_thick else rec.conc, has_thick,
+            bool(rec.thick_is_volume), float(rec.scale), float(rec.floor),
+            float(rec.band), float(mesh.r_earth))
     alpha = terms.lock.stage(
         sel, int(k), t_k, float(c[k]), dt=float(step_len), time_dir=float(time_dir),
         g=int(terms.g), status=_float(_part(terms.status, sl)),

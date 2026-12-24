@@ -202,11 +202,14 @@ def nemo_cgrid_to_canonical(a, layout: NemoCgridLayout, kind: str, *, vector: bo
         points (exact: NEMO writes bit copies).
         A halo column, the halo row or the mirrored half of the fold row without
         any finite value (published global files may write every point once)
-        carries no copies and is only filled.
+        carries no copies and is only filled.  With ``keep_gaps`` a copy is compared
+        where it and its canonical point both have a number (published ice files
+        have one only where the cell with the same indices has ice).
     name : str
         Name used in error messages.
     keep_gaps : bool
-        Leave NaN / inf as they are, for a field whose missing values are refused.
+        Leave NaN / inf as they are, for a field whose missing values mean something
+        or are refused.  A copy takes that of its canonical point.
 
     Returns
     -------
@@ -239,13 +242,15 @@ def nemo_cgrid_to_canonical(a, layout: NemoCgridLayout, kind: str, *, vector: bo
         sgn = np.ones_like(sgn)
     if check:
         bad = flat[..., dst[k]] != flat[..., src[k]] * sgn[k]
+        if keep_gaps:
+            bad &= np.isfinite(flat[..., dst[k]]) & np.isfinite(flat[..., src[k]])
         if bad.any():
             first = np.argwhere(bad)[0]
             d = int(dst[k][first[-1]])
             diff = np.abs(flat[..., dst[k]] - flat[..., src[k]] * sgn[k])
             raise ValueError(
                 f"{name}: {int(bad.sum())} halo / fold copies differ from their "
-                f"canonical points (max |diff| {float(diff.max()):.3g}, first at "
+                f"canonical points (max |diff| {float(diff[bad].max()):.3g}, first at "
                 f"{tuple(int(x) for x in first[:-1]) + divmod(d, nc)} of the "
                 f"canonical raster): stale copies, a wrong layout, or a field "
                 f"from another grid file")

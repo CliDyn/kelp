@@ -56,11 +56,7 @@ def _variable_files(config, mesh_type: str, ds, var: str) -> List[Tuple[str, Cal
     it; else the single file or store.  HEALPix: the store that holds ``var``.  A reader
     with ``variable_files``: what it gives.  Else ``data.ncinput``.
     """
-    from ..readers import get_reader
     from .primary_ice import _conc_sources
-    own = getattr(get_reader(mesh_type), "variable_files", None)
-    if own is not None:
-        return own(config, var)
     if mesh_type == "fesom2":
         from ..readers import _detect_engine
         from ..readers.fesom2 import _is_exact_layout

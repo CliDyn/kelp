@@ -946,7 +946,7 @@ def generic_step(family: str, state, vel, mesh, dt: float, time_dir: float, laye
     ValueError
         A refused or unknown family, a block size below 1, stage fractions of
         another integrator, a lock of another particle count or another
-        ``time_dir`` than the step's, a lock with the family ``"side_3d"``.
+        ``time_dir`` than the step's.
     """
     block = int(block)
     if block < 1:
@@ -973,11 +973,11 @@ def generic_step(family: str, state, vel, mesh, dt: float, time_dir: float, laye
                          "driver: velocity terms (velocity_add) are refused with it in this "
                          "version")
     if family == "side_3d":
-        if lock is not None:
-            raise ValueError("a velocity lock has no 3-D step with velocities on the cell sides "
-                             "in this version")
         from kelp.numerics.side_velocity import side_step_3d
         kwargs["stage_hook"] = functools.partial(terms.stage, step_len=dt, time_dir=time_dir)
+        if _lock_of(terms) is not None:
+            hooks = _LockHooks(terms, mesh, dt, time_dir, state.alive_mask)
+            kwargs.update(hooks.keywords(), stage_hook=hooks.stage, kh_scale=lock.kh_scale)
         return side_step_3d(state, vel, mesh, dt, time_dir, _NAMES[kind], kwargs)
     if family == "unfused":
         return _unfused(kind, state, vel, mesh, dt, time_dir, layer, terms, kwargs)

@@ -28,7 +28,8 @@ column step forms them only when a term reads them.
 
 A ``post_step`` kernel also runs in 2-D runs (where it reads no column bound),
 and may read the geographic position, ``depth_nn`` (the depth of each
-particle's nearest node), the pure-ice arrays of the step (the ``ice``
+particle's nearest node; on a mesh with velocities on the cell sides and
+levels, in 2-D too, the floor of its cell), the pure-ice arrays of the step (the ``ice``
 mapping of :meth:`PostStep.step`) and the calendar inputs ``cal_md0``,
 ``cal_md``, ``cal_dyear`` (:func:`kelp.engine.solar_time.calendar_md` of the
 step's start and end on the epoch and calendar of the forcing time axis);
@@ -945,11 +946,19 @@ class PostStep:
                                      f"kernels read {', '.join(self._step)}")
                 extra[name] = np.ascontiguousarray(step_inputs[name], dtype=np.float64)
         if self._reads_depth:
-            # the depth of each nearest node, for the particles the kernels run on (0 elsewhere)
+            # the depth of each nearest node, for the particles the kernels run on (0 elsewhere);
+            # on a mesh with velocities on the cell sides and levels the floor of the containing cell
             nn = np.asarray(state.nearest_node)
             depth_nn = np.zeros(n, dtype=np.float64)
             on = mask & (nn >= 0)
-            depth_nn[on] = self._depth[nn[on]]
+            if self._mesh.sides is not None and self._mesh.sides.vertical is not None:
+                from ..core.mesh import find_containing_elements
+                from ..numerics.side_velocity import cell_floor
+                floor = cell_floor(self._mesh, *find_containing_elements(
+                    self._mesh, state.lon[on], state.lat[on], nn[on]))
+                depth_nn[on] = np.nan_to_num(floor)         # outside every cell: 0
+            else:
+                depth_nn[on] = self._depth[nn[on]]
             extra["depth_nn"] = depth_nn
         return extra
 

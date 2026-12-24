@@ -167,7 +167,7 @@ _REFUSALS = [
      "digits or underscores"),
     ("reader_fesom14", "atmos", lambda t: _stream(t / "a.nc", reader="fesom14"),
      "reader 'fesom14' is not a stream reader in this version; valid: cf_latlon, fesom2, "
-     "healpix"),
+     "healpix, mitgcm, nemo"),
     ("reader_unknown", "atmos", lambda t: _stream(t / "a.nc", reader="foo"),
      None),   # the registry's own message
     ("grib_suffix", "atmos", lambda t: _stream("x.grib"),

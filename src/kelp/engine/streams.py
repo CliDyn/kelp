@@ -1260,7 +1260,7 @@ def _grid_text(plan: StreamPlan, mode_cfg) -> str:
         if g.flip_lon:
             text += "; longitudes flipped (descending in the files)"
         return text
-    text = f"the run mesh ({g.n_nodes} nodes)"
+    text = f"the run mesh ({g.n_nodes} {'cells' if g.kind == 'side' else 'nodes'})"
     sizes = sorted({_vertical_size(plan.ds, n) for n, k in g.layouts.items() if k != "2d"}
                    - {None})
     if sizes:
@@ -1312,6 +1312,9 @@ def info_lines(plans: Mapping[str, StreamPlan], mode_cfg=None, *,
         lines.append(f"    {'variables:':<11}" + parts[0])
         for p in parts[1:]:
             lines.append(f"    {'':<11}{p}")
+        if getattr(plan.grid, "kind", None) == "side" and plan.ice is not None:
+            from .primary_ice import SIDE_SPEEDS_TEXT
+            lines.append(f"    {'':<11}ice velocity: {SIDE_SPEEDS_TEXT}")
         lines.append(f"    {'resident:':<11}up to {plan.resident_records} record"
                      f"{'s' if plan.resident_records != 1 else ''}, "
                      f"{plan.resident_bytes / 1e6:.1f} MB")

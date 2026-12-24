@@ -47,7 +47,8 @@ KNOWN_HOOKS = ("init_particles", "update_state", "velocity_add", "velocity_lock"
 #: "ice_thick0_ok" the same at the step start (the ice inputs only in a run with a masked_uv field
 #: requirement; "ice_thick*" only with a conc_at one beside it; "ice_conc0*", "ice_outside" and
 #: "ice_thick0*" only when that requirement is on the primary stream); "depth_nn" the bed depth at
-#: the node nearest the post-hook position; "lon_geo",
+#: the node nearest the post-hook position (on a mesh with velocities on the cell sides and levels
+#: the floor of the cell that contains it); "lon_geo",
 #: "lat_geo" as below; "cal_md0", "cal_md"
 #: 100*month + day + seconds_of_day/86400 at the step start and end and "cal_dyear" the calendar
 #: year at the step end minus at the step start, on the calendar of the forcing time axis;

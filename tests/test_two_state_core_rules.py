@@ -205,14 +205,16 @@ def test_reentrainment_owns_surface_hit():
 # 4. the capability rows
 # ---------------------------------------------------------------------------
 
-_OTHER = ("two-state ice runs on fesom2 or healpix (z-levels in 3-D) in this version")
+_OTHER = ("two-state ice runs on fesom2, on healpix or on meshes with velocities on the cell sides "
+          "(z-levels in 3-D) in this version")
 
 
 def test_rows():
     """``sea_ice/two_state`` is allowed on fesom2 and healpix for 2-D and z-level runs with
-    Euler, RK2 and RK4 and every diffusion scheme; fesomc, the NEMO meshes and fesom14 are
-    refused by ``sea_ice_two_state_other`` (rk45, a sigma run and the NEMO C-grid in 3-D by
-    their earlier rows); ``sea_ice/pure`` gets the pure-ice rows exactly as before, and the module
+    Euler, RK2 and RK4 and every diffusion scheme, and so with velocities on the cell sides
+    (another row in 3-D); fesomc, the NEMO T-points and fesom14 are refused by
+    ``sea_ice_two_state_other`` (rk45 and a sigma run by their earlier rows);
+    ``sea_ice/pure`` gets the pure-ice rows exactly as before, and the module
     name ``sea_ice`` itself no sea-ice row.  The rows sit before the pure-ice rows, after
     ``rk45``; ``check_capabilities`` matches the capability name.
 
@@ -230,16 +232,17 @@ def test_rows():
                         assert (pure.row_id, pure.allowed) == ("sea_ice_other", False)
                     assert verdict(_facts(vertical, mesh, integ, diff), "sea_ice").row_id \
                         == "default"
-    for mesh, vertical in (("fesomc", "2d"), ("side", "2d"), ("nemo", "2d"),
-                           ("fesom14", "2d"), ("fesom14", "z_level"),
-                           ("nemo", "z_level")):
+    for mesh, vertical in (("fesomc", "2d"), ("nemo", "2d"), ("fesom14", "2d"),
+                           ("fesom14", "z_level"), ("nemo", "z_level")):
         row = verdict(_facts(vertical, mesh), "sea_ice/two_state")
         assert (row.row_id, row.allowed, row.reason) == ("sea_ice_two_state_other", False,
                                                         _OTHER), (mesh, vertical)
     for facts, row_id in ((_facts(integrator="rk45"), "rk45"),
-                          (_facts("sigma", "fesomc"), "fesomc_sigma"),
-                          (_facts("z_level", "side"), "side_3d")):
+                          (_facts("sigma", "fesomc"), "fesomc_sigma")):
         assert verdict(facts, "sea_ice/two_state").row_id == row_id
+    for vertical, row_id in (("2d", "sea_ice_two_state_side"), ("z_level", "side_3d_sea_ice")):
+        row = verdict(_facts(vertical, "side"), "sea_ice/two_state")
+        assert (row.row_id, row.allowed) == (row_id, True)
     ids = [r.row_id for r in capabilities.ROWS]
     assert ids.index("rk45") < ids.index("sea_ice_two_state_fesom2") \
         < ids.index("sea_ice_two_state_healpix") < ids.index("sea_ice_two_state_other") \

@@ -778,7 +778,8 @@ def rotate_record_vectors(record: Mapping[str, np.ndarray], grid,
         rotated mesh rotates the pairs node by node
         (:func:`rotate_node_vectors`); a latitude-longitude grid (no
         ``mesh``) keeps geographic components, which
-        :func:`sample_latlon_vector` rotates at the sample position.
+        :func:`sample_latlon_vector` rotates at the sample position; a speed
+        through a cell side (``mesh.sides``) is the same in every frame.
     pairs : sequence of (east key, north key)
         The vector roles of the stream (``StreamField.role``,
         ``StreamField.north``).  A pair listed twice is rotated once; a key
@@ -802,7 +803,8 @@ def rotate_record_vectors(record: Mapping[str, np.ndarray], grid,
                     "a component belongs to one vector")
     out = dict(record)
     mesh = getattr(grid, "mesh", None)
-    if mesh is None or getattr(mesh, "rotation_angles", None) is None:
+    if (mesh is None or getattr(mesh, "rotation_angles", None) is None
+            or getattr(mesh, "sides", None) is not None):
         return out
     for e, n in unique:
         out[e], out[n] = rotate_node_vectors(record[e], record[n], mesh)

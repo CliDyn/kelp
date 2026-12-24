@@ -22,8 +22,9 @@ import xarray as xr
 from ...core.io import VelocityField
 from ...core.mesh import Mesh
 from .. import _detect_engine, files_text, register, set_meshpath
-from .._sides import gather, refuse_other_times, w_from_side_fluxes
-from ._grid import TIME_DIMS, build_mesh, find, load_grid
+from .._sides import (SideStreams, gather, refuse_other_times, refuse_speeds_on_land, velocity_names,
+                      w_from_side_fluxes)
+from ._grid import TIME_DIMS, ReaderData, build_mesh, find, load_grid
 
 _U = ("UVEL", "U", "uVeltave")
 _V = ("VVEL", "V", "vVeltave")
@@ -161,7 +162,7 @@ def _refuse_other_levels(da: xr.DataArray, levels: dict, u: xr.DataArray, want: 
 
 
 @register("mitgcm")
-class MitgcmReader:
+class MitgcmReader(SideStreams):
     """Reader for the output of one MITgcm run."""
 
     @staticmethod
@@ -316,12 +317,27 @@ class MitgcmReader:
         return [(path, partial(opener, path)) for _, path in sorted(found, key=lambda f: f[0])]
 
     @staticmethod
+    def _open_stream_file(path) -> xr.Dataset:
+        raw = xr.open_dataset(path, engine=_detect_engine(path), decode_times=False)
+        dim = next((d for d in raw.dims if str(d).lower() in TIME_DIMS), "time")
+        return raw if dim == "time" else raw.rename({dim: "time"})
+
+    @staticmethod
+    def _stream_shapes(mesh, role) -> list:
+        if not isinstance(mesh.reader_data, ReaderData):
+            return []
+        ny, nx = mesh.reader_data.shape
+        more = (0, 1) if role in ("u", "v") else (0,)       # a joined file has one more corner
+        return [(ny + a, nx + b) for a in more for b in more]
+
+    @staticmethod
     def probe_uv_layout(ds, mode_cfg=None, mesh=None) -> str:
         return "side"
 
     @staticmethod
-    def prepare(mesh, ds, *, mode_cfg=None) -> None:
-        """Refuse records of another grid or of the wrong levels; read the first one."""
+    def prepare(mesh, ds, *, mode_cfg=None, keep_gaps=False) -> None:
+        """Refuse records of another grid or of the wrong levels; read the first one
+        (``keep_gaps`` as for :meth:`read_velocities`)."""
         rd = mesh.reader_data
         ny, nx = rd.shape
         for name in ("u", "v"):
@@ -356,11 +372,13 @@ class MitgcmReader:
                 at = f"at {depth[b]:g} m" if depth is not None else f"level {level[b]:g}"
                 raise ValueError(f"MITgcm reader: level {b + 1} of the velocities is {at}, that of the "
                                  f"grid goes from {zw[b]:g} to {zw[b + 1]:g} m")
-        MitgcmReader.read_velocities(ds, 0, mesh, mode_cfg)
+        MitgcmReader.read_velocities(ds, 0, mesh, mode_cfg, keep_gaps=keep_gaps)
 
     @staticmethod
     def read_velocities(ds, timestep, mesh, mode_cfg=None, diffusion=None, sample_vars=None,
-                        velocity_float32=False) -> VelocityField:
+                        velocity_float32=False, keep_gaps=False) -> VelocityField:
+        """One record.  ``keep_gaps``: U and V are ice speeds; an open side without a number
+        stays NaN, and speeds that are not on the U and V points are refused."""
         rd, three_d = mesh.reader_data, bool(getattr(mode_cfg, "Fdrift3D", False))
         ny, nx = rd.shape
         closed = (np.arange(ds.sizes["z"])[:, None] >= rd.side_levels if three_d
@@ -375,10 +393,12 @@ class MitgcmReader:
             a = rec.values[..., :ny, :nx]
             out[part] = gather(a.reshape(a.shape[:-2] + (-1,)), ids)
             gaps = int(np.count_nonzero(np.isnan(out[part]) & ~closed[part]))
-            if gaps:
+            if gaps and not keep_gaps:
                 raise ValueError(f"MITgcm reader: {name.upper()} has no number at {gaps} open sides in "
                                  f"the record of {ds['time'].values[timestep]}: a grid file of "
                                  "another run?")
+        if keep_gaps:
+            refuse_speeds_on_land(out[closed], velocity_names(mode_cfg))
         out[closed] = 0.0
         return VelocityField(
             u=out, v=np.empty(0, out.dtype), eta=np.zeros(mesh.n_nodes), uv_layout="side",
