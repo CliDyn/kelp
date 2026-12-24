@@ -3574,8 +3574,8 @@ def _run_single_realization(
     hold = modules is not None and int(StatusReason.ICEBERG) in modules.declared.reasons
     shelf = None
     if hold:
-        from .engine.coast import hold_at_coast, shelf_elements
-        shelf = shelf_elements(mesh)
+        from .engine.coast import hold_at_coast, shelf_elements, water_neighbors
+        shelf, neighbors = shelf_elements(mesh), water_neighbors(mesh)
     restart_free = frozenset(
         prop for _m, prop in (getattr(modules, "restart_free", ()) if modules is not None
                               else ()))
@@ -4426,7 +4426,8 @@ def _run_single_realization(
             from .engine.column import _release_g
             state, held, slid = hold_at_coast(
                 state_before, state, status_after_activation, reason_after_activation, mesh,
-                shelf=shelf, first=_release_g(state) == global_step_i, seconds=step_len)
+                shelf=shelf, first=_release_g(state) == global_step_i, seconds=step_len,
+                neighbors=neighbors)
             state_before = None
         if coast_rule:      # the drift and the diffusion kick are both in the end point
             state, _n = _end_on_land(state_pre, state, mesh, strand=beach_enabled)

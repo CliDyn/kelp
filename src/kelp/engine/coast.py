@@ -9,6 +9,11 @@ stays where the step began and may drift away later.  The front of an ice
 shelf acts in the same way: the mesh goes on under the shelf, where the
 first wet layer lies below the ice (:func:`shelf_elements`).
 
+A mesh with velocities on the cell sides (``mesh.sides``) goes on over a ring of
+dry cells, which take the place of the shelf, and it knows which of its sides are
+land and which are the open edge of a regional grid (:func:`water_neighbors`).
+Through an open edge an iceberg leaves the run.
+
 The step loop calls :func:`hold_at_coast` directly after the step function,
 only in a run whose modules give the reason ``ICEBERG``.
 """
@@ -30,24 +35,30 @@ except ImportError:  # pragma: no cover - the package depends on numba
 from ..core.geometry import DEG2RAD, METERS_PER_DEG_LAT
 from ..core.mesh import build_elem_neighbors, find_containing_elements, find_nearest_nodes
 from ..core.particles import ParticleState, ParticleStatus, StatusReason
+from ..core.side_grid import E, N, S, W
 
-__all__ = ["OFF_EDGE_M", "shelf_elements", "slide_along_edge", "hold_at_coast"]
+__all__ = ["OFF_EDGE_M", "shelf_elements", "water_neighbors", "slide_along_edge", "hold_at_coast"]
 
 #: a sliding iceberg keeps this distance from the edges, m, so that no number of slides rounds it
 #: out of the mesh; a slide shorter than this is none
 OFF_EDGE_M = 0.01
 #: the most elements one path is followed through
 _MAX_ELEMENTS = 256
+#: in the table of the neighbours: behind this edge the water goes on, the mesh does not
+_OPEN = -2
 
 
 def shelf_elements(mesh) -> Optional[np.ndarray]:
-    """The elements under an ice shelf, bool ``(E,)``.
+    """The elements an iceberg cannot enter, bool ``(E,)``: those under an ice shelf, or the dry
+    cells of a mesh with velocities on the cell sides.
 
     An element is under a shelf when its first level is not the sea surface
     (``mesh.metadata["elem_ulevels"]`` above 1) or when one of its vertices
     lies under a shelf (``mesh.metadata["node_first_layer"]`` above 0).
     ``None`` when the mesh has neither array or no such element.
     """
+    if mesh.sides is not None:
+        return mesh.sides.cell_levels == 0
     md = mesh.metadata or {}
     ulevels, first_layer = md.get("elem_ulevels"), md.get("node_first_layer")
     shelf = np.zeros(mesh.n_elements, dtype=bool)
@@ -57,6 +68,26 @@ def shelf_elements(mesh) -> Optional[np.ndarray]:
         nodes = np.asarray(mesh.elem_nodes)      # padded with -1
         shelf |= ((nodes >= 0) & (np.asarray(first_layer)[nodes] > 0)).any(axis=1)
     return shelf if shelf.any() else None
+
+
+def water_neighbors(mesh) -> np.ndarray:
+    """The element behind each edge, int32 ``(E, max_verts)``, -1 where the open water ends.
+
+    That is :func:`kelp.core.mesh.build_elem_neighbors`, where every edge without an element is
+    a coast.  A mesh with velocities on the cell sides tells more: -1 stands behind every closed
+    side, also one between two wet cells, and -2 behind an open side without a cell, the open
+    edge of a regional grid.  The rows of the dry cells are not used.
+    """
+    neighbors = build_elem_neighbors(mesh)
+    sides = mesh.sides
+    if sides is None:
+        return neighbors
+    neighbors = neighbors.copy()                 # the table itself is kept on the mesh
+    wet = neighbors[:sides.n_wet]
+    wet[wet < 0] = _OPEN
+    # the corners are SW, SE, NE, NW, so the edges between them are S, E, N, W
+    wet[sides.closed_sides[sides.cell_sides[:sides.n_wet][:, [S, E, N, W]]]] = -1
+    return neighbors
 
 
 def _locate(mesh, lon, lat) -> Tuple[np.ndarray, np.ndarray]:
@@ -79,9 +110,9 @@ def _under(mesh, shelf: Optional[np.ndarray], elems, nodes) -> np.ndarray:
 def _first_edge(e, x, y, dx, dy, lon0, lat0, c, elem_nodes, nodes_lon, nodes_lat, neighbors,
                 closed):
     """The first edge of the open water that the straight path from ``(x, y)`` by ``(dx, dy)``
-    crosses, followed from element ``e`` on: ``(t, nx, ny, dist)`` with the share ``t`` of the
-    path up to it (2.0: none is crossed), its unit normal out of the water and the distance of
-    the start from it.
+    crosses, followed from element ``e`` on: ``(t, nx, ny, dist, is_open)`` with the share ``t``
+    of the path up to it (2.0: none is crossed), its unit normal out of the water, the distance
+    of the start from it and whether it is an open edge of the mesh, no coast.
 
     The plane is that of longitude (times ``c``) and latitude, in degrees from ``(lon0, lat0)``,
     where the edges are straight.  The path leaves a convex element through the edge it
@@ -101,7 +132,7 @@ def _first_edge(e, x, y, dx, dy, lon0, lat0, c, elem_nodes, nodes_lon, nodes_lat
             j = (k + 1) % nv
             area += (xs[k] - xs[0]) * (ys[j] - ys[0]) - (xs[j] - xs[0]) * (ys[k] - ys[0])
         turn = 1.0 if area > 0.0 else -1.0
-        best = (2.0, 0.0, 0.0, 0.0)
+        best = (2.0, 0.0, 0.0, 0.0, False)
         out = -1
         for k in range(nv):
             j = (k + 1) % nv
@@ -117,14 +148,14 @@ def _first_edge(e, x, y, dx, dy, lon0, lat0, c, elem_nodes, nodes_lon, nodes_lat
                 continue
             dist = (xs[k] - x) * nx + (ys[k] - y) * ny
             if dist / speed < best[0]:
-                best = (dist / speed, nx, ny, dist)
+                best = (dist / speed, nx, ny, dist, neighbors[e, k] == _OPEN)
                 out = k
         if best[0] > 1.0:
-            return 2.0, 0.0, 0.0, 0.0
+            return 2.0, 0.0, 0.0, 0.0, False
         e = neighbors[e, out]
         if e < 0 or closed[e]:
             return best
-    return 0.0, 0.0, 0.0, 0.0        # not followed to its end: no way along
+    return 0.0, 0.0, 0.0, 0.0, False         # not followed to its end: no way along
 
 
 @njit(cache=True)
@@ -136,6 +167,7 @@ def slide_along_edge(lon, lat, elem, u, v, seconds, elem_nodes, nodes_lon, nodes
     beyond the first edge that ends the open water, only what goes along that
     edge is kept, from the start on; it ends before a second edge.  A path
     that crosses no edge is kept whole (a later stage of the step failed).
+    A path or a slide that meets an open edge of the mesh leaves it there.
 
     Parameters
     ----------
@@ -148,9 +180,9 @@ def slide_along_edge(lon, lat, elem, u, v, seconds, elem_nodes, nodes_lon, nodes
     seconds : float
         The length of the step.
     elem_nodes, nodes_lon, nodes_lat, neighbors : np.ndarray
-        The mesh and :func:`kelp.core.mesh.build_elem_neighbors` of it.
+        The mesh and :func:`water_neighbors` of it.
     closed : bool (E,)
-        The elements an iceberg cannot enter (under an ice shelf).
+        The elements an iceberg cannot enter (:func:`shelf_elements`).
 
     Returns
     -------
@@ -158,10 +190,12 @@ def slide_along_edge(lon, lat, elem, u, v, seconds, elem_nodes, nodes_lon, nodes
         The end positions and the velocities that lead there.
     slid : bool (n,)
         False where less than :data:`OFF_EDGE_M` is left: the start, at rest.
+    leaves : bool (n,)
+        True where the way goes through an open edge: also the start, at rest, and not ``slid``.
     """
     n = lon.shape[0]
     lon1, lat1, u1, v1 = lon.copy(), lat.copy(), np.zeros(n), np.zeros(n)
-    slid = np.zeros(n, dtype=np.bool_)
+    slid, leaves = np.zeros(n, dtype=np.bool_), np.zeros(n, dtype=np.bool_)
     off = OFF_EDGE_M / METERS_PER_DEG_LAT
     for i in range(n):
         c = max(math.cos(lat[i] * DEG2RAD), 1.0 / METERS_PER_DEG_LAT)
@@ -170,20 +204,20 @@ def slide_along_edge(lon, lat, elem, u, v, seconds, elem_nodes, nodes_lon, nodes
         if not math.isfinite(dx + dy):
             continue
         mesh = (lon[i], lat[i], c, elem_nodes, nodes_lon, nodes_lat, neighbors, closed)
-        t, nx, ny, dist = _first_edge(elem[i], 0.0, 0.0, dx, dy, *mesh)
+        t, nx, ny, dist, leaves[i] = _first_edge(elem[i], 0.0, 0.0, dx, dy, *mesh)
         x = y = 0.0
-        if t <= 1.0:
+        if t <= 1.0 and not leaves[i]:
             against = dx * nx + dy * ny
             dx -= against * nx
             dy -= against * ny
             inward = max(off - dist, 0.0)
             x, y = -inward * nx, -inward * ny
-            t, _, _, dist = _first_edge(elem[i], x, y, dx, dy, *mesh)
+            t, _, _, dist, leaves[i] = _first_edge(elem[i], x, y, dx, dy, *mesh)
             if t <= 1.0:             # the slide ends before the second edge
                 part = t * max(1.0 - off / dist, 0.0) if dist > 0.0 else 0.0
                 dx *= part
                 dy *= part
-        if math.sqrt(dx * dx + dy * dy) < off:
+        if leaves[i] or math.sqrt(dx * dx + dy * dy) < off:
             continue
         x += dx
         y += dy
@@ -192,12 +226,12 @@ def slide_along_edge(lon, lat, elem, u, v, seconds, elem_nodes, nodes_lon, nodes
         u1[i] = x * METERS_PER_DEG_LAT / seconds
         v1[i] = y * METERS_PER_DEG_LAT / seconds
         slid[i] = True
-    return lon1, lat1, u1, v1, slid
+    return lon1, lat1, u1, v1, slid, leaves
 
 
 def hold_at_coast(before: ParticleState, after: ParticleState, status0: np.ndarray,
                   reason0: np.ndarray, mesh, *, shelf: Optional[np.ndarray],
-                  first: np.ndarray, seconds: float
+                  first: np.ndarray, seconds: float, neighbors: Optional[np.ndarray] = None
                   ) -> Tuple[ParticleState, np.ndarray, np.ndarray]:
     """Let icebergs that ran into a coast or an ice shelf slide along it, or hold them.
 
@@ -207,7 +241,9 @@ def hold_at_coast(before: ParticleState, after: ParticleState, status0: np.ndarr
     ``after.u``, ``after.v`` of the step start it slides from the position at
     the step start (:func:`slide_along_edge`); where that leaves no motion,
     or would end in no open water, it is held there.  ``u`` and ``v`` become
-    the displacement over the step, 0 for a held iceberg.
+    the displacement over the step, 0 for a held iceberg.  One whose way or
+    slide meets an open edge of the mesh leaves: ``OUTSIDE``
+    (``OUT_OF_BOUNDS``) at the step start, with the velocity of the step.
 
     One that starts in no element stays ``OUTSIDE``; one released
     under a shelf becomes ``OUTSIDE`` (``OUT_OF_BOUNDS``) at its release
@@ -226,6 +262,9 @@ def hold_at_coast(before: ParticleState, after: ParticleState, status0: np.ndarr
         The particles in the step of their release.
     seconds : float
         The length of the step.
+    neighbors : int32 (E, max_verts), optional
+        :func:`water_neighbors` of the mesh; without it the table is made here, at every call
+        that has an iceberg to stop.
 
     Returns
     -------
@@ -265,15 +304,17 @@ def hold_at_coast(before: ParticleState, after: ParticleState, status0: np.ndarr
 
     u, v = after.u.copy(), after.v.copy()
     closed = np.zeros(mesh.n_elements, dtype=bool) if shelf is None else shelf
-    lon1, lat1, u1, v1, moved = slide_along_edge(
+    lon1, lat1, u1, v1, moved, leaves = slide_along_edge(
         lon[back], lat[back], elems[hold], u[back], v[back], float(seconds), mesh.elem_nodes,
-        mesh.nodes_lon, mesh.nodes_lat, build_elem_neighbors(mesh), closed)
+        mesh.nodes_lon, mesh.nodes_lat,
+        water_neighbors(mesh) if neighbors is None else neighbors, closed)
     elems1, nodes1 = _locate(mesh, lon1, lat1)
     moved &= (elems1 >= 0) & ~_under(mesh, shelf, elems1, nodes1)
-    u[back], v[back] = np.where(moved, u1, 0.0), np.where(moved, v1, 0.0)
-    to = back[moved]
+    to, away, stay = back[moved], back[leaves], back[~(moved | leaves)]
     lon[to], lat[to], nearest[to] = lon1[moved], lat1[moved], nodes1[moved]
-    held[back], slid[to] = 1, 1
-    held[to] = 0
+    u[to], v[to] = u1[moved], v1[moved]
+    u[stay], v[stay] = 0.0, 0.0
+    held[stay], slid[to] = 1, 1
+    status[away], reason[away] = ParticleStatus.OUTSIDE, StatusReason.OUT_OF_BOUNDS
     return after.replace(lon=lon, lat=lat, z=z, status=status, failure_reason=reason,
                          nearest_node=nearest, u=u, v=v), held, slid
