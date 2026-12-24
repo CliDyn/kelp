@@ -308,6 +308,18 @@ def test_the_end_on_a_record_across_the_cycle_wrap():
                                None) == 5 * HOUR
 
 
+def test_the_step_named_holds_for_a_duration_that_is_no_whole_number_of_steps():
+    """2.523 days are 22 steps of 9600 s and end before the record at 2.5 days; with 3200 s the
+    run reaches it."""
+    from kelp.readers import fitting_dt
+    times = np.array([0.0, 1.0, 2.5, 3.5]) * 86400.0
+    kw = dict(temporal_interp=True, file_times=times, n_time_total=4, on_exhausted="stop",
+              cycle=None, direction=1)
+    text = fitting_dt(3333.0, dt=9600.0, starts=[(0, None)], n_steps=int(218000 // 9600), **kw)
+    assert text == "dt = 2880 s"
+    _check_step_grid(integrator="rk2", dt=2880.0, sim_time=0.0, n_steps=int(218000 // 2880), **kw)
+
+
 @pytest.mark.parametrize("starts, direction, on_exhausted, limit, want", [
     ([(0, None)], 1, "stop", 500.0, 480), ([(1, 40.0 * 86400.0)], -1, "stop", 500.0, 480),
     ([(0, 0.0), (0, 3600.0 * 7)], 1, "stop", 1000.0, 900), ([(0, None)], 1, "cycle", 500.0, 480),

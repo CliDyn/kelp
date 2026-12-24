@@ -1407,11 +1407,33 @@ def _stamps_centred(config, ds) -> Optional[bool]:
         return None
 
 
+def missing_mean_text(ds) -> Optional[str]:
+    """The warning of the run's clock with ``time_averaging: mean``, which takes the interval to
+    the record before as the averaging window, on an interval more than 1.5 times the usual one (a
+    missing record; months and years differ by less); None without one."""
+    times = extract_time_info(ds)[0]
+    if times is None or len(times) < 3:
+        return None
+    gaps = np.diff(times)
+    usual = float(np.median(gaps))
+    wide = np.flatnonzero(gaps > 1.5 * usual)
+    if not wide.size:
+        return None
+    k, epoch = int(wide[0]), time_axis_epoch(ds)
+    more = f" ({wide.size} such intervals, this is the first)" if wide.size > 1 else ""
+    return (f"data.time_averaging is 'mean', which places each record half the interval to the "
+            f"record before it back, but {gaps[k] / 86400.0:.6g} days lie between the stamps "
+            f"{_instant_text(float(times[k]), epoch)} and {_instant_text(float(times[k + 1]), epoch)}"
+            f"{more}, usually {usual / 86400.0:.6g}. Where a record is missing, the one after it is "
+            "placed too early: complete the files, or run the parts before and after separately")
+
+
 def averaging_warnings(config, ds) -> List[Tuple[str, type]]:
     """What ``kelp run`` and ``kelp info`` warn about ``data.time_averaging``, each text with
-    its category: the key is not set, the ``cell_methods`` of U say the opposite, or the stamps
-    of the means lie at the centre of their windows (:func:`centred_mean_text`).  Empty when the
-    reader or the stamp options resolved the record times.
+    its category: the key is not set, the ``cell_methods`` of U say the opposite, the stamps of
+    the means lie at the centre of their windows (:func:`centred_mean_text`), or a mean is missing
+    (:func:`missing_mean_text`).  Empty when the reader or the stamp options resolved the record
+    times.
     """
     averaging, assumed = resolved_time_averaging(config)
     if averaging not in ("mean", "instant"):
@@ -1458,9 +1480,10 @@ def averaging_warnings(config, ds) -> List[Tuple[str, type]]:
         out.append((head + "snapshots, taken here as means, half an interval before their stamps. "
                     "Set data.time_averaging: instant", RuntimeWarning))
     elif averaging == "mean" and ds.sizes.get("time", 1) > 1:
-        text = centred_mean_text("data.", config.mesh.type, _stamps_centred(config, ds))
-        if text is not None:
-            out.append((text, RuntimeWarning))
+        for text in (centred_mean_text("data.", config.mesh.type, _stamps_centred(config, ds)),
+                     missing_mean_text(ds)):
+            if text is not None:
+                out.append((text, RuntimeWarning))
     return out
 
 
@@ -2131,7 +2154,8 @@ def fitting_dt(limit, *, temporal_interp, file_times, n_time_total, on_exhausted
     for idx, t0 in starts:
         if t0 is None:
             t0 = _index_to_sim_time(idx, ft, n, on_exhausted, dt=dt, cycle=cycle)
-        for steps in (n_steps, None):
+        # one step more: a run of a set duration may end up to one old step later with a new one
+        for steps in (None if n_steps is None else n_steps + 1, None):
             rec, _ = _reached_records(ft, on_exhausted=on_exhausted, cycle=cycle, dt=dt,
                                       sim_time=t0, n_steps=steps, direction=direction)
             offs = np.abs(rec - float(t0))

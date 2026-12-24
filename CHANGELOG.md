@@ -472,6 +472,8 @@ the tracker was developed privately from 2026-06.
   - `data.time_averaging: mean` on means stamped at the centre of their window gives a
     warning, for the run and for auxiliary streams: where the time bounds of the files show
     it or, without bounds, for NEMO. The records are then placed half a window early.
+  - `mean` also gives a warning when a record is missing: the one after the gap is placed too
+    early, because its window is taken from the record before.
   - An existing trajectory file or statistics store that the run replaces is named.
   - The layer-crossing warning of `buoyancy`, `dvm`, `biofouling` and `regulated_sinking`
     says what a longer step does to the result and names a `dt` that lands on the records.

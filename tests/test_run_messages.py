@@ -673,3 +673,22 @@ def test_a_mean_stamped_at_the_centre_of_its_bounds(tmp_path, stamp, width, warn
         "half a window early. Set data.time_stamp: centre and data.time_window (calendar_month, "
         "calendar_day or a length such as '5 d') in place of data.time_averaging")
     assert info.err.splitlines() == [f"warning: {text}"]
+
+
+@pytest.mark.parametrize("missing, warns", [((3,), True), ((), False), ((0,), False)])
+def test_a_mean_after_a_missing_one(tmp_path, missing, warns):
+    """The window of a mean is taken from the stamp before; after a gap that is too long."""
+    case = shelf.build(tmp_path / "in")
+    for path in case.data.glob("*.nc"):
+        with xr.open_dataset(path) as ds:
+            ds = ds.load()
+        ds.isel(time=[k for k in range(ds.sizes["time"]) if k not in missing]).to_netcdf(path)
+    cfg = shelf.config(case, tmp_path, [[*IN, 0.0]], n_steps=2)
+    info, ran = kelp("info", cfg), kelp("run", cfg)
+    assert info.code == ran.code == 0
+    if not warns:
+        assert info.err == "" and not _about(ran.warned, "placed too early")
+        return
+    text, = _about(ran.warned, "placed too early")
+    assert "but 2 days lie between the stamps 2010-01-04" in text and "usually 1. Where" in text
+    assert info.err.splitlines() == [f"warning: {text}"]
