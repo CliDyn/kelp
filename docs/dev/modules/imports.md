@@ -86,6 +86,8 @@ numerics/ice_drift.py     ← geometry, mesh, particles, integrators
 readers/__init__.py       ← standalone (registry + shared helpers; lazy: _declare)
 readers/_declare.py       ← standalone (stdlib only; lazy: readers registry)
 readers/_sides.py         ← core.side_grid (numpy)
+readers/_raster.py        ← mesh, side_grid, readers._sides (numpy, scipy)
+readers/_records.py       ← readers helpers, readers._sides (numpy, xarray)
 readers/_lonlat.py        ← readers helpers (numpy, xarray; lazy: fsspec for kerchunk)
 readers/maps.py           ← core.config, engine.units, readers._lonlat (numpy, xarray)
 readers/streams.py        ← readers.fesom14._timeaxis (numpy, xarray)
@@ -99,9 +101,9 @@ readers/structured.py     ← mesh
 readers/nemo/             ← _declare.py: readers._declare; reader.py: io, mesh, readers helpers, _sides, structured,
                             _declare, _layout, _mesh, _vertical (lazy: fesom2 rotation helpers, rotation);
                             _mesh: mesh, side_grid, _sides, _layout, _vertical (scipy)
-readers/mitgcm/           ← _declare.py: readers._declare; _grid.py: mesh, side_grid, readers helpers, _sides (numpy,
-                            xarray, scipy); reader.py: io, mesh, readers helpers, _sides, _grid (numpy, xarray;
-                            lazy: fesom2 rotation helpers, rotation)
+readers/mitgcm/           ← _declare.py: readers._declare; _grid.py: mesh, readers helpers, _raster, _records, _sides
+                            (numpy, xarray); reader.py: io, mesh, readers helpers, _records, _sides, _grid (numpy,
+                            xarray; lazy: fesom2 rotation helpers, rotation)
 tracking.py               ← config, geometry, io, mesh, particles, properties, release, engine.status,
                             diffusion, integrators, vertical_uv, readers, side_checks (lazy: writers, shared_fields,
                             beaching, sampling, temporal_reconstruct, rotation, readers.{_declare,fesom2},

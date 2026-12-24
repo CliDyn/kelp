@@ -832,7 +832,7 @@ def _cmd_info(args: argparse.Namespace) -> int:
     # tracking loop and its integrators
     from ..readers import (averaging_warnings, get_reader, _describe_record_times,
                            _open_run_dataset, _prepare_dataset, check_az_source,
-                           _scalar_names, _time_option_kwargs, files_text,
+                           _scalar_names, _time_option_kwargs, files_text, load_run_mesh,
                            refuse_stream_only, scalar_sources)
 
     config_path = Path(args.config).expanduser()
@@ -923,11 +923,7 @@ def _cmd_info(args: argparse.Namespace) -> int:
     # surface to stderr + return 1, so CI / scripts get a clean failure
     # signal regardless of which half of the config is broken.
     try:
-        import inspect as _inspect
-        if "mode_cfg" in _inspect.signature(reader.load_mesh).parameters:
-            mesh = reader.load_mesh(config.mesh, mode_cfg=config.mode)
-        else:
-            mesh = reader.load_mesh(config.mesh)
+        mesh = load_run_mesh(reader, config)
     except Exception as exc:
         print(f"error: could not load mesh {config.mesh.meshpath!r}: {exc}",
               file=sys.stderr)

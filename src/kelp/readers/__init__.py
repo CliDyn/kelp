@@ -1,7 +1,8 @@
 """Reader registry for model-specific mesh and velocity I/O.
 
 Each reader module must provide:
-    load_mesh(config) -> Mesh
+    load_mesh(mesh_cfg[, mode_cfg][, data_cfg]) -> Mesh
+        :func:`load_run_mesh` passes the sections of the run whose names stand in the signature;
     open_dataset(path) -> xr.Dataset
     read_velocities(ds, timestep, mesh, mode) -> VelocityField
 
@@ -151,6 +152,19 @@ def mesh_reader(name: str):
     reader = get_reader(name)
     refuse_stream_only(reader, name)
     return reader
+
+
+def load_run_mesh(reader, config):
+    """The mesh of a run: ``reader.load_mesh(config.mesh)``, for every entry that opens a run.
+
+    A ``load_mesh`` whose signature names ``mode_cfg`` or ``data_cfg`` gets ``config.mode`` or
+    ``config.data`` by keyword: a mesh may depend on what is read (the wet cells of a layer), or
+    be described by the files of the velocities.
+    """
+    takes = inspect.signature(reader.load_mesh).parameters
+    more = {key: getattr(config, section)
+            for key, section in (("mode_cfg", "mode"), ("data_cfg", "data")) if key in takes}
+    return reader.load_mesh(config.mesh, **more)
 
 
 def set_meshpath(mesh_cfg, holds: str = "") -> str:

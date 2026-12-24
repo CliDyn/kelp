@@ -54,7 +54,7 @@ from .readers import (get_reader, extract_time_info, time_axis_epoch,
                       _describe_record_times, _open_run_dataset, check_az_source,
                       _prepare_dataset, _record_time_mode,
                       _time_metadata, _time_option_kwargs, exact_cycle,
-                      open_water_kwargs, refuse_stream_only)
+                      load_run_mesh, open_water_kwargs, refuse_stream_only)
 from .readers import (_iso_components, _shift_to_midpoints,  # noqa: F401
                       _resolve_start_date, averaging_warnings, default_time_averaging,
                       resolved_time_averaging, run_auto_dt, run_record_axis)
@@ -6671,14 +6671,7 @@ def _run_tracking(config, verbose, output_path, checkpoint_freq, temporal_interp
     # Load mesh
     if verbose:
         print(f"Loading mesh ({config.mesh.type}) from {config.mesh.meshpath}")
-    # Readers whose mesh is derived FROM the data (healpix) need the mode
-    # config at mesh build (var_u/var_v overrides + sigma_layer pick for
-    # the wet mask); the classic readers keep the plain signature.
-    import inspect as _inspect
-    if "mode_cfg" in _inspect.signature(reader.load_mesh).parameters:
-        mesh = reader.load_mesh(config.mesh, mode_cfg=config.mode)
-    else:
-        mesh = reader.load_mesh(config.mesh)
+    mesh = load_run_mesh(reader, config)
     refuse_run(config, reader, mesh)
 
     # mode.uv_vertical: refuse what the mesh and the reader rule out before

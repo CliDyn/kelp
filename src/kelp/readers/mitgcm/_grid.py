@@ -17,20 +17,19 @@ from typing import Optional
 
 import numpy as np
 import xarray as xr
-from scipy.ndimage import binary_dilation
 
-from ...core.mesh import (Mesh, build_node_to_elems, build_search, find_nonconvex_quads,
-                          validate_quad_convexity)
-from ...core.side_grid import SideGrid, ZLevelSides, check_side_grid
+from ...core.mesh import Mesh
 from .. import _detect_engine
-from .._sides import compact_sides, gather
+from .._raster import RasterGrid, build_raster_mesh
+from .._records import is_time
+from .._sides import gather
 
 #: radius (m) of the sphere of a default run
 R_SPHERE = 6.37e6
 #: relative difference between a length of the file and its corners' distance
 SAME_LENGTH = 0.02
-#: dimensions that count records
-TIME_DIMS = ("time", "t")
+#: dimensions that count records, in any letter case
+TIME_DIMS = ("time", "T")
 
 
 @dataclass(frozen=True)
@@ -58,6 +57,7 @@ class ReaderData:
     """``mesh.reader_data``: how to read a record (flat raster indices)."""
     cells: np.ndarray           #: (E,) raster cell of each element, wet ones first
     used: np.ndarray            #: (S,) raster point of each side: all of U, then all of V
+    n_u: int                    #: number of U sides
     side_levels: np.ndarray     #: (S,) open levels, 0 = land
     shape: tuple                #: (ny, nx)
     layout: str
@@ -95,7 +95,7 @@ def _error(length, distance) -> float:
 def _array(ds, name: str) -> np.ndarray:
     """A grid variable without its time dimension."""
     da = ds[name]
-    if da.dims and str(da.dims[0]).lower() in TIME_DIMS:
+    if da.dims and is_time(da.dims[0], TIME_DIMS):
         if da.shape[0] > 1:
             raise ValueError(f"MITgcm grid: {name} has {da.shape[0]} records; the reader takes the "
                              "layers at rest: give a grid file with one record")
@@ -210,12 +210,16 @@ def _columns(h: np.ndarray, drf: np.ndarray, ids: np.ndarray, name: str):
     return levels.astype(np.int32), np.where(levels > 0, h[low, np.arange(ids.size)] * drf[low], 0.0)
 
 
-def _at_pole(quads, lon, lat) -> np.ndarray:
-    """Cells with a pole at a corner, inside or at a side (one of the four sides then
-    spans a quarter of a turn or more), and some of their neighbours."""
-    span = np.diff(lon[quads], axis=1, append=lon[quads[:, :1]])
-    span = np.abs((span + 180.0) % 360.0 - 180.0)
-    return ((np.abs(lat[quads]) > 90.0 - 1e-6) | (span > 89.0)).any(axis=1)
+def _check_lengths(grid: Grid, wet: np.ndarray) -> None:
+    """Refuse corners whose distances are not the lengths of the file, over the cells ``wet``."""
+    lon, lat, nx = grid.lon.reshape(-1), grid.lat.reshape(-1), grid.lon.shape[1]
+    sw = np.flatnonzero(wet)
+    j, i = divmod(sw, nx)
+    err_x, err_y = (_error(a.reshape(-1)[sw], _distance(lon[sw], lat[sw], lon[to], lat[to]))
+                    for a, to in ((grid.dxg, j * nx + (i + 1) % nx), (grid.dyg, sw + nx)))
+    if not (err_x < SAME_LENGTH and err_y < SAME_LENGTH):
+        _refuse_geometry(f"the distances between the corners differ from dyG by {err_y:.2g} and "
+                         f"from dxG by {err_x:.2g} of them (medians)")
 
 
 def build_mesh(grid: Grid, name: str, r_earth: Optional[float] = None) -> Mesh:
@@ -241,82 +245,32 @@ def build_mesh(grid: Grid, name: str, r_earth: Optional[float] = None) -> Mesh:
         cells above the lowest level; no wet cell.
     """
     ny, nx = grid.lon.shape
-    lon, lat = (grid.lon.reshape(-1) + 180.0) % 360.0 - 180.0, grid.lat.reshape(-1)
-    has_sides = np.ones((ny, nx), bool)
-    has_sides[-1] = False
-    has_sides[:, -1] = grid.wrap
-    has_sides[-1, -1] = False
+    has_cell = np.ones((ny, nx), bool)
+    has_cell[-1] = False
+    has_cell[:, -1] &= grid.wrap
     water = (grid.hc > 0).any(axis=0)
     # maskInC may be 0 on land too: only water tells what lies beyond a boundary
     beyond = water & ~grid.inside
-    wet = water & has_sides & ~beyond
-    if not wet.any():
-        raise ValueError("MITgcm grid: no wet cell with its four sides")
-    near = binary_dilation(np.pad(wet, ((0, 0), (1, 1)), mode="wrap" if grid.wrap else "constant"),
-                           np.ones((3, 3)))[:, 1:-1]
+    wet = water & has_cell & ~beyond
+    if wet.any():
+        _check_lengths(grid, wet)
 
-    def quads(cells):
-        """Corners SW, SE, NE, NW as raster indices."""
-        j, i = divmod(cells, nx)
-        e = (i + 1) % nx
-        return np.stack([j * nx + i, j * nx + e, (j + 1) * nx + e, (j + 1) * nx + i], axis=1)
+    def columns(cells, u_ids, v_ids):
+        return tuple(_columns(h, grid.drf, ids, n) for h, ids, n in (
+            (grid.hc, cells, "hFacC"), (grid.hw, u_ids, "hFacW"), (grid.hs, v_ids, "hFacS")))
 
-    ring = np.flatnonzero(near & ~water & has_sides)
-    q = quads(ring)
-    keep = ~_at_pole(q, lon, lat)
-    keep[find_nonconvex_quads(q, lon, lat)] = False
-    cells = np.concatenate([np.flatnonzero(wet), ring[keep]])
-    n_wet, corners = int(wet.sum()), quads(cells)
-    sw, se, _, nw = corners[:n_wet].T
-    err_x, err_y = (_error(a.reshape(-1)[sw], _distance(lon[sw], lat[sw], lon[to], lat[to]))
-                    for a, to in ((grid.dxg, se), (grid.dyg, nw)))
-    if not (err_x < SAME_LENGTH and err_y < SAME_LENGTH):
-        _refuse_geometry(f"the distances between the corners differ from dyG by {err_y:.2g} and "
-                         f"from dxG by {err_x:.2g} of them (medians)")
-    pole = _at_pole(corners[:n_wet], lon, lat)
-    if pole.any():
-        j, i = divmod(int(cells[np.argmax(pole)]), nx)
-        raise ValueError(f"MITgcm grid: {int(pole.sum())} wet cells lie at a pole of the run's "
-                         f"frame, the first one is (j, i) = ({j}, {i}); set mesh.rotation: fesom2")
-
-    nodes, elem = np.unique(corners, return_inverse=True)
-    elem = elem.reshape(-1, 4).astype(np.int32)
-    lon, lat = lon[nodes], lat[nodes]
-    validate_quad_convexity(elem, lon, lat, source="MITgcm grid")
-    # U (j, i) lies between the corners SW and NW, V (j, i) between SW and SE
-    points = np.stack([sw, se, ny * nx + sw, ny * nx + nw], axis=1)
-    cell_sides, sign, used = compact_sides(points, np.ones_like(points), cells.size - n_wet)
-    on_u = used < ny * nx
-    pu, pv = used[on_u], used[~on_u] - ny * nx
-    levels, bottom = _columns(grid.hc, grid.drf, cells, "hFacC")
-    side_levels, side_e3 = map(np.concatenate, zip(_columns(grid.hw, grid.drf, pu, "hFacW"),
-                                                   _columns(grid.hs, grid.drf, pv, "hFacS")))
-    zw = np.r_[0.0, np.cumsum(grid.drf)]
-    vertical = ZLevelSides(zw, bottom, side_levels - np.int32(1), side_e3,
-                           "shrunk") if grid.has_levels else None
-    depth = np.zeros(nodes.size)
-    np.maximum.at(depth, elem[:n_wet], (zw[levels - 1] + bottom)[:n_wet, None])
-
-    first = lon[elem[:, :1]]
-    centre = (first + (lon[elem] - first + 180.0) % 360.0 - 180.0).mean(axis=1)
-    n2e, count = build_node_to_elems(nodes.size, elem)
-    mesh = Mesh(name=name, nodes_lon=lon, nodes_lat=lat, depth=depth, elem_nodes=elem,
-                elem_center_lon=(centre + 180.0) % 360.0 - 180.0,
-                elem_center_lat=lat[elem].mean(axis=1), node_to_elems=n2e,
-                node_to_elems_count=count, sigma=zw if grid.has_levels else np.empty(0),
-                vertical_coord="zlevel", **({} if r_earth is None else {"r_earth": r_earth}))
-    mesh.sides = SideGrid(
-        cell_sides, sign, np.concatenate([grid.dyg.reshape(-1)[pu], grid.dxg.reshape(-1)[pv]]),
-        grid.area.reshape(-1)[cells], levels, n_wet, side_levels == 0, vertical)
-    check_side_grid(mesh.sides, elem)
+    mesh, ids = build_raster_mesh(
+        RasterGrid(lon=grid.lon, lat=grid.lat, wrap=grid.wrap, has_cell=has_cell, wet=wet, land=~water,
+                   width_u=grid.dyg, width_v=grid.dxg, area=grid.area,
+                   zw=np.r_[0.0, np.cumsum(grid.drf)] if grid.has_levels else None),
+        name, "MITgcm grid", columns, r_earth)
     layout = (f"{ny} x {nx} cells (rows x columns), {len(grid.hc)} levels, "
               f"{'periodic' if grid.wrap else 'open'} in x, layer thicknesses at rest; "
-              f"{int((water & ~beyond & ~has_sides).sum())} wet cells left out, whose east or north "
+              f"{int((water & ~beyond & ~has_cell).sum())} wet cells left out, whose east or north "
               "side is not in the file")
     if not grid.has_mask and beyond.any():
         layout += (f"; no maskInC: {int(beyond.sum())} wet cells of the first row or column left out, "
                    "which may be an open boundary of the model")
-    mesh.reader_data = ReaderData(cells, used, side_levels, (ny, nx), layout, grid.x1d, grid.y1d,
-                                  grid.has_levels)
-    build_search(mesh)
+    mesh.reader_data = ReaderData(ids.cells, ids.used, ids.n_u, ids.side_levels, (ny, nx), layout,
+                                  grid.x1d, grid.y1d, grid.has_levels)
     return mesh

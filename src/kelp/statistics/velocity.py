@@ -75,7 +75,6 @@ loaded.
 """
 from __future__ import annotations
 
-import inspect
 import math
 import os
 from typing import Any, Optional, Tuple
@@ -88,7 +87,7 @@ from ..core.particles import make_state
 from ..readers import (_open_run_dataset, _prepare_dataset, _record_time_mode,
                        _resolve_start_date, _shift_to_midpoints, _time_option_kwargs,
                        check_az_source, default_time_averaging, exact_cycle, extract_time_info,
-                       get_reader, refuse_stream_only)
+                       get_reader, load_run_mesh, refuse_stream_only)
 # The private names below are this module's contract with tracking.py (and the
 # integrators): the seed rotation and the periodic fold of a run's release; its
 # step clock (time bracket, snapshot band, the step that ends on a record); the
@@ -230,10 +229,7 @@ class FlowSampler:
         # 2. the mesh and the dataset, as a run opens them
         reader = get_reader(cfg.mesh.type)
         refuse_stream_only(reader, cfg.mesh.type)
-        if "mode_cfg" in inspect.signature(reader.load_mesh).parameters:
-            mesh = reader.load_mesh(cfg.mesh, mode_cfg=mode)
-        else:
-            mesh = reader.load_mesh(cfg.mesh)
+        mesh = load_run_mesh(reader, cfg)
         refuse_run(cfg, reader, mesh)
         # mode.uv_vertical against the mesh and the reader, as a run checks it
         _check_uv_vertical_option(_uv_vertical_option(mode), fdrift3d=bool(mode.Fdrift3D),

@@ -107,6 +107,14 @@
   auxiliary streams on C-grid meshes). Notes:
   [readers.md](../readers.md); reader guide
   [../writing_a_cgrid_reader.md](../../writing_a_cgrid_reader.md).
+- **`readers/_raster.py`** — `RasterGrid`, `RasterIds`, `build_raster_mesh`: the
+  quadrilateral mesh with its `SideGrid` from a raster of cell corners (wet cells,
+  one ring of land cells). Used by `readers/mitgcm/`. Notes:
+  [readers/cgrid.md](../readers/cgrid.md).
+- **`readers/_records.py`** — files and records of readers with speeds on the cell
+  sides: `files`, `open_raw_file`, `is_time`, `decode`, `join`, `held`, `holders`,
+  `with_dims`, `open_scalars`, `side_speeds`, `cell_scalars`. Used by
+  `readers/mitgcm/`. Notes: [readers/cgrid.md](../readers/cgrid.md).
 - **`readers/structured.py`** — maps a logically rectangular grid onto a quad
   `Mesh` (a quad of four neighbouring cell centres is kept only when all four are
   wet; the nodes are the wet cell centres that belong to at least one such quad).
@@ -125,7 +133,8 @@
   `_grid.py` with `Grid`, `ReaderData`, `load_grid`, `build_mesh`; `reader.py`
   with `MitgcmReader`; lazy `__init__.py`): single-face longitude-latitude or
   curvilinear grids with fixed z-levels and partial bottom cells at rest
-  (`SideGrid`, `ZLevelSides` `"shrunk"`, W via `readers/_sides.py`), joined
+  (mesh via `readers/_raster.py`, files and records via `readers/_records.py`, W
+  via `readers/_sides.py`), joined
   `pkg/mnc` NetCDF and `xmitgcm` NetCDF/Zarr, regional boxes and global
   periodic grids detected from `XG`/`YG`/`dxG`, optional `maskInC`, and
   `mesh.rotation`. Notes: [readers.md](../readers.md); user page
