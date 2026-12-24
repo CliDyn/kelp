@@ -244,7 +244,7 @@ _IGNORE_PROPOSALS = np.array(sorted(IGNORE_PROPOSALS), dtype=np.int32)
 
 
 def _apply_beaching_hook(state, prev_status, mesh, vel, run_cfg, wet_streak,
-                         real_id, step_i, dt, prev_reason=None, left=None):
+                         real_id, step_i, dt, prev_reason=None, met=None):
     """Apply the beaching criteria + resuspension to a post-step state.
 
     Per-run constants ride ``run_cfg`` (a ``BeachRunConfig``, built once in
@@ -263,8 +263,11 @@ def _apply_beaching_hook(state, prev_status, mesh, vel, run_cfg, wet_streak,
          inside stays OUTSIDE.  So does a particle that was an iceberg
          (SURFACED with the reason ICEBERG) before the step, by
          ``prev_reason``, the reasons at the step start (None: every
-         particle is treated alike), and one that left the mesh over an
-         open edge (``left``, bool ``(P,)``; None: no such edge is known).
+         particle is treated alike).  ``met`` (int8 ``(P,)``,
+         :func:`kelp.engine.coast.left_the_mesh`; None: the mesh does not
+         tell its coasts from its open edges) comes before the context: a step
+         that met an open edge first has left the mesh and stays OUTSIDE,
+         one that met a coast first is BEACHED wherever it began.
       2. ``evaluate_beaching`` on the (possibly remapped) state: depth /
          coastal_element / stochastic criteria for the coastal set
          (``numerics.beaching.coastal_set``: ALIVE and SURFACED, but not a
@@ -313,8 +316,9 @@ def _apply_beaching_hook(state, prev_status, mesh, vel, run_cfg, wet_streak,
     if prev_reason is not None:
         newly_failed_mask &= ~((prev_status == ParticleStatus.SURFACED)
                                & (prev_reason == StatusReason.ICEBERG))
-    if left is not None:
-        newly_failed_mask &= ~left
+    if met is not None:
+        from .engine.coast import COAST, OPEN
+        newly_failed_mask &= met != OPEN
 
     # Defensive anchor refresh: a particle that fails on its FIRST step (or
     # on the unfused 3D-RK / sigma and diffusion combined/split-kick failure
@@ -372,6 +376,8 @@ def _apply_beaching_hook(state, prev_status, mesh, vel, run_cfg, wet_streak,
                 cc = np.zeros(P, dtype=np.bool_)
                 cc[inside] = elem_touches[containing[inside]]
                 context = context | cc
+            if met is not None:
+                context = context | (met == COAST)
             remap = newly & context
             if remap.any():
                 new_status = state.status.copy()
@@ -3321,12 +3327,11 @@ def _run_single_realization(
             if "on_failure" in beach_crit:
                 elem_touches = mesh._elem_touches_coast
                 if mesh.sides is not None:
-                    # a step over an open edge of the mesh ends at no coast
+                    # the mesh tells its coasts from its open edges: what a step that
+                    # leaves it met first decides
                     from .engine import coast
-                    _neighbors = coast.water_neighbors(mesh)
-                    if (_neighbors == coast._OPEN).any():
-                        open_edges = {"neighbors": _neighbors,
-                                      "closed": coast.shelf_elements(mesh)}
+                    open_edges = {"neighbors": coast.water_neighbors(mesh),
+                                  "closed": coast.shelf_elements(mesh)}
         # seed falls back to the diffusion seed when unset (spec).
         beach_seed = (beach_cfg.seed if beach_cfg.seed is not None
                       else numerics.diffusion.seed)
@@ -4484,11 +4489,11 @@ def _run_single_realization(
         # the current, the push and the kick are all in the line from the start of the step
         crossed = (None if coast_line is None
                    else coast.crossed_land(state_pre, state, mesh, **coast_line))
-        left = None                     # with beaching: who left the mesh over an open edge
+        met = None                      # with beaching: what a failed step met first
         if open_edges is not None:
-            left = coast.left_the_mesh(state_pre, state, mesh, **open_edges)
+            met = coast.left_the_mesh(state_pre, state, mesh, **open_edges)
             if crossed is not None:
-                left |= crossed == coast.OPEN
+                met[crossed == coast.OPEN] = coast.OPEN
             state = state.replace(tried=None)
         held = slid = None
         if hold:
@@ -4540,7 +4545,7 @@ def _run_single_realization(
             state, wet_streak = _apply_beaching_hook(
                 state, prev_status, mesh, vel, beach_run_cfg,
                 state.extras["wet_streak"], realization_id, global_step_i, dt,
-                **({} if left is None else {"left": left}),
+                **({} if met is None else {"met": met}),
                 **({"prev_reason": reason_after_activation} if hold else {}),
             )
             state = state.with_extras(wet_streak=wet_streak)

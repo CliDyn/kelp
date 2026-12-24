@@ -472,12 +472,11 @@ numerics:
   step to where it tried to go (the end of the step, wind, waves, ice and kick
   included, or the Runge-Kutta stage that found no water): where it meets an
   open edge before any coast, the particle left the mesh and stays `OUTSIDE`,
-  also when the step began in a cell that touches a coast. Otherwise it is
-  stranded when the step began in a cell that touches a closed side by a side or
-  a corner (`core/side_grid.py:coast_cells`, `mesh._elem_touches_coast`). A cell
-  with an open edge of its own is not such a cell: a step from a corner cell
-  where a coast and an open edge meet that leaves the mesh stays `OUTSIDE`,
-  whichever of the two it left over.
+  also when the step began in a cell that touches a coast; where it meets a
+  coast first, the particle is stranded, wherever the step began. A failed step
+  whose line meets neither is stranded when it began in a cell that touches a
+  closed side by a side or a corner (`core/side_grid.py:coast_cells`,
+  `mesh._elem_touches_coast`).
 - **Stage failures without beaching.** Without beaching enabled, a Runge-Kutta
   stage that leaves the model arrays over a closed border reverts the particle
   to its step-start position as `OUTSIDE` and keeps the reason
@@ -558,7 +557,7 @@ have `modules.iceberg`, `modules.windage`, `modules.stokes`, `modules.oil`,
 with horizontal diffusion alone, without physics modules and without beaching,
 behaves as before (the first dry cell remains open to kicks). Runs with ocean
 currents only do not run this check and produce byte-for-byte identical output;
-with `on_failure` on a C-grid mesh that has open edges, only the lines of the
+with `on_failure` on a C-grid mesh, only the lines of the
 steps that left the mesh are followed (section 6).
 On a FESOM2-type mesh with 1e5 nodes and 1e6 particles on 4 threads, the check
 adds 1 to 3 % to a step.

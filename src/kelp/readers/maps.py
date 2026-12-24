@@ -18,6 +18,7 @@ import numpy as np
 import xarray as xr
 
 from ..core.config import MapConfig
+from ..core.geometry import DEG2RAD, METERS_PER_DEG_LAT
 from ..engine.units import UNIT_CLASSES, units_class
 from ._lonlat import TIME_DIMS, AxisNames, LonLatAxes, check_mapping, find_coord, lonlat_axes, \
     open_raw
@@ -61,15 +62,23 @@ class LonLatMap(NamedTuple):
     box: Box
 
 
-def box_of(lon: np.ndarray, lat: np.ndarray, margin: float = MARGIN) -> Box:
-    """The box around geographic points, ``margin`` degrees wider on every side.
+def box_of(lon: np.ndarray, lat: np.ndarray, margin: float = MARGIN, reach: float = 0.0) -> Box:
+    """The box around geographic points, ``margin`` degrees wider on every side, or ``reach``
+    metres where these are more.
 
-    Points on both sides of the date line, or around a pole, give the full circle of
-    longitude.
+    Points over more than half the circle of longitude, or around a pole, give the full circle.
     """
     lon = (np.asarray(lon, dtype=np.float64) + 180.0) % 360.0 - 180.0
     lat = np.asarray(lat, dtype=np.float64)
-    south, north = float(np.nanmin(lat)) - margin, float(np.nanmax(lat)) + margin
+    south, north = float(np.nanmin(lat)), float(np.nanmax(lat))
+    if np.nanmax(lon) - np.nanmin(lon) > 180.0:
+        lon = lon % 360.0                       # the points may lie on both sides of the date line
+    if reach > 0.0:
+        margin = max(margin, reach / METERS_PER_DEG_LAT)
+    south, north = south - margin, north + margin
+    if reach > 0.0:                             # a degree of longitude is shorter
+        cos = np.cos(min(max(-south, north), _POLAR) * DEG2RAD)
+        margin = max(margin, reach / (METERS_PER_DEG_LAT * cos))
     west = float(np.nanmin(lon)) - margin
     width = float(np.nanmax(lon)) + margin - west
     if width > 180.0 or south < -_POLAR or north > _POLAR:

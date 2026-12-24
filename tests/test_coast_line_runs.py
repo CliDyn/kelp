@@ -349,7 +349,7 @@ def test_an_exit_beside_a_coast(tmp_path, monkeypatch, what, three_d, east, nort
     straight line comes to 60.5 S before it comes to the land the particle has left the mesh and
     stays ``OUTSIDE``, else it is stranded.
 
-    Mutants, each red: ``left`` not used in the beaching hook; ``tried`` not noted at the end or
+    Mutants, each red: ``met`` not used in the beaching hook; ``tried`` not noted at the end or
     at a stage of the Euler, RK2, RK4 or 3-D step, or at a kick (each in its own case)."""
     dt = 20 * HOUR
     days, at, z = _records(dt), (-50.25, -61.1), 0.0 if north or not three_d else 5.0
@@ -427,6 +427,32 @@ def test_a_kick_out_after_the_way_past_an_island(tmp_path, monkeypatch, three_d)
     assert (t["status"][out, 0] == OUTSIDE).all()
 
 
+@pytest.mark.parametrize("border", ["open", "land"])
+@pytest.mark.parametrize("degrees", [2.25, 5.6])
+def test_a_long_step_over_a_strip_and_out(tmp_path, border, degrees):
+    """Land from 51 to 50.5 W; the wind takes a particle from 49.25 W, where no cell touches a
+    coast, to the water behind the land or in the same step beyond the last cell, at 54.5 W.  It
+    strands in both cases, and at the closed border of a grid; without land it leaves an open one.
+
+    Mutants, each red: a failed step judged by the cell it began in alone (``OUTSIDE``); only
+    grids with an open edge looked at (the closed border)."""
+    dt = 24 * HOUR
+    days, out = _records(dt), degrees > 5.0
+    speed = degrees * 111120.0 * np.cos(np.deg2rad(65.1)) / (0.03 * dt)
+    for strip in (True, False):
+        folder = tmp_path / str(strip)
+        sea, _ = side.nemo(folder, days=days, three_d=False, border=border,
+                           land=(lambda x, y: (x > -51.0) & (x < -50.5)) if strip else None)
+        t = _track(_config(folder, sea, [(-49.25, -65.1, 0.0)],
+                           {"atmos": ic.wind(folder, days, -speed, 0.0, half=12.0)},
+                           {"windage": {"stream": "atmos", "wind_factor": 0.03,
+                                        "max_forcing_interval_h": 24}},
+                           dt=dt, integrator="euler", numerics=STRAND))
+        want = (BEACHED if strip or (out and border == "land") else OUTSIDE if out else ALIVE)
+        assert t["status"][0, 0] == want
+        assert (t["failure_reason"][0, 0] != 0) == (want == OUTSIDE)
+
+
 def test_a_kick_out_after_a_flow_over_land():
     """The flow was pushed over the wall, and the kick went over an open edge behind it: the
     particle was stopped by the wall and has not left the mesh.
@@ -441,7 +467,8 @@ def test_a_kick_out_after_a_flow_over_land():
     for start in (-50.1, -49.2):
         after = failed.replace(tried=(np.array([start]), np.array([south]),
                                       np.array([start]), np.array([-65.1])))
-        assert coast.left_the_mesh(before, after, mesh, **table).tolist() == [start == -50.1]
+        assert coast.left_the_mesh(before, after, mesh, **table).tolist() == [
+            coast.OPEN if start == -50.1 else coast.COAST]
 
 
 @pytest.mark.parametrize("met, want", [(coast.OPEN, OUTSIDE), (coast.COAST, BEACHED)])
@@ -449,7 +476,7 @@ def test_a_line_that_comes_back(tmp_path, monkeypatch, met, want):
     """A step beside land that ends in the water, with a line that is said to meet an open edge
     first (no grid with straight borders has one): with ``on_failure`` too the particle has left.
 
-    Mutant: ``crossed == OPEN`` left out of ``left`` -> red (stranded)."""
+    Mutant: ``crossed == OPEN`` left out of ``met`` -> red (stranded)."""
     monkeypatch.setattr(coast, "crossed_land", lambda *a, **kw: np.array([met], np.int8))
     days = _records(HOUR)
     sea = _sea(tmp_path, "sides", days, border="open")

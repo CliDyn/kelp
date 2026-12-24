@@ -135,9 +135,11 @@ def resume_mode(numerics) -> bool:
 # the run record
 # ---------------------------------------------------------------------------
 
-def path_fingerprint(path) -> list:
+def path_fingerprint(path, *, nested: bool = False) -> list:
     """(name, size, mtime_ns) of a file, or of each top-level entry of a
-    directory (a Zarr store, a multi-year directory); 'missing' otherwise."""
+    directory (a Zarr store, a multi-year directory); 'missing' otherwise.
+    ``nested``: of every file below the directory, so that a store whose chunks
+    were written again differs (for a small store: each file is looked at)."""
     if isinstance(path, (list, tuple)):          # a YAML list: each entry in turn
         return [f for p in path for f in path_fingerprint(p)]
     if any(c in str(path) for c in "*?["):      # a glob: its files, each stat'ed
@@ -149,6 +151,10 @@ def path_fingerprint(path) -> list:
         return ["missing"]
     if not os.path.isdir(path):
         return [[os.path.basename(str(path)), st.st_size, st.st_mtime_ns]]
+    if nested:
+        files = sorted(os.path.join(d, f) for d, _, names in os.walk(path) for f in names)
+        return [[os.path.relpath(f, path), os.stat(f).st_size, os.stat(f).st_mtime_ns]
+                for f in files]
     out = []            # the directory's own mtime churns while it is written
     try:
         with os.scandir(path) as it:
@@ -290,7 +296,7 @@ def run_sections(config, mesh=None, *, temporal_interp: Optional[bool] = None,
     for name, spec in (streams or {}).items():   # only the configured streams
         data_stat[f"aux_streams.{name}"] = path_fingerprint(list(spec.path))
     for name, spec in (maps or {}).items():
-        data_stat[f"maps.{name}"] = path_fingerprint(spec.path)
+        data_stat[f"maps.{name}"] = path_fingerprint(spec.path, nested=True)
     out["data_stat"] = data_stat
     return out
 

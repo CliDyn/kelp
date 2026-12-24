@@ -44,8 +44,8 @@ the tracker was developed privately from 2026-06.
     kerchunk reference; lists, globs, GRIB files, multi-record time axes,
     curvilinear grids, and maps read by no module are refused). Grid checks
     are shared with `cf_latlon` streams in `readers/_lonlat.py`. Only the
-    cells over the mesh's geographic bounding box plus a 1-degree margin are
-    read once per run as C-contiguous `float32` (`readers/maps.py`); sea-bed
+    cells over the mesh's geographic bounding box plus a margin (1 degree;
+    250 km, half of the longest iceberg, for `under: footprint`) are read once per run as C-contiguous `float32` (`readers/maps.py`); sea-bed
     maps require metres units (no unit conversion) and an explicit or file
     `positive` (`up` or `down`) attribute.
   - `modules.iceberg.bed_map: {map: <name>, under: footprint | centre}`

@@ -45,7 +45,8 @@ modules:
 ### 15.1 How the map depth is computed
 
 The map is read once per run over the geographic bounding box of the mesh nodes (widened by
-1 degree on every side) and kept in memory as `float32` depths in metres, positive downward,
+1 degree on every side with `under: centre`, by 250 km, half of the longest iceberg, and at
+least 1 degree with `under: footprint`) and kept in memory as `float32` depths in metres, positive downward,
 with land negative and missing values as NaN. At the end of each step, before the grounding
 test, KELP samples the map at the geographic position of each active iceberg (unrotated from
 the mesh frame when `mesh.rotation` is set):

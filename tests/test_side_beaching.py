@@ -219,13 +219,13 @@ def test_over_land_at_the_raster_border(tmp_path, model, closed, three_d):
 
 def test_a_cell_between_land_and_the_open_edge(tmp_path):
     """The west border is land, the southern edge is open: the cell in the corner has one side of
-    each, and what leaves the mesh from there counts as gone; from the cell north of it, it
-    strands.  Mutant: no regard to the open sides of a cell -> red."""
+    each, and which of them a step comes to first decides.  Mutants: no regard to the open sides
+    of a cell -> red; every step that leaves this cell counted as gone -> red."""
     levels, _ = _basin("nemo", True)
     levels[0] = K
-    seeds = np.array([[0.2, 0.5], [0.2, 1.5], [1.5, 0.2]]) * D
+    seeds = np.array([[0.2, 0.5], [0.5, 0.2], [0.2, 1.5], [1.5, 0.2]]) * D
     *_, out, _ = _raster(tmp_path, "nemo", levels, seeds, (-10.0, -10.0), three_d=False)
-    assert out["status"][:, -1].tolist() == [OUTSIDE, BEACHED, OUTSIDE]
+    assert out["status"][:, -1].tolist() == [BEACHED, OUTSIDE, BEACHED, OUTSIDE]
 
 
 # ---------------------------------------------------------------------------

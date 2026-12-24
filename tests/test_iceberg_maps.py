@@ -237,6 +237,58 @@ def test_another_map_is_not_resumed(whole, tmp_path):
         oc.kelp("run", cfg, "--resume")
 
 
+def test_a_store_written_again_is_not_resumed(whole, tmp_path):
+    """New values in the chunks of the same Zarr store stop the resumed run as a new file does.
+
+    Mutant: only the top level of the store in the fingerprint -> red (the run goes on)."""
+    import xarray as xr
+    path = tmp_path / "bed.zarr"
+    lon, lat = centres(-60, -40, 0.05), centres(-70, -60, 0.05)
+    bed = xr.DataArray(_relief(*np.meshgrid(lon, lat)), dims=("lat", "lon"), attrs={"units": "m"},
+                       coords={"lon": ("lon", lon, {"units": "degrees_east"}),
+                               "lat": ("lat", lat, {"units": "degrees_north"})}).to_dataset(name="z")
+    bed.to_zarr(path, zarr_format=3)                    # the chunks lie in folders of their own
+    cfg = _again(whole, tmp_path, statistics=None, **_with_map(path))
+    assert oc.kelp("run", cfg, "--resume", "--stop-every", 5)[0] == 75
+    (bed[["z"]].drop_vars(["lon", "lat"]) + 1.0).to_zarr(path, mode="r+")
+    with pytest.raises(ValueError, match=r"data_stat\.maps\.bed"):
+        oc.kelp("run", cfg, "--resume")
+
+
+def test_a_shoal_under_a_long_berg_beside_the_mesh(tmp_path):
+    """A berg of 200 km near the western edge of the mesh has a shoal under it 1.6 degrees beyond
+    that edge; ``under: centre`` reads the map no farther than before.
+
+    Mutant: a box of one degree around the mesh for ``footprint`` -> red (400 m)."""
+    from types import SimpleNamespace
+    from kelp.core.config import MapConfig
+    from kelp.engine.maps import load_run_map
+    from kelp.engine.registry import BedMapUse
+    mesh = SimpleNamespace(nodes_lon=np.array([-52.0, -48.0, -48.0, -52.0]),
+                           nodes_lat=np.array([-66.0, -66.0, -63.0, -63.0]),
+                           elem_nodes=np.array([[0, 1, 2, 3]]), rotation_angles=None)
+    path = write(tmp_path / "bed.nc", centres(-60, -40, 0.1), centres(-70, -60, 0.1),
+                 lambda lon, lat: np.where((np.abs(lon + 53.6) < 0.06) & (np.abs(lat + 65.05) < 0.06),
+                                           50.0, 400.0))
+    config = SimpleNamespace(data=SimpleNamespace(
+        maps={"bed": MapConfig("bed", path, "z", positive="down")}))
+    west = {}
+    for under in ("footprint", "centre"):
+        use = SimpleNamespace(bed_map=BedMapUse(module="iceberg", map="bed", under=under, length="berg_length"))
+        bed = load_run_map(config, mesh, use)
+        west[under] = bed.lonlat.lon[0]
+        found = bed.depth(np.array([-51.9]), np.array([-65.05]), np.array([200e3]))
+        assert found.tolist() == [50.0 if under == "footprint" else 400.0]
+    assert west["footprint"] < -57.0 and west["centre"] > -53.2
+
+
+def test_the_reach_is_that_of_the_longest_berg():
+    """Half of the greatest length the module takes.  Mutant: the limit raised alone -> red."""
+    from kelp.engine.maps import REACH
+    from kelp.modules import iceberg
+    assert 2.0 * REACH == iceberg.SIZE_RANGES["length_m"][1]
+
+
 def test_shards_and_their_seeds(whole, tmp_path):
     """Two shards, merged, are the whole run; the tool that makes the seeds of the meltwater reads
     the depth of the map from it."""
@@ -288,7 +340,7 @@ def test_info(tmp_path):
     cfg = _small(tmp_path / "a", **_with_map(fine))
     lines = ("Maps (data.maps):\n"
              "  bed: bed.nc, z\n"
-             "    box:      lon -55.00 to -45.00, lat -70.00 to -60.00, 22 x 22 cells of 23.5 x "
+             "    box:      lon -61.00 to -39.00, lat -71.25 to -58.75, 46 x 26 cells of 23.5 x "
              "55.6 km, 0.0 MB\n"
              "    depth:    -35 to 420 m (land is negative)\n"
              "    release:  1 of 3 points without a value\n")

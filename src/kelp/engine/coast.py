@@ -426,11 +426,12 @@ def crossed_land(before: ParticleState, after: ParticleState, mesh, *, neighbors
 
 def left_the_mesh(before: ParticleState, after: ParticleState, mesh, *, neighbors, closed
                   ) -> np.ndarray:
-    """The particles whose step failed on its way over an open edge of the mesh, bool ``(P,)``:
-    the straight line to where the step tried to go (``after.tried``: its end, or the stage that
-    found no water) meets an open edge before any coast.  The line begins at the start of the
-    step; that of a diffusion kick where the flow ended, and then the flow must not have led
-    over land.
+    """What the particles whose step failed met first on their way, int8 ``(P,)``: :data:`OPEN`
+    where the straight line to where the step tried to go (``after.tried``: its end, or the stage
+    that found no water) meets an open edge of the mesh before any coast, :data:`COAST` where it
+    meets a coast first, :data:`FREE` where it meets none and for every other particle.  The line
+    begins at the start of the step; that of a diffusion kick where the flow ended, and a flow
+    that led over land has met the coast.
 
     Parameters
     ----------
@@ -439,17 +440,18 @@ def left_the_mesh(before: ParticleState, after: ParticleState, mesh, *, neighbor
     neighbors, closed
         As for :func:`stopped_on_the_way`.
     """
-    out = np.zeros(before.n_particles, dtype=bool)
+    out = np.zeros(before.n_particles, dtype=np.int8)
     i = np.flatnonzero(in_set(before.status, MOBILE_STATUSES)
                        & (after.status == ParticleStatus.OUTSIDE))
     if i.size:
         lon1, lat1, lon, lat = (x[i] for x in after.tried)
         elem, _nodes = _locate(mesh, lon, lat)
-        i = i[_met(lon, lat, lon1, lat1, elem, mesh.elem_nodes, mesh.nodes_lon, mesh.nodes_lat,
-                   neighbors, closed) == OPEN]
-        flow = before.lon[i], before.lat[i], after.tried[2][i], after.tried[3][i]
-        out[i] = stopped_on_the_way(mesh, *flow, _locate(mesh, *flow[:2])[0],
-                                    neighbors=neighbors, closed=closed) != COAST
+        met = _met(lon, lat, lon1, lat1, elem, mesh.elem_nodes, mesh.nodes_lon, mesh.nodes_lat,
+                   neighbors, closed)
+        flow = before.lon[i], before.lat[i], lon, lat
+        over = stopped_on_the_way(mesh, *flow, _locate(mesh, *flow[:2])[0],
+                                  neighbors=neighbors, closed=closed)
+        out[i] = np.where(over == COAST, COAST, met)
     return out
 
 

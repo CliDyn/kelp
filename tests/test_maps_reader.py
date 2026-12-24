@@ -33,17 +33,30 @@ def _spec(path, **kw):
     ([-51.0, -49.0], [-65.0, -64.0], (-52.0, 4.0, -66.0, -63.0)),
     ([309.0, 311.0], [-65.0, -64.0], (-52.0, 4.0, -66.0, -63.0)),
     ([359.0, 1.0], [0.0, 1.0], (-2.0, 4.0, -1.0, 2.0)),
-    ([170.0, -170.0], [0.0, 1.0], (-180.0, 360.0, -1.0, 2.0)),
+    ([170.0, -170.0], [0.0, 1.0], (169.0, 22.0, -1.0, 2.0)),
+    ([-170.0, 170.0, 60.0], [0.0, 1.0, 1.0], (59.0, 132.0, -1.0, 2.0)),
+    ([-100.0, 0.0, 100.0], [0.0, 1.0, 1.0], (-180.0, 360.0, -1.0, 2.0)),
     ([0.0, 90.0, 180.0, 270.0], [88.0] * 4, (-180.0, 360.0, 87.0, 89.0)),
     ([10.0, 12.0], [89.5, 88.0], (-180.0, 360.0, 87.0, 90.0)),
     ([10.0, 12.0], [-86.0, -80.0], (-180.0, 360.0, -87.0, -79.0)),
 ])
 def test_box(lon, lat, box):
-    """The points and one degree more; the whole circle across the date line or at a pole.
+    """The points and one degree more, also across the date line; the whole circle for more than
+    half of it or at a pole.
 
-    Mutants: no whole circle for a wide box -> red (20 degrees around the date line left out);
-    none at the south pole -> red."""
+    Mutants: the longitudes not taken from 0 to 360 -> red (the whole circle at the date line);
+    no whole circle for a wide box -> red; none at the south pole -> red."""
     assert box_of(np.array(lon), np.array(lat)) == pytest.approx(box)
+
+
+def test_box_with_a_reach():
+    """``reach`` metres on every side, in longitude at the latitude where a degree is shortest.
+
+    Mutant: the same degrees in longitude as in latitude -> red."""
+    box = box_of(np.array([10.0, 12.0]), np.array([-70.0, -60.0]), reach=2.0 * 111120.0)
+    wide = 2.0 / np.cos(np.deg2rad(72.0))
+    assert box == pytest.approx((10.0 - wide, 2.0 + 2.0 * wide, -72.0, -58.0))
+    assert box_of(np.array([10.0]), np.array([0.0]), reach=1.0) == (9.0, 2.0, -1.0, 1.0)
 
 
 # --- the grid of the file ---
