@@ -939,9 +939,9 @@ output, KELP chains three runs using \srcfile{utils/iceberg\_seeds.py}:
 The full configurations of the three runs are in \srcfile{docs/iceberg.md}. The two commands are:
 \begin{lstlisting}[style=cfg]
 python utils/iceberg_seeds.py fragments bergs_a.zarr \
-    --output fragments.dat --start 2005-01-01 --dt 21600 --mass 2.0e+10
+    --output fragments.dat --start 2005-01-02 --dt 21600
 python utils/iceberg_seeds.py meltwater bergs_a.zarr bergs_b.zarr \
-    --output water.dat --start 2005-01-01 --dt 21600 --mass 1.0e+9
+    --output water.dat --start 2005-01-02 --dt 21600 --mass 1.0e+8
 \end{lstlisting}
 
 \paragraph{Clock, run lengths, and accounting.} A record in a trajectory store is the end of a step. Pass as
@@ -961,7 +961,10 @@ The tool reads cumulative integer quanta in bounded blocks (at most $2\times 10^
 exact balance \code{in the store = in seeds + not placed} per store and source. \code{--mass} must be a whole multiple
 of \conf{mass\_quantum\_kg} in every input store (default one quantum for \code{fragments}; required for
 \code{meltwater}); exceeding \code{--max-particles} (default $2\times 10^6$) refuses without writing and suggests a
-fitting \code{--mass}. Parents that melted out take their size or draft from the latest earlier record with a positive
+fitting \code{--mass}. The loss of an iceberg is cut into portions of \code{--mass} and one lighter rest, each released at
+the record in which half of it is lost. For \code{meltwater}, take \code{--mass} well below what one iceberg loses by the
+weakest source of interest; the tool prints how much of each source is in lighter seeds. It also compares the mass that
+broke off in run~A with the mass that run~B released, warns when they differ, and prints how much is still ice. Parents that melted out take their size or draft from the latest earlier record with a positive
 value; in \code{fragments}, parents thinner than \SI{1}{\metre} are raised to \SI{1}{\metre} with \code{scale}
 preserving the exact mass, and losses from bergs with no positive thickness record are counted as \code{not placed}.
 
@@ -971,6 +974,9 @@ thicker than about \SI{192}{\metre} for $E = \SI{1e7}{\pascal}$ and about \SI{19
 $E = \SI{1e8}{\pascal}$. Birth times are known only to the record interval of runs~A and~B (daily records are usually
 sufficient); fragments and meltwater start at the parent's centre (base water at $\min(D, H_{\mathrm{col}})$, side
 melt at half that depth, wave erosion at the surface, without buoyant plume rise); and run~C does not read sea ice.
+Water that reaches a coast leaves run~C with the status \code{outside}: give this share of the budget beside every map.
+Compare icebergs and fragments over the same dates, because the icebergs stop melting in the store when run~A ends. How to
+read the maps, the depth of entry and the share of the fragments is shown in \srcfile{docs/iceberg.md}, section 11.5.
 
 \codeanchor{\fn{Store}, \fn{release\_seconds}, \fn{cumulative}, \fn{portions}, \fn{last\_size}, \fn{fragments},
 \fn{meltwater} (\srcfile{utils/iceberg\_seeds.py}).}

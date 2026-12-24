@@ -781,7 +781,8 @@ iceberg: 812 drifting, 41 aground, 147 melted; went aground 230 times, refloated
 ```
 
 The trailing `, <n> kg calved` is printed only when a breakup scheme is switched on. The
-three numbers of steps are sums over all icebergs since their release. If almost no step
+three numbers of steps are sums over all icebergs since their release. The numbers of
+icebergs are numbers of particles: one with `scale` 100 counts once. If almost no step
 is in the grip of the ice although the region is covered, the ice is thinner than §2.3
 needs.
 
@@ -1041,20 +1042,23 @@ kelp run config_bergs_a.yaml
 
 # 2. Build the fragment seed file from run A, then track the fragments (run B)
 python utils/iceberg_seeds.py fragments tracks_bergs_a.zarr \
-    --output fragments.dat --start 2005-01-01 --dt 21600 --mass 2.0e+10
+    --output fragments.dat --start 2005-01-02 --dt 21600
 kelp run config_bergs_b.yaml
 
 # 3. Build the meltwater seed file from runs A and B, then track the water (run C)
 python utils/iceberg_seeds.py meltwater tracks_bergs_a.zarr tracks_bergs_b.zarr \
-    --output water.dat --start 2005-01-01 --dt 21600 --mass 1.0e+9
+    --output water.dat --start 2005-01-02 --dt 21600 --mass 1.0e+8
 kelp run config_meltwater_c.yaml
 ```
 
 ### 11.2 Complete configurations for runs A, B, and C
 
-All three configurations share the same ocean output, mesh, and calendar start date
-(`2005-01-01`). With forcing for the year 2005, run A stops after 360 days, so that runs B
-and C still have forcing for the last fragments and their meltwater. Replace the placeholder paths with the files on your system.
+All three configurations share the same ocean output, mesh, start date and time step. The
+daily means of 2005 carry the end of their day as time stamp, so the first record is that of
+2 January and the runs start there. Run A stops after 360 days, so that runs B and C still
+have forcing for the last fragments and their meltwater. Replace the placeholder paths with
+the files on your system. A regional mesh needs `boundaries_as_coast: true` in runs A and B
+(§2.5).
 
 **Run A (`config_bergs_a.yaml`) — parent icebergs with breakup:**
 
@@ -1106,7 +1110,7 @@ data:
       time_averaging: mean
 
 time:
-  start_date: "2005-01-01"
+  start_date: "2005-01-02"
   n_steps: 1440
   on_exhausted: stop
   num_runs: 1
@@ -1186,7 +1190,7 @@ data:
       time_averaging: mean
 
 time:
-  start_date: "2005-01-01"
+  start_date: "2005-01-02"
   n_steps: 1444
   on_exhausted: stop
   num_runs: 1
@@ -1255,7 +1259,7 @@ data:
   time_averaging: mean
 
 time:
-  start_date: "2005-01-01"
+  start_date: "2005-01-02"
   n_steps: 1448
   on_exhausted: stop
   num_runs: 1
@@ -1326,14 +1330,17 @@ blocks (at most 20 million values per variable in memory) and works in exact int
 arithmetic.
 
 - **Choosing `--mass`.** `--mass` (in kilograms) must be a whole multiple of
-  `mass_quantum_kg` in every input store. Whenever a berg's cumulative loss passes another
-  multiple of `--mass`, the tool emits a portion at that record; any remainder is added to
-  the last record with a loss (for `fragments`, merged into that row; for `meltwater`,
-  emitted as one lighter particle). For `fragments`, `--mass` defaults to one quantum,
-  giving one seed row per iceberg and record with a breakup; passing a larger `--mass`
-  groups smaller losses into fewer rows. For `meltwater`, `--mass` is required and sets
-  the mass of each water particle (each source — `base`, `side`, `waves` — is cut into its
-  own portions; `--sources` selects any subset). If the total seed count exceeds
+  `mass_quantum_kg` in every input store. The loss of an iceberg is cut into portions of `--mass` and one
+  lighter rest, and each of them starts at the record in which half of it is lost, so that
+  a portion is on average neither early nor late. For `fragments`, leave `--mass` out: the
+  default is one quantum and gives one seed row per iceberg and record with a breakup. A
+  larger `--mass` groups several breakups into one row. For `meltwater`, `--mass` is
+  required and sets the mass of each water particle (each source — `base`, `side`, `waves`
+  — is cut into portions of its own; `--sources` selects any subset). Choose it well below
+  what one iceberg or fragment loses by the weakest source you care about: with a `--mass`
+  above that loss, all water of this source starts at one place and time. The tool prints
+  how much of each source is in seeds lighter than `--mass`; with more than about a tenth,
+  take a smaller `--mass`. If the total seed count exceeds
   `--max-particles` (default `2 000 000`), the tool refuses without writing a file and
   prints a `--mass` value with which the seeds fit.
 - **The printed account.** For every store and source, the tool prints the exact mass
@@ -1341,19 +1348,26 @@ arithmetic.
 
 ```text
 tracks_bergs_a.zarr: mass quantum 1000 kg
-  base: 10995660 quanta in the store = 10995660 in 14 seeds + 0 not placed
-  side: 254654 quanta in the store = 254654 in 4 seeds + 0 not placed
-  waves: 63205951 quanta in the store = 63205951 in 65 seeds + 0 not placed
+  base: 81509097 quanta in the store = 81509097 in 818 seeds + 0 not placed; 0.379 % of it in seeds lighter than --mass
+  side: 2165224 quanta in the store = 2165224 in 25 seeds + 0 not placed; 12.2 % of it in seeds lighter than --mass
+  waves: 773877394 quanta in the store = 773877394 in 7742 seeds + 0 not placed; 0.0358 % of it in seeds lighter than --mass
+  still ice at the last record: 25921345599 of 56138420000 quanta released
 tracks_bergs_b.zarr: mass quantum 1000 kg
-  base: 11552513 quanta in the store = 11552513 in 20 seeds + 0 not placed
-  side: 875297 quanta in the store = 875297 in 18 seeds + 0 not placed
-  waves: 238197347 quanta in the store = 238197347 in 245 seeds + 0 not placed
-366 seeds
+  base: 151318997 quanta in the store = 151318997 in 1545 seeds + 0 not placed; 2.13 % of it in seeds lighter than --mass
+  side: 9657693 quanta in the store = 9657693 in 135 seeds + 0 not placed; 26.5 % of it in seeds lighter than --mass
+  waves: 3451641030 quanta in the store = 3451641030 in 34547 seeds + 0 not placed; 0.0968 % of it in seeds lighter than --mass
+  still ice at the last record: 25746904966 of 29359522686 quanta released
+broken off and released again as fragments: 2.93595e+13 kg
+44812 seeds
 wrote water.dat
-last release step 35: the next run needs time.n_steps of at least 36; with numerics.output_freq: f take a multiple of f, else the last particles are not in its store
+last release step 124: the next run needs time.n_steps of at least 125; with numerics.output_freq: f take a multiple of f, else the last particles are not in its store
 ```
 
-  For `fragments`, "not placed" counts calved quanta from an iceberg that never appears in
+  The line on the fragments compares the mass that broke off in run A with the mass that run
+  B released. A difference is printed as a warning; it means that run B has another
+  `rho_berg` or `mass_quantum_kg`, has no `scale` (column 10), or ended before the last
+  fragments were released. A note tells when `--start` is not the start of the run in the
+  store. For `fragments`, "not placed" counts calved quanta from an iceberg that never appears in
   any record with a positive thickness (for example, one that melted out before its first
   record). An iceberg that melted out after earlier records takes its thickness (or draft)
   from the latest earlier record with a positive value. Parents thinner than `1` m (the
@@ -1376,9 +1390,60 @@ last release step 35: the next run needs time.n_steps of at least 36; with numer
   `weight` divided by `steps_in_window` gives the mean meltwater mass (in kg) present in
   each grid cell and depth layer during each month, and `meltwater_budget` verifies that
   all released meltwater mass is accounted for across `not_released`, `alive`, and
-  `outside` statuses.
+  `outside` statuses. Water that is not yet released is not in the map.
 
-### 11.5 Limits of the meltwater chain
+### 11.5 Reading the answer
+
+**Where the water is.** The map of the mean mass in each month, and the share of each
+status in the budget:
+
+```python
+from kelp.statistics import open_statistics
+
+items = open_statistics("meltwater_statistics.zarr").items
+water = items["meltwater_mass"]
+mass = water["weight"] / water["steps_in_window"]            # kg, by month, layer and cell
+column = mass.sum("depth")                                   # kg below each cell
+budget = items["meltwater_budget"]
+share = budget["weight"] / budget["weight"].sum("status")    # alive, outside, not_released
+print(share.to_series().unstack("status"))
+```
+
+Look at the budget first. A water particle that reaches a coast or an open edge of the mesh
+leaves the run with the status `outside` and stays out of the map. Icebergs ground and melt
+near coasts, so this share can be large; give it beside every map.
+
+**At what depth the water enters.** The map shows where the water is, not where it entered.
+The entry depth is in the seed file, column 3, with the mass in column 5:
+
+```python
+import numpy as np
+
+lon, lat, depth, release_sec, kg = np.loadtxt("water.dat", comments="#", unpack=True)
+for low, high in ((0, 10), (10, 100), (100, 1000)):
+    here = (depth >= low) & (depth < high)
+    print(low, high, "m:", round(100 * kg[here].sum() / kg.sum(), 1), "%")
+```
+
+Much of this answer is a rule and not a result: the water of the wave erosion starts at the
+surface by definition, and it is often the largest part.
+
+**How much comes from the fragments, or from one source.** The printed account gives the
+masses. For separate maps, make one seed file per store (or per `--sources`) and one run C
+for each. The water particles do not act on one another, so the maps add up to that of all
+the water. Compare the icebergs and their fragments over the same dates: the icebergs stop
+melting in the store when run A ends, while run B goes on, so a longer run B raises the share
+of the fragments. The lines `still ice at the last record` say how much has not melted yet.
+
+**How much the scheme matters.** `none`, `england2020` and `huth2022` give very different
+amounts of fragments. `england2020` breaks off a fixed number of pieces per day in open water,
+whatever the temperature, the waves and the size of the iceberg: with the default rate and
+`H = 250` m it takes `4 * 3 * l^2`, about 1.8 km2, off the area each day. Compare this with
+the known decay of an iceberg before the run. In `huth2022` the pieces follow the wave
+erosion; its equation (16) takes the same length off both sides, so a long iceberg becomes a
+narrow strip before it is gone. Run both and give the difference as part of the uncertainty.
+
+### 11.6 Limits of the meltwater chain
 
 - **Birth time resolution.** Fragments and meltwater particles are released at the record
   time in which the loss appears, so birth times are known only to the record interval of
@@ -1389,6 +1454,11 @@ last release step 35: the next run needs time.n_steps of at least 36; with numer
   erosion at the surface, capped by `berg_water_depth` where that is positive (`min(draft,
   berg_water_depth)` first, then multiplied by `1`, `0.5`, or `0`). Buoyant rise of
   meltwater plumes along the submerged side of an iceberg is not computed.
+- **Water at the coast.** Water particles that reach a coast leave run C as `outside`
+  (§11.5).
+- **A warning of run C about the bed.** `berg_water_depth` includes the elevation of the sea
+  surface, so the water of a grounded iceberg can start a few decimetres below the bed of
+  the mesh. Run C says so and moves it to the bed; this is no mistake.
 - **No sea ice in run C.** Run C is a passive ocean run without `modules.iceberg` and does
   not read sea-ice fields.
 

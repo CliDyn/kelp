@@ -147,33 +147,28 @@ def test_statistics_of_the_water(chain):
     np.testing.assert_array_equal(by_depth, want)
 
 
-def water_by_hand(stores, m, mass_per_quantum=Q):
+def water_by_hand(stores, m):
     """The rows ``lon lat depth release_sec weight_kg`` of the meltwater of the daily ``stores``,
-    berg by berg: a portion for every further ``m`` quanta of a source, the rest with the last
-    loss."""
+    berg by berg: portions of ``m`` quanta and the rest of each source, each at the first record
+    in which half of it has melted; and for each row its variable and if the bed limits its
+    depth."""
     out, kinds = [], []
     for t in stores:
         for i in range(t["berg_q0"].size):
+            draft = np.where(t["berg_draft"][i] > 0.0, t["berg_draft"][i], 0.0)
+            for j in range(1, draft.size):
+                draft[j] = draft[j] or draft[j - 1]
+            water = np.nan_to_num(t["berg_water_depth"][i])
+            depth = np.where(water > 0.0, np.minimum(draft, water), draft)
             for name, part in (("berg_melt_basal", 1.0), ("berg_melt_side", 0.5),
                                ("berg_melt_erosion", 0.0)):
-                losses, draft, total = [], 0.0, 0
-                for j in range(t["time"].size):
-                    if t["status"][i, j] == NOT_RELEASED:
-                        continue
-                    draft = t["berg_draft"][i, j] if t["berg_draft"][i, j] > 0.0 else draft
-                    now = int(t[name][i, j])
-                    if now > total:
-                        water = t["berg_water_depth"][i, j]
-                        at = min(draft, water) if water > 0.0 else draft
-                        row = [t["lon"][i, j], t["lat"][i, j], part * at, DAY * (j + 1)]
-                        losses.append((row, now // m - total // m))
-                        kinds += [(name, draft > water)] * (now // m - total // m)
-                        total = now
-                for k, (row, n) in enumerate(losses):
-                    out += [row + [m * mass_per_quantum]] * n
-                    if k == len(losses) - 1 and total % m:
-                        out.append(row + [total % m * mass_per_quantum])
-                        kinds.append((name, row[2] < part * draft))
+                lost = [max(int(x), 0) for x in t[name][i]]
+                for start in range(0, lost[-1], m):
+                    size = min(m, lost[-1] - start)
+                    j = next(j for j, x in enumerate(lost) if 2 * x >= 2 * start + size)
+                    out.append([t["lon"][i, j], t["lat"][i, j], part * depth[j], DAY * (j + 1),
+                                size * Q])
+                    kinds.append((name, depth[j] < draft[j]))
     return np.array(out), kinds
 
 
@@ -182,7 +177,7 @@ def test_births(chain):
     water of the base at the draft, or at the bed under a berg aground.
 
     Mutants: the side water at the draft; the depth not limited by the water; the release at the
-    start of the step -> red."""
+    start of the step; a portion at the record that completes it -> red."""
     want, kinds = water_by_hand((chain.a, chain.b), round(chain.mass / Q))
     np.testing.assert_array_equal(chain.seeds, want)
     base = np.array([name == "berg_melt_basal" for name, _ in kinds])

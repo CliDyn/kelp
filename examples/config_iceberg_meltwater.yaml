@@ -60,7 +60,7 @@ data:
   time_averaging: mean                    # end-stamped daily ocean means
 
 time:
-  start_date: "2005-01-01"                # must match --start of utils/iceberg_seeds.py meltwater
+  start_date: "2005-01-02"                # must match --start of utils/iceberg_seeds.py meltwater
   n_steps: 1448                           # at least the minimum printed by iceberg_seeds.py, multiple of output_freq
   on_exhausted: stop
   num_runs: 1

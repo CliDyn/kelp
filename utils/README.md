@@ -325,9 +325,9 @@ Turns the trajectory store (NetCDF or Zarr, format 2) of one or more iceberg run
 (`docs/iceberg.md` §11):
 
 - **`fragments`** — reads `berg_calved` and `berg_thickness` and writes one 10-column seed
-  row (`lon lat 0 release_sec weight_kg 0 3l l H scale`) per iceberg and record that
-  completes a portion of `--mass` kg (default: one mass quantum of the store), adding any
-  remainder to the row of the last record with a loss. Parents that melted out use the
+  row (`lon lat 0 release_sec weight_kg 0 3l l H scale`) per iceberg and record with
+  a breakup (`--mass` groups several breakups into one row; default: one mass quantum of the
+  store). Parents that melted out use the
   latest earlier positive thickness (bergs with none are counted as `not placed`); parents
   thinner than `1` m are written `1` m thick with `scale` preserving the exact mass. All
   input stores must share `rho_berg`, `rho_water`, `mass_quantum_kg`, and calendar; the
@@ -335,8 +335,10 @@ Turns the trajectory store (NetCDF or Zarr, format 2) of one or more iceberg run
 - **`meltwater`** — reads `berg_melt_basal` (`base`, depth = draft), `berg_melt_side`
   (`side`, half the draft), and `berg_melt_erosion` (`waves`, depth = 0 m) — or any subset
   selected by `--sources` — and writes 5-column passive water seeds (`lon lat depth
-  release_sec weight_kg`) of `--mass` kg each (plus one lighter remainder particle per
-  berg and source at its last loss). Depths are capped by `berg_water_depth` where that is
+  release_sec weight_kg`) of `--mass` kg each (plus one lighter particle per berg and
+  source). Each starts at the record in which half of it is lost. It prints how much of each
+  source is in lighter particles (then take a smaller `--mass`), how much is still ice, and a
+  warning when the runs of the fragments did not release the mass that broke off. Depths are capped by `berg_water_depth` where that is
   positive (`min(draft, berg_water_depth)` before applying the factor `1`, `0.5`, or `0`);
   if no earlier record shows a draft, water starts at the surface. Stores with different
   `mass_quantum_kg` are accepted as long as `--mass` is a whole multiple of each.

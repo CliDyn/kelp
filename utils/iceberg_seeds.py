@@ -15,16 +15,18 @@ Both write the mass of a seed in kg in the fifth column, for ``statistics.weight
 
 **The mass is exact.**  A store holds whole numbers of a quantum (``mass_quantum_kg``), and the tool
 works with these integers: for each store and source it prints ``in the store = in seeds + not
-placed``.  Each time the loss of a berg since its release passes another multiple of ``--mass``, one
-portion is released at that record; what is left at the end is released at the last record with a
-loss.  "Not placed" is, for ``fragments``, the loss of a berg that no record shows with a size.
+placed``.  The loss of a berg since its release is cut into portions of ``--mass`` and a lighter
+rest, and each of them is released at the record in which half of it is lost: so a portion is on
+average neither early nor late.  "Not placed" is, for ``fragments``, the loss of a berg that no
+record shows with a size.  ``meltwater`` also compares the mass that broke off with the mass that
+the runs of the fragments released, and prints how much is still ice at the last record.
 
 **The clock.**  A record is the end of a step, and a seed starts at the record in which its loss
 shows, at the position of the berg there: so times are known to the interval between records.
 ``--start`` is the instant at which the next run starts, in the calendar of the store: with temporal
 interpolation its ``time.start_date``; without it, on time means, the middle of its first averaging
-window (12:00 for daily means).  ``--dt`` is its ``numerics.dt``.  A seed that is released in the last step or later never moves: the tool prints the
-smallest ``time.n_steps``.
+window (12:00 for daily means).  ``--dt`` is its ``numerics.dt``.  A seed that is released in the
+last step or later never moves: the tool prints the smallest ``time.n_steps``.
 
 **Sizes.**  A berg that melted out has no size in its last record; the one of the record before is
 taken.  Pieces of a berg thinner than 1 m are made 1 m thick, the least the module accepts; column
@@ -127,6 +129,23 @@ class Store:
             _fail(self.path, "its time does not increase", "the store of a forward run, its "
                   "segments joined in order")
         self._released = np.asarray(self._ds["release_time"].values, dtype=np.float64)
+        #: the start of the run: a record is the end of an interval (None: one record)
+        self.begin = 2.0 * self.times[0] - self.times[1] if self.times.size > 1 else None
+
+    def total(self, name: str) -> int:
+        """The quanta of ``name`` over all bergs, up to the last record; 0 without it."""
+        if name not in self._ds:
+            return 0
+        var = self._ds[name]
+        return int(np.maximum(var[..., -1].values if "time" in var.dims else var.values, 0).sum())
+
+    def ice(self) -> int:
+        """The quanta that are still ice at the last record."""
+        return int(np.rint(np.nan_to_num(self._ds["berg_mass"][:, -1].values.astype(np.float64))
+                           / self.quantum).sum())
+
+    def __contains__(self, name: str) -> bool:
+        return name in self._ds
 
     def date(self, seconds: float) -> str:
         """An instant of the store's time axis as an ISO date."""
@@ -207,15 +226,14 @@ def cumulative(raw: np.ndarray, fill: int) -> np.ndarray:
 def portions(total: np.ndarray, m: int) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Cuts the cumulative losses ``total`` ``(bergs, records)`` into portions of ``m`` quanta.
 
-    Returns ``n`` ``(bergs, records)``, the whole portions that each record completes, ``rest``
-    ``(bergs,)``, the quanta left at the end, and ``last`` ``(bergs,)``, the record of the last loss
-    (-1: none)."""
-    whole = total // m
-    n = np.diff(whole, axis=1, prepend=0)
-    rest = total[:, -1] - whole[:, -1] * m
-    lost = np.diff(total, axis=1, prepend=0) > 0
-    last = np.where(lost.any(axis=1), total.shape[1] - 1 - np.argmax(lost[:, ::-1], axis=1), -1)
-    return n, rest, last
+    Returns ``n`` ``(bergs, records)``, the whole portions whose middle each record passes, ``rest``
+    ``(bergs,)``, the quanta left over, and ``at`` ``(bergs,)``, the record that passes the middle
+    of this rest (without a rest that of the last whole portion or later)."""
+    whole = total[:, -1] // m
+    rest = total[:, -1] - whole * m
+    n = np.diff(np.minimum((2 * total + m) // (2 * m), whole[:, None]), axis=1, prepend=0)
+    at = np.argmax(2 * total >= (2 * whole * m + rest)[:, None], axis=1)
+    return n, rest, at
 
 
 def last_size(values: np.ndarray) -> np.ndarray:
@@ -266,7 +284,7 @@ class _Seeds:
 
     def __init__(self, limit: int) -> None:
         self.limit, self.count, self.rows = int(limit), 0, []
-        # the total mass, and the bergs (times sources) with a loss, for a proposal of --mass
+        # the mass, and the bergs (times sources) with a loss, for a proposal of --mass
         self.kg, self.origins = 0.0, 0
 
     def table(self, mass: float, sort: bool) -> np.ndarray:
@@ -318,6 +336,38 @@ def _finish(out, table: np.ndarray, dt: float, result: Dict[str, Any], effect: s
           f"{effect}")
 
 
+def _check_start(store: Store, start: str) -> None:
+    """A note when the next run does not start with the run of the store."""
+    if store.begin is None:
+        return
+    when = cftime.datetime(*parse_iso_date(start, key="--start"), calendar=store.calendar)
+    seconds = float(cftime.date2num(when, store.units, calendar=store.calendar)) - store.begin
+    days = seconds / 86400.0
+    if abs(days) > 1e-6:
+        print(f"note: --start {start} is {abs(days):.6g} days {'after' if days > 0 else 'before'} "
+              f"the start of the run in {store.path}, {store.date(store.begin)}; all seeds are "
+              "misplaced in time unless the next run really starts there")
+
+
+def _check_pieces(opened: Sequence[Store]) -> None:
+    """Compares the mass that broke off with the mass that the runs of the fragments released."""
+    broken = sum(s.total("berg_calved") * s.quantum for s in opened)
+    if not broken:
+        return
+    runs = [s for s in opened if "berg_calved" not in s]
+    if not runs:
+        print(f"warning: {broken:.6g} kg broke off the bergs, and no store of a run of the "
+              "fragments is given: their meltwater is missing")
+        return
+    released = sum(s.total("berg_q0") * s.quantum for s in runs)
+    if abs(released - broken) <= 1e-12 * broken:
+        print(f"broken off and released again as fragments: {broken:.6g} kg")
+    else:
+        print(f"warning: {broken:.6g} kg broke off the bergs, but the runs of the fragments "
+              f"released {released:.6g} kg ({100.0 * (released / broken - 1.0):+.2g} %): check "
+              "their rho_berg, mass_quantum_kg, scale (column 10) and time.n_steps")
+
+
 def _account(name: str, total: int, seeds: int, count: int) -> str:
     return (f"  {name}: {total} quanta in the store = {seeds} in {count} seeds + {total - seeds} "
             "not placed")
@@ -332,9 +382,9 @@ def fragments(stores, out, *, start: str, dt: float, mass: Optional[float] = Non
               force: bool = False) -> Dict[str, Any]:
     """Writes the pieces that broke off the bergs of ``stores`` as the seeds of an iceberg run.
 
-    One row per berg and record that completes a portion of ``mass`` kg (default: one quantum); the
-    rest is added to the row of the last loss.  Rows in the order store, berg, time, or by release
-    time with ``sort``.
+    One row per berg and record with one or more portions of ``mass`` kg (default: one quantum, so
+    each loss at its own record).  Rows in the order store, berg, time, or by release time with
+    ``sort``.
 
     Returns the numbers that it prints: ``count`` (seeds), ``last_step``, ``n_steps`` and per store
     ``path``, ``quantum``, ``calved``, ``in_seeds`` and ``not_placed`` (quanta), ``count`` and
@@ -350,6 +400,7 @@ def fragments(stores, out, *, start: str, dt: float, mass: Optional[float] = Non
     rho, rho_water, quantum = (float(opened[0].attrs[key]) for key in same)
     mass = quantum if mass is None else float(mass)
     m = _portion(opened[0], mass)
+    _check_start(opened[0], start)
     seeds, result = _Seeds(max_particles), {"stores": []}
     for store in opened:
         young = float(store.attrs["iceberg_breakup_youngs_modulus"])
@@ -357,9 +408,9 @@ def fragments(stores, out, *, start: str, dt: float, mass: Optional[float] = Non
                 "thin": 0}
         for _here, a in store.blocks(("berg_calved", "berg_thickness", "lon", "lat")):
             total = a["berg_calved"]
-            n, rest, last = portions(total, m)
+            n, rest, at = portions(total, m)
             quanta = n * m
-            quanta[np.arange(len(last)), last] += rest      # no loss: a rest of 0
+            quanta[np.arange(len(at)), at] += rest          # no loss: a rest of 0
             size = last_size(a["berg_thickness"])
             berg, record = np.nonzero((quanta > 0) & (size > 0.0))
             seconds = release_seconds(store, start, dt, record)
@@ -375,7 +426,7 @@ def fragments(stores, out, *, start: str, dt: float, mass: Optional[float] = Non
                     a["lon"][berg, record], a["lat"][berg, record], zero, seconds[record], kg, zero,
                     length, width, h, kg / (rho * (length * width * h)))))
             seeds.kg += float(total[:, -1].sum()) * quantum
-            seeds.origins += int(np.count_nonzero(last >= 0))
+            seeds.origins += int(np.count_nonzero(total[:, -1]))
             info["calved"] += int(total[:, -1].sum())
             info["in_seeds"] += int(quanta.sum())
             info["count"] += h.size
@@ -407,35 +458,39 @@ def meltwater(stores, out, *, start: str, dt: float, mass: float,
     """Writes the meltwater of the bergs of ``stores`` as particles of ``mass`` kg.
 
     ``sources``: any of ``base``, ``side``, ``waves``, each cut into portions of its own; the rest
-    of each is one lighter particle at its last loss.  Rows in the order store, berg, source,
+    of each is one lighter particle.  Rows in the order store, berg, source,
     time, or by release time with ``sort``.
 
     Returns the numbers that it prints: ``count`` (seeds), ``last_step``, ``n_steps`` and per store
-    ``path``, ``quantum``, ``sources`` (per source ``melted`` and ``in_seeds`` in quanta and
-    ``count``) and ``no_draft`` (seeds at the surface because no record shows the draft)."""
+    ``path``, ``quantum``, ``sources`` (per source ``melted``, ``in_seeds`` and ``rests``, the part
+    in the lighter particles, in quanta, and ``count``) and ``no_draft`` (seeds at the surface
+    because no record shows the draft)."""
     dt, mass = float(dt), float(mass)
     if (not sources or len(set(sources)) != len(sources) or set(sources) - set(SOURCES)):
         _fail("--sources", ",".join(sources), "one or more of " + ",".join(SOURCES)
               + ", each once")
     sources = [name for name in SOURCES if name in sources]
     names = [SOURCES[name][0] for name in sources]
-    opened = _open(stores, (*names, "berg_draft", "berg_water_depth"), out, dt=dt, force=force)
+    opened = _open(stores, (*names, "berg_draft", "berg_water_depth", "berg_mass", "berg_q0"),
+                   out, dt=dt, force=force)
     for store in opened:
         if store.attrs["iceberg_decay"] == "off":
             _fail(store.path, "its bergs do not melt (decay: false)", "a run with decay: true")
+    _check_start(opened[0], start)
     seeds, result = _Seeds(max_particles), {"stores": []}
     for store, m in zip(opened, [_portion(store, mass) for store in opened]):
         info = {"path": str(store.path), "quantum": store.quantum, "no_draft": 0,
-                "sources": {name: {"melted": 0, "in_seeds": 0, "count": 0} for name in sources}}
+                "sources": {name: {"melted": 0, "in_seeds": 0, "rests": 0, "count": 0}
+                            for name in sources}}
         for _here, a in store.blocks((*names, "berg_draft", "berg_water_depth", "lon", "lat")):
             draft, water = last_size(a["berg_draft"]), a["berg_water_depth"]
             deep = np.where(water > 0.0, np.minimum(draft, water), draft)
             parts = []
             for name in sources:
                 variable, part = SOURCES[name]
-                n, rest, last = portions(a[variable], m)
+                n, rest, at = portions(a[variable], m)
                 left = rest > 0
-                n[left, last[left]] += 1            # the particle with the rest
+                n[left, at[left]] += 1              # the particle with the rest
                 berg, record = np.nonzero(n)
                 times = n[berg, record]
                 seconds = release_seconds(store, start, dt, record)
@@ -443,16 +498,17 @@ def meltwater(stores, out, *, start: str, dt: float, mass: float,
                 account["melted"] += int(a[variable][:, -1].sum())
                 account["in_seeds"] += int(times.sum()) * m - int((m - rest[left]).sum())
                 account["count"] += int(times.sum())
+                account["rests"] += int(rest.sum())
                 if part > 0.0:                      # the waves melt at the surface anyway
                     info["no_draft"] += int(times[draft[berg, record] == 0.0].sum())
                 seeds.kg += float(a[variable][:, -1].sum()) * store.quantum
-                seeds.origins += int(np.count_nonzero(last >= 0))
+                seeds.origins += int(np.count_nonzero(a[variable][:, -1]))
                 seeds.count += int(times.sum())
                 if seeds.count > seeds.limit:
                     continue                        # refused below: count, build no rows
                 quanta = np.full(times.sum(), m, dtype=np.int64)
                 ends = np.cumsum(times) - 1         # the last particle of each berg and record
-                with_rest = left[berg] & (record == last[berg])
+                with_rest = left[berg] & (record == at[berg])
                 quanta[ends[with_rest]] = rest[berg[with_rest]]
                 berg, record = np.repeat(berg, times), np.repeat(record, times)
                 parts.append((berg, np.column_stack((
@@ -464,16 +520,21 @@ def meltwater(stores, out, *, start: str, dt: float, mass: float,
         result["stores"].append(info)
         print(f"{store.path}: mass quantum {store.quantum:g} kg")
         for name, x in info["sources"].items():
-            print(_account(name, x["melted"], x["in_seeds"], x["count"]))
+            print(_account(name, x["melted"], x["in_seeds"], x["count"])
+                  + (f"; {100.0 * x['rests'] / x['melted']:.3g} % of it in seeds lighter than "
+                     "--mass" if x["melted"] else ""))
+        print(f"  still ice at the last record: {store.ice()} of {store.total('berg_q0')} quanta "
+              "released")
         if info["no_draft"]:
             print(f"  {info['no_draft']} seeds start at the surface: no record shows the draft of "
                   "their berg")
+    _check_pieces(opened)
     skipped = [name for name in SOURCES if name not in sources]
     if skipped:
         print("left out by --sources: " + ", ".join(skipped))
     table = seeds.table(mass, sort)
     _write(out, table, _header("meltwater", opened, start, dt) + [
-        f"particles of {mass!r} kg, the last one of a berg and source lighter; sources: "
+        f"particles of {mass!r} kg, one of each berg and source lighter; sources: "
         + ", ".join(sources),
         "columns: lon lat depth release_sec weight_kg"])
     result["count"] = seeds.count

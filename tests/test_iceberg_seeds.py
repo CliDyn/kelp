@@ -23,11 +23,11 @@ FILL = -9223372036854775806
 E = 1e8
 DEFAULTS = {"lon": -50.0, "lat": -65.0, "berg_thickness": 250.0, "berg_draft": 200.0,
             "berg_water_depth": 400.0, "berg_calved": 0, "berg_melt_basal": 0,
-            "berg_melt_side": 0, "berg_melt_erosion": 0}
+            "berg_melt_side": 0, "berg_melt_erosion": 0, "berg_mass": 8e9}
 
 
 def store(path, *, days=None, epoch="2018-01-01 00:00:00", calendar="standard", release=0.0,
-          q=1000.0, single=False, drop=(), attrs=None, units=None, **fields):
+          q=1000.0, single=False, drop=(), attrs=None, units=None, released=10**7, **fields):
     """A store with the records at ``days`` after the epoch.  Fields are ``(bergs, records)``, or
     one row for one berg; a missing record is None (written as the fill value)."""
     rows = {k: np.atleast_2d(np.array(v, dtype=object)) for k, v in fields.items()}
@@ -44,6 +44,7 @@ def store(path, *, days=None, epoch="2018-01-01 00:00:00", calendar="standard", 
         else:
             values = np.where(gone, np.nan, a).astype(np.float32 if single else np.float64)
         data[name] = (("trajectory", "time"), values)
+    data["berg_q0"] = ("trajectory", np.broadcast_to(released, shape[:1]).copy())
     data["release_time"] = ("trajectory", np.broadcast_to(np.asarray(release, float) * DAY,
                                                           shape[:1]).copy())
     ds = xr.Dataset(data, coords={"time": ("time", days * DAY, {
@@ -107,24 +108,29 @@ def fleet_store(path, *, seed=1, bergs=30, records=12, single=False):
 # ---------------------------------------------------------------------------
 
 def test_portions_by_hand():
-    """Mutant: ``diff(total) // m`` -> red (1 portion in place of 2 at the fourth record)."""
-    total = np.array([[0, 3, 3, 10, 12]])
-    n, rest, last = tool.portions(total, 5)
-    assert (n.tolist(), rest.tolist(), last.tolist()) == ([[0, 0, 0, 2, 0]], [2], [4])
-    n, rest, last = tool.portions(total, 1)
-    assert (n.tolist(), rest.tolist(), last.tolist()) == ([[0, 3, 0, 7, 2]], [0], [4])
-    n, rest, last = tool.portions(np.array([[0, 0], [4, 4]]), 5)
-    assert (n.tolist(), rest.tolist(), last.tolist()) == ([[0, 0], [0, 0]], [0, 4], [-1, 0])
+    """Each portion, and the rest, at the record that passes its middle: 2.5, 7.5 and 11 quanta.
+
+    Mutants: a portion at the record that completes it; the rest at the last loss -> red."""
+    total = np.array([[0, 3, 3, 10, 12, 12]])
+    n, rest, at = tool.portions(total, 5)
+    assert (n.tolist(), rest.tolist(), at.tolist()) == ([[0, 1, 0, 1, 0, 0]], [2], [4])
+    n, rest, _at = tool.portions(total, 1)                  # one quantum: each loss at its record
+    assert (n.tolist(), rest.tolist()) == ([[0, 3, 0, 7, 2, 0]], [0])
+    n, rest, at = tool.portions(np.array([[0, 0, 0], [1, 2, 4]]), 5)
+    assert (n.tolist(), rest.tolist(), at[1]) == ([[0, 0, 0], [0, 0, 0]], [0, 4], 1)
 
 
 def test_portions_add_up():
     rng = np.random.default_rng(3)
     total = np.cumsum(rng.integers(0, 50, (1000, 20)) * (rng.random((1000, 20)) < 0.4), axis=1)
     for m in (1, 7, 1000):
-        n, rest, last = tool.portions(total, m)
+        n, rest, at = tool.portions(total, m)
         np.testing.assert_array_equal(n.sum(axis=1) * m + rest, total[:, -1])
         np.testing.assert_array_equal(n.sum(axis=1) + (rest > 0), -(-total[:, -1] // m))
-        assert ((last < 0) == (total[:, -1] == 0)).all()
+        # neither early nor late: the mean record of the seeds is that of the losses
+        record, loss = np.arange(20), np.diff(total, axis=1, prepend=0)
+        seeds = ((n * m) @ record + rest * at).sum() / total[:, -1].sum()
+        assert abs(seeds - (loss @ record).sum() / total[:, -1].sum()) < 0.5
 
 
 def test_cumulative_and_last_size():
@@ -166,19 +172,19 @@ def test_one_fragment_row(tmp_path):
 
 
 def test_rows_and_the_rest(tmp_path):
-    """Portions of 5 quanta: one row per berg and record that completes one; the rest joins the row
-    of the last loss, or makes one of its own.
+    """Portions of 5 quanta: one row per berg and record that passes the middle of one or more; the
+    rest joins such a row, or makes one of its own.
 
     Mutant: the rest as a row beside that of the last record -> red."""
     a = store(tmp_path / "a.nc", berg_calved=[[0, 3, 3, 10, 12], [2, 12, 12, 12, 12],
                                               [0, 0, 0, 0, 0], [3, 3, 3, 3, 3]])
     result, r = fragments(a, tmp_path / "f.dat", mass=5000.0)
-    assert (r[:, 3] / DAY).tolist() == [4, 5, 2, 1]
-    assert r[:, 4].tolist() == [10000, 2000, 12000, 3000]
+    assert (r[:, 3] / DAY).tolist() == [2, 4, 5, 2, 1]
+    assert r[:, 4].tolist() == [5000, 5000, 2000, 12000, 3000]
     info = result["stores"][0]
-    assert (info["calved"], info["in_seeds"], info["not_placed"], info["count"]) == (27, 27, 0, 4)
+    assert (info["calved"], info["in_seeds"], info["not_placed"], info["count"]) == (27, 27, 0, 5)
     r = fragments(a, tmp_path / "s.dat", mass=5000.0, sort=True)[1]
-    assert (r[:, 3] / DAY).tolist() == [1, 2, 4, 5]
+    assert (r[:, 3] / DAY).tolist() == [1, 2, 2, 4, 5]
 
 
 def test_clock(tmp_path):
@@ -365,18 +371,20 @@ def test_meltwater_by_hand(tmp_path, capsys):
               berg_melt_side=[0, 3], berg_melt_erosion=[7, 7])
     result, r = meltwater(a, tmp_path / "w.dat")
     assert r.shape == (6, 5)
-    assert r[:, 2].tolist() == [190, 190, 190, 95, 0, 0]
-    assert (r[:, 3] / DAY).tolist() == [2, 2, 2, 2, 1, 1]
+    assert r[:, 2].tolist() == [200, 190, 190, 95, 0, 0]
+    assert (r[:, 3] / DAY).tolist() == [1, 2, 2, 2, 1, 1]
     assert r[:, 4].tolist() == [5000, 5000, 1000, 3000, 5000, 2000]
     assert result["stores"][0]["sources"] == {
-        "base": {"melted": 11, "in_seeds": 11, "count": 3},
-        "side": {"melted": 3, "in_seeds": 3, "count": 1},
-        "waves": {"melted": 7, "in_seeds": 7, "count": 2}}
+        "base": {"melted": 11, "in_seeds": 11, "count": 3, "rests": 1},
+        "side": {"melted": 3, "in_seeds": 3, "count": 1, "rests": 3},
+        "waves": {"melted": 7, "in_seeds": 7, "count": 2, "rests": 2}}
     out = capsys.readouterr().out
-    assert "  base: 11 quanta in the store = 11 in 3 seeds + 0 not placed\n" in out
+    assert ("  base: 11 quanta in the store = 11 in 3 seeds + 0 not placed; 9.09 % of it in "
+            "seeds lighter than --mass\n") in out
+    assert "  still ice at the last record: 8000000 of 10000000 quanta released\n" in out
     assert "\n6 seeds\n" in out and "sources: base, side, waves" in (tmp_path / "w.dat").read_text()
     assert (meltwater(a, tmp_path / "s.dat", sort=True)[1][:, 4].tolist()
-            == [5000, 2000, 5000, 5000, 1000, 3000])
+            == [5000, 5000, 2000, 5000, 1000, 3000])
 
 
 def test_depth_at_most_the_water(tmp_path):
@@ -389,8 +397,8 @@ def test_depth_at_most_the_water(tmp_path):
 
 
 def test_melted_berg(tmp_path, capsys):
-    """The draft of the record before; without one the water starts at the surface.  The water of the
-    waves starts there in any case and is not counted.
+    """The draft of the record before; without one the water starts at the surface.  The water of
+    the waves starts there in any case and is not counted.
 
     Mutant: the seeds of the waves counted too -> red."""
     a = store(tmp_path / "a.nc", berg_draft=[[80, 0], [0, 0]], berg_melt_basal=[[1, 6], [4, 4]],
@@ -400,6 +408,47 @@ def test_melted_berg(tmp_path, capsys):
     assert result["stores"][0]["no_draft"] == 1
     assert "  1 seeds start at the surface: no record shows the draft of their berg\n" in (
         capsys.readouterr().out)
+
+
+def test_mass_of_the_fragments(tmp_path, capsys):
+    """The mass that broke off against the mass that the runs of the fragments released, in kg over
+    all stores (the shards of a run count together).
+
+    Mutants: no comparison; the bergs that a run never released (fill value) counted; one mass
+    quantum for all runs -> red."""
+    a = [store(tmp_path / f"a{k}.nc", berg_calved=[2, n], berg_melt_basal=[1, 2])
+         for k, n in enumerate((7, 13))]
+
+    def said(name, *released, q=(1000.0, 1000.0)):
+        b = [store(tmp_path / f"{name}{k}.nc", drop=["berg_calved"], berg_melt_basal=[1, 2],
+                   released=n, q=q[k]) for k, n in enumerate(released)]
+        meltwater(a + b, tmp_path / f"{name}.dat")
+        return [x for x in capsys.readouterr().out.splitlines() if "broke" in x]
+
+    assert said("same", 12, 8) == ["broken off and released again as fragments: 20000 kg"]
+    assert said("half", 12, 16, q=(1000.0, 500.0)) == [
+        "broken off and released again as fragments: 20000 kg"]
+    text = ("warning: 20000 kg broke off the bergs, but the runs of the fragments released 15000 "
+            "kg (-25 %): check their rho_berg, mass_quantum_kg, scale (column 10) and time.n_steps")
+    assert said("less", 12, 3) == [text]
+    assert said("late", 15, FILL) == [text]
+    assert said("none") == ["warning: 20000 kg broke off the bergs, and no store of a run of the "
+                            "fragments is given: their meltwater is missing"]
+
+
+def test_note_on_the_start(tmp_path, capsys):
+    """The next run normally starts with the run of the store, one interval before its first record.
+
+    Mutant: the first record taken as the start -> red."""
+    a = store(tmp_path / "a.nc", berg_calved=[0, 0, 5])
+    fragments(a, tmp_path / "1.dat")
+    assert "note: " not in capsys.readouterr().out
+    for k, (start, days) in enumerate((("2017-01-01", "365 days before"),
+                                       ("2018-01-02T12:00", "1.5 days after"))):
+        fragments(a, tmp_path / f"n{k}.dat", start=start)
+        assert (f"note: --start {start} is {days} the start of the run in {a}, "
+                "2018-01-01T00:00:00; all seeds are misplaced in time unless the next run really "
+                "starts there\n") in capsys.readouterr().out
 
 
 def test_sources(tmp_path, capsys):
