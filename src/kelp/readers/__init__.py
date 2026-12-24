@@ -115,6 +115,11 @@ def get_reader(name: str):
     return _READERS[name]
 
 
+def stream_reader_names() -> list:
+    """The readers that ``data.aux_streams`` can name: those with ``open_stream``."""
+    return [n for n in sorted(set(_READERS) | set(_KNOWN_READERS)) if hasattr(get_reader(n), "open_stream")]
+
+
 def refuse_stream_only(reader, name: str) -> None:
     """Refuse a reader that reads auxiliary streams only (``stream_only =
     True``, e.g. ``cf_latlon``) as the reader of ``mesh.type``.

@@ -1260,7 +1260,7 @@ def _grid_text(plan: StreamPlan, mode_cfg) -> str:
         if g.flip_lon:
             text += "; longitudes flipped (descending in the files)"
         return text
-    text = f"the run mesh ({g.n_nodes} nodes)"
+    text = f"the run mesh ({g.n_nodes} {'cells' if g.kind == 'side' else 'nodes'})"
     sizes = sorted({_vertical_size(plan.ds, n) for n, k in g.layouts.items() if k != "2d"}
                    - {None})
     if sizes:

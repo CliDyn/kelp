@@ -389,7 +389,7 @@ def test_the_scope_of_velocity_terms():
         registry._check_velocity_terms(scope, _facts(mesh="fesomc", vertical="2d"))
 
 
-@pytest.mark.parametrize("reader,words", [(NAME, ("cf_latlon, fesom2, healpix",)),
+@pytest.mark.parametrize("reader,words", [(NAME, ("sea ice", "reader cf_latlon")),
                                           ("fesom2", ("atmos", "mesh"))])
 def test_refused_wind_on_a_mesh(tmp_path, capsys, reader, words):
     """A stream on the C-grid itself, or on the nodes of a mesh the run does not have."""

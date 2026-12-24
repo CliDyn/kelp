@@ -145,7 +145,8 @@ class MeshGrid:
     Attributes
     ----------
     kind : str
-        ``"fesom2"`` or ``"healpix"``.
+        ``"fesom2"``, ``"healpix"``, or ``"side"``: 2-D values on the cells and
+        sides of a mesh with ``sides`` (``readers._sides.SideStreams``).
     layouts : Mapping[str, str]
         Per source variable, its vertical layout on the source axis:
         ``"2d"`` (no vertical dimension), ``"layer"`` (``K - 1`` layers of
@@ -155,7 +156,7 @@ class MeshGrid:
         always ``"layer"`` (the reader's scalar rule: ``K - 1`` entries, or
         ``K`` with an empty last level).
     n_nodes : int
-        The number of mesh nodes.
+        The number of mesh nodes; of cells with ``"side"``.
     data_idx, ncells, order
         HEALPix only: the store index of each node pixel, the store's number
         of cells and its ordering.
