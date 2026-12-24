@@ -667,15 +667,15 @@ RESUMED_DATA: Dict[str, str] = {
 #: the present kick in an ``A_z`` field
 DRIVERS: Dict[str, Dict[str, Any]] = {
     'buoyancy': {
-        'column': ['569e0c45d490822fbfd40a996375351e',
-                     '3262175330d5e9357b03349c57a01f36393f25da0e77fc3939de1851e09ed72c'],
+        'column': ['01fb6b33a5f039b377b81a9c83ced343',
+                     '70114f8bc08370b4cd0ee327f7d228106a12589255cf09948d81b5bddc1bfd30'],
         'init': ['655edcbc4a2017046e97a8e93c162789',
                    'cb276004f6d4e2b622ab11c80a3f0c8b7ba7ef1e386ce65951b17ee77c1459da'],
         "other": [],
     },
     'buoyancy_reentrain': {
-        'column': ['569e0c45d490822fbfd40a996375351e',
-                     '3262175330d5e9357b03349c57a01f36393f25da0e77fc3939de1851e09ed72c'],
+        'column': ['01fb6b33a5f039b377b81a9c83ced343',
+                     '70114f8bc08370b4cd0ee327f7d228106a12589255cf09948d81b5bddc1bfd30'],
         'init': ['55c16ee79dfc69517c0e560c94318953',
                    'd69bfdd7c1decc35a5b9b07ee1559edd2f7b04b4cc4f9a771559c61b7ff75f81'],
         "other": [],
@@ -683,18 +683,18 @@ DRIVERS: Dict[str, Dict[str, Any]] = {
                    '9eede48e6206a8434d43e2e8648fa4eed8e246e6af36b2b26ed72902b6716e71'],
     },
     'dvm_fixed_band': {
-        'column': ['a8e6cb4d39c12f4065021e09c990bcec',
-                     '2f82d96a30198c2436f52c074ed470abcfaaf4f31621947e832bb80deb149c96'],
+        'column': ['acd414f8746b8f5de1f18cabcee5e3bb',
+                     'd621f37a26ff31d87924f15bf5d8cbcd263fef1bb7797c5c38d7d5a0f5285211'],
         "other": [],
     },
     'dvm_isolume': {
-        'column': ['d7aebc929926ca5445c3ee95c86226a5',
-                     '187b09acfd016f36558986edb4ea6c35aa2e340ce8b0fec947f729cbbfa0b15f'],
+        'column': ['6e1bcf26c7383271f4aa2b00a228212a',
+                     'b993d88bdfd066f80eb795392097e81ee091c5c7d343bd8f3ac95723bc8be80d'],
         "other": [],
     },
     'dvm_solar_switch': {
-        'column': ['d5a995336df1c86fe65f37ceb27e1a62',
-                     '6949e211db9b95a3c5cea4a731e647260188afc6578a422e8096c6298628f53d'],
+        'column': ['757c60e2450db315d1eb1d1904a43493',
+                     '1bf1c3f6e764883cb954dd662527537c215eb7d4abb47ea8b76aa0b27460fcab'],
         "other": [],
     },
     'sea_ice_landfast_year_class': {

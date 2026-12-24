@@ -71,7 +71,7 @@ def substep(z: float, w: float, az: float, xi: float, dt_sub: float, z_top: floa
 
 def column_step(*, alive, z, z_bot, nn, pid_offset: int, seed: int, real_id: int, g: int,
                 n_sub: int, dt_sub: float, kick: bool, zlevel: bool, has_field: bool,
-                az_field, az_const: float, z_levels, node_depth, z_top: float,
+                az_field, az_const: float, z_levels, z_top: float,
                 top: Tuple[int, int, bool], bed: Tuple[int, int, bool],
                 w_of: Optional[Callable[[int, int, float, float], float]] = None,
                 xi_of: Optional[Callable[[int, int], float]] = None):
@@ -96,9 +96,8 @@ def column_step(*, alive, z, z_bot, nn, pid_offset: int, seed: int, real_id: int
         pid = np.uint64(pid_offset) + np.uint64(i)
         for k in range(n_sub):
             if kick and zlevel and has_field:
-                node = int(nn[i])
-                z_refl = field_kick(zi, z_top, zb, az_field, z_levels, node, node_depth[node],
-                                    dt_sub, np.uint64(seed), np.uint64(real_id), pid,
+                z_refl = field_kick(zi, z_top, zb, az_field, z_levels, int(nn[i]), dt_sub,
+                                    np.uint64(seed), np.uint64(real_id), pid,
                                     np.uint64(g), k)
             elif kick:
                 if xi_of is None:

@@ -502,7 +502,7 @@ def _drive(driver, consts, z, w_sink, *, z_bot, dt, n_sub, g=0):
                   np.full(n, float(z_bot)), np.zeros(n, np.int32), np.zeros(n, np.uint64),
                   pid_offset=0, seed=11, real_id=0, g=g, t_n=g * dt, time_dir=1.0, dt=dt,
                   dt_sub=dt / n_sub, n_sub=n_sub, kick=False, zlevel=True, has_field=False,
-                  az_field=None, az_const=0.0, z_levels=None, node_depth=None, z_top=0.0,
+                  az_field=None, az_const=0.0, z_levels=None, z_top=0.0,
                   top=(1, 0, False), bottom=(1, 0, False), consts=consts,
                   particle={"w_sink": np.ascontiguousarray(w_sink, dtype=np.float64)})
 

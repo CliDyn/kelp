@@ -182,7 +182,7 @@ def _call(driver, case, *, top, bed, n_sub, time_dir, field, kick=True, z_top, d
                   pid_offset=pid_offset, seed=seed, real_id=real_id, g=g, t_n=t_n,
                   time_dir=time_dir, dt=dt, dt_sub=dt / n_sub, n_sub=n_sub, kick=kick,
                   zlevel=True, has_field=field, az_field=case["az_field"], az_const=az_const,
-                  z_levels=case["z_levels"], node_depth=case["node_depth"], z_top=z_top,
+                  z_levels=case["z_levels"], z_top=z_top,
                   top=R.TOP[top], bottom=R.BED[bed], consts=consts, particle=particle)
 
 
@@ -203,7 +203,7 @@ def _reference(case, *, top, bed, n_sub, time_dir, field, z_top, coeffs, kick=Tr
                          pid_offset=pid_offset, seed=seed, real_id=real_id, g=g, n_sub=n_sub,
                          dt_sub=dt_sub, kick=kick, zlevel=True, has_field=field,
                          az_field=case["az_field"], az_const=az_const,
-                         z_levels=case["z_levels"], node_depth=case["node_depth"], z_top=z_top,
+                         z_levels=case["z_levels"], z_top=z_top,
                          top=R.TOP[top], bed=R.BED[bed], w_of=R.term_sum([echo, sink]))
 
 
@@ -261,7 +261,7 @@ def test_column_driver_strict_crossings(sinker, w_col):
     z = np.array([0.0, 10.0, 4.0, 0.0])
     case = dict(alive=np.ones(4, bool), z=z, z_bot=np.array([10.0, 10.0, 10.0, 0.0]),
                 nn=np.zeros(4, np.int32), release_g=np.zeros(4, np.uint64),
-                z_levels=LEVELS, node_depth=np.array([10.0]), az_field=None,
+                z_levels=LEVELS, az_field=None,
                 w_col=np.full(4, w_col))
     z_out, status, reason = _call(sinker, case, top=S, bed=SET, n_sub=2, time_dir=1.0,
                                   field=False, kick=False, z_top=0.0)
@@ -299,7 +299,7 @@ def test_substeps_g7(sinker):
         out = R.column_step(alive=[True], z=[z0], z_bot=[10.0], nn=[0], pid_offset=0, seed=0,
                             real_id=0, g=0, n_sub=3, dt_sub=60.0, kick=True, zlevel=True,
                             has_field=False, az_field=None, az_const=1e-3, z_levels=LEVELS,
-                            node_depth=None, z_top=0.0, top=R.TOP[C], bed=R.BED[bed],
+                            z_top=0.0, top=R.TOP[C], bed=R.BED[bed],
                             w_of=lambda i, k, zr, zb: 1e-3, xi_of=lambda i, k: xis[k])
         return float(out[0][0]), int(out[1][0] or 1), int(out[2][0])
 
@@ -311,7 +311,7 @@ def test_substeps_g7(sinker):
 
     case = dict(alive=np.ones(1, bool), z=np.array([5.0]), z_bot=np.array([10.0]),
                 nn=np.zeros(1, np.int32), release_g=np.zeros(1, np.uint64), z_levels=LEVELS,
-                node_depth=np.array([10.0]), az_field=None, w_col=np.array([1e-3]))
+                az_field=None, w_col=np.array([1e-3]))
     z_out, status, _ = _call(sinker, case, top=C, bed=SET, n_sub=3, time_dir=1.0, field=False,
                              z_top=0.0, pid_offset=0, seed=12345, real_id=0, g=0)
     want = 5.0
@@ -356,7 +356,7 @@ def _kick_zlevel(kick_only, case, *, field, time_dir, az_const, python=False):
     args = dict(pid_offset=1000, seed=99, real_id=2, g=17, t_n=0.0, time_dir=time_dir,
                 dt=600.0, dt_sub=600.0, n_sub=1, kick=True, zlevel=True, has_field=field,
                 az_field=case["az_field"] if field else None, az_const=az_const,
-                z_levels=case["z_levels"], node_depth=case["node_depth"], z_top=z_top,
+                z_levels=case["z_levels"], z_top=z_top,
                 top=R.TOP[C], bottom=R.BED[C], consts=None, particle={})
     z_bot = np.maximum(case["node_depth"][case["nn"]], z_top)
     if not python:
@@ -438,7 +438,7 @@ def test_kick_only_equals_the_core_kick_sigma(kick_only, time_dir):
             return kick_only(alive, z, z_bot, nn, release_g, pid_offset=1000, seed=99, real_id=2,
                              g=17, t_n=0.0, time_dir=time_dir, dt=600.0, dt_sub=600.0, n_sub=1,
                              kick=True, zlevel=False, has_field=False, az_field=None,
-                             az_const=2.5e-3, z_levels=None, node_depth=None, z_top=0.0,
+                             az_const=2.5e-3, z_levels=None, z_top=0.0,
                              top=R.TOP[C], bottom=R.BED[C], consts=None, particle={})
 
     want = old()
@@ -468,7 +468,7 @@ def test_kick_off_without_terms_is_the_identity(kick_only):
         case["alive"], case["z"], z_bot, case["nn"], case["release_g"], pid_offset=0, seed=1,
         real_id=0, g=0, t_n=0.0, time_dir=-1.0, dt=600.0, dt_sub=200.0, n_sub=3, kick=False,
         zlevel=True, has_field=False, az_field=None, az_const=1e-3, z_levels=LEVELS,
-        node_depth=case["node_depth"], z_top=0.0, top=R.TOP[S], bottom=R.BED[SET], consts=None,
+        z_top=0.0, top=R.TOP[S], bottom=R.BED[SET], consts=None,
         particle={})
     assert z_out.tobytes() == case["z"].tobytes()
     assert not status.any() and not reason.any()
@@ -533,7 +533,7 @@ def test_layout_and_argument_refusals(sinker):
     with pytest.raises(ValueError, match="exactly one output"):
         render_column_driver((two,), HookLayout(particle=("w_col",), constants=()))
     case = dict(alive=np.ones(2, bool), z=np.zeros(2), z_bot=np.ones(2), nn=np.zeros(2, np.int32),
-                release_g=np.zeros(2, np.uint64), z_levels=LEVELS, node_depth=np.ones(1),
+                release_g=np.zeros(2, np.uint64), z_levels=LEVELS,
                 az_field=None, w_col=np.zeros(2))
     for key, value, message in (("dt", 0.0, "dt must be a finite number > 0"),
                                 ("time_dir", 0.5, "time_dir must be 1.0 or -1.0")):
@@ -545,13 +545,13 @@ def test_layout_and_argument_refusals(sinker):
         sinker(case["alive"], case["z"], case["z_bot"], case["nn"], case["release_g"],
                pid_offset=0, seed=0, real_id=0, g=0, t_n=0.0, time_dir=1.0, dt=60.0, dt_sub=0.0,
                n_sub=1, kick=True, zlevel=True, has_field=False, az_field=None, az_const=0.0,
-               z_levels=None, node_depth=None, z_top=0.0, top=R.TOP[C], bottom=R.BED[C],
+               z_levels=None, z_top=0.0, top=R.TOP[C], bottom=R.BED[C],
                consts=None, particle={"w_col": case["w_col"]})
     with pytest.raises(ValueError, match="needs a z-level mesh"):
         sinker(case["alive"], case["z"], case["z_bot"], case["nn"], case["release_g"],
                pid_offset=0, seed=0, real_id=0, g=0, t_n=0.0, time_dir=1.0, dt=60.0, dt_sub=60.0,
                n_sub=1, kick=True, zlevel=False, has_field=True, az_field=np.zeros((7, 1)),
-               az_const=0.0, z_levels=LEVELS, node_depth=np.ones(1), z_top=0.0, top=R.TOP[C],
+               az_const=0.0, z_levels=LEVELS, z_top=0.0, top=R.TOP[C],
                bottom=R.BED[C], consts=None, particle={"w_col": case["w_col"]})
 
 
@@ -568,7 +568,7 @@ def test_constants_of_two_modules_with_one_name(tmp_path):
     values = {constant_key(71, "w"): 1.0e-3, constant_key(72, "w"): 2.0e-3}
     z = np.array([5.0, 20.0, 33.0])
     case = dict(alive=np.ones(3, bool), z=z, z_bot=np.full(3, 80.0), nn=np.zeros(3, np.int32),
-                release_g=np.zeros(3, np.uint64), z_levels=LEVELS, node_depth=np.array([80.0]),
+                release_g=np.zeros(3, np.uint64), z_levels=LEVELS,
                 az_field=None)
     z_out, status, _ = _call(driver, case, top=C, bed=C, n_sub=1, time_dir=1.0, field=False,
                              kick=False, z_top=0.0, dt=60.0, consts=_consts(driver, values))

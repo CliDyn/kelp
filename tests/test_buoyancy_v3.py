@@ -833,7 +833,7 @@ def test_continuous_round_trip():
 #: the libraries the fingerprints below were computed with (Python, Numba, llvmlite, NumPy)
 VERSIONS = ("3.13.13 | packaged by conda-forge | (main, Apr  8 2026, 02:00:33) [GCC 14.3.0]",
             "0.65.1", "0.47.0", "2.4.6")
-_COLUMN = ("3262175330d5e9357b03349c57a01f36", "569e0c45d490822fbfd40a996375351e")
+_COLUMN = ("70114f8bc08370b4cd0ee327f7d22810", "01fb6b33a5f039b377b81a9c83ced343")
 _POST = ("9eede48e6206a8434d43e2e8648fa4ee", "ed46bd876525879bdffca4af56be0604")
 #: per source of w_sink: its section, the parameters attribute, and of the init driver the
 #: SHA-256 of the text (32 digits) and the fingerprint, all as before the settling laws

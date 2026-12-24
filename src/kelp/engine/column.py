@@ -550,13 +550,9 @@ class ColumnStep:
         self._sigma = getattr(mesh, "vertical_coord", "zlevel") == "sigma"
         if self._sigma:
             self._z_levels = None
-            self._depth = np.ascontiguousarray(mesh.depth, dtype=np.float64)
             self._z_top = 0.0
         else:
-            # the interfaces and the floors of an A_z field: of the nodes, or of the cells
-            z_levels, depth = az_columns(mesh)
-            self._z_levels = np.ascontiguousarray(z_levels, dtype=np.float64)
-            self._depth = np.ascontiguousarray(depth, dtype=np.float64)
+            self._z_levels = np.ascontiguousarray(az_columns(mesh)[0], dtype=np.float64)
             self._z_top = float(self._z_levels[0])
         self._dt = abs(float(numerics.dt))
         self._multistage = numerics.integrator in ("rk2", "rk4")
@@ -652,7 +648,7 @@ class ColumnStep:
             has_field=has_field,
             az_field=np.ascontiguousarray(az_field, dtype=np.float64) if has_field else None,
             az_const=az_const, z_levels=self._z_levels if has_field else None,
-            node_depth=self._depth if has_field else None, z_top=self._z_top,
+            z_top=self._z_top,
             top=self._top, bottom=self._bottom,
             consts=self._constants if self._constants.size else None,
             particle=_particle_arrays(self._layout.particle, state, {},

@@ -174,6 +174,7 @@ _INV_2_32 = 1.0 / 4294967296.0  # 2**-32
 _HALF_INV_2_32 = 0.5 * _INV_2_32
 
 _TWO_PI = 2.0 * math.pi
+_SQRT2 = math.sqrt(2.0)
 
 
 # Component-id slots in the RNG key tuple.  One slot per *kind* of noise:
@@ -182,6 +183,14 @@ _TWO_PI = 2.0 * math.pi
 COMP_HORIZONTAL = 0  # zonal+meridional pair (uniform / EM / M1)
 COMP_VERTICAL = 1    # vertical Az kick (TODO 2.2b)
 COMP_VERTICAL_ACCEPT = 2  # whether the vertical kick of an Az FIELD is done
+
+#: The largest drift of a kick in an Az field, in standard deviations of its
+#: normal: it grows without bound towards a wall with Az = 0.  Of 0.35, 0.7 and
+#: 1.4 the first spreads a cloud best where Az jumps from layer to layer.
+AZ_DRIFT_MAX = 0.35
+#: How far from a particle its kick looks for the ends of the column, in
+#: standard deviations: no draw is larger than 6.8.
+AZ_REACH = 10.0
 
 
 @njit(cache=True)
@@ -364,62 +373,6 @@ def _az_segment(z_levels: np.ndarray, z: float, node_bottom: float):
 
 
 @njit(cache=True)
-def az_column_value_gradient(az_field: np.ndarray, z_levels: np.ndarray,
-                             node: int, z: float, node_bottom: float):
-    """Az value and ∂Az/∂z at depth ``z`` on the nearest-node column.
-
-    ``az_field`` is node-based ``(K, N)`` at interfaces (same layout as
-    ``w``).  The evaluation depth is clamped to the wet part of the
-    column ``[z_levels[0], min(node_bottom, z_levels[-1])]``
-    (bottom-aware, like the W interpolation).  The value is linear
-    between interfaces and the gradient is the slope of THAT segment —
-    the derivative of the same interpolant whose value sets the noise.
-    Exactly on an interface the segment above it is used (the layer
-    search).  The well-mixed condition needs this identity: the old
-    half-layer central difference straddled the neighbouring interface
-    and left the uniform density non-stationary even as dt → 0 (review
-    2026-09-22).  Degenerate columns (single interface, zero-thickness
-    segment) return zero gradient.
-
-    Returns
-    -------
-    (az, daz_dz) : tuple of float
-        Diffusivity (m²/s) and its vertical gradient (m/s).
-    """
-    if z_levels.shape[0] < 2:
-        return az_field[0, node], 0.0
-    z_eval, k = _az_segment(z_levels, z, node_bottom)
-    dz = z_levels[k + 1] - z_levels[k]
-    if dz <= 0.0:
-        return az_field[k, node], 0.0
-    frac = (z_eval - z_levels[k]) / dz
-    return ((1.0 - frac) * az_field[k, node] + frac * az_field[k + 1, node],
-            (az_field[k + 1, node] - az_field[k, node]) / dz)
-
-
-@njit(cache=True)
-def _az_field_variance(az_field, z_levels, node, z, node_bottom, h):
-    """The variance (m²) of the kick of ``h`` seconds proposed at depth ``z``.
-
-    ``2 Az h``, 0 where Az < 0.  In a segment with Az <= 0 at one of its
-    interfaces, plus ``2 min(|dAz/dz| h, d)²`` with ``d`` the distance to the
-    end of the segment where Az grows: beside such a wall ``Az = a s``, ``s``
-    the distance from it, and the displacement of a diffusing particle has
-    the second moment ``2 a s h + 2 (a h)²``, not 0 on the wall.
-    """
-    az, slope = az_column_value_gradient(az_field, z_levels, node, z, node_bottom)
-    if az < 0.0:
-        return 0.0
-    v = 2.0 * az * h
-    if slope != 0.0:
-        z, k = _az_segment(z_levels, z, node_bottom)
-        if az_field[k, node] <= 0.0 or az_field[k + 1, node] <= 0.0:
-            d = z_levels[k + 1] - z if slope > 0.0 else z - z_levels[k]
-            v += 2.0 * min(abs(slope) * h, d) ** 2
-    return v
-
-
-@njit(cache=True)
 def _folded_normal(x, y, L, v):
     """Density at ``y`` of the normal ``N(x, v)`` folded into ``[0, L]`` (``v > 0``,
     ``x`` and ``y`` in ``[0, L]``), 1/m, to about 1e-14 of its value.
@@ -454,51 +407,108 @@ def _folded_normal(x, y, L, v):
 
 
 @njit(cache=True)
-def az_field_kick(z, top, bot, az_field, z_levels, node, node_bottom, h,
+def _az_layer(az_field, z_levels, node, k, bot):
+    """Layer ``k`` of a column that ends at ``bot``: the depth of its upper end, the slope of Az,
+    ``sqrt(Az)`` at the upper end and its thickness ``s = ∫dz / sqrt(2 Az)`` (0 for an Az < 0).
+
+    Az is linear in the layer, so ``sqrt(Az)`` is linear in ``s`` and a way ``dz`` in it is
+    ``sqrt(2) dz / (sum of sqrt(Az) at its two ends)`` long (infinite where both are 0).
+    """
+    z = z_levels[k]
+    a = max(az_field[k, node], 0.0)
+    slope = (az_field[k + 1, node] - a) / (z_levels[k + 1] - z)
+    dz = min(z_levels[k + 1], bot) - z
+    r1, r2 = math.sqrt(a), math.sqrt(max(a + slope * dz, 0.0))
+    return z, slope, r1, _SQRT2 * dz / (r1 + r2) if r1 + r2 > 0.0 else math.inf
+
+
+@njit(cache=True)
+def _az_drift(slope, r, h):
+    """The drift of ``h`` seconds in ``s``, ``h Az' / (2 sqrt(2 Az))``, at ``r = sqrt(Az)``, at
+    most ``AZ_DRIFT_MAX sqrt(h)`` either way."""
+    most = AZ_DRIFT_MAX * math.sqrt(h)
+    if abs(slope) * h >= 2.0 * _SQRT2 * r * most:
+        return math.copysign(most, slope) if slope != 0.0 else 0.0
+    return slope * h / (2.0 * _SQRT2 * r)
+
+
+@njit(cache=True)
+def az_field_kick(z, top, bot, az_field, z_levels, node, h,
                   seed, real_id, particle_i, step_i, sub_step):
-    """The depth after one vertical kick of ``h`` seconds (> 0) in a field Az(z).
+    """The depth after one vertical kick of ``h`` seconds (> 0) in a field Az(z), linear between
+    the interfaces ``z_levels``, in the column ``[top, bot]``, ``top = z_levels[0]``.
 
-    A Metropolis step (Hastings 1970) for the uniform density: the normal
-    displacement of variance :func:`_az_field_variance` is folded into
-    ``[top, bot]`` by :func:`reflect_depth` and the new depth ``y`` accepted
-    with the probability ``min(1, q(y→z) / q(z→y))``, ``q`` the density of
-    the folded proposal; else the particle stays.  So evenly spread particles
-    stay evenly spread at every ``h`` and for every profile, and for ``h → 0``
-    the kick is the diffusion ``dc/dt = d/dz(Az dc/dz)`` (Bou-Rabee, Donev and
-    Vanden-Eijnden 2014, https://doi.org/10.1137/130937470).  The proposal
-    has no drift ``dAz/dz h``: the rejections give it.  A kick over an
-    interface with Az <= 0 is not done.
+    A Metropolis-adjusted Langevin step (Roberts and Tweedie 1996,
+    https://doi.org/10.2307/3318418) in the coordinate ``s = ∫dz / sqrt(2 Az)``, in which the
+    noise of the diffusion ``dc/dt = d/dz(Az dc/dz)`` is one everywhere and an even column has
+    the density ``p(s) = sqrt(2 Az)``.  The proposal is ``s + b + sqrt(h) ξ``, folded into the
+    column, with the drift ``b = h/2 d(ln p)/ds`` (:func:`_az_drift`).  It is accepted with the
+    probability ``min(1, p(s') q(s'→s) / (p(s) q(s→s')))`` (Hastings 1970), ``q`` the density of
+    the folded proposal; else the particle stays.
 
-    ``node`` and ``node_bottom`` are the column of ``az_field`` and its floor
-    (:func:`az_column_value_gradient`).  The normal is drawn under the
-    component ``(sub_step << 32) | COMP_VERTICAL``, as the kick of a constant
-    Az, the uniform number of the acceptance under ``(sub_step << 32) |
+    What holds at any ``h``: an even column stays even, for every profile.  What converges with
+    ``h`` (Bou-Rabee, Donev and Vanden-Eijnden 2014, https://doi.org/10.1137/130937470): how
+    fast a cloud spreads.  Where Az changes smoothly the error of a cloud after 6 h is below
+    0.005 (total variation over layers of 5 m) already at 1200 s.  Where Az changes by orders
+    of magnitude from one layer to the next, or falls to 0 at an end, it falls only about like
+    ``sqrt(h)``: on 60 columns of a turbulence closure 0.016, 0.009 and 0.006 on average at
+    1200, 300 and 75 s (0.004 of it counting noise), in the worst column 0.12, 0.07 and 0.04.
+
+    Diffusion does not cross an interface with Az <= 0 (``∫dz / Az`` diverges there): the
+    column is the part between two of them that holds the particle, on such an interface the
+    part above it.  In a layer without mixing nothing moves.
+
+    The normal is drawn under the component ``(sub_step << 32) | COMP_VERTICAL``, as the kick of
+    a constant Az, the uniform number of the acceptance under ``(sub_step << 32) |
     COMP_VERTICAL_ACCEPT``.
     """
     if bot <= top:
         return top
     if not top <= z <= bot:           # a step may end outside its new column
         z = reflect_depth(z, top, bot)
-    v = _az_field_variance(az_field, z_levels, node, z, node_bottom, h)
-    if not v > 0.0:
+    z, own = _az_segment(z_levels, z, bot)
+    t, slope, r1, ds = _az_layer(az_field, z_levels, node, own, bot)
+    if ds == math.inf:
         return z
+    r = math.sqrt(max(r1 * r1 + slope * (z - t), 0.0))
+    x = _SQRT2 * (z - t) / (r1 + r) if z > t else 0.0
+    # the ways in s to the two ends of the column, or as far as a kick can come
+    reach = AZ_REACH * math.sqrt(h)
+    up, first = x, own
+    while up < reach and first > 0 and az_field[first, node] > 0.0:
+        first -= 1
+        up += _az_layer(az_field, z_levels, node, first, bot)[3]
+    down, last = ds - x, own
+    while (down < reach and last < z_levels.shape[0] - 2 and z_levels[last + 1] < bot
+           and az_field[last + 1, node] > 0.0):
+        last += 1
+        down += _az_layer(az_field, z_levels, node, last, bot)[3]
+    length = up + down
     sub = np.uint64(sub_step) << np.uint64(32)
     xi = _standard_normal(seed, real_id, particle_i, step_i, sub | np.uint64(COMP_VERTICAL))
-    y = reflect_depth(z + math.sqrt(v) * xi, top, bot)
-    lo, hi = min(z, y), max(z, y)
-    for k in range(1, z_levels.shape[0] - 1):
-        if z_levels[k] >= hi:
-            break
-        if z_levels[k] > lo and az_field[k, node] <= 0.0:
-            return z
-    v_back = _az_field_variance(az_field, z_levels, node, y, node_bottom, h)
-    if not v_back > 0.0:
-        return z
+    mean = up + _az_drift(slope, r, h)
+    s_new = reflect_depth(mean + math.sqrt(h) * xi, 0.0, length)
+    mean = reflect_depth(mean, 0.0, length)          # the same images
+    # the layer of s_new, x the way in s from its upper end
+    x += s_new - up
+    k = own
+    while x < 0.0 and k > first:
+        k -= 1
+        t, slope, r1, ds = _az_layer(az_field, z_levels, node, k, bot)
+        x += ds
+    while x > ds and k < last:
+        x -= ds
+        k += 1
+        t, slope, r1, ds = _az_layer(az_field, z_levels, node, k, bot)
+    x = min(max(x, 0.0), ds)
+    r_new = max(r1 + slope * x / _SQRT2, 0.0)
+    z_new = t + x * (r1 + r_new) / _SQRT2
+    mean_new = reflect_depth(s_new + _az_drift(slope, r_new, h), 0.0, length)
     u, _ = _uint64_to_two_uniforms(_philox_uint64(
         seed, real_id, particle_i, step_i, sub | np.uint64(COMP_VERTICAL_ACCEPT)))
-    if (u * _folded_normal(z - top, y - top, bot - top, v)
-            < _folded_normal(z - top, y - top, bot - top, v_back)):
-        return y
+    if (u * r * _folded_normal(mean, s_new, length, h)
+            < r_new * _folded_normal(mean_new, up, length, h)):
+        return min(max(z_new, top), bot)
     return z
 
 
@@ -523,8 +533,7 @@ def _loop_az_kick_zlevel(z, alive, nn, has_field, az_field, az_const,
         pid = np.uint64(i) + np.uint64(pid_offset)
         if has_field:
             z_out[i] = az_field_kick(z[i], top, node_depth[node], az_field, z_levels,
-                                     node, node_depth[node], abs(dt), seed,
-                                     real_id, pid, step_i, 0)
+                                     node, abs(dt), seed, real_id, pid, step_i, 0)
         else:
             dz = diffusion_az_step_meters(az_const, dt, seed, real_id, pid, step_i)
             z_out[i] = reflect_depth(z[i] + dz, top, node_depth[node])
@@ -532,7 +541,7 @@ def _loop_az_kick_zlevel(z, alive, nn, has_field, az_field, az_const,
 
 @njit(parallel=True, cache=True)
 def _loop_az_kick_sub_steps(z, alive, z_bot, z_top, nn, has_field, az_field,
-                            az_const, z_levels, node_depth, dt_sub, n_sub,
+                            az_const, z_levels, dt_sub, n_sub,
                             seed, real_id, step_i, z_out, pid_offset):
     """``n_sub`` vertical Az kicks of ``dt_sub`` seconds (> 0) per alive particle.
 
@@ -548,10 +557,8 @@ def _loop_az_kick_sub_steps(z, alive, z_bot, z_top, nn, has_field, az_field,
             pid = np.uint64(pid_offset) + np.uint64(i)
             for k in range(n_sub):
                 if has_field:
-                    node = nn[i]
-                    zi = az_field_kick(zi, z_top, z_bot[i], az_field, z_levels, node,
-                                       node_depth[node], dt_sub, seed, real_id, pid,
-                                       step_i, k)
+                    zi = az_field_kick(zi, z_top, z_bot[i], az_field, z_levels, nn[i],
+                                       dt_sub, seed, real_id, pid, step_i, k)
                 else:
                     xi = _standard_normal(
                         seed, real_id, pid, step_i,
@@ -1689,7 +1696,6 @@ __all__ = [
     "diffusion_m1_step_meters",
     "diffusion_az_step_meters",
     "reflect_depth",
-    "az_column_value_gradient",
     "_fill_uniform_kicks",
     "_loop_em_combined_2d",
     "_loop_em_split_rk_2d",

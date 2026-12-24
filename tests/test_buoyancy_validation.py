@@ -5,7 +5,7 @@ into ``tmp_path``) on a flat one-column synthetic case with no ocean flow
 (``tests/_column_mesh.py`` for the z-level cases, a FESOM-C sigma file for
 the sigma case), so the depth distribution is the result of the vertical
 column step alone: the settling or rising speed ``w_sink`` of the buoyancy
-module, the vertical diffusion kick (a Metropolis step in a field) and its
+module, the vertical diffusion kick (Metropolis-adjusted Langevin in a field) and its
 reflection at the column ends, and the boundary outcomes.  Each statistic is
 compared with an analytic or finite-volume reference solution of the
 advection-diffusion equation of the same column; the tolerances are four
@@ -64,14 +64,6 @@ CLAMP = {"surface_outcome": "clamp_alive", "bed_outcome": "clamp_alive"}
 def _no_generated_dir(monkeypatch):
     """The drivers of a configured run go beside the run (``tmp_path``)."""
     monkeypatch.delenv("KELP_GENERATED_DIR", raising=False)
-
-
-#: the longest sub-step (s) of the kick where a case follows particles through a field ``A_z``:
-#: the kick keeps an even column even at any step, but it mixes too slowly by a share that falls
-#: only as the root of its step (at 10 s a tenth fewer particles than due are mixed up into the
-#: upper 5 m of the mixed layer, and the eggs lie 0.26 m too shallow; at 1 s 0.14 m, inside the
-#: tolerance of 0.152 m)
-FIELD_DT_SUB = 1.0
 
 
 def _diffusion(seed: int, *, az_const: Optional[float] = None, field: bool = False,
@@ -186,8 +178,8 @@ def test_well_mixed_stays_uniform(tmp_path):
     ``A_z = 1e-3 + 6e-3 d e^{-0.5 d}`` (0.5 m interfaces, a field read by
     the run), a uniform start of 50 000 particles in ``[0, 10] m`` stays
     uniform for 6 h at ``dt = 5 s``: each 1 m bin holds 0.1 (tolerance
-    0.00537) and the mean depth is 5 m (0.0516); all ``ALIVE``.  With
-    every kick done the particles would collect where ``A_z`` is small."""
+    0.00537) and the mean depth is 5 m (0.0516); all ``ALIVE``.  A
+    random walk without drift and accept step collects them where ``A_z`` is small."""
     traj, frac, mean = _well_mixed(tmp_path, "dt5", 50_000, dt=5.0, seed=101)
     assert int(traj["attrs"]["column_n_sub"]) == 1
     for b, f in enumerate(frac):
@@ -212,7 +204,8 @@ def test_well_mixed_with_sub_steps(tmp_path):
 def test_well_mixed_at_a_long_step(tmp_path):
     """The same at ``dt = 1800 s`` in one kick, over seven times the scale ``1/|A_z''|`` =
     242 s of the profile: 200 000 particles, each bin within four standard
-    errors (0.00268).  Red with such a kick already at ``dt = 30 s`` (0.095 in the top bin)."""
+    errors (0.00268).  A kick with drift and no accept step is red
+    already at ``dt = 30 s`` (0.095 in the top bin)."""
     traj, frac, _mean = _well_mixed(tmp_path, "dt1800", 200_000, dt=1800.0, seed=103, sub=1800.0)
     assert int(traj["attrs"]["column_n_sub"]) == 1
     for b, f in enumerate(frac):
@@ -295,14 +288,14 @@ def _nordam_run(tmp_path, name, n, *, modules, columns=None, seed):
     return _column_run(tmp_path, name, NORDAM_LEVELS, _gaussian_start(n, seed + 1000),
                        dt=10.0, hours=12.0, output_every_s=3 * 3600.0, av=_nordam_profile,
                        modules=modules, columns=columns, mode={"track_failure_reason": True},
-                       diffusion=_diffusion(seed, field=True, az_dt_sub_max=FIELD_DT_SUB))
+                       diffusion=_diffusion(seed, field=True))
 
 
 @pytest.mark.slow
 def test_fish_eggs(tmp_path):
     """Rising cod eggs (Nordam et al. 2023, Table 1 case 1; Sundby 1983): a
     50 m column, ``A_z`` of Nordam's Eq. 17 on 1 m interfaces, 40 000
-    particles from a Gaussian at 20 m (sd 4 m), ``dt = 10 s`` with kicks of 1 s,
+    particles from a Gaussian at 20 m (sd 4 m), ``dt = 10 s``,
     ``clamp_alive`` at both ends; ``w_sink`` a truncated normal, mean
     -0.96 mm/s, sd 0.38 mm/s, within two sd, drawn here by the inverse CDF
     of uniform draws and given in seed column 7.  At 3, 6 and 12 h the mean
@@ -384,7 +377,7 @@ def test_oil_droplets_surface_and_reenter(tmp_path):
     """Oil droplets that rise to the surface and are mixed down again
     (Nordam et al. 2023, Sect. 4.3, Table 1 case 3): the column of the fish
     eggs (``A_z`` of Eq. 17 on 1 m interfaces, 40 000 particles from the
-    Gaussian at 20 m, ``dt = 10 s`` with kicks of 1 s, 12 h), one rise speed of 3 mm/s
+    Gaussian at 20 m, ``dt = 10 s``, 12 h), one rise speed of 3 mm/s
     (``w_sink = -3e-3`` m/s), ``to_surfaced`` at the surface (the rise flux
     leaves the water into a surface slick) and ``clamp_alive`` at the bed,
     and ``reentrain``: a SURFACED particle re-enters the water with the
@@ -411,8 +404,7 @@ def test_oil_droplets_surface_and_reenter(tmp_path):
                         surface_outcome="to_surfaced", reentrain=dict(OIL_REENTRAIN))
     traj = _column_run(tmp_path, "oil", NORDAM_LEVELS, _gaussian_start(n, 1023), dt=10.0,
                        hours=12.0, output_every_s=3 * 3600.0, av=_nordam_profile,
-                       modules=modules,
-                       diffusion=_diffusion(23, field=True, az_dt_sub_max=FIELD_DT_SUB))
+                       modules=modules, diffusion=_diffusion(23, field=True))
     status, reason, z = traj["status"], traj["failure_reason"], traj["z"]
     assert np.all(np.isin(status, (ALIVE, SURFACED))), np.unique(status)
     surfaced = status == SURFACED
@@ -465,7 +457,7 @@ MIXED_LAYER = {
 def test_mixed_layer_residence(profile, tmp_path):
     """Visser (1997, Fig. 5): particles sinking at 1 mm/s from a uniform
     start between 8 and 10 m, a 60 m column (``clamp_alive`` at both ends;
-    the bed is never reached in 6 h), ``dt = 10 s`` with kicks of 1 s, 40 000 particles; the
+    the bed is never reached in 6 h), ``dt = 10 s``, 40 000 particles; the
     profile ``A_z = 1e-3 + 6e-3 d e^{-0.5 d}`` on 0.5 m interfaces or a
     uniform ``2e-3``, a field read by the run.  The fraction in the upper
     5 m at each of the 30 times every 12 min matches the finite-volume
@@ -478,8 +470,7 @@ def test_mixed_layer_residence(profile, tmp_path):
     traj = _column_run(tmp_path, profile, levels, depths, dt=10.0, hours=6.0,
                        output_every_s=720.0, av=av,
                        modules=_buoyancy({"source": "constant", "value": 1.0e-3}),
-                       diffusion=_diffusion(31 if profile == "decaying" else 32, field=True,
-                                            az_dt_sub_max=FIELD_DT_SUB))
+                       diffusion=_diffusion(31 if profile == "decaying" else 32, field=True))
     expected, tolerance = MIXED_LAYER[profile]
     failures = []
     for i, (p_ex, tol) in enumerate(zip(expected, tolerance)):

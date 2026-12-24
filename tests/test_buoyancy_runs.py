@@ -320,7 +320,7 @@ def _replay(t: dict, *, w, time_dir: float, dt: float, n_sub: int, seed: int, z_
                 pid_offset=0, seed=seed, real_id=0, g=g, n_sub=n_sub, dt_sub=abs(dt) / n_sub,
                 kick=kick, zlevel=levels is not None, has_field=az_field is not None,
                 az_field=az_field, az_const=az_const, z_levels=levels,
-                node_depth=np.array([depth]), z_top=z_top, top=top, bed=bed,
+                z_top=z_top, top=top, bed=bed,
                 w_of=lambda i, k, z_refl, zb: w[i] * time_dir)
         status = np.where(st != 0, st, status)
         reason = np.where(rs != 0, rs, reason)

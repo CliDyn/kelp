@@ -78,7 +78,7 @@ def test_a_particle_takes_the_column_it_was_kicked_into(tmp_path, monkeypatch):
     # the columns of the two cells: the line to 0 at the floor, 100 m and 9 m
     field = np.array([[1e-3] * 4 + [0.0], 4e-3 * ((9.0 - contract.ZW) / 9.0)]).T.copy()
     floors = np.array([100.0, 9.0])
-    z1 = [_one_kick(8.0, contract.ZW, field[:, c], 300.0, i, floors[c] - BED_GAP, n=2)[1]
+    z1 = [_one_kick(8.0, contract.ZW, field[:, c], 300.0, i, floors[c] - BED_GAP, n=2)
           for i, c in enumerate(east.astype(int))]
     runs = [_run(tmp_path, f"run{k}", seeds, dt=600, modules=m, kh_zonal=100.0,
                  kh_meridional=100.0, az_enabled=True, var_az="avt")

@@ -11,10 +11,10 @@ import xarray as xr
 from kelp.core.config import (AppConfig, DataConfig, DiffusionConfig, MeshConfig, ModeConfig,
                               NumericsConfig, TimeConfig)
 from kelp.core.io import LazyLerpField
-from kelp.numerics.diffusion import az_column_value_gradient
 from kelp.readers import _open_run_dataset, _prepare_dataset, check_az_source
 from kelp.readers._sides import az_at_interfaces
 from kelp.readers.nemo import NemoReader
+from tests._az_reference import value_slope
 from tests.test_nemo_cgrid3d import D, DZ, K, NX, NY, ZW, _write_case
 
 MID = ZW[:-1] + DZ / 2
@@ -158,8 +158,8 @@ def test_the_blend_of_two_records(tmp_path):
     assert len(partial) > 5
     for e in partial:
         depth = 0.4 * ZW[n[e] - 1] + 0.6 * floor[e]
-        np.testing.assert_allclose(az_column_value_gradient(blend, z, e, depth, floor[e]),
-                                   az_column_value_gradient(line, z, e, depth, floor[e]), rtol=1e-12)
+        np.testing.assert_allclose(value_slope(blend, z, e, depth, floor[e]),
+                                   value_slope(line, z, e, depth, floor[e]), rtol=1e-12)
 
 
 # -- what is refused ----------------------------------------------------------------------------

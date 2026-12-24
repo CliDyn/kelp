@@ -181,7 +181,7 @@ def _drive(driver, consts, z, z_bot, *, dt_sub, n_sub=1, kick=False, az_const=0.
                   np.zeros(n, np.uint64), pid_offset=0, seed=seed, real_id=0, g=g, t_n=0.0,
                   time_dir=1.0, dt=dt_sub * n_sub, dt_sub=dt_sub, n_sub=n_sub, kick=kick,
                   zlevel=True, has_field=False, az_field=None, az_const=az_const,
-                  z_levels=None, node_depth=None, z_top=0.0, top=top, bottom=bed,
+                  z_levels=None, z_top=0.0, top=top, bottom=bed,
                   consts=consts, particle={})
 
 
@@ -293,7 +293,7 @@ def _one_substep(z0, band, xi):
     z, status, reason = cr.column_step(
         alive=[True], z=[z0], z_bot=[300.0], nn=[0], pid_offset=0, seed=1, real_id=0, g=0,
         n_sub=1, dt_sub=60.0, kick=True, zlevel=True, has_field=False, az_field=None,
-        az_const=1.0e-2, z_levels=None, node_depth=None, z_top=0.0, top=cr.TOP["to_surfaced"],
+        az_const=1.0e-2, z_levels=None, z_top=0.0, top=cr.TOP["to_surfaced"],
         bed=cr.BED["to_settled"], w_of=w_of, xi_of=lambda i, k: xi)
     return float(z[0]), int(status[0]), int(reason[0])
 
@@ -337,7 +337,7 @@ def test_band_velocity_rows(tmp_path):
             alive=np.ones(z0.size, bool), z=z0, z_bot=bed, nn=np.zeros(z0.size, np.int32),
             pid_offset=0, seed=7, real_id=0, g=3, n_sub=4, dt_sub=60.0, kick=True,
             zlevel=True, has_field=False, az_field=None, az_const=1.0e-2, z_levels=None,
-            node_depth=None, z_top=0.0, top=cr.TOP["to_surfaced"], bed=cr.BED["to_settled"],
+            z_top=0.0, top=cr.TOP["to_surfaced"], bed=cr.BED["to_settled"],
             w_of=w_of)
     np.testing.assert_allclose(got, want, rtol=0, atol=1e-12)
     assert status.tolist() == want_status.tolist()

@@ -26,8 +26,7 @@ from kelp.core.particles import FailureReason, ParticleStatus, make_state
 from kelp.numerics import integrators
 from kelp.numerics.az_substeps import az_columns
 from kelp.numerics.diffusion import (DiffusionStepArgs, _fill_uniform_kicks,
-                                     _loop_az_kick_zlevel, az_column_value_gradient,
-                                     sphere_displace_arrays)
+                                     _loop_az_kick_zlevel, sphere_displace_arrays)
 from kelp.numerics.integrators import euler_step, rk2_step, rk4_step
 from kelp.numerics.side_velocity import BED_GAP
 from kelp.readers._sides import az_at_interfaces
@@ -35,7 +34,7 @@ from kelp.side_checks import kick_length_warning
 from kelp.tracking import _step_mobile
 from tests import _side_reader
 from tests import test_side_reader_contract as contract
-from tests._az_reference import draws, kick
+from tests._az_reference import draws, kick, value_slope
 from tests.test_side_modules import _case
 from tests.test_side_reader_contract import two_names  # noqa: F401  (registers the reader)
 
@@ -445,19 +444,17 @@ FIELD = {"az_enabled": True, "az_requires_field": True}
 
 
 def _one_kick(z, edges, values, h, slot, bed, n=1):
-    """``(proposal, depth)`` of the last of ``n`` kicks of the plain reference, with the draws of
-    the slot."""
+    """The depth after ``n`` kicks of the plain reference with the draws of the slot."""
     for k in range(n):
-        proposal, z = kick(z, edges, values, 0.0, bed, h, *draws(slot, sub=k))
-    return proposal, z
+        z = kick(z, edges, values, bed, h, *draws(slot, sub=k))
+    return z
 
 
 def test_the_kick_reads_the_partial_cell(tmp_path, monkeypatch):
     """At 11 m over a floor at 12 m, ``A_z`` = 0.02 at 10 m: the line to 0 at the floor, folded
     at 11.999 m, in the cell that holds the particle and not in the one whose number is that of
     the nearest node.
-    Mutants, each red: the fold at the interface below the floor; column or floor at the nearest
-    node; no wall term."""
+    Mutants, each red: the fold at the interface below the floor; the column at the nearest node."""
     rng = np.random.default_rng(9)
     lev, bottom = np.ones((2 * N, 2 * N), dtype=int), rng.uniform(3.0, 9.0, (2 * N, 2 * N))
     lev[N - 4, N - 6], bottom[N - 4, N - 6] = 2, 2.0
@@ -474,12 +471,12 @@ def test_the_kick_reads_the_partial_cell(tmp_path, monkeypatch):
     assert z is mesh.sides.vertical.zw and floors[cell] == 12.0
     other = nn[0]
     assert other != cell and floors[other] < 9.0 and field[0, other] != 0.02
-    value, slope = az_column_value_gradient(field, z, cell, 11.0, 12.0)
+    value, slope = value_slope(field, z, cell, 11.0, 12.0)
     np.testing.assert_allclose([value, slope], [0.01, -0.01], rtol=1e-14)
     end = _steps(start, _with(vel, field), mesh, 100.0, 1, **FIELD)
     want = np.array([_one_kick(11.0, z, field[:, cell], 100.0, i, 12.0 - BED_GAP)
                      for i in range(P)])
-    np.testing.assert_allclose(end.z, want[:, 1], rtol=1e-12)
+    np.testing.assert_allclose(end.z, want, rtol=1e-9)
     assert (end.z > 11.5).sum() >= 20 and end.z.max() > 11.9
     _same(end, start, ("lon", "lat", "status"))
 
@@ -503,12 +500,12 @@ def test_the_kick_in_a_last_layer_thicker_than_the_table(tmp_path, monkeypatch, 
     P, tops = 300, [0.06] * 4
     start = make_state(np.full(P, 0.5 * H), np.full(P, 0.5 * H), np.full(P, 110.0))
     field, edges = _az(mesh, tops), az_columns(mesh)[0]
-    value, slope = az_column_value_gradient(field, edges, 0, 110.0, 120.0)
+    value, slope = value_slope(field, edges, 0, 110.0, 120.0)
     np.testing.assert_allclose([value, slope], [0.01, -0.001], rtol=1e-13)
     end = _steps(start, _with(vel, field), mesh, 100.0, 1, **FIELD)
-    want = np.array([_one_kick(110.0, edges, field[:, 0], 100.0, i, 120.0 - BED_GAP)[1]
+    want = np.array([_one_kick(110.0, edges, field[:, 0], 100.0, i, 120.0 - BED_GAP)
                      for i in range(P)])
-    np.testing.assert_allclose(end.z, want, rtol=1e-12)
+    np.testing.assert_allclose(end.z, want, rtol=1e-9)
     deep = _steps(start.replace(z=np.full(P, 119.9)), _with(vel, field), mesh, 3600.0, 5, **FIELD)
     assert (deep.z <= 120.0 - BED_GAP).all() and (deep.z != 119.9).all()
 

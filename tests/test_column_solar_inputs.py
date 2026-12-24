@@ -245,9 +245,9 @@ def test_reserved_property_names(sandbox, tmp_path, prop):
 #: preflight's own rendering (``engine.preflight._render``); the column drivers with the
 #: present kick in an ``A_z`` field
 TEXT_SHA256 = {
-    "buoyancy column": "3262175330d5e9357b03349c57a01f36393f25da0e77fc3939de1851e09ed72c",
-    "echo and sinker column": "06159526fcc83d3ae327663a8802068f97f848886945c0f236dc8eb9867bd230",
-    "kick column": "805ee0efc27c3ec156489955fd7d461949d59e268e77027f5d5c0b1429de9f0e",
+    "buoyancy column": "70114f8bc08370b4cd0ee327f7d228106a12589255cf09948d81b5bddc1bfd30",
+    "echo and sinker column": "cddc521f5959f9360adb8c6344c55e3264093686ca5b40782104135ec9ad38ea",
+    "kick column": "752e2c9bf43f580160bd3380fa9ad84800c97ad8aa7c2e5d192931d822728649",
     "buoyancy reentrain init": "d69bfdd7c1decc35a5b9b07ee1559edd2f7b04b4cc4f9a771559c61b7ff75f81",
     "buoyancy reentrain post": "9eede48e6206a8434d43e2e8648fa4eed8e246e6af36b2b26ed72902b6716e71",
 }
@@ -340,7 +340,7 @@ def _drive(driver, z, *, n_sub, n_j2000, dt=None):
                   np.zeros(n, np.uint64), pid_offset=0, seed=1, real_id=0, g=3, t_n=0.0,
                   time_dir=1.0, dt=dt, dt_sub=dt / n_sub, n_sub=n_sub, kick=False,
                   zlevel=True, has_field=False, az_field=None, az_const=0.0, z_levels=None,
-                  node_depth=None, z_top=0.0, top=(1, 0, False), bottom=(1, 0, False),
+                  z_top=0.0, top=(1, 0, False), bottom=(1, 0, False),
                   consts=None, particle={}, n_j2000=n_j2000)
 
 
