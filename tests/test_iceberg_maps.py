@@ -16,6 +16,7 @@ import pytest
 from tests import _iceberg_case as ic
 from tests import _oil_case as oc
 from tests import _resume_helpers as rh
+from tests import _side_iceberg_case as side
 from tests import _surface_drift_synth as sd
 from tests._bitwise import assert_bitwise
 from tests._iceberg_case import HOUR, LAT0, LON0, RATIO, SETTLED, SURFACED, row
@@ -58,22 +59,25 @@ def _expected(m, t, first_length, under, mesh=400.0):
 
 
 @pytest.mark.parametrize("layout,rotation", [("node", None), ("element", None), ("healpix", None),
-                                             ("node", "fesom2")])
+                                             ("node", "fesom2"), ("nemo", None)])
 def test_a_bank_the_mesh_does_not_have(tmp_path, layout, rotation):
     """The bed of the mesh is 400 m deep everywhere.  Over the map a berg of 200 m draft drifts onto
     the ridge and stays; one of 8 km length whose centre passes 1.2 km north of the shoal runs
     aground by its footprint and passes with ``under: centre``; one of 50 m draft runs onto the
     island, where the water is 1 m deep; one north of them all drifts off the map, floats there over
     the mesh and counts the steps.  Without the map all of them drift by.  The written depth of the
-    water is the least depth of the map under the berg, on nodes, elements, HEALPix cells and on a
-    turned mesh.
+    water is the least depth of the map under the berg, on nodes, elements, HEALPix cells, on a
+    turned mesh and on the cells of a C-grid.
 
     Mutants: the depth of the mesh in place of the map -> red; the position not turned back -> red
     (fesom2); the radius the whole length -> red; the depth not held at 1 m -> red; a missing value
     not counted -> red."""
     recs = np.arange(0.0, 6.3, 0.25)
-    sea = ic.ocean(tmp_path, layout, days=recs, u=0.25,
-                   half=6.0 if layout == "healpix" else 4.0)
+    if layout == "nemo":
+        sea, config = side.nemo(tmp_path, days=recs, u=0.25)[0], side.config
+    else:
+        sea, config = ic.ocean(tmp_path, layout, days=recs, u=0.25,
+                               half=6.0 if layout == "healpix" else 4.0), ic.berg_config
     path = write(tmp_path / "bed.nc", centres(-52, -48, 0.02), centres(-66, -64, 0.01), _bank)
     lon, lat = centres(-52, -48, 0.02), centres(-66, -64, 0.01)
     m = _map(lon, lat, _bank(*np.meshgrid(lon, lat)))
@@ -84,8 +88,8 @@ def test_a_bank_the_mesh_does_not_have(tmp_path, layout, rotation):
     kw = dict(dt=3 * HOUR, n_steps=48, mesh={"rotation": rotation} if rotation else {})
     ends = {}
     for under in (None, "footprint", "centre"):
-        t = ic.run(ic.berg_config(tmp_path, sea, seeds, streams, output=f"{under}.nc", **kw,
-                                  **({} if under is None else _with_map(path, under))))
+        t = ic.run(config(tmp_path, sea, seeds, streams, output=f"{under}.nc", **kw,
+                          **({} if under is None else _with_map(path, under))))
         ends[under] = t["status"][:, -1].tolist()
         if under is None:
             assert "berg_n_no_map" not in t
