@@ -106,7 +106,7 @@ numerics:
   # stop_every: null          # integer >= 1: stop at first global step g > start_step with g % N == 0
   #                           #   (checkpoint & exit 75) so shards stay aligned; --max-wall is emergency only
 
-  # Stochastic horizontal diffusion (docs/configuration.md §3.1):
+  # Stochastic horizontal diffusion (docs/configuration/diffusion_and_beaching.md §3.1):
   # diffusion:
   #   enabled: true
   #   scheme: uniform         # uniform / em / m1 (em+m1 read Kh from the dataset)
@@ -122,7 +122,7 @@ numerics:
   #   # az_const: 1.0e-4      # m^2/s, used when var_az unset (all readers except C-grid 3-D)
   #   # var_az: Av            # 3D Az field from the dataset (FESOM2 z-level only, v1)
 
-  # Beaching model (docs/configuration.md §3.2):
+  # Beaching model (docs/configuration/diffusion_and_beaching.md §3.2):
   # beaching:
   #   enabled: true
   #   criteria: [depth]       # depth / coastal_element / on_failure / stochastic
@@ -166,7 +166,7 @@ mesh:
 
 # --- Input / output -------------------------------------------------------
 data:
-  # Prefer EXPLICIT files (see docs/configuration.md §5.1 for the directory
+  # Prefer EXPLICIT files (see docs/configuration/input_files.md §5.1 for the directory
   # discovery rules and their traps — prefix globs, first-match-only, ...).
   ncinput: path/to/u.nc       # [REQUIRED] velocity file (or u-file if split)
   # ncinput_v: path/to/v.nc   # separate v file
@@ -234,7 +234,7 @@ time:
 # sigma2), optionally split by particle groups), written to a
 # Zarr store beside the trajectories: <trajectory stem>_stats.zarr. Unlike the
 # five sections above it refuses unknown keys, wrong types and explicit nulls
-# at load. Every key: docs/configuration.md §7; what is counted and how to read
+# at load. Every key: docs/configuration/statistics_section.md §7; what is counted and how to read
 # it: docs/statistics.md; a complete example: examples/config_statistics.yaml.
 # Without the section nothing of it runs.
 # statistics:

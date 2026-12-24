@@ -185,7 +185,7 @@ driver that calls `load_mesh` directly must apply them itself.
 ### Capability matrix of physics modules
 
 A physics module written against `kelp.api.Module` and configured under the
-optional `modules:` section (`configuration.md` §8) declares its per-particle
+optional `modules:` section (`configuration/modules.md` §8) declares its per-particle
 properties (record-scope or 1-D trajectory-scope), the resources it writes and
 reads, its random-stream identifiers, its backward-tracking policy, its
 boundary outcomes, its status proposals (and optional `backward_proposals`),
@@ -198,7 +198,7 @@ hooks this version drives: `init_particles` (optionally writing
 through the generic RK driver), `velocity_lock` (Stage 3, state-kind lock to the masked ice stream velocity
 with horizontal-diffusion `kh_scale` restore, or field-kind lock re-evaluated
 at every RK stage with horizontal diffusion unchanged),
-`vertical_velocity` (the vertical column step; `configuration.md` §8,
+`vertical_velocity` (the vertical column step; `configuration/modules.md` §8,
 `dev/engine.md`), `post_step` (in 2-D and 3-D), and `post_resolve` (Stage 7b,
 booking outcomes after status resolution against the pre-activation baseline).
 Ten built-in physics modules ship: `buoyancy` (`kelp.modules.buoyancy`, id

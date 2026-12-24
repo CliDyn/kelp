@@ -213,7 +213,7 @@ no label, field, reference or group-row data arrays, and imports neither
 values, cohorts, group rows or particle counts are given as known at run start,
 others as upper bounds ("at most"); the peak memory is printed by the run.
 An error in the section, and what the config and the dataset's time axis already
-decide (a 2-D key of [configuration.md §7.5](../configuration.md), `w` on a sigma mesh, a
+decide (a 2-D key of [configuration/statistics_checks.md §7.5](../configuration.md), `w` on a sigma mesh, a
 HEALPix field given to `field_events` or `age_moments`, a `label_per_entry` or
 `along`/`across` entry-count mismatch, a `regions` `source_labels.layer` out of
 range, an `age_moments` velocity `I_max >= 2³¹ − 1`, a periodic window with

@@ -168,3 +168,6 @@ Entries: [modules/top_level.md](modules/top_level.md).
 | `visualization/plot_3d.py` | 3-D figures | [visualization](visualization.md) |
 | `visualization/animation.py` | animations | [visualization](visualization.md) |
 | `visualization/stats.py` | presence maps and status ratios | [visualization](visualization.md) |
+
+Pages that belong to no module: [testing.md](testing.md) (patterns, slow suites, Numba cache),
+[open_items.md](open_items.md) (what is not there yet), [fortran_reference.md](fortran_reference.md).

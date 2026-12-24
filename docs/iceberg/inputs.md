@@ -76,7 +76,7 @@ are those of every seed file:
     lon  lat  depth  release_s  weight  cluster  length_m  width_m  thickness_m  scale
 
 Set `depth` to 0. Fill `release_s`, `weight` and `cluster` with 0 where they are not
-used. Delayed and pulsed releases work as in every run ([configuration.md](../configuration.md) §6), and
+used. Delayed and pulsed releases work as in every run ([configuration/time.md](../configuration/time.md) §6), and
 `utils/split_seeds.py` keeps all columns.
 
 The following table has the ten size classes of the iceberg model of NEMO (Marsh et al.,

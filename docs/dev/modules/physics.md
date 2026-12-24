@@ -29,7 +29,7 @@
   sigma and with `reentrain`, and sampled water refuses PCHIP / HEALPix pixel),
   and the `|w_sink| > 0.1 m/s` notice is a Python `UserWarning` on stderr
   rather than a line of `plan.lines`. Notes: [engine.md](../engine.md); user
-  reference [../buoyancy.md](../../buoyancy.md), [../configuration.md](../../configuration.md) §8.1.
+  reference [../buoyancy.md](../../buoyancy.md), [../configuration/module_buoyancy.md](../../configuration/module_buoyancy.md) §8.1.
 - **`modules/dvm.py`** — built-in physics module (`DielMigration`, id `33`,
   version `"1"`): moves active particles towards a target depth band using the
   capped band velocity with `GAMMA = 1 - 2^-51` inside the vertical column step
@@ -47,7 +47,7 @@
   surface layers raise `N_sub` even for deep bands; on sigma meshes the smallest
   `|Δσ|` times the median wet depth, so columns much shallower than the median
   can cross more than half a sigma layer per sub-step). Notes:
-  [engine.md](../engine.md); user reference [../configuration.md](../../configuration.md) §8.2,
+  [engine.md](../engine.md); user reference [../configuration/module_dvm.md](../../configuration/module_dvm.md) §8.2,
   [../aux_streams.md](../../aux_streams.md).
 - **`modules/sea_ice.py`** — built-in physics module (`SeaIce`, id `34`,
   version `"3"`): two modes selected by `mode: pure | two_state` (default
@@ -70,7 +70,7 @@
   `mode: two_state`, `thickness_source: volume` divides by `max(A, 0.001)` and
   `windage`/`stokes` are allowed (discarded while locked). Notes:
   [engine.md](../engine.md); user guide [../sea_ice.md](../../sea_ice.md),
-  [../configuration.md](../../configuration.md) §8.3.
+  [../configuration/module_sea_ice.md](../../configuration/module_sea_ice.md) §8.3.
 - **`modules/windage.py`** — built-in physics module (`Windage`, id `35`,
   version `"1"`): horizontal air drag `time_dir · alpha · w(d) · (U10 - u_rel)`
   added at every RK stage (`velocity_add`) from a `data.aux_streams` 10-m wind
@@ -87,7 +87,7 @@
   in `mode: pure` (allowed with `mode: two_state`, where locked particles
   discard the term).
   Notes: [engine.md](../engine.md); user guide [../surface_drift.md](../../surface_drift.md),
-  [../configuration.md](../../configuration.md) §8.4.
+  [../configuration/module_surface_drift.md](../../configuration/module_surface_drift.md) §8.4.
 - **`modules/stokes.py`** — built-in physics module (`Stokes`, id `36`,
   version `"1"`): horizontal wave-induced Stokes drift added at every RK stage
   (`velocity_add`) from a `data.aux_streams` wave stream (`source: waves`:
@@ -106,7 +106,7 @@
   period role and is recorded without conversion; refused with `modules.sea_ice`
   in `mode: pure`, allowed with `mode: two_state` (discarded while locked). Notes: [engine.md](../engine.md);
   user guide [../surface_drift.md](../../surface_drift.md),
-  [../configuration.md](../../configuration.md) §8.5.
+  [../configuration/module_surface_drift.md](../../configuration/module_surface_drift.md) §8.5.
 - **`modules/oil.py`** — built-in physics module (`Oil`, id `37`,
   version `"1"`, `PATH_KEYS = ("record",)`): surface oil slicks (`SURFACED` /
   `SURFACE_HIT` at `z = 0`) with Fingas or MEDSLIK evaporation, exact
@@ -122,13 +122,13 @@
   `wind_fraction`). Pairs with dynamic
   `statistics.weights: {property: oil_mass, quantum, max, units: kg}`. Notes:
   [engine.md](../engine.md); user guide [../oil.md](../../oil.md),
-  [../configuration.md](../../configuration.md) §8.7.
+  [../configuration/module_oil.md](../../configuration/module_oil.md) §8.7.
 - **`modules/oil_record.py`** — host-side JSON reader for `adios_db`-schema oil
   records (`OilRecord`, `read_record`, `derive`, `UNIT_FACTORS`): derives
   linear density and exponential viscosity fits, 15 °C properties, interfacial
   tension, `y_max`, `f_bull`, pour point, and optional `%D` at 180 °C using
   only the standard library and NumPy (not enrolled in `PHYSICS_MODULES`).
-  Notes: [engine.md](../engine.md); user guide [../oil.md](../../oil.md) §2.6.
+  Notes: [engine.md](../engine.md); user guide [../oil/records.md](../../oil/records.md) §2.6.
 - **`modules/bgc_traits.py`** — built-in physics module (`BgcTraits`, id `38`,
   version `"1"`): super-individual weight `bgc_n` (`initial_from="seed_weight"`,
   written per record) decaying exponentially on `ALIVE` particles via
@@ -142,7 +142,7 @@
   `retire_below`). Pairs with dynamic statistics weights
   (`statistics.weights.property: bgc_n`). Notes: [engine.md](../engine.md); user
   guide [../bgc_traits.md](../../bgc_traits.md),
-  [../configuration.md](../../configuration.md) §8.6.
+  [../configuration/module_bgc_traits.md](../../configuration/module_bgc_traits.md) §8.6.
 - **`modules/biofouling.py`** — built-in physics module (`Biofouling`, id `39`,
   version `"2"`): algal biofouling of spherical microplastics (Kooi et al.
   2017; Lobelle et al. 2021; Fischer et al. 2022) in 3-D z-level forward runs.
@@ -158,7 +158,7 @@
   with `oil`, `buoyancy`, `dvm`, `regulated_sinking`), `surface_outcome` must
   be `clamp_alive`, `n_ode > 2**31` refused, backward runs refused. Notes:
   [engine.md](../engine.md); user guide [../biofouling.md](../../biofouling.md),
-  [../configuration.md](../../configuration.md) §8.8.
+  [../configuration/module_biofouling.md](../../configuration/module_biofouling.md) §8.8.
 - **`modules/regulated_sinking.py`** — built-in physics module
   (`RegulatedSinking`, id `40`, version `"1"`): nutrient-regulated sinking of
   phytoplankton cells (`relax` and `logistic` laws; Richardson and Cullen
@@ -173,7 +173,7 @@
   configured in `m d-1` and `tau`/`tau_r` in `h`. Notes:
   [engine.md](../engine.md); user guide
   [../regulated_sinking.md](../../regulated_sinking.md),
-  [../configuration.md](../../configuration.md) §8.9.
+  [../configuration/module_regulated_sinking.md](../../configuration/module_regulated_sinking.md) §8.9.
 - **`modules/iceberg.py`** — built-in physics module (`Iceberg`, id `41`,
   version `"1"`): icebergs (`berg_scale` equal bergs per particle)
   drifting at `z = 0` (`SURFACED` / `ICEBERG` = 12) under draft-mean currents
@@ -189,4 +189,4 @@
   other physics module), forward only, `fesom2` and `healpix` `dual` meshes.
   Companion tool `utils/iceberg_seeds.py` turns stores into fragment and
   meltwater seed files. Notes: [engine.md](../engine.md); user guide
-  [../iceberg.md](../../iceberg.md) (index of the five pages), [../configuration.md](../../configuration.md) §8.10.
+  [../iceberg.md](../../iceberg.md) (index of the five pages), [../configuration/module_iceberg.md](../../configuration/module_iceberg.md) §8.10.

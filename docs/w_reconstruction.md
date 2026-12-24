@@ -4,7 +4,7 @@
 > and `ssh` when a FESOM2 z-level archive carries no `w` (§1–§5), and when a
 > HEALPix store in the DestinE layout carries none (§6).
 > **Does not cover:** how `w` is used once it exists (see `vertical.md`), or the
-> configuration keys that point a run at it (see `configuration.md` §5;
+> configuration keys that point a run at it (see `configuration/data.md` §5;
 > for HEALPix the separate stores of `healpix.md` §2).
 > **Authoritative code:** `src/kelp/w_reconstruct.py:reconstruct_w`,
 > `src/kelp/w_reconstruct.py:compare_variants`; CLI `utils/reconstruct_w.py`

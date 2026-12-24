@@ -269,7 +269,7 @@ Names are exact (`thetao`, `thetao_con`, `so`, `so_abs`, `votemper`, ...).
 For the derived density of `statistics.derived`, `data.ts_convention` says what
 they are, set from the run's namelist (`nameos`): `teos10` for `ln_teos10`
 (Conservative Temperature, Absolute Salinity), the default `eos80` for
-`ln_eos80` (potential temperature, practical salinity; docs/configuration.md §5).
+`ln_eos80` (potential temperature, practical salinity; docs/configuration/data.md §5).
 
 ## 5b. Physics modules
 

@@ -289,7 +289,7 @@ mid-December), and the statistical validation of §5 cannot see a uniform
 offset of the time axis. With the two-store recipe the options apply to the
 joined dataset, and a refusal names both stores. `kelp info` prints the first
 and last resolved instant; compare them with a record whose window you know.
-The options are described in `configuration.md` §5 and `io_and_time/time_axis.md` §3.
+The options are described in `configuration/data.md` §5 and `io_and_time/time_axis.md` §3.
 
 **3-D** (`mode.Fdrift3D`): the vertical conventions were
 verified on the real ng5 store — u/v sit on the **K−1 layer mids** (the
@@ -523,7 +523,7 @@ via `searchsorted`, `mesh.crop_bbox` composes as a further crop.
 Extracts are the memory lever for zoom ≥ 10 3-D and PCHIP (4 snapshots).
 
 **Auxiliary streams** (`data.aux_streams.<name>` with `reader: healpix`,
-`docs/configuration.md` §5.2) are read on the run's own mesh: each stream
+`docs/configuration/data.md` §5.2) are read on the run's own mesh: each stream
 store must be at the run's nside and ordering (its `crs`, else the stream's
 `healpix_zoom`), full sphere or a regional extract, and an extract used as a
 stream must **keep every pixel of the run's mesh nodes** (a stream store cut

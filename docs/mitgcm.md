@@ -289,7 +289,7 @@ A commented 3-D template is also shipped in `examples/config_mitgcm.yaml`.
   the interval and advising `data.time_averaging: instant` for state files and
   snapshots. Always set `data.time_averaging` explicitly.
 - **Stamp options.** `data.time_stamp`, `data.time_window`, and
-  `data.time_offset` work as for every other reader (`configuration.md` §5,
+  `data.time_offset` work as for every other reader (`configuration/data.md` §5,
   `io_and_time/time_axis.md` §3). Use them in place of `data.time_averaging` for
   post-processed datasets stamped at the start or centre of calendar months or
   other intervals.
@@ -373,7 +373,7 @@ on land, below the column floor, and outside the mesh (`nemo.md` §5,
 - **Equation of state.** Most MITgcm runs write potential temperature and
   practical salinity (`data.ts_convention: eos80`, the default). If the model
   ran with TEOS-10 Conservative Temperature and Absolute Salinity, set
-  `data.ts_convention: teos10` (`configuration.md` §5) when using
+  `data.ts_convention: teos10` (`configuration/data.md` §5) when using
   `statistics.derived` or seawater physics modules.
 
 ## 6. Physics modules

@@ -83,7 +83,7 @@ Output whose stamps are not the end of the window — a mean stamped at the STAR
 month, as stores written from GRIB with the reference time are (`healpix.md` §2) — needs
 `data.time_stamp` + `data.time_window` (e.g. `start` + `calendar_day`) in place of
 `time_averaging`, for every mesh type: each record then sits at the centre of its window, and no
-midpoint shift follows (`configuration.md` §5, `io_and_time/time_axis.md` §3).
+midpoint shift follows (`configuration/data.md` §5, `io_and_time/time_axis.md` §3).
 FESOM 1.4 (`mesh.type: fesom14`) is the exception: its reader resolves what time each record
 represents (the window centre of a mean, from the files' time bounds or the raw output schedule, or
 from `data.time_stamp` + `data.time_window`), so leave `time_averaging` unset — it is refused there
@@ -177,7 +177,7 @@ reads
 and a date or an age that the run would refuse is refused there too
 (`error: time: …`, exit status 1). A pulsed release cannot be sharded through
 the seed file: a shard header or `data.particle_offset` next to more than one
-pulse is refused, shard 0 included (`configuration.md` §5).
+pulse is refused, shard 0 included (`configuration/data.md` §5).
 
 ## What the run says about its particles
 
@@ -201,7 +201,7 @@ pulse is refused, shard 0 included (`configuration.md` §5).
   (`nemo.md` §5b).
 - **A line that is no numbers** (a header line, commas between the columns) is refused with
   the file, the line and the way out: `remove the header line or start it with #`.
-- **A negative depth** is refused (`configuration.md` §5, `inicloud`), except when a
+- **A negative depth** is refused (`configuration/data.md` §5, `inicloud`), except when a
   run begun before this rule continues from its checkpoint: it goes on with a warning.
 
 With pulses the line reads `500 x 12 pulses = 6000 particles`; a shard counts the seeds

@@ -54,7 +54,7 @@ axis.
 | `lon` | `(trajectory, time)` | float64 | always | `standard_name = "longitude"`, `units = "degrees_east"`; fill NaN |
 | `lat` | `(trajectory, time)` | float64 | always | `standard_name = "latitude"`, `units = "degrees_north"`; fill NaN |
 | `z` | `(trajectory, time)` | float64 | always | `standard_name = "depth"`, `units = "m"`, `positive = "down"`; 0 in 2-D; fill NaN |
-| `status` | `(trajectory, time)` | int32 | always | `flag_values = 1 2 3 4`, `flag_meanings = "alive beached outside not_released"` (`outside`: left the ocean mesh, or left the area of a forcing file its drift needs, [surface_drift.md](../surface_drift.md) §4.1), `coordinates = "lat lon z"`; with `time.max_age_days`, `5` (`expired`) is added; in a run whose modules declare `surfaced` (`6`), `settled` (`7`) or `retired` (`8`), `flag_values` and `flag_meanings` list exactly the run's declared codes in sorted order (`TrajectoryWriter.declare_statuses`) |
+| `status` | `(trajectory, time)` | int32 | always | `flag_values = 1 2 3 4`, `flag_meanings = "alive beached outside not_released"` (`outside`: left the ocean mesh, or left the area of a forcing file its drift needs, [surface_drift/missing_data.md](../surface_drift/missing_data.md) §4.1), `coordinates = "lat lon z"`; with `time.max_age_days`, `5` (`expired`) is added; in a run whose modules declare `surfaced` (`6`), `settled` (`7`) or `retired` (`8`), `flag_values` and `flag_meanings` list exactly the run's declared codes in sorted order (`TrajectoryWriter.declare_statuses`) |
 | `failure_reason` | `(trajectory, time)` | int8 | `mode.track_failure_reason: true`, or when the run's modules need failure reasons | `flag_values = 0 … 4` (`none interpolation_failed out_of_bounds surface_hit bottom_hit`), plus any codes in 5–12 declared by the run's modules in sorted order (`TrajectoryWriter.declare_reasons`, e.g. `5` `ice_absent`, `9` `landfast`, and `11` `frozen_in` for `modules.sea_ice`, or `6` `melted`, `10` `grounded`, and `12` `iceberg` for `modules.iceberg`), `coordinates = "lat lon z"`; `long_name` is `particle failure reason`, and `reason of the particle's status` in a run whose modules declare `surfaced`, `settled` or `retired` (there a reason need not be a failure: `settled` has `bottom_hit`); fill 0 (none) in Zarr, while NetCDF omits `_FillValue` and writes explicit zeros so xarray does not mask `NONE` (0) |
 | `vel_u`, `vel_v` | `(trajectory, time)` | float64 | when a record carries velocities (from the first record of a tracking run) | `units = "m s-1"`, a `long_name` that says what they hold in this run and a `comment` on the instant ([§5.4](output_details.md)), no `coordinates`; fill NaN |
 | `vel_w` | `(trajectory, time)` | float64 | 3-D runs only | as `vel_u`; positive down |
@@ -114,7 +114,7 @@ holds its final position and any written module properties (velocities and
 sampled fields NaN, as for any particle that was not drifting through the step),
 and every later record holds NaN positions, velocities, sampled fields and
 module properties with status 5 (the status code exists only in such runs;
-[configuration.md](../configuration.md) §6). With `numerics.output_freq > 1` the record that keeps
+[configuration/time.md](../configuration/time.md) §6). With `numerics.output_freq > 1` the record that keeps
 the final position is the first one written at or after the retirement step. The
 writer creates `failure_reason` and the sampled fields **lazily**, the first
 time a record carries them, so a run without the feature has no empty variable.
@@ -264,7 +264,7 @@ not in the records. The four release variables keep it, with dimension
   in the run direction with a whole `k` (refused otherwise, before any output),
   pulse `p` gets the release step `k_p` (plus a seed's own 4th-column offset),
   and `release_time` of a particle of pulse `p` is therefore exactly its date
-  ([configuration.md](../configuration.md) §6, `release_dates`). `T_g0` is the same instant in both
+  ([configuration/time.md](../configuration/time.md) §6, `release_dates`). `T_g0` is the same instant in both
   places: the start of global step 0 on the record clock.
 
 The release positions travel with the particle state (`ParticleState.release_lon`,

@@ -92,7 +92,7 @@ data:
 | `path` | *(required)* | A file, a directory, a glob pattern, a Zarr store, a kerchunk reference (`.json`, `.parq`, `.parquet`), or a list of these. Relative paths resolve against the configuration file's directory and a leading tilde expands. GRIB files (`.grib`, `.grb`, `.grib2`, `.grb2`, or regular files starting with the four bytes `GRIB`) are refused: convert to NetCDF or Zarr first. |
 | `variables` | *(required)* | A non-empty mapping from a role name (`[a-z][a-z0-9_]*`) to: a variable name string, a non-empty list of variable name strings (summed elementwise at load, `NaN` where any member is `NaN`), or `{name: <str or list>, units: <str>}`. |
 | `time_averaging` | — | `mean` (end-stamped means shifted to window midpoints) or `instant`. Refused next to `time_stamp`, `time_window`, or `time_offset`, and `none` is refused. |
-| `time_stamp`, `time_window`, `time_offset` | — | Same syntax and rules as `data.time_stamp`, `data.time_window`, and `data.time_offset` (`configuration.md` §5): places each record at its exact window centre. `time_stamp` and `time_window` come together; `time_offset` requires them. Refused next to `time_averaging`. |
+| `time_stamp`, `time_window`, `time_offset` | — | Same syntax and rules as `data.time_stamp`, `data.time_window`, and `data.time_offset` (`configuration/data.md` §5): places each record at its exact window centre. `time_stamp` and `time_window` come together; `time_offset` requires them. Refused next to `time_averaging`. |
 | `vector_frame` | `geographic` | Only `geographic` is accepted in this version; `grid` is refused (`"grid-relative vectors are not rotated in this version"`). |
 | `lon_name`, `lat_name`, `time_name` | `null` | Explicit coordinate variable names; `cf_latlon` only (refused with another reader). |
 | `healpix_zoom` | `null` | Non-negative integer zoom level (`nside = 2**zoom`) used when a HEALPix store carries no `crs`; `healpix` only (refused with another reader). |
@@ -496,7 +496,7 @@ mesh, the block has one more line:
 The last part stands only where a module of the run stops a particle without a
 value (`windage`, the wind drag of `oil`, `stokes` with `on_missing: fail` or
 `source: wind_fraction`); then seeds outside the area draw a warning, and the end
-of the run counts the particles stopped (`surface_drift.md` §4.1).
+of the run counts the particles stopped (`surface_drift/missing_data.md` §4.1).
 
 ### Output attributes, run records, and restarts
 

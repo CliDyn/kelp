@@ -1,7 +1,7 @@
 # KELP coordinate frame
 
 > **Covers:** the optional Euler-rotated tracking frame for FESOM2 and HEALPix — why it is needed near the pole, what rotates (mesh points and velocity vectors) and what does not (scalar fields), and the contract that seeds go in as geographic coordinates and trajectories come out as geographic coordinates.
-> **Does not cover:** the `mesh.rotation` config key and its accepted values (see `configuration.md` §4); horizontal velocity interpolation (see `velocity_interpolation.md`); the full prose walk-through of the design trade-offs (see `interpolation.md` "Coordinate frame (rotated-pole tracking)").
+> **Does not cover:** the `mesh.rotation` config key and its accepted values (see `configuration/mesh.md` §4); horizontal velocity interpolation (see `velocity_interpolation.md`); the full prose walk-through of the design trade-offs (see `interpolation.md` "Coordinate frame (rotated-pole tracking)").
 > **Code:** `src/kelp/core/rotation.py:euler_matrix`, `src/kelp/readers/fesom2.py:_apply_mesh_rotation`, `src/kelp/tracking.py:_geo_view_for_record`.
 > **Verified at:** see `docs/doc_map.yaml` (stamped via check_doc_sync --bless).
 
@@ -17,7 +17,7 @@ helps, the exact mathematics of the rotation, which quantities are transformed
 and which are left alone, and where in the run each transformation happens.
 
 The feature is switched on by the `mesh.rotation` configuration key, whose
-accepted values are documented in `configuration.md` §4. The default (`None`)
+accepted values are documented in `configuration/mesh.md` §4. The default (`None`)
 means no rotation: the geographic path is taken and the output is byte-for-byte
 identical to a build that has no rotation code at all. Everything below
 describes what happens when rotation *is* requested.

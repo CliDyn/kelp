@@ -156,7 +156,7 @@ a run with `time.max_age_days` writes `max_age_days` (float, days) and
 `max_age_steps` (int, the resolved number of steps), and a run with
 `time.release_dates` writes `release_dates` (the dates as configured, joined by
 commas), and a run with a `modules:` section writes `modules` (each module's
-`name:version` in run order, joined by spaces; [configuration.md](../configuration.md) §8); runs without
+`name:version` in run order, joined by spaces; [configuration/modules.md](../configuration/modules.md) §8); runs without
 these keys carry none of them. A run in resume mode
 (`numerics.resume: auto`, `numerics.max_wall_minutes`, or `numerics.stop_every` set) writes `kelp_run_record`
 (canonical JSON of the run-defining settings, [§6](restarts.md)); `utils/concat_trajectories.py`

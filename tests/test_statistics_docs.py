@@ -1,7 +1,7 @@
 """The documentation of the in-run statistics (the ``statistics:`` section).
 
 - the example configuration loads, and its ``statistics:`` block parses;
-- ``docs/configuration.md`` §7 names every key of the section's schema as
+- ``docs/configuration/statistics_section.md`` §7 names every key of the section's schema as
   code text (the top-level keys, every item option, the keys of the named
   definitions, the ``by`` keys);
 - ``docs/doc_map.yaml`` has the entries ``statistics`` and ``dev_statistics``
@@ -92,13 +92,6 @@ def _anchors(doc_map: dict, rel: str) -> set:
     return {a for e in doc_map.values() if e["doc"] in pages for a in e["code"]}
 
 
-def _section7(text: str) -> str:
-    """The text of ``## 7.`` up to the next ``## `` heading."""
-    m = re.search(r"^## 7\. .*?(?=^## )", text, re.MULTILINE | re.DOTALL)
-    assert m, "docs/configuration.md has no section '## 7.'"
-    return m.group(0)
-
-
 def test_example_config_parses(tmp_path):
     raw = yaml.safe_load(EXAMPLE.read_text())
     assert isinstance(raw, dict) and "statistics" in raw, \
@@ -114,8 +107,8 @@ def test_example_config_parses(tmp_path):
 
 
 def test_configuration_doc_lists_every_key():
-    section = _section7((ROOT / "docs" / "configuration.md").read_text())
-    assert "statistics" in section.splitlines()[0]
+    pages = ROOT / "docs" / "configuration"
+    section = "\n".join((pages / f"statistics_{p}.md").read_text() for p in ("section", "items", "checks"))
     top_keys = sorted(_TOP_KEYS)
     doc_types = sorted(BY_KEYS)
     item_options = sorted({k for t in doc_types for k in _ITEM_KEYS[t]})
@@ -126,7 +119,7 @@ def test_configuration_doc_lists_every_key():
               + list(DERIVED_FORMULAS) + doc_types)
     missing = sorted({k for k in set(wanted) if f"`{k}`" not in section
                       and not re.search(rf"`[^`\n]*\b{re.escape(k)}\b[^`\n]*`", section)})
-    assert not missing, f"docs/configuration.md §7 does not name {missing}"
+    assert not missing, f"docs/configuration/statistics_section.md §7 does not name {missing}"
 
 
 def _root_template_statistics(tmp_path):

@@ -3,7 +3,7 @@
 > **Covers:** the index of the notes on the package `src/kelp/statistics/`: which page holds the contract and the traps
 > of which module.
 > **Does not cover:** the user-facing description ([../statistics.md](../statistics.md)) and the keys
-> ([../configuration.md](../configuration.md) §7).
+> ([../configuration/statistics_section.md](../configuration/statistics_section.md) §7).
 > **Code:** `src/kelp/statistics/collection.py:StatisticsSet`.
 > **Verified at:** see `docs/doc_map.yaml` (stamped via check_doc_sync --bless).
 

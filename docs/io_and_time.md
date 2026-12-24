@@ -2,7 +2,7 @@
 
 > **Covers:** how a run finds and opens its input, what time each record stands for, how trajectories and restart files
 > are written, and the index of the pages of this guide.
-> **Does not cover:** the keys that set the paths and the time window ([configuration.md](configuration.md) §5, §6); how
+> **Does not cover:** the keys that set the paths and the time window ([configuration/data.md](configuration/data.md) §5, [configuration/time.md](configuration/time.md) §6); how
 > velocity is blended between two records ([time_integration.md](time_integration.md)); sampling scalars along the tracks
 > ([field_sampling.md](field_sampling.md)); the statistics store ([statistics.md](statistics.md)).
 > **Code:** `src/kelp/readers/__init__.py:get_reader`, `src/kelp/tracking.py:_VelCache`.

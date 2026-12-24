@@ -1,7 +1,7 @@
 # KELP stochastic diffusion
 
 > **Covers:** how a random "kick" is added to each particle to represent turbulent (sub-grid) horizontal mixing — the random-walk model, the three schemes (`uniform` / `em` / `m1`), the deterministic drift correction that variable-diffusivity schemes need, the counter-based random-number generator, and how the kick composes with the deterministic integrator.
-> **Does not cover:** the deterministic advection step itself (see `time_integration.md`); how the diffusivity field `Kh` and its gradient are sampled in space (see `interpolation.md` §5); the YAML keys that turn diffusion on and configure it (see `configuration.md` §3.1).
+> **Does not cover:** the deterministic advection step itself (see `time_integration.md`); how the diffusivity field `Kh` and its gradient are sampled in space (see `interpolation.md` §5); the YAML keys that turn diffusion on and configure it (see `configuration/diffusion_and_beaching.md` §3.1).
 > **Code:** `src/kelp/numerics/diffusion.py:diffusion_uniform_step_meters`, `src/kelp/numerics/diffusion.py:diffusion_em_step_meters`, `src/kelp/numerics/diffusion.py:_philox_uint64` (authoritative implementation).
 > **Verified at:** see `docs/doc_map.yaml` (stamped via check_doc_sync --bless).
 
@@ -117,7 +117,7 @@ return `(dx, dy)` in metres; the integrator moves the particle along the great c
 ## 3. Three schemes
 
 KELP offers three diffusion schemes, selected by `numerics.diffusion.scheme`
-(`configuration.md` §3.1). They differ in whether the diffusivity is a single
+(`configuration/diffusion_and_beaching.md` §3.1). They differ in whether the diffusivity is a single
 constant or a spatially-varying field, and — when it varies — in how carefully
 they correct for that variation.
 
@@ -329,7 +329,7 @@ each matched to a scheme/integrator pairing:
 `resolve_composition` enforces these pairings automatically: `uniform → split`;
 `em`/`m1` + Euler → `combined`; `em`/`m1` + RK → the user must set `split_rk`. The
 resolved value (not the raw config value) is what gets recorded in the output
-metadata. The configuration keys are documented in `configuration.md` §3.1.
+metadata. The configuration keys are documented in `configuration/diffusion_and_beaching.md` §3.1.
 
 The kicks never read `u`/`v`, so a horizontal velocity linear in depth
 (`mode.uv_vertical: linear`, `vertical.md` §2.1) composes with the `split`
@@ -475,7 +475,7 @@ of the horizontal pair by construction, keyed by the original particle index
 and the global step index, so parallel- and restart-safety carry over
 unchanged.
 
-**Configuration** (`numerics.diffusion`, see `configuration.md` §3.1):
+**Configuration** (`numerics.diffusion`, see `configuration/diffusion_and_beaching.md` §3.1):
 
 | key | default | meaning |
 |---|---|---|

@@ -132,7 +132,7 @@
 # section 12).
 #
 # Reference: docs/statistics.md (what is counted, the store, merging,
-# reading) and docs/configuration.md section 7 (every key).
+# reading) and docs/configuration/statistics_section.md section 7 (every key).
 # Read the result with
 #   from kelp.statistics import open_statistics
 #   res = open_statistics("tracks_statistics_stats.zarr")

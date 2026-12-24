@@ -64,7 +64,7 @@ time:
 modules:
   # A floating object: windage acts only within `depth` of the surface and lifts nothing.  Seeds
   # at depth 0 without vertical diffusion stay there; with seeds deeper, or with
-  # numerics.diffusion.az_enabled, take this block as well (docs/surface_drift.md 1.1):
+  # numerics.diffusion.az_enabled, take this block as well (docs/surface_drift/physics.md 1.1):
   # buoyancy:
   #   w_sink: {source: constant, value: -0.004}   # rises 4 mm/s
   #   surface_outcome: to_surfaced                # stays at z = 0 with the full wind

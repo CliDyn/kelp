@@ -141,7 +141,7 @@ particle's mass or individual count changes during the run — such as
   dynamic weights, compute `M_tot` in quanta from the seed weight column
   (`n_pulses * sum(rint(w / q))`) or from `P * rint(particle_mass_kg / q)`:
   evaporated mass in a window with `S` sampled step ends is then
-  `M_tot * q - sum_status(weight / S)` ([oil.md](../oil.md) §3).
+  `M_tot * q - sum_status(weight / S)` ([oil/mass_budget.md](../oil/mass_budget.md) §3).
 - **Weights that hold the amount of one step (`modules.iceberg`).** The weight
   `berg_dmelt` is the mass that melted in the last step (never including calved
   fragments), not a mass that is still there; it starts anew at every step

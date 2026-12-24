@@ -3,7 +3,7 @@
 Read when adding, editing or reviewing the optional sixth top-level section
 `statistics:`. Unlike the other five sections it refuses every unknown key,
 wrong type and explicit `null` at load, naming the dotted path of the key.
-Authoritative key reference: `docs/configuration.md` §7; what each item counts
+Authoritative key reference: `docs/configuration/statistics_section.md` §7; what each item counts
 and how to read the store: `docs/statistics.md` and `kelp-analysis`
 `references/in-run-statistics.md`; template: `examples/config_statistics.yaml`.
 

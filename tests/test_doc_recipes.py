@@ -1,7 +1,7 @@
 """The worked examples of the documentation print what the documentation shows.
 
 ``docs/statistics/per_particle.md`` §6.21 (settled where, the fate of each release) and the
-mass table of ``docs/oil.md`` §3 are run as printed: the YAML block in a small
+mass table of ``docs/oil/mass_budget.md`` §3 are run as printed: the YAML block in a small
 synthetic run, then the Python blocks on its stores.
 """
 from __future__ import annotations
@@ -56,9 +56,9 @@ def test_settled_where_and_fate_by_release(tmp_path, monkeypatch):
 
 
 def test_oil_mass_table(tmp_path, monkeypatch):
-    budget = [b for lang, b in _blocks("oil.md", "### Coupling with `statistics.weights`")
+    budget = [b for lang, b in _blocks("oil/mass_budget.md", "### Coupling with `statistics.weights`")
               if lang == "yaml"]
-    blocks = _blocks("oil.md", "### The mass budget as a table")
+    blocks = _blocks("oil/mass_budget.md", "### The mass budget as a table")
     assert [lang for lang, _ in blocks] == ["python", "text", "python", "text"]
     files = oc.box(tmp_path / "box", hours=73)
     seeds = oc.spill_seeds(50, near_edge=20, masses=[2.0] * 50)

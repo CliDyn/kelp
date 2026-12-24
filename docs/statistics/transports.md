@@ -46,7 +46,7 @@ window of a crossing is the window of its crossing instant. `weighted` (default
 `false`) keeps a weighted twin of every array. Refused: `down` or
 `vertical.depth_bins` in a 2-D run, the item together with `numerics.periodic_lon`
 or `periodic_lat` (the periodic fold moves a particle without a path between its
-two positions), and the usual errors of the section ([§7.5](../configuration.md) of the configuration
+two positions), and the usual errors of the section ([§7.5](../configuration/statistics_checks.md) of the configuration
 reference).
 
 **Who is counted.** The steps of a line crossing ([§4](clock_and_status.md)): mobile before the step

@@ -272,7 +272,7 @@ r + N <= last step of the run        (start step + n_steps − 1)
 
 Otherwise the particle is never retired and everything stays open at the store's
 end. `N = max_age_days · 86400 / |dt|` must be a whole number of steps, else the
-run is refused (`time.max_age_days`, [configuration.md](../configuration.md) §6). For one release
+run is refused (`time.max_age_days`, [configuration/time.md](../configuration/time.md) §6). For one release
 at step 0 with `dt = 3600` s:
 
 | Setting | `N` | Expiry step | Result |

@@ -1,7 +1,7 @@
 # KELP beaching and resuspension
 
 > **Covers:** the beaching model — how a particle near the shore can strand (become BEACHED) and later re-float, the four stranding criteria, the stochastic stranding and release timescales, and how the post-step hook turns those decisions into status changes.
-> **Does not cover:** the YAML keys that switch beaching on and tune it (see `configuration.md` §3.2); the deterministic advection step that moves particles before the hook runs (see `time_integration.md`); how a particle's containing element and the coastal-element flags are computed (see `localization.md` and the mesh notes, [dev/mesh.md](dev/mesh.md)).
+> **Does not cover:** the YAML keys that switch beaching on and tune it (see `configuration/diffusion_and_beaching.md` §3.2); the deterministic advection step that moves particles before the hook runs (see `time_integration.md`); how a particle's containing element and the coastal-element flags are computed (see `localization.md` and the mesh notes, [dev/mesh.md](dev/mesh.md)).
 > **Code:** `src/kelp/numerics/beaching.py:evaluate_beaching`, `src/kelp/numerics/beaching.py:_bernoulli_draws`, `src/kelp/tracking.py:_apply_beaching_hook` (authoritative implementation).
 > **Verified at:** see `docs/doc_map.yaml` (stamped via check_doc_sync --bless).
 
@@ -13,7 +13,7 @@ the water. KELP models this with a **beaching layer**: a set of rules,
 applied once per tracking step, that can freeze a particle in place (mark it
 *beached*) and later release it (mark it *alive* again). This document explains
 what the layer decides and when, leaving the configuration keys to
-`configuration.md` §3.2.
+`configuration/diffusion_and_beaching.md` §3.2.
 
 The beaching layer is **off by default**. When it is disabled the tracking loop
 takes a different branch entirely and the output is byte-for-byte identical to a
@@ -38,7 +38,7 @@ is eligible for beaching as part of `COASTAL_STATUSES`, whereas `SETTLED` and
   open boundary or the velocity interpolation failed); it is permanently dead.
   A particle in the middle of the ocean gets this status too when it leaves the
   area of a wind or wave file its drift needs; the end of the run log counts
-  those (`surface_drift.md` §4.1).
+  those (`surface_drift/missing_data.md` §4.1).
 
 OUTSIDE is *sticky*: once a particle goes OUTSIDE it never comes back.
 Within the core statuses, **BEACHED is the reversible stranding state** — a
@@ -61,7 +61,7 @@ stranding. A `SETTLED` particle with reason `GROUNDED` (code 10,
 `0`). A particle that strands in its last step of motion is
 recorded as stranded in that step and expires at the start of the following
 one. The beaching hook leaves EXPIRED particles alone, so expiry cannot be
-undone (`configuration.md` §6).
+undone (`configuration/time.md` §6).
 
 Beaching is a **post-step decision layer**, not part of the numerical integrator.
 The integrator advances every mobile particle (`ALIVE`, and `SURFACED` when

@@ -325,7 +325,7 @@ with `numerics.uv_interp: barycentric`, and on FESOM2 element-layout u/v
 is 2-D only. On FESOM-C sigma meshes the same table of layouts and
 interpolators: element u/v (`u`/`v`) with `leastsq`, `edge_leastsq` or
 `barycentric`, node u/v with `barycentric` (no element bottoms needed). The
-configuration keys and refusals are in `configuration.md` §2.
+configuration keys and refusals are in `configuration/mode.md` §2.
 
 **FESOM 1.4 is approximated prism-wise.** FESOM 1.4 is a P1 finite-element
 model: u, v, w, T and S live on the same 3-D nodes, on the levels, and vary

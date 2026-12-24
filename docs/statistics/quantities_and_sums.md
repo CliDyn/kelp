@@ -160,7 +160,7 @@ statistics:
 
 For each particle and end of a step, with `t` and `S` the endpoint samples of
 `theta` and `salinity`, how the inputs enter the polynomial is decided by
-`data.ts_convention` ([configuration.md](../configuration.md) §5):
+`data.ts_convention` ([configuration/data.md](../configuration/data.md) §5):
 
 - Under `data.ts_convention: eos80` (default; potential temperature and practical
   salinity — FESOM2, FESOM 1.4, FESOM-C, and NEMO run with `ln_eos80`):

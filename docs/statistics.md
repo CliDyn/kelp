@@ -2,7 +2,7 @@
 
 > **Covers:** what statistics computed inside a tracking run are, a first run, the list of the items, and the index of
 > the pages of this guide.
-> **Does not cover:** every key with its form and default ([configuration.md](configuration.md) §7); reading the trajectory
+> **Does not cover:** every key with its form and default ([configuration/statistics_section.md](configuration/statistics_section.md) §7); reading the trajectory
 > file ([io_and_time.md](io_and_time.md), skill `kelp-analysis`); developer notes ([dev/statistics.md](dev/statistics.md)).
 > **Code:** `src/kelp/statistics/collection.py:StatisticsSet`, `src/kelp/statistics/base.py:Statistic`.
 > **Verified at:** see `docs/doc_map.yaml` (stamped via check_doc_sync --bless).

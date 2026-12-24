@@ -52,7 +52,7 @@ takes the *first sorted match*, it is possible to point it at a directory where
 the first `u*` file is not the one you meant — the classic example being a
 `uice*` (sea-ice velocity) file sorting ahead of the ocean `u*` file. The full
 discovery rules, the exact globs, and the pitfalls to watch for are written out
-in [configuration.md](../configuration.md) §5.1; this section is only the summary. When a run picks
+in [configuration/input_files.md](../configuration/input_files.md) §5.1; this section is only the summary. When a run picks
 up an unexpected file or variable, that section is the place to look.
 
 ### Multi-year directories and mesh-diagnostic conventions (FESOM2)
@@ -119,12 +119,12 @@ Two newer capabilities extend the directory case:
 NEMO (`mesh.type: nemo`) has its own file rules (the grid_T token swap,
 `ncinput_u`/`ncinput_v`, separate scalar and `grid_W` files via
 `ncinput_scalars` on `nemo_grid: cgrid`, globs and lists of paths/globs per
-grid): [nemo.md](../nemo.md) §3 and [configuration.md](../configuration.md) §5.1. MITgcm
+grid): [nemo.md](../nemo.md) §3 and [configuration/input_files.md](../configuration/input_files.md) §5.1. MITgcm
 (`mesh.type: mitgcm`) takes a path, glob, or list in `data.ncinput` (plus
 `data.ncinput_v` when V lives in separate files and `data.ncinput_scalars` for
 separate scalar files), decodes and concatenates only the requested variables
 along time per variable, and refuses `data.ncinput_w` (W is computed from side
-fluxes): [mitgcm.md](../mitgcm.md) §2 and [configuration.md](../configuration.md) §5.1. HEALPix
+fluxes): [mitgcm.md](../mitgcm.md) §2 and [configuration/input_files.md](../configuration/input_files.md) §5.1. HEALPix
 (`mesh.type: healpix`) takes one store per key: `ncinput` is u's store, and v,
 w and the sampled scalars may come from stores of their own (`ncinput_v`,
 `ncinput_w`, `ncinput_scalars`), each checked against `ncinput` (exact time
@@ -160,3 +160,21 @@ files (`temp`, `ssh`, …) and the other readers are not checked. Releases up to
 1.3 tracked such rotated-frame vectors as if they were geographic. KELP's own
 rotated tracking frame (`mesh.rotation`) is a different thing: the readers still
 rotate the geographic vectors into it.
+
+- **Data shapes seen in practice** (no fixed locations — set paths per run):
+  *FESOM2* multi-year output is one file per variable per year
+  (`<var>.fesom.<year>.nc`); a single run cadence must be consistent, so pick
+  one family — node velocities `unod`/`vnod`/`w` (+ `temp`/`salt`/`ssh`) are
+  often **daily**, while element `u`/`v` may be **monthly**; the mesh is a
+  FESOM2 `fesom.mesh.diag.nc` (core2/`.comp`/UGRID conventions auto-detected).
+  *FESOM-C* is a single coastal NetCDF (sigma coordinates).
+  *HEALPix twins* (validation-grade): combined one-year stores with daily node
+  `uo/vo/wo/ssh/temp/salt`, self-contained incl. the vertical table; the tests that
+  use them read the directory from `KELP_TEST_DATA` (see `tests/test_healpix_real_core2.py`).
+  *FESOM 1.4*: level-wise files, one per variable and period, `(time, depth, ncells)`
+  with time bounds and cell polygons (e.g. the published CMIP6 output, monthly means
+  per decade, each file with its own epoch; `deptho` in a separate file), or the raw
+  writer's `<var>_<runid>_<YYYYMMDD>.nc` per job segment, `(time, nodes_3d)` with an
+  `output_schedule` attribute, next to an ASCII mesh directory; the data-gated tests
+  read the published LR member directory from `KELP_TEST_FESOM14_DATA`
+  (`tests/test_fesom14_published_lr.py`).

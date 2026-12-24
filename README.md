@@ -387,7 +387,7 @@ annotated template: [`config.yaml`](config.yaml).
 
 One section per physics module, for example `modules: {windage: {stream: wind,
 wind_factor: 0.03}}`. The keys, defaults and refused combinations are in
-[`docs/configuration.md`](docs/configuration.md) section 8; ready templates:
+[`docs/configuration/modules.md`](docs/configuration/modules.md) section 8; ready templates:
 `examples/config_sea_ice_*.yaml`, `config_surface_drift.yaml`,
 `config_dvm_field_light.yaml`, `config_biofouling.yaml`, `config_bgc_traits.yaml`,
 `config_oil_3d.yaml`, `config_iceberg.yaml`, `config_iceberg_meltwater.yaml`.
@@ -395,7 +395,7 @@ wind_factor: 0.03}}`. The keys, defaults and refused combinations are in
 ### `statistics` (optional)
 
 The in-run statistics ([`docs/statistics.md`](docs/statistics.md)); every key, item
-option and refusal: [`docs/configuration.md`](docs/configuration.md) §7; a complete
+option and refusal: [`docs/configuration/statistics_section.md`](docs/configuration/statistics_section.md) §7; a complete
 example: [`examples/config_statistics.yaml`](examples/config_statistics.yaml).
 Unknown keys, wrong types and an explicit `null` are refused at load.
 

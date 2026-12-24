@@ -389,7 +389,7 @@ statistics:
   `along_path`, positions at ages with `seed_grid` and the seed order it needs,
   `face_transports` (the lon-lat grid, faces, vertical axis) and `first_of_set`,
   the trajectory sample, `log_properties`, particle weights, and
-  `kelp info` / memory sizing (authoritative schema: `docs/configuration.md`
+  `kelp info` / memory sizing (authoritative schema: `docs/configuration/statistics_section.md`
   §7; reading guide: `docs/statistics.md`; template:
   `examples/config_statistics.yaml`).
 
@@ -613,7 +613,7 @@ modules:
   fast-particle counts for non-constant `w_sink` sources) or the settling-law
   note line, and any `|w_sink| > 0.1 m/s` or `francalanci2021` `CSF < 0.068`
   warning on stderr. Full schema and refusals: `docs/buoyancy.md` and
-  `docs/configuration.md` §8.1.
+  `docs/configuration/module_buoyancy.md` §8.1.
 - **Key rules (`dvm`):** forward only (`mode.time_dir < 0` refused); keys of
   another rule are refused (e.g. `dt_switch` under `fixed_band`); `w_down` and
   `w_up` must lie in `[1.0e-5, 0.3]` m/s (at least one required). `solar_switch`
@@ -646,7 +646,7 @@ modules:
   outcomes still fire on clipped bands if `w_sink` pushes into the boundary;
   use `clamp_alive` if resting swimmers should remain `ALIVE`). Check `kelp
   info config.yaml` for `N_sub`, `Solar time:`, and outer-step warnings. Full
-  schema and refusals: `docs/configuration.md` §8.2.
+  schema and refusals: `docs/configuration/module_dvm.md` §8.2.
 - **Key rules (`sea_ice`):** supports two modes (`mode: pure`, default, and
   `mode: two_state`) on `fesom2` or `healpix` (`mesh.healpix_geometry: dual`)
   with `euler`/`rk2`/`rk4`, `temporal_reconstruction: linear`, `time.on_exhausted:
@@ -685,7 +685,7 @@ modules:
     `output_float32`). Templates: `examples/config_sea_ice_fesom2.yaml`,
     `examples/config_sea_ice_healpix.yaml`, and
     `examples/config_sea_ice_two_state.yaml`. Full guide: `docs/sea_ice.md`,
-    `docs/configuration.md` §8.3.
+    `docs/configuration/module_sea_ice.md` §8.3.
 - **Key rules (`windage` and `stokes`):** 2-D or 3-D z-level (`mode.uv_vertical:
   layer`) on `fesom2` or `healpix` (`dual`), or 2-D only on side-velocity meshes
   (such as NEMO `cgrid`, with `uniform` diffusion only and the coast rule ending
@@ -717,7 +717,7 @@ modules:
   band or ice mask) to `+0.0` and writes the 1-D `(trajectory,)` `int32`
   summary `stokes_missing_steps` (unaffected by `output_float32`). Template:
   `examples/config_surface_drift.yaml`. Full guide: `docs/surface_drift.md`,
-  `docs/configuration.md` §8.4–§8.5.
+  `docs/configuration/module_surface_drift.md` §8.4–§8.5.
 - **Key rules (`bgc_traits`):** 2-D or 3-D on the `default` and
   `side_3d_bgc_traits` capability rows (`fesom2`, `fesom14`, `healpix` dual,
   2-D `nemo` T-point, and 2-D or 3-D side-velocity meshes such as NEMO `cgrid`;
@@ -736,7 +736,7 @@ modules:
   and increments `bgc_invalid_rate_steps`. Pairs with dynamic
   `statistics.weights: {property: bgc_n, quantum, max, units}`. Template:
   `examples/config_bgc_traits.yaml`. Full guide: `docs/bgc_traits.md`,
-  `docs/configuration.md` §8.6.
+  `docs/configuration/module_bgc_traits.md` §8.6.
 - **Key rules (`oil`):** 2-D or 3-D z-level (`mode.uv_vertical: layer`) on
   `fesom2` or `healpix` (`dual`), `euler`/`rk2`/`rk4`, linear time
   reconstruction, diffusion off or `split`/`split_rk` (`combined` refused),
@@ -759,7 +759,7 @@ modules:
   `numerics.dt <= 0.3 * tau` at peak winds (about 5 % too much evaporation; at
   `dt = tau` 16 %); a short test run prints the smallest `tau` at its end and
   warns with the step to take. Template: `examples/config_oil_3d.yaml`. Full guide:
-  `docs/oil.md`, `docs/configuration.md` §8.7.
+  `docs/oil.md`, `docs/configuration/module_oil.md` §8.7.
 - **Key rules (`biofouling` and `regulated_sinking`):** 3-D z-level **forward
   only** (`fesom2`, `fesom14`, `healpix` `dual`, and side-velocity meshes such
   as NEMO `cgrid`; refused in 2-D, on FESOM-C sigma, on HEALPix `pixel`, with
@@ -787,7 +787,7 @@ modules:
     `max(|w_min|, |w_max|)`, and writes `rs_s`, `rs_w` plus 1-D `int32`
     counters `rs_invalid_din_steps`, `rs_layer_cross_steps`.
   Full guides: `docs/biofouling.md`, `docs/regulated_sinking.md`,
-  `docs/configuration.md` §8.8–§8.9.
+  `docs/configuration/module_biofouling.md` §8.8, `docs/configuration/module_regulated_sinking.md` §8.9.
 - **Key rules (`iceberg`, version `"1"`):** set `numerics.sample_interp: barycentric` (the default
   `leastsq` is refused in 3-D runs), `numerics.elem_search: local`, diffusion off,
   `numerics.dt` at most one day. The `volume` of the ice stream is the ice volume per

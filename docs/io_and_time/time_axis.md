@@ -84,7 +84,7 @@ very first record is extrapolated back by half the first interval. Setting
 `time_averaging` to `"instant"` (snapshots that already represent a single
 instant) skips the shift. If the key is left unset, the tracker warns and guesses
 a sensible default for the model family. The config keys are in
-[configuration.md](../configuration.md) §6.
+[configuration/time.md](../configuration/time.md) §6.
 
 The shift moves the time *values*, not the origin they are measured from: the
 times stay seconds since the first **raw** record, so the first window centre is
@@ -234,7 +234,7 @@ so past the first forcing period its dates lie beyond the end of the forcing
 ([§5.2](output.md)). A run
 can also be repeated as several independent **realizations** (`num_runs`), each
 offset in time by `run_interval`; these are mainly relevant to stochastic
-diffusion and are described in [configuration.md](../configuration.md) §6.
+diffusion and are described in [configuration/time.md](../configuration/time.md) §6.
 
 **The period of a cycled forcing.** A cycled forcing repeats after one period,
 and the interval from the last record to the first record of the next pass —

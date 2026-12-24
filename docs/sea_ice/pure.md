@@ -158,7 +158,7 @@ The bounds of `u_fast`, `A_fast`, and `depth_max` are checked only when
 `landfast: true` (and `depth_max` only with `landfast_gate: depth`), so a run
 with `landfast: false` may set `conc_min` above `0.85`. Every key enters the
 canonical run record (`n_fast` as given), so `kelp run --resume` refuses any
-changed module setting. See [configuration.md](../configuration.md) §8.3 for the full parse-time
+changed module setting. See [configuration/module_sea_ice.md](../configuration/module_sea_ice.md) §8.3 for the full parse-time
 refusal wording.
 
 ## 3. Time clock, cadence, bounds, and discrete mode
@@ -375,7 +375,7 @@ release dates instead).
 | Stage | Condition | Refusal |
 |---|---|---|
 | Config load (`resolve_config`) | 3-D run, diffusion enabled, `rk45`, or mesh other than `fesom2`/`healpix` | Capability rows `rk45` or `sea_ice_other`. |
-| Config load (`resolve_config`) | `numerics.uv_interp != "barycentric"`, `elem_search: walk`, `temporal_reconstruction: pchip`, `mode.sigma_layer` not null/0, `mode.var_u`/`var_v` unset, no declared clock, HEALPix `pixel` geometry, `time.on_exhausted: cycle`, or HEALPix without `mesh.wet_mask_vars` | Facts refusal naming `modules.sea_ice` and the key to set ([configuration.md](../configuration.md) §8.3). |
+| Config load (`resolve_config`) | `numerics.uv_interp != "barycentric"`, `elem_search: walk`, `temporal_reconstruction: pchip`, `mode.sigma_layer` not null/0, `mode.var_u`/`var_v` unset, no declared clock, HEALPix `pixel` geometry, `time.on_exhausted: cycle`, or HEALPix without `mesh.wet_mask_vars` | Facts refusal naming `modules.sea_ice` and the key to set ([configuration/module_sea_ice.md](../configuration/module_sea_ice.md) §8.3). |
 | Config load (`statistics`) | `u`/`v`/`u_eddy`/`v_eddy` quantities, `log_properties`, `extrema`, `references`, or items not handling `RETIRED` | Refused naming the offending key ([statistics.md](../statistics.md)). |
 | Reader open / `prepare` | FESOM2 `FESOM_autorotate_back_to_geo = 0` with `FESOM_force_rotation != 0`; non-yearly FESOM2 directory or year gap; missing `mode.var_v` in separate `v` file; HEALPix wet-mask grid mismatch | Refused before any output, naming the file or store. |
 | Preflight (`preflight_modules`, `preflight_ice`) | Element-layout `u`/`v`; missing `conc_var`; time axis without calendar epoch or unsupported calendar; fewer than 2 read records, cadence `> 86 460 s`, spread `> 60 s`, or CF bounds width differing by `> 60 s`; cumulative discrete-clock drift (on the run's origin, also for a resumed run); a time-interpolated RK `dt` whose steps miss a record (step grid, every realization start); ambiguous/ice-free first file, value `> 101`, or inconsistent units across files; `landfast_gate: depth` without bathymetry | Refused before any output (and by `kelp info`, exit 1), naming the realization when `time.num_runs > 1`. |
