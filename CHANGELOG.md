@@ -5,6 +5,29 @@ All notable changes to KELP are recorded here. The format follows
 [Semantic Versioning](https://semver.org/). Public history starts with 0.9.0;
 the tracker was developed privately from 2026-06.
 
+## [Unreleased]
+
+### Added
+
+- **NEMO layers that move with the sea surface (z\*, "vvl")** in 3-D runs with `mesh.nemo_grid: cgrid`
+  (`docs/nemo/moving_layers.md`). When `e3t` of the `grid_T` files changes in time, every column is stretched by one
+  factor per record: particles are carried by the transports of the model, stay in their layer when the surface only rises
+  and falls, and nothing flows through the surface. All depths in metres count from the moving surface.
+  - `mesh.moving_layers: auto | off` (default `auto`; `off` keeps the layers at rest, as before).
+  - `mesh.nemo_side_thickness: layer | column`: how thick a cell side is when the files have no `e3u` and `e3v`; the page
+    has a table per NEMO version. The run compares both rules with the motion of the surface and warns when the other one fits better.
+  - The physics modules, vertical mixing, sampling and the statistics use the layers and the bed of the moment; the
+    grounding of icebergs uses the elevation of the surface.
+  - Output: `moving_layers = "yes"`, `side_thickness`, and a `comment` of `z`. `vel_w` is the flow through the moving layers.
+  - Refused: the statistic `w` in such a run, and a wet cell without a thickness in `e3t`.
+- `MeshOption(record_default=False)` and an optional `mesh=` of `open_dataset` for readers
+  (`docs/writing_a_cgrid_reader/records.md` §8).
+
+### Changed
+
+- A 3-D NEMO run on output with a changing `e3t` gives other results than version 1.5.0, which kept the layers at rest.
+  `mesh.moving_layers: off` gives the earlier ones.
+
 ## [1.5.0] - 2026-12-24
 
 ### Added

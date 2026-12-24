@@ -51,7 +51,8 @@ instant alone (returning `NaN` outside the mask):
   the particle's layer or depth) with `time_dir = +1` (flow velocity in both
   forward and backward runs). `w` uses `numerics.w_interp` in m s⁻¹ **positive
   down** (matching the trajectory output) and is refused at start on sigma meshes
-  (where vertical velocity is a dia-sigma flux) and in 2-D runs. On side-velocity
+  (where vertical velocity is a dia-sigma flux), where the layers move with the sea
+  surface ([limits.md](limits.md)) and in 2-D runs. On side-velocity
   meshes (`uv_interp: side`, such as NEMO with `mesh.nemo_grid: cgrid` or MITgcm
   with `mesh.type: mitgcm`), 2-D runs
   evaluate surface side fluxes, 3-D runs evaluate the fractional level coordinate,

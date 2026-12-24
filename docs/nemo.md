@@ -1,7 +1,7 @@
 # NEMO support (exact Arakawa C-grid path): start here
 
 > **Covers:** what `mesh.nemo_grid: cgrid` does, the shortest way to a working run, limits in short, and the index of the pages of this guide.
-> **Does not cover:** the option reference ([configuration.md](configuration.md), keys `nemo_grid`, `nemo_partial_cells`, `ncinput_u/v`, `ncinput_scalars`), the interpolation formulas ([velocity_interpolation.md](velocity_interpolation.md) §8), physics modules shared by all C-grid meshes ([cgrid_modules.md](cgrid_modules.md)), writing another C-grid reader ([writing_a_cgrid_reader.md](writing_a_cgrid_reader.md)), NEMO file adaptation recipes (skill `kelp-nemo`), or the default T-point path (`nemo_grid: tpoint`, 2-D only, E/N-aligned grids; [dev/readers/cgrid.md](dev/readers/cgrid.md)).
+> **Does not cover:** the option reference ([configuration.md](configuration.md), keys `nemo_grid`, `nemo_partial_cells`, `moving_layers`, `nemo_side_thickness`, `ncinput_u/v`, `ncinput_scalars`), the interpolation formulas ([velocity_interpolation.md](velocity_interpolation.md) §8), physics modules shared by all C-grid meshes ([cgrid_modules.md](cgrid_modules.md)), writing another C-grid reader ([writing_a_cgrid_reader.md](writing_a_cgrid_reader.md)), NEMO file adaptation recipes (skill `kelp-nemo`), or the default T-point path (`nemo_grid: tpoint`, 2-D only, E/N-aligned grids; [dev/readers/cgrid.md](dev/readers/cgrid.md)).
 > **Code:** `src/kelp/readers/nemo/reader.py:NemoReader`, `src/kelp/readers/nemo/_mesh.py:build_nemo_cgrid_mesh`.
 > **Verified at:** see `docs/doc_map.yaml` (stamped via check_doc_sync --bless).
 
@@ -11,10 +11,11 @@
 |---|---|
 | Global/regional layouts, halos, north folds, open crop edges, mesh/data files, `ncinput_scalars`, time stamps | [nemo/inputs_and_layouts.md](nemo/inputs_and_layouts.md): §2, §3 |
 | No mesh file, only published output (CMIP6): a script that makes one, narrow straits, checks | [nemo/preparing_files.md](nemo/preparing_files.md): §10 |
-| 3-D z-levels, partial cells (`shrunk`/`porous`), continuity W, z\*/vvl, 3-D mixing (`Kh`, `A_z`), scalar sampling | [nemo/vertical_and_mixing.md](nemo/vertical_and_mixing.md): §4, §4b, §5 |
+| 3-D z-levels, partial cells (`shrunk`/`porous`), continuity W, 3-D mixing (`Kh`, `A_z`), scalar sampling | [nemo/vertical_and_mixing.md](nemo/vertical_and_mixing.md): §4, §4b, §5 |
+| Layers that move with the sea surface (z\*/vvl output): what depth means, `moving_layers`, thickness of the sides per NEMO version, messages | [nemo/moving_layers.md](nemo/moving_layers.md): §4a |
 | Physics modules on NEMO and MITgcm C-grids (2-D/3-D table, cell scalars, bed, coast, beaching, YAML examples) | [cgrid_modules.md](cgrid_modules.md) |
 | Refused options and inputs, warnings, known limitations and follow-ups | [nemo/refusals.md](nemo/refusals.md): §6, §8 |
-| Validation on ORCA05 / eORCA025 / ORCA2, Earth-radius scaling, downloading the test data | [nemo/validation.md](nemo/validation.md): §7 |
+| Validation on ORCA05 / eORCA025 / ORCA2 and, for moving layers, SalishSeaCast; Earth-radius scaling, downloading the test data | [nemo/validation.md](nemo/validation.md): §7 |
 | What the path does; references | this page: §1, §9 |
 
 The sections keep their numbers over all pages.
@@ -65,7 +66,7 @@ onto T-points and no vector rotation is needed:
 
 - Only z-coordinates (`zco`/`zps`) without ice-shelf cavities; s-coordinates, AGRIF nests, and land-processor-eliminated meshes are refused.
 - `data.ncinput_w` is refused: W is always computed from continuity of the partial-cell side fluxes.
-- `z*`/vvl output warns and runs with fixed reference thicknesses `e3*_0`.
+- Layers that move with the sea surface (z\*/vvl) are followed in 3-D when the `grid_T` files hold `e3t`, with one factor per column ([nemo/moving_layers.md](nemo/moving_layers.md)).
 - `rk45`, `pchip`, `em`/`m1` diffusion, unequal 3-D `Kh`, 3-D diffusion with `nemo_partial_cells: porous`, non-T-point `sample_vars`, and non-sea-ice `reader: nemo` auxiliary streams are refused. Full list: [nemo/refusals.md](nemo/refusals.md) §6, §8.
 
 ## 9. References

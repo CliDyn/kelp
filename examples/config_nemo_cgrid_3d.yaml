@@ -32,10 +32,13 @@ mesh:
   type: nemo
   nemo_grid: cgrid
   nemo_partial_cells: shrunk   # NEMO <= 4.2; `porous` for NEMO 5 (changes metres only)
+  # moving_layers: auto        # default: the layers move with the sea surface when e3t changes in time; `off`: at rest
+  # nemo_side_thickness: layer # moving layers without e3u, e3v in the files: `layer` (NEMO 3.6 to 4.0.6) or `column`
+  #                            # (NEMO 5, key_qco, nn_vvl_interp = 2); table in docs/nemo/moving_layers.md
   meshpath: path/to/mesh_mask.nc
 
 data:
-  ncinput: path/to/EXP_grid_T.nc     # thetao, so, (e3t: z*/vvl check)
+  ncinput: path/to/EXP_grid_T.nc     # thetao, so; e3t moves the layers (keep e3u, e3v in grid_U, grid_V)
   # ncinput_scalars: path/to/EXP_grid_W.nc   # separate scalar files or grid_W for diffusion.var_az
   #                                          # (file, glob, or list of both; W velocity is never read)
   inicloud: particles_3d.dat

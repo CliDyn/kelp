@@ -476,6 +476,14 @@ steep pycnoclines and thin partial bottom cells.
   which also exists with a constant `A_z`.
 - Constant `A_z` and sigma meshes are unchanged.
 
+**Layers that move with the sea surface** ([nemo/moving_layers.md](nemo/moving_layers.md)). The
+field `A_z` is given on the layers at rest. For a column stretched by `J` the
+kick is therefore made in the column at rest, from the depth `z / J` with the
+time `h / J^2`, and its result is multiplied by `J`. In metres the particles
+spread as fast as `A_z` says, and an even column stays even. The profile is
+that at the start of the step, the column that at its end. A constant `A_z`
+needs no scaling: its kick is in metres.
+
 ### `A_z` sources and column bounds
 
 Two sources are selected per run:
@@ -516,7 +524,7 @@ Two sources are selected per run:
 | mesh | column |
 |---|---|
 | z-level (node/element) | `[z_levels[0], depth[nearest node]]` (as `clamp_depth`) |
-| z-level (side-velocity, 3-D) | `[z_levels[0], bed]` of the containing wet cell, where `bed = floor - 1e-3 m` (`BED_GAP`); `A_z` is zero at `floor`; surfaced particles (`DiffusionStepArgs.surfaced`) skip the vertical kick (`nemo/vertical_and_mixing.md` §4b) |
+| z-level (side-velocity, 3-D) | `[z_levels[0], bed]` of the containing wet cell, where `bed = floor - 1e-3 m` (`BED_GAP`; with moving layers the floor `J * H0` at the end of the step); `A_z` is zero at `floor`; surfaced particles (`DiffusionStepArgs.surfaced`) skip the vertical kick (`nemo/vertical_and_mixing.md` §4b) |
 | sigma | `[0, H_p - z0b_min]`, `H_p = max(depth + eta, Dmin)` interpolated at the particle like `w` with the end-of-step surface (as `clamp_depth_sigma(H_particle=)`); the nearest node's column when called without the step's column |
 
 ### The step of the kick (`az_dt_sub_max`) and randomness

@@ -17,6 +17,9 @@
 | `kh_zonal != kh_meridional` in 3-D (`"kh_zonal != kh_meridional in 3-D (...; give both the same value)"`), 3-D diffusion with `nemo_partial_cells: porous` (`"diffusion in 3-D with the depth of partial cells on the full layer (cell_metres 'porous')"`), `beaching.criteria` without `on_failure` or with `depth` (`"beaching.criteria ... (give on_failure, which strands a step that ends on land, alone or with coastal_element or stochastic; depth has no meaning on fixed levels)"`), `beaching.use_eta` / `dry_mask_var` / `zone_depth` (`"beaching.use_eta, dry_mask_var and zone_depth (nothing falls dry on fixed levels)"`) | same |
 | `diffusion.var_az` with `nemo_grid: tpoint` (`"diffusion.var_az: mesh.type 'nemo' reads A_z with nemo_grid: cgrid only; use the constant az_const"`), `diffusion.az_enabled` in 2-D, `var_az` absent from dataset, `var_az` not on W points (`"diffusion.var_az='...' ...; A_z must be given at the layer interfaces (the W points: votkeavt, avt, difvho)"`), or missing values at wet interfaces above the sea floor (`"diffusion.var_az='...': <n> wet cells have no value at an interface above their sea floor in ..."`) | `readers.check_az_source` / `NemoReader.check_var_az` (also in `kelp info` and `FlowSampler`) |
 | `data.ncinput_scalars` with `nemo_grid: tpoint` (`"data.ncinput_scalars: the reader of mesh.type 'nemo' with nemo_grid 'tpoint' takes no separate files for scalars"`), or scalar files whose horizontal size or timestamps differ from grid_U | `readers._open_run_dataset` / `NemoReader.open_dataset` |
+| `mesh.moving_layers` or `mesh.nemo_side_thickness` other than their defaults with `nemo_grid: tpoint` | reader (`load_mesh`) |
+| a wet cell without a thickness above 0 in `e3t`, when the layers may move (`"moving layers: <n> wet cells have no thickness above 0 in e3t of the record of ..."`) | reader, when the record is read (the first, middle and last one before any output, also in `kelp info`) |
+| the statistic `w` in `sums`, `log_properties` or `extrema` when the layers move | statistics, before any output ([statistics/limits.md](../statistics/limits.md)) |
 | `mode.uv_vertical: linear`, cutting `mode.max_levels` in 3-D | same |
 | `sea_ice` (`mode: pure` in 3-D or with diffusion), `iceberg` with diffusion or another module or `boundaries_as_coast: true` | `engine/capabilities.py`, `engine/registry.py`, `modules/iceberg.py` (`load_config`, also in `kelp info`; [iceberg.md](../iceberg.md) §12) |
 | `data.aux_streams` with `reader: nemo` for non-sea-ice fields, or on `nemo_grid: tpoint` (use `cf_latlon` for wind, waves, or radiation; `reader: nemo` carries sea ice on the run's own C-grid only) | `load_config` / `open_stream` (also in `kelp info`) |
@@ -24,14 +27,17 @@
 
 Out-of-spec configurations are refused at startup with a clear message. A
 warning is given when the run stays well-defined but is less accurate, e.g.
-z*/vvl output (the fixed reference thicknesses `e3*_0` are used, the transports
-are off by about eta/H), cells above about 88 N without `mesh.rotation` ([nemo.md](../nemo.md) §1),
+a side rule that does not fit the output or columns that are not stretched evenly
+(all messages of moving layers: [moving_layers.md](moving_layers.md) §4a), output with
+moving layers and `mesh.moving_layers: off` (the transports are off by about
+eta/H), cells above about 88 N without `mesh.rotation` ([nemo.md](../nemo.md) §1),
 and an unset `data.time_averaging` (`instant` is assumed, [running.md](../running.md)).
 
 ## 8. Known limitations and follow-ups
 
-- Real z\* (time-varying geometry, `d(e3)/dt` in the continuity, moving layer
-  search); the fixed-geometry warning above is the current behaviour.
+- Layers that do not stretch by one factor per column (z-tilde, layer
+  coordinates): the mean factor of the column is used, with a warning
+  ([moving_layers.md](moving_layers.md) §4a).
 - Eddy-induced (bolus) velocity as an option: only the file's resolved
   velocity is advected.
 - Auxiliary forcing streams on the C-grid mesh for non-sea-ice fields.

@@ -202,7 +202,7 @@ set (CLI `--resume` / `--max-wall` / `--stop-every`), the run uses **resume mode
 
   | attribute | type | `load_restart` key | meaning |
   |---|---|---|---|
-  | `restart_run_record` | str (JSON) | `run_record` | canonical run record (`run` settings, `resolved` mesh/run facts, `data_stat` fingerprints, `selection`, `outputs` — including `outputs.statistics`, which carries `derived.<name>.ts_convention` only for `data.ts_convention: teos10` with `statistics.derived` — and `modules` when physics modules are configured) |
+  | `restart_run_record` | str (JSON) | `run_record` | canonical run record (`run` settings, `resolved` mesh/run facts, `data_stat` fingerprints, `selection`, `outputs` — including `outputs.statistics`, which carries `derived.<name>.ts_convention` only for `data.ts_convention: teos10` with `statistics.derived`; `resolved.moving_layers`, the source of the side thickness, only when the layers move, so a resume with other layers is refused — and `modules` when physics modules are configured) |
   | `restart_n_records` | int64 | `n_records` | trajectory records written through step `c` (`(c + 1) // max(output_freq, 1)`, or 0 without records) |
   | `restart_sim_time` | float64 | `sim_time` | interpolated mode: exact `sim_time` after step `c` (so resume is bit-identical even for non-integer `dt`) |
   | `restart_t_g0` | float64 | `t_g0` | exact record clock origin `t_g0` |

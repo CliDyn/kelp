@@ -618,6 +618,52 @@ flux, not the rate of the particle's depth.
 (\srcfile{numerics/integrators.py}); the surface at the step boundaries is \fn{\_eta\_at\_time}
 (\srcfile{tracking.py}). Sigma meshes always take the unfused path (\cref{ch:fused}).}
 
+\section{NEMO layers that move with the sea surface}\label{sec:vert-moving}
+
+In most NEMO setups the layers of a column become thicker when the sea surface rises and thinner when it falls (the
+$z^*$ coordinate). A three-dimensional run on the exact C-grid (\conf{mesh.nemo\_grid: cgrid}) follows them when the layer
+thickness \code{e3t} in the \code{grid\_T} files changes in time. Each column has one stretch factor per record,
+\begin{equation}\label{eq:vert-stretch}
+  J = \frac{\sum_k h_k}{H_0} = \frac{H_0+\eta}{H_0},
+\end{equation}
+with the thicknesses $h_k$ (\code{e3t}) of the wet levels and the depth $H_0$ of the sea floor at rest. A point that lies a
+fraction $\zeta$ into layer $k$, whose top is at $d_k$ and whose thickness is $h_k^0$ at rest, has the depth
+\begin{equation}\label{eq:vert-moving-depth}
+  \depx = J\,(d_k + \zeta\,h_k^0).
+\end{equation}
+Every depth in metres therefore counts from the moving surface, that of the seeds and of the output included, and the sea
+floor lies at $J H_0$. The step runs in the fractional level $s = k+\zeta$. A particle that stays in its layer keeps $s$, and
+its depth rises and falls with the tide.
+
+The speed of a side is multiplied by the thickness of the side now over that at rest, so that the flux through each side is
+the model's. Continuity, integrated upward from the floor, gives $F_k$ at the interfaces (positive down). The part that only
+moves the interfaces is taken out:
+\begin{equation}\label{eq:vert-moving-w}
+  \Wvel_k = F_k - \Bigl(1-\frac{d_k}{H_0}\Bigr) F_0 , \qquad
+  \frac{ds}{dt} = \frac{(1-\zeta)\,\Wvel_k+\zeta\,\Wvel_{k+1}}{J\,h_k^0}.
+\end{equation}
+Nothing flows through the surface, $\Wvel_0=0$. The horizontal rates are divided by $J$ in the same way. The fluxes and $J$ are
+blended linearly between two records at every stage. Depth is turned into $s$ with $J$ at the start of the step and back with $J$ at
+its end; the end of one step and the start of the next take $J$ from one function of time. The recorded
+\code{vel\_w} is the flow through the moving layers, not the rate of the particle's depth.
+
+\paragraph{Thickness of the sides.} When the \code{grid\_U} and \code{grid\_V} files hold \code{e3u} and \code{e3v}, these are used.
+Otherwise \conf{mesh.nemo\_side\_thickness} names the rule: \conf{layer} (default) averages the change of the same level in the two
+cells beside the side, weighted by their areas; \conf{column} averages the change of the whole columns and shares it out in
+proportion to the layers of the side at rest. NEMO 3.6 to 4.0.6 follow the first rule. NEMO 5, and version 4.2 with
+\code{key\_qco}, follow the second. In 4.0.7 and in 4.2 without that key the namelist switch \code{nn\_vvl\_interp} decides (0: \conf{layer},
+2: \conf{column}).
+
+\codenote{\conf{mesh.moving\_layers: off} keeps the layers at rest; the transports are then wrong by about $\eta/H_0$. One
+factor per column is used: coordinates that stretch the layers of a column differently are followed only in the mean, with a warning. The
+product of a mean speed and a mean thickness is not the mean transport, which leaves a small error with hourly means and
+tides. The statistic \code{w} is refused, and particles cross fixed depth edges with the tide. Messages, limits and a comparison with
+model output: \srcfile{docs/nemo/moving\_layers.md}, \srcfile{docs/nemo/validation.md}.}
+
+\codeanchor{The decision is \fn{\_decide\_moving\_layers} (\srcfile{readers/nemo/reader.py}); \fn{cell\_stretch},
+\fn{side\_stretch} and \fn{close\_surface} are in \srcfile{readers/\_sides.py}; the step is \fn{side\_step\_3d}
+(\srcfile{numerics/side\_velocity.py}) with \code{VelocityField.stretch}.}
+
 \section{Depth clamping at the surface and the floor}\label{sec:vert-clamp}
 
 After the vertical position is advanced, the depth is clamped into the admissible range, and the

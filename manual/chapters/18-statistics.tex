@@ -657,7 +657,8 @@ interpolation is undefined) that is a pure function of the sampled point and ins
     (\fn{geographic\_vectors}), independent of batch size or thread count.
   \item \emph{Vertical velocity ($\Wvel$).} Evaluated with \conf{numerics.w\_interp} in flow sense, in
     \si{m\,s^{-1}} positive downward (the sign of the trajectory output). Refused at start in two-dimensional
-    runs and on sigma meshes, where the model's vertical velocity is the dia-sigma flux rather than $\dd\depx/\dd t$.
+    runs, on sigma meshes, where the model's vertical velocity is the dia-sigma flux rather than $\dd\depx/\dd t$, and
+    where NEMO layers move with the sea surface (\cref{sec:vert-moving}), where it is the flux through the moving layers.
   \item \emph{Side-velocity meshes (\code{Mesh.sides}, e.g.\ NEMO with \conf{mesh.nemo\_grid: cgrid}).} In two
     dimensions, $u$ and $v$ call the surface flux interpolator (\fn{interp\_side\_velocity}). In three
     dimensions, because that registry function reads only the surface sides, the sampler instead runs the first
@@ -2965,7 +2966,7 @@ of the run: on a z-level mesh the bottom depth of the nearest node, never below 
 the deepest interface the run keeps, $z_k=(1-\sigma_k)\,H$ of \cref{eq:sigma} for the last kept $k$, with the column
 height $H$ at the release instant: that is $H$ itself unless \conf{mode.max\_levels} cuts the levels above the bed;
 on a side-velocity mesh (such as the NEMO C-grid) the floor of the
-containing cell (the partial bottom cell's own thickness), at and below which the run's velocity is zero.
+containing cell (the partial bottom cell's own thickness; with moving layers its depth below the surface at the release instant), at and below which the run's velocity is zero.
 
 \paragraph{Seeds weighted by transport.} \code{utils/seed\_by\_transport.py job.yaml [--force]} writes a
 five-column seed file \code{lon lat depth release\_sec weight} along a section whose weights are the volume
@@ -4087,7 +4088,9 @@ Five groups of tests carry the claims of this chapter:
   \item Under \conf{numerics.temporal\_reconstruction: pchip}, endpoint samples (\cref{sec:stats-sampler}) remain
     linearly blended between the two bracketing records rather than using the four-snapshot cubic.
   \item On a sigma mesh, \code{w} is refused in \code{sums} and \conf{log\_properties}, because the model's
-    vertical velocity there is the dia-sigma flux rather than $\dd\depx/\dd t$.
+    vertical velocity there is the dia-sigma flux rather than $\dd\depx/\dd t$; it is refused likewise where NEMO layers
+    move with the sea surface (\cref{sec:vert-moving}). There a particle that stays in its water crosses fixed depth
+    edges with the tide, and counts of such crossings contain the tide.
   \item In \code{field\_events}, crossing fractions are interpolated linearly between the two step-end field
     values (not the true passage along a curved field), and two crossings of the same threshold inside one step
     cancel unseen; static fields on a HEALPix grid are refused for both \code{field\_events} and

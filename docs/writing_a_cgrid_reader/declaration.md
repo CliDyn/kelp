@@ -31,7 +31,7 @@ sys.exit(main())
 
 Fields of `ReaderDeclaration`:
 
-- `mesh_options` (`tuple[MeshOption, ...]`, default `()`): model-specific keys accepted in the YAML `mesh:` section and stored in `MeshConfig.options` in Python (`MeshOption(name, default, valid=(), in_every_record=False)`).
+- `mesh_options` (`tuple[MeshOption, ...]`, default `()`): model-specific keys accepted in the YAML `mesh:` section and stored in `MeshConfig.options` in Python (`MeshOption(name, default, valid=(), in_every_record=False, record_default=True)`). With `record_default=False` the run record holds the option only where it differs from its default: use it for an option added to an existing reader.
 - `velocity_layout` (`(options) -> "side" | None`, default returns `None`): returns `"side"` when the configured options select velocities on cell sides, which sets `numerics.uv_interp` to `"side"` automatically and tells the module engine that `RunFacts.mesh == "side"`.
 - `normalise_yaml` (`(raw_dict) -> dict`, optional): rewrites deprecated spellings in a raw YAML dictionary before validation.
 - `needs` (`(config) -> None`, optional): raises `ValueError` before opening data if velocity times depth in metres does not equal transport (asked by `utils/seed_by_transport.py`).

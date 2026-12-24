@@ -17,7 +17,7 @@ core/geometry.py          ← standalone
 core/io.py                ← standalone (VelocityField, LazyLerpField)
 core/rotation.py          ← standalone
 core/shared_fields.py     ← standalone (mmap/flock snapshot cache)
-core/side_grid.py         ← standalone (SideGrid, ZLevelSides, check_side_grid)
+core/side_grid.py         ← standalone (SideGrid, ZLevelSides, MovingLayers, check_side_grid)
 core/properties.py        ← standalone (PropertySpec, Extras, WET_STREAK)
 core/particles.py         ← properties (lazy: particles_gen)
 core/mesh.py              ← geometry
@@ -66,7 +66,7 @@ w_reconstruct.py          ← geometry (refuses FESOM 1.4 meshes by their metada
 w_reconstruct_healpix.py  ← geometry (lazy: readers.healpix for healpy); numba optional
 numerics/temporal_reconstruct.py ← io
 numerics/vertical_uv.py   ← io, mesh
-numerics/column_mean.py   ← core.mesh, numerics.{ice_drift,integrators,interpolate,sampling}
+numerics/column_mean.py   ← core.mesh, numerics.{ice_drift,integrators,interpolate,sampling,side_velocity}
 numerics/interpolate.py   ← geometry, io, mesh, particles, side_velocity, temporal_reconstruct, vertical_uv
 numerics/vertical.py      ← mesh, temporal_reconstruct
 numerics/vertical_sigma.py ← mesh

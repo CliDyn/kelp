@@ -573,9 +573,10 @@ step ($D > \text{bed} + \eta$). An iceberg with a larger draft is aground: it re
 and HEALPix the water depth is the bed at the nearest node plus the sea-surface elevation there (an output without
 elevation counts as $\eta = 0$). On C-grid meshes (\conf{mesh.nemo\_grid: cgrid}, \conf{mesh.type: mitgcm}), the bed is
 the floor of the containing cell (partial bottom cells included) in 3-D and in 2-D whenever the mesh file carries
-vertical levels, or the depth of the nearest node on a surface-only mesh file with a bathymetry; both C-grid readers set
-sea-surface elevation to $\SI{0}{\metre}$ (MITgcm refuses \conf{mode.var\_eta}), so \code{berg\_water\_depth} equals the
-bed depth alone (\code{kelp info} notes this). A NEMO mesh file whose vertical coordinate is partial steps (\code{zps})
+vertical levels, or the depth of the nearest node on a surface-only mesh file with a bathymetry; with layers at rest the
+sea-surface elevation is $\SI{0}{\metre}$ (MITgcm refuses \conf{mode.var\_eta}), so \code{berg\_water\_depth} equals the
+bed depth alone (\code{kelp info} notes this); with NEMO layers that move with the surface (\cref{sec:vert-moving}) it is
+$(J-1)H_0$ of the containing cell. A NEMO mesh file whose vertical coordinate is partial steps (\code{zps})
 without \code{e3t\_0}, \code{e3u\_0}, and \code{e3v\_0} is refused in 3-D and loads full reference cells in 2-D (logged
 by the reader), making the cell floor too deep; supply those thicknesses before using grounding. A 3-D HEALPix store
 without a depth variable has a stepped bed: the lower interface of the deepest level with data. \code{kelp info} says
@@ -1193,7 +1194,7 @@ ignored, and cutting \conf{mode.max\_levels} in 3-D is refused. C-grid configura
     So keep the step short; for the whole group the interval of the ocean and ice records mattered less, for the single
     iceberg it does matter. This is one experiment and no general bound (\srcfile{docs/iceberg/inputs.md}, Section~4).
   \item \emph{One bed depth per iceberg, however long it is:} without \conf{bed\_map} that of the nearest node on FESOM2, HEALPix, and surface-only C-grid mesh
-    files, or the floor of the containing cell on C-grids with levels (with elevation \SI{0}{\metre}). On a coarse mesh,
+    files, or the floor of the containing cell on C-grids with levels (with elevation \SI{0}{\metre} unless the layers move with the surface). On a coarse mesh,
     icebergs ground at the sides of shallow cells, so grounding places and resting times depend on mesh resolution
     (\code{berg\_water\_depth}). Supply a finer sea-bed relief with \conf{bed\_map} when banks and shoals matter
     (\cref{sec:berg-bed-map}).

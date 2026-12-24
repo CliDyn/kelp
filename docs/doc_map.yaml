@@ -1315,6 +1315,16 @@ nemo_inputs_and_layouts:
   - src/kelp/readers/nemo/_layout.py:detect_nemo_cgrid_layout
   doc: docs/nemo/inputs_and_layouts.md
   verified_at: a85431d
+nemo_moving_layers:
+  code:
+  - src/kelp/readers/nemo/reader.py:_decide_moving_layers
+  - src/kelp/readers/nemo/_declare.py
+  - src/kelp/readers/_sides.py:cell_stretch
+  - src/kelp/readers/_sides.py:side_stretch
+  - src/kelp/readers/_sides.py:close_surface
+  - src/kelp/numerics/side_velocity.py:side_step_3d
+  doc: docs/nemo/moving_layers.md
+  verified_at: a85431d
 nemo_preparing_files:
   code:
   - src/kelp/readers/nemo/reader.py:NemoReader

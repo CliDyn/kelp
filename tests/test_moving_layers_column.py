@@ -6,8 +6,10 @@ metres.  The bed and the thickness of the layers a module sees at the start of a
 the start, everything that is put into the column at its end takes the ``J`` of the end.
 
 Each test names in its docstring the change of the source (mutant) that turns it red."""
+import contextlib
 import dataclasses
 import hashlib
+import io
 import warnings
 from types import SimpleNamespace
 
@@ -18,6 +20,7 @@ import xarray as xr
 import yaml
 
 from kelp.backends.numba import driver_gen
+from kelp.cli.main import main as kelp
 from kelp.core.config import NumericsConfig, load_config
 from kelp.core.particles import FailureReason, ParticleStatus, make_state
 from kelp.core.side_grid import MovingLayers
@@ -360,7 +363,7 @@ def test_iceberg_draught_counts_eta_once(tmp_path, plain_drivers):
     """A berg takes the ground where its draught reaches the floor of now: ``J`` times 200 m on the
     bed of the mesh; on a bed map of 170 m, that depth and the rise of the surface, ``(J - 1)``
     times 200 m.  It stays at the surface, and floats again when the water comes back.
-    Mutants: the elevation counted twice, or not at all."""
+    Mutants: the elevation counted twice, or not at all.  ``kelp info`` does not say 0 m."""
     J = np.array([1.0, 1.0, 0.95, 0.9, 0.85, 0.75, 0.7, 0.9, 1.0, 1.1])
     lon, lat = centres(-56.0, -44.0, 0.1), centres(-70.0, -60.0, 0.1)
     bed = write_map(tmp_path / "bed.nc", lon, lat, np.full((lat.size, lon.size), 170.0))
@@ -374,6 +377,10 @@ def test_iceberg_draught_counts_eta_once(tmp_path, plain_drivers):
         assert (np.abs(draught - floor) > 0.5).all() and 6 < aground.sum() < aground.size - 6
         np.testing.assert_array_equal(out["status"] == SETTLED, aground)
         assert (out["failure_reason"][aground] == GROUNDED).all() and (out["z"] == 0).all()
+        text = io.StringIO()
+        with contextlib.redirect_stdout(text):
+            assert kelp(["info", str(folder / "config.yaml")]) == 0
+        assert "the sea surface at its elevation; bergs slide" in text.getvalue()
 
 
 # ---------------------------------------------------------------------------

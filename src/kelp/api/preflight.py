@@ -459,6 +459,11 @@ class PreflightContext:
         a field the module does not request."""
         return self._field_has_depth(stream, role)
 
+    @property
+    def layers_move(self) -> bool:
+        """Whether the layers of the mesh move with the sea surface in this run."""
+        return self._least_stretch is not None
+
     def mesh_share(self) -> float:
         """The area of the mesh elements over the area of the sphere (the world ocean covers
         about 0.71), computed on the first call and kept."""

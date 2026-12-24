@@ -15,7 +15,11 @@ have no `coordinates` attribute. `vel_u` and
 `vel_v` are east and north components in m/s, un-rotated to geographic on a
 rotated mesh. `vel_w` is the depth rate in m/s, positive down; on a sigma mesh
 it is the dia-sigma flux, positive down, not the rate of `z`
-([vertical.md](../vertical.md) §3). All three have the same sign in
+([vertical.md](../vertical.md) §3). Where NEMO layers move with the sea surface
+it is likewise the flow through the moving layers: 0 for water that only rises
+and falls with the tide, although its `z` changes. The `long_name` names only the
+sigma case; the attribute `moving_layers = "yes"` tells the other one
+([nemo/moving_layers.md](../nemo/moving_layers.md)). All three have the same sign in
 forward and backward runs: the integrators carry `time_dir` times the velocity
 (the direction the particle moves), and the record path removes that factor.
 Format 1 wrote the time-reversed value in backward runs.
@@ -35,7 +39,8 @@ So with 3 % windage in 10 m/s of wind, `vel_u` exceeds the current by 0.3 m/s; f
 current alone run without the module, or sample the current. The particle's own vertical
 speed is a variable of its own where the module writes one (`w_sink`, `bf_w`, `rs_w`,
 `oil_w`; the `long_name` of `vel_w` names it): the depth changes by
-`vel_w` plus that speed, plus the vertical diffusion.
+`vel_w` plus that speed, plus the vertical diffusion, and with moving layers plus the
+motion of the layers.
 
 **The NaN rule.** Each velocity component is written only where the particle
 moved with it **through the whole step**: `vel_u` and `vel_v` where the particle
@@ -151,7 +156,10 @@ module's random streams count only when one of its kernels runs) and
 that used FESOM2/HEALPix W unconverted); option-dependent attributes (diffusion,
 beaching, rotation, `uv_vertical = "linear"` for `mode.uv_vertical: linear`,
 and `ice_*` data-decision attributes for pure sea-ice runs — `sea_ice/output.md` §8)
-only when the option is on. A pulsed release writes `n_pulses` (when above 1),
+only when the option is on. A 3-D NEMO run whose layers move with the sea surface
+writes `moving_layers = "yes"` and `side_thickness` (`files`, `layer` or `column`:
+where the thickness of the cell sides came from); a run with layers at rest writes
+neither. A pulsed release writes `n_pulses` (when above 1),
 a run with `time.max_age_days` writes `max_age_days` (float, days) and
 `max_age_steps` (int, the resolved number of steps), and a run with
 `time.release_dates` writes `release_dates` (the dates as configured, joined by

@@ -27,7 +27,9 @@ scope and the step length (`statistics.headroom` or the seed file, `statistics/m
   `face_transports` item in a 2-D run (`mode.Fdrift3D: false`);
   likewise a `references` entry without `depth_bins` in a 3-D run;
 - `w` in `sums`, `log_properties` or `extrema` on a sigma mesh (`mesh.type: fesomc`,
-  where vertical velocity is a dia-sigma flux);
+  where vertical velocity is a dia-sigma flux) and in a NEMO run whose layers move
+  with the sea surface (there it is the flux through the moving layers;
+  `mesh.moving_layers: off` allows it);
 - in a sea-ice run (`modules.sea_ice`, pure or two-state mode), any item type
   not extended for module statuses (`field_events`, `field_excursions`,
   `regions`, `age_moments`, `along_path`, `pair_separation`), and any

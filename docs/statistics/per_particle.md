@@ -158,7 +158,7 @@ columns is refused). Per particle it costs 16 bytes for the path length (8 in 2-
 and 28 bytes for the contact, plus the checkpoint copy. Refused before any output: a
 field with several entries in `extrema`, a name that is both a variable and a field,
 two names whose columns would collide, `z` or `w` in `extrema` and `surface_contact`
-in a 2-D run, `w` on a sigma mesh, and the item together with
+in a 2-D run, `w` on a sigma mesh or with moving layers, and the item together with
 `numerics.periodic_lon` or `periodic_lat`. The table is binned after the run with
 `bin_table` ([§9](reading.md)).
 

@@ -75,7 +75,9 @@ smaller on the deep side than on the shallow side, so the draft-mean current jum
 that side just as the 3-D ocean step's own velocity does in that layer. Temperature and
 salinity averaged over the draft on C-grid meshes take the containing cell's own column
 without horizontal interpolation, holding the lowest wet layer below `B` and applying the
-side-melt quadratic in each layer before averaging; a dry cell has no valid value.
+side-melt quadratic in each layer before averaging; a dry cell has no valid value. Where the
+layers move with the sea surface ([nemo/moving_layers.md](../nemo/moving_layers.md)), the draft
+covers the layers in their thickness at that instant.
 
 With `current: surface` the iceberg moves with the current of the top layer.
 
@@ -333,9 +335,12 @@ What the bed and elevation are depends on the mesh:
   NEMO `mesh_mask` or `domain_cfg` used in 2-D also has levels), the bed is the floor of
   the containing cell, partial bottom cells included. With a surface-only NEMO mesh file
   that holds a bathymetry variable, the bed is the depth of the nearest node (without a
-  bathymetry variable, `grounding: true` is refused). Both C-grid readers supply
-  sea-surface elevation 0 m (and MITgcm refuses `mode.var_eta`), so the sea surface counts
-  as 0 m and `berg_water_depth` equals the bed depth alone (`kelp info` prints this).
+  bathymetry variable, `grounding: true` is refused). The elevation is 0 m where the layers
+  are at rest (always on MITgcm, which refuses `mode.var_eta`), and `berg_water_depth` then
+  equals the bed depth alone (`kelp info` prints this). In a 3-D NEMO run whose layers move
+  with the sea surface ([nemo/moving_layers.md](../nemo/moving_layers.md)), the elevation is
+  that of the containing cell at the end of the step, `(J - 1) * H0` with the stretch `J` and
+  the depth at rest `H0`.
 
 **Coarse bed and bottom steps.** Because the bed is constant per cell on a C-grid (or per
 nearest node on FESOM2 and HEALPix) rather than a smooth slope, the depth jumps at cell

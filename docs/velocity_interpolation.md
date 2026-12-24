@@ -487,6 +487,9 @@ Each record carries `VelocityField.u` of length `S` (the active cell sides;
 - **Containment.** One search per evaluation gives the cell, the layer and the
   floor; a stage in a dry cell (`cell_levels[e] == 0`) or at or below a column's
   floor (`s >= cell_levels[e]`) reads zero velocity.
+- **Layers that move with the sea surface.** The kernel then receives the transports of the
+  layers at rest, and the step divides `u`, `v` and `ds/dt` by the stretch of the column
+  ([nemo/moving_layers.md](nemo/moving_layers.md)).
 
 Fused kernels compare `uv_interp` by name, so `side` always takes the unfused
 registry path (`side_step_3d` in 3-D).

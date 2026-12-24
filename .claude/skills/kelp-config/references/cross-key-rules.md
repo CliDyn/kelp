@@ -14,6 +14,10 @@ The rules come from `docs/configuration.md`; [SKILL.md](../SKILL.md) step 4 name
   `shrunk`, and kicks into dry cells, across land or closed raster borders
   (`docs/beaching.md` section 7), or below the bed are rejected; vertical `A_z`
   mixing, next bullet, is separate and supported).
+- NEMO `cgrid` 3-D on output whose `e3t` changes in time: `mesh.moving_layers`
+  stays at `auto`; without `e3u`, `e3v` in the files set
+  `mesh.nemo_side_thickness` by the NEMO version (skill `kelp-nemo`, point 6).
+  `w` in `statistics` items is then refused.
 - Vertical mixing = `diffusion.az_enabled: true` + `az_const` (m^2/s; or
   `var_az` on FESOM2 z-levels and NEMO `cgrid` 3-D W points, naming the
   `grid_W` file in `data.ncinput_scalars` for NEMO): 3-D only, requires
