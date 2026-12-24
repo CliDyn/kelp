@@ -33,7 +33,7 @@ The module asks only for the fields that the chosen options use.
 | 10-m wind | at every stage and at the step start | always |
 | Ice concentration | with `lock` at every stage; at the step end | `ice_stream` (also wave damping and `breakup: england2020`) |
 | Ice velocity, ice volume or thickness | at every stage | `lock`, and `lock_strength` for the last two; without effect on icebergs longer than `lock_max_length_m` |
-| Bed depth and sea-surface elevation | step end, at the nearest node (on C-grids with levels, the floor of the containing cell, with elevation 0 m), or from `bed_map` at the geographic position, falling back to the mesh where the map has no value | `grounding`, `berg_water_depth` |
+| Bed depth and sea-surface elevation | step end, at the nearest node (on C-grids with levels, the floor of the containing cell, with elevation 0 m unless the layers move with the surface), or from `bed_map` at the geographic position, falling back to the mesh where the map has no value | `grounding`, `berg_water_depth` |
 
 - **The ice volume is per area.** With `thickness_source: volume` give the mean
   thickness over the whole cell (`m_ice` of FESOM2, `sivol` or `sivolu` of NEMO,
@@ -277,7 +277,7 @@ fluxes). The 10-m wind comes from a `reader: cf_latlon` stream; sea ice comes fr
 `data.aux_streams` entry using the reader of the run's own mesh (`reader: nemo` or
 `reader: mitgcm`), with normal ice speeds at the U and V points (sea ice from `cf_latlon` and
 cell-centre ice speeds are refused; [sea_ice/cgrid.md](../sea_ice/cgrid.md) §14.1). Sea-surface
-elevation is 0 m, and the bed is the floor of the containing cell on any mesh with levels
+elevation is 0 m (in a 3-D NEMO run whose layers move with the surface, that of the containing cell), and the bed is the floor of the containing cell on any mesh with levels
 ([§2.7](physics.md)).
 
 **NEMO (`mesh.nemo_grid: cgrid`)**, 3-D with sea ice from `siu`, `siv`, `siconc`, `sithick`

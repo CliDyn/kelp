@@ -39,7 +39,10 @@ A sample is a function of the sampled point and the instant alone:
   (m/s, positive down; a level at or below the column's floor is land,
   zero velocity) — computed on the sampled particles alone; a scalar is
   the value of the containing cell (and level).  A point outside every
-  cell samples NaN.  On a rotated mesh of this kind the interpolated ``u``, ``v``
+  cell samples NaN.  Where the layers move (``VelocityField.stretch``) the level is
+  that of the depth at the instant, one for both snapshots, and the transports are
+  divided by the stretch of the cell at the instant.
+  On a rotated mesh of this kind the interpolated ``u``, ``v``
   are in the rotated frame and turned to geographic like those of every
   rotated mesh; ``w`` and the scalars need no turn.
 
@@ -54,12 +57,14 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 
+from ..core.io import _blend
 from ..core.mesh import find_containing_elements, find_nearest_nodes
 from ..numerics.integrators import (UV_INTERP_USES_ELEMS, _compute_layers, _compute_w,
                                     _interp_uv_at, _scatter, _sigma_col_H, _sigma_frac_for_uv,
                                     get_interpolator)
 from ..numerics.sampling import sample_field, sample_scalars_bracketed_compact
-from ..numerics.side_velocity import cell_thickness, interp_side_velocity_3d, level_coord
+from ..numerics.side_velocity import (_stretch_of, cell_thickness, interp_side_velocity_3d,
+                                      level_coord)
 from .base import SAMPLE_ENDS, Bracket, StepFields
 from .grids import geographic_vectors
 
@@ -116,6 +121,7 @@ class EndpointSampler:
         self._brackets: Dict[str, Bracket] = {}
         self._nn: Dict[str, np.ndarray] = {}
         self._elems: Dict[str, np.ndarray] = {}
+        self._stretch: Dict[str, Optional[np.ndarray]] = {}
 
     # -- the step ------------------------------------------------------------
 
@@ -128,6 +134,7 @@ class EndpointSampler:
         self._brackets = {"start": fields.start, "end": fields.end}
         self._nn = {}
         self._elems = {}
+        self._stretch = {}
 
     def unbind(self) -> None:
         """Drop every reference to the step's states and snapshots."""
@@ -136,6 +143,7 @@ class EndpointSampler:
         self._brackets = {}
         self._nn = {}
         self._elems = {}
+        self._stretch = {}
 
     def _check(self, where: str, mask: np.ndarray) -> Tuple[Any, np.ndarray]:
         if self._g is None:
@@ -196,6 +204,18 @@ class EndpointSampler:
             elems[idx] = el[idx]
         return nn_full, elems
 
+    def _stretch_at(self, where: str) -> Optional[np.ndarray]:
+        """Moving layers: ``J`` of all cells at the end ``where``, ``(E,)``, with the weight and
+        the rule of :meth:`_in_bracket`, formed once per step; None for layers at rest."""
+        if where not in self._stretch:
+            br = self._brackets[where]
+            a, b = (getattr(s, "stretch", None) for s in (br.a, br.b))
+            alpha = float(br.alpha)
+            if br.a is not br.b and a is not None and abs(alpha) >= ALPHA_SNAP:
+                a = b if abs(alpha - 1.0) < ALPHA_SNAP else _blend(a, b, alpha)
+            self._stretch[where] = a
+        return self._stretch[where]
+
     # -- one snapshot ----------------------------------------------------------
 
     def _uv_one(self, snap: Any, st: Any, mask: np.ndarray, nn_full: np.ndarray,
@@ -228,19 +248,26 @@ class EndpointSampler:
         particles ``idx``: the first stage of the 3-D step on sides, call for
         call, on the compact arrays of these particles (every call is per
         particle).  Full length, NaN elsewhere, where no cell contains the
-        point and where the depth gives no level."""
+        point and where the depth gives no level.
+
+        Moving layers: the snapshot holds transports.  Both snapshots are divided by the
+        same ``J``, that of the instant, so their blend is the speed."""
         mesh = self.mesh
+        stretch = self._stretch_at(where)
         P = st.n_particles
         nn_all = self._nearest(where, st, idx)
         nn = nn_all[idx]
         e = self._containing(where, st, idx, nn_all)[idx]
         ok0 = e >= 0
-        s = level_coord(mesh, e, ok0, z=st.z[idx])
+        s = level_coord(mesh, e, ok0, z=st.z[idx], stretch=stretch)
         good = ok0 & np.isfinite(s)
         s = np.where(good, s, 0.0)                     # no NaN reaches the level index
         U, V, W, ok = interp_side_velocity_3d(st.lon[idx], st.lat[idx], s, good, mesh, snap,
                                               nn, 1.0, elems=np.where(good, e, -1))
-        w = W * cell_thickness(mesh, e, good, np.floor(s).astype(int))[1]
+        if stretch is not None:
+            by = _stretch_of(stretch, e, ok0)
+            U, V, W = U / by, V / by, W / by
+        w = W * cell_thickness(mesh, e, good, np.floor(s).astype(int), stretch)[1]
         out = []
         for x in (U, V, w):
             full = np.full(P, np.nan)
@@ -274,7 +301,8 @@ class EndpointSampler:
         x = sample_field(values, self.mesh, st.lon, st.lat,
                          zs=st.z if np.ndim(values) == 2 else None, nearest=nn_full,
                          alive=mask, eta=getattr(snap, "eta", None),
-                         method=getattr(num, "sample_interp", "leastsq"), Dmin=num.Dmin)
+                         method=getattr(num, "sample_interp", "leastsq"), Dmin=num.Dmin,
+                         stretch=self._stretch_at(where))
         return np.where(mask, np.asarray(x, dtype=np.float64), np.nan)
 
     def sample_scalars(self, quantities: Sequence[str], where: str,

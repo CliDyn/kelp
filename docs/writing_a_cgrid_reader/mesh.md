@@ -43,8 +43,9 @@ Both dataclasses live in `kelp.core.side_grid` and are frozen. Their arrays are 
 | `n_wet` | scalar | `int` | — | Count of wet cells (`1 <= n_wet <= E`); wet cells occupy indices `0 .. n_wet - 1`. |
 | `closed_sides` | `(S,)` | `bool` | — | `True` where a side carries no flow at any level (land behind it, with or without a dry cell in the mesh). A single-cell side with `closed_sides == False` is an open edge of a regional mesh. |
 | `vertical` | `ZLevelSides` or `None` | — | — | Vertical level geometry; `None` for a 2-D mesh. |
+| `moving` | `MovingLayers` or `None` | — | — | Set when the data are opened, not here: the layers move with the sea surface, and `vertical` is their state at rest ([records.md](records.md) §8). |
 
-`SideGrid.n_sides` is a cached property giving `S`, the length of the side axis of every velocity record.
+`SideGrid.n_sides` is a cached property giving `S`, the length of the side axis of every velocity record. `SideGrid.side_cells` is a cached `(S, 2)` `int32` array with the wet cells of every side, `-1` in the second place where a side has one cell only.
 
 `SideGrid.az_columns` is a cached property (3-D only; raises `ValueError` when `vertical is None`) returning `(z, floor)` as C-contiguous `float64` arrays for vertical diffusivity (`VelocityField.az`):
 

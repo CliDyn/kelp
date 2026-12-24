@@ -275,7 +275,9 @@ def _open_run_dataset(reader, mesh, config, verbose: bool = False, *,
     reader that does not declare ``scalar_files`` — with
     :func:`_scalar_names`, and ``diffusion.var_az`` in a 3-D run whose reader
     reads that field), the diffusion block for a ``var_az`` field (a
-    reader whose ``open_dataset`` has a parameter ``diffusion``), the stamp options
+    reader whose ``open_dataset`` has a parameter ``diffusion``), the mesh (one with a
+    parameter ``mesh``: it decides there whether the layers of the run move and sets
+    ``mesh.sides.moving``), the stamp options
     (:func:`_time_option_kwargs`) and
     the beaching dry mask (:func:`_dry_mask_kwargs`) — so the other
     readers' signatures stay untouched.  The mode handed to ``open_dataset``
@@ -363,6 +365,8 @@ def _open_run_dataset(reader, mesh, config, verbose: bool = False, *,
         # the reader finds the files of the field from it (FESOM2: the
         # multi-year exact layout, Av.fesom.<year>.nc)
         extra["diffusion"] = diff
+    if "mesh" in inspect.signature(reader.open_dataset).parameters:
+        extra["mesh"] = mesh
     if getattr(config.data, "ncinput_u", ""):
         if "u_path" not in inspect.signature(reader.open_dataset).parameters:
             raise ValueError(f"data.ncinput_u: the reader of mesh.type {config.mesh.type!r} takes "

@@ -70,6 +70,7 @@ steps, so a resumed, sharded or threaded run gives the bytes of the uncut run.
 """
 from __future__ import annotations
 
+import warnings
 from pathlib import Path
 from typing import Dict, Mapping, Optional, Sequence, Tuple
 
@@ -468,17 +469,33 @@ def _sigma_bed(mesh, numerics, multistage: bool, state_pre, state, mask, *, vel,
 
 
 def _zlevel_bed(mesh, state: ParticleState, nn: np.ndarray, mask: np.ndarray,
-                z_top: float) -> np.ndarray:
+                z_top: float, stretch=None) -> np.ndarray:
     """The bed (m) at which the column step holds each particle of ``mask`` on a z-level mesh, not
     above ``z_top`` (``z_top`` outside ``mask``): the depth of the nearest node ``nn``; with
     velocities on the cell sides :func:`kelp.numerics.side_velocity.module_bed` of the
-    containing cell."""
+    containing cell, at the instant of ``stretch`` (moving layers)."""
     if mesh.sides is not None:
         from ..numerics.side_velocity import module_bed
-        return module_bed(mesh, state.lon, state.lat, nn, mask, z_top)
+        return module_bed(mesh, state.lon, state.lat, nn, mask, z_top, stretch)
     bed = np.full(state.n_particles, z_top, dtype=np.float64)
     bed[mask] = np.maximum(np.asarray(mesh.depth)[nn[mask]].astype(np.float64), z_top)
     return bed
+
+
+def cell_elevation(mesh, state: ParticleState, mask: np.ndarray, stretch) -> np.ndarray:
+    """The elevation of the sea surface (m) over the particles of ``mask`` that moving layers
+    give, ``(J - 1)`` times the depth of the containing cell at rest: with ``depth_nn``, the
+    depth at rest, it adds up to the depth of the water now.  0 outside ``mask``, on land and
+    outside every cell."""
+    from ..core.mesh import find_containing_elements
+    from ..numerics.side_velocity import cell_floor
+    eta = np.zeros(state.n_particles, dtype=np.float64)
+    nn = np.asarray(state.nearest_node)
+    on = np.flatnonzero(mask & (nn >= 0))
+    e, ok = find_containing_elements(mesh, state.lon[on], state.lat[on], nn[on])
+    J = np.where(ok, stretch[np.where(ok, e, 0)], 1.0)
+    eta[on] = np.nan_to_num((J - 1.0) * cell_floor(mesh, e, ok))
+    return eta
 
 
 def hand_over_kick(diff_args):
@@ -529,7 +546,9 @@ class ColumnStep:
                  constants, outcomes, epoch: Optional[Tuple[str, str]] = None) -> None:
         from kelp.backends.numba.hook_drivers import ColumnDriver
         _source, _fp, layout, kernels = plan.column
-        self.driver = ColumnDriver(kernels, layout, folder=folder)
+        self.driver = ColumnDriver(kernels, layout, folder=folder, stretch=plan.kick_stretch)
+        #: the least stretch the sub-steps were chosen for; None: no module asked, or told
+        self._least = plan.dz_min_stretch
         #: ``(units, calendar)`` of the solar time argument; None when no term reads it
         self._epoch = None
         if self.driver.reads_n_j2000:
@@ -590,22 +609,26 @@ class ColumnStep:
     def step(self, state_pre: ParticleState, state: ParticleState, *, vel, vel_next, dt_to_next,
              recon, step_len: float, sigma_eta_start, sigma_eta_end, diff_args, t_n: float,
              g: int, time_dir: float, real_id: int,
-             particle_offset: int, samples=None) -> Tuple[ParticleState, StatusProposal]:
+             particle_offset: int, samples=None, stretch_end=None
+             ) -> Tuple[ParticleState, StatusProposal]:
         """One column step of the post-step ``state``.
 
         ``samples`` are the held Stage-2 samples of the step
         (``(stream, module_id, role) -> (field, ok)``): every sub-step reads
         the step-start sample; required when a term reads a field.
+        ``stretch_end`` (moving layers) is the stretch of the cells at the
+        end of the step: the columns are those of that instant.
 
         Returns the state with the new depths (every ``ALIVE`` particle; on
-        sigma meshes also every ``SETTLED`` one, put on its bed of this
-        step) and the proposal of the boundary outcomes.
+        sigma meshes and with moving layers also every ``SETTLED`` one, put
+        on its bed of this step; one that is ``GROUNDED`` stays at the
+        surface) and the proposal of the boundary outcomes.
         """
         kick, az_field, az_const = self._kick(diff_args, vel)
         alive = np.ascontiguousarray(state.status == ParticleStatus.ALIVE)
         z_in = state.z
         nn = np.ascontiguousarray(state.nearest_node, dtype=np.int32)
-        settled = None
+        settled = stretch = None
         if self._sigma:
             settled = state.status == ParticleStatus.SETTLED
             z_bot = self._sigma_bed(state_pre, state, alive | settled, vel=vel, vel_next=vel_next,
@@ -616,8 +639,18 @@ class ColumnStep:
             # bed is that of _zlevel_bed.  A kick starts inside the column: without Kh the
             # step function did not know of it (hand_over_kick) and left the depth alone
             from ..numerics.side_velocity import into_column, side_column_at
-            column = side_column_at(self._mesh, state.lon, state.lat, nn, alive, self._z_top)
-            z_bot, nn = column.bed, column.cell
+            if stretch_end is not None:
+                settled = state.status == ParticleStatus.SETTLED
+                if state.failure_reason is not None:
+                    settled &= state.failure_reason != int(StatusReason.GROUNDED)
+            column = side_column_at(self._mesh, state.lon, state.lat, nn,
+                                    alive if settled is None else alive | settled, self._z_top,
+                                    stretch_end)
+            if settled is not None:
+                settled &= column.wet
+                if self._least is not None:
+                    self._tell_thinner(column.stretch[alive & column.wet])
+            z_bot, nn, stretch = column.bed, column.cell, column.stretch
             if kick:
                 z_in = into_column(z_in, column, self._z_top)
         else:
@@ -654,10 +687,22 @@ class ColumnStep:
             consts=self._constants if self._constants.size else None,
             particle=_particle_arrays(self._layout.particle, state, {},
                                       self._geo_position(state), samples=samples),
-            n_j2000=n_j2000)
+            n_j2000=n_j2000,
+            stretch=stretch if has_field or self.driver.takes_stretch else None)
         if settled is not None and settled.any():
             z_out[settled] = z_bot[settled]
         return state.replace(z=z_out), StatusProposal(status=status, reason=reason)
+
+    def _tell_thinner(self, stretch: np.ndarray) -> None:
+        """One warning in a run, at the first particles whose layers are thinner than those the
+        sub-steps were chosen for."""
+        if stretch.size and stretch.min() < self._least * (1.0 - 1e-6):
+            warnings.warn(
+                f"moving layers: particles are where the layers are {stretch.min():.3g} times as "
+                f"thick as at rest, thinner than in the records looked at before the run "
+                f"({self._least:.3g}); the number of sub-steps was chosen for those and may be too "
+                f"small there: a shorter numerics.dt gives more", UserWarning, stacklevel=2)
+            self._least = None
 
     def _geo_position(self, state: ParticleState) -> Optional[Dict[str, np.ndarray]]:
         """``lon_geo``, ``lat_geo`` of every particle: the post-step position, un-rotated from
@@ -844,7 +889,7 @@ class PostStep:
         self._ignore = np.array(sorted(IGNORE_PROPOSALS))
 
     def _z_bot(self, state: ParticleState, mask: np.ndarray, *, vel, vel_next, dt_to_next,
-               recon, step_len, sigma_eta_start, sigma_eta_end) -> np.ndarray:
+               recon, step_len, sigma_eta_start, sigma_eta_end, stretch_end) -> np.ndarray:
         """The bed of each particle's end-of-step column (the mask), raised to the top; zeros
         in a 2-D run (allocated once)."""
         if self._two_d:
@@ -857,7 +902,8 @@ class PostStep:
                              step_len=step_len, sigma_eta_start=sigma_eta_start,
                              sigma_eta_end=sigma_eta_end)
             return np.ascontiguousarray(np.maximum(bed, self._z_top), dtype=np.float64)
-        return _zlevel_bed(self._mesh, state, np.asarray(state.nearest_node), mask, self._z_top)
+        return _zlevel_bed(self._mesh, state, np.asarray(state.nearest_node), mask, self._z_top,
+                           stretch_end)
 
     def _check(self, k: int, status: np.ndarray, reason: np.ndarray, z: Optional[np.ndarray],
                z_bot: np.ndarray) -> None:
@@ -935,7 +981,8 @@ class PostStep:
 
     def _mesh_depth(self, state: ParticleState, mask: np.ndarray) -> np.ndarray:
         """The depth of each nearest node, for the particles the kernels run on (0 elsewhere); on a
-        mesh with velocities on the cell sides and levels the floor of the containing cell."""
+        mesh with velocities on the cell sides and levels the floor of the containing cell, at
+        rest where the layers move (``eta_nn`` holds the rest, :func:`cell_elevation`)."""
         nn = np.asarray(state.nearest_node)
         depth_nn = np.zeros(state.n_particles, dtype=np.float64)
         on = mask & (nn >= 0)
@@ -987,7 +1034,7 @@ class PostStep:
              vel, vel_next, dt_to_next, recon, step_len: float, sigma_eta_start, sigma_eta_end,
              t_n: float, g: int, time_dir: float, real_id: int, particle_offset: int,
              ice: Optional[Mapping[str, np.ndarray]] = None, samples=None,
-             step_inputs: Optional[Mapping[str, np.ndarray]] = None
+             step_inputs: Optional[Mapping[str, np.ndarray]] = None, stretch_end=None
              ) -> Tuple[Tuple[StatusProposal, ...], Dict[str, np.ndarray]]:
         """The proposals of the kernels for the post-hook ``state`` (after the periodic fold)
         and the properties they write.
@@ -1000,7 +1047,9 @@ class PostStep:
         reads (``ice_*``, ``coastal``) to arrays of length ``P``; ``samples``
         are the held Stage-2 samples of the step (required when a kernel reads
         a field); ``step_inputs`` maps the names of :attr:`step_names` to
-        arrays of length ``P`` (required when a kernel reads one).
+        arrays of length ``P`` (required when a kernel reads one);
+        ``stretch_end`` (moving layers) is the stretch of the cells at the end
+        of the step, the instant of ``z_bot``.
 
         Returns
         -------
@@ -1024,7 +1073,7 @@ class PostStep:
         mask = np.ascontiguousarray(~np.isin(state.status, self._ignore))
         z_bot = self._z_bot(state, mask, vel=vel, vel_next=vel_next, dt_to_next=dt_to_next,
                             recon=recon, step_len=step_len, sigma_eta_start=sigma_eta_start,
-                            sigma_eta_end=sigma_eta_end)
+                            sigma_eta_end=sigma_eta_end, stretch_end=stretch_end)
         zeros = np.zeros(n, dtype=np.int8)
 
         def codes(a):
@@ -1150,26 +1199,28 @@ class UpdateStep:
             nn[unset] = find_nearest_nodes(self._mesh, state.lon[unset], state.lat[unset])
         return mask, nn
 
-    def _bed_array(self, state: ParticleState, mask: np.ndarray, nn: np.ndarray) -> np.ndarray:
+    def _bed_array(self, state: ParticleState, mask: np.ndarray, nn: np.ndarray,
+                   stretch=None) -> np.ndarray:
         """``on_bed``: 1 where the step-start depth is at or below the bed of the column step.
 
         The comparison is exact: the column step gives a particle it clamps the depth of the bed
         itself, after the horizontal move of the step, and the next step starts from that position
-        and nearest node, so :func:`_zlevel_bed` returns the same number."""
-        bed = _zlevel_bed(self._mesh, state, nn, mask, float(self._mesh.z_levels[0]))
+        and nearest node, so :func:`_zlevel_bed` returns the same number: also where the layers
+        move, since the stretch at the end of a step and at the start of the next is one array."""
+        bed = _zlevel_bed(self._mesh, state, nn, mask, float(self._mesh.z_levels[0]), stretch)
         return np.ascontiguousarray(mask & (np.asarray(state.z) >= bed), dtype=np.float64)
 
     def _layer_arrays(self, state: ParticleState, mask: np.ndarray,
-                      nn: np.ndarray) -> Dict[str, np.ndarray]:
+                      nn: np.ndarray, stretch=None) -> Dict[str, np.ndarray]:
         """``layer`` and ``layer_dz`` of every particle at the step start: the layer of the
         run's 3-D step (``numerics.integrators._compute_layers`` with the step-start
         nearest node) and the full thickness of that layer of the level table; with
         velocities on the cell sides the layer of the containing cell and its thickness
-        there (:func:`kelp.numerics.side_velocity.module_layer`)."""
+        there and then (:func:`kelp.numerics.side_velocity.module_layer`)."""
         from ..numerics.integrators import _compute_layers, _get_z_levels
         if self._mesh.sides is not None:
             from ..numerics.side_velocity import module_layer
-            layer, dz = module_layer(self._mesh, state.lon, state.lat, state.z, nn, mask)
+            layer, dz = module_layer(self._mesh, state.lon, state.lat, state.z, nn, mask, stretch)
             return {"layer": layer, "layer_dz": dz}
         layer = _compute_layers(self._mesh, None, np.ascontiguousarray(state.z, np.float64),
                                 nn, mask)
@@ -1182,7 +1233,7 @@ class UpdateStep:
     def run(self, state: ParticleState, *, t: float, g: int, dt_abs: float, time_dir: float,
             samples=None, real_id: int, seed: Optional[Tuple[int, ...]] = None,
             pid_offset: int, release_g: Optional[np.ndarray] = None,
-            epoch: Optional[Tuple[str, str]] = None
+            epoch: Optional[Tuple[str, str]] = None, stretch=None
             ) -> Tuple[ParticleState, Dict[str, np.ndarray]]:
         """Stage 2 of the step starting at ``t`` (global step ``g``) for the step-start
         ``state``.
@@ -1204,6 +1255,9 @@ class UpdateStep:
             ``max(release step, 0)``; default from ``state``.
         epoch : (str, str), optional
             Overrides the constructor's epoch of ``n_j2000``.
+        stretch : float64 array (E,), optional
+            Moving layers: the stretch of the cells at the start of the step, for ``layer``,
+            ``layer_dz`` and ``on_bed``.
 
         Returns
         -------
@@ -1221,9 +1275,9 @@ class UpdateStep:
         if self._layers or self._on_bed:
             mask, nn = self._columns(state)
             if self._layers:
-                extra = self._layer_arrays(state, mask, nn)
+                extra = self._layer_arrays(state, mask, nn, stretch)
             if self._on_bed:
-                extra[_ON_BED] = self._bed_array(state, mask, nn)
+                extra[_ON_BED] = self._bed_array(state, mask, nn, stretch)
         if self._reason:
             # untracked reasons (no module of the run gives one): 0
             extra["reason"] = (np.zeros(n) if state.failure_reason is None else

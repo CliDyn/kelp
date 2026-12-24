@@ -567,7 +567,8 @@ class FlowSampler:
         fractional level coordinate ``s = nlev`` (the top of its deepest wet
         level plus that level's thickness: the partial bottom cell's own
         thickness for ``shrunk`` partial cells), at and below which the run's
-        velocity is zero (0 in a dry cell, NaN outside every cell).  The point is taken as
+        velocity is zero (0 in a dry cell, NaN outside every cell); where the layers
+        move, the floor below the moving surface at the release instant.  The point is taken as
         :meth:`velocity` takes it (rotated into the mesh frame, folded into a
         periodic window).
 
@@ -576,8 +577,8 @@ class FlowSampler:
         lon, lat : array_like
             Geographic positions (degrees), broadcast to one 1-D shape.
         release_sec : float
-            The release offset (s), finite and >= 0 (only a sigma mesh reads
-            the surface at its instant).
+            The release offset (s), finite and >= 0 (only a sigma mesh and moving
+            layers read the surface at its instant).
 
         Returns
         -------
@@ -618,7 +619,9 @@ class FlowSampler:
         nn = find_nearest_nodes(mesh, state.lon, state.lat)
         if mesh.sides is not None:
             # the floor of the containing cell
-            return cell_floor(mesh, *find_containing_elements(mesh, state.lon, state.lat, nn))
+            stretch = (None if mesh.sides.moving is None else self._bracket(r, t).a.stretch)
+            return cell_floor(mesh, *find_containing_elements(mesh, state.lon, state.lat, nn),
+                              stretch=stretch)
         if self._sigma:
             # the column the run's sigma step clamps a particle to, at the instant
             snap = self._bracket(r, t).a

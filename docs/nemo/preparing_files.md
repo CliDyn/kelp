@@ -27,9 +27,11 @@ grid (grid label `gn`); output on another grid (`gr`) has lost the C-grid and ca
 
 **Thickness that changes in time.** `thkcello` is published once (table `Ofx`, for
 example CanESM5) or for every month (table `Omon`). In the second case the layers of a column
-stretch together with the sea level, by up to about 10 % in shallow water. KELP computes with fixed
-thicknesses, so the script takes one record and divides each column by its stretching, which it
-reads from the cells above the lowest one: at rest these are as thick as their level. At river mouths
+stretch together with the sea level, by up to about 10 % in shallow water. The mesh file must hold the
+layers at rest, so the script takes one record and divides each column by its stretching, which it
+reads from the cells above the lowest one: at rest these are as thick as their level. KELP moves the layers in a run only when the `grid_T` files hold the
+thickness under the name `e3t` ([moving_layers.md](moving_layers.md)); `thkcello` is not read, and with published files
+the layers stay at rest. If you have your own NEMO output, keep `e3t`, `e3u` and `e3v` in it. At river mouths
 the top layer stretches differently from the rest; the median over the column passes over it.
 `deptho` does not replace `thkcello`: in EC-Earth3 it contradicts the number of wet levels in
 2492 of 65082 columns, and the files of CNRM-CM6-1 hold depths of cell centres under this name.
@@ -213,7 +215,8 @@ is an extra, parametrised transport that `uo` and `vo` do not contain.
    when all seeds lie in wet cells. After the run a variable of `mode.sample_vars` has a value at every record of a
    particle in the water; a missing value means a dry cell.
 3. **The vertical velocity at the surface.** It is what remains of the continuity sum, the motion of the sea surface, and must
-   be small. This is the check that finds wrong lengths and thicknesses:
+   be small. This is the check that finds wrong lengths and thicknesses. The script reads the layers at rest; in a run
+   with moving layers this number is 0 by construction, and the `moving layers:` line gives the surface residual instead:
 
 ```python
 import numpy as np

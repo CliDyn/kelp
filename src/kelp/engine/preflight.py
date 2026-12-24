@@ -99,11 +99,11 @@ CORE_ATTRIBUTES = frozenset({
     "ice_conc_units_attribute", "ice_conc_units_decision", "ice_conc_var", "ice_end_meaning",
     "ice_vector_frame", "ice_wet_mask_source", "integrator", "kelp_output_format", "kelp_run_record", "kelp_version",
     "max_age_days", "max_age_steps", "mesh_layout", "mesh_type", "mode_3d", "modules", "modules_realization_id",
-    "modules_record", "modules_seeds", "n_particles_run",
+    "modules_record", "modules_seeds", "moving_layers", "n_particles_run",
     "n_pulses", "n_steps", "output_float32", "partial_cells",
     "particle_offset", "periodic_lat", "periodic_lon", "prefetch_size", "random_draws",
     "release_dates", "rk45_h_min", "rk45_tol_m", "rotation_angles", "sample_interp",
-    "start_time_idx", "statistics_trajectories", "temporal_interp", "temporal_reconstruction",
+    "side_thickness", "start_time_idx", "statistics_trajectories", "temporal_interp", "temporal_reconstruction",
     "time_averaging", "time_dir", "time_offset", "time_stamp", "time_window", "uv_interp",
     "uv_vertical", "velocity_add_modules", "velocity_float32", "w_contract", "w_interp",
     "w_positive",
@@ -164,6 +164,12 @@ class ColumnPlan:
         driver (the one lock kernel of the run, of kind ``state`` or
         ``field``, each with its own template); None without a
         ``velocity_lock`` kernel.
+    kick_stretch : bool
+        Moving layers and a kick in a field ``A_z``: the column driver takes the stretch of the
+        particles' columns.
+    dz_min_stretch : float or None
+        Moving layers: the least stretch the answers of ``PreflightContext.dz_min`` hold for;
+        None when no module asked, and for layers at rest.
     """
     active: bool
     runs: bool
@@ -180,6 +186,8 @@ class ColumnPlan:
     update: Optional[Tuple[str, str, Any, Tuple[Any, ...]]] = None
     resolve: Optional[Tuple[str, str, Any, Tuple[Any, ...]]] = None
     lock: Optional[Tuple[str, str, Any, Tuple[Any, ...]]] = None
+    kick_stretch: bool = False
+    dz_min_stretch: Optional[float] = None
 
 
 # ---------------------------------------------------------------------------
@@ -278,7 +286,8 @@ _BED_STEPS_TEXT = ("the floor is a staircase of cells: a particle held at the be
 def _dz_min_sides(mesh, z_lo: float, z_hi: float) -> float:
     """:func:`dz_min` with velocities on the cell sides: the smallest thickness of the layers
     of the wet cells that overlap ``[z_lo, z_hi]``, the lowest layer of each cell with its own
-    thickness (:func:`kelp.numerics.side_velocity.cell_thickness`)."""
+    thickness (:func:`kelp.numerics.side_velocity.cell_thickness`).  Moving layers: every layer as
+    thick, and as deep, as with the least stretch of the records that were looked at."""
     from ..numerics.side_velocity import cell_thickness
     n, zw = mesh.sides.n_wet, mesh.sides.vertical.zw
     lowest, own = cell_thickness(mesh, np.arange(n), np.ones(n, dtype=bool),
@@ -286,6 +295,8 @@ def _dz_min_sides(mesh, z_lo: float, z_hi: float) -> float:
     above = int(lowest.max())           # reference layers with a wet layer below them
     top = np.concatenate([zw[lowest], zw[:above]])
     thick = np.concatenate([own, np.diff(zw)[:above]])
+    if mesh.sides.moving is not None:
+        top, thick = top * mesh.sides.moving.least, thick * mesh.sides.moving.least
     keep = (top < z_hi) & (top + thick > z_lo)
     return float(thick[keep].min()) if keep.any() else math.inf
 
@@ -486,7 +497,9 @@ def build_context(config, mesh, *, dt, time_dir, integrator, time_units, calenda
         z_levels_full=z_levels_full, bed_stepped=bool(mesh_facts.get("bed_stepped", False)),
         open_edges_known=mesh.sides is not None,
         maps=_map_texts(getattr(config.data, "maps", None)),
-        _mesh_share=mesh_share)
+        _mesh_share=mesh_share,
+        _least_stretch=(float(mesh.sides.moving.least)
+                        if on_sides and mesh.sides.moving is not None else None))
 
 
 def _map_texts(maps) -> Mapping[str, str]:
@@ -734,10 +747,11 @@ def _bound(resolved: ResolvedModules, hook: str):
                  if spec.hook == hook)
 
 
-def _render(kernels, hook: str, kind: str, properties=()):
+def _render(kernels, hook: str, kind: str, properties=(), *, stretch: bool = False):
     """``(source, fingerprint, layout, kernels)`` of a driver: rendered and walked, no file.
     ``properties`` (the run's ``PropertySpec`` objects) give the dtypes of the properties a
-    ``post_step``, ``update_state`` or ``post_resolve`` kernel writes."""
+    ``post_step``, ``update_state`` or ``post_resolve`` kernel writes; ``stretch`` is
+    ``ColumnPlan.kick_stretch``, for the column driver."""
     from kelp.backends.numba import hook_drivers
     from kelp.backends.numba.fingerprint import fingerprint_from_walk, walk_for_driver
     layout = hook_drivers.layout_of(kernels, hook, properties=properties)
@@ -749,7 +763,7 @@ def _render(kernels, hook: str, kind: str, properties=()):
               "resolve": hook_drivers.render_resolve_driver,
               "lock": hook_drivers.render_lock_driver,
               "field_lock": hook_drivers.render_field_lock_driver}[kind]
-    source = render(kernels, layout)
+    source = render(kernels, layout, stretch=True) if stretch else render(kernels, layout)
     walked = walk_for_driver([k.spec.function for k in kernels], hook_drivers.TEMPLATE_ROOTS[kind])
     return source, fingerprint_from_walk(source, walked), layout, tuple(kernels)
 
@@ -891,6 +905,14 @@ def preflight_modules(resolved: Optional[ResolvedModules], context: PreflightCon
     context = dataclasses.replace(
         context, modules={m.name: m.config for m in resolved.modules},
         statuses=frozenset(ParticleStatus(c).name for c in resolved.declared.statuses))
+    asked: List[bool] = []              # a module asked for the thinnest layer
+    if context._least_stretch is not None:
+        thinnest = context._dz_min
+
+        def noted(z_lo: float, z_hi: float) -> float:
+            asked.append(True)
+            return thinnest(z_lo, z_hi)
+        context = dataclasses.replace(context, _dz_min=noted)
 
     told = (set() if told is None else told) if warn else None
     results: Dict[str, Preflight] = {}
@@ -1088,10 +1110,11 @@ def preflight_modules(resolved: Optional[ResolvedModules], context: PreflightCon
 
     # the drivers (rendered and walked, never written here)
     init = column = None
+    kick_stretch = kick and context._least_stretch is not None and bool(context.var_az)
     if any(spec.hook == _INIT for m in resolved.modules for spec in m.kernels):
         init = _render(_bound(resolved, _INIT), _INIT, "init")
     if runs:
-        column = _render(_bound(resolved, _COLUMN), _COLUMN, "column")
+        column = _render(_bound(resolved, _COLUMN), _COLUMN, "column", stretch=kick_stretch)
     post = None
     if any(spec.hook == _POST for m in resolved.modules for spec in m.kernels):
         post = _render(_bound(resolved, _POST), _POST, "post", resolved.properties)
@@ -1124,7 +1147,8 @@ def preflight_modules(resolved: Optional[ResolvedModules], context: PreflightCon
         active=active, runs=runs, kick=kick, n_sub=int(n_sub), dt_sub=float(dt_sub),
         attributes=MappingProxyType(attributes), lines=tuple(lines), init=init, column=column,
         constants=MappingProxyType({k: MappingProxyType(v) for k, v in constants.items()}),
-        post=post, add=add, update=update, resolve=resolve, lock=lock)
+        post=post, add=add, update=update, resolve=resolve, lock=lock, kick_stretch=kick_stretch,
+        dz_min_stretch=context._least_stretch if asked else None)
     modules = tuple(dataclasses.replace(m, preflight=results[m.name]) for m in resolved.modules)
     return dataclasses.replace(resolved, modules=modules, plan=plan)
 

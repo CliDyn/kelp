@@ -199,7 +199,7 @@ def _sample_record_fields(state, mesh, vel, sample_interp, Dmin=0.5,
     post-step positions; particles outside the mobile set (alive or
     surfaced, ``MOBILE_STATUSES``) yield ``NaN`` (the sampler's contract).
     Sigma column geometry pulls eta from the *same* field the scalars came
-    from (``vel.eta``).  Sampling is direction-free — no
+    from (``vel.eta``), moving layers their stretch.  Sampling is direction-free — no
     ``time_dir`` enters here.  ``Dmin`` is the run's minimum sigma-column
     thickness (``numerics.Dmin``), the same floor the step uses.  When
     ``names`` is given, only variables in ``names`` are sampled.
@@ -219,7 +219,8 @@ def _sample_record_fields(state, mesh, vel, sample_interp, Dmin=0.5,
             arr, mesh, state.lon, state.lat,
             zs=state.z if arr.ndim == 2 else None,
             nearest=state.nearest_node, alive=alive,
-            eta=vel.eta, method=sample_interp, Dmin=Dmin)
+            eta=vel.eta, method=sample_interp, Dmin=Dmin,
+            stretch=getattr(vel, "stretch", None))
     return out or None
 
 
@@ -1587,7 +1588,7 @@ _SHARED_GC_WINDOW = 3
 
 #: VelocityField array attributes that ride the shared store
 _SHARED_VEL_FIELDS = ("u", "v", "eta", "w", "kh_zonal", "kh_meridional",
-                      "az")
+                      "az", "stretch")
 
 
 def _flatten_vel(vel: VelocityField):
@@ -1618,7 +1619,8 @@ def _assemble_vel(arrays, meta) -> VelocityField:
         kh_layout=meta.get("kh_layout"),
         uv_layout=meta.get("uv_layout", "element"),
         scalars=scal or None, az=arrays.get("az"),
-        uv_vertical=meta.get("uv_vertical", "layer"))
+        uv_vertical=meta.get("uv_vertical", "layer"),
+        stretch=arrays.get("stretch"))
 
 
 def _kelp_version() -> str:
@@ -3678,6 +3680,8 @@ def _run_single_realization(
     coast_rule = mesh.sides is not None and (beach_enabled
                                              or bool(getattr(modules, "modules", ())))
     on_land = [0, 0]
+    # moving layers: the stretch at the end of the last step made
+    stretch_end = None
     # what moves the particles without regard to the coast: icebergs, velocity terms and locks,
     # pure ice and the horizontal kick (that of the 3-D step on cell sides looks itself); then
     # the line of every step is followed (engine.coast).  A run without them does not come there
@@ -3811,6 +3815,11 @@ def _run_single_realization(
         if uv_vertical_option == "linear":
             # recorded only when on: option-off outputs carry no new attr
             writer.set_global_attr("uv_vertical", "linear")
+        moving = None if mesh.sides is None else mesh.sides.moving
+        if moving is not None:
+            writer.set_global_attr("moving_layers", "yes")
+            writer.set_global_attr("side_thickness", moving.side_thickness)
+            writer.set_depth_comment("metres below the moving surface")
     # Same pattern for periodic windows: caller-supplied writers get the
     # attrs too (run_tracking also sets them via construction metadata —
     # a doubled set overwrites with the same value).
@@ -4274,6 +4283,28 @@ def _run_single_realization(
                         nxt, reader, ds, mesh, mode, diffusion=diff_cfg,
                         sample_vars=sample_vars).eta
 
+        # Moving layers: their stretch at the start is that of ``vel``; at the end it comes
+        # from the function of time the next step starts with, so both are the same bits, also
+        # after a resume.  No record there (the end of the data): that of the start.
+        stretch_end = getattr(vel, "stretch", None)
+        if stretch_end is not None:
+            _end = None
+            if use_tinterp:
+                _end = _eta_at_time(
+                    (sim_time_end if sim_time_end is not None
+                     else sim_time + dt * direction),
+                    file_times, n_time_total, on_exhausted, direction, vel_cache, reader, ds,
+                    mesh, mode, diff_cfg, sample_vars, cycle=cyc, snap=_snap, field="stretch")
+            else:
+                nxt = file_idx + direction
+                if on_exhausted == "cycle":
+                    nxt %= n_time_total
+                if 0 <= nxt < n_time_total:
+                    _end = vel_cache.get(nxt, reader, ds, mesh, mode, diffusion=diff_cfg,
+                                         sample_vars=sample_vars).stretch
+            if _end is not None:
+                stretch_end = _end
+
         # Diffusion args for this step (None when disabled).
         diff_args = None
         if diff_cfg.enabled:
@@ -4371,7 +4402,7 @@ def _run_single_realization(
             state, update_stored = update_step.run(
                 state, t=_step_start(), g=global_step_i, dt_abs=dt,
                 time_dir=direction, samples=step_samples, real_id=realization_id,
-                pid_offset=particle_offset)
+                pid_offset=particle_offset, stretch=getattr(vel, "stretch", None))
         # Rotated frame: the start position, where the integrators evaluate
         # the recorded u/v — the base point for their un-rotation at record
         # time (copies: cheap, and immune to any in-place update further
@@ -4418,6 +4449,8 @@ def _run_single_realization(
             _sig_kw["sigma_eta_start"] = sigma_eta_start
         if sigma_eta_end is not None:
             _sig_kw["sigma_eta_end"] = sigma_eta_end
+        if stretch_end is not None:
+            _sig_kw["stretch_end"] = stretch_end
         # SURFACED particles drift with the flow at z = 0 (_step_mobile); the
         # step function is wrapped only when the modules declare SURFACED
         if ice_args is not None:
@@ -4464,12 +4497,14 @@ def _run_single_realization(
         columns = None
         if active_columns:
             # the run's own velocity for the means over a depth at every stage
-            from .engine.velocity_terms import ColumnSource, column_payload, column_table_of
+            from .engine.velocity_terms import (ColumnSource, column_payload, column_stretch,
+                                                column_table_of)
             _arrays, _alpha0, _dtn = column_payload(vel, vel_next, dt_to_next)
             columns = ColumnSource(
                 mesh=mesh, layout=vel.uv_layout,
                 table=column_table_of(column_tables, mesh, vel.uv_layout, _arrays[0].shape[0]),
-                arrays=_arrays, alpha0=_alpha0, dt_to_next=_dtn, fields=terms_setup["columns"])
+                arrays=_arrays, alpha0=_alpha0, dt_to_next=_dtn, fields=terms_setup["columns"],
+                stretch=column_stretch(vel, vel_next))
         if terms_setup is not None:
             # the velocity terms of this step: the stage clock of the step start and
             # step_len, the step's stream records, the held Stage-2 samples, the
@@ -4535,7 +4570,7 @@ def _run_single_realization(
                 recon=recon, step_len=step_len, sigma_eta_start=sigma_eta_start,
                 sigma_eta_end=sigma_eta_end, diff_args=diff_args, t_n=_step_start(),
                 g=global_step_i, time_dir=direction, real_id=realization_id,
-                particle_offset=particle_offset,
+                particle_offset=particle_offset, stretch_end=stretch_end,
                 **({"samples": step_samples} if step_samples is not None else {}))
             module_proposals = (_proposal,)
         state_pre = None
@@ -4617,7 +4652,12 @@ def _run_single_realization(
                 if _name in _names:
                     step_inputs[_name] = (np.zeros(state.n_particles) if _value is None
                                           else _value)
-            if "eta_nn" in _names:
+            if "eta_nn" in _names and stretch_end is not None:
+                # moving layers: the elevation their thickness holds, at the step end
+                from .engine.column import cell_elevation
+                step_inputs["eta_nn"] = cell_elevation(
+                    mesh, state, ~np.isin(state.status, _IGNORE_PROPOSALS), stretch_end)
+            elif "eta_nn" in _names:
                 # the elevation at the step end: the bracket of the clock after the step (none
                 # at the end of the records: the step's own); discrete mode the next record,
                 # else the step's
@@ -4642,6 +4682,7 @@ def _run_single_realization(
                 sigma_eta_start=sigma_eta_start, sigma_eta_end=sigma_eta_end,
                 t_n=_step_start(), g=global_step_i, time_dir=direction,
                 real_id=realization_id, particle_offset=particle_offset, ice=ice_in,
+                stretch_end=stretch_end,
                 **({"samples": step_samples} if step_samples is not None else {}),
                 **({"step_inputs": step_inputs} if step_inputs else {}))
             module_proposals = module_proposals + post_proposals
@@ -5020,7 +5061,8 @@ def _run_single_realization(
             state, _done, _planned, coast=not beach_enabled and mesh.sides is None,
             on_land=on_land, forcing_end=_forcing_end,
             # with modules _end_on_land has ended those on land
-            at_rest=(seedcheck.count_at_rest(mesh, state, three_d=bool(mode.Fdrift3D))
+            at_rest=(seedcheck.count_at_rest(mesh, state, three_d=bool(mode.Fdrift3D),
+                                             stretch=stretch_end)
                      if mesh.sides is not None and modules is None else 0)):
         print(_line)
     if not no_records and _done < _rec_every:
@@ -5563,8 +5605,9 @@ def _resolve_recon_stencil(bracket, n_time_total: int):
 
 def _eta_at_time(t, file_times, n_time_total, on_exhausted, direction,
                  vel_cache, reader, ds, mesh, mode, diffusion, sample_vars,
-                 pchip=False, *, cycle, snap=0.0):
-    """Surface elevation at time ``t`` as a step starting there would see it
+                 pchip=False, *, cycle, snap=0.0, field="eta"):
+    """Surface elevation (or the array ``field`` of the records: ``stretch`` of
+    moving layers) at time ``t`` as a step starting there would see it
     — the PCHIP stage at c = 0 where ``pchip`` and a 4-snapshot stencil
     exist (bit-identical to ``reconstruct_pchip``), else the linear payload
     blend (``_build_vel_payload``) — or None outside the data.  ``cycle``
@@ -5576,26 +5619,28 @@ def _eta_at_time(t, file_times, n_time_total, on_exhausted, direction,
     if bracket is None:
         return None
     idx_a, idx_b, ta, tb, tw = bracket
-    kw = dict(diffusion=diffusion, sample_vars=sample_vars)
+
+    def get(i):
+        return getattr(vel_cache.get(i, reader, ds, mesh, mode, diffusion=diffusion,
+                                     sample_vars=sample_vars), field)
     interval = tb - ta
     alpha = (tw - ta) / interval if interval > 0 else 0.0
     if idx_a == idx_b or abs(alpha) < 1e-12:
         # on a snapshot: the snapshot itself (PCHIP at s = 0 and the linear
         # blend both return it exactly) — without loading the next one early
-        return vel_cache.get(idx_a, reader, ds, mesh, mode, **kw).eta
+        return get(idx_a)
     if abs(alpha - 1.0) < 1e-12:
-        return vel_cache.get(idx_b, reader, ds, mesh, mode, **kw).eta
+        return get(idx_b)
     if pchip:
         stencil = _resolve_recon_stencil(bracket, n_time_total)
         if stencil is not None:
             from .numerics.temporal_reconstruct import _pchip_blend4
             idxs4, q = stencil
-            e = [vel_cache.get(i, reader, ds, mesh, mode, **kw).eta
-                 for i in idxs4]
+            e = [get(i) for i in idxs4]
             t4 = [float(file_times[i]) for i in idxs4]
             return _pchip_blend4(e[0], e[1], e[2], e[3], *t4, q)
-    ea = vel_cache.get(idx_a, reader, ds, mesh, mode, **kw).eta
-    eb = vel_cache.get(idx_b, reader, ds, mesh, mode, **kw).eta
+    ea = get(idx_a)
+    eb = get(idx_b)
     from .core.io import _blend
     return _blend(ea, eb, alpha)
 

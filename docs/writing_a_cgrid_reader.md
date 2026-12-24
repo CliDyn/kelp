@@ -13,7 +13,7 @@ A structured C-grid ocean model becomes an ordinary unstructured quadrilateral m
 |---|---|
 | Step-by-step `load_mesh`, `SideGrid` and `ZLevelSides` fields, sign conventions, seams/folds/tile joints, shore vs open edges and dry ring | [writing_a_cgrid_reader/mesh.md](writing_a_cgrid_reader/mesh.md): §1 to §3, §5, §6 |
 | Complete runnable 2 x 2 worked example with partial cells and continuity W | [writing_a_cgrid_reader/example.md](writing_a_cgrid_reader/example.md): §4 |
-| Velocity and scalar records (`open_dataset`, `read_velocities`), continuity W, interface `A_z`, `mesh.reader_data` | [writing_a_cgrid_reader/records.md](writing_a_cgrid_reader/records.md): §7 to §9 |
+| Velocity and scalar records (`open_dataset`, `read_velocities`), continuity W, interface `A_z`, layers that move with the sea surface, `mesh.reader_data` | [writing_a_cgrid_reader/records.md](writing_a_cgrid_reader/records.md): §7 to §9 |
 | `ReaderDeclaration`, readers outside the package, optional reader methods and `SideStreams` | [writing_a_cgrid_reader/declaration.md](writing_a_cgrid_reader/declaration.md): §10, §11 |
 | What `check_side_grid` catches and misses, refused core options, keys the reader must handle, contract test and template | [writing_a_cgrid_reader/checks_and_tests.md](writing_a_cgrid_reader/checks_and_tests.md): §12 to §15 |
 

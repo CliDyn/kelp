@@ -20,7 +20,9 @@ On a mesh with velocities on the cell sides (``mesh.sides``) the one member of
 every stencil is the cell that contains the point.  The velocity of a layer is
 that of the 3-D step in this layer (Delandmeter and van Sebille 2019), weighted
 with the thicknesses of the sides and of the cell, so no layer flows through a
-side that is closed there.
+side that is closed there.  Where the layers move (``stretch``) the table stays that
+of the layers at rest: the depth asked for is divided by the stretch ``J`` of the cell at the
+instant, and the transports the kernel blends are divided by it after the blend.
 
 Where the column of a node, an element or a cell ends is in a :class:`ColumnTable`.
 The last wet layer reaches the bed, which may lie above or below the lower
@@ -55,7 +57,8 @@ from .ice_drift import _stencil
 from .integrators import _exact_nearest_on, _fused_site_anchor, _mesh_gh_args
 from .interpolate import _leastsq_plane, _tinterp_point_uv
 from .sampling import _last_wet_layer
-from .side_velocity import _ABSENT, _interp_side_core, _side_mesh_args, cell_floor
+from .side_velocity import (_ABSENT, _interp_side_core, _side_mesh_args, cell_floor,
+                            locate_cells)
 
 
 class ColumnTable(NamedTuple):
@@ -311,8 +314,21 @@ def _loop_column_uv_side(
         ok[i] = 1.0
 
 
+def _stretch_at(mesh, stretch, alpha0, alpha, lon, lat, sel) -> np.ndarray:
+    """``J`` at the points ``sel``, 1 elsewhere and outside every cell: that of the records
+    ``(J_a, J_b, J_t)`` in the containing cell, blended as the kernels blend their fields."""
+    by, i = np.ones(lon.shape[0]), np.flatnonzero(sel)
+    if i.size:
+        e, found, _ = locate_cells(mesh, lon[i], lat[i])
+        i, e = i[found], e[found]
+        a, b, t = (j[e] for j in stretch)
+        by[i] = (1.0 - alpha) * ((1.0 - alpha0) * a + alpha0 * b) + alpha * t
+    return by
+
+
 def column_uv(mesh, table: ColumnTable, layout: str, arrays, alpha0: float, alpha: float,
-              lon, lat, depth, sel, *, at_depth: bool = False) -> Tuple[np.ndarray, ...]:
+              lon, lat, depth, sel, *, at_depth: bool = False,
+              stretch=None) -> Tuple[np.ndarray, ...]:
     """The velocity of the top layer and the anomaly of the mean over ``[0, depth]``.
 
     Parameters
@@ -340,6 +356,10 @@ def column_uv(mesh, table: ColumnTable, layout: str, arrays, alpha0: float, alph
         ``(n,)`` bool: the particles to evaluate.
     at_depth : bool
         The anomaly of the layer that holds ``depth``, not of the mean.
+    stretch : tuple of np.ndarray, optional
+        Moving layers (layout ``"side"``): ``VelocityField.stretch`` of the records ``a``,
+        ``b`` and ``t``; ``depth`` is then in metres below the moving surface.  None: layers at
+        rest.
 
     Returns
     -------
@@ -348,6 +368,11 @@ def column_uv(mesh, table: ColumnTable, layout: str, arrays, alpha0: float, alph
         the point has a velocity; elsewhere, and outside ``sel``, all are 0.  In a dry cell
         the velocity is 0 with ``ok`` 1, as in the step.
     """
+    if stretch is not None:
+        by = _stretch_at(mesh, stretch, alpha0, alpha, lon, lat, sel)
+        *speeds, ok = column_uv(mesh, table, layout, arrays, alpha0, alpha, lon, lat, depth / by,
+                                sel, at_depth=at_depth)
+        return (*(x / by for x in speeds), ok)
     out = tuple(np.zeros(lon.shape[0]) for _ in range(5))
     search = (*_mesh_gh_args(mesh), mesh.node_to_elems, mesh.node_to_elems_count,
               mesh.elem_nodes, mesh.nodes_lon, mesh.nodes_lat, _require_node_xyz(mesh),
@@ -372,13 +397,13 @@ _NO_COLUMN = ColumnTable(np.zeros(1), np.zeros(1, dtype=np.int32), np.zeros(1))
 
 
 def column_top_uv(mesh, layout: str, arrays, alpha0: float, alpha: float,
-                  lon, lat, sel) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+                  lon, lat, sel, *, stretch=None) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
     """The velocity of the top layer: ``(u_top, v_top, ok)`` of
-    :func:`column_uv`.  ``arrays`` may also be 2-D fields, each ``(C,)``."""
+    :func:`column_uv` (``stretch`` as there).  ``arrays`` may also be 2-D fields, each ``(C,)``."""
     if layout != "side":             # there the shape tells the surface from the layers
         arrays = [a[None, :] if a.ndim == 1 else a for a in arrays]
     u_top, v_top, _, _, ok = column_uv(mesh, _NO_COLUMN, layout, arrays, alpha0, alpha,
-                                       lon, lat, np.zeros(lon.shape[0]), sel)
+                                       lon, lat, np.zeros(lon.shape[0]), sel, stretch=stretch)
     return u_top, v_top, ok
 
 
@@ -457,7 +482,7 @@ def _loop_column_scalar(
 
 def column_scalar_mean(mesh, table: ColumnTable, x_a, x_b, alpha: float, lon, lat, depth, sel, *,
                        method: str, params: Optional[Tuple[float, float]] = None,
-                       offset: float = 0.0) -> Tuple[np.ndarray, np.ndarray]:
+                       offset: float = 0.0, stretch=None) -> Tuple[np.ndarray, np.ndarray]:
     """The mean of ``f(x - offset)`` over ``[0, depth]`` of a scalar ``x`` of the nodes, with
     ``mesh.sides`` of the cells.
 
@@ -480,6 +505,9 @@ def column_scalar_mean(mesh, table: ColumnTable, x_a, x_b, alpha: float, lon, la
         before the mean.  None: ``f(x) = x``.
     offset : float
         Subtracted from the value first (e.g. 273.15 for kelvin).
+    stretch : (np.ndarray, np.ndarray), optional
+        Moving layers: ``VelocityField.stretch`` of the records ``a`` and ``b``, as in
+        :func:`column_uv`; the value keeps its units.
 
     Returns
     -------
@@ -493,6 +521,8 @@ def column_scalar_mean(mesh, table: ColumnTable, x_a, x_b, alpha: float, lon, la
     if not cells and method not in ("barycentric", "nearest"):
         raise ValueError(f"method must be 'barycentric' or 'nearest', got {method!r}")
     c1, c2 = (0.0, 0.0) if params is None else params
+    if stretch is not None:
+        depth = depth / _stretch_at(mesh, (*stretch, stretch[1]), alpha, 0.0, lon, lat, sel)
     value = np.zeros(lon.shape[0])
     ok = np.zeros(lon.shape[0])
     _loop_column_scalar(

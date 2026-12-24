@@ -580,6 +580,7 @@ produced by `reader.read_velocities`.
 | `kh_layout` | `"node"` / `"element"` or `None` | mesh location of the Kh fields |
 | `scalars` | `dict` or `None` | optional node-based scalar fields for trajectory sampling |
 | `az` | `(K, N)`, `(M, E)`, or `None` | vertical diffusivity at interfaces (`diffusion.var_az`): `(K, N)` on node meshes, `(M, E)` on `SideGrid.az_columns` on side-velocity meshes |
+| `stretch` | `(E,)` or `None` | layer thickness now / at rest (`nemo/moving_layers.md`); `None`: at rest |
 
 The constructor checks the placement against the shapes: a 2-D field (`u`
 1-D) is always `"layer"`; `"level"` needs node layout, with or without `w`,

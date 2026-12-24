@@ -115,7 +115,7 @@ the number of holds; valid: add `hold` to `by`). One hold needs no `hold` key.
   `statistics.fields` entries without a field dim; each name `q` adds `min_<q>`,
   `max_<q>`, `min_n_<q>` and `max_n_<q>`. Refused: a field with several entries, a
   name that is both a variable and a field, two names whose columns would collide
-  (`q` and `n_q`), `z` or `w` in a 2-D run, `w` on a sigma mesh.
+  (`q` and `n_q`), `z` or `w` in a 2-D run, `w` on a sigma mesh or with moving layers.
   `exposure: {labels: name, layer: k, decay_per_day: [d0, ...]}` names a label
   definition, its layer (required when the definition has more than one layer)
   and 1 to 16 decay rates per day, finite, ≥ 0 and strictly increasing; it adds

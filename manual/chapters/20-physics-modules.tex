@@ -964,7 +964,8 @@ from the mesh geometry, independent of particle positions:
     $H_p \ll \operatorname{median}(\text{depth})$ have thinner physical layers than $\Delta z_{\min}$.
   \item \emph{Side-velocity meshes:} \fn{\_dz\_min\_sides} takes the smallest layer thickness across all wet
     cells overlapping $[z_{\text{lo}}, z_{\text{hi}}]$, using each cell's own partial bottom thickness
-    (\fn{cell\_thickness}) for its lowest wet layer. A single thin partial bottom cell sets $\Delta z_{\min}$
+    (\fn{cell\_thickness}) for its lowest wet layer, times the smallest stretch found before the run where the layers move
+    (\cref{sec:vert-moving}). A single thin partial bottom cell sets $\Delta z_{\min}$
     for the whole run (\cref{sec:mod-sides}).
 \end{itemize}
 

@@ -26,6 +26,8 @@ class NemoReaderData:
     face_levels: np.ndarray           #: (S,) wet levels of each side (umask / vmask), 0 = land
     cells: np.ndarray                 #: (E,) the T point of each element, wet ones first
     zps_refusal: Optional[str] = None  #: why a 3-D run is refused, if it is
+    moving_layers: str = "auto"       #: ``mesh.moving_layers``
+    side_rule: str = "layer"          #: ``mesh.nemo_side_thickness``
 
 
 def _side_points(j, i, layout):

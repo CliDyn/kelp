@@ -233,7 +233,8 @@ pulse is refused, shard 0 included (`configuration/data.md` §5).
   true depth of a slope can lie some metres under it. On a sigma mesh (FESOM-C) the line
   says "deeper than the still-water depth" and gives no warning, because the sea surface
   may stand higher; on a C-grid path (NEMO `nemo_grid: cgrid`, MITgcm) it says "on land or below the floor", where
-  the velocity is zero and a particle never moves; in a run with physics modules
+  the velocity is zero and a particle never moves (where the layers move with the sea surface
+  the line ends with "(still water)", because the floor taken is the one at rest: [nemo/moving_layers.md](nemo/moving_layers.md)); in a run with physics modules
   or beaching, one on land ends as `outside` and a module brings one below the
   floor back to it or above it (`cgrid_modules.md`, `beaching.md` §6).
 - **A line that is no numbers** (a header line, commas between the columns) is refused with

@@ -234,6 +234,12 @@ class VelocityField:
         (``u`` 1-D) is always ``"layer"``.  ``lerp``, ``LazyLerpField``,
         the PCHIP reconstruction and the shared cache keep it and refuse
         mixed placements.
+    stretch : np.ndarray or None
+        Moving layers on cell sides (``uv_layout="side"``, 3-D): the thickness of
+        each cell divided by that at rest, ``(E,)`` float64, 1 in dry cells.
+        ``u`` then holds the speed times the thickness of the side divided by
+        that at rest, and ``w`` the flow through the moving interfaces, 0 at the
+        surface.  Lerped when both sides carry it; None = layers at rest.
     """
     u: np.ndarray
     v: np.ndarray
@@ -247,6 +253,7 @@ class VelocityField:
     scalars: Optional[Dict[str, np.ndarray]] = None  # {varname: (N,) | (K-1, N) | (K, N)} node fields
     az: Optional[np.ndarray] = None  # vertical diffusivity (K, N) at interfaces
     uv_vertical: str = "layer"  # "layer" | "level" | "layer_linear"
+    stretch: Optional[np.ndarray] = None  # moving layers: thickness / thickness at rest, (E,)
 
     def __post_init__(self) -> None:
         # All-or-nothing: kh_zonal/kh_meridional/kh_layout must be
@@ -369,6 +376,14 @@ class VelocityField:
                     f"{self.az.shape} vs {other.az.shape}"
                 )
             az_interp = _blend(self.az, other.az, alpha)
+        stretch_interp = None
+        if self.stretch is not None and other.stretch is not None:
+            if self.stretch.shape != other.stretch.shape:
+                raise ValueError(
+                    "VelocityField.lerp: stretch shape mismatch "
+                    f"{self.stretch.shape} vs {other.stretch.shape}"
+                )
+            stretch_interp = _blend(self.stretch, other.stretch, alpha)
         return VelocityField(
             u=_blend(self.u, other.u, alpha),
             v=_blend(self.v, other.v, alpha),
@@ -382,6 +397,7 @@ class VelocityField:
             scalars=scalars_interp,
             az=az_interp,
             uv_vertical=uv_vertical,
+            stretch=stretch_interp,
         )
 
 
@@ -404,7 +420,8 @@ class LazyLerpField:
     """
 
     #: array fields blended on demand (mirrors VelocityField.lerp)
-    _LAZY_FIELDS = ("u", "v", "eta", "w", "kh_zonal", "kh_meridional", "az")
+    _LAZY_FIELDS = ("u", "v", "eta", "w", "kh_zonal", "kh_meridional", "az",
+                    "stretch")
 
     def __init__(self, vel_a: VelocityField, vel_b: VelocityField,
                  alpha: float) -> None:
@@ -439,6 +456,11 @@ class LazyLerpField:
             raise ValueError(
                 "LazyLerpField: az shape mismatch "
                 f"{vel_a.az.shape} vs {vel_b.az.shape}")
+        if (vel_a.stretch is not None and vel_b.stretch is not None
+                and vel_a.stretch.shape != vel_b.stretch.shape):
+            raise ValueError(
+                "LazyLerpField: stretch shape mismatch "
+                f"{vel_a.stretch.shape} vs {vel_b.stretch.shape}")
         both_kh = vel_a.kh_zonal is not None and vel_b.kh_zonal is not None
         if both_kh:
             if vel_a.kh_zonal.shape != vel_b.kh_zonal.shape:
@@ -530,6 +552,7 @@ class LazyLerpField:
             kh_zonal=self.kh_zonal, kh_meridional=self.kh_meridional,
             kh_layout=self.kh_layout, uv_layout=self.uv_layout,
             scalars=self.scalars, az=self.az, uv_vertical=self.uv_vertical,
+            stretch=self.stretch,
         )
 
 

@@ -7,7 +7,8 @@ description: Use when KELP is to track particles on NEMO output (ORCA family, re
 
 Authoritative references: **`docs/nemo.md`** (index of the C-grid path, layouts,
 3-D mixing, refusals, validation), **`docs/cgrid_modules.md`** (physics modules,
-bed and coast rules common to all C-grid meshes), and **`docs/configuration.md`** (keys `mesh.nemo_grid`,
+bed and coast rules common to all C-grid meshes), **`docs/nemo/moving_layers.md`** (layers that move with the
+sea surface), and **`docs/configuration.md`** (keys `mesh.nemo_grid`,
 `nemo_partial_cells`, `data.ncinput`, `ncinput_u/v`, `ncinput_scalars`). This skill is the
 adaptation workflow. The run itself follows **kelp-run**; the YAML mechanics
 **kelp-config**.
@@ -59,10 +60,7 @@ output. The default `tpoint` path is 2-D, E/N-aligned grids only.
    cavities are refused. Partial cells: `mesh.nemo_partial_cells: shrunk`
    (NEMO <= 4.2) or `porous` (NEMO 5); only the depth in metres differs, and
    3-D diffusion requires `shrunk` (`porous` with 3-D diffusion is refused).
-   z*/vvl output (a time-varying `e3t` in grid_T): a warning with the
-   deviation, fixed `e3*_0` geometry is used (transports off by ~eta/H) --
-   decide whether that is acceptable; there is no real z* yet. In 3-D,
-   `diffusion.scheme: uniform` with `kh_zonal == kh_meridional` and vertical
+   In 3-D, `diffusion.scheme: uniform` with `kh_zonal == kh_meridional` and vertical
    mixing (`diffusion.az_enabled: true` with `az_const` or W-point `var_az`)
    run on `[z_top, bed]` (`bed = floor - 1e-3 m`): kicks into dry cells, across
    land or a closed raster border (`docs/beaching.md` section 7), or below the
@@ -71,13 +69,28 @@ output. The default `tpoint` path is 2-D, E/N-aligned grids only.
    partial and thick bottom cells). With `var_az`,
    `numerics.diffusion.az_dt_sub_max` defaults to `300.0` s
    (`docs/diffusion.md` section 7, `docs/nemo/vertical_and_mixing.md` section 4b).
-6. **Seeds**: `lon lat depth_m` with depth positive down (3-D). A seed on land
+6. **Layers that move with the sea surface** (z*/vvl; a 3-D run). Look for `e3t`
+   in the grid_T files and for `e3u`, `e3v` in grid_U and grid_V
+   (`ncdump -h`), under exactly these names.
+   - `e3t` changes in time: KELP moves the layers by itself
+     (`mesh.moving_layers: auto`). All depths, seeds included, then count from
+     the moving surface.
+   - `e3u`, `e3v` missing: set `mesh.nemo_side_thickness` from the NEMO version
+     of the output: `layer` for 3.6 to 4.0.6; `column` for 5.x, for 4.2 with
+     `key_qco`, and for 4.0.7 / 4.2 with `nn_vvl_interp = 2` in `nam_vvl`. The
+     default `layer` is wrong for these. Ask for the namelist when unsure.
+   - `e3t` missing on a shelf or in an estuary: tell the user that the
+     transports are off by about tide height / depth, and that the model run can write `e3t`.
+   - Read the line `moving layers:` of `kelp info` and act on its warnings
+     (`docs/nemo/moving_layers.md`).
+   - The statistic `w` is refused, and particles cross fixed depth edges with the tide.
+7. **Seeds**: `lon lat depth_m` with depth positive down (3-D). A seed on land
    stays put with zero velocity without a physics module and without beaching
    (with a module or beaching, it ends `OUTSIDE`); in a 3-D run with a
    diffusion kick (`Kh > 0` or vertical mixing active), a seed below a wet
    cell's floor moves up to the bed on its first step and drifts thereafter.
    Check seed cells against the mesh's `tmask` first.
-7. **Arctic / transpolar**: add `mesh.rotation: fesom2` (cells degenerate above
+8. **Arctic / transpolar**: add `mesh.rotation: fesom2` (cells degenerate above
    ~88 N; the reader warns).
 
 ## Variable names → config keys
@@ -91,7 +104,8 @@ output. The default `tpoint` path is 2-D, E/N-aligned grids only.
 | `ssh`, `zos`, `sossheig`, `sshn` | free surface | auto alias; `mode.var_eta` |
 | `votemper`, `thetao`, `thetao_con`, `toce` | temperature | `mode.sample_vars` — EXACT name in grid_T, no alias |
 | `vosaline`, `so`, `so_abs`, `soce` | salinity | `mode.sample_vars` — exact name |
-| `e3t`, `e3t_0`, `e3t_1d`, `e3u_0`, `e3v_0` | layer thicknesses | mesh file (`e3t` in grid_T: z* check only) |
+| `e3t_0`, `e3t_1d`, `e3u_0`, `e3v_0` | layer thicknesses at rest | mesh file |
+| `e3t` (grid_T), `e3u` (grid_U), `e3v` (grid_V) | layer thicknesses at each record | read by these names when the layers move; `thkcello` is not read |
 | `glamf`, `gphif`, `glamt`, `gphit`, `nav_lon`, `nav_lat` | F / T coordinates | mesh file; F coordinates are required |
 | `e2u`, `e1v`, `e1t`, `e2t` | model face / cell widths | mesh file |
 | `tmask`, `bottom_level`, `top_level` | wet mask | mesh file (`mesh_mask` / `domain_cfg`) |
@@ -186,6 +200,6 @@ time: {start_time_idx: 0, n_steps: 240, on_exhausted: stop}
 ```
 
 For 3-D set `mode.Fdrift3D: true` (and drop `Fdrift2D`), add
-`mesh.nemo_partial_cells`, seed depths; the template is
+`mesh.nemo_partial_cells`, seed depths, and check the layers (point 6); the template is
 `examples/config_nemo_cgrid_3d.yaml`. Check `kelp info config.yaml` before the
 run: layout line, number of cells, first and last record time.

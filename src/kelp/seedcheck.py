@@ -39,6 +39,7 @@ class SeedCheck(NamedTuple):
     surface: int                      #: seeds at depth 0
     depths: Optional[Tuple[float, float]]    #: shallowest and deepest of the others (m)
     nearest: np.ndarray               #: nearest node of every seed (int32)
+    moving: bool = False              #: a 3-D run whose layers move: ``below`` in still water
 
 
 def negative_depth_text(z: np.ndarray) -> Optional[str]:
@@ -76,26 +77,29 @@ def _in_mesh_frame(mesh: Mesh, lon, lat, periodic_lon, periodic_lat):
     return lon, lat
 
 
-def _at_rest(mesh: Mesh, elem, inside, z, three_d: bool) -> Tuple[np.ndarray, np.ndarray]:
+def _at_rest(mesh: Mesh, elem, inside, z, three_d: bool,
+             stretch=None) -> Tuple[np.ndarray, np.ndarray]:
     """On a mesh with ``sides``: how far (m) the points lie below the floor of their cells
-    (0 in 2-D), and which have zero velocity, on land or not above that floor."""
+    (0 in 2-D), and which have zero velocity, on land or not above that floor.  ``stretch``:
+    as for :func:`kelp.numerics.side_velocity.cell_floor`."""
     if three_d:
         from .numerics.side_velocity import cell_floor
-        over = z - cell_floor(mesh, elem, inside)
+        over = z - cell_floor(mesh, elem, inside, stretch=stretch)
         return over, inside & (over >= 0.0)
     return np.zeros(z.size), inside & (mesh.sides.cell_levels[np.where(inside, elem, 0)] == 0)
 
 
-def count_at_rest(mesh: Mesh, state: ParticleState, *, three_d: bool) -> int:
+def count_at_rest(mesh: Mesh, state: ParticleState, *, three_d: bool, stretch=None) -> int:
     """How many ``ALIVE`` particles of ``state``, on a mesh with ``sides``, are on
-    land or below the floor of their cell: one containing-element search."""
+    land or below the floor of their cell: one containing-element search.  ``stretch``:
+    moving layers, ``VelocityField.stretch`` at the instant of ``state``."""
     i = np.flatnonzero(state.status == ParticleStatus.ALIVE)
     if not i.size:
         return 0
     elem, inside = find_containing_elements(mesh, state.lon[i], state.lat[i],
                                             state.nearest_node[i])
     return int(np.count_nonzero(_at_rest(mesh, elem, np.asarray(inside, dtype=bool), state.z[i],
-                                         three_d)[1]))
+                                         three_d, stretch)[1]))
 
 
 def check_seeds(mesh: Mesh, lon: np.ndarray, lat: np.ndarray, z: np.ndarray, *,
@@ -148,7 +152,8 @@ def check_seeds(mesh: Mesh, lon: np.ndarray, lat: np.ndarray, z: np.ndarray, *,
         excess_m=float(over[below].max()) if below.size else 0.0,
         surface=int(z.size - deeper.size),
         depths=(float(deeper.min()), float(deeper.max())) if deeper.size else None,
-        nearest=nearest)
+        nearest=nearest,
+        moving=bool(three_d) and getattr(mesh.sides, "moving", None) is not None)
 
 
 def _count(n: int, n_pulses: int) -> str:
@@ -174,6 +179,8 @@ def seeds_line(check: SeedCheck, n_pulses: int = 1) -> str:
                      else f", {n} under it ({lo:g} to {hi:g} m)")
     elif check.surface < check.n:
         text += " (a 2-D run: the depth column does not choose the layer)"
+    if check.moving:
+        text += " (still water)"
     return text
 
 
@@ -206,7 +213,7 @@ def seed_warnings(check: SeedCheck, lon: np.ndarray, lat: np.ndarray, z: np.ndar
         else:
             out.append(
                 f"{check.below} of {check.n} seeds lie on land or below the floor of their "
-                f"cell, the first in row {i + 1} (lon {float(lon[i]):g}, lat {float(lat[i]):g}, "
+                f"cell{' in still water' if check.moving else ''}, the first in row {i + 1} (lon {float(lon[i]):g}, lat {float(lat[i]):g}, "
                 f"{float(z[i]):g} m); the velocity is zero there and without a physics module "
                 "and without diffusion they never move (with a module or beaching, those on "
                 "land end as outside; a module brings those below the floor back to it or above "

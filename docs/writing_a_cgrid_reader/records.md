@@ -1,13 +1,13 @@
 # Writing a C-grid reader: records, vertical velocity, and `reader_data`
 
-> **Covers:** `open_dataset` and `read_velocities` contracts, computing continuity W with `w_from_side_fluxes`, building interface diffusivity `az` with `az_at_interfaces`, and storing private reader state in `mesh.reader_data`.
+> **Covers:** `open_dataset` and `read_velocities` contracts, computing continuity W with `w_from_side_fluxes`, building interface diffusivity `az` with `az_at_interfaces`, records of layers that move with the sea surface, and storing private reader state in `mesh.reader_data`.
 > **Index of the guide:** [writing_a_cgrid_reader.md](../writing_a_cgrid_reader.md); the sections keep their numbers over all its pages.
-> **Code:** `src/kelp/readers/_sides.py:gather`, `src/kelp/readers/_sides.py:w_from_side_fluxes`, `src/kelp/readers/_sides.py:az_at_interfaces`, `src/kelp/readers/_sides.py:refuse_other_times`.
+> **Code:** `src/kelp/readers/_sides.py:gather`, `src/kelp/readers/_sides.py:w_from_side_fluxes`, `src/kelp/readers/_sides.py:az_at_interfaces`, `src/kelp/readers/_sides.py:refuse_other_times`, `src/kelp/readers/_sides.py:cell_stretch`, `src/kelp/readers/_sides.py:side_stretch`, `src/kelp/readers/_sides.py:close_surface`.
 > **Verified at:** see `docs/doc_map.yaml` (stamped via check_doc_sync --bless).
 
 ## 7. Velocity and scalar records
 
-`open_dataset(path, v_path=None, w_path=None, mode_cfg=None)` must accept `v_path`, `w_path`, and `mode_cfg` (plus `u_path` if the reader supports `data.ncinput_u`, `diffusion` if the reader reads `diffusion.var_az`, and `scalar_paths, scalar_names` if the reader declares `scalar_files`), and return an `xarray.Dataset` with a `time` dimension. When variables are opened from `data.ncinput_scalars`, store `{variable: [file, ...]}` as JSON in `ds.attrs["scalar_sources"]` so `kelp.readers.scalar_sources(ds)` exposes them to `kelp info` and `engine/primary_cadence.py`. Use `kelp.readers._sides.refuse_other_times(reader, what, times, u_what, want)` to verify that every variable from a separate file shares U's exact timestamps.
+`open_dataset(path, v_path=None, w_path=None, mode_cfg=None)` must accept `v_path`, `w_path`, and `mode_cfg` (plus `u_path` if the reader supports `data.ncinput_u`, `diffusion` if the reader reads `diffusion.var_az`, `scalar_paths, scalar_names` if the reader declares `scalar_files`, and `mesh` if the reader must know the mesh to open the data), and return an `xarray.Dataset` with a `time` dimension. When variables are opened from `data.ncinput_scalars`, store `{variable: [file, ...]}` as JSON in `ds.attrs["scalar_sources"]` so `kelp.readers.scalar_sources(ds)` exposes them to `kelp info` and `engine/primary_cadence.py`. Use `kelp.readers._sides.refuse_other_times(reader, what, times, u_what, want)` to verify that every variable from a separate file shares U's exact timestamps.
 
 `read_velocities(ds, timestep, mesh, mode_cfg=None, diffusion=None, sample_vars=None, velocity_float32=False)` returns a `kelp.core.io.VelocityField` with `uv_layout="side"`:
 
@@ -16,6 +16,7 @@
 - **`w`**: `None` in 2-D; in 3-D, `(K + 1, E)` in m/s **positive downward** (same dtype as `u`), `0.0` at and below each cell's floor and in dry cells.
 - **`eta`**: `np.zeros(mesh.n_nodes, dtype=np.float64)`.
 - **`az`**: `None` unless the reader supports `diffusion.var_az` and the vertical kick is active (`kelp.numerics.diffusion.az_kick_runs(diffusion)` with `diffusion.var_az` set); when populated, an `(M, E)` `float64` array (always `float64`, even with `velocity_float32=True`) built with `kelp.readers._sides.az_at_interfaces` (§8).
+- **`stretch`**: `None` with layers at rest; otherwise the stretch of every cell (§8, "Layers that move with the sea surface").
 - **`scalars`**: `None` unless `sample_vars` is non-empty, in which case `read_scalar_fields` returns `{name: array}` of shape `(E,)` in 2-D or `(K, E)` in 3-D (matching the cell order of `elem_nodes`), with `NaN` in dry cells and at or below each column's floor (`k >= cell_levels`). A 2-D surface scalar read in a 3-D run can be returned with shape `(1, E)` or `(E,)`.
 
 Note that `mesh.sides.vertical` describes the mesh, not the run. When a 2-D run reads a 3-D mesh file (`mode.Fdrift3D: false`), `read_velocities` returns 1-D `u (S,)` and `w=None`; the kernel then skips the 3-D thickness ratios and uses the plain surface speeds.
@@ -38,6 +39,34 @@ When a 3-D reader supports `diffusion.var_az`, `kelp.readers._sides.az_at_interf
 
 - It verifies that every wet interface above a column's sea floor (`k < cell_levels[e]`) is finite (raising `ValueError` naming `name`, the count of wet cells, and `record` otherwise) and clips negative values above the floor to `0.0`.
 - Values stored in the file at or below the floor are ignored; every row `k >= cell_levels[e]` stores the linear continuation `lowest * (floor - z[k]) / (floor - zw[n - 1])` so linear interpolation in `az_field_kick` (`numerics/diffusion.py`) reaches `0.0` at each cell's exact `floor` (including partial bottom cells and bottom cells thicker than their reference layer). Dry cells hold `0.0`.
+
+### Layers that move with the sea surface
+
+What moving layers mean for a run is described in [nemo/moving_layers.md](../nemo/moving_layers.md). The core knows them by two things: `mesh.sides.moving` for the run and `VelocityField.stretch` for each record. `mesh.sides.vertical` stays the state at rest. The core allows one factor `J` per cell and record: a model in which only the top layer changes its thickness does not fit.
+
+**When the data are opened.** Give `open_dataset` a parameter `mesh=None`; KELP then hands the mesh over. Decide there, once, whether the layers move, and set the answer at every opening, also the answer "at rest" (the mesh may have served another dataset before):
+
+```python
+moving = MovingLayers(side_thickness="layer", least=least, most=most) if moves else None
+mesh.sides = dataclasses.replace(mesh.sides, moving=moving)
+```
+
+`side_thickness` is written into the output and the run record; `least` and `most` are the smallest and largest `J` in the records looked at (the sub-steps of the modules follow from `least`). Declare the option that switches this off with `MeshOption(..., record_default=False)`, so that records of runs without it stay as they were.
+
+**In `read_velocities`**, when `mesh.sides.moving` is not `None`:
+
+```python
+stretch, uneven = cell_stretch(e3, mesh.sides, record)              # J of every cell from its layer thicknesses e3 (K, n_wet)
+u = u * side_stretch(stretch, mesh.sides, "layer")                  # or: thickness of the side now / at rest, from the files
+w = close_surface(w_from_side_fluxes(u, mesh.sides), mesh.sides)    # the flow through the moving layers
+return VelocityField(u=u, v=np.empty(0, u.dtype), w=w.astype(u.dtype), eta=np.zeros(mesh.n_nodes),
+                     uv_layout="side", stretch=stretch)
+```
+
+- `stretch` is `(E,)` `float64`, above 0, and exactly 1 in dry cells. Every record of the run must have it.
+- `u` carries the flux of the model through the side at rest: the speed times the thickness now over that at rest.
+- `w` is 0 at the surface. `surface_residual` in `kelp.readers._sides` measures how well the thickness of the sides fits the change of `J` between two records; use it to check the rule for a new model.
+- Take the rule for the side thickness from the source code of the model, never from a good-looking result.
 
 ---
 

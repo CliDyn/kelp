@@ -33,7 +33,10 @@ interface depths are stored directly in `mesh.sigma` as metres
 (positive-down), for example `[0, 10, 20, 50, ...]`. The local bottom is a
 separate per-node depth in `mesh.depth`, so two columns can use different numbers
 of the shared levels but the level depths themselves never move. This is the
-arrangement used by the FESOM2 z-level model.
+arrangement used by the FESOM2 z-level model. One exception: in 3-D NEMO runs
+whose layers move with the sea surface, every column stretches its levels by a
+factor of its own, and the depth counts from the moving surface
+([nemo/moving_layers.md](nemo/moving_layers.md)).
 
 **sigma (`vertical_coord == "sigma"`).** Here the layers are
 **terrain-following**: each water column is split into the same number of layers,

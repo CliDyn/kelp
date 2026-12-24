@@ -528,7 +528,8 @@ an open edge of a regional mesh). In three dimensions,
 \code{SideGrid.vertical} holds a \fn{ZLevelSides} with the reference interface depths \code{zw} (matching
 \code{mesh.sigma}), each cell's bottom thickness \code{cell\_bottom\_e3}, the single partial level
 \code{side\_kb} and thickness \code{side\_e3} of each side, and \code{cell\_metres} (\code{"shrunk"} or
-\code{"porous"}, recorded in the trajectory output as \code{partial\_cells}).
+\code{"porous"}, recorded in the trajectory output as \code{partial\_cells}). \code{SideGrid.moving} is set when the layers move with the
+sea surface; \code{vertical} is then their state at rest (\cref{sec:vert-moving}).
 
 \paragraph{Seams and folds as interior sides.} Periodic seams, east--west halos, bipolar north folds and
 multi-tile joints are resolved by the reader into canonical side identifiers and signs, using the shared

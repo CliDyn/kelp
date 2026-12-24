@@ -1270,6 +1270,16 @@ class _NetCDF4Backend:
         self._ds.setncattr(str(name), value)
         self._end_write()
 
+    def set_depth_comment(self, text: str) -> None:
+        """Write the ``comment`` of ``z``."""
+        if self._flush_every > 0:
+            self._flush()
+        self._begin_write()
+        try:
+            self._ds.variables["z"].setncattr("comment", text)
+        finally:
+            self._end_write()
+
     @staticmethod
     def _replace_attrs(var, attrs):
         """Replace every attribute of ``var`` (``_FillValue`` kept) by ``attrs``."""
@@ -2001,6 +2011,10 @@ class _ZarrBackend:
         self._flush_block()
         self._store.attrs[str(name)] = value
 
+    def set_depth_comment(self, text: str) -> None:
+        """Write the ``comment`` of ``z``."""
+        self._store["z"].attrs["comment"] = text
+
     def _ensure_restart_block(self):
         """Create the restart block at the first checkpoint, the validity
         flag FIRST and written 0 (spec §7; zarr writes are immediate)."""
@@ -2406,6 +2420,11 @@ class TrajectoryWriter:
         """
         self._backend.set_time_units(str(units), calendar, origin_note,
                                      cycle_period)
+
+    def set_depth_comment(self, text: str) -> None:
+        """Set the ``comment`` of ``z``: what its metres are counted from, in a
+        run whose layers move (other runs write none)."""
+        self._backend.set_depth_comment(str(text))
 
     def write_release(self, lon, lat, z, time) -> None:
         """Write the per-particle release variables (spec §5).

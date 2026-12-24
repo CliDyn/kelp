@@ -2129,6 +2129,7 @@ def sample_field(
     eta: np.ndarray | None = None,
     method: str = "leastsq",
     Dmin: float = 0.5,
+    stretch: np.ndarray | None = None,
 ) -> np.ndarray:
     """Sample a scalar field at particle positions.
 
@@ -2174,6 +2175,9 @@ def sample_field(
         ``H = max(depth + eta, Dmin)`` -- pass the run's
         ``numerics.Dmin`` so the sample sits on the particle's column.
         Ignored on z-level meshes.
+    stretch : np.ndarray or None, shape ``(E,)``
+        With ``mesh.sides``, moving layers: ``VelocityField.stretch`` at the instant of the
+        sample.  Not used on other meshes.
 
     Returns
     -------
@@ -2206,7 +2210,8 @@ def sample_field(
     scalars are rare; the W kernels' own contract is unchanged).
     """
     if mesh.sides is not None:
-        return sample_side_cells(values, mesh, lons, lats, zs, alive=alive, nearest=nearest)
+        return sample_side_cells(values, mesh, lons, lats, zs, alive=alive, nearest=nearest,
+                                 stretch=stretch)
 
     # -- Validate method ----------------------------------------------------
     if method not in _METHOD_CODES:

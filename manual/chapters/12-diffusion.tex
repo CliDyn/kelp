@@ -165,11 +165,13 @@ meshes (\code{Mesh.sides}), the field sits on the containing wet cell's column (
 to zero, sets $A_z = 0$ at each wet cell's actual floor across partial bottom cells and bottom cells thicker
 than their reference layer (appending the deepest floor to the $A_z$ axis when it extends below the last
 reference interface), and continues that lowest wet layer's linear profile through all deeper rows so the
-profile reaches zero at the exact floor. Before any output file is created (in \code{kelp run},
+profile reaches zero at the exact floor. Where the layers move with the sea surface (\cref{sec:vert-moving}) the field is given on the
+layers at rest: the kick is made there, at the depth $\depx/J$ with the time $\dt_{\mathrm{sub}}/J^2$, and its result is multiplied by $J$;
+in metres the particles then spread as $A_z$ says, and an even column stays even. Before any output file is created (in \code{kelp run},
 \code{kelp info}, and \fn{FlowSampler}), \fn{readers.check\_az\_source} validates the reader, dimension, step
 keys, variable presence, vertical staggering, and starting-record wet values. The column bounds are the
 surface to the nearest node's floor on a z-level node or element mesh, the surface to the containing wet
-cell's bed ($\text{floor} - \SI{1e-3}{\metre}$) on a three-dimensional side-velocity mesh (with wet alive
+cell's bed ($\text{floor} - \SI{1e-3}{\metre}$, with moving layers the floor at the end of the step) on a three-dimensional side-velocity mesh (with wet alive
 particles projected into $[z_{\text{top}}, \text{bed}]$ by \fn{into\_column} before kicks act, so a seed below
 a wet cell's floor moves to the bed on its first step, while surfaced particles receive the horizontal kick at
 $z_{\text{top}}$ and skip the vertical kick), and the particle's end-of-step column less $z_{0b}$ on a sigma

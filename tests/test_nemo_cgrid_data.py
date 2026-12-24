@@ -129,6 +129,60 @@ def test_eorca025_zstar_warns_and_runs():
     assert np.isfinite(vel.w).all()
 
 
+@pytest.mark.parametrize("region", ["equatorial", "southern"])
+def test_eorca025_moving_layers(tmp_path, region):
+    """The layers move by themselves: ``e3t`` is one factor per column, ``e3u`` and ``e3v`` are read,
+    and W is nearer to the model's than with the layers at rest.  The files follow the column rule.
+    (Where rain and evaporation are as large as the motion of the surface W says nothing about the
+    layers: it is compared in the south only.)"""
+    from kelp.core.config import AppConfig, DataConfig, NumericsConfig, TimeConfig
+    from kelp.readers import _open_run_dataset, _prepare_dataset
+    from kelp.readers._sides import side_stretch
+    from kelp.readers.nemo.reader import _read_side_stretch
+    import warnings
+    import xarray as xr
+    mesh_file, grid_t = _link_eorca025(tmp_path, region)
+    rd, W = get_reader("nemo"), {}
+    for moving in ("auto", "off"):
+        config = AppConfig(
+            mode=ModeConfig(Fdrift2D=False, Fdrift3D=True, var_u="uo", var_v="vo"),
+            mesh=MeshConfig(type="nemo", meshpath=str(mesh_file), rotation="fesom2",
+                            options={"nemo_grid": "cgrid", "moving_layers": moving}),
+            data=DataConfig(ncinput=str(grid_t), time_averaging="instant"),
+            numerics=NumericsConfig(dt=600.0), time=TimeConfig(start_time_idx=0, n_steps=1))
+        mesh = rd.load_mesh(config.mesh)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore" if moving == "off" else "error")
+            ds = _open_run_dataset(rd, mesh, config)
+            _prepare_dataset(rd, mesh, ds, config.mode)
+        vel = rd.read_velocities(ds, 1, mesh, config.mode)
+        W[moving] = vel.w[1:-1, :mesh.sides.n_wet]
+        if moving == "off":
+            assert vel.stretch is None and mesh.sides.moving is None
+            continue
+        sides, J = mesh.sides, vel.stretch
+        assert sides.moving.side_thickness == "files"
+        rows, n = mesh.reader_data, sides.n_wet
+        lay = rows.layout
+        with xr.open_dataset(grid_t) as dt:
+            e3t = dt["e3t"].isel({dt["e3t"].dims[0]: 1}).values.astype(float)
+        j, i = np.divmod(rows.cells[:n], lay.shape[1])
+        i = i - int(lay.pad_cols)
+        rest = sides.vertical.zw[sides.cell_levels[:n] - 1] + sides.vertical.cell_bottom_e3[:n]
+        wet = np.arange(e3t.shape[0])[:, None] < sides.cell_levels[:n]
+        np.testing.assert_allclose(J[:n], np.where(wet, e3t[:, j, i], 0.0).sum(0) / rest, rtol=1e-12)
+        np.testing.assert_allclose((e3t[:, j, i] / np.diff(sides.vertical.zw)[:, None])[0], J[:n], rtol=2e-7)
+        edge = (sides.side_cells[:, 1] < 0) & ~sides.closed_sides
+        inner = (np.arange(e3t.shape[0])[:, None] < rows.face_levels) & ~edge
+        far = np.abs(side_stretch(J, sides, "column") / _read_side_stretch(ds, 1, mesh) - 1.0)[inner]
+        assert np.quantile(far, 0.999) < 1e-6
+    if region == "southern":
+        with xr.open_dataset(Path(_d) / "eorca025_southern_W.nc") as dw:
+            wo = -np.nan_to_num(dw["wo"].isel({dw["wo"].dims[0]: 1}).values.astype(float))[1:, j, i]
+        rms = {k: np.sqrt(np.mean((a - wo)[wet[1:]] ** 2)) for k, a in W.items()}
+        assert rms["auto"] < 0.25 * rms["off"] and rms["auto"] < 1e-3 * np.sqrt(np.mean(wo[wet[1:]] ** 2))
+
+
 # --- topology on real grids ----------------------------------------------------
 # ORCA05 (F-pivot, halo columns + halo row), eORCA025 (T-pivot, halo-free), ORCA2
 # (T-pivot with halos; CMIP5 output, topology only).  Directories are looked up

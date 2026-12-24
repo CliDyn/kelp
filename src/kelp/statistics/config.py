@@ -4114,7 +4114,7 @@ def velocity_writers_of(config) -> Tuple[str, ...]:
     return tuple(resolved.velocity_writers) if resolved is not None else ()
 
 
-def info_lines(config, ds) -> List[str]:
+def info_lines(config, ds, mesh=None) -> List[str]:
     """The ``kelp info`` summary of the ``statistics:`` section.
 
     The item lines and the stage-1 estimate (the decoded inputs, from
@@ -4206,7 +4206,7 @@ def info_lines(config, ds) -> List[str]:
     run_declared = declared_of(config)
     run_properties = properties_of(config)
     run_expiry = getattr(config.time, "max_age_days", None) is not None
-    _config_refusals(stats, config.mode, config.numerics, ds,
+    _config_refusals(stats, config.mode, config.numerics, ds, mesh=mesh,
                      mesh_type=getattr(config.mesh, "type", None),
                      declared=run_declared, expiry=run_expiry,
                      primary_mask=primary_mask_of(config),

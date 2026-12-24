@@ -83,7 +83,8 @@ with the column height `H = max(depth + eta, Dmin)` at the release instant,
 interpolated as the run's step interpolates it (`numerics.w_interp`): that is `H`
 itself unless `mode.max_levels` cuts the levels above the bed;
 on a side-velocity C-grid path (NEMO `nemo_grid: cgrid`, MITgcm) the floor of the cell that holds the point (the partial
-bottom cell's own thickness for shrunk partial cells), at and below which the run's
+bottom cell's own thickness for shrunk partial cells; with layers that move with the sea surface, the depth of the floor
+below the surface at the release instant), at and below which the run's
 velocity is zero (0 in a dry cell, NaN outside every cell).
 
 The module is imported lazily as `kelp.statistics.sample_velocity` /

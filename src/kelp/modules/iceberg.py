@@ -1670,8 +1670,9 @@ class Iceberg:
             bed = ("" if cfg["bed_map"] or not np.any(context.depth > 0.0)
                    else "the bed is that of the "
                    + ("cell" if len(context.z_levels) else "nearest node") + ", ")
-            notes.append(f"{bed}the sea surface at 0 m; bergs slide along closed sides and leave "
-                         "through open edges")
+            surface = "its elevation" if context.layers_move else "0 m"
+            notes.append(f"{bed}the sea surface at {surface}; bergs slide along closed sides and "
+                         "leave through open edges")
         if cfg["bed_map"] is not None:
             rule = ("the least depth within half a length of the centre"
                     if cfg["bed_map"]["under"] == "footprint" else "the depth at the centre")
