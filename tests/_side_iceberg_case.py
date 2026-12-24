@@ -140,11 +140,12 @@ def mitgcm(folder, *, days, u=0.0, v=0.0, temp=1.0, salt=34.0, names=("UVEL", "V
                                   reader="mitgcm")}
 
 
-def config(folder, sea, seeds, streams, *, change=None, **kw) -> Path:
-    """``berg_config`` for the files of :func:`nemo` and :func:`mitgcm`, without the keys that a
-    mesh with velocities on the cell sides does not take."""
-    def on_sides(doc):
-        doc["mesh"] = {"type": sea.layout, "meshpath": str(sea.mesh)}
+def on_sides(sea, change=None):
+    """The edit of the document of ``berg_config`` for the files of :func:`nemo`, :func:`fold` and
+    :func:`mitgcm`; ``change(doc)`` is applied after it."""
+    def edit(doc):
+        doc["mesh"] = {"type": sea.layout, "meshpath": str(sea.mesh),
+                       **{k: v for k, v in doc["mesh"].items() if k == "rotation"}}
         for key in ("var_u", "var_v", "var_w", "var_eta"):
             doc["mode"].pop(key, None)
         for key in ("uv_interp", "sample_interp", "w_interp"):
@@ -158,4 +159,74 @@ def config(folder, sea, seeds, streams, *, change=None, **kw) -> Path:
             doc["modules"]["iceberg"].update(temp_var="THETA", salt_var="SALT")
         if change is not None:
             change(doc)
-    return ic.berg_config(folder, sea, seeds, streams, change=on_sides, **kw)
+    return edit
+
+
+def config(folder, sea, seeds, streams, *, change=None, **kw) -> Path:
+    """``berg_config`` for the files of :func:`nemo` and :func:`mitgcm`, without the keys that a
+    mesh with velocities on the cell sides does not take."""
+    return ic.berg_config(folder, sea, seeds, streams, change=on_sides(sea, change), **kw)
+
+
+#: the records of :func:`fleet` (days); the run of 32 steps of 6 h takes the first eight days
+FLEET_DAYS = np.arange(0.0, 11.1, 0.25)
+
+
+def fleet(folder, sea=None, streams=None, *, border="land", three_d=True, seeds=ic.FLEET,
+          n_steps=ic.FLEET_STEPS, change=None, **kw):
+    """The case of ``tests/_iceberg_case.fleet`` as NEMO files: ``(configuration, ocean,
+    streams)``.  The same current, water, wind, ice and bed of 200 m in the south-east; no tide,
+    since the sea surface of these files is at 0 m.  ``sea`` and ``streams`` of an earlier call
+    are used again."""
+    folder = Path(folder)
+    if sea is None:
+        sea, streams = nemo(
+            folder, days=FLEET_DAYS, border=border, three_d=three_d,
+            u=lambda d, z, lon, lat: 0.25 * np.exp(-z / 200.0) + 0.02 * (lat + 65),
+            v=lambda d, z, lon, lat: 0.03 * np.sin(d + lon) * np.exp(-z / 100.0),
+            temp=lambda d, z, lon, lat: 1.5 - 0.004 * z + 0.05 * (lon - ic.LON0) + 0.0 * lat,
+            salt=lambda d, z, lon, lat: 33.8 + 0.002 * z + 0.0 * lon,
+            bed=lambda lon, lat: np.where((lon > -50.0) & (lat < -65.0), 200.0, 400.0),
+            ice={"conc": lambda d, lon, lat: np.where(lon < -51.5, 0.95, 0.1),
+                 "u": lambda d, lon, lat: 0.1 + 0.02 * np.sin(d) + 0.0 * lon, "v": 0.05,
+                 "volume": 2.5})
+        streams["atmos"] = ic.wind(
+            folder, FLEET_DAYS, lambda d, lon, lat: 8.0 * np.cos(0.5 * d) + 0.1 * lat + 6.5,
+            lambda d, lon, lat: 6.0 * np.sin(0.5 * d) + 0.05 * lon)
+    cfg = config(folder, sea, seeds, streams, dt=ic.FLEET_DT, n_steps=n_steps, change=change, **kw)
+    return cfg, sea, streams
+
+
+def fold(folder, *, days, vy=0.5, temp=1.0, salt=34.0):
+    """The tripolar grid with an F-pivot north fold of ``tests/_nemo_cgrid_orca.py`` (around 0 E,
+    0 N; the fold is the segment of the equator between 1 W and 1 E) as files of a surface run,
+    with the discrete flow of ``vy`` m/s to the north.  No bed: run it with ``grounding: false``."""
+    from tests._nemo_cgrid_orca import strip
+    from tests.test_nemo_cgrid import _orca_fields
+    folder = Path(folder)
+    folder.mkdir(parents=True, exist_ok=True)
+    g, flon, flat, tmask, e2u, e1v, u, v = _orca_fields("F", True, vy)
+    xr.Dataset({
+        "tmask": (("z", "y", "x"), strip(tmask, True)[None].astype(float)),
+        "nav_lon": (("y", "x"), g.xy["T"][0]), "nav_lat": (("y", "x"), g.xy["T"][1]),
+        "glamf": (("y", "x"), flon), "gphif": (("y", "x"), flat),
+        "e2u": (("y", "x"), e2u), "e1v": (("y", "x"), e1v)}).to_netcdf(folder / "mesh.nc")
+    clock = {"time_counter": ("time_counter", *ic._time(days)["time"][1:])}
+
+    def var(a, units):
+        return (("time_counter", "y", "x"), np.broadcast_to(a, (len(days), *flon.shape)).copy(),
+                {"units": units})
+    for point, data in (("U", {"u": var(u, "m/s")}), ("V", {"v": var(v, "m/s")}),
+                        ("T", {"temp": var(temp, "degC"), "salt": var(salt, "psu"),
+                               "ssh": var(0.0, "m")})):
+        xr.Dataset(data, coords=clock).to_netcdf(folder / f"ocean_{point}.nc")
+    lon, lat = g.xy["T"]
+    return ic.Ocean("nemo", folder / "mesh.nc", folder / "ocean_T.nc", False, lon.ravel(),
+                    lat.ravel(), np.zeros(lon.size), None)
+
+
+def cell_of(lon, lat):
+    """``(row, column)`` of the cell of :func:`nemo` that holds a position."""
+    edge = (N / 2) * STEP
+    return (np.floor((np.asarray(lat) - ic.LAT0 + edge) / STEP).astype(int),
+            np.floor((np.asarray(lon) - ic.LON0 + edge) / STEP).astype(int))

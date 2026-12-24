@@ -180,8 +180,9 @@ the base:
   from the current of §2.1.
 - An iceberg that is aground or held at a coast is at rest, so its slip is the speed of
   that current. One that slides along a coast has the velocity of the slide.
-- `T_b` is the temperature at the keel, linear between the middles of the layers
-  (`basal_level: keel`, the default), or that of the top layer (`surface`).
+- `T_b` is the temperature at the keel (`basal_level: keel`, the default), or that of the top
+  layer (`surface`). At the keel it is linear between the middles of the layers; on C-grids it
+  is the value of the layer the keel lies in, like every scalar sampled there.
 - The ice has a temperature of -4 °C.
 - **Why the reference matters.** An iceberg drifts with the mean current over its draft.
   Where the current decreases with depth, the water at the keel is slower than the
