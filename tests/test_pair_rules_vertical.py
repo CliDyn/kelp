@@ -143,7 +143,7 @@ def test_capability_rows(module):
     order = [r.row_id for r in capabilities.ROWS]
     at = order.index("biofouling_2d")
     assert order[at:at + 3] == ["biofouling_2d", "regulated_sinking_2d", "fesomc_sigma"]
-    text = (Path(__file__).parents[1] / "docs" / "architecture.md").read_text()
+    text = (Path(__file__).parents[1] / "docs" / "capabilities.md").read_text()
     assert capabilities.render_markdown().strip() in text
 
 

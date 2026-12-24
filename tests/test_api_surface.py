@@ -118,7 +118,7 @@ def test_preflight_field_lists():
         "_seed_weights", "_field_units", "_primary_units", "ts_convention",
         "release_z", "_statistics_weights", "_field_has_depth", "_primary_depths",
         "statuses", "resuspension", "mesh_cut", "beaching_enabled", "z_levels_full",
-        "bed_stepped", "open_edges_known", "_mesh_share", "_az_columns"]
+        "bed_stepped", "open_edges_known", "_mesh_share"]
     assert [f.name for f in dataclasses.fields(StreamFieldInfo)] == [
         "stream", "role", "source_names", "units", "has_depth", "ice_units"]
     assert dataclasses.fields(StreamFieldInfo)[-1].default is None
@@ -142,7 +142,6 @@ def test_preflight_field_lists():
     assert added["open_edges_known"].default is False
     with pytest.raises(ValueError, match="built without a mesh"):
         added["_mesh_share"].default()
-    assert added["_az_columns"].default is None
 
 
 def test_builtin_ids_in_range_and_unique():

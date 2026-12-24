@@ -20,6 +20,7 @@ from kelp.cli.main import main as kelp
 from kelp.core.config import load_config
 from kelp.core.mesh import find_nearest_nodes
 from kelp.core.particles import ParticleStatus, make_state
+from kelp.numerics.diffusion import reflect_depth
 from kelp.numerics.integrators import euler_step, rk2_step, rk4_step
 from kelp.numerics.side_velocity import BED_GAP, interp_side_velocity_3d
 from kelp.tracking import run_tracking
@@ -27,7 +28,8 @@ from tests import _side_reader, _surface_drift_synth as sd
 from tests import test_side_reader_contract as contract
 from tests._nemo_cgrid_orca import strip
 from tests.test_nemo_cgrid import _orca_fields
-from tests.test_side_diffusion import _draws, _mesh, _one_kick
+from tests._az_reference import draws
+from tests.test_side_diffusion import _draws, _mesh
 from tests.test_side_drift import (ALIVE, DT, FACTOR, GRID, OUTSIDE, SPAN, T0, TILES, _assert_ends,
                                    _config, _integrate, _ramp, _refused, _run, _wind,
                                    the_reader)  # noqa: F401  (registers the reader)
@@ -240,13 +242,11 @@ def test_what_a_3d_run_takes(tmp_path, capsys):
     run, wind and waves among them.  Mutant: the text of the row as before -> red."""
     _write(tmp_path, REST, three_d=True, dt_file=SPAN)
     more = _wind(tmp_path, 5.0, 0.0)
-    more["modules"]["oil"] = {
-        "rho_kgm3": 880, "mu_pas": 0.05, "sigma_ow": 0.022, "temp_var": "temp", "salt_var": "salt",
-        "evaporation": "none", "windage": 0, "entrainment": False}
-    _refused(_config(tmp_path, "oil", [[0.5, 0.5, 0.0]], more, three_d=True), capsys,
-             "module 'oil", "row 'side_3d': with velocities on the cell sides a 3-D run takes "
-             "buoyancy, dvm, biofouling, regulated_sinking, bgc_traits, windage, stokes, iceberg "
-             "and sea_ice with mode: two_state")
+    more["modules"]["sea_ice"] = {"mode": "pure", "conc_var": "a_ice"}
+    _refused(_config(tmp_path, "ice", [[0.5, 0.5, 0.0]], more, three_d=True), capsys,
+             "module 'sea_ice", "row 'side_3d': with velocities on the cell sides a 3-D run takes "
+             "buoyancy, dvm, biofouling, regulated_sinking, bgc_traits, windage, stokes, oil, "
+             "iceberg and sea_ice with mode: two_state")
 
 
 # ---------------------------------------------------------------------------
@@ -493,7 +493,8 @@ def test_beside_mixing(tmp_path, monkeypatch):
     np.testing.assert_allclose(x[:, 1] * H, lon_end, rtol=0, atol=1e-12)
     np.testing.assert_allclose(y[:, 1] * H, np.where(done, lat_k, lat), rtol=0, atol=1e-12)
     bed = np.where(lon_end > H, 20.0, 100.0) - BED_GAP
-    want = np.array([_one_kick(z[i], az, 0.0, DT, i, bed[i])[1] for i in range(P)])
+    want = reflect_depth(z + math.sqrt(2.0 * az * DT) * np.array([draws(i)[0] for i in range(P)]),
+                         0.0, bed)
     np.testing.assert_allclose(out["z"][:, 0], want, rtol=1e-12)
     # some leave the shallow side and go deeper than its floor
     assert ((lon > H) & (lon_end < H) & (want > 20.0)).sum() >= 10
@@ -568,8 +569,6 @@ def test_cut_and_split(tmp_path):
 
 
 @pytest.mark.parametrize("what,words", [
-    ("oil", ("module 'oil", "row 'side_3d'")),
-    ("sea_ice", ("module 'sea_ice", "row 'side_3d'")),
     ("beaching", ("beaching",)),
     ("rk45", ("row 'rk45'",)),
     ("wind_fraction", ("wind_fraction", "refused in 3-D")),
@@ -579,13 +578,7 @@ def test_what_stays_refused(tmp_path, capsys, what, words):
     _write(tmp_path, REST, three_d=True, dt_file=SPAN)
     more = _wind(tmp_path, 5.0, 0.0)
     numerics = {}
-    if what == "oil":
-        more["modules"]["oil"] = {
-            "rho_kgm3": 880, "mu_pas": 0.05, "sigma_ow": 0.022, "temp_var": "temp",
-            "salt_var": "salt", "evaporation": "none", "windage": 0, "entrainment": False}
-    elif what == "sea_ice":
-        more["modules"]["sea_ice"] = {"mode": "pure", "conc_var": "a_ice"}
-    elif what == "beaching":
+    if what == "beaching":
         numerics["beaching"] = {"enabled": True, "criteria": ["coastal_element"]}
     elif what == "rk45":
         numerics["integrator"] = "rk45"

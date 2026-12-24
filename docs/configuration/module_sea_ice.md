@@ -17,19 +17,23 @@ Ready templates: `examples/config_sea_ice_fesom2.yaml`,
 supports two modes:
 
 - **`mode: pure`** (default; 2-D only, horizontal diffusion off, `fesom2` node
-  mesh or `healpix` dual mesh): particles drift with the primary sea-ice
-  velocity (`mode.var_u` / `mode.var_v`, e.g. `uice` / `vice`), masked where
-  `conc_var < conc_floor`, and retire when the ice under them disappears, with
-  optional coastal `LANDFAST` anchoring, `year_class`, and `diagnostics: true`.
+  mesh, `healpix` dual mesh, or C-grid side meshes `nemo` `cgrid` / `mitgcm`,
+  [sea_ice/cgrid.md](../sea_ice/cgrid.md) §14): particles drift with the primary
+  sea-ice velocity (`mode.var_u` / `mode.var_v`, e.g. `uice` / `vice`, `siu` /
+  `siv`, `SIuice` / `SIvice`), masked where `conc_var < conc_floor`, and retire
+  when the ice under them disappears, with optional coastal `LANDFAST`
+  anchoring, `year_class`, and `diagnostics: true`.
 - **`mode: two_state`** (2-D or 3-D z-level, `mode.uv_vertical: layer`,
-  `fesom2` or `healpix` dual mesh, diffusion off or `uniform` with `split`; in
-  2-D RK2/RK4 runs also `em`/`m1` with `split_rk`):
-  ocean velocity is the primary field and sea-ice velocity (`u`, `v`) and
-  concentration (`conc`) come from a `data.aux_streams` mesh stream on the
-  run's own mesh. Particles drift with the ocean in water, freeze into the ice
-  when concentration reaches `A_in` (moving with the masked ice velocity at
-  every integrator stage with no horizontal diffusion, staying at the surface,
-  and discarding windage/Stokes terms), and release back into the ocean when
+  `fesom2`, `healpix` dual mesh, or C-grid side meshes `nemo` `cgrid` /
+  `mitgcm`, [sea_ice/cgrid.md](../sea_ice/cgrid.md) §14; diffusion off or
+  `uniform` with `split`, and in 2-D RK2/RK4 runs on node meshes also `em`/`m1`
+  with `split_rk`): ocean velocity is the primary field and sea-ice velocity
+  (`u`, `v`) and concentration (`conc`) come from a `data.aux_streams` stream
+  on the run's own mesh (`reader: fesom2`, `healpix`, `nemo`, or `mitgcm`).
+  Particles drift with the ocean in water, freeze into the ice when
+  concentration reaches `A_in` (moving with the masked ice velocity at every
+  integrator stage with no horizontal diffusion, staying at the surface, and
+  discarding windage/Stokes terms), and release back into the ocean when
   concentration falls below `A_out`.
 
 ```yaml
@@ -51,7 +55,7 @@ modules:
 modules:
   sea_ice:
     mode: two_state
-    stream: ice              # data.aux_streams entry (reader: fesom2 | healpix; u, v, conc)
+    stream: ice              # data.aux_streams entry (reader: fesom2 | healpix | nemo | mitgcm; u, v, conc)
     conc_floor: 0.01
     A_in: 0.40
     A_out: 0.15
@@ -101,7 +105,7 @@ and in `kelp info`.
 
 | Key | Default | Valid | Refusal |
 |---|---|---|---|
-| `stream` | required | name of a `data.aux_streams` entry (`fesom2` or `healpix`) with roles `u`, `v`, `conc` | missing: `stream is required in mode: two_state; valid: the name of a data.aux_streams entry with the roles u, v and conc` |
+| `stream` | required | name of a `data.aux_streams` entry (`fesom2`, `healpix`, `nemo`, or `mitgcm`, matching the run's mesh) with roles `u`, `v`, `conc` | missing: `stream is required in mode: two_state; valid: the name of a data.aux_streams entry with the roles u, v and conc` |
 | `conc_floor` | `0.01` | `0 < conc_floor <= A_out` | `conc_floor <v> is above A_out <v>; valid: 0 < conc_floor <= A_out` |
 | `A_in` | `0.40` | `A_out <= A_in < 1` | `A_in <v> is below A_out <v>; valid: conc_floor <= A_out <= A_in < 1`; `A_in == A_out` emits a `UserWarning` |
 | `A_out` | `0.15` | `conc_floor <= A_out <= A_in` | see `conc_floor` and `A_in` |
@@ -242,4 +246,6 @@ true`, keeps ice particles and surface slicks together under `budget`'s
   `tests/test_velocity_lock.py`, `tests/test_kh_scale_restore.py`,
   `tests/test_post_resolve.py`, `tests/test_status_initial.py`,
   `tests/test_module_lock_contract.py`, and
-  `tests/test_two_state_core_rules.py`.
+  `tests/test_two_state_core_rules.py`; C-grid side-velocity sea-ice tests live
+  in `tests/test_side_ice.py`, `tests/test_side_ice_files.py`, and
+  `tests/test_side_ice_runs.py`.

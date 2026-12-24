@@ -1,27 +1,24 @@
-"""The vertical ``A_z`` kick in runs without a vertical physics module: the warning when its
-step is too long for the curvature of ``A_z``, and its sub-steps under
-``numerics.diffusion.az_dt_sub_max``.
+"""The sub-steps of the vertical ``A_z`` kick in runs: 300 s where a field ``A_z`` is read and
+``numerics.diffusion.az_dt_sub_max`` is not set, one kick in each step for a constant ``A_z``.
 
-All runs are small synthetic FESOM2 runs over 400 m of water (``tests/_shelf_case``).
+All runs are small synthetic FESOM2 runs over 400 m of water (``tests/_shelf_case``).  The kick
+itself: ``tests/test_az_field_kick.py``.
 """
 from __future__ import annotations
 
 import json
-from types import SimpleNamespace
 
 import numpy as np
 import pytest
 import xarray as xr
 import yaml
 
-from kelp.numerics.az_substeps import AzRecordMonitor, az_sub_steps, az_warning_text
+from kelp.numerics.az_substeps import az_dt_sub_max, az_sub_steps, sub_steps_text
 from tests import _shelf_case as shelf
 from tests._shelf_case import LEVELS, kelp, line
 
-#: a mixed layer of 40 m over calm water, m2/s: min 1/|A_z''| = 1071 s, the bound 10.7 s
+#: a mixed layer of 40 m over calm water, m2/s
 PROFILE = np.interp(LEVELS, [0, 5, 10, 20, 40, 60, 400], [1e-4, 2e-2, 5e-2, 4e-2, 1e-4, 1e-5, 1e-5])
-#: linear in depth: no curvature
-LINEAR = 1.0e-3 + 1.0e-6 * LEVELS
 AZ = {"enabled": True, "scheme": "uniform", "seed": 5, "az_enabled": True, "var_az": "Av"}
 STILL = {"buoyancy": {"w_sink": {"source": "constant", "value": 0.0},
                       "surface_outcome": "clamp_alive", "bed_outcome": "clamp_alive"}}
@@ -42,54 +39,49 @@ def _diffusion(**kw):
     return {"diffusion": {**AZ, **kw}}
 
 
-def _kicks(warned):
-    return [w for w in warned if "the A_z kick" in w]
-
-
 def _z(path):
     with xr.open_dataset(path) as ds:
         return ds["z"].values.copy(), dict(ds.attrs)
 
 
-def test_a_long_step_warns_once_and_the_sub_steps_keep_the_column_mixed(mixed, tmp_path):
-    """Five days at ``dt`` 3600 s: without sub-steps three quarters of the upper 20 m are
-    empty, and the run says so once, with the key to set; with the key the column stays even.
+def test_the_column_stays_mixed_at_any_step(mixed, tmp_path):
+    """Five days at ``dt`` 3600 s: one kick in each step and the 12 sub-steps of the default
+    both keep the column even; the run, its output and ``kelp info`` name the sub-steps.
 
-    Red before: no warning, and the key without effect."""
+    Red before: with one kick three quarters of the upper 20 m are empty, and that was the
+    default."""
     seeds = _column(12000)
-    share = {}
-    for name, keys in (("one", {}), ("sub", {"az_dt_sub_max": 10.0})):
+    for name, keys, n in (("one", {"az_dt_sub_max": 3600.0}, 1), ("default", {}, 12)):
         cfg = shelf.config(mixed, tmp_path / name, seeds, n_steps=120,
                            numerics={**_diffusion(**keys), "output_freq": 24})
-        ran = kelp("run", cfg)
-        said = _kicks(ran.warned)
+        ran, info = kelp("run", cfg), kelp("info", cfg)
+        text = {1: "1 sub-step of 3600 s", 12: "12 sub-steps of 300 s"}[n]
+        assert line(ran.out, "Diffusion:").endswith(f" in {text}")
+        assert line(info.out, "A_z kick:") == f"A_z kick: {text} in each step"
+        assert not any("A_z" in w for w in ran.warned)
         z, attrs = _z(tmp_path / name / "tracks.nc")
-        share[name] = (np.histogram(z[:, -1], [0, 20, 40, 60, 100, 400])[0]
-                       / (12000 * np.array([20, 20, 20, 40, 300]) / 400))
-        if keys:
-            assert said == [] and attrs["diffusion_az_n_sub"] == 360
-            assert "in 360 sub-steps of 10 s" in line(ran.out, "Diffusion:")
-        else:
-            assert len(said) == 1 and "numerics.diffusion.az_dt_sub_max: 10 " in said[0]
-            assert "of the record of 2010-01-0" in said[0] and "diffusion_az_n_sub" not in attrs
-    assert share["one"][0] < 0.5 and share["one"][2] > 1.5
-    np.testing.assert_allclose(share["sub"], 1.0, atol=0.1)
+        assert attrs.get("diffusion_az_n_sub", 1) == n
+        share = (np.histogram(z[:, -1], [0, 20, 40, 60, 100, 400])[0]
+                 / (12000 * np.array([20, 20, 20, 40, 300]) / 400))
+        np.testing.assert_allclose(share, 1.0, atol=0.15)
 
 
 def test_the_sub_steps_are_those_of_the_column_step(mixed, tmp_path):
     """The run with ``buoyancy`` at speed 0 (the vertical column step) and the run without
-    modules hold the same depths bit for bit, with and without ``az_dt_sub_max``.
+    modules hold the same depths bit for bit: by default (12 sub-steps), with 6 and with one.
 
     Mutant: the draw of every sub-step under the component of the first -> red."""
     seeds = _column(200)
-    for keys in ({}, {"az_dt_sub_max": 700.0}):
+    for keys, n in (({}, 12), ({"az_dt_sub_max": 700.0}, 6), ({"az_dt_sub_max": 3600.0}, 1)):
         got = []
         for modules in ({}, STILL):
-            folder = tmp_path / f"{len(keys)}{bool(modules)}"
+            folder = tmp_path / f"{n}{bool(modules)}"
             cfg = shelf.config(mixed, folder, seeds, n_steps=10, modules=modules,
                                numerics=_diffusion(**keys))
             assert kelp("run", cfg).code == 0
-            got.append(_z(folder / "tracks.nc")[0])
+            z, attrs = _z(folder / "tracks.nc")
+            assert attrs.get("column_n_sub" if modules else "diffusion_az_n_sub", 1) == n
+            got.append(z)
         np.testing.assert_array_equal(got[0], got[1])
 
 
@@ -119,8 +111,8 @@ def test_constant_a_z_on_the_step_function():
 
 def test_jobs_shards_and_the_run_record(mixed, tmp_path):
     """Jobs and shards of a run with sub-steps give its bytes; the key is part of the run
-    record, so a resumed job with another value is refused, while ``az_guard_f`` (a factor of
-    the warning) and a kick that is off leave the record alone."""
+    record, so a resumed job with another value is refused.  ``az_guard_f``, a key of earlier
+    versions, is an unknown key: one warning, the same run."""
     seeds = _column(40)
     num = _diffusion(az_dt_sub_max=900.0)
     whole = shelf.config(mixed, tmp_path / "w", seeds, n_steps=9, numerics=num)
@@ -138,7 +130,9 @@ def test_jobs_shards_and_the_run_record(mixed, tmp_path):
     guard.write_text(yaml.safe_dump(doc))
     with pytest.raises(ValueError, match="az_dt_sub_max"):
         kelp("run", other, "--resume")
-    assert kelp("run", guard, "--resume").code == 0
+    ran = kelp("run", guard, "--resume")
+    assert ran.code == 0
+    assert ["az_guard_f" in w and "has no effect" in w for w in ran.warned].count(True) == 1
     np.testing.assert_array_equal(_z(tmp_path / "l" / "tracks.nc")[0], want)
     part = shelf.config(mixed, tmp_path / "s", seeds[15:], n_steps=9, numerics=num,
                         data={"particle_offset": 15})
@@ -146,57 +140,29 @@ def test_jobs_shards_and_the_run_record(mixed, tmp_path):
     np.testing.assert_array_equal(_z(tmp_path / "s" / "tracks.nc")[0], want[15:])
 
 
-def test_info_says_what_the_run_says(mixed, tmp_path):
-    cfg = shelf.config(mixed, tmp_path, _column(5), numerics=_diffusion(az_dt_sub_max=60.0))
-    info = kelp("info", cfg)
-    assert info.code == 0
-    assert line(info.out, "A_z kick:") == "A_z kick: 60 sub-steps of 60 s in each step"
-    assert "az_dt_sub_max: 10 " in line(info.out, "warning: the A_z kick")
-    fine = shelf.config(mixed, tmp_path, _column(5), numerics=_diffusion(az_dt_sub_max=10.0))
-    assert "warning: the A_z kick" not in kelp("info", fine).out
-    bad = shelf.config(mixed, tmp_path, _column(5), numerics=_diffusion(az_dt_sub_max=-5.0))
+def test_the_default_and_the_key(mixed, tmp_path):
+    """300 s with a field, one kick with a constant ``A_z``, a set value always; the value in
+    effect is in the run record; a bad one is refused by the run and by ``kelp info``."""
+    assert [az_dt_sub_max(m, v) for m, v in ((None, "Av"), (None, None), (900.0, "Av"),
+                                             (900.0, None))] == [300.0, None, 900.0, 900.0]
+    assert [az_sub_steps(3600, m) for m in (None, 1e9, 3600, 3599, 7)] == [1, 1, 1, 2, 515]
+    assert [az_sub_steps(-dt, None, "Av") for dt in (100, 300, 301, 3600)] == [1, 1, 2, 12]
+    assert sub_steps_text(-600.0, 2) == "2 sub-steps of 300 s"
+    seeds = _column(5)
+    for name, keys, said, kept in (
+            ("field", {}, "A_z kick: 12 sub-steps of 300 s in each step", 300.0),
+            ("set", {"az_dt_sub_max": 60.0}, "A_z kick: 60 sub-steps of 60 s in each step", 60.0),
+            ("const", {"var_az": None, "az_const": 1e-3}, None, None)):
+        cfg = shelf.config(mixed, tmp_path / name, seeds, n_steps=1, numerics=_diffusion(**keys))
+        out = kelp("info", cfg).out
+        assert "A_z kick:" not in out if said is None else line(out, "A_z kick:") == said
+        assert kelp("run", cfg, "--resume").code == 0
+        record = json.loads(_z(tmp_path / name / "tracks.nc")[1]["kelp_run_record"])
+        assert record["run"]["numerics"]["diffusion"].get("az_dt_sub_max") == kept
+    bad = shelf.config(mixed, tmp_path, seeds, numerics=_diffusion(az_dt_sub_max=-5.0))
     text = "numerics.diffusion.az_dt_sub_max: -5.0; valid: a finite number > 0 (s), or null"
     info = kelp("info", bad)
     assert info.code == 1 and info.err.strip().endswith(f"error: {text}")
     with pytest.raises(ValueError, match="az_dt_sub_max: -5.0; valid"):
         kelp("run", bad)
     assert not (tmp_path / "tracks.nc").exists()
-
-
-@pytest.mark.parametrize("modules", [{}, STILL])
-def test_a_later_record_is_told_once_at_the_end(tmp_path, modules):
-    """Three days linear in depth, then curved ones, the sixth most: nothing at the start, one
-    warning at the end with the date of the worst record.
-
-    Red before: with the module one warning per curved record, without one none."""
-    az = np.tile(LINEAR, (8, 1))
-    az[3:] = 0.1 * PROFILE
-    az[5] = PROFILE
-    case = shelf.build(tmp_path / "in", u=0.0, az=az)
-    cfg = shelf.config(case, tmp_path / "run", _column(5), dt=7200.0, n_steps=80,
-                       modules=modules, numerics=_diffusion())
-    ran = kelp("run", cfg)
-    said = _kicks(ran.warned)
-    assert len(said) == 1 and "of the record of 2010-01-06 12:00" in said[0], said
-    assert "at the record of 2010-01-06 12:00" in line(ran.out, "A_z records:")
-    assert "warning" not in kelp("info", cfg).out
-
-
-def test_monitor_and_text():
-    """The first records are told at once, later ones not again; the step is rounded down."""
-    z, depth = LEVELS, np.array([400.0])
-
-    def rec(profile):
-        return SimpleNamespace(az=np.asarray(profile)[:, None])
-
-    mon = AzRecordMonitor(z, depth, dt=3600.0, dt_sub=3600.0, f=None)
-    assert "record 0" in mon.visit([(0, rec(0.1 * PROFILE))])
-    assert mon.visit([(0, rec(PROFILE)), (1, rec(PROFILE))]) is None and mon.end_warning() is None
-    assert "at record 1 (f 0.01)" in mon.summary_line()
-    told = AzRecordMonitor(z, depth, dt=3600.0, dt_sub=3600.0, f=None, warned=True)
-    assert told.visit([(0, rec(PROFILE))]) is None and told.end_warning() is None
-    assert AzRecordMonitor(z, depth, dt=1.0, dt_sub=1.0, f=None).summary_line() is None
-    assert [az_sub_steps(3600, m) for m in (None, 1e9, 3600, 3599, 7)] == [1, 1, 1, 2, 515]
-    for bound, step in ((10.714, "10"), (0.0999, "0.099"), (2349.0, "2300"), (1.0, "1")):
-        assert f"az_dt_sub_max: {step} " in az_warning_text(3600, 3600, bound, 0.01, 0.5, "x")
-    assert "its step of 60 s is 0.056 times" in az_warning_text(3600, 60, 10.714, 0.01, 0.5, "x")

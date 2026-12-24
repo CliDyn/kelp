@@ -104,12 +104,12 @@ or on the native output.
 
 ### Step-length speed warning
 
-On the start record of each realization, preflight computes
-`q = |u_ice| · |dt| / h_node` over all nodes with finite `A · scale >=
-conc_floor` and finite `u`, `v`, where `h_node` is the node's shortest
-incident element edge (great-circle length on `mesh.r_earth`). If the 99th
-percentile of `q` exceeds `0.5`, KELP warns to consider a smaller
-`numerics.dt`.
+On node meshes (FESOM2, HEALPix), on the start record of each realization,
+preflight computes `q = |u_ice| · |dt| / h_node` over all nodes with finite
+`A · scale >= conc_floor` and finite `u`, `v`, where `h_node` is the node's
+shortest incident element edge (great-circle length on `mesh.r_earth`). If the
+99th percentile of `q` exceeds `0.5`, KELP warns to consider a smaller
+`numerics.dt`. This warning is not computed on C-grid meshes ([§14](cgrid.md)).
 
 ### 10.5 Ice stream data rules (units, cadence, and HEALPix open water)
 
@@ -132,11 +132,15 @@ opened, except the HEALPix 5 % guard, which runs when each record is read:
   to the RK stage times, so coverage, caching, and read-ahead include the
   end-of-step post evaluation (even for Euler or RK2 where no stage hits
   `t_end`).
-- **HEALPix open water and FESOM2 frame:** on HEALPix ice streams, `u`, `v`,
-  `conc`, and any thickness/volume role are read with open-water support (an
-  all-NaN ice-free record is accepted with one warning per stream and role, and
-  non-finite values are never zeroed), and the 5 % non-finite guard runs on
-  `(u, v, conc)` over wet pixels with `A * scale >= conc_floor` at each record
-  read. A record that fails it stops the run at that read, so `kelp info` does not
-  see it and the output written so far stays on disk. On FESOM2 ice streams, `check_fesom_frame` checks the `u`/`v` files as
-  for primary velocities.
+- **HEALPix open water, FESOM2 frame, and C-grid closed sides:** on HEALPix ice
+  streams, `u`, `v`, `conc`, and any thickness/volume role are read with
+  open-water support (an all-NaN ice-free record is accepted with one warning per
+  stream and role, and non-finite values are never zeroed), and the 5 %
+  non-finite guard runs on `(u, v, conc)` over wet pixels with
+  `A * scale >= conc_floor` at each record read. A record that fails it stops
+  the run at that read, so `kelp info` does not see it and the output written
+  so far stays on disk. On FESOM2 ice streams, `check_fesom_frame` checks the
+  `u`/`v` files as for primary velocities. On C-grid ice streams (`nemo`,
+  `mitgcm`), closed sides are checked for non-zero speeds at open (first record
+  with any non-zero speed) and on every record read, while missing speeds on
+  open sides stay `NaN` ([§14](cgrid.md)).

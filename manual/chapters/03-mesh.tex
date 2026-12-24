@@ -570,12 +570,13 @@ layout agree, and in three dimensions that \code{mesh.sigma} equals \code{sides.
 hook on starting records) before any output. Physics modules follow the capability matrix
 (\cref{sec:mod-capabilities}) and the rules of \cref{sec:mod-sides}: in three dimensions a side-velocity
 mesh runs \code{buoyancy} (constant speeds and settling laws), \code{dvm}, \code{biofouling},
-\code{regulated\_sinking}, \code{bgc\_traits}, \code{windage}, and \code{stokes} (\code{source: waves};
-row \code{side\_3d} refuses all other modules), and in two dimensions \code{windage}, \code{stokes} (also
-with \code{uniform} horizontal diffusion), and \code{bgc\_traits}; \code{oil}, \code{iceberg},
-\code{sea\_ice}, and auxiliary streams whose reader is the C-grid mesh itself are refused. The seeding helpers
-\fn{generate\_grid} and \fn{generate\_around\_point} retain only points that fall inside wet cells
-(\code{cell\_levels > 0}).
+\code{regulated\_sinking}, \code{bgc\_traits}, \code{windage}, \code{stokes} (\code{source: waves}), and
+\code{sea\_ice} (\code{mode: two\_state} with a sea-ice stream of the run's own reader; row \code{side\_3d}
+refuses all other modules), and in two dimensions \code{windage}, \code{stokes} (also with \code{uniform}
+horizontal diffusion), \code{bgc\_traits}, and \code{sea\_ice} (\code{mode: pure} and \code{mode: two\_state});
+\code{oil}, \code{iceberg}, and plain (non-ice) auxiliary fields on C-grid stream readers are refused. The
+seeding helpers \fn{generate\_grid} and \fn{generate\_around\_point} retain only points that fall inside wet
+cells (\code{cell\_levels > 0}).
 
 \paragraph{Adding another C-grid reader.} Because the core reads only \code{Mesh.sides},
 \code{VelocityField.uv\_layout = "side"} and the optional reader hooks (\fn{ReaderDeclaration},
@@ -587,7 +588,8 @@ contract, declaration hooks and helper functions are documented in \code{docs/wr
 \codeanchor{\raggedright \fn{SideGrid} (with \code{closed\_sides} and \code{az\_columns}), \fn{ZLevelSides},
 \fn{coast\_cells} and \fn{check\_side\_grid}
 (\srcfile{core/side\_grid.py}); \fn{compact\_sides}, \fn{gather}, \fn{w\_from\_side\_fluxes},
-\fn{az\_at\_interfaces} and \fn{refuse\_other\_times} (\srcfile{readers/\_sides.py}); \fn{MeshOption} and
+\fn{az\_at\_interfaces}, \fn{refuse\_other\_times}, \fn{refuse\_speeds\_on\_land} and \fn{SideStreams}
+(\srcfile{readers/\_sides.py}); \fn{MeshOption} and
 \fn{ReaderDeclaration} (\srcfile{readers/\_declare.py}); \fn{refuse\_run}, \fn{check\_layout} and
 \fn{kick\_length\_warning} (\srcfile{side\_checks.py}); \fn{interp\_side\_single}, \fn{interp\_side\_velocity},
 \fn{interp\_side\_velocity\_3d}, \fn{side\_step\_3d}, \fn{apply\_side\_kicks}, \fn{into\_column},

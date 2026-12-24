@@ -75,7 +75,7 @@ TEXT_SHA256 = {
     "oil velocity_lock":
         "74ca3d38c25355245a83fd63896847ada13d8946b3b4da5c96920e34c654b88f",
     "oil vertical_velocity":
-        "ea72cac420fc67d7f35ed922834fe1556d086fc42324e6ee76262c955df51ee9",
+        "1b2bf8597a63a59a686340498f0a5d96685a2eb6e14951002e50c682fdf4f3fb",
     "oil post_step":
         "117a4b82e8ae8a5972891a43a7c38d8e650ef67aa93b2726a4b82709551b84bc",
     "oil post_resolve":
@@ -93,7 +93,7 @@ TEXT_SHA256 = {
     "buoyancy init_particles":
         "d69bfdd7c1decc35a5b9b07ee1559edd2f7b04b4cc4f9a771559c61b7ff75f81",
     "buoyancy vertical_velocity":
-        "7d7253b2d84b845132c88dc00baa70db370149e008d49f20e6f29274bfbbbc2c",
+        "70114f8bc08370b4cd0ee327f7d228106a12589255cf09948d81b5bddc1bfd30",
     "buoyancy post_step":
         "9eede48e6206a8434d43e2e8648fa4eed8e246e6af36b2b26ed72902b6716e71",
 }
@@ -136,7 +136,8 @@ def _texts():
 
 
 def test_driver_texts_unchanged():
-    """The drivers of the built-in modules have the text of KELP 1.4.0.  Mutant: ``lock_thick`` as
+    """The drivers of the built-in modules have the text of KELP 1.4.0 (the column drivers with
+    the present kick in an ``A_z`` field).  Mutant: ``lock_thick`` as
     an argument of the lock drivers' signature -> red."""
     assert _texts() == TEXT_SHA256
 

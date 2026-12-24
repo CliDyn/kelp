@@ -25,10 +25,8 @@ from kelp.core.mesh import find_containing_elements, find_nearest_nodes
 from kelp.core.particles import FailureReason, ParticleStatus, make_state
 from kelp.numerics import integrators
 from kelp.numerics.az_substeps import az_columns
-from kelp.numerics.diffusion import (COMP_VERTICAL, DiffusionStepArgs, _fill_uniform_kicks,
-                                     _loop_az_kick_zlevel, _standard_normal,
-                                     az_column_value_gradient, reflect_depth,
-                                     sphere_displace_arrays)
+from kelp.numerics.diffusion import (DiffusionStepArgs, _fill_uniform_kicks,
+                                     _loop_az_kick_zlevel, sphere_displace_arrays)
 from kelp.numerics.integrators import euler_step, rk2_step, rk4_step
 from kelp.numerics.side_velocity import BED_GAP
 from kelp.readers._sides import az_at_interfaces
@@ -38,6 +36,7 @@ from kelp.side_checks import kick_length_warning
 from kelp.tracking import _step_mobile
 from tests import _mitgcm_files, _side_reader, test_nemo_cgrid3d
 from tests import test_side_reader_contract as contract
+from tests._az_reference import draws, kick, value_slope
 from tests.test_nemo_cgrid import _grid
 from tests.test_side_modules import _case
 from tests.test_side_reader_contract import two_names  # noqa: F401  (registers the reader)
@@ -542,20 +541,18 @@ def _with(vel, az):
 FIELD = {"az_enabled": True, "az_requires_field": True}
 
 
-def _one_kick(z, value, slope, dt, slot, bed):
-    """``(proposal, result)`` of one kick of the formula, with the draw of the slot."""
-    xi = _standard_normal(np.uint64(0), np.uint64(0), np.uint64(slot), np.uint64(0),
-                          np.uint64(COMP_VERTICAL))
-    proposal = z + (slope * dt + math.sqrt(2.0 * value * dt) * xi)
-    return proposal, reflect_depth(proposal, 0.0, bed)
+def _one_kick(z, edges, values, h, slot, bed, n=1):
+    """The depth after ``n`` kicks of the plain reference with the draws of the slot."""
+    for k in range(n):
+        z = kick(z, edges, values, bed, h, *draws(slot, sub=k))
+    return z
 
 
 def test_the_kick_reads_the_partial_cell(tmp_path, monkeypatch):
-    """At 11 m over a floor at 12 m, ``A_z`` = 0.02 at 10 m: value and slope of the line to 0 at
-    the floor, folded at 11.999 m, in the cell that holds the particle and not in the one whose
-    number is that of the nearest node.
-    Mutants, each red: the fold at the interface below the floor (slot 13 ends at 12.865);
-    column or floor at the nearest node; no slope."""
+    """At 11 m over a floor at 12 m, ``A_z`` = 0.02 at 10 m: the line to 0 at the floor, folded
+    at 11.999 m, in the cell that holds the particle and not in the one whose number is that of
+    the nearest node.
+    Mutants, each red: the fold at the interface below the floor; the column at the nearest node."""
     rng = np.random.default_rng(9)
     lev, bottom = np.ones((2 * N, 2 * N), dtype=int), rng.uniform(3.0, 9.0, (2 * N, 2 * N))
     lev[N - 4, N - 6], bottom[N - 4, N - 6] = 2, 2.0
@@ -568,17 +565,17 @@ def test_the_kick_reads_the_partial_cell(tmp_path, monkeypatch):
     tops = rng.uniform(1e-3, 1e-1, (3, mesh.sides.n_wet))
     tops[:2, cell] = 0.02
     field = _az(mesh, tops)
-    z, floors, _ = az_columns(mesh)
+    z, floors = az_columns(mesh)
     assert z is mesh.sides.vertical.zw and floors[cell] == 12.0
     other = nn[0]
     assert other != cell and floors[other] < 9.0 and field[0, other] != 0.02
-    value, slope = az_column_value_gradient(field, z, cell, 11.0, 12.0)
+    value, slope = value_slope(field, z, cell, 11.0, 12.0)
     np.testing.assert_allclose([value, slope], [0.01, -0.01], rtol=1e-14)
     end = _steps(start, _with(vel, field), mesh, 100.0, 1, **FIELD)
-    want = np.array([_one_kick(11.0, value, slope, 100.0, i, 12.0 - BED_GAP) for i in range(P)])
-    np.testing.assert_array_equal(end.z, want[:, 1])
-    assert (want[:, 0] > 11.999).sum() >= 20
-    np.testing.assert_allclose(want[13], [12.865326, 11.132674], atol=1e-6)
+    want = np.array([_one_kick(11.0, z, field[:, cell], 100.0, i, 12.0 - BED_GAP)
+                     for i in range(P)])
+    np.testing.assert_allclose(end.z, want, rtol=1e-9)
+    assert (end.z > 11.5).sum() >= 20 and end.z.max() > 11.9
     _same(end, start, ("lon", "lat", "status"))
 
 
@@ -600,12 +597,13 @@ def test_the_kick_in_a_last_layer_thicker_than_the_table(tmp_path, monkeypatch, 
     mesh, vel, *_ = _mesh(tmp_path, monkeypatch, bottom=60.0)
     P, tops = 300, [0.06] * 4
     start = make_state(np.full(P, 0.5 * H), np.full(P, 0.5 * H), np.full(P, 110.0))
-    field = _az(mesh, tops)
-    value, slope = az_column_value_gradient(field, az_columns(mesh).z_levels, 0, 110.0, 120.0)
+    field, edges = _az(mesh, tops), az_columns(mesh)[0]
+    value, slope = value_slope(field, edges, 0, 110.0, 120.0)
     np.testing.assert_allclose([value, slope], [0.01, -0.001], rtol=1e-13)
     end = _steps(start, _with(vel, field), mesh, 100.0, 1, **FIELD)
-    want = np.array([_one_kick(110.0, value, slope, 100.0, i, 120.0 - BED_GAP) for i in range(P)])
-    np.testing.assert_array_equal(end.z, want[:, 1])
+    want = np.array([_one_kick(110.0, edges, field[:, 0], 100.0, i, 120.0 - BED_GAP)
+                     for i in range(P)])
+    np.testing.assert_allclose(end.z, want, rtol=1e-9)
     deep = _steps(start.replace(z=np.full(P, 119.9)), _with(vel, field), mesh, 3600.0, 5, **FIELD)
     assert (deep.z <= 120.0 - BED_GAP).all() and (deep.z != 119.9).all()
 
@@ -615,9 +613,8 @@ def test_the_kick_in_a_last_layer_thicker_than_the_table(tmp_path, monkeypatch, 
                                                   "temporal_interp": True,
                                                   **_mixing(az_enabled=True, var_az="avt")})
     _, _, out = contract._track(path)
-    np.testing.assert_array_equal(out["z"][:, 0], want[:, 1])
-    said = capsys.readouterr().out
-    assert "A_z records:" in said, said
+    np.testing.assert_array_equal(out["z"][:, 0], end.z)
+    assert "in 1 sub-step of 100 s" in capsys.readouterr().out
     assert kelp(["info", str(path)]) == 0
 
 
@@ -644,32 +641,29 @@ def test_same_numbers_as_the_node_kick(tmp_path, monkeypatch):
     cell, _ = find_containing_elements(mesh, start.lon, start.lat, nn)
     want = np.empty(P)
     _loop_az_kick_zlevel(start.z, np.ones(P, bool), cell, True, field, 0.0,
-                         az_columns(mesh).z_levels, np.full(mesh.n_elements, 60.0 - BED_GAP), 900.0,
+                         az_columns(mesh)[0], np.full(mesh.n_elements, 60.0 - BED_GAP), 900.0,
                          np.uint64(0), np.uint64(0), np.uint64(0), want, np.uint64(5))
     np.testing.assert_array_equal(end.z, want)
-    assert (want != start.z).all()
+    assert (want != start.z).mean() > 0.7
 
 
 def test_a_uniform_cloud_stays_uniform_under_az(tmp_path, monkeypatch):
-    """Strong mixing between weak layers over an uneven floor, 48 h: the finer the sub-step, the
-    closer the cloud stays to uniform over the layers; at 5 s it is.
-    Mutants, each red at 5 s: no slope term; the fold at the interface below the floor."""
+    """Strong mixing between weak layers over an uneven floor, 48 h: the cloud stays uniform over
+    the layers with one kick in each step, with 12 and with 60.
+    Red before at each of them.
+    Mutants, each red: no accept step; the fold at the interface below the floor."""
     dz = np.array([5.0, 5.0, 10.0, 20.0, 20.0])
     rng = np.random.default_rng(11)
     lev, bottom = _basin(rng, dz, 3, 5)
     mesh, vel, lev, floor = _mesh(tmp_path, monkeypatch, levels=lev, bottom=bottom, dz=dz)
     vel = _with(vel, _az(mesh, [1e-4, 2e-2, 5e-2, 4e-2, 1e-4]))
     start = _cloud(rng, floor, 40_000)
-    found = []
-    for n_sub in (6, 60, 720):
+    for n_sub in (1, 12, 60):
         end = _steps(start, vel, mesh, 3600.0, 48, az_n_sub=n_sub, **FIELD)
         count, share = (a.sum(axis=(0, 1)) for a in
                         _layers(end, lev, floor, np.r_[0.0, dz.cumsum()]))
-        found.append((_chi2(count, share), count / count.sum() / share))
-    chi = [c for c, _ in found]
-    assert chi[0] > 10 * chi[1] > 100 * chi[2] and chi[2] < 3.0, chi
-    np.testing.assert_allclose(found[2][1], 1.0, atol=0.05)
-    assert found[0][1][-1] > 2.0                    # too long a step fills the lowest layer
+        assert _chi2(count, share) < 3.0, n_sub
+        np.testing.assert_allclose(count / count.sum() / share, 1.0, atol=0.05)
 
 
 #: ``A_z`` at the tops of the layers of ``contract.DZ``
@@ -682,7 +676,7 @@ def test_both_kicks_together(tmp_path, monkeypatch):
     lev, bottom = _basin(rng, contract.DZ, 1, 4)
     mesh, vel, lev, floor = _mesh(tmp_path, monkeypatch, levels=lev, bottom=bottom)
     end = _steps(_cloud(rng, floor, 100_000), _with(vel, _az(mesh, MIXED)), mesh, 3600.0, 24,
-                 kh=100.0, az_n_sub=720, **FIELD)
+                 kh=100.0, az_n_sub=12, **FIELD)
     assert (end.status == ALIVE).all()
     assert 0.85 < _chi2(*_layers(end, lev, floor, contract.ZW)) < 1.2
 
@@ -705,7 +699,7 @@ def test_both_kicks_in_a_closed_flow(tmp_path, monkeypatch):
     for _ in range(24):
         alone = rk4_step(alone, vel, mesh, 3600.0, 1.0)
     end = _steps(start, _with(vel, _az(mesh, MIXED)), mesh, 3600.0, 24, step=rk4_step, kh=100.0,
-                 az_n_sub=720, **FIELD)
+                 az_n_sub=12, **FIELD)
     assert (alone.status == ALIVE).all() and (end.status == ALIVE).all()
     flow, both = (_chi2(*_layers(s, lev, floor, contract.ZW)) for s in (alone, end))
     assert both < flow + 0.15, (flow, both)
@@ -719,9 +713,9 @@ def test_variance_of_az(tmp_path, monkeypatch, time_dir):
     np.testing.assert_allclose(end.z.var(), 2.0 * 1e-3 * 6000.0, rtol=0.03)
 
 
-def test_the_drift_keeps_its_sign_backward(tmp_path, monkeypatch):
+def test_the_mean_displacement_in_both_directions(tmp_path, monkeypatch):
     """``A_z`` grows by 1e-3 per metre: the mean displacement of one step of 100 s is +0.1 m in
-    both directions of time.  Mutant: the signed step in the drift -> -0.1 m backward, red."""
+    both directions of time.  Mutant: no accept step -> 0, red."""
     mesh, vel, *_ = _mesh(tmp_path, monkeypatch, bottom=40.0)
     vel = _with(vel, _az(mesh, [0.01, 0.02, 0.04, 0.07]))
     P = 200_000

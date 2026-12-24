@@ -80,7 +80,8 @@ def side_ice(mesh, records: IceStreamRecords, s: float, time_dir: float, lon, la
         A mesh with ``sides``.
     records : IceStreamRecords
         ``u`` one speed per side ``(R, S)``, ``conc`` and ``thick`` one value per cell
-        ``(R, E)``, NaN where the model has none; ``v`` is not read.
+        ``(R, E)``, NaN where the model has none; ``v`` is not read.  A concentration without
+        a number counts as 0 in the water, a thickness stays unknown.
     s : float
         The time, on the clock of ``records.times`` (s).
     time_dir : float
@@ -107,13 +108,16 @@ def side_ice(mesh, records: IceStreamRecords, s: float, time_dir: float, lon, la
         v += weight * dv
     wet = found & (mesh.sides.cell_levels[cell] > 0)
 
-    def of_the_cell(values):
-        x = values[ia][cell]
+    def of_the_cell(values, missing=np.nan):
+        def record(k):
+            at = values[k][cell]
+            return np.where(np.isnan(at), missing, at)
+        x = record(ia)
         if ia != ib:
-            x = x + a * (values[ib][cell] - x)
+            x = x + a * (record(ib) - x)
         ok = wet & np.isfinite(x)
         return np.where(ok, x, 0.0), ok
-    conc, conc_ok = of_the_cell(records.conc)
+    conc, conc_ok = of_the_cell(records.conc, missing=0.0)      # water without a number: no ice
     conc *= records.scale
     uv_ok = conc_ok & (conc >= records.floor) & np.isfinite(u) & np.isfinite(v)
     if records.thick is None:
@@ -121,7 +125,7 @@ def side_ice(mesh, records: IceStreamRecords, s: float, time_dir: float, lon, la
     else:
         thick, thick_ok = of_the_cell(records.thick)
         if records.thick_is_volume:
-            thick_ok &= conc_ok
+            thick_ok &= of_the_cell(records.conc)[1]
             thick = np.where(thick_ok, thick / np.maximum(conc, VOLUME_CONC_FLOOR), 0.0)
     return SideIce(cell, np.where(uv_ok, u, 0.0), np.where(uv_ok, v, 0.0), found, uv_ok, conc,
                    conc_ok, thick, thick_ok)

@@ -56,8 +56,8 @@ process (own ``NUMBA_CACHE_DIR``)::
 The 3-D cases (:data:`CASES_3D`, frozen on 1.3.1 in their own directories
 ``tests/data/golden_stores_3d`` and ``tests/data/golden_stores_3d_nojit``)
 pin configured 3-D runs with the vertical Az kick: a z-level run with
-beaching, two pulses, a maximum age and statistics; the Az field with its
-Ito drift, RK4 backward; FESOM-C sigma with Euler and RK2; a cut and resumed
+beaching, two pulses, a maximum age and statistics; the Az field (frozen again
+with its Metropolis kick), RK4 backward; FESOM-C sigma with Euler and RK2; a cut and resumed
 HEALPix run; two particle shards merged; and the first of them with a
 module that declares only properties.  Every case but the last runs twice,
 without a ``modules`` key and with ``modules: {}``, and its builder asserts
@@ -1238,8 +1238,8 @@ def _az_zlevel_beach_maxage(workdir: Path) -> Dict[str, Path]:
 
 @_case3d("az_var_field_rk4_bwd")
 def _az_var_field_rk4_bwd(workdir: Path) -> Dict[str, Path]:
-    """The vertical Az kick from the field ``Av`` (with its Ito drift), RK4,
-    backward from the last record, a checkpoint every four steps; resume
+    """The vertical Az kick from the field ``Av``, 12 sub-steps of 300 s (frozen with
+    the Metropolis kick, after 1.4.0), RK4, backward from the last record, a checkpoint every four steps; resume
     mode through the CLI, Zarr."""
     from tests import _resume_helpers as rh
     n_time = 12

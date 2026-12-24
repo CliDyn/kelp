@@ -122,84 +122,96 @@ gradient of the fitted plane should the central difference be unavailable near a
 In three dimensions on a z-level, side-velocity, or sigma mesh, a vertical diffusivity $A_z$ adds a vertical
 random walk (\conf{az\_enabled}, with a constant \conf{az\_const} on every reader or a three-dimensional
 interface field \conf{var\_az} on FESOM2 z-level runs and NEMO \conf{cgrid} runs; MITgcm and NEMO
-\conf{tpoint} support \conf{az\_const} only). Its increment in positive-down depth is
-\begin{equation}\label{eq:diff-az}
-  \Delta\depx=\frac{\partial A_z}{\partial\depx}\,\lvert\dt\rvert+\sqrt{2A_z\lvert\dt\rvert}\;\xi ,
+\conf{tpoint} support \conf{az\_const} only).
+
+With a constant diffusivity $A_z = \conf{az\_const} > 0$, each kick adds a Brownian increment in positive-down
+depth, $\Delta\depx = \sqrt{2A_z\lvert\dt\rvert}\,\xi$, and reflects any overshoot across the column bounds
+$[a, b]$: with $L = b - a$ and $y = (\depx - a) \bmod 2L$, the reflected depth is $a + y$ for $y \le L$ and
+$a + 2L - y$ otherwise, which handles any number of bounces. Reflection keeps a well-mixed column well mixed,
+whereas clamping would pile particles up at the boundaries. Constant $A_z$ and sigma meshes use this step
+unchanged.
+
+With a spatially varying field (\conf{var\_az}), a naive explicit random walk accumulates particles where $A_z$
+is small; adding the explicit drift correction of \citet{visser1997random} keeps a well-mixed column even only
+when the sub-step is much shorter than the smallest local timescale $1/\lvert A_z''\rvert$, which on real
+model grids can force very short steps above thin layers or mixed-layer bases. Instead, KELP advances a field
+$A_z(z)$ with a Metropolis-adjusted Langevin step \citep{roberts1996exponential,hastings1970monte,bourabee2014metropolis}
+in the transformed coordinate
+\begin{equation}\label{eq:diff-az-s}
+  s(z) = \int \frac{\dd z}{\sqrt{2 A_z(z)}},
 \end{equation}
-with the drift mandatory: without it a walk in a non-uniform $A_z$ would collect particles where $A_z$ is
-small \citep{visser1997random}. On node and element meshes the field is taken from the nearest node's column,
-linear between interfaces, with the depth clamped to the wet part of the column; the gradient is the slope of
-the same linear segment --- on an interface, the segment above --- so that the value that sets the noise and
-the gradient that sets the drift belong to one interpolant. On three-dimensional side-velocity meshes
-(\code{Mesh.sides}), the field sits on the containing wet cell's column (\fn{SideGrid.az\_columns} and
+implemented in \fn{az\_field\_kick} (\srcfile{numerics/diffusion.py}). In each sub-step of length $h$, the
+solver maps the column's piecewise-linear profile $A_z(z)$ between interfaces onto $s$, proposes a Gaussian
+Langevin step in $s$ with specular reflection at the column boundaries and at any interface where $A_z = 0$
+(capping the drift term at \code{AZ\_DRIFT\_MAX} $= 0.35$ and confining the reach to \code{AZ\_REACH} $= 10$
+standard deviations), maps the proposal back to depth $z'$, and accepts or rejects $z'$ with the
+Metropolis--Hastings probability so that the uniform distribution in $z$ is the exact stationary measure of
+the Markov chain.
+
+\paragraph{Exact properties, convergence, and limits.} Two properties hold exactly at every sub-step length
+$h$ and for every non-negative profile $A_z(z)$: an evenly mixed column remains evenly mixed, and no particle
+crosses an interface where $A_z = 0$. The rate at which a localized cloud spreads converges as $h \to 0$. On
+smooth $A_z$ profiles, the cloud error after \SI{6}{\hour} (measured as total variation over \SI{5}{\metre}
+layers) is below $0.005$ at $h = \SI{1200}{\second}$. Where $A_z$ jumps sharply from layer to layer or falls
+to zero, the error decreases roughly as $\sqrt{h}$: across 60 columns of a turbulence closure, the mean total
+variation error after \SI{6}{\hour} is $0.016$, $0.009$, and $0.006$ at $h = 1200$, $300$, and
+\SI{75}{\second} (of which $0.004$ is Monte Carlo counting noise), with worst-column errors of $0.12$, $0.07$,
+and $0.04$. Two limits apply: a quiet layer of roughly \SI{0.5}{\metre} or thinner between two mixed layers
+is crossed too slowly even at small sub-steps; and when settling, rising, or swimming acts in the same
+sub-step, operator splitting between the kick and vertical advection introduces a first-order error in $h$
+(which is present with constant $A_z$ as well).
+
+\paragraph{Column profile and bounds.} On node and element meshes the field is taken from the nearest node's
+column, linear between interfaces, clamped to the wet part of the column. On three-dimensional side-velocity
+meshes (\code{Mesh.sides}), the field sits on the containing wet cell's column (\fn{SideGrid.az\_columns} and
 \fn{az\_at\_interfaces}): on NEMO \conf{cgrid}, \conf{var\_az} reads a W-point variable (\code{votkeavt},
 \code{avt}, \code{difvho}) from \conf{data.ncinput} or a \code{grid\_W} file named in
 \conf{data.ncinput\_scalars} (never reading its vertical velocity), clips negative values above the sea floor
 to zero, sets $A_z = 0$ at each wet cell's actual floor across partial bottom cells and bottom cells thicker
 than their reference layer (appending the deepest floor to the $A_z$ axis when it extends below the last
-reference interface), and continues that lowest wet layer's linear profile through all deeper rows so
-interpolation and its slope reach zero at the exact floor. Before any output file is created (in
-\code{kelp run}, \code{kelp info} and \fn{FlowSampler}), \fn{readers.check\_az\_source} validates the reader,
-dimension, step keys, variable presence, vertical staggering and starting-record wet values. A kick that
-leaves the column is reflected, not clamped: with the column $[a,b]$, $L=b-a$ and $y=(\depx-a)\bmod 2L$, the
-new depth is $a+y$ for $y\le L$ and $a+2L-y$ otherwise, which handles any number of bounces. A clamp would
-pile particles up at the boundaries; the reflection keeps a well-mixed column well mixed, which the tests
-check in a diffusivity that varies tenfold over the column, in both directions of integration. The column is
-the surface to the nearest node's floor on a z-level node or element mesh, the surface to the containing wet
+reference interface), and continues that lowest wet layer's linear profile through all deeper rows so the
+profile reaches zero at the exact floor. Before any output file is created (in \code{kelp run},
+\code{kelp info}, and \fn{FlowSampler}), \fn{readers.check\_az\_source} validates the reader, dimension, step
+keys, variable presence, vertical staggering, and starting-record wet values. The column bounds are the
+surface to the nearest node's floor on a z-level node or element mesh, the surface to the containing wet
 cell's bed ($\text{floor} - \SI{1e-3}{\metre}$) on a three-dimensional side-velocity mesh (with wet alive
-particles projected into $[z_{\text{top}},\text{bed}]$ by \fn{into\_column} before kicks act, so a seed below
-a wet cell's floor moves to the bed on its first step, while surfaced particles receive the horizontal kick
-at $z_{\text{top}}$ and skip the vertical kick), and the particle's end-of-step column less $z_{0b}$ on a
-sigma mesh, the same bounds as the depth clamp of \cref{sec:vert-clamp}. The vertical kick composes only with
-the \conf{uniform} horizontal scheme; in runs without physics modules it runs inside the step function after
-the deterministic step and the horizontal kick, and with no source configured the facility is dormant.
+particles projected into $[z_{\text{top}}, \text{bed}]$ by \fn{into\_column} before kicks act, so a seed below
+a wet cell's floor moves to the bed on its first step, while surfaced particles receive the horizontal kick at
+$z_{\text{top}}$ and skip the vertical kick), and the particle's end-of-step column less $z_{0b}$ on a sigma
+mesh, the same bounds as the depth clamp of \cref{sec:vert-clamp}. The vertical kick composes only with the
+\conf{uniform} horizontal scheme; in runs without physics modules it runs inside the step function after the
+deterministic step and the horizontal kick, and with no source configured the facility is dormant.
 
-\paragraph{The vertical kick inside the vertical column step.} When a three-dimensional run configures physics
-modules that activate the vertical column step (writing \code{velocity.vertical}, \code{boundary.surface} or
-\code{boundary.bottom}; \cref{sec:mod-column}), the $A_z$ kick is handed over from the integrator step function
-to \fn{ColumnStep} (\fn{hand\_over\_kick}). In each of the $N_{\mathrm{sub}}$ column sub-steps of length
-$\dt_{\mathrm{sub}} = \dt_{\text{step}} / N_{\mathrm{sub}}$, the column driver evaluates \cref{eq:diff-az} with
-$\dt_{\mathrm{sub}}$ in place of $\dt$ and specular reflection \fn{reflect\_depth} on the same z-level or sigma
-column bounds, using the counter-based component code $(k \ll 32)\mid 1$ on sub-step $k$ (equal to
-\code{COMP\_VERTICAL} $= 1$ at $k = 0$, so a kick-only run with $N_{\mathrm{sub}} = 1$ matches the core kick
-bit for bit), before adding any \code{vertical\_velocity} module terms.
+\paragraph{Sub-stepping and the vertical column step.} The key \conf{numerics.diffusion.az\_dt\_sub\_max}
+sets the longest sub-step of the vertical $A_z$ kick in runs both with and without physics modules, splitting
+each step into $N_{\mathrm{sub}} = \lceil \lvert\dt\rvert / \dt_{\mathrm{sub,max}} \rceil$ equal sub-steps (a
+module may request more). With a field (\conf{var\_az}), \conf{az\_dt\_sub\_max} defaults to
+\SI{300}{\second} (\code{AZ\_FIELD\_DT\_SUB\_MAX}); with constant \conf{az\_const}, it defaults to \code{null}
+(one kick per step). When a three-dimensional run configures physics modules that activate the vertical column
+step (writing \code{velocity.vertical}, \code{boundary.surface}, or \code{boundary.bottom};
+\cref{sec:mod-column}), the $A_z$ kick is handed over from the integrator step function to \fn{ColumnStep}
+(\fn{hand\_over\_kick}). In each of the $N_{\mathrm{sub}}$ sub-steps of length
+$\dt_{\mathrm{sub}} = \dt_{\text{step}} / N_{\mathrm{sub}}$, the column driver evaluates the constant
+reflected kick or \fn{az\_field\_kick} on the same z-level or sigma column bounds, using component code
+$(k \ll 32)\mid 1$ for the proposal normal draw (and $(k \ll 32)\mid 2$ for the Metropolis acceptance draw in
+\fn{az\_field\_kick}) on sub-step $k$, before adding any \code{vertical\_velocity} module terms.
 
-\paragraph{The step of the vertical kick.} The kick holds $A_z$ and its slope over the step. Where the slope changes with
-depth, at the bottom of a mixed layer above all, a step that is not short against $\tau=\min 1/|A_z''|$ carries particles out of
-the layers of strong mixing by the numerics alone. In a column that must stay even, with $A_z$ largest
-(\SI{5e-2}{\metre\squared\per\second}) at \SI{10}{\metre} and small below \SI{50}{\metre} ($\tau=\SI{1070}{\second}$), the density of the
-upper \SI{30}{\metre} fell within ten days to $0.19$ with a step of \SI{3600}{\second}, to $0.49$ with \SI{1800}{\second} and to $0.82$ with
-\SI{600}{\second}; it kept $0.96$ with \SI{120}{\second} and $0.99$ with \SI{30}{\second}. The key
-\conf{numerics.diffusion.az\_dt\_sub\_max} splits the kick, in runs with and without modules, into
-$N_{\mathrm{sub}} = \lceil |\dt| / \text{\conf{az\_dt\_sub\_max}} \rceil$ parts (a module may ask for more), each with $A_z$ read
-at the depth it starts from. A step of $0.01\,\tau$ leaves an error near \SI{1}{\percent} in the mixed layer, $0.1\,\tau$
-\SIrange{4}{10}{\percent}, $0.5\,\tau$ \SIrange{17}{33}{\percent}. The run checks $\dt_{\mathrm{sub}} \le f\,\tau$ on every record of a
-\conf{var\_az} field it reads (\conf{numerics.diffusion.az\_guard\_f}, default $f=0.01$) and warns once, at the start or, when only a
-later record exceeds the bound, at the end with the worst record; the warning names the \conf{az\_dt\_sub\_max} to set and changes
-nothing. On three-dimensional side-velocity meshes (\code{AzColumns.partial\_bottom = True}), the curvature
-scan also includes the interface directly above every partial bottom cell using that cell's actual wet
-thickness. Above thin partial bottom cells the curvature bound is often short on real grids (for example,
-about \SI{126}{\second} with $A_z = \SI{0.02}{\metre\squared\per\second}$ and bottom cells of
-\SIrange{12}{36}{\metre}), so this warning is common; the user can set \conf{diffusion.az\_dt\_sub\_max},
-choose a smaller \conf{numerics.dt}, or accept the warning near the bed. The criterion is a local diagnostic
-derived from a smooth expansion: where a result depends on the mixing, repeat the run with half the sub-step.
-
-\codeanchor{\fn{diffusion\_az\_step\_meters}, \fn{az\_column\_value\_gradient}, \fn{reflect\_depth} and the
-loops \fn{\_loop\_az\_kick\_zlevel}, \fn{\_loop\_az\_kick\_sigma} and \fn{\_loop\_az\_kick\_sub\_steps}
+\codeanchor{\fn{diffusion\_az\_step\_meters}, \fn{az\_field\_kick}, \fn{reflect\_depth}, and the loops
+\fn{\_loop\_az\_kick\_zlevel}, \fn{\_loop\_az\_kick\_sigma}, and \fn{\_loop\_az\_kick\_sub\_steps}
 (\srcfile{numerics/diffusion.py}); applied by \fn{\_apply\_split\_az\_kick} (\srcfile{numerics/integrators.py})
 in passive runs and by \fn{apply\_side\_kicks} (\srcfile{numerics/side\_velocity.py}) on three-dimensional
 side-velocity meshes, and handed over via \fn{hand\_over\_kick} to \fn{ColumnStep} (\srcfile{engine/column.py})
-when the vertical column step is active; \fn{AzColumns}, \fn{az\_columns}, the curvature check
-\fn{az\_curvature\_bound} and the record monitor \fn{AzRecordMonitor} (\srcfile{numerics/az\_substeps.py});
-pre-output validation in \fn{check\_az\_source} (\srcfile{readers/\_\_init\_\_.py}) and interface encoding in
-\fn{az\_at\_interfaces} (\srcfile{readers/\_sides.py}).}
+when the vertical column step is active; \fn{az\_columns}, \fn{az\_dt\_sub\_max}, \fn{az\_sub\_steps}, and
+\fn{sub\_steps\_text} (\srcfile{numerics/az\_substeps.py}); pre-output validation in \fn{check\_az\_source}
+(\srcfile{readers/\_\_init\_\_.py}) and interface encoding in \fn{az\_at\_interfaces} (\srcfile{readers/\_sides.py}).}
 
 \section{Reproducibility: counter-based random numbers}\label{sec:diff-rng}
 
 The random kicks are generated not by a sequential pseudo-random stream but by a \emph{counter-based}
 generator \citep{salmon2011philox}, in which each draw is a stateless hash of an integer key. The key is the
 tuple of the configuration seed, the realization index, the \emph{original} particle index, the global step
-index, and the component --- zero for the horizontal pair, one for the vertical kick --- from which a 64-bit
+index, and the component --- zero for the horizontal pair, one for the vertical kick proposal, two for the
+vertical Metropolis acceptance uniform draw --- from which a 64-bit
 hash produces a uniform pair that is converted to a normal pair. Because each draw depends only on its key
 and not on the order in which draws are issued, the result is bit-for-bit identical regardless of the
 number of threads or the order of execution, and it is identical across a restart --- the same step index
@@ -210,7 +222,7 @@ over one shard of a larger release (\cref{sec:perf-shard}) adds the global index
 particle draws the same numbers in the shard as in the unsharded run. The 64-bit component slot is structured
 by \fn{comp\_code} (\srcfile{numerics/rng.py}) from the sub-step index, stream identifier and module identifier
 (ids $\ge 32$ for physics modules, leaving the core slots --- horizontal diffusion 0, vertical diffusion 1,
-beaching 10 and 11 --- disjoint from module streams; \cref{sec:mod-layer}).
+vertical acceptance 2, beaching 10 and 11 --- disjoint from module streams; \cref{sec:mod-layer}).
 
 \section{Composition with the integrator}\label{sec:diff-composition}
 

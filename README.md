@@ -482,9 +482,11 @@ the validation campaign and the `-m slow` cross-checks against Parcels.
   (`mesh.nemo_grid: cgrid`), with the side fluxes interpolated exactly
   (`uv_interp: side`); 2D and 3D (z-levels with partial cells), regional boxes
   and global ORCA layouts (seam, north fold), beaching and resuspension
-  ([`docs/beaching.md`](docs/beaching.md) §6), and physics modules in 3D
-  (`buoyancy`, `dvm`, `biofouling`, `regulated_sinking`, `bgc_traits`,
-  `windage`, `stokes`) and 2D (`windage`, `stokes`, `bgc_traits`); transport
+  ([`docs/beaching.md`](docs/beaching.md) §6), sea ice (`modules.sea_ice` in
+  `pure` 2D and `two_state` 2D/3D; [`docs/sea_ice/cgrid.md`](docs/sea_ice/cgrid.md) §14),
+  and physics modules in 3D (`buoyancy`, `dvm`, `biofouling`,
+  `regulated_sinking`, `bgc_traits`, `windage`, `stokes`, `sea_ice`) and 2D
+  (`windage`, `stokes`, `bgc_traits`, `sea_ice`); transport
   and topology validated on ORCA05 and eORCA025 output
   ([`docs/nemo.md`](docs/nemo.md)). Structured
   C-grid models map onto an unstructured quadrilateral mesh with `Mesh.sides`
@@ -518,10 +520,12 @@ the validation campaign and the `-m slow` cross-checks against Parcels.
 - **Stochastic diffusion** -- horizontal: constant or spatially-varying Kh via
   Euler-Maruyama / Milstein, with the Ito drift correction (on C-grid meshes in
   3-D: uniform isotropic Kh with kick rejection at dry cells and below the bed);
-  vertical (3D): an Az random walk with the Visser (1997) drift and reflective
-  surface/bottom boundaries, from a constant or a model field (FESOM2 `Av` or
-  NEMO `cgrid` W-point `votkeavt`/`avt`/`difvho`); counter-based RNG, so results
-  are reproducible regardless of thread count.
+  vertical (3D): constant-`A_z` Brownian walk with reflective surface/bottom
+  boundaries, or a Metropolis-adjusted Langevin step in transformed coordinate
+  `s` (Roberts and Tweedie, 1996; Hastings, 1970; Bou-Rabee, Donev and
+  Vanden-Eijnden, 2014) for a model `A_z` field (FESOM2 `Av` or NEMO `cgrid`
+  W-point `votkeavt`/`avt`/`difvho`); counter-based RNG, so results are
+  reproducible regardless of thread count.
 - **Beaching and resuspension** by several combinable criteria, in 2D and 3D on
   node, element, and C-grid side-velocity meshes ([`docs/beaching.md`](docs/beaching.md)).
 - **Pole-safe tracking** — an optional rotated frame moves the lon/lat

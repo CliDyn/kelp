@@ -37,7 +37,7 @@
   `RunFacts` (incl. `max_age`, `sample_vars`, `aux_streams`, `sigma_mean`, and `sample_interp`), `run_facts` (maps unsupported diffusion
   compositions to `None`), `CapabilityRow`, `ROWS` (first match decides),
   `verdict`, `check_capabilities`, and `render_markdown` (generates the table in
-  [../architecture.md](../../architecture.md)). Imports only the standard library
+  [../capabilities.md](../../capabilities.md)). Imports only the standard library
   and `core/config.py:resolve_composition`. Notes: [engine.md](../engine.md).
 - **`engine/registry.py`** — built-in module table (`BUILTIN_MODULES`:
   `buoyancy`, `dvm`, `sea_ice`, `windage`, `stokes`, `bgc_traits`, `oil`, `biofouling`, `regulated_sinking`, `iceberg`, lazy import via `_load_builtin`), runtime registration
@@ -84,7 +84,7 @@
   `resolve_generated_dir`, `dz_min`, `preflight_clock`,
   `primary_depths`, `build_context`, `preflight_modules`, `preflight_realizations`, `preflight_lines`,
   `realization_lines`, `check_preflighted`):
-  computes `N_sub`, evaluates guards and the first-record `A_z` curvature bound,
+  computes `N_sub`, evaluates guards,
   enforces the core calendar/epoch check (and `Solar time:` line) for running
   `vertical_velocity` terms reading `n_j2000` and for `post_step` kernels reading
   the calendar inputs,
@@ -106,8 +106,7 @@
   `post_step`, evaluates `velocity_lock` (`alpha`, `kh_scale`) before Stage 3,
   forms per-sub-step `n_j2000` (from `epoch`) and un-rotated `lon_geo`/`lat_geo`
   only when a term reads them, updates `ALIVE` depths (and `SETTLED` depths on
-  sigma meshes) with boundary outcomes, monitors reached `A_z` records against
-  the curvature bound, runs `post_step` kernels after the periodic fold and
+  sigma meshes) with boundary outcomes, runs `post_step` kernels after the periodic fold and
   beaching hook in 2-D and 3-D, and runs `post_resolve` kernels after
   `resolve_state` with pre-activation baseline inputs and end-of-step ice
   samples. Imports `kelp.backends` and `kelp.numerics.integrators` lazily
@@ -164,10 +163,11 @@
   end of the file; stream mode (`stream_units`) scans the first source file the
   run reads (which must hold some ice) and re-checks later files on read; the
   `units` attribute only warns. `preflight_ice` makes every decision of one
-  realization (`IceDecision`, attached as `ResolvedModules.primary_ice`;
+  realization (`IceDecision` with `on_sides` on C-grid meshes, attached as
+  `ResolvedModules.primary_ice`;
   probing pure-mode `thickness_var`/`volume_var` on record 0; `check_preflighted`
   refuses a masked primary field without it), `speed_warning` warns on the start
-  record, `post_eval` / `ice_inputs` (pure mode) and `ice_stream_records` /
+  record on node/element meshes, `post_eval` / `ice_inputs` (pure mode) and `ice_stream_records` /
   `stream_ice_inputs` (stream mode) form the end-of-step ice arrays for
   `post_step` and `post_resolve` kernels; `info_block` and `ice_attributes` give
   the `kelp info` block (including the `diagnostics:` row when pure-mode

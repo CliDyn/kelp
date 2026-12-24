@@ -649,7 +649,7 @@ WINDAGE_WITH_STOKES, WINDAGE_ALONE = 0.02, 0.03
 DEFAULT_FETCH_M = 170000.0
 #: the default quantum is this fraction of the largest release mass
 QUANTUM_FRACTION = 2.0 ** -24
-#: the ice concentration below which a node takes no part in the ice velocity
+#: the ice concentration below which a node, or a cell, takes no part in the ice velocity
 ICE_CONC_FLOOR = 0.01
 #: the ice concentrations where the slick starts to follow the ice and follows it fully
 ICE_RAMP_LIMITS = (ICE_LO, ICE_LO + ICE_SPAN)

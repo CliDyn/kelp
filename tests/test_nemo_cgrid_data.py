@@ -73,7 +73,7 @@ def test_orca05_field_from_grid_w(region):
 
     from kelp.core.config import (AppConfig, DataConfig, DiffusionConfig, NumericsConfig,
                                   TimeConfig)
-    from kelp.numerics.diffusion import az_column_value_gradient
+    from tests._az_reference import value_slope
     from kelp.readers import _open_run_dataset, check_az_source
     d, rd = Path(_d), get_reader("nemo")
     grid_w = d / f"orca05_{region}_grid_W.nc"
@@ -109,11 +109,11 @@ def test_orca05_field_from_grid_w(region):
         np.testing.assert_array_equal(az[:raw.shape[0], :n_wet][wet], raw[wet])
         assert raw[wet].max() > 1e-3
         for c in [*e[::max(1, n_wet // 500)], *thick]:
-            assert abs(az_column_value_gradient(az, z, c, floor[c], floor[c])[0]) < 1e-12
+            assert abs(value_slope(az, z, c, floor[c], floor[c])[0]) < 1e-12
         for c in thick:
             top = zw[n[c] - 1]
             np.testing.assert_allclose(
-                az_column_value_gradient(az, z, c, 0.5 * (top + floor[c]), floor[c])[0],
+                value_slope(az, z, c, 0.5 * (top + floor[c]), floor[c])[0],
                 0.5 * raw[n[c] - 1, c], rtol=1e-12, atol=1e-18)
 
 

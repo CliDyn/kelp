@@ -390,10 +390,6 @@ class PreflightContext:
     bed_stepped: bool = False
     open_edges_known: bool = False
     _mesh_share: Callable[[], float] = field(default=_unbound_mesh_share, repr=False)
-    #: interfaces and floors of the columns of an ``A_z`` field, and whether a floor may lie
-    #: between two interfaces, where they are not ``z_levels`` and ``depth`` (all cells of a
-    #: mesh with velocities on the cell sides)
-    _az_columns: Optional[Tuple[np.ndarray, np.ndarray, bool]] = field(default=None, repr=False)
 
     def __post_init__(self) -> None:
         for name in ("z_levels", "depth", "release_step", "release_z", "z_levels_full"):

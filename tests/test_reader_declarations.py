@@ -313,7 +313,7 @@ def test_the_engine_reads_the_layout_from_the_declaration():
     facts = run_facts(AppConfig(mesh=mesh, mode=ModeConfig(Fdrift3D=True)))
     assert (facts.mesh, facts.vertical) == ("side", "z_level")
     check_capabilities(facts, ["buoyancy"])
-    for name in ("oil", "a_module_of_the_user"):
+    for name in ("sea_ice/pure", "a_module_of_the_user"):
         with pytest.raises(ValueError, match="row 'side_3d': with velocities on the cell sides"):
             check_capabilities(facts, [name])
     assert run_facts(AppConfig(mesh=mesh)).mesh == "side"

@@ -9,7 +9,9 @@ through freeze-in or suspension freezing, drift with the ice without oceanic hor
 the ocean upon melting \citep{harms2000modelling,peeken2018arctic,krumpen2020mosaic,mountford2021modeling}.
 KELP represents both regimes in a single built-in physics module, \conf{modules.sea\_ice}
 (\srcfile{modules/sea\_ice.py}, \fn{SeaIce}, \code{module\_id = 34}, \code{version = "3"}), operating on
-FESOM2 node meshes \citep{danilov2017fesom2} and HEALPix dual-mesh stores \citep{gorski2005healpix}:
+FESOM2 node meshes \citep{danilov2017fesom2}, HEALPix dual-mesh stores \citep{gorski2005healpix}, and
+Arakawa C-grid side-velocity meshes (NEMO \conf{mesh.nemo\_grid: cgrid} and MITgcm \conf{mesh.type: mitgcm};
+\cref{sec:ice-cgrid}):
 \begin{itemize}[leftmargin=1.5em]
   \item \emph{Pure sea-ice mode (\conf{mode: pure})} drives a 2-D run with horizontal diffusion disabled
     directly from the model's sea-ice velocity (\conf{mode.var\_u}, \conf{mode.var\_v}) interpolated across
@@ -32,8 +34,8 @@ cadence, concentration units, vector frames, HEALPix wet masks, and step-length 
 \Cref{sec:ice-two-state} details the two-state state machine, the stage-wise velocity lock, the horizontal
 diffusion restore, 3-D entrainment and release depths, post-resolution booking and conservation, symmetric
 backward runs, and ice-stream data checks. \Cref{sec:ice-diagnostics} documents the sampled diagnostics and
-volume-to-thickness conversion shared by both modes. \Cref{sec:ice-configs} provides two complete, runnable
-configurations; \cref{sec:ice-limits} summarizes solver limits, module interactions, statistics behaviour, and
+volume-to-thickness conversion shared by both modes, and \cref{sec:ice-cgrid} documents sea-ice tracking on
+Arakawa C-grid meshes (NEMO \conf{cgrid} and MITgcm). \Cref{sec:ice-configs} provides complete configurations; \cref{sec:ice-limits} summarizes solver limits, module interactions, statistics behaviour, and
 physical omissions; and \cref{sec:ice-validation} compiles the synthetic verification suites alongside
 informational benchmarks on coupled ocean--sea-ice model output. Option-by-option key tables live in
 \cref{app:config}.
@@ -353,9 +355,10 @@ concentration above 85\% and drift speed below \SI{1}{\centi\metre\per\second}):
     ($9 > 0$; \cref{eq:mod-resolver-key}), so \code{LANDFAST} wins.
   \item \emph{Spatial gates (\conf{landfast\_gate}).} Three gates are supported: \code{coastal\_element}
     (default; the containing element owns a coastline edge, matching \srcfile{numerics/beaching.py}),
-    \code{depth} (nearest-node bathymetry $\text{depth}[\text{nn}_i] \le d_{\max}$, default
-    $d_{\max} = \SI{25}{\metre}$, reflecting the observed 10--\SI{25}{\metre} mean fast-ice edge depth in
-    \citealp{selyuzhenok2015seasonal}; refused at preflight if every mesh depth is $\le 0$), and \code{none}
+    \code{depth} (bed depth $\le d_{\max}$, default $d_{\max} = \SI{25}{\metre}$, reflecting the observed
+    10--\SI{25}{\metre} mean fast-ice edge depth in \citealp{selyuzhenok2015seasonal} --- the floor of the
+    containing cell on a C-grid mesh with levels, else the nearest-node depth $\text{depth}[\text{nn}_i]$;
+    refused at preflight if every mesh depth is $\le 0$), and \code{none}
     ($f_{\mathrm{gate}} = 1$ everywhere). A count \code{landfast\_entries} of 0 in a belt of fast ice usually means
     that the default gate, the elements along the coastline only, is narrower than the belt.
   \item \emph{Release and expiry.} Coastal resuspension in \srcfile{numerics/beaching.py} explicitly skips
@@ -576,7 +579,7 @@ percentile of $q_n$ exceeds $0.5$, KELP emits a \code{UserWarning} advising a sm
 In \conf{mode: two\_state}, the ocean velocity is the run's primary field (2-D or 3-D z-level with
 \conf{mode.uv\_vertical: layer}) and the sea-ice velocity (\code{u}, \code{v}), concentration (\code{conc}),
 and optional thickness (\code{thickness}) or volume (\code{volume}) arrive through a mesh-aligned auxiliary
-stream in \conf{data.aux\_streams} (\code{reader: fesom2} or \code{healpix}). Particles switch
+stream in \conf{data.aux\_streams} (\code{reader: fesom2}, \code{healpix}, \code{nemo}, or \code{mitgcm}). Particles switch
 deterministically between oceanic drift and sea-ice drift, following the two-population Lagrangian framework
 used for Arctic microplastics and shelf sediments \citep{harms2000modelling,peeken2018arctic,krumpen2020mosaic,mountford2021modeling}.
 
@@ -827,9 +830,10 @@ parameters control vertical exchange between water and ice:
     (default), preflight resolves \conf{z\_entrain} to \code{mesh.z\_levels[1]}, the bottom of the top model
     layer (compare \citealp{mountford2021modeling}). Setting \conf{z\_entrain} in a 2-D run is refused by
     \fn{for\_run} because every 2-D particle is already in the entrainment window.
-  \item \conf{H\_entrain} (\si{\metre}, $> 0$, optional in both 2-D and 3-D): nearest-node bathymetry gate
-    permitting freeze-in only where $H_p = \text{depth}[\text{nn}_i] \le H_{\mathrm{entrain}}$ (for example
-    \SI{30}{\metre} for shelf sediment suspension freezing in \citealp{harms2000modelling,krumpen2019arctic,krumpen2020mosaic},
+  \item \conf{H\_entrain} (\si{\metre}, $> 0$, optional in both 2-D and 3-D): bathymetry gate permitting
+    freeze-in only where $H_p \le H_{\mathrm{entrain}}$ (the floor of the containing cell on a C-grid mesh
+    with levels, else the nearest-node depth $\text{depth}[\text{nn}_i]$; for example \SI{30}{\metre} for
+    shelf sediment suspension freezing in \citealp{harms2000modelling,krumpen2019arctic,krumpen2020mosaic},
     or 20--\SI{50}{\metre} in \citealp{pfirman1997reconstructing}). Refused at preflight if every mesh depth
     is $\le 0$.
   \item \conf{z\_release} (\si{\metre}, positive down, default $0.0$, requiring $0 \le z_{\mathrm{release}} \le
@@ -999,7 +1003,7 @@ Because $m$ and $A$ are each blended linearly in time between forcing records be
 even when $h$ itself is linear on the records (for example, $h = 1 + 0.1\,d$ and $A = 0.9 - 0.01\,d$ give
 $h_p = \SI{1.47478}{\metre}$ rather than $\SI{1.475}{\metre}$ at day~$4.75$ when derived from $m = h A$).
 In pure mode, \fn{preflight\_ice} probes \conf{thickness\_var} or \conf{volume\_var} on the run's start record alongside
-\conf{conc\_var} and refuses missing variables or non-node shapes before any output is created.
+\conf{conc\_var} and refuses missing variables or mismatched shapes before any output is created.
 
 Readers analysing pure-mode stores with \conf{diagnostics: true} should note one naming overlap: the 1-D
 per-trajectory variable \code{ice\_conc\_min} (smallest concentration encountered in ice, sentinel $-1.0$)
@@ -1010,6 +1014,64 @@ shares its name with the core global attribute \code{ice\_conc\_min} (the config
 (\srcfile{numerics/ice\_drift.py}); \fn{\_running\_min}, \fn{\_running\_max}, \fn{\_in\_state\_time},
 \fn{\_pure\_samples}, \fn{\_pure\_thickness}, \fn{\_two\_state\_samples}, \fn{\_two\_state\_thickness},
 \fn{sea\_ice\_pure\_book}, \fn{sea\_ice\_pure\_book\_thick} (\srcfile{modules/sea\_ice.py}).}
+
+% =====================================================================
+\section{Sea Ice on Arakawa C-Grid Meshes}\label{sec:ice-cgrid}
+
+Both modes of \conf{modules.sea\_ice} operate on Arakawa C-grid side-velocity meshes (\code{Mesh.sides}:
+NEMO with \conf{mesh.nemo\_grid: cgrid} and MITgcm with \conf{mesh.type: mitgcm}; \cref{sec:mesh-sides}),
+with \conf{numerics.uv\_interp: side} set automatically:
+\begin{itemize}[leftmargin=1.5em]
+  \item \emph{Modes and streams.} \conf{mode: pure} runs in 2-D with the sea-ice velocities as the run's own
+    primary velocity (\fn{side\_ice\_step} in \srcfile{numerics/side\_ice.py}, dispatched by
+    \fn{\_ice\_dispatch} in \srcfile{numerics/integrators.py}). \conf{mode: two\_state} runs in 2-D and 3-D
+    z-level with the ocean velocity as primary forcing and the sea-ice fields supplied by a
+    \conf{data.aux\_streams} stream using the reader of the run's own mesh (\code{reader: nemo} or
+    \code{reader: mitgcm}, via \fn{SideStreams} in \srcfile{readers/\_sides.py}; stage evaluation in
+    \fn{side\_lock\_stage} and \fn{side\_step\_records}).
+  \item \emph{Normal speeds at the U and V points.} Sea-ice velocity files must provide the normal speeds at
+    the cell U and V points (for example NEMO \code{sivelu}/\code{sivelv} or \code{iicevelu}/\code{iicevelv}
+    on U/V grids, or MITgcm \code{SIuice}/\code{SIvice}). Files storing ice speeds at cell centres (such as
+    NEMO T-point diagnostics or CMIP6 \code{siu}/\code{siv} on the tracer grid) have non-zero speeds on closed
+    land sides and are refused by \fn{refuse\_speeds\_on\_land} (\srcfile{readers/\_sides.py}) with the literal
+    message \code{sea ice: <n> closed cell sides have a speed: these are not the normal speeds at the U and V
+    points of the grid (<u\_name>, <v\_name>)} (prefixed by \code{data.aux\_streams.<name>:} for a stream).
+    The check runs on the first record read (for a stream, the first record with any finite non-zero \code{u}
+    at open) and on every later record when it is read, so a file whose coastal ice is initially motionless
+    passes startup and is refused mid-run once coastal ice moves. Both \code{kelp info} and stream summaries
+    report \code{taken as normal speeds at the U and V points}.
+  \item \emph{Cell rules and output attributes.} Rather than a node-vertex stencil, the cell containing the
+    particle decides (\fn{side\_ice} in \srcfile{numerics/side\_ice.py}): the cell has a valid ice velocity
+    where its concentration reaches \conf{conc\_floor} and all four side speeds are finite (a closed side
+    counts as $0$), interpolated inside the cell with the flux scheme of \cref{sec:mesh-sides}. Concentration
+    and thickness are cell values blended linearly in time between bracketing records (no spatial
+    interpolation). Pure-mode output stamps \code{ice\_conc\_interp = "cell value"},
+    \code{ice\_vector\_frame = "none: speeds through the cell sides"}, and forward
+    \code{ice\_end\_meaning} naming \code{"or no ice velocity in the cell"}. No step-length
+    \fn{speed\_warning} is emitted on side-velocity meshes.
+  \item \emph{Missing thickness.} Published sea-ice archives commonly store \code{NaN} for thickness where no
+    ice is present. On C-grid meshes, missing thickness values are kept as \code{NaN} rather than zeroed, so
+    \code{ice\_thick\_*} summaries stay unset at any ice-free moment and across any bracket between a record
+    with a finite thickness and one without.
+  \item \emph{Land, beaching, and \code{ice\_time\_in}.} A Runge--Kutta stage inside a dry cell has speed~$0$
+    and does not end the ice. A step whose end point lands in a dry cell reverts to the step-start position
+    and ends as in water --- \code{OUTSIDE} / \code{OUT\_OF\_BOUNDS} without beaching, or \code{BEACHED} /
+    \code{NONE} with \conf{numerics.beaching} (\fn{\_end\_on\_land}) --- adding no time to \code{ice\_time\_in}.
+    With \conf{beaching.criteria: [on\_failure]} and \conf{resuspension: auto}, a particle that strands and is
+    released in the same step continues moving; \code{ice\_time\_in} counts that step in \conf{mode: two\_state}
+    and does not count it in \conf{mode: pure}, on every mesh.
+  \item \emph{Depth gates.} Where the C-grid mesh carries vertical levels (\code{mesh.sides.vertical} present),
+    \conf{landfast\_gate: depth} and \conf{H\_entrain} read \code{depth\_nn} as the floor of the containing
+    cell (\fn{cell\_floor}, in 2-D as well as 3-D); without levels they fall back to the nearest-node depth.
+\end{itemize}
+Complete YAML snippets for NEMO and MITgcm in both modes appear in \code{docs/sea\_ice/cgrid.md} \S14.
+MITgcm sea-ice runs are verified on synthetic files (\srcfile{tests/test\_side\_ice.py},
+\srcfile{tests/test\_side\_ice\_files.py}, \srcfile{tests/test\_side\_ice\_runs.py}).
+
+\codeanchor{\fn{SideIce}, \fn{side\_ice}, \fn{side\_lock\_stage}, \fn{side\_step\_records},
+\fn{side\_ice\_step}, \fn{side\_ice\_inputs} (\srcfile{numerics/side\_ice.py}); \fn{SideStreams},
+\fn{refuse\_speeds\_on\_land} (\srcfile{readers/\_sides.py}); \fn{SIDE\_SPEEDS\_TEXT},
+\fn{END\_MEANING\_SIDES} (\srcfile{engine/primary\_ice.py}).}
 
 % =====================================================================
 \section{Configuration Examples}\label{sec:ice-configs}
@@ -1140,8 +1202,8 @@ modules:
 \subsection{Supported scope and refusals}\label{sec:ice-scope}
 
 \fn{SeaIce.capability\_name()} reports \code{"sea\_ice/pure"} or \code{"sea\_ice/two\_state"} to the
-capability matrix (\fn{ROWS} in \srcfile{engine/capabilities.py}), whose six sea-ice rows sit after
-\code{rk45}, \code{side\_3d}, and \code{fesomc\_sigma} and before \code{default}. \Cref{tab:ice-scope}
+capability matrix (\fn{ROWS} in \srcfile{engine/capabilities.py}), whose rows sit in \code{side\_3d\_sea\_ice}
+and after \code{fesomc\_sigma} and before \code{default}. \Cref{tab:ice-scope}
 summarizes what is supported and what is refused before any output by the capability matrix, the run-facts
 checks (\fn{\_check\_primary\_mask\_facts} and \fn{\_check\_velocity\_terms} in \srcfile{engine/registry.py}),
 and the pair-rule table (\fn{PAIR\_RULES} in \srcfile{engine/resources.py}).
@@ -1156,10 +1218,10 @@ and the pair-rule table (\fn{PAIR\_RULES} in \srcfile{engine/resources.py}).
 \toprule
 Axis & \conf{mode: pure} (\code{sea\_ice/pure}) & \conf{mode: two\_state} (\code{sea\_ice/two\_state}) \\
 \midrule
-Mesh & \code{fesom2} (node \code{u}/\code{v}) and \code{healpix} (\code{dual} + \conf{wet\_mask\_vars}). Refused: \code{fesom14}, \code{fesomc}, \code{nemo}, \code{mitgcm}, HEALPix \code{pixel}. & \code{fesom2} (node ice stream) and \code{healpix} (\code{dual}, same \code{nside}/ordering). Refused: \code{fesom14}, \code{fesomc}, \code{nemo}, \code{mitgcm}, HEALPix \code{pixel}, \code{cf\_latlon} ice streams. \\
+Mesh & \code{fesom2} (node \code{u}/\code{v}), \code{healpix} (\code{dual} + \conf{wet\_mask\_vars}), NEMO \conf{nemo\_grid: cgrid}, and \code{mitgcm}. Refused: \code{fesom14}, \code{fesomc}, NEMO \code{tpoint}, HEALPix \code{pixel}. & \code{fesom2} (node ice stream), \code{healpix} (\code{dual}, same \code{nside}/ordering), NEMO \conf{nemo\_grid: cgrid} (\code{reader: nemo} stream), and \code{mitgcm} (\code{reader: mitgcm} stream). Refused: \code{fesom14}, \code{fesomc}, NEMO \code{tpoint}, HEALPix \code{pixel}, \code{cf\_latlon} ice streams. \\
 Dimension & 2-D only (\conf{sigma\_layer} null or~0). Refused: 3-D. & 2-D (\conf{sigma\_layer} null or~0, \conf{sigma\_mean: false}) or 3-D z-level (\conf{uv\_vertical: layer}, \code{z\_levels[0] == 0}). Refused: sigma, \conf{uv\_vertical: linear}. \\
-Integrator \& time & \code{euler}, \code{rk2}, \code{rk4}; \conf{uv\_interp: barycentric}; \conf{elem\_search: local}; \conf{temporal\_reconstruction: linear}; declared clock; \conf{on\_exhausted: stop}. Refused: \code{rk45}, \code{walk}, \code{pchip}, \code{cycle}. & \code{euler}, \code{rk2}, \code{rk4}; any ocean \conf{uv\_interp} (\code{leastsq}, \code{barycentric}, \code{edge\_leastsq}); \conf{temporal\_reconstruction: linear}; \conf{on\_exhausted: stop}. Refused: \code{rk45}, \code{pchip}, \code{cycle}. \\
-Diffusion & Must be off (\code{diffusion.enabled: false}). & Off, \code{uniform} (\code{split}), or in 2-D \code{rk2}/\code{rk4} also \code{em}/\code{m1} (\code{split\_rk}). Refused: \code{combined} (\code{em}/\code{m1} with \code{euler}), 3-D non-\code{uniform}. \\
+Integrator \& time & \code{euler}, \code{rk2}, \code{rk4}; \conf{uv\_interp: barycentric} (\code{fesom2}/\code{healpix}) or \code{side} (C-grid); \conf{elem\_search: local}; \conf{temporal\_reconstruction: linear}; declared clock; \conf{on\_exhausted: stop}. Refused: \code{rk45}, \code{walk}, \code{pchip}, \code{cycle}. & \code{euler}, \code{rk2}, \code{rk4}; any ocean \conf{uv\_interp} (\code{leastsq}, \code{barycentric}, \code{edge\_leastsq}, \code{side}); \conf{temporal\_reconstruction: linear}; \conf{on\_exhausted: stop}. Refused: \code{rk45}, \code{pchip}, \code{cycle}. \\
+Diffusion & Must be off (\code{diffusion.enabled: false}). & Off, \code{uniform} (\code{split}; isotropic in 3-D on C-grids with \code{shrunk} partial cells), or in 2-D \code{rk2}/\code{rk4} on \code{fesom2}/\code{healpix} also \code{em}/\code{m1} (\code{split\_rk}). Refused: \code{combined} (\code{em}/\code{m1} with \code{euler}), 3-D non-\code{uniform}. \\
 Other modules & Refused with any \code{velocity\_add} or \code{velocity\_lock} writer (\code{masked\_primary\_add}, \code{masked\_primary\_lock}) and with \code{oil} (\code{oil\_sea\_ice}). & Allowed with \code{windage}, \code{stokes} (discarded while locked), \code{buoyancy}, and \code{dvm} (skipped while \code{SURFACED} / \code{FROZEN\_IN}). Refused with \code{oil} (\code{oil\_sea\_ice}) and a second writer of \code{velocity.lock}, \code{diffusion.kh\_scale}, or \code{status.initial}. \\
 Backward runs & Allowed (\code{ICE\_ABSENT} = formation; \code{year\_class} stays~0). & Refused by default (\conf{backward: refuse}); allowed with \conf{backward: symmetric} (entry = possible melt-out site, exit = formation). \\
 \bottomrule
@@ -1359,5 +1421,6 @@ zoom-7 ($N_{\mathrm{side}} = 128$) remapped twin:
 \srcfile{tests/test\_fesom\_frame\_rule.py}, \srcfile{tests/test\_sea\_ice\_two\_state\_runs.py},
 \srcfile{tests/test\_sea\_ice\_two\_state\_backward.py},
 \srcfile{tests/test\_sea\_ice\_two\_state\_restart.py}, \srcfile{tests/test\_sea\_ice\_diagnostics.py},
-\srcfile{tests/test\_velocity\_lock.py}, \srcfile{tests/test\_kh\_scale\_restore.py}, and
-\srcfile{tests/test\_sea\_ice\_real\_core2.py}.}
+\srcfile{tests/test\_velocity\_lock.py}, \srcfile{tests/test\_kh\_scale\_restore.py},
+\srcfile{tests/test\_side\_ice.py}, \srcfile{tests/test\_side\_ice\_files.py},
+\srcfile{tests/test\_side\_ice\_runs.py}, and \srcfile{tests/test\_sea\_ice\_real\_core2.py}.}

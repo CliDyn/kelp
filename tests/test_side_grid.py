@@ -12,7 +12,6 @@ import pytest
 from kelp.core.config import MeshConfig
 from kelp.core.mesh import Mesh
 from kelp.core.side_grid import E, N, S, W, SideGrid, ZLevelSides, check_side_grid, coast_cells
-from kelp.numerics.diffusion import az_column_value_gradient
 from kelp.numerics.side_velocity import cell_floor
 from kelp.readers._sides import az_at_interfaces, compact_sides, gather, w_from_side_fluxes
 from kelp.readers.nemo._layout import (NemoCgridLayout, detect_nemo_cgrid_layout,
@@ -20,6 +19,7 @@ from kelp.readers.nemo._layout import (NemoCgridLayout, detect_nemo_cgrid_layout
 from kelp.readers.nemo._mesh import build_nemo_cgrid_mesh
 from tests import _side_reader
 from tests import test_side_reader_contract as contract
+from tests._az_reference import value_slope
 from tests._nemo_cgrid_orca import NC, NY, canon_layout
 from tests.test_nemo_cgrid import ORCA_IDS, ORCA_LAYOUTS, _orca_fields
 
@@ -490,7 +490,7 @@ def _az(sides, *columns):
 def _at(az, sides, depth, cell=0):
     """Value and slope as the kick reads them."""
     z, floor = sides.az_columns
-    return az_column_value_gradient(az, z, cell, depth, floor[cell])
+    return value_slope(az, z, cell, depth, floor[cell])
 
 
 def test_the_axis_of_az(tmp_path):

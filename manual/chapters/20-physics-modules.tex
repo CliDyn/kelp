@@ -320,12 +320,13 @@ Own properties and \code{mask.<name>} outputs only (no \code{status}, \code{reas
 \paragraph{Forcing sources: auxiliary streams, primary passive scalars, and ice sources.}
 Modules request external or primary forcing through \fn{required\_fields()}:
 \begin{itemize}[leftmargin=1.5em]
-  \item \emph{Auxiliary forcing streams (\conf{data.aux\_streams}):} configured with one of three stream readers
-    (\code{cf\_latlon}, \code{fesom2}, \code{healpix}; \srcfile{readers/streams.py}, \srcfile{engine/streams.py},
-    \cref{sec:surf-streams}), explicit stream clocks, CF calendar classes, closed-span coverage checks,
-    unshifted source-stamp cadence checks, and strict no-conversion verification across six unit classes
-    (\code{W m-2}, \code{umol m-2 s-1}, \code{mg m-3}, \code{m s-1}, \code{m}, \code{s} in
-    \srcfile{engine/units.py}; accumulated energy \code{J m-2} is refused). Unused streams and
+  \item \emph{Auxiliary forcing streams (\conf{data.aux\_streams}):} configured with one of five stream readers
+    (\code{cf\_latlon}, \code{fesom2}, \code{healpix}, plus \code{nemo} and \code{mitgcm} for sea-ice streams on
+    the run's own C-grid mesh; \srcfile{readers/streams.py}, \srcfile{readers/\_sides.py},
+    \srcfile{engine/streams.py}, \cref{sec:surf-streams}), explicit stream clocks, CF calendar classes,
+    closed-span coverage checks, unshifted source-stamp cadence checks, and strict no-conversion verification
+    across six unit classes (\code{W m-2}, \code{umol m-2 s-1}, \code{mg m-3}, \code{m s-1}, \code{m}, \code{s}
+    in \srcfile{engine/units.py}; accumulated energy \code{J m-2} is refused). Unused streams and
     \conf{time.on\_exhausted: cycle} alongside auxiliary streams are refused; mesh-stream vectors are frame-checked
     and rotated at load, while \code{cf\_latlon} vectors are rotated at sample positions.
   \item \emph{Primary passive scalars} (\fn{PrimaryField}): declared with \code{stream} set to \code{"primary"},
@@ -339,14 +340,15 @@ Modules request external or primary forcing through \fn{required\_fields()}:
     containing cell and layer (\cref{sec:samp-modules,sec:mod-sides}).
   \item \emph{Ice sources} (\fn{IceSource}): a run accepts at most one \code{masked\_uv} requirement
     (\code{params=\{"floor": f\}}, $0 < f < 1$) and at most one \code{conc\_at} thickness or volume requirement
-    (\code{params=\{"volume": 0|1\}}) on the same source. When \code{stream} is \code{"primary"} (pure sea-ice mode;
-    \cref{sec:ice-preflight}), \fn{preflight\_\allowbreak ice} (\srcfile{engine/\allowbreak primary\_\allowbreak ice.py}) enforces barycentric node
-    velocities, declared clocks, cadence $\le \SI{1}{\day}$, CF time bounds, value-based concentration units per
-    file, and FESOM2 vector frames, and warns when the ice of the start record moves more than half a mesh edge in
-    one step; Stage~3 dispatches to \fn{ice\_step\_2d}. On a
-    \code{fesom2} or \code{healpix} auxiliary stream (two-state sea ice and oil ice ramp;
-    \cref{sec:ice-two-state-stream,sec:oil-drift}), \code{masked\_uv} feeds \code{velocity\_lock} and step-end
-    \fn{stream\_\allowbreak ice\_inputs}.
+    (\code{params=\{"volume": 0|1\}}) on the same source. When \code{stream} is \code{"primary"} (pure sea-ice
+    mode; \cref{sec:ice-preflight}), \fn{preflight\_\allowbreak ice} (\srcfile{engine/\allowbreak primary\_\allowbreak ice.py})
+    enforces barycentric node velocities on \code{fesom2}/\code{healpix} or normal U/V side speeds on C-grid
+    meshes, declared clocks, cadence $\le \SI{1}{\day}$, CF time bounds, value-based concentration units per
+    file, and FESOM2 vector frames, and (on node/element meshes) warns when the ice of the start record moves
+    more than half a mesh edge in one step; Stage~3 dispatches to \fn{ice\_step\_2d} or \fn{side\_ice\_step}. On
+    a \code{fesom2}, \code{healpix}, \code{nemo}, or \code{mitgcm} auxiliary stream (two-state sea ice and, on
+    \code{fesom2}/\code{healpix}, oil ice ramp; \cref{sec:ice-two-state-stream,sec:oil-drift}), \code{masked\_uv}
+    feeds \code{velocity\_lock} and step-end \fn{stream\_\allowbreak ice\_inputs}.
 \end{itemize}
 
 \Cref{fig:mod-step-pipeline} traces the per-step execution order in \fn{\_run\_single\_realization}
@@ -493,7 +495,7 @@ checks; (5) capability matrix, the element search of icebergs, primary-mask fact
 stream-use checks, and \fn{\_check\_velocity\_terms} (which restricts \code{velocity\_add} and
 \code{velocity\_lock} runs to \code{fesom2}, \code{healpix} dual meshes, and side-velocity
 meshes in 2-D and 3-D z-level on Euler, RK2, and RK4 with linear time reconstruction, \code{uv\_vertical: layer}, no
-\code{combined} diffusion, and no primary mask; velocity locks are refused on 3-D side-velocity steps); and
+\code{combined} diffusion, and no primary mask; field-kind velocity locks are refused on side-velocity steps); and
 (6) \fn{PAIR\_RULES}.
 
 \subsection{The capability matrix and \texorpdfstring{\texttt{kelp info}}{kelp info}}\label{sec:mod-capabilities}
@@ -504,7 +506,7 @@ configuration (backend, mesh with \code{side} for any side-velocity reader and \
 integrator, diffusion scheme and resolved composition, time direction, \conf{max\_age}, \conf{sample\_vars},
 interpolation and search options, PCHIP, sigma-layer/mean flags, HEALPix geometry, \conf{on\_exhausted},
 explicit velocity names, declared clock, wet-mask variables, \conf{uv\_vertical}, auxiliary stream summary, and \conf{sample\_interp}).
-For each active module, \fn{check\_capabilities} matches its \fn{capability\_name()} against the 34 rows of
+For each active module, \fn{check\_capabilities} matches its \fn{capability\_name()} against the 37 rows of
 \fn{ROWS} (\cref{tab:mod-capabilities}) from top to bottom; the first matching row decides.
 
 {\setlength{\tabcolsep}{3pt}%
@@ -526,7 +528,8 @@ side\_3d\_\allowbreak regulated\_\allowbreak sinking & side & z\_level & * & * &
 side\_3d\_\allowbreak bgc\_traits & side & z\_level & * & * & bgc\_traits & yes & Bed, layer, and fields of containing cell. \\
 side\_3d\_\allowbreak windage & side & z\_level & * & * & windage & yes & Bed, layer, and fields of containing cell. \\
 side\_3d\_\allowbreak stokes & side & z\_level & * & * & stokes & yes & Bed, layer, and fields of containing cell. \\
-side\_3d & side & z\_level & * & * & * & no & 3-D side meshes take the seven modules above only. \\
+side\_3d\_\allowbreak sea\_ice & side & z\_level & * & * & sea\_ice/\allowbreak two\_state & yes & Two-state ice on C-grid cell sides. \\
+side\_3d & side & z\_level & * & * & * & no & 3-D side meshes take the eight modules above only. \\
 buoyancy\_2d & * & 2d & * & * & buoyancy & no & Needs \conf{mode.Fdrift3D: true}. \\
 buoyancy\_sigma & fesomc & sigma & * & * & buoyancy & yes & Column step on end-of-step sigma column. \\
 dvm\_2d & * & 2d & * & * & dvm & no & Needs \conf{mode.Fdrift3D: true}. \\
@@ -546,10 +549,12 @@ regulated\_sinking\_2d & * & 2d & * & * & regulated\_\allowbreak sinking & no & 
 fesomc\_sigma & fesomc & sigma & * & * & * & no & No other module supports sigma yet. \\
 sea\_ice\_two\_state\_\allowbreak fesom2 & fesom2 & * & * & * & sea\_ice/\allowbreak two\_state & yes & Two-state ice on FESOM2 node mesh. \\
 sea\_ice\_two\_state\_\allowbreak healpix & healpix & * & * & * & sea\_ice/\allowbreak two\_state & yes & Two-state ice on HEALPix dual mesh. \\
-sea\_ice\_two\_state\_\allowbreak other & * & * & * & * & sea\_ice/\allowbreak two\_state & no & Runs on \code{fesom2} or \code{healpix} only. \\
+sea\_ice\_two\_state\_\allowbreak side & side & * & * & * & sea\_ice/\allowbreak two\_state & yes & Two-state ice on C-grid cell sides. \\
+sea\_ice\_two\_state\_\allowbreak other & * & * & * & * & sea\_ice/\allowbreak two\_state & no & Runs on \code{fesom2}, \code{healpix}, or C-grid only. \\
 sea\_ice\_fesom2 & fesom2 & 2d & * & off & sea\_ice/pure & yes & Pure ice on FESOM2 node mesh. \\
 sea\_ice\_healpix & healpix & 2d & * & off & sea\_ice/pure & yes & Pure ice on HEALPix dual mesh. \\
-sea\_ice\_other & * & * & * & * & sea\_ice/pure & no & 2-D \code{fesom2}/\code{healpix}, diffusion off only. \\
+sea\_ice\_side & side & 2d & * & off & sea\_ice/pure & yes & Pure ice on C-grid cell sides. \\
+sea\_ice\_other & * & * & * & * & sea\_ice/pure & no & 2-D \code{fesom2}/\code{healpix}/C-grid, diffusion off only. \\
 default & * & * & * & * & * & yes & Fixed-step Euler, RK2, and RK4 paths. \\
 \bottomrule
 \end{longtable}}
@@ -562,7 +567,7 @@ When \code{kelp info <config>} inspects a run with modules (\srcfile{cli/main.py
 \code{proposals:}, declared \code{statuses:}, and \code{failure reasons:} when needed), followed by the
 auxiliary-stream block, \code{Velocity terms:} when \code{velocity\_add} or \code{velocity\_lock} is active, the
 primary-ice block, and data-aware preflight lines (\code{Column step:}, \code{Solar time:}, guard
-warnings, module notes, first-record \code{A\_z curvature:}, global \code{Attributes:}, and \code{Driver
+warnings, module notes, global \code{Attributes:}, and \code{Driver
 folder:}) without creating any files.
 
 \subsection{The scalar \texorpdfstring{\texttt{ops}}{ops} vocabulary, seawater library, and component codes}\label{sec:mod-ops}
@@ -882,7 +887,7 @@ In a 3-D run, active vertical processes --- settling, rising, diel swimming, bio
 sinking, droplet rise, and vertical turbulent diffusion $A_z$ --- often act on much shorter timescales than the
 outer advective step $\dt$, and their order relative to surface and bed boundaries determines whether the
 particle distribution converges to the correct Fokker--Planck solution
-\citep{visser1997random,nordam2019numerical,nordam2023comparison}. KELP splits vertical module physics and
+\citep{nordam2019numerical,nordam2023comparison}. KELP splits vertical module physics and
 vertical diffusion into a dedicated \emph{vertical column step} (\srcfile{engine/column.py},
 \srcfile{engine/preflight.py}) that runs immediately after \fn{step\_fn} on the end-of-step water column.
 
@@ -908,11 +913,14 @@ Each outer step of length $\lvert\dt\rvert$ is split into $N_{\text{sub}}$ equal
 with nominal sub-step $\Delta t_{\text{sub}} = \lvert\dt\rvert / N_{\text{sub}}$, where
 \begin{equation}\label{eq:mod-naz}
   N_{A_z} = \begin{cases}
-    \left\lceil \lvert\dt\rvert / \text{az\_dt\_sub\_max} \right\rceil &
-      \text{if } \text{kick} \text{ and } \conf{numerics.diffusion.az\_dt\_sub\_max} \text{ is set}, \\
-    1 & \text{otherwise}.
+    \left\lceil \lvert\dt\rvert / \dt_{\mathrm{sub,max}} \right\rceil &
+      \text{if } \text{kick} \text{ and } \dt_{\mathrm{sub,max}} \text{ is finite}, \\
+    1 & \text{otherwise},
   \end{cases}
 \end{equation}
+where $\dt_{\mathrm{sub,max}}$ is \conf{numerics.diffusion.az\_dt\_sub\_max} if set, else \SI{300}{\second}
+when \conf{var\_az} is active, and unset with \conf{az\_const} (\fn{az\_dt\_sub\_max} in
+\srcfile{numerics/az\_substeps.py}).
 Preflight distinguishes three timing guards (\srcfile{api/preflight.py}): \fn{SubstepGuard} with
 \code{action="set"} directly raises $N_{\text{sub}}$ via \cref{eq:mod-nsub}; \fn{SubstepGuard} with
 \code{action="warn"} emits a \code{UserWarning} when $\Delta t_{\text{sub}} > \text{dt\_sub\_max}$ without
@@ -973,21 +981,22 @@ Inside the compiled parallel loop (\srcfile{backends/numba/hook\_drivers.py:\_re
 \code{ALIVE} particle starts at $z^{(0)} = z_{\text{in},i}$ and executes $k = 0, \dots, N_{\text{sub}} - 1$
 (\cref{fig:mod-column-substep}):
 \begin{enumerate}[leftmargin=1.5em]
-  \item \emph{Vertical diffusive kick and specular reflection (if \code{kick}).} On a z-level mesh with
-    \conf{var\_az}, $(A_z, \partial_z A_z)$ is evaluated at $(z^{(k)}, \text{nn}_i)$ via
-    \fn{az\_column\_value\_gradient} (\cref{sec:diff-vertical}); otherwise $A_z = \conf{az\_const}$ and
-    $\partial_z A_z = 0$ (negative $A_z$ zeroes both). Drawing $\xi_k$ with key
-    $(\text{seed}, \text{real\_id}, \text{pid}, g, (k \ll 32)\mathbin{|}1)$ (equal to $\text{COMP\_VERTICAL} = 1$
-    at $k = 0$),
+  \item \emph{Vertical diffusive kick (if \code{kick}).} On a z-level mesh with \conf{var\_az},
+    \fn{az\_field\_kick} (\cref{sec:diff-vertical}) advances $z^{(k)}$ across $\Delta t_{\text{sub}}$ in
+    $[z_{\text{top}}, z_{\text{bot},i}]$ using a Metropolis-adjusted Langevin step with proposal key
+    $(\text{seed}, \text{real\_id}, \text{pid}, g, (k \ll 32)\mathbin{|}1)$ and acceptance key
+    $(\text{seed}, \text{real\_id}, \text{pid}, g, (k \ll 32)\mathbin{|}2)$, returning $z_{\text{refl}}$
+    already inside $[z_{\text{top}}, z_{\text{bot},i}]$. With constant \conf{az\_const} (negative values
+    floored to zero), the driver draws $\xi_k$ with key
+    $(\text{seed}, \text{real\_id}, \text{pid}, g, (k \ll 32)\mathbin{|}1)$ and applies specular reflection:
     \begin{align}
-      z_1 &= z^{(k)} + \frac{\partial A_z}{\partial z}\,\Delta t_{\text{sub}}
-             + \sqrt{2 A_z\,\Delta t_{\text{sub}}}\,\xi_k, \label{eq:mod-col-diff}\\
+      z_1 &= z^{(k)} + \sqrt{2 A_z\,\Delta t_{\text{sub}}}\,\xi_k, \label{eq:mod-col-diff}\\
       z_{\text{refl}} &= \operatorname{reflect\_depth}\!\bigl(z_1,\, z_{\text{top}},\, z_{\text{bot},i}\bigr).
              \label{eq:mod-col-refl}
     \end{align}
-    Both drift and noise use positive $\Delta t_{\text{sub}}$. If \code{kick} is false, $z_{\text{refl}} =
-    z^{(k)}$; if no \code{vertical\_velocity} terms are active, $z^{(k+1)} = z_{\text{refl}}$ with no crossing
-    test, matching the passive core kick bit for bit when $N_{\text{sub}} = 1$.
+    If \code{kick} is false, $z_{\text{refl}} = z^{(k)}$; if no \code{vertical\_velocity} terms are active,
+    $z^{(k+1)} = z_{\text{refl}}$ with no crossing test, matching the passive core kick bit for bit when
+    $N_{\text{sub}} = 1$.
   \item \emph{Summed module vertical velocity (unreflected).} Every \code{vertical\_velocity} kernel $m$ is
     evaluated at $z_{\text{refl}}$ and sub-step start time $t_k = t_n + k\,\Delta t_{\text{sub}}\,\tdir$
     (together with age, geographic coordinates, host-computed \code{n\_j2000}$[k]$, and held Stage-2
@@ -1050,7 +1059,7 @@ multiplies by \code{time\_dir} itself.}
   \draw[-{Stealth[length=4pt]},kelp,line width=1.0pt] (z1) -- (zrefl);
   \node[meshnode] (nr) at (zrefl) {};
   \node[font=\footnotesize,above=3pt of nr] {$z_{\text{refl}}$};
-  \node[font=\scriptsize,kelp!80!black,align=center] at (1.8,-2.2) {1.\ $A_z$ kick + It\^o drift\\2.\ \fn{reflect\_depth}};
+  \node[font=\scriptsize,kelp!80!black,align=center] at (1.8,-2.2) {1.\ $A_z$ kick\\2.\ \fn{reflect\_depth} / \fn{az\_field\_kick}};
 
   \coordinate (znext) at (6.0,-5.6);
   \draw[-{Stealth[length=5pt]},lagblue,line width=1.1pt] (nr) -- (znext);
@@ -1064,38 +1073,17 @@ multiplies by \code{time\_dir} itself.}
   \node[font=\footnotesize,gray!75!black] at (4.4,0.45) {Repeat for $k = 0, 1, \dots, N_{\text{sub}} - 1$ while particle remains \code{ALIVE}};
 \end{tikzpicture}
 \caption[One sub-step of the vertical column kernel]{One sub-step $k$ of the vertical column kernel (\srcfile{backends/numba/hook\_drivers.py:\_render\_column}).
-The diffusive increment (It\^o drift plus noise on positive $\Delta t_{\text{sub}}$) is reflected into
-$[z_{\text{top}}, z_{\text{bot}}]$ to obtain $z_{\text{refl}}$; only then is the summed module vertical
+The diffusive kick (reflected constant step or \fn{az\_field\_kick} on positive $\Delta t_{\text{sub}}$) stays
+inside $[z_{\text{top}}, z_{\text{bot}}]$ to obtain $z_{\text{refl}}$; only then is the summed module vertical
 velocity $w_{\text{col}}(z_{\text{refl}}, t_k)\,\Delta t_{\text{sub}}$ added without reflection and tested
 strictly against $z_{\text{top}}$ and $z_{\text{bot}}$.}
 \label{fig:mod-column-substep}
 \end{figure}
 
-\subsection{The \texorpdfstring{$A_z$}{A\_z} curvature guard and runtime record monitor}\label{sec:mod-az-curv}
-
-With a spatially varying vertical diffusivity field (\conf{var\_az} on FESOM2 z-level meshes), the first-order
-Euler--Maruyama random walk remains well-mixed only when the sub-step is much shorter than the local curvature
-timescale $1/\lvert A_z''\rvert$ \citep{visser1997random,ross2004recipe,grawe2012euler},
-$\Delta t_{\text{sub}} \le f \min(1/\lvert A_z''\rvert)$ with default \conf{numerics.diffusion.az\_guard\_f}
-$= 0.01$. At every wet interior interface $k = 1, \dots, K-2$ whose two adjacent segments lie above the bed
-($z_{k+1} \le \text{depth}_n$) with three finite $A_z$ values, \fn{az\_curvature\_bound}
-(\srcfile{numerics/az\_substeps.py}) computes
-\begin{equation}\label{eq:mod-az-curv}
-  \Delta z_j = z_{j+1} - z_j, \qquad
-  s_{j,n} = \frac{A_{j+1,n} - A_{j,n}}{\Delta z_j}, \qquad
-  A''_{k,n} = \frac{s_{k,n} - s_{k-1,n}}{\tfrac{1}{2}(\Delta z_k + \Delta z_{k-1})}.
-\end{equation}
-Preflight evaluates \cref{eq:mod-az-curv} on the first forcing record, writes the global attributes
-\code{column\_az\_\allowbreak curvature\_timescale\_s} and \code{column\_az\_\allowbreak dt\_sub\_bound\_s}, and
-warns whenever any interface satisfies $\Delta t_{\text{sub}}\lvert A''_{k,n}\rvert > f$. During the run,
-\fn{AzRecordMonitor} checks each unblended record at most once and prints a leg-end summary line with the worst record; it warns
-once, at the end, when only a later record violated the bound. The check is advisory, never changes $N_{\text{sub}}$, and runs in
-the same form without a vertical module (\cref{sec:diff-vertical}).
-
 \codeanchor{\fn{ColumnPlan}, \fn{dz\_min}, \fn{preflight\_clock},
 \fn{build\_context}, \fn{preflight\_modules}, \fn{preflight\_realizations} (\srcfile{engine/preflight.py});
 \fn{hand\_over\_kick}, \fn{run\_outcomes}, \fn{\_sigma\_bed}, \fn{ColumnStep} (\srcfile{engine/column.py});
-\fn{\_render\_column} (\srcfile{backends/numba/hook\_drivers.py}); \fn{\_az\_records} (\srcfile{tracking.py}).}
+\fn{\_render\_column} (\srcfile{backends/numba/hook\_drivers.py}).}
 
 % =====================================================================
 \section{Generated Drivers and Fingerprinting}\label{sec:mod-drivers}
@@ -1143,7 +1131,7 @@ Each generated driver file is named by a 32-hex-digit SHA-256 fingerprint of eve
 computed in memory without reading source files from disk (\srcfile{backends/numba/\allowbreak fingerprint.py}).
 \fn{walk\_for\_driver} traverses three root sets: (1) the bound kernel functions (collecting the closure of
 physics modules to register); (2) the fixed typing-function roots of \fn{ops\_numba} plus template helper roots
-(\fn{\_standard\_normal}, \fn{reflect\_depth}, and \fn{az\_column\_value\_gradient} for \fn{ColumnDriver}); and
+(\fn{\_standard\_normal}, \fn{reflect\_depth}, and \fn{az\_field\_kick} for \fn{ColumnDriver}); and
 (3) code-only roots (\fn{\_overload} and \fn{register\_physics\_modules}, hashed by bytecode alone).
 
 For every reachable Python function, the walker hashes bytecode metadata (\code{co\_code}, recursive
@@ -1341,8 +1329,7 @@ diffusivity $A_z(z)$, the Eulerian concentration $C(z,t)$ obeys
 \begin{equation}\label{eq:mod-buoy-fp}
   \pd{C}{t} = -\pd{(w C)}{z} + \pd{}{z}\!\left(A_z\,\pd{C}{z}\right),
 \end{equation}
-whose It\^o stochastic differential equation is $\dd z = (w + \partial_z A_z)\,\dd t + \sqrt{2 A_z}\,\dd W$
-\citep{visser1997random,nordam2023comparison}. In a closed column with constant $A_z = K$ and constant $w$, zero
+\citep{nordam2023comparison}. In a closed column with constant $A_z = K$ and constant $w$, zero
 total flux yields $C(z) \propto \exp(w z / K)$ \citep{sundby1983eggs}. Observed values span pelagic fish eggs
 (\SIrange{-0.96}{-1.8}{\milli\metre\per\second}; \citealp{sundby1983eggs}), buoyant plastic debris
 (\SIrange{-0.001}{-0.044}{\metre\per\second}; \citealp{kukulka2012plastic,reisser2015plastics}), marine snow
@@ -1490,7 +1477,7 @@ prefixed with \code{buoyancy\_} record the outcomes, source, parameters, sub-ste
 guard fraction, and re-entrainment parameters. Prescribed-speed buoyancy is verified in
 \srcfile{tests/\allowbreak test\_buoyancy\_module.py}, \srcfile{tests/\allowbreak test\_buoyancy\_runs.py},
 \srcfile{tests/\allowbreak test\_buoyancy\_reentrain.py}, and the slow-tier suite
-\srcfile{tests/\allowbreak test\_buoyancy\_validation.py} (covering \citealp{visser1997random} well-mixed and mixed-layer
+\srcfile{tests/\allowbreak test\_buoyancy\_validation.py} (covering well-mixed and mixed-layer
 residence tests, \citealp{sundby1983eggs} forward/backward z-level and sigma-column equilibria, and
 \citealp{nordam2023comparison} Table~1 cases~1--3 against Eulerian finite-volume solutions). Validation of
 settling-law mode (\code{buoyancy/v3}) is documented in \cref{sec:col-validation}.
@@ -1752,19 +1739,21 @@ Richardson-extrapolated Eulerian advection--diffusion solution).
 On a side-velocity mesh (\code{Mesh.sides}, such as NEMO with \conf{mesh.nemo\_grid: cgrid} or MITgcm;
 \cref{sec:mesh-sides}), depths, layer thicknesses, and cell tracers belong to the containing tracer cell
 rather than to its corner nodes. Three-dimensional runs support \conf{buoyancy} (constant speeds and settling
-laws), \conf{dvm}, \conf{biofouling}, \conf{regulated\_sinking}, \conf{bgc\_traits}, \conf{windage}, and
-\conf{stokes} (\code{source: waves}; capability rows \code{side\_3d\_*} in \cref{tab:mod-capabilities}; every
-other module is refused by \code{side\_3d}).
-Two-dimensional runs support \conf{windage}, \conf{stokes} (also with \code{uniform} horizontal diffusion),
-and \conf{bgc\_traits}. Both two- and three-dimensional runs support beaching (\conf{numerics.beaching} with
-\conf{on\_failure} in \conf{criteria}; \cref{sec:life-beach}). Three-dimensional runs also support uniform
-isotropic horizontal diffusion (\conf{kh\_zonal} $= \conf{kh\_meridional}$ with shrunk partial cells) and
-vertical mixing $A_z$ (\conf{az\_const} on every side-velocity reader, and W-point \conf{var\_az} on NEMO
-\conf{cgrid}; \cref{ch:diffusion}). Still refused on a side-velocity mesh are \conf{oil}, \conf{iceberg},
-\conf{sea\_ice}, beaching without \conf{on\_failure} or with \conf{depth}/\conf{use\_eta}/\conf{dry\_mask\_var}/\conf{zone\_depth},
-unequal $K_h$ or porous partial cells with 3-D diffusion, \conf{em}/\conf{m1} diffusion, \conf{rk45},
-\conf{pchip}, and auxiliary streams whose reader is the C-grid mesh itself (stream readers are
-\code{cf\_latlon}, \code{fesom2}, and \code{healpix}).
+laws), \conf{dvm}, \conf{biofouling}, \conf{regulated\_sinking}, \conf{bgc\_traits}, \conf{windage},
+\conf{stokes} (\code{source: waves}), and \conf{sea\_ice} (\code{mode: two\_state} with a \code{nemo} or
+\code{mitgcm} sea-ice stream; capability rows \code{side\_3d\_*} in \cref{tab:mod-capabilities}; every other
+module is refused by \code{side\_3d}). Two-dimensional runs support \conf{windage}, \conf{stokes} (also with
+\code{uniform} horizontal diffusion), \conf{bgc\_traits}, and \conf{sea\_ice} (\code{mode: pure} and
+\code{mode: two\_state}; \cref{sec:ice-cgrid}). Both two- and three-dimensional runs support beaching
+(\conf{numerics.beaching} with \conf{on\_failure} in \conf{criteria}; \cref{sec:life-beach}).
+Three-dimensional runs also support uniform isotropic horizontal diffusion (\conf{kh\_zonal} $=
+\conf{kh\_meridional}$ with shrunk partial cells) and vertical mixing $A_z$ (\conf{az\_const} on every
+side-velocity reader, and W-point \conf{var\_az} on NEMO \conf{cgrid}; \cref{ch:diffusion}). Still refused on
+a side-velocity mesh are \conf{oil}, \conf{iceberg}, beaching without \conf{on\_failure} or with
+\conf{depth}/\conf{use\_eta}/\conf{dry\_mask\_var}/\conf{zone\_depth}, unequal $K_h$ or porous partial cells
+with 3-D diffusion, \conf{em}/\conf{m1} diffusion, \conf{rk45}, \conf{pchip}, and plain (non-ice) auxiliary
+fields on C-grid stream readers (\code{nemo} and \code{mitgcm} streams carry sea ice on the run's own mesh
+alone; use \code{cf\_latlon} for wind, waves, light, or other scalars).
 
 \paragraph{Fields of the cell.}
 Scalars of the run's own output read once per step by a module (temperature, salinity, nitrate, plankton)
@@ -1814,7 +1803,8 @@ kick may place a particle in the first dry cell, where it stays \code{ALIVE} and
 (\srcfile{numerics/stream\_sampling.py}); \fn{\_dz\_min\_sides}, \fn{primary\_depths}
 (\srcfile{engine/preflight.py}); \fn{\_end\_on\_land}, \fn{\_end\_lines} (\srcfile{tracking.py}); verification
 suites \srcfile{tests/test\_side\_modules.py}, \srcfile{tests/test\_side\_drift.py},
-\srcfile{tests/test\_side\_drift\_3d.py}, and \srcfile{tests/test\_side\_beaching.py}.}
+\srcfile{tests/test\_side\_drift\_3d.py}, \srcfile{tests/test\_side\_beaching.py}, and
+\srcfile{tests/test\_side\_ice\_runs.py}.}
 
 % =====================================================================
 \section{Limits of This Version}\label{sec:mod-limits}
@@ -1830,14 +1820,15 @@ silent fallbacks:
     requires a $\nabla K_h$ drift term not present in the solver.
   \item \emph{Excluded solver and mesh paths.} Physics modules are refused on adaptive \conf{rk45}; on 3-D
     side-velocity runs, \conf{buoyancy} (constant speeds and settling laws), \conf{dvm},
-    \conf{biofouling}, \conf{regulated\_sinking}, \conf{bgc\_traits}, \conf{windage}, and \conf{stokes}
-    (\code{source: waves}) are supported (\cref{tab:mod-capabilities,sec:mod-sides}). On 3-D FESOM-C sigma
+    \conf{biofouling}, \conf{regulated\_sinking}, \conf{bgc\_traits}, \conf{windage}, \conf{stokes}
+    (\code{source: waves}), and \conf{sea\_ice} (\code{mode: two\_state}) are supported
+    (\cref{tab:mod-capabilities,sec:mod-sides}). On 3-D FESOM-C sigma
     meshes, only prescribed-speed \conf{buoyancy} and \conf{dvm} are supported, and \conf{var\_az} remains
-    restricted to FESOM2 z-level and NEMO \conf{cgrid} meshes. Runs with \code{velocity\_add} (the generic RK
-    driver) are restricted to \code{fesom2}, \code{healpix} dual meshes, and side-velocity meshes (2-D via the
-    unfused path, 3-D via \fn{side\_step\_3d}) on Euler, RK2, and RK4 with linear time reconstruction,
-    \conf{mode.uv\_vertical: layer}, no \code{combined} diffusion, and no primary \code{masked\_uv} field;
-    \code{velocity\_lock} is refused on 3-D side-velocity steps.
+    restricted to FESOM2 z-level and NEMO \conf{cgrid} meshes. Runs with \code{velocity\_add} or state-kind
+    \code{velocity\_lock} (the generic RK driver) are restricted to \code{fesom2}, \code{healpix} dual meshes,
+    and side-velocity meshes (2-D via the unfused path, 3-D via \fn{side\_step\_3d}) on Euler, RK2, and RK4
+    with linear time reconstruction, \conf{mode.uv\_vertical: layer}, no \code{combined} diffusion, and no
+    primary \code{masked\_uv} field; field-kind \code{velocity\_lock} is refused on side-velocity steps.
     Primary passive scalars (\fn{PrimaryField}) are refused on \conf{pchip} and HEALPix
     \code{pixel} meshes.
   \item \emph{Auxiliary streams and cycling.} Three-dimensional fields on \code{cf\_latlon} streams require

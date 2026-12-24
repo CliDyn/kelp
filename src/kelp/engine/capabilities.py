@@ -5,7 +5,7 @@
 resolved composition, time direction, maximum age, and the facts a masked
 primary field needs); :data:`ROWS` is the table of
 verdicts, the first matching row decides.  :func:`render_markdown` prints
-the table that ``docs/architecture.md`` carries.
+the table that ``docs/capabilities.md`` carries.
 
 This module imports only the standard library and ``kelp.core.config``.
 """
@@ -228,6 +228,8 @@ ROWS: Tuple[CapabilityRow, ...] = (
                   "windage", True, _SIDE_3D),
     CapabilityRow("side_3d_stokes", "numba", "side", "z_level", "*", "*",
                   "stokes", True, _SIDE_3D),
+    CapabilityRow("side_3d_oil", "numba", "side", "z_level", "*", "*",
+                  "oil", True, _SIDE_3D),
     CapabilityRow("side_3d_sea_ice", "numba", "side", "z_level", "*", "*",
                   "sea_ice/two_state", True, _SIDE_3D),
     CapabilityRow("iceberg_side", "numba", "side", "*", "*", "off", "iceberg", True,
@@ -236,7 +238,7 @@ ROWS: Tuple[CapabilityRow, ...] = (
                   _ICEBERG_DIFFUSION),
     CapabilityRow("side_3d", "numba", "side", "z_level", "*", "*", "*", False,
                   "with velocities on the cell sides a 3-D run takes buoyancy, dvm, biofouling, "
-                  "regulated_sinking, bgc_traits, windage, stokes, iceberg and sea_ice with mode: "
+                  "regulated_sinking, bgc_traits, windage, stokes, oil, iceberg and sea_ice with mode: "
                   "two_state"),
     CapabilityRow("buoyancy_2d", "*", "*", "2d", "*", "*", "buoyancy", False,
                   "buoyancy needs a 3-D run (mode.Fdrift3D: true)"),
@@ -256,8 +258,11 @@ ROWS: Tuple[CapabilityRow, ...] = (
                   "oil on the HEALPix dual mesh"),
     CapabilityRow("oil_healpix_z", "numba", "healpix", "z_level", "*", "*", "oil", True,
                   "oil on the HEALPix dual mesh"),
+    CapabilityRow("oil_side_2d", "numba", "side", "2d", "*", "*", "oil", True,
+                  "oil with the water and the ice of the containing cell"),
     CapabilityRow("oil_other", "*", "*", "*", "*", "*", "oil", False,
-                  "oil runs on fesom2 or healpix meshes (z-levels in 3-D) in this version"),
+                  "oil runs on fesom2, on healpix or on meshes with velocities on the cell sides "
+                  "(z-levels in 3-D) in this version"),
     CapabilityRow("iceberg_fesom2", "numba", "fesom2", "*", "*", "off", "iceberg", True,
                   "icebergs on the FESOM2 mesh"),
     CapabilityRow("iceberg_healpix", "numba", "healpix", "*", "*", "off", "iceberg", True,
@@ -331,7 +336,7 @@ def check_capabilities(facts: RunFacts, module_names: Iterable[str],
 
 
 def render_markdown(rows=None) -> str:
-    """The Markdown table of docs/architecture.md: columns Row, Backend, Mesh, Vertical, Integrator,
+    """The Markdown table of docs/capabilities.md: columns Row, Backend, Mesh, Vertical, Integrator,
     Diffusion, Module, Allowed, Reason; "*" printed as "any", allowed as "yes" / "no"; one row per
     CapabilityRow in table order; a final line "The first matching row decides." """
     if rows is None:

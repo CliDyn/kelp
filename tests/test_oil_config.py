@@ -524,9 +524,9 @@ def test_for_run_refusals(tmp_path):
 
 
 def test_scope():
-    """FESOM2 and HEALPix, 2-D and 3-D, are the module's own allowed rows; every other mesh is
-    refused, also where no wind or ice term would be refused by its own check; the adaptive step
-    by its own row.
+    """FESOM2, HEALPix and velocities on the cell sides, 2-D and 3-D, are the module's own allowed
+    rows; every other mesh is refused, also where no wind or ice term would be refused by its own
+    check; the adaptive step by its own row.
 
     Mutant: the oil rows left out of the matrix -> red (a run on FESOM 1.4 accepted)."""
     quiet = section(windage=0, evaporation="none", atmos_stream=None, waves_stream=None,
@@ -536,10 +536,14 @@ def test_scope():
             for raw in (section(), quiet):
                 got = resolve(raw, vertical, mesh=mesh)
                 assert got.modules[0].capability.row_id == f"oil_{mesh}_{tail}"
-    end = ("row 'oil_other': oil runs on fesom2 or healpix meshes (z-levels in 3-D) in this "
-           "version")
+    for vertical, row in (("2d", "oil_side_2d"), ("z_level", "side_3d_oil")):
+        for raw in (section(), quiet):
+            got = resolve(raw, vertical, mesh="side", uv_interp="side")
+            assert got.modules[0].capability.row_id == row
+    end = ("row 'oil_other': oil runs on fesom2, on healpix or on meshes with velocities on the "
+           "cell sides (z-levels in 3-D) in this version")
     for mesh, vertical in (("fesom14", "z_level"), ("fesom14", "2d"), ("nemo", "2d"),
-                           ("side", "2d"), ("fesomc", "sigma"), ("fesomc", "2d")):
+                           ("fesomc", "sigma"), ("fesomc", "2d")):
         for raw in (section(), quiet):
             assert refused(resolve, raw, vertical, mesh=mesh).endswith(end), (mesh, vertical)
     assert refused(resolve, section(), integrator="rk45").endswith(

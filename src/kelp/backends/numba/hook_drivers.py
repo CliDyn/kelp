@@ -16,15 +16,16 @@ own templates:
   caller applies them);
 - :func:`render_column_driver` / :class:`ColumnDriver`: the vertical column
   step.  Per ``ALIVE`` particle and per sub-step ``k``: the ``A_z`` kick
-  (``dz = dA_z/dz·dt_sub + sqrt(2·A_z·dt_sub)·xi``, drawn with the key
-  ``(k << 32) | 1``, folded into ``[z_top, z_bot]`` by
+  (of an ``A_z`` field :func:`~kelp.numerics.diffusion.az_field_kick`; of a
+  constant ``dz = sqrt(2·A_z·dt_sub)·xi``, drawn with the key ``(k << 32) | 1``
+  and folded into ``[z_top, z_bot]`` by
   :func:`~kelp.numerics.diffusion.reflect_depth`), then the
   ``vertical_velocity`` terms at the folded depth, summed left to right, then
   the advection ``z_refl + w·dt_sub``, never reflected; a strict crossing of
   the sea surface or the bed puts the particle on the boundary and, for an
   absorbing outcome, writes its status and reason and ends its sub-steps.
   Without terms the template renders ``z = z_refl`` and no crossing test, so a
-  kick-only step with one sub-step is the 1.3.1 ``A_z`` kick bit for bit;
+  kick-only step is the core kick of a run without modules bit for bit;
 - :func:`render_post_driver` / :class:`PostDriver`: one parallel loop over the
   particles; each ``post_step`` kernel, in the given order, returns a status
   proposal ``(status, reason, z)`` or ``(status, reason)`` for the particles
@@ -130,7 +131,7 @@ from kelp.api import HOOK_INPUTS
 from kelp.backends.numba import driver_gen as _dg
 from kelp.backends.numba.driver_gen import BoundKernel
 from kelp.backends.numba.fingerprint import fingerprint_from_walk, walk_for_driver
-from kelp.numerics.diffusion import _standard_normal, az_column_value_gradient, reflect_depth
+from kelp.numerics.diffusion import _standard_normal, az_field_kick, reflect_depth
 
 __all__ = ["INT64_GUARD", "TEMPLATE_ROOTS", "AddDriver", "ColumnDriver", "FieldLockDriver",
            "HookLayout", "InitDriver", "LockDriver", "PostDriver", "ResolveDriver",
@@ -142,7 +143,7 @@ __all__ = ["INT64_GUARD", "TEMPLATE_ROOTS", "AddDriver", "ColumnDriver", "FieldL
 
 #: The compiled functions each driver template calls: roots of its fingerprint walk
 TEMPLATE_ROOTS: Mapping[str, Tuple[object, ...]] = MappingProxyType({
-    "column": (_standard_normal, reflect_depth, az_column_value_gradient),
+    "column": (_standard_normal, reflect_depth, az_field_kick),
     "init": (),
     "post": (),
     "add": (),
@@ -741,7 +742,7 @@ def render_init_driver(kernels: Sequence[BoundKernel], layout: HookLayout) -> st
 
 _COLUMN_SIGNATURE = ("alive", "z_in", "z_bot", "nn", "release_g", "pid_offset", "seed", "real_id",
                      "g", "t_n", "time_dir", "dt", "dt_sub", "n_sub", "kick", "zlevel", "has_field",
-                     "az_field", "az_const", "z_levels", "node_depth", "z_top", "top_status",
+                     "az_field", "az_const", "z_levels", "z_top", "top_status",
                      "top_reason", "top_stop", "bot_status", "bot_reason", "bot_stop", "consts")
 
 
@@ -749,8 +750,7 @@ def _render_column(terms: Tuple[BoundKernel, ...], particle: Tuple[str, ...],
                    constants: Tuple[str, ...], closure: Sequence[str]) -> str:
     lines = _dg._render_header(terms, closure, generator=_GENERATOR, imports=(
         "import math",
-        "from kelp.numerics.diffusion import _standard_normal, az_column_value_gradient, "
-        "reflect_depth",
+        "from kelp.numerics.diffusion import _standard_normal, az_field_kick, reflect_depth",
     ))
     # the solar time argument only for terms that read it: every other text stays as it was
     solar = ["n_j"] if _reads(terms, "n_j2000") else []
@@ -770,19 +770,14 @@ def _render_column(terms: Tuple[BoundKernel, ...], particle: Tuple[str, ...],
         "            for k in range(n_sub):",
         "                if kick:",
         "                    if zlevel and has_field:",
-        "                        node = nn[i]",
-        "                        az, gz = az_column_value_gradient(az_field, z_levels, node, z,",
-        "                                                          node_depth[node])",
+        "                        z_refl = az_field_kick(z, z_top, zb, az_field, z_levels, nn[i],",
+        "                                               dt_sub, seed, real_id, pid, g, k)",
         "                    else:",
-        "                        az = az_const",
-        "                        gz = 0.0",
-        "                    if az < 0.0:",
-        "                        az = 0.0",
-        "                        gz = 0.0",
-        "                    xi = _standard_normal(seed, real_id, pid, g,",
-        "                                          (np.uint64(k) << np.uint64(32)) | np.uint64(1))",
-        "                    dz = gz * dt_sub + math.sqrt(2.0 * az * dt_sub) * xi",
-        "                    z_refl = reflect_depth(z + dz, z_top, zb)",
+        "                        xi = _standard_normal(seed, real_id, pid, g,",
+        "                                              (np.uint64(k) << np.uint64(32))",
+        "                                              | np.uint64(1))",
+        "                        z_refl = reflect_depth(z + math.sqrt(2.0 * az_const * dt_sub) * xi,",
+        "                                               z_top, zb)",
         "                else:",
         "                    z_refl = z",
     ]
@@ -1611,7 +1606,7 @@ class ColumnDriver(_HookDriver):
                  release_g: np.ndarray, *, pid_offset: int, seed: int, real_id: int, g: int,
                  t_n: float, time_dir: float, dt: float, dt_sub: float, n_sub: int, kick: bool,
                  zlevel: bool, has_field: bool, az_field: Optional[np.ndarray], az_const: float,
-                 z_levels: Optional[np.ndarray], node_depth: Optional[np.ndarray], z_top: float,
+                 z_levels: Optional[np.ndarray], z_top: float,
                  top: Tuple[int, int, bool], bottom: Tuple[int, int, bool],
                  consts: Optional[np.ndarray],
                  particle: Mapping[str, np.ndarray],
@@ -1642,7 +1637,7 @@ class ColumnDriver(_HookDriver):
             ``A_z`` field is given (z-levels only).
         az_field : float64 array ``(K, N)`` or None (needed with ``has_field``)
         az_const : float
-        z_levels, node_depth : float64 arrays or None (needed with ``has_field``)
+        z_levels : float64 array or None (needed with ``has_field``)
         z_top : float
         top, bottom : (status, reason, stop)
             The outcome at the sea surface and at the bed: ``stop`` true
@@ -1690,7 +1685,6 @@ class ColumnDriver(_HookDriver):
                 raise ValueError("kelp: az_field must be a C-contiguous 2-D float64 array "
                                  "(K, N) with has_field")
             z_levels = _dg._check_array("z_levels", z_levels, np.float64, None)
-            node_depth = _dg._check_array("node_depth", node_depth, np.float64, None)
             if z_levels.shape[0] != az_field.shape[0]:
                 raise ValueError(f"kelp: az_field has {az_field.shape[0]} interfaces, "
                                  f"z_levels {z_levels.shape[0]}")
@@ -1698,8 +1692,6 @@ class ColumnDriver(_HookDriver):
             az_field = _NO_FIELD
             z_levels = _NO_LEVELS if z_levels is None else _dg._check_array(
                 "z_levels", z_levels, np.float64, None)
-            node_depth = _NO_LEVELS if node_depth is None else _dg._check_array(
-                "node_depth", node_depth, np.float64, None)
         top_status, top_reason, top_stop = _as_outcome("top", top)
         bot_status, bot_reason, bot_stop = _as_outcome("bottom", bottom)
         arrays = self._particle_arrays(particle, n)
@@ -1720,7 +1712,7 @@ class ColumnDriver(_HookDriver):
                 _dg._as_uint64("g", g), _dg._as_float64("t_n", t_n), _as_direction(time_dir),
                 _as_positive("dt", dt), _as_positive("dt_sub", dt_sub), np.int64(int(n_sub)),
                 kick, zlevel, has_field, az_field, _dg._as_float64("az_const", az_const),
-                z_levels, node_depth, _dg._as_float64("z_top", z_top),
+                z_levels, _dg._as_float64("z_top", z_top),
                 top_status, top_reason, top_stop, bot_status, bot_reason, bot_stop,
                 self._consts(consts), *solar, *arrays, z_out, out_status, out_reason)
         self._call(args)

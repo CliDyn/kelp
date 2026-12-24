@@ -58,9 +58,9 @@ Agent skills & .claude/skills/ & \cref{ch:skills} \\
 Physics-module public API & api/ (ids.py, specs.py, preflight.py, module.py, ops.py, seawater.py) & \cref{sec:mod-layer,sec:col-seawater} \\
 Module registry, resources, capabilities \& status resolver & engine/ (status.py, registry.py, resources.py, capabilities.py) & \cref{sec:mod-layer,sec:mod-statuses} \\
 Module preflight, solar time, primary cadence \& column step & engine/ (preflight.py, solar\_time.py, primary\_cadence.py, column.py) & \cref{sec:mod-column,sec:col-bf-forcing} \\
-Auxiliary forcing streams, units \& sampling & readers/ (streams.py, cf\_latlon.py, fesom2.py, healpix.py), engine/ (streams.py, units.py), numerics/stream\_sampling.py & \cref{sec:surf-streams} \\
+Auxiliary forcing streams, units \& sampling & readers/ (streams.py, \_sides.py, cf\_latlon.py, fesom2.py, healpix.py), engine/ (streams.py, units.py), numerics/stream\_sampling.py & \cref{sec:surf-streams} \\
 Generic RK driver \& horizontal velocity terms & backends/numba/rk\_driver.py, engine/velocity\_terms.py, numerics/integrators.py & \cref{sec:surf-rkdriver} \\
-Sea-ice masked advection, preflight \& velocity lock & numerics/ice\_drift.py, engine/primary\_ice.py, modules/sea\_ice.py & \cref{ch:seaice} \\
+Sea-ice masked advection, C-grid ice, preflight \& velocity lock & numerics/ice\_drift.py, numerics/side\_ice.py, engine/primary\_ice.py, modules/sea\_ice.py & \cref{ch:seaice} \\
 Dynamic statistics weights & statistics/ (weights.py, weights\_kernel.py, config.py) & \cref{sec:col-bgc-weights,sec:oil-stats-weights} \\
 Compiled module drivers \& fingerprinting & backends/numba/ (ops\_numba.py, fingerprint.py, driver\_gen.py, hook\_drivers.py) & \cref{sec:mod-drivers} \\
 Built-in physics modules & modules/ (buoyancy.py, dvm.py, sea\_ice.py, windage.py, stokes.py, oil.py, oil\_record.py, bgc\_traits.py, biofouling.py, regulated\_sinking.py, iceberg.py), engine/coast.py, numerics/column\_mean.py & \cref{ch:modules,ch:seaice,ch:surface,ch:column,ch:oil,ch:iceberg} \\
