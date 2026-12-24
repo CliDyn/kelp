@@ -574,11 +574,11 @@ hook on starting records) before any output. Physics modules follow the capabili
 (\cref{sec:mod-capabilities}) and the rules of \cref{sec:mod-sides}: in three dimensions a side-velocity
 mesh runs \code{buoyancy} (constant speeds and settling laws), \code{dvm}, \code{biofouling},
 \code{regulated\_sinking}, \code{bgc\_traits}, \code{windage}, \code{stokes} (\code{source: waves}),
-\code{oil}, and \code{sea\_ice} (\code{mode: two\_state} with a sea-ice stream of the run's own reader;
+\code{oil}, \code{iceberg}, and \code{sea\_ice} (\code{mode: two\_state} with a sea-ice stream of the run's own reader;
 row \code{side\_3d} refuses all other modules), and in two dimensions \code{windage}, \code{stokes}
-(also with \code{uniform} horizontal diffusion), \code{bgc\_traits}, \code{oil}, and \code{sea\_ice}
-(\code{mode: pure} and \code{mode: two\_state}); \code{iceberg} and plain (non-ice) auxiliary fields on
-C-grid stream readers are refused. The
+(also with \code{uniform} horizontal diffusion), \code{bgc\_traits}, \code{oil}, \code{iceberg}, and \code{sea\_ice}
+(\code{mode: pure} and \code{mode: two\_state}); icebergs run alone, forward and without diffusion. Plain (non-ice)
+auxiliary fields on C-grid stream readers are refused. The
 seeding helpers \fn{generate\_grid} and \fn{generate\_around\_point} retain only points that fall inside wet
 cells (\code{cell\_levels > 0}).
 
