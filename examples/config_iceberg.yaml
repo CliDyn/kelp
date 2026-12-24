@@ -12,8 +12,9 @@
 # basal_level: surface, slip_ref: current (and grounding: false if the store has no bed).
 #
 # Paths below are placeholders -- edit them for the local machine.
-# Full reference: docs/iceberg.md, docs/aux_streams.md,
-# docs/statistics.md, and docs/configuration.md.
+# Full reference: docs/iceberg.md (NEMO cgrid and MITgcm examples in
+# docs/iceberg/inputs.md §7), docs/aux_streams.md, docs/statistics.md, and
+# docs/configuration.md.
 # =========================================================================
 mode:
   Fdrift2D: false
@@ -109,7 +110,7 @@ modules:
     # breakup_yield_stress: 2.5e+5        # Pa; with breakup: huth2022 only
     # seed: 7                             # with breakup: england2020 only (default: diffusion.seed)
     grounding: true
-    boundaries_as_coast: false            # set true on a regional mesh (every edge a coast)
+    boundaries_as_coast: false            # set true on a regional FESOM2/HEALPix mesh; refused on C-grids (which know open edges)
     mass_quantum_kg: 1000.0
     max_forcing_interval_h: 6.0           # wind cadence limit, h
     ocean_max_interval_d: 1.0             # ocean cadence limit, d

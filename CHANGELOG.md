@@ -9,6 +9,41 @@ the tracker was developed privately from 2026-06.
 
 ### Added
 
+- **Icebergs (`modules.iceberg`) on C-grid (side-velocity) meshes**
+  (`docs/iceberg.md`, `docs/iceberg/inputs.md` §7, `docs/iceberg/physics.md`
+  §2.1 and §2.7, `docs/nemo.md` §5b, `docs/mitgcm.md` §6,
+  `docs/writing_a_cgrid_reader.md` §11 and §13). `modules.iceberg` runs in 2-D
+  and 3-D z-level forward runs (diffusion off, alone) on NEMO
+  (`mesh.nemo_grid: cgrid`) and MITgcm (`mesh.type: mitgcm`, verified on
+  synthetic files; capability row `iceberg_side`, with `iceberg_side_diffusion`
+  refusing diffusion) with automatic `numerics.uv_interp: side`:
+  - Draft-mean currents (`numerics/column_mean.py`) evaluate each wet layer of
+    the containing cell with the C-grid flux scheme (Delandmeter and van
+    Sebille, 2019), including side-to-cell thickness weights `e3_side / e3_cell`,
+    zero normal flow at closed sides, and zero current below the cell floor
+    (jumping across a bottom step where the side is thinner than the deeper
+    cell, as the 3-D step itself does). Draft-mean temperature and salinity read
+    the containing cell's own column (`numerics.sample_interp` ignored).
+  - Grounding uses the floor of the containing cell (partial bottom cells
+    included) in 3-D and in 2-D whenever the mesh file carries vertical levels,
+    or the depth of the nearest node on a surface-only mesh file with a
+    bathymetry, with sea-surface elevation 0 m (`berg_water_depth` reports the
+    cell floor; a NEMO `zps` mesh file without `e3t_0`, `e3u_0`, `e3v_0` is
+    refused in 3-D and loads full reference cells in 2-D).
+  - Icebergs cannot enter dry cells, slide along closed sides
+    (`engine/coast.py:water_neighbors`, `SideGrid.closed_sides`), and leave
+    through open edges of regional grids as `OUTSIDE` (`OUT_OF_BOUNDS`).
+    Regional C-grid meshes need no `boundaries_as_coast` key, and
+    `boundaries_as_coast: true` is refused. Ice-shelf cavities are refused by
+    both readers; where ice shelves are land, their front is a closed coast.
+    `numerics.beaching` has no effect on icebergs.
+  - Sea ice is read from an auxiliary stream on the run's own C-grid
+    (`reader: nemo` or `reader: mitgcm`, normal ice speeds at U and V points;
+    cell-centre speeds and `cf_latlon` ice streams are refused), and 10-m wind
+    from `reader: cf_latlon`.
+  - `MitgcmReader.variable_files` recognises `"u"` as the run's velocity names
+    (`UVEL`, `U`, `uVeltave`) so `engine/primary_cadence.py` checks the ocean
+    velocity record interval when `mode.var_u` is unset.
 - **Oil (`modules.oil`) on C-grid (side-velocity) meshes**
   (`docs/oil/setup.md` §6.4-§6.5, `docs/nemo.md` §5b, `docs/mitgcm.md` §6,
   `docs/writing_a_cgrid_reader.md` §13). `modules.oil` runs in 2-D and 3-D
@@ -131,10 +166,10 @@ the tracker was developed privately from 2026-06.
   keeps `data.ncinput_scalars` in `trajectory_key` whenever `var_az` runs. For
   NEMO, glob patterns inside a list also expand in place for `ncinput`,
   `ncinput_u`, and `ncinput_v`.
-- **Icebergs (`modules.iceberg`).** The particles of a run can now be icebergs of
+- **Icebergs (`modules.iceberg`).** The particles of a run can be icebergs of
   any size, from small bergs to giant ones. The module runs forward in time on
-  FESOM2 and HEALPix output, in 3-D or with surface fields only (`docs/iceberg.md`,
-  `examples/config_iceberg.yaml`).
+  FESOM2, HEALPix (`dual`), and C-grid (NEMO `cgrid`, MITgcm) output, in 3-D
+  or with surface fields only (`docs/iceberg.md`, `examples/config_iceberg.yaml`).
   - An iceberg drifts with the current averaged over its draft and with the wind
     (Wagner et al., 2017a). In dense, strong sea ice it moves with the ice (Lichey
     and Hellmer, 2001; Rackow et al., 2017). `lock_max_length_m` sets a length above

@@ -18,14 +18,19 @@
   [tracking.md](../tracking.md); `failures` reason coordinate in
   [statistics.md](../statistics.md).
 - **`engine/coast.py`** — icebergs at a coast or an ice shelf
-  (`shelf_elements`, `slide_along_edge`, `hold_at_coast`): detects elements under
-  an ice shelf (`elem_ulevels > 1` or vertex `node_first_layer > 0`) and lets
+  (`shelf_elements`, `water_neighbors`, `slide_along_edge`, `hold_at_coast`):
+  flags elements an iceberg cannot enter (dry cells `cell_levels == 0` on
+  `mesh.sides`, else elements under an ice shelf with `elem_ulevels > 1` or
+  vertex `node_first_layer > 0`), builds the neighbour table distinguishing
+  closed sides (`-1`) from open edges (`-2`) on side-velocity meshes, and lets
   drifting icebergs (`SURFACED` / `ICEBERG`) whose step failed at a coast or
-  arrived under a shelf slide along the edge from their step-start position
-  (`slid = 1`), or holds them there where no motion is left (`held = 1`; while
-  turning icebergs released under a shelf `OUTSIDE` / `OUT_OF_BOUNDS` in their
-  first step). Called in `tracking.py` directly after `_step_mobile` only when
-  `ICEBERG` is declared. Notes: [engine.md](../engine.md), [tracking.md](../tracking.md).
+  arrived in a closed element slide along the edge from their step-start
+  position (`slid = 1`), holds them there where no motion is left (`held = 1`),
+  or lets them exit through an open edge as `OUTSIDE` / `OUT_OF_BOUNDS` (while
+  turning icebergs released under a shelf or in a dry cell `OUTSIDE` /
+  `OUT_OF_BOUNDS` in their first step). Called in `tracking.py` directly after
+  `_step_mobile` only when `ICEBERG` is declared. Notes: [engine.md](../engine.md),
+  [tracking.md](../tracking.md).
 - **`engine/resources.py`** — module resource vocabulary (`SINGLE_WRITER`,
   `MULTI_WRITER`, `RESOURCE_DOCS`, `CORE_PROPERTIES`, `extras.<property>`),
   writer/reader checks (`module_writes`, `check_writers_and_reads`),

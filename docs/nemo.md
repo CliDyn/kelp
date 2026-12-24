@@ -88,7 +88,9 @@ the `e3t` of the z*/vvl check are canonicalised silently.
   `nav_lon/nav_lat` (layout detection), `e2u`, `e1v` (face widths; absent in 2-D: plane
   lengths, logged; required in 3-D);
 - for 3-D also `e3t_1d`, `e1t`, `e2t`, and `e3t_0`, `e3u_0`, `e3v_0` for
-  partial cells (absent: full reference cells; a zps vertical grid without them is refused by a 3-D run).
+  partial cells (absent: full reference cells; a `zps` vertical grid without them is
+  refused by a 3-D run, and in a 2-D run gives full reference cell floors that are
+  too deep for grounding, logged at mesh load; [iceberg/physics.md](iceberg/physics.md) §2.7).
 
 A 2-D run (`mode.Fdrift3D: false`) reads the surface faces only and does not
 use the 3-D tables of a mesh file (levels, partial cells): a standard 3-D
@@ -276,14 +278,16 @@ Physics modules (`modules:`) run on the C-grid path in both 2-D and 3-D:
 - **3-D (`mode.Fdrift3D: true`):** `buoyancy` (both prescribed `w_sink` and
   water-dependent settling `law`), `dvm`, `biofouling`, `regulated_sinking`,
   `bgc_traits`, `windage`, `stokes` (`source: waves`), `oil`
-  ([oil/setup.md](oil/setup.md) §6.5), and `sea_ice` with `mode: two_state`
-  ([sea_ice/cgrid.md](sea_ice/cgrid.md) §14). Every other module is refused in
-  3-D (capability row `side_3d`).
+  ([oil/setup.md](oil/setup.md) §6.5), `sea_ice` with `mode: two_state`
+  ([sea_ice/cgrid.md](sea_ice/cgrid.md) §14), and `iceberg` (alone, forward,
+  diffusion off; [iceberg.md](iceberg.md) and [iceberg/inputs.md](iceberg/inputs.md) §7).
+  Every other module is refused in 3-D (capability row `side_3d`).
 - **2-D (`mode.Fdrift2D: true`):** `windage`, `stokes` (alone or together, and
   with uniform horizontal diffusion), `bgc_traits`, `oil`
-  ([oil/setup.md](oil/setup.md) §6.5), and `sea_ice` (`mode: pure` with
+  ([oil/setup.md](oil/setup.md) §6.5), `sea_ice` (`mode: pure` with
   diffusion off, and `mode: two_state`; [sea_ice/cgrid.md](sea_ice/cgrid.md)
-  §14).
+  §14), and `iceberg` (alone, forward, diffusion off; surface settings of
+  [iceberg/inputs.md](iceberg/inputs.md) §6 and §7).
 
 **Fields of the run's own output.** When a module reads a scalar of the run's
 own output once per step (temperature, salinity, nitrate, or plankton), the
@@ -342,12 +346,22 @@ the first land cell, where it stays `ALIVE` (§1), while in 3-D a horizontal kic
 into a dry cell, over a closed raster border, or below the end cell's bed is
 rejected (§4b).
 
-**Limits.** `iceberg`, `sea_ice` with `mode: pure` in 3-D or with
-diffusion, beaching criteria without `on_failure` or with
-`depth`/`use_eta`/`dry_mask_var`/`zone_depth`, unequal `kh_zonal` and
-`kh_meridional` in 3-D, 3-D diffusion with `nemo_partial_cells: porous`,
-`em`/`m1` diffusion, `rk45`, and `pchip` temporal reconstruction are refused
-(§6). Auxiliary streams (`data.aux_streams`) on a NEMO `cgrid` run accept
+**Icebergs (`modules.iceberg`).** Icebergs run in 2-D and 3-D z-levels with
+draft-mean currents from the cell's side fluxes, cell-floor grounding (elevation
+0 m), sea ice from a `reader: nemo` stream (for example `siu`, `siv`, `siconc`,
+`sithick` or `sivol`), and wind from `reader: cf_latlon`. Instead of ending on
+land, drifting icebergs slide along closed sides and leave through open edges as
+`OUTSIDE` (`boundaries_as_coast: true` is refused, and `numerics.beaching` has no
+effect on them). See [iceberg/inputs.md](iceberg/inputs.md) §7 for a complete
+NEMO YAML configuration and [iceberg/physics.md](iceberg/physics.md) §2.1 and §2.7
+for the draft mean and grounding details.
+
+**Limits.** `sea_ice` with `mode: pure` in 3-D or with
+diffusion, `iceberg` with diffusion or another module, beaching criteria without
+`on_failure` or with `depth`/`use_eta`/`dry_mask_var`/`zone_depth`, unequal
+`kh_zonal` and `kh_meridional` in 3-D, 3-D diffusion with `nemo_partial_cells:
+porous`, `em`/`m1` diffusion, `rk45`, and `pchip` temporal reconstruction are
+refused (§6). Auxiliary streams (`data.aux_streams`) on a NEMO `cgrid` run accept
 `reader: cf_latlon` (for example 10-m wind, wave fields, or shortwave
 radiation) and `reader: nemo` for sea ice on the run's own C-grid
 (`aux_streams.md` §3, `sea_ice/cgrid.md` §14); other fields on a `reader: nemo`
@@ -506,7 +520,7 @@ modules:
 | `diffusion.var_az` with `nemo_grid: tpoint` (`"diffusion.var_az: mesh.type 'nemo' reads A_z with nemo_grid: cgrid only; use the constant az_const"`), `diffusion.az_enabled` in 2-D, `var_az` absent from dataset, `var_az` not on W points (`"diffusion.var_az='...' ...; A_z must be given at the layer interfaces (the W points: votkeavt, avt, difvho)"`), or missing values at wet interfaces above the sea floor (`"diffusion.var_az='...': <n> wet cells have no value at an interface above their sea floor in ..."`) | `readers.check_az_source` / `NemoReader.check_var_az` (also in `kelp info` and `FlowSampler`) |
 | `data.ncinput_scalars` with `nemo_grid: tpoint` (`"data.ncinput_scalars: the reader of mesh.type 'nemo' with nemo_grid 'tpoint' takes no separate files for scalars"`), or scalar files whose horizontal size or timestamps differ from grid_U | `readers._open_run_dataset` / `NemoReader.open_dataset` |
 | `elem_search: walk` in 3-D, `mode.uv_vertical: linear`, cutting `mode.max_levels` in 3-D | same |
-| `iceberg`, `sea_ice` (`mode: pure` in 3-D or with diffusion) | `engine/capabilities.py`, `engine/registry.py` (`load_config`, also in `kelp info`) |
+| `sea_ice` (`mode: pure` in 3-D or with diffusion), `iceberg` with diffusion or another module or `boundaries_as_coast: true` | `engine/capabilities.py`, `engine/registry.py`, `modules/iceberg.py` (`load_config`, also in `kelp info`; `iceberg.md` §12) |
 | `data.aux_streams` with `reader: nemo` for non-sea-ice fields, or on `nemo_grid: tpoint` (use `cf_latlon` for wind, waves, or radiation; `reader: nemo` carries sea ice on the run's own C-grid only) | `load_config` / `open_stream` (also in `kelp info`) |
 | `uv_interp` other than `side` with `nemo_grid: cgrid` (legacy YAML spelling `nemo_cgrid` accepted) | `load_config` |
 
@@ -577,8 +591,7 @@ library with DAP support (ORCA2). See `utils/README.md`.
   search); the fixed-geometry warning above is the current behaviour.
 - Eddy-induced (bolus) velocity as an option: only the file's resolved
   velocity is advected.
-- `iceberg` and auxiliary forcing streams on the C-grid mesh for non-sea-ice
-  fields.
+- Auxiliary forcing streams on the C-grid mesh for non-sea-ice fields.
 - Mirror horizontal diffusion kicks at land faces in 2-D (with `beaching`,
   `criteria: [on_failure]` and `resuspension: auto` hold particles at the shore
   in 2-D, `beaching.md` §6; in 3-D, horizontal kicks into land or below the bed

@@ -506,7 +506,7 @@ configuration (backend, mesh with \code{side} for any side-velocity reader and \
 integrator, diffusion scheme and resolved composition, time direction, \conf{max\_age}, \conf{sample\_vars},
 interpolation and search options, PCHIP, sigma-layer/mean flags, HEALPix geometry, \conf{on\_exhausted},
 explicit velocity names, declared clock, wet-mask variables, \conf{uv\_vertical}, auxiliary stream summary, and \conf{sample\_interp}).
-For each active module, \fn{check\_capabilities} matches its \fn{capability\_name()} against the 39 rows of
+For each active module, \fn{check\_capabilities} matches its \fn{capability\_name()} against the 41 rows of
 \fn{ROWS} (\cref{tab:mod-capabilities}) from top to bottom; the first matching row decides.
 
 {\setlength{\tabcolsep}{3pt}%
@@ -530,7 +530,9 @@ side\_3d\_\allowbreak windage & side & z\_level & * & * & windage & yes & Bed, l
 side\_3d\_\allowbreak stokes & side & z\_level & * & * & stokes & yes & Bed, layer, and fields of containing cell. \\
 side\_3d\_\allowbreak oil & side & z\_level & * & * & oil & yes & Bed, layer, and fields of containing cell. \\
 side\_3d\_\allowbreak sea\_ice & side & z\_level & * & * & sea\_ice/\allowbreak two\_state & yes & Bed, layer, and fields of containing cell. \\
-side\_3d & side & z\_level & * & * & * & no & 3-D side meshes take the nine modules above only. \\
+iceberg\_side & side & * & * & off & iceberg & yes & Icebergs with current, bed, and ice of containing cell. \\
+iceberg\_side\_\allowbreak diffusion & side & * & * & * & iceberg & no & A random walk stands for eddies that act on water parcels, not on a berg. \\
+side\_3d & side & z\_level & * & * & * & no & 3-D side meshes take the ten modules above only. \\
 buoyancy\_2d & * & 2d & * & * & buoyancy & no & Needs \conf{mode.Fdrift3D: true}. \\
 buoyancy\_sigma & fesomc & sigma & * & * & buoyancy & yes & Column step on end-of-step sigma column. \\
 dvm\_2d & * & 2d & * & * & dvm & no & Needs \conf{mode.Fdrift3D: true}. \\
@@ -544,7 +546,7 @@ oil\_side\_2d & side & 2d & * & * & oil & yes & Oil with water and ice of contai
 oil\_other & * & * & * & * & oil & no & Oil runs on \code{fesom2}, \code{healpix}, or C-grid cell sides only. \\
 iceberg\_fesom2 & fesom2 & * & * & off & iceberg & yes & Icebergs on the FESOM2 mesh. \\
 iceberg\_healpix & healpix & * & * & off & iceberg & yes & Icebergs on the HEALPix dual mesh. \\
-iceberg\_other & * & * & * & off & iceberg & no & Icebergs run on \code{fesom2} or \code{healpix} only. \\
+iceberg\_other & * & * & * & off & iceberg & no & Icebergs run on \code{fesom2}, \code{healpix}, or C-grid cell sides only. \\
 iceberg\_diffusion & * & * & * & * & iceberg & no & A random walk stands for eddies that act on water parcels, not on a berg. \\
 biofouling\_2d & * & 2d & * & * & biofouling & no & Needs \conf{mode.Fdrift3D: true}. \\
 regulated\_sinking\_2d & * & 2d & * & * & regulated\_\allowbreak sinking & no & Needs \conf{mode.Fdrift3D: true}. \\
@@ -1742,20 +1744,24 @@ On a side-velocity mesh (\code{Mesh.sides}, such as NEMO with \conf{mesh.nemo\_g
 \cref{sec:mesh-sides}), depths, layer thicknesses, and cell tracers belong to the containing tracer cell
 rather than to its corner nodes. Three-dimensional runs support \conf{buoyancy} (constant speeds and settling
 laws), \conf{dvm}, \conf{biofouling}, \conf{regulated\_sinking}, \conf{bgc\_traits}, \conf{windage},
-\conf{stokes} (\code{source: waves}), \conf{oil} (\cref{ch:oil}), and \conf{sea\_ice} (\code{mode: two\_state}
-with a \code{nemo} or \code{mitgcm} sea-ice stream; capability rows \code{side\_3d\_*} in
+\conf{stokes} (\code{source: waves}), \conf{oil} (\cref{ch:oil}), \conf{sea\_ice} (\code{mode: two\_state}
+with a \code{nemo} or \code{mitgcm} sea-ice stream), and \conf{iceberg} (alone, forward, diffusion off;
+\cref{ch:iceberg}; capability rows \code{side\_3d\_*} and \code{iceberg\_side} in
 \cref{tab:mod-capabilities}; every other module is refused by \code{side\_3d}). Two-dimensional runs support
 \conf{windage}, \conf{stokes} (also with \code{uniform} horizontal diffusion), \conf{bgc\_traits}, \conf{oil},
-and \conf{sea\_ice} (\code{mode: pure} and \code{mode: two\_state}; \cref{sec:ice-cgrid}). Both two- and
+\conf{sea\_ice} (\code{mode: pure} and \code{mode: two\_state}; \cref{sec:ice-cgrid}), and \conf{iceberg}
+(alone, forward, diffusion off). Both two- and
 three-dimensional runs support beaching (\conf{numerics.beaching} with \conf{on\_failure} in \conf{criteria};
 \cref{sec:life-beach}). Three-dimensional runs also support uniform isotropic horizontal diffusion
 (\conf{kh\_zonal} $= \conf{kh\_meridional}$ with shrunk partial cells) and vertical mixing $A_z$
 (\conf{az\_const} on every side-velocity reader, and W-point \conf{var\_az} on NEMO \conf{cgrid};
-\cref{ch:diffusion}). Still refused on a side-velocity mesh are \conf{iceberg}, beaching without
-\conf{on\_failure} or with \conf{depth}/\conf{use\_eta}/\conf{dry\_mask\_var}/\conf{zone\_depth}, unequal
-$K_h$ or porous partial cells with 3-D diffusion, \conf{em}/\conf{m1} diffusion, \conf{rk45}, \conf{pchip},
-and plain (non-ice) auxiliary fields on C-grid stream readers (\code{nemo} and \code{mitgcm} streams carry sea
-ice on the run's own mesh alone; use \code{cf\_latlon} for wind, waves, light, or other scalars).
+\cref{ch:diffusion}). Still refused on a side-velocity mesh are \conf{iceberg} with diffusion or another
+module or \conf{boundaries\_as\_coast: true}, \conf{sea\_ice} (\code{mode: pure}) in 3-D or with diffusion,
+beaching without \conf{on\_failure} or with \conf{depth}/\conf{use\_eta}/\conf{dry\_mask\_var}/\conf{zone\_depth},
+unequal $K_h$ or porous partial cells with 3-D diffusion, \conf{em}/\conf{m1} diffusion, \conf{rk45},
+\conf{pchip}, and plain (non-ice) auxiliary fields on C-grid stream readers (\code{nemo} and \code{mitgcm}
+streams carry sea ice on the run's own mesh alone; use \code{cf\_latlon} for wind, waves, light, or other
+scalars).
 
 \paragraph{Fields of the cell.}
 Scalars of the run's own output read once per step by a module (temperature, salinity, nitrate, plankton)

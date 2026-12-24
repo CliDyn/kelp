@@ -48,7 +48,7 @@ Status (code) & Reason (code) & Meaning \\
 \code{RETIRED} (8) & \code{MELTED} (6) & Melted. Mass and sizes are 0, and the position stays where the iceberg
   ended. \\
 \code{OUTSIDE} (3) & \code{INTERPOLATION\_\allowbreak FAILED} (1), \code{OUT\_OF\_BOUNDS} (2) & Released on land, outside the
-  mesh or under an ice shelf. It never moves or melts. \\
+  mesh or under an ice shelf (never moves or melts), or left through an open edge of a regional C-grid mesh. \\
 \code{EXPIRED} (5) & \code{NONE} (0) & Reached \conf{time.max\_age\_days}, drifting or aground. \\
 \bottomrule
 \end{tabularx}
@@ -139,7 +139,7 @@ Property & Type & Written & Meaning \\
   Cumulative eroded and side-melted quanta already accounted for in \code{berg\_foot}. \\
 \code{berg\_n\_grounded}, \code{berg\_n\_refloated}, \code{berg\_n\_capsized} & \code{int32} & once &
   How often the iceberg ran aground, floated again, capsized. \\
-\code{berg\_n\_held} & \code{int32} & once & Steps held at a coast, an ice shelf or an open edge of a regional mesh. \\
+\code{berg\_n\_held} & \code{int32} & once & Steps held at a coast, an ice shelf, or (with \conf{boundaries\_as\_coast: true}) an open edge of a regional FESOM2 or HEALPix mesh. On C-grids, exits through open edges count in neither \code{berg\_n\_held} nor \code{berg\_n\_slid}. \\
 \code{berg\_n\_slid} & \code{int32} & once & Steps in which the iceberg slid along one of them. \\
 \code{berg\_n\_locked} & \code{int32} & once & Steps in the grip of the sea ice: $\alpha \ge 0.5$ in
   \eqref{eq:berg-alpha} with the ice at the end of the step and the length at its start. \\
@@ -307,9 +307,23 @@ layers with data; the open diamond is dry.}
 \end{figure}
 
 The temperature that melts the sides is averaged in the same way, with one difference: below the bed of a node the
-temperature of its deepest wet layer goes on. A zero there would cool the water next to a shallow coast. Averages of
-temperature and salinity need \conf{numerics.sample\_interp} \code{barycentric} or \code{nearest}. The default
-\code{leastsq} is refused.
+temperature of its deepest wet layer goes on. A zero there would cool the water next to a shallow coast. On FESOM2 and
+HEALPix, averages of temperature and salinity need \conf{numerics.sample\_interp} \code{barycentric} or \code{nearest};
+the default \code{leastsq} is refused.
+
+On C-grid side-velocity meshes (\conf{mesh.nemo\_grid: cgrid}, \conf{mesh.type: mitgcm}), the single column is the
+containing cell $c$ itself, ending at its floor $B$ (partial bottom cells included). In each wet layer $k$ reached by
+the draft, $\mathbf{u}_k$ is evaluated at the iceberg's position $(x, y)$ from the normal speeds on the four sides of
+cell $c$ by the flux scheme of \citet{delandmeter2019parcels}, including the side-to-cell thickness weights
+$e_{3,\text{side}} / e_{3,\text{cell}}$, and combined by \eqref{eq:berg-overlap}--\eqref{eq:berg-mean}. Because the
+normal speed is zero at a closed side in every layer, no flow crosses land, and a uniform column down to $D$ yields an
+anomaly of exactly zero. For layers covered whole by the draft, $o_k \mathbf{u}_k$ carries $e_{3,\text{side}} u$
+identically across the side from both cells; where the bottom steps up at a side and the keel lies inside the layer in
+which that side is thinner than the deeper cell, the weight $e_{3,\text{side}} / e_{3,\text{cell}}$ differs across the
+side and the draft-mean current jumps there, as the 3-D step's own velocity does in that layer. Temperature and salinity
+averaged over the draft read the containing cell's own column without horizontal interpolation
+(\conf{numerics.sample\_interp} is ignored), holding the lowest wet layer below $B$ and evaluating the side-melt rate
+per layer before averaging; a dry cell has no valid value.
 
 With \conf{current: surface} the iceberg moves with the current of the top layer.
 
@@ -550,18 +564,26 @@ draft becomes smaller, so an iceberg aground can float again after a roll. The o
 sign error that lets bergs thinner than about \SI{730}{\metre} roll again and again \citep{wagner2017capsizing}. KELP does
 not use it.
 
-\paragraph{Grounding.} After melt and capsize the new draft is compared with the depth of the water, the bed at the
-nearest node plus the elevation of the sea surface there. An iceberg with a larger draft is aground: it rests and goes
-on melting \citep{rackow2017simulation}. It floats again as soon as its draft is no longer larger than the water depth.
-An output without a sea-surface elevation counts as elevation~0. A 3-D HEALPix store without a depth variable has a
-stepped bed: the lower interface of the deepest level with data. \code{kelp info} says so, and the output has the
-attribute \code{iceberg\_bed = "stepped"}.
+\paragraph{Grounding.} After melt and capsize the new draft is compared with the depth of the water at the end of the
+step ($D > \text{bed} + \eta$). An iceberg with a larger draft is aground: it rests and goes on melting
+\citep{rackow2017simulation}. It floats again as soon as its draft is no longer larger than the water depth. On FESOM2
+and HEALPix the water depth is the bed at the nearest node plus the sea-surface elevation there (an output without
+elevation counts as $\eta = 0$). On C-grid meshes (\conf{mesh.nemo\_grid: cgrid}, \conf{mesh.type: mitgcm}), the bed is
+the floor of the containing cell (partial bottom cells included) in 3-D and in 2-D whenever the mesh file carries
+vertical levels, or the depth of the nearest node on a surface-only mesh file with a bathymetry; both C-grid readers set
+sea-surface elevation to $\SI{0}{\metre}$ (MITgcm refuses \conf{mode.var\_eta}), so \code{berg\_water\_depth} equals the
+bed depth alone (\code{kelp info} notes this). A NEMO mesh file whose vertical coordinate is partial steps (\code{zps})
+without \code{e3t\_0}, \code{e3u\_0}, and \code{e3v\_0} is refused in 3-D and loads full reference cells in 2-D (logged
+by the reader), making the cell floor too deep; supply those thicknesses before using grounding. A 3-D HEALPix store
+without a depth variable has a stepped bed: the lower interface of the deepest level with data. \code{kelp info} says
+so, and the output has the attribute \code{iceberg\_bed = "stepped"}.
 
-The bed is that of the nearest node, not a slope between the nodes, so the depth jumps where an iceberg comes closer to
-the next node. The keel can then be far below the bed in the first step aground, and the iceberg has to lose the whole
-difference before it floats again, unless it capsizes. On a coarse mesh the time that icebergs rest is thus largely a
-property of the mesh. \code{berg\_water\_depth} is the depth that the test uses; where \code{berg\_draft} is much
-larger, the resting time says little about a real iceberg.
+Because the bed is constant per cell on a C-grid (or per nearest node on FESOM2 and HEALPix) rather than a smooth slope,
+the depth jumps at cell sides (or halfway between nodes). An iceberg crossing a bottom step onto a shallower cell grounds
+behind the side of that cell, at most one step's travel inside it, often with its keel far below the new bed, and must
+lose the whole difference before it floats again, unless it capsizes. On a coarse mesh, icebergs therefore ground at the
+sides of shallow cells and the time they rest is largely a property of the mesh. \code{berg\_water\_depth} is the depth
+that the test uses; where \code{berg\_draft} is much larger, the resting time says little about a real iceberg.
 
 \paragraph{Coasts and ice shelves.} A coast stops only the motion against it. When the step of an iceberg would end on
 land, KELP follows the straight path of the step, the velocity $\mathbf{u}_{\mathrm{berg}}$ at its start times $\dt$, to
@@ -573,20 +595,27 @@ from where the step began. It slides along the coast at the distance it has. The
 coast bends into the way of the iceberg: the slide then ends just before the bend, and the next step follows the next
 piece of the coast. \code{berg\_n\_slid} counts these steps. Where nothing is left of the motion, for a push straight
 against the coast or in a corner, the iceberg is held where the step began; \code{berg\_n\_held} counts these steps. It
-drifts away when wind and current allow it. The coast is that of the mesh, on HEALPix a staircase of cell edges, and an
-iceberg that follows every piece of it is slower than the current. A FESOM2 mesh with cavities goes on under the ice
-shelves; the front of a shelf acts as a coast does. An iceberg released on land or
-under a shelf becomes \code{OUTSIDE}.
+drifts away when wind and current allow it. The coast is that of the mesh, on HEALPix and C-grid meshes a staircase of
+cell edges, and an iceberg that follows every piece of it is slower than the current. On C-grid meshes, icebergs cannot
+enter dry cells and slide along closed sides (\fn{water\_neighbors} marks closed sides as $-1$ and open edges as $-2$
+from \code{SideGrid.closed\_sides}). As on other meshes, only the end of a step is tested, so a step longer than a
+narrow strip of land can cross it. A FESOM2 mesh with cavities goes on under the ice shelves; the front of a shelf acts
+as a coast does. Both C-grid readers refuse meshes with ice-shelf cavities (NEMO: \code{IsfCav}/\code{misf}/\code{top\_level}/\code{isfdraft}; MITgcm: partial cells above the lowest open level); where a C-grid model represents ice shelves as land, their front is a closed coast like any other. An iceberg released on land or under a shelf becomes \code{OUTSIDE}. \conf{numerics.beaching} has no effect on icebergs.
 
-\paragraph{Regional meshes.} A mesh does not say which of its edges are coast and which are open water. A run on a
-regional mesh is therefore refused unless \conf{boundaries\_as\_coast: true} is set. Every edge then acts as a coast,
-also the open ones: icebergs collect there, and \code{berg\_n\_held} and \code{berg\_n\_slid} count those steps too. A mesh counts as regional when an extraction tool of KELP or \conf{mesh.crop\_bbox} cut it, or when
-it covers less than \SI{55}{\percent} of the globe; the world ocean covers about \SI{71}{\percent}.
+\paragraph{Regional meshes and open edges.} A FESOM2 or HEALPix mesh does not say which of its edges are coast and which
+are open water. A run on a regional FESOM2 or HEALPix mesh is therefore refused unless \conf{boundaries\_as\_coast: true}
+is set. Every edge then acts as a coast, also the open ones: icebergs collect there, and \code{berg\_n\_held} and
+\code{berg\_n\_slid} count those steps too. Such a mesh counts as regional when an extraction tool of KELP or
+\conf{mesh.crop\_bbox} cut it, or when it covers less than \SI{55}{\percent} of the globe; the world ocean covers about
+\SI{71}{\percent}. On C-grid meshes (\conf{mesh.nemo\_grid: cgrid}, \conf{mesh.type: mitgcm}), open edges are known
+(\fn{PreflightContext.open\_edges\_known}): icebergs slide along closed sides and leave through open edges as
+\code{OUTSIDE} (\code{OUT\_OF\_BOUNDS}), so a regional box needs no \conf{boundaries\_as\_coast} key and
+\conf{boundaries\_as\_coast: true} is refused.
 
 \codeanchor{\fn{iceberg\_step}, \fn{iceberg\_book}, \fn{GLOBAL\_SHARE} (\srcfile{modules/iceberg.py});
-\fn{shelf\_elements}, \fn{slide\_along\_edge}, \fn{hold\_at\_coast} (\srcfile{engine/coast.py}); \fn{PreflightContext.mesh\_cut},
-\fn{PreflightContext.mesh\_share} (\srcfile{api/preflight.py}); \fn{coastal\_set}
-(\srcfile{numerics/beaching.py}).}
+\fn{shelf\_elements}, \fn{water\_neighbors}, \fn{slide\_along\_edge}, \fn{hold\_at\_coast} (\srcfile{engine/coast.py});
+\fn{PreflightContext.mesh\_cut}, \fn{PreflightContext.mesh\_share}, \fn{PreflightContext.open\_edges\_known}
+(\srcfile{api/preflight.py}); \fn{coastal\_set} (\srcfile{numerics/beaching.py}).}
 
 % =====================================================================
 \section{Seeds, Keys and a Complete Configuration}\label{sec:berg-example}
@@ -644,7 +673,7 @@ Key & Units & Default & Valid range and rules \\
 \conf{temp\_var} & --- & req.\ (\conf{decay}) & Temperature variable of the run's own output (\code{units} kelvin or Celsius). \\
 \conf{salt\_var} & --- & req.\ (gate/three eq./rackow2017) & Salinity variable of the run's own output; needed with \conf{basal\_gate: freezing}, \conf{basal\_law: three\_equation} or \conf{side\_melt: rackow2017}. \\
 \conf{atmos\_stream} & --- & required & \conf{data.aux\_streams} name with the 10-m wind, roles \code{u10}, \code{v10}. \\
-\conf{ice\_stream} & --- & req.\ (\conf{lock}) & \conf{data.aux\_streams} name (\code{fesom2} or \code{healpix}) supplying \code{conc}, \code{u}, \code{v} (plus \code{volume} or \code{thickness} with \conf{lock\_strength: true}). \\
+\conf{ice\_stream} & --- & req.\ (\conf{lock}) & \conf{data.aux\_streams} name (\code{fesom2}, \code{healpix}, \code{nemo}, or \code{mitgcm} matching the mesh) supplying \code{conc}, \code{u}, \code{v} (plus \code{volume} or \code{thickness} with \conf{lock\_strength: true}). \\
 \conf{current} & --- & \code{draft\_mean} & \code{draft\_mean} (3-D only) or \code{surface}. \\
 \conf{lock} & --- & \code{true} & The iceberg moves with dense sea ice. \\
 \conf{lock\_strength} & --- & \code{true} & The strength of the ice counts too; \code{false}: the concentration alone. \\
@@ -670,14 +699,14 @@ Key & Units & Default & Valid range and rules \\
 \conf{breakup\_yield\_\allowbreak stress} & \si{\pascal} & $2.5\times 10^{5}$ & In $[10^{3}, 10^{7}]$; sets the critical foot length $l_f$. Only with \conf{breakup: huth2022}. \\
 \conf{seed} & --- & \conf{diffusion.seed} ($0$) & Integer in $[0, 2^{64})$ for the Poisson breakup draw. Only with \conf{breakup: england2020}. \\
 \conf{grounding} & --- & \code{true} & Icebergs may run aground. \\
-\conf{boundaries\_as\_\allowbreak coast} & --- & \code{false} & Must be \code{true} on a regional mesh. \\
+\conf{boundaries\_as\_\allowbreak coast} & --- & \code{false} & Must be \code{true} on a regional FESOM2 or HEALPix mesh; refused on C-grid meshes (which distinguish coasts from open edges). \\
 \conf{rho\_berg} & \si{\kilogram\per\cubic\metre} & $850.0$ & Finite in $(800, 920)$. \\
 \conf{rho\_water} & \si{\kilogram\per\cubic\metre} & $1025.0$ & Finite in $(1000, 1040)$. \\
 \conf{c\_air}, \conf{c\_water} & $1$ & $1.3$, $0.9$ & Finite $> 0$; drag coefficients of the air and of the water. \\
 \conf{gamma} & $1$ & derived ($0.018659$) & Finite in $[0, 0.1]$; replaces \eqref{eq:berg-gamma}; $0$: no wind drift. \\
 \conf{mass\_quantum\_kg} & \si{\kilogram} & $1000.0$ & Finite $> 0$; every particle needs $1 \le q_0 < 2^{53}$. \\
 \conf{max\_forcing\_\allowbreak interval\_h} & \si{\hour} & $6.0$ & Finite $> 0$; longest interval between two wind records. \\
-\conf{ocean\_max\_\allowbreak interval\_d} & \si{\day} & $1.0$ & Finite $> 0$; the same for the ocean output of the run. \\
+\conf{ocean\_max\_\allowbreak interval\_d} & \si{\day} & $1.0$ & Finite $> 0$; longest interval between ocean records (checked on the files of the run's velocity and ocean scalars); monthly means require raising this limit, and then the drift has no eddies. \\
 \conf{ice\_max\_\allowbreak interval\_d} & \si{\day} & $1.0$ & Finite $> 0$; the same for the sea ice. \\
 \end{longtable}
 }
@@ -987,12 +1016,16 @@ read the maps, the depth of entry and the share of the fragments is shown in \sr
 \section{Scope and Limits}\label{sec:berg-limits}
 
 \begin{sloppypar}
-The module runs forward in time on FESOM2 meshes (node or element velocities) and on HEALPix meshes with
-\conf{mesh.healpix\_geometry: dual}, in 2-D and in 3-D. It needs \conf{numerics.integrator} \code{euler}, \code{rk2} or
-\code{rk4}, \conf{numerics.uv\_interp} \code{barycentric} or \code{leastsq},
-\conf{numerics.temporal\_reconstruction: linear}, \conf{mode.uv\_vertical: layer}, \conf{numerics.elem\_search: local},
-\conf{time.on\_exhausted: stop}, and a time step of at most one day. Settings that do not fit are refused before any
-output is written, also by \code{kelp info}. The limits of this version are:
+The module runs forward in time on FESOM2 meshes (node or element velocities), HEALPix meshes with
+\conf{mesh.healpix\_geometry: dual}, and C-grid side-velocity meshes (\conf{mesh.nemo\_grid: cgrid} and
+\conf{mesh.type: mitgcm}; MITgcm support is verified on synthetic files), in 2-D and in 3-D z-levels. It needs
+\conf{numerics.integrator} \code{euler}, \code{rk2} or \code{rk4}, \conf{numerics.temporal\_reconstruction: linear},
+\conf{mode.uv\_vertical: layer}, \conf{numerics.elem\_search: local}, \conf{time.on\_exhausted: stop}, and a time step
+of at most one day. On FESOM2 and HEALPix, \conf{numerics.uv\_interp} is \code{barycentric} or \code{leastsq}; on
+C-grid meshes, \conf{numerics.uv\_interp} is set to \code{side} automatically, \conf{numerics.sample\_interp} is
+ignored, and cutting \conf{mode.max\_levels} in 3-D is refused. C-grid configurations for NEMO and MITgcm stand in
+\srcfile{docs/iceberg/inputs.md}, Section~7. Settings that do not fit are refused before any output is written, also by
+\code{kelp info}. The limits of this version are:
 \end{sloppypar}
 \begin{enumerate}[leftmargin=1.5em]
   \item \emph{Breakup is off by default and not yet compared with observations.} Large icebergs break apart
@@ -1011,18 +1044,23 @@ output is written, also by \code{kelp info}. The limits of this version are:
   \item \emph{Only icebergs in a run.} Diffusion and all other physics modules are refused. The fragments
     and the meltwater are followed in runs of their own (\cref{sec:berg-meltwater}).
   \item \emph{Forward runs only}, because melt and grounding cannot be undone.
-  \item \emph{A 3-D run needs the vertical velocity,} although icebergs do not use it.
+  \item \emph{A 3-D run on FESOM2 or HEALPix needs the vertical velocity,} although icebergs do not use it (on C-grid
+    meshes the reader computes $w$ from side fluxes, so no W file is needed).
   \item \emph{The melt at the base of a giant iceberg} depends on \conf{basal\_law} and \conf{slip\_background}. Compare both
     laws, and say which one and which background speed a result has.
   \item \emph{Practical salinity in the freezing point.} With the Absolute Salinity of TEOS-10 output
     \eqref{eq:berg-tf} is about \SI{0.01}{\celsius} off.
   \item \emph{\code{berg\_dmelt} holds one step.} With \conf{numerics.output\_freq} above 1 the steps between the records
     are not in it. The three cumulative melt variables hold everything.
-  \item \emph{Intervals between the ocean records} are checked only when the module reads the ocean itself, which it does
-    not with \conf{current: surface} and \conf{decay: false}.
-  \item \emph{The bed is that of the nearest node,} one depth for the whole iceberg, so the places where icebergs run aground depend on the resolution of
-    the mesh, and so does the time they rest (\code{berg\_water\_depth}).
-  \item \emph{The coast is that of the mesh.} Icebergs slide along its edges without friction.
+  \item \emph{Intervals between the ocean records} are taken from the files of the run's own velocity (and any ocean
+    scalars the module reads), checked only when the module reads the ocean itself (not with \conf{current: surface} and
+    \conf{decay: false}). Monthly means require raising \conf{ocean\_max\_interval\_d}, and then the drift has no eddies.
+  \item \emph{One bed depth per iceberg:} that of the nearest node on FESOM2, HEALPix, and surface-only C-grid mesh
+    files, or the floor of the containing cell on C-grids with levels (with elevation \SI{0}{\metre}). On a coarse mesh,
+    icebergs ground at the sides of shallow cells, so grounding places and resting times depend on mesh resolution
+    (\code{berg\_water\_depth}).
+  \item \emph{The coast is that of the mesh.} Icebergs slide along its edges (closed sides on C-grids) without friction,
+    and leave through open edges of a C-grid mesh as \code{OUTSIDE}.
   \item \emph{An iceberg is a rectangle.} For a real iceberg of known area give the length and
     \conf{width\_m} as the area divided by the length; the mass is then right.
 \end{enumerate}
@@ -1051,6 +1089,10 @@ The tests use synthetic meshes and fields and known solutions:
     in runs, with restarts, shards and several threads;
   \item \srcfile{tests/test\_coast\_hold.py}, \srcfile{tests/test\_grounded\_status.py}: coasts, ice shelves, and
     icebergs aground;
+  \item \srcfile{tests/test\_side\_column.py}, \srcfile{tests/test\_side\_coast.py},
+    \srcfile{tests/test\_side\_iceberg\_setup.py}, \srcfile{tests/test\_side\_iceberg\_runs.py}: C-grid draft-mean
+    currents and scalars, closed-side sliding and open-edge exits, preflight and cadence checks on NEMO and MITgcm
+    (synthetic), and full 2-D and 3-D C-grid iceberg runs;
   \item \srcfile{tests/test\_step\_inputs.py}, \srcfile{tests/test\_property\_reset.py},
     \srcfile{tests/test\_physics\_ast.py}: the inputs of the step, the properties of one step, and the rules for the
     compiled functions.

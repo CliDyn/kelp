@@ -186,7 +186,8 @@
   or `huth2022` deterministic foot area with restart-only `berg_foot*`; booking
   `berg_calved`; 144 / 152 / 176 B per particle), and retiring (`RETIRED` /
   `MELTED` = 6). Exclusive run particle type (refused with diffusion and every
-  other physics module), forward only, `fesom2` and `healpix` `dual` meshes.
+  other physics module), forward only, `fesom2`, `healpix` `dual`, and C-grid
+  side-velocity (`nemo` `cgrid`, `mitgcm`) meshes.
   Companion tool `utils/iceberg_seeds.py` turns stores into fragment and
   meltwater seed files. Notes: [engine.md](../engine.md); user guide
   [../iceberg.md](../../iceberg.md) (index of the five pages), [../configuration/module_iceberg.md](../../configuration/module_iceberg.md) §8.10.

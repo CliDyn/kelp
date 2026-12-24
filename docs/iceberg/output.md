@@ -15,7 +15,7 @@
 |---|---|---|---|
 | `berg_length`, `berg_width`, `berg_thickness` | every record | m | Present size; the length is the longer side. |
 | `berg_draft` | every record | m | Present draft. |
-| `berg_water_depth` | every record | m | Depth of the water at the iceberg, as the grounding test uses it: the bed of the nearest node plus the elevation. 0 where the mesh has no bed depth. |
+| `berg_water_depth` | every record | m | Depth of the water at the iceberg, as the grounding test uses it: the bed of the nearest node, on C-grids with levels the floor of the containing cell, plus the elevation (0 m on C-grids). 0 where the mesh has no bed depth. |
 | `berg_mass` | every record | kg | Present mass of all icebergs of the particle. |
 | `berg_melt_basal`, `berg_melt_side`, `berg_melt_erosion` | every record | quanta (`units` is e.g. `1000 kg`) | Mass lost since the release at the base, at the sides and by wave erosion. |
 | `berg_calved` | every record (with breakup only) | quanta (`units` is e.g. `1000 kg`) | Mass broken off as fragments since the release. Present only when `breakup` is `england2020` or `huth2022`. |
@@ -23,7 +23,7 @@
 | `berg_scale` | once | 1 | Icebergs per particle. |
 | `berg_q0` | once | quanta | Released mass. |
 | `berg_n_grounded`, `berg_n_refloated`, `berg_n_capsized` | once | 1 | How often the iceberg ran aground, floated again, capsized. |
-| `berg_n_held` | once | 1 | Steps held at a coast, an ice shelf or an open edge of a regional mesh. |
+| `berg_n_held` | once | 1 | Steps held at a coast, an ice shelf, or (with `boundaries_as_coast: true`) an open edge of a regional FESOM2 or HEALPix mesh. On C-grids, icebergs that leave through an open edge are counted in neither `berg_n_held` nor `berg_n_slid`. |
 | `berg_n_slid` | once | 1 | Steps in which the iceberg slid along one of them. |
 | `berg_n_locked` | once | 1 | Steps in the grip of the sea ice: the ice at the end of the step gives at least half of the velocity (`alpha` of [§2.3](physics.md) is 0.5 or more). Never for an iceberg that was longer than `lock_max_length_m` at the start of the step. |
 | `berg_n_no_wind`, `berg_n_no_water`, `berg_n_no_ice`, `berg_n_no_bed` | once | 1 | Steps with a missing value ([§4](inputs.md)). |
@@ -62,7 +62,8 @@ shards that used different seeds is refused automatically.
 `kelp info` prints the ranges of size and draft, the chosen processes with their numbers,
 the active breakup scheme (or, with `breakup: none`, a note whenever released icebergs
 are longer than three fragment lengths and would lose fragments), and the notes on
-missing sea ice, beaching and a stepped bed. At the end of a job the log has a line such as:
+missing sea ice, beaching, a stepped bed, and (on C-grids) the bed source, sea surface at
+0 m, closed sides, and open edges. At the end of a job the log has a line such as:
 
 ```text
 iceberg: 812 drifting, 41 aground, 147 melted; went aground 230 times, refloated 189, capsized 96, held at a coast in 1204 steps, slid along one in 5310, in the grip of the ice in 8450 steps, 281457911000 kg calved
@@ -105,7 +106,8 @@ statistics:
 ```
 
 `weight` divided by `steps_in_window` is the mean mass in each month, separately for drifting
-(`surfaced`), grounded (`settled`) and other icebergs. The released mass minus the sum over
+(`surfaced`), grounded (`settled`), exited (`outside`, e.g. through open edges of a regional
+C-grid mesh) and other icebergs. The released mass minus the sum over
 all statuses is the mass that has melted plus, when breakup is switched on, the mass broken
 off as fragments (`berg_calved * mass_quantum_kg`).
 

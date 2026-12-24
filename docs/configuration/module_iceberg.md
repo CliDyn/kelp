@@ -62,7 +62,7 @@ modules:
     # breakup_yield_stress: 2.5e+5       # Pa, [1e3, 1e7]; breakup: huth2022 only
     # seed: 7                            # integer in [0, 2**64); breakup: england2020 only
     grounding: true
-    boundaries_as_coast: false           # true required on regional meshes
+    boundaries_as_coast: false           # true required on regional FESOM2/HEALPix; refused on C-grids
     rho_berg: 850.0                      # kg m-3, (800, 920)
     rho_water: 1025.0                    # kg m-3, (1000, 1040)
     c_air: 1.3                           # > 0
@@ -74,20 +74,31 @@ modules:
     ice_max_interval_d: 1.0              # ice cadence limit, d
 ```
 
-- **Where it runs:** `fesom2` (node or element velocities) and `healpix` (`dual`)
-  meshes, 2-D or 3-D z-levels, forward in time. `numerics.integrator` `euler`, `rk2`
-  or `rk4`; `numerics.uv_interp` `barycentric` or `leastsq`; `numerics.elem_search:
+- **Where it runs:** `fesom2` (node or element velocities), `healpix` (`dual`),
+  and C-grid side-velocity meshes (`mesh.nemo_grid: cgrid`, `mesh.type: mitgcm`;
+  MITgcm support is verified on synthetic files), 2-D or 3-D z-levels, forward in
+  time. `numerics.integrator` `euler`, `rk2` or `rk4`; `numerics.elem_search:
   local`; `numerics.temporal_reconstruction: linear`; `mode.uv_vertical: layer`;
-  `time.on_exhausted: stop`; `numerics.dt` at most `86400` s.
-- **`numerics.sample_interp`** must be `barycentric` or `nearest` with `side_melt:
-  merino2016` (the default) or `rackow2017`; its own default `leastsq` is refused there.
+  `time.on_exhausted: stop`; `numerics.dt` at most `86400` s. On `fesom2` and
+  `healpix`, `numerics.uv_interp` is `barycentric` or `leastsq`; on C-grids,
+  `numerics.uv_interp` is set to `side` automatically and cutting `mode.max_levels`
+  in 3-D is refused.
+- **`numerics.sample_interp`** must be `barycentric` or `nearest` on `fesom2` and
+  `healpix` with `side_melt: merino2016` (the default) or `rackow2017`; its own
+  default `leastsq` is refused there. On C-grids, scalars come from the containing
+  cell and `sample_interp` is ignored.
 - **2-D runs** need `current: surface`, and with `decay: true` also `side_melt: neshyba_josberger1980`,
   `basal_level: surface` and `slip_ref: current`; `grounding: false` where the store has no bed;
   `mode.sigma_layer` null or `0` and `mode.sigma_mean: false`.
-- **Regional meshes** (a regional extract, `mesh.crop_bbox`, or less than 55 % of the
-  globe) need `boundaries_as_coast: true`; every edge of the mesh then acts
-  as a coast, also the open ones. Icebergs slide along a coast (`berg_n_slid`) and are held
-  only where nothing is left of the motion along it (`berg_n_held`).
+- **Regional meshes and open edges:** on `fesom2` and `healpix` (a regional extract,
+  `mesh.crop_bbox`, or less than 55 % of the globe) `boundaries_as_coast: true` is
+  required; every edge of the mesh then acts as a coast, also the open ones. On
+  C-grid meshes (`mesh.nemo_grid: cgrid`, `mesh.type: mitgcm`), closed sides and
+  open edges are distinguished by the mesh itself: bergs slide along closed sides
+  (`berg_n_slid`), are held where no motion along the coast remains (`berg_n_held`),
+  and leave through open edges as `OUTSIDE` (`OUT_OF_BOUNDS`), so regional boxes need
+  no `boundaries_as_coast` key and `boundaries_as_coast: true` is refused
+  (`docs/iceberg/inputs.md` §7).
 - **`slip_ref`** is the water whose speed past the iceberg melts its base: `keel` the
   layer that holds the keel, `current` the current that moves the iceberg.
 - **`lock_max_length_m`** (default: none) is a length in metres above which the sea ice does not
@@ -131,5 +142,7 @@ modules:
   `tests/test_column_mean.py`, `tests/test_coast_hold.py`,
   `tests/test_grounded_status.py`, `tests/test_column_requirements.py`,
   `tests/test_step_inputs.py`, `tests/test_property_reset.py`,
-  `tests/test_column_terms.py`, `tests/test_column_loop.py`, and
+  `tests/test_column_terms.py`, `tests/test_column_loop.py`,
+  `tests/test_side_column.py`, `tests/test_side_coast.py`,
+  `tests/test_side_iceberg_setup.py`, `tests/test_side_iceberg_runs.py`, and
   `tests/test_physics_ast.py`.

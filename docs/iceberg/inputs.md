@@ -1,10 +1,12 @@
 # Icebergs: forcing fields, seed file, 2-D output, coasts
 
 > **Covers:** the fields the module reads with their units and record intervals, the columns of
-> the seed file, runs on surface output, coasts, regional meshes and ice shelves.
+> the seed file, runs on surface output, coasts, regional meshes, ice shelves, and C-grid
+> configurations for NEMO and MITgcm.
 > The sections keep their numbers over all pages of this guide; the index is in [iceberg.md](../iceberg.md).
 >
 > **Code:** `src/kelp/engine/coast.py:shelf_elements`,
+> `src/kelp/engine/coast.py:water_neighbors`,
 > `src/kelp/engine/coast.py:slide_along_edge`,
 > `src/kelp/engine/coast.py:hold_at_coast`.
 > **Verified at:** see `docs/doc_map.yaml` (stamped via check_doc_sync --bless).
@@ -29,22 +31,27 @@ The module asks only for the fields that the chosen options use.
 | 10-m wind | at every stage and at the step start | always |
 | Ice concentration | with `lock` at every stage; at the step end | `ice_stream` (also wave damping and `breakup: england2020`) |
 | Ice velocity, ice volume or thickness | at every stage | `lock`, and `lock_strength` for the last two; without effect on icebergs longer than `lock_max_length_m` |
-| Bed depth and sea-surface elevation | step end, at the nearest node | `grounding`, `berg_water_depth` |
+| Bed depth and sea-surface elevation | step end, at the nearest node (on C-grids with levels, the floor of the containing cell, with elevation 0 m) | `grounding`, `berg_water_depth` |
 
 - **The ice volume is per area.** With `thickness_source: volume` give the mean
-  thickness over the whole cell (`m_ice` of FESOM2, `sivolu` of NEMO, `avg_sivol` of
-  DestinE). If the output has the thickness of the floes, map the role `thickness` and
+  thickness over the whole cell (`m_ice` of FESOM2, `sivol` or `sivolu` of NEMO,
+  `SIheff` of MITgcm, `avg_sivol` of DestinE). If the output has the thickness of the
+  floes (such as `sithick` of CMIP6 NEMO output), map the role `thickness` and
   set `thickness_source: thickness`.
-- **Intervals between the records.** Records that are further apart than the three
-  limits of [§3](../iceberg.md) are refused. A longer limit is a choice: with monthly means, for
-  example, storms and eddies are missing from the forcing.
+- **Intervals between the records.** The interval of the ocean records is taken from
+  the files of the run's own velocity (and any temperature or salinity variable the
+  module reads). Records that are further apart than the three limits of
+  [§3](../iceberg.md) are refused. A longer limit is a choice: monthly ocean means
+  require raising `ocean_max_interval_d` (for example to `32.0`), and then the drift
+  has no eddies (and storms are missing from coarse wind records).
 - **Without sea ice.** With `lock: false` the `ice_stream` may be left out. The erosion
   is then that of open water, and `kelp info` says so. An `ice_stream` that is given
   must have `conc`, `u` and `v`, also with `lock: false`, where only `conc` is used.
-- **`mode.max_levels`** saves memory in 3-D runs. The levels that are kept must reach
-  the deepest keel, and with `basal_level: keel` the middle of the layer below it, because
-  the temperature at the keel is taken between the middles of two layers. The refusal
-  names the smallest `max_levels` that is enough.
+- **`mode.max_levels`** saves memory in 3-D runs on FESOM2 and HEALPix. The levels that
+  are kept must reach the deepest keel, and with `basal_level: keel` the middle of the
+  layer below it, because the temperature at the keel is taken between the middles of two
+  layers. The refusal names the smallest `max_levels` that is enough. In 3-D on C-grid
+  meshes, cutting `mode.max_levels` is refused because continuity `w` requires all layers.
 - **An ice stream without any ice.** KELP decides from the values whether a concentration
   is a fraction or a percentage. Where no record that the run reads has ice, it cannot, and
   the run is refused. State the unit then: `conc: {name: a_ice, units: "1"}`.
@@ -152,7 +159,7 @@ deep keel the water is often much colder or warmer than that.
 
 ---
 
-## 7. Coasts, regional meshes and ice shelves
+## 7. Coasts, regional meshes, ice shelves, and C-grid runs
 
 **Coast.** A coast stops only the motion against it. When the step of an iceberg would end
 on land, KELP follows the straight path of this step, with the velocity at its start, to the
@@ -166,25 +173,189 @@ This happens when it is pushed straight against the coast, and in a corner or a 
 faces the push. `berg_n_held` counts these steps. A held iceberg goes on melting, as an
 iceberg at rest, and drifts away when wind and current allow it.
 
-The coast is that of the mesh, a line of straight pieces, on HEALPix a staircase of cell
-edges. An iceberg on its way along such a coast is slower than the current, because it
-follows every step of the staircase, and a pocket between two cells can hold it when the push
-towards the coast is stronger than the one along it.
+The coast is that of the mesh, a line of straight pieces, on HEALPix and C-grid meshes a
+staircase of cell edges. On C-grid meshes (`mesh.nemo_grid: cgrid`, `mesh.type: mitgcm`),
+icebergs cannot enter dry cells and slide along closed cell sides (`SideGrid.closed_sides`,
+including closed faces between wet cells and closed walls at the border of the raster). An
+iceberg on its way along a staircase coast is slower than the current, because it follows
+every step of the staircase, and a pocket between two cells can hold it when the push
+towards the coast is stronger than the one along it. As on other meshes, only the end of a
+step is tested, so a step longer than a narrow strip of land can cross it.
 
 An iceberg that is released on land or outside the mesh becomes `OUTSIDE`.
 
 **Ice shelves.** A FESOM2 mesh with cavities goes on under the ice shelves. The front of a
 shelf acts on an iceberg as a coast does. An iceberg released under a shelf becomes `OUTSIDE`
-in its first step.
+in its first step. On C-grid meshes, both readers refuse grids that carry ice-shelf cavities:
+the NEMO reader refuses with `has ice-shelf cavities (IsfCav / misf > 1 / top_level > 1 /
+isfdraft > 0 at wet columns); they are not supported (levels must start at the surface)`, and
+the MITgcm reader refuses with `has partial cells above the lowest level: ice shelves are not
+supported`. Where a C-grid model represents ice shelves as land, their front is a closed
+coast like any other.
 
-**Regional meshes.** The mesh does not say which of its edges are coast and which are open
-water. A run on a regional mesh is therefore refused unless `boundaries_as_coast: true` is
-set. Every edge then acts as a coast, also the open ones: icebergs do not leave the region,
-they collect at its edges and melt there. `berg_n_held` and `berg_n_slid` count the steps at
-open edges too, so on a regional mesh they do not tell how often an iceberg met a real coast.
-Keep the region large enough, and leave the melt near its open edges out of a map. A mesh counts as regional when it was cut by one of KELP's
-extraction tools or by `mesh.crop_bbox`, or when it covers less than 55 % of the globe (the
-world ocean covers about 71 %).
+**Regional meshes and open edges.** On FESOM2 and HEALPix, the mesh does not say which of its
+edges are coast and which are open water. A run on a regional FESOM2 or HEALPix mesh is
+therefore refused unless `boundaries_as_coast: true` is set. Every edge then acts as a coast,
+also the open ones: icebergs do not leave the region, they collect at its edges and melt
+there. `berg_n_held` and `berg_n_slid` count the steps at open edges too, so on a regional
+FESOM2 or HEALPix mesh they do not tell how often an iceberg met a real coast. Keep the
+region large enough, and leave the melt near its open edges out of a map. A FESOM2 or HEALPix
+mesh counts as regional when it was cut by one of KELP's extraction tools or by
+`mesh.crop_bbox`, or when it covers less than 55 % of the globe (the world ocean covers about
+71 %).
+
+On C-grid meshes (`mesh.nemo_grid: cgrid`, `mesh.type: mitgcm`), the mesh distinguishes
+closed sides from open edges (`SideGrid.closed_sides`). Icebergs slide along closed sides and
+leave through open edges with status `OUTSIDE` (`OUT_OF_BOUNDS`), keeping their step-start
+position and step velocity and counted in neither `berg_n_held` nor `berg_n_slid`. A regional
+box or crop therefore needs no `boundaries_as_coast` key, and setting
+`boundaries_as_coast: true` is refused with:
+
+```text
+boundaries_as_coast: true, and this mesh knows its open edges: bergs leave there and slide along the coast; valid: no boundaries_as_coast
+```
 
 **Beaching.** `numerics.beaching` has no effect on icebergs. `kelp info` says so when it is
 switched on.
+
+### 7.1 C-grid configurations (NEMO and MITgcm)
+
+On NEMO (`mesh.nemo_grid: cgrid`) and MITgcm (`mesh.type: mitgcm`), `numerics.uv_interp` is
+set to `side` automatically, `numerics.sample_interp` is ignored (scalars come from the
+containing cell), and no vertical-velocity file is needed (`w` comes from continuity of side
+fluxes). The 10-m wind comes from a `reader: cf_latlon` stream; sea ice comes from a
+`data.aux_streams` entry using the reader of the run's own mesh (`reader: nemo` or
+`reader: mitgcm`), with normal ice speeds at the U and V points (sea ice from `cf_latlon` and
+cell-centre ice speeds are refused; [sea_ice/cgrid.md](../sea_ice/cgrid.md) §14.1). Sea-surface
+elevation is 0 m, and the bed is the floor of the containing cell on any mesh with levels
+([§2.7](physics.md)).
+
+**NEMO (`mesh.nemo_grid: cgrid`)**, 3-D with sea ice from `siu`, `siv`, `siconc`, `sithick`
+(for ice volume per area such as `sivol` or `sivolu`, map role `volume` and leave
+`thickness_source: volume` at its default; raise `ocean_max_interval_d` if the ocean files
+hold monthly means):
+
+```yaml
+mode:
+  Fdrift2D: false
+  Fdrift3D: true
+  time_dir: 1.0
+  track_failure_reason: true
+
+numerics:
+  dt: 10800.0
+  integrator: rk2
+  elem_search: local
+  temporal_interp: true
+  temporal_reconstruction: linear
+  output_freq: 8
+  diffusion:
+    enabled: false
+
+mesh:
+  type: nemo
+  nemo_grid: cgrid
+  meshpath: path/to/mesh_mask.nc
+  rotation: fesom2
+
+data:
+  ncinput: path/to/nemo_grid_T.nc
+  ncinput_u: path/to/nemo_grid_U.nc
+  ncinput_v: path/to/nemo_grid_V.nc
+  inicloud: path/to/bergs.dat
+  output_path: tracks_bergs_nemo.zarr
+  time_stamp: centre
+  time_window: calendar_day
+  aux_streams:
+    atmos:
+      reader: cf_latlon
+      path: path/to/wind_10m_*.nc
+      variables: {u10: uas, v10: vas}
+      time_averaging: instant
+    ice:
+      reader: nemo
+      path:
+        - path/to/siu_SIday.nc
+        - path/to/siv_SIday.nc
+        - path/to/siconc_SIday.nc
+        - path/to/sithick_SIday.nc
+      variables: {u: siu, v: siv, conc: siconc, thickness: sithick}
+      time_stamp: centre
+      time_window: calendar_day
+
+time:
+  start_time_idx: 0
+  n_steps: 240
+  on_exhausted: stop
+
+modules:
+  iceberg:
+    length_m:    {source: seed_column, column: 7}
+    width_m:     {source: seed_column, column: 8}
+    thickness_m: {source: seed_column, column: 9}
+    scale:       {source: seed_column, column: 10}
+    temp_var: thetao
+    salt_var: so
+    atmos_stream: atmos
+    ice_stream: ice
+    thickness_source: thickness
+```
+
+**MITgcm (`mesh.type: mitgcm`)**, 3-D with ocean output (`UVEL`, `VVEL`, `THETA`, `SALT`)
+and sea ice (`SIuice`, `SIvice`, `SIarea`, `SIheff`; verified on synthetic files):
+
+```yaml
+mode:
+  Fdrift2D: false
+  Fdrift3D: true
+  time_dir: 1.0
+  track_failure_reason: true
+
+numerics:
+  dt: 10800.0
+  integrator: rk2
+  elem_search: local
+  temporal_interp: true
+  temporal_reconstruction: linear
+  output_freq: 8
+  diffusion:
+    enabled: false
+
+mesh:
+  type: mitgcm
+  meshpath: path/to/mitgcm_grid.nc
+
+data:
+  ncinput: path/to/mitgcm_ocean.nc
+  inicloud: path/to/bergs.dat
+  output_path: tracks_bergs_mitgcm.zarr
+  time_averaging: mean
+  aux_streams:
+    atmos:
+      reader: cf_latlon
+      path: path/to/wind_10m_*.nc
+      variables: {u10: u10, v10: v10}
+      time_averaging: instant
+    ice:
+      reader: mitgcm
+      path: path/to/mitgcm_seaice.nc
+      variables: {u: SIuice, v: SIvice, conc: SIarea, volume: SIheff}
+      time_averaging: mean
+
+time:
+  start_time_idx: 0
+  n_steps: 240
+  on_exhausted: stop
+
+modules:
+  iceberg:
+    length_m:    {source: seed_column, column: 7}
+    width_m:     {source: seed_column, column: 8}
+    thickness_m: {source: seed_column, column: 9}
+    scale:       {source: seed_column, column: 10}
+    temp_var: THETA
+    salt_var: SALT
+    atmos_stream: atmos
+    ice_stream: ice
+    thickness_source: volume
+```

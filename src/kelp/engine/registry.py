@@ -1559,7 +1559,8 @@ def _check_column_facts(primary_fields: Sequence[PrimaryField],
             raise ValueError(f"modules.{f.module}: averages over a depth and samples at a "
                              "property's depth run on FESOM2 and HEALPix dual meshes and with "
                              f"velocities on the cell sides in this version (mesh {shown}); valid: "
-                             "mesh.type fesom2, or healpix with mesh.healpix_geometry: dual")
+                             "mesh.type fesom2, or healpix with mesh.healpix_geometry: dual, "
+                             "or one with velocities on the cell sides")
     for f in column_fields:
         if f.source_var is None and facts.uv_interp not in ("barycentric", "leastsq"):
             what = {"column_top": "the current of the top layer",

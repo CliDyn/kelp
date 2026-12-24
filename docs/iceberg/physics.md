@@ -57,6 +57,26 @@ The mean is taken again at every stage of the time integration. In a current tha
 does not change with depth, and without wind and ice, an iceberg follows exactly
 the path of a passive particle in the surface current.
 
+**On C-grid meshes (`mesh.nemo_grid: cgrid`, `mesh.type: mitgcm`).** The one column is the
+containing cell `c` itself, whose layers end at the cell floor `B` (partial bottom cells
+included). At the iceberg's position `(x, y)` in cell `c`, the velocity `U_k` of each wet
+layer `k` is computed from the normal speeds on the four sides of the cell with the flux
+scheme of Delandmeter and van Sebille (2019), including the side-to-cell thickness weights
+`e3_side / e3_cell`. The draft-mean current adds to the top-layer velocity `U_0` the
+thickness-weighted differences `o_k * (U_k - U_0)` over the wet layers `k >= 1` that the
+draft reaches (with the last wet layer ending at `B`), minus `max(D - B, 0) * U_0` for zero
+water speed below the cell floor, all divided by `D`. Because the normal speed is zero at a
+closed side in every layer, no flow crosses land, and in a uniform column down to `D` the
+anomaly is exactly zero. For layers covered whole by the draft, `o_k * U_k` carries the
+side transport `e3_side * u` identically across the side from both cells. Where the bottom
+steps up at a side between a deeper cell and a shallower cell, and the keel lies inside the
+layer in which that side is thinner than the deeper cell, the weight `e3_side / e3_cell` is
+smaller on the deep side than on the shallow side, so the draft-mean current jumps across
+that side just as the 3-D ocean step's own velocity does in that layer. Temperature and
+salinity averaged over the draft on C-grid meshes take the containing cell's own column
+without horizontal interpolation, holding the lowest wet layer below `B` and applying the
+side-melt quadratic in each layer before averaging; a dry cell has no valid value.
+
 With `current: surface` the iceberg moves with the current of the top layer.
 
 ### 2.2 Wind drift
@@ -295,22 +315,46 @@ not use it. `capsize: false` switches capsizing off.
 
 ### 2.7 Grounding
 
-After melt and capsize the module compares the new draft with the depth of the water:
-the bed at the nearest node plus the elevation of the sea surface there, both at the end
-of the step. An iceberg with a larger draft is aground and rests. It floats again as
-soon as its draft is no longer larger than the water depth, because it became thinner,
-capsized, or the sea surface rose (Rackow et al., 2017). An output without a sea-surface
-elevation counts as elevation 0. An iceberg that is released over water that is too shallow
-drifts for one step before it rests. `grounding: false` switches the test off.
+After melt and capsize the module compares the new draft with the depth of the water at
+the end of the step (`draft > bed + elevation`). An iceberg with a larger draft is aground
+and rests. It floats again as soon as its draft is no longer larger than the water depth,
+because it became thinner, capsized, or the sea surface rose (Rackow et al., 2017). An
+output without a sea-surface elevation counts as elevation 0. An iceberg that is released
+over water that is too shallow drifts for one step before it rests. `grounding: false`
+switches the test off.
 
-**The bed is that of the nearest node, not a slope between the nodes.** The depth
-therefore jumps where an iceberg comes closer to the next node. A keel can then be far
-below the bed in the first step aground: an iceberg with a draft of 207 m stops on a node
-of 99 m with 108 m of its draft "in the ground". It has to lose these 108 m before it
-floats again, unless it capsizes. On a coarse mesh the time that icebergs rest is thus
-largely a property of the mesh. The variable `berg_water_depth` is the depth of the water
-that the test uses. Compare it with `berg_draft`: where the draft is much larger, the
-resting time says little about a real iceberg.
+What the bed and elevation are depends on the mesh:
+
+- **FESOM2 and HEALPix.** The water depth is the bed at the nearest node plus the
+  sea-surface elevation there.
+- **C-grid meshes (`mesh.nemo_grid: cgrid`, `mesh.type: mitgcm`).** In 3-D, and in 2-D
+  whenever the mesh file carries vertical levels (MITgcm grids always have levels; a 3-D
+  NEMO `mesh_mask` or `domain_cfg` used in 2-D also has levels), the bed is the floor of
+  the containing cell, partial bottom cells included. With a surface-only NEMO mesh file
+  that holds a bathymetry variable, the bed is the depth of the nearest node (without a
+  bathymetry variable, `grounding: true` is refused). Both C-grid readers supply
+  sea-surface elevation 0 m (and MITgcm refuses `mode.var_eta`), so the sea surface counts
+  as 0 m and `berg_water_depth` equals the bed depth alone (`kelp info` prints this).
+
+**Coarse bed and bottom steps.** Because the bed is constant per cell on a C-grid (or per
+nearest node on FESOM2 and HEALPix) rather than a smooth slope, the depth jumps at cell
+sides (or halfway between nodes). An iceberg that passes over a bottom step into a
+shallower cell grounds behind the side of that cell, at most one step's travel inside it.
+On a coarse mesh, icebergs therefore ground at the sides of shallow cells, often with
+their keel far below the new bed: an iceberg with a draft of 207 m stops on a bed of 99 m
+with 108 m of its draft "in the ground" and must lose those 108 m before it floats again,
+unless it capsizes. The resting time on a coarse mesh is thus largely a property of the
+mesh. The variable `berg_water_depth` is the depth of the water that the test uses.
+Compare it with `berg_draft`: where the draft is much larger, the resting time says little
+about a real iceberg.
+
+**NEMO `zps` mesh files without 3-D thicknesses.** A NEMO mesh file whose vertical
+coordinate is partial steps (`VertCoord = "zps"` or `ln_zps`) without `e3t_0`, `e3u_0`, and
+`e3v_0` is refused in a 3-D run (`full reference cells would misplace the floor and the
+fluxes`). In a 2-D run it loads with full reference cells (the reader prints
+`full reference cells (no e3t_0 / e3u_0 / e3v_0 in the mesh file)`), so the cell floor is
+the bottom of the full reference layer, which is too deep. Give such a mesh file the 3-D
+thicknesses `e3t_0`, `e3u_0`, and `e3v_0` before using grounding.
 
 **HEALPix stores without a depth variable.** KELP then takes the lower interface of the
 deepest level with data as the bed. Icebergs run aground on these steps. `kelp info`
@@ -474,6 +518,7 @@ results:
 - Braakmann-Folgmann, A., Shepherd, A., & Ridout, A. (2021). Tracking changes in the area, thickness, and volume of the Thwaites tabular iceberg "B30" using satellite altimetry and imagery. *The Cryosphere*, 15, 3861–3876. https://doi.org/10.5194/tc-15-3861-2021
 - Braakmann-Folgmann, A., Shepherd, A., Gerrish, L., Izzard, J., & Ridout, A. (2022). Observing the disintegration of the A68A iceberg from space. *Remote Sensing of Environment*, 270, 112855. https://doi.org/10.1016/j.rse.2021.112855
 - Budge, J. S., & Long, D. G. (2018). A comprehensive database for Antarctic iceberg tracking using scatterometer data. *IEEE Journal of Selected Topics in Applied Earth Observations and Remote Sensing*, 11(2), 434–442. https://doi.org/10.1109/JSTARS.2017.2784186
+- Delandmeter, P., & van Sebille, E. (2019). The Parcels v2.0 Lagrangian framework: new field interpolation schemes. *Geoscientific Model Development*, 12(8), 3571–3584. https://doi.org/10.5194/gmd-12-3571-2019
 - England, M. R., Wagner, T. J. W., & Eisenman, I. (2020). Modeling the breakup of tabular icebergs. *Science Advances*, 6(51), eabd1273. https://doi.org/10.1126/sciadv.abd1273
 - Gladstone, R. M., Bigg, G. R., & Nicholls, K. W. (2001). Iceberg trajectory modeling and meltwater injection in the Southern Ocean. *Journal of Geophysical Research: Oceans*, 106(C9), 19903–19915. https://doi.org/10.1029/2000JC000347
 - Huth, A., Adcroft, A., & Sergienko, O. (2022). Parameterizing tabular-iceberg decay in an ocean model. *Journal of Advances in Modeling Earth Systems*, 14, e2021MS002869. https://doi.org/10.1029/2021MS002869
