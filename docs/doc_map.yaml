@@ -584,7 +584,7 @@ iceberg_meltwater:
   - utils/iceberg_seeds.py:fragments
   - utils/iceberg_seeds.py:meltwater
   doc: docs/iceberg_meltwater.md
-  verified_at: 8b43213
+  verified_at: dd7223d
 iceberg_output:
   code:
   - src/kelp/modules/iceberg.py:Iceberg
