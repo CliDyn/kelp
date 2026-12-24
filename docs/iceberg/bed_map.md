@@ -79,18 +79,22 @@ The choice between `footprint` and `centre` is a setting of the run and depends 
 icebergs, the map, and the ocean model. The table below compares 90-day runs from 1487
 observed starts of Antarctic icebergs over five years (tracks of the Antarctic Iceberg
 Tracking Database, Budge and Long, 2018) on a global ocean model of coarse resolution, using
-ETOPO 2022 at 2 arc minutes and an assumed thickness of 250 m for all icebergs. Standing
+the bedrock relief of ETOPO 2022 at 2 arc minutes and an assumed thickness of 250 m for all icebergs. Standing
 icebergs moved less than 5 km in the observations; moving icebergs moved more than 90 km.
 
 | bed | standing bergs within 10 km after 90 days | their median error | way of the moving bergs (observed 324 km) | their median error |
 |---|---|---|---|---|
 | mesh | 15 % | 206 km | 296 km | 196 km |
-| map, footprint | 45 % | 14 km | 179 km | 213 km |
-| map, centre | 21 % | 61 km | 237 km | 199 km |
+| map, footprint | 34 % | 22 km | 186 km | 210 km |
+| map, centre | 5 % | 105 km | 245 km | 195 km |
 
-Use **`footprint`** (the default) where icebergs should stand on banks and shoals, and use
-**`centre`** where the drift distance of moving icebergs matters more. Four properties of
-the model explain the trade-off in the table:
+Use **`footprint`** (the default) where icebergs should stand on banks and shoals: more than
+twice as many standing icebergs stay in place as on the bed of the mesh. The price is that
+moving icebergs run aground too often: at 90 days 41 % of them are aground, against 18 % on
+the mesh. **`centre`** stops fewer moving icebergs (28 %), but in this comparison it did not
+hold the standing ones better than the mesh did. No bed made the moving icebergs drift
+better: where only their drift matters, compare a run with `bed_map` against one without it.
+Four properties of the model explain the table:
 
 1. **Disc diameter equals length.** Under `footprint`, the search disc has diameter `L`
    (radius `L / 2`) around the centre. For a long, narrow iceberg, the disc reaches well
@@ -104,8 +108,9 @@ the model explain the trade-off in the table:
    aground at once rather than sliding along the coast. With an ice-surface relief the same
    happens along every ice shelf (§15.3).
 4. **Thickness matters as much as the rule.** The draft is set by the user's `thickness_m`,
-   which is rarely known for observed icebergs; changing the assumed thickness shifts
-   grounding rates as strongly as switching between `footprint` and `centre`.
+   which is rarely known for observed icebergs. With 350 m in place of 250 m, 49 % of the
+   standing icebergs stay within 10 km under `footprint` and 19 % under `centre`, and the
+   way of the moving ones falls to 131 km and 201 km.
 
 ### 15.3 Choosing and checking the relief file
 

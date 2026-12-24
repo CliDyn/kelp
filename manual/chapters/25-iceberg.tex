@@ -687,7 +687,7 @@ those whose observed displacement was less than \SI{5}{\kilo\metre}; moving iceb
 \begin{table}[htbp]
 \centering
 \caption{Ninety-day grounding and drift metrics for 1487 observed Antarctic iceberg starts over five years
-\citep{budge2018database} on a coarse global model with ETOPO 2022 at 2~arc~minutes \citep{etopo2022} and assumed
+\citep{budge2018database} on a coarse global model with the ETOPO 2022 bedrock relief at 2~arc~minutes \citep{etopo2022} and assumed
 thickness \SI{250}{\metre}. Standing: observed way $< \SI{5}{\kilo\metre}$; moving: $> \SI{90}{\kilo\metre}$
 (observed median \SI{324}{\kilo\metre}).}
 \label{tab:berg-bed-map}
@@ -697,22 +697,27 @@ thickness \SI{250}{\metre}. Standing: observed way $< \SI{5}{\kilo\metre}$; movi
 Bed & Standing within \SI{10}{\kilo\metre} & Median error (standing) & Way of moving bergs & Median error (moving) \\
 \midrule
 Mesh & \SI{15}{\percent} & \SI{206}{\kilo\metre} & \SI{296}{\kilo\metre} & \SI{196}{\kilo\metre} \\
-Map, \code{footprint} & \SI{45}{\percent} & \SI{14}{\kilo\metre} & \SI{179}{\kilo\metre} & \SI{213}{\kilo\metre} \\
-Map, \code{centre} & \SI{21}{\percent} & \SI{61}{\kilo\metre} & \SI{237}{\kilo\metre} & \SI{199}{\kilo\metre} \\
+Map, \code{footprint} & \SI{34}{\percent} & \SI{22}{\kilo\metre} & \SI{186}{\kilo\metre} & \SI{210}{\kilo\metre} \\
+Map, \code{centre} & \SI{5}{\percent} & \SI{105}{\kilo\metre} & \SI{245}{\kilo\metre} & \SI{195}{\kilo\metre} \\
 \bottomrule
 \end{tabular}
 \end{table}
 
 The choice between \code{footprint} and \code{centre} is therefore a setting of the run that depends on the icebergs,
-the relief map, and the ocean model: \conf{under: footprint} (the default) is appropriate where icebergs should stand on
-banks and shoals, whereas \conf{under: centre} is preferable where the drift distance of moving icebergs matters more.
-Four physical and geometric factors explain the contrast in \cref{tab:berg-bed-map}. First, the search disc has diameter
+the relief map, and the ocean model. \conf{under: footprint} (the default) is appropriate where icebergs should stand on
+banks and shoals: it keeps more than twice as many standing icebergs in place as the bed of the mesh, but at 90~days
+\SI{41}{\percent} of the moving icebergs are aground, against \SI{18}{\percent} on the mesh. \conf{under: centre} stops
+fewer moving icebergs (\SI{28}{\percent}), but in this comparison it did not hold the standing ones better than the mesh
+did. No bed made the moving icebergs drift better: where only their drift matters, compare a run with \conf{bed\_map}
+against one without it. Four physical and geometric factors explain the contrast in \cref{tab:berg-bed-map}. First, the search disc has diameter
 $L$ (radius $L/2$), so for a long, narrow iceberg the disc extends well beyond the actual ice footprint and detects
 shoals that the iceberg would clear. Second, an iceberg that touches shallow ground anywhere inside the disc is held as
 a whole rather than pivoting past a shoal. Third, near a coast the \code{footprint} disc includes
 land cells (taken as \SI{1}{\metre} deep), which grounds the iceberg immediately. Fourth, the draft is governed by the
-user-supplied \conf{thickness\_m}, which is seldom known for observed icebergs and influences grounding rates as
-strongly as the sampling rule.
+user-supplied \conf{thickness\_m}, which is seldom known for observed icebergs: with \SI{350}{\metre} in place of
+\SI{250}{\metre}, \SI{49}{\percent} of the standing icebergs stay within \SI{10}{\kilo\metre} under \code{footprint} and
+\SI{19}{\percent} under \code{centre}, and the way of the moving ones falls to \SI{131}{\kilo\metre} and
+\SI{201}{\kilo\metre}.
 
 \paragraph{Choosing and checking the relief file.}
 Relief datasets such as ETOPO 2022 provide both a \emph{bedrock} grid and an \emph{ice-surface} grid. Users must supply
