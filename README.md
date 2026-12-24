@@ -482,11 +482,8 @@ the validation campaign and the `-m slow` cross-checks against Parcels.
   (`mesh.nemo_grid: cgrid`), with the side fluxes interpolated exactly
   (`uv_interp: side`); 2D and 3D (z-levels with partial cells), regional boxes
   and global ORCA layouts (seam, north fold), beaching and resuspension
-  ([`docs/beaching.md`](docs/beaching.md) §6), sea ice (`modules.sea_ice` in
-  `pure` 2D and `two_state` 2D/3D; [`docs/sea_ice/cgrid.md`](docs/sea_ice/cgrid.md) §14),
-  and physics modules in 3D (`buoyancy`, `dvm`, `biofouling`,
-  `regulated_sinking`, `bgc_traits`, `windage`, `stokes`, `oil`, `sea_ice`) and
-  2D (`windage`, `stokes`, `bgc_traits`, `oil`, `sea_ice`); transport
+  ([`docs/beaching.md`](docs/beaching.md) §6), and the C-grid physics modules
+  ([`docs/cgrid_modules.md`](docs/cgrid_modules.md)); transport
   and topology validated on ORCA05 and eORCA025 output
   ([`docs/nemo.md`](docs/nemo.md)). Structured
   C-grid models map onto an unstructured quadrilateral mesh with `Mesh.sides`
@@ -498,8 +495,8 @@ the validation campaign and the `-m slow` cross-checks against Parcels.
   (fixed z-levels with partial bottom cells at rest, W from continuity),
   regional boxes (with optional `maskInC` open boundaries) and global periodic
   grids detected from the grid file, rotated-frame tracking for polar grids,
-  cell scalar sampling, and the same physics modules as NEMO C-grid
-  ([`docs/mitgcm.md`](docs/mitgcm.md)).
+  cell scalar sampling, and the shared C-grid physics modules
+  ([`docs/mitgcm.md`](docs/mitgcm.md), [`docs/cgrid_modules.md`](docs/cgrid_modules.md)).
 - **Time integrators** Euler / RK2 / RK4, with time-aware stages and an optional
   4-snapshot PCHIP temporal reconstruction; plus an adaptive RK45
   (Dormand–Prince, per-particle substepping under a metre error tolerance —
@@ -535,8 +532,8 @@ the validation campaign and the `-m slow` cross-checks against Parcels.
 - **Physics modules** (`modules:`) — processes that act on the particles beside the
   current. A run without this section is unchanged; several modules can run
   together, and `kelp info` names every combination that is refused (for the
-  subset running on NEMO and MITgcm C-grid meshes in 2-D and 3-D, see
-  [`docs/nemo.md`](docs/nemo.md) §5b).
+  modules running on NEMO and MITgcm C-grid meshes in 2-D and 3-D, see
+  [`docs/cgrid_modules.md`](docs/cgrid_modules.md)).
   - `sea_ice` — drift with the sea ice until it melts, or two states with
     freezing in and release; landfast ice ([`docs/sea_ice.md`](docs/sea_ice.md)).
   - `windage`, `stokes` — wind drag and Stokes drift, added to the current at

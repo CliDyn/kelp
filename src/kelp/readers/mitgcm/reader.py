@@ -96,7 +96,7 @@ def _velocity_name(raws: list, names: tuple, key: str, given: Optional[str], hin
         raise ValueError(f"MITgcm reader: {mass[0]} is the velocity times hFac, no velocity; give "
                          f"{names[0]}. Without it: divide UVELMASS by hFacW and VVELMASS by hFacS of the "
                          "grid file where these are above zero, and write the results as UVEL and VVEL "
-                         "(docs/mitgcm.md section 2)")
+                         "(docs/mitgcm/inputs.md section 2)")
     if not found:
         raise ValueError(f"MITgcm reader: none of {', '.join(names)} is in the files, which hold "
                          f"{_held(raws)}; set mode.{key}{hint}")

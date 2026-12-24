@@ -93,7 +93,7 @@ non-finite; weights are not renormalised over the remaining corners,
 
 On the ocean side, windage and Stokes drift push particles towards downwind
 coasts and the core's beaching and resuspension rules apply unchanged. On a
-side-velocity C-grid mesh ([nemo.md](../nemo.md) §5b) in both 2-D and 3-D, a
+side-velocity C-grid mesh ([cgrid_modules.md](../cgrid_modules.md) §3) in both 2-D and 3-D, a
 particle whose step (including any horizontal diffusion kick) ends in a dry
 cell is marked `OUTSIDE` (`OUT_OF_BOUNDS`) at its step-start position when
 beaching is off, or strands as `BEACHED` (reason `NONE`) at its step-start

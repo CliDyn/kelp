@@ -12,7 +12,7 @@ run with `time.max_age_days` also expired, and in a run whose modules declare
 `surfaced`, `settled` or `retired` also those declared statuses. It answers
 how many particles (or, with weights, how much mass) are still drifting, stranded or
 lost through an open boundary (or pushed onto land in a run with
-physics modules on a C-grid, [nemo.md](../nemo.md) §5b) in each window, without the trajectories. It is
+physics modules on a C-grid, [cgrid_modules.md](../cgrid_modules.md) §3) in each window, without the trajectories. It is
 written like every other dense item: `by` lists `window`, which is required, and any
 of `cohort`, `class` and `group`; the item key `window` names the window definition:
 
@@ -168,7 +168,7 @@ With `statistics.end_record: true` the run keeps, for every particle, the outcom
 that stands at the end: whether it is still drifting, stranded or gone out of the
 domain (in a run with physics modules on a C-grid, `outside`
 with reason `OUT_OF_BOUNDS` also includes particles pushed onto land or starting
-on land, [nemo.md](../nemo.md) §5b), when and where that happened, and how often it was
+on land, [cgrid_modules.md](../cgrid_modules.md) §3), when and where that happened, and how often it was
 resuspended. The record
 belongs to the set, not to an item, and is written as columns of the `_set` table:
 
@@ -345,7 +345,7 @@ step 48         15         4                    10                          1
 Each row adds up to its particles as long as every end is `settled`; count `outside`
 and `beached` the same way where they occur (in a regional mesh `outside` holds what
 left through the open boundary, [§4](clock_and_status.md); in a run with physics modules on a
-C-grid, it also holds particles pushed onto land or starting on land, [nemo.md](../nemo.md)
-§5b). A particle that is not released yet has no end
+C-grid, it also holds particles pushed onto land or starting on land, [cgrid_modules.md](../cgrid_modules.md)
+§3). A particle that is not released yet has no end
 either. Without a section line the split by `end_status` alone needs only
 `end_record`.

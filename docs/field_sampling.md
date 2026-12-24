@@ -129,7 +129,7 @@ counted by the module.
   downward from the column's last value. On *FESOM-C sigma meshes* the layers end
   at the bed of each column; nothing lies below.
 - *Side-velocity C-grid meshes* (`mesh.sides`, such as NEMO with `mesh.nemo_grid:
-  cgrid` or MITgcm with `mesh.type: mitgcm`, `nemo.md` §5b): the sample is the value of the containing wet cell and
+  cgrid` or MITgcm with `mesh.type: mitgcm`, `cgrid_modules.md` §2): the sample is the value of the containing wet cell and
   layer (`sample_side_cells(..., hold_bed=True)`), with the lowest wet layer
   holding at and below the cell's floor and dry cells returning no valid value.
 
@@ -227,8 +227,8 @@ change a sample (pinned in `tests/test_uv_vertical_matrix.py`).
 The raw fields come from each reader's `read_scalar_fields` method
 (`src/kelp/readers/fesom2.py`, `src/kelp/readers/fesomc.py`,
 `src/kelp/readers/fesom14/reader.py`, `src/kelp/readers/healpix.py`,
-`src/kelp/readers/nemo/reader.py` (C-grid: the T-cell value, `nemo.md` §5),
-`src/kelp/readers/mitgcm/reader.py` (cell-centre value, `mitgcm.md` §5); the HEALPix pixel geometry refuses sampling in v1;
+`src/kelp/readers/nemo/reader.py` (C-grid: the T-cell value, `nemo/vertical_and_mixing.md` §5),
+`src/kelp/readers/mitgcm/reader.py` (cell-centre value, `mitgcm/vertical_and_sampling.md` §5); the HEALPix pixel geometry refuses sampling in v1;
 the FESOM 1.4 reader returns 3-D scalars `(K, N)` on the levels, filled below
 each bed with the column's last value). It reads
 the named node-based variables for one timestep and trims the vertical
@@ -248,7 +248,7 @@ or that turns out to be **element-based** rather than node-based, raises a
 `ValueError`. This check runs once at the very start of `run_tracking` — before
 any tracking I/O or output file is created -- so a typo in a variable name fails
 fast rather than partway through a long run. On HEALPix (`healpix.md` Section 2),
-NEMO `cgrid` (`nemo.md` Section 3), and MITgcm (`mitgcm.md` Section 2), a
+NEMO `cgrid` (`nemo/inputs_and_layouts.md` §3), and MITgcm (`mitgcm/inputs.md` §2), a
 sampled variable may come from separate files or stores via
 `data.ncinput_scalars`; it is joined to the dataset when the data are opened,
 and a name found in no file or store is refused there.

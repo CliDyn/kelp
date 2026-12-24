@@ -1,0 +1,194 @@
+# Physics modules on Arakawa C-grid meshes (NEMO, MITgcm)
+
+> **Covers:** what is common to every C-grid (side-velocity) mesh (`mesh.nemo_grid: cgrid`, `mesh.type: mitgcm`, or any reader declaring `velocity_layout == "side"`): which physics modules run in 2-D and 3-D, what a module reads from the cell and column, what happens at coasts and open edges, beaching, auxiliary streams, sea ice / oil / icebergs, and worked YAML examples.
+> **Does not cover:** model-specific setup and refusals ([nemo.md](nemo.md), [mitgcm.md](mitgcm.md)), 3-D horizontal and vertical mixing rules ([nemo/vertical_and_mixing.md](nemo/vertical_and_mixing.md) §4b), the full capability table ([capabilities.md](capabilities.md)), or the configuration keys of individual modules ([configuration/modules.md](configuration/modules.md)).
+> **Code:** `src/kelp/engine/capabilities.py:ROWS`, `src/kelp/numerics/side_velocity.py:module_bed`, `src/kelp/numerics/side_velocity.py:module_layer`, `src/kelp/numerics/side_velocity.py:sample_side_cells`, `src/kelp/tracking.py:_end_on_land`, `src/kelp/side_checks.py:refuse_run`.
+> **Verified at:** see `docs/doc_map.yaml` (stamped via check_doc_sync --bless).
+
+## 1. Which physics modules run on a C-grid
+
+Every reader that builds a `SideGrid` (`numerics.uv_interp: side`, set automatically for `mesh.nemo_grid: cgrid` and `mesh.type: mitgcm`) inherits the same physics-module support through the capability table ([capabilities.md](capabilities.md)).
+
+| Module | 2-D (`mode.Fdrift2D: true`) | 3-D z-levels (`mode.Fdrift3D: true`) | Capability rows and notes | Guide |
+|---|---|---|---|---|
+| `buoyancy` | no | yes (prescribed `w_sink` and settling `law`) | `side_3d_buoyancy`, `side_3d_buoyancy_v3` | [buoyancy.md](buoyancy.md) |
+| `dvm` | no | yes | `side_3d_dvm` | [configuration/module_dvm.md](configuration/module_dvm.md) |
+| `biofouling` | no | yes | `side_3d_biofouling` | [biofouling.md](biofouling.md) |
+| `regulated_sinking` | no | yes | `side_3d_regulated_sinking` | [regulated_sinking.md](regulated_sinking.md) |
+| `bgc_traits` | yes | yes | `default` (2-D), `side_3d_bgc_traits` (3-D) | [bgc_traits.md](bgc_traits.md) |
+| `windage` | yes (alone, with `stokes`, or with `uniform` diffusion) | yes | `default` (2-D), `side_3d_windage` (3-D) | [surface_drift.md](surface_drift.md) |
+| `stokes` | yes (`source: waves` or `wind_fraction`) | yes (`source: waves` only) | `default` (2-D), `side_3d_stokes` (3-D) | [surface_drift.md](surface_drift.md) |
+| `oil` | yes | yes | `oil_side_2d`, `side_3d_oil` | [oil/setup.md](oil/setup.md) §6.5 |
+| `sea_ice` (`mode: pure`) | yes (horizontal diffusion off) | no (refused by `side_3d`) | `sea_ice_side`; ice speeds as primary velocity | [sea_ice/cgrid.md](sea_ice/cgrid.md) §14 |
+| `sea_ice` (`mode: two_state`) | yes | yes | `sea_ice_two_state_side`, `side_3d_sea_ice` | [sea_ice/cgrid.md](sea_ice/cgrid.md) §14 |
+| `iceberg` | yes (surface settings) | yes | `iceberg_side`; alone, forward, diffusion off | [iceberg/inputs.md](iceberg/inputs.md) §7 |
+
+Every other module is refused in 3-D (capability row `side_3d`). MITgcm: sea ice and icebergs were checked on synthetic files only.
+
+**Auxiliary forcing streams (`data.aux_streams`).** A C-grid run accepts `reader: cf_latlon` (for example 10-m wind, wave fields, or shortwave radiation) and the run's own reader (`reader: nemo` on NEMO `cgrid`, `reader: mitgcm` on MITgcm) for sea ice on the run's own C-grid ([aux_streams.md](aux_streams.md) §3, [sea_ice/cgrid.md](sea_ice/cgrid.md) §14). Other (non-sea-ice) fields on a C-grid auxiliary stream are refused.
+
+**Refused options on C-grid runs.** `sea_ice` with `mode: pure` in 3-D or with diffusion, `iceberg` with diffusion or another module or `boundaries_as_coast: true`, beaching criteria without `on_failure` or with `depth`/`use_eta`/`dry_mask_var`/`zone_depth`, unequal `kh_zonal` and `kh_meridional` in 3-D, 3-D diffusion with `nemo_partial_cells: porous`, `em`/`m1` diffusion, `rk45`, `pchip` temporal reconstruction, `elem_search: walk` in 3-D, `mode.uv_vertical: linear`, and cutting `mode.max_levels` in 3-D are refused ([nemo/refusals.md](nemo/refusals.md) §6, [mitgcm/refusals.md](mitgcm/refusals.md) §7, [writing_a_cgrid_reader/checks_and_tests.md](writing_a_cgrid_reader/checks_and_tests.md) §13).
+
+## 2. What a module reads: cell scalars, bed, and layer thickness
+
+**Fields of the run's own output.** When a module reads a scalar of the run's own output once per step (temperature, salinity, nitrate, or plankton), the sample is the value of the containing T-cell (cell centre) and layer, blended linearly in time between the two bracketing records (single record in discrete mode), with no interpolation between cells. At and below the floor of a wet cell, the value of its lowest wet layer holds so a sinking particle keeps a valid sample down to the bed; a dry cell never yields a valid value. Because node meshes interpolate vertically between layer mid-depths instead, a strong vertical gradient gives slightly different speeds on a C-grid than on a node mesh.
+
+**The bed and layer thickness.** Each particle's bed is the floor of its containing T-cell (with its own partial bottom-cell thickness) minus a 1 mm gap (`BED_GAP`, clamped not above the sea surface). Holding a particle 1 mm above the floor keeps a `bed_outcome: clamp_alive` particle inside the lowest wet layer, where it moves with the bottom current; at the floor itself (`s >= cell_levels`) the side-velocity kernel returns zero. The floor is a staircase: at a step up, the side of the lowest layer is closed, so a particle held at the bed stops in front of it, at any sinking speed, and stays there while the current points at the step; below a step down it starts in the slow water beside the closed side, and its way depends on `numerics.dt`. The path along the bed is good on a flat floor; the run gives no transport of bed particles up a slope, or across a shelf break (the log says so). In 3-D runs with `windage` or `stokes`, a step that ends in a wet cell whose floor is shallower than the particle places the particle on that cell's bed (`floor - 1 mm`, before any diffusion kick and before the column step); waves and wind can lift a particle at the bed over a bottom step, which the current alone cannot do ([surface_drift/physics.md](surface_drift/physics.md) §1.5). Bed contact, `to_settled`, and `to_retired` use this same depth.
+
+The layer thickness (`layer_dz`) passed to modules is the containing cell's own thickness in that layer, including partial bottom cells. Preflight `dz_min` (which sets `dvm` sub-steps and layer-crossing guard bounds) is the smallest layer thickness over all wet cells, so a single thin partial bottom cell sets `dz_min` for the whole run.
+
+## 3. Coast, open edges, and beaching
+
+**Coast and particles on land.** No ocean current crosses a closed cell side, but wind, waves, and the horizontal diffusion kick know of none. In a run with any physics module (except `iceberg`, §4) and beaching off, a particle whose step ends in a dry cell (including after a horizontal diffusion kick) is marked `OUTSIDE` with reason `OUT_OF_BOUNDS` at the position where that step began, as on a FESOM2 mesh; a particle released on land ends before the modules act on it, so it keeps its release weight and never counts as settled. At the end of the run, the log prints how many particles were pushed onto land (when beaching is off; with beaching on they are counted under `beached`) and how many started in a land cell. Seeds further inland than the ring of dry cells lie outside the mesh: the `Seeds:` line at the start counts them, and they are `OUTSIDE` too.
+
+**Open edges.** `SideGrid.closed_sides` separates coasts at the raster border from open edges of a regional crop or open-boundary domain. A particle crossing an open edge leaves the mesh and ends `OUTSIDE` (`OUT_OF_BOUNDS`, or `INTERPOLATION_FAILED` when an RK stage crossed first).
+
+**Beaching.** With `numerics.beaching` enabled (`criteria: [on_failure]`, optionally with `coastal_element` or `stochastic`; `depth`, `use_eta`, `dry_mask_var`, and `zone_depth` are refused), steps ending on land (in a dry cell or over a closed raster border) strand as `BEACHED` (reason `NONE`) at the step-start position in both 2-D and 3-D, with or without physics modules, while open edges and seeds placed on land stay `OUTSIDE` ([beaching.md](beaching.md) §6).
+
+**Only the end point of a step is tested.** A step that jumps over a strip of land and ends in water is not caught: choose `numerics.dt` so a particle moves by less than one cell per step.
+
+**Without a physics module and without beaching**, this coast rule is off: in 2-D a horizontal diffusion kick or corner-cutting step may place a particle in the first land cell, where it stays `ALIVE` with zero velocity ([nemo.md](nemo.md) §1, [mitgcm.md](mitgcm.md) §1), while in 3-D a horizontal kick into a dry cell, over a closed raster border, or below the end cell's bed is rejected ([nemo/vertical_and_mixing.md](nemo/vertical_and_mixing.md) §4b).
+
+## 4. Sea ice, oil, and icebergs
+
+- **Sea ice (`modules.sea_ice`).** Runs in `mode: pure` (2-D, horizontal diffusion off) and `mode: two_state` (2-D and 3-D z-levels, sea ice from a `reader: nemo` or `reader: mitgcm` stream on the run's own mesh). Ice speeds must be the normal speeds at the U and V points; cell-centre speeds are refused. Variable names, cell rules, and NEMO/MITgcm YAML examples stand in [sea_ice/cgrid.md](sea_ice/cgrid.md) §14.
+- **Oil spills (`modules.oil`).** Runs in 2-D and 3-D z-levels with `cf_latlon` wind and waves, optional C-grid sea-ice stream, cell-centre T/S sampling, and optional beaching (`criteria: [on_failure]`, `resuspension: never`). Rules and YAML examples stand in [oil/setup.md](oil/setup.md) §6.5.
+- **Icebergs (`modules.iceberg`).** Runs in 2-D and 3-D z-levels (alone, forward, diffusion off) with draft-mean currents from the cell's side fluxes, cell-floor grounding (sea-surface elevation 0 m), `cf_latlon` wind, and a C-grid sea-ice stream (`reader: nemo` or `reader: mitgcm`). Instead of ending on land, drifting icebergs slide along closed sides and leave through open edges as `OUTSIDE` (`boundaries_as_coast: true` is refused, and `numerics.beaching` has no effect on them). MITgcm: sea ice and icebergs were checked on synthetic files only. See [iceberg.md](iceberg.md), [iceberg/inputs.md](iceberg/inputs.md) §7 for complete NEMO and MITgcm YAML configurations, and [iceberg/physics.md](iceberg/physics.md) §2.1 and §2.7 for draft-mean currents and grounding details.
+
+## 5. Example configurations
+
+### Sinking grain in 3-D (settling law reading cell T and S)
+
+```yaml
+mode:
+  Fdrift2D: false
+  Fdrift3D: true
+  time_dir: 1.0
+numerics:
+  dt: 1800.0
+  integrator: rk2
+  temporal_interp: true
+mesh:
+  type: nemo
+  nemo_grid: cgrid
+  meshpath: path/to/mesh_mask.nc
+data:
+  ncinput: path/to/ORCA05_5d_grid_T.nc
+  inicloud: path/to/grains_3d.dat
+  output_path: grains_3d.zarr
+  time_stamp: centre
+  time_window: 5 d
+  ts_convention: teos10
+time:
+  start_time_idx: 0
+  n_steps: 480
+modules:
+  buoyancy:
+    law: cheng1997
+    temp_var: thetao
+    salt_var: so
+    particle:
+      a: {source: constant, value: 2.0e-4}
+      b: {source: constant, value: 2.0e-4}
+      c: {source: constant, value: 2.0e-4}
+      rho_p: {source: constant, value: 2650.0}
+    surface_outcome: clamp_alive
+    bed_outcome: to_settled
+```
+
+### 2-D surface windage (`cf_latlon` 10-m wind stream)
+
+```yaml
+mode:
+  Fdrift2D: true
+  Fdrift3D: false
+  time_dir: 1.0
+numerics:
+  dt: 1800.0
+  integrator: rk2
+  temporal_interp: true
+mesh:
+  type: nemo
+  nemo_grid: cgrid
+  meshpath: path/to/mesh_mask.nc
+data:
+  ncinput: path/to/ORCA05_5d_grid_T.nc
+  inicloud: path/to/drifters_2d.dat
+  output_path: windage_2d.zarr
+  time_stamp: centre
+  time_window: 5 d
+  aux_streams:
+    atmos:
+      reader: cf_latlon
+      path: path/to/wind_10m_*.nc
+      variables:
+        u10: u10
+        v10: v10
+      time_averaging: instant
+time:
+  start_time_idx: 0
+  n_steps: 480
+modules:
+  windage:
+    stream: atmos
+    wind_factor: 0.03
+```
+
+### 3-D wind, waves, buoyancy, and beaching
+
+```yaml
+mode:
+  Fdrift2D: false
+  Fdrift3D: true
+  time_dir: 1.0
+numerics:
+  dt: 1800.0
+  integrator: rk4
+  temporal_interp: true
+  beaching:
+    enabled: true
+    criteria: [on_failure]
+    resuspension: never
+mesh:
+  type: nemo
+  nemo_grid: cgrid
+  meshpath: path/to/mesh_mask.nc
+data:
+  ncinput: path/to/ORCA05_5d_grid_T.nc
+  inicloud: path/to/drifters_3d.dat
+  output_path: surface_drift_3d.zarr
+  time_stamp: centre
+  time_window: 5 d
+  aux_streams:
+    atmos:
+      reader: cf_latlon
+      path: path/to/wind_10m_*.nc
+      variables:
+        u10: u10
+        v10: v10
+      time_averaging: instant
+    waves:
+      reader: cf_latlon
+      path: path/to/waves_*.nc
+      variables:
+        ust0: ust
+        vst0: vst
+        hs: swh
+        tm01: mp1
+      time_averaging: instant
+time:
+  start_time_idx: 0
+  n_steps: 480
+modules:
+  buoyancy:
+    w_sink: {source: constant, value: -0.004}
+    surface_outcome: to_surfaced
+    bed_outcome: clamp_alive
+  windage:
+    stream: atmos
+    wind_factor: 0.03
+    stokes_attribution: fitted_without_stokes
+  stokes:
+    stream: waves
+    profile: phillips
+```

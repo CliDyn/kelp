@@ -159,7 +159,7 @@ What to do:
 - Otherwise leave a margin of a few `sqrt(4·K·t)` between the coast and the region of
   interest, and report the share that ended at the coast.
 
-On side-velocity meshes with a dry ring (such as NEMO with `mesh.nemo_grid: cgrid`, `nemo.md`, and MITgcm, `mitgcm.md`), the coast behaviour differs between 2-D and 3-D. In 2-D without beaching and without a physics module, the first land cell is open to the kick, and in 2-D with physics modules (beaching off) any step ending in a dry cell marks the particle `OUTSIDE` (`OUT_OF_BOUNDS`) at its step-start position (`nemo.md` §5b). With `numerics.beaching` enabled (`criteria: [on_failure]`, `beaching.md` §6), 2-D kicks onto land strand as `BEACHED` (`resuspension: never`) or hold particles at the coast (`resuspension: auto`, `min_wet_steps: 1`), while closed sides distinguish coasts from open crop edges. In 3-D on side-velocity meshes, a horizontal kick that ends in a dry cell, leaves the mesh over a closed border of the raster (`core/side_grid.py:coast_cells`), or ends below the end cell's bed is rejected instead: the particle keeps its projected end-of-flow position and column (`nemo.md` §4b), so 3-D mixing alone strands no particle under `on_failure`, while a kick over an open edge reverts to the step-start position and marks the particle `OUTSIDE` (`OUT_OF_BOUNDS`).
+On side-velocity meshes with a dry ring (such as NEMO with `mesh.nemo_grid: cgrid`, `nemo.md`, and MITgcm, `mitgcm.md`), the coast behaviour differs between 2-D and 3-D. In 2-D without beaching and without a physics module, the first land cell is open to the kick, and in 2-D with physics modules (beaching off) any step ending in a dry cell marks the particle `OUTSIDE` (`OUT_OF_BOUNDS`) at its step-start position (`cgrid_modules.md` §3). With `numerics.beaching` enabled (`criteria: [on_failure]`, `beaching.md` §6), 2-D kicks onto land strand as `BEACHED` (`resuspension: never`) or hold particles at the coast (`resuspension: auto`, `min_wet_steps: 1`), while closed sides distinguish coasts from open crop edges. In 3-D on side-velocity meshes, a horizontal kick that ends in a dry cell, leaves the mesh over a closed border of the raster (`core/side_grid.py:coast_cells`), or ends below the end cell's bed is rejected instead: the particle keeps its projected end-of-flow position and column (`nemo/vertical_and_mixing.md` §4b), so 3-D mixing alone strands no particle under `on_failure`, while a kick over an open edge reverts to the step-start position and marks the particle `OUTSIDE` (`OUT_OF_BOUNDS`).
 
 ### `uniform` — constant diffusivity, plain Brownian kick
 
@@ -334,7 +334,7 @@ The kicks never read `u`/`v`, so a horizontal velocity linear in depth
 uniform kick and the Az kick unchanged: the deterministic part of the step is
 the depth-linear step, the kicks follow as above; `em`/`m1` stay 2-D only.
 
-On side-velocity meshes (`uv_interp: side`, such as NEMO with `mesh.nemo_grid: cgrid` or MITgcm with `mesh.type: mitgcm`), `uniform` horizontal diffusion runs in both 2-D and 3-D (with `kh_zonal == kh_meridional` and `nemo_partial_cells: shrunk` in 3-D), together with vertical `A_z` mixing in 3-D (`az_const` on every side-velocity reader, and `var_az` on NEMO `cgrid`). `em`/`m1`, unequal `kh_zonal` and `kh_meridional` in 3-D, and 3-D diffusion with `nemo_partial_cells: porous` are refused (`side_checks.py`, `nemo.md` Sections 4b and 6).
+On side-velocity meshes (`uv_interp: side`, such as NEMO with `mesh.nemo_grid: cgrid` or MITgcm with `mesh.type: mitgcm`), `uniform` horizontal diffusion runs in both 2-D and 3-D (with `kh_zonal == kh_meridional` and `nemo_partial_cells: shrunk` in 3-D), together with vertical `A_z` mixing in 3-D (`az_const` on every side-velocity reader, and `var_az` on NEMO `cgrid`). `em`/`m1`, unequal `kh_zonal` and `kh_meridional` in 3-D, and 3-D diffusion with `nemo_partial_cells: porous` are refused (`side_checks.py`, `nemo/vertical_and_mixing.md` §4b and `nemo/refusals.md` §6).
 
 
 ## 6. What is called when
@@ -367,7 +367,7 @@ With diffusion enabled, each tracking step does the following, in order:
    kick whose end point lands in a dry cell, leaves the mesh from a cell beside
    a closed raster border, or lies below the end cell's bed (`z > end.bed`) is
    rejected so the particle keeps its projected end-of-flow position and column
-   (`nemo.md` §4b), whereas a kick that leaves the mesh over an open edge
+   (`nemo/vertical_and_mixing.md` §4b), whereas a kick that leaves the mesh over an open edge
    reverts to the step-start position and marks the particle `OUTSIDE`
    (`OUT_OF_BOUNDS`).
 
@@ -494,7 +494,7 @@ Two sources are selected per run:
     sea floor to zero, setting `A_z = 0` at each wet cell's actual floor, and
     continuing that lowest wet layer's linear profile through every row at or
     below the floor so partial bottom cells and bottom cells thicker than their
-    reference layer reach zero at their exact floor (`nemo.md` Section 4b).
+    reference layer reach zero at their exact floor (`nemo/vertical_and_mixing.md` §4b).
     Variables not on the W axis or with missing values at wet interfaces above
     the sea floor in any starting record are refused before output.
   - The field is time-blended linearly like the other fields
@@ -511,7 +511,7 @@ Two sources are selected per run:
 | mesh | column |
 |---|---|
 | z-level (node/element) | `[z_levels[0], depth[nearest node]]` (as `clamp_depth`) |
-| z-level (side-velocity, 3-D) | `[z_levels[0], bed]` of the containing wet cell, where `bed = floor - 1e-3 m` (`BED_GAP`); `A_z` is zero at `floor`; surfaced particles (`DiffusionStepArgs.surfaced`) skip the vertical kick (`nemo.md` Section 4b) |
+| z-level (side-velocity, 3-D) | `[z_levels[0], bed]` of the containing wet cell, where `bed = floor - 1e-3 m` (`BED_GAP`); `A_z` is zero at `floor`; surfaced particles (`DiffusionStepArgs.surfaced`) skip the vertical kick (`nemo/vertical_and_mixing.md` §4b) |
 | sigma | `[0, H_p - z0b_min]`, `H_p = max(depth + eta, Dmin)` interpolated at the particle like `w` with the end-of-step surface (as `clamp_depth_sigma(H_particle=)`); the nearest node's column when called without the step's column |
 
 ### The step of the kick (`az_dt_sub_max`) and randomness
@@ -579,7 +579,7 @@ output file is created, in `kelp run`, `kelp info`, and `FlowSampler`. A run
 with `var_az` also refuses to fall back to `az_const` if a velocity payload
 lacks the field. Multi-year FESOM2 datasets assemble `<var_az>.fesom.<year>.nc`
 into the family alongside u/v/w/ssh; on NEMO `cgrid`, a `grid_W` file can be
-named in `data.ncinput_scalars` (`nemo.md` Section 3). Limitations: no
+named in `data.ncinput_scalars` (`nemo/inputs_and_layouts.md` §3). Limitations: no
 horizontal interpolation of `A_z`, no `A_z` field on sigma meshes or MITgcm,
 and `A_z` is blended linearly in time (not PCHIP-reconstructed).
 

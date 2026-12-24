@@ -11,8 +11,9 @@ the tracker was developed privately from 2026-06.
 
 - **Icebergs (`modules.iceberg`) on C-grid (side-velocity) meshes**
   (`docs/iceberg.md`, `docs/iceberg/inputs.md` §7, `docs/iceberg/physics.md`
-  §2.1 and §2.7, `docs/nemo.md` §5b, `docs/mitgcm.md` §6,
-  `docs/writing_a_cgrid_reader.md` §11 and §13). `modules.iceberg` runs in 2-D
+  §2.1 and §2.7, `docs/cgrid_modules.md`,
+  `docs/writing_a_cgrid_reader/declaration.md` §11,
+  `docs/writing_a_cgrid_reader/checks_and_tests.md` §13). `modules.iceberg` runs in 2-D
   and 3-D z-level forward runs (diffusion off, alone) on NEMO
   (`mesh.nemo_grid: cgrid`) and MITgcm (`mesh.type: mitgcm`, verified on
   synthetic files; capability row `iceberg_side`, with `iceberg_side_diffusion`
@@ -45,8 +46,8 @@ the tracker was developed privately from 2026-06.
     (`UVEL`, `U`, `uVeltave`) so `engine/primary_cadence.py` checks the ocean
     velocity record interval when `mode.var_u` is unset.
 - **Oil (`modules.oil`) on C-grid (side-velocity) meshes**
-  (`docs/oil/setup.md` §6.4-§6.5, `docs/nemo.md` §5b, `docs/mitgcm.md` §6,
-  `docs/writing_a_cgrid_reader.md` §13). `modules.oil` runs in 2-D and 3-D
+  (`docs/oil/setup.md` §6.4-§6.5, `docs/cgrid_modules.md`,
+  `docs/writing_a_cgrid_reader/checks_and_tests.md` §13). `modules.oil` runs in 2-D and 3-D
   z-level runs on NEMO (`mesh.nemo_grid: cgrid`) and MITgcm
   (`mesh.type: mitgcm`; capability rows `oil_side_2d` and `side_3d_oil`) with
   automatic `numerics.uv_interp: side`:
@@ -64,8 +65,8 @@ the tracker was developed privately from 2026-06.
     `numerics.beaching.resuspension` other than `never` stays refused with
     `oil` on every mesh.
 - **Sea ice (`modules.sea_ice`) on C-grid (side-velocity) meshes**
-  (`docs/sea_ice/cgrid.md` §14, `docs/nemo.md` §5b, `docs/mitgcm.md` §6,
-  `docs/aux_streams.md` §3, `docs/writing_a_cgrid_reader.md` §11). Both modes
+  (`docs/sea_ice/cgrid.md` §14, `docs/cgrid_modules.md`,
+  `docs/aux_streams.md` §3, `docs/writing_a_cgrid_reader/declaration.md` §11). Both modes
   of `modules.sea_ice` run on NEMO (`mesh.nemo_grid: cgrid`) and MITgcm
   (`mesh.type: mitgcm`, verified on synthetic files) with automatic
   `numerics.uv_interp: side`:
@@ -86,7 +87,7 @@ the tracker was developed privately from 2026-06.
     time to `ice_time_in`. `landfast_gate: depth` and `H_entrain` use the floor
     of the containing cell on C-grid meshes with levels.
 - **Beaching and resuspension on C-grid (side-velocity) meshes**
-  (`docs/beaching.md` §6, `docs/nemo.md` §5b, `docs/mitgcm.md` §6,
+  (`docs/beaching.md` §6, `docs/cgrid_modules.md`,
   `docs/writing_a_cgrid_reader.md`). `numerics.beaching` runs in 2-D and 3-D on
   `mesh.nemo_grid: cgrid` and `mesh.type: mitgcm`:
   - `SideGrid.closed_sides` (`(S,)` bool, required; replaces the `dry_sides`
@@ -108,8 +109,7 @@ the tracker was developed privately from 2026-06.
     border are rejected like kicks into dry cells instead of losing particles
     as `OUTSIDE`.
 - **3-D windage and Stokes drift on C-grid (side-velocity) meshes**
-  (`docs/surface_drift/physics.md` §1.5, `docs/nemo.md` §5b, `docs/mitgcm.md`
-  §6). `modules.windage` and `modules.stokes` (`source: waves`) run in 3-D
+  (`docs/surface_drift/physics.md` §1.5, `docs/cgrid_modules.md`). `modules.windage` and `modules.stokes` (`source: waves`) run in 3-D
   z-level runs on `mesh.nemo_grid: cgrid` and `mesh.type: mitgcm` through
   `side_step_3d` (`rk_driver.generic_step` family `"side_3d"`, refusing
   velocity locks):
@@ -127,7 +127,7 @@ the tracker was developed privately from 2026-06.
     passive particles out of the wind's reach and advising `modules.buoyancy`
     with negative `w_sink` and `surface_outcome: to_surfaced`, or a 2-D run.
 - **3-D horizontal and vertical mixing on C-grid (side-velocity) meshes**
-  (`docs/nemo.md` Section 4b, `docs/mitgcm.md` Section 4, `docs/diffusion.md`
+  (`docs/nemo/vertical_and_mixing.md` §4b, `docs/mitgcm/vertical_and_sampling.md` §4, `docs/diffusion.md`
   Sections 3, 5, 6, 7). Three-dimensional runs on `mesh.nemo_grid: cgrid` and
   `mesh.type: mitgcm` support uniform isotropic horizontal diffusion
   (`diffusion.scheme: uniform`, `kh_zonal == kh_meridional`, with
@@ -155,7 +155,7 @@ the tracker was developed privately from 2026-06.
     `nemo_partial_cells: porous`, `em`/`m1` diffusion, and `diffusion.var_az`
     for `mesh.type: mitgcm` or `mesh.nemo_grid: tpoint`.
 - **Separate scalar files (`data.ncinput_scalars`) for NEMO `cgrid` and MITgcm**
-  (`docs/nemo.md` Section 3, `docs/mitgcm.md` Section 2). Both readers accept a
+  (`docs/nemo/inputs_and_layouts.md` §3, `docs/mitgcm/inputs.md` §2). Both readers accept a
   file, a glob, or a list of files and globs in `data.ncinput_scalars` for
   sampled scalars, statistics variables, module primary scalars, and (on NEMO
   `cgrid`) `diffusion.var_az` from `grid_W` files. Variables present in
@@ -245,11 +245,11 @@ the tracker was developed privately from 2026-06.
   periodic grids recognised automatically from the grid file, rotated-frame
   tracking for polar grids (`mesh.rotation`), cell-centre scalar sampling,
   in-run statistics, and the physics modules supported on C-grid meshes
-  (`docs/nemo.md` §5b). Refuses multi-face/tile grids (cubed sphere, llc),
+  (`docs/cgrid_modules.md`). Refuses multi-face/tile grids (cubed sphere, llc),
   Cartesian grids, pressure coordinates, ice shelves, `UVELMASS`/`VVELMASS`,
   `data.ncinput_w`, and `mesh.crop_bbox`.
-- **Physics modules on C-grid (side-velocity) meshes** (`docs/nemo.md` §5b,
-  `docs/writing_a_cgrid_reader.md` §13). On meshes with normal velocities on
+- **Physics modules on C-grid (side-velocity) meshes** (`docs/cgrid_modules.md`,
+  `docs/writing_a_cgrid_reader/checks_and_tests.md` §13). On meshes with normal velocities on
   cell sides (such as NEMO with `mesh.nemo_grid: cgrid`), 3-D runs support
   `buoyancy` (prescribed speeds and settling laws), `dvm`, `biofouling`,
   `regulated_sinking`, and `bgc_traits` (capability rows `side_3d_*`), and 2-D

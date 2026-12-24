@@ -77,8 +77,8 @@ modules:
 
 - **Scope, incompatibilities, and output:**
   - **3-D z-level forward runs only** (`fesom2`, `fesom14`, `healpix` `dual`,
-    and NEMO C-grid with `mesh.nemo_grid: cgrid`, row `side_3d_biofouling`,
-    [nemo.md](../nemo.md) §5b; `euler`/`rk2`/`rk4`; `temporal_reconstruction: linear`).
+    and C-grid meshes `mesh.nemo_grid: cgrid` / `mesh.type: mitgcm`, row `side_3d_biofouling`,
+    [cgrid_modules.md](../cgrid_modules.md); `euler`/`rk2`/`rk4`; `temporal_reconstruction: linear`).
     Refused in 2-D, on FESOM-C sigma, on HEALPix `pixel`, with `rk45`, with
     `pchip`, and in backward runs (`BackwardPolicy.REFUSE`). Every field
     must have a vertical dimension (2-D and `cf_latlon` stream fields are

@@ -168,7 +168,7 @@ def test_box_transport_lagrangian_matches_eulerian_fluxes(win):
     lag = {e: dT[exit_edge == e].sum() for e in list(eul) + ["dead", "unloc", ""]}
     print({e: (lag[e] / 1e6, eul.get(e, 0) / 1e6) for e in lag})
     assert lag["dead"] == 0 and lag["unloc"] == 0
-    # measured with these ~5000 particles (with 20 055: 0.8 %, 0.34 %, 0.8 %, docs/nemo.md §7)
+    # measured with these ~5000 particles (with 20 055: 0.8 %, 0.34 %, 0.8 %, docs/nemo/validation.md §7)
     assert lag[""] / dT.sum() < 0.02                                         # measured 0.94 %
     assert abs(lag["S"] - eul["S"]) / eul["S"] < 0.01                        # measured 0.31 %
     assert sum(abs(lag[e] - eul[e]) for e in eul) / dT.sum() < 0.02          # measured 0.95 %

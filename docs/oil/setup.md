@@ -133,8 +133,8 @@ in `oil_max_forcing_interval_s`.
 with `euler`, `rk2`, or `rk4`, `numerics.temporal_reconstruction: linear`, and
 horizontal diffusion off or `split`/`split_rk` (on C-grid meshes, `scheme:
 uniform` only, isotropic `kh_zonal == kh_meridional` with `nemo_partial_cells:
-shrunk` in 3-D, and optional vertical `A_z` mixing; see [nemo.md](../nemo.md)
-§4b and [mitgcm.md](../mitgcm.md) §4). A run that reads an auxiliary stream
+shrunk` in 3-D, and optional vertical `A_z` mixing; see [nemo/vertical_and_mixing.md](../nemo/vertical_and_mixing.md)
+§4b and [mitgcm/vertical_and_sampling.md](../mitgcm/vertical_and_sampling.md) §4). A run that reads an auxiliary stream
 (`atmos_stream`, `waves_stream`, `ice_stream`, or one of the `stokes` module)
 also needs `time.on_exhausted: stop`; without any stream `cycle` is allowed.
 
@@ -197,7 +197,7 @@ to `side` automatically and `oil` reads each field as follows:
   containing T-cell and layer from the run's own output, blended linearly in
   time between bracketing records with no horizontal interpolation between
   cells; at and below the floor of a wet cell the lowest wet layer holds
-  ([nemo.md](../nemo.md) §5b).
+  ([cgrid_modules.md](../cgrid_modules.md) §2).
 - **Sea ice (`ice_ramp: true`, `ice_stream`):** the normal ice speeds at the U
   and V points (interpolated by the C-grid flux scheme) and the ice
   concentration of the containing cell, read through a `data.aux_streams` entry

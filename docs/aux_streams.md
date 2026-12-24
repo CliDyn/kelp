@@ -291,7 +291,7 @@ share one file-combining path (`readers/streams.py:combine_source_variables`):
 
 ### `nemo` and `mitgcm` — sea-ice streams on the run's own C-grid mesh
 
-- Provided by the `readers._sides.SideStreams` mixin (`writing_a_cgrid_reader.md`
+- Provided by the `readers._sides.SideStreams` mixin (`writing_a_cgrid_reader/declaration.md`
   §11). Allowed only when the stream's `reader` matches the reader of the run's
   own mesh and that mesh has velocities on the cell sides (`mesh.nemo_grid:
   cgrid` or `mesh.type: mitgcm`; a `nemo_grid: tpoint` mesh or another reader's
@@ -596,7 +596,7 @@ of the run counts the particles stopped (`surface_drift/missing_data.md` §4.1).
   auxiliary stream is configured.
 - **Scope with `velocity_add` kernels:** supported on `fesom2`, `healpix`
   (`dual`), and side-velocity C-grid meshes (`mesh.nemo_grid: cgrid` or
-  `mesh.type: mitgcm`, `nemo.md` §5b) in 2-D and 3-D z-level with
+  `mesh.type: mitgcm`, `cgrid_modules.md`) in 2-D and 3-D z-level with
   `mode.uv_vertical: layer`, with integrators `euler`/`rk2`/`rk4`,
   `temporal_reconstruction: linear`, and diffusion off or `split`/`split_rk`
   (`uniform` only on side-velocity meshes, isotropic `kh_zonal == kh_meridional`

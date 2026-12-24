@@ -198,7 +198,7 @@ pulse is refused, shard 0 included (`configuration/data.md` §5).
   may stand higher; on a C-grid path (NEMO `nemo_grid: cgrid`, MITgcm) it says "on land or below the floor", where
   the velocity is zero and a particle never moves; in a run with physics modules
   or beaching, one on land ends as `outside` and a module brings one below the
-  floor back to it or above it (`nemo.md` §5b, `beaching.md` §6).
+  floor back to it or above it (`cgrid_modules.md`, `beaching.md` §6).
 - **A line that is no numbers** (a header line, commas between the columns) is refused with
   the file, the line and the way out: `remove the header line or start it with #`.
 - **A negative depth** is refused (`configuration/data.md` §5, `inicloud`), except when a

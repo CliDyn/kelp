@@ -52,7 +52,7 @@ ignored. U and V resolve by `mode.var_u` / `mode.var_v` or auto-detect
 refused). All variables of a run must share U's exact time axis and vertical
 levels. `mesh.meshpath` is one NetCDF file or Zarr store holding `XG`, `YG`,
 `hFacC`, `hFacW`, `hFacS`, `dxG`, `dyG`, `drF`, and `rA` (or `rAc`), which may
-be the velocity file itself; see [mitgcm.md](../mitgcm.md) §2 for merging split grid files.
+be the velocity file itself; see [mitgcm/inputs.md](../mitgcm/inputs.md) §2 for merging split grid files.
 
 **HEALPix (`mesh.type: healpix`)** — no directory scanning; three carriers,
 detected from the path:

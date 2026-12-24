@@ -48,6 +48,7 @@ prints what a run would do, without tracking.
 | Temperature, salinity and other scalars along the tracks | [docs/field_sampling.md](docs/field_sampling.md) |
 | Counts, crossings, sums, residence times, pairs, transports during the run | [docs/statistics.md](docs/statistics.md) |
 | Models: HEALPix stores, NEMO, MITgcm (FESOM2, FESOM 1.4 and FESOM-C: configuration §4, §5.1) | [docs/healpix.md](docs/healpix.md), [docs/nemo.md](docs/nemo.md), [docs/mitgcm.md](docs/mitgcm.md) |
+| Physics modules, bed and coast rules shared by all C-grid meshes (NEMO, MITgcm) | [docs/cgrid_modules.md](docs/cgrid_modules.md) |
 | A reader for another C-grid model | [docs/writing_a_cgrid_reader.md](docs/writing_a_cgrid_reader.md) |
 | Wind, waves, ice, light from other files (`data.aux_streams`) | [docs/aux_streams.md](docs/aux_streams.md) |
 | Speed, memory, threads, measured rows | [docs/performance.md](docs/performance.md) |

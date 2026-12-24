@@ -40,7 +40,7 @@ They are skipped unless an environment variable names the data:
 | `KELP_TEST_NATIVE_DATA` | the native output of the same run |
 | `KELP_TEST_CORE2_MESH` | the mesh of the same run |
 | `KELP_TEST_FESOM14_DATA` | published CMIP6 output of FESOM 1.4; the test writes about 0.7 GB, so give it `--basetemp` on a scratch file system |
-| `KELP_TEST_NEMO_DATA` | NEMO test files, built by `utils/fetch_nemo_test_data.py` ([../nemo.md](../nemo.md), "Test data") |
+| `KELP_TEST_NEMO_DATA` | NEMO test files, built by `utils/fetch_nemo_test_data.py` ([../nemo/validation.md](../nemo/validation.md) §7, "Test data") |
 | `KELP_TEST_NG5_STORE`, `KELP_TEST_NG5_AUX3D` | a large FESOM2 mesh on HEALPix and its table of levels |
 
 ## How a test is written

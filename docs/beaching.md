@@ -392,7 +392,7 @@ streamline of the ocean current never crosses it; a finite Runge-Kutta step can
 still overshoot into a dry cell, as on any mesh. Wind (`modules.windage`), waves
 (`modules.stokes`), and 2-D horizontal diffusion kicks (`numerics.diffusion`)
 reach land. In 3-D, a horizontal diffusion kick onto land is rejected instead
-(`nemo.md` §4b), so 3-D mixing alone strands no particle under `on_failure`,
+(`nemo/vertical_and_mixing.md` §4b), so 3-D mixing alone strands no particle under `on_failure`,
 whereas 2-D mixing does.
 
 **Criteria and refused options.** `on_failure` is required in `criteria` (the

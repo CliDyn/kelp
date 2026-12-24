@@ -115,6 +115,16 @@ capabilities:
   - src/kelp/engine/capabilities.py:check_capabilities
   doc: docs/capabilities.md
   verified_at: fe1d793
+cgrid_modules:
+  code:
+  - src/kelp/engine/capabilities.py:check_capabilities
+  - src/kelp/numerics/side_velocity.py:module_bed
+  - src/kelp/numerics/side_velocity.py:module_layer
+  - src/kelp/numerics/side_velocity.py:sample_side_cells
+  - src/kelp/tracking.py:_end_on_land
+  - src/kelp/side_checks.py:refuse_run
+  doc: docs/cgrid_modules.md
+  verified_at: fe1d793
 configuration:
   code:
   - src/kelp/core/config.py:load_config
@@ -1186,30 +1196,81 @@ mitgcm:
   - src/kelp/readers/mitgcm/_grid.py:load_grid
   - src/kelp/readers/mitgcm/_grid.py:build_mesh
   - src/kelp/readers/mitgcm/_declare.py
+  doc: docs/mitgcm.md
+  verified_at: 368c59e
+mitgcm_inputs:
+  code:
+  - src/kelp/readers/mitgcm/reader.py:MitgcmReader
+  - src/kelp/readers/mitgcm/_grid.py:load_grid
+  doc: docs/mitgcm/inputs.md
+  verified_at: 368c59e
+mitgcm_refusals:
+  code:
+  - src/kelp/readers/mitgcm/reader.py:MitgcmReader
+  - src/kelp/readers/mitgcm/_grid.py:load_grid
+  - src/kelp/readers/mitgcm/_grid.py:build_mesh
+  - src/kelp/side_checks.py:refuse_run
+  doc: docs/mitgcm/refusals.md
+  verified_at: 368c59e
+mitgcm_time_stamps:
+  code:
+  - src/kelp/readers/mitgcm/reader.py:MitgcmReader
+  - src/kelp/readers/mitgcm/_declare.py
+  doc: docs/mitgcm/time_stamps.md
+  verified_at: 368c59e
+mitgcm_validation:
+  code:
+  - tests/test_mitgcm_reader.py
+  - tests/_mitgcm_files.py
+  - tests/test_side_iceberg_setup.py
+  - tests/_side_iceberg_case.py
+  doc: docs/mitgcm/validation.md
+  verified_at: 368c59e
+mitgcm_vertical_and_sampling:
+  code:
+  - src/kelp/readers/mitgcm/reader.py:MitgcmReader
   - src/kelp/numerics/side_velocity.py:interp_side_velocity_3d
   - src/kelp/numerics/side_velocity.py:side_step_3d
-  - src/kelp/side_checks.py:refuse_run
   - src/kelp/numerics/side_velocity.py:apply_side_kicks
   - src/kelp/side_checks.py:kick_length_warning
-  doc: docs/mitgcm.md
+  doc: docs/mitgcm/vertical_and_sampling.md
   verified_at: 368c59e
 nemo:
   code:
   - src/kelp/readers/nemo/reader.py:NemoReader
   - src/kelp/readers/nemo/_mesh.py:build_nemo_cgrid_mesh
+  doc: docs/nemo.md
+  verified_at: fe1d793
+nemo_inputs_and_layouts:
+  code:
+  - src/kelp/readers/nemo/reader.py:NemoReader
+  - src/kelp/readers/nemo/_mesh.py:build_nemo_cgrid_mesh
   - src/kelp/readers/nemo/_layout.py:detect_nemo_cgrid_layout
+  doc: docs/nemo/inputs_and_layouts.md
+  verified_at: fe1d793
+nemo_refusals:
+  code:
+  - src/kelp/readers/nemo/reader.py:NemoReader
+  - src/kelp/side_checks.py:refuse_run
+  doc: docs/nemo/refusals.md
+  verified_at: fe1d793
+nemo_validation:
+  code:
+  - tests/test_nemo_cgrid_data.py
+  - tests/test_nemo_cgrid_lagrangian.py
+  - utils/fetch_nemo_test_data.py
+  doc: docs/nemo/validation.md
+  verified_at: fe1d793
+nemo_vertical_and_mixing:
+  code:
   - src/kelp/numerics/side_velocity.py:interp_side_velocity_3d
   - src/kelp/numerics/side_velocity.py:side_step_3d
-  - src/kelp/numerics/side_velocity.py:module_bed
-  - src/kelp/numerics/side_velocity.py:module_layer
   - src/kelp/numerics/side_velocity.py:sample_side_cells
-  - src/kelp/tracking.py:_end_on_land
-  - src/kelp/side_checks.py:refuse_run
   - src/kelp/readers/_sides.py:az_at_interfaces
   - src/kelp/numerics/side_velocity.py:apply_side_kicks
   - src/kelp/numerics/side_velocity.py:into_column
   - src/kelp/side_checks.py:kick_length_warning
-  doc: docs/nemo.md
+  doc: docs/nemo/vertical_and_mixing.md
   verified_at: fe1d793
 oil:
   code:
@@ -1624,25 +1685,54 @@ w_reconstruction:
 writing_a_cgrid_reader:
   code:
   - src/kelp/core/side_grid.py:SideGrid
-  - src/kelp/core/side_grid.py:ZLevelSides
+  - src/kelp/readers/_sides.py:compact_sides
+  - src/kelp/readers/_declare.py:ReaderDeclaration
+  - src/kelp/side_checks.py:refuse_run
+  - tests/_side_reader.py:SideReader
+  doc: docs/writing_a_cgrid_reader.md
+  verified_at: dc5f34d
+writing_a_cgrid_reader_checks_and_tests:
+  code:
   - src/kelp/core/side_grid.py:check_side_grid
+  - src/kelp/side_checks.py:refuse_run
+  - src/kelp/side_checks.py:check_layout
+  - src/kelp/side_checks.py:kick_length_warning
+  - src/kelp/numerics/side_velocity.py:apply_side_kicks
+  - tests/_side_reader.py:SideReader
+  doc: docs/writing_a_cgrid_reader/checks_and_tests.md
+  verified_at: dc5f34d
+writing_a_cgrid_reader_declaration:
+  code:
+  - src/kelp/readers/_declare.py:ReaderDeclaration
+  - src/kelp/readers/_declare.py:MeshOption
+  - src/kelp/readers/_sides.py:SideStreams
+  - src/kelp/readers/_sides.py:refuse_speeds_on_land
+  doc: docs/writing_a_cgrid_reader/declaration.md
+  verified_at: dc5f34d
+writing_a_cgrid_reader_example:
+  code:
+  - src/kelp/core/side_grid.py:SideGrid
+  - src/kelp/core/side_grid.py:ZLevelSides
   - src/kelp/readers/_sides.py:compact_sides
   - src/kelp/readers/_sides.py:gather
   - src/kelp/readers/_sides.py:w_from_side_fluxes
-  - src/kelp/readers/_declare.py:ReaderDeclaration
-  - src/kelp/readers/_declare.py:MeshOption
-  - src/kelp/side_checks.py:refuse_run
-  - src/kelp/side_checks.py:check_layout
   - src/kelp/numerics/side_velocity.py:interp_side_velocity_3d
-  - src/kelp/numerics/side_velocity.py:module_bed
-  - src/kelp/numerics/side_velocity.py:module_layer
-  - src/kelp/numerics/side_velocity.py:sample_side_cells
-  - tests/_side_reader.py:SideReader
+  doc: docs/writing_a_cgrid_reader/example.md
+  verified_at: dc5f34d
+writing_a_cgrid_reader_mesh:
+  code:
+  - src/kelp/core/side_grid.py:SideGrid
+  - src/kelp/core/side_grid.py:ZLevelSides
+  - src/kelp/core/side_grid.py:coast_cells
+  - src/kelp/core/side_grid.py:check_side_grid
+  - src/kelp/readers/_sides.py:compact_sides
+  doc: docs/writing_a_cgrid_reader/mesh.md
+  verified_at: dc5f34d
+writing_a_cgrid_reader_records:
+  code:
+  - src/kelp/readers/_sides.py:gather
+  - src/kelp/readers/_sides.py:w_from_side_fluxes
   - src/kelp/readers/_sides.py:az_at_interfaces
   - src/kelp/readers/_sides.py:refuse_other_times
-  - src/kelp/readers/_sides.py:SideStreams
-  - src/kelp/readers/_sides.py:refuse_speeds_on_land
-  - src/kelp/side_checks.py:kick_length_warning
-  - src/kelp/numerics/side_velocity.py:apply_side_kicks
-  doc: docs/writing_a_cgrid_reader.md
+  doc: docs/writing_a_cgrid_reader/records.md
   verified_at: dc5f34d
