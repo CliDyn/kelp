@@ -329,8 +329,9 @@ def _side_rule_residuals(ds, mesh, stretch, records, seconds) -> tuple:
 
 
 def _decide_moving_layers(ds, thickness, mesh) -> xr.Dataset:
-    """Whether the layers of a 3-D C-grid run move: once per opened dataset, from the first, the
-    middle and the last record of ``e3t``, never record by record.
+    """Whether the layers of a 3-D C-grid run move: once per opened dataset, from up to six records
+    of ``e3t``, never record by record.  They are not evenly spaced: at the first, the middle and
+    the last record alone a tide can be at mean water.
 
     ``thickness`` holds those of ``e3t``, ``e3u``, ``e3v`` that the files have with a time axis.
     Sets ``mesh.sides.moving`` when the layers move and returns ``ds`` with ``e3t``, and with
@@ -353,7 +354,7 @@ def _decide_moving_layers(ds, thickness, mesh) -> xr.Dataset:
     def limits():
         return min(float(J.min()) for J in stretch.values()), max(float(J.max()) for J in stretch.values())
 
-    for record in (0, n // 2, n - 1):
+    for record in (0, n // 2, n - 1, min(n // 2 + 1, n - 1), n // 3, n // 5):
         look(record)
     moves = max(abs(j - 1.0) for j in limits()) > _AT_REST
     if moves:
@@ -383,6 +384,8 @@ def _decide_moving_layers(ds, thickness, mesh) -> xr.Dataset:
         print(f"  moving layers: J from {least:.5f} to {most:.5f} ({len(stretch)} of {n} records), "
               f"side thickness: {said}")
         mesh.sides = dataclasses.replace(mesh.sides, moving=MovingLayers(source, least, most))
+    else:
+        print(f"  moving layers: at rest (e3t of {len(stretch)} of {n} records is that of the mesh file)")
     bad = np.count_nonzero(uneven > _UNEVEN)
     if bad:
         warnings.warn(

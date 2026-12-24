@@ -477,13 +477,14 @@ def test_every_module_runs(tide, plain_drivers):
 def test_substeps_from_the_thinnest_layer(tmp_path):
     """The sub-steps of a swimmer come from the thinnest layer the records show: with ``J`` down to
     0.5 as many as for layers of 5 m at rest.  Where the water between the records that were looked
-    at is thinner still, one warning of the run says so.
-    Mutants: the thickness at rest; the warning in every step."""
+    at is thinner still by more than 5 %, one warning of the run says so.
+    Mutants: the thickness at rest; the warning in every step; no tolerance."""
     swim = {"dvm": {"rule": "fixed_band", "w_down": 0.05, "w_up": 0.05, "band": [10.0, 20.0]}}
     seeds = np.array([[0.05, 0.05, 1.0], [0.15, 0.15, 30.0]])
     n_sub, told = {}, {}
     for name, stretch in (("rest", [1.0] * 3), ("half", [1.0, 0.5, 1.0]),
-                          ("low", [1.0, 0.6, 0.9, 1.0, 1.0])):
+                          ("low", [1.0, 0.6, 0.9] + [1.0] * 9),
+                          ("near", [1.0, 0.88, 0.9] + [1.0] * 9)):
         folder = tmp_path / name
         folder.mkdir()
         files = _files(folder, stretch=stretch)
@@ -491,7 +492,7 @@ def test_substeps_from_the_thinnest_layer(tmp_path):
         n_sub[name], told[name] = int(attrs["column_n_sub"]), [t for t in texts if "thinner" in t]
     # half a layer in a sub-step: 600 s * 0.05 m/s / (0.5 * 10 m)
     assert (n_sub["rest"], n_sub["half"], n_sub["low"]) == (6, 12, 7)
-    assert [len(told[name]) for name in ("rest", "half", "low")] == [0, 0, 1]
+    assert [len(told[name]) for name in ("rest", "half", "low", "near")] == [0, 0, 1, 0]
     assert "0.9" in told["low"][0]
 
 
