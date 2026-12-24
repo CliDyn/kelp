@@ -136,6 +136,7 @@ def _hand_made():
         "hFacS": (("Z", "YG", "XC"), hs), "drF": ("Z", [10.0, 20.0]),
         "dxG": (("YG", "XC"), deg * np.array([[1.001, 1.002, 1.003], [1.004, 1.005, 1.006]])),
         "dyG": (("YC", "XG"), deg * np.array([[0.991, 0.992, 0.993], [0.994, 0.995, 0.996]])),
+        "maskInC": (("YC", "XC"), np.ones((2, 3))),
         "rA": (("YC", "XC"), np.array([[11.0, 12, 13], [21, 22, 23]]) * 1e8)},
         coords={"XG": [10.0, 11.0, 12.0], "YG": [0.0, 1.0]})
 
@@ -796,6 +797,25 @@ def test_an_open_boundary_with_water_beyond_it(tmp_path, regional):
     np.testing.assert_array_equal(
         mesh.reader_data.side_levels[np.isin(mesh.reader_data.used, u)],
         (grid.hFacW.values[:, keep, 9] > 0).sum(0))
+
+
+def test_first_row_and_column_without_the_mask(tmp_path, regional):
+    """Without ``maskInC`` the first row, and the first column of a box, may be an open boundary
+    of the model, where continuity gives a false vertical velocity: they are left out, and the
+    layout says so.  A grid that closes in longitude keeps its first column."""
+    for name, b, closes in (("box", regional, False), ("globe", box(0.0, 10.0, 36, -60.0, 60.0, 12, lowest=4), True)):
+        write(tmp_path / name, "xmitgcm", uniform(0.5, 0.0), b, inside=None)
+        mesh = _mesh(tmp_path / name)
+        water = b.levels > 0
+        wet = water.copy()
+        wet[[0, -1]] = False
+        if not closes:
+            wet[:, [0, -1]] = False
+        np.testing.assert_array_equal(mesh.reader_data.cells[:mesh.sides.n_wet], np.flatnonzero(wet))
+        n = int(water[0].sum() if closes else water[0].sum() + water[1:, 0].sum())
+        assert (f"no maskInC: {n} wet cells of the first row or column" in mesh.reader_data.layout) == (n > 0)
+        write(tmp_path / f"{name}_mask", "xmitgcm", uniform(0.5, 0.0), b)
+        assert "maskInC" not in _mesh(tmp_path / f"{name}_mask").reader_data.layout
 
 
 def _to_pole(lon, lat):

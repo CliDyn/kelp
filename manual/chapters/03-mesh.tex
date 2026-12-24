@@ -331,7 +331,9 @@ format key; raw \code{.data}/\code{.meta} files are converted through \code{xmit
 \conf{mesh.meshpath} is one file or store holding the grid variables (which may be the velocity file
 itself). Longitudinal closure is detected by comparing the distance from the last corner column to the
 first against \code{dxG}; regional boxes leave out their last column and row, and an optional
-\code{maskInC} excludes cells beyond open boundaries. The reader validates corner distances against
+\code{maskInC} excludes cells on and beyond open boundaries. Without it the first row, and the first column
+of a box, are left out as well: they may be an open boundary of the model, where continuity gives a false
+vertical velocity. The reader validates corner distances against
 \code{dxG} and \code{dyG} (refusing Cartesian grids and index coordinates) and refuses multi-face or
 multi-tile grids (cubed sphere, \code{llc}), single tiles whose size is smaller than \code{Nx} or
 \code{Ny}, pressure coordinates, ice shelves (partial cells above the lowest open level),

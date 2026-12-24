@@ -55,7 +55,15 @@ averaged onto cell centres and no vector rotation is needed:
   grid size, periodicity, and how many wet cells were left out.
 - **Open boundaries.** Where the grid file carries `maskInC` (runs with
   `pkg/obcs`), water cells with `maskInC == 0` lie outside the open boundary
-  and are omitted from the mesh (not added to the dry ring). A particle that
+  and are omitted from the mesh (not added to the dry ring). Without
+  `maskInC` nothing tells an open boundary of the model from the edge of a
+  cut-out, and in the boundary cells the model does not close continuity: the
+  vertical velocity that KELP derives there would be false (on a published
+  regional run up to 4.5 cm/s, enough to carry surface particles to the bed).
+  So the wet cells of the first row, and of the first column on a non-periodic
+  box, are left out as well, and the layout line says how many. For a cut-out
+  whose first row and column are ordinary cells, add a `maskInC` that is 1
+  everywhere to keep them. A particle that
   crosses an open boundary leaves the mesh and ends `OUTSIDE` (`OUT_OF_BOUNDS`
   or `INTERPOLATION_FAILED` if a Runge-Kutta stage leaves first).
 - **Land.** Land has zero velocity, and no flow crosses a closed side. A step of

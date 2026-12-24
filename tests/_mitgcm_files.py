@@ -81,13 +81,14 @@ def _hfac(b: Box):
 
 
 def make(form, flow, b: Box, *, amp=(1.0, 1.0), dt_file=86400, profile=(1.0,) * 4, true_speed=False,
-         land=0.0, units="seconds since 2020-01-01", calendar="standard", inside=None, corners=None):
+         land=0.0, units="seconds since 2020-01-01", calendar="standard", inside=True, corners=None):
     """The datasets ``(grid, data)`` of one run.
 
     ``amp``: a factor per record, ``dt_file`` seconds apart.  ``profile``: a factor per
     layer.  The flux through a side is ``flow`` times the reference layer, also where the
     side is thinner; with ``true_speed`` it is ``flow`` times the open thickness.
-    ``land``: the value on closed sides and in closed cells.  ``inside``: ``maskInC``.
+    ``land``: the value on closed sides and in closed cells.  ``inside``: ``maskInC``,
+    ``True`` for 1 everywhere, ``None`` for a file without it.
     ``corners``: other longitudes and latitudes of the same grid points.
     """
     t, z, zl, zp, y, yg, x, xg = DIMS[form]
@@ -142,7 +143,7 @@ def make(form, flow, b: Box, *, amp=(1.0, 1.0), dt_file=86400, profile=(1.0,) * 
         axes = {xg: lon[0, :-1], yg: lat[:-1, 0]}
     grid = xr.Dataset({**grid, "dxG": ((yg, x), dxg), "dyG": ((y, xg), dyg), "drF": (z, DZ)})
     if inside is not None:
-        grid["maskInC"] = (y, x), np.asarray(inside, float)
+        grid["maskInC"] = (y, x), np.broadcast_to(np.asarray(inside, float), (b.ny, b.nx))
     if old:                                     # the value of the other side of the domain
         grid, data = (ds.pad({xg: (0, 1), yg: (0, 1)}, mode="wrap") for ds in (grid, data))
         axes = {xg: lon[0], yg: lat[:, 0]}

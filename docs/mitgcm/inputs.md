@@ -39,7 +39,7 @@ are matched without regard to letter case, so uppercase grid files (`RAC`,
 | Length of west (U) sides (m) | `dyG` | `dyG` | `dyG` | yes |
 | Reference layer thicknesses (m) | `drF` | `drF` | `drF` | yes |
 | Horizontal cell area (m^2) | `rA` | `rAc` | `rA` | yes |
-| Open-boundary interior mask | `maskInC` | `maskInC` | `maskInC` | optional |
+| Open-boundary interior mask | `maskInC` | `maskInC` | `maskInC` | optional; without it the first row (and column of a box) is left out |
 | Reference layer interfaces (m) | `RF` / `Zp1` | `rF` / `Zp1` | `Zp1` | optional (checked if present) |
 | Reference layer centres (m) | `RC` / `Z` | `rC` / `Z` | `Z` | optional (units checked if present) |
 
