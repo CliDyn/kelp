@@ -373,7 +373,7 @@ class Windage:
     def required_fields(self):
         """The 10-m wind vector ``u10`` / ``v10`` of the stream, sampled at every stage."""
         return (FieldRequirement(self.stream, "u10", "active_stage", north="v10", units="m s-1",
-                                 max_interval_s=3600.0 * self.max_forcing_interval_h),)
+                                 warn_interval_s=3600.0 * self.max_forcing_interval_h),)
 
     def resources(self) -> Resources:
         return Resources(writes=("velocity.add",))

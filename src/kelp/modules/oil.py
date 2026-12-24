@@ -83,7 +83,7 @@ Configuration (``modules.oil``)::
     # mass_quantum_kg: 1.2e-7   # default mass_max_kg * 2**-24
     # atmos_stream, waves_stream, ice_stream: names of data.aux_streams entries
     dt_vert_s: 60.0             # s, the sub-step of the droplet rise
-    max_forcing_interval_h: 6.0 # largest interval between two wind or wave records
+    max_forcing_interval_h: 6.0 # wind or wave records further apart than this give a warning
     ice_max_interval_d: 1.0     # the same for the ice records
     # seed: 7                   # default: numerics.diffusion.seed
 
@@ -1398,15 +1398,15 @@ class Oil:
         roles = ((("active_stage",) if self._has_wind_drag() else ())
                  + (("passive_step",) if self._stage2_wind else ()))
         out += tuple(FieldRequirement(cfg["atmos_stream"], "u10", role, north="v10",
-                                      units="m s-1", max_interval_s=interval) for role in roles)
+                                      units="m s-1", warn_interval_s=interval) for role in roles)
         if self._reads_waves():
             out += tuple(FieldRequirement(cfg["waves_stream"], var, "passive_step", units=units,
-                                          max_interval_s=interval)
+                                          warn_interval_s=interval)
                          for var, units in (("hs", "m"), (cfg["period_kind"], "s")))
         if cfg["ice_ramp"]:
             out += (FieldRequirement(cfg["ice_stream"], "conc", "active_stage",
                                      evaluator="masked_uv", params={"floor": ICE_CONC_FLOOR},
-                                     max_interval_s=86400.0 * cfg["ice_max_interval_d"]),)
+                                     warn_interval_s=86400.0 * cfg["ice_max_interval_d"]),)
         return out
 
     def _has_wind_drag(self) -> bool:

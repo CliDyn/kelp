@@ -17,6 +17,7 @@ from kelp.engine import registry
 from kelp.modules import regulated_sinking as reg
 from tests._fouling_config import (DAY, RS, RS_STREAM, attributes, column_run, load_refusal,
                                    planned, preflight_refusal, run_refusal, without)
+from tests._interval_warning import interval_warnings, long_interval
 
 NAN, INF = math.nan, math.inf
 NOT_FINITE = "; valid: a finite number"
@@ -185,7 +186,7 @@ def test_backward_refused(tmp_path):
 def test_required_field():
     def field(section):
         (f,) = reg.RegulatedSinking.parse_config(section).required_fields()
-        return f.stream, f.var, f.source_var, f.role, f.max_interval_s
+        return f.stream, f.var, f.source_var, f.role, f.warn_interval_s
     assert field(RS) == ("primary", "din", "DIN", "passive_step", 432000.0)
     assert field({**RS, "din_var": "no3"})[2] == "no3"
     assert field({**RS_STREAM, "max_bgc_interval_s": DAY}) == ("bgc", "din", None, "passive_step",
@@ -310,14 +311,12 @@ def test_stream_units_disagree(tmp_path):
 
 
 def test_record_interval(tmp_path):
-    """Records six days apart are refused by the limit of five days.  Mutant: the limit not
+    """Records six days apart give a warning above five days.  Mutant: the limit not
     passed to the requirement -> red."""
-    text = run_refusal(column_run(tmp_path, "regulated_sinking", RS, record_dt=6 * DAY))
+    (text,) = interval_warnings(column_run(tmp_path, "regulated_sinking", RS, record_dt=6 * DAY))
     assert text.startswith("modules.regulated_sinking: data.ncinput: role din: the interval "
                            "between records 0 and 1 ")
-    assert text.endswith("longer than the limit of 432000 s of modules.regulated_sinking; give the "
-                         "records at the module's cadence, or raise "
-                         "modules.regulated_sinking.max_bgc_interval_s")
+    assert text.endswith(long_interval("regulated_sinking", "max_bgc_interval_s", 432000))
 
 
 # ---------------------------------------------------------------------------

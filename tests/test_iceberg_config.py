@@ -32,6 +32,7 @@ from kelp.modules.iceberg import Iceberg
 from tests import _column_mesh as cm
 from tests import _surface_drift_synth as sd
 from tests._info_refusal import info_error
+from tests._interval_warning import interval_warnings, long_interval
 from tests.test_primary_passive import _edit, _info, _run
 
 FLAT, DEEP = RunShape("2d"), RunShape("z_level")
@@ -548,7 +549,7 @@ def test_side_rate_and_limits():
                 if r.evaluator == "conc_at") == {"volume": 1.0}
     limits = {"primary": (5 * DAY, "ocean_max_interval_d"),
               "atmos": (3 * HOUR, "max_forcing_interval_h"), "ice": (2 * DAY, "ice_max_interval_d")}
-    assert all((r.max_interval_s, r.cadence_key) == limits[r.stream] for r in reqs)
+    assert all((r.warn_interval_s, r.cadence_key) == limits[r.stream] for r in reqs)
 
 
 def test_properties():
@@ -813,10 +814,16 @@ def test_release_at_the_surface():
 
 
 def test_time_step():
-    check(module(), dt=DAY)
-    assert refused(check, module(), dt=DAY + 1.0) == (
-        "numerics.dt 86401 s is longer than a day, too long for the melt and the grounding of a "
-        "step; valid: at most 86400 s")
+    """A step longer than a day gives a warning and no refusal.  Mutant: the refusal -> red."""
+    def told(dt):
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            check(module(), dt=dt)
+        return [str(w.message) for w in caught]
+    assert told(DAY) == []
+    for dt, what in ((DAY + 1.0, "86401"), (30 * DAY, "2.592e+06")):
+        (text,) = told(dt)
+        assert text.startswith(f"modules.iceberg: numerics.dt {what} s is longer than a day: a step")
 
 
 def test_pieces_per_step():
@@ -1333,11 +1340,6 @@ _CONFIGURED = {
     "no_layers": (dict(scalars_2d=True),
                   "modules.iceberg: basal_level: keel reads temp below the surface, and the variable "
                   "has no layers; valid: a temp_var with layers, or basal_level: surface"),
-    "wind_cadence": (dict(wind_every=DAY), "or raise modules.iceberg.max_forcing_interval_h"),
-    "ocean_cadence": (dict(ocean_every=2 * DAY), "or raise modules.iceberg.ocean_max_interval_d"),
-    "ice_cadence": (dict(ice_every=2 * DAY), "or raise modules.iceberg.ice_max_interval_d"),
-    "no_decay_cadence": (dict(ocean_every=2 * DAY, decay=False),
-                         "or raise modules.iceberg.ocean_max_interval_d"),
     "breakup_rate_with_none": (dict(breakup_rate_per_day=4.0),
                                "modules.iceberg: " + OTHER_BREAKUP.format(
                                    "breakup_rate_per_day", 4.0, "england2020", "none")),
@@ -1374,6 +1376,23 @@ def test_refused_before_any_output(tmp_path, name):
         assert text == want
     else:
         assert text.endswith(want), text
+
+
+@pytest.mark.parametrize("change, key, limit, roles", [
+    (dict(wind_every=DAY), "max_forcing_interval_h", 21600, {"u10"}),
+    (dict(ocean_every=2 * DAY), "ocean_max_interval_d", 86400, {"unod", "t_top", "s_top"}),
+    (dict(ice_every=2 * DAY), "ice_max_interval_d", 86400, {"conc", "volume"}),
+    (dict(ocean_every=2 * DAY, decay=False), "ocean_max_interval_d", 86400, {"unod"})],
+    ids=["wind", "ocean", "ice", "ocean_no_decay"])
+def test_records_far_apart_warn(tmp_path, change, key, limit, roles):
+    """Records further apart than a key says give a warning that names it, and the run goes on; none
+    with a larger key.  Mutants: a refusal -> red; a ``cadence_key`` missing
+    -> red; one text for every role -> red."""
+    texts = interval_warnings(case(tmp_path / "a", **change))
+    assert texts and all(t.endswith(long_interval("iceberg", key, limit)) for t in texts), texts
+    named = [t.split(": the interval")[0].split("role")[1].lstrip("s ").split(", ") for t in texts]
+    assert len(texts) == 1 and roles <= set(named[0]), texts
+    assert interval_warnings(case(tmp_path / "b", **change, **{key: 48.0})) == []
 
 
 def test_seed_file_without_the_sizes(tmp_path):

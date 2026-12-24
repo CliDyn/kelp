@@ -24,6 +24,7 @@ import yaml
 
 from kelp.core.particles import FailureReason, ParticleStatus
 from tests import _surface_drift_synth as sd
+from tests._interval_warning import interval_warnings, long_interval
 
 H = sd.H
 M = sd.M
@@ -264,34 +265,26 @@ def _cadence_case(tmp_path):
 
 
 def test_forcing_cadence_limit(tmp_path):
-    """A wind with records every 12 h: refused before any output under the default limit
-    of 6 h (the stream ``atmos``, the role ``u10``, the 12-h interval and the limit
-    21600 s named); accepted with ``max_forcing_interval_h: 12`` and recorded as
+    """A wind with records every 12 h: a warning above the default of 6 h (the stream
+    ``atmos``, the role ``u10``, the 12-h interval, the 21600 s and their key named) and
+    the run goes on; none with ``max_forcing_interval_h: 12``, recorded as
     ``windage_max_forcing_interval_s = 43200.0``.  Mutant: the limit not mapped (the
-    default 6 h always) -> red (the 12-h run refused)."""
+    default 6 h always) -> red (a warning in the second run)."""
     mesh, flow, streams = _cadence_case(tmp_path)
     cfg = sd.config(tmp_path / "default", mesh, flow, modules=_windage(), streams=streams,
                     n_steps=2, seeds=[(0.0, 0.0)])
-    msg = _refused_by_run(cfg)
+    (msg,) = interval_warnings(cfg)
     assert msg.startswith("data.aux_streams.atmos: role u10: the interval between records 0 "
                           "and 1"), msg
-    assert "is 12 h (43200 s), longer than the limit of 21600 s of modules.windage" in msg, msg
+    assert msg.endswith("is 12 h (43200 s), "
+                        + long_interval("windage", "max_forcing_interval_h", 21600)), msg
     cfg = sd.config(tmp_path / "twelve", mesh, flow,
                     modules=_windage(max_forcing_interval_h=12), streams=streams, n_steps=2,
                     seeds=[(0.0, 0.0)])
+    assert interval_warnings(cfg) == []
     attrs = sd.attrs(sd.run(cfg)["traj"])
     assert attrs["windage_max_forcing_interval_s"] == 43200.0
     assert isinstance(attrs["windage_max_forcing_interval_s"], (float, np.floating))
-
-
-def test_forcing_cadence_refusal_names_the_key(tmp_path):
-    """The cadence refusal of a 12-hourly wind under the default limit names the module's
-    key ``max_forcing_interval_h`` (and the module), so the user knows what to set."""
-    mesh, flow, streams = _cadence_case(tmp_path)
-    cfg = sd.config(tmp_path / "default", mesh, flow, modules=_windage(), streams=streams,
-                    n_steps=2, seeds=[(0.0, 0.0)])
-    msg = _refused_by_run(cfg)
-    assert "or raise modules.windage.max_forcing_interval_h" in msg, msg
 
 
 # ---------------------------------------------------------------------------

@@ -32,6 +32,7 @@ from __future__ import annotations
 import dataclasses
 import json
 import math
+import re
 import warnings
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -641,10 +642,40 @@ def cadence_keys(resolved) -> Dict[str, str]:
             for key in CADENCE_KEYS if key in (rm.config or {})}
 
 
-#: what to give where records of the ice may be one day apart at most (Docquier et al., 2017:
-#: monthly means drift at about half the speed)
-DAILY_TEXT = ("daily or finer output; means over longer periods give too slow a drift, and "
-              "interpolating them to daily files does not change that")
+#: the end of the warning on ice records more than a day apart (Docquier et al., 2017: monthly
+#: means drift at about half the speed of daily ones)
+SLOW_ICE_TEXT = ("means over longer periods give too slow a drift of the ice, and interpolation in "
+                 "time does not bring it back")
+
+
+def long_interval_text(limit: float, module: Optional[str], key: Optional[str]) -> str:
+    """What the warning on a long record interval says after the interval: the threshold, its key
+    and what the run does.  Without a key the threshold is the module's own; one of a day is that
+    of the ice."""
+    limit = float(limit)
+    if module and key:
+        return (f"longer than the {limit:g} s of modules.{module}.{key}; the run interpolates "
+                "linearly in time between the records and misses all that is shorter (a larger "
+                f"{key} silences this warning)")
+    if limit == _DAY:
+        return f"longer than a day; {SLOW_ICE_TEXT}"
+    return f"longer than the {limit:g} s the module's sources resolve"
+
+
+def merge_roles(texts: Sequence[str]) -> List[str]:
+    """The texts with one for the roles and the realizations whose interval has the same source, the
+    same length and the same threshold: ``roles <a>, <b>: the interval between <the first>``."""
+    merged: Dict[Any, Tuple[str, List[str]]] = {}
+    for text in texts:
+        found = re.search(r"\brole (\S+): the interval between .*? is ", text)
+        if found is None:
+            merged.setdefault(text, (text, []))
+            continue
+        key = (text[:found.start()], text[found.end():])
+        merged.setdefault(key, (text[found.end(1):], []))[1].append(found.group(1))
+    return [rest if not roles else
+            f"{key[0]}role{'s' if len(set(roles)) > 1 else ''} {', '.join(dict.fromkeys(roles))}"
+            f"{rest}" for key, (rest, roles) in merged.items()]
 
 
 def check_cadence(seconds: np.ndarray, labels: Sequence[str], indices: np.ndarray, *,
@@ -655,10 +686,10 @@ def check_cadence(seconds: np.ndarray, labels: Sequence[str], indices: np.ndarra
 
     ``seconds`` are the source stamps (before any midpoint shift or
     placement), ``indices`` the cadence range; a one-index range is checked
-    on its adjacent intervals.  A stream with one record has no interval: a
-    limit then refuses it.  An interval longer than ``max_interval_s + 60``
+    on its adjacent intervals.  A stream with one record has no interval: with
+    ``max_interval_s`` it is refused.  An interval longer than ``max_interval_s + 60``
     is refused; the first longer than ``warn_interval_s + 60`` gives the
-    returned warning.  When the module has a key that sets the limit
+    returned warning (:func:`long_interval_text`).  When the module has a key that sets the limit
     (``key``), the refusal names ``modules.<module>`` and that key.
     ``where`` (a variable of the run's own output) takes the place of the
     stream in every text, e.g. ``data.ncinput``; without it the texts name
@@ -674,6 +705,8 @@ def check_cadence(seconds: np.ndarray, labels: Sequence[str], indices: np.ndarra
     head = _prefix(name) if where is None else where
     records = "the stream records" if where is None else "the records"
     if n_records == 1:
+        if max_interval_s is None:
+            return None
         if where is not None:
             raise ValueError(f"{where}: the record interval of {role} cannot be established: it "
                              "has one record")
@@ -697,13 +730,12 @@ def check_cadence(seconds: np.ndarray, labels: Sequence[str], indices: np.ndarra
                                  f"{records} at the module's cadence, or raise "
                                  f"modules.{module}.{key}")
             raise ValueError(f"{head}: role {role}: {interval}, longer than the module's "
-                             f"limit of {float(max_interval_s):g} s; give "
-                             + (DAILY_TEXT if float(max_interval_s) == 86400.0 else
-                                f"{records} at the module's cadence"))
+                             f"limit of {float(max_interval_s):g} s; give {records} at "
+                             "the module's cadence")
         if (warning is None and warn_interval_s is not None
                 and d > float(warn_interval_s) + tol):
-            warning = (f"{head}: role {role}: {interval}, longer than the "
-                       f"{float(warn_interval_s):g} s the module's sources resolve")
+            warning = (f"{head}: role {role}: {interval}, "
+                       f"{long_interval_text(warn_interval_s, module, key)}")
     return warning
 
 
@@ -1170,6 +1202,7 @@ def resolve_streams(config, mesh, resolved, ds_primary, *, starts,
                              masked[0], read_records, clock, int(axis.seconds.size))
             if ice.units_warning is not None and ice.units_warning not in notes:
                 notes.append(ice.units_warning)
+        notes = merge_roles(notes)
         if warn:
             for text in notes:
                 warnings.warn(text, UserWarning, stacklevel=2)

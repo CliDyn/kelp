@@ -326,7 +326,7 @@ class RegulatedSinking:
         """The DIN at the step start, from the run's own output or from ``bgc_stream``."""
         stream, var = self._source()
         return (FieldRequirement(stream, "din", "passive_step", source_var=var,
-                                 max_interval_s=self.settings["max_bgc_interval_s"]),)
+                                 warn_interval_s=self.settings["max_bgc_interval_s"]),)
 
     def resources(self) -> Resources:
         writes = ["velocity.vertical"]

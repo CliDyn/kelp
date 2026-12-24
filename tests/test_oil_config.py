@@ -30,6 +30,7 @@ from tests import _oil_records as rec
 from tests import _oil_reference as ref
 from tests import _surface_drift_synth as sd
 from tests._info_refusal import info_error
+from tests._interval_warning import interval_warnings, long_interval
 
 FLAT, DEEP = RunShape("2d"), RunShape("z_level")
 BASE = {"rho_kgm3": 880, "mu_pas": 0.05, "sigma_ow": 0.022, "temp_var": "temp", "salt_var": "salt",
@@ -391,7 +392,7 @@ def test_initial_mass(given, initial):
 
 
 def _wants(module):
-    return [(f.stream, f.var, f.north, f.role, f.units, f.max_interval_s)
+    return [(f.stream, f.var, f.north, f.role, f.units, f.warn_interval_s)
             for f in module.required_fields()][2:]
 
 
@@ -420,10 +421,10 @@ def test_field_requirements():
         ("waves", "hs", None, "passive_step", "m", 86400.0),
         ("waves", "tm02", None, "passive_step", "s", 86400.0)]
     ice = shaped(FLAT, **BARE, **ICE).required_fields()[2]
-    assert (ice.stream, ice.var, ice.role, ice.evaluator, dict(ice.params), ice.max_interval_s) == (
+    assert (ice.stream, ice.var, ice.role, ice.evaluator, dict(ice.params), ice.warn_interval_s) == (
         "ice", "conc", "active_stage", "masked_uv", {"floor": 0.01}, 86400.0)
     assert shaped(FLAT, **BARE, **ICE, ice_max_interval_d=2).required_fields()[
-        2].max_interval_s == 172800.0
+        2].warn_interval_s == 172800.0
 
 
 def test_resources_and_boundaries():
@@ -998,20 +999,19 @@ def test_backward_slick(tmp_path):
 
 
 def test_forcing_cadence(tmp_path):
-    """Daily winds are refused with the default limit of 6 h, naming the key; accepted, and the
-    limit recorded, where it is raised to 24 h; 6-hourly winds are accepted.
+    """Daily winds give a warning above the default of 6 h, naming the key; none, and the value
+    recorded, with 24 h; none for 6-hourly winds.
 
     Mutant: the limit not passed on -> red."""
     seeds = [(5.0, 5.0)]
     daily = _run_config(tmp_path / "a", section(), seeds=seeds, wind_every=24.0)
-    text = info_error(daily)
-    assert "longer than the limit of 21600 s of modules.oil" in text
-    assert text.endswith("or raise modules.oil.max_forcing_interval_h")
-    assert not (tmp_path / "a" / "out.nc").exists()
+    (text,) = interval_warnings(daily)
+    assert text.endswith(long_interval("oil", "max_forcing_interval_h", 21600))
     raised = _run_config(tmp_path / "b", section(max_forcing_interval_h=24), seeds=seeds,
                          wind_every=24.0)
     assert sd.attrs(sd.run(raised)["traj"])["oil_max_forcing_interval_s"] == 86400.0
-    _info(_run_config(tmp_path / "c", section(), seeds=seeds, wind_every=6.0))
+    assert interval_warnings(_run_config(tmp_path / "c", section(), seeds=seeds,
+                                         wind_every=6.0)) == []
 
 
 @pytest.mark.parametrize("three_d", [False, True], ids=["2-D", "3-D"])

@@ -516,7 +516,7 @@ def test_windage_declarations():
     from kelp.api import BackwardPolicy, FieldRequirement
     module = wm.Windage.parse_config(_section(max_forcing_interval_h=3))
     assert module.required_fields() == (FieldRequirement(
-        "atmos", "u10", "active_stage", north="v10", units="m s-1", max_interval_s=10800.0),)
+        "atmos", "u10", "active_stage", north="v10", units="m s-1", warn_interval_s=10800.0),)
     assert module.resources().writes == frozenset({"velocity.add"})
     assert module.backward_policy() is BackwardPolicy.ALLOW
     assert module.rng_streams() == {}

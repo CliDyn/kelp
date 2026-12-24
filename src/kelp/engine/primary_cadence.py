@@ -164,7 +164,7 @@ def _seam_text(axis: PrimaryAxis, role: str, seam: float) -> str:
 def _check_seam(axis: PrimaryAxis, role: str, seam: float, max_s: Optional[float],
                 warn_s: Optional[float], module: str, key: Optional[str]) -> Optional[str]:
     """The rule of ``check_cadence`` on the seam of ``on_exhausted: cycle``."""
-    from .streams import INTERVAL_TOLERANCE_S
+    from .streams import INTERVAL_TOLERANCE_S, long_interval_text
     if max_s is not None and seam > float(max_s) + INTERVAL_TOLERANCE_S:
         if key:
             raise ValueError(f"{_seam_text(axis, role, seam)}, longer than the limit of "
@@ -173,8 +173,7 @@ def _check_seam(axis: PrimaryAxis, role: str, seam: float, max_s: Optional[float
         raise ValueError(f"{_seam_text(axis, role, seam)}, longer than the module's limit of "
                          f"{float(max_s):g} s; give the records at the module's cadence")
     if warn_s is not None and seam > float(warn_s) + INTERVAL_TOLERANCE_S:
-        return (f"{_seam_text(axis, role, seam)}, longer than the {float(warn_s):g} s the "
-                "module's sources resolve")
+        return f"{_seam_text(axis, role, seam)}, {long_interval_text(warn_s, module, key)}"
     return None
 
 
@@ -202,7 +201,7 @@ def check_primary_cadence(config, mesh_type: str, ds, resolved, *, starts: Seque
     Returns
     -------
     list of str
-        The warnings, each once.
+        The warnings, each once, one for the roles with the same interval.
 
     Raises
     ------
@@ -212,7 +211,7 @@ def check_primary_cadence(config, mesh_type: str, ds, resolved, *, starts: Seque
     from ..readers import resolved_time_averaging
     from .preflight import _module_error, preflight_clock
     from .primary_ice import _snap_band, records_read
-    from .streams import cadence_keys, check_cadence
+    from .streams import cadence_keys, check_cadence, merge_roles
 
     direction = 1 if time_dir >= 0 else -1
     integrator = config.numerics.integrator
@@ -275,7 +274,7 @@ def check_primary_cadence(config, mesh_type: str, ds, resolved, *, starts: Seque
             for text in texts:
                 if text is not None and f"modules.{module}: {text}" not in notes:
                     notes.append(f"modules.{module}: {text}")
-    return notes
+    return merge_roles(notes)
 
 
 def not_checked_lines(resolved, config=None, ds=None) -> List[str]:

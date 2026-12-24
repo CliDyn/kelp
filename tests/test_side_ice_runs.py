@@ -26,6 +26,7 @@ from kelp.statistics import open_statistics
 from kelp.writers import load_trajectories
 from tests import _side_reader, _surface_drift_synth as sd
 from tests import _mitgcm_files as mit
+from tests._interval_warning import interval_warnings
 from tests._nemo_cgrid_orca import strip
 from tests.test_nemo_cgrid import _orca_case, _orca_fields
 from tests.test_nemo_cgrid3d import DZ, K, NX, NY, _write_case
@@ -317,10 +318,11 @@ def test_pure_ice_refuses(tmp_path, capsys, model, more, words):
 
 @pytest.mark.parametrize("model", MODELS)
 @pytest.mark.parametrize("pure", [None, {}], ids=["two_state", "pure"])
-def test_records_more_than_a_day_apart(tmp_path, capsys, model, pure):
-    """Steps are planned over the first two records, two days apart."""
+def test_records_more_than_a_day_apart(tmp_path, model, pure):
+    """Records two days apart give one warning, of the ice alone, and the run goes to its end."""
     path = _config(tmp_path, model, _files(tmp_path, model, every=2 * DAY), _seeds(model), pure=pure)
-    _refused(path, capsys, "172800")
+    (text,) = interval_warnings(path)
+    assert "172800 s" in text and "too slow a drift of the ice" in text
 
 
 def test_ice_on_latitudes_and_longitudes(tmp_path, capsys):

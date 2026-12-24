@@ -18,6 +18,7 @@ import xarray as xr
 from kelp.engine import registry
 from tests import _primary_probe as pp
 from tests._info_refusal import info_error
+from tests._interval_warning import interval_warnings, long_interval
 from tests._sea_ice_synth import write_fesom2_single
 from tests.test_primary_passive import _edit, _fesom2, _healpix, _info, _patch, _run
 
@@ -426,15 +427,25 @@ def test_the_cadence_check_opens_the_right_file(tmp_path, model):
     main = get_reader(kind).variable_files(load_config(str(config(4))), "uo" if model == "nemo"
                                            else case.u)
     assert [Path(f).name for f, _ in main] == [case.files["main"]]
-    text = info_error(config(4))
+    texts = interval_warnings(config(4))
+    (text,) = [t for t in texts if "role din:" in t]
     assert "data.ncinput_scalars: role din: the interval between records 0 and 1 (2020-01-01T" in text
     assert "2020-01-06T" in text and "is 5 days (432000 s)" in text
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore")
-        with pytest.raises(ValueError) as exc:
-            _run(config(4))
-        assert str(exc.value) == text and not (case.folder / "d4.zarr").exists()
-        _run(config(5))
+    assert text.endswith(long_interval("regulated_sinking", "max_bgc_interval_s", 345600))
+    assert interval_warnings(config(5)) == []
+
+
+def test_one_warning_for_the_roles_of_one_interval():
+    """Texts that differ in the role, or in the records of another realization, become one with the
+    records of the first; another length or source stays, in the order given.  Mutants: the length
+    left out of the comparison -> red; the records in it -> red."""
+    from kelp.engine.streams import merge_roles
+    text = "modules.m: data.{}: role {}: the interval between records {} and 9 (a .. b) is {} days"
+    assert merge_roles([text.format("ncinput", "u", 0, 5), "another", text.format("ncinput", "t", 0, 5),
+                        text.format("ncinput", "u", 4, 5), text.format("ncinput", "s", 0, 6),
+                        text.format("ncinput_w", "t", 0, 5)]) == [
+        text.format("ncinput", "u, t", 0, 5).replace("role ", "roles "), "another",
+        text.format("ncinput", "s", 0, 6), text.format("ncinput_w", "t", 0, 5)]
 
 
 # ---------------------------------------------------------------------------

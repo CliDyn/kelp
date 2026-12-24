@@ -1526,15 +1526,18 @@ def test_a_mean_stream_stamped_at_the_centre_of_its_bounds(tmp_path, capsys, pro
     assert [str(w.message) for w in caught if "half a window" in str(w.message)] == [text] * warns
 
 
-def test_a_limit_of_one_day_names_the_cure():
-    """A module without a key for its limit: daily records, and no way round them."""
+def test_a_threshold_of_one_day_is_that_of_the_ice():
+    """Without a key: records of the ice more than a day apart give a warning on the slow drift; a
+    refusing limit asks for the module's cadence; one record has no interval to warn about."""
     labels = ("a", "b", "c")
-    kw = dict(warn_interval_s=None, name="ice", role="conc", n_records=3)
-    with pytest.raises(ValueError) as exc:
-        st.check_cadence(np.arange(3) * 5 * DAY, labels, np.arange(3), max_interval_s=DAY, **kw)
-    assert str(exc.value).endswith(
-        "is 5 days (432000 s), longer than the module's limit of 86400 s; give daily or finer "
-        "output; means over longer periods give too slow a drift, and interpolating them to daily "
-        "files does not change that")
+    kw = dict(name="ice", role="conc", n_records=3)
+    text = st.check_cadence(np.arange(3) * 5 * DAY, labels, np.arange(3), max_interval_s=None,
+                            warn_interval_s=DAY, **kw)
+    assert text.endswith("is 5 days (432000 s), longer than a day; means over longer periods give "
+                         "too slow a drift of the ice, and interpolation in time does not bring it "
+                         "back")
+    assert st.check_cadence(np.zeros(1), ("a",), np.zeros(1, int), max_interval_s=None,
+                            warn_interval_s=DAY, name="ice", role="conc", n_records=1) is None
+    kw["warn_interval_s"] = None
     with pytest.raises(ValueError, match="give the stream records at the module's cadence$"):
         st.check_cadence(np.arange(3) * DAY, labels, np.arange(3), max_interval_s=3 * H, **kw)

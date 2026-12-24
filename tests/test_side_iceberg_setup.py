@@ -21,6 +21,7 @@ from kelp.tracking import run_tracking
 from tests import _iceberg_case as ic, _side_iceberg_case as case
 from tests._iceberg_case import BEACHED, GROUNDED, HOUR, OUTSIDE, SETTLED, SURFACED, row
 from tests._info_refusal import info_error
+from tests._interval_warning import interval_warnings, long_interval
 from tests._map_file import centres, write
 
 DRY = {"decay": False}                      # no melt
@@ -123,20 +124,22 @@ def test_no_bed(tmp_path):
 @pytest.mark.parametrize("names", [("UVEL", "VVEL"), ("U", "V"), ("uVeltave", "vVeltave")])
 def test_cadence_of_the_velocity(tmp_path, names):
     """The interval is that of the files' own velocity, whatever its name: a day is accepted, a
-    month refused with the key that raises the limit.  Red on a reader that looks for a variable
+    month gives a warning with its key.  Red on a reader that looks for a variable
     ``u``: an ``IndexError`` in both."""
     files = {"names": names}
     _info(_config(tmp_path / "day", "mitgcm", files=files, days=np.arange(3.0)))
     monthly = 30.0 * np.arange(3)
-    text = _refusal(_config(tmp_path / "month", "mitgcm", files=files, days=monthly))
+    texts = interval_warnings(_config(tmp_path / "month", "mitgcm", files=files, days=monthly))
+    (text,) = texts
+    assert "data.ncinput: role u: " in text
     assert "records 0 and 1 (2005-01-01T00:00:00 .. 2005-01-31T00:00:00) is 30 days" in text
-    assert text.endswith("or raise modules.iceberg.ocean_max_interval_d")
+    assert text.endswith(long_interval("iceberg", "ocean_max_interval_d", 86400))
 
 
 def test_cadence_over_several_files(tmp_path):
     """The velocity in a file per record, its names against the order of the times, the scalars in
     another file: each interval comes from its own files, a day.  Red as above.  Mutant: the
-    files in the order of their names -> the velocity passes, refused for the temperature."""
+    files in the order of their names -> the velocity passes, a warning for the temperature."""
     def files(doc):
         doc["data"]["ncinput"] = str(tmp_path / "part_*.nc")
     cfg = _config(tmp_path, "mitgcm", days=np.arange(3.0), berg={}, change=files)
@@ -148,8 +151,8 @@ def test_cadence_over_several_files(tmp_path):
     doc = yaml.safe_load(cfg.read_text())
     doc["modules"]["iceberg"]["ocean_max_interval_d"] = 0.5
     cfg.write_text(yaml.safe_dump(doc))
-    assert ("role u: the interval between records 0 and 1 (2005-01-01T00:00:00 .. "
-            "2005-01-02T00:00:00) is 1 day") in _refusal(cfg)
+    assert ("roles u, t_top, s_top, t_keel, side_rate: the interval between records 0 and 1 "
+            "(2005-01-01T00:00:00 .. 2005-01-02T00:00:00) is 1 day") in "\n".join(interval_warnings(cfg))
 
 
 # ---------------------------------------------------------------------------

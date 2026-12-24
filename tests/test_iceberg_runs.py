@@ -24,6 +24,7 @@ from tests._bitwise import assert_bitwise
 from tests._iceberg_case import (DAY, HOUR, LAT0, LON0, MELTED, OUTSIDE, RATIO, RETIRED, SETTLED,
                                  SURFACED, row)
 from tests._info_refusal import info_error
+from tests._interval_warning import interval_warnings, long_interval
 
 LAYOUTS = ("node", "element", "healpix")
 #: the current of the six layers (m/s), its mean over the uppermost 70 m, by hand
@@ -895,17 +896,39 @@ def test_melt_above_the_freezing_point(tmp_path):
     assert not t["berg_n_no_water"].any()
 
 
-def test_monthly_currents_refused(tmp_path):
-    """``decay: false`` reads the current alone; one record per month is refused, naming the key of
-    the ocean.  Mutant: the interval of the temperature checked only -> red."""
+def test_monthly_currents(tmp_path):
+    """``decay: false`` reads the current alone; one record per month gives a warning that names the
+    key of the ocean.  Mutant: the interval of the temperature checked only -> red."""
     recs = np.arange(4.0) * 30.0
     sea = ic.ocean(tmp_path, days=recs)
     cfg = ic.berg_config(tmp_path, sea, [row(LON0, LAT0, 1500, 1000, 100)],
                          {"atmos": calm(tmp_path, np.arange(0.0, 91.0, 0.25))}, dt=DAY, n_steps=30,
                          berg={"decay": False})
-    text = refusal(cfg)
+    (text,) = interval_warnings(cfg)
     assert text.startswith("modules.iceberg: ") and "data.ncinput: role u:" in text
-    assert text.endswith("or raise modules.iceberg.ocean_max_interval_d")
+    assert text.endswith(long_interval("iceberg", "ocean_max_interval_d", 86400))
+
+
+def test_a_step_of_five_days(tmp_path):
+    """Steady water, wind and warmth: the way and the melt of thirty days in steps of five days are
+    those in steps of six hours to 2 %, and the mass account closes.  Mutant: the long step refused,
+    or cut to a day -> red."""
+    out = {}
+    for dt, n in ((6 * HOUR, 120), (5 * DAY, 6)):
+        tmp = tmp_path / f"dt{int(dt)}"
+        days = np.arange(4.0) * 10.0
+        sea = ic.ocean(tmp, days=days)
+        cfg = ic.berg_config(tmp, sea, [row(LON0, LAT0, 1500, 1000, 100)],
+                             {"atmos": calm(tmp, days)}, dt=dt, n_steps=n)
+        t = ic.run(cfg)
+        assert any("is longer than a day: a step" in w for w in t["warnings"]) == (dt > DAY)
+        out[dt] = {k: float(t[k][0, -1]) for k in ("lon", "lat", "berg_mass", "berg_thickness")}
+    a, b = out[6 * HOUR], out[5 * DAY]
+    print(a, b)
+    full = 850.0 * 1500 * 1000 * 100
+    assert b["berg_mass"] < full
+    assert full - b["berg_mass"] == pytest.approx(full - a["berg_mass"], rel=0.02)
+    assert b["lon"] - LON0 == pytest.approx(a["lon"] - LON0, rel=0.02)
 
 
 # ---------------------------------------------------------------------------

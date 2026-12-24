@@ -497,17 +497,17 @@ class Stokes:
         limit = 3600.0 * self.max_forcing_interval_h
         if self.source == "wind_fraction":
             return (FieldRequirement(self.stream, "u10", "active_stage", north="v10",
-                                     units="m s-1", max_interval_s=limit),)
+                                     units="m s-1", warn_interval_s=limit),)
         out = [FieldRequirement(self.stream, "ust0", "active_stage", north="vst0",
-                                units="m s-1", max_interval_s=limit)]
+                                units="m s-1", warn_interval_s=limit)]
         if form == "profile":
             out.append(FieldRequirement(self.stream, "hs", "active_stage", units="m",
-                                        max_interval_s=limit))
+                                        warn_interval_s=limit))
             out.append(FieldRequirement(self.stream, self.period_kind, "active_stage",
-                                        units="s", max_interval_s=limit))
+                                        units="s", warn_interval_s=limit))
         if self._counts():
             out.append(FieldRequirement(self.stream, "ust0", "passive_step", north="vst0",
-                                        units="m s-1", max_interval_s=limit))
+                                        units="m s-1", warn_interval_s=limit))
         return tuple(out)
 
     def resources(self) -> Resources:

@@ -124,7 +124,7 @@ Settings (defaults shown, except for the sizes and the names)
     # gamma: 0.018659           # the wind drift of a small berg per wind speed; default: from the
     #                             densities and the drag coefficients
     mass_quantum_kg: 1000.0
-    max_forcing_interval_h: 6.0 # the largest interval between two wind records
+    max_forcing_interval_h: 6.0 # wind records further apart than this give a warning
     ocean_max_interval_d: 1.0   # the same for the run's own output ...
     ice_max_interval_d: 1.0     # ... and for the ice
 
@@ -768,8 +768,8 @@ LOCKED_SHARE = 0.5
 NO_LIMIT = float(np.finfo(np.float64).max)
 #: a berg narrower than this part of its thickness draws a warning
 NARROW = 0.1
-#: the longest time step, s
-DT_MAX = 86400.0
+#: a longer time step draws a warning, s
+LONG_STEP = 86400.0
 #: a mesh that covers less of the globe is regional: the world ocean covers 0.71 of it, the ocean
 #: of one hemisphere about 0.40
 GLOBAL_SHARE = 0.55
@@ -1213,11 +1213,11 @@ class Iceberg:
         """The current averaged over the draft (every stage), the water and the wind of the step
         start for the melt, the wind at every stage, and the ice."""
         cfg = self.settings
-        ocean = {"max_interval_s": 86400.0 * cfg["ocean_max_interval_d"],
+        ocean = {"warn_interval_s": 86400.0 * cfg["ocean_max_interval_d"],
                  "cadence_key": "ocean_max_interval_d"}
-        wind = {"units": "m s-1", "max_interval_s": 3600.0 * cfg["max_forcing_interval_h"],
+        wind = {"units": "m s-1", "warn_interval_s": 3600.0 * cfg["max_forcing_interval_h"],
                 "cadence_key": "max_forcing_interval_h"}
-        ice = {"max_interval_s": 86400.0 * cfg["ice_max_interval_d"],
+        ice = {"warn_interval_s": 86400.0 * cfg["ice_max_interval_d"],
                "cadence_key": "ice_max_interval_d"}
         draft = {"depth_from": "berg_draft"}
         temp, salt = {"source_var": cfg["temp_var"]}, {"source_var": cfg["salt_var"]}
@@ -1573,9 +1573,12 @@ class Iceberg:
             raise ValueError(f"release depth {float(z[row - 1]):g} m in seed row {row}; valid: 0 "
                              "(an iceberg floats at the sea surface)")
         dt = abs(float(context.dt))
-        if dt > DT_MAX:
-            raise ValueError(f"numerics.dt {dt:g} s is longer than a day, too long for the melt "
-                             f"and the grounding of a step; valid: at most {DT_MAX:g} s")
+        if dt > LONG_STEP:
+            warnings.warn(f"modules.iceberg: numerics.dt {dt:g} s is longer than a day: a step "
+                          "reads the wind at one or a few instants, so with a wind that changes "
+                          "within the step the bergs drift too far; the melt and the depth of the "
+                          "bed are taken once per step; a shorter step is more accurate",
+                          UserWarning, stacklevel=2)
         breakup = self._breakup_constants(dt)
         drafts = self._ratio * sizes["thickness_m"]
         self._warn_narrow(sizes)

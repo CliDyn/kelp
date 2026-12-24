@@ -874,7 +874,7 @@ class Biofouling:
         out = []
         for role in ("temp", "salt") + self._bgc_roles():
             stream, var = self._source(role)
-            cadence = {} if role in ("temp", "salt") else {"max_interval_s": limit}
+            cadence = {} if role in ("temp", "salt") else {"warn_interval_s": limit}
             out.append(FieldRequirement(stream, role, "passive_step", source_var=var, **cadence))
         return tuple(out)
 

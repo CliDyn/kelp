@@ -12,10 +12,11 @@ from the data before any output.  The time axis:
   CF time bounds where the time coordinate names them;
 - :func:`records_read` — the record indices a run reads, in travel order;
 - :func:`cadence_decision` — the record interval on the source stamps over
-  those records: at most one day (with 60 s of tolerance) and regular to
-  60 s;
+  those records, regular to 60 s or by calendar months or years
+  (:func:`calendar_form`); above one day it draws a warning
+  (:func:`cadence_warning`);
 - :func:`bounds_check` — a record whose averaging window (its CF bounds)
-  differs from the cadence by more than 60 s is refused;
+  differs from the cadence by more than 60 s, or is no calendar month or year, is refused;
 - :func:`check_discrete_clock` — discrete mode reads one record per step,
   so every record the run reads must sit on the step grid, cumulatively.
 
@@ -45,8 +46,8 @@ from typing import Mapping, Optional, Sequence, Tuple
 
 import numpy as np
 
-#: the largest record interval of an ice velocity, s (one day)
-MAX_INTERVAL_S = 86400.0
+#: a longer record interval of an ice velocity draws a warning, s (one day)
+WARN_INTERVAL_S = 86400.0
 #: tolerance of the cadence, of the spread of the intervals and of a bounds width, s
 CADENCE_TOL_S = 60.0
 #: how the ice velocity of a mesh with velocities on the cell sides is read; a file does not
@@ -138,6 +139,8 @@ class SourceAxis:
     leads : float64 array (N,) or None
         The stamp minus the lower bound of each record in seconds, NaN and None as
         ``widths``.
+    months : int64 array (N,) or None
+        ``12·year + month`` of each stamp.
     """
 
     seconds: np.ndarray
@@ -146,6 +149,7 @@ class SourceAxis:
     widths: Optional[np.ndarray] = None
     bounds: Optional[Tuple[Optional[Tuple[str, str]], ...]] = None
     leads: Optional[np.ndarray] = None
+    months: Optional[np.ndarray] = None
 
 
 def _decode_numbers(values, units: str, calendar: str, path: str, what: str):
@@ -298,7 +302,8 @@ def source_axis(sources: Sequence[Tuple[str, object]], time_name: str = "time") 
         seconds=seconds, labels=tuple(labels), files=tuple(files),
         widths=(np.asarray(widths, dtype=np.float64) if any_bounds else None),
         bounds=(tuple(bounds) if any_bounds else None),
-        leads=(np.asarray(leads, dtype=np.float64) if any_bounds else None))
+        leads=(np.asarray(leads, dtype=np.float64) if any_bounds else None),
+        months=np.asarray([12 * t.year + t.month for t in instants], dtype=np.int64))
 
 
 # ---------------------------------------------------------------------------
@@ -381,13 +386,38 @@ def _record_text(axis: SourceAxis, k: int) -> str:
     return f"record {int(k)} ({axis.labels[int(k)]})"
 
 
+def calendar_form(axis: SourceAxis, indices: np.ndarray) -> Optional[str]:
+    """``"month"`` or ``"year"`` when every two consecutive records of ``indices`` are one calendar
+    month (28 to 31 days) or one calendar year (360 to 366 days) apart, else None."""
+    from .streams import _is_month, _is_year
+    idx = np.asarray(indices, dtype=np.int64)
+    if axis.months is None or idx.size < 2:
+        return None
+    steps = list(zip(np.abs(np.diff(np.asarray(axis.seconds, dtype=np.float64)[idx])),
+                     np.abs(np.diff(np.asarray(axis.months, dtype=np.int64)[idx])), strict=True))
+    for form, holds in (("month", _is_month), ("year", _is_year)):
+        if all(holds(float(d), int(dm)) for d, dm in steps):
+            return form
+    return None
+
+
+def cadence_warning(cadence_s: float) -> Optional[str]:
+    """The warning on ice records more than a day (and 60 s) apart, None for shorter intervals."""
+    if cadence_s <= WARN_INTERVAL_S + CADENCE_TOL_S:
+        return None
+    from .streams import SLOW_ICE_TEXT, _interval_text
+    return (f"the records of the ice velocity are up to {_interval_text(cadence_s)} apart, more "
+            f"than a day; {SLOW_ICE_TEXT}")
+
+
 def cadence_decision(axis: SourceAxis, indices: np.ndarray) -> Tuple[float, int]:
     """The record interval of the ice velocity on its source stamps.
 
     The intervals ``|Δt|`` between consecutive entries of ``indices`` (the
     records the run reads, :func:`records_read`) are taken on
-    ``axis.seconds``.  At least one interval is needed; the largest must be at
-    most one day plus 60 s, and the largest minus the smallest at most 60 s.
+    ``axis.seconds``.  At least one interval is needed; the largest minus the
+    smallest is at most 60 s, except between records one calendar month or
+    year apart (:func:`calendar_form`).
 
     Returns
     -------
@@ -397,10 +427,9 @@ def cadence_decision(axis: SourceAxis, indices: np.ndarray) -> Tuple[float, int]
     Raises
     ------
     ValueError
-        Fewer than two records; an interval above 86 460 s; a spread above
-        60 s.  The message names the largest interval (the first on a tie),
-        its two records and their stamps; the spread refusal the smallest
-        interval too.
+        Fewer than two records; a spread above 60 s.  The message names the
+        largest and the smallest interval (the first on a tie), their records
+        and the stamps.
     """
     idx = np.asarray(indices, dtype=np.int64)
     if idx.size < 2:
@@ -411,14 +440,9 @@ def cadence_decision(axis: SourceAxis, indices: np.ndarray) -> Tuple[float, int]
     d_max = float(d[i_max])
     largest = (f"{_seconds_text(d_max)} s between {_record_text(axis, idx[i_max])} and "
                f"{_record_text(axis, idx[i_max + 1])}")
-    if d_max > MAX_INTERVAL_S + CADENCE_TOL_S:
-        from .streams import DAILY_TEXT
-        raise ValueError(
-            f"the ice velocity records are more than one day apart (at most "
-            f"{_seconds_text(MAX_INTERVAL_S + CADENCE_TOL_S)} s): {largest}; give {DAILY_TEXT}")
     i_min = int(np.argmin(d))
     d_min = float(d[i_min])
-    if d_max - d_min > CADENCE_TOL_S:
+    if d_max - d_min > CADENCE_TOL_S and calendar_form(axis, idx) is None:
         raise ValueError(
             f"the ice velocity records are not evenly spaced (to within "
             f"{_seconds_text(CADENCE_TOL_S)} s): the largest interval is {largest}, the "
@@ -428,7 +452,8 @@ def cadence_decision(axis: SourceAxis, indices: np.ndarray) -> Tuple[float, int]
 
 
 def bounds_check(axis: SourceAxis, indices: np.ndarray, cadence_s: float) -> None:
-    """Refuse a record whose CF bounds width differs from the cadence by more than 60 s.
+    """Refuse a record whose CF bounds width differs from the cadence by more than 60 s; between
+    records one calendar month or year apart, one whose width is not that of a month or a year.
 
     No-op when no source has bounds (``axis.widths is None``); records of a
     source without bounds (NaN widths) are not checked.  Only ``indices``
@@ -443,9 +468,12 @@ def bounds_check(axis: SourceAxis, indices: np.ndarray, cadence_s: float) -> Non
     if axis.widths is None:
         return
     w = np.asarray(axis.widths, dtype=np.float64)
+    form = calendar_form(axis, indices)
+    lo_w, hi_w = {"month": (28 * 86400.0, 31 * 86400.0), "year": (360 * 86400.0, 366 * 86400.0),
+                  None: (float(cadence_s), float(cadence_s))}[form]
     for k in np.asarray(indices, dtype=np.int64):
         width = float(w[k])
-        if math.isfinite(width) and abs(width - float(cadence_s)) > CADENCE_TOL_S:
+        if math.isfinite(width) and not (lo_w - CADENCE_TOL_S <= width <= hi_w + CADENCE_TOL_S):
             lo, hi = (axis.bounds[k] if axis.bounds is not None and axis.bounds[k] is not None
                       else ("?", "?"))
             raise ValueError(
@@ -1339,6 +1367,9 @@ def _decide(config, mesh, reader, ds, conc_var: str, floor: float, module: str, 
                          f"the dataset {np.asarray(file_times).size}")
     cadence_s, n_records = cadence_decision(axis, indices)
     bounds_check(axis, indices, cadence_s)
+    text = cadence_warning(cadence_s)
+    if text is not None:
+        warnings.warn(f"modules.{module}: {text}", UserWarning, stacklevel=3)
     if not temporal_interp:
         check_discrete_clock(file_times, axis.labels, start_idx=int(start_idx),
                              n_steps=int(n_steps), dt=float(dt), time_dir=direction)

@@ -802,8 +802,8 @@ INITIAL_STATES = ("water", "ice")
 BACKWARD = ("refuse", "symmetric")
 #: the stream roles thickness_source may name
 THICKNESS_ROLES = ("thickness", "volume")
-#: the largest interval between the records of the ice stream, s
-MAX_ICE_INTERVAL_S = 86400.0
+#: records of the ice stream further apart draw a warning, s
+WARN_ICE_INTERVAL_S = 86400.0
 GATES = ("coastal_element", "depth", "none")
 #: the proposed and initial pair of a particle frozen in
 _ICE_PAIR = (int(ParticleStatus.SURFACED), int(StatusReason.FROZEN_IN))
@@ -1274,7 +1274,7 @@ class SeaIce:
         else:
             stream = self.stream
             out = (FieldRequirement(stream, "conc", "active_stage", evaluator="masked_uv",
-                                    params=floor, max_interval_s=MAX_ICE_INTERVAL_S),)
+                                    params=floor, warn_interval_s=WARN_ICE_INTERVAL_S),)
         thick = self._thickness()
         if thick is not None:
             out += (FieldRequirement(stream, thick[0], "passive_step", evaluator="conc_at",
