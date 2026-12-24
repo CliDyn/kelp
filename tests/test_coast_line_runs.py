@@ -357,7 +357,7 @@ def test_an_exit_beside_a_coast(tmp_path, monkeypatch, what, three_d, east, nort
     real = coast.left_the_mesh
 
     def look(before, after, mesh, **kw):
-        tried.append(np.column_stack(after.tried))
+        tried.append(np.column_stack(after.tried[:2]))
         return real(before, after, mesh, **kw)
     monkeypatch.setattr(coast, "left_the_mesh", look)
     sea, streams = side.nemo(
@@ -397,6 +397,51 @@ def test_an_exit_beside_a_coast(tmp_path, monkeypatch, what, three_d, east, nort
         assert out.sum() > 5
     else:
         assert failed.all() and out.all() == (not east) and land.all() == bool(east)
+
+
+@pytest.mark.parametrize("three_d", [False, True])
+def test_a_kick_out_after_the_way_past_an_island(tmp_path, monkeypatch, three_d):
+    """The current carries 500 particles past the western side of an island (50 to 49.5 W, 61.5 to
+    61 S); from there the diffusion kick takes some over the open edge at 60.5 S.  They have left,
+    also where the line from the start of the step to the end of the kick crosses the island.
+
+    Mutant: the line drawn from the start of the step -> red (stranded)."""
+    seen = []
+    real = coast.left_the_mesh
+
+    def look(before, after, mesh, **kw):
+        seen.append((before.lon.copy(), before.lat.copy(), *(x.copy() for x in after.tried)))
+        return real(before, after, mesh, **kw)
+    monkeypatch.setattr(coast, "left_the_mesh", look)
+    dt = 16 * HOUR
+    sea, _ = side.nemo(tmp_path, days=_records(dt), three_d=three_d, border="open", v=0.95,
+                       land=lambda x, y: (x > -50.0) & (x < -49.5) & (y > -61.5) & (y < -61.0))
+    t = _track(_config(tmp_path, sea, [(-50.25, -61.25, 5.0 if three_d else 0.0)] * 500, {}, None,
+                       dt=dt, integrator="euler",
+                       numerics={**STRAND, **_kick(6e4 ** 2 / (2.0 * dt))}))
+    (lon0, lat0, lon2, lat2, lon1, lat1), = seen
+    out = lat2 > -60.5
+    assert (lat1[out] > -61.0).all() and (lon1[out] == lon0[out]).all()   # past the island
+    at = lon0 + (lon2 - lon0) * (-61.0 - lat0) / np.where(out, lat2 - lat0, 1.0)
+    assert (out & (at > -50.0)).sum() > 5                    # the line from the start crosses it
+    assert (t["status"][out, 0] == OUTSIDE).all()
+
+
+def test_a_kick_out_after_a_flow_over_land():
+    """The flow was pushed over the wall, and the kick went over an open edge behind it: the
+    particle was stopped by the wall and has not left the mesh.
+
+    Mutant: the flow before the kick not looked at -> red."""
+    from tests.test_side_coast import _shore
+    mesh = _shore((slice(None), 5))                          # the wall from 50 to 49.5 W
+    before = make_state(np.array([-50.1]), np.array([-65.1]))
+    failed = before.replace(status=np.array([S.OUTSIDE], np.int32))
+    table = {"neighbors": coast.water_neighbors(mesh), "closed": coast.shelf_elements(mesh)}
+    south = mesh.nodes_lat.min() - 1.0
+    for start in (-50.1, -49.2):
+        after = failed.replace(tried=(np.array([start]), np.array([south]),
+                                      np.array([start]), np.array([-65.1])))
+        assert coast.left_the_mesh(before, after, mesh, **table).tolist() == [start == -50.1]
 
 
 @pytest.mark.parametrize("met, want", [(coast.OPEN, OUTSIDE), (coast.COAST, BEACHED)])

@@ -115,11 +115,14 @@ def _check_in_domain(mesh, lon_new, lat_new, nn):
     return in_domain
 
 
-def _note_tried(state, failed, lon, lat):
+def _note_tried(state, failed, lon, lat, start=None):
     """Put the positions ``lon, lat`` that the ``failed`` particles could not take into
-    ``state.tried`` (None, as on every mesh without open edges: nothing)."""
+    ``state.tried`` (None, as on every mesh without open edges: nothing), and with ``start``
+    (lon, lat) where a diffusion kick began: the end of the flow, not the start of the step."""
     if state.tried is not None:
         state.tried[0][failed], state.tried[1][failed] = lon[failed], lat[failed]
+        if start is not None:
+            state.tried[2][failed], state.tried[3][failed] = start[0][failed], start[1][failed]
 
 
 def _walk_update_elems(mesh, lons, lats, prev_elems, mask):
@@ -834,7 +837,7 @@ def _apply_split_diffusion_kick(pre_state: ParticleState,
             elem_new[moved_idx] = m_elem
 
     kick_failed = alive_post & ~in_domain_full
-    _note_tried(post_det, kick_failed, lon_kicked, lat_kicked)
+    _note_tried(post_det, kick_failed, lon_kicked, lat_kicked, (post_det.lon, post_det.lat))
     new_status = post_det.status.copy()
     new_status[kick_failed] = ParticleStatus.OUTSIDE
 

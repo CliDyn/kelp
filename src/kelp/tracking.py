@@ -4389,7 +4389,8 @@ def _run_single_realization(
         state_before = state if hold else None      # what an iceberg at a coast goes back to
         open_edges = beach_run_cfg.open_edges if beach_enabled else None
         if open_edges is not None:
-            state = state.replace(tried=(state.lon.copy(), state.lat.copy()))
+            state = state.replace(tried=tuple(
+                x.copy() for x in (state.lon, state.lat, state.lon, state.lat)))
         _sig_kw = {}
         if sigma_eta_start is not None:
             _sig_kw["sigma_eta_start"] = sigma_eta_start

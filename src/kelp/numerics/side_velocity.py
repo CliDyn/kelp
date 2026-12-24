@@ -750,7 +750,7 @@ def _horizontal_side_kick(start, state, mesh, dt, diffusion, column, z_top):
         neighbors=water_neighbors(mesh), closed=shelf_elements(mesh)) != COAST
     done[idx] &= free
     lost[idx] &= free               # out of the mesh over a closed side: onto land
-    _note_tried(state, lost, lon, lat)
+    _note_tried(state, lost, lon, lat, (state.lon, state.lat))
 
     def pick(kicked, name):
         old = getattr(state, name)
