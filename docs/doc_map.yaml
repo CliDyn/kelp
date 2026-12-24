@@ -992,7 +992,7 @@ dev_testing:
   code:
   - tests/conftest.py
   doc: docs/dev/testing.md
-  verified_at: fe1d793
+  verified_at: b33772a
 dev_tracking:
   code:
   - src/kelp/tracking.py:run_tracking
