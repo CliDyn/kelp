@@ -206,8 +206,12 @@ configuration_module_buoyancy:
   - src/kelp/modules/buoyancy.py:init_w_normal
   - src/kelp/modules/buoyancy.py:init_w_uniform
   - src/kelp/modules/buoyancy.py:reentrain
+  - src/kelp/modules/buoyancy.py:resuspend
+  - src/kelp/modules/buoyancy.py:Resuspension
+  - src/kelp/modules/buoyancy.py:critical_stress_soulsby_whitehouse1997
   - src/kelp/modules/buoyancy.py:w_term
   - tests/test_buoyancy_reentrain.py
+  - tests/test_buoyancy_resuspend.py
   doc: docs/configuration/module_buoyancy.md
   verified_at: a85431d
 configuration_module_dvm:

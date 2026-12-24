@@ -198,6 +198,7 @@ OPTIONAL_METHODS: Mapping[str, Callable[[Any], Any]] = MappingProxyType({
     "initial_pairs": lambda m: (),
     "capability_name": lambda m: type(m).name,
     "reads_ts_convention": lambda m: False,
+    "releases_settled": lambda m: False,
     "refuses_resuspension": lambda m: None,
     "backward_refusal": lambda m: None,
     "bed_map": lambda m: None,
@@ -2163,11 +2164,10 @@ def resolve_modules(raw: Mapping[str, Any], facts: RunFacts) -> Optional[Resolve
         if not isinstance(cap_name, str) or not cap_name:
             raise TypeError(f"modules.{name}: capability_name must return a non-empty str, got "
                             f"{cap_name!r}")
-        if "reads_ts_convention" in optional:
-            reads_ts = optional["reads_ts_convention"]
-            if type(reads_ts) is not bool:
-                raise TypeError(f"modules.{name}: reads_ts_convention must return a bool, got "
-                                f"{_type_name(reads_ts)}")
+        for method in ("reads_ts_convention", "releases_settled"):
+            if method in optional and type(optional[method]) is not bool:
+                raise TypeError(f"modules.{name}: {method} must return a bool, got "
+                                f"{_type_name(optional[method])}")
         reason = optional.get("refuses_resuspension")
         if reason is not None and not (isinstance(reason, str) and reason):
             raise TypeError(f"modules.{name}: refuses_resuspension must return None or a "
@@ -2270,7 +2270,9 @@ def resolve_modules(raw: Mapping[str, Any], facts: RunFacts) -> Optional[Resolve
     attribute = " ".join(f"{m.name}:{m.version}" for m in resolved)
     declared_set = declared_codes(facts.max_age,
                                   [c for n in names for c in parts[n]["statuses"]],
-                                  [c for n in names for c in parts[n]["reasons"]])
+                                  [c for n in names for c in parts[n]["reasons"]],
+                                  any(parts[n]["optional"].get("releases_settled", False)
+                                      for n in names))
     needs_reasons = any(parts[n]["needs_reasons"] for n in names)
     stream_fields = tuple(f for n in order for f in parts[n]["stream_fields"])
     restart_free = tuple((n, s.name) for n in order for s in parts[n]["specs"] if not s.restart)

@@ -2756,6 +2756,7 @@ def build_statistics_set(config, mesh, ds, *, n_particles: int, particle_offset:
         item.expiry = expiry
         item.declared = declared
         item.reasons = reasons
+        item.releases_settled = run_declared is not None and run_declared.releases_settled
         if getattr(item, "needs_pairs", False):
             item.bind_pairs(pairs)
         items[it.name] = item

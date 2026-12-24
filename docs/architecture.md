@@ -517,8 +517,9 @@ directly.
   resuspension skips `LANDFAST` and always returns to `ALIVE`).
 - `expire_aged`: **mobile** (`ALIVE`, `SURFACED`), plus `BEACHED` when
   resuspension is enabled or its reason is `LANDFAST`, plus `SETTLED` when its
-  reason is `GROUNDED` (any other `SETTLED` and `RETIRED` never expire in this
-  version).
+  reason is `GROUNDED` or a module of the run can lift it off the bed again
+  (`buoyancy` with `resuspend`); any other `SETTLED` and `RETIRED` never expire in
+  this version.
 - `mask_inactive_velocity` (record output): **mobile** for `vel_u`/`vel_v`,
   **column** for `vel_w`.
 - Presence maps (`visualization/stats.py`): **mobile**.

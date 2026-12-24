@@ -890,6 +890,29 @@ def _reentrain_rows() -> List[Tuple[Any, ...]]:
     return rows
 
 
+def _resuspend_rows() -> List[Tuple[Any, ...]]:
+    """(status0, reason0, z_top, z_bot, dt, u_bed, v_bed, u_bed_ok, v_bed_ok, tau_c, lift_rate,
+    lift_height, cd_rho, n_lifts, seed, real_id, pid, g, module_id): the step-start codes at the
+    edges; a column with ``z_top == z_bot``, one shallower than the height and deeper ones; no
+    current, a stress equal to the critical one, just above it and far above; each component
+    without a value; ``P = 1`` and a rate of 1e-300; the keys at both ends of 64 bits."""
+    rows = []
+    keys = ((12345, 3, 1007, 40), (0, 0, 0, 0), (2**64 - 1, 2**64 - 1, 2**64 - 1, 2**64 - 1))
+    speeds = ((0.0, 0.0, 1.0, 1.0), (0.3, -0.4, 1.0, 1.0), (2.0, 0.0, 1.0, 1.0),
+              (0.3, 0.4, 0.0, 1.0), (0.3, 0.4, 1.0, 0.0))
+    even = 2.5625 * (0.3 * 0.3 + 0.4 * 0.4)
+    for status0, reason0 in ((7, 4), (7, 10), (6, 3), (1, 0), (0, 0), (-128, 127)):
+        for z_top, z_bot in ((0.0, 0.0), (0.0, 0.5), (0.0, 4000.0), (2.0, 50.0)):
+            for speed in speeds:
+                for tau_c in (0.12, even):
+                    for rate in (1.0e-3, 1.0e3, 1e-300):
+                        for seed, real_id, pid, g in keys:
+                            rows.append((status0, reason0, z_top, z_bot, 600.0) + speed
+                                        + (tau_c, rate, 1.0, 2.5625, 3, seed, real_id, pid, g,
+                                           32))
+    return rows
+
+
 def _sea_ice_rows() -> List[Tuple[Any, ...]]:
     """The 29 inputs of ``sea_ice_post``: every (step-start, post-hook status, reason) pair the
     kernel meets (ALIVE, stranded in the step, LANDFAST, a remapped exit, SURFACED, the int8
@@ -1598,6 +1621,7 @@ RULE3_INPUTS: Dict[str, List[Tuple[Any, ...]]] = {
                                                                (-1e-3, 2.0), (0.0, 0.0))],
     "kelp.modules.buoyancy.w_term": [(w, d) for (w,) in _speed_rows() for d in (1.0, -1.0)],
     "kelp.modules.buoyancy.reentrain": _reentrain_rows(),
+    "kelp.modules.buoyancy.resuspend": _resuspend_rows(),
     "kelp.modules.dvm.w_solar_switch": _dvm_solar_switch_rows(),
     "kelp.modules.dvm.w_isolume": _dvm_isolume_rows(),
     "kelp.modules.sea_ice.sea_ice_post": _sea_ice_rows(),
@@ -2128,7 +2152,8 @@ def test_every_kernel_file_is_enrolled(tmp_path):
 def _configured_modules():
     """``(kernel module, configured module)`` of every module class whose kernels an enrolled
     physics module holds: the buoyancy module in each source and outcome pair, with
-    re-entrainment and with each settling law (sampled and fixed water, a fibre without its
+    re-entrainment, with the lift off the bed (one critical stress and one per particle)
+    and with each settling law (sampled and fixed water, a fibre without its
     roundness for the laws that take one), the test modules
     in each kernel choice, the sea-ice module with LANDFAST off and on (each gate), with the
     year class and with the diagnostics (with and without a thickness), and in two-state mode in
@@ -2155,6 +2180,10 @@ def _configured_modules():
     out.append((buoyancy, buoyancy.Buoyancy.parse_config(
         {"w_sink": sources[0], "surface_outcome": "to_surfaced", "bed_outcome": "to_retired",
          "reentrain": {"tau": 3600.0, "depth": [2.0, 3.2]}})))
+    for stress in (0.12, {"source": "seed_column", "column": 8}):
+        out.append((buoyancy, buoyancy.Buoyancy.parse_config(
+            {"w_sink": sources[0], "surface_outcome": "clamp_alive", "bed_outcome": "to_settled",
+             "resuspend": {"critical_stress": stress, "rate": 1.0e-3, "height": 1.0}})))
     values = {"rho_p": 1380.0, "powers": 6.0, "l_p": 1e-6, "delta_f": 2.4, "gamma_f": -0.01,
               "is_fibre": 1.0}
     for law, names in _LAW_PARAMETERS.items():

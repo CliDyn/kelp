@@ -4416,6 +4416,7 @@ def info_lines(config, ds) -> List[str]:
         item.expiry = run_expiry
         item.declared = declared_codes
         item.reasons = reason_codes
+        item.releases_settled = run_declared is not None and run_declared.releases_settled
         if getattr(item, "needs_pairs", False) and pairs_obj is not None:
             item.bind_pairs(pairs_obj)
         built.append((it.name, item))

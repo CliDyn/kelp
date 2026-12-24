@@ -58,9 +58,13 @@ class DeclaredCodes:
         Sorted, unique :class:`~kelp.core.particles.ParticleStatus` codes.
     reasons : tuple of int
         Sorted, unique :class:`~kelp.core.particles.StatusReason` codes.
+    releases_settled : bool
+        A module of the run lets a ``SETTLED`` particle move again (its
+        optional method ``releases_settled``); False by default.
     """
     statuses: Tuple[int, ...]
     reasons: Tuple[int, ...]
+    releases_settled: bool = False
 
 
 def _checked(values: Iterable[int], enum, arg: str) -> Tuple[int, ...]:
@@ -79,7 +83,8 @@ def _checked(values: Iterable[int], enum, arg: str) -> Tuple[int, ...]:
 
 
 def declared_codes(max_age: bool, extra_statuses: Iterable[int] = (),
-                   extra_reasons: Iterable[int] = ()) -> DeclaredCodes:
+                   extra_reasons: Iterable[int] = (),
+                   releases_settled: bool = False) -> DeclaredCodes:
     """The status and reason codes a run declares.
 
     Parameters
@@ -90,6 +95,8 @@ def declared_codes(max_age: bool, extra_statuses: Iterable[int] = (),
         Further codes to declare (the reserved codes of a physics module);
         each must be an integer member of ``ParticleStatus`` /
         ``StatusReason``.
+    releases_settled : bool
+        Carried into the result as it is.
 
     Returns
     -------
@@ -108,7 +115,8 @@ def declared_codes(max_age: bool, extra_statuses: Iterable[int] = (),
     statuses += _checked(extra_statuses, ParticleStatus, "extra_statuses")
     reasons = _BASE_REASONS + _checked(extra_reasons, StatusReason, "extra_reasons")
     return DeclaredCodes(statuses=tuple(sorted(set(statuses))),
-                         reasons=tuple(sorted(set(reasons))))
+                         reasons=tuple(sorted(set(reasons))),
+                         releases_settled=releases_settled)
 
 
 # ---------------------------------------------------------------------------

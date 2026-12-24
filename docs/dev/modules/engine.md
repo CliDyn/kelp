@@ -68,7 +68,7 @@
   under `KernelSpec.write_when` masks, the sea-ice inputs), backward absorbing-outcome and
   status-proposal refusals (`backward_refusal()` first when set, `backward_proposals()` exempts pairs), the 2-D `post_step` rule (no
   `z_top`, `z_bot`, `z`; `SURFACED` proposals allowed when `status.initial` or `velocity.lock` is held, and `SETTLED` needs no depth in 2-D when every `SETTLED` proposal is `GROUNDED`), reasons 0-12 on proposals and `status.initial`, optional method defaults (`OPTIONAL_METHODS`:
-  `boundaries`, `proposals`, `backward_proposals`, `initial_pairs`, `capability_name`, `reads_ts_convention`, `refuses_resuspension`, `backward_refusal`, `bed_map`) with validation and resource coupling (`BED_MAP_RULES`, `BedMapUse`, `_check_bed_map`: refuses unknown map, second module asking for a bed map, `depth_map_ok` reader with `bed_map() is None`, or a map in `data.maps` read by no module), and
+  `boundaries`, `proposals`, `backward_proposals`, `initial_pairs`, `capability_name`, `reads_ts_convention`, `releases_settled`, `refuses_resuspension`, `backward_refusal`, `bed_map`) with validation and resource coupling (`BED_MAP_RULES`, `BedMapUse`, `_check_bed_map`: refuses unknown map, second module asking for a bed map, `depth_map_ok` reader with `bed_map() is None`, or a map in `data.maps` read by no module), and
   `info_lines` for `kelp info` (including `output:` for written record properties
   and `per trajectory:` for trajectory-scope summaries). Imports only the standard library, NumPy,
   `api/`, `core/properties.py`, `core/particles.py`, `engine/resources.py`,

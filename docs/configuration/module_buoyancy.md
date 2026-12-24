@@ -10,7 +10,8 @@ particle its own vertical settling or rise speed `w_sink` (**m/s, positive
 down**; negative values rise), applies surface and bed boundary outcomes
 inside the vertical column step on top of the ocean vertical velocity `w` and
 any vertical `A_z` diffusion kick, and optionally re-entrains surfaced
-particles back into the water column (`reentrain`). The speed `w_sink` is
+particles back into the water column (`reentrain`) and lifts settled ones off the bed
+again (`resuspend`). The speed `w_sink` is
 either prescribed once at release (`w_sink:`) or computed at the start of
 every step from the particle's size, shape, and density and the local seawater
 density and viscosity using one of nine published settling laws (`law:`; full
@@ -52,6 +53,11 @@ behaviour, capabilities, drivers, attributes, and records.
 | `reentrain` | `null` | Optional mapping with `tau` and `depth` (`reentrain: null` means off, equal to omitting the key). Requires `surface_outcome: to_surfaced`; refused in backward runs. |
 | `reentrain.tau` | *(for `reentrain`)* | Finite real number `> 0` (s; booleans refused). Mean re-entrainment timescale `τ`. |
 | `reentrain.depth` | *(for `reentrain`)* | Two-element list or tuple `[d1, d2]` of finite real numbers (m below the surface, positive down; booleans refused) with `0 <= d1 < d2`. |
+| `resuspend` | `null` | Optional mapping with `critical_stress`, `rate`, `height` and `drag_coefficient` (`resuspend: null` means off, equal to omitting the key). Requires `bed_outcome: to_settled`; runs with `w_sink` and with `law`; refused backward, in 2-D and on sigma meshes. |
+| `resuspend.critical_stress` | *(for `resuspend`)* | Finite real number `> 0` (N m⁻²), or `{source: seed_column, column: <int >= 7>}` for one value per particle. No grain leaves the bed below this stress. |
+| `resuspend.rate` | *(for `resuspend`)* | Finite real number `> 0` (s⁻¹): the chance per second that a grain leaves the bed at twice the critical stress. |
+| `resuspend.height` | *(for `resuspend`)* | Finite real number `> 0` (m): a lifted grain starts at a height drawn evenly in `[0, height]` above the bed. |
+| `resuspend.drag_coefficient` | `0.0025` | Finite real number `> 0`: `C_d` of the stress `rho · C_d · (u² + v²)` with `rho` = 1025 kg m⁻³. |
 | `guard.layer_fraction` | `0.5` | Finite real number `c_w` in `(0, 1]` used in the layer-crossing guards `c_w · Δz_min / max|w_sink|`. |
 | `seed` | `null` | Optional integer in `[0, 2⁶⁴)` (`bool` refused). When unset, omitted from the canonical configuration and falls back to `numerics.diffusion.seed` (default `0`). |
 
@@ -129,6 +135,47 @@ behaviour, capabilities, drivers, attributes, and records.
     `reentrain` enters the canonical configuration and run record, so
     `kelp run --resume` refuses a resumed job whose `tau` or `depth` changed.
 
+- **Lift off the bed (`resuspend`):**
+
+```yaml
+modules:
+  buoyancy:
+    w_sink: {source: constant, value: 2.0e-3}
+    surface_outcome: clamp_alive
+    bed_outcome: to_settled
+    resuspend:
+      critical_stress: 0.12        # N/m2; or {source: seed_column, column: 8}
+      rate: 1.0e-3                 # 1/s, at twice the critical stress
+      height: 1.0                  # m
+      drag_coefficient: 0.0025
+```
+
+  - *Which grains:* those that were `SETTLED` (`7`) with reason `BOTTOM_HIT` (`4`) at the start of the step. A grain
+    is therefore never lifted in the step in which it settles.
+  - *Stress:* `tau = 1025 · drag_coefficient · (u² + v²)` with the velocity of the lowest wet layer (also where the
+    bed cuts that layer) at the place of the grain and at the start of the step.
+  - *Probability:* `P = 1 - exp(-|dt| · r)` with `r = rate · max(tau / critical_stress - 1, 0)`, the excess stress of
+    Partheniades (1965, J. Hydraul. Div. ASCE 91, 105–139), read as the chance that one grain leaves the bed. Below
+    the critical stress nothing moves; the share that still rests does not depend on `dt`.
+  - *Return:* the grain becomes `ALIVE` (`1`) with reason `NONE` (`0`) at `z = max(z_bot - height · u, z_top)`, `u`
+    uniform in `[0, 1)`. In this record `vel_u`, `vel_v` and `vel_w` are NaN: the grain moves from the next step on.
+  - *Draws:* two uniforms from one call on the stream `resuspend` (stream `2`), keyed as those of `reentrain`: shards,
+    resumed runs and any number of threads give the same bytes.
+  - *Output:* `buoyancy_n_lifts` (`int32`, one value per particle: how often it was lifted, kept in the restart).
+  - *Age:* with `time.max_age_days` a grain at rest expires at its age as one in the water does (`failure_reason`
+    then 0). Without `resuspend` a settled particle stays `SETTLED`.
+  - *Statistics:* `failures` has the transition `settled_to_alive` and, with a maximum age, `settled_to_expired`;
+    `budget`, `counts` and `snapshots` count the status of the moment; `end_record` clears the end of a lifted grain
+    and counts it in `resuspensions`.
+  - *Threshold as a speed:* `kelp info` and the start of a run print `sqrt(critical_stress / (1025 ·
+    drag_coefficient))` in cm/s, a range for a seed column.
+  - *Warnings (the run goes on):* records of the velocity more than 3 h apart (peaks of the stress are lost); `height`
+    below the fall of one step, `w_sink · |dt|`, with the number of such particles (not with `law`, whose speed is
+    known only during the run).
+  - *Critical stress of clean silt and sand:* `kelp.modules.buoyancy.critical_stress_soulsby_whitehouse1997(diameter,
+    density)` (Soulsby and Whitehouse 1997, Proc. Pacific Coasts and Ports '97, 149–154). For quartz (2650 kg m⁻³)
+    of 16, 63, 200 and 500 µm it gives about 0.055, 0.12, 0.18 and 0.26 N m⁻². Mud that sticks together resists more.
+
 - **Settling-law keys (`law` mode; see [buoyancy.md](../buoyancy.md) for equations, validity ranges, and worked example):**
 
 | Key | Default | Valid values and meaning |
@@ -144,7 +191,7 @@ behaviour, capabilities, drivers, attributes, and records.
   `modules.buoyancy: ` before any output and in `kelp info`):
   - missing `w_sink` (when `law` is unset), missing `w_sink.source`, missing source parameter, or
     missing `surface_outcome` / `bed_outcome`; setting both `w_sink` and `law`, setting `reentrain` with `law`, setting `temp_var`/`salt_var`/`fixed_water`/`particle` without `law`, setting both `temp_var`/`salt_var` and `fixed_water` (or only one of `temp_var`/`salt_var`), unknown `law`, or missing/extra `particle.<p>` keys for the chosen law;
-  - unknown keys at the top level (`valid: w_sink, surface_outcome, bed_outcome, guard, seed, reentrain, law, temp_var, salt_var, fixed_water, particle`), inside `w_sink` or `particle.<p>` for the chosen source, inside `fixed_water` (`valid: temp, salt`), inside `guard` (`valid: layer_fraction`), or inside `reentrain` (`"reentrain: unknown key(s) ...; valid: tau, depth"`);
+  - unknown keys at the top level (`valid: w_sink, surface_outcome, bed_outcome, guard, seed, reentrain, law, temp_var, salt_var, fixed_water, particle, resuspend`), inside `w_sink` or `particle.<p>` for the chosen source, inside `fixed_water` (`valid: temp, salt`), inside `guard` (`valid: layer_fraction`), or inside `reentrain` (`"reentrain: unknown key(s) ...; valid: tau, depth"`);
   - `dt_vert` (`"the sub-step of the vertical diffusion kick is a core setting; valid: the core key numerics.diffusion.az_dt_sub_max"`);
   - `reentrain` structure and value errors (checked after `w_sink`, `surface_outcome`, and `bed_outcome` are validated, and before the coupling check requiring `surface_outcome: to_surfaced` when `reentrain` is present):
     - non-mapping `reentrain` (`"reentrain: <v>; valid: a mapping with tau and depth"`);
@@ -152,6 +199,7 @@ behaviour, capabilities, drivers, attributes, and records.
     - invalid `tau` (boolean, non-real, non-finite, or `<= 0`: `"reentrain.tau: <v>; valid: a finite number of seconds > 0"`);
     - invalid `depth` (not a 2-element list or tuple: `"reentrain.depth: <v>; valid: [d1, d2] in m with 0 <= d1 < d2"`; element boolean, non-real, or non-finite: `"reentrain.depth[<i>]: <v>; valid: a finite number"`; negative or `d1 >= d2`: `"reentrain.depth: [<d1>, <d2>]; valid: [d1, d2] in m with 0 <= d1 < d2"`);
     - `reentrain` with `surface_outcome` other than `to_surfaced` (`"reentrain: needs surface_outcome: to_surfaced; valid: surface_outcome: to_surfaced, or leave reentrain out"`);
+  - `resuspend` without `bed_outcome: to_settled` (`"resuspend: needs bed_outcome: to_settled; valid: bed_outcome: to_settled, or leave resuspend out"`), without `critical_stress`, `rate` or `height`, with an unknown key, or with a value that is not a finite number `> 0`; a value of the seed column that is not finite and positive is refused before any output, with the count and the first particle id;
   - `w_sink.source: per_group` (`"KELP has no release groups; valid: seed_column (one value per seed row), or constant, seed_column, uniform, normal, lognormal"`) or any unknown `w_sink.source`;
   - invalid parameter values or types: booleans, non-real or non-finite numbers, `column` not an integer or `< 7` (`"columns 1-6 are the seed file's own"`), `high < low`, `sd < 0`, `sigma_ln < 0`, `guard.layer_fraction` outside `(0, 1]`, `seed` not an integer or outside `[0, 2**64)`, or an invalid outcome name (such as `to_settled` at the surface or `to_surfaced` at the bed).
 
@@ -177,6 +225,10 @@ behaviour, capabilities, drivers, attributes, and records.
     supported on FESOM2 z-level and NEMO `cgrid` 3-D runs; on other readers
     (including MITgcm) it is refused before output by `readers.check_az_source`,
     so use `az_const` there. Refused with `numerics.integrator: rk45`.
+  - With `resuspend`: z-level meshes and 3-D side-velocity meshes (rows `default` and
+    `side_3d_buoyancy_resuspend`); refused in 2-D (`buoyancy_resuspend_2d`), on sigma meshes
+    (`buoyancy_resuspend_sigma`), with `temporal_reconstruction: pchip`, with
+    `uv_interp` other than `barycentric` or `leastsq`, and with the HEALPix pixel geometry.
   - **Backward 3-D runs (`mode.time_dir < 0`)** are allowed only when both
     `surface_outcome` and `bed_outcome` are `clamp_alive` (and therefore without
     `reentrain`). Any absorbing outcome — including `to_surfaced` when paired
@@ -228,7 +280,11 @@ behaviour, capabilities, drivers, attributes, and records.
     `buoyancy_w_sink_source`, `buoyancy_w_sink_params` (tuple of floats in the
     source's key order; `(column,)` for `seed_column`), when `reentrain` is set
     `buoyancy_reentrain_tau_s` (float, s) and `buoyancy_reentrain_depth_m`
-    (tuple of two floats, m), `buoyancy_n_sub` (the run's `N_sub`),
+    (tuple of two floats, m), when `resuspend` is set
+    `buoyancy_resuspend_critical_stress_n_m2` (or `buoyancy_resuspend_critical_stress_column`),
+    `buoyancy_resuspend_rate_s1`, `buoyancy_resuspend_height_m`,
+    `buoyancy_resuspend_drag_coefficient` and `buoyancy_resuspend_rho_water_kgm3` (also with
+    `law`), `buoyancy_n_sub` (the run's `N_sub`),
     `buoyancy_dt_sub_s` (the run's nominal `dt_sub`),
     `buoyancy_guard_layer_fraction`, and `buoyancy_dz_min_m` (mesh-wide
     `Δz_min`).
@@ -307,7 +363,10 @@ modules:
   reduced oil-droplet smoke case, sharding, `--stop-every` resume, thread
   invariance, statistics items and velocity masks, refused resume on changed
   `tau`, and a sigma column following the moving end-of-step bed) live in
-  `tests/test_buoyancy_reentrain.py`; slow-tier statistical validation
+  `tests/test_buoyancy_reentrain.py`; runs with the lift off the bed (decay of the number at
+  rest, threshold, velocity of the lowest layer on FESOM2 and on a C-grid, balance with
+  settling, resume, shards, statistics, maximum age) live in
+  `tests/test_buoyancy_resuspend.py`; slow-tier statistical validation
   against analytic and finite-volume advection–diffusion solutions (well-mixed
   column with and without sub-steps, closed-column equilibrium forward and
   backward, rising fish eggs, settling microplastics, oil droplets surfacing and

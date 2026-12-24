@@ -62,6 +62,9 @@ class Module(Protocol):
       particle of the module must not return to the water, or None.  With a reason, a run with
       ``numerics.beaching.enabled: true`` and ``numerics.beaching.resuspension`` other than
       ``never`` is refused when the configuration is loaded; default None.
+    - ``releases_settled() -> bool``: a ``SETTLED`` particle of the module can move again (a grain
+      lifted off the bed).  Such a particle then reaches ``time.max_age_days`` as one in the water
+      does, and the ``failures`` statistic counts ``settled_to_alive``; default False.
     - ``backward_refusal() -> Optional[str]``: the text that refuses a backward run
       (``mode.time_dir < 0``) of a module whose ``backward_policy()`` is ``REFUSE``, with the
       setting that allows one; it stands before the checks of the module's outcomes and

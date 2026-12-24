@@ -189,7 +189,9 @@ corresponding labels in code order (6, 7, 8) after the base entries (and after
   `modules.iceberg`) is among the run's reasons, `failures` appends
   `settled_to_surfaced` (when `surfaced` is declared), `settled_to_retired`
   (when `retired` is declared), and (with `time.max_age_days`)
-  `settled_to_expired` at the end of its `transition` coordinate. Any other
+  `settled_to_expired` at the end of its `transition` coordinate. In a run whose
+  `modules.buoyancy` has `resuspend` it appends `settled_to_alive` and (with
+  `time.max_age_days`) `settled_to_expired`. Any other
   transition out of `settled` or `retired` is not listed, because no module of
   this version produces it.
 - `counts` counts every particle whose post-hook status is in the item's

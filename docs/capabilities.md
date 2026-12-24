@@ -76,6 +76,7 @@ rows are evaluated from top to bottom and the first matching row decides.
 | rk45 | numba | any | any | rk45 | any | any | no | the adaptive RK45 step has no module hooks |
 | side_3d_buoyancy | numba | side | z_level | any | any | buoyancy | yes | the bed, the layer and the fields of the containing cell |
 | side_3d_buoyancy_v3 | numba | side | z_level | any | any | buoyancy/v3 | yes | the bed, the layer and the fields of the containing cell |
+| side_3d_buoyancy_resuspend | numba | side | z_level | any | any | buoyancy/resuspend | yes | the bed, the layer and the fields of the containing cell |
 | side_3d_dvm | numba | side | z_level | any | any | dvm | yes | the bed, the layer and the fields of the containing cell |
 | side_3d_biofouling | numba | side | z_level | any | any | biofouling | yes | the bed, the layer and the fields of the containing cell |
 | side_3d_regulated_sinking | numba | side | z_level | any | any | regulated_sinking | yes | the bed, the layer and the fields of the containing cell |
@@ -92,6 +93,8 @@ rows are evaluated from top to bottom and the first matching row decides.
 | dvm_2d | any | any | 2d | any | any | dvm | no | diel migration needs a 3-D run (mode.Fdrift3D: true) |
 | dvm_sigma | numba | fesomc | sigma | any | any | dvm | yes | the vertical column step on the end-of-step sigma column |
 | buoyancy_v3_2d | any | any | 2d | any | any | buoyancy/v3 | no | buoyancy with a settling law needs a 3-D run (mode.Fdrift3D: true) |
+| buoyancy_resuspend_2d | any | any | 2d | any | any | buoyancy/resuspend | no | buoyancy with resuspend needs a 3-D run (mode.Fdrift3D: true) |
+| buoyancy_resuspend_sigma | any | any | sigma | any | any | buoyancy/resuspend | no | resuspend needs the velocity of the lowest wet layer, which is not sampled in sigma coordinates in this version; valid: leave resuspend out |
 | oil_fesom2_2d | numba | fesom2 | 2d | any | any | oil | yes | oil on the FESOM2 mesh |
 | oil_fesom2_z | numba | fesom2 | z_level | any | any | oil | yes | oil on the FESOM2 mesh |
 | oil_healpix_2d | numba | healpix | 2d | any | any | oil | yes | oil on the HEALPix dual mesh |

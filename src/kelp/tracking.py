@@ -3348,6 +3348,8 @@ def _run_single_realization(
     # the maximum particle age also retires stranded particles when they can
     # be resuspended (BEACHED is final under resuspension: never)
     expire_beached = bool(beach_enabled and beach_cfg.resuspension != "never")
+    # ... and settled ones where a module can lift them off the bed again
+    expire_settled = modules is not None and modules.declared.releases_settled
     # -- Per-particle properties (state.extras), fixed for the whole call:
     # the module properties and, exactly when beaching is on, the core
     # property wet_streak.  Refusals before any output.
@@ -4298,7 +4300,8 @@ def _run_single_realization(
         # nothing expires; nothing at all without the key.
         if max_age_steps is not None:
             state = expire_aged(state, global_step_i, max_age_steps,
-                                include_beached=expire_beached)
+                                include_beached=expire_beached,
+                                include_settled=expire_settled)
         if coast_rule:
             state, _n = _end_on_land(state, state, mesh)
             on_land[1] += _n

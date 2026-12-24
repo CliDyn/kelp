@@ -20,6 +20,11 @@ Configuration (``modules.buoyancy``)::
     # reentrain:                  # optional; needs surface_outcome: to_surfaced
     #   tau: 3600.0               # s, > 0
     #   depth: [2.0, 3.2]         # m below the surface, 0 <= d1 < d2
+    # resuspend:                  # optional; needs bed_outcome: to_settled
+    #   critical_stress: 0.12     # N m-2, > 0, or {source: seed_column, column: 8}
+    #   rate: 1.0e-3              # s-1, > 0: at twice the critical stress
+    #   height: 1.0               # m, > 0
+    #   drag_coefficient: 0.0025  # > 0
     guard:
       layer_fraction: 0.5         # c_w in (0, 1]
     seed: 7                       # optional; default numerics.diffusion.seed
@@ -60,6 +65,23 @@ restarts, shards and threads draw the same values.  A particle stays
 ``tau/|dt| + 1/2`` step ends: keep ``|dt|`` much shorter than ``tau``.  A
 proposed status change is not time-reversible: a backward run is refused.
 
+With ``resuspend``, a grain that was ``SETTLED`` with the reason
+``BOTTOM_HIT`` at the start of a step (the pair ``to_settled`` writes)
+returns ``ALIVE`` with the reason ``NONE`` in the ``post_step`` hook with
+the probability ``1 - exp(-|dt|·r)``, ``r = rate·max(tau/critical_stress -
+1, 0)``: the excess stress of Partheniades (1965, J. Hydraul. Div. ASCE 91,
+105-139), read as the chance that one grain leaves the bed.  The stress of
+the current on the bed is ``tau = rho·drag_coefficient·(u² + v²)`` with
+``rho`` = :data:`RHO_WATER` and the velocity of the lowest wet layer at the
+start of the step.  The grain starts at a height drawn uniformly in ``[0,
+height]`` above the bed, never above the top of the column.  Both uniforms
+come from one draw keyed as that of ``reentrain``, in the stream
+``resuspend`` (2).  A grain rests for at least one step end; how often it was
+lifted is written as ``buoyancy_n_lifts``.  In such a run a grain at rest
+reaches ``time.max_age_days`` as one in the water does.
+:func:`critical_stress_soulsby_whitehouse1997` gives the critical stress of
+clean silt and sand.
+
 Before any output the module checks the run (its ``preflight``): an
 absorbing surface needs the top interface at 0 m; a warning names the
 particles faster than 0.1 m/s; the layer-crossing guards
@@ -89,7 +111,8 @@ the trajectories, unless ``fixed_water`` is set: the steps without a usable
 temperature or salinity (``w_sink`` is 0 there) and the steps with
 ``|w_sink|·|dt| > c_w·Δz`` of the layer the particle was in, where the sample
 of the step start is too coarse for the step (they replace the guards above).
-A law needs a 3-D z-level run; ``w_sink`` and ``reentrain`` are refused with it.
+A law needs a 3-D z-level run; ``w_sink`` and ``reentrain`` are refused with it,
+``resuspend`` is not.
 
 This module imports only :mod:`kelp.api`, NumPy and the standard library.
 """
@@ -109,9 +132,10 @@ from kelp.api import (BackwardPolicy, Boundaries, FieldRequirement, KernelSpec, 
                       Outcome, Preflight, PropertySpec, Resources, SubstepGuard)
 from kelp.api.preflight import START_DEPTH_TEXT
 
-__all__ = ["Buoyancy", "KERNEL_FUNCTIONS", "LAWS", "LAW_PARAMETERS", "MODULE_ID", "init_w_column",
+__all__ = ["Buoyancy", "KERNEL_FUNCTIONS", "LAWS", "LAW_PARAMETERS", "MODULE_ID", "RHO_WATER",
+           "critical_stress_soulsby_whitehouse1997", "init_w_column",
            "init_w_constant", "init_w_lognormal", "init_w_normal", "init_w_uniform", "reentrain",
-           "settle_cheng1997", "settle_cheng1997_fixed", "settle_cheng2009",
+           "resuspend", "settle_cheng1997", "settle_cheng1997_fixed", "settle_cheng2009",
            "settle_cheng2009_fixed", "settle_dietrich1982", "settle_dietrich1982_fixed",
            "settle_francalanci2021", "settle_francalanci2021_fixed", "settle_maggi2013",
            "settle_maggi2013_fixed", "settle_stokes", "settle_stokes_fixed",
@@ -121,6 +145,8 @@ __all__ = ["Buoyancy", "KERNEL_FUNCTIONS", "LAWS", "LAW_PARAMETERS", "MODULE_ID"
 
 #: the module id (kelp.api.ids.BUILTIN_MODULE_IDS["buoyancy"]): the low 16 bits of its draws' codes
 MODULE_ID = 32
+#: the density of the water in the stress on the bed, kg m-3 (the reference density of the package)
+RHO_WATER = 1025.0
 
 
 # ---------------------------------------------------------------------------
@@ -178,6 +204,27 @@ def reentrain(status0, reason0, z_top, z_bot, dt, tau, d1, d2, seed, real_id, pi
     a = ops.clip(d1, z_top, z_bot)
     b = ops.clip(d2, a, z_bot)
     return (ops.select(fire, 1, 0), 0, a + (b - a) * u2)
+
+
+def resuspend(status0, reason0, z_top, z_bot, dt, u_bed, v_bed, u_bed_ok, v_bed_ok, tau_c,
+              lift_rate, lift_height, cd_rho, n_lifts, seed, real_id, pid, g, module_id):
+    """The ``post_step`` proposal ``(status, reason, z)`` of a lift off the bed, and the count.
+
+    A grain ``SETTLED`` (7) with ``BOTTOM_HIT`` (4) at the step start proposes
+    ``ALIVE`` (1) with the reason ``NONE`` (0) where ``u1 < 1 - exp(-dt *
+    lift_rate * max(tau/tau_c - 1, 0))``, else ``NO_CHANGE`` (0);  ``tau =
+    cd_rho * (u_bed^2 + v_bed^2)`` is the stress on the bed.  The depth is
+    ``z_bot - lift_height * u2``, not above ``z_top``.  ``u1``, ``u2`` are the
+    two uniforms of one draw of the stream ``resuspend`` (2), keyed by the
+    global step ``g``.
+    """
+    u1, u2 = ops.rng_uniform_pair(seed, real_id, pid, g, ops.comp_code(0, 2, module_id))
+    tau = cd_rho * (u_bed * u_bed + v_bed * v_bed)
+    owned = (status0 == 7) & (reason0 == 4) & (u_bed_ok != 0) & (v_bed_ok != 0)
+    chance = 1.0 - ops.exp(-dt * lift_rate * ops.maximum(tau / tau_c - 1.0, 0.0))
+    fire = owned & (u1 < chance)
+    return (ops.select(fire, 1, 0), 0, ops.maximum(z_bot - lift_height * u2, z_top),
+            n_lifts + ops.select(fire, 1, 0))
 
 
 def _water(temp, temp_ok, salt, salt_ok, z, rho_p, teos10, temp_offset):
@@ -345,7 +392,7 @@ def settle_waldschlager2019_original_fixed(fixed_temp, fixed_salt, z, a, b, c, r
 
 #: every function a KernelSpec of this module may hold
 KERNEL_FUNCTIONS = (init_w_constant, init_w_column, init_w_uniform, init_w_normal,
-                    init_w_lognormal, w_term, reentrain,
+                    init_w_lognormal, w_term, reentrain, resuspend,
                     settle_stokes, settle_stokes_fixed,
                     settle_cheng1997, settle_cheng1997_fixed,
                     settle_cheng2009, settle_cheng2009_fixed,
@@ -355,6 +402,50 @@ KERNEL_FUNCTIONS = (init_w_constant, init_w_column, init_w_uniform, init_w_norma
                     settle_maggi2013, settle_maggi2013_fixed,
                     settle_waldschlager2019_symmetric, settle_waldschlager2019_symmetric_fixed,
                     settle_waldschlager2019_original, settle_waldschlager2019_original_fixed)
+
+
+# ---------------------------------------------------------------------------
+# The critical stress of clean sediment
+# ---------------------------------------------------------------------------
+
+def critical_stress_soulsby_whitehouse1997(diameter, density, rho_water=RHO_WATER, nu=1.36e-6):
+    """The bed stress (N m-2) at which grains of clean silt or sand begin to move.
+
+    ``tau = theta (density - rho_water) g d`` with the threshold curve of
+    Soulsby and Whitehouse (1997), ``theta = 0.30/(1 + 1.2 D) + 0.055 (1 -
+    exp(-0.020 D))``, ``D = d (g (density/rho_water - 1)/nu^2)^(1/3)``.  Mud
+    that sticks together resists more.
+
+    Parameters
+    ----------
+    diameter : float or ndarray
+        The diameter ``d`` of the grain, m.
+    density : float or ndarray
+        The density of the grain, kg m-3.
+    rho_water : float
+        The density of the water, kg m-3.
+    nu : float
+        The kinematic viscosity of the water, m2 s-1 (default: sea water at 10 degC).
+
+    Returns
+    -------
+    float or ndarray
+        A value for ``resuspend.critical_stress`` or for its seed column.
+
+    References
+    ----------
+    Soulsby, R. L. and Whitehouse, R. J. S. (1997). Threshold of sediment motion in coastal
+    environments. Proc. Pacific Coasts and Ports '97, Christchurch, 149-154.
+    """
+    d, rho_s = np.asarray(diameter, dtype=np.float64), np.asarray(density, dtype=np.float64)
+    if not np.all(d > 0.0):
+        raise ValueError("diameter: every value must be above 0; valid: diameters in m > 0")
+    if not np.all(rho_s > rho_water):
+        raise ValueError(f"density: every value must be above that of the water ({rho_water:g}); "
+                         "valid: densities in kg m-3 above rho_water")
+    size = d * np.cbrt(seawater.G * (rho_s / rho_water - 1.0) / nu ** 2)
+    theta = 0.30 / (1.0 + 1.2 * size) + 0.055 * (1.0 - np.exp(-0.020 * size))
+    return theta * (rho_s - rho_water) * seawater.G * d
 
 
 # ---------------------------------------------------------------------------
@@ -375,7 +466,7 @@ SURFACE_OUTCOMES = ("clamp_alive", "to_surfaced")
 BED_OUTCOMES = ("clamp_alive", "to_settled", "to_retired")
 #: the top-level keys of the section
 KEYS = ("w_sink", "surface_outcome", "bed_outcome", "guard", "seed", "reentrain", "law",
-        "temp_var", "salt_var", "fixed_water", "particle")
+        "temp_var", "salt_var", "fixed_water", "particle", "resuspend")
 #: c_w when guard.layer_fraction is not set
 DEFAULT_LAYER_FRACTION = 0.5
 #: the speed above which preflight warns, m/s
@@ -389,10 +480,22 @@ _DRAW_INPUTS = ("seed", "real_id", "pid", "release_g", "module_id")
 _REENTRAIN_INPUTS = ("status0", "reason0", "z_top", "z_bot", "dt", "const.tau", "const.d1",
                      "const.d2", "seed", "real_id", "pid", "g", "module_id")
 _REENTRAIN_OUTPUTS = ("status", "reason", "z")
-#: the one status proposal of re-entrainment: (ALIVE, NONE)
-_REENTRAIN_PROPOSALS = ((1, 0),)
+#: the one status proposal of re-entrainment and of a lift off the bed: (ALIVE, NONE)
+_RETURN_PROPOSALS = ((1, 0),)
 _TAU_VALID = "valid: a finite number of seconds > 0"
 _DEPTH_VALID = "valid: [d1, d2] in m with 0 <= d1 < d2"
+_POSITIVE = "a finite number > 0"
+_STRESS_VALID = ("a finite number > 0 (N m-2), or a mapping with source: seed_column and its "
+                 "column")
+#: C_d when resuspend.drag_coefficient is not set
+DEFAULT_DRAG_COEFFICIENT = 0.0025
+#: the properties of ``resuspend``: a depth below every bed, at which the velocity is that of the
+#: lowest wet layer; the critical stress of a seed column; the number of lifts
+_BED_PROBE, _CRITICAL_STRESS, _N_LIFTS = ("buoyancy_bed_probe", "buoyancy_critical_stress",
+                                          "buoyancy_n_lifts")
+_BELOW_EVERY_BED = 1.0e5
+#: the records of the velocity further apart than this hardly hold the peaks of the stress, s
+_STRESS_WARN_INTERVAL_S = 10800.0
 
 _AXES = ("a", "b", "c")
 #: the parameters each settling law reads, in the order of its kernels' arguments
@@ -612,6 +715,54 @@ def _parse_reentrain(raw) -> Optional[Tuple[float, float, float]]:
     return tau, d1, d2
 
 
+@dataclass(frozen=True)
+class Resuspension:
+    """The settings of ``resuspend``: the critical stress (N m-2) or the seed column that holds
+    it, the rate (s-1) at twice that stress, the height (m) and the drag coefficient."""
+    critical_stress: Optional[float]
+    column: Optional[int]
+    rate: float
+    height: float
+    drag_coefficient: float
+
+    @property
+    def cd_rho(self) -> float:
+        """The stress on the bed per squared speed, kg m-3."""
+        return RHO_WATER * self.drag_coefficient
+
+
+def _positive(key: str, value, valid: str = _POSITIVE) -> float:
+    if _is_bool(value) or not isinstance(value, numbers.Real):
+        raise ValueError(f"{key}: {value!r}; valid: {valid}")
+    value = float(value)
+    if not (math.isfinite(value) and value > 0.0):
+        raise ValueError(f"{key}: {value!r}; valid: {valid}")
+    return value
+
+
+def _parse_resuspend(raw) -> Optional[Resuspension]:
+    """The settings of ``resuspend``, or None when the key is null (off)."""
+    if raw is None:
+        return None
+    raw = _mapping("resuspend", raw, "a mapping with critical_stress, rate, height and, if "
+                   "wanted, drag_coefficient")
+    _unknown("resuspend: ", raw, ("critical_stress", "rate", "height", "drag_coefficient"))
+    for key, valid in (("critical_stress", _STRESS_VALID), ("rate", _POSITIVE),
+                       ("height", _POSITIVE)):
+        if key not in raw:
+            raise ValueError(f"resuspend.{key} is required; valid: {valid}")
+    stress, column = raw["critical_stress"], None
+    if isinstance(stress, Mapping):
+        _source, params = _parse_source("resuspend.critical_stress", stress, ("seed_column",))
+        stress, column = None, params["column"]
+    else:
+        stress = _positive("resuspend.critical_stress", stress, _STRESS_VALID)
+    return Resuspension(stress, column, _positive("resuspend.rate", raw["rate"]),
+                        _positive("resuspend.height", raw["height"]),
+                        _positive("resuspend.drag_coefficient",
+                                  raw.get("drag_coefficient", DEFAULT_DRAG_COEFFICIENT)))
+
+
 def _parse_seed(value) -> Optional[int]:
     if value is None:
         return None
@@ -730,7 +881,8 @@ class Buoyancy:
     def __init__(self, source: Optional[str], params: Mapping[str, Any], surface_outcome: str,
                  bed_outcome: str, layer_fraction: float, seed: Optional[int],
                  reentrain: Optional[Tuple[float, float, float]] = None,
-                 settling: Optional[SettlingLaw] = None) -> None:
+                 settling: Optional[SettlingLaw] = None,
+                 resuspend: Optional[Resuspension] = None) -> None:
         self.source = source
         self.params = dict(params)
         self.surface_outcome = surface_outcome
@@ -741,6 +893,8 @@ class Buoyancy:
         self.reentrain = reentrain
         #: the settling law, or None: ``w_sink`` from ``source`` at release
         self.settling = settling
+        #: the settings of the lift off the bed, or None (off)
+        self.resuspend = resuspend
         self._dz_min = math.nan
 
     # --- the configuration ---------------------------------------------------------------------
@@ -760,8 +914,12 @@ class Buoyancy:
         if entrain is not None and surface != "to_surfaced":
             raise ValueError("reentrain: needs surface_outcome: to_surfaced; valid: "
                              "surface_outcome: to_surfaced, or leave reentrain out")
+        lift = _parse_resuspend(raw.get("resuspend"))
+        if lift is not None and bed != "to_settled":
+            raise ValueError("resuspend: needs bed_outcome: to_settled; valid: bed_outcome: "
+                             "to_settled, or leave resuspend out")
         return cls(source, params, surface, bed, _parse_guard(raw.get("guard")),
-                   _parse_seed(raw.get("seed")), entrain, settling)
+                   _parse_seed(raw.get("seed")), entrain, settling, lift)
 
     def canonical_config(self) -> Dict[str, Any]:
         law = self.settling
@@ -784,17 +942,25 @@ class Buoyancy:
         if self.reentrain is not None:
             tau, d1, d2 = self.reentrain
             out["reentrain"] = {"tau": tau, "depth": [d1, d2]}
+        lift = self.resuspend
+        if lift is not None:
+            out["resuspend"] = {
+                "critical_stress": (lift.critical_stress if lift.column is None
+                                    else {"source": "seed_column", "column": lift.column}),
+                "rate": lift.rate, "height": lift.height,
+                "drag_coefficient": lift.drag_coefficient}
         return out
 
     # --- the declaration -----------------------------------------------------------------------
 
     def properties(self):
         """``w_sink``; with a settling law also one property per parameter of a seed column and,
-        with sampled water, the two counters."""
+        with sampled water, the two counters; with ``resuspend`` those of
+        :meth:`_lift_properties`."""
         out = (PropertySpec("w_sink", "float64", initial=0.0, units="m s-1",
                             long_name="settling velocity, positive down"),)
         if self.settling is None:
-            return out
+            return out + self._lift_properties()
         out += tuple(PropertySpec(f"buoyancy_{p}", "float64", initial=0.0, to_write=False,
                                   units=_PARAMETER_UNITS.get(p, "1"))
                      for p, _k in self.settling.columns())
@@ -805,27 +971,52 @@ class Buoyancy:
                     PropertySpec(_N_CROSS, "int32", initial=0, scope="trajectory", units="1",
                                  long_name="steps with |w_sink|·dt above layer_fraction times the "
                                            "layer thickness"))
-        return out
+        return out + self._lift_properties()
+
+    def _lift_properties(self) -> Tuple[PropertySpec, ...]:
+        """With ``resuspend``: the depth at which the velocity at the bed is sampled (below every
+        bed: the lowest wet layer), the critical stress of a seed column, the number of lifts."""
+        if self.resuspend is None:
+            return ()
+        out = (PropertySpec(_BED_PROBE, "float64", initial=_BELOW_EVERY_BED, to_write=False,
+                            units="m"),)
+        if self.resuspend.column is not None:
+            out += (PropertySpec(_CRITICAL_STRESS, "float64", initial=0.0, to_write=False,
+                                 units="N m-2"),)
+        return out + (PropertySpec(_N_LIFTS, "int32", initial=0, scope="trajectory", units="1",
+                                   long_name="times the particle was lifted off the bed"),)
 
     def _samples_water(self) -> bool:
         return self.settling is not None and self.settling.fixed_water is None
 
     def required_fields(self):
         """The run's temperature and salinity at the step start, for a settling law without
-        ``fixed_water``."""
-        if not self._samples_water():
-            return ()
-        return tuple(FieldRequirement("primary", role, "passive_step", source_var=name)
-                     for role, name in (("temp", self.settling.temp_var),
-                                        ("salt", self.settling.salt_var)))
+        ``fixed_water``; the velocity of the lowest wet layer, for ``resuspend``."""
+        out: Tuple[FieldRequirement, ...] = ()
+        if self._samples_water():
+            out = tuple(FieldRequirement("primary", role, "passive_step", source_var=name)
+                        for role, name in (("temp", self.settling.temp_var),
+                                           ("salt", self.settling.salt_var)))
+        if self.resuspend is not None:
+            out += (FieldRequirement("primary", "u_bed", "passive_step", evaluator="column_at",
+                                     north="v_bed", depth_from=_BED_PROBE,
+                                     warn_interval_s=_STRESS_WARN_INTERVAL_S),)
+        return out
 
     def capability_name(self) -> str:
-        """The name the capability matrix matches: ``buoyancy/v3`` with a settling law."""
+        """The name the capability matrix matches: ``buoyancy/resuspend`` with ``resuspend``,
+        else ``buoyancy/v3`` with a settling law."""
+        if self.resuspend is not None:
+            return "buoyancy/resuspend"
         return "buoyancy" if self.settling is None else "buoyancy/v3"
 
     def reads_ts_convention(self) -> bool:
         """A settling law computes the water's density by ``data.ts_convention``."""
         return self.settling is not None
+
+    def releases_settled(self) -> bool:
+        """With ``resuspend`` a ``SETTLED`` particle can move again."""
+        return self.resuspend is not None
 
     def resources(self) -> Resources:
         writes = ["velocity.vertical"]
@@ -833,7 +1024,7 @@ class Buoyancy:
             writes.append("boundary.surface")
         if self.bed_outcome != "clamp_alive":
             writes.append("boundary.bottom")
-        if self.reentrain is not None:
+        if self.reentrain is not None or self.resuspend is not None:
             writes.append("status.proposal")
         return Resources(writes=writes)
 
@@ -846,18 +1037,21 @@ class Buoyancy:
         return BackwardPolicy.REFUSE
 
     def rng_streams(self) -> Dict[str, int]:
-        """``init_draw`` (0) for a drawing source, ``entrain`` (1) with ``reentrain``."""
+        """``init_draw`` (0) for a drawing source, ``entrain`` (1) with ``reentrain``,
+        ``resuspend`` (2) with ``resuspend``."""
         streams = {"init_draw": 0} if self.source in DRAWING_SOURCES else {}
         if self.reentrain is not None:
             streams["entrain"] = 1
+        if self.resuspend is not None:
+            streams["resuspend"] = 2
         return streams
 
     def kernels(self):
         """The init kernel of the source, the term ``w_sink * time_dir`` and, with
         ``reentrain``, the ``post_step`` kernel :func:`reentrain`; with a settling law
-        :meth:`_settling_kernels`."""
+        :meth:`_settling_kernels`; with ``resuspend`` those of :meth:`_lift_kernels`."""
         if self.settling is not None:
-            return self._settling_kernels()
+            return self._settling_kernels() + self._lift_kernels()
         fn = _INIT[self.source]
         if self.source == "seed_column":
             inputs: Tuple[str, ...] = (f"seed_column_{self.params['column']}",)
@@ -869,7 +1063,24 @@ class Buoyancy:
                KernelSpec("vertical_velocity", w_term, ("w_sink", "time_dir"), ("dw",)))
         if self.reentrain is not None:
             out += (KernelSpec("post_step", reentrain, _REENTRAIN_INPUTS, _REENTRAIN_OUTPUTS),)
-        return out
+        return out + self._lift_kernels()
+
+    def _lift_kernels(self) -> Tuple[KernelSpec, ...]:
+        """With ``resuspend``: the ``post_step`` kernel :func:`resuspend`, after the init kernel
+        of the critical stress where a seed column gives it."""
+        if self.resuspend is None:
+            return ()
+        out, tau_c = (), "const.tau_c"
+        if self.resuspend.column is not None:
+            tau_c = _CRITICAL_STRESS
+            out = (KernelSpec("init_particles", init_w_column,
+                              (f"seed_column_{self.resuspend.column}",), (tau_c,)),)
+        return out + (KernelSpec(
+            "post_step", resuspend,
+            ("status0", "reason0", "z_top", "z_bot", "dt", "field.u_bed", "field.v_bed",
+             "field_ok.u_bed", "field_ok.v_bed", tau_c, "const.lift_rate", "const.lift_height",
+             "const.cd_rho", _N_LIFTS, "seed", "real_id", "pid", "g", "module_id"),
+            ("status", "reason", "z", _N_LIFTS)),)
 
     def _settling_kernels(self) -> Tuple[KernelSpec, ...]:
         """An init kernel per parameter of a seed column, the kernel of the law, which sets
@@ -896,8 +1107,9 @@ class Buoyancy:
                           bottom=Outcome[self.bed_outcome.upper()])
 
     def proposals(self):
-        """``((ALIVE, NONE),)`` with ``reentrain``, else none."""
-        return _REENTRAIN_PROPOSALS if self.reentrain is not None else ()
+        """``((ALIVE, NONE),)`` with ``reentrain`` or ``resuspend``, else none."""
+        returns = self.reentrain is not None or self.resuspend is not None
+        return _RETURN_PROPOSALS if returns else ()
 
     # --- before the run --------------------------------------------------------------------------
 
@@ -907,6 +1119,16 @@ class Buoyancy:
             out.update((p, float(self.params[p])) for p in SOURCES[self.source])
         if self.reentrain is not None:
             out.update(zip(("tau", "d1", "d2"), self.reentrain))
+        out.update(self._lift_constants())
+        return out
+
+    def _lift_constants(self) -> Dict[str, float]:
+        lift = self.resuspend
+        if lift is None:
+            return {}
+        out = {"lift_rate": lift.rate, "lift_height": lift.height, "cd_rho": lift.cd_rho}
+        if lift.column is None:
+            out["tau_c"] = lift.critical_stress
         return out
 
     def w_sink_values(self, context) -> np.ndarray:
@@ -960,6 +1182,44 @@ class Buoyancy:
                 else "surface_outcome: clamp_alive, or reentrain")
         return ("a particle that reaches the surface stays there for good: the vertical diffusion "
                 f"does not act on it any more; for an exchange with the water below: {back}",)
+
+    def _lift_notes(self, context) -> Tuple[str, ...]:
+        """Checks the seed column of the critical stress; the line with the threshold as a speed
+        of the current in the lowest layer, ``sqrt(critical_stress / (rho C_d))``."""
+        lift = self.resuspend
+        if lift is None:
+            return ()
+        if lift.column is None:
+            stress = np.array([lift.critical_stress])
+        else:
+            n = int(context.n_particles)
+            stress = (np.asarray(context.seed_column(lift.column), dtype=np.float64) if n
+                      else np.empty(0))
+            bad = np.flatnonzero(~(np.isfinite(stress) & (stress > 0.0)))
+            if bad.size:
+                raise ValueError(f"resuspend.critical_stress: the seed column {lift.column} gives "
+                                 f"a value that is not finite and positive for {bad.size} of {n} "
+                                 f"particles (the first: particle id "
+                                 f"{int(context.particle_offset) + int(bad[0])}, "
+                                 f"{float(stress[bad[0]])!r}); valid: finite numbers > 0 (N m-2)")
+        if stress.size:
+            slow, fast = (f"{100.0 * math.sqrt(s / lift.cd_rho):.3g}"
+                          for s in (float(stress.min()), float(stress.max())))
+            above = f"{slow} cm/s" if slow == fast else f"{slow} to {fast} cm/s"
+        else:
+            above = f"the speed that seed column {lift.column} gives"
+        return (f"resuspend: grains leave the bed where the current of the lowest layer exceeds "
+                f"{above} (drag coefficient {lift.drag_coefficient:g})",)
+
+    def _warn_low_height(self, w: np.ndarray, dt: float) -> None:
+        """Warns where a grain can fall further in one step than ``height`` lifts it."""
+        height = self.resuspend.height
+        low = int(np.count_nonzero(w * abs(dt) > height))
+        if low:
+            warnings.warn(f"modules.buoyancy: resuspend.height {height:g} m is below the fall of "
+                          f"one step, w_sink*dt, for {low} of {w.size} particles: they settle "
+                          "again in the next step; a larger height or a shorter dt keeps them in "
+                          "the water", UserWarning, stacklevel=3)
 
     @staticmethod
     def _mesh_dz_min(context) -> float:
@@ -1025,6 +1285,7 @@ class Buoyancy:
         self._check_particles(context)
         self._dz_min = self._mesh_dz_min(context)
         constants = law.constants()
+        constants.update(self._lift_constants())
         constants["teos10"] = 1.0 if context.ts_convention == "teos10" else 0.0
         if law.fixed_water is None:
             units = context.field_units("primary", "temp")
@@ -1045,7 +1306,8 @@ class Buoyancy:
                   if law.law.startswith(_WALDSCHLAGER) else "")
         note = (f"law: {law.law}{newton}; {water} ({context.ts_convention}); particle: "
                 f"{law.described(' ', units=True)}")
-        return Preflight(constants=constants, notes=(note,) + self._absorbed_note(context))
+        return Preflight(constants=constants, notes=(note,) + self._absorbed_note(context)
+                         + self._lift_notes(context))
 
     def leg_summary(self, arrays: Mapping[str, np.ndarray]) -> Optional[str]:
         """The totals of the two counters for the run log; None without them."""
@@ -1079,6 +1341,9 @@ class Buoyancy:
             warnings.warn(f"modules.buoyancy: |w_sink| > {FAST_W_SINK:g} m/s (the constant "
                           f"value {float(self.params['value']):g} m/s); w_sink is in m/s, "
                           "positive down", UserWarning, stacklevel=2)
+        lift_notes = self._lift_notes(context)
+        if self.resuspend is not None:
+            self._warn_low_height(w, float(context.dt))
         dz = self._dz_min = self._mesh_dz_min(context)
         substep, outer = (), ()
         if w_max > 0.0 and math.isfinite(dz):
@@ -1096,15 +1361,18 @@ class Buoyancy:
             outer = (OuterGuard("layer crossing", bound, f"{detail}; {START_DEPTH_TEXT}",
                                 particle_bounds=per_particle),)
         return Preflight(n_sub=1, substep_guards=substep, outer_guards=outer,
-                         constants=self._constants(), notes=self._absorbed_note(context))
+                         constants=self._constants(),
+                         notes=self._absorbed_note(context) + lift_notes)
 
     def attributes(self, preflight, run) -> Dict[str, Any]:
         """The global attributes: the outcomes, the source and its parameters, with
-        ``reentrain`` its ``tau`` and depth interval, the run's sub-steps, ``c_w`` and the
+        ``reentrain`` its ``tau`` and depth interval, with ``resuspend`` its settings, the run's
+        sub-steps, ``c_w`` and the
         mesh-wide ``Δz_min`` (none depends on the particles); with a settling law
         :meth:`_settling_attributes` in place of the source."""
         if self.settling is not None:
-            return {**self._settling_attributes(preflight), **self._run_attributes(run)}
+            return {**self._settling_attributes(preflight), **self._lift_attributes(),
+                    **self._run_attributes(run)}
         if self.source == "seed_column":
             params: Tuple[float, ...] = (float(self.params["column"]),)
         else:
@@ -1119,8 +1387,20 @@ class Buoyancy:
             tau, d1, d2 = self.reentrain
             out["buoyancy_reentrain_tau_s"] = tau
             out["buoyancy_reentrain_depth_m"] = (d1, d2)
+        out.update(self._lift_attributes())
         out.update(self._run_attributes(run))
         return out
+
+    def _lift_attributes(self) -> Dict[str, Any]:
+        """The settings of ``resuspend`` and the density of its stress; nothing without it."""
+        lift = self.resuspend
+        if lift is None:
+            return {}
+        stress = ({"critical_stress_n_m2": lift.critical_stress} if lift.column is None
+                  else {"critical_stress_column": lift.column})
+        return {f"buoyancy_resuspend_{k}": v for k, v in {
+            **stress, "rate_s1": lift.rate, "height_m": lift.height,
+            "drag_coefficient": lift.drag_coefficient, "rho_water_kgm3": RHO_WATER}.items()}
 
     def _run_attributes(self, run) -> Dict[str, Any]:
         return {

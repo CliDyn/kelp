@@ -93,7 +93,8 @@ TRANSITIONS_EXPIRY: Tuple[Tuple[str, int, int], ...] = TRANSITIONS + (
 
 
 def failure_transitions(expiry: bool, declared: Tuple[int, ...],
-                        reasons: Tuple[int, ...] = ()) -> Tuple[Tuple[str, int, int], ...]:
+                        reasons: Tuple[int, ...] = (),
+                        releases_settled: bool = False) -> Tuple[Tuple[str, int, int], ...]:
     """The transitions of a ``failures`` item, in the order of its ``transition`` dim.
 
     :data:`TRANSITIONS` (with ``expiry``: :data:`TRANSITIONS_EXPIRY`), then,
@@ -113,7 +114,8 @@ def failure_transitions(expiry: bool, declared: Tuple[int, ...],
     among ``reasons`` (an iceberg aground may float, melt or expire), the
     list ends with ``settled_to_surfaced`` and ``settled_to_retired``, each
     when that status is declared, and, with ``expiry``,
-    ``settled_to_expired``.
+    ``settled_to_expired``.  With ``releases_settled`` it ends with
+    ``settled_to_alive`` and, with ``expiry``, ``settled_to_expired``.
 
     Parameters
     ----------
@@ -124,6 +126,9 @@ def failure_transitions(expiry: bool, declared: Tuple[int, ...],
     reasons : tuple of int
         The run's declared reason codes (``config.run_reasons``); ``()``
         gives the list of a run without ``ICE_ABSENT``.
+    releases_settled : bool
+        A module of the run lets a SETTLED particle move again
+        (``DeclaredCodes.releases_settled``).
 
     Returns
     -------
@@ -153,6 +158,9 @@ def failure_transitions(expiry: bool, declared: Tuple[int, ...],
         out.append(("beached_to_surfaced", _BEACHED, _SURFACED))
     if _SETTLED in codes and _GROUNDED in held:
         after = [c for c in (_SURFACED, _RETIRED) if c in codes] + ([_EXPIRED] if expiry else [])
+        out += [(f"settled_to_{status_to_string(a)}", _SETTLED, a) for a in after]
+    if releases_settled:
+        after = (_ALIVE,) + ((_EXPIRED,) if expiry else ())
         out += [(f"settled_to_{status_to_string(a)}", _SETTLED, a) for a in after]
     return tuple(out)
 
@@ -761,7 +769,8 @@ class Failures(_Binned):
     """
 
     def _transitions(self) -> Tuple[Tuple[str, int, int], ...]:
-        return failure_transitions(self.expiry, self.declared, self.reasons)
+        return failure_transitions(self.expiry, self.declared, self.reasons,
+                                   self.releases_settled)
 
     def _extra_dims(self, track_reason: bool) -> List[Tuple[str, int]]:
         out = [("transition", len(self._transitions()))]

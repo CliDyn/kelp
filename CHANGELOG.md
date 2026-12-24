@@ -5,6 +5,15 @@ All notable changes to KELP are recorded here. The format follows
 [Semantic Versioning](https://semver.org/). Public history starts with 0.9.0;
 the tracker was developed privately from 2026-06.
 
+## [Unreleased]
+
+### Added
+
+- **Grains are lifted off the bed again (`modules.buoyancy.resuspend`)** (`docs/configuration/module_buoyancy.md`
+  §8.1): a particle that settled returns to the water where the stress of the current in the lowest layer exceeds a
+  critical value (Partheniades 1965), one for the run or one per particle from the seed file;
+  `critical_stress_soulsby_whitehouse1997` gives the value for clean silt and sand.
+
 ## [1.5.0] - 2026-12-24
 
 ### Added
