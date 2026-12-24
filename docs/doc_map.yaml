@@ -145,7 +145,7 @@ configuration:
   - src/kelp/core/config.py:AuxStreamConfig
   - src/kelp/core/config.py:parse_aux_streams
   doc: docs/configuration.md
-  verified_at: 1b39521
+  verified_at: 8b43213
 coordinate_frame:
   code:
   - src/kelp/core/rotation.py:euler_matrix
@@ -300,7 +300,7 @@ dev_engine:
   - src/kelp/modules/regulated_sinking.py:RegulatedSinking
   - src/kelp/modules/iceberg.py:Iceberg
   doc: docs/dev/engine.md
-  verified_at: 1b39521
+  verified_at: 8b43213
 dev_integrators:
   code:
   - src/kelp/numerics/integrators.py:get_integrator
@@ -593,7 +593,7 @@ iceberg:
   - utils/iceberg_seeds.py:fragments
   - utils/iceberg_seeds.py:meltwater
   doc: docs/iceberg.md
-  verified_at: 1b39521
+  verified_at: 8b43213
 interpolation:
   code:
   - src/kelp/numerics/interpolate.py:_interp_leastsq_core
@@ -739,7 +739,7 @@ modules:
   - src/kelp/modules/iceberg.py:iceberg_book_huth
   - tests/test_buoyancy_reentrain.py
   doc: docs/configuration.md
-  verified_at: 1b39521
+  verified_at: 8b43213
 nemo:
   code:
   - src/kelp/readers/nemo/reader.py:NemoReader
