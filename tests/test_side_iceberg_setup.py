@@ -75,6 +75,13 @@ def test_regional_box_is_accepted(tmp_path, model, three_d):
     files = {"three_d": three_d, "border": "open"} if model == "nemo" else {}
     text = _info(_config(tmp_path, model, files=files, berg=DRY if three_d else FLAT))
     assert NOTE.format("cell") in text and "row iceberg_side" in text.replace("'", "")
+    path = write(tmp_path / "relief.nc", centres(-60, -40, 0.5), centres(-75, -55, 0.5),
+                 lambda lon, lat: 400.0 + 0.0 * lon, positive="down")
+    text = _info(_config(tmp_path / "map", model, files=files, data={"maps": {"bed": {
+        "path": path, "variable": "z"}}}, berg={**(DRY if three_d else FLAT),
+                                                "bed_map": {"map": "bed"}}))
+    assert "the bed is that" not in text and "bed: the map bed (relief.nc, z)" in text
+    assert "iceberg:   the sea surface at 0 m; bergs slide along closed sides" in text
 
 
 @pytest.mark.parametrize("model", ["nemo", "mitgcm"])
@@ -89,13 +96,6 @@ def test_boundaries_as_coast_is_refused(tmp_path, model):
 def test_diffusion_is_refused(tmp_path, three_d):
     """The reason is the diffusion, in 3-D too.  Mutant: the row of the diffusion after
     ``side_3d`` -> its list of modules."""
-    path = write(tmp_path / "bed.nc", centres(-60, -40, 0.5), centres(-75, -55, 0.5),
-                 lambda lon, lat: 400.0 + 0.0 * lon, positive="down")
-    text = _info(_config(tmp_path, model, files=files, data={"maps": {"bed": {
-        "path": path, "variable": "z"}}}, berg={**(DRY if three_d else FLAT),
-                                                "bed_map": {"map": "bed"}}))
-    assert "the bed is that" not in text and "bed: the map bed (bed.nc, z)" in text
-    assert "iceberg:   the sea surface at 0 m; bergs slide along closed sides" in text
     text = _refusal(_config(
         tmp_path, files={"three_d": three_d}, berg=DRY if three_d else FLAT, numerics={
             "diffusion": {"enabled": True, "scheme": "uniform", "kh_zonal": 1.0,
