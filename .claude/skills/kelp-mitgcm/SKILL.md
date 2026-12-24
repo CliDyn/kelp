@@ -57,7 +57,7 @@ Without `delta_t`, `time` holds iteration numbers and the reader emits a `Runtim
 MITgcm diagnostics averages (`frequency > 0`) are stamped at the **END** of the averaging interval, so `data.time_averaging: mean` is the default (with a warning when unset; always set it explicitly). For state files and snapshots (`frequency < 0`), set `data.time_averaging: instant`. For centre- or start-stamped archives, use `data.time_stamp` and `data.time_window` instead of `time_averaging`. Axes with bare `s` or `seconds` units run without a calendar.
 
 - **Thinned means** (e.g. every 8th 5-day mean): `mean` places them far too early without a warning. Set `time_stamp: instant`, `time_window:` the record distance (`40 d`) and `time_offset:` minus half the averaging length (`-60 h`) (`docs/mitgcm/time_stamps.md`).
-- **Sea ice** needs records at most one day apart: 5-day means are refused, and interpolating them to days keeps their too slow drift; only daily or finer model output helps. Icebergs take 5-day ice with `ice_max_interval_d: 5`.
+- **Sea ice** from 5-day means runs with a warning (`sea_ice` and `iceberg`), but the ice drifts too slowly; interpolating the means to days does not change that, only daily or finer model output does (`docs/sea_ice/pure.md` §3).
 
 ## Pitfalls
 

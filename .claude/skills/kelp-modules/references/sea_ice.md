@@ -6,7 +6,7 @@
 
 `modules.sea_ice` (version `"3"`): **`mode: pure`** in 2-D (`mode.Fdrift3D: false`, forward or backward; `fesom2` node-layout ice velocities, `healpix` dual mesh, or side-velocity C-grid meshes -- NEMO `nemo_grid: cgrid` and `mitgcm` -- with horizontal diffusion off; refused in 3-D, with `rk45`, with diffusion on, `pchip`, or `on_exhausted: cycle`): set `mode.var_u`/`var_v` explicitly, `numerics.uv_interp: barycentric` on `fesom2`/`healpix` (automatic `side` on C-grids), a declared clock, `mesh.rotation: fesom2` for polar runs, and on HEALPix `mesh.meshpath` = an ocean-velocity store with `mesh.wet_mask_vars: [uo, vo]`; optional `conc_min`, `min_ice_free_steps`, `landfast: true`, `year_class: true`, and `diagnostics: true` (plus `thickness_var` or `volume_var`). **`mode: two_state`** in 2-D or 3-D z-level (`mode.uv_vertical: layer`, `fesom2`, `healpix` dual, or C-grid mesh -- NEMO `cgrid`, `mitgcm` -- ocean as primary flow and a `data.aux_streams` ice stream using the reader of the run's own mesh carrying `u`, `v`, `conc` and optional `thickness`/`volume`; horizontal diffusion off or `split`/`split_rk`, suppressed while locked; `windage`/`stokes` allowed and discarded while locked; backward runs require `backward: symmetric`): set `stream`, `A_in`, `A_out`, `n_in`, `N_out`, `N_res_water`, `N_res_ice`, `initial_state` (`water | ice`), and in 3-D `z_entrain`/`H_entrain`/`z_release`, plus optional `landfast: true`, `counts: true`, `diagnostics: true`, and `thickness_source: thickness | volume`. On C-grid meshes, ice speeds must be the normal speeds at the U and V points (cell-centre speeds are refused), concentration and thickness are cell values (`ice_conc_interp = "cell value"`), and steps onto or across land end as outside or stranded (`docs/sea_ice/cgrid.md` section 14, `docs/beaching.md` section 7). Templates: `examples/config_sea_ice_fesom2.yaml`, `examples/config_sea_ice_healpix.yaml`, `examples/config_sea_ice_two_state.yaml`, and C-grid snippets in `docs/sea_ice/cgrid.md` section 14; verify the sea-ice block and warnings with `kelp info` (`docs/sea_ice.md`, `docs/configuration/module_sea_ice.md` section 8.3)
 
-The ice records must be at most one day apart. Longer means are refused because their drift is too slow, and interpolating them to days does not change that: get daily or finer model output (`docs/sea_ice/pure.md`, "Cadence on the source stamps").
+Ice records more than one day apart run with a warning, and the drift is then too slow (monthly means: about half the speed); interpolating them to days does not change that. Use daily or finer model output where it exists and say so where it does not (`docs/sea_ice/pure.md`, "Cadence on the source stamps"). In `mode: pure` a missing record is refused; months and years count as evenly spaced (`numerics.temporal_interp: true`).
 
 ## Keys
 
@@ -86,8 +86,8 @@ stop`, and a calendar epoch on the time axis.
   and `H_entrain` use the floor of the containing cell.
 - In both modes, every concentration threshold (`conc_floor`, `conc_min`,
   `A_in`, `A_out`, `A_fast`) is a fraction of 1 (preflight
-  decides fraction vs percent from the values), regular daily or finer ice
-  cadence (`<= 1 d + 60 s`) is required, optional `landfast: true` enables
+  decides fraction vs percent from the values), ice records more than one day
+  apart give a warning, optional `landfast: true` enables
   `u_fast`/`A_fast`/`n_fast`/`release_steps`/`landfast_gate`/`depth_max`, and
   1-D `(trajectory,)` summaries are written in their own dtypes (unaffected by
   `output_float32`). Templates: `examples/config_sea_ice_fesom2.yaml`,

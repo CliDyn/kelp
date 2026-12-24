@@ -15,7 +15,7 @@
 
 ---
 
-## 4. Fields read, when they are sampled, and cadence limits
+## 4. Fields read, when they are sampled, and the interval of the records
 
 The module asks only for the fields that the chosen options use.
 
@@ -42,10 +42,40 @@ The module asks only for the fields that the chosen options use.
   set `thickness_source: thickness`.
 - **Intervals between the records.** The interval of the ocean records is taken from
   the files of the run's own velocity (and any temperature or salinity variable the
-  module reads). Records that are further apart than the three limits of
-  [§3](../iceberg.md) are refused. A longer limit is a choice: monthly ocean means
-  require raising `ocean_max_interval_d` (for example to `32.0`), and then the drift
-  has no eddies (and storms are missing from coarse wind records).
+  module reads). Where records are further apart than `max_forcing_interval_h`,
+  `ocean_max_interval_d` or `ice_max_interval_d` ([§3](../iceberg.md)), `kelp info` and
+  the run give a warning, and the run goes on: the fields are interpolated linearly in
+  time. So long runs on 5-day or monthly output are possible. A higher value of the key
+  silences the warning and changes nothing else. What longer means lose:
+  - *Wind.* A monthly mean wind is much weaker than the wind itself
+    ([surface_drift/setup.md](../surface_drift/setup.md) §3.3). The erosion by waves is
+    worked out from the speed of the wind and comes out too small, and so does the wind
+    drift.
+  - *Ocean.* Monthly means have no eddies, so the drift has none either.
+  - *Sea ice.* Monthly means drift at about half the speed of daily ones
+    ([sea_ice/pure.md](../sea_ice/pure.md) §3).
+- **Planning a long run.** One experiment shows what the interval of the records and the
+  step do: 1000 icebergs over 325 days on the output of a global ocean and sea-ice model.
+  Way and loss are at the end of the run, the distance is the median between the same
+  icebergs in the run and in the first one (given for two runs).
+
+  | Ocean and ice | Wind | `numerics.dt` | Median way | Share of the mass lost | Distance to the first run |
+  |---|---|---|---|---|---|
+  | daily means | hourly | 6 h | 292 km | 37.4 % | - |
+  | daily means | hourly | 1 day | 316 km | 37.5 % | - |
+  | 5-day means | hourly | 6 h | 276 km | 37.0 % | 31 km |
+  | monthly means | hourly | 6 h | 283 km | 37.2 % | 111 km |
+  | 5-day means | hourly | 5 days | 514 km | 37.2 % | - |
+  | 5-day means | 5-day means | 5 days | 321 km | 34.3 % | - |
+
+  Keep the step short, also on 5-day or monthly output: with a step of 5 days and hourly
+  wind the icebergs went much too far. With a short step the interval of the ocean and ice
+  records changed the way and the melt of the whole group little, but the place of the
+  single iceberg by 31 and 111 km in the median. This is one experiment and no general bound.
+- **The step and the ocean records.** With `rk2` and `rk4` every record of the ocean must
+  lie on a step ([time_integration.md](../time_integration.md)). Means of calendar months,
+  placed at the middle of each month, therefore allow a step of at most 12 h, and a step
+  longer than the interval of the ocean records is refused.
 - **Without sea ice.** With `lock: false` the `ice_stream` may be left out. The erosion
   is then that of open water, and `kelp info` says so. An `ice_stream` that is given
   must have `conc`, `u` and `v`, also with `lock: false`, where only `conc` is used.
@@ -252,8 +282,7 @@ elevation is 0 m, and the bed is the floor of the containing cell on any mesh wi
 
 **NEMO (`mesh.nemo_grid: cgrid`)**, 3-D with sea ice from `siu`, `siv`, `siconc`, `sithick`
 (for ice volume per area such as `sivol` or `sivolu`, map role `volume` and leave
-`thickness_source: volume` at its default; raise `ocean_max_interval_d` if the ocean files
-hold monthly means):
+`thickness_source: volume` at its default):
 
 ```yaml
 mode:

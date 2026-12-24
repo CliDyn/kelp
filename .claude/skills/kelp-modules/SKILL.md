@@ -55,7 +55,11 @@ None runs with `integrator: rk45`. The table that decides is in `docs/capabiliti
 
 1. Choose the module, read its reference file, start from the example configuration it names.
 2. Look at the input before writing keys: `ncdump -h` for the variables, their `units` and the time between
-   records. KELP converts no units of forcing streams and refuses records that are too far apart.
+   records. KELP converts no units of forcing streams. Records that are far apart give a warning and the run
+   goes on (only `dvm` refuses light records more than 3 h apart), so decades on 5-day or monthly output are
+   possible; tell the owner what is then too small or missing (`docs/surface_drift/setup.md` §3.3 wind and waves,
+   `docs/sea_ice/pure.md` §3 sea ice, `docs/iceberg/inputs.md` §4 icebergs). Raising the interval key only silences
+   the warning.
    Wind, waves, sea ice and light come through `data.aux_streams` (`docs/aux_streams.md`).
 3. Values that are the owner's choice (settling speed, wind factor, mortality, melt law) are asked for or
    marked as assumed in the handback, with the source. Never invent one silently.

@@ -34,7 +34,7 @@ modules:
     wind_factor: 0.03                 # fraction: 0.03 is 3 % of the 10-m wind
     # depth: 0.1                      # default: linear taper from the surface to 0.1 m
     # relative_wind: false            # default: absolute wind
-    # max_forcing_interval_h: 6       # default: records > 6 h apart are refused
+    # max_forcing_interval_h: 6       # default: a warning for records > 6 h apart
 ```
 
 For per-particle windage factors (a mixed set of floating objects), read `α`
@@ -106,8 +106,8 @@ A forced FESOM2 run that wrote its forcing wind as daily node files
 (`uwind.fesom.<year>.nc`, `vwind.fesom.<year>.nc`) reads it as a `fesom2`
 stream on the run's own mesh. If the native forcing files carry no `units`
 attribute, supply `units: m s-1` in the stream mapping (confirm the variable
-names and units against the product's documentation) and raise
-`max_forcing_interval_h` to match the daily cadence:
+names and units against the product's documentation). Daily wind gives a
+warning (§3.3), which `max_forcing_interval_h: 24` silences:
 
 ```yaml
 data:
@@ -124,7 +124,7 @@ modules:
   windage:
     stream: forcing_wind
     wind_factor: 0.03
-    max_forcing_interval_h: 24        # daily records are refused under the 6-h default
+    max_forcing_interval_h: 24        # no warning for daily records (default 6 h)
 ```
 
 A HEALPix run (`mesh.healpix_geometry: dual`) reads wind stored at the run's
@@ -159,7 +159,7 @@ show the text after the `modules.<name>: ` prefix.
 | `depth` | `0.1` | Finite number of metres in `(0, 10]`, or `surface_only`. |
 | `relative_wind` | `false` | `true` or `false`. |
 | `stokes_attribution` | *(unset)* | `fitted_with_stokes`, `fitted_without_stokes`, or `unknown`; required with `modules.stokes` (`source: waves`), refused without `modules.stokes`. |
-| `max_forcing_interval_h` | `6.0` | Finite number of hours `> 0`. |
+| `max_forcing_interval_h` | `6.0` | Finite number of hours `> 0`; the run warns where records are further apart (§3.3). |
 
 Refusals:
 
@@ -198,7 +198,7 @@ Refusals:
 | `period_kind` | `tm01` | `tm01`, `tm02`, or `tp` (`waves` only); names the period role in 3-D. |
 | `on_missing` | `zero` | `zero` or `fail` (`waves` only). |
 | `wind_fraction` | *(unset)* | Finite number in `(0, 0.03]`; required with `wind_fraction`, refused with `waves`. |
-| `max_forcing_interval_h` | `6.0` | Finite number of hours `> 0`. |
+| `max_forcing_interval_h` | `6.0` | Finite number of hours `> 0`; the run warns where records are further apart (§3.3). |
 
 Refusals:
 
@@ -221,21 +221,32 @@ Refusals:
 | `for_run` | 2-D run with `mode.sigma_layer` not null and not `0` | `the Stokes drift is a surface value in a 2-D run; this run tracks layer <L> (mode.sigma_layer); valid: mode.sigma_layer null or 0` |
 | `for_run` | 2-D run with `mode.sigma_mean: true` | `the Stokes drift is a surface value in a 2-D run; this run asks for the vertical mean (mode.sigma_mean: true); valid: mode.sigma_mean false` |
 
-### 3.3 Stream cadence, units, and scope refusals
+### 3.3 Interval of the records, units, and scope refusals
 
-Both modules pass `max_interval_s = 3600.0 * max_forcing_interval_h` (default
-`21600 s`, 6 h) on every stream requirement. Stream cadence is checked on the
-decoded source timestamps before any midpoint shift ([aux_streams.md](../aux_streams.md) §4).
-When consecutive records in the needed range exceed the limit by more than
-60 s, `kelp.engine.streams.check_cadence` refuses the run before any output
-and in `kelp info`, naming the module and its cadence key:
+Where two consecutive records that the run needs are further apart than
+`max_forcing_interval_h` (default 6 h, plus 60 s), `kelp info` and the run give
+a warning, and the run goes on; wind and waves are interpolated linearly in
+time. The interval is measured on the decoded source timestamps before any
+midpoint shift ([aux_streams.md](../aux_streams.md) §4). A higher value of the key
+silences the warning and changes nothing in the drift. For daily wind the
+warning reads:
 
 ```text
-data.aux_streams.<stream>: role <role>: the interval between records <i> and <j> (<t_i> .. <t_j>) is <interval>, longer than the limit of <limit> s of modules.<m>; give the stream records at the module's cadence, or raise modules.<m>.max_forcing_interval_h
+data.aux_streams.<stream>: role u10: the interval between records <i> and <j> (<t_i> .. <t_j>) is 1 day (86400 s), longer than the 21600 s of modules.windage.max_forcing_interval_h; the run interpolates linearly in time between the records and misses all that is shorter (a larger max_forcing_interval_h silences this warning)
 ```
 
-For example, a 12-hourly wind stream under the default limit produces:
-`... longer than the limit of 21600 s of modules.windage; give the stream records at the module's cadence, or raise modules.windage.max_forcing_interval_h`.
+**What longer means lose.** A mean wind is the mean of a vector. Where the wind
+turns within the averaging period its parts cancel, so a monthly mean wind is
+much weaker than the wind itself and has no storms. The drift from `windage`,
+and from `stokes` with `source: wind_fraction`, is then too slow: the steady
+part of the wind still acts, but the way back and forth and the spreading by
+changing winds are lost. Mean surface Stokes vectors of a wave
+product lose the same. Processes that grow with the speed of the wind lose
+their mean too: waves worked out from the wind and entrainment
+([oil/setup.md](../oil/setup.md) §4.2), and the erosion of icebergs by waves
+([iceberg/inputs.md](../iceberg/inputs.md) §4). Interpolating the means to
+shorter intervals brings none of this back. Take hourly to 6-hourly wind where
+it exists, also beside a coarser ocean: a stream has its own time axis.
 
 Stream units are checked without conversion ([aux_streams.md](../aux_streams.md) §5): `u10`/`v10`
 and `ust0`/`vst0` require `m s-1`, `hs` requires `m` (`m`, `meter`, `metre`,

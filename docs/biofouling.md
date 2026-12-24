@@ -1,6 +1,6 @@
 # Biofouling (`modules.biofouling`)
 
-> **Covers:** algal biofouling of spherical microplastics in 3-D z-level runs (`kelp.modules.biofouling`, module id `39`, `version = "2"`) — the physical model, equations, and published sources; surface clamping, the held rule, and the biofilm on the bed; biofilm sub-steps (`dt_ode`) and the outer-step coupling limit; model variable mappings, accepted units, `data.ts_convention`, and record-interval limits; invalid samples and trajectory counters; supported setups, module incompatibilities, backward refusal, output attributes, and `kelp info`.
+> **Covers:** algal biofouling of spherical microplastics in 3-D z-level runs (`kelp.modules.biofouling`, module id `39`, `version = "2"`) — the physical model, equations, and published sources; surface clamping, the held rule, and the biofilm on the bed; biofilm sub-steps (`dt_ode`) and the outer-step coupling limit; model variable mappings, accepted units, `data.ts_convention`, and the interval of the records; invalid samples and trajectory counters; supported setups, module incompatibilities, backward refusal, output attributes, and `kelp info`.
 > **Does not cover:** fixed-speed or unfouled settling laws (see `buoyancy.md`), auxiliary stream clock and grid rules (see `aux_streams.md`), vertical column integration and `A_z` diffusion (see `vertical.md`, `diffusion.md`), or internal module-author contracts (see `dev/engine.md`).
 > **Code:** `src/kelp/modules/biofouling.py:Biofouling`, `src/kelp/modules/biofouling.py:biofilm_geometry`, `src/kelp/modules/biofouling.py:encounter_kernel`, `src/kelp/modules/biofouling.py:loss_rate`, `src/kelp/modules/biofouling.py:phi1`, `src/kelp/modules/biofouling.py:biofilm_substep`, `src/kelp/modules/biofouling.py:bf_dietrich1982_npp`, `src/kelp/modules/biofouling.py:bf_w_term`, `src/kelp/engine/primary_cadence.py:check_primary_cadence`, `src/kelp/api/seawater.py:state` (authoritative implementation).
 > **Verified at:** see `docs/doc_map.yaml` (stamped via check_doc_sync --bless).
@@ -190,7 +190,7 @@ Because `r_tot` and `bf_w` grow dynamically with the biofilm, `biofouling` has n
 
 ---
 
-## 5. Forcing fields, units, and record-interval limit
+## 5. Forcing fields, units, and interval of the records
 
 ### 5.1 Which model variables to supply
 
@@ -232,13 +232,13 @@ Rules on units:
 - For a list role on `bgc_stream` (e.g. `npp: [NPPd3D, NPPn3D]`), all members must share the same `units` attribute unless `data.aux_streams.<name>.variables.<role>.units` overrides it; disagreeing members are refused even when `algae_units` or `npp_units` is set (`data.aux_streams.<name>: the variables of role <role> carry different units ...`).
 - `biofouling` declares `reads_ts_convention() = True`: set `data.ts_convention` (`eos80` default for FESOM2, FESOM 1.4, and NEMO `ln_eos80`; `teos10` for NEMO `ln_teos10`). Under `teos10`, `biofouling_ts_convention = "teos10"` is written to trajectory attributes and `data.ts_convention = "teos10"` enters the resume run record and statistics compatibility record, so changing it across legs or shards is refused.
 
-### 5.3 Record-interval limit (`max_bgc_interval_s`)
+### 5.3 Interval of the records (`max_bgc_interval_s`)
 
-Every biogeochemical role (`algae`, and `npp` / `npp_denom` under `growth: npp`) carries a record-interval limit of `max_bgc_interval_s` (default `432000 s` = `5 days`, matching the 5-day means of Lobelle et al. 2021 and Fischer et al. 2022, with a `60 s` tolerance). Temperature and salinity have no module-specific cadence limit.
+Every biogeochemical role (`algae`, and `npp` / `npp_denom` under `growth: npp`) is compared with `max_bgc_interval_s` (default `432000 s` = `5 days`, matching the 5-day means of Lobelle et al. 2021 and Fischer et al. 2022, with a `60 s` tolerance). Where records are further apart, `kelp info` and the run give a warning, and the run goes on with the fields interpolated linearly in time. Temperature and salinity have no such interval.
 
-The limit is checked before any output and in `kelp info` for every realization on the **unshifted source timestamps** over the records the realization reads (before the midpoint shift of `data.time_averaging: mean` or `data.time_stamp`), whether the fields come from `bgc_stream` or from the run's primary dataset (`kelp.engine.primary_cadence`). On primary output with `time.on_exhausted: cycle`, a realization that wraps around the axis also checks every interval and the cycle seam. A single-record dataset cannot establish a cadence and is refused.
+The interval is measured before any output and in `kelp info` for every realization on the **unshifted source timestamps** over the records the realization reads (before the midpoint shift of `data.time_averaging: mean` or `data.time_stamp`), whether the fields come from `bgc_stream` or from the run's primary dataset (`kelp.engine.primary_cadence`). On primary output with `time.on_exhausted: cycle`, a realization that wraps around the axis also checks every interval and the cycle seam. A single record has no interval and gives no warning.
 
-Many archived biogeochemical runs (such as standard REcoM monthly output) write monthly means. To run with monthly forcing, raise `max_bgc_interval_s` explicitly (for example to `2764800.0`, 32 days); whenever `max_bgc_interval_s` differs from `432000.0`, it is recorded in the output attribute `biofouling_max_bgc_interval_s`. Note that monthly forcing preserves the qualitative sinking–resurfacing cycle but smooths out individual bloom timing.
+Many archived biogeochemical runs (such as standard REcoM monthly output) write monthly means. Raising `max_bgc_interval_s` (for example to `2764800.0`, 32 days) silences the warning for them; whenever `max_bgc_interval_s` differs from `432000.0`, it is recorded in the output attribute `biofouling_max_bgc_interval_s`. Monthly forcing preserves the qualitative sinking–resurfacing cycle but smooths out individual bloom timing.
 
 ---
 
@@ -275,7 +275,7 @@ All keys live under `modules.biofouling`. Unknown keys, booleans in numeric fiel
 | `guard.layer_fraction` | — | `0.5` | `(0, 1]` (fraction of `layer_dz` defining `bf_layer_cross_steps` and layer guards) |
 | `surface_outcome` | — | *(required)* | `clamp_alive` only |
 | `bed_outcome` | — | *(required)* | `clamp_alive`, `to_settled`, `to_retired` |
-| `max_bgc_interval_s` | s | `432000.0` | `> 0` (largest allowed BGC record interval, plus `60 s` tolerance) |
+| `max_bgc_interval_s` | s | `432000.0` | `> 0`; the run warns where BGC records are further apart (plus `60 s`, §5.3) |
 
 Under `growth: none` without `bgc_stream`, `npp_vars`, `npp_denom_vars`, `npp_denom`, and `npp_units` are ignored and omitted from the canonical run record (and no `biofouling_npp_*` attributes are written). Beside `bgc_stream`, any presence of `algae_vars`, `npp_vars`, or `npp_denom_vars` (even set to `null`) is refused.
 
@@ -314,7 +314,7 @@ Total per-particle state is `44` bytes (all carried in restarts; the module make
 - **3-D z-level only:** requires `mode.Fdrift3D: true` on `fesom2`, `fesom14`, `healpix` (`mesh.healpix_geometry: dual`), or a side-velocity C-grid mesh (`mesh.nemo_grid: cgrid` or `mesh.type: mitgcm`, capability row `side_3d_biofouling`, `docs/cgrid_modules.md`) with `euler`, `rk2`, or `rk4` and `numerics.temporal_reconstruction: linear`.
   - Refused in 2-D, on FESOM-C sigma meshes (capability rows `biofouling_2d` and `fesomc_sigma`; the `update_state` kernel reads `layer_dz`, which requires a 3-D z-level run), and on HEALPix `pixel` geometry: it is 2-D only, so a 2-D run is refused for that reason, and a 3-D configuration asking for it is refused because a once-per-step sample of the run's own output, or a `healpix` stream, needs the dual geometry.
   - Refused with `numerics.integrator: rk45` (row `rk45`) and `numerics.temporal_reconstruction: pchip` (because primary passive `temp`/`salt` sampling is not defined with PCHIP).
-  - `time.on_exhausted: cycle` is allowed when BGC fields come from the primary dataset (with the seam checked by cadence preflight) and refused when `bgc_stream` is used (auxiliary streams never cycle).
+  - `time.on_exhausted: cycle` is allowed when BGC fields come from the primary dataset (the seam then counts as an interval between records) and refused when `bgc_stream` is used (auxiliary streams never cycle).
 - **Incompatible modules:**
   - Refused with **`modules.oil`** (rule `oil_biofouling`, regardless of `oil.vertical`): an oil particle starts at the surface as a slick rather than a plastic sphere in the water column.
   - Refused with any other writer of `velocity.vertical` — **`modules.buoyancy`**, **`modules.dvm`**, and **`modules.regulated_sinking`** (rule `vertical_biofouling`): `biofouling` computes the complete vertical settling speed from the particle's biofilm, and adding a second vertical velocity would move particles inconsistently with that biofilm state.

@@ -74,7 +74,7 @@
 - **`modules/windage.py`** — built-in physics module (`Windage`, id `35`,
   version `"1"`): horizontal air drag `time_dir · alpha · w(d) · (U10 - u_rel)`
   added at every RK stage (`velocity_add`) from a `data.aux_streams` 10-m wind
-  stream (`u10`/`v10`, `m s-1`, `active_stage`, default cadence limit `6 h`).
+  stream (`u10`/`v10`, `m s-1`, `active_stage`, by default a warning above `6 h` between records).
   Constant `alpha` in `[0, 0.1]` or per-particle `seed_column` (`column >= 7`,
   `init_wind_factor`, `to_write=False`); `depth` linear taper in `(0, 10]` m
   or `surface_only` in 3-D (`d = max(z, 0)`, `d = 0` for `SURFACED`), `w = 1`
@@ -158,7 +158,7 @@
   rising particles, decay only in a step that starts on the bed (`on_bed`), `kelp.api.seawater`
   with `dietrich1982`/`stokes`/`cheng2009`), writes 1-D `int32` trajectory counters `bf_invalid_ts_steps`,
   `bf_invalid_bgc_steps`, `bf_layer_cross_steps` + `leg_summary`, enforces
-  3-D fields (`field_has_depth`) and 5-day default BGC cadence, warns on outer
+  3-D fields (`field_has_depth`) and warns above 5 days (default) between BGC records and on outer
   steps above 120 / 600 / 3600 s by `r_pl`, and declares
   `reads_ts_convention() = True`. Trap: exclusive vertical writer (refused
   with `oil`, `buoyancy`, `dvm`, `regulated_sinking`), `surface_outcome` must
@@ -170,7 +170,7 @@
   phytoplankton cells (`relax` and `logistic` laws; Richardson and Cullen
   1995) in 3-D z-level forward runs. Advances `rs_s` (`[0, 1]`) and `rs_w`
   (`m s-1`, positive down) once per step from 3-D DIN (`din_var` or
-  `bgc_stream`, default 5-day cadence limit, `field_has_depth`), writes 1-D
+  `bgc_stream`, by default a warning above 5 days between records, `field_has_depth`), writes 1-D
   `int32` trajectory counters `rs_invalid_din_steps` and
   `rs_layer_cross_steps` + `leg_summary`, and emits layer-crossing guards from
   `max(|w_min|, |w_max|)`. Trap: exclusive vertical writer (refused with `oil`,

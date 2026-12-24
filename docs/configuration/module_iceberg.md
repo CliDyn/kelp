@@ -70,9 +70,9 @@ modules:
     c_water: 0.9                         # > 0
     # gamma: 0.018659                    # [0, 0.1]; default derived from densities and drags
     mass_quantum_kg: 1000.0              # kg, > 0
-    max_forcing_interval_h: 6.0          # wind cadence limit, h
-    ocean_max_interval_d: 1.0            # ocean cadence limit, d
-    ice_max_interval_d: 1.0              # ice cadence limit, d
+    max_forcing_interval_h: 6.0          # h; a warning where wind records are further apart
+    ocean_max_interval_d: 1.0            # d; the same for the ocean records
+    ice_max_interval_d: 1.0              # d; the same for the ice records
 ```
 
 - **Where it runs:** `fesom2` (node or element velocities), `healpix` (`dual`),
@@ -80,7 +80,7 @@ modules:
   2-D or 3-D z-levels, forward in
   time. `numerics.integrator` `euler`, `rk2` or `rk4`; `numerics.elem_search`
   `local` or `walk` ([localization.md](../localization.md) section 7); `numerics.temporal_reconstruction: linear`; `mode.uv_vertical: layer`;
-  `time.on_exhausted: stop`; `numerics.dt` at most `86400` s. On `fesom2` and
+  `time.on_exhausted: stop`. On `fesom2` and
   `healpix`, `numerics.uv_interp` is `barycentric` or `leastsq`; on C-grids,
   `numerics.uv_interp` is set to `side` automatically and cutting `mode.max_levels`
   in 3-D is refused.
@@ -128,8 +128,11 @@ modules:
   where the map has no value. Refused with `grounding: false` or when `<name>` is not in
   `data.maps`. Both rules (`footprint` vs `centre`) and how to choose between them:
   `docs/iceberg/bed_map.md` §15.
-- **Warning:** icebergs narrower than a tenth of their thickness (sides in km beside a
-  thickness in m).
+- **Warnings:** icebergs narrower than a tenth of their thickness (sides in km beside a
+  thickness in m); `numerics.dt` above `86400` s (too few looks at a changing wind; melt and
+  grounding once per step); wind, ocean or ice records further apart than the three `*_interval_*` keys (plus
+  `60` s), where the run goes on with linear interpolation in time
+  ([iceberg/inputs.md](../iceberg/inputs.md) §4).
 - **Refused:** diffusion, every other physics module, backward runs, a release depth
   other than `0`. `numerics.beaching` has no effect on icebergs.
 - **Output:** the sizes, the depth of the water (`berg_water_depth`, using the map depth where

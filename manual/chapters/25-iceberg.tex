@@ -829,8 +829,8 @@ Key & Units & Default & Valid range and rules \\
 \conf{c\_air}, \conf{c\_water} & $1$ & $1.3$, $0.9$ & Finite $> 0$; drag coefficients of the air and of the water. \\
 \conf{gamma} & $1$ & derived ($0.018659$) & Finite in $[0, 0.1]$; replaces \eqref{eq:berg-gamma}; $0$: no wind drift. \\
 \conf{mass\_quantum\_kg} & \si{\kilogram} & $1000.0$ & Finite $> 0$; every particle needs $1 \le q_0 < 2^{53}$. \\
-\conf{max\_forcing\_\allowbreak interval\_h} & \si{\hour} & $6.0$ & Finite $> 0$; longest interval between two wind records. \\
-\conf{ocean\_max\_\allowbreak interval\_d} & \si{\day} & $1.0$ & Finite $> 0$; longest interval between ocean records (checked on the files of the run's velocity and ocean scalars); monthly means require raising this limit, and then the drift has no eddies. \\
+\conf{max\_forcing\_\allowbreak interval\_h} & \si{\hour} & $6.0$ & Finite $> 0$; the run warns where two wind records are further apart (\cref{sec:berg-limits}). \\
+\conf{ocean\_max\_\allowbreak interval\_d} & \si{\day} & $1.0$ & Finite $> 0$; the same for the ocean records (measured on the files of the run's velocity and ocean scalars). \\
 \conf{ice\_max\_\allowbreak interval\_d} & \si{\day} & $1.0$ & Finite $> 0$; the same for the sea ice. \\
 \end{longtable}
 }
@@ -1144,8 +1144,10 @@ The module runs forward in time on FESOM2 meshes (node or element velocities), H
 \conf{mesh.healpix\_geometry: dual}, and C-grid side-velocity meshes (\conf{mesh.nemo\_grid: cgrid} and
 \conf{mesh.type: mitgcm}), in 2-D and in 3-D z-levels. It needs
 \conf{numerics.integrator} \code{euler}, \code{rk2} or \code{rk4}, \conf{numerics.temporal\_reconstruction: linear},
-\conf{mode.uv\_vertical: layer}, \conf{numerics.elem\_search} \code{local} or \code{walk} (\cref{sec:loc-walk}), \conf{time.on\_exhausted: stop}, and a time step
-of at most one day. On FESOM2 and HEALPix, \conf{numerics.uv\_interp} is \code{barycentric} or \code{leastsq}; on
+\conf{mode.uv\_vertical: layer}, \conf{numerics.elem\_search} \code{local} or \code{walk} (\cref{sec:loc-walk}), and \conf{time.on\_exhausted: stop}. A time
+step above one day gives a warning: a step reads the wind at one or a few instants, so where the wind changes within the step the
+icebergs drift too far, and melt and grounding are worked out once per step. A shorter step is more accurate. With
+\conf{breakup: england2020} the limit of 8 breakups per step ends at two days for the default rate. On FESOM2 and HEALPix, \conf{numerics.uv\_interp} is \code{barycentric} or \code{leastsq}; on
 C-grid meshes, \conf{numerics.uv\_interp} is set to \code{side} automatically, \conf{numerics.sample\_interp} is
 ignored, and cutting \conf{mode.max\_levels} in 3-D is refused. C-grid configurations for NEMO and MITgcm stand in
 \srcfile{docs/iceberg/inputs.md}, Section~7. Settings that do not fit are refused before any output is written, also by
@@ -1177,9 +1179,19 @@ ignored, and cutting \conf{mode.max\_levels} in 3-D is refused. C-grid configura
     \eqref{eq:berg-tf} is about \SI{0.01}{\celsius} off.
   \item \emph{\code{berg\_dmelt} holds one step.} With \conf{numerics.output\_freq} above 1 the steps between the records
     are not in it. The three cumulative melt variables hold everything.
-  \item \emph{Intervals between the ocean records} are taken from the files of the run's own velocity (and any ocean
-    scalars the module reads), checked only when the module reads the ocean itself (not with \conf{current: surface} and
-    \conf{decay: false}). Monthly means require raising \conf{ocean\_max\_interval\_d}, and then the drift has no eddies.
+  \item \emph{Long means lose motion.} Where the records are further apart than \conf{max\_forcing\_interval\_h},
+    \conf{ocean\_max\_interval\_d} or \conf{ice\_max\_interval\_d}, the run warns and goes on with linear interpolation in
+    time; a higher value silences the warning. Monthly mean wind is much weaker than the wind
+    (\cref{sec:surf-wind-disc}), so the erosion by waves and the wind drift come out too small. Monthly ocean means have
+    no eddies, and monthly ice drifts at about half the speed of daily ice (\cref{sec:ice-clocks}). The interval of the
+    ocean records is taken from the files of the run's own velocity (and any ocean scalars the module reads), and only
+    when the module reads the ocean itself (not with \conf{current: surface} and \conf{decay: false}). In one experiment
+    with 1000 icebergs over 325 days and hourly wind, runs in steps of \SI{6}{\hour} on daily, 5-day and monthly means of the
+    ocean and the ice gave a median way of 292, 276 and \SI{283}{\kilo\metre} and lost 37.4, 37.0 and \SI{37.2}{\percent}
+    of the mass. The same icebergs lay a median of \SI{31}{\kilo\metre} (5-day) and \SI{111}{\kilo\metre} (monthly) from
+    those of the daily run at the end. With a step of 5~days on 5-day means the median way grew to \SI{514}{\kilo\metre}.
+    So keep the step short; for the whole group the interval of the ocean and ice records mattered less, for the single
+    iceberg it does matter. This is one experiment and no general bound (\srcfile{docs/iceberg/inputs.md}, Section~4).
   \item \emph{One bed depth per iceberg, however long it is:} without \conf{bed\_map} that of the nearest node on FESOM2, HEALPix, and surface-only C-grid mesh
     files, or the floor of the containing cell on C-grids with levels (with elevation \SI{0}{\metre}). On a coarse mesh,
     icebergs ground at the sides of shallow cells, so grounding places and resting times depend on mesh resolution

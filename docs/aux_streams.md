@@ -351,9 +351,9 @@ wind.convert_calendar("noleap").to_netcdf("wind_2004_noleap.nc")
 
 The dates stay, 29 February is dropped, and the run blends from the last record of
 28 February to the first of 1 March. The other way round (a no-leap wind for a standard
-ocean) leaves 29 February without records in leap years, a gap longer than the 6 h
-`windage` and `stokes` accept: add that day to the converted file, for example as the mean
-of the two days beside it. A `360_day` calendar on either side needs `align_on`
+ocean) leaves 29 February without records in leap years, a gap that KELP interpolates
+over with a warning or, under `time_averaging: mean`, refuses: add that day to the
+converted file, for example as the mean of the two days beside it. A `360_day` calendar on either side needs `align_on`
 (`convert_calendar("360_day", align_on="date")`; see the xarray documentation for what is
 dropped or repeated).
 
@@ -386,28 +386,26 @@ one record earlier under `time_averaging: mean` when that record exists):
   regardless of module limits. Calendar month and year series under
   `time_averaging: mean` also emit one warning recommending `time_stamp` +
   `time_window`.
-- **Module cadence limits (`max_interval_s`, `warn_interval_s`):** any source
-  interval exceeding `max_interval_s + 60 s` is refused and any interval
-  exceeding `warn_interval_s + 60 s` draws a warning, naming the interval and
-  the two source stamps. When a requirement sets `FieldRequirement.cadence_key`
-  (such as `modules.iceberg`'s `max_forcing_interval_h`, `ocean_max_interval_d`,
-  or `ice_max_interval_d`) or a module configures its cadence limit through
-  `max_forcing_interval_h` (such as `modules.windage` or `modules.stokes`) or
-  `max_bgc_interval_s` (`modules.biofouling`, `modules.regulated_sinking`),
-  the refusal names both the module and that key
-  (`longer than the limit of <limit> s of modules.<m>; give the stream records
-  at the module's cadence, or raise modules.<m>.<key>`); a module
-  without that key (such as `modules.dvm`) gets `longer than the module's limit of <limit> s`.
-  `modules.sea_ice` has a fixed limit of one day; there only daily or finer
-  output of the model helps ([sea_ice/pure.md](sea_ice/pure.md), "Cadence on
-  the source stamps"). If
-  every planned sample lands on a single record, the
-  check inspects the record's adjacent source intervals instead; a stream with
-  only one record total is refused when a module sets a cadence limit. For
-  example, `modules.dvm` requires light records at most 3 h apart (refused
-  above 3 h, warns above 1 h) and sets no cadence limit on chlorophyll, while
-  `modules.windage` and `modules.stokes` default to 6 h
-  (`max_forcing_interval_h: 6`).
+- **Records far apart:** source records further apart (by more than `60 s`)
+  than the interval a module sets give a warning, and the run goes on; the
+  fields are interpolated linearly in time as always. Roles and realizations
+  that meet the same length of interval in one stream (or one file key of the
+  run's own output) share one warning per module. The interval is a key of
+  the module, and a higher value silences the warning:
+  `max_forcing_interval_h` (`windage`, `stokes`, `oil`, `iceberg`; 6 h),
+  `ice_max_interval_d` (`oil`, `iceberg`; 1 day), `ocean_max_interval_d`
+  (`iceberg`, the run's own output; 1 day) and `max_bgc_interval_s`
+  (`biofouling`, `regulated_sinking`; 5 days). `sea_ice` has no key and warns
+  above one day. What longer means lose stands with the modules:
+  [wind](surface_drift/setup.md) §3.3, [sea ice](sea_ice/pure.md) §3,
+  [icebergs](iceberg/inputs.md) §4.
+- **Light is the exception:** `modules.dvm` refuses light records more than 3 h
+  apart and warns above 1 h; it sets no interval for chlorophyll.
+- If every planned sample lands on a single record, the check looks at the
+  record's adjacent source intervals instead. A stream with only one record in
+  total has no interval: `dvm` refuses it as light, for the other modules the
+  coverage rule above decides, which needs every sample at that instant.
+
 
 ---
 

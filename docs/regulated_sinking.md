@@ -95,13 +95,13 @@ With the defaults `s_floor = 1 / 101` (matching `1 / (1 + 100)` at depletion in 
 
 ---
 
-## 4. DIN forcing, units, and record-interval limit
+## 4. DIN forcing, units, and interval of the records
 
 DIN is read either from the run's primary dataset (`din_var`, default `"DIN"`) or from role `din` of an auxiliary stream (`bgc_stream`, e.g. `NO3` in NEMO–PISCES or `DIN` in FESOM2–REcoM). Unlike `biofouling`, `regulated_sinking` does not read temperature, salinity, or `data.ts_convention`.
 
 - **3-D field required:** DIN must have a vertical dimension. A 2-D surface DIN map, a `level: top` stream role, or any `cf_latlon` stream role is refused before any output and in `kelp info` (`din (<source>) has no vertical dimension; the module samples it at the particle's depth and does not spread a surface or column field over the water column; valid: a 3-D variable`).
 - **Accepted units:** `mmol/m3` and `mmol m-3` (factor `1.0`) or `mol/m3` and `mol m-3` (factor `1e3`) are recognised automatically from the `units` attribute. Any other or missing `units` attribute is refused unless `din_units` is set to `mmol_m3` (`1.0`) or `mol_m3` (`1e3`). On an auxiliary stream whose `din` role sums multiple variables, all members must agree in units unless the stream role sets `units:` (checked even when `din_units` is set).
-- **Record-interval limit (`max_bgc_interval_s`):** defaults to `432000.0 s` (`5 days`, with a `60 s` tolerance), checked on the unshifted source timestamps over the records each realization reads (including the cycle seam under `time.on_exhausted: cycle` on primary output, and in `kelp info`). Raise `max_bgc_interval_s` explicitly for monthly DIN archives; any value other than `432000.0` is recorded as `regulated_sinking_max_bgc_interval_s`.
+- **Interval of the records (`max_bgc_interval_s`):** where DIN records are further apart than `432000.0 s` (the default, `5 days`, with a `60 s` tolerance), `kelp info` and the run give a warning, and the run goes on with DIN interpolated linearly in time. The interval is measured on the unshifted source timestamps over the records each realization reads (including the cycle seam under `time.on_exhausted: cycle` on primary output, and in `kelp info`). Monthly DIN smooths single blooms in time; a higher `max_bgc_interval_s` silences the warning. Any value other than `432000.0` is recorded as `regulated_sinking_max_bgc_interval_s`.
 
 ---
 
@@ -138,7 +138,7 @@ All keys live under `modules.regulated_sinking`. Unknown keys, keys belonging to
 | `guard.layer_fraction` | — | `0.5` | `(0, 1]` (fraction of `layer_dz` defining `rs_layer_cross_steps` and layer guards) |
 | `surface_outcome` | — | *(required)* | `clamp_alive` only |
 | `bed_outcome` | — | *(required)* | `clamp_alive`, `to_settled`, `to_retired` |
-| `max_bgc_interval_s` | s | `432000.0` | `> 0` (largest allowed DIN record interval, plus `60 s` tolerance) |
+| `max_bgc_interval_s` | s | `432000.0` | `> 0`; the run warns where DIN records are further apart (plus `60 s`, §4) |
 
 ---
 

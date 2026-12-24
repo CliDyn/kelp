@@ -4,7 +4,7 @@
 
 ## Setup
 
-`modules.regulated_sinking` in 3-D z-level **forward** runs (`fesom2`, `fesom14`, `healpix` `dual`, and side-velocity meshes such as NEMO `cgrid`; refused in 2-D, backward, on FESOM-C sigma, on HEALPix `pixel`, with `rk45`, and with `buoyancy`, `dvm`, `biofouling`, or `oil`): set `law` (`relax` with `k_n` or `logistic` with `n_dep`/`tau_r`/`s_floor`), `w_min`/`w_max` (m d⁻¹), `tau` (h), `surface_outcome: clamp_alive`, `bed_outcome`, and 3-D DIN via `din_var` (refuses `pchip`) or `bgc_stream` (refuses `on_exhausted: cycle`); raise `max_bgc_interval_s` above `432000` s for monthly DIN (`docs/regulated_sinking.md`, `docs/configuration/module_regulated_sinking.md` §8.9)
+`modules.regulated_sinking` in 3-D z-level **forward** runs (`fesom2`, `fesom14`, `healpix` `dual`, and side-velocity meshes such as NEMO `cgrid`; refused in 2-D, backward, on FESOM-C sigma, on HEALPix `pixel`, with `rk45`, and with `buoyancy`, `dvm`, `biofouling`, or `oil`): set `law` (`relax` with `k_n` or `logistic` with `n_dep`/`tau_r`/`s_floor`), `w_min`/`w_max` (m d⁻¹), `tau` (h), `surface_outcome: clamp_alive`, `bed_outcome`, and 3-D DIN via `din_var` (refuses `pchip`) or `bgc_stream` (refuses `on_exhausted: cycle`); monthly DIN runs with a warning (`docs/regulated_sinking.md`, `docs/configuration/module_regulated_sinking.md` §8.9)
 
 ## Keys
 
@@ -32,8 +32,8 @@ Both are exclusive vertical writers (refused with `buoyancy`, `dvm`, `oil`,
 and each other; allowed with `bgc_traits`, `windage`, `stokes`). Both
 require `surface_outcome: clamp_alive` (`to_surfaced` is refused), require
 every field to have a vertical dimension (`cf_latlon` and 2-D fields are
-refused), and enforce `max_bgc_interval_s: 432000.0` (5 d + 60 s tolerance)
-on unshifted source timestamps (raise explicitly for monthly BGC).
+refused), and warn where BGC records are further apart than
+`max_bgc_interval_s` (default `432000.0`, 5 d); monthly BGC runs with that warning.
 - *`biofouling`* reads primary `temp_var`/`salt_var` (refuses `pchip`;
   requires kelvin/Celsius `units` on `temp_var`; declares
   `reads_ts_convention() = True`), reads algae/NPP from primary (one

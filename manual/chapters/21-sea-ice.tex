@@ -447,33 +447,39 @@ silently. The user must declare one of three conventions:
   \item \emph{Start-stamped means} (e.g.\ GRIB-derived archives stamped at \code{00:00} of the averaging day):
     \conf{data.time\_stamp: start} and \conf{data.time\_window: calendar\_day}.
 \end{enumerate}
+For longer means the window of the last two is \code{calendar\_month} or a duration such as \code{5 d}.
 Instantaneous snapshots use \conf{data.time\_averaging: instant} (or \conf{time\_stamp: instant} with
 \conf{time\_window}).
 
-\emph{Source-stamp cadence.} Monthly-mean sea-ice velocity components underestimate Lagrangian drift speeds by
-roughly a factor of two compared with daily components \citep{docquier2017sea}. \fn{source\_axis} therefore
+\emph{Interval of the records.} Monthly-mean sea-ice velocity components underestimate Lagrangian drift speeds by
+roughly a factor of two compared with daily components \citep{docquier2017sea}. Interpolating longer means to daily
+files does not bring this back, and nothing in such files shows it; only daily or finer output of the model helps.
+A long run on 5-day or monthly ice is possible, with a drift that is too slow. \fn{source\_axis}
 performs a header-only pass over every source file of \conf{mode.var\_u} \emph{before} any midpoint shift or
 window placement, differencing consecutive decoded timestamps in the axis's own CF calendar (so a \code{noleap}
 step from 28~February to 1~March is exactly \SI{86400}{\second}, never coerced to Gregorian). Over the index
 sequence $\mathcal{I}$ of records the realization actually reads (\fn{records\_read}, using the run loop's
 snap band $10^{-5}\max(|\dt|, 1\,\mathrm{s})$ for time-interpolated RK2/RK4 and $5\times10^{-10}\max(|\dt|,
-1\,\mathrm{s})$ for Euler), \fn{cadence\_decision} enforces:
+1\,\mathrm{s})$ for Euler), \fn{cadence\_decision} requires at least two records and an even spacing:
 \begin{equation}\label{eq:ice-cadence}
   |\mathcal{I}| \ge 2, \qquad
-  \Delta t_{\max} \le \SI{86400}{\second} + \SI{60}{\second}, \qquad
   \Delta t_{\max} - \Delta t_{\min} \le \SI{60}{\second},
 \end{equation}
 where $\Delta t_{\max}$ and $\Delta t_{\min}$ are the largest and smallest consecutive source-stamp intervals
-over $\mathcal{I}$. Measuring on unshifted source stamps is essential: after midpoint shifting, a missing
+over $\mathcal{I}$. Records that all lie one calendar month apart, or all one calendar year, count as evenly spaced too.
+Calendar months differ in length, so they need \conf{numerics.temporal\_interp: true}; records of one length, such as
+the 30-day months of a 360-day calendar, also run in discrete mode with $\dt$ of that length. Where
+$\Delta t_{\max} > \SI{86400}{\second} + \SI{60}{\second}$, the run and \code{kelp info} give a warning, and the run
+goes on with the velocities interpolated linearly in time; no key changes this limit. Measuring on unshifted source stamps is essential: after midpoint shifting, a missing
 6-hourly record at hour~12 (stamps at hours $0, 6, 18, 24$) produces shifted midpoints at $-3, 3, 12, 21$~h,
 whose last two intervals are both $9$~h, so a run that reads only the last three records would not notice the gap.
-Files interpolated in time from longer means to daily records pass this check and keep the slow drift of the means:
-only daily or finer output of the model helps. The same limit holds for the ice stream of \conf{mode: two\_state}, so
-the 5-day means of many MITgcm archives are refused in both modes.
+The ice stream of \conf{mode: two\_state} gives the same warning, for example with the 5-day means of many MITgcm
+archives.
 
 \emph{CF time bounds.} Whenever the time coordinate carries a \code{bounds} attribute naming a $(N_t, 2)$
 bounds variable, \fn{bounds\_check} verifies that every read record $k \in \mathcal{I}$ with finite bounds
-width $w_k = t_{\mathrm{hi},k} - t_{\mathrm{lo},k}$ satisfies $|w_k - \Delta t_{\max}| \le \SI{60}{\second}$,
+width $w_k = t_{\mathrm{hi},k} - t_{\mathrm{lo},k}$ satisfies $|w_k - \Delta t_{\max}| \le \SI{60}{\second}$
+(for records one calendar month apart, a width of 28 to 31 days; one calendar year apart, 360 to 366 days),
 refusing partial first or last averaging windows. When no bounds variable exists, the first record is treated
 as a full averaging window.
 
@@ -570,7 +576,7 @@ over every node $n$ with finite $A_n s_A \ge A_{\mathrm{floor}}$ and finite $(u_
 great-circle length (on \code{mesh.r\_earth}) of the shortest element edge incident on node $n$. If the 99th
 percentile of $q_n$ exceeds $0.5$, KELP emits a \code{UserWarning} advising a smaller \conf{numerics.dt}.
 
-\codeanchor{\fn{clock\_text}, \fn{SourceAxis}, \fn{source\_axis}, \fn{records\_read}, \fn{cadence\_decision},
+\codeanchor{\fn{clock\_text}, \fn{SourceAxis}, \fn{source\_axis}, \fn{records\_read}, \fn{cadence\_decision}, \fn{calendar\_form}, \fn{cadence\_warning},
 \fn{bounds\_check}, \fn{check\_discrete\_clock}, \fn{units\_scan}, \fn{units\_recheck},
 \fn{attribute\_disagrees}, \fn{conc\_segments}, \fn{decide\_units}, \fn{stream\_units}, \fn{speed\_warning},
 \fn{preflight\_ice}, \fn{info\_block}, \fn{ice\_attributes} (\srcfile{engine/primary\_ice.py});
@@ -940,8 +946,9 @@ auxiliary stream enforces three sea-ice-specific checks:
     realizations' read records. The first source file read by the run \emph{must} contain ice (deciding
     fraction or percent); an ice-free or ambiguous first file is refused. The decision is stored in
     \code{ice\_conc\_units\_decision} (with basename path) and, where present, \code{ice\_conc\_units\_attribute}.
-  \item \emph{Cadence and step-end coverage.} The stream requires unshifted source-stamp intervals
-    $\le \SI{86400}{\second} + \SI{60}{\second}$ (\fn{MAX\_ICE\_INTERVAL\_S}) and plans every step-end instant
+  \item \emph{Record interval and step-end coverage.} Unshifted source stamps more than
+    $\SI{86400}{\second} + \SI{60}{\second}$ apart give a warning (\cref{sec:ice-clocks}), and the run goes on. The
+    stream plans every step-end instant
     $t_{\mathrm{end}}$ alongside the RK stage times (including for Euler and RK2, where no stage hits
     $t_{\mathrm{end}}$), ensuring coverage, cache residency, and read-ahead for \fn{stream\_ice\_inputs}.
   \item \emph{HEALPix open water and FESOM2 vector frame.} On HEALPix ice streams, \code{u}, \code{v},

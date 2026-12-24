@@ -48,8 +48,8 @@ are refused with specific guidance.
 | `waves_stream` | — | *(unset)* | Entry of `data.aux_streams` with roles `hs` (`m`) and `<period_kind>` (`s`). |
 | `ice_stream` | — | *(unset)* | Entry of `data.aux_streams` with the reader of the run's own mesh (`fesom2`, `healpix`, `nemo`, or `mitgcm`) and roles `conc`, `u`, `v`. |
 | `dt_vert_s` | `s` | `60.0` | Finite `> 0`. Target vertical sub-step for droplet rise (`n_sub = max(1, ceil(|dt| / dt_vert_s))`). |
-| `max_forcing_interval_h` | `h` | `6.0` | Finite `> 0`. Maximum accepted interval between consecutive `atmos_stream` or `waves_stream` records. |
-| `ice_max_interval_d` | `d` | `1.0` | Finite `> 0`. Maximum accepted interval between consecutive `ice_stream` records. |
+| `max_forcing_interval_h` | `h` | `6.0` | Finite `> 0`. The run warns where consecutive `atmos_stream` or `waves_stream` records are further apart (§4.2). |
+| `ice_max_interval_d` | `d` | `1.0` | Finite `> 0`. The same for the `ice_stream` records. |
 | `seed` | — | `numerics.diffusion.seed` | Integer in `[0, 2^64)`. Seed for entrainment and droplet-size draws. |
 
 **Law-specific key refusals.** With `evaporation: fractions`, the keys `f_max`,
@@ -64,23 +64,27 @@ per particle in surface runs and 117 bytes with entrainment (+49 bytes). Adding
 adds seven `float64` properties (`oil_c1` to `oil_c7`, +56 bytes), for 148 bytes
 per particle in surface runs and 197 bytes with entrainment.
 
-### 4.2 Which forcing is needed for which process, and cadence limits
+### 4.2 Which forcing is needed for which process, and the interval of the records
 
-| Process | Source | Roles and units | Sampled when | Cadence limit |
+| Process | Source | Roles and units | Sampled when | Warning when records are further apart than |
 |---|---|---|---|---|
-| Seawater state (`rho_w`, `nu`) & Fingas `T` | primary ocean output | `temp_var` (K or °C), `salt_var` | Step start (`passive_step`) | Ocean output cadence |
-| Wind drag (`windage > 0`) | `atmos_stream` | `u10`, `v10` (`m s-1`) | Every RK stage (`active_stage`) | `<= max_forcing_interval_h` (default `6 h`) |
-| Entrainment breaking (`F_bw`), `jonswap_from_wind`, `medslik` or `fractions` evaporation, `emulsification` | `atmos_stream` | `u10`, `v10` (`m s-1`) | Step start (`passive_step`) | `<= max_forcing_interval_h` (default `6 h`) |
-| Wave entrainment (`sea_state: waves`) | `waves_stream` | `hs` (`m`), `tp`/`tm02`/`tm01` (`s`) | Step start (`passive_step`) | `<= max_forcing_interval_h` (default `6 h`) |
-| Ice drift ramp (`ice_ramp: true`) and wave damping `(1 - A)` | `ice_stream` (`fesom2`, `healpix`, `nemo`, or `mitgcm`) | `conc` (auto-decided fraction/percent), `u`, `v` | Every RK stage (`active_stage` lock) and step end (`post_step`/`post_resolve`) | `<= ice_max_interval_d` (default `1 d`) |
+| Seawater state (`rho_w`, `nu`) & Fingas `T` | primary ocean output | `temp_var` (K or °C), `salt_var` | Step start (`passive_step`) | no warning |
+| Wind drag (`windage > 0`) | `atmos_stream` | `u10`, `v10` (`m s-1`) | Every RK stage (`active_stage`) | `max_forcing_interval_h` (default `6 h`) |
+| Entrainment breaking (`F_bw`), `jonswap_from_wind`, `medslik` or `fractions` evaporation, `emulsification` | `atmos_stream` | `u10`, `v10` (`m s-1`) | Step start (`passive_step`) | `max_forcing_interval_h` (default `6 h`) |
+| Wave entrainment (`sea_state: waves`) | `waves_stream` | `hs` (`m`), `tp`/`tm02`/`tm01` (`s`) | Step start (`passive_step`) | `max_forcing_interval_h` (default `6 h`) |
+| Ice drift ramp (`ice_ramp: true`) and wave damping `(1 - A)` | `ice_stream` (`fesom2`, `healpix`, `nemo`, or `mitgcm`) | `conc` (auto-decided fraction/percent), `u`, `v` | Every RK stage (`active_stage` lock) and step end (`post_step`/`post_resolve`) | `ice_max_interval_d` (default `1 d`) |
 
 Because breaking-wave entrainment `(U10 - 5)+` and emulsification `(U10 + 1)^2`
 depend nonlinearly on wind speed, daily-mean winds substantially underestimate
-entrainment and emulsification compared with hourly or 6-hourly forcing. KELP
-therefore enforces `max_forcing_interval_h: 6.0` by default on both
-`atmos_stream` and `waves_stream`; coarser forcing is accepted only when
-`max_forcing_interval_h` is raised explicitly, and the chosen value is recorded
-in `oil_max_forcing_interval_s`.
+entrainment and emulsification compared with hourly or 6-hourly forcing. Waves
+worked out from the wind (`jonswap_from_wind`) come out too small as well. A
+monthly mean wind loses much more
+([surface_drift/setup.md](../surface_drift/setup.md) §3.3), and longer means of
+the ice drift too slowly ([sea_ice/pure.md](../sea_ice/pure.md) §3). KELP
+therefore gives a warning where the records are further apart than the last
+column says, and the run goes on with linear interpolation in time. A higher
+value of the key silences the warning; `oil_max_forcing_interval_s` in the
+output records the value for wind and waves.
 
 ## 6. Backward runs, restarts, module combinations, and scope
 

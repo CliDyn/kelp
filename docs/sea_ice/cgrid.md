@@ -36,7 +36,7 @@ For an auxiliary stream the message is prefixed by `data.aux_streams.<name>: `. 
 
 On NEMO global rasters with halo or north-fold copies, empty (`NaN`) copies pass while two different finite values at the same canonical point are refused after the closed-side check.
 
-**Records at most one day apart.** Both modes refuse ice records further apart than one day, so 5-day means, common in MITgcm archives, and monthly means do not run. Means over longer periods give too slow a drift, and interpolating them to daily files does not change that; the ice has to come from daily or finer output of the model ([pure.md](pure.md), "Cadence on the source stamps"). `modules.iceberg` takes 5-day ice with `ice_max_interval_d: 5`.
+**Records more than one day apart.** Both modes give a warning and run, for example with the 5-day means that are common in MITgcm archives. The drift of such means is too slow, and interpolating them to daily files does not change that ([pure.md](pure.md), "Cadence on the source stamps").
 
 **Units and daily means.** Concentration units (fraction in SI3 and MITgcm, percent in CMIP6) are decided from the values as on other meshes ([§7](data_checks.md)). In NEMO SI3, ice-free water carries 1 % of the ocean velocity below the ice threshold; a daily mean of raw NEMO output over a cell that was ice-covered for only part of the day mixes hours of that 1 % ocean velocity into the mean. `mesh.rotation` does not rotate side speeds because the flux scheme works in each cell's own axes.
 

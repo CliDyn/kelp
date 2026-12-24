@@ -1445,12 +1445,13 @@ is opened by the capability matrix (\srcfile{engine/capabilities.py}), the pair-
     and horizontal diffusion off or with composition \code{split} or \code{split\_rk}. Refused with
     \code{rk45} (row \code{rk45}), \code{pchip} (registry primary-passive and velocity-term checks), and
     \code{combined} diffusion (pair rule \code{oil\_combined}, even when wind drag and ice lock are off).
-  \item \emph{Forcing cadence limits:} because breaking-wave entrainment $(U_{10} - 5)_+$ and
+  \item \emph{Records far apart:} because breaking-wave entrainment $(U_{10} - 5)_+$ and
     emulsification $(U_{10} + 1)^2$ are nonlinear in wind speed, daily-mean winds systematically
-    underpredict both processes. By default, \conf{atmos\_stream} and \conf{waves\_stream} are refused when
-    unshifted source-stamp intervals exceed \conf{max\_forcing\_interval\_h} $= \SI{6}{\hour}$, and
-    \conf{ice\_stream} when intervals exceed \conf{ice\_max\_interval\_d} $= \SI{1}{\day}$. Coarser
-    forcing is accepted only by raising those keys explicitly.
+    underpredict both processes, and monthly means much more (\cref{sec:surf-wind-disc}). The run warns where
+    unshifted source stamps of \conf{atmos\_stream} or \conf{waves\_stream} are further apart than
+    \conf{max\_forcing\_interval\_h} (default \SI{6}{\hour}), or those of \conf{ice\_stream} further apart than
+    \conf{ice\_max\_interval\_d} (default \SI{1}{\day}), and goes on with linear interpolation in time. Raising the keys
+    silences the warning.
   \item \emph{Backward runs} (\conf{mode.time\_dir} $< 0$): configurations with \conf{vertical: true} are
     refused through \fn{Oil.backward\_policy()} ($= \code{REFUSE}$) and custom \fn{Oil.backward\_refusal()}. With
     \conf{vertical: false} (2-D or surface-slick 3-D), \conf{oil} runs under
@@ -1565,7 +1566,7 @@ independent reference modules (\srcfile{tests/\_oil\_reference.py},
   \item \emph{Configuration, core hooks, and AST compliance}
     (\srcfile{tests/test\_oil\_config.py}, \srcfile{tests/test\_\allowbreak core\_widenings.py},
     \srcfile{tests/test\_physics\_ast.py}): validates the 36 keys, legacy-key refusals, capability rows,
-    pair rules, \conf{resuspension} refusal, backward policy, forcing cadence refusals, global attributes,
+    pair rules, \conf{resuspension} refusal, backward policy, checks of the record interval, global attributes,
     64-bit \fn{leg\_summary} sums, and scalar AST/finite-branch compliance of all 20 functions in
     \fn{KERNEL\_FUNCTIONS}.
   \item \emph{Evaporation by boiling fractions} (\srcfile{tests/test\_oil\_fractions.py},

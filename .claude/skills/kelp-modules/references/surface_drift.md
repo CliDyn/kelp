@@ -4,7 +4,7 @@
 
 ## Setup
 
-`modules.windage` and/or `modules.stokes` in 2-D or 3-D z-level (`mode.uv_vertical: layer`) on `fesom2`, `healpix` (`dual`), or side-velocity C-grid meshes (NEMO `cgrid`, `mitgcm`, with `uniform` diffusion only -- isotropic in 3-D -- optional vertical `A_z` mixing in 3-D, and the coast rule ending particles pushed onto or across land as `OUTSIDE` or stranding them as `BEACHED` with `numerics.beaching` `criteria: [on_failure]`; `docs/beaching.md` section 7), forward or backward, with `euler`/`rk2`/`rk4`, linear time reconstruction, diffusion off or `split`/`split_rk`, and `time.on_exhausted: stop` (refused with `modules.sea_ice` in `mode: pure` -- allowed with `mode: two_state`, where locked particles discard them -- on `fesomc`/`fesom14`/`nemo` `tpoint`/`rk45`/`pchip`, with horizontal-velocity statistics items, and in 2-D with `sigma_layer` not null/0 or `sigma_mean: true`): declare the wind (`u10`/`v10` in `m s-1`) and/or wave (`ust0`/`vst0` in `m s-1`, plus `hs` in `m` and `tm01`/`tm02`/`tp` in `s` in 3-D) archives under `data.aux_streams` (`cf_latlon`, `fesom2`, or `healpix` at the run's `nside`; remap foreign-`nside` HEALPix winds to `cf_latlon` first; raise `max_forcing_interval_h` above the 6-h default for coarser forcing, e.g. `24` for daily); set `windage.wind_factor` as a fraction in `[0, 0.1]` (or `{source: seed_column, column: 7}`), plus `windage.stokes_attribution` (`fitted_with_stokes` / `fitted_without_stokes` / `unknown`) whenever `windage` runs beside `stokes` (`source: waves`); for `stokes` without a wave archive in 2-D only, set `source: wind_fraction` with `wind_fraction` in `(0, 0.03]` (refused with `windage`); prefer `on_missing: zero` (default, writing 1-D `stokes_missing_steps`) for coastal wave products and land-filled reanalysis wind for `windage`. Template: `examples/config_surface_drift.yaml`; verify `Modules:`, `Auxiliary streams`, and `Velocity terms:` with `kelp info` (`docs/surface_drift.md`, `docs/configuration/module_surface_drift.md` section 8.4, `docs/configuration/module_surface_drift.md` section 8.5)
+`modules.windage` and/or `modules.stokes` in 2-D or 3-D z-level (`mode.uv_vertical: layer`) on `fesom2`, `healpix` (`dual`), or side-velocity C-grid meshes (NEMO `cgrid`, `mitgcm`, with `uniform` diffusion only -- isotropic in 3-D -- optional vertical `A_z` mixing in 3-D, and the coast rule ending particles pushed onto or across land as `OUTSIDE` or stranding them as `BEACHED` with `numerics.beaching` `criteria: [on_failure]`; `docs/beaching.md` section 7), forward or backward, with `euler`/`rk2`/`rk4`, linear time reconstruction, diffusion off or `split`/`split_rk`, and `time.on_exhausted: stop` (refused with `modules.sea_ice` in `mode: pure` -- allowed with `mode: two_state`, where locked particles discard them -- on `fesomc`/`fesom14`/`nemo` `tpoint`/`rk45`/`pchip`, with horizontal-velocity statistics items, and in 2-D with `sigma_layer` not null/0 or `sigma_mean: true`): declare the wind (`u10`/`v10` in `m s-1`) and/or wave (`ust0`/`vst0` in `m s-1`, plus `hs` in `m` and `tm01`/`tm02`/`tp` in `s` in 3-D) archives under `data.aux_streams` (`cf_latlon`, `fesom2`, or `healpix` at the run's `nside`; remap foreign-`nside` HEALPix winds to `cf_latlon` first; coarser forcing than `max_forcing_interval_h`, 6 h by default, runs with a warning and loses the drift by changing winds); set `windage.wind_factor` as a fraction in `[0, 0.1]` (or `{source: seed_column, column: 7}`), plus `windage.stokes_attribution` (`fitted_with_stokes` / `fitted_without_stokes` / `unknown`) whenever `windage` runs beside `stokes` (`source: waves`); for `stokes` without a wave archive in 2-D only, set `source: wind_fraction` with `wind_fraction` in `(0, 0.03]` (refused with `windage`); prefer `on_missing: zero` (default, writing 1-D `stokes_missing_steps`) for coastal wave products and land-filled reanalysis wind for `windage`. Template: `examples/config_surface_drift.yaml`; verify `Modules:`, `Auxiliary streams`, and `Velocity terms:` with `kelp info` (`docs/surface_drift.md`, `docs/configuration/module_surface_drift.md` section 8.4, `docs/configuration/module_surface_drift.md` section 8.5)
 
 ## Keys
 
@@ -16,7 +16,7 @@ modules:
     depth: 0.1                  # 3-D taper depth in (0, 10] m, or surface_only (2-D always w = 1)
     relative_wind: false        # true subtracts stage physical ocean velocity
     stokes_attribution: fitted_without_stokes   # required with stokes (source: waves); refused without stokes
-    max_forcing_interval_h: 6.0 # longest accepted wind record interval, hours
+    max_forcing_interval_h: 6.0 # hours; a warning where wind records are further apart
   stokes:                       # 2-D or 3-D z-level (fesom2, healpix dual, or C-grid; needs data.aux_streams)
     source: waves               # waves (default) | wind_fraction (2-D only, refused with windage)
     stream: waves               # required: roles ust0, vst0 (+ hs, tm01/tm02/tp in 3-D) or u10, v10 (wind_fraction)
@@ -25,7 +25,7 @@ modules:
     period_kind: tm01           # tm01 | tm02 | tp (waves; names period role, not converted)
     on_missing: zero            # zero (+0.0, counted in stokes_missing_steps) | fail (waves)
     # wind_fraction: 0.015      # c_s in (0, 0.03] (required with source: wind_fraction)
-    max_forcing_interval_h: 6.0 # longest accepted wave/wind record interval, hours
+    max_forcing_interval_h: 6.0 # hours; a warning where wave/wind records are further apart
 ```
 
 ## Rules
@@ -48,8 +48,9 @@ items, and in 2-D with `mode.sigma_layer` not null/0 or `mode.sigma_mean:
 true`). Both read
 `data.aux_streams` (`cf_latlon`, `fesom2`, or `healpix` on the run's own
 `nside`; foreign-`nside` HEALPix wind is remapped to `cf_latlon` first) with
-strict units (`m s-1`, `m`, `s`) and default `max_forcing_interval_h: 6`
-(raise to `24` for daily forcing). `windage.wind_factor` is a **fraction**
+strict units (`m s-1`, `m`, `s`) and warn where records are further apart than
+`max_forcing_interval_h` (6 h by default; prefer hourly to 6-hourly wind,
+`docs/surface_drift/setup.md` §3.3). `windage.wind_factor` is a **fraction**
 in `[0, 0.1]` (not percent) or `{source: seed_column, column: k}` (`k >= 7`,
 not written to trajectory output); pairing `windage` with `stokes` (`waves`)
 requires `windage.stokes_attribution` (`fitted_with_stokes`,

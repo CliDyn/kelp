@@ -25,7 +25,9 @@
   sub-step motion, `temporal_interp: true` with `dt` < file step that puts every
   record on a step boundary (refused otherwise; kelp-config, step 3). If you want
   one step per snapshot, `temporal_interp: false` with `dt` = file step. A
-  long run on short/periodic forcing → `on_exhausted: cycle`.
+  long run on short/periodic forcing → `on_exhausted: cycle` (refused with auxiliary streams).
+  Decades and more on 5-day or monthly output are allowed; with `modules:` KELP then warns
+  about what the long means lose (skill **kelp-modules**, step 2).
 - **Diffusion:** none → omit. Constant eddy diffusivity → `scheme: uniform`
   with `kh_zonal`/`kh_meridional` (m²/s) and a `seed`. Spatially-varying `Kh`
   from the dataset → `scheme: em` (Euler–Maruyama, the safe general choice);

@@ -119,9 +119,9 @@ modules:
     # bed_map: {map: bed, under: footprint}  # bed from data.maps.bed; under: footprint (default) | centre
     boundaries_as_coast: false            # set true on a regional FESOM2/HEALPix mesh; refused on C-grids (which know open edges)
     mass_quantum_kg: 1000.0
-    max_forcing_interval_h: 6.0           # wind cadence limit, h
-    ocean_max_interval_d: 1.0             # ocean cadence limit, d
-    ice_max_interval_d: 1.0               # ice cadence limit, d
+    max_forcing_interval_h: 6.0           # h; a warning where wind records are further apart
+    ocean_max_interval_d: 1.0             # d; the same for the ocean
+    ice_max_interval_d: 1.0               # d; the same for the sea ice
 
 statistics:
   output_path: berg_statistics.zarr

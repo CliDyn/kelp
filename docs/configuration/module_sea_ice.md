@@ -184,8 +184,8 @@ refuses any changed setting.
 - **Ice stream checks.** The units (fraction or percent) are decided from the
   values of the first file of the ice stream; where it holds no ice at all, they
   must be declared, `conc: {name: a_ice, units: "1"}` or `units: "%"` in the
-  stream's `variables` (else the run is refused); source-stamp cadence must be `<= 1 d` (+60 s), coverage
-  includes every step end `t_end`, and HEALPix streams apply the open-water
+  stream's `variables` (else the run is refused); ice records more than 1 d (+60 s) apart
+  give a warning ([sea_ice/pure.md](../sea_ice/pure.md) §3), coverage includes every step end `t_end`, and HEALPix streams apply the open-water
   rule and the 5 % non-finite guard over ice pixels (`sea_ice/data_checks.md` §10.5).
 
 **Output and `kelp info`.** All per-particle summaries are 1-D `(trajectory,)`

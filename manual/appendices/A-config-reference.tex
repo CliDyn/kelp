@@ -545,7 +545,7 @@ wind\_factor & float or map & required & Dimensionless fraction $\alpha \in [0, 
 depth & float (m) or str & \code{0.1} & Finite taper depth $D \in (0, 10]$~m giving $w(d)=\operatorname{clip}(1-d/D,0,1)$ in 3-D, or \code{surface\_only} ($w(d)=1$ for $d \le 0$, else $0$). In 2-D runs, $w = 1$ unconditionally and particle depth is not read. \\
 relative\_wind & bool & \code{false} & When \code{false}, uses absolute 10-m wind; when \code{true}, subtracts the stage's physical ocean velocity $(\code{u\_base}, \code{v\_base})$ before multiplying by $\alpha\,w(d)\,\tdir$. \\
 stokes\_attribution & str & unset & One of \code{fitted\_with\_stokes}, \code{fitted\_without\_stokes}, or \code{unknown}. Required when \conf{modules.stokes} (\code{source: waves}) is active in the same run; refused without \conf{modules.stokes}. \\
-max\_forcing\_\allowbreak interval\_h & float (h) & \code{6.0} & Finite positive maximum interval (hours) between consecutive unshifted wind records; mapped to \code{max\_interval\_s} $= 3600\times$ this value on the stream requirement. \\
+max\_forcing\_\allowbreak interval\_h & float (h) & \code{6.0} & Finite positive. The run warns where consecutive unshifted wind records are further apart (\cref{sec:surf-stream-checks}). \\
 \bottomrule
 \end{longtable}
 
@@ -566,7 +566,7 @@ transport\_factor & float & \code{0.86} (\code{waves}) & Directional-spreading r
 period\_kind & str & \code{tm01} (\code{waves}) & Names the 3-D period role: \code{tm01} (first-moment mean period), \code{tm02}, or \code{tp}. Recorded in output attributes without conversion. \\
 on\_missing & str & \code{zero} (\code{waves}) & Action when \code{ust0}/\code{vst0} is missing: \code{zero} (adds $+0.0$ and counts step-start missingness in trajectory-scope \code{int32} \code{stokes\_missing\_steps}) or \code{fail} (triggers failed-stage reversion). \\
 wind\_fraction & float & required (\code{wind\_}\allowbreak\code{fraction}) & Dimensionless fraction $c_s \in (0, 0.03]$ (not percent) of 10-m wind; refused with \code{source: waves}. \\
-max\_forcing\_\allowbreak interval\_h & float (h) & \code{6.0} (all) & Finite positive maximum interval (hours) between consecutive unshifted wave or wind records; mapped to \code{max\_interval\_s} $= 3600\times$ this value. \\
+max\_forcing\_\allowbreak interval\_h & float (h) & \code{6.0} (all) & Finite positive. The run warns where consecutive unshifted wave or wind records are further apart (\cref{sec:surf-stream-checks}). \\
 \bottomrule
 \end{longtable}
 
@@ -616,8 +616,8 @@ atmos\_stream & str & \code{null} & Entry of \conf{data.aux\_streams} supplying 
 waves\_stream & str & \code{null} & Entry of \conf{data.aux\_streams} supplying roles \code{hs} (m) and \code{<period\_kind>} (s). \\
 ice\_stream & str & \code{null} & Entry of \conf{data.aux\_streams} with the reader of the run's own mesh (\code{fesom2}, \code{healpix}, \code{nemo}, or \code{mitgcm}) supplying roles \code{conc}, \code{u}, \code{v}. \\
 dt\_vert\_s & float (s) & \code{60.0} & Target vertical sub-step $> 0$ for droplet rise ($N_{\mathrm{sub}} = \max(1, \lceil|\dt|/\text{\conf{dt\_vert\_s}}\rceil)$). \\
-max\_forcing\_\allowbreak interval\_h & float (h) & \code{6.0} & Maximum accepted interval $> 0$ between consecutive \conf{atmos\_stream} or \conf{waves\_stream} records. \\
-ice\_max\_interval\_d & float (d) & \code{1.0} & Maximum accepted interval $> 0$ between consecutive \conf{ice\_stream} records. \\
+max\_forcing\_\allowbreak interval\_h & float (h) & \code{6.0} & $> 0$; the run warns where consecutive \conf{atmos\_stream} or \conf{waves\_stream} records are further apart. \\
+ice\_max\_interval\_d & float (d) & \code{1.0} & $> 0$; the same for the \conf{ice\_stream} records. \\
 seed & int & \code{numerics.\allowbreak diffusion.seed} & Unsigned integer seed in $[0, 2^{64})$ for entrainment and droplet-size draws. \\
 \bottomrule
 \end{longtable}
@@ -679,7 +679,7 @@ guard.w\_max & float (\si{m\,s^{-1}}) & \code{null} & Optional bound $>0$ for ou
 guard.layer\_fraction & float & \code{0.5} & Fraction $c_w\in(0,1]$ for \code{bf\_layer\_cross\_steps} and layer guards. \\
 surface\_outcome & str & required & \code{clamp\_alive} only (\code{to\_surfaced} is refused). \\
 bed\_outcome & str & required & \code{clamp\_alive}, \code{to\_settled}, or \code{to\_retired}. \\
-max\_bgc\_interval\_s & float (s) & \code{432000.0} & Largest allowed BGC record interval $>0$ (5~days default, plus \SI{60}{s} tolerance), checked on unshifted source stamps. \\
+max\_bgc\_interval\_s & float (s) & \code{432000.0} & $>0$ (5~days); the run warns where BGC records are further apart (plus \SI{60}{s} tolerance, on unshifted source stamps). \\
 \bottomrule
 \end{longtable}
 
@@ -707,7 +707,7 @@ din\_units & str & \code{null} & Optional override \code{mmol\_m3} or \code{mol\
 guard.\allowbreak layer\_fraction & float & \code{0.5} & Fraction $c_w\in(0,1]$ for \code{rs\_layer\_cross\_steps} and automatic layer guards from $\max(|w_{\min}|,|w_{\max}|)$ (\code{guard.w\_max} is refused). \\
 surface\_outcome & str & required & \code{clamp\_alive} only (\code{to\_surfaced} is refused). \\
 bed\_outcome & str & required & \code{clamp\_alive}, \code{to\_settled}, or \code{to\_retired}. \\
-max\_bgc\_interval\_s & float (s) & \code{432000.0} & Largest allowed DIN record interval $>0$ (5~days default, plus \SI{60}{s} tolerance), checked on unshifted source stamps. \\
+max\_bgc\_interval\_s & float (s) & \code{432000.0} & $>0$ (5~days); the run warns where DIN records are further apart (plus \SI{60}{s} tolerance, on unshifted source stamps). \\
 \bottomrule
 \end{longtable}
 

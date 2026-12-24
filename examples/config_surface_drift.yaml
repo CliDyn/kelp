@@ -76,7 +76,7 @@ modules:
     depth: 0.1                            # linear taper from surface to 0.1 m (or surface_only)
     relative_wind: false                  # true subtracts the stage's physical ocean velocity
     stokes_attribution: fitted_without_stokes   # required with stokes (waves): fitted_with_stokes | fitted_without_stokes | unknown
-    max_forcing_interval_h: 6.0           # longest accepted interval between wind records, hours
+    max_forcing_interval_h: 6.0           # hours; a warning where wind records are further apart
   stokes:
     source: waves                         # waves | wind_fraction (2-D only)
     stream: waves

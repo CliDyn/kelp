@@ -134,7 +134,8 @@
   `check_cadence`, `records_bound`, `resolve_streams`, `stream_field_infos`,
   `stream_attributes`, `info_lines`): places every configured stream's decoded
   instants on the primary clock, enforces CF calendar classes, closed-span
-  coverage, mean regularity, and cadence limits on unshifted source stamps,
+  coverage and mean regularity, compares the record interval of the unshifted
+  source stamps with the one a module sets (a warning; a refusal for `dvm`'s light),
   plans resident records and read-ahead bounds, and builds `kelp info` lines
   and `aux_stream_*` trajectory attributes. Trap: `planned_steps` imports
   `kelp.tracking` lazily (one `EXCEPTIONS` entry of
@@ -160,11 +161,11 @@
   failure rule, and any field-kind velocity lock (`FieldLockTerms`,
   `_stream_masked_stage` incl. `lock_thick`/`lock_thick_ok`, `_field_lock_select`). Notes:
   [engine.md](../engine.md).
-- **`engine/primary_cadence.py`** — the limit a module sets on the record
-  interval of a scalar of the run's own output (`PrimaryAxis`,
+- **`engine/primary_cadence.py`** — the warning on the record interval
+  of a field of the run's own output that is longer than a module sets (`PrimaryAxis`,
   `primary_axis`, `check_primary_cadence`): checked on the source stamps
   over the records each realization reads, the seam of `on_exhausted: cycle`
-  included; imported only when a module sets a limit. Notes:
+  included; imported only when a module sets an interval. Notes:
   [engine.md](../engine.md).
 - **`engine/primary_ice.py`** — the clock and units of sea-ice runs, decided
   from the data before any output (`clock_text`, `SourceAxis`, `source_axis`,

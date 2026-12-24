@@ -423,11 +423,14 @@ checks every active stream across every realization (\conf{time.num\_runs}, stag
     single regular pattern determined by the first interval --- fixed ($< 28\,\si{\day} - \SI{60}{\second}$,
     all intervals within $\pm\SI{60}{\second}$), consecutive calendar months ($28\text{--}31\,\si{\day} \pm
     \SI{60}{\second}$), or consecutive calendar years ($360\text{--}366\,\si{\day} \pm \SI{60}{\second}$) ---
-    refusing any gap. Independently, \fn{check\_cadence} enforces each module requirement's
-    \code{max\_interval\_s} and \code{warn\_interval\_s} with a \SI{60}{\second} tolerance: any source interval
-    exceeding $\code{max\_interval\_s} + \SI{60}{\second}$ is refused (naming \code{modules.<m>} and
-    its key \code{max\_forcing\_interval\_h} or \code{max\_bgc\_interval\_s} when the module has one), and a one-record stream is
-    refused whenever a cadence limit is active.
+    refusing any gap. Independently, \fn{check\_cadence} compares the source intervals with the one a module sets,
+    with a \SI{60}{\second} tolerance. Records further apart give a warning, and the run goes on with linear
+    interpolation in time. The keys \conf{max\_forcing\_interval\_h} (wind and waves, \SI{6}{\hour}),
+    \conf{ice\_max\_interval\_d} and \conf{ocean\_max\_interval\_d} (\SI{1}{\day}) and \conf{max\_bgc\_interval\_s}
+    (\SI{5}{\day}) say from which interval on the run warns; a higher value silences the warning. \conf{sea\_ice} has no
+    key and warns above one day. Only \conf{dvm} refuses: light records more than \SI{3}{\hour} apart. A stream
+    with one record has no interval; \conf{dvm} refuses it as light, for the other modules the coverage check decides. Roles
+    and realizations that meet the same length of interval in one stream share one warning (\fn{merge\_roles}).
   \item \emph{Strict units without conversion.} \fn{check\_units} (\srcfile{engine/units.py}) checks each role
     against the module's required units class (\cref{tab:surf-units}). KELP converts no units. The units come
     from \conf{variables.<role>.units} when set, otherwise from the source variable's \code{units} attribute
@@ -809,6 +812,14 @@ integrator.
 area in the middle of the ocean, with the status \code{OUTSIDE} of a particle that left the mesh. The start of the
 run names such a file and warns of seeds outside it; the end of the run counts the particles stopped there, apart
 from those that left the mesh.
+
+\paragraph{Wind averaged over days or months.} A mean wind is the mean of a vector: where the wind turns within the
+averaging period, its parts cancel. A monthly mean wind is therefore much weaker than the wind itself and has no
+storms. The drift of \conf{windage}, and of \conf{stokes} with \conf{source: wind\_fraction}, is then too slow: the steady
+part of the wind still acts, but the way back and forth and the spreading by changing winds are lost. Waves worked out
+from the wind, entrainment of oil and the erosion of icebergs by waves grow with the speed of the wind and come out too
+small. KELP warns where records are further apart than \conf{max\_forcing\_interval\_h} (default \SI{6}{\hour}) and goes on;
+interpolating the means to shorter intervals does not bring the loss back.
 
 \paragraph{Floating objects in 3-D.} The wind acts only within the depth $D$, and \conf{windage} lifts nothing:
 a passive particle follows downward water out of the wind's reach even when seeded at $z = 0$ (a few

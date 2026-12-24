@@ -32,10 +32,10 @@
     time_offset: -60 h      # half of the 5-day averaging length
   ```
 
-- **Sea ice needs daily records.** `modules.sea_ice` refuses records further apart
-  than one day, so the 5-day means of many archives do not run
-  ([sea_ice/cgrid.md](../sea_ice/cgrid.md) §14.1). `modules.iceberg` takes them with
-  `ice_max_interval_d: 5`.
+- **Sea ice from 5-day means.** `modules.sea_ice` and `modules.iceberg` run on the 5-day
+  means of many archives with a warning, and the ice then drifts too slowly
+  ([sea_ice/pure.md](../sea_ice/pure.md) §3). For icebergs `ice_max_interval_d: 5`
+  silences the warning.
 - **Files without a calendar.** Time axes with bare units (`s`, `seconds`) and
   no reference date remain numeric seconds on the run clock.
 - **Iteration numbers from `xmitgcm`.** Opening raw MITgcm output in `xmitgcm`

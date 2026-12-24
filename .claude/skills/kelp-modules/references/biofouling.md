@@ -4,7 +4,7 @@
 
 ## Setup
 
-`modules.biofouling` in 3-D z-level **forward** runs (`fesom2`, `fesom14`, `healpix` `dual`, and side-velocity meshes such as NEMO `cgrid`; refused in 2-D, backward, on FESOM-C sigma, on HEALPix `pixel`, with `rk45`, `pchip`, and with `buoyancy`, `dvm`, `regulated_sinking`, or `oil`): set `r_pl` in `[1e-7, 1e-3]` m, `rho_pl` in `(0, 2000]` kg m⁻³, `surface_outcome: clamp_alive`, `bed_outcome`, 3-D primary `temp_var`/`salt_var` (strict kelvin/Celsius `units`, `data.ts_convention`), and 3-D algae/NPP via primary (`algae_vars`/`npp_vars`) or `bgc_stream` (lists allowed; raise `max_bgc_interval_s` above `432000` s for monthly BGC); size `numerics.dt` to the outer-step coupling limit (`120 s` for `r_pl > 1e-4 m`, `600 s` for `1e-5..1e-4 m`, `3600 s` else). Template: `examples/config_biofouling.yaml`; verify with `kelp info` (`docs/biofouling.md`, `docs/configuration/module_biofouling.md` §8.8)
+`modules.biofouling` in 3-D z-level **forward** runs (`fesom2`, `fesom14`, `healpix` `dual`, and side-velocity meshes such as NEMO `cgrid`; refused in 2-D, backward, on FESOM-C sigma, on HEALPix `pixel`, with `rk45`, `pchip`, and with `buoyancy`, `dvm`, `regulated_sinking`, or `oil`): set `r_pl` in `[1e-7, 1e-3]` m, `rho_pl` in `(0, 2000]` kg m⁻³, `surface_outcome: clamp_alive`, `bed_outcome`, 3-D primary `temp_var`/`salt_var` (strict kelvin/Celsius `units`, `data.ts_convention`), and 3-D algae/NPP via primary (`algae_vars`/`npp_vars`) or `bgc_stream` (lists allowed; monthly BGC runs with a warning); size `numerics.dt` to the outer-step coupling limit (`120 s` for `r_pl > 1e-4 m`, `600 s` for `1e-5..1e-4 m`, `3600 s` else). Template: `examples/config_biofouling.yaml`; verify with `kelp info` (`docs/biofouling.md`, `docs/configuration/module_biofouling.md` §8.8)
 
 ## Keys
 
@@ -24,7 +24,7 @@ modules:
     salt_var: salt              # primary 3-D S
     surface_outcome: clamp_alive  # required; only valid value
     bed_outcome: to_settled     # required: clamp_alive | to_settled | to_retired
-    max_bgc_interval_s: 432000.0  # 5 d default (+60 s); raise for monthly BGC
+    max_bgc_interval_s: 432000.0  # s; a warning where BGC records are further apart (default 5 d)
 ```
 
 ## Rules
@@ -37,8 +37,8 @@ Both are exclusive vertical writers (refused with `buoyancy`, `dvm`, `oil`,
 and each other; allowed with `bgc_traits`, `windage`, `stokes`). Both
 require `surface_outcome: clamp_alive` (`to_surfaced` is refused), require
 every field to have a vertical dimension (`cf_latlon` and 2-D fields are
-refused), and enforce `max_bgc_interval_s: 432000.0` (5 d + 60 s tolerance)
-on unshifted source timestamps (raise explicitly for monthly BGC).
+refused), and warn where BGC records are further apart than
+`max_bgc_interval_s` (default `432000.0`, 5 d); monthly BGC runs with that warning.
 - *`biofouling`* reads primary `temp_var`/`salt_var` (refuses `pchip`;
   requires kelvin/Celsius `units` on `temp_var`; declares
   `reads_ts_convention() = True`), reads algae/NPP from primary (one

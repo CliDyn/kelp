@@ -952,10 +952,11 @@ Biogeochemical units are recognised from \code{units} attributes (\code{mmol/m3}
 \code{mol/m3}, \code{mol m-3} for concentrations; \code{mmol/m3/s}, \code{mol/m3/s}, \code{molC/m3/s} for
 production) or overridden explicitly via \conf{algae\_units} and \conf{npp\_units} (required for per-day
 production such as REcoM \code{mmol\_m3\_d}); members of a summed stream list must share one \code{units}
-attribute unless overridden on the stream role. Every biogeochemical role enforces a record-interval limit
-\conf{max\_bgc\_interval\_s} (default \SI{432000}{s} $= \SI{5}{d}$ plus \SI{60}{s} tolerance) on
-unshifted source timestamps via \srcfile{engine/primary\_cadence.py} or stream cadence checks (single-record
-archives are refused; monthly output requires raising \conf{max\_bgc\_interval\_s}).
+attribute unless overridden on the stream role. Where the records of a biogeochemical role are further apart than
+\conf{max\_bgc\_interval\_s} (default \SI{432000}{s} $= \SI{5}{d}$ plus \SI{60}{s} tolerance, on
+unshifted source timestamps, \srcfile{engine/primary\_cadence.py} or the stream checks), the run warns and goes on
+with linear interpolation in time. Monthly output runs in this way; it smooths single blooms, and a higher value of
+the key silences the warning.
 
 Invalid $T/S$ freezes $(\code{bf\_a}, \code{bf\_r\_tot}, \code{bf\_rho\_tot})$, sets $\code{bf\_w} = 0$,
 and increments only \code{bf\_invalid\_ts\_steps}. Valid $T/S$ with any non-finite \code{algae},
@@ -1104,7 +1105,7 @@ As in \conf{biofouling}, \conf{surface\_outcome} must be \code{clamp\_alive} (\c
 refused so rising cells with $w_{\min} < 0$ remain \code{ALIVE} at the surface and sink again once
 nitrate depletes), \conf{bed\_outcome} may be \code{clamp\_alive}, \code{to\_settled}, or
 \code{to\_retired}, DIN must be a 3-D field with recognised concentration units (or \conf{din\_units}),
-and \conf{max\_bgc\_interval\_s} defaults to \SI{432000}{s} (\SI{5}{d}). Near the bed the sample ends at the last wet layer (\cref{sec:samp-modules}). When DIN is non-finite, $s$ is
+and records further apart than \conf{max\_bgc\_interval\_s} (default \SI{432000}{s}, \SI{5}{d}) give a warning. Near the bed the sample ends at the last wet layer (\cref{sec:samp-modules}). When DIN is non-finite, $s$ is
 held at $s_n$, $w$ is evaluated from that held index via \cref{eq:col-rs-w},
 \code{rs\_invalid\_din\_steps} increments by $1$, and \code{rs\_layer\_cross\_steps} is still tested for
 $\lvert w\rvert\,\dt_{\text{abs}} > c_w\,\Delta z_{\text{layer}}$. Because $w$ is bounded a priori by

@@ -35,7 +35,7 @@ modules:
     depth: 0.1                         # linear taper depth D in (0, 10] m, or surface_only
     relative_wind: false               # true subtracts the stage's physical ocean velocity
     # stokes_attribution: fitted_without_stokes   # required with modules.stokes (source: waves)
-    max_forcing_interval_h: 6.0        # longest accepted interval between wind records, hours
+    max_forcing_interval_h: 6.0        # hours; a warning where wind records are further apart
 ```
 
 - **Keys, defaults, and valid values** (strict parser: unknown keys, booleans
@@ -48,7 +48,7 @@ modules:
 | `depth` | `0.1` | Finite real number in `(0, 10]` m (linear taper `w(d) = clip(1 - d / D, 0, 1)` in 3-D), or `"surface_only"` (`w(d) = 1` at `d <= 0`, else `0`). In 2-D, `w = 1` unconditionally (`z` is not read). |
 | `relative_wind` | `false` | `true` or `false`. |
 | `stokes_attribution` | *(unset)* | `fitted_with_stokes`, `fitted_without_stokes`, or `unknown`. Required when `modules.stokes` (`source: waves`) is in the same run; refused without `modules.stokes`. |
-| `max_forcing_interval_h` | `6.0` | Finite real number `> 0` (hours); maps to `max_interval_s = 3600.0 * max_forcing_interval_h` on the wind stream requirement. |
+| `max_forcing_interval_h` | `6.0` | Finite real number `> 0` (hours). The run warns where wind records are further apart ([surface_drift/setup.md](../surface_drift/setup.md) §3.3). |
 
 - **Run shape, cross-module, and scope rules:**
   - Refused in 2-D runs with `mode.sigma_layer` not null and not `0`, or with
@@ -109,7 +109,7 @@ modules:
     period_kind: tm01                  # tm01 (default) | tm02 | tp (waves; names period role)
     on_missing: zero                   # zero (default, counted) | fail (waves)
     # wind_fraction: 0.015             # c_s in (0, 0.03] (required with wind_fraction)
-    max_forcing_interval_h: 6.0        # longest accepted interval between wave/wind records, hours
+    max_forcing_interval_h: 6.0        # hours; a warning where wave/wind records are further apart
 ```
 
 - **Keys, defaults, and valid values** (strict parser: unknown keys, booleans
@@ -126,7 +126,7 @@ modules:
 | `period_kind` | `tm01` | `waves` | `tm01`, `tm02`, or `tp`: names the 3-D period role and is recorded without conversion (`tm02 <= tm01` overestimates or matches transport; `tp` has no fixed sign of bias). |
 | `on_missing` | `zero` | `waves` | `zero` (missing `ust0`/`vst0` gives `+0.0` drift and counts in `stokes_missing_steps`) or `fail` (stage failure). |
 | `wind_fraction` | *(required)* | `wind_fraction` | Finite real number in `(0, 0.03]` (fraction, not percent). Refused with `source: waves`. |
-| `max_forcing_interval_h` | `6.0` | all | Finite real number `> 0` (hours); maps to `max_interval_s = 3600.0 * max_forcing_interval_h`. |
+| `max_forcing_interval_h` | `6.0` | all | Finite real number `> 0` (hours). The run warns where the records of the stream are further apart ([surface_drift/setup.md](../surface_drift/setup.md) §3.3). |
 
 - **Run shape, missing data, and scope rules:**
   - `source: wind_fraction` is refused in 3-D runs; both sources are refused

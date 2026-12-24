@@ -288,7 +288,7 @@ the tracker was developed privately from 2026-06.
     current minus its top layer, `column_at` the current of the layer that holds the
     depth, and `column_top` the current of the top layer.
     `depth_from` names the property that holds the depth, `offset_const` a constant
-    to subtract first, and `cadence_key` the setting that a refusal of a too long
+    to subtract first, and `cadence_key` the setting that the message on a too long
     record interval names.
   - `PropertySpec(reset=True)` sets a property back at the start of every step, for
     an amount that belongs to one step. A weighted statistics item with
@@ -347,6 +347,21 @@ the tracker was developed privately from 2026-06.
 
 ### Changed
 
+- **Records far apart give a warning, no longer a refusal**
+  (`docs/surface_drift/setup.md` §3.3, `docs/sea_ice/pure.md` §3, `docs/biofouling.md` §5.3).
+  Runs over decades on 5-day or monthly output are now possible with `sea_ice` (both
+  modes), `oil`, `windage`, `stokes`, `biofouling`, `regulated_sinking` and the new
+  `iceberg`: the run and `kelp info` warn and interpolate linearly in time.
+  - `max_forcing_interval_h`, `ice_max_interval_d` and `max_bgc_interval_s` keep their
+    names and defaults. They now say from which interval on the run warns; a higher value
+    silences the warning. `sea_ice` has no key and warns above one day.
+  - `sea_ice` with `mode: pure` takes records one calendar month or one calendar year apart
+    as evenly spaced. A missing record is still refused.
+  - A stream with one record is no longer refused for its missing interval, except as the light
+    of `dvm`; it must still cover the run.
+  - The pages say what longer means lose: monthly mean ice drifts at about half the speed
+    of daily ice, and a monthly mean wind is much weaker than the wind.
+  - Unchanged: `dvm` refuses light records more than 3 h apart.
 - **Coast along the whole step (`src/kelp/engine/coast.py`, `docs/beaching.md`
   section 7).** Previously only the end point of a step was tested for land, so
   a step pushed by wind, waves, sea ice, icebergs, or a horizontal diffusion
@@ -480,7 +495,6 @@ the tracker was developed privately from 2026-06.
   - An existing trajectory file or statistics store that the run replaces is named.
   - The layer-crossing warning of `buoyancy`, `dvm`, `biofouling` and `regulated_sinking`
     says what a longer step does to the result and names a `dt` that lands on the records.
-  - The refusal of sea-ice records more than one day apart asks for daily or finer output.
   - A list of NEMO files with different variables, and a list in `mesh.meshpath`, are refused
     with the keys that take the files.
 - **Names seen by physics modules.** `RunFacts.mesh` and the 3-D capability row

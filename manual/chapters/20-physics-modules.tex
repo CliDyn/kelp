@@ -148,7 +148,7 @@ Five immutable data containers in \srcfile{api/specs.py} carry the static declar
     \code{cadence\_key}) declares a forcing field with
     \fn{role} in \fn{FIELD\_ROLES} (\code{"active\_stage"} or \code{"passive\_step"}), optional vector north
     role \fn{north}, optional top-level slice \code{level="top"}, strict unit class \fn{units}
-    (\srcfile{engine/\allowbreak units.py}), record-interval limits \fn{max\_\allowbreak interval\_s} and
+    (\srcfile{engine/\allowbreak units.py}), record intervals \fn{max\_\allowbreak interval\_s} and
     \fn{warn\_\allowbreak interval\_s}, optional core evaluator (\code{"masked\_uv"} or \code{"conc\_at"}) with
     read-only float \fn{params}, or a primary-dataset scalar variable \fn{source\_var} when
     \code{stream} is \code{"primary"} and \code{role} is \code{"passive\_step"}. On the primary stream,
@@ -331,8 +331,8 @@ Modules request external or primary forcing through \fn{required\_fields()}:
     and rotated at load, while \code{cf\_latlon} vectors are rotated at sample positions.
   \item \emph{Primary passive scalars} (\fn{PrimaryField}): declared with \code{stream} set to \code{"primary"},
     \code{role} set to \code{"passive\_step"}, \code{evaluator=None}, and \fn{source\_var} naming a dataset variable (such as
-    temperature, salinity, or a biogeochemical tracer). Preflight checks the units class and the record interval
-    (\srcfile{engine/\allowbreak primary\_\allowbreak cadence.py}) where the requirement names them, and a module
+    temperature, salinity, or a biogeochemical tracer). Preflight checks the units class and compares the record interval
+    (\srcfile{engine/\allowbreak primary\_\allowbreak cadence.py}) with the one of the requirement where it names them, and a module
     that needs a 3-D field asks \fn{PreflightContext.\allowbreak field\_\allowbreak has\_depth}; \fn{sample\_primary}
     (\srcfile{numerics/\allowbreak stream\_\allowbreak sampling.py}) samples them once per step at $t_{\text{start}}$
     alongside passive auxiliary fields. Primary passive scalars are refused with \conf{pchip} or HEALPix
@@ -343,7 +343,7 @@ Modules request external or primary forcing through \fn{required\_fields()}:
     (\code{params=\{"volume": 0|1\}}) on the same source. When \code{stream} is \code{"primary"} (pure sea-ice
     mode; \cref{sec:ice-preflight}), \fn{preflight\_\allowbreak ice} (\srcfile{engine/\allowbreak primary\_\allowbreak ice.py})
     enforces barycentric node velocities on \code{fesom2}/\code{healpix} or normal U/V side speeds on C-grid
-    meshes, declared clocks, cadence $\le \SI{1}{\day}$, CF time bounds, value-based concentration units per
+    meshes, declared clocks, evenly spaced records (with a warning above \SI{1}{\day}), CF time bounds, value-based concentration units per
     file, and FESOM2 vector frames, and (on node/element meshes) warns when the ice of the start record moves
     more than half a mesh edge in one step; Stage~3 dispatches to \fn{ice\_step\_2d} or \fn{side\_ice\_step}. On
     a \code{fesom2}, \code{healpix}, \code{nemo}, or \code{mitgcm} auxiliary stream (two-state sea ice and oil

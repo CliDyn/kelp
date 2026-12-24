@@ -127,8 +127,10 @@ opened, except the HEALPix 5 % guard, which runs when each record is read:
   attribute `ice_conc_units_decision` (naming the deciding file by its base
   name) and, when the variable carries a `units` attribute,
   `ice_conc_units_attribute`.
-- **Cadence and coverage:** the ice stream requires source-stamp intervals
-  `<= 86 400 s` (+60 s tolerance) and plans every step end `t_end` in addition
+- **Record interval and coverage:** ice records more than one day (+60 s) apart
+  on the source stamps give a warning, and the run goes on; the drift of
+  longer means is too slow ([pure.md](pure.md), "Cadence on the source
+  stamps"). The stream plans every step end `t_end` in addition
   to the RK stage times, so coverage, caching, and read-ahead include the
   end-of-step post evaluation (even for Euler or RK2 where no stage hits
   `t_end`).

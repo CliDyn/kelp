@@ -87,7 +87,7 @@ Entries: [modules/engine.md](modules/engine.md).
 | `engine/streams.py` | auxiliary streams on the clock of the run, coverage and record interval | [engine](engine.md) |
 | `engine/units.py` | accepted units of auxiliary streams | [engine](engine.md) |
 | `engine/velocity_terms.py` | sampling of module fields at the step start and in the stages of an integrator | [engine](engine.md) |
-| `engine/primary_cadence.py` | largest record interval a module accepts in the model output | [engine](engine.md) |
+| `engine/primary_cadence.py` | warning on record intervals of the model output longer than a module sets | [engine](engine.md) |
 | `engine/primary_ice.py` | clock and units of sea-ice runs | [engine](engine.md) |
 
 ### Built-in physics modules (`modules/`)

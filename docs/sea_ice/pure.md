@@ -192,6 +192,7 @@ use:
    00:00 of the averaging day): set `data.time_stamp: start` and
    `data.time_window: calendar_day` (without `data.time_averaging`).
 
+For longer means the window in 2 and 3 is `calendar_month`, or a duration such as `5 d`.
 True instantaneous snapshots take `data.time_averaging: instant` (or
 `data.time_stamp: instant` with `data.time_window`).
 
@@ -199,18 +200,24 @@ True instantaneous snapshots take `data.time_averaging: instant` (or
 
 Where the source files of `mode.var_u` carry CF time bounds (named by the time
 coordinate's `bounds` attribute), preflight checks the width of every record
-the run reads against the established cadence and refuses any record whose
-bounds width differs from the cadence by more than 60 s (naming the record
-index, timestamp, width, and bounds).
+the run reads against the interval of the records and refuses any record whose
+bounds width differs from it by more than 60 s (naming the record index,
+timestamp, width, and bounds). For records one calendar month apart any width of
+28 to 31 days passes, for records one calendar year apart any of 360 to 366 days.
 
 Without CF time bounds in the files, the run treats the first record as a full
 averaging window.
 
 ### Cadence on the source stamps
 
-Monthly-mean sea-ice velocity components underestimate drift speed by roughly
-a factor of two compared with daily components (Docquier et al. 2017).
-Preflight therefore reads the **decoded source timestamps** of `mode.var_u`
+**What longer means lose.** Ice velocities averaged over a month drift at about
+half the speed of daily ones (Docquier et al. 2017). Interpolating longer means
+to daily files does not bring the lost speed back, and nothing in such files
+shows it. Take daily or finer output of the model where it exists. A long run
+on 5-day or monthly ice is possible; state with its result that the drift is
+too slow.
+
+Preflight reads the **decoded source timestamps** of `mode.var_u`
 header-only — **before** any midpoint shift or stamp placement — differences
 them in the axis's own CF calendar (so a `noleap` daily step across 28
 February is 1 day, never coerced to Gregorian), and checks every record the
@@ -219,13 +226,18 @@ interpolation mode and the end record of the last step in discrete mode):
 
 - At least two records are required (`"the ice cadence cannot be established
   from one record"`).
-- The largest interval between consecutive read records must be at most
-  `86 400 s + 60 s` (daily or finer; monthly and 5-day archives are refused).
-  Files interpolated in time from longer means to daily records pass this check
-  and keep the slow drift of the means: only daily or finer output of the model
-  helps.
-- The intervals must be regular: `max(Δt) − min(Δt) <= 60 s` (missing days and
-  cadence changes are refused).
+- Records more than one day apart (`86 400 s + 60 s`) give a warning in
+  `kelp info` and in the run, and the run goes on with the velocities
+  interpolated linearly in time. The module has no key for this limit.
+- The records must be evenly spaced: `max(Δt) − min(Δt) <= 60 s`, or all one
+  calendar month apart, or all one calendar year apart. A missing record is
+  refused, and so is a change of the interval.
+
+Calendar months differ in length, so they need `numerics.temporal_interp: true`;
+with RK2 and RK4, `dt` must land on every record
+([time_integration.md](../time_integration.md)). Records of one length also run in
+discrete mode with `dt` of that length, for example the 30-day months of a
+360-day calendar.
 
 Measuring on the unshifted source stamps prevents a midpoint shift from hiding
 a missing record (for example, end-stamped 6-hourly records at hours 0, 6, 18,
@@ -390,5 +402,5 @@ release dates instead).
 | Config load (`resolve_config`) | `numerics.uv_interp` not `barycentric` (node meshes) or `side` (C-grid meshes), `temporal_reconstruction: pchip`, `mode.sigma_layer` not null/0, `mode.var_u`/`var_v` unset, no declared clock, HEALPix `pixel` geometry, `time.on_exhausted: cycle`, or HEALPix without `mesh.wet_mask_vars` | Facts refusal naming `modules.sea_ice` and the key to set ([configuration/module_sea_ice.md](../configuration/module_sea_ice.md) §8.3). |
 | Config load (`statistics`) | `u`/`v`/`u_eddy`/`v_eddy` quantities, `log_properties`, `extrema`, `references`, or items not handling `RETIRED` | Refused naming the offending key ([statistics.md](../statistics.md)). |
 | Reader open / `prepare` | FESOM2 `FESOM_autorotate_back_to_geo = 0` with `FESOM_force_rotation != 0`; non-yearly FESOM2 directory or year gap; missing `mode.var_v` in separate `v` file; HEALPix wet-mask grid mismatch | Refused before any output, naming the file or store. |
-| Preflight (`preflight_modules`, `preflight_ice`) | Element-layout `u`/`v` (FESOM2); C-grid speeds with non-zero finite values on closed sides ([§14](cgrid.md)); missing `conc_var`; time axis without calendar epoch or unsupported calendar; fewer than 2 read records, cadence `> 86 460 s`, spread `> 60 s`, or CF bounds width differing by `> 60 s`; cumulative discrete-clock drift (on the run's origin, also for a resumed run); a time-interpolated RK `dt` whose steps miss a record (step grid, every realization start); ambiguous/ice-free first file, value `> 101`, or inconsistent units across files; `landfast_gate: depth` without bathymetry | Refused before any output (and by `kelp info`, exit 1), naming the realization when `time.num_runs > 1`. |
+| Preflight (`preflight_modules`, `preflight_ice`) | Element-layout `u`/`v` (FESOM2); C-grid speeds with non-zero finite values on closed sides ([§14](cgrid.md)); missing `conc_var`; time axis without calendar epoch or unsupported calendar; fewer than 2 read records, records not evenly spaced (a missing record), or CF bounds width unlike the interval of the records (by `> 60 s`); cumulative discrete-clock drift (on the run's origin, also for a resumed run); a time-interpolated RK `dt` whose steps miss a record (step grid, every realization start); ambiguous/ice-free first file, value `> 101`, or inconsistent units across files; `landfast_gate: depth` without bathymetry | Refused before any output (and by `kelp info`, exit 1), naming the realization when `time.num_runs > 1`. |
 | Direct API (`run_single_realization`, `track_particles`) | Calling with a resolved `sea_ice` module without `preflight_ice` attached (`ResolvedModules.primary_ice`) | Refused by `check_preflighted`. |
