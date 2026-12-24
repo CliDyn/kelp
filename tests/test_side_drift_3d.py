@@ -495,8 +495,8 @@ def test_beside_mixing(tmp_path, monkeypatch):
     np.testing.assert_allclose(x[:, 1] * H, lon_end, rtol=0, atol=1e-12)
     np.testing.assert_allclose(y[:, 1] * H, np.where(done, lat_k, lat), rtol=0, atol=1e-12)
     bed = np.where(lon_end > H, 20.0, 100.0) - BED_GAP
-    want = reflect_depth(z + math.sqrt(2.0 * az * DT) * np.array([draws(i)[0] for i in range(P)]),
-                         0.0, bed)
+    want = np.array([reflect_depth(z[i] + math.sqrt(2.0 * az * DT) * draws(i)[0], 0.0, bed[i])
+                     for i in range(P)])
     np.testing.assert_allclose(out["z"][:, 0], want, rtol=1e-12)
     # some leave the shallow side and go deeper than its floor
     assert ((lon > H) & (lon_end < H) & (want > 20.0)).sum() >= 10
