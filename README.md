@@ -276,7 +276,7 @@ annotated template: [`config.yaml`](config.yaml).
 | `temporal_reconstruction` | `linear` | `linear` / `pchip` (4-snapshot monotone cubic; lets RK4 beat RK2 at coarse cadence) |
 | `uv_interp` | `leastsq` | u/v interpolation: `leastsq` (element-layout only) / `barycentric` (node-layout, e.g. FESOM2 `unod`/`vnod` or HEALPix) / `edge_leastsq` (FESOM-style: containing element + edge neighbors; element-layout only) / `side` (velocities on cell sides of an Arakawa C-grid mesh; set automatically by `mesh.nemo_grid: cgrid` and `mesh.type: mitgcm`, no need to name it; legacy YAML value `nemo_cgrid` accepted for NEMO) |
 | `edge_leastsq_bc` | `freeslip` | `edge_leastsq` coastal ghosts: `freeslip` / `noslip` (inert for other methods) |
-| `elem_search` | `local` | containing-element search: `local` (per-step scan) / `walk` (search once at release, then cross edges; identical results; faster on unfused runs — element-layout `barycentric`, `edge_leastsq` — but it switches off the fused node-layout barycentric kernels) |
+| `elem_search` | `null` (auto) | containing-element search: `local` (per-step scan) or `walk` (search once at release, then cross edges); unset/`null` selects `walk` on C-grid side-velocity meshes (writing `elem_search = "walk"` and `restart_elem`) and `local` on every other mesh, with bit-identical results; choose `walk` on unfused paths and `local` on whole-step fused kernels ([docs/localization.md](docs/localization.md) section 7) |
 | `w_interp` | `leastsq` | 3D W: `nearest` / `leastsq` / `barycentric` / `idw` |
 | `sample_interp` | `leastsq` | `sample_vars`: `nearest` / `leastsq` / `barycentric` / `idw` |
 | `velocity_float32` | `false` | keep u/v/w in float32 to halve snapshot memory / I/O |
@@ -506,10 +506,13 @@ the validation campaign and the `-m slow` cross-checks against Parcels.
   FESOM-style edge-neighbor least squares (`edge_leastsq`, with freeslip /
   noslip coastal boundary ghosts) for u/v; four schemes (nearest,
   least-squares, barycentric, inverse-distance) for W and sampled scalars.
-- **Incremental element tracking** (`numerics.elem_search: walk`) — the
+- **Incremental element tracking** (`numerics.elem_search: walk`) -- the
   containing element is searched once at release and then tracked by crossing
-  edges (FESOM-style), with identical results to the per-step search and
-  ~3.6× faster containment on the paths that need it.
+  edges everywhere `local` runs except `rk45`, giving bit-identical results to
+  `local` (including on edges); enabled automatically when `elem_search` is
+  unset on C-grid meshes and worthwhile on unfused runs with many particles,
+  while whole-step fused runs keep `local` ([`docs/localization.md`](docs/localization.md)
+  section 7).
 - **Periodic boundary windows** (`numerics.periodic_lon` / `periodic_lat`) for
   idealized channel and doubly-periodic domains: particles fold back into the
   window after each step (the mesh carries a ghost band past the window; off =

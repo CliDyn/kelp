@@ -22,7 +22,7 @@ numerics:
   dt: 86400.0                   # 1 day (s)
   integrator: rk2               # euler / rk2 / rk4 (rk45 is refused)
   uv_interp: barycentric        # required for the concentration-masked stencil
-  elem_search: local            # walk is refused with pure ice
+  elem_search: local            # node sea-ice kernels search on their own; use walk on C-grid runs (docs/localization.md)
   temporal_interp: true         # recommended; discrete mode needs |dt| = record interval
   temporal_reconstruction: linear
   output_freq: 1

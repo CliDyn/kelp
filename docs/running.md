@@ -279,9 +279,10 @@ README reference and [`configuration.md`](configuration.md); the mechanics are i
   `barycentric` / `edge_leastsq`, plus `edge_leastsq_bc` coastal ghosts) —
   [`interpolation.md`](interpolation.md) §1 (the edge-neighbor method is
   §1.2).
-- **Edge-walk element tracking** (`numerics.elem_search: walk` — search once
-  at release, then cross edges; identical results, faster) —
-  [`localization.md`](localization.md) §7.
+- **Edge-walk element tracking** (`numerics.elem_search: walk` -- search once
+  at release, then cross edges; bit-identical to `local`; choose `walk` on
+  C-grid and unfused runs with many particles and `local` on fused runs) --
+  [`localization.md`](localization.md) section 7.
 - **Horizontal velocity linear in depth** (`mode.uv_vertical: linear`, 3-D
   runs on z-level meshes and on FESOM-C sigma meshes, where it is linear in
   the sigma fraction: node-layout u/v with `uv_interp: barycentric`,

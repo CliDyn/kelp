@@ -250,25 +250,42 @@ $=10^{-10}$ are module constants. All in \srcfile{core/mesh.py}.}
 \section{Tracking the element across edges}\label{sec:loc-walk}
 
 With \conf{numerics.elem\_search: walk} the containing element is searched once, when the run starts
-(or taken from the checkpoint of a resumed run), and afterwards carried from step to step: at every evaluation site the engine starts from
-the carried element and walks across edges towards the position. In an element with signed area $S$
-and compacted vertices $(x_k,y_k)$, the edge coordinates of the point are
+(or taken from the checkpoint of a resumed run), and afterwards carried from step to step: at every
+evaluation site the engine starts from the carried element and walks across edges towards the position.
+In an element with signed area $S$ and compacted vertices $(x_k,y_k)$, the edge coordinates of the
+point are
 \begin{equation}\label{eq:loc-walk}
-  w_k=\frac{\operatorname{sgn}S}{|S|}\,\bigl[(x_{k+1}-x_k)(p_y-y_k)-(p_x-x_k)(y_{k+1}-y_k)\bigr],
+  w_k=\frac{\operatorname{sgn}S}{|S|}\,\bigl[(x_{k+1}-x_k)(p_y-y_k)-(p_x-x_k)(y_{k+1}-y_k)\bigr].
 \end{equation}
-and the point is inside when $\min_k w_k\ge-10^{-6}$; otherwise the walk crosses the edge with the
-most negative $w_k$ into the neighbouring element. An acceptance within $10^{-2}$ of an edge is
-re-checked with the exact containment predicate of \cref{sec:loc-contain}. Every outcome that is not a
-clear containment --- a boundary edge, a two-element cycle, a degenerate element, or 256 steps --- falls
-back to the ring search of \cref{sec:loc-contain}, so the walk returns the same element as the ring
-search wherever that search is exhaustive and finds elements beyond the second ring where it is not.
-The carried element is written to checkpoints. On a 28\,000-element mesh the walk costs
-\SI{35}{ns} per particle against \SI{126}{ns} for the ring search; it runs on the unfused paths only
-(the fused kernels keep their own search), which is why it pays off for element-layout barycentric
-and edge least-squares interpolation and is left at \conf{local} on node-layout runs whose fused
-kernels would otherwise be switched off.
+The point is accepted as inside when $\min_k w_k\ge 10^{-5}$ (re-checked with the exact containment
+predicate of \cref{sec:loc-contain} when $\min_k w_k < 10^{-2}$). When $\min_k w_k < -10^{-6}$, the
+walk crosses the edge with the most negative $w_k$ into the neighbouring element. When $-10^{-6}\le
+\min_k w_k < 10^{-5}$ (closer than $10^{-5}$ of the element's size to an edge), the walk does not
+decide. Every outcome that the walk does not decide --- a point in that edge band, a boundary edge, a
+two-element cycle, a degenerate element, an invalid start, or 256 steps --- goes through the same
+functions as \conf{local} (\fn{find\_nearest\_nodes} and \fn{find\_containing\_elements}), with no
+separate in-loop grid-hash fallback. Elements and verdicts therefore match \conf{local} everywhere,
+including on edges, and a run gives bit-for-bit the same results as \conf{local} wherever the ring
+search is exhaustive (while finding elements beyond the second ring on extremely distorted meshes).
+The carried element is written to checkpoints.
+
+\conf{elem\_search: walk} runs wherever \conf{local} runs except \code{rk45}, including two- and
+three-dimensional C-grid side-velocity runs (with horizontal kicks and C-grid sea-ice stages),
+icebergs on every supported mesh, and pure sea ice. When \conf{numerics.elem\_search} is unset or
+\code{null}, KELP selects \conf{walk} automatically on C-grid side-velocity meshes (where there is no
+whole-step compiled kernel, so outputs write \code{elem\_search = "walk"} and checkpoints write
+\code{restart\_elem} by default) and \conf{local} on every other mesh; an explicit value in the YAML
+stays, and \fn{track\_particles(..., elem\_search=None)} applies the same rule. Measured on $10^6$
+particles with 4 threads, containment on triangles drops from \SI{324}{ns} (\conf{local}) to
+\SI{102}{ns} (\conf{walk}), a three-dimensional RK4 step on cell sides (2 layers) from \SI{1940}{ns}
+to \SI{1020}{ns} (\SI{2400}{ns} to \SI{1300}{ns} with a horizontal kick), and a two-dimensional RK4
+step on cell sides from \SI{2580}{ns} to \SI{1760}{ns}. Choose \conf{walk} where no whole-step
+compiled kernel exists (C-grid runs, unfused paths, and three-dimensional RK4, which has no
+whole-step kernel on any mesh); keep \conf{local} where a whole-step kernel runs (fused least-squares
+kernels ignore \conf{walk} with a warning, and \conf{walk} switches the fused barycentric kernels
+off) and on node-mesh pure sea-ice runs (whose kernels search on their own).
 
 \codeanchor{\fn{\_walk\_containing\_element} and \fn{find\_containing\_elements\_walk} in
 \srcfile{core/mesh.py}; the element neighbours come from \fn{build\_elem\_neighbors}; the tracking
 layer seeds and updates the carried elements (\fn{\_walk\_update\_elems} in
-\srcfile{numerics/integrators.py}).}
+\srcfile{numerics/integrators.py}, \fn{locate\_cells} in \srcfile{numerics/side\_velocity.py}).}

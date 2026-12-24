@@ -724,6 +724,19 @@ def test_nemo_cgrid_mesh_derives_uv_interp_and_refuses_contradictions():
         mk(uv_interp="barycentric")
 
 
+@pytest.mark.parametrize("mesh,options,default", [
+    ("nemo", {"nemo_grid": "cgrid"}, "walk"), ("mitgcm", {}, "walk"),
+    ("nemo", {"nemo_grid": "tpoint"}, "local"), ("fesom2", {}, "local"), ("healpix", {}, "local")])
+def test_the_edge_walk_is_the_default_on_cell_sides_only(mesh, options, default):
+    """Whole-step kernels, which the walk would switch off, exist on the other meshes only; a value
+    named in the configuration stays."""
+    from kelp.core.config import AppConfig, MeshConfig, NumericsConfig
+    mk = lambda **kw: AppConfig(mesh=MeshConfig(type=mesh, options=options),
+                                numerics=NumericsConfig(**kw)).numerics.elem_search
+    assert mk() == default
+    assert [mk(elem_search=how) for how in ("local", "walk")] == ["local", "walk"]
+
+
 @pytest.mark.parametrize("named,ok", [("leastsq", False), ("barycentric", False), ("nemo_cgrid", True), ("side", True), (None, True)])
 def test_load_config_refuses_an_explicit_other_uv_interp_with_nemo_cgrid(tmp_path, named, ok):
     from kelp.core.config import load_config

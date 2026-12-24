@@ -3668,12 +3668,15 @@ def _run_single_realization(
                                  include_dormant=True)
 
     # -- Edge-walk element tracking (numerics.elem_search: walk) --
+    # Named in no configuration (a direct call): as AppConfig sets it.
     # Config is authoritative: "walk" seeds the carried elements with ONE
     # global search at initialization (a restart state that already
     # carries them is resumed warm); "local" strips any carried elems so
     # a walk-run checkpoint resumed under local behaves byte-identically
     # to a pure local run.  The integrators key on state.elem is not None.
-    elem_search = getattr(numerics, "elem_search", "local")
+    elem_search = getattr(numerics, "elem_search", None)
+    if elem_search is None:
+        elem_search = "walk" if mesh.sides is not None else "local"
     if elem_search == "walk":
         if state.elem is None:
             from .core.mesh import find_nearest_nodes as _fnn
@@ -7506,7 +7509,7 @@ def track_particles(
     w_interp: str = "leastsq",
     uv_interp: str = "leastsq",
     edge_leastsq_bc: str = "freeslip",
-    elem_search: str = "local",
+    elem_search: Optional[str] = None,
     Dmin: float = 0.5,
     z0b_min: float = 0.1,
     rk45_tol_m: float = 1.0,
@@ -7601,11 +7604,12 @@ def track_particles(
     edge_leastsq_bc : str
         Boundary ghost value for ``"edge_leastsq"``: ``"freeslip"``
         (default) or ``"noslip"``.  Ignored by the other methods.
-    elem_search : str
+    elem_search : str or None
         Containing-element search strategy: ``"local"`` (per-step
-        nearest-node scan, default) or ``"walk"`` (search once at release,
-        then cross edges incrementally; identical verdicts, unfused paths
-        only).
+        nearest-node scan) or ``"walk"`` (search once at release,
+        then cross edges incrementally; identical results, unfused paths
+        only).  None: ``"walk"`` on a mesh with velocities on the cell
+        sides, else ``"local"``.
     Dmin : float
         Minimum water depth placeholder for vertical-coordinate backends.
     z0b_min : float

@@ -77,8 +77,8 @@ modules:
 - **Where it runs:** `fesom2` (node or element velocities), `healpix` (`dual`),
   and C-grid side-velocity meshes (`mesh.nemo_grid: cgrid`, `mesh.type: mitgcm`;
   MITgcm support is verified on synthetic files), 2-D or 3-D z-levels, forward in
-  time. `numerics.integrator` `euler`, `rk2` or `rk4`; `numerics.elem_search:
-  local`; `numerics.temporal_reconstruction: linear`; `mode.uv_vertical: layer`;
+  time. `numerics.integrator` `euler`, `rk2` or `rk4`; `numerics.elem_search`
+  `local` or `walk` ([localization.md](../localization.md) section 7); `numerics.temporal_reconstruction: linear`; `mode.uv_vertical: layer`;
   `time.on_exhausted: stop`; `numerics.dt` at most `86400` s. On `fesom2` and
   `healpix`, `numerics.uv_interp` is `barycentric` or `leastsq`; on C-grids,
   `numerics.uv_interp` is set to `side` automatically and cutting `mode.max_levels`

@@ -135,7 +135,7 @@ NEMO-specific points to check before running:
 - **Refused combinations**: `rk45`, `temporal_reconstruction: pchip`, `em`/`m1`,
   unequal `kh_zonal` and `kh_meridional` in 3-D, 3-D diffusion with
   `nemo_partial_cells: porous`, beaching without `on_failure` or with `depth` /
-  `use_eta` / `dry_mask_var` / `zone_depth`, `elem_search: walk` in 3-D,
+  `use_eta` / `dry_mask_var` / `zone_depth`,
   `mode.uv_vertical: linear`, `mode.max_levels` below the mesh's full
   interface count in 3-D, `Fdrift3D` / `var_az` / `ncinput_scalars` with
   `tpoint`, `var_az` not on W points or with missing values in wet cells at a
@@ -156,6 +156,10 @@ NEMO-specific points to check before running:
   Use `temporal_interp: true` to sub-step.
 - A run cost: ORCA05 global 3-D, ~9000 particles: ~14 ms per RK4 step on 4
   threads (`docs/nemo/refusals.md` §8; measure on your machine with `kelp-bench`).
+  Leave `numerics.elem_search` unset on C-grid runs: KELP selects `walk`
+  automatically in 2-D and 3-D (there is no whole-step kernel on cell sides,
+  results are bit-identical to `local`, and outputs write `elem_search = "walk"`
+  and `restart_elem`; `docs/localization.md` section 7).
 
 ## Minimal config (2-D surface, ORCA output)
 

@@ -33,7 +33,7 @@ numerics:
   uv_interp: barycentric        # required for node-layout unod/vnod
   w_interp: barycentric         # engages the fused 3-D RK2 path
   sample_interp: barycentric    # barycentric or nearest required for draft-mean T/S
-  elem_search: local            # walk is refused (bergs are moved at coasts)
+  elem_search: local            # keep local for fused 3-D RK2 barycentric; use walk on C-grid or unfused runs (docs/localization.md)
   temporal_interp: true
   temporal_reconstruction: linear
   output_freq: 4                # daily trajectory output at 6 h steps

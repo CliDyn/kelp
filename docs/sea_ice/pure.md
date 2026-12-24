@@ -114,7 +114,9 @@ A pure-ice run sets these core keys in addition to `modules.sea_ice`:
   refused so a pure-ice run cannot silently read ocean velocities.
 - `numerics.uv_interp: barycentric` on node meshes (required by the masked
   stencil), or `numerics.uv_interp: side` on C-grid meshes ([§14](cgrid.md)).
-- `numerics.elem_search: local` (`walk` is refused),
+- `numerics.elem_search: local` or `walk` (choose `walk` on C-grid runs with
+  many particles and keep `local` on node meshes, where the ice kernels search
+  on their own; [localization.md](../localization.md) section 7),
   `numerics.temporal_reconstruction: linear` (`pchip` is refused),
   `numerics.diffusion.enabled: false` (horizontal diffusion is refused), and
   `numerics.integrator` one of `euler`, `rk2`, or `rk4` (`rk45` is refused).
@@ -382,7 +384,7 @@ release dates instead).
 | Stage | Condition | Refusal |
 |---|---|---|
 | Config load (`resolve_config`) | 3-D run, diffusion enabled, `rk45`, or mesh other than `fesom2`, `healpix`, or C-grid (`side`) | Capability rows `rk45`, `side_3d`, or `sea_ice_other`. |
-| Config load (`resolve_config`) | `numerics.uv_interp` not `barycentric` (node meshes) or `side` (C-grid meshes), `elem_search: walk`, `temporal_reconstruction: pchip`, `mode.sigma_layer` not null/0, `mode.var_u`/`var_v` unset, no declared clock, HEALPix `pixel` geometry, `time.on_exhausted: cycle`, or HEALPix without `mesh.wet_mask_vars` | Facts refusal naming `modules.sea_ice` and the key to set ([configuration/module_sea_ice.md](../configuration/module_sea_ice.md) §8.3). |
+| Config load (`resolve_config`) | `numerics.uv_interp` not `barycentric` (node meshes) or `side` (C-grid meshes), `temporal_reconstruction: pchip`, `mode.sigma_layer` not null/0, `mode.var_u`/`var_v` unset, no declared clock, HEALPix `pixel` geometry, `time.on_exhausted: cycle`, or HEALPix without `mesh.wet_mask_vars` | Facts refusal naming `modules.sea_ice` and the key to set ([configuration/module_sea_ice.md](../configuration/module_sea_ice.md) §8.3). |
 | Config load (`statistics`) | `u`/`v`/`u_eddy`/`v_eddy` quantities, `log_properties`, `extrema`, `references`, or items not handling `RETIRED` | Refused naming the offending key ([statistics.md](../statistics.md)). |
 | Reader open / `prepare` | FESOM2 `FESOM_autorotate_back_to_geo = 0` with `FESOM_force_rotation != 0`; non-yearly FESOM2 directory or year gap; missing `mode.var_v` in separate `v` file; HEALPix wet-mask grid mismatch | Refused before any output, naming the file or store. |
 | Preflight (`preflight_modules`, `preflight_ice`) | Element-layout `u`/`v` (FESOM2); C-grid speeds with non-zero finite values on closed sides ([§14](cgrid.md)); missing `conc_var`; time axis without calendar epoch or unsupported calendar; fewer than 2 read records, cadence `> 86 460 s`, spread `> 60 s`, or CF bounds width differing by `> 60 s`; cumulative discrete-clock drift (on the run's origin, also for a resumed run); a time-interpolated RK `dt` whose steps miss a record (step grid, every realization start); ambiguous/ice-free first file, value `> 101`, or inconsistent units across files; `landfast_gate: depth` without bathymetry | Refused before any output (and by `kelp info`, exit 1), naming the realization when `time.num_runs > 1`. |

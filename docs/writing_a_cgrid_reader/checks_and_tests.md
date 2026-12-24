@@ -37,7 +37,7 @@ Only integration tests against flows with known analytic solutions (such as soli
 - **Integrators & time:** only `euler`, `rk2`, `rk4`, and `temporal_reconstruction: linear` (`rk45` and `pchip` are refused).
 - **Diffusion:** `uniform` horizontal diffusion (isotropic in 3-D with `cell_metres != "porous"`; `kick_length_warning` warns when `3 sqrt(2 Kh |dt|)` exceeds the shortest wet-cell side) and 3-D `A_z` (`az_const` always; `var_az` per `ReaderDeclaration.var_az`). Refused: `em`, `m1`, unequal 3-D `Kh`, 3-D diffusion with `porous` ([nemo/vertical_and_mixing.md](../nemo/vertical_and_mixing.md) §4b).
 - **Beaching:** requires `on_failure` in `criteria` (with optional `coastal_element`/`stochastic`); refuses `depth`, `use_eta`, `dry_mask_var`, and `zone_depth` ([beaching.md](../beaching.md) §6; coastal flags come from `SideGrid.closed_sides`).
-- **Search, vertical, levels:** refuses 3-D `elem_search: walk`, `mode.uv_vertical: linear`, 3-D `mode.max_levels < sides.vertical.zw.size`, and 3-D runs without `ZLevelSides`. `uv_interp` is set to `"side"` automatically; any other value is refused.
+- **Search, vertical, levels:** refuses `mode.uv_vertical: linear`, 3-D `mode.max_levels < sides.vertical.zw.size`, and 3-D runs without `ZLevelSides`. `uv_interp` is set to `"side"` automatically; any other value is refused. `elem_search: walk` runs in both 2-D and 3-D ([localization.md](../localization.md) section 7).
 - **Physics modules:** inherited automatically via the capability table and `tracking._end_on_land` / `engine/coast.py` (with non-ice fields refused on `SideStreams`, [aux_streams.md](../aux_streams.md) §3). For the full 2-D and 3-D module table, bed/coast behaviour, and module-specific refusals, see [cgrid_modules.md](../cgrid_modules.md).
 
 ---

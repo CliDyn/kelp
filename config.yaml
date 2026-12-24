@@ -73,9 +73,9 @@ numerics:
 
   # uv_interp: leastsq        # leastsq (default; element-layout u/v only) / barycentric / edge_leastsq / side (auto for C-grid)
   # edge_leastsq_bc: freeslip # edge_leastsq boundary ghosts: freeslip / noslip (inert for other methods)
-  # elem_search: local        # local (default) / walk (track the containing element across edges;
-                              #   pays off on unfused runs: element-layout barycentric, edge_leastsq;
-                              #   node-layout barycentric with a next snapshot runs fused only under local)
+  # elem_search: null         # auto (default): walk on C-grid side-velocity meshes, local elsewhere;
+                              #   bit-identical to local; choose walk on unfused paths (incl. 3-D rk4)
+                              #   and keep local on whole-step fused kernels -- docs/localization.md
   # periodic_lon: [0.0, 10.0] # periodic fold window (idealized channels; mesh needs a ghost band past the window; strictly inside (-180,180))
   # periodic_lat: [0.0, 2.0]  # same for latitude (doubly-periodic boxes; strictly inside (-90,90))
   # w_interp: leastsq         # 3D W: nearest / leastsq / barycentric / idw

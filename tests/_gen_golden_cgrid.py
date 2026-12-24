@@ -461,7 +461,7 @@ def _setup(d: Path, seed: int, grid: Callable, *, three_d=False, flow=(0.35, 0.8
     (d / "seeds.dat").write_text(
         "".join(" ".join(repr(float(c)) for c in s) + "\n" for s in seeds))
     raw = {"mode": {"Fdrift2D": not three_d, "Fdrift3D": three_d, "track_failure_reason": True},
-           "numerics": {"dt": DT, "integrator": "rk4", "temporal_interp": True},
+           "numerics": {"dt": DT, "integrator": "rk4", "temporal_interp": True, "elem_search": "local"},
            "mesh": {"type": "nemo", "meshpath": "mesh_mask.nc", "nemo_grid": "cgrid"},
            "data": {**data, "inicloud": "seeds.dat", "output_path": "run.zarr",
                     "time_averaging": "instant"},

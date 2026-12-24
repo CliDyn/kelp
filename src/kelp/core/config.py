@@ -430,7 +430,9 @@ class NumericsConfig:
     rk45_h_min: Optional[float] = None
     uv_interp: str = "leastsq"     # u/v interpolation: leastsq (Fortran-parity default) / barycentric / edge_leastsq
     edge_leastsq_bc: str = "freeslip"  # edge_leastsq boundary ghosts: freeslip (mirror image: tangential kept, normal reversed) / noslip (-u_own); inert for other uv_interp methods
-    elem_search: str = "local"     # containing-element search: local (per-step nearest-node scan, default) / walk (search once at release, then cross edges incrementally; unfused paths only)
+    # containing-element search: local (per-step nearest-node scan) / walk (search once at release, then
+    # cross edges; unfused paths only); None: AppConfig sets walk with velocities on the cell sides, else local
+    elem_search: Optional[str] = None
     w_interp: str = "leastsq"     # W interpolation: nearest / leastsq / barycentric / idw
     sample_interp: str = "leastsq"  # scalar sampling: nearest / leastsq / barycentric / idw
     temporal_interp: bool = False  # interpolate velocity between file time steps
@@ -506,7 +508,7 @@ class NumericsConfig:
                 f"numerics.edge_leastsq_bc must be one of "
                 f"{_VALID_EDGE_LSQ_BC}, got {self.edge_leastsq_bc!r}"
             )
-        if self.elem_search not in _VALID_ELEM_SEARCH:
+        if self.elem_search is not None and self.elem_search not in _VALID_ELEM_SEARCH:
             raise ValueError(
                 f"numerics.elem_search must be one of {_VALID_ELEM_SEARCH}, "
                 f"got {self.elem_search!r}"
@@ -1451,7 +1453,12 @@ class AppConfig:
     def __post_init__(self):
         # velocities on the cell sides have one interpolator: it replaces the
         # default ``leastsq``; naming any other one is a contradiction
-        if _reader_declarations().velocity_layout(self.mesh) == "side":
+        on_sides = _reader_declarations().velocity_layout(self.mesh) == "side"
+        if self.numerics.elem_search is None:
+            # the same results; no compiled whole-step kernel exists on the cell sides that the walk
+            # would switch off, so it is the faster one there
+            self.numerics.elem_search = "walk" if on_sides else "local"
+        if on_sides:
             if self.numerics.uv_interp == "leastsq":
                 self.numerics.uv_interp = "side"
             elif self.numerics.uv_interp != "side":

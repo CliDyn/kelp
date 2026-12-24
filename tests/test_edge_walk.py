@@ -375,7 +375,7 @@ def _seed_elems(mesh, lons, lats):
 class TestElemSearchConfig:
     def test_validation(self):
         from kelp.core.config import NumericsConfig
-        assert NumericsConfig().elem_search == "local"
+        assert NumericsConfig().elem_search is None       # AppConfig sets it by the mesh
         NumericsConfig(elem_search="walk")
         with pytest.raises(ValueError, match="elem_search"):
             NumericsConfig(elem_search="jump")

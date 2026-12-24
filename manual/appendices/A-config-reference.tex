@@ -73,7 +73,7 @@ output\_flush\_every & int & \code{0} & NetCDF only: flush every $N$ records so 
 output\_float32 & bool & \code{false} & Write the trajectory record variables (\code{lon}, \code{lat}, \code{z}, \code{vel\_*}, sampled fields and written float module properties) in float32, half the bytes; computation, \code{time}, release variables, restarts and statistics stay float64; part of the run record, so a resume cannot flip it (\cref{sec:out-schema}). \\
 uv\_interp & str & \code{leastsq} & \code{leastsq} (element centres), \code{edge\_leastsq} (containing element and edge neighbours), \code{barycentric} (vertex blend; required for node velocities) (\cref{ch:hvel}), or \code{side} (flux scheme on quadrilateral cell sides; set automatically for \conf{mesh.nemo\_grid: cgrid} and \conf{mesh.type: mitgcm}; \cref{sec:mesh-sides}). \\
 edge\_leastsq\_bc & str & \code{freeslip} & Wall ghost of \code{edge\_leastsq}: \code{freeslip} or \code{noslip}. \\
-elem\_search & str & \code{local} & Containing element: \code{local} (search each step) or \code{walk} (track across edges; \cref{sec:loc-walk}). \\
+elem\_search & str & \code{null} (auto) & Containing element: \code{local} (search each step) or \code{walk} (track across edges; \cref{sec:loc-walk}). Unset/\code{null} selects \code{walk} on C-grid side-velocity meshes and \code{local} elsewhere. \\
 w\_interp & str & \code{leastsq} & 3-D vertical-velocity horizontal combine: \code{nearest}/\code{leastsq}/\code{barycentric}/\code{idw}. \\
 sample\_interp & str & \code{leastsq} & Horizontal method for sampled scalars (same options). \\
 Dmin & float (m) & \code{0.5} & Minimum water-column thickness (sigma meshes only; \cref{sec:vert-clamp}). \\
@@ -471,7 +471,7 @@ numbers, and non-finite numbers are refused with \code{"modules.sea\_ice: ..."} 
 
 \noindent\textit{Keys of \code{mode: pure}} (2-D only, horizontal diffusion off, \conf{mode.var\_u} and
 \conf{mode.var\_v} explicitly set, \conf{uv\_interp: barycentric} on \code{fesom2}/\code{healpix} or
-automatic \code{side} on C-grids, \conf{elem\_search: local},
+automatic \code{side} on C-grids, \conf{elem\_search} \code{local} or \code{walk} (\cref{sec:loc-walk}),
 declared time clock, \conf{on\_exhausted: stop}, and \conf{wet\_mask\_vars} on HEALPix):
 
 \begin{longtable}{@{}>{\ttfamily\footnotesize\raggedright\arraybackslash}p{0.21\linewidth} >{\footnotesize\raggedright\arraybackslash}p{0.10\linewidth} >{\footnotesize\raggedright\arraybackslash}p{0.18\linewidth} >{\footnotesize\raggedright\arraybackslash}p{0.41\linewidth}@{}}

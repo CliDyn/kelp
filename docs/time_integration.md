@@ -314,7 +314,10 @@ below). In 3-D there is a fused **Euler** kernel for z-level
 leastsq runs (`_run_fused_euler_3d`) and a fused **RK2 barycentric** kernel for
 z-level node-layout runs with `w_interp` nearest/barycentric, in a linear-blend
 and a PCHIP variant (`_fused_rk2_step_3d_bary_tinterp`,
-`_fused_rk2_step_3d_bary_pchip`). This is a performance structure only: the
+`_fused_rk2_step_3d_bary_pchip`). RK4 in 3-D has no whole-step (fused) kernel on
+any mesh or interpolation scheme (see the measured `3d_rk2_fused` and
+`3d_rk4_unfused` rows in `performance.md` section 1, and `localization.md`
+section 7). This is a performance structure only: the
 fused kernels compute the same result as the unfused path without materializing
 intermediate per-particle arrays. Under the default `mesh.exact_nearest: true`
 every fused kernel anchors each evaluation site through the exact in-kernel
@@ -461,10 +464,12 @@ the integrator, whether the run is 3-D, the vertical coordinate, and
   bundle is supplied, else the linear/steady variant; a depth-linear field
   runs their `_dl` twins (`_fused_rk2_step_3d_bary_{tinterp,pchip}_dl`: per
   vertex the time blend first, then the vertical rule, then the vertex sum;
-  the anchor heal and the terminal splice keep the placement). Everything else — the
+  the anchor heal and the terminal splice keep the placement). RK4 in 3-D has
+  no whole-step kernel (measured rows `3d_rk2_fused` and `3d_rk4_unfused` in
+  `performance.md` section 1). Everything else -- the
   other 3-D runs (RK4 3-D, leastsq or idw `W`, sigma coordinates),
   element-layout barycentric, steady 2-D barycentric, edge_leastsq,
-  certificate-denied meshes with the guard off — takes the unfused multi-stage path through `_make_stage_vels` /
+  certificate-denied meshes with the guard off -- takes the unfused multi-stage path through `_make_stage_vels` /
   `make_stage_vels_recon` and the interpolator registry.
 
 Before any of this, every step function runs `_check_depth_linear_entry`: a

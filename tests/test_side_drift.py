@@ -130,7 +130,7 @@ def test_wind_and_current_add(tmp_path, how):
     current, wind, n = (-0.2, 0.25), (12.0, -3.0), 12
     _write(tmp_path, Flow.uniform(*current), dt_file=n * DT)
     more = _wind(tmp_path, *wind, n=3)
-    numerics = {"local": {}, "walk": {"elem_search": "walk"}, "split diffusion of zero": {
+    numerics = {"local": {"elem_search": "local"}, "walk": {"elem_search": "walk"}, "split diffusion of zero": {
         "diffusion": {"enabled": True, "scheme": "uniform", "composition": "split",
                       "kh_zonal": 0.0, "kh_meridional": 0.0, "seed": 3}}}[how]
     x, y, out, _ = _run(_config(tmp_path, "both", TILES, more, n_steps=n, **numerics))
@@ -140,7 +140,7 @@ def test_wind_and_current_add(tmp_path, how):
     assert (out["status"] == ALIVE).all()
     assert (np.sign(x[:, 0]) != np.sign(x[:, -1])).any()
     if how != "local":
-        x0, y0, *_ = _run(_config(tmp_path, "plain", TILES, more, n_steps=n))
+        x0, y0, *_ = _run(_config(tmp_path, "plain", TILES, more, n_steps=n, elem_search="local"))
         np.testing.assert_array_equal([x, y], [x0, y0])
 
 

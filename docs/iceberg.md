@@ -253,7 +253,6 @@ these numbers. A run that is resumed with another value is refused.
 | C-grid sea-ice speeds not on U and V points | `data.aux_streams.ice: sea ice: <n> closed cell sides have a speed: these are not the normal speeds at the U and V points of the grid (<u_var>, <v_var>)` ([sea_ice/cgrid.md](sea_ice/cgrid.md) §14.1) |
 | `mode.max_levels` too small | `mode.max_levels 12 ends at 100 m and the deepest keel is at 207.3 m; valid: max_levels of at least 17, or no max_levels` |
 | Diffusion switched on | `numerics.diffusion.enabled: true; a random walk stands for unresolved eddies acting on water parcels, not on a berg of hundreds of metres; ...` |
-| `numerics.elem_search: walk` | `numerics.elem_search: walk keeps the element of a particle, which goes stale when it is held at a coast; ...` |
 | Backward run | `a berg cannot be un-melted or un-grounded: backward runs are refused; ...` |
 | Weight `max` below the largest iceberg | `statistics.weights.max 100000000000.0 is below the mass of the largest berg, 740013474000.0 kg; ...` |
 
@@ -282,7 +281,7 @@ refused.
 (`mesh.nemo_grid: cgrid` and `mesh.type: mitgcm`; MITgcm support is verified on synthetic
 files), in 2-D or 3-D z-levels, forward in time. `numerics.integrator` is `euler`, `rk2`
 or `rk4`, `numerics.temporal_reconstruction` `linear`, `mode.uv_vertical` `layer`,
-`numerics.elem_search` `local`, and `time.on_exhausted` `stop`. On FESOM2 and HEALPix,
+`numerics.elem_search` `local` or `walk` ([localization.md](localization.md) section 7), and `time.on_exhausted` `stop`. On FESOM2 and HEALPix,
 `numerics.uv_interp` is `barycentric` or `leastsq` and `numerics.sample_interp` must be
 `barycentric` or `nearest` when temperature or salinity is averaged over the draft. On
 C-grid meshes, `numerics.uv_interp` is set to `side` automatically and
@@ -290,7 +289,7 @@ C-grid meshes, `numerics.uv_interp` is set to `side` automatically and
 ([§7](iceberg/inputs.md)). The time step is at most one day. `mesh.rotation`, resumed
 jobs, restarts, shards and any number of threads work as in every run.
 
-**Refused:** diffusion of the run, backward runs, `numerics.elem_search: walk`,
+**Refused:** diffusion of the run, backward runs,
 `numerics.integrator: rk45`, `numerics.temporal_reconstruction: pchip`, every other
 physics module beside `iceberg`, FESOM-C, NEMO `tpoint`, FESOM 1.4, sea ice from
 `cf_latlon`, C-grid sea-ice speeds that are not on U and V points,

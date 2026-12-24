@@ -77,7 +77,10 @@ averaged onto cell centres and no vector rotation is needed:
   poles. Velocities remain normal to cell sides in the rotated frame and
   trajectory output is always geographic ([coordinate_frame.md](coordinate_frame.md)).
 - **Integrators.** Euler, RK2, and RK4, discrete or time-interpolated
-  (`numerics.temporal_interp: true`), forward or backward.
+  (`numerics.temporal_interp: true`), forward or backward. Leaving
+  `numerics.elem_search` unset selects `walk` automatically in 2-D and 3-D with
+  bit-identical results to `local` (writing `elem_search = "walk"` and
+  `restart_elem`; see [localization.md](localization.md) section 7).
 
 ### Limits in short
 

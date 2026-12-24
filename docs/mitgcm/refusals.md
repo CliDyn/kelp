@@ -32,7 +32,7 @@ Also refused on every C-grid (side-velocity) mesh: beaching
 without `on_failure` in `criteria` or with `depth` / `use_eta` /
 `dry_mask_var` / `zone_depth` ([beaching.md](../beaching.md) §6), unequal `kh_zonal` and
 `kh_meridional` in 3-D, `em`/`m1` horizontal diffusion, `rk45`, `pchip`
-temporal reconstruction, `elem_search: walk` in 3-D, `mode.uv_vertical: linear`,
+temporal reconstruction, `mode.uv_vertical: linear`,
 cutting `mode.max_levels` in 3-D, `iceberg` with diffusion or another module or
 `boundaries_as_coast: true`, and `data.aux_streams` with `reader: mitgcm`
 for fields other than sea ice (see [nemo/vertical_and_mixing.md](../nemo/vertical_and_mixing.md) §4b, [nemo/refusals.md](../nemo/refusals.md) §6, [cgrid_modules.md](../cgrid_modules.md), [iceberg.md](../iceberg.md) §12, [sea_ice/cgrid.md](../sea_ice/cgrid.md) §14, and [writing_a_cgrid_reader/checks_and_tests.md](../writing_a_cgrid_reader/checks_and_tests.md) §13). For the supported 2-D and 3-D physics modules and auxiliary streams shared by all C-grid meshes, see [cgrid_modules.md](../cgrid_modules.md) (MITgcm: sea ice and icebergs were checked on synthetic files only); for 3-D uniform isotropic horizontal mixing and constant `az_const` vertical mixing, see [vertical_and_sampling.md](vertical_and_sampling.md) §4.

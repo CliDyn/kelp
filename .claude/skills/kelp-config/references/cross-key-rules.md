@@ -23,10 +23,13 @@ The rules come from `docs/configuration.md`; [SKILL.md](../SKILL.md) step 4 name
 - `em`/`m1` + `rk2`/`rk4` requires explicit `composition: split_rk`.
 - `em`/`m1` + `euler` (auto-`combined`) requires `uv_interp: leastsq` —
   `barycentric`/`edge_leastsq` fail at startup, before the writer.
-- `elem_search: walk` + `uv_interp: leastsq` warns once (the fused
-  leastsq kernels keep their own search) — the walk pays off with
-  `barycentric`/`edge_leastsq` on 2-D element layout; on 3-D node-layout
-  `rk2` it DISABLES the fused kernel — keep `local` there.
+- `numerics.elem_search` defaults to `null` (auto: `walk` on C-grid
+  side-velocity meshes, `local` elsewhere; a named value stays) and gives
+  bit-identical results everywhere `local` runs except `rk45`. Choose `walk`
+  where there is no whole-step compiled kernel (C-grid runs, unfused paths,
+  3-D `rk4`) and keep `local` where a whole-step kernel runs (`leastsq` warns
+  and ignores it; fused barycentric kernels switch off; full table in
+  `docs/localization.md` section 7).
 - 3-D node-layout + `rk2`: set `w_interp: barycentric` (or `nearest`)
   explicitly — the default `leastsq` silently takes the slow unfused path.
 - 3-D file whose vertical velocity has no `positive` attribute: write

@@ -31,7 +31,7 @@ numerics:
   # uv_interp: leastsq       # leastsq (element-layout) / barycentric (node-layout) / edge_leastsq (element + edge neighbors, FESOM-style) / side (auto for C-grid)
   # w_interp: leastsq        # 3D node-layout + rk2: set barycentric/nearest explicitly to engage the fused 3-D kernel
   # edge_leastsq_bc: freeslip # edge_leastsq coastal ghosts: freeslip / noslip
-  # elem_search: local       # walk = track the containing element across edges (identical results, faster; pair with barycentric/edge_leastsq)
+  # elem_search: null        # auto: walk on C-grid side-velocity meshes, local elsewhere (bit-identical); choose walk on unfused paths, local on whole-step fused kernels; docs/localization.md
   # periodic_lon: [0.0, 10.0] # idealized channels ONLY: post-step fold into the window; the MESH must carry a ghost band past the window (fold adds no seam connectivity); window strictly inside (-180,180); rejects mesh.rotation; periodic_lat likewise for doubly-periodic boxes
   # output_flush_every: 0  # NetCDF only: buffer N records then close/reopen so the file is readable MID-RUN (0 = held open until close; .zarr is already lock-free)
   # big-mesh I/O (default off = byte-identical; halve memory + bulk-read):

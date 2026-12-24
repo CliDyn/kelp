@@ -9,6 +9,19 @@ the tracker was developed privately from 2026-06.
 
 ### Added
 
+- **Edge-walk element tracking (`numerics.elem_search: walk`) in 3-D C-grid runs, with icebergs, and with pure sea ice**
+  (`docs/localization.md` section 7, `docs/configuration/numerics.md`,
+  `docs/cgrid_modules.md`). `elem_search: walk` now runs wherever `local` runs
+  except `rk45`: 2-D and 3-D C-grid (side-velocity) runs including horizontal
+  diffusion kicks and C-grid sea-ice stages, `modules.iceberg` on every
+  supported mesh (carried elements are updated when icebergs are held, slid, or
+  ended at coasts), and `modules.sea_ice` in `mode: pure` (C-grid ice steps
+  walk; node-mesh pure-ice kernels accept `walk` and search on their own).
+  Results are bit for bit those of `local`, also on edges. Measured with 1e6
+  particles on 4 threads: 3-D `rk4` on cell sides (2 layers) drops from 1940 to
+  1020 ns per particle and step (2400 to 1300 ns with a horizontal kick), 2-D
+  `rk4` on cell sides from 2580 to 1760 ns, and containment alone on triangles
+  from 324 to 102 ns.
 - **Icebergs (`modules.iceberg`) on C-grid (side-velocity) meshes**
   (`docs/iceberg.md`, `docs/iceberg/inputs.md` §7, `docs/iceberg/physics.md`
   §2.1 and §2.7, `docs/cgrid_modules.md`,
@@ -279,6 +292,23 @@ the tracker was developed privately from 2026-06.
 
 ### Changed
 
+- **Default of `numerics.elem_search` (`null` / auto)** (`docs/localization.md`
+  section 7, `docs/configuration/numerics.md`). When `numerics.elem_search` is
+  unset or `null`, KELP now sets `walk` on C-grid side-velocity meshes (NEMO
+  `nemo_grid: cgrid`, `mesh.type: mitgcm`, or any reader with
+  `velocity_layout == "side"`) and `local` on every other mesh; a value named
+  explicitly in the YAML stays, and `track_particles(..., elem_search=None)`
+  applies the same rule. C-grid runs give bit-for-bit the same results and now
+  write the output attribute `elem_search = "walk"` and the restart variable
+  `restart_elem` by default.
+- **Edge-walk element tracking (`numerics.elem_search: walk`) on element edges**
+  (`docs/localization.md` section 7). Whenever a query lies closer than 1e-5 of
+  the element's size to an edge, the walk no longer decides and delegates to
+  the same search functions as `local` (`find_nearest_nodes` and
+  `find_containing_elements`, with no separate in-loop grid-hash fallback).
+  Both elements and verdicts now match `local` everywhere, including on edges.
+  In an existing `walk` run with particles landing exactly on an edge, the last
+  digits of trajectories can change to match `local`.
 - **Sampled scalars on C-grid meshes:** a wet cell without a number in the file
   is sampled as missing (`NaN`), no longer as `0.0` (for example an ice
   thickness that is not written where there is no ice).

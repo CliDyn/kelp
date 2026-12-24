@@ -436,9 +436,9 @@ scheme & ended at the coast & drift (\%) \\
 degenerate triangle --- reports failure; the particle's step is undone, its status set to
 \code{OUTSIDE} and its failure reason to an interpolation failure (\cref{ch:lifecycle}).
 
-\paragraph{Element tracking.} With \conf{elem\_search: walk} (\cref{sec:loc-walk}) the barycentric and
-edge least-squares schemes receive the containing element from the walk and skip their own search; the
-plain least-squares scheme does not use it.
+\paragraph{Element tracking.} With \conf{elem\_search: walk} (\cref{sec:loc-walk}) the barycentric,
+edge least-squares, and C-grid side-velocity schemes receive the containing element from the walk and
+skip their own search; the plain least-squares scheme does not use it.
 
 \codeanchor{The weight dispatcher is \fn{\_polygon\_weights}; the triangular and Wachspress weights are
 \fn{\_barycentric\_weights\_tri} and \fn{\_wachspress\_weights\_quad}; the convexity check is

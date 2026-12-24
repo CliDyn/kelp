@@ -88,14 +88,15 @@ only" included).
    per window on a regionally refined global mesh is a 25–45 % tuning, not this symptom.)
    Re-probe → 12.
 4. **The `walk` gate** (before anyone proposes it): `grep -E "uv_interp|elem_search"
-   config.yaml`. `walk` removes the per-step CONTAINMENT search, not the
-   nearest-node ANCHOR that `leastsq` fits its plane over; it pairs only with
-   `barycentric` (node or element layout) / `edge_leastsq` (element only), runs on
-   the unfused paths (drops the fused kernels) and with `leastsq` warns once and
-   does nothing. Anchor cost (`_grid_hash_nearest*` on top in 7) → back to 3 on
-   a multi-resolution mesh ONLY (on HEALPix/CORE2 an anchor frame on top is not
-   occupancy — node 7); containment cost (`_find_containing_element*` on top) →
-   walk is legitimate.
+   config.yaml`. `walk` removes per-step CONTAINMENT searches on paths without
+   a whole-step compiled kernel (C-grid `side` in 2-D/3-D, where unset/`null`
+   already selects `walk`, 3-D `rk4`, and unfused `barycentric`/`edge_leastsq`),
+   not the nearest-node ANCHOR that `leastsq` fits its plane over; on whole-step
+   fused paths `walk` either warns and does nothing (`leastsq`) or switches the
+   fused barycentric kernel off (`docs/localization.md` section 7). Anchor cost
+   (`_grid_hash_nearest*` on top in 7) -> back to 3 on a multi-resolution mesh
+   ONLY (on HEALPix/CORE2 an anchor frame on top is not occupancy -- node 7);
+   containment cost (`_find_containing_element*` on top) -> walk is legitimate.
    Eliminated as a fix for exactly such a slowdown once, for both reasons.
 5. **Small-N correctness probe — same mesh, other commit.** Same config, same
    MESH, 50–100 particles, 3 steps, on the current commit and on a commit known

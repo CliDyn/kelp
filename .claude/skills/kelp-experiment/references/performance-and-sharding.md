@@ -109,16 +109,12 @@ the memory-bound unfused 3-D path (2026-08: 1×128 3.87 s → 32×4 1.13 s slowe
   and lose the sharing — in a resumable run keep them in step with `--stop-every N`
   (below).
 
-**Runs that are unfused anyway: consider `numerics.elem_search: walk`.** It
-replaces the per-step containing-element search with FESOM-style edge crossing
-(seeded once at release, checkpointed, verdict-identical — any uncertain walk
-falls back to the old search): measured ~3.6× faster containment and ~1.3× faster
-rk2 steps at 200k particles on the unfused path. That covers element-layout
-`barycentric`, `edge_leastsq`, steady barycentric and the unfused 3-D paths.
-Keep `local` for node-layout `barycentric` with a next snapshot (HEALPix, NEMO,
-FESOM2 `unod`/`vnod`, discrete or interpolated): those runs take the fused
-barycentric kernels, and `walk` switches them off. It does nothing for fused
-`leastsq` runs (a one-time RuntimeWarning says so).
+**Paths without a whole-step compiled kernel: consider `numerics.elem_search: walk`.**
+When unset or `null`, KELP selects `walk` automatically on C-grid side-velocity
+meshes and `local` elsewhere, with bit-identical results. Choose `walk` on
+unfused paths with many particles (including C-grid runs and 3-D `rk4`, which
+has no whole-step kernel), and keep `local` where a whole-step compiled kernel
+runs (`docs/localization.md` section 7).
 
 ## Sharding: how a memory-bandwidth-bound run uses a whole node (and many)
 
