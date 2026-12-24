@@ -49,7 +49,7 @@ the tracker was developed privately from 2026-06.
     152, or 176 bytes per particle; `version = "1"`).
   - `utils/iceberg_seeds.py` (`fragments`, `meltwater`) turns iceberg trajectory
     stores into exact-mass seed files for follow-up fragment runs and passive 3-D
-    meltwater runs (`examples/config_iceberg_meltwater.yaml`, `docs/iceberg_meltwater.md`
+    meltwater runs (`examples/config_iceberg_meltwater.yaml`, `docs/iceberg/meltwater.md`
     §11).
   - The in-run statistics can sum the remaining ice by status, or make a map of the
     meltwater.
@@ -123,6 +123,12 @@ the tracker was developed privately from 2026-06.
 
 ### Changed
 
+- **The documentation is cut into pages.** The guides of the statistics, of input, output and
+  time, of sea ice and of icebergs, the developer notes on readers and statistics and the
+  skills for reading results and for figures are now a short index and one page per
+  question. The section numbers have not changed. `docs/check_doc_sync.py` also checks the
+  links, the numbers of the sections that a text points to, the indexes and the length of
+  every page.
 - **A run says when it starts, how far its records reach and why it ended**
   (`docs/running.md`), for every reader. New `Run:` line in the run log and in
   `kelp info`; `Ended early:` when the records are used up, with a warning when
