@@ -50,6 +50,9 @@ of that ring.
 - The interpolation is of second order: with half the pixel size, a quarter of the error.
 - The pixels and weights equal those of `healpy.get_interp_weights`. healpy is not needed for a run.
 - Between two records the values are interpolated linearly in time, as for every stream.
+- **Speed:** store one record per chunk. The whole record is read in every case, so chunks that hold many records are
+  unpacked again for each of them. A drift run with hourly wind at `nside` 256 took 13 ms a step with one record per chunk, as
+  with the same wind on a latitude-longitude grid, and 21 ms with 35 records per chunk.
 - **Missing values:** if one of the four pixels has no finite value, the particle has no value,
   also where the weight of that pixel is zero. Nothing is filled from the other pixels. What a
   module does then is described in [surface_drift/missing_data.md](../surface_drift/missing_data.md).
