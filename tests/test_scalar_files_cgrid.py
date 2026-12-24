@@ -160,7 +160,7 @@ def test_one_file_per_variable_is_one_joined_file(case, capsys):
                      ("list", ["S_1.nc", "S_2.nc", "T_1.nc", "T_2.nc"])):
         path = case.config(tag, scalars=key)
         _same(_track(path)[0], whole)
-        assert case.info(path, capsys) == lines
+        assert [ln.replace(f"{tag}.zarr", "one.zarr") for ln in case.info(path, capsys)] == lines
 
 
 def _az(path):

@@ -1031,7 +1031,8 @@ def _static_facts(folder: Path, case) -> dict:
         "sections": sorted(compat),
         "weights": compat["weights"]["text"],
         "statistics": digest(compat["statistics"]["text"]),
-        "info": [ln for ln in lines[first:] if "parallel partials" not in ln],
+        "info": [ln for ln in lines[first:] if "parallel partials" not in ln
+                 and not ln.startswith("  Output: replaces")],          # the store of the run above
     }
 
 
