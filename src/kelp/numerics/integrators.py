@@ -28,7 +28,7 @@ from __future__ import annotations
 
 import math
 import warnings
-from typing import Optional
+from typing import TYPE_CHECKING, Optional, Tuple
 
 import numpy as np
 
@@ -86,6 +86,8 @@ from .diffusion import (
     SCHEME_EM, SCHEME_M1,
     sphere_displace_arrays, R_METRIC, _ANISO_LAT_CAP,
 )
+if TYPE_CHECKING:
+    from .side_velocity import SideColumn
 
 
 # ---------------------------------------------------------------------------
@@ -941,6 +943,35 @@ def _reject_em_m1_az(diffusion: Optional[DiffusionStepArgs]) -> None:
         )
 
 
+def _az_source(diffusion: Optional[DiffusionStepArgs],
+               vel: "VelocityField") -> Optional[Tuple[Optional[np.ndarray], float]]:
+    """The source of the vertical Az kick: ``(vel.az or None, az_const)``, or None
+    without a kick (no diffusion, ``az_enabled`` false, no field and ``az_const``
+    not above 0).
+
+    Raises
+    ------
+    ValueError
+        ``az_requires_field`` and no field in ``vel``.
+    """
+    if diffusion is None or not getattr(diffusion, "az_enabled", False):
+        return None
+    az_field = getattr(vel, "az", None)
+    # Config validates az_const >= 0; a hand-built negative value is
+    # treated as "no source" (the sigma loop has no per-value guard
+    # and would hit sqrt(negative)).
+    az_const = max(float(getattr(diffusion, "az_const", 0.0)), 0.0)
+    if az_field is None and getattr(diffusion, "az_requires_field", False):
+        raise ValueError(
+            "diffusion.var_az is configured but the velocity payload "
+            "carries no az field — refusing to silently fall back to "
+            "az_const (check the reader / temporal-interp payload)"
+        )
+    if az_field is None and az_const == 0.0:
+        return None
+    return az_field, az_const
+
+
 def _apply_split_az_kick(pre_state: ParticleState,
                          post_det: ParticleState,
                          mesh: Mesh, dt: float,
@@ -950,12 +981,17 @@ def _apply_split_az_kick(pre_state: ParticleState,
                          time_dir: float = 1.0,
                          Dmin: float = 0.5,
                          z0b_min: float = 0.1,
-                         sigma_col=None) -> ParticleState:
+                         sigma_col=None,
+                         column: Optional["SideColumn"] = None) -> ParticleState:
     """Apply the vertical Az kick after the deterministic step (+ the
     horizontal split kick), TODO 2.2b.  On sigma meshes the reflective
     bounds are the particle's END-of-step column (``sigma_col = (eta_end,
     w_interp)`` from the step; the nearest node's column from ``vel.eta``
-    when absent).
+    when absent).  On meshes with velocities on the cell sides ``column``
+    names the cell of every particle and its bed (a
+    :class:`.side_velocity.SideColumn`): the kick reads Az in that cell
+    (``mesh.sides.az_columns``) and folds at that bed; particles on land and
+    SURFACED ones (``diffusion.surfaced``) get none.
 
     ``Δz = ∂Az/∂z·|dt| + sqrt(2·Az·|dt|)·ξ`` with the mandatory Itô drift
     (Visser 1997), reflective surface/bottom boundaries (specular fold —
@@ -965,8 +1001,8 @@ def _apply_split_az_kick(pre_state: ParticleState,
     status/nearest_node pass through untouched and no re-validation is
     needed.
 
-    Az source: ``vel.az`` (node-based ``(K, N)`` at interfaces, set by
-    the reader for ``var_az`` runs) when present, else the scalar
+    Az source: ``vel.az`` (``(K, N)`` at interfaces per node, or per cell
+    with ``column``; set by the reader for ``var_az`` runs) when present, else the scalar
     ``diffusion.az_const``.  Sigma meshes support the constant source
     only (v1); a sigma mesh with a field raises.
 
@@ -976,23 +1012,10 @@ def _apply_split_az_kick(pre_state: ParticleState,
     ``numerics.diffusion.az_dt_sub_max``) splits the kick into that many
     equal parts, Az read again at the depth of each; 1 is the single kick.
     """
-    if diffusion is None or not getattr(diffusion, "az_enabled", False):
+    source = _az_source(diffusion, vel)
+    if source is None:
         return post_det
-    az_field = getattr(vel, "az", None)
-    az_const = float(getattr(diffusion, "az_const", 0.0))
-    if az_const < 0.0:
-        # Config validates az_const >= 0; a hand-built negative value is
-        # treated as "no source" (the sigma loop has no per-value guard
-        # and would hit sqrt(negative)).
-        az_const = 0.0
-    if az_field is None and getattr(diffusion, "az_requires_field", False):
-        raise ValueError(
-            "diffusion.var_az is configured but the velocity payload "
-            "carries no az field — refusing to silently fall back to "
-            "az_const (check the reader / temporal-interp payload)"
-        )
-    if az_field is None and az_const == 0.0:
-        return post_det
+    az_field, az_const = source
     if not _is_3d(vel):
         raise ValueError(
             "diffusion.az_enabled requires a 3-D run (Fdrift3D): the "
@@ -1011,6 +1034,16 @@ def _apply_split_az_kick(pre_state: ParticleState,
     sdt = float(time_dir) * float(dt)
     z_out = np.empty(post_det.n_particles, dtype=np.float64)
     n_sub = int(getattr(diffusion, "az_n_sub", 1))
+    if column is not None:
+        # always the sub-step loop, also for one kick: it takes the bed of the fold
+        # and the floor of the field apart
+        moving = alive & column.wet
+        if diffusion.surfaced is not None:
+            moving &= ~diffusion.surfaced
+        z_levels, floor = mesh.sides.az_columns
+        return post_det.replace(z=_az_sub_steps(
+            post_det.z, moving, column.bed, z_levels[0], column.cell, az_field, az_const,
+            z_levels, floor, abs(sdt), n_sub, diffusion, z_out))
     if mesh.vertical_coord == "sigma":
         if az_field is not None:
             raise ValueError(
@@ -1028,8 +1061,9 @@ def _apply_split_az_kick(pre_state: ParticleState,
                 np.asarray(vel.eta, dtype=np.float64)[nn_c]
         if n_sub > 1:
             bed = np.maximum(np.maximum(H_col, float(Dmin)) - float(z0b_min), 0.0)
-            return post_det.replace(z=_az_sub_steps(post_det, alive, bed, 0.0, None, az_const,
-                                                    mesh, abs(sdt), n_sub, diffusion, z_out))
+            return post_det.replace(z=_az_sub_steps(
+                post_det.z, alive, bed, 0.0, post_det.nearest_node, None, az_const, None,
+                mesh.depth, abs(sdt), n_sub, diffusion, z_out))
         _loop_az_kick_sigma(
             post_det.z, alive, np.ascontiguousarray(H_col, dtype=np.float64),
             az_const, float(Dmin), float(z0b_min), sdt,
@@ -1041,12 +1075,14 @@ def _apply_split_az_kick(pre_state: ParticleState,
         has_field = az_field is not None
         field = az_field if has_field else _AZ_DUMMY_FIELD
         if n_sub > 1:
-            top = float(_get_z_levels(mesh)[0])
+            z_levels = _get_z_levels(mesh)
+            top = float(z_levels[0])
             bed = np.full(post_det.n_particles, top)
             bed[alive] = np.maximum(
                 np.asarray(mesh.depth, dtype=np.float64)[post_det.nearest_node[alive]], top)
-            return post_det.replace(z=_az_sub_steps(post_det, alive, bed, top, az_field, az_const,
-                                                    mesh, abs(sdt), n_sub, diffusion, z_out))
+            return post_det.replace(z=_az_sub_steps(
+                post_det.z, alive, bed, top, post_det.nearest_node, az_field, az_const, z_levels,
+                mesh.depth, abs(sdt), n_sub, diffusion, z_out))
         _loop_az_kick_zlevel(
             post_det.z, alive, post_det.nearest_node, has_field,
             np.ascontiguousarray(field), az_const,
@@ -1058,19 +1094,23 @@ def _apply_split_az_kick(pre_state: ParticleState,
     return post_det.replace(z=z_out)
 
 
-def _az_sub_steps(state, alive, bed, top, az_field, az_const, mesh, dt, n_sub, diffusion, z_out):
+def _az_sub_steps(z, alive, bed, top, index, az_field, az_const, z_levels, floor, dt, n_sub,
+                  diffusion, z_out):
     """The kick of :func:`_apply_split_az_kick` in ``n_sub`` equal parts of ``dt`` seconds
-    (``numerics.diffusion.az_dt_sub_max``): the new depths, written into ``z_out``."""
+    (``numerics.diffusion.az_dt_sub_max``): the new depths, written into ``z_out``.
+
+    ``index`` is each particle's column (a node or a cell) of ``az_field``, whose interfaces
+    are ``z_levels`` and whose floors are ``floor``; ``bed`` is the lower end of each
+    particle's fold."""
     has_field = az_field is not None
     _loop_az_kick_sub_steps(
-        np.ascontiguousarray(state.z, dtype=np.float64), alive,
+        np.ascontiguousarray(z, dtype=np.float64), alive,
         np.ascontiguousarray(bed, dtype=np.float64), float(top),
-        np.ascontiguousarray(state.nearest_node), has_field,
+        np.ascontiguousarray(index), has_field,
         np.ascontiguousarray(az_field if has_field else _AZ_DUMMY_FIELD, dtype=np.float64),
         float(az_const),
-        np.ascontiguousarray(_get_z_levels(mesh) if has_field else _AZ_DUMMY_FIELD[0],
-                             dtype=np.float64),
-        np.ascontiguousarray(mesh.depth, dtype=np.float64), dt / n_sub, int(n_sub),
+        np.ascontiguousarray(z_levels if has_field else _AZ_DUMMY_FIELD[0], dtype=np.float64),
+        np.ascontiguousarray(floor, dtype=np.float64), dt / n_sub, int(n_sub),
         np.uint64(diffusion.seed), np.uint64(diffusion.real_id), np.uint64(diffusion.step_i),
         z_out, np.uint64(diffusion.pid_offset))
     return z_out
@@ -5366,11 +5406,10 @@ FUSED_TWIN_FAMILIES = (
     "rk4_2d_ls", "rk4_2d_ls_tinterp", "rk4_2d_bary_tinterp",
 )
 
-#: Families of :func:`_fused_choice` without such a twin: the PCHIP kernels,
-#: the depth-linear kernels, the 3-D step on cell sides and the combined
-#: Euler-Maruyama step.
+#: Families of :func:`_fused_choice` the generic RK driver refuses: the PCHIP
+#: kernels, the depth-linear kernels and the combined Euler-Maruyama step.
 REFUSED_FAMILIES = (
-    "side_3d", "euler_combined_em", "euler_3d_dl",
+    "euler_combined_em", "euler_3d_dl",
     "pchip_rk2_2d", "pchip_rk4_2d",
     "pchip_rk2_3d_bary", "pchip_rk2_3d_bary_dl",
     "rk2_3d_bary_tinterp_dl",
@@ -5404,8 +5443,8 @@ def _fused_choice(state, vel, vel_next, mesh, integrator: str,
     Returns
     -------
     str
-        ``"unfused"``, a name of :data:`FUSED_TWIN_FAMILIES` or of
-        :data:`REFUSED_FAMILIES`.  The ``_dl`` names follow the step
+        ``"unfused"``, ``"side_3d"``, a name of :data:`FUSED_TWIN_FAMILIES`
+        or of :data:`REFUSED_FAMILIES`.  The ``_dl`` names follow the step
         field's ``uv_vertical`` (anything but ``"layer"``), as the fused 3-D
         runners pick their depth-linear kernel.
 
@@ -5487,9 +5526,10 @@ def _run_generic(family, state, vel, mesh, dt, time_dir, layer, terms, **kwargs)
     """The step of ``family`` with the velocity terms ``terms``: the generic RK
     driver (:func:`kelp.backends.numba.rk_driver.generic_step`, imported here
     and only here, lazily); ``kwargs`` are the step function's keyword
-    arguments without ``diffusion`` (its kicks run on the result) and with
-    ``integrator``.  ``terms.on_family`` (when set) is told ``family`` first
-    (the run's family log)."""
+    arguments without ``diffusion`` (its kicks run on the result; kept for
+    ``"side_3d"``, whose step makes them) and with ``integrator``.
+    ``terms.on_family`` (when set) is told ``family`` first (the run's family
+    log)."""
     from kelp.backends.numba.rk_driver import generic_step
     on_family = getattr(terms, "on_family", None)
     if on_family is not None:

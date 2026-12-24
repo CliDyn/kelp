@@ -6,8 +6,8 @@ description: Use when KELP is to track particles on NEMO output (ORCA family, re
 # Adapting NEMO output to a KELP run
 
 Authoritative references: **`docs/nemo.md`** (what the C-grid path does, layouts,
-refusals, validation) and **`docs/configuration.md`** (keys `mesh.nemo_grid`,
-`nemo_partial_cells`, `data.ncinput`, `ncinput_u/v`). This skill is the
+3-D mixing, refusals, validation) and **`docs/configuration.md`** (keys `mesh.nemo_grid`,
+`nemo_partial_cells`, `data.ncinput`, `ncinput_u/v`, `ncinput_scalars`). This skill is the
 adaptation workflow. The run itself follows **kelp-run**; the YAML mechanics
 **kelp-config**.
 
@@ -25,15 +25,26 @@ output. The default `tpoint` path is 2-D, E/N-aligned grids only.
    cells are assumed — wrong on zps output, check `VertCoord` / `ncdump -h`).
    A 2-D run uses the surface faces only: a 3-D `mesh_mask` / `domain_cfg`
    gives the same trajectories as its 2-D form.
-2. **Velocity files**: u in grid_U, v in grid_V; T/S and `ssh` in grid_T. W is
-   NOT read: the reader computes it from continuity (equal to the model's W
-   on ORCA05); grid_W is never read (`ncinput_w` is refused).
+2. **Velocity, scalar, and `A_z` files**: u in grid_U, v in grid_V; T/S and `ssh`
+   in grid_T. W velocity is NOT read: the reader computes it from continuity
+   (equal to the model's W on ORCA05), and `data.ncinput_w` is refused.
+   Variables that live outside `data.ncinput` (temperature, salinity, BGC
+   tracers, or a W-point vertical diffusivity field `diffusion.var_az` such as
+   `votkeavt`, `avt`, or `difvho` in a `grid_W` file) can be supplied via
+   `data.ncinput_scalars` (`nemo_grid: cgrid` only): `data.ncinput` wins if a
+   variable is present there, remaining variables are grouped per variable from
+   the files of `data.ncinput_scalars` that hold them, horizontal size must
+   match grid_U, and timestamps must match grid_U record for record. The reader
+   never searches for a neighbouring `grid_W` file on its own, and the vertical
+   velocity of a `grid_W` file in `data.ncinput_scalars` is never read.
 3. **File names**: the reader finds grid_U/V by swapping the `grid_T` token in
    the `data.ncinput` name. Files without that token (crops, renamed
    files): set `data.ncinput_u`, `ncinput_v` explicitly. Each of `ncinput`,
-   `ncinput_u`, `ncinput_v` takes a file, a glob or a list; several files per grid join along
-   time (each file may carry its own epoch; the joined axis must be strictly
-   increasing).
+   `ncinput_u`, `ncinput_v`, and `ncinput_scalars` takes a file, a glob, or a
+   list of files and globs (glob entries inside a list expand in place, sorted);
+   several files per grid or variable join along time (each file may carry its
+   own epoch; the joined axis must be strictly increasing). `kelp info` lists
+   variables opened from `data.ncinput_scalars` under `Separate files:`.
 4. **Halo / fold / crop**: nothing to set. The layout is detected from the
    coordinates, printed at load and by `kelp info` (`mesh layout:`), and written
    as the output attribute `mesh_layout`: read that line.
@@ -42,15 +53,27 @@ output. The default `tpoint` path is 2-D, E/N-aligned grids only.
    `OUT_OF_BOUNDS` or `INTERPOLATION_FAILED`; count both as exits.
    Land-processor-eliminated output (zero-filled coordinate tiles) is refused:
    rebuild the global files (`rebuild_nemo`) first.
-5. **Vertical**: `zco`/`zps` only. s-coordinates and ice-shelf cavities are
-   refused. Partial cells: `mesh.nemo_partial_cells: shrunk` (NEMO <= 4.2) or
-   `porous` (NEMO 5); only the depth in metres differs. z*/vvl output (a
-   time-varying `e3t` in grid_T): a warning with the deviation, fixed `e3*_0`
-   geometry is used (transports off by ~eta/H) — decide whether that is
-   acceptable; there is no real z* yet.
-6. **Seeds**: `lon lat depth_m` with depth positive down (3-D). A seed in
-   land or below the floor stays put with zero velocity: check the seed
-   cells with the mesh's `tmask` first.
+5. **Vertical and 3-D mixing**: `zco`/`zps` only. s-coordinates and ice-shelf
+   cavities are refused. Partial cells: `mesh.nemo_partial_cells: shrunk`
+   (NEMO <= 4.2) or `porous` (NEMO 5); only the depth in metres differs, and
+   3-D diffusion requires `shrunk` (`porous` with 3-D diffusion is refused).
+   z*/vvl output (a time-varying `e3t` in grid_T): a warning with the
+   deviation, fixed `e3*_0` geometry is used (transports off by ~eta/H) --
+   decide whether that is acceptable; there is no real z* yet. In 3-D,
+   `diffusion.scheme: uniform` with `kh_zonal == kh_meridional` and vertical
+   mixing (`diffusion.az_enabled: true` with `az_const` or W-point `var_az`)
+   run on `[z_top, bed]` (`bed = floor - 1e-3 m`): kicks into dry cells or
+   below the end cell's bed are rejected (keeping the projected end-of-flow
+   position), and `A_z` goes linearly to zero at each cell's actual floor
+   (including partial and thick bottom cells). On real grids the curvature
+   check above thin partial bottom cells often warns: set
+   `diffusion.az_dt_sub_max`, use a smaller `numerics.dt`, or accept the
+   warning near the bed (`docs/nemo.md` Section 4b).
+6. **Seeds**: `lon lat depth_m` with depth positive down (3-D). A seed on land
+   stays put with zero velocity without a physics module; in a 3-D run with a
+   diffusion kick (`Kh > 0` or vertical mixing active), a seed below a wet
+   cell's floor moves up to the bed on its first step and drifts thereafter.
+   Check seed cells against the mesh's `tmask` first.
 7. **Arctic / transpolar**: add `mesh.rotation: fesom2` (cells degenerate above
    ~88 N; the reader warns).
 
@@ -61,6 +84,7 @@ output. The default `tpoint` path is 2-D, E/N-aligned grids only.
 | `uo`, `vozocrtx`, `uos` (grid_U) | zonal velocity | auto alias; `mode.var_u` for others |
 | `vo`, `vomecrty`, `vos` (grid_V) | meridional velocity | auto alias; `mode.var_v` |
 | `wo`, `vovecrtz` (grid_W) | model W | not used (continuity W); `ncinput_w` is refused |
+| `votkeavt`, `avt`, `difvho` (grid_W) | vertical diffusivity `A_z` on W points | `numerics.diffusion.var_az` with the `grid_W` file in `data.ncinput_scalars` (`cgrid` 3-D only; W velocity is never read) |
 | `ssh`, `zos`, `sossheig`, `sshn` | free surface | auto alias; `mode.var_eta` |
 | `votemper`, `thetao`, `thetao_con`, `toce` | temperature | `mode.sample_vars` — EXACT name in grid_T, no alias |
 | `vosaline`, `so`, `so_abs`, `soce` | salinity | `mode.sample_vars` — exact name |
@@ -113,15 +137,20 @@ refused on NEMO C-grid: `windage` and `stokes` in 3-D, `oil`, `iceberg`, `sea_ic
   wrong grid file for the output, not a kelp problem.
 - **A `sample_vars` typo** is caught at the startup probe, not silently dropped.
 - **Refused combinations**: `rk45`, `temporal_reconstruction: pchip`, `em`/`m1`,
-  any diffusion in 3-D and vertical mixing `A_z`, beaching, `elem_search: walk`
-  in 3-D, `mode.uv_vertical: linear`, `mode.max_levels` below the mesh's full
-  interface count in 3-D, `Fdrift3D` with `tpoint`, `windage` and `stokes` in
-  3-D, `oil`, `iceberg`, `sea_ice`, and a `data.aux_streams` entry whose reader is the
-  NEMO C-grid. Euler / RK2 / RK4 only.
-- **Particles on land without physics modules**: a
-  seed on land or a diffusion kick onto the first dry cell stays `ALIVE`
-  without a current (only the kicks move it); filter post hoc. With them
-  a particle in a dry cell ends as `OUTSIDE`.
+  unequal `kh_zonal` and `kh_meridional` in 3-D, 3-D diffusion with
+  `nemo_partial_cells: porous`, beaching, `elem_search: walk` in 3-D,
+  `mode.uv_vertical: linear`, `mode.max_levels` below the mesh's full
+  interface count in 3-D, `Fdrift3D` / `var_az` / `ncinput_scalars` with
+  `tpoint`, `var_az` not on W points or with missing values in wet cells at a
+  starting record, `windage` and `stokes` in 3-D, `oil`, `iceberg`, `sea_ice`,
+  and a `data.aux_streams` entry whose reader is the NEMO C-grid. Euler / RK2 /
+  RK4 only.
+- **Particles on land without physics modules**: in 2-D, a seed on land or a
+  diffusion kick onto the first dry cell stays `ALIVE` without a current (only
+  later kicks move it); filter post hoc. In 3-D, horizontal diffusion kicks
+  into a dry cell or below the end cell's bed are rejected (`docs/nemo.md`
+  Section 4b), and when `3 sqrt(2 Kh |dt|)` exceeds the shortest wet-cell edge
+  the run warns. With physics modules a particle in a dry cell ends `OUTSIDE`.
 - **Discrete mode** (`temporal_interp: false`): `dt` must equal the record step.
   Use `temporal_interp: true` to sub-step.
 - A run cost: ORCA05 global 3-D, ~9000 particles: ~14 ms per RK4 step on 4

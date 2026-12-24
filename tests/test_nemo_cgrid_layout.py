@@ -84,6 +84,32 @@ def test_copy_check_refuses_a_stale_copy_and_names_the_raster():
         nemo_cgrid_to_canonical(np.zeros((NY, NI)), lay, "U")
 
 
+@pytest.mark.parametrize("fold", ["T", "F"])
+@pytest.mark.parametrize("kind,vec", [("T", False), ("U", True), ("V", True)])
+def test_masked_copies_are_filled(fold, kind, vec):
+    """Published global files (CMIP) may write every point once: the halo columns,
+    the halo row and the mirrored half of the fold row are masked completely and
+    are filled from their canonical points.  A single
+    missing copy, or a wrong value elsewhere, is still refused."""
+    lay = _canon_layout(fold)
+    good = nemo_cgrid_to_canonical(np.random.default_rng(2).standard_normal((2, NY, NI + 2)), lay, kind, vector=vec)
+    a = good.copy()
+    a[..., [0, -1]] = np.nan
+    a[..., -1, :] = np.nan
+    cj, ci, _ = nemo_cgrid_canonical(kind, lay.J, np.arange(NI + 2), lay)
+    a[..., lay.J, (cj != lay.J) | (ci != np.arange(NI + 2))] = np.nan      # every copy on the fold row
+    np.testing.assert_array_equal(nemo_cgrid_to_canonical(a, lay, kind, vector=vec, check=True), good)
+    b = good.copy()
+    b[0, 3, 0] = np.nan                               # one missing copy in a line that holds the others
+    with pytest.raises(ValueError, match="1 halo / fold copies differ"):
+        nemo_cgrid_to_canonical(b, lay, kind, vector=vec, check=True)
+    c = a.copy()
+    c[..., -1] = good[..., -1]                        # the east column is there, with one wrong value
+    c[1, 3, -1] += 1e-3
+    with pytest.raises(ValueError, match="copies differ"):
+        nemo_cgrid_to_canonical(c, lay, kind, vector=vec, check=True)
+
+
 def test_nan_is_zero_and_copies_follow():
     lay = _canon_layout("T")
     a = np.full((NY, NI + 2), np.nan)

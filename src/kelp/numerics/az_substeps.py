@@ -10,15 +10,32 @@ runs without one (``tracking.py``).
 from __future__ import annotations
 
 import math
-from typing import Iterable, Optional, Tuple
+from typing import Iterable, NamedTuple, Optional, Tuple
 
 import numpy as np
 
-__all__ = ["DEFAULT_AZ_GUARD_F", "AzRecordMonitor", "az_curvature_bound", "az_sub_steps",
-           "az_warning_text"]
+__all__ = ["DEFAULT_AZ_GUARD_F", "AzColumns", "AzRecordMonitor", "az_columns",
+           "az_curvature_bound", "az_sub_steps", "az_warning_text"]
 
 #: the factor of the A_z curvature bound when numerics.diffusion.az_guard_f is not set
 DEFAULT_AZ_GUARD_F = 0.01
+
+
+class AzColumns(NamedTuple):
+    """The interfaces ``(K,)`` of an ``A_z`` field ``(K, N)`` and the bed of each of its ``N``
+    columns (m, positive down); ``partial_bottom``: a bed may lie between two interfaces, with
+    ``A_z`` falling to 0 there."""
+    z_levels: np.ndarray
+    depth: np.ndarray
+    partial_bottom: bool
+
+
+def az_columns(mesh) -> AzColumns:
+    """The columns ``VelocityField.az`` lives on: the cells down to their floors on a 3-D mesh
+    with velocities on the cell sides (``sides.az_columns``), else the nodes."""
+    if mesh.sides is not None and mesh.sides.vertical is not None:
+        return AzColumns(*mesh.sides.az_columns, partial_bottom=True)
+    return AzColumns(mesh.z_levels, mesh.depth, partial_bottom=False)
 
 
 def az_sub_steps(dt: float, dt_sub_max: Optional[float]) -> int:
@@ -28,7 +45,8 @@ def az_sub_steps(dt: float, dt_sub_max: Optional[float]) -> int:
 
 
 def az_curvature_bound(az: np.ndarray, z_levels: np.ndarray, depth: np.ndarray, f: float,
-                       dt_sub: Optional[float] = None) -> Tuple[float, float, float]:
+                       dt_sub: Optional[float] = None, *,
+                       partial_bottom: bool = False) -> Tuple[float, float, float]:
     """The stability bound of the ``A_z`` kick from the curvature of ``A_z``.
 
     ``A_z`` is piecewise linear between the interfaces, so its second
@@ -36,7 +54,9 @@ def az_curvature_bound(az: np.ndarray, z_levels: np.ndarray, depth: np.ndarray, 
     ``A'' = (s_k - s_{k-1}) / (0.5·(Δz_k + Δz_{k-1}))`` with ``s_j = (A[j+1] -
     A[j]) / Δz_j``.  Only interior interfaces (``1 <= k <= K-2``) whose two
     adjacent segments are wet at node ``n`` (``z_levels[k+1] <= depth[n]``)
-    and whose ``A''`` is finite enter.
+    and whose ``A''`` is finite enter.  With ``partial_bottom`` also the
+    interface above a bed between two interfaces: ``s_k`` is the slope of the
+    stored line and ``Δz_k`` the part of the segment above the bed.
 
     Parameters
     ----------
@@ -50,6 +70,8 @@ def az_curvature_bound(az: np.ndarray, z_levels: np.ndarray, depth: np.ndarray, 
         The factor of the bound.
     dt_sub : float, optional
         The sub-step whose violations are counted.
+    partial_bottom : bool
+        As in :class:`AzColumns`.
 
     Returns
     -------
@@ -70,7 +92,8 @@ def az_curvature_bound(az: np.ndarray, z_levels: np.ndarray, depth: np.ndarray, 
         return math.inf, math.inf, 0.0
     of_node = np.zeros(depth.shape[0], dtype=np.float64)
     entries, violating = _az_curvature_scan(
-        az, z, depth, 0.0 if dt_sub is None else float(dt_sub), float(f), of_node)
+        az, z, depth, 0.0 if dt_sub is None else float(dt_sub), float(f), of_node,
+        bool(partial_bottom))
     largest = float(of_node.max())
     if largest == 0.0:
         return math.inf, math.inf, 0.0
@@ -105,7 +128,7 @@ class AzRecordMonitor:
 
     Parameters
     ----------
-    z_levels, depth : arrays
+    z_levels, depth, partial_bottom
         As in :func:`az_curvature_bound`.
     dt, dt_sub : float
         The step and the sub-step of the kick (nominal, s).
@@ -122,8 +145,8 @@ class AzRecordMonitor:
 
     def __init__(self, z_levels, depth, *, dt: float, dt_sub: float, f: Optional[float],
                  file_times=None, epoch: Optional[Tuple[str, str]] = None,
-                 warned: bool = False) -> None:
-        self._z, self._depth = z_levels, depth
+                 warned: bool = False, partial_bottom: bool = False) -> None:
+        self._z, self._depth, self._partial_bottom = z_levels, depth, partial_bottom
         self._dt, self._dt_sub = abs(float(dt)), float(dt_sub)
         self._f = DEFAULT_AZ_GUARD_F if f is None else float(f)
         self._file_times = None if file_times is None else np.asarray(file_times)
@@ -168,7 +191,8 @@ class AzRecordMonitor:
                 continue
             self._checked.add(index)
             _timescale, bound, share = az_curvature_bound(az, self._z, self._depth, self._f,
-                                                          self._dt_sub)
+                                                          self._dt_sub,
+                                                          partial_bottom=self._partial_bottom)
             if bound < self._worst[0]:
                 self._worst = (bound, share, index)
             self._max_share = max(self._max_share, share)

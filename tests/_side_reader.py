@@ -19,7 +19,9 @@ a joint is stored twice, with opposite signs where the axes turn round (tiles
 0/1 and 2/3).  The record of a joint is taken from the tile named first.
 
 The reader is what ``kelp.readers`` asks for and nothing more: ``load_mesh``,
-``open_dataset``, ``read_velocities`` and, for sampling, ``read_scalar_fields``.
+``open_dataset``, ``read_velocities`` and, for sampling, ``read_scalar_fields``;
+``read_velocities`` hands over a field of ``A_z`` (``(time, zi, tile, y, x)``, at the
+interfaces) when the run has one.
 It keeps nothing on the mesh: the data file holds the bathymetry too, and the sides
 are numbered again for every record.  A reader for real output keeps the numbers in
 ``mesh.reader_data``.
@@ -29,13 +31,15 @@ from typing import NamedTuple
 import numpy as np
 import xarray as xr
 
+from kelp.core.config import az_kick_runs
 from kelp.core.io import VelocityField
 from kelp.core.mesh import Mesh, build_node_to_elems, build_search
 from kelp.core.side_grid import SideGrid, ZLevelSides, check_side_grid
 from kelp.readers._declare import ReaderDeclaration
-from kelp.readers._sides import compact_sides, gather, w_from_side_fluxes
+from kelp.readers._sides import az_at_interfaces, compact_sides, gather, w_from_side_fluxes
 
-DECLARATION = ReaderDeclaration(velocity_layout=lambda options: "side")
+DECLARATION = ReaderDeclaration(velocity_layout=lambda options: "side",
+                                var_az=lambda options: None)
 
 #: (tile, edge) that owns the points, (tile, edge) of their copies, the sign between
 #: their axes; the points of the two edges run in opposite order at every joint
@@ -119,8 +123,9 @@ class SideReader:
                     elem_nodes=elem, elem_center_lon=lon[elem].mean(1),
                     elem_center_lat=lat[elem].mean(1), node_to_elems=n2e,
                     node_to_elems_count=count, sigma=zw)
-        mesh.sides = SideGrid(t.cell_sides, t.cell_side_sign, width, area, lev, n_wet, vertical)
-        check_side_grid(mesh.sides, elem, t.side_levels == 0)
+        mesh.sides = SideGrid(t.cell_sides, t.cell_side_sign, width, area, lev, n_wet,
+                              t.side_levels == 0, vertical)
+        check_side_grid(mesh.sides, elem)
         build_search(mesh)
         return mesh
 
@@ -137,11 +142,14 @@ class SideReader:
         u = gather(np.concatenate([_flat(rec, "U"), _flat(rec, "V")], axis=-1), t.points)
         u = u.astype(np.float32 if velocity_float32 else np.float64)
         u[np.arange(u.shape[0])[:, None] >= t.side_levels] = 0.0       # land holds no number
-        three_d = mode_cfg is not None and mode_cfg.Fdrift3D
+        three_d, az = mode_cfg is not None and mode_cfg.Fdrift3D, None
+        if az_kick_runs(diffusion) and diffusion.var_az:
+            az = az_at_interfaces(gather(_flat(rec, diffusion.var_az), t.cells[:mesh.sides.n_wet]),
+                                  mesh.sides, diffusion.var_az, str(rec["time"].values))
         return VelocityField(
             u=u if three_d else u[0], v=np.empty(0, u.dtype), eta=np.zeros(mesh.n_nodes),
             w=w_from_side_fluxes(u, mesh.sides).astype(u.dtype) if three_d else None,
-            uv_layout="side", scalars=SideReader.read_scalar_fields(
+            az=az, uv_layout="side", scalars=SideReader.read_scalar_fields(
                 ds, timestep, mesh, sample_vars, mode_cfg) if sample_vars else None)
 
     @staticmethod

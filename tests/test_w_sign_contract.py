@@ -214,7 +214,7 @@ def _eqpac_mask(lon, lat):
     not (_NATIVE and all(Path(_NATIVE, f).exists() for f in (
         "fesom.mesh.diag.nc", "unod.fesom.1958.nc", "vnod.fesom.1958.nc",
         "w.fesom.1958.nc"))),
-    reason="KELP_TEST_NATIVE_DATA (native FESOM2 CORE2 cycle1 output) not set")
+    reason="KELP_TEST_NATIVE_DATA (native FESOM2 CORE2 output) not set")
 def test_native_fesom2_equatorial_upwelling_decreases_depth():
     reader = get_reader("fesom2")
     mesh = reader.load_mesh(SimpleNamespace(

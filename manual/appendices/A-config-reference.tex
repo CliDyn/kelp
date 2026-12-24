@@ -92,7 +92,7 @@ beaching & map & off & Beaching sub-configuration (below). \\
 \midrule \endhead
 enabled & bool & \code{false} & Master switch; when off, byte-identical to no diffusion. \\
 scheme & str & \code{uniform} & \code{uniform} / \code{em} (Euler--Maruyama) / \code{m1} (Milstein). Only \code{uniform} for the horizontal kick in 3-D. \\
-kh\_zonal, kh\_meridional & float & \code{0.0} & Constant diffusivities (\code{uniform} only), m$^2$/s. Every coast absorbs the random walk unless beaching closes it (\cref{sec:diff-sphere}). \\
+kh\_zonal, kh\_meridional & float & \code{0.0} & Constant diffusivities (\code{uniform} only), m$^2$/s. Every coast absorbs the random walk on node and element meshes unless beaching closes it (\cref{sec:diff-sphere}); in 3-D on side-velocity meshes the two values must be equal, and kicks into dry cells or below the bed are rejected. \\
 var\_kh\_zonal, var\_kh\_meridional & str & auto & Dataset diffusivity variable names (\code{em}/\code{m1}). \\
 dres\_m & float (m) & auto & Central-difference offset for the diffusivity gradient. \\
 seed & int & \code{0} & Counter-based RNG seed (\cref{sec:diff-rng}); restart-safe. \\
@@ -100,7 +100,7 @@ composition & str & \code{split} & How the kick composes with the step: \code{sp
 kh\_eval\_position & str & \code{end} & \code{split\_rk} only: sample diffusivity at \code{start} or \code{end} of step. \\
 az\_enabled & bool & \code{false} & Vertical random walk (\cref{sec:diff-vertical}); needs \conf{enabled} and the \code{uniform} scheme. \\
 az\_const & float & \code{0.0} & Constant vertical diffusivity, m$^2$/s, $\ge 0$. \\
-var\_az & str & \code{null} & Vertical diffusivity variable on the interfaces (FESOM2 z-level). \\
+var\_az & str & \code{null} & Vertical diffusivity variable on the interfaces (FESOM2 z-level and NEMO \conf{cgrid} 3-D W points; MITgcm and other readers support \conf{az\_const} only). \\
 az\_dt\_sub\_max & float (s) & \code{null} & Longest sub-step of the vertical $A_z$ kick, with and without physics modules ($N_{\mathrm{sub}} \ge \lceil|\dt|/\text{\conf{az\_dt\_sub\_max}}\rceil$; \cref{sec:diff-vertical,sec:mod-column}). Must be a finite number $>0$ (booleans refused; the range is checked in runs with the kick, before any output). With modules that move particles vertically and the kick off, a warning of no effect. In the run records when set and the kick runs. \\
 az\_guard\_f & float & \code{null} (\code{0.01}) & Factor $f$ of the bound $f\,\min 1/|A_z''|$ of the kick's step, checked on every record of \conf{var\_az}; a longer step draws one warning per run (\cref{sec:diff-vertical,sec:mod-column}). A finite number in $(0,1]$. In the run records only when the vertical column step is active. \\
 \bottomrule
@@ -143,7 +143,7 @@ healpix\_zoom & int & \code{null} & HEALPix: zoom level when the store carries n
 healpix\_geometry & str & \code{dual} & HEALPix: \code{dual} (nodes at pixel centres) or \code{pixel} (elements are pixels; 2-D). \\
 crop\_bbox & [W, E, S, N] & \code{null} & HEALPix: crop to a box; $W>E$ crosses the dateline. \\
 nemo\_grid & str & \code{tpoint} & NEMO reader option (\code{MeshConfig.options}): \code{tpoint} (quadrilaterals of T-points, 2-D, grids aligned with east and north) or \code{cgrid} (exact C-grid, 2-D and 3-D; sets \conf{uv\_interp: side}). \\
-nemo\_partial\_cells & str & \code{shrunk} & NEMO reader option (\code{MeshConfig.options}), 3-D C-grid: depth in metres inside a partial bottom cell, \code{shrunk} (NEMO $\le$ 4.2) or \code{porous} (NEMO 5); recorded in output as \code{partial\_cells}. \\
+nemo\_partial\_cells & str & \code{shrunk} & NEMO reader option (\code{MeshConfig.options}), 3-D C-grid: depth in metres inside a partial bottom cell, \code{shrunk} (NEMO $\le$ 4.2) or \code{porous} (NEMO 5; refused with 3-D diffusion); recorded in output as \code{partial\_cells}. \\
 levels & path or list & \code{null} & HEALPix: the $K$ interface depths (not the layer mid-depths), a level-table path or an inline list; needed in 3-D unless the store carries its own table, and every vertical axis is then checked against them (\cref{sec:vert-coord}); in 2-D it sets the node depths when the store has no bathymetry variable. \\
 \bottomrule
 \end{longtable}
@@ -158,7 +158,7 @@ ncinput\_u & str & \code{""} & Separate $u$-velocity file, accepted by readers w
 ncinput\_v & str or list & \code{""} & Separate $v$-velocity file, if not in \conf{ncinput} (NEMO: overrides grid-V; MITgcm: file, glob or list when $v$ lies elsewhere; HEALPix: $v$'s own store, checked against the main store's time axis and cells). \\
 ncinput\_w & str & \code{""} & Separate vertical-velocity file (3-D), if applicable (HEALPix: a $w$-only store, e.g.\ written by \code{utils/reconstruct\_w\_healpix.py}; refused by NEMO C-grid and MITgcm). \\
 ncinput\_eta & str & \code{""} & HEALPix: separate sea-surface-height store. \\
-ncinput\_scalars & str or list & \code{""} & HEALPix only: stores for the sampled scalars and the beaching dry mask. \\
+ncinput\_scalars & str or list & \code{""} & HEALPix, NEMO \conf{cgrid} and MITgcm: separate store(s), file(s) or glob(s) for sampled scalars, module primary scalars, HEALPix beaching dry masks, and NEMO \conf{cgrid} \code{grid\_W} files for \conf{diffusion.var\_az}. \\
 inicloud & str & required & Release positions: rows of \code{lon lat [depth] [release\_sec] [weight] [cluster] [extra...]}, geographic (\cref{sec:life-release}); column~5 is read with \conf{statistics.weights} (\cref{sec:stats-weights}), column~6 with \conf{statistics.pairs} (\cref{sec:stats-pairs}), and columns $\ge 7$ by physics-module \code{init\_particles} kernels such as \code{modules.buoyancy} \code{seed\_column}. \\
 particle\_offset & int & \code{null} & Global index of the file's first particle in a sharded release (\cref{sec:perf-shard}); \code{null} = the file's \code{\# kelp particle\_offset N} header, else 0. Keys every random draw. \\
 output\_path & str & memory & Output; \code{.zarr} selects Zarr, otherwise NetCDF4 (\cref{ch:output}). \\
@@ -405,7 +405,7 @@ before any output exists. Compiled drivers are written into \code{\$KELP\_GENERA
 
 \subsection*{\texttt{modules.buoyancy} --- settling and rising particles}
 Built-in module id~32 (\cref{sec:mod-buoyancy,sec:col-buoyancy}); 3-D z-level meshes and (in prescribed-speed mode only) FESOM-C sigma meshes (an $A_z$ field
-\conf{var\_az} is read on FESOM2 only). Either assigns each particle a fixed settling velocity \code{w\_sink} (m/s,
+\conf{var\_az} is read on FESOM2 z-level and NEMO \conf{cgrid} 3-D runs; use \conf{az\_const} on MITgcm and other readers). Either assigns each particle a fixed settling velocity \code{w\_sink} (m/s,
 positive down; negative rises) once at release, or computes \code{w\_sink} once per step from a published settling law (\conf{law}) and local seawater density and viscosity (3-D z-level meshes only; capability name \code{buoyancy/v3}; reads \conf{data.ts\_convention}); \code{w\_sink} is carried in restarts as \code{restart\_extra\_w\_sink} and
 written as a trajectory record variable.
 

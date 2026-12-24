@@ -203,6 +203,108 @@ def test_the_reader_is_found_after_its_declaration():
     assert out.splitlines() == ["['nemo_grid', 'nemo_partial_cells']", "True"]
 
 
+def test_the_reader_answers_for_var_az():
+    """Whether a run may name an ``A_z`` field is the reader's answer, asked without the reader."""
+    from kelp.core.config import var_az_refusal
+    assert var_az_refusal("fesom2") is None
+    for name in ("healpix", "fesomc", "fesom14", "no_such_model"):
+        assert var_az_refusal(name, MeshConfig(type=name).options) == (
+            "diffusion.var_az is supported on the fesom2 reader only (v1); "
+            f"mesh.type={name!r} runs must use the constant az_const source")
+    assert var_az_refusal("mitgcm") == (
+        "diffusion.var_az: mesh.type 'mitgcm' runs support the constant az_const only "
+        "(the value of its diagnostics at the sea floor is not established)")
+    assert var_az_refusal("nemo", {"nemo_grid": "cgrid"}) is None
+    assert var_az_refusal("nemo", MeshConfig(type="nemo").options) == (
+        "diffusion.var_az: mesh.type 'nemo' reads A_z with nemo_grid: cgrid only; use the "
+        "constant az_const")
+    out = _fresh("from kelp.core.config import var_az_refusal\n"
+                 "told = [var_az_refusal(n) is None for n in ('fesom2', 'healpix', 'mitgcm', 'nemo')]\n"
+                 "print(told)\nprint([m for m in sys.modules if m in ('xarray', 'numba') or "
+                 "m.startswith('kelp.readers.') and not m.endswith('_declare')])")
+    # the packages of the declarations, not their readers
+    assert out.splitlines()[0] == "[True, False, False, False]"
+    assert set(yaml.safe_load(out.splitlines()[1])) <= {"kelp.readers.nemo", "kelp.readers.mitgcm"}
+
+
+def test_a_reader_answers_with_its_options(monkeypatch):
+    """The sentence of the reader gets the head of the key; the options reach it."""
+    from kelp.core.config import var_az_refusal
+    from kelp.readers._declare import ReaderDeclaration
+    monkeypatch.setitem(readers._DECLARATIONS, "probe_model", ReaderDeclaration(
+        var_az=lambda options: None if options.get("fine") else "only with fine cells"))
+    assert var_az_refusal("probe_model", {"fine": True}) is None
+    assert var_az_refusal("probe_model") == "diffusion.var_az: only with fine cells"
+
+
+@pytest.mark.parametrize("takes_files", [False, True])
+def test_side_reader_with_scalar_files(monkeypatch, takes_files):
+    """``data.ncinput_scalars`` reaches a reader that declares ``scalar_files``; any other
+    refuses it before ``open_dataset`` is called."""
+    import xarray as xr
+    from types import SimpleNamespace
+
+    from kelp.core.config import DataConfig
+    from kelp.readers import _open_run_dataset
+    from kelp.readers._declare import ReaderDeclaration
+    calls = []
+
+    class Probe:
+        @staticmethod
+        def open_dataset(path, v_path=None, w_path=None, mode_cfg=None, **kw):
+            calls.append(kw)
+            return xr.Dataset()
+
+    monkeypatch.setitem(readers._READERS, "probe_model", Probe)
+    monkeypatch.setitem(readers._DECLARATIONS, "probe_model", ReaderDeclaration(
+        velocity_layout=lambda options: "side",
+        **({"scalar_files": lambda options: True} if takes_files else {})))
+    cfg = AppConfig(mesh=MeshConfig(type="probe_model"),
+                    data=DataConfig(ncinput="d.nc", ncinput_scalars="t.nc"),
+                    mode=ModeConfig(sample_vars=["temp"]))
+    mesh = SimpleNamespace(sigma=np.array([0.0]), metadata={})
+    if takes_files:
+        _open_run_dataset(Probe, mesh, cfg)
+        assert calls == [{"scalar_paths": "t.nc", "scalar_names": ["temp"]}]
+        return
+    with pytest.raises(ValueError) as err:
+        _open_run_dataset(Probe, mesh, cfg)
+    assert str(err.value) == ("data.ncinput_scalars: the reader of mesh.type 'probe_model' takes "
+                              "no separate files for scalars")
+    assert calls == []
+
+
+def test_the_diffusion_block_goes_to_a_reader_that_takes_it(monkeypatch):
+    """``open_dataset`` gets ``diffusion`` when its signature names it and the kick reads a field."""
+    import xarray as xr
+    from types import SimpleNamespace
+
+    from kelp.core.config import DataConfig, DiffusionConfig
+    from kelp.readers import _open_run_dataset
+    calls = []
+
+    class Takes:
+        @staticmethod
+        def open_dataset(path, v_path=None, w_path=None, mode_cfg=None, diffusion=None):
+            calls.append(diffusion)
+            return xr.Dataset()
+
+    class Plain:
+        @staticmethod
+        def open_dataset(path, v_path=None, w_path=None, mode_cfg=None):
+            calls.append("plain")
+            return xr.Dataset()
+
+    mesh = SimpleNamespace(sigma=np.array([0.0]), metadata={})
+    for reader, az_enabled in ((Takes, True), (Takes, False), (Plain, True)):
+        monkeypatch.setitem(readers._READERS, "probe_model", reader)
+        diffusion = DiffusionConfig(enabled=True, az_enabled=az_enabled, var_az="avt")
+        cfg = AppConfig(mesh=MeshConfig(type="probe_model"), data=DataConfig(ncinput="d.nc"),
+                        numerics=NumericsConfig(diffusion=diffusion))
+        _open_run_dataset(reader, mesh, cfg)
+    assert [getattr(c, "var_az", c) for c in calls] == ["avt", None, "plain"]
+
+
 # -- the engine ---------------------------------------------------------------------------------
 
 def test_the_engine_reads_the_layout_from_the_declaration():
@@ -220,12 +322,10 @@ def test_the_engine_reads_the_layout_from_the_declaration():
 
 
 def test_the_preflight_names_the_mesh_type(tmp_path):
-    """The modules' context holds ``mesh.type``, which the refusal of an ``A_z``
-    field names, not the fact ``side``."""
-    from kelp.core.config import var_az_refusal
+    """The modules' context holds ``mesh.type``, not the fact ``side``."""
     from tests.test_module_preflight import _context
     context = _context(AppConfig(mesh=MeshConfig(type="nemo", options={"nemo_grid": "cgrid"})))
-    assert "mesh.type='nemo' runs" in var_az_refusal(context.mesh_type)
+    assert context.mesh_type == "nemo"
 
 
 # -- the checks of a run ------------------------------------------------------------------------

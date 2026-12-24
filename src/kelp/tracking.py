@@ -13,6 +13,7 @@ Supports two velocity modes:
 """
 from __future__ import annotations
 
+import copy
 import functools
 import time as _time
 import warnings
@@ -28,7 +29,7 @@ import numpy as np
 from .core.config import (
     AppConfig, ModeConfig, NumericsConfig, DiffusionConfig, TimeConfig,
     az_kick_runs, check_az_step_keys, diffusion_3d_refusal, refuse_unread_streams,
-    resolve_composition, resolve_n_steps, resolve_time_params, var_az_refusal,
+    resolve_composition, resolve_n_steps, resolve_time_params,
 )
 from . import seedcheck
 from .numerics.diffusion import DiffusionStepArgs
@@ -50,7 +51,7 @@ from .numerics.vertical_uv import (check_depth_linear_record,
                                    refuse_elem_cavities)
 from .readers import (get_reader, extract_time_info, time_axis_epoch,
                       NO_EPOCH_NOTE, _added_read_vars, _apply_max_levels, _open_mode,
-                      _describe_record_times, _open_run_dataset,
+                      _describe_record_times, _open_run_dataset, check_az_source,
                       _prepare_dataset, _record_time_mode,
                       _time_metadata, _time_option_kwargs, exact_cycle,
                       open_water_kwargs, refuse_stream_only)
@@ -64,7 +65,7 @@ from .readers import _index_to_sim_time, _realization_starts, refuse_realization
 from .readers import (_check_discrete_dt, _check_step_grid, _cycle_period,  # noqa: F401
                       _refuse_discrete_exact_cycle, _snapshot_band, forcing_end_text,
                       off_the_records, refuse_step_grid_starts, run_lines)
-from .side_checks import check_layout, refuse_run
+from .side_checks import check_layout, kick_length_warning, refuse_run
 
 
 # ---------------------------------------------------------------------------
@@ -358,7 +359,7 @@ def _apply_beaching_hook(state, prev_status, mesh, vel, run_cfg, wet_streak,
             # kept in sync with beaching.evaluate_beaching's h_raw (raw,
             # unclamped): mesh.depth[nn] (+ vel.eta[nn] when use_eta).
             h_f = np.full(P, np.inf)
-            valid = nn >= 0
+            valid = (nn >= 0) & (mesh.sides is None)
             h_f[valid] = mesh.depth[nn[valid]]
             if use_eta:
                 h_f[valid] = h_f[valid] + vel.eta[nn[valid]]
@@ -1860,10 +1861,11 @@ def _refuse_run_options(config, reader, mesh, ds) -> None:
     """The refusals of option combinations a run makes before any output
     exists, on the loaded mesh and the opened dataset (metadata only): the
     u/v layout against ``numerics.uv_interp``, spatial Kh on the readers
-    without it and in 3-D, the combined diffusion drift, the periodic windows,
-    the rk45 limits and the Az source.  ``run_tracking`` and
+    without it and in 3-D, the combined diffusion drift, the periodic windows
+    and the rk45 limits.  ``run_tracking`` and
     ``kelp.statistics.FlowSampler`` call it, and before it, with the mesh just
-    loaded, ``side_checks.refuse_run``."""
+    loaded, ``side_checks.refuse_run`` and, with the dataset just opened,
+    ``readers.check_az_source``."""
     # -- uv_interp x uv_layout fail-fast (pre-writer; spec 2026-06-06) --
     # The probe is metadata-only (dims/sizes).  Readers without it keep
     # the step-0 in-loop guard as backstop.
@@ -1971,44 +1973,6 @@ def _refuse_run_options(config, reader, mesh, ds) -> None:
                 "elem_search='walk' is not supported with integrator "
                 "'rk45' (v1): carried elements would be neither used nor "
                 "updated")
-
-    # -- Az vertical diffusion fail-fasts (pre-writer, TODO 2.2b) --
-    # Gated on an ACTUAL source (var_az set or az_const > 0): az_enabled
-    # with a zero source is documented byte-identical/dormant, so it must
-    # neither raise here nor add metadata below (review 2026-08-15).
-    # Guard order matters for error clarity: an unsupported var_az reader
-    # is reported before the 2-D complaint (a fesomc config typically has
-    # both problems at once; the reader restriction is the deeper one).
-    _az_active = (
-        _diff_pre.enabled and getattr(_diff_pre, "az_enabled", False)
-        and (bool(getattr(_diff_pre, "var_az", None))
-             or getattr(_diff_pre, "az_const", 0.0) > 0.0))
-    if _az_active:
-        if getattr(_diff_pre, "var_az", None):
-            refusal = var_az_refusal(config.mesh.type)
-            if refusal is not None:
-                raise ValueError(refusal)
-        if not config.mode.Fdrift3D:
-            raise ValueError(
-                "diffusion.az_enabled requires 3-D tracking "
-                "(mode.Fdrift3D: true): the vertical Az kick is "
-                "meaningless in 2-D")
-        check_az_step_keys(_diff_pre)
-        if _diff_pre.var_az:
-            if _diff_pre.var_az not in ds:
-                raise ValueError(
-                    f"diffusion.var_az={_diff_pre.var_az!r} not found in "
-                    f"the dataset (variables: {sorted(ds.data_vars)})")
-            # Metadata-only layout probe (no data load), so a wrong-layout
-            # Az fails BEFORE the writer creates the output file — the
-            # same promise the sample_vars probe makes.
-            from .readers.fesom2 import _az_var_is_mid_layer
-            if _az_var_is_mid_layer(ds, _diff_pre.var_az):
-                raise ValueError(
-                    f"diffusion.var_az={_diff_pre.var_az!r} lives on the "
-                    "mid-layers — Az must be interface-based (dim nz, "
-                    "same layout as w)")
-
 
 
 def _refuse_run_starts(config, *, start_idx, sim_time_start, file_times,
@@ -2294,15 +2258,16 @@ def _on_land(mesh, lon, lat, nearest_node):
     return inside & (mesh.sides.cell_levels[np.where(inside, elem, 0)] == 0)
 
 
-def _end_on_land(before, after, mesh):
-    """End the particles on land in a run with physics modules, on a mesh with
-    velocities on the cell sides (``mesh.sides``).
+def _end_on_land(before, after, mesh, *, strand=False):
+    """End the particles on land in a run with physics modules or beaching, on a
+    mesh with velocities on the cell sides (``mesh.sides``).
 
     No current crosses a closed side, but wind, waves and the diffusion kick
     know of none; a sinking particle on land would settle at the surface, and
     there is no water to sample.  An ended particle is ``OUTSIDE`` /
     ``OUT_OF_BOUNDS`` at its step-start position, with the anchor of that
-    position and its step-start element, as where a step leaves the mesh.  A
+    position and its step-start element, as where a step leaves the mesh; with
+    ``strand`` it is ``BEACHED`` there, without a reason, and may return.  A
     trial point of the integrator on land is no end: it has zero current and
     the terms.
 
@@ -2315,6 +2280,8 @@ def _end_on_land(before, after, mesh):
         already (a seed).
     mesh : Mesh
         A mesh with ``sides``.
+    strand : bool
+        Beaching is on: a step onto land strands the particle.
 
     Returns
     -------
@@ -2338,13 +2305,13 @@ def _end_on_land(before, after, mesh):
     for name in ("lon", "lat", "z"):
         out[name][gone] = getattr(before, name)[gone]
     out["nearest_node"][gone] = find_nearest_nodes(mesh, before.lon[gone], before.lat[gone])
-    out["status"][gone] = ParticleStatus.OUTSIDE
+    out["status"][gone] = ParticleStatus.BEACHED if strand else ParticleStatus.OUTSIDE
     if after.elem is not None:
         out["elem"] = after.elem.copy()
         out["elem"][gone] = before.elem[gone]
     if after.failure_reason is not None:
         out["failure_reason"] = after.failure_reason.copy()
-        out["failure_reason"][gone] = FailureReason.OUT_OF_BOUNDS
+        out["failure_reason"][gone] = FailureReason.NONE if strand else FailureReason.OUT_OF_BOUNDS
     return after.replace(**out), gone.size
 
 
@@ -2362,7 +2329,9 @@ def _step_mobile(step_fn, state, *args, **kwargs):
     ``z = 0`` (a vertical displacement of the step is dropped).  One that
     fails in the step stays as the step function left it (OUTSIDE, its
     position reverted, its reason set when reasons are tracked).  The
-    status array keeps its dtype.  Without a SURFACED particle:
+    status array keeps its dtype.  The step function cannot tell these
+    particles from the others, so the diffusion arguments name them
+    (``DiffusionStepArgs.surfaced``).  Without a SURFACED particle:
     ``step_fn(state, ...)`` itself, the same call (the same state object
     in, the step function's result object out).  The step functions
     called directly see no SURFACED handling: their kernels skip every
@@ -2371,6 +2340,8 @@ def _step_mobile(step_fn, state, *args, **kwargs):
     surfaced = state.status == ParticleStatus.SURFACED
     if not surfaced.any():
         return step_fn(state, *args, **kwargs)
+    if kwargs.get("diffusion") is not None:
+        kwargs["diffusion"] = kwargs["diffusion"]._replace(surfaced=surfaced)
     shown = state.status.copy()
     shown[surfaced] = ParticleStatus.ALIVE
     out = step_fn(state.replace(status=shown), *args, **kwargs)
@@ -3545,14 +3516,15 @@ def _run_single_realization(
     az_monitor = None if column_step is None else column_step.az_monitor
     if (column_hand_over is None and getattr(mode, "Fdrift3D", False)
             and az_kick_runs(numerics.diffusion)):
-        from .numerics.az_substeps import AzRecordMonitor, az_sub_steps
+        from .numerics.az_substeps import AzRecordMonitor, az_columns, az_sub_steps
         check_az_step_keys(numerics.diffusion)
         az_n_sub = az_sub_steps(dt, numerics.diffusion.az_dt_sub_max)
         if numerics.diffusion.var_az and mesh.vertical_coord != "sigma":
+            columns = az_columns(mesh)
             az_monitor = AzRecordMonitor(
-                mesh.z_levels, mesh.depth, dt=dt, dt_sub=abs(float(dt)) / az_n_sub,
+                columns.z_levels, columns.depth, dt=dt, dt_sub=abs(float(dt)) / az_n_sub,
                 f=numerics.diffusion.az_guard_f, file_times=file_times,
-                epoch=time_axis_epoch(ds))
+                epoch=time_axis_epoch(ds), partial_bottom=columns.partial_bottom)
     # The post_step kernels of the modules: after the beaching hook, before the
     # resolver (None without a post_step kernel: the loop is unchanged)
     post_step = None
@@ -3646,10 +3618,12 @@ def _run_single_realization(
     if add_drivers or lock_step is not None or field_lock is not None:
         terms_setup = _velocity_terms_setup(add_drivers, stream_caches, numerics.integrator,
                                             init_state.n_particles, active_columns)
-    # velocities on cell sides with physics modules: a particle that starts on land ends
+    # velocities on cell sides with physics modules or beaching: a particle that starts on land ends
     # before the modules run, one carried there before the column step, which knows no bed
-    # there (_end_on_land); how many were pushed and how many started on land in this call
-    coast_rule = mesh.sides is not None and bool(getattr(modules, "modules", ()))
+    # there (_end_on_land; with beaching it strands); how many of those that count as outside
+    # were pushed and how many started on land in this call
+    coast_rule = mesh.sides is not None and (beach_enabled
+                                             or bool(getattr(modules, "modules", ())))
     on_land = [0, 0]
 
     # Copy initial state
@@ -4455,8 +4429,8 @@ def _run_single_realization(
                 shelf=shelf, first=_release_g(state) == global_step_i, seconds=step_len)
             state_before = None
         if coast_rule:      # the drift and the diffusion kick are both in the end point
-            state, _n = _end_on_land(state_pre, state, mesh)
-            on_land[0] += _n
+            state, _n = _end_on_land(state_pre, state, mesh, strand=beach_enabled)
+            on_land[0] += 0 if beach_enabled else _n
 
         # The vertical column step of the physics modules: after the step
         # function, before the periodic fold; its outcomes are the
@@ -6667,6 +6641,14 @@ def _run_tracking(config, verbose, output_path, checkpoint_freq, temporal_interp
     # and before the writer exists, so its refusals leave no output file;
     # run_single_realization runs it again at each realization's entry
     _prepare_dataset(reader, mesh, ds, config.mode)
+    # the source of the vertical kick, before any preflight (one function with
+    # `kelp info`); the start of a run depends on how it reads the time axis
+    az_config = config
+    if bool(temporal_interp) != bool(config.numerics.temporal_interp):
+        az_config = copy.copy(config)
+        az_config.numerics = copy.copy(config.numerics)
+        az_config.numerics.temporal_interp = bool(temporal_interp)
+    check_az_source(az_config, reader, mesh, ds)
 
     # The start values of a property with initial_from: the weight column, read
     # before the positions (a file with the column on some rows only is refused
@@ -7002,6 +6984,9 @@ def _run_tracking(config, verbose, output_path, checkpoint_freq, temporal_interp
         start_idx, sim_time_start, num_runs=config.time.num_runs,
         run_interval=config.time.run_interval, file_times=file_times,
         n_time_total=n_time_total, on_exhausted=on_exhausted, dt=dt, cyc=cyc)
+    kick_text = kick_length_warning(config, mesh, dt)
+    if kick_text is not None:
+        warnings.warn(kick_text, RuntimeWarning, stacklevel=2)
     # every realization preflighted at its own start (its context, constants,
     # guards and attributes), all before any output
     module_seed_columns = None
@@ -7051,7 +7036,7 @@ def _run_tracking(config, verbose, output_path, checkpoint_freq, temporal_interp
         print(f"  Sampling:          {', '.join(user_sample_vars)} "
               f"(method={'cell value' if config.numerics.uv_interp == 'side' else sample_interp})")
 
-    # the option, layout, periodic-window, rk45 and Az refusals, before any
+    # the option, layout, periodic-window and rk45 refusals, before any
     # output exists (one function with kelp.statistics.sample_velocity)
     _refuse_run_options(config, reader, mesh, ds)
     if config.numerics.uv_interp != "leastsq":

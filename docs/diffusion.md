@@ -161,7 +161,7 @@ What to do:
 - Otherwise leave a margin of a few `sqrt(4·K·t)` between the coast and the region of
   interest, and report the share that ended at the coast.
 
-On side-velocity meshes with a dry ring (such as NEMO with `mesh.nemo_grid: cgrid`, `nemo.md`, and MITgcm, `mitgcm.md`), the first land cell is open to the kick instead. In runs with physics modules, a step ending in a dry cell (including after the horizontal diffusion kick) marks the particle `OUTSIDE` (`OUT_OF_BOUNDS`) at its step-start position (`nemo.md` §5b).
+On side-velocity meshes with a dry ring (such as NEMO with `mesh.nemo_grid: cgrid`, `nemo.md`, and MITgcm, `mitgcm.md`), the coast behaviour differs between 2-D and 3-D. In 2-D without a physics module, the first land cell is open to the kick, and in 2-D with physics modules any step ending in a dry cell marks the particle `OUTSIDE` (`OUT_OF_BOUNDS`) at its step-start position (`nemo.md` Section 5b). In 3-D on side-velocity meshes, a horizontal kick that ends in a dry cell or below the end cell's bed is rejected instead: the particle keeps its projected end-of-flow position and column (`nemo.md` Section 4b), while a kick outside the mesh reverts to the step-start position and marks the particle `OUTSIDE` (`OUT_OF_BOUNDS`).
 
 ### `uniform` — constant diffusivity, plain Brownian kick
 
@@ -336,8 +336,7 @@ The kicks never read `u`/`v`, so a horizontal velocity linear in depth
 uniform kick and the Az kick unchanged: the deterministic part of the step is
 the depth-linear step, the kicks follow as above; `em`/`m1` stay 2-D only.
 
-On side-velocity meshes (`uv_interp: side`, such as NEMO with `mesh.nemo_grid: cgrid` or MITgcm with `mesh.type: mitgcm`) only the uniform-Kh kick in
-2-D is available; `em`/`m1` and any diffusion in 3-D (including vertical `A_z` diffusion) are refused (`side_checks.py`, `nemo.md` §6).
+On side-velocity meshes (`uv_interp: side`, such as NEMO with `mesh.nemo_grid: cgrid` or MITgcm with `mesh.type: mitgcm`), `uniform` horizontal diffusion runs in both 2-D and 3-D (with `kh_zonal == kh_meridional` and `nemo_partial_cells: shrunk` in 3-D), together with vertical `A_z` mixing in 3-D (`az_const` on every side-velocity reader, and `var_az` on NEMO `cgrid`). `em`/`m1`, unequal `kh_zonal` and `kh_meridional` in 3-D, and 3-D diffusion with `nemo_partial_cells: porous` are refused (`side_checks.py`, `nemo.md` Sections 4b and 6).
 
 
 ## 6. What is called when
@@ -358,15 +357,27 @@ With diffusion enabled, each tracking step does the following, in order:
    computes the displacement. For `em`/`m1` the helper first samples the
    diffusivity value and gradient at the relevant position (`interpolation.md` §5).
 
-4. The displaced position is **re-validated** against the mesh. A particle that
-   the kick pushed off the domain (interpolation failed or it left the mesh) is
+4. The displaced position is **re-validated** against the mesh. On node and
+   element meshes (and in 2-D on side-velocity meshes), a particle that the
+   kick pushed off the domain (interpolation failed or it left the mesh) is
    reverted to its position at the start of the step (before the deterministic
-   step, not only before the kick) and marked `OUTSIDE` — the same
-   revert-on-failure policy the deterministic step uses (`time_integration.md`).
+   step, not only before the kick) and marked `OUTSIDE` -- the same
+   revert-on-failure policy the deterministic step uses
+   (`time_integration.md`). On side-velocity meshes in 3-D (`apply_side_kicks`),
+   wet alive particles are first projected into their cell's wet column
+   `[z_top, bed]` (`into_column`, with `bed = floor - 1e-3 m`): a horizontal
+   kick whose end point falls outside the mesh reverts to the step-start
+   position and marks the particle `OUTSIDE` (`OUT_OF_BOUNDS`), whereas a kick
+   whose end point lands in a dry cell or below the end cell's bed
+   (`z > end.bed`) is rejected so the particle keeps its projected end-of-flow
+   position and column (`nemo.md` Section 4b).
 
-5. In 3D (only `uniform`/`split`), after the horizontal kick the depth `z` is
-   **re-clamped** against the new local water column, because the horizontal move
-   may have carried the particle over a different bottom depth.
+5. In 3D (only `uniform`/`split`), after the horizontal kick on node and
+   element meshes the depth `z` is **re-clamped** against the new local water
+   column, because the horizontal move may have carried the particle over a
+   different bottom depth. On side-velocity meshes in 3-D, no post-kick bottom
+   clamping is needed because any horizontal kick that would place a particle
+   below the end cell's bed was already rejected in step 4.
 
 6. When the vertical Az kick is enabled (§7), `_apply_split_az_kick` runs last
    inside the integrator: it moves only `z`, inside the local column, so it
@@ -406,13 +417,31 @@ both directions).
 
 - `az_const` (m²/s): a constant, works with every reader and both vertical
   coordinate systems (the gradient is zero, only the column bounds matter);
-- `var_az` (dataset variable name, e.g. FESOM2 `Av`): a full 3-D field,
-  **v1 = FESOM2 z-level runs only**. The reader loads it as a node-based
-  `(K, N)` array on the nz interfaces — the same layout and `max_levels`
-  trimming as `w` — zero-fills non-finite (below-bottom) entries, rejects
-  mid-layer-shaped variables, and the field is time-blended exactly like the
-  other fields (`VelocityField.az`, lazily in temporal-interp runs). Any
-  other reader, or a sigma mesh, with `var_az` set fails at startup.
+- `var_az` (dataset variable name, e.g. FESOM2 `Av`, or NEMO `votkeavt`, `avt`,
+  `difvho`): a full 3-D field, supported on **FESOM2 z-level** runs and **NEMO
+  `cgrid` 3-D** runs:
+  - On **FESOM2**, the reader loads it as a node-based `(K, N)` array on the
+    `nz` interfaces -- the same layout and `max_levels` trimming as `w` --
+    zero-fills non-finite (below-bottom) entries, and rejects mid-layer
+    (`nz1`) variables.
+  - On **NEMO `cgrid`**, the reader loads a W-point variable (from `data.ncinput`
+    or a `grid_W` file named in `data.ncinput_scalars`) onto cell columns as an
+    `(M, E)` float64 array on `SideGrid.az_columns` (`readers/_sides.py:az_at_interfaces`),
+    clipping negative values above the sea floor to zero, setting `A_z = 0` at
+    each wet cell's actual floor, and continuing that lowest wet layer's linear
+    profile through every row at or below the floor so partial bottom cells and
+    bottom cells thicker than their reference layer have the exact slope down to
+    their floor (`nemo.md` Section 4b). Variables not on the W axis or with
+    missing values at wet interfaces above the sea floor in any starting record
+    are refused before output.
+  - The field is time-blended linearly like the other fields (`VelocityField.az`,
+    lazily in temporal-interp runs). Any other reader, NEMO `tpoint`
+    (`"diffusion.var_az: mesh.type 'nemo' reads A_z with nemo_grid: cgrid only;
+    use the constant az_const"`), MITgcm
+    (`"diffusion.var_az: mesh.type 'mitgcm' runs support the constant az_const
+    only (the value of its diagnostics at the sea floor is not established)"`),
+    or a sigma mesh with `var_az` set fails before any output through
+    `readers.check_az_source` (in `kelp run`, `kelp info`, and `FlowSampler`).
 
 **Evaluation at the particle.** Az and its gradient come from the
 **nearest-node column** (no horizontal interpolation in v1): the value is
@@ -436,8 +465,9 @@ and the bounds mirror the deterministic clamps exactly:
 
 | mesh | column |
 |---|---|
-| z-level | `[z_levels[0], depth[nearest node]]` (as `clamp_depth`) |
-| sigma | `[0, H_p − z0b_min]`, `H_p = max(depth + eta, Dmin)` interpolated at the particle like W with the END-of-step surface (as the step's clamp, `clamp_depth_sigma(H_particle=)`); the nearest node's column when called without the step's column |
+| z-level (node/element) | `[z_levels[0], depth[nearest node]]` (as `clamp_depth`) |
+| z-level (side-velocity, 3-D) | `[z_levels[0], bed]` of the containing wet cell, where `bed = floor - 1e-3 m` (`BED_GAP`); `A_z` is zero at `floor`; surfaced particles (`DiffusionStepArgs.surfaced`) skip the vertical kick (`nemo.md` Section 4b) |
+| sigma | `[0, H_p - z0b_min]`, `H_p = max(depth + eta, Dmin)` interpolated at the particle like W with the END-of-step surface (as the step's clamp, `clamp_depth_sigma(H_particle=)`); the nearest node's column when called without the step's column |
 
 **Randomness.** One normal per particle per step from the same counter-based
 generator (§4), on its own component slot `COMP_VERTICAL = 1` — independent
@@ -451,7 +481,7 @@ unchanged.
 |---|---|---|
 | `az_enabled` | `false` | master switch for the vertical kick |
 | `az_const` | `0.0` | constant Az (m²/s ≥ 0), used when `var_az` is unset |
-| `var_az` | `null` | dataset Az variable (FESOM2 z-level runs only, v1) |
+| `var_az` | `null` | dataset Az variable (FESOM2 z-level and NEMO `cgrid` 3-D runs) |
 | `az_dt_sub_max` | `null` | the longest sub-step (s, finite > 0) of the `A_z` kick: `N_sub = ceil(|dt| / az_dt_sub_max)` kicks per step, with and without physics modules |
 | `az_guard_f` | `null` (`0.01`) | factor `f` in `(0, 1]` of the bound `dt_sub <= f · min 1/|A_z''|`; a longer step draws a warning |
 
@@ -463,14 +493,17 @@ under a disabled diffusion block (`enabled: false` — the block would
 silently no-op; for a vertical-only run set `enabled: true` and leave the
 Kh values at 0), and `az_enabled` with `scheme: em|m1` (v1 composes with
 the `uniform`/split path only). With an actual source, startup
-additionally rejects `az_enabled` on a 2-D run, and a `var_az` that is
-missing from the dataset or lives on the `nz1` mid-layers (checked from
-metadata BEFORE the output file is created). A run that configured `var_az` also refuses
-to fall back to `az_const` if a velocity payload ever arrives without the
-field. Multi-year FESOM2 datasets are supported: the exact per-variable
-layout assembles `<var_az>.fesom.<year>.nc` (e.g. cycle1 `Av`) into the
-family alongside u/v/w/ssh. Limitations (v1, staged): no horizontal
-interpolation of Az, no Az field on sigma meshes, Az is not
+additionally rejects `az_enabled` on a 2-D run, an unsupported reader for `var_az`, and a `var_az`
+that is missing from the dataset, fails the reader's layout check (FESOM2 `nz1`
+mid-layers; NEMO non-W axis), or lacks finite wet values in a starting record
+(NEMO) -- all checked through `readers.check_az_source` before any output file
+is created, in `kelp run`, `kelp info`, and `FlowSampler`. A run that configured
+`var_az` also refuses to fall back to `az_const` if a velocity payload ever
+arrives without the field. Multi-year FESOM2 datasets are supported: the exact
+per-variable layout assembles `<var_az>.fesom.<year>.nc` (e.g. `Av`) into
+the family alongside u/v/w/ssh; on NEMO `cgrid`, a `grid_W` file can be named in
+`data.ncinput_scalars` (`nemo.md` Section 3). Limitations (staged): no horizontal
+interpolation of Az, no Az field on sigma meshes or MITgcm, Az is not
 PCHIP-reconstructed in time (linear blend only, like Kh).
 
 **The step of the vertical kick.** The kick takes `A_z` and its slope at the start of the
@@ -503,16 +536,24 @@ An ordinary step of one hour is therefore wrong for a mixed layer. The rule:
 - a constant `az_const` has no curvature and needs none.
 
 **The warning.** With a field `var_az` the run and `kelp info` compare the step of the kick
-with `f·τ` (`f = az_guard_f`, default 0.01), `τ` from the slope changes at the wet interior
+with `f * tau` (`f = az_guard_f`, default 0.01), `tau` from the slope changes at the wet interior
 interfaces of all columns
-(`A_z'' = (s_k − s_{k−1}) / (½(Δz_k + Δz_{k−1}))`,
-`numerics/az_substeps.py:az_curvature_bound`). A longer step draws **one** warning per run
+(`A_z'' = (s_k - s_{k-1}) / (0.5 * (dz_k + dz_{k-1}))`,
+`numerics/az_substeps.py:az_curvature_bound`). On 3-D side-velocity meshes
+(`AzColumns.partial_bottom = True`), the scan also counts the interface directly
+above every partial bottom cell, using that cell's actual wet thickness
+`min(z[k+1], floor[e]) - z[k]` in the denominator and the stored linear segment's
+slope below it. Because partial bottom cells can be thin, the curvature bound is
+often short on real grids (with `A_z` of 0.02 m^2/s and bottom cells of 12 to
+36 m, about 126 s), so this warning is common; a user can set
+`diffusion.az_dt_sub_max`, choose a smaller `numerics.dt`, or accept the warning
+near the bed. A longer step draws **one** warning per run
 with the ratio, the share of the interfaces and the `az_dt_sub_max` to set. It comes at the
 start when the first records exceed the bound; when only a later record does, it comes at
 the end and names the worst record. The line `A_z records:` at the end holds the smallest
 bound over all records the run read, its record and the step that keeps it. Nothing is
 refused, and the number of sub-steps never changes during a run. Raise `az_guard_f` to
-accept a larger error knowingly: with `0.1` only steps above `0.1 τ` warn.
+accept a larger error knowingly: with `0.1` only steps above `0.1 tau` warn.
 
 **With physics modules.** When modules move particles vertically (they write
 `velocity.vertical`, `boundary.surface` or `boundary.bottom`), the kick is made in the

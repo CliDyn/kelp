@@ -208,8 +208,10 @@ auxiliary stream. `bgc_traits` uses this path by default for `temp_var` (when
   FESOM2 (single file, directory, and multi-year `<var>.fesom.<YYYY>.nc`),
   FESOM 1.4, HEALPix dual meshes (including `data.ncinput_scalars`, listed
   under `Separate stores:` in `kelp info`), NEMO C-grid (`mesh.nemo_grid:
-  cgrid`, 2-D and 3-D, `nemo.md` §5b), MITgcm (`mesh.type: mitgcm`, 2-D and
-  3-D, `mitgcm.md`), NEMO T-point meshes, and FESOM-C in
+  cgrid`, 2-D and 3-D, including `data.ncinput_scalars` listed under `Separate
+  files:` in `kelp info`, `nemo.md` Sections 3 and 5b), MITgcm (`mesh.type:
+  mitgcm`, 2-D and 3-D, including `data.ncinput_scalars` listed under `Separate
+  files:` in `kelp info`, `mitgcm.md` Section 2), NEMO T-point meshes, and FESOM-C in
   2-D (in 3-D the sigma run refuses the module). Sampling a
   scalar of the run's own output is refused before any output (at load and in
   `kelp info`) with `numerics.temporal_reconstruction: pchip` and on HEALPix

@@ -148,10 +148,11 @@ def test_healpix_and_fesom2_rows_for_sea_ice_and_buoyancy():
         assert not any(r.mesh == mesh and not r.allowed for r in capabilities.ROWS)
 
 
-SIDE_3D = ("buoyancy", "buoyancy/v3", "dvm", "biofouling", "regulated_sinking", "bgc_traits")
+SIDE_3D = ("buoyancy", "buoyancy/v3", "dvm", "biofouling", "regulated_sinking", "bgc_traits",
+           "windage", "stokes")
 
 
-@pytest.mark.parametrize("name", ["probe", "sea_ice", "windage", "oil"])
+@pytest.mark.parametrize("name", ["probe", "sea_ice", "oil"])
 def test_side_3d_and_rk45_refuse_every_other_module(name):
     """The reason of ``side_3d`` names the modules that run.  Mutant: the ``side_3d`` row dropped."""
     for facts, row in ((_facts(mesh="side", vertical="z_level"), "side_3d"),
@@ -165,7 +166,7 @@ def test_side_3d_and_rk45_refuse_every_other_module(name):
 
 @pytest.mark.parametrize("name", SIDE_3D)
 def test_side_3d_modules(name):
-    """The column modules run in 3-D with velocities on the cell sides, not with RK45; in 2-D
+    """These modules run in 3-D with velocities on the cell sides, not with RK45; in 2-D
     the rows of the modules decide as on every mesh.  Mutant: the row of a module dropped."""
     row = capabilities.verdict(_facts(mesh="side", vertical="z_level"), name)
     assert (row.row_id, row.allowed) == ("side_3d_" + name.replace("/", "_"), True)

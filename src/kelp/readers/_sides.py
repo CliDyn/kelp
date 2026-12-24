@@ -5,7 +5,9 @@ speeds through the cell's sides are stored (order W, E, S, N) and the sign that
 turns each stored speed into the cell's own axes.  :func:`compact_sides` makes
 the arrays of :class:`~kelp.core.side_grid.SideGrid` from them, :func:`gather`
 brings a record into the same compact form, :func:`w_from_side_fluxes` gives the
-vertical velocity.
+vertical velocity, :func:`az_at_interfaces` the vertical diffusivity down to the
+floor of every cell.  :func:`refuse_other_times` compares the records of a variable
+from files of its own with those of U.
 
 The identity of a side is the point the reader names, not the edge of the mesh
 it lies on: where a model stores one side twice (a halo, a fold), both cells
@@ -76,6 +78,34 @@ def gather(a: np.ndarray, ids: np.ndarray) -> np.ndarray:
     return np.take(a, ids, axis=-1)
 
 
+def refuse_other_times(reader: str, what: str, times: np.ndarray, u_what: str,
+                       want: np.ndarray) -> None:
+    """Refuse a variable whose records are not those of U, which every record index of a run
+    means.
+
+    Parameters
+    ----------
+    reader, what, u_what : str
+        The head of the message, the variable and U with their files.
+    times, want : np.ndarray
+        The time coordinate of the variable and that of U.
+
+    Raises
+    ------
+    ValueError
+        With both numbers of records and the first difference.
+    """
+    alike = times.dtype.kind == want.dtype.kind
+    if alike and np.array_equal(times, want):
+        return
+    k = next((k for k, (a, b) in enumerate(zip(times, want)) if a != b),
+             min(times.size, want.size)) if alike else 0
+    a, b = (x[k] if k < x.size else "missing" for x in (times, want))
+    raise ValueError(f"{reader}: {what} has {times.size} records and {u_what} {want.size}; the "
+                     f"first difference is record {k}: {a} against {b}. All variables of a run must "
+                     "have the same times")
+
+
 def w_from_side_fluxes(u: np.ndarray, sides: SideGrid) -> np.ndarray:
     """Vertical velocity from the continuity of the fluxes through the sides.
 
@@ -123,3 +153,56 @@ def w_from_side_fluxes(u: np.ndarray, sides: SideGrid) -> np.ndarray:
         total += out
         w[k, :n] = total / area
     return w
+
+
+def az_at_interfaces(a: np.ndarray, sides: SideGrid, name: str, record: str) -> np.ndarray:
+    """``VelocityField.az`` from the ``A_z`` of the model at the interfaces of its layers.
+
+    The model holds ``A_z`` at the interfaces above the floor of a cell and 0 at the
+    floor.  The kick interpolates linearly between two interfaces and takes the slope of
+    that segment, and the floor of a partial cell lies between two of them.  So every
+    interface at or below the floor carries the line of the lowest wet layer, from the
+    value at its top to 0 at the floor and on: it is negative below the floor, on
+    purpose, and no depth in the water reads that part.
+
+    Parameters
+    ----------
+    a : np.ndarray, (K, n_wet) or (K+1, n_wet)
+        ``A_z`` (m^2/s) of the wet cells at the tops of the K layers, or at all interfaces
+        ``vertical.zw``.  What it holds at and below the floor is not read; a negative
+        value above the floor counts as 0.
+    sides : SideGrid
+        The cells, with ``vertical``.
+    name, record : str
+        ``diffusion.var_az`` and the record, for the message.
+
+    Returns
+    -------
+    np.ndarray, (M, E) float64
+        On the interfaces of ``sides.az_columns``; 0 in dry cells.
+
+    Raises
+    ------
+    ValueError
+        Another shape; no finite value at an interface above the floor.
+    """
+    z, floor = sides.az_columns
+    K, n_wet = sides.vertical.zw.size - 1, sides.n_wet
+    if a.shape not in ((K, n_wet), (K + 1, n_wet)):
+        raise ValueError(f"diffusion.var_az={name!r} has shape {a.shape}, the cells need "
+                         f"{(K, n_wet)} or {(K + 1, n_wet)}")
+    n, b = sides.cell_levels[:n_wet], floor[:n_wet]
+    missing = np.zeros(n_wet, dtype=bool)
+    for k in range(K):
+        missing |= (k < n) & ~np.isfinite(a[k])
+    if missing.any():
+        raise ValueError(f"diffusion.var_az={name!r}: {np.count_nonzero(missing)} wet cells have "
+                         f"no value at an interface above their sea floor in {record}")
+    t = sides.vertical.zw[n - 1]
+    lowest = np.maximum(a[n - 1, np.arange(n_wet)].astype(np.float64), 0.0)
+    az = np.zeros((z.size, sides.cell_levels.size))
+    for k in range(z.size):
+        az[k, :n_wet] = lowest * ((b - z[k]) / (b - t))      # exactly 0 at the floor
+        if k < K:
+            np.copyto(az[k, :n_wet], np.maximum(a[k], 0.0), where=k < n)
+    return az

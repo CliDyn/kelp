@@ -2,7 +2,7 @@
 
 > **Covers:** how a reader turns a structured C-grid ocean model (normal velocities on cell sides) into an unstructured quadrilateral `Mesh` with `Mesh.sides`, supplies velocity and scalar records, declares its options and hooks, and verifies its topology and sign conventions.
 > **Does not cover:** the interpolation equations (see `velocity_interpolation.md` §8), the NEMO and MITgcm user guides (see `nemo.md` and `mitgcm.md`), or the general configuration schema (see `configuration.md`).
-> **Code:** `src/kelp/core/side_grid.py:SideGrid`, `src/kelp/core/side_grid.py:ZLevelSides`, `src/kelp/core/side_grid.py:check_side_grid`, `src/kelp/readers/_sides.py:compact_sides`, `src/kelp/readers/_sides.py:gather`, `src/kelp/readers/_sides.py:w_from_side_fluxes`, `src/kelp/readers/_declare.py:ReaderDeclaration`, `src/kelp/side_checks.py:refuse_run`, `src/kelp/numerics/side_velocity.py:interp_side_velocity_3d`, `tests/_side_reader.py:SideReader`.
+> **Code:** `src/kelp/core/side_grid.py:SideGrid`, `src/kelp/core/side_grid.py:ZLevelSides`, `src/kelp/core/side_grid.py:check_side_grid`, `src/kelp/readers/_sides.py:compact_sides`, `src/kelp/readers/_sides.py:gather`, `src/kelp/readers/_sides.py:w_from_side_fluxes`, `src/kelp/readers/_sides.py:az_at_interfaces`, `src/kelp/readers/_sides.py:refuse_other_times`, `src/kelp/readers/_declare.py:ReaderDeclaration`, `src/kelp/side_checks.py:refuse_run`, `src/kelp/side_checks.py:kick_length_warning`, `src/kelp/numerics/side_velocity.py:interp_side_velocity_3d`, `src/kelp/numerics/side_velocity.py:apply_side_kicks`, `tests/_side_reader.py:SideReader`.
 > **Verified at:** see `docs/doc_map.yaml` (stamped via check_doc_sync --bless).
 
 A structured C-grid ocean model becomes an ordinary unstructured quadrilateral mesh in KELP. Each cell is a quadrilateral element defined by its four corner nodes, and each normal velocity sits on one of its four sides. Nothing outside `src/kelp/readers/` knows rows, columns, halos, seams, folds, tiles, or model index order; those exist only while the reader builds the mesh and gathers each record.
@@ -48,6 +48,11 @@ Both dataclasses live in `kelp.core.side_grid` and are frozen. Their arrays are 
 | `vertical` | `ZLevelSides` or `None` | — | — | Vertical level geometry; `None` for a 2-D mesh. |
 
 `SideGrid.n_sides` is a cached property giving `S`, the length of the side axis of every velocity record.
+
+`SideGrid.az_columns` is a cached property (3-D only; raises `ValueError` when `vertical is None`) returning `(z, floor)` as C-contiguous `float64` arrays for vertical diffusivity (`VelocityField.az`):
+
+- `floor` `(E,)`: each wet cell's actual sea-floor depth `zw[cell_levels[e] - 1] + cell_bottom_e3[e]`, and `0.0` in dry cells;
+- `z` `(M,)`: `vertical.zw`, with `deepest = floor.max()` appended when `deepest - zw[-1] >= 1e-3 m` so a bottom cell thicker than the last reference layer still has an interface at or below its floor.
 
 ### `ZLevelSides`
 
@@ -212,7 +217,7 @@ A side that belongs to only one wet cell is either a **closed shore** (adjacent 
 
 ## 7. Velocity and scalar records
 
-`open_dataset(path, v_path=None, w_path=None, mode_cfg=None)` must accept `v_path`, `w_path`, and `mode_cfg` (plus `u_path` if the reader supports `data.ncinput_u`), and return an `xarray.Dataset` with a `time` dimension.
+`open_dataset(path, v_path=None, w_path=None, mode_cfg=None)` must accept `v_path`, `w_path`, and `mode_cfg` (plus `u_path` if the reader supports `data.ncinput_u`, `diffusion` if the reader reads `diffusion.var_az`, and `scalar_paths, scalar_names` if the reader declares `scalar_files`), and return an `xarray.Dataset` with a `time` dimension. When variables are opened from `data.ncinput_scalars`, store `{variable: [file, ...]}` as JSON in `ds.attrs["scalar_sources"]` so `kelp.readers.scalar_sources(ds)` exposes them to `kelp info` and `engine/primary_cadence.py`. Use `kelp.readers._sides.refuse_other_times(reader, what, times, u_what, want)` to verify that every variable from a separate file shares U's exact timestamps.
 
 `read_velocities(ds, timestep, mesh, mode_cfg=None, diffusion=None, sample_vars=None, velocity_float32=False)` returns a `kelp.core.io.VelocityField` with `uv_layout="side"`:
 
@@ -220,6 +225,7 @@ A side that belongs to only one wet cell is either a **closed shore** (adjacent 
 - **`v`**: an empty 1-D array of the same dtype as `u`, `np.empty(0, u.dtype)` (not `None`: temporal interpolation, the shared cache, and prefetch inspect `v.shape` and `v.dtype`).
 - **`w`**: `None` in 2-D; in 3-D, `(K + 1, E)` in m/s **positive downward** (same dtype as `u`), `0.0` at and below each cell's floor and in dry cells.
 - **`eta`**: `np.zeros(mesh.n_nodes, dtype=np.float64)`.
+- **`az`**: `None` unless the reader supports `diffusion.var_az` and the vertical kick is active (`kelp.numerics.diffusion.az_kick_runs(diffusion)` with `diffusion.var_az` set); when populated, an `(M, E)` `float64` array (always `float64`, even with `velocity_float32=True`) built with `kelp.readers._sides.az_at_interfaces` (Section 8).
 - **`scalars`**: `None` unless `sample_vars` is non-empty, in which case `read_scalar_fields` returns `{name: array}` of shape `(E,)` in 2-D or `(K, E)` in 3-D (matching the cell order of `elem_nodes`), with `NaN` in dry cells and at or below each column's floor (`k >= cell_levels`). A 2-D surface scalar read in a 3-D run can be returned with shape `(1, E)` or `(E,)`.
 
 Note that `mesh.sides.vertical` describes the mesh, not the run. When a 2-D run reads a 3-D mesh file (`mode.Fdrift3D: false`), `read_velocities` returns 1-D `u (S,)` and `w=None`; the kernel then skips the 3-D thickness ratios and uses the plain surface speeds.
@@ -235,6 +241,13 @@ w = w_from_side_fluxes(u, mesh.sides).astype(u.dtype, copy=False)
 ```
 
 It integrates the outward volume fluxes `u * side_width * thickness` upward from `w = 0` at each wet column's floor and divides by `cell_area`, leaving `0.0` at and below the floor and in dry cells. Call it on the rounded speeds (after casting `u` to `float32` when `velocity_float32=True`) so the vertical velocity matches the discrete horizontal divergence of the stored record. It requires `sides.vertical`, `sides.side_width`, and `sides.cell_area` to be present.
+
+### Vertical diffusivity `az` at layer interfaces
+
+When a 3-D reader supports `diffusion.var_az`, `kelp.readers._sides.az_at_interfaces(a, sides, name, record)` turns the model's interface diffusivity `a` of shape `(K, n_wet)` (layer tops) or `(K + 1, n_wet)` (all interfaces) into `VelocityField.az` of shape `(M, E)` `float64` on `sides.az_columns`:
+
+- It verifies that every wet interface above a column's sea floor (`k < cell_levels[e]`) is finite (raising `ValueError` naming `name`, the count of wet cells, and `record` otherwise) and clips negative values above the floor to `0.0`.
+- Values stored in the file at or below the floor are ignored; every row `k >= cell_levels[e]` stores the linear continuation `lowest * (floor - z[k]) / (floor - zw[n - 1])` so linear interpolation in `az_column_value_gradient` reaches `0.0` at each cell's exact `floor` (including partial bottom cells and bottom cells thicker than their reference layer). Dry cells hold `0.0`.
 
 ---
 
@@ -283,6 +296,8 @@ Fields of `ReaderDeclaration`:
 - `needs` (`(config) -> None`, optional): raises `ValueError` before opening data if velocity times depth in metres does not equal transport (asked by `utils/seed_by_transport.py`).
 - `time_averaging_default` (`"mean" | "instant" | None`, optional): default assumed when `data.time_averaging` is omitted (`None` uses the registry default `"instant"`).
 - `time_stamp_hint` (`(str, str) | None`, optional): two sentences for the warning emitted when `data.time_averaging` is omitted (how the model stamps records, and closing advice with leading space).
+- `var_az` (`Optional[Callable[[Mapping[str, Any]], Optional[str]]]`, default `None`): called by `kelp.core.config.var_az_refusal(mesh_type, options)` when `diffusion.var_az` is set with the vertical kick active. Return `None` when the reader reads `var_az` for those options, or a refusal reason string (without the `"diffusion.var_az: "` prefix) when it does not. Leaving `var_az` as `None` refuses `diffusion.var_az` with the default message.
+- `scalar_files` (`Callable[[Mapping[str, Any]], bool]`, default returns `False`): returns `True` when the reader accepts `data.ncinput_scalars` for those mesh options (and its `open_dataset` accepts `scalar_paths` and `scalar_names`). Returning `False` causes `kelp.readers._open_run_dataset` to refuse `data.ncinput_scalars` before calling `open_dataset`.
 
 ---
 
@@ -295,7 +310,8 @@ Besides `load_mesh`, `open_dataset`, and `read_velocities`, a reader may define 
 - **`prepare(mesh, ds[, *, mode_cfg=None]) -> None`**: check-only validation of the opened dataset against the mesh, run by `run_tracking` and `kelp info` before output files are created.
 - **`check_run(mesh, config) -> None`**: raises `ValueError` or `NotImplementedError` for unsupported run combinations before the dataset is opened (called by `kelp.side_checks.refuse_run` in `run_tracking`, `kelp info`, and `FlowSampler`).
 - **`mesh_layout(mesh) -> Optional[str]`**: returns a short description printed as `mesh layout: <text>` by `kelp info` and written to the trajectory global attribute `mesh_layout`.
-- **`variable_files(config, var) -> list[(path, opener)]`**: returns the files and openers carrying the time axis of `var` when a reader reads a variable from files other than `data.ncinput` (used by `engine/primary_cadence.py`).
+- **`variable_files(config, var) -> list[(path, opener)]`**: returns the files and openers carrying the time axis of `var` when a reader reads a variable from files other than `data.ncinput` (including files of `data.ncinput_scalars`; used by `engine/primary_cadence.py`).
+- **`check_var_az(mesh, ds, var_az, records) -> None`**: validates a `diffusion.var_az` variable before any output file is created. Called by `kelp.readers.check_az_source(config, reader, mesh, ds)` in `run_tracking`, `kelp info`, and `FlowSampler` with `records = kelp.readers.start_records(config, ds)` (the deduplicated starting record indices of all realizations, computed even when `numerics.dt` is unset). Use this hook to refuse wrong vertical staggerings or grids from metadata and to probe-read `records` so missing wet values fail before output.
 
 ---
 
@@ -330,7 +346,7 @@ Only integration tests against flows with known analytic solutions (such as soli
 
 - **Integrators:** only `euler`, `rk2`, and `rk4` are allowed (`rk45` is refused).
 - **Temporal reconstruction:** only `linear` is allowed (`pchip` is refused).
-- **Diffusion:** only `uniform` in 2-D is allowed (`em`, `m1`, and any diffusion in 3-D are refused).
+- **Diffusion:** `uniform` horizontal diffusion is allowed in both 2-D and 3-D, and vertical mixing `A_z` (`az_enabled: true`) is allowed in 3-D (`az_const` works on every 3-D side-velocity mesh; `var_az` depends on `ReaderDeclaration.var_az`). In 3-D, `kh_zonal == kh_meridional` and `cell_metres != "porous"` are required; `em`, `m1`, unequal `kh_zonal` and `kh_meridional` in 3-D, and 3-D diffusion with `cell_metres == "porous"` are refused. When a 3-D run uses a positive `Kh`, `side_checks.kick_length_warning` warns if `3 sqrt(2 Kh |dt|)` exceeds the shortest geometric side of the wet cells (`nemo.md` Section 4b).
 - **Beaching:** refused (`numerics.beaching.enabled: true`).
 - **Element search:** `elem_search: walk` is refused in 3-D (allowed in 2-D).
 - **Vertical u/v interpolation:** only `mode.uv_vertical: layer` is allowed (`linear` is refused).

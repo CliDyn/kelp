@@ -39,6 +39,11 @@ terms as the stage hook.
 :mod:`kelp.numerics.integrators` with ``stage_hook = terms.stage`` (whole
 arrays) and no ``final_hook``.
 
+**The 3-D step on cell sides** (``"side_3d"``):
+:func:`kelp.numerics.side_velocity.side_step_3d` with the same stage hook (whole
+arrays; the step makes its diffusion kicks itself).  A velocity lock is refused
+with it.
+
 **The velocity lock** (``terms.lock``, a
 :class:`kelp.numerics.ice_drift.LockTerms`; None: none of what follows
 runs).  At every stage, after the terms and their guard, the **lock pass**
@@ -911,7 +916,7 @@ def generic_step(family: str, state, vel, mesh, dt: float, time_dir: float, laye
     family : str
         The family :func:`kelp.numerics.integrators._fused_choice` names for
         this step: a name of :data:`FAMILIES` (the fused twins), ``"unfused"``,
-        or a refused family.
+        ``"side_3d"``, or a refused family.
     state, vel, mesh, dt, time_dir, layer
         The step function's arguments (``dt`` the step length, > 0).
     terms : VelocityTerms
@@ -925,7 +930,8 @@ def generic_step(family: str, state, vel, mesh, dt: float, time_dir: float, laye
     **kwargs
         The step function's keyword arguments (``w_interp``, ``uv_interp``,
         ``vel_next``, ``dt_to_next``, ``recon``, ...), ``diffusion`` excluded
-        (the step function applies its kicks to the result); ``integrator``
+        (the step function applies its kicks to the result) except for
+        ``"side_3d"``, whose step makes them; ``integrator``
         (``"euler"``, ``"rk2"``, ``"rk4"``) may name the integrator, which
         must agree with ``terms.c``.
 
@@ -940,7 +946,7 @@ def generic_step(family: str, state, vel, mesh, dt: float, time_dir: float, laye
     ValueError
         A refused or unknown family, a block size below 1, stage fractions of
         another integrator, a lock of another particle count or another
-        ``time_dir`` than the step's.
+        ``time_dir`` than the step's, a lock with the family ``"side_3d"``.
     """
     block = int(block)
     if block < 1:
@@ -966,6 +972,13 @@ def generic_step(family: str, state, vel, mesh, dt: float, time_dir: float, laye
         raise ValueError(f"the integrator family {family!r} has no twin in the generic RK "
                          "driver: velocity terms (velocity_add) are refused with it in this "
                          "version")
+    if family == "side_3d":
+        if lock is not None:
+            raise ValueError("a velocity lock has no 3-D step with velocities on the cell sides "
+                             "in this version")
+        from kelp.numerics.side_velocity import side_step_3d
+        kwargs["stage_hook"] = functools.partial(terms.stage, step_len=dt, time_dir=time_dir)
+        return side_step_3d(state, vel, mesh, dt, time_dir, _NAMES[kind], kwargs)
     if family == "unfused":
         return _unfused(kind, state, vel, mesh, dt, time_dir, layer, terms, kwargs)
     if family not in FAMILIES:

@@ -761,12 +761,11 @@ def test_backends_imported_only_for_drivers(tmp_path):
 def test_var_az_off_fesom2_refused_before_the_first_record(sandbox, tmp_path, monkeypatch,
                                                            capsys):
     """An ``A_z`` field (``var_az``) with the column step's kick on a reader the run refuses it on
-    (a 3-D HEALPix run with ``sinker``): ``kelp info`` exits 1 with ``error: modules:`` and the
-    run's own refusal text, and ``run_tracking`` raises the same text from the preflight, before
-    the first record is read.
+    (a 3-D HEALPix run with ``sinker``): ``kelp info`` exits 1 with ``error:`` and the run's own
+    refusal text, and ``run_tracking`` raises the same text, before the first record is read.
 
-    Mutant: the check of the preflight dropped -> red (``kelp info`` exits 0; the run reads the
-    first record for the curvature bound, then refuses later)."""
+    Mutant: ``readers.check_az_source`` after the preflight -> red (the first record is read for
+    the curvature bound)."""
     pytest.importorskip("healpy")
     from kelp.cli.main import main as cli_main
     from kelp.tracking import run_tracking
@@ -800,13 +799,13 @@ def test_var_az_off_fesom2_refused_before_the_first_record(sandbox, tmp_path, mo
 
     monkeypatch.setattr(pre, "build_context", spied)
     assert cli_main(["info", str(path)]) == 1
-    assert f"error: modules: {message}" in capsys.readouterr().err
+    assert f"error: {message}" in capsys.readouterr().err
     with pytest.raises(ValueError) as err:
         run_tracking(load_config(str(path)))
     assert str(err.value) == message
     assert reads == []
     assert not (tmp_path / "out.zarr").exists()
-    # one text, the run's, shared by the run and the preflight
+    # one text for the run and `kelp info`
     from kelp.core.config import var_az_refusal
     assert var_az_refusal("healpix") == message
     assert var_az_refusal("fesom2") is None

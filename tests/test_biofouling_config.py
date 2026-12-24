@@ -228,7 +228,7 @@ def test_declaration():
     outcomes, the refusal of backward runs.  Mutants: ``backward_policy`` ALLOW; the bed's
     resource written with ``clamp_alive`` -> red."""
     m = _parse()
-    assert (m.name, m.version, m.module_id) == ("biofouling", "1", 39)
+    assert (m.name, m.version, m.module_id) == ("biofouling", "2", 39)
     assert ids.BUILTIN_MODULE_IDS["biofouling"] == 39
     props = m.properties()
     assert [(p.name, p.dtype, p.units, p.scope) for p in props] == [

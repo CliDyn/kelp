@@ -87,8 +87,8 @@ from ..core.mesh import (apply_grid_hash_cell_rule, find_containing_elements,
 from ..core.particles import make_state
 from ..readers import (_open_run_dataset, _prepare_dataset, _record_time_mode,
                        _resolve_start_date, _shift_to_midpoints, _time_option_kwargs,
-                       default_time_averaging, exact_cycle, extract_time_info, get_reader,
-                       refuse_stream_only)
+                       check_az_source, default_time_averaging, exact_cycle, extract_time_info,
+                       get_reader, refuse_stream_only)
 # The private names below are this module's contract with tracking.py (and the
 # integrators): the seed rotation and the periodic fold of a run's release; its
 # step clock (time bracket, snapshot band, the step that ends on a record); the
@@ -247,6 +247,7 @@ class FlowSampler:
         ds = _open_run_dataset(reader, mesh, cfg)
         try:
             _prepare_dataset(reader, mesh, ds, mode)
+            check_az_source(cfg, reader, mesh, ds)
             # 3. the record times
             n_time = int(ds.sizes["time"])
             file_times, file_dt = extract_time_info(ds)

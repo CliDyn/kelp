@@ -542,38 +542,48 @@ file is created, \fn{refuse\_run} (\srcfile{side\_checks.py}) --- called by \fn{
 \code{kelp info} and \fn{FlowSampler} --- enforces the allow-list for side-velocity runs. Refused are:
 integrators other than \code{euler}, \code{rk2} and \code{rk4} (hence \code{rk45});
 \conf{numerics.temporal\_reconstruction} other than \code{linear} (hence \code{pchip}); horizontal diffusion
-schemes other than \code{uniform} (hence \code{em} and \code{m1}), and any diffusion in three dimensions;
+schemes other than \code{uniform} (hence \code{em} and \code{m1}), unequal \conf{kh\_zonal} and
+\conf{kh\_meridional} in three dimensions, and three-dimensional diffusion with porous partial cells
+(\code{cell\_metres = "porous"});
 beaching (\conf{numerics.beaching.enabled}); \conf{numerics.elem\_search: walk} in three dimensions (it is
 supported in two dimensions); \conf{mode.uv\_vertical: linear}; \conf{mode.max\_levels} smaller than the
 mesh's full interface count in three dimensions; and three-dimensional runs on a mesh without
-\code{sides.vertical} or with a vertical grid other than \fn{ZLevelSides}. Each reader may add its own
-refusals through \fn{check\_run} (for example, the NEMO reader refuses three-dimensional T-point runs
-and mesh files without the partial-cell thicknesses; the MITgcm reader refuses \conf{mode.var\_w},
-\conf{mode.var\_eta}, \conf{mode.sigma\_layer}, \conf{mode.sigma\_mean}, \conf{mode.w\_positive},
-\conf{data.ncinput\_w} and \conf{mesh.crop\_bbox}). \fn{check\_layout} further verifies that the
-reader declaration, \code{Mesh.sides} and the probed record layout agree, and in three dimensions that
-\code{mesh.sigma} equals \code{sides.vertical.zw}. Physics modules follow the capability matrix
+\code{sides.vertical} or with a vertical grid other than \fn{ZLevelSides}. Uniform isotropic horizontal
+diffusion and vertical $A_z$ mixing (\conf{az\_const} on every side-velocity reader, and W-point \conf{var\_az}
+on NEMO \conf{cgrid}) are supported in three dimensions (\cref{ch:diffusion}); \fn{kick\_length\_warning}
+warns when $3\sqrt{2K_h|\dt|}$ exceeds the shortest geometric wet-cell side. Each reader may add its own
+refusals through \fn{check\_run} and its \fn{ReaderDeclaration} (\code{var\_az} and \code{scalar\_files}; for
+example, the NEMO reader refuses three-dimensional T-point runs, mesh files without partial-cell thicknesses,
+and \conf{var\_az} or \conf{data.ncinput\_scalars} on \conf{tpoint}; the MITgcm reader refuses
+\conf{diffusion.var\_az}, \conf{mode.var\_w}, \conf{mode.var\_eta}, \conf{mode.sigma\_layer},
+\conf{mode.sigma\_mean}, \conf{mode.w\_positive}, \conf{data.ncinput\_w} and \conf{mesh.crop\_bbox}).
+\fn{check\_layout} further verifies that the reader declaration, \code{Mesh.sides} and the probed record
+layout agree, and in three dimensions that \code{mesh.sigma} equals \code{sides.vertical.zw};
+\fn{readers.check\_az\_source} validates \conf{var\_az} (including the reader's optional \fn{check\_var\_az}
+hook on starting records) before any output. Physics modules follow the capability matrix
 (\cref{sec:mod-capabilities}) and the rules of \cref{sec:mod-sides}: in three dimensions a side-velocity
 mesh runs \code{buoyancy} (constant speeds and settling laws), \code{dvm}, \code{biofouling},
 \code{regulated\_sinking}, and \code{bgc\_traits} (row \code{side\_3d} refuses all other modules), and in
 two dimensions \code{windage}, \code{stokes} (also with \code{uniform} horizontal diffusion), and
-\code{bgc\_traits}; \code{windage} and \code{stokes} in three dimensions, \code{oil}, \code{sea\_ice}, and
-auxiliary streams whose reader is the C-grid mesh itself are refused. The seeding helpers \fn{generate\_grid} and
-\fn{generate\_around\_point} retain only points that fall inside wet cells (\code{cell\_levels > 0}).
+\code{bgc\_traits}; \code{windage} and \code{stokes} in three dimensions, \code{oil}, \code{iceberg},
+\code{sea\_ice}, and auxiliary streams whose reader is the C-grid mesh itself are refused. The seeding helpers
+\fn{generate\_grid} and \fn{generate\_around\_point} retain only points that fall inside wet cells
+(\code{cell\_levels > 0}).
 
 \paragraph{Adding another C-grid reader.} Because the core reads only \code{Mesh.sides},
 \code{VelocityField.uv\_layout = "side"} and the optional reader hooks (\fn{ReaderDeclaration},
-\fn{check\_run}, \fn{mesh\_layout}, \fn{variable\_files}), supporting another structured C-grid ocean model
-with fixed z-levels requires only a reader module and its registration in \srcfile{readers/\_\_init\_\_.py},
-with no change to the tracking core, integrators or statistics. The reader contract, declaration hooks and
-helper functions are documented in \code{docs/writing\_a\_cgrid\_reader.md}.
+\fn{check\_run}, \fn{check\_var\_az}, \fn{mesh\_layout}, \fn{variable\_files}), supporting another structured
+C-grid ocean model with fixed z-levels requires only a reader module and its registration in
+\srcfile{readers/\_\_init\_\_.py}, with no change to the tracking core, integrators or statistics. The reader
+contract, declaration hooks and helper functions are documented in \code{docs/writing\_a\_cgrid\_reader.md}.
 
-\codeanchor{\raggedright \fn{SideGrid}, \fn{ZLevelSides} and \fn{check\_side\_grid}
-(\srcfile{core/side\_grid.py}); \fn{compact\_sides}, \fn{gather} and \fn{w\_from\_side\_fluxes}
-(\srcfile{readers/\_sides.py}); \fn{MeshOption} and \fn{ReaderDeclaration}
-(\srcfile{readers/\_declare.py}); \fn{refuse\_run} and \fn{check\_layout} (\srcfile{side\_checks.py});
-\fn{interp\_side\_single}, \fn{interp\_side\_velocity}, \fn{interp\_side\_velocity\_3d},
-\fn{side\_step\_3d}, \fn{sample\_side\_cells}, \fn{level\_coord}, \fn{cell\_thickness},
+\codeanchor{\raggedright \fn{SideGrid} (with \code{az\_columns}), \fn{ZLevelSides} and \fn{check\_side\_grid}
+(\srcfile{core/side\_grid.py}); \fn{compact\_sides}, \fn{gather}, \fn{w\_from\_side\_fluxes},
+\fn{az\_at\_interfaces} and \fn{refuse\_other\_times} (\srcfile{readers/\_sides.py}); \fn{MeshOption} and
+\fn{ReaderDeclaration} (\srcfile{readers/\_declare.py}); \fn{refuse\_run}, \fn{check\_layout} and
+\fn{kick\_length\_warning} (\srcfile{side\_checks.py}); \fn{interp\_side\_single}, \fn{interp\_side\_velocity},
+\fn{interp\_side\_velocity\_3d}, \fn{side\_step\_3d}, \fn{apply\_side\_kicks}, \fn{into\_column},
+\fn{side\_column\_at}, \fn{sample\_side\_cells}, \fn{level\_coord}, \fn{cell\_thickness},
 \fn{cell\_floor}, \fn{BED\_GAP}, \fn{module\_bed} and \fn{module\_layer} (\srcfile{numerics/side\_velocity.py}).}
 
 

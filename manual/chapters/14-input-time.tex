@@ -76,15 +76,23 @@ without loading the field arrays, and a snapshot is materialized only when a ste
     \code{kelp info} names the store of each variable.
   \item[NEMO] The grid-T file is the input; the grid-U and grid-V files are found by substituting the grid
     token in its name, or given by \conf{data.ncinput\_u} and \conf{data.ncinput\_v}, and must share its
-    time axis exactly; several files per grid are joined along time. The mesh file is a \code{mesh\_mask.nc}
-    or \code{domain\_cfg.nc}. The T-point path is two-dimensional and requires a grid aligned with east and
-    north; the C-grid path (\conf{mesh.nemo\_grid: cgrid}) builds a side-velocity mesh (\cref{sec:mesh-sides})
-    from the face velocities of any NEMO grid, in two and three dimensions, and recomputes the vertical
-    velocity from continuity (\conf{data.ncinput\_w} is refused).
+    time axis exactly; each path key takes a file, a glob, or a list of files and globs (glob entries inside
+    a list expand in place), and several files per grid are joined along time. The mesh file is a
+    \code{mesh\_mask.nc} or \code{domain\_cfg.nc}. The T-point path is two-dimensional and requires a grid
+    aligned with east and north; the C-grid path (\conf{mesh.nemo\_grid: cgrid}) builds a side-velocity mesh
+    (\cref{sec:mesh-sides}) from the face velocities of any NEMO grid, in two and three dimensions, and
+    recomputes the vertical velocity from continuity (\conf{data.ncinput\_w} is refused). On the C-grid path,
+    \conf{data.ncinput\_scalars} accepts a file, a glob, or a list of both for scalars not present in
+    \conf{data.ncinput} (the main file wins; horizontal size and timestamps must match grid-U) and for
+    \conf{diffusion.var\_az} on W points (\code{votkeavt}, \code{avt}, \code{difvho}) from a \code{grid\_W}
+    file whose vertical velocity is never read; \code{kelp info} lists those files under \code{Separate files:}.
   \item[MITgcm] One grid file or Zarr store (\conf{mesh.meshpath}) supplies the corners, open-thickness
     factors and metrics (\cref{sec:mesh-sources}); \conf{data.ncinput} takes a file, glob or list of
     joined \code{mnc} NetCDF or \code{xmitgcm} NetCDF/Zarr files, with optional \conf{data.ncinput\_v}
-    when $v$ lies in separate files. Velocity names \code{UVEL}/\code{U}/\code{uVeltave} and
+    when $v$ lies in separate files and optional \conf{data.ncinput\_scalars} (file, glob or list of both)
+    when sampled scalars lie in separate files (the main file wins; horizontal size must match the cell
+    centres rather than $u$'s extra column, and timestamps must match $u$; listed under \code{Separate files:}
+    in \code{kelp info}). Velocity names \code{UVEL}/\code{U}/\code{uVeltave} and
     \code{VVEL}/\code{V}/\code{vVeltave} are detected automatically (\code{UVELMASS}/\code{VVELMASS}
     are refused); cell-centre scalars are read by exact name. All variables of a run must share the
     times and vertical levels of $u$, and $w$ is recomputed from side fluxes with thicknesses at rest
@@ -92,13 +100,15 @@ without loading the field arrays, and a snapshot is materialized only when a ste
 \end{description}
 A reader may supply a light \fn{ReaderDeclaration} (\srcfile{readers/\_declare.py}) naming its own keys of
 the \conf{mesh} section, its velocity layout, any YAML spelling normalizations, transport-seeding checks,
-and its default \conf{time\_averaging} and stamp hint, without importing \code{xarray} or the reader itself;
-a separate \conf{data.ncinput\_u} is accepted by any reader whose \fn{open\_dataset} takes \code{u\_path}.
-A reader may also provide optional static methods: \fn{check\_run} (run-level refusals before the dataset is
-opened, called through \fn{refuse\_run} in \srcfile{side\_checks.py}), \fn{mesh\_layout} (a one-line grid
-summary for \code{kelp info} and the \code{mesh\_layout} trajectory attribute), \fn{variable\_files} (per-variable
-file list and openers for primary cadence checks), and \fn{prepare}, which checks the opened data against the
-mesh. It runs at every
+its default \conf{time\_averaging} and stamp hint, whether it reads \conf{diffusion.var\_az} (\code{var\_az}),
+and whether it accepts \conf{data.ncinput\_scalars} (\code{scalar\_files}), without importing \code{xarray} or
+the reader itself; a separate \conf{data.ncinput\_u} is accepted by any reader whose \fn{open\_dataset} takes
+\code{u\_path}. A reader may also provide optional static methods: \fn{check\_run} (run-level refusals before
+the dataset is opened, called through \fn{refuse\_run} in \srcfile{side\_checks.py}), \fn{check\_var\_az}
+(validating \conf{diffusion.var\_az} and starting records before output, called through
+\fn{readers.check\_az\_source}), \fn{mesh\_layout} (a one-line grid summary for \code{kelp info} and the
+\code{mesh\_layout} trajectory attribute), \fn{variable\_files} (per-variable file list and openers for
+primary cadence checks), and \fn{prepare}, which checks the opened data against the mesh. It runs at every
 entry: right after the data are opened, before any output file exists, and again at the entry of each
 realization, after the \conf{max\_levels} cut, so it always sees the levels in use. The FESOM~1.4 hook only
 checks --- the horizontal sizes, the full level axis, the node coordinates and the wet mask of the first record

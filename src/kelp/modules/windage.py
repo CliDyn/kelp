@@ -441,8 +441,9 @@ class Windage:
         return Preflight(constants=constants)
 
     def _warn_below(self, context) -> None:
-        """Warn in a 3-D run in which nothing brings or keeps the particles at the surface and
-        the seeds lie below the wind's depth, or the vertical mixing takes them down."""
+        """Warn in a 3-D run in which nothing brings or keeps the particles at the surface: the
+        seeds lie below the wind's depth, or the vertical mixing or the vertical velocity takes
+        them down."""
         if self.form == "surface" or _brought_up(context.modules):
             return
         z = np.asarray(context.release_z, dtype=np.float64)
@@ -452,7 +453,7 @@ class Windage:
         if below:
             warnings.warn(f"modules.windage: {below} of {z.size} seeds lie below the reach of the "
                           f"wind, which acts only {reach}, and no module of the run lifts them: "
-                          "they drift with the current alone; valid: seeds at z = 0, "
+                          "they drift with the current alone; valid: "
                           "modules.buoyancy with a w_sink below 0 and surface_outcome: "
                           "to_surfaced, or a 2-D run", UserWarning,
                           stacklevel=3)
@@ -462,6 +463,12 @@ class Windage:
                           "little wind; valid: modules.buoyancy with a w_sink below 0 and "
                           "surface_outcome: to_surfaced, numerics.diffusion.az_enabled: false, or "
                           "a 2-D run", UserWarning,
+                          stacklevel=3)
+        elif below < z.size:
+            warnings.warn("modules.windage: nothing keeps the particles at the surface: where the "
+                          "water moves down it takes them along, and "
+                          f"the wind acts only {reach}; valid: modules.buoyancy with a w_sink "
+                          "below 0 and surface_outcome: to_surfaced, or a 2-D run", UserWarning,
                           stacklevel=3)
 
     def attributes(self, preflight, run) -> Dict[str, Any]:

@@ -7,10 +7,12 @@ imported, so ``kelp info`` stays light.
 """
 from __future__ import annotations
 
+import math
 from typing import Optional
 
 import numpy as np
 
+from .core.geometry import METERS_PER_DEG_LAT, RAD2DEG, great_circle_distance
 from .core.side_grid import ZLevelSides
 
 
@@ -49,7 +51,7 @@ def refuse_run(config, reader, mesh) -> None:
 def _refuse_side_options(config, mesh) -> None:
     """The list of what the step of velocities on the cell sides supports."""
     n, mode, diff = config.numerics, config.mode, config.numerics.diffusion
-    three_d = bool(mode.Fdrift3D)
+    three_d, beach = bool(mode.Fdrift3D), n.beaching
     vertical = None if mesh.sides is None else mesh.sides.vertical
     # the step reads this whole table, whatever mode.max_levels keeps of mesh.sigma
     n_levels = vertical.zw.size if three_d and isinstance(vertical, ZLevelSides) else 0
@@ -57,8 +59,18 @@ def _refuse_side_options(config, mesh) -> None:
         f"integrator {n.integrator}": n.integrator in ("euler", "rk2", "rk4"),
         "numerics.temporal_reconstruction": n.temporal_reconstruction == "linear",
         f"diffusion scheme {diff.scheme!r}": not diff.enabled or diff.scheme == "uniform",
-        "diffusion in 3-D (A_z included)": not (diff.enabled and three_d),
-        "beaching": not getattr(n.beaching, "enabled", False),
+        f"kh_zonal != kh_meridional in 3-D ({diff.kh_zonal:g} and {diff.kh_meridional:g} m2/s; "
+        "give both the same value)": (not (diff.enabled and three_d and diff.scheme == "uniform")
+                                      or diff.kh_zonal == diff.kh_meridional),
+        "diffusion in 3-D with the depth of partial cells on the full layer (cell_metres "
+        "'porous')": (not (diff.enabled and three_d)
+                      or getattr(vertical, "cell_metres", None) != "porous"),
+        f"beaching.criteria {beach.criteria} (give on_failure, which strands a step that ends on "
+        "land, alone or with coastal_element or stochastic; depth has no meaning on fixed levels)":
+            not beach.enabled or ("on_failure" in beach.criteria and "depth" not in beach.criteria),
+        "beaching.use_eta, dry_mask_var and zone_depth (nothing falls dry on fixed levels)":
+            not beach.enabled or not (beach.use_eta or beach.dry_mask_var
+                                      or beach.zone_depth is not None),
         f"elem_search {n.elem_search!r} in 3-D": n.elem_search == "local" or not three_d,
         f"mode.uv_vertical {mode.uv_vertical!r}": mode.uv_vertical == "layer",
         f"mode.max_levels {mode.max_levels} in 3-D (the step uses all {n_levels} interfaces of the "
@@ -69,6 +81,46 @@ def _refuse_side_options(config, mesh) -> None:
     if bad:
         raise NotImplementedError(
             "velocities on the cell sides (a C-grid) do not support: " + ", ".join(bad))
+
+
+def has_side_kick(config, mesh) -> bool:
+    """Whether the run makes the horizontal diffusion kick of the 3-D step on cell sides."""
+    diff = config.numerics.diffusion
+    return bool(config.mode.Fdrift3D and mesh.sides is not None and diff.enabled
+                and diff.kh_zonal > 0.0)
+
+
+def kick_length_warning(config, mesh, dt: float) -> Optional[str]:
+    """The warning of a run whose horizontal kick is long against its cells, else None.
+
+    Only the end point of a kick is tested for land, so a kick longer than a cell may pass a
+    wall one cell wide.  The bound: three standard deviations of one kick,
+    ``3 sqrt(2 Kh |dt|)``, within the shortest side of the wet cells.
+
+    Parameters
+    ----------
+    config : AppConfig
+    mesh : Mesh
+    dt : float
+        The step (s).
+    """
+    if not has_side_kick(config, mesh):
+        return None
+    kh = float(config.numerics.diffusion.kh_zonal)
+    a = mesh.elem_nodes[:mesh.sides.n_wet]
+    b = np.roll(a, -1, axis=1)
+    side = great_circle_distance(mesh.nodes_lon[a], mesh.nodes_lat[a], mesh.nodes_lon[b],
+                                 mesh.nodes_lat[b], radius=METERS_PER_DEG_LAT * RAD2DEG)
+    shortest = float(side[side > 1.0].min())    # below 1 m: two corners on the pole
+    length = 3.0 * math.sqrt(2.0 * kh * abs(float(dt)))
+    if length <= shortest:
+        return None
+    from .numerics.az_substeps import _two_digits_down
+    return ("the horizontal kick: three standard deviations of one kick (3 sqrt(2 Kh dt) = "
+            f"{length:.4g} m) exceed the shortest side of the wet cells ({shortest:.4g} m); only "
+            "the end point of a kick is tested, so a kick may pass a wall one cell wide; "
+            f"numerics.dt <= {_two_digits_down(shortest ** 2 / (18.0 * kh)):g} s satisfies the "
+            "bound")
 
 
 def check_layout(config, mesh, probed: Optional[str]) -> None:

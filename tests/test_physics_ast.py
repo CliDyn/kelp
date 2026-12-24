@@ -1304,12 +1304,12 @@ def _biofouling_rows(law: str, growth: str) -> List[Tuple[Any, ...]]:
     """The inputs of ``bf_<law>_<growth>``, one deviation at a time from a rising 0.1 mm sphere
     at the surface: the exponent ``x = lam h`` at the branch ends of ``phi1`` and above its clip
     (the loss rate ``m_a = -x`` alone, a step of 1 s); no biofilm and a very thick one, held and
-    free; a density equal to the water's; no algae, negative algae and a zero denominator; each
+    free, and on the bed; a density equal to the water's; no algae, negative algae and a zero denominator; each
     sample not valid (0.0, as the driver gives it) and a negative salinity; both conventions,
     kelvin, three sub-steps of a day, the smallest and the largest sphere, and the counters at
     the top of int32."""
     rho_w = kelp_seawater.state(20.0, 35.0, 0.0, 0.0)[0]
-    base = dict(n_ode=1, dt=3600.0, z=0.0, layer_dz=5.0, bf_a=1e9, bf_r_tot=1e-4,
+    base = dict(n_ode=1, dt=3600.0, z=0.0, layer_dz=5.0, on_bed=0.0, bf_a=1e9, bf_r_tot=1e-4,
                 bf_rho_tot=920.0, bf_invalid_ts_steps=0.0, bf_invalid_bgc_steps=0.0,
                 bf_layer_cross_steps=0.0, temp=20.0, temp_ok=1.0, salt=35.0, salt_ok=1.0,
                 algae=1.0, algae_ok=1.0)
@@ -1329,6 +1329,7 @@ def _biofouling_rows(law: str, growth: str) -> List[Tuple[Any, ...]]:
     changes += [dict(no_growth, dt=1.0, m_a=-x, r20=0.0)
                 for y in (0.0, 1e-9, 1e-8, 0.3, 0.5, 0.7, 30.0, 31.0) for x in (y, -y)]
     changes += [{"bf_a": a, "z": z} for a in (0.0, 1e12, 1e14) for z in (0.0, 10.0)]
+    changes += [{"bf_a": a, "on_bed": 1.0} for a in (1e9, 1e12)]
     changes += [{"z": 10.0}, {"rho_pl": rho_w, "bf_a": 0.0}, {"algae": 0.0}, {"algae": -0.1},
                 {"temp": 0.0, "temp_ok": 0.0}, {"salt": 0.0, "salt_ok": 0.0}, {"salt": -1e-9},
                 {"salt": 0.0}, {"algae": 0.0, "algae_ok": 0.0}, {"teos10": 1.0},

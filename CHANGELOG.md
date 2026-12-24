@@ -9,6 +9,48 @@ the tracker was developed privately from 2026-06.
 
 ### Added
 
+- **3-D horizontal and vertical mixing on C-grid (side-velocity) meshes**
+  (`docs/nemo.md` Section 4b, `docs/mitgcm.md` Section 4, `docs/diffusion.md`
+  Sections 3, 5, 6, 7). Three-dimensional runs on `mesh.nemo_grid: cgrid` and
+  `mesh.type: mitgcm` support uniform isotropic horizontal diffusion
+  (`diffusion.scheme: uniform`, `kh_zonal == kh_meridional`, with
+  `nemo_partial_cells: shrunk`) and vertical mixing (`diffusion.az_enabled:
+  true`, Visser (1997) predictor-corrector with `diffusion.az_const` on every
+  C-grid reader and `diffusion.var_az` on NEMO `cgrid` W points such as
+  `votkeavt`, `avt`, or `difvho`).
+  - Wet alive particles are projected into each cell's wet column `[z_top, bed]`
+    (`bed = floor - 1e-3 m`) before kicks act, so a particle seeded below a wet
+    cell's floor moves to the bed on its first step when a kick runs.
+  - Horizontal kicks that land in a dry cell or below the end cell's bed are
+    rejected (keeping the projected end-of-flow state and column), while kicks
+    outside the mesh revert to step start as `OUTSIDE` (`OUT_OF_BOUNDS`). When
+    three standard deviations of one kick (`3 sqrt(2 Kh |dt|)`) exceed the
+    shortest geometric wet-cell edge, `run_tracking` emits a `RuntimeWarning`
+    and `kelp info` prints a warning.
+  - On NEMO `cgrid`, `diffusion.var_az` reads W-point diffusivity from
+    `data.ncinput` or a `grid_W` file named in `data.ncinput_scalars` (without
+    reading its W velocity), sets `A_z = 0` at each cell's actual floor across
+    partial bottom cells and bottom cells thicker than their reference layer
+    (`SideGrid.az_columns`), and validates the W axis and finite wet values in
+    every starting record before any output (`kelp run`, `kelp info`, and
+    `FlowSampler`). The curvature check includes the interface above every
+    partial bottom cell. Surfacing particles receive the horizontal kick at
+    `z = z_top` and skip the vertical kick.
+  - Refused: unequal `kh_zonal` and `kh_meridional` in 3-D, 3-D diffusion with
+    `nemo_partial_cells: porous`, `em`/`m1` diffusion, and `diffusion.var_az`
+    for `mesh.type: mitgcm` or `mesh.nemo_grid: tpoint`.
+- **Separate scalar files (`data.ncinput_scalars`) for NEMO `cgrid` and MITgcm**
+  (`docs/nemo.md` Section 3, `docs/mitgcm.md` Section 2). Both readers accept a
+  file, a glob, or a list of files and globs in `data.ncinput_scalars` for
+  sampled scalars, statistics variables, module primary scalars, and (on NEMO
+  `cgrid`) `diffusion.var_az` from `grid_W` files. Variables present in
+  `data.ncinput` take precedence, remaining variables are grouped per variable
+  with their own file epochs and checked for cell-centre horizontal size and
+  exact timestamp match against U, unrelated files are ignored, `kelp info`
+  lists the selected files under `Separate files:`, and `statistics.groups`
+  keeps `data.ncinput_scalars` in `trajectory_key` whenever `var_az` runs. For
+  NEMO, glob patterns inside a list also expand in place for `ncinput`,
+  `ncinput_u`, and `ncinput_v`.
 - **Icebergs (`modules.iceberg`).** The particles of a run can now be icebergs of
   any size, from small bergs to giant ones. The module runs forward in time on
   FESOM2 and HEALPix output, in 3-D or with surface fields only (`docs/iceberg.md`,
@@ -108,8 +150,7 @@ the tracker was developed privately from 2026-06.
   the run log prints how many were pushed onto land and how many started in a land
   cell. A particle held at the bed stops in front of the next higher step of the
   floor (the log says so).
-  `windage` and `stokes` in 3-D, `oil`,
-  `sea_ice`, beaching, 3-D diffusion and vertical mixing `A_z`, `rk45`,
+  `windage` and `stokes` in 3-D, `oil`, `iceberg`, `sea_ice`, beaching, `rk45`,
   `pchip`, and auxiliary streams on a C-grid mesh itself stay refused. Runs
   possible before are bit for bit unchanged.
 - **Guide for writing an Arakawa C-grid reader**
@@ -184,6 +225,17 @@ the tracker was developed privately from 2026-06.
 
 ### Fixed
 
+- **Global NEMO files that write every point once are read.** Several published global
+  CMIP6 files leave the repeated halo columns, the halo row and the mirrored half of the
+  fold row empty; with `mesh.nemo_grid: cgrid` such a run stopped with "halo / fold copies
+  differ". They are now filled from the cells they repeat. A copy with a different value is
+  still refused.
+- **3-D NEMO C-grid: particles move again in the deepest part of very deep columns.**
+  NEMO's deepest wet level may be thicker than its reference layer. Below the depth of the
+  reference layer particles stood still there and sampled fields were missing. **Whose
+  results change:** 3-D runs with `mesh.nemo_grid: cgrid` with particles in such water
+  (ORCA05: deeper than 5750 m, eORCA025: deeper than 5800 m, in the columns whose
+  floor lies below that). All other runs give the same numbers.
 - **Seeds made with KELP's Python functions stay in the water on a C-grid.**
   `ParticleState.from_grid` and `ParticleState.from_around_point`
   (`generate_grid`, `generate_around_point`) also placed seeds on the ring of dry
@@ -198,6 +250,17 @@ the tracker was developed privately from 2026-06.
 - **Auxiliary streams over many files.** A record of a latitude-longitude stream is read
   directly from the file that holds it. With ten years of hourly wind each record took
   about two seconds before, now milliseconds. The values are the same.
+- **`modules.biofouling`: a sphere that lies on the bed no longer collects algae.**
+  With `bed_outcome: clamp_alive` a sphere resting on the bed went on collecting algae
+  as if it were still sinking. On a shallow bed with light and algae it grew heavier and
+  larger in every step, without limit. Now a sphere that starts a step on the bed
+  collects nothing and grows nothing in that step; it loses biofilm by grazing and
+  respiration, and it rises when it has become lighter than the water
+  (`docs/biofouling.md` §3). **Whose results change:** runs with `bed_outcome: clamp_alive`
+  in which spheres reach the bed, most of all where the bed is lit; runs with `to_settled`
+  or `to_retired` keep their results. A biofouling run begun with 1.4.0 cannot be continued
+  with `--resume`. Module authors: the `update_state` hook has the new input `on_bed`
+  (`docs/aux_streams.md` §10).
 
 ## [1.4.0] - 2026-12-22
 

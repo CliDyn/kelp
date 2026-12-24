@@ -276,7 +276,7 @@ def test_box_edges_are_open(tmp_path, vx, vy, capsys):
     """A raster edge is open where water reaches it: the face flux of the edge is
     read from the raster and the particle leaves (a stage or the end point
     outside the mesh).  No flag, no config key.  The run ends without the note on
-    the coast (no flow crosses one on this grid, and beaching is refused)."""
+    the coast (no flow crosses one on this grid)."""
     from kelp.tracking import run_tracking
     from kelp.writers import load_trajectories
     ny = nx = 10
@@ -359,7 +359,7 @@ def _fail_case(name, tmp_path):
 
 
 @pytest.mark.parametrize("name,match", [
-    ("no_f", "glamf"), ("rk45", "cell sides.*rk45"), ("beaching", "beaching"),
+    ("no_f", "glamf"), ("rk45", "cell sides.*rk45"), ("beaching", "beaching.criteria.*give on_failure"),
     ("sample", "sampl"), ("pchip", "cell sides.*temporal"),
     ("bary_on_cgrid", "uv_interp: side"), ("side_on_tpoint", "'side' and velocities on the cell")])
 def test_refusals(tmp_path, name, match):

@@ -16,8 +16,9 @@ sample — temperature, salinity, or another node-based model variable — is li
 under `statistics.variables` (names must match `[A-Za-z][A-Za-z0-9_]*` without
 `__`). Those variables are appended to the run's internal read set (alongside
 `mode.sample_vars` and any beaching dry mask), opened through the reader (including
-separate HEALPix scalar stores via `data.ncinput_scalars`, FESOM2 multi-year
-directories, FESOM 1.4 and NEMO), probed before any writer exists, and read with
+separate scalar files or stores via `data.ncinput_scalars` on HEALPix, NEMO
+`cgrid`, and MITgcm, FESOM2 multi-year directories, FESOM 1.4, NEMO, and MITgcm),
+probed before any writer exists, and read with
 every snapshot, without being written to the trajectory file unless also listed in
 `mode.sample_vars`. Velocities (`u`, `v`, `w`) need no entry in `variables:`: the
 run reads them already. Direct callers of `run_single_realization` (such as a leg

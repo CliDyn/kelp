@@ -165,8 +165,23 @@ def _copy_sets(layout: NemoCgridLayout, kind: str):
     return ((jj * nc + ii)[moved], (cj * nc + ci)[moved], s[moved], present.reshape(-1))
 
 
+def _missing_copies(flat, dst, layout: NemoCgridLayout) -> np.ndarray:
+    """Which copies ``dst`` belong to a group without any finite value in the raw
+    raster ``flat`` ``(..., nr * nc)``.  The groups: west halo column, east halo
+    column, the copies on the fold row, the row beyond it."""
+    nr, nc = layout.shape
+    j, i = dst // nc, dst % nc
+    inner = (i > 0) & (i < nc - 1)
+    out = np.zeros(dst.size, dtype=bool)
+    for g in (i == 0, i == nc - 1, inner & (j == nr - 2), inner & (j == nr - 1)):
+        if g.any() and not np.isfinite(flat[..., dst[g]]).any():
+            out |= g
+    return out
+
+
 def nemo_cgrid_to_canonical(a, layout: NemoCgridLayout, kind: str, *, vector: bool = False,
-                       check: bool = False, name: str = "raster") -> np.ndarray:
+                       check: bool = False, name: str = "raster",
+                       keep_gaps: bool = False) -> np.ndarray:
     """Bring a raw raster to the canonical (halo) form of ``layout``.
 
     The raster is padded to ``layout.shape``, NaN / inf become 0, and every
@@ -185,8 +200,13 @@ def nemo_cgrid_to_canonical(a, layout: NemoCgridLayout, kind: str, *, vector: bo
     check : bool
         First compare the copies the raw raster carries with their canonical
         points (exact: NEMO writes bit copies).
+        A halo column, the halo row or the mirrored half of the fold row without
+        any finite value (published global files may write every point once)
+        carries no copies and is only filled.
     name : str
         Name used in error messages.
+    keep_gaps : bool
+        Leave NaN / inf as they are, for a field whose missing values are refused.
 
     Returns
     -------
@@ -208,13 +228,16 @@ def nemo_cgrid_to_canonical(a, layout: NemoCgridLayout, kind: str, *, vector: bo
     pc = int(layout.pad_cols)
     out = np.zeros(a.shape[:-2] + (nr, nc))
     out[..., :ny, pc:pc + nx] = a
-    np.nan_to_num(out, copy=False, nan=0.0, posinf=0.0, neginf=0.0)
     flat = out.reshape(a.shape[:-2] + (-1,))
     dst, src, sgn, present = _copy_sets(layout, kind)
+    if check:
+        k = present[dst]
+        k[k] = ~_missing_copies(flat, dst[k], layout)
+    if not keep_gaps:
+        np.nan_to_num(out, copy=False, nan=0.0, posinf=0.0, neginf=0.0)
     if not vector:
         sgn = np.ones_like(sgn)
     if check:
-        k = present[dst]
         bad = flat[..., dst[k]] != flat[..., src[k]] * sgn[k]
         if bad.any():
             first = np.argwhere(bad)[0]

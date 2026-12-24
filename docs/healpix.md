@@ -185,7 +185,8 @@ main store (plus the eta store), and runs are unchanged. The rules:
   without the check the NaN rule below would track them with w = 0.
 - *Not opened.* In a 2-D run the w store is not opened (one warning); the
   scalar stores are not opened when the run reads no scalar (one warning).
-  `data.ncinput_scalars` is refused for every other mesh type.
+  `data.ncinput_scalars` is supported for `healpix`, `nemo` with `nemo_grid:
+  cgrid`, and `mitgcm`, and is refused for every other mesh type.
 - *`kelp info`* prints a `Separate stores:` block with one line per variable the
   run reads (u, v, w in 3-D, the sea-surface height, the sampled scalars and the
   dry mask) and the store it comes from. The time options apply to the joined

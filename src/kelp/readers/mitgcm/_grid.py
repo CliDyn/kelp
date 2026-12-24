@@ -295,8 +295,8 @@ def build_mesh(grid: Grid, name: str, r_earth: Optional[float] = None) -> Mesh:
                 vertical_coord="zlevel", **({} if r_earth is None else {"r_earth": r_earth}))
     mesh.sides = SideGrid(
         cell_sides, sign, np.concatenate([grid.dyg.reshape(-1)[pu], grid.dxg.reshape(-1)[pv]]),
-        grid.area.reshape(-1)[cells], levels, n_wet, vertical)
-    check_side_grid(mesh.sides, elem, side_levels == 0)
+        grid.area.reshape(-1)[cells], levels, n_wet, side_levels == 0, vertical)
+    check_side_grid(mesh.sides, elem)
     layout = (f"{ny} x {nx} cells (rows x columns), {len(grid.hc)} levels, "
               f"{'periodic' if grid.wrap else 'open'} in x, layer thicknesses at rest; "
               f"{int((water & ~beyond & ~has_sides).sum())} wet cells left out, whose east or north "

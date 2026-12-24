@@ -902,7 +902,7 @@ class TestMultiyearVarAz:
                             vertical="nz")
 
     def test_exact_layout_assembles_av(self, tmp_path):
-        """cycle1-style per-var-per-year output: Av.fesom.<year>.nc must
+        """Output in one file per variable and year: Av.fesom.<year>.nc must
         join the assembled family when the az kick is on (review B4 —
         without this the feature is unusable on its target dataset)."""
         from tests.test_fesom2_multiyear import _mode

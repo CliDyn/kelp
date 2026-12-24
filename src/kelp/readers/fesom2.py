@@ -1283,7 +1283,7 @@ def _multifile_open(src, mode_cfg, diffusion=None, extra=()):
     ``<name>.fesom.*.nc``), else ``None`` (fall through to the broad-glob
     path).  Required variables with zero matching files raise a clear
     ``ValueError`` naming the var + glob.  ``diffusion`` (when the Az
-    kick is active) adds ``var_az`` to the assembled family — cycle1
+    kick is active) adds ``var_az`` to the assembled family: the model
     stores ``Av.fesom.<year>.nc`` per year like every other variable.
 
     ``extra`` (a pure-ice run: the concentration) adds required names after
@@ -1936,6 +1936,15 @@ class Fesom2Reader:
         raise ValueError(_missing_w_message(
             mode_cfg, where="the dataset",
             present=sorted(str(v) for v in ds.data_vars)))
+
+    @staticmethod
+    def check_var_az(mesh: Mesh, ds: xr.Dataset, var_az: str, records: Sequence[int]) -> None:
+        """Refuse an ``A_z`` field on the mid-layers, from its dimensions (nothing is read)."""
+        if _az_var_is_mid_layer(ds, var_az):
+            raise ValueError(
+                f"diffusion.var_az={var_az!r} lives on the "
+                "mid-layers — Az must be interface-based (dim nz, "
+                "same layout as w)")
 
     @staticmethod
     def read_velocities(ds: xr.Dataset, timestep: int, mesh: Mesh,

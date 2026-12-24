@@ -11,7 +11,7 @@ import io
 import os
 import subprocess
 import sys
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 
 import netCDF4
@@ -205,7 +205,8 @@ class TestCliInfo:
         the diffusion block when it reads a ``var_az`` field (FESOM2), and
         ``mode.max_levels`` cut from ``mesh.sigma`` before the reader's
         ``prepare`` (bug audit 2026-11-04: info passed none of them).  A
-        FESOM-C reader stands in for the FESOM2 one, recording what it gets."""
+        FESOM-C reader stands in for the FESOM2 one, recording what it gets.
+        Then it refuses the kick of this 2-D run, as the run does."""
         from kelp import readers
         from kelp.readers.fesomc import FesomCReader
 
@@ -214,8 +215,8 @@ class TestCliInfo:
         class _Recording(FesomCReader):
             @staticmethod
             def open_dataset(path, v_path=None, w_path=None, mode_cfg=None,
-                             **kw):
-                seen["open_kw"] = dict(kw)
+                             diffusion=None, **kw):
+                seen["open_kw"] = dict(kw, diffusion=diffusion)
                 return FesomCReader.open_dataset(path, v_path=v_path,
                                                  w_path=w_path,
                                                  mode_cfg=mode_cfg)
@@ -242,10 +243,11 @@ class TestCliInfo:
                             f"  ncinput_eta: {nc_path}\n")
         cfg.write_text(text)
 
-        buf = io.StringIO()
-        with redirect_stdout(buf):
+        buf, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(buf), redirect_stderr(err):
             rc = cli_main(["info", str(cfg)])
-        assert rc == 0, buf.getvalue()
+        assert rc == 1, buf.getvalue()
+        assert "diffusion.az_enabled requires 3-D tracking" in err.getvalue()
         assert seen["open_kw"].get("eta_path") == str(nc_path), seen
         assert getattr(seen["open_kw"].get("diffusion"), "var_az",
                        None) == "Av", seen

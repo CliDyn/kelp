@@ -339,8 +339,9 @@ Each step exists because skipping it cost a rerun at least once.
         per-job `n_particles`, `t_g0_hex`, `release_fingerprint`).
      3. Run pass 2 with the SAME flow setup (mesh, velocity/eta stores, `dt`, integrator,
         temporal settings, `on_exhausted`, diffusion + seed, beaching + dry mask,
-        rotation; `sample_vars`, `sample_interp`, and non-dry-mask `ncinput_scalars` may
-        differ), adding `statistics.groups: {file, var}` and `group` in `by` on any dense
+        rotation; `sample_vars`, `sample_interp`, and `ncinput_scalars` when
+        neither beaching dry-mask, module primary scalars, nor `var_az` use it
+        may differ), adding `statistics.groups: {file, var}` and `group` in `by` on any dense
         item — trajectories are bit-for-bit identical to pass 1.
      4. The groups file is **never checkpointed** and is **read on every leg** (its
         SHA-256 is verified on resume; keep the file unchanged for the whole chain and

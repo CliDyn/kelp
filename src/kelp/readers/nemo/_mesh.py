@@ -284,8 +284,9 @@ def build_nemo_cgrid_mesh(glamf, gphif, tmask2d, *, depth2d=None, e2u=None, e1v=
     mesh.sides = SideGrid(
         cell_sides=cell_sides, cell_side_sign=cell_side_sign, side_width=width,
         cell_area=np.empty(0) if area is None else on_cells(np.asarray(area, np.float64)),
-        cell_levels=on_cells(lev), n_wet=n_wet, vertical=vertical)
-    check_side_grid(mesh.sides, corners, face_levels == 0)
+        cell_levels=on_cells(lev), n_wet=n_wet, closed_sides=face_levels == 0,
+        vertical=vertical)
+    check_side_grid(mesh.sides, corners)
     mesh.reader_data = NemoReaderData(layout, *faces, face_levels, ej * nx + ei, zps_refusal)
     build_search(mesh)
     return mesh

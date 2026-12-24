@@ -66,10 +66,12 @@ five global attributes to the NetCDF file:
   without `numerics.sample_interp` **unless** a module samples a scalar of the
   run's own output (`resolved.primary_scalars` present), and without
   `data.ncinput_scalars` **unless** `numerics.beaching.enabled` is true with
-  `numerics.beaching.dry_mask_var` set or a module samples a primary scalar;
+  `numerics.beaching.dry_mask_var` set, a module samples a primary scalar, or
+  `numerics.diffusion.enabled` and `numerics.diffusion.az_enabled` are true with
+  `numerics.diffusion.var_az` set (because those files then move the particles);
   `resolved` without `kelp_version` (and without `sample_interp` unless
   `primary_scalars` is present); `data_stat` without `data.ncinput_scalars`
-  under the same dry-mask / primary-scalar rule; and `modules` as it is when
+  under the same dry-mask / primary-scalar / `var_az` rule; and `modules` as it is when
   the run has a non-empty `modules:` section (omitted without modules so runs
   without modules keep their key).
 - `kelp_version`: the KELP version that wrote the pass-1 store.

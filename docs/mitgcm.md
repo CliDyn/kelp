@@ -174,7 +174,7 @@ are wrong by 0.4 % at 5 degrees from the equator and by 1.5 % at 10 degrees (abo
 refused. A channel that is periodic in x has open east and west sides after this
 (§7).
 
-### Velocity and scalar files (`data.ncinput`, `data.ncinput_v`)
+### Velocity and scalar files (`data.ncinput`, `data.ncinput_v`, `data.ncinput_scalars`)
 
 - **`data.ncinput`** accepts a single NetCDF file or Zarr store, a glob
   pattern, or a list of paths and globs. Files holding each variable are sorted
@@ -183,6 +183,18 @@ refused. A channel that is periodic in x has open east and west sides after this
   files matched by a glob are ignored.
 - **`data.ncinput_v`** accepts a path, glob, or list when V lives in separate
   files from U. Leave it unset when V is already in the files of `data.ncinput`.
+- **`data.ncinput_scalars`** accepts a path, glob, or list of both when sampled
+  variables (`mode.sample_vars`, `statistics.variables`, or primary scalars
+  read by physics modules) live in separate files from `data.ncinput`. Each
+  requested variable is searched in `data.ncinput` first (the main file wins);
+  remaining variables are read from the files of `data.ncinput_scalars` that
+  hold them, grouped per variable so different variables may be split across
+  time in different ways (each file decoded with its own epoch), while files
+  holding none of the requested variables are ignored. Every variable read from
+  `data.ncinput_scalars` must have the horizontal size of the cell centres
+  `(u.shape[-2], v.shape[-1])` (not U's extra column or V's extra row in joined
+  `mnc` files) and must match U's timestamps record for record. `kelp info`
+  lists variables read from `data.ncinput_scalars` under `Separate files:`.
 - **`data.ncinput_w`** is refused: vertical velocity is always computed from
   the side fluxes (§4).
 - **Velocity names.** The reader detects `UVEL`, `U`, or `uVeltave` for U and
@@ -192,7 +204,8 @@ refused. A channel that is periodic in x has open east and west sides after this
   automatically and when set explicitly) because they already contain `hFac`.
 - **Sampled variables** (`mode.sample_vars`, `statistics.variables`, and
   primary scalars read by physics modules) are taken by exact name from the
-  files of `data.ncinput`.
+  files of `data.ncinput`, or from `data.ncinput_scalars` when not present in
+  `data.ncinput`.
 - **Consistent axes.** Every velocity and sampled variable of a run must share
   U's exact time axis and, for 3-D fields, U's vertical levels.
 - **Land values.** Closed sides are zeroed from `hFacW` and `hFacS` at read
@@ -326,6 +339,13 @@ A commented 3-D template is also shipped in `examples/config_mitgcm.yaml`.
   (`mode.sigma_layer` other than `null`/`0` and `mode.sigma_mean: true` are
   refused), and accepts either full 3-D velocity files or surface-only files
   (level 1, size-1 vertical axis, or no vertical axis).
+- **3-D mixing.** Uniform isotropic horizontal mixing (`diffusion.scheme:
+  uniform`, `kh_zonal == kh_meridional`) and vertical mixing with a constant
+  diffusivity (`diffusion.az_enabled: true`, `diffusion.az_const`) run in 3-D
+  under the same wet-column, kick-rejection, surfaced-particle, and
+  kick-length-warning rules as NEMO `cgrid` (`nemo.md` Section 4b). Reading a 3-D
+  diffusivity field (`diffusion.var_az`) is refused for `mesh.type: mitgcm`
+  (Sections 7 and 8).
 
 ## 5. Output and sampling
 
@@ -388,15 +408,19 @@ Refused by the MITgcm reader:
 - `UVELMASS` and `VVELMASS` as velocities;
 - `data.ncinput_w`, `mode.var_w`, `mode.var_eta`, `mode.w_positive` other than
   `auto`, `mode.sigma_layer` other than `null`/`0`, and `mode.sigma_mean: true`;
+- `diffusion.var_az` (use constant `diffusion.az_const` instead: the value of
+  MITgcm vertical-diffusivity diagnostics at the sea floor is not established);
 - a subset of levels in 3-D, or a single non-surface level in 2-D;
 - raw `.data`/`.meta` files (convert with `xmitgcm` first).
 
 Also refused on every C-grid (side-velocity) mesh: `oil`, `iceberg`, `sea_ice` (`pure` and
-`two_state`), `windage` and `stokes` in 3-D, beaching, 3-D diffusion and
-vertical mixing `A_z`, `em`/`m1` horizontal diffusion, `rk45`, `pchip` temporal
+`two_state`), `windage` and `stokes` in 3-D, beaching, unequal `kh_zonal` and
+`kh_meridional` in 3-D, `em`/`m1` horizontal diffusion, `rk45`, `pchip` temporal
 reconstruction, `elem_search: walk` in 3-D, `mode.uv_vertical: linear`, cutting
 `mode.max_levels` in 3-D, and `data.aux_streams` with `reader: mitgcm` (see
-`nemo.md` §5b, §6 and `writing_a_cgrid_reader.md` §13).
+`nemo.md` Sections 4b, 5b, and 6 and `writing_a_cgrid_reader.md` Section 13). Uniform isotropic
+horizontal mixing (`kh_zonal == kh_meridional`) and constant vertical mixing
+(`diffusion.az_const`) are supported in 3-D (`nemo.md` Section 4b).
 
 Accepted with caveats:
 
@@ -449,7 +473,9 @@ with source `MITgcm grid`.
 | `MITgcm reader: <u_name> <dims> and <v_name> <dims> must both be (time, level, y, x) or (time, y, x) with the same levels` | U and V have incompatible rank or different vertical dimensions. | Supply U and V from the same output stream and vertical layout. |
 | `MITgcm reader: <var> has <n> records and <u> <m>; the first difference is record <k>: <a> against <b>. All variables of a run must have the same times` | V or a sampled scalar has a different record count or timestamp from U. | Use files covering the same timestamps for every variable of the run. |
 | `MITgcm reader: <var> and <u> are at different levels: <a> against <b>` | V or a 3-D sampled scalar has different level depths (`Z`/`RC`) or `diag_levels` from U. | Use variables written on the same vertical levels. |
-| `MITgcm reader: the sampled variable '<name>' (mode.sample_vars, statistics.variables or a module) is not in the files of data.ncinput, which hold <vars>` | A requested scalar is missing from `data.ncinput`. | Add the file holding that variable to `data.ncinput` or fix its name. |
+| `diffusion.var_az: mesh.type 'mitgcm' runs support the constant az_const only (the value of its diagnostics at the sea floor is not established)` | `diffusion.var_az` is set with `diffusion.az_enabled: true`. | Remove `diffusion.var_az` and use `diffusion.az_const`. |
+| `MITgcm reader: <name> (<files>) has <ny'> x <nx'> points, the cells of <u_name> (<u_files>) are <ny> x <nx>` | A variable in `data.ncinput_scalars` does not have the horizontal cell-centre shape `(u.shape[-2], v.shape[-1])` (for example, it carries U's extra column). | Supply cell-centre variables on the `(ny, nx)` grid matching `hFacC`. |
+| `MITgcm reader: the sampled variable '<name>' (mode.sample_vars, statistics.variables or a module) is not in the files of data.ncinput, which hold <vars>` (plus `, nor in those of data.ncinput_scalars, which hold <s_vars>` when `data.ncinput_scalars` is set) | A requested scalar is missing from `data.ncinput` and `data.ncinput_scalars`. | Add the file holding that variable to `data.ncinput` or `data.ncinput_scalars`, or fix its name. |
 | `MITgcm reader: <var> holds level <k> alone; a sampled variable has all layers, or is one of the surface` | A 4-D sampled diagnostic has size 1 in depth with `diag_levels != 1`. | Supply all layers of the variable, or a surface field. |
 | `MITgcm reader: <var> <dims> lies on the sides or corners of the cells; only variables at the cell centres can be sampled` | A sampled variable shares U's x dimension or V's y dimension. | Sample only cell-centre variables (for example `THETA`, `SALT`, `ETAN`). |
 | `MITgcm reader: <var> has the levels <dim>, U has <layers>; only variables in the layers of U, or without levels, can be sampled` | A 4-D sampled variable sits on a different vertical axis from U (for example `WVEL` on `Zl`). | Sample only layer-centre or 2-D surface variables. |
@@ -459,10 +485,11 @@ with source `MITgcm grid`.
 | `MITgcm reader: level <k> of the velocities is <at>, that of the grid goes from <z0> to <z1> m` | Velocity `Z`/`RC` depth lies outside layer `k` of the grid, or `diag_levels` does not match `1 .. K` (or `1` in 2-D). | Provide velocities on the grid's levels starting from level 1. |
 | `MITgcm reader: <U\|V> has no number at <n> open sides in the record of <t>: a grid file of another run?` | `NaN` found on an open side (`hFacW > 0` or `hFacS > 0`) in record `<t>`. | Check that `mesh.meshpath` matches the data files and that the record is not corrupted. |
 
-In addition, the reader registry refuses `data.ncinput_u`, `data.ncinput_eta`,
-and `data.ncinput_scalars` for `mesh.type: mitgcm`, and `side_checks.refuse_run`
-and the module capability table enforce the shared C-grid refusals listed in
-`nemo.md` §6 and `writing_a_cgrid_reader.md` §13.
+In addition, the reader registry refuses `data.ncinput_u` and
+`data.ncinput_eta` for `mesh.type: mitgcm` (`data.ncinput_scalars` is
+supported), and `side_checks.refuse_run` and the module capability table
+enforce the shared C-grid refusals listed in `nemo.md` Section 6 and
+`writing_a_cgrid_reader.md` Section 13.
 
 ## 9. What was checked
 

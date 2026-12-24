@@ -9,13 +9,18 @@ import dataclasses
 import numpy as np
 import pytest
 
+from kelp.core.config import MeshConfig
 from kelp.core.mesh import Mesh
-from kelp.core.side_grid import E, N, S, W, SideGrid, ZLevelSides, check_side_grid
-from kelp.readers._sides import compact_sides, gather, w_from_side_fluxes
+from kelp.core.side_grid import E, N, S, W, SideGrid, ZLevelSides, check_side_grid, coast_cells
+from kelp.numerics.diffusion import az_column_value_gradient
+from kelp.numerics.side_velocity import cell_floor
+from kelp.readers._sides import az_at_interfaces, compact_sides, gather, w_from_side_fluxes
 from kelp.readers.nemo._layout import (NemoCgridLayout, detect_nemo_cgrid_layout,
-                                       nemo_cgrid_canonical)
+                                       nemo_cgrid_canonical, nemo_cgrid_to_canonical)
 from kelp.readers.nemo._mesh import build_nemo_cgrid_mesh
-from tests._nemo_cgrid_orca import NC, NY
+from tests import _side_reader
+from tests import test_side_reader_contract as contract
+from tests._nemo_cgrid_orca import NC, NY, canon_layout
 from tests.test_nemo_cgrid import ORCA_IDS, ORCA_LAYOUTS, _orca_fields
 
 # ---------------------------------------------------------------------------
@@ -47,7 +52,8 @@ def _block(**change) -> SideGrid:
     """The block as a 2-D ``SideGrid``; ``change`` replaces fields."""
     grid = SideGrid(cell_sides=CS, cell_side_sign=SG, side_width=np.full(12, 2.0),
                     cell_area=np.r_[np.full(WET, 4.0), 0.0],
-                    cell_levels=np.array([1, 1, 1, 1, 0], np.int32), n_wet=WET)
+                    cell_levels=np.array([1, 1, 1, 1, 0], np.int32), n_wet=WET,
+                    closed_sides=np.zeros(12, bool))
     return dataclasses.replace(grid, **change)
 
 
@@ -116,8 +122,10 @@ REFUSED = {
     "ring_with_a_sign": (dict(cell_side_sign=_put(SG, (4, S), 1)), r"dry cell 4 side S has sign 1"),
     "ring_with_negative_levels": (dict(cell_levels=np.array([1, 1, 1, 1, -1], np.int32)),
                                   r"cell 4 has -1 levels"),
-    "unused_side": (dict(side_width=np.full(13, 2.0)), r"side 12 belongs to no wet cell"),
-    "unused_side_without_widths": (dict(side_width=np.empty(0), cell_sides=np.where(CS == 11, 12, CS)),
+    "unused_side": (dict(side_width=np.full(13, 2.0), closed_sides=np.zeros(13, bool)),
+                    r"side 12 belongs to no wet cell"),
+    "unused_side_without_widths": (dict(side_width=np.empty(0), closed_sides=np.zeros(13, bool),
+                                        cell_sides=np.where(CS == 11, 12, CS)),
                                    r"side 11 belongs to no wet cell"),
     "sign_zero": (dict(cell_side_sign=_put(SG, (1, N), 0)), r"cell 1 side N has sign 0"),
     "zero_width": (dict(side_width=_put(np.full(12, 2.0), 6, 0.0)), r"cell 1 side N .*width 0"),
@@ -131,6 +139,8 @@ REFUSED = {
     "area_shape": (dict(cell_area=np.ones(4)), r"cell_area"),
     "levels_shape": (dict(cell_levels=np.ones(4, np.int32)), r"cell_levels"),
     "sides_type": (dict(cell_sides=CS.astype(np.int64)), r"cell_sides.*int32"),
+    "closed_shape": (dict(closed_sides=np.zeros(11, bool)), r"closed_sides must be bool"),
+    "closed_type": (dict(closed_sides=np.zeros(12, np.int8)), r"closed_sides must be bool"),
 }
 
 
@@ -186,27 +196,60 @@ def test_a_dry_side_may_have_no_thickness():
     check_side_grid(_block_3d(side_e3=_put(VERT.side_e3, 4, 0.0)), NODES)
 
 
-def test_two_sides_on_one_edge_must_both_be_dry():
+def test_two_sides_on_one_edge_must_both_be_closed():
     """Two different land faces may lie on one edge; two halves of an open side
     are one side with two names."""
     cs, sg, used = compact_sides(_put(POINTS, (1, W), 13), np.ones((WET, 4)), 1)
-    grid = _block(cell_sides=cs, cell_side_sign=sg, side_width=np.full(len(used), 2.0))
+    dry = np.zeros(13, bool)
+    grid = _block(cell_sides=cs, cell_side_sign=sg, side_width=np.full(len(used), 2.0),
+                  closed_sides=dry)
     a, b = cs[0, E], cs[1, W]
     assert grid.n_sides == 13 and a != b
-    dry = np.zeros(13, bool)
     text = (rf"cell 0 side E \(side {a}\) and cell 1 side W \(side {b}\) "
             "lie on the same edge but are two sides")
-    for mask in (None, dry, _put(dry, a, True), _put(dry, b, True)):
-        with pytest.raises(ValueError, match=text):
-            check_side_grid(grid, NODES, mask)
-    check_side_grid(grid, NODES, _put(dry, [a, b], True))
+    for mask in (dry, _put(dry, a, True), _put(dry, b, True)):
+        with pytest.raises(ValueError, match=text + r".*must both be closed \(closed_sides\)"):
+            check_side_grid(dataclasses.replace(grid, closed_sides=mask), NODES)
+    check_side_grid(dataclasses.replace(grid, closed_sides=_put(dry, [a, b], True)), NODES)
+    check_side_grid(_block(closed_sides=np.ones(12, bool)), NODES)
 
 
-def test_dry_sides_is_a_mask_of_the_sides():
-    for bad in (np.zeros(11, bool), np.zeros(12, np.int8)):
-        with pytest.raises(ValueError, match="dry_sides"):
-            check_side_grid(_block(), NODES, bad)
-    check_side_grid(_block(), NODES, np.ones(12, bool))
+# ---------------------------------------------------------------------------
+# The cells at the coast
+# ---------------------------------------------------------------------------
+
+#: 5 x 4 cells, north at the top: # land; both flags B, ``at_side`` alone a, ``near`` alone n.
+#: Only the west border is closed: every other side at the rim of the block is an open edge
+COAST = ("a....",
+         "B.nB.",
+         "B.B#a",
+         "a..a.")
+
+
+def test_coast_cells():
+    """The corner cells of the west border have an open side: a step out of the mesh from there
+    may have gone over it.  The cell north-west of the land touches it with a corner only.
+    Mutants, each red: no regard to the open sides; the rim of the mesh as the coast."""
+    ny, nx = 4, 5
+    j, i = np.mgrid[0:ny, 0:nx]
+    flag = np.array([list(row) for row in COAST[::-1]])
+    order = np.argsort((flag == "#").ravel(), kind="stable")            # the wet cells first
+    j, i, flag = (a.ravel()[order] for a in (j, i, flag))
+    n = ny * nx - 1
+    west, south = j * (nx + 1) + i, 100 + j * nx + i
+    sides, sign, used = compact_sides(np.stack([west, west + 1, south, south + nx], 1)[:n],
+                                      np.ones((n, 4)), 1)
+    sw = j * (nx + 1) + i
+    nodes = np.stack([sw, sw + 1, sw + nx + 2, sw + nx + 1], 1)
+    closed = np.isin(used, np.r_[np.arange(ny) * (nx + 1),              # the west border
+                                 west[n], west[n] + 1, south[n], south[n] + nx])
+    assert closed.sum() == ny + 4
+    grid = SideGrid(sides, sign, np.empty(0), np.empty(0), (flag != "#").astype(np.int32), n, closed)
+    check_side_grid(grid, nodes)
+    at_side, near = coast_cells(grid, nodes)
+    assert at_side.dtype == near.dtype == bool
+    np.testing.assert_array_equal(at_side, np.isin(flag, ["a", "B"]))
+    np.testing.assert_array_equal(near, np.isin(flag, ["n", "B"]))
 
 
 def _turned_block():
@@ -315,10 +358,12 @@ def _face_min(a):
 # ---------------------------------------------------------------------------
 # Seam, folds and an open crop: ids and signs of the canonical face points
 # ---------------------------------------------------------------------------
-def _side_grid_2d(ids, signs):
+def _side_grid_2d(ids, signs, closed=()):
+    """``closed``: the side points that are closed."""
     cs, sg, used = compact_sides(ids, signs, 0)
     return SideGrid(cell_sides=cs, cell_side_sign=sg, side_width=np.empty(0), cell_area=np.empty(0),
-                    cell_levels=np.ones(len(ids), np.int32), n_wet=len(ids)), used
+                    cell_levels=np.ones(len(ids), np.int32), n_wet=len(ids),
+                    closed_sides=np.isin(used, closed)), used
 
 
 def _ids_per_edge(ids, corners):
@@ -337,14 +382,15 @@ def test_fold_sides(fold, halo):
     assert lay == g.raw and (lay.fold, lay.halo_row) == (fold, halo)
     ny, nx = lay.shape
     j, i, ids, signs, corners = _cells_of_raster(tmask, lay)
-    grid, used = _side_grid_2d(ids, signs)
     wet_face = np.concatenate([a.ravel() for a in _face_min(tmask)])
-    check_side_grid(grid, corners, wet_face[used] == 0)
+    grid, used = _side_grid_2d(ids, signs, np.flatnonzero(wet_face == 0))
+    check_side_grid(grid, corners)
+    unknown = dataclasses.replace(grid, closed_sides=np.zeros(used.size, bool))
     if fold == "T":                                            # the two land faces beside a pivot
         with pytest.raises(ValueError, match="lie on the same edge but are two sides"):
-            check_side_grid(grid, corners)
+            check_side_grid(unknown, corners)
     else:
-        check_side_grid(grid, corners)
+        check_side_grid(unknown, corners)
     # the same cells, in the same order and with the same corners, as the mesh
     mesh = build_nemo_cgrid_mesh(flon, flat, tmask, layout=lay)
     np.testing.assert_array_equal(mesh.nodes_lon[mesh.elem_nodes[:j.size]], flon.ravel()[corners])
@@ -362,6 +408,26 @@ def test_fold_sides(fold, halo):
     for points in double:
         assert len(points) == 2 and (wet_face[sorted(points)] == 0).all()
         assert set(points) <= set(used.tolist())
+
+
+@pytest.mark.parametrize("fold,halo", ORCA_LAYOUTS, ids=ORCA_IDS)
+def test_the_seam_and_the_fold_have_no_open_side(fold, halo):
+    """Land in places on both: every side that only one wet cell of the seam or the fold uses is
+    closed, and every side that two use is open.  The open edge of this mesh is in the south.
+    Mutant: ``closed_sides`` rolled by one side -> red."""
+    _, flon, flat, tmask, *_ = _orca_fields(fold, halo)
+    lay = canon_layout(fold)
+    for j, i in ((4, 1), (5, NC), (7, 1), (lay.J, 5), (lay.J, 6), (lay.J, 15)):
+        tmask[j, i] = 0.0
+    tmask = nemo_cgrid_to_canonical(tmask, lay, "T")
+    mesh = build_nemo_cgrid_mesh(flon, flat, tmask, layout=lay)
+    s = mesh.sides
+    j, i = np.divmod(mesh.reader_data.cells[:s.n_wet], lay.shape[1])
+    ids = s.cell_sides[:s.n_wet][(j > 1) & ((i == 1) | (i == NC) | (j == lay.J))]
+    one_cell = np.bincount(s.cell_sides[:s.n_wet].ravel(), minlength=s.n_sides)[ids] == 1
+    assert one_cell.sum() >= 12 and (~one_cell).sum() >= 60
+    np.testing.assert_array_equal(s.closed_sides[ids], one_cell)
+    assert not s.closed_sides[s.cell_sides[:s.n_wet][j == 1, S]].any()
 
 
 def test_seam_sides():
@@ -397,8 +463,140 @@ def test_an_open_side_with_two_names_is_refused():
     e = int(np.flatnonzero((j == 3) & (i == 5))[0])
     unused = 10_000
     assert unused not in ids
-    grid, used = _side_grid_2d(_put(ids, (e, W), unused), signs)
-    dry = np.zeros(used.size, bool)
-    for mask in (None, dry):
-        with pytest.raises(ValueError, match=rf"cell {e - 1} side E .* and cell {e} side W .* two sides"):
-            check_side_grid(grid, corners, mask)
+    grid, _used = _side_grid_2d(_put(ids, (e, W), unused), signs)
+    with pytest.raises(ValueError, match=rf"cell {e - 1} side E .* and cell {e} side W .* two sides"):
+        check_side_grid(grid, corners)
+
+
+# ---------------------------------------------------------------------------
+# The vertical diffusivity at the interfaces, down to the floor of every cell
+# ---------------------------------------------------------------------------
+
+ZI = np.array([0.0, 10.0, 20.0, 30.0])
+
+
+def _columns(levels, floors, zw=ZI, metres="shrunk") -> SideGrid:
+    """Wet cells with the given levels and floors (m), and one dry cell after them."""
+    n, zw = np.array(levels), np.asarray(zw, dtype=float)
+    e3 = np.r_[np.asarray(floors, dtype=float) - zw[n - 1], 0.0]
+    return _block(cell_levels=np.r_[n, 0].astype(np.int32), n_wet=n.size,
+                  vertical=dataclasses.replace(VERT, zw=zw, cell_bottom_e3=e3, cell_metres=metres))
+
+
+def _az(sides, *columns):
+    return az_at_interfaces(np.array(columns, dtype=float).T, sides, "avt", "2001-01-16")
+
+
+def _at(az, sides, depth, cell=0):
+    """Value and slope as the kick reads them."""
+    z, floor = sides.az_columns
+    return az_column_value_gradient(az, z, cell, depth, floor[cell])
+
+
+def test_the_axis_of_az(tmp_path):
+    """The interfaces, and one more at the deepest floor when it lies below them; the floors of
+    the cells.  Mutant: a floor below the last interface by rounding makes one too -> red."""
+    zw = VERT.zw
+    z, floor = _block_3d().az_columns
+    np.testing.assert_array_equal(z, zw)
+    np.testing.assert_array_equal(floor, [16.0, 12.0, 8.0, 10.0, 0.0])
+    z, _ = _columns([3, 2], [30.0 + 1e-6, 12.0]).az_columns
+    np.testing.assert_array_equal(z, ZI)
+    z, floor = _columns([3, 3, 2], [35.0, 40.0, 25.0]).az_columns
+    np.testing.assert_array_equal(z, [0.0, 10.0, 20.0, 30.0, 40.0])
+    np.testing.assert_array_equal(floor, [35.0, 40.0, 25.0, 0.0])
+    z, floor = _columns([3, 2], [40.0, 12.0], metres="porous").az_columns
+    np.testing.assert_array_equal(z, ZI)
+    np.testing.assert_array_equal(floor, [30.0, 20.0, 0.0])
+    with pytest.raises(ValueError, match="needs a 3-D SideGrid"):
+        _block().az_columns
+
+    contract._write(tmp_path, contract.Flow.uniform(0.1, 0.0), three_d=True)
+    mesh = _side_reader.SideReader.load_mesh(MeshConfig(meshpath=str(tmp_path / "grid.nc")))
+    z, floor = mesh.sides.az_columns
+    want = cell_floor(mesh, np.arange(mesh.n_elements), np.ones(mesh.n_elements, bool))
+    assert floor.tobytes() == want.tobytes() and floor.dtype == z.dtype == np.float64
+    assert np.unique(floor[:mesh.sides.n_wet]).size > 1000
+    assert mesh.sides.n_wet < mesh.n_elements and not floor[mesh.sides.n_wet:].any()
+    assert mesh.sides.az_columns[1] is floor                    # made once
+
+
+def test_az_of_a_partial_cell():
+    """The line of the lowest wet layer goes to 0 at the floor and on; the number the file holds
+    below the floor is not read.
+    Mutants: 0 at the interface below the floor -> 0.018 at 11 m, red; the negative numbers of
+    the line made 0 -> red."""
+    s = _columns([2], [12.0])
+    az = _az(s, [0.02, 0.02, 7.0])
+    assert az.shape == (4, 2) and az.dtype == np.float64 and az.flags.c_contiguous
+    np.testing.assert_allclose(az[:, 0], [0.02, 0.02, -0.08, -0.18], rtol=1e-14)
+    np.testing.assert_allclose(_at(az, s, 11.0), (0.01, -0.01), rtol=1e-14)
+    for depth in (12.0, 13.0):
+        np.testing.assert_allclose(_at(az, s, depth), (0.0, -0.01), rtol=1e-14, atol=1e-17)
+    assert _at(az, s, 10.0) == (0.02, 0.0)                      # the segment above
+
+
+def test_az_of_a_thick_bottom_cell():
+    """The floor lies in the layer below the lowest wet one: the line goes through both.
+    Mutant: the second interface below the floor's layer top left at 0 -> 0.006 at 24 m, red."""
+    s = _columns([2], [25.0])
+    az = _az(s, [0.05, 0.03, 7.0])
+    np.testing.assert_allclose(az[:, 0], [0.05, 0.03, 0.01, -0.01], rtol=1e-13)
+    np.testing.assert_allclose(_at(az, s, 15.0), (0.02, -0.002), rtol=1e-13)
+    np.testing.assert_allclose(_at(az, s, 24.0), (0.002, -0.002), rtol=1e-13)
+    np.testing.assert_allclose(_at(az, s, 25.0), (0.0, -0.002), rtol=1e-13, atol=1e-15)
+
+
+def test_az_of_a_last_layer_thicker_than_the_table():
+    """The deepest floor is an interface of its own.
+    Mutant: the interfaces of the table alone -> (0.01, -0.001) at all three depths, red."""
+    s = _columns([3, 1], [40.0, 8.0])
+    az = _az(s, [0.04, 0.03, 0.02], [0.05, 7.0, 7.0])
+    np.testing.assert_array_equal(s.az_columns[0], [0.0, 10.0, 20.0, 30.0, 40.0])
+    np.testing.assert_allclose(az[:, 0], [0.04, 0.03, 0.02, 0.01, 0.0], rtol=1e-13)
+    for depth, value in ((35.0, 0.005), (39.0, 0.001), (40.0, 0.0)):
+        np.testing.assert_allclose(_at(az, s, depth), (value, -0.001), rtol=1e-13, atol=1e-17)
+    assert az.shape == (5, 3) and np.isfinite(az).all()
+    np.testing.assert_allclose(_at(az, s, 4.0, cell=1), (0.025, -0.00625), rtol=1e-13)
+
+
+def test_az_of_a_full_cell():
+    """Exactly 0 at the floor, in the last layer of the table too; 0 in dry cells.
+    Mutant: ``A - A * ((z - t) * (1 / (b - t)))`` -> 1e-18 and more in the layer of 49 m, red."""
+    zw = np.array([0.0, 3.0, 52.0, 101.0])
+    s = _columns([1, 2, 3], zw[1:], zw=zw)
+    az = _az(s, *np.random.default_rng(0).uniform(1e-5, 1e-1, (3, 3)))
+    assert [az[n, n - 1] for n in (1, 2, 3)] == [0.0, 0.0, 0.0]
+    assert (az[:, :3][np.arange(4)[:, None] < [1, 2, 3]] > 0).all()
+    assert not az[:, 3].any()
+
+
+def test_both_row_counts_give_one_field():
+    rows = np.random.default_rng(1).uniform(0.0, 0.1, (4, 2))
+    for floors in ([30.0, 12.0], [40.0, 12.0]):                 # without and with one interface more
+        s = _columns([3, 2], floors)
+        np.testing.assert_array_equal(az_at_interfaces(rows, s, "avt", "r"),
+                                      az_at_interfaces(rows[:3], s, "avt", "r"))
+        for bad in (rows[:2], np.r_[rows, rows[:1]], rows[:, :1]):
+            with pytest.raises(ValueError) as err:
+                az_at_interfaces(bad, s, "avt", "r")
+            assert str(err.value) == (f"diffusion.var_az='avt' has shape {bad.shape}, the cells "
+                                      "need (3, 2) or (4, 2)")
+
+
+def test_az_values_are_checked_before_the_line():
+    s = _columns([3, 2, 2], [30.0, 12.0, 20.0])
+    good = np.full((3, 3), 0.02)
+    a = _put(good, (1, 0), -1e-5)
+    a[2, 1:] = np.nan, -np.inf                                  # below the floors: not read
+    az = az_at_interfaces(a, s, "avt", "2001-01-16")
+    assert az[1, 0] == 0.0 and np.isfinite(az).all()
+    np.testing.assert_allclose(az[2:, 1], [-0.08, -0.18], rtol=1e-14)
+    low = az_at_interfaces(_put(good, (2, 0), -1e-5), s, "avt", "r")    # the top of the lowest layer
+    assert not low[2:, 0].any()
+    bad = _put(good, (0, 0), np.nan)
+    bad[:2, 2] = np.inf
+    with pytest.raises(ValueError) as err:
+        az_at_interfaces(bad, s, "avt", "2001-01-16")
+    assert str(err.value) == ("diffusion.var_az='avt': 2 wet cells have no value at an interface "
+                              "above their sea floor in 2001-01-16")

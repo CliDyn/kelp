@@ -206,6 +206,7 @@ dev_config:
   - src/kelp/core/mesh.py:choose_grid_hash_cell
   - src/kelp/core/mesh.py:find_nearest_nodes
   - src/kelp/core/shared_fields.py:SharedFieldCache
+  - src/kelp/core/config.py:var_az_refusal
   doc: docs/dev/config.md
   verified_at: fe1d793
 dev_core:
@@ -317,6 +318,7 @@ dev_integrators:
   - src/kelp/numerics/integrators.py:_run_generic
   - src/kelp/numerics/integrators.py:_restore_locked_kick
   - src/kelp/backends/numba/rk_driver.py:generic_step
+  - src/kelp/numerics/side_velocity.py:apply_side_kicks
   doc: docs/dev/integrators.md
   verified_at: fe1d793
 dev_mesh:
@@ -414,6 +416,13 @@ dev_numerics:
   - src/kelp/numerics/side_velocity.py:module_bed
   - src/kelp/numerics/side_velocity.py:module_layer
   - src/kelp/w_reconstruct_healpix.py:reconstruct_w_record
+  - src/kelp/numerics/az_substeps.py:AzColumns
+  - src/kelp/numerics/az_substeps.py:az_columns
+  - src/kelp/numerics/az_substeps.py:az_curvature_bound
+  - src/kelp/numerics/az_substeps.py:AzRecordMonitor
+  - src/kelp/numerics/side_velocity.py:apply_side_kicks
+  - src/kelp/numerics/side_velocity.py:into_column
+  - src/kelp/numerics/side_velocity.py:side_column_at
   doc: docs/dev/numerics.md
   verified_at: fe1d793
 dev_readers:
@@ -436,6 +445,8 @@ dev_readers_cgrid:
   - src/kelp/readers/_sides.py:w_from_side_fluxes
   - src/kelp/readers/nemo/_layout.py:detect_nemo_cgrid_layout
   - src/kelp/readers/nemo/reader.py:_read_raster
+  - src/kelp/readers/_sides.py:az_at_interfaces
+  - src/kelp/readers/_sides.py:refuse_other_times
   doc: docs/dev/readers/cgrid.md
   verified_at: fe1d793
 dev_readers_fesom:
@@ -469,6 +480,11 @@ dev_readers_interface:
   - src/kelp/readers/__init__.py:_scalar_names
   - src/kelp/readers/__init__.py:_open_mode
   - src/kelp/readers/__init__.py:open_water_kwargs
+  - src/kelp/readers/_fesom2_declare.py
+  - src/kelp/readers/_healpix_declare.py
+  - src/kelp/readers/__init__.py:check_az_source
+  - src/kelp/readers/__init__.py:start_records
+  - src/kelp/readers/__init__.py:scalar_sources
   doc: docs/dev/readers/interface.md
   verified_at: fe1d793
 dev_readers_streams:
@@ -587,6 +603,9 @@ dev_tracking:
   - src/kelp/readers/__init__.py:exact_cycle
   - src/kelp/side_checks.py:refuse_run
   - src/kelp/side_checks.py:check_layout
+  - src/kelp/side_checks.py:has_side_kick
+  - src/kelp/side_checks.py:kick_length_warning
+  - src/kelp/readers/__init__.py:check_az_source
   doc: docs/dev/tracking.md
   verified_at: fe1d793
 dev_visualization:
@@ -619,6 +638,11 @@ diffusion:
   - src/kelp/numerics/az_substeps.py:AzRecordMonitor
   - src/kelp/tracking.py:_resolve_composition
   - src/kelp/core/config.py:resolve_composition
+  - src/kelp/numerics/az_substeps.py:AzColumns
+  - src/kelp/numerics/az_substeps.py:az_columns
+  - src/kelp/numerics/side_velocity.py:apply_side_kicks
+  - src/kelp/numerics/side_velocity.py:into_column
+  - src/kelp/readers/__init__.py:check_az_source
   doc: docs/diffusion.md
   verified_at: fe1d793
 doc-sync:
@@ -794,6 +818,8 @@ mitgcm:
   - src/kelp/numerics/side_velocity.py:interp_side_velocity_3d
   - src/kelp/numerics/side_velocity.py:side_step_3d
   - src/kelp/side_checks.py:refuse_run
+  - src/kelp/numerics/side_velocity.py:apply_side_kicks
+  - src/kelp/side_checks.py:kick_length_warning
   doc: docs/mitgcm.md
   verified_at: 368c59e
 modules:
@@ -883,6 +909,10 @@ nemo:
   - src/kelp/numerics/side_velocity.py:sample_side_cells
   - src/kelp/tracking.py:_end_on_land
   - src/kelp/side_checks.py:refuse_run
+  - src/kelp/readers/_sides.py:az_at_interfaces
+  - src/kelp/numerics/side_velocity.py:apply_side_kicks
+  - src/kelp/numerics/side_velocity.py:into_column
+  - src/kelp/side_checks.py:kick_length_warning
   doc: docs/nemo.md
   verified_at: fe1d793
 oil:
@@ -1259,5 +1289,9 @@ writing_a_cgrid_reader:
   - src/kelp/numerics/side_velocity.py:module_layer
   - src/kelp/numerics/side_velocity.py:sample_side_cells
   - tests/_side_reader.py:SideReader
+  - src/kelp/readers/_sides.py:az_at_interfaces
+  - src/kelp/readers/_sides.py:refuse_other_times
+  - src/kelp/side_checks.py:kick_length_warning
+  - src/kelp/numerics/side_velocity.py:apply_side_kicks
   doc: docs/writing_a_cgrid_reader.md
   verified_at: dc5f34d

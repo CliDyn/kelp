@@ -1077,9 +1077,9 @@ def test_fesomc_2d_windage_refused(tmp_path):
                     seeds=[(float(lon_n.mean()), float(fesomc_grid()[1].mean()))])
     _edit(cfg, lambda d: (d["mesh"].update(type="fesomc"), d["mode"].pop("var_u"),
                           d["mode"].pop("var_v")))
-    text = ("modules.windage: velocity terms run on FESOM2 and HEALPix meshes and, in 2-D, with "
+    text = ("modules.windage: velocity terms run on FESOM2 and HEALPix meshes and with "
             "velocities on the cell sides in this version (mesh fesomc, vertical 2d); valid: "
-            "mesh.type fesom2 or healpix, or a 2-D run with velocities on the cell sides")
+            "mesh.type fesom2 or healpix, or a mesh with velocities on the cell sides")
     msg = _refused_by_run(cfg)
     assert msg.endswith(text), msg
     rc, _out, err = _info(cfg)

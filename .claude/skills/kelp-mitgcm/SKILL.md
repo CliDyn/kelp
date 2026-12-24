@@ -5,14 +5,14 @@ description: Use when KELP is to track particles on MITgcm output (global lon-la
 
 # Adapting MITgcm output to a KELP run
 
-Authoritative references: **`docs/mitgcm.md`** (grid rules, refusals, validation), **`docs/nemo.md` §5b** (physics modules and land behaviour shared by all C-grid meshes), and **`docs/configuration.md`** (`mesh.type`, `data.ncinput`, `ncinput_v`, `time_averaging`, `ts_convention`). The run setup follows **kelp-run**; YAML mechanics follow **kelp-config**. `numerics.uv_interp` becomes `side` automatically: do not set another interpolator.
+Authoritative references: **`docs/mitgcm.md`** (grid rules, refusals, validation), **`docs/nemo.md` Sections 4b and 5b** (3-D mixing, physics modules, and land behaviour shared by all C-grid meshes), and **`docs/configuration.md`** (`mesh.type`, `data.ncinput`, `ncinput_v`, `ncinput_scalars`, `time_averaging`, `ts_convention`). The run setup follows **kelp-run**; YAML mechanics follow **kelp-config**. `numerics.uv_interp` becomes `side` automatically: do not set another interpolator.
 
 ## Input checklist
 
 Ask the user for the run's namelist settings (free surface, equation of state, whether diagnostics are averages or snapshots) and inspect the headers with `ncdump -h` (or `xr.open_dataset(..., decode_times=False)`):
 
 1. **Grid file (`mesh.meshpath`)**: ONE NetCDF file or Zarr store holding `XG`, `YG`, `hFacC`, `hFacW`, `hFacS`, `dxG`, `dyG`, `drF`, `rA` (`rAc`/`RAC`), optional `maskInC` and interfaces (`RF`/`Zp1`). It may be the velocity file itself when it holds those fields. Verify in `ncdump -h`: no `face` or `tile` dimension (single face only), array sizes equal to `Nx`/`Ny` (join mnc tiles with `gluemncbig`), `Z`/`RF`/`Zp1` in metres starting at 0 (no Pa pressure coordinates), corner coordinates in degrees matching `dxG`/`dyG` (no Cartesian metres), and no partial cells above the lowest open level (no ice shelves).
-2. **Velocity and scalar files (`data.ncinput`, optional `data.ncinput_v`)**: one file, a glob, or a list of joined mnc NetCDF or xmitgcm NetCDF/Zarr files; set `data.ncinput_v` when V lies in separate files. W is computed from the side fluxes with thicknesses at rest; `data.ncinput_w` and `mode.var_w`, `var_eta`, `sigma_layer`, `sigma_mean`, `w_positive` are refused. All variables must share U's times and vertical levels.
+2. **Velocity and scalar files (`data.ncinput`, optional `data.ncinput_v`, `data.ncinput_scalars`)**: one file, a glob, or a list of files and globs of joined mnc NetCDF or xmitgcm NetCDF/Zarr files; set `data.ncinput_v` when V lies in separate files, and `data.ncinput_scalars` when sampled scalars (`mode.sample_vars`, `statistics.variables`, or module primary scalars) live in separate files (`data.ncinput` wins if a variable is present there; remaining variables are grouped per variable, checked for cell-centre horizontal size `(u.shape[-2], v.shape[-1])` and exact timestamp match against U, and listed under `Separate files:` in `kelp info`). W is computed from the side fluxes with thicknesses at rest; `data.ncinput_w` and `mode.var_w`, `var_eta`, `sigma_layer`, `sigma_mean`, `w_positive` are refused. All variables must share U's times and vertical levels.
 3. **Domain edges and poles**: longitudinal closure is detected from `XG`, `YG`, and `dxG` (no key). Regional boxes drop the last column and row; `maskInC == 0` excludes cells beyond open boundaries. Read the `mesh layout:` line of `kelp info`. Add `mesh.rotation: fesom2` if any wet cell holds or touches a pole.
 4. **Equation of state**: set `data.ts_convention` from the namelist (`eos80` default; `teos10` for TEOS-10 runs) when using `statistics.derived`, `modules.buoyancy` settling laws, or `modules.biofouling`.
 
@@ -62,7 +62,8 @@ MITgcm diagnostics averages (`frequency > 0`) are stamped at the **END** of the 
 - **Recipes on the page**: cutting a box (the way to a fast 3-D run on a large grid), `UVELMASS`/`VVELMASS` into velocities, an idealised grid in metres into degrees: `docs/mitgcm.md` §2 "Preparing files".
 - **Steady flow or one record**: set `time.on_exhausted: cycle` with `numerics.dt`; under `stop` a run ends with the last record. A backward run starts from a late `start_time_idx`.
 - **Longitudes**: `lon` comes back in -180 .. 180, `release_lon` as in the seed file; wrap the difference. Do not place seeds exactly on cell sides at a coast.
-- **Refused grids and options**: multi-face/tile grids (cubed sphere, llc), single tiles, Cartesian grids, pressure coordinates, ice shelves, `mesh.crop_bbox`, and all C-grid refusals (`rk45`, `pchip`, `em`/`m1`, 3-D diffusion/`A_z`, beaching, `oil`, `sea_ice`, 3-D `windage`/`stokes`, C-grid auxiliary streams). See `docs/mitgcm.md` and `docs/nemo.md` §5b for the full list and supported physics modules.
+- **3-D mixing**: `diffusion.scheme: uniform` with `kh_zonal == kh_meridional` and constant vertical mixing (`diffusion.az_enabled: true`, `diffusion.az_const`) work in 3-D under the C-grid kick-rejection and kick-length-warning rules (`docs/nemo.md` Section 4b). `diffusion.var_az` is refused on MITgcm (the value of its vertical-diffusivity diagnostics at the sea floor is not established); use `az_const`.
+- **Refused grids and options**: multi-face/tile grids (cubed sphere, llc), single tiles, Cartesian grids, pressure coordinates, ice shelves, `mesh.crop_bbox`, `diffusion.var_az`, and all C-grid refusals (`rk45`, `pchip`, `em`/`m1`, unequal `kh_zonal` and `kh_meridional` in 3-D, beaching, `oil`, `iceberg`, `sea_ice`, 3-D `windage`/`stokes`, C-grid auxiliary streams). See `docs/mitgcm.md` and `docs/nemo.md` Sections 4b and 5b for the full list and supported physics modules.
 
 ## Minimal config (3-D, xmitgcm or joined mnc)
 
@@ -83,6 +84,7 @@ mesh:
 data:
   ncinput: data.nc                      # file, glob, or list; NetCDF or Zarr
   # ncinput_v: VVEL_*.nc                # when V is in separate files
+  # ncinput_scalars: [THETA_*.nc, SALT_*.nc]  # when scalars live in separate files
   inicloud: seeds.dat                   # lon lat depth_m (positive down)
   output_path: mitgcm_tracks.zarr
   time_averaging: mean                  # diagnostics averages; use instant for state/snapshots

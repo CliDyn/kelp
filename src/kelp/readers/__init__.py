@@ -35,7 +35,11 @@ More optional staticmethods; a reader without them needs no change:
     variable_files(config, var) -> [(path, opener)]
         the files whose time axis is the record axis of ``var``, in time order,
         where that is not simply ``data.ncinput``; each opener gives a dataset
-        with the time dimension named ``time``.
+        with the time dimension named ``time``;
+    check_var_az(mesh, ds, var_az, records) -> None
+        raises for a variable of ``diffusion.var_az`` the reader cannot take as the
+        vertical diffusivity; ``records`` are the starting records of the run
+        (:func:`check_az_source`).
 """
 from __future__ import annotations
 
@@ -73,10 +77,10 @@ def register(name: str, declaration: Optional[ReaderDeclaration] = None):
 
 #: reader modules imported on first use by ``get_reader``; a pair: the reader
 #: module and the light module of its declaration
-_KNOWN_READERS = {"fesomc": ".fesomc", "fesom2": ".fesom2",
+_KNOWN_READERS = {"fesomc": ".fesomc", "fesom2": (".fesom2", "._fesom2_declare"),
                   "nemo": (".nemo.reader", ".nemo._declare"),
                   "mitgcm": (".mitgcm.reader", ".mitgcm._declare"),
-                  "healpix": ".healpix", "fesom14": ".fesom14",
+                  "healpix": (".healpix", "._healpix_declare"), "fesom14": ".fesom14",
                   "cf_latlon": ".cf_latlon"}
 
 
@@ -252,10 +256,12 @@ def _open_run_dataset(reader, mesh, config, verbose: bool = False, *,
     only the keywords that are set — ``eta_path`` (``data.ncinput_eta``;
     only readers with a separate surface-elevation store accept it, another
     reader fails loudly naming it), ``scalar_paths`` / ``scalar_names``
-    (``data.ncinput_scalars``, HEALPix only — refused for another mesh type
-    before anything is cut or opened — with :func:`_scalar_names`), the
-    diffusion block for the FESOM2
-    ``var_az`` field, the stamp options (:func:`_time_option_kwargs`) and
+    (``data.ncinput_scalars``, refused before anything is cut or opened for a
+    reader that does not declare ``scalar_files`` — with
+    :func:`_scalar_names`, and ``diffusion.var_az`` in a 3-D run whose reader
+    reads that field), the diffusion block for a ``var_az`` field (a
+    reader whose ``open_dataset`` has a parameter ``diffusion``), the stamp options
+    (:func:`_time_option_kwargs`) and
     the beaching dry mask (:func:`_dry_mask_kwargs`) — so the other
     readers' signatures stay untouched.  The mode handed to ``open_dataset``
     is ``config.mode`` itself, or — when ``statistics.variables`` names
@@ -305,29 +311,41 @@ def _open_run_dataset(reader, mesh, config, verbose: bool = False, *,
     ValueError
         The rules of :func:`_time_option_kwargs`; a refusal of
         :func:`apply_time_options` (the dataset is closed first);
-        ``data.ncinput_scalars`` for a mesh type other than ``healpix``;
+        ``data.ncinput_scalars`` for a reader that takes no such files;
         ``data.ncinput_u`` for a reader whose ``open_dataset`` has no ``u_path``.
     """
     scalar_paths = getattr(config.data, "ncinput_scalars", "")
-    if scalar_paths and config.mesh.type != "healpix":
-        raise ValueError(
-            "data.ncinput_scalars applies to mesh.type 'healpix' only")
+    if scalar_paths:
+        from ._declare import declaration
+        declared, options = declaration(config.mesh.type), getattr(config.mesh, "options", {})
+        if not declared.scalar_files(options):
+            # an option with another value of which the reader would take them
+            because = "".join(f" with {o.name} {options.get(o.name, o.default)!r}"
+                              for o in declared.mesh_options
+                              if any(declared.scalar_files({**options, o.name: v}) for v in o.valid))
+            raise ValueError(f"data.ncinput_scalars: the reader of mesh.type {config.mesh.type!r}"
+                             f"{because} takes no separate files for scalars")
     _apply_max_levels(mesh, config.mode, verbose)
     extra = {}
+    diff = config.numerics.diffusion
+    reads_az = bool(diff.enabled and getattr(diff, "az_enabled", False)
+                    and getattr(diff, "var_az", None))
     if scalar_paths:
         # the stores searched for exactly the variables the run reads as
         # scalars: a prefetch window loads every variable of the dataset
         extra["scalar_paths"] = scalar_paths
         extra["scalar_names"] = _scalar_names(config, extra=extra_vars,
                                               passive=passive_vars)
+        if reads_az and config.mode.Fdrift3D:
+            from ..core.config import var_az_refusal
+            if (var_az_refusal(config.mesh.type, options) is None
+                    and diff.var_az not in extra["scalar_names"]):
+                extra["scalar_names"].append(diff.var_az)
     if getattr(config.data, "ncinput_eta", ""):
         extra["eta_path"] = config.data.ncinput_eta
-    diff = config.numerics.diffusion
-    if (config.mesh.type == "fesom2" and diff.enabled
-            and getattr(diff, "az_enabled", False)
-            and getattr(diff, "var_az", None)):
-        # the multi-year exact layout (Av.fesom.<year>.nc) is discovered
-        # from it
+    if reads_az and "diffusion" in inspect.signature(reader.open_dataset).parameters:
+        # the reader finds the files of the field from it (FESOM2: the
+        # multi-year exact layout, Av.fesom.<year>.nc)
         extra["diffusion"] = diff
     if getattr(config.data, "ncinput_u", ""):
         if "u_path" not in inspect.signature(reader.open_dataset).parameters:
@@ -347,6 +365,24 @@ def _open_run_dataset(reader, mesh, config, verbose: bool = False, *,
     except Exception:
         ds.close()
         raise
+
+
+def scalar_sources(ds) -> Dict[str, List[str]]:
+    """``{variable: [files of data.ncinput_scalars that hold it]}``, in time order, of the
+    variables a reader joined from files of their own.
+
+    Read from the attribute ``scalar_sources`` (JSON) of the opened dataset; ``{}`` when
+    nothing was joined.  The HEALPix reader keeps its own record of its stores.
+    """
+    import json
+    return json.loads(getattr(ds, "attrs", {}).get("scalar_sources", "{}"))
+
+
+def files_text(files: Sequence[str]) -> str:
+    """The one file, or the first and the last of several and their number."""
+    if len(files) == 1:
+        return str(files[0])
+    return f"{files[0]} … {files[-1]} ({len(files)} files)"
 
 
 #: U in the dataset a reader opens, where ``mode.var_u`` does not name it
@@ -1607,6 +1643,64 @@ def run_clock_start(config, ds, *, dt: float
     return file_times, int(start_idx), sim_time_start, n_steps
 
 
+def start_records(config, ds) -> List[int]:
+    """The record the first step of every realization reads: one index per realization, in
+    their order, without repeats.
+
+    The start of :func:`run_clock_start`, ``time.run_interval`` further for each later
+    realization, wrapped into the records (``on_exhausted: cycle``) or clipped into them, as
+    :func:`kelp.engine.preflight.preflight_clock` gives it.  No step length is needed: only
+    the number of steps depends on it.
+    """
+    dt = config.numerics.dt
+    start = run_clock_start(config, ds, dt=1.0 if dt is None else dt)[1]
+    n_time = int(ds.sizes["time"]) if "time" in ds.dims else 1
+    t = config.time
+    every = (start + i * int(t.run_interval) for i in range(int(t.num_runs)))
+    return list(dict.fromkeys(i % n_time if t.on_exhausted == "cycle"
+                              else max(0, min(i, n_time - 1)) for i in every))
+
+
+def check_az_source(config, reader, mesh, ds) -> None:
+    """Refuse a run whose vertical kick (``numerics.diffusion.az_enabled``) has a source it
+    cannot use.
+
+    One check for ``run_tracking``, ``kelp info`` and ``FlowSampler``, right after the dataset
+    is opened and prepared: before any preflight and any output.  A run without the kick
+    (:func:`kelp.core.config.az_kick_runs`) returns at once.
+
+    Raises
+    ------
+    ValueError
+        A field on a reader that reads none; a 2-D run; the ranges of the sub-step keys; a
+        field that is not in the dataset; what the reader's ``check_var_az`` refuses.
+    """
+    from ..core.config import az_kick_runs, check_az_step_keys, var_az_refusal
+    diffusion = config.numerics.diffusion
+    if not az_kick_runs(diffusion):
+        return
+    var_az = diffusion.var_az
+    if var_az:
+        refusal = var_az_refusal(config.mesh.type, config.mesh.options)
+        if refusal is not None:
+            raise ValueError(refusal)
+    if not config.mode.Fdrift3D:
+        raise ValueError(
+            "diffusion.az_enabled requires 3-D tracking "
+            "(mode.Fdrift3D: true): the vertical Az kick is "
+            "meaningless in 2-D")
+    check_az_step_keys(diffusion)
+    if not var_az:
+        return
+    if var_az not in ds:
+        raise ValueError(
+            f"diffusion.var_az={var_az!r} not found in "
+            f"the dataset (variables: {sorted(ds.data_vars)})")
+    check = getattr(reader, "check_var_az", None)
+    if check is not None:
+        check(mesh, ds, var_az, start_records(config, ds))
+
+
 # ---------------------------------------------------------------------------
 # The record clock of a realization: shared by run_tracking, the preflight
 # of the physics modules and `kelp info`.
@@ -2791,6 +2885,8 @@ __all__ = [
     "refuse_realization_starts",
     "refuse_step_grid_starts",
     "run_clock_start",
+    "start_records",
+    "check_az_source",
     "info_release_offsets",
     "resolve_w_sign",
     "check_fesom_frame",

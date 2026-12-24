@@ -443,7 +443,8 @@ def test_dispatch_matches_runners(cell, tmp_path, monkeypatch):
 
 def test_family_sets():
     """The ten families with a twin and the refused ones are disjoint and
-    together with ``"unfused"`` cover every family the dispatch names."""
+    together with ``"unfused"`` and ``"side_3d"``, which take the terms as a
+    stage hook, cover every family the dispatch names."""
     twins = set(integ.FUSED_TWIN_FAMILIES)
     refused = set(integ.REFUSED_FAMILIES)
     assert len(integ.FUSED_TWIN_FAMILIES) == 10
@@ -452,9 +453,8 @@ def test_family_sets():
         "rk2_2d_ls_tinterp", "rk2_2d_bary_tinterp", "rk2_3d_bary_tinterp",
         "rk4_2d_ls", "rk4_2d_ls_tinterp", "rk4_2d_bary_tinterp"}
     assert not twins & refused
-    named = set(FAMILY_OF.values()) | {"side_3d"}
-    assert named <= twins | refused | {"unfused"}
-    assert {"side_3d", "euler_combined_em", "euler_3d_dl",
+    assert set(FAMILY_OF.values()) <= twins | refused | {"unfused"}
+    assert {"euler_combined_em", "euler_3d_dl",
             "pchip_rk2_2d", "pchip_rk4_2d", "pchip_rk2_3d_bary",
             "pchip_rk2_3d_bary_dl", "rk2_3d_bary_tinterp_dl"} == refused
 

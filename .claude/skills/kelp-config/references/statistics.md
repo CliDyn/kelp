@@ -417,8 +417,9 @@ gives the groups 0 (still mobile or never released at the end), 1 (beached) and
     variable, rotation, and the `modules` section when configured — ignoring job
     time keys and the value of a set `time.max_age_days` (only whether it is set
     counts), `sample_vars`, `sample_interp` unless a module samples a primary
-    scalar, `ncinput_scalars` unless beaching reads a dry mask or a module
-    samples a primary scalar, and `kelp_version`);
+    scalar, `ncinput_scalars` unless beaching reads a dry mask, a module
+    samples a primary scalar, or `diffusion.enabled` and `diffusion.az_enabled`
+    are true with `diffusion.var_az` set, and `kelp_version`);
   - the job entry (`n_particles`, clock origin `t_g0_hex`, and
     `release_fingerprint` when present — covering the fifth seed column too when
     a module property declares `initial_from="seed_weight"`);

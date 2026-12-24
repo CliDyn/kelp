@@ -51,7 +51,7 @@ Id & Name & Ver. & Physical process & Manual \\
 36 & \code{stokes} & 1 & Wave-induced horizontal Stokes drift (\code{velocity\_add}) from an auxiliary wave stream (Phillips, exponential-integral, or monochromatic 3-D profiles; 2-D surface) or a 2-D wind fraction. & \cref{sec:surf-stokes} \\
 37 & \code{oil} & 1 & Surface oil slick and optional 3-D droplets: mass budget in whole quanta, evaporation, emulsification, slick wind drag, field-kind sea-ice lock, breaking-wave entrainment, and droplet rise. & \cref{ch:oil} \\
 38 & \code{bgc\_traits} & 1 & Super-individual abundance weight \code{bgc\_n} decaying exponentially under constant, log-normal drawn, or sampled-field mortality, optional $Q_{10}$ temperature scaling, and optional retirement. & \cref{sec:col-bgc-traits} \\
-39 & \code{biofouling} & 1 & Algal biofilm growth on buoyant spherical microplastics (encounter kernel, exponential ODE sub-steps, seawater drag law) driving sinking and dark defouling in 3-D z-level runs. & \cref{sec:col-biofouling} \\
+39 & \code{biofouling} & 2 & Algal biofilm growth on buoyant spherical microplastics (encounter kernel, exponential ODE sub-steps, seawater drag law) driving sinking and dark defouling in 3-D z-level runs. & \cref{sec:col-biofouling} \\
 40 & \code{regulated\_sinking} & 1 & Nutrient-regulated phytoplankton sinking speed responding to 3-D dissolved inorganic nitrogen via exact relaxation or logistic laws in 3-D z-level runs. & \cref{sec:col-regulated} \\
 41 & \code{iceberg} & 1 & Icebergs that drift with the current over their draft, the wind, and dense sea ice, melt, capsize, run aground and float again, in 2-D or 3-D z-level runs. & \cref{ch:iceberg} \\
 \bottomrule
@@ -275,7 +275,7 @@ One own \code{float64}/\code{int64} property; or with \code{status.initial}, \co
 \addlinespace
 \code{update\_state} &
 \code{t}, \code{age}, \code{dt}, \code{time\_dir}, \code{g}, \code{z}, \code{lon}, \code{lat},
-\code{lon\_geo}, \code{lat\_geo}, \code{n\_j2000}, \code{status}, \code{reason}, \code{layer}, \code{layer\_dz} (3-D z-level),
+\code{lon\_geo}, \code{lat\_geo}, \code{n\_j2000}, \code{status}, \code{reason}, \code{layer}, \code{layer\_dz}, \code{on\_bed} (3-D z-level),
 \code{pid}, \code{release\_g}, \code{seed}, \code{real\_id}, \code{module\_id}; plus passive \code{field.<v>}/\code{field\_ok.<v>}. &
 Own properties and \code{mask.<name>} outputs (\fn{write\_when}). \\
 \addlinespace
@@ -1122,7 +1122,7 @@ Eight driver classes in \srcfile{backends/\allowbreak numba/\allowbreak hook\_\a
 \fn{PostDriver} (\code{post\_step}), and \fn{ResolveDriver} (\code{post\_resolve}). Every renderer emits
 optional parameters and temporaries conditionally --- \code{lon\_geo} and \code{lat\_geo}, \code{n\_j2000}
 (\code{n\_j} in column and update drivers), calendar scalars (\code{cal\_md0}, \code{cal\_md},
-\code{cal\_dyear}), \code{age}, \code{reason} of \code{update\_state}, \code{layer} and \code{layer\_dz}, and \code{bad\_<j>}/\code{badx\_<j>}
+\code{cal\_dyear}), \code{age}, \code{reason} of \code{update\_state}, \code{layer}, \code{layer\_dz} and \code{on\_bed}, and \code{bad\_<j>}/\code{badx\_<j>}
 guarded \code{int64} flag arrays --- so drivers not reading a feature emit identical source text.
 
 Importing \srcfile{backends/numba/ops\_numba.py} registers one Numba \code{@overload} for each of the 28 names
@@ -1753,8 +1753,12 @@ rather than to its corner nodes. Three-dimensional runs support \conf{buoyancy} 
 laws), \conf{dvm}, \conf{biofouling}, \conf{regulated\_sinking}, and \conf{bgc\_traits} (capability rows
 \code{side\_3d\_*} in \cref{tab:mod-capabilities}; every other module is refused by \code{side\_3d}).
 Two-dimensional runs support \conf{windage}, \conf{stokes} (also with \code{uniform} horizontal diffusion),
-and \conf{bgc\_traits}. Still refused on a side-velocity mesh are \conf{windage} and \conf{stokes} in 3-D,
-\conf{oil}, \conf{sea\_ice}, beaching, 3-D diffusion and vertical mixing $A_z$, \conf{rk45}, \conf{pchip},
+and \conf{bgc\_traits}. Three-dimensional runs also support uniform isotropic horizontal diffusion
+(\conf{kh\_zonal} $= \conf{kh\_meridional}$ with shrunk partial cells) and vertical mixing $A_z$
+(\conf{az\_const} on every side-velocity reader, and W-point \conf{var\_az} on NEMO \conf{cgrid};
+\cref{ch:diffusion}). Still refused on a side-velocity mesh are \conf{windage} and \conf{stokes} in 3-D,
+\conf{oil}, \conf{iceberg}, \conf{sea\_ice}, beaching, unequal $K_h$ or porous partial cells with 3-D
+diffusion, \conf{em}/\conf{m1} diffusion, \conf{rk45}, \conf{pchip},
 and auxiliary streams whose reader is the C-grid mesh itself (stream readers are \code{cf\_latlon},
 \code{fesom2}, and \code{healpix}).
 

@@ -135,7 +135,7 @@ _FIELD_HOOKS: FrozenSet[str] = frozenset({"update_state", "velocity_add", "verti
 _FIELD_PREFIX = "field."
 _FIELD_OK_PREFIX = "field_ok."
 #: the inputs of update_state that exist only in a 3-D z-level run
-_LAYER_INPUTS: Tuple[str, ...] = ("layer", "layer_dz")
+_LAYER_INPUTS: Tuple[str, ...] = ("layer", "layer_dz", "on_bed")
 #: the stream evaluators of this version: requirements on a stream of the run's own mesh,
 #: expanded at resolution, exempt from the reader rule, evaluated by the core (the ice lock
 #: and the end-of-step evaluation)
@@ -1264,8 +1264,8 @@ def _check_kernels(names, parts, properties: Tuple[PropertySpec, ...],
                         # a run the capability matrix refuses is told so first
                         capabilities.check_capabilities(facts, names, capability_names={
                             n: parts[n].get("capability_name", n) for n in names})
-                    raise ValueError(f"{where}: reads {x}; layer and layer_dz need a 3-D z-level "
-                                     "run")
+                    raise ValueError(f"{where}: reads {x}; layer, layer_dz and on_bed need a "
+                                     "3-D z-level run")
             for x in kernel.inputs:
                 field = _field_input(x) if hook in _FIELD_HOOKS else None
                 if field is not None and field[0] == "field":
@@ -1832,7 +1832,7 @@ def _check_stream_use(fields: List[StreamField], facts: RunFacts) -> None:
 
 
 #: the meshes a run with velocity terms runs on (the generic RK driver's twins; "side", the
-#: velocities on the cell sides, in 2-D only: its unfused path)
+#: velocities on the cell sides: its unfused path in 2-D, the 3-D step on cell sides)
 _VELOCITY_TERM_MESHES: Tuple[str, ...] = ("fesom2", "healpix", "side")
 
 
@@ -1854,10 +1854,9 @@ def _check_velocity_terms(resolved, facts: RunFacts) -> None:
     """The run facts a run with velocity terms runs with (``resolved.velocity_writers``,
     the modules with a kernel of :data:`VELOCITY_WRITER_HOOKS`; nothing to check without
     one); refuses (ValueError, naming the first writer) the first that does not hold, in
-    this order: a mesh other than FESOM2, HEALPix or (2-D only) velocities on the cell
-    sides, the HEALPix pixel geometry, the
-    adaptive RK45 step, the PCHIP reconstruction in time, depth-linear u/v, the combined
-    diffusion composition, and a writer that also holds the masked primary field
+    this order: a mesh other than FESOM2, HEALPix or one with velocities on the cell
+    sides, the HEALPix pixel geometry, the adaptive RK45 step, the PCHIP
+    reconstruction in time, depth-linear u/v, the combined diffusion composition, and a writer that also holds the masked primary field
     (``resolved.primary_mask``; a masked primary field in another module is the pair rule
     ``masked_primary_add`` or ``masked_primary_lock`` of
     :data:`kelp.engine.resources.PAIR_RULES`).  A ``velocity_lock`` writer is a velocity
@@ -1868,12 +1867,11 @@ def _check_velocity_terms(resolved, facts: RunFacts) -> None:
     if not writers:
         return
     m = writers[0]
-    if (facts.mesh not in _VELOCITY_TERM_MESHES
-            or (facts.mesh == "side" and facts.vertical != "2d")):
-        raise ValueError(f"modules.{m}: velocity terms run on FESOM2 and HEALPix meshes and, in "
-                         "2-D, with velocities on the cell sides in this version (mesh "
+    if facts.mesh not in _VELOCITY_TERM_MESHES:
+        raise ValueError(f"modules.{m}: velocity terms run on FESOM2 and HEALPix meshes and with "
+                         "velocities on the cell sides in this version (mesh "
                          f"{facts.mesh}, vertical {facts.vertical}); valid: mesh.type fesom2 or "
-                         "healpix, or a 2-D run with velocities on the cell sides")
+                         "healpix, or a mesh with velocities on the cell sides")
     if facts.mesh == "healpix" and facts.healpix_geometry != "dual":
         raise ValueError(f"modules.{m}: velocity terms on a HEALPix mesh need the dual geometry "
                          f"(mesh.healpix_geometry {facts.healpix_geometry}); valid: "
@@ -2010,8 +2008,8 @@ def resolve_modules(raw: Mapping[str, Any], facts: RunFacts) -> Optional[Resolve
        bool (``numpy.bool_`` accepted), true only on a ``vertical_velocity``
        or ``post_step`` kernel, and true exactly when the kernel reads
        ``lon_geo`` or ``lat_geo`` (``n_j2000`` needs no flag); an ``update_state`` kernel
-       reads ``layer`` or ``layer_dz`` only in a 3-D z-level run, and where the capability
-       matrix refuses such a run too, its text is the one raised;
+       reads ``layer``, ``layer_dz`` or ``on_bed`` only in a 3-D z-level run, and where the
+       capability matrix refuses such a run too, its text is the one raised;
     5. the capability matrix of the run, then, with a masked primary field
        (``ResolvedModules.primary_mask``), the run facts it needs
        (``numerics.uv_interp: barycentric``, no ``elem_search: walk``, no PCHIP,
