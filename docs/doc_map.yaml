@@ -538,7 +538,7 @@ dev_statistics_run_and_state:
   - src/kelp/readers/__init__.py:_scalar_names
   - src/kelp/writers.py:write_restart_file
   doc: docs/dev/statistics/run_and_state.md
-  verified_at: fe1d793
+  verified_at: 442c771
 dev_statistics_store_and_reading:
   code:
   - src/kelp/statistics/store.py:StatisticsStore
@@ -605,7 +605,7 @@ dev_writers:
   - src/kelp/writers.py:load_trajectories
   - tests/test_property_output_writer.py
   doc: docs/dev/writers.md
-  verified_at: 2215c0a
+  verified_at: 442c771
 diffusion:
   code:
   - src/kelp/numerics/diffusion.py:diffusion_uniform_step_meters
@@ -625,7 +625,7 @@ doc-sync:
   code:
   - docs/check_doc_sync.py
   doc: docs/_doc_header.md
-  verified_at: f1238c6
+  verified_at: 442c771
 field_sampling:
   code:
   - src/kelp/numerics/sampling.py:sample_field
@@ -675,7 +675,7 @@ iceberg_meltwater:
   - utils/iceberg_seeds.py:fragments
   - utils/iceberg_seeds.py:meltwater
   doc: docs/iceberg/meltwater.md
-  verified_at: dd7223d
+  verified_at: 442c771
 iceberg_output:
   code:
   - src/kelp/modules/iceberg.py:Iceberg
@@ -744,7 +744,7 @@ io_and_time_output:
   - tests/test_property_output_runs.py
   - tests/test_property_output_consumers.py
   doc: docs/io_and_time/output.md
-  verified_at: fe1d793
+  verified_at: 442c771
 io_and_time_output_details:
   code:
   - src/kelp/core/release.py:mask_inactive_velocity
@@ -756,7 +756,7 @@ io_and_time_restarts:
   - src/kelp/writers.py:write_restart_file
   - src/kelp/resume.py:verify_checkpoint
   doc: docs/io_and_time/restarts.md
-  verified_at: fe1d793
+  verified_at: 442c771
 io_and_time_time_axis:
   code:
   - src/kelp/readers/__init__.py:extract_time_info
@@ -919,7 +919,7 @@ performance:
   - src/kelp/resume.py:WallBudget
   - benchmarks/generic_driver.py
   doc: docs/performance.md
-  verified_at: fe1d793
+  verified_at: 442c771
 regulated_sinking:
   code:
   - src/kelp/modules/regulated_sinking.py:RegulatedSinking
