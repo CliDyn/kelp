@@ -4266,6 +4266,28 @@ def _run_single_realization(
                         nxt, reader, ds, mesh, mode, diffusion=diff_cfg,
                         sample_vars=sample_vars).eta
 
+        # Moving layers: their stretch at the start is that of ``vel``; at the end it comes
+        # from the function of time the next step starts with, so both are the same bits, also
+        # after a resume.  No record there (the end of the data): that of the start.
+        stretch_end = getattr(vel, "stretch", None)
+        if stretch_end is not None:
+            _end = None
+            if use_tinterp:
+                _end = _eta_at_time(
+                    (sim_time_end if sim_time_end is not None
+                     else sim_time + dt * direction),
+                    file_times, n_time_total, on_exhausted, direction, vel_cache, reader, ds,
+                    mesh, mode, diff_cfg, sample_vars, cycle=cyc, snap=_snap, field="stretch")
+            else:
+                nxt = file_idx + direction
+                if on_exhausted == "cycle":
+                    nxt %= n_time_total
+                if 0 <= nxt < n_time_total:
+                    _end = vel_cache.get(nxt, reader, ds, mesh, mode, diffusion=diff_cfg,
+                                         sample_vars=sample_vars).stretch
+            if _end is not None:
+                stretch_end = _end
+
         # Diffusion args for this step (None when disabled).
         diff_args = None
         if diff_cfg.enabled:
@@ -4409,6 +4431,8 @@ def _run_single_realization(
             _sig_kw["sigma_eta_start"] = sigma_eta_start
         if sigma_eta_end is not None:
             _sig_kw["sigma_eta_end"] = sigma_eta_end
+        if stretch_end is not None:
+            _sig_kw["stretch_end"] = stretch_end
         # SURFACED particles drift with the flow at z = 0 (_step_mobile); the
         # step function is wrapped only when the modules declare SURFACED
         if ice_args is not None:
