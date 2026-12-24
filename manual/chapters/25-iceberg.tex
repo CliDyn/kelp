@@ -600,7 +600,7 @@ cell edges, and an iceberg that follows every piece of it is slower than the cur
 enter dry cells and slide along closed sides (\fn{water\_neighbors} marks closed sides as $-1$ and open edges as $-2$
 from \code{SideGrid.closed\_sides}). On every mesh, KELP checks the straight line of the step against coasts and
 ice shelves (\fn{stopped\_on\_the\_way}, \fn{crossed\_land} in \srcfile{engine/coast.py}; \cref{sec:life-beach}),
-stopping steps that cross land without a short way round through water; keep \dt\ short against the scales of
+stopping steps that cross land without a short way round through water; keep $\dt$ short against the scales of
 the flow and the coast because a stopped or slid step starts from its step-start position. A FESOM2 mesh with cavities goes on under the ice shelves; the front of a shelf acts
 as a coast does. Both C-grid readers refuse meshes with ice-shelf cavities (NEMO: \code{IsfCav}/\code{misf}/\code{top\_level}/\code{isfdraft}; MITgcm: partial cells above the lowest open level); where a C-grid model represents ice shelves as land, their front is a closed coast like any other. An iceberg released on land or under a shelf becomes \code{OUTSIDE}. \conf{numerics.beaching} has no effect on icebergs.
 

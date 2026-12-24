@@ -1803,7 +1803,7 @@ counts as settled. A line that meets an open edge first leaves as \code{OUTSIDE}
 intermediate Runge--Kutta trial point on land is not an exit (it sees zero current plus the added terms). When
 beaching is off, the end of the run prints separately how many particles left the water at the coast (pushed
 onto or across land) and how many started in a land cell (with beaching on, steps onto or across land enter the
-\code{beached} count); seeds further inland lie outside the mesh and are counted at the start. Keep \dt\ short
+\code{beached} count); seeds further inland lie outside the mesh and are counted at the start. Keep $\dt$ short
 against the scales of the flow and the coast: a step spanning several cells can no longer jump over land, but
 when stopped it ends at its start position. Without a physics module and without beaching the rule does not
 run, and a two-dimensional diffusion kick may place a particle in the first dry cell, where it stays

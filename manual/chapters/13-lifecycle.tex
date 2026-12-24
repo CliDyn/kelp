@@ -242,7 +242,7 @@ leaving the mesh (\code{OUTSIDE}, reason \code{OUT\_OF\_BOUNDS}), never \code{BE
 slides along the coast or is held; a three-dimensional C-grid horizontal diffusion kick over land is rejected
 (keeping the end of the flow); every other particle reverts to the step start and ends as at the coast
 (\code{BEACHED} with beaching on, else \code{OUTSIDE} / \code{OUT\_OF\_BOUNDS}). Runs with ocean currents only
-are byte-for-byte unchanged. Keep \dt\ short relative to the scales of the flow and the coast: a step spanning
+are byte-for-byte unchanged. Keep $\dt$ short relative to the scales of the flow and the coast: a step spanning
 several cells can no longer jump over land, but when stopped it ends at its start position, placing the
 stranding or exit position that far from the coast.
 
