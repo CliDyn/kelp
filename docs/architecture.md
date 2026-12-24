@@ -257,7 +257,9 @@ rows are evaluated from top to bottom and the first matching row decides.
 | side_3d_biofouling | numba | side | z_level | any | any | biofouling | yes | the bed, the layer and the fields of the containing cell |
 | side_3d_regulated_sinking | numba | side | z_level | any | any | regulated_sinking | yes | the bed, the layer and the fields of the containing cell |
 | side_3d_bgc_traits | numba | side | z_level | any | any | bgc_traits | yes | the bed, the layer and the fields of the containing cell |
-| side_3d | numba | side | z_level | any | any | any | no | with velocities on the cell sides a 3-D run takes buoyancy, dvm, biofouling, regulated_sinking and bgc_traits; windage and stokes run in 2-D |
+| side_3d_windage | numba | side | z_level | any | any | windage | yes | the bed, the layer and the fields of the containing cell |
+| side_3d_stokes | numba | side | z_level | any | any | stokes | yes | the bed, the layer and the fields of the containing cell |
+| side_3d | numba | side | z_level | any | any | any | no | with velocities on the cell sides a 3-D run takes buoyancy, dvm, biofouling, regulated_sinking, bgc_traits, windage and stokes |
 | buoyancy_2d | any | any | 2d | any | any | buoyancy | no | buoyancy needs a 3-D run (mode.Fdrift3D: true) |
 | buoyancy_sigma | numba | fesomc | sigma | any | any | buoyancy | yes | the vertical column step on the end-of-step sigma column |
 | dvm_2d | any | any | 2d | any | any | dvm | no | diel migration needs a 3-D run (mode.Fdrift3D: true) |

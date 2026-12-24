@@ -5406,11 +5406,10 @@ FUSED_TWIN_FAMILIES = (
     "rk4_2d_ls", "rk4_2d_ls_tinterp", "rk4_2d_bary_tinterp",
 )
 
-#: Families of :func:`_fused_choice` without such a twin: the PCHIP kernels,
-#: the depth-linear kernels, the 3-D step on cell sides and the combined
-#: Euler-Maruyama step.
+#: Families of :func:`_fused_choice` the generic RK driver refuses: the PCHIP
+#: kernels, the depth-linear kernels and the combined Euler-Maruyama step.
 REFUSED_FAMILIES = (
-    "side_3d", "euler_combined_em", "euler_3d_dl",
+    "euler_combined_em", "euler_3d_dl",
     "pchip_rk2_2d", "pchip_rk4_2d",
     "pchip_rk2_3d_bary", "pchip_rk2_3d_bary_dl",
     "rk2_3d_bary_tinterp_dl",
@@ -5444,8 +5443,8 @@ def _fused_choice(state, vel, vel_next, mesh, integrator: str,
     Returns
     -------
     str
-        ``"unfused"``, a name of :data:`FUSED_TWIN_FAMILIES` or of
-        :data:`REFUSED_FAMILIES`.  The ``_dl`` names follow the step
+        ``"unfused"``, ``"side_3d"``, a name of :data:`FUSED_TWIN_FAMILIES`
+        or of :data:`REFUSED_FAMILIES`.  The ``_dl`` names follow the step
         field's ``uv_vertical`` (anything but ``"layer"``), as the fused 3-D
         runners pick their depth-linear kernel.
 
@@ -5527,9 +5526,10 @@ def _run_generic(family, state, vel, mesh, dt, time_dir, layer, terms, **kwargs)
     """The step of ``family`` with the velocity terms ``terms``: the generic RK
     driver (:func:`kelp.backends.numba.rk_driver.generic_step`, imported here
     and only here, lazily); ``kwargs`` are the step function's keyword
-    arguments without ``diffusion`` (its kicks run on the result) and with
-    ``integrator``.  ``terms.on_family`` (when set) is told ``family`` first
-    (the run's family log)."""
+    arguments without ``diffusion`` (its kicks run on the result; kept for
+    ``"side_3d"``, whose step makes them) and with ``integrator``.
+    ``terms.on_family`` (when set) is told ``family`` first (the run's family
+    log)."""
     from kelp.backends.numba.rk_driver import generic_step
     on_family = getattr(terms, "on_family", None)
     if on_family is not None:

@@ -360,18 +360,6 @@ def _refused(path, capsys, *words):
     assert not path.with_suffix(".zarr").exists()
 
 
-@pytest.mark.parametrize("module", ["windage", "stokes"])
-def test_refused_in_3d(tmp_path, capsys, module):
-    _write(tmp_path, Flow.uniform(0.0, 0.0), three_d=True, dt_file=SPAN)
-    more = _wind(tmp_path, 5.0, 0.0)
-    if module == "stokes":
-        sd.wave_file(tmp_path / "waves.nc", T0 + SPAN * np.arange(2), 0.1, 0.0, 2.0, 6.0, **GRID)
-        more = {"modules": {"stokes": {"stream": "waves"}}, "data": {"aux_streams": {
-            "waves": sd.stream(tmp_path / "waves.nc", sd.WAVE_ROLES)}}}
-    _refused(_config(tmp_path, "deep", [[0.5, 0.5, 5.0]], more, three_d=True), capsys,
-             f"module '{module}' is not supported", "mesh side, vertical z_level")
-
-
 @pytest.mark.parametrize("three_d", [False, True])
 def test_icebergs_are_refused(tmp_path, capsys, three_d):
     """An iceberg slides along coasts and reads averages over its draft on the nodes of a mesh:
@@ -394,10 +382,11 @@ def test_the_scope_of_velocity_terms():
     from tests.test_module_registry import _facts
     from kelp.engine import registry
     scope = registry._VelocityScope(("windage",), None)
-    registry._check_velocity_terms(scope, _facts(mesh="side", vertical="2d"))
-    for mesh, vertical in (("side", "z_level"), ("fesomc", "2d")):
-        with pytest.raises(ValueError, match="in 2-D, with velocities on the cell sides"):
-            registry._check_velocity_terms(scope, _facts(mesh=mesh, vertical=vertical))
+    for vertical in ("2d", "z_level"):
+        registry._check_velocity_terms(scope, _facts(mesh="side", vertical=vertical))
+    with pytest.raises(ValueError, match="FESOM2 and HEALPix meshes and with velocities on the "
+                                         "cell sides in this version .mesh fesomc, vertical 2d"):
+        registry._check_velocity_terms(scope, _facts(mesh="fesomc", vertical="2d"))
 
 
 @pytest.mark.parametrize("reader,words", [(NAME, ("cf_latlon, fesom2, healpix",)),

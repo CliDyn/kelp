@@ -534,7 +534,9 @@ def test_seeds_by_transport(rotation_3d, monkeypatch):
 # ---------------------------------------------------------------------------
 
 @pytest.mark.parametrize("more,kind,text", [
-    ({"modules": {"windage": {"stream": "wind", "wind_factor": 0.02}},
+    ({"modules": {"oil": {"rho_kgm3": 880, "mu_pas": 0.05, "sigma_ow": 0.022, "temp_var": "temp",
+                          "salt_var": "salt", "evaporation": "none", "atmos_stream": "wind",
+                          "entrainment": False}},
       "data": {"aux_streams": {"wind": {"reader": "cf_latlon", "path": "wind.nc",
                                         "time_averaging": "instant",
                                         "variables": {"u10": "u10", "v10": "v10"}}}}},

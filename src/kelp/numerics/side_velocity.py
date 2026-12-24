@@ -29,11 +29,11 @@ crossing keeps ``s`` (the same flux per unit ``zeta`` on both sides), so a
 crossing into a thinner partial bottom cell at the same level lands inside it,
 above its floor.  A side that is closed at the particle's level (a neighbour
 with fewer levels) carries no flux, but a large step can overshoot it like a
-coast in 2-D and end below that column's floor: the particle stays there,
-ALIVE, with zero velocity (land is not handled in the code; such particles are
-filtered post hoc).  ``state.z`` stays metres everywhere else: ``z`` -> ``s``
-with the start cell, ``s`` -> ``z`` with the end cell (an unchanged ``s`` in an
-unchanged cell keeps ``z``).  The metres are measured on the reference
+coast in 2-D and end below that column's floor: in the flow alone the particle
+stays there, ALIVE, with zero velocity (land is not handled in the code; such
+particles are filtered post hoc).  ``state.z`` stays metres everywhere else:
+``z`` -> ``s`` with the start cell, ``s`` -> ``z`` with the end cell (an unchanged
+``s`` in an unchanged cell keeps ``z``).  The metres are measured on the reference
 interfaces ``mesh.sides.vertical.zw`` (a diagnostic of ``s``, the dynamics use
 the thicknesses), plus the partial bottom cell's own thickness; depth in metres
 therefore jumps at a side between cells of different bottom thickness (bottom
@@ -47,6 +47,14 @@ outside the mesh is ``OUT_OF_BOUNDS``, as in every other path.  ``s`` is
 clamped at the surface only (``s >= 0``; the continuity W leaves a surface
 residual), never at the bottom: a level at or below a column's floor is land,
 zero velocity.
+
+**Velocity terms** (wind and wave drift; ``stage_hook``) are added to ``U`` and
+``V`` of every stage, at the stage's position and at the depth in metres its
+``s`` has in the cell it lies in; ``s`` is kept at a side crossing, as for the
+flow.  At a trial point on land or under a floor only the terms count.  They
+know of no closed side, so in a step with terms an end in a wet cell below its
+bed is put on that bed (:func:`into_column`), before any kick; an end in a dry
+cell is left to the caller.
 """
 from __future__ import annotations
 
@@ -468,16 +476,18 @@ def side_step_3d(state: ParticleState, vel, mesh, dt: float, time_dir: float,
         Stage scheme.
     kwargs : dict
         Integrator options: ``vel_next`` / ``dt_to_next`` (temporal
-        interpolation between two records) and ``diffusion``
-        (:func:`apply_side_kicks`).  ``recon`` (PCHIP) is refused.
+        interpolation between two records), ``diffusion``
+        (:func:`apply_side_kicks`) and ``stage_hook`` (the velocity terms,
+        ``stage_hook(n, lon, lat, z, U, V, ok, mask) -> (U, V, ok)`` with ``z``
+        in metres; from the generic RK driver).  ``recon`` (PCHIP) is refused.
 
     Returns
     -------
     ParticleState
         New state.  A stage or end point that leaves the mesh keeps the start
         position and gets ``status = OUTSIDE`` with the matching
-        ``FailureReason``.  ``u``, ``v`` are the first stage's velocities (m/s)
-        and ``w`` is dz/dt (m/s) in the start cell.
+        ``FailureReason``.  ``u``, ``v`` are the first stage's velocities (m/s),
+        the terms included, and ``w`` is dz/dt (m/s) in the start cell.
 
     Raises
     ------
@@ -509,17 +519,24 @@ def side_step_3d(state: ParticleState, vel, mesh, dt: float, time_dir: float,
     nn0 = find_nearest_nodes(mesh, state.lon, state.lat)     # fresh: a carried nearest_node may be stale (-1)
     e0, ok0 = find_containing_elements(mesh, state.lon, state.lat, nn0)   # start cell: s0 and stage 1
     s0 = level_coord(mesh, e0, ok0, z=state.z)
+    hook = kwargs.get("stage_hook")
     ks, first = [], None
     for n, sv in enumerate(stages):
         if n:
             lon = wrap_lon(state.lon + a[n] * ks[-1][0])
             lat = clamp_lat(state.lat + a[n] * ks[-1][1])
             s = s0 + a[n] * ks[-1][2]
+            nn, e, found = find_nearest_nodes(mesh, lon, lat), None, None
+            if hook is not None:                 # the depth of the terms needs the stage's cell
+                e, found = find_containing_elements(mesh, lon, lat, nn)
         else:
-            lon, lat, s = state.lon, state.lat, s0
+            lon, lat, s, nn, e, found = state.lon, state.lat, s0, nn0, e0, ok0
         U, V, W, ok_n = interp_side_velocity_3d(
-            lon, lat, s, ok, mesh, sv, nn0 if n == 0 else find_nearest_nodes(mesh, lon, lat),
-            time_dir, elems=np.where(ok0, e0, -1) if n == 0 else None)
+            lon, lat, s, ok, mesh, sv, nn, time_dir,
+            elems=None if e is None else np.where(found, e, -1))
+        if hook is not None:
+            z = np.where((s == s0) & (e == e0), state.z, level_coord(mesh, e, found, s=s))
+            U, V, ok_n = hook(n, lon, lat, z, U, V, ok_n, ok)
         if n == 0:
             first = (U, V, W)
         ok = ok & ok_n
@@ -544,6 +561,10 @@ def side_step_3d(state: ParticleState, vel, mesh, dt: float, time_dir: float,
     # the end cell
     keep = ~alive | failed | ((s == s0) & (e1 == e0))
     z = np.where(keep, state.z, level_coord(mesh, e1, in_dom, s=s))
+    if hook is not None:
+        # a push over a bottom step ends on the bed of the shallower cell, as on node meshes
+        z_top = float(mesh.sides.vertical.zw[0])
+        z = into_column(z, side_column(mesh, e1, in_dom & alive & ~failed, z_top), z_top)
     # vel_w in m/s: the first stage's ds/dt times the start cell's thickness
     _, e3 = cell_thickness(mesh, e0, ok0, np.floor(s0).astype(int))
     w_ms = first[2] * e3
@@ -606,7 +627,8 @@ def side_column_at(mesh, lon, lat, nearest, mask, z_top: float) -> SideColumn:
 
 def into_column(z, column: SideColumn, z_top: float) -> np.ndarray:
     """The depths ``z`` (m) with those of particles in a wet cell put between ``z_top`` and the
-    bed of their :class:`SideColumn`: where a vertical kick may start from."""
+    bed of their :class:`SideColumn`: where a vertical kick may start from, and where a step
+    with velocity terms ends."""
     return np.where(column.wet, np.minimum(np.maximum(z, z_top), column.bed), z)
 
 
