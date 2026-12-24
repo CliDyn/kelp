@@ -3064,7 +3064,7 @@ modules:
   or `huth2022` (deterministic underwater foot area with `breakup_youngs_modulus` default
   `1.0e+7` Pa and `breakup_yield_stress` default `2.5e+5` Pa; requires `decay: true`;
   no ice concentration cutoff). A key belonging to another breakup scheme is refused.
-  `docs/iceberg.md` §10 describes both schemes and §11 describes following fragments and
+  `docs/iceberg_physics.md` §10 describes both schemes and `docs/iceberg_meltwater.md` following fragments and
   meltwater with `utils/iceberg_seeds.py`.
 - **Warning:** icebergs narrower than a tenth of their thickness (sides in km beside a
   thickness in m).
@@ -3072,7 +3072,7 @@ modules:
   other than `0`. `numerics.beaching` has no effect on icebergs.
 - **Output:** the sizes, the depth of the water, the mass, the melt by process, and
   (with breakup) `berg_calved` at every record, plus the released mass and ten counters
-  once per trajectory (`docs/iceberg.md` §8); 144 bytes per particle with `breakup: none`,
+  once per trajectory (`docs/iceberg_output.md` §8); 144 bytes per particle with `breakup: none`,
   152 bytes with `england2020`, and 176 bytes with `huth2022` (which also keeps three
   restart-only foot properties), all in the restart. Global attributes `iceberg_<key>`
   (random seed of `england2020` in `modules_seeds`).

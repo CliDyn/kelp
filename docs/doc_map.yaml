@@ -561,14 +561,40 @@ healpix:
 iceberg:
   code:
   - src/kelp/modules/iceberg.py:Iceberg
+  doc: docs/iceberg.md
+  verified_at: 8b43213
+iceberg_inputs:
+  code:
+  - src/kelp/modules/iceberg.py:Iceberg
   - src/kelp/modules/iceberg.py:iceberg_init_status
   - src/kelp/modules/iceberg.py:iceberg_init_longer
   - src/kelp/modules/iceberg.py:iceberg_init_shorter
   - src/kelp/modules/iceberg.py:iceberg_init_value
   - src/kelp/modules/iceberg.py:iceberg_init_draft
   - src/kelp/modules/iceberg.py:iceberg_init_volume
+  - src/kelp/engine/coast.py:shelf_elements
+  - src/kelp/engine/coast.py:slide_along_edge
+  - src/kelp/engine/coast.py:hold_at_coast
+  doc: docs/iceberg_inputs.md
+  verified_at: 8b43213
+iceberg_meltwater:
+  code:
+  - utils/iceberg_seeds.py:Store
+  - utils/iceberg_seeds.py:portions
+  - utils/iceberg_seeds.py:fragments
+  - utils/iceberg_seeds.py:meltwater
+  doc: docs/iceberg_meltwater.md
+  verified_at: 8b43213
+iceberg_output:
+  code:
+  - src/kelp/modules/iceberg.py:Iceberg
   - src/kelp/modules/iceberg.py:iceberg_init_quanta
   - src/kelp/modules/iceberg.py:iceberg_init_mass
+  - src/kelp/modules/iceberg.py:iceberg_book
+  doc: docs/iceberg_output.md
+  verified_at: 8b43213
+iceberg_physics:
+  code:
   - src/kelp/modules/iceberg.py:iceberg_drift
   - src/kelp/modules/iceberg.py:iceberg_lock
   - src/kelp/modules/iceberg.py:iceberg_lock_strong
@@ -580,19 +606,13 @@ iceberg:
   - src/kelp/modules/iceberg.py:fragment_factor
   - src/kelp/modules/iceberg.py:fragment_length
   - src/kelp/modules/iceberg.py:foot_factor
-  - src/kelp/engine/coast.py:shelf_elements
-  - src/kelp/engine/coast.py:slide_along_edge
-  - src/kelp/engine/coast.py:hold_at_coast
   - src/kelp/numerics/column_mean.py:ColumnTable
   - src/kelp/numerics/column_mean.py:column_table
   - src/kelp/numerics/column_mean.py:column_uv
   - src/kelp/numerics/column_mean.py:column_top_uv
   - src/kelp/numerics/column_mean.py:column_scalar_mean
   - src/kelp/engine/velocity_terms.py:sample_columns
-  - utils/iceberg_seeds.py:Store
-  - utils/iceberg_seeds.py:fragments
-  - utils/iceberg_seeds.py:meltwater
-  doc: docs/iceberg.md
+  doc: docs/iceberg_physics.md
   verified_at: 8b43213
 interpolation:
   code:

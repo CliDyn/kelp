@@ -802,7 +802,7 @@ modules:
   default `1.0e+8` Pa, `seed` in `modules_seeds`, mean `<= 8`/step; 24 properties, 152 B/particle),
   or `huth2022` (`breakup_youngs_modulus` default `1.0e+7` Pa, `breakup_yield_stress` default
   `2.5e+5` Pa, needs `decay: true`; 27 properties, 176 B/particle with restart-only `berg_foot*`).
-  Follow fragments and meltwater with `utils/iceberg_seeds.py` (`docs/iceberg.md` §11). Every key,
+  Follow fragments and meltwater with `utils/iceberg_seeds.py` (`docs/iceberg_meltwater.md`). Every key,
   the seed file with ten size classes and the refusals: `docs/iceberg.md`. Templates:
   `examples/config_iceberg.yaml`, `examples/config_iceberg_meltwater.yaml`.
 

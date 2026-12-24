@@ -1114,7 +1114,7 @@ particle's mass or individual count changes during the run — such as
   item over grid cells gives a map of the meltwater; the item needs `status:
   [surfaced, settled, retired]`. `quantum` must equal the module's
   `mass_quantum_kg` and `units` must be `kg`. A run has one weight, so the two need
-  two runs. Complete examples: `iceberg.md` §9.
+  two runs. Complete examples: `iceberg_output.md` §9.
 
 ### 6.3 Endpoint samples, quantities and row properties
 

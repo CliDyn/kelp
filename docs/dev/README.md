@@ -597,7 +597,7 @@ Paths are below `src/kelp/`.
   other physics module), forward only, `fesom2` and `healpix` `dual` meshes.
   Companion tool `utils/iceberg_seeds.py` turns stores into fragment and
   meltwater seed files. Notes: [engine.md](engine.md); user guide
-  [../iceberg.md](../iceberg.md), [../configuration.md](../configuration.md) §8.10.
+  [../iceberg.md](../iceberg.md) (index of the five pages), [../configuration.md](../configuration.md) §8.10.
 
 ### numerics/
 

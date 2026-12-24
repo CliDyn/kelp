@@ -16,7 +16,7 @@ the tracker was developed privately from 2026-06.
   - An iceberg drifts with the current averaged over its draft and with the wind
     (Wagner et al., 2017a). In dense, strong sea ice it moves with the ice (Lichey
     and Hellmer, 2001; Rackow et al., 2017). `lock_max_length_m` sets a length above
-    which the ice does not carry an iceberg (`docs/iceberg.md` §2.3, §3.1).
+    which the ice does not carry an iceberg (`docs/iceberg.md` §3.1).
   - It melts at its base and at its sides, and waves erode it. The formulas are
     those of Weeks and Campbell (1973), Neshyba and Josberger (1980; averaged over the
     draft as Merino et al., 2016) and Martin and Adcroft (2010), as in most iceberg
@@ -49,7 +49,7 @@ the tracker was developed privately from 2026-06.
     152, or 176 bytes per particle; `version = "1"`).
   - `utils/iceberg_seeds.py` (`fragments`, `meltwater`) turns iceberg trajectory
     stores into exact-mass seed files for follow-up fragment runs and passive 3-D
-    meltwater runs (`examples/config_iceberg_meltwater.yaml`, `docs/iceberg.md`
+    meltwater runs (`examples/config_iceberg_meltwater.yaml`, `docs/iceberg_meltwater.md`
     §11).
   - The in-run statistics can sum the remaining ice by status, or make a map of the
     meltwater.

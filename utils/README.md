@@ -322,7 +322,7 @@ python utils/iceberg_seeds.py meltwater STORE [STORE ...] \
 
 Turns the trajectory store (NetCDF or Zarr, format 2) of one or more iceberg runs
 (`modules.iceberg`) into the seed file of a follow-up run on the same dates
-(`docs/iceberg.md` §11):
+(`docs/iceberg_meltwater.md` §11):
 
 - **`fragments`** — reads `berg_calved` and `berg_thickness` and writes one 10-column seed
   row (`lon lat 0 release_sec weight_kg 0 3l l H scale`) per iceberg and record with

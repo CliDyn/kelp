@@ -1099,8 +1099,9 @@ def test_info(tmp_path):
 
 
 def _yaml_blocks(heading: str) -> list:
-    """All YAML blocks below ``heading`` (a ``### `` heading) of ``docs/iceberg.md``."""
-    text = (Path(__file__).resolve().parents[1] / "docs" / "iceberg.md").read_text()
+    """All YAML blocks below ``heading`` (a ``### `` heading) of the pages ``docs/iceberg*.md``."""
+    pages = sorted((Path(__file__).resolve().parents[1] / "docs").glob("iceberg*.md"))
+    text, = [t for t in (p.read_text() for p in pages) if f"### {heading}\n" in t]
     part = text.split(f"### {heading}\n")[1].split("\n## ")[0].split("\n### ")[0]
     return [block.split("```")[0] for block in part.split("```yaml\n")[1:]]
 
