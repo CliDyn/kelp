@@ -3064,8 +3064,8 @@ modules:
   or `huth2022` (deterministic underwater foot area with `breakup_youngs_modulus` default
   `1.0e+7` Pa and `breakup_yield_stress` default `2.5e+5` Pa; requires `decay: true`;
   no ice concentration cutoff). A key belonging to another breakup scheme is refused.
-  `docs/iceberg_physics.md` §10 describes both schemes and `docs/iceberg_meltwater.md` following fragments and
-  meltwater with `utils/iceberg_seeds.py`.
+  Both schemes: `docs/iceberg_physics.md` §10. Further runs with the fragments and the
+  meltwater (`utils/iceberg_seeds.py`): `docs/iceberg_meltwater.md`.
 - **Warning:** icebergs narrower than a tenth of their thickness (sides in km beside a
   thickness in m).
 - **Refused:** diffusion, every other physics module, backward runs, a release depth
