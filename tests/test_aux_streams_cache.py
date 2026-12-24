@@ -269,6 +269,34 @@ def test_prefetch_modes_same_bytes(tmp_path, monkeypatch, probes):
                               label=f"prefetch_background {depth}")
 
 
+def test_next_step_does_not_wait_for_a_later_ocean_record(tmp_path, monkeypatch, probes):
+    """``prefetch_background: 1``, daily ocean records, 6-hourly steps, a 3-hourly
+    wind stream.  Step 4 starts on ocean record 1, takes record 2 and queues
+    record 3, needed a day later.  Step 5 samples the wind 30 to 36 h after the
+    start (53.25 to 59.25 h: wind records 17 to 20); all of them are read before
+    ocean record 3, so step 5 does not wait for it.
+
+    Mutant: the streams only one step ahead (``return int(depth)`` in
+    ``stream_steps_ahead``) -> red (wind records 19 and 20 after ocean record 3)."""
+    from kelp.readers.cf_latlon import CfLatLonReader
+    from kelp.readers.healpix import HealpixReader
+    order = []
+
+    def noted(what, fn):
+        def call(ds, index, *a, **kw):
+            order.append((what, int(index)))
+            return fn(ds, index, *a, **kw)
+        return staticmethod(call)
+
+    monkeypatch.setattr(HealpixReader, "read_velocities",
+                        noted("ocean", HealpixReader.read_velocities))
+    monkeypatch.setattr(CfLatLonReader, "read_stream_record",
+                        noted("wind", CfLatLonReader.read_stream_record))
+    _run(_healpix_case(tmp_path, prefetch=1, streams=("atmos",), n_steps=10))
+    late = order.index(("ocean", 3))
+    assert [i for i in (17, 18, 19, 20) if order.index(("wind", i)) > late] == []
+
+
 # ---------------------------------------------------------------------------
 # the records of a step and their bound
 # ---------------------------------------------------------------------------
@@ -314,19 +342,19 @@ def _fesom2_rk4_case(tmp, *, prefetch):
                  out=f"rk4_{prefetch}.nc")
 
 
-@pytest.mark.parametrize("prefetch,bound", [(0, 5), (1, 8)])
+@pytest.mark.parametrize("prefetch,bound", [(0, 5), (1, 11)])
 def test_records_per_step_bound(tmp_path, monkeypatch, capsys, probes, prefetch, bound):
     """RK4 with ``dt`` three stream intervals (hourly records at the half
     hours, 3-hourly steps on the hours): one step samples 0, 1.5 h and 3 h
     after its start, i.e. off a record, on a record, off a record, and needs
-    2 + 1 + 2 = 5 records; with the next step read ahead the cache holds the
-    records of two steps, 8.  The bound (``records_bound``, the cache's
+    2 + 1 + 2 = 5 records; with ``prefetch_background: 1`` two steps are read
+    ahead and the cache holds the records of three steps, 11.  The bound (``records_bound``, the cache's
     ``max_records``) equals the test's own count over every start phase; it
     is the number printed by ``kelp info`` and by the run; the run's cache
     never holds more and reaches it.
 
     Mutants: the read-ahead steps left out of the bound -> red (5 printed for
-    8); the two records around the span dropped (``+ 2``) -> red; the cache
+    11); the two records around the span dropped (``+ 2``) -> red; the cache
     evicting after the step's reads instead of before -> red (peak 8 with no
     read-ahead)."""
     T_rec = (np.arange(0, 60) + 0.5) * H
@@ -334,7 +362,7 @@ def test_records_per_step_bound(tmp_path, monkeypatch, capsys, probes, prefetch,
                                 plan_end=False)
     assert offsets == (0.0, 0.5, 1.0)
     phases = np.linspace(10 * H, 11 * H, 121)
-    steps = 1 + prefetch
+    steps = 1 + (prefetch + 1 if prefetch else 0)
     assert _brute_most(T_rec, 3 * H, offsets, steps, phases) == bound
     assert st.records_bound(T_rec, 3 * H, offsets, steps=steps) == bound
     # Euler, a passive role: two records a step

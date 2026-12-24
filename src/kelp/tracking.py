@@ -3491,8 +3491,10 @@ def _run_single_realization(
     # cache (each process reads its streams)
     stream_caches: List[_StreamCache] = []
     _stream_c: Tuple[float, ...] = (0.0,)
+    _streams_ahead = 0
     if aux_streams:
-        from .engine.streams import STAGE_C, stream_band
+        from .engine.streams import STAGE_C, stream_band, stream_steps_ahead
+        _streams_ahead = stream_steps_ahead(vel_cache._depth if vel_cache._background else 0)
         _stream_c = STAGE_C.get(numerics.integrator, (0.0,))
         _src = getattr(modules, "ice_source", None) if modules is not None else None
         for _plan in aux_streams.values():
@@ -3502,7 +3504,7 @@ def _run_single_realization(
                 _ice = (_src.conc, _src.thick, _plan.ice.scale, _src.floor)
             _sc = _StreamCache(_plan, get_reader(_plan.spec.reader), _plan.ds, mesh, mode,
                                band=stream_band(dt),
-                               background=(vel_cache._depth if vel_cache._background else 0),
+                               background=_streams_ahead,
                                queue=_stream_queue, budget=budget, stop_flag=stop_flag,
                                ice=_ice)
             _resources.callback(_sc.close)
@@ -3519,7 +3521,7 @@ def _run_single_realization(
         if vel_cache._background:
             print(f"  prefetch_background: {vel_cache._depth} "
                   f"{'window(s)' if vel_cache._prefetch > 1 else 'record(s)'} read ahead"
-                  + (f"; auxiliary streams: the records of {vel_cache._depth} step(s) "
+                  + (f"; auxiliary streams: the records of {_streams_ahead} step(s) "
                      "read ahead" if stream_caches else "")
                   + ("; NetCDF writes wait for input reads" if _settle_writes else ""))
         else:
@@ -4211,8 +4213,7 @@ def _run_single_realization(
         if stream_caches:
             stream_step_records = _stream_step(
                 stream_caches, _step_start(), step_len, direction, _stream_c, dt=dt,
-                ahead=(min(vel_cache._depth, n_steps - 1 - step_i)
-                       if vel_cache._background else 0))
+                ahead=min(_streams_ahead, n_steps - 1 - step_i))
         # Downgrade to steady if tracking dt exceeds the bracket
         # (start-between-snapshots, end-of-range, irregular spacing; refused
         # for RK2/RK4/RK45 by _check_step_grid wherever records are reached).

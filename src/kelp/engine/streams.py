@@ -1052,15 +1052,24 @@ def _resident(grid, ds, spec, fields, mode_cfg, steps_list, c, kinds, band, T,
     return most, most * per_record
 
 
+def stream_steps_ahead(depth: int) -> int:
+    """The steps whose stream records are read ahead when the primary's cache
+    reads ``depth`` records ahead: one step more than ``depth``, 0 without.
+
+    All background reads run one after the other in the order they are queued.
+    The step that needs a new primary record queues the one after it, a long
+    read that is needed only a record interval later.  With the streams one
+    step further ahead, the small records of the next step are already in
+    front of that read and the next step does not wait for it.
+    """
+    return int(depth) + 1 if depth else 0
+
+
 def _ahead_depth(numerics) -> int:
-    """The steps the run reads ahead (``numerics.prefetch_background``:
-    false / true / 1 / 2), as ``tracking._background_depth``."""
-    value = getattr(numerics, "prefetch_background", False)
-    if value is True:
-        return 1
-    if value is False or value is None:
-        return 0
-    return int(value)
+    """The steps whose stream records the run reads ahead
+    (``numerics.prefetch_background``: false / true / 1 / 2, see
+    :func:`stream_steps_ahead`)."""
+    return stream_steps_ahead(int(getattr(numerics, "prefetch_background", False) or 0))
 
 
 def area_text(grid) -> str:

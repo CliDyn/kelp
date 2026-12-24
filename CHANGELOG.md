@@ -25,6 +25,13 @@ the tracker was developed privately from 2026-06.
   attribute `aux_stream_<name>_time` and `kelp info` name the period and the records used. Runs
   without `cycle` are unchanged.
 
+### Changed
+
+- **Background reads with auxiliary streams no longer hold up the next step** (`docs/aux_streams.md` §8): with
+  `numerics.prefetch_background: 1` the records of a stream for the next step waited behind the next ocean record, so
+  the wait for the ocean record only moved by one step. The streams are now read one step further ahead. Results are
+  the same bit for bit; a stream holds the records of one step more in memory.
+
 ## [1.5.0] - 2026-12-24
 
 ### Added

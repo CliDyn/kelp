@@ -563,15 +563,17 @@ of the run counts the particles stopped (`surface_drift/missing_data.md` §4.1).
   holding the records needed for the current step (and any read-ahead steps)
   and evicting older ones. The `resident:` line prints the upper bound
   `records_bound` (`min(n_records, ceil(L / I) + 2, 2 * len(offsets) * steps)`,
-  where `steps = 1 +` configured read-ahead depth) and its `float64` memory on
+  where `steps` is 1 without background reads, else 2 + `numerics.prefetch_background`) and its `float64` memory on
   the run's grid (after dropping a cyclic column or applying `mode.max_levels`
   to 3-D mesh fields). For example, an RK4 step with `dt` equal to three stream
-  intervals holds at most 5 records synchronously, or 8 with
+  intervals holds at most 5 records synchronously, or 11 with
   `prefetch_background: 1`.
 - **Background read-ahead:** auxiliary streams reuse the primary's single
-  background reader thread (`numerics.prefetch_background: 1` or `2`): each
-  stream's next-step records are queued after the primary's request so reader
-  calls never overlap. When writing NetCDF trajectories or checkpoints,
+  background reader thread (`numerics.prefetch_background: 1` or `2`): reads run
+  one after the other in the order they are queued, so reader calls never
+  overlap. The streams are read one step further ahead than the setting says
+  (2 steps for `1`, 3 for `2`): otherwise the small records of the next step
+  would wait behind a large ocean record that is needed only later. When writing NetCDF trajectories or checkpoints,
   background reads are fenced unless **both** the primary dataset and every
   stream are HDF5-free.
 - **Not shared / not in statistics cap:** streams are never stored in
