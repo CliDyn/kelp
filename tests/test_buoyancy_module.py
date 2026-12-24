@@ -809,7 +809,7 @@ def test_capability_rows(tmp_path, monkeypatch):
     """Buoyancy is refused in 2-D (its row, from the configured entry), accepted on FESOM-C
     sigma in 3-D (its own row), on FESOM2, FESOM 1.4 and HEALPix z-levels (the default row);
     a test module on sigma is still refused (``fesomc_sigma``); 3-D with velocities on the cell
-    sides has its own row; RK45 refuses buoyancy; the table of ``docs/architecture.md`` is the
+    sides has its own row; RK45 refuses buoyancy; the table of ``docs/capabilities.md`` is the
     rendered one.
 
     Mutants: the ``buoyancy_2d`` row dropped -> red; ``buoyancy_sigma`` placed after
@@ -836,7 +836,7 @@ def test_capability_rows(tmp_path, monkeypatch):
             registry.resolve_modules({"buoyancy": _section()}, facts)
     ids = [r.row_id for r in capabilities.ROWS]
     assert ids.index("buoyancy_2d") < ids.index("buoyancy_sigma") < ids.index("fesomc_sigma")
-    text = (Path(__file__).parents[1] / "docs" / "architecture.md").read_text()
+    text = (Path(__file__).parents[1] / "docs" / "capabilities.md").read_text()
     block = text.split("do not edit by hand -->", 1)[1].split("<!-- end of capability-matrix",
                                                               1)[0]
     assert block.strip() == capabilities.render_markdown().strip()

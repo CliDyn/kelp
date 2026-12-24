@@ -79,7 +79,7 @@ modules:
     `numerics.beaching.enabled: true` and `resuspension != "never"`, modules
     such as `oil` refuse the configuration at load);
   - the capability matrix for the run's backend, mesh, vertical coordinate,
-    integrator, and diffusion scheme ([architecture.md](../architecture.md) §1);
+    integrator, and diffusion scheme ([capabilities.md](../capabilities.md));
   - each module's backward-tracking policy when `mode.time_dir < 0` (using
     `backward_refusal()` first when a module with `BackwardPolicy.REFUSE`
     supplies custom guidance), plus the

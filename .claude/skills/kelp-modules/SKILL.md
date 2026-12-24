@@ -39,8 +39,7 @@ vertical mixing (`numerics.diffusion.az_enabled`).
 | `sea_ice` | `pure` 2-D; `two_state` 2-D, 3-D | `fesom2`, `healpix` dual | `pure` yes; `two_state` with `backward: symmetric` |
 | `iceberg` | 2-D, 3-D | `fesom2`, `healpix` dual | no |
 
-None runs with `integrator: rk45`. The table that decides is in `docs/architecture.md`
-(capability matrix); `kelp info` applies it.
+None runs with `integrator: rk45`. The table that decides is in `docs/capabilities.md`; `kelp info` applies it.
 
 ## Which modules run together
 

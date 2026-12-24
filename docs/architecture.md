@@ -10,8 +10,7 @@
 > `biofouling.md`, `regulated_sinking.md`, `iceberg.md`); config keys
 > (see `configuration.md`).
 > **Code:** `src/kelp/tracking.py:run_tracking`,
-> `src/kelp/tracking.py:run_single_realization`,
-> `src/kelp/engine/capabilities.py:render_markdown`.
+> `src/kelp/tracking.py:run_single_realization`.
 > **Verified at:** see `docs/doc_map.yaml` (stamped via check_doc_sync --bless).
 
 `kelp` is a Lagrangian particle tracker for unstructured ocean meshes. It
@@ -182,111 +181,12 @@ survives rebuilds) or the automatic choice `mesh.grid_hash_cell_rule` →
 `core.mesh.apply_grid_hash_cell_rule` (its mode depends on the guard, hence the order). A
 driver that calls `load_mesh` directly must apply them itself.
 
-### Capability matrix of physics modules
+### Physics modules
 
-A physics module written against `kelp.api.Module` and configured under the
-optional `modules:` section (`configuration/modules.md` §8) declares its per-particle
-properties (record-scope or 1-D trajectory-scope), the resources it writes and
-reads, its random-stream identifiers, its backward-tracking policy, its
-boundary outcomes, its status proposals (and optional `backward_proposals`),
-any primary-field or auxiliary-stream mask requirement (`FieldRequirement` with
-`evaluator="masked_uv"` or `"conc_at"`) or auxiliary-stream field requirements
-(`passive_step` or `active_stage`, `aux_streams.md`), and kernels on the seven
-hooks this version drives: `init_particles` (optionally writing
-`status.initial`), `update_state` (Stage 2, step-start state updates),
-`velocity_add` (Stage 3, horizontal velocity terms added at every RK stage
-through the generic RK driver), `velocity_lock` (Stage 3, state-kind lock to the masked ice stream velocity
-with horizontal-diffusion `kh_scale` restore, or field-kind lock re-evaluated
-at every RK stage with horizontal diffusion unchanged),
-`vertical_velocity` (the vertical column step; `configuration/modules.md` §8,
-`dev/engine.md`), `post_step` (in 2-D and 3-D), and `post_resolve` (Stage 7b,
-booking outcomes after status resolution against the pre-activation baseline).
-Ten built-in physics modules ship: `buoyancy` (`kelp.modules.buoyancy`, id
-`32`: per-particle settling or rise velocity — prescribed at release or
-computed each step from nine published drag laws and seawater density and
-viscosity via `kelp.api.seawater` — with sea-surface and bed outcomes and
-optional surface re-entrainment; `buoyancy.md`), `dvm` (`kelp.modules.dvm`, id `33`: diel
-vertical migration toward a depth band set by the sun or by an isolume of
-clear-sky or auxiliary-stream light with constant or chlorophyll attenuation,
-plus optional `dvm_phase` diagnostic via `update_state`; with `buoyancy` the
-two speeds add), `sea_ice` (`kelp.modules.sea_ice`, id `34`, version `"3"`:
-2-D pure sea-ice drift and 2-D/3-D deterministic two-state ocean/ice switching
-with a concentration-masked velocity stencil, velocity lock, `LANDFAST`
-anchoring, year class, switch counts, and sampled diagnostics; `sea_ice.md`),
-`windage` (`kelp.modules.windage`, id `35`: horizontal air drag on floating
-objects from a 10-m wind auxiliary stream, tapered with depth and optionally
-relative to the ocean velocity; `surface_drift.md`), `stokes`
-(`kelp.modules.stokes`, id `36`: horizontal wave-induced Stokes drift with
-Phillips, exponential, or monochromatic depth profiles from a wave stream, or
-an explicit 2-D wind fraction, with per-trajectory missing-sample counting;
-`surface_drift.md`), `oil` (`kelp.modules.oil`, id `37`: surface oil slicks
-with evaporation, integer-quanta mass budgets, wind drag, optional per-stage
-sea-ice drift ramp, 3-D breaking-wave entrainment and buoyant droplet rise, and
-optional oil-record weathering and emulsification; `oil.md`), `bgc_traits`
-(`kelp.modules.bgc_traits`, id `38`: decaying super-individual weights `bgc_n`
-under constant, log-normal drawn, or field mortality with optional Q10
-temperature scaling and retirement below a threshold; `bgc_traits.md`),
-`biofouling` (`kelp.modules.biofouling`, id `39`: algal biofouling of
-microplastic spheres that sink and rise with their film, 3-D z-level forward
-runs; `biofouling.md`), `regulated_sinking`
-(`kelp.modules.regulated_sinking`, id `40`: nutrient-regulated phytoplankton
-sinking, 3-D z-level forward runs; `regulated_sinking.md`), and `iceberg`
-(`kelp.modules.iceberg`, id `41`, version `"1"`: icebergs that drift
-with the current averaged over their draft, the wind and dense sea ice, melt,
-capsize, run aground and float again, and slide along coasts and ice shelves;
-`iceberg.md`).
-Properties are carried, checkpointed (except
-`restart=False` diagnostics and transient flags), and resumed, and runs without
-modules remain byte-identical (except for the FESOM2 rotated-frame vector
-refusal, `io_and_time/finding_files.md` §2).
-
-Before any output is opened, the module registry checks every configured module
-against the facts of the run (backend, mesh family, vertical coordinate,
-integrator, and diffusion scheme) using the capability table below. The table
-is generated from `kelp.engine.capabilities.ROWS` by `render_markdown()` and
-pinned against the code by `tests/test_engine_capabilities.py::test_docs_table_is_rendered`;
-rows are evaluated from top to bottom and the first matching row decides.
-
-<!-- capability-matrix: generated by kelp.engine.capabilities.render_markdown; do not edit by hand -->
-| Row | Backend | Mesh | Vertical | Integrator | Diffusion | Module | Allowed | Reason |
-|---|---|---|---|---|---|---|---|---|
-| rk45 | numba | any | any | rk45 | any | any | no | the adaptive RK45 step has no module hooks |
-| side_3d_buoyancy | numba | side | z_level | any | any | buoyancy | yes | the bed, the layer and the fields of the containing cell |
-| side_3d_buoyancy_v3 | numba | side | z_level | any | any | buoyancy/v3 | yes | the bed, the layer and the fields of the containing cell |
-| side_3d_dvm | numba | side | z_level | any | any | dvm | yes | the bed, the layer and the fields of the containing cell |
-| side_3d_biofouling | numba | side | z_level | any | any | biofouling | yes | the bed, the layer and the fields of the containing cell |
-| side_3d_regulated_sinking | numba | side | z_level | any | any | regulated_sinking | yes | the bed, the layer and the fields of the containing cell |
-| side_3d_bgc_traits | numba | side | z_level | any | any | bgc_traits | yes | the bed, the layer and the fields of the containing cell |
-| side_3d_windage | numba | side | z_level | any | any | windage | yes | the bed, the layer and the fields of the containing cell |
-| side_3d_stokes | numba | side | z_level | any | any | stokes | yes | the bed, the layer and the fields of the containing cell |
-| side_3d | numba | side | z_level | any | any | any | no | with velocities on the cell sides a 3-D run takes buoyancy, dvm, biofouling, regulated_sinking, bgc_traits, windage and stokes |
-| buoyancy_2d | any | any | 2d | any | any | buoyancy | no | buoyancy needs a 3-D run (mode.Fdrift3D: true) |
-| buoyancy_sigma | numba | fesomc | sigma | any | any | buoyancy | yes | the vertical column step on the end-of-step sigma column |
-| dvm_2d | any | any | 2d | any | any | dvm | no | diel migration needs a 3-D run (mode.Fdrift3D: true) |
-| dvm_sigma | numba | fesomc | sigma | any | any | dvm | yes | the vertical column step on the end-of-step sigma column |
-| buoyancy_v3_2d | any | any | 2d | any | any | buoyancy/v3 | no | buoyancy with a settling law needs a 3-D run (mode.Fdrift3D: true) |
-| oil_fesom2_2d | numba | fesom2 | 2d | any | any | oil | yes | oil on the FESOM2 mesh |
-| oil_fesom2_z | numba | fesom2 | z_level | any | any | oil | yes | oil on the FESOM2 mesh |
-| oil_healpix_2d | numba | healpix | 2d | any | any | oil | yes | oil on the HEALPix dual mesh |
-| oil_healpix_z | numba | healpix | z_level | any | any | oil | yes | oil on the HEALPix dual mesh |
-| oil_other | any | any | any | any | any | oil | no | oil runs on fesom2 or healpix meshes (z-levels in 3-D) in this version |
-| iceberg_fesom2 | numba | fesom2 | any | any | off | iceberg | yes | icebergs on the FESOM2 mesh |
-| iceberg_healpix | numba | healpix | any | any | off | iceberg | yes | icebergs on the HEALPix dual mesh |
-| iceberg_other | any | any | any | any | off | iceberg | no | icebergs run on fesom2 or healpix meshes (z-levels in 3-D) in this version |
-| iceberg_diffusion | any | any | any | any | any | iceberg | no | numerics.diffusion.enabled: true; a random walk stands for unresolved eddies acting on water parcels, not on a berg of hundreds of metres; valid: numerics.diffusion.enabled: false |
-| biofouling_2d | any | any | 2d | any | any | biofouling | no | the module moves particles in the vertical and needs a 3-D run; valid: mode.Fdrift3D true |
-| regulated_sinking_2d | any | any | 2d | any | any | regulated_sinking | no | the module moves particles in the vertical and needs a 3-D run; valid: mode.Fdrift3D true |
-| fesomc_sigma | numba | fesomc | sigma | any | any | any | no | no other module supports sigma coordinates in this version |
-| sea_ice_two_state_fesom2 | numba | fesom2 | any | any | any | sea_ice/two_state | yes | two-state ice on the FESOM2 node mesh |
-| sea_ice_two_state_healpix | numba | healpix | any | any | any | sea_ice/two_state | yes | two-state ice on the HEALPix dual mesh |
-| sea_ice_two_state_other | any | any | any | any | any | sea_ice/two_state | no | two-state ice runs on fesom2 or healpix (z-levels in 3-D) in this version |
-| sea_ice_fesom2 | numba | fesom2 | 2d | any | off | sea_ice/pure | yes | pure-ice mode on the FESOM2 node mesh |
-| sea_ice_healpix | numba | healpix | 2d | any | off | sea_ice/pure | yes | pure-ice mode on the HEALPix dual mesh |
-| sea_ice_other | any | any | any | any | any | sea_ice/pure | no | pure-ice mode runs 2-D on fesom2 or healpix with horizontal diffusion off in this version |
-| default | any | any | any | any | any | any | yes | the fixed-step Euler, RK2 and RK4 paths |
-
-The first matching row decides.
-<!-- end of capability-matrix -->
+A run with a `modules:` section resolves its modules before any output is opened: what they read and
+write, the hooks they use, and whether each may run with the mesh, the vertical coordinate, the
+integrator and the diffusion of the run. The ten built-in modules and the table that decides are in
+[capabilities.md](capabilities.md).
 
 ## 2. Per-step call sequence
 

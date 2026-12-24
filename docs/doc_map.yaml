@@ -5,7 +5,6 @@ architecture:
   - src/kelp/core/mesh.py:Mesh
   - src/kelp/core/io.py:VelocityField
   - src/kelp/core/particles.py:ParticleState
-  - src/kelp/engine/capabilities.py:render_markdown
   - src/kelp/engine/column.py:UpdateStep
   - src/kelp/engine/column.py:LockStep
   - src/kelp/engine/column.py:ResolveStep
@@ -110,6 +109,12 @@ buoyancy:
   - src/kelp/api/seawater.py:w_waldschlager2019_original
   doc: docs/buoyancy.md
   verified_at: f1238c6
+capabilities:
+  code:
+  - src/kelp/engine/capabilities.py:render_markdown
+  - src/kelp/engine/capabilities.py:check_capabilities
+  doc: docs/capabilities.md
+  verified_at: fe1d793
 configuration:
   code:
   - src/kelp/core/config.py:load_config

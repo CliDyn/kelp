@@ -32,7 +32,8 @@ prints what a run would do, without tracking.
 
 | Topic | Guide |
 |---|---|
-| The way from the configuration to the output, order of calls in a step, table of what runs with what | [docs/architecture.md](docs/architecture.md) |
+| The way from the configuration to the output, order of calls in a step | [docs/architecture.md](docs/architecture.md) |
+| Which physics module runs with which mesh, vertical coordinate, integrator | [docs/capabilities.md](docs/capabilities.md) |
 | Every key of the YAML file | [docs/configuration.md](docs/configuration.md) |
 | Files that are opened, the time of a record, trajectory output, restart files | [docs/io_and_time.md](docs/io_and_time.md) |
 | Running, resumed runs over several jobs, what a run says about its particles | [docs/running.md](docs/running.md) |

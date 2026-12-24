@@ -80,7 +80,7 @@ MAX_PAGE = 40_000
 MAX_SKILL = 18_000
 #: Longer pages that are still to be split: their length may only shrink.
 OVERSIZE = {
-    "docs/architecture.md": 57_000,
+    "docs/architecture.md": 48_000,
     "docs/biofouling.md": 42_000,
     "docs/healpix.md": 46_000,
     "docs/interpolation.md": 49_000,

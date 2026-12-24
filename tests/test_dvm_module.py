@@ -653,7 +653,7 @@ def test_declaration_and_capability(rule, tmp_path):
     2-D (row ``dvm_2d``), with RK45 (row ``rk45``), on the NEMO C-grid in 3-D and backward
     (``mode.time_dir: -1``, from ``kelp run`` too); allowed on FESOM-C sigma (row
     ``dvm_sigma``) and on FESOM2, FESOM 1.4 and HEALPix z-levels; the table of
-    ``docs/architecture.md`` is the rendered one.
+    ``docs/capabilities.md`` is the rendered one.
 
     Mutants: the ``dvm_sigma`` row after ``fesomc_sigma`` -> red; ``BackwardPolicy.ALLOW`` ->
     red."""
@@ -699,7 +699,7 @@ def test_declaration_and_capability(rule, tmp_path):
     ids = [r.row_id for r in capabilities.ROWS]
     assert ids.index("dvm_2d") < ids.index("fesomc_sigma")
     assert ids.index("dvm_sigma") < ids.index("fesomc_sigma")
-    text = (Path(__file__).parents[1] / "docs" / "architecture.md").read_text()
+    text = (Path(__file__).parents[1] / "docs" / "capabilities.md").read_text()
     block = text.split("do not edit by hand -->", 1)[1].split("<!-- end of capability-matrix",
                                                               1)[0]
     assert block.strip() == capabilities.render_markdown().strip()
