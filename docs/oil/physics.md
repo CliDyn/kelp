@@ -153,8 +153,11 @@ second run with `evaporation: none` gives the lower one.
 #### Choosing an evaporation law
 
 Compared against the flume experiments of Brandvik et al. (2010) (evaporated
-share from 0.25 to 72 h at -1.8 degC, 7 m s-1 wind, film thickness 1.8 mm), the
-root mean square difference in percentage points is:
+share of the volume from 0.25 to 72 h at -1.8 degC, 7 m s-1 wind, film thickness
+1.8 mm), the root mean square difference in percentage points is given below. For
+`fractions` it is the lost volume that is compared; the light oil goes first, so
+this share is 3 to 6 points larger than the share of the mass (`oil_f_evap`). The
+other two laws do not tell mass from volume, and their share is taken as it is.
 
 | Oil | `fractions` | `fingas_log` | `medslik` (`p0_bar: 0.05`, not calibrated) |
 |---|---|---|---|

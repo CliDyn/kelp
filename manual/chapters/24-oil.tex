@@ -471,8 +471,10 @@ Both \code{oil\_f\_evap} and \code{oil\_mass\_evap} remain~$0$, and \conf{f\_max
 
 \paragraph{Choosing an evaporation law and limits of \code{fractions}.}
 \Cref{tab:oil-evap-compare} compares the three evaporation laws against the weathering flume experiments
-of \citet{brandvik2010weathering} (evaporated mass share from $0.25$ to \SI{72}{\hour} at
-\SI{-1.8}{\celsius}, \SI{7}{\metre\per\second} wind, and \SI{1.8}{\milli\metre} film thickness). We
+of \citet{brandvik2010weathering} (evaporated share of the volume from $0.25$ to \SI{72}{\hour} at
+\SI{-1.8}{\celsius}, \SI{7}{\metre\per\second} wind, and \SI{1.8}{\milli\metre} film thickness). For \code{fractions} the lost
+volume is compared, which is $3$ to $6$~points larger than the share of the mass (\code{oil\_f\_evap}), because the light
+oil goes first; the other two laws do not tell mass from volume, and their share is taken as it is. We
 recommend selecting \code{fractions} when wind, water temperature, and slick thickness should govern
 evaporation and the oil record provides distillation cuts; \code{fingas\_log} when a published Fingas fit
 exists for the oil or slick thickness is unknown; and \code{medslik} when its parameters (\conf{p0\_bar},
@@ -480,7 +482,7 @@ exists for the oil or slick thickness is unknown; and \code{medslik} when its pa
 
 \begin{table}[htbp]
 \centering
-\caption{Root-mean-square difference in evaporated mass share (percentage points) against the flume
+\caption{Root-mean-square difference in the evaporated share of the volume (percentage points) against the flume
 experiments of \citet{brandvik2010weathering} ($0.25$ to \SI{72}{\hour}, \SI{-1.8}{\celsius},
 \SI{7}{\metre\per\second}, \SI{1.8}{\milli\metre} film).}
 \label{tab:oil-evap-compare}
