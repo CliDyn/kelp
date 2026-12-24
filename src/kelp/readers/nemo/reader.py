@@ -963,7 +963,8 @@ class NemoReader(SideStreams):
     def read_scalar_fields(ds, timestep, mesh, varnames, mode_cfg=None) -> dict:
         _refuse_unsupported_mode(mode_cfg, "read_scalar_fields")
         if mesh.sides is not None:
-            # the values of the wet cells, NaN on land (the files carry 0.0 there)
+            # the values of the wet cells, NaN on land (the files carry 0.0 there) and where a
+            # wet cell has no number (the thickness of the ice where there is none)
             three, n = getattr(mode_cfg, "Fdrift3D", False), mesh.sides.n_wet
             rd, out = mesh.reader_data, {}
             for nm in varnames:
@@ -972,7 +973,7 @@ class NemoReader(SideStreams):
                                      "in the dataset (grid_T, mode.sample_vars or "
                                      "statistics.variables).")
                 a = _read_raster(ds[nm].isel(time=timestep), rd.layout, "T", nm,
-                                 surface=not three)
+                                 surface=not three, keep_gaps=True)
                 a = a.reshape(a.shape[:-2] + (-1,))
                 if three and a.ndim == 1:      # no depth axis (sea surface height): one level
                     a = a[None]

@@ -115,6 +115,28 @@ def _picked(g, u, v):
     return s
 
 
+def test_a_missing_thickness_stays_missing(globe):
+    """Published files hold a thickness only where there is ice: a wet cell without a number has
+    none, in the stream and in the ordinary read of a cell scalar, the copies of the global raster
+    included; between two records it is then unknown.  Mutant: the missing number read as 0."""
+    g = globe
+    thick = np.where(g.a > 0, 0.02 * g.a, np.nan)
+    path = _ice(g, "ice.nc", g.u, g.v, g.a)
+    with xr.open_dataset(path, decode_times=False) as ds:
+        ds = ds.load()
+    ds["sithick"] = ds["siconc"].copy(data=np.repeat(strip(thick, g.halo)[None], 4, 0))
+    ds.to_netcdf(g.folder / "thick.nc")
+    n = g.mesh.sides.n_wet
+    want = thick.ravel()[g.mesh.reader_data.cells[:n]]
+    assert 5 < np.isnan(want).sum() < n - 5
+    rec = _open(g.folder / "thick.nc", g.mesh, {**ROLES, "thickness": "sithick"}).read(1)
+    np.testing.assert_array_equal(rec["thickness"][:n], want)
+    got = get_reader("nemo").read_scalar_fields(
+        ds.rename(time_counter="time"), 1, g.mesh, ["sithick"], MODE)["sithick"]
+    np.testing.assert_array_equal(got[:n], want)
+    assert np.isnan(got[n:]).all()
+
+
 def test_a_file_with_every_number(globe):
     """The bytes of a normal read of the same rasters.  Mutant: v beside u."""
     g = globe
