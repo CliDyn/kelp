@@ -9,6 +9,9 @@ the tracker was developed privately from 2026-06.
 
 ### Added
 
+- **A NEMO mesh file from published output** (`docs/nemo/preparing_files.md`): CMIP6 publishes no
+  `mesh_mask`; the page gives a script that makes one from `thetao` and `thkcello`, a second one that takes the true
+  lengths of the sides in narrow straits from `umo` and `vmo`, and the checks of the result. Run on six models in 3-D.
 - **Oil evaporation by boiling fractions (`modules.oil.evaporation: fractions`)**
   (`docs/oil/physics.md` §2.2, `docs/oil/records.md` §2.6, `docs/oil/setup.md` §4.1,
   `docs/oil/output.md` §7, `docs/configuration/module_oil.md` §8.7):

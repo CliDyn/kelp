@@ -1314,6 +1314,13 @@ nemo_inputs_and_layouts:
   - src/kelp/readers/nemo/_layout.py:detect_nemo_cgrid_layout
   doc: docs/nemo/inputs_and_layouts.md
   verified_at: fe1d793
+nemo_preparing_files:
+  code:
+  - src/kelp/readers/nemo/reader.py:NemoReader
+  - src/kelp/readers/nemo/_mesh.py:build_nemo_cgrid_mesh
+  - src/kelp/readers/nemo/_vertical.py:_check_zps_rule
+  doc: docs/nemo/preparing_files.md
+  verified_at: 7a5a025
 nemo_refusals:
   code:
   - src/kelp/readers/nemo/reader.py:NemoReader

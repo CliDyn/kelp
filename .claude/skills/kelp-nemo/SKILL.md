@@ -26,6 +26,7 @@ output. The default `tpoint` path is 2-D, E/N-aligned grids only.
    cells are assumed — wrong on zps output, check `VertCoord` / `ncdump -h`).
    A 2-D run uses the surface faces only: a 3-D `mesh_mask` / `domain_cfg`
    gives the same trajectories as its 2-D form.
+   Only published output (CMIP6) and no mesh file: `docs/nemo/preparing_files.md` has the scripts and the checks.
 2. **Velocity, scalar, and `A_z` files**: u in grid_U, v in grid_V; T/S and `ssh`
    in grid_T. W velocity is NOT read: the reader computes it from continuity
    (equal to the model's W on ORCA05), and `data.ncinput_w` is refused.

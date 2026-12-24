@@ -10,6 +10,7 @@
 | Question | Page |
 |---|---|
 | Global/regional layouts, halos, north folds, open crop edges, mesh/data files, `ncinput_scalars`, time stamps | [nemo/inputs_and_layouts.md](nemo/inputs_and_layouts.md): §2, §3 |
+| No mesh file, only published output (CMIP6): a script that makes one, narrow straits, checks | [nemo/preparing_files.md](nemo/preparing_files.md): §10 |
 | 3-D z-levels, partial cells (`shrunk`/`porous`), continuity W, z\*/vvl, 3-D mixing (`Kh`, `A_z`), scalar sampling | [nemo/vertical_and_mixing.md](nemo/vertical_and_mixing.md): §4, §4b, §5 |
 | Physics modules on NEMO and MITgcm C-grids (2-D/3-D table, cell scalars, bed, coast, beaching, YAML examples) | [cgrid_modules.md](cgrid_modules.md) |
 | Refused options and inputs, warnings, known limitations and follow-ups | [nemo/refusals.md](nemo/refusals.md): §6, §8 |

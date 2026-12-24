@@ -470,5 +470,8 @@ def detect_nemo_cgrid_layout(tlon, tlat, flon=None, flat=None, flags=None
         raise ValueError(
             "the raster looks E-W periodic without halo columns (the last column is "
             f"{ratio:.1f} grid spacings from the first) but the file says nothing: add Iperio=1 "
-            "(and NFold / NFtype for a fold) to the mesh file's attributes, or crop it")
+            "(and NFold / NFtype for a fold) to the mesh file's attributes, or crop it. In a "
+            "global grid with a north fold this means that the points of the last rows, the "
+            "corners (glamf, gphif) included, do not repeat each other as in the model: take the "
+            "mesh file of the model run")
     return NemoCgridLayout(raw), notes
