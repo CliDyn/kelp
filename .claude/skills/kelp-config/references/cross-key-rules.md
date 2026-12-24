@@ -1,0 +1,77 @@
+# Rules between keys
+
+The rules come from `docs/configuration.md`; [SKILL.md](../SKILL.md) step 4 names the ones that fail most often.
+
+- `var_u: unod`/`vnod` (node-layout velocities), HEALPix and the NEMO T-point
+  path require `numerics.uv_interp: barycentric` — `leastsq`/`edge_leastsq` fail at
+  startup (element-centre math); NEMO `nemo_grid: cgrid` (skill `kelp-nemo`) and
+  `mesh.type: mitgcm` (skill `kelp-mitgcm`) set `uv_interp: side` themselves. FESOM-C `u2d`/`v2d` and FESOM2 `u`/`v` are
+  ELEMENT layout: keep `leastsq` (default, fused); decide from the variable's
+  dimension (`elem` vs `nod2`), never from the name.
+- 3-D horizontal diffusion: only `scheme: uniform` works; `em`/`m1` raise (on
+  side-velocity meshes such as NEMO `cgrid` and MITgcm, `kh_zonal` and
+  `kh_meridional` must be equal in 3-D, `nemo_partial_cells` must be
+  `shrunk`, and kicks into dry cells, over closed raster borders, or below the
+  bed are rejected; vertical `A_z` mixing, next bullet, is separate and
+  supported).
+- Vertical mixing = `diffusion.az_enabled: true` + `az_const` (m^2/s; or
+  `var_az` on FESOM2 z-levels and NEMO `cgrid` 3-D W points, naming the
+  `grid_W` file in `data.ncinput_scalars` for NEMO): 3-D only, requires
+  `enabled: true`, rejected with `em`/`m1`; `az_const: 0` with no `var_az` is
+  silently dormant; MITgcm supports `az_const` only (`var_az` is refused).
+- `em`/`m1` + `rk2`/`rk4` requires explicit `composition: split_rk`.
+- `em`/`m1` + `euler` (auto-`combined`) requires `uv_interp: leastsq` —
+  `barycentric`/`edge_leastsq` fail at startup, before the writer.
+- `elem_search: walk` + `uv_interp: leastsq` warns once (the fused
+  leastsq kernels keep their own search) — the walk pays off with
+  `barycentric`/`edge_leastsq` on 2-D element layout; on 3-D node-layout
+  `rk2` it DISABLES the fused kernel — keep `local` there.
+- 3-D node-layout + `rk2`: set `w_interp: barycentric` (or `nearest`)
+  explicitly — the default `leastsq` silently takes the slow unfused path.
+- 3-D file whose vertical velocity has no `positive` attribute: write
+  `mode.w_positive` explicitly, with the regional-mean number that decided it in a
+  comment (equatorial upwelling; see `kelp-run` step 4).
+- `mode.uv_vertical: linear` (u/v linear in depth instead of constant per layer): 3-D with `euler`/`rk2`/`rk4`;
+  node u/v need `uv_interp: barycentric`, element u/v `leastsq`/`edge_leastsq`/`barycentric`; FESOM2 element u/v
+  need `meshpath` = the `fesom.mesh.diag.nc` FILE (its `nlevels`/`zbar_e_bottom`; a mesh directory loads the
+  ASCII mesh and is refused); `fesom14` refuses `linear` — leave the key unset there (its u/v are always linear on the levels). Assert it in
+  `validate.py`; after a run the output attribute `uv_vertical = "linear"` proves it. Rules:
+  `docs/configuration.md` (`uv_vertical` row, §10 item 5).
+- `max_levels` is a RAM lever that inserts an artificial bottom; a depth
+  study keeps it `null` (full column).
+- Multi-year exact layout works for `.zarr` stores too (the tail must be
+  exactly `<YYYY>.nc` or `<YYYY>.zarr`); anything else falls back to the
+  first-sorted prefix glob silently.
+- **A continuation, or a restart moved to another mesh** (crop ↔ full): anchors, frames,
+  provenance and the input cost — [continuation.md](continuation.md).
+- `beaching.use_eta: true` requires an ssh/eta/zos variable in the data. On
+  side-velocity C-grid meshes (`mesh.nemo_grid: cgrid`, `mesh.type: mitgcm`),
+  `beaching.criteria` must include `on_failure` (alone or with `coastal_element`
+  or `stochastic`), and `depth`, `use_eta`, `dry_mask_var`, and `zone_depth` are
+  refused (`docs/beaching.md` §6).
+
+- `start_date` must hit a file timestamp exactly unless
+  `temporal_interp: true`; with `time_averaging: mean` give the raw
+  end-of-window timestamp from the file, not the midpoint; with
+  `data.time_stamp`/`time_window` (and for `fesom14`) give the RESOLVED
+  instant, the window centre of a mean (a daily mean at 12:00 — `kelp info`
+  prints the first and last one).
+- `checkpoint_freq` does nothing without a destination (`data.output_path`, or a
+  `statistics:` section). It only ever keeps the **latest** checkpoint. A run too long
+  for one compute job's wall clock runs as repeated jobs of the same command,
+  `kelp run config.yaml --resume --max-wall <budget>` (config keys `numerics.resume: auto`,
+  `max_wall_minutes`; with several shards in one job also `--stop-every N` /
+  `numerics.stop_every`): each job stops at a step boundary before its budget with a
+  complete checkpoint and exit status **75**, the next job continues the same trajectory
+  and statistics stores, and a job after the end exits 0 without work. Any one of the
+  three keys turns on resume mode: checkpoints then go only to the standalone restart
+  (`<statistics store>_restart.nc`, else `<trajectory>_restart.nc`), a stop writes one even
+  with `checkpoint_freq: 0`, and `time.num_runs > 1` or a run with no output is refused.
+  A job without `--resume` / `resume: auto` starts again at step 0. A resumed job refuses
+  any change of a run-defining key (mesh, input files by size and modification time,
+  `dt`, `n_steps`, the kelp version, the statistics definitions); free to change between
+  jobs: `resume`, `max_wall_minutes`, `stop_every`, `checkpoint_freq`, `output_flush_every`,
+  `prefetch_size`, `prefetch_background` and the shared-cache keys. `kelp info --resume
+  config.yaml` prints the checkpoint and the steps left. A custom driver with numbered
+  kept restarts and per-chunk segments (`write_restart_file`) stays for chains that need
+  them (kelp-experiment). Rules: `docs/running.md` ("Resumable runs"), `docs/io_and_time/restarts.md`.

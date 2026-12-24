@@ -798,10 +798,14 @@ area in the middle of the ocean, with the status \code{OUTSIDE} of a particle th
 run names such a file and warns of seeds outside it; the end of the run counts the particles stopped there, apart
 from those that left the mesh.
 
-\paragraph{Floating objects in 3-D.} The wind acts only within the depth $D$, and \conf{windage} lifts nothing: seeds
-below $D$, or particles that vertical diffusion mixes down, drift with the current alone (the run warns). A
-floating object needs \conf{buoyancy} beside \conf{windage}, with a small upward speed (\SI{4}{mm\,s^{-1}} is
-enough) and \conf{surface\_outcome: to\_surfaced}, or a 2-D run.
+\paragraph{Floating objects in 3-D.} The wind acts only within the depth $D$, and \conf{windage} lifts nothing:
+a passive particle follows downward water out of the wind's reach even when seeded at $z = 0$ (a few
+centimetres of sinking already weaken the default \SI{0.1}{\metre} taper, and under \code{surface\_only} the
+wind is lost in the first steps on every mesh). Without a lifting module, the run and \code{kelp info} warn
+for seeds below the wind's reach, for active vertical diffusion, or when seeds start at the surface with no
+vertical mixing (\fn{Windage.\_warn\_below}). A floating object needs a 2-D run, or \conf{buoyancy} beside
+\conf{windage} with a small upward speed (\SI{4}{mm\,s^{-1}} is enough) and \conf{surface\_outcome: to\_surfaced}
+(or \conf{clamp\_alive} without vertical mixing, which gives practically the 2-D tracks).
 
 \paragraph{Exactness versus approximation.} With a spatially uniform, constant wind, a spatially uniform zonal ocean
 velocity at most linear in time, and a particle on the equator ($\cos\latx = 1$) at $w(d) = 1$, RK2 and RK4
@@ -1212,10 +1216,10 @@ summarizes every allowed and refused axis.
 \toprule
 Axis & Allowed & Refused before output \\
 \midrule
-Mesh & \code{fesom2}, \code{healpix} (\code{healpix\_geometry: dual}), and side-velocity meshes (e.g.\ \code{nemo} with \conf{mesh.nemo\_grid: cgrid}, \code{mitgcm}) in 2-D only; any \conf{mesh.rotation} & \code{fesomc}, \code{fesom14}, \code{nemo} (\code{tpoint}, and \code{cgrid} in 3-D), \code{mitgcm} (in 3-D), HEALPix \code{pixel} geometry. \\
-Dimension / vertical & 2-D surface (\conf{sigma\_layer} null or 0, \conf{sigma\_mean: false}); 3-D z-level on \code{fesom2}/\code{healpix} with \conf{uv\_vertical: layer} & 2-D with \conf{sigma\_layer} $> 0$ or \conf{sigma\_mean: true}; 3-D on side-velocity meshes; 3-D with \conf{uv\_vertical: linear}; \code{stokes} \code{wind\_fraction} in 3-D. \\
+Mesh & \code{fesom2}, \code{healpix} (\code{healpix\_geometry: dual}), and side-velocity meshes (\code{nemo} with \conf{mesh.nemo\_grid: cgrid}, \code{mitgcm}) in 2-D and 3-D; any \conf{mesh.rotation} & \code{fesomc}, \code{fesom14}, \code{nemo} (\code{tpoint}), HEALPix \code{pixel} geometry. \\
+Dimension / vertical & 2-D surface (\conf{sigma\_layer} null or 0, \conf{sigma\_mean: false}); 3-D z-level on \code{fesom2}, \code{healpix} (\code{dual}), and side-velocity meshes with \conf{uv\_vertical: layer} & 2-D with \conf{sigma\_layer} $> 0$ or \conf{sigma\_mean: true}; 3-D with \conf{uv\_vertical: linear}; \code{stokes} \code{wind\_fraction} in 3-D. \\
 Integrator / time & \code{euler}, \code{rk2}, \code{rk4}; \conf{temporal\_reconstruction: linear}; \conf{on\_exhausted: stop}; forward or backward & \code{rk45}; \code{pchip}; \conf{time.on\_exhausted: cycle}. \\
-Diffusion & Off, \code{split} (\code{uniform}), \code{split\_rk} (2-D RK2/RK4 \code{em}/\code{m1} on \code{fesom2}/\code{healpix}), vertical $A_z$ kick (3-D \code{fesom2}/\code{healpix}) & \code{composition: combined}; non-\code{uniform} diffusion on side-velocity meshes. \\
+Diffusion & Off, \code{split} (\code{uniform}; isotropic in 3-D on side-velocity meshes), \code{split\_rk} (2-D RK2/RK4 \code{em}/\code{m1} on \code{fesom2}/\code{healpix}), vertical $A_z$ kick (3-D) & \code{composition: combined}; non-\code{uniform} diffusion on side-velocity meshes; unequal $K_h$ or porous partial cells in 3-D on side-velocity meshes. \\
 Other modules & \code{stokes (waves)} + \code{windage} (with \conf{stokes\_attribution}), \code{buoyancy}, \code{dvm}, \code{sea\_ice (two\_state)}, \code{bgc\_traits}, \code{biofouling}, \code{regulated\_sinking} & \code{windage} + \code{stokes (wind\_fraction)}; either with \code{sea\_ice (pure)} (\code{masked\_primary\_add}); \code{windage} + \code{oil} (\code{oil\_windage}). \\
 In-run statistics & All position-based items (\code{counts}, \code{crossings}, \code{regions}, \code{snapshots}, \code{face\_transports}, \code{budget}, \code{failures}, and \code{w}) & Every consumer of horizontal velocity (\code{u}, \code{v}, \code{u\_eddy}, \code{v\_eddy}, \code{delta\_u/v}, \code{change\_u/v}, \conf{references}, \code{age\_moments} \code{velocity}/\code{davis}, \conf{log\_properties} or \conf{along\_path.extrema} naming \code{u}/\code{v}, and \fn{FlowSampler}/\fn{sample\_velocity}). \\
 \bottomrule
@@ -1233,15 +1237,21 @@ plus windage and Stokes drift, whereas particles locked in sea ice (\code{SURFAC
 \code{FROZEN\_IN}) move at the sea-ice stream velocity alone and discard any windage or Stokes terms while
 locked.
 
-\paragraph{Side-velocity (C-grid) meshes and the coast rule.} In 2-D runs on a side-velocity mesh (such as
-NEMO with \conf{mesh.nemo\_grid: cgrid}), \conf{windage} and \conf{stokes} execute on the unfused path of
-\fn{generic\_step} with \code{cf\_latlon} auxiliary streams and optional \code{uniform} horizontal diffusion;
-in 3-D runs they are refused, and an auxiliary stream whose reader is the C-grid mesh itself is refused.
-Because wind, waves, and diffusion kicks can carry a particle across a closed coastal side, \fn{\_end\_on\_land}
-ends any particle whose step finishes in a dry cell as \code{OUTSIDE} / \code{OUT\_OF\_BOUNDS} at its
-step-start position (and ends seeds on land at once), printing both counts at the end of the run
-(\cref{sec:mod-sides}). Choose \conf{numerics.dt} so a particle moves less than one cell width per step to
-avoid jumping across a narrow strip of land.
+\paragraph{Side-velocity (C-grid) meshes and the coast rule.} On a side-velocity mesh (NEMO with
+\conf{mesh.nemo\_grid: cgrid} or MITgcm), \conf{windage} and \conf{stokes} execute in 2-D on the unfused path
+of \fn{generic\_step} and in 3-D (\conf{stokes} with \code{source: waves}) through \fn{side\_step\_3d} with
+\code{cf\_latlon} auxiliary streams and optional \code{uniform} horizontal diffusion (isotropic in 3-D) and
+vertical $A_z$ mixing; an auxiliary stream whose reader is the C-grid mesh itself is refused. In 3-D, the depth
+$d$ is measured below the resting sea surface ($z = 0$) in the cell containing each stage (including partial
+bottom cells; on the full reference layer under \conf{mesh.nemo\_partial\_cells: porous}), and at the end of
+the drift \fn{into\_column} puts any wet alive particle below its cell's bed onto that bed (so waves and wind
+can lift a particle at the bed over a bottom step, which the current alone cannot do). Because wind, waves, and
+two-dimensional diffusion kicks can carry a particle across a closed coastal side, \fn{\_end\_on\_land} ends
+any particle whose step finishes in a dry cell as \code{OUTSIDE} / \code{OUT\_OF\_BOUNDS} at its step-start
+position when beaching is off, or strands it as \code{BEACHED} / \code{NONE} when \conf{numerics.beaching} is
+enabled (\cref{sec:mod-sides,sec:life-beach}; seeds on land end \code{OUTSIDE} at once). Choose
+\conf{numerics.dt} so a particle moves less than one cell width per step to avoid jumping across a narrow strip
+of land.
 
 \paragraph{Backward tracking and particle densities.} Both \conf{windage} and \conf{stokes} declare
 \code{BackwardPolicy.}\allowbreak\code{ALLOW}. In backward runs ($\tdir = -1$), every velocity increment is multiplied by $\tdir$,

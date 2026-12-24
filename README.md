@@ -27,7 +27,7 @@ terrain-following sigma layers in the vertical. Trajectories are integrated
 forward or backward in time, in two or three dimensions, with an optional random
 walk. A particle can follow the water, or have physics of its own: it can freeze into
 the sea ice, feel wind and waves, sink or rise, migrate between day and night, collect a
-biofilm, be a parcel of oil that evaporates, or be an iceberg that melts and runs
+biofilm, be a parcel of oil that evaporates, or be an iceberg that melts, breaks up and runs
 aground. The random draws of KELP are keyed to
 the particle and the time step, so stochastic trajectories are reproducible bit for bit
 across thread counts and restarts.
@@ -52,7 +52,7 @@ the data you pointed it at, and gives you the launch command or the batch job.
 Afterwards it reads the output, draws the figures and answers questions about
 them. You stay in the conversation instead of in the file format.
 
-What makes this work is not the model but nine **skills** under
+What makes this work is not the model but ten **skills** under
 [`.claude/skills/`](.claude/skills/). A skill is a plain Markdown instruction
 file that tells an agent how to do one part of the job properly, including the
 traps we have already walked into.
@@ -61,6 +61,7 @@ traps we have already walked into.
 |---|---|
 | `kelp-run` | turn a described experiment into seeds, a config and the exact launch command |
 | `kelp-config` | write or review one configuration file, option by option |
+| `kelp-modules` | choose and set a physics module: particles that sink, swim, melt, evaporate, float or freeze in; which modules run together, where each runs |
 | `kelp-experiment` | the campaign layer for a big or long run: isolate the setup, crop a region, validate before scaling, run as a resumable chain across wall-clock limits |
 | `kelp-analysis` | read trajectory output at the chunking the writer used, and the statistics store of a run with in-run statistics; cohort statistics, denominators, censoring |
 | `kelp-visualize` | figures, montages and videos from trajectory output |
@@ -140,7 +141,7 @@ then `ds.sel(time="2005-03-01")`); the release position and release time of
 every particle (`release_lon`, `release_lat`, `release_z`, `release_time`); and
 velocities that are NaN wherever a particle was not alive through the step.
 Files written by earlier versions (record dimension `obs`) stay readable. The
-layout is described in [`docs/io_and_time.md`](docs/io_and_time.md) §5.
+layout is described in [`docs/io_and_time/output.md`](docs/io_and_time/output.md) §5.
 
 Read streamed output back with `kelp.writers.load_trajectories(path)` (or
 xarray) and resume from a checkpoint with `kelp.writers.load_restart(path)`. A run
@@ -150,7 +151,7 @@ statistics store. For a custom driver, `kelp.writers.write_restart_file` drops a
 standalone, numbered restart per checkpoint — the building block for a
 resumable chain of segments (segments + numbered restarts + resubmit + concat,
 bit-for-bit identical to one uninterrupted run); see
-[`docs/io_and_time.md`](docs/io_and_time.md) §6.
+[`docs/io_and_time/restarts.md`](docs/io_and_time/restarts.md) §6.
 
 ### CLI overrides
 
@@ -220,7 +221,7 @@ makes the thing usable.
 ## Documentation
 
 - **[`CLAUDE.md`](CLAUDE.md)** — the package as an agent needs to see it:
-  conventions, what is and is not implemented, and the way into the per-module
+  an index of the guides and the skills, the conventions, and the way into the per-module
   notes in [`docs/dev/`](docs/dev/README.md) (module contracts, data shapes, traps).
 - **[`docs/`](docs/)** — the topic documentation. Start at
   [`docs/architecture.md`](docs/architecture.md) for the data flow and the core
@@ -387,15 +388,15 @@ annotated template: [`config.yaml`](config.yaml).
 
 One section per physics module, for example `modules: {windage: {stream: wind,
 wind_factor: 0.03}}`. The keys, defaults and refused combinations are in
-[`docs/configuration.md`](docs/configuration.md) section 8; ready templates:
+[`docs/configuration/modules.md`](docs/configuration/modules.md) section 8; ready templates:
 `examples/config_sea_ice_*.yaml`, `config_surface_drift.yaml`,
 `config_dvm_field_light.yaml`, `config_biofouling.yaml`, `config_bgc_traits.yaml`,
-`config_oil_3d.yaml`, `config_iceberg.yaml`.
+`config_oil_3d.yaml`, `config_iceberg.yaml`, `config_iceberg_meltwater.yaml`.
 
 ### `statistics` (optional)
 
 The in-run statistics ([`docs/statistics.md`](docs/statistics.md)); every key, item
-option and refusal: [`docs/configuration.md`](docs/configuration.md) §7; a complete
+option and refusal: [`docs/configuration/statistics_section.md`](docs/configuration/statistics_section.md) §7; a complete
 example: [`examples/config_statistics.yaml`](examples/config_statistics.yaml).
 Unknown keys, wrong types and an explicit `null` are refused at load.
 
@@ -480,10 +481,12 @@ the validation campaign and the `-m slow` cross-checks against Parcels.
 - **NEMO reader and C-grid meshes** — NEMO output on its own Arakawa C-grid
   (`mesh.nemo_grid: cgrid`), with the side fluxes interpolated exactly
   (`uv_interp: side`); 2D and 3D (z-levels with partial cells), regional boxes
-  and global ORCA layouts (seam, north fold), and physics modules in 3D
-  (`buoyancy`, `dvm`, `biofouling`, `regulated_sinking`, `bgc_traits`) and 2D
-  (`windage`, `stokes`, `bgc_traits`); transport and topology validated on
-  ORCA05 and eORCA025 output ([`docs/nemo.md`](docs/nemo.md)). Structured
+  and global ORCA layouts (seam, north fold), beaching and resuspension
+  ([`docs/beaching.md`](docs/beaching.md) §6), and physics modules in 3D
+  (`buoyancy`, `dvm`, `biofouling`, `regulated_sinking`, `bgc_traits`,
+  `windage`, `stokes`) and 2D (`windage`, `stokes`, `bgc_traits`); transport
+  and topology validated on ORCA05 and eORCA025 output
+  ([`docs/nemo.md`](docs/nemo.md)). Structured
   C-grid models map onto an unstructured quadrilateral mesh with `Mesh.sides`
   ([`docs/writing_a_cgrid_reader.md`](docs/writing_a_cgrid_reader.md)). The
   default NEMO T-point path (`nemo_grid: tpoint`) is early 2D work.
@@ -519,7 +522,8 @@ the validation campaign and the `-m slow` cross-checks against Parcels.
   surface/bottom boundaries, from a constant or a model field (FESOM2 `Av` or
   NEMO `cgrid` W-point `votkeavt`/`avt`/`difvho`); counter-based RNG, so results
   are reproducible regardless of thread count.
-- **Beaching and resuspension** by several combinable criteria.
+- **Beaching and resuspension** by several combinable criteria, in 2D and 3D on
+  node, element, and C-grid side-velocity meshes ([`docs/beaching.md`](docs/beaching.md)).
 - **Pole-safe tracking** — an optional rotated frame moves the lon/lat
   singularity off the ocean for Arctic / transpolar runs; output is geographic.
 - **Scalar sampling along trajectories** — temperature, salinity, or any
@@ -546,7 +550,8 @@ the validation campaign and the `-m slow` cross-checks against Parcels.
   - `oil` — evaporation, drift, mixing by breaking waves, rise and weathering of
     oil ([`docs/oil.md`](docs/oil.md)).
   - `iceberg` — icebergs that drift with the current, the wind and the sea ice,
-    melt, capsize and run aground ([`docs/iceberg.md`](docs/iceberg.md)).
+    melt, capsize, break up and run aground ([`docs/iceberg.md`](docs/iceberg.md);
+    fragment and meltwater seeds via `utils/iceberg_seeds.py`).
   - your own process as a small Python module
     ([`docs/dev/engine.md`](docs/dev/engine.md)).
 - **Forcing from other files** (`data.aux_streams`) — wind, waves, sea ice, light

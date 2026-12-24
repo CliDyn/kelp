@@ -133,10 +133,15 @@ in the same way, and so does a diffusive kick that ends outside the mesh (\cref{
 Because the test is geometric, an open boundary and a coastline are indistinguishable to it; both produce an
 \code{OUTSIDE} result unless the beaching model says otherwise. On a side-velocity mesh (\cref{sec:mesh-sides}),
 no ocean current crosses a closed coastal side, so \code{OUTSIDE} marks an open boundary of a regional crop
-except in runs with physics modules: there, a particle whose step (drift and any diffusion kick) ends in a
-dry cell is set to \code{OUTSIDE} (\code{OUT\_OF\_BOUNDS}) at its step-start position, and a particle released
-on land ends at once (\cref{sec:mod-sides}). Without those modules, a
-diffusive kick may still place a particle in the first dry cell, where it stays \code{ALIVE} without a current. The surface and the sea floor, by contrast,
+except in runs with physics modules (beaching off): there, a particle whose step (drift and any diffusion kick)
+ends in a dry cell is set to \code{OUTSIDE} (\code{OUT\_OF\_BOUNDS}) at its step-start position, and a
+particle released on land ends at once (\cref{sec:mod-sides}). With \conf{numerics.beaching} enabled
+(\cref{sec:life-beach}), steps ending on land strand as \code{BEACHED} (reason \code{NONE}) at the step-start
+position instead, with or without physics modules, while seeds placed on land stay \code{OUTSIDE}. Without
+physics modules and without beaching, a two-dimensional diffusive kick may still place a particle in the first
+dry cell, where it stays \code{ALIVE} without a current (in three dimensions, kicks into dry cells, over closed
+raster borders, or below the bed are rejected). Without beaching, a Runge--Kutta stage that leaves the model
+arrays over a closed border keeps the reason \code{INTERPOLATION\_FAILED}. The surface and the sea floor, by contrast,
 are enforced in passive runs by \emph{clamping} after the advective step (\cref{sec:vert-clamp}): a particle
 that would cross either limit is held at it and continues to be advected. The vertical diffusive kick is an
 exception: it \emph{reflects} at the limits, because a clamp would pile particles up there
@@ -200,6 +205,28 @@ criteria and the resuspension. Its containment test runs only for coastal, beach
 coastal flags are built only when a criterion needs them. A configuration asking for $\eta$ without a
 sea-surface height in the dataset, or naming a dry-mask variable that is absent, is refused at startup. On a
 HEALPix mesh with neither a bathymetry variable nor \conf{mesh.levels} the node depths are zero, and the depth criterion would strand every particle.
+
+\paragraph{Side-velocity (C-grid) meshes.} On a mesh with \code{Mesh.sides} (\cref{sec:mesh-sides}), beaching
+and resuspension run in both two and three dimensions. Because the vertical levels are fixed and nothing falls
+dry, $H_{\text{raw}}$ stays infinite (every wet cell counts as under water for criteria and resuspension):
+\conf{on\_failure} is required in \conf{beaching.criteria} (alone or with \conf{coastal\_element} or
+\conf{stochastic}), while \conf{depth}, \conf{use\_eta}, \conf{dry\_mask\_var} and \conf{zone\_depth} are
+refused before any output (\srcfile{side\_checks.py}), and \conf{depth\_min} and \conf{rewet\_hysteresis} have
+no effect. Wind, waves and two-dimensional horizontal diffusion kicks reach land and strand under
+\conf{on\_failure} (\code{BEACHED}, reason \code{NONE}, at the step-start position and depth, before the column
+step so a stranded particle does not settle; seeds placed on land stay \code{OUTSIDE} / \code{OUT\_OF\_BOUNDS});
+three-dimensional horizontal kicks onto land are rejected, so three-dimensional mixing alone strands no
+particle under \conf{on\_failure} (only under \conf{stochastic}). \fn{coast\_cells}
+(\srcfile{core/side\_grid.py}) builds the coast flags from \code{SideGrid.closed\_sides}: \code{at\_side}
+flags wet cells with a closed side (\conf{coastal\_element} and \conf{stochastic}, at any depth), and
+\code{near} flags wet cells that touch a closed side by a side or corner and have no open edge of their own
+(\conf{on\_failure} for steps leaving the arrays over a closed raster border). Whether a step leaving the
+arrays ended on land or over an open edge is decided by the cell where the step began: in a corner cell where
+a coast and an open crop edge meet, a step starting there stays \code{OUTSIDE}, whereas if advection carries a
+particle from a coastal cell into such a corner cell and a three-dimensional mixing kick then leaves over the
+open edge, reverting to the step-start cell can count it as stranded. With \conf{resuspension: auto} and
+\conf{min\_wet\_steps: 1}, the coast acts as a waiting wall; a particle waiting there can lie a few centimetres
+over the side of its cell because containment accepts points up to $10^{-6}$ of the cell size outside a side.
 
 \paragraph{The status resolver.} Immediately after the beaching hook (and after any \code{post\_step} module
 kernels run on the post-hook state), every step settles all proposed status changes through \fn{resolve\_state}

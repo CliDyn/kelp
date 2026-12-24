@@ -1,0 +1,190 @@
+# Icebergs: forcing fields, seed file, 2-D output, coasts
+
+> **Covers:** the fields the module reads with their units and record intervals, the columns of
+> the seed file, runs on surface output, coasts, regional meshes and ice shelves.
+> The sections keep their numbers over all pages of this guide; the index is in [iceberg.md](../iceberg.md).
+>
+> **Code:** `src/kelp/engine/coast.py:shelf_elements`,
+> `src/kelp/engine/coast.py:slide_along_edge`,
+> `src/kelp/engine/coast.py:hold_at_coast`.
+> **Verified at:** see `docs/doc_map.yaml` (stamped via check_doc_sync --bless).
+
+---
+
+## 4. Fields read, when they are sampled, and cadence limits
+
+The module asks only for the fields that the chosen options use.
+
+| Field | Read when | Needed for |
+|---|---|---|
+| Current of all layers down to the draft | at every stage of the time integration; with `decay` and `slip_ref: current` also at the step start | `current: draft_mean` |
+| Current of the layer that holds the keel | step start | `decay` with `slip_ref: keel` |
+| Current of the top layer | step start | `decay` |
+| Temperature of the top layer | step start | `decay` |
+| Temperature at the keel | step start | `decay` with `basal_level: keel` |
+| Temperature averaged over the draft | step start | `decay` with `side_melt: merino2016` or `rackow2017` |
+| Salinity of the top layer | step start | `decay` with `basal_gate: freezing`, or with `basal_law: three_equation` and `basal_level: surface` |
+| Salinity at the keel | step start | `decay` with `basal_law: three_equation` and `basal_level: keel` |
+| Salinity averaged over the draft | step start | `decay` with `side_melt: rackow2017` |
+| 10-m wind | at every stage and at the step start | always |
+| Ice concentration | with `lock` at every stage; at the step end | `ice_stream` (also wave damping and `breakup: england2020`) |
+| Ice velocity, ice volume or thickness | at every stage | `lock`, and `lock_strength` for the last two; without effect on icebergs longer than `lock_max_length_m` |
+| Bed depth and sea-surface elevation | step end, at the nearest node | `grounding`, `berg_water_depth` |
+
+- **The ice volume is per area.** With `thickness_source: volume` give the mean
+  thickness over the whole cell (`m_ice` of FESOM2, `sivolu` of NEMO, `avg_sivol` of
+  DestinE). If the output has the thickness of the floes, map the role `thickness` and
+  set `thickness_source: thickness`.
+- **Intervals between the records.** Records that are further apart than the three
+  limits of [§3](../iceberg.md) are refused. A longer limit is a choice: with monthly means, for
+  example, storms and eddies are missing from the forcing.
+- **Without sea ice.** With `lock: false` the `ice_stream` may be left out. The erosion
+  is then that of open water, and `kelp info` says so. An `ice_stream` that is given
+  must have `conc`, `u` and `v`, also with `lock: false`, where only `conc` is used.
+- **`mode.max_levels`** saves memory in 3-D runs. The levels that are kept must reach
+  the deepest keel, and with `basal_level: keel` the middle of the layer below it, because
+  the temperature at the keel is taken between the middles of two layers. The refusal
+  names the smallest `max_levels` that is enough.
+- **An ice stream without any ice.** KELP decides from the values whether a concentration
+  is a fraction or a percentage. Where no record that the run reads has ice, it cannot, and
+  the run is refused. State the unit then: `conc: {name: a_ice, units: "1"}`.
+- **HEALPix files.** The ocean and the ice are read in the pixel order that the file states: a
+  variable (usually `crs`) with the attributes `grid_mapping_name = "healpix"`, `healpix_nside`
+  and `healpix_order`, which is `"nest"` or `"ring"`. Without `healpix_order` the order is
+  taken as `nest` ([healpix.md](../healpix.md) §2).
+
+**Missing values.** A gap in a field does not stop the run. The module counts the steps
+for every iceberg:
+
+| Counter | What was missing | What the iceberg did in that step |
+|---|---|---|
+| `berg_n_no_wind` | the wind | no wind drift; the erosion is that of calm air |
+| `berg_n_no_water` | a current, temperature or salinity that the melt needs | no melt and no erosion |
+| `berg_n_no_ice` | the velocity or thickness of sea ice denser than 86 %; not counted for icebergs longer than `lock_max_length_m` | drifted freely |
+| `berg_n_no_bed` | the bed depth or the elevation | no grounding test |
+
+Where the ice concentration itself is missing, the module assumes open water and counts
+nothing.
+
+---
+
+## 5. Seed columns and the ten size classes of the NEMO icebergs
+
+The sizes can stand in the seed file (`data.inicloud`), from column 7 on. Columns 1 to 6
+are those of every seed file:
+
+    lon  lat  depth  release_s  weight  cluster  length_m  width_m  thickness_m  scale
+
+Set `depth` to 0. Fill `release_s`, `weight` and `cluster` with 0 where they are not
+used. Delayed and pulsed releases work as in every run ([configuration/time.md](../configuration/time.md) §6), and
+`utils/split_seeds.py` keeps all columns.
+
+The following table has the ten size classes of the iceberg model of NEMO (Marsh et al.,
+2015, Table 1). Mass, thickness and scale are given there. The sides follow from `L / W =
+1.5` and a density of 850 kg m-3; the draft is `0.829 * H`.
+
+| Class | Mass of one berg (kg) | `length_m` | `width_m` | `thickness_m` | Draft (m) | `scale` |
+|---|---|---|---|---|---|---|
+| 1 | `8.8e7` | `62.3` | `41.5` | `40` | 33.2 | `2000` |
+| 2 | `4.1e8` | `103.9` | `69.3` | `67` | 55.6 | `200` |
+| 3 | `3.3e9` | `209.3` | `139.5` | `133` | 110.3 | `50` |
+| 4 | `1.8e10` | `426.0` | `284.0` | `175` | 145.1 | `20` |
+| 5 | `3.8e10` | `517.9` | `345.3` | `250` | 207.3 | `10` |
+| 6 | `7.5e10` | `727.6` | `485.1` | `250` | 207.3 | `5` |
+| 7 | `1.2e11` | `920.4` | `613.6` | `250` | 207.3 | `2` |
+| 8 | `2.2e11` | `1246.2` | `830.8` | `250` | 207.3 | `1` |
+| 9 | `3.9e11` | `1659.2` | `1106.1` | `250` | 207.3 | `1` |
+| 10 | `7.4e11` | `2285.5` | `1523.7` | `250` | 207.3 | `1` |
+
+As a seed file (`bergs.dat`):
+
+```text
+# lon   lat  depth release_s weight cluster length  width  thick scale
+-50.0 -66.0   0     0        0      0        62.3    41.5   40   2000
+-50.2 -66.0   0     0        0      0       103.9    69.3   67    200
+-50.4 -66.0   0     0        0      0       209.3   139.5  133     50
+-50.6 -66.0   0     0        0      0       426.0   284.0  175     20
+-50.8 -66.0   0     0        0      0       517.9   345.3  250     10
+-51.0 -66.0   0     0        0      0       727.6   485.1  250      5
+-51.2 -66.0   0     0        0      0       920.4   613.6  250      2
+-51.4 -66.0   0     0        0      0      1246.2   830.8  250      1
+-51.6 -66.0   0     0        0      0      1659.2  1106.1  250      1
+-51.8 -66.0   0     0        0      0      2285.5  1523.7  250      1
+```
+
+---
+
+## 6. Runs on 2-D output
+
+Many archives keep only the surface fields. The defaults need all layers, so a 2-D run
+with them is refused. Choose the surface options yourself:
+
+```yaml
+mode:
+  Fdrift2D: true
+  Fdrift3D: false
+  time_dir: 1.0
+  var_u: unod
+  var_v: vnod
+  var_eta: ssh
+
+modules:
+  iceberg:
+    length_m:    {source: seed_column, column: 7}
+    width_m:     {source: seed_column, column: 8}
+    thickness_m: {source: seed_column, column: 9}
+    scale:       {source: seed_column, column: 10}
+    temp_var: temp
+    salt_var: salt                 # not needed with basal_law: weeks_campbell1973 and basal_gate: none
+    atmos_stream: atmos
+    ice_stream: ice
+    current: surface               # needed in 2-D
+    side_melt: neshyba_josberger1980  # needed in 2-D
+    basal_level: surface           # needed in 2-D
+    slip_ref: current              # needed in 2-D, and in every run with current: surface
+    grounding: false               # needed where the data have no bed depth
+```
+
+`mode.sigma_layer` must be `null` or `0`, and `mode.sigma_mean` must be `false`. The same
+options also work in a 3-D run; the module then uses only the top layer. `basal_law:
+three_equation` works too, with the temperature and the salinity of the top layer. At a
+deep keel the water is often much colder or warmer than that.
+
+---
+
+## 7. Coasts, regional meshes and ice shelves
+
+**Coast.** A coast stops only the motion against it. When the step of an iceberg would end
+on land, KELP follows the straight path of this step, with the velocity at its start, to the
+first edge of the mesh. From the start of the step the iceberg then goes only as far as the
+part of the path that runs along this edge. It slides along the coast and keeps its distance
+from it. If the coast bends into its way, the slide ends just before the bend, and the next
+step follows the next piece of the coast. `berg_n_slid` counts these steps.
+
+Where nothing is left of the motion, the iceberg is held: it stays where the step began.
+This happens when it is pushed straight against the coast, and in a corner or a bay that
+faces the push. `berg_n_held` counts these steps. A held iceberg goes on melting, as an
+iceberg at rest, and drifts away when wind and current allow it.
+
+The coast is that of the mesh, a line of straight pieces, on HEALPix a staircase of cell
+edges. An iceberg on its way along such a coast is slower than the current, because it
+follows every step of the staircase, and a pocket between two cells can hold it when the push
+towards the coast is stronger than the one along it.
+
+An iceberg that is released on land or outside the mesh becomes `OUTSIDE`.
+
+**Ice shelves.** A FESOM2 mesh with cavities goes on under the ice shelves. The front of a
+shelf acts on an iceberg as a coast does. An iceberg released under a shelf becomes `OUTSIDE`
+in its first step.
+
+**Regional meshes.** The mesh does not say which of its edges are coast and which are open
+water. A run on a regional mesh is therefore refused unless `boundaries_as_coast: true` is
+set. Every edge then acts as a coast, also the open ones: icebergs do not leave the region,
+they collect at its edges and melt there. `berg_n_held` and `berg_n_slid` count the steps at
+open edges too, so on a regional mesh they do not tell how often an iceberg met a real coast.
+Keep the region large enough, and leave the melt near its open edges out of a map. A mesh counts as regional when it was cut by one of KELP's
+extraction tools or by `mesh.crop_bbox`, or when it covers less than 55 % of the globe (the
+world ocean covers about 71 %).
+
+**Beaching.** `numerics.beaching` has no effect on icebergs. `kelp info` says so when it is
+switched on.

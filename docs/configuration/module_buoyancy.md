@@ -1,0 +1,313 @@
+# Configuration: `modules.buoyancy`
+
+> **Covers:** settling and rising particles, with a given speed or a settling law.
+> **Index of the guide:** [configuration.md](../configuration.md); the sections keep their numbers over all its pages.
+
+### 8.1 `modules.buoyancy` — settling and rising particles
+
+`buoyancy` (`kelp.modules.buoyancy`, built-in module id `32`) gives each
+particle its own vertical settling or rise speed `w_sink` (**m/s, positive
+down**; negative values rise), applies surface and bed boundary outcomes
+inside the vertical column step on top of the ocean vertical velocity `w` and
+any vertical `A_z` diffusion kick, and optionally re-entrains surfaced
+particles back into the water column (`reentrain`). The speed `w_sink` is
+either prescribed once at release (`w_sink:`) or computed at the start of
+every step from the particle's size, shape, and density and the local seawater
+density and viscosity using one of nine published settling laws (`law:`; full
+physics and guidance in [buoyancy.md](../buoyancy.md)). Runs without `law` keep their exact
+behaviour, capabilities, drivers, attributes, and records.
+
+- **Per-particle property and persistence.** `w_sink` is declared as a
+  `float64` per-particle property (`units: "m s-1"`,
+  `long_name: "settling velocity, positive down"`, `to_write=True` by default),
+  evaluated once at release (at fresh start for initially released particles
+  and on the activation step for delayed releases) and kept fixed for the
+  remainder of the run. It is carried in `state.extras`, written to restarts as
+  `restart_extra_w_sink` (in standalone restart files and in the trajectory
+  store's restart block when checkpoints are written), and restored on resume.
+  It is also written as the `(trajectory, time)` trajectory output variable
+  `w_sink` (`float64`, or `float32` under `numerics.output_float32: true`;
+  `units = "m s-1"`, `long_name = "settling velocity, positive down"`,
+  `comment = "per-particle module property"`, `coordinates = "lat lon z"`, fill
+  NaN; listed under `output:        w_sink` in `kelp info`). At each record
+  `w_sink` holds the particle's value wherever the recorded position is finite
+  (`ALIVE`, `SURFACED`, `SETTLED`, `RETIRED`, `BEACHED`, `OUTSIDE`, and
+  `EXPIRED` at its final position record) and NaN where the position is NaN
+  (`NOT_RELEASED`, and `EXPIRED` on later records; `io_and_time/output_details.md` §5.5). It
+  is carried unchanged across shards merged by `utils/concat_trajectories.py`,
+  trajectory thinning, multi-realization files, and resumed legs.
+- **Keys, defaults, and valid values:**
+
+| Key | Default | Valid values and meaning |
+|---|---|---|
+| `w_sink` | *(required unless `law`)* | Mapping with `source` and that source's parameters (all speeds in m/s, positive down). Mutually exclusive with `law`. |
+| `w_sink.source` | *(required)* | One of `constant`, `seed_column`, `uniform`, `normal`, `lognormal`. |
+| `w_sink.value` | *(for `constant`)* | Finite real number (m/s, positive down). Every particle gets this speed. |
+| `w_sink.column` | *(for `seed_column`)* | Integer `>= 7` (1-based column of `data.inicloud`; columns 1–6 are the seed file's own; tiled across pulses when `time.n_pulses > 1`). |
+| `w_sink.low`, `w_sink.high` | *(for `uniform`)* | Finite real numbers with `high >= low`. Draws `low + (high - low) · u`, `u ∈ [0, 1)`. |
+| `w_sink.mean`, `w_sink.sd` | *(for `normal`)* | Finite real numbers with `sd >= 0`. Draws `mean + sd · ξ`, `ξ ~ N(0, 1)`. |
+| `w_sink.median`, `w_sink.sigma_ln` | *(for `lognormal`)* | Finite real numbers with `sigma_ln >= 0`. Draws `median · exp(sigma_ln · ξ)`, keeping the sign of `median` (a negative `median` yields rising particles). |
+| `surface_outcome` | *(required)* | `clamp_alive` or `to_surfaced`. |
+| `bed_outcome` | *(required)* | `clamp_alive`, `to_settled`, or `to_retired`. |
+| `reentrain` | `null` | Optional mapping with `tau` and `depth` (`reentrain: null` means off, equal to omitting the key). Requires `surface_outcome: to_surfaced`; refused in backward runs. |
+| `reentrain.tau` | *(for `reentrain`)* | Finite real number `> 0` (s; booleans refused). Mean re-entrainment timescale `τ`. |
+| `reentrain.depth` | *(for `reentrain`)* | Two-element list or tuple `[d1, d2]` of finite real numbers (m below the surface, positive down; booleans refused) with `0 <= d1 < d2`. |
+| `guard.layer_fraction` | `0.5` | Finite real number `c_w` in `(0, 1]` used in the layer-crossing guards `c_w · Δz_min / max|w_sink|`. |
+| `seed` | `null` | Optional integer in `[0, 2⁶⁴)` (`bool` refused). When unset, omitted from the canonical configuration and falls back to `numerics.diffusion.seed` (default `0`). |
+
+  Draws for `uniform`, `normal`, and `lognormal` use the counter-based stream
+  `init_draw` (stream `0`, module id `32`) keyed by
+  `(seed, real_id, pid, max(release_g, 0))`, so sharded runs and restarts draw
+  identical values per particle. With `reentrain`, each step draws its two
+  uniforms from one call on the counter-based stream `entrain` (stream `1`,
+  module id `32`, component code `65568`) keyed by `(seed, real_id, pid, g)`
+  (global step `g`), so splitting particles into shards, cutting and resuming a
+  run, and changing the number of threads reproduce the same result bit for bit;
+  `reentrain` adds no preflight draws and no per-particle state.
+  Preflight (the warnings, the guard lines and the refusal of draws that are not
+  finite) evaluates the `w_sink` draws of realization 0, which stands for the
+  run; with `time.num_runs > 1` each later realization draws its own values from
+  the same distribution, and these are not checked separately.
+
+- **Boundary outcomes, statuses, and reasons:**
+
+| Outcome | Boundary | Particle status | `failure_reason` | Behaviour |
+|---|---|---|---|---|
+| `clamp_alive` | surface or bed | `ALIVE` (`1`) | `NONE` (`0`) | Held at `z_top` or `z_bot` and remains active in the water column. |
+| `to_surfaced` | surface only | `SURFACED` (`6`) | `SURFACE_HIT` (`3`) | Placed at `z = 0`; drifts horizontally at the sea surface, wraps across periodic domains, samples scalars, remains eligible for coastal beaching and `time.max_age_days` expiry, and keeps `vel_u`/`vel_v` with `vel_w` masked to NaN. |
+| `to_settled` | bed only | `SETTLED` (`7`) | `BOTTOM_HIT` (`4`) | Placed at `z_bot` and stays immobile (on FESOM-C sigma meshes its depth follows the end-of-step bed `max(max(H, Dmin) - z0b_min, 0)` every step). |
+| `to_retired` | bed only | `RETIRED` (`8`) | `BOTTOM_HIT` (`4`) | Placed at `z_bot` and stays terminal (never moves again). |
+
+  Boundary crossings in the column step are strict (`z_next < z_top` or
+  `z_next > z_bot`), so a particle sitting on a boundary with `w_sink = 0` does
+  not trigger an absorbing outcome. Whenever either outcome is not
+  `clamp_alive`, failure reasons are tracked automatically (even if
+  `mode.track_failure_reason` is `false`), and the trajectory store's `status`
+  flag attributes include the declared module statuses.
+
+- **Surface-slick re-entrainment (`reentrain`):**
+  - Requires `surface_outcome: to_surfaced` and a forward run; `reentrain: null`
+    turns re-entrainment off and produces a run identical to omitting the key.
+  - Runs in the `post_step` hook, after the periodic fold and the beaching hook
+    and before the status resolver, proposing `ALIVE` (`1`) with reason `NONE`
+    (`0`).
+  - *Positive ownership and minimum residence:* only a particle that was
+    `SURFACED` (`6`) with reason `SURFACE_HIT` (`3`) at the **start** of the
+    step (after release and expiry) is eligible (`SURFACED` with any other
+    reason belongs to another process and is left alone). A particle that
+    surfaces during the current step stays `SURFACED` for at least the rest of
+    that step; a particle that beaches (`BEACHED`) in the same step stays
+    `BEACHED`; and a particle that expired (`EXPIRED`) at the step start is not
+    re-entrained.
+  - *Probability and residence bias:* each eligible particle re-enters with
+    probability `p = 1 - exp(-|dt| / tau)`. Because a newly surfaced particle
+    stays at the surface for at least one step end before its first trial, the
+    mean residence is `1/p ≈ tau/|dt| + 1/2` step ends per surfacing, with a
+    fractional residence bias of `(1/2 + θ̄) · |dt| / tau` (where `θ̄ ∈ [0, 1]`
+    is the mean fraction of the surfacing step remaining after surface contact).
+    Keep `|dt|` much smaller than `tau` (`|dt| ≪ tau`) so this bias stays small;
+    preflight emits no warning for large `|dt| / tau`.
+  - *Re-entry depth and column clipping:* when a particle re-enters, its depth
+    is drawn uniformly in `[d1', d2']` with `d1' = clip(d1, z_top, z_bot)` and
+    `d2' = clip(d2, d1', z_bot)` on the column at the particle's end-of-step
+    (post-wrap) position (`z_top = mesh.z_levels[0]` and
+    `z_bot = max(mesh.depth[nearest_node], z_top)` on z-level meshes;
+    `z_top = 0` and `z_bot = max(max(H_p, Dmin) - z0b_min, 0)` from the step's
+    end surface on FESOM-C sigma meshes). In a column shallower than `d1`,
+    `d1' = d2' = z_bot` and the particle re-enters at the bed.
+  - *Velocity masks, statistics, and resume:* on a re-entrainment record
+    (`SURFACED → ALIVE`), `vel_u` and `vel_v` are finite and `vel_w` is NaN,
+    with `failure_reason = 0` (`NONE`). In `statistics:`, `failures` counts
+    `surfaced_to_alive`, `budget` counts post-hook statuses, `counts` and
+    `snapshots` count re-entered particles as `alive`, `end_record` leaves
+    `ALIVE ↔ SURFACED` transitions alone (neither an end nor a resuspension),
+    and in `sums` plain quantities count every step ending `ALIVE` (including a
+    `SURFACED → ALIVE` re-entrainment step at its re-entry position, as for a
+    `BEACHED → ALIVE` resuspension), `delta_<name>` quantities count only
+    `ALIVE → ALIVE` steps (never the re-entrainment step), and a step ending
+    `SURFACED` is never summed (`src/kelp/statistics/sums.py:Sums.update`).
+    `reentrain` enters the canonical configuration and run record, so
+    `kelp run --resume` refuses a resumed job whose `tau` or `depth` changed.
+
+- **Settling-law keys (`law` mode; see [buoyancy.md](../buoyancy.md) for equations, validity ranges, and worked example):**
+
+| Key | Default | Valid values and meaning |
+|---|---|---|
+| `law` | `null` | One of `stokes`, `cheng1997`, `cheng2009`, `zhiyao2008`, `dietrich1982`, `francalanci2021`, `maggi2013`, `waldschlager2019_symmetric`, `waldschlager2019_original`. Mutually exclusive with `w_sink` and `reentrain`. |
+| `temp_var`, `salt_var` | *(required with `law` unless `fixed_water`)* | Non-empty names of temperature and salinity variables in the run's primary dataset, sampled once per step at the step start for `ALIVE` particles. `temp_var` must carry a kelvin (`K`, `kelvin`, `Kelvin`, offset `273.15`) or Celsius (`degC`, `deg_C`, `degree_C`, `degree_Celsius`, `degrees_Celsius`, `celsius`, `Celsius`, `C`, offset `0.0`) `units` attribute; salinity units are not checked. Interpreted by `data.ts_convention` (`eos80` or `teos10`). Mutually exclusive with `fixed_water`. |
+| `fixed_water` | `null` | `{temp: <°C>, salt: <number>}` with finite real `temp` and finite `salt >= 0`, evaluated with `data.ts_convention` and depth `p [dbar] = z [m]` instead of sampling primary fields. Mutually exclusive with `temp_var`/`salt_var`. |
+| `particle.<p>` | *(per law, required with `law`)* | `{source: constant, value: <float>}` or `{source: seed_column, column: <int >= 7>}`. Every law requires `a`, `b`, `c` (m, `a >= b >= c > 0`; a sphere is `a = b = c`) and `rho_p` (`kg m-3`, `> 0`); `dietrich1982` adds `powers` (`0 <= powers <= 6`, with `CSF = c/sqrt(a*b) > 0.2`); `maggi2013` adds `l_p` (`0 < l_p <= (a*b*c)^(1/3)`), `delta_f` (`1 <= delta_f <= 3`), `gamma_f` (`-0.2 <= gamma_f <= 0`), and checks `1 <= delta_f * ((a*b*c)^(1/3)/l_p)^gamma_f <= 3` (with `1e-12` relative round-off allowance on the `l_p` upper bound and fractal dimension bounds); `waldschlager2019_*` adds `is_fibre` (`0` or `1`) and `powers` (`0 < powers <= 6` where `is_fibre = 0`; optional when `is_fibre` is constant `1`). `francalanci2021` warns at preflight when `CSF < 0.068`. |
+
+  With `law` and sampled water (`temp_var`/`salt_var`), two 1-D `(trajectory,)` `int32` counters are declared (`buoyancy_invalid_ts_steps` and `buoyancy_layer_cross_steps`, persisted in restarts, continuing across resumed legs, concatenated by `utils/concat_trajectories.py`, and totalled per leg in the run log as the running total so far); neither counter is declared with `fixed_water`. No static preflight guard limits the step in settling-law mode: `buoyancy_layer_cross_steps` reports the steps where `|w_sink| * |dt| > guard.layer_fraction * layer_dz`. Seed-column parameters are stored as `float64` `buoyancy_<p>` properties (`to_write=False`, `restart=True`); on `--resume`, already-released particles take their values from the restart while seed columns are still read and checked on every leg and used for delayed particles released in that leg. Settling laws require a 3-D z-level run (refused in 2-D and on FESOM-C sigma — via the kernel-input `layer_dz` check with sampled water, or via capability rows `buoyancy_v3_2d` / `fesomc_sigma` with `fixed_water`; sampled water also refuses `temporal_reconstruction: pchip` and HEALPix pixel geometry; supported on NEMO C-grid 3-D via row `side_3d_buoyancy_v3`, [nemo.md](../nemo.md) §5b). Changing `data.ts_convention` is refused on resume and in both trajectory and statistics merges with a settling law, whereas in prescribed-speed (`w_sink`) runs without `statistics.derived` it changes nothing. Global attributes replace `buoyancy_w_sink_source`/`_params` with `buoyancy_law`, optional `buoyancy_variant`, `buoyancy_particle_sources`, `buoyancy_temp_offset`, `buoyancy_pressure`, optional `buoyancy_fixed_water`, and optional `buoyancy_ts_convention` (`teos10` only); see [buoyancy.md](../buoyancy.md) §8.
+
+- **Parse-time refusals** (all raised as `ValueError` prefixed with
+  `modules.buoyancy: ` before any output and in `kelp info`):
+  - missing `w_sink` (when `law` is unset), missing `w_sink.source`, missing source parameter, or
+    missing `surface_outcome` / `bed_outcome`; setting both `w_sink` and `law`, setting `reentrain` with `law`, setting `temp_var`/`salt_var`/`fixed_water`/`particle` without `law`, setting both `temp_var`/`salt_var` and `fixed_water` (or only one of `temp_var`/`salt_var`), unknown `law`, or missing/extra `particle.<p>` keys for the chosen law;
+  - unknown keys at the top level (`valid: w_sink, surface_outcome, bed_outcome, guard, seed, reentrain, law, temp_var, salt_var, fixed_water, particle`), inside `w_sink` or `particle.<p>` for the chosen source, inside `fixed_water` (`valid: temp, salt`), inside `guard` (`valid: layer_fraction`), or inside `reentrain` (`"reentrain: unknown key(s) ...; valid: tau, depth"`);
+  - `dt_vert` (`"the sub-step of the vertical diffusion kick is a core setting; valid: the core key numerics.diffusion.az_dt_sub_max"`) and `guard.f` (`"the diffusion guard belongs to the vertical diffusion kick; valid: the core key numerics.diffusion.az_guard_f"`);
+  - `reentrain` structure and value errors (checked after `w_sink`, `surface_outcome`, and `bed_outcome` are validated, and before the coupling check requiring `surface_outcome: to_surfaced` when `reentrain` is present):
+    - non-mapping `reentrain` (`"reentrain: <v>; valid: a mapping with tau and depth"`);
+    - missing `tau` (`"reentrain.tau is required; valid: a finite number of seconds > 0"`) or missing `depth` (`"reentrain.depth is required; valid: [d1, d2] in m with 0 <= d1 < d2"`);
+    - invalid `tau` (boolean, non-real, non-finite, or `<= 0`: `"reentrain.tau: <v>; valid: a finite number of seconds > 0"`);
+    - invalid `depth` (not a 2-element list or tuple: `"reentrain.depth: <v>; valid: [d1, d2] in m with 0 <= d1 < d2"`; element boolean, non-real, or non-finite: `"reentrain.depth[<i>]: <v>; valid: a finite number"`; negative or `d1 >= d2`: `"reentrain.depth: [<d1>, <d2>]; valid: [d1, d2] in m with 0 <= d1 < d2"`);
+    - `reentrain` with `surface_outcome` other than `to_surfaced` (`"reentrain: needs surface_outcome: to_surfaced; valid: surface_outcome: to_surfaced, or leave reentrain out"`);
+  - `w_sink.source: per_group` (`"KELP has no release groups; valid: seed_column (one value per seed row), or constant, seed_column, uniform, normal, lognormal"`) or any unknown `w_sink.source`;
+  - invalid parameter values or types: booleans, non-real or non-finite numbers, `column` not an integer or `< 7` (`"columns 1-6 are the seed file's own"`), `high < low`, `sd < 0`, `sigma_ln < 0`, `guard.layer_fraction` outside `(0, 1]`, `seed` not an integer or outside `[0, 2**64)`, or an invalid outcome name (such as `to_settled` at the surface or `to_surfaced` at the bed).
+
+- **3-D requirement, mesh support, and backward tracking:**
+  - `buoyancy` requires a 3-D run (`mode.Fdrift3D: true`); a 2-D forward run
+    (with or without `reentrain`) is refused by capability row `buoyancy_2d`
+    (`"buoyancy needs a 3-D run (mode.Fdrift3D: true)"`), which runs before the
+    2-D `post_step` refusal. A 2-D backward run with `reentrain` meets the
+    backward status-proposals refusal first
+    (`"modules.buoyancy: the status proposals alive/none cannot run backward (a proposed status change is not time-reversible); valid: a forward run"`),
+    and a 2-D backward run with an absorbing outcome and no `reentrain` meets
+    the module's backward refusal first (`"modules.buoyancy: backward tracking
+    refused by the module (backward policy refuse)"`); either way the run is
+    refused before any output.
+  - Supported on FESOM2, FESOM 1.4, and HEALPix 3-D z-level meshes (capability
+    row `default`), on 3-D side-velocity meshes (`mesh.nemo_grid: cgrid` and
+    `mesh.type: mitgcm`, capability rows `side_3d_buoyancy` and
+    `side_3d_buoyancy_v3`, [nemo.md](../nemo.md) Sections 4b and 5b, [mitgcm.md](../mitgcm.md) Section 6;
+    with isotropic `uniform` horizontal diffusion and vertical `A_z` mixing),
+    and on FESOM-C 3-D sigma meshes (capability row `buoyancy_sigma`: `"the
+    vertical column step on the end-of-step sigma column"`, with constant
+    `az_const` or no `A_z`). An `A_z` field (`numerics.diffusion.var_az`) is
+    supported on FESOM2 z-level and NEMO `cgrid` 3-D runs; on other readers
+    (including MITgcm) it is refused before output by `readers.check_az_source`,
+    so use `az_const` there. Refused with `numerics.integrator: rk45`.
+  - **Backward 3-D runs (`mode.time_dir < 0`)** are allowed only when both
+    `surface_outcome` and `bed_outcome` are `clamp_alive` (and therefore without
+    `reentrain`). Any absorbing outcome — including `to_surfaced` when paired
+    with `reentrain` — is refused at module resolution naming the side and the
+    outcome
+    (`"modules.buoyancy: the <surface|bottom> outcome <outcome> cannot run backward (an absorbing outcome is not time-reversible); valid: clamp_alive at both boundaries in a backward run"`).
+    When allowed, the column term is `w_sink * time_dir`, so sinking particles
+    rise backward in time.
+
+- **Preflight checks, warnings, guard lines, and attributes:**
+  - *Surface level check:* `surface_outcome: to_surfaced` is refused in
+    preflight on any z-level mesh whose first interface is not zero
+    (`"surface_outcome: to_surfaced needs the sea surface at the top interface (z_levels[0] = 0); the mesh's z_levels[0] is <z0> m; valid: clamp_alive, or a mesh whose first interface is 0"`).
+  - *Non-finite draws refusal:* if a drawing source (`uniform`, `normal`,
+    `lognormal`) produces a non-finite speed (for example an overflowing
+    `lognormal` with a very large `sigma_ln`), preflight refuses before any
+    output: `"w_sink: the <source> source gives a value that is not finite for <N> of <P> particles (the first: particle id <pid>); valid: parameters whose draws stay finite"`.
+    For `seed_column`, a missing seed file, a row with fewer than `column`
+    entries, or a non-finite entry is likewise refused in preflight and in
+    `kelp info`.
+  - *High-speed warning (`|w_sink| > 0.1 m/s`):* emitted as a Python
+    `UserWarning` on stderr (not printed inside the `Modules:` stdout block of
+    `kelp info`):
+    `"modules.buoyancy: |w_sink| > 0.1 m/s for <N> of <P> particles (the largest <w_max> m/s); w_sink is in m/s, positive down"`,
+    or — for a `constant` source when no seed file is present (e.g. `kelp info`
+    with empty `data.inicloud`) —
+    `"modules.buoyancy: |w_sink| > 0.1 m/s (the constant value <v> m/s); w_sink is in m/s, positive down"`.
+  - *Layer-crossing guards:* whenever `max|w_sink| > 0` and the mesh-wide
+    minimum full layer thickness `Δz_min` is finite (on sigma meshes, smallest
+    positive `|Δσ|` times median wet depth), preflight forms the bound
+    `c_w · Δz_min / max|w_sink|` (keeping `n_sub = 1`; the module never raises
+    `N_sub` on its own):
+    - an outer-step guard warns whenever `|dt|` exceeds the bound (naming
+      `dt = <bound> s` and noting that more sub-steps do not satisfy it);
+    - when the vertical `A_z` kick is active, a sub-step guard also warns
+      whenever `dt_sub` exceeds the bound (naming `N_sub = ceil(|dt| / bound)`).
+    - For non-constant sources (`seed_column`, `uniform`, `normal`,
+      `lognormal`), each warning line appends the count and percentage of
+      particles whose own bound `c_w · Δz_min / |w_i|` the step strictly
+      exceeds:
+      `"; the dt[_sub] of <step> s exceeds the own bound of <N> of <P> particles (<share>%)"`.
+      The `dt` bound from `max|w_sink|` is a log line only and is not stored as
+      an attribute (it depends on the shard's particles).
+  - *Global attributes:* every trajectory store of a buoyancy run carries eight
+    shard-invariant attributes (ten when `reentrain` is configured):
+    `buoyancy_surface_outcome`, `buoyancy_bed_outcome`,
+    `buoyancy_w_sink_source`, `buoyancy_w_sink_params` (tuple of floats in the
+    source's key order; `(column,)` for `seed_column`), when `reentrain` is set
+    `buoyancy_reentrain_tau_s` (float, s) and `buoyancy_reentrain_depth_m`
+    (tuple of two floats, m), `buoyancy_n_sub` (the run's `N_sub`),
+    `buoyancy_dt_sub_s` (the run's nominal `dt_sub`),
+    `buoyancy_guard_layer_fraction`, and `buoyancy_dz_min_m` (mesh-wide
+    `Δz_min`).
+
+- **Worked example (settling microplastics with vertical mixing):**
+
+```yaml
+mode:
+  Fdrift2D: false
+  Fdrift3D: true
+  time_dir: 1.0
+  w_positive: up
+
+numerics:
+  dt: 600.0
+  integrator: rk2
+  uv_interp: barycentric
+  w_interp: barycentric
+  temporal_interp: true
+  output_freq: 6
+  diffusion:
+    enabled: true
+    scheme: uniform
+    az_enabled: true
+    var_az: Av
+    az_dt_sub_max: 60.0       # 10 column sub-steps per 600 s outer step
+    seed: 12
+
+mesh:
+  type: fesom2
+  meshpath: path/to/fesom.mesh.diag.nc
+
+data:
+  ncinput: path/to/output_dir/
+  inicloud: seeds.dat
+  output_path: microplastics.zarr
+  time_averaging: mean
+
+time:
+  start_time_idx: 0
+  n_steps: 144
+  on_exhausted: stop
+
+modules:
+  buoyancy:
+    w_sink:
+      source: normal
+      mean: 5.0e-4            # m/s, positive down (negative values rise)
+      sd: 1.0e-3
+    surface_outcome: clamp_alive
+    bed_outcome: to_settled
+    guard:
+      layer_fraction: 0.5
+    seed: 12
+```
+
+  For rising fish eggs (no absorption at either boundary), use a negative
+  `w_sink` (for instance `source: constant`, `value: -1.0e-3`, or
+  `source: seed_column`, `column: 7` with negative values in column 7 of
+  `seeds.dat`) with `surface_outcome: clamp_alive` (or `to_surfaced` when
+  `z_levels[0] == 0` and particles should stay at the surface) and
+  `bed_outcome: clamp_alive`. For buoyant oil droplets that form a surface slick
+  and are re-entrained by waves, pair a negative `w_sink` with
+  `surface_outcome: to_surfaced`, `bed_outcome: clamp_alive`, and
+  `reentrain: {tau: 3600.0, depth: [2.0, 3.2]}` (keeping `|dt| ≪ tau`).
+  `to_surfaced` without `reentrain` keeps a particle at the surface for good,
+  whatever the vertical diffusion (one line of the run log says so).
+
+- **Validation:** unit, configuration, preflight, and capability checks live in
+  `tests/test_buoyancy_module.py`; default-tier configured column runs
+  (forward/backward return, FESOM-C sigma column following moving surface
+  elevation, reduced reference replays, status/reason/statistics checks,
+  sharding and `--stop-every` resume bitwise identity, and backward refusal)
+  live in `tests/test_buoyancy_runs.py`; default-tier configured re-entrainment
+  runs (residence per surfacing, exact draw replay, default-mode reasons,
+  reduced oil-droplet smoke case, sharding, `--stop-every` resume, thread
+  invariance, statistics items and velocity masks, refused resume on changed
+  `tau`, and a sigma column following the moving end-of-step bed) live in
+  `tests/test_buoyancy_reentrain.py`; slow-tier statistical validation
+  against analytic and finite-volume advection–diffusion solutions (well-mixed
+  column with and without sub-steps, closed-column equilibrium forward and
+  backward, rising fish eggs, settling microplastics, oil droplets surfacing and
+  re-entering after Nordam et al. (2023), mixed-layer residence, and a sigma
+  column) lives in `tests/test_buoyancy_validation.py`.

@@ -26,7 +26,7 @@ mode:
 numerics:
   dt: 60.0                      # 0.3 of the time (220 s) in which waves of 2 m and a wind of 10 m/s mix
                                 # this oil into the water: about 5 % too much evaporation; 300 s gives 22 %
-                                # (docs/oil.md 2.3).  Stronger wind: a shorter step; the end of the run tells
+                                # (docs/oil/physics.md 2.3).  Stronger wind: a shorter step; the end of the run tells
   integrator: rk2
   uv_interp: barycentric        # required for node-layout unod/vnod
   w_interp: barycentric         # engages the fused 3-D RK2 kernel

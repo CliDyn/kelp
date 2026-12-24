@@ -1,0 +1,92 @@
+# =========================================================================
+# Example: 3-D passive meltwater tracking (run C of the iceberg chain) on a
+# FESOM2 global mesh with node velocities (unod, vnod, w), vertical mixing
+# (az_const), T/S sampling along trajectories, and monthly weighted counts
+# in kilograms.
+#
+# The seed file (water.dat) is written by utils/iceberg_seeds.py meltwater
+# from the trajectory store of the parent iceberg run (run A) and, when
+# breakup is enabled, the fragment run (run B):
+#   lon lat depth release_sec weight_kg
+#
+# Keep time.start_date equal to --start and numerics.dt equal to --dt passed
+# to utils/iceberg_seeds.py meltwater. Set time.n_steps to at least the
+# minimum printed by the tool (and to a multiple of numerics.output_freq).
+#
+# Paths below are placeholders -- edit them for the local machine.
+# Full reference: docs/iceberg.md, docs/statistics.md, and
+# docs/configuration.md.
+# =========================================================================
+mode:
+  Fdrift2D: false
+  Fdrift3D: true
+  time_dir: 1.0
+  var_u: unod                   # daily node velocities; element u/v use uv_interp: leastsq
+  var_v: vnod
+  var_w: w                      # model vertical velocity at interfaces
+  var_eta: ssh
+  sample_vars: [temp, salt]     # temperature and salinity sampled along each water trajectory
+  track_failure_reason: true
+
+numerics:
+  dt: 21600.0                   # 6 h step; must match --dt of utils/iceberg_seeds.py meltwater
+  integrator: rk2
+  uv_interp: barycentric        # required for node-layout unod/vnod
+  w_interp: barycentric         # engages the fused 3-D RK2 path
+  sample_interp: barycentric
+  elem_search: local
+  temporal_interp: true
+  temporal_reconstruction: linear
+  output_freq: 4                # daily trajectory output at 6 h steps
+  checkpoint_freq: 120
+  diffusion:
+    enabled: true
+    scheme: uniform
+    kh_zonal: 0.0
+    kh_meridional: 0.0
+    az_enabled: true            # vertical mixing of meltwater parcels
+    az_const: 1.0e-4            # m2 s-1
+    seed: 7
+
+mesh:
+  type: fesom2
+  meshpath: path/to/fesom2_mesh/fesom.mesh.diag.nc
+  rotation: fesom2              # polar-safe tracking frame; geographic output
+
+data:
+  ncinput: path/to/fesom2_output          # same ocean output as the iceberg runs
+  inicloud: path/to/water.dat             # 5-column seed file from utils/iceberg_seeds.py meltwater
+  output_path: tracks_meltwater.zarr
+  time_averaging: mean                    # end-stamped daily ocean means
+
+time:
+  start_date: "2005-01-02"                # must match --start of utils/iceberg_seeds.py meltwater
+  n_steps: 1448                           # at least the minimum printed by iceberg_seeds.py, multiple of output_freq
+  on_exhausted: stop
+  num_runs: 1
+
+statistics:
+  output_path: meltwater_statistics.zarr
+  trajectories: {sample: 0.05, seed: 7}   # keep a 5 % sample of trajectories; statistics see every particle
+  weights:
+    quantum: 1000.0                       # kg; matches mass_quantum_kg of the iceberg runs
+    units: kg
+  grids:
+    so: {lonlat: {lon: [-180, 180, 1.0], lat: [-80, -40, 1.0]}}
+  depth_bins:
+    upper: [0.0, 50.0, 150.0, 300.0, 1000.0, 6000.0]
+  windows:
+    month: {every: 1M}
+  items:
+    - name: meltwater_mass
+      type: counts
+      grid: so
+      depth_bins: upper
+      by: [cell, depth, window]
+      window: month
+      weighted: true                      # mass-weighted presence (kg * step ends) per cell, depth layer and month
+    - name: meltwater_budget
+      type: budget
+      by: [window]
+      window: month
+      weighted: true                      # total meltwater mass by status (not_released, alive, outside)

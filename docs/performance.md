@@ -156,7 +156,7 @@ again since.
 **[The cost of a `face_transports` item and of `first_of_set` on a `crossings` item
 is not yet measured; it will be added here from the cost benchmark.]** What their
 memory is follows from the item shapes and is printed by `kelp info` and the run
-(`statistics.md` §6.15, §6.17, §11).
+(`statistics/transports.md` §6.15, §6.17, `statistics/memory_and_cost.md` §11).
 
 ### Generic RK driver (`velocity_add` terms)
 
@@ -490,7 +490,7 @@ other meshes, and real forcing archives.
   measured. The tracking itself is unchanged (it computes in float64). The rounding bounds of a
   stored position (0.85 m in longitude beyond ±128°, 0.42 m in latitude beyond ±64°, 0.24 mm in
   depth at 4–8 km) rule the key out for analyses of sub-metre position differences
-  (`io_and_time.md` §5.1).
+  (`io_and_time/output.md` §5.1).
 - **Resumable runs (`--resume` / `--max-wall` / `--stop-every`):**
   - **Fixed-length legs.** `--stop-every N` stops every job at the first global step after its
     start that is a multiple of `N`, so the shards of a run stop at the same step and their next

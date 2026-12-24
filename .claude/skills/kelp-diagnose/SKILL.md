@@ -46,7 +46,7 @@ only" included).
    `off (Numba threading layer)` means the `workqueue` layer forced synchronous reads).
    `rec=` dominant → the writer branch (chunking, `output_freq`).
    `stat=` (only with a `statistics:` section) dominant → the statistics items, not the
-   tracker: their cost per particle-step is in `docs/statistics.md` §11 (those rows were
+   tracker: their cost per particle-step is in `docs/statistics/memory_and_cost.md` §11 (those rows were
    measured while the binning and accumulation ran on one thread; the integer accumulation
    of the dense arrays and the endpoint sampling now run as parallel loops and the rows have
    not been measured again — so `stat=` that stays flat when threads are added, ~1 core

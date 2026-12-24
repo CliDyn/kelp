@@ -8,7 +8,7 @@ budget into legs and resumed.  The legs of a shard are merged with ``--kind
 legs``, the shards of a pulse with ``--kind shards``, the pulses with ``--kind
 jobs``.  No diffusion and no stochastic beaching, so the particles are
 independent and the jobs merge must equal one run with ``time.release_dates``
-= the three start dates wherever ``docs/statistics.md`` §8 promises equality.
+= the three start dates wherever ``docs/statistics/merging.md`` §8 promises equality.
 
 * Three pulses on the hourly grid, one day apart, across the month boundary
   (2001-01-31, 02-01, 02-02); the same ten seeds in every pulse; maximum age

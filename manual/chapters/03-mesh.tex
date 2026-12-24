@@ -308,9 +308,9 @@ corners, and the velocities stay on the cell faces ($u$ on the east face, $v$ on
 they are interpolated with the flux scheme of \citet{delandmeter2019parcels} (\conf{uv\_interp: side},
 set by the key; \cref{sec:mesh-sides}). The fluxes use the model's face widths \code{e2u}, \code{e1v}, so no flow crosses a
 closed face and the model's discrete continuity carries over; land has zero velocity, and one ring of
-dry cells around the wet region holds a particle that reaches the coast, alive and at rest (in
-two-dimensional runs with \conf{windage} or \conf{stokes}, a particle pushed onto land ends \code{OUTSIDE}
-instead; \cref{sec:mod-sides}). The layout
+dry cells around the wet region holds a particle that reaches the coast, alive and at rest (in runs with
+physics modules and beaching off, a particle pushed onto land ends \code{OUTSIDE} instead, and with
+\conf{numerics.beaching} enabled it strands as \code{BEACHED}; \cref{sec:mod-sides,sec:life-beach}). The layout
 of the raster --- east-west halo columns, a T- or F-point-pivot north fold, with or without the halo, or
 a crop with open edges --- is read from the coordinates, and every raster is brought to one canonical
 form, so the seam and the fold become ordinary interior sides of \fn{Mesh.sides}. Three-dimensional runs use z-levels with partial
@@ -517,7 +517,10 @@ axis (sides W and E) or $+\eta$ axis (sides S and N). A velocity record stores a
 one-dimensional array $u$ of shape $(S,)$ or $(K,S)$ (with an empty $v$ array of the same dtype,
 \code{uv\_layout = "side"}, and zero on land sides), so even a tile joint where an east side of one cell
 meets a north side of another needs no separate handling. Optional arrays \code{side\_width} of shape $(S,)$
-and \code{cell\_area} of shape $(E,)$ carry the model's face lengths and cell areas; in three dimensions,
+and \code{cell\_area} of shape $(E,)$ carry the model's face lengths and cell areas, and the required
+boolean mask \code{closed\_sides} of shape $(S,)$ marks every side that carries no flow at any level
+(land behind the side, with or without a dry cell in the mesh; a single-cell side that is not closed is
+an open edge of a regional mesh). In three dimensions,
 \code{SideGrid.vertical} holds a \fn{ZLevelSides} with the reference interface depths \code{zw} (matching
 \code{mesh.sigma}), each cell's bottom thickness \code{cell\_bottom\_e3}, the single partial level
 \code{side\_kb} and thickness \code{side\_e3} of each side, and \code{cell\_metres} (\code{"shrunk"} or
@@ -531,9 +534,10 @@ fold behaves as an ordinary interior side during localization, interpolation and
 At mesh load, \fn{check\_side\_grid} checks array shapes and ranges, verifies that wet cells precede dry
 cells, have four different corner nodes and carry positive finite areas and widths, ensures every side belongs to one or two wet cells, and
 checks that any two cells sharing a side name the same two corner nodes with opposite outward signs; two
-distinct single-cell sides may lie on the same pair of corner nodes only when the reader marks both as dry
-(for instance beside a dry pivot of a T-fold). Reader-private arrays needed to gather records live in the
-opaque slot \code{Mesh.reader\_data}.
+distinct single-cell sides may lie on the same pair of corner nodes only when \code{closed\_sides} marks
+both as closed (for instance beside a dry pivot of a T-fold). From \code{closed\_sides}, \fn{coast\_cells}
+derives the two per-cell coast flags used by \fn{build\_boundary\_info} (\cref{sec:life-beach}).
+Reader-private arrays needed to gather records live in the opaque slot \code{Mesh.reader\_data}.
 
 \paragraph{Refused options.} A reader whose declaration (\fn{ReaderDeclaration} in
 \srcfile{readers/\_declare.py}) sets \code{velocity\_layout} to \code{"side"} selects
@@ -545,7 +549,10 @@ integrators other than \code{euler}, \code{rk2} and \code{rk4} (hence \code{rk45
 schemes other than \code{uniform} (hence \code{em} and \code{m1}), unequal \conf{kh\_zonal} and
 \conf{kh\_meridional} in three dimensions, and three-dimensional diffusion with porous partial cells
 (\code{cell\_metres = "porous"});
-beaching (\conf{numerics.beaching.enabled}); \conf{numerics.elem\_search: walk} in three dimensions (it is
+beaching without \conf{on\_failure} in \conf{beaching.criteria}, or with \conf{depth}, \conf{use\_eta},
+\conf{dry\_mask\_var} or \conf{zone\_depth} (beaching with \conf{on\_failure}, optionally combined with
+\conf{coastal\_element} or \conf{stochastic}, is supported in two and three dimensions;
+\cref{sec:life-beach}); \conf{numerics.elem\_search: walk} in three dimensions (it is
 supported in two dimensions); \conf{mode.uv\_vertical: linear}; \conf{mode.max\_levels} smaller than the
 mesh's full interface count in three dimensions; and three-dimensional runs on a mesh without
 \code{sides.vertical} or with a vertical grid other than \fn{ZLevelSides}. Uniform isotropic horizontal
@@ -563,9 +570,9 @@ layout agree, and in three dimensions that \code{mesh.sigma} equals \code{sides.
 hook on starting records) before any output. Physics modules follow the capability matrix
 (\cref{sec:mod-capabilities}) and the rules of \cref{sec:mod-sides}: in three dimensions a side-velocity
 mesh runs \code{buoyancy} (constant speeds and settling laws), \code{dvm}, \code{biofouling},
-\code{regulated\_sinking}, and \code{bgc\_traits} (row \code{side\_3d} refuses all other modules), and in
-two dimensions \code{windage}, \code{stokes} (also with \code{uniform} horizontal diffusion), and
-\code{bgc\_traits}; \code{windage} and \code{stokes} in three dimensions, \code{oil}, \code{iceberg},
+\code{regulated\_sinking}, \code{bgc\_traits}, \code{windage}, and \code{stokes} (\code{source: waves};
+row \code{side\_3d} refuses all other modules), and in two dimensions \code{windage}, \code{stokes} (also
+with \code{uniform} horizontal diffusion), and \code{bgc\_traits}; \code{oil}, \code{iceberg},
 \code{sea\_ice}, and auxiliary streams whose reader is the C-grid mesh itself are refused. The seeding helpers
 \fn{generate\_grid} and \fn{generate\_around\_point} retain only points that fall inside wet cells
 (\code{cell\_levels > 0}).
@@ -577,7 +584,8 @@ C-grid ocean model with fixed z-levels requires only a reader module and its reg
 \srcfile{readers/\_\_init\_\_.py}, with no change to the tracking core, integrators or statistics. The reader
 contract, declaration hooks and helper functions are documented in \code{docs/writing\_a\_cgrid\_reader.md}.
 
-\codeanchor{\raggedright \fn{SideGrid} (with \code{az\_columns}), \fn{ZLevelSides} and \fn{check\_side\_grid}
+\codeanchor{\raggedright \fn{SideGrid} (with \code{closed\_sides} and \code{az\_columns}), \fn{ZLevelSides},
+\fn{coast\_cells} and \fn{check\_side\_grid}
 (\srcfile{core/side\_grid.py}); \fn{compact\_sides}, \fn{gather}, \fn{w\_from\_side\_fluxes},
 \fn{az\_at\_interfaces} and \fn{refuse\_other\_times} (\srcfile{readers/\_sides.py}); \fn{MeshOption} and
 \fn{ReaderDeclaration} (\srcfile{readers/\_declare.py}); \fn{refuse\_run}, \fn{check\_layout} and
@@ -602,8 +610,10 @@ Three further tables are built from the connectivity when a run needs them and a
   \item[Element neighbours.] For each element, the element across each of its edges, or none at the coast;
     an edge shared by more than two elements is an error. Used by the edge least-squares scheme and by
     element tracking (\cref{sec:hvel-edge,sec:loc-walk}), and built when the run starts if either is on.
-  \item[Coastal flags.] An element is coastal when one of its edges belongs to no other element; used by
-    the beaching model (\cref{sec:life-beach}).
+  \item[Coastal flags.] On node and element meshes, an element is coastal when one of its edges belongs to no
+    other element; on side-velocity meshes (\code{Mesh.sides}), \fn{coast\_cells} flags wet cells from
+    \code{SideGrid.closed\_sides} so closed coasts are distinguished from open edges. Used by the beaching
+    model (\cref{sec:life-beach}) and by three-dimensional horizontal kick rejection at closed raster borders.
   \item[Element areas.] Read from the model's mesh file when present (FESOM2 mesh diagnostics provide them;
     ASCII meshes and regional extracts do not);
     otherwise the spherical excess of the element's fan of triangles, times the square of the mesh radius.

@@ -103,7 +103,7 @@ strictly by `kelp.statistics.config.parse_statistics`, and the optional
    the window midpoints (`_shift_to_midpoints`) — the velocity is effectively
    valid at the middle of the window it averages. A reader that resolves each
    record's time itself (`fesom14`) already returns the window centres: no
-   shift, and `data.time_averaging` is refused (`io_and_time.md` §3). For
+   shift, and `data.time_averaging` is refused (`io_and_time/time_axis.md` §3). For
    every other reader, stamps that are not the window end (e.g. the window
    start) are declared with `data.time_stamp` + `data.time_window`; the
    dataset's axis is then resolved to the window centres when it is opened
@@ -126,7 +126,7 @@ strictly by `kelp.statistics.config.parse_statistics`, and the optional
    (`statistics.md`). Outside the run, `kelp.statistics.sample_velocity` /
    `FlowSampler` read the velocity a configuration's run would read at given
    points and release offsets through the same reader, clock and refusals,
-   without stepping (`statistics.md` §6.18); `utils/seed_by_transport.py` uses it
+   without stepping (`statistics/velocity_and_seeds.md` §6.18); `utils/seed_by_transport.py` uses it
    to weight seeds by transport.
 
    In **resume mode** (`numerics.resume: auto`, `numerics.max_wall_minutes`
@@ -185,7 +185,7 @@ driver that calls `load_mesh` directly must apply them itself.
 ### Capability matrix of physics modules
 
 A physics module written against `kelp.api.Module` and configured under the
-optional `modules:` section (`configuration.md` §8) declares its per-particle
+optional `modules:` section (`configuration/modules.md` §8) declares its per-particle
 properties (record-scope or 1-D trajectory-scope), the resources it writes and
 reads, its random-stream identifiers, its backward-tracking policy, its
 boundary outcomes, its status proposals (and optional `backward_proposals`),
@@ -198,7 +198,7 @@ hooks this version drives: `init_particles` (optionally writing
 through the generic RK driver), `velocity_lock` (Stage 3, state-kind lock to the masked ice stream velocity
 with horizontal-diffusion `kh_scale` restore, or field-kind lock re-evaluated
 at every RK stage with horizontal diffusion unchanged),
-`vertical_velocity` (the vertical column step; `configuration.md` §8,
+`vertical_velocity` (the vertical column step; `configuration/modules.md` §8,
 `dev/engine.md`), `post_step` (in 2-D and 3-D), and `post_resolve` (Stage 7b,
 booking outcomes after status resolution against the pre-activation baseline).
 Ten built-in physics modules ship: `buoyancy` (`kelp.modules.buoyancy`, id
@@ -238,7 +238,7 @@ capsize, run aground and float again, and slide along coasts and ice shelves;
 Properties are carried, checkpointed (except
 `restart=False` diagnostics and transient flags), and resumed, and runs without
 modules remain byte-identical (except for the FESOM2 rotated-frame vector
-refusal, `io_and_time.md` §2).
+refusal, `io_and_time/finding_files.md` §2).
 
 Before any output is opened, the module registry checks every configured module
 against the facts of the run (backend, mesh family, vertical coordinate,
@@ -337,7 +337,7 @@ sample any requested scalar fields and append the snapshot to the writer
 written as NaN positions, `mask_dormant_for_record` with `expired_hidden`;
 velocities of particles that did not move with them through the whole
 step written as NaN, `mask_inactive_velocity`; the record labelled with the time
-at the end of the step — output format 2, `io_and_time.md` §5).
+at the end of the step — output format 2, `io_and_time/output.md` §5).
 
 **Building the velocity payload.** The first job of each step is to obtain the
 velocity field the integrator will use. There are two modes, and the
@@ -419,20 +419,22 @@ to their pre-step position and marked OUTSIDE.
   combine `select(S == 0, U, U + S)`, optional lock pass on `alpha != 0` with
   3-D `W` zeroing and `select` replacement, final arrival check, and all-masked
   hold/revert); for families that dispatch to `"unfused"`, it calls the unfused
-  integrator on the whole array with `stage_hook`, `final_hook`, and `w_hold`.
+  integrator on the whole array with `stage_hook`, `final_hook`, and `w_hold`;
+  for `"side_3d"`, it calls `numerics/side_velocity.py:side_step_3d` on the
+  whole array with `stage_hook` (and refuses a velocity lock).
   When horizontal diffusion runs (`split` or `split_rk`), `_restore_locked_kick`
   restores every kicked array where `kh_scale == 0` right after the horizontal
   kick and before any `A_z` kick. When every velocity term is zero and
   `alpha == 0`, the generic driver reproduces the reference step bit for bit.
-  Unsupported families (`pchip_*`, `*_dl` depth-linear, `side_3d`,
-  `euler_combined_em`, and `rk45`) are refused before any output.
+  Unsupported families (`pchip_*`, `*_dl` depth-linear, `euler_combined_em`,
+  and `rk45`) are refused before any output.
 - In a pure sea-ice run
   (`ResolvedModules.primary_mask` set by `modules.sea_ice`), `euler_step` /
   `rk2_step` / `rk4_step` receive `ice=IceStepArgs(...)` and dispatch to
   `numerics/ice_drift.py:ice_step_2d`, which evaluates every stage with the
   concentration-masked barycentric stencil, records the `all_masked`, `outside`,
   and step-start concentration scratch arrays, and checks arrival containment
-  (`sea_ice.md` §1).
+  (`sea_ice/pure.md` §1).
 
 The velocity-interpolation method is described in `velocity_interpolation.md`
 and `interpolation.md`, the integration schemes in `time_integration.md`, the
@@ -516,7 +518,7 @@ snapshot is then handed to `writer.append` (which casts the float record
 variables — including written record-scope float module properties — to float32
 only with `numerics.output_float32`; 1-D trajectory-scope summaries stay in
 their declared dtype and the run itself stays float64,
-`io_and_time.md` §5). Restart checkpoints are written at
+`io_and_time/output.md` §5). Restart checkpoints are written at
 the configured interval. Field sampling is covered in `field_sampling.md` and
 the rotated frame in `coordinate_frame.md`.
 
@@ -648,7 +650,7 @@ particle is in.
 | `sigma` | `(K,)` | vertical interfaces — physical depths for z-level meshes, sigma values for sigma meshes; empty for 2D |
 | `vertical_coord` | `"zlevel"` / `"sigma"` | selects the vertical-geometry backend |
 | `rotation_angles` | `(α,β,γ)` or `None` | the Euler frame the coordinates live in; `None` = geographic |
-| `metadata` | `dict` | reader and run facts: e.g. the u/v data prefix `uv_data_last` (int `(N,)`; HEALPix, and FESOM 1.4's last wet level per column), the FESOM2 element bottoms `uv_data_last_elem` (int `(E,)`, each element's last wet layer) and `elem_bed` (float `(E,)`) from the mesh diagnostic's `nlevels` / `zbar_e_bottom` (with `elem_ulevels` when it has `ulevels`), the last wet layer of FESOM2's nodes and elements, `node_last_layer` (int `(N,)`, from `nlevels_nod2D`) and `elem_last_layer` (int `(E,)`, from `nlevels`), below which a missing velocity is zero (`io_and_time.md` §2), and `scalars_filled_down` (HEALPix, FESOM 1.4), which the module scalars read near the bed (`field_sampling.md` §2), `mesh_cut` (regional-extract / crop tag set by the FESOM2 and HEALPix readers), `bed_stepped` (`True` on HEALPix when the bed comes from the deepest finite level), `node_first_layer` / `elem_ulevels` (ice-shelf cavity layers), and the uncut level table `sigma_full`; shared by shallow copies of the mesh |
+| `metadata` | `dict` | reader and run facts: e.g. the u/v data prefix `uv_data_last` (int `(N,)`; HEALPix, and FESOM 1.4's last wet level per column), the FESOM2 element bottoms `uv_data_last_elem` (int `(E,)`, each element's last wet layer) and `elem_bed` (float `(E,)`) from the mesh diagnostic's `nlevels` / `zbar_e_bottom` (with `elem_ulevels` when it has `ulevels`), the last wet layer of FESOM2's nodes and elements, `node_last_layer` (int `(N,)`, from `nlevels_nod2D`) and `elem_last_layer` (int `(E,)`, from `nlevels`), below which a missing velocity is zero (`io_and_time/finding_files.md` §2), and `scalars_filled_down` (HEALPix, FESOM 1.4), which the module scalars read near the bed (`field_sampling.md` §2), `mesh_cut` (regional-extract / crop tag set by the FESOM2 and HEALPix readers), `bed_stepped` (`True` on HEALPix when the bed comes from the deepest finite level), `node_first_layer` / `elem_ulevels` (ice-shelf cavity layers), and the uncut level table `sigma_full`; shared by shallow copies of the mesh |
 
 The spatial search index (grid hash with its `(N, 3)` node coordinate table
 `_node_xyz`, plus a lazily built KD-tree) is attached to the mesh by
@@ -729,7 +731,7 @@ run and is the object passed into, and returned from, every integrator step.
 
 ## 4. Where to go next
 
-Each subsystem has (or will have) its own focused document. This overview only
+Each subsystem has its own focused document. This overview only
 names the boundaries; the depth lives there.
 
 - **`localization.md`** — how a particle's position is mapped to a mesh node
@@ -789,11 +791,13 @@ names the boundaries; the depth lives there.
   (`modules.regulated_sinking`): relaxation and logistic sinking-index laws
   driven by 3-D dissolved inorganic nitrogen.
 - **`iceberg.md`** — icebergs (`modules.iceberg`): drift with the current over the
-  draft, the wind and the sea ice, melt, capsize, grounding, coasts and ice
-  shelves, sizes in the seed file, and maps of the meltwater.
-- **`interpolation.md`** *(exists)* — formula-level reference for every
+  draft, the wind and the sea ice, melt, capsize, grounding, breakup: keys, choice of
+  the melt, refusals, and the index of `iceberg/inputs.md` (fields, seed file, coasts),
+  `iceberg/physics.md` (equations), `iceberg/output.md` (output, statistics) and
+  `iceberg/meltwater.md` (runs of the fragments and the meltwater).
+- **`interpolation.md`** — formula-level reference for every
   interpolation method, keyed by config option.
-- **`configuration.md`** *(exists)* — the full YAML configuration reference:
+- **`configuration.md`** — the full YAML configuration reference:
   every option, the file-discovery rules, and the common pitfalls.
 
 ## 5. References

@@ -697,7 +697,7 @@ def test_info_prints_the_weights(tmp_path):
 ], ids=["release_depth_in_2d", "depth_in_2d"])
 def test_info_refuses_what_the_config_decides(tmp_path, stats, pat):
     """kelp info refuses what the configuration alone decides, as kelp run does
-    (docs/configuration.md §7.5): exit 1 and the reason on stderr, not a summary."""
+    (docs/configuration/statistics_checks.md §7.5): exit 1 and the reason on stderr, not a summary."""
     out = _info(_yaml_config(tmp_path, stats))
     assert "RC 1 IMPORTED []" in out.stdout, (out.stdout, out.stderr)
     assert "error: statistics:" in out.stderr and pat in out.stderr, out.stderr
