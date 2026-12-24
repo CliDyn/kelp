@@ -1146,8 +1146,9 @@ class Iceberg:
             tuple(PropertySpec(name, "float64", initial=0.0, units="m", long_name=text)
                   for name, text in _SIZE_PROPERTIES)
             + (PropertySpec("berg_water_depth", "float64", initial=0.0, units="m",
-                            long_name="depth of the water at the berg (bed of the nearest node "
-                                      "plus elevation), 0 where not known"),
+                            long_name="depth of the water at the berg (bed of the nearest node, "
+                                      "on C-grids of the containing cell, plus elevation), 0 "
+                                      "where not known"),
                PropertySpec("berg_mass", "float64", initial=0.0, units="kg",
                             long_name="mass of all bergs of the particle"),)
             + tuple(PropertySpec(name, "int64", initial=0, units=quanta, long_name=text)
@@ -1402,7 +1403,8 @@ class Iceberg:
         if self.settings["grounding"] and not np.any(np.asarray(context.depth) > 0.0):
             raise ValueError("grounding needs the bed depth and the mesh has none "
                              "(zbar_n_bottom of the FESOM2 mesh file; a depth variable or 3-D "
-                             "output on HEALPix); valid: a mesh with depths, or grounding: false")
+                             "output on HEALPix; a bathymetry or a mesh file with levels on a "
+                             "C-grid); valid: a mesh with depths, or grounding: false")
         full, kept = context.z_levels_full, len(levels)
         asked = {r.var for r in self.required_fields() if r.depth_from}
         if full is None or len(full) <= kept or not asked:
@@ -1452,8 +1454,15 @@ class Iceberg:
                              ) from None
 
     def _check_edges(self, context) -> None:
-        """A regional mesh, whose open edges would hold the bergs, unless that is asked for."""
+        """A regional mesh, whose open edges would hold the bergs, unless that is asked for; a
+        mesh that knows its open edges needs no such setting and takes none."""
         if self.settings["boundaries_as_coast"]:
+            if context.open_edges_known:
+                raise ValueError("boundaries_as_coast: true, and this mesh knows its open edges: "
+                                 "bergs leave there and slide along the coast; valid: no "
+                                 "boundaries_as_coast")
+            return
+        if context.open_edges_known:
             return
         if context.mesh_cut is not None:
             what = f"the mesh is cut out of a larger one ({context.mesh_cut})"
@@ -1596,6 +1605,11 @@ class Iceberg:
         if cfg["grounding"] and context.bed_stepped:
             notes.append("bed: stepped, the lower interface of the deepest level with data (the "
                          "store has no depth variable)")
+        if context.open_edges_known:
+            bed = ("" if not np.any(context.depth > 0.0) else "the bed is that of the "
+                   + ("cell" if len(context.z_levels) else "nearest node") + ", ")
+            notes.append(f"{bed}the sea surface at 0 m; bergs slide along closed sides and leave "
+                         "through open edges")
         size = sum(np.dtype(p.dtype).itemsize for p in self.properties())
         return tuple(notes) + (f"state: {size} bytes per particle",)
 

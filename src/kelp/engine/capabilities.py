@@ -204,6 +204,10 @@ class CapabilityRow:
 
 #: the reason of the rows that allow a module with velocities on the cell sides in 3-D
 _SIDE_3D = "the bed, the layer and the fields of the containing cell"
+#: the reason of the rows that refuse icebergs in a run with diffusion
+_ICEBERG_DIFFUSION = (
+    "numerics.diffusion.enabled: true; a random walk stands for unresolved eddies acting on water "
+    "parcels, not on a berg of hundreds of metres; valid: numerics.diffusion.enabled: false")
 
 ROWS: Tuple[CapabilityRow, ...] = (
     CapabilityRow("rk45", "numba", "*", "*", "rk45", "*", "*", False,
@@ -226,9 +230,13 @@ ROWS: Tuple[CapabilityRow, ...] = (
                   "stokes", True, _SIDE_3D),
     CapabilityRow("side_3d_sea_ice", "numba", "side", "z_level", "*", "*",
                   "sea_ice/two_state", True, _SIDE_3D),
+    CapabilityRow("iceberg_side", "numba", "side", "*", "*", "off", "iceberg", True,
+                  "icebergs with the current, the bed and the ice of the containing cell"),
+    CapabilityRow("iceberg_side_diffusion", "numba", "side", "*", "*", "*", "iceberg", False,
+                  _ICEBERG_DIFFUSION),
     CapabilityRow("side_3d", "numba", "side", "z_level", "*", "*", "*", False,
                   "with velocities on the cell sides a 3-D run takes buoyancy, dvm, biofouling, "
-                  "regulated_sinking, bgc_traits, windage, stokes and sea_ice with mode: "
+                  "regulated_sinking, bgc_traits, windage, stokes, iceberg and sea_ice with mode: "
                   "two_state"),
     CapabilityRow("buoyancy_2d", "*", "*", "2d", "*", "*", "buoyancy", False,
                   "buoyancy needs a 3-D run (mode.Fdrift3D: true)"),
@@ -255,11 +263,10 @@ ROWS: Tuple[CapabilityRow, ...] = (
     CapabilityRow("iceberg_healpix", "numba", "healpix", "*", "*", "off", "iceberg", True,
                   "icebergs on the HEALPix dual mesh"),
     CapabilityRow("iceberg_other", "*", "*", "*", "*", "off", "iceberg", False,
-                  "icebergs run on fesom2 or healpix meshes (z-levels in 3-D) in this version"),
+                  "icebergs run on fesom2, on healpix or on meshes with velocities on the cell "
+                  "sides (z-levels in 3-D) in this version"),
     CapabilityRow("iceberg_diffusion", "*", "*", "*", "*", "*", "iceberg", False,
-                  "numerics.diffusion.enabled: true; a random walk stands for unresolved eddies "
-                  "acting on water parcels, not on a berg of hundreds of metres; valid: "
-                  "numerics.diffusion.enabled: false"),
+                  _ICEBERG_DIFFUSION),
     CapabilityRow("biofouling_2d", "*", "*", "2d", "*", "*", "biofouling", False,
                   "the module moves particles in the vertical and needs a 3-D run; valid: "
                   "mode.Fdrift3D true"),

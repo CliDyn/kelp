@@ -117,7 +117,8 @@ class ColumnSource:
     ----------
     mesh : Mesh
     layout : str
-        ``"node"`` or ``"element"``, where ``u, v`` live.
+        ``"node"``, ``"element"`` or ``"side"``, where ``u, v`` live; on the sides ``v`` is
+        empty and the columns are those of the cells.
     table : kelp.numerics.column_mean.ColumnTable
         The columns of that layout (:func:`column_table_of`).
     arrays : tuple of six arrays
@@ -519,7 +520,8 @@ def sample_columns(fields, vel, mesh, state, *, tables,
         ``{module: {name: value}}`` of the preflight, for ``offset_const``.
     sample_interp : str
         ``numerics.sample_interp``, ``"barycentric"`` or ``"nearest"`` where a scalar is
-        averaged.
+        averaged; not looked at with velocities on the cell sides, where the containing cell
+        has the value.
 
     Returns
     -------
