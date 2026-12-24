@@ -1,5 +1,11 @@
 # Timing numbers and cost comparisons from run logs
 
+Steady step = the **median** of `step=` over steps ≥ 2 with `io < 0.5 s`, of the
+worst process; never "mean of the last 5 steps" (it caught a snapshot-read step
+and inflated a reported number: 1.187 → 0.997 s clean). Tag contaminated rows
+in the metrics file (`pre_fix`) instead of deleting them; logs → metrics table →
+figures as three scripts so any reported number regenerates with one command.
+
 Read when quoting a range or a speed number, splitting a phase per event, or answering
 "is re-running cheaper than storing?". The steady-step rule is in the skill itself.
 

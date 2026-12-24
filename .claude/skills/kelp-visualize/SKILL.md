@@ -35,6 +35,8 @@ choice: balance on #d9d9d9, 0.4 pt`).
 **Reference files (read the one a bullet points to):**
 - [references/palette.md](references/palette.md) — palettes against the ocean, contact sheets, line colours.
 - [references/spaghetti-and-insets.md](references/spaghetti-and-insets.md) — track maps with a zoom panel.
+- [references/from-statistics-store.md](references/from-statistics-store.md) — curves, tables and maps from a statistics store.
+- [references/figure-contract.md](references/figure-contract.md) — panels, titles, axis labels, the stamp of a figure that is shown to others.
 
 ## Which building block for which goal
 
@@ -70,70 +72,11 @@ choice: balance on #d9d9d9, 0.4 pt`).
   or `n_weight == 0` — quote or mask low-`n` cells; when faceted by `group` from a
   two-pass run, share one colour scale across compared groups and state each group's
   denominator) — all denominators are in kelp-analysis
-  `references/in-run-statistics.md`.
-- **Tables and summary curves from a statistics store** (no trajectory read; every
-  denominator and censoring rule in `kelp-analysis` `references/in-run-statistics.md`):
-  - *Region residence, connectivity and transit* (`regions`, plus `counts`/`snapshots`):
-    plot Kaplan–Meier survival curves from `first_stay_survival` (state `n` and
-    `censored_open` / `censored_beached` / `censored_outside` in the caption — never
-    plot completed stays alone as uncensored residence time); draw connectivity
-    matrices from `connectivity(res, item, kind=...)` (`first_entry`, `time`, `at_age`,
-    naming the kind and denominator); quote `n_exited` and `censored_fraction` of
-    `not_arrived` beside any `transit_times` histogram or table.
-  - *Dispersion, diffusivity and autocovariance vs age* (`age_moments`): plot vs
-    `ages_days` from `dispersion`, `diffusivity` (never clip negative values at 0; mark
-    `plateau_days` when shown), `davis_diffusivity`, and `velocity_autocovariance`
-    (quote `n_*` — or the minimum across plotted ages — and state `reached_zero` beside
-    any integral time scale).
-  - *Pair separation* (`pair_separation`): plot `mean_d2` (or `mean_dx2`, `mean_dy2`)
-    from `relative_dispersion` against `pair_age` on log–log axes, with the open-pair
-    count `n` and `closed` in the caption; a separation histogram is the item's `hist`
-    over `separation` at one `pair_age`, divided by its row sum (`hist` summed over
-    `separation` plus `hist_outside`: the open pairs at that age) and drawn as steps
-    on the bin edges (`separation_bins_km`), never as a smooth curve. An FSLE curve plots
-    `fsle_per_s` (per day: `× 86400`) against `scale_km` from `fsle`, one marker per scale,
-    the last scale left out (no next scale); the caption names the estimator (`mean_tau`
-    or `mean_inverse_tau`), the scale ratio and `completed` / `censored` per scale.
-  - *Transports and streamfunctions* (`face_transports`): a barotropic map is
-    `psi_north` (or `psi_east`) from `barotropic_streamfunction` drawn on the grid CORNERS
-    (`lon_corner`, `lat_edge`: `pcolormesh` takes them as the edges of cells centred on the
-    corners, or contour on the corners), a diverging palette centred on 0 when ψ changes
-    sign; an overturning section is `psi` from `overturning_streamfunction` over
-    (`lat_edge`, `vertical_edge`) with depth increasing downward. Draw or quote the
-    `residual` (barotropic) and the `outside` of `face_divergence` beside the map: a
-    non-zero residual marks where open tubes start or end, and the caption names the
-    reading (transport-weighted seeds in m³ s⁻¹, or a volume over the run), the units
-    attribute and the anchor (ψ = 0 at the first corner, or the first meridian or
-    parallel with one family).
-  - *Windowed time series from a store:* a store's `window` axis holds only covered
-    windows — reindex to the full calendar before plotting and leave uncovered windows
-    missing, never zero. A `budget` item gives stacked status curves per window
-    (`not_released`, `alive`, `beached`, `outside`); divide by the per-window sum over
-    `status`, not by the number released.
-  - *Uncertainty from hash classes* (`by: class`): draw `class_spread` totals or ratios
-    with their `standard_error` as error bars or a shaded band, and say in the caption
-    that it is the sampling error of the particles, not the variability of the flow.
-- **Maps from per-particle tables** (`along_path`, the end record in `_set`, `snapshots`
-  positions; no trajectory read): plot each particle at its release position
-  (`positions_at_age(res, item, age)` gives `release_lon` / `release_lat`; without a
-  per-particle `snapshots` item, the seed file row of each global particle index)
-  coloured by a column (`path_m`, `max_z`, `exposure_s`, `end_status`), or its end or
-  age position (`end_lon` / `end_lat`, the positions' `lon` / `lat`), as a scatter
-  for a few thousand particles and binned on a grid above that (for example
-  `np.histogram2d` of the positions with the column as weights, divided by the count,
-  or `bin_table` by an integer cell index); mask cells with few particles and state
-  `n`; leave `NaN` and `-1` rows (no sample, no contact, not reached) out and say how
-  many. A map of positions at an age shows `state == 1` (alive) particles and counts
-  the not-reached and ended ones in the caption.
-- **FTLE fields** (`kelp.statistics.analysis.ftle(res, item, age_days)`, a `DataArray`
-  `(pulse, [level,] row, column)` in `s-1` on the seed lattice): draw one pulse (and
-  level) with `pcolormesh` on the lattice's release longitudes and latitudes (the
-  `release_lon` / `release_lat` of `positions_at_age` reshaped to the lattice shape),
-  a sequential colour map from 0, `NaN` nodes (particles not alive at the age) left
-  blank; units per day (`× 86400`) when the owner reads days. The caption names the
-  age, forward or backward (a backward run gives attracting structures of the forward
-  flow; `attrs["direction"]`), the lattice spacing, and says that ridges are an indicator of attracting or
-  repelling structures, not a rigorous identification of material lines.
+  `references/store-denominators.md`.
+- **Curves, tables and maps from a statistics store** (survival, dispersion, pair separation, FSLE,
+  streamfunctions, windowed series, error bars from hash classes, per-particle tables, FTLE): what to plot
+  against what, and what the caption must say, is in
+  [references/from-statistics-store.md](references/from-statistics-store.md).
 - **Any node/element scalar as coloured mesh faces**: `plot_field(mesh, values)`.
 - **Where similar periods differ** (decades, seasons, runs that look alike as
   absolute maps): by default an ANOMALY montage — each period minus the mean over the periods,
@@ -253,50 +196,12 @@ git -C <campaign> add analysis/render_<product>.py && git -C <campaign> commit -
           transform=ax.transAxes, va="top", color="w")
   writer = imageio.get_writer(out_mp4, fps=fps, codec="libx264", ffmpeg_params=["-pix_fmt", "yuv420p"])  # imageio_ffmpeg's bundled binary
   ```
-- **Figure contract (defaults for a publication or presentation figure; an exploratory
-  look for the owner keeps only the checks — denominator, sign, labels):** one claim
-  per figure; panel arithmetic first — decades × bands must equal the requested
-  count (4 × 2 = 8, not 6); a POOLED dimension ("all seasons") is not a facet
-  (1 decade × 2 bands, all seasons pooled = 2 panels); make ONE cut, name it in the PLAN and in the filename;
-  every compared panel shares projection, extent, norm and colourbar; the panel
-  title is written in the CODE (a title described in the plan and absent from the
-  script reaches the report without its denominator) and carries the fields that
-  apply — always the denominator (released / surviving for a +N-yr snapshot, released /
-  shown for tracks) and data through / PARTIAL; season, band and τ when the figure has
-  them. A snapshot panel:
-  ```python
-  ax.set_title(f"{season} · {band_m[0]}–{band_m[1]} m · τ = +{tau_yr} yr · "
-               f"released {n_released:,} / surviving {n_surviving:,} · data through {data_through}{' — PARTIAL' if partial else ''}")
-  ```
-  (released N / surviving N — a +N-yr snapshot is survivors-only, so two
-  similar-looking panels can hide a 60 % loss); gates/regions labelled on the map. A run fact
-  the owner did not give (particles released, record interval, event definition) is read from
-  the store or the run's files, or stamped `NOT GIVEN` in the caption; it never gates the final
-  render. `data_through` from the store: `ds["time"][-1].dt.strftime("%Y-%m-%d").item()` (output
-  format 2 decodes `time` to dates in the forcing's calendar; ages and intervals in seconds need
-  `decode_times=False`); `units = "seconds"` has no dates — the forcing's first raw timestamp +
-  seconds, or `NOT GIVEN`. A format-1 store (no `kelp_output_format`) has no epoch either, and its
-  `time` is seconds only when the run interpolated in time (global attribute `temporal_interp = 1`);
-  a DISCRETE format-1 run stores the forcing RECORD INDEX of the step's start — the date is the
-  forcing's timestamp at that index (kelp-analysis "What the arrays mean"), else `NOT GIVEN`. Avoid
-  in a figure that compares panels: averaging seasons without saying so, tiny decade×τ
-  grids as a headline, grey spaghetti, normalise-to-own-max (an exploratory look the
-  owner asked for may use its own scales, labelled as such). An AXIS LABEL is the quantity
-  and its unit only; the kind of a time axis (release or event time) and the statistic's
-  definition (first crossing, mean, sign convention, an age cut, partial decades) go once into
-  the caption. An owner who asks for longer labels gets them:
-  ```python
-  ax.set_xlabel("year"); ax.set_ylabel("crossings per year")   # quantity + unit; axis kind and definitions → caption
-  TOTAL_ON = "caption"   # caption | twin axis | own panel | component axis (only when the owner says SAME axis, or the total is the claim; say why)
-  # "the total too / in the figure" → twin axis or own panel. The drawing branches on TOTAL_ON — no assert or raise pins one value.
-  ```
-  A pooled total drawn on the axis of its components squeezes them when it is several times
-  larger — `TOTAL_ON` decides where it goes. A figure is a pure function of ONE named cache directory:
-  stamp the cache path, the ENGINE commit that produced the data (run store attributes or
-  ledger, never the clone that renders) and the render script's own commit with a dirty flag
-  into the caption (`figure_helpers.write_caption` writes the stamp); commit the render script
-  BEFORE the final render, and keep it next to the cache
-  (`render_figs.py --cache-dir`), so the figure regenerates a year later.
+- **Figure contract** — for a figure in a talk or a publication, or one that compares panels, read
+  [references/figure-contract.md](references/figure-contract.md) before writing the script. In short: one claim per
+  figure; the number of panels equals the number asked for; compared panels share projection, extent, norm and colour bar;
+  the title, written in the code, names released and surviving (or shown) particles and the date the data reach, with
+  `PARTIAL` for an unfinished run; an axis label is quantity and unit only; the caption carries the cache path, the
+  engine commit of the data and the commit of the script. An exploratory look keeps denominator, sign and labels.
 - **Captions and superseded figures.** Every number or comparison in a caption comes from a
   table the render script wrote (formatted from its rows, never typed); the script writes
   `CAPTION_<name>.md` itself (`figure_helpers.write_caption`); a superseded figure is kept —

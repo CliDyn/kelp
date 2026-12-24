@@ -334,6 +334,19 @@ def test_page_too_long(tmp_path, monkeypatch):
     assert len(cds.check_pages(tmp_path, m)) == 1
 
 
+def test_skill_pages(tmp_path):
+    skill = tmp_path / ".claude" / "skills" / "s"
+    (skill / "references").mkdir(parents=True)
+    (tmp_path / "docs").mkdir()
+    (skill / "SKILL.md").write_text("[a](references/a.md)\n" + "x" * cds.MAX_SKILL)
+    (skill / "references" / "a.md").write_text("[b](b.md)\n" + "x" * cds.MAX_SKILL)
+    for name in ("b", "c"):
+        (skill / "references" / f"{name}.md").write_text("# T\n")
+    assert cds.check_pages(tmp_path, {}) == [
+        f".claude/skills/s/SKILL.md: {cds.MAX_SKILL + 21} bytes, more than {cds.MAX_SKILL}: split it",
+        ".claude/skills/s/references/c.md: no page of the skill links it"]
+
+
 def test_the_pages_of_this_repository():
     root = _SCRIPT.parents[1]
     assert cds.check_links(root) == []

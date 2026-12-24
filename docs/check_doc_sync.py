@@ -76,6 +76,8 @@ def check_anchors(doc_map: dict, root: pathlib.Path) -> list[str]:
 
 #: A page is at most this long (bytes): a reader takes it whole into its context.
 MAX_PAGE = 40_000
+#: The entry file of a skill is read for every task of that skill.
+MAX_SKILL = 18_000
 #: Longer pages that are still to be split: their length may only shrink.
 OVERSIZE = {
     "docs/architecture.md": 57_000,
@@ -90,6 +92,11 @@ OVERSIZE = {
     "docs/interpolation.md": 49_000,
     "docs/oil.md": 57_000,
     "docs/performance.md": 45_000,
+    ".claude/skills/kelp-config/SKILL.md": 71_000,
+    ".claude/skills/kelp-config/references/statistics.md": 57_000,
+    ".claude/skills/kelp-experiment/SKILL.md": 39_000,
+    ".claude/skills/kelp-experiment/references/campaign-templates.md": 42_000,
+    ".claude/skills/kelp-run/SKILL.md": 59_000,
     "docs/surface_drift.md": 48_000,
 }
 _LINK = re.compile(r"\[(?P<text>[^\]\n]*)\]\((?P<to>[^)\s]+)\)")
@@ -159,9 +166,16 @@ def check_links(root: pathlib.Path) -> list[str]:
     return problems
 
 
+def _too_long(root: pathlib.Path, page: pathlib.Path) -> list[str]:
+    name = page.relative_to(root).as_posix()
+    limit = OVERSIZE.get(name, MAX_SKILL if page.name == "SKILL.md" else MAX_PAGE)
+    size = len(page.read_bytes())
+    return [f"{name}: {size} bytes, more than {limit}: split it"] if size > limit else []
+
+
 def check_pages(root: pathlib.Path, doc_map: dict) -> list[str]:
     """Pages of a guide (``docs/<topic>/``) that its index ``docs/<topic>.md`` does not link, pages
-    without an entry in the map, and pages that are too long."""
+    without an entry in the map, pages that are too long, and skill pages that nothing links."""
     problems, mapped = [], {e.get("doc") for e in doc_map.values()}
     for page in sorted((root / "docs").rglob("*.md")):
         name = page.relative_to(root).as_posix()
@@ -171,9 +185,14 @@ def check_pages(root: pathlib.Path, doc_map: dict) -> list[str]:
         index = folder.with_suffix(".md")
         if index.exists() and f"({folder.name}/{page.name})" not in index.read_text():
             problems.append(f"{name}: not in the index {index.relative_to(root)}")
-        size, limit = len(page.read_bytes()), OVERSIZE.get(name, MAX_PAGE)
-        if size > limit:
-            problems.append(f"{name}: {size} bytes, more than {limit}: split it")
+        problems += _too_long(root, page)
+    for page in sorted((root / ".claude/skills").rglob("*.md")):
+        problems += _too_long(root, page)
+        if page.parent.name == "references":
+            others = [q for q in page.parent.parent.rglob("*.md") if q != page]
+            if not any(re.search(rf"\]\((?:references/)?{re.escape(page.name)}\)", q.read_text())
+                       for q in others):
+                problems.append(f"{page.relative_to(root).as_posix()}: no page of the skill links it")
     return problems
 
 
