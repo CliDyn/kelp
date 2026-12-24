@@ -70,7 +70,10 @@ symmetric about a pivot), zero-filled mesh tiles (land-processor elimination),
 a pole row, a wet cell at a fold pivot, coincident nodes, a contradiction
 between the flags and the raster, and any halo or fold copy of u, v (every
 record), `tmask`, `e1t/e2t`, `e2u/e1v`, `e3t_0/e3u_0/e3v_0` that differs from its
-canonical point (stale halos, a wrong grid file). T/S samples, bathymetry and
+canonical point (stale halos, a wrong grid file). Copies that are missing altogether are no error:
+several published global CMIP6 files write every point once and leave the halo
+columns, the halo row and the mirrored half of the fold row empty; these are filled
+from the cells they repeat. T/S samples, bathymetry and
 the `e3t` of the z*/vvl check are canonicalised silently.
 
 ## 3. Inputs
