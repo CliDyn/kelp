@@ -346,8 +346,8 @@ Modules request external or primary forcing through \fn{required\_fields()}:
     meshes, declared clocks, cadence $\le \SI{1}{\day}$, CF time bounds, value-based concentration units per
     file, and FESOM2 vector frames, and (on node/element meshes) warns when the ice of the start record moves
     more than half a mesh edge in one step; Stage~3 dispatches to \fn{ice\_step\_2d} or \fn{side\_ice\_step}. On
-    a \code{fesom2}, \code{healpix}, \code{nemo}, or \code{mitgcm} auxiliary stream (two-state sea ice and, on
-    \code{fesom2}/\code{healpix}, oil ice ramp; \cref{sec:ice-two-state-stream,sec:oil-drift}), \code{masked\_uv}
+    a \code{fesom2}, \code{healpix}, \code{nemo}, or \code{mitgcm} auxiliary stream (two-state sea ice and oil
+    ice ramp; \cref{sec:ice-two-state-stream,sec:oil-drift}), \code{masked\_uv}
     feeds \code{velocity\_lock} and step-end \fn{stream\_\allowbreak ice\_inputs}.
 \end{itemize}
 
@@ -495,7 +495,7 @@ checks; (5) capability matrix, the element search of icebergs, primary-mask fact
 stream-use checks, and \fn{\_check\_velocity\_terms} (which restricts \code{velocity\_add} and
 \code{velocity\_lock} runs to \code{fesom2}, \code{healpix} dual meshes, and side-velocity
 meshes in 2-D and 3-D z-level on Euler, RK2, and RK4 with linear time reconstruction, \code{uv\_vertical: layer}, no
-\code{combined} diffusion, and no primary mask; field-kind velocity locks are refused on side-velocity steps); and
+\code{combined} diffusion, and no primary mask); and
 (6) \fn{PAIR\_RULES}.
 
 \subsection{The capability matrix and \texorpdfstring{\texttt{kelp info}}{kelp info}}\label{sec:mod-capabilities}
@@ -506,7 +506,7 @@ configuration (backend, mesh with \code{side} for any side-velocity reader and \
 integrator, diffusion scheme and resolved composition, time direction, \conf{max\_age}, \conf{sample\_vars},
 interpolation and search options, PCHIP, sigma-layer/mean flags, HEALPix geometry, \conf{on\_exhausted},
 explicit velocity names, declared clock, wet-mask variables, \conf{uv\_vertical}, auxiliary stream summary, and \conf{sample\_interp}).
-For each active module, \fn{check\_capabilities} matches its \fn{capability\_name()} against the 37 rows of
+For each active module, \fn{check\_capabilities} matches its \fn{capability\_name()} against the 39 rows of
 \fn{ROWS} (\cref{tab:mod-capabilities}) from top to bottom; the first matching row decides.
 
 {\setlength{\tabcolsep}{3pt}%
@@ -528,8 +528,9 @@ side\_3d\_\allowbreak regulated\_\allowbreak sinking & side & z\_level & * & * &
 side\_3d\_\allowbreak bgc\_traits & side & z\_level & * & * & bgc\_traits & yes & Bed, layer, and fields of containing cell. \\
 side\_3d\_\allowbreak windage & side & z\_level & * & * & windage & yes & Bed, layer, and fields of containing cell. \\
 side\_3d\_\allowbreak stokes & side & z\_level & * & * & stokes & yes & Bed, layer, and fields of containing cell. \\
-side\_3d\_\allowbreak sea\_ice & side & z\_level & * & * & sea\_ice/\allowbreak two\_state & yes & Two-state ice on C-grid cell sides. \\
-side\_3d & side & z\_level & * & * & * & no & 3-D side meshes take the eight modules above only. \\
+side\_3d\_\allowbreak oil & side & z\_level & * & * & oil & yes & Bed, layer, and fields of containing cell. \\
+side\_3d\_\allowbreak sea\_ice & side & z\_level & * & * & sea\_ice/\allowbreak two\_state & yes & Bed, layer, and fields of containing cell. \\
+side\_3d & side & z\_level & * & * & * & no & 3-D side meshes take the nine modules above only. \\
 buoyancy\_2d & * & 2d & * & * & buoyancy & no & Needs \conf{mode.Fdrift3D: true}. \\
 buoyancy\_sigma & fesomc & sigma & * & * & buoyancy & yes & Column step on end-of-step sigma column. \\
 dvm\_2d & * & 2d & * & * & dvm & no & Needs \conf{mode.Fdrift3D: true}. \\
@@ -539,7 +540,8 @@ oil\_fesom2\_2d & fesom2 & 2d & * & * & oil & yes & Oil on the FESOM2 mesh. \\
 oil\_fesom2\_z & fesom2 & z\_level & * & * & oil & yes & Oil on the FESOM2 mesh. \\
 oil\_healpix\_2d & healpix & 2d & * & * & oil & yes & Oil on the HEALPix dual mesh. \\
 oil\_healpix\_z & healpix & z\_level & * & * & oil & yes & Oil on the HEALPix dual mesh. \\
-oil\_other & * & * & * & * & oil & no & Oil runs on \code{fesom2} or \code{healpix} only. \\
+oil\_side\_2d & side & 2d & * & * & oil & yes & Oil with water and ice of containing cell. \\
+oil\_other & * & * & * & * & oil & no & Oil runs on \code{fesom2}, \code{healpix}, or C-grid cell sides only. \\
 iceberg\_fesom2 & fesom2 & * & * & off & iceberg & yes & Icebergs on the FESOM2 mesh. \\
 iceberg\_healpix & healpix & * & * & off & iceberg & yes & Icebergs on the HEALPix dual mesh. \\
 iceberg\_other & * & * & * & off & iceberg & no & Icebergs run on \code{fesom2} or \code{healpix} only. \\
@@ -1740,20 +1742,20 @@ On a side-velocity mesh (\code{Mesh.sides}, such as NEMO with \conf{mesh.nemo\_g
 \cref{sec:mesh-sides}), depths, layer thicknesses, and cell tracers belong to the containing tracer cell
 rather than to its corner nodes. Three-dimensional runs support \conf{buoyancy} (constant speeds and settling
 laws), \conf{dvm}, \conf{biofouling}, \conf{regulated\_sinking}, \conf{bgc\_traits}, \conf{windage},
-\conf{stokes} (\code{source: waves}), and \conf{sea\_ice} (\code{mode: two\_state} with a \code{nemo} or
-\code{mitgcm} sea-ice stream; capability rows \code{side\_3d\_*} in \cref{tab:mod-capabilities}; every other
-module is refused by \code{side\_3d}). Two-dimensional runs support \conf{windage}, \conf{stokes} (also with
-\code{uniform} horizontal diffusion), \conf{bgc\_traits}, and \conf{sea\_ice} (\code{mode: pure} and
-\code{mode: two\_state}; \cref{sec:ice-cgrid}). Both two- and three-dimensional runs support beaching
-(\conf{numerics.beaching} with \conf{on\_failure} in \conf{criteria}; \cref{sec:life-beach}).
-Three-dimensional runs also support uniform isotropic horizontal diffusion (\conf{kh\_zonal} $=
-\conf{kh\_meridional}$ with shrunk partial cells) and vertical mixing $A_z$ (\conf{az\_const} on every
-side-velocity reader, and W-point \conf{var\_az} on NEMO \conf{cgrid}; \cref{ch:diffusion}). Still refused on
-a side-velocity mesh are \conf{oil}, \conf{iceberg}, beaching without \conf{on\_failure} or with
-\conf{depth}/\conf{use\_eta}/\conf{dry\_mask\_var}/\conf{zone\_depth}, unequal $K_h$ or porous partial cells
-with 3-D diffusion, \conf{em}/\conf{m1} diffusion, \conf{rk45}, \conf{pchip}, and plain (non-ice) auxiliary
-fields on C-grid stream readers (\code{nemo} and \code{mitgcm} streams carry sea ice on the run's own mesh
-alone; use \code{cf\_latlon} for wind, waves, light, or other scalars).
+\conf{stokes} (\code{source: waves}), \conf{oil} (\cref{ch:oil}), and \conf{sea\_ice} (\code{mode: two\_state}
+with a \code{nemo} or \code{mitgcm} sea-ice stream; capability rows \code{side\_3d\_*} in
+\cref{tab:mod-capabilities}; every other module is refused by \code{side\_3d}). Two-dimensional runs support
+\conf{windage}, \conf{stokes} (also with \code{uniform} horizontal diffusion), \conf{bgc\_traits}, \conf{oil},
+and \conf{sea\_ice} (\code{mode: pure} and \code{mode: two\_state}; \cref{sec:ice-cgrid}). Both two- and
+three-dimensional runs support beaching (\conf{numerics.beaching} with \conf{on\_failure} in \conf{criteria};
+\cref{sec:life-beach}). Three-dimensional runs also support uniform isotropic horizontal diffusion
+(\conf{kh\_zonal} $= \conf{kh\_meridional}$ with shrunk partial cells) and vertical mixing $A_z$
+(\conf{az\_const} on every side-velocity reader, and W-point \conf{var\_az} on NEMO \conf{cgrid};
+\cref{ch:diffusion}). Still refused on a side-velocity mesh are \conf{iceberg}, beaching without
+\conf{on\_failure} or with \conf{depth}/\conf{use\_eta}/\conf{dry\_mask\_var}/\conf{zone\_depth}, unequal
+$K_h$ or porous partial cells with 3-D diffusion, \conf{em}/\conf{m1} diffusion, \conf{rk45}, \conf{pchip},
+and plain (non-ice) auxiliary fields on C-grid stream readers (\code{nemo} and \code{mitgcm} streams carry sea
+ice on the run's own mesh alone; use \code{cf\_latlon} for wind, waves, light, or other scalars).
 
 \paragraph{Fields of the cell.}
 Scalars of the run's own output read once per step by a module (temperature, salinity, nitrate, plankton)
@@ -1803,8 +1805,8 @@ kick may place a particle in the first dry cell, where it stays \code{ALIVE} and
 (\srcfile{numerics/stream\_sampling.py}); \fn{\_dz\_min\_sides}, \fn{primary\_depths}
 (\srcfile{engine/preflight.py}); \fn{\_end\_on\_land}, \fn{\_end\_lines} (\srcfile{tracking.py}); verification
 suites \srcfile{tests/test\_side\_modules.py}, \srcfile{tests/test\_side\_drift.py},
-\srcfile{tests/test\_side\_drift\_3d.py}, \srcfile{tests/test\_side\_beaching.py}, and
-\srcfile{tests/test\_side\_ice\_runs.py}.}
+\srcfile{tests/test\_side\_drift\_3d.py}, \srcfile{tests/test\_side\_beaching.py},
+\srcfile{tests/test\_side\_ice\_runs.py}, and \srcfile{tests/test\_side\_oil.py}.}
 
 % =====================================================================
 \section{Limits of This Version}\label{sec:mod-limits}
@@ -1821,14 +1823,14 @@ silent fallbacks:
   \item \emph{Excluded solver and mesh paths.} Physics modules are refused on adaptive \conf{rk45}; on 3-D
     side-velocity runs, \conf{buoyancy} (constant speeds and settling laws), \conf{dvm},
     \conf{biofouling}, \conf{regulated\_sinking}, \conf{bgc\_traits}, \conf{windage}, \conf{stokes}
-    (\code{source: waves}), and \conf{sea\_ice} (\code{mode: two\_state}) are supported
+    (\code{source: waves}), \conf{oil}, and \conf{sea\_ice} (\code{mode: two\_state}) are supported
     (\cref{tab:mod-capabilities,sec:mod-sides}). On 3-D FESOM-C sigma
     meshes, only prescribed-speed \conf{buoyancy} and \conf{dvm} are supported, and \conf{var\_az} remains
-    restricted to FESOM2 z-level and NEMO \conf{cgrid} meshes. Runs with \code{velocity\_add} or state-kind
+    restricted to FESOM2 z-level and NEMO \conf{cgrid} meshes. Runs with \code{velocity\_add} or
     \code{velocity\_lock} (the generic RK driver) are restricted to \code{fesom2}, \code{healpix} dual meshes,
     and side-velocity meshes (2-D via the unfused path, 3-D via \fn{side\_step\_3d}) on Euler, RK2, and RK4
     with linear time reconstruction, \conf{mode.uv\_vertical: layer}, no \code{combined} diffusion, and no
-    primary \code{masked\_uv} field; field-kind \code{velocity\_lock} is refused on side-velocity steps.
+    primary \code{masked\_uv} field.
     Primary passive scalars (\fn{PrimaryField}) are refused on \conf{pchip} and HEALPix
     \code{pixel} meshes.
   \item \emph{Auxiliary streams and cycling.} Three-dimensional fields on \code{cf\_latlon} streams require

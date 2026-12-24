@@ -9,6 +9,25 @@ the tracker was developed privately from 2026-06.
 
 ### Added
 
+- **Oil (`modules.oil`) on C-grid (side-velocity) meshes**
+  (`docs/oil/setup.md` §6.4-§6.5, `docs/nemo.md` §5b, `docs/mitgcm.md` §6,
+  `docs/writing_a_cgrid_reader.md` §13). `modules.oil` runs in 2-D and 3-D
+  z-level runs on NEMO (`mesh.nemo_grid: cgrid`) and MITgcm
+  (`mesh.type: mitgcm`; capability rows `oil_side_2d` and `side_3d_oil`) with
+  automatic `numerics.uv_interp: side`:
+  - Reads temperature and salinity from the containing cell and layer (lowest
+    wet layer holding at the bed), sea-ice velocity (normal speeds at U and V
+    points) and concentration from the containing cell via an auxiliary stream
+    using the reader of the run's own mesh (`reader: nemo` or `reader: mitgcm`,
+    `docs/sea_ice/cgrid.md` §14), 10-m wind and waves at the particle position
+    from `reader: cf_latlon` streams, and droplet bed depth as the containing
+    cell's floor minus 1 mm (`BED_GAP`, `numerics/side_velocity.py:module_bed`).
+  - Steps taking a slick or droplet onto land strand as `BEACHED` (`NONE`) with
+    `numerics.beaching` (`criteria: [on_failure]`, `resuspension: never`) or
+    end as `OUTSIDE` (`OUT_OF_BOUNDS`) without beaching, keeping the remaining
+    `oil_mass` in that status of the weighted `budget` item.
+    `numerics.beaching.resuspension` other than `never` stays refused with
+    `oil` on every mesh.
 - **Sea ice (`modules.sea_ice`) on C-grid (side-velocity) meshes**
   (`docs/sea_ice/cgrid.md` §14, `docs/nemo.md` §5b, `docs/mitgcm.md` §6,
   `docs/aux_streams.md` §3, `docs/writing_a_cgrid_reader.md` §11). Both modes

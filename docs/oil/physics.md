@@ -33,9 +33,12 @@ al., 2015) with pressure `p [dbar] = z [m]` and dynamic viscosity `mu_w`
   `Q` and rise speed `oil_w` are set to `0`, density and viscosity (with a
   record) keep their previous values bit for bit, and `oil_n_ts_invalid`
   increments by `1`.
-- A droplet near the bed keeps a usable sample: below the mid-depth of a node's
-  last wet layer the temperature and salinity of that layer hold, whatever the
-  store has below the bed ([field_sampling.md](../field_sampling.md) §2, "The scalars a module reads").
+- A droplet near the bed keeps a usable sample: on node meshes, below the
+  mid-depth of a node's last wet layer the temperature and salinity of that
+  layer hold, whatever the store has below the bed ([field_sampling.md](../field_sampling.md)
+  §2, "The scalars a module reads"); on C-grid meshes, the value of the
+  containing cell and layer is read and the lowest wet layer holds at the bed
+  ([oil/setup.md](setup.md) §6.5).
 
 ### 2.2 Evaporation (`SURFACED` slicks only)
 
@@ -249,7 +252,9 @@ the droplet into `SURFACED` (`SURFACE_HIT`); crossing the bed clamps it `ALIVE`.
 - **Sea ice (`ice_ramp: true`):** uses a field-kind velocity lock
   (`vel_lock_kind = "field"`) re-evaluated at every RK stage on `SURFACED`
   particles from `ice_stream` using concentration-masked barycentric
-  interpolation (`floor = 0.01`; Nordam et al., 2019a):
+  interpolation on node meshes (`floor = 0.01`; Nordam et al., 2019a), or the
+  C-grid flux scheme and containing-cell concentration on C-grid meshes
+  ([sea_ice/cgrid.md](../sea_ice/cgrid.md) §14):
 
       alpha = clip((A - 0.3) / 0.5, 0, 1)
       u_stage = (1 - alpha) * (u_ocean + du_wind + du_stokes) + alpha * u_ice

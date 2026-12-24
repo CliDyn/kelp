@@ -1230,7 +1230,10 @@ Backward runs & Allowed (\code{ICE\_ABSENT} = formation; \code{year\_class} stay
 
 In two-state mode, coastal beaching criteria (\code{depth}, \code{coastal\_element}, \code{stochastic}) skip
 \code{SURFACED} / \code{FROZEN\_IN} particles, whereas \conf{beaching.on\_failure} still remaps an out-of-mesh
-stage failure to \code{BEACHED} / \code{NONE} (OTHER). Coastal resuspension skips \code{BEACHED} /
+stage failure to \code{BEACHED} / \code{NONE} (OTHER). On a C-grid with beaching enabled, the coast rule
+(\fn{\_end\_on\_land}) runs first, so a frozen-in particle whose step ends on land is stranded as
+\code{BEACHED} / \code{NONE} (and ends \code{OUTSIDE} / \code{OUT\_OF\_BOUNDS} without beaching), like a
+particle in water (\cref{sec:ice-cgrid}). Coastal resuspension skips \code{BEACHED} /
 \code{LANDFAST}. When paired with \conf{modules.buoyancy}, buoyancy's \conf{reentrain} owns
 \code{SURFACED} / \code{SURFACE\_HIT} exclusively and leaves \code{FROZEN\_IN} untouched; conversely, a
 buoyant surface slick (\code{SURFACED} / \code{SURFACE\_HIT}) belongs to WATER and can freeze into ice at

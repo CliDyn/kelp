@@ -35,7 +35,7 @@ are refused with specific guidance.
 | `rise_law` | — | `tkalich` | `tkalich` or `johansen2000`. |
 | `windage` | `1` | `0.02` with `stokes`, `0.03` without | Finite fraction in `[0, 0.1]` (`0.02` is 2 %, not percent). Setting `0` disables wind drag. |
 | `stokes_attribution` | — | `fitted_with_stokes` when `stokes` is active and `windage` is omitted | `fitted_with_stokes`, `fitted_without_stokes`, or `unknown`. Required with `stokes` (`waves`) and an explicit `windage`; refused without `stokes`. |
-| `ice_ramp` | — | `false` | Boolean. `true` requires `ice_stream` (`fesom2` or `healpix` mesh stream). |
+| `ice_ramp` | — | `false` | Boolean. `true` requires `ice_stream` on the run's own mesh (`fesom2`, `healpix`, `nemo` with `nemo_grid: cgrid`, or `mitgcm`). |
 | `emulsification` | — | `true` with `record`, `false` without | Boolean. `true` requires both `record` and `atmos_stream`. |
 | `y_max` | `1` | from `record` | Finite in `[0, 1)`. Overrides a record's maximum emulsion water content; refused without `record`. |
 | `f_bull` | `1` | from `record` | Finite in `[0, 1]`. Overrides a record's emulsion onset fraction; refused without `record`. |
@@ -44,7 +44,7 @@ are refused with specific guidance.
 | `mass_quantum_kg` | `kg` | `mass_max_kg * 2^-24` | Finite `>= sys.float_info.min`. Must satisfy `rint(mass_max_kg / q) < 2^53` (power of two) or `< 2^51` (otherwise). |
 | `atmos_stream` | — | *(unset)* | Entry of `data.aux_streams` with vector roles `u10`, `v10` (`m s-1`). |
 | `waves_stream` | — | *(unset)* | Entry of `data.aux_streams` with roles `hs` (`m`) and `<period_kind>` (`s`). |
-| `ice_stream` | — | *(unset)* | Entry of `data.aux_streams` (`fesom2` or `healpix`) with roles `conc`, `u`, `v`. |
+| `ice_stream` | — | *(unset)* | Entry of `data.aux_streams` with the reader of the run's own mesh (`fesom2`, `healpix`, `nemo`, or `mitgcm`) and roles `conc`, `u`, `v`. |
 | `dt_vert_s` | `s` | `60.0` | Finite `> 0`. Target vertical sub-step for droplet rise (`n_sub = max(1, ceil(|dt| / dt_vert_s))`). |
 | `max_forcing_interval_h` | `h` | `6.0` | Finite `> 0`. Maximum accepted interval between consecutive `atmos_stream` or `waves_stream` records. |
 | `ice_max_interval_d` | `d` | `1.0` | Finite `> 0`. Maximum accepted interval between consecutive `ice_stream` records. |
@@ -58,7 +58,7 @@ are refused with specific guidance.
 | Wind drag (`windage > 0`) | `atmos_stream` | `u10`, `v10` (`m s-1`) | Every RK stage (`active_stage`) | `<= max_forcing_interval_h` (default `6 h`) |
 | Entrainment breaking (`F_bw`), `jonswap_from_wind`, `medslik` evaporation, `emulsification` | `atmos_stream` | `u10`, `v10` (`m s-1`) | Step start (`passive_step`) | `<= max_forcing_interval_h` (default `6 h`) |
 | Wave entrainment (`sea_state: waves`) | `waves_stream` | `hs` (`m`), `tp`/`tm02`/`tm01` (`s`) | Step start (`passive_step`) | `<= max_forcing_interval_h` (default `6 h`) |
-| Ice drift ramp (`ice_ramp: true`) and wave damping `(1 - A)` | `ice_stream` (`fesom2` or `healpix`) | `conc` (auto-decided fraction/percent), `u`, `v` | Every RK stage (`active_stage` lock) and step end (`post_step`/`post_resolve`) | `<= ice_max_interval_d` (default `1 d`) |
+| Ice drift ramp (`ice_ramp: true`) and wave damping `(1 - A)` | `ice_stream` (`fesom2`, `healpix`, `nemo`, or `mitgcm`) | `conc` (auto-decided fraction/percent), `u`, `v` | Every RK stage (`active_stage` lock) and step end (`post_step`/`post_resolve`) | `<= ice_max_interval_d` (default `1 d`) |
 
 Because breaking-wave entrainment `(U10 - 5)+` and emulsification `(U10 + 1)^2`
 depend nonlinearly on wind speed, daily-mean winds substantially underestimate
@@ -121,21 +121,254 @@ in `oil_max_forcing_interval_s`.
 
 ### 6.4 2-D and 3-D scope
 
-`oil` runs on `fesom2` and `healpix` (`mesh.healpix_geometry: dual`) meshes in
-2-D and 3-D z-level runs (`mode.uv_vertical: layer`), with `euler`, `rk2`, or
-`rk4`, `numerics.temporal_reconstruction: linear`, horizontal diffusion off or
-`split`/`split_rk`. A run that reads an auxiliary stream (`atmos_stream`,
-`waves_stream`, `ice_stream`, or one of the `stokes` module) also needs
-`time.on_exhausted: stop`; without any stream `cycle` is allowed. The following
-are refused
-before any output and in `kelp info`:
+`oil` runs in 2-D and 3-D z-level runs (`mode.uv_vertical: layer`) on:
 
-- `fesomc`, `fesom14`, `nemo` (`tpoint` or `cgrid`), `mitgcm`, and HEALPix `pixel`
-  geometry;
-- `numerics.integrator: rk45`, `numerics.temporal_reconstruction: pchip`,
-  `mode.uv_vertical: linear`, and `combined` diffusion composition;
-- in 2-D: `oil.vertical: true`, `mode.sigma_layer` other than `null` or `0`,
-  and `mode.sigma_mean: true`;
+- `mesh.type: fesom2` (capability rows `oil_fesom2_2d`, `oil_fesom2_z`),
+- `mesh.type: healpix` with `mesh.healpix_geometry: dual` (`oil_healpix_2d`,
+  `oil_healpix_z`), and
+- meshes with velocities on the cell sides: `mesh.type: nemo` with
+  `mesh.nemo_grid: cgrid` and `mesh.type: mitgcm` (`oil_side_2d` in 2-D,
+  `side_3d_oil` in 3-D),
+
+with `euler`, `rk2`, or `rk4`, `numerics.temporal_reconstruction: linear`, and
+horizontal diffusion off or `split`/`split_rk` (on C-grid meshes, `scheme:
+uniform` only, isotropic `kh_zonal == kh_meridional` with `nemo_partial_cells:
+shrunk` in 3-D, and optional vertical `A_z` mixing; see [nemo.md](../nemo.md)
+§4b and [mitgcm.md](../mitgcm.md) §4). A run that reads an auxiliary stream
+(`atmos_stream`, `waves_stream`, `ice_stream`, or one of the `stokes` module)
+also needs `time.on_exhausted: stop`; without any stream `cycle` is allowed.
+
+The following are refused before any output and in `kelp info`:
+
+- `fesomc`, `fesom14`, and `nemo` with `nemo_grid: tpoint` (capability row
+  `oil_other`: `"oil runs on fesom2, on healpix or on meshes with velocities on
+  the cell sides (z-levels in 3-D) in this version"`);
+- HEALPix `pixel` geometry (`"modules.oil: a once-per-step sample of '<var>'
+  from the run's own output is not available on the HEALPix pixel geometry in
+  this version; valid: mesh.healpix_geometry: dual, or the module's settings
+  that read no field"`, or `"modules.oil: velocity terms on a HEALPix mesh need
+  the dual geometry (mesh.healpix_geometry pixel); valid: mesh.healpix_geometry:
+  dual"`);
+- `numerics.integrator: rk45` (capability row `rk45`: `"the adaptive RK45 step
+  has no module hooks"`);
+- `numerics.temporal_reconstruction: pchip` (`"modules.oil: a once-per-step
+  sample of '<var>' from the run's own output is not defined with
+  temporal_reconstruction: pchip in this version; valid: linear"`, or with
+  velocity terms `"modules.oil: the PCHIP reconstruction is not supported with
+  velocity terms in this version; valid: numerics.temporal_reconstruction:
+  linear"`);
+- `mode.uv_vertical: linear` (`"modules.oil: mode.uv_vertical: linear; valid:
+  layer (the generic driver of the slick's wind and ice terms)"`);
+- `combined` diffusion composition (pair rule `oil_combined`: `"the combined
+  composition adds the diffusion kick inside the Euler step, where the slick's
+  wind and ice terms cannot act"`);
+- in 2-D: `oil.vertical: true` (`"vertical needs a 3-D run (mode.Fdrift3D:
+  true); valid: vertical: false"`), `mode.sigma_layer` other than `null` or
+  `0`, and `mode.sigma_mean: true`;
+- an `ice_stream` with `reader: cf_latlon` (`"modules.oil: the ice velocity
+  (...) of data.aux_streams.<name> must be on the run's own mesh, and the
+  stream has the reader cf_latlon; valid: an aux stream with the reader of the
+  run's mesh (fesom2, healpix, or one with velocities on the cell sides)"`);
+- any seed row with a non-zero release depth (`"release depth <z> m at seed row
+  <n>; valid: 0 (a surface release; subsurface releases arrive in a later
+  version)"`);
+- backward runs (`mode.time_dir < 0`) with `vertical: true` (`"modules.oil: a
+  backward oil run is defined for the surface slick only; valid: oil.vertical:
+  false"`);
 - horizontal-velocity statistics items (`sums` on `u`/`v`, `age_moments` with
-  `velocity: true`, `FlowSampler`) when `oil` declares a wind drag or ice lock;
-- `numerics.beaching.enabled: true` with `resuspension` other than `never`.
+  `velocity: true`, `FlowSampler`) when `oil` declares wind drag or an ice lock
+  (`"<path>: u is the primary velocity sample, not the particle's velocity, in
+  a run with velocity terms (modules: oil); remove u and v here"`, or with
+  `ice_ramp: true`: `"<path>: the run locks particles to the ice velocity, so u
+  would report another velocity than the run's (modules: oil); remove u and v
+  here"`);
+- `numerics.beaching.enabled: true` with `resuspension` other than `never`, on
+  every mesh (`"modules.oil: numerics.beaching.resuspension: <value> is refused
+  with this module: a beached oil particle would return to the water as a
+  neutral particle without a droplet diameter; valid: never"`).
+
+### 6.5 C-grid meshes (NEMO `cgrid`, MITgcm)
+
+On meshes with velocities on the cell sides (`mesh.type: nemo` with
+`mesh.nemo_grid: cgrid`, and `mesh.type: mitgcm`), `numerics.uv_interp` is set
+to `side` automatically and `oil` reads each field as follows:
+
+- **Temperature and salinity (`temp_var`, `salt_var`):** the value of the
+  containing T-cell and layer from the run's own output, blended linearly in
+  time between bracketing records with no horizontal interpolation between
+  cells; at and below the floor of a wet cell the lowest wet layer holds
+  ([nemo.md](../nemo.md) §5b).
+- **Sea ice (`ice_ramp: true`, `ice_stream`):** the normal ice speeds at the U
+  and V points (interpolated by the C-grid flux scheme) and the ice
+  concentration of the containing cell, read through a `data.aux_streams` entry
+  whose `reader` is the reader of the run's own mesh (`nemo` or `mitgcm`). The
+  cell rules, missing-speed handling, and the refusal of speeds not on U and V
+  points are identical to two-state sea ice and are documented in
+  [sea_ice/cgrid.md](../sea_ice/cgrid.md) §14.
+- **Wind and waves (`atmos_stream`, `waves_stream`):** sampled at the particle
+  position from `reader: cf_latlon` auxiliary streams (plain non-ice fields on
+  `reader: nemo` or `reader: mitgcm` streams are refused).
+- **Bed for droplets (3-D):** the floor of the containing cell (with its own
+  partial bottom-cell thickness) minus 1 mm (`BED_GAP = 1e-3 m`,
+  `numerics/side_velocity.py:module_bed`). Both entrainment intrusion depths
+  and droplet clamping stop at this bed.
+
+**The coast.** On a C-grid mesh, no ocean current crosses a closed cell side,
+but wind drag, Stokes drift, and horizontal diffusion kicks can push a slick
+(or droplet) onto a dry land cell:
+
+- With `numerics.beaching` enabled (`criteria: [on_failure]`, `resuspension:
+  never`; [beaching.md](../beaching.md) §6), a parcel whose step ends on land
+  strands as `BEACHED` (reason `NONE`) at its step-start position in the water
+  and keeps its remaining `oil_mass` without further weathering.
+- Without beaching, a parcel whose step ends on land ends as `OUTSIDE` (reason
+  `OUT_OF_BOUNDS`) at its step-start position and keeps its remaining
+  `oil_mass` there (and a seed placed in a land cell starts `OUTSIDE` before
+  `oil` acts on it).
+- In both cases, the weighted `budget` item (`statistics.weights.property:
+  oil_mass`, [oil/mass_budget.md](mass_budget.md) §3) records the parcel's mass
+  in that status (`beached` or `outside`), so all statuses plus evaporated mass
+  sum to the released mass in whole quanta.
+- `numerics.beaching.resuspension` other than `never` is refused with `oil` on
+  every mesh.
+
+#### Example: 3-D oil spill on NEMO (`nemo_grid: cgrid`) with wind, waves, and ice
+
+```yaml
+mode:
+  Fdrift2D: false
+  Fdrift3D: true
+  time_dir: 1.0
+  track_failure_reason: true
+
+numerics:
+  dt: 600.0
+  integrator: rk4
+  temporal_interp: true
+  beaching:
+    enabled: true
+    criteria: [on_failure]
+    resuspension: never
+
+mesh:
+  type: nemo
+  meshpath: path/to/mesh_mask.nc
+  nemo_grid: cgrid
+  rotation: fesom2
+
+data:
+  ncinput: path/to/nemo_grid_T.nc
+  ncinput_u: path/to/nemo_grid_U.nc
+  ncinput_v: path/to/nemo_grid_V.nc
+  inicloud: path/to/spill_seeds.dat
+  output_path: tracks_oil_nemo.zarr
+  time_stamp: centre
+  time_window: 5 d
+  aux_streams:
+    atmos:
+      reader: cf_latlon
+      path: path/to/wind_10m_*.nc
+      variables: {u10: u10, v10: v10}
+      time_averaging: instant
+    waves:
+      reader: cf_latlon
+      path: path/to/waves_*.nc
+      variables: {hs: swh, tp: pp1d}
+      time_averaging: instant
+    ice:
+      reader: nemo
+      path:
+        - path/to/siu_SIday.nc
+        - path/to/siv_SIday.nc
+        - path/to/siconc_SIday.nc
+      variables: {u: siu, v: siv, conc: siconc}
+      time_stamp: centre
+      time_window: calendar_day
+
+time:
+  start_time_idx: 0
+  n_steps: 720
+  on_exhausted: stop
+
+modules:
+  oil:
+    rho_kgm3: 880.0
+    mu_pas: 0.05
+    sigma_ow: 0.022
+    temp_var: thetao
+    salt_var: so
+    evaporation: fingas_log
+    pct_d: 15.0
+    f_max: 0.6
+    atmos_stream: atmos
+    waves_stream: waves
+    ice_stream: ice
+    ice_ramp: true
+    mass_max_kg: 2.0
+```
+
+#### Example: 3-D oil spill on MITgcm with wind, waves, and ice
+
+```yaml
+mode:
+  Fdrift2D: false
+  Fdrift3D: true
+  time_dir: 1.0
+  track_failure_reason: true
+
+numerics:
+  dt: 600.0
+  integrator: rk4
+  temporal_interp: true
+  beaching:
+    enabled: true
+    criteria: [on_failure]
+    resuspension: never
+
+mesh:
+  type: mitgcm
+  meshpath: path/to/mitgcm_grid.nc
+
+data:
+  ncinput: path/to/mitgcm_ocean.nc
+  inicloud: path/to/spill_seeds.dat
+  output_path: tracks_oil_mitgcm.zarr
+  time_averaging: mean
+  aux_streams:
+    atmos:
+      reader: cf_latlon
+      path: path/to/wind_10m_*.nc
+      variables: {u10: u10, v10: v10}
+      time_averaging: instant
+    waves:
+      reader: cf_latlon
+      path: path/to/waves_*.nc
+      variables: {hs: swh, tp: pp1d}
+      time_averaging: instant
+    ice:
+      reader: mitgcm
+      path: path/to/mitgcm_seaice.nc
+      variables: {u: SIuice, v: SIvice, conc: SIarea}
+      time_averaging: mean
+
+time:
+  start_time_idx: 0
+  n_steps: 720
+  on_exhausted: stop
+
+modules:
+  oil:
+    rho_kgm3: 880.0
+    mu_pas: 0.05
+    sigma_ow: 0.022
+    temp_var: THETA
+    salt_var: SALT
+    evaporation: fingas_log
+    pct_d: 15.0
+    f_max: 0.6
+    atmos_stream: atmos
+    waves_stream: waves
+    ice_stream: ice
+    ice_ramp: true
+    mass_max_kg: 2.0
+```

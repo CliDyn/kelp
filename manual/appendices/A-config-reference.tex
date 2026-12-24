@@ -571,7 +571,8 @@ max\_forcing\_\allowbreak interval\_h & float (h) & \code{6.0} (all) & Finite po
 \end{longtable}
 
 \subsection*{\texttt{modules.oil} --- oil spill drift, weathering, and wave entrainment}
-Built-in module id~37 (\cref{ch:oil}); FESOM2 and HEALPix dual-mesh runs in 2-D and 3-D z-levels
+Built-in module id~37 (\cref{ch:oil}); FESOM2, HEALPix dual-mesh, and C-grid side-velocity (NEMO
+\conf{nemo\_grid: cgrid}, MITgcm) runs in 2-D and 3-D z-levels
 (\conf{mode.uv\_vertical: layer}, \conf{euler}, \conf{rk2}, or \conf{rk4}, linear time reconstruction,
 diffusion off or \code{split}, \code{split\_rk}). Unknown keys, booleans for numbers, and non-finite values
 are refused; \code{null} counts as unset; legacy keys \conf{medslik\_n\_sub} and \conf{dt\_vert} are refused.
@@ -611,7 +612,7 @@ mass\_max\_kg & float (kg) & \code{particle\_\allowbreak mass\_kg} (req.\ with s
 mass\_quantum\_kg & float (kg) & $\text{\conf{mass\_max\_kg}}\cdot 2^{-24}$ & Mass quantum $\ge \text{\code{sys.float\_info.min}}$; $\operatorname{rint}(\text{\conf{mass\_max\_kg}}/q)$ must be $< 2^{53}$ (power of two) or $< 2^{51}$ (otherwise). \\
 atmos\_stream & str & \code{null} & Entry of \conf{data.aux\_streams} supplying vector roles \code{u10}, \code{v10} (\si{m\,s^{-1}}). \\
 waves\_stream & str & \code{null} & Entry of \conf{data.aux\_streams} supplying roles \code{hs} (m) and \code{<period\_kind>} (s). \\
-ice\_stream & str & \code{null} & Entry of \conf{data.aux\_streams} (\code{fesom2} or \code{healpix}) supplying roles \code{conc}, \code{u}, \code{v}. \\
+ice\_stream & str & \code{null} & Entry of \conf{data.aux\_streams} with the reader of the run's own mesh (\code{fesom2}, \code{healpix}, \code{nemo}, or \code{mitgcm}) supplying roles \code{conc}, \code{u}, \code{v}. \\
 dt\_vert\_s & float (s) & \code{60.0} & Target vertical sub-step $> 0$ for droplet rise ($N_{\mathrm{sub}} = \max(1, \lceil|\dt|/\text{\conf{dt\_vert\_s}}\rceil)$). \\
 max\_forcing\_\allowbreak interval\_h & float (h) & \code{6.0} & Maximum accepted interval $> 0$ between consecutive \conf{atmos\_stream} or \conf{waves\_stream} records. \\
 ice\_max\_interval\_d & float (d) & \code{1.0} & Maximum accepted interval $> 0$ between consecutive \conf{ice\_stream} records. \\

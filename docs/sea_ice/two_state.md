@@ -248,9 +248,12 @@ step-end time `t_end`:
   `buoyancy` re-entrainment owns `SURFACED / SURFACE_HIT` only and leaves
   `FROZEN_IN` untouched; a buoyancy slick (`SURFACED / SURFACE_HIT`) is in
   WATER and can freeze into ice at `z = 0`.
-  On a C-grid the coast rule comes first: a locked particle whose step ends on
-  land is stranded with `on_failure` and ends `OUTSIDE` without beaching, like
-  one in the water ([§14.2](cgrid.md)).
+  On a C-grid with beaching enabled, the coast rule (`tracking._end_on_land`)
+  runs first: a particle that is frozen in and whose step ends on land is
+  stranded by the coast rule (`BEACHED`, reason `NONE`, reverting to the
+  step-start position; with `resuspension: auto` it returns to `ALIVE`), and
+  without beaching it ends `OUTSIDE` (`OUT_OF_BOUNDS`), like a particle in the
+  water ([§14.2](cgrid.md)).
 - **Maximum age (`time.max_age_days`):** a `FROZEN_IN` or `LANDFAST` particle
   expires as `EXPIRED / NONE` at its maximum age and is booked as ICE → OTHER.
 

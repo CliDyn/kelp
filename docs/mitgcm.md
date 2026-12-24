@@ -383,15 +383,16 @@ on land, below the column floor, and outside the mesh (`nemo.md` §5,
 Physics modules (`modules:`) follow the exact same rules and allow-list as on
 every other Arakawa C-grid (side-velocity) mesh -- see `nemo.md` §5b for the
 supported 3-D and 2-D modules (`buoyancy`, `dvm`, `biofouling`,
-`regulated_sinking`, `bgc_traits`, `windage`, `stokes` (`source: waves`), and
-`sea_ice` (`mode: two_state`) in 3-D; `windage`, `stokes`, `bgc_traits`, and
-`sea_ice` (`mode: pure` and `mode: two_state`) in 2-D), cell-scalar sampling at
-the bed, the 1 mm bed clearance and staircase floor behaviour (including how
-waves and wind can lift a particle at the bed over a bottom step), and the
-coast rule (ending particles pushed onto land as `OUTSIDE`, or stranding them
-as `BEACHED` with `numerics.beaching`, `beaching.md` §6). For sea-ice variable
-names (`SIuice`, `SIvice`, `SIarea`, `SIheff`) and complete YAML examples, see
-`sea_ice/cgrid.md` §14.
+`regulated_sinking`, `bgc_traits`, `windage`, `stokes` (`source: waves`),
+`oil`, and `sea_ice` (`mode: two_state`) in 3-D; `windage`, `stokes`,
+`bgc_traits`, `oil`, and `sea_ice` (`mode: pure` and `mode: two_state`) in
+2-D), cell-scalar sampling at the bed, the 1 mm bed clearance and staircase
+floor behaviour (including how waves and wind can lift a particle at the bed
+over a bottom step), and the coast rule (ending particles pushed onto land as
+`OUTSIDE`, or stranding them as `BEACHED` with `numerics.beaching`,
+`beaching.md` §6). For sea-ice variable names (`SIuice`, `SIvice`, `SIarea`,
+`SIheff`) and YAML examples, see `sea_ice/cgrid.md` §14; for oil spills on
+MITgcm with wind, waves, and ice, see `oil/setup.md` §6.5.
 
 Auxiliary forcing streams (`data.aux_streams`) on a MITgcm run accept
 `reader: cf_latlon` (wind, waves, radiation) and `reader: mitgcm` for sea ice
@@ -421,7 +422,7 @@ Refused by the MITgcm reader:
 - a subset of levels in 3-D, or a single non-surface level in 2-D;
 - raw `.data`/`.meta` files (convert with `xmitgcm` first).
 
-Also refused on every C-grid (side-velocity) mesh: `oil`, `iceberg`, beaching
+Also refused on every C-grid (side-velocity) mesh: `iceberg`, beaching
 without `on_failure` in `criteria` or with `depth` / `use_eta` /
 `dry_mask_var` / `zone_depth` (`beaching.md` §6), unequal `kh_zonal` and
 `kh_meridional` in 3-D, `em`/`m1` horizontal diffusion, `rk45`, `pchip`
@@ -431,9 +432,10 @@ for fields other than sea ice (see `nemo.md` §4b, §5b, and §6, `sea_ice/cgrid
 §14, and `writing_a_cgrid_reader.md` §13). Uniform isotropic horizontal mixing
 (`kh_zonal == kh_meridional`), constant vertical mixing (`diffusion.az_const`),
 beaching (`criteria: [on_failure]`, optionally with `coastal_element` or
-`stochastic`), `windage` / `stokes` (`source: waves`) in 3-D, and `sea_ice`
-(`mode: pure` in 2-D, `mode: two_state` in 2-D and 3-D) are supported
-(`nemo.md` §4b, §5b, `beaching.md` §6, `sea_ice/cgrid.md` §14).
+`stochastic`), `windage` / `stokes` (`source: waves`) in 3-D, `oil` in 2-D and
+3-D, and `sea_ice` (`mode: pure` in 2-D, `mode: two_state` in 2-D and 3-D) are
+supported (`nemo.md` §4b, §5b, `beaching.md` §6, `oil/setup.md` §6.5,
+`sea_ice/cgrid.md` §14).
 
 Accepted with caveats:
 

@@ -365,7 +365,7 @@ annotated template: [`config.yaml`](config.yaml).
 | `time_averaging` | `null` (warns) | `mean` (time-averaged output stamped at the window end; timestamps shifted to window midpoints) / `instant`; leave unset when `time_stamp`/`time_window` are set, and for FESOM 1.4 (the reader resolves each record's time; refused) |
 | `time_stamp`, `time_window`, `time_offset` | `null` | where each stamp sits in its averaging window, for every mesh type: `start`/`centre`/`end`/`instant` + `calendar_month`/`calendar_year`/`calendar_day`/`"<n> <s\|min\|h\|d>"`, and a fixed `"<±n> <unit>"` shift of the raw stamps; each record then sits at its window centre (e.g. means stamped at the window start: `start` + `calendar_day`). FESOM 1.4 needs them only for files that do not say what their stamps mean |
 | `ts_convention` | `eos80` | what the model's temperature and salinity are, for `statistics.derived` and the modules that need the density of seawater: `eos80` (potential temperature and practical salinity: FESOM2, FESOM 1.4, FESOM-C, MITgcm with EOS-80, NEMO with `ln_eos80`) or `teos10` (Conservative Temperature and Absolute Salinity: NEMO with `ln_teos10`, MITgcm with TEOS-10); exact case-sensitive match, set from the model run's namelist |
-| `aux_streams` | `null` | auxiliary forcing streams (`cf_latlon`, `fesom2`, or `healpix` on the run's mesh) read on their own clocks for physics modules (e.g. light for `modules.dvm`, 10-m wind for `modules.windage` and `modules.oil`, waves for `modules.stokes`); strict parser, unused streams refused ([`docs/aux_streams.md`](docs/aux_streams.md)) |
+| `aux_streams` | `null` | auxiliary forcing streams (`cf_latlon`, `fesom2`, `healpix`, or `nemo`/`mitgcm` for sea ice on the run's C-grid mesh) read on their own clocks for physics modules (e.g. light for `modules.dvm`, 10-m wind for `modules.windage` and `modules.oil`, waves for `modules.stokes`, sea ice for `modules.sea_ice` and `modules.oil`); strict parser, unused streams refused ([`docs/aux_streams.md`](docs/aux_streams.md)) |
 
 ### `time`
 
@@ -485,8 +485,8 @@ the validation campaign and the `-m slow` cross-checks against Parcels.
   ([`docs/beaching.md`](docs/beaching.md) §6), sea ice (`modules.sea_ice` in
   `pure` 2D and `two_state` 2D/3D; [`docs/sea_ice/cgrid.md`](docs/sea_ice/cgrid.md) §14),
   and physics modules in 3D (`buoyancy`, `dvm`, `biofouling`,
-  `regulated_sinking`, `bgc_traits`, `windage`, `stokes`, `sea_ice`) and 2D
-  (`windage`, `stokes`, `bgc_traits`, `sea_ice`); transport
+  `regulated_sinking`, `bgc_traits`, `windage`, `stokes`, `oil`, `sea_ice`) and
+  2D (`windage`, `stokes`, `bgc_traits`, `oil`, `sea_ice`); transport
   and topology validated on ORCA05 and eORCA025 output
   ([`docs/nemo.md`](docs/nemo.md)). Structured
   C-grid models map onto an unstructured quadrilateral mesh with `Mesh.sides`

@@ -676,12 +676,15 @@ is refused, as is \conf{stokes} with \conf{source: wind\_fraction}.
 
 \paragraph{Sea-ice velocity ramp (\code{velocity\_lock}, \code{vel\_lock\_kind = "field"}).}
 When \conf{ice\_ramp: true}, \conf{oil} declares a field-kind velocity lock (\fn{oil\_ice\_lock}) on
-\code{statuses = ("SURFACED",)} driven by a mesh-native \conf{ice\_stream} (\code{fesom2} or
-\code{healpix}). At every RK stage $k$, \fn{stage\_field\_lock} (\srcfile{engine/velocity\_terms.py}) calls
-\fn{\_stream\_masked\_stage} (\srcfile{numerics/ice\_drift.py}) for every active \code{SURFACED} particle
-regardless of the ocean verdict: one mesh containment evaluates both the barycentric ice concentration $A_k$
+\code{statuses = ("SURFACED",)} driven by an \conf{ice\_stream} using the reader of the run's own mesh
+(\code{fesom2}, \code{healpix}, \code{nemo}, or \code{mitgcm}). At every RK stage $k$,
+\fn{stage\_field\_lock} (\srcfile{engine/velocity\_terms.py}) evaluates ice for every active \code{SURFACED}
+particle regardless of the ocean verdict: on node meshes, \fn{\_stream\_masked\_stage}
+(\srcfile{numerics/ice\_drift.py}) performs one mesh containment for the barycentric ice concentration $A_k$
 (over nodes with finite concentration) and the concentration-masked barycentric ice velocity
-$\mathbf{u}_{\mathrm{ice},k}$ (over nodes with $A \ge 0.01$, renormalised). \fn{oil\_ice\_lock} then
+$\mathbf{u}_{\mathrm{ice},k}$ (over nodes with $A \ge 0.01$, renormalised); on C-grid side-velocity meshes,
+\fn{side\_ice} (\srcfile{numerics/side\_ice.py}) reads the containing cell's concentration $A_k$ and normal
+U/V side speeds through the C-grid flux scheme (\cref{sec:ice-cgrid}). \fn{oil\_ice\_lock} then
 computes the ice-drift share of \citet{nordam2019arctic}:
 \begin{equation}\label{eq:oil-ice-alpha}
   \alpha_k = \begin{cases}
@@ -1269,10 +1272,17 @@ is opened by the capability matrix (\srcfile{engine/capabilities.py}), the pair-
 (\srcfile{engine/resources.py}), \fn{Oil.for\_run}, registry checks, and preflight:
 \begin{itemize}[leftmargin=1.5em]
   \item \emph{Meshes and dimensions:} allowed by rows \code{oil\_fesom2\_2d}, \code{oil\_fesom2\_z},
-    \code{oil\_healpix\_2d}, and \code{oil\_healpix\_z} on \code{fesom2} and \code{healpix}
-    (\conf{mesh.healpix\_geometry: dual}) in 2-D and 3-D z-level runs. Refused on
-    \code{fesomc} (2-D and sigma), \code{fesom14}, \code{nemo} (\code{tpoint} and 2-D \code{cgrid}) and
-    2-D \code{mitgcm} by \code{oil\_other}, 3-D side-velocity meshes by \code{side\_3d}, and by
+    \code{oil\_healpix\_2d}, \code{oil\_healpix\_z}, \code{oil\_side\_2d}, and \code{side\_3d\_oil} on
+    \code{fesom2}, \code{healpix} (\conf{mesh.healpix\_geometry: dual}), and C-grid side-velocity meshes
+    (\code{nemo} with \conf{mesh.nemo\_grid: cgrid}, and \code{mitgcm}) in 2-D and 3-D z-level runs. On
+    C-grid meshes, temperature and salinity come from the containing cell and layer (lowest wet layer holding
+    at the bed), sea ice comes from a stream using the reader of the run's own mesh (\cref{sec:ice-cgrid}),
+    wind and waves come from \code{cf\_latlon} streams, the droplet bed is the containing cell's floor minus
+    \SI{1}{\milli\metre} (\fn{BED\_GAP}, \fn{module\_bed} in \srcfile{numerics/side\_velocity.py}), and steps
+    ending on land strand as \code{BEACHED} / \code{NONE} with beaching (\conf{criteria: [on\_failure]},
+    \conf{resuspension: never}) or end as \code{OUTSIDE} / \code{OUT\_OF\_BOUNDS} without beaching, keeping
+    their remaining \code{oil\_mass} in that status of the weighted \code{budget}. Refused on \code{fesomc}
+    (2-D and sigma), \code{fesom14}, and \code{nemo} (\conf{nemo\_grid: tpoint}) by \code{oil\_other}, and by
     registry checks on HEALPix \code{pixel} geometry.
   \item \emph{Vertical placement and 2-D layer selection:} \fn{Oil.for\_run} refuses
     \conf{mode.uv\_vertical: linear} (must be \code{layer}), \conf{oil.vertical: true} in 2-D,
@@ -1348,7 +1358,7 @@ holds for \conf{oil} with wind drag, entrainment, MEDSLIK evaporation, emulsific
 % =====================================================================
 \section{Verification and Validation}\label{sec:oil-validation}
 
-The oil module and the core engine mechanisms it exercises are verified in eleven test files against
+The oil module and the core engine mechanisms it exercises are verified in twelve test files against
 independent reference modules (\srcfile{tests/\_oil\_reference.py},
 \srcfile{tests/\_seawater\_\allowbreak reference.py}), analytical solutions, and end-to-end configured runs:
 \begin{itemize}[leftmargin=1.5em]
@@ -1406,11 +1416,18 @@ independent reference modules (\srcfile{tests/\_oil\_reference.py},
     pair rules, \conf{resuspension} refusal, backward policy, forcing cadence refusals, global attributes,
     64-bit \fn{leg\_summary} sums, and scalar AST/finite-branch compliance of all 18 functions in
     \fn{KERNEL\_FUNCTIONS}.
+  \item \emph{C-grid side-velocity runs} (\srcfile{tests/test\_side\_oil.py}): verifies 2-D and 3-D slick wind
+    drag, the cell-based sea-ice ramp forward and backward, cell temperature evaporation, 6-hour storm runs
+    matching a node-mesh spill on masses, droplets, depths, and counters, synthetic NEMO \code{cgrid} and
+    MITgcm 2-D and 3-D runs (including droplet clamping at the shallow-cell floor minus \fn{BED\_GAP}),
+    coastal stranding (\code{BEACHED}) and bare-coast exit (\code{OUTSIDE}) with exact weighted \code{budget}
+    closure, cut-and-resume legs, single-thread read-ahead, three-way sharding, and all refusals in both
+    \code{kelp info} and \fn{run\_tracking}.
 \end{itemize}
 
 \codeanchor{\srcfile{tests/test\_oil\_config.py}, \srcfile{tests/test\_oil\_kernels.py},
 \srcfile{tests/test\_oil\_mass.py}, \srcfile{tests/test\_oil\_entrainment.py},
 \srcfile{tests/test\_oil\_drag\_lock.py}, \srcfile{tests/test\_oil\_records.py},
-\srcfile{tests/test\_oil\_v2.py}, \srcfile{tests/test\_ops\_rint\_int64.py},
+\srcfile{tests/test\_oil\_v2.py}, \srcfile{tests/test\_side\_oil.py}, \srcfile{tests/test\_ops\_rint\_int64.py},
 \srcfile{tests/test\_velocity\_lock\_field.py}, \srcfile{tests/test\_core\_widenings.py},
 \srcfile{tests/test\_physics\_ast.py}.}
