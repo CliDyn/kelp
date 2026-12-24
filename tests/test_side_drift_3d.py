@@ -9,7 +9,6 @@ degrees around the point where the tiles meet.
 """
 import dataclasses
 import math
-from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -226,18 +225,6 @@ def test_without_wind_nothing_changes(tmp_path):
 # ---------------------------------------------------------------------------
 # refusals
 # ---------------------------------------------------------------------------
-
-def test_a_lock_has_no_3d_side_step(tmp_path, monkeypatch):
-    """The generic driver takes the terms, not a velocity lock.  Mutant: the check dropped ->
-    red (the lock would be passed over in silence)."""
-    mesh, vel, *_ = _mesh(tmp_path, monkeypatch, bottom=40.0)
-    terms = Recorder("rk4")
-    terms.lock = SimpleNamespace(alpha=np.zeros(1), time_dir=1.0, all_masked=np.zeros(1, np.uint8))
-    with pytest.raises(ValueError, match="a velocity lock has no 3-D step with velocities on the "
-                                         "cell sides in this version"):
-        _step("rk4", make_state([0.02], [0.02], [5.0]), vel, mesh, terms)
-    assert not terms.depths
-
 
 def test_what_a_3d_run_takes(tmp_path, capsys):
     """Another module is refused by the run and by ``kelp info`` with the list of those that

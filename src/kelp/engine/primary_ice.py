@@ -1470,8 +1470,14 @@ def post_eval(state, mesh, vel, vel_next, dt_to_next, dt, time_dir, ice, run_mas
         ``ice_thick_ok``: float64 arrays of length ``P``, zeros outside
         ``run_mask`` (and where no element contains the position).  The first
         four are those of :func:`kelp.numerics.ice_drift.ice_post_eval`, bit
-        for bit.
+        for bit.  With velocities on the cell sides:
+        :func:`kelp.numerics.side_ice.side_ice_inputs` on the same fields.
     """
+    if mesh.sides is not None:
+        from kelp.numerics.side_ice import side_ice_inputs, side_step_records
+        return side_ice_inputs(
+            mesh, side_step_records(ice, vel, vel_next, dt_to_next, dt, time_dir),
+            float(time_dir) * float(dt), time_dir, state.lon, state.lat, run_mask)
     from kelp.core.mesh import build_boundary_info
     from kelp.numerics import ice_drift
     from kelp.numerics.ice_drift import _ice_fields, _thick_fields
@@ -1595,6 +1601,12 @@ def stream_ice_inputs(state, mesh, records, t_end: float, time_dir, run_mask,
         arrays of length ``P``.  ``ice_conc0*``, ``ice_outside``, ``ice_thick0*`` are
         pure-ice inputs and absent.
     """
+    if mesh.sides is not None:
+        from kelp.numerics.side_ice import side_ice_inputs
+        out = side_ice_inputs(mesh, records, t_end, time_dir, state.lon, state.lat, run_mask)
+        out["ice_all_masked"] = (np.zeros(state.n_particles) if all_masked is None
+                                 else np.asarray(all_masked, dtype=np.float64))
+        return out
     from kelp.core.mesh import build_boundary_info
     from kelp.numerics.ice_drift import ice_post_eval_stream
     build_boundary_info(mesh)

@@ -291,7 +291,8 @@ def _ice_dispatch(state: ParticleState, vel: VelocityField, mesh: Mesh,
     (``ice`` set): checked, then :func:`kelp.numerics.ice_drift.ice_step_2d`.
 
     The ice step is 2-D, on node-layout velocities interpolated
-    barycentrically, without a PCHIP bundle and without diffusion; anything
+    barycentrically or on velocities on the cell sides (``uv_interp``
+    ``"side"``), without a PCHIP bundle and without diffusion; anything
     else is refused (the backstop for direct callers: a configured run is
     refused at resolution).  With no particle alive the scratch flags are
     zeroed and the state comes back as from every other path
@@ -305,11 +306,12 @@ def _ice_dispatch(state: ParticleState, vel: VelocityField, mesh: Mesh,
     if _is_3d(vel):
         raise ValueError("ice: the pure-ice step is 2-D only (a 3-D velocity field was given)")
     uv_interp = kwargs.get("uv_interp", "leastsq")
-    if uv_interp != "barycentric":
+    layout = getattr(vel, "uv_layout", "element")
+    on_sides = uv_interp == layout == "side"
+    if uv_interp != "barycentric" and not on_sides:
         raise ValueError(f"ice: the pure-ice step interpolates barycentrically, got "
                          f"uv_interp={uv_interp!r}")
-    layout = getattr(vel, "uv_layout", "element")
-    if layout != "node":
+    if layout != "node" and not on_sides:
         raise ValueError(f"ice: the pure-ice step needs node-layout velocities, got {layout!r}")
     if kwargs.get("recon", None) is not None:
         raise ValueError("ice: the pure-ice step has no PCHIP reconstruction (recon must be None)")
