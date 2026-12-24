@@ -444,7 +444,7 @@ dev_engine_column:
   verified_at: 8b43213
 dev_engine_kernel_rules:
   code:
-  - src/kelp/api/specs.py:KNOWN_HOOKS
+  - src/kelp/api/specs.py:KernelSpec
   - tests/test_physics_ast.py
   doc: docs/dev/engine/kernel_rules.md
   verified_at: 8b43213
@@ -572,7 +572,7 @@ dev_engine_streams_and_velocity:
   verified_at: 8b43213
 dev_fortran_reference:
   code:
-  - src/kelp/core/geometry.py:METERS_PER_DEG_LAT
+  - src/kelp/core/geometry.py
   doc: docs/dev/fortran_reference.md
   verified_at: fe1d793
 dev_integrators:

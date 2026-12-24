@@ -2,7 +2,7 @@
 
 > **Covers:** hooks, their inputs and outputs, constants and seeds, what the source check refuses.
 > **Index:** [engine.md](../engine.md).
-> **Code:** `src/kelp/api/specs.py:KNOWN_HOOKS`, `tests/test_physics_ast.py`.
+> **Code:** `src/kelp/api/specs.py:KernelSpec`, `tests/test_physics_ast.py`.
 
 ## Kernel functions: rules for module authors
 

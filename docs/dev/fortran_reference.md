@@ -1,7 +1,7 @@
 # Developer notes — the Fortran tracker that KELP was ported from
 
 > **Covers:** what was compared, which defects were found, which names correspond.
-> **Code:** `src/kelp/core/geometry.py:METERS_PER_DEG_LAT`.
+> **Code:** `src/kelp/core/geometry.py`.
 > **Verified at:** see `docs/doc_map.yaml` (stamped via check_doc_sync --bless).
 
 Developer notes, level 2 — index: [README.md](README.md).
