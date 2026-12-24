@@ -2199,6 +2199,7 @@ def _config_refusals(stats: StatisticsConfig, mode, numerics, ds, *, mesh=None,
         sigma = str(mesh_type).lower() == "fesomc"
     else:
         sigma = False
+    moving = getattr(getattr(mesh, "sides", None), "moving", None) is not None
     periodic = [k for k in ("periodic_lon", "periodic_lat")
                 if getattr(numerics, k, None) is not None]
     if not three_d and stats.cohorts is not None and "release_depth" in stats.cohorts.by:
@@ -2275,6 +2276,11 @@ def _config_refusals(stats: StatisticsConfig, mode, numerics, ds, *, mesh=None,
                     f"{p}.{key}: w is refused on a sigma mesh: the vertical velocity there is "
                     "the flux through the sigma surfaces, not the velocity of the trajectory "
                     "output; valid: the names without w")
+            if moving and "w" in names:
+                raise ValueError(
+                    f"{p}.{key}: w is refused where the layers move with the sea surface: the "
+                    "vertical velocity there is the flux through the moving layers, not that of "
+                    "a particle; valid: the names without w, or mesh.moving_layers: off")
     # a reference is stored as int32: the bounds of u and v need i_max < 2**31 - 1;
     # age_moments release velocities are int32 with two reserved values (same limit)
     need_q_uv = bool(stats.references) or any(

@@ -199,7 +199,7 @@ def _sample_record_fields(state, mesh, vel, sample_interp, Dmin=0.5,
     post-step positions; particles outside the mobile set (alive or
     surfaced, ``MOBILE_STATUSES``) yield ``NaN`` (the sampler's contract).
     Sigma column geometry pulls eta from the *same* field the scalars came
-    from (``vel.eta``).  Sampling is direction-free — no
+    from (``vel.eta``), moving layers their stretch.  Sampling is direction-free — no
     ``time_dir`` enters here.  ``Dmin`` is the run's minimum sigma-column
     thickness (``numerics.Dmin``), the same floor the step uses.  When
     ``names`` is given, only variables in ``names`` are sampled.
@@ -219,7 +219,8 @@ def _sample_record_fields(state, mesh, vel, sample_interp, Dmin=0.5,
             arr, mesh, state.lon, state.lat,
             zs=state.z if arr.ndim == 2 else None,
             nearest=state.nearest_node, alive=alive,
-            eta=vel.eta, method=sample_interp, Dmin=Dmin)
+            eta=vel.eta, method=sample_interp, Dmin=Dmin,
+            stretch=getattr(vel, "stretch", None))
     return out or None
 
 
@@ -3669,6 +3670,8 @@ def _run_single_realization(
     coast_rule = mesh.sides is not None and (beach_enabled
                                              or bool(getattr(modules, "modules", ())))
     on_land = [0, 0]
+    # moving layers: the stretch at the end of the last step made
+    stretch_end = None
     # what moves the particles without regard to the coast: icebergs, velocity terms and locks,
     # pure ice and the horizontal kick (that of the 3-D step on cell sides looks itself); then
     # the line of every step is followed (engine.coast).  A run without them does not come there
@@ -4479,12 +4482,14 @@ def _run_single_realization(
         columns = None
         if active_columns:
             # the run's own velocity for the means over a depth at every stage
-            from .engine.velocity_terms import ColumnSource, column_payload, column_table_of
+            from .engine.velocity_terms import (ColumnSource, column_payload, column_stretch,
+                                                column_table_of)
             _arrays, _alpha0, _dtn = column_payload(vel, vel_next, dt_to_next)
             columns = ColumnSource(
                 mesh=mesh, layout=vel.uv_layout,
                 table=column_table_of(column_tables, mesh, vel.uv_layout, _arrays[0].shape[0]),
-                arrays=_arrays, alpha0=_alpha0, dt_to_next=_dtn, fields=terms_setup["columns"])
+                arrays=_arrays, alpha0=_alpha0, dt_to_next=_dtn, fields=terms_setup["columns"],
+                stretch=column_stretch(vel, vel_next))
         if terms_setup is not None:
             # the velocity terms of this step: the stage clock of the step start and
             # step_len, the step's stream records, the held Stage-2 samples, the
@@ -5035,7 +5040,8 @@ def _run_single_realization(
             state, _done, _planned, coast=not beach_enabled and mesh.sides is None,
             on_land=on_land, forcing_end=_forcing_end,
             # with modules _end_on_land has ended those on land
-            at_rest=(seedcheck.count_at_rest(mesh, state, three_d=bool(mode.Fdrift3D))
+            at_rest=(seedcheck.count_at_rest(mesh, state, three_d=bool(mode.Fdrift3D),
+                                             stretch=stretch_end)
                      if mesh.sides is not None and modules is None else 0)):
         print(_line)
     if not no_records and _done < _rec_every:

@@ -1102,7 +1102,7 @@ def _cmd_info(args: argparse.Namespace) -> int:
             # label value read, nothing of the tracking loop imported)
             from ..statistics.config import info_lines
             try:
-                lines = info_lines(config, ds)
+                lines = info_lines(config, ds, mesh)
             except Exception as exc:
                 print(f"error: statistics: {exc}", file=sys.stderr)
                 return 1

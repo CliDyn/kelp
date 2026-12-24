@@ -65,7 +65,8 @@ from kelp.core.rotation import euler_matrix
 from kelp.engine.streams import stage_times, stream_records
 
 __all__ = ["PASSIVE_STATUSES", "ActiveSource", "ColumnSource", "VelocityTerms", "StreamStops",
-           "column_payload", "column_table_of", "outside_grid", "passive_mask", "sample_columns",
+           "column_payload", "column_stretch", "column_table_of", "outside_grid",
+           "passive_mask", "sample_columns",
            "sample_passive", "stage_field_lock", "stage_terms"]
 
 _EMPTY: Mapping = MappingProxyType({})
@@ -130,6 +131,8 @@ class ColumnSource:
         start at every stage.
     fields : tuple of (module_id, role, north, depth_property)
         The fields; ``D`` is the property ``depth_property`` of ``VelocityTerms.properties``.
+    stretch : tuple of three arrays or None
+        Moving layers: ``J`` of the records ``a``, ``b``, ``t`` (:func:`column_stretch`).
     """
     mesh: Any
     layout: str
@@ -138,6 +141,7 @@ class ColumnSource:
     alpha0: float
     dt_to_next: Optional[float]
     fields: Tuple[Tuple[int, str, str, str], ...]
+    stretch: Optional[Tuple[np.ndarray, ...]] = None
 
 
 def outside_grid(grid, lon, lat) -> np.ndarray:
@@ -467,6 +471,16 @@ def sample_passive(plan, cache, mesh, state, t_start: float, band: float, *,
     return out
 
 
+def _column_records(vel, vel_next):
+    """``(a, b, t, alpha0)``: the records of the step for :func:`column_payload`."""
+    from kelp.core.io import LazyLerpField
+    a = b = vel
+    alpha0 = 0.0
+    if isinstance(vel, LazyLerpField):
+        a, b, alpha0 = vel.vel_a, vel.vel_b, float(vel.alpha)
+    return a, b, b if vel_next is None else vel_next, alpha0
+
+
 def column_payload(vel, vel_next, dt_to_next):
     """``(arrays, alpha0, dt_to_next)`` of the step's velocity for :class:`ColumnSource`.
 
@@ -474,13 +488,15 @@ def column_payload(vel, vel_next, dt_to_next):
     :class:`~kelp.core.io.LazyLerpField` with its weight ``alpha0``, else the field itself
     twice with 0; ``t`` is ``vel_next``, the record the step moves to, else ``b``
     (``dt_to_next`` is then None).  Nothing is blended here."""
-    from kelp.core.io import LazyLerpField
-    a = b = vel
-    alpha0 = 0.0
-    if isinstance(vel, LazyLerpField):
-        a, b, alpha0 = vel.vel_a, vel.vel_b, float(vel.alpha)
-    t = b if vel_next is None else vel_next
+    a, b, t, alpha0 = _column_records(vel, vel_next)
     return ((a.u, a.v, b.u, b.v, t.u, t.v), alpha0, None if vel_next is None else dt_to_next)
+
+
+def column_stretch(vel, vel_next):
+    """The ``J`` of moving layers (``VelocityField.stretch``) of the records ``a``, ``b`` and
+    ``t`` of :func:`column_payload`; None for layers at rest."""
+    stretch = tuple(getattr(r, "stretch", None) for r in _column_records(vel, vel_next)[:3])
+    return None if any(j is None for j in stretch) else stretch
 
 
 def column_table_of(tables: Dict[Tuple[str, int], Any], mesh, layout: str, n_layers: int):
@@ -538,6 +554,7 @@ def sample_columns(fields, vel, mesh, state, *, tables,
     lon, lat = _float(state.lon), _float(state.lat)
     sel = np.ascontiguousarray(passive_mask(state.status))
     arrays, alpha0, _ = column_payload(vel, None, None)
+    stretch = column_stretch(vel, None)
     layout = vel.uv_layout
     passes: Dict[Optional[Tuple[str, bool]], Tuple[np.ndarray, ...]] = {}
     out: Dict[Tuple[str, int, str], Tuple[np.ndarray, np.ndarray]] = {}
@@ -545,11 +562,13 @@ def sample_columns(fields, vel, mesh, state, *, tables,
     for f in sorted((f for f in fields if f.source_var is None), key=lambda f: f.depth_from is None):
         key = None if f.depth_from is None else (f.depth_from, f.evaluator == "column_at")
         if key not in passes and key is None:
-            passes[None] = column_top_uv(mesh, layout, arrays, alpha0, 0.0, lon, lat, sel)
+            passes[None] = column_top_uv(mesh, layout, arrays, alpha0, 0.0, lon, lat, sel,
+                                         stretch=stretch)
         elif key not in passes:
             passes[key] = u, v, _, _, ok = column_uv(
                 mesh, column_table_of(tables, mesh, layout, arrays[0].shape[0]), layout, arrays,
-                alpha0, 0.0, lon, lat, _float(state.extras[f.depth_from]), sel, at_depth=key[1])
+                alpha0, 0.0, lon, lat, _float(state.extras[f.depth_from]), sel, at_depth=key[1],
+                stretch=stretch)
             passes[None] = u, v, ok
         u, v, *anomaly, ok = passes[key]
         if anomaly:
@@ -568,7 +587,8 @@ def sample_columns(fields, vel, mesh, state, *, tables,
             mesh, column_table_of(tables, mesh, "node", n_layers), x_a, x_b, alpha0, lon, lat,
             _float(state.extras[f.depth_from]), sel, method=sample_interp, params=f.params,
             offset=(0.0 if f.offset_const is None
-                    else float(constants[f.module][f.offset_const])))
+                    else float(constants[f.module][f.offset_const])),
+            stretch=None if stretch is None else stretch[:2])
     return out
 
 
@@ -587,7 +607,8 @@ def _stage_columns(terms: VelocityTerms, k: int, step_len: float, lon, lat, sel,
         if name not in passes:
             passes[name] = column_uv(src.mesh, src.table, src.layout, src.arrays, src.alpha0,
                                      alpha, lon, lat, _float(_part(terms.properties[name], sl)),
-                                     np.ascontiguousarray(sel, dtype=bool))[2:]
+                                     np.ascontiguousarray(sel, dtype=bool),
+                                     stretch=src.stretch)[2:]
         u, v, ok = passes[name]
         out[(mid, role)], out[(mid, north)] = (u, ok), (v, ok)
     return out
