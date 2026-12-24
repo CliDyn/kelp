@@ -65,6 +65,24 @@ class ZLevelSides:
 
 
 @dataclass(frozen=True)
+class MovingLayers:
+    """Layers that move with the sea surface: every cell stretched evenly by one factor
+    ``J`` (``VelocityField.stretch``), its thickness divided by that at rest.
+
+    Attributes
+    ----------
+    side_thickness : str
+        Where the thickness of the sides comes from: ``"files"``, or the name of the rule
+        that makes it from the thickness of the cells.
+    least, most : float
+        The smallest and the largest ``J`` in the records that were looked at.
+    """
+    side_thickness: str
+    least: float
+    most: float
+
+
+@dataclass(frozen=True)
 class SideGrid:
     """The sides of quadrilateral cells and the speeds they carry.
 
@@ -92,6 +110,8 @@ class SideGrid:
         of a regional mesh.
     vertical : ZLevelSides or None
         The levels; None = a 2-D mesh.
+    moving : MovingLayers or None
+        The layers of the run move, ``vertical`` is their state at rest; None = layers at rest.
     """
     cell_sides: np.ndarray
     cell_side_sign: np.ndarray
@@ -101,6 +121,7 @@ class SideGrid:
     n_wet: int
     closed_sides: np.ndarray
     vertical: Optional[ZLevelSides] = None
+    moving: Optional[MovingLayers] = None
 
     @cached_property
     def n_sides(self) -> int:

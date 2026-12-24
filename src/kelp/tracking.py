@@ -1581,7 +1581,7 @@ _SHARED_GC_WINDOW = 3
 
 #: VelocityField array attributes that ride the shared store
 _SHARED_VEL_FIELDS = ("u", "v", "eta", "w", "kh_zonal", "kh_meridional",
-                      "az")
+                      "az", "stretch")
 
 
 def _flatten_vel(vel: VelocityField):
@@ -1612,7 +1612,8 @@ def _assemble_vel(arrays, meta) -> VelocityField:
         kh_layout=meta.get("kh_layout"),
         uv_layout=meta.get("uv_layout", "element"),
         scalars=scal or None, az=arrays.get("az"),
-        uv_vertical=meta.get("uv_vertical", "layer"))
+        uv_vertical=meta.get("uv_vertical", "layer"),
+        stretch=arrays.get("stretch"))
 
 
 def _kelp_version() -> str:
@@ -5553,8 +5554,9 @@ def _resolve_recon_stencil(bracket, n_time_total: int):
 
 def _eta_at_time(t, file_times, n_time_total, on_exhausted, direction,
                  vel_cache, reader, ds, mesh, mode, diffusion, sample_vars,
-                 pchip=False, *, cycle, snap=0.0):
-    """Surface elevation at time ``t`` as a step starting there would see it
+                 pchip=False, *, cycle, snap=0.0, field="eta"):
+    """Surface elevation (or the array ``field`` of the records: ``stretch`` of
+    moving layers) at time ``t`` as a step starting there would see it
     — the PCHIP stage at c = 0 where ``pchip`` and a 4-snapshot stencil
     exist (bit-identical to ``reconstruct_pchip``), else the linear payload
     blend (``_build_vel_payload``) — or None outside the data.  ``cycle``
@@ -5566,26 +5568,28 @@ def _eta_at_time(t, file_times, n_time_total, on_exhausted, direction,
     if bracket is None:
         return None
     idx_a, idx_b, ta, tb, tw = bracket
-    kw = dict(diffusion=diffusion, sample_vars=sample_vars)
+
+    def get(i):
+        return getattr(vel_cache.get(i, reader, ds, mesh, mode, diffusion=diffusion,
+                                     sample_vars=sample_vars), field)
     interval = tb - ta
     alpha = (tw - ta) / interval if interval > 0 else 0.0
     if idx_a == idx_b or abs(alpha) < 1e-12:
         # on a snapshot: the snapshot itself (PCHIP at s = 0 and the linear
         # blend both return it exactly) — without loading the next one early
-        return vel_cache.get(idx_a, reader, ds, mesh, mode, **kw).eta
+        return get(idx_a)
     if abs(alpha - 1.0) < 1e-12:
-        return vel_cache.get(idx_b, reader, ds, mesh, mode, **kw).eta
+        return get(idx_b)
     if pchip:
         stencil = _resolve_recon_stencil(bracket, n_time_total)
         if stencil is not None:
             from .numerics.temporal_reconstruct import _pchip_blend4
             idxs4, q = stencil
-            e = [vel_cache.get(i, reader, ds, mesh, mode, **kw).eta
-                 for i in idxs4]
+            e = [get(i) for i in idxs4]
             t4 = [float(file_times[i]) for i in idxs4]
             return _pchip_blend4(e[0], e[1], e[2], e[3], *t4, q)
-    ea = vel_cache.get(idx_a, reader, ds, mesh, mode, **kw).eta
-    eb = vel_cache.get(idx_b, reader, ds, mesh, mode, **kw).eta
+    ea = get(idx_a)
+    eb = get(idx_b)
     from .core.io import _blend
     return _blend(ea, eb, alpha)
 

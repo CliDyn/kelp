@@ -417,37 +417,58 @@ _BUTCHER = {"euler": ((0.0,), (1.0,)),
             "rk4": ((0.0, 0.5, 0.5, 1.0), (1 / 6, 1 / 3, 1 / 3, 1 / 6))}
 
 
-def cell_thickness(mesh, e, ok, k):
+def _stretch_of(stretch, e, ok):
+    """The stretch of the cells ``e``, 1 where no cell was found (``ok`` False)."""
+    return np.where(ok, stretch[np.where(ok, e, 0)], 1.0)
+
+
+def cell_thickness(mesh, e, ok, k, stretch=None):
     """Thickness (m) of level ``k`` (clipped to the valid range) in the cell
     ``e`` (``ok``: found); returns ``(k, e3)``.  The cell's lowest wet level has
     its own thickness ``cell_bottom_e3`` (``cell_metres = "porous"``: the
-    reference layer there too), every other level the reference layer."""
+    reference layer there too), every other level the reference layer.
+
+    ``stretch`` ((E,), here and in the functions below): moving layers,
+    ``VelocityField.stretch`` at the instant asked for; all levels of a cell are thicker
+    by this factor than at rest.  None: layers at rest."""
     sides, zl = mesh.sides, mesh.sides.vertical
     zw, e = zl.zw, np.where(ok, e, 0)
     k = np.clip(k, 0, len(zw) - 2)
     own = ok & (k == sides.cell_levels[e] - 1) & (zl.cell_metres == "shrunk")
-    return k, np.where(own, zl.cell_bottom_e3[e], zw[k + 1] - zw[k])
+    e3 = np.where(own, zl.cell_bottom_e3[e], zw[k + 1] - zw[k])
+    return k, e3 if stretch is None else e3 * _stretch_of(stretch, e, ok)
 
 
-def cell_floor(mesh, e, ok):
+def cell_floor(mesh, e, ok, stretch=None):
     """Floor (m) of the cell ``e`` (``ok``: found): the depth of the fractional
     level coordinate ``s = cell_levels``, at and below which the velocity is zero;
-    0 in a dry cell, NaN where no cell was found."""
+    0 in a dry cell, NaN where no cell was found.  ``stretch``: the floor below the
+    moving surface."""
     ok = np.asarray(ok, dtype=bool)
     nl = mesh.sides.cell_levels[np.where(ok, e, 0)]
     k, e3 = cell_thickness(mesh, e, ok, nl - 1)
     floor = mesh.sides.vertical.zw[k] + e3
+    if stretch is not None:
+        floor = floor * _stretch_of(stretch, e, ok)
     return np.where(ok, np.where(nl > 0, floor, 0.0), np.nan)
 
 
-def level_coord(mesh, e, ok, z=None, s=None):
+def level_coord(mesh, e, ok, z=None, s=None, stretch=None):
     """Metres <-> fractional level in the cell ``e`` (``ok``: found):
     ``z -> s`` (given ``z``) or ``s -> z`` (given ``s``), measured with the
     thickness of :func:`cell_thickness`.
 
     A bottom cell may be thicker than its reference layer (the deepest level of some models):
     its water below that layer belongs to it too, ``s < cell_levels`` down to its floor, and an ``s`` at or
-    below the floor gives no depth above the floor."""
+    below the floor gives no depth above the floor.
+
+    ``stretch``: ``z`` is the depth below the moving surface.  The levels are those of the
+    column at rest: ``z`` is divided by the stretch first, or the depth multiplied by it last."""
+    if stretch is not None:
+        by = _stretch_of(stretch, e, ok)
+        if s is None:
+            return level_coord(mesh, e, ok, z=z / by)
+        return level_coord(mesh, e, ok, s=s) * by
     zw = mesh.sides.vertical.zw
     n = mesh.sides.cell_levels[np.where(ok, e, 0)]
     k = (np.searchsorted(zw, z, side="right") - 1 if s is None
@@ -647,23 +668,24 @@ class SideColumn(NamedTuple):
     bed: np.ndarray
 
 
-def side_column(mesh, e, ok, z_top: float) -> SideColumn:
+def side_column(mesh, e, ok, z_top: float, stretch=None) -> SideColumn:
     """The :class:`SideColumn` of the cells ``e`` (``ok``: found) under a surface at
-    ``z_top`` (m)."""
+    ``z_top`` (m); ``stretch`` as for :func:`cell_floor` (:data:`BED_GAP` stays in metres)."""
     cell = np.where(ok, e, 0)
     wet = ok & (mesh.sides.cell_levels[cell] > 0)
-    bed = np.where(wet, np.fmax(cell_floor(mesh, e, ok) - BED_GAP, z_top), float(z_top))
+    bed = np.where(wet, np.fmax(cell_floor(mesh, e, ok, stretch) - BED_GAP, z_top), float(z_top))
     return SideColumn(np.where(wet, cell, 0).astype(np.int32), wet, bed)
 
 
-def side_column_at(mesh, lon, lat, nearest, mask, z_top: float) -> SideColumn:
+def side_column_at(mesh, lon, lat, nearest, mask, z_top: float, stretch=None) -> SideColumn:
     """The :class:`SideColumn` of the positions ``lon, lat`` (deg): the cells are searched
-    from the nearest nodes ``nearest`` where ``mask`` is True; elsewhere ``wet`` is False."""
+    from the nearest nodes ``nearest`` where ``mask`` is True; elsewhere ``wet`` is False.
+    ``stretch`` as for :func:`side_column`."""
     e, ok = np.zeros(len(lon), dtype=np.int32), np.zeros(len(lon), dtype=bool)
     idx = np.flatnonzero(mask)
     if idx.size:
         e[idx], ok[idx] = find_containing_elements(mesh, lon[idx], lat[idx], nearest[idx])
-    return side_column(mesh, e, ok, z_top)
+    return side_column(mesh, e, ok, z_top, stretch)
 
 
 def into_column(z, column: SideColumn, z_top: float) -> np.ndarray:
@@ -773,7 +795,7 @@ def _horizontal_side_kick(start, state, mesh, dt, diffusion, column, z_top):
 # ---------------------------------------------------------------------------
 
 
-def module_bed(mesh, lon, lat, nearest, mask, z_top) -> np.ndarray:
+def module_bed(mesh, lon, lat, nearest, mask, z_top, stretch=None) -> np.ndarray:
     """The bed (m) at which the modules hold a particle: :data:`BED_GAP` above the floor of
     the cell that contains it, not above ``z_top``.
 
@@ -789,22 +811,24 @@ def module_bed(mesh, lon, lat, nearest, mask, z_top) -> np.ndarray:
         Particles to evaluate.
     z_top : float
         The depth of the sea surface (m).
+    stretch : ndarray (E,) or None
+        Moving layers: ``VelocityField.stretch`` at the instant; None = layers at rest.
 
     Returns
     -------
     ndarray (P,)
         Depths, float64; ``z_top`` outside ``mask``, in a dry cell and outside every cell.
     """
-    return side_column_at(mesh, lon, lat, nearest, mask, z_top).bed
+    return side_column_at(mesh, lon, lat, nearest, mask, z_top, stretch).bed
 
 
-def module_layer(mesh, lon, lat, z, nearest, mask) -> Tuple[np.ndarray, np.ndarray]:
+def module_layer(mesh, lon, lat, z, nearest, mask, stretch=None) -> Tuple[np.ndarray, np.ndarray]:
     """The layer a particle is in and the thickness (m) of that layer in its own cell
     (:func:`cell_thickness`); at and below the floor of the cell its lowest wet layer.
 
     Parameters
     ----------
-    mesh, lon, lat, nearest, mask
+    mesh, lon, lat, nearest, mask, stretch
         As for :func:`module_bed`.
     z : ndarray (P,)
         Depths (m).
@@ -819,9 +843,9 @@ def module_layer(mesh, lon, lat, z, nearest, mask) -> Tuple[np.ndarray, np.ndarr
     idx = np.flatnonzero(mask)
     if idx.size:
         e, ok = find_containing_elements(mesh, lon[idx], lat[idx], nearest[idx])
-        k = np.floor(level_coord(mesh, e, ok, z=z[idx])).astype(int)
+        k = np.floor(level_coord(mesh, e, ok, z=z[idx], stretch=stretch)).astype(int)
         lowest = mesh.sides.cell_levels[np.where(ok, e, 0)] - 1
-        layer[idx], layer_dz[idx] = cell_thickness(mesh, e, ok, np.minimum(k, lowest))
+        layer[idx], layer_dz[idx] = cell_thickness(mesh, e, ok, np.minimum(k, lowest), stretch)
     return layer, layer_dz
 
 
@@ -829,7 +853,7 @@ def module_layer(mesh, lon, lat, z, nearest, mask) -> Tuple[np.ndarray, np.ndarr
 # Sampling
 # ---------------------------------------------------------------------------
 def sample_side_cells(values, mesh, lons, lats, zs=None, *, alive=None,
-                      nearest=None, hold_bed=False):
+                      nearest=None, hold_bed=False, stretch=None):
     """Value of a cell scalar at particle positions (no interpolation).
 
     Parameters
@@ -855,6 +879,8 @@ def sample_side_cells(values, mesh, lons, lats, zs=None, *, alive=None,
         The rule of the scalars a module reads: at and below the floor of a wet
         cell the value of its lowest wet layer holds.  False (sampled scalars,
         statistics): NaN there.
+    stretch : ndarray (E,) or None
+        Moving layers: ``VelocityField.stretch`` at the instant of ``values``; None = layers at rest.
 
     Returns
     -------
@@ -885,7 +911,8 @@ def sample_side_cells(values, mesh, lons, lats, zs=None, *, alive=None,
         # the level coordinate of the containing cell, as the step measures it:
         # at or below the column's floor (s >= cell_levels) is land, NaN, or
         # (hold_bed) the lowest wet layer
-        s = level_coord(mesh, e, ok, z=np.asarray(zs, dtype=np.float64)[idx])
+        s = level_coord(mesh, e, ok, z=np.asarray(zs, dtype=np.float64)[idx],
+                        stretch=stretch)
         layer = np.floor(s).astype(int)
         if hold_bed:
             layer, below = np.minimum(layer, levels - 1), land
