@@ -99,10 +99,18 @@ def declaration(mesh_type: str) -> ReaderDeclaration:
 
 
 def declared_options() -> Dict[str, Tuple[str, MeshOption]]:
-    """``{option name: (mesh type, option)}`` of every reader."""
+    """``{option name: (mesh type, option)}`` of every reader; of two readers with an option of one
+    name the last one stands for both."""
     from . import _DECLARATIONS, _KNOWN_READERS
     return {opt.name: (name, opt) for name in dict.fromkeys([*_KNOWN_READERS, *_DECLARATIONS])
             for opt in declaration(name).mesh_options}
+
+
+def _owners(option: str) -> str:
+    """The mesh types with an option of this name, for a message."""
+    from . import _DECLARATIONS, _KNOWN_READERS
+    return " or ".join(repr(name) for name in dict.fromkeys([*_KNOWN_READERS, *_DECLARATIONS])
+                       if any(opt.name == option for opt in declaration(name).mesh_options))
 
 
 def velocity_layout(mesh_cfg) -> Optional[str]:
@@ -129,14 +137,14 @@ def resolve_mesh_options(mesh_type: str, options: Mapping[str, Any]) -> Dict[str
         if name not in known:
             raise ValueError(f"mesh.options: {name!r} is an option of no reader; valid: "
                              + ", ".join(known))
-        owner, opt = (mesh_type, own[name]) if name in own else known[name]
+        opt = own[name] if name in own else known[name][1]
         if opt.valid and value not in opt.valid:
             raise ValueError(f"mesh.{name} must be {' or '.join(map(repr, opt.valid))}, "
                              f"got {value!r}")
         if name in own:
             resolved[name] = value
         elif value != opt.default:
-            raise ValueError(f"mesh.{name} applies to mesh.type {owner!r} only")
+            raise ValueError(f"mesh.{name} applies to mesh.type {_owners(name)} only")
     return resolved
 
 
