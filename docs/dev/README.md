@@ -18,7 +18,7 @@ The documentation for users is one level up, in `docs/` (entry point [../archite
 | [config.md](config.md) | `core/config.py`; also the grid-hash cell rule and the exact nearest-node guard (internals of `core/mesh.py` and the fused kernels) and `core/shared_fields.py` |
 | [mesh.md](mesh.md) | `core/geometry.py`, `core/mesh.py` |
 | [core.md](core.md) | `core/particles.py`, `core/properties.py`, `core/release.py`, `core/particles_gen.py`, `core/io.py`, `core/rotation.py`, `core/side_grid.py` |
-| [engine.md](engine.md) | `engine/status.py`, `engine/coast.py`, `engine/registry.py`, `engine/resources.py`, `engine/capabilities.py`, `engine/solar_time.py`, `engine/preflight.py`, `engine/column.py`, `engine/maps.py`, `engine/streams.py`, `engine/units.py`, `engine/velocity_terms.py`, `engine/primary_cadence.py`, `engine/primary_ice.py`, `api/` (`__init__.py`, `ids.py`, `specs.py`, `preflight.py`, `module.py`, `seawater.py`), `modules/buoyancy.py`, `modules/dvm.py`, `modules/sea_ice.py`, `modules/windage.py`, `modules/stokes.py`, `modules/oil.py`, `modules/bgc_traits.py`, `modules/biofouling.py`, `modules/regulated_sinking.py`, `modules/iceberg.py` |
+| [engine.md](engine.md) | `engine/status.py`, `engine/coast.py`, `engine/registry.py`, `engine/resources.py`, `engine/capabilities.py`, `engine/solar_time.py`, `engine/preflight.py`, `engine/column.py`, `engine/maps.py`, `engine/streams.py`, `engine/units.py`, `engine/velocity_terms.py`, `engine/primary_cadence.py`, `engine/primary_ice.py`, `api/` (`__init__.py`, `ids.py`, `specs.py`, `preflight.py`, `module.py`, `seawater.py`), `modules/buoyancy.py`, `modules/dvm.py`, `modules/sea_ice.py`, `modules/windage.py`, `modules/stokes.py`, `modules/oil.py`, `modules/oil_record.py`, `modules/bgc_traits.py`, `modules/biofouling.py`, `modules/regulated_sinking.py`, `modules/iceberg.py` |
 | [backends.md](backends.md) | `api/ops.py`, `backends/numba/ops_numba.py`, `backends/numba/fingerprint.py`, `backends/numba/driver_gen.py`, `backends/numba/hook_drivers.py`, `backends/numba/rk_driver.py` |
 | [writers.md](writers.md) | `writers.py` |
 | [numerics.md](numerics.md) | `numerics/interpolate.py`, `numerics/column_mean.py`, `numerics/vertical_uv.py`, `numerics/vertical.py`, `numerics/vertical_sigma.py`, `numerics/rng.py`, `numerics/diffusion.py`, `numerics/az_substeps.py`, `numerics/beaching.py`, `numerics/sampling.py`, `numerics/bilinear.py`, `numerics/map_sampling.py`, `numerics/stream_sampling.py`, `numerics/side_velocity.py`, `numerics/ice_drift.py` (masked interpolation, end-of-step evaluation), `w_reconstruct.py`, `w_reconstruct_healpix.py` |
@@ -103,7 +103,7 @@ Entries: [modules/physics.md](modules/physics.md).
 | `modules/windage.py` | wind drag | [engine](engine.md) |
 | `modules/stokes.py` | Stokes drift | [engine](engine.md) |
 | `modules/oil.py` | oil slicks and droplets | [engine](engine.md) |
-| `modules/oil_record.py` | reads an oil record (JSON) | [engine](engine.md) |
+| `modules/oil_record.py` | reads an oil record (JSON) and its boiling fractions | [engine](engine.md) |
 | `modules/bgc_traits.py` | weight of a super-individual with mortality | [engine](engine.md) |
 | `modules/biofouling.py` | microplastic spheres with a growing algal film | [engine](engine.md) |
 | `modules/regulated_sinking.py` | phytoplankton that sinks by its nutrient state | [engine](engine.md) |

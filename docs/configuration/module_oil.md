@@ -8,30 +8,34 @@
 
 `oil` (`kelp.modules.oil`, built-in module id `37`, version `"1"`) models oil
 parcels released at the sea surface (`z = 0`, status `SURFACED` /
-`SURFACE_HIT`) that evaporate (Fingas logarithmic or MEDSLIK wind-driven law),
-conserve mass in exact integer quanta (`oil_mass`, `oil_mass_evap`, internal
-`int64` `oil_q0`), drift with slick wind drag and optional sea-ice velocity
-lock (`ice_ramp: true`), and — in 3-D runs — entrain by breaking waves into
-buoyant subsurface droplets (`ALIVE`, diameter `oil_d`) that rise back to the
-surface. Providing a JSON oil record file (`record:`) enables
-temperature-dependent density and viscosity fits, weathering viscosity growth,
-and emulsification (`oil_y`, `oil_rho`, `oil_mu`). Full guide: `docs/oil.md`;
-ready template: `examples/config_oil_3d.yaml`.
+`SURFACE_HIT`) that evaporate (Fingas logarithmic law, MEDSLIK wind-driven law,
+or seven boiling-point fractions from an oil record), conserve mass in exact
+integer quanta (`oil_mass`, `oil_mass_evap`, internal `int64` `oil_q0`), drift
+with slick wind drag and optional sea-ice velocity lock (`ice_ramp: true`), and
+— in 3-D runs — entrain by breaking waves into buoyant subsurface droplets
+(`ALIVE`, diameter `oil_d`) that rise back to the surface. Providing a JSON oil
+record file (`record:`) enables temperature-dependent density and viscosity
+fits, weathering viscosity growth, emulsification (`oil_y`, `oil_rho`,
+`oil_mu`), and — with `evaporation: fractions` — boiling-point fractions
+(`oil_c1` to `oil_c7`) with composition-dependent density. Full guide:
+`docs/oil.md`; ready template: `examples/config_oil_3d.yaml`.
 
 ```yaml
 modules:
   oil:
-    # record: path/to/oil_record.json   # adios_db JSON record (replaces rho_kgm3, mu_pas, sigma_ow)
+    # record: medium.json               # invented example; adios_db JSON record (replaces rho_kgm3, mu_pas, sigma_ow)
     rho_kgm3: 880.0                     # density, (600, 1100) kg m-3 (without record)
     mu_pas: 0.05                        # dynamic viscosity, > 0 Pa s (without record)
     sigma_ow: 0.022                     # interfacial tension, (0.001, 0.1) N m-1 (without record)
     temp_var: temp                      # required: run's own temperature (K or degC units)
     salt_var: salt                      # required: run's own salinity
-    evaporation: fingas_log             # fingas_log | medslik | none
-    pct_d: 15.0                         # %, required for fingas_log without a record; overrides record
-    f_max: 0.6                          # (0, 1], required unless evaporation: none
-    # p0_bar: 0.05                      # bar, required with medslik
-    # film_m: 1.0e-3                    # m, required with medslik
+    evaporation: fingas_log             # fingas_log | medslik | fractions (with record) | none
+    pct_d: 15.0                         # %, required for fingas_log without a record; overrides record; refused with fractions
+    f_max: 0.6                          # (0, 1], required with fingas_log and medslik; refused with fractions
+    # p0_bar: 0.05                      # bar, required with medslik; refused with fractions
+    # film_m: 1.0e-3                    # m, required with medslik and fractions
+    # slick_diam_m: 100.0               # m, with fractions only: along-wind slick length
+    # write_fractions: false            # with fractions only: write oil_c1 ... oil_c7 to trajectory output
     # vertical: true                    # default true in 3-D, false in 2-D
     # entrainment: true                 # default same as vertical
     sea_state: waves                    # waves | jonswap_from_wind
@@ -66,10 +70,13 @@ modules:
 | `record` | *(unset)* | Path to an `adios_db`-schema JSON oil record file (resolved relative to the config folder via `PATH_KEYS`; tilde expanded). KELP bundles no records; download one from the NOAA ADIOS Oil Database and check its licence. Refused alongside `rho_kgm3`, `mu_pas`, or `sigma_ow`. |
 | `rho_kgm3`, `mu_pas`, `sigma_ow` | *(required without `record`)* | Fixed oil density in `(600, 1100)` kg m-3, dynamic viscosity `> 0` Pa s, and interfacial tension in `(0.001, 0.1)` N m-1. Refused when `record` is set. |
 | `temp_var`, `salt_var` | *(required)* | Variable names in the run's own ocean dataset (sampled once per step; `temp_var` requires kelvin or Celsius `units`; respects `data.ts_convention`). |
-| `evaporation` | `fingas_log` | `fingas_log` (Fingas logarithmic law), `medslik` (Mackay–Matsugu wind-driven law), or `none`. |
-| `pct_d` | from `record` (required for `fingas_log` without `record`) | Mass percentage distilled at 180 °C in `[0, 100]`. Overrides a record's distillation cuts when set. |
-| `f_max` | *(required unless `evaporation: none`)* | Maximum evaporable mass fraction in `(0, 1]`. |
-| `p0_bar`, `film_m` | *(required with `medslik`)* | Initial vapour pressure (`bar`, `> 0`) and slick thickness (`m`, `> 0`). |
+| `evaporation` | `fingas_log` | `fingas_log` (Fingas logarithmic law), `medslik` (wind-driven bulk law), `fractions` (seven boiling-point fractions from a record's distillation cuts; requires `record`, `film_m`, and `atmos_stream`), or `none`. Choice between laws: `docs/oil/physics.md` §2.2. |
+| `pct_d` | from `record` (required for `fingas_log` without `record`) | Mass percentage distilled at 180 degC in `[0, 100]`. Overrides a record's distillation cuts when set. Refused with `evaporation: fractions`. |
+| `f_max` | *(required with `fingas_log` and `medslik`)* | Maximum evaporable mass fraction in `(0, 1]`. Refused with `evaporation: fractions`. |
+| `p0_bar` | *(required with `medslik`)* | Initial vapour pressure (`bar`, `> 0`). Refused with `evaporation: fractions`. |
+| `film_m` | *(required with `medslik` and `fractions`)* | Constant slick thickness (`m`, `> 0`; largest uncertainty of `fractions`, `docs/oil/physics.md` §2.2). |
+| `slick_diam_m` | `100.0` (with `fractions`) | Along-wind slick length (`m`, `> 0`) for `fractions` evaporation (weak influence, power `-1/9`). Refused with any other `evaporation` law. |
+| `write_fractions` | `false` (with `fractions`) | Boolean. Writes `oil_c1` to `oil_c7` to trajectory output when `true`. Refused with any other `evaporation` law. |
 | `vertical` | `true` (3-D) / `false` (2-D) | Boolean. Enables 3-D water column (`z_levels[0] == 0` required; refused in 2-D and in backward runs). |
 | `entrainment` | same as `vertical` | Boolean. Breaking-wave entrainment into droplets; requires `vertical: true`, `atmos_stream`, and either `waves_stream` or `sea_state: jonswap_from_wind`. |
 | `sea_state` | `waves` | `waves` (reads `waves_stream`) or `jonswap_from_wind` (Carter fetch-limited sea from `U10` and `fetch_m`). |
@@ -115,13 +122,20 @@ modules:
     match `oil`'s effective `mass_quantum_kg` and `mass_max_kg` and `units`
     must be `kg` (`docs/oil/mass_budget.md` §3, `docs/statistics/weights.md` §6.2).
   - Declares `oil_mass`, `oil_mass_evap`, `oil_f_evap` (plus `oil_d` with
-    entrainment, and `oil_y`, `oil_rho`, `oil_mu` with a record) as written
-    record properties, `oil_q0` (`int64`, plus column internals) as internal
+    entrainment, `oil_y`, `oil_rho`, `oil_mu` with a record, and `oil_c1` to
+    `oil_c7` when `evaporation: fractions` and `write_fractions: true`) as
+    written record properties, `oil_q0` (`int64`, plus column internals, and
+    `oil_c1` to `oil_c7` when `write_fractions: false`) as internal
     `restart=True` properties, and nine `int32` trajectory counters
     (`oil_n_entrained`, `oil_n_surfaced`, `oil_n_beached`, `oil_n_ts_invalid`,
     `oil_n_wind_invalid`, `oil_n_sea_state_invalid`, `oil_n_ice_invalid`,
-    `oil_n_not_lighter`, `oil_n_below_pour_point`).
+    `oil_n_not_lighter`, `oil_n_below_pour_point`). Per-particle memory: 68 B
+    (fixed, surface), 117 B (fixed, entrainment), 92 B (record, surface), 141 B
+    (record, entrainment), 148 B (`fractions`, surface), 197 B (`fractions`,
+    entrainment; +56 B for `oil_c1` to `oil_c7`).
 - **Tests:** `tests/test_oil_config.py`, `tests/test_oil_kernels.py`,
   `tests/test_oil_mass.py`, `tests/test_oil_entrainment.py`,
   `tests/test_oil_drag_lock.py`, `tests/test_oil_records.py`,
-  `tests/test_oil_v2.py`, `tests/test_oil_runs.py`, and `tests/test_side_oil.py`.
+  `tests/test_oil_v2.py`, `tests/test_oil_runs.py`,
+  `tests/test_oil_fractions.py`, `tests/test_oil_fractions_runs.py`, and
+  `tests/test_side_oil.py`.

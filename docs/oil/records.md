@@ -1,8 +1,8 @@
 # Oil: properties from a record file
 
-> **Covers:** the record file, density and viscosity with temperature and evaporation, uptake of water, the pour point.
+> **Covers:** the record file, distillation cuts and boiling fractions, density and viscosity with temperature and evaporation, uptake of water, the pour point.
 > **Index of the guide:** [oil.md](../oil.md); the sections keep their numbers over all its pages.
-> **Code:** `src/kelp/modules/oil_record.py:OilRecord`, `src/kelp/modules/oil_record.py:read_record`, `src/kelp/modules/oil_record.py:derive`, `src/kelp/modules/oil.py:oil_stage2_v2_surface`, `src/kelp/modules/oil.py:oil_stage2_v2_column`, `src/kelp/modules/oil.py:oil_init_rho`, `src/kelp/modules/oil.py:oil_init_mu`.
+> **Code:** `src/kelp/modules/oil_record.py:OilRecord`, `src/kelp/modules/oil_record.py:Fractions`, `src/kelp/modules/oil_record.py:read_record`, `src/kelp/modules/oil_record.py:derive`, `src/kelp/modules/oil_record.py:record_fractions`, `src/kelp/modules/oil.py:oil_stage2_v2_surface`, `src/kelp/modules/oil.py:oil_stage2_v2_column`, `src/kelp/modules/oil.py:oil_stage2_v3_surface`, `src/kelp/modules/oil.py:oil_stage2_v3_column`, `src/kelp/modules/oil.py:oil_init_rho`, `src/kelp/modules/oil.py:oil_init_mu`.
 
 ### 2.6 Oil records, density, viscosity, and emulsification
 
@@ -74,11 +74,43 @@ reference temperature 288.15 K):
   product-type rule (so non-crude oils do not emulsify unless `oil.y_max` and
   `oil.f_bull` are set explicitly). With `oil.f_bull` set, the record's
   asphaltenes and metals are not read;
-- `distillation_data` (`type: "mass fraction"` and `cuts`, linearly interpolated
-  at 180 °C for `%D`), read **only** when `evaporation: fingas_log` and
-  `oil.pct_d` is not set. Volume-fraction cuts or 180 °C outside the cuts
-  (unless fixed at 0 % below or 100 % above) are refused with instructions to
-  set `oil.pct_d`.
+- `distillation_data`: read **only** when the evaporation law needs it:
+  - For `evaporation: fingas_log` without an explicit `oil.pct_d`, the record
+    must give `type: "mass fraction"` (case-insensitive) and `cuts` linearly
+    interpolated at 180 degC for `%D`. Volume-fraction cuts or 180 degC outside
+    the cuts (unless fixed at 0 % below or 100 % above) are still refused for
+    `fingas_log` with instructions to set `oil.pct_d`.
+  - For `evaporation: fractions`, the record must give `type: "mass fraction"`
+    or `"volume fraction"` (case-insensitive) and at least two `cuts`
+    (`vapor_temp` in `C`, `K`, or `F`, and `fraction` in `fraction`, `1`, or
+    `%`). Fewer than two cuts, any other `distillation_data.type`, a cut
+    fraction outside `[0, 1]`, or a distilled fraction that decreases with
+    temperature are refused naming the record and field.
+
+**Boiling fractions from the distillation cuts (`evaporation: fractions`,
+`record_fractions`).** The cuts are sorted by temperature (converted to K). If
+the first cut has fraction `> 0` and the second cut has a strictly larger
+fraction, the start of the curve is found by extrapolating the line through the
+first two cuts back to fraction `0`; otherwise the start is the first cut's
+temperature. Seven bins of equal width span `[low, high]`, where:
+
+    low     = clip(start, 266, 640)        (K)
+    high    = clip(last_cut, low + 10, 650) (K)
+    tb_step = (high - low) / 7             (K)
+    Tb_i    = low + (i - 0.5) * tb_step    (K, i = 1 ... 7; tb_0 = Tb_1)
+
+The cumulative curve is linearly interpolated at the upper edge of each bin. The
+first bin also collects whatever boils below `low`. The non-evaporating residue
+`w_res` collects everything above `high`, including any part of the oil above
+the last cut that the record did not distil (when the last cut lies below
+250 degC and below 100 %, `kelp info` prints a note that the rest of the oil is
+counted as not evaporating). When `distillation_data.type` is `"volume
+fraction"`, the seven bin volumes and the residue volume are multiplied by
+`rho_raw_i = 1000 * (1.8 * Tb_i)^(1/3) / 11.8` kg m-3 (Riazi, 2005) and
+`1050` kg m-3 (residue), then normalized so `sum(w_i) + w_res = 1`. Note that
+these seven equal-width bins up to 650 K differ from the fixed bin edges of
+`adios_db`. For choosing between `fingas_log`, `medslik`, and `fractions`, see
+[physics.md](physics.md) §2.2.
 
 The run log and `oil_density_fit_source` / `oil_viscosity_fit_source` (`densities` /
 `viscosities`, or `default`) say where the two slopes come from. A measurement
@@ -95,20 +127,31 @@ for `f_bull` needs it. At release, `oil_rho` and `oil_mu` start at `rho15` and
 
 **Weathering update of density, viscosity, and emulsion.** At step start (for
 `SURFACED` and `ALIVE` particles with a usable temperature and salinity sample,
-from step-start `F = oil_f_evap` and `Y = oil_y`):
+from step-start `F = oil_f_evap`, `Y = oil_y`, and under `fractions` the
+step-start fractions `c_1 ... c_7`):
 
-    rho_oil = rho_a + rho_b * T_K
-    mu_oil  = rho_oil * nu_a * exp(nu_k / T_K)
-    mu      = mu_oil * exp(4 * F) * exp(2.5 * Y / (1 - 0.65 * Y))
-    rho     = (1 - Y) * rho_oil + Y * rho_w
+    rho_line = rho_a + rho_b * T_K
+    rho_oil  = rho_line                                                     (fingas_log, medslik, none)
+    rho_oil  = rho_line * V_raw(w) * (w_res + sum(c_i)) / V_raw(c)          (fractions)
+    mu_oil   = rho_oil * nu_a * exp(nu_k / T_K)
+    mu       = mu_oil * exp(4 * F) * exp(2.5 * Y / (1 - 0.65 * Y))
+    rho      = (1 - Y) * rho_oil + Y * rho_w
+
+where `V_raw(c) = w_res / 1050 + sum(c_i / rho_raw_i)` and `V_raw(w)` is its
+value at the fresh fractions `w` ([physics.md](physics.md) §2.2). Under
+`fractions`, `rho_oil` equals `rho_line` exactly at release (`c = w`) and grows
+as lighter fractions evaporate; because `mu_oil` uses `rho_oil`, the viscosity
+in the sea grows with that heavier density as well (in comparisons against
+measured weathered oils, the density after days lies about 20 kg m-3 above the
+measured one; [physics.md](physics.md) §2.2). Under `fingas_log`, `medslik`, and
+`none`, dry oil density does not vary directly with evaporation `F`.
 
 The factor `exp(4 * F)` follows De Dominicis et al. (2013, Eq. B7), and the
 emulsion viscosity factor follows Mooney (1951; De Dominicis et al., 2013,
 Eq. B14). These `rho` and `mu` values enter entrainment and droplet rise in the
-same step; new `F` and `Y` computed later in Stage 2 act on entrainment on the
-following step. Without a usable temperature and salinity sample, `oil_rho` and
-`oil_mu` keep their previous values bit for bit. Density does not vary directly
-with evaporation `F`.
+same step; new `F`, `Y`, and fractions computed later in Stage 2 act on
+entrainment on the following step. Without a usable temperature and salinity
+sample, `oil_rho` and `oil_mu` keep their previous values bit for bit.
 
 **Emulsification** (`emulsification: true`, default with a record; De Dominicis
 et al., 2013, Eq. B15, after Mackay, 1980). For `SURFACED` slicks with

@@ -109,26 +109,32 @@
   [../configuration/module_surface_drift.md](../../configuration/module_surface_drift.md) §8.5.
 - **`modules/oil.py`** — built-in physics module (`Oil`, id `37`,
   version `"1"`, `PATH_KEYS = ("record",)`): surface oil slicks (`SURFACED` /
-  `SURFACE_HIT` at `z = 0`) with Fingas or MEDSLIK evaporation, exact
-  integer-quanta mass budgets (`oil_mass`, `oil_mass_evap`, `int64` `oil_q0`),
-  slick wind drag (`velocity_add`), optional per-stage sea-ice drift ramp
-  (`vel_lock_kind="field"`), 3-D breaking-wave entrainment (`post_step`) into
-  buoyant droplets (`ALIVE`, diameter `oil_d`, Tkalich or Johansen rise in the
-  vertical column step), nine trajectory-scope `int32` counters, and optional
-  oil-record weathering and emulsification (`oil_y`, `oil_rho`, `oil_mu`).
-  Refuses non-zero release depths, `beaching.resuspension != "never"`, backward
-  runs with `vertical: true`, and incompatible partners (`buoyancy`, `dvm`,
-  `windage`, `sea_ice`, `biofouling`, `regulated_sinking`, `stokes` with
-  `wind_fraction`). Pairs with dynamic
-  `statistics.weights: {property: oil_mass, quantum, max, units: kg}`. Notes:
-  [engine.md](../engine.md); user guide [../oil.md](../../oil.md),
+  `SURFACE_HIT` at `z = 0`) with Fingas, MEDSLIK, or seven-fraction
+  boiling-point evaporation (`evaporation: fractions`, `oil_c1` to `oil_c7`,
+  `film_m`, `slick_diam_m`, `write_fractions`, +56 B/particle, composition-based
+  density), exact integer-quanta mass budgets (`oil_mass`, `oil_mass_evap`,
+  `int64` `oil_q0`), slick wind drag (`velocity_add`), optional per-stage
+  sea-ice drift ramp (`vel_lock_kind="field"`), 3-D breaking-wave entrainment
+  (`post_step`) into buoyant droplets (`ALIVE`, diameter `oil_d`, Tkalich or
+  Johansen rise in the vertical column step), nine trajectory-scope `int32`
+  counters, and optional oil-record weathering and emulsification (`oil_y`,
+  `oil_rho`, `oil_mu`). Refuses non-zero release depths,
+  `beaching.resuspension != "never"`, backward runs with `vertical: true`, and
+  incompatible partners (`buoyancy`, `dvm`, `windage`, `sea_ice`, `biofouling`,
+  `regulated_sinking`, `bgc_traits`, `stokes` with `wind_fraction`). Pairs with
+  dynamic `statistics.weights: {property: oil_mass, quantum, max, units: kg}`.
+  Notes: [engine.md](../engine.md); user guide [../oil.md](../../oil.md),
   [../configuration/module_oil.md](../../configuration/module_oil.md) §8.7.
 - **`modules/oil_record.py`** — host-side JSON reader for `adios_db`-schema oil
-  records (`OilRecord`, `read_record`, `derive`, `UNIT_FACTORS`): derives
-  linear density and exponential viscosity fits, 15 °C properties, interfacial
-  tension, `y_max`, `f_bull`, pour point, and optional `%D` at 180 °C using
-  only the standard library and NumPy (not enrolled in `PHYSICS_MODULES`).
-  Notes: [engine.md](../engine.md); user guide [../oil/records.md](../../oil/records.md) §2.6.
+  records (`OilRecord`, `Fractions`, `read_record`, `derive`,
+  `record_fractions`, `UNIT_FACTORS`): derives linear density and exponential
+  viscosity fits, 15 degC properties, interfacial tension, `y_max`, `f_bull`,
+  pour point, optional `%D` at 180 degC (mass-fraction cuts only), and optional
+  seven equal-width boiling fractions plus residue (`record_fractions`, mass- or
+  volume-fraction cuts; lazily imports `RESIDUE_DENSITY` and `fraction_density`
+  from `kelp.modules.oil`) using only the standard library and NumPy (not
+  enrolled in `PHYSICS_MODULES`). Notes: [engine.md](../engine.md); user guide
+  [../oil/records.md](../../oil/records.md) §2.6.
 - **`modules/bgc_traits.py`** — built-in physics module (`BgcTraits`, id `38`,
   version `"1"`): super-individual weight `bgc_n` (`initial_from="seed_weight"`,
   written per record) decaying exponentially on `ALIVE` particles via

@@ -1,8 +1,8 @@
 # Oil: evaporation, entrainment, droplets, drift
 
-> **Covers:** sea water, the two laws of evaporation, entrainment by breaking waves, droplet diameter and rise, drift with wind, waves and ice, and what the module leaves out.
+> **Covers:** sea water, the three laws of evaporation and how to choose between them, entrainment by breaking waves, droplet diameter and rise, drift with wind, waves and ice, and what the module leaves out.
 > **Index of the guide:** [oil.md](../oil.md); the sections keep their numbers over all its pages.
-> **Code:** `src/kelp/modules/oil.py:oil_stage2_v1_surface`, `src/kelp/modules/oil.py:oil_stage2_v1_column`, `src/kelp/modules/oil.py:oil_wind_drag`, `src/kelp/modules/oil.py:oil_ice_lock`, `src/kelp/modules/oil.py:oil_w_term`, `src/kelp/modules/oil.py:oil_entrain`, `src/kelp/modules/oil.py:oil_entrain_ice`.
+> **Code:** `src/kelp/modules/oil.py:oil_stage2_v1_surface`, `src/kelp/modules/oil.py:oil_stage2_v1_column`, `src/kelp/modules/oil.py:oil_stage2_v3_surface`, `src/kelp/modules/oil.py:oil_stage2_v3_column`, `src/kelp/modules/oil.py:oil_wind_drag`, `src/kelp/modules/oil.py:oil_ice_lock`, `src/kelp/modules/oil.py:oil_w_term`, `src/kelp/modules/oil.py:oil_entrain`, `src/kelp/modules/oil.py:oil_entrain_ice`.
 
 ## 2. Processes, equations, and sources
 
@@ -44,9 +44,11 @@ al., 2015) with pressure `p [dbar] = z [m]` and dynamic viscosity `mu_w`
 
 Evaporation acts only on `SURFACED` particles with a usable temperature and
 salinity sample. Submerged droplets and all other statuses keep `oil_f_evap`
-unchanged bit for bit. When `evaporation` is not `none`, `f_max` in `(0, 1]`
-(the maximum evaporable mass fraction) is required because it has no universal
-default.
+(and `oil_c1` to `oil_c7` under `fractions`) unchanged bit for bit. When
+`evaporation` is `fingas_log` or `medslik`, `f_max` in `(0, 1]` (the maximum
+evaporable mass fraction) is required because it has no universal default;
+`fractions` takes its non-evaporating residue from the oil record's distillation
+curve and refuses `f_max`.
 
 - **`fingas_log` (default; Fingas, 2004):** logarithmic law using
   the mass percentage distilled at 180 °C (`pct_d`, from the config or oil
@@ -75,14 +77,106 @@ default.
   `F_new = min(F + (ln(y) - ln(y0)) / 12, f_max)`. In calm wind (`U10 = 0`) or
   without a usable wind sample, `F` does not change.
 
+- **`fractions` (evaporation by boiling fractions, requires an oil record with
+  distillation cuts):** splits the oil into seven volatile fractions
+  (`oil_c1` to `oil_c7`) and a non-evaporating residue (`w_res`) from the
+  record's distillation curve ([records.md](records.md) §2.6), and evaporates
+  each fraction at its own rate driven by the 10-m wind, water temperature, and
+  slick thickness (`film_m`). Light fractions leave within hours while heavy
+  fractions remain, so no `f_max` is needed, and the density of the remaining
+  oil follows its composition.
+
+  The mass transfer coefficient follows Mackay and Matsugu (1973), multi-fraction
+  evaporation by Raoult's law follows Jones (1997) and Lehr et al. (2002), the
+  vapour pressures follow Lyman, Reehl and Rosenblatt (1982) with the shift of
+  Thomson (1946), and the fraction molar masses and densities follow Riazi
+  (2005). These formulas were taken from the public source code of PyGNOME and
+  `adios_db`, not from the original articles.
+
+  Let `c_i` (`i = 1 ... 7`, dimensionless) be the mass of volatile fraction `i`
+  over the released oil mass (starting from `w_i` of the record), `w_res = 1 -
+  sum(w_i)` (dimensionless) the run-constant residue mass fraction, and
+  `Tb_i = tb_0 + (i - 1) * tb_step` (K) the midpoint boiling point of bin `i`.
+  For each fraction:
+
+      dc_i / dt = -a_i * v(c) * c_i
+      a_i       = K_i * P_i(T_K) / (film_m * R * T_K)                           (mol m-3 s-1)
+      K_i       = 0.0048 * 1.380277 * U^0.78 * X^(-1/9) * (0.018 / M_i)^(1/3)   (m s-1)
+      P_i(T_K)  = 101325 * exp((4.4036 + ln(Tb_i)) * (Tb_i - C_i)^2 / (0.97 * Tb_i)
+                               * (1 / (Tb_i - C_i) - 1 / (T_K - C_i)))          (Pa)
+      C_i       = 0.19 * Tb_i - 18                                              (K)
+      M_i       = 1e-3 * (49.677 * (6.98291 - ln(1070 - Tb_i)))^1.5             (kg mol-1)
+      rho_raw_i = 1000 * (1.8 * Tb_i)^(1/3) / 11.8                              (kg m-3)
+
+  where `R = 8.314462618 J mol-1 K-1` is the gas constant, `T_K = T + 273.15 K`
+  is the surface water temperature, `U = max(U10, 1) m s-1` is the effective
+  10-m wind speed, `film_m` (m, required) is the constant slick thickness,
+  `X = slick_diam_m` (m, default `100.0`) is the along-wind slick length,
+  `0.018 kg mol-1` is the molar mass of water, and the residue has fixed
+  `M_res = 0.8 kg mol-1` and `rho_res = 1050 kg m-3`. The molar volume `v(c)`
+  (m3 mol-1) of the remaining oil mixture (residue included) is scaled to the
+  record's linear density fit `rho_line(T_K) = rho_a + rho_b * T_K` (kg m-3):
+
+      V_raw(c) = w_res / rho_res + sum_{i=1..7} (c_i / rho_raw_i)   (m3 per released kg)
+      N(c)     = w_res / M_res   + sum_{i=1..7} (c_i / M_i)         (mol per released kg)
+      v(c)     = V_raw(c) / (V_raw(w) * rho_line(T_K) * N(c))       (m3 mol-1)
+
+  where `V_raw(w)` is `V_raw` evaluated at the fresh fractions `w`. If the
+  remaining mass `w_res + sum(c_i)` falls to `1e-200` or below, `c_7` is stood
+  in by `1` in `V_raw` and `N` so that all ratios stay finite.
+
+  Each outer step `dt` (s) uses a two-stage midpoint-exponential update:
+
+      c'_i    = c_i * exp(-a_i * 0.5 * dt * v(c))
+      c_new,i = c_i * exp(-a_i * dt * v(c'))
+      F_new   = max(F, 1 - w_res - sum_{i=1..7} c_new,i)
+
+  This update is second-order accurate, exact when `v` is constant, never
+  produces negative fractions or decreasing `F`, and requires no stability
+  limit on `dt` (for an invented crude oil, hourly steps stay within 0.05
+  percentage points of 1-s integration over two days). Because `U = max(U10,
+  1 m s-1)`, evaporation continues at the 1 m s-1 rate in calm wind rather than
+  stopping. Without a usable wind sample (`u10_ok == 0` or `v10_ok == 0`) or
+  without a usable temperature and salinity sample (`ts_ok == 0`), `oil_c1` to
+  `oil_c7`, `oil_f_evap`, `oil_mass`, and `oil_mass_evap` keep their bits
+  unchanged, and `oil_n_wind_invalid` or `oil_n_ts_invalid` increments.
+
 - **`none`:** evaporation is disabled (`oil_f_evap` and `oil_mass_evap` stay
   `0`).
 
-Sea ice does not slow the evaporation down: neither law reads the ice concentration,
-with `ice_ramp: true` neither. A slick in closed pack ice therefore evaporates here
-like one in open water, which is too much where ice or snow covers the oil. Read the
-evaporated mass of such a run as an upper limit; a second run with `evaporation: none`
-gives the lower one.
+Sea ice does not slow evaporation: none of the three evaporation laws reads the
+ice concentration, with `ice_ramp: true` neither. A slick in closed pack ice
+therefore evaporates here like one in open water, which is too much where ice or
+snow covers the oil. Read the evaporated mass of such a run as an upper limit; a
+second run with `evaporation: none` gives the lower one.
+
+#### Choosing an evaporation law
+
+Compared against the flume experiments of Brandvik et al. (2010) (evaporated
+share from 0.25 to 72 h at -1.8 degC, 7 m s-1 wind, film thickness 1.8 mm), the
+root mean square difference in percentage points is:
+
+| Oil | `fractions` | `fingas_log` | `medslik` (`p0_bar: 0.05`, not calibrated) |
+|---|---|---|---|
+| light crude, 797 kg/m3 | 7.8 (too fast) | 3.4 | 16 |
+| paraffinic crude, 835 kg/m3 | 1.0 | 4.9 | 20 |
+
+- Choose **`fractions`** where wind, water temperature, and film thickness
+  should matter and the oil record has distillation cuts.
+- Choose **`fingas_log`** where a published fit for the oil exists or nothing is
+  known about the slick thickness.
+- Choose **`medslik`** where its parameters (`p0_bar`, `film_m`, `f_max`) were
+  calibrated for the oil and conditions.
+
+**Limits of `fractions`:**
+
+- `film_m` is the user's constant and the largest uncertainty: changing `film_m`
+  by a factor of 10 moves the evaporated share by 8 to 10 percentage points.
+- A light oil evaporates too fast.
+- Emulsification does not slow evaporation (there is no `1 - Y` factor).
+- After days of weathering, the mixture density is about 20 kg m-3 above the
+  measured density, and the viscosity of the oil in the sea grows with that
+  heavier density too ([records.md](records.md) §2.6).
 
 ### 2.3 Breaking-wave entrainment (3-D, `vertical: true`, `entrainment: true`)
 
@@ -275,13 +369,16 @@ the droplet into `SURFACED` (`SURFACE_HIT`); crossing the bed clamps it `ALIVE`.
 
 This version does not model:
 
-- pseudo-component evaporation, boiling-point cuts, or direct changes in oil
-  density due to evaporation;
+- direct changes in oil density due to evaporation with `fingas_log` or
+  `medslik` (with `fractions`, the oil density follows the remaining
+  boiling-point composition), and slowing of evaporation by water-in-oil
+  emulsification;
 - subsurface releases or blowout plume dynamics (all seeds must have depth `0`);
 - slick thickness evolution, surface spreading, or film-thickness-dependent
   droplet laws (such as Johansen et al., 2015);
 - shoreline holding capacity or refloating of stranded oil;
 - dissolution, biodegradation, photo-oxidation, oil–sediment aggregation, or
   encapsulation in growing sea ice;
-- a cover of sea ice or snow that hinders evaporation (§2.2);
+- a cover of sea ice or snow that hinders evaporation (none of the three
+  evaporation laws reads ice concentration, §2.2);
 - mechanical solidification at the pour point (diagnostic counter only).

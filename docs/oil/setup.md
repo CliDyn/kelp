@@ -21,11 +21,13 @@ are refused with specific guidance.
 | `sigma_ow` | `N m-1` | *(required without `record`)* | Finite in `(0.001, 0.1)`. Refused with `record`. |
 | `temp_var` | — | *(required)* | Non-empty variable name of temperature in the run's own output (must have kelvin or Celsius `units`). |
 | `salt_var` | — | *(required)* | Non-empty variable name of salinity in the run's own output. |
-| `evaporation` | — | `fingas_log` | `fingas_log`, `medslik`, or `none`. |
-| `pct_d` | `%` | from `record`; required for `fingas_log` without `record` | Finite in `[0, 100]`. Mass percentage distilled at 180 °C; overrides a record's distillation cuts. |
-| `f_max` | `1` | *(required unless `evaporation: none`)* | Finite in `(0, 1]`. Maximum evaporable mass fraction. |
-| `p0_bar` | `bar` | *(required with `medslik`)* | Finite `> 0`. Initial vapour pressure. |
-| `film_m` | `m` | *(required with `medslik`)* | Finite `> 0`. Slick thickness for MEDSLIK evaporation. |
+| `evaporation` | — | `fingas_log` | `fingas_log`, `medslik`, `fractions` (requires `record` with distillation cuts and `atmos_stream`), or `none`. Choice between laws: [physics.md](physics.md) §2.2. |
+| `pct_d` | `%` | from `record`; required for `fingas_log` without `record` | Finite in `[0, 100]`. Mass percentage distilled at 180 degC; overrides a record's distillation cuts. Refused with `evaporation: fractions`. |
+| `f_max` | `1` | *(required with `fingas_log` and `medslik`)* | Finite in `(0, 1]`. Maximum evaporable mass fraction. Refused with `evaporation: fractions`. |
+| `p0_bar` | `bar` | *(required with `medslik`)* | Finite `> 0`. Initial vapour pressure. Refused with `evaporation: fractions`. |
+| `film_m` | `m` | *(required with `medslik` and `fractions`)* | Finite `> 0`. Constant slick thickness for `medslik` and `fractions` evaporation (largest uncertainty of `fractions`, [physics.md](physics.md) §2.2). |
+| `slick_diam_m` | `m` | `100.0` (with `fractions`) | Finite `> 0`. Along-wind slick length for `fractions` evaporation (weak influence, power `-1/9`). Refused with any other `evaporation` law. |
+| `write_fractions` | — | `false` (with `fractions`) | Boolean. Writes `oil_c1` to `oil_c7` to trajectory output when `true`. Refused with any other `evaporation` law. |
 | `vertical` | — | `true` in 3-D, `false` in 2-D | Boolean. `true` refused in 2-D and in backward runs; needs `z_levels[0] == 0`. |
 | `entrainment` | — | same as `vertical` | Boolean. `true` requires `vertical: true`, `atmos_stream`, and either `waves_stream` or `sea_state: jonswap_from_wind`. |
 | `sea_state` | — | `waves` | `waves` or `jonswap_from_wind`. |
@@ -50,13 +52,25 @@ are refused with specific guidance.
 | `ice_max_interval_d` | `d` | `1.0` | Finite `> 0`. Maximum accepted interval between consecutive `ice_stream` records. |
 | `seed` | — | `numerics.diffusion.seed` | Integer in `[0, 2^64)`. Seed for entrainment and droplet-size draws. |
 
+**Law-specific key refusals.** With `evaporation: fractions`, the keys `f_max`,
+`pct_d`, and `p0_bar` have no effect and are refused, while `record` (with at
+least two mass- or volume-fraction distillation cuts), `film_m`, and
+`atmos_stream` are required. With `evaporation: fingas_log`, `medslik`, or
+`none`, the keys `slick_diam_m` and `write_fractions` are refused.
+
+**Per-particle memory (module properties).** Fixed properties declare 68 bytes
+per particle in surface runs and 117 bytes with entrainment (+49 bytes). Adding
+`record` adds 24 bytes (92 or 141 bytes). Selecting `evaporation: fractions`
+adds seven `float64` properties (`oil_c1` to `oil_c7`, +56 bytes), for 148 bytes
+per particle in surface runs and 197 bytes with entrainment.
+
 ### 4.2 Which forcing is needed for which process, and cadence limits
 
 | Process | Source | Roles and units | Sampled when | Cadence limit |
 |---|---|---|---|---|
 | Seawater state (`rho_w`, `nu`) & Fingas `T` | primary ocean output | `temp_var` (K or °C), `salt_var` | Step start (`passive_step`) | Ocean output cadence |
 | Wind drag (`windage > 0`) | `atmos_stream` | `u10`, `v10` (`m s-1`) | Every RK stage (`active_stage`) | `<= max_forcing_interval_h` (default `6 h`) |
-| Entrainment breaking (`F_bw`), `jonswap_from_wind`, `medslik` evaporation, `emulsification` | `atmos_stream` | `u10`, `v10` (`m s-1`) | Step start (`passive_step`) | `<= max_forcing_interval_h` (default `6 h`) |
+| Entrainment breaking (`F_bw`), `jonswap_from_wind`, `medslik` or `fractions` evaporation, `emulsification` | `atmos_stream` | `u10`, `v10` (`m s-1`) | Step start (`passive_step`) | `<= max_forcing_interval_h` (default `6 h`) |
 | Wave entrainment (`sea_state: waves`) | `waves_stream` | `hs` (`m`), `tp`/`tm02`/`tm01` (`s`) | Step start (`passive_step`) | `<= max_forcing_interval_h` (default `6 h`) |
 | Ice drift ramp (`ice_ramp: true`) and wave damping `(1 - A)` | `ice_stream` (`fesom2`, `healpix`, `nemo`, or `mitgcm`) | `conc` (auto-decided fraction/percent), `u`, `v` | Every RK stage (`active_stage` lock) and step end (`post_step`/`post_resolve`) | `<= ice_max_interval_d` (default `1 d`) |
 
@@ -84,11 +98,14 @@ in `oil_max_forcing_interval_s`.
 
 ### 6.2 Restarts, sharding, and multi-realization
 
-- Every `oil` property — including internal column-exchange properties and the
-  nine trajectory counters — has `restart=True` and is persisted in checkpoints
-  (`restart_extra_<name>`). On resume, `oil_mass` comes from the checkpoint
-  rather than re-reading the seed weights, and `oil_q0` (`int64`) is validated
-  against `|value| <= 2^53` before output.
+- Every `oil` property — including internal column-exchange properties, the
+  seven boiling fractions `oil_c1` to `oil_c7` under `evaporation: fractions`,
+  and the nine trajectory counters — has `restart=True` and is persisted in
+  checkpoints (`restart_extra_<name>`). On resume, `oil_mass` comes from the
+  checkpoint rather than re-reading the seed weights, and `oil_q0` (`int64`) is
+  validated against `|value| <= 2^53` before output. `canonical_config()`
+  includes `slick_diam_m` and `write_fractions` only when `evaporation:
+  fractions`; changing `film_m` or `slick_diam_m` across legs refuses `--resume`.
 - **Record changes on resume:** `canonical_config()` records the record's base
   file name (`record`) and the SHA-256 digest of its bytes (`record_sha256`),
   not its directory path. Moving an unchanged record file to another folder

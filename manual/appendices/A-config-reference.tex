@@ -589,11 +589,13 @@ mu\_pas & float (\si{Pa\,s}) & req.\ without \conf{record} & Fixed dynamic visco
 sigma\_ow & float (\si{N\,m^{-1}}) & req.\ without \conf{record} & Fixed oil--water interfacial tension in $(0.001, 0.1)$. Refused with \conf{record}. \\
 temp\_var & str & required & Temperature variable in the run's own ocean dataset (kelvin or Celsius \code{units} attribute required). \\
 salt\_var & str & required & Salinity variable in the run's own ocean dataset (respects \conf{data.ts\_convention}). \\
-evaporation & str & \code{fingas\_log} & Evaporation law: \code{fingas\_log}, \code{medslik}, or \code{none}. \\
-pct\_d & float (\%) & from \conf{record} (req.\ for \code{fingas\_log} without \conf{record}) & Mass percentage distilled at \SI{180}{\celsius}, in $[0, 100]$. Overrides a record's distillation cuts when set. \\
-f\_max & float (1) & req.\ unless \code{none} & Maximum evaporable mass fraction, in $(0, 1]$. \\
-p0\_bar & float (bar) & req.\ with \code{medslik} & Initial vapour pressure $> 0$ for MEDSLIK evaporation. \\
-film\_m & float (m) & req.\ with \code{medslik} & Slick thickness $> 0$ for MEDSLIK evaporation. \\
+evaporation & str & \code{fingas\_log} & Evaporation law: \code{fingas\_log}, \code{medslik}, \code{fractions} (requires \conf{record} with distillation cuts, \conf{film\_m}, and \conf{atmos\_stream}), or \code{none}. \\
+pct\_d & float (\%) & from \conf{record} (req.\ for \code{fingas\_log} without \conf{record}) & Mass percentage distilled at \SI{180}{\celsius}, in $[0, 100]$. Overrides a record's distillation cuts when set. Refused with \conf{evaporation: fractions}. \\
+f\_max & float (1) & req.\ with \code{fingas\_log}, \code{medslik} & Maximum evaporable mass fraction, in $(0, 1]$. Refused with \conf{evaporation: fractions}. \\
+p0\_bar & float (bar) & req.\ with \code{medslik} & Initial vapour pressure $> 0$ for MEDSLIK evaporation. Refused with \conf{evaporation: fractions}. \\
+film\_m & float (m) & req.\ with \code{medslik}, \code{fractions} & Constant slick thickness $> 0$ for \code{medslik} and \code{fractions} evaporation. \\
+slick\_diam\_m & float (m) & \code{100.0} (with \code{fractions}) & Along-wind slick length $> 0$ for \code{fractions} evaporation (weak power $-1/9$). Refused with any other evaporation law. \\
+write\_fractions & bool & \code{false} (with \code{fractions}) & Writes \code{oil\_c1} through \code{oil\_c7} to trajectory output when \code{true}. Refused with any other evaporation law. \\
 vertical & bool & \code{true} (3-D), \code{false} (2-D) & Enables 3-D droplet column (\code{z\_levels[0] == 0} required); \code{true} refused in 2-D and in backward runs. \\
 entrainment & bool & same as \conf{vertical} & Breaking-wave entrainment into droplets; \code{true} requires \conf{vertical: true}, \conf{atmos\_stream}, and either \conf{waves\_stream} or \conf{sea\_state: jonswap\_from\_wind}. \\
 sea\_state & str & \code{waves} & Sea-state source for entrainment: \code{waves} or \code{jonswap\_from\_wind}. \\

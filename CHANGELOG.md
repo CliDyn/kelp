@@ -9,6 +9,30 @@ the tracker was developed privately from 2026-06.
 
 ### Added
 
+- **Oil evaporation by boiling fractions (`modules.oil.evaporation: fractions`)**
+  (`docs/oil/physics.md` §2.2, `docs/oil/records.md` §2.6, `docs/oil/setup.md` §4.1,
+  `docs/oil/output.md` §7, `docs/configuration/module_oil.md` §8.7):
+  - Partitions an oil record's distillation curve (`mass fraction` or `volume
+    fraction`, at least two cuts; `modules/oil_record.py:record_fractions`,
+    `Fractions`) into seven equal-width volatile boiling-point bins up to 650 K
+    and a non-evaporating residue `w_res` (mass-fraction cuts remain required
+    for `fingas_log`'s `%D`).
+  - Evaporates each fraction (`oil_c1` to `oil_c7`, +56 bytes per particle,
+    written when `write_fractions: true`, internal `restart=True` otherwise) at
+    its own rate by Raoult's law (Jones 1997, Lehr et al. 2002), Mackay and
+    Matsugu (1973) mass transfer (`U = max(U10, 1 m s-1)`, constant `film_m`,
+    along-wind length `slick_diam_m` default `100.0` m), Lyman et al. (1982)
+    and Thomson (1946) vapour pressures, and Riazi (2005) molar masses and
+    densities, integrated by a two-stage midpoint-exponential step with no
+    stability limit on `dt` (`oil_stage2_v3_surface`, `oil_stage2_v3_column`).
+    The dry oil density follows the remaining composition (`_fractions_density`),
+    matching the record's linear fit at release and increasing as light
+    fractions leave.
+  - Refuses `f_max`, `pct_d`, and `p0_bar` with `evaporation: fractions`, and
+    refuses `slick_diam_m` and `write_fractions` with other evaporation laws;
+    requires `record`, `film_m`, and `atmos_stream`. Writes global attributes
+    `oil_fractions_tb_k`, `oil_fractions_w`, `oil_residue`, `oil_film_m`, and
+    `oil_slick_diam_m` (omitting `oil_f_max`).
 - **Static user maps (`data.maps`) and iceberg grounding on a sea-bed map (`modules.iceberg.bed_map`)**
   (`docs/configuration/data.md` §5.3, `docs/iceberg/bed_map.md` §15,
   `docs/configuration/module_iceberg.md` §8.10):

@@ -54,6 +54,7 @@ modules/sea_ice.py        ← api (numpy; imported lazily by engine.registry whe
 modules/windage.py        ← api (numpy; imported lazily by engine.registry when modules.windage is configured)
 modules/stokes.py         ← api (numpy; imported lazily by engine.registry when modules.stokes is configured)
 modules/oil.py            ← api (ops, seawater; modules.oil_record; numpy; imported lazily by engine.registry when modules.oil is configured)
+modules/oil_record.py     ← standalone (numpy; lazy: modules.oil in record_fractions)
 modules/bgc_traits.py     ← api (numpy; imported lazily by engine.registry when modules.bgc_traits is configured)
 modules/biofouling.py     ← api (ops, seawater; numpy; imported lazily by engine.registry when modules.biofouling is configured)
 modules/regulated_sinking.py ← api (ops; numpy; imported lazily by engine.registry when modules.regulated_sinking is configured)

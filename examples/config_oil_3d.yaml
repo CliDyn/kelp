@@ -7,7 +7,10 @@
 # record.  To use a real oil from the NOAA ADIOS Oil Database (check its
 # licence first), uncomment `record:` and remove rho_kgm3, mu_pas,
 # sigma_ow (and optionally pct_d, which the record provides from its
-# mass-fraction distillation cuts).
+# mass-fraction distillation cuts).  For evaporation by boiling fractions
+# instead of fingas_log, uncomment `record:`, `evaporation: fractions`,
+# and `film_m:`, and remove rho_kgm3, mu_pas, sigma_ow, pct_d, and f_max
+# (docs/oil/physics.md 2.2).
 #
 # Paths below are placeholders -- edit them for your machine.
 # Full reference: docs/oil.md, docs/surface_drift.md, docs/aux_streams.md,
@@ -85,15 +88,19 @@ time:
 
 modules:
   oil:
-    # record: path/to/oil_record.json     # replaces rho_kgm3, mu_pas, sigma_ow (and pct_d, y_max, f_bull)
+    # record: medium.json                 # invented example; replaces rho_kgm3, mu_pas, sigma_ow (and pct_d, y_max, f_bull)
     rho_kgm3: 880                         # density, (600, 1100) kg m-3
     mu_pas: 0.05                          # dynamic viscosity, > 0 Pa s
     sigma_ow: 0.022                       # oil-water interfacial tension, (0.001, 0.1) N m-1
     temp_var: temp                        # run's own ocean temperature (K or degC units required)
     salt_var: salt                        # run's own ocean salinity
-    evaporation: fingas_log               # fingas_log | medslik | none
-    pct_d: 15.0                           # %, invented mass distilled at 180 degC
-    f_max: 0.6                            # maximum evaporable fraction in (0, 1] (required)
+    evaporation: fingas_log               # fingas_log | medslik | fractions (with record) | none
+    pct_d: 15.0                           # %, invented mass distilled at 180 degC (refused with fractions)
+    f_max: 0.6                            # maximum evaporable fraction in (0, 1] (refused with fractions)
+    # evaporation: fractions              # boiling-point fractions (requires record with cuts, film_m, atmos_stream)
+    # film_m: 1.0e-3                      # m, constant slick thickness (required with fractions and medslik)
+    # slick_diam_m: 100.0                 # m, along-wind slick length (fractions only)
+    # write_fractions: false              # write oil_c1 ... oil_c7 to trajectory output (fractions only)
     atmos_stream: atmos
     waves_stream: waves                   # hs and period_kind (default tp) for entrainment
     # period_kind: tp                     # tp | tm02 | tm01

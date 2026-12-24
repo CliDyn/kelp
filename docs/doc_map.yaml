@@ -256,11 +256,15 @@ configuration_module_oil:
   - src/kelp/modules/oil.py:oil_stage2_v1_surface
   - src/kelp/modules/oil.py:oil_stage2_v2_column
   - src/kelp/modules/oil.py:oil_stage2_v2_surface
+  - src/kelp/modules/oil.py:oil_stage2_v3_column
+  - src/kelp/modules/oil.py:oil_stage2_v3_surface
   - src/kelp/modules/oil.py:oil_w_term
   - src/kelp/modules/oil.py:oil_wind_drag
+  - src/kelp/modules/oil_record.py:Fractions
   - src/kelp/modules/oil_record.py:OilRecord
   - src/kelp/modules/oil_record.py:derive
   - src/kelp/modules/oil_record.py:read_record
+  - src/kelp/modules/oil_record.py:record_fractions
   doc: docs/configuration/module_oil.md
   verified_at: 8b43213
 configuration_module_regulated_sinking:
@@ -527,9 +531,13 @@ dev_engine_module_iceberg:
 dev_engine_module_oil:
   code:
   - src/kelp/modules/oil.py:Oil
+  - src/kelp/modules/oil.py:oil_stage2_v3_surface
+  - src/kelp/modules/oil.py:oil_stage2_v3_column
   - src/kelp/modules/oil_record.py:OilRecord
+  - src/kelp/modules/oil_record.py:Fractions
   - src/kelp/modules/oil_record.py:read_record
   - src/kelp/modules/oil_record.py:derive
+  - src/kelp/modules/oil_record.py:record_fractions
   doc: docs/dev/engine/module_oil.md
   verified_at: 8b43213
 dev_engine_module_regulated_sinking:
@@ -1355,6 +1363,11 @@ oil_physics:
   code:
   - src/kelp/modules/oil.py:oil_stage2_v1_surface
   - src/kelp/modules/oil.py:oil_stage2_v1_column
+  - src/kelp/modules/oil.py:oil_stage2_v3_surface
+  - src/kelp/modules/oil.py:oil_stage2_v3_column
+  - src/kelp/modules/oil.py:fraction_density
+  - src/kelp/modules/oil.py:fraction_molar_mass
+  - src/kelp/modules/oil.py:fraction_vapour_pressure
   - src/kelp/modules/oil.py:oil_wind_drag
   - src/kelp/modules/oil.py:oil_ice_lock
   - src/kelp/modules/oil.py:oil_w_term
@@ -1365,10 +1378,14 @@ oil_physics:
 oil_records:
   code:
   - src/kelp/modules/oil_record.py:OilRecord
+  - src/kelp/modules/oil_record.py:Fractions
   - src/kelp/modules/oil_record.py:read_record
   - src/kelp/modules/oil_record.py:derive
+  - src/kelp/modules/oil_record.py:record_fractions
   - src/kelp/modules/oil.py:oil_stage2_v2_surface
   - src/kelp/modules/oil.py:oil_stage2_v2_column
+  - src/kelp/modules/oil.py:oil_stage2_v3_surface
+  - src/kelp/modules/oil.py:oil_stage2_v3_column
   - src/kelp/modules/oil.py:oil_init_rho
   - src/kelp/modules/oil.py:oil_init_mu
   doc: docs/oil/records.md
