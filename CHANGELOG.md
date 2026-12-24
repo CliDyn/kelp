@@ -332,9 +332,8 @@ the tracker was developed privately from 2026-06.
   at the coast (pushed onto or across land) and how many started in a land
   cell. A particle held at the bed stops in front of the next higher step of the
   floor (the log says so).
-  `windage` and `stokes` in 3-D, `oil`, `iceberg`, `sea_ice`, beaching, `rk45`,
-  `pchip`, and auxiliary streams on a C-grid mesh itself stay refused. Runs
-  possible before are bit for bit unchanged.
+  `rk45` and `pchip` stay refused; the entries above describe `windage` and
+  `stokes` in 3-D, `oil`, `iceberg`, `sea_ice`, beaching and mixing.
 - **Guide for writing an Arakawa C-grid reader**
   (`docs/writing_a_cgrid_reader.md`). Structured C-grid models now map onto
   unstructured quadrilateral meshes carrying normal velocities on cell sides
@@ -456,8 +455,7 @@ the tracker was developed privately from 2026-06.
 - **`kelp info` refuses what a C-grid or NEMO run refuses.** `kelp info` now
   runs the same option allow-list, layout consistency check, and reader
   `check_run` hook as `kelp run` and `FlowSampler`, refusing unsupported
-  combinations (`rk45`, `pchip`, `em`/`m1` diffusion, 3-D diffusion, beaching,
-  3-D `elem_search: walk`, `mode.uv_vertical: linear`, 3-D on the NEMO T-point
+  combinations (`rk45`, `pchip`, `em`/`m1` diffusion, `mode.uv_vertical: linear`, 3-D on the NEMO T-point
   grid, and a 3-D C-grid run on a 2-D mesh file or a partial-step mesh lacking
   `e3t_0`/`e3u_0`/`e3v_0`) before any output exists.
 - **`mode.max_levels` cutting a 3-D C-grid mesh is refused.** Setting
