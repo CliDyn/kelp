@@ -149,6 +149,9 @@ class Mesh:
     # Internal: populated by build_elem_neighbors() — element adjacency
     # across shared edges, (E, max_verts) int32, -1 = boundary/unused slot.
     _elem_neighbors: Optional[np.ndarray] = field(default=None, repr=False)
+    # Internal: populated by engine.coast.water_neighbors() with ``sides`` — the same with the
+    # closed sides (-1) and the open edges of a regional grid (-2)
+    _water_neighbors: Optional[np.ndarray] = field(default=None, repr=False)
 
     # Internal: populated by build_elem_areas() — element areas (m^2).
     # When the reader finds a model-provided area variable it pre-fills
