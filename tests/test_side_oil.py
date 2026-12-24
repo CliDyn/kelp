@@ -193,7 +193,10 @@ def test_the_ice_ramp(tmp_path, three_d, time_dir):
 
 SPILLS = {
     # the oil of a record under half a cover of ice, waves from a stream
-    "record": {"ice_ramp": True, "ice_stream": "ice", "waves_stream": "waves"},
+    "record": {"f_max": 0.6, "ice_ramp": True, "ice_stream": "ice", "waves_stream": "waves"},
+    # the same oil by boiling fractions
+    "fractions": {"evaporation": "fractions", "film_m": 1e-3, "write_fractions": True,
+                  "ice_ramp": True, "ice_stream": "ice", "waves_stream": "waves"},
     # the other laws: evaporation with the wind, the sea from the wind, the harmonic rise
     "numbers": {"evaporation": "medslik", "p0_bar": 0.1, "film_m": 1e-3,
                 "sea_state": "jonswap_from_wind", "rise_law": "johansen2000"}}
@@ -209,8 +212,9 @@ def test_the_spill_of_a_node_mesh(tmp_path, kind):
     hours, P = 6, 48
     wind, waves = (8.0, 6.0), (2.0, 6.0)
     masses = 0.5 + 1.5 * ((np.arange(P) * 37) % P) / P
-    if kind == "record":
-        oil = {"temp_var": "temp", "salt_var": "salt", "f_max": 0.6, "seed": SEED,
+    recorded = kind != "numbers"
+    if recorded:
+        oil = {"temp_var": "temp", "salt_var": "salt", "seed": SEED,
                "record": str(rec.write(tmp_path))}
     else:
         oil = {k: v for k, v in OIL.items() if k != "pct_d"}
@@ -218,9 +222,9 @@ def test_the_spill_of_a_node_mesh(tmp_path, kind):
 
     nodes = oc.box(tmp_path / "nodes", hours=hours, current=(0.0, 0.0), wind=wind, hs=waves[0],
                    tp=waves[1])
-    names = ("atmos", "waves") if kind == "record" else ("atmos",)
+    names = ("atmos", "waves") if recorded else ("atmos",)
     aux = oc.streams(nodes, *names)
-    if kind == "record":
+    if recorded:
         aux["ice"] = oc.add_ice(tmp_path / "nodes", nodes, 0.5, 0.0, 0.0, hours=hours)
     seeds = oc.spill_seeds(P, releases=(0, 0, 6), masses=masses)
     cfg = oc.spill_config(tmp_path / "nodes_run", nodes, seeds, oil, n_steps=36, aux=aux)
@@ -229,8 +233,8 @@ def test_the_spill_of_a_node_mesh(tmp_path, kind):
 
     here = tmp_path / "sides"
     _ocean(here, hours=hours, three_d=True, temp=lambda t, x, y: oc.surface_temp(t))
-    streams = _forcing(here, wind, hours=hours, ice=(0.0, 0.0, 0.5) if kind == "record" else None,
-                       waves=waves if kind == "record" else None)
+    streams = _forcing(here, wind, hours=hours, ice=(0.0, 0.0, 0.5) if recorded else None,
+                       waves=waves if recorded else None)
     places = np.column_stack([np.linspace(-15.0, 15.0, P), np.linspace(-7.3, 9.1, P)])
     _, _, got, _ = _run(_spill(here, "sides", places, oil, streams, n=36, three_d=True,
                                masses=masses, release=[r[3] for r in seeds]))
@@ -238,8 +242,10 @@ def test_the_spill_of_a_node_mesh(tmp_path, kind):
         np.testing.assert_array_equal(got[name], want[name], err_msg=name)
     assert_bitwise(got["oil_mass"], want["oil_mass"], "oil_mass")
     names = ["oil_mass_evap", "oil_f_evap", "oil_d", "z"]
-    if kind == "record":
+    if recorded:
         names += ["oil_y", "oil_rho", "oil_mu"]
+    if kind == "fractions":
+        names += [f"oil_c{i}" for i in range(1, 8)]
     for name in names:
         np.testing.assert_allclose(got[name], want[name], rtol=1e-11, atol=1e-11, err_msg=name)
     assert got["oil_n_entrained"].sum() > 20 and got["oil_n_surfaced"].sum() > 20

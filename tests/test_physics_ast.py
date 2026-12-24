@@ -1252,6 +1252,31 @@ def _oil_record_rows(column: bool) -> List[Tuple[Any, ...]]:
     return [tuple(row[name] for name in v2) for row in rows]
 
 
+def _oil_fraction_rows(column: bool) -> List[Tuple[Any, ...]]:
+    """The inputs of ``oil_stage2_v3_surface`` (``column``: ``oil_stage2_v3_column``): those of the
+    kernels of a record, a droplet and a slick with fresh oil, oil without its light end, a residue
+    alone, nothing left at all, fractions at the lowest and at the highest boiling points, a film of
+    a micrometre over eleven days, a thick one, a short slick and a calm."""
+    v2 = getattr(oil_kernels, f"oil_stage2_v2_{'column' if column else 'surface'}")
+    v3 = getattr(oil_kernels, f"oil_stage2_v3_{'column' if column else 'surface'}")
+    v2, v3 = (list(inspect.signature(fn).parameters) for fn in (v2, v3))
+    cuts = [f"oil_c{i}" for i in range(1, 8)]
+    oil = dict(w_res=0.4, tb_0=310.0, tb_step=45.0, volume0=1.2e-3, slick_diam_m=100.0,
+               film_m=1e-3, **dict(zip(cuts, (0.05, 0.05, 0.1, 0.1, 0.1, 0.1, 0.1))))
+    gone = dict.fromkeys(cuts, 0.0)
+    changes = (
+        dict.fromkeys(cuts[:3], 0.0), dict(gone, w_res=1.0), dict(gone, w_res=0.0),
+        dict(w_res=0.0), dict(gone, oil_c7=5e-324, w_res=0.0), dict(tb_0=266.72, tb_step=10.0 / 7),
+        dict(tb_0=640.71, tb_step=10.0 / 7), dict(film_m=1e-6, dt=1e6),
+        dict(film_m=1e-6, dt=1e6, w_res=0.0), dict(film_m=10.0), dict(slick_diam_m=1.0),
+        dict(u10=0.0, v10=0.0), dict(temp=0.0, temp_ok=0.0))
+    rows = [{**dict(zip(v2, row)), **oil} for row in _oil_record_rows(column)]
+    first = [rows[0], rows[len(rows) // 2]]
+    assert [row["status"] for row in first] == [1.0, 6.0]
+    rows += [{**row, **change} for row in first for change in changes]
+    return [tuple(row[name] for name in v3) for row in rows]
+
+
 #: the parameters each settling law of the buoyancy module reads, in the order of its kernels
 _LAW_PARAMETERS = {
     **{law: ("a", "b", "c", "rho_p") for law in ("stokes", "cheng1997", "cheng2009", "zhiyao2008",
@@ -1646,6 +1671,8 @@ RULE3_INPUTS: Dict[str, List[Tuple[Any, ...]]] = {
     "kelp.modules.oil.oil_book_column_ice": _oil_book_rows(True, True),
     "kelp.modules.oil.oil_stage2_v2_surface": _oil_record_rows(False),
     "kelp.modules.oil.oil_stage2_v2_column": _oil_record_rows(True),
+    "kelp.modules.oil.oil_stage2_v3_surface": _oil_fraction_rows(False),
+    "kelp.modules.oil.oil_stage2_v3_column": _oil_fraction_rows(True),
     "kelp.modules.stokes.count_missing": [
         (n, status, reason, ok) for n in (0.0, 5.0, 2.0 ** 31 - 2.0)
         for status, reason in ((1.0, 0.0), (6.0, 3.0), (6.0, 11.0), (-128.0, 127.0))
@@ -2202,6 +2229,7 @@ def _configured_modules():
         out.append((bgc_traits, bgc_traits.BgcTraits.parse_config(
             {**field, "rate_units": "d-1", "retire_below": 10.0})))
     from kelp.modules import oil
+    from kelp.modules.oil_record import Fractions
     plain = oil.Oil.parse_config({
         "rho_kgm3": 880.0, "mu_pas": 0.05, "sigma_ow": 0.022, "temp_var": "temp",
         "salt_var": "salt", "pct_d": 15.0, "f_max": 0.6, "atmos_stream": "atmos",
@@ -2209,7 +2237,13 @@ def _configured_modules():
     out += [(oil, oil.Oil({**plain.settings, "ice_ramp": False}).for_run(shape))
             for shape in (deep, flat)]
     record = oil.Oil({**plain.settings, "record": "medium.json", "emulsification": True})
-    out += [(oil, module.for_run(shape)) for module in (plain, record) for shape in (deep, flat)]
+    fractions = oil.Oil(
+        {**record.settings, "evaporation": "fractions", "film_m": 1e-3, "f_max": None,
+         "pct_d": None, "slick_diam_m": 100.0, "write_fractions": False},
+        record=types.SimpleNamespace(
+            fractions=Fractions(310.0, 45.0, (0.1,) * 7, 0.3, 350.0, False)))
+    out += [(oil, module.for_run(shape)) for module in (plain, record, fractions)
+            for shape in (deep, flat)]
     from kelp.modules import biofouling, regulated_sinking
     ends = {"surface_outcome": "clamp_alive", "bed_outcome": "to_settled"}
     sphere = {"r_pl": 1e-4, "rho_pl": 920.0, "algae_vars": ["DiaC"], **ends}

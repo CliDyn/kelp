@@ -20,9 +20,12 @@ content.  Temperatures ``T`` are in K below, a 15 at a symbol means 15 degC (288
   metals, the asphaltenes and the API gravity, else 1 (9e);
 - ``sigma_ow``, the oil-seawater tension nearest to 15 degC (at a tie that of the lower
   temperature), else the oil-water one, else a correlation with the API gravity (9f);
-- ``pct_d``, the percentage of the mass distilled at 180 degC, interpolated between the cuts (9g).
+- ``pct_d``, the percentage of the mass distilled at 180 degC, interpolated between the cuts (9g);
+- ``fractions``, seven volatile fractions of equal width in the boiling point and the residue that
+  does not evaporate, from the cuts by mass or by volume (:func:`record_fractions`).
 
-One rule is stricter than ``adios_db``: ``y_max`` is never below 0.  Every refusal is a
+Two rules differ from ``adios_db``: ``y_max`` is never below 0, and the boiling fractions have edges
+of their own.  Every refusal is a
 ``ValueError`` that names the record and the field.  A measurement without a value is left out, as
 in ``adios_db``; a record without a pour point has ``pour_c = nan``.
 
@@ -39,11 +42,11 @@ import numbers
 from dataclasses import dataclass
 from pathlib import Path
 from types import MappingProxyType
-from typing import Any, List, Mapping, Optional, Sequence, Tuple, Union
+from typing import Any, List, Mapping, NamedTuple, Optional, Sequence, Tuple, Union
 
 import numpy as np
 
-__all__ = ["OilRecord", "UNIT_FACTORS", "derive", "read_record"]
+__all__ = ["Fractions", "OilRecord", "UNIT_FACTORS", "derive", "read_record", "record_fractions"]
 
 #: quantity -> unit in the record -> factor to the unit used here: kg m-3, m2 s-1, Pa s, N m-1, a
 #: fraction, mg kg-1
@@ -67,6 +70,12 @@ _TO_CELSIUS = MappingProxyType({
 T15_K = 288.15
 #: degC: the temperature of the distilled mass in the evaporation law of Fingas
 T_CUT = 180.0
+#: K: the lowest edge of the boiling fractions, the highest place of the first edge, and the highest
+#: edge; oil that boils above it does not evaporate
+TB_LOW, TB_LOW_MAX, TB_HIGH = 266.0, 640.0, 650.0
+#: K, the least width of the seven fractions together
+TB_SPAN_MIN = 10.0
+N_FRACTIONS = 7
 #: the product types with the correlations of crude oil
 CRUDE_TYPES = ("Crude Oil NOS", "Bitumen Blend")
 
@@ -88,6 +97,21 @@ KVIS_SLOPES: Mapping[str, Tuple[float, float, float]] = MappingProxyType({
 
 #: ``(value, degC)`` of one measurement
 Point = Tuple[float, float]
+
+
+class Fractions(NamedTuple):
+    """The oil by boiling point: seven volatile fractions and the residue."""
+    tb_0: float                 # K, the boiling point of the first fraction (the middle of its bin)
+    tb_step: float              # K, from one fraction to the next: tb_i = tb_0 + i tb_step
+    w: Tuple[float, ...]        # the mass of the seven fractions over that of the oil
+    w_res: float                # the same of the residue, 1 - sum(w)
+    last_c: float               # degC of the last distillation cut
+    complete: bool              # the last cut is 100 %
+
+    @property
+    def high_c(self) -> float:
+        """degC of the upper edge of the last fraction."""
+        return self.tb_0 + (N_FRACTIONS - 0.5) * self.tb_step - ZERO_CELSIUS
 
 
 @dataclass(frozen=True)
@@ -114,6 +138,7 @@ class OilRecord:
     cuts_type: Optional[str]    # as the record writes it
     rho_b_source: str = "densities"     # densities | default (measured at one temperature)
     nu_k_source: str = "viscosities"    # viscosities | default (measured at one temperature)
+    fractions: Optional[Fractions] = None   # None where it was not asked for
 
 
 # --- the fields of the file -------------------------------------------------------------------
@@ -373,6 +398,15 @@ def record_f_bull(product_type: str, api: float, asphaltenes: float, nickel: flo
     return 0.5 * (b0 + b1), "correlation"
 
 
+def _curve(cuts: Sequence[Mapping[str, Any]]) -> Tuple[np.ndarray, np.ndarray]:
+    """``(degC, distilled fraction)`` of the cuts, by temperature."""
+    points = sorted((_celsius(cut.get("vapor_temp"), f"distillation_data.cuts[{i}].vapor_temp"),
+                     _measured(cut.get("fraction"), f"distillation_data.cuts[{i}].fraction",
+                               "fraction")) for i, cut in enumerate(cuts))
+    t, fraction = (np.array(column) for column in zip(*points))
+    return t, fraction
+
+
 def record_pct_d(distillation: Mapping[str, Any]) -> float:
     """The percentage of the mass distilled at 180 degC (Eq. 9g).  Outside the cuts it is known
     only where nothing has distilled at the first cut or everything at the last one."""
@@ -386,10 +420,7 @@ def record_pct_d(distillation: Mapping[str, Any]) -> float:
     if str(kind).lower() != "mass fraction":
         raise ValueError(f"distillation_data.type {kind!r}; valid: mass fraction, or set "
                          "oil.pct_d")
-    points = sorted((_celsius(cut.get("vapor_temp"), f"distillation_data.cuts[{i}].vapor_temp"),
-                     _measured(cut.get("fraction"), f"distillation_data.cuts[{i}].fraction",
-                               "fraction")) for i, cut in enumerate(cuts))
-    t, fraction = (np.array(column) for column in zip(*points))
+    t, fraction = _curve(cuts)
     if T_CUT < t[0]:
         if fraction[0] == 0.0:
             return 0.0
@@ -399,6 +430,60 @@ def record_pct_d(distillation: Mapping[str, Any]) -> float:
             return 100.0
         raise ValueError(f"180 degC lies above the last distillation cut ({t[-1]:g} degC); {fix}")
     return float(100.0 * np.interp(T_CUT, t, fraction))
+
+
+def record_fractions(distillation: Mapping[str, Any]) -> Fractions:
+    """The seven boiling fractions and the residue of a distillation curve.
+
+    The curve starts on the line through its first two cuts, where nothing has distilled (at the
+    first cut where its fraction is 0 or that of the second).  The seven bins have equal widths
+    between that start, within 266 to 640 K, and the last cut, at least 10 K above and at most
+    650 K; the boiling point of a fraction is the middle of its bin.  The first bin also takes what
+    boils below it.  The residue is everything above the last bin, with what the record did not
+    distil.
+    Cuts by volume become masses with the densities of the fractions
+    (:func:`kelp.modules.oil.fraction_density`)."""
+    # the functions of a kernel lie in the module of the kernel, which imports this one
+    from kelp.modules.oil import RESIDUE_DENSITY, fraction_density
+    fix = "valid: another oil.evaporation, or a record with "
+    kind = str(distillation.get("type")).lower()
+    cuts = _items(distillation.get("cuts"), "distillation_data.cuts")
+    if len(cuts) < 2:
+        raise ValueError(("one distillation cut" if cuts else "no distillation cuts")
+                         + f"; {fix}at least two")
+    if kind not in ("mass fraction", "volume fraction"):
+        raise ValueError(f"distillation_data.type {distillation.get('type')!r}; {fix}a mass "
+                         "fraction or a volume fraction")
+    t, fraction = _curve(cuts)
+    outside = np.flatnonzero((fraction < 0.0) | (fraction > 1.0))
+    if outside.size:
+        i = int(outside[0])
+        raise ValueError(f"distillation_data.cuts: the fraction {fraction[i]:g} at {t[i]:g} degC; "
+                         f"{fix}fractions from 0 to 1")
+    falls = np.flatnonzero(np.diff(fraction) < 0.0)
+    if falls.size:
+        i = int(falls[0])
+        raise ValueError(f"distillation_data.cuts: the distilled fraction falls from "
+                         f"{fraction[i]:g} at {t[i]:g} degC to {fraction[i + 1]:g} at "
+                         f"{t[i + 1]:g} degC; {fix}fractions that grow with temperature")
+    tb, last = t + ZERO_CELSIUS, float(fraction[-1])
+    start = float(tb[0])
+    if fraction[0] > 0.0:
+        if fraction[1] > fraction[0]:
+            start -= float(fraction[0] * (tb[1] - tb[0]) / (fraction[1] - fraction[0]))
+        tb, fraction = np.r_[start, tb], np.r_[0.0, fraction]
+    low = _clip(start, TB_LOW, TB_LOW_MAX)
+    high = _clip(float(tb[-1]), low + TB_SPAN_MIN, TB_HIGH)
+    step = (high - low) / N_FRACTIONS
+    upper = np.array([low + i * step for i in range(1, N_FRACTIONS)] + [high])
+    parts = np.diff(np.r_[0.0, np.interp(upper, tb, fraction, left=0.0, right=last), 1.0])
+    if kind == "volume fraction":
+        parts = parts * ([fraction_density(low + (i + 0.5) * step) for i in range(N_FRACTIONS)]
+                         + [RESIDUE_DENSITY])
+        parts = parts / math.fsum(parts)
+    return Fractions(tb_0=low + 0.5 * step, tb_step=step,
+                     w=tuple(float(x) for x in parts[:-1]), w_res=float(parts[-1]),
+                     last_c=float(t[-1]), complete=last == 1.0)
 
 
 def _viscosities(properties: Mapping[str, Any], rho_a: float, rho_b: float) -> List[Point]:
@@ -427,20 +512,23 @@ def _viscosities(properties: Mapping[str, Any], rho_a: float, rho_b: float) -> L
 
 
 def derive(raw: Mapping[str, Any], *, name: str = "", sha256: str = "",
-           with_pct_d: bool = True, with_f_bull: bool = True) -> OilRecord:
+           with_pct_d: bool = True, with_f_bull: bool = True,
+           with_fractions: bool = False) -> OilRecord:
     """The numbers of the record ``raw`` (the parsed JSON).
 
     ``with_pct_d=False`` leaves the distillation cuts unread: a run with its own ``pct_d``, or with
     another evaporation law, takes a record whatever its cuts are.  ``with_f_bull=False`` leaves
-    ``f_bull`` out: a run with its own ``f_bull`` takes a record that gives no onset."""
+    ``f_bull`` out: a run with its own ``f_bull`` takes a record that gives no onset.
+    ``with_fractions=True`` reads the boiling fractions from the cuts."""
     try:
-        return _derive(_object(raw, "the file"), name, sha256, with_pct_d, with_f_bull)
+        return _derive(_object(raw, "the file"), name, sha256, with_pct_d, with_f_bull,
+                       with_fractions)
     except ValueError as exc:
         raise ValueError(f"record {name}: {exc}") from None
 
 
 def _derive(raw: Mapping[str, Any], name: str, sha256: str, with_pct_d: bool,
-            with_f_bull: bool) -> OilRecord:
+            with_f_bull: bool, with_fractions: bool) -> OilRecord:
     metadata = _object(raw.get("metadata"), "metadata")
     product_type = metadata.get("product_type")
     if not isinstance(product_type, str) or not product_type:
@@ -481,14 +569,15 @@ def _derive(raw: Mapping[str, Any], name: str, sha256: str, with_pct_d: bool,
         pct_d=record_pct_d(distillation) if with_pct_d else None,
         cuts_type=distillation.get("type"),
         rho_b_source="default" if len({t for _v, t in densities}) == 1 else "densities",
-        nu_k_source="default" if len({t for _v, t in viscosities}) == 1 else "viscosities")
+        nu_k_source="default" if len({t for _v, t in viscosities}) == 1 else "viscosities",
+        fractions=record_fractions(distillation) if with_fractions else None)
 
 
 def read_record(path: Union[str, Path], *, with_pct_d: bool = True,
-                with_f_bull: bool = True) -> OilRecord:
+                with_f_bull: bool = True, with_fractions: bool = False) -> OilRecord:
     """The numbers of the record file at ``path`` (``~`` expanded; a relative path is taken from
-    the working folder), with the file's name and the SHA-256 of its bytes; ``with_pct_d`` and
-    ``with_f_bull`` as in :func:`derive`."""
+    the working folder), with the file's name and the SHA-256 of its bytes; ``with_pct_d``,
+    ``with_f_bull`` and ``with_fractions`` as in :func:`derive`."""
     path = Path(path).expanduser()
     if not path.is_file():
         raise ValueError(f"record {path}: no such file")
@@ -498,4 +587,4 @@ def read_record(path: Union[str, Path], *, with_pct_d: bool = True,
     except ValueError as exc:
         raise ValueError(f"record {path.name}: no JSON file ({exc})") from None
     return derive(raw, name=path.name, sha256=hashlib.sha256(data).hexdigest(),
-                  with_pct_d=with_pct_d, with_f_bull=with_f_bull)
+                  with_pct_d=with_pct_d, with_f_bull=with_f_bull, with_fractions=with_fractions)

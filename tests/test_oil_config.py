@@ -284,7 +284,7 @@ PARSE = {
     "p0_bar": ({**MEDSLIK, "p0_bar": -1.0}, "p0_bar: -1.0; valid: a finite number > 0 (bar)"),
     "film_m": ({**MEDSLIK, "film_m": 0.0}, "film_m: 0.0; valid: a finite number > 0 (m)"),
     "evaporation": ({"evaporation": "fingas"}, "evaporation: 'fingas'; valid: fingas_log, medslik, "
-                                               "none"),
+                                               "fractions, none"),
     "fetch": ({"fetch_m": 0.0}, "fetch_m: 0.0; valid: a finite number > 0 (m)"),
     "droplet width": ({"sigma_log10": 1.5}, "sigma_log10: 1.5; valid: a number in [0.1, 1]"),
     "droplet width below": ({"sigma_log10": 0.05}, "sigma_log10: 0.05; valid: a number in [0.1, "

@@ -343,3 +343,72 @@ def emulsion_water(y, f_evap, f_bull, y_max, u10, dt, takes_up):
     top = np.where(y_max > 0.0, y_max, 1.0)
     rate = UPTAKE * (np.where(usable, u10, 0.0) + 1.0) ** 2
     return np.where(gate, top - (top - y) * np.exp(-rate * dt / top), y)
+
+
+# ---------------------------------------------------------------------------
+# Evaporation by boiling fractions
+# ---------------------------------------------------------------------------
+#
+# ``c`` holds the seven fractions in its last axis, ``tb`` their boiling points (K); everything per
+# released kg of oil.
+
+GAS = 8.314462618
+RHO_RES, M_RES = 1050.0, 0.8
+
+
+def cut_density(tb):
+    """kg m-3, Riazi (2005) with the Watson factor 11.8."""
+    return np.power(1.8 * tb, 1.0 / 3.0) / 11.8 * 1000.0
+
+
+def cut_molar_mass(tb):
+    """kg mol-1, Riazi (2005)."""
+    return 1e-3 * np.power(49.677 * (6.98291 - np.log(1070.0 - tb)), 1.5)
+
+
+def cut_pressure(tb, t_k):
+    """Pa: Antoine's equation after Lyman et al. (1982)."""
+    c = 0.19 * tb - 18.0
+    return 101325.0 * np.exp((4.4036 + np.log(tb)) * (tb - c) ** 2 / (0.97 * tb)
+                             * (1.0 / (tb - c) - 1.0 / (t_k - c)))
+
+
+def cut_rates(tb, t_k, wind, film, length):
+    """``a`` of ``dc/dt = -a v c``: Mackay and Matsugu (1973) over ``R T`` and the thickness."""
+    k = (0.0048 * np.maximum(wind, 1.0) ** 0.78 * length ** (-1.0 / 9.0) * 1.380277
+         * (0.018 / cut_molar_mass(tb)) ** (1.0 / 3.0))
+    return k * cut_pressure(tb, t_k) / (film * GAS * t_k)
+
+
+def cut_volume(c, res, tb):
+    """m3 per released kg, of the densities of the fractions."""
+    return res / RHO_RES + np.sum(c / cut_density(tb), axis=-1)
+
+
+def cut_mixture_density(c, res, tb, fresh, line):
+    """The record's ``line`` times the density of the mixture over that of the ``fresh`` one."""
+    return line * (res + np.sum(c, axis=-1)) / cut_volume(c, res, tb) * cut_volume(fresh, res, tb)
+
+
+def cut_molar_volume(c, res, tb, fresh, line):
+    """m3 mol-1 of the whole oil."""
+    moles = res / M_RES + np.sum(c / cut_molar_mass(tb), axis=-1)
+    return cut_volume(c, res, tb) / (cut_volume(fresh, res, tb) * line) / moles
+
+
+def cut_step(c, a, volume, dt):
+    """The two exponentials of a step; ``volume(c)`` the molar volume."""
+    half = c * np.exp(-a * (0.5 * dt * volume(c))[..., None])
+    return c * np.exp(-a * (dt * volume(half))[..., None])
+
+
+def cut_solution(c, a, volume, seconds, dt=1.0):
+    """The ordinary differential equation by the classical Runge-Kutta method in steps of ``dt``."""
+    def slope(x):
+        return -a * volume(x)[..., None] * x
+    for _ in range(int(round(seconds / dt))):
+        k1 = slope(c)
+        k2 = slope(c + 0.5 * dt * k1)
+        k3 = slope(c + 0.5 * dt * k2)
+        c = c + dt / 6.0 * (k1 + 2.0 * k2 + 2.0 * k3 + slope(c + dt * k3))
+    return c
