@@ -224,11 +224,13 @@ ROWS: Tuple[CapabilityRow, ...] = (
                   "windage", True, _SIDE_3D),
     CapabilityRow("side_3d_stokes", "numba", "side", "z_level", "*", "*",
                   "stokes", True, _SIDE_3D),
+    CapabilityRow("side_3d_oil", "numba", "side", "z_level", "*", "*",
+                  "oil", True, _SIDE_3D),
     CapabilityRow("side_3d_sea_ice", "numba", "side", "z_level", "*", "*",
                   "sea_ice/two_state", True, _SIDE_3D),
     CapabilityRow("side_3d", "numba", "side", "z_level", "*", "*", "*", False,
                   "with velocities on the cell sides a 3-D run takes buoyancy, dvm, biofouling, "
-                  "regulated_sinking, bgc_traits, windage, stokes and sea_ice with mode: "
+                  "regulated_sinking, bgc_traits, windage, stokes, oil and sea_ice with mode: "
                   "two_state"),
     CapabilityRow("buoyancy_2d", "*", "*", "2d", "*", "*", "buoyancy", False,
                   "buoyancy needs a 3-D run (mode.Fdrift3D: true)"),
@@ -248,8 +250,11 @@ ROWS: Tuple[CapabilityRow, ...] = (
                   "oil on the HEALPix dual mesh"),
     CapabilityRow("oil_healpix_z", "numba", "healpix", "z_level", "*", "*", "oil", True,
                   "oil on the HEALPix dual mesh"),
+    CapabilityRow("oil_side_2d", "numba", "side", "2d", "*", "*", "oil", True,
+                  "oil with the water and the ice of the containing cell"),
     CapabilityRow("oil_other", "*", "*", "*", "*", "*", "oil", False,
-                  "oil runs on fesom2 or healpix meshes (z-levels in 3-D) in this version"),
+                  "oil runs on fesom2, on healpix or on meshes with velocities on the cell sides "
+                  "(z-levels in 3-D) in this version"),
     CapabilityRow("iceberg_fesom2", "numba", "fesom2", "*", "*", "off", "iceberg", True,
                   "icebergs on the FESOM2 mesh"),
     CapabilityRow("iceberg_healpix", "numba", "healpix", "*", "*", "off", "iceberg", True,

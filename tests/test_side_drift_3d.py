@@ -240,12 +240,10 @@ def test_what_a_3d_run_takes(tmp_path, capsys):
     run, wind and waves among them.  Mutant: the text of the row as before -> red."""
     _write(tmp_path, REST, three_d=True, dt_file=SPAN)
     more = _wind(tmp_path, 5.0, 0.0)
-    more["modules"]["oil"] = {
-        "rho_kgm3": 880, "mu_pas": 0.05, "sigma_ow": 0.022, "temp_var": "temp", "salt_var": "salt",
-        "evaporation": "none", "windage": 0, "entrainment": False}
-    _refused(_config(tmp_path, "oil", [[0.5, 0.5, 0.0]], more, three_d=True), capsys,
-             "module 'oil", "row 'side_3d': with velocities on the cell sides a 3-D run takes "
-             "buoyancy, dvm, biofouling, regulated_sinking, bgc_traits, windage, stokes and "
+    more["modules"]["sea_ice"] = {"mode": "pure", "conc_var": "a_ice"}
+    _refused(_config(tmp_path, "ice", [[0.5, 0.5, 0.0]], more, three_d=True), capsys,
+             "module 'sea_ice", "row 'side_3d': with velocities on the cell sides a 3-D run takes "
+             "buoyancy, dvm, biofouling, regulated_sinking, bgc_traits, windage, stokes, oil and "
              "sea_ice with mode: two_state")
 
 
@@ -568,8 +566,6 @@ def test_cut_and_split(tmp_path):
 
 
 @pytest.mark.parametrize("what,words", [
-    ("oil", ("module 'oil", "row 'side_3d'")),
-    ("sea_ice", ("module 'sea_ice", "row 'side_3d'")),
     ("beaching", ("beaching",)),
     ("rk45", ("row 'rk45'",)),
     ("wind_fraction", ("wind_fraction", "refused in 3-D")),
@@ -579,13 +575,7 @@ def test_what_stays_refused(tmp_path, capsys, what, words):
     _write(tmp_path, REST, three_d=True, dt_file=SPAN)
     more = _wind(tmp_path, 5.0, 0.0)
     numerics = {}
-    if what == "oil":
-        more["modules"]["oil"] = {
-            "rho_kgm3": 880, "mu_pas": 0.05, "sigma_ow": 0.022, "temp_var": "temp",
-            "salt_var": "salt", "evaporation": "none", "windage": 0, "entrainment": False}
-    elif what == "sea_ice":
-        more["modules"]["sea_ice"] = {"mode": "pure", "conc_var": "a_ice"}
-    elif what == "beaching":
+    if what == "beaching":
         numerics["beaching"] = {"enabled": True, "criteria": ["coastal_element"]}
     elif what == "rk45":
         numerics["integrator"] = "rk45"
