@@ -52,7 +52,7 @@ the data you pointed it at, and gives you the launch command or the batch job.
 Afterwards it reads the output, draws the figures and answers questions about
 them. You stay in the conversation instead of in the file format.
 
-What makes this work is not the model but nine **skills** under
+What makes this work is not the model but ten **skills** under
 [`.claude/skills/`](.claude/skills/). A skill is a plain Markdown instruction
 file that tells an agent how to do one part of the job properly, including the
 traps we have already walked into.
@@ -61,6 +61,7 @@ traps we have already walked into.
 |---|---|
 | `kelp-run` | turn a described experiment into seeds, a config and the exact launch command |
 | `kelp-config` | write or review one configuration file, option by option |
+| `kelp-modules` | choose and set a physics module: particles that sink, swim, melt, evaporate, float or freeze in; which modules run together, where each runs |
 | `kelp-experiment` | the campaign layer for a big or long run: isolate the setup, crop a region, validate before scaling, run as a resumable chain across wall-clock limits |
 | `kelp-analysis` | read trajectory output at the chunking the writer used, and the statistics store of a run with in-run statistics; cohort statistics, denominators, censoring |
 | `kelp-visualize` | figures, montages and videos from trajectory output |
@@ -220,7 +221,7 @@ makes the thing usable.
 ## Documentation
 
 - **[`CLAUDE.md`](CLAUDE.md)** — the package as an agent needs to see it:
-  conventions, what is and is not implemented, and the way into the per-module
+  an index of the guides and the skills, the conventions, and the way into the per-module
   notes in [`docs/dev/`](docs/dev/README.md) (module contracts, data shapes, traps).
 - **[`docs/`](docs/)** — the topic documentation. Start at
   [`docs/architecture.md`](docs/architecture.md) for the data flow and the core

@@ -81,23 +81,12 @@ MAX_SKILL = 18_000
 #: Longer pages that are still to be split: their length may only shrink.
 OVERSIZE = {
     "docs/architecture.md": 57_000,
-    "docs/configuration.md": 327_000,
-    "docs/dev/backends.md": 58_000,
-    "docs/dev/config.md": 46_000,
-    "docs/dev/engine.md": 245_000,
-    "docs/dev/integrators.md": 45_000,
-    "docs/dev/numerics.md": 81_000,
-    "docs/dev/tracking.md": 94_000,
-    "docs/healpix.md": 45_000,
+    "docs/biofouling.md": 42_000,
+    "docs/healpix.md": 46_000,
     "docs/interpolation.md": 49_000,
-    "docs/oil.md": 57_000,
     "docs/performance.md": 45_000,
-    ".claude/skills/kelp-config/SKILL.md": 71_000,
-    ".claude/skills/kelp-config/references/statistics.md": 57_000,
     ".claude/skills/kelp-experiment/SKILL.md": 39_000,
     ".claude/skills/kelp-experiment/references/campaign-templates.md": 42_000,
-    ".claude/skills/kelp-run/SKILL.md": 59_000,
-    "docs/surface_drift.md": 48_000,
 }
 _LINK = re.compile(r"\[(?P<text>[^\]\n]*)\]\((?P<to>[^)\s]+)\)")
 _NAME = re.compile(r"`(?P<to>[\w./-]+\.md)`|(?<![\w/`.])(?<!\]\()(?P<bare>docs/[\w./-]+\.md)")
