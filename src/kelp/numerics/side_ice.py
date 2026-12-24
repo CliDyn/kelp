@@ -130,10 +130,12 @@ def side_ice(mesh, records: IceStreamRecords, s: float, time_dir: float, lon, la
 def side_lock_stage(lock: LockTerms, mesh, s: float, time_dir: float, lon, lat, U, V, ok, mask,
                     *, am: np.ndarray):
     """:func:`kelp.numerics.ice_drift.lock_stage` on a mesh with ``sides``: the same arguments
-    (whole arrays), the same choices, the ice of :func:`side_ice`."""
+    (whole arrays), the same choices, the ice of :func:`side_ice`.  A stage on land has the speed
+    0, as the water has there, and is no stage without ice (``am``)."""
     on = np.asarray(mask, dtype=bool) & (lock.alpha != 0.0)
     ice = side_ice(mesh, lock.records, s, time_dir, lon, lat, on)
-    am[(lock.alpha == 1.0) & ice.found & ~ice.uv_ok] = 1
+    wet = ice.found & (mesh.sides.cell_levels[ice.cell] > 0)
+    am[(lock.alpha == 1.0) & wet & ~ice.uv_ok] = 1
     return _field_lock_select(np.where(on, lock.alpha, 0.0), ice.u, ice.v,
                               ice.found.astype(np.uint8),
                               np.ascontiguousarray(U, dtype=np.float64),

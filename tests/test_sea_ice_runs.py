@@ -683,7 +683,8 @@ _REFUSED_ROWS = [
     ("diffusion", dict(numerics={"integrator": "rk2", "dt": 3600.0,
                                  "diffusion": {"enabled": True, "kh_zonal": 10.0,
                                                "kh_meridional": 10.0}}),
-     "pure-ice mode runs 2-D on fesom2 or healpix with horizontal diffusion off"),
+     "pure-ice mode runs 2-D on fesom2, on healpix or on meshes with velocities on the cell "
+     "sides, with horizontal diffusion off"),
     ("floor_above_min", dict(module={"conc_floor": 0.2, "conc_min": 0.15}),
      "conc_floor: 0.2 with conc_min 0.15; valid: 0 < conc_floor <= conc_min"),
     ("floor_zero", dict(module={"conc_floor": 0.0}),

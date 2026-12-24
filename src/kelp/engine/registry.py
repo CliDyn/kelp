@@ -1926,7 +1926,8 @@ def _check_primary_mask_facts(primary_mask: Tuple[str, str, float], facts: RunFa
     hold, naming the module and the key to set."""
     m = primary_mask[0]
     healpix = facts.mesh == "healpix"
-    if facts.uv_interp != "barycentric":
+    # with velocities on the cell sides the configuration has set uv_interp to "side"
+    if facts.uv_interp != "barycentric" and facts.mesh != "side":
         raise ValueError(f"modules.{m}: the masked stencil is barycentric; set "
                          f"numerics.uv_interp: barycentric (got {facts.uv_interp})")
     if facts.elem_search == "walk":
@@ -2020,7 +2021,8 @@ def resolve_modules(raw: Mapping[str, Any], facts: RunFacts) -> Optional[Resolve
        capability matrix refuses such a run too, its text is the one raised;
     5. the capability matrix of the run, then, with a masked primary field
        (``ResolvedModules.primary_mask``), the run facts it needs
-       (``numerics.uv_interp: barycentric``, no ``elem_search: walk``, no PCHIP,
+       (``numerics.uv_interp: barycentric``, or velocities on the cell sides, no
+       ``elem_search: walk``, no PCHIP,
        ``mode.sigma_layer`` null or 0, ``mode.var_u`` and ``mode.var_v`` named, a
        declared clock, the HEALPix dual geometry, no ``on_exhausted: cycle``,
        ``mesh.wet_mask_vars`` on HEALPix), then the facts of averages over a

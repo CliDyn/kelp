@@ -245,7 +245,8 @@ def test_what_a_3d_run_takes(tmp_path, capsys):
         "evaporation": "none", "windage": 0, "entrainment": False}
     _refused(_config(tmp_path, "oil", [[0.5, 0.5, 0.0]], more, three_d=True), capsys,
              "module 'oil", "row 'side_3d': with velocities on the cell sides a 3-D run takes "
-             "buoyancy, dvm, biofouling, regulated_sinking, bgc_traits, windage and stokes")
+             "buoyancy, dvm, biofouling, regulated_sinking, bgc_traits, windage, stokes and "
+             "sea_ice with mode: two_state")
 
 
 # ---------------------------------------------------------------------------

@@ -1034,7 +1034,7 @@ def _parse_aux_variable(prefix: str, role: Any, value: Any) -> AuxVariable:
 def _parse_aux_stream(name: Any, raw: Any, config_dir: Optional[Path],
                       registry: Any) -> AuxStreamConfig:
     """One stream of :func:`parse_aux_streams`; ``registry`` is ``kelp.readers``
-    (only used for a name that is not in :data:`STREAM_READERS`)."""
+    (only used without a name of :data:`STREAM_READERS`)."""
     prefix = f"data.aux_streams.{name}: "
     if not isinstance(name, str) or _STREAM_NAME_RE.fullmatch(name) is None:
         raise ValueError(f"{prefix}a stream name is a lower-case letter followed by at most 31 "
@@ -1051,14 +1051,14 @@ def _parse_aux_stream(name: Any, raw: Any, config_dir: Optional[Path],
         raise ValueError(f"{prefix}unknown key{'s' if len(unknown) > 1 else ''} {listed}; "
                          f"valid: {', '.join(AUX_STREAM_KEYS)}")
     opts = {k: v for k, v in raw.items() if v is not None}
-    valid_readers = ", ".join(STREAM_READERS)
     # reader
     reader = opts.get("reader")
     if reader is None:
-        raise ValueError(f"{prefix}reader is required; valid: {valid_readers}")
+        raise ValueError(f"{prefix}reader is required; "
+                         f"valid: {', '.join(registry.stream_reader_names())}")
     if not isinstance(reader, str):
         raise ValueError(f"{prefix}reader must be a reader name, got {reader!r}; "
-                         f"valid: {valid_readers}")
+                         f"valid: {', '.join(registry.stream_reader_names())}")
     if reader not in STREAM_READERS:
         try:
             found = registry.get_reader(reader)
@@ -1172,9 +1172,9 @@ def parse_aux_streams(raw: Any, config_dir: Optional[Path]
     if not raw:
         return None
     registry = None
-    if any(isinstance(settings, Mapping) and settings.get("reader") is not None
-           and settings.get("reader") not in STREAM_READERS for settings in raw.values()):
-        # imported only for a reader name that is not in STREAM_READERS
+    if any(isinstance(settings, Mapping) and settings.get("reader") not in STREAM_READERS
+           for settings in raw.values()):
+        # imported only where a stream names no reader of STREAM_READERS
         from .. import readers as registry
     parsed = {name: _parse_aux_stream(name, settings, config_dir, registry)
               for name, settings in raw.items()}

@@ -49,6 +49,9 @@ import numpy as np
 MAX_INTERVAL_S = 86400.0
 #: tolerance of the cadence, of the spread of the intervals and of a bounds width, s
 CADENCE_TOL_S = 60.0
+#: how the ice velocity of a mesh with velocities on the cell sides is read; a file does not
+#: say whether that is where its speeds are
+SIDE_SPEEDS_TEXT = "taken as normal speeds at the U and V points"
 
 #: why a pure-ice run needs a declared clock, and the three cases
 CLOCK_REFUSAL = (
@@ -791,10 +794,14 @@ class Segment:
 
 
 def _conc_sources(reader_name: str, ds, config, conc_var: str):
-    """``[(path, opener)]`` of the sources of ``conc_var``, in time order."""
+    """``[(path, opener)]`` of the sources of ``conc_var``, in time order; those of
+    ``variable_files`` where the reader has it."""
     from pathlib import Path
     import xarray as xr
-    from kelp.readers import _detect_engine
+    from kelp.readers import _detect_engine, get_reader
+    own = getattr(get_reader(reader_name), "variable_files", None)
+    if own is not None:
+        return own(config, conc_var)
 
     def plain(p):
         return lambda: xr.open_dataset(str(p), engine=_detect_engine(p), decode_times=False)
@@ -1122,6 +1129,8 @@ class IceDecision:
         The run's time mode (``numerics.temporal_interp: false``).
     wet_mask_text : str or None
         HEALPix: where the wet mask comes from; None otherwise.
+    on_sides : bool
+        The ice velocity is on the cell sides, and the ice that of the containing cell.
     """
 
     module: str
@@ -1137,6 +1146,7 @@ class IceDecision:
     n_records: int
     discrete: bool
     wet_mask_text: Optional[str]
+    on_sides: bool = False
 
 
 def _vector_sources(reader_name: str, ds, config, var: str, separate):
@@ -1291,9 +1301,11 @@ def _decide(config, mesh, reader, ds, conc_var: str, floor: float, module: str, 
     if thick_var is not None and thick_var not in ds.variables:
         raise ValueError(f"the {_thick_what(thick_is_volume)} {thick_var!r} (the conc_at "
                          "field requirement) is not in the dataset")
-    # the velocity layout: FESIM writes its velocities on the nodes
+    # the velocity layout: FESIM writes its velocities on the nodes, a C-grid model on the
+    # cell sides
+    on_sides = mesh.sides is not None
     probe = getattr(reader, "probe_uv_layout", None)
-    if probe is not None and probe(ds, config.mode, mesh) != "node":
+    if probe is not None and probe(ds, config.mode, mesh) != ("side" if on_sides else "node"):
         raise ValueError("element u, v are refused: FESIM velocities are node fields")
     clock = clock_text(config.data)
     if file_times is None:
@@ -1304,7 +1316,8 @@ def _decide(config, mesh, reader, ds, conc_var: str, floor: float, module: str, 
     u_sources = ice_sources(config, reader_name, ds)
     try:
         axis = source_axis(u_sources)
-        frame = frame_summary(config, reader_name, ds, u_sources=u_sources)
+        frame = ("none: speeds through the cell sides" if on_sides
+                 else frame_summary(config, reader_name, ds, u_sources=u_sources))
     finally:
         for _, d in u_sources:
             d.close()
@@ -1330,15 +1343,18 @@ def _decide(config, mesh, reader, ds, conc_var: str, floor: float, module: str, 
         names = list(getattr(config.mesh, "wet_mask_vars", None) or ())
         wet_mask_text = f"{', '.join(names)} at record 0 of {config.mesh.meshpath}"
     # the step-length warning on the start record, read with the concentration
-    # (and on HEALPix as the steps read it: open water allowed, no zeroing)
+    # (on HEALPix and on cell sides as the steps read it: open water allowed, no zeroing)
     n_time = int(np.asarray(file_times).size)
     k0 = max(0, min(int(start_idx), n_time - 1))
-    # the thickness or volume (conc_at) is probed in the same read: present and on the nodes
+    # the thickness or volume (conc_at) is probed in the same read: present and on the nodes,
+    # with velocities on the cell sides on the cells
     read_kw = {"sample_vars": [conc_var] + ([thick_var] if thick_var is not None else [])}
     if reader_name == "healpix":
         from kelp.readers.healpix import IceReadArgs
         read_kw["ice"] = IceReadArgs(conc_var=conc_var, floor=float(floor), scale=float(scale),
                                      thick_var=thick_var)
+    elif on_sides:
+        read_kw["keep_gaps"] = True
     try:
         rec = reader.read_velocities(ds, k0, mesh, config.mode, **read_kw)
     except ValueError as exc:
@@ -1347,18 +1363,20 @@ def _decide(config, mesh, reader, ds, conc_var: str, floor: float, module: str, 
         raise ValueError(f"the {_thick_what(thick_is_volume)} {thick_var!r}: {exc}") from exc
     if thick_var is not None:
         h = np.asarray((rec.scalars or {}).get(thick_var))
-        if h.ndim != 1 or h.size != int(mesh.n_nodes):
-            raise ValueError(f"the {_thick_what(thick_is_volume)} {thick_var!r} is not a node "
-                             f"field: shape {h.shape} at record {k0}, expected "
-                             f"({int(mesh.n_nodes)},)")
-    text = speed_warning(mesh, rec.u, rec.v, (rec.scalars or {})[conc_var], scale, floor, dt)
+        n, what = ((mesh.n_elements, "cell") if on_sides else (mesh.n_nodes, "node"))
+        if h.ndim != 1 or h.size != int(n):
+            raise ValueError(f"the {_thick_what(thick_is_volume)} {thick_var!r} is not a {what} "
+                             f"field: shape {h.shape} at record {k0}, expected ({int(n)},)")
+    text = None if on_sides else speed_warning(mesh, rec.u, rec.v, (rec.scalars or {})[conc_var],
+                                               scale, floor, dt)
     if text is not None:
         warnings.warn(text, UserWarning, stacklevel=3)
     return IceDecision(module=str(module), conc_var=str(conc_var), floor=float(floor),
                        scale=float(scale), units_text=units_text, units_warning=units_warning,
                        units_attribute=units_attribute(ds, conc_var), frame_text=frame,
                        clock_text=clock, cadence_s=float(cadence_s), n_records=int(n_records),
-                       discrete=not bool(temporal_interp), wet_mask_text=wet_mask_text)
+                       discrete=not bool(temporal_interp), wet_mask_text=wet_mask_text,
+                       on_sides=on_sides)
 
 
 def preflight_ice(config, mesh, reader, ds, resolved, *, start_idx: int,
@@ -1366,20 +1384,23 @@ def preflight_ice(config, mesh, reader, ds, resolved, *, start_idx: int,
                   time_dir: int, temporal_interp: bool, realization: int) -> IceDecision:
     """The data checks and decisions of a pure-ice run for one realization.
 
-    In order: the velocity layout (node fields only); the header pass over
+    In order: the velocity layout (node fields, or speeds on the sides of a
+    mesh with ``sides``); the header pass over
     the sources of ``mode.var_u`` (:func:`ice_sources`, :func:`source_axis`);
     the records the realization reads (:func:`records_read`, with the run
     loop's snap band); the cadence on the source stamps
     (:func:`cadence_decision`) and the bounds (:func:`bounds_check`); in
     discrete mode the cumulative clock (:func:`check_discrete_clock`) on the
     resolved axis; the units (:func:`decide_units`; its warning is emitted);
-    the vector frame (:func:`frame_summary`); the wet-mask text (HEALPix);
-    the step-length warning (:func:`speed_warning`) on the start record,
-    read with the concentration (and, on HEALPix, the pure-ice read
-    ``ice=``).  With a ``conc_at`` thickness or volume on the primary
+    the vector frame (:func:`frame_summary`; speeds through cell sides have
+    none); the wet-mask text (HEALPix);
+    the start record, read with the concentration (on HEALPix the pure-ice
+    read ``ice=``, on cell sides ``keep_gaps=True``), and on it the
+    step-length warning (:func:`speed_warning`; not on cell sides).
+    With a ``conc_at`` thickness or volume on the primary
     stream (``resolved.ice_source.thick``) the variable is probed in the
-    same read: missing from the dataset, or not a node field, it is refused
-    with its name.  Nothing is written.
+    same read: missing from the dataset, or not a field of the nodes (the
+    cells), it is refused with its name.  Nothing is written.
 
     Parameters
     ----------
@@ -1650,6 +1671,8 @@ def stream_ice_inputs(state, mesh, records, t_end: float, time_dir, run_mask,
 #: the meaning of the ice end, per time direction (the ``ice_end_meaning`` attribute)
 END_MEANING_FORWARD = ("concentration below conc_min at the particle (melt, divergence or "
                        "drift into open water), or no ice node in the element")
+END_MEANING_SIDES = ("concentration below conc_min at the particle (melt, divergence or "
+                     "drift into open water), or no ice velocity in the cell")
 END_MEANING_BACKWARD = "concentration below conc_min going back in time: formation"
 
 #: every global attribute :func:`ice_attributes` can set (each is a core attribute name)
@@ -1728,8 +1751,10 @@ def info_block(decision: IceDecision, config, module_cfg, *,
         lines.append(f"  {label + ':':<{_LABEL_WIDTH}}{value}")
 
     floor = _num_short(decision.floor)
-    row("velocity", f"{config.mode.var_u}, {config.mode.var_v} (primary 2-D field), stencil "
-                    f"masked where {decision.conc_var} < {floor} (masked_barycentric)")
+    row("velocity", f"{config.mode.var_u}, {config.mode.var_v} (primary 2-D field), " + (
+        f"{SIDE_SPEEDS_TEXT}; none in a cell with {decision.conc_var} < {floor}"
+        if decision.on_sides else
+        f"stencil masked where {decision.conc_var} < {floor} (masked_barycentric)"))
     attr = decision.units_attribute
     if attr is None:
         note = "no units attribute"
@@ -1749,7 +1774,8 @@ def info_block(decision: IceDecision, config, module_cfg, *,
     n_free = _setting(module_cfg, "min_ice_free_steps")
     if conc_min is not None and n_free is not None:
         row("end", f"RETIRED/ICE_ABSENT after {_plural(n_free, 'step end')} with "
-                   f"A < {_num_short(conc_min)}, or at once when a stage has no ice node")
+                   f"A < {_num_short(conc_min)}, or at once when a stage has no ice "
+                   + ("velocity in its cell" if decision.on_sides else "node"))
     landfast = _setting(module_cfg, "landfast")
     if landfast is not None:
         if not landfast:
@@ -1803,10 +1829,12 @@ def ice_attributes(decision: IceDecision, config, module_cfg, time_dir) -> dict:
         ``ice_conc_var``, ``ice_conc_floor`` (float), ``ice_conc_min``
         (float; with a ``conc_min`` setting), ``ice_conc_units_decision``,
         ``ice_conc_units_attribute`` (only when the store has one),
-        ``ice_conc_interp = "masked_barycentric"``, ``ice_vector_frame``,
+        ``ice_conc_interp = "masked_barycentric"`` (with velocities on the
+        cell sides ``"cell value"``), ``ice_vector_frame``,
         ``ice_wet_mask_source`` (HEALPix), ``ice_clock``,
         ``ice_end_meaning`` (with a ``conc_min`` setting; forward: melt,
-        divergence or drift into open water, or no ice node; backward:
+        divergence or drift into open water, or no ice node, on cell sides
+        no ice velocity in the cell; backward:
         formation).  Every name is in :data:`ICE_ATTRIBUTE_NAMES`.
     """
     out = {"ice_conc_var": str(decision.conc_var)}
@@ -1817,12 +1845,12 @@ def ice_attributes(decision: IceDecision, config, module_cfg, time_dir) -> dict:
     out["ice_conc_units_decision"] = str(decision.units_text)
     if decision.units_attribute is not None:
         out["ice_conc_units_attribute"] = str(decision.units_attribute)
-    out["ice_conc_interp"] = "masked_barycentric"
+    out["ice_conc_interp"] = "cell value" if decision.on_sides else "masked_barycentric"
     out["ice_vector_frame"] = str(decision.frame_text)
     if decision.wet_mask_text is not None:
         out["ice_wet_mask_source"] = str(decision.wet_mask_text)
     out["ice_clock"] = str(decision.clock_text)
     if conc_min is not None:
-        out["ice_end_meaning"] = (END_MEANING_FORWARD if float(time_dir) >= 0
-                                  else END_MEANING_BACKWARD)
+        forward = END_MEANING_SIDES if decision.on_sides else END_MEANING_FORWARD
+        out["ice_end_meaning"] = forward if float(time_dir) >= 0 else END_MEANING_BACKWARD
     return out

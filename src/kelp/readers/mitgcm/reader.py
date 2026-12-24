@@ -335,8 +335,9 @@ class MitgcmReader(SideStreams):
         return "side"
 
     @staticmethod
-    def prepare(mesh, ds, *, mode_cfg=None) -> None:
-        """Refuse records of another grid or of the wrong levels; read the first one."""
+    def prepare(mesh, ds, *, mode_cfg=None, keep_gaps=False) -> None:
+        """Refuse records of another grid or of the wrong levels; read the first one
+        (``keep_gaps`` as for :meth:`read_velocities`)."""
         rd = mesh.reader_data
         ny, nx = rd.shape
         for name in ("u", "v"):
@@ -371,7 +372,7 @@ class MitgcmReader(SideStreams):
                 at = f"at {depth[b]:g} m" if depth is not None else f"level {level[b]:g}"
                 raise ValueError(f"MITgcm reader: level {b + 1} of the velocities is {at}, that of the "
                                  f"grid goes from {zw[b]:g} to {zw[b + 1]:g} m")
-        MitgcmReader.read_velocities(ds, 0, mesh, mode_cfg)
+        MitgcmReader.read_velocities(ds, 0, mesh, mode_cfg, keep_gaps=keep_gaps)
 
     @staticmethod
     def read_velocities(ds, timestep, mesh, mode_cfg=None, diffusion=None, sample_vars=None,

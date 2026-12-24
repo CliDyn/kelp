@@ -247,7 +247,8 @@ def test_pure_ice_facts_accepted_values(sandbox):
     (_facts(mesh="fesom2", integrator="euler"), "sea_ice_fesom2", True),
     (_facts(mesh="healpix", integrator="rk2"), "sea_ice_healpix", True),
     (_facts(mesh="fesomc"), "sea_ice_other", False),
-    (_facts(mesh="side"), "sea_ice_other", False),
+    (_facts(mesh="side"), "sea_ice_side", True),
+    (_facts(mesh="side", diffusion="uniform"), "sea_ice_other", False),
     (_facts(mesh="nemo"), "sea_ice_other", False),
     (_facts(mesh="fesom14"), "sea_ice_other", False),
     (_facts(mesh="fesom2", vertical="z_level"), "sea_ice_other", False),
@@ -259,14 +260,16 @@ def test_pure_ice_facts_accepted_values(sandbox):
     (_facts(mesh="side", vertical="z_level"), "side_3d", False),
 ])
 def test_sea_ice_capability_rows(facts, row, allowed):
-    """``sea_ice`` runs 2-D on fesom2 and healpix with diffusion off; RK45 is
-    still refused by its own first row.  Mutant: the sea_ice rows placed after
+    """``sea_ice`` runs 2-D on fesom2, healpix and with velocities on the cell
+    sides, with diffusion off; RK45 is still refused by its own first row.
+    Mutant: the sea_ice rows placed after
     ``default`` -> red (``default`` answers)."""
     got = verdict(facts, "sea_ice/pure")
     assert (got.row_id, got.allowed) == (row, allowed)
     if row == "sea_ice_other":
-        assert got.reason == ("pure-ice mode runs 2-D on fesom2 or healpix with horizontal "
-                              "diffusion off in this version")
+        assert got.reason == ("pure-ice mode runs 2-D on fesom2, on healpix or on meshes with "
+                              "velocities on the cell sides, with horizontal diffusion off, in "
+                              "this version")
 
 
 def test_sea_ice_rows_match_only_sea_ice():

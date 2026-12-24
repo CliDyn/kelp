@@ -116,11 +116,11 @@ def _same(a, b, where, names=("lon", "lat", "z", "status", "nearest_node", "u", 
 @pytest.mark.parametrize("start", ["one", "record", "between", "discrete"])
 @pytest.mark.parametrize("order", ORDERS)
 def test_the_ice_step_is_the_ocean_step(tmp_path, order, start, time_dir):
-    """Ice everywhere, another speed on every side: each particle that has ice at all stages goes
-    where the ocean step takes it in the same field, with one record, with two, with a start
+    """Ice everywhere, another speed on every side: each particle goes where the ocean step takes
+    it in the same field, also with a stage on land, with one record, with two, with a start
     between two and in discrete mode; one that leaves the mesh ends as there.
     Mutants, each red: the records at 0 and ``dt``; ``v`` with the wrong sign; the first record
-    alone."""
+    alone; a stage on land as one without ice."""
     rng = np.random.default_rng(5)
     mesh, vels = _load(tmp_path, Flow.noise(rng, 0.4), amp=(1.0, -0.5))
     a, b = (_with_ice(v, _on_water(mesh, 1.0)) for v in vels)
@@ -138,13 +138,11 @@ def test_the_ice_step_is_the_ocean_step(tmp_path, order, start, time_dir):
     wet = mesh.sides.cell_levels[_cells(mesh, lon, lat)] > 0
     np.testing.assert_array_equal(ice.conc0_ok, wet)
     np.testing.assert_array_equal(ice.conc0, wet)
-    held = ice.all_masked == 1
-    assert held[~wet].all() and held[wet].sum() < 30 and (~held).sum() > 3500
-    _same(got, state, held, ("lon", "lat", "z", "status"))
-    _close(got, want, ~held)
+    assert (~wet).sum() > 50 and not ice.all_masked.any()
+    _close(got, want, np.ones(P, dtype=bool))
     np.testing.assert_allclose(got.u[wet], want.u[wet], rtol=0, atol=1e-14)
     np.testing.assert_allclose(got.v[wet], want.v[wet], rtol=0, atol=1e-14)
-    np.testing.assert_array_equal(got.status[~held], want.status[~held])
+    np.testing.assert_array_equal(got.status, want.status)
     np.testing.assert_array_equal(ice.outside == 1, got.status == OUTSIDE)
     assert 0 < ice.outside.sum() < 60
 
@@ -273,11 +271,9 @@ def test_state_lock_2d_3d(tmp_path, dim, order, time_dir):
         lock = _lock(locked, records, time_dir=time_dir, kh_scale=1.0 - locked)
         kw = {} if diffusion is None else {"diffusion": diffusion}
         got, free = step(lock, **kw), step(None, **kw)
-        held = lock.all_masked == 1
-        assert not held[~locked].any() and 0 < held.sum() < 60
-        _close(got, want, locked & ~held)
+        assert not lock.all_masked.any()                # nor with a stage on land
+        _close(got, want, locked)
         assert (got.z[locked] == 0.0).all()
-        _same(got, state, held, ("lon", "lat", "z", "status"))
         _same(got, free, ~locked)
         if dim == 3:
             assert (got.w[locked] == 0.0).all() and (np.abs(free.w[locked]) > 0).sum() > 1000
