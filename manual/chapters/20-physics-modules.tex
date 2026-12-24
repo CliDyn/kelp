@@ -1526,7 +1526,7 @@ formula for it here: published values usually lie between 0.1 and \SI{5}{\newton
 
 \paragraph{Waves.} The optional block \conf{resuspend.waves} reads the significant wave height $H_s$ and a period
 from an auxiliary stream (\cref{sec:surf-streams}). The zero-crossing period is $T_z = T_{m02}$, or $T_p/1.28$ with \conf{period\_kind:
-tp}. With the water depth $h$ and $H = \min(H_s, 0.6\,h)$ (breaking waves), the orbital speed at the bed follows
+tp}. With the water depth $h$ at the end of the step (of the moment, where the layers move) and $H = \min(H_s, 0.6\,h)$ (breaking waves), the orbital speed at the bed follows
 \citet{soulsby2006simplified}:
 \begin{equation}\label{eq:mod-buoy-urms}
   U_{\text{rms}} = \frac{H}{4}\sqrt{\frac{g}{h}}\,

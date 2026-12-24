@@ -915,16 +915,16 @@ def _resuspend_rows() -> List[Tuple[Any, ...]]:
 
 def _resuspend_waves_rows() -> List[Tuple[Any, ...]]:
     """The inputs of ``resuspend_waves``: those of :func:`_resuspend_rows` that differ in the status
-    and the current, with (hs, hs_ok, period, period_ok, period_ratio, depth_nn, grain, n_no_waves)
-    before the keys: a calm sea, each value missing, a period of 0, no depth, breaking waves,
+    and the current, in water as deep as the last number of ``waves`` (``z_bot``), with (hs, hs_ok,
+    period, period_ok, period_ratio, grain, n_no_waves) before the keys: a calm sea, each value missing, a period of 0, no depth, breaking waves,
     water so deep that the speed at the bed underflows, silt and gravel."""
     waves = ((1.0, 1.0, 4.0, 1.0, 1.0, 10.0), (0.0, 1.0, 4.0, 1.0, 1.0, 10.0),
              (0.0, 0.0, 4.0, 1.0, 1.0, 10.0), (1.0, 1.0, 0.0, 0.0, 1.28, 10.0),
              (1.0, 1.0, 0.0, 1.0, 1.28, 10.0), (1.0, 1.0, 4.0, 1.0, 1.0, 0.0),
              (12.0, 1.0, 15.0, 1.0, 1.28, 0.05), (12.0, 1.0, 2.0, 1.0, 1.0, 6000.0))
-    rows = {row[:14] + wave + (grain, 3) + row[14:] for row in _resuspend_rows()
+    rows = {row[:2] + (0.0, depth) + row[4:14] + wave + (grain, 3) + row[14:] for row in _resuspend_rows()
             if row[10] == 1.0e-3 and row[17] == 40
-            for wave in waves for grain in (1.0e-6, 2.0e-4, 0.1)}
+            for *wave, depth in waves for wave in (tuple(wave),) for grain in (1.0e-6, 2.0e-4, 0.1)}
     return sorted(rows)
 
 

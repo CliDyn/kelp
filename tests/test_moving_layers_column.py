@@ -32,6 +32,8 @@ from kelp.tracking import run_tracking
 from tests import _iceberg_case as ic
 from tests import _side_iceberg_case as berg
 from tests import _surface_drift_synth as sd
+from tests import test_buoyancy_resuspend as lift
+from tests import test_buoyancy_resuspend_waves as lift_waves
 from tests._map_file import centres, write as write_map
 from tests._module_post import PostOnly
 from tests._moving_layers import D, DZ, K, NX, NY, _box, flow, nemo_files
@@ -381,6 +383,60 @@ def test_iceberg_draught_counts_eta_once(tmp_path, plain_drivers):
         with contextlib.redirect_stdout(text):
             assert kelp(["info", str(folder / "config.yaml")]) == 0
         assert "the sea surface at its elevation; bergs slide" in text.getvalue()
+
+
+# ---------------------------------------------------------------------------
+# the lift off the bed
+# ---------------------------------------------------------------------------
+
+def _lifted(folder, files, x, y, stresses, streams=None, **settings):
+    """Two steps of grains with these critical stresses on the bed at ``(x, y)``, a high rate."""
+    bed = float(_now(files, np.array([[x]]), np.array([[y]]))[0, 0]) * H0
+    seeds = [(x, y, bed - 1.0, 0.0, 1.0, 0.0, tau) for tau in stresses]
+    section = lift._section(0.02, lift._resuspend({"source": "seed_column", "column": 7}, 1.0e3,
+                                                  **settings))
+    out, *_ = _track(_yaml(folder, files, seeds, tag="lift", steps=2, modules={"buoyancy": section},
+                           streams=streams))
+    assert (out["status"][:, 0] == SETTLED).all()
+    return out
+
+
+def test_waves_feel_the_depth_of_now(tmp_path):
+    """The stress of waves is that of the water depth at the end of the step: 13.3 m in an ebb, over
+    a floor at 50 m at rest.  Grains with a critical stress 1 % below it leave the bed of that instant,
+    those 1 % above stay.  The current is switched off by a tiny drag.
+    Mutants: the depth at rest; the ``J`` of the start of the step (14.2 m)."""
+    files = _files(tmp_path, stretch=[0.3, 0.2, 0.2])
+    x, y = 1.5 * D, 1.5 * D
+    streams = lift_waves._waves(tmp_path, 1.0, 5.0, start=T0, grid={
+        "lon": np.arange(-1.0, 2.1, 0.5), "lat": np.arange(-1.0, 1.6, 0.5)})
+    depth = (0.3 - 0.1 * 1200.0 / HOUR) * H0
+    want, before = (lift_waves._tau(h, hs=1.0, tz=5.0) for h in (depth, depth + 0.1 * H0 / 6))
+    assert before < 0.97 * want
+    out = _lifted(tmp_path, files, x, y, [0.99 * want, 1.01 * want] * 4, streams, drag_coefficient=1e-12,
+                  waves={"stream": "waves", "grain_diameter": lift_waves.SAND})
+    np.testing.assert_array_equal(out["status"][:, 1], [ALIVE, SETTLED] * 4)
+    z, bed = out["z"][:, 1], depth - BED_GAP
+    np.testing.assert_allclose(z[1::2], bed, rtol=0, atol=1e-9)
+    assert (z[::2] < bed).all() and (z[::2] >= bed - 1.0).all()
+
+
+def test_the_current_of_the_lowest_layer_now(tmp_path):
+    """The stress of the current is that of the speed of the model in the lowest layer, whatever the
+    thickness of the layers: here 0.3 times that at rest, with 0.1 times the speed of the layers above.
+    Mutants: the transport not divided by ``J``; the layer above."""
+    files = _files(tmp_path, stretch=[0.3, 0.3, 0.3])
+    speed = 0.0
+    for name, var, other in (("U", "uo", (0, -1)), ("V", "vo", (-1, 0))):
+        path = files.data.replace("grid_T", f"grid_{name}")
+        ds = xr.load_dataset(path)
+        ds[var][:, K - 1] *= 0.1
+        ds.to_netcdf(path)
+        a = ds[var].values[0, K - 1]
+        speed += (0.5 * (a[2, 2] + a[2 + other[0], 2 + other[1]])) ** 2         # the centre of T(2, 2)
+    want = lift._tau(np.sqrt(speed))
+    out = _lifted(tmp_path, files, 1.5 * D, 1.5 * D, [0.99 * want, 1.01 * want] * 4)
+    np.testing.assert_array_equal(out["status"][:, 1], [ALIVE, SETTLED] * 4)
 
 
 # ---------------------------------------------------------------------------

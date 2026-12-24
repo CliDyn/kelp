@@ -101,7 +101,7 @@ A grain can settle many times, so `alive_to_settled` counts arrivals, not grains
 - Grains do not clump or break up: with `w_sink` the speed stays the same for the whole run.
 - Sand that rolls or hops along the bed is not described. A resting grain does not move.
 - The stock of the bed has no limit, and grains neither bury each other nor protect each other.
-- The sea bed does not change, neither its depth nor its roughness.
+- The sea bed does not change, neither its height nor its roughness. The depth of the water above it changes with the tide only on NEMO output with moving layers ([nemo/moving_layers.md](nemo/moving_layers.md)); elsewhere the waves act on the depth at rest, which matters where the tide is a large part of the depth.
 - Meshes with z-levels (FESOM2, HEALPix with `healpix_geometry: dual`) and C-grids (NEMO with `nemo_grid: cgrid`, MITgcm) only. FESOM-C (sigma layers), FESOM 1.4, 2-D and backward runs are refused, and so are `integrator: rk45` and `temporal_reconstruction: pchip`.
 
 ## 9. References

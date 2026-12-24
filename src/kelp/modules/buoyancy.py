@@ -285,11 +285,12 @@ def _wave_stress(hs, t_z, depth, grain):
 
 def resuspend_waves(status0, reason0, z_top, z_bot, dt, u_bed, v_bed, u_bed_ok, v_bed_ok, tau_c,
                     lift_rate, lift_height, cd_rho, n_lifts, hs, hs_ok, period, period_ok,
-                    period_ratio, depth, grain, n_no_waves, seed, real_id, pid, g, module_id):
+                    period_ratio, grain, n_no_waves, seed, real_id, pid, g, module_id):
     """:func:`resuspend` with the stress of waves and current together, and the count of the steps
     that began at rest without a valid wave.
 
-    ``period / period_ratio`` is the zero-crossing period.  ``tau_m = tau (1 + 1.2 (tau_w / (tau +
+    ``period / period_ratio`` is the zero-crossing period, ``z_bot`` the depth of the water at the
+    end of the step (of the moment, where the layers move).  ``tau_m = tau (1 + 1.2 (tau_w / (tau +
     tau_w))^3.2)`` with the stress ``tau`` of the current and ``tau_w`` of the waves
     (:func:`_wave_stress`), and the grain feels ``tau_m + tau_w`` (Soulsby 1995, waves along the
     current).  The draws are those of :func:`resuspend`.
@@ -297,10 +298,10 @@ def resuspend_waves(status0, reason0, z_top, z_bot, dt, u_bed, v_bed, u_bed_ok, 
     u1, u2 = ops.rng_uniform_pair(seed, real_id, pid, g, ops.comp_code(0, 2, module_id))
     at_rest = (status0 == 7) & (reason0 == 4)
     known = (hs_ok != 0) & (period_ok != 0) & (period > 0.0)
-    waves = known & (hs > 0.0) & (depth > 0.0)
+    waves = known & (hs > 0.0) & (z_bot > 0.0)
     tau_w = ops.select(waves, _wave_stress(ops.select(waves, hs, 1.0),
                                            ops.select(waves, period, 1.0) / period_ratio,
-                                           ops.select(waves, depth, 1.0), grain), 0.0)
+                                           ops.select(waves, z_bot, 1.0), grain), 0.0)
     current = cd_rho * (u_bed * u_bed + v_bed * v_bed)
     both = current + tau_w
     share = ops.select(both > 0.0, tau_w / ops.select(both > 0.0, both, 1.0), 0.0)
@@ -1243,7 +1244,7 @@ class Buoyancy:
             out += (KernelSpec("init_particles", init_w_column, (f"seed_column_{waves.column}",),
                                (grain,)),)
         inputs += ("field.hs", "field_ok.hs", f"field.{period}", f"field_ok.{period}",
-                   "const.period_ratio", "depth_nn", grain, _N_NO_WAVES)
+                   "const.period_ratio", grain, _N_NO_WAVES)
         return out + (KernelSpec("post_step", resuspend_waves, inputs + keys,
                                  outputs + (_N_NO_WAVES,)),)
 
