@@ -641,9 +641,10 @@ def cadence_keys(resolved) -> Dict[str, str]:
             for key in CADENCE_KEYS if key in (rm.config or {})}
 
 
-#: what to give where records may be one day apart at most
-DAILY_TEXT = ("daily output, or daily files made by interpolation in time between the centres of "
-              "the means")
+#: what to give where records of the ice may be one day apart at most (Docquier et al., 2017:
+#: monthly means drift at about half the speed)
+DAILY_TEXT = ("daily or finer output; means over longer periods give too slow a drift, and "
+              "interpolating them to daily files does not change that")
 
 
 def check_cadence(seconds: np.ndarray, labels: Sequence[str], indices: np.ndarray, *,

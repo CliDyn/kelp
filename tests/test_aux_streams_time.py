@@ -1527,13 +1527,14 @@ def test_a_mean_stream_stamped_at_the_centre_of_its_bounds(tmp_path, capsys, pro
 
 
 def test_a_limit_of_one_day_names_the_cure():
-    """A module without a key for its limit: daily records, and how to make them."""
+    """A module without a key for its limit: daily records, and no way round them."""
     labels = ("a", "b", "c")
     kw = dict(warn_interval_s=None, name="ice", role="conc", n_records=3)
     with pytest.raises(ValueError) as exc:
         st.check_cadence(np.arange(3) * 5 * DAY, labels, np.arange(3), max_interval_s=DAY, **kw)
     assert str(exc.value).endswith(
-        "is 5 days (432000 s), longer than the module's limit of 86400 s; give daily output, or "
-        "daily files made by interpolation in time between the centres of the means")
+        "is 5 days (432000 s), longer than the module's limit of 86400 s; give daily or finer "
+        "output; means over longer periods give too slow a drift, and interpolating them to daily "
+        "files does not change that")
     with pytest.raises(ValueError, match="give the stream records at the module's cadence$"):
         st.check_cadence(np.arange(3) * DAY, labels, np.arange(3), max_interval_s=3 * H, **kw)
