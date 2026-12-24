@@ -13,10 +13,12 @@ import pytest
 import xarray as xr
 import yaml
 
+from kelp.core.config import load_config
 from kelp.core.particles import ParticleStatus
 from kelp.numerics.side_velocity import BED_GAP
 from kelp.statistics import open_statistics
 from kelp.statistics.merge import concat_statistics
+from kelp.tracking import run_tracking
 from kelp.writers import load_trajectories
 from tests._moving_layers import D, DZ, K, nemo_files
 from tests._resume_helpers import (assert_runs_equal, assert_stores_bitwise, jobs, move_outputs,
@@ -305,3 +307,27 @@ def test_resume_refuses_a_change(tide, tmp_path, option, value):
         _change(path, mesh={option: None})
     ran = kelp("run", path, "--resume")
     assert ran.code == 0 and "nothing to do" in ran.out
+
+
+# ---------------------------------------------------------------------------
+# beaching
+# ---------------------------------------------------------------------------
+
+def test_a_stranded_particle_keeps_its_share_of_the_column(tmp_path):
+    """Nothing flows through the layers of a flat basin, so every particle keeps ``z / (J H0)``:
+    one that strands at high water and returns at low water too.
+    Mutant: the depth of a stranded particle kept in metres -> some return below the floor."""
+    files = nemo_files(tmp_path, stretch=[1.0, 1.15, 1.0, 0.8, 0.9], records=5, current=0.05)
+    path = _yaml(tmp_path, files, steps=24, seeds=_seeds(500, 1.3), numerics={
+        "dt": 600.0, "output_freq": 6, "beaching": {
+            "enabled": True, "criteria": ["on_failure", "stochastic"], "t_beach": 1800.0,
+            "resuspension": "stochastic", "t_resuspend": 3600.0}})
+    run_tracking(load_config(str(path)))
+    out = dict(load_trajectories(str(tmp_path / "run.zarr")))
+    lon, lat, z, status = (np.asarray(out[k]) for k in ("lon", "lat", "z", "status"))
+    i, j = (np.floor(a / 0.1).astype(int) + 1 for a in (lon, lat))
+    share = z / files.stretch[np.arange(1, 5), j, i]
+    beached, alive = (status == ParticleStatus[n] for n in ("BEACHED", "ALIVE"))
+    assert (beached[:, :-1] & alive[:, 1:]).any(axis=1).sum() > 20 and (beached | alive).all()
+    np.testing.assert_allclose(share, np.broadcast_to(_seeds(500, 1.3)[:, 2:], share.shape),
+                               rtol=1e-9)

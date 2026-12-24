@@ -41,6 +41,7 @@ Every other module is refused in 3-D (capability row `side_3d`).
 
 - The bed is the floor of the moment minus 1 mm. Contact with the bed is judged at the end of the step.
 - A settled grain (`SETTLED`) stays on the bed: its `z` is set to the depth of the bed in every step. A grounded iceberg stays at the surface.
+- A stranded particle (`BEACHED`) keeps its share of the column: its `z` rises and falls with the tide, so it returns to the water at the layer it left.
 - `layer_dz`, the layer number and the scalars that a module reads belong to the layers at the start of the step.
 - A living particle that is deeper than the floor at a low surface is put back onto the bed by the vertical step of a module or by a diffusion kick. Without either it stays at rest below the floor.
 
