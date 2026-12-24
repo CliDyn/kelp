@@ -172,9 +172,69 @@ modules:
   - *Warnings (the run goes on):* records of the velocity more than 3 h apart (peaks of the stress are lost); `height`
     below the fall of one step, `w_sink · |dt|`, with the number of such particles (not with `law`, whose speed is
     known only during the run).
+  - *Waves (`waves`, optional; `null` or left out: the current alone, as above):* see the next point.
   - *Critical stress of clean silt and sand:* `kelp.modules.buoyancy.critical_stress_soulsby_whitehouse1997(diameter,
     density)` (Soulsby and Whitehouse 1997, Proc. Pacific Coasts and Ports '97, 149–154). For quartz (2650 kg m⁻³)
     of 16, 63, 200 and 500 µm it gives about 0.055, 0.12, 0.18 and 0.26 N m⁻². Mud that sticks together resists more.
+
+- **Waves in the lift off the bed (`resuspend.waves`):** the stress `tau` is that of waves and current together; the
+  critical stress, the rate and the height keep their meaning.
+
+```yaml
+data:
+  aux_streams:
+    waves:
+      reader: cf_latlon
+      path: path/to/waves_*.nc
+      variables: {hs: VHM0, tm02: VTM02}
+      time_averaging: instant
+modules:
+  buoyancy:
+    w_sink: {source: constant, value: 2.0e-2}
+    surface_outcome: clamp_alive
+    bed_outcome: to_settled
+    resuspend:
+      critical_stress: 0.176
+      rate: 1.0e-3
+      height: 1.0
+      waves:
+        stream: waves
+        period_kind: tm02          # tm02 (default) | tp
+        grain_diameter: 2.0e-4     # m; or {source: seed_column, column: 9}
+```
+
+| Key | Default | Valid values and meaning |
+|---|---|---|
+| `stream` | *(required)* | The name of a `data.aux_streams` entry with the roles `hs` (significant wave height, m) and the period role (s). |
+| `period_kind` | `tm02` | The role of the period: `tm02` (zero-crossing period) or `tp` (peak period, divided by 1.28). |
+| `grain_diameter` | *(required)* | The diameter of the grains that make the bed rough, m, `> 0`; or a seed column, one value per particle. |
+
+  - *Stress of the waves:* with the depth `h` of the water at the grain (on a mesh with velocities on the nodes or the
+    elements that of the nearest node, on a C-grid that of the bed in its cell; where a module of the run gives a map
+    of the bed, that of the map), `H = min(hs, 0.6 h)` (breaking waves) and the zero-crossing period `T_z`:
+    `U_rms = H/4 · sqrt(g/h) · exp(-((3.65/T_z) · sqrt(h/g))^2.1)` (Soulsby 2006), `U_w = sqrt(2) · U_rms`,
+    `A = U_w · 1.28 T_z / (2π)`, `Re = U_w A/nu`, `nu = 1.36e-6` m² s⁻¹,
+    `f_w = min(max(1.39 (A/z0)^-0.52, 0.0521 Re^-0.187, 2 Re^-0.5), 0.3)` with `z0 = grain_diameter/12`: a rough bed, a
+    smooth bed, laminar flow (Soulsby 1997; Soulsby and Clarke 2005), `tau_w = 0.5 · 1025 · f_w · U_w²`.
+  - *Waves and current:* with the stress `tau_c` of the current as above,
+    `tau = tau_c · (1 + 1.2 (tau_w/(tau_c + tau_w))^3.2) + tau_w` (Soulsby 1995). This is the largest stress for waves
+    along the current. The angle between them is not read; for waves across the current the value is too large by a
+    factor of at most `sqrt(2)`.
+  - *Size:* waves of 1 m and 4 s over sand of 0.2 mm give about 0.50, 0.20 and 0.06 N m⁻² at 5, 10 and 20 m.
+  - *Missing waves:* the height and the period are sampled at the start of the step. Where one of them has no value, or
+    the period is 0, the current acts alone; `buoyancy_n_no_waves` (`int32`, one value per particle, kept in the
+    restart) counts the steps that a grain began at rest like that. `hs` = 0 with a valid period is a calm sea and is
+    not counted.
+  - *Draws:* those of `resuspend`; with `hs` = 0 everywhere the particles go as in the run without `waves`.
+  - *`kelp info`* and the start of a run print the stream, the period and the depth below which a wave of 1 m and 5 s
+    (a period of the configured kind) alone lifts no grain; with seed columns the range over the grains with the
+    smallest and the largest critical stress and diameter.
+  - *Warning:* records of the waves more than 3 h apart. `time.on_exhausted: cycle` is refused, as in every run with a
+    stream.
+  - *Not included:* the mixing of the water by waves, and their drift (module `stokes`).
+  - *References:* Soulsby (1995), Bed shear-stresses due to combined waves and currents, in: Advances in Coastal
+    Morphodynamics, Delft Hydraulics; Soulsby (1997), Dynamics of Marine Sands, Thomas Telford, London; Soulsby (2006),
+    Simplified calculation of wave orbital velocities, Report TR 155, HR Wallingford.
 
 - **Settling-law keys (`law` mode; see [buoyancy.md](../buoyancy.md) for equations, validity ranges, and worked example):**
 
@@ -200,6 +260,7 @@ modules:
     - invalid `depth` (not a 2-element list or tuple: `"reentrain.depth: <v>; valid: [d1, d2] in m with 0 <= d1 < d2"`; element boolean, non-real, or non-finite: `"reentrain.depth[<i>]: <v>; valid: a finite number"`; negative or `d1 >= d2`: `"reentrain.depth: [<d1>, <d2>]; valid: [d1, d2] in m with 0 <= d1 < d2"`);
     - `reentrain` with `surface_outcome` other than `to_surfaced` (`"reentrain: needs surface_outcome: to_surfaced; valid: surface_outcome: to_surfaced, or leave reentrain out"`);
   - `resuspend` without `bed_outcome: to_settled` (`"resuspend: needs bed_outcome: to_settled; valid: bed_outcome: to_settled, or leave resuspend out"`), without `critical_stress`, `rate` or `height`, with an unknown key, or with a value that is not a finite number `> 0`; a value of the seed column that is not finite and positive is refused before any output, with the count and the first particle id;
+  - `resuspend.waves` without `stream` or `grain_diameter`, with an unknown key, with another `period_kind` than `tm02` or `tp`, with a diameter (or a value of its seed column) that is not finite and positive, or with a stream that is not in `data.aux_streams` or lacks one of the two roles;
   - `w_sink.source: per_group` (`"KELP has no release groups; valid: seed_column (one value per seed row), or constant, seed_column, uniform, normal, lognormal"`) or any unknown `w_sink.source`;
   - invalid parameter values or types: booleans, non-real or non-finite numbers, `column` not an integer or `< 7` (`"columns 1-6 are the seed file's own"`), `high < low`, `sd < 0`, `sigma_ln < 0`, `guard.layer_fraction` outside `(0, 1]`, `seed` not an integer or outside `[0, 2**64)`, or an invalid outcome name (such as `to_settled` at the surface or `to_surfaced` at the bed).
 

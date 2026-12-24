@@ -913,6 +913,21 @@ def _resuspend_rows() -> List[Tuple[Any, ...]]:
     return rows
 
 
+def _resuspend_waves_rows() -> List[Tuple[Any, ...]]:
+    """The inputs of ``resuspend_waves``: those of :func:`_resuspend_rows` that differ in the status
+    and the current, with (hs, hs_ok, period, period_ok, period_ratio, depth_nn, grain, n_no_waves)
+    before the keys: a calm sea, each value missing, a period of 0, no depth, breaking waves,
+    water so deep that the speed at the bed underflows, silt and gravel."""
+    waves = ((1.0, 1.0, 4.0, 1.0, 1.0, 10.0), (0.0, 1.0, 4.0, 1.0, 1.0, 10.0),
+             (0.0, 0.0, 4.0, 1.0, 1.0, 10.0), (1.0, 1.0, 0.0, 0.0, 1.28, 10.0),
+             (1.0, 1.0, 0.0, 1.0, 1.28, 10.0), (1.0, 1.0, 4.0, 1.0, 1.0, 0.0),
+             (12.0, 1.0, 15.0, 1.0, 1.28, 0.05), (12.0, 1.0, 2.0, 1.0, 1.0, 6000.0))
+    rows = {row[:14] + wave + (grain, 3) + row[14:] for row in _resuspend_rows()
+            if row[10] == 1.0e-3 and row[17] == 40
+            for wave in waves for grain in (1.0e-6, 2.0e-4, 0.1)}
+    return sorted(rows)
+
+
 def _sea_ice_rows() -> List[Tuple[Any, ...]]:
     """The 29 inputs of ``sea_ice_post``: every (step-start, post-hook status, reason) pair the
     kernel meets (ALIVE, stranded in the step, LANDFAST, a remapped exit, SURFACED, the int8
@@ -1622,6 +1637,7 @@ RULE3_INPUTS: Dict[str, List[Tuple[Any, ...]]] = {
     "kelp.modules.buoyancy.w_term": [(w, d) for (w,) in _speed_rows() for d in (1.0, -1.0)],
     "kelp.modules.buoyancy.reentrain": _reentrain_rows(),
     "kelp.modules.buoyancy.resuspend": _resuspend_rows(),
+    "kelp.modules.buoyancy.resuspend_waves": _resuspend_waves_rows(),
     "kelp.modules.dvm.w_solar_switch": _dvm_solar_switch_rows(),
     "kelp.modules.dvm.w_isolume": _dvm_isolume_rows(),
     "kelp.modules.sea_ice.sea_ice_post": _sea_ice_rows(),
@@ -2152,9 +2168,9 @@ def test_every_kernel_file_is_enrolled(tmp_path):
 def _configured_modules():
     """``(kernel module, configured module)`` of every module class whose kernels an enrolled
     physics module holds: the buoyancy module in each source and outcome pair, with
-    re-entrainment, with the lift off the bed (one critical stress and one per particle)
-    and with each settling law (sampled and fixed water, a fibre without its
-    roundness for the laws that take one), the test modules
+    re-entrainment, with the lift off the bed (one critical stress and one per particle,
+    the current alone and with waves) and with each settling law (sampled and fixed water, a
+    fibre without its roundness for the laws that take one), the test modules
     in each kernel choice, the sea-ice module with LANDFAST off and on (each gate), with the
     year class and with the diagnostics (with and without a thickness), and in two-state mode in
     2-D and 3-D with every choice of counts, diagnostics and thickness, LANDFAST on and the
@@ -2180,10 +2196,12 @@ def _configured_modules():
     out.append((buoyancy, buoyancy.Buoyancy.parse_config(
         {"w_sink": sources[0], "surface_outcome": "to_surfaced", "bed_outcome": "to_retired",
          "reentrain": {"tau": 3600.0, "depth": [2.0, 3.2]}})))
-    for stress in (0.12, {"source": "seed_column", "column": 8}):
-        out.append((buoyancy, buoyancy.Buoyancy.parse_config(
-            {"w_sink": sources[0], "surface_outcome": "clamp_alive", "bed_outcome": "to_settled",
-             "resuspend": {"critical_stress": stress, "rate": 1.0e-3, "height": 1.0}})))
+    for value in (0.12, {"source": "seed_column", "column": 8}):
+        for waves in (None, {"stream": "waves", "grain_diameter": value}):
+            out.append((buoyancy, buoyancy.Buoyancy.parse_config(
+                {"w_sink": sources[0], "surface_outcome": "clamp_alive",
+                 "bed_outcome": "to_settled", "resuspend": {
+                     "critical_stress": value, "rate": 1.0e-3, "height": 1.0, "waves": waves}})))
     values = {"rho_p": 1380.0, "powers": 6.0, "l_p": 1e-6, "delta_f": 2.4, "gamma_f": -0.01,
               "is_fibre": 1.0}
     for law, names in _LAW_PARAMETERS.items():

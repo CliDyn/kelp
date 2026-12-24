@@ -13,6 +13,9 @@ the tracker was developed privately from 2026-06.
   §8.1): a particle that settled returns to the water where the stress of the current in the lowest layer exceeds a
   critical value (Partheniades 1965), one for the run or one per particle from the seed file;
   `critical_stress_soulsby_whitehouse1997` gives the value for clean silt and sand.
+- **Waves in the lift off the bed (`modules.buoyancy.resuspend.waves`)** (`docs/configuration/module_buoyancy.md`
+  §8.1): the stress on the bed is that of waves and current together (Soulsby 1995, 1997, 2006), with the wave height
+  and period from a stream of `data.aux_streams`.
 
 ## [1.5.0] - 2026-12-24
 
