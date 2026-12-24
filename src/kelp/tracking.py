@@ -1194,8 +1194,9 @@ class _StreamCache:
     A record is read once, by the stream's reader (``read_stream_record``,
     one call per level of the roles read), as float64, its vector pairs
     rotated into the tracking frame on the run's mesh
-    (``numerics.stream_sampling.rotate_record_vectors``; a latitude-longitude
-    record stays geographic and is rotated where it is sampled).
+    (``numerics.stream_sampling.rotate_record_vectors``; a record on a grid of
+    its own, latitude-longitude or HEALPix, stays geographic and is rotated
+    where it is sampled).
 
     With ``background`` (``numerics.prefetch_background``) :meth:`prefetch`
     queues the records of the next step(s) as one helper read behind the
@@ -1481,7 +1482,7 @@ def _stream_stop_lines(stops, plans, status) -> List[str]:
             rows = (why == code) & gone
             n = int(np.count_nonzero(rows))
             if n:
-                # only a latitude-longitude grid has an area to leave
+                # only a stream on a grid of its own has an area to leave
                 text = ("at a place where the stream has no value" if code == stops.MISSING else
                         f"because they left the area of the stream ({area_text(plans[name].grid)})")
                 now = " or ".join(status_to_string(int(s)) for s in np.unique(status[rows]))

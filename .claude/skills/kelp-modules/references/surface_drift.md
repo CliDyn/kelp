@@ -46,8 +46,8 @@ HEALPix `pixel`, `rk45`, `pchip`, `combined`, with
 locked particles discard the terms -- with horizontal-velocity statistics
 items, and in 2-D with `mode.sigma_layer` not null/0 or `mode.sigma_mean:
 true`). Both read
-`data.aux_streams` (`cf_latlon`, `fesom2`, or `healpix` on the run's own
-`nside`; foreign-`nside` HEALPix wind is remapped to `cf_latlon` first) with
+`data.aux_streams` (`cf_latlon`; `healpix` at any `nside`, on any ocean mesh,
+no remap needed; `fesom2` on the run's own mesh) with
 strict units (`m s-1`, `m`, `s`) and warn where records are further apart than
 `max_forcing_interval_h` (6 h by default; prefer hourly to 6-hourly wind,
 `docs/surface_drift/setup.md` §3.3). `windage.wind_factor` is a **fraction**

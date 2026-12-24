@@ -16,9 +16,10 @@ registry name; the reader class provides three static methods:
     a requirement with ``north``): the mesh readers check the FESOM2
     vector-frame rule (``readers.check_fesom_frame``) on every file holding
     one of their variables; ``cf_latlon`` ignores it.
-``stream_grid(ds, spec, mesh, mode_cfg) -> MeshGrid | LatLonGrid``
-    Where the values sit: on the run's own mesh nodes (:class:`MeshGrid`) or
-    on a rectilinear latitude-longitude grid (:class:`LatLonGrid`).
+``stream_grid(ds, spec, mesh, mode_cfg) -> MeshGrid | LatLonGrid | HealpixGrid``
+    Where the values sit: on the run's own mesh nodes (:class:`MeshGrid`), on
+    a rectilinear latitude-longitude grid (:class:`LatLonGrid`) or on the
+    pixels of a HEALPix grid that is not the run's mesh (:class:`HealpixGrid`).
 ``read_stream_record(ds, index, grid, names, level, mode_cfg) -> Dict[str, np.ndarray]``
     One record, float64, on the grid; ``names`` maps a key (the role) to the
     source variables summed for it (:func:`role_names`); ``level="top"``
@@ -27,7 +28,8 @@ registry name; the reader class provides three static methods:
     ``(K_t - 1, N)`` for a layer field and ``(K_t, N)`` for an interface
     field of a 3-D run (``K_t`` the interfaces the run keeps), read by the
     reader's own ``read_scalar_fields``, so a stream field is cut exactly as
-    a sampled scalar of the same file.
+    a sampled scalar of the same file.  The other two grids give whole
+    records, ``(nlat, nlon)`` or ``(ncells,)``, of 2-D variables and top levels.
 
 A reader with ``stream_only = True`` reads streams only and is refused as
 ``mesh.type`` (:func:`kelp.readers.mesh_reader`).
@@ -69,6 +71,7 @@ __all__ = [
     "SourceVar",
     "MeshGrid",
     "LatLonGrid",
+    "HealpixGrid",
     "combine_source_variables",
     "source_vars",
     "stream_paths",
@@ -232,6 +235,34 @@ class LatLonGrid:
     lat_dim: str = "lat"
     verticals: Mapping[str, Tuple[str, np.ndarray]] = dataclasses.field(
         default_factory=dict)
+
+
+@dataclass(frozen=True)
+class HealpixGrid:
+    """The pixels of a HEALPix store that is not on the run's own mesh.
+
+    Attributes
+    ----------
+    nside : int
+        The resolution.
+    order : str
+        ``"nest"`` or ``"ring"``: the order of the pixels in the store.
+    ncells : int
+        The pixels of a record (``12·nside²``, or those of a regional extract).
+    index : np.ndarray or None
+        int64, the increasing NEST numbers of the pixels of a regional extract;
+        None when the store holds the whole sphere.
+    verticals : mapping
+        ``{source variable: (vertical dimension, its size)}`` for every source
+        variable with more than one level.  The stores are surface first: the
+        top level is the first one.
+    """
+
+    nside: int
+    order: str
+    ncells: int
+    index: Optional[np.ndarray] = None
+    verticals: Mapping[str, Tuple[str, int]] = dataclasses.field(default_factory=dict)
 
 
 def surface_view(mode_cfg):

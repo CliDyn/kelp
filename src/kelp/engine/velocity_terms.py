@@ -23,8 +23,9 @@ ocean's verdict) and for no other particle:
    ``t_k = t_start + (time_dir·c_k)·step_len``
    (:func:`kelp.engine.streams.stage_times`), on one record or two
    (:func:`kelp.engine.streams.stream_records` with the source's band);
-   a latitude-longitude vector is rotated into the tracking frame at the
-   sample position, a mesh-stream vector was rotated at load.  Where a
+   a vector on a grid of its own (latitude-longitude, HEALPix) is rotated into
+   the tracking frame at the sample position, a mesh-stream vector was rotated
+   at load.  Where a
    sample is not finite the field is 0 and its ``field_ok`` 0 (for a vector
    both components carry one ``ok``).  A field the module also reads as a
    passive field is read from the stage sample.  The means of the run's own
@@ -81,14 +82,15 @@ class ActiveSource:
         The stream name.
     grid
         The stream's grid: a latitude-longitude grid (``lon``, ``lat``,
-        ``periodic``) or a mesh grid of the run's mesh (``grid.mesh``).
+        ``periodic``), a HEALPix grid (``nside``, ``order``, ``index``) or a
+        mesh grid of the run's mesh (``grid.mesh``).
     times : np.ndarray
         The placed times (s, the run's clock) of ``records``, increasing.
     records : tuple of mapping
         One ``{role: array}`` per time, as the reader returns it; on a mesh
         grid the vector roles already rotated into the tracking frame
         (:func:`kelp.numerics.stream_sampling.rotate_record_vectors`), on a
-        latitude-longitude grid geographic.
+        latitude-longitude or HEALPix grid geographic.
     band : float
         The band of "on a record" (:func:`kelp.engine.streams.stream_band`).
     fields : tuple of (module_id, role, north)
@@ -140,15 +142,29 @@ class ColumnSource:
     fields: Tuple[Tuple[int, str, str, str], ...]
 
 
+def _own_grid(grid):
+    """``(locate, sample scalar, sample vector, grid arguments)`` of a stream on a grid of its
+    own: the compiled kernels and what they take for the grid."""
+    if hasattr(grid, "nside"):
+        from kelp.numerics import healpix_sampling as kernels
+        index = np.empty(0) if grid.index is None else grid.index
+        return (kernels.healpix_locate, kernels.sample_healpix_stage,
+                kernels.sample_healpix_vector_stage,
+                (int(grid.nside), grid.order == "nest",
+                 np.ascontiguousarray(index, dtype=np.int64)))
+    from kelp.numerics import stream_sampling as kernels
+    return (kernels.latlon_locate, kernels.sample_latlon_stage,
+            kernels.sample_latlon_vector_stage,
+            (_float(grid.lon), _float(grid.lat), bool(grid.periodic)))
+
+
 def outside_grid(grid, lon, lat) -> np.ndarray:
-    """Which geographic points lie outside a latitude-longitude grid (bool); a grid of the run's
-    mesh has no outside."""
+    """Which geographic points lie outside the area of a stream's grid (bool); a grid of the
+    run's mesh has no outside."""
     if getattr(grid, "mesh", None) is not None:
         return np.zeros(len(lon), dtype=bool)
-    from kelp.numerics.stream_sampling import latlon_locate
-    ok = latlon_locate(_float(lon), _float(lat), np.ascontiguousarray(grid.lon, dtype=np.float64),
-                       np.ascontiguousarray(grid.lat, dtype=np.float64), bool(grid.periodic))[-1]
-    return np.asarray(ok) == 0
+    locate, _scalar, _vector, where = _own_grid(grid)
+    return np.asarray(locate(_float(lon), _float(lat), *where)[-1]) == 0
 
 
 class StreamStops:
@@ -215,7 +231,7 @@ class VelocityTerms:
         A driver reads ``lon_geo`` / ``lat_geo``.
     angles : tuple of three floats or None
         The mesh's Euler angles (``mesh.rotation_angles``): the geographic
-        position and the rotation of latitude-longitude vectors.
+        position and the rotation of the vectors of streams on a grid of their own.
     on_family : callable or None
         Called with the family name of the step (``"euler_2d_ls"``, ...,
         ``"unfused"``) when a step function hands the step to the generic
@@ -315,7 +331,8 @@ def _sample_source(src: ActiveSource, t_k: float, lon, lat, z, sel, n,
     (:func:`kelp.numerics.stream_sampling.sample_latlon_stage`,
     :func:`~kelp.numerics.stream_sampling.sample_latlon_vector_stage`): the
     values of ``sample_latlon`` / ``sample_latlon_vector`` at the selected
-    slots, bit for bit, without a gather or a scatter."""
+    slots, bit for bit, without a gather or a scatter.  A HEALPix field goes
+    through the twins of :mod:`kelp.numerics.healpix_sampling`."""
     ia, ib, alpha = stream_records(t_k, src.times, src.band)
     rec_a = src.records[ia]
     rec_b = None if ib == ia else src.records[ib]
@@ -352,11 +369,7 @@ def _sample_source(src: ActiveSource, t_k: float, lon, lat, z, sel, n,
             okf[idx] = good.astype(np.float64)
             out[(role, north)] = (*full, okf)
         return out
-    from kelp.numerics.stream_sampling import sample_latlon_stage, sample_latlon_vector_stage
-    grid = src.grid
-    grid_lon = np.ascontiguousarray(grid.lon, dtype=np.float64)
-    grid_lat = np.ascontiguousarray(grid.lat, dtype=np.float64)
-    periodic = bool(grid.periodic)
+    _locate, sample_scalar, sample_vector, where = _own_grid(src.grid)
     lon = _float(lon)
     lat = _float(lat)
     sel = np.ascontiguousarray(sel, dtype=bool)
@@ -372,14 +385,13 @@ def _sample_source(src: ActiveSource, t_k: float, lon, lat, z, sel, n,
         fa = field(rec_a, role)
         fb = field(rec_b, role) if two else fa
         if north is None:
-            out[(role, north)] = sample_latlon_stage(fa, fb, two, alpha, grid_lon, grid_lat,
-                                                     periodic, lon, lat, sel, R, rotated)
+            out[(role, north)] = sample_scalar(fa, fb, two, alpha, *where, lon, lat, sel, R,
+                                               rotated)
         else:
             na = field(rec_a, north)
             nb = field(rec_b, north) if two else na
-            out[(role, north)] = sample_latlon_vector_stage(
-                fa, na, fb, nb, two, alpha, grid_lon, grid_lat, periodic, lon, lat, sel, R,
-                rotated)
+            out[(role, north)] = sample_vector(fa, na, fb, nb, two, alpha, *where, lon, lat, sel,
+                                               R, rotated)
     return out
 
 
@@ -422,8 +434,8 @@ def sample_passive(plan, cache, mesh, state, t_start: float, band: float, *,
     samples a stage: a mesh stream through ``sample_scalars_bracketed_compact`` with
     ``method=sample_interp`` and ``alpha_snap=0`` (``vertical_args`` passed on; near the bed
     with the rule of the primary module scalars, ``hold_bed``), a
-    latitude-longitude stream at the geographic position (a vector rotated into the
-    tracking frame there).  Where a sample is not finite, and for every other particle,
+    latitude-longitude or HEALPix stream at the geographic position (a vector rotated into
+    the tracking frame there).  Where a sample is not finite, and for every other particle,
     the field is 0 and its ``ok`` 0; both components of a vector share one ``ok``.
 
     Parameters
@@ -433,7 +445,8 @@ def sample_passive(plan, cache, mesh, state, t_start: float, band: float, *,
         ``cache[i]`` (a mapping) or ``cache.get(i)`` gives record ``i`` as
         ``{role: array}``.
     mesh : Mesh
-        The run's mesh (its ``rotation_angles`` rotate latitude-longitude vectors).
+        The run's mesh (its ``rotation_angles`` rotate the vectors of streams on a grid
+        of their own).
     state : ParticleState
         The step-start state.
 

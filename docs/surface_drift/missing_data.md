@@ -31,7 +31,8 @@ the stream), and warn when seeds lie outside; the end of the run counts them:
     Stream atmos:      12 of 50 particles were stopped because they left the area of the stream (longitude -9 .. -7.5, latitude 50.5 .. 51.5); their status is 'outside' although they are still inside the ocean mesh
 
 A second line counts the particles stopped at a missing value inside the area; for a
-stream on the run's own mesh (`fesom2`, `healpix`) it is the only one. A particle counts
+stream on the nodes of the run's own mesh (`fesom2`, `healpix` at the run's `nside` and ordering)
+it is the only one. A particle counts
 for the streams of the module that stopped it: a wave field with `on_missing: zero` stops
 none.
 The remedy is a forcing file that covers the region the particles can reach. The

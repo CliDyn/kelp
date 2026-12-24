@@ -40,6 +40,15 @@ aux_streams:
   - src/kelp/backends/numba/rk_driver.py:generic_step
   doc: docs/aux_streams.md
   verified_at: 766bce4
+aux_streams_healpix:
+  code:
+  - src/kelp/numerics/healpix_sampling.py:healpix_locate
+  - src/kelp/numerics/healpix_sampling.py:sample_healpix_stage
+  - src/kelp/numerics/healpix_sampling.py:sample_healpix_vector_stage
+  - src/kelp/readers/streams.py:HealpixGrid
+  - src/kelp/readers/healpix.py:HealpixReader
+  doc: docs/aux_streams/healpix.md
+  verified_at: 1e553a2
 aux_streams_repeating:
   code:
   - src/kelp/engine/streams.py:cycle_pass

@@ -142,8 +142,8 @@ _LAYER_INPUTS: Tuple[str, ...] = ("layer", "layer_dz", "on_bed")
 #: and the end-of-step evaluation)
 _STREAM_EVALUATORS: Tuple[str, ...] = ("masked_uv", "conc_at")
 #: the stream readers whose fields the core samples for a module: a latitude-longitude grid,
-#: and the nodes of the run's own mesh.  Any other reads the sea ice on the cells and sides of
-#: that mesh (``readers._sides.SideStreams``)
+#: the pixels of a HEALPix grid, and the nodes of the run's own mesh.  Any other reads the sea
+#: ice on the cells and sides of that mesh (``readers._sides.SideStreams``)
 _SAMPLED_STREAM_READERS: Tuple[str, ...] = ("cf_latlon", "fesom2", "healpix")
 #: the fixed head of the outputs of a post_step kernel: a status proposal and, optionally, its
 #: depth; the writes (properties of the kernel's module and mask.<name> outputs) follow the head
@@ -1620,7 +1620,7 @@ def _check_stream_requirement(name: str, req: FieldRequirement,
             raise ValueError(f"modules.{name}: data.aux_streams.{req.stream} has the reader "
                              f"{reader}, whose streams carry the sea ice of the run's own mesh "
                              f"alone, and the module reads the {named} as a plain field; valid: "
-                             "an aux stream with reader cf_latlon")
+                             "an aux stream with reader cf_latlon or healpix")
     else:
         if req.evaluator not in _STREAM_EVALUATORS:
             raise ValueError(f"{head}: evaluator {req.evaluator!r} on stream {req.stream!r} "
