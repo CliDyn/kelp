@@ -17,7 +17,7 @@ Developer notes, level 2 — index: [README.md](README.md).
 | `fesom14/`: FESOM 1.4, mesh from ASCII files or cell polygons, record times from bounds or schedule | [readers/fesom14.md](readers/fesom14.md) |
 | `healpix.py`: dual and pixel mesh, vertical axes, separate stores, compact 3-D reads | [readers/healpix.md](readers/healpix.md) |
 | `structured.py`, `_sides.py`, `nemo/`, `mitgcm/`: structured grids and C-grids | [readers/cgrid.md](readers/cgrid.md) |
-| `streams.py`, `cf_latlon.py` and the stream side of `fesom2.py` and `healpix.py`: auxiliary forcing streams | [readers/streams.md](readers/streams.md) |
+| `streams.py`, `cf_latlon.py`, `_lonlat.py`, `maps.py`, and the stream side of `fesom2.py` and `healpix.py`: auxiliary forcing streams and static user maps | [readers/streams.md](readers/streams.md) |
 
 A new reader starts with the interface page; a reader never brings the name of its model into the code outside
 `readers/`.

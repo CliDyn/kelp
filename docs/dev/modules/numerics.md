@@ -100,6 +100,16 @@
   step-start velocity payload.
   Trap: a mesh-stream record must be rotated exactly once, with the factors of
   the nodes' geographic coordinates. Notes: [numerics.md](../numerics.md), [engine.md](../engine.md).
+- **`numerics/bilinear.py`** -- bilinear value of a rectilinear lon-lat field
+  between cell centres (`bilinear`, `_bilinear_at`, `_bilinear_cell`,
+  `_bilinear_value`, `_last_le`; Numba `prange` kernel with plain-Python
+  fallback, no `fastmath`), shared by `statistics/fields.py` and
+  `numerics/map_sampling.py`. Notes: [numerics/sampling.md](../numerics/sampling.md),
+  [statistics.md](../statistics.md).
+- **`numerics/map_sampling.py`** -- geographic sampling of a static user map
+  (`data.maps`, `LonLatMap`): bilinear point value (`map_centre` via
+  `numerics/bilinear.py`) and least finite value within a great-circle radius
+  (`map_least`, `@njit(parallel=True)`). Notes: [numerics/sampling.md](../numerics/sampling.md).
 - **`numerics/integrators.py`** — Euler, RK2, RK4, RK45: fused Numba kernels and
   unfused paths, failure handling (`OUTSIDE` + `failure_reason`), diffusion
   composition, time-aware stages. `step(...)` returns a new state. Notes:

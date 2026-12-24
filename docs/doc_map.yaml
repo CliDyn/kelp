@@ -145,6 +145,12 @@ configuration_data:
   - src/kelp/readers/__init__.py:apply_time_options
   - src/kelp/core/config.py:AuxStreamConfig
   - src/kelp/core/config.py:parse_aux_streams
+  - src/kelp/core/config.py:MapConfig
+  - src/kelp/core/config.py:parse_maps
+  - src/kelp/core/config.py:refuse_unread_streams
+  - src/kelp/readers/maps.py:load_map
+  - src/kelp/readers/maps.py:load_bed
+  - src/kelp/engine/maps.py:info_lines
   doc: docs/configuration/data.md
   verified_at: 8b43213
 configuration_diffusion_and_beaching:
@@ -227,6 +233,8 @@ configuration_module_iceberg:
   - src/kelp/modules/iceberg.py:iceberg_lock_strong
   - src/kelp/modules/iceberg.py:iceberg_step
   - src/kelp/modules/iceberg.py:iceberg_step_2d
+  - src/kelp/modules/iceberg.py:iceberg_no_map
+  - src/kelp/modules/iceberg.py:iceberg_no_map_2d
   doc: docs/configuration/module_iceberg.md
   verified_at: 8b43213
 configuration_module_oil:
@@ -393,6 +401,9 @@ dev_config:
 dev_config_data:
   code:
   - src/kelp/core/config.py:DataConfig
+  - src/kelp/core/config.py:MapConfig
+  - src/kelp/core/config.py:parse_maps
+  - src/kelp/core/config.py:refuse_unread_streams
   doc: docs/dev/config/data.md
   verified_at: fe1d793
 dev_config_loading_mode_time:
@@ -462,6 +473,10 @@ dev_engine_column:
   - src/kelp/engine/column.py:make_resolve_step
   - src/kelp/engine/column.py:build_drivers
   - src/kelp/engine/column.py:make_add_drivers
+  - src/kelp/engine/maps.py:BedMap
+  - src/kelp/engine/maps.py:load_run_map
+  - src/kelp/engine/maps.py:node_distance
+  - src/kelp/engine/maps.py:info_lines
   doc: docs/dev/engine/column.md
   verified_at: 8b43213
 dev_engine_kernel_rules:
@@ -505,6 +520,8 @@ dev_engine_module_dvm:
 dev_engine_module_iceberg:
   code:
   - src/kelp/modules/iceberg.py:Iceberg
+  - src/kelp/modules/iceberg.py:iceberg_no_map
+  - src/kelp/modules/iceberg.py:iceberg_no_map_2d
   doc: docs/dev/engine/module_iceberg.md
   verified_at: 8b43213
 dev_engine_module_oil:
@@ -555,6 +572,8 @@ dev_engine_registry:
   code:
   - src/kelp/engine/registry.py:resolve_modules
   - src/kelp/engine/registry.py:PrimaryField
+  - src/kelp/engine/registry.py:BedMapUse
+  - src/kelp/engine/registry.py:_check_bed_map
   - src/kelp/engine/registry.py:_apply_for_run
   - src/kelp/engine/registry.py:resolve_module_paths
   - src/kelp/engine/registry.py:column_active
@@ -749,6 +768,9 @@ dev_numerics_sampling:
   - src/kelp/numerics/stream_sampling.py:sample_latlon_vector_stage
   - src/kelp/numerics/stream_sampling.py:stage_inputs
   - src/kelp/numerics/stream_sampling.py:sample_primary
+  - src/kelp/numerics/bilinear.py:bilinear
+  - src/kelp/numerics/map_sampling.py:map_centre
+  - src/kelp/numerics/map_sampling.py:map_least
   doc: docs/dev/numerics/sampling.md
   verified_at: fe1d793
 dev_numerics_side_velocity:
@@ -853,6 +875,16 @@ dev_readers_streams:
   code:
   - src/kelp/readers/streams.py:combine_source_variables
   - src/kelp/readers/cf_latlon.py:CfLatLonReader
+  - src/kelp/readers/_lonlat.py:AxisNames
+  - src/kelp/readers/_lonlat.py:LonLatAxes
+  - src/kelp/readers/_lonlat.py:find_coord
+  - src/kelp/readers/_lonlat.py:check_mapping
+  - src/kelp/readers/_lonlat.py:lonlat_axes
+  - src/kelp/readers/maps.py:Box
+  - src/kelp/readers/maps.py:LonLatMap
+  - src/kelp/readers/maps.py:box_of
+  - src/kelp/readers/maps.py:load_map
+  - src/kelp/readers/maps.py:load_bed
   doc: docs/dev/readers/streams.md
   verified_at: fe1d793
 dev_statistics:
@@ -1069,6 +1101,19 @@ iceberg:
   code:
   - src/kelp/modules/iceberg.py:Iceberg
   doc: docs/iceberg.md
+  verified_at: 8b43213
+iceberg_bed_map:
+  code:
+  - src/kelp/engine/maps.py:BedMap
+  - src/kelp/engine/maps.py:load_run_map
+  - src/kelp/engine/maps.py:info_lines
+  - src/kelp/readers/maps.py:load_bed
+  - src/kelp/numerics/map_sampling.py:map_centre
+  - src/kelp/numerics/map_sampling.py:map_least
+  - src/kelp/numerics/bilinear.py:bilinear
+  - src/kelp/modules/iceberg.py:iceberg_no_map
+  - src/kelp/modules/iceberg.py:iceberg_no_map_2d
+  doc: docs/iceberg/bed_map.md
   verified_at: 8b43213
 iceberg_inputs:
   code:

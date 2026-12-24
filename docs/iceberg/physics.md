@@ -361,6 +361,17 @@ thicknesses `e3t_0`, `e3u_0`, and `e3v_0` before using grounding.
 deepest level with data as the bed. Icebergs run aground on these steps. `kelp info`
 says so, and the output has the attribute `iceberg_bed = "stepped"`.
 
+**The bed from a map (`bed_map`).** When `bed_map` names a static map of `data.maps`
+([configuration/data.md](../configuration/data.md) §5.3), the grounding test takes the bed
+depth at the iceberg's geographic position from that map instead of the mesh: either the
+bilinear value at the centre (`under: centre`) or the least depth among the centre value and
+every finite map cell centre within half the step-start length `L / 2` (`under: footprint`,
+the default). Land and shallow ground above 1 m count as water 1 m deep, because 0 m means
+that the bed is unknown; `eta_nn` from the ocean model is added as usual. Wherever the map
+has no value under the iceberg, the test falls back to the bed of the mesh and increments
+`berg_n_no_map`. How to choose between `footprint` and `centre` (with a comparison against
+observed Antarctic icebergs) and what relief file to use: [bed_map.md](bed_map.md) §15.
+
 ---
 
 ## 10. Breakup

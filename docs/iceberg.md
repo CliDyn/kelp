@@ -22,6 +22,7 @@ the seed file ([§5](iceberg/inputs.md)), and read what `kelp info` prints.
 |---|---|
 | Which keys are there, which melt law, why is my run refused? | this page: §3, §12, §13 |
 | Which fields and units, the seed file, 2-D output, regional meshes and ice shelves | [iceberg/inputs.md](iceberg/inputs.md): §4 to §7 |
+| Grounding on a user-supplied sea-bed map (`data.maps` + `bed_map`), `footprint` vs `centre` | [iceberg/bed_map.md](iceberg/bed_map.md): §15 |
 | What is in the output, how much ice is left, where the meltwater enters | [iceberg/output.md](iceberg/output.md): §8, §9 |
 | How drift, melt, capsize, grounding and breakup are computed, sources | [iceberg/physics.md](iceberg/physics.md): §2, §10, §14 |
 | Follow the fragments and the meltwater in further runs | [iceberg/meltwater.md](iceberg/meltwater.md): §11, `examples/config_iceberg_meltwater.yaml` |
@@ -99,6 +100,7 @@ the valid values. A key set to `null` counts as not given.
 | `breakup_yield_stress` | Pa | `2.5e+5` | Yield stress of ice; in `[1.0e+3, 1.0e+7]`. Sets the critical underwater foot length `l_f`. Only with `breakup: huth2022`; refused otherwise. |
 | `seed` | — | `numerics.diffusion.seed` (default `0`) | Random seed for the Poisson breakup draw; integer in `[0, 2^64)`. Only with `breakup: england2020`; refused otherwise. |
 | `grounding` | — | `true` | Icebergs may run aground. |
+| `bed_map` | — | none | `{map: <name>, under: footprint \| centre}` (`under` defaults to `footprint`). Takes the sea bed for grounding from `data.maps.<name>` ([configuration/data.md](configuration/data.md) §5.3), falling back to the mesh bed where the map has no value ([iceberg/bed_map.md](iceberg/bed_map.md) §15). Refused with `grounding: false`. |
 | `boundaries_as_coast` | — | `false` | Must be `true` on a regional FESOM2 or HEALPix mesh, where every edge then acts as a coast, also the open ones. Refused on C-grid meshes (`mesh.nemo_grid: cgrid`, `mesh.type: mitgcm`), which distinguish coasts from open edges ([§7](iceberg/inputs.md)). |
 | `rho_berg` | kg m-3 | `850.0` | Density of the iceberg; between 800 and 920. |
 | `rho_water` | kg m-3 | `1025.0` | Density of the water; between 1000 and 1040. |
@@ -251,6 +253,12 @@ these numbers. A run that is resumed with another value is refused.
 | Mesh without a bed depth | `grounding needs the bed depth and the mesh has none (zbar_n_bottom of the FESOM2 mesh file; a depth variable or 3-D output on HEALPix; a bathymetry or a mesh file with levels on a C-grid); valid: a mesh with depths, or grounding: false` |
 | NEMO `zps` mesh file without `e3t_0`, `e3u_0`, `e3v_0` in 3-D | `mesh file '<path>': the vertical grid has partial steps (zps) but the file lacks e3t_0 / e3u_0 / e3v_0; full reference cells would misplace the floor and the fluxes (use a mesh_mask / domain_cfg that carries them)` |
 | C-grid sea-ice speeds not on U and V points | `data.aux_streams.ice: sea ice: <n> closed cell sides have a speed: these are not the normal speeds at the U and V points of the grid (<u_var>, <v_var>)` ([sea_ice/cgrid.md](sea_ice/cgrid.md) §14.1) |
+| Regional mesh | `the mesh covers 4.1 % of the globe, so some of its edges are open water and not coast, and the mesh does not say which; valid: a global mesh, or boundaries_as_coast: true to hold bergs at every edge` |
+| Mesh without a bed depth | `grounding needs the bed depth and the mesh has none ...; valid: a mesh with depths, or grounding: false` |
+| `bed_map` with `grounding: false` | `bed_map: the map <name> is read by the test of the grounding, and this run has grounding: false; valid: no bed_map, or grounding: true` |
+| `bed_map` naming a map not in `data.maps` | `modules.iceberg: bed_map: data.maps has no map '<name>'; valid: ...` |
+| A map in `data.maps` no module reads | `data.maps.<name> is read by no module; remove it` |
+| A map with no cell over the mesh, or missing `positive` / metres `units` | `data.maps.<name>: ...` (all refusals listed in [configuration/data.md](configuration/data.md) §5.3) |
 | `mode.max_levels` too small | `mode.max_levels 12 ends at 100 m and the deepest keel is at 207.3 m; valid: max_levels of at least 17, or no max_levels` |
 | Diffusion switched on | `numerics.diffusion.enabled: true; a random walk stands for unresolved eddies acting on water parcels, not on a berg of hundreds of metres; ...` |
 | Backward run | `a berg cannot be un-melted or un-grounded: backward runs are refused; ...` |
@@ -320,7 +328,8 @@ physics module beside `iceberg`, FESOM-C, NEMO `tpoint`, FESOM 1.4, sea ice from
      iceberg only as far as the sea ice of the forcing itself stands still.
 
    Do not read grounding places, residence times on the shelf, or the melt there from such a run without
-   a check of the bed. Compare `berg_water_depth` with a real relief first.
+   a check of the bed. Compare `berg_water_depth` with a real relief first, or supply a finer
+   sea-bed relief through `data.maps` and `bed_map` ([iceberg/bed_map.md](iceberg/bed_map.md) §15).
 3. **Only icebergs in a run.** Diffusion and all other physics modules are refused. To
    track fragments and meltwater with passive 3-D advection and vertical mixing, use
    `utils/iceberg_seeds.py` to chain the parent run, the fragment run, and the meltwater
@@ -340,7 +349,7 @@ physics module beside `iceberg`, FESOM-C, NEMO `tpoint`, FESOM 1.4, sea ice from
 10. **Thin sea ice does not hold icebergs** ([§2.3](iceberg/physics.md)). Set `lock_strength: false` if the
    concentration alone should decide.
 11. **`ocean_max_interval_d` is checked only when the module reads the ocean itself.** The interval is taken from the files of the run's own velocity and any ocean scalars the module reads; with `current: surface` and `decay: false` it is not checked. Monthly means require raising `ocean_max_interval_d`, and then the drift has no eddies ([§4](iceberg/inputs.md)).
-12. **One bed depth per iceberg.** The bed is that of the nearest node on FESOM2, HEALPix, and surface-only C-grid mesh files, or the floor of the containing cell on C-grids with levels (including 2-D runs on a 3-D mesh file), with sea-surface elevation 0 m on C-grids. On a coarse mesh, icebergs ground at the sides of shallow cells, and where an iceberg runs aground and how long it rests depend on the resolution of the mesh ([§2.7](iceberg/physics.md) and point 2).
+12. **One bed depth per iceberg, however long it is.** Without `bed_map` it is that of the nearest node on FESOM2, HEALPix, and surface-only C-grid mesh files, or the floor of the containing cell on C-grids with levels (including 2-D runs on a 3-D mesh file), with sea-surface elevation 0 m on C-grids. On a coarse mesh, icebergs ground at the sides of shallow cells, and where an iceberg runs aground and how long it rests depend on the resolution of the mesh ([§2.7](iceberg/physics.md) and point 2). Supply a finer sea-bed relief with `bed_map` when grounding on banks matters ([iceberg/bed_map.md](iceberg/bed_map.md) §15).
 13. **The coast is that of the mesh.** Icebergs slide along its edges (on C-grids, along closed cell sides) without friction, and on C-grids leave through open edges as `OUTSIDE` ([§7](iceberg/inputs.md)).
 14. **An iceberg is a rectangle.** Its mass is length × width × thickness × density. Real giant icebergs
     fill less than the rectangle around them: for A68A it gives 7,030 km² instead of the observed 5,719 km².

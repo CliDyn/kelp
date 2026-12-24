@@ -62,6 +62,7 @@ modules:
     # breakup_yield_stress: 2.5e+5       # Pa, [1e3, 1e7]; breakup: huth2022 only
     # seed: 7                            # integer in [0, 2**64); breakup: england2020 only
     grounding: true
+    # bed_map: {map: bed, under: footprint}  # sea bed from data.maps.bed; under: footprint | centre
     boundaries_as_coast: false           # true required on regional FESOM2/HEALPix; refused on C-grids
     rho_berg: 850.0                      # kg m-3, (800, 920)
     rho_water: 1025.0                    # kg m-3, (1000, 1040)
@@ -121,16 +122,25 @@ modules:
   no ice concentration cutoff). A key belonging to another breakup scheme is refused.
   Both schemes: `docs/iceberg/physics.md` §10. Further runs with the fragments and the
   meltwater (`utils/iceberg_seeds.py`): `docs/iceberg/meltwater.md`.
+- **`bed_map`** (default: none = bed of the mesh): `{map: <name>, under: footprint | centre}`
+  (`under` defaults to `footprint`). Takes the sea-bed depth for grounding from the static map
+  `data.maps.<name>` (`docs/configuration/data.md` §5.3), falling back to the bed of the mesh
+  where the map has no value. Refused with `grounding: false` or when `<name>` is not in
+  `data.maps`. Both rules (`footprint` vs `centre`) and how to choose between them:
+  `docs/iceberg/bed_map.md` §15.
 - **Warning:** icebergs narrower than a tenth of their thickness (sides in km beside a
   thickness in m).
 - **Refused:** diffusion, every other physics module, backward runs, a release depth
   other than `0`. `numerics.beaching` has no effect on icebergs.
-- **Output:** the sizes, the depth of the water, the mass, the melt by process, and
+- **Output:** the sizes, the depth of the water (`berg_water_depth`, using the map depth where
+  `bed_map` has a value), the mass, the melt by process, and
   (with breakup) `berg_calved` at every record, plus the released mass and ten counters
-  once per trajectory (`docs/iceberg/output.md` §8); 144 bytes per particle with `breakup: none`,
-  152 bytes with `england2020`, and 176 bytes with `huth2022` (which also keeps three
-  restart-only foot properties), all in the restart. Global attributes `iceberg_<key>`
-  (random seed of `england2020` in `modules_seeds`).
+  once per trajectory (eleven with `bed_map`, adding `berg_n_no_map`; `docs/iceberg/output.md` §8);
+  144 bytes per particle with `breakup: none`, 152 bytes with `england2020`, and 176 bytes with
+  `huth2022` (which also keeps three restart-only foot properties), plus 4 bytes with `bed_map`
+  (148 / 156 / 180 bytes), all in the restart. Global attributes `iceberg_<key>`
+  (random seed of `england2020` in `modules_seeds`; with `bed_map`, `iceberg_bed = "map"` and
+  `iceberg_bed_map = "<file>, <variable>, <under>"`).
 - **Statistics weights:** with `statistics.weights` on `berg_mass` or `berg_dmelt`,
   `quantum` must equal `mass_quantum_kg` and `units` must be `kg`. For `berg_mass`,
   `max` must not be below the largest released mass of a particle (released minus sum over
@@ -138,6 +148,8 @@ modules:
   `every_steps: 1` (`berg_dmelt` holds melt only, not calved mass).
 - **Tests:** `tests/test_iceberg_kernels.py`, `tests/test_iceberg_config.py`,
   `tests/test_iceberg_runs.py`, `tests/test_iceberg_restart.py`,
+  `tests/test_iceberg_maps.py`, `tests/test_maps_config.py`,
+  `tests/test_maps_reader.py`, `tests/test_map_sampling.py`,
   `tests/test_iceberg_statistics.py`, `tests/test_iceberg_seeds.py`, `tests/test_iceberg_chain.py`,
   `tests/test_column_mean.py`, `tests/test_coast_hold.py`,
   `tests/test_grounded_status.py`, `tests/test_column_requirements.py`,

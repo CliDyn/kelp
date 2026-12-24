@@ -18,10 +18,10 @@ The documentation for users is one level up, in `docs/` (entry point [../archite
 | [config.md](config.md) | `core/config.py`; also the grid-hash cell rule and the exact nearest-node guard (internals of `core/mesh.py` and the fused kernels) and `core/shared_fields.py` |
 | [mesh.md](mesh.md) | `core/geometry.py`, `core/mesh.py` |
 | [core.md](core.md) | `core/particles.py`, `core/properties.py`, `core/release.py`, `core/particles_gen.py`, `core/io.py`, `core/rotation.py`, `core/side_grid.py` |
-| [engine.md](engine.md) | `engine/status.py`, `engine/coast.py`, `engine/registry.py`, `engine/resources.py`, `engine/capabilities.py`, `engine/solar_time.py`, `engine/preflight.py`, `engine/column.py`, `engine/streams.py`, `engine/units.py`, `engine/velocity_terms.py`, `engine/primary_cadence.py`, `engine/primary_ice.py`, `api/` (`__init__.py`, `ids.py`, `specs.py`, `preflight.py`, `module.py`, `seawater.py`), `modules/buoyancy.py`, `modules/dvm.py`, `modules/sea_ice.py`, `modules/windage.py`, `modules/stokes.py`, `modules/oil.py`, `modules/bgc_traits.py`, `modules/biofouling.py`, `modules/regulated_sinking.py`, `modules/iceberg.py` |
+| [engine.md](engine.md) | `engine/status.py`, `engine/coast.py`, `engine/registry.py`, `engine/resources.py`, `engine/capabilities.py`, `engine/solar_time.py`, `engine/preflight.py`, `engine/column.py`, `engine/maps.py`, `engine/streams.py`, `engine/units.py`, `engine/velocity_terms.py`, `engine/primary_cadence.py`, `engine/primary_ice.py`, `api/` (`__init__.py`, `ids.py`, `specs.py`, `preflight.py`, `module.py`, `seawater.py`), `modules/buoyancy.py`, `modules/dvm.py`, `modules/sea_ice.py`, `modules/windage.py`, `modules/stokes.py`, `modules/oil.py`, `modules/bgc_traits.py`, `modules/biofouling.py`, `modules/regulated_sinking.py`, `modules/iceberg.py` |
 | [backends.md](backends.md) | `api/ops.py`, `backends/numba/ops_numba.py`, `backends/numba/fingerprint.py`, `backends/numba/driver_gen.py`, `backends/numba/hook_drivers.py`, `backends/numba/rk_driver.py` |
 | [writers.md](writers.md) | `writers.py` |
-| [numerics.md](numerics.md) | `numerics/interpolate.py`, `numerics/column_mean.py`, `numerics/vertical_uv.py`, `numerics/vertical.py`, `numerics/vertical_sigma.py`, `numerics/rng.py`, `numerics/diffusion.py`, `numerics/az_substeps.py`, `numerics/beaching.py`, `numerics/sampling.py`, `numerics/stream_sampling.py`, `numerics/side_velocity.py`, `numerics/ice_drift.py` (masked interpolation, end-of-step evaluation), `w_reconstruct.py`, `w_reconstruct_healpix.py` |
+| [numerics.md](numerics.md) | `numerics/interpolate.py`, `numerics/column_mean.py`, `numerics/vertical_uv.py`, `numerics/vertical.py`, `numerics/vertical_sigma.py`, `numerics/rng.py`, `numerics/diffusion.py`, `numerics/az_substeps.py`, `numerics/beaching.py`, `numerics/sampling.py`, `numerics/bilinear.py`, `numerics/map_sampling.py`, `numerics/stream_sampling.py`, `numerics/side_velocity.py`, `numerics/ice_drift.py` (masked interpolation, end-of-step evaluation), `w_reconstruct.py`, `w_reconstruct_healpix.py` |
 | [integrators.md](integrators.md) | `numerics/integrators.py`, `numerics/temporal_reconstruct.py`, `backends/numba/rk_driver.py`; the 3-D step of `numerics/side_velocity.py`; the ice step of `numerics/ice_drift.py` |
 | [tracking.md](tracking.md) | `tracking.py`, `side_checks.py`, `resume.py`, `cli/main.py` |
 | [readers.md](readers.md) | `readers/` |
@@ -83,6 +83,7 @@ Entries: [modules/engine.md](modules/engine.md).
 | `engine/solar_time.py` | time argument of the sun's height for a run's calendar | [engine](engine.md) |
 | `engine/preflight.py` | checks of the modules against data and mesh before any output | [engine](engine.md), [tracking](tracking.md) |
 | `engine/column.py` | runs the hooks of the modules, and the vertical column step with its sub-steps | [engine](engine.md), [integrators](integrators.md) |
+| `engine/maps.py` | static sea-bed maps of a run (`data.maps`), clamping, `kelp info` lines | [engine](engine.md) |
 | `engine/streams.py` | auxiliary streams on the clock of the run, coverage and record interval | [engine](engine.md) |
 | `engine/units.py` | accepted units of auxiliary streams | [engine](engine.md) |
 | `engine/velocity_terms.py` | sampling of module fields at the step start and in the stages of an integrator | [engine](engine.md) |
@@ -126,7 +127,7 @@ Entries: [modules/numerics.md](modules/numerics.md).
 | `numerics/beaching.py` | when a particle strands and when it returns | [numerics](numerics.md), [tracking](tracking.md) |
 | `numerics/sampling.py` | scalars at the particles | [numerics](numerics.md), [tracking](tracking.md) |
 | `numerics/stream_sampling.py` | values of a lon-lat stream at the particles, rotation of vectors | [numerics](numerics.md), [engine](engine.md) |
-| `numerics/bilinear.py` | bilinear value of a lon-lat field between cell centres (statistics fields, maps) | [statistics](statistics.md) |
+| `numerics/bilinear.py` | bilinear value of a lon-lat field between cell centres (statistics fields, maps) | [numerics](numerics.md), [statistics](statistics.md) |
 | `numerics/map_sampling.py` | value of a map of `data.maps` at a point, least value under a disc | [numerics](numerics.md) |
 | `numerics/integrators.py` | Euler, RK2, RK4, RK45; which compiled path a run takes | [integrators](integrators.md), [readers](readers.md) |
 | `numerics/ice_drift.py` | interpolation of the ice velocity with a mask, the ice step | [numerics](numerics.md), [integrators](integrators.md) |
@@ -144,6 +145,8 @@ Entries: [modules/readers_statistics.md](modules/readers_statistics.md).
 | `readers/fesomc.py` | FESOM-C | [readers/fesom](readers/fesom.md) |
 | `readers/healpix.py` | HEALPix stores | [readers/healpix](readers/healpix.md), [config](config.md) |
 | `readers/streams.py` | protocol of auxiliary streams | [readers/streams](readers/streams.md) |
+| `readers/_lonlat.py` | shared rectilinear lon-lat grid rules (streams and maps) | [readers/streams](readers/streams.md) |
+| `readers/maps.py` | static user maps (`data.maps`): box slicing, bed units and sign | [readers/streams](readers/streams.md) |
 | `readers/cf_latlon.py` | auxiliary streams on a lon-lat grid | [readers/streams](readers/streams.md) |
 | `readers/_declare.py` | options and layout a reader declares | [readers/interface](readers/interface.md), [config](config.md) |
 | `readers/_sides.py` | array helpers for C-grid readers | [readers/cgrid](readers/cgrid.md) |

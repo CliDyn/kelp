@@ -78,6 +78,16 @@
   `healpix_zoom`, `ncinput_eta` and the rotation in [config.md](../config.md)
   (`MeshConfig.rotation` and the healpix-only keys bullet); topic doc
   [../healpix.md](../../healpix.md).
+- **`readers/_lonlat.py`** -- shared rectilinear longitude-latitude grid rules
+  (`TIME_DIMS`, `AxisNames`, `LonLatAxes`, `open_raw`, `bounds_variables`,
+  `find_coord`, `check_mapping`, `lonlat_axes`) used by `readers/cf_latlon.py`
+  and `readers/maps.py`. Notes: [readers/streams.md](../readers/streams.md).
+- **`readers/maps.py`** -- static user maps (`data.maps`): `Box`, `LonLatMap`,
+  `box_of` (1-degree margin, full circle past 85 deg or width > 180 deg),
+  `load_map` (box-sliced C-contiguous `float32`, NaN for non-finite, refuses
+  multi-record time and extra dims > 1, refuses maps without a cell over `over`),
+  and `load_bed` (metres only via `engine/units.py`, `positive: up | down`,
+  negates `up` to positive-down depths). Notes: [readers/streams.md](../readers/streams.md).
 - **`readers/streams.py`**, **`readers/cf_latlon.py`** — auxiliary streams
   (`data.aux_streams`): the stream protocol, the file combine (per-file
   `cftime` decoding, one calendar, concatenation by position, one axis per
@@ -135,7 +145,7 @@ parser, `store_format`, `added_read_vars`, destinations, memory estimates,
 `StepFields`, `Bracket`, `StreamSpec`, `StepView` with `cell0`/`label0`/`sample`,
 `check_headroom` with `step_bound`), `item_types.py` (registers every item type
 for runs, merges, readers and `kelp info`), `clock.py`, `quantities.py`,
-`fields.py` (static fields and int32 velocity references; bilinear kernel),
+`fields.py` (static fields and int32 velocity references; imports `bilinear` from `numerics/bilinear.py`),
 `hashing.py` (`splitmix64` particle hash), `grids.py`, `lines.py`, `sampler.py`
 (`EndpointSampler`, loaded lazily only when items sample forcing quantities),
 `items.py`, `sums.py`, `field_events.py`, `regions.py`, `age_moments.py`,

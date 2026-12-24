@@ -15,7 +15,7 @@
 |---|---|---|---|
 | `berg_length`, `berg_width`, `berg_thickness` | every record | m | Present size; the length is the longer side. |
 | `berg_draft` | every record | m | Present draft. |
-| `berg_water_depth` | every record | m | Depth of the water at the iceberg, as the grounding test uses it: the bed of the nearest node, on C-grids with levels the floor of the containing cell, plus the elevation (0 m on C-grids). 0 where the mesh has no bed depth. |
+| `berg_water_depth` | every record | m | Depth of the water at the iceberg, as the grounding test uses it: the bed of the nearest node, on C-grids with levels the floor of the containing cell, plus the elevation (0 m on C-grids); with `bed_map` the map depth under the iceberg (`footprint` minimum or `centre` bilinear value, at least 1 m) plus the elevation, falling back to the mesh bed where the map has no value. 0 where the mesh has no bed depth or a value is missing. |
 | `berg_mass` | every record | kg | Present mass of all icebergs of the particle. |
 | `berg_melt_basal`, `berg_melt_side`, `berg_melt_erosion` | every record | quanta (`units` is e.g. `1000 kg`) | Mass lost since the release at the base, at the sides and by wave erosion. |
 | `berg_calved` | every record (with breakup only) | quanta (`units` is e.g. `1000 kg`) | Mass broken off as fragments since the release. Present only when `breakup` is `england2020` or `huth2022`. |
@@ -27,6 +27,7 @@
 | `berg_n_slid` | once | 1 | Steps in which the iceberg slid along one of them. |
 | `berg_n_locked` | once | 1 | Steps in the grip of the sea ice: the ice at the end of the step gives at least half of the velocity (`alpha` of [§2.3](physics.md) is 0.5 or more). Never for an iceberg that was longer than `lock_max_length_m` at the start of the step. |
 | `berg_n_no_wind`, `berg_n_no_water`, `berg_n_no_ice`, `berg_n_no_bed` | once | 1 | Steps with a missing value ([§4](inputs.md)). |
+| `berg_n_no_map` | once (with `bed_map` only) | 1 | Steps in which the map of `bed_map` had no value under the iceberg and the mesh bed was used instead ([§15](bed_map.md)). |
 
 The three melt variables become kilograms with the quantum, which is a global attribute:
 
@@ -45,7 +46,8 @@ the distance over the length of the step, and 0 for an iceberg that is held.
 The state of an iceberg takes 144 bytes per particle without breakup (`breakup: none`),
 152 bytes with `breakup: england2020` (adding `berg_calved`), and 176 bytes with
 `breakup: huth2022` (adding `berg_calved` and the three restart-only foot properties
-`berg_foot`, `berg_foot_erosion`, and `berg_foot_side`). All of it is stored in the
+`berg_foot`, `berg_foot_erosion`, and `berg_foot_side`); `bed_map` adds 4 bytes for
+`berg_n_no_map` (148, 156, or 180 bytes). All of it is stored in the
 restart file. With `numerics.output_float32: true` the variables in metres and kilograms
 that are written at every record are stored in single precision. The melt and calved
 masses in quanta stay exact `int64` integers.
@@ -55,28 +57,35 @@ equations. `iceberg_basal_law`, `iceberg_slip_background`, the three `iceberg_*_
 and `iceberg_breakup` tell how the iceberg melted and whether it broke up. A key that
 belongs to another law of the base or another breakup scheme is left out: for example,
 `iceberg_basal_gate` is absent with `three_equation`, and `iceberg_breakup_yield_stress`
-is present only with `huth2022`. The random seed of `breakup: england2020` is stored in
+is present only with `huth2022`. When `bed_map` is set, the output carries
+`iceberg_bed = "map"` (replacing `"stepped"` on a stepped-bed store) and
+`iceberg_bed_map = "<file>, <variable>, <under>"` (using the file basename without its
+folder, e.g. `"etopo2022.nc, z, footprint"`, so shards in different folders compare equal).
+The random seed of `breakup: england2020` is stored in
 the core attribute `modules_seeds` rather than in an `iceberg_seed` attribute, so merging
 shards that used different seeds is refused automatically.
 
 `kelp info` prints the ranges of size and draft, the chosen processes with their numbers,
 the active breakup scheme (or, with `breakup: none`, a note whenever released icebergs
-are longer than three fragment lengths and would lose fragments), and the notes on
-missing sea ice, beaching, a stepped bed, and (on C-grids) the bed source, sea surface at
-0 m, closed sides, and open edges. At the end of a job the log has a line such as:
+are longer than three fragment lengths and would lose fragments), the `Maps (data.maps):`
+block and bed-map note when `bed_map` is set ([configuration/data.md](../configuration/data.md) §5.3),
+and the notes on missing sea ice, beaching, a stepped bed, and (on C-grids) the bed source, sea surface at
+0 m, closed sides, and open edges. At the end of a job the log
+has a line such as:
 
 ```text
-iceberg: 812 drifting, 41 aground, 147 melted; went aground 230 times, refloated 189, capsized 96, held at a coast in 1204 steps, slid along one in 5310, in the grip of the ice in 8450 steps, 281457911000 kg calved
+iceberg: 812 drifting, 41 aground, 147 melted; went aground 230 times, refloated 189, capsized 96, held at a coast in 1204 steps, slid along one in 5310, in the grip of the ice in 8450 steps, 281457911000 kg calved; the map of the bed had no value in 42 steps
 ```
 
-The trailing `, <n> kg calved` is printed only when a breakup scheme is switched on. The
+The trailing `, <n> kg calved` is printed only when a breakup scheme is switched on, and
+`; the map of the bed had no value in <n> steps` only when `bed_map` is set. The
 three numbers of steps are sums over all icebergs since their release. The numbers of
 icebergs are numbers of particles: one with `scale` 100 counts once. If almost no step
 is in the grip of the ice although the region is covered, the ice is thinner than [§2.3](physics.md)
 needs.
 
-A warning follows when wind, water or bed values were missing in more than 1 % of the steps
-of the icebergs in this job.
+A warning follows when wind, water or bed values (`berg_n_no_wind`, `berg_n_no_water`,
+`berg_n_no_bed`) were missing in more than 1 % of the steps of the icebergs in this job.
 
 ---
 

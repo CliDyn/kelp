@@ -33,7 +33,7 @@ The module asks only for the fields that the chosen options use.
 | 10-m wind | at every stage and at the step start | always |
 | Ice concentration | with `lock` at every stage; at the step end | `ice_stream` (also wave damping and `breakup: england2020`) |
 | Ice velocity, ice volume or thickness | at every stage | `lock`, and `lock_strength` for the last two; without effect on icebergs longer than `lock_max_length_m` |
-| Bed depth and sea-surface elevation | step end, at the nearest node (on C-grids with levels, the floor of the containing cell, with elevation 0 m) | `grounding`, `berg_water_depth` |
+| Bed depth and sea-surface elevation | step end, at the nearest node (on C-grids with levels, the floor of the containing cell, with elevation 0 m), or from `bed_map` at the geographic position, falling back to the mesh where the map has no value | `grounding`, `berg_water_depth` |
 
 - **The ice volume is per area.** With `thickness_source: volume` give the mean
   thickness over the whole cell (`m_ice` of FESOM2, `sivol` or `sivolu` of NEMO,
@@ -71,9 +71,23 @@ for every iceberg:
 | `berg_n_no_water` | a current, temperature or salinity that the melt needs | no melt and no erosion |
 | `berg_n_no_ice` | the velocity or thickness of sea ice denser than 86 %; not counted for icebergs longer than `lock_max_length_m` | drifted freely |
 | `berg_n_no_bed` | the bed depth or the elevation | no grounding test |
+| `berg_n_no_map` | the map of `bed_map` had no value under the iceberg (only when `bed_map` is set) | used the bed of the mesh instead |
 
 Where the ice concentration itself is missing, the module assumes open water and counts
 nothing.
+
+### 4.1 The bed from a map
+
+When a coarse ocean mesh smooths out the shoals where icebergs ground, you can supply a
+higher-resolution sea-bed relief in `data.maps` and point `modules.iceberg.bed_map` at it.
+Use a single static NetCDF, Zarr, or kerchunk file on a 1-D longitude-latitude grid in
+degrees, with units in metres (no unit conversion) and a bedrock relief rather than an
+ice-surface relief (so floating ice shelves are not treated as land above sea level). Set
+`positive: up` for heights where the sea bed is negative (ETOPO, GEBCO) or `positive: down`
+for depths positive downward, and verify the `depth:` line of `kelp info` (land must appear
+negative). Full details, the two rules (`footprint` and `centre`), and how to choose between
+them: [bed_map.md](bed_map.md) §15; all `data.maps` keys and refusals:
+[configuration/data.md](../configuration/data.md) §5.3.
 
 ---
 

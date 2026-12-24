@@ -1,8 +1,8 @@
 # Configuration: `data`
 
-> **Covers:** input, seed and output files, averaging and time stamps, auxiliary streams (wind, waves, ice, light).
+> **Covers:** input, seed and output files, averaging and time stamps, auxiliary streams (wind, waves, ice, light), static user maps (`data.maps`).
 > **Index of the guide:** [configuration.md](../configuration.md); the sections keep their numbers over all its pages.
-> **Code:** `src/kelp/core/config.py:DataConfig`, `src/kelp/readers/__init__.py:apply_time_options`, `src/kelp/core/config.py:AuxStreamConfig`, `src/kelp/core/config.py:parse_aux_streams`.
+> **Code:** `src/kelp/core/config.py:DataConfig`, `src/kelp/readers/__init__.py:apply_time_options`, `src/kelp/core/config.py:AuxStreamConfig`, `src/kelp/core/config.py:parse_aux_streams`, `src/kelp/core/config.py:MapConfig`, `src/kelp/core/config.py:parse_maps`, `src/kelp/readers/maps.py:load_map`, `src/kelp/readers/maps.py:load_bed`.
 
 ## 5. `data` — input and output files
 
@@ -23,6 +23,7 @@
 | `time_offset` | `null` | A fixed shift `"<±number> <s\|min\|h\|d>"` (e.g. `"+12 h"`) added to the raw stamps before anything else, for stamps that all sit early or late by the same amount. **Every mesh type except `fesom14`**: only together with `time_stamp` and `time_window` (alone it is refused: these readers have no time bounds or output schedule for an offset to act on). Example: daily means stamped 23:15, one model step before the end of their day, are refused by `time_stamp: end` with `time_window: calendar_day` (the stamps are off the day boundary); with `time_offset: "+45 min"` each record sits at 12:00 of its day. **`fesom14`**: added to the raw stamps, the bounds and the epoch of every file; allowed alone. For raw-writer output of a job that started at a time of day other than 00:00: its stamps all sit early by that time of day, which the files cannot show, so the schedule check refuses them until the offset is given (from 0 up to, not including, 24 h there). |
 | `ts_convention` | `"eos80"` | What the model's temperature and salinity variables are, accepted for every mesh type: `"eos80"` (potential temperature and practical salinity: FESOM2, FESOM 1.4, FESOM-C, MITgcm with an EOS-80 equation of state, and NEMO run with `ln_eos80`) or `"teos10"` (Conservative Temperature and Absolute Salinity: NEMO run with `ln_teos10`, or MITgcm run with TEOS-10). Values are matched exactly (case-sensitive; any other value, such as `EOS80`, `TEOS10` or `null`, is refused at load with `data.ts_convention must be 'eos80' (potential temperature and practical salinity: FESOM2, FESOM 1.4, FESOM-C, every model run with EOS-80) or 'teos10' (Conservative Temperature and Absolute Salinity: a model run with TEOS-10), got <value>`). Set it from the model run's namelist or documentation rather than from file labels, because some stores call the salinity "practical salinity" with units `g/kg` either way. Read by the derived densities of `statistics.derived` ([§7.1](statistics_section.md), `statistics/quantities_and_sums.md` §6.3) and by physics modules that declare `reads_ts_convention()` (such as `modules.buoyancy` with a settling `law`, [§8.1](module_buoyancy.md) and [buoyancy.md](../buoyancy.md), and `modules.biofouling`, [§8.8](module_biofouling.md) and [biofouling.md](../biofouling.md)); sampled trajectory scalars (`mode.sample_vars`) are written raw without converting them. Omitting the key and setting `eos80` explicitly produce the same run, compatibility record, and run record; `teos10` enters the `statistics` compatibility record (and the resume run record's `outputs.statistics`) inside each `derived` entry (`derived.<name>.ts_convention`) when `statistics.derived` is configured, and enters `run.data.ts_convention` in both the resume run record and the statistics compatibility record (plus the module's attribute, e.g. `buoyancy_ts_convention`) when a configured module reads it — so resumes and `legs`/`shards`/`jobs` merges refuse mixing `eos80` and `teos10` whenever either consumer is active. |
 | `aux_streams` | `null` | Auxiliary streams: fields that are not in the ocean output (a shortwave flux, a chlorophyll field), each read from its own files on its own clock, for the physics modules that ask for them. A mapping from a stream name to its settings; see §5.2. Without the key (or with an empty mapping) nothing changes: no record carries it. |
+| `maps` | `null` | Static 2-D maps on a longitude-latitude grid that belong to no model (such as a sea-bed relief for iceberg grounding), read once per run by the physics module that asks for one. A mapping from a map name to its settings; see §5.3. Without the key (or with an empty mapping) nothing changes: no record carries it. |
 
 ### 5.2 `data.aux_streams` — auxiliary streams
 
@@ -76,3 +77,46 @@ a resumed job with changed stream settings or files is refused. Trajectory outpu
 in different folders compare equal in `utils/concat_trajectories.py`) and `aux_stream_<name>_time`.
 The operational keys stay free. The shared snapshot cache tag does not change, and streams are never
 placed in `numerics.shared_fields_dir`.
+
+### 5.3 `data.maps` -- static maps
+
+A map is one static 2-D variable of a user's file on a rectilinear longitude-latitude grid, with its own resolution independent of the ocean mesh. A field that changes in time belongs in `data.aux_streams` (§5.2), not in `data.maps`. A map that no physics module reads is refused (`data.maps.<name> is read by no module; remove it`), also when the `modules` section is absent or empty, by `load_config`, `kelp info`, and `kelp run` before any file is opened or written. Only one module in a run may ask for a map of the sea bed.
+
+```yaml
+data:
+  maps:
+    bed:                            # map name: [a-z][a-z0-9_]{0,31}
+      path: relief/etopo2022.nc     # one NetCDF file, Zarr store, or kerchunk reference
+      variable: z                   # 2-D variable on (lat, lon) or (lon, lat)
+      positive: up                  # up (heights, sea bed negative) | down (depths); optional if the variable has a positive attribute
+      units: m                      # optional if the variable has a metres units attribute
+      # lon_name: lon               # optional: set only if longitude lacks CF standard_name / units
+      # lat_name: lat               # optional: set only if latitude lacks CF standard_name / units
+```
+
+The parser is strict: an unknown key is refused naming the valid keys (`path, variable, positive, units, lon_name, lat_name`), and every refusal begins `data.maps.<name>: `.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `path` | required | One NetCDF file, Zarr store, or kerchunk reference (`.json`, `.parq`, `.parquet`). Relative paths are resolved against the folder of the configuration file and `~` is expanded. A list of paths, a glob pattern (`*`, `?`, `[`), and a GRIB file (suffix `.grib`, `.grb`, `.grib2`, `.grb2`, or first four bytes `GRIB`) are refused. |
+| `variable` | required | Name of one 2-D variable in the file, on latitude and longitude in either dimension order (`(lat, lon)` or `(lon, lat)`). |
+| `positive` | `null` | Sign convention when the map is read as a sea bed: `up` (heights above mean sea level, sea bed negative, as in ETOPO and GEBCO) or `down` (depths positive downward). When omitted, KELP reads the variable's `positive` attribute (case-insensitive). When set and different from the attribute, the configuration wins with a `UserWarning`. |
+| `units` | `null` | Units text when the variable lacks a `units` attribute or has a wrong one. For a sea bed, accepted spellings are `m`, `meter`, `metre`, `meters`, and `metres`. KELP converts no units. When set to a different unit class than the attribute, the configuration wins with a `UserWarning`; another spelling of metres (such as `units: m` over `meters`) draws no warning. |
+| `lon_name`, `lat_name` | `null` | Names of the 1-D longitude and latitude coordinate variables when they cannot be found by CF `standard_name` (`longitude`, `latitude`) or CF degree units (`degrees_east`, `degrees_north`, and their CF spellings). CF bounds variables are skipped. |
+
+**What file is read.** The grid rules are those of `cf_latlon` streams: strictly monotonic, finite 1-D longitude and latitude axes in degrees with at least two values each. Descending axes are flipped to increasing order, and a repeated cyclic longitude column (`lon[-1] - lon[0] = 360`) is dropped; the grid is treated as periodic around 360 degrees when the seam gap `lon[0] + 360 - lon[-1]` does not exceed the largest spacing. Packing (`scale_factor`, `add_offset`) and fill values are decoded by xarray; non-finite values become NaN. Size-1 extra dimensions (including a length-1 time axis) are squeezed out.
+
+**Box and memory.** A map is read once per run (shared across all realizations) and only over the geographic bounding box of the mesh nodes (unrotated first when `mesh.rotation` is set) widened by 1 degree on every side, keeping one cell centre beyond each side of the box (at least two rows and two columns). A mesh wider than 180 degrees of longitude, reaching poleward of 85 degrees, or crossing the longitude seam of a periodic map reads every longitude column. Values are kept in memory as C-contiguous `float32` (4 bytes per cell, NaN where missing). `kelp info` and the run startup log print a `Maps (data.maps):` block with the file basename and variable, the box, cell counts, median east-west and north-south cell size in kilometres, memory in megabytes, depth range in metres (with land negative; or `no value in the box`), and the count of release points (across all pulses) without a map value. When the larger median cell dimension of the map exceeds the median edge length of the mesh, `kelp info` prints a warning line and a run emits one `UserWarning`.
+
+**Sign and units (sea-bed maps).** A bed map is stored internally in metres positive downward (land negative). KELP converts no units and never guesses the sign: a bed variable without metres units or without `positive` (`up` or `down`) in either the configuration or the file attribute is refused before any output.
+
+**Refusals.** Every entry (`load_config`, `kelp info`, `kelp run`) refuses before writing output:
+- invalid map name (must match `[a-z][a-z0-9_]{0,31}`), unknown key, missing `path` or `variable`, list or glob in `path`, GRIB file, invalid `positive`, or non-string `units`/`lon_name`/`lat_name`;
+- a map no module reads, or a module naming a map not in `data.maps`, or two modules asking for a bed map;
+- an unreadable file, missing variable, missing coordinate variable, coordinates in radians, 2-D curvilinear coordinates, or a `grid_mapping` other than `latitude_longitude`;
+- non-monotonic, non-finite, or fewer than two longitude or latitude values;
+- more than one record in time (refused with a message pointing to `data.aux_streams`), or any other extra dimension of size greater than 1;
+- no cell over the mesh itself (cells only inside the 1-degree margin are refused);
+- for a bed map: missing units, units other than metres, or missing/invalid `positive`.
+
+**Run records.** Without `data.maps` (or with an empty mapping), neither the resume run record nor the statistics compatibility record carries `maps`, leaving runs byte-identical. With `data.maps`, `run.data.maps.<name>` stores the canonical settings (every key, `null` included, with the resolved `path`) and `data_stat["maps.<name>"]` stores the fingerprint (name, size, and modification time) of the file, so resuming a stopped job with changed map settings or a modified file under the same path is refused. Iceberg grounding on a bed map: [iceberg/bed_map.md](../iceberg/bed_map.md) §15.

@@ -159,8 +159,9 @@ Launch gate: nothing was run; say "yes" to run the smoke test.
 
 - Every key spelled exactly as in `docs/configuration.md`? In the five core sections and at
   the top level an unknown key has no effect and `kelp info` / `load_config` list it in one
-  warning with the likely name (keys of your own start with `x-`); `statistics:` and
-  `modules:` refuse unknown keys instead
+  warning with the likely name (keys of your own start with `x-`); `statistics:`,
+  `modules:`, `data.aux_streams` and `data.maps` refuse unknown keys instead (a map or stream no
+  module reads is refused too; `positive` of a map: `docs/configuration/data.md` §5.3)
 - All five sections present, empty ones as `{}`?
 - Files pinned explicitly, or is directory discovery intentional and the
   directory clean?

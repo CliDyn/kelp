@@ -51,6 +51,7 @@ gate (ask, then wait for an explicit yes) holds for every run.
 | "how deep do they get" / subduction / any depth statistic | `mode.max_levels: null` (full column) — `max_levels` is a RAM lever that inserts an artificial bottom and CLAMPS exactly the quantity measured; never trim it "to save time" (it saves none) |
 | "vertical mixing" / "how deep" with turbulence | `diffusion.az_enabled: true` + `az_const` (3-D only, composes with `uniform`/split; `var_az` field on FESOM2 z-levels and NEMO `cgrid` W points via `data.ncinput_scalars`, constant `az_const` on MITgcm and others) -- a second experiment after the deterministic one, never in a dt comparison |
 | sinking, rising, swimming, fouled, oily, frozen-in, melting or dying particles, wind and waves | `modules:` — skill **kelp-modules** |
+| iceberg grounding on a finer sea-bed relief than the ocean mesh | `data.maps` + `modules.iceberg.bed_map` — skill **kelp-modules** (`references/iceberg.md`) and `docs/iceberg/bed_map.md` §15 |
 | a number, map or transport that the task fixes before the run | `statistics:` — [references/which-statistic.md](references/which-statistic.md); a question decided after the run needs the trajectories |
 
 2. **Make the seeds** (`inicloud` is a text file: `lon lat [depth]`, one

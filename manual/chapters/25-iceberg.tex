@@ -11,7 +11,7 @@ for several equal icebergs that are released together. The module needs the curr
 salinity of the ocean model, the 10-m wind, and the sea ice.
 
 This chapter describes what an iceberg is in KELP, the order of the processes in a time step, the equations with their
-sources, the seed file, a complete configuration, the output and the statistics, fragment breakup, the three-run chain
+sources, grounding on a user-supplied map of the sea bed, the seed file, a complete configuration, the output and the statistics, fragment breakup, the three-run chain
 for following fragments and meltwater (\srcfile{utils/iceberg\_seeds.py}), and the limits.
 
 % =====================================================================
@@ -108,7 +108,8 @@ does.}
 
 An iceberg is never \code{BEACHED}, also when \conf{numerics.beaching} is switched on. \Cref{tab:berg-props} lists the
 variables that belong to an iceberg. They take 144~bytes per particle without breakup (\conf{breakup: none}),
-152~bytes with \conf{breakup: england2020}, and 176~bytes with \conf{breakup: huth2022}; all of them are stored in the
+152~bytes with \conf{breakup: england2020}, and 176~bytes with \conf{breakup: huth2022}, plus 4~bytes for
+\code{berg\_n\_no\_map} when \conf{bed\_map} is set (148, 156, or 180~bytes); all of them are stored in the
 restart file.
 
 \begin{table}[htbp]
@@ -124,7 +125,7 @@ Property & Type & Written & Meaning \\
 \code{berg\_length}, \code{berg\_width}, \code{berg\_thickness} & \code{float64} & every record & Present size (\si{\metre}). \\
 \code{berg\_draft} & \code{float64} & every record & Present draft (\si{\metre}). \\
 \code{berg\_water\_depth} & \code{float64} & every record & Depth of the water that the grounding test uses
-  (\si{\metre}); 0 without a bed depth. \\
+  (\si{\metre}): mesh bed (or map bed with \conf{bed\_map}, at least \SI{1}{\metre}) plus elevation; 0 without a bed depth. \\
 \code{berg\_mass} & \code{float64} & every record & Present mass of all icebergs of the particle (\si{\kilogram}). \\
 \code{berg\_melt\_basal}, \code{berg\_melt\_side}, \code{berg\_melt\_erosion} & \code{int64} & every record &
   Mass lost since the release at the base, at the sides and by waves, in quanta. \\
@@ -145,6 +146,8 @@ Property & Type & Written & Meaning \\
   \eqref{eq:berg-alpha} with the ice at the end of the step and the length at its start. \\
 \code{berg\_n\_no\_wind}, \code{berg\_n\_no\_water}, \code{berg\_n\_no\_ice}, \code{berg\_n\_no\_bed} & \code{int32} & once &
   Steps with a missing value of the wind, the ocean, the sea ice, or the bed. \\
+\code{berg\_n\_no\_map} & \code{int32} & once (\conf{bed\_map} only) &
+  Steps in which the map of \conf{bed\_map} had no value under the iceberg and the mesh bed was used instead. \\
 \bottomrule
 \end{tabularx}
 \end{table}
@@ -621,6 +624,118 @@ is set. Every edge then acts as a coast, also the open ones: icebergs collect th
 (\srcfile{api/preflight.py}); \fn{coastal\_set} (\srcfile{numerics/beaching.py}).}
 
 % =====================================================================
+\section{The Sea Bed from a Map}\label{sec:berg-bed-map}
+
+A coarse ocean mesh smooths out the shoals and banks on which real icebergs run aground. To evaluate grounding against
+a finer sea-bed relief without modifying the ocean mesh, a user may declare a static 2-D relief in \conf{data.maps} and
+assign it to \conf{modules.iceberg.bed\_map}. The map is read once per run, shared across realizations, and sampled at
+the geographic position of each iceberg at the end of every step.
+
+\paragraph{Input format, box slicing, units and sign.}
+Each entry of \conf{data.maps.<name>} names a single NetCDF file, Zarr store, or kerchunk reference (\conf{path}; lists,
+glob patterns and GRIB files are refused) and one 2-D variable (\conf{variable}) on rectilinear 1-D longitude and
+latitude axes in degrees. The grid rules are shared with \code{cf\_latlon} auxiliary streams: axes must be finite,
+strictly monotonic and have at least two points; descending axes are flipped, a repeated cyclic longitude column is
+dropped, curvilinear 2-D coordinates and non-\code{latitude\_longitude} grid mappings are refused, and size-1 extra
+dimensions are squeezed out, whereas a variable with more than one record in time is refused (time-varying fields belong
+in \conf{data.aux\_streams}). A map that no module reads is refused before any file is opened or written.
+
+Only the subset of cells covering the geographic bounding box of the mesh nodes (unrotated when \conf{mesh.rotation} is
+active), widened by \SI{1}{\degree} on every side, is loaded into memory as C-contiguous \code{float32} values
+(4~bytes per cell, NaN for missing or non-finite values). A mesh wider than \SI{180}{\degree}, reaching poleward of
+\SI{85}{\degree}, or crossing the longitude seam of a periodic map reads all longitude columns. A map that has no cell
+over the mesh itself (covering only the \SI{1}{\degree} margin) is refused. For a sea-bed map, units must be metres
+(\code{m}, \code{meter}, \code{metre}, \code{meters}, or \code{metres}); KELP converts no units and never guesses the
+sign. The key \conf{positive} (\code{up} for heights above mean sea level where the sea bed is negative, as in ETOPO
+and GEBCO; \code{down} for positive-downward depths) overrides the variable's \code{positive} attribute with a warning
+when they disagree, and is required when the file carries no valid attribute. Internally, heights are negated so that
+ocean depths are positive downward and land is negative. The resume run record and statistics compatibility record store
+the canonical map settings (\code{run.data.maps.<name>}) and the file fingerprint (\code{data\_stat["maps.<name>"]}),
+refusing a resume when settings or file contents change.
+
+\paragraph{Sampling rules and fallback.}
+At the end of each step, \fn{PostStep.\_bed\_depth} computes the geographic position $(\lambda, \phi)$ of every active
+iceberg and evaluates the map depth $H_{\mathrm{map}}$ according to \conf{bed\_map.under}:
+\begin{itemize}[leftmargin=1.5em]
+  \item \conf{under: centre}: bilinear interpolation between the four cell centres surrounding $(\lambda, \phi)$
+    (\fn{numerics/bilinear.py:bilinear}), wrapping across the seam on periodic 360-degree grids and returning NaN outside
+    the hull of cell centres or whenever any of the four corner values is NaN.
+  \item \conf{under: footprint} (default): the minimum of the bilinear centre value and every finite map cell centre
+    within great-circle radius $R = L / 2$ of $(\lambda, \phi)$ on a sphere of \SI{111120}{\metre\per\degree}, where $L$
+    is \code{berg\_length} at the start of the step (\fn{numerics/map\_sampling.py:map\_least}). Cells with NaN are
+    omitted; the result is NaN only when neither the centre nor any cell inside the disc is finite.
+\end{itemize}
+Finite map depths are rounded to the \code{float32} precision of the stored array (so a flat bed of \SI{200}{\metre}
+yields exact \SI{200.0}{\metre}) and clamped from below to $H_{\min} = \SI{1.0}{\metre}$ (\fn{LEAST\_DEPTH}): land and
+shallow water above \SI{1}{\metre} count as water \SI{1}{\metre} deep, because a depth of $0$ denotes an unknown bed in
+\fn{iceberg\_step}. The grounding test then compares $D$ against $H_{\mathrm{map}} + \eta_{\mathrm{nn}}$ and writes
+that column depth to \code{berg\_water\_depth}. Wherever the map yields NaN, the step falls back to the bed of the mesh
+(the nearest node, or the containing cell floor on a C-grid) and increments the per-trajectory counter
+\code{berg\_n\_no\_map} through the auxiliary post-step kernel \fn{iceberg\_no\_map} (or \fn{iceberg\_no\_map\_2d}).
+Because the mesh bed serves as fallback, \conf{grounding: true} still requires a mesh that carries a bed depth, and
+\conf{bed\_map} is refused with \conf{grounding: false}. Output files stamp \code{iceberg\_bed = "map"} (replacing
+\code{"stepped"} on a stepped-bed store) and \code{iceberg\_bed\_map = "<file>, <variable>, <under>"} (using the file
+basename).
+
+\paragraph{Choosing between \code{footprint} and \code{centre}.}
+\Cref{tab:berg-bed-map} compares 90-day runs from 1487 observed starts of Antarctic icebergs over five years
+\citep{budge2018database} on a global ocean model of coarse resolution, using the ETOPO 2022 bedrock relief at
+2~arc~minutes \citep{etopo2022} and an assumed thickness of \SI{250}{\metre} for all icebergs. Standing icebergs are
+those whose observed displacement was less than \SI{5}{\kilo\metre}; moving icebergs moved more than
+\SI{90}{\kilo\metre} (observed median \SI{324}{\kilo\metre}).
+
+\begin{table}[htbp]
+\centering
+\caption{Ninety-day grounding and drift metrics for 1487 observed Antarctic iceberg starts over five years
+\citep{budge2018database} on a coarse global model with ETOPO 2022 at 2~arc~minutes \citep{etopo2022} and assumed
+thickness \SI{250}{\metre}. Standing: observed way $< \SI{5}{\kilo\metre}$; moving: $> \SI{90}{\kilo\metre}$
+(observed median \SI{324}{\kilo\metre}).}
+\label{tab:berg-bed-map}
+\footnotesize
+\begin{tabular}{@{}lrrrr@{}}
+\toprule
+Bed & Standing within \SI{10}{\kilo\metre} & Median error (standing) & Way of moving bergs & Median error (moving) \\
+\midrule
+Mesh & \SI{15}{\percent} & \SI{206}{\kilo\metre} & \SI{296}{\kilo\metre} & \SI{196}{\kilo\metre} \\
+Map, \code{footprint} & \SI{45}{\percent} & \SI{14}{\kilo\metre} & \SI{179}{\kilo\metre} & \SI{213}{\kilo\metre} \\
+Map, \code{centre} & \SI{21}{\percent} & \SI{61}{\kilo\metre} & \SI{237}{\kilo\metre} & \SI{199}{\kilo\metre} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+The choice between \code{footprint} and \code{centre} is therefore a setting of the run that depends on the icebergs,
+the relief map, and the ocean model: \conf{under: footprint} (the default) is appropriate where icebergs should stand on
+banks and shoals, whereas \conf{under: centre} is preferable where the drift distance of moving icebergs matters more.
+Four physical and geometric factors explain the contrast in \cref{tab:berg-bed-map}. First, the search disc has diameter
+$L$ (radius $L/2$), so for a long, narrow iceberg the disc extends well beyond the actual ice footprint and detects
+shoals that the iceberg would clear. Second, an iceberg that touches shallow ground anywhere inside the disc is held as
+a whole rather than pivoting past a shoal. Third, near a coast the \code{footprint} disc includes
+land cells (taken as \SI{1}{\metre} deep), which grounds the iceberg immediately. Fourth, the draft is governed by the
+user-supplied \conf{thickness\_m}, which is seldom known for observed icebergs and influences grounding rates as
+strongly as the sampling rule.
+
+\paragraph{Choosing and checking the relief file.}
+Relief datasets such as ETOPO 2022 provide both a \emph{bedrock} grid and an \emph{ice-surface} grid. Users must supply
+the bedrock grid: an ice-surface grid places positive elevations above sea level over grounded ice sheets and floating
+ice shelves, which KELP takes as water \SI{1}{\metre} deep, so icebergs near a shelf front stand there for the wrong
+reason. A file may not say which version it is: a point on a large ice shelf (\SI{81}{\degree} S, \SI{180}{\degree} E)
+lies some \SI{50}{\metre} above sea level in the ice-surface version and several hundred metres below it in the bedrock
+one. Over floating ice shelves, a bedrock grid gives the sea bed beneath the cavity while the shelf front
+of a cavity-resolving FESOM2 mesh already acts as a coast (\cref{sec:berg-capsize-grounding}). Before launching a run,
+inspect the \code{Maps (data.maps):} block printed by \code{kelp info}: the \code{depth:} line must display negative
+values for land and positive metres for ocean depths, and \code{release:} reports how many release points across all
+pulses lack a map value. When the larger median cell dimension of the map exceeds the median mesh edge length,
+\code{kelp info} prints a warning and a run emits one \code{UserWarning}.
+
+\codeanchor{\fn{MapConfig}, \fn{parse\_maps}, \fn{refuse\_unread\_streams} (\srcfile{core/config.py});
+\fn{AxisNames}, \fn{find\_coord}, \fn{check\_mapping}, \fn{lonlat\_axes} (\srcfile{readers/\_lonlat.py});
+\fn{Box}, \fn{LonLatMap}, \fn{box\_of}, \fn{load\_map}, \fn{load\_bed} (\srcfile{readers/maps.py});
+\fn{BedMap}, \fn{LEAST\_DEPTH}, \fn{load\_run\_map}, \fn{info\_lines} (\srcfile{engine/maps.py});
+\fn{bilinear} (\srcfile{numerics/bilinear.py}); \fn{map\_centre}, \fn{map\_least} (\srcfile{numerics/map\_sampling.py});
+\fn{PostStep.\_bed\_depth} (\srcfile{engine/column.py}); \fn{BedMapUse}, \fn{\_check\_bed\_map}
+(\srcfile{engine/registry.py}); \fn{iceberg\_no\_map}, \fn{iceberg\_no\_map\_2d} (\srcfile{modules/iceberg.py}).}
+
+% =====================================================================
 \section{Seeds, Keys and a Complete Configuration}\label{sec:berg-example}
 
 The sizes are one number for all icebergs, or stand in the seed file from column~7 on
@@ -702,6 +817,7 @@ Key & Units & Default & Valid range and rules \\
 \conf{breakup\_yield\_\allowbreak stress} & \si{\pascal} & $2.5\times 10^{5}$ & In $[10^{3}, 10^{7}]$; sets the critical foot length $l_f$. Only with \conf{breakup: huth2022}. \\
 \conf{seed} & --- & \conf{diffusion.seed} ($0$) & Integer in $[0, 2^{64})$ for the Poisson breakup draw. Only with \conf{breakup: england2020}. \\
 \conf{grounding} & --- & \code{true} & Icebergs may run aground. \\
+\conf{bed\_map} & --- & none & \code{\{map: <name>, under: footprint | centre\}} (\code{under} defaults to \code{footprint}); sea bed from \conf{data.maps.<name>} (\cref{sec:berg-bed-map}), mesh fallback where missing. Refused with \conf{grounding: false}. \\
 \conf{boundaries\_as\_\allowbreak coast} & --- & \code{false} & Must be \code{true} on a regional FESOM2 or HEALPix mesh; refused on C-grid meshes (which distinguish coasts from open edges). \\
 \conf{rho\_berg} & \si{\kilogram\per\cubic\metre} & $850.0$ & Finite in $(800, 920)$. \\
 \conf{rho\_water} & \si{\kilogram\per\cubic\metre} & $1025.0$ & Finite in $(1000, 1040)$. \\
@@ -1043,7 +1159,8 @@ ignored, and cutting \conf{mode.max\_levels} in 3-D is refused. C-grid configura
     shallowest ground is \SI{336}{\metre} deep in the ETOPO 2022 relief \citep{etopo2022}, the bed of the mesh
     \SI{557}{\metre} (medians). In other places the minimum depth of the mesh holds an iceberg where the real sea is deep.
     The thickness is seldom known, and the module knows no fast ice. Check \code{berg\_water\_depth} against a real
-    relief before reading grounding places or melt on the shelf from a run.
+    relief before reading grounding places or melt on the shelf from a run, or supply a finer relief via
+    \conf{data.maps} and \conf{bed\_map} (\cref{sec:berg-bed-map}).
   \item \emph{Only icebergs in a run.} Diffusion and all other physics modules are refused. The fragments
     and the meltwater are followed in runs of their own (\cref{sec:berg-meltwater}).
   \item \emph{Forward runs only}, because melt and grounding cannot be undone.
@@ -1058,10 +1175,11 @@ ignored, and cutting \conf{mode.max\_levels} in 3-D is refused. C-grid configura
   \item \emph{Intervals between the ocean records} are taken from the files of the run's own velocity (and any ocean
     scalars the module reads), checked only when the module reads the ocean itself (not with \conf{current: surface} and
     \conf{decay: false}). Monthly means require raising \conf{ocean\_max\_interval\_d}, and then the drift has no eddies.
-  \item \emph{One bed depth per iceberg:} that of the nearest node on FESOM2, HEALPix, and surface-only C-grid mesh
+  \item \emph{One bed depth per iceberg, however long it is:} without \conf{bed\_map} that of the nearest node on FESOM2, HEALPix, and surface-only C-grid mesh
     files, or the floor of the containing cell on C-grids with levels (with elevation \SI{0}{\metre}). On a coarse mesh,
     icebergs ground at the sides of shallow cells, so grounding places and resting times depend on mesh resolution
-    (\code{berg\_water\_depth}).
+    (\code{berg\_water\_depth}). Supply a finer sea-bed relief with \conf{bed\_map} when banks and shoals matter
+    (\cref{sec:berg-bed-map}).
   \item \emph{The coast is that of the mesh.} Icebergs slide along its edges (closed sides on C-grids) without friction,
     and leave through open edges of a C-grid mesh as \code{OUTSIDE}.
   \item \emph{An iceberg is a rectangle.} For a real iceberg of known area give the length and
@@ -1083,6 +1201,11 @@ The tests use synthetic meshes and fields and known solutions:
   \item \srcfile{tests/test\_iceberg\_runs.py}, \srcfile{tests/test\_iceberg\_restart.py},
     \srcfile{tests/test\_iceberg\_statistics.py}: full runs with and without breakup, restarts, shards, threads,
     realizations, and mass-budget statistics;
+  \item \srcfile{tests/test\_maps\_config.py}, \srcfile{tests/test\_maps\_reader.py},
+    \srcfile{tests/test\_map\_sampling.py}, \srcfile{tests/test\_iceberg\_maps.py}: parsing and run-record
+    fingerprints of \conf{data.maps}, box slicing, sign and unit checks, bilinear and disc-minimum sampling,
+    iceberg grounding on a map across mesh layouts (including rotated and C-grid meshes), restarts, shards, and
+    \code{kelp info} output;
   \item \srcfile{tests/test\_iceberg\_seeds.py}: \srcfile{utils/iceberg\_seeds.py} (\code{fragments} and
     \code{meltwater}), exact integer accounting, calendar clocks, thin parents, and refusals;
   \item \srcfile{tests/test\_iceberg\_chain.py}: the three runs in a row; the mass released, floating, broken off and

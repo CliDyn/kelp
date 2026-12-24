@@ -68,6 +68,12 @@ data:
         v: vice                           # northward ice velocity, m s-1
         volume: m_ice                     # ice volume per unit area, m (not floe thickness)
       time_averaging: mean
+  # maps:                                 # optional: static 2-D lon-lat relief for iceberg grounding
+  #   bed:
+  #     path: path/to/ETOPO_2022_bedrock.nc
+  #     variable: z
+  #     positive: up                      # up (heights, sea bed negative) | down (depths)
+  #     units: m                          # optional if the variable carries a metres attribute
 
 time:
   start_time_idx: 0
@@ -110,6 +116,7 @@ modules:
     # breakup_yield_stress: 2.5e+5        # Pa; with breakup: huth2022 only
     # seed: 7                             # with breakup: england2020 only (default: diffusion.seed)
     grounding: true
+    # bed_map: {map: bed, under: footprint}  # bed from data.maps.bed; under: footprint (default) | centre
     boundaries_as_coast: false            # set true on a regional FESOM2/HEALPix mesh; refused on C-grids (which know open edges)
     mass_quantum_kg: 1000.0
     max_forcing_interval_h: 6.0           # wind cadence limit, h

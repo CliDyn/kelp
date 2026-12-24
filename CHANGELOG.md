@@ -9,6 +9,36 @@ the tracker was developed privately from 2026-06.
 
 ### Added
 
+- **Static user maps (`data.maps`) and iceberg grounding on a sea-bed map (`modules.iceberg.bed_map`)**
+  (`docs/configuration/data.md` §5.3, `docs/iceberg/bed_map.md` §15,
+  `docs/configuration/module_iceberg.md` §8.10):
+  - `data.maps.<name>` declares a static 2-D variable on a rectilinear
+    longitude-latitude grid in degrees (one NetCDF file, Zarr store, or
+    kerchunk reference; lists, globs, GRIB files, multi-record time axes,
+    curvilinear grids, and maps read by no module are refused). Grid checks
+    are shared with `cf_latlon` streams in `readers/_lonlat.py`. Only the
+    cells over the mesh's geographic bounding box plus a 1-degree margin are
+    read once per run as C-contiguous `float32` (`readers/maps.py`); sea-bed
+    maps require metres units (no unit conversion) and an explicit or file
+    `positive` (`up` or `down`) attribute.
+  - `modules.iceberg.bed_map: {map: <name>, under: footprint | centre}`
+    (`under` defaults to `footprint`; refused with `grounding: false`) supplies
+    the sea-bed depth for iceberg grounding at each step end from `data.maps`
+    via `engine/maps.py` (`BedMap`, `load_run_map`), `numerics/bilinear.py`
+    (shared with `statistics/fields.py`), and `numerics/map_sampling.py`
+    (`map_centre`, `map_least`). `footprint` takes the least finite depth among
+    the centre bilinear value and map cell centres within half the step-start
+    length (`L / 2`); `centre` uses the bilinear value at the centre. Land and
+    shallow water above 1 m count as 1 m deep (`LEAST_DEPTH = 1.0`); where the
+    map has no value, grounding falls back to the mesh bed and increments the
+    per-trajectory counter `berg_n_no_map` (+4 bytes per particle).
+  - Output files carry `iceberg_bed = "map"` and
+    `iceberg_bed_map = "<file>, <variable>, <under>"`. `kelp info` and run
+    startup print a `Maps (data.maps):` block (box, cell size, memory, depth
+    range, release points without a map value, and a warning when the map is
+    coarser than the mesh). Resume run records and statistics compatibility
+    records store canonical map settings (`run.data.maps`) and file
+    fingerprints (`data_stat["maps.<name>"]`).
 - **Edge-walk element tracking (`numerics.elem_search: walk`) in 3-D C-grid runs, with icebergs, and with pure sea ice**
   (`docs/localization.md` section 7, `docs/configuration/numerics.md`,
   `docs/cgrid_modules.md`). `elem_search: walk` now runs wherever `local` runs

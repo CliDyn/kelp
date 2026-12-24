@@ -39,7 +39,7 @@
   `PAIR_RULES`, `check_pair_rules`). Standard library only. Notes:
   [engine.md](../engine.md).
 - **`engine/capabilities.py`** — capability matrix of physics modules:
-  `RunFacts` (incl. `max_age`, `sample_vars`, `aux_streams`, `sigma_mean`, and `sample_interp`), `run_facts` (maps unsupported diffusion
+  `RunFacts` (incl. `max_age`, `sample_vars`, `aux_streams`, `maps`, `sigma_mean`, and `sample_interp`), `run_facts` (maps unsupported diffusion
   compositions to `None`), `CapabilityRow`, `ROWS` (first match decides),
   `verdict`, `check_capabilities`, and `render_markdown` (generates the table in
   [../capabilities.md](../../capabilities.md)). Imports only the standard library
@@ -59,7 +59,7 @@
   `ResolvedModules` with run order, kernels, properties, canonical JSON record,
   trajectory attribute, `declared` codes, `needs_reasons`, `primary_mask`,
   `ice_source`, `stream_fields`, `velocity_writers`, `lock_writer`, `field_lock`, `initial`,
-  `frozen_backward`, `primary_cadence`, `primary_cadence_keys`, `column_fields`),
+  `frozen_backward`, `primary_cadence`, `primary_cadence_keys`, `column_fields`, `bed_map`),
   written-property rules (record-scope float or integer dtypes with netCDF
   fills, trajectory-scope summaries in any property dtype, `restart=False`
   diagnostic rules — pattern 1 via `update_state` and pattern 2 via `post_resolve` —
@@ -68,7 +68,7 @@
   under `KernelSpec.write_when` masks, the sea-ice inputs), backward absorbing-outcome and
   status-proposal refusals (`backward_refusal()` first when set, `backward_proposals()` exempts pairs), the 2-D `post_step` rule (no
   `z_top`, `z_bot`, `z`; `SURFACED` proposals allowed when `status.initial` or `velocity.lock` is held, and `SETTLED` needs no depth in 2-D when every `SETTLED` proposal is `GROUNDED`), reasons 0-12 on proposals and `status.initial`, optional method defaults (`OPTIONAL_METHODS`:
-  `boundaries`, `proposals`, `backward_proposals`, `initial_pairs`, `capability_name`, `reads_ts_convention`, `refuses_resuspension`, `backward_refusal`) with validation and resource coupling, and
+  `boundaries`, `proposals`, `backward_proposals`, `initial_pairs`, `capability_name`, `reads_ts_convention`, `refuses_resuspension`, `backward_refusal`, `bed_map`) with validation and resource coupling (`BED_MAP_RULES`, `BedMapUse`, `_check_bed_map`: refuses unknown map, second module asking for a bed map, `depth_map_ok` reader with `bed_map() is None`, or a map in `data.maps` read by no module), and
   `info_lines` for `kelp info` (including `output:` for written record properties
   and `per trajectory:` for trajectory-scope summaries). Imports only the standard library, NumPy,
   `api/`, `core/properties.py`, `core/particles.py`, `engine/resources.py`,
@@ -117,6 +117,16 @@
   samples. Imports `kelp.backends` and `kelp.numerics.integrators` lazily
   inside functions/classes. Notes: [engine.md](../engine.md),
   [integrators.md](../integrators.md), [tracking.md](../tracking.md).
+- **`engine/maps.py`** -- static sea-bed maps of a run (`data.maps`):
+  `LEAST_DEPTH = 1.0`, `BedMap(lonlat, under, length, spacing)` with
+  `depth(lon, lat, length)` (dispatches `map_centre` / `map_least`, rounds to
+  float32 precision of the map, clamps finite values to `>= 1.0` m) and `cell`,
+  `map_text`, `node_distance` (median mesh edge length over up to 200 000 cells),
+  `load_run_map` (unrotates mesh nodes if rotated, reads via `readers/maps.py:load_bed`
+  with 1-degree box and 0-degree `over` check), and `info_lines` (`Maps (data.maps):`
+  block and coarse-map warning when `max(bed.cell) > bed.spacing`). Notes:
+  [engine/column.md](../engine/column.md), [engine/module_iceberg.md](../engine/module_iceberg.md);
+  user guide [../iceberg/bed_map.md](../../iceberg/bed_map.md) §15.
 - **`engine/streams.py`** — auxiliary streams on the run clock (`PlacedAxis`,
   `StreamClock`, `StreamPlan`, `STAGE_C`, `calendar_class`, `place_stream`,
   `stream_records`, `stage_times`, `stage_ages`, `planned_steps`,

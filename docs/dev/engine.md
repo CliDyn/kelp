@@ -21,7 +21,7 @@ module that is nearest to yours, preflight.
 | `resolve_modules`: what `engine/registry.py:resolve_modules` checks and in which order | [engine/resolve_modules.md](engine/resolve_modules.md) |
 | Auxiliary streams, passive samples, velocity terms: the clock, units and coverage of `data.aux_streams`, Stage 2 of a step, `velocity_add` and `velocity_lock` terms, solar time | [engine/streams_and_velocity.md](engine/streams_and_velocity.md) |
 | Sea ice of the run's own output: clock, cadence, units of the concentration, preflight and post-step evaluation of `engine/primary_ice.py` | [engine/primary_ice.md](engine/primary_ice.md) |
-| `engine/column.py`: initialisation, vertical column step, velocity lock, `post_step` and `post_resolve` | [engine/column.md](engine/column.md) |
+| `engine/column.py` and `engine/maps.py`: initialisation, vertical column step, velocity lock, `post_step` (with bed maps), and `post_resolve` | [engine/column.md](engine/column.md) |
 | `modules/buoyancy.py`: declaration, kernels, preflight and tests of the module | [engine/module_buoyancy.md](engine/module_buoyancy.md) |
 | `modules/dvm.py`: declaration, kernels, preflight and tests of the module | [engine/module_dvm.md](engine/module_dvm.md) |
 | `modules/sea_ice.py`: declaration of the two modes, preflight and tests of the module | [engine/module_sea_ice.md](engine/module_sea_ice.md) |
