@@ -177,7 +177,10 @@ def test_missing_sides_stay_missing(globe, copies):
         rec = s.read(k)
         np.testing.assert_array_equal(rec["u"], amp * want)
         n = g.mesh.sides.n_wet
-        np.testing.assert_array_equal(rec["conc"][:n], g.a.ravel()[g.mesh.reader_data.cells[:n]])
+        conc = rec["conc"][:n]
+        assert 0 < np.isnan(conc).sum() < n
+        np.testing.assert_array_equal(np.nan_to_num(conc),
+                                      g.a.ravel()[g.mesh.reader_data.cells[:n]])
 
 
 def test_one_file_three_files_two_years(globe):
