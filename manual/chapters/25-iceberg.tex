@@ -1142,7 +1142,7 @@ read the maps, the depth of entry and the share of the fragments is shown in \sr
 \begin{sloppypar}
 The module runs forward in time on FESOM2 meshes (node or element velocities), HEALPix meshes with
 \conf{mesh.healpix\_geometry: dual}, and C-grid side-velocity meshes (\conf{mesh.nemo\_grid: cgrid} and
-\conf{mesh.type: mitgcm}; MITgcm support is verified on synthetic files), in 2-D and in 3-D z-levels. It needs
+\conf{mesh.type: mitgcm}), in 2-D and in 3-D z-levels. It needs
 \conf{numerics.integrator} \code{euler}, \code{rk2} or \code{rk4}, \conf{numerics.temporal\_reconstruction: linear},
 \conf{mode.uv\_vertical: layer}, \conf{numerics.elem\_search} \code{local} or \code{walk} (\cref{sec:loc-walk}), \conf{time.on\_exhausted: stop}, and a time step
 of at most one day. On FESOM2 and HEALPix, \conf{numerics.uv\_interp} is \code{barycentric} or \code{leastsq}; on

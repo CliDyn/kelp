@@ -221,6 +221,9 @@ interpolation mode and the end record of the last step in discrete mode):
   from one record"`).
 - The largest interval between consecutive read records must be at most
   `86 400 s + 60 s` (daily or finer; monthly and 5-day archives are refused).
+  Files interpolated in time from longer means to daily records pass this check
+  and keep the slow drift of the means: only daily or finer output of the model
+  helps.
 - The intervals must be regular: `max(Δt) − min(Δt) <= 60 s` (missing days and
   cadence changes are refused).
 

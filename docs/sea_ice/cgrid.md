@@ -21,7 +21,7 @@ Ice speeds must be the normal speeds at the U and V points of the C-grid, in m s
 | NEMO 3.6 (LIM3): `uice_ipa`, `sivelu` | U, V | yes (older T-point outputs are caught by the closed-side refusal) |
 | CMIP6 daily `siu`, `siv` of IPSL-CM6A-LR, CNRM-CM6-1, CNRM-CM6-1-HR, CNRM-ESM2-1, CanESM5 | U, V | yes |
 | CMIP6 daily `siu`, `siv` of ECMWF-IFS-LR (NEMO 3.4, LIM2) | T | refused |
-| MITgcm `pkg/seaice` built with `SEAICE_CGRID`: `SIuice`, `SIvice` (`SIarea`, `SIheff` at T) | U, V | yes |
+| MITgcm `pkg/seaice` built with `SEAICE_CGRID`: `SIuice`, `SIvice` (`SIarea`, `SIheff` at T; `SIheff` is the ice volume per area: `volume_var`, or role `volume` of a stream) | U, V | yes |
 | MITgcm without `SEAICE_CGRID`; CICE coupled to NEMO | F (B-grid corners) | no (not detectable from the file) |
 
 Variable names and coordinate attributes in a file do not guarantee the stagger: NEMO output definitions can attach T-grid coordinates to U-point velocities.
@@ -35,6 +35,8 @@ sea ice: <n> closed cell sides have a speed: these are not the normal speeds at 
 For an auxiliary stream the message is prefixed by `data.aux_streams.<name>: `. The check runs on the first record that is read (for an auxiliary stream, `open_stream` scans forward from record 0 to the first record with any non-zero speed before any output; for `mode: pure`, preflight reads the start record and MITgcm `prepare` reads record 0) and on every later record when it is read. A file whose ice along the coast stands still in the checked initial record and moves onto closed sides only later is therefore refused in the middle of the run. B-grid corner speeds pass this check because they are zero on coastal corners; `kelp info` states `taken as normal speeds at the U and V points` as a reminder to verify the output grid.
 
 On NEMO global rasters with halo or north-fold copies, empty (`NaN`) copies pass while two different finite values at the same canonical point are refused after the closed-side check.
+
+**Records at most one day apart.** Both modes refuse ice records further apart than one day, so 5-day means, common in MITgcm archives, and monthly means do not run. Means over longer periods give too slow a drift, and interpolating them to daily files does not change that; the ice has to come from daily or finer output of the model ([pure.md](pure.md), "Cadence on the source stamps"). `modules.iceberg` takes 5-day ice with `ice_max_interval_d: 5`.
 
 **Units and daily means.** Concentration units (fraction in SI3 and MITgcm, percent in CMIP6) are decided from the values as on other meshes ([§7](data_checks.md)). In NEMO SI3, ice-free water carries 1 % of the ocean velocity below the ice threshold; a daily mean of raw NEMO output over a cell that was ice-covered for only part of the day mixes hours of that 1 % ocean velocity into the mean. `mesh.rotation` does not rotate side speeds because the flux scheme works in each cell's own axes.
 
@@ -54,7 +56,7 @@ The snippets below show the required keys for each model and mode. All four load
 
 #### NEMO `cgrid`, `mode: pure` (2-D)
 
-Set `data.ncinput` to the file holding concentration (and thickness, if used), `data.ncinput_u` and `data.ncinput_v` to the velocity files (all three may point to the same file), and `mode.var_u` / `mode.var_v` explicitly:
+Set `data.ncinput` to the file holding concentration (and thickness, if used; with one file per variable, as in CMIP6, put the second file in `data.ncinput_scalars`), `data.ncinput_u` and `data.ncinput_v` to the velocity files (all three may point to the same file), and `mode.var_u` / `mode.var_v` explicitly:
 
 ```yaml
 mode:
@@ -80,6 +82,7 @@ data:
   ncinput: path/to/siconc_SIday.nc
   ncinput_u: path/to/siu_SIday.nc
   ncinput_v: path/to/siv_SIday.nc
+  ncinput_scalars: path/to/sithick_SIday.nc
   inicloud: path/to/seeds.dat
   output_path: out_nemo_ice_pure.zarr
   time_stamp: centre
@@ -125,7 +128,8 @@ data:
   ncinput_v: path/to/nemo_grid_V.nc
   inicloud: path/to/seeds_3d.dat
   output_path: out_nemo_ice_two_state.zarr
-  time_averaging: mean
+  time_stamp: centre
+  time_window: calendar_day
   aux_streams:
     ice:
       reader: nemo

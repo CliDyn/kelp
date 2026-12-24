@@ -929,7 +929,8 @@ Preflight distinguishes three timing guards (\srcfile{api/preflight.py}): \fn{Su
 \code{action="set"} directly raises $N_{\text{sub}}$ via \cref{eq:mod-nsub}; \fn{SubstepGuard} with
 \code{action="warn"} emits a \code{UserWarning} when $\Delta t_{\text{sub}} > \text{dt\_sub\_max}$ without
 altering $N_{\text{sub}}$; and \fn{OuterGuard} warns whenever the outer step $\lvert\dt\rvert > \text{dt\_max}$
-(controlling splitting error against horizontal velocity shear or held step-start forcing). At runtime,
+(controlling splitting error against horizontal velocity shear or held step-start forcing), naming a $\dt$ that
+satisfies the bound and lands on the records; \cref{sec:input-step} says what the warning means for a run. At runtime,
 \fn{ColumnStep.step} uses $\text{step\_len} / N_{\text{sub}}$, which equals $\Delta t_{\text{sub}}$ except on a
 record-snapped fractional step.
 

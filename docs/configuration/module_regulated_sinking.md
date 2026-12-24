@@ -74,7 +74,8 @@ modules:
   - Does not read `data.ts_convention`.
   - Automatically emits `OuterGuard("layer crossing", ...)` and (with `A_z`
     enabled) a `"warn"` `SubstepGuard("layer crossing", ...)` from
-    `w_bound = max(|w_min|, |w_max|)` whenever `w_bound > 0`.
+    `w_bound = max(|w_min|, |w_max|)` whenever `w_bound > 0`; what the
+    warning means: [running.md](../running.md), "Time step".
   - Writes record-scope `float64` properties `rs_s` and `rs_w` (`float32`
     under `output_float32: true`) and 1-D `(trajectory,)` `int32` counters
     `rs_invalid_din_steps` and `rs_layer_cross_steps` (unaffected by

@@ -95,7 +95,8 @@ modules:
     in the resume run record and statistics compatibility record.
   - Emits an outer-step warning (`OuterGuard("biofilm-depth coupling", ...)`)
     when `|numerics.dt|` exceeds `120 s` (`r_pl > 1e-4 m`), `600 s`
-    (`1e-5 < r_pl <= 1e-4 m`), or `3600 s` (`r_pl <= 1e-5 m`).
+    (`1e-5 < r_pl <= 1e-4 m`), or `3600 s` (`r_pl <= 1e-5 m`), and with
+    `guard.w_max` a layer-crossing warning ([biofouling.md](../biofouling.md) §4.3).
   - Writes record-scope `float64` properties `bf_a`, `bf_r_tot`,
     `bf_rho_tot`, `bf_w` (`float32` under `output_float32: true`) and 1-D
     `(trajectory,)` `int32` counters `bf_invalid_ts_steps`,

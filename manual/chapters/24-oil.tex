@@ -87,7 +87,9 @@ refuse any configuration with \conf{numerics.beaching.enabled: true} and \conf{r
 \code{never}: core resuspension returns a \code{BEACHED} particle to \code{ALIVE}, which in an oil run
 would place a stranded parcel into the water column without a droplet diameter. Stranded oil is therefore
 permanently immobilized (and consequently also exempt from \conf{time.max\_age\_days} expiry, as
-\code{BEACHED} particles under \conf{resuspension: never} are final; \cref{sec:life-maxage}).
+\code{BEACHED} particles under \conf{resuspension: never} are final; \cref{sec:life-maxage}). It also stops
+evaporating, whereas real stranded oil goes on losing its light fractions and is partly washed off again: the stranded
+mass of a run is an upper limit.
 
 \Cref{fig:oil-lifecycle} depicts the complete state machine of an oil parcel, showing the transitions,
 governing processes in each compartment, and resolver priority when breaking-wave entrainment competes with
@@ -533,8 +535,8 @@ Breaking-wave entrainment requires the significant wave height $H_s$ (\si{\metre
     pair with \code{oil\_sea\_ok} $= 1$; the missing wind is recorded solely in \code{oil\_n\_wind\_invalid}
     (not double-counted in \code{oil\_n\_sea\_state\_invalid}), while the gate \code{wind\_ok} sets $Q = 0$.
     The limit $T_p \ge \SI{0.1}{\second}$ holds for the computed sea too: in a wind above zero but below about
-    \SI{0.12}{\metre\per\second} the period is shorter, so the calm pair is used and the step counts as one
-    without a usable sea state ($Q$ is~$0$ in either case).
+    \SI{0.12}{\metre\per\second} the period is shorter, so the calm pair is used. Such a calm sea is a
+    usable sea state with $Q = 0$ and is not counted in \code{oil\_n\_sea\_state\_invalid}.
 \end{itemize}
 The \code{jonswap\_from\_wind} sea-state option feeds entrainment only; it never supplies wave forcing to
 \conf{modules.stokes}.
@@ -843,7 +845,7 @@ Oceanographers evaluating model scope should note that \conf{modules.oil} delibe
     of evaporation by water-in-oil emulsification;
   \item subsurface releases and blowout plume dynamics (all seed rows must have $z = 0$);
   \item slick spreading, dynamic slick-thickness evolution, and thickness-dependent droplet-size laws;
-  \item shoreline oil-holding capacity and tidal refloating of stranded oil;
+  \item evaporation of stranded oil, shoreline oil-holding capacity, and tidal refloating of stranded oil;
   \item dissolution, biodegradation, photo-oxidation, oil--mineral aggregation, and encapsulation into
     growing sea ice;
   \item the hindrance of evaporation by sea ice or snow: none of the three evaporation laws reads the ice

@@ -16,6 +16,10 @@
   wall on the unfused 3-D path; pchip pays on finer meshes. Best on analytic
   tests ≠ best on real fields: validate a method choice on a rough real field
   at the production horizon.
+- **Time step:** less than one mesh cell per step (cell width / fastest speed) and shorter
+  than the interval of the wind, currents and tides that matter; 1 h is a good start at
+  1/6 degree. Nothing warns of a step that is too long: run once more with half the step and compare
+  (`docs/running.md`, "Time step", also for what a layer-crossing warning means).
 - **Comparing two settings** (dt, integrator, interpolator): [compare-settings.md](compare-settings.md).
 - **Time regime:** if the forcing has many snapshots and you want smooth
   sub-step motion, `temporal_interp: true` with `dt` < file step that puts every

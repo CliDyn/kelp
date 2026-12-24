@@ -82,8 +82,7 @@ the tracker was developed privately from 2026-06.
   `docs/writing_a_cgrid_reader/declaration.md` §11,
   `docs/writing_a_cgrid_reader/checks_and_tests.md` §13). `modules.iceberg` runs in 2-D
   and 3-D z-level forward runs (diffusion off, alone) on NEMO
-  (`mesh.nemo_grid: cgrid`) and MITgcm (`mesh.type: mitgcm`, verified on
-  synthetic files; capability row `iceberg_side`, with `iceberg_side_diffusion`
+  (`mesh.nemo_grid: cgrid`) and MITgcm (`mesh.type: mitgcm`; capability row `iceberg_side`, with `iceberg_side_diffusion`
   refusing diffusion) with automatic `numerics.uv_interp: side`:
   - Draft-mean currents (`numerics/column_mean.py`) evaluate each wet layer of
     the containing cell with the C-grid flux scheme (Delandmeter and van
@@ -135,7 +134,7 @@ the tracker was developed privately from 2026-06.
   (`docs/sea_ice/cgrid.md` §14, `docs/cgrid_modules.md`,
   `docs/aux_streams.md` §3, `docs/writing_a_cgrid_reader/declaration.md` §11). Both modes
   of `modules.sea_ice` run on NEMO (`mesh.nemo_grid: cgrid`) and MITgcm
-  (`mesh.type: mitgcm`, verified on synthetic files) with automatic
+  (`mesh.type: mitgcm`) with automatic
   `numerics.uv_interp: side`:
   - `mode: pure` runs in 2-D with the sea-ice velocities as the run's own
     velocity (`numerics/side_ice.py:side_ice_step`). `mode: two_state` runs in
@@ -356,7 +355,9 @@ the tracker was developed privately from 2026-06.
   long as the step (`WAY_ROUND = 1.5`; a step through the middle of a square
   island passes when the island is narrower than 0.90 of the step).
   A line that meets an open edge of a regional C-grid mesh first leaves as
-  `OUTSIDE` (`OUT_OF_BOUNDS`), never `BEACHED`, also from a cell beside a coast. Stopped icebergs slide along
+  `OUTSIDE` (`OUT_OF_BOUNDS`), never `BEACHED`, also from a cell beside a coast; a
+  diffusion kick that leaves over an open edge after the flow has passed an island ends
+  `OUTSIDE` too. Stopped icebergs slide along
   the coast or are held; 3-D horizontal diffusion kicks on C-grid meshes over
   land are rejected (keeping the end of the flow); every other stopped particle
   reverts to the step start and ends as `BEACHED` with beaching enabled or
@@ -467,6 +468,16 @@ the tracker was developed privately from 2026-06.
   records now store only the active cell sides rather than full model rasters,
   reducing memory use per record and speeding up 3-D C-grid reads with
   bit-identical results.
+- **Warnings and messages of `kelp run` and `kelp info`** (`docs/running.md`):
+  - `data.time_averaging: mean` on means stamped at the centre of their window gives a
+    warning, for the run and for auxiliary streams: where the time bounds of the files show
+    it or, without bounds, for NEMO. The records are then placed half a window early.
+  - An existing trajectory file or statistics store that the run replaces is named.
+  - The layer-crossing warning of `buoyancy`, `dvm`, `biofouling` and `regulated_sinking`
+    says what a longer step does to the result and names a `dt` that lands on the records.
+  - The refusal of sea-ice records more than one day apart asks for daily or finer output.
+  - A list of NEMO files with different variables, and a list in `mesh.meshpath`, are refused
+    with the keys that take the files.
 - **Names seen by physics modules.** `RunFacts.mesh` and the 3-D capability row
   are now `side` and `side_3d` (previously `nemo_cgrid` and `nemo_cgrid_3d`),
   and `PreflightContext.mesh_type` is always `mesh.type`.
@@ -481,6 +492,16 @@ the tracker was developed privately from 2026-06.
   fold row empty; with `mesh.nemo_grid: cgrid` such a run stopped with "halo / fold copies
   differ". They are now filled from the cells they repeat. A copy with a different value is
   still refused.
+- **NEMO grids with a few stray halo copies are read.** Some published ORCA1 grids hold
+  one or two repeated T points in the wrong place. With `mesh.nemo_grid: cgrid`, up to one
+  copy in 200 may now differ; it takes the position of the cell it repeats, and KELP says
+  so. The corner points must still agree exactly.
+- **`modules.oil`: a wind too weak for waves is a calm sea.** With
+  `sea_state: jonswap_from_wind`, steps with a wind below about 0.12 m/s were counted in
+  `oil_n_sea_state_invalid`. They no longer are; the entrainment is zero there as before.
+- **Written longitudes stay in -180 .. 180.** A particle seeded in 0 .. 360 that ended in
+  its first step was written with the longitude of the seed file. `release_lon` still holds
+  the number of the seed file.
 - **3-D NEMO C-grid: particles move again in the deepest part of very deep columns.**
   NEMO's deepest wet level may be thicker than its reference layer. Below the depth of the
   reference layer particles stood still there and sampled fields were missing. **Whose

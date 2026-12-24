@@ -57,8 +57,8 @@ data:
   # ncinput_w: path/to/w.zarr              # HEALPix 3-D: e.g. utils/reconstruct_w_healpix.py output for a store without w
   # ncinput_scalars: path/to/ts.zarr       # HEALPix, NEMO cgrid, and MITgcm: separate store(s)/file(s)/glob(s) for sample_vars, statistics.variables, module primary scalars, HEALPix dry_mask_var, and NEMO cgrid grid_W files for diffusion.var_az
   inicloud:   particles.dat                # lon lat [depth] [release_sec] [weight] [cluster] [extra >= 7 for modules]   (weight: static statistics.weights, or optional start weight for modules.bgc_traits / modules.oil; cluster: statistics.pairs; extra: e.g. modules.buoyancy / modules.windage seed_column)
-  output_path: trajectories.zarr           # .zarr or .nc; empty = in-memory
-  time_averaging: mean    # ALWAYS set: mean (averages stamped at the window END) / instant (snapshots) — stamps at the window START: time_stamp: start + time_window: calendar_day instead; fesom14: leave unset (refused)
+  output_path: trajectories.zarr           # .zarr or .nc; empty = in-memory; a run without --resume REPLACES an existing one
+  time_averaging: mean    # ALWAYS set: mean (averages stamped at the window END) / instant (snapshots) — stamps at the window START: time_stamp: start + time_window: calendar_day instead; NEMO means (stamps at the CENTRE): time_stamp: centre + time_window: calendar_day / calendar_month / 5 d instead; fesom14: leave unset (refused)
   # aux_streams: ...      # optional auxiliary forcing streams (cf_latlon / fesom2 / healpix; nemo / mitgcm for sea ice on own C-grid mesh) for physics modules; docs/aux_streams.md
   # ts_convention: eos80  # eos80 (default: potential T + practical S: FESOM2, FESOM 1.4, FESOM-C, NEMO ln_eos80, MITgcm) or teos10 (CT + SA: NEMO ln_teos10, MITgcm TEOS-10); read by statistics.derived and by modules declaring reads_ts_convention() (e.g. modules.buoyancy with law, modules.biofouling); set from the model run's namelist
 

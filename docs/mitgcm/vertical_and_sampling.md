@@ -72,5 +72,4 @@ on land, below the column floor, and outside the mesh ([nemo/vertical_and_mixing
 bed, coast, beaching, and auxiliary-stream rules common to every C-grid mesh;
 see [cgrid_modules.md](../cgrid_modules.md) (and [sea_ice/cgrid.md](../sea_ice/cgrid.md) §14,
 [oil/setup.md](../oil/setup.md) §6.5, and [iceberg/inputs.md](../iceberg/inputs.md) §7 for
-MITgcm variable names and YAML recipes). MITgcm: sea ice and icebergs were
-checked on synthetic files only.
+MITgcm variable names and YAML recipes).

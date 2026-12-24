@@ -33,16 +33,18 @@ This skill is the way to a correct configuration. What a key means, its default 
    read by EXACT names (`mode.var_u`/`var_v`/… set; `kelp-run`, "Multi-year FESOM2
    output"), and `sample_vars` from per-variable files (temp/salt) — then warn to keep
    the directory clean. The prefix-glob risk applies to every other directory.
-2. **There is no typo protection.** Unknown or misspelled keys (including
-   wrong case, e.g. `Fdrift2d`) are silently dropped and the default is used.
-   After writing a config, re-check every key against `docs/configuration.md`.
+2. **Unknown keys have no effect.** A misspelled key (wrong case too, e.g.
+   `Fdrift2d`) leaves the default in place; the run and `kelp info` list all of them
+   in ONE warning, with the likely name. Read it, and keep own notes under
+   `x-` keys. `statistics`, `modules`, `data.aux_streams` and `data.maps` refuse unknown keys.
 3. **Make the implicit explicit.** Always say where the time stamps sit. Stamps at the window END (or
    snapshots): set `data.time_averaging`. Stamps at the window START, or any convention that is not the
    window end, on any reader: set `data.time_stamp` + `data.time_window` INSTEAD of `time_averaging`
    (refused next to them) — e.g. daily means stamped 00:00 of their own day: `time_stamp: start`,
    `time_window: calendar_day`; HEALPix stores written from GRIB by a polytope/earthkit download stamp
    the start, gribscan-indexed ones the end (`docs/healpix.md` §2); `mean` would place start-stamped
-   records a whole window early, silently. `mesh.type: fesom14` refuses `time_averaging`: its reader
+   records a whole window early, silently. NEMO (XIOS) and CMIP6 means are stamped at the CENTRE:
+   `time_stamp: centre` + `time_window` (`calendar_month`, `5 d`); `mean` puts them half a window early. `mesh.type: fesom14` refuses `time_averaging`: its reader
    resolves what time each record represents from the files (time bounds, the raw writer's schedule,
    or `data.time_stamp` + `data.time_window`), so leave it unset there. FESOM2
    output is time-averaged at EVERY cadence, daily included: write
@@ -51,8 +53,9 @@ This skill is the way to a correct configuration. What a key means, its default 
    default with a warning; use `instant` for state files and snapshots; skill
    `kelp-mitgcm`). `instant` is for
    true snapshot archives only (FESOM-C); if you cannot prove the file holds
-   snapshots, write `mean`. Omitting it only produces a guess and a warning. Prefer
-   explicit `numerics.dt` and `mode.var_u/var_v/var_w` when the
+   snapshots, write `mean` (NEMO: `centre`). Omitting it only produces a guess and a warning. Prefer
+   explicit `numerics.dt` (less than one cell per step, shorter than the interval of the
+   forcing; test with half the step: `docs/running.md` "Time step") and `mode.var_u/var_v/var_w` when the
    dataset uses non-default names; FESOM2 and FESOM-C 3-D runs refuse to start
    (before any output and in `kelp info`) when their vertical velocity is not
    found, and FESOM-C refuses `w_cart` before any output as well. A HEALPix 3-D run without w
@@ -68,7 +71,7 @@ This skill is the way to a correct configuration. What a key means, its default 
    a generated YAML or overwrite an old run's config — a protocol change is a
    new run tag. **Validate every generated config with `load_config` before
    `sbatch`** and assert the resolved fields equal the intended matrix (a
-   dropped key silently becomes its default — 16 identical runs that look
+   key without effect leaves its default — 16 identical runs that look
    fine); a parse error must never be discovered by SLURM. Use absolute paths
    in generated configs, and write floats with a dot AND a signed exponent
    (`1.0e-5`, `100.0`) — PyYAML reads `1e-5` as a STRING, so a numeric sweep

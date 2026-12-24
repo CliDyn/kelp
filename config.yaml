@@ -47,8 +47,8 @@ mode:
   # (FESOM2 and FESOM-C u/v), leastsq, edge_leastsq or barycentric — FESOM2
   # with a mesh diagnostic that has nlevels or zbar_e_bottom (no ice-shelf
   # cavities).  The output then has the attribute
-  # uv_vertical = "linear" (a misspelled key is ignored silently — check that
-  # attribute).
+  # uv_vertical = "linear" (a misspelled key has no effect; the run and
+  # `kelp info` list it in one warning).
   # uv_vertical: layer
 
   # Scalar fields sampled along trajectories (node-based dataset vars):

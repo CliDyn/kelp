@@ -39,7 +39,7 @@
   the command (mesh load and compilation count), so size `--max-wall` from the job's
   `--time` minus what runs before `kelp` starts and your headroom, from your own
   measured times (`docs/running.md`, "Sizing"). Several shards in one job: by default
-  add `--stop-every N` so all stop at the same global step. A job without `--resume`
+  add `--stop-every N` so all stop at the same global step. A job without `--resume` replaces the existing output and
   starts again at step 0; a resumed job refuses a changed run-defining key (mesh,
   inputs, `dt`, `n_steps`, kelp version). Keep `checkpoint_freq` for hard kills. A
   custom driver with numbered kept restarts and per-chunk segments

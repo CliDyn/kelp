@@ -102,7 +102,8 @@ Every particle can also carry an 8-bit reason code from \fn{StatusReason} (kept 
 \fn{FailureReason}), allocated when \conf{mode.track\_failure\_reason: true} or automatically whenever
 configured physics modules require reasons (non-default boundary outcomes, status proposals, or kernels reading
 reasons). Every run declares the five base codes 0--4: \code{NONE} (0), \code{INTERPOLATION\_FAILED} (1; a
-stage found no fit or no containing element), \code{OUT\_OF\_BOUNDS} (2; the final position lies in no element),
+stage found no fit or no containing element), \code{OUT\_OF\_BOUNDS} (2; the final position lies in no element; a particle that leaves over an open edge
+of a regional mesh has the one or the other, depending on whether a stage or only the end of the step lay outside),
 \code{SURFACE\_HIT} (3) and \code{BOTTOM\_HIT} (4). In passive runs without absorbing module outcomes, codes 3
 and 4 never occur because vertical clamping does not change status (\cref{sec:life-bc}); in runs with physics
 modules, an absorbing surface outcome sets \code{SURFACE\_HIT} (for \code{SURFACED} or surface \code{RETIRED})

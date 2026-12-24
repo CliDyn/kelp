@@ -37,6 +37,10 @@ several published global CMIP6 files write every point once and leave the halo
 columns, the halo row and the mirrored half of the fold row empty; these are filled
 from the cells they repeat. T/S samples, bathymetry and
 the `e3t` of the z*/vvl check are canonicalised silently.
+The positions of the T points allow for a few stray copies, which some published ORCA1
+grids have: when at most one repeated T point in 200 lies elsewhere than the cell it repeats, KELP
+takes the position of that cell and says so at mesh load. The corners (F points) must
+agree exactly.
 
 ## 3. Inputs
 
@@ -67,7 +71,8 @@ single file, a glob (sorted; no match refuses), or a list of files and globs
 (each glob entry is expanded in place); several files per grid or variable are
 joined along time (each file may have its own time epoch; the joined axis must
 be strictly increasing; grid_U, grid_V, and every scalar variable must share
-the same timestamps).
+the same timestamps). A list joins files of the same variables; a list of files with
+different variables, such as `[uo.nc, vo.nc]`, is refused: give each variable its own key.
 
 For `data.ncinput_scalars`, a variable found in `data.ncinput` is taken from
 there (the main file wins); any remaining requested variable is read from the

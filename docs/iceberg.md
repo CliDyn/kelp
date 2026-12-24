@@ -286,8 +286,7 @@ refused.
 
 **Where it runs.** FESOM2 meshes with node or element velocities, HEALPix meshes with
 `mesh.healpix_geometry: dual`, and C-grid meshes with velocities on the cell sides
-(`mesh.nemo_grid: cgrid` and `mesh.type: mitgcm`; MITgcm support is verified on synthetic
-files), in 2-D or 3-D z-levels, forward in time. `numerics.integrator` is `euler`, `rk2`
+(`mesh.nemo_grid: cgrid` and `mesh.type: mitgcm`), in 2-D or 3-D z-levels, forward in time. `numerics.integrator` is `euler`, `rk2`
 or `rk4`, `numerics.temporal_reconstruction` `linear`, `mode.uv_vertical` `layer`,
 `numerics.elem_search` `local` or `walk` ([localization.md](localization.md) section 7), and `time.on_exhausted` `stop`. On FESOM2 and HEALPix,
 `numerics.uv_interp` is `barycentric` or `leastsq` and `numerics.sample_interp` must be

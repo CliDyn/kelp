@@ -467,6 +467,9 @@ where $\Delta t_{\max}$ and $\Delta t_{\min}$ are the largest and smallest conse
 over $\mathcal{I}$. Measuring on unshifted source stamps is essential: after midpoint shifting, a missing
 6-hourly record at hour~12 (stamps at hours $0, 6, 18, 24$) produces shifted midpoints at $-3, 3, 12, 21$~h,
 whose last two intervals are both $9$~h, so a run that reads only the last three records would not notice the gap.
+Files interpolated in time from longer means to daily records pass this check and keep the slow drift of the means:
+only daily or finer output of the model helps. The same limit holds for the ice stream of \conf{mode: two\_state}, so
+the 5-day means of many MITgcm archives are refused in both modes.
 
 \emph{CF time bounds.} Whenever the time coordinate carries a \code{bounds} attribute naming a $(N_t, 2)$
 bounds variable, \fn{bounds\_check} verifies that every read record $k \in \mathcal{I}$ with finite bounds
@@ -1066,8 +1069,7 @@ with \conf{numerics.uv\_interp: side} set automatically:
     cell (\fn{cell\_floor}, in 2-D as well as 3-D); without levels they fall back to the nearest-node depth.
 \end{itemize}
 Complete YAML snippets for NEMO and MITgcm in both modes appear in \code{docs/sea\_ice/cgrid.md} \S14.
-MITgcm sea-ice runs are verified on synthetic files (\srcfile{tests/test\_side\_ice.py},
-\srcfile{tests/test\_side\_ice\_files.py}, \srcfile{tests/test\_side\_ice\_runs.py}).
+MITgcm \code{SIheff} is the ice volume per area: it belongs to \conf{volume\_var} or the stream role \code{volume}.
 
 \codeanchor{\fn{SideIce}, \fn{side\_ice}, \fn{side\_lock\_stage}, \fn{side\_step\_records},
 \fn{side\_ice\_step}, \fn{side\_ice\_inputs} (\srcfile{numerics/side\_ice.py}); \fn{SideStreams},

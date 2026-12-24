@@ -21,7 +21,7 @@ numbers) and write them to NetCDF or Zarr.
 
 ### Grid file (`mesh.meshpath`)
 
-`mesh.meshpath` points to **one** NetCDF file or Zarr store containing `XG`,
+`mesh.meshpath` points to **one** NetCDF file or Zarr store (a list is refused; merge the files as below) containing `XG`,
 `YG`, `hFacC`, `hFacW`, `hFacS`, `dxG`, `dyG`, `drF`, and `rA` (or `rAc`),
 plus optional `maskInC` and interface depths (`RF` or `Zp1`). It may be the
 velocity file itself when that file carries the grid variables. Variable names

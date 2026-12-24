@@ -213,8 +213,10 @@ water), `Q = 0` and `oil_n_not_lighter` increments.
       Hs = min(0.243, 0.0016 * sqrt(x)) * U^2 / g
       Tp = min(8.134, 0.286 * x^(1/3)) * U / g
 
-  giving `Hs = 0 m`, `Tp = 1 s` when `U10 <= 0`. This option feeds entrainment
-  only, never `modules.stokes`.
+  giving a calm sea, `Hs = 0 m` and `Tp = 1 s`, when `U10 <= 0` or when `Tp`
+  comes out below 0.1 s (at the default fetch, a wind below about 0.12 m/s).
+  A calm sea entrains nothing and is a usable sea state. This option feeds
+  entrainment only, never `modules.stokes`.
 
 **Entrainment event and intrusion depth (`post_step`).** After advection and
 beaching, a particle is eligible for entrainment only if it started the step as
@@ -379,7 +381,8 @@ This version does not model:
 - subsurface releases or blowout plume dynamics (all seeds must have depth `0`);
 - slick thickness evolution, surface spreading, or film-thickness-dependent
   droplet laws (such as Johansen et al., 2015);
-- shoreline holding capacity or refloating of stranded oil;
+- evaporation of stranded oil, shoreline holding capacity, or refloating of
+  stranded oil ([mass_budget.md](mass_budget.md): the stranded mass is an upper limit);
 - dissolution, biodegradation, photo-oxidation, oil–sediment aggregation, or
   encapsulation in growing sea ice;
 - a cover of sea ice or snow that hinders evaporation (none of the three

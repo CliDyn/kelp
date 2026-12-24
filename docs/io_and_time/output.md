@@ -51,7 +51,7 @@ axis.
 |---|---|---|---|---|
 | `trajectory` | `(trajectory)` | int32 | always | `cf_role = "trajectory_id"`, `long_name = "particle ID"`; values `particle_offset + 0 … P−1` (the global index of the particle in the whole release, also in a shard); int32, so a release holds at most 2³¹−1 particles (the writer and the shard merge refuse larger IDs) |
 | `time` | `(time)` | float64 | always | seconds; the time at the end of the recorded step; epoch, calendar and the no-epoch case in §5.2 |
-| `lon` | `(trajectory, time)` | float64 | always | `standard_name = "longitude"`, `units = "degrees_east"`; fill NaN |
+| `lon` | `(trajectory, time)` | float64 | always | `standard_name = "longitude"`, `units = "degrees_east"`, -180 .. 180 also for seeds given in 0 .. 360; fill NaN |
 | `lat` | `(trajectory, time)` | float64 | always | `standard_name = "latitude"`, `units = "degrees_north"`; fill NaN |
 | `z` | `(trajectory, time)` | float64 | always | `standard_name = "depth"`, `units = "m"`, `positive = "down"`; 0 in 2-D; fill NaN |
 | `status` | `(trajectory, time)` | int32 | always | `flag_values = 1 2 3 4`, `flag_meanings = "alive beached outside not_released"` (`outside`: left the ocean mesh, or left the area of a forcing file its drift needs, [surface_drift/missing_data.md](../surface_drift/missing_data.md) §4.1), `coordinates = "lat lon z"`; with `time.max_age_days`, `5` (`expired`) is added; in a run whose modules declare `surfaced` (`6`), `settled` (`7`) or `retired` (`8`), `flag_values` and `flag_meanings` list exactly the run's declared codes in sorted order (`TrajectoryWriter.declare_statuses`) |

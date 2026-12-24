@@ -19,7 +19,7 @@ stay `0`.
 | `oil_n_beached` | `post_resolve` | `ALIVE` or `SURFACED` at step start resolved to `BEACHED`. |
 | `oil_n_ts_invalid` | `update_state` | `SURFACED` or `ALIVE` at step start with an unusable temperature or salinity sample (`temp_ok == 0`, `salt_ok == 0`, or `salt < 0`). |
 | `oil_n_wind_invalid` | `update_state` | `SURFACED` at step start with an unusable wind sample when a Stage-2 wind process is active (entrainment, `medslik`, `fractions`, or `emulsification`). |
-| `oil_n_sea_state_invalid` | `post_resolve` | `SURFACED` at step start with entrainment on and an unusable sea state (`oil_sea_ok == 0`), subject to the ice and exit rules below. |
+| `oil_n_sea_state_invalid` | `post_resolve` | `SURFACED` at step start with entrainment on and an unusable sea state (`oil_sea_ok == 0`): missing or invalid waves. With `jonswap_from_wind` a wind too weak for waves is a calm sea and is not counted, and missing wind is counted in `oil_n_wind_invalid` only. The ice and exit rules below apply. |
 | `oil_n_ice_invalid` | `post_resolve` | `SURFACED` at step start with `ice_ramp: true` and resolved status not `OUTSIDE`, where the step-end ice sample has no valid concentration (`ice_conc_ok == 0`) or has `ice_conc > 0.3` with an all-masked velocity stencil (`ice_end_all_masked != 0`). |
 | `oil_n_not_lighter` | `update_state` | `SURFACED` at step start with entrainment on and usable T/S where `rho_o >= rho_w`. |
 | `oil_n_below_pour_point` | `update_state` | `SURFACED` at step start with an oil record and usable T/S where `T < pour_c`. |

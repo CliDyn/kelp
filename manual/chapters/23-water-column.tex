@@ -965,7 +965,7 @@ $\lvert\code{bf\_w}\rvert\,\lvert\dt\rvert > c_w\,\Delta z_{\text{layer}}$ for
 \code{bf\_layer\_cross\_steps}. Near the bed the sample ends at the last wet layer (\cref{sec:samp-modules}), for $T/S$ and for the
 biogeochemical fields alike, so the lower half of the bottom layer counts as neither. Finite negative algae or production values clip to $0$ without incrementing
 any counter. Optional \conf{guard.w\_max} adds static outer-step and (with $A_z$) sub-step layer-crossing
-warnings.
+warnings (\cref{sec:input-step}).
 
 \paragraph{What the biofouling model leaves out.} Open-ocean sinking--resurfacing oscillations remain an
 unobserved hypothesis, and biofilm densities above seawater have been measured mostly in coastal waters
@@ -1110,7 +1110,7 @@ held at $s_n$, $w$ is evaluated from that held index via \cref{eq:col-rs-w},
 $\lvert w\rvert\,\dt_{\text{abs}} > c_w\,\Delta z_{\text{layer}}$. Because $w$ is bounded a priori by
 $w_{\text{bound}} = \max(\lvert w_{\min}\rvert, \lvert w_{\max}\rvert)$, preflight automatically emits
 outer-step and (with $A_z$) sub-step layer-crossing guards from $c_w\Delta z_{\min}/w_{\text{bound}}$
-whenever $w_{\text{bound}} > 0$ (\conf{guard.w\_max} is refused).
+whenever $w_{\text{bound}} > 0$ (\conf{guard.w\_max} is refused); \cref{sec:input-step} says what they mean.
 
 \paragraph{Parameter-synthesis caveat and omitted processes.} \citet{richardson1995changes} fitted
 $T_s = \SI{25}{h}$ to chlorophyll loss from a tank surface layer ($W_s = \SI{0.22}{d^{-1}}$), whereas

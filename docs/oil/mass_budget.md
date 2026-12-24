@@ -99,6 +99,11 @@ coarser `mass_quantum_kg`. Under `numerics.output_float32: true`, trajectory
 records store `oil_mass` in `float32`, whereas the simulation state and
 statistics always compute and quantise from `float64`.
 
+**The stranded mass is an upper limit.** Oil on the coast (`beached`) keeps the
+mass with which it arrived: it stops evaporating, and it never floats again. Real
+stranded oil goes on losing its light fractions and is partly washed off by later
+tides and waves. State the stranded mass as an upper limit.
+
 ### The mass budget as a table
 
 Where is the oil, and how much has evaporated? The trajectory file and the

@@ -15,7 +15,9 @@
 - **`resume.py`** — the parts of a resumed run that need no time loop: the run record that makes two jobs the same run
   (`run_record`, `first_difference`), the search and check of the last complete checkpoint (`find_checkpoint`,
   `verify_checkpoint`), the wall-clock budget (`WallBudget`, exit status 75) and the stop at SIGTERM (`StopFlag`,
-  `install_sigterm`). It never imports `kelp.tracking`. Notes: [tracking.md](../tracking.md).
+  `install_sigterm`), and the outputs a run from step 0 replaces
+  (`replaced_stores(config, output_path)`, printed by the run and `kelp info`; one path per realization from
+  `realization_path`). It never imports `kelp.tracking`. Notes: [tracking.md](../tracking.md).
 - **`side_checks.py`** — pre-output checks for side-velocity runs (`refuse_run`
   allow-list + optional `reader.check_run`, `check_layout` checking agreement of
   declaration, `mesh.sides`, `probe_uv_layout`, and 3-D `mesh.sigma` vs

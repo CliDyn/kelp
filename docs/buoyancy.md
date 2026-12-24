@@ -192,7 +192,7 @@ Only near-neutral particles several millimetres across in a sharp pycnocline app
 
 Because `w_sink` varies with the water column, static preflight layer-crossing guards are not emitted in settling-law mode. Instead, whenever a particle starts a step `ALIVE` with a valid water sample, KELP checks whether `|w_sink| * |dt| > guard.layer_fraction * layer_dz` (strict inequality; `guard.layer_fraction` defaults to `0.5`, and `layer_dz` is the thickness of the model z-level layer holding the particle at step start). Each exceeding particle-step increments `buoyancy_layer_cross_steps`.
 
-If `buoyancy_layer_cross_steps` is large in the trajectory store or leg summary, particles are crossing a large fraction of a model layer (or multiple layers) on a single step-start sample of temperature and salinity. **Shorten `numerics.dt`** so `|w_sink| * |dt| <= guard.layer_fraction * layer_dz` — increasing vertical sub-steps (`numerics.diffusion.az_dt_sub_max`) does not re-sample temperature and salinity within a step and therefore does not reduce this count.
+If `buoyancy_layer_cross_steps` is large in the trajectory store or leg summary, particles are crossing a large fraction of a model layer (or multiple layers) on a single step-start sample of temperature and salinity. **Shorten `numerics.dt`** so `|w_sink| * |dt| <= guard.layer_fraction * layer_dz` — increasing vertical sub-steps (`numerics.diffusion.az_dt_sub_max`) does not re-sample temperature and salinity within a step and therefore does not reduce this count. What a step over several layers does to the result, and how to test it: [running.md](running.md), "Time step".
 
 ---
 

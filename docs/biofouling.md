@@ -186,7 +186,7 @@ On every step where a particle starts `ALIVE` with valid temperature and salinit
 
 Because `r_tot` and `bf_w` grow dynamically with the biofilm, `biofouling` has no built-in static speed bound. If you supply `guard.w_max` (m s⁻¹, positive), preflight emits an `OuterGuard("layer crossing", ...)` warning whenever `|dt| > guard.layer_fraction * dz_min / guard.w_max` and (when vertical `A_z` diffusion is enabled) a `"warn"` `SubstepGuard("layer crossing", ...)` against `dt_sub`. Without `guard.w_max`, `biofouling_guard_w_max` is recorded as `"none"` and only `bf_layer_cross_steps` monitors layer crossings.
 
-**When `bf_layer_cross_steps` is large:** particles are crossing more than half a model layer (or multiple layers) on a single step-start sample of `T`, `S`, and biogeochemistry. **Shorten `numerics.dt`** until the count is small — increasing `N_sub` does not re-sample fields within a step and does not reduce `bf_layer_cross_steps`.
+**When `bf_layer_cross_steps` is large:** particles are crossing more than half a model layer (or multiple layers) on a single step-start sample of `T`, `S`, and biogeochemistry. **Shorten `numerics.dt`** until the count is small — increasing `N_sub` does not re-sample fields within a step and does not reduce `bf_layer_cross_steps`. What a step over several layers does to the result, and how to test it: [running.md](running.md), "Time step".
 
 ---
 

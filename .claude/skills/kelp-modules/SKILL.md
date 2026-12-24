@@ -61,6 +61,7 @@ None runs with `integrator: rk45`. The table that decides is in `docs/capabiliti
    marked as assumed in the handback, with the source. Never invent one silently.
 4. Run `kelp info config.yaml`. It refuses a wrong combination with a text that ends in `valid: ...`:
    do what it says, and do not switch a check off. Read its lines on the module: numbers, sub-steps, warnings.
+   A layer-crossing warning is often stricter than needed: test with half the step (`docs/running.md`, "Time step").
 5. After the run read the last lines of the log (what happened to the particles) and the counters of missing
    input (`*_invalid_*_steps`, `*_missing_steps`, `berg_n_no_*`): they must be small, else the result
    rests on gaps in the forcing.

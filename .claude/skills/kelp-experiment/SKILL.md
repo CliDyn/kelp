@@ -151,8 +151,8 @@ Each step exists because skipping it cost a rerun at least once.
    **After generating configs, run the config check (references/campaign-templates.md) immediately,
    on every config** — a failing assert is the expected outcome the first time;
    an assert that can pass while the key is unset (`is None or …`) is not a
-   check; a `grep` is not a check (a key in the wrong section is silently
-   ignored and the grep still finds it).
+   check; a `grep` is not a check (a key in the wrong section has no
+   effect, and the grep still finds it).
 
 5. **Load-probe at the TARGET particle count before committing compute.** Measure
    peak **RAM**, **per-step** wall time, **per-record output size**, and — easy to

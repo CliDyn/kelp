@@ -166,7 +166,7 @@ The readers differ in how they discover grids, handle vertical axes, and check v
 
 Every auxiliary stream must declare its own record clock; the primary run's \conf{data.time\_*} settings never
 apply to streams. Exactly one of two forms is required (\srcfile{core/config.py}, \srcfile{engine/streams.py}),
-covering the three conventions encountered in ocean and atmospheric archives:
+covering the conventions encountered in ocean and atmospheric archives:
 \begin{enumerate}[leftmargin=1.5em]
   \item \emph{Means stamped at the window end.} Fixed-cadence means may set \conf{time\_averaging: mean} (which
     shifts each timestamp to the midpoint between consecutive stamps, placing record~0 half an interval before
@@ -177,6 +177,9 @@ covering the three conventions encountered in ocean and atmospheric archives:
     exact calendar window centre and refuses missing months; \conf{time\_averaging: mean} accepts regular
     calendar months or years with a warning because its extrapolated first-record midpoint can differ from the
     true calendar centre by up to \SI{1.5}{\day}.
+  \item \emph{Means stamped at the window centre.} NEMO and CMIP6 output takes \conf{time\_stamp: centre} with
+    \conf{time\_window}; \conf{time\_averaging: mean} would place every record half a window early and is warned of
+    where the time bounds or the reader show the centre (\cref{sec:input-timeavg}).
   \item \emph{Means stamped at the window start.} Archives converted from GRIB often carry the reference time at
     the start of each averaging window; setting \conf{time\_stamp: start} with \conf{time\_window} places each
     record at its window centre (whereas \conf{time\_averaging: mean} would place every record a full window

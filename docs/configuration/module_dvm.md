@@ -244,9 +244,11 @@ runs reproduce the uncut run bit for bit.
     diffusion off.
   - *Outer-step warning:* whenever `Δz_min` is finite, preflight also emits an
     `OuterGuard("layer crossing per step", 0.5 · Δz_min / max(w_down, w_up))`,
-    warning when `max(w_down, w_up) · |dt| > 0.5 · Δz_min` (naming
-    `dt = <bound> s`; more sub-steps do not reduce the horizontal/vertical
-    splitting over an outer step). With `light.source: swr | par0` the light is
+    warning when `max(w_down, w_up) · |dt| > 0.5 · Δz_min` and naming a `dt`
+    that satisfies it and lands on the records (more sub-steps do not help).
+    The depths of the particles stay right in a longer step; only the change of
+    the current over the crossed layers is missed ([running.md](../running.md),
+    "Time step"). With `light.source: swr | par0` the light is
     held over the outer step, so sub-steps do not refine the switch: preflight
     emits `OuterGuard("switch timing", dt_switch)` instead of the sub-step
     guard, warning when `|dt| > dt_switch`.

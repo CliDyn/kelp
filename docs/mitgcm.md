@@ -95,4 +95,4 @@ averaged onto cell centres and no vector rotation is needed:
 - Single-face lon-lat or curvilinear z-coordinate grids only; cubed-sphere / `llc` multi-face grids, unjoined tiles, Cartesian grids, pressure coordinates, ice shelves, `mesh.crop_bbox`, and raw `.data`/`.meta` files are refused.
 - W is computed from continuity with layer thicknesses at rest (`data.ncinput_w`, `mode.var_w`, `UVELMASS`/`VVELMASS` refused); runs with a moving free surface carry a small error near the surface.
 - 3-D vertical mixing supports constant `diffusion.az_const` only (`diffusion.var_az` is refused).
-- Physics modules follow the shared C-grid rules ([cgrid_modules.md](cgrid_modules.md)); MITgcm: sea ice and icebergs were checked on synthetic files only. Full limits and refusals: [mitgcm/refusals.md](mitgcm/refusals.md) §7, §8.
+- Physics modules follow the shared C-grid rules ([cgrid_modules.md](cgrid_modules.md)). Full limits and refusals: [mitgcm/refusals.md](mitgcm/refusals.md) §7, §8.

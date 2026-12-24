@@ -21,7 +21,8 @@ the readers, the resolved axis or the run clock. `kelp.readers` and `cftime` are
 - **`SourceAxis`** (frozen): `seconds` (float64, every record's decoded stamp in seconds after the first record of
   the first source), `labels` (ISO text in the axis' calendar, `2005-01-01T23:15:00`), `files` (`(path, first
   merged index, record count)` per source), `widths` (CF bounds width per record in seconds, NaN for a source
-  without bounds; None when no source has bounds) and `bounds` (`(lower, upper)` ISO text per record, None for a
+  without bounds; None when no source has bounds), `leads` (the part of the window before the stamp, in seconds,
+  as `widths`) and `bounds` (`(lower, upper)` ISO text per record, None for a
   record without; None when no source has bounds).
 - **`source_axis(sources, time_name="time")`:** the header pass over the `(path, dataset)` sources of the ice
   velocity, in time order, as the reader's own opener opened them — the stamps as written, before the midpoint
@@ -50,7 +51,8 @@ the readers, the resolved axis or the run clock. `kelp.readers` and `cftime` are
   consecutive needed records on `axis.seconds`. Fewer than two records: `ValueError("the ice cadence cannot be
   established from one record")`. Refused when the largest interval exceeds `86 400 + 60` s, or the largest minus
   the smallest exceeds 60 s; the message names the largest interval (the first on a tie), its two records (index
-  and stamp), and for the spread the smallest interval too; no hint text. On the source stamps because the midpoint
+  and stamp), and for the spread the smallest interval too; the interval refusal asks for daily or finer output
+  (`streams.DAILY_TEXT`, shared with a stream whose limit is one day and has no key). On the source stamps because the midpoint
   shift hides a missing record: six-hourly stamps at hours 0, 6, 18, 24 become -3, 3, 12, 21 h, whose last two
   intervals are both 9 h.
 - **`bounds_check(axis, indices, cadence_s)`:** no-op when `axis.widths is None`; else a needed record with a finite

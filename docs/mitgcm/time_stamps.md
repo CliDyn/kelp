@@ -1,6 +1,6 @@
 # MITgcm: time stamps
 
-> **Covers:** MITgcm diagnostics average vs snapshot timestamps, `data.time_averaging` and `time_stamp`/`time_window`, files without a calendar, `xmitgcm` iteration numbers, steady flow and single-record runs, and multi-file epochs.
+> **Covers:** MITgcm diagnostics average vs snapshot timestamps, `data.time_averaging` and `time_stamp`/`time_window`, thinned means, the record distance of sea ice, files without a calendar, `xmitgcm` iteration numbers, steady flow and single-record runs, and multi-file epochs.
 > **Index of the guide:** [mitgcm.md](../mitgcm.md); the sections keep their numbers over all its pages.
 > **Code:** `src/kelp/readers/mitgcm/reader.py:MitgcmReader`, `src/kelp/readers/mitgcm/_declare.py`.
 > **Verified at:** see `docs/doc_map.yaml` (stamped via check_doc_sync --bless).
@@ -19,6 +19,23 @@
   [io_and_time/time_axis.md](../io_and_time/time_axis.md) §3). Use them in place of `data.time_averaging` for
   post-processed datasets stamped at the start or centre of calendar months or
   other intervals.
+- **Thinned means.** `mean` takes the averaging length from the distance of the
+  records. Where an archive keeps only some of the means, that is too long: with every
+  8th 5-day mean the records are 40 d apart and `mean` places each of them 17.5 d
+  too early, without a warning. Set the distance of the records as window and half
+  the averaging length as negative offset instead:
+
+  ```yaml
+  data:
+    time_stamp: instant
+    time_window: 40 d       # the distance of the records
+    time_offset: -60 h      # half of the 5-day averaging length
+  ```
+
+- **Sea ice needs daily records.** `modules.sea_ice` refuses records further apart
+  than one day, so the 5-day means of many archives do not run
+  ([sea_ice/cgrid.md](../sea_ice/cgrid.md) §14.1). `modules.iceberg` takes them with
+  `ice_max_interval_d: 5`.
 - **Files without a calendar.** Time axes with bare units (`s`, `seconds`) and
   no reference date remain numeric seconds on the run clock.
 - **Iteration numbers from `xmitgcm`.** Opening raw MITgcm output in `xmitgcm`

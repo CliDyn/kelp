@@ -34,6 +34,36 @@ is in the README's *Config file reference* and, with full prose, in
   interval, the start a whole number of steps from a record), or the run is
   refused at startup.
 
+**Choosing a step.** A step should carry a particle over less than one mesh cell,
+and it should be shorter than the interval of the wind, currents and tides that
+matter. The first limit is the cell width divided by the fastest speed; take a
+fraction of it. A 1/6 degree cell at 40 N is about 14 km wide, a current of 1 m/s
+crosses it in 4 h, so 1 h is a good start. The test is a second run with half the
+step. Nothing warns of a step that is too long: on a 1/6 degree box with 3-hourly
+wind, after 10 days, particles lay 7 km (median) from those of a run at 1 h when
+the step was 1 day, and 21 km when it was 5 days; the largest distances were 210
+to 250 km.
+
+**The layer-crossing warning of settling and swimming particles.** `buoyancy`
+with prescribed speeds, `dvm`, `regulated_sinking` and, with `guard.w_max`,
+`biofouling` warn when a particle can cross more than a set part (half by
+default) of the thinnest layer in one step. In every step the current moves the
+particle first, near the depth where the step starts, and the vertical motion of
+the module follows. In a step over several layers the particle therefore misses
+the change of the current over them. With `buoyancy` at prescribed speeds and
+`dvm` the depth stays right. With `biofouling`, `regulated_sinking` and the
+settling laws of `buoyancy` (which count such steps in the output instead of
+warning) the vertical speed too follows from the water where the step starts.
+
+The limit is often much stricter than the result needs, because it takes the
+thinnest layer of the whole mesh: a thin layer at the surface, or one thin bottom
+cell of a C-grid. The warning names a `dt` that satisfies it and lands on the
+records; more vertical sub-steps do not help. Whether you need that `dt` shows
+the run with half the step. Two examples: sinking beads ended the same at 1800 s
+and at 450 s (348 alive, 34 outside, 3618 settled against 350, 32 and 3618), and
+larvae with `dvm` on a grid of 75 levels were at the right depths at 900 s where
+the warning asked for 10 s.
+
 Mechanics of the time axis (auto-detection, `file_dt`, the time-averaging
 midpoint shift) are in [`io_and_time.md`](io_and_time.md).
 
@@ -80,10 +110,14 @@ the **end** of the averaging window. Set `time_averaging: mean` to shift each
 timestamp to the window midpoint; `instant` for snapshots. If unset, KELP
 warns and suggests a default by mesh type (FESOM2, HEALPix, and MITgcm → `mean`, FESOM-C and NEMO → `instant`; for MITgcm state files and snapshots set `instant`).
 Output whose stamps are not the end of the window — a mean stamped at the START of its day or
-month, as stores written from GRIB with the reference time are (`healpix.md` §2) — needs
-`data.time_stamp` + `data.time_window` (e.g. `start` + `calendar_day`) in place of
+month, as stores written from GRIB with the reference time are (`healpix.md` §2), or at the CENTRE
+of its window, as NEMO (XIOS) and CMIP6 means are (`nemo/inputs_and_layouts.md` §3) — needs
+`data.time_stamp` + `data.time_window` (e.g. `start` + `calendar_day`, or `centre` + `calendar_month`) in place of
 `time_averaging`, for every mesh type: each record then sits at the centre of its window, and no
 midpoint shift follows (`configuration/data.md` §5, `io_and_time/time_axis.md` §3).
+`kelp run` and `kelp info` warn when `mean` meets stamps at the centre: where the time bounds of the
+files show it, or, in files without bounds, where the model is known to stamp so (NEMO). The run goes
+on with the records half a window early.
 FESOM 1.4 (`mesh.type: fesom14`) is the exception: its reader resolves what time each record
 represents (the window centre of a mean, from the files' time bounds or the raw output schedule, or
 from `data.time_stamp` + `data.time_window`), so leave `time_averaging` unset — it is refused there
@@ -250,7 +284,10 @@ true`) tells them apart by its `criteria`: `coastal_element` and `on_failure` st
 particle at every edge of the mesh, at any depth, so the open boundary of a regional mesh
 counts as coast too, `depth` in water shallower than `depth_min` (`beaching.md`). On a
 C-grid path (NEMO `nemo_grid: cgrid`, MITgcm) no flow crosses a coast, so without physics modules and without beaching `outside` is the open edge
-and the note is absent. In a run with physics modules and beaching off,
+and the note is absent. `outside (interpolation_failed)` is then no error: it counts the particles that left
+over an open edge of a crop when a trial point of the Runge-Kutta step crossed the edge first
+(`out_of_bounds` when only the end of the step did, so add the two), and the seeds outside the mesh.
+In a run with physics modules and beaching off,
 wind, waves, or a horizontal diffusion kick can carry a particle onto or across land (`beaching.md` section 7), where it ends
 `outside` (`OUT_OF_BOUNDS`) at its step-start position; the end of the run prints how many
 particles left the water at the coast (`pushed onto or across land`, counted on C-grid meshes only) and how many started in a land cell. With `numerics.beaching`
@@ -294,7 +331,9 @@ README reference and [`configuration.md`](configuration.md); the mechanics are i
 ## Output and restart
 
 Set `data.output_path` to stream trajectories to disk (backend by extension:
-`.nc` → NetCDF, `.zarr` → Zarr; empty = keep in RAM). Enable periodic restart
+`.nc` → NetCDF, `.zarr` → Zarr; empty = keep in RAM). A run without `--resume`
+**replaces** an output that already exists there, the statistics store included;
+`kelp run` and `kelp info` name every file it replaces. Enable periodic restart
 checkpoints with `numerics.checkpoint_freq: N` (written into the same file).
 
 ```python

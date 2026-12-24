@@ -322,7 +322,7 @@ modules:
 ```
 
 **MITgcm (`mesh.type: mitgcm`)**, 3-D with ocean output (`UVEL`, `VVEL`, `THETA`, `SALT`)
-and sea ice (`SIuice`, `SIvice`, `SIarea`, `SIheff`; verified on synthetic files):
+and sea ice (`SIuice`, `SIvice`, `SIarea`, and `SIheff`, the ice volume per area):
 
 ```yaml
 mode:

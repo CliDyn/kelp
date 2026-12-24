@@ -313,7 +313,9 @@ physics modules and beaching off, a particle pushed onto or across land ends \co
 \conf{numerics.beaching} enabled it strands as \code{BEACHED}; \cref{sec:mod-sides,sec:life-beach}). The layout
 of the raster --- east-west halo columns, a T- or F-point-pivot north fold, with or without the halo, or
 a crop with open edges --- is read from the coordinates, and every raster is brought to one canonical
-form, so the seam and the fold become ordinary interior sides of \fn{Mesh.sides}. Three-dimensional runs use z-levels with partial
+form, so the seam and the fold become ordinary interior sides of \fn{Mesh.sides}. Repeated corner points must agree
+exactly; of the repeated T-points one in 200 may lie elsewhere, as on some published ORCA1 grids, and then takes the
+position of the cell it repeats. Three-dimensional runs use z-levels with partial
 bottom cells and a vertical velocity recomputed from the continuity of the side fluxes; the step runs in
 a fractional level coordinate. The grid may be rotated (\cref{ch:frame}). The user page
 \code{docs/nemo.md} lists the inputs, the refused options and the validation.

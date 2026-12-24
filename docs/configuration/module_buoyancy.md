@@ -209,8 +209,10 @@ behaviour, capabilities, drivers, attributes, and records.
     positive `|Δσ|` times median wet depth), preflight forms the bound
     `c_w · Δz_min / max|w_sink|` (keeping `n_sub = 1`; the module never raises
     `N_sub` on its own):
-    - an outer-step guard warns whenever `|dt|` exceeds the bound (naming
-      `dt = <bound> s` and noting that more sub-steps do not satisfy it);
+    - an outer-step guard warns whenever `|dt|` exceeds the bound, naming a
+      `dt` that satisfies it and lands on the records (more sub-steps do not
+      help); what a longer step does to the result, and why the bound is often
+      stricter than needed: [running.md](../running.md), "Time step";
     - when the vertical `A_z` kick is active, a sub-step guard also warns
       whenever `dt_sub` exceeds the bound (naming `N_sub = ceil(|dt| / bound)`).
     - For non-constant sources (`seed_column`, `uniform`, `normal`,

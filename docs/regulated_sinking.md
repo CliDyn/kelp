@@ -113,7 +113,7 @@ Because `rs_w` is bounded by `w_bound = max(|w_min|, |w_max|)` (in `m s-1`), pre
 - When vertical `A_z` diffusion is enabled, it also emits a `"warn"` `SubstepGuard("layer crossing", ...)` against `dt_sub`.
 - When `w_min = w_max = 0`, no guard is emitted and `regulated_sinking_guard_w_max = 0.0`.
 
-During the run, every `ALIVE` particle-step with `|rs_w| * |dt| > guard.layer_fraction * layer_dz` (strict inequality, default `layer_fraction = 0.5`) increments `rs_layer_cross_steps`. If `rs_layer_cross_steps` is large, **shorten `numerics.dt`** so particles do not cross a large fraction of a model layer on one step-start DIN sample; raising `N_sub` does not re-sample DIN within a step and does not reduce `rs_layer_cross_steps`.
+During the run, every `ALIVE` particle-step with `|rs_w| * |dt| > guard.layer_fraction * layer_dz` (strict inequality, default `layer_fraction = 0.5`) increments `rs_layer_cross_steps`. If `rs_layer_cross_steps` is large, **shorten `numerics.dt`** so particles do not cross a large fraction of a model layer on one step-start DIN sample; raising `N_sub` does not re-sample DIN within a step and does not reduce `rs_layer_cross_steps`. What a step over several layers does to the result, and how to test it: [running.md](running.md), "Time step".
 
 ---
 

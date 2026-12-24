@@ -119,10 +119,10 @@ is created:
 
 A stream must always declare what its timestamps represent; the primary run's
 `data.time_*` settings do **not** apply to streams. Omitting both clock forms
-is refused with guidance naming the three common cases:
+is refused with guidance naming the common cases:
 
-1. **Means stamped at the window end** (typical ocean or biogeochemistry model
-   output):
+1. **Means stamped at the window end** (FESOM2, MITgcm and most other model
+   output, but not NEMO):
    - fixed-cadence means: `time_averaging: mean` shifts each timestamp to the
      midpoint between consecutive stamps (the first record half an interval
      earlier), or declare the exact window with `time_stamp: end` and
@@ -135,12 +135,18 @@ is refused with guidance naming the three common cases:
      calendar months or years are accepted with one warning pointing to the
      stamp options (because the first record's midpoint is extrapolated from
      the first interval, which can be up to 1.5 days off for a calendar month).
-2. **Means stamped at the window start** (for example stores written from GRIB
+2. **Means stamped at the window centre** (NEMO, whose XIOS server writes the
+   centre into `time_counter`, and CMIP6 output):
+   - set `time_stamp: centre` and `time_window: <window>` (such as `5 d` or
+     `calendar_month`). `time_averaging: mean` would place every record half a
+     window early; KELP warns of that where the time bounds of the files show
+     the centre or, without bounds, where the reader is `nemo`.
+3. **Means stamped at the window start** (for example stores written from GRIB
    using the reference time):
    - set `time_stamp: start` and `time_window: <window>` (such as `1 h` or
      `calendar_day`). Using `time_averaging: mean` on start-stamped data would
      place every record a whole window early.
-3. **Instantaneous snapshots**:
+4. **Instantaneous snapshots**:
    - set `time_averaging: instant` (or `time_stamp: instant` with
      `time_window`). Each record stays at its decoded timestamp.
 
@@ -391,7 +397,10 @@ one record earlier under `time_averaging: mean` when that record exists):
   the refusal names both the module and that key
   (`longer than the limit of <limit> s of modules.<m>; give the stream records
   at the module's cadence, or raise modules.<m>.<key>`); a module
-  without that key (such as `modules.dvm`) gets `longer than the module's limit of <limit> s`. If
+  without that key (such as `modules.dvm`) gets `longer than the module's limit of <limit> s`.
+  `modules.sea_ice` has a fixed limit of one day; there only daily or finer
+  output of the model helps ([sea_ice/pure.md](sea_ice/pure.md), "Cadence on
+  the source stamps"). If
   every planned sample lands on a single record, the
   check inspects the record's adjacent source intervals instead; a stream with
   only one record total is refused when a module sets a cadence limit. For
