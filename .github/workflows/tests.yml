@@ -8,7 +8,7 @@ on:
 jobs:
   pytest:
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
@@ -26,23 +26,35 @@ jobs:
           pip install -e '.[all]'
       - name: Fast suite with a skip budget
         env:
-          # The suite in four jobs side by side (KELP_TEST_SHARD, see
-          # tests/conftest.py), each in four test processes, plus one job for
-          # the tests marked heavy (long pure-Python oracles), run alone in one
-          # process.  Three Numba threads, the most the thread-invariance
+          # The short set: every test function, at most KELP_TEST_CASES cases
+          # of each parametrized one.  The full suite runs before a push, in
+          # fresh environments (docs/dev/testing.md).  Do not add jobs or
+          # raise the time limit when the suite grows: shorten the set.
+          # Four jobs side by side (KELP_TEST_SHARD, see tests/conftest.py),
+          # each in four test processes, plus one job for the tests marked
+          # heavy (long pure-Python oracles), run alone in one process.  Three Numba threads, the most the thread-invariance
           # tests ask for.  Every process compiles into its own cache below
           # NUMBA_CACHE_DIR.
           SHARD: ${{ matrix.shard }}
+          KELP_TEST_CASES: "2"
           NUMBA_NUM_THREADS: "3"
           NUMBA_CACHE_DIR: .tmp/numba
         run: |
           set -o pipefail
+          opts="-q -p no:cacheprovider -rs --durations=20"
           if [ "$SHARD" = heavy ]; then
-            sel="heavy and not slow"; par=""
+            python -m pytest tests -m "heavy and not slow" $opts 2>&1 | tee pytest.log
           else
-            export KELP_TEST_SHARD="$SHARD"; sel="not slow and not heavy"; par="-n 4 --dist worksteal"
+            # Compiled code stays in memory as long as its process lives; a
+            # runner that is full is shut down without a failed test.  So a
+            # file stays in one process (loadfile), which compiles its kernels
+            # once, and the part runs in two passes, i and i+4 of 8.
+            i=${SHARD%/*}
+            for part in "$i/8" "$((i + 4))/8"; do
+              KELP_TEST_SHARD="$part" python -m pytest tests -m "not slow and not heavy" \
+                $opts -n 4 --dist loadfile 2>&1 | tee -a pytest.log
+            done
           fi
-          python -m pytest tests -m "$sel" -q -p no:cacheprovider -rs $par --durations=40 2>&1 | tee pytest.log
           python - <<'EOF'
           import re, sys
           log = open("pytest.log").read()
@@ -50,8 +62,8 @@ jobs:
           # (a numba/atexit message, "Exception ignored in:") would hide it.
           if "passed" not in log and "failed" not in log:
               sys.exit("no pytest summary line found in pytest.log")
-          hits = re.findall(r"(\d+) skipped", log)
-          n = int(hits[-1]) if hits else 0      # pytest omits the token at zero
+          # one summary line per pass; pytest omits the token at zero
+          n = sum(int(k) for k in re.findall(r"\d+ passed.*?(\d+) skipped", log))
           # Baseline on a runner with the [all] extras and no KELP_TEST_* data:
           # 67 over the whole suite = 40 data-gated + 8 PLOT_3D + 10
           # conditional on the method or the platform + 9 statistics checks

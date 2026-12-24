@@ -19,7 +19,13 @@ python -m pytest tests/test_beaching.py   # one module: the usual loop while you
 ```
 
 `tests/conftest.py` gives every xdist worker its own Numba cache under `.tmp/numba/<worker>` and limits Numba to 8 threads
-unless `NUMBA_NUM_THREADS` is set. `KELP_TEST_SHARD=i/n` runs one of `n` parts of the suite, as the CI does.
+unless `NUMBA_NUM_THREADS` is set. `KELP_TEST_SHARD=i/n` runs one of `n` parts of the suite;
+`KELP_TEST_CASES=k` runs every test function with at most its first `k` parameter sets.
+
+**What the CI runs.** The CI uses both variables: every test function runs, not every combination of its parameters. The full
+suite is run by hand before a push, in fresh environments with Python 3.11 and 3.12 and the newest libraries. A new test
+whose cases differ in what they protect is therefore two tests, not one test with two parameter sets. When the CI gets
+slower, shorten its set; do not add jobs.
 
 | Marker | Meaning |
 |---|---|
