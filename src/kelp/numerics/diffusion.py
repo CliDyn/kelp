@@ -542,7 +542,7 @@ def _loop_az_kick_zlevel(z, alive, nn, has_field, az_field, az_const,
 @njit(parallel=True, cache=True)
 def _loop_az_kick_sub_steps(z, alive, z_bot, z_top, nn, has_field, az_field,
                             az_const, z_levels, dt_sub, n_sub,
-                            seed, real_id, step_i, z_out, pid_offset):
+                            seed, real_id, step_i, z_out, pid_offset, stretch=None):
     """``n_sub`` vertical Az kicks of ``dt_sub`` seconds (> 0) per alive particle.
 
     A field is read again at the depth each kick reaches
@@ -550,13 +550,24 @@ def _loop_az_kick_sub_steps(z, alive, z_bot, z_top, nn, has_field, az_field,
     The same numbers as the vertical column step of the physics modules
     without a velocity term: sub-step ``k`` draws under the component
     ``(k << 32) | COMP_VERTICAL``.
+
+    ``stretch`` (None: layers at rest) is the stretch ``J`` of each particle's column, whose
+    field is given on the axis at rest: the kick is made there, at ``z / J``, with the time
+    ``dt_sub / J^2``, which spreads and drifts in metres of now as ``dt_sub`` does in a column
+    with the layers at ``J z_levels``.  A constant Az is in metres and does not see it.
     """
     for i in prange(z.shape[0]):
         zi = z[i]
         if alive[i]:
             pid = np.uint64(pid_offset) + np.uint64(i)
             for k in range(n_sub):
-                if has_field:
+                if has_field and stretch is not None:
+                    js = stretch[i]
+                    zi = js * az_field_kick(zi / js, z_top, z_bot[i] / js, az_field, z_levels,
+                                            nn[i], dt_sub / (js * js), seed, real_id, pid,
+                                            step_i, k)
+                    zi = min(max(zi, z_top), z_bot[i])
+                elif has_field:
                     zi = az_field_kick(zi, z_top, z_bot[i], az_field, z_levels, nn[i],
                                        dt_sub, seed, real_id, pid, step_i, k)
                 else:

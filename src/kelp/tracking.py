@@ -4387,7 +4387,7 @@ def _run_single_realization(
             state, update_stored = update_step.run(
                 state, t=_step_start(), g=global_step_i, dt_abs=dt,
                 time_dir=direction, samples=step_samples, real_id=realization_id,
-                pid_offset=particle_offset)
+                pid_offset=particle_offset, stretch=getattr(vel, "stretch", None))
         # Rotated frame: the start position, where the integrators evaluate
         # the recorded u/v — the base point for their un-rotation at record
         # time (copies: cheap, and immune to any in-place update further
@@ -4555,7 +4555,7 @@ def _run_single_realization(
                 recon=recon, step_len=step_len, sigma_eta_start=sigma_eta_start,
                 sigma_eta_end=sigma_eta_end, diff_args=diff_args, t_n=_step_start(),
                 g=global_step_i, time_dir=direction, real_id=realization_id,
-                particle_offset=particle_offset,
+                particle_offset=particle_offset, stretch_end=stretch_end,
                 **({"samples": step_samples} if step_samples is not None else {}))
             module_proposals = (_proposal,)
         state_pre = None
@@ -4637,7 +4637,12 @@ def _run_single_realization(
                 if _name in _names:
                     step_inputs[_name] = (np.zeros(state.n_particles) if _value is None
                                           else _value)
-            if "eta_nn" in _names:
+            if "eta_nn" in _names and stretch_end is not None:
+                # moving layers: the elevation their thickness holds, at the step end
+                from .engine.column import cell_elevation
+                step_inputs["eta_nn"] = cell_elevation(
+                    mesh, state, ~np.isin(state.status, _IGNORE_PROPOSALS), stretch_end)
+            elif "eta_nn" in _names:
                 # the elevation at the step end: the bracket of the clock after the step (none
                 # at the end of the records: the step's own); discrete mode the next record,
                 # else the step's
@@ -4662,6 +4667,7 @@ def _run_single_realization(
                 sigma_eta_start=sigma_eta_start, sigma_eta_end=sigma_eta_end,
                 t_n=_step_start(), g=global_step_i, time_dir=direction,
                 real_id=realization_id, particle_offset=particle_offset, ice=ice_in,
+                stretch_end=stretch_end,
                 **({"samples": step_samples} if step_samples is not None else {}),
                 **({"step_inputs": step_inputs} if step_inputs else {}))
             module_proposals = module_proposals + post_proposals

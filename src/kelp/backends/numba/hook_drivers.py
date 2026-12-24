@@ -111,7 +111,9 @@ passed at call time, so a new value reuses the compiled driver), or the same
 constant as an ``int64`` under the name ``const_int.<name>`` (one layout key; a
 loop bound of ``ops.fori_loop``).  A column
 term that reads ``n_j2000`` reads ``n_j[k]`` in sub-step ``k``: the driver
-then takes the array ``n_j`` (one value per sub-step) after ``consts``.  A
+then takes the array ``n_j`` (one value per sub-step) after ``consts``.  The
+column driver of a run with moving layers and an ``A_z`` field takes the array
+``stretch`` (one value per particle) after these.  A
 post_step kernel that reads ``cal_md0``, ``cal_md`` or ``cal_dyear`` (scalars
 of the step) makes the post driver take the three scalars after ``consts``.  A
 driver whose kernels read none of these inputs and write no property has the
@@ -746,15 +748,31 @@ _COLUMN_SIGNATURE = ("alive", "z_in", "z_bot", "nn", "release_g", "pid_offset", 
                      "top_reason", "top_stop", "bot_status", "bot_reason", "bot_stop", "consts")
 
 
+#: the kick in a field ``A_z``: with layers at rest, and with moving ones on the axis at rest (the
+#: expressions of :func:`kelp.numerics.diffusion._loop_az_kick_sub_steps`)
+_FIELD_KICK = (
+    "                        z_refl = az_field_kick(z, z_top, zb, az_field, z_levels, nn[i],",
+    "                                               dt_sub, seed, real_id, pid, g, k)")
+_FIELD_KICK_MOVING = (
+    "                        js = stretch[i]",
+    "                        z_refl = js * az_field_kick(z / js, z_top, zb / js, az_field, z_levels,",
+    "                                                    nn[i], dt_sub / (js * js), seed, real_id,",
+    "                                                    pid, g, k)",
+    "                        z_refl = min(max(z_refl, z_top), zb)")
+
+
 def _render_column(terms: Tuple[BoundKernel, ...], particle: Tuple[str, ...],
-                   constants: Tuple[str, ...], closure: Sequence[str]) -> str:
+                   constants: Tuple[str, ...], closure: Sequence[str],
+                   stretch: bool = False) -> str:
     lines = _dg._render_header(terms, closure, generator=_GENERATOR, imports=(
         "import math",
         "from kelp.numerics.diffusion import _standard_normal, az_field_kick, reflect_depth",
     ))
     # the solar time argument only for terms that read it: every other text stays as it was
     solar = ["n_j"] if _reads(terms, "n_j2000") else []
-    signature = (list(_COLUMN_SIGNATURE) + solar + [f"p_{j}" for j in range(len(particle))]
+    moving = ["stretch"] if stretch else []
+    signature = (list(_COLUMN_SIGNATURE) + solar + moving
+                 + [f"p_{j}" for j in range(len(particle))]
                  + ["z_out", "out_status", "out_reason"])
     lines += [
         "",
@@ -770,8 +788,7 @@ def _render_column(terms: Tuple[BoundKernel, ...], particle: Tuple[str, ...],
         "            for k in range(n_sub):",
         "                if kick:",
         "                    if zlevel and has_field:",
-        "                        z_refl = az_field_kick(z, z_top, zb, az_field, z_levels, nn[i],",
-        "                                               dt_sub, seed, real_id, pid, g, k)",
+        *(_FIELD_KICK_MOVING if stretch else _FIELD_KICK),
         "                    else:",
         "                        xi = _standard_normal(seed, real_id, pid, g,",
         "                                              (np.uint64(k) << np.uint64(32))",
@@ -816,11 +833,14 @@ def _render_column(terms: Tuple[BoundKernel, ...], particle: Tuple[str, ...],
     return "\n".join(lines)
 
 
-def render_column_driver(terms: Sequence[BoundKernel], layout: HookLayout) -> str:
+def render_column_driver(terms: Sequence[BoundKernel], layout: HookLayout, *,
+                         stretch: bool = False) -> str:
     """The Python source of the column driver of ``terms`` (none: the kick only).
 
-    ``drive(<the column arguments>, [n_j,] <particle arrays>, z_out,
+    ``drive(<the column arguments>, [n_j,] [stretch,] <particle arrays>, z_out,
     out_status, out_reason)``; see the module docstring for one sub-step.
+    ``stretch`` True: a run with moving layers and an ``A_z`` field, whose kick
+    is made on the axis at rest; only then the argument ``stretch`` exists.
     Term inputs: ``t`` (``t_n + (k·dt_sub)·time_dir``), ``age`` (``(g -
     release_g[i])·dt + k·dt_sub``), ``dt``, ``time_dir``, ``z_refl``,
     ``dt_sub``, ``sub_step`` (``k``), ``z_top``, ``z_bot`` (the particle's
@@ -838,7 +858,7 @@ def render_column_driver(terms: Sequence[BoundKernel], layout: HookLayout) -> st
     terms = _check_terms(terms, _COLUMN)
     particle, constants = _check_layout(layout, _COLUMN, ())
     closure = _dg.kernel_closure([term.spec.function for term in terms])
-    return _render_column(terms, particle, constants, closure)
+    return _render_column(terms, particle, constants, closure, stretch)
 
 
 # ---------------------------------------------------------------------------
@@ -1589,15 +1609,22 @@ class ColumnDriver(_HookDriver):
     the ``A_z`` kick only).  Construction renders the source, walks the
     terms and :data:`TEMPLATE_ROOTS` ``["column"]`` once and builds the file
     in ``folder`` (as :class:`InitDriver`).  The mesh kind, the kick and the
-    ``A_z`` field are call-time flags of one compiled function.
+    ``A_z`` field are call-time flags of one compiled function.  ``stretch``
+    True is the driver of a run with moving layers and an ``A_z`` field.
 
     Attributes: ``source``, ``closure``, ``fingerprint``, ``path``,
-    ``created``, ``drive`` (as :class:`~kelp.backends.numba.driver_gen.SumDriver`).
+    ``created``, ``drive`` (as :class:`~kelp.backends.numba.driver_gen.SumDriver`),
+    ``takes_stretch``.
     """
     _kind = "column"
 
-    def __init__(self, terms: Sequence[BoundKernel], layout: HookLayout, *, folder=None) -> None:
-        self._build(terms, layout, _render_column, _COLUMN, folder)
+    def __init__(self, terms: Sequence[BoundKernel], layout: HookLayout, *, folder=None,
+                 stretch: bool = False) -> None:
+        def render(*args):
+            return _render_column(*args, stretch=stretch)
+        self._build(terms, layout, render, _COLUMN, folder)
+        #: the call needs the stretch of the particles' columns
+        self.takes_stretch = bool(stretch)
         #: a term reads the solar time argument ``n_j2000`` (a fixed scalar of the hook, so it
         #: is not in the layout): the call needs ``n_j2000``
         self.reads_n_j2000 = _reads(self.kernels, "n_j2000")
@@ -1610,7 +1637,8 @@ class ColumnDriver(_HookDriver):
                  top: Tuple[int, int, bool], bottom: Tuple[int, int, bool],
                  consts: Optional[np.ndarray],
                  particle: Mapping[str, np.ndarray],
-                 n_j2000: Optional[np.ndarray] = None
+                 n_j2000: Optional[np.ndarray] = None,
+                 stretch: Optional[np.ndarray] = None
                  ) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
         """One column step of every ``alive`` particle.
 
@@ -1648,6 +1676,9 @@ class ColumnDriver(_HookDriver):
             The solar time argument of each sub-step (days since 2000-01-01
             12:00 UT); required exactly when a term reads ``n_j2000``
             (:attr:`reads_n_j2000`), refused otherwise.
+        stretch : float64 array of length ``P``, or None
+            Moving layers: the stretch of each particle's column at the end of the step;
+            required exactly with :attr:`takes_stretch`, refused otherwise.
 
         Returns
         -------
@@ -1704,6 +1735,11 @@ class ColumnDriver(_HookDriver):
             solar = (n_j2000,)
         elif n_j2000 is not None:
             raise ValueError("kelp: n_j2000: no term of this driver reads n_j2000; valid: None")
+        moving: Tuple[np.ndarray, ...] = ()
+        if self.takes_stretch:
+            moving = (_dg._check_array("stretch", stretch, np.float64, n),)
+        elif stretch is not None:
+            raise ValueError("kelp: stretch: this driver was made for layers at rest; valid: None")
         z_out = np.empty(n, dtype=np.float64)
         out_status = np.empty(n, dtype=np.int8)
         out_reason = np.empty(n, dtype=np.int8)
@@ -1714,7 +1750,7 @@ class ColumnDriver(_HookDriver):
                 kick, zlevel, has_field, az_field, _dg._as_float64("az_const", az_const),
                 z_levels, _dg._as_float64("z_top", z_top),
                 top_status, top_reason, top_stop, bot_status, bot_reason, bot_stop,
-                self._consts(consts), *solar, *arrays, z_out, out_status, out_reason)
+                self._consts(consts), *solar, *moving, *arrays, z_out, out_status, out_reason)
         self._call(args)
         return z_out, out_status, out_reason
 

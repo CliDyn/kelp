@@ -404,6 +404,7 @@ class PreflightContext:
     open_edges_known: bool = False
     _mesh_share: Callable[[], float] = field(default=_unbound_mesh_share, repr=False)
     maps: Mapping[str, str] = field(default_factory=lambda: MappingProxyType({}))
+    _least_stretch: Optional[float] = field(default=None, repr=False)
 
     def __post_init__(self) -> None:
         for name in ("z_levels", "depth", "release_step", "release_z", "z_levels_full"):
@@ -439,7 +440,8 @@ class PreflightContext:
         return self._first_record()
 
     def dz_min(self, z_lo: float, z_hi: float) -> float:
-        """The smallest full layer thickness between the depths ``z_lo`` and ``z_hi``, m."""
+        """The smallest full layer thickness between the depths ``z_lo`` and ``z_hi``, m; where the
+        layers move, that of the thinnest columns in the records that were looked at."""
         return self._dz_min(z_lo, z_hi)
 
     def field_units(self, stream: str, role: str) -> Optional[str]:

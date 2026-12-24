@@ -689,10 +689,14 @@ class SideColumn(NamedTuple):
     bed : ndarray (P,) float64
         :data:`BED_GAP` above the floor of that cell, not above ``z_top``; ``z_top`` where
         ``wet`` is False.
+    stretch : ndarray (P,) float64 or None
+        Moving layers: the stretch of that cell at the instant of ``bed``, 1 where no cell was
+        found; None for layers at rest.
     """
     cell: np.ndarray
     wet: np.ndarray
     bed: np.ndarray
+    stretch: Optional[np.ndarray] = None
 
 
 def side_column(mesh, e, ok, z_top: float, stretch=None) -> SideColumn:
@@ -701,7 +705,8 @@ def side_column(mesh, e, ok, z_top: float, stretch=None) -> SideColumn:
     cell = np.where(ok, e, 0)
     wet = ok & (mesh.sides.cell_levels[cell] > 0)
     bed = np.where(wet, np.fmax(cell_floor(mesh, e, ok, stretch) - BED_GAP, z_top), float(z_top))
-    return SideColumn(np.where(wet, cell, 0).astype(np.int32), wet, bed)
+    return SideColumn(np.where(wet, cell, 0).astype(np.int32), wet, bed,
+                      None if stretch is None else _stretch_of(stretch, e, ok))
 
 
 def side_column_at(mesh, lon, lat, nearest, mask, z_top: float, stretch=None) -> SideColumn:
@@ -819,7 +824,8 @@ def _horizontal_side_kick(start, state, mesh, dt, diffusion, column, z_top, stre
         failure_reason=_update_failure_reason(
             state.failure_reason, {FailureReason.OUT_OF_BOUNDS: lost}))
     return out, SideColumn(np.where(done, end.cell, column.cell), column.wet & ~lost,
-                           np.where(done, end.bed, column.bed))
+                           np.where(done, end.bed, column.bed), None if stretch is None else
+                           np.where(done, end.stretch, column.stretch))
 
 
 # ---------------------------------------------------------------------------
