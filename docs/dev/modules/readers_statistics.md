@@ -145,7 +145,7 @@ importing the polynomials and constants from `kelp.api.seawater`),
 end), `along_path.py` (table-only: per-particle path length, extrema, exposure,
 contact), `records.py` (`SetRecords`: the end record and release columns of the
 `_set` table), `flags.py` (`table_flags`: `flag_values` / `flag_meanings` of the coded
-table columns, written by the store and added by the reader), `groups.py`, `weights.py`, `pairs.py`, `pair_separation.py`,
+table columns, written by the store and added by the reader), `groups.py`, `weights.py`, `weights_kernel.py` (weights that change during the run), `pairs.py`, `pair_separation.py`,
 `face_walk.py` (`find_face_crossings`: the lon-lat grid faces a step crosses, in
 order), `face_transports.py` (`face_transports`: signed crossings of grid faces),
 `velocity.py` (`sample_velocity`, `FlowSampler`: the velocity a configured run

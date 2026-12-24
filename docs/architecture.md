@@ -726,7 +726,7 @@ run and is the object passed into, and returned from, every integrator step.
 
 ## 4. Where to go next
 
-Each subsystem has (or will have) its own focused document. This overview only
+Each subsystem has its own focused document. This overview only
 names the boundaries; the depth lives there.
 
 - **`localization.md`** — how a particle's position is mapped to a mesh node
@@ -790,9 +790,9 @@ names the boundaries; the depth lives there.
   the melt, refusals, and the index of `iceberg/inputs.md` (fields, seed file, coasts),
   `iceberg/physics.md` (equations), `iceberg/output.md` (output, statistics) and
   `iceberg/meltwater.md` (runs of the fragments and the meltwater).
-- **`interpolation.md`** *(exists)* — formula-level reference for every
+- **`interpolation.md`** — formula-level reference for every
   interpolation method, keyed by config option.
-- **`configuration.md`** *(exists)* — the full YAML configuration reference:
+- **`configuration.md`** — the full YAML configuration reference:
   every option, the file-discovery rules, and the common pitfalls.
 
 ## 5. References

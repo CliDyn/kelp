@@ -57,8 +57,8 @@
 - **`numerics/rng.py`** — 64-bit component codes of the counter-based random
   draws (`comp_code`, `comp_code_py`, `CORE_COMPONENTS`, `MODULE_ID_MIN = 32`):
   module id in bits 0–15, stream id in bits 16–31, sub-step in bits 32–63;
-  built-in draws keep ids 0, 1, 10, 11 (stream 0, sub-step 0), and nothing in a
-  run calls it yet. Notes: [numerics.md](../numerics.md).
+  built-in draws keep ids 0, 1, 10, 11 (stream 0, sub-step 0); the modules draw
+  with `ops.comp_code`, which gives the same codes. Notes: [numerics.md](../numerics.md).
 - **`numerics/diffusion.py`** — stochastic diffusion: the counter-based RNG (every
   draw fixed by seed, realization, particle, step and component — independent of
   thread order and restarts), the uniform, Euler–Maruyama and Milstein kernels, Kh

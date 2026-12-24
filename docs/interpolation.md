@@ -21,11 +21,12 @@ relative to the `kelp` package (e.g. `numerics.interpolate._interp_leastsq_core`
 KELP interpolates several distinct quantities, each with its own method
 selection and code path:
 
-- **Horizontal velocity `u, v`** at the particle — one of three methods selected
+- **Horizontal velocity `u, v`** at the particle — one of four methods selected
   with `numerics.uv_interp`: a least-squares plane fit over the surrounding
   element centres (`leastsq`, default), a containing-element vertex blend
-  (`barycentric`), or a FESOM-style fit over the containing element and its
-  edge neighbours (`edge_leastsq`).
+  (`barycentric`), a FESOM-style fit over the containing element and its
+  edge neighbours (`edge_leastsq`), or the fluxes through the sides of a C-grid
+  cell (`side`, set by the reader; [velocity_interpolation.md](velocity_interpolation.md) §8).
 - **Vertical velocity `W`** — a vertical linear profile between interfaces,
   combined horizontally by one of four methods (`numerics.w_interp`).
 - **Sampled scalar fields** along trajectories — the same four horizontal methods
@@ -46,7 +47,7 @@ The longitude scale is `z0 = cos(lat) · METERS_PER_DEG_LAT` with
 
 | Config key | Default | Quantity | Methods | Code (function) |
 |---|---|---|---|---|
-| `numerics.uv_interp` | `leastsq` | horizontal `u, v` | `leastsq` / `barycentric` | `numerics.interpolate._interp_leastsq_core`, `._interp_barycentric_core` |
+| `numerics.uv_interp` | `leastsq` | horizontal `u, v` | `leastsq` / `barycentric` / `edge_leastsq` / `side` | `numerics.interpolate._interp_leastsq_core`, `._interp_barycentric_core` |
 | `numerics.w_interp` | `leastsq` | horizontal combine for `W` | `nearest` / `leastsq` / `barycentric` / `idw` | `numerics.vertical.interp_w_spatial` |
 | `numerics.sample_interp` | `leastsq` | sampled scalar fields | same four | `numerics.sampling.sample_field` |
 | `numerics.temporal_interp` | `false` | velocity in time | linear lerp | `core.io.VelocityField.lerp` |
@@ -185,7 +186,7 @@ vector functions take **geographic** positions); mesh-load application
 
 ## 1. Horizontal velocity (`u`, `v`)
 
-The horizontal velocity at a particle is reconstructed by one of three methods,
+On triangles, quadrilaterals and HEALPix pixels the horizontal velocity at a particle is reconstructed by one of three methods,
 selected with `numerics.uv_interp` (default `leastsq`): the **least-squares plane
 fit** over element centres (below), the default path; the
 **barycentric** containing-element vertex blend (§1.1); or the **edge-neighbor

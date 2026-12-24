@@ -137,8 +137,8 @@ its own release: it moves for `N = max_age_days · 86400 / dt` steps (a whole
 number, refused otherwise) and is then marked `expired` (status 5) for the rest
 of the run. Its last position is written once with status 5, then the records
 hold NaN like those of a particle not yet released. With beaching on, a
-stranded particle expires too unless `resuspension: never`, and a `LANDFAST`
-particle (`modules.sea_ice`) always expires. A long pulsed run
+stranded particle expires too unless `resuspension: never`; a `LANDFAST`
+particle (`modules.sea_ice`) and a `GROUNDED` iceberg (`modules.iceberg`) always expire. A long pulsed run
 with a maximum age keeps only the pulses still within their age moving; the
 expired ones no longer cost integrator time, but every particle keeps its row
 in memory and in the output (`performance.md` §3). Monthly releases on a daily

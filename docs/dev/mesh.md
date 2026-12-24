@@ -5,7 +5,7 @@
 > **Code:** `src/kelp/core/mesh.py:Mesh`, `src/kelp/core/mesh.py:build_search`, `src/kelp/core/mesh.py:build_grid_hash`, `src/kelp/core/mesh.py:find_nearest_nodes`, `src/kelp/core/mesh.py:find_containing_elements`, `src/kelp/core/geometry.py:wrap_lon` (authoritative implementation).
 > **Verified at:** see `docs/doc_map.yaml` (stamped via check_doc_sync --bless).
 
-Developer notes, level 2 — index: [README.md](README.md). The text below is the module notes of `CLAUDE.md` as of v1.0.0, moved verbatim; "above", "below" or "the config section" in it may point into another file of this folder.
+Developer notes, level 2 — index: [README.md](README.md).
 
 ## core/geometry.py
 - Constants: `METERS_PER_DEG_LAT = 111120.0` (= 1852×60, Parcels' nautical-mile convention — **intentionally differs** from Fortran's `SLM = 111300`), `R_EARTH = 6_400_000.0` (legacy Fortran), `R_EARTH_STANDARD = 6_371_000.0`, `DEG2RAD`, `RAD2DEG`.

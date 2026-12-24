@@ -529,7 +529,7 @@ v1 scope — everything else is rejected at startup, never silently: 2-D
 runs only, element-layout velocities with `uv_interp: leastsq`, linear
 temporal interpolation only (no `pchip`), no `elem_search: walk`, no
 `em`/`m1` diffusion (the uniform split kick composes after the full step
-like for rk2/rk4). Authoritative code:
+like for rk2/rk4).
 The recorded `vel_u`/`vel_v` diagnostics are the velocity at the accepted
 **end** of the last substep (the FSAL stage); the fixed-step integrators
 record their first stage, at the start of the step, so the diagnostic is

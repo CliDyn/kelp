@@ -65,7 +65,7 @@
   beaching criteria, and `windage`/`stokes`), with optional `landfast: true`,
   `counts: true`, `diagnostics: true`, `thickness_source: thickness | volume`,
   and symmetric backward runs (`backward: symmetric`). Trap: `KERNEL_FUNCTIONS`
-  holds 15 functions on shared helpers so every kernel writes only its declared
+  holds 16 functions on shared helpers so every kernel writes only its declared
   properties; every sea-ice run needs a time axis with a calendar epoch; in
   `mode: two_state`, `thickness_source: volume` divides by `max(A, 0.001)` and
   `windage`/`stokes` are allowed (discarded while locked). Notes:

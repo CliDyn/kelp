@@ -507,6 +507,10 @@ clamp runs **after** the step has moved the depth (see `time_integration.md` for
 where in the step sequence it sits), against the per-node bottom at the
 particle's nearest node.
 
+Without a physics module this is all that happens at the bed and at the surface: the
+particle stays `ALIVE` and keeps moving. Statuses for contact with the bed or the surface
+exist only as boundary outcomes of a module.
+
 For z-levels, `clamp_depth` (`src/kelp/numerics/vertical.py:clamp_depth`)
 clamps the depth into `[z_levels[0], node_depths[nearest_node]]` — the surface
 interface (typically `0` m) at the top and the local bottom depth at the bottom.

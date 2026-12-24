@@ -157,6 +157,7 @@ Entries: [modules/top_level.md](modules/top_level.md).
 | Module | What it holds | Notes |
 |---|---|---|
 | `seedcheck.py` | what a run says about its seeds | [tracking](tracking.md) |
+| `resume.py` | resumed runs: run record, checkpoint, wall-clock budget | [tracking](tracking.md) |
 | `side_checks.py` | what is refused on C-grids | [tracking](tracking.md) |
 | `tracking.py` | a run from the configuration to the output; the time loop | [tracking](tracking.md), [config](config.md) |
 | `writers.py` | trajectory files, restarts, checkpoints | [writers](writers.md) |

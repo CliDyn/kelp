@@ -6,7 +6,7 @@
 
 Developer notes, level 2 — index: [README.md](README.md).
 
-`TODO N.N` markers in the code and in this file are stable labels of the
+`TODO N.N` markers in the code and in these pages are stable labels of the
 project's internal backlog items, not links to a file in the repository.
 
 - **Vertical beaching (v2)**: `FailureReason.SURFACE_HIT`/`BOTTOM_HIT` are written only by the absorbing boundary outcomes of physics modules in the vertical column step — horizontal beaching (TODO 2.2) shipped; core bottom/surface contact in 3-D did not.

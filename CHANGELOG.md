@@ -164,12 +164,16 @@ the tracker was developed privately from 2026-06.
 
 ### Changed
 
-- **The documentation is cut into pages.** The guides of the statistics, of input, output and
-  time, of sea ice and of icebergs, the developer notes on readers and statistics and the
-  skills for reading results and for figures are now a short index and one page per
-  question. The section numbers have not changed. `docs/check_doc_sync.py` also checks the
-  links, the numbers of the sections that a text points to, the indexes and the length of
-  every page.
+- **The documentation is cut into pages.** The configuration reference, the guides of the
+  statistics, of input, output and time, of sea ice, icebergs, oil and surface drift, the
+  developer notes and the skills for setting up runs, reading results and drawing figures are
+  now a short index and one page per question. The section numbers have not changed.
+  `CLAUDE.md` is an index of 9 KB instead of a text of 85 KB; `examples/README.md` lists the
+  examples. `docs/check_doc_sync.py` also checks the links, the numbers of the sections that a
+  text points to, the indexes and the length of every page.
+- **New skill `kelp-modules`**: which physics module fits which particles, on which meshes and
+  in which direction it runs, which modules run together, and one page of keys, template and
+  refusals for each.
 - **A run says when it starts, how far its records reach and why it ended**
   (`docs/running.md`), for every reader. New `Run:` line in the run log and in
   `kelp info`; `Ended early:` when the records are used up, with a warning when

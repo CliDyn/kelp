@@ -101,8 +101,8 @@ then computed per neighbour node as `H = max(depth + eta, Dmin)` — `Dmin` is a
 `sample_field` keyword, passed the run's `numerics.Dmin` by the record sampler
 (until 2026-09-24 it was a hard-coded 0.5 m) — and the interface/midpoint depths
 follow from the sigma levels. See
-`vertical.md` for the sigma column geometry and `project_vertical_coords` for
-which model uses which.
+`vertical.md` for the sigma column geometry (§1: which model uses which
+coordinate).
 
 **The scalars a module reads** (`modules:`; once per step, from the run's own
 output or from a stream on the run's mesh) end at the bed (`hold_bed=True` of
