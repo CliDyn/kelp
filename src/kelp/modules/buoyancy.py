@@ -107,6 +107,7 @@ import numpy as np
 from kelp.api import ops, seawater
 from kelp.api import (BackwardPolicy, Boundaries, FieldRequirement, KernelSpec, OuterGuard,
                       Outcome, Preflight, PropertySpec, Resources, SubstepGuard)
+from kelp.api.preflight import START_DEPTH_TEXT
 
 __all__ = ["Buoyancy", "KERNEL_FUNCTIONS", "LAWS", "LAW_PARAMETERS", "MODULE_ID", "init_w_column",
            "init_w_constant", "init_w_lognormal", "init_w_normal", "init_w_uniform", "reentrain",
@@ -1092,7 +1093,8 @@ class Buoyancy:
             if context.az_enabled:
                 substep = (SubstepGuard("layer crossing", bound, "warn", detail,
                                         particle_bounds=per_particle),)
-            outer = (OuterGuard("layer crossing", bound, detail, particle_bounds=per_particle),)
+            outer = (OuterGuard("layer crossing", bound, f"{detail}; {START_DEPTH_TEXT}",
+                                particle_bounds=per_particle),)
         return Preflight(n_sub=1, substep_guards=substep, outer_guards=outer,
                          constants=self._constants(), notes=self._absorbed_note(context))
 

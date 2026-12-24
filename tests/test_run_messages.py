@@ -488,6 +488,20 @@ def test_info_repeats_the_warning_of_an_unset_averaging(flat, tmp_path):
 
 
 @pytest.mark.parametrize("kind", ["fesom2", "fesomc", "healpix", "nemo", "mitgcm"])
+def test_a_list_of_mesh_files_is_refused(flat, tmp_path, kind):
+    cfg = shelf.config(flat, tmp_path, [[*IN, 0.0]], three_d=False,
+                       mesh={"type": kind, "meshpath": ["a.nc", "b.nc"]},
+                       mode={"var_u": None, "var_v": None},
+                       numerics={"uv_interp": "side"} if kind == "mitgcm" else {})
+    info = kelp("info", cfg)
+    needs = (", which must hold XG, YG, hFacC, hFacW, hFacS, dxG, dyG, drF, rA"
+             if kind == "mitgcm" else "")
+    assert info.code == 1
+    assert (f"mesh.meshpath is a list of 2 files, and the mesh is read from one file{needs}: put "
+            "the variables of the list into one file") in info.err
+
+
+@pytest.mark.parametrize("kind", ["fesom2", "fesomc", "healpix", "nemo", "mitgcm"])
 def test_an_empty_mesh_path_names_its_key(flat, tmp_path, kind):
     cfg = shelf.config(flat, tmp_path, [[*IN, 0.0]], three_d=False,
                        mesh={"type": kind, "meshpath": ""}, mode={"var_u": None, "var_v": None},
@@ -556,3 +570,106 @@ def test_the_shipped_configurations_have_no_unknown_key():
     for path in files:
         assert unknown_keys(yaml.safe_load(path.read_text())) == [], path.name
     assert unknown_keys({k: {} for k in AppConfig.__dataclass_fields__}) == []
+
+
+# ---------------------------------------------------------------------------
+# what the run replaces, the step a guard asks for, one longitude convention
+# ---------------------------------------------------------------------------
+
+STATS = {"windows": {"d": {"every": "1D"}},
+         "items": [{"name": "b", "type": "budget", "by": ["window"], "window": "d"}]}
+
+
+def _replaced(text):
+    head = "Output: replaces the existing "
+    return [ln.strip().removeprefix(head) for ln in text.splitlines() if ln.strip().startswith(head)]
+
+
+@pytest.mark.parametrize("case", ["nc", "zarr", "statistics", "realizations"])
+def test_the_stores_a_run_replaces_are_named(flat, tmp_path, case):
+    more, names = {
+        "nc": ({}, ["tracks.nc"]),
+        "zarr": ({"data": {"output_path": "tracks.zarr"}}, ["tracks.zarr"]),
+        "statistics": ({"statistics": {**STATS, "trajectories": "none"}}, ["tracks_stats.zarr"]),
+        "realizations": ({"time": {"num_runs": 2, "run_interval": 1}, "statistics": STATS},
+                         ["tracks_r0.nc", "tracks_r0_stats.zarr", "tracks_r1.nc",
+                          "tracks_r1_stats.zarr"])}[case]
+    cfg = shelf.config(flat, tmp_path, [[*IN, 0.0]], n_steps=2, **more)
+    first = kelp("info", cfg), kelp("run", cfg)
+    assert [_replaced(x.out) for x in first] == [[], []]
+    again = kelp("info", cfg), kelp("run", cfg)
+    assert [_replaced(x.out) for x in again] == [[str(tmp_path / n) for n in names]] * 2
+    assert [x.code for x in first + again] == [0] * 4
+
+
+def test_a_run_that_goes_on_replaces_nothing(flat, tmp_path):
+    cfg = shelf.config(flat, tmp_path, [[*IN, 0.0]], n_steps=4, statistics=STATS)
+    assert kelp("run", cfg, "--resume", "--stop-every", "2").code == 75
+    assert _replaced(kelp("info", cfg, "--resume").out) == []
+    assert len(_replaced(kelp("info", cfg).out)) == 2      # without --resume it starts again
+    ran = kelp("run", cfg, "--resume")
+    assert ran.code == 0 and _replaced(ran.out) == []
+
+
+def test_the_step_a_guard_asks_for_is_one_the_run_takes(flat, tmp_path):
+    """Layers of 5 m at 5 mm/s: at most 500 s, and 480 s between records one day apart."""
+    def run(command, dt):
+        cfg = shelf.config(flat, tmp_path, [[*IN, 5.0]], dt=dt, n_steps=int(86400 // dt),
+                           modules=SINK)
+        return kelp(command, cfg)
+    text, = _about(run("run", 3600.0).warned, "outer-step guard")
+    assert "needs |dt| <= 500 s; the run's dt is 3600 s; dt = 480 s satisfies it and fits the " \
+           "records (more sub-steps do not help)" in text
+    assert "the depth stays right in a longer step" in text
+    assert f"  warning: {text}" in run("info", 3600.0).out.splitlines()
+    ran = run("run", 480.0)
+    assert ran.code == 0 and not _about(ran.warned, "outer-step guard")
+
+
+@pytest.mark.parametrize("name", ["tracks.nc", "tracks.zarr"])
+def test_every_longitude_is_written_between_180_west_and_east(tmp_path, name):
+    """A seed of 0..360 E outside the mesh never moves; its row had kept the seed's number."""
+    from kelp.writers import load_trajectories
+    case = shelf.build(tmp_path / "in")
+    cfg = shelf.config(case, tmp_path, [[360.5, 60.2, 5.0], [284.39, 60.2, 5.0], [0.7, 60.2, 5.0]],
+                       n_steps=2, data={"output_path": name})
+    assert kelp("run", cfg).code == 0
+    got = load_trajectories(str(tmp_path / name))
+    lon = got["lon"]
+    assert lon[1, 0] == pytest.approx(284.39 - 360.0, abs=1e-12)
+    assert np.nanmin(lon) >= -180.0 and np.nanmax(lon) <= 180.0
+    assert list(got["release_lon"]) == [360.5, 284.39, 0.7]
+
+
+# ---------------------------------------------------------------------------
+# means stamped at the centre of their windows
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize("stamp, width, warns", [(0.5, 1.0, True), (0.45, 1.0, True),
+                                                 (1.0, 1.0, False), (0.0, 1.0, False),
+                                                 (0.5, 0.0, False), (None, None, False)])
+def test_a_mean_stamped_at_the_centre_of_its_bounds(tmp_path, stamp, width, warns):
+    case = shelf.build(tmp_path / "in")
+    if stamp is not None:
+        for path in case.data.glob("*.nc"):
+            with xr.open_dataset(path, decode_times=False) as ds:
+                ds = ds.load()
+            day = np.arange(ds.sizes["time"]) * 86400.0
+            ds["time"].attrs["bounds"] = "time_bnds"
+            ds = ds.assign_coords(time=ds["time"].copy(data=day + stamp * 86400.0))
+            low = day if width else day + stamp * 86400.0
+            ds["time_bnds"] = (("time", "bnds"), np.stack([low, low + width * 86400.0], axis=1))
+            ds.to_netcdf(path)
+    cfg = shelf.config(case, tmp_path, [[*IN, 0.0]], n_steps=2)
+    info, ran = kelp("info", cfg), kelp("run", cfg)
+    assert info.code == ran.code == 0
+    if not warns:
+        assert info.err == "" and not _about(ran.warned, "half a window early")
+        return
+    text, = _about(ran.warned, "half a window early")
+    assert text == (
+        "data.time_averaging is 'mean', which takes each stamp as the END of its averaging "
+        "window, but the time bounds of the files put it at the CENTRE. The records are placed "
+        "half a window early. Set data.time_stamp: centre and data.time_window (calendar_month, "
+        "calendar_day or a length such as '5 d') in place of data.time_averaging")
+    assert info.err.splitlines() == [f"warning: {text}"]

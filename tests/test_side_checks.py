@@ -75,6 +75,9 @@ def _refusals(path, capsys):
     return said
 
 
+EM_TEXT = "numerics.diffusion.scheme 'em' (valid: 'uniform')"
+
+
 @pytest.mark.parametrize("three_d,change,text", [
     (False, {"integrator": "rk45"}, HEAD + "integrator rk45"),
     (False, {"temporal_reconstruction": "pchip"}, HEAD + "numerics.temporal_reconstruction"),
@@ -84,9 +87,9 @@ def _refusals(path, capsys):
     (True, _beach("on_failure", use_eta=True), HEAD + DRY),
     (False, _beach("on_failure", dry_mask_var="mask"), HEAD + DRY),
     (False, _beach("on_failure", "stochastic", zone_depth=20.0), HEAD + DRY),
-    (False, {"integrator": "euler", "diffusion": EM}, HEAD + "diffusion scheme 'em'"),
-    (False, {"diffusion": EM}, HEAD + "diffusion scheme 'em'"),
-    (True, {"diffusion": EM}, HEAD + "diffusion scheme 'em'"),
+    (False, {"integrator": "euler", "diffusion": EM}, HEAD + EM_TEXT),
+    (False, {"diffusion": EM}, HEAD + EM_TEXT),
+    (True, {"diffusion": EM}, HEAD + EM_TEXT),
     (True, {"diffusion": {**UNIFORM, "kh_meridional": 2.5}},
      HEAD + "kh_zonal != kh_meridional in 3-D (1 and 2.5 m2/s; give both the same value)"),
     (True, {"diffusion": UNIFORM, "partial_cells": "porous"},

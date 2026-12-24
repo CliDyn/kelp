@@ -47,4 +47,5 @@ DECLARATION = ReaderDeclaration(
     time_averaging_default="instant",
     time_stamp_hint=("NEMO (XIOS) stamps a mean at the CENTRE of its averaging window, which needs "
                      "no midpoint shift",
-                     " To say so explicitly, set data.time_stamp: centre and data.time_window."))
+                     " To say so explicitly, set data.time_stamp: centre and data.time_window."),
+    stamps_centred=True)

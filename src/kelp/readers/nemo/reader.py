@@ -96,6 +96,24 @@ def _expand(spec) -> list:
     return files
 
 
+def _refuse_other_variables(files) -> None:
+    """Refuse a list of files that hold different fields (each on time, y and x)."""
+    held = []
+    for f in files:
+        with xr.open_dataset(f, engine=_engine(f), decode_times=False) as raw:
+            held.append([str(n) for n, v in raw.data_vars.items()
+                         if v.ndim > 2 and str(v.dims[0]).lower().startswith("time")])
+    other = next((k for k, names in enumerate(held) if set(names) != set(held[0])), None)
+    if other is None:
+        return
+    first, second = (f"{', '.join(held[k]) or 'no field'} in {files[k]!r}" for k in (0, other))
+    raise ValueError(
+        f"NEMO reader: the {len(files)} files of one list hold different variables ({first}, "
+        f"{second}); the files of a list are joined along time and must hold the same ones. Give "
+        "the file of u as data.ncinput_u, that of v as data.ncinput_v, one file of T-points as "
+        "data.ncinput and the other variables as data.ncinput_scalars")
+
+
 def _open_nemo(spec, names=None) -> xr.Dataset:
     """Open one grid's file(s); ``xr.open_dataset`` that accepts NEMO/XIOS
     calendar spellings (``360d`` -> ``360_day``, ``365d`` -> ``noleap``,
@@ -134,6 +152,7 @@ def _open_nemo(spec, names=None) -> xr.Dataset:
         ix = ds.indexes[tname]
         if not (ix.is_monotonic_increasing and ix.is_unique):
             ds.close()
+            _refuse_other_variables(files)
             raise ValueError(
                 f"NEMO reader: the time axis of {len(files)} files (first "
                 f"{files[0]!r}) is not strictly increasing: overlapping, repeated "

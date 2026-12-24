@@ -286,16 +286,18 @@ def _masses(surf, f, oil_q0, q, oil_mass, oil_mass_evap):
 
 def _sea_state(u10, hs, hs_ok, per, per_ok, jonswap, fetch):
     """``(hs, tp, sea_ok)``: the sample of the waves, or with ``jonswap`` the fetch-limited sea of
-    Carter (1982) from the 10-m wind (a calm sea of 0 m and 1 s without wind); an unusable sea
-    state is replaced by that calm sea."""
+    Carter (1982) from the 10-m wind (a calm sea of 0 m and 1 s without wind and in a wind too
+    weak for a period of 0.1 s, below 0.12 m/s); an unusable sea state is replaced by that calm
+    sea."""
     pos = u10 > 0.0
     u = ops.select(pos, ops.maximum(u10, 1e-3), 1.0)
     x = seawater.G * fetch / (u * u)
     hs_j = ops.minimum(JONSWAP_HS_CAP, JONSWAP_HS * ops.sqrt(x)) * u * u / seawater.G
     tp_j = ops.minimum(JONSWAP_TP_CAP, JONSWAP_TP * ops.cbrt(x)) * u / seawater.G
     own = jonswap != 0.0
-    h = ops.select(own, ops.select(pos, hs_j, 0.0), hs)
-    p = ops.select(own, ops.select(pos, tp_j, 1.0), per)
+    waves = pos & (tp_j >= TP_MIN)
+    h = ops.select(own, ops.select(waves, hs_j, 0.0), hs)
+    p = ops.select(own, ops.select(waves, tp_j, 1.0), per)
     ok = ((hs_ok != 0.0) & (per_ok != 0.0) & ops.isfinite(h) & ops.isfinite(p)
           & (h >= 0.0) & (h <= HS_MAX) & (p >= TP_MIN))
     return ops.select(ok, h, 0.0), ops.select(ok, p, 1.0), ok

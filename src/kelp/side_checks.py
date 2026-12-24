@@ -56,7 +56,8 @@ def _refuse_side_options(config, mesh) -> None:
     allowed = {
         f"integrator {n.integrator}": n.integrator in ("euler", "rk2", "rk4"),
         "numerics.temporal_reconstruction": n.temporal_reconstruction == "linear",
-        f"diffusion scheme {diff.scheme!r}": not diff.enabled or diff.scheme == "uniform",
+        f"numerics.diffusion.scheme {diff.scheme!r} (valid: 'uniform')": (
+            not diff.enabled or diff.scheme == "uniform"),
         f"kh_zonal != kh_meridional in 3-D ({diff.kh_zonal:g} and {diff.kh_meridional:g} m2/s; "
         "give both the same value)": (not (diff.enabled and three_d and diff.scheme == "uniform")
                                       or diff.kh_zonal == diff.kh_meridional),

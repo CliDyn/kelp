@@ -699,7 +699,7 @@ def test_outer_step_warning(tmp_path, capsys):
                 f"  warning: modules.dvm: the outer-step guard 'switch timing' (dt_switch = "
                 f"{dt_switch:g} s; the light field is held over the step) needs |dt| <= "
                 f"{dt_switch:g} s; the run's dt is 1200 s; dt = {dt_switch:g} s satisfies it "
-                "(more sub-steps do not)"], (case, out)
+                "and fits the records (more sub-steps do not help)"], (case, out)
         else:
             assert lines == [], (case, out)
 

@@ -19,6 +19,7 @@ from kelp.core.io import VelocityField
 from kelp.numerics.side_velocity import interp_side_single
 from kelp.readers import get_reader
 from kelp.readers._sides import gather
+from kelp.readers.nemo._layout import NemoCgridLayout
 from kelp.readers.nemo._mesh import build_nemo_cgrid_mesh
 from tests._nemo_cgrid_orca import NC, NY, orca_grid, strip
 
@@ -311,8 +312,12 @@ def test_fold_slab_south_edge_is_open(tmp_path):
 
 def test_duplicate_nodes_and_wet_pivots_refuse():
     g, flon, flat, tmask, *_ = _orca_fields("F", True)
-    with pytest.raises(ValueError, match="pairs of mesh nodes coincide"):
+    with pytest.raises(ValueError, match="pairs of mesh nodes coincide.*not full width"):
         build_nemo_cgrid_mesh(flon, flat, tmask)               # the fold raster taken for a regional one
+    round_only = NemoCgridLayout(flon.shape, True, False, True, None)
+    with pytest.raises(ValueError, match="does not merge them .the raster is full width: a north "
+                                         "fold whose repeated points do not coincide"):
+        build_nemo_cgrid_mesh(flon, flat, tmask, layout=round_only)
     from kelp.readers.nemo._layout import nemo_fold_pivot_cells
     wet = tmask.copy()
     wet[nemo_fold_pivot_cells(g.canon)] = 1.0

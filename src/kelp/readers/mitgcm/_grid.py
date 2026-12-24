@@ -120,6 +120,10 @@ def _layers(ds, drf: np.ndarray) -> None:
                          "coordinates and a cut of the levels are not supported")
 
 
+#: the variables of the grid file
+GRID_NAMES = ("XG", "YG", "hFacC", "hFacW", "hFacS", "dxG", "dyG", "drF", "rA")
+
+
 def load_grid(path) -> Grid:
     """Read the grid of one run (NetCDF or Zarr; names of mnc and of xmitgcm).
 
@@ -142,8 +146,7 @@ def load_grid(path) -> Grid:
             if str(d).lower() in ("face", "tile"):
                 raise ValueError(f"MITgcm grid: the dimension {d!r}: grids of several faces or tiles "
                                  "(cubed sphere, llc) are not supported")
-        name = {n: find(ds, n) for n in ("XG", "YG", "hFacC", "hFacW", "hFacS", "dxG", "dyG", "drF")}
-        name["rA"] = find(ds, "rA", "rAc")
+        name = {n: find(ds, n, *(("rAc",) if n == "rA" else ())) for n in GRID_NAMES}
         missing = [n for n, v in name.items() if v is None]
         if missing:
             raise ValueError(f"MITgcm grid: {path} has no {', '.join(missing)}; it holds "

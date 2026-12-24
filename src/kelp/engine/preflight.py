@@ -818,8 +818,9 @@ def _value_text(value) -> str:
 
 
 def preflight_modules(resolved: Optional[ResolvedModules], context: PreflightContext, *,
-                      diffusion=None, warn: bool = True,
-                      told: Optional[set] = None) -> Optional[ResolvedModules]:
+                      diffusion=None, warn: bool = True, told: Optional[set] = None,
+                      fits: Optional[Callable[[float], Optional[str]]] = None
+                      ) -> Optional[ResolvedModules]:
     """The preflight of the modules of a run: a new ``ResolvedModules`` with each module's
     ``preflight`` and the run's ``plan`` (a :class:`ColumnPlan`).
 
@@ -840,6 +841,10 @@ def preflight_modules(resolved: Optional[ResolvedModules], context: PreflightCon
         ``  warning: ...`` in ``plan.lines``.
     told : set, optional
         The warning texts already issued (updated): none is issued twice.
+    fits : callable, optional
+        ``limit -> "dt = <s> s"``: the largest step at most ``limit`` seconds long that lands on
+        the records of the run, or None (:func:`kelp.readers.fitting_dt`); the text of an outer
+        guard names it.  Without it the text gives the guard's limit alone.
 
     Raises
     ------
@@ -1031,9 +1036,13 @@ def preflight_modules(resolved: Optional[ResolvedModules], context: PreflightCon
         for g in pf.outer_guards:
             if dt > float(g.dt_max):
                 detail = f" ({g.detail})" if g.detail else ""
+                step = None if fits is None else fits(float(g.dt_max))
+                cure = (f"a dt of at most {float(g.dt_max):g} s that fits the records satisfies it"
+                        if step is None else
+                        f"{step} satisfies it and fits the records")
                 _warn(f"modules.{m.name}: the outer-step guard {g.name!r}{detail} needs "
                       f"|dt| <= {float(g.dt_max):g} s; the run's dt is {dt:g} s; "
-                      f"dt = {float(g.dt_max):g} s satisfies it (more sub-steps do not)"
+                      f"{cure} (more sub-steps do not help)"
                       + _beyond(g.particle_bounds, dt, "dt"), lines, told)
         for text in module_warnings[m.name]:
             _warn(text, lines, told)
@@ -1135,7 +1144,9 @@ def _driver_names(resolved: ResolvedModules) -> Tuple[Optional[str], ...]:
 
 def preflight_realizations(resolved: Optional[ResolvedModules], starts: Sequence[Any],
                            context_of: Callable[[Any], PreflightContext], *,
-                           diffusion=None, warn: bool = True) -> Tuple[Optional[ResolvedModules], ...]:
+                           diffusion=None, warn: bool = True,
+                           fits: Optional[Callable[[float], Optional[str]]] = None
+                           ) -> Tuple[Optional[ResolvedModules], ...]:
     """The preflight of every realization of a run (``time.num_runs``), in order.
 
     Each realization starts at its own record, so each gets its own
@@ -1161,6 +1172,8 @@ def preflight_realizations(resolved: Optional[ResolvedModules], starts: Sequence
     warn : bool
         As for :func:`preflight_modules`; a text several realizations give is
         issued once.
+    fits : callable, optional
+        As for :func:`preflight_modules`; one step for all realizations.
 
     Raises
     ------
@@ -1178,7 +1191,7 @@ def preflight_realizations(resolved: Optional[ResolvedModules], starts: Sequence
     for start in starts:
         if start not in done:
             done[start] = preflight_modules(resolved, context_of(start), diffusion=diffusion,
-                                            warn=warn, told=told)
+                                            warn=warn, told=told, fits=fits)
         out.append(done[start])
     first = _driver_names(out[0])
     for n, r in enumerate(out[1:], 1):

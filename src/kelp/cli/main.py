@@ -424,7 +424,7 @@ def _module_lines(config, reader, mesh, ds, primary_units=None, seeds=None):
     from ..engine.preflight import (build_context, preflight_clock, preflight_realizations,
                                     primary_depths, realization_lines, run_folder_of)
     from ..engine.registry import info_lines, resolve_config, velocity_terms_line
-    from ..readers import (_realization_starts, exact_cycle, extract_time_info,
+    from ..readers import (_realization_starts, exact_cycle, extract_time_info, fitting_dt,
                            info_release_offsets, run_clock_start, time_axis_epoch)
     from ..statistics.config import _info_steps
 
@@ -556,6 +556,12 @@ def _module_lines(config, reader, mesh, ds, primary_units=None, seeds=None):
                     on_exhausted=on_exhausted, cyc=cyc):
                 yield f"  warning: {text}"
 
+        def fits(limit):
+            return fitting_dt(limit, temporal_interp=bool(config.numerics.temporal_interp),
+                              file_times=times, n_time_total=n_time, on_exhausted=on_exhausted,
+                              cycle=cyc, dt=dt, starts=starts, n_steps=n_clock,
+                              direction=direction)
+
         def context_of(start):
             return context(*preflight_clock(
                 temporal_interp=bool(config.numerics.temporal_interp),
@@ -567,12 +573,13 @@ def _module_lines(config, reader, mesh, ds, primary_units=None, seeds=None):
         idx0 = max(0, min(int(getattr(config.time, "start_time_idx", 0) or 0), n_time - 1))
         t_first = float(times[idx0]) if times is not None and len(times) > idx0 else idx0 * dt
         t_last = t_first + float(n_steps or 0) * dt * direction
-        starts = [None]
+        starts, fits = [None], None
 
         def context_of(start):
             return context(idx0, t_first, t_last)
 
-    plans = preflight_realizations(resolved, starts, context_of, diffusion=diffusion, warn=False)
+    plans = preflight_realizations(resolved, starts, context_of, diffusion=diffusion, warn=False,
+                                   fits=fits)
     if resolved.primary_mask is not None and ice_clock:
         # every realization start the run preflights (a refusal: exit 1)
         for k, start in enumerate(starts):
@@ -1101,7 +1108,10 @@ def _cmd_info(args: argparse.Namespace) -> int:
                 return 1
             for line in lines:
                 print(line)
-        from ..resume import resume_mode
+        from ..resume import replaced_stores, resume_mode
+        if not (goes_on or _goes_on(config, args.resume)):
+            for path in replaced_stores(config, config.data.output_path or None):
+                print(f"  Output: replaces the existing {path}")
         if args.resume or resume_mode(config.numerics):
             for line in _info_resume(config, ds):
                 print(line)

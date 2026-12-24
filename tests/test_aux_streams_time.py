@@ -1009,7 +1009,7 @@ INFO_WITHOUT_STREAMS = (
     '      backward:      allow\n'
     '      capability:    allowed (row default)\n'
     '  Column step:       N_sub 1, dt_sub 86400 s, 1 vertical velocity term\n'
-    "  warning: modules.buoyancy: the outer-step guard 'layer crossing' (c_w·Δz_min / max|w_sink| = 0.5·10 m / 0.001 m/s) needs |dt| <= 5000 s; the run's dt is 86400 s; dt = 5000 s satisfies it (more sub-steps do not)\n"
+    "  warning: modules.buoyancy: the outer-step guard 'layer crossing' (c_w·Δz_min / max|w_sink| = 0.5·10 m / 0.001 m/s; the depth stays right in a longer step, but the current of the whole step is taken near the depth where it starts, so a particle that crosses several layers misses the change of the current over them) needs |dt| <= 5000 s; the run's dt is 86400 s; dt = 4800 s with numerics.temporal_interp: true satisfies it and fits the records (more sub-steps do not help)\n"
     "  Attributes:        column_n_sub = 1, column_dt_sub_s = 86400, buoyancy_surface_outcome = 'clamp_alive', buoyancy_bed_outcome = 'clamp_alive', buoyancy_w_sink_source = 'constant', buoyancy_w_sink_params = (0.001), buoyancy_n_sub = 1, buoyancy_dt_sub_s = 86400, buoyancy_guard_layer_fraction = 0.5, buoyancy_dz_min_m = 10\n"
     '  Driver folder:     <gen>\n'
 )
@@ -1027,8 +1027,8 @@ def _norm(text, tmp_path):
 def test_info_without_streams_unchanged(tmp_path, capsys, monkeypatch):
     """``kelp info`` of a run with a module and no stream prints, byte for byte, what the
     version before the auxiliary streams printed (a stored literal), but for the ``Seeds:``
-    and ``Run:`` lines, which it did not have.  Mutant: the stream block printed without streams (its
-    header always) -> red."""
+    and ``Run:`` lines, which it did not have, and the text of the guard.  Mutant: the
+    stream block printed without streams (its header always) -> red."""
     import yaml
     from tests import test_uv_vertical_elements_run as elem_run
     work = tmp_path
@@ -1488,3 +1488,52 @@ def test_run_without_streams_does_not_import_streams(tmp_path):
                          env=env, capture_output=True, text=True, timeout=600)
     assert out.returncode == 0, out.stderr[-2000:]
     assert "streams imported: False" in out.stdout, out.stdout
+
+
+@pytest.mark.parametrize("late, clock, warns", [
+    (0.5, {"time_averaging": "mean"}, True), (1.0, {"time_averaging": "mean"}, False),
+    (0.5, {"time_averaging": "instant"}, False),
+    (0.5, {"time_stamp": "centre", "time_window": "1 h"}, False)])
+def test_a_mean_stream_stamped_at_the_centre_of_its_bounds(tmp_path, capsys, probe, late, clock,
+                                                           warns):
+    """The text of the run's own output with the keys of the stream, in the run and in
+    ``kelp info``."""
+    from kelp.core.config import load_config
+    from kelp.tracking import run_tracking
+    mp, data, seeds = _primary(tmp_path, 12)
+    start = np.arange(24, dtype=np.float64) - 2.0
+    f = _cf_stream(tmp_path / "s.nc", {"PhyChl": 2}, list(start + late))
+    with xr.open_dataset(f, decode_times=False) as ds:
+        ds = ds.load()
+    ds["time"].attrs["bounds"] = "time_bnds"
+    ds["time_bnds"] = (("time", "bnds"), np.stack([start, start + 1.0], axis=1))
+    ds.to_netcdf(f)
+    cfg = _yaml(tmp_path, mp, data, seeds, numerics={"integrator": "euler"},
+                time={"start_time_idx": 1, "n_steps": 3},
+                streams={"ocean": _stream_yaml(f, {"chl": "PhyChl"}, **clock)},
+                modules={"stream_probe": {}})
+    rc, out, err = _info(cfg, capsys)
+    assert rc == 0, err
+    text = ("data.aux_streams.ocean.time_averaging is 'mean', which takes each stamp as the END "
+            "of its averaging window, but the time bounds of the files put it at the CENTRE. The "
+            "records are placed half a window early. Set data.aux_streams.ocean.time_stamp: "
+            "centre and data.aux_streams.ocean.time_window (calendar_month, calendar_day or a "
+            "length such as '5 d') in place of data.aux_streams.ocean.time_averaging")
+    assert ("half a window early" in out) is warns and (text in out) is warns
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        run_tracking(load_config(str(cfg)))
+    assert [str(w.message) for w in caught if "half a window" in str(w.message)] == [text] * warns
+
+
+def test_a_limit_of_one_day_names_the_cure():
+    """A module without a key for its limit: daily records, and how to make them."""
+    labels = ("a", "b", "c")
+    kw = dict(warn_interval_s=None, name="ice", role="conc", n_records=3)
+    with pytest.raises(ValueError) as exc:
+        st.check_cadence(np.arange(3) * 5 * DAY, labels, np.arange(3), max_interval_s=DAY, **kw)
+    assert str(exc.value).endswith(
+        "is 5 days (432000 s), longer than the module's limit of 86400 s; give daily output, or "
+        "daily files made by interpolation in time between the centres of the means")
+    with pytest.raises(ValueError, match="give the stream records at the module's cadence$"):
+        st.check_cadence(np.arange(3) * DAY, labels, np.arange(3), max_interval_s=3 * H, **kw)

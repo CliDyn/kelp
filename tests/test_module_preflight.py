@@ -217,14 +217,14 @@ def test_guard_warnings_g6(sandbox, tmp_path, w, need):
 
 
 def test_outer_guard_warning(sandbox, tmp_path):
-    """An outer-step guard of 250 s at ``dt = 600`` names ``dt = 250``; at ``dt = 200`` it is
+    """An outer-step guard of 250 s at ``dt = 600`` names 250 s; at ``dt = 200`` it is
     silent; more sub-steps do not satisfy it (``N_sub`` stays 1).
 
     Mutant: the outer guard compared with ``dt_sub`` -> red (silent at ``N_sub`` 3)."""
     got, warned = _preflight(tmp_path, {"outer_sinker": {"guard_warn": 250.0, "n_sub": 3}})
     assert warned == ["modules.outer_sinker: the outer-step guard 'layer crossing' needs |dt| <= "
-                      "250 s; the run's dt is 600 s; dt = 250 s satisfies it (more sub-steps do "
-                      "not)"]
+                      "250 s; the run's dt is 600 s; a dt of at most 250 s that fits the records "
+                      "satisfies it (more sub-steps do not help)"]
     assert got.plan.n_sub == 3
     _, warned = _preflight(tmp_path, {"outer_sinker": {"guard_warn": 250.0}}, dt=200.0)
     assert warned == []
@@ -786,7 +786,8 @@ def test_outer_guard_warns_without_the_column_step(sandbox, tmp_path, capsys):
 
     registry.register_module(GuardOnly)
     text = ("modules.guard_only: the outer-step guard 'step limit' (a 60 s process) needs |dt| "
-            "<= 60 s; the run's dt is 3600 s; dt = 60 s satisfies it (more sub-steps do not)")
+            "<= 60 s; the run's dt is 3600 s; dt = 60 s satisfies it and fits the records "
+            "(more sub-steps do not help)")
     mesh_path, data_path = cr.zlevel_case(tmp_path / "data")
     path = cr.config(tmp_path / "run", mesh_path, data_path, n_steps=2,
                      mode={"Fdrift2D": True, "Fdrift3D": False}, modules={"guard_only": {}})

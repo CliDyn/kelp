@@ -216,10 +216,13 @@ def build_nemo_cgrid_mesh(glamf, gphif, tmask2d, *, depth2d=None, e2u=None, e1v=
     pairs = cKDTree(_unit_xyz(nodes_lon, nodes_lat)).query_pairs(SAME_POINT_CHORD)
     if pairs:
         a_, b_ = min(pairs)
+        why = ("the raster is full width: a north fold whose repeated points do not coincide?"
+               if layout.periodic and not layout.fold else
+               "a crop through the fold that is not full width?")
         raise ValueError(
             f"NEMO C-grid mesh: {len(pairs)} pairs of mesh nodes coincide (e.g. "
             f"({nodes_lon[a_]:.4f}, {nodes_lat[a_]:.4f})): the layout does not merge them "
-            "(a crop through the fold that is not full width?)")
+            f"({why})")
     validate_quad_convexity(corners, nodes_lon, nodes_lat,
                             source=f"NEMO C-grid mesh '{name}'")
     n2e, n2e_count = build_node_to_elems(n_nodes, corners)

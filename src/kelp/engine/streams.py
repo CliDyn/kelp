@@ -641,6 +641,11 @@ def cadence_keys(resolved) -> Dict[str, str]:
             for key in CADENCE_KEYS if key in (rm.config or {})}
 
 
+#: what to give where records may be one day apart at most
+DAILY_TEXT = ("daily output, or daily files made by interpolation in time between the centres of "
+              "the means")
+
+
 def check_cadence(seconds: np.ndarray, labels: Sequence[str], indices: np.ndarray, *,
                   max_interval_s: Optional[float], warn_interval_s: Optional[float], name: str,
                   role: str, n_records: int, module: Optional[str] = None,
@@ -691,8 +696,9 @@ def check_cadence(seconds: np.ndarray, labels: Sequence[str], indices: np.ndarra
                                  f"{records} at the module's cadence, or raise "
                                  f"modules.{module}.{key}")
             raise ValueError(f"{head}: role {role}: {interval}, longer than the module's "
-                             f"limit of {float(max_interval_s):g} s; give {records} at "
-                             "the module's cadence")
+                             f"limit of {float(max_interval_s):g} s; give "
+                             + (DAILY_TEXT if float(max_interval_s) == 86400.0 else
+                                f"{records} at the module's cadence"))
         if (warning is None and warn_interval_s is not None
                 and d > float(warn_interval_s) + tol):
             warning = (f"{head}: role {role}: {interval}, longer than the "
@@ -1010,7 +1016,7 @@ def resolve_streams(config, mesh, resolved, ds_primary, *, starts,
     keys = cadence_keys(resolved)
     if not streams or not all_fields:
         return {}
-    from ..readers import get_reader, time_axis_epoch
+    from ..readers import centred_mean_text, get_reader, time_axis_epoch
     from ..readers.streams import source_vars
     from .units import check_units
 
@@ -1042,6 +1048,11 @@ def resolve_streams(config, mesh, resolved, ds_primary, *, starts,
         if unread:
             notes.append(f"{where}: no module reads the variables {', '.join(unread)}; they are "
                          "not opened")
+        if (spec.time_averaging == "mean" and spec.time_offset is None
+                and axis.seconds.size > 1):
+            text = centred_mean_text(f"{where}.", spec.reader, first.centred)
+            if text is not None:
+                notes.append(text)
 
         # units, per requirement (a role read by two modules is checked for each)
         units: Dict[str, Optional[str]] = {}

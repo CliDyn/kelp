@@ -306,3 +306,24 @@ def test_the_end_on_a_record_across_the_cycle_wrap():
                               snap=0.036)
     assert _step_end_on_record(q, b[4], HOUR, 1, ft, 4, "cycle",
                                None) == 5 * HOUR
+
+
+@pytest.mark.parametrize("starts, direction, on_exhausted, limit, want", [
+    ([(0, None)], 1, "stop", 500.0, 480), ([(1, 40.0 * 86400.0)], -1, "stop", 500.0, 480),
+    ([(0, 0.0), (0, 3600.0 * 7)], 1, "stop", 1000.0, 900), ([(0, None)], 1, "cycle", 500.0, 480),
+    ([(0, 0.5)], 1, "stop", 500.0, None), ([(0, None)], 1, "stop", 0.5, None)])
+def test_the_step_named_is_one_the_grid_takes(starts, direction, on_exhausted, limit, want):
+    """Records of 31, 28 and 31 days; the step holds for every start of the run."""
+    from kelp.readers import fitting_dt
+    times = np.array([0.0, 31.0, 59.0, 90.0]) * 86400.0
+    kw = dict(file_times=times, n_time_total=4, on_exhausted=on_exhausted, cycle=None,
+              direction=direction)
+    text = fitting_dt(limit, temporal_interp=True, dt=3600.0, starts=starts, n_steps=2000, **kw)
+    assert text == (None if want is None else f"dt = {want} s")
+    if want is None:
+        return
+    assert fitting_dt(limit, temporal_interp=False, dt=3600.0, starts=starts, n_steps=2000,
+                      **kw) == f"dt = {want} s with numerics.temporal_interp: true"
+    for _idx, t0 in starts:
+        _check_step_grid(integrator="rk4", temporal_interp=True, dt=float(want),
+                         sim_time=t0 or 0.0, n_steps=2000 * 3600 // want, **kw)

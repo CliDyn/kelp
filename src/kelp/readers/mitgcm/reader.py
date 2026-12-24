@@ -24,7 +24,7 @@ from ...core.mesh import Mesh
 from .. import _detect_engine, files_text, register, set_meshpath
 from .._sides import (SideStreams, gather, refuse_other_times, refuse_speeds_on_land, velocity_names,
                       w_from_side_fluxes)
-from ._grid import TIME_DIMS, ReaderData, build_mesh, find, load_grid
+from ._grid import GRID_NAMES, TIME_DIMS, ReaderData, build_mesh, find, load_grid
 
 _U = ("UVEL", "U", "uVeltave")
 _V = ("VVEL", "V", "vVeltave")
@@ -170,7 +170,8 @@ class MitgcmReader(SideStreams):
         if mesh_cfg.crop_bbox is not None:
             raise ValueError("mesh.crop_bbox is not supported by mesh.type mitgcm; cut the files")
         from ..fesom2 import _resolve_rotation_angles
-        grid, angles = load_grid(set_meshpath(mesh_cfg)), _resolve_rotation_angles(mesh_cfg)
+        grid = load_grid(set_meshpath(mesh_cfg, holds=", ".join(GRID_NAMES)))
+        angles = _resolve_rotation_angles(mesh_cfg)
         if angles is not None:
             # points only: the speeds are normal to the sides in any frame
             from ...core.rotation import euler_matrix, rotate_lonlat

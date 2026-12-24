@@ -135,6 +135,9 @@ class SourceAxis:
     bounds : tuple or None
         ``(lower, upper)`` ISO text of each record's bounds, None for a record
         without; None when no source has bounds.
+    leads : float64 array (N,) or None
+        The stamp minus the lower bound of each record in seconds, NaN and None as
+        ``widths``.
     """
 
     seconds: np.ndarray
@@ -142,6 +145,7 @@ class SourceAxis:
     files: Tuple[Tuple[str, int, int], ...]
     widths: Optional[np.ndarray] = None
     bounds: Optional[Tuple[Optional[Tuple[str, str]], ...]] = None
+    leads: Optional[np.ndarray] = None
 
 
 def _decode_numbers(values, units: str, calendar: str, path: str, what: str):
@@ -245,7 +249,7 @@ def source_axis(sources: Sequence[Tuple[str, object]], time_name: str = "time") 
         naming the path).
     """
     instants, labels, files = [], [], []
-    widths, bounds = [], []
+    widths, bounds, leads = [], [], []
     any_bounds = False
     ref_cal, ref_path = None, None
     merged = 0
@@ -279,9 +283,11 @@ def source_axis(sources: Sequence[Tuple[str, object]], time_name: str = "time") 
                                  f"than the time coordinate ({cal!r})")
             any_bounds = True
             widths.extend((b - a).total_seconds() for a, b in zip(lo, hi))
+            leads.extend((t - a).total_seconds() for t, a in zip(inst, lo))
             bounds.extend((_iso(a), _iso(b)) for a, b in zip(lo, hi))
         else:
             widths.extend([math.nan] * n)
+            leads.extend([math.nan] * n)
             bounds.extend([None] * n)
     if instants:
         t0 = instants[0]
@@ -291,7 +297,8 @@ def source_axis(sources: Sequence[Tuple[str, object]], time_name: str = "time") 
     return SourceAxis(
         seconds=seconds, labels=tuple(labels), files=tuple(files),
         widths=(np.asarray(widths, dtype=np.float64) if any_bounds else None),
-        bounds=(tuple(bounds) if any_bounds else None))
+        bounds=(tuple(bounds) if any_bounds else None),
+        leads=(np.asarray(leads, dtype=np.float64) if any_bounds else None))
 
 
 # ---------------------------------------------------------------------------
@@ -405,9 +412,10 @@ def cadence_decision(axis: SourceAxis, indices: np.ndarray) -> Tuple[float, int]
     largest = (f"{_seconds_text(d_max)} s between {_record_text(axis, idx[i_max])} and "
                f"{_record_text(axis, idx[i_max + 1])}")
     if d_max > MAX_INTERVAL_S + CADENCE_TOL_S:
+        from .streams import DAILY_TEXT
         raise ValueError(
             f"the ice velocity records are more than one day apart (at most "
-            f"{_seconds_text(MAX_INTERVAL_S + CADENCE_TOL_S)} s): {largest}")
+            f"{_seconds_text(MAX_INTERVAL_S + CADENCE_TOL_S)} s): {largest}; give {DAILY_TEXT}")
     i_min = int(np.argmin(d))
     d_min = float(d[i_min])
     if d_max - d_min > CADENCE_TOL_S:

@@ -598,7 +598,8 @@ def test_cadence_band_edges():
     60 s on the spread -> red (86 340 / 86 400 refused).
     """
     assert cadence_decision(_axis_of([0.0, 86460.0]), np.arange(2)) == (86460.0, 2)
-    with pytest.raises(ValueError, match="more than one day apart"):
+    with pytest.raises(ValueError, match="more than one day apart.*; give daily output, or daily "
+                                         "files made by interpolation in time between the centres"):
         cadence_decision(_axis_of([0.0, 86461.0]), np.arange(2))
     assert cadence_decision(_axis_of([0.0, 86340.0, 172740.0]), np.arange(3)) == (86400.0, 3)
     with pytest.raises(ValueError, match="not evenly spaced"):

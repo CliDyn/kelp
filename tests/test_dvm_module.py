@@ -27,6 +27,7 @@ import pytest
 import yaml
 
 from kelp.api import BackwardPolicy, Boundaries, KernelSpec, OuterGuard, SubstepGuard
+from kelp.api.preflight import START_DEPTH_TEXT
 from kelp.core.config import load_config
 from kelp.engine import capabilities, registry
 from kelp.engine import preflight as pre
@@ -749,11 +750,12 @@ def test_preflight_guards(tmp_path, capsys):
     assert guards == {"layer crossing": SubstepGuard("layer crossing", 250.0, "set", detail),
                       "switch timing": SubstepGuard("switch timing", 600.0, "set",
                                                     "dt_switch = 600 s")}
-    assert pf.outer_guards == (OuterGuard("layer crossing per step", 250.0, detail),)
+    why = f"{detail}; {START_DEPTH_TEXT}"
+    assert pf.outer_guards == (OuterGuard("layer crossing per step", 250.0, why),)
     outer = [t for t in warned if "outer-step guard" in t]
-    assert outer == [f"modules.dvm: the outer-step guard 'layer crossing per step' ({detail}) "
-                     "needs |dt| <= 250 s; the run's dt is 3600 s; dt = 250 s satisfies it "
-                     "(more sub-steps do not)"]
+    assert outer == [f"modules.dvm: the outer-step guard 'layer crossing per step' ({why}) "
+                     "needs |dt| <= 250 s; the run's dt is 3600 s; a dt of at most 250 s that "
+                     "fits the records satisfies it (more sub-steps do not help)"]
     got, _ = _preflight(tmp_path, {"dvm": _section("fixed_band")})
     pf, guards = _guards(got)
     assert got.plan.n_sub == 15 and set(guards) == {"layer crossing"}

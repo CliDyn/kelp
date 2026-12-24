@@ -524,6 +524,31 @@ class RunDestinations:
     statistics: Optional[str]
 
 
+def realization_path(output_path: str, realization: int, num_runs: int) -> str:
+    """``output_path``, with ``_r<realization>`` added to its stem when the run has more than
+    one realization."""
+    if num_runs <= 1:
+        return output_path
+    from pathlib import Path
+    p = Path(output_path)
+    return str(p.with_stem(f"{p.stem}_r{realization}"))
+
+
+def replaced_stores(config, output_path: Optional[str]) -> List[str]:
+    """The trajectory files and statistics stores of a run that starts at step 0 which exist
+    already and which the run replaces, in the order of its realizations."""
+    stats, n = getattr(config, "statistics", None), int(config.time.num_runs)
+    out = []
+    for k in range(n):
+        path = realization_path(str(output_path), k, n) if output_path else None
+        if path is not None and (stats is None or stats.trajectories.kind != "none"):
+            out.append(path)
+        if stats is not None:
+            from .statistics.config import resolve_destination
+            out.append(resolve_destination(stats, path, k, n))
+    return [p for p in out if os.path.lexists(p)]
+
+
 def run_destinations(config, output_path: Optional[str], *, trajectories: bool
                      ) -> RunDestinations:
     """The destinations of a run in resume mode.

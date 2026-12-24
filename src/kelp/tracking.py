@@ -63,7 +63,7 @@ from .readers import (_iso_components, _shift_to_midpoints,  # noqa: F401
 from .readers import _index_to_sim_time, _realization_starts, refuse_realization_starts
 # the step of a run against its records, and what it can reach: shared with `kelp info`
 from .readers import (_check_discrete_dt, _check_step_grid, _cycle_period,  # noqa: F401
-                      _refuse_discrete_exact_cycle, _snapshot_band, forcing_end_text,
+                      _refuse_discrete_exact_cycle, _snapshot_band, fitting_dt, forcing_end_text,
                       off_the_records, refuse_step_grid_starts, run_lines)
 from .side_checks import check_layout, refuse_run
 
@@ -2408,7 +2408,10 @@ def _geo_view_for_record(state, mesh, vel_base=None):
     """Geographic COPY of the state for output (positions + vel vectors).
 
     The internal state stays rotated; this view feeds record/writer only.
-    Returns the SAME object when the mesh is geographic (byte-identity).
+    Returns the SAME object when the mesh is geographic (byte-identity), but
+    for a longitude outside -180..180: a seed given in 0..360 keeps its number
+    until the particle first moves, and a particle that ends before that
+    would be written in another convention than the others.
     ``vel_base`` = ``(lon, lat)`` in the MESH frame where ``u``/``v`` were
     evaluated (the step's start position); the geographic components of a
     tangent vector depend on its base point, so un-rotating at the record
@@ -2418,7 +2421,11 @@ def _geo_view_for_record(state, mesh, vel_base=None):
     """
     angles = getattr(mesh, "rotation_angles", None)
     if angles is None:
-        return state
+        far = np.abs(state.lon) > 180.0
+        if not far.any():
+            return state
+        from .core.geometry import wrap_lon
+        return state.replace(lon=np.where(far, wrap_lon(state.lon), state.lon))
     from .core.rotation import (euler_matrix, unrotate_lonlat,
                                  unrotate_vectors)
     R = euler_matrix(*angles)
@@ -6005,8 +6012,12 @@ def _preflight_run_modules(config, mesh, reader, ds, run_modules, *, init_state,
                 time_dir=direction, temporal_interp=bool(temporal_interp),
                 on_exhausted=on_exhausted, cyc=cyc):
             warnings.warn(text, RuntimeWarning, stacklevel=2)
-    plans = preflight_realizations(run_modules, starts, context_of,
-                                   diffusion=config.numerics.diffusion)
+    plans = preflight_realizations(
+        run_modules, starts, context_of, diffusion=config.numerics.diffusion,
+        fits=lambda limit: fitting_dt(
+            limit, temporal_interp=bool(temporal_interp), file_times=file_times,
+            n_time_total=n_time_total, on_exhausted=on_exhausted, cycle=cyc, dt=dt,
+            starts=starts, n_steps=n_steps, direction=direction))
     if run_modules.primary_mask is not None:
         # every realization's pure-ice decisions, before any output
         plans = tuple(_dc_replace(p, primary_ice=decision_of(start, k))
@@ -6090,13 +6101,8 @@ def _realization_output_path(output_path: Optional[str], ire: int,
     """The trajectory file of realization ``ire``: ``output_path``, with
     ``_r<ire>`` added to its stem when the run has more than one
     realization (``None`` without an output path)."""
-    if output_path is None:
-        return None
-    if num_runs > 1:
-        from pathlib import Path
-        p = Path(output_path)
-        return str(p.with_stem(f"{p.stem}_r{ire}"))
-    return output_path
+    from .resume import realization_path
+    return None if output_path is None else realization_path(output_path, ire, num_runs)
 
 
 def _build_run_statistics(config, mesh, ds, *, output_path, checkpoint_freq, init_state,
@@ -7236,6 +7242,9 @@ def _run_tracking(config, verbose, output_path, checkpoint_freq, temporal_interp
         generated_folder = build_drivers(
             module_plans[0], run_folder_of(output_path, config.statistics))
 
+    if resume_from is None:
+        for path in _resume.replaced_stores(config, output_path):
+            print(f"Output: replaces the existing {path}")
     if resume_on:
         if resume_from is None:
             # a fresh start: the partly written restarts and an old restart

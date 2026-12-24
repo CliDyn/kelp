@@ -121,3 +121,27 @@ def test_a_point_at_lon0_lat0_and_its_halo_copy_is_not_a_zero_tile():
     assert ((lon == 0) & (lat == 0)).sum() == 2
     lay, _ = _detect({"T": (lon, lat), "F": (lon + 9.0, lat + 5.0)})
     assert (lay.halo_cols, lay.periodic) == (True, True)
+
+
+@pytest.mark.parametrize("moved, found", [(1, True), (6, False)])
+def test_a_few_t_copies_elsewhere_do_not_hide_the_fold(monkeypatch, moved, found):
+    """The published T coordinates of ORCA1 hold a corner of the halo row 775 m off.  Only the
+    repeated points are off: the layout and the F points are those of the clean grid."""
+    from tests import _nemo_cgrid_orca as orca
+    monkeypatch.setattr(orca, "NC", 360)
+    g = orca.orca_grid("F", True)
+    assert _detect(g.xy) == (g.raw, [])
+    xy = {k: (a.copy(), b.copy()) for k, (a, b) in g.xy.items()}
+    xy["T"][0][-1, :moved] += 0.007                                       # degrees
+    if not found:
+        with pytest.raises(ValueError, match="looks E-W periodic without halo columns"):
+            _detect(xy)
+        return
+    lay, notes = _detect(xy)
+    assert lay == g.raw
+    assert notes == ["T coordinates up to 778 m from those of the cell they repeat, at 1 halo or "
+                     "fold points: taken from that cell"]
+    from kelp.readers.nemo._layout import nemo_cgrid_to_canonical
+    for a, b in zip(xy["T"], g.xy["T"]):
+        np.testing.assert_array_equal(nemo_cgrid_to_canonical(a, lay, "T"),
+                                      nemo_cgrid_to_canonical(b, lay, "T"))

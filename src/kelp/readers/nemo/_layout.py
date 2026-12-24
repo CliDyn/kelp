@@ -285,6 +285,11 @@ def _unit_xyz(lon_deg, lat_deg):
 #: same physical point (the halo / fold copies are exact in model output)
 SAME_POINT_CHORD = 1e-6
 
+#: one T point in this many may lie elsewhere than the cell it repeats: the coordinates of
+#: ORCA1, as published by several models, hold one corner of the halo row 775 m off (two of 948
+#: copies); a wrong layout misses hundreds
+_COPIES_PER_STRAY = 200
+
 
 def _read_layout_flags(ds) -> dict:
     """NEMO 4.2 topology attributes (global attributes or scalar variables):
@@ -327,7 +332,8 @@ def detect_nemo_cgrid_layout(tlon, tlat, flon=None, flat=None, flags=None
     The coordinates decide what the raster contains: the E-W halo columns, the
     north halo row and the fold are identities between points (the copies NEMO's
     ``lbc_lnk`` writes), checked exactly for the T points and the F points of
-    the real rows (the halo-row F is not reliable in ORCA05; F optional), no thresholds.
+    the real rows (the halo-row F is not reliable in ORCA05; F optional).  One T copy in 200 may
+    lie elsewhere (ORCA1): it is taken from the cell it repeats, with a line in ``notes``.
     The nine candidates ``{halo columns, none} x {no fold, T / F fold, with /
     without the halo row}`` are tried; the passing one with the most copies wins
     (no-halo and halo F-pivot share a fold centre, so the count is the
@@ -393,8 +399,10 @@ def detect_nemo_cgrid_layout(tlon, tlat, flon=None, flat=None, flags=None
         return NemoCgridLayout(raw), notes
 
     def copies(lay):
-        """Number of copy pairs compared, or None when one does not coincide."""
-        n = 0
+        """``(pairs compared, T pairs that do not coincide, the largest distance of those as
+        a chord)``, or None when the points are not those of the layout."""
+        n = stray = 0
+        far = 0.0
         for kind, xyz in (("T", xt), ("F", xf)):
             if xyz is None:                                # no F coordinates (CMIP output)
                 continue
@@ -406,10 +414,14 @@ def detect_nemo_cgrid_layout(tlon, tlat, flon=None, flat=None, flags=None
             d, s_ = dst[k], src[k]
             a = xyz[d // nc, d % nc - pc]
             b = xyz[s_ // nc, s_ % nc - pc]
-            if d.size and np.linalg.norm(a - b, axis=-1).max() > SAME_POINT_CHORD:
+            chord = np.linalg.norm(a - b, axis=-1)
+            off = chord > SAME_POINT_CHORD
+            if off.sum() > (d.size // _COPIES_PER_STRAY if kind == "T" else 0):
                 return None
+            if off.any():
+                stray, far = int(off.sum()), float(chord.max())
             n += int(d.size)
-        return n
+        return n, stray, far
 
     found = []
     for halo_cols in (True, False):
@@ -417,9 +429,9 @@ def detect_nemo_cgrid_layout(tlon, tlat, flon=None, flat=None, flags=None
             if fold is None and not halo_cols:
                 continue                                   # implies no copy at all
             lay = NemoCgridLayout(raw, halo_cols, halo_row, True, fold)
-            n = copies(lay)
-            if n:
-                found.append((n, lay))
+            fit = copies(lay)
+            if fit and fit[0]:
+                found.append((fit[0], lay, fit[1:]))
     found.sort(key=lambda t: -t[0])
     if len(found) > 1 and found[0][0] == found[1][0]:
         raise ValueError("the raster matches two layouts equally well: "
@@ -427,7 +439,10 @@ def detect_nemo_cgrid_layout(tlon, tlat, flon=None, flat=None, flags=None
     iperio, nfold, nftype = flags.get("Iperio"), flags.get("NFold"), flags.get("NFtype")
     ratio = _wrap_ratio(xt)
     if found:
-        lay = found[0][1]
+        _, lay, (stray, far) = found[0]
+        if stray:
+            notes.append(f"T coordinates up to {np.rad2deg(far) * 111120.0:.0f} m from those of the "
+                         f"cell they repeat, at {stray} halo or fold points: taken from that cell")
         if lay.fold and (nfold == 0 or nftype not in (None, lay.fold)):
             raise ValueError(f"the coordinates show a {lay.fold}-pivot fold, the file's flags say "
                              f"NFold={nfold}, NFtype={nftype!r}")

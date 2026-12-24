@@ -119,6 +119,17 @@ class SubstepGuard:
                            _bounds(f"SubstepGuard {self.name!r}", self.particle_bounds))
 
 
+#: why a guard bounds the layers a particle crosses in one outer step; the end of its ``detail``
+START_DEPTH_TEXT = ("the depth stays right in a longer step, but the current of the whole step is "
+                    "taken near the depth where it starts, so a particle that crosses several "
+                    "layers misses the change of the current over them")
+
+#: the same where the vertical speed follows from the water sampled at the start of the step
+START_SAMPLE_TEXT = ("the current and the water of the whole step are taken near the depth where "
+                     "it starts, so a particle that crosses several layers misses their change "
+                     "over them, in its way and in its vertical speed")
+
+
 @dataclass(frozen=True)
 class OuterGuard:
     """A bound on the outer time step: a warning when ``|dt| > dt_max`` (s).

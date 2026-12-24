@@ -424,3 +424,42 @@ def test_sigma_mean_and_scalar_reads_are_guarded_too(tmp_path):
                                       ModeConfig(sigma_layer=2))
     finally:
         ds.close()
+
+
+@pytest.mark.parametrize("averaging, warns", [("mean", True), ("instant", False)])
+def test_means_without_bounds_are_stamped_at_the_centre(tmp_path, averaging, warns):
+    from kelp.readers import averaging_warnings
+    gt, mm = _make_nemo(tmp_path)
+    cfg, _out = _cfg(tmp_path, gt, mm)
+    cfg.data.time_averaging = averaging
+    ds = get_reader("nemo").open_dataset(gt, mode_cfg=cfg.mode)
+    said = [text for text, _ in averaging_warnings(cfg, ds)]
+    assert said == ([
+        "data.time_averaging is 'mean', which takes each stamp as the END of its averaging "
+        "window, but NEMO (XIOS) stamps a mean at the CENTRE of its averaging window, which needs "
+        "no midpoint shift. Unless these files are stamped otherwise, the records are placed half "
+        "a window early. Set data.time_stamp: centre and data.time_window (calendar_month, "
+        "calendar_day or a length such as '5 d') in place of data.time_averaging"] if warns else [])
+
+
+@pytest.mark.parametrize("offset, warns", [(1800.0, True), (3600.0, False)])
+def test_the_bounds_of_the_u_file_decide(tmp_path, offset, warns):
+    """The reader does not take the bounds over: they are read from the file of U."""
+    import xarray as xr
+    from kelp.readers import averaging_warnings
+    gt, mm = _make_nemo(tmp_path)
+    for path in tmp_path.glob("EXP_grid_?.nc"):
+        with xr.open_dataset(path, decode_times=False) as ds:
+            ds = ds.load()
+        unit = {"hours": 3600.0, "days": 86400.0, "seconds": 1.0}[
+            ds["time_counter"].attrs["units"].split()[0]]
+        low = ds["time_counter"].values * 1.0 - offset / unit
+        ds["time_counter"].attrs["bounds"] = "time_counter_bounds"
+        ds["time_counter_bounds"] = (("time_counter", "axis_nbounds"),
+                                     np.stack([low, low + 3600.0 / unit], axis=1))
+        ds.to_netcdf(path)
+    cfg, _out = _cfg(tmp_path, gt, mm)
+    cfg.data.time_averaging = "mean"
+    ds = get_reader("nemo").open_dataset(gt, mode_cfg=cfg.mode)
+    said = [text for text, _ in averaging_warnings(cfg, ds)]
+    assert len(said) == warns and all("the time bounds of the files put it" in t for t in said)

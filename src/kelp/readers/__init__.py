@@ -153,9 +153,14 @@ def mesh_reader(name: str):
     return reader
 
 
-def set_meshpath(mesh_cfg) -> str:
+def set_meshpath(mesh_cfg, holds: str = "") -> str:
     """``mesh.meshpath``, for the readers that need it: refused when empty, before a
-    file library (or the working directory) is asked for ``""``."""
+    file library (or the working directory) is asked for ``""``, and as a list; ``holds``
+    says what the one file must hold."""
+    if isinstance(mesh_cfg.meshpath, (list, tuple)):
+        raise ValueError(f"mesh.meshpath is a list of {len(mesh_cfg.meshpath)} files, and the mesh "
+                         "is read from one file" + (f", which must hold {holds}" if holds else "")
+                         + ": put the variables of the list into one file")
     path = str(mesh_cfg.meshpath or "")
     if not path.strip():
         raise ValueError("mesh.meshpath is not set: give the mesh or grid file of the model run")
@@ -1348,10 +1353,65 @@ def resolved_time_averaging(config) -> Tuple[str, bool]:
     return str(value), False
 
 
+def centred_mean_text(where: str, reader: str, centred: Optional[bool]) -> Optional[str]:
+    """The warning of a clock with ``time_averaging: mean``, which takes a stamp as the END of
+    its averaging window, on records stamped at the CENTRE; None without a sign of that.
+
+    ``where``: the configuration keys' prefix (``"data."``, ``"data.aux_streams.<name>."``);
+    ``reader``: the reader's name; ``centred``: what the time bounds of the files say
+    (:func:`.fesom14._timeaxis.stamps_centred`), None without bounds, where the reader's
+    declaration decides.
+    """
+    from ._declare import declaration
+    if centred is None:
+        declared = declaration(reader)
+        if not declared.stamps_centred:
+            return None
+        why = (f"{declared.time_stamp_hint[0]}. Unless these files are stamped otherwise, the "
+               "records are placed half a window early")
+    elif centred:
+        why = ("the time bounds of the files put it at the CENTRE. The records are placed half a "
+               "window early")
+    else:
+        return None
+    return (f"{where}time_averaging is 'mean', which takes each stamp as the END of its averaging "
+            f"window, but {why}. Set {where}time_stamp: centre and {where}time_window "
+            "(calendar_month, calendar_day or a length such as '5 d') in place of "
+            f"{where}time_averaging")
+
+
+def _stamps_centred(config, ds) -> Optional[bool]:
+    """What the time bounds of the run's files say about its stamps
+    (:func:`.fesom14._timeaxis.stamps_centred`); None without readable bounds.  They are
+    read from ``ds``, or from the first file of U where the reader did not take them over."""
+    time = ds["time"]
+    name = time.attrs.get("bounds") or time.encoding.get("bounds")
+    if not name:
+        return None
+    from ..engine.primary_cadence import _variable_files
+    from ..engine.primary_ice import source_axis
+    from .fesom14._timeaxis import stamps_centred
+
+    def said(path, source):
+        axis = source_axis([(path, source)])
+        return None if axis.widths is None else stamps_centred(axis.leads, axis.widths)
+
+    try:
+        if name in ds.variables:
+            return said("the dataset", ds)
+        var = next((n for n in (config.mode.var_u, *_U_NAMES) if n in ds.variables), "u")
+        path, opener = _variable_files(config, config.mesh.type, ds, var)[0]
+        with opener() as first:
+            return said(path, first)
+    except Exception:       # a hint only: bounds that cannot be read never stop a run
+        return None
+
+
 def averaging_warnings(config, ds) -> List[Tuple[str, type]]:
     """What ``kelp run`` and ``kelp info`` warn about ``data.time_averaging``, each text with
-    its category: the key is not set, or the ``cell_methods`` of U say the opposite.  Empty when
-    the reader or the stamp options resolved the record times.
+    its category: the key is not set, the ``cell_methods`` of U say the opposite, or the stamps
+    of the means lie at the centre of their windows (:func:`centred_mean_text`).  Empty when the
+    reader or the stamp options resolved the record times.
     """
     averaging, assumed = resolved_time_averaging(config)
     if averaging not in ("mean", "instant"):
@@ -1397,6 +1457,10 @@ def averaging_warnings(config, ds) -> List[Tuple[str, type]]:
     elif averaging == "mean" and said == {"point"} and ds.sizes.get("time", 1) > 1:
         out.append((head + "snapshots, taken here as means, half an interval before their stamps. "
                     "Set data.time_averaging: instant", RuntimeWarning))
+    elif averaging == "mean" and ds.sizes.get("time", 1) > 1:
+        text = centred_mean_text("data.", config.mesh.type, _stamps_centred(config, ds))
+        if text is not None:
+            out.append((text, RuntimeWarning))
     return out
 
 
@@ -2011,6 +2075,77 @@ def _cycle_period(file_times, n_time_total, cycle):
     return file_times[-1] - file_times[0] + last_dt
 
 
+def _reached_records(ft, *, on_exhausted, cycle, dt, sim_time, n_steps, direction):
+    """``(records, period)``: the times of the records a run reaches from ``sim_time``, in the
+    order it does, to within :func:`_snapshot_band`; ``n_steps`` None: to the end of the
+    records (one period under ``cycle``).  ``period`` is None without ``cycle``."""
+    band = _snapshot_band(dt)
+    d = 1.0 if direction >= 0 else -1.0
+    t0 = float(sim_time)
+    if on_exhausted == "cycle":
+        period = float(_cycle_period(ft, len(ft), cycle))
+        span = period if n_steps is None else float(n_steps) * dt
+    else:
+        period = None
+        span = (float(ft[-1] - t0) if d > 0 else float(t0 - ft[0])) \
+            if n_steps is None else float(n_steps) * dt
+    t1 = t0 + d * span
+    lo, hi = min(t0, t1), max(t0, t1)
+    if period is not None:
+        m0 = int(np.floor((lo - ft[0]) / period)) - 1
+        m1 = int(np.floor((hi - ft[0]) / period)) + 1
+        rec = (ft[None, :] + period * np.arange(m0, m1 + 1)[:, None]).ravel()
+    else:
+        rec = ft
+    rec = np.unique(rec[(rec >= lo - band) & (rec <= hi + band)])
+    return (rec if d > 0 else rec[::-1]), period
+
+
+def _whole_second_steps(offs) -> Tuple[int, List[int]]:
+    """``(gcd, its divisors)`` of distances to records in seconds: the whole-second steps that
+    land on every one of them; ``(0, [])`` when a distance is no whole number of seconds."""
+    if not offs.size or not np.all(np.abs(offs - np.rint(offs)) <= 1e-6):
+        return 0, []
+    gcd = int(np.gcd.reduce(np.rint(offs).astype(np.int64)))
+    small = [q for q in range(1, int(np.sqrt(gcd)) + 1) if gcd % q == 0]
+    return gcd, sorted(set(small + [gcd // q for q in small]))
+
+
+def fitting_dt(limit, *, temporal_interp, file_times, n_time_total, on_exhausted, cycle, dt,
+               starts, n_steps, direction) -> Optional[str]:
+    """``"dt = <s> s"``: the largest whole-second step of at most ``limit`` seconds that lands on
+    every record a run of the length ``n_steps * dt`` reaches, as :func:`_check_step_grid` wants
+    it.  Discrete mode takes no step but the record interval: the text then names
+    ``numerics.temporal_interp: true`` too.
+
+    ``starts`` are pairs of a record index and a clock (None: the clock of that record), one per
+    realization.  A run that reaches no record is taken to the end of the records.  None where
+    there is no such step: no usable time axis, records that are not whole seconds away.
+    """
+    n = int(n_time_total)
+    if file_times is None or n < 2:
+        return None
+    ft = np.asarray(file_times, dtype=np.float64)[:n]
+    dt = abs(float(dt))
+    away = []
+    for idx, t0 in starts:
+        if t0 is None:
+            t0 = _index_to_sim_time(idx, ft, n, on_exhausted, dt=dt, cycle=cycle)
+        for steps in (n_steps, None):
+            rec, _ = _reached_records(ft, on_exhausted=on_exhausted, cycle=cycle, dt=dt,
+                                      sim_time=t0, n_steps=steps, direction=direction)
+            offs = np.abs(rec - float(t0))
+            offs = offs[offs > _snapshot_band(dt)]
+            if offs.size:
+                break
+        away.append(offs)
+    fit = [q for q in _whole_second_steps(np.concatenate(away))[1] if q <= limit]
+    if not fit:
+        return None
+    return f"dt = {fit[-1]} s" + ("" if temporal_interp else
+                                  " with numerics.temporal_interp: true")
+
+
 def _check_step_grid(*, integrator, temporal_interp, file_times, n_time_total,
                      on_exhausted, cycle, dt, sim_time, n_steps, direction):
     """Refuse a time-interpolated RK run whose steps do not land on the records.
@@ -2037,28 +2172,11 @@ def _check_step_grid(*, integrator, temporal_interp, file_times, n_time_total,
     ft = np.asarray(file_times, dtype=np.float64)[:n]
     dt = abs(float(dt))
     band = _snapshot_band(dt)
-    d = 1.0 if direction >= 0 else -1.0
     t0 = float(sim_time)
-    if on_exhausted == "cycle":
-        period = float(_cycle_period(ft, n, cycle))
-        span = period if n_steps is None else float(n_steps) * dt
-    else:
-        period = None
-        span = (float(ft[-1] - t0) if d > 0 else float(t0 - ft[0])) \
-            if n_steps is None else float(n_steps) * dt
-    t1 = t0 + d * span
-    lo, hi = min(t0, t1), max(t0, t1)
-    if period is not None:
-        m0 = int(np.floor((lo - ft[0]) / period)) - 1
-        m1 = int(np.floor((hi - ft[0]) / period)) + 1
-        rec = (ft[None, :] + period * np.arange(m0, m1 + 1)[:, None]).ravel()
-    else:
-        rec = ft
-    rec = np.unique(rec[(rec >= lo - band) & (rec <= hi + band)])
+    rec, period = _reached_records(ft, on_exhausted=on_exhausted, cycle=cycle, dt=dt,
+                                   sim_time=t0, n_steps=n_steps, direction=direction)
     if rec.size == 0:
         return
-    if d < 0:
-        rec = rec[::-1]
     # from the start (the output's record times, start + n dt, stay on the
     # records) and from the previous record (the loop sets the clock to each
     # record it reaches, so the misses of two records must not add up)
@@ -2087,11 +2205,8 @@ def _check_step_grid(*, integrator, temporal_interp, file_times, n_time_total,
     # suggest whole-second steps that fit every record, when the distances
     # are whole seconds
     hint = ""
-    g = offs[offs > band]
-    if g.size and np.all(np.abs(g - np.rint(g)) <= 1e-6):
-        gcd = int(np.gcd.reduce(np.rint(g).astype(np.int64)))
-        small = [q for q in range(1, int(np.sqrt(gcd)) + 1) if gcd % q == 0]
-        divs = sorted(set(small + [gcd // q for q in small]))
+    gcd, divs = _whole_second_steps(offs[offs > band])
+    if divs:
         above = [q for q in divs if q > dt][:2]
         below = [q for q in divs if q < dt][-2:]
         fits = sorted(above + below, reverse=True)

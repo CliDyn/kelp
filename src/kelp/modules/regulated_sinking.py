@@ -55,6 +55,7 @@ import numpy as np
 from kelp.api import ops
 from kelp.api import (BackwardPolicy, Boundaries, FieldRequirement, KernelSpec, OuterGuard,
                       Outcome, Preflight, PropertySpec, Resources, SubstepGuard)
+from kelp.api.preflight import START_SAMPLE_TEXT
 
 __all__ = ["KERNEL_FUNCTIONS", "LAWS", "MODULE_ID", "RegulatedSinking", "rs_logistic", "rs_relax",
            "rs_w_term"]
@@ -395,7 +396,7 @@ class RegulatedSinking:
         detail = f"c_w·Δz_min / max(|w_min|, |w_max|) = {fraction:g}·{dz:g} m / {w_bound:g} m/s"
         substep = ((SubstepGuard("layer crossing", bound, "warn", detail),)
                    if context.az_enabled else ())
-        return substep, (OuterGuard("layer crossing", bound, detail),)
+        return substep, (OuterGuard("layer crossing", bound, f"{detail}; {START_SAMPLE_TEXT}"),)
 
     def _note(self, factor: float) -> str:
         """The ``kelp info`` line."""

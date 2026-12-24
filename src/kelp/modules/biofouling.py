@@ -78,6 +78,7 @@ import numpy as np
 from kelp.api import ops, seawater
 from kelp.api import (BackwardPolicy, Boundaries, FieldRequirement, KernelSpec, OuterGuard,
                       Outcome, Preflight, PropertySpec, Resources, SubstepGuard)
+from kelp.api.preflight import START_SAMPLE_TEXT
 
 __all__ = ["Biofouling", "KERNEL_FUNCTIONS", "LAWS", "MODULE_ID", "OUTER_STEP_LIMITS", "DAY",
            "K_BOLTZMANN", "PHI1_MID", "PHI1_SMALL", "PI",
@@ -988,7 +989,7 @@ class Biofouling:
         detail = f"c_w·Δz_min / guard.w_max = {fraction:g}·{dz:g} m / {w_max:g} m/s"
         substep = ((SubstepGuard("layer crossing", bound, "warn", detail),)
                    if context.az_enabled else ())
-        return substep, (OuterGuard("layer crossing", bound, detail),)
+        return substep, (OuterGuard("layer crossing", bound, f"{detail}; {START_SAMPLE_TEXT}"),)
 
     def _note(self, n_ode: int, limit: float, temp_units: Optional[str], convention: str,
               factors: Mapping[str, float]) -> str:
