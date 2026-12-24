@@ -85,6 +85,19 @@ def test_radius_zero_is_the_centre():
         map_centre(m, np.array([-49.75]), np.array([-60.0]))
 
 
+def test_a_row_at_the_radius():
+    """A centre exactly at the radius counts, on the south side too.
+
+    Mutant: the search begun one row later -> red."""
+    lat = np.arange(-4.0, 5.0)
+    data = np.full((9, 9), 100.0)
+    data[2, 4] = 7.0                            # 2 degrees south of (0, 0)
+    m = _map(np.arange(-4.0, 5.0), lat, data)
+    zero, step = np.zeros(1), np.array([2.0])
+    assert map_least(m, zero, zero, step * M).tolist() == [7.0]
+    assert map_least(m, zero, zero, step * M * 0.999).tolist() == [100.0]
+
+
 def test_nothing_found():
     """NaN off the map, among cells without a value and at a position that is no number; one
     cell with a value within the radius is enough.

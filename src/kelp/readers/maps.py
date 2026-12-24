@@ -18,7 +18,7 @@ import numpy as np
 import xarray as xr
 
 from ..core.config import MapConfig
-from ..engine.units import UNIT_CLASSES, plain_units, units_class
+from ..engine.units import UNIT_CLASSES, units_class
 from ._lonlat import TIME_DIMS, AxisNames, LonLatAxes, check_mapping, find_coord, lonlat_axes, \
     open_raw
 
@@ -152,13 +152,16 @@ def _columns(axes: LonLatAxes, box: Box) -> Optional[Tuple[int, int]]:
     return _around(lon, lon[0], high - 360.0) if again else None
 
 
-def load_map(spec: MapConfig, box: Box) -> LonLatMap:
+def load_map(spec: MapConfig, box: Box, over: Optional[Box] = None) -> LonLatMap:
     """Read the part of a map over ``box``.
 
     Parameters
     ----------
     spec : MapConfig
     box : Box
+    over : Box, optional
+        The map must have a cell over this box (default ``box``): that of the mesh, where ``box``
+        is wider.
 
     Returns
     -------
@@ -173,17 +176,16 @@ def load_map(spec: MapConfig, box: Box) -> LonLatMap:
     """
     with _opened(spec) as ds:
         da, axes = _variable(ds, spec)
-        return _read(spec, da, axes, box)
+        return _read(spec, da, axes, box, over or box)
 
 
-def _read(spec: MapConfig, da: xr.DataArray, axes: LonLatAxes, box: Box) -> LonLatMap:
-    """The cells over ``box`` of an opened variable."""
+def _read(spec: MapConfig, da: xr.DataArray, axes: LonLatAxes, box: Box, over: Box) -> LonLatMap:
+    """The cells over ``box`` of an opened variable; refused without one over ``over``."""
     lon, lat = axes.lon, axes.lat
-    cols = _columns(axes, box)
-    if cols is None or box.south > lat[-1] or box.north < lat[0]:
-        raise ValueError(f"{_head(spec)}{spec.path} has no cell over the mesh ({box}); it covers "
+    if _columns(axes, over) is None or over.south > lat[-1] or over.north < lat[0]:
+        raise ValueError(f"{_head(spec)}{spec.path} has no cell over the mesh ({over}); it covers "
                          f"lon {lon[0]:.2f} to {lon[-1]:.2f}, lat {lat[0]:.2f} to {lat[-1]:.2f}")
-    (i0, i1), (j0, j1) = cols, _around(lat, box.south, box.north)
+    (i0, i1), (j0, j1) = _columns(axes, box), _around(lat, box.south, box.north)
 
     def in_file(first: int, stop: int, size: int, flipped: bool) -> slice:
         return slice(size - stop, size - first) if flipped else slice(first, stop)
@@ -202,7 +204,7 @@ def _read(spec: MapConfig, da: xr.DataArray, axes: LonLatAxes, box: Box) -> LonL
 def _bed_units(spec: MapConfig, attr: Optional[str]) -> None:
     """Refuse a bed that is not in metres."""
     head = _head(spec)
-    if spec.units is not None and attr is not None and plain_units(attr) != plain_units(spec.units):
+    if spec.units is not None and attr is not None and units_class(attr) != units_class(spec.units):
         warnings.warn(f"{head}units {spec.units!r} wins over the units attribute {attr!r} of "
                       f"{spec.variable}", UserWarning, stacklevel=3)
     units = attr if spec.units is None else spec.units
@@ -230,12 +232,13 @@ def _bed_sign(spec: MapConfig, attr: Optional[str]) -> float:
     return -1.0 if positive == "up" else 1.0
 
 
-def load_bed(spec: MapConfig, box: Box) -> LonLatMap:
+def load_bed(spec: MapConfig, box: Box, over: Optional[Box] = None) -> LonLatMap:
     """Read a map of the sea bed over ``box``: metres below mean sea level, positive down
     (land negative), NaN where the file has no value.
 
     The sign comes from ``positive`` of the configuration, else from the variable's
-    attribute; the units from ``units``, else from the attribute.
+    attribute; the units from ``units``, else from the attribute.  ``over`` as in
+    :func:`load_map`.
 
     Raises
     ------
@@ -253,5 +256,5 @@ def load_bed(spec: MapConfig, box: Box) -> LonLatMap:
         attrs = da.attrs
         _bed_units(spec, None if attrs.get("units") is None else str(attrs["units"]).strip())
         sign = _bed_sign(spec, attrs.get("positive"))
-        found = _read(spec, da, axes, box)
+        found = _read(spec, da, axes, box, over or box)
     return found if sign > 0 else found._replace(data=0.0 - found.data)

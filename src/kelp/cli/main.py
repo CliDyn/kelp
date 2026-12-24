@@ -389,13 +389,16 @@ def _map_lines(config, mesh, resolved, seeds=None):
     """
     import os
 
+    import numpy as np
+
     from ..engine.maps import info_lines, load_run_map
     path = config.data.inicloud
     if seeds is None and path and os.path.isfile(path):
         from ..core.release import read_seeds_with_release
         seeds = read_seeds_with_release(path)
-    return info_lines(load_run_map(config, mesh, resolved),
-                      None if seeds is None else seeds[:2], warn=False)
+    if seeds is not None:
+        seeds = tuple(np.tile(a, int(config.time.n_pulses)) for a in seeds[:2])
+    return info_lines(load_run_map(config, mesh, resolved), seeds, warn=False)
 
 
 def _module_lines(config, reader, mesh, ds, primary_units=None, seeds=None):

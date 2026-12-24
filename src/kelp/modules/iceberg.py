@@ -1660,10 +1660,12 @@ class Iceberg:
         if context.beaching_enabled:
             notes.append("numerics.beaching has no effect on icebergs")
         if cfg["grounding"] and context.bed_stepped:
-            notes.append("bed: stepped, the lower interface of the deepest level with data (the "
-                         "store has no depth variable)")
+            notes.append(("bed of the mesh" if cfg["bed_map"] else "bed") + ": stepped, the lower "
+                         "interface of the deepest level with data (the store has no depth "
+                         "variable)")
         if context.open_edges_known:
-            bed = ("" if not np.any(context.depth > 0.0) else "the bed is that of the "
+            bed = ("" if cfg["bed_map"] or not np.any(context.depth > 0.0)
+                   else "the bed is that of the "
                    + ("cell" if len(context.z_levels) else "nearest node") + ", ")
             notes.append(f"{bed}the sea surface at 0 m; bergs slide along closed sides and leave "
                          "through open edges")

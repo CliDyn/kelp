@@ -1086,6 +1086,8 @@ def test_attributes():
         "iceberg_bed": "map", "iceberg_bed_map": "relief.nc, z, centre"}
     assert ("bed: the map bed (relief.nc, z), the depth at the centre; the mesh where the map has "
             "no value") in pf.notes
+    assert [n[:25] for n in pf.notes if n.startswith("bed")] == ["bed of the mesh: stepped,",
+                                                                 "bed: the map bed (relief."]
 
 
 # ---------------------------------------------------------------------------

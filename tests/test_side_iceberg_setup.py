@@ -21,6 +21,7 @@ from kelp.tracking import run_tracking
 from tests import _iceberg_case as ic, _side_iceberg_case as case
 from tests._iceberg_case import BEACHED, GROUNDED, HOUR, OUTSIDE, SETTLED, SURFACED, row
 from tests._info_refusal import info_error
+from tests._map_file import centres, write
 
 DRY = {"decay": False}                      # no melt
 FLAT = {**ic.SURFACE, **DRY}
@@ -69,7 +70,8 @@ def _set(**keys):
 def test_regional_box_is_accepted(tmp_path, model, three_d):
     """A box of 9 degrees with open borders needs no ``boundaries_as_coast``, since the mesh knows
     them; ``kelp info`` says what bed, surface and edges are.  Mutant: ``open_edges_known`` False
-    -> refused as on a mesh that does not say which of its edges are open."""
+    -> refused as on a mesh that does not say which of its edges are open.  With a map the bed is
+    said once.  Mutant: the bed of the mesh said too -> red."""
     files = {"three_d": three_d, "border": "open"} if model == "nemo" else {}
     text = _info(_config(tmp_path, model, files=files, berg=DRY if three_d else FLAT))
     assert NOTE.format("cell") in text and "row iceberg_side" in text.replace("'", "")
@@ -87,6 +89,13 @@ def test_boundaries_as_coast_is_refused(tmp_path, model):
 def test_diffusion_is_refused(tmp_path, three_d):
     """The reason is the diffusion, in 3-D too.  Mutant: the row of the diffusion after
     ``side_3d`` -> its list of modules."""
+    path = write(tmp_path / "bed.nc", centres(-60, -40, 0.5), centres(-75, -55, 0.5),
+                 lambda lon, lat: 400.0 + 0.0 * lon, positive="down")
+    text = _info(_config(tmp_path, model, files=files, data={"maps": {"bed": {
+        "path": path, "variable": "z"}}}, berg={**(DRY if three_d else FLAT),
+                                                "bed_map": {"map": "bed"}}))
+    assert "the bed is that" not in text and "bed: the map bed (bed.nc, z)" in text
+    assert "iceberg:   the sea surface at 0 m; bergs slide along closed sides" in text
     text = _refusal(_config(
         tmp_path, files={"three_d": three_d}, berg=DRY if three_d else FLAT, numerics={
             "diffusion": {"enabled": True, "scheme": "uniform", "kh_zonal": 1.0,

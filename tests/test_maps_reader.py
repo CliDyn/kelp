@@ -36,11 +36,13 @@ def _spec(path, **kw):
     ([170.0, -170.0], [0.0, 1.0], (-180.0, 360.0, -1.0, 2.0)),
     ([0.0, 90.0, 180.0, 270.0], [88.0] * 4, (-180.0, 360.0, 87.0, 89.0)),
     ([10.0, 12.0], [89.5, 88.0], (-180.0, 360.0, 87.0, 90.0)),
+    ([10.0, 12.0], [-86.0, -80.0], (-180.0, 360.0, -87.0, -79.0)),
 ])
 def test_box(lon, lat, box):
     """The points and one degree more; the whole circle across the date line or at a pole.
 
-    Mutant: no whole circle for a wide box -> red (20 degrees around the date line left out)."""
+    Mutants: no whole circle for a wide box -> red (20 degrees around the date line left out);
+    none at the south pole -> red."""
     assert box_of(np.array(lon), np.array(lat)) == pytest.approx(box)
 
 
@@ -48,16 +50,18 @@ def test_box(lon, lat, box):
 
 @pytest.mark.parametrize("lon", [centres(-180, 180, 0.5), centres(0, 360, 0.5),
                                  np.arange(-180.0, 180.1, 0.5), centres(-60, -40, 0.5),
-                                 centres(300, 320, 0.5), centres(0, 360, 0.5)[::-1]],
-                         ids=["180", "360", "repeated_column", "region", "region_360", "west"])
+                                 centres(300, 320, 0.5), centres(0, 360, 0.5)[::-1],
+                                 np.arange(-180.0, 180.1, 0.5)[::-1]],
+                         ids=["180", "360", "repeated_column", "region", "region_360", "west",
+                              "west_repeated"])
 @pytest.mark.parametrize("south_first", [True, False])
 @pytest.mark.parametrize("suffix", ["nc", "zarr"])
 def test_the_part_over_the_box(tmp_path, lon, south_first, suffix):
     """Only the box and the next cell on every side are held, each value at its own place,
     whatever the direction and the branch of the axes.
 
-    Mutant: the slice of a descending axis taken from its start -> red (values of other
-    places).
+    Mutants: the slice of a descending axis taken from its start -> red (values of other
+    places); the repeated column of a descending axis not counted -> red (one column aside).
     """
     lat = centres(-90, 90, 0.5)
     path = write(tmp_path / f"bed.{suffix}", lon, lat if south_first else lat[::-1], _relief)
@@ -106,6 +110,32 @@ def test_the_full_circle(tmp_path):
         found = load_map(_spec(path), box)
         assert not found.periodic and found.lon.size == size
         np.testing.assert_array_equal(found.data, _at(found))
+
+
+def test_longitude_first(tmp_path):
+    """A file with the dimensions ``(lon, lat)`` is read as ``(lat, lon)``.
+
+    Mutant: the variable not transposed -> red."""
+    lon, lat = centres(-60, -40, 0.5), centres(-70, -60, 0.5)
+    path = write(tmp_path / "bed.nc", lon, lat, _relief(*np.meshgrid(lon, lat)).T,
+                 dims=("lon", "lat"))
+    found = load_map(_spec(path), BOX)
+    np.testing.assert_array_equal(found.data, _at(found))
+
+
+def test_a_map_beside_the_mesh(tmp_path):
+    """The margin of the box is no part of the mesh: a map that covers the margin alone is refused.
+
+    Mutant: the wider box asked for -> red (accepted, and no berg ever over the map)."""
+    lat = centres(-70, -60, 0.1)
+    path = write(tmp_path / "bed.nc", centres(-47.8, -40, 0.1), lat, _relief)
+    wide = Box(-53.0, 6.0, -67.0, -63.0)
+    assert load_map(_spec(path), wide).data.size
+    with pytest.raises(ValueError, match="has no cell over the mesh .lon -52.00 to -48.00"):
+        load_map(_spec(path), wide, BOX)
+    path = write(tmp_path / "north.nc", centres(-60, -40, 0.5), lat + 6.5, _relief)
+    with pytest.raises(ValueError, match="has no cell over the mesh"):
+        load_map(_spec(path), wide, BOX)
 
 
 def test_a_coarse_map(tmp_path):
@@ -157,6 +187,7 @@ def test_named_coordinates(tmp_path):
 @pytest.mark.parametrize("case, said", [
     ("time", "data.maps.bed: z has 2 records in time ('time') in .*; a map has one: a field "
      "that changes in time is a stream (data.aux_streams)"),
+    ("record", "data.maps.bed: z has 2 records in time ('record') in "),
     ("class", "data.maps.bed: z: dimension 'class' of size 2 in .* is neither latitude nor "
      "longitude; give a file with one value of it"),
     ("curvilinear", "data.maps.bed: .* has 2-D latitude or longitude coordinates .*: a "
@@ -175,6 +206,12 @@ def test_refused(tmp_path, case, said):
     path = tmp_path / "bed.nc"
     if case in ("time", "class"):
         write(path, lon, lat, np.zeros((2, lat.size, lon.size)), dims=(case, "lat", "lon"))
+    elif case == "record":
+        write(path, lon, lat, np.zeros((2, lat.size, lon.size)), dims=(case, "lat", "lon"))
+        with xr.open_dataset(path) as ds:
+            ds = ds.load()
+        ds[case] = (case, [0.0, 1.0], {"standard_name": "time"})
+        ds.to_netcdf(path)
     elif case == "curvilinear":
         x, y = np.meshgrid(lon, lat)
         xr.Dataset({"z": (("j", "i"), x)}, coords={
@@ -201,12 +238,13 @@ def test_refused(tmp_path, case, said):
 # --- a bed ---
 
 @pytest.mark.parametrize("sign, positive, attr", [
-    (-1.0, "up", None), (-1.0, None, "up"), (1.0, "down", None), (1.0, None, "down")])
+    (-1.0, "up", None), (-1.0, None, "up"), (-1.0, None, " UP "), (1.0, "down", None),
+    (1.0, None, "down"), (1.0, None, "Down")])
 def test_the_sign_of_a_bed(tmp_path, sign, positive, attr):
     """Depths positive down come out whichever way the file counts; land is negative and a
     missing value stays missing.
 
-    Mutant: the attribute not read -> red (refused).
+    Mutants: the attribute not read, or read with its case -> red (refused).
     """
     lon, lat = centres(-60, -40, 1), centres(-70, -60, 1)
     depth = np.full((lat.size, lon.size), 250.0)
@@ -244,3 +282,14 @@ def test_the_configuration_wins(tmp_path):
         "data.maps.bed: units 'm' wins over the units attribute '1' of z",
         "data.maps.bed: positive 'down' wins over the attribute positive 'up' of z"]
     assert (found.data == 5.0).all()
+
+
+@pytest.mark.parametrize("text", ["m", "metre", "meters"])
+def test_the_same_units_written_differently(tmp_path, recwarn, text):
+    """``units: m`` over a file in ``meters`` is no contradiction.
+
+    Mutant: the spellings compared -> red (a warning)."""
+    lon, lat = centres(-60, -40, 1), centres(-70, -60, 1)
+    path = write(tmp_path / "bed.nc", lon, lat, np.full((10, 20), 5.0), units=text)
+    load_bed(_spec(path, positive="down", units="m"), BOX)
+    assert not [w for w in recwarn if "wins over" in str(w.message)]

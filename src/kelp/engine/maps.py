@@ -98,8 +98,8 @@ def load_run_map(config, mesh, resolved) -> Optional[BedMap]:
     if getattr(mesh, "rotation_angles", None) is not None:
         from ..core.rotation import euler_matrix, unrotate_lonlat
         lon, lat = unrotate_lonlat(lon, lat, euler_matrix(*mesh.rotation_angles))
-    return BedMap(load_bed(config.data.maps[use.map], box_of(lon, lat)), use.under, use.length,
-                  node_distance(mesh))
+    found = load_bed(config.data.maps[use.map], box_of(lon, lat), box_of(lon, lat, margin=0.0))
+    return BedMap(found, use.under, use.length, node_distance(mesh))
 
 
 def _coarse(bed: BedMap) -> Optional[str]:

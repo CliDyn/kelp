@@ -283,6 +283,21 @@ def test_info(tmp_path):
     assert sum(said in w for w in ic.run(cfg)["warnings"]) == 1
 
 
+def test_info_of_a_map_without_values_and_of_pulses(tmp_path):
+    """A map without a value over the mesh is said to have none, and every pulse counts in the
+    release points, in ``kelp info`` as in the run.
+
+    Mutants: the range of no value asked for -> red (an error); the points of one pulse in
+    ``kelp info`` -> red (2 of 3)."""
+    path = write(tmp_path / "bed.nc", centres(-60, -40, 0.5), centres(-70, -60, 0.5),
+                 lambda lon, lat: np.nan * lon)
+    cfg = _small(tmp_path / "run", time={"n_pulses": 2, "pulse_interval": 6 * HOUR},
+                 **_with_map(path))
+    lines = "    depth:    no value in the box\n    release:  6 of 6 points without a value\n"
+    assert lines in info(cfg)
+    assert lines in ic.run(cfg)["log"]
+
+
 def test_refused(tmp_path):
     """The run and ``kelp info`` refuse in the same words, before any output: a map nobody reads, a
     map that is not there, one of another place, and a module without its map."""
@@ -290,7 +305,7 @@ def test_refused(tmp_path):
                  lambda lon, lat: 400.0 + 0.0 * lon)
     kw = _with_map(path)
     folder = tmp_path / "run"
-    assert "bed.nc has no cell over the mesh (lon -55.00 to -45.00" in refusal(_small(folder, **kw))
+    assert "bed.nc has no cell over the mesh (lon -54.00 to -46.00" in refusal(_small(folder, **kw))
     assert refusal(_small(folder, data=kw["data"])) == (
         "data.maps.bed is read by no module; remove it")
     assert refusal(_small(folder, berg=kw["berg"])) == (
