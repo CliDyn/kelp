@@ -6,8 +6,11 @@ turns each stored speed into the cell's own axes.  :func:`compact_sides` makes
 the arrays of :class:`~kelp.core.side_grid.SideGrid` from them, :func:`gather`
 brings a record into the same compact form, :func:`w_from_side_fluxes` gives the
 vertical velocity, :func:`az_at_interfaces` the vertical diffusivity down to the
-floor of every cell.  :func:`refuse_other_times` compares the records of a variable
-from files of its own with those of U.  :class:`SideStreams` gives a reader the auxiliary
+floor of every cell.  For layers that move with the sea surface :func:`cell_stretch`
+gives the stretch of the cells, :func:`side_stretch` that of the sides, and
+:func:`close_surface` the flow through the moving interfaces.
+:func:`refuse_other_times` compares the records of a variable from files of its own
+with those of U.  :class:`SideStreams` gives a reader the auxiliary
 stream on the run's own cells and sides: the sea ice of the model.
 
 The identity of a side is the point the reader names, not the edge of the mesh
@@ -156,6 +159,178 @@ def w_from_side_fluxes(u: np.ndarray, sides: SideGrid) -> np.ndarray:
         total += out
         w[k, :n] = total / area
     return w
+
+
+def _depth_at_rest(sides: SideGrid) -> np.ndarray:
+    """The depth (m) of the wet cells at rest: the true thickness of the lowest level, however
+    ``cell_metres`` measures it."""
+    n = sides.n_wet
+    return sides.vertical.zw[sides.cell_levels[:n] - 1] + sides.vertical.cell_bottom_e3[:n]
+
+
+def cell_stretch(e3: np.ndarray, sides: SideGrid, record: str) -> Tuple[np.ndarray, np.ndarray]:
+    """The stretch ``J`` of every column: its thickness now over that at rest.
+
+    Parameters
+    ----------
+    e3 : np.ndarray, (K, n_wet)
+        Thickness (m) of the levels of the wet cells at one instant; at and below the floor
+        it is not read.
+    sides : SideGrid
+        The cells, with ``vertical``.
+    record : str
+        The record, for the message.
+
+    Returns
+    -------
+    stretch : np.ndarray, (E,) float64
+        ``VelocityField.stretch``; 1 in dry cells.
+    uneven : np.ndarray, (n_wet,) float64
+        The largest ``|h / (J h0) - 1|`` over the levels of a cell, ``h0`` the thickness at
+        rest: 0 where one factor describes the column.
+
+    Raises
+    ------
+    ValueError
+        A wet cell whose thickness is not a number above 0.
+    """
+    zl, n = sides.vertical, sides.n_wet
+    K, levels = zl.zw.size - 1, sides.cell_levels[:n]
+    if e3.shape != (K, n):
+        raise ValueError(f"the thickness of the layers has shape {e3.shape}, the cells need {(K, n)}")
+    total = np.zeros(n)
+    for k in range(K):
+        np.add(total, e3[k], out=total, where=k < levels)
+    stretch = np.ones(sides.cell_levels.size)
+    stretch[:n] = J = total / _depth_at_rest(sides)
+    bad = ~(np.isfinite(J) & (J > 0))
+    if bad.any():
+        raise ValueError(f"moving layers: {np.count_nonzero(bad)} wet cells have no thickness above 0 "
+                         f"in {record}")
+    uneven = np.zeros(n)
+    for k in range(K):
+        h0 = np.where(k == levels - 1, zl.cell_bottom_e3[:n], zl.zw[k + 1] - zl.zw[k])
+        np.maximum(uneven, np.abs(e3[k] / (J * h0) - 1.0), out=uneven, where=k < levels)
+    return stretch, uneven
+
+
+#: the rules of :func:`side_stretch`
+SIDE_RULES = ("layer", "column")
+
+
+def side_stretch(stretch: np.ndarray, sides: SideGrid, rule: str) -> np.ndarray:
+    """The thickness of the sides over that at rest, made from the stretch of the cells.
+
+    The change of thickness of a side is the mean over its two cells, weighted by their areas:
+    of the change of the same level (``"layer"``), or of the change of the whole column, shared
+    out over the open levels of the side as they are at rest (``"column"``: one factor per side).
+    A side of one cell, the edge of a cut-out, takes the change of that cell.
+
+    Parameters
+    ----------
+    stretch : np.ndarray, (E,)
+        ``J`` of the cells (:func:`cell_stretch`).
+    sides : SideGrid
+        The cells, with ``vertical`` and ``cell_area``.
+    rule : {"layer", "column"}
+
+    Returns
+    -------
+    np.ndarray, (K, S) float64
+        1 on closed sides and at levels where a cell of the side has its floor above.
+    """
+    if rule not in SIDE_RULES:
+        raise ValueError(f"the side rule must be {' or '.join(map(repr, SIDE_RULES))}, got {rule!r}")
+    zl, K = sides.vertical, sides.vertical.zw.size - 1
+    a, b = sides.side_cells.T
+    alone = b < 0
+    b = np.where(alone, a, b)
+    share = np.where(alone, 1.0, sides.cell_area[a] / (sides.cell_area[a] + sides.cell_area[b]))
+    # the change of a cell per metre at rest, times its weight
+    by_a, by_b = share * (stretch[a] - 1.0), (1.0 - share) * (stretch[b] - 1.0)
+    n_a, n_b = sides.cell_levels[a], sides.cell_levels[b]
+    n_open = np.where(sides.closed_sides, 0, np.minimum(n_a, n_b))
+
+    def side_h(k):
+        return np.where(zl.side_kb == k, zl.side_e3, zl.zw[k + 1] - zl.zw[k])
+
+    out = np.ones((K, sides.n_sides))
+    if rule == "column":
+        depth, rest = np.append(_depth_at_rest(sides), 0.0), np.zeros(sides.n_sides)
+        for k in range(K):
+            np.add(rest, side_h(k), out=rest, where=k < n_open)
+        change = by_a * depth[a] + by_b * depth[b]
+        factor = 1.0 + np.divide(change, rest, out=np.zeros_like(rest), where=rest > 0)
+        for k in range(K):
+            np.copyto(out[k], factor, where=k < n_open)
+        return out
+    for k in range(K):
+        h = side_h(k)
+        change = sum(by * np.where(k == n - 1, zl.cell_bottom_e3[c], zl.zw[k + 1] - zl.zw[k])
+                     for by, n, c in ((by_a, n_a, a), (by_b, n_b, b)))
+        np.add(1.0, np.divide(change, h, out=np.zeros_like(h), where=h > 0), out=out[k], where=k < n_open)
+    return out
+
+
+def close_surface(w: np.ndarray, sides: SideGrid) -> np.ndarray:
+    """The flow through the interfaces of evenly stretched layers that move with the surface.
+
+    ``w`` from continuity on layers at rest leaves at the surface the motion of the surface,
+    ``w[0] = -H0 dJ/dt``.  An interface at the depth ``d0`` at rest moves by the part
+    ``1 - d0 / H0`` of it; what is left passes through the interface, nothing passes the surface.
+
+    Parameters
+    ----------
+    w : np.ndarray, (K+1, E)
+        :func:`w_from_side_fluxes` of transports with the thickness of the moving sides
+        (m/s, positive down).
+    sides : SideGrid
+        The cells, with ``vertical``.
+
+    Returns
+    -------
+    np.ndarray, (K+1, E) float64
+        Exactly 0 at the surface, at and below the floor and in dry cells.
+    """
+    n, zw = sides.n_wet, sides.vertical.zw
+    levels, depth, top = sides.cell_levels[:n], _depth_at_rest(sides), w[0, :n]
+    out = np.zeros(w.shape)
+    for k in range(zw.size - 1):
+        np.subtract(w[k, :n], (1.0 - zw[k] / depth) * top, out=out[k, :n], where=k < levels)
+    return out
+
+
+def surface_residual(top: Tuple[np.ndarray, np.ndarray], stretch: Tuple[np.ndarray, np.ndarray],
+                     seconds: float, sides: SideGrid) -> Tuple[float, float]:
+    """How well the transports of two neighbouring records explain the change of thickness between them.
+
+    Parameters
+    ----------
+    top : (np.ndarray, np.ndarray), each (E,)
+        :func:`w_from_side_fluxes` at the surface (m/s) at the two records, before
+        :func:`close_surface`.
+    stretch : (np.ndarray, np.ndarray), each (E,)
+        ``J`` of the cells at the records.
+    seconds : float
+        From the first to the second.
+    sides : SideGrid
+        The cells, with ``vertical``.
+
+    Returns
+    -------
+    residual, motion : float
+        Root mean squares (m/s) of ``(top_a + top_b) / 2 + H0 (J_b - J_a) / seconds``, the water
+        that would have to pass through the surface, and of its last term, the motion of the
+        surface.  Over the wet cells without an open edge of the mesh, where there are any.
+    """
+    n = sides.n_wet
+    motion = _depth_at_rest(sides) * (stretch[1][:n] - stretch[0][:n]) / seconds
+    residual = 0.5 * (top[0][:n] + top[1][:n]) + motion
+    edge = (sides.side_cells[:, 1] < 0) & ~sides.closed_sides
+    inner = ~edge[sides.cell_sides[:n]].any(axis=1)
+    if not inner.any():
+        inner[:] = True
+    return tuple(float(np.sqrt(np.mean(a[inner] ** 2))) for a in (residual, motion))
 
 
 def az_at_interfaces(a: np.ndarray, sides: SideGrid, name: str, record: str) -> np.ndarray:

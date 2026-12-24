@@ -133,6 +133,17 @@ class SideGrid:
         return int(self.cell_sides.max(initial=-1)) + 1
 
     @cached_property
+    def side_cells(self) -> np.ndarray:
+        """The wet cells of every side, ``(S, 2)`` int32; -1 in the second place where there is
+        one cell only (land, or the open edge of the mesh, lies behind the side)."""
+        ids = self.cell_sides[:self.n_wet].reshape(-1)
+        first, last = np.empty((2, self.n_sides), np.int64)
+        places = np.arange(ids.size)
+        first[ids[::-1]] = places[::-1]
+        last[ids] = places
+        return np.stack([first // 4, np.where(last > first, last // 4, -1)], axis=1).astype(np.int32)
+
+    @cached_property
     def az_columns(self) -> Tuple[np.ndarray, np.ndarray]:
         """The interfaces and the floors on which the vertical diffusivity ``A_z`` lives.
 

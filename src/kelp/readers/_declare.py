@@ -30,11 +30,15 @@ class MeshOption:
     in_every_record : bool
         The run records of every model hold the option (with its default
         where it is another reader's), not only those of its own reader.
+    record_default : bool
+        False: a record holds the option only where it differs from its default, so a
+        run without it keeps the record it had before the option existed.
     """
     name: str
     default: Any
     valid: tuple = ()
     in_every_record: bool = False
+    record_default: bool = True
 
 
 @dataclass(frozen=True)
@@ -145,10 +149,13 @@ def split_mesh_section(raw: Mapping[str, Any], fields: Collection[str]) -> Dict[
 
 def record_mesh_section(mesh_cfg) -> Dict[str, Any]:
     """The ``mesh`` section of a record: the fields of ``mesh_cfg`` (a
-    ``MeshConfig``), the options of its reader beside them, and the options
-    every record holds."""
+    ``MeshConfig``), the options of its reader beside them (without those at a
+    default that is not recorded), and the options every record holds."""
     section = dataclasses.asdict(mesh_cfg)
     own = section.pop("options")
+    for opt in declaration(mesh_cfg.type).mesh_options:
+        if not opt.record_default and own.get(opt.name) == opt.default:
+            own.pop(opt.name, None)
     section.update({name: opt.default for name, (_, opt) in declared_options().items()
                     if opt.in_every_record})
     return {**section, **own}

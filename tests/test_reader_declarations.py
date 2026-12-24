@@ -38,6 +38,11 @@ CGRID = {"type": "nemo", "nemo_grid": "cgrid"}
 
 # -- the configuration --------------------------------------------------------------------------
 
+#: the options of the NEMO reader at their defaults
+_NEMO = {"nemo_grid": "tpoint", "nemo_partial_cells": "shrunk", "moving_layers": "auto",
+         "nemo_side_thickness": "layer"}
+
+
 @pytest.mark.parametrize("named", [None, "nemo_cgrid", "side"])
 def test_a_cgrid_configuration(tmp_path, named):
     """The option stays a key of the YAML's mesh section; the interpolator is
@@ -45,7 +50,7 @@ def test_a_cgrid_configuration(tmp_path, named):
     with warnings.catch_warnings():
         warnings.simplefilter("error")                              # no unknown key
         cfg = _load(tmp_path, CGRID, **({"uv_interp": named} if named else {}))
-    assert cfg.mesh.options == {"nemo_grid": "cgrid", "nemo_partial_cells": "shrunk"}
+    assert cfg.mesh.options == {**_NEMO, "nemo_grid": "cgrid"}
     assert cfg.numerics.uv_interp == "side"
 
 
@@ -67,7 +72,7 @@ def test_python_spelling():
     cfg = AppConfig(mesh=MeshConfig(type="nemo", options={"nemo_grid": "cgrid"}))
     assert cfg.numerics.uv_interp == "side"
     assert AppConfig(mesh=MeshConfig(type="nemo")).numerics.uv_interp == "leastsq"
-    assert MeshConfig(type="nemo").options == {"nemo_grid": "tpoint", "nemo_partial_cells": "shrunk"}
+    assert MeshConfig(type="nemo").options == _NEMO
     assert MeshConfig(type="fesom2").options == {} == MeshConfig(type="no_such_model").options
     again = dataclasses.replace(cfg.mesh, meshpath="other")
     assert again.options == cfg.mesh.options and again.options is not cfg.mesh.options
@@ -76,7 +81,8 @@ def test_python_spelling():
     with pytest.raises(ValueError, match="numerics.uv_interp must be one of .*'side'.*'nemo_cgrid'"):
         NumericsConfig(uv_interp="nemo_cgrid")
     with pytest.raises(ValueError, match="mesh.options: 'nemo_gird' is an option of no reader; "
-                                         "valid: nemo_grid, nemo_partial_cells"):
+                                         "valid: nemo_grid, nemo_partial_cells, moving_layers, "
+                                         "nemo_side_thickness"):
         MeshConfig(type="nemo", options={"nemo_gird": "cgrid"})
 
 
@@ -200,7 +206,7 @@ def test_the_reader_is_found_after_its_declaration():
                  "d = declaration('nemo')\nprint([o.name for o in d.mesh_options])\n"
                  "r = get_reader('nemo')\nfrom kelp.readers.nemo import NemoReader\n"
                  "print(r is NemoReader)")
-    assert out.splitlines() == ["['nemo_grid', 'nemo_partial_cells']", "True"]
+    assert out.splitlines() == [str(list(_NEMO)), "True"]
 
 
 def test_the_reader_answers_for_var_az():
