@@ -29,6 +29,7 @@ aux_streams:
   - src/kelp/engine/streams.py:check_coverage
   - src/kelp/engine/streams.py:check_mean_stamps
   - src/kelp/engine/streams.py:check_cadence
+  - src/kelp/engine/streams.py:long_interval_text
   - src/kelp/engine/streams.py:records_bound
   - src/kelp/engine/streams.py:stream_attributes
   - src/kelp/engine/streams.py:info_lines
@@ -1489,6 +1490,8 @@ sea_ice_pure:
   - src/kelp/engine/primary_ice.py:source_axis
   - src/kelp/engine/primary_ice.py:records_read
   - src/kelp/engine/primary_ice.py:cadence_decision
+  - src/kelp/engine/primary_ice.py:cadence_warning
+  - src/kelp/engine/primary_ice.py:calendar_form
   - src/kelp/engine/primary_ice.py:bounds_check
   - src/kelp/engine/primary_ice.py:check_discrete_clock
   - src/kelp/engine/primary_ice.py:preflight_ice
