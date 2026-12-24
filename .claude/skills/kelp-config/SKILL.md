@@ -193,7 +193,7 @@ campaign order-of-operations and the setup pitfalls.
      `prefetch_size`, `prefetch_background` and the shared-cache keys. `kelp info --resume
      config.yaml` prints the checkpoint and the steps left. A custom driver with numbered
      kept restarts and per-chunk segments (`write_restart_file`) stays for chains that need
-     them (kelp-experiment). Rules: `docs/running.md` ("Resumable runs"), `docs/io_and_time.md` §6.
+     them (kelp-experiment). Rules: `docs/running.md` ("Resumable runs"), `docs/io_and_time/restarts.md` §6.
 5. **Verify, don't assume — and never launch.** `load_config` and `kelp info`
    are free (the mesh loads, the data open as in a run — `ncinput_v`/`ncinput_w`
    and the HEALPix `ncinput_scalars` included, HEALPix lists the store of each
@@ -802,7 +802,7 @@ modules:
   default `1.0e+8` Pa, `seed` in `modules_seeds`, mean `<= 8`/step; 24 properties, 152 B/particle),
   or `huth2022` (`breakup_youngs_modulus` default `1.0e+7` Pa, `breakup_yield_stress` default
   `2.5e+5` Pa, needs `decay: true`; 27 properties, 176 B/particle with restart-only `berg_foot*`).
-  Follow fragments and meltwater with `utils/iceberg_seeds.py` (`docs/iceberg_meltwater.md`). Every key,
+  Follow fragments and meltwater with `utils/iceberg_seeds.py` (`docs/iceberg/meltwater.md`). Every key,
   the seed file with ten size classes and the refusals: `docs/iceberg.md`. Templates:
   `examples/config_iceberg.yaml`, `examples/config_iceberg_meltwater.yaml`.
 

@@ -142,7 +142,7 @@ statistics:
   `group` or `class` is in `by`, `outside` and `ended` also carry that dim (in
   the order `group`, then `class`) so per-group or per-class fractions divide by
   the row sum per age (and cohort/group/class), never by the number released
-  (`docs/statistics.md` §6.1).
+  (`docs/statistics/snapshots.md` §6.1).
 - `per_particle: true` adds the positions table (see "Positions at ages" below).
 
 ## Sampled scalars, fixed-point quantities and `sums`
@@ -556,7 +556,7 @@ statistics:
   grid: 17 layers on a 0.025° grid of 360° × 50° are about 2 GB of int32 label map); keep a raster when results must
   match an earlier raster run. The field interpolation is shared with `field_events` and
   `age_moments` items that read the same field. `kelp info` prints each derived label's
-  field, band width, combine rule and entry labels (`docs/statistics.md` §5.3).
+  field, band width, combine rule and entry labels (`docs/statistics/places.md` §5.3).
 
 ## Particle pairs (`statistics.pairs`) and `pair_separation`
 

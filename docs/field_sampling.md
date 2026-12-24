@@ -191,7 +191,7 @@ particle's *post-step* position and its *post-step* nearest node
 (`state.nearest_node`), so the value is read where the particle ended up.
 
 The record is labelled with the time at the **end** of the step
-(`io_and_time.md` §5.2), and the field is read, as far as the forcing allows,
+(`io_and_time/output.md` §5.2), and the field is read, as far as the forcing allows,
 at that same instant. Which snapshot of the field is read depends on the time
 mode (see `io_and_time.md` for the two modes):
 
@@ -205,7 +205,7 @@ mode (see `io_and_time.md` for the two modes):
   variable's `comment` attribute says so. Until output format 2 every
   discrete-mode sample came from the start-of-step record (a lag of one
   record). The velocity diagnostics `vel_u`/`vel_v`/`vel_w` still belong to
-  the start of the step (`io_and_time.md` §5.4).
+  the start of the step (`io_and_time/output_details.md` §5.4).
 
 - **Temporal-interpolation mode** (velocity blended between snapshots, allowing
   a sub-file timestep). The scalars *and* `eta` are **re-interpolated in time**
@@ -290,6 +290,6 @@ At each record point, with sampling switched on:
 4. The resulting `{variable_name: (P,) array}` is written into the trajectory
    output as a per-particle, per-record column next to the positions: a
    `(trajectory, time)` float64 variable (float32 with
-   `numerics.output_float32`, `io_and_time.md` §5.1) with NaN as fill value, the source
+   `numerics.output_float32`, `io_and_time/output.md` §5.1) with NaN as fill value, the source
    variable's `units` and `long_name`, `coordinates = "lat lon z"` and a
-   `comment` on the sampling instant (`io_and_time.md` §5.5).
+   `comment` on the sampling instant (`io_and_time/output_details.md` §5.5).

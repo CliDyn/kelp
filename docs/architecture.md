@@ -103,7 +103,7 @@ strictly by `kelp.statistics.config.parse_statistics`, and the optional
    the window midpoints (`_shift_to_midpoints`) — the velocity is effectively
    valid at the middle of the window it averages. A reader that resolves each
    record's time itself (`fesom14`) already returns the window centres: no
-   shift, and `data.time_averaging` is refused (`io_and_time.md` §3). For
+   shift, and `data.time_averaging` is refused (`io_and_time/time_axis.md` §3). For
    every other reader, stamps that are not the window end (e.g. the window
    start) are declared with `data.time_stamp` + `data.time_window`; the
    dataset's axis is then resolved to the window centres when it is opened
@@ -126,7 +126,7 @@ strictly by `kelp.statistics.config.parse_statistics`, and the optional
    (`statistics.md`). Outside the run, `kelp.statistics.sample_velocity` /
    `FlowSampler` read the velocity a configuration's run would read at given
    points and release offsets through the same reader, clock and refusals,
-   without stepping (`statistics.md` §6.18); `utils/seed_by_transport.py` uses it
+   without stepping (`statistics/velocity_and_seeds.md` §6.18); `utils/seed_by_transport.py` uses it
    to weight seeds by transport.
 
    In **resume mode** (`numerics.resume: auto`, `numerics.max_wall_minutes`
@@ -238,7 +238,7 @@ capsize, run aground and float again, and slide along coasts and ice shelves;
 Properties are carried, checkpointed (except
 `restart=False` diagnostics and transient flags), and resumed, and runs without
 modules remain byte-identical (except for the FESOM2 rotated-frame vector
-refusal, `io_and_time.md` §2).
+refusal, `io_and_time/finding_files.md` §2).
 
 Before any output is opened, the module registry checks every configured module
 against the facts of the run (backend, mesh family, vertical coordinate,
@@ -332,7 +332,7 @@ sample any requested scalar fields and append the snapshot to the writer
 written as NaN positions, `mask_dormant_for_record` with `expired_hidden`;
 velocities of particles that did not move with them through the whole
 step written as NaN, `mask_inactive_velocity`; the record labelled with the time
-at the end of the step — output format 2, `io_and_time.md` §5).
+at the end of the step — output format 2, `io_and_time/output.md` §5).
 
 **Building the velocity payload.** The first job of each step is to obtain the
 velocity field the integrator will use. There are two modes, and the
@@ -427,7 +427,7 @@ to their pre-step position and marked OUTSIDE.
   `numerics/ice_drift.py:ice_step_2d`, which evaluates every stage with the
   concentration-masked barycentric stencil, records the `all_masked`, `outside`,
   and step-start concentration scratch arrays, and checks arrival containment
-  (`sea_ice.md` §1).
+  (`sea_ice/pure.md` §1).
 
 The velocity-interpolation method is described in `velocity_interpolation.md`
 and `interpolation.md`, the integration schemes in `time_integration.md`, the
@@ -511,7 +511,7 @@ snapshot is then handed to `writer.append` (which casts the float record
 variables — including written record-scope float module properties — to float32
 only with `numerics.output_float32`; 1-D trajectory-scope summaries stay in
 their declared dtype and the run itself stays float64,
-`io_and_time.md` §5). Restart checkpoints are written at
+`io_and_time/output.md` §5). Restart checkpoints are written at
 the configured interval. Field sampling is covered in `field_sampling.md` and
 the rotated frame in `coordinate_frame.md`.
 
@@ -643,7 +643,7 @@ particle is in.
 | `sigma` | `(K,)` | vertical interfaces — physical depths for z-level meshes, sigma values for sigma meshes; empty for 2D |
 | `vertical_coord` | `"zlevel"` / `"sigma"` | selects the vertical-geometry backend |
 | `rotation_angles` | `(α,β,γ)` or `None` | the Euler frame the coordinates live in; `None` = geographic |
-| `metadata` | `dict` | reader and run facts: e.g. the u/v data prefix `uv_data_last` (int `(N,)`; HEALPix, and FESOM 1.4's last wet level per column), the FESOM2 element bottoms `uv_data_last_elem` (int `(E,)`, each element's last wet layer) and `elem_bed` (float `(E,)`) from the mesh diagnostic's `nlevels` / `zbar_e_bottom` (with `elem_ulevels` when it has `ulevels`), the last wet layer of FESOM2's nodes and elements, `node_last_layer` (int `(N,)`, from `nlevels_nod2D`) and `elem_last_layer` (int `(E,)`, from `nlevels`), below which a missing velocity is zero (`io_and_time.md` §2), and `scalars_filled_down` (HEALPix, FESOM 1.4), which the module scalars read near the bed (`field_sampling.md` §2), `mesh_cut` (regional-extract / crop tag set by the FESOM2 and HEALPix readers), `bed_stepped` (`True` on HEALPix when the bed comes from the deepest finite level), `node_first_layer` / `elem_ulevels` (ice-shelf cavity layers), and the uncut level table `sigma_full`; shared by shallow copies of the mesh |
+| `metadata` | `dict` | reader and run facts: e.g. the u/v data prefix `uv_data_last` (int `(N,)`; HEALPix, and FESOM 1.4's last wet level per column), the FESOM2 element bottoms `uv_data_last_elem` (int `(E,)`, each element's last wet layer) and `elem_bed` (float `(E,)`) from the mesh diagnostic's `nlevels` / `zbar_e_bottom` (with `elem_ulevels` when it has `ulevels`), the last wet layer of FESOM2's nodes and elements, `node_last_layer` (int `(N,)`, from `nlevels_nod2D`) and `elem_last_layer` (int `(E,)`, from `nlevels`), below which a missing velocity is zero (`io_and_time/finding_files.md` §2), and `scalars_filled_down` (HEALPix, FESOM 1.4), which the module scalars read near the bed (`field_sampling.md` §2), `mesh_cut` (regional-extract / crop tag set by the FESOM2 and HEALPix readers), `bed_stepped` (`True` on HEALPix when the bed comes from the deepest finite level), `node_first_layer` / `elem_ulevels` (ice-shelf cavity layers), and the uncut level table `sigma_full`; shared by shallow copies of the mesh |
 
 The spatial search index (grid hash with its `(N, 3)` node coordinate table
 `_node_xyz`, plus a lazily built KD-tree) is attached to the mesh by
@@ -785,9 +785,9 @@ names the boundaries; the depth lives there.
   driven by 3-D dissolved inorganic nitrogen.
 - **`iceberg.md`** — icebergs (`modules.iceberg`): drift with the current over the
   draft, the wind and the sea ice, melt, capsize, grounding, breakup: keys, choice of
-  the melt, refusals, and the index of `iceberg_inputs.md` (fields, seed file, coasts),
-  `iceberg_physics.md` (equations), `iceberg_output.md` (output, statistics) and
-  `iceberg_meltwater.md` (runs of the fragments and the meltwater).
+  the melt, refusals, and the index of `iceberg/inputs.md` (fields, seed file, coasts),
+  `iceberg/physics.md` (equations), `iceberg/output.md` (output, statistics) and
+  `iceberg/meltwater.md` (runs of the fragments and the meltwater).
 - **`interpolation.md`** *(exists)* — formula-level reference for every
   interpolation method, keyed by config option.
 - **`configuration.md`** *(exists)* — the full YAML configuration reference:

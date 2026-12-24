@@ -70,6 +70,28 @@ DOCS_WITH_BLOCKS = (
 _FENCE = re.compile(r"^```ya?ml[^\n]*\n(.*?)^```", re.MULTILINE | re.DOTALL)
 
 
+def _pages(rel: str) -> list:
+    """The index ``docs/<topic>.md`` of a guide and its pages in ``docs/<topic>/``."""
+    index = ROOT / rel
+    return [index, *sorted(index.with_suffix("").glob("*.md"))]
+
+
+def _guide(rel: str) -> str:
+    """The text of a guide: its index and all its pages."""
+    return "\n".join(p.read_text() for p in _pages(rel))
+
+
+def _headers(rel: str) -> str:
+    """The header blocks (Covers, Code, ...) of a guide."""
+    return "\n".join(p.read_text().split("\n\n", 2)[1] for p in _pages(rel))
+
+
+def _anchors(doc_map: dict, rel: str) -> set:
+    """The code anchors of all map entries of a guide."""
+    pages = {p.relative_to(ROOT).as_posix() for p in _pages(rel)}
+    return {a for e in doc_map.values() if e["doc"] in pages for a in e["code"]}
+
+
 def _section7(text: str) -> str:
     """The text of ``## 7.`` up to the next ``## `` heading."""
     m = re.search(r"^## 7\. .*?(?=^## )", text, re.MULTILINE | re.DOTALL)
@@ -170,7 +192,7 @@ def test_statistics_doc_names_the_per_particle_columns():
     from kelp.statistics.items import POSITION_STATES
     from kelp.statistics.records import _COLUMNS, END_STATUS, SET_STEP_RULES
 
-    text = (ROOT / "docs" / "statistics.md").read_text()
+    text = _guide("docs/statistics.md")
     wanted = ([c for c, _, _ in _COLUMNS] + list(SET_STEP_RULES) + list(STATUSES)
               + list(POSITION_STATES) + list(END_STATUS) + list(_PER_PARTICLE_NAMES)
               + list(_PER_PARTICLE_HELPERS))
@@ -182,16 +204,16 @@ def test_statistics_doc_names_the_per_particle_columns():
 
 
 def test_dev_notes_and_doc_map_name_the_per_particle_modules():
-    dev = (ROOT / "docs" / "dev" / "statistics.md").read_text()
+    dev = _guide("docs/dev/statistics.md")
     for module in ("records.py", "budget.py", "along_path.py"):
         assert f"statistics/{module}" in dev, f"docs/dev/statistics.md has no entry for {module}"
     doc_map = cds.load_map(ROOT / "docs" / "doc_map.yaml")
-    dev_code = set(doc_map["dev_statistics"]["code"])
+    dev_code = _anchors(doc_map, "docs/dev/statistics.md")
     for a in ("src/kelp/statistics/records.py:SetRecords",
               "src/kelp/statistics/budget.py:Budget",
               "src/kelp/statistics/along_path.py:AlongPath"):
         assert a in dev_code, f"the dev_statistics entry has no anchor {a}"
-    user_code = set(doc_map["statistics"]["code"])
+    user_code = _anchors(doc_map, "docs/statistics.md")
     for a in ("src/kelp/statistics/along_path.py:AlongPath",
               "src/kelp/statistics/budget.py:Budget",
               "src/kelp/statistics/records.py:SetRecords",
@@ -209,8 +231,8 @@ def test_doc_map_entries():
     assert sub["dev_statistics"]["doc"] == "docs/dev/statistics.md"
     problems = cds.validate_structure(sub, ROOT) + cds.check_anchors(sub, ROOT)
     assert not problems, problems
-    anchors = set(sub["statistics"]["code"])
-    header = (ROOT / "docs" / "statistics.md").read_text().split("\n\n", 2)[1]
+    anchors = _anchors(doc_map, "docs/statistics.md")
+    header = _headers("docs/statistics.md")
     for a in ("src/kelp/statistics/collection.py:StatisticsSet",
               "src/kelp/statistics/base.py:Statistic",
               "src/kelp/statistics/store.py:StatisticsStore",
@@ -222,7 +244,7 @@ def test_doc_map_entries():
 
 @pytest.mark.parametrize("rel", DOCS_WITH_BLOCKS)
 def test_statistics_yaml_blocks_parse(rel, tmp_path):
-    text = (ROOT / rel).read_text()
+    text = _guide(rel)
     blocks = [yaml.safe_load(b) for b in _FENCE.findall(text)]
     found = [b for b in blocks if isinstance(b, dict) and "statistics" in b]
     assert found, f"{rel} has no YAML block with a statistics: key"
@@ -319,7 +341,7 @@ def test_statistics_doc_names_the_transport_names():
     from kelp.statistics.config import FACE_FAMILIES
     from kelp.statistics.items import FIRST_HIT_COLUMNS
 
-    text = (ROOT / "docs" / "statistics.md").read_text()
+    text = _guide("docs/statistics.md")
     wanted = (list(FACE_FAMILIES) + [c for c, _, _ in FIRST_HIT_COLUMNS]
               + list(_TRANSPORT_NAMES) + list(_TRANSPORT_HELPERS)
               + ["sample_velocity", "FlowSampler", "bed_depth", "release_instant",
@@ -343,7 +365,7 @@ def _seed_tool():
 def test_seed_tool_job_keys_are_documented():
     tool = _seed_tool()
     for rel in ("docs/statistics.md", "utils/README.md"):
-        text = (ROOT / rel).read_text()
+        text = _guide(rel)
         missing = [k for k in tool.JOB_KEYS if f"`{k}`" not in text
                    and not re.search(rf"`[^`\n]*\b{re.escape(k)}\b[^`\n]*`", text)]
         assert not missing, f"{rel} does not name the job keys {missing}"
@@ -376,17 +398,17 @@ def test_seed_tool_example_job_passes_the_job_check(tmp_path):
 
 
 def test_dev_notes_and_doc_map_name_the_transport_modules():
-    dev = (ROOT / "docs" / "dev" / "statistics.md").read_text()
+    dev = _guide("docs/dev/statistics.md")
     for module in ("face_walk.py", "face_transports.py", "velocity.py", "seeding.py"):
         assert f"statistics/{module}" in dev, f"docs/dev/statistics.md has no entry for {module}"
     doc_map = cds.load_map(ROOT / "docs" / "doc_map.yaml")
-    dev_code = set(doc_map["dev_statistics"]["code"])
+    dev_code = _anchors(doc_map, "docs/dev/statistics.md")
     for a in ("src/kelp/statistics/face_walk.py:find_face_crossings",
               "src/kelp/statistics/face_transports.py:FaceTransports",
               "src/kelp/statistics/velocity.py:FlowSampler",
               "src/kelp/statistics/seeding.py:seeds_by_transport"):
         assert a in dev_code, f"the dev_statistics entry has no anchor {a}"
-    user_code = set(doc_map["statistics"]["code"])
+    user_code = _anchors(doc_map, "docs/statistics.md")
     for a in ("src/kelp/statistics/face_transports.py:FaceTransports",
               "src/kelp/statistics/analysis.py:face_divergence",
               "src/kelp/statistics/analysis.py:barotropic_streamfunction",
@@ -411,7 +433,7 @@ def test_statistics_doc_names_the_names_of_the_additions():
     from kelp.statistics.excursions import BEGIN_KINDS, END_CAUSES, SIDE_CONVENTION
     from kelp.statistics.field_events import HOLD_INSTANT_COLUMNS
 
-    text = (ROOT / "docs" / "statistics.md").read_text()
+    text = _guide("docs/statistics.md")
     wanted = ([c for c, _ in HOLD_INSTANT_COLUMNS] + list(BEGIN_KINDS) + list(END_CAUSES)
               + list(THETA_KELVIN) + list(THETA_CELSIUS) + list(DERIVED_FORMULAS)
               + ["x_prop_<p>", "at_prop_<p>", "home_change", "returned", "returned_outside",
@@ -436,7 +458,7 @@ def test_statistics_doc_names_the_names_of_the_additions():
 
 def test_statistics_doc_quotes_the_kelp_info_lines_of_the_additions():
     """The kelp info lines quoted in the doc are those the tests pin."""
-    text = (ROOT / "docs" / "statistics.md").read_text()
+    text = _guide("docs/statistics.md")
     info_tests = (ROOT / "tests" / "test_statistics_info_keys.py").read_text()
     for fragment in ("(field_excursions, by [level, side]): 1 field x 2 levels, 2 offsets "
                      "(3 offset bins), 3 duration bins, 4 end causes, 288 bins (2.3 KiB)",
@@ -448,19 +470,19 @@ def test_statistics_doc_quotes_the_kelp_info_lines_of_the_additions():
 
 
 def test_dev_notes_and_doc_map_name_the_modules_of_the_additions():
-    dev = (ROOT / "docs" / "dev" / "statistics.md").read_text()
+    dev = _guide("docs/dev/statistics.md")
     for module in ("eos.py", "excursions.py"):
         assert f"statistics/{module}" in dev, f"docs/dev/statistics.md has no entry for {module}"
     for name in ("_resolve_derived", "_sample_derived", "quantum_parent", "_home_filter",
                  "delta_parent", "_add_change_derived"):
         assert f"`{name}" in dev, f"docs/dev/statistics.md does not name {name}"
     doc_map = cds.load_map(ROOT / "docs" / "doc_map.yaml")
-    header = (ROOT / "docs" / "statistics.md").read_text().split("\n\n", 2)[1]
+    header = _headers("docs/statistics.md")
     for a in ("src/kelp/statistics/excursions.py:FieldExcursions",
               "src/kelp/statistics/eos.py:sigma2_teos10"):
-        assert a in set(doc_map["dev_statistics"]["code"]), \
+        assert a in _anchors(doc_map, "docs/dev/statistics.md"), \
             f"the dev_statistics entry has no anchor {a}"
-        assert a in set(doc_map["statistics"]["code"]), f"the statistics entry has no anchor {a}"
+        assert a in _anchors(doc_map, "docs/statistics.md"), f"the statistics entry has no anchor {a}"
         assert a in header, f"the header of docs/statistics.md does not name {a}"
 
 

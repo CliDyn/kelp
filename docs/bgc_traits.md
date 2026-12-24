@@ -10,7 +10,7 @@
 > trajectory precision, configuration, properties, global attributes,
 > `kelp info`, restarts, sharding, and module combinations.
 > **Does not cover:** dynamic statistics weights across all statistics items,
-> headroom bounds, and merges in full (see `statistics.md` §6.2, §7.3, §8),
+> headroom bounds, and merges in full (see `statistics/weights.md` §6.2, `statistics/store.md` §7.3, `statistics/merging.md` §8),
 > auxiliary forcing stream setup (see `aux_streams.md`), general run
 > configuration (see `configuration.md`), or internal module-author contracts
 > (see `dev/engine.md`, `dev/statistics.md`).
@@ -316,7 +316,7 @@ In a backward run (`mode.time_dir < 0`), `bgc_traits` uses
 
 ## 6. Dynamic statistics weights and trajectory precision
 
-`bgc_n` is designed to feed dynamic in-run statistics weights (`statistics.md`
+`bgc_n` is designed to feed dynamic in-run statistics weights (`statistics/weights.md`
 §6.2):
 
 ```yaml
@@ -336,7 +336,7 @@ statistics:
   quantum)` (half to even).
 - **Start values and bounds.** `bgc_traits` refuses any seed weight `<= 0`
   (or `n0 <= 0`), while the statistics core refuses any start or in-run value
-  that is not finite or has `|bgc_n| > max` (see `statistics.md` §6.2 for
+  that is not finite or has `|bgc_n| > max` (see `statistics/weights.md` §6.2 for
   quantisation, headroom sizing, refused interval items, and store merges).
 - **Static weights alongside `bgc_traits`.** Configuring `statistics.weights`
   without `property` alongside `modules.bgc_traits` is allowed: the fifth seed

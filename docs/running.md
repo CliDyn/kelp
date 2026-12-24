@@ -83,11 +83,11 @@ Output whose stamps are not the end of the window — a mean stamped at the STAR
 month, as stores written from GRIB with the reference time are (`healpix.md` §2) — needs
 `data.time_stamp` + `data.time_window` (e.g. `start` + `calendar_day`) in place of
 `time_averaging`, for every mesh type: each record then sits at the centre of its window, and no
-midpoint shift follows (`configuration.md` §5, `io_and_time.md` §3).
+midpoint shift follows (`configuration.md` §5, `io_and_time/time_axis.md` §3).
 FESOM 1.4 (`mesh.type: fesom14`) is the exception: its reader resolves what time each record
 represents (the window centre of a mean, from the files' time bounds or the raw output schedule, or
 from `data.time_stamp` + `data.time_window`), so leave `time_averaging` unset — it is refused there
-(`io_and_time.md` §3).
+(`io_and_time/time_axis.md` §3).
 
 ## Multiple realizations (`time.num_runs`)
 
@@ -104,7 +104,7 @@ Release tracers from the same place(s) at different times in one run/output file
 — a pulsed or continuous source. All particles are pre-allocated and **frozen**
 (status `not_released`, written as NaN gaps) until their release time. The
 output records each particle's release position and release instant
-(`release_lon/lat/z`, `release_time`; see [`io_and_time.md`](io_and_time.md)
+(`release_lon/lat/z`, `release_time`; see [`io_and_time/output.md`](io_and_time/output.md)
 §5.3). Three ways; a seed-file offset adds to either kind of pulse:
 
 - **Repeated pulses** (config): `time.n_pulses` re-releases the whole seed set,
@@ -120,7 +120,7 @@ output records each particle's release position and release instant
 - **Per-particle release time** (seed file): a 4th column `release_sec` — an
   offset in seconds from the run start — per seed line. A 5th column, the
   particle's weight, is read only by the in-run statistics with
-  `statistics.weights` (`statistics.md` §6.2) and ignored otherwise; with it the
+  `statistics.weights` (`statistics/weights.md` §6.2) and ignored otherwise; with it the
   depth and `release_sec` columns must be written (0 allowed).
 
 ```yaml
@@ -309,7 +309,7 @@ that record's date as CF epoch and the forcing's calendar, release positions
 and times per particle, velocities NaN where a particle was not alive through
 the step (in a run whose modules declare `surfaced`: `vel_u`/`vel_v` also kept
 for a surfaced particle, `vel_w` NaN for it). Files written by earlier engines (record dimension `obs`) stay
-readable. The full layout is in [`io_and_time.md`](io_and_time.md) §5.
+readable. The full layout is in [`io_and_time/output.md`](io_and_time/output.md) §5.
 
 `numerics.output_float32: true` writes the float record variables (`lon`, `lat`,
 `z`, the velocities, the sampled fields, and written record-scope float module
@@ -320,14 +320,14 @@ carries `output_float32 = 1`, and `kelp info`
 prints a `Trajectory output: float32` line). Stored positions are then rounded to
 below a metre, so keep the default for analyses of sub-metre position differences.
 A resumed job must keep the precision the store was written with
-([`io_and_time.md`](io_and_time.md) §5.1).
+([`io_and_time/output.md`](io_and_time/output.md) §5.1).
 
 NetCDF holds a write lock while open (unreadable mid-run, and a hard-killed run
 leaves it unclosed); set `numerics.output_flush_every: N` for periodic
 close/append so it stays readable. Zarr is lock-free. The writer/restart
 mechanics and the resume recipe are in [`io_and_time.md`](io_and_time.md).
 
-For a long run that spans multiple compute jobs, use **`kelp run --resume --max-wall`** (next subsection), which appends to the same trajectory store and continues the same statistics store in place. The lower-level `write_restart_file(...)` function remains available for custom drivers that want separate numbered restarts and per-segment stores ([`io_and_time.md`](io_and_time.md) §6).
+For a long run that spans multiple compute jobs, use **`kelp run --resume --max-wall`** (next subsection), which appends to the same trajectory store and continues the same statistics store in place. The lower-level `write_restart_file(...)` function remains available for custom drivers that want separate numbered restarts and per-segment stores ([`io_and_time/restarts.md`](io_and_time/restarts.md) §6).
 
 ### Resumable runs: `--resume`, `--max-wall` and `--stop-every`
 
@@ -373,7 +373,7 @@ A budget or `--stop-every` exit follows at least one executed step (a run can st
 
 - **Same-run contract.** A resumed job must be the same run. Before writing any byte, KELP compares the canonical run record stored in the restart and on the trajectory store (`kelp_run_record`) and refuses any mismatch, naming the first differing key. Run-defining keys include `mode`, `mesh` (with `mesh.wet_mask_vars` entering the
 record only when set), `time`, `numerics` (including `dt`, `output_freq`, `diffusion.seed`, `temporal_interp`; the keys `diffusion.az_dt_sub_max` (a 3-D run with the `A_z` kick) and `diffusion.az_guard_f` (only when the vertical column step is active) only when set, so configs without them keep their records), the `data.ncinput*` / `data.inicloud` / `mesh.meshpath` fingerprints (file names, sizes and mtimes), `data.particle_offset`, `n_particles`, the resolved settings (including `kelp_version`), the `modules` section when physics modules are configured (module names, versions, ids and canonical settings), and the `statistics` compatibility dict (which carries `derived.<name>.ts_convention: "teos10"` inside `outputs.statistics` only when `data.ts_convention: teos10` and `statistics.derived` is configured; in `run.data`, `data.ts_convention` is recorded as `"teos10"` only when a configured physics module reads it — such as `modules.buoyancy` with `law` — and omitted otherwise, so omitting it and setting `eos80` explicitly share one run record, and changing it without `statistics.derived` or a reading module changes no record), `trajectories` selection, trajectory format and, when set, the trajectory precision (`numerics.output_float32`, recorded as `trajectory_dtype`). Keys free to change between jobs are `numerics.resume`, `numerics.max_wall_minutes`, `numerics.stop_every`, `numerics.checkpoint_freq`, `numerics.output_flush_every`, `numerics.prefetch_size`, `numerics.prefetch_background`, `numerics.shared_fields_dir`, `numerics.shared_fields_generation`, `-v`, and the statistics keys already excluded from compatibility (e.g. `statistics.max_memory_gb`, `field_events` `pending_capacity`). Checkpoint discovery follows the restart path: without statistics that path is derived from `-o` / `data.output_path`, so changing `-o` points at a different destination with no checkpoint and starts fresh at step 0; with a `statistics:` section, the statistics destination (`statistics.output_path`, or `<trajectory stem>_stats.zarr` when omitted) controls checkpoint discovery (`<store>_restart.nc`), so if `statistics.output_path` is explicit and only `-o` changes, `--resume` still finds the existing checkpoint and refuses the missing or incompatible trajectory store — change the statistics destination as well when starting a separate run.
-- **Kills and recovery.** A process kill (`SIGKILL`, scheduler timeout) with a valid checkpoint and surviving stores falls back to the previous complete checkpoint. The next `--resume` job removes any `.tmp*` restart siblings, truncates any extra trajectory records written past the checkpoint (in-place for Zarr; one-time same-directory copy-truncate for NetCDF when the file holds more records than the checkpoint — see [`io_and_time.md`](io_and_time.md) §6), and reopens the statistics store at the checkpoint's generation, removing any uncommitted or later generations and unreferenced row parts. After a node crash or filesystem loss where a store holds fewer records than the checkpoint names, or when a restart file under its final name is incomplete or disagrees with its stores, resume always refuses rather than silently skipping or overwriting.
+- **Kills and recovery.** A process kill (`SIGKILL`, scheduler timeout) with a valid checkpoint and surviving stores falls back to the previous complete checkpoint. The next `--resume` job removes any `.tmp*` restart siblings, truncates any extra trajectory records written past the checkpoint (in-place for Zarr; one-time same-directory copy-truncate for NetCDF when the file holds more records than the checkpoint — see [`io_and_time/restarts.md`](io_and_time/restarts.md) §6), and reopens the statistics store at the checkpoint's generation, removing any uncommitted or later generations and unreferenced row parts. After a node crash or filesystem loss where a store holds fewer records than the checkpoint names, or when a restart file under its final name is incomplete or disagrees with its stores, resume always refuses rather than silently skipping or overwriting.
 - **Pulses at the end of forcing.** In resume mode, delayed-release activation runs after the forcing-availability check: a pulse due on a step without forcing (under `on_exhausted: stop`) is not released, so an uncut run and a run cut right before that step end with identical states.
 - **Module seed columns and counters on resume.** In runs whose physics modules read extra seed-file columns (such as `modules.buoyancy` with a settling `law` and `particle.<p>.source: seed_column`), preflight still reads and validates the seed columns on every leg, but particles already released take their parameter values from the restart file rather than re-running init kernels; delayed particles released during a later leg take their values from the seed columns. Trajectory-scope module counters (such as `buoyancy_invalid_ts_steps` and `buoyancy_layer_cross_steps`) continue accumulating from their checkpointed values across resumed legs, and each leg's summary line in the run log prints the running total of the run so far.
 - **Sharded runs.** Each shard has its own seed file, output path, standalone restart and statistics store, so shards resume independently with the same `--resume` command and merge afterwards with `utils/concat_trajectories.py` and `utils/concat_statistics.py --kind shards` as before. KELP uses **no lock file**: ensure **one job per shard at a time** through the scheduler. When co-resident shards share snapshots through `numerics.shared_fields_dir` in a directory on a node-local tmpfs, remember that tmpfs files count against the job's cgroup memory limit (and mapped pages can also appear in each process's RSS) with no cache-enforced size cap; if shards drift apart (for example, each stopping on its own wall budget and resuming at different steps), they map separate record windows and lose the sharing. Use `--stop-every N` (with `--max-wall` as an emergency backstop) so every shard stops at the exact same global step and resumes in step.

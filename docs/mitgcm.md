@@ -277,7 +277,7 @@ A commented 3-D template is also shipped in `examples/config_mitgcm.yaml`.
   snapshots. Always set `data.time_averaging` explicitly.
 - **Stamp options.** `data.time_stamp`, `data.time_window`, and
   `data.time_offset` work as for every other reader (`configuration.md` §5,
-  `io_and_time.md` §3). Use them in place of `data.time_averaging` for
+  `io_and_time/time_axis.md` §3). Use them in place of `data.time_averaging` for
   post-processed datasets stamped at the start or centre of calendar months or
   other intervals.
 - **Files without a calendar.** Time axes with bare units (`s`, `seconds`) and
@@ -333,7 +333,7 @@ A commented 3-D template is also shipped in `examples/config_mitgcm.yaml`.
 and `release_lon` as it stands in the seed file. Wrap a difference of the two:
 `(lon - release_lon + 180) % 360 - 180`. The first record is one output interval
 after the release; the release position is in `release_lon`, `release_lat` and
-`release_z` (`io_and_time.md` §5.3).
+`release_z` (`io_and_time/output.md` §5.3).
 
 
 `mode.sample_vars` (as well as `statistics.variables` and primary scalars read

@@ -144,7 +144,7 @@ time and builds a velocity field blended between them. Two helpers in
   records' averaging windows are known and differ in length — the sum of the
   windows, e.g. 365 days and a 31-day seam for twelve monthly means — and are
   otherwise the span of the snapshots plus the last interval, with that interval
-  as the seam (`io_and_time.md` §3).
+  as the seam (`io_and_time/time_axis.md` §3).
 - `_build_vel_payload` turns that bracket into the actual payload. It reads the
   two snapshots through the snapshot cache, computes the blend fraction `alpha`
   from where the query time sits in the interval, and returns the blended
@@ -482,7 +482,7 @@ In a pure sea-ice run (`modules.sea_ice`), `euler_step`, `rk2_step`, and
 `rk4_step` receive `ice=IceStepArgs(...)` and dispatch before the normal 2-D
 gates to `numerics/ice_drift.py:ice_step_2d` (a 2-D node-layout barycentric
 step using the concentration-masked stencil at every stage, with no `recon`
-bundle and no diffusion; `rk45_step` refuses `ice=`; see `sea_ice.md` §1).
+bundle and no diffusion; `rk45_step` refuses `ice=`; see `sea_ice/pure.md` §1).
 
 After the deterministic step returns, the stochastic diffusion kick (if enabled)
 is applied as a separate stage; the schemes, composition modes, and the
@@ -534,7 +534,7 @@ The recorded `vel_u`/`vel_v` diagnostics are the velocity at the accepted
 **end** of the last substep (the FSAL stage); the fixed-step integrators
 record their first stage, at the start of the step, so the diagnostic is
 integrator-dependent (as it always was). The output's NaN rule for particles
-not alive through the step applies to both (`io_and_time.md` §5.4). Authoritative code:
+not alive through the step applies to both (`io_and_time/output_details.md` §5.4). Authoritative code:
 `src/kelp/numerics/integrators.py:rk45_step` (kernel
 `_rk45_kernel_2d`); tests: `tests/test_rk45.py`.
 

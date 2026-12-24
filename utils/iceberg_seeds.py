@@ -36,7 +36,7 @@ names them.
 
 Several stores can be given (the shards of a run; the bergs and their fragments for ``meltwater``).
 A run continued with ``--resume`` is one store; of a chain with a store per segment, join the
-segments first (``docs/io_and_time.md``, section 5.7).
+segments first (``docs/io_and_time/output.md``, section 5.7).
 
 Usage::
 

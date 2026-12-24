@@ -210,7 +210,7 @@ python utils/concat_trajectories.py merged.zarr shard000.zarr shard001.zarr ...
 
 Merges the Zarr outputs of a sharded release along the particle axis, in shard
 order (`--help` lists the options and the safety checks). It reads both
-trajectory output formats (`docs/io_and_time.md` §5):
+trajectory output formats (`docs/io_and_time/output.md` §5):
 
 - **Format 2** (global attribute `kelp_output_format = 2`, record dimension
   `time`): the merged store keeps the record dimension `time`, the `time`
@@ -307,7 +307,7 @@ refused):
 The file can be sorted with `sort_seeds.py` and sharded with `split_seeds.py`.
 The weights are a quadrature of the run's interpolated velocity, not the model's
 own face transports. The quadrature, the bed clipping, what remains of the
-quadrature error and the refusals are described in `docs/statistics.md` §6.19.
+quadrature error and the refusals are described in `docs/statistics/velocity_and_seeds.md` §6.19.
 
 ---
 
@@ -322,7 +322,7 @@ python utils/iceberg_seeds.py meltwater STORE [STORE ...] \
 
 Turns the trajectory store (NetCDF or Zarr, format 2) of one or more iceberg runs
 (`modules.iceberg`) into the seed file of a follow-up run on the same dates
-(`docs/iceberg_meltwater.md` §11):
+(`docs/iceberg/meltwater.md` §11):
 
 - **`fragments`** — reads `berg_calved` and `berg_thickness` and writes one 10-column seed
   row (`lon lat 0 release_sec weight_kg 0 3l l H scale`) per iceberg and record with
@@ -360,7 +360,7 @@ Turns the trajectory store (NetCDF or Zarr, format 2) of one or more iceberg run
   cannot be seen.
 - A run continued with `--resume` is one store and works directly; shards may be merged
   first or passed as separate stores; segments of a chain with one store per segment must
-  be joined along time first (`docs/io_and_time.md` §5.7).
+  be joined along time first (`docs/io_and_time/output.md` §5.7).
 
 ---
 

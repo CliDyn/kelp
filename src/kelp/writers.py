@@ -6,7 +6,7 @@ Supports two backends (auto-detected from file extension):
 * ``.zarr`` → Zarr v3  (directory store, chunked arrays)
 
 Both backends write the same schema — trajectory output **format 2**
-(release 1.0; described in ``docs/io_and_time.md`` §5) — through the same
+(release 1.0; described in ``docs/io_and_time/output.md`` §5) — through the same
 public API, with identical attributes.
 
 Format 2 schema::

@@ -654,7 +654,7 @@ cell is marked `OUTSIDE` (`OUT_OF_BOUNDS`) at its step-start position.
   and/or `modules.stokes` is **allowed**. Particles in water (`ALIVE`) receive
   the ocean velocity plus windage and Stokes drift; particles locked in sea ice
   (`SURFACED` with reason `FROZEN_IN`) move at the sea-ice stream velocity
-  alone and discard any windage or Stokes terms while locked (`sea_ice.md`
+  alone and discard any windage or Stokes terms while locked (`sea_ice/two_state.md`
   §10); a wave sample missing there is not counted in `stokes_missing_steps`.
 
 ### 4.4 Combining with other modules
@@ -706,7 +706,7 @@ density by the Jacobian `exp(∫ ∇_h · u dt)`.
 - **Velocities:** the trajectory store's `vel_u` and `vel_v` record stage 1's
   effective physical velocity `U_eff` (ocean plus added surface-drift terms), not the
   current; their `long_name` names the terms (`eastward velocity of the particle
-  (geographic): ocean current plus windage plus Stokes drift`; `io_and_time.md` §5.4).
+  (geographic): ocean current plus windage plus Stokes drift`; `io_and_time/output_details.md` §5.4).
 - **`stokes_missing_steps`:** present when `source: waves` and `on_missing:
   zero` as a 1-D `(trajectory,)` `int32` variable (`units = "1"`,
   `long_name = "steps without a surface Stokes drift sample (drift set to

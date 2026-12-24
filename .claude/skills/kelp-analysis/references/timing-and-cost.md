@@ -36,7 +36,7 @@ Read when quoting a range or a speed number, splitting a phase per event, or ans
   of seeded pairs with `pair_separation`, a sampling error with
   `classes`, and fate-conditioned splits via two-pass `groups`):
   a `statistics:` section answers them in the first run for a `stat=` phase per step (cost
-  per item in `docs/statistics.md` §11), and `statistics.trajectories: none`,
+  per item in `docs/statistics/memory_and_cost.md` §11), and `statistics.trajectories: none`,
   `{sample: p, seed: s}` or `{every_nth: N}` removes the write term or cuts it to about
   `p` or 1/N. A question decided after the
   run still needs stored records or a re-run.

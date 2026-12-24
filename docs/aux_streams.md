@@ -439,7 +439,7 @@ never rotate vectors themselves:
   frame).
 - **FESOM2 vector-frame rule:** vector roles in FESOM2 files and in HEALPix
   stores carrying `FESOM_*` attributes are checked with
-  `readers.check_fesom_frame` (`io_and_time.md` §2).
+  `readers.check_fesom_frame` (`io_and_time/finding_files.md` §2).
 
 ---
 

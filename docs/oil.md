@@ -11,8 +11,8 @@
 > combinations, 2-D/3-D scope, `kelp info`, and global attributes.
 > **Does not cover:** auxiliary forcing stream setup in full (see
 > `aux_streams.md`), Stokes drift depth profiles (see `surface_drift.md`),
-> general in-run statistics configuration and merges (see `statistics.md` §6.2,
-> §6.9, §8), or internal engine and driver contracts (see `dev/engine.md`,
+> general in-run statistics configuration and merges (see `statistics/weights.md` §6.2,
+> `statistics/per_particle.md` §6.9, `statistics/merging.md` §8), or internal engine and driver contracts (see `dev/engine.md`,
 > `dev/backends.md`, `dev/statistics.md`).
 >
 > **Code:** `src/kelp/modules/oil.py:Oil`,
@@ -505,7 +505,7 @@ holds exactly in any summation order across threads, shards, and restarts.
 
 To accumulate an exact mass budget by status inside the run, pair `modules.oil`
 with dynamic statistics weights on `oil_mass` and a weighted `budget` item
-(`statistics.md` §6.2, §6.9):
+(`statistics/weights.md` §6.2, `statistics/per_particle.md` §6.9):
 
 ```yaml
 statistics:

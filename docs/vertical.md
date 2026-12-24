@@ -207,7 +207,7 @@ The rule at one column `c` (a vertex or an element) and particle depth `z`:
   0);
 - points below `last_c` are **never read**, not even multiplied by zero, so
   dry or fill values there are harmless (FESOM2: a bottom layer the bed cuts is
-  still water, and the reader refuses a NaN in it; `io_and_time.md` §2). Points
+  still water, and the reader refuses a NaN in it; `io_and_time/finding_files.md` §2). Points
   `<= last_c` must be finite: the
   record check (`check_depth_linear_record`) refuses a record with a
   non-finite `u` or `v` there, naming the component, node or element, point
@@ -416,7 +416,7 @@ instead of `z_t Wvel_t − z_b Wvel_b`, so it lacks the dia-sigma part of the
 Cartesian velocity. On sigma meshes the recorded `vel_w` is `W = −Wvel`, the
 dia-sigma flux positive down, not the rate of `z` (the flow value: the same sign in forward and
 backward runs, like `vel_u`/`vel_v`). As for every recorded velocity (output format 2,
-`io_and_time.md` §5.4), it is the value evaluated at the start of the step that
+`io_and_time/output_details.md` §5.4), it is the value evaluated at the start of the step that
 ends at the record, NaN wherever the particle was not alive through that step,
 and a 2-D run writes no `vel_w` variable at all.
 

@@ -140,7 +140,7 @@ then `ds.sel(time="2005-03-01")`); the release position and release time of
 every particle (`release_lon`, `release_lat`, `release_z`, `release_time`); and
 velocities that are NaN wherever a particle was not alive through the step.
 Files written by earlier versions (record dimension `obs`) stay readable. The
-layout is described in [`docs/io_and_time.md`](docs/io_and_time.md) §5.
+layout is described in [`docs/io_and_time/output.md`](docs/io_and_time/output.md) §5.
 
 Read streamed output back with `kelp.writers.load_trajectories(path)` (or
 xarray) and resume from a checkpoint with `kelp.writers.load_restart(path)`. A run
@@ -150,7 +150,7 @@ statistics store. For a custom driver, `kelp.writers.write_restart_file` drops a
 standalone, numbered restart per checkpoint — the building block for a
 resumable chain of segments (segments + numbered restarts + resubmit + concat,
 bit-for-bit identical to one uninterrupted run); see
-[`docs/io_and_time.md`](docs/io_and_time.md) §6.
+[`docs/io_and_time/restarts.md`](docs/io_and_time/restarts.md) §6.
 
 ### CLI overrides
 

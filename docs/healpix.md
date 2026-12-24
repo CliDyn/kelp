@@ -207,7 +207,7 @@ run is refused before any output, naming the store: the main store in the
 reader hook `prepare`, a `data.ncinput_v` store when it is joined. Stores with
 the vectors rotated back (−1 or 1), from an unrotated mesh, or without the
 attributes (the DestinE stores) are read as before. The rule and its reasons:
-`io_and_time.md` §2, "The vector frame of FESOM2 output".
+`io_and_time/finding_files.md` §2, "The vector frame of FESOM2 output".
 
 **The wet mask from another store** (`mesh.wet_mask_vars`, 2026-12). An ice
 velocity is NaN over open water in some stores (SIMIP-style `siu`/`siv`), so
@@ -280,7 +280,7 @@ them with the stamp the store shows for the same record. The settings:
   `data.time_window: calendar_month` and `numerics.temporal_interp: true`
   (months differ in length); with `time.on_exhausted: cycle` such records
   repeat after the sum of the months, 365 d for a common year
-  (`io_and_time.md` §3).
+  (`io_and_time/time_axis.md` §3).
 
 A wrong choice does not fail: under `mean`, daily means stamped at the window
 start are placed 24 h early and monthly means a month early (a January mean in
@@ -288,7 +288,7 @@ mid-December), and the statistical validation of §5 cannot see a uniform
 offset of the time axis. With the two-store recipe the options apply to the
 joined dataset, and a refusal names both stores. `kelp info` prints the first
 and last resolved instant; compare them with a record whose window you know.
-The options are described in `configuration.md` §5 and `io_and_time.md` §3.
+The options are described in `configuration.md` §5 and `io_and_time/time_axis.md` §3.
 
 **3-D** (`mode.Fdrift3D`): the vertical conventions were
 verified on the real ng5 store — u/v sit on the **K−1 layer mids** (the

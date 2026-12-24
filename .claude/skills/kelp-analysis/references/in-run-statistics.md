@@ -170,7 +170,7 @@ Salinity directly under `teos10` (recorded in the compatibility record under
   set): a particle beached then and resuspended later stays `beached`
   for that age. Connectivity at an age is
   `count[c, :, :, k]` of a `by: [cohort, label]` item over its row sum, `outside`
-  and `ended` the absorbing columns (`docs/statistics.md` §6.1; or
+  and `ended` the absorbing columns (`docs/statistics/snapshots.md` §6.1; or
   `kelp.statistics.analysis.connectivity(res, item, kind="at_age")`).
 - **Status budget** (`budget`): `count` has the dims of `by` plus `status`
   (`not_released`, `alive`, `beached`, `outside`, plus `expired` in a run with

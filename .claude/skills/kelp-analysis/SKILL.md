@@ -164,7 +164,7 @@ those stores with `utils/concat_statistics.py --kind legs`, never `xr.concat` �
 
 ## What the arrays mean (enough to read correctly)
 
-Authoritative description: `docs/io_and_time.md` §5–§6. Which format: `ds.attrs["kelp_output_format"] == 2`
+Authoritative description: `docs/io_and_time/output.md` §5, `docs/io_and_time/restarts.md` §6. Which format: `ds.attrs["kelp_output_format"] == 2`
 (release 1.0 on); no such attribute and a record dimension `obs` = format 1 (every older store).
 
 - `lon, lat, z, status` have shape `(trajectory, time)`; `time(time)` and `trajectory(trajectory)`

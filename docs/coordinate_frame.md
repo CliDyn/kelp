@@ -164,7 +164,7 @@ u, v = c * u - s * v,  s * u + c * v
 This assumes that the input velocity files carry **geographic** east/north
 vectors (true whether `mesh.rotation` is set or not). Both the FESOM2 and
 HEALPix readers verify FESOM2 global attributes when opening velocity files
-(`readers.check_fesom_frame`, `io_and_time.md` §2): a file carrying
+(`readers.check_fesom_frame`, `io_and_time/finding_files.md` §2): a file carrying
 `FESOM_autorotate_back_to_geo = 0` with `FESOM_force_rotation != 0` stores
 rotated-grid vectors and is refused before tracking starts.
 
@@ -214,7 +214,7 @@ already in-frame, which is also why a restart state, saved in-frame, resumes
 correctly.) The velocity sampler outside a run, `kelp.statistics.sample_velocity` /
 `FlowSampler`, keeps the same contract: its geographic points go through
 `_maybe_rotate_seeds` like a run's seeds, and the velocity it returns is turned
-back to geographic east/north components (`statistics.md` §6.18).
+back to geographic east/north components (`statistics/velocity_and_seeds.md` §6.18).
 
 **Geographic out.** At every point where a trajectory is recorded,
 `_geo_view_for_record` (`src/kelp/tracking.py:_geo_view_for_record`)
@@ -242,7 +242,7 @@ other position and is checkpointed in that frame. The output variables
 `release_lon` and `release_lat` are un-rotated to geographic with the same rule
 as the records (`tracking._release_arrays`), so a release position and the
 first record of the same particle are in the same frame
-(`io_and_time.md` §5.3).
+(`io_and_time/output.md` §5.3).
 
 **Restarts.** A checkpoint stores the rotation angles it was written under. On
 resume, `_validate_restart_frame` (`src/kelp/tracking.py:_validate_restart_frame`)

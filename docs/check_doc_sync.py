@@ -5,7 +5,9 @@ Pure-core functions (testable without git) + a thin CLI.  The map is the
 canonical subsystem -> {doc, code anchors, verified-at commit} table; this
 tool validates it, checks file:symbol anchors against the source, reports
 which docs have code changed under them since they were verified, and can
-re-stamp the verified-at commit (--bless).
+re-stamp the verified-at commit (--bless).  It also checks the pages
+themselves (--pages: this part alone, without git): links, references to
+sections by number, indexes, sizes.
 """
 from __future__ import annotations
 
@@ -72,6 +74,112 @@ def check_anchors(doc_map: dict, root: pathlib.Path) -> list[str]:
     return problems
 
 
+#: A page is at most this long (bytes): a reader takes it whole into its context.
+MAX_PAGE = 40_000
+#: Longer pages that are still to be split: their length may only shrink.
+OVERSIZE = {
+    "docs/architecture.md": 57_000,
+    "docs/configuration.md": 327_000,
+    "docs/dev/README.md": 81_000,
+    "docs/dev/backends.md": 58_000,
+    "docs/dev/config.md": 46_000,
+    "docs/dev/engine.md": 245_000,
+    "docs/dev/integrators.md": 45_000,
+    "docs/dev/numerics.md": 81_000,
+    "docs/dev/readers.md": 110_000,
+    "docs/dev/statistics.md": 99_000,
+    "docs/dev/tracking.md": 94_000,
+    "docs/healpix.md": 45_000,
+    "docs/interpolation.md": 49_000,
+    "docs/oil.md": 57_000,
+    "docs/performance.md": 45_000,
+    "docs/surface_drift.md": 48_000,
+}
+_LINK = re.compile(r"\[(?P<text>[^\]\n]*)\]\((?P<to>[^)\s]+)\)")
+_NAME = re.compile(r"`(?P<to>[\w./-]+\.md)`|(?<![\w/`.])(?<!\]\()(?P<bare>docs/[\w./-]+\.md)")
+_REFS = r"(?:\)?[,:]?\s+(?:\(see )?(?P<refs>§§?\d+(?:\.\d+)*[a-z]?(?:(?:, and |, | and | to |–)§\d+(?:\.\d+)*[a-z]?)*))"
+_NUMBER = re.compile(r"\d+(?:\.\d+)*[a-z]?")
+_HEADING = re.compile(r"^#{2,4} §?(\d+(?:\.\d+)*[a-z]?)(?:\.|:)?\s", re.MULTILINE)
+
+
+def _prose(text: str) -> str:
+    """The text without its code blocks (their lines stay, empty)."""
+    return re.sub(r"^```.*?^```", lambda m: "\n" * m[0].count("\n"), text,
+                  flags=re.MULTILINE | re.DOTALL)
+
+
+def page_files(root: pathlib.Path) -> list:
+    """The Markdown pages that are checked."""
+    out = [root / n for n in ("README.md", "CLAUDE.md", "AGENTS.md", "utils/README.md")]
+    out += sorted((root / "docs").rglob("*.md")) + sorted((root / ".claude/skills").rglob("*.md"))
+    return [p for p in out if p.exists()]
+
+
+def check_links(root: pathlib.Path) -> list[str]:
+    """Links and file names in code marks that lead nowhere, and references ``<page> §N`` to a
+    section that the page does not have."""
+    problems, sections = [], {}
+
+    def has(page, number):
+        if page not in sections:
+            sections[page] = set(_HEADING.findall(page.read_text()))
+        return not sections[page] or number in sections[page]
+
+    for page in page_files(root):
+        text, name = _prose(page.read_text()), page.relative_to(root)
+        found = []
+        for m in _LINK.finditer(text):
+            to = m["to"].split("#")[0]
+            if to and not re.match(r"[a-z]+:", to):
+                found.append((m, page.parent / to, to))
+        for m in _NAME.finditer(text):
+            to = m["to"] or m["bare"]
+            near = [d / to for d in (page.parent, root / "docs", root) if (d / to).exists()]
+            if near or to.startswith("docs/"):
+                found.append((m, near[0] if near else root / to, to))
+        spans = [(m.start(), max(m.end(), (after or m).end())) for m, _target, _to in found
+                 for after in [re.compile(_REFS).match(text, m.end())]]
+        rest = list(text)
+        for a, b in spans:
+            rest[a:b] = [c if c == "\n" else " " for c in rest[a:b]]
+        for m in re.finditer(r"(?<![\w.])(?<!CF )(?<!CF \()(?<!RFC \d{4} )§§?(\d+(?:\.\d+)?[a-z]?)(?!\.?\d)",
+                             "".join(rest)):
+            if page.is_relative_to(root / "docs") and not has(page, m[1]):
+                line = text.count("\n", 0, m.start()) + 1
+                problems.append(f"{name}:{line}: the page has no section {m[1]}")
+        for m, target, to in found:
+            line = text.count("\n", 0, m.start()) + 1
+            if not target.exists():
+                problems.append(f"{name}:{line}: {to} does not exist")
+                continue
+            after = re.compile(_REFS).match(text, m.end())
+            refs = _NUMBER.findall(after["refs"]) if after else []
+            if "text" in m.re.groupindex and m["text"].startswith("§"):
+                refs += _NUMBER.findall(m["text"])
+            if target.suffix == ".md":
+                problems += [f"{name}:{line}: {to} has no section {n}" for n in refs
+                             if not has(target, n)]
+    return problems
+
+
+def check_pages(root: pathlib.Path, doc_map: dict) -> list[str]:
+    """Pages of a guide (``docs/<topic>/``) that its index ``docs/<topic>.md`` does not link, pages
+    without an entry in the map, and pages that are too long."""
+    problems, mapped = [], {e.get("doc") for e in doc_map.values()}
+    for page in sorted((root / "docs").rglob("*.md")):
+        name = page.relative_to(root).as_posix()
+        if name not in mapped and page.name != "README.md":
+            problems.append(f"{name}: no entry in docs/doc_map.yaml")
+        folder = page.parent
+        index = folder.with_suffix(".md")
+        if index.exists() and f"({folder.name}/{page.name})" not in index.read_text():
+            problems.append(f"{name}: not in the index {index.relative_to(root)}")
+        size, limit = len(page.read_bytes()), OVERSIZE.get(name, MAX_PAGE)
+        if size > limit:
+            problems.append(f"{name}: {size} bytes, more than {limit}: split it")
+    return problems
+
+
 class Drift:
     """One (subsystem, code-path) that changed since verified_at."""
     def __init__(self, subsystem, path, commits):
@@ -96,6 +204,24 @@ def commits_since(path: str, ref: str, root: pathlib.Path = None) -> list[str]:
 _git_commits_since = commits_since
 
 
+def _history(root=None):
+    """``commits_since`` for many paths: git is asked once per stamp, not once per path."""
+    @functools.lru_cache(maxsize=None)
+    def changes(ref):
+        out = subprocess.run(["git", "log", "--name-only", "--format=%x00%h %s", f"{ref}..HEAD"],
+                             cwd=str(root) if root else None, capture_output=True, text=True)
+        rows = []
+        for commit in out.stdout.split("\0")[1:] if out.returncode == 0 else []:
+            title, *files = [ln for ln in commit.splitlines() if ln.strip()]
+            rows.append((title, files))
+        return rows
+
+    def since(path, ref):
+        return [title for title, files in changes(ref)
+                if any(f == path or f.startswith(path.rstrip("/") + "/") for f in files)]
+    return since
+
+
 def ref_resolves(ref: str, root=None) -> bool:
     """True when `ref` names a commit in this repository.
 
@@ -115,7 +241,7 @@ def find_drift(doc_map: dict, commits_since=None, root=None) -> list:
     verified_at.  The git query runs in ``root`` (the current directory when
     None); ``commits_since(path, ref)`` is injectable for testing."""
     if commits_since is None:
-        commits_since = functools.partial(_git_commits_since, root=root)
+        commits_since = _history(root)
     reports = []
     for name, entry in doc_map.items():
         ref = entry.get("verified_at")
@@ -144,7 +270,8 @@ def run_report(map_path, root, commits_since=None) -> int:
     anywhere outside the repository root — audit 2026-10-04)."""
     root = pathlib.Path(root)
     doc_map = load_map(map_path)
-    problems = validate_structure(doc_map, root) + check_anchors(doc_map, root)
+    problems = (validate_structure(doc_map, root) + check_anchors(doc_map, root)
+                + check_links(root) + check_pages(root, doc_map))
     for p in problems:
         print(f"PROBLEM {p}")
     stamps = {e.get("verified_at") for e in doc_map.values() if e.get("verified_at")}
@@ -198,7 +325,14 @@ def main(argv=None) -> int:
                     help="repo root (default: parent of docs/)")
     ap.add_argument("--bless", metavar="SUBSYSTEM",
                     help="stamp current HEAD into this subsystem's verified_at")
+    ap.add_argument("--pages", action="store_true",
+                    help="only the pages: links, sections, indexes, sizes (no git)")
     args = ap.parse_args(argv)
+    if args.pages:
+        root = pathlib.Path(args.root)
+        problems = check_links(root) + check_pages(root, load_map(args.map))
+        print("\n".join(problems) or "OK  links, sections, indexes and sizes of the pages")
+        return 1 if problems else 0
     if args.bless:
         return run_bless(args.map, args.bless, root=args.root)
     return run_report(args.map, args.root)

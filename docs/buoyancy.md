@@ -199,7 +199,7 @@ If `buoyancy_layer_cross_steps` is large in the trajectory store or leg summary,
 ## 7. Boundary outcomes, backward runs, and supported setups
 
 - **Boundary outcomes:** `surface_outcome` (`clamp_alive` or `to_surfaced`; `to_surfaced` requires `z_levels[0] == 0`) and `bed_outcome` (`clamp_alive`, `to_settled`, or `to_retired`) behave as in prescribed-speed mode (`configuration.md` §8.1). For near-neutral particles, `clamp_alive` is recommended at both boundaries so a particle held at the surface can sink again if it enters lighter water. Absorbing outcomes (`to_surfaced`, `to_settled`, `to_retired`) have no re-entry in settling-law mode.
-- **Where the particles settled:** a map with every landing counted once, and the split of each release into exported, settled and still in the water, are worked out in `statistics.md` §6.21 ("Recipes: settled where, and the fate of each release").
+- **Where the particles settled:** a map with every landing counted once, and the split of each release into exported, settled and still in the water, are worked out in `statistics/per_particle.md` §6.21 ("Recipes: settled where, and the fate of each release").
 - **`to_surfaced` with vertical diffusion:** a particle that reaches the surface stays there for good, and the mixing no longer acts on it. In nature a rise of 1 mm/s against `A_z` = 0.01 m2 s-1 gives a layer of `A_z / |w|` = 10 m; `clamp_alive` gives it (mean depth 9-11 m), `to_surfaced` puts every particle at `z = 0`. The run and `kelp info` say so in one line. For an exchange with the water below take `surface_outcome: clamp_alive`, or, with `w_sink`, `reentrain`; `to_surfaced` alone is right for what stays afloat, such as litter (`surface_drift.md` §1.1).
 - **Backward runs (`mode.time_dir < 0`):** allowed only when both `surface_outcome` and `bed_outcome` are `clamp_alive` (refused with any absorbing outcome). In a backward run, `update_state` still runs every step (it is not frozen), evaluating `w_sink` from the water at the step start (the later end of the step in physical time) and applying `time_dir * w_sink`. Near a neutral depth, because each step uses the water at its own start (and forward convergence removes information while backward tracking diverges from `z_n`), a forward-then-backward round trip does not return to the starting depth; in linear theory, `N` forward steps followed by `N` backward steps retain fraction `(1 - (lambda * dt)^2)^N` of the initial offset.
 - **Where a sinking particle left the surface (backward runs):** a grain caught in a trap and followed backward rises to `z = 0` and then stays `alive` there, drifting on with the surface water to the end of the run. Its last position is therefore *not* its source. The source is the first record at `z = 0`:
@@ -216,7 +216,7 @@ If `buoyancy_layer_cross_steps` is large in the trajectory store or leg summary,
   t0 = ds.time.isel(time=first).where(reached)
   ```
 
-  Its precision is one output interval. To the step, and without a trajectory file, a statistics item gives one row per crossing of a depth just below the surface (`statistics.md` §5.5), with `particle`, `lon`, `lat` and the step `g`:
+  Its precision is one output interval. To the step, and without a trajectory file, a statistics item gives one row per crossing of a depth just below the surface (`statistics/places.md` §5.5), with `particle`, `lon`, `lat` and the step `g`:
 
   ```yaml
   statistics:

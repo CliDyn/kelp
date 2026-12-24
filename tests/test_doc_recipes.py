@@ -1,6 +1,6 @@
 """The worked examples of the documentation print what the documentation shows.
 
-``docs/statistics.md`` §6.21 (settled where, the fate of each release) and the
+``docs/statistics/per_particle.md`` §6.21 (settled where, the fate of each release) and the
 mass table of ``docs/oil.md`` §3 are run as printed: the YAML block in a small
 synthetic run, then the Python blocks on its stores.
 """
@@ -25,8 +25,9 @@ def _blocks(name: str, heading: str):
     """``(language, text)`` of the fenced blocks under a heading, up to the next one."""
     text = (DOCS / name).read_text(encoding="utf-8")
     start = text.index(heading)
-    end = re.search(r"^#{2,3} ", text[start + len(heading):], re.MULTILINE)
-    part = text[start:start + len(heading) + end.start()]
+    rest = text[start + len(heading):]
+    end = re.search(r"^#{2,3} ", rest, re.MULTILINE)
+    part = rest[:end.start()] if end else rest
     return re.findall(r"^```(\w+)\n(.*?)^```", part, re.MULTILINE | re.DOTALL)
 
 
@@ -38,7 +39,7 @@ def _printed(code: str) -> str:
 
 
 def test_settled_where_and_fate_by_release(tmp_path, monkeypatch):
-    blocks = _blocks("statistics.md", "### 6.21 Recipes")
+    blocks = _blocks("statistics/per_particle.md", "### 6.21 Recipes")
     assert [lang for lang, _ in blocks] == ["yaml", "python", "text", "python", "text"]
     case = shelf.build(tmp_path / "ocean", depth=shelf.shelf_depth)
     seeds = [[x, 60.2, 0.0] for x in np.arange(0.25, 0.96, 0.05)]
