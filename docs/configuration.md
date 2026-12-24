@@ -3083,7 +3083,7 @@ modules:
   `every_steps: 1` (`berg_dmelt` holds melt only, not calved mass).
 - **Tests:** `tests/test_iceberg_kernels.py`, `tests/test_iceberg_config.py`,
   `tests/test_iceberg_runs.py`, `tests/test_iceberg_restart.py`,
-  `tests/test_iceberg_statistics.py`, `tests/test_iceberg_seeds.py`,
+  `tests/test_iceberg_statistics.py`, `tests/test_iceberg_seeds.py`, `tests/test_iceberg_chain.py`,
   `tests/test_column_mean.py`, `tests/test_coast_hold.py`,
   `tests/test_grounded_status.py`, `tests/test_column_requirements.py`,
   `tests/test_step_inputs.py`, `tests/test_property_reset.py`,

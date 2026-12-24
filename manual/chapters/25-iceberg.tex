@@ -1036,6 +1036,8 @@ The tests use synthetic meshes and fields and known solutions:
     realizations, and mass-budget statistics;
   \item \srcfile{tests/test\_iceberg\_seeds.py}: \srcfile{utils/iceberg\_seeds.py} (\code{fragments} and
     \code{meltwater}), exact integer accounting, calendar clocks, thin parents, and refusals;
+  \item \srcfile{tests/test\_iceberg\_chain.py}: the three runs in a row; the mass released, floating, broken off and
+    melted adds up exactly over all of them;
   \item \srcfile{tests/test\_column\_mean.py}, \srcfile{tests/test\_column\_requirements.py},
     \srcfile{tests/test\_column\_terms.py}, \srcfile{tests/test\_column\_loop.py}: the averages over the draft, alone and
     in runs, with restarts, shards and several threads;
