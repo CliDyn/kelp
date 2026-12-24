@@ -332,7 +332,7 @@ this file:
   [`docs/dev/README.md`](docs/dev/README.md) (one entry per module: what it does,
   its main trap where there is one, its notes file and the main other places),
   then those notes, and find every other mention with
-  `grep -n '<module or function>' docs/dev/*.md`;
+  `grep -rn '<module or function>' docs/dev`;
 - **during a run**: open them when a fine detail of a module matters (a default,
   a fail-fast, a metadata attribute, a known trap).
 

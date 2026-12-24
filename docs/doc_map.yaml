@@ -329,6 +329,46 @@ dev_mesh:
   - src/kelp/core/geometry.py:wrap_lon
   doc: docs/dev/mesh.md
   verified_at: fe1d793
+dev_modules_api_backends:
+  code:
+  - src/kelp/api/specs.py:KernelSpec
+  doc: docs/dev/modules/api_backends.md
+  verified_at: fe1d793
+dev_modules_core:
+  code:
+  - src/kelp/core/mesh.py:Mesh
+  doc: docs/dev/modules/core.md
+  verified_at: fe1d793
+dev_modules_engine:
+  code:
+  - src/kelp/engine/registry.py:resolve_modules
+  doc: docs/dev/modules/engine.md
+  verified_at: fe1d793
+dev_modules_imports:
+  code:
+  - src/kelp/tracking.py:run_tracking
+  doc: docs/dev/modules/imports.md
+  verified_at: fe1d793
+dev_modules_numerics:
+  code:
+  - src/kelp/numerics/integrators.py:euler_step
+  doc: docs/dev/modules/numerics.md
+  verified_at: fe1d793
+dev_modules_physics:
+  code:
+  - src/kelp/engine/registry.py:register_module
+  doc: docs/dev/modules/physics.md
+  verified_at: fe1d793
+dev_modules_readers_statistics:
+  code:
+  - src/kelp/readers/__init__.py:get_reader
+  doc: docs/dev/modules/readers_statistics.md
+  verified_at: fe1d793
+dev_modules_top_level:
+  code:
+  - src/kelp/tracking.py:run_tracking
+  doc: docs/dev/modules/top_level.md
+  verified_at: fe1d793
 dev_numerics:
   code:
   - src/kelp/numerics/interpolate.py:interp_leastsq
@@ -379,11 +419,10 @@ dev_numerics:
 dev_readers:
   code:
   - src/kelp/readers/__init__.py:get_reader
-  - src/kelp/readers/__init__.py:extract_time_info
-  - src/kelp/readers/__init__.py:resolve_w_sign
-  - src/kelp/readers/fesom2.py:Fesom2Reader
-  - src/kelp/readers/fesomc.py:FesomCReader
-  - src/kelp/readers/healpix.py:HealpixReader
+  doc: docs/dev/readers.md
+  verified_at: fe1d793
+dev_readers_cgrid:
+  code:
   - src/kelp/readers/structured.py:build_structured_mesh
   - src/kelp/readers/nemo/_mesh.py:build_nemo_cgrid_mesh
   - src/kelp/readers/nemo/reader.py:NemoReader
@@ -395,24 +434,55 @@ dev_readers:
   - src/kelp/readers/_sides.py:compact_sides
   - src/kelp/readers/_sides.py:gather
   - src/kelp/readers/_sides.py:w_from_side_fluxes
+  - src/kelp/readers/nemo/_layout.py:detect_nemo_cgrid_layout
+  - src/kelp/readers/nemo/reader.py:_read_raster
+  doc: docs/dev/readers/cgrid.md
+  verified_at: fe1d793
+dev_readers_fesom:
+  code:
+  - src/kelp/readers/fesom2.py:Fesom2Reader
+  - src/kelp/readers/fesomc.py:FesomCReader
+  - src/kelp/readers/fesom2.py:_elem_level_metadata
+  doc: docs/dev/readers/fesom.md
+  verified_at: fe1d793
+dev_readers_fesom14:
+  code:
+  - src/kelp/readers/fesom14/
+  doc: docs/dev/readers/fesom14.md
+  verified_at: fe1d793
+dev_readers_healpix:
+  code:
+  - src/kelp/readers/healpix.py:HealpixReader
+  - src/kelp/readers/healpix.py:IceReadArgs
+  doc: docs/dev/readers/healpix.md
+  verified_at: fe1d793
+dev_readers_interface:
+  code:
+  - src/kelp/readers/__init__.py:get_reader
+  - src/kelp/readers/__init__.py:extract_time_info
+  - src/kelp/readers/__init__.py:resolve_w_sign
   - src/kelp/readers/_declare.py:ReaderDeclaration
   - src/kelp/readers/_declare.py:MeshOption
-  - src/kelp/readers/fesom14/
-  - src/kelp/readers/fesom2.py:_elem_level_metadata
   - src/kelp/readers/__init__.py:apply_time_options
   - src/kelp/readers/__init__.py:exact_cycle
   - src/kelp/readers/__init__.py:refuse_stream_only
-  - src/kelp/readers/streams.py:combine_source_variables
-  - src/kelp/readers/cf_latlon.py:CfLatLonReader
-  - src/kelp/readers/nemo/_layout.py:detect_nemo_cgrid_layout
-  - src/kelp/readers/nemo/reader.py:_read_raster
   - src/kelp/readers/__init__.py:_scalar_names
   - src/kelp/readers/__init__.py:_open_mode
   - src/kelp/readers/__init__.py:open_water_kwargs
-  - src/kelp/readers/healpix.py:IceReadArgs
-  doc: docs/dev/readers.md
+  doc: docs/dev/readers/interface.md
+  verified_at: fe1d793
+dev_readers_streams:
+  code:
+  - src/kelp/readers/streams.py:combine_source_variables
+  - src/kelp/readers/cf_latlon.py:CfLatLonReader
+  doc: docs/dev/readers/streams.md
   verified_at: fe1d793
 dev_statistics:
+  code:
+  - src/kelp/statistics/collection.py:StatisticsSet
+  doc: docs/dev/statistics.md
+  verified_at: fe1d793
+dev_statistics_config_and_inputs:
   code:
   - src/kelp/statistics/config.py:parse_statistics
   - src/kelp/statistics/config.py:check_statuses
@@ -422,61 +492,82 @@ dev_statistics:
   - src/kelp/statistics/config.py:module_statuses
   - src/kelp/statistics/config.py:status_names
   - src/kelp/statistics/config.py:status_codes
-  - src/kelp/statistics/base.py:Statistic
-  - src/kelp/statistics/collection.py:build_statistics_set
-  - src/kelp/statistics/collection.py:StatisticsSet
-  - src/kelp/statistics/store.py:StatisticsStore
-  - src/kelp/statistics/merge.py:concat_statistics
-  - src/kelp/statistics/read.py:open_statistics
-  - src/kelp/statistics/flags.py:table_flags
   - src/kelp/statistics/lines.py:build_line_set
+  - src/kelp/statistics/quantities.py:resolve_quantities
+  - src/kelp/statistics/fields.py:FieldInput
+  - src/kelp/statistics/fields.py:ReferenceInput
+  - src/kelp/statistics/hashing.py:particle_hash
+  - src/kelp/statistics/hashing.py:hash_classes
+  doc: docs/dev/statistics/config_and_inputs.md
+  verified_at: fe1d793
+dev_statistics_items:
+  code:
   - src/kelp/statistics/items.py:Counts
   - src/kelp/statistics/items.py:Snapshots
   - src/kelp/statistics/items.py:failure_transitions
   - src/kelp/statistics/items.py:snapshot_end_states
   - src/kelp/statistics/items.py:snapshot_position_states
-  - src/kelp/statistics/quantities.py:resolve_quantities
-  - src/kelp/statistics/fields.py:FieldInput
-  - src/kelp/statistics/fields.py:ReferenceInput
-  - src/kelp/statistics/hashing.py:particle_hash
-  - src/kelp/statistics/item_types.py
-  - src/kelp/statistics/sampler.py:EndpointSampler
   - src/kelp/statistics/sums.py:Sums
   - src/kelp/statistics/field_events.py:FieldEvents
   - src/kelp/statistics/regions.py:Regions
   - src/kelp/statistics/age_moments.py:AgeMoments
-  - src/kelp/statistics/groups.py:load_groups
-  - src/kelp/statistics/groups.py:trajectory_key
   - src/kelp/statistics/budget.py:Budget
   - src/kelp/statistics/budget.py:budget_statuses
   - src/kelp/statistics/along_path.py:AlongPath
   - src/kelp/statistics/records.py:SetRecords
   - src/kelp/statistics/records.py:end_status_labels
   - src/kelp/statistics/records.py:release_columns
-  - src/kelp/statistics/hashing.py:hash_classes
+  - src/kelp/statistics/face_walk.py:find_face_crossings
+  - src/kelp/statistics/face_transports.py:FaceTransports
+  - src/kelp/statistics/excursions.py:FieldExcursions
+  - src/kelp/statistics/eos.py:sigma2_teos10
+  - src/kelp/api/seawater.py:pot_enthalpy
+  - src/kelp/api/seawater.py:specvol_poly
+  doc: docs/dev/statistics/items.md
+  verified_at: fe1d793
+dev_statistics_run_and_state:
+  code:
+  - src/kelp/statistics/base.py:Statistic
+  - src/kelp/statistics/collection.py:build_statistics_set
+  - src/kelp/statistics/collection.py:StatisticsSet
+  - src/kelp/statistics/item_types.py
+  - src/kelp/statistics/sampler.py:EndpointSampler
   - src/kelp/statistics/collection.py:select_trajectories
+  - src/kelp/tracking.py:_statistics_checkpoint
+  - src/kelp/tracking.py:_statistics_bracket
+  - src/kelp/readers/__init__.py:_scalar_names
+  - src/kelp/writers.py:write_restart_file
+  doc: docs/dev/statistics/run_and_state.md
+  verified_at: fe1d793
+dev_statistics_store_and_reading:
+  code:
+  - src/kelp/statistics/store.py:StatisticsStore
+  - src/kelp/statistics/merge.py:concat_statistics
+  - src/kelp/statistics/read.py:open_statistics
+  - src/kelp/statistics/flags.py:table_flags
   - src/kelp/statistics/analysis.py:compare_statistics
   - src/kelp/statistics/analysis.py:_at_age_partition
+  - src/kelp/statistics/velocity.py:FlowSampler
+  - src/kelp/statistics/seeding.py:seeds_by_transport
+  - utils/seed_by_transport.py
+  doc: docs/dev/statistics/store_and_reading.md
+  verified_at: fe1d793
+dev_statistics_tests:
+  code:
+  - tests/test_statistics_golden.py
+  doc: docs/dev/statistics/tests.md
+  verified_at: fe1d793
+dev_statistics_weights_groups_pairs:
+  code:
+  - src/kelp/statistics/groups.py:load_groups
+  - src/kelp/statistics/groups.py:trajectory_key
   - src/kelp/statistics/weights.py:resolve_weights
   - src/kelp/statistics/weights.py:DynamicWeights
   - src/kelp/statistics/weights.py:check_start_values
   - src/kelp/statistics/weights_kernel.py:quantise_dynamic
   - src/kelp/statistics/pairs.py:resolve_pairs
   - src/kelp/statistics/pair_separation.py:PairSeparation
-  - src/kelp/statistics/face_walk.py:find_face_crossings
-  - src/kelp/statistics/face_transports.py:FaceTransports
-  - src/kelp/statistics/velocity.py:FlowSampler
-  - src/kelp/statistics/seeding.py:seeds_by_transport
-  - src/kelp/statistics/excursions.py:FieldExcursions
-  - src/kelp/statistics/eos.py:sigma2_teos10
-  - src/kelp/api/seawater.py:pot_enthalpy
-  - src/kelp/api/seawater.py:specvol_poly
-  - utils/seed_by_transport.py
-  - src/kelp/tracking.py:_statistics_checkpoint
-  - src/kelp/tracking.py:_statistics_bracket
-  - src/kelp/readers/__init__.py:_scalar_names
-  - src/kelp/writers.py:write_restart_file
-  doc: docs/dev/statistics.md
+  doc: docs/dev/statistics/weights_groups_pairs.md
   verified_at: fe1d793
 dev_tracking:
   code:
