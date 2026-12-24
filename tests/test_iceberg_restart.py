@@ -135,6 +135,28 @@ def test_another_law_of_the_basal_melt(whole, tmp_path):
     _same(ic.read(tmp_path / "out.zarr"), want, "shards")
 
 
+@pytest.mark.parametrize("whole", ic.BREAKS[1:], indirect=True)
+def test_another_breakup(whole, tmp_path):
+    """A job with a breakup stopped after 5 of 32 steps is not resumed with another value of a key
+    of the breakup: the refusal names the key.
+
+    Mutant: a key of the breakup left out of the canonical configuration -> red."""
+    kw = dict(statistics=None)
+    cfg = _again(whole, tmp_path, **kw)
+    assert oc.kelp("run", cfg, "--resume", "--stop-every", 5)[0] == 75
+    if whole.berg == ic.BREAK:
+        other = [("breakup", {"breakup": "huth2022"}),
+                 ("breakup_youngs_modulus", {**ic.BREAK, "breakup_youngs_modulus": 2e8}),
+                 ("breakup_rate_per_day", {**ic.BREAK, "breakup_rate_per_day": 3.0}),
+                 ("seed", {**ic.BREAK, "seed": 8})]
+    else:
+        other = [("breakup_yield_stress", {**whole.berg, "breakup_yield_stress": 2e5})]
+    for key, berg in other:
+        _again(whole, tmp_path, **kw, berg=berg)
+        with pytest.raises(ValueError, match=rf" at modules\.iceberg\.config\.{key}: "):
+            oc.kelp("run", cfg, "--resume")
+
+
 def test_another_limit_of_the_ice_lock(whole, tmp_path):
     """The second berg of the fleet, 900 m long, lies in dense ice; with a limit of 899.7 m the ice
     takes it along only after nine steps, when it is short enough.  A job stopped after 5 of 32

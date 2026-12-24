@@ -332,6 +332,19 @@ def test_refusals(tmp_path):
        "1000 kg", mass=1500.0)
     no(a, "--dt: 0.0; valid: the numerics.dt of the next run, a number above 0 (s)", dt=0.0)
     no(a, "--start '1 May' is not an ISO date (YYYY-MM-DD[THH[:MM[:SS[.ffffff]]]]).", start="1 May")
+    s = store(tmp_path / "s9.nc", berg_calved=[1, 5], attrs={"iceberg_rho_water": 1000.0})
+    no([a, s], f"{s}: rho_water is 1000, that of {a} is 1025; valid: stores with one value: the "
+       "next run has one")
+    s = store(tmp_path / "s10.nc", berg_calved=[1, 5], q=500.0)
+    no([a, s], f"{s}: mass_quantum_kg is 500, that of {a} is 1000; valid: stores with one value: "
+       "the next run has one")
+    s = store(tmp_path / "s11.nc", berg_calved=[1, 5], calendar="noleap")
+    with pytest.raises(ValueError, match=r"^--start: 2020-02-29 is not a date of the calendar "
+                                         r"noleap of .*s11\.nc \(.*\); valid: the instant at "
+                                         r"which the next run starts$"):
+        fragments(s, tmp_path / "x.dat", start="2020-02-29")
+    no(a, f"--output: the folder {tmp_path}/nowhere does not exist; valid: an existing folder",
+       out=tmp_path / "nowhere" / "f.dat")
     (tmp_path / "old.dat").write_text("1 2\n")
     no(a, f"--output: {tmp_path}/old.dat exists; valid: a new path, or --force to replace a seed "
        "file", out=tmp_path / "old.dat")
@@ -357,6 +370,12 @@ def test_command_line(tmp_path, capsys):
         "store and their melt is missing in the run with the meltwater\n")
     assert tool.main(line) == 1
     assert capsys.readouterr().err.startswith("error: --output: ")
+    (tmp_path / "f.dat").write_text("old\n")
+    assert tool.main(line + ["--force", "--max-particles", "1"]) == 1
+    assert capsys.readouterr().err.startswith("error: --max-particles: 2 seeds, more than 1; ")
+    assert (tmp_path / "f.dat").read_text() == "old\n"
+    assert tool.main(line + ["--force", "--max-particles", "2"]) == 0
+    assert rows(tmp_path / "f.dat").shape == (2, 10)
 
 
 # ---------------------------------------------------------------------------
@@ -381,7 +400,7 @@ def test_meltwater_by_hand(tmp_path, capsys):
     out = capsys.readouterr().out
     assert ("  base: 11 quanta in the store = 11 in 3 seeds + 0 not placed; 9.09 % of it in "
             "seeds lighter than --mass\n") in out
-    assert "  still ice at the last record: 8000000 of 10000000 quanta released\n" in out
+    assert "  still ice at the last record: 9999979 of 10000000 quanta released\n" in out
     assert "\n6 seeds\n" in out and "sources: base, side, waves" in (tmp_path / "w.dat").read_text()
     assert (meltwater(a, tmp_path / "s.dat", sort=True)[1][:, 4].tolist()
             == [5000, 5000, 2000, 5000, 1000, 3000])
@@ -412,16 +431,20 @@ def test_melted_berg(tmp_path, capsys):
 
 def test_mass_of_the_fragments(tmp_path, capsys):
     """The mass that broke off against the mass that the runs of the fragments released, in kg over
-    all stores (the shards of a run count together).
+    all stores (the shards of a run count together).  A berg that reached its maximum age has no
+    value in the last record, and what it lost before counts.  A fragment released at the last
+    record or later is in no record.
 
     Mutants: no comparison; the bergs that a run never released (fill value) counted; one mass
-    quantum for all runs -> red."""
-    a = [store(tmp_path / f"a{k}.nc", berg_calved=[2, n], berg_melt_basal=[1, 2])
-         for k, n in enumerate((7, 13))]
+    quantum for all runs; the losses of the last record alone; the fragments of the steps after the
+    last record counted -> red."""
+    a = [store(tmp_path / "a0.nc", berg_calved=[[2, 4], [3, None]], berg_melt_basal=[[1, 2]] * 2),
+         store(tmp_path / "a1.nc", berg_calved=[2, 13], berg_melt_basal=[1, 2])]
 
-    def said(name, *released, q=(1000.0, 1000.0)):
+    def said(name, *released, q=(1000.0, 1000.0), release=0.0):
         b = [store(tmp_path / f"{name}{k}.nc", drop=["berg_calved"], berg_melt_basal=[1, 2],
-                   released=n, q=q[k]) for k, n in enumerate(released)]
+                   released=n, q=q[k], release=release if k else 0.0)
+             for k, n in enumerate(released)]
         meltwater(a + b, tmp_path / f"{name}.dat")
         return [x for x in capsys.readouterr().out.splitlines() if "broke" in x]
 
@@ -429,17 +452,33 @@ def test_mass_of_the_fragments(tmp_path, capsys):
     assert said("half", 12, 16, q=(1000.0, 500.0)) == [
         "broken off and released again as fragments: 20000 kg"]
     text = ("warning: 20000 kg broke off the bergs, but the runs of the fragments released 15000 "
-            "kg (-25 %): check their rho_berg, mass_quantum_kg, scale (column 10) and time.n_steps")
+            "kg (-25 %) in their records: check their rho_berg, mass_quantum_kg, scale (column 10) "
+            "and time.n_steps (a multiple of numerics.output_freq); every store without breakup "
+            "counts as such a run")
     assert said("less", 12, 3) == [text]
     assert said("late", 15, FILL) == [text]
+    assert said("last", 15, 5, release=2.0) == [text]
     assert said("none") == ["warning: 20000 kg broke off the bergs, and no store of a run of the "
                             "fragments is given: their meltwater is missing"]
+
+
+@pytest.mark.parametrize("single", [False, True])
+def test_ice_that_is_left(tmp_path, capsys, single):
+    """Exact also with masses in float32, and with a berg that reached its maximum age.
+
+    Mutant: the ice from ``berg_mass`` of the last record -> red."""
+    a = store(tmp_path / "a.nc", single=single, released=123456789, berg_calved=[[0, 7], [2, None]],
+              berg_melt_basal=[[1, 2], [3, None]], berg_melt_side=[[0, 1], [0, None]],
+              berg_mass=[[1.23456788e11, 1.23456779e11], [1.23456784e11, None]])
+    meltwater(a, tmp_path / "w.dat")
+    assert (f"  still ice at the last record: {2 * 123456789 - 15} of {2 * 123456789} quanta "
+            "released\n") in capsys.readouterr().out
 
 
 def test_note_on_the_start(tmp_path, capsys):
     """The next run normally starts with the run of the store, one interval before its first record.
 
-    Mutant: the first record taken as the start -> red."""
+    Mutants: the first record taken as the start; the first store alone looked at -> red."""
     a = store(tmp_path / "a.nc", berg_calved=[0, 0, 5])
     fragments(a, tmp_path / "1.dat")
     assert "note: " not in capsys.readouterr().out
@@ -449,6 +488,10 @@ def test_note_on_the_start(tmp_path, capsys):
         assert (f"note: --start {start} is {days} the start of the run in {a}, "
                 "2018-01-01T00:00:00; all seeds are misplaced in time unless the next run really "
                 "starts there\n") in capsys.readouterr().out
+    one = store(tmp_path / "one.nc", berg_calved=[[5]])         # one record: no start to compare
+    fragments([one, a], tmp_path / "o.dat", start="2017-01-01")
+    assert f"note: --start 2017-01-01 is 365 days before the start of the run in {a}, " in (
+        capsys.readouterr().out)
 
 
 def test_sources(tmp_path, capsys):
@@ -582,6 +625,39 @@ def test_run_b(run_a, tmp_path):
     assert [sum(s["in_seeds"] for s in info["sources"].values())
             for info in result["stores"]] == melted
     assert math.fsum(w[:, 4]) == 1000.0 * sum(melted)
+
+
+def test_discrete_mode_on_daily_means(tmp_path, tmp_path_factory, monkeypatch):
+    """``temporal_interp: false`` on daily means: the ``start_date`` is the stamp of the first
+    mean (2005-01-02 00:00), and both runs start in the middle of its window, 12:00 of 1 January,
+    which ``--start`` takes; a fragment of record ``g`` of run A is released at step ``g + 1`` of
+    run B, whose instant is that of the record.  From the ``start_date`` itself the records are not
+    on the step grid.
+
+    Mutant: a release time off the step grid accepted -> red."""
+    monkeypatch.setenv("KELP_GENERATED_DIR", str(tmp_path_factory.getbasetemp() / "iceberg_drivers"))
+    recs = np.arange(0.0, 8.1, 0.25)
+    sea = ic.ocean(tmp_path, days=np.arange(1.0, 8.0), u=0.1)
+    streams = {"atmos": ic.wind(tmp_path, recs, 8.0, 0.0),
+               "ice": ic.ice(tmp_path, sea, recs, 0.1, 0.0, 0.0, 0.1)}
+    kw = dict(dt=DAY, n_steps=4, numerics={"temporal_interp": False},
+              data={"time_averaging": "mean"}, time={"start_date": "2005-01-02"})
+    a = ic.run(ic.berg_config(tmp_path / "a", sea, ic.BIG, streams,
+                              berg={"breakup": "england2020", "seed": 7}, **kw))
+    store_a = tmp_path / "a" / "out.nc"
+    result, r = fragments(store_a, tmp_path / "f.dat", start=f"{EPOCH}T12:00", dt=DAY, mass=2e10)
+    step = np.rint(r[:, 3] / DAY).astype(int)
+    lost = np.diff(a["berg_calved"], axis=1, prepend=0) > 0
+    assert len(r) and set(step) <= set(np.nonzero(lost)[1] + 1)
+    np.testing.assert_array_equal(r[:, 3], step * DAY)
+    kw["n_steps"] = result["n_steps"] + 1
+    b = ic.run(ic.berg_config(tmp_path / "b", sea, tmp_path / "f.dat", streams, **kw))
+    np.testing.assert_array_equal(b["status"] == NOT_RELEASED,
+                                  np.arange(kw["n_steps"]) < step[:, None])
+    np.testing.assert_array_equal(b["time"][step] - DAY, a["time"][step - 1])
+    with pytest.raises(ValueError, match=r"--dt: the record .* is \d+\.5 steps of 86400 s after "
+                                         r"--start 2005-01-02; valid: "):
+        fragments(store_a, tmp_path / "no.dat", start="2005-01-02", dt=DAY)
 
 
 def same_rows(run_a, stores, folder):

@@ -132,17 +132,23 @@ class Store:
         #: the start of the run: a record is the end of an interval (None: one record)
         self.begin = 2.0 * self.times[0] - self.times[1] if self.times.size > 1 else None
 
-    def total(self, name: str) -> int:
-        """The quanta of ``name`` over all bergs, up to the last record; 0 without it."""
-        if name not in self._ds:
+    def lost(self, name: str) -> int:
+        """The quanta of the cumulative ``name`` over all bergs, with those that reached their
+        maximum age before the last record; 0 without it."""
+        if name not in self:
             return 0
-        var = self._ds[name]
-        return int(np.maximum(var[..., -1].values if "time" in var.dims else var.values, 0).sum())
+        return sum(int(a[name][:, -1].sum()) for _here, a in self.blocks((name,)))
+
+    def released(self) -> int:
+        """The quanta of the bergs that are in a record: ``berg_q0`` also holds those released in
+        the steps after the last record."""
+        q0 = np.maximum(self._ds["berg_q0"].values, 0)
+        return int(q0[self._released < self.times[-1]].sum())
 
     def ice(self) -> int:
-        """The quanta that are still ice at the last record."""
-        return int(np.rint(np.nan_to_num(self._ds["berg_mass"][:, -1].values.astype(np.float64))
-                           / self.quantum).sum())
+        """The quanta that are still ice in the last record of each berg."""
+        return self.released() - sum(self.lost(name) for name in (
+            "berg_calved", *(variable for variable, _part in SOURCES.values())))
 
     def __contains__(self, name: str) -> bool:
         return name in self._ds
@@ -188,18 +194,23 @@ class Store:
                   "before", "the whole run in one store (join the segments along time)")
 
 
+def _start_seconds(store: Store, start: str) -> float:
+    """``start`` on the time axis of the store; a date its calendar does not have is refused."""
+    when = parse_iso_date(start, key="--start")
+    try:
+        return float(cftime.date2num(cftime.datetime(*when, calendar=store.calendar), store.units,
+                                     calendar=store.calendar))
+    except ValueError as exc:
+        _fail("--start", f"{start} is not a date of the calendar {store.calendar} of {store.path} "
+              f"({exc})", "the instant at which the next run starts")
+
+
 def release_seconds(store: Store, start: str, dt: float, used=None) -> np.ndarray:
     """The release time of a seed born in each record, in seconds after ``start``.
 
     ``used`` (indices; default all) are the records with a seed: one before ``start``, or not a
     whole number of steps ``dt`` after it, is refused."""
-    when = parse_iso_date(start, key="--start")
-    try:
-        begin = float(cftime.date2num(cftime.datetime(*when, calendar=store.calendar), store.units,
-                                      calendar=store.calendar))
-    except ValueError as exc:
-        _fail("--start", f"{start} is not a date of the calendar {store.calendar} of {store.path} "
-              f"({exc})", "the instant at which the next run starts")
+    begin = _start_seconds(store, start)
     seconds = store.times - begin
     used = np.arange(seconds.size) if used is None else np.unique(used)
     early = used[seconds[used] < 0.0]
@@ -336,13 +347,12 @@ def _finish(out, table: np.ndarray, dt: float, result: Dict[str, Any], effect: s
           f"{effect}")
 
 
-def _check_start(store: Store, start: str) -> None:
-    """A note when the next run does not start with the run of the store."""
-    if store.begin is None:
+def _check_start(opened: Sequence[Store], start: str) -> None:
+    """A note when the next run does not start with the run of the first store that tells it."""
+    store = next((s for s in opened if s.begin is not None), None)
+    if store is None:
         return
-    when = cftime.datetime(*parse_iso_date(start, key="--start"), calendar=store.calendar)
-    seconds = float(cftime.date2num(when, store.units, calendar=store.calendar)) - store.begin
-    days = seconds / 86400.0
+    days = (_start_seconds(store, start) - store.begin) / 86400.0
     if abs(days) > 1e-6:
         print(f"note: --start {start} is {abs(days):.6g} days {'after' if days > 0 else 'before'} "
               f"the start of the run in {store.path}, {store.date(store.begin)}; all seeds are "
@@ -351,7 +361,7 @@ def _check_start(store: Store, start: str) -> None:
 
 def _check_pieces(opened: Sequence[Store]) -> None:
     """Compares the mass that broke off with the mass that the runs of the fragments released."""
-    broken = sum(s.total("berg_calved") * s.quantum for s in opened)
+    broken = sum(s.lost("berg_calved") * s.quantum for s in opened)
     if not broken:
         return
     runs = [s for s in opened if "berg_calved" not in s]
@@ -359,13 +369,15 @@ def _check_pieces(opened: Sequence[Store]) -> None:
         print(f"warning: {broken:.6g} kg broke off the bergs, and no store of a run of the "
               "fragments is given: their meltwater is missing")
         return
-    released = sum(s.total("berg_q0") * s.quantum for s in runs)
+    released = sum(s.released() * s.quantum for s in runs)
     if abs(released - broken) <= 1e-12 * broken:
         print(f"broken off and released again as fragments: {broken:.6g} kg")
     else:
         print(f"warning: {broken:.6g} kg broke off the bergs, but the runs of the fragments "
-              f"released {released:.6g} kg ({100.0 * (released / broken - 1.0):+.2g} %): check "
-              "their rho_berg, mass_quantum_kg, scale (column 10) and time.n_steps")
+              f"released {released:.6g} kg ({100.0 * (released / broken - 1.0):+.3g} %) in their "
+              "records: check their rho_berg, mass_quantum_kg, scale (column 10) and time.n_steps "
+              "(a multiple of numerics.output_freq); every store without breakup counts as such a "
+              "run")
 
 
 def _account(name: str, total: int, seeds: int, count: int) -> str:
@@ -400,7 +412,7 @@ def fragments(stores, out, *, start: str, dt: float, mass: Optional[float] = Non
     rho, rho_water, quantum = (float(opened[0].attrs[key]) for key in same)
     mass = quantum if mass is None else float(mass)
     m = _portion(opened[0], mass)
-    _check_start(opened[0], start)
+    _check_start(opened, start)
     seeds, result = _Seeds(max_particles), {"stores": []}
     for store in opened:
         young = float(store.attrs["iceberg_breakup_youngs_modulus"])
@@ -471,12 +483,12 @@ def meltwater(stores, out, *, start: str, dt: float, mass: float,
               + ", each once")
     sources = [name for name in SOURCES if name in sources]
     names = [SOURCES[name][0] for name in sources]
-    opened = _open(stores, (*names, "berg_draft", "berg_water_depth", "berg_mass", "berg_q0"),
-                   out, dt=dt, force=force)
+    opened = _open(stores, (*(variable for variable, _part in SOURCES.values()), "berg_draft",
+                            "berg_water_depth", "berg_q0"), out, dt=dt, force=force)
     for store in opened:
         if store.attrs["iceberg_decay"] == "off":
             _fail(store.path, "its bergs do not melt (decay: false)", "a run with decay: true")
-    _check_start(opened[0], start)
+    _check_start(opened, start)
     seeds, result = _Seeds(max_particles), {"stores": []}
     for store, m in zip(opened, [_portion(store, mass) for store in opened]):
         info = {"path": str(store.path), "quantum": store.quantum, "no_draft": 0,
@@ -523,7 +535,7 @@ def meltwater(stores, out, *, start: str, dt: float, mass: float,
             print(_account(name, x["melted"], x["in_seeds"], x["count"])
                   + (f"; {100.0 * x['rests'] / x['melted']:.3g} % of it in seeds lighter than "
                      "--mass" if x["melted"] else ""))
-        print(f"  still ice at the last record: {store.ice()} of {store.total('berg_q0')} quanta "
+        print(f"  still ice at the last record: {store.ice()} of {store.released()} quanta "
               "released")
         if info["no_draft"]:
             print(f"  {info['no_draft']} seeds start at the surface: no record shows the draft of "

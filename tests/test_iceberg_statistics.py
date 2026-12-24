@@ -138,13 +138,14 @@ def test_aground_at_the_maximum_age(files, tmp_path):
     assert int(f.sel(transition="surfaced_to_expired")) == 1
 
 
-def test_mass_budget(files, tmp_path):
+@pytest.mark.parametrize("berg", ic.BREAKS[1:])
+def test_mass_budget(files, tmp_path, berg):
     """With a breakup the mass of the bergs in a budget weighted by ``berg_mass`` is the released
     mass minus the melt and minus the mass broken off, in quanta at every step end; a map weighted
     by ``berg_dmelt`` holds the melt alone.
 
     Mutant: the mass broken off added to ``berg_dmelt`` -> red."""
-    large = dict(berg=ic.BREAK, seeds=ic.FLEET + ic.BIG)
+    large = dict(berg=berg, seeds=ic.FLEET + ic.BIG)
     budget = {**BUDGET, "weights": {**BUDGET["weights"], "max": 1e13}, "items": BUDGET["items"][:1]}
     t, items = _run(files, tmp_path / "mass", budget, **large)
     status = t["status"]

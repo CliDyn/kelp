@@ -338,7 +338,8 @@ Turns the trajectory store (NetCDF or Zarr, format 2) of one or more iceberg run
   release_sec weight_kg`) of `--mass` kg each (plus one lighter particle per berg and
   source). Each starts at the record in which half of it is lost. It prints how much of each
   source is in lighter particles (then take a smaller `--mass`), how much is still ice, and a
-  warning when the runs of the fragments did not release the mass that broke off. Depths are capped by `berg_water_depth` where that is
+  warning when the runs of the fragments did not release the mass that broke off (every store
+  without breakup counts as such a run when another store has breakup). Depths are capped by `berg_water_depth` where that is
   positive (`min(draft, berg_water_depth)` before applying the factor `1`, `0.5`, or `0`);
   if no earlier record shows a draft, water starts at the surface. Stores with different
   `mass_quantum_kg` are accepted as long as `--mass` is a whole multiple of each.

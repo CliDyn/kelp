@@ -363,8 +363,11 @@ last release step 124: the next run needs time.n_steps of at least 125; with num
 
   The line on the fragments compares the mass that broke off in run A with the mass that run
   B released. A difference is printed as a warning; it means that run B has another
-  `rho_berg` or `mass_quantum_kg`, has no `scale` (column 10), or ended before the last
-  fragments were released. A note tells when `--start` is not the start of the run in the
+  `rho_berg` or `mass_quantum_kg`, has no `scale` (column 10), or has no
+  record after the release of the last fragments. When one of the stores has breakup, every
+  store without breakup counts as a run of its fragments: make the meltwater of other
+  icebergs in a call of its own. The ice of an iceberg that reached `time.max_age_days` is
+  what was left of it at that age. A note tells when `--start` is not the start of the run in the
   store. For `fragments`, "not placed" counts calved quanta from an iceberg that never appears in
   any record with a positive thickness (for example, one that melted out before its first
   record). An iceberg that melted out after earlier records takes its thickness (or draft)

@@ -964,7 +964,9 @@ of \conf{mass\_quantum\_kg} in every input store (default one quantum for \code{
 fitting \code{--mass}. The loss of an iceberg is cut into portions of \code{--mass} and one lighter rest, each released at
 the record in which half of it is lost. For \code{meltwater}, take \code{--mass} well below what one iceberg loses by the
 weakest source of interest; the tool prints how much of each source is in lighter seeds. It also compares the mass that
-broke off in run~A with the mass that run~B released, warns when they differ, and prints how much is still ice. Parents that melted out take their size or draft from the latest earlier record with a positive
+broke off in run~A with the mass that run~B released, warns when they differ, and prints how much is still ice. When
+one of the stores has breakup, every store without breakup counts as a run of its fragments: make the meltwater of
+other icebergs in a call of its own. Parents that melted out take their size or draft from the latest earlier record with a positive
 value; in \code{fragments}, parents thinner than \SI{1}{\metre} are raised to \SI{1}{\metre} with \code{scale}
 preserving the exact mass, and losses from bergs with no positive thickness record are counted as \code{not placed}.
 

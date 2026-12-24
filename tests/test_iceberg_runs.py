@@ -1004,6 +1004,37 @@ def test_breaks_only_in_open_water(tmp_path):
     assert t["berg_calved"][-2, -1] > 0 and not t["berg_calved"][-1].any()
 
 
+@pytest.mark.parametrize("breakup,layout", [("england2020", "healpix"), ("huth2022", "node")])
+def test_breakup_in_2d(tmp_path, breakup, layout):
+    """The two large bergs on the surface layer alone for four days: pieces break off, and in
+    every record the mass, the melt and the mass broken off add up to the release in quanta
+    (``check_every_record``).
+
+    Mutant: the mass broken off not taken from ``berg_mass`` -> red."""
+    sea, streams = _drifting(tmp_path, layout, days=4, three_d=False, temp=4.0)
+    t = ic.run(ic.berg_config(tmp_path, sea, ic.BIG, streams, dt=6 * HOUR, n_steps=16,
+                              berg={"breakup": breakup}))
+    assert (t["berg_calved"][:, -1] > 0).all() and (sum(t[m][:, -1] for m in ic.MELTS) > 0).all()
+
+
+def test_seed_of_the_breakup(tmp_path):
+    """Without ``seed`` the pieces are drawn with ``numerics.diffusion.seed``.
+
+    Mutant: 0 in place of the diffusion seed -> red."""
+    sea, streams = _drifting(tmp_path, "node", days=2, temp=1.0)
+
+    def pieces(name, diffusion_seed, **seed):
+        return ic.run(ic.berg_config(
+            tmp_path / name, sea, ic.BIG, streams, dt=6 * HOUR, n_steps=8,
+            numerics={"diffusion": {"enabled": False, "seed": diffusion_seed}},
+            berg={"breakup": "england2020", **seed}))
+    taken, written, other = pieces("a", 11), pieces("b", 0, seed=11), pieces("c", 12)
+    assert taken["berg_calved"].any()
+    for name in set(taken) - {"log", "warnings"}:
+        assert_bitwise(taken[name], written[name], name)
+    assert not np.array_equal(taken["berg_calved"], other["berg_calved"])
+
+
 def info(cfg) -> str:
     """What ``kelp info`` prints about ``cfg``."""
     from tests._oil_case import kelp
