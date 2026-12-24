@@ -17,6 +17,13 @@ the tracker was developed privately from 2026-06.
 - **Waves in the lift off the bed (`modules.buoyancy.resuspend.waves`)** (`docs/configuration/module_buoyancy.md`
   §8.1): the stress on the bed is that of waves and current together (Soulsby 1995, 1997, 2006), with the wave height
   and period from a stream of `data.aux_streams`.
+- **Auxiliary streams repeat with the ocean** (`docs/aux_streams/repeating.md`): a run with
+  `time.on_exhausted: cycle` may have wind, waves, sea ice, light and biogeochemical streams. Each
+  repeats with the period of the run's own records, so it stays in phase with the ocean, for
+  example for icebergs over hundreds of years on one year of forcing. Before, such a run was
+  refused. A stream shorter than the period or of another year is refused before any output. The
+  attribute `aux_stream_<name>_time` and `kelp info` name the period and the records used. Runs
+  without `cycle` are unchanged.
 
 ## [1.5.0] - 2026-12-24
 

@@ -409,8 +409,11 @@ $0$ at $\lonx_0 + 360^{\circ}$ on periodic grids. (b) Single-pass rotated-frame 
 Before any trajectory store or statistics store is opened, \fn{resolve\_streams} (\srcfile{engine/streams.py})
 checks every active stream across every realization (\conf{time.num\_runs}, staggered starts included):
 \begin{itemize}[leftmargin=1.5em]
-  \item \emph{No forcing cycling.} Any run with auxiliary streams refuses \conf{time.on\_exhausted: cycle}
-    (streams are never cycled).
+  \item \emph{Repeated forcing.} Under \conf{time.on\_exhausted: cycle} a stream repeats with the period of the
+    ocean records, so that it stays in phase with the ocean. The records of one period are used, from the first
+    ocean record on or from the nearest time for which the file holds a whole period; between the last of them
+    and the first of the next pass the stream is interpolated linearly. A stream shorter than the period, one of
+    another year, and an ocean of a single record are refused.
   \item \emph{Closed-span coverage.} Every planned sample time $s$ (step starts for \code{passive\_step}, all
     stage times for \code{active\_stage}, step ends for an ice stream) must satisfy $T_0 - s \le b$ and $s - T_{n-1} \le b$
     (\fn{check\_coverage}, using the exact subtractions of \fn{stream\_records} so coverage and record selection
@@ -1241,7 +1244,7 @@ Axis & Allowed & Refused before output \\
 \midrule
 Mesh & \code{fesom2}, \code{healpix} (\code{healpix\_geometry: dual}), and side-velocity meshes (\code{nemo} with \conf{mesh.nemo\_grid: cgrid}, \code{mitgcm}) in 2-D and 3-D; any \conf{mesh.rotation} & \code{fesomc}, \code{fesom14}, \code{nemo} (\code{tpoint}), HEALPix \code{pixel} geometry. \\
 Dimension / vertical & 2-D surface (\conf{sigma\_layer} null or 0, \conf{sigma\_mean: false}); 3-D z-level on \code{fesom2}, \code{healpix} (\code{dual}), and side-velocity meshes with \conf{uv\_vertical: layer} & 2-D with \conf{sigma\_layer} $> 0$ or \conf{sigma\_mean: true}; 3-D with \conf{uv\_vertical: linear}; \code{stokes} \code{wind\_fraction} in 3-D. \\
-Integrator / time & \code{euler}, \code{rk2}, \code{rk4}; \conf{temporal\_reconstruction: linear}; \conf{on\_exhausted: stop}; forward or backward & \code{rk45}; \code{pchip}; \conf{time.on\_exhausted: cycle}. \\
+Integrator / time & \code{euler}, \code{rk2}, \code{rk4}; \conf{temporal\_reconstruction: linear}; \conf{on\_exhausted} \code{stop} or \code{cycle}; forward or backward & \code{rk45}; \code{pchip}. \\
 Diffusion & Off, \code{split} (\code{uniform}; isotropic in 3-D on side-velocity meshes), \code{split\_rk} (2-D RK2/RK4 \code{em}/\code{m1} on \code{fesom2}/\code{healpix}), vertical $A_z$ kick (3-D) & \code{composition: combined}; non-\code{uniform} diffusion on side-velocity meshes; unequal $K_h$ or porous partial cells in 3-D on side-velocity meshes. \\
 Other modules & \code{stokes (waves)} + \code{windage} (with \conf{stokes\_attribution}), \code{buoyancy}, \code{dvm}, \code{sea\_ice (two\_state)}, \code{bgc\_traits}, \code{biofouling}, \code{regulated\_sinking} & \code{windage} + \code{stokes (wind\_fraction)}; either with \code{sea\_ice (pure)} (\code{masked\_primary\_add}); \code{windage} + \code{oil} (\code{oil\_windage}). \\
 In-run statistics & All position-based items (\code{counts}, \code{crossings}, \code{regions}, \code{snapshots}, \code{face\_transports}, \code{budget}, \code{failures}, and \code{w}) & Every consumer of horizontal velocity (\code{u}, \code{v}, \code{u\_eddy}, \code{v\_eddy}, \code{delta\_u/v}, \code{change\_u/v}, \conf{references}, \code{age\_moments} \code{velocity}/\code{davis}, \conf{log\_properties} or \conf{along\_path.extrema} naming \code{u}/\code{v}, and \fn{FlowSampler}/\fn{sample\_velocity}). \\

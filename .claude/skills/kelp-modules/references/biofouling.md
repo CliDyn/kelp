@@ -50,7 +50,7 @@ refused), and warn where BGC records are further apart than
   plus 1-D `int32` counters `bf_invalid_ts_steps`, `bf_invalid_bgc_steps`,
   `bf_layer_cross_steps`. Template: `examples/config_biofouling.yaml`.
 - *`regulated_sinking`* reads 3-D DIN from primary `din_var` (refuses
-  `pchip`) or `bgc_stream` (refuses `on_exhausted: cycle`), refuses keys of
+  `pchip`) or `bgc_stream`, refuses keys of
   the other law (`relax` vs `logistic`), takes speeds in `m d-1` and
   timescales in `h`, emits layer-crossing guards from
   `max(|w_min|, |w_max|)`, and writes `rs_s`, `rs_w` plus 1-D `int32`

@@ -367,8 +367,12 @@ span, and the first possible start and last possible end of a run with these rec
 count from the middle of their window: a stream of 5-day means that begins on 1 January
 gives 3 January 12:00, monthly means 16 January 12:00; for a run of a whole calendar year
 add the last file of the year before and the first of the year after.
-**`time.on_exhausted: cycle` is refused in any run with
-auxiliary streams.**
+
+### Streams that repeat with the ocean (`time.on_exhausted: cycle`)
+
+Under `cycle` every stream repeats with the period of the run's own records, so it stays in phase
+with the ocean. Its file must hold a whole period; which records are used, what is refused and what
+`kelp info` prints: [aux_streams/repeating.md](aux_streams/repeating.md).
 
 ### Regularity and cadence
 
@@ -535,7 +539,9 @@ of the run counts the particles stopped (`surface_drift/missing_data.md` §4.1).
   `path` entry reduced to its file or pattern basename so shards and resumed
   legs reading identical files from different folders compare equal in
   `utils/concat_trajectories.py`) and `aux_stream_<name>_time` (`"<clock>;
-  <first> .. <last>; <interval>"`). Runs with `velocity_add` kernels also write
+  <first> .. <last>; <interval>"`; under `time.on_exhausted: cycle` the first
+  and last record used, and `"; repeats every <period>"`). Runs with
+  `velocity_add` kernels also write
   `velocity_add_modules` (module names in run order), and backward runs with
   `FREEZE_STATE` modules whose `update_state` kernel is skipped write
   `backward_frozen_modules`. The `aux_stream_` prefix is reserved so no module
@@ -599,8 +605,8 @@ of the run counts the particles stopped (`surface_drift/missing_data.md` §4.1).
   `NaN` stays `NaN`), and all-`NaN` records are accepted.
 - **No trajectory output of stream fields:** `mode.sample_vars` samples primary
   fields only; stream fields are not written to trajectory stores.
-- **No forcing cycling:** `time.on_exhausted: cycle` is refused when any
-  auxiliary stream is configured.
+- **No period of its own:** under `time.on_exhausted: cycle` a stream repeats with
+  the period of the ocean records (§4), not with another one.
 - **Scope with `velocity_add` kernels:** supported on `fesom2`, `healpix`
   (`dual`), and side-velocity C-grid meshes (`mesh.nemo_grid: cgrid` or
   `mesh.type: mitgcm`, `cgrid_modules.md`) in 2-D and 3-D z-level with

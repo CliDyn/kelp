@@ -64,7 +64,7 @@ data:
 time:
   start_time_idx: 0
   n_steps: 20160                          # 14 days: one spring-neap cycle of the tide
-  on_exhausted: stop                      # cycle is refused with auxiliary streams
+  on_exhausted: stop                      # cycle: currents and waves repeat together (docs/aux_streams/repeating.md)
 
 modules:
   buoyancy:

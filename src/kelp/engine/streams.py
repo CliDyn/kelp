@@ -19,6 +19,12 @@ run clock and checks, before any output, that the run can read it:
 - **the stage clock** (:func:`stage_times`, :func:`planned_steps`,
   :func:`planned_sample_times`): every sample time of a stream comes from the
   loop's own ``(t_start, step_len)`` sequence, replayed without a field read;
+- **repeated streams** (``time.on_exhausted: cycle``; :func:`cycle_pass`,
+  :func:`repeat_axis`): the records of one period of the run's own records,
+  repeated with that period, so a stream stays in phase with the ocean.  The
+  pass is written out over the span the run samples (``PlacedAxis.seconds``,
+  one increasing axis for every reader of times) and ``PlacedAxis.file_index``
+  names the record of the file behind each entry;
 - **coverage** (:func:`check_coverage`), **regular stamps of means**
   (:func:`check_mean_stamps`) and **cadence** on the source stamps
   (:func:`check_cadence`), per realization;
@@ -43,8 +49,9 @@ import numpy as np
 
 __all__ = [
     "PlacedAxis", "STAGE_C", "StreamClock", "StreamIce", "StreamPlan", "calendar_class", "cadence_range",
-    "check_cadence", "check_coverage", "check_mean_stamps", "info_lines", "place_stream",
-    "planned_sample_times", "planned_steps", "records_bound", "resolve_streams",
+    "check_cadence", "check_coverage", "check_mean_stamps", "cycle_pass", "info_lines",
+    "place_stream", "planned_sample_times", "planned_steps", "records_bound", "repeat_axis",
+    "resolve_streams",
     "sample_offsets", "stage_ages", "stage_times", "stream_attributes", "stream_band",
     "stream_field_infos", "stream_records",
 ]
@@ -134,6 +141,16 @@ class PlacedAxis:
         when unknown (the placed instants are then shown in seconds).
     run_calendar : str or None
         The run's calendar as its time axis names it.
+    file_index : ndarray or None
+        int64, under ``time.on_exhausted: cycle`` only: the record of the stream
+        behind each entry of ``seconds``, which then holds the pass written out
+        over the span of the run (:func:`repeat_axis`).  None: entry ``i`` is
+        record ``i``.
+    period : float or None
+        The period of the pass, s (with ``file_index``).
+    pass_seconds : ndarray or None
+        The placed instants of the one pass (with ``file_index``): what the texts
+        show, for ``seconds`` depends on the length of the run.
     """
     name: str
     seconds: np.ndarray
@@ -144,6 +161,15 @@ class PlacedAxis:
     clock_text: str
     origin_units: Optional[str] = None
     run_calendar: Optional[str] = None
+    file_index: Optional[np.ndarray] = None
+    period: Optional[float] = None
+    pass_seconds: Optional[np.ndarray] = None
+
+    @property
+    def shown(self) -> np.ndarray:
+        """The placed instants the texts name: those of the one pass of a repeated stream,
+        else all."""
+        return self.seconds if self.pass_seconds is None else self.pass_seconds
 
     def iso(self, t: float) -> str:
         """The instant ``t`` (seconds of the run clock) as ISO 8601 text."""
@@ -367,7 +393,8 @@ def planned_steps(*, use_tinterp, multistage, file_times, n_time_total, on_exhau
         +1 forward, −1 backward.
     sim_time_start : float or None
         The realization's first ``sim_time`` (time-interpolated mode); None:
-        ``file_times[start_time_idx]``.
+        ``file_times[start_time_idx]`` (under ``cycle`` whole periods on for an
+        index outside the records).
     t_g0 : float or None
         The record clock at global step 0 (discrete mode); None: the loop's
         ``_record_clock_origin``.
@@ -386,6 +413,7 @@ def planned_steps(*, use_tinterp, multistage, file_times, n_time_total, on_exhau
     """
     from ..tracking import (_bracket_dt_to_next, _record_clock_origin, _resolve_time_bracket,
                             _snapshot_band, _step_clock)
+    from ..readers import _index_to_sim_time
 
     dt = float(dt)
     direction = int(direction)
@@ -396,6 +424,9 @@ def planned_steps(*, use_tinterp, multistage, file_times, n_time_total, on_exhau
     if use_tinterp:
         if sim_time_start is not None:
             sim_time = sim_time_start
+        elif on_exhausted == "cycle":        # the start of a later realization wraps, as the loop's
+            sim_time = _index_to_sim_time(start_time_idx, file_times, n_time_total, on_exhausted,
+                                          dt=dt, cycle=cycle)
         else:
             sim_time = file_times[start_time_idx]
         for _step_i in range(int(n_steps)):
@@ -522,6 +553,87 @@ def check_coverage(axis: PlacedAxis, times: np.ndarray, band: float, *, where: s
                         f"with these records a backward run starts at {axis.iso(T[-1])} at the "
                         f"latest and ends at {axis.iso(T[0])} at the earliest")
                      + " (time.start_date, time.duration_days); a longer run needs more records")
+
+
+def _period_text(period: float) -> str:
+    """A period in words: whole days or hours, else its seconds with all their digits."""
+    if float(period) == round(float(period)):
+        return _interval_text(period)
+    return f"{float(period):.10g} s"
+
+
+def cycle_pass(axis: PlacedAxis, file_times, n_time_total: int, cycle, band: float, *,
+               where: str) -> Tuple[int, int, float]:
+    """The records of a stream that repeat with the run's own (``time.on_exhausted: cycle``).
+
+    The period ``P`` is that of the run's records (``readers._cycle_period``).
+    One pass holds the records with ``W - band <= T < W + P - band``.  ``W`` is
+    the run's first record time where the stream holds the period from there,
+    else the nearest start for which it does: under daily means (the first at
+    12:00) the stream of a calendar year begins at 00:00, and its first morning
+    serves the end of the pass.
+
+    Returns
+    -------
+    (first, last, period)
+        The first and the last record of the pass, and ``P`` in seconds.
+
+    Raises
+    ------
+    ValueError
+        A run of one record (it has no period); fewer than two records of the
+        stream in a pass; a stream shorter than the period (more than 1.5 of its
+        longest interval from its last record to its first of the next pass);
+        a pass that begins further from the run's first record than the longest
+        interval of the two (another year).
+    """
+    from ..readers import _cycle_period
+    n = int(n_time_total)
+    if file_times is None or n < 2:
+        raise ValueError(f"{where}: the run's own forcing has one record, so "
+                         "time.on_exhausted: cycle gives no period with which the stream "
+                         f"{axis.name} could repeat; valid: records of the run over one period, "
+                         "or time.on_exhausted: stop")
+    ft = np.asarray(file_times, dtype=np.float64)[:n]
+    period = float(_cycle_period(ft, n, cycle))
+    T = axis.seconds
+    longest = float(np.diff(T).max()) if T.size > 1 else 0.0
+    last_interval = float(T[-1] - T[-2]) if T.size > 1 else 0.0
+    start = float(max(min(float(ft[0]), float(T[-1]) + last_interval - period), float(T[0])))
+    inside = np.flatnonzero((T >= start - band) & (T < start + period - band))
+    spans = (f"the records of the stream lie at {axis.iso(T[0])} .. {axis.iso(T[-1])} (placed), "
+             f"those of the run at {axis.iso(ft[0])} .. {axis.iso(ft[-1])}")
+    repeats = (f"time.on_exhausted: cycle repeats the run's own records, and the stream with them, "
+               f"every {_period_text(period)}")
+    valid = ("valid: a stream that holds the period of the run's records, or "
+             "time.on_exhausted: stop")
+    if inside.size < 2:
+        raise ValueError(f"{where}: the stream {axis.name} has {inside.size} "
+                         f"record{'s' if inside.size != 1 else ''} in the period of the run, and "
+                         f"at least two are needed to repeat it: {repeats}; {spans}; {valid}")
+    first, last = int(inside[0]), int(inside[-1])
+    seam = period - float(T[last] - T[first])
+    if seam > 1.5 * longest:
+        raise ValueError(f"{where}: the stream {axis.name} is shorter than the period of the run: "
+                         f"{repeats}; {spans}; from the last record of the stream to its first of "
+                         f"the next pass {_period_text(seam)} would pass, and its records are at "
+                         f"most {_period_text(longest)} apart; {valid}")
+    if abs(start - float(ft[0])) > max(longest, float(np.diff(ft).max())):
+        raise ValueError(f"{where}: the stream {axis.name} does not hold the period of the run: "
+                         f"{repeats}; {spans}; {valid}")
+    return first, last, period
+
+
+def repeat_axis(axis: PlacedAxis, first: int, last: int, period: float, lo: float,
+                hi: float) -> PlacedAxis:
+    """The records ``first .. last`` of a stream repeated with ``period`` over the sample
+    times ``lo .. hi``, and one pass more on each side (the steps read ahead)."""
+    one = axis.seconds[first:last + 1]
+    k = np.arange(math.floor((lo - one[0]) / period) - 1, math.floor((hi - one[0]) / period) + 2)
+    return dataclasses.replace(
+        axis, seconds=(one[None, :] + period * k[:, None].astype(np.float64)).ravel(),
+        file_index=np.tile(np.arange(first, last + 1, dtype=np.int64), k.size),
+        period=period, pass_seconds=one)
 
 
 def cadence_range(axis: PlacedAxis, times: np.ndarray, band: float, *,
@@ -1005,13 +1117,15 @@ def resolve_streams(config, mesh, resolved, ds_primary, *, starts,
     Called by the run (``tracking._preflight_run_modules``) and by ``kelp
     info`` after the module resolution, before the modules' preflight (so a
     module preflight sees :func:`stream_field_infos` of the result).  Per
-    stream: ``time.on_exhausted: cycle`` refused; the stream opened by its
-    reader with only the roles the run reads (``vector_roles``: the roles of
-    every vector requirement); the grid refusals (full 3-D or an unknown top
+    stream: the stream opened by its reader with only the roles the run reads
+    (``vector_roles``: the roles of every vector requirement); the grid refusals (full 3-D or an unknown top
     level on a latitude-longitude stream, members of a list role on different
     layouts in a 3-D run, ``mode.sigma_layer`` outside a variable's levels in
     a 2-D run); placement; units per role; then per realization coverage,
-    regular stamps under ``mean`` and the cadence limits; in a 3-D HEALPix run
+    regular stamps under ``mean`` and the cadence limits; under
+    ``time.on_exhausted: cycle`` instead the records of one period
+    (:func:`cycle_pass`), stamps and cadence over that pass and its seam, and the
+    pass repeated over the run (:func:`repeat_axis`); in a 3-D HEALPix run
     the first record of each 3-D variable read in full depth (its last plane).
 
     Parameters
@@ -1061,9 +1175,6 @@ def resolve_streams(config, mesh, resolved, ds_primary, *, starts,
         if not fields:
             continue
         where = _prefix(name)
-        if getattr(config.time, "on_exhausted", "stop") == "cycle":
-            raise ValueError(f"{where}: time.on_exhausted: cycle is refused in a run with "
-                             "auxiliary streams (a stream is never cycled); valid: stop")
         roles = {r for r, _ in _roles(fields)}
         spec_run = dataclasses.replace(
             spec, variables=tuple(v for v in spec.variables if v.role in roles))
@@ -1115,7 +1226,8 @@ def resolve_streams(config, mesh, resolved, ds_primary, *, starts,
         steps_list: List[np.ndarray] = []
         coverage = "not checked (kelp info needs numerics.dt and the step count)"
         first_record = 0
-        # the records every realization reads (the units scan of an ice concentration)
+        # the records every realization reads, or those of the pass (the units scan of an ice
+        # concentration)
         read_records: List[np.ndarray] = []
         if clock is not None:
             band = stream_band(clock.dt)
@@ -1125,8 +1237,11 @@ def resolve_streams(config, mesh, resolved, ds_primary, *, starts,
                                  f"euler, rk2 or rk4; the run's integrator is "
                                  f"{clock.integrator}")
             multistage = clock.integrator in ("rk2", "rk4", "rk45")
-            spans = []
-            for k, (start_idx, sim_start) in enumerate(starts):
+            mean = spec.time_averaging == "mean"
+            # the first and the last sample time of every realization (none without a step):
+            # the records in between follow from the two
+            ends: List[np.ndarray] = []
+            for start_idx, sim_start in starts:
                 steps = planned_steps(
                     use_tinterp=bool(clock.temporal_interp), multistage=multistage,
                     file_times=clock.file_times, n_time_total=clock.n_time_total,
@@ -1137,32 +1252,56 @@ def resolve_streams(config, mesh, resolved, ds_primary, *, starts,
                 steps_list.append(steps)
                 times = planned_sample_times(steps, c, passive=passive, active=active,
                                              plan_end=plan_end, time_dir=clock.direction)
+                ends.append(times[[0, -1]] if times.size else times)
+            n_rec = int(axis.source_seconds.size)
+
+            def check_records(rng) -> None:
+                """Regular stamps and cadence over the records ``rng`` of the stream."""
+                texts = []
+                if mean:
+                    texts.append(check_mean_stamps(axis.source_seconds, axis.months,
+                                                   axis.source_labels, rng, name=name,
+                                                   n_records=n_rec))
+                for f in fields:
+                    texts.append(check_cadence(
+                        axis.source_seconds, axis.source_labels, rng,
+                        max_interval_s=f.max_interval_s, warn_interval_s=f.warn_interval_s,
+                        name=name, role=f.role, n_records=n_rec, module=f.module,
+                        key=f.cadence_key or keys.get(f.module)))
+                notes.extend(t for t in dict.fromkeys(texts) if t is not None and t not in notes)
+
+            if clock.on_exhausted == "cycle":
+                first_used, last_used, period = cycle_pass(
+                    axis, clock.file_times, clock.n_time_total, clock.cycle, band, where=where)
+                # the pass and its seam, whatever part of it the run reads
+                check_records(np.arange(max(first_used - int(mean), 0), last_used + 1,
+                                        dtype=np.int64))
+                notes.extend(t for t in _seam_notes(axis, first_used, last_used, period, fields,
+                                                    keys) if t not in notes)
+                sampled = np.concatenate([e for e in ends if e.size]
+                                         or [axis.seconds[[first_used]]])
+                axis = repeat_axis(axis, first_used, last_used, period, float(sampled.min()),
+                                   float(sampled.max()))
+                # the units of an ice concentration too: one decision for every length of the run
+                read_records.append(np.arange(first_used, last_used + 1, dtype=np.int64))
+            spans = []
+            for k, times in enumerate(ends):
                 if times.size == 0:
                     continue
                 label = f"{where} (realization {k})" if len(starts) > 1 else where
                 check_coverage(axis, times, band, where=label,
                                direction=clock.direction)
-                spans.append((float(times.min()), float(times.max())))
-                n_rec = int(axis.seconds.size)
-                if spec.time_averaging == "mean":
-                    rng = cadence_range(axis, times, band, mean=True)
-                    text = check_mean_stamps(axis.source_seconds, axis.months,
-                                             axis.source_labels, rng, name=name,
-                                             n_records=n_rec)
-                    if text is not None and text not in notes:
-                        notes.append(text)
-                rng = cadence_range(axis, times, band, mean=spec.time_averaging == "mean")
+                spans.append((float(times[0]), float(times[-1])))
+                if axis.file_index is not None:
+                    if k == 0:
+                        first_record = int(axis.file_index[_records_of(times, axis.seconds,
+                                                                       band)[0][0]])
+                    continue
+                rng = cadence_range(axis, times, band, mean=mean)
                 read_records.append(cadence_range(axis, times, band, mean=False))
                 if k == 0:
                     first_record = int(rng[0])
-                for f in fields:
-                    text = check_cadence(axis.source_seconds, axis.source_labels, rng,
-                                         max_interval_s=f.max_interval_s,
-                                         warn_interval_s=f.warn_interval_s, name=name,
-                                         role=f.role, n_records=n_rec, module=f.module,
-                                         key=f.cadence_key or keys.get(f.module))
-                    if text is not None and text not in notes:
-                        notes.append(text)
+                check_records(rng)
             if spans:
                 lo = min(a for a, _ in spans)
                 hi = max(b for _, b in spans)
@@ -1170,6 +1309,9 @@ def resolve_streams(config, mesh, resolved, ds_primary, *, starts,
                             + (f" over {len(starts)} realizations" if len(starts) > 1 else ""))
             else:
                 coverage = "covered: the run makes no step"
+            if axis.period is not None:
+                coverage += (f"; repeats every {_period_text(axis.period)}, the records "
+                             f"{axis.iso(axis.shown[0])} .. {axis.iso(axis.shown[-1])}")
             resident = _resident(grid, ds, spec_run, fields, config.mode, steps_list, c,
                                  (passive, active, plan_end, clock.direction), band,
                                  axis.seconds, dt=clock.dt,
@@ -1199,7 +1341,7 @@ def resolve_streams(config, mesh, resolved, ds_primary, *, starts,
         masked = [f for f in fields if f.evaluator == "masked_uv" and f.north is None]
         if masked:
             ice = _ice_units(name, reader, ds, grid, config.mode, svars, names_of,
-                             masked[0], read_records, clock, int(axis.seconds.size))
+                             masked[0], read_records, clock, int(axis.source_seconds.size))
             if ice.units_warning is not None and ice.units_warning not in notes:
                 notes.append(ice.units_warning)
         notes = merge_roles(notes)
@@ -1211,6 +1353,19 @@ def resolve_streams(config, mesh, resolved, ds_primary, *, starts,
             resident_bytes=int(resident[1]), plan_end=plan_end, spec=spec_run, ds=ds,
             units=units, has_depth=depth, coverage=coverage, warnings=tuple(notes), ice=ice, area=area)
     return plans
+
+
+def _seam_notes(axis: PlacedAxis, first: int, last: int, period: float, fields,
+                keys: Mapping[str, str]) -> List[str]:
+    """The cadence rule of every field on the interval from the last record of a pass to the
+    first of the next one (source stamps): the warnings; a refusal raises ValueError."""
+    from .primary_cadence import PrimaryAxis, check_seam
+    stamps = PrimaryAxis(axis.source_seconds, axis.source_labels, _prefix(axis.name))
+    seam = period - float(axis.source_seconds[last] - axis.source_seconds[first])
+    texts = [check_seam(stamps, f.role, seam, f.max_interval_s, f.warn_interval_s, f.module,
+                        f.cadence_key or keys.get(f.module), first=first, last=last)
+             for f in fields]
+    return [t for t in dict.fromkeys(texts) if t is not None]
 
 
 def _ice_units(name, reader, ds, grid, mode_cfg, svars, names_of, field, read_records,
@@ -1257,7 +1412,7 @@ def stream_field_infos(plans: Mapping[str, StreamPlan]) -> Mapping[Tuple[str, st
 
 
 def _intervals_text(axis: PlacedAxis) -> str:
-    T = axis.seconds
+    T = axis.shown
     if T.size < 2:
         return "one record"
     d = np.diff(T)
@@ -1272,7 +1427,9 @@ def stream_attributes(plans: Mapping[str, StreamPlan]) -> Dict[str, str]:
     its file name — a glob to its base name as written — so shards and resumed legs
     whose data sit in another folder compare equal, while the names keep the
     provenance) and ``aux_stream_<name>_time``
-    (``"<clock>; <first> .. <last>; <interval>"``); for a stream holding a ``masked_uv``
+    (``"<clock>; <first> .. <last>; <interval>"``, for a repeated stream the records of
+    one pass and ``"; repeats every <period>"``: the same text for every length of the
+    run); for a stream holding a ``masked_uv``
     requirement also ``ice_conc_units_decision`` and, when its concentration variable
     has a ``units`` attribute, ``ice_conc_units_attribute``."""
     out: Dict[str, str] = {}
@@ -1281,9 +1438,11 @@ def stream_attributes(plans: Mapping[str, StreamPlan]) -> Dict[str, str]:
         canonical["path"] = [Path(str(p)).name for p in canonical.get("path") or ()]
         out[f"aux_stream_{name}"] = json.dumps(canonical, sort_keys=True,
                                                separators=(",", ":"), default=str)
-        T = plan.axis.seconds
+        T = plan.axis.shown
         out[f"aux_stream_{name}_time"] = (f"{plan.axis.clock_text}; {plan.axis.iso(T[0])} .. "
                                           f"{plan.axis.iso(T[-1])}; {_intervals_text(plan.axis)}")
+        if plan.axis.period is not None:
+            out[f"aux_stream_{name}_time"] += f"; repeats every {_period_text(plan.axis.period)}"
         if plan.ice is not None:
             # the units decision of the ice concentration, under the core's names
             out["ice_conc_units_decision"] = str(plan.ice.units_text)
@@ -1329,10 +1488,13 @@ def info_lines(plans: Mapping[str, StreamPlan], mode_cfg=None, *,
         lines.append(f"    {'grid:':<11}{_grid_text(plan, mode_cfg)}")
         if plan.area is not None:
             lines.append(f"    {'area:':<11}{plan.area}")
-        T = axis.seconds
-        lines.append(f"    {'clock:':<11}{axis.clock_text}; {T.size} record"
-                     f"{'s' if T.size != 1 else ''}, {axis.iso(T[0])} .. {axis.iso(T[-1])}, "
-                     f"{_intervals_text(axis)}")
+        T, n_rec = axis.shown, axis.source_seconds.size
+        lines.append(f"    {'clock:':<11}{axis.clock_text}; "
+                     + (f"{T.size} of " if T.size != n_rec else "") + f"{n_rec} record"
+                     f"{'s' if n_rec != 1 else ''}, {axis.iso(T[0])} .. {axis.iso(T[-1])}, "
+                     f"{_intervals_text(axis)}"
+                     + ("" if axis.period is None else
+                        f", repeats every {_period_text(axis.period)}"))
         run_cal = axis.run_calendar
         if run_cal is not None and _canonical(run_cal) != axis.calendar:
             cal = f"{axis.calendar} (the run: {run_cal}; one class after 1582-10-15)"

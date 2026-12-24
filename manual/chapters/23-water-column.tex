@@ -1176,8 +1176,8 @@ policies, and module-pair rules enforced by \srcfile{engine/capabilities.py},
 Reading any primary passive scalar refuses \conf{numerics.\allowbreak temporal\_reconstruction: pchip} and
 HEALPix \code{pixel} geometry; on side-velocity meshes (such as NEMO with \code{mesh.nemo\_grid: cgrid}),
 primary scalars take the value of the containing cell and layer without interpolation, and the bed and layer
-thickness belong to that cell (\cref{sec:samp-modules,sec:mod-sides}). Reading an auxiliary stream refuses
-\conf{time.\allowbreak on\_exhausted: cycle}. In 2-D runs and on FESOM-C sigma meshes, \conf{biofouling},
+thickness belong to that cell (\cref{sec:samp-modules,sec:mod-sides}). Under
+\conf{time.\allowbreak on\_exhausted: cycle} an auxiliary stream repeats with the ocean. In 2-D runs and on FESOM-C sigma meshes, \conf{biofouling},
 \conf{regulated\_\allowbreak sinking}, and \conf{buoyancy} with a settling law are refused by the capability rows.
 
 Two sets of pair rules in \fn{PAIR\_RULES} (\srcfile{engine/resources.py}) enforce physical exclusivity:
@@ -1205,7 +1205,7 @@ Property & \code{buoyancy} (\conf{law}) & \code{bgc\_traits} & \code{biofouling}
 Dimensions & 3-D z-level only & 2-D and 3-D z-level & 3-D z-level only & 3-D z-level only \\
 Meshes & FESOM2, FESOM~1.4, HEALPix (\code{dual}; \code{pixel} if \conf{fixed\_water}), 3-D side-velocity meshes (e.g.\ NEMO \code{cgrid}) & FESOM2, FESOM~1.4, HEALPix \code{dual}, 2-D NEMO T-point, 2-D FESOM-C, 2-D and 3-D side-velocity meshes (e.g.\ NEMO \code{cgrid}); without a primary scalar also HEALPix \code{pixel} & FESOM2, FESOM~1.4, HEALPix \code{dual}, 3-D side-velocity meshes (e.g.\ NEMO \code{cgrid}) & FESOM2, FESOM~1.4, HEALPix \code{dual}, 3-D side-velocity meshes (e.g.\ NEMO \code{cgrid}) \\
 Refused setups & 2-D, sigma, \code{rk45}, \code{pchip} (if sampled) & sigma, \code{rk45}; with a primary scalar also \code{pchip}, \code{pixel} & 2-D, sigma, \code{rk45}, \code{pchip}, \code{pixel}, 2-D fields & 2-D, sigma, \code{rk45}, \code{pchip} (primary), \code{pixel}, 2-D fields \\
-\conf{on\_exhausted:}\allowbreak\code{ cycle} & Allowed & Allowed (refused with aux stream) & Primary only (seam checked); refused with \conf{bgc\_stream} & Primary only (seam checked); refused with \conf{bgc\_stream} \\
+\conf{on\_exhausted:}\allowbreak\code{ cycle} & Allowed & Allowed & Allowed (seam checked) & Allowed (seam checked) \\
 Backward (\code{time\_dir} $<0$) & Allowed only if both outcomes \code{clamp\_alive} & \code{FREEZE\_STATE} (refused with \conf{retire\_below}) & Refused & Refused \\
 \fn{reads\_ts\_}\allowbreak\fn{convention} & \code{True} & \code{False} & \code{True} & \code{False} \\
 State / particle & \SI{8}{B} $+$ \SI{8}{B}/seed col $+$ \SI{8}{B} counters (if sampled) & \SI{8}{B} (\code{bgc\_n}) $+$ \SI{8}{B} (drawn) $+$ \SI{4}{B} (sampled) & \SI{44}{B} (4 \code{float64}, 3 \code{int32}) & \SI{24}{B} (2 \code{float64}, 2 \code{int32}) \\

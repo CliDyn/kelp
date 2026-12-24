@@ -268,7 +268,7 @@ Because both modules declare `velocity_add` kernels, they inherit the
   kick (3-D), and any `mesh.rotation`.
 - **Refused:** `fesomc`, `fesom14`, `nemo` with `nemo_grid: tpoint`,
   HEALPix `pixel`, `rk45`, `pchip`, `uv_vertical: linear`, `combined`
-  diffusion, `time.on_exhausted: cycle`, `stokes` with `source: wind_fraction`
+  diffusion, `stokes` with `source: wind_fraction`
   in 3-D, and in-run statistics consumers of horizontal velocity (`sums`
   `u`/`v`/`u_eddy`/`v_eddy`, `statistics.references`, `age_moments`
   `velocity`/`davis`, `log_properties` or `along_path.extrema` naming `u`/`v`,

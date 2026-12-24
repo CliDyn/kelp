@@ -65,7 +65,7 @@ modules:
     linear time reconstruction, diffusion off or `uniform` with `split`
     (isotropic `kh_zonal == kh_meridional` in 3-D on side-velocity meshes;
     in 2-D RK2/RK4 runs on `fesom2`/`healpix` also `em`/`m1` with `split_rk`),
-    any `mesh.rotation`, `time.on_exhausted: stop`, and no horizontal-velocity
+    any `mesh.rotation`, and no horizontal-velocity
     statistics consumers. Backward runs are allowed (`BackwardPolicy.ALLOW`).
   - A missing wind sample fails the particle (`OUTSIDE` /
     `INTERPOLATION_FAILED`, subject to `beaching.on_failure`) only where

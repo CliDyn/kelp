@@ -153,27 +153,30 @@ def _wrapped(*, temporal_interp: bool, idx0: int, n_steps: int, direction: int, 
     return float(t_last) < float(file_times[0]) - float(snap)
 
 
-def _seam_text(axis: PrimaryAxis, role: str, seam: float) -> str:
+def _seam_text(axis: PrimaryAxis, role: str, seam: float, first: int, last: int) -> str:
     from .streams import _interval_text
-    n = axis.seconds.size
-    return (f"{axis.where}: role {role}: the interval between the last record {n - 1} "
-            f"({axis.labels[-1]}) and record 0 ({axis.labels[0]}) of the next cycle is "
+    return (f"{axis.where}: role {role}: the interval between the last record {last} "
+            f"({axis.labels[last]}) and record {first} ({axis.labels[first]}) of the next cycle is "
             f"{_interval_text(seam)}")
 
 
-def _check_seam(axis: PrimaryAxis, role: str, seam: float, max_s: Optional[float],
-                warn_s: Optional[float], module: str, key: Optional[str]) -> Optional[str]:
-    """The rule of ``check_cadence`` on the seam of ``on_exhausted: cycle``."""
+def check_seam(axis: PrimaryAxis, role: str, seam: float, max_s: Optional[float],
+               warn_s: Optional[float], module: str, key: Optional[str], *, first: int = 0,
+               last: Optional[int] = None) -> Optional[str]:
+    """The rule of ``check_cadence`` on the seam of ``on_exhausted: cycle``: ``seam`` seconds from
+    the record ``last`` (None: the last of the axis) to the record ``first`` of the next pass.
+    The auxiliary streams use it too (``engine.streams``)."""
     from .streams import INTERVAL_TOLERANCE_S, long_interval_text
+    text = _seam_text(axis, role, seam, first, axis.seconds.size - 1 if last is None else last)
     if max_s is not None and seam > float(max_s) + INTERVAL_TOLERANCE_S:
         if key:
-            raise ValueError(f"{_seam_text(axis, role, seam)}, longer than the limit of "
+            raise ValueError(f"{text}, longer than the limit of "
                              f"{float(max_s):g} s of modules.{module}; give the records at the "
                              f"module's cadence, or raise modules.{module}.{key}")
-        raise ValueError(f"{_seam_text(axis, role, seam)}, longer than the module's limit of "
+        raise ValueError(f"{text}, longer than the module's limit of "
                          f"{float(max_s):g} s; give the records at the module's cadence")
     if warn_s is not None and seam > float(warn_s) + INTERVAL_TOLERANCE_S:
-        return f"{_seam_text(axis, role, seam)}, {long_interval_text(warn_s, module, key)}"
+        return f"{text}, {long_interval_text(warn_s, module, key)}"
     return None
 
 
@@ -255,7 +258,7 @@ def check_primary_cadence(config, mesh_type: str, ds, resolved, *, starts: Seque
         if wrapped and cyc is not None:
             # without the exact period the cycle repeats the last interval, checked above
             seam = float(cyc[0]) - float(axis.seconds[-1] - axis.seconds[0])
-            out.append(_check_seam(axis, role, seam, max_s, warn_s, module, key))
+            out.append(check_seam(axis, role, seam, max_s, warn_s, module, key))
         return out
 
     for (module, role, var, max_s, warn_s), key in zip(

@@ -4,7 +4,7 @@
 
 ## Setup
 
-`modules.regulated_sinking` in 3-D z-level **forward** runs (`fesom2`, `fesom14`, `healpix` `dual`, and side-velocity meshes such as NEMO `cgrid`; refused in 2-D, backward, on FESOM-C sigma, on HEALPix `pixel`, with `rk45`, and with `buoyancy`, `dvm`, `biofouling`, or `oil`): set `law` (`relax` with `k_n` or `logistic` with `n_dep`/`tau_r`/`s_floor`), `w_min`/`w_max` (m d⁻¹), `tau` (h), `surface_outcome: clamp_alive`, `bed_outcome`, and 3-D DIN via `din_var` (refuses `pchip`) or `bgc_stream` (refuses `on_exhausted: cycle`); monthly DIN runs with a warning (`docs/regulated_sinking.md`, `docs/configuration/module_regulated_sinking.md` §8.9)
+`modules.regulated_sinking` in 3-D z-level **forward** runs (`fesom2`, `fesom14`, `healpix` `dual`, and side-velocity meshes such as NEMO `cgrid`; refused in 2-D, backward, on FESOM-C sigma, on HEALPix `pixel`, with `rk45`, and with `buoyancy`, `dvm`, `biofouling`, or `oil`): set `law` (`relax` with `k_n` or `logistic` with `n_dep`/`tau_r`/`s_floor`), `w_min`/`w_max` (m d⁻¹), `tau` (h), `surface_outcome: clamp_alive`, `bed_outcome`, and 3-D DIN via `din_var` (refuses `pchip`) or `bgc_stream`; monthly DIN runs with a warning (`docs/regulated_sinking.md`, `docs/configuration/module_regulated_sinking.md` §8.9)
 
 ## Keys
 
@@ -45,7 +45,7 @@ refused), and warn where BGC records are further apart than
   plus 1-D `int32` counters `bf_invalid_ts_steps`, `bf_invalid_bgc_steps`,
   `bf_layer_cross_steps`. Template: `examples/config_biofouling.yaml`.
 - *`regulated_sinking`* reads 3-D DIN from primary `din_var` (refuses
-  `pchip`) or `bgc_stream` (refuses `on_exhausted: cycle`), refuses keys of
+  `pchip`) or `bgc_stream`, refuses keys of
   the other law (`relax` vs `logistic`), takes speeds in `m d-1` and
   timescales in `h`, emits layer-crossing guards from
   `max(|w_min|, |w_max|)`, and writes `rs_s`, `rs_w` plus 1-D `int32`

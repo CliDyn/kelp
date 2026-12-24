@@ -106,7 +106,8 @@ This skill is the way to a correct configuration. What a key means, its default 
      `fesom14`, `data.time_stamp` + `data.time_window`, so that the period is
      the sum of the windows (365 d for twelve months, not 364.5); snapshots
      (`time_stamp: instant`) on calendar months or years cannot cycle on any
-     reader.
+     reader. Auxiliary streams repeat with the ocean: each file must hold the
+     period of the ocean records (docs/aux_streams/repeating.md).
 4. **Check the rules between keys** in [references/cross-key-rules.md](references/cross-key-rules.md), every time. These
    fail most often:
    - velocities on nodes (`unod`/`vnod`, HEALPix) need `numerics.uv_interp: barycentric`; velocities on elements keep

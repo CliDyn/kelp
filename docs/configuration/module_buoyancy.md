@@ -229,8 +229,8 @@ modules:
   - *`kelp info`* and the start of a run print the stream, the period and the depth below which a wave of 1 m and 5 s
     (a period of the configured kind) alone lifts no grain; with seed columns the range over the grains with the
     smallest and the largest critical stress and diameter.
-  - *Warning:* records of the waves more than 3 h apart. `time.on_exhausted: cycle` is refused, as in every run with a
-    stream.
+  - *Warning:* records of the waves more than 3 h apart. Under `time.on_exhausted: cycle` the waves repeat with the
+    ocean ([../aux_streams/repeating.md](../aux_streams/repeating.md)).
   - *Not included:* the mixing of the water by waves, and their drift (module `stokes`).
   - *References:* Soulsby (1995), Bed shear-stresses due to combined waves and currents, in: Advances in Coastal
     Morphodynamics, Delft Hydraulics; Soulsby (1997), Dynamics of Marine Sands, Thomas Telford, London; Soulsby (2006),

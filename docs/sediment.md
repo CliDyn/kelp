@@ -65,7 +65,7 @@ In shallow water waves often lift more than the current. The block `resuspend.wa
 
 - `hs`, the significant wave height in m, and the period in s are read. `period_kind` names the period: `tm02` (zero-crossing period, the default) or `tp` (peak period, which is divided by 1.28).
 - `grain_diameter` (m) is the size of the grains that make the bed rough. It is needed, and it can be a seed column.
-- The file must cover the whole run. `time.on_exhausted: cycle` is refused with any stream.
+- The file must cover the whole run. For a long run on a short record set `time.on_exhausted: cycle`: the waves then repeat together with the currents ([aux_streams/repeating.md](aux_streams/repeating.md)). Take whole tidal periods, two weeks for example, so that the tide goes on smoothly.
 
 Where the height or the period is missing, or the period is 0, the current acts alone. `buoyancy_n_no_waves` counts these steps for each particle, and the log gives the sum. A wave height of 0 with a valid period is a calm sea and is not counted. When many steps are counted, the wave file does not cover the coast: say so in the result.
 
