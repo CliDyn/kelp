@@ -404,7 +404,7 @@ def test_the_mass_at_the_coast(tmp_path, three_d, beach):
     assert set(np.unique(status[:60])) <= {ALIVE, SURFACED, end}
     assert (status[60] == OUTSIDE).all() and (t["failure_reason"][60] == OUT_OF_BOUNDS).all()
     pushed = "" if beach else f"{ended[:60].sum()} left the water at the coast in this call "
-    assert (f"    outside: {pushed + '(pushed onto land), ' if pushed else ''}"
+    assert (f"    outside: {pushed + '(pushed onto or across land), ' if pushed else ''}"
             "1 started in a land cell of the mesh\n") in log
     if three_d:
         assert (status == ALIVE).any()

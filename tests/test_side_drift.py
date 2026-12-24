@@ -211,7 +211,7 @@ def test_wind_onto_land_ends_the_particle(tmp_path, capsys, search):
     np.testing.assert_allclose([x[1, :2], y[1, :2]], want[:, 1, :2], atol=1e-9)
     assert want[0, 0, 3] < SHORE < x[0, -1] and want[0, 1, 2] < -21.0 < x[1, -1]
     assert "alive 1, outside (interpolation_failed) 1, outside (out_of_bounds) 2\n" in log
-    assert "outside: 2 left the water at the coast in this call (pushed onto land)\n" in log
+    assert "outside: 2 left the water at the coast in this call (pushed onto or across land)\n" in log
 
 
 def test_a_cut_run_ends_the_same_particles(tmp_path, capsys):

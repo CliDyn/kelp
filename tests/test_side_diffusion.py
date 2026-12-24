@@ -10,16 +10,14 @@ each test.
 """
 import dataclasses
 import math
-import warnings
 
 import numpy as np
 import pytest
 import xarray as xr
-import yaml
 
 from kelp.cli.main import main as kelp
-from kelp.core.config import AppConfig, DiffusionConfig, MeshConfig, ModeConfig, NumericsConfig
-from kelp.core.geometry import METERS_PER_DEG_LAT, RAD2DEG, great_circle_distance
+from kelp.core.config import MeshConfig, ModeConfig
+from kelp.core.geometry import METERS_PER_DEG_LAT
 from kelp.core.io import VelocityField
 from kelp.core.mesh import find_containing_elements, find_nearest_nodes
 from kelp.core.particles import FailureReason, ParticleStatus, make_state
@@ -32,7 +30,6 @@ from kelp.numerics.side_velocity import BED_GAP
 from kelp.readers._sides import az_at_interfaces
 from kelp.readers.mitgcm._grid import build_mesh, load_grid
 from kelp.readers.nemo._mesh import build_nemo_cgrid_mesh
-from kelp.side_checks import kick_length_warning
 from kelp.tracking import _step_mobile
 from tests import _mitgcm_files, _side_reader, test_nemo_cgrid3d
 from tests import test_side_reader_contract as contract
@@ -443,83 +440,62 @@ def test_without_a_source_nothing_changes(tmp_path, monkeypatch):
 
 
 # ---------------------------------------------------------------------------
-# the length of the horizontal kick
+# land between the two ends of a kick
 # ---------------------------------------------------------------------------
 
-def _config(kh, *, three_d=True):
-    return AppConfig(mode=ModeConfig(Fdrift2D=not three_d, Fdrift3D=three_d),
-                     numerics=NumericsConfig(diffusion=DiffusionConfig(
-                         enabled=True, kh_zonal=kh, kh_meridional=kh)))
-
-
-def _shortest(mesh, cells):
-    a = mesh.elem_nodes[cells]
-    b = a[:, [1, 2, 3, 0]]
-    return great_circle_distance(mesh.nodes_lon[a], mesh.nodes_lat[a], mesh.nodes_lon[b],
-                                 mesh.nodes_lat[b], METERS_PER_DEG_LAT * RAD2DEG).min()
-
-
-def test_the_warning_on_the_kick_length(tmp_path, monkeypatch):
-    """From three standard deviations as long as the shortest side of the wet cells on; a narrow
-    dry cell does not count, nor two corners on one point (a pole).
-    Mutant: the shortest side of all cells -> red."""
-    lev = np.full((2 * N, 2 * N), 4)
-    lev[0] = 0
-    mesh, *_ = _mesh(tmp_path, monkeypatch, levels=lev, bottom=40.0)
-    (low, high), (one, two) = (
-        [int(np.argmin(np.hypot(mesh.nodes_lon - x * H, mesh.nodes_lat - y * H))) for y in (5, 6)]
-        for x in (-N, N))
-    mesh.nodes_lat[high] = mesh.nodes_lat[low] + 0.1 * H        # one side of a dry cell
-    n_wet = mesh.sides.n_wet
-    L = _shortest(mesh, np.s_[:n_wet])
-    assert _shortest(mesh, np.s_[n_wet:]) < 0.2 * L
-    dt = L ** 2 / (18.0 * 50.0)
-    assert kick_length_warning(_config(50.0), mesh, 0.999 * dt) is None
-    for sign in (1, -1):
-        text = kick_length_warning(_config(50.0), mesh, sign * 1.001 * dt)
-        assert text == (
-            f"the horizontal kick: three standard deviations of one kick (3 sqrt(2 Kh dt) = "
-            f"{L * math.sqrt(1.001):.4g} m) exceed the shortest side of the wet cells ({L:.4g} m); "
-            "only the end point of a kick is tested, so a kick may pass a wall one cell wide; "
-            f"numerics.dt <= {math.floor(dt / 1000) * 1000:g} s satisfies the bound")
-    mesh.nodes_lat[two] = mesh.nodes_lat[one]                   # wet cells on the other edge
-    assert _shortest(mesh, np.s_[:n_wet]) < 1.0
-    assert kick_length_warning(_config(50.0), mesh, 1.001 * dt) == text
-    for config in (_config(0.0), _config(50.0, three_d=False), AppConfig(mode=MIXING)):
-        assert kick_length_warning(config, mesh, 1e9) is None
+def _two_basins(gap=()):
+    """20 x 20 cells of 0.1 degrees with a wall one cell wide through the middle, open in the rows
+    ``gap``, and 40 000 particles that fill the water uniformly."""
+    levels = np.full((22, 22), 5)
+    levels[0] = levels[-1] = levels[:, 0] = levels[:, -1] = 0
+    levels[[j for j in range(22) if j not in gap], 11] = 0
+    mesh, P = _nemo_mesh(levels), 40_000
+    n, rng = mesh.sides.n_wet, np.random.default_rng(2)
+    q = mesh.elem_nodes[:n]
+    e = rng.integers(0, n, P)
+    lon, lat = (a[q[e, 0]] + rng.random(P) * (a[q[e, 2]] - a[q[e, 0]])
+                for a in (mesh.nodes_lon, mesh.nodes_lat))
+    return mesh, make_state(lon, lat, rng.uniform(0.0, 40.0, P)), e
 
 
 def _mixing(**kw):
     return {"diffusion": {"enabled": True, "scheme": "uniform", **kw}}
 
 
-def _kick_texts(texts):
-    return [t for t in texts if "horizontal kick:" in t.lower()]
+def _still_uniform(mesh, state):
+    assert (state.status == ALIVE).all()
+    cell, _ = find_containing_elements(mesh, state.lon, state.lat, state.nearest_node)
+    n = mesh.sides.n_wet
+    return _chi2(np.bincount(cell, minlength=mesh.n_elements)[:n], np.full(n, 1.0 / n)) < 1.5
 
 
-def test_run_and_info_say_the_length_of_the_kick(tmp_path, monkeypatch, capsys):
-    """The run warns once for all its realizations; ``kelp info`` prints the same text, and
-    without a step that it was not compared."""
-    _case(tmp_path, monkeypatch, REST, bottom=40.0, amp=(1.0,))
-    path = contract._yaml(tmp_path, "sidea", "long", [[0.5, 0.5, 5.0]], dt=86400, three_d=True,
-                          numerics={"dt": 86400, "integrator": "euler", "temporal_interp": False,
-                                    **_mixing(kh_zonal=50.0, kh_meridional=50.0)},
-                          time={"start_date": None, "start_time_idx": 0, "n_steps": 1,
-                                "num_runs": 2, "run_interval": 0})
-    with warnings.catch_warnings(record=True) as caught:
-        warnings.simplefilter("always")
-        assert kelp(["run", str(path)]) == 0
-    said = _kick_texts(str(w.message) for w in caught)
-    assert len(said) == 1 and "numerics.dt <= 21000 s" in said[0], said
-    capsys.readouterr()
-    assert kelp(["info", str(path)]) == 0
-    assert _kick_texts(capsys.readouterr().out.splitlines()) == ["  warning: " + said[0]]
-    raw = yaml.safe_load(path.read_text())
-    del raw["numerics"]["dt"]
-    path.write_text(yaml.safe_dump(raw))
-    assert kelp(["info", str(path)]) == 0
-    assert _kick_texts(capsys.readouterr().out.splitlines()) == [
-        "  Horizontal kick:   its length is not compared with the cells (needs numerics.dt)"]
+def test_a_wall_one_cell_wide_holds():
+    """30 kicks of two cells (one standard deviation) in two basins behind one wall: nobody ends in
+    the other basin, nobody is lost, and the cloud stays uniform.
+
+    Mutants, each red: only the end point tested (it changes the basin); a kick over land ends the
+    particle."""
+    mesh, start, cell = _two_basins()
+    west = mesh.elem_center_lon < mesh.elem_center_lon[:mesh.sides.n_wet].mean()
+    kh = (2.0 * 0.1 * METERS_PER_DEG_LAT) ** 2 / (2.0 * 3600.0)
+    end = _steps(start, _at_rest(mesh), mesh, 3600.0, 30, kh=kh)
+    now, _ = find_containing_elements(mesh, end.lon, end.lat, end.nearest_node)
+    np.testing.assert_array_equal(west[now], west[cell])
+    assert (now != cell).mean() > 0.9 and _still_uniform(mesh, end)
+
+
+def test_a_wall_with_a_gap_keeps_a_cloud_uniform():
+    """With six open rows some kicks from one basin to the other are done, by the short way through
+    the gap, and others not; a kick and the one back are treated alike, so the cloud stays uniform.
+
+    Mutant: only the kicks to the east looked at -> red (the west fills up)."""
+    mesh, start, _ = _two_basins(gap=range(8, 14))
+    kh, middle = (1.5 * 0.1 * METERS_PER_DEG_LAT) ** 2 / (2.0 * 3600.0), mesh.nodes_lon.mean()
+    one = _steps(start, _at_rest(mesh), mesh, 3600.0, 1, kh=kh)
+    over = (one.lon > middle) != (start.lon > middle)
+    wanted = (_draws(start, kh, 3600.0)[0] > middle) != (start.lon > middle)
+    assert over.sum() > 500 and (wanted & ~over).sum() > 500
+    assert _still_uniform(mesh, _steps(start, _at_rest(mesh), mesh, 3600.0, 60, kh=kh))
 
 
 # ---------------------------------------------------------------------------

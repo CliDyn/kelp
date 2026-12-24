@@ -296,21 +296,6 @@ def _az_lines(config, ds, resolved) -> list:
     return [f"  {'A_z kick:':<19}{sub_steps_text(dt, n_sub)} in each step"]
 
 
-def _side_kick_lines(config, mesh, ds) -> list:
-    """What ``kelp info`` says of the horizontal diffusion kick on cell sides in 3-D: the run's
-    warning on its length, or that the step is not known; nothing for other runs."""
-    from ..side_checks import has_side_kick, kick_length_warning
-    if not has_side_kick(config, mesh):
-        return []
-    from ..statistics.config import _info_steps
-    _n_steps, dt = _info_steps(config, ds)
-    if not dt:
-        return [f"  {'Horizontal kick:':<19}its length is not compared with the cells (needs "
-                "numerics.dt)"]
-    text = kick_length_warning(config, mesh, dt)
-    return [] if text is None else [f"  warning: {text}"]
-
-
 def _needs_preflight_lines(resolved, diffusion) -> bool:
     """Whether the preflight of ``resolved`` can print anything: an init,
     a ``post_step``, an ``update_state``, a ``velocity_add``, a ``post_resolve`` or a
@@ -1071,8 +1056,6 @@ def _cmd_info(args: argparse.Namespace) -> int:
         except ValueError as exc:
             print(f"error: {exc}", file=sys.stderr)
             return 1
-        for line in _side_kick_lines(config, mesh, ds):
-            print(line)
         # only when a trajectory store is written (not with
         # statistics.trajectories: none; the path may still come from -o)
         if getattr(config.numerics, "output_float32", False) and (

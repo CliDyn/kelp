@@ -7,12 +7,10 @@ imported, so ``kelp info`` stays light.
 """
 from __future__ import annotations
 
-import math
 from typing import Optional
 
 import numpy as np
 
-from .core.geometry import METERS_PER_DEG_LAT, RAD2DEG, great_circle_distance
 from .core.side_grid import ZLevelSides
 
 
@@ -81,51 +79,6 @@ def _refuse_side_options(config, mesh) -> None:
     if bad:
         raise NotImplementedError(
             "velocities on the cell sides (a C-grid) do not support: " + ", ".join(bad))
-
-
-def has_side_kick(config, mesh) -> bool:
-    """Whether the run makes the horizontal diffusion kick of the 3-D step on cell sides."""
-    diff = config.numerics.diffusion
-    return bool(config.mode.Fdrift3D and mesh.sides is not None and diff.enabled
-                and diff.kh_zonal > 0.0)
-
-
-def _two_digits_down(x: float) -> float:
-    """``x`` > 0 rounded down to two significant digits."""
-    unit = 10.0 ** (math.floor(math.log10(x)) - 1)
-    return float(f"{math.floor(x / unit * (1.0 + 1e-12)) * unit:.2g}")
-
-
-def kick_length_warning(config, mesh, dt: float) -> Optional[str]:
-    """The warning of a run whose horizontal kick is long against its cells, else None.
-
-    Only the end point of a kick is tested for land, so a kick longer than a cell may pass a
-    wall one cell wide.  The bound: three standard deviations of one kick,
-    ``3 sqrt(2 Kh |dt|)``, within the shortest side of the wet cells.
-
-    Parameters
-    ----------
-    config : AppConfig
-    mesh : Mesh
-    dt : float
-        The step (s).
-    """
-    if not has_side_kick(config, mesh):
-        return None
-    kh = float(config.numerics.diffusion.kh_zonal)
-    a = mesh.elem_nodes[:mesh.sides.n_wet]
-    b = np.roll(a, -1, axis=1)
-    side = great_circle_distance(mesh.nodes_lon[a], mesh.nodes_lat[a], mesh.nodes_lon[b],
-                                 mesh.nodes_lat[b], radius=METERS_PER_DEG_LAT * RAD2DEG)
-    shortest = float(side[side > 1.0].min())    # below 1 m: two corners on the pole
-    length = 3.0 * math.sqrt(2.0 * kh * abs(float(dt)))
-    if length <= shortest:
-        return None
-    return ("the horizontal kick: three standard deviations of one kick (3 sqrt(2 Kh dt) = "
-            f"{length:.4g} m) exceed the shortest side of the wet cells ({shortest:.4g} m); only "
-            "the end point of a kick is tested, so a kick may pass a wall one cell wide; "
-            f"numerics.dt <= {_two_digits_down(shortest ** 2 / (18.0 * kh)):g} s satisfies the "
-            "bound")
 
 
 def check_layout(config, mesh, probed: Optional[str]) -> None:

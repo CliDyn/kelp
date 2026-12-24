@@ -1,6 +1,13 @@
-"""Icebergs at a coast and at the front of an ice shelf.
+"""The coast in the way of a step; icebergs at a coast and at the front of an ice shelf.
 
-An iceberg is a particle ``SURFACED`` with the reason ``ICEBERG``.  A passive
+**A step over land.**  Wind, waves, ice and the diffusion kick know no coast, so a step may end in
+the water behind a strip of land.  :func:`stopped_on_the_way` follows the straight line from the
+start to the end of a step from element to element.  Where the line meets a coast, the step is let
+go when the water leads to its end by a way not much longer (:data:`WAY_ROUND`): a curved path cuts
+a cape that way.  Otherwise it is stopped.  The step loop asks :func:`crossed_land` directly after
+the step function, only in a run with such a push.
+
+**Icebergs.**  An iceberg is a particle ``SURFACED`` with the reason ``ICEBERG``.  A passive
 particle whose step fails at the edge of the mesh leaves the run; a coast
 takes from an iceberg only the motion against it.  :func:`hold_at_coast`
 therefore lets it slide: from where the step began it goes along the edge
@@ -23,27 +30,47 @@ import math
 from typing import Optional, Tuple
 
 import numpy as np
+from scipy.spatial import cKDTree
 
 try:
-    from numba import njit
+    from numba import get_num_threads, njit, prange
 except ImportError:  # pragma: no cover - the package depends on numba
+    prange = range
+
+    def get_num_threads():
+        return 1
+
     def njit(*args, **kwargs):
         def decorator(func):
             return func
         return decorator
 
 from ..core.geometry import DEG2RAD, METERS_PER_DEG_LAT
-from ..core.mesh import build_elem_neighbors, find_containing_elements, find_nearest_nodes
-from ..core.particles import ParticleState, ParticleStatus, StatusReason
+from ..core.mesh import (_lonlat_to_xyz, build_elem_neighbors, find_containing_elements,
+                         find_nearest_nodes)
+from ..core.particles import MOBILE_STATUSES, ParticleState, ParticleStatus, StatusReason, in_set
 from ..core.side_grid import E, N, S, W
 
-__all__ = ["OFF_EDGE_M", "shelf_elements", "water_neighbors", "slide_along_edge", "hold_at_coast"]
+__all__ = ["OFF_EDGE_M", "WAY_ROUND", "FREE", "COAST", "OPEN", "shelf_elements", "water_neighbors",
+           "stopped_on_the_way", "coast_distance", "crossed_land", "slide_along_edge",
+           "hold_at_coast"]
 
 #: a sliding iceberg keeps this distance from the edges, m, so that no number of slides rounds it
 #: out of the mesh; a slide shorter than this is none
 OFF_EDGE_M = 0.01
+#: a step over land is let go when its end can be reached through the water by a way at most this
+#: many times as long as the straight line (an arc that turns by 171 degrees is as long)
+WAY_ROUND = 1.5
+#: what a step met on its way: nothing that stops it, a coast, an open edge of the mesh
+FREE, COAST, OPEN = 0, 1, 2
 #: the most elements one path is followed through
 _MAX_ELEMENTS = 256
+#: ... and the most elements looked at for one way round
+_MAX_AROUND = 4096
+#: particles of one parallel block
+_BLOCK = 4096
+#: the parts of an edge in :func:`coast_distance`
+_PARTS = 8
 #: in the table of the neighbours: behind this edge the water goes on, the mesh does not
 _OPEN = -2
 
@@ -76,17 +103,21 @@ def water_neighbors(mesh) -> np.ndarray:
     That is :func:`kelp.core.mesh.build_elem_neighbors`, where every edge without an element is
     a coast.  A mesh with velocities on the cell sides tells more: -1 stands behind every closed
     side, also one between two wet cells, and -2 behind an open side without a cell, the open
-    edge of a regional grid.  The rows of the dry cells are not used.
+    edge of a regional grid.  The rows of the dry cells are not used.  Both tables are kept on
+    the mesh.
     """
     neighbors = build_elem_neighbors(mesh)
     sides = mesh.sides
     if sides is None:
         return neighbors
-    neighbors = neighbors.copy()                 # the table itself is kept on the mesh
+    if mesh._water_neighbors is not None:
+        return mesh._water_neighbors
+    neighbors = neighbors.copy()
     wet = neighbors[:sides.n_wet]
     wet[wet < 0] = _OPEN
     # the corners are SW, SE, NE, NW, so the edges between them are S, E, N, W
     wet[sides.closed_sides[sides.cell_sides[:sides.n_wet][:, [S, E, N, W]]]] = -1
+    mesh._water_neighbors = neighbors
     return neighbors
 
 
@@ -107,26 +138,36 @@ def _under(mesh, shelf: Optional[np.ndarray], elems, nodes) -> np.ndarray:
 
 
 @njit(cache=True)
+def _ring(e, elem_nodes, verts):
+    """The number of vertices of element ``e``; they are put into ``verts``, as in
+    :func:`kelp.core.mesh.build_elem_neighbors`."""
+    nv = 0
+    for nd in elem_nodes[e]:
+        if nd >= 0 and not (nv > 0 and nd == verts[0]):
+            verts[nv] = nd
+            nv += 1
+    return nv
+
+
+@njit(cache=True)
 def _first_edge(e, x, y, dx, dy, lon0, lat0, c, elem_nodes, nodes_lon, nodes_lat, neighbors,
-                closed):
+                closed, verts, xs, ys):
     """The first edge of the open water that the straight path from ``(x, y)`` by ``(dx, dy)``
     crosses, followed from element ``e`` on: ``(t, nx, ny, dist, is_open)`` with the share ``t``
     of the path up to it (2.0: none is crossed), its unit normal out of the water, the distance
-    of the start from it and whether it is an open edge of the mesh, no coast.
+    of the start from it and whether it is an open edge of the mesh, no coast.  A path through
+    too many elements gives the share 0 and no normal.  ``verts``, ``xs``, ``ys``: room for the
+    vertices of an element.
 
     The plane is that of longitude (times ``c``) and latitude, in degrees from ``(lon0, lat0)``,
     where the edges are straight.  The path leaves a convex element through the edge it
     reaches first; the edge ends the open water when no element, or one of ``closed``, lies
     behind it."""
-    verts = np.empty(elem_nodes.shape[1], dtype=np.int64)
     for _ in range(_MAX_ELEMENTS):
-        nv = 0                       # the ring of the vertices, as in build_elem_neighbors
-        for nd in elem_nodes[e]:
-            if nd >= 0 and not (nv > 0 and nd == verts[0]):
-                verts[nv] = nd
-                nv += 1
-        xs = (((nodes_lon[verts[:nv]] - lon0 + 180.0) % 360.0) - 180.0) * c
-        ys = nodes_lat[verts[:nv]] - lat0
+        nv = _ring(e, elem_nodes, verts)
+        for k in range(nv):
+            xs[k] = (((nodes_lon[verts[k]] - lon0 + 180.0) % 360.0) - 180.0) * c
+            ys[k] = nodes_lat[verts[k]] - lat0
         area = 0.0
         for k in range(nv):
             j = (k + 1) % nv
@@ -156,6 +197,217 @@ def _first_edge(e, x, y, dx, dy, lon0, lat0, c, elem_nodes, nodes_lon, nodes_lat
         if e < 0 or closed[e]:
             return best
     return 0.0, 0.0, 0.0, 0.0, False         # not followed to its end: no way along
+
+
+@njit(cache=True)
+def _over(ax, ay, bx, by, x, y):
+    """The length of the shortest way from ``(-x, -y)`` to ``(x, y)`` over a point of the edge
+    from ``a`` to ``b``: where the line to the end, mirrored at the edge if it lies on the side
+    of the start, cuts the edge, or at the corner next to that."""
+    ex, ey = bx - ax, by - ay
+    l2 = ex * ex + ey * ey
+    s = 0.0
+    if l2 > 0.0:
+        s0, s1 = ((-x - ax) * ex + (-y - ay) * ey) / l2, ((x - ax) * ex + (y - ay) * ey) / l2
+        d0, d1 = abs((-x - ax) * ey - (-y - ay) * ex), abs((x - ax) * ey - (y - ay) * ex)
+        s = (s0 * d1 + s1 * d0) / (d0 + d1) if d0 + d1 > 0.0 else s0
+        s = min(max(s, 0.0), 1.0)
+    px, py = ax + s * ex, ay + s * ey
+    return math.sqrt((px + x) ** 2 + (py + y) ** 2) + math.sqrt((px - x) ** 2 + (py - y) ** 2)
+
+
+@njit(cache=True)
+def _way_round(e0, e1, lon0, lat0, lon1, lat1, elem_nodes, nodes_lon, nodes_lat, neighbors, closed,
+               verts, seen):
+    """Whether the water leads from element ``e0`` to ``e1`` by a way of at most
+    :data:`WAY_ROUND` times the straight line: from element to element over edges that have a
+    point with not more than that between it and the two ends together.  Also true when ``seen``
+    is full before the end is found."""
+    dlon, dlat = ((lon1 - lon0 + 180.0) % 360.0) - 180.0, lat1 - lat0
+    mid_lon, mid_lat = lon0 + 0.5 * dlon, lat0 + 0.5 * dlat
+    c = math.cos(mid_lat * DEG2RAD)
+    x, y = 0.5 * dlon * c, 0.5 * dlat
+    most = WAY_ROUND * 2.0 * math.sqrt(x * x + y * y)
+    seen[0] = e0
+    n, i = 1, 0
+    while i < n:
+        e = seen[i]
+        i += 1
+        if e == e1:
+            return True
+        nv = _ring(e, elem_nodes, verts)
+        for k in range(nv):
+            f = neighbors[e, k]
+            if f < 0 or closed[f]:
+                continue
+            a, b = verts[k], verts[(k + 1) % nv]
+            ax = (((nodes_lon[a] - mid_lon + 180.0) % 360.0) - 180.0) * c
+            bx = (((nodes_lon[b] - mid_lon + 180.0) % 360.0) - 180.0) * c
+            if _over(ax, nodes_lat[a] - mid_lat, bx, nodes_lat[b] - mid_lat, x, y) > most:
+                continue
+            known = False
+            for j in range(n):
+                if seen[j] == f:
+                    known = True
+                    break
+            if known:
+                continue
+            if n == seen.size:
+                return True
+            seen[n] = f
+            n += 1
+    return False
+
+
+@njit(parallel=True, cache=True)
+def _met(lon0, lat0, lon1, lat1, elem, elem_nodes, nodes_lon, nodes_lat, neighbors, closed):
+    """What each straight line meets first, whatever ways round there are."""
+    n, width = lon0.shape[0], elem_nodes.shape[1]
+    met = np.zeros(n, dtype=np.int8)
+    for block in prange((n + _BLOCK - 1) // _BLOCK):
+        verts, xs, ys = np.empty(width, dtype=np.int64), np.empty(width), np.empty(width)
+        for i in range(block * _BLOCK, min(n, (block + 1) * _BLOCK)):
+            if elem[i] < 0:
+                continue
+            # the share of a line does not depend on the scale of the longitudes: 1
+            t, nx, ny, _, is_open = _first_edge(
+                elem[i], 0.0, 0.0, ((lon1[i] - lon0[i] + 180.0) % 360.0) - 180.0,
+                lat1[i] - lat0[i], lon0[i], lat0[i], 1.0, elem_nodes, nodes_lon, nodes_lat,
+                neighbors, closed, verts, xs, ys)
+            if t <= 1.0 and (nx != 0.0 or ny != 0.0):
+                met[i] = OPEN if is_open else COAST
+    return met
+
+
+@njit(parallel=True, cache=True)
+def _around(lon0, lat0, lon1, lat1, elem0, elem1, elem_nodes, nodes_lon, nodes_lat, neighbors,
+            closed):
+    """:func:`_way_round` for each row."""
+    out = np.zeros(lon0.shape[0], dtype=np.bool_)
+    for i in prange(lon0.shape[0]):
+        out[i] = _way_round(elem0[i], elem1[i], lon0[i], lat0[i], lon1[i], lat1[i], elem_nodes,
+                            nodes_lon, nodes_lat, neighbors, closed,
+                            np.empty(elem_nodes.shape[1], dtype=np.int64),
+                            np.empty(_MAX_AROUND, dtype=np.int64))
+    return out
+
+
+def stopped_on_the_way(mesh, lon0, lat0, lon1, lat1, elem0, *, neighbors, closed) -> np.ndarray:
+    """Which steps from ``(lon0, lat0)`` to ``(lon1, lat1)`` lead over land.
+
+    A step is stopped when its straight line (in longitude and latitude, as the edges) meets an
+    edge that ends the water and no way through the water of at most :data:`WAY_ROUND` times its
+    length leads to the end.  So land that can be passed by such a way does not stop it: an island
+    less than about 1.1 times as wide as the step is long, a cape that reaches less than about
+    0.56 times that beyond the line.  Start and end exchanged give the same.
+
+    Parameters
+    ----------
+    lon0, lat0, lon1, lat1 : float64 (n,)
+        The two ends, degrees, in the frame of the mesh.
+    elem0 : int (n,)
+        The elements of the starts, -1: none.
+    neighbors : int32 (E, max_verts)
+        :func:`water_neighbors` of the mesh.
+    closed : bool (E,)
+        The elements that count as land.
+
+    Returns
+    -------
+    int8 (n,)
+        :data:`FREE`, :data:`COAST`, or :data:`OPEN` where the line comes to an open edge of the
+        mesh first.  ``FREE`` also where it cannot be told: no start element, a line through more
+        than 256 elements, more than 4096 elements to look at for the way round.
+    """
+    table = (mesh.elem_nodes, mesh.nodes_lon, mesh.nodes_lat, neighbors, closed)
+    met = _met(lon0, lat0, lon1, lat1, elem0, *table)
+    i = np.flatnonzero(met)
+    if i.size:
+        elem1, _nodes = _locate(mesh, lon1[i], lat1[i])
+        met[i[_around(lon0[i], lat0[i], lon1[i], lat1[i], elem0[i], elem1, *table)]] = FREE
+    return met
+
+
+def coast_distance(mesh, neighbors, closed) -> np.ndarray:
+    """A lower bound of the distance from each node to the edges that end the water, float64
+    ``(N,)``, straight through the unit sphere; infinite on a mesh without such an edge."""
+    ends = np.where(neighbors >= 0, closed[np.maximum(neighbors, 0)], True) & ~closed[:, None]
+    # the corners of an edge are those of _ring
+    nodes = mesh.elem_nodes
+    used = (nodes >= 0) & ((np.arange(nodes.shape[1]) == 0) | (nodes != nodes[:, :1]))
+    ring = np.take_along_axis(nodes, np.argsort(~used, axis=1, kind="stable"), axis=1)
+    count = used.sum(axis=1)[:, None]
+    e, k = np.nonzero(ends & (np.arange(nodes.shape[1]) < count))
+    if not e.size:
+        return np.full(mesh.n_nodes, np.inf)
+    a, b = ring[e, k], ring[e, (k + 1) % count[e, 0]]
+    dlon = ((mesh.nodes_lon[b] - mesh.nodes_lon[a] + 180.0) % 360.0) - 180.0
+    dlat = mesh.nodes_lat[b] - mesh.nodes_lat[a]
+    share = ((np.arange(_PARTS) + 0.5) / _PARTS)[:, None]
+    points = _lonlat_to_xyz((mesh.nodes_lon[a] + share * dlon).ravel(),
+                            (mesh.nodes_lat[a] + share * dlat).ravel())
+    # no point of an edge is farther than half a part from the middle of its part (the cosine
+    # along the edge is not larger than this)
+    cos = np.cos(mesh.nodes_lat[a] * DEG2RAD) + np.abs(dlat) * DEG2RAD
+    half = 0.5 * float(np.hypot(dlon * cos, dlat).max()) * DEG2RAD / _PARTS
+    xyz = _lonlat_to_xyz(mesh.nodes_lon, mesh.nodes_lat)
+    return cKDTree(points).query(xyz, workers=get_num_threads())[0] - half
+
+
+@njit(parallel=True, cache=True)
+def _may_meet(mobile, lon0, lat0, lon1, lat1, node, nodes_lon, nodes_lat, distance):
+    """The mobile particles whose step may come to an edge that ends the water: the distance from
+    any node to those edges is at most that to the particle, plus the step, plus the rest.  So
+    the answer does not depend on which ``node`` is given (-1: none, look)."""
+    out = np.zeros(lon0.shape[0], dtype=np.bool_)
+    for i in prange(lon0.shape[0]):
+        if not mobile[i]:
+            continue
+        nd = node[i]
+        if nd < 0:
+            out[i] = True
+            continue
+        y0, yn = lat0[i] * DEG2RAD, nodes_lat[nd] * DEG2RAD
+        c0, cn = math.cos(y0), math.cos(yn)
+        dlon = (((lon1[i] - lon0[i] + 180.0) % 360.0) - 180.0) * DEG2RAD
+        dlat = (lat1[i] - lat0[i]) * DEG2RAD
+        across = dlon * (c0 + abs(dlat))         # the cosine along the line is not larger
+        away = math.sin(0.5 * (nodes_lon[nd] - lon0[i]) * DEG2RAD)
+        up = math.sin(0.5 * (yn - y0))
+        out[i] = not (2.0 * math.sqrt(up * up + c0 * cn * away * away)
+                      + math.sqrt(across * across + dlat * dlat) < distance[nd])
+    return out
+
+
+def crossed_land(before: ParticleState, after: ParticleState, mesh, *, neighbors, closed,
+                 distance) -> Optional[np.ndarray]:
+    """:func:`stopped_on_the_way` for the particles that moved in a step, int8 ``(P,)``, or None
+    when all are free.
+
+    Parameters
+    ----------
+    before, after : ParticleState
+        The state before and after the step function; a particle that is not mobile in both is
+        free.
+    neighbors, closed
+        As for :func:`stopped_on_the_way`.
+    distance : float64 (N,)
+        :func:`coast_distance` with the same tables: only the particles near land are looked at,
+        which changes no answer.
+    """
+    mobile = in_set(before.status, MOBILE_STATUSES) & in_set(after.status, MOBILE_STATUSES)
+    i = np.flatnonzero(_may_meet(mobile, before.lon, before.lat, after.lon, after.lat,
+                                 before.nearest_node, mesh.nodes_lon, mesh.nodes_lat, distance))
+    if not i.size:
+        return None
+    ends = before.lon[i], before.lat[i], after.lon[i], after.lat[i]
+    elem0, _nodes = _locate(mesh, *ends[:2])
+    met = stopped_on_the_way(mesh, *ends, elem0, neighbors=neighbors, closed=closed)
+    if not met.any():
+        return None
+    out = np.zeros(before.n_particles, dtype=np.int8)
+    out[i] = met
+    return out
 
 
 @njit(cache=True)
@@ -197,13 +449,16 @@ def slide_along_edge(lon, lat, elem, u, v, seconds, elem_nodes, nodes_lon, nodes
     lon1, lat1, u1, v1 = lon.copy(), lat.copy(), np.zeros(n), np.zeros(n)
     slid, leaves = np.zeros(n, dtype=np.bool_), np.zeros(n, dtype=np.bool_)
     off = OFF_EDGE_M / METERS_PER_DEG_LAT
+    width = elem_nodes.shape[1]
+    room = np.empty(width, dtype=np.int64), np.empty(width), np.empty(width)
     for i in range(n):
         c = max(math.cos(lat[i] * DEG2RAD), 1.0 / METERS_PER_DEG_LAT)
         dx = u[i] * seconds / METERS_PER_DEG_LAT
         dy = v[i] * seconds / METERS_PER_DEG_LAT
         if not math.isfinite(dx + dy):
             continue
-        mesh = (lon[i], lat[i], c, elem_nodes, nodes_lon, nodes_lat, neighbors, closed)
+        mesh = (lon[i], lat[i], c, elem_nodes, nodes_lon, nodes_lat, neighbors, closed,
+                *room)
         t, nx, ny, dist, leaves[i] = _first_edge(elem[i], 0.0, 0.0, dx, dy, *mesh)
         x = y = 0.0
         if t <= 1.0 and not leaves[i]:
@@ -231,18 +486,20 @@ def slide_along_edge(lon, lat, elem, u, v, seconds, elem_nodes, nodes_lon, nodes
 
 def hold_at_coast(before: ParticleState, after: ParticleState, status0: np.ndarray,
                   reason0: np.ndarray, mesh, *, shelf: Optional[np.ndarray],
-                  first: np.ndarray, seconds: float, neighbors: Optional[np.ndarray] = None
+                  first: np.ndarray, seconds: float, neighbors: Optional[np.ndarray] = None,
+                  crossed: Optional[np.ndarray] = None
                   ) -> Tuple[ParticleState, np.ndarray, np.ndarray]:
     """Let icebergs that ran into a coast or an ice shelf slide along it, or hold them.
 
-    An iceberg is stopped when its step failed (``OUTSIDE``) or ended under a
-    shelf, if the step began in an element that is not under a shelf.  It
-    keeps its status and reason and the depth 0.  With the velocity
+    An iceberg is stopped when its step failed (``OUTSIDE``), ended under a
+    shelf or led over land (``crossed``), if the step began in an element
+    that is not under a shelf.  It keeps its status and reason and the depth
+    0.  With the velocity
     ``after.u``, ``after.v`` of the step start it slides from the position at
     the step start (:func:`slide_along_edge`); where that leaves no motion,
     or would end in no open water, it is held there.  ``u`` and ``v`` become
     the displacement over the step, 0 for a held iceberg.  One whose way or
-    slide meets an open edge of the mesh leaves: ``OUTSIDE``
+    slide, or the line of its step, meets an open edge of the mesh leaves: ``OUTSIDE``
     (``OUT_OF_BOUNDS``) at the step start, with the velocity of the step.
 
     One that starts in no element stays ``OUTSIDE``; one released
@@ -265,6 +522,8 @@ def hold_at_coast(before: ParticleState, after: ParticleState, status0: np.ndarr
     neighbors : int32 (E, max_verts), optional
         :func:`water_neighbors` of the mesh; without it the table is made here, at every call
         that has an iceberg to stop.
+    crossed : int8 (P,), optional
+        :func:`crossed_land` of the step.
 
     Returns
     -------
@@ -275,11 +534,13 @@ def hold_at_coast(before: ParticleState, after: ParticleState, status0: np.ndarr
     """
     berg = (status0 == ParticleStatus.SURFACED) & (reason0 == StatusReason.ICEBERG)
     failed = berg & (after.status == ParticleStatus.OUTSIDE)
-    stopped = failed.copy()             # failed, or ended under a shelf
-    look = failed                       # the icebergs whose start is looked at
+    stopped = failed.copy()             # failed, led over land, or ended under a shelf
+    if crossed is not None:
+        stopped |= berg & (crossed != FREE)
+    look = stopped                      # the icebergs whose start is looked at
     if shelf is not None:
         i = np.flatnonzero(berg & ~failed)
-        stopped[i] = _under(mesh, shelf, *_locate(mesh, after.lon[i], after.lat[i]))
+        stopped[i] |= _under(mesh, shelf, *_locate(mesh, after.lon[i], after.lat[i]))
         look = stopped | (berg & first)
     held, slid = np.zeros(berg.shape, dtype=np.uint8), np.zeros(berg.shape, dtype=np.uint8)
     i = np.flatnonzero(look)
@@ -308,8 +569,10 @@ def hold_at_coast(before: ParticleState, after: ParticleState, status0: np.ndarr
         lon[back], lat[back], elems[hold], u[back], v[back], float(seconds), mesh.elem_nodes,
         mesh.nodes_lon, mesh.nodes_lat,
         water_neighbors(mesh) if neighbors is None else neighbors, closed)
+    if crossed is not None:
+        leaves |= crossed[back] == OPEN
     elems1, nodes1 = _locate(mesh, lon1, lat1)
-    moved &= (elems1 >= 0) & ~_under(mesh, shelf, elems1, nodes1)
+    moved &= ~leaves & (elems1 >= 0) & ~_under(mesh, shelf, elems1, nodes1)
     to, away, stay = back[moved], back[leaves], back[~(moved | leaves)]
     lon[to], lat[to], nearest[to] = lon1[moved], lat1[moved], nodes1[moved]
     u[to], v[to] = u1[moved], v1[moved]

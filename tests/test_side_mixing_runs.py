@@ -349,7 +349,7 @@ def _realizations(path, n=2):
 
 def test_two_realizations_and_backward(basin, whole):
     """Two draws of one run differ, the first is the run alone, and each repeats itself.  A
-    backward run ends too, and says once for both that its kicks are long."""
+    backward run with kicks of kilometres ends too."""
     twice = {"num_runs": 2, "run_interval": 0}
     first, again = (_path(basin, tag, time=twice) for tag in ("first", "again_first"))
     for path in (first, again):
@@ -365,7 +365,6 @@ def test_two_realizations_and_backward(basin, whole):
                  time={"start_time_idx": 2, "num_runs": 2, "run_interval": 1})
     ran = kelp("run", back)
     assert ran.code == 0
-    assert len([w for w in ran.warned if w.startswith("the horizontal kick: ")]) == 1
     for out in _realizations(back):
         on = out["status"] == ALIVE             # kicks of kilometres also pass the west wall
         assert on.mean() > 0.5

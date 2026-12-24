@@ -17,8 +17,8 @@ speed per side (``uv_layout="side"``).
   contains it and the bed of that cell; ``module_bed`` / ``module_layer`` give the
   physics modules the bed, the layer and its thickness.
 - **Diffusion** ``apply_side_kicks``: the uniform horizontal kick and the vertical
-  ``A_z`` kick after the flow of the 3-D step.  A kick that would end on land or below
-  the bed of its end cell is not done, so a cloud that fills the water uniformly keeps
+  ``A_z`` kick after the flow of the 3-D step.  A kick that would lead over land, end on
+  land or below the bed of its end cell is not done, so a cloud that fills the water uniformly keeps
   doing so.
 
 The 3-D step runs in the fractional level coordinate ``s = k + zeta`` (level ``k``,
@@ -74,8 +74,8 @@ except ImportError:
         return range(*args)
 
 from ..core.geometry import DEG2RAD, METERS_PER_DEG_LAT, clamp_lat, wrap_lon
-from ..core.mesh import (_find_containing_element_local, build_boundary_info,
-                         find_containing_elements, find_nearest_nodes)
+from ..core.mesh import (_find_containing_element_local, find_containing_elements,
+                         find_nearest_nodes)
 from ..core.particles import FailureReason, ParticleState, ParticleStatus
 from ..core.side_grid import E, N, S, W, ZLevelSides
 
@@ -660,11 +660,12 @@ def apply_side_kicks(start: ParticleState, post_det: ParticleState, mesh, vel, d
     the bed (:class:`SideColumn`).  First the depth is put into that column, the particles
     of ``diffusion.surfaced`` at the surface.  The horizontal kick (great circle, the draws
     of every other mesh) keeps the depth in metres.  Where it would end on land or below
-    the bed of its end cell it is not done: the particle keeps the end of the flow.  Land
-    at the border of the raster has no cells: a kick out of the mesh from a cell at the coast
-    (``near`` of :func:`kelp.core.side_grid.coast_cells`) is one onto land.  Any other kick
-    out of the mesh ends the particle at the start of the step, as the flow does.  The
-    vertical ``A_z`` kick then folds at the surface and the bed of the cell the particle is
+    the bed of its end cell, or lead over land into the water behind
+    (:func:`kelp.engine.coast.stopped_on_the_way`, the same for a kick and the one back), it is
+    not done: the particle keeps the end of the flow.  Land at the border of the raster has no
+    cells: a kick out of the mesh whose line comes to a closed side first is one onto land.  Any
+    other kick out of the mesh ends the particle at the start of the step, as the flow does.
+    The vertical ``A_z`` kick then folds at the surface and the bed of the cell the particle is
     in now; SURFACED particles get none.  On land nothing moves.
 
     Parameters
@@ -703,6 +704,7 @@ def apply_side_kicks(start: ParticleState, post_det: ParticleState, mesh, vel, d
 
 def _horizontal_side_kick(start, state, mesh, dt, diffusion, column, z_top):
     """The horizontal part of :func:`apply_side_kicks`: the new state and its column."""
+    from ..engine.coast import COAST, shelf_elements, stopped_on_the_way, water_neighbors
     from .diffusion import _fill_uniform_kicks, sphere_displace_arrays
     from .integrators import _update_failure_reason
     kh = float(diffusion.kh_x)
@@ -718,9 +720,13 @@ def _horizontal_side_kick(start, state, mesh, dt, diffusion, column, z_top):
     e, inside = np.zeros(nn.size, dtype=np.int32), np.zeros(nn.size, dtype=bool)
     e[idx], inside[idx] = find_containing_elements(mesh, lon[idx], lat[idx], nn[idx])
     end = side_column(mesh, e, inside, z_top)
-    build_boundary_info(mesh)       # out of the mesh from beside a closed side: onto land
-    lost = column.wet & ~inside & ~mesh._elem_touches_coast[column.cell]
-    done = end.wet & (state.z <= end.bed)
+    done, lost = end.wet & (state.z <= end.bed), column.wet & ~inside
+    idx = np.flatnonzero(done | lost)
+    free = stopped_on_the_way(
+        mesh, state.lon[idx], state.lat[idx], lon[idx], lat[idx], column.cell[idx],
+        neighbors=water_neighbors(mesh), closed=shelf_elements(mesh)) != COAST
+    done[idx] &= free
+    lost[idx] &= free               # out of the mesh over a closed side: onto land
 
     def pick(kicked, name):
         old = getattr(state, name)

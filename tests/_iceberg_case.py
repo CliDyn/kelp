@@ -99,20 +99,23 @@ def _crs():
 def ocean(folder, layout: str = "node", *, days, three_d: bool = True, u=0.0, v=0.0, temp=1.0,
           salt=34.0, ssh=0.0, bed=400.0, half: float = 4.0, step: float = 1.0, rows: int = 0,
           nan_below: Optional[int] = None, depth_variable: bool = True, ulevels=None,
-          units: str = "degC") -> Ocean:
+          units: str = "degC", land=None) -> Ocean:
     """Write the mesh and the ocean output of the records at ``days`` (days since the epoch).
 
     ``layout``: ``node``, ``element`` or ``healpix``.  ``bed`` is a number or a function of the
     position; on HEALPix the values below it are missing, and ``depth_variable`` says whether the
     file has the bed too.  ``nan_below``: temperature and salinity are NaN in the layers from this
-    one on.  ``ulevels``: the first layer (from 1) of each element, as a function of the
-    longitudes of its nodes."""
+    one on.  ``land(lon, lat)`` is True in the triangles (by their centre) or pixels of land, which
+    are left out or dry.  ``ulevels``: the first layer (from 1) of each element, as a function of
+    the longitudes of its nodes."""
     folder = Path(folder)
     folder.mkdir(parents=True, exist_ok=True)
     layers = MIDS if three_d else MIDS[:1]
     cells = None
     if layout == "healpix":
         cells, lon, lat = _healpix_patch(half)
+        if land is not None:
+            bed = np.where(land(lon, lat), 0.0, bed(lon, lat) if callable(bed) else bed)
         space = "cell"
         x, y = lon, lat
     else:
@@ -120,6 +123,10 @@ def ocean(folder, layout: str = "node", *, days, three_d: bool = True, u=0.0, v=
         n = int(round(2 * half / step)) + 1
         lon, lat, tri = grid_geometry(n, rows or n, LON0 - half,
                                       LAT0 - (half if not rows else 0.5 * (rows - 1) * step), step)
+        if land is not None:
+            tri = tri[~land(lon[tri - 1].mean(axis=1), lat[tri - 1].mean(axis=1))]
+            used, tri = np.unique(tri, return_inverse=True)
+            lon, lat, tri = lon[used - 1], lat[used - 1], tri.reshape(-1, 3) + 1
         space = "nod2"
         x, y = ((lon, lat) if layout == "node" else
                 (lon[tri - 1].mean(axis=1), lat[tri - 1].mean(axis=1)))

@@ -65,7 +65,7 @@ from .readers import _index_to_sim_time, _realization_starts, refuse_realization
 from .readers import (_check_discrete_dt, _check_step_grid, _cycle_period,  # noqa: F401
                       _refuse_discrete_exact_cycle, _snapshot_band, forcing_end_text,
                       off_the_records, refuse_step_grid_starts, run_lines)
-from .side_checks import check_layout, kick_length_warning, refuse_run
+from .side_checks import check_layout, refuse_run
 
 
 # ---------------------------------------------------------------------------
@@ -2259,9 +2259,10 @@ def _on_land(mesh, lon, lat, nearest_node):
     return inside & (mesh.sides.cell_levels[np.where(inside, elem, 0)] == 0)
 
 
-def _end_on_land(before, after, mesh, *, strand=False):
-    """End the particles on land in a run with physics modules or beaching, on a
-    mesh with velocities on the cell sides (``mesh.sides``).
+def _end_on_land(before, after, mesh, *, strand=False, crossed=None):
+    """End the particles whose step led over land (``crossed``) and, on a mesh with
+    velocities on the cell sides (``mesh.sides``) in a run with physics modules or
+    beaching, those on land.
 
     No current crosses a closed side, but wind, waves and the diffusion kick
     know of none; a sinking particle on land would settle at the surface, and
@@ -2280,40 +2281,53 @@ def _end_on_land(before, after, mesh, *, strand=False):
         the start of a step before the modules run: when it is on land
         already (a seed).
     mesh : Mesh
-        A mesh with ``sides``.
     strand : bool
-        Beaching is on: a step onto land strands the particle.
+        Beaching is on, on a mesh with ``sides``: a step onto or over land strands the
+        particle.  On the other meshes the beaching hook decides, as for every step that
+        leaves the mesh.
+    crossed : int8 (P,), optional
+        :func:`kelp.engine.coast.crossed_land` of the step.  Over an open edge of the mesh the
+        particle has left it: ``OUTSIDE`` also with ``strand``.
 
     Returns
     -------
     state : ParticleState
-        ``after`` itself when no particle is on land.
+        ``after`` itself when no particle ends.
     n : int
-        How many particles ended.
+        How many particles ended at land.
     """
     idx = np.flatnonzero(in_set(after.status, MOBILE_STATUSES))
     if not idx.size:
         return after, 0
-    lon, lat, nn = after.lon[idx], after.lat[idx], after.nearest_node[idx]
-    if after is before:
-        nn = find_nearest_nodes(mesh, lon, lat)      # a particle released this step has none
-    lost = _on_land(mesh, lon, lat, nn)
+    lost = np.zeros(idx.size, dtype=bool)
+    if mesh.sides is not None:
+        lon, lat, nn = after.lon[idx], after.lat[idx], after.nearest_node[idx]
+        if after is before:
+            nn = find_nearest_nodes(mesh, lon, lat)  # a particle released this step has none
+        lost = _on_land(mesh, lon, lat, nn)
+    left = np.zeros(after.n_particles, dtype=bool)      # over an open edge
+    if crossed is not None:
+        from .engine.coast import FREE, OPEN
+        lost |= crossed[idx] != FREE
+        left = crossed == OPEN
     if not lost.any():
         return after, 0
     gone = idx[lost]
+    stranded = strand & ~left[gone]
     out = {name: getattr(after, name).copy()
            for name in ("lon", "lat", "z", "status", "nearest_node")}
     for name in ("lon", "lat", "z"):
         out[name][gone] = getattr(before, name)[gone]
     out["nearest_node"][gone] = find_nearest_nodes(mesh, before.lon[gone], before.lat[gone])
-    out["status"][gone] = ParticleStatus.BEACHED if strand else ParticleStatus.OUTSIDE
+    out["status"][gone] = np.where(stranded, ParticleStatus.BEACHED, ParticleStatus.OUTSIDE)
     if after.elem is not None:
         out["elem"] = after.elem.copy()
         out["elem"][gone] = before.elem[gone]
     if after.failure_reason is not None:
         out["failure_reason"] = after.failure_reason.copy()
-        out["failure_reason"][gone] = FailureReason.NONE if strand else FailureReason.OUT_OF_BOUNDS
-    return after.replace(**out), gone.size
+        out["failure_reason"][gone] = np.where(stranded, FailureReason.NONE,
+                                               FailureReason.OUT_OF_BOUNDS)
+    return after.replace(**out), int(np.count_nonzero(~left[gone]))
 
 
 def _step_direct(step_fn, state, *args, **kwargs):
@@ -3621,6 +3635,22 @@ def _run_single_realization(
     coast_rule = mesh.sides is not None and (beach_enabled
                                              or bool(getattr(modules, "modules", ())))
     on_land = [0, 0]
+    # what moves the particles without regard to the coast: icebergs, velocity terms and locks,
+    # pure ice and the horizontal kick (that of the 3-D step on cell sides looks itself); then
+    # the line of every step is followed (engine.coast).  A run without them does not come there
+    coast_line = None
+    if ((hold or terms_setup is not None or ice_args is not None
+            or (diff_cfg.enabled and not (mesh.sides is not None and mode.Fdrift3D)
+                and (diff_cfg.kh_zonal > 0.0 or diff_cfg.kh_meridional > 0.0
+                     or bool(diff_cfg.var_kh_zonal or diff_cfg.var_kh_meridional))))
+            and (mesh.sides is None or coast_rule)):
+        from .engine import coast
+        # under an ice shelf only the icebergs cannot go
+        _closed = shelf if hold else coast.shelf_elements(mesh) if mesh.sides is not None else None
+        if _closed is None:
+            _closed = np.zeros(mesh.n_elements, dtype=bool)
+        coast_line = {"neighbors": coast.water_neighbors(mesh), "closed": _closed}
+        coast_line["distance"] = coast.coast_distance(mesh, **coast_line)
 
     # Copy initial state
     state = init_state.replace(
@@ -4328,9 +4358,10 @@ def _run_single_realization(
             state = _zero_velocity_diagnostics(state, vel)
 
         # Step particles (the step-start state is kept only for a running
-        # column step or the coast rule, and dropped after them: a dormant run
+        # column step or the coast rules, and dropped after them: a dormant run
         # holds no extra reference to it)
-        state_pre = state if column_step is not None or coast_rule else None
+        state_pre = (state if column_step is not None or coast_rule or coast_line is not None
+                     else None)
         state_before = state if hold else None      # what an iceberg at a coast goes back to
         _sig_kw = {}
         if sigma_eta_start is not None:
@@ -4415,6 +4446,9 @@ def _run_single_realization(
         )
         if rk45_diag:
             vel_base = (rk45_diag["lon_end"], rk45_diag["lat_end"])
+        # the current, the push and the kick are all in the line from the start of the step
+        crossed = (None if coast_line is None
+                   else coast.crossed_land(state_pre, state, mesh, **coast_line))
         held = slid = None
         if hold:
             # an iceberg that ran into a coast or an ice shelf slides along it, or stays where
@@ -4423,13 +4457,15 @@ def _run_single_realization(
             state, held, slid = hold_at_coast(
                 state_before, state, status_after_activation, reason_after_activation, mesh,
                 shelf=shelf, first=_release_g(state) == global_step_i, seconds=step_len,
-                neighbors=neighbors)
-            state_before = None
-        if coast_rule:      # the drift and the diffusion kick are both in the end point
+                neighbors=neighbors, crossed=crossed)
+            state_before = crossed = None
+        if coast_rule or crossed is not None:
             _stepped = state.status
-            state, _n = _end_on_land(state_pre, state, mesh, strand=beach_enabled)
-            on_land[0] += 0 if beach_enabled else _n
-            if ice_args is not None and _n:
+            state, _n = _end_on_land(state_pre, state, mesh, crossed=crossed,
+                                     strand=beach_enabled and mesh.sides is not None)
+            # the other meshes do not tell how many of those outside came to land
+            on_land[0] += 0 if beach_enabled or mesh.sides is None else _n
+            if ice_args is not None:
                 # the step left the water, as one that leaves the mesh does
                 ice_args.outside[state.status != _stepped] = 1
 
@@ -5143,7 +5179,7 @@ def _end_lines(state, done: int, planned: int, *, coast: bool,
                      "coastal_element and on_failure strand at every edge of the mesh, depth in "
                      "shallow water")
     said = [f"{n} {what}" for n, what in zip(on_land, (
-        "left the water at the coast in this call (pushed onto land)",
+        "left the water at the coast in this call (pushed onto or across land)",
         "started in a land cell of the mesh")) if n]
     if said:
         lines.append("    outside: " + ", ".join(said))
@@ -6956,9 +6992,6 @@ def _run_tracking(config, verbose, output_path, checkpoint_freq, temporal_interp
         start_idx, sim_time_start, num_runs=config.time.num_runs,
         run_interval=config.time.run_interval, file_times=file_times,
         n_time_total=n_time_total, on_exhausted=on_exhausted, dt=dt, cyc=cyc)
-    kick_text = kick_length_warning(config, mesh, dt)
-    if kick_text is not None:
-        warnings.warn(kick_text, RuntimeWarning, stacklevel=2)
     # every realization preflighted at its own start (its context, constants,
     # guards and attributes), all before any output
     module_seed_columns = None
