@@ -68,7 +68,7 @@ RUN_RECORD_SKIP: Dict[str, Tuple[str, ...]] = {
 RUN_RECORD_DROP_IF_NONE: Dict[str, Tuple[str, ...]] = {
     "time": ("max_age_days", "release_dates"),
     "mesh": ("wet_mask_vars",),
-    "data": ("aux_streams",),
+    "data": ("aux_streams", "maps"),
 }
 #: The configuration sections of the ``run`` section, in this order.
 _RUN_SECTIONS = ("mode", "numerics", "mesh", "data", "time")
@@ -215,10 +215,12 @@ def run_sections(config, mesh=None, *, temporal_interp: Optional[bool] = None,
           :func:`effective_track_failure_reason`) and the kelp version;
         - ``data_stat``: :func:`path_fingerprint` of the mesh path and of
           every set ``data.ncinput*`` path, and ``aux_streams.<name>``, the
-          fingerprint of every path of each configured auxiliary stream.
+          fingerprint of every path of each configured auxiliary stream, and
+          ``maps.<name>``, that of the file of each map.
 
         ``run.data.aux_streams`` (present when set) holds
-        ``AuxStreamConfig.canonical()`` of each stream.
+        ``AuxStreamConfig.canonical()`` of each stream, ``run.data.maps``
+        ``MapConfig.canonical()`` of each map.
     """
     from . import __version__
     from .readers._declare import record_mesh_section
@@ -239,6 +241,9 @@ def run_sections(config, mesh=None, *, temporal_interp: Optional[bool] = None,
     streams = getattr(config.data, "aux_streams", None)
     if streams is not None and "aux_streams" in run["data"]:
         run["data"]["aux_streams"] = {name: spec.canonical() for name, spec in streams.items()}
+    maps = getattr(config.data, "maps", None)
+    if maps is not None and "maps" in run["data"]:
+        run["data"]["maps"] = {name: spec.canonical() for name, spec in maps.items()}
     # The longest sub-step of the vertical kick, as in effect, where it runs.
     diffusion = run.get("numerics", {}).get("diffusion")
     if isinstance(diffusion, dict):
@@ -284,6 +289,8 @@ def run_sections(config, mesh=None, *, temporal_interp: Optional[bool] = None,
             data_stat[f"data.{key}"] = path_fingerprint(value)
     for name, spec in (streams or {}).items():   # only the configured streams
         data_stat[f"aux_streams.{name}"] = path_fingerprint(list(spec.path))
+    for name, spec in (maps or {}).items():
+        data_stat[f"maps.{name}"] = path_fingerprint(spec.path)
     out["data_stat"] = data_stat
     return out
 

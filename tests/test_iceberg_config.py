@@ -103,12 +103,17 @@ def resolve(raw, vertical="z_level", *, others=None, **facts):
 # ---------------------------------------------------------------------------
 
 def test_defaults_and_round_trip():
-    """The canonical configuration has every key at its value in effect and parses to itself.
-    Mutant: ``gamma`` written as the derived number -> red."""
+    """The canonical configuration has every key at its value in effect and parses to itself;
+    ``bed_map`` only when it is set, so a run without a map keeps the record it had.
+    Mutants: ``gamma`` written as the derived number -> red; ``bed_map: None`` in it -> red."""
     out = Iceberg.parse_config(section(length_m=column(7))).canonical_config()
     assert out == {**BASE, **DEFAULTS, "length_m": column(7)}
-    assert tuple(out) == berg.KEYS
+    assert tuple(out) == tuple(key for key in berg.KEYS if key != "bed_map")
     assert Iceberg.parse_config(out).canonical_config() == out
+    for given in ({"map": "bed"}, {"map": "bed", "under": "footprint"}):
+        out = Iceberg.parse_config(section(bed_map=given)).canonical_config()
+        assert out == {**BASE, **DEFAULTS, "bed_map": {"map": "bed", "under": "footprint"}}
+        assert Iceberg.parse_config(out).canonical_config() == out
 
 
 def test_round_trip_of_the_three_equations():
@@ -181,7 +186,68 @@ _NAMES = ("temp_var", "salt_var", "atmos_stream", "ice_stream")
 
 
 def test_every_key_is_tested():
-    assert {*_NUMBERS, *_CHOICES, *_FLAGS, *_NAMES, "seed"} == set(berg.KEYS)
+    assert {*_NUMBERS, *_CHOICES, *_FLAGS, *_NAMES, "seed", "bed_map"} == set(berg.KEYS)
+
+
+def test_bed_map():
+    """The settings of the map; without the test of the grounding nothing reads it."""
+    assert module(bed_map={"map": "bed", "under": "centre"}).bed_map() == (
+        "bed", "centre", "berg_length")
+    assert module().bed_map() is None
+    for value in ("bed", {}, {"under": "centre"}, {"map": 1}, {"map": "bed", "under": "keel"},
+                  {"map": "bed", "radius": 1}):
+        assert refused(module, bed_map=value) == (
+            f"bed_map: {value!r}; valid: {{map: <name>, under: footprint | centre}} with the name "
+            "of a map of data.maps")
+    assert refused(module, bed_map={"map": "bed"}, grounding=False) == (
+        "bed_map: the map bed is read by the test of the grounding, and this run has grounding: "
+        "false; valid: no bed_map, or grounding: true")
+
+
+def test_map_of_the_run():
+    """The run knows the map the module names; a name ``data.maps`` does not hold and a map
+    nobody reads are refused, and so are a second module with a map, a rule or a length that does
+    not exist, and a kernel that reads the map of a module without one.
+
+    Mutant: the check of the unread map left out -> red."""
+    raw = section(bed_map={"map": "bed"})
+    use = resolve(raw, maps=("bed",)).bed_map
+    assert (use.module, use.map, use.under, use.length) == ("iceberg", "bed", "footprint",
+                                                            "berg_length")
+    assert resolve(section()).bed_map is None
+    assert refused(resolve, raw) == ("modules.iceberg: bed_map: data.maps has no map 'bed'; valid: "
+                                     "a map data.maps.bed")
+    assert refused(resolve, raw, maps=("a", "b")) == (
+        "modules.iceberg: bed_map: data.maps has no map 'bed'; valid: a, b")
+    assert refused(resolve, raw, maps=("bed", "other")) == (
+        "data.maps.other is read by no module; remove it")
+    assert refused(resolve, section(), maps=("bed",)) == (
+        "data.maps.bed is read by no module; remove it")
+
+    def asked(*maps, **kw):
+        part = [{"optional": {"bed_map": m}, "specs": module(DEEP).properties(), "kernels":
+                 module(DEEP, bed_map={"map": "bed"}).kernels(), **kw} for m in maps]
+        return refused(registry._check_bed_map, ["a", "b"][:len(maps)], dict(zip("ab", part)),
+                       SimpleNamespace(maps=("bed",)))
+    good = ("bed", "centre", "berg_length")
+    assert asked(good, good) == ("modules: one map of the bed per run: a and b both ask for one")
+    assert asked(None) == "modules.a: a kernel reads depth_map_ok and bed_map() is None"
+    assert asked(("bed", "centre", "berg_n_rolled")) == (
+        "modules.a: bed_map: 'berg_n_rolled' is not a float64 property of the module")
+    with pytest.raises(TypeError, match="bed_map must return None or .map, footprint | centre"):
+        asked(("bed", "under", "berg_length"))
+
+
+def test_the_counter_of_the_map():
+    """The counter and its kernel exist only with a map, in 2-D and 3-D."""
+    for shape in (FLAT, DEEP):
+        extra = SURFACE if shape is FLAT else {}
+        plain, mapped = module(shape, **extra), module(shape, bed_map={"map": "bed"}, **extra)
+        assert ({p.name for p in mapped.properties()} - {p.name for p in plain.properties()}
+                == {"berg_n_no_map"})
+        assert [k for k in mapped.kernels() if k not in plain.kernels()] == [
+            k for k in mapped.kernels() if "depth_map_ok" in k.inputs]
+        assert len(mapped.kernels()) == len(plain.kernels()) + 1
 
 
 @pytest.mark.parametrize("key", _NUMBERS)
@@ -971,7 +1037,7 @@ def test_attributes():
     pf = check(mod, columns={7: [900.0]}, bed_stepped=True)
     out = mod.attributes(pf, RunSubsteps(1, HOUR))
     assert set(berg.KEYS) - {k[8:] for k in out} == {
-        "ice_stream", "lock_max_length_m", *berg._LAW_KEYS["three_equation"],
+        "ice_stream", "lock_max_length_m", "bed_map", *berg._LAW_KEYS["three_equation"],
         *berg._BREAKUP_KEYS["england2020"], *berg._BREAKUP_KEYS["huth2022"]}
     assert out["iceberg_breakup"] == "none"
     assert {k: out[f"iceberg_{k}"] for k in ("length_m", "width_m", "lock", "decay", "gamma",
@@ -1006,6 +1072,13 @@ def test_attributes():
         "iceberg_breakup_yield_stress": 1e5}
     mod = module(lock_max_length_m=80000)
     assert mod.attributes(check(mod), None)["iceberg_lock_max_length_m"] == 80000.0
+    mod = module(bed_map={"map": "bed", "under": "centre"})
+    pf = check(mod, maps={"bed": "relief.nc, z"}, bed_stepped=True)
+    out = mod.attributes(pf, None)
+    assert {k: v for k, v in out.items() if k.startswith("iceberg_bed")} == {
+        "iceberg_bed": "map", "iceberg_bed_map": "relief.nc, z, centre"}
+    assert ("bed: the map bed (relief.nc, z), the depth at the centre; the mesh where the map has "
+            "no value") in pf.notes
 
 
 # ---------------------------------------------------------------------------

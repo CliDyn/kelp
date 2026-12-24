@@ -1275,6 +1275,7 @@ def _samples():
         "iceberg_lock": (0.87, 1.0, 1.0, 1000.0, 80000.0),
         "iceberg_lock_strong": (0.95, 1.0, 1.0, 1.0 / 0.95, 1.0, 1000.0, 80000.0),
         "iceberg_step": values, "iceberg_step_2d": values[:3] + values[4:],
+        "iceberg_no_map": (0.0, 0.0, 2.0), "iceberg_no_map_2d": (1.0, 2.0),
         "iceberg_book": (6.0, 7.0, 10.0, 0.0, 0.0), "iceberg_book_england": tuple(BIG.values()),
         "iceberg_book_huth": tuple({**HUTH, "berg_melt_erosion": 6e6, "berg_scale": 1.5}.values())}
 

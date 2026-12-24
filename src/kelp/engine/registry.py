@@ -28,8 +28,9 @@ none), ``capability_name()`` (the name the capability matrix matches,
 default the module's name), ``reads_ts_convention()`` (whether the module
 depends on ``data.ts_convention``, default no), ``refuses_resuspension()`` (a reason to
 refuse the resuspension of beached particles, default None; checked by
-:func:`resolve_config`) and ``backward_refusal()`` (the text of the refusal of
-a backward run, default None: the registry's own texts); the boundaries, the proposals and the initial
+:func:`resolve_config`), ``backward_refusal()`` (the text of the refusal of
+a backward run, default None: the registry's own texts) and ``bed_map()`` (the map of
+``data.maps`` that gives the bed, default None; :class:`BedMapUse`); the boundaries, the proposals and the initial
 pairs are checked against the module's resources (``boundary.surface``,
 ``boundary.bottom``, ``status.proposal``, ``status.initial``) and decide the
 declared codes.
@@ -69,7 +70,7 @@ from .capabilities import CapabilityRow, RunFacts
 from .primary_ice import CLOCK_REFUSAL
 from .status import DeclaredCodes, declared_codes
 
-__all__ = ["BOTTOM_OUTCOMES", "BUILTIN_MODULES", "DRIVEN_HOOKS", "ID_LIMIT", "IceSource",
+__all__ = ["BED_MAP_RULES", "BOTTOM_OUTCOMES", "BedMapUse", "BUILTIN_MODULES", "DRIVEN_HOOKS", "ID_LIMIT", "IceSource",
            "LOCK_OUTPUTS", "OPTIONAL_METHODS",
            "POST_STEP_OUTPUTS", "PROPOSABLE", "REASON_INPUTS", "ResolvedModule", "ResolvedModules",
            "SURFACE_OUTCOMES", "StreamField", "VELOCITY_ADD_OUTPUTS", "VELOCITY_WRITER_HOOKS",
@@ -199,7 +200,13 @@ OPTIONAL_METHODS: Mapping[str, Callable[[Any], Any]] = MappingProxyType({
     "reads_ts_convention": lambda m: False,
     "refuses_resuspension": lambda m: None,
     "backward_refusal": lambda m: None,
+    "bed_map": lambda m: None,
 })
+#: how a map of the bed is read under a particle: the least depth within half of its length, or
+#: the depth at its centre
+BED_MAP_RULES: Tuple[str, ...] = ("footprint", "centre")
+#: the post_step input that says whether depth_nn is that of the map
+_MAP_OK = "depth_map_ok"
 #: the outcomes accepted at the sea surface and at the bed
 SURFACE_OUTCOMES: Tuple[Outcome, ...] = (Outcome.CLAMP_ALIVE, Outcome.TO_SURFACED,
                                          Outcome.TO_RETIRED)
@@ -533,6 +540,8 @@ class ResolvedModules:
     primary_cadence_keys: Tuple[Optional[str], ...] = ()
     # the averages over a depth of the run's own output, in run order
     column_fields: Tuple[ColumnField, ...] = ()
+    # the map that gives the bed under the particles; None = the bed of the mesh
+    bed_map: Optional["BedMapUse"] = None
 
     @property
     def property_modules(self) -> Dict[str, str]:
@@ -1831,6 +1840,48 @@ def _check_stream_use(fields: List[StreamField], facts: RunFacts) -> None:
             raise ValueError(f"data.aux_streams.{stream} is read by no module; remove it")
 
 
+@dataclass(frozen=True)
+class BedMapUse:
+    """The map of the bed a module asks for (its ``bed_map()``): the module, the name of the map
+    in ``data.maps``, one of :data:`BED_MAP_RULES`, and the module's property that holds the
+    length of a particle (m), read with ``"footprint"``."""
+    module: str
+    map: str
+    under: str
+    length: str
+
+
+def _check_bed_map(names: Sequence[str], parts: Mapping[str, Dict[str, Any]],
+                   facts: RunFacts) -> Optional[BedMapUse]:
+    """The one map of the bed the modules ask for, or None; refuses (ValueError) a map
+    ``data.maps`` does not hold, a second module with one, and a map no module reads."""
+    use = None
+    for name in names:
+        asked = parts[name]["optional"].get("bed_map")
+        if asked is None:
+            if any(_MAP_OK in k.inputs for k in parts[name]["kernels"]):
+                raise ValueError(f"modules.{name}: a kernel reads {_MAP_OK} and bed_map() is None")
+            continue
+        if not (isinstance(asked, tuple) and len(asked) == 3
+                and all(isinstance(a, str) for a in asked) and asked[1] in BED_MAP_RULES):
+            raise TypeError(f"modules.{name}: bed_map must return None or (map, "
+                            f"{' | '.join(BED_MAP_RULES)}, length property), got {asked!r}")
+        if not any(s.name == asked[2] and s.dtype == "float64" for s in parts[name]["specs"]):
+            raise ValueError(f"modules.{name}: bed_map: {asked[2]!r} is not a float64 property "
+                             "of the module")
+        if asked[0] not in facts.maps:
+            raise ValueError(f"modules.{name}: bed_map: data.maps has no map {asked[0]!r}; valid: "
+                             + (", ".join(facts.maps) or f"a map data.maps.{asked[0]}"))
+        if use is not None:
+            raise ValueError(f"modules: one map of the bed per run: {use.module} and {name} both "
+                             "ask for one")
+        use = BedMapUse(name, *asked)
+    for name in facts.maps:
+        if use is None or name != use.map:
+            raise ValueError(f"data.maps.{name} is read by no module; remove it")
+    return use
+
+
 #: the meshes a run with velocity terms runs on (the generic RK driver's twins; "side", the
 #: velocities on the cell sides: its unfused path in 2-D, the 3-D step on cell sides)
 _VELOCITY_TERM_MESHES: Tuple[str, ...] = ("fesom2", "healpix", "side")
@@ -2191,6 +2242,7 @@ def resolve_modules(raw: Mapping[str, Any], facts: RunFacts) -> Optional[Resolve
     _check_post_step_2d(names, parts, facts)
     # the streams of data.aux_streams the modules read (a stream read by none refused)
     _check_stream_use(all_fields, facts)
+    bed_map = _check_bed_map(names, parts, facts)
     # the velocity writers in run order: the facts a run with velocity terms needs
     velocity_writers = tuple(n for n in order
                              if any(k.hook in VELOCITY_WRITER_HOOKS for k in parts[n]["kernels"]))
@@ -2245,7 +2297,7 @@ def resolve_modules(raw: Mapping[str, Any], facts: RunFacts) -> Optional[Resolve
                            field_lock=field_lock,
                            primary_cadence=tuple(entry for entry, _key in cadence),
                            primary_cadence_keys=tuple(key for _entry, key in cadence),
-                           column_fields=column_fields)
+                           column_fields=column_fields, bed_map=bed_map)
 
 
 def resolve_config(config) -> Optional[ResolvedModules]:

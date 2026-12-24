@@ -1960,7 +1960,7 @@ _COMPAT_SKIP = {
 #: so stores written without them stay byte-identical.
 _COMPAT_DROP_IF_NONE = {"time": ("max_age_days", "release_dates"),
                         "mesh": ("wet_mask_vars",),
-                        "data": ("aux_streams",)}
+                        "data": ("aux_streams", "maps")}
 
 
 def _canonical_json(obj: Any) -> str:
@@ -1991,7 +1991,7 @@ def compat_record(config, mesh, *, temporal_interp: bool, composition: Optional[
       ``output_flush_every``, ``checkpoint_freq``, ``prefetch_size``,
       ``prefetch_background``, ``shared_fields_dir``, ``shared_fields_generation``,
       ``resume``, ``max_wall_minutes``, ``stop_every`` and ``output_float32``
-      (``data.aux_streams`` only when set, in its canonical form;
+      (``data.aux_streams`` and ``data.maps`` only when set, in their canonical form;
       ``data.ts_convention`` is there as ``teos10`` when a module reads it);
     - ``resolved``: what the run resolved — ``dt``, ``integrator``,
       ``temporal_interp``, the diffusion composition, the time averaging,
@@ -2002,7 +2002,7 @@ def compat_record(config, mesh, *, temporal_interp: bool, composition: Optional[
       read once per step) only when there are any;
     - ``data_stat``: ``(name, size, mtime)`` of the mesh path, of every
       set ``data.ncinput*`` path and of every path of each auxiliary stream
-      (``aux_streams.<name>``) (``resume.path_fingerprint``);
+      (``aux_streams.<name>``) and map (``maps.<name>``) (``resume.path_fingerprint``);
     - ``statistics``: ``StatisticsConfig.compat_dict(ts_convention=
       config.data.ts_convention)`` (the convention enters each ``derived``
       entry, and only as ``teos10``);

@@ -485,7 +485,16 @@ def build_context(config, mesh, *, dt, time_dir, integrator, time_units, calenda
         beaching_enabled=bool(getattr(beaching, "enabled", False)),
         z_levels_full=z_levels_full, bed_stepped=bool(mesh_facts.get("bed_stepped", False)),
         open_edges_known=mesh.sides is not None,
+        maps=_map_texts(getattr(config.data, "maps", None)),
         _mesh_share=mesh_share)
+
+
+def _map_texts(maps) -> Mapping[str, str]:
+    """``context.maps`` of ``data.maps``."""
+    if not maps:
+        return MappingProxyType({})
+    from .maps import map_text
+    return MappingProxyType({name: map_text(spec) for name, spec in maps.items()})
 
 
 def primary_units(resolved: Optional[ResolvedModules], ds) -> Dict[str, Optional[str]]:

@@ -149,7 +149,7 @@ def test_hook_vocabulary_and_kernel_flag():
     assert {"lon_geo", "lat_geo"} <= set(api.HOOK_INPUTS["post_step"])
     assert "n_j2000" not in api.HOOK_INPUTS["post_step"]
     assert len(api.HOOK_INPUTS["init_particles"]) == 13
-    assert len(api.HOOK_INPUTS["post_step"]) == 43
+    assert len(api.HOOK_INPUTS["post_step"]) == 44
     assert KernelSpec("vertical_velocity", kern).needs_geo_pos is False
     assert [f.name for f in dataclasses.fields(KernelSpec)][4] == "needs_geo_pos"
     # positional construction of the four older fields is unchanged

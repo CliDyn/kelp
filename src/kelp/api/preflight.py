@@ -332,6 +332,8 @@ class PreflightContext:
         level with data), because the mesh source holds no depth variable.
     open_edges_known : bool
         The mesh tells its open edges from its coast (velocities on the cell sides).
+    maps : mapping of str to str
+        ``"<file name>, <variable>"`` of every map of ``data.maps`` (empty without).
 
     :meth:`statistics_weights` gives the settings of ``statistics.weights``.
     Seven methods call what the engine supplied: :meth:`seed_column`
@@ -390,6 +392,7 @@ class PreflightContext:
     bed_stepped: bool = False
     open_edges_known: bool = False
     _mesh_share: Callable[[], float] = field(default=_unbound_mesh_share, repr=False)
+    maps: Mapping[str, str] = field(default_factory=lambda: MappingProxyType({}))
 
     def __post_init__(self) -> None:
         for name in ("z_levels", "depth", "release_step", "release_z", "z_levels_full"):

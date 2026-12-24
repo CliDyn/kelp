@@ -113,6 +113,9 @@ Settings (defaults shown, except for the sizes and the names)
     # with breakup: huth2022 only:
     # breakup_yield_stress: 2.5e5  # Pa, of the ice; sets the length of the foot that breaks off
     grounding: true
+    # bed_map: {map: bed, under: footprint}  # the bed from the map data.maps.bed, where it has a
+    #                             value; under: footprint (the least depth within half a length of
+    #                             the centre) | centre. Default: the bed of the mesh
     boundaries_as_coast: false  # true: a regional mesh, every edge of which acts as a coast
     rho_berg: 850.0             # kg m-3
     rho_water: 1025.0           # kg m-3
@@ -572,6 +575,17 @@ def iceberg_step_2d(dt, status0, held, slid, depth_nn, eta_nn, u_start, v_start,
                  lock_max_length_m)
 
 
+def iceberg_no_map(z_top, depth_map_ok, berg_n_no_map):
+    """The ``post_step`` kernel of a 3-D run with ``bed_map``: ``(status, reason, z)`` without a
+    proposal, and ``berg_n_no_map``, the steps in which the map had no value under the berg."""
+    return 0, 0, z_top, berg_n_no_map + ops.select(depth_map_ok == 0, 1.0, 0.0)
+
+
+def iceberg_no_map_2d(depth_map_ok, berg_n_no_map):
+    """:func:`iceberg_no_map` in a 2-D run, without a depth."""
+    return 0, 0, berg_n_no_map + ops.select(depth_map_ok == 0, 1.0, 0.0)
+
+
 def iceberg_book(status0, status, reason, berg_n_grounded, berg_n_refloated):
     """``(berg_n_grounded, berg_n_refloated)`` once the status of the step is settled.  A berg that
     runs aground in the step of its release counts."""
@@ -718,7 +732,8 @@ def iceberg_book_huth(status0, status, reason, berg_length, berg_width, berg_thi
 KERNEL_FUNCTIONS = (iceberg_init_status, iceberg_init_longer, iceberg_init_shorter,
                     iceberg_init_value, iceberg_init_draft, iceberg_init_volume,
                     iceberg_init_quanta, iceberg_init_mass, iceberg_drift, iceberg_lock,
-                    iceberg_lock_strong, iceberg_step, iceberg_step_2d, iceberg_book,
+                    iceberg_lock_strong, iceberg_step, iceberg_step_2d, iceberg_no_map,
+                    iceberg_no_map_2d, iceberg_book,
                     iceberg_book_england, iceberg_book_huth)
 
 
@@ -738,6 +753,8 @@ COEFFS: Mapping[str, Tuple[float, float, float]] = MappingProxyType({
     "martin_adcroft2010": (0.58, 7.62e-3, 1.29e-3),
     "england2020": (0.57888, 0.0076032, 0.001296)})
 BREAKUPS = ("none", "england2020", "huth2022")
+#: how a map of the bed is read under a berg
+MAP_RULES = ("footprint", "centre")
 #: the default of ``breakup_youngs_modulus`` by breakup, Pa
 YOUNGS_MODULI: Mapping[str, float] = MappingProxyType({"england2020": 1e8, "huth2022": 1e7})
 #: the largest mean number of pieces in a step: the draw ends at 32
@@ -833,6 +850,17 @@ def _seed(key: str, value) -> int:
     return int(value)
 
 
+def _bed_map(key: str, value) -> Dict[str, str]:
+    """``{map: <name>, under: footprint | centre}``, ``under`` by default ``footprint``."""
+    valid = f"{{map: <name>, under: {' | '.join(MAP_RULES)}}} with the name of a map of data.maps"
+    given = dict(value) if isinstance(value, Mapping) else {}
+    out = {"map": given.pop("map", None), "under": given.pop("under", None) or MAP_RULES[0]}
+    if (given or not (isinstance(out["map"], str) and out["map"])
+            or out["under"] not in MAP_RULES):
+        raise ValueError(f"{key}: {value!r}; valid: {valid}")
+    return out
+
+
 def _above_zero(x: float) -> bool:
     return x > 0.0
 
@@ -881,6 +909,7 @@ _KEYS: Mapping[str, Tuple[Callable[[str, Any], Any], Any]] = MappingProxyType({
                              2.5e5),
     "seed": (_seed, None),
     "grounding": (_flag, True),
+    "bed_map": (_bed_map, None),
     "boundaries_as_coast": (_flag, False),
     "rho_berg": (_number("a number in (800, 920) kg m-3", lambda x: 800.0 < x < 920.0), 850.0),
     "rho_water": (_number("a number in (1000, 1040) kg m-3", lambda x: 1000.0 < x < 1040.0),
@@ -933,6 +962,10 @@ def _check_required(cfg: Mapping[str, Any]) -> None:
         raise ValueError("lock: true needs ice_stream, the stream of the sea ice (conc, u, v) in "
                          "data.aux_streams; valid: ice_stream: <name>, or lock: false (bergs then "
                          "never move with the ice and no ice damps their erosion)")
+    if cfg["bed_map"] is not None and not cfg["grounding"]:
+        raise ValueError(f"bed_map: the map {cfg['bed_map']['map']} is read by the test of the "
+                         "grounding, and this run has grounding: false; valid: no bed_map, or "
+                         "grounding: true")
     if cfg["lock_max_length_m"] is not None and not cfg["lock"]:
         raise ValueError(f"lock_max_length_m: {cfg['lock_max_length_m']} belongs to lock: true, "
                          "and this run has lock: false; valid: no lock_max_length_m, or lock: true")
@@ -982,6 +1015,8 @@ _COUNTERS = (("berg_n_grounded", "times the berg ran aground"),
              ("berg_n_no_water", "steps without a usable current, temperature or salinity"),
              ("berg_n_no_ice", "steps in dense sea ice without a usable ice velocity or thickness"),
              ("berg_n_no_bed", "steps without a usable depth of the bed or elevation"))
+#: the counter of a run with ``bed_map``
+_NO_MAP = ("berg_n_no_map", "steps in which the map of the bed had no value under the berg")
 #: the properties the step kernels write, in the order of their outputs
 _STEP_WRITES = ("berg_length", "berg_width", "berg_thickness", "berg_draft",
                 "berg_water_depth", "berg_mass", "berg_melt_basal", "berg_melt_side",
@@ -1067,8 +1102,10 @@ class Iceberg:
     def canonical_config(self) -> Dict[str, Any]:
         """Every key at its value in effect; None for a name that is not set, for no limit of the
         length in the ice lock, for a ``gamma`` from the densities and the drag coefficients, for a
-        key of another law of the basal melt or of another breakup, and for a seed not given."""
-        return dict(self.settings)
+        key of another law of the basal melt or of another breakup, and for a seed not given.
+        ``bed_map`` only when it is set."""
+        return {key: value for key, value in self.settings.items()
+                if key != "bed_map" or value is not None}
 
     def for_run(self, shape: RunShape) -> "Iceberg":
         """The module in a 2-D or a 3-D run.  A 2-D run is refused with a setting that needs
@@ -1122,6 +1159,11 @@ class Iceberg:
         return self.settings["breakup"] == "huth2022"
 
     @property
+    def _counters(self) -> Tuple[Tuple[str, str], ...]:
+        """The counters of the run."""
+        return _COUNTERS + ((_NO_MAP,) if self.settings["bed_map"] is not None else ())
+
+    @property
     def _gamma(self) -> float:
         """The wind drift of a small berg per wind speed (Wagner et al. 2017a, Eq. 7)."""
         cfg = self.settings
@@ -1140,7 +1182,7 @@ class Iceberg:
     def properties(self) -> Tuple[PropertySpec, ...]:
         """The sizes and masses, the melt by process, the mass broken off (with a breakup), and the
         counters: 144 bytes per particle, 152 with ``breakup: england2020``, 176 with
-        ``huth2022``, which keeps the foot too."""
+        ``huth2022``, which keeps the foot too; 4 more with ``bed_map``."""
         quanta = f"{self.settings['mass_quantum_kg']:g} kg"
         return (
             tuple(PropertySpec(name, "float64", initial=0.0, units="m", long_name=text)
@@ -1165,7 +1207,7 @@ class Iceberg:
                                  units=quanta if dtype == "int64" else "m2")
                     for name, dtype, text in (_FOOT if self._foot else ()))
             + tuple(PropertySpec(name, "int32", initial=0, units="1", scope="trajectory",
-                                 long_name=text) for name, text in _COUNTERS))
+                                 long_name=text) for name, text in self._counters))
 
     def required_fields(self) -> Tuple[FieldRequirement, ...]:
         """The current averaged over the draft (every stage), the water and the wind of the step
@@ -1253,7 +1295,14 @@ class Iceberg:
                                ("lock_conc", "lock_conc_ok", "lock_uv_ok") + thick
                                + ("berg_length", "const.lock_max_length_m"), ("alpha",),
                                statuses=("SURFACED",), vel_lock_kind="field"),)
-        return out + (self._step(), self._book())
+        out += (self._step(),)
+        if self.settings["bed_map"] is not None:
+            count = ("depth_map_ok", _NO_MAP[0])
+            out += ((KernelSpec("post_step", iceberg_no_map_2d, count,
+                                ("status", "reason", _NO_MAP[0])),) if self._flat else
+                    (KernelSpec("post_step", iceberg_no_map, ("z_top",) + count,
+                                ("status", "reason", "z", _NO_MAP[0])),))
+        return out + (self._book(),)
 
     def _book(self) -> KernelSpec:
         """The ``post_resolve`` kernel, its inputs by the names of its parameters."""
@@ -1315,6 +1364,11 @@ class Iceberg:
     def resources(self) -> Resources:
         return Resources(writes=("velocity.add", "status.initial", "status.proposal")
                          + (("velocity.lock",) if self.settings["lock"] else ()))
+
+    def bed_map(self) -> Optional[Tuple[str, str, str]]:
+        """The map of the bed, how it is read, and the property with the length of a berg."""
+        asked = self.settings["bed_map"]
+        return None if asked is None else (asked["map"], asked["under"], "berg_length")
 
     def proposals(self) -> Tuple[Tuple[int, int], ...]:
         """Aground ``(SETTLED, GROUNDED)``, afloat again ``(SURFACED, ICEBERG)``, melted
@@ -1552,9 +1606,12 @@ class Iceberg:
             **{key: cfg[key] for key in _SIZES + ("scale",) if isinstance(cfg[key], float)},
             **breakup,
         }
+        metadata = {"bed_stepped": int(context.bed_stepped)}
+        if cfg["bed_map"] is not None:
+            metadata["bed_map"] = (f"{context.maps[cfg['bed_map']['map']]}, "
+                                   f"{cfg['bed_map']['under']}")
         return Preflight(constants={name: float(value) for name, value in constants.items()},
-                         notes=self._notes(context, sizes, drafts),
-                         metadata={"bed_stepped": int(context.bed_stepped)})
+                         notes=self._notes(context, sizes, drafts), metadata=metadata)
 
     def _notes(self, context, sizes: Mapping[str, np.ndarray], drafts) -> Tuple[str, ...]:
         cfg = self.settings
@@ -1610,6 +1667,12 @@ class Iceberg:
                    + ("cell" if len(context.z_levels) else "nearest node") + ", ")
             notes.append(f"{bed}the sea surface at 0 m; bergs slide along closed sides and leave "
                          "through open edges")
+        if cfg["bed_map"] is not None:
+            rule = ("the least depth within half a length of the centre"
+                    if cfg["bed_map"]["under"] == "footprint" else "the depth at the centre")
+            notes.append(f"bed: the map {cfg['bed_map']['map']} "
+                         f"({context.maps[cfg['bed_map']['map']]}), {rule}; the mesh where the "
+                         "map has no value")
         size = sum(np.dtype(p.dtype).itemsize for p in self.properties())
         return tuple(notes) + (f"state: {size} bytes per particle",)
 
@@ -1639,13 +1702,15 @@ class Iceberg:
         values = {**self.settings, "gamma": self._gamma}
         out: Dict[str, Any] = {}
         for key, value in values.items():
-            if value is None or key == "seed":
+            if value is None or key in ("seed", "bed_map"):
                 continue
             if isinstance(value, Mapping):
                 value = f"seed column {value['column']}"
             out[f"iceberg_{key}"] = _switch(value) if _is_bool(value) else value
         if preflight.metadata["bed_stepped"]:
             out["iceberg_bed"] = "stepped"
+        if "bed_map" in preflight.metadata:
+            out.update(iceberg_bed="map", iceberg_bed_map=preflight.metadata["bed_map"])
         if not self._three_eq:
             out["iceberg_berg_temperature"] = T_ICE
         out.update(iceberg_rho_air=RHO_AIR, iceberg_coriolis_min=F_MIN, iceberg_size_min_m=S_MIN,
@@ -1664,7 +1729,7 @@ class Iceberg:
         """The bergs by state and the totals of the events since the release."""
         status = arrays["status"]
         drifting, aground, melted = (int(np.count_nonzero(status == s)) for s in (6, 7, 8))
-        n = {name: int(np.sum(arrays[name], dtype=np.int64)) for name, _text in _COUNTERS}
+        n = {name: int(np.sum(arrays[name], dtype=np.int64)) for name, _text in self._counters}
         calved = ""
         if self._breaks:
             kg = (int(np.sum(arrays["berg_calved"], dtype=np.int64))
@@ -1674,7 +1739,9 @@ class Iceberg:
                 f"{n['berg_n_grounded']} times, refloated {n['berg_n_refloated']}, capsized "
                 f"{n['berg_n_capsized']}, held at a coast in {n['berg_n_held']} steps, slid along "
                 f"one in {n['berg_n_slid']}, in the grip of the ice in {n['berg_n_locked']} steps"
-                f"{calved}")
+                f"{calved}"
+                + ("" if _NO_MAP[0] not in n else
+                   f"; the map of the bed had no value in {n[_NO_MAP[0]]} steps"))
 
 
 def _switch(on) -> str:

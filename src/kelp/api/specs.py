@@ -57,7 +57,9 @@ KNOWN_HOOKS = ("init_particles", "update_state", "velocity_add", "velocity_lock"
 #: of a particle a coast stopped or deflected its displacement over the length of the step);
 #: "eta_nn" the sea-surface elevation (m) at the node nearest the post-hook position at the step
 #: end (0 where the output has none); "held" (0/1) the particle was held at the coast in this step,
-#: "slid" (0/1) it slid along the coast.
+#: "slid" (0/1) it slid along the coast.  Where a module of the run gives a map of the bed
+#: (Module.bed_map), "depth_nn" is its depth at the post-hook position instead, and "depth_map_ok"
+#: (0/1) says so: 0 where the map has no value there and "depth_nn" is that of the mesh.
 #: vertical_velocity and post_step: "lon_geo", "lat_geo" are the geographic position at the end of
 #: the step (the position un-rotated from the frame of mesh.rotation; a kernel that reads them
 #: declares KernelSpec(..., needs_geo_pos=True)).  vertical_velocity: "n_j2000" is the solar time
@@ -123,7 +125,7 @@ HOOK_INPUTS: Mapping[str, Tuple[str, ...]] = MappingProxyType({
                   "ice_all_masked", "ice_outside", "coastal", "depth_nn", "lon_geo", "lat_geo",
                   "cal_md0", "cal_md", "cal_dyear", "ice_end_all_masked", "ice_thick",
                   "ice_thick_ok", "ice_thick0", "ice_thick0_ok", "u_start", "v_start", "eta_nn",
-                  "held", "slid"),
+                  "held", "slid", "depth_map_ok"),
     "update_state": ("t", "age", "dt", "time_dir", "g", "z", "lon", "lat", "lon_geo", "lat_geo",
                      "n_j2000", "status", "reason", "layer", "layer_dz", "on_bed", "pid",
                      "release_g", "seed", "real_id", "module_id"),

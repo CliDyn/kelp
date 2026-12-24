@@ -378,6 +378,26 @@ def _stream_lines(config, mesh, resolved, ds, seeds=None):
     return stream_field_infos(plans)
 
 
+def _map_lines(config, mesh, resolved, seeds=None):
+    """The ``Maps`` block of ``kelp info``: the map of the bed over the mesh, and the release
+    points on it.
+
+    Raises
+    ------
+    ValueError
+        The run's refusals, each beginning ``data.maps.<name>:``.
+    """
+    import os
+
+    from ..engine.maps import info_lines, load_run_map
+    path = config.data.inicloud
+    if seeds is None and path and os.path.isfile(path):
+        from ..core.release import read_seeds_with_release
+        seeds = read_seeds_with_release(path)
+    return info_lines(load_run_map(config, mesh, resolved),
+                      None if seeds is None else seeds[:2], warn=False)
+
+
 def _module_lines(config, reader, mesh, ds, primary_units=None, seeds=None):
     """The ``Modules:`` block of ``kelp info`` and the preflight lines of the
     run's modules, one by one (the resolution's lines come before a refusal
@@ -412,6 +432,9 @@ def _module_lines(config, reader, mesh, ds, primary_units=None, seeds=None):
     stream_fields = {}
     if getattr(config.data, "aux_streams", None):
         stream_fields = yield from _stream_lines(config, mesh, resolved, ds, seeds)
+    # the map of the bed (only with data.maps), read as the run reads it
+    if getattr(resolved, "bed_map", None) is not None:
+        yield from _map_lines(config, mesh, resolved, seeds)
     # the velocity terms (only with a velocity_add kernel)
     terms_line = velocity_terms_line(resolved)
     if terms_line is not None:
@@ -1045,7 +1068,8 @@ def _cmd_info(args: argparse.Namespace) -> int:
                     print(line)
             except ValueError as exc:
                 # a stream's refusal names its stream (data.aux_streams.<name>: ...)
-                own = ("data.aux_streams.", "modules.", "modules:")
+                # and a map's its map
+                own = ("data.aux_streams.", "data.maps.", "modules.", "modules:")
                 head = "" if str(exc).startswith(own) else "modules: "
                 print(f"error: {head}{exc}", file=sys.stderr)
                 return 1

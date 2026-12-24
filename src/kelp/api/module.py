@@ -66,6 +66,12 @@ class Module(Protocol):
       (``mode.time_dir < 0``) of a module whose ``backward_policy()`` is ``REFUSE``, with the
       setting that allows one; it stands before the checks of the module's outcomes and
       proposals.  Default None: the texts of those checks.
+    - ``bed_map() -> Optional[Tuple[str, str, str]]``: the map of the sea bed the module asks
+      for, ``(name in data.maps, "footprint" | "centre", property)``, or None (the default: the
+      bed of the mesh).  ``depth_nn`` of every ``post_step`` kernel of the run is then the depth
+      of the map where it has a value, with ``"footprint"`` the least one within half of the
+      length that the float64 ``property`` of the module holds (m) at the step start; ground
+      above 1 m counts as 1 m.  ``depth_map_ok`` tells the kernels of this module where.
 
     - ``boundaries() -> Boundaries``: the outcomes at the sea surface and the bed, checked
       against ``boundary.surface`` and ``boundary.bottom`` in ``resources().writes``; default

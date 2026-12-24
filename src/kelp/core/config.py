@@ -1194,8 +1194,124 @@ def _parsed_streams(value: Any) -> bool:
             and all(isinstance(v, AuxStreamConfig) and v.name == k for k, v in value.items()))
 
 
+# ---------------------------------------------------------------------------
+# data.maps: static 2-D fields on a longitude-latitude grid
+# ---------------------------------------------------------------------------
+
+#: The keys of one map, in the order the refusals list them.
+MAP_KEYS: Tuple[str, ...] = ("path", "variable", "positive", "units", "lon_name", "lat_name")
+_POSITIVE = ("up", "down")
+
+
+@dataclass(frozen=True)
+class MapConfig:
+    """The settings of one map (``data.maps.<name>``), built by :func:`parse_maps`.
+
+    A map is one 2-D variable without a time, on a rectilinear longitude-latitude
+    grid, that a physics module reads.
+
+    Attributes
+    ----------
+    name : str
+    path : str
+        The file or Zarr store, absolute when it comes from a YAML file.
+    variable : str
+        The variable in it.
+    positive : str or None
+        ``"up"`` (heights) or ``"down"`` (depths), where the variable has no CF
+        attribute ``positive`` or a wrong one.
+    units : str or None
+        The units, where the variable has no attribute or a wrong one.
+    lon_name, lat_name : str or None
+        The coordinate variables, where they cannot be told by their attributes.
+    """
+    name: str
+    path: str
+    variable: str
+    positive: Optional[str] = None
+    units: Optional[str] = None
+    lon_name: Optional[str] = None
+    lat_name: Optional[str] = None
+
+    def canonical(self) -> dict:
+        """The form of the run records: every key, ``None`` included."""
+        return {"name": self.name, **{key: getattr(self, key) for key in MAP_KEYS}}
+
+
+def _parse_map(name: Any, raw: Any, config_dir: Optional[Path]) -> MapConfig:
+    """One map of :func:`parse_maps`."""
+    prefix = f"data.maps.{name}: "
+    if not isinstance(name, str) or _STREAM_NAME_RE.fullmatch(name) is None:
+        raise ValueError(f"{prefix}the name {name!r} is refused; valid: a lower-case letter "
+                         "followed by at most 31 lower-case letters, digits or underscores")
+    if not isinstance(raw, Mapping):
+        raise ValueError(f"{prefix}the settings are {raw!r}; valid: a mapping of the keys "
+                         f"{', '.join(MAP_KEYS)}")
+    unknown = [k for k in raw if k not in MAP_KEYS]
+    if unknown:
+        listed = ", ".join(repr(k) for k in unknown)
+        raise ValueError(f"{prefix}unknown key{'s' if len(unknown) > 1 else ''} {listed}; "
+                         f"valid: {', '.join(MAP_KEYS)}")
+    opts = {k: v for k, v in raw.items() if v is not None}
+    for key, valid in (("path", "one file or Zarr store"),
+                       ("variable", "the name of a variable of the file")):
+        if key not in opts:
+            raise ValueError(f"{prefix}{key} is required; valid: {valid}")
+    for key, valid in (("path", "one file or Zarr store, not a list"),
+                       ("variable", "the name of a variable of the file"),
+                       ("units", "a units text"), ("lon_name", "the name of a variable"),
+                       ("lat_name", "the name of a variable")):
+        if key in opts and not _is_name(opts[key]):
+            raise ValueError(f"{prefix}{key} {opts[key]!r}; valid: {valid}")
+    if any(c in opts["path"] for c in "*?["):
+        raise ValueError(f"{prefix}path {opts['path']!r} is a pattern; valid: one file or Zarr "
+                         "store")
+    if opts.get("positive") not in (None, *_POSITIVE):
+        raise ValueError(f"{prefix}positive {opts['positive']!r}; valid: up (the values are "
+                         "heights) or down (they are depths)")
+    opts["path"] = _stream_path(opts["path"], config_dir)
+    _refuse_grib(prefix, (opts["path"],))
+    return MapConfig(name=name, **opts)
+
+
+def parse_maps(raw: Any, config_dir: Optional[Path]) -> Optional[Dict[str, MapConfig]]:
+    """Parse ``data.maps`` strictly.
+
+    Parameters
+    ----------
+    raw : mapping or None
+        Map name -> its settings (the keys of :data:`MAP_KEYS`).
+    config_dir : Path or None
+        The configuration folder, as for :func:`parse_aux_streams`.
+
+    Returns
+    -------
+    dict or None
+        Map name -> :class:`MapConfig` in config order; ``None`` for ``None`` or
+        an empty mapping.
+
+    Raises
+    ------
+    ValueError
+        ``data.maps.<name>: ...; valid: ...`` for a refused name, key or value.
+    """
+    if raw is None:
+        return None
+    if not isinstance(raw, Mapping):
+        raise ValueError(f"data.maps: {raw!r}; valid: a mapping of map names to their settings "
+                         f"({', '.join(MAP_KEYS)})")
+    return {name: _parse_map(name, settings, config_dir)
+            for name, settings in raw.items()} or None
+
+
+def _parsed_maps(value: Any) -> bool:
+    """True when ``value`` is a mapping built by :func:`parse_maps`."""
+    return (isinstance(value, Mapping) and bool(value)
+            and all(isinstance(v, MapConfig) and v.name == k for k, v in value.items()))
+
+
 def refuse_unread_streams(cfg) -> None:
-    """Refuse auxiliary streams in a run without physics modules.
+    """Refuse auxiliary streams and maps in a run without physics modules.
 
     Every entry (``load_config``, ``resolve_config``, ``kelp info``,
     ``kelp run``, ``run_tracking``) calls it before the modules are resolved,
@@ -1206,12 +1322,14 @@ def refuse_unread_streams(cfg) -> None:
     ValueError
         ``data.aux_streams.<first name> is read by no module; remove it``
         when ``cfg.data.aux_streams`` is not empty and ``cfg.modules`` is
-        absent or empty.
+        absent or empty; the same for ``data.maps``.
     """
-    streams = getattr(getattr(cfg, "data", None), "aux_streams", None)
-    if streams and not getattr(cfg, "modules", None):
-        first = next(iter(streams))
-        raise ValueError(f"data.aux_streams.{first} is read by no module; remove it")
+    if getattr(cfg, "modules", None):
+        return
+    for key in ("aux_streams", "maps"):
+        given = getattr(getattr(cfg, "data", None), key, None)
+        if given:
+            raise ValueError(f"data.{key}.{next(iter(given))} is read by no module; remove it")
 
 
 @dataclass
@@ -1254,6 +1372,11 @@ class DataConfig:
     :func:`load_config` parses the YAML mapping with the configuration
     folder, :class:`AppConfig` a raw mapping set in code (paths kept as
     given).
+
+    ``maps`` holds the maps (``data.maps``): static 2-D fields on a
+    longitude-latitude grid that a physics module reads.  ``None`` (default)
+    or map name -> :class:`MapConfig`, parsed like the streams
+    (:func:`parse_maps`).
     """
     ncinput: str | list[str] = ""              # velocity NetCDF file or directory
     ncinput_u: str | list[str] = ""            # separate u file(s), for a reader that takes them (structured C-grid output)
@@ -1292,6 +1415,9 @@ class DataConfig:
     # auxiliary streams: stream name -> AuxStreamConfig (parse_aux_streams);
     # None = no stream (dropped from the run and compatibility records)
     aux_streams: Optional[Dict[str, AuxStreamConfig]] = None
+    # static maps: map name -> MapConfig (parse_maps); None = no map (dropped
+    # from the run and compatibility records)
+    maps: Optional[Dict[str, MapConfig]] = None
 
     def __post_init__(self) -> None:
         if (self.time_stamp is not None or self.time_window is not None
@@ -1468,6 +1594,9 @@ class AppConfig:
         streams = getattr(self.data, "aux_streams", None)
         if streams is not None and not _parsed_streams(streams):
             self.data.aux_streams = parse_aux_streams(streams, None)
+        maps = getattr(self.data, "maps", None)     # the same for data.maps
+        if maps is not None and not _parsed_maps(maps):
+            self.data.maps = parse_maps(maps, None)
         # the one place that turns an absent or null ``modules:`` section into {}
         if self.modules is None:
             self.modules = {}
@@ -1500,8 +1629,8 @@ def unknown_keys(data: Any) -> List[Tuple[str, str]]:
     """The keys of a configuration that nothing reads, each with the likely name.
 
     Covers the top level, ``mode``, ``numerics`` with ``diffusion`` and
-    ``beaching``, ``mesh``, ``data`` and ``time``; ``statistics``, ``modules``
-    and ``data.aux_streams`` refuse unknown keys themselves.  A key that starts
+    ``beaching``, ``mesh``, ``data`` and ``time``; ``statistics``, ``modules``,
+    ``data.aux_streams`` and ``data.maps`` refuse unknown keys themselves.  A key that starts
     with ``x-`` is the user's own and never listed.
 
     Parameters
@@ -1624,6 +1753,8 @@ def _resolve_paths(cfg: AppConfig, config_dir: Path) -> None:
             if path != spec.path:
                 _refuse_grib(f"data.aux_streams.{name}: ", path)
                 streams[name] = replace(spec, path=path)
+    for name, spec in (cfg.data.maps or {}).items():
+        cfg.data.maps[name] = replace(spec, path=_stream_path(spec.path, config_dir))
 
 
 def load_config(path: str) -> AppConfig:
@@ -1654,7 +1785,8 @@ def load_config(path: str) -> AppConfig:
         statuses (an item type that does not handle the module statuses 6-8
         the run's modules declare, or a ``counts`` / ``snapshots`` status list
         naming a status the run cannot hold); a ``data.aux_streams`` entry
-        :func:`parse_aux_streams` refuses, or streams in a run without
+        :func:`parse_aux_streams` refuses, a ``data.maps`` entry
+        :func:`parse_maps` refuses, or streams or maps in a run without
         modules (:func:`refuse_unread_streams`).
     """
     config_path = Path(path).resolve()
@@ -1689,13 +1821,14 @@ def load_config(path: str) -> AppConfig:
     if "statistics" in data:  # strict parser, imported only when the section is there
         from ..statistics.config import parse_statistics
         statistics = parse_statistics(data["statistics"], config_path.parent)
-    # the auxiliary streams: taken out of the data section and parsed with the
+    # the auxiliary streams and the maps: taken out of the data section and parsed with the
     # config folder (relative paths resolved against it, not the working directory)
-    aux_streams = None
+    aux_streams = maps = None
     raw_data = data.get("data")
-    if isinstance(raw_data, dict) and "aux_streams" in raw_data:
+    if isinstance(raw_data, dict):
         raw_data = dict(raw_data)
-        aux_streams = parse_aux_streams(raw_data.pop("aux_streams"), config_path.parent)
+        aux_streams = parse_aux_streams(raw_data.pop("aux_streams", None), config_path.parent)
+        maps = parse_maps(raw_data.pop("maps", None), config_path.parent)
         data = {**data, "data": raw_data}
     mode_cfg = _build_section(ModeConfig, data, "mode")
     numerics_cfg = _build_section(NumericsConfig, data, "numerics")
@@ -1707,6 +1840,7 @@ def load_config(path: str) -> AppConfig:
         raise _side_interp_conflict(mesh_cfg.type, named)
     data_cfg = _build_section(DataConfig, data, "data")
     data_cfg.aux_streams = aux_streams
+    data_cfg.maps = maps
     cfg = AppConfig(
         mode=mode_cfg,
         numerics=numerics_cfg,

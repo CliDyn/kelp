@@ -776,6 +776,8 @@ class PostStep:
         ``cal_md0``, ``cal_md`` or ``cal_dyear``.
     module_of : mapping of int to str, or None
         Module id -> module name (:class:`InitStep`).
+    bed : BedMap or None
+        The map of the bed (:mod:`kelp.engine.maps`); None = the bed of the mesh.
 
     Raises
     ------
@@ -789,7 +791,7 @@ class PostStep:
                  seeds: Tuple[int, ...],
                  proposals: Tuple[Tuple[str, Tuple[Tuple[int, int], ...]], ...],
                  two_d: bool = False, epoch: Optional[Tuple[str, str]] = None,
-                 module_of: Optional[Mapping[int, str]] = None) -> None:
+                 module_of: Optional[Mapping[int, str]] = None, bed=None) -> None:
         from kelp.backends.numba.hook_drivers import PostDriver
         _source, _fp, layout, kernels = plan.post
         self.driver = PostDriver(kernels, layout, folder=folder, module_of=module_of)
@@ -822,7 +824,9 @@ class PostStep:
         self._rotation = _rotation_of(mesh, self._geo)
         self._ice = tuple(name for name in layout.particle if name in _ICE)
         self._step = tuple(name for name in layout.particle if name in _STEP)
-        self._reads_depth = "depth_nn" in layout.particle
+        self._reads_depth = "depth_nn" in layout.particle or "depth_map_ok" in layout.particle
+        self._bed = bed
+        self._bed_rotation = _rotation_of(mesh, bed is not None)
         self._mesh = mesh
         self._numerics = numerics
         self._two_d = bool(two_d)
@@ -905,7 +909,6 @@ class PostStep:
         reads none)."""
         if not self._ice and not self._reads_depth and not self._step:
             return None
-        n = state.n_particles
         extra: Dict[str, np.ndarray] = {}
         if self._ice:
             if ice is None:
@@ -927,21 +930,38 @@ class PostStep:
                                      f"kernels read {', '.join(self._step)}")
                 extra[name] = np.ascontiguousarray(step_inputs[name], dtype=np.float64)
         if self._reads_depth:
-            # the depth of each nearest node, for the particles the kernels run on (0 elsewhere);
-            # on a mesh with velocities on the cell sides and levels the floor of the containing cell
-            nn = np.asarray(state.nearest_node)
-            depth_nn = np.zeros(n, dtype=np.float64)
-            on = mask & (nn >= 0)
-            if self._mesh.sides is not None and self._mesh.sides.vertical is not None:
-                from ..core.mesh import find_containing_elements
-                from ..numerics.side_velocity import cell_floor
-                floor = cell_floor(self._mesh, *find_containing_elements(
-                    self._mesh, state.lon[on], state.lat[on], nn[on]))
-                depth_nn[on] = np.nan_to_num(floor)         # outside every cell: 0
-            else:
-                depth_nn[on] = self._depth[nn[on]]
-            extra["depth_nn"] = depth_nn
+            extra["depth_nn"], extra["depth_map_ok"] = self._bed_depth(state, mask)
         return extra
+
+    def _mesh_depth(self, state: ParticleState, mask: np.ndarray) -> np.ndarray:
+        """The depth of each nearest node, for the particles the kernels run on (0 elsewhere); on a
+        mesh with velocities on the cell sides and levels the floor of the containing cell."""
+        nn = np.asarray(state.nearest_node)
+        depth_nn = np.zeros(state.n_particles, dtype=np.float64)
+        on = mask & (nn >= 0)
+        if self._mesh.sides is not None and self._mesh.sides.vertical is not None:
+            from ..core.mesh import find_containing_elements
+            from ..numerics.side_velocity import cell_floor
+            floor = cell_floor(self._mesh, *find_containing_elements(
+                self._mesh, state.lon[on], state.lat[on], nn[on]))
+            depth_nn[on] = np.nan_to_num(floor)         # outside every cell: 0
+        else:
+            depth_nn[on] = self._depth[nn[on]]
+        return depth_nn
+
+    def _bed_depth(self, state: ParticleState, mask: np.ndarray
+                   ) -> Tuple[np.ndarray, np.ndarray]:
+        """The depth of the bed at the particles the kernels run on, that of the mesh or, where
+        the run's map has a value, of the map; and 1.0 where it is the map's (0.0 elsewhere)."""
+        depth, from_map = self._mesh_depth(state, mask), np.zeros(state.n_particles)
+        if self._bed is not None:
+            on = np.flatnonzero(mask)
+            geo = _geo_position(state, self._bed_rotation)
+            found = self._bed.depth(geo["lon_geo"][on], geo["lat_geo"][on],
+                                    state.extras[self._bed.length][on])
+            has = np.isfinite(found)
+            depth[on[has]], from_map[on[has]] = found[has], 1.0
+        return depth, from_map
 
     def _calendar(self, t_n: float, step_len: float, time_dir: float):
         """``(cal_md0, cal_md, cal_dyear)`` of the step from ``t_n`` to
@@ -1032,11 +1052,12 @@ class PostStep:
 
 
 def make_post_step(resolved, mesh, numerics, folder: Optional[Path], *,
-                   epoch: Optional[Tuple[str, str]] = None) -> Optional[PostStep]:
+                   epoch: Optional[Tuple[str, str]] = None, bed=None) -> Optional[PostStep]:
     """The :class:`PostStep` of a preflighted run; None when its plan has no ``post_step``
     driver (no module has a ``post_step`` kernel).  ``epoch`` is ``(units, calendar)`` of the
     forcing time axis (:func:`kelp.readers.time_axis_epoch`), read only when a kernel reads a
-    calendar input (refused without one, as the preflight refuses it)."""
+    calendar input (refused without one, as the preflight refuses it).  ``bed`` is the map of the
+    bed (:class:`kelp.engine.maps.BedMap`), None = the bed of the mesh."""
     plan = getattr(resolved, "plan", None)
     if plan is None or plan.post is None:
         return None
@@ -1049,7 +1070,7 @@ def make_post_step(resolved, mesh, numerics, folder: Optional[Path], *,
     return PostStep(plan, mesh, numerics, folder, constants=run_constants(resolved, layout),
                     seeds=kernel_seeds(resolved, kernels, int(numerics.diffusion.seed)),
                     proposals=proposals, two_d=getattr(facts, "vertical", None) == "2d",
-                    epoch=epoch, module_of=_module_names(resolved))
+                    epoch=epoch, module_of=_module_names(resolved), bed=bed)
 
 
 # ---------------------------------------------------------------------------

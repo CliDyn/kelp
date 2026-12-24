@@ -78,6 +78,8 @@ class RunFacts:
     sample_interp : str
         ``numerics.sample_interp`` (default ``"leastsq"``), read by the checks
         of a scalar averaged over a depth.
+    maps : tuple of str
+        The names of the maps of ``data.maps``, in configuration order.
 
     The fields from ``uv_interp`` to ``wet_mask_vars_set`` are read only by
     the checks of a masked primary field (``ResolvedModules.primary_mask``);
@@ -105,6 +107,7 @@ class RunFacts:
     aux_streams: Tuple[Tuple[str, str, Tuple[str, ...]], ...] = ()
     sigma_mean: bool = False
     sample_interp: str = "leastsq"
+    maps: Tuple[str, ...] = ()
 
     def describe(self) -> str:
         """``"backend numba, mesh fesom2, vertical 2d, integrator rk2, diffusion off"``."""
@@ -166,6 +169,7 @@ def run_facts(config) -> RunFacts:
                     wet_mask_vars_set=bool(getattr(mesh, "wet_mask_vars", None)),
                     uv_vertical=str(getattr(mode, "uv_vertical", "layer")),
                     aux_streams=_stream_facts(getattr(data_cfg, "aux_streams", None)),
+                    maps=tuple(getattr(data_cfg, "maps", None) or ()),
                     sigma_mean=bool(getattr(mode, "sigma_mean", False)),
                     sample_interp=str(getattr(numerics, "sample_interp", "leastsq")))
 

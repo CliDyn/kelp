@@ -2703,6 +2703,7 @@ def _run_single_realization(
     generated_folder=None,
     module_seed_columns: Optional[Mapping[int, np.ndarray]] = None,
     aux_streams: Optional[Mapping[str, object]] = None,
+    bed_map=None,
     seed_weights: Optional[np.ndarray] = None,
     start_nodes: Optional[np.ndarray] = None,
     _resources: ExitStack,
@@ -2951,6 +2952,9 @@ def _run_single_realization(
     module_seed_columns : mapping of int to float64 array, optional
         Column ``k`` of the seed file, one value per particle (tiled for
         pulses), for every ``seed_column_<k>`` an init kernel reads.
+    bed_map : BedMap, optional
+        The map of the bed of a run whose modules ask for one
+        (``kelp.engine.maps.load_run_map``); such a run is refused without it.
     seed_weights : float64 array (P,), optional
         The weight column of the seed file, one value per particle (tiled for
         pulses): the start values of the module property with
@@ -3020,6 +3024,12 @@ def _run_single_realization(
                     "and aux_streams gives no plan of it; valid: aux_streams="
                     "the stream plans of the run's preflight (run_tracking "
                     "makes them from data.aux_streams)")
+        _use = getattr(modules, "bed_map", None)
+        if _use is not None and bed_map is None:
+            raise ValueError(
+                f"modules.{_use.module}: the bed comes from the map {_use.map!r} and bed_map "
+                "does not give it; valid: bed_map=kelp.engine.maps.load_run_map(config, mesh, "
+                "modules) (run_tracking makes it from data.maps)")
         if len(tuple(properties)):
             raise ValueError(
                 "modules and properties were both given; the properties of a run "
@@ -3553,7 +3563,7 @@ def _run_single_realization(
         from .engine.column import make_post_step
         # the epoch of the forcing axis: the calendar inputs of a post_step kernel
         post_step = make_post_step(modules, mesh, numerics, generated_folder,
-                                   epoch=time_axis_epoch(ds))
+                                   epoch=time_axis_epoch(ds), bed=bed_map)
     # Stage 7b, the post_resolve kernels of the modules: after the resolver, before
     # the clock advance, the statistics and the record (None without such a kernel:
     # the loop is unchanged)
@@ -7021,7 +7031,15 @@ def _run_tracking(config, verbose, output_path, checkpoint_freq, temporal_interp
     module_seed_columns = None
     module_plans = None
     stream_plans = {}
+    bed_map = None
     if run_modules is not None:
+        if getattr(run_modules, "bed_map", None) is not None:
+            # the map of the bed (only with data.maps), read once for all realizations
+            from .engine.maps import info_lines as map_info_lines, load_run_map
+            bed_map = load_run_map(config, mesh, run_modules)
+            for line in map_info_lines(bed_map, _starting_positions(init_state, mesh),
+                                       warn=True):
+                print(line)
         # present, with their units, and readable at the start record, before a
         # module's preflight asks for the units
         scalar_units = {}
@@ -7518,6 +7536,7 @@ def _run_tracking(config, verbose, output_path, checkpoint_freq, temporal_interp
                 seed_weights=(start_weights if resume_from is None else None),
                 start_nodes=(start_nodes if resume_from is None else None),
                 **({"aux_streams": stream_plans} if stream_plans else {}),
+                **({"bed_map": bed_map} if bed_map is not None else {}),
                 **({"start_step_i": call_g0, "start_wet_streak": call_wet,
                     "record_t_g0": resume_from["t_g0"]} if resume_from is not None else {}),
                 **({"run_record": run_rec, "budget": budget,

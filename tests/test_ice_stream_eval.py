@@ -916,6 +916,6 @@ def test_ice_inputs_in_driver_tables():
     assert column._ICE == ("ice_conc", "ice_conc_ok", "ice_conc0", "ice_conc0_ok", "ice_speed",
                            "ice_all_masked", "ice_outside", "coastal") + new
     post = hook_drivers._ARRAY_INPUTS[hook_drivers._POST]
-    assert post[-10:] == new + ("u_start", "v_start", "eta_nn", "held", "slid")
+    assert post[-11:] == new + ("u_start", "v_start", "eta_nn", "held", "slid", "depth_map_ok")
     for name in new:
         assert name in post

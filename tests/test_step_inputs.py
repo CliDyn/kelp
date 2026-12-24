@@ -51,13 +51,15 @@ def _drivers_beside_the_run(tmp_path, monkeypatch):
 # ---------------------------------------------------------------------------
 
 def test_input_names():
-    """The seven inputs end the tuples of their hooks, and each is an array of the driver's layout,
+    """The seven inputs end the tuples of their hooks (before the validity of a map of the bed,
+    which came later), and each is an array of the driver's layout,
     not an argument of its signature.  Red before the feature: the names are missing."""
     from kelp.backends.numba import hook_drivers as hd
     from kelp.engine import column
-    assert api.HOOK_INPUTS["post_step"][-5:] == STEP_INPUTS == column._STEP
+    assert api.HOOK_INPUTS["post_step"][-6:-1] == STEP_INPUTS == column._STEP
+    assert api.HOOK_INPUTS["post_step"][-1] == "depth_map_ok" == hd._ARRAY_INPUTS["post_step"][-1]
     assert api.HOOK_INPUTS["velocity_lock"][-2:] == THICK
-    assert hd._ARRAY_INPUTS["post_step"][-5:] == STEP_INPUTS
+    assert hd._ARRAY_INPUTS["post_step"][-6:-1] == STEP_INPUTS
     assert hd._ARRAY_INPUTS["velocity_lock"] == THICK
     assert registry._FIELD_LOCK_INPUTS[-2:] == THICK
     assert not set(THICK) & set(hd._FIELD_LOCK_SIGNATURE)

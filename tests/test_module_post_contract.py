@@ -401,8 +401,8 @@ def test_new_post_step_inputs_table():
     Mutant: a name dropped or the order changed -> red."""
     from kelp.api import HOOK_INPUTS
     new = _ICE_INPUTS + ("depth_nn", "lon_geo", "lat_geo", "cal_md0", "cal_md", "cal_dyear")
-    assert HOOK_INPUTS["post_step"][-24:-10] == new
-    assert HOOK_INPUTS["post_step"][:-24] == (
+    assert HOOK_INPUTS["post_step"][-25:-11] == new
+    assert HOOK_INPUTS["post_step"][:-25] == (
         "t", "age", "dt", "time_dir", "z", "lon", "lat", "pid", "release_g", "g", "seed",
         "real_id", "module_id", "z_top", "z_bot", "status0", "reason0", "status", "reason")
     assert set(new) <= registry._HOOK_INPUT_NAMES
