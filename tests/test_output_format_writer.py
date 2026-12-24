@@ -1,6 +1,6 @@
 """Trajectory output format 2 (release 1.0) — the writer side.
 
-Described in docs/io_and_time.md §5 and §6: the lazy, crash-safe restart
+Described in docs/io_and_time/output.md §5 and docs/io_and_time/restarts.md §6: the lazy, crash-safe restart
 block that carries the release positions, and the format-2 schema (record
 dimension ``time``, CF trajectory attributes, release variables, NaN fills,
 independent lazy velocity variables) on both backends.

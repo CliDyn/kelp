@@ -639,7 +639,8 @@ def _block(settings):
     decision = SimpleNamespace(
         module="sea_ice", floor=0.01, conc_var="a_ice", units_attribute=None, scale=1.0,
         units_text="fraction (max 0.9)", frame_text="geographic", discrete=False,
-        clock_text="mean", cadence_s=86400.0, n_records=3, wet_mask_text=None)
+        clock_text="mean", cadence_s=86400.0, n_records=3, wet_mask_text=None,
+        on_sides=False)
     config = SimpleNamespace(mode=SimpleNamespace(var_u="uice", var_v="vice"),
                              numerics=SimpleNamespace(dt=3600.0))
     return info_block(decision, config, SeaIce.parse_config({"conc_var": "a_ice", **settings}))

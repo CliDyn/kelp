@@ -224,9 +224,12 @@ ROWS: Tuple[CapabilityRow, ...] = (
                   "windage", True, _SIDE_3D),
     CapabilityRow("side_3d_stokes", "numba", "side", "z_level", "*", "*",
                   "stokes", True, _SIDE_3D),
+    CapabilityRow("side_3d_sea_ice", "numba", "side", "z_level", "*", "*",
+                  "sea_ice/two_state", True, _SIDE_3D),
     CapabilityRow("side_3d", "numba", "side", "z_level", "*", "*", "*", False,
                   "with velocities on the cell sides a 3-D run takes buoyancy, dvm, biofouling, "
-                  "regulated_sinking, bgc_traits, windage and stokes"),
+                  "regulated_sinking, bgc_traits, windage, stokes and sea_ice with mode: "
+                  "two_state"),
     CapabilityRow("buoyancy_2d", "*", "*", "2d", "*", "*", "buoyancy", False,
                   "buoyancy needs a 3-D run (mode.Fdrift3D: true)"),
     CapabilityRow("buoyancy_sigma", "numba", "fesomc", "sigma", "*", "*", "buoyancy", True,
@@ -269,15 +272,20 @@ ROWS: Tuple[CapabilityRow, ...] = (
                   "sea_ice/two_state", True, "two-state ice on the FESOM2 node mesh"),
     CapabilityRow("sea_ice_two_state_healpix", "numba", "healpix", "*", "*", "*",
                   "sea_ice/two_state", True, "two-state ice on the HEALPix dual mesh"),
+    CapabilityRow("sea_ice_two_state_side", "numba", "side", "2d", "*", "*",
+                  "sea_ice/two_state", True, "two-state ice of the containing cell"),
     CapabilityRow("sea_ice_two_state_other", "*", "*", "*", "*", "*", "sea_ice/two_state", False,
-                  "two-state ice runs on fesom2 or healpix (z-levels in 3-D) in this version"),
+                  "two-state ice runs on fesom2, on healpix or on meshes with velocities on the "
+                  "cell sides (z-levels in 3-D) in this version"),
     CapabilityRow("sea_ice_fesom2", "numba", "fesom2", "2d", "*", "off", "sea_ice/pure", True,
                   "pure-ice mode on the FESOM2 node mesh"),
     CapabilityRow("sea_ice_healpix", "numba", "healpix", "2d", "*", "off", "sea_ice/pure", True,
                   "pure-ice mode on the HEALPix dual mesh"),
+    CapabilityRow("sea_ice_side", "numba", "side", "2d", "*", "off", "sea_ice/pure", True,
+                  "pure-ice mode with the ice of the containing cell"),
     CapabilityRow("sea_ice_other", "*", "*", "*", "*", "*", "sea_ice/pure", False,
-                  "pure-ice mode runs 2-D on fesom2 or healpix with horizontal diffusion off in "
-                  "this version"),
+                  "pure-ice mode runs 2-D on fesom2, on healpix or on meshes with velocities on "
+                  "the cell sides, with horizontal diffusion off, in this version"),
     CapabilityRow("default", "*", "*", "*", "*", "*", "*", True,
                   "the fixed-step Euler, RK2 and RK4 paths"),
 )

@@ -60,7 +60,7 @@ Methods and code linkage only (no experiment results); 2 new TikZ figures, 5 new
 
 ## In-run statistics (2026-12-01)
 
-The optional `statistics:` section, documented against `docs/statistics.md`, `docs/configuration.md` §7 and the
+The optional `statistics:` section, documented against `docs/statistics.md`, `docs/configuration/statistics_section.md` §7 and the
 code; a new chapter 18 (`chapters/18-statistics.tex`; the agent skills chapter moved to 19, `chapters/19-agent-skills.tex`); 3 new TikZ figures, 3 new tables in the chapter, 1 cost table in Ch 17, 2 key
 tables in App A, 1 symbol table in App C. `main.pdf`: 152 pages (128 before), 0 overfull boxes, all
 cross-references and citations resolved.

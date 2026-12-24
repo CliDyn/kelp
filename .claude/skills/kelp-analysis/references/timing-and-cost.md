@@ -1,5 +1,11 @@
 # Timing numbers and cost comparisons from run logs
 
+Steady step = the **median** of `step=` over steps ≥ 2 with `io < 0.5 s`, of the
+worst process; never "mean of the last 5 steps" (it caught a snapshot-read step
+and inflated a reported number: 1.187 → 0.997 s clean). Tag contaminated rows
+in the metrics file (`pre_fix`) instead of deleting them; logs → metrics table →
+figures as three scripts so any reported number regenerates with one command.
+
 Read when quoting a range or a speed number, splitting a phase per event, or answering
 "is re-running cheaper than storing?". The steady-step rule is in the skill itself.
 
@@ -36,7 +42,7 @@ Read when quoting a range or a speed number, splitting a phase per event, or ans
   of seeded pairs with `pair_separation`, a sampling error with
   `classes`, and fate-conditioned splits via two-pass `groups`):
   a `statistics:` section answers them in the first run for a `stat=` phase per step (cost
-  per item in `docs/statistics.md` §11), and `statistics.trajectories: none`,
+  per item in `docs/statistics/memory_and_cost.md` §11), and `statistics.trajectories: none`,
   `{sample: p, seed: s}` or `{every_nth: N}` removes the write term or cuts it to about
   `p` or 1/N. A question decided after the
   run still needs stored records or a re-run.

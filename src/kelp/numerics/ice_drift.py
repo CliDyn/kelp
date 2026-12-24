@@ -1286,7 +1286,12 @@ def lock_stage(lock: LockTerms, mesh, s: float, time_dir: float, lon, lat, U, V,
     -------
     (U_eff, V_eff, ok_eff)
         New float64 arrays and an array of ``ok``'s dtype.
+
+    With velocities on the cell sides: :func:`kelp.numerics.side_ice.side_lock_stage`.
     """
+    if mesh.sides is not None:
+        from .side_ice import side_lock_stage
+        return side_lock_stage(lock, mesh, s, time_dir, lon, lat, U, V, ok, mask, am=am)
     alpha = lock.alpha if sl is None else lock.alpha[sl]
     alpha = np.ascontiguousarray(alpha, dtype=np.float64)
     n = alpha.shape[0]
@@ -1585,7 +1590,8 @@ def ice_step_2d(state: ParticleState, vel, vel_next, dt_to_next, mesh,
     the stage fractions (interpolation mode ``c * dt / dt_to_next``, 0
     without a next record; discrete mode 1), runs the kernel on
     ``state.alive_mask`` and returns the new state with the stage-1 masked
-    velocity as ``u``, ``v``.
+    velocity as ``u``, ``v``.  With velocities on the cell sides:
+    :func:`kelp.numerics.side_ice.side_ice_step`.
     """
     if order not in _KERNELS:
         raise ValueError(f"ice step order must be 1, 2 or 4, got {order!r}")
@@ -1599,6 +1605,9 @@ def ice_step_2d(state: ParticleState, vel, vel_next, dt_to_next, mesh,
         _validate_time_aware_kwargs(vel_next, dt_to_next)
     else:
         _validate_time_aware_inputs(vel, vel_next, dt_to_next, dt)
+    if mesh.sides is not None:
+        from .side_ice import side_ice_step
+        return side_ice_step(state, vel, vel_next, dt_to_next, mesh, dt, time_dir, ice, order)
     fields = _ice_fields(vel, vel_next, ice.conc_name,
                          discrete=ice.discrete, start=False)
     start = _ice_fields(vel, vel_next, ice.conc_name,

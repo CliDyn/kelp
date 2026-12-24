@@ -1732,11 +1732,12 @@ def _shared_fields_tag(config, primary_mask=None, ice_thick=None,
     added = _added_read_vars(config)
     if added:
         ident["statistics_variables"] = sorted(set(added))
-    # pure ice: the concentration rides the scalar payload, and HEALPix reads
-    # with ``ice`` leave non-finite u, v unzeroed
+    # pure ice: the concentration rides the scalar payload, and the reads on
+    # HEALPix (``ice``) and on cell sides (``keep_gaps``) leave non-finite u, v
+    # unzeroed
     if primary_mask is not None:
         ident["ice_conc"] = str(primary_mask[1])
-        if config.mesh.type == "healpix":
+        if config.mesh.type == "healpix" or config.numerics.uv_interp == "side":
             ident["ice_no_zero"] = 1
     if ice_thick is not None:
         ident["ice_thick"] = str(ice_thick)
@@ -3219,7 +3220,8 @@ def _run_single_realization(
         _apply_max_levels(mesh, mode)
     # the reader's mesh-relative dataset hook, at every entry (after the
     # cut above: it sees the levels in use), with this call's mode
-    _prepare_dataset(reader, mesh, ds, mode)
+    _prepare_dataset(reader, mesh, ds, mode,
+                     ice=getattr(modules, "primary_mask", None) is not None)
     probe_fn = getattr(reader, "probe_uv_layout", None)
     if uv_vertical_option == "linear" and probe_fn is not None:
         # the layout facts of run_tracking's pre-writer probe, for direct
@@ -3396,7 +3398,8 @@ def _run_single_realization(
     recon_enabled = use_tinterp and numerics.temporal_reconstruction == "pchip"
     requested_ahead = _background_depth(numerics)
     # a pure-ice run: the ice step's arguments (the scratch of every step) and,
-    # on HEALPix, the pure-ice read of every record (open water, no zeroing)
+    # on HEALPix and on cell sides, the pure-ice read of every record (open
+    # water, no zeroing)
     ice_args = None
     ice_read_kwargs = None
     if ice_decision is not None:
@@ -3416,6 +3419,8 @@ def _run_single_realization(
                                                   floor=ice_decision.floor,
                                                   scale=ice_decision.scale,
                                                   thick_var=_primary_thick(modules))}
+        elif mesh.sides is not None:
+            ice_read_kwargs = {"keep_gaps": True}
     # auxiliary streams (data.aux_streams): their reads share the primary's
     # single background reader (one queue), so reader calls never overlap
     _stream_queue = _ReadQueue() if aux_streams else None
@@ -4430,8 +4435,12 @@ def _run_single_realization(
                 neighbors=neighbors)
             state_before = None
         if coast_rule:      # the drift and the diffusion kick are both in the end point
+            _stepped = state.status
             state, _n = _end_on_land(state_pre, state, mesh, strand=beach_enabled)
             on_land[0] += 0 if beach_enabled else _n
+            if ice_args is not None and _n:
+                # the step left the water, as one that leaves the mesh does
+                ice_args.outside[state.status != _stepped] = 1
 
         # The vertical column step of the physics modules: after the step
         # function, before the periodic fold; its outcomes are the
@@ -5944,6 +5953,8 @@ def _preflight_run_modules(config, mesh, reader, ds, run_modules, *, init_state,
                 d = decision_of(start, starts.index(start))
                 kw["ice"] = IceReadArgs(conc_var=d.conc_var, floor=d.floor, scale=d.scale,
                                         thick_var=_primary_thick(run_modules))
+            elif run_modules.primary_mask is not None and mesh.sides is not None:
+                kw["keep_gaps"] = True
             return reader.read_velocities(ds, idx0, mesh, config.mode,
                                           diffusion=config.numerics.diffusion, **kw)
 
@@ -6641,7 +6652,7 @@ def _run_tracking(config, verbose, output_path, checkpoint_freq, temporal_interp
     # below reads the dataset on the mesh (the sampling and dry-mask probes)
     # and before the writer exists, so its refusals leave no output file;
     # run_single_realization runs it again at each realization's entry
-    _prepare_dataset(reader, mesh, ds, config.mode)
+    _prepare_dataset(reader, mesh, ds, config.mode, ice=primary_mask is not None)
     # the source of the vertical kick, before any preflight (one function with
     # `kelp info`); the start of a run depends on how it reads the time axis
     az_config = config

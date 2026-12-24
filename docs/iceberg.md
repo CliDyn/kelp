@@ -16,15 +16,15 @@ salinity), the 10-m wind, and the sea ice. One particle can also stand for sever
 equal icebergs that are released together.
 
 **To set up a run:** copy `examples/config_iceberg.yaml`, set the paths, give the sizes in
-the seed file ([§5](iceberg_inputs.md)), and read what `kelp info` prints.
+the seed file ([§5](iceberg/inputs.md)), and read what `kelp info` prints.
 
 | Question | Page |
 |---|---|
 | Which keys are there, which melt law, why is my run refused? | this page: §3, §12, §13 |
-| Which fields and units, the seed file, 2-D output, regional meshes and ice shelves | [iceberg_inputs.md](iceberg_inputs.md): §4 to §7 |
-| What is in the output, how much ice is left, where the meltwater enters | [iceberg_output.md](iceberg_output.md): §8, §9 |
-| How drift, melt, capsize, grounding and breakup are computed, sources | [iceberg_physics.md](iceberg_physics.md): §2, §10, §14 |
-| Follow the fragments and the meltwater in further runs | [iceberg_meltwater.md](iceberg_meltwater.md): §11, `examples/config_iceberg_meltwater.yaml` |
+| Which fields and units, the seed file, 2-D output, regional meshes and ice shelves | [iceberg/inputs.md](iceberg/inputs.md): §4 to §7 |
+| What is in the output, how much ice is left, where the meltwater enters | [iceberg/output.md](iceberg/output.md): §8, §9 |
+| How drift, melt, capsize, grounding and breakup are computed, sources | [iceberg/physics.md](iceberg/physics.md): §2, §10, §14 |
+| Follow the fragments and the meltwater in further runs | [iceberg/meltwater.md](iceberg/meltwater.md): §11, `examples/config_iceberg_meltwater.yaml` |
 
 The sections keep their numbers over all pages.
 
@@ -53,7 +53,7 @@ record. A reason does not have to be a failure here.
 | `OUTSIDE` (`3`) | `INTERPOLATION_FAILED` (`1`) or `OUT_OF_BOUNDS` (`2`) | Released on land, outside the mesh or under an ice shelf. It never moves or melts. |
 | `EXPIRED` (`5`) | `NONE` (`0`) | Reached `time.max_age_days`, drifting or aground. |
 
-An iceberg is never `BEACHED`. At a coast it slides along or stays, and it may drift away later ([§7](iceberg_inputs.md)).
+An iceberg is never `BEACHED`. At a coast it slides along or stays, and it may drift away later ([§7](iceberg/inputs.md)).
 
 The depth of an iceberg is always 0, also when it is aground, because `z` is the
 depth of its water line. All seeds must therefore start at depth 0.
@@ -77,11 +77,11 @@ the valid values. A key set to `null` counts as not given.
 | `current` | — | `draft_mean` | `draft_mean` (3-D runs) or `surface`. |
 | `lock` | — | `true` | The iceberg moves with dense sea ice. |
 | `lock_strength` | — | `true` | The strength of the ice counts too; `false`: the concentration alone. |
-| `lock_max_length_m` | m | none | Icebergs longer than this are not carried by the ice ([§2.3](iceberg_physics.md)); above 0. Refused with `lock: false`. |
+| `lock_max_length_m` | m | none | Icebergs longer than this are not carried by the ice ([§2.3](iceberg/physics.md)); above 0. Refused with `lock: false`. |
 | `thickness_source` | — | `volume` | The role read for the strength: `volume` (per area) or `thickness` (of the floes). |
 | `decay` | — | `true` | `false`: no melt and no erosion. Capsize and grounding still work. |
 | `coeffs` | — | `martin_adcroft2010` | `martin_adcroft2010` or `england2020`: the coefficients of the melt at the base and the sides. |
-| `basal_law` | — | `weeks_campbell1973` | `weeks_campbell1973` or `three_equation`: the law of the melt at the base ([§2.4](iceberg_physics.md)). |
+| `basal_law` | — | `weeks_campbell1973` | `weeks_campbell1973` or `three_equation`: the law of the melt at the base ([§2.4](iceberg/physics.md)). |
 | `basal_level` | — | `keel` | `keel` (3-D runs) or `surface`: the temperature for the base, and for the three equations also the salinity. |
 | `slip_ref` | — | `keel` | The water whose speed past the iceberg melts the base: `keel` (3-D runs with `current: draft_mean`), the layer that holds the keel; or `current`, the current that moves the iceberg. |
 | `slip_background` | m s-1 | `0.0` | The speed at the base that the ocean output does not have, such as tides; 0 to 0.3. Only for the melt at the base. |
@@ -93,13 +93,13 @@ the valid values. A key set to `null` counts as not given.
 | `slip_floor` | m s-1 | `0.01` | The least speed of the water past the iceberg; 0 to 0.1. |
 | `basal_factor`, `side_factor`, `erosion_factor` | 1 | `1.0` | Multiply the melt at the base, the melt at the sides and the erosion by waves; 0 to 100. 0 switches the process off. |
 | `capsize` | — | `true` | Icebergs may roll over. |
-| `breakup` | — | `none` | `none`, `england2020`, or `huth2022` ([§10](iceberg_physics.md)). `huth2022` needs `decay: true`. |
+| `breakup` | — | `none` | `none`, `england2020`, or `huth2022` ([§10](iceberg/physics.md)). `huth2022` needs `decay: true`. |
 | `breakup_rate_per_day` | day^-1 | `4.0` | Mean number of fragments broken off per day; in `(0, 100]`, and `breakup_rate_per_day * dt / 86400` at most `8`. Only with `breakup: england2020`; refused otherwise. |
 | `breakup_youngs_modulus` | Pa | `1.0e+8` (`england2020`), `1.0e+7` (`huth2022`) | Effective Young's modulus of ice; in `[1.0e+6, 1.0e+10]`. Sets the fragment length `l`. Only with `breakup: england2020` or `huth2022`; refused with `none`. |
 | `breakup_yield_stress` | Pa | `2.5e+5` | Yield stress of ice; in `[1.0e+3, 1.0e+7]`. Sets the critical underwater foot length `l_f`. Only with `breakup: huth2022`; refused otherwise. |
 | `seed` | — | `numerics.diffusion.seed` (default `0`) | Random seed for the Poisson breakup draw; integer in `[0, 2^64)`. Only with `breakup: england2020`; refused otherwise. |
 | `grounding` | — | `true` | Icebergs may run aground. |
-| `boundaries_as_coast` | — | `false` | Must be `true` on a regional mesh; every edge then acts as a coast, also the open ones ([§7](iceberg_inputs.md)). |
+| `boundaries_as_coast` | — | `false` | Must be `true` on a regional mesh; every edge then acts as a coast, also the open ones ([§7](iceberg/inputs.md)). |
 | `rho_berg` | kg m-3 | `850.0` | Density of the iceberg; between 800 and 920. |
 | `rho_water` | kg m-3 | `1025.0` | Density of the water; between 1000 and 1040. |
 | `c_air`, `c_water` | 1 | `1.3`, `0.9` | Drag coefficients of the wind drift; above 0. |
@@ -180,7 +180,7 @@ time, because `lock` then moves the iceberg through the water as fast as the ice
 icebergs longer than 80 km moved nearly twice as far with the ice as observed; shorter ones moved
 about as far as observed. For giant icebergs in the pack set `lock_max_length_m`, for example
 `lock_max_length_m: 80000` (metres): longer icebergs then drift as with `lock: false`, and shorter
-ones still move with the ice ([§2.3](iceberg_physics.md)). The value of 80 km rests on only 12 observed icebergs longer
+ones still move with the ice ([§2.3](iceberg/physics.md)). The value of 80 km rests on only 12 observed icebergs longer
 than that, so compare a run without the limit.
 
 Choose another speed when you know the tides of your region or your ocean output holds them:
@@ -308,7 +308,7 @@ threads work as in every run.
 3. **Only icebergs in a run.** Diffusion and all other physics modules are refused. To
    track fragments and meltwater with passive 3-D advection and vertical mixing, use
    `utils/iceberg_seeds.py` to chain the parent run, the fragment run, and the meltwater
-   run ([§11](iceberg_meltwater.md)).
+   run ([§11](iceberg/meltwater.md)).
 4. **Forward runs only**, because melt and grounding cannot be undone.
 5. **A 3-D run needs the vertical velocity `w`**, although icebergs do not use it. For a HEALPix
    store without `w`, see `w_reconstruction.md` §6.
@@ -321,14 +321,14 @@ threads work as in every run.
    say which one and which background speed a result has.
 9. **The freezing point uses practical salinity.** With the Absolute Salinity of TEOS-10 output it
    is about 0.01 °C off.
-10. **Thin sea ice does not hold icebergs** ([§2.3](iceberg_physics.md)). Set `lock_strength: false` if the
+10. **Thin sea ice does not hold icebergs** ([§2.3](iceberg/physics.md)). Set `lock_strength: false` if the
    concentration alone should decide.
 11. **`ocean_max_interval_d` is checked only when the module reads the ocean itself.** With
     `current: surface` and `decay: false` it does not.
 12. **The bed is that of the nearest node**, one depth for the whole iceberg, however long it is. Where an
-    iceberg runs aground, and how long it rests, therefore depend on the resolution of the mesh ([§2.7](iceberg_physics.md) and
+    iceberg runs aground, and how long it rests, therefore depend on the resolution of the mesh ([§2.7](iceberg/physics.md) and
     point 2).
-13. **The coast is that of the mesh.** Icebergs slide along its edges without friction ([§7](iceberg_inputs.md)).
+13. **The coast is that of the mesh.** Icebergs slide along its edges without friction ([§7](iceberg/inputs.md)).
 14. **An iceberg is a rectangle.** Its mass is length × width × thickness × density. Real giant icebergs
     fill less than the rectangle around them: for A68A it gives 7,030 km² instead of the observed 5,719 km².
     Where the area is known, give the length and `width_m` = area / length; the mass and the meltwater are

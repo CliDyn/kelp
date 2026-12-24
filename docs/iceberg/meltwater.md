@@ -3,7 +3,7 @@
 > **Covers:** the chain of three runs (icebergs, fragments, meltwater) and the tool
 > `utils/iceberg_seeds.py` between them: commands, complete configurations, clock and run
 > lengths, the choice of `--mass`, how to read the answer, limits.
-> The sections keep their numbers over all pages of this guide; the index is in `iceberg.md`.
+> The sections keep their numbers over all pages of this guide; the index is in [iceberg.md](../iceberg.md).
 >
 > **Code:** `utils/iceberg_seeds.py:Store`,
 > `utils/iceberg_seeds.py:fragments`,
@@ -56,7 +56,7 @@ daily means of 2005 carry the end of their day as time stamp, so the first recor
 2 January and the runs start there. Run A stops after 360 days, so that runs B and C still
 have forcing for the last fragments and their meltwater. Replace the placeholder paths with
 the files on your system. A regional mesh needs `boundaries_as_coast: true` in runs A and B
-([§2.5](iceberg_physics.md)).
+([§2.5](physics.md)).
 
 **Run A (`config_bergs_a.yaml`) — parent icebergs with breakup:**
 
@@ -317,7 +317,7 @@ statistics:
   produces one store and works directly. Shards of a run may be merged first with
   `utils/concat_trajectories.py` or passed to `utils/iceberg_seeds.py` as separate stores
   in order. If a run was executed as a chain of separate stores (one store per time
-  segment), join the segments along time first (`docs/io_and_time.md` §5.7): passing a
+  segment), join the segments along time first (`docs/io_and_time/output.md` §5.7): passing a
   later segment alone is refused whenever an iceberg already carries losses from earlier
   records.
 
@@ -377,7 +377,7 @@ last release step 124: the next run needs time.n_steps of at least 125; with num
   many seeds were adjusted. For `meltwater`, if no earlier record shows a draft, the water
   starts at the surface and the count is printed.
 - **Fragments rolling immediately in run B.** A fragment starts as a block of length `3 l`,
-  width `l`, and thickness `H`. The capsize criterion of [§2.6](iceberg_physics.md) rolls any iceberg whose
+  width `l`, and thickness `H`. The capsize criterion of [§2.6](physics.md) rolls any iceberg whose
   `W / H` is below `sqrt(6 * r * (1 - r))` (`0.9217` at default densities). Fragments
   therefore capsize at once in run B whenever `l / H < 0.9217`: for default densities this
   occurs for thicknesses above about `192` m with `E = 1.0e+7` Pa (`huth2022` default) and

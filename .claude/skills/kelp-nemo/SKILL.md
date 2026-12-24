@@ -62,15 +62,16 @@ output. The default `tpoint` path is 2-D, E/N-aligned grids only.
    decide whether that is acceptable; there is no real z* yet. In 3-D,
    `diffusion.scheme: uniform` with `kh_zonal == kh_meridional` and vertical
    mixing (`diffusion.az_enabled: true` with `az_const` or W-point `var_az`)
-   run on `[z_top, bed]` (`bed = floor - 1e-3 m`): kicks into dry cells or
-   below the end cell's bed are rejected (keeping the projected end-of-flow
-   position), and `A_z` goes linearly to zero at each cell's actual floor
-   (including partial and thick bottom cells). On real grids the curvature
-   check above thin partial bottom cells often warns: set
+   run on `[z_top, bed]` (`bed = floor - 1e-3 m`): kicks into dry cells, over a
+   closed raster border, or below the end cell's bed are rejected (keeping the
+   projected end-of-flow position), and `A_z` goes linearly to zero at each
+   cell's actual floor (including partial and thick bottom cells). On real grids
+   the curvature check above thin partial bottom cells often warns: set
    `diffusion.az_dt_sub_max`, use a smaller `numerics.dt`, or accept the
-   warning near the bed (`docs/nemo.md` Section 4b).
+   warning near the bed (`docs/nemo.md` §4b).
 6. **Seeds**: `lon lat depth_m` with depth positive down (3-D). A seed on land
-   stays put with zero velocity without a physics module; in a 3-D run with a
+   stays put with zero velocity without a physics module and without beaching
+   (with a module or beaching, it ends `OUTSIDE`); in a 3-D run with a
    diffusion kick (`Kh > 0` or vertical mixing active), a seed below a wet
    cell's floor moves up to the bed on its first step and drifts thereafter.
    Check seed cells against the mesh's `tmask` first.
@@ -103,22 +104,26 @@ Salinity, e.g. `thetao_con`, `so_abs`), the default `eos80` for `ln_eos80` (pote
 variables refuse) and return the T-cell value, NaN on land (3-D: also at or below the
 column's floor, where the velocity is zero).
 
-## Physics modules
+## Physics modules and beaching
 
 In 3-D (`mesh.nemo_grid: cgrid`, `mode.Fdrift3D: true`), `buoyancy` (constant speeds and settling laws), `dvm`,
-`biofouling`, `regulated_sinking`, and `bgc_traits` run on the containing cell's floor (held 1 mm above the
-floor; a particle clamped `ALIVE` moves with the bottom current on a flat floor but stops at the next step up, so
-read no transport of bed particles up a slope or over a shelf break from such a run), cell layer thickness, and cell
-scalars (linear in time; lowest wet layer holds at the bed; land is never valid; one thin partial bottom cell
-sets `dz_min` for `dvm` sub-steps and layer guards). In 2-D (`mode.Fdrift2D: true`), `windage`, `stokes`
-(with `cf_latlon` auxiliary streams and optional `uniform` horizontal diffusion), and `bgc_traits` run. With any
-physics module, a particle whose step (drift plus any diffusion kick) ends in a land cell
-becomes `OUTSIDE` / `OUT_OF_BOUNDS` at its step-start position and a particle released on land ends at once,
-with both counts printed at the end of the run (coast or open edge
-of a crop: the last position tells, `docs/nemo.md` §5b); choose `numerics.dt` so one step moves a particle by less than
-one cell width, because a step that jumps over a narrow strip of land and ends in water is not detected. Still
-refused on NEMO C-grid: `windage` and `stokes` in 3-D, `oil`, `iceberg`, `sea_ice`, and using the NEMO C-grid itself as a
-`data.aux_streams` reader (stream readers are `cf_latlon`, `fesom2`, `healpix`).
+`biofouling`, `regulated_sinking`, `bgc_traits`, `windage`, and `stokes` (`source: waves`, with `cf_latlon`
+auxiliary streams) run on the containing cell's floor (held 1 mm above the floor; a particle clamped `ALIVE` moves
+with the bottom current on a flat floor but stops at the next step up, whereas waves and wind can lift a particle at
+the bed over a bottom step), cell layer thickness, and cell scalars (linear in time; lowest wet layer holds at the
+bed; land is never valid; one thin partial bottom cell sets `dz_min` for `dvm` sub-steps and layer guards). In 2-D
+(`mode.Fdrift2D: true`), `windage`, `stokes` (with `cf_latlon` auxiliary streams and optional `uniform` horizontal
+diffusion), and `bgc_traits` run. With any physics module and beaching off, a particle whose step (drift plus any
+diffusion kick) ends in a land cell becomes `OUTSIDE` / `OUT_OF_BOUNDS` at its step-start position and a particle
+released on land ends at once, with both counts printed at the end of the run (`docs/nemo.md` §5b). With
+`numerics.beaching` enabled (`criteria` must include `on_failure`, alone or with `coastal_element` or `stochastic`;
+`depth`, `use_eta`, `dry_mask_var`, and `zone_depth` are refused on fixed levels; `docs/beaching.md` §6), steps
+ending on land (in a dry cell or over a closed border of the raster) strand as `BEACHED` (reason `NONE`) at the
+step-start position in both 2-D and 3-D, with or without modules, while open edges of a crop stay `OUTSIDE` and
+seeds on land stay `OUTSIDE`. Choose `numerics.dt` so one step moves a particle by less than one cell width, because
+a step that jumps over a narrow strip of land and ends in water is not detected. Still refused on NEMO C-grid:
+`oil`, `iceberg`, `sea_ice`, and using the NEMO C-grid itself as a `data.aux_streams` reader (stream readers are
+`cf_latlon`, `fesom2`, and `healpix`).
 
 ## Pitfalls
 
@@ -138,19 +143,24 @@ refused on NEMO C-grid: `windage` and `stokes` in 3-D, `oil`, `iceberg`, `sea_ic
 - **A `sample_vars` typo** is caught at the startup probe, not silently dropped.
 - **Refused combinations**: `rk45`, `temporal_reconstruction: pchip`, `em`/`m1`,
   unequal `kh_zonal` and `kh_meridional` in 3-D, 3-D diffusion with
-  `nemo_partial_cells: porous`, beaching, `elem_search: walk` in 3-D,
+  `nemo_partial_cells: porous`, beaching without `on_failure` or with `depth` /
+  `use_eta` / `dry_mask_var` / `zone_depth`, `elem_search: walk` in 3-D,
   `mode.uv_vertical: linear`, `mode.max_levels` below the mesh's full
   interface count in 3-D, `Fdrift3D` / `var_az` / `ncinput_scalars` with
   `tpoint`, `var_az` not on W points or with missing values in wet cells at a
-  starting record, `windage` and `stokes` in 3-D, `oil`, `iceberg`, `sea_ice`,
+  starting record, `oil`, `iceberg`, `sea_ice`,
   and a `data.aux_streams` entry whose reader is the NEMO C-grid. Euler / RK2 /
   RK4 only.
-- **Particles on land without physics modules**: in 2-D, a seed on land or a
-  diffusion kick onto the first dry cell stays `ALIVE` without a current (only
-  later kicks move it); filter post hoc. In 3-D, horizontal diffusion kicks
-  into a dry cell or below the end cell's bed are rejected (`docs/nemo.md`
-  Section 4b), and when `3 sqrt(2 Kh |dt|)` exceeds the shortest wet-cell edge
-  the run warns. With physics modules a particle in a dry cell ends `OUTSIDE`.
+- **Particles on land without physics modules and without beaching**: in 2-D, a
+  seed on land or a diffusion kick onto the first dry cell stays `ALIVE` without
+  a current (only later kicks move it); filter post hoc, or enable
+  `numerics.beaching` (`criteria: [on_failure]`, `resuspension: auto`,
+  `min_wet_steps: 1` to hold particles at the coast). In 3-D, horizontal
+  diffusion kicks into a dry cell, over a closed raster border, or below the end
+  cell's bed are rejected (`docs/nemo.md` §4b), and when `3 sqrt(2 Kh |dt|)`
+  exceeds the shortest wet-cell edge the run warns. With physics modules
+  (beaching off) a particle in a dry cell ends `OUTSIDE`; with beaching it
+  strands as `BEACHED`.
 - **Discrete mode** (`temporal_interp: false`): `dt` must equal the record step.
   Use `temporal_interp: true` to sub-step.
 - A run cost: ORCA05 global 3-D, ~9000 particles: ~14 ms per RK4 step on 4

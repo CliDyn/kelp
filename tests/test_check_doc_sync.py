@@ -277,3 +277,98 @@ def test_find_drift_queries_the_given_root(tmp_path, monkeypatch):
     monkeypatch.chdir(elsewhere)
     drift = cds.find_drift(cds.load_map(p), root=repo)
     assert [d.path for d in drift] == ["src/a.py"]
+
+
+# --- the pages: links, sections, indexes, sizes ---
+
+
+def _guide(tmp_path, index="# T\n\n[One](t/one.md)\n", one="# One\n\n## 2. Two\n"):
+    (tmp_path / "docs" / "t").mkdir(parents=True)
+    (tmp_path / "docs" / "t.md").write_text(index)
+    (tmp_path / "docs" / "t" / "one.md").write_text(one)
+    return {"t": {"doc": "docs/t.md"}, "t_one": {"doc": "docs/t/one.md"}}
+
+
+def test_pages_in_order(tmp_path):
+    m = _guide(tmp_path, "# T\n\n[One](t/one.md) \u00a72, `t/one.md` \u00a72, [\u00a72](t/one.md), "
+                         "docs/t/one.md \u00a72; CF \u00a79.3 and RFC 7946 \u00a73.1.9\n\n"
+                         "```\n[in a code block](nowhere.md)\n```\n")
+    assert cds.check_links(tmp_path) == []
+    assert cds.check_pages(tmp_path, m) == []
+
+
+@pytest.mark.parametrize("text, problem", [
+    ("[x](t/two.md)", "docs/t.md:3: t/two.md does not exist"),
+    ("`docs/gone.md`", "docs/t.md:3: docs/gone.md does not exist"),
+    ("see docs/gone.md", "docs/t.md:3: docs/gone.md does not exist"),
+    ("`t/one.md` \u00a75", "docs/t.md:3: t/one.md has no section 5"),
+    ("[One](t/one.md) \u00a72, \u00a77", "docs/t.md:3: t/one.md has no section 7"),
+    ("[\u00a78](t/one.md)", "docs/t.md:3: t/one.md has no section 8"),
+])
+def test_link_or_section_that_leads_nowhere(tmp_path, text, problem):
+    _guide(tmp_path, f"# T\n\n{text}\n")
+    assert cds.check_links(tmp_path) == [problem]
+
+
+def test_reference_to_a_section_that_the_page_does_not_have(tmp_path):
+    _guide(tmp_path, one="# One\n\n## 2. Two\n\nas in \u00a72 and \u00a73\n")
+    assert cds.check_links(tmp_path) == ["docs/t/one.md:5: the page has no section 3"]
+
+
+def test_page_missing_in_the_index_or_the_map(tmp_path):
+    m = _guide(tmp_path, "# T\n")
+    del m["t_one"]
+    assert cds.check_pages(tmp_path, m) == ["docs/t/one.md: no entry in docs/doc_map.yaml",
+                                            "docs/t/one.md: not in the index docs/t.md"]
+
+
+def test_page_too_long(tmp_path, monkeypatch):
+    m = _guide(tmp_path)
+    long = tmp_path / "docs" / "t" / "one.md"
+    long.write_text("x" * (cds.MAX_PAGE + 1))
+    assert cds.check_pages(tmp_path, m) == [
+        f"docs/t/one.md: {cds.MAX_PAGE + 1} bytes, more than {cds.MAX_PAGE}: split it"]
+    monkeypatch.setitem(cds.OVERSIZE, "docs/t/one.md", cds.MAX_PAGE + 1)
+    assert cds.check_pages(tmp_path, m) == []
+    long.write_text("x" * (cds.MAX_PAGE + 2))
+    assert len(cds.check_pages(tmp_path, m)) == 1
+
+
+def test_skill_pages(tmp_path):
+    skill = tmp_path / ".claude" / "skills" / "s"
+    (skill / "references").mkdir(parents=True)
+    (tmp_path / "docs").mkdir()
+    (skill / "SKILL.md").write_text("[a](references/a.md)\n" + "x" * cds.MAX_SKILL)
+    (skill / "references" / "a.md").write_text("[b](b.md)\n" + "x" * cds.MAX_SKILL)
+    for name in ("b", "c"):
+        (skill / "references" / f"{name}.md").write_text("# T\n")
+    assert cds.check_pages(tmp_path, {}) == [
+        f".claude/skills/s/SKILL.md: {cds.MAX_SKILL + 21} bytes, more than {cds.MAX_SKILL}: split it",
+        ".claude/skills/s/references/c.md: no page of the skill links it"]
+
+
+def test_the_pages_of_this_repository():
+    root = _SCRIPT.parents[1]
+    assert cds.check_links(root) == []
+    assert cds.check_pages(root, cds.load_map(root / "docs" / "doc_map.yaml")) == []
+
+
+def test_history_gives_what_commits_since_gives(tmp_path):
+    import subprocess
+
+    def git(*args):
+        subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.org", *args],
+                       cwd=tmp_path, check=True, capture_output=True)
+    git("init", "-q")
+    (tmp_path / "src").mkdir()
+    for name in ("a", "b", "a"):
+        (tmp_path / "src" / f"{name}.py").write_text(name + str(len(list(tmp_path.rglob("*")))))
+        git("add", "-A")
+        git("commit", "-q", "--allow-empty", "-m", f"change {name}")
+        if name == "a" and "ref" not in locals():
+            ref = subprocess.run(["git", "rev-parse", "HEAD"], cwd=tmp_path, capture_output=True,
+                                 text=True).stdout.strip()
+    since = cds._history(tmp_path)
+    for path in ("src/a.py", "src/b.py", "src", "src/c.py"):
+        assert since(path, ref) == cds.commits_since(path, ref, root=tmp_path), path
+    assert len(since("src", ref)) == 2

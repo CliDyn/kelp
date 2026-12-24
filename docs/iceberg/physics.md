@@ -3,7 +3,7 @@
 > **Covers:** the current over the draft, wind drift, drift with the sea ice, melt and erosion,
 > the mass budget, capsize, grounding, the breakup schemes `england2020` and `huth2022`, and
 > the references.
-> The sections keep their numbers over all pages of this guide; the index is in `iceberg.md`.
+> The sections keep their numbers over all pages of this guide; the index is in [iceberg.md](../iceberg.md).
 >
 > **Code:** `src/kelp/modules/iceberg.py:iceberg_drift`,
 > `src/kelp/modules/iceberg.py:iceberg_lock`,
@@ -133,13 +133,13 @@ An iceberg whose present length (`berg_length`) is greater takes no share of the
 damps the waves at its sides. An iceberg of exactly this length or a shorter one moves with the
 ice as described above, and one that melts below the limit does so from the next step on. The
 limit is a plain threshold without a transition. By default there is none, and dense, strong ice
-carries icebergs of every length. [§3.1](iceberg.md) says when a limit helps.
+carries icebergs of every length. [§3.1](../iceberg.md) says when a limit helps.
 
 ### 2.4 Melt and erosion
 
 The rates use the ocean and the wind at the start of the step, the size of the iceberg
 at the start of the step, and the ice concentration at its end. `decay: false` switches
-all three processes off. [§3.1](iceberg.md) shows how to choose the laws and the strength of each process.
+all three processes off. [§3.1](../iceberg.md) shows how to choose the laws and the strength of each process.
 
 **Melt at the base** thins the iceberg. `basal_law` chooses between two laws. With
 `weeks_campbell1973` (the default) the melt grows with the speed of the water past the
@@ -325,7 +325,7 @@ the waterline, leaving a submerged foot whose upward buoyancy bends the overhang
 until a slab fractures and breaks off. In KELP, breakup runs at the end of each time step
 after melt, capsize, and grounding have been settled. The mass of the fragments leaves the
 parent iceberg in whole quanta and is recorded in `berg_calved`. The fragments are not
-tracked inside the same run; [§11](iceberg_meltwater.md) describes how to turn `berg_calved` into a follow-up run
+tracked inside the same run; [§11](meltwater.md) describes how to turn `berg_calved` into a follow-up run
 for the fragments and a third run for the meltwater.
 
 Both schemes describe rectangular fragments of length `3 l` and width `l`, with the

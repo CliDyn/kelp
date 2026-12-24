@@ -115,6 +115,11 @@ def get_reader(name: str):
     return _READERS[name]
 
 
+def stream_reader_names() -> list:
+    """The readers that ``data.aux_streams`` can name: those with ``open_stream``."""
+    return [n for n in sorted(set(_READERS) | set(_KNOWN_READERS)) if hasattr(get_reader(n), "open_stream")]
+
+
 def refuse_stream_only(reader, name: str) -> None:
     """Refuse a reader that reads auxiliary streams only (``stream_only =
     True``, e.g. ``cf_latlon``) as the reader of ``mesh.type``.
@@ -156,15 +161,18 @@ def set_meshpath(mesh_cfg) -> str:
     return path
 
 
-def _prepare_dataset(reader, mesh, ds, mode=None) -> None:
-    """Run the reader's optional ``prepare(mesh, ds[, *, mode_cfg])`` hook.
+def _prepare_dataset(reader, mesh, ds, mode=None, *, ice: bool = False) -> None:
+    """Run the reader's optional ``prepare(mesh, ds[, *, mode_cfg][, keep_gaps])`` hook.
 
     A hook whose signature has a parameter named ``mode_cfg`` (the
     convention of ``load_mesh``) gets ``mode`` — the run's ``ModeConfig``
     — by keyword; every other hook is called with ``(mesh, ds)``, so
     two-argument hooks work as before.  A call without a mode passes
     ``mode_cfg=None``, with which such a hook checks nothing that needs
-    the mode (the HEALPix hook checks u, v and w of a 3-D run).
+    the mode (the HEALPix hook checks u, v and w of a 3-D run).  ``ice``: the
+    run's own velocity is that of the sea ice (``ResolvedModules.primary_mask``);
+    a hook with a parameter ``keep_gaps``, that of ``read_velocities``, gets it
+    as True.
 
     The hook runs at every call: the engine keeps no record of what a mesh
     was prepared for (no dataset token, no level table, bed or reader
@@ -183,10 +191,11 @@ def _prepare_dataset(reader, mesh, ds, mode=None) -> None:
     prep = getattr(reader, "prepare", None)
     if prep is None:
         return
-    if "mode_cfg" in inspect.signature(prep).parameters:
-        prep(mesh, ds, mode_cfg=mode)
-    else:
-        prep(mesh, ds)
+    takes = inspect.signature(prep).parameters
+    kw = {"mode_cfg": mode} if "mode_cfg" in takes else {}
+    if ice and "keep_gaps" in takes:
+        kw["keep_gaps"] = True
+    prep(mesh, ds, **kw)
 
 
 def _apply_max_levels(mesh, mode, verbose: bool = False) -> None:
@@ -279,6 +288,7 @@ def _open_run_dataset(reader, mesh, config, verbose: bool = False, *,
     reader gets them as ``extra_vars`` (assembled like ``mode.sample_vars``
     in the yearly layout, and the pure-ice layout rules), the HEALPix
     reader's ``scalar_names`` end with them (:func:`_scalar_names`); with
+    velocities on the cell sides they are opened like ``passive_vars``.  With
     ``()`` (every other run) nothing changes.
 
     ``passive_vars`` (``ResolvedModules.primary_scalars``: the scalars of the
@@ -356,10 +366,12 @@ def _open_run_dataset(reader, mesh, config, verbose: bool = False, *,
         extra["extra_vars"] = tuple(str(n) for n in extra_vars)
     extra.update(_time_option_kwargs(config))
     extra.update(_dry_mask_kwargs(config))
+    in_mode = ((*extra_vars, *passive_vars) if extra_vars and mesh.sides is not None
+               else passive_vars)
     ds = reader.open_dataset(config.data.ncinput,
                              v_path=config.data.ncinput_v or None,
                              w_path=config.data.ncinput_w or None,
-                             mode_cfg=_open_mode(config, extra=passive_vars), **extra)
+                             mode_cfg=_open_mode(config, extra=in_mode), **extra)
     try:
         return apply_time_options(ds, config.data, config.mesh.type)
     except Exception:

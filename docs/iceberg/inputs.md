@@ -2,7 +2,7 @@
 
 > **Covers:** the fields the module reads with their units and record intervals, the columns of
 > the seed file, runs on surface output, coasts, regional meshes and ice shelves.
-> The sections keep their numbers over all pages of this guide; the index is in `iceberg.md`.
+> The sections keep their numbers over all pages of this guide; the index is in [iceberg.md](../iceberg.md).
 >
 > **Code:** `src/kelp/engine/coast.py:shelf_elements`,
 > `src/kelp/engine/coast.py:slide_along_edge`,
@@ -36,7 +36,7 @@ The module asks only for the fields that the chosen options use.
   DestinE). If the output has the thickness of the floes, map the role `thickness` and
   set `thickness_source: thickness`.
 - **Intervals between the records.** Records that are further apart than the three
-  limits of [§3](iceberg.md) are refused. A longer limit is a choice: with monthly means, for
+  limits of [§3](../iceberg.md) are refused. A longer limit is a choice: with monthly means, for
   example, storms and eddies are missing from the forcing.
 - **Without sea ice.** With `lock: false` the `ice_stream` may be left out. The erosion
   is then that of open water, and `kelp info` says so. An `ice_stream` that is given
@@ -51,7 +51,7 @@ The module asks only for the fields that the chosen options use.
 - **HEALPix files.** The ocean and the ice are read in the pixel order that the file states: a
   variable (usually `crs`) with the attributes `grid_mapping_name = "healpix"`, `healpix_nside`
   and `healpix_order`, which is `"nest"` or `"ring"`. Without `healpix_order` the order is
-  taken as `nest` (`healpix.md` §2).
+  taken as `nest` ([healpix.md](../healpix.md) §2).
 
 **Missing values.** A gap in a field does not stop the run. The module counts the steps
 for every iceberg:
@@ -76,7 +76,7 @@ are those of every seed file:
     lon  lat  depth  release_s  weight  cluster  length_m  width_m  thickness_m  scale
 
 Set `depth` to 0. Fill `release_s`, `weight` and `cluster` with 0 where they are not
-used. Delayed and pulsed releases work as in every run (`configuration.md` §6), and
+used. Delayed and pulsed releases work as in every run ([configuration/time.md](../configuration/time.md) §6), and
 `utils/split_seeds.py` keeps all columns.
 
 The following table has the ten size classes of the iceberg model of NEMO (Marsh et al.,

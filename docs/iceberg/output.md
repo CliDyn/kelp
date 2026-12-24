@@ -2,7 +2,7 @@
 
 > **Covers:** the output variables, what `kelp info` and the end of a job print, and in-run
 > statistics of the ice mass and the meltwater.
-> The sections keep their numbers over all pages of this guide; the index is in `iceberg.md`.
+> The sections keep their numbers over all pages of this guide; the index is in [iceberg.md](../iceberg.md).
 >
 > **Code:** `src/kelp/modules/iceberg.py:Iceberg`.
 > **Verified at:** see `docs/doc_map.yaml` (stamped via check_doc_sync --bless).
@@ -25,8 +25,8 @@
 | `berg_n_grounded`, `berg_n_refloated`, `berg_n_capsized` | once | 1 | How often the iceberg ran aground, floated again, capsized. |
 | `berg_n_held` | once | 1 | Steps held at a coast, an ice shelf or an open edge of a regional mesh. |
 | `berg_n_slid` | once | 1 | Steps in which the iceberg slid along one of them. |
-| `berg_n_locked` | once | 1 | Steps in the grip of the sea ice: the ice at the end of the step gives at least half of the velocity (`alpha` of [§2.3](iceberg_physics.md) is 0.5 or more). Never for an iceberg that was longer than `lock_max_length_m` at the start of the step. |
-| `berg_n_no_wind`, `berg_n_no_water`, `berg_n_no_ice`, `berg_n_no_bed` | once | 1 | Steps with a missing value ([§4](iceberg_inputs.md)). |
+| `berg_n_locked` | once | 1 | Steps in the grip of the sea ice: the ice at the end of the step gives at least half of the velocity (`alpha` of [§2.3](physics.md) is 0.5 or more). Never for an iceberg that was longer than `lock_max_length_m` at the start of the step. |
+| `berg_n_no_wind`, `berg_n_no_water`, `berg_n_no_ice`, `berg_n_no_bed` | once | 1 | Steps with a missing value ([§4](inputs.md)). |
 
 The three melt variables become kilograms with the quantum, which is a global attribute:
 
@@ -71,7 +71,7 @@ iceberg: 812 drifting, 41 aground, 147 melted; went aground 230 times, refloated
 The trailing `, <n> kg calved` is printed only when a breakup scheme is switched on. The
 three numbers of steps are sums over all icebergs since their release. The numbers of
 icebergs are numbers of particles: one with `scale` 100 counts once. If almost no step
-is in the grip of the ice although the region is covered, the ice is thinner than [§2.3](iceberg_physics.md)
+is in the grip of the ice although the region is covered, the ice is thinner than [§2.3](physics.md)
 needs.
 
 A warning follows when wind, water or bed values were missing in more than 1 % of the steps
@@ -81,7 +81,7 @@ of the icebergs in this job.
 
 ## 9. In-run statistics
 
-`statistics.md` explains the `statistics:` section. Two uses are made for icebergs. Both
+[statistics.md](../statistics.md) explains the `statistics:` section. Two uses are made for icebergs. Both
 need `quantum` equal to `mass_quantum_kg` and `units: kg`.
 
 ### 9.1 How much ice is left (`berg_mass`)

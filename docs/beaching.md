@@ -1,7 +1,7 @@
 # KELP beaching and resuspension
 
 > **Covers:** the beaching model — how a particle near the shore can strand (become BEACHED) and later re-float, the four stranding criteria, the stochastic stranding and release timescales, and how the post-step hook turns those decisions into status changes.
-> **Does not cover:** the YAML keys that switch beaching on and tune it (see `configuration.md` §3.2); the deterministic advection step that moves particles before the hook runs (see `time_integration.md`); how a particle's containing element and the coastal-element flags are computed (see `localization.md` and the mesh notes, [dev/mesh.md](dev/mesh.md)).
+> **Does not cover:** the YAML keys that switch beaching on and tune it (see `configuration/diffusion_and_beaching.md` §3.2); the deterministic advection step that moves particles before the hook runs (see `time_integration.md`); how a particle's containing element and the coastal-element flags are computed (see `localization.md` and the mesh notes, [dev/mesh.md](dev/mesh.md)).
 > **Code:** `src/kelp/numerics/beaching.py:evaluate_beaching`, `src/kelp/numerics/beaching.py:_bernoulli_draws`, `src/kelp/tracking.py:_apply_beaching_hook` (authoritative implementation).
 > **Verified at:** see `docs/doc_map.yaml` (stamped via check_doc_sync --bless).
 
@@ -13,7 +13,7 @@ the water. KELP models this with a **beaching layer**: a set of rules,
 applied once per tracking step, that can freeze a particle in place (mark it
 *beached*) and later release it (mark it *alive* again). This document explains
 what the layer decides and when, leaving the configuration keys to
-`configuration.md` §3.2.
+`configuration/diffusion_and_beaching.md` §3.2.
 
 The beaching layer is **off by default**. When it is disabled the tracking loop
 takes a different branch entirely and the output is byte-for-byte identical to a
@@ -38,7 +38,7 @@ is eligible for beaching as part of `COASTAL_STATUSES`, whereas `SETTLED` and
   open boundary or the velocity interpolation failed); it is permanently dead.
   A particle in the middle of the ocean gets this status too when it leaves the
   area of a wind or wave file its drift needs; the end of the run log counts
-  those (`surface_drift.md` §4.1).
+  those (`surface_drift/missing_data.md` §4.1).
 
 OUTSIDE is *sticky*: once a particle goes OUTSIDE it never comes back.
 Within the core statuses, **BEACHED is the reversible stranding state** — a
@@ -61,7 +61,7 @@ stranding. A `SETTLED` particle with reason `GROUNDED` (code 10,
 `0`). A particle that strands in its last step of motion is
 recorded as stranded in that step and expires at the start of the following
 one. The beaching hook leaves EXPIRED particles alone, so expiry cannot be
-undone (`configuration.md` §6).
+undone (`configuration/time.md` §6).
 
 Beaching is a **post-step decision layer**, not part of the numerical integrator.
 The integrator advances every mobile particle (`ALIVE`, and `SURFACED` when
@@ -84,7 +84,7 @@ fires. Three of the criteria (`depth`, `coastal_element`, and `stochastic`) are
 evaluated inside `evaluate_beaching`; the fourth (`on_failure`) is applied first
 by `_apply_beaching_hook` (§5). `on_failure` leaves icebergs alone too, so
 `numerics.beaching` has no effect on them: an iceberg that runs into a coast
-stays where the step began and may drift away later (`iceberg_inputs.md` §7).
+stays where the step began and may drift away later (`iceberg/inputs.md` §7).
 
 Throughout, the key quantity is the **raw column height** at the particle's
 nearest mesh node:
@@ -108,7 +108,9 @@ sits over the bottom right now. Two details matter:
   height rises and falls with the tide. A particle can be afloat one step and
   stranded the next purely because the water dropped beneath it.
 
-The four criteria:
+The four criteria (on meshes with velocities on the cell sides, such as NEMO
+`cgrid` and MITgcm, fixed levels replace drying depths and closed sides mark
+the coast; see §6):
 
 **`depth`** — strand the particle when the water over it is too shallow:
 `H_raw < depth_min`. This is the basic "ran aground" test. An optional dry-mask
@@ -239,7 +241,7 @@ dry flat draws no release chance at all.
 never resuspends under any policy and its `wet_streak` counter stays 0. The
 built-in `sea_ice` module (`modules.sea_ice` with `landfast: true`) sets
 `LANDFAST` and releases those particles through its own `post_step` kernel
-(`sea_ice.md` §5).
+(`sea_ice/pure.md` §5).
 
 
 **failure_reason interplay** (2026-08-16): the `on_failure` remap turns a
@@ -375,3 +377,113 @@ Two practical notes:
   enters Phase 2 already BEACHED, and if its anchor is wet and `min_wet_steps` is 1 it
   may release in the very same step — a grazing contact that beaches and re-floats at
   once. This is intended first-version behaviour, not a bug.
+
+
+## 6. Meshes with velocities on the cell sides
+
+On an Arakawa C-grid mesh (`mesh.nemo_grid: cgrid` or `mesh.type: mitgcm`,
+`Mesh.sides`), beaching and resuspension run in both 2-D and 3-D. The mesh has
+fixed z-levels with no drying cells, and the reader records which cell sides are
+closed (`SideGrid.closed_sides`: no flow at any level, land behind the side; a
+single-cell side that is not closed is an open edge of a regional mesh or crop).
+
+**Who reaches land.** The normal velocity on a closed side is zero, so the exact
+streamline of the ocean current never crosses it; a finite Runge-Kutta step can
+still overshoot into a dry cell, as on any mesh. Wind (`modules.windage`), waves
+(`modules.stokes`), and 2-D horizontal diffusion kicks (`numerics.diffusion`)
+reach land. In 3-D, a horizontal diffusion kick onto land is rejected instead
+(`nemo.md` §4b), so 3-D mixing alone strands no particle under `on_failure`,
+whereas 2-D mixing does.
+
+**Criteria and refused options.** `on_failure` is required in `criteria` (the
+default `criteria: [depth]` is refused). The four criteria mean:
+
+| Criterion | Behaviour on a side-velocity mesh |
+|---|---|
+| `on_failure` | **Required.** A step that ends on land -- either in a dry cell or by leaving the mesh over a closed side at the border of the model's arrays -- strands as `BEACHED`. |
+| `coastal_element` | A wet cell that has a closed side strands at once at any depth of the particle, even without a push toward land. |
+| `stochastic` | Strands with probability `1 - exp(-|dt| / t_beach)` per step inside wet cells that have a closed side (the only way to strand from 3-D horizontal mixing alone, because the shallow-water half of the zone does not apply). |
+| `depth` | **Refused.** Levels are fixed and nothing falls dry; `mesh.depth` is a corner maximum (and `0` in a 2-D file without bathymetry). |
+
+`side_checks.refuse_run` refuses invalid beaching settings before any output
+(and in `kelp info` and `FlowSampler`) with the messages:
+
+```text
+velocities on the cell sides (a C-grid) do not support: beaching.criteria <list> (give on_failure, which strands a step that ends on land, alone or with coastal_element or stochastic; depth has no meaning on fixed levels)
+velocities on the cell sides (a C-grid) do not support: beaching.use_eta, dry_mask_var and zone_depth (nothing falls dry on fixed levels)
+```
+
+`depth_min` and `rewet_hysteresis` have default values and have no effect on a
+side-velocity mesh.
+
+**The coast rule with beaching on.** A mobile particle (`ALIVE` or `SURFACED`,
+in 2-D or 3-D, with or without physics modules) whose step ends in a dry cell
+becomes `BEACHED` with reason `NONE` (`0`) at the position and depth where the
+step began (`tracking._end_on_land(..., strand=True)`). Because this runs before
+the vertical column step (which moves only `ALIVE` particles), a stranded
+particle does not settle. A seed placed on land at release was never in the
+water: it ends `OUTSIDE` (`OUT_OF_BOUNDS`) at the start of its first step
+("started in a land cell") and is never stranded. In the end-of-run summary,
+steps that stranded on land are reported under `beached`, not `outside`.
+
+**Resuspension.** Because fixed levels never fall dry, every wet cell counts as
+under water (`H_raw` stays infinite in `evaluate_beaching`), so `never` strands
+for good, `auto` releases after `min_wet_steps` steps (with `min_wet_steps: 1`
+in the same step, turning the coast into a wall where the particle waits),
+`stochastic` releases with probability `1 - exp(-|dt| / t_resuspend)` per step,
+and `auto_or_stochastic` applies both. Release returns the particle at its last
+wet position as `ALIVE` (reason `NONE`), and `wet_streak` checkpoints as on
+every other mesh.
+
+**Two typical setups on a side-velocity mesh.**
+
+Strand for good when a particle reaches land:
+
+```yaml
+numerics:
+  beaching:
+    enabled: true
+    criteria: [on_failure]
+    resuspension: never
+```
+
+Hold particles in the water at the coast (a wall that particles wait at, useful
+with 2-D horizontal diffusion or onshore wind):
+
+```yaml
+numerics:
+  beaching:
+    enabled: true
+    criteria: [on_failure]
+    resuspension: auto
+    min_wet_steps: 1
+```
+
+**Border cells, stage failures, and cell-side tolerance.**
+
+- **Land at the border of the arrays versus open edges.** Land in the outermost
+  row or column of a model raster has no dry cell in the mesh, so a step over it
+  leaves the mesh just as a step over an open edge of a regional crop does.
+  Whether a step that left the mesh ended on land or left over an open edge is
+  decided by the cell where the step began (`core/side_grid.py:coast_cells`):
+  wet cells that touch a closed side (by a side or a corner) and have no open
+  edge of their own are flagged as coastal for `on_failure`
+  (`mesh._elem_touches_coast`), whereas cells on an open edge are not. A step
+  that starts in a corner cell where a closed coast and an open edge of a crop
+  meet and leaves the mesh stays `OUTSIDE`. Conversely, if a step begins in a
+  coastal cell adjacent to such a corner cell, advection carries the particle
+  into that corner cell, and a 3-D mixing kick then leaves the mesh over the
+  open edge, the kick reverts the particle to its step-start coastal cell and
+  `on_failure` can count it as stranded (a step longer than one cell starting
+  in a coastal cell and jumping over an open edge is likewise counted as
+  stranded).
+- **Stage failures without beaching.** Without beaching enabled, a Runge-Kutta
+  stage that leaves the model arrays over a closed border reverts the particle
+  to its step-start position as `OUTSIDE` and keeps the reason
+  `INTERPOLATION_FAILED` ("interpolation failed"), whereas an end point outside
+  the arrays gets `OUT_OF_BOUNDS`. With beaching (`on_failure`), both remap to
+  `BEACHED` with reason `NONE` when the step began in a coastal cell.
+- **Waiting at the coast (`resuspension: auto`).** A particle that waits at the
+  coast under `resuspension: auto` can lie a few centimetres over the side of
+  its cell: containment counts a point as inside a cell up to `1e-6` of the
+  size of the cell (`_BARY_EPS` in `src/kelp/core/mesh.py`).

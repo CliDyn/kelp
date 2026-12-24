@@ -535,6 +535,8 @@ def _module_lines(config, reader, mesh, ds, primary_units=None, seeds=None):
                 thick = (src.thick if src is not None and src.kind == "primary" else None)
                 kw["ice"] = IceReadArgs(conc_var=d.conc_var, floor=d.floor, scale=d.scale,
                                         thick_var=thick)
+            elif resolved.primary_mask is not None and mesh.sides is not None:
+                kw["keep_gaps"] = True
             return reader.read_velocities(ds, idx0, mesh, config.mode, diffusion=diffusion,
                                           **kw)
 
@@ -987,7 +989,8 @@ def _cmd_info(args: argparse.Namespace) -> int:
         # the reader's mesh-relative checks, as a run makes them, with the
         # run's mode (a reader without the hook: nothing happens)
         try:
-            _prepare_dataset(reader, mesh, ds, config.mode)
+            _prepare_dataset(reader, mesh, ds, config.mode,
+                             ice=resolved is not None and resolved.primary_mask is not None)
         except Exception as exc:
             print(f"error: the dataset {config.data.ncinput!r} does not "
                   f"fit the mesh: {exc}", file=sys.stderr)
