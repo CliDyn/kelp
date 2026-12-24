@@ -41,8 +41,8 @@ arrays) and no ``final_hook``.
 
 **The 3-D step on cell sides** (``"side_3d"``):
 :func:`kelp.numerics.side_velocity.side_step_3d` with the same stage hook (whole
-arrays; the step makes its diffusion kicks itself).  A velocity lock is refused
-with it.
+arrays; the step makes its diffusion kicks itself).  It takes both kinds of
+velocity lock.
 
 **The velocity lock** (``terms.lock``, a
 :class:`kelp.numerics.ice_drift.LockTerms`; None: none of what follows
