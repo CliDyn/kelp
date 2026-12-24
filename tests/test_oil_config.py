@@ -423,8 +423,8 @@ def test_field_requirements():
     ice = shaped(FLAT, **BARE, **ICE).required_fields()[2]
     assert (ice.stream, ice.var, ice.role, ice.evaluator, dict(ice.params), ice.warn_interval_s) == (
         "ice", "conc", "active_stage", "masked_uv", {"floor": 0.01}, 86400.0)
-    assert shaped(FLAT, **BARE, **ICE, ice_max_interval_d=2).required_fields()[
-        2].warn_interval_s == 172800.0
+    ice = shaped(FLAT, **BARE, **ICE, ice_max_interval_d=2).required_fields()[2]
+    assert (ice.warn_interval_s, ice.cadence_key) == (172800.0, "ice_max_interval_d")
 
 
 def test_resources_and_boundaries():

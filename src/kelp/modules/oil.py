@@ -1406,7 +1406,8 @@ class Oil:
         if cfg["ice_ramp"]:
             out += (FieldRequirement(cfg["ice_stream"], "conc", "active_stage",
                                      evaluator="masked_uv", params={"floor": ICE_CONC_FLOOR},
-                                     warn_interval_s=86400.0 * cfg["ice_max_interval_d"]),)
+                                     warn_interval_s=86400.0 * cfg["ice_max_interval_d"],
+                                     cadence_key="ice_max_interval_d"),)
         return out
 
     def _has_wind_drag(self) -> bool:
