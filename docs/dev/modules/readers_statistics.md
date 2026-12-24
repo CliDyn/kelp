@@ -91,7 +91,9 @@
   without importing xarray or any reader. Notes: [readers.md](../readers.md),
   [config.md](../config.md).
 - **`readers/_sides.py`** — model-agnostic helpers for C-grid readers:
-  `compact_sides`, `gather`, and `w_from_side_fluxes`. Notes:
+  `compact_sides`, `gather`, `w_from_side_fluxes`, `az_at_interfaces`,
+  `refuse_other_times`, `refuse_speeds_on_land`, and `SideStreams` (sea-ice
+  auxiliary streams on C-grid meshes). Notes:
   [readers.md](../readers.md); reader guide
   [../writing_a_cgrid_reader.md](../../writing_a_cgrid_reader.md).
 - **`readers/structured.py`** — maps a logically rectangular grid onto a quad

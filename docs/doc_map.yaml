@@ -607,6 +607,8 @@ dev_integrators_side_and_ice:
   - src/kelp/numerics/ice_drift.py:lock_stage
   - src/kelp/numerics/side_velocity.py:apply_side_kicks
   - src/kelp/numerics/integrators.py:_ice_dispatch
+  - src/kelp/numerics/side_ice.py:side_ice_step
+  - src/kelp/numerics/side_ice.py:side_lock_stage
   doc: docs/dev/integrators/side_and_ice.md
   verified_at: fe1d793
 dev_integrators_step_functions:
@@ -676,14 +678,15 @@ dev_numerics:
 dev_numerics_diffusion_and_beaching:
   code:
   - src/kelp/numerics/diffusion.py:DiffusionStepArgs
+  - src/kelp/numerics/diffusion.py:az_field_kick
   - src/kelp/numerics/rng.py:comp_code
   - src/kelp/numerics/beaching.py:coastal_set
   - src/kelp/numerics/beaching.py:evaluate_beaching
   - src/kelp/numerics/beaching.py:_bernoulli_draws
-  - src/kelp/numerics/az_substeps.py:AzColumns
   - src/kelp/numerics/az_substeps.py:az_columns
-  - src/kelp/numerics/az_substeps.py:az_curvature_bound
-  - src/kelp/numerics/az_substeps.py:AzRecordMonitor
+  - src/kelp/numerics/az_substeps.py:az_dt_sub_max
+  - src/kelp/numerics/az_substeps.py:az_sub_steps
+  - src/kelp/numerics/az_substeps.py:sub_steps_text
   doc: docs/dev/numerics/diffusion_and_beaching.md
   verified_at: fe1d793
 dev_numerics_ice_drift:
@@ -694,6 +697,11 @@ dev_numerics_ice_drift:
   - src/kelp/numerics/ice_drift.py:ice_post_eval_stream
   - src/kelp/numerics/ice_drift.py:LockTerms
   - src/kelp/numerics/ice_drift.py:lock_stage
+  - src/kelp/numerics/side_ice.py:side_ice
+  - src/kelp/numerics/side_ice.py:side_lock_stage
+  - src/kelp/numerics/side_ice.py:side_step_records
+  - src/kelp/numerics/side_ice.py:side_ice_step
+  - src/kelp/numerics/side_ice.py:side_ice_inputs
   doc: docs/dev/numerics/ice_drift.md
   verified_at: fe1d793
 dev_numerics_interpolation:
@@ -778,6 +786,8 @@ dev_readers_cgrid:
   - src/kelp/readers/nemo/reader.py:_read_raster
   - src/kelp/readers/_sides.py:az_at_interfaces
   - src/kelp/readers/_sides.py:refuse_other_times
+  - src/kelp/readers/_sides.py:SideStreams
+  - src/kelp/readers/_sides.py:refuse_speeds_on_land
   doc: docs/dev/readers/cgrid.md
   verified_at: fe1d793
 dev_readers_fesom:
@@ -993,13 +1003,14 @@ diffusion:
   - src/kelp/numerics/diffusion.py:_philox_uint64
   - src/kelp/numerics/diffusion.py:_normal_pair
   - src/kelp/numerics/diffusion.py:DiffusionStepArgs
+  - src/kelp/numerics/diffusion.py:az_field_kick
   - src/kelp/numerics/diffusion.py:_loop_az_kick_sub_steps
-  - src/kelp/numerics/az_substeps.py:az_curvature_bound
-  - src/kelp/numerics/az_substeps.py:AzRecordMonitor
+  - src/kelp/numerics/az_substeps.py:az_columns
+  - src/kelp/numerics/az_substeps.py:az_dt_sub_max
+  - src/kelp/numerics/az_substeps.py:az_sub_steps
+  - src/kelp/numerics/az_substeps.py:sub_steps_text
   - src/kelp/tracking.py:_resolve_composition
   - src/kelp/core/config.py:resolve_composition
-  - src/kelp/numerics/az_substeps.py:AzColumns
-  - src/kelp/numerics/az_substeps.py:az_columns
   - src/kelp/numerics/side_velocity.py:apply_side_kicks
   - src/kelp/numerics/side_velocity.py:into_column
   - src/kelp/readers/__init__.py:check_az_source
@@ -1285,6 +1296,17 @@ sea_ice:
   code:
   - src/kelp/modules/sea_ice.py:SeaIce
   doc: docs/sea_ice.md
+  verified_at: fe1d793
+sea_ice_cgrid:
+  code:
+  - src/kelp/numerics/side_ice.py:side_ice
+  - src/kelp/numerics/side_ice.py:side_lock_stage
+  - src/kelp/numerics/side_ice.py:side_step_records
+  - src/kelp/numerics/side_ice.py:side_ice_step
+  - src/kelp/numerics/side_ice.py:side_ice_inputs
+  - src/kelp/readers/_sides.py:SideStreams
+  - src/kelp/readers/_sides.py:refuse_speeds_on_land
+  doc: docs/sea_ice/cgrid.md
   verified_at: fe1d793
 sea_ice_data_checks:
   code:
@@ -1618,6 +1640,8 @@ writing_a_cgrid_reader:
   - tests/_side_reader.py:SideReader
   - src/kelp/readers/_sides.py:az_at_interfaces
   - src/kelp/readers/_sides.py:refuse_other_times
+  - src/kelp/readers/_sides.py:SideStreams
+  - src/kelp/readers/_sides.py:refuse_speeds_on_land
   - src/kelp/side_checks.py:kick_length_warning
   - src/kelp/numerics/side_velocity.py:apply_side_kicks
   doc: docs/writing_a_cgrid_reader.md

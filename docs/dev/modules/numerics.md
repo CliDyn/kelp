@@ -57,21 +57,26 @@
 - **`numerics/rng.py`** — 64-bit component codes of the counter-based random
   draws (`comp_code`, `comp_code_py`, `CORE_COMPONENTS`, `MODULE_ID_MIN = 32`):
   module id in bits 0–15, stream id in bits 16–31, sub-step in bits 32–63;
-  built-in draws keep ids 0, 1, 10, 11 (stream 0, sub-step 0); the modules draw
-  with `ops.comp_code`, which gives the same codes. Notes: [numerics.md](../numerics.md).
+  built-in draws keep ids 0, 1, 2 (`vertical_accept`), 10, 11 (stream 0,
+  sub-step 0); the modules draw with `ops.comp_code`, which gives the same
+  codes. Notes: [numerics.md](../numerics.md).
 - **`numerics/diffusion.py`** — stochastic diffusion: the counter-based RNG (every
   draw fixed by seed, realization, particle, step and component — independent of
   thread order and restarts), the uniform, Euler–Maruyama and Milstein kernels, Kh
-  interpolation and gradients, the vertical Az kick. Trap: the particle key is the
+  interpolation and gradients, and the vertical Az kick (constant Brownian kick or
+  Metropolis-adjusted Langevin kick `az_field_kick` in transformed coordinate `s`
+  for field `A_z`). Trap: the particle key is the
   original state index plus the shard offset, never the alive-compacted index.
   Notes: [numerics.md](../numerics.md); `DiffusionConfig` in [config.md](../config.md); how
   the Kh and Az fields are read in [readers.md](../readers.md) and carried in
   [core.md](../core.md) (`VelocityField`); the `--seed` override in
   [tracking.md](../tracking.md) (`cli/main.py`).
-- **`numerics/az_substeps.py`** — the step of the vertical Az kick: its bound from the
-  curvature of `A_z`, the number of sub-steps under `az_dt_sub_max`, the warning text and
-  the record monitor, shared by the column step of the physics modules and the core kick.
-  Imports nothing of Numba at import. Notes: [numerics.md](../numerics.md).
+- **`numerics/az_substeps.py`** — the step of the vertical Az kick: `az_columns`
+  (interface depths and floors on node and C-grid meshes), `az_dt_sub_max`
+  (effective cap: configured value, else `300.0` s with `var_az`, else `None`),
+  `az_sub_steps`, and `sub_steps_text`, shared by the column step of the physics
+  modules and the core kick. Imports nothing of Numba at import. Notes:
+  [numerics.md](../numerics.md).
 - **`numerics/beaching.py`** — beaching decisions (four combinable criteria,
   resuspension): criteria masks are NumPy, and the two stochastic draws
   (stranding and resuspension) run in one compiled Numba kernel
@@ -114,6 +119,14 @@
   evaluated; an outside stage wins over an all-masked one, and an all-masked step
   reverts the particle without a status change. Notes: [numerics.md](../numerics.md)
   (the mask), [integrators.md](../integrators.md) (the step).
+- **`numerics/side_ice.py`** — sea ice on C-grid meshes (`Mesh.sides`):
+  cell-level concentration, velocity, and thickness evaluation (`SideIce`,
+  `side_ice`), stage evaluation for two-state `velocity_lock` (`side_lock_stage`,
+  `side_step_records`), the 2-D pure sea-ice integrator (`side_ice_step`, Euler /
+  RK2 / RK4), and end-of-step `post_step`/`post_resolve` inputs
+  (`side_ice_inputs`). Notes: [numerics.md](../numerics.md),
+  [integrators.md](../integrators.md); user page
+  [../sea_ice/cgrid.md](../../sea_ice/cgrid.md) §14.
 - **`numerics/side_velocity.py`** — the numerics of meshes with velocities on
   cell sides (`Mesh.sides`, `uv_interp: side`): the flux interpolator (Numba
   kernel `_interp_side_core`, the `side` entry of the `interpolate.py`

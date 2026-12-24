@@ -77,6 +77,7 @@ numerics/stream_sampling.py ← core.rotation (numpy, numba; lazy: core.{io,mesh
 numerics/integrators.py   ← geometry, io, mesh, particles, diffusion, interpolate, vertical,
                             vertical_uv (lazy: temporal_reconstruct, vertical_sigma, side_velocity, backends.numba.rk_driver in _run_generic)
 numerics/side_velocity.py ← geometry, mesh, particles, side_grid (lazy: integrators)
+numerics/side_ice.py      ← geometry, io, mesh, particles, side_velocity (lazy: integrators)
 numerics/ice_drift.py     ← geometry, mesh, particles, integrators
 readers/__init__.py       ← standalone (registry + shared helpers; lazy: _declare)
 readers/_declare.py       ← standalone (stdlib only; lazy: readers registry)

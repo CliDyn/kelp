@@ -4,13 +4,13 @@
 
 ## Setup
 
-`modules.sea_ice` (version `"3"`): **`mode: pure`** in 2-D (`mode.Fdrift3D: false`, forward or backward; `fesom2` node-layout ice velocities or `healpix` dual mesh with horizontal diffusion off; refused in 3-D, with `rk45`, with diffusion on, with `elem_search: walk`, `pchip`, or `on_exhausted: cycle`): set `mode.var_u`/`var_v` explicitly, `numerics.uv_interp: barycentric`, a declared clock, `mesh.rotation: fesom2` for polar runs, and on HEALPix `mesh.meshpath` = an ocean-velocity store with `mesh.wet_mask_vars: [uo, vo]`; optional `conc_min`, `min_ice_free_steps`, `landfast: true`, `year_class: true`, and `diagnostics: true` (plus `thickness_var` or `volume_var`). **`mode: two_state`** in 2-D or 3-D z-level (`mode.uv_vertical: layer`, `fesom2` or `healpix` dual mesh, ocean as primary flow and a `data.aux_streams` FESOM2/HEALPix ice stream carrying `u`, `v`, `conc` and optional `thickness`/`volume`; horizontal diffusion off or `split`/`split_rk`, suppressed while locked; `windage`/`stokes` allowed and discarded while locked; backward runs require `backward: symmetric`): set `stream`, `A_in`, `A_out`, `n_in`, `N_out`, `N_res_water`, `N_res_ice`, `initial_state` (`water | ice`), and in 3-D `z_entrain`/`H_entrain`/`z_release`, plus optional `landfast: true`, `counts: true`, `diagnostics: true`, and `thickness_source: thickness | volume`. Templates: `examples/config_sea_ice_fesom2.yaml`, `examples/config_sea_ice_healpix.yaml`, `examples/config_sea_ice_two_state.yaml`; verify the sea-ice block and warnings with `kelp info` (`docs/sea_ice.md`, `docs/configuration/module_sea_ice.md` §8.3)
+`modules.sea_ice` (version `"3"`): **`mode: pure`** in 2-D (`mode.Fdrift3D: false`, forward or backward; `fesom2` node-layout ice velocities, `healpix` dual mesh, or side-velocity C-grid meshes — NEMO `nemo_grid: cgrid` and `mitgcm` — with horizontal diffusion off; refused in 3-D, with `rk45`, with diffusion on, with `elem_search: walk`, `pchip`, or `on_exhausted: cycle`): set `mode.var_u`/`var_v` explicitly, `numerics.uv_interp: barycentric` on `fesom2`/`healpix` (automatic `side` on C-grids), a declared clock, `mesh.rotation: fesom2` for polar runs, and on HEALPix `mesh.meshpath` = an ocean-velocity store with `mesh.wet_mask_vars: [uo, vo]`; optional `conc_min`, `min_ice_free_steps`, `landfast: true`, `year_class: true`, and `diagnostics: true` (plus `thickness_var` or `volume_var`). **`mode: two_state`** in 2-D or 3-D z-level (`mode.uv_vertical: layer`, `fesom2`, `healpix` dual, or C-grid mesh — NEMO `cgrid`, `mitgcm` — ocean as primary flow and a `data.aux_streams` ice stream using the reader of the run's own mesh carrying `u`, `v`, `conc` and optional `thickness`/`volume`; horizontal diffusion off or `split`/`split_rk`, suppressed while locked; `windage`/`stokes` allowed and discarded while locked; backward runs require `backward: symmetric`): set `stream`, `A_in`, `A_out`, `n_in`, `N_out`, `N_res_water`, `N_res_ice`, `initial_state` (`water | ice`), and in 3-D `z_entrain`/`H_entrain`/`z_release`, plus optional `landfast: true`, `counts: true`, `diagnostics: true`, and `thickness_source: thickness | volume`. On C-grid meshes, ice speeds must be the normal speeds at the U and V points (cell-centre speeds are refused), concentration and thickness are cell values (`ice_conc_interp = "cell value"`), and steps ending on land end as outside or stranded (`docs/sea_ice/cgrid.md` §14). Templates: `examples/config_sea_ice_fesom2.yaml`, `examples/config_sea_ice_healpix.yaml`, `examples/config_sea_ice_two_state.yaml`, and C-grid snippets in `docs/sea_ice/cgrid.md` §14; verify the sea-ice block and warnings with `kelp info` (`docs/sea_ice.md`, `docs/configuration/module_sea_ice.md` §8.3)
 
 ## Keys
 
 ```yaml
 modules:
-  sea_ice:                      # mode: pure (2-D) or two_state (2-D / 3-D z-level, fesom2 or healpix dual)
+  sea_ice:                      # mode: pure (2-D) or two_state (2-D / 3-D z-level, fesom2, healpix dual, or C-grid)
     mode: pure                  # pure (default) | two_state
     conc_var: a_ice             # mode: pure: concentration variable (e.g. a_ice, avg_siconc)
     conc_units: "1"             # mode: pure: "1" | "%", only where the files hold no ice at all (ice stream: conc: {name: a_ice, units: "1"})
@@ -39,21 +39,25 @@ modules:
 ## Rules
 
 supports two modes (`mode: pure`, default, and
-`mode: two_state`) on `fesom2` or `healpix` (`mesh.healpix_geometry: dual`)
+`mode: two_state`) on `fesom2`, `healpix` (`mesh.healpix_geometry: dual`),
+NEMO C-grid (`mesh.nemo_grid: cgrid`), and `mitgcm`
 with `euler`/`rk2`/`rk4`, `temporal_reconstruction: linear`, `time.on_exhausted:
 stop`, and a calendar epoch on the time axis.
 - *`mode: pure`* is 2-D only (`mode.Fdrift3D: false`, horizontal diffusion off,
-  `numerics.uv_interp: barycentric`, `elem_search: local`, `mode.sigma_layer`
+  `numerics.uv_interp: barycentric` on `fesom2`/`healpix` or automatic `side` on
+  C-grids, `elem_search: local`, `mode.sigma_layer`
   null or `0`, explicit `mode.var_u`/`var_v`, declared clock, and on HEALPix
   `mesh.wet_mask_vars: [uo, vo]` pointing `mesh.meshpath` at an ocean store).
   Optional `diagnostics: true` adds `ice_time_in`, `ice_conc_min`,
   `ice_conc_release`, and with `thickness_var` or `volume_var`
   `ice_thick_max`, `ice_thick_release`, and `ice_thick_end`.
 - *`mode: two_state`* runs in 2-D or 3-D z-level (`mode.uv_vertical: layer`)
-  with ocean velocity as primary forcing and a `data.aux_streams` FESOM2 or
-  HEALPix ice stream (`u`, `v`, `conc`, and optional `thickness` or
+  with ocean velocity as primary forcing and a `data.aux_streams` ice stream
+  read by the reader of the run's own mesh (`fesom2`, `healpix`, `nemo`, or
+  `mitgcm`, carrying `u`, `v`, `conc`, and optional `thickness` or
   `volume`; `cf_latlon` streams are refused). Horizontal diffusion may be off
-  or `uniform` with `split`, in 2-D RK2/RK4 runs also `em`/`m1` with `split_rk`
+  or `uniform` with `split` (isotropic in 3-D on C-grids with `nemo_partial_cells: shrunk`),
+  in 2-D RK2/RK4 runs on `fesom2`/`healpix` also `em`/`m1` with `split_rk`
   (suppressed while locked via `kh_scale = 0`, `combined`
   refused); `windage` and `stokes` are allowed (discarded while locked);
   `buoyancy` and `dvm` are allowed in 3-D z-level runs (skipped while locked
@@ -67,6 +71,13 @@ stop`, and a calendar epoch on the time axis.
   `diagnostics: true` (with optional `thickness_source: thickness | volume`,
   converting volume via `m / max(A, 0.001)`) writes `ice_time_in`,
   `ice_conc_min`, and `ice_thick_max` with `-1.0` sentinels.
+- *C-grid meshes (`docs/sea_ice/cgrid.md` §14):* ice speeds must be the normal
+  speeds at the U and V points (files with speeds at cell centres are refused);
+  concentration and thickness are cell values (`ice_conc_interp = "cell value"`),
+  and missing thickness values stay unknown. A stage in a dry cell has speed 0;
+  a step ending on land ends as in water (outside, or stranded with beaching)
+  and gives no time in ice. On C-grids with levels, `landfast` (`depth` gate)
+  and `H_entrain` use the floor of the containing cell.
 - In both modes, every concentration threshold (`conc_floor`, `conc_min`,
   `A_in`, `A_out`, `A_fast`) is a fraction of 1 (preflight
   decides fraction vs percent from the values), regular daily or finer ice
@@ -74,6 +85,7 @@ stop`, and a calendar epoch on the time axis.
   `u_fast`/`A_fast`/`n_fast`/`release_steps`/`landfast_gate`/`depth_max`, and
   1-D `(trajectory,)` summaries are written in their own dtypes (unaffected by
   `output_float32`). Templates: `examples/config_sea_ice_fesom2.yaml`,
-  `examples/config_sea_ice_healpix.yaml`, and
-  `examples/config_sea_ice_two_state.yaml`. Full guide: `docs/sea_ice.md`,
+  `examples/config_sea_ice_healpix.yaml`,
+  `examples/config_sea_ice_two_state.yaml`, and C-grid YAML snippets in
+  `docs/sea_ice/cgrid.md` §14. Full guide: `docs/sea_ice.md`,
   `docs/configuration/module_sea_ice.md` §8.3.

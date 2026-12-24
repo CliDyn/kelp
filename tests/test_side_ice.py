@@ -417,6 +417,27 @@ def test_thickness(tmp_path):
     np.testing.assert_array_equal(ice.thick0_ok, want[True][1])
 
 
+def test_a_missing_concentration_is_no_ice(tmp_path):
+    """Water without a concentration has none: between a record with 40 % and one without a
+    number the ice fades like towards a 0, in a stream and in a run in pure ice; the thickness
+    beside it stays unknown.  Mutant: the missing number kept -> red (no ice from the start)."""
+    from kelp.numerics.side_ice import side_ice, side_step_records
+    mesh, vels = _load(tmp_path, Flow.uniform(0.1, 0.0), amp=(1.0, 1.0), flat=True)
+    x, y = np.arange(4) + 0.5, np.full(4, 0.5)
+    lon, lat, on = x * H, y * H, np.ones(4, dtype=bool)
+    full = _on_water(mesh, 0.4)
+    gone, thin = np.full(mesh.n_elements, np.nan), np.full(mesh.n_elements, 2.0)
+    a, b = _with_ice(vels[0], full, h=thin), _with_ice(vels[1], gone, h=gone)
+    ice = IceStepArgs.make(4, "conc", 0.01, 1.0, False, thick_name="h")
+    for records in (_records([v.u for v in vels], [full, gone], [0.0, 4 * DT], thick=[thin, gone]),
+                    side_step_records(ice, a, b, 4 * DT, DT, 1.0)):
+        got = side_ice(mesh, records, DT, 1.0, lon, lat, on)
+        np.testing.assert_allclose(got.conc, 0.3, rtol=1e-14)
+        assert got.conc_ok.all() and got.uv_ok.all() and not got.thick_ok.any()
+        end = side_ice(mesh, records, 4 * DT, 1.0, lon, lat, on)
+        assert not end.conc.any() and end.conc_ok.all() and not end.uv_ok.any()
+
+
 @pytest.mark.parametrize("time_dir", [1.0, -1.0])
 def test_the_end_of_the_step(tmp_path, time_dir):
     """What the modules see at the end of a step, a quarter of the way between two records: the

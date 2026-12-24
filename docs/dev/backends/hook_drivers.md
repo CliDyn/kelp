@@ -10,7 +10,7 @@ Generated drivers for the seven driven module hooks, `init_particles`, `vertical
 
 - **`TEMPLATE_ROOTS`:** read-only mapping of driver kind to compiled helpers called by the template, passed as `roots=` to `walk_for_driver` and `before_compile`:
   - `"init"`: `()`;
-  - `"column"`: `(_standard_normal, reflect_depth, az_column_value_gradient)` from `kelp.numerics.diffusion`;
+  - `"column"`: `(_standard_normal, reflect_depth, az_field_kick)` from `kelp.numerics.diffusion`;
   - `"post"`: `()`;
   - `"add"`: `()`;
   - `"update"`: `()`;
@@ -28,7 +28,7 @@ Generated drivers for the seven driven module hooks, `init_particles`, `vertical
   - Accepts zero or more `vertical_velocity` terms (zero terms = `A_z` kick only). One compiled function serves all mesh kinds and kick modes via call-time flags (`kick`, `zlevel`, `has_field`).
   - *Conditional solar time and geographic arrays (byte identity):* `_ARRAY_INPUTS["vertical_velocity"] = ("lon", "lat", "lon_geo", "lat_geo")`; `lon_geo` and `lat_geo` enter `layout.particle` (and the rendered `p_j` parameters) only when a term reads them. Likewise, the signature inserts `n_j` right after `consts` (and before particle arrays) **only when `_reads(terms, "n_j2000")`**; inside the sub-step loop `"n_j2000"` maps to `"n_j[k]"`. Any column driver whose terms read neither `n_j2000` nor `lon_geo`/`lat_geo` (including kick-only, `buoyancy`, and `dvm` with `rule: fixed_band`) renders the exact same driver source as before these inputs existed.
   - For each `i` in `prange(z_in.shape[0])`: initialises `out_status[i] = 0`, `out_reason[i] = 0`, `z = z_in[i]`; when `alive[i]`, runs `for k in range(n_sub)`:
-    1. If `kick`: on `zlevel and has_field`, reads `az, gz = az_column_value_gradient(az_field, z_levels, nn[i], z, node_depth[nn[i]])`, else `az = az_const, gz = 0.0`; clamps `az < 0.0` to `(0.0, 0.0)`; draws `xi = _standard_normal(seed, real_id, pid, g, (np.uint64(k) << np.uint64(32)) | np.uint64(1))` (for `k = 0` this equals `COMP_VERTICAL = 1`); computes `dz = gz * dt_sub + math.sqrt(2.0 * az * dt_sub) * xi` and folds `z_refl = reflect_depth(z + dz, z_top, zb)`. Otherwise `z_refl = z`.
+    1. If `kick`: on `zlevel and has_field`, calls `z_refl = az_field_kick(z, z_top, zb, az_field, z_levels, nn[i], dt_sub, seed, real_id, pid, g, k)`; else draws `xi = _standard_normal(seed, real_id, pid, g, (np.uint64(k) << np.uint64(32)) | np.uint64(1))` (for `k = 0` this equals `COMP_VERTICAL = 1`) and folds `z_refl = reflect_depth(z + math.sqrt(2.0 * az_const * dt_sub) * xi, z_top, zb)`. Otherwise `z_refl = z`. (No `node_depth` array is passed to the driver; `zb` is each particle's column floor `z_bot[i]`.)
     2. If there are no terms: renders `z = z_refl` and no crossing test (so a kick-only step with `n_sub = 1` is bit-identical to the 1.3.1 `A_z` kick, including signed zeros).
     3. If there are terms: computes `t_k = t_n + (k * dt_sub) * time_dir` (only when read) and `age_k = (np.float64(g) - np.float64(release_g[i])) * dt + k * dt_sub` (only when read); sums `w_col = _k0(...) + _k1(...)` left to right at `z_refl` (reading `n_j[k]` when a term reads `n_j2000`); computes `z_next = z_refl + w_col * dt_sub` (never reflected); tests strict crossings `z_next < z_top` (clamps `z = z_top`; if `top_stop`, writes `top_status`/`top_reason` and `break`s) and `z_next > zb` (clamps `z = zb`; if `bot_stop`, writes `bot_status`/`bot_reason` and `break`s), else `z = z_next`.
     4. Writes `z_out[i] = z`.

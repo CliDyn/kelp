@@ -20,6 +20,7 @@ from kelp.cli.main import main as kelp
 from kelp.core.config import load_config
 from kelp.core.mesh import find_nearest_nodes
 from kelp.core.particles import ParticleStatus, make_state
+from kelp.numerics.diffusion import reflect_depth
 from kelp.numerics.integrators import euler_step, rk2_step, rk4_step
 from kelp.numerics.side_velocity import BED_GAP, interp_side_velocity_3d
 from kelp.tracking import run_tracking
@@ -27,7 +28,8 @@ from tests import _side_reader, _surface_drift_synth as sd
 from tests import test_side_reader_contract as contract
 from tests._nemo_cgrid_orca import strip
 from tests.test_nemo_cgrid import _orca_fields
-from tests.test_side_diffusion import _draws, _mesh, _one_kick
+from tests._az_reference import draws
+from tests.test_side_diffusion import _draws, _mesh
 from tests.test_side_drift import (ALIVE, DT, FACTOR, GRID, OUTSIDE, SPAN, T0, TILES, _assert_ends,
                                    _config, _integrate, _ramp, _refused, _run, _wind,
                                    the_reader)  # noqa: F401  (registers the reader)
@@ -491,7 +493,8 @@ def test_beside_mixing(tmp_path, monkeypatch):
     np.testing.assert_allclose(x[:, 1] * H, lon_end, rtol=0, atol=1e-12)
     np.testing.assert_allclose(y[:, 1] * H, np.where(done, lat_k, lat), rtol=0, atol=1e-12)
     bed = np.where(lon_end > H, 20.0, 100.0) - BED_GAP
-    want = np.array([_one_kick(z[i], az, 0.0, DT, i, bed[i])[1] for i in range(P)])
+    want = reflect_depth(z + math.sqrt(2.0 * az * DT) * np.array([draws(i)[0] for i in range(P)]),
+                         0.0, bed)
     np.testing.assert_allclose(out["z"][:, 0], want, rtol=1e-12)
     # some leave the shallow side and go deeper than its floor
     assert ((lon > H) & (lon_end < H) & (want > 20.0)).sum() >= 10

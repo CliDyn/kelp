@@ -9,20 +9,22 @@
 > **Verified at:** see `docs/doc_map.yaml` (stamped via check_doc_sync --bless).
 
 `modules.sea_ice` moves particles with the sea-ice velocity of the model, on `mesh.type: fesom2` (node-layout ice
-velocities) and `mesh.type: healpix` (`mesh.healpix_geometry: dual`). It has two modes:
+velocities), `mesh.type: healpix` (`mesh.healpix_geometry: dual`), and meshes with velocities on the cell sides
+(`mesh.type: nemo` with `nemo_grid: cgrid`, and `mesh.type: mitgcm`). It has two modes:
 
 - **Pure sea-ice mode (`mode: pure`):** 2-D runs (`mode.Fdrift3D: false`, horizontal diffusion off) in which the
-  primary velocity field is the model's sea-ice velocity (`uice`/`vice` on FESOM2 with FESIM, or
-  `avg_siue`/`avg_sivn` on DestinE HEALPix stores). Each particle moves with the sea-ice velocity interpolated only
-  across element vertices that carry sea ice, and retires once the ice under it is gone. Optional rules anchor slow,
-  packed ice near the coast as `LANDFAST`, count survived summer minima (`year_class`), and record sampled diagnostics
-  (`diagnostics: true`).
+  primary velocity field is the model's sea-ice velocity (`uice`/`vice` on FESOM2 with FESIM,
+  `avg_siue`/`avg_sivn` on DestinE HEALPix stores, `sivelu`/`sivelv` or `iicevelu`/`iicevelv` on NEMO `cgrid`, or
+  `SIuice`/`SIvice` on MITgcm). Each particle moves with the sea-ice velocity (interpolated across ice-covered
+  element vertices on node meshes, or by the C-grid flux scheme from the four cell sides on side meshes), and retires
+  once the ice under it is gone. Optional rules anchor slow, packed ice near the coast as `LANDFAST`, count survived
+  summer minima (`year_class`), and record sampled diagnostics (`diagnostics: true`).
 - **Two-state sea-ice mode (`mode: two_state`):** 2-D or 3-D z-level ocean runs (`mode.uv_vertical: layer`, horizontal
-  diffusion off or `split`, in 2-D also `split_rk`) in which the ocean velocity is the primary field and the sea-ice
-  velocity and concentration come from an auxiliary forcing stream on the run's own mesh (`data.aux_streams`).
-  Particles drift with the ocean in water, freeze into the sea ice where concentration reaches `A_in` (moving with the
-  ice velocity at every stage with no horizontal diffusion and staying at the surface), and release back into the
-  ocean where concentration falls below `A_out`.
+  diffusion off or `split`, in 2-D on node meshes also `split_rk`) in which the ocean velocity is the primary field
+  and the sea-ice velocity and concentration come from an auxiliary forcing stream on the run's own mesh
+  (`data.aux_streams`). Particles drift with the ocean in water, freeze into the sea ice where concentration reaches
+  `A_in` (moving with the ice velocity at every stage with no horizontal diffusion and staying at the surface), and
+  release back into the ocean where concentration falls below `A_out`.
 
 Both modes run with Euler, RK2, or RK4 time stepping (`rk45` is refused).
 
@@ -35,6 +37,7 @@ Both modes run with Euler, RK2, or RK4 time stepping (`rk45` is refused).
 | Ocean and ice in one run: keys, freezing in and release, diffusion, other modules, backward, refusals | [sea_ice/two_state.md](sea_ice/two_state.md): §10 to §10.4, §12 |
 | What is checked in the ice files: units of the concentration, vector frame, open water, record interval of the stream | [sea_ice/data_checks.md](sea_ice/data_checks.md): §7, §10.5 |
 | What is in the output, `kelp info`, statistics, ice thickness along the track | [sea_ice/output.md](sea_ice/output.md): §8, §10.6, §11 |
+| C-grid models (NEMO `cgrid`, MITgcm): which files fit, cell rules, non-U/V refusal, YAML recipes | [sea_ice/cgrid.md](sea_ice/cgrid.md): §14 |
 | Sources | this page: §13 |
 
 The sections keep their numbers over all pages.

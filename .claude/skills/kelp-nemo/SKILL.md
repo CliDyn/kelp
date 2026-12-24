@@ -65,10 +65,9 @@ output. The default `tpoint` path is 2-D, E/N-aligned grids only.
    run on `[z_top, bed]` (`bed = floor - 1e-3 m`): kicks into dry cells, over a
    closed raster border, or below the end cell's bed are rejected (keeping the
    projected end-of-flow position), and `A_z` goes linearly to zero at each
-   cell's actual floor (including partial and thick bottom cells). On real grids
-   the curvature check above thin partial bottom cells often warns: set
-   `diffusion.az_dt_sub_max`, use a smaller `numerics.dt`, or accept the
-   warning near the bed (`docs/nemo.md` §4b).
+   cell's actual floor (including partial and thick bottom cells). With
+   `var_az`, `numerics.diffusion.az_dt_sub_max` defaults to `300.0` s
+   (`docs/diffusion.md` §7, `docs/nemo.md` §4b).
 6. **Seeds**: `lon lat depth_m` with depth positive down (3-D). A seed on land
    stays put with zero velocity without a physics module and without beaching
    (with a module or beaching, it ends `OUTSIDE`); in a 3-D run with a
@@ -93,6 +92,8 @@ output. The default `tpoint` path is 2-D, E/N-aligned grids only.
 | `glamf`, `gphif`, `glamt`, `gphit`, `nav_lon`, `nav_lat` | F / T coordinates | mesh file; F coordinates are required |
 | `e2u`, `e1v`, `e1t`, `e2t` | model face / cell widths | mesh file |
 | `tmask`, `bottom_level`, `top_level` | wet mask | mesh file (`mesh_mask` / `domain_cfg`) |
+| `sivelu`, `iicevelu` / `sivelv`, `iicevelv` | sea-ice velocity at U and V points | `mode.var_u`/`var_v` (`pure`) or `data.aux_streams.<name>` `u`/`v` (`two_state`; cell-centre speeds are refused) |
+| `siconc`, `ileadfra` / `sithic`, `sivol` | sea-ice concentration / thickness or volume on T points | `modules.sea_ice.conc_var` (+ `thickness_var`/`volume_var`) or stream `conc` (+ `thickness`/`volume`) |
 | `time_counter` | time axis | automatic; record times via `data.time_averaging` or `time_stamp`/`time_window`/`time_offset` |
 
 Density from temperature and salinity (`statistics.derived`, `sigma2`) and seawater physics modules
@@ -107,23 +108,26 @@ column's floor, where the velocity is zero).
 ## Physics modules and beaching
 
 In 3-D (`mesh.nemo_grid: cgrid`, `mode.Fdrift3D: true`), `buoyancy` (constant speeds and settling laws), `dvm`,
-`biofouling`, `regulated_sinking`, `bgc_traits`, `windage`, and `stokes` (`source: waves`, with `cf_latlon`
-auxiliary streams) run on the containing cell's floor (held 1 mm above the floor; a particle clamped `ALIVE` moves
-with the bottom current on a flat floor but stops at the next step up, whereas waves and wind can lift a particle at
-the bed over a bottom step), cell layer thickness, and cell scalars (linear in time; lowest wet layer holds at the
-bed; land is never valid; one thin partial bottom cell sets `dz_min` for `dvm` sub-steps and layer guards). In 2-D
-(`mode.Fdrift2D: true`), `windage`, `stokes` (with `cf_latlon` auxiliary streams and optional `uniform` horizontal
-diffusion), and `bgc_traits` run. With any physics module and beaching off, a particle whose step (drift plus any
-diffusion kick) ends in a land cell becomes `OUTSIDE` / `OUT_OF_BOUNDS` at its step-start position and a particle
-released on land ends at once, with both counts printed at the end of the run (`docs/nemo.md` §5b). With
-`numerics.beaching` enabled (`criteria` must include `on_failure`, alone or with `coastal_element` or `stochastic`;
-`depth`, `use_eta`, `dry_mask_var`, and `zone_depth` are refused on fixed levels; `docs/beaching.md` §6), steps
-ending on land (in a dry cell or over a closed border of the raster) strand as `BEACHED` (reason `NONE`) at the
-step-start position in both 2-D and 3-D, with or without modules, while open edges of a crop stay `OUTSIDE` and
-seeds on land stay `OUTSIDE`. Choose `numerics.dt` so one step moves a particle by less than one cell width, because
-a step that jumps over a narrow strip of land and ends in water is not detected. Still refused on NEMO C-grid:
-`oil`, `iceberg`, `sea_ice`, and using the NEMO C-grid itself as a `data.aux_streams` reader (stream readers are
-`cf_latlon`, `fesom2`, and `healpix`).
+`biofouling`, `regulated_sinking`, `bgc_traits`, `windage`, `stokes` (`source: waves`, with `cf_latlon`
+auxiliary streams), and `sea_ice` (`mode: two_state` with a `reader: nemo` sea-ice stream on the run's own mesh) run
+on the containing cell's floor (held 1 mm above the floor; a particle clamped `ALIVE` moves with the bottom current on
+a flat floor but stops at the next step up, whereas waves and wind can lift a particle at the bed over a bottom step),
+cell layer thickness, and cell scalars (linear in time; lowest wet layer holds at the bed; land is never valid; one
+thin partial bottom cell sets `dz_min` for `dvm` sub-steps and layer guards). In 2-D (`mode.Fdrift2D: true`),
+`windage`, `stokes` (with `cf_latlon` auxiliary streams and optional `uniform` horizontal diffusion), `bgc_traits`, and
+`sea_ice` (`mode: pure` using ice speeds as the run's own velocity, or `mode: two_state` with a `reader: nemo`
+sea-ice stream) run. For sea ice on NEMO C-grid, the ice speeds must be the normal speeds at the U and V points (files
+with speeds at the cell centres are refused); YAML snippets and cell rules stand in `docs/sea_ice/cgrid.md` §14. With
+any physics module and beaching off, a particle whose step (drift plus any diffusion kick) ends in a land cell becomes
+`OUTSIDE` / `OUT_OF_BOUNDS` at its step-start position and a particle released on land ends at once, with both counts
+printed at the end of the run (`docs/nemo.md` §5b). With `numerics.beaching` enabled (`criteria` must include
+`on_failure`, alone or with `coastal_element` or `stochastic`; `depth`, `use_eta`, `dry_mask_var`, and `zone_depth`
+are refused on fixed levels; `docs/beaching.md` §6), steps ending on land (in a dry cell or over a closed border of
+the raster) strand as `BEACHED` (reason `NONE`) at the step-start position in both 2-D and 3-D, with or without
+modules, while open edges of a crop stay `OUTSIDE` and seeds on land stay `OUTSIDE`. Choose `numerics.dt` so one step
+moves a particle by less than one cell width, because a step that jumps over a narrow strip of land and ends in water
+is not detected. Still refused on NEMO C-grid: `oil`, `iceberg`, and plain (non-ice) auxiliary fields on `reader:
+nemo` streams (use `reader: cf_latlon` for wind, waves, light, or other auxiliary scalars).
 
 ## Pitfalls
 
@@ -148,8 +152,8 @@ a step that jumps over a narrow strip of land and ends in water is not detected.
   `mode.uv_vertical: linear`, `mode.max_levels` below the mesh's full
   interface count in 3-D, `Fdrift3D` / `var_az` / `ncinput_scalars` with
   `tpoint`, `var_az` not on W points or with missing values in wet cells at a
-  starting record, `oil`, `iceberg`, `sea_ice`,
-  and a `data.aux_streams` entry whose reader is the NEMO C-grid. Euler / RK2 /
+  starting record, `oil`, `iceberg`, and plain (non-ice) auxiliary fields on a
+  `reader: nemo` stream. Euler / RK2 /
   RK4 only.
 - **Particles on land without physics modules and without beaching**: in 2-D, a
   seed on land or a diffusion kick onto the first dry cell stays `ALIVE` without

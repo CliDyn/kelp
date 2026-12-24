@@ -63,11 +63,10 @@ HEALPix pixel geometry; writes 1-D `int32` trajectory counters
 summary) or `fixed_water: {temp, salt}` (no counters); set `data.ts_convention`
 (`eos80` or `teos10`; `teos10` enters the run and compatibility records);
 settling laws require 3-D z-levels and refuse FESOM-C sigma. Vertical sub-step
-control and the `A_z`
-curvature guard live on the core keys `numerics.diffusion.az_dt_sub_max` and
-`numerics.diffusion.az_guard_f` (not under `modules.buoyancy`; `dt_vert` and
-`guard.f` are refused); both also act in runs without modules, and an `A_z` field with a
-mixed layer needs `az_dt_sub_max` at the usual `dt` (docs/diffusion.md Section 7). On FESOM-C sigma meshes (prescribed `w_sink` only) and MITgcm
+control lives on the core key `numerics.diffusion.az_dt_sub_max` (not under
+`modules.buoyancy`, where `dt_vert` is refused): it defaults to `300.0` s with
+an `A_z` field (`var_az`) and to `null` (one kick per step) with `az_const`,
+acting in runs with and without modules (`docs/diffusion.md` §7). On FESOM-C sigma meshes (prescribed `w_sink` only) and MITgcm
 use `az_const` (or no `A_z`), never `var_az` (supported on FESOM2 z-level and NEMO `cgrid` 3-D runs). Check `kelp info config.yaml`
 before launching to inspect `N_sub`, layer-crossing guard warnings (including
 fast-particle counts for non-constant `w_sink` sources) or the settling-law
