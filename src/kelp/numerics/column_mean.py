@@ -255,10 +255,13 @@ def _loop_column_uv_elem(
 
 
 @njit(cache=True)
-def _side_layers(x, y, e, side, u, out_u, out_v):
+def _side_layers(x, y, e, side, u, ends, out_u, out_v):
     """The velocity of one record at a point of cell ``e`` in its first layers, as many as
-    ``out_u`` and ``out_v`` ``(n, 1)`` hold; ``u`` are the speeds on the sides."""
+    ``out_u`` and ``out_v`` ``(n, 1)`` hold; ``u`` are the speeds on the sides.  With ``ends``
+    only the first and the last of these layers are computed, the others keep what they hold."""
     for k in range(out_u.shape[0]):
+        if ends and 0 < k < out_u.shape[0] - 1:
+            continue
         out_u[k, 0], out_v[k, 0], _, _ = _interp_side_core(x, y, float(k), 0, e, 1.0, *side,
                                                            u, _ABSENT)
 
@@ -290,13 +293,14 @@ def _loop_column_uv_side(
             while n <= last[e] and z[n] < depths[i]:
                 n += 1
         # the records u_a, v_a, u_b, v_b, u_t, v_t; one without a weight stays 0
+        # with at_depth only the top layer and the layer that holds the depth (n - 1) are read
         val = np.zeros((6, n, 1))
         if alpha < 1.0:
-            _side_layers(x, y, e, side, u_a, val[0], val[1])
+            _side_layers(x, y, e, side, u_a, at_depth, val[0], val[1])
             if alpha0 > 0.0:
-                _side_layers(x, y, e, side, u_b, val[2], val[3])
+                _side_layers(x, y, e, side, u_b, at_depth, val[2], val[3])
         if alpha > 0.0:
-            _side_layers(x, y, e, side, u_t, val[4], val[5])
+            _side_layers(x, y, e, side, u_t, at_depth, val[4], val[5])
         ut, vt, ud, vd = _member_column(
             0, depths[i], at_depth, z, last[e:e + 1], bed[e:e + 1],
             val[0], val[1], val[2], val[3], val[4], val[5], alpha0, alpha)
