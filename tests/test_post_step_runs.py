@@ -285,7 +285,7 @@ def test_sigma_bounds(sandbox, tmp_path):
     np.testing.assert_allclose(proposal.z_override, [bed, bed], rtol=0, atol=1e-12)
 
     sink = _plan(sandbox, tmp_path / "s", {"sinker": {"w": 1.0}})
-    _init, column = make_steps(sink, mesh, cfg.numerics, tmp_path / "gen", file_times=None,
+    _init, column = make_steps(sink, mesh, cfg.numerics, tmp_path / "gen",
                                seed_columns=None)
     from kelp.core.properties import build_extras
     alive = make_state(lon, lat, np.full(2, 5.0)).replace(

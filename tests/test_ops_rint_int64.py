@@ -526,17 +526,18 @@ _VERSIONS = ("3.13.13 | packaged by conda-forge | (main, Apr  8 2026, 02:00:33) 
              "0.65.1", "0.47.0", "2.4.6")
 #: driver -> (sha256 of its source, its fingerprint), of every driver of the configurations of
 #: ``identity_drivers``, computed by it on the version before ``ops.rint`` and the ``int64``
-#: outputs existed, or, for a kernel changed since, without the root ``rint`` (``#k``: another source of the same kernels)
+#: outputs existed, or, for a kernel changed since, without the root ``rint``
+#: (``#k``: another source of the same kernels)
 IDENTITY = {
     "init init_w_constant": (
         "cb276004f6d4e2b622ab11c80a3f0c8b7ba7ef1e386ce65951b17ee77c1459da",
         "655edcbc4a2017046e97a8e93c162789"),
     "column w_term": (
-        "7d7253b2d84b845132c88dc00baa70db370149e008d49f20e6f29274bfbbbc2c",
-        "50dfd2dce19a9574e43858a8d05f4d19"),
+        "3262175330d5e9357b03349c57a01f36393f25da0e77fc3939de1851e09ed72c",
+        "569e0c45d490822fbfd40a996375351e"),
     "column w_term#2": (
-        "3135ac4c7862648d476033a895335bb99ef228833379d2990f63e7f772fb986b",
-        "6bb08b8680964dedea4a50647ce3ef53"),
+        "8317d97808e78932829454e12c4aca56f486cb14175e25d34352758548c6cc03",
+        "2fd7f1f6ac33b0aff50533518640a467"),
     "init init_w_column": (
         "8131792de612dae3c4bac83a6690c1f149764080e17bce1aab86f394a6f2fd55",
         "b7471612b9b2ca368d224bef4a0bec2c"),
@@ -568,8 +569,8 @@ IDENTITY = {
         "ecbfa17001009d810dd4ade35457573a062e718292efb83323bbcb1480f867ae",
         "2a9e1ab5b3feaaf06d9043af10e0c0e3"),
     "column echo_term": (
-        "79c7fb3092e11f082a6bb4c31657f8b521bf04aea6c39456b1a2c2a43cb9245e",
-        "3f3b80b5b3aad05105b465e0d62ce33e"),
+        "358106eb702464fef552ab24c48eddbe7e3451421e656853004e98022982acc6",
+        "d3bab95f7a9851ca5b4dbe4afdd93ab7"),
     "post sea_ice_post": (
         "f4229e753fcf963687fee2ab8fd3e86410dc23291eccf8b46feab532d9a7facc",
         "e347ad5e0ae4af510c5a2a7b36cff6b2"),
@@ -619,26 +620,26 @@ IDENTITY = {
         "9a6d75cc6d4fd5a71fd91853a7a9d29eca321817851f8cb6c5f756f077931d6d",
         "9e878a2228a9b97db36fbee8b46b8ad6"),
     "column w_solar_switch": (
-        "7379614bd0e1cbdee4fd8d4e2958023b0ab45cefce64197b1ce557bb33e44816",
-        "0ecba363a46bff38bcab9a83a493977a"),
+        "6949e211db9b95a3c5cea4a731e647260188afc6578a422e8096c6298628f53d",
+        "d5a995336df1c86fe65f37ceb27e1a62"),
     "update dvm_phase_of": (
         "75d318b0c1fea17f43cd60a969c3955ce1d1e6d3ea6d06ea66c5e699e2683c4c",
         "38467de1ef073dd43c0063970234ffdc"),
     "column w_fixed_band": (
-        "4c356e09eaf79a52612f14d74876639db68b51df95a40a4ca14a2726eef8b39a",
-        "1e7d23eee19860a2c1b5400b0c077446"),
+        "2f82d96a30198c2436f52c074ed470abcfaaf4f31621947e832bb80deb149c96",
+        "a8e6cb4d39c12f4065021e09c990bcec"),
     "column w_isolume": (
-        "4ca998512ff34731a6bf1999818776bb12c02eea35da9f247210e0ce7803785f",
-        "6c96c678a23863b1fca4b0c2746b2926"),
+        "187b09acfd016f36558986edb4ea6c35aa2e340ce8b0fec947f729cbbfa0b15f",
+        "d7aebc929926ca5445c3ee95c86226a5"),
     "column w_isolume_solar_chl": (
-        "b7f99a3ac4fa7f3e8740b60988f2d955017ace9fd3b2506bf9c7cef7717a156c",
-        "24b740f789954d65e7a23559db7c873b"),
+        "8361d97b5559d603fdb33bbd0c55174c61709c1727232251477576bcac299768",
+        "75d7d761dc9ad0ed0ad8e264bac7a41b"),
     "column w_isolume_field": (
-        "182ec47ca628388d78d18b878e7aa5b0d7e127f82ec24f003dfe936968dbb2ea",
-        "3bcf9a6b950d1780f01eb59ed7693a7a"),
+        "34bc971778038751ac60c0f058aa6f76ed2eb74c80d82ae514380205dbcca105",
+        "e5e2aff96e3347c6dcbe2b255633f638"),
     "column w_isolume_field_chl": (
-        "96b0e64cea724910d046e4528a1225ecffa00bbcbee9d09346644862db66397e",
-        "d6b69662d7b882f3fe2e9eaf67d25bdb"),
+        "e32dcb2151066c6d22c409c2bdb5976587da5f3c846d2b642ea54fd0ada9b1bd",
+        "91d2a80c0da064daf12fd913f43baae5"),
     "add windage_2d_absolute": (
         "48a468b41aeccf1ee9a2b977fc70f8227645ca20de5297975348b8a7ca7035ac",
         "f326d8e7f6b06837fee061236528bb93"),

@@ -1672,10 +1672,10 @@ def check_az_source(config, reader, mesh, ds) -> None:
     Raises
     ------
     ValueError
-        A field on a reader that reads none; a 2-D run; the ranges of the sub-step keys; a
+        A field on a reader that reads none; a 2-D run; the range of ``az_dt_sub_max``; a
         field that is not in the dataset; what the reader's ``check_var_az`` refuses.
     """
-    from ..core.config import az_kick_runs, check_az_step_keys, var_az_refusal
+    from ..core.config import az_kick_runs, check_az_dt_sub_max, var_az_refusal
     diffusion = config.numerics.diffusion
     if not az_kick_runs(diffusion):
         return
@@ -1689,7 +1689,7 @@ def check_az_source(config, reader, mesh, ds) -> None:
             "diffusion.az_enabled requires 3-D tracking "
             "(mode.Fdrift3D: true): the vertical Az kick is "
             "meaningless in 2-D")
-    check_az_step_keys(diffusion)
+    check_az_dt_sub_max(diffusion)
     if not var_az:
         return
     if var_az not in ds:

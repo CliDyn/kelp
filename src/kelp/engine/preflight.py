@@ -11,15 +11,13 @@ module of a :class:`~kelp.engine.registry.ResolvedModules` for its
   and whether it *runs* (active, with a ``vertical_velocity`` term or the
   ``A_z`` kick);
 - its number of sub-steps ``N_sub = max(1, N_Az, every module's n_sub,
-  ceil(|dt| / dt_sub_max) of every "set" guard)``, with ``N_Az = ceil(|dt| /
-  numerics.diffusion.az_dt_sub_max)`` when the column step runs with the
-  ``A_z`` kick and the key is set, and the nominal sub-step ``|dt| / N_sub``;
+  ceil(|dt| / dt_sub_max) of every "set" guard)``, with ``N_Az`` the
+  sub-steps of the ``A_z`` kick (:func:`kelp.numerics.az_substeps.az_sub_steps`)
+  when the column step runs with it, and the nominal sub-step ``|dt| / N_sub``;
 - the warnings of the modules' "warn" sub-step guards and outer-step guards
   (with a guard's ``particle_bounds``, also the number and share of the
   particles whose own bound the step exceeds; the bounds are dropped from
-  the stored results) and of the core's ``A_z`` curvature guard
-  (:func:`az_curvature_bound`, from the first record, with an ``A_z`` field
-  only);
+  the stored results);
 - the global attributes: the core's ``column_*`` (only when the column step
   runs) and each module's ``<module>_*``, all independent of the particles
   of a shard;
@@ -53,14 +51,12 @@ from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 import numpy as np
 
 from ..api import Preflight, PreflightContext, RunSubsteps
-from ..core.config import az_kick_runs, check_az_step_keys
+from ..core.config import az_kick_runs, check_az_dt_sub_max
 from ..core.particles import ParticleStatus
-from ..numerics.az_substeps import (DEFAULT_AZ_GUARD_F, az_columns, az_curvature_bound,
-                                    az_sub_steps, az_warning_text)
+from ..numerics.az_substeps import az_dt_sub_max, az_sub_steps
 from .registry import ResolvedModules, column_active
 
-__all__ = ["CORE_ATTRIBUTES", "ColumnPlan", "DEFAULT_AZ_GUARD_F", "RESERVED_ATTRIBUTE_PREFIXES",
-           "az_curvature_bound", "build_context",
+__all__ = ["CORE_ATTRIBUTES", "ColumnPlan", "RESERVED_ATTRIBUTE_PREFIXES", "build_context",
            "check_preflighted", "dz_min", "preflight_clock", "preflight_lines",
            "preflight_modules", "preflight_realizations", "primary_depths", "primary_units",
            "realization_lines", "resolve_generated_dir", "run_folder_of"]
@@ -136,9 +132,6 @@ class ColumnPlan:
         The run's number of sub-steps.
     dt_sub : float
         The nominal sub-step ``|dt| / n_sub``, s.
-    curvature : tuple of three floats or None
-        :func:`az_curvature_bound` of the first record (the column step
-        runs with the kick and an ``A_z`` field); None when not computed.
     attributes : mapping
         The global attributes of the trajectory store: ``column_*`` and
         ``<module>_*``.
@@ -177,7 +170,6 @@ class ColumnPlan:
     kick: bool
     n_sub: int
     dt_sub: float
-    curvature: Optional[Tuple[float, float, float]]
     attributes: Mapping[str, object]
     lines: Tuple[str, ...]
     init: Optional[Tuple[str, str, Any, Tuple[Any, ...]]]
@@ -432,14 +424,11 @@ def build_context(config, mesh, *, dt, time_dir, integrator, time_units, calenda
         return share[0]
 
     on_sides = mesh.sides is not None and mesh.sides.vertical is not None
-    az_axis = None
     if on_sides:
         # the bottom belongs to the cells: a node says nothing about it
         from ..numerics.side_velocity import cell_floor
         n_wet = mesh.sides.n_wet
         depth = cell_floor(mesh, np.arange(n_wet), np.ones(n_wet, dtype=bool))
-        if az_kick_runs(diffusion) and diffusion.var_az:
-            az_axis = az_columns(mesh)          # a field of A_z has all cells, dry ones too
 
     def seed_column(k: int) -> np.ndarray:
         if not has_seeds:
@@ -495,7 +484,7 @@ def build_context(config, mesh, *, dt, time_dir, integrator, time_units, calenda
         mesh_cut=mesh_facts.get("mesh_cut"),
         beaching_enabled=bool(getattr(beaching, "enabled", False)),
         z_levels_full=z_levels_full, bed_stepped=bool(mesh_facts.get("bed_stepped", False)),
-        _mesh_share=mesh_share, _az_columns=az_axis)
+        _mesh_share=mesh_share)
 
 
 def primary_units(resolved: Optional[ResolvedModules], ds) -> Dict[str, Optional[str]]:
@@ -834,8 +823,7 @@ def preflight_modules(resolved: Optional[ResolvedModules], context: PreflightCon
     context : PreflightContext
         From :func:`build_context`.
     diffusion : DiffusionConfig, optional
-        ``numerics.diffusion``: the keys ``az_dt_sub_max`` and
-        ``az_guard_f`` (unset without it).
+        ``numerics.diffusion``: the key ``az_dt_sub_max`` (unset without it).
     warn : bool
         Issue the warnings (the guards' and the modules' own) as UserWarnings;
         False (``kelp info``, which prints the lines): only their lines
@@ -847,8 +835,7 @@ def preflight_modules(resolved: Optional[ResolvedModules], context: PreflightCon
     ------
     ValueError
         Before any output, naming the key and the valid values: when the
-        column step is active, ``az_dt_sub_max`` not a finite number > 0 or
-        ``az_guard_f`` not a finite number in ``(0, 1]``; an ``A_z`` field
+        column step is active, ``az_dt_sub_max`` not a finite number > 0; an ``A_z`` field
         on a sigma mesh when the column step kicks (a reader without such a
         field is refused before, :func:`kelp.readers.check_az_source`); a
         module's refusal
@@ -881,9 +868,8 @@ def preflight_modules(resolved: Optional[ResolvedModules], context: PreflightCon
                                for spec in m.kernels)
     runs = has_terms or kick
     sub_key = getattr(diffusion, "az_dt_sub_max", None)
-    f_key = getattr(diffusion, "az_guard_f", None)
     if active:
-        check_az_step_keys(diffusion)
+        check_az_dt_sub_max(diffusion)
     if kick and context.vertical == "sigma" and context.var_az:
         raise ValueError(f"numerics.diffusion.var_az: {context.var_az!r}: an A_z field is not "
                          "supported on sigma meshes; valid: the constant az_const")
@@ -996,8 +982,8 @@ def preflight_modules(resolved: Optional[ResolvedModules], context: PreflightCon
 
     # the number of sub-steps
     n_sub = 1
-    if kick and sub_key is not None:
-        n_sub = max(n_sub, az_sub_steps(dt, sub_key))
+    if kick:
+        n_sub = max(n_sub, az_sub_steps(dt, sub_key, context.var_az))
     for pf in results.values():
         n_sub = max(n_sub, pf.n_sub)
         for g in pf.substep_guards:
@@ -1017,9 +1003,9 @@ def preflight_modules(resolved: Optional[ResolvedModules], context: PreflightCon
                      + " and ".join(what))
     if solar_mapping is not None:
         lines.append(f"  {'Solar time:':<19}calendar {context.calendar}, mapping {solar_mapping}")
-    if active and not kick and (sub_key is not None or f_key is not None):
-        _warn("numerics.diffusion.az_dt_sub_max / az_guard_f: no effect in this run (the A_z "
-              "kick is off)", lines, told)
+    if active and not kick and sub_key is not None:
+        _warn("numerics.diffusion.az_dt_sub_max: no effect in this run (the A_z kick is off)",
+              lines, told)
     # the sub-step guards only when sub-steps run; the outer guards always
     for m in resolved.modules:
         pf = results[m.name]
@@ -1051,34 +1037,15 @@ def preflight_modules(resolved: Optional[ResolvedModules], context: PreflightCon
     # the per-particle bounds served the lines only: the stored results keep none
     results = {name: _without_particle_bounds(pf) for name, pf in results.items()}
 
-    # the A_z curvature guard of the first record
-    f = DEFAULT_AZ_GUARD_F if f_key is None else float(f_key)
-    curvature = None
-    if kick and context.var_az:
-        az = getattr(context.first_record(), "az", None)
-        if az is not None:
-            z, floor, partial = context._az_columns or (context.z_levels, context.depth, False)
-            curvature = az_curvature_bound(az, z, floor, f, dt_sub, partial_bottom=partial)
-            min_timescale, bound, share = curvature
-            if math.isfinite(min_timescale):
-                lines.append(f"  {'A_z curvature:':<19}min 1/|A_z''| {min_timescale:g} s, "
-                             f"bound {bound:g} s (f {f:g}, first record)")
-            if share > 0.0:
-                _warn(az_warning_text(dt, dt_sub, bound, f, share, "the first record"),
-                      lines, told)
-
     # the attributes
     attributes: Dict[str, object] = {}
     if runs:
         attributes["column_n_sub"] = int(n_sub)
         attributes["column_dt_sub_s"] = float(dt_sub)
         if kick:
-            attributes["column_az_guard_f"] = float(f)
-            if sub_key is not None:
-                attributes["column_az_dt_sub_max_s"] = float(sub_key)
-            if curvature is not None and math.isfinite(curvature[0]):
-                attributes["column_az_curvature_timescale_s"] = float(curvature[0])
-                attributes["column_az_dt_sub_bound_s"] = float(curvature[1])
+            longest = az_dt_sub_max(sub_key, context.var_az)
+            if longest is not None:
+                attributes["column_az_dt_sub_max_s"] = float(longest)
     run_substeps = RunSubsteps(n_sub=int(n_sub), dt_sub=float(dt_sub))
     for m in resolved.modules:
         method = getattr(m.module, "attributes", None)
@@ -1136,8 +1103,7 @@ def preflight_modules(resolved: Optional[ResolvedModules], context: PreflightCon
 
     plan = ColumnPlan(
         active=active, runs=runs, kick=kick, n_sub=int(n_sub), dt_sub=float(dt_sub),
-        curvature=curvature, attributes=MappingProxyType(attributes), lines=tuple(lines),
-        init=init, column=column,
+        attributes=MappingProxyType(attributes), lines=tuple(lines), init=init, column=column,
         constants=MappingProxyType({k: MappingProxyType(v) for k, v in constants.items()}),
         post=post, add=add, update=update, resolve=resolve, lock=lock)
     modules = tuple(dataclasses.replace(m, preflight=results[m.name]) for m in resolved.modules)

@@ -16,15 +16,16 @@ own templates:
   caller applies them);
 - :func:`render_column_driver` / :class:`ColumnDriver`: the vertical column
   step.  Per ``ALIVE`` particle and per sub-step ``k``: the ``A_z`` kick
-  (``dz = dA_z/dz·dt_sub + sqrt(2·A_z·dt_sub)·xi``, drawn with the key
-  ``(k << 32) | 1``, folded into ``[z_top, z_bot]`` by
+  (of an ``A_z`` field :func:`~kelp.numerics.diffusion.az_field_kick`; of a
+  constant ``dz = sqrt(2·A_z·dt_sub)·xi``, drawn with the key ``(k << 32) | 1``
+  and folded into ``[z_top, z_bot]`` by
   :func:`~kelp.numerics.diffusion.reflect_depth`), then the
   ``vertical_velocity`` terms at the folded depth, summed left to right, then
   the advection ``z_refl + w·dt_sub``, never reflected; a strict crossing of
   the sea surface or the bed puts the particle on the boundary and, for an
   absorbing outcome, writes its status and reason and ends its sub-steps.
   Without terms the template renders ``z = z_refl`` and no crossing test, so a
-  kick-only step with one sub-step is the 1.3.1 ``A_z`` kick bit for bit;
+  kick-only step is the core kick of a run without modules bit for bit;
 - :func:`render_post_driver` / :class:`PostDriver`: one parallel loop over the
   particles; each ``post_step`` kernel, in the given order, returns a status
   proposal ``(status, reason, z)`` or ``(status, reason)`` for the particles
@@ -130,7 +131,7 @@ from kelp.api import HOOK_INPUTS
 from kelp.backends.numba import driver_gen as _dg
 from kelp.backends.numba.driver_gen import BoundKernel
 from kelp.backends.numba.fingerprint import fingerprint_from_walk, walk_for_driver
-from kelp.numerics.diffusion import _standard_normal, az_column_value_gradient, reflect_depth
+from kelp.numerics.diffusion import _standard_normal, az_field_kick, reflect_depth
 
 __all__ = ["INT64_GUARD", "TEMPLATE_ROOTS", "AddDriver", "ColumnDriver", "FieldLockDriver",
            "HookLayout", "InitDriver", "LockDriver", "PostDriver", "ResolveDriver",
@@ -142,7 +143,7 @@ __all__ = ["INT64_GUARD", "TEMPLATE_ROOTS", "AddDriver", "ColumnDriver", "FieldL
 
 #: The compiled functions each driver template calls: roots of its fingerprint walk
 TEMPLATE_ROOTS: Mapping[str, Tuple[object, ...]] = MappingProxyType({
-    "column": (_standard_normal, reflect_depth, az_column_value_gradient),
+    "column": (_standard_normal, reflect_depth, az_field_kick),
     "init": (),
     "post": (),
     "add": (),
@@ -749,8 +750,7 @@ def _render_column(terms: Tuple[BoundKernel, ...], particle: Tuple[str, ...],
                    constants: Tuple[str, ...], closure: Sequence[str]) -> str:
     lines = _dg._render_header(terms, closure, generator=_GENERATOR, imports=(
         "import math",
-        "from kelp.numerics.diffusion import _standard_normal, az_column_value_gradient, "
-        "reflect_depth",
+        "from kelp.numerics.diffusion import _standard_normal, az_field_kick, reflect_depth",
     ))
     # the solar time argument only for terms that read it: every other text stays as it was
     solar = ["n_j"] if _reads(terms, "n_j2000") else []
@@ -771,18 +771,15 @@ def _render_column(terms: Tuple[BoundKernel, ...], particle: Tuple[str, ...],
         "                if kick:",
         "                    if zlevel and has_field:",
         "                        node = nn[i]",
-        "                        az, gz = az_column_value_gradient(az_field, z_levels, node, z,",
-        "                                                          node_depth[node])",
+        "                        z_refl = az_field_kick(z, z_top, zb, az_field, z_levels, node,",
+        "                                               node_depth[node], dt_sub, seed, real_id,",
+        "                                               pid, g, k)",
         "                    else:",
-        "                        az = az_const",
-        "                        gz = 0.0",
-        "                    if az < 0.0:",
-        "                        az = 0.0",
-        "                        gz = 0.0",
-        "                    xi = _standard_normal(seed, real_id, pid, g,",
-        "                                          (np.uint64(k) << np.uint64(32)) | np.uint64(1))",
-        "                    dz = gz * dt_sub + math.sqrt(2.0 * az * dt_sub) * xi",
-        "                    z_refl = reflect_depth(z + dz, z_top, zb)",
+        "                        xi = _standard_normal(seed, real_id, pid, g,",
+        "                                              (np.uint64(k) << np.uint64(32))",
+        "                                              | np.uint64(1))",
+        "                        z_refl = reflect_depth(z + math.sqrt(2.0 * az_const * dt_sub) * xi,",
+        "                                               z_top, zb)",
         "                else:",
         "                    z_refl = z",
     ]

@@ -533,7 +533,7 @@ def test_on_exhausted_cycle(sandbox, tmp_path):
 
 #: sha256 of the column and init drivers of the test sinker (``tests/_module_column.py``,
 #: default settings), rendered before the solar inputs existed
-SINKER_SHA256 = ("3135ac4c7862648d476033a895335bb99ef228833379d2990f63e7f772fb986b",
+SINKER_SHA256 = ("8317d97808e78932829454e12c4aca56f486cb14175e25d34352758548c6cc03",
                  "e7e09bed1d8c5ea93be7d77280759509c72e9ae5899ca653dd3e93eebe1bf005")
 REENTRAIN = {"w_sink": {"source": "lognormal", "median": 1e-3, "sigma_ln": 0.5},
              "surface_outcome": "to_surfaced", "bed_outcome": "to_settled",

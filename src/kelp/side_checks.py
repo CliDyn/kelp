@@ -85,6 +85,12 @@ def has_side_kick(config, mesh) -> bool:
                 and diff.kh_zonal > 0.0)
 
 
+def _two_digits_down(x: float) -> float:
+    """``x`` > 0 rounded down to two significant digits."""
+    unit = 10.0 ** (math.floor(math.log10(x)) - 1)
+    return float(f"{math.floor(x / unit * (1.0 + 1e-12)) * unit:.2g}")
+
+
 def kick_length_warning(config, mesh, dt: float) -> Optional[str]:
     """The warning of a run whose horizontal kick is long against its cells, else None.
 
@@ -110,7 +116,6 @@ def kick_length_warning(config, mesh, dt: float) -> Optional[str]:
     length = 3.0 * math.sqrt(2.0 * kh * abs(float(dt)))
     if length <= shortest:
         return None
-    from .numerics.az_substeps import _two_digits_down
     return ("the horizontal kick: three standard deviations of one kick (3 sqrt(2 Kh dt) = "
             f"{length:.4g} m) exceed the shortest side of the wet cells ({shortest:.4g} m); only "
             "the end point of a kick is tested, so a kick may pass a wall one cell wide; "

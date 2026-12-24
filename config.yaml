@@ -118,9 +118,9 @@ numerics:
   #   # var_kh_meridional: Kh_meridional
   #   # dres_m: 1000.0        # Kh gradient offset, m (default mesh-derived)
   #   # kh_eval_position: end # split_rk only: sample Kh at 'start' or 'end' of step
-  #   # az_enabled: true      # vertical Az kick (3D only; Ito drift + reflective boundaries; refused on C-grid)
-  #   # az_const: 1.0e-4      # m^2/s, used when var_az unset (all readers except C-grid 3-D)
-  #   # var_az: Av            # 3D Az field from the dataset (FESOM2 z-level only, v1)
+  #   # az_enabled: true      # vertical Az kick (3D only; reflective boundaries)
+  #   # az_const: 1.0e-4      # m^2/s, used when var_az unset (all readers)
+  #   # var_az: Av            # 3D Az field from the dataset (FESOM2 z-level, NEMO C-grid)
 
   # Beaching model (docs/configuration.md §3.2):
   # beaching:

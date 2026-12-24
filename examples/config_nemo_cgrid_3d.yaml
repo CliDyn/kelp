@@ -23,9 +23,9 @@ numerics:
   #   scheme: uniform          # uniform only on C-grid; kh_zonal must equal kh_meridional in 3-D
   #   kh_zonal: 10.0           # m^2/s (set both to 0.0 for vertical mixing alone)
   #   kh_meridional: 10.0      # m^2/s
-  #   az_enabled: true         # Visser (1997) vertical mixing in [z_top, bed]
+  #   az_enabled: true         # vertical mixing in [z_top, bed]
   #   var_az: votkeavt         # W-point field (or omit var_az and set az_const: 1.0e-4)
-  #   az_dt_sub_max: 60.0      # sub-step (s) when the curvature check warns near partial bottom cells
+  #   az_dt_sub_max: 300.0     # longest sub-step (s) of the kick; 300 s is the default with var_az
   #   seed: 0
 
 mesh:

@@ -267,17 +267,16 @@ def _print_seeds(config, mesh, seeds, goes_on: bool) -> None:
         print(f"warning: {text}", file=sys.stderr)
 
 
-def _az_lines(config, reader, mesh, ds, resolved) -> list:
-    """The ``A_z kick:`` lines of a 3-D run whose step function makes the kick (no column step
-    of physics modules): its sub-steps under ``numerics.diffusion.az_dt_sub_max`` and, with an
-    ``A_z`` field, its step against the curvature of the first record, as the run checks it.
+def _az_lines(config, ds, resolved) -> list:
+    """The ``A_z kick:`` line of a 3-D run whose step function makes the kick (no column step of
+    physics modules): its sub-steps, with an ``A_z`` field always, else when there are several.
 
     Raises
     ------
     ValueError
-        The run's refusal of ``az_dt_sub_max`` or ``az_guard_f``.
+        The run's refusal of ``az_dt_sub_max``.
     """
-    from ..core.config import az_kick_runs, check_az_step_keys
+    from ..core.config import az_kick_runs, check_az_dt_sub_max
     diffusion = config.numerics.diffusion
     if not config.mode.Fdrift3D or not az_kick_runs(diffusion):
         return []
@@ -285,35 +284,16 @@ def _az_lines(config, reader, mesh, ds, resolved) -> list:
         from ..engine.registry import column_active
         if column_active(resolved):
             return []                           # the modules' preflight says it
-    check_az_step_keys(diffusion)
-    from ..numerics.az_substeps import (DEFAULT_AZ_GUARD_F, az_columns, az_curvature_bound,
-                                        az_sub_steps, az_warning_text)
-    from ..readers import run_clock_start
+    check_az_dt_sub_max(diffusion)
+    from ..numerics.az_substeps import az_sub_steps, sub_steps_text
     from ..statistics.config import _info_steps
-    n_steps, dt = _info_steps(config, ds)
+    _n_steps, dt = _info_steps(config, ds)
     if not dt:
         return []
-    dt = abs(float(dt))
-    n_sub = az_sub_steps(dt, diffusion.az_dt_sub_max)
-    lines = []
-    if n_sub > 1:
-        lines.append(f"  {'A_z kick:':<19}{n_sub} sub-steps of {dt / n_sub:g} s in each step")
-    if not diffusion.var_az:
-        return lines
-    start = (run_clock_start(config, ds, dt=dt)[1] if n_steps is not None
-             else getattr(config.time, "start_time_idx", 0) or 0)
-    n_time = int(ds.sizes["time"]) if "time" in ds.dims else 1
-    first = (int(start) % n_time if config.time.on_exhausted == "cycle"
-             else max(0, min(int(start), n_time - 1)))
-    az = reader.read_velocities(ds, first, mesh, config.mode, diffusion=diffusion).az
-    f = DEFAULT_AZ_GUARD_F if diffusion.az_guard_f is None else diffusion.az_guard_f
-    columns = az_columns(mesh)
-    _ts, bound, share = az_curvature_bound(az, columns.z_levels, columns.depth, f, dt / n_sub,
-                                           partial_bottom=columns.partial_bottom)
-    if share > 0.0:
-        lines.append("  warning: " + az_warning_text(dt, dt / n_sub, bound, f, share,
-                                                     "the first record"))
-    return lines
+    n_sub = az_sub_steps(dt, diffusion.az_dt_sub_max, diffusion.var_az)
+    if n_sub == 1 and not diffusion.var_az:
+        return []
+    return [f"  {'A_z kick:':<19}{sub_steps_text(dt, n_sub)} in each step"]
 
 
 def _side_kick_lines(config, mesh, ds) -> list:
@@ -338,9 +318,8 @@ def _needs_preflight_lines(resolved, diffusion) -> bool:
     auxiliary stream (the driver-folder line, and the refusals the
     run gives, e.g. a ``const.<name>`` no ``Preflight.constants`` gives), a
     column step that runs, an active column step with
-    ``numerics.diffusion.az_dt_sub_max`` or ``az_guard_f`` set (checked, or
-    without effect), or a module with its own ``preflight`` or
-    ``attributes``; or a masked primary field (pure ice: the data checks of
+    ``numerics.diffusion.az_dt_sub_max`` set (checked, or without effect), or
+    a module with its own ``preflight`` or ``attributes``; or a masked primary field (pure ice: the data checks of
     its preflight); or a field of the run's own output a module reads."""
     from ..core.config import az_kick_runs
     from ..engine.registry import column_active
@@ -357,8 +336,7 @@ def _needs_preflight_lines(resolved, diffusion) -> bool:
         return True
     if column_active(resolved) and (
             "vertical_velocity" in hooks or az_kick_runs(diffusion)
-            or getattr(diffusion, "az_dt_sub_max", None) is not None
-            or getattr(diffusion, "az_guard_f", None) is not None):
+            or getattr(diffusion, "az_dt_sub_max", None) is not None):
         return True
     return any(hasattr(m.module, "preflight") or hasattr(m.module, "attributes")
                for m in resolved.modules)
@@ -1085,7 +1063,7 @@ def _cmd_info(args: argparse.Namespace) -> int:
                 return 1
         # the vertical A_z kick of a run without a vertical module
         try:
-            for line in _az_lines(config, reader, mesh, ds, resolved):
+            for line in _az_lines(config, ds, resolved):
                 print(line)
         except ValueError as exc:
             print(f"error: {exc}", file=sys.stderr)

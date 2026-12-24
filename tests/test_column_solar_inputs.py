@@ -242,11 +242,12 @@ def test_reserved_property_names(sandbox, tmp_path, prop):
 # ---------------------------------------------------------------------------
 
 #: sha256 of the driver texts rendered before the three inputs existed, by the
-#: preflight's own rendering (``engine.preflight._render``)
+#: preflight's own rendering (``engine.preflight._render``); the column drivers with the
+#: present kick in an ``A_z`` field
 TEXT_SHA256 = {
-    "buoyancy column": "7d7253b2d84b845132c88dc00baa70db370149e008d49f20e6f29274bfbbbc2c",
-    "echo and sinker column": "1db60a814861b6d983ffec25b5b76ba08840289cfde4d98f232a76510faa8b6e",
-    "kick column": "ecbb5d2cd1a20e431362cb4460f1bb8312bb3e0f7d86cb74309c2ca90b8a278c",
+    "buoyancy column": "3262175330d5e9357b03349c57a01f36393f25da0e77fc3939de1851e09ed72c",
+    "echo and sinker column": "06159526fcc83d3ae327663a8802068f97f848886945c0f236dc8eb9867bd230",
+    "kick column": "805ee0efc27c3ec156489955fd7d461949d59e268e77027f5d5c0b1429de9f0e",
     "buoyancy reentrain init": "d69bfdd7c1decc35a5b9b07ee1559edd2f7b04b4cc4f9a771559c61b7ff75f81",
     "buoyancy reentrain post": "9eede48e6206a8434d43e2e8648fa4eed8e246e6af36b2b26ed72902b6716e71",
 }
@@ -296,7 +297,7 @@ def test_existing_drivers_unchanged():
         assert fp == fingerprint(source, [k.spec.function for k in kernels],
                                  hd.TEMPLATE_ROOTS[kind]), name
     assert [getattr(f, "__name__", f) for f in hd.TEMPLATE_ROOTS["column"]] == [
-        "_standard_normal", "reflect_depth", "az_column_value_gradient"]
+        "_standard_normal", "reflect_depth", "az_field_kick"]
     assert hd.TEMPLATE_ROOTS["init"] == () and hd.TEMPLATE_ROOTS["post"] == ()
 
 

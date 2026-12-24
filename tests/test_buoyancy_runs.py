@@ -374,7 +374,7 @@ def test_reduced_validation_cases(case, tmp_path):
     (``closed_column_backward``); the bed status taken from the surface's
     (``out_status[i] = top_status`` at the bed) -> red (``microplastics``:
     ALIVE with ``BOTTOM_HIT``); ``N_sub`` without ``az_dt_sub_max`` -> red
-    (``well_mixed_substeps``); the Itô drift dropped from the kick -> red (the
+    (``well_mixed_substeps``); no accept step in the kick -> red (the
     replay, every case with an ``A_z`` profile)."""
     c = SMOKE[case]
     levels = c["levels"]

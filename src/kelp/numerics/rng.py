@@ -10,8 +10,8 @@ component is a 64-bit code with three fields::
 
 :func:`comp_code` forms it, :func:`comp_code_py` is the checked Python
 entry.  A built-in draw (the horizontal and vertical diffusion kicks, the
-beaching and resuspension decisions) has stream 0 and sub-step 0, so its
-component equals its id (:data:`CORE_COMPONENTS`) and every built-in draw
+beaching and resuspension decisions) has stream 0 and, but for the sub-steps
+of the vertical kick, sub-step 0, so its component equals its id (:data:`CORE_COMPONENTS`) and every built-in draw
 keeps its value.  The ids of physics modules start at
 :data:`MODULE_ID_MIN`, above every built-in id.
 
@@ -38,8 +38,10 @@ __all__ = ["CORE_COMPONENTS", "MODULE_ID_MIN", "comp_code", "comp_code_py"]
 
 #: The ids of the built-in draws (stream 0, sub-step 0): the values of
 #: ``diffusion.COMP_HORIZONTAL``, ``diffusion.COMP_VERTICAL``,
-#: ``beaching.COMP_BEACH`` and ``beaching.COMP_RESUSP``.
-CORE_COMPONENTS = {"horizontal": 0, "vertical": 1, "beach": 10, "resuspend": 11}
+#: ``diffusion.COMP_VERTICAL_ACCEPT``, ``beaching.COMP_BEACH`` and
+#: ``beaching.COMP_RESUSP``.
+CORE_COMPONENTS = {"horizontal": 0, "vertical": 1, "vertical_accept": 2, "beach": 10,
+                   "resuspend": 11}
 #: The smallest module id a physics module may use.
 MODULE_ID_MIN = 32
 

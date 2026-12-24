@@ -167,12 +167,12 @@ class DiffusionConfig:
     az_enabled: bool = False                # vertical Az kick on/off
     az_const: float = 0.0                   # m²/s, used when var_az unset
     var_az: Optional[str] = None            # dataset Az variable (FESOM2 z-level, v1)
-    # The sub-steps of the Az kick: the largest sub-step (s) and the factor
-    # of the stability bound of an Az field (the warning only).  Their range
-    # is checked in a run that reads them (check_az_step_keys), before any
-    # output; the run records hold them only there.
+    # The longest sub-step (s) of the Az kick; None: 300 s with var_az
+    # (numerics.az_substeps.AZ_FIELD_DT_SUB_MAX), one kick per step with
+    # az_const.  Its range is checked in a run that reads it
+    # (check_az_dt_sub_max), before any output; the run records hold it only
+    # there.
     az_dt_sub_max: Optional[float] = None
-    az_guard_f: Optional[float] = None
 
     def __post_init__(self) -> None:
         if self.scheme not in _VALID_DIFFUSION_SCHEMES:
@@ -214,15 +214,13 @@ class DiffusionConfig:
             )
         # A real number (bool refused, NumPy numbers accepted), stored as a
         # Python float so the run record writes a number; the range is
-        # check_az_step_keys.
-        for key in ("az_dt_sub_max", "az_guard_f"):
-            val = getattr(self, key)
-            if val is None:
-                continue
+        # check_az_dt_sub_max.
+        val = self.az_dt_sub_max
+        if val is not None:
             if isinstance(val, bool) or not isinstance(val, numbers.Real):
-                raise ValueError(
-                    f"numerics.diffusion.{key} must be a number (or null), got {val!r}")
-            setattr(self, key, float(val))
+                raise ValueError("numerics.diffusion.az_dt_sub_max must be a number (or null), "
+                                 f"got {val!r}")
+            self.az_dt_sub_max = float(val)
         if self.dres_m is not None and self.dres_m <= 0:
             raise ValueError(
                 f"DiffusionConfig.dres_m must be positive when set, got {self.dres_m}"
@@ -245,16 +243,12 @@ def az_kick_runs(diffusion) -> bool:
                      or float(getattr(diffusion, "az_const", 0.0)) > 0.0))
 
 
-def check_az_step_keys(diffusion) -> None:
-    """The ranges of the two sub-step keys of the vertical diffusion (finiteness first)."""
+def check_az_dt_sub_max(diffusion) -> None:
+    """The range of the longest sub-step of the vertical diffusion (finiteness first)."""
     sub = getattr(diffusion, "az_dt_sub_max", None)
     if sub is not None and not (math.isfinite(sub) and sub > 0.0):
         raise ValueError(f"numerics.diffusion.az_dt_sub_max: {sub!r}; valid: a finite number > 0 "
                          "(s), or null")
-    f = getattr(diffusion, "az_guard_f", None)
-    if f is not None and not (math.isfinite(f) and 0.0 < f <= 1.0):
-        raise ValueError(f"numerics.diffusion.az_guard_f: {f!r}; valid: a finite number in "
-                         "(0, 1], or null")
 
 
 def var_az_refusal(mesh_type: str,

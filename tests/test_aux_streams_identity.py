@@ -579,16 +579,17 @@ ENV: Dict[str, Any] = {
 FINGERPRINT_VERSIONS: Tuple[str, ...] = (
     '3.13.13 | packaged by conda-forge | (main, Apr  8 2026, 02:00:33) [GCC 14.3.0]',
     '0.65.1', '0.47.0', '2.4.6')
-#: case -> every digest but ``.data`` (compared everywhere)
+#: case -> every digest but ``.data`` (compared everywhere); ``info`` and ``traj.meta`` of
+#: ``dvm_isolume`` without the attribute ``column_az_guard_f`` of that version
 DIGESTS: Dict[str, Dict[str, str]] = {
     'dvm_isolume': {
         'compat': 'bfc0c7bd41f6f48a9ac4d776108c0846a363aebad2903916d1fe7523422771f4',
-        'info': '3cda4e70e8593558f46040f4849a6b9b53f24df9ad5679cc46e839ac9376a9b4',
+        'info': '52175a5e70855af06985425661177ee0e35f198fa923d99b4312c4d2904e6bc8',
         'restart.meta': 'a0ef3120c2d9109ee374f61bf20cbd60635b658e0bac1677427f4ce5c9b5fba1',
         'run_record': '82b9bad81e9af47a75689b2fbbdd411a873b742288f524272716eaf606ab78ca',
         'stats.meta': '4e821153cbfffa3126834745bf9be7a7cbaede7a70577d6632056d5a1f559821',
         'tag': 'c405df1db121b0b3',
-        'traj.meta': '771a8112394b9d17a2ac53d8fd224831a34943deb606b61757aa7536c87c7536',
+        'traj.meta': '5041de54814f1f5e6cb379a2dacebab28dbf0cbb525babe0c91b975c27f7b922',
     },
     'dvm_solar_switch': {
         'compat': '5f8ab10f2ac34ac863f3538ba7bc01c0aaf42e219ed1d970977219173fea75e5',
@@ -662,18 +663,19 @@ RESUMED: Dict[str, str] = {
     "stats.meta": "e8ab9a677632b960d0ad07374cf2e6f799821253d7c1909243e0cc42ad9be553"}
 RESUMED_DATA: Dict[str, str] = {
     "stats.data": "3568097b5c70388b8eeaf04cb52c0fa068218e7c33839f3e14545f3ffd56b642"}
-#: case -> drivers (``kind -> [fingerprint, text sha256]``, ``other``)
+#: case -> drivers (``kind -> [fingerprint, text sha256]``, ``other``); the column drivers with
+#: the present kick in an ``A_z`` field
 DRIVERS: Dict[str, Dict[str, Any]] = {
     'buoyancy': {
-        'column': ['50dfd2dce19a9574e43858a8d05f4d19',
-                     '7d7253b2d84b845132c88dc00baa70db370149e008d49f20e6f29274bfbbbc2c'],
+        'column': ['569e0c45d490822fbfd40a996375351e',
+                     '3262175330d5e9357b03349c57a01f36393f25da0e77fc3939de1851e09ed72c'],
         'init': ['655edcbc4a2017046e97a8e93c162789',
                    'cb276004f6d4e2b622ab11c80a3f0c8b7ba7ef1e386ce65951b17ee77c1459da'],
         "other": [],
     },
     'buoyancy_reentrain': {
-        'column': ['50dfd2dce19a9574e43858a8d05f4d19',
-                     '7d7253b2d84b845132c88dc00baa70db370149e008d49f20e6f29274bfbbbc2c'],
+        'column': ['569e0c45d490822fbfd40a996375351e',
+                     '3262175330d5e9357b03349c57a01f36393f25da0e77fc3939de1851e09ed72c'],
         'init': ['55c16ee79dfc69517c0e560c94318953',
                    'd69bfdd7c1decc35a5b9b07ee1559edd2f7b04b4cc4f9a771559c61b7ff75f81'],
         "other": [],
@@ -681,18 +683,18 @@ DRIVERS: Dict[str, Dict[str, Any]] = {
                    '9eede48e6206a8434d43e2e8648fa4eed8e246e6af36b2b26ed72902b6716e71'],
     },
     'dvm_fixed_band': {
-        'column': ['1e7d23eee19860a2c1b5400b0c077446',
-                     '4c356e09eaf79a52612f14d74876639db68b51df95a40a4ca14a2726eef8b39a'],
+        'column': ['a8e6cb4d39c12f4065021e09c990bcec',
+                     '2f82d96a30198c2436f52c074ed470abcfaaf4f31621947e832bb80deb149c96'],
         "other": [],
     },
     'dvm_isolume': {
-        'column': ['6c96c678a23863b1fca4b0c2746b2926',
-                     '4ca998512ff34731a6bf1999818776bb12c02eea35da9f247210e0ce7803785f'],
+        'column': ['d7aebc929926ca5445c3ee95c86226a5',
+                     '187b09acfd016f36558986edb4ea6c35aa2e340ce8b0fec947f729cbbfa0b15f'],
         "other": [],
     },
     'dvm_solar_switch': {
-        'column': ['0ecba363a46bff38bcab9a83a493977a',
-                     '7379614bd0e1cbdee4fd8d4e2958023b0ab45cefce64197b1ce557bb33e44816'],
+        'column': ['d5a995336df1c86fe65f37ceb27e1a62',
+                     '6949e211db9b95a3c5cea4a731e647260188afc6578a422e8096c6298628f53d'],
         "other": [],
     },
     'sea_ice_landfast_year_class': {

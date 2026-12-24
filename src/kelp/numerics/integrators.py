@@ -993,10 +993,11 @@ def _apply_split_az_kick(pre_state: ParticleState,
     (``mesh.sides.az_columns``) and folds at that bed; particles on land and
     SURFACED ones (``diffusion.surfaced``) get none.
 
-    ``Δz = ∂Az/∂z·|dt| + sqrt(2·Az·|dt|)·ξ`` with the mandatory Itô drift
-    (Visser 1997), reflective surface/bottom boundaries (specular fold —
-    never a clamp, which would violate the well-mixed condition), drawn
-    from the counter-RNG's ``COMP_VERTICAL`` component.  The kick moves
+    A constant source: ``Δz = sqrt(2·Az·|dt|)·ξ``; a field:
+    :func:`.diffusion.az_field_kick`, which keeps an even column even.
+    Reflective surface/bottom boundaries (specular fold — never a clamp,
+    which would violate the well-mixed condition), drawn from the
+    counter-RNG's ``COMP_VERTICAL`` component.  The kick moves
     only ``z`` and always stays inside the local column, so lon/lat/
     status/nearest_node pass through untouched and no re-validation is
     needed.
@@ -1008,8 +1009,8 @@ def _apply_split_az_kick(pre_state: ParticleState,
 
     Byte-identity short-circuits: ``diffusion is None``, ``az_enabled``
     false, or a zero source (no field and ``az_const == 0``) return
-    ``post_det`` unchanged (same object).  ``az_n_sub > 1`` (the key
-    ``numerics.diffusion.az_dt_sub_max``) splits the kick into that many
+    ``post_det`` unchanged (same object).  ``az_n_sub > 1``
+    (:func:`.az_substeps.az_sub_steps`) splits the kick into that many
     equal parts, Az read again at the depth of each; 1 is the single kick.
     """
     source = _az_source(diffusion, vel)
@@ -1029,8 +1030,7 @@ def _apply_split_az_kick(pre_state: ParticleState,
     # House convention (mirrors the em/m1 drift kernels, lines passing
     # ``float(time_dir * dt)``): tracking always hands a POSITIVE dt and
     # carries the direction in time_dir; the kernel receives the SIGNED dt
-    # and takes |dt| for the Itô drift and the noise (the drift belongs to
-    # the diffusion — review 2026-09-22).
+    # and takes |dt|: diffusion mixes in a backward run too.
     sdt = float(time_dir) * float(dt)
     z_out = np.empty(post_det.n_particles, dtype=np.float64)
     n_sub = int(getattr(diffusion, "az_n_sub", 1))
@@ -1097,7 +1097,7 @@ def _apply_split_az_kick(pre_state: ParticleState,
 def _az_sub_steps(z, alive, bed, top, index, az_field, az_const, z_levels, floor, dt, n_sub,
                   diffusion, z_out):
     """The kick of :func:`_apply_split_az_kick` in ``n_sub`` equal parts of ``dt`` seconds
-    (``numerics.diffusion.az_dt_sub_max``): the new depths, written into ``z_out``.
+    (:func:`.az_substeps.az_sub_steps`): the new depths, written into ``z_out``.
 
     ``index`` is each particle's column (a node or a cell) of ``az_field``, whose interfaces
     are ``z_levels`` and whose floors are ``floor``; ``bed`` is the lower end of each
