@@ -244,6 +244,12 @@ the tracker was developed privately from 2026-06.
 
 ### Changed
 
+- **Sampled scalars on C-grid meshes:** a wet cell without a number in the file
+  is sampled as missing (`NaN`), no longer as `0.0` (for example an ice
+  thickness that is not written where there is no ice).
+- **`mode.max_levels` with `diffusion.var_az`:** a cut above the sea floor makes
+  the last kept interface the bottom of the vertical kick, as before; the run
+  and `kelp info` now warn about it.
 - **Vertical random kick with a field `A_z` (`numerics.diffusion.var_az`)**
   (`docs/diffusion.md` §7, `docs/configuration/diffusion_and_beaching.md` §3.1):
   - Replaced the explicit drift-correction kick for `var_az` with a

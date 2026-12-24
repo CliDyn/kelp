@@ -483,7 +483,9 @@ Two sources are selected per run:
   - On **FESOM2**, the reader loads it as a node-based `(K, N)` array on the
     `nz` interfaces (the same layout and `max_levels` trimming as `w`),
     zero-fills non-finite (below-bottom) entries, and refuses mid-layer (`nz1`)
-    variables. Each particle reads the column of its nearest node (no
+    variables. A `max_levels` cut above the sea floor makes the last kept
+    interface the bottom of the kick: a particle below it is moved up to it, and
+    the run and `kelp info` warn. Each particle reads the column of its nearest node (no
     horizontal interpolation).
   - On **NEMO `cgrid`**, the reader loads a W-point variable (from
     `data.ncinput` or a `grid_W` file named in `data.ncinput_scalars`) onto

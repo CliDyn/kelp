@@ -945,6 +945,19 @@ class TestTrackingGuardsAndE2E:
             z = np.array(nc.variables["z"][:])
         assert np.std(z[:, -1] - z[:, 0]) > 0.1
 
+    @pytest.mark.parametrize("keep, warns", [(2, True), (None, False)])
+    def test_a_level_cut_above_the_floor_warns(self, tmp_path, keep, warns):
+        """The field ends at the last kept interface, and the kick with it."""
+        import warnings
+        from kelp.tracking import run_tracking
+        cfg = self._fesom2_3d_cfg(tmp_path, az_profile=np.full(5, 1.0e-3), var_az="Av")
+        cfg.mode.max_levels = keep
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            run_tracking(cfg)
+        texts = [str(w.message) for w in caught if "the field ends at 10 m" in str(w.message)]
+        assert len(texts) == warns
+
     def test_probe_rejects_mid_layer_before_writer(self, tmp_path):
         """A wrong-layout Av must fail BEFORE the output file exists
         (metadata-only probe, mirroring the sample_vars fail-fast)."""

@@ -421,7 +421,10 @@ in 2-D or 3-D, with or without physics modules) whose step ends in a dry cell
 becomes `BEACHED` with reason `NONE` (`0`) at the position and depth where the
 step began (`tracking._end_on_land(..., strand=True)`). Because this runs before
 the vertical column step (which moves only `ALIVE` particles), a stranded
-particle does not settle. A seed placed on land at release was never in the
+particle does not settle. Only the end point of a step is tested: a step longer
+than a cell can carry a particle (a drifting object, oil, an iceberg) over a strip
+of land one cell wide, so keep `numerics.dt` small enough that wind, waves and
+kicks move it by less than one cell. A seed placed on land at release was never in the
 water: it ends `OUTSIDE` (`OUT_OF_BOUNDS`) at the start of its first step
 ("started in a land cell") and is never stranded. In the end-of-run summary,
 steps that stranded on land are reported under `beached`, not `outside`.

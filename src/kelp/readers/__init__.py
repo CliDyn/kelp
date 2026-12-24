@@ -1687,6 +1687,11 @@ def check_az_source(config, reader, mesh, ds) -> None:
     ValueError
         A field on a reader that reads none; a 2-D run; the range of ``az_dt_sub_max``; a
         field that is not in the dataset; what the reader's ``check_var_az`` refuses.
+
+    Warns
+    -----
+    RuntimeWarning
+        ``mode.max_levels`` cuts the field above the sea floor.
     """
     from ..core.config import az_kick_runs, check_az_dt_sub_max, var_az_refusal
     diffusion = config.numerics.diffusion
@@ -1712,6 +1717,13 @@ def check_az_source(config, reader, mesh, ds) -> None:
     check = getattr(reader, "check_var_az", None)
     if check is not None:
         check(mesh, ds, var_az, start_records(config, ds))
+    full = mesh.metadata.get("sigma_full")
+    if full is not None and mesh.sigma[-1] < min(float(np.max(mesh.depth)), full[-1]):
+        warnings.warn(
+            f"mode.max_levels: {config.mode.max_levels} with diffusion.var_az: the field ends at "
+            f"{mesh.sigma[-1]:g} m, which is the bottom of the vertical kick; a particle below it "
+            "is moved up to it. Keep the levels down to the depths the particles reach",
+            RuntimeWarning, stacklevel=2)
 
 
 # ---------------------------------------------------------------------------

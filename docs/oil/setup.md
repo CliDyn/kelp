@@ -231,6 +231,8 @@ but wind drag, Stokes drift, and horizontal diffusion kicks can push a slick
   sum to the released mass in whole quanta.
 - `numerics.beaching.resuspension` other than `never` is refused with `oil` on
   every mesh.
+- Only the end point of a step is tested, so keep the drift of one step shorter
+  than a cell ([beaching.md](../beaching.md) §6).
 
 #### Example: 3-D oil spill on NEMO (`nemo_grid: cgrid`) with wind, waves, and ice
 
