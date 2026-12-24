@@ -36,7 +36,7 @@ def _facts(mesh="fesom2", vertical="2d", integrator="rk4", diffusion="off", **kw
 
 
 #: the facts a run with a masked primary field accepts
-_GOOD = dict(uv_interp="barycentric", elem_search="local", pchip=False, sigma_layer=None,
+_GOOD = dict(uv_interp="barycentric", pchip=False, sigma_layer=None,
              healpix_geometry="dual", on_exhausted="stop", var_uv_set=True, clock_declared=True,
              wet_mask_vars_set=False)
 
@@ -193,9 +193,6 @@ _CLOCK = ("modules.masked: pure ice needs a declared clock: end-stamped means (e
     ("healpix", dict(uv_interp="edge_leastsq"),
      "modules.masked: the masked stencil is barycentric; set numerics.uv_interp: barycentric "
      "(got edge_leastsq)"),
-    ("fesom2", dict(elem_search="walk"),
-     "modules.masked: numerics.elem_search: walk is not supported with pure ice in this "
-     "version"),
     ("fesom2", dict(pchip=True),
      "modules.masked: numerics.temporal_reconstruction: pchip is not supported with pure ice "
      "in this version"),
@@ -213,7 +210,7 @@ _CLOCK = ("modules.masked: pure ice needs a declared clock: end-stamped means (e
     ("healpix", dict(wet_mask_vars_set=False),
      "modules.masked: the wet mask must come from an ocean-velocity store: set "
      "mesh.wet_mask_vars"),
-], ids=["uv_interp", "uv_interp_healpix", "walk", "pchip", "sigma_layer", "var_uv", "clock",
+], ids=["uv_interp", "uv_interp_healpix", "pchip", "sigma_layer", "var_uv", "clock",
         "pixel", "cycle", "wet_mask_vars"])
 def test_pure_ice_facts_refusals(sandbox, mesh, changes, message):
     """Each fact a masked primary field cannot run with is refused, with the
@@ -295,19 +292,19 @@ def test_run_facts_pure_ice_fields():
     """``run_facts`` fills the masked-primary facts from the configuration.
     Mutant: any one field left at its default -> red."""
     base = run_facts(_config())
-    assert (base.uv_interp, base.elem_search, base.pchip, base.sigma_layer,
+    assert (base.uv_interp, base.pchip, base.sigma_layer,
             base.healpix_geometry, base.on_exhausted, base.var_uv_set, base.clock_declared,
-            base.wet_mask_vars_set) == ("leastsq", "local", False, None, "dual", "stop", False,
+            base.wet_mask_vars_set) == ("leastsq", False, None, "dual", "stop", False,
                                         False, False)
     facts = run_facts(_config(
         mode=dict(var_u="uice", var_v="vice", sigma_layer=0),
         mesh=dict(type="healpix", healpix_geometry="pixel"),
-        numerics=dict(uv_interp="barycentric", elem_search="walk",
+        numerics=dict(uv_interp="barycentric",
                       temporal_reconstruction="pchip"),
         data=dict(time_averaging="mean"), time=dict(on_exhausted="cycle")))
-    assert (facts.uv_interp, facts.elem_search, facts.pchip, facts.sigma_layer,
+    assert (facts.uv_interp, facts.pchip, facts.sigma_layer,
             facts.healpix_geometry, facts.on_exhausted, facts.var_uv_set,
-            facts.clock_declared) == ("barycentric", "walk", True, 0, "pixel", "cycle", True,
+            facts.clock_declared) == ("barycentric", True, 0, "pixel", "cycle", True,
                                       True)
     # one of the two names unset, or empty, is not "both set"
     assert not run_facts(_config(mode=dict(var_u="uice"))).var_uv_set
@@ -333,9 +330,9 @@ def test_run_facts_wet_mask_vars_and_bare_objects():
                            numerics=SimpleNamespace(integrator="rk2",
                                                     diffusion=DiffusionConfig()))
     facts = run_facts(bare)
-    assert (facts.uv_interp, facts.elem_search, facts.pchip, facts.sigma_layer,
+    assert (facts.uv_interp, facts.pchip, facts.sigma_layer,
             facts.healpix_geometry, facts.on_exhausted, facts.var_uv_set, facts.clock_declared,
-            facts.wet_mask_vars_set) == ("leastsq", "local", False, None, "dual", "stop", False,
+            facts.wet_mask_vars_set) == ("leastsq", False, None, "dual", "stop", False,
                                          False, False)
 
 

@@ -124,30 +124,13 @@ class TestWalkPrimitive:
         e, found = _walk(m, 3.4, 43.6, 0)
         assert found and e == e_true
 
-    def test_point_on_shared_edge_accepted(self):
+    @pytest.mark.parametrize("lat_p", [42.5, 42.0])
+    def test_point_on_an_edge_or_a_vertex_is_left_to_the_search(self, lat_p):
+        # (2, 42.5) lies on the grid line lon = 2, (2, 42) is a node: more than
+        # one element contains the point and the walk must not choose.
         m = _tri_grid()
-        # (2.0, 42.5) lies exactly on the vertical grid line lon=2 —
-        # a shared element edge.  Must be accepted in SOME adjacent element.
-        e, found = _walk(m, 2.0, 42.5, 0)
-        assert found
-        nn = find_nearest_nodes(m, np.array([2.0]), np.array([42.5]))
-        e_ids, in_dom = find_containing_elements(
-            m, np.array([2.0]), np.array([42.5]), nn)
-        assert in_dom[0]
-        # the walk's element must actually contain the point (same accept
-        # tolerance class as the fan test): verify via vertex bbox
-        verts = m.elem_nodes[e][m.elem_nodes[e] >= 0]
-        assert m.nodes_lon[verts].min() - 1e-9 <= 2.0 <= m.nodes_lon[verts].max() + 1e-9
-        assert m.nodes_lat[verts].min() - 1e-9 <= 42.5 <= m.nodes_lat[verts].max() + 1e-9
-
-    def test_point_on_vertex_accepted(self):
-        m = _tri_grid()
-        # exact interior grid node (2, 42)
-        e, found = _walk(m, 2.0, 42.0, 0)
-        assert found
-        verts = m.elem_nodes[e][m.elem_nodes[e] >= 0]
-        node_id = int(np.where((m.nodes_lon == 2.0) & (m.nodes_lat == 42.0))[0][0])
-        assert node_id in verts
+        assert _global_elem(m, 2.0, lat_p)[1]
+        assert _walk(m, 2.0, lat_p, 0) == (-1, False)
 
     def test_seam_quad_walk(self):
         # two quads straddling the antimeridian; walk from one into the other
@@ -237,6 +220,75 @@ class TestBatchWalk:
         e_w, in_w = find_containing_elements_walk(m, lons, lats, starts)
         assert not in_w[0] and e_w[0] == -1
         assert in_w[1]
+
+
+def _uneven(kind, seed=11, ng=14):
+    """Triangles, quadrilaterals or both on displaced nodes, so that no edge runs along an axis
+    and neighbours differ in size."""
+    rng = np.random.default_rng(seed)
+    lon, lat = (a.ravel() for a in np.meshgrid(0.5 * np.arange(ng), 35.0 + 0.4 * np.arange(ng)))
+    lon, lat = lon + rng.uniform(-0.1, 0.1, lon.size), lat + rng.uniform(-0.08, 0.08, lat.size)
+    en = []
+    for r in range(ng - 1):
+        for c in range(ng - 1):
+            i = r * ng + c
+            q = [i, i + 1, i + ng + 1, i + ng]
+            if kind == "quads" or (kind == "both" and rng.random() < 0.5):
+                en.append(q)
+            else:
+                en += [[q[0], q[1], q[2], -1], [q[0], q[2], q[3], -1]]
+    return _mesh_from(lon, lat, en)
+
+
+def _near_edges(m, rng, n):
+    """``n`` points on edges between two elements, a quarter of them at a vertex, off the edge by
+    0 or 1e-7 to 1e-5 of its length to either side, and the two elements."""
+    nb = build_elem_neighbors(m)
+    e, k = np.nonzero(nb >= 0)
+    pick = rng.integers(0, e.size, n)
+    e, k = e[pick], k[pick]
+    ring = m.elem_nodes[e]
+    a, b = ring[np.arange(n), k], ring[np.arange(n), (k + 1) % (ring >= 0).sum(1)]
+    t = np.where(rng.random(n) < 0.25, rng.integers(0, 2, n), rng.uniform(0.0, 1.0, n))
+    off = np.where(rng.random(n) < 0.25, 0.0,
+                   rng.choice([-1.0, 1.0], n) * 10.0 ** rng.uniform(-7.0, -5.0, n))
+    dx, dy = m.nodes_lon[b] - m.nodes_lon[a], m.nodes_lat[b] - m.nodes_lat[a]
+    return (m.nodes_lon[a] + t * dx - off * dy, m.nodes_lat[a] + t * dy + off * dx,
+            e.astype(np.int32), nb[e, k].astype(np.int32))
+
+
+class TestOnAnEdge:
+    @pytest.mark.parametrize("kind", ["triangles", "quads", "both"])
+    def test_the_element_of_local_from_both_sides(self, kind):
+        """Without the tie band (``_WALK_TIE = 0``) the walk keeps the element it comes from."""
+        m = _uneven(kind)
+        lon, lat, one, other = _near_edges(m, np.random.default_rng(3), 20_000)
+        want, inside = find_containing_elements(m, lon, lat, find_nearest_nodes(m, lon, lat))
+        assert inside.mean() > 0.95          # the rest lies just beyond the rim
+        for hint in (one, other):
+            e, ok = find_containing_elements_walk(m, lon, lat, hint)
+            np.testing.assert_array_equal(ok, inside)
+            np.testing.assert_array_equal(e, want)
+
+    def test_one_cell_at_a_step_of_the_bed(self, tmp_path, monkeypatch):
+        """West of 0 the water has three levels, east of it one: a point on the side between them
+        lies in the same cell from both, and in the one ``local`` takes."""
+        from tests.test_side_diffusion import H, N, _mesh as side_mesh
+        lev = np.ones((2 * N, 2 * N), dtype=int)
+        lev[:N] = 3
+        dz = np.array([10.0, 20.0, 30.0])
+        m = side_mesh(tmp_path, monkeypatch, levels=lev, bottom=dz[lev - 1], dz=dz)[0]
+        lat = H * (np.arange(-10, 10) + np.linspace(0.05, 0.95, 20))
+        found = [_global_elem(m, side * 0.5 * H, y)[0] for side in (-1, 1) for y in lat]
+        west, east = np.reshape(found, (2, -1)).astype(np.int32)
+        assert (m.sides.cell_levels[west] == 3).all() and (m.sides.cell_levels[east] == 1).all()
+        for off in (0.0, 1e-8 * H, -1e-8 * H):
+            lon = np.full(lat.size, off)
+            want, _ = find_containing_elements(m, lon, lat, find_nearest_nodes(m, lon, lat))
+            for hint in (west, east):
+                e, ok = find_containing_elements_walk(m, lon, lat, hint)
+                assert ok.all()
+                np.testing.assert_array_equal(e, want)
 
 
 # ---------------------------------------------------------------------------

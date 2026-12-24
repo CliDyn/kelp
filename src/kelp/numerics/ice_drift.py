@@ -74,6 +74,7 @@ from .integrators import (
     _mesh_gh_args,
     _validate_time_aware_inputs,
     _validate_time_aware_kwargs,
+    _walk_update_elems,
 )
 
 _SLM = METERS_PER_DEG_LAT
@@ -1173,6 +1174,10 @@ class LockTerms:
         the velocity terms' stage function; the ``alpha`` above is then all 0
         and not read, ``kh_scale`` None and ``all_masked`` stays 0 (no hold).
         None: the lock of kind ``state`` above.
+    hint : int array (P,) or None
+        The element of each particle at the step start (``numerics.elem_search: walk``), from
+        which a mesh with velocities on the cell sides searches the cells of the stages.  The
+        kernels for ice on the nodes have their own search and do not read it.
     """
     alpha: np.ndarray
     kh_scale: Optional[np.ndarray]
@@ -1180,6 +1185,7 @@ class LockTerms:
     all_masked: np.ndarray
     time_dir: float
     field: Optional[FieldLockTerms] = None
+    hint: Optional[np.ndarray] = None
 
     def __post_init__(self):
         alpha = np.asarray(self.alpha)
@@ -1590,7 +1596,8 @@ def ice_step_2d(state: ParticleState, vel, vel_next, dt_to_next, mesh,
     the stage fractions (interpolation mode ``c * dt / dt_to_next``, 0
     without a next record; discrete mode 1), runs the kernel on
     ``state.alive_mask`` and returns the new state with the stage-1 masked
-    velocity as ``u``, ``v``.  With velocities on the cell sides:
+    velocity as ``u``, ``v``; the kernels search every element themselves, a
+    carried ``state.elem`` is renewed at the end.  With velocities on the cell sides:
     :func:`kelp.numerics.side_ice.side_ice_step`.
     """
     if order not in _KERNELS:
@@ -1685,4 +1692,6 @@ def ice_step_2d(state: ParticleState, vel, vel_next, dt_to_next, mesh,
         status=status_out, nearest_node=nn_out,
         u=U_out, v=V_out, w=None,
         failure_reason=_merge_fused_failure(state.failure_reason, fr_out),
+        elem=(None if state.elem is None else
+              _walk_update_elems(mesh, lon_out, lat_out, state.elem, alive)[0]),
     )

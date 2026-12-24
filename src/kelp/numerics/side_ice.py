@@ -22,7 +22,7 @@ from typing import NamedTuple
 import numpy as np
 
 from ..core.io import VelocityField
-from ..core.mesh import build_boundary_info, find_containing_elements, find_nearest_nodes
+from ..core.mesh import build_boundary_info
 from ..core.particles import ParticleStatus
 from . import integrators as _ig
 from .ice_drift import (
@@ -35,7 +35,7 @@ from .ice_drift import (
     _stream_bracket,
     lock_stage_time,
 )
-from .side_velocity import interp_side_velocity_3d
+from .side_velocity import interp_side_velocity_3d, locate_cells
 
 
 class SideIce(NamedTuple):
@@ -68,7 +68,7 @@ class SideIce(NamedTuple):
 
 
 def side_ice(mesh, records: IceStreamRecords, s: float, time_dir: float, lon, lat,
-             mask) -> SideIce:
+             mask, *, hint=None) -> SideIce:
     """The ice of the cell that contains each particle, at the time ``s`` of the records.
 
     The velocity is formed on each of the two records around ``s`` and then blended: the scheme
@@ -90,11 +90,13 @@ def side_ice(mesh, records: IceStreamRecords, s: float, time_dir: float, lon, la
         Positions (deg, tracking frame).
     mask : ndarray of bool or uint8 (P,)
         The particles to evaluate; ``found`` is False for the others.
+    hint : ndarray of int (P,) or None
+        A cell near each position, from which the search starts
+        (:func:`~kelp.numerics.side_velocity.locate_cells`).
     """
     ia, ib, a = _stream_bracket(float(s), records.times, float(records.band))
     weights = ((ia, 1.0),) if ia == ib else ((ia, 1.0 - a), (ib, a))
-    nearest = find_nearest_nodes(mesh, lon, lat)
-    cell, inside = find_containing_elements(mesh, lon, lat, nearest)
+    cell, inside, nearest = locate_cells(mesh, lon, lat, hint)
     found = np.asarray(mask, dtype=bool) & inside & (ia >= 0)
     cell = np.where(found, cell, 0).astype(np.int32)
 
@@ -137,7 +139,7 @@ def side_lock_stage(lock: LockTerms, mesh, s: float, time_dir: float, lon, lat, 
     (whole arrays), the same choices, the ice of :func:`side_ice`.  A stage on land has the speed
     0, as the water has there, and is no stage without ice (``am``)."""
     on = np.asarray(mask, dtype=bool) & (lock.alpha != 0.0)
-    ice = side_ice(mesh, lock.records, s, time_dir, lon, lat, on)
+    ice = side_ice(mesh, lock.records, s, time_dir, lon, lat, on, hint=lock.hint)
     wet = ice.found & (mesh.sides.cell_levels[ice.cell] > 0)
     am[(lock.alpha == 1.0) & wet & ~ice.uv_ok] = 1
     return _field_lock_select(np.where(on, lock.alpha, 0.0), ice.u, ice.v,
@@ -192,6 +194,7 @@ def side_ice_step(state, vel, vel_next, dt_to_next, mesh, dt: float, time_dir: f
     P, alive = state.n_particles, state.alive_mask
     lock = LockTerms(
         alpha=np.ones(P), kh_scale=None, all_masked=ice.all_masked, time_dir=float(time_dir),
+        hint=state.elem,
         records=side_step_records(ice, vel, vel_next, dt_to_next, dt, time_dir))
     am = np.zeros(P, dtype=np.uint8)
 
@@ -205,7 +208,7 @@ def side_ice_step(state, vel, vel_next, dt_to_next, mesh, dt: float, time_dir: f
         return held
 
     start = side_ice(mesh, side_step_records(ice, vel, None, None, dt, time_dir), 0.0, time_dir,
-                     state.lon, state.lat, alive)
+                     state.lon, state.lat, alive, hint=state.elem)
     ice.conc0[:], ice.conc0_ok[:] = start.conc, start.conc_ok
     if ice.thick_name is not None:
         ice.thick0[:], ice.thick0_ok[:] = start.thick, start.thick_ok

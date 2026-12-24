@@ -2497,11 +2497,18 @@ WALK_MAX_STEPS = 256
 #: area-normalized), keeping walk accept semantics aligned with the fan
 #: containment test.
 _WALK_EPS = 1e-6
+#: normalized distance to the nearest edge below which the walk does not
+#: decide.  There the neighbour may contain the point too (each accepts up to
+#: 1e-6 of its own area beyond its edge), the walk would keep the element it
+#: comes from and ``local`` takes the first in the ring of the nearest node; on
+#: cell sides the two can have different depths.  Ten times the tolerance also
+#: covers a neighbour ten times larger.
+_WALK_TIE = 1e-5
 #: normalized margin above which a walk accept skips the exact-predicate
 #: verification: at >= 1e-2 the point sits >= ~5e-3*L from every edge
 #: (metric), while the walk's and the local test's projections disagree by
 #: only O((L/R)^2 * L) — ~25 m for 100-km elements, safe up to ~800-km
-#: cells.  Only the thin band [-_WALK_EPS, _WALK_VERIFY_BAND) pays the
+#: cells.  Only the thin band [_WALK_TIE, _WALK_VERIFY_BAND) pays the
 #: verification, so the accept fast path stays one ring test.
 _WALK_VERIFY_BAND = 1e-2
 
@@ -2523,19 +2530,20 @@ def _walk_containing_element(
     a local metric plane (``_project_to_local_xy`` — dateline-safe), form
     the signed area ``A_k`` of triangle ``(v_k, v_{k+1}, p)`` per edge
     (winding-corrected by the polygon's own signed area) and normalize by
-    the polygon area.  All normalized coordinates ``>= -_WALK_EPS`` means
-    the point is inside (same tolerance class as the fan containment test);
-    otherwise the point left through the MOST NEGATIVE edge — cross to
-    ``elem_neighbors[e, k]`` and repeat.
+    the polygon area.  All normalized coordinates ``>= _WALK_TIE`` means
+    the point is inside; below ``-_WALK_EPS`` it left through the MOST
+    NEGATIVE edge — cross to ``elem_neighbors[e, k]`` and repeat; in between
+    it lies on an edge, where the walk does not decide.
 
-    Returns ``(elem_id, True)`` when contained.  Every non-contained
-    outcome returns ``(-1, False)`` and the CALLER must fall back to the
-    global search — this covers: a boundary edge crossed (the point may
-    still be inside across a bay: concave domain boundary), the iteration
-    cap, a degenerate cell, re-crossing the same shared edge (per-element
-    projection noise on near-edge points), or an invalid start.  The walk
-    is therefore a pure fast path: containment VERDICTS are identical to
-    the global machinery.
+    Returns ``(elem_id, True)`` when contained.  Every other outcome
+    returns ``(-1, False)`` and the CALLER must ask the global search —
+    this covers: a point on an edge or vertex (more than one element can
+    contain it, and the choice must not depend on ``start_elem``), a
+    boundary edge crossed (the point may still be inside across a bay:
+    concave domain boundary), the iteration cap, a degenerate cell,
+    re-crossing the same shared edge, or an invalid start.  The walk is
+    therefore a pure fast path: verdicts AND elements are those of the
+    global machinery.
     """
     e = int(start_elem)
     n_elems = elem_nodes.shape[0]
@@ -2592,14 +2600,13 @@ def _walk_containing_element(
                 # (margin >> projection disagreement) — skip the verify.
                 return e, True
             # Near-edge accept: verify with the EXACT local predicate
-            # (strict bbox prefilter + fan test).  The signed-area accept
-            # admits a ~_WALK_EPS-normalized OUTSIDE band that the local
-            # machinery rejects at boundary edges — a life/death verdict
-            # divergence, not an on-edge tie (review 2026-07-02).
-            # Any disagreement falls back to the global path, which
-            # reproduces the local verdict exactly.
-            if _element_contains(e, lon_p, lat_p, elem_nodes,
-                                 nodes_lon, nodes_lat):
+            # (strict bbox prefilter + fan test); any disagreement goes to
+            # the global path.  On an edge (worst < _WALK_TIE) the global
+            # path decides always: the element there is a matter of the
+            # search order, and just outside a boundary edge the bbox
+            # prefilter rejects what the signed areas accept.
+            if worst >= _WALK_TIE and _element_contains(
+                    e, lon_p, lat_p, elem_nodes, nodes_lon, nodes_lat):
                 return e, True
             return -1, False
         nb = int(elem_neighbors[e, worst_k])
@@ -2615,35 +2622,14 @@ def _walk_containing_element(
 @njit(parallel=True, cache=True)
 def _loop_walk_containing(
     P, lons, lats, starts,
-    elem_nodes, nodes_lon, nodes_lat, node_xyz, elem_neighbors,
-    gh_offsets, gh_node_ids, gh_cell_size, gh_lon_min, gh_lat_min,
-    gh_nx, gh_ny, gh_wrap_lon,
-    node_to_elems, node_to_elems_count,
+    elem_nodes, nodes_lon, nodes_lat, elem_neighbors,
     elem_ids, in_domain,
 ):
     for i in prange(P):
-        e0 = int(starts[i])
-        if e0 >= 0:
-            e, ok = _walk_containing_element(
-                lons[i], lats[i], e0,
-                elem_nodes, nodes_lon, nodes_lat, elem_neighbors,
-                WALK_MAX_STEPS)
-            if ok:
-                elem_ids[i] = e
-                in_domain[i] = True
-                continue
-        # Fallback: the existing global machinery (grid-hash nearest node
-        # + 1/2-ring containment scan) — identical verdicts to
-        # find_containing_elements.
-        nn = _grid_hash_nearest_widened(
-            lons[i], lats[i],
-            gh_offsets, gh_node_ids, gh_cell_size,
-            gh_lon_min, gh_lat_min, gh_nx, gh_ny, gh_wrap_lon,
-            nodes_lon, nodes_lat, node_xyz)
-        e, ok = _find_containing_element_local(
-            lons[i], lats[i], nn,
-            node_to_elems, node_to_elems_count,
-            elem_nodes, nodes_lon, nodes_lat)
+        e, ok = _walk_containing_element(
+            lons[i], lats[i], int(starts[i]),
+            elem_nodes, nodes_lon, nodes_lat, elem_neighbors,
+            WALK_MAX_STEPS)
         if ok:
             elem_ids[i] = e
             in_domain[i] = True
@@ -2657,19 +2643,14 @@ def find_containing_elements_walk(
 ) -> Tuple[np.ndarray, np.ndarray]:
     """Batch containing-element lookup via the edge walk, with fallback.
 
-    Walks from each particle's carried element (``start_elems``); any
-    non-contained walk outcome (boundary crossing, cap, invalid start,
-    degenerate cell) falls back to the global search for that particle,
-    so the returned verdicts are identical to
-    :func:`find_containing_elements` wherever the local 1/2-ring scan is
-    itself exhaustive — all realistic FESOM meshes (up to on-edge ties,
-    where the containing element is not unique).  On extremely distorted
+    Walks from each particle's carried element (``start_elems``).  What the
+    walk does not decide (a point on an edge, boundary crossing, cap, invalid
+    start, degenerate cell) goes through :func:`find_nearest_nodes` and
+    :func:`find_containing_elements`, the code of ``elem_search: local``.
+    So elements and verdicts are those of ``local`` wherever its 1/2-ring scan
+    is exhaustive — all realistic meshes.  On extremely distorted
     triangulations the walk finds beyond-2-ring containing elements the
-    local scan falsely rejects (strictly more complete).  In no-numba
-    environments the FALLBACK anchors on the grid hash while
-    ``find_nearest_nodes`` falls back to the KD-tree — near-tie anchors
-    can differ, so pure-Python runs may rarely diverge from ``local`` for
-    off-mesh queries.
+    local scan falsely rejects (strictly more complete).
 
     Parameters
     ----------
@@ -2698,33 +2679,21 @@ def find_containing_elements_walk(
     in_domain = np.zeros(P, dtype=np.bool_)
     if P == 0:
         return elem_ids, in_domain
-    neighbors = build_elem_neighbors(mesh)
-    if mesh._gh_offsets is None:
-        build_grid_hash(mesh)
-    node_xyz = _require_node_xyz(mesh)
     _loop_walk_containing(
         P, lons, lats, starts,
-        mesh.elem_nodes, mesh.nodes_lon, mesh.nodes_lat, node_xyz, neighbors,
-        mesh._gh_offsets, mesh._gh_node_ids, mesh._gh_cell_size,
-        mesh._gh_lon_min, mesh._gh_lat_min, mesh._gh_nx,
-        mesh._gh_ny, mesh._gh_wrap_lon,
-        mesh.node_to_elems, mesh.node_to_elems_count,
+        mesh.elem_nodes, mesh.nodes_lon, mesh.nodes_lat,
+        build_elem_neighbors(mesh),
         elem_ids, in_domain,
     )
-    # Exactness heal (review 2026-08-16): the in-loop fallback anchors on
-    # the numba-only WIDENED nearest (no KD-tree is reachable inside the
-    # loop); on empty-window geometries that anchor is approximate and
-    # its ring scan can miss an element the KD-exact anchor would find.
-    # Re-run the not-contained remainder through the exact global
-    # machinery so the returned verdicts stay identical-or-more-complete
-    # vs find_containing_elements (the documented walk contract).
+    # Everything the walk did not decide: the very code of ``local``, so the
+    # element never depends on the start element.
     miss = ~in_domain
     if np.any(miss):
         idx = np.where(miss)[0]
         nn_exact = find_nearest_nodes(mesh, lons[idx], lats[idx])
         e2, ok2 = find_containing_elements(mesh, lons[idx], lats[idx],
                                            nn_exact)
-        elem_ids[idx] = np.where(ok2, e2, elem_ids[idx])
+        elem_ids[idx] = e2
         in_domain[idx] = ok2
     return elem_ids, in_domain
 

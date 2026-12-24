@@ -1370,18 +1370,6 @@ def _check_kernels(names, parts, properties: Tuple[PropertySpec, ...],
                                  "field)")
 
 
-def _check_coast_hold(names, parts, facts: RunFacts) -> None:
-    """Refuses (ValueError) ``numerics.elem_search: walk`` in a run with a module that gives the
-    reason ``ICEBERG``: its particles are put back at a coast (:mod:`kelp.engine.coast`)."""
-    if facts.elem_search != "walk":
-        return
-    for name in names:
-        if int(StatusReason.ICEBERG) in parts[name]["reasons"]:
-            raise ValueError(f"modules.{name}: numerics.elem_search: walk keeps the element of a "
-                             "particle, which goes stale when it is held at a coast; valid: "
-                             "numerics.elem_search: local")
-
-
 def _check_post_step_2d(names, parts, facts: RunFacts) -> None:
     """Refuses (ValueError) a post_step kernel in a 2-D run that reads ``z_top`` or ``z_bot`` or
     outputs ``z``: the bounds of a vertical column, which a 2-D run does not have."""
@@ -1934,9 +1922,6 @@ def _check_primary_mask_facts(primary_mask: Tuple[str, str, float], facts: RunFa
     if facts.uv_interp != "barycentric" and facts.mesh != "side":
         raise ValueError(f"modules.{m}: the masked stencil is barycentric; set "
                          f"numerics.uv_interp: barycentric (got {facts.uv_interp})")
-    if facts.elem_search == "walk":
-        raise ValueError(f"modules.{m}: numerics.elem_search: walk is not supported with pure "
-                         "ice in this version")
     if facts.pchip:
         raise ValueError(f"modules.{m}: numerics.temporal_reconstruction: pchip is not "
                          "supported with pure ice in this version")
@@ -2025,8 +2010,7 @@ def resolve_modules(raw: Mapping[str, Any], facts: RunFacts) -> Optional[Resolve
        capability matrix refuses such a run too, its text is the one raised;
     5. the capability matrix of the run, then, with a masked primary field
        (``ResolvedModules.primary_mask``), the run facts it needs
-       (``numerics.uv_interp: barycentric``, or velocities on the cell sides, no
-       ``elem_search: walk``, no PCHIP,
+       (``numerics.uv_interp: barycentric``, or velocities on the cell sides, no PCHIP,
        ``mode.sigma_layer`` null or 0, ``mode.var_u`` and ``mode.var_v`` named, a
        declared clock, the HEALPix dual geometry, no ``on_exhausted: cycle``,
        ``mesh.wet_mask_vars`` on HEALPix), then the facts of averages over a
@@ -2195,7 +2179,6 @@ def resolve_modules(raw: Mapping[str, Any], facts: RunFacts) -> Optional[Resolve
     # 5. the capability matrix, then the post_step inputs and outputs a 2-D run cannot drive
     rows = capabilities.check_capabilities(
         facts, names, capability_names={n: parts[n]["capability_name"] for n in names})
-    _check_coast_hold(names, parts, facts)
     if primary_mask is not None:
         _check_primary_mask_facts(primary_mask, facts)
     # the once-per-step samples of the run's own output and its averages over a depth (an

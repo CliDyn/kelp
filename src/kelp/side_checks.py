@@ -71,7 +71,6 @@ def _refuse_side_options(config, mesh) -> None:
         "beaching.use_eta, dry_mask_var and zone_depth (nothing falls dry on fixed levels)":
             not beach.enabled or not (beach.use_eta or beach.dry_mask_var
                                       or beach.zone_depth is not None),
-        f"elem_search {n.elem_search!r} in 3-D": n.elem_search == "local" or not three_d,
         f"mode.uv_vertical {mode.uv_vertical!r}": mode.uv_vertical == "layer",
         f"mode.max_levels {mode.max_levels} in 3-D (the step uses all {n_levels} interfaces of the "
         "mesh; remove the key)": mode.max_levels is None or mode.max_levels >= n_levels,

@@ -43,7 +43,7 @@ def no_last_refusal(sandbox):
 ICE = ("ice", "fesom2", ("u", "v", "a_ice"))
 ICE_T = ("ice", "fesom2", ("u", "v", "a_ice", "m_ice"))
 #: the facts a masked primary field accepts (pure-ice mode)
-_PURE = dict(uv_interp="barycentric", elem_search="local", pchip=False, sigma_layer=None,
+_PURE = dict(uv_interp="barycentric", pchip=False, sigma_layer=None,
              healpix_geometry="dual", on_exhausted="stop", var_uv_set=True,
              clock_declared=True, wet_mask_vars_set=False)
 

@@ -296,6 +296,7 @@ def hold_at_coast(before: ParticleState, after: ParticleState, status0: np.ndarr
     lon, lat, z = after.lon.copy(), after.lat.copy(), after.z.copy()
     status, reason = after.status.copy(), after.failure_reason.copy()
     nearest = after.nearest_node.copy()
+    elem = None if after.elem is None else after.elem.copy()     # numerics.elem_search: walk
     back, out, both = i[hold], i[gone], i[changed]
     lon[both], lat[both], nearest[both] = before.lon[both], before.lat[both], nodes[changed]
     z[back], z[out] = 0.0, before.z[out]
@@ -312,9 +313,12 @@ def hold_at_coast(before: ParticleState, after: ParticleState, status0: np.ndarr
     moved &= (elems1 >= 0) & ~_under(mesh, shelf, elems1, nodes1)
     to, away, stay = back[moved], back[leaves], back[~(moved | leaves)]
     lon[to], lat[to], nearest[to] = lon1[moved], lat1[moved], nodes1[moved]
+    if elem is not None:
+        elem[both] = elems[changed]
+        elem[to] = elems1[moved]
     u[to], v[to] = u1[moved], v1[moved]
     u[stay], v[stay] = 0.0, 0.0
     held[stay], slid[to] = 1, 1
     status[away], reason[away] = ParticleStatus.OUTSIDE, StatusReason.OUT_OF_BOUNDS
     return after.replace(lon=lon, lat=lat, z=z, status=status, failure_reason=reason,
-                         nearest_node=nearest, u=u, v=v), held, slid
+                         nearest_node=nearest, elem=elem, u=u, v=v), held, slid

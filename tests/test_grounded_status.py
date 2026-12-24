@@ -11,8 +11,6 @@ source (mutant) that turns it red.
 """
 from __future__ import annotations
 
-from types import SimpleNamespace
-
 import numpy as np
 import pytest
 
@@ -226,27 +224,3 @@ def test_iceberg_reason():
     status = np.array([6, 6, 7, 8], np.int32)
     assert describe_statuses(status, np.array([12, 12, 10, 6], np.int8)) == (
         "alive 0, surfaced (iceberg) 2, settled (grounded) 1, retired (melted) 1")
-
-
-def test_walk_refused_with_icebergs(sandbox):
-    """``numerics.elem_search: walk`` is refused for a module that gives the reason ``ICEBERG``,
-    naming it; ``local``, or modules with other reasons only, pass.
-
-    Mutants: the check not called by the resolution -> red (the module resolves); the reason not
-    tested -> red (the module ``other`` refused); the search not tested
-    -> red (``local`` refused)."""
-    parts = {"other": {"reasons": [int(R.FROZEN_IN), int(R.GROUNDED)]},
-             "berg": {"reasons": [int(R.GROUNDED), int(R.ICEBERG)]}}
-    walk, local = SimpleNamespace(elem_search="walk"), SimpleNamespace(elem_search="local")
-    with pytest.raises(ValueError) as exc:
-        registry._check_coast_hold(["other", "berg"], parts, walk)
-    assert str(exc.value) == (
-        "modules.berg: numerics.elem_search: walk keeps the element of a particle, which goes "
-        "stale when it is held at a coast; valid: numerics.elem_search: local")
-    registry._check_coast_hold(["other"], parts, walk)
-    registry._check_coast_hold(["other", "berg"], parts, local)
-
-    _register(ground_and_float, None, (GROUNDED, ICEBERG))
-    with pytest.raises(ValueError, match="elem_search: walk keeps the element"):
-        registry.resolve_modules({"berg": {}}, _facts("2d", elem_search="walk"))
-    assert registry.resolve_modules({"berg": {}}, _facts("2d", elem_search="local"))
