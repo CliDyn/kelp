@@ -215,7 +215,7 @@ refused before any output (\srcfile{side\_checks.py}), and \conf{depth\_min} and
 no effect. Wind, waves and two-dimensional horizontal diffusion kicks reach land and strand under
 \conf{on\_failure} (\code{BEACHED}, reason \code{NONE}, at the step-start position and depth, before the column
 step so a stranded particle does not settle; seeds placed on land stay \code{OUTSIDE} / \code{OUT\_OF\_BOUNDS});
-three-dimensional horizontal kicks onto land are rejected, so three-dimensional mixing alone strands no
+three-dimensional horizontal kicks onto or across land are rejected, so three-dimensional mixing alone strands no
 particle under \conf{on\_failure} (only under \conf{stochastic}). \fn{coast\_cells}
 (\srcfile{core/side\_grid.py}) builds the coast flags from \code{SideGrid.closed\_sides}: \code{at\_side}
 flags wet cells with a closed side (\conf{coastal\_element} and \conf{stochastic}, at any depth), and
@@ -227,6 +227,24 @@ particle from a coastal cell into such a corner cell and a three-dimensional mix
 open edge, reverting to the step-start cell can count it as stranded. With \conf{resuspension: auto} and
 \conf{min\_wet\_steps: 1}, the coast acts as a waiting wall; a particle waiting there can lie a few centimetres
 over the side of its cell because containment accepts points up to $10^{-6}$ of the cell size outside a side.
+
+\paragraph{Steps that cross land.} Ocean currents follow the mesh, but wind, waves, sea ice, icebergs, and
+horizontal diffusion kicks move particles without regard to the coastline. In any run with those forcings or a
+horizontal diffusion kick (on every mesh: FESOM2, HEALPix, C-grid, and others; except a two-dimensional C-grid
+run with diffusion alone, without physics modules and without beaching), KELP follows the straight line in
+longitude and latitude from the start to the end of the step from element to element
+(\fn{stopped\_on\_the\_way}, \fn{crossed\_land} in \srcfile{engine/coast.py}, after pre-screening with
+\fn{coast\_distance}). When the line meets a coast (or an ice shelf for icebergs) and no path through water of
+at most $1.5$ times the step length (\code{WAY\_ROUND = 1.5}) leads to the end element, the step is stopped; a
+short way round through water (a cape cut by a curved path, or an island narrower than about $1.1$ times the
+step length) lets the step pass. A line that meets an open edge of a regional C-grid mesh first counts as
+leaving the mesh (\code{OUTSIDE}, reason \code{OUT\_OF\_BOUNDS}), never \code{BEACHED}. A stopped iceberg
+slides along the coast or is held; a three-dimensional C-grid horizontal diffusion kick over land is rejected
+(keeping the end of the flow); every other particle reverts to the step start and ends as at the coast
+(\code{BEACHED} with beaching on, else \code{OUTSIDE} / \code{OUT\_OF\_BOUNDS}). Runs with ocean currents only
+are byte-for-byte unchanged. Keep \dt\ short relative to the scales of the flow and the coast: a step spanning
+several cells can no longer jump over land, but when stopped it ends at its start position, placing the
+stranding or exit position that far from the coast.
 
 \paragraph{The status resolver.} Immediately after the beaching hook (and after any \code{post\_step} module
 kernels run on the post-hook state), every step settles all proposed status changes through \fn{resolve\_state}
@@ -291,7 +309,7 @@ The last line of a run, realization or leg gives the number
 of particles in each status, with the reason where the run tracks it, and a warning follows the first step when it left
 no particle moving and none that resuspension or a module can bring back. Without the beaching model \code{OUTSIDE} also holds the particles that reached the coast, and the
 log says so. On a side-velocity mesh with physics modules, the end of the run prints
-separately how many \code{OUTSIDE} particles were pushed onto land and how many started in a land cell
+separately how many \code{OUTSIDE} particles were pushed onto or across land and how many started in a land cell
 (\cref{sec:mod-sides}). \codeanchor{\fn{check\_seeds} in \srcfile{seedcheck.py}; \fn{\_end\_on\_land} and \fn{\_end\_lines} in \srcfile{tracking.py}.}
 
 Particles need not all enter at the start of the run. A per-particle release offset (a fourth column of the

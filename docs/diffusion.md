@@ -159,7 +159,9 @@ What to do:
 - Otherwise leave a margin of a few `sqrt(4·K·t)` between the coast and the region of
   interest, and report the share that ended at the coast.
 
-On side-velocity meshes with a dry ring (such as NEMO with `mesh.nemo_grid: cgrid`, `nemo.md`, and MITgcm, `mitgcm.md`), the coast behaviour differs between 2-D and 3-D. In 2-D without beaching and without a physics module, the first land cell is open to the kick, and in 2-D with physics modules (beaching off) any step ending in a dry cell marks the particle `OUTSIDE` (`OUT_OF_BOUNDS`) at its step-start position (`cgrid_modules.md` §3). With `numerics.beaching` enabled (`criteria: [on_failure]`, `beaching.md` §6), 2-D kicks onto land strand as `BEACHED` (`resuspension: never`) or hold particles at the coast (`resuspension: auto`, `min_wet_steps: 1`), while closed sides distinguish coasts from open crop edges. In 3-D on side-velocity meshes, a horizontal kick that ends in a dry cell, leaves the mesh over a closed border of the raster (`core/side_grid.py:coast_cells`), or ends below the end cell's bed is rejected instead: the particle keeps its projected end-of-flow position and column (`nemo/vertical_and_mixing.md` §4b), so 3-D mixing alone strands no particle under `on_failure`, while a kick over an open edge reverts to the step-start position and marks the particle `OUTSIDE` (`OUT_OF_BOUNDS`).
+On every mesh (except a 2-D side-velocity run with diffusion alone, without physics modules and without beaching), KELP also checks the straight line of the step against the coast so a horizontal kick cannot jump over a strip of land into water behind it ([beaching.md](beaching.md) section 7).
+
+On side-velocity meshes with a dry ring (such as NEMO with `mesh.nemo_grid: cgrid`, `nemo.md`, and MITgcm, `mitgcm.md`), the coast behaviour differs between 2-D and 3-D. In 2-D without beaching and without a physics module, the first land cell is open to the kick, and in 2-D with physics modules (beaching off) any step ending in a dry cell or crossing land marks the particle `OUTSIDE` (`OUT_OF_BOUNDS`) at its step-start position (`cgrid_modules.md` section 3). With `numerics.beaching` enabled (`criteria: [on_failure]`, `beaching.md` section 6), 2-D kicks onto or across land strand as `BEACHED` (`resuspension: never`) or hold particles at the coast (`resuspension: auto`, `min_wet_steps: 1`), while closed sides distinguish coasts from open crop edges. In 3-D on side-velocity meshes, a horizontal kick that ends in a dry cell, leads across a closed coast (including a closed border of the raster), or ends below the end cell's bed is rejected instead: the particle keeps its projected end-of-flow position and column (`nemo/vertical_and_mixing.md` section 4b, `beaching.md` section 7), so 3-D mixing alone strands no particle under `on_failure`, while a kick over an open edge reverts to the step-start position and marks the particle `OUTSIDE` (`OUT_OF_BOUNDS`).
 
 ### `uniform` — constant diffusivity, plain Brownian kick
 
@@ -357,19 +359,22 @@ With diffusion enabled, each tracking step does the following, in order:
 
 4. The displaced position is **re-validated** against the mesh. On node and
    element meshes (and in 2-D on side-velocity meshes), a particle that the
-   kick pushed off the domain (interpolation failed or it left the mesh) is
-   reverted to its position at the start of the step (before the deterministic
-   step, not only before the kick) and marked `OUTSIDE` -- the same
-   revert-on-failure policy the deterministic step uses
-   (`time_integration.md`). On side-velocity meshes in 3-D (`apply_side_kicks`),
-   wet alive particles are first projected into their cell's wet column
-   `[z_top, bed]` (`into_column`, with `bed = floor - 1e-3 m`): a horizontal
-   kick whose end point lands in a dry cell, leaves the mesh from a cell beside
-   a closed raster border, or lies below the end cell's bed (`z > end.bed`) is
-   rejected so the particle keeps its projected end-of-flow position and column
-   (`nemo/vertical_and_mixing.md` §4b), whereas a kick that leaves the mesh over an open edge
-   reverts to the step-start position and marks the particle `OUTSIDE`
-   (`OUT_OF_BOUNDS`).
+   kick pushed off the domain (interpolation failed or it left the mesh) or
+   carried across land (checked along the straight line of the step,
+   [beaching.md](beaching.md) section 7, except in 2-D side-velocity runs
+   without beaching and without physics modules) is reverted to its position at
+   the start of the step (before the deterministic step, not only before the
+   kick) and marked `OUTSIDE` -- the same revert-on-failure policy the
+   deterministic step uses (`time_integration.md`). On side-velocity meshes in
+   3-D (`apply_side_kicks`), wet alive particles are first projected into their
+   cell's wet column `[z_top, bed]` (`into_column`, with
+   `bed = floor - 1e-3 m`): a horizontal kick that ends in a dry cell, leads
+   across land or over a closed raster border (`stopped_on_the_way`), or ends
+   below the end cell's bed (`z > end.bed`) is rejected so the particle keeps
+   its projected end-of-flow position and column
+   (`nemo/vertical_and_mixing.md` section 4b), whereas a kick that leaves the
+   mesh over an open edge reverts to the step-start position and marks the
+   particle `OUTSIDE` (`OUT_OF_BOUNDS`).
 
 5. In 3D (only `uniform`/`split`), after the horizontal kick on node and
    element meshes the depth `z` is **re-clamped** against the new local water

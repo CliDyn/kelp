@@ -586,7 +586,7 @@ sides of shallow cells and the time they rest is largely a property of the mesh.
 that the test uses; where \code{berg\_draft} is much larger, the resting time says little about a real iceberg.
 
 \paragraph{Coasts and ice shelves.} A coast stops only the motion against it. When the step of an iceberg would end on
-land, KELP follows the straight path of the step, the velocity $\mathbf{u}_{\mathrm{berg}}$ at its start times $\dt$, to
+land or cross land without a short way round through water (\cref{sec:life-beach}), KELP follows the straight path of the step, the velocity $\mathbf{u}_{\mathrm{berg}}$ at its start times $\dt$, to
 the first edge of the mesh. With the unit vector $\mathbf{t}$ along this edge the iceberg moves by
 \begin{equation}\label{eq:berg-slide}
   \Delta\mathbf{x} = \sigma\,(\mathbf{u}_{\mathrm{berg}}\cdot\mathbf{t})\,\mathbf{t}\,\dt, \qquad 0 \le \sigma \le 1,
@@ -598,8 +598,10 @@ against the coast or in a corner, the iceberg is held where the step began; \cod
 drifts away when wind and current allow it. The coast is that of the mesh, on HEALPix and C-grid meshes a staircase of
 cell edges, and an iceberg that follows every piece of it is slower than the current. On C-grid meshes, icebergs cannot
 enter dry cells and slide along closed sides (\fn{water\_neighbors} marks closed sides as $-1$ and open edges as $-2$
-from \code{SideGrid.closed\_sides}). As on other meshes, only the end of a step is tested, so a step longer than a
-narrow strip of land can cross it. A FESOM2 mesh with cavities goes on under the ice shelves; the front of a shelf acts
+from \code{SideGrid.closed\_sides}). On every mesh, KELP checks the straight line of the step against coasts and
+ice shelves (\fn{stopped\_on\_the\_way}, \fn{crossed\_land} in \srcfile{engine/coast.py}; \cref{sec:life-beach}),
+stopping steps that cross land without a short way round through water; keep \dt\ short against the scales of
+the flow and the coast because a stopped or slid step starts from its step-start position. A FESOM2 mesh with cavities goes on under the ice shelves; the front of a shelf acts
 as a coast does. Both C-grid readers refuse meshes with ice-shelf cavities (NEMO: \code{IsfCav}/\code{misf}/\code{top\_level}/\code{isfdraft}; MITgcm: partial cells above the lowest open level); where a C-grid model represents ice shelves as land, their front is a closed coast like any other. An iceberg released on land or under a shelf becomes \code{OUTSIDE}. \conf{numerics.beaching} has no effect on icebergs.
 
 \paragraph{Regional meshes and open edges.} A FESOM2 or HEALPix mesh does not say which of its edges are coast and which
@@ -613,7 +615,8 @@ is set. Every edge then acts as a coast, also the open ones: icebergs collect th
 \conf{boundaries\_as\_coast: true} is refused.
 
 \codeanchor{\fn{iceberg\_step}, \fn{iceberg\_book}, \fn{GLOBAL\_SHARE} (\srcfile{modules/iceberg.py});
-\fn{shelf\_elements}, \fn{water\_neighbors}, \fn{slide\_along\_edge}, \fn{hold\_at\_coast} (\srcfile{engine/coast.py});
+\fn{shelf\_elements}, \fn{water\_neighbors}, \fn{stopped\_on\_the\_way}, \fn{crossed\_land},
+\fn{slide\_along\_edge}, \fn{hold\_at\_coast} (\srcfile{engine/coast.py});
 \fn{PreflightContext.mesh\_cut}, \fn{PreflightContext.mesh\_share}, \fn{PreflightContext.open\_edges\_known}
 (\srcfile{api/preflight.py}); \fn{coastal\_set} (\srcfile{numerics/beaching.py}).}
 

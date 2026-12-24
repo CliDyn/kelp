@@ -1791,25 +1791,29 @@ as the smallest thickness over all wet cells (\fn{\_dz\_min\_sides} in \srcfile{
 one thin partial bottom cell sets $\Delta z_{\min}$ for the whole run.
 
 \paragraph{The coast rule.}
-No ocean current crosses a closed coastal side, but wind, waves, and a horizontal diffusion kick do not see
-cell walls. In a run with any physics module or with beaching enabled, \fn{\_end\_on\_land}
-(\srcfile{tracking.py}) checks the end point after the step (including any \code{uniform} diffusion kick): a
-particle whose step ends in a dry cell (\code{cell\_levels == 0}) becomes \code{OUTSIDE} /
-\code{OUT\_OF\_BOUNDS} at its step-start position when beaching is off, or strands as \code{BEACHED} /
-\code{NONE} when beaching is on (\cref{sec:life-beach}), and a particle released on land ends as \code{OUTSIDE}
-before the modules or beaching act on it, so it keeps its release weight and never counts as settled. An
+No ocean current crosses a closed coastal side, but wind, waves, sea ice, icebergs, and a horizontal diffusion
+kick do not see cell walls. In a run with any physics module or with beaching enabled, \fn{crossed\_land}
+(\srcfile{engine/coast.py}) and \fn{\_end\_on\_land} (\srcfile{tracking.py}) check both the end point and the
+straight line of the step (including any \code{uniform} diffusion kick; \cref{sec:life-beach}): a particle
+whose step ends in a dry cell (\code{cell\_levels == 0}) or crosses land without a short way round through
+water becomes \code{OUTSIDE} / \code{OUT\_OF\_BOUNDS} at its step-start position when beaching is off, or
+strands as \code{BEACHED} / \code{NONE} when beaching is on (\cref{sec:life-beach}), and a particle released on
+land ends as \code{OUTSIDE} before the modules or beaching act on it, so it keeps its release weight and never
+counts as settled. A line that meets an open edge first leaves as \code{OUTSIDE}, never \code{BEACHED}. An
 intermediate Runge--Kutta trial point on land is not an exit (it sees zero current plus the added terms). When
-beaching is off, the end of the run prints separately how many particles were pushed onto land and how many
-started in a land cell (with beaching on, steps onto land enter the \code{beached} count); seeds further inland
-lie outside the mesh and are counted at the start. A step that jumps completely over a narrow strip of land and
-ends in water is not detected, so the time step must keep a single step's displacement smaller than one cell
-width. Without a physics module and without beaching the rule does not run, and a two-dimensional diffusion
-kick may place a particle in the first dry cell, where it stays \code{ALIVE} and only the kicks move it.
+beaching is off, the end of the run prints separately how many particles left the water at the coast (pushed
+onto or across land) and how many started in a land cell (with beaching on, steps onto or across land enter the
+\code{beached} count); seeds further inland lie outside the mesh and are counted at the start. Keep \dt\ short
+against the scales of the flow and the coast: a step spanning several cells can no longer jump over land, but
+when stopped it ends at its start position. Without a physics module and without beaching the rule does not
+run, and a two-dimensional diffusion kick may place a particle in the first dry cell, where it stays
+\code{ALIVE} and only the kicks move it.
 
 \codeanchor{\fn{BED\_GAP}, \fn{module\_bed}, \fn{module\_layer}, \fn{into\_column}, \fn{side\_step\_3d},
 \fn{sample\_side\_cells} (\srcfile{numerics/side\_velocity.py}); \fn{sample\_primary}
 (\srcfile{numerics/stream\_sampling.py}); \fn{\_dz\_min\_sides}, \fn{primary\_depths}
-(\srcfile{engine/preflight.py}); \fn{\_end\_on\_land}, \fn{\_end\_lines} (\srcfile{tracking.py}); verification
+(\srcfile{engine/preflight.py}); \fn{stopped\_on\_the\_way}, \fn{crossed\_land} (\srcfile{engine/coast.py});
+\fn{\_end\_on\_land}, \fn{\_end\_lines} (\srcfile{tracking.py}); verification
 suites \srcfile{tests/test\_side\_modules.py}, \srcfile{tests/test\_side\_drift.py},
 \srcfile{tests/test\_side\_drift\_3d.py}, \srcfile{tests/test\_side\_beaching.py},
 \srcfile{tests/test\_side\_ice\_runs.py}, and \srcfile{tests/test\_side\_oil.py}.}

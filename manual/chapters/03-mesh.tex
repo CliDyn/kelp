@@ -309,7 +309,7 @@ they are interpolated with the flux scheme of \citet{delandmeter2019parcels} (\c
 set by the key; \cref{sec:mesh-sides}). The fluxes use the model's face widths \code{e2u}, \code{e1v}, so no flow crosses a
 closed face and the model's discrete continuity carries over; land has zero velocity, and one ring of
 dry cells around the wet region holds a particle that reaches the coast, alive and at rest (in runs with
-physics modules and beaching off, a particle pushed onto land ends \code{OUTSIDE} instead, and with
+physics modules and beaching off, a particle pushed onto or across land ends \code{OUTSIDE} instead, and with
 \conf{numerics.beaching} enabled it strands as \code{BEACHED}; \cref{sec:mod-sides,sec:life-beach}). The layout
 of the raster --- east-west halo columns, a T- or F-point-pivot north fold, with or without the halo, or
 a crop with open edges --- is read from the coordinates, and every raster is brought to one canonical
@@ -556,8 +556,8 @@ beaching without \conf{on\_failure} in \conf{beaching.criteria}, or with \conf{d
 mesh's full interface count in three dimensions; and three-dimensional runs on a mesh without
 \code{sides.vertical} or with a vertical grid other than \fn{ZLevelSides}. Uniform isotropic horizontal
 diffusion and vertical $A_z$ mixing (\conf{az\_const} on every side-velocity reader, and W-point \conf{var\_az}
-on NEMO \conf{cgrid}) are supported in three dimensions (\cref{ch:diffusion}); \fn{kick\_length\_warning}
-warns when $3\sqrt{2K_h|\dt|}$ exceeds the shortest geometric wet-cell side. Each reader may add its own
+on NEMO \conf{cgrid}) are supported in three dimensions (\cref{ch:diffusion}); horizontal kicks onto or across
+land (or below the end cell's bed) are rejected (\fn{stopped\_on\_the\_way} in \srcfile{engine/coast.py}). Each reader may add its own
 refusals through \fn{check\_run} and its \fn{ReaderDeclaration} (\code{var\_az} and \code{scalar\_files}; for
 example, the NEMO reader refuses three-dimensional T-point runs, mesh files without partial-cell thicknesses,
 and \conf{var\_az} or \conf{data.ncinput\_scalars} on \conf{tpoint}; the MITgcm reader refuses

@@ -63,11 +63,11 @@ averaged onto cell centres and no vector rotation is needed:
   particles this happened to none at the surface and to 1-3 in 3-D; it is more
   frequent for seeds placed exactly on a coastal side (12 % in 10 days). Without a
   physics module and without beaching such a particle stays `ALIVE` with zero
-  velocity; with a physics module (and beaching off), any step ending on land
-  ends the particle `OUTSIDE` at its step-start position; with `numerics.beaching`
-  enabled (`criteria: [on_failure]`), it strands as `BEACHED` at its step-start
-  position instead ([beaching.md](beaching.md) §6). The dry-ring, closed-side, and coast rules
-  are the same as on every C-grid mesh ([nemo.md](nemo.md) §1 and [cgrid_modules.md](cgrid_modules.md) §3).
+  velocity; with a physics module (and beaching off), any step ending on or
+  crossing land ends the particle `OUTSIDE` at its step-start position; with
+  `numerics.beaching` enabled (`criteria: [on_failure]`), it strands as
+  `BEACHED` at its step-start position instead ([beaching.md](beaching.md) sections 6 and 7). The dry-ring, closed-side, and coast rules
+  are the same as on every C-grid mesh ([nemo.md](nemo.md) section 1 and [cgrid_modules.md](cgrid_modules.md) section 3).
 - **Geometry check and poles.** Corner distances (on a sphere of radius
   6 370 km) are checked against `dxG` and `dyG` at mesh load (median relative
   difference below 2 %), which catches Cartesian grids, index coordinates, and

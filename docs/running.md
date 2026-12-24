@@ -251,11 +251,11 @@ particle at every edge of the mesh, at any depth, so the open boundary of a regi
 counts as coast too, `depth` in water shallower than `depth_min` (`beaching.md`). On a
 C-grid path (NEMO `nemo_grid: cgrid`, MITgcm) no flow crosses a coast, so without physics modules and without beaching `outside` is the open edge
 and the note is absent. In a run with physics modules and beaching off,
-wind, waves, or a horizontal diffusion kick can carry a particle onto land, where it ends
+wind, waves, or a horizontal diffusion kick can carry a particle onto or across land (`beaching.md` section 7), where it ends
 `outside` (`OUT_OF_BOUNDS`) at its step-start position; the end of the run prints how many
-particles were pushed onto land and how many started in a land cell. With `numerics.beaching`
-enabled (`criteria: [on_failure]`, `beaching.md` §6), steps that end on land (in a dry cell or
-over a closed border of the raster) strand as `beached` instead and are counted on the `beached`
+particles left the water at the coast (`pushed onto or across land`, counted on C-grid meshes only) and how many started in a land cell. With `numerics.beaching`
+enabled (`criteria: [on_failure]`, `beaching.md` section 6), steps that end on or cross land (in a dry cell,
+over a closed border of the raster, or across a strip of land) strand as `beached` instead and are counted on the `beached`
 line of the end report rather than under `outside`, while seeds that started in a land cell
 stay `outside`; open edges of a regional crop stay `outside`.
 

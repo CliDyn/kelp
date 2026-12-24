@@ -40,9 +40,11 @@ in 3-D with `nemo_partial_cells: shrunk`; `combined` refused),
 and in 2-D with `vertical: true`, `sigma_layer` not null/0, or `sigma_mean:
 true`. On C-grid meshes, `oil` reads cell T/S, cell ice speed and concentration
 (`reader: nemo` or `mitgcm`, `docs/sea_ice/cgrid.md` §14), `cf_latlon` wind and
-waves, and droplet bed `floor - 1 mm`; a step onto land strands as `BEACHED`
-with `beaching` (`criteria: [on_failure]`, `resuspension: never`) or ends as
-`OUTSIDE` without beaching, keeping its mass in that status. Every seed row
+waves, and droplet bed `floor - 1 mm`; a step onto or across land strands as
+`BEACHED` with `beaching` (`criteria: [on_failure]`, `resuspension: never`) or
+ends as `OUTSIDE` without beaching, keeping its mass in that status (steps
+across land are checked along the whole step on every mesh, `docs/beaching.md`
+section 7). Every seed row
 must have depth `0`; `vertical: true` needs `z_levels[0] == 0`; beaching with
 `enabled: true` requires `resuspension: never`; backward runs require
 `vertical: false` (weathering frozen). Provide either

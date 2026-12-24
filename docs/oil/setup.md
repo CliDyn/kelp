@@ -215,24 +215,27 @@ to `side` automatically and `oil` reads each field as follows:
 
 **The coast.** On a C-grid mesh, no ocean current crosses a closed cell side,
 but wind drag, Stokes drift, and horizontal diffusion kicks can push a slick
-(or droplet) onto a dry land cell:
+(or droplet) onto or across land:
 
 - With `numerics.beaching` enabled (`criteria: [on_failure]`, `resuspension:
-  never`; [beaching.md](../beaching.md) §6), a parcel whose step ends on land
-  strands as `BEACHED` (reason `NONE`) at its step-start position in the water
-  and keeps its remaining `oil_mass` without further weathering.
-- Without beaching, a parcel whose step ends on land ends as `OUTSIDE` (reason
-  `OUT_OF_BOUNDS`) at its step-start position and keeps its remaining
-  `oil_mass` there (and a seed placed in a land cell starts `OUTSIDE` before
-  `oil` acts on it).
+  never`; [beaching.md](../beaching.md) section 6), a parcel whose step ends on
+  or crosses land strands as `BEACHED` (reason `NONE`) at its step-start
+  position in the water and keeps its remaining `oil_mass` without further
+  weathering.
+- Without beaching, a parcel whose step ends on or crosses land ends as
+  `OUTSIDE` (reason `OUT_OF_BOUNDS`) at its step-start position and keeps its
+  remaining `oil_mass` there (and a seed placed in a land cell starts `OUTSIDE`
+  before `oil` acts on it).
 - In both cases, the weighted `budget` item (`statistics.weights.property:
-  oil_mass`, [oil/mass_budget.md](mass_budget.md) §3) records the parcel's mass
-  in that status (`beached` or `outside`), so all statuses plus evaporated mass
-  sum to the released mass in whole quanta.
+  oil_mass`, [oil/mass_budget.md](mass_budget.md) section 3) records the
+  parcel's mass in that status (`beached` or `outside`), so all statuses plus
+  evaporated mass sum to the released mass in whole quanta.
 - `numerics.beaching.resuspension` other than `never` is refused with `oil` on
   every mesh.
-- Only the end point of a step is tested, so keep the drift of one step shorter
-  than a cell ([beaching.md](../beaching.md) §6).
+- Steps across land are stopped along the straight line from start to end on
+  every mesh ([beaching.md](../beaching.md) section 7); still keep `numerics.dt`
+  short against the scales of the flow and the coast because a stopped step
+  ends at its start position.
 
 #### Example: 3-D oil spill on NEMO (`nemo_grid: cgrid`) with wind, waves, and ice
 

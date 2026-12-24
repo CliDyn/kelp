@@ -44,12 +44,13 @@ onto T-points and no vector rotation is needed:
   is undone and the particle ends OUTSIDE (`OUT_OF_BOUNDS`). On FESOM meshes
   the coast is the mesh edge, so a kick across it ends the particle at once;
   here the first land cell is open to the kick. With a physics module, any
-  step (including a 2-D diffusion kick) that ends on land ends the particle
-  OUTSIDE at its step-start position ([cgrid_modules.md](cgrid_modules.md) §3); with `numerics.beaching` enabled
+  step (including a 2-D diffusion kick) that ends on or crosses land ends the
+  particle OUTSIDE at its step-start position ([cgrid_modules.md](cgrid_modules.md) section 3,
+  [beaching.md](beaching.md) section 7); with `numerics.beaching` enabled
   (`criteria: [on_failure]`), it strands as `BEACHED` at its step-start position
-  instead ([beaching.md](beaching.md) §6). In 3-D, horizontal diffusion kicks into a dry
-  cell, over a closed border of the raster, or below the end cell's bed are
-  rejected instead ([nemo/vertical_and_mixing.md](nemo/vertical_and_mixing.md) §4b).
+  instead ([beaching.md](beaching.md) section 6). In 3-D, horizontal diffusion kicks into a dry
+  cell, across land or a closed border of the raster, or below the end cell's bed are
+  rejected instead ([nemo/vertical_and_mixing.md](nemo/vertical_and_mixing.md) section 4b).
 - **Frames.** The Jacobian is taken in whatever frame the mesh nodes are in, so
   `mesh.rotation` (e.g. `fesom2`) works for the Arctic without any vector
   rotation. Above about 88 N the lon/lat cell geometry degenerates and the

@@ -61,8 +61,8 @@ special sources `none` (`source_label = -1`), `released_inside` (`-2`) and
 `2` (`outside`), and in a run with `time.max_age_days` also `3` (`expired`): a
 particle inside a region at the end of its last step of motion leaves it with
 cause `expired` at the end of the next step. In a run with physics
-modules on a C-grid, a particle pushed onto land exits with cause
-`outside` ([cgrid_modules.md](../cgrid_modules.md) §3).
+modules on a C-grid, a particle pushed onto or across land exits with cause
+`outside` ([cgrid_modules.md](../cgrid_modules.md) section 3, [beaching.md](../beaching.md) section 7).
 
 **Dense arrays and binning instants.** With `by` drawn from `cohort`, `window`,
 `age` and `group` (all optional; default `[]`), the item writes int64 dense

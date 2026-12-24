@@ -48,6 +48,10 @@ beaching:
   - src/kelp/numerics/beaching.py:_u01
   - src/kelp/tracking.py:_apply_beaching_hook
   - src/kelp/core/mesh.py:build_boundary_info
+  - src/kelp/engine/coast.py:water_neighbors
+  - src/kelp/engine/coast.py:stopped_on_the_way
+  - src/kelp/engine/coast.py:coast_distance
+  - src/kelp/engine/coast.py:crossed_land
   doc: docs/beaching.md
   verified_at: fe1d793
 bgc_traits:
@@ -123,6 +127,8 @@ cgrid_modules:
   - src/kelp/numerics/side_velocity.py:sample_side_cells
   - src/kelp/tracking.py:_end_on_land
   - src/kelp/side_checks.py:refuse_run
+  - src/kelp/engine/coast.py:water_neighbors
+  - src/kelp/engine/coast.py:crossed_land
   doc: docs/cgrid_modules.md
   verified_at: fe1d793
 configuration:
@@ -566,6 +572,10 @@ dev_engine_status_and_loop:
   - src/kelp/engine/status.py:resolve
   - src/kelp/engine/status.py:declared_codes
   - src/kelp/engine/coast.py:shelf_elements
+  - src/kelp/engine/coast.py:water_neighbors
+  - src/kelp/engine/coast.py:stopped_on_the_way
+  - src/kelp/engine/coast.py:coast_distance
+  - src/kelp/engine/coast.py:crossed_land
   - src/kelp/engine/coast.py:slide_along_edge
   - src/kelp/engine/coast.py:hold_at_coast
   doc: docs/dev/engine/status_and_loop.md
@@ -954,8 +964,6 @@ dev_tracking_cli_and_checks:
   - src/kelp/tracking.py:_end_lines
   - src/kelp/side_checks.py:refuse_run
   - src/kelp/side_checks.py:check_layout
-  - src/kelp/side_checks.py:has_side_kick
-  - src/kelp/side_checks.py:kick_length_warning
   - src/kelp/seedcheck.py
   doc: docs/dev/tracking/cli_and_checks.md
   verified_at: fe1d793
@@ -1024,6 +1032,8 @@ diffusion:
   - src/kelp/numerics/side_velocity.py:apply_side_kicks
   - src/kelp/numerics/side_velocity.py:into_column
   - src/kelp/readers/__init__.py:check_az_source
+  - src/kelp/engine/coast.py:stopped_on_the_way
+  - src/kelp/engine/coast.py:crossed_land
   doc: docs/diffusion.md
   verified_at: fe1d793
 doc-sync:
@@ -1069,6 +1079,9 @@ iceberg_inputs:
   - src/kelp/modules/iceberg.py:iceberg_init_draft
   - src/kelp/modules/iceberg.py:iceberg_init_volume
   - src/kelp/engine/coast.py:shelf_elements
+  - src/kelp/engine/coast.py:water_neighbors
+  - src/kelp/engine/coast.py:stopped_on_the_way
+  - src/kelp/engine/coast.py:crossed_land
   - src/kelp/engine/coast.py:slide_along_edge
   - src/kelp/engine/coast.py:hold_at_coast
   doc: docs/iceberg/inputs.md
@@ -1232,7 +1245,6 @@ mitgcm_vertical_and_sampling:
   - src/kelp/numerics/side_velocity.py:interp_side_velocity_3d
   - src/kelp/numerics/side_velocity.py:side_step_3d
   - src/kelp/numerics/side_velocity.py:apply_side_kicks
-  - src/kelp/side_checks.py:kick_length_warning
   doc: docs/mitgcm/vertical_and_sampling.md
   verified_at: 368c59e
 nemo:
@@ -1269,7 +1281,7 @@ nemo_vertical_and_mixing:
   - src/kelp/readers/_sides.py:az_at_interfaces
   - src/kelp/numerics/side_velocity.py:apply_side_kicks
   - src/kelp/numerics/side_velocity.py:into_column
-  - src/kelp/side_checks.py:kick_length_warning
+  - src/kelp/engine/coast.py:stopped_on_the_way
   doc: docs/nemo/vertical_and_mixing.md
   verified_at: fe1d793
 oil:
@@ -1696,8 +1708,8 @@ writing_a_cgrid_reader_checks_and_tests:
   - src/kelp/core/side_grid.py:check_side_grid
   - src/kelp/side_checks.py:refuse_run
   - src/kelp/side_checks.py:check_layout
-  - src/kelp/side_checks.py:kick_length_warning
   - src/kelp/numerics/side_velocity.py:apply_side_kicks
+  - src/kelp/engine/coast.py:stopped_on_the_way
   - tests/_side_reader.py:SideReader
   doc: docs/writing_a_cgrid_reader/checks_and_tests.md
   verified_at: dc5f34d

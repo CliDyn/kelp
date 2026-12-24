@@ -71,7 +71,7 @@ the tracker was developed privately from 2026-06.
     `docs/sea_ice/cgrid.md` §14), 10-m wind and waves at the particle position
     from `reader: cf_latlon` streams, and droplet bed depth as the containing
     cell's floor minus 1 mm (`BED_GAP`, `numerics/side_velocity.py:module_bed`).
-  - Steps taking a slick or droplet onto land strand as `BEACHED` (`NONE`) with
+  - Steps taking a slick or droplet onto or across land strand as `BEACHED` (`NONE`) with
     `numerics.beaching` (`criteria: [on_failure]`, `resuspension: never`) or
     end as `OUTSIDE` (`OUT_OF_BOUNDS`) without beaching, keeping the remaining
     `oil_mass` in that status of the weighted `budget` item.
@@ -115,12 +115,12 @@ the tracker was developed privately from 2026-06.
     for resuspension (`never`, `auto`, `stochastic`, `auto_or_stochastic`), so
     `auto` with `min_wet_steps: 1` turns the coast into a wall where particles
     wait.
-  - A step ending in a dry cell or leaving the mesh over a closed raster border
-    strands as `BEACHED` (reason `NONE`) at the step-start position and depth,
-    with or without physics modules; seeds placed on land stay `OUTSIDE` /
-    `OUT_OF_BOUNDS`. In 3-D horizontal mixing, kicks over a closed raster
-    border are rejected like kicks into dry cells instead of losing particles
-    as `OUTSIDE`.
+  - A step ending in a dry cell, leaving the mesh over a closed raster border,
+    or crossing land strands as `BEACHED` (reason `NONE`) at the step-start
+    position and depth, with or without physics modules; seeds placed on land
+    stay `OUTSIDE` / `OUT_OF_BOUNDS`. In 3-D horizontal mixing, kicks across
+    land or over a closed raster border are rejected like kicks into dry cells
+    instead of losing particles as `OUTSIDE`.
 - **3-D windage and Stokes drift on C-grid (side-velocity) meshes**
   (`docs/surface_drift/physics.md` §1.5, `docs/cgrid_modules.md`). `modules.windage` and `modules.stokes` (`source: waves`) run in 3-D
   z-level runs on `mesh.nemo_grid: cgrid` and `mesh.type: mitgcm` through
@@ -150,12 +150,11 @@ the tracker was developed privately from 2026-06.
   - Wet alive particles are projected into each cell's wet column `[z_top, bed]`
     (`bed = floor - 1e-3 m`) before kicks act, so a particle seeded below a wet
     cell's floor moves to the bed on its first step when a kick runs.
-  - Horizontal kicks that land in a dry cell or below the end cell's bed are
-    rejected (keeping the projected end-of-flow state and column), while kicks
-    outside the mesh revert to step start as `OUTSIDE` (`OUT_OF_BOUNDS`). When
-    three standard deviations of one kick (`3 sqrt(2 Kh |dt|)`) exceed the
-    shortest geometric wet-cell edge, `run_tracking` emits a `RuntimeWarning`
-    and `kelp info` prints a warning.
+  - Horizontal kicks that end in a dry cell, lead across land (including over a
+    closed raster border), or end below the end cell's bed are rejected
+    (keeping the projected end-of-flow state and column), while kicks leaving
+    the mesh over an open edge revert to step start as `OUTSIDE`
+    (`OUT_OF_BOUNDS`).
   - On NEMO `cgrid`, `diffusion.var_az` reads W-point diffusivity from
     `data.ncinput` or a `grid_W` file named in `data.ncinput_scalars` (without
     reading its W velocity), sets `A_z = 0` at each cell's actual floor across
@@ -272,10 +271,11 @@ the tracker was developed privately from 2026-06.
   lowest wet layer holding at the bed and dry cells returning no valid value),
   and use each cell's floor minus a 1 mm clearance (`BED_GAP`), its own
   partial-cell layer thickness, and `dz_min` across all wet cells. In runs with physics
-  modules, a particle starting or ending a step (including
-  any horizontal diffusion kick) in a dry cell ends `OUTSIDE` (`OUT_OF_BOUNDS`)
-  at its step-start position, one released there before the modules act on it, and
-  the run log prints how many were pushed onto land and how many started in a land
+  modules, a particle starting in a dry cell, or whose step (including
+  any horizontal diffusion kick) ends in a dry cell or crosses land, ends
+  `OUTSIDE` (`OUT_OF_BOUNDS`) at its step-start position, one released there
+  before the modules act on it, and the run log prints how many left the water
+  at the coast (pushed onto or across land) and how many started in a land
   cell. A particle held at the bed stops in front of the next higher step of the
   floor (the log says so).
   `windage` and `stokes` in 3-D, `oil`, `iceberg`, `sea_ice`, beaching, `rk45`,
@@ -292,6 +292,24 @@ the tracker was developed privately from 2026-06.
 
 ### Changed
 
+- **Coast along the whole step (`src/kelp/engine/coast.py`, `docs/beaching.md`
+  section 7).** Previously only the end point of a step was tested for land, so
+  a step pushed by wind, waves, sea ice, icebergs, or a horizontal diffusion
+  kick could jump across a strip of land into water behind it. KELP now follows
+  the straight line from the start to the end of each step from element to
+  element on every mesh (FESOM2, HEALPix, C-grid, and others) and stops the
+  step when it meets a coast (or an ice shelf for icebergs) and no path through
+  water of at most 1.5 times the step length reaches the end (`WAY_ROUND = 1.5`).
+  A line that meets an open edge of a regional C-grid mesh first leaves as
+  `OUTSIDE` (`OUT_OF_BOUNDS`), never `BEACHED`. Stopped icebergs slide along
+  the coast or are held; 3-D horizontal diffusion kicks on C-grid meshes over
+  land are rejected (keeping the end of the flow); every other stopped particle
+  reverts to the step start and ends as `BEACHED` with beaching enabled or
+  `OUTSIDE` (`OUT_OF_BOUNDS`) otherwise. **Results change** in runs with wind,
+  waves, sea ice, icebergs, or horizontal diffusion where a step crossed land,
+  on every mesh (except 2-D C-grid runs with diffusion alone, without physics
+  modules and without beaching, which stay as before). Runs with ocean currents
+  only are byte-for-byte unchanged.
 - **Default of `numerics.elem_search` (`null` / auto)** (`docs/localization.md`
   section 7, `docs/configuration/numerics.md`). When `numerics.elem_search` is
   unset or `null`, KELP now sets `walk` on C-grid side-velocity meshes (NEMO

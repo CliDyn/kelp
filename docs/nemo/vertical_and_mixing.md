@@ -2,7 +2,7 @@
 
 > **Covers:** 3-D z-levels and partial bottom cells (`shrunk`/`porous`), continuity W, z\*/vvl handling, 3-D horizontal and vertical (`A_z`) mixing on C-grids, and scalar sampling along tracks.
 > **Index of the guide:** [nemo.md](../nemo.md); the sections keep their numbers over all its pages.
-> **Code:** `src/kelp/numerics/side_velocity.py:interp_side_velocity_3d`, `src/kelp/numerics/side_velocity.py:side_step_3d`, `src/kelp/numerics/side_velocity.py:apply_side_kicks`, `src/kelp/numerics/side_velocity.py:into_column`, `src/kelp/numerics/side_velocity.py:sample_side_cells`, `src/kelp/readers/_sides.py:az_at_interfaces`, `src/kelp/side_checks.py:kick_length_warning`.
+> **Code:** `src/kelp/numerics/side_velocity.py:interp_side_velocity_3d`, `src/kelp/numerics/side_velocity.py:side_step_3d`, `src/kelp/numerics/side_velocity.py:apply_side_kicks`, `src/kelp/numerics/side_velocity.py:into_column`, `src/kelp/numerics/side_velocity.py:sample_side_cells`, `src/kelp/readers/_sides.py:az_at_interfaces`, `src/kelp/engine/coast.py:stopped_on_the_way`.
 > **Verified at:** see `docs/doc_map.yaml` (stamped via check_doc_sync --bless).
 
 ## 4. Vertical (3-D, `mode.Fdrift3D: true`)
@@ -70,25 +70,18 @@ NEMO `cgrid` and constant `az_const` on both):
   dry land cell stays at rest without a physics module.
 - **Horizontal kick and rejection.** The horizontal kick displaces each wet
   particle along a great circle using isotropic `Kh = kh_zonal = kh_meridional`
-  while keeping its depth `z` in metres, then searches the mesh at the end
-  point. If the end point lies in a dry cell, leaves the mesh from a cell beside
-  a closed side at the border of the raster (`core/side_grid.py:coast_cells`),
-  or has depth exceeding the end cell's bed (`z > end.bed`), the horizontal kick
-  is rejected: the particle keeps its projected end-of-flow position and cell,
-  and any vertical kick acts in that column. If the end point leaves the mesh
-  over an open edge, the particle reverts to its step-start position and ends
-  `OUTSIDE` (`OUT_OF_BOUNDS`). Because only
-  the end point is tested, a single kick longer than one cell width can cross a
-  wall one cell wide. When three standard deviations of one kick exceed the
-  shortest geometric side of the wet cells (`3 sqrt(2 Kh |dt|) > shortest`,
-  ignoring pole-touching edges shorter than 1 m), `run_tracking` emits a
-  `RuntimeWarning` once and `kelp info` prints a warning: `"the horizontal
-  kick: three standard deviations of one kick (3 sqrt(2 Kh dt) = <length> m)
-  exceed the shortest side of the wet cells (<shortest> m); only the end point
-  of a kick is tested, so a kick may pass a wall one cell wide; numerics.dt <=
-  <d> s satisfies the bound"`. When `numerics.dt` cannot be determined, `kelp
-  info` prints `"Horizontal kick:   its length is not compared with the cells
-  (needs numerics.dt)"`.
+  while keeping its depth `z` in metres, then checks both the end cell and the
+  straight line of the kick against the coast (`stopped_on_the_way`,
+  [beaching.md](../beaching.md) section 7). If the kick ends in a dry cell,
+  crosses land (including leaving the mesh over a closed side at the border of
+  the raster) without a short way round through water, or has depth exceeding
+  the end cell's bed (`z > end.bed`), the horizontal kick is rejected: the
+  particle keeps its projected end-of-flow position and cell, and any vertical
+  kick acts in that column. Because the coast test is symmetric between start
+  and end, rejecting kicks across land keeps a well-mixed cloud uniform. If the
+  kick leaves the mesh over an open edge, the particle reverts to its
+  step-start position and ends `OUTSIDE` (`OUT_OF_BOUNDS`). Still keep
+  `numerics.dt` short against the scales of the flow and of the coast.
 - **Vertical diffusivity `var_az` on W points.** On `mesh.nemo_grid: cgrid`,
   `diffusion.var_az` reads a 3-D diffusivity field at the layer interfaces (W
   points such as `votkeavt`, `avt`, or `difvho`), either from `data.ncinput` or

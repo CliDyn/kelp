@@ -33,7 +33,7 @@ On FESOM2 and HEALPix set `numerics.sample_interp: barycentric` (the default
 `uv_interp: side` is automatic). `numerics.elem_search` accepts `local` or `walk` (choose `walk` on C-grid and unfused runs with many particles, and keep `local` on fused runs; `docs/localization.md` section 7). Set diffusion off,
 `numerics.dt` at most one day. `numerics.beaching` has no effect on icebergs.
 The `volume` of the ice stream is the ice volume per area (`m_ice`, `sivolu`, `sivol`, `SIheff`), not the floe thickness (for `sithick`, map role `thickness` and set `thickness_source: thickness`). A 3-D run on FESOM2/HEALPix needs `w`, though
-icebergs do not use it (on C-grids the reader computes `w` from side fluxes). Ice-shelf cavities are refused on NEMO `cgrid` and MITgcm; where ice shelves are land, their front is a closed coast. Statistics: weight `berg_mass` with `budget` (released minus
+icebergs do not use it (on C-grids the reader computes `w` from side fluxes). Ice-shelf cavities are refused on NEMO `cgrid` and MITgcm; where ice shelves are land, their front is a closed coast. On every mesh, steps across land or ice shelves are checked along the straight line from start to end (`docs/beaching.md` section 7), sliding or holding stopped bergs and letting them leave through open C-grid edges as `OUTSIDE`. Statistics: weight `berg_mass` with `budget` (released minus
 sum over statuses = melted plus calved mass; on regional C-grids exited bergs stay in `outside`), or `berg_dmelt` (melt only, excludes
 calved mass) with `counts` over cells and `status: [surfaced, settled, retired]`;
 `quantum` equals `mass_quantum_kg`. The melt is chosen by keys, never in the code:

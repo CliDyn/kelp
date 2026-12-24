@@ -2,7 +2,7 @@
 
 > **Covers:** what `check_side_grid` finds and cannot find, options refused by `side_checks.refuse_run`, configuration keys the reader must handle or refuse itself, and the contract test template.
 > **Index of the guide:** [writing_a_cgrid_reader.md](../writing_a_cgrid_reader.md); the sections keep their numbers over all its pages.
-> **Code:** `src/kelp/core/side_grid.py:check_side_grid`, `src/kelp/side_checks.py:refuse_run`, `src/kelp/side_checks.py:check_layout`, `src/kelp/side_checks.py:kick_length_warning`, `src/kelp/numerics/side_velocity.py:apply_side_kicks`, `tests/_side_reader.py:SideReader`.
+> **Code:** `src/kelp/core/side_grid.py:check_side_grid`, `src/kelp/side_checks.py:refuse_run`, `src/kelp/side_checks.py:check_layout`, `src/kelp/numerics/side_velocity.py:apply_side_kicks`, `src/kelp/engine/coast.py:stopped_on_the_way`, `tests/_side_reader.py:SideReader`.
 > **Verified at:** see `docs/doc_map.yaml` (stamped via check_doc_sync --bless).
 
 ## 12. What the checks find and what they cannot find
@@ -35,7 +35,7 @@ Only integration tests against flows with known analytic solutions (such as soli
 `kelp.side_checks.refuse_run(config, reader, mesh)` (called before any output by `run_tracking`, `kelp info`, and `FlowSampler`) enforces the allow-list for `numerics.uv_interp: side`:
 
 - **Integrators & time:** only `euler`, `rk2`, `rk4`, and `temporal_reconstruction: linear` (`rk45` and `pchip` are refused).
-- **Diffusion:** `uniform` horizontal diffusion (isotropic in 3-D with `cell_metres != "porous"`; `kick_length_warning` warns when `3 sqrt(2 Kh |dt|)` exceeds the shortest wet-cell side) and 3-D `A_z` (`az_const` always; `var_az` per `ReaderDeclaration.var_az`). Refused: `em`, `m1`, unequal 3-D `Kh`, 3-D diffusion with `porous` ([nemo/vertical_and_mixing.md](../nemo/vertical_and_mixing.md) §4b).
+- **Diffusion:** `uniform` horizontal diffusion (isotropic in 3-D with `cell_metres != "porous"`, rejecting kicks onto or across land or below the bed via `stopped_on_the_way`) and 3-D `A_z` (`az_const` always; `var_az` per `ReaderDeclaration.var_az`). Refused: `em`, `m1`, unequal 3-D `Kh`, 3-D diffusion with `porous` ([nemo/vertical_and_mixing.md](../nemo/vertical_and_mixing.md) section 4b, [beaching.md](../beaching.md) section 7).
 - **Beaching:** requires `on_failure` in `criteria` (with optional `coastal_element`/`stochastic`); refuses `depth`, `use_eta`, `dry_mask_var`, and `zone_depth` ([beaching.md](../beaching.md) §6; coastal flags come from `SideGrid.closed_sides`).
 - **Search, vertical, levels:** refuses `mode.uv_vertical: linear`, 3-D `mode.max_levels < sides.vertical.zw.size`, and 3-D runs without `ZLevelSides`. `uv_interp` is set to `"side"` automatically; any other value is refused. `elem_search: walk` runs in both 2-D and 3-D ([localization.md](../localization.md) section 7).
 - **Physics modules:** inherited automatically via the capability table and `tracking._end_on_land` / `engine/coast.py` (with non-ice fields refused on `SideStreams`, [aux_streams.md](../aux_streams.md) §3). For the full 2-D and 3-D module table, bed/coast behaviour, and module-specific refusals, see [cgrid_modules.md](../cgrid_modules.md).

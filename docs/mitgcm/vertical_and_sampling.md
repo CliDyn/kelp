@@ -2,7 +2,7 @@
 
 > **Covers:** 3-D z-levels and partial bottom cells at rest, continuity W, free-surface caveat, 3-D mixing, output longitudes, scalar sampling, and equation of state.
 > **Index of the guide:** [mitgcm.md](../mitgcm.md); the sections keep their numbers over all its pages.
-> **Code:** `src/kelp/readers/mitgcm/reader.py:MitgcmReader`, `src/kelp/numerics/side_velocity.py:interp_side_velocity_3d`, `src/kelp/numerics/side_velocity.py:side_step_3d`, `src/kelp/numerics/side_velocity.py:apply_side_kicks`, `src/kelp/side_checks.py:kick_length_warning`.
+> **Code:** `src/kelp/readers/mitgcm/reader.py:MitgcmReader`, `src/kelp/numerics/side_velocity.py:interp_side_velocity_3d`, `src/kelp/numerics/side_velocity.py:side_step_3d`, `src/kelp/numerics/side_velocity.py:apply_side_kicks`.
 > **Verified at:** see `docs/doc_map.yaml` (stamped via check_doc_sync --bless).
 
 ## 4. Vertical (3-D, `mode.Fdrift3D: true`)
@@ -34,8 +34,9 @@
 - **3-D mixing.** Uniform isotropic horizontal mixing (`diffusion.scheme:
   uniform`, `kh_zonal == kh_meridional`) and vertical mixing with a constant
   diffusivity (`diffusion.az_enabled: true`, `diffusion.az_const`) run in 3-D
-  under the same wet-column, kick-rejection, surfaced-particle, and
-  kick-length-warning rules as NEMO `cgrid` ([nemo/vertical_and_mixing.md](../nemo/vertical_and_mixing.md) §4b). Reading a 3-D
+  under the same wet-column, kick-rejection (including kicks across land,
+  [beaching.md](../beaching.md) section 7), and surfaced-particle rules as NEMO
+  `cgrid` ([nemo/vertical_and_mixing.md](../nemo/vertical_and_mixing.md) section 4b). Reading a 3-D
   diffusivity field (`diffusion.var_az`) is refused for `mesh.type: mitgcm`
   ([refusals.md](refusals.md) §7, §8).
 

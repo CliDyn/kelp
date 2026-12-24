@@ -259,10 +259,7 @@ with separate stores it prints a `Separate stores:` block, one line per variable
 the run reads with the store it comes from, and `wet mask: finite u` when
 `mesh.meshpath` holds no v ([healpix.md](../healpix.md) Section 2). When a reader attaches
 `scalar_sources` from `data.ncinput_scalars` (NEMO `cgrid` and MITgcm), it
-prints a `Separate files:` block listing each variable and its files. For 3-D
-side-velocity runs with horizontal diffusion (`Kh > 0`), it also checks the
-kick length against the shortest wet cell side (printing a warning if exceeded,
-or noting that `numerics.dt` is needed when `dt` cannot be determined). The stamp-option
+prints a `Separate files:` block listing each variable and its files. The stamp-option
 rules (`time_averaging` next to the options, the offset alone, and `on_exhausted: cycle`
 with snapshots on a calendar month or year cadence, the last for `fesom14` too) are
 refused before the mesh is read, as in a run. The refusal of discrete mode on a cycle

@@ -167,9 +167,9 @@ declare `surfaced`, `settled` or `retired` also the module transitions of [§4](
 such as `alive_to_settled`)
 and, when the run tracks failure reasons
 (`mode.track_failure_reason`), the dim `reason`: the run's declared `StatusReason` / `FailureReason` codes in code order, `0 … 4` in every run whose modules declare no other reason, `0 1 2 3 4 5 9` in a pure-ice run with `landfast: true` (`ICE_ABSENT` and `LANDFAST`), `0 1 2 3 4 11` in a two-state sea-ice run (`FROZEN_IN`), `0 1 2 3 4 9 11` in a two-state run with `landfast: true`, or `0 1 2 3 4 6 10 12` in an iceberg run (`MELTED`, `GROUNDED`, `ICEBERG`). The coordinate holds codes, not indices: a reason is binned at the position of its code in the coordinate. Stores whose `reason` coordinates differ are not merged.
-Binned at the post-step position and the step end ([§4](statistics/clock_and_status.md)). In a run with physics modules on a
-C-grid, particles pushed onto land or starting on land also count under
-`alive_to_outside` with reason `OUT_OF_BOUNDS` (`cgrid_modules.md` §3).
+Binned at the post-step position and the step end ([section 4](statistics/clock_and_status.md)). In a run with physics modules on a
+C-grid, particles pushed onto or across land or starting on land also count under
+`alive_to_outside` with reason `OUT_OF_BOUNDS` (`cgrid_modules.md` section 3, `beaching.md` section 7).
 
 **`crossings`** — one count per crossing of a line ([§5.4](statistics/places.md)), binned by `line`,
 `line_segment`, `direction`, the interpolated depth, the window and age of the

@@ -259,9 +259,10 @@ every Runge-Kutta stage right after the ocean velocity is interpolated:
 - **Coasts and trial points.** A trial point of an intermediate Runge-Kutta
   stage on land or below the floor does not end the particle (it sees zero ocean
   velocity plus the added drift). At the end of the step, a particle in a dry
-  cell ends `OUTSIDE` (`OUT_OF_BOUNDS`) at its step-start position without
-  beaching, or strands as `BEACHED` with `numerics.beaching` enabled
-  ([missing_data.md](missing_data.md) §4.2, [beaching.md](../beaching.md) §6).
+  cell or whose step crossed land ([beaching.md](../beaching.md) section 7) ends
+  `OUTSIDE` (`OUT_OF_BOUNDS`) at its step-start position without beaching, or
+  strands as `BEACHED` with `numerics.beaching` enabled
+  ([missing_data.md](missing_data.md) section 4.2, [beaching.md](../beaching.md) section 6).
 
 ## 5. Backward runs and particle densities
 

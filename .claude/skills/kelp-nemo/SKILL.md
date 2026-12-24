@@ -63,12 +63,13 @@ output. The default `tpoint` path is 2-D, E/N-aligned grids only.
    decide whether that is acceptable; there is no real z* yet. In 3-D,
    `diffusion.scheme: uniform` with `kh_zonal == kh_meridional` and vertical
    mixing (`diffusion.az_enabled: true` with `az_const` or W-point `var_az`)
-   run on `[z_top, bed]` (`bed = floor - 1e-3 m`): kicks into dry cells, over a
-   closed raster border, or below the end cell's bed are rejected (keeping the
-   projected end-of-flow position), and `A_z` goes linearly to zero at each
-   cell's actual floor (including partial and thick bottom cells). With
-   `var_az`, `numerics.diffusion.az_dt_sub_max` defaults to `300.0` s
-   (`docs/diffusion.md` §7, `docs/nemo/vertical_and_mixing.md` §4b).
+   run on `[z_top, bed]` (`bed = floor - 1e-3 m`): kicks into dry cells, across
+   land or a closed raster border (`docs/beaching.md` section 7), or below the
+   end cell's bed are rejected (keeping the projected end-of-flow position),
+   and `A_z` goes linearly to zero at each cell's actual floor (including
+   partial and thick bottom cells). With `var_az`,
+   `numerics.diffusion.az_dt_sub_max` defaults to `300.0` s
+   (`docs/diffusion.md` section 7, `docs/nemo/vertical_and_mixing.md` section 4b).
 6. **Seeds**: `lon lat depth_m` with depth positive down (3-D). A seed on land
    stays put with zero velocity without a physics module and without beaching
    (with a module or beaching, it ends `OUTSIDE`); in a 3-D run with a
@@ -114,7 +115,7 @@ NEMO-specific points to check before running:
 
 - **Auxiliary streams**: use `reader: cf_latlon` for wind, waves, or radiation; `reader: nemo` streams carry sea ice on the run's own C-grid only (plain non-ice fields on `reader: nemo` are refused; `docs/aux_streams.md` §3).
 - **Sea ice and icebergs**: ice speeds must be the normal speeds at the U and V points (cell-centre speeds are refused; `docs/sea_ice/cgrid.md` §14). For icebergs in 2-D, a `zps` mesh file without `e3t_0`, `e3u_0`, `e3v_0` gives full reference cell floors that are too deep for grounding (`docs/iceberg/inputs.md` §7, `docs/iceberg/physics.md` §2.7).
-- **Beaching**: `numerics.beaching` runs in 2-D and 3-D with `on_failure` in `criteria` (alone or with `coastal_element` or `stochastic`; `depth`, `use_eta`, `dry_mask_var`, and `zone_depth` are refused; `resuspension: never` required with `oil`; no effect on `iceberg`; `docs/beaching.md` §6). Choose `numerics.dt` so a step moves a particle by less than one cell width, since only the step end point is tested (`docs/cgrid_modules.md` §3).
+- **Beaching**: `numerics.beaching` runs in 2-D and 3-D with `on_failure` in `criteria` (alone or with `coastal_element` or `stochastic`; `depth`, `use_eta`, `dry_mask_var`, and `zone_depth` are refused; `resuspension: never` required with `oil`; no effect on `iceberg`; `docs/beaching.md` section 6). KELP checks the straight line of a step against the coast on every mesh (`docs/beaching.md` section 7), so steps do not jump across land; still keep `numerics.dt` short against the scales of the flow and the coast because a stopped step ends at its start position (`docs/cgrid_modules.md` section 3).
 
 ## Pitfalls
 
@@ -147,11 +148,11 @@ NEMO-specific points to check before running:
   a current (only later kicks move it); filter post hoc, or enable
   `numerics.beaching` (`criteria: [on_failure]`, `resuspension: auto`,
   `min_wet_steps: 1` to hold particles at the coast). In 3-D, horizontal
-  diffusion kicks into a dry cell, over a closed raster border, or below the end
-  cell's bed are rejected (`docs/nemo/vertical_and_mixing.md` §4b), and when `3 sqrt(2 Kh |dt|)`
-  exceeds the shortest wet-cell edge the run warns. With physics modules
-  (beaching off) a particle in a dry cell ends `OUTSIDE`; with beaching it
-  strands as `BEACHED`.
+  diffusion kicks into a dry cell, across land or a closed raster border, or
+  below the end cell's bed are rejected (`docs/nemo/vertical_and_mixing.md`
+  section 4b, `docs/beaching.md` section 7). With physics modules
+  (beaching off) a particle whose step ends in a dry cell or crosses land ends
+  `OUTSIDE`; with beaching it strands as `BEACHED`.
 - **Discrete mode** (`temporal_interp: false`): `dt` must equal the record step.
   Use `temporal_interp: true` to sub-step.
 - A run cost: ORCA05 global 3-D, ~9000 particles: ~14 ms per RK4 step on 4

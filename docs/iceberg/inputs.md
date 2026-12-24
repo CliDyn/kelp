@@ -7,6 +7,8 @@
 >
 > **Code:** `src/kelp/engine/coast.py:shelf_elements`,
 > `src/kelp/engine/coast.py:water_neighbors`,
+> `src/kelp/engine/coast.py:stopped_on_the_way`,
+> `src/kelp/engine/coast.py:crossed_land`,
 > `src/kelp/engine/coast.py:slide_along_edge`,
 > `src/kelp/engine/coast.py:hold_at_coast`.
 > **Verified at:** see `docs/doc_map.yaml` (stamped via check_doc_sync --bless).
@@ -162,7 +164,8 @@ deep keel the water is often much colder or warmer than that.
 ## 7. Coasts, regional meshes, ice shelves, and C-grid runs
 
 **Coast.** A coast stops only the motion against it. When the step of an iceberg would end
-on land, KELP follows the straight path of this step, with the velocity at its start, to the
+on land or cross land without a short way round through water ([beaching.md](../beaching.md)
+section 7), KELP follows the straight path of this step, with the velocity at its start, to the
 first edge of the mesh. From the start of the step the iceberg then goes only as far as the
 part of the path that runs along this edge. It slides along the coast and keeps its distance
 from it. If the coast bends into its way, the slide ends just before the bend, and the next
@@ -179,8 +182,11 @@ icebergs cannot enter dry cells and slide along closed cell sides (`SideGrid.clo
 including closed faces between wet cells and closed walls at the border of the raster). An
 iceberg on its way along a staircase coast is slower than the current, because it follows
 every step of the staircase, and a pocket between two cells can hold it when the push
-towards the coast is stronger than the one along it. As on other meshes, only the end of a
-step is tested, so a step longer than a narrow strip of land can cross it.
+towards the coast is stronger than the one along it. On every mesh, KELP checks the straight
+line from the start to the end of the step against coasts and ice shelves, so a long step does
+not jump across a strip of land into water behind it ([beaching.md](../beaching.md) section 7);
+still keep `numerics.dt` short against the scales of the flow and the coast because a stopped
+or slid step starts from its step-start position.
 
 An iceberg that is released on land or outside the mesh becomes `OUTSIDE`.
 

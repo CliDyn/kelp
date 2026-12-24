@@ -1256,12 +1256,13 @@ $d$ is measured below the resting sea surface ($z = 0$) in the cell containing e
 bottom cells; on the full reference layer under \conf{mesh.nemo\_partial\_cells: porous}), and at the end of
 the drift \fn{into\_column} puts any wet alive particle below its cell's bed onto that bed (so waves and wind
 can lift a particle at the bed over a bottom step, which the current alone cannot do). Because wind, waves, and
-two-dimensional diffusion kicks can carry a particle across a closed coastal side, \fn{\_end\_on\_land} ends
-any particle whose step finishes in a dry cell as \code{OUTSIDE} / \code{OUT\_OF\_BOUNDS} at its step-start
-position when beaching is off, or strands it as \code{BEACHED} / \code{NONE} when \conf{numerics.beaching} is
-enabled (\cref{sec:mod-sides,sec:life-beach}; seeds on land end \code{OUTSIDE} at once). Choose
-\conf{numerics.dt} so a particle moves less than one cell width per step to avoid jumping across a narrow strip
-of land.
+two-dimensional diffusion kicks can carry a particle across a closed coastal side, \fn{crossed\_land} and
+\fn{\_end\_on\_land} end any particle whose step finishes in a dry cell or crosses land without a short way
+round through water as \code{OUTSIDE} / \code{OUT\_OF\_BOUNDS} at its step-start position when beaching is off,
+or strand it as \code{BEACHED} / \code{NONE} when \conf{numerics.beaching} is enabled
+(\cref{sec:mod-sides,sec:life-beach}; seeds on land end \code{OUTSIDE} at once). Keep \conf{numerics.dt} short
+against the scales of the flow and the coast: a step spanning several cells can no longer jump over land, but
+when stopped it ends at its start position.
 
 \paragraph{Backward tracking and particle densities.} Both \conf{windage} and \conf{stokes} declare
 \code{BackwardPolicy.}\allowbreak\code{ALLOW}. In backward runs ($\tdir = -1$), every velocity increment is multiplied by $\tdir$,

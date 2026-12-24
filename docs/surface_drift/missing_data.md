@@ -92,10 +92,12 @@ non-finite; weights are not renormalised over the remaining corners,
   runs.
 
 On the ocean side, windage and Stokes drift push particles towards downwind
-coasts and the core's beaching and resuspension rules apply unchanged. On a
-side-velocity C-grid mesh ([cgrid_modules.md](../cgrid_modules.md) §3) in both 2-D and 3-D, a
-particle whose step (including any horizontal diffusion kick) ends in a dry
-cell is marked `OUTSIDE` (`OUT_OF_BOUNDS`) at its step-start position when
-beaching is off, or strands as `BEACHED` (reason `NONE`) at its step-start
-position when `numerics.beaching` is enabled with `criteria: [on_failure]`
-([beaching.md](../beaching.md) §6).
+coasts, and KELP checks the straight line of each step against the coast on
+every mesh so a step cannot jump across land ([beaching.md](../beaching.md)
+section 7); the core's beaching and resuspension rules apply unchanged. On a
+side-velocity C-grid mesh ([cgrid_modules.md](../cgrid_modules.md) section 3) in
+both 2-D and 3-D, a particle whose step (including any horizontal diffusion
+kick) ends in a dry cell or crosses land is marked `OUTSIDE` (`OUT_OF_BOUNDS`)
+at its step-start position when beaching is off, or strands as `BEACHED`
+(reason `NONE`) at its step-start position when `numerics.beaching` is enabled
+with `criteria: [on_failure]` ([beaching.md](../beaching.md) section 6).

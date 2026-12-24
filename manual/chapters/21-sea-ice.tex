@@ -1054,7 +1054,8 @@ with \conf{numerics.uv\_interp: side} set automatically:
     \code{ice\_thick\_*} summaries stay unset at any ice-free moment and across any bracket between a record
     with a finite thickness and one without.
   \item \emph{Land, beaching, and \code{ice\_time\_in}.} A Runge--Kutta stage inside a dry cell has speed~$0$
-    and does not end the ice. A step whose end point lands in a dry cell reverts to the step-start position
+    and does not end the ice. A step that ends in a dry cell or crosses land without a short way round through
+    water (\cref{sec:life-beach}) reverts to the step-start position
     and ends as in water --- \code{OUTSIDE} / \code{OUT\_OF\_BOUNDS} without beaching, or \code{BEACHED} /
     \code{NONE} with \conf{numerics.beaching} (\fn{\_end\_on\_land}) --- adding no time to \code{ice\_time\_in}.
     With \conf{beaching.criteria: [on\_failure]} and \conf{resuspension: auto}, a particle that strands and is

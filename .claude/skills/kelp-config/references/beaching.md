@@ -161,4 +161,12 @@ Because levels are fixed and nothing falls dry:
   for counting strandings, `criteria: [on_failure]` with `resuspension: never`).
   Particles exiting through an open crop edge stay `OUTSIDE` rather than
   beaching (no post-hoc `OPEN_ARC` split needed except at a corner cell where a
-  coast and an open edge meet, `docs/beaching.md` §6).
+  coast and an open edge meet, `docs/beaching.md` section 6).
+- On every mesh (not only C-grids), KELP checks the straight line of each step
+  against the coast whenever wind, waves, sea ice, icebergs, or horizontal
+  diffusion are active (except 2-D C-grid runs with diffusion alone, without
+  modules and without beaching), stopping steps across land unless a path
+  through water of at most 1.5 times the step length reaches the end
+  (`docs/beaching.md` section 7). Still keep `numerics.dt` short against the
+  scales of the flow and the coast because a stopped step ends at its start
+  position.
