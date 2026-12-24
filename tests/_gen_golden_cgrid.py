@@ -38,6 +38,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import hashlib
 import copy
 import io
 import json
@@ -566,7 +567,7 @@ def _run_resumed(d: Path, s: Setup) -> Dict[str, np.ndarray]:
         cfg = load_config(str(path))
         with contextlib.redirect_stdout(io.StringIO()):
             stops.append([bool(rec.stopped_by_budget) for rec in run_tracking(cfg)])
-        stamps.append(restart.stat().st_mtime_ns)              # raises without a checkpoint
+        stamps.append(hashlib.sha256(restart.read_bytes()).hexdigest())   # raises without a checkpoint
     if stops != [[True], [True], [False]] or len(set(stamps)) != 3:
         raise RuntimeError(f"the run was not cut twice: {stops}, checkpoints {stamps}")
     out = {**_read_trajectories(d / "run.zarr"), **_read_statistics(d / "run_stats.zarr")}
