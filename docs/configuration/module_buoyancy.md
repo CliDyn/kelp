@@ -81,7 +81,7 @@ behaviour, capabilities, drivers, attributes, and records.
 |---|---|---|---|---|
 | `clamp_alive` | surface or bed | `ALIVE` (`1`) | `NONE` (`0`) | Held at `z_top` or `z_bot` and remains active in the water column. |
 | `to_surfaced` | surface only | `SURFACED` (`6`) | `SURFACE_HIT` (`3`) | Placed at `z = 0`; drifts horizontally at the sea surface, wraps across periodic domains, samples scalars, remains eligible for coastal beaching and `time.max_age_days` expiry, and keeps `vel_u`/`vel_v` with `vel_w` masked to NaN. |
-| `to_settled` | bed only | `SETTLED` (`7`) | `BOTTOM_HIT` (`4`) | Placed at `z_bot` and stays immobile (on FESOM-C sigma meshes its depth follows the end-of-step bed `max(max(H, Dmin) - z0b_min, 0)` every step). |
+| `to_settled` | bed only | `SETTLED` (`7`) | `BOTTOM_HIT` (`4`) | Placed at `z_bot` and stays immobile, unless `resuspend` lifts it again (on FESOM-C sigma meshes its depth follows the end-of-step bed `max(max(H, Dmin) - z0b_min, 0)` every step). |
 | `to_retired` | bed only | `RETIRED` (`8`) | `BOTTOM_HIT` (`4`) | Placed at `z_bot` and stays terminal (never moves again). |
 
   Boundary crossings in the column step are strict (`z_next < z_top` or
@@ -135,7 +135,7 @@ behaviour, capabilities, drivers, attributes, and records.
     `reentrain` enters the canonical configuration and run record, so
     `kelp run --resume` refuses a resumed job whose `tau` or `depth` changed.
 
-- **Lift off the bed (`resuspend`):**
+- **Lift off the bed (`resuspend`)** (which values to choose, and how to read the result: [sediment.md](../sediment.md)):
 
 ```yaml
 modules:

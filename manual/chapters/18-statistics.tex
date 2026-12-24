@@ -269,7 +269,9 @@ after \code{expired} when \conf{time.max\_age\_days} is set):
     and \code{beached\_to\_}\allowbreak\code{surfaced} when \code{surfaced} and the reasons \code{LANDFAST} and
     \code{FROZEN\_IN} are declared. In a run with icebergs the list ends with
     \code{settled\_to\_}\allowbreak\code{surfaced}, \code{settled\_to\_}\allowbreak\code{retired} and, with
-    \conf{time.max\_age\_days}, \code{settled\_to\_}\allowbreak\code{expired}. The \code{reason} coordinate holds the reason codes the run declares: 0--4,
+    \conf{time.max\_age\_days}, \code{settled\_to\_}\allowbreak\code{expired}; in a run with
+    \conf{modules.buoyancy.resuspend} (\cref{sec:mod-buoy-resuspend}) with \code{settled\_to\_}\allowbreak\code{alive} and,
+    with a maximum age, \code{settled\_to\_}\allowbreak\code{expired}. The \code{reason} coordinate holds the reason codes the run declares: 0--4,
     and those of 5--12 that its modules list (\cref{sec:mod-ownership}).
   \item \code{counts} and \code{snapshots} accept in \conf{status} either the strings \code{alive} or
     \code{alive\_and\_beached} or a non-empty list of distinct names from \code{alive}, \code{beached},

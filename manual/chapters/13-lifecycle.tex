@@ -36,7 +36,8 @@ physics module (\cref{sec:mod-statuses,sec:mod-column}):
     such as \code{to\_settled}. It neither drifts nor beaches nor expires in this version, tracks the moving
     end-of-step bed depth on sigma meshes, and may become mobile again if a module proposes it. An iceberg
     aground (reason \code{GROUNDED}) is \code{SETTLED} too, but it stays at the sea surface and it does
-    expire (\cref{ch:iceberg}).
+    expire (\cref{ch:iceberg}); so do settled grains in a run that lifts them off the bed again
+    (\conf{modules.buoyancy.resuspend}, \cref{sec:mod-buoy-resuspend}).
   \item \code{RETIRED} (8) removes a particle permanently at a boundary, emitted by \code{to\_retired}; like
     \code{OUTSIDE} and \code{EXPIRED}, it is terminal and ignores every later proposal.
 \end{itemize}
@@ -91,7 +92,8 @@ is enabled (including \conf{on\_failure} reclassification, dashed arrow). With \
 \code{ALIVE}, \code{SURFACED} and (when resuspension is enabled) \code{BEACHED} particles become \code{EXPIRED}
 (dotted arrows). In three-dimensional runs with physics modules, absorbing boundary outcomes in the vertical
 column step emit \code{SURFACED}, \code{SETTLED} or \code{RETIRED}, and \code{post\_step} proposals (such as
-surface re-entrainment) can return \code{SURFACED} particles to \code{ALIVE}; \code{SURFACED} particles also
+surface re-entrainment, or the lift of grains off the bed, not drawn) can return \code{SURFACED} and
+\code{SETTLED} particles to \code{ALIVE}; \code{SURFACED} particles also
 drift horizontally at $\depx=0$ and remain eligible to beach or leave the domain.}
 \label{fig:lifecycle}
 \end{figure}
@@ -371,7 +373,8 @@ start of step $r+N$, after the releases of that step and before the integrator, 
 its failure reason to \code{NONE}); a \code{BEACHED} one expires only when resuspension is possible (under
 \conf{resuspension: never} it stays \code{BEACHED}); \code{OUTSIDE}, \code{SETTLED} and \code{RETIRED}
 particles never expire in this version, except an iceberg aground (\code{SETTLED} with the reason
-\code{GROUNDED}, \cref{ch:iceberg}). Because
+\code{GROUNDED}, \cref{ch:iceberg}) and the settled grains of a run with
+\conf{modules.buoyancy.resuspend} (\cref{sec:mod-buoy-resuspend}). Because
 the expiry comes at the start of the following step, a stranding or an exit in the last step of motion is
 recorded as such, and the state at age $N$ is an ordinary \code{ALIVE} state. The integrators copy an expired
 particle unchanged and the beaching hook leaves it alone, so the status cannot be undone. The first record

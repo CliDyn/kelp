@@ -55,7 +55,8 @@ prints what a run would do, without tracking.
 | What was compared with what | [docs/validation_and_performance.md](docs/validation_and_performance.md) |
 
 Physics modules (`modules:` in the configuration, one guide each; §8 of the configuration says which run together):
-[buoyancy](docs/buoyancy.md) (settling and rising), `dvm` (diel vertical migration,
+[buoyancy](docs/buoyancy.md) (settling and rising; sand, silt and mud that are lifted off the bed again:
+[sediment](docs/sediment.md)), `dvm` (diel vertical migration,
 [configuration](docs/configuration/module_dvm.md)), [sea_ice](docs/sea_ice.md), [windage and stokes](docs/surface_drift.md),
 [oil](docs/oil.md), [bgc_traits](docs/bgc_traits.md) (mortality), [biofouling](docs/biofouling.md),
 [regulated_sinking](docs/regulated_sinking.md), [iceberg](docs/iceberg.md) (with fragments and meltwater).

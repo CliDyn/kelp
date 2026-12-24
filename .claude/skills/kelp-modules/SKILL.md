@@ -1,6 +1,6 @@
 ---
 name: kelp-modules
-description: Use when KELP particles are more than passive water — microplastics, eggs, detritus or aggregates that sink or rise, zooplankton with diel vertical migration, biofouled plastic, sinking phytoplankton, larvae with mortality, floating debris pushed by wind or waves, oil spills, sea-ice floes, icebergs and their meltwater — or when a `modules:` section of a config is written, checked or refused, two modules are to run together, or an output variable of a module (`w_sink`, `berg_mass`, `oil_mass`, `ice_*`, `bf_*`, `bgc_n`) has to be read.
+description: Use when KELP particles are more than passive water — microplastics, eggs, detritus or aggregates that sink or rise, sediment (sand, silt, mud) that settles and is lifted off the bed again, zooplankton with diel vertical migration, biofouled plastic, sinking phytoplankton, larvae with mortality, floating debris pushed by wind or waves, oil spills, sea-ice floes, icebergs and their meltwater — or when a `modules:` section of a config is written, checked or refused, two modules are to run together, or an output variable of a module (`w_sink`, `buoyancy_n_lifts`, `berg_mass`, `oil_mass`, `ice_*`, `bf_*`, `bgc_n`) has to be read.
 ---
 
 # Physics modules (`modules:`)
@@ -14,6 +14,7 @@ reference file** — not the others. The run itself follows **kelp-run**, the re
 | Particles | Module | Read |
 |---|---|---|
 | sink or rise at a speed you know, or by size, shape and density (microplastics, eggs, detritus) | `buoyancy` | [references/buoyancy.md](references/buoyancy.md) |
+| sand, silt, mud that settles, rests and is lifted again | `buoyancy` | [references/sediment.md](references/sediment.md) |
 | swim up and down with the day, follow the light, or keep a depth band | `dvm` | [references/dvm.md](references/dvm.md) |
 | plastic spheres on which algae grow, so that they sink and rise again | `biofouling` | [references/biofouling.md](references/biofouling.md) |
 | phytoplankton that sinks faster when nitrate runs out | `regulated_sinking` | [references/regulated_sinking.md](references/regulated_sinking.md) |
@@ -30,7 +31,7 @@ vertical mixing (`numerics.diffusion.az_enabled`).
 
 | Module | Dimension | Meshes | Backward |
 |---|---|---|---|
-| `buoyancy` | 3-D | z-levels, C-grid; FESOM-C sigma without `law` | with `clamp_alive` at both boundaries |
+| `buoyancy` | 3-D | z-levels, C-grid; FESOM-C sigma without `law` and without `resuspend` | with `clamp_alive` at both boundaries |
 | `dvm` | 3-D | z-levels, C-grid, FESOM-C sigma | no |
 | `biofouling`, `regulated_sinking` | 3-D | z-levels, C-grid | no |
 | `bgc_traits` | 2-D, 3-D | z-levels, C-grid | weights frozen |

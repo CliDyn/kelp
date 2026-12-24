@@ -1518,6 +1518,15 @@ sea_ice_two_state:
   - src/kelp/modules/sea_ice.py:sea_ice_two_state_post_2d
   doc: docs/sea_ice/two_state.md
   verified_at: a85431d
+sediment:
+  code:
+  - src/kelp/modules/buoyancy.py:resuspend
+  - src/kelp/modules/buoyancy.py:resuspend_waves
+  - src/kelp/modules/buoyancy.py:Resuspension
+  - src/kelp/modules/buoyancy.py:BedWaves
+  - src/kelp/modules/buoyancy.py:critical_stress_soulsby_whitehouse1997
+  doc: docs/sediment.md
+  verified_at: a85431d
 shared_fields:
   code:
   - src/kelp/core/shared_fields.py:SharedFieldCache

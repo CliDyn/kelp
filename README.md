@@ -543,7 +543,8 @@ the validation campaign and the `-m slow` cross-checks against Parcels.
     every Runge-Kutta stage ([`docs/surface_drift.md`](docs/surface_drift.md)).
   - `buoyancy` — sinking and rising at a prescribed speed or by one of nine
     settling laws in the surrounding seawater
-    ([`docs/buoyancy.md`](docs/buoyancy.md)).
+    ([`docs/buoyancy.md`](docs/buoyancy.md)); sand, silt and mud that settle and
+    are lifted off the bed again ([`docs/sediment.md`](docs/sediment.md)).
   - `dvm` — diel vertical migration by the sun, an isolume or fixed bands.
   - `biofouling`, `regulated_sinking` — plastic that collects a biofilm; cells
     whose sinking speed follows the nitrate they meet

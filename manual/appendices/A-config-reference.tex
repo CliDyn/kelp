@@ -428,6 +428,15 @@ bed\_outcome & str & required & \code{clamp\_alive}, \code{to\_settled} or \code
 reentrain & map & \code{null} & Optional surface-slick re-entrainment \code{\{tau, depth\}} (\code{null} = off); requires \code{surface\_outcome: to\_surfaced}, prescribed \conf{w\_sink} (refused with \conf{law}), and a forward run. \\
 reentrain.tau & float (s) & for \code{reentrain} & Finite real number $>0$; mean re-entrainment timescale $\tau$ (per-step probability $1-\exp(-|\dt|/\tau)$; keep $|\dt|\ll\tau$). \\
 reentrain.depth & [d1, d2] & for \code{reentrain} & Two finite real numbers in metres (positive down) with $0 \le d_1 < d_2$; uniform re-entry depth clipped to the end-of-step column. \\
+resuspend & map & \code{null} & Optional lift of settled grains off the bed (\code{null} = off; \cref{sec:mod-buoy-resuspend}); requires \code{bed\_outcome: to\_settled} and a forward 3-D run on z-levels or side-velocity meshes; runs with \conf{w\_sink} and with \conf{law}. \\
+resuspend.\allowbreak critical\_stress & float or map & for \code{resuspend} & Finite real number $>0$ (\si{\newton\per\square\metre}), or \code{\{source: seed\_column, column: k\}} ($k\ge 7$); below it no grain leaves the bed. \\
+resuspend.\allowbreak rate & float (s$^{-1}$) & for \code{resuspend} & Finite real number $>0$; chance per second that a grain leaves the bed at twice the critical stress. \\
+resuspend.\allowbreak height & float (m) & for \code{resuspend} & Finite real number $>0$; a lifted grain starts at a height drawn evenly between the bed and this value. \\
+resuspend.\allowbreak drag\_coefficient & float & \code{0.0025} & Finite real number $>0$; $C_d$ of the stress of the current. \\
+resuspend.\allowbreak waves & map & \code{null} & Optional stress of waves (\code{null} = the current alone). \\
+resuspend.\allowbreak waves.\allowbreak stream & str & for \code{waves} & A \conf{data.aux\_streams} entry with the roles \code{hs} (m) and the period role (s). \\
+resuspend.\allowbreak waves.\allowbreak period\_kind & str & \code{tm02} & \code{tm02} (zero-crossing period) or \code{tp} (peak period, divided by 1.28). \\
+resuspend.\allowbreak waves.\allowbreak grain\_diameter & float or map & for \code{waves} & Diameter of the grains that make the bed rough, m, $>0$; or a seed column. \\
 guard.layer\_fraction & float & \code{0.5} & Finite real number $c_w\in(0,1]$ in the layer-crossing guards $c_w\,\Delta z_{\min}/\max|w_{\text{sink}}|$ (prescribed mode) or the \code{buoyancy\_layer\_cross\_steps} test $|w_{\text{sink}}||\dt|>c_w\,\Delta z$ (settling-law mode); \code{dt\_vert} is refused. \\
 seed & int & \code{null} & Optional RNG seed in $[0,2^{64})$ (booleans refused); defaults to \conf{numerics.diffusion.seed} (0). \\
 \bottomrule

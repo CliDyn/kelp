@@ -14,6 +14,8 @@ The module supports two mutually exclusive modes:
 
 Setting both `w_sink` and `law` is refused; `reentrain` is refused together with `law`.
 
+Sand, silt and mud that settle, rest on the bed and are lifted off it again (`resuspend`, with either mode): [sediment.md](sediment.md).
+
 ---
 
 ## 1. Quick-start configuration
