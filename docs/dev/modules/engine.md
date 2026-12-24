@@ -37,7 +37,7 @@
   `RunFacts` (incl. `max_age`, `sample_vars`, `aux_streams`, `sigma_mean`, and `sample_interp`), `run_facts` (maps unsupported diffusion
   compositions to `None`), `CapabilityRow`, `ROWS` (first match decides),
   `verdict`, `check_capabilities`, and `render_markdown` (generates the table in
-  [../architecture.md](../../architecture.md)). Imports only the standard library
+  [../capabilities.md](../../capabilities.md)). Imports only the standard library
   and `core/config.py:resolve_composition`. Notes: [engine.md](../engine.md).
 - **`engine/registry.py`** — built-in module table (`BUILTIN_MODULES`:
   `buoyancy`, `dvm`, `sea_ice`, `windage`, `stokes`, `bgc_traits`, `oil`, `biofouling`, `regulated_sinking`, `iceberg`, lazy import via `_load_builtin`), runtime registration

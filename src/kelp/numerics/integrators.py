@@ -995,10 +995,11 @@ def _apply_split_az_kick(pre_state: ParticleState,
     (``mesh.sides.az_columns``) and folds at that bed; particles on land and
     SURFACED ones (``diffusion.surfaced``) get none.
 
-    ``Δz = ∂Az/∂z·|dt| + sqrt(2·Az·|dt|)·ξ`` with the mandatory Itô drift
-    (Visser 1997), reflective surface/bottom boundaries (specular fold —
-    never a clamp, which would violate the well-mixed condition), drawn
-    from the counter-RNG's ``COMP_VERTICAL`` component.  The kick moves
+    A constant source: ``Δz = sqrt(2·Az·|dt|)·ξ``; a field:
+    :func:`.diffusion.az_field_kick`, which keeps an even column even.
+    Reflective surface/bottom boundaries (specular fold — never a clamp,
+    which would violate the well-mixed condition), drawn from the
+    counter-RNG's ``COMP_VERTICAL`` component.  The kick moves
     only ``z`` and always stays inside the local column, so lon/lat/
     status/nearest_node pass through untouched and no re-validation is
     needed.
@@ -1010,8 +1011,8 @@ def _apply_split_az_kick(pre_state: ParticleState,
 
     Byte-identity short-circuits: ``diffusion is None``, ``az_enabled``
     false, or a zero source (no field and ``az_const == 0``) return
-    ``post_det`` unchanged (same object).  ``az_n_sub > 1`` (the key
-    ``numerics.diffusion.az_dt_sub_max``) splits the kick into that many
+    ``post_det`` unchanged (same object).  ``az_n_sub > 1``
+    (:func:`.az_substeps.az_sub_steps`) splits the kick into that many
     equal parts, Az read again at the depth of each; 1 is the single kick.
     """
     source = _az_source(diffusion, vel)
@@ -1031,21 +1032,19 @@ def _apply_split_az_kick(pre_state: ParticleState,
     # House convention (mirrors the em/m1 drift kernels, lines passing
     # ``float(time_dir * dt)``): tracking always hands a POSITIVE dt and
     # carries the direction in time_dir; the kernel receives the SIGNED dt
-    # and takes |dt| for the Itô drift and the noise (the drift belongs to
-    # the diffusion — review 2026-09-22).
+    # and takes |dt|: diffusion mixes in a backward run too.
     sdt = float(time_dir) * float(dt)
     z_out = np.empty(post_det.n_particles, dtype=np.float64)
     n_sub = int(getattr(diffusion, "az_n_sub", 1))
     if column is not None:
-        # always the sub-step loop, also for one kick: it takes the bed of the fold
-        # and the floor of the field apart
+        # always the sub-step loop, also for one kick: it takes the bed of each particle
         moving = alive & column.wet
         if diffusion.surfaced is not None:
             moving &= ~diffusion.surfaced
-        z_levels, floor = mesh.sides.az_columns
+        z_levels = mesh.sides.az_columns[0]
         return post_det.replace(z=_az_sub_steps(
             post_det.z, moving, column.bed, z_levels[0], column.cell, az_field, az_const,
-            z_levels, floor, abs(sdt), n_sub, diffusion, z_out))
+            z_levels, abs(sdt), n_sub, diffusion, z_out))
     if mesh.vertical_coord == "sigma":
         if az_field is not None:
             raise ValueError(
@@ -1065,7 +1064,7 @@ def _apply_split_az_kick(pre_state: ParticleState,
             bed = np.maximum(np.maximum(H_col, float(Dmin)) - float(z0b_min), 0.0)
             return post_det.replace(z=_az_sub_steps(
                 post_det.z, alive, bed, 0.0, post_det.nearest_node, None, az_const, None,
-                mesh.depth, abs(sdt), n_sub, diffusion, z_out))
+                abs(sdt), n_sub, diffusion, z_out))
         _loop_az_kick_sigma(
             post_det.z, alive, np.ascontiguousarray(H_col, dtype=np.float64),
             az_const, float(Dmin), float(z0b_min), sdt,
@@ -1084,7 +1083,7 @@ def _apply_split_az_kick(pre_state: ParticleState,
                 np.asarray(mesh.depth, dtype=np.float64)[post_det.nearest_node[alive]], top)
             return post_det.replace(z=_az_sub_steps(
                 post_det.z, alive, bed, top, post_det.nearest_node, az_field, az_const, z_levels,
-                mesh.depth, abs(sdt), n_sub, diffusion, z_out))
+                abs(sdt), n_sub, diffusion, z_out))
         _loop_az_kick_zlevel(
             post_det.z, alive, post_det.nearest_node, has_field,
             np.ascontiguousarray(field), az_const,
@@ -1096,14 +1095,13 @@ def _apply_split_az_kick(pre_state: ParticleState,
     return post_det.replace(z=z_out)
 
 
-def _az_sub_steps(z, alive, bed, top, index, az_field, az_const, z_levels, floor, dt, n_sub,
-                  diffusion, z_out):
+def _az_sub_steps(z, alive, bed, top, index, az_field, az_const, z_levels, dt, n_sub, diffusion,
+                  z_out):
     """The kick of :func:`_apply_split_az_kick` in ``n_sub`` equal parts of ``dt`` seconds
-    (``numerics.diffusion.az_dt_sub_max``): the new depths, written into ``z_out``.
+    (:func:`.az_substeps.az_sub_steps`): the new depths, written into ``z_out``.
 
     ``index`` is each particle's column (a node or a cell) of ``az_field``, whose interfaces
-    are ``z_levels`` and whose floors are ``floor``; ``bed`` is the lower end of each
-    particle's fold."""
+    are ``z_levels``; ``bed`` is the lower end of each particle's fold."""
     has_field = az_field is not None
     _loop_az_kick_sub_steps(
         np.ascontiguousarray(z, dtype=np.float64), alive,
@@ -1112,7 +1110,7 @@ def _az_sub_steps(z, alive, bed, top, index, az_field, az_const, z_levels, floor
         np.ascontiguousarray(az_field if has_field else _AZ_DUMMY_FIELD, dtype=np.float64),
         float(az_const),
         np.ascontiguousarray(z_levels if has_field else _AZ_DUMMY_FIELD[0], dtype=np.float64),
-        np.ascontiguousarray(floor, dtype=np.float64), dt / n_sub, int(n_sub),
+        dt / n_sub, int(n_sub),
         np.uint64(diffusion.seed), np.uint64(diffusion.real_id), np.uint64(diffusion.step_i),
         z_out, np.uint64(diffusion.pid_offset))
     return z_out

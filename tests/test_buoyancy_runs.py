@@ -320,7 +320,7 @@ def _replay(t: dict, *, w, time_dir: float, dt: float, n_sub: int, seed: int, z_
                 pid_offset=0, seed=seed, real_id=0, g=g, n_sub=n_sub, dt_sub=abs(dt) / n_sub,
                 kick=kick, zlevel=levels is not None, has_field=az_field is not None,
                 az_field=az_field, az_const=az_const, z_levels=levels,
-                node_depth=np.array([depth]), z_top=z_top, top=top, bed=bed,
+                z_top=z_top, top=top, bed=bed,
                 w_of=lambda i, k, z_refl, zb: w[i] * time_dir)
         status = np.where(st != 0, st, status)
         reason = np.where(rs != 0, rs, reason)
@@ -374,7 +374,7 @@ def test_reduced_validation_cases(case, tmp_path):
     (``closed_column_backward``); the bed status taken from the surface's
     (``out_status[i] = top_status`` at the bed) -> red (``microplastics``:
     ALIVE with ``BOTTOM_HIT``); ``N_sub`` without ``az_dt_sub_max`` -> red
-    (``well_mixed_substeps``); the Itô drift dropped from the kick -> red (the
+    (``well_mixed_substeps``); no accept step in the kick -> red (the
     replay, every case with an ``A_z`` profile)."""
     c = SMOKE[case]
     levels = c["levels"]

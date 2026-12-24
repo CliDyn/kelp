@@ -213,7 +213,7 @@ def test_init_state_kernel(folder, vertical, z):
                 z=z)
     mesh = SimpleNamespace(sides=None, z_levels=np.array([0.0, 10.0, 25.0, 5000.0]), rotation=None)
     numerics = SimpleNamespace(diffusion=SimpleNamespace(seed=1))
-    init, _column = make_steps(run.resolved, mesh, numerics, folder, file_times=None,
+    init, _column = make_steps(run.resolved, mesh, numerics, folder,
                                seed_columns={}, epoch=CLOCK)
     clock = dict(g=0, t=0.0, dt=DAY, time_dir=1.0, real_id=0, particle_offset=0)
     run.state = init.run(run.state, np.array([True, False]), **clock)

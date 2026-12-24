@@ -18,11 +18,12 @@ def test_core_components_keep_their_ids():
     """A built-in draw's code equals its id, jitted and through the checked
     wrapper.  Mutant: the module id shifted into the stream field
     (``comp_code(0, 0, 1) == 65536``) -> red."""
-    for m in (0, 1, 10, 11):
+    for m in (0, 1, 2, 10, 11):
         assert int(comp_code(0, 0, m)) == m
         assert comp_code_py(0, 0, m) == m
     assert CORE_COMPONENTS == {"horizontal": diffusion.COMP_HORIZONTAL,
                                "vertical": diffusion.COMP_VERTICAL,
+                               "vertical_accept": diffusion.COMP_VERTICAL_ACCEPT,
                                "beach": beaching.COMP_BEACH,
                                "resuspend": beaching.COMP_RESUSP}
     assert MODULE_ID_MIN > max(CORE_COMPONENTS.values())

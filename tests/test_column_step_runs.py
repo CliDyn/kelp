@@ -61,7 +61,8 @@ def test_hand_over_identity_runs(integrator, interp, source, sandbox, tmp_path):
     is active and runs only for the kick: no term, so no outcome can fire)
     equals the same run without modules bit for bit: ``lon``, ``lat``, ``z``,
     ``status`` and ``failure_reason`` of the trajectory store and of the
-    restart.  ``N_sub = 1``.
+    restart.  ``N_sub`` is 1 with the constant and
+    12 with the field.
 
     Mutant: the step function still kicking (the hand-over without
     ``az_enabled=False``) -> red: two kicks per step, ``z`` differs."""
@@ -77,7 +78,7 @@ def test_hand_over_identity_runs(integrator, interp, source, sandbox, tmp_path):
     from tests._gen_golden_stores import _assert_kicked, _traj
     _assert_kicked(_traj(out["plain"]["traj"]), "the A_z kick")
     attrs = _attrs(out["module"]["traj"])
-    assert attrs["column_n_sub"] == 1 and "column_az_guard_f" in attrs, attrs
+    assert attrs["column_n_sub"] == (12 if source == "field" else 1), attrs
     cr.assert_same(cr.traj_arrays(out["module"]["traj"]), cr.traj_arrays(out["plain"]["traj"]),
                    "trajectory", names=cr.TRAJ_NAMES)
     cr.assert_same(cr.restart_arrays(out["module"]["restart"]),
@@ -165,7 +166,7 @@ def test_hand_over_identity_sigma(integrator, sandbox, tmp_path):
     dt = 450.0
     plan_modules = _sigma_plan(sandbox, tmp_path, dt)
     _init, column = make_steps(plan_modules, mesh, config.numerics, tmp_path / "gen",
-                               file_times=None, seed_columns=None)
+                               seed_columns=None)
     assert isinstance(column, ColumnStep)
     times, _fdt = tracking.extract_time_info(ds)
     n_time = ds.sizes["time"]
@@ -443,7 +444,7 @@ def test_settled_follows_the_sigma_bed(sandbox, tmp_path):
     ds = _open_run_dataset(reader, mesh, config)
     plan = _sigma_plan(sandbox, tmp_path, 600.0,
                        modules={"sinker": {"w": 0.0, "bottom": "to_settled"}}, diffusion=None)
-    _init, column = make_steps(plan, mesh, config.numerics, tmp_path / "gen", file_times=None,
+    _init, column = make_steps(plan, mesh, config.numerics, tmp_path / "gen",
                                seed_columns=None)
     lon = np.array([4.9, 5.1, 5.0])
     lat = np.array([0.1, -0.1, 0.0])
@@ -735,18 +736,19 @@ def test_kelp_info_lines(sandbox, tmp_path, capsys):
     assert "Column step:       N_sub 1" in out, out
 
 
-def _clock_module():
+def _clock_module(read=False):
     """A module without kernels whose attributes give the ``t_first`` and ``t_last`` of the
-    preflight context (through its run constants)."""
+    preflight context (through its run constants), with ``read`` also the largest ``A_z`` of
+    its first record."""
     from kelp.api import Preflight
     cls = _attribute_module("clocked", 70, {})
 
     def preflight(self, context):
-        return Preflight(constants={"t_first": context.t_first, "t_last": context.t_last})
+        az = {"az_max": float(context.first_record().az.max())} if read else {}
+        return Preflight(constants={"t_first": context.t_first, "t_last": context.t_last, **az})
 
     def attributes(self, preflight, run):
-        return {"clocked_t_first": preflight.constants["t_first"],
-                "clocked_t_last": preflight.constants["t_last"]}
+        return {f"clocked_{name}": value for name, value in preflight.constants.items()}
 
     cls.preflight = preflight
     cls.attributes = attributes
@@ -767,14 +769,11 @@ def test_kelp_info_clock_is_the_run_clock(case, sandbox, tmp_path, capsys):
     ``time.start_date`` on record 2, a backward run with
     ``time.end_time_idx: 2`` (it starts on record 2) and
     ``data.time_averaging: mean`` (the records at the midpoints, ``t_first``
-    = -1800 s).  ``Av`` is linear in depth at records 0 and 1 and curved at
-    records 2 and 3, so the curvature line names the first record; the
-    module ``clocked`` writes ``t_first`` and ``t_last`` as attributes.  The
-    curvature line and the attributes line of ``kelp info`` equal the run's.
+    = -1800 s).  The module ``clocked`` writes ``t_first`` and ``t_last`` as
+    attributes: their line in ``kelp info`` equals the run's.
 
     Mutant: ``kelp info`` back on ``time.start_time_idx`` and the raw time
-    axis -> red (start_date and backward: the bound of record 0; mean: the
-    unshifted ``t_first``)."""
+    axis -> red (another ``t_first``)."""
     import warnings
 
     import yaml
@@ -784,22 +783,14 @@ def test_kelp_info_clock_is_the_run_clock(case, sandbox, tmp_path, capsys):
     from tests._module_column import Sinker
     _register(Sinker, _clock_module())
     spec = _CLOCK_CASES[case]
-    mesh, data = _monitor_case(tmp_path / "data", n_time=4, curved=None)
+    mesh, data = cr.zlevel_case(tmp_path / "data", n_time=4)
     import xarray as xr
-    from tests._gen_golden_3d import RUN_LEVELS
-    ds = xr.load_dataset(data)
-    av = ds["Av"].values.copy()
-    z = np.asarray(RUN_LEVELS, dtype=np.float64)
-    av[2:] = (1.0e-4 + 5.0e-6 * (z - 25.0) ** 2)[:, None]
-    ds["Av"] = (ds["Av"].dims, av)
-    times = ds["time"].values
-    data.unlink()
-    ds.to_netcdf(data)
+    with xr.open_dataset(data) as ds:
+        times = ds["time"].values
     time_ = dict(spec["time_"])
     if "start_date" in spec:
         time_["start_date"] = str(np.datetime_as_string(times[spec["start_date"]], unit="s"))
     cfg = cr.config(tmp_path / "run", mesh, data, modules={"sinker": {}, "clocked": {}},
-                    diffusion={"enabled": True, "az_enabled": True, "var_az": "Av", "seed": 2},
                     mode=spec.get("mode"), time_=time_)
     if "averaging" in spec:
         doc = yaml.safe_load(cfg.read_text())
@@ -807,18 +798,16 @@ def test_kelp_info_clock_is_the_run_clock(case, sandbox, tmp_path, capsys):
         cfg.write_text(yaml.safe_dump(doc))
 
     def lines(text):
-        return [x for x in text.splitlines() if "A_z curvature:" in x or "Attributes:" in x]
+        return [x for x in text.splitlines() if "Attributes:" in x]
 
     capsys.readouterr()
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         run_tracking(load_config(str(cfg)))
     run_lines = lines(capsys.readouterr().out)
-    assert len(run_lines) == 2, run_lines
+    assert len(run_lines) == 1, run_lines
     want_t0 = {"start_date": "7200", "backward_end": "7200", "mean": "-1800"}[case]
-    assert f"clocked_t_first = {want_t0}," in run_lines[1], run_lines
-    if case != "mean":
-        assert "min 1/|A_z''| 100000 s" in run_lines[0], run_lines
+    assert f"clocked_t_first = {want_t0}," in run_lines[0], run_lines
     rc, out, err = _info(cfg, capsys)
     assert rc == 0, err
     assert lines(out) == run_lines, (lines(out), run_lines)
@@ -832,7 +821,7 @@ def test_kelp_info_az_keys_without_the_kick(sandbox, tmp_path, capsys):
     run's "no effect" warning for ``200.0``; without the key the module
     block is exactly the text before the preflight.
 
-    Mutant: the two keys dropped from the gate ``_needs_preflight_lines``
+    Mutant: the key dropped from the gate ``_needs_preflight_lines``
     -> red (``kelp info`` passes ``-5.0`` and prints no warning)."""
     import warnings
 
@@ -851,7 +840,7 @@ def test_kelp_info_az_keys_without_the_kick(sandbox, tmp_path, capsys):
     assert rc == 1, (out, err)
     assert err.startswith("error: modules") and message in err, err
 
-    no_effect = "numerics.diffusion.az_dt_sub_max / az_guard_f: no effect in this run"
+    no_effect = "numerics.diffusion.az_dt_sub_max: no effect in this run"
     cfg = cr.config(tmp_path / "ok", mesh, data, modules=modules,
                     diffusion={"enabled": False, "az_dt_sub_max": 200.0})
     capsys.readouterr()
@@ -871,139 +860,6 @@ def test_kelp_info_az_keys_without_the_kick(sandbox, tmp_path, capsys):
     rc_old, old, _err = _info(cfg, capsys, old=True)
     assert rc_old == 0 and _untimed(new) == _untimed(old), (new, old)
 
-
-
-# ---------------------------------------------------------------------------
-# 9 and 13. the A_z record monitor
-# ---------------------------------------------------------------------------
-
-def _monitor_case(workdir, n_time=3, curved=2):
-    """The z-level case with an ``Av`` field linear in depth at every record
-    but ``curved``, where ``A_z = 1e-4 + 5e-6 (z - 25)^2`` (``A_z'' = 1e-5
-    1/s``: with ``dt_sub`` 1200 s and ``f = 0.01`` the bound 1000 s is
-    violated at every wet interior interface)."""
-    import xarray as xr
-    from tests._gen_golden_3d import RUN_LEVELS
-    mesh, data = cr.zlevel_case(workdir, n_time=n_time, with_av=True)
-    ds = xr.load_dataset(data)
-    av = ds["Av"].values.copy()
-    z = np.asarray(RUN_LEVELS, dtype=np.float64)
-    if curved is not None:
-        av[curved] = (1.0e-4 + 5.0e-6 * (z - 25.0) ** 2)[:, None]
-    ds["Av"] = (ds["Av"].dims, av)
-    data.unlink()
-    ds.to_netcdf(data)
-    return mesh, data
-
-
-def _monitor_run(workdir, mesh, data, *, n_steps, on_exhausted="stop", dt=1200.0):
-    from tests._module_column import Sinker  # noqa: F401  (registered by the caller)
-    return cr.config(workdir, mesh, data, integrator="euler",
-                     diffusion={"enabled": True, "az_enabled": True, "var_az": "Av", "seed": 2},
-                     modules={"sinker": {"w": 0.0}}, n_steps=n_steps,
-                     numerics={"dt": dt}, time_={"on_exhausted": on_exhausted})
-
-
-@pytest.mark.parametrize("on_exhausted, n_steps", [("stop", 5), ("cycle", 12)])
-def test_az_record_monitor(on_exhausted, n_steps, sandbox, tmp_path, capsys):
-    """Three hourly records of ``Av``, the last one curved (its bound
-    violated), ``dt`` 1200 s (steps on a record and between two): one
-    ``RuntimeWarning`` naming that record's date (02:00), the bound and the
-    share; the end line with the run's minimum bound and largest share; each
-    record checked once, also when ``on_exhausted: cycle`` brings the
-    records back (three evaluations in twelve steps).  The first record is
-    linear: the preflight warns of nothing.
-
-    Mutants: the blended ``vel.az`` checked under the bracket's lower record
-    -> red (the curved record, read only as the upper record of a blend, is
-    never checked: no warning); every pair checked (no once-per-record) ->
-    red (the count)."""
-    import warnings
-    from kelp.numerics import az_substeps
-    from tests._module_column import Sinker
-    _register(Sinker)
-    calls = []
-    bound = az_substeps.az_curvature_bound
-
-    def counted(az, *args, **kw):
-        calls.append(np.array(az))
-        return bound(az, *args, **kw)
-
-    sandbox.setattr(az_substeps, "az_curvature_bound", counted)
-    mesh, data = _monitor_case(tmp_path / "data")
-    cfg = _monitor_run(tmp_path / "run", mesh, data, n_steps=n_steps, on_exhausted=on_exhausted)
-    capsys.readouterr()
-    with warnings.catch_warnings(record=True) as caught:
-        warnings.simplefilter("always")
-        cr.run(cfg)
-    out = capsys.readouterr().out
-    mine = [w for w in caught if "the A_z kick" in str(w.message)]
-    assert len(mine) == 1, [str(w.message) for w in caught]
-    assert issubclass(mine[0].category, RuntimeWarning)
-    text = str(mine[0].message)
-    assert "the record of 2001-01-31 02:00" in text and "1/|A_z''|, 1000 s," in text and "100.000%" in text, text
-    assert len(calls) == 3, len(calls)
-    line = [x for x in out.splitlines() if "A_z records:" in x]
-    assert line == ["  A_z records:       3 checked, min bound 1000 s at the record of 2001-01-31 "
-                    "02:00 (f 0.01), largest share above it 100.000% (dt_sub 1200 s); "
-                    "numerics.diffusion.az_dt_sub_max: 1000 keeps it"], out
-
-
-def test_az_monitor_snapped_record(sandbox, tmp_path):
-    """The monitor is handed each record with that record's own field.
-
-    Directly: a step that starts ``1e-9`` s before the record at 3600 s
-    (``alpha`` within ``1e-12`` of 1 in the bracket ``(0, 1)``) reads the
-    upper record itself (``_build_vel_payload`` gives ``vel_b``), and
-    ``_az_records`` names it record 1, not the bracket's lower record 0.
-    In a run (``dt = 3600/11`` s, twelve steps): every pair the monitor sees
-    holds the field of the record it names.
-
-    Mutant: the snapped branch of ``_az_records`` dropped (the pair
-    ``(file_idx, vel)``) -> red (record 0 with record 1's field)."""
-    from kelp import tracking
-    from kelp.core.config import load_config
-    from kelp.numerics.az_substeps import AzRecordMonitor
-    from kelp.readers import _open_run_dataset, get_reader
-    from tests._module_column import Sinker
-    _register(Sinker)
-    mesh_p, data = _monitor_case(tmp_path / "data", n_time=3, curved=1)
-    import xarray as xr
-    av = xr.load_dataset(data)["Av"].values
-    cfg = _monitor_run(tmp_path / "run", mesh_p, data, n_steps=12, dt=3600.0 / 11)
-
-    config = load_config(str(cfg))
-    reader = get_reader("fesom2")
-    mesh = reader.load_mesh(config.mesh)
-    ds = _open_run_dataset(reader, mesh, config)
-    times, _fdt = tracking.extract_time_info(ds)
-    bracket = tracking._resolve_time_bracket(float(times[1]) - 1.0e-9, times, ds.sizes["time"],
-                                             "stop", direction=1, cycle=None)
-    assert bracket[:2] == (0, 1)
-    vel, _vel_next, _dt_next, file_idx = tracking._build_vel_payload(
-        bracket, tracking._VelCache(), reader, ds, mesh, config.mode,
-        diffusion=config.numerics.diffusion)
-    assert file_idx == 0
-    records = tracking._az_records(vel, bracket, file_idx)
-    assert [i for i, _p in records] == [1]
-    np.testing.assert_array_equal(np.asarray(records[0][1].az), av[1])
-
-    pairs = []
-    visit = AzRecordMonitor.visit
-
-    def spy(self, records):
-        pairs.append([(int(i), np.array(p.az)) for i, p in records])
-        return visit(self, records)
-
-    sandbox.setattr(AzRecordMonitor, "visit", spy)
-    import warnings
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore")
-        cr.run(cfg)
-    assert len(pairs) == 12
-    for step in pairs:
-        for i, a in step:
-            np.testing.assert_array_equal(a, av[i])
 
 
 # ---------------------------------------------------------------------------
@@ -1061,8 +917,6 @@ def _no_const_class():
 _REFUSALS = [
     ("az_dt_sub_max_0", {"diffusion": {"az_dt_sub_max": 0.0}}, "az_dt_sub_max"),
     ("az_dt_sub_max_inf", {"diffusion": {"az_dt_sub_max": float("inf")}}, "az_dt_sub_max"),
-    ("az_guard_f_1.5", {"diffusion": {"az_guard_f": 1.5}}, "az_guard_f"),
-    ("az_guard_f_nan", {"diffusion": {"az_guard_f": float("nan")}}, "az_guard_f"),
     ("missing_const", {"modules": {"noconst": {}}}, "const.w is not a run constant"),
     ("seed_column", {"modules": {"sinker": {"seed_column": 7}}}, "no column 7"),
 ]
@@ -1071,8 +925,8 @@ _REFUSALS = [
 @pytest.mark.parametrize("name, change, message", _REFUSALS, ids=[r[0] for r in _REFUSALS])
 def test_preflight_refusals_from_the_configured_entry(name, change, message, sandbox, tmp_path,
                                                       capsys):
-    """Each preflight refusal of a run whose column step is active (the two
-    sub-step keys out of range, ``.inf`` and ``nan`` included; a
+    """Each preflight refusal of a run whose column step is active (the
+    sub-step key out of range, ``.inf`` included; a
     ``const.<name>`` the module does not give; a seed column the seed file
     lacks) is a ``ValueError`` of ``run_tracking`` before any output (no
     trajectory store, no ``kelp_generated/``) and, through ``kelp info``,
@@ -1414,7 +1268,7 @@ def _clock_sinker():
 
 def _module_block(text):
     """The preflight lines of a run log or of ``kelp info`` (no driver folder)."""
-    keys = ("Column step:", "Attributes:", "A_z curvature:", "Realization ", "warning: ")
+    keys = ("Column step:", "Attributes:", "Realization ", "warning: ")
     return [x for x in text.splitlines() if x.startswith("  ") and any(k in x for k in keys)]
 
 
@@ -1572,7 +1426,7 @@ def test_realizations_with_one_start(sandbox, tmp_path, capsys):
 
 def _cycle_case(tmp_path):
     """Four hourly records; ``Av`` 0.01 m^2/s everywhere but level 1 of
-    record 0 (0.05): only record 0 is curved."""
+    record 0 (0.05)."""
     import netCDF4 as nc
     mesh, data = cr.zlevel_case(tmp_path / "data", with_av=True, n_time=4)
     with nc.Dataset(data, "r+") as ds:
@@ -1583,22 +1437,19 @@ def _cycle_case(tmp_path):
 
 def test_cycle_start_preflights_the_wrapped_record(sandbox, tmp_path, capsys):
     """A discrete Euler run with ``on_exhausted: cycle`` on four records,
-    ``var_az: Av`` (curved at record 0 only) and ``sinker``: started at
-    index 4 it reads record 0 first, so its curvature line and the attribute
-    ``column_az_curvature_timescale_s`` equal those of the run started at
-    index 0, in the run and in ``kelp info`` (whose lines hold the warnings the run
-    issues); ``t_first`` (the module
-    ``clocked``) is the unwrapped run time: 0 s at index 0, 14400 s (one
+    ``var_az: Av`` (its maximum in record 0) and ``sinker``: started at
+    index 4 it reads record 0 first, and so does the preflight of the module
+    ``clocked``, in the run and in ``kelp info`` (whose lines hold the warnings
+    the run issues); its ``t_first`` is the unwrapped run time: 0 s at index 0, 14400 s (one
     period of four hours) at index 4.
 
     Mutant: the start index clipped into the axis in ``preflight_clock``
-    (the clamp restored) -> red (index 4 checks record 3: no curvature line,
-    no attribute)."""
+    (the clamp restored) -> red (index 4 reads record 3)."""
     import warnings
 
     from kelp.cli.main import main
     from tests._module_column import Sinker
-    _register(Sinker, _clock_module())
+    _register(Sinker, _clock_module(read=True))
     mesh, data = _cycle_case(tmp_path)
     out = {}
     for i in (0, 4):
@@ -1616,9 +1467,5 @@ def test_cycle_start_preflights_the_wrapped_record(sandbox, tmp_path, capsys):
         info_lines = [x for x in _module_block(info_out) if not x.startswith("  warning: ")]
         assert info_lines == run_lines, (info_lines, run_lines)
         attrs = _attrs(cfg.parent / "out.nc")
-        out[i] = (run_lines, attrs.get("column_az_curvature_timescale_s"),
-                  attrs["clocked_t_first"])
-    curvature = [x for x in out[0][0] if "A_z curvature:" in x]
-    assert curvature and [x for x in out[4][0] if "A_z curvature:" in x] == curvature, out
-    assert out[0][1] is not None and out[4][1] == out[0][1], out
-    assert (out[0][2], out[4][2]) == (0.0, 14400.0), out
+        out[i] = (attrs["clocked_t_first"], attrs["clocked_az_max"])
+    assert out == {0: (0.0, 0.05), 4: (14400.0, 0.05)}

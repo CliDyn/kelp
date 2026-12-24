@@ -5,7 +5,7 @@
 resolved composition, time direction, maximum age, and the facts a masked
 primary field needs); :data:`ROWS` is the table of
 verdicts, the first matching row decides.  :func:`render_markdown` prints
-the table that ``docs/architecture.md`` carries.
+the table that ``docs/capabilities.md`` carries.
 
 This module imports only the standard library and ``kelp.core.config``.
 """
@@ -329,7 +329,7 @@ def check_capabilities(facts: RunFacts, module_names: Iterable[str],
 
 
 def render_markdown(rows=None) -> str:
-    """The Markdown table of docs/architecture.md: columns Row, Backend, Mesh, Vertical, Integrator,
+    """The Markdown table of docs/capabilities.md: columns Row, Backend, Mesh, Vertical, Integrator,
     Diffusion, Module, Allowed, Reason; "*" printed as "any", allowed as "yes" / "no"; one row per
     CapabilityRow in table order; a final line "The first matching row decides." """
     if rows is None:

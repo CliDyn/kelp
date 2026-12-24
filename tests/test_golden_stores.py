@@ -101,7 +101,7 @@ def test_golden_store_3d(name, tmp_path):
 
     Mutants that turn this red (each checked once on the source the set was
     generated on): another component id of the vertical draws (every
-    ``az_*`` case); the Ito drift of the Az field dropped
+    ``az_*`` case); no accept step in the kick of the Az field
     (``az_var_field_rk4_bwd``); the particle offset left out of the key of
     the vertical draws (``az_shard_concat``); the sigma kick taken in the
     column at the step start (``az_sigma_fesomc``); a resumed leg that

@@ -785,9 +785,9 @@ def test_dvm_phase_matches_switch_day_test(tmp_path):
 #: hashes the versions, and the walk of the code differs without the JIT)
 V1_VERSIONS = ("3.13.13 | packaged by conda-forge | (main, Apr  8 2026, 02:00:33) [GCC 14.3.0]",
                "0.65.1", "0.47.0", "2.4.6")
-_SOLAR_SHA = "7379614bd0e1cbdee4fd8d4e2958023b0ab45cefce64197b1ce557bb33e44816"
-_ISOLUME_SHA = "4ca998512ff34731a6bf1999818776bb12c02eea35da9f247210e0ce7803785f"
-_FIXED_SHA = "4c356e09eaf79a52612f14d74876639db68b51df95a40a4ca14a2726eef8b39a"
+_SOLAR_SHA = "1bf1c3f6e764883cb954dd662527537c215eb7d4abb47ea8b76aa0b27460fcab"
+_ISOLUME_SHA = "b993d88bdfd066f80eb795392097e81ee091c5c7d343bd8f3ac95723bc8be80d"
+_FIXED_SHA = "d621f37a26ff31d87924f15bf5d8cbcd263fef1bb7797c5c38d7d5a0f5285211"
 #: name -> (configuration, canonical config, run constants, column-driver text sha256,
 #: fingerprint, attributes at N_sub 15 and calendar mapping "labels"), as the module gave them
 #: before the light from a field existed
@@ -799,7 +799,7 @@ V1_CASES = {
          "night_band": [0.0, 30.0], "h_c": 0.0, "dt_switch": 600.0},
         {"w_down": 0.01, "w_up": 0.01, "day_t": 100.0, "day_b": 150.0, "night_t": 0.0,
          "night_b": 30.0, "sin_h_c": 0.0},
-        _SOLAR_SHA, "0ecba363a46bff38bcab9a83a493977a",
+        _SOLAR_SHA, "757c60e2450db315d1eb1d1904a43493",
         {"dvm_rule": "solar_switch", "dvm_n_sub": 15, "dvm_h_c_deg": 0.0,
          "dvm_calendar_mapping": "labels"}),
     "solar_switch_reverse": (
@@ -809,7 +809,7 @@ V1_CASES = {
          "night_band": [50.0, 80.0], "h_c": -12.0, "dt_switch": 100.0},
         {"w_down": 0.01, "w_up": 0.005, "day_t": 0.0, "day_b": 20.0, "night_t": 50.0,
          "night_b": 80.0, "sin_h_c": math.sin(-12.0 * dvm.D2R)},
-        _SOLAR_SHA, "0ecba363a46bff38bcab9a83a493977a",
+        _SOLAR_SHA, "757c60e2450db315d1eb1d1904a43493",
         {"dvm_rule": "solar_switch", "dvm_n_sub": 15, "dvm_h_c_deg": -12.0,
          "dvm_calendar_mapping": "labels"}),
     "isolume": (
@@ -822,7 +822,7 @@ V1_CASES = {
         {"w_down": 0.01, "w_up": 0.01, "i_pref": 0.005, "i_zen": 1.0, "i_s": 1e-06,
          "eps": 0.0, "k_c": 0.04, "deadband": 0.0, "z_min": 0.0,
          "z_max": sys.float_info.max},
-        _ISOLUME_SHA, "6c96c678a23863b1fca4b0c2746b2926",
+        _ISOLUME_SHA, "6e1bcf26c7383271f4aa2b00a228212a",
         {"dvm_rule": "isolume", "dvm_n_sub": 15, "dvm_light_source": "solar",
          "dvm_attenuation": "constant", "dvm_calendar_mapping": "labels"}),
     "isolume_full": (
@@ -836,14 +836,14 @@ V1_CASES = {
          "z_max": 400.0, "dt_switch": 600.0},
         {"w_down": 0.004, "w_up": 0.004, "i_pref": 0.001, "i_zen": 1500.0, "i_s": 0.0,
          "eps": 0.0001, "k_c": 0.1, "deadband": 2.0, "z_min": 10.0, "z_max": 400.0},
-        _ISOLUME_SHA, "6c96c678a23863b1fca4b0c2746b2926",
+        _ISOLUME_SHA, "6e1bcf26c7383271f4aa2b00a228212a",
         {"dvm_rule": "isolume", "dvm_n_sub": 15, "dvm_light_source": "solar",
          "dvm_attenuation": "constant", "dvm_calendar_mapping": "labels"}),
     "fixed_band": (
         {"rule": "fixed_band", "w_down": 0.01, "band": [50.0, 80.0]},
         {"rule": "fixed_band", "w_down": 0.01, "w_up": 0.01, "band": [50.0, 80.0]},
         {"w_down": 0.01, "w_up": 0.01, "band_t": 50.0, "band_b": 80.0},
-        _FIXED_SHA, "1e7d23eee19860a2c1b5400b0c077446",
+        _FIXED_SHA, "acd414f8746b8f5de1f18cabcee5e3bb",
         {"dvm_rule": "fixed_band", "dvm_n_sub": 15}),
 }
 

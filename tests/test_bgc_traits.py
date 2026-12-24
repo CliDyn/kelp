@@ -91,7 +91,7 @@ class Rig:
                                vertical_coord="zlevel", rotation=None)
         numerics = SimpleNamespace(dt=dt, integrator="rk2", w_interp="nearest", Dmin=1.0,
                                    z0b_min=1e-3, diffusion=SimpleNamespace(seed=SEED))
-        self.init, _column = make_steps(self.resolved, mesh, numerics, folder, file_times=None,
+        self.init, _column = make_steps(self.resolved, mesh, numerics, folder,
                                         seed_columns={})
         self.update = make_update_step(self.resolved, mesh, numerics, folder)
         self.post = make_post_step(self.resolved, mesh, numerics, folder)

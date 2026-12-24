@@ -70,12 +70,6 @@ RUN_RECORD_DROP_IF_NONE: Dict[str, Tuple[str, ...]] = {
     "mesh": ("wet_mask_vars",),
     "data": ("aux_streams",),
 }
-#: Keys of ``numerics.diffusion`` that :func:`run_sections` leaves out of the
-#: run section of both records when the vertical column step is not active
-#: (``kelp.engine.registry.column_active_config``), and while ``None`` when
-#: it is.  Without the column step ``az_dt_sub_max`` counts in a 3-D run with
-#: the ``A_z`` kick alone, ``az_guard_f`` (the factor of a warning) never.
-_COLUMN_DIFFUSION_KEYS: Tuple[str, ...] = ("az_dt_sub_max", "az_guard_f")
 #: The configuration sections of the ``run`` section, in this order.
 _RUN_SECTIONS = ("mode", "numerics", "mesh", "data", "time")
 #: The dataset paths ``data_stat`` fingerprints (those that are set).
@@ -208,12 +202,10 @@ def run_sections(config, mesh=None, *, temporal_interp: Optional[bool] = None,
         - ``run``: ``mode``, ``numerics``, ``mesh``, ``data`` and ``time``
           (``dataclasses.asdict``; the mesh section by
           :func:`kelp.readers._declare.record_mesh_section`) without the
-          ``skip`` keys, and without
-          ``numerics.diffusion.az_dt_sub_max`` / ``az_guard_f`` unless the
-          vertical column step is active and they are set (the registry is
-          imported only when ``config.modules`` is non-empty); a set
-          ``az_dt_sub_max`` also in any 3-D run with the ``A_z`` kick, whose
-          sub-steps it gives;
+          ``skip`` keys;
+          ``numerics.diffusion.az_dt_sub_max`` only in a 3-D run with the
+          ``A_z`` kick, as the longest sub-step in effect
+          (:func:`kelp.numerics.az_substeps.az_dt_sub_max`; none: no key);
           ``data.ts_convention`` only as ``teos10`` with a module that reads it;
         - ``resolved``: ``dt``, ``integrator``, ``temporal_interp``, the
           diffusion composition, the time averaging, ``uv_interp``,
@@ -247,23 +239,16 @@ def run_sections(config, mesh=None, *, temporal_interp: Optional[bool] = None,
     streams = getattr(config.data, "aux_streams", None)
     if streams is not None and "aux_streams" in run["data"]:
         run["data"]["aux_streams"] = {name: spec.canonical() for name, spec in streams.items()}
-    # The keys of the vertical column step: only while it is active, and then
-    # only the set ones; a run without modules never loads the registry.
+    # The longest sub-step of the vertical kick, as in effect, where it runs.
     diffusion = run.get("numerics", {}).get("diffusion")
     if isinstance(diffusion, dict):
-        active = False
-        if getattr(config, "modules", None):
-            from .engine.registry import column_active_config
-            active = column_active_config(config)
         from .core.config import az_kick_runs
-        acts = {key: active for key in _COLUMN_DIFFUSION_KEYS}
-        # the sub-steps of the kick also without the column step (az_guard_f
-        # is then the factor of a warning only)
+        from .numerics.az_substeps import az_dt_sub_max
+        longest = diffusion.pop("az_dt_sub_max", None)
         if config.mode.Fdrift3D and az_kick_runs(config.numerics.diffusion):
-            acts["az_dt_sub_max"] = True
-        for key, acting in acts.items():
-            if not acting or diffusion.get(key) is None:
-                diffusion.pop(key, None)
+            longest = az_dt_sub_max(longest, diffusion.get("var_az"))
+            if longest is not None:
+                diffusion["az_dt_sub_max"] = longest
     # The meaning of temperature and salinity: only as teos10, and only when a
     # module's physics reads it.
     if (getattr(config, "modules", None)
