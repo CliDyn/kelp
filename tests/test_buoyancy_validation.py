@@ -206,7 +206,7 @@ def test_well_mixed_at_a_long_step(tmp_path):
     242 s of the profile: 200 000 particles, each bin within four standard
     errors (0.00268).  A kick with drift and no accept step is red
     already at ``dt = 30 s`` (0.095 in the top bin)."""
-    traj, frac, _mean = _well_mixed(tmp_path, "dt1800", 200_000, dt=1800.0, seed=103, sub=1800.0)
+    traj, frac, _mean = _well_mixed(tmp_path, "step_1800_s", 200_000, dt=1800.0, seed=103, sub=1800.0)
     assert int(traj["attrs"]["column_n_sub"]) == 1
     for b, f in enumerate(frac):
         _check(f"bin {b}-{b + 1} m", float(f), 0.1, WELL_MIXED_TOL_200K)
