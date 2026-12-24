@@ -571,6 +571,7 @@ def side_step_3d(state: ParticleState, vel, mesh, dt: float, time_dir: float,
             U, V, ok_n = hook(n, lon, lat, z, U, V, ok_n, ok)
         if n == 0:
             first = (U, V, W)
+        I._note_tried(state, ok & ~ok_n, lon, lat)
         ok = ok & ok_n
         ks.append((dt * U / I._z0(lat), dt * V / METERS_PER_DEG_LAT, dt * W))
     d = [sum(bn * k[c] for bn, k in zip(b, ks)) for c in range(3)]
@@ -586,6 +587,7 @@ def side_step_3d(state: ParticleState, vel, mesh, dt: float, time_dir: float,
     interp_failed = alive & ~ok
     domain_failed = ok & ~in_dom
     failed = interp_failed | domain_failed
+    I._note_tried(state, domain_failed, lon, lat)
     lon, lat, s = (np.where(failed, o, n_) for o, n_ in
                    ((state.lon, lon), (state.lat, lat), (s0, s)))
     nn = find_nearest_nodes(mesh, lon, lat)
@@ -726,7 +728,7 @@ def _horizontal_side_kick(start, state, mesh, dt, diffusion, column, z_top):
     """The horizontal part of :func:`apply_side_kicks`: the new state and its column."""
     from ..engine.coast import COAST, shelf_elements, stopped_on_the_way, water_neighbors
     from .diffusion import _fill_uniform_kicks, sphere_displace_arrays
-    from .integrators import _update_failure_reason
+    from .integrators import _note_tried, _update_failure_reason
     kh = float(diffusion.kh_x)
     dx, dy = _fill_uniform_kicks(
         kh, kh, float(dt), np.uint64(diffusion.seed), np.uint64(diffusion.real_id),
@@ -748,6 +750,7 @@ def _horizontal_side_kick(start, state, mesh, dt, diffusion, column, z_top):
         neighbors=water_neighbors(mesh), closed=shelf_elements(mesh)) != COAST
     done[idx] &= free
     lost[idx] &= free               # out of the mesh over a closed side: onto land
+    _note_tried(state, lost, lon, lat)
 
     def pick(kicked, name):
         old = getattr(state, name)

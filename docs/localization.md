@@ -446,29 +446,34 @@ plane (the dateline-safe `_project_to_local_xy` of section 5), and the signed
 area `A_k` of triangle `(v_k, v_{k+1}, p)` is computed for each edge,
 winding-corrected by the polygon's signed area `S` and normalized by `|S|`:
 
-- If every normalized coordinate `w_k = A_k * sgn(S) / |S|` is at least
-  `_WALK_TIE = 1e-5`, the point is strictly inside the element. Above
-  `_WALK_VERIFY_BAND = 1e-2` the walk accepts directly; in `[1e-5, 1e-2)` it
-  re-verifies with the exact `_element_contains` predicate of section 5 before
-  accepting.
+- If every normalized coordinate `w_k = A_k * sgn(S) / |S|` is at least the tie
+  band of the element, the point is strictly inside it. The band is
+  `_WALK_TIE = 1e-5`, and wider in an element that has much larger neighbours
+  (below). Above `_WALK_VERIFY_BAND = 1e-2` the walk accepts directly; below it
+  the walk re-verifies with the exact `_element_contains` predicate of section 5
+  before accepting.
 - If the minimum coordinate is below `-_WALK_EPS = -1e-6`, the point left
   through the most negative edge: the walk crosses to `elem_neighbors[e, k]`
   (`build_elem_neighbors`) and repeats.
-- If the minimum coordinate lies in `[-1e-6, 1e-5)` (closer than `1e-5` of the
-  element's size to an edge), the walk does not decide.
+- If the minimum coordinate lies between `-1e-6` and the tie band, the walk does
+  not decide.
 
 **Exact parity with `local`, including on edges.** Every outcome that the walk
-does not decide -- a point closer than `1e-5` of the element's size to an edge
-or vertex, a crossed boundary edge (the point may still be inside across a bay),
+does not decide -- a point within the tie band of an edge or vertex, a crossed boundary edge (the point may still be inside across a bay),
 the 256-step cap, a 2-element cycle, a degenerate cell, or an invalid start --
 returns *not found* (`-1, False`). The batch wrapper
 `find_containing_elements_walk` sends all undecided queries through
 `find_nearest_nodes` and `find_containing_elements`, the exact functions of
 `elem_search: local` (there is no separate in-loop grid-hash fallback).
 
-Because the tie band `1e-5` is ten times the `1e-6` containment tolerance, it
-covers neighbouring elements up to ten times apart in area where both elements
-would accept a point on their shared edge. Sending those queries to `local`
+Beside a shared edge or corner two elements can both accept a point, each within
+`1e-6` of its own size. In a small element beside a large one, that tolerance of
+the large one is a wide strip. The tie band is therefore computed once for each
+element from its own size and that of the largest element with which it shares a
+node (`core.mesh.build_walk_tie`), so that it covers such points at any ratio of
+sizes. On a mesh of evenly sized elements it is `1e-5`, and the walk is as fast as
+with one band for all; where the sizes jump, more points go through `local`.
+Sending those queries to `local`
 ensures that the chosen element never depends on the starting element. Elements
 and containment verdicts are therefore those of `local` everywhere, also on
 edges, and a run gives bit-for-bit the same results as `local` wherever the

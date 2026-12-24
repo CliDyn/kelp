@@ -3,7 +3,7 @@
 **A step over land.**  Wind, waves, ice and the diffusion kick know no coast, so a step may end in
 the water behind a strip of land.  :func:`stopped_on_the_way` follows the straight line from the
 start to the end of a step from element to element.  Where the line meets a coast, the step is let
-go when the water leads to its end by a way not much longer (:data:`WAY_ROUND`): a curved path cuts
+go when the water leads to its end without going far aside (:data:`WAY_ROUND`): a curved path cuts
 a cape that way.  Otherwise it is stopped.  The step loop asks :func:`crossed_land` directly after
 the step function, only in a run with such a push.
 
@@ -52,14 +52,16 @@ from ..core.particles import MOBILE_STATUSES, ParticleState, ParticleStatus, Sta
 from ..core.side_grid import E, N, S, W
 
 __all__ = ["OFF_EDGE_M", "WAY_ROUND", "FREE", "COAST", "OPEN", "shelf_elements", "water_neighbors",
-           "stopped_on_the_way", "coast_distance", "crossed_land", "slide_along_edge",
-           "hold_at_coast"]
+           "stopped_on_the_way", "coast_distance", "crossed_land", "left_the_mesh",
+           "slide_along_edge", "hold_at_coast"]
 
 #: a sliding iceberg keeps this distance from the edges, m, so that no number of slides rounds it
 #: out of the mesh; a slide shorter than this is none
 OFF_EDGE_M = 0.01
-#: a step over land is let go when its end can be reached through the water by a way at most this
-#: many times as long as the straight line (an arc that turns by 171 degrees is as long)
+#: a step over land is let go when the water leads to its end over edges that each have a point
+#: inside an ellipse: the two ends are its foci, its long axis is this many times the straight
+#: line.  So every single point of the way may take a detour of that length (an arc that turns by
+#: 171 degrees is as long); the way as a whole is not measured and may be somewhat longer
 WAY_ROUND = 1.5
 #: what a step met on its way: nothing that stops it, a coast, an open edge of the mesh
 FREE, COAST, OPEN = 0, 1, 2
@@ -219,22 +221,24 @@ def _over(ax, ay, bx, by, x, y):
 @njit(cache=True)
 def _way_round(e0, e1, lon0, lat0, lon1, lat1, elem_nodes, nodes_lon, nodes_lat, neighbors, closed,
                verts, seen):
-    """Whether the water leads from element ``e0`` to ``e1`` by a way of at most
-    :data:`WAY_ROUND` times the straight line: from element to element over edges that have a
-    point with not more than that between it and the two ends together.  Also true when ``seen``
-    is full before the end is found."""
+    """Whether the water leads from element ``e0`` to ``e1`` inside the ellipse of
+    :data:`WAY_ROUND`: from element to element over edges that have a point in it.  1: yes, 0: no,
+    -1: ``seen`` (room for the elements and for where each was come from) is full before either
+    is known."""
+    if e1 < 0 or closed[e1]:
+        return 0
     dlon, dlat = ((lon1 - lon0 + 180.0) % 360.0) - 180.0, lat1 - lat0
     mid_lon, mid_lat = lon0 + 0.5 * dlon, lat0 + 0.5 * dlat
     c = math.cos(mid_lat * DEG2RAD)
     x, y = 0.5 * dlon * c, 0.5 * dlat
     most = WAY_ROUND * 2.0 * math.sqrt(x * x + y * y)
-    seen[0] = e0
-    n, i = 1, 0
-    while i < n:
-        e = seen[i]
+    seen[0, 0], seen[1, 0] = e0, 0
+    n, i = 1, -1
+    while i + 1 < n:
         i += 1
+        e = seen[0, i]
         if e == e1:
-            return True
+            return 1
         nv = _ring(e, elem_nodes, verts)
         for k in range(nv):
             f = neighbors[e, k]
@@ -246,22 +250,23 @@ def _way_round(e0, e1, lon0, lat0, lon1, lat1, elem_nodes, nodes_lon, nodes_lat,
             if _over(ax, nodes_lat[a] - mid_lat, bx, nodes_lat[b] - mid_lat, x, y) > most:
                 continue
             known = False
-            for j in range(n):
-                if seen[j] == f:
+            for j in range(seen[1, i], n):       # none beside ``e`` was found before its own
+                if seen[0, j] == f:
                     known = True
                     break
             if known:
                 continue
-            if n == seen.size:
-                return True
-            seen[n] = f
+            if n == seen.shape[1]:
+                return -1
+            seen[0, n], seen[1, n] = f, i
             n += 1
-    return False
+    return 0
 
 
 @njit(parallel=True, cache=True)
 def _met(lon0, lat0, lon1, lat1, elem, elem_nodes, nodes_lon, nodes_lat, neighbors, closed):
-    """What each straight line meets first, whatever ways round there are."""
+    """What each straight line meets first, whatever ways round there are; a line through more
+    than :data:`_MAX_ELEMENTS` elements counts as one that meets a coast."""
     n, width = lon0.shape[0], elem_nodes.shape[1]
     met = np.zeros(n, dtype=np.int8)
     for block in prange((n + _BLOCK - 1) // _BLOCK):
@@ -270,11 +275,11 @@ def _met(lon0, lat0, lon1, lat1, elem, elem_nodes, nodes_lon, nodes_lat, neighbo
             if elem[i] < 0:
                 continue
             # the share of a line does not depend on the scale of the longitudes: 1
-            t, nx, ny, _, is_open = _first_edge(
+            t, _, _, _, is_open = _first_edge(
                 elem[i], 0.0, 0.0, ((lon1[i] - lon0[i] + 180.0) % 360.0) - 180.0,
                 lat1[i] - lat0[i], lon0[i], lat0[i], 1.0, elem_nodes, nodes_lon, nodes_lat,
                 neighbors, closed, verts, xs, ys)
-            if t <= 1.0 and (nx != 0.0 or ny != 0.0):
+            if t <= 1.0:
                 met[i] = OPEN if is_open else COAST
     return met
 
@@ -282,13 +287,17 @@ def _met(lon0, lat0, lon1, lat1, elem, elem_nodes, nodes_lon, nodes_lat, neighbo
 @njit(parallel=True, cache=True)
 def _around(lon0, lat0, lon1, lat1, elem0, elem1, elem_nodes, nodes_lon, nodes_lat, neighbors,
             closed):
-    """:func:`_way_round` for each row."""
+    """:func:`_way_round` for each row, asked from the other end where it is not known from the
+    first: a small basin behind a wall ends the search there.  True also when neither knows."""
     out = np.zeros(lon0.shape[0], dtype=np.bool_)
     for i in prange(lon0.shape[0]):
-        out[i] = _way_round(elem0[i], elem1[i], lon0[i], lat0[i], lon1[i], lat1[i], elem_nodes,
-                            nodes_lon, nodes_lat, neighbors, closed,
-                            np.empty(elem_nodes.shape[1], dtype=np.int64),
-                            np.empty(_MAX_AROUND, dtype=np.int64))
+        rest = (elem_nodes, nodes_lon, nodes_lat, neighbors, closed,
+                np.empty(elem_nodes.shape[1], dtype=np.int64),
+                np.empty((2, _MAX_AROUND), dtype=np.int64))
+        found = _way_round(elem0[i], elem1[i], lon0[i], lat0[i], lon1[i], lat1[i], *rest)
+        if found < 0:
+            found = _way_round(elem1[i], elem0[i], lon1[i], lat1[i], lon0[i], lat0[i], *rest)
+        out[i] = found != 0
     return out
 
 
@@ -296,10 +305,13 @@ def stopped_on_the_way(mesh, lon0, lat0, lon1, lat1, elem0, *, neighbors, closed
     """Which steps from ``(lon0, lat0)`` to ``(lon1, lat1)`` lead over land.
 
     A step is stopped when its straight line (in longitude and latitude, as the edges) meets an
-    edge that ends the water and no way through the water of at most :data:`WAY_ROUND` times its
-    length leads to the end.  So land that can be passed by such a way does not stop it: an island
-    less than about 1.1 times as wide as the step is long, a cape that reaches less than about
-    0.56 times that beyond the line.  Start and end exchanged give the same.
+    edge that ends the water, unless the water leads from its start to its end over edges that
+    each have a point inside an ellipse: the two ends are the foci, the long axis is
+    :data:`WAY_ROUND` times the line.  The way itself may be somewhat longer than that.  Not
+    stopped is a step over the middle of a square island less than 0.90 times as wide as the step
+    is long (the way round is then up to 1.8 times the line), of a thin one across the line less
+    than 1.1 times, or over a cape that reaches less than about 0.56 times that beyond the line
+    (0.47 for one 0.8 times as wide).  Start and end exchanged give the same.
 
     Parameters
     ----------
@@ -316,8 +328,10 @@ def stopped_on_the_way(mesh, lon0, lat0, lon1, lat1, elem0, *, neighbors, closed
     -------
     int8 (n,)
         :data:`FREE`, :data:`COAST`, or :data:`OPEN` where the line comes to an open edge of the
-        mesh first.  ``FREE`` also where it cannot be told: no start element, a line through more
-        than 256 elements, more than 4096 elements to look at for the way round.
+        mesh first.  ``FREE`` also where it cannot be told: no start element, or more than 4096
+        elements to look at for the way round from either end.  A line through more than 256
+        elements is not followed to its end; it counts as one that meets a coast, and the way
+        round decides.
     """
     table = (mesh.elem_nodes, mesh.nodes_lon, mesh.nodes_lat, neighbors, closed)
     met = _met(lon0, lat0, lon1, lat1, elem0, *table)
@@ -407,6 +421,30 @@ def crossed_land(before: ParticleState, after: ParticleState, mesh, *, neighbors
         return None
     out = np.zeros(before.n_particles, dtype=np.int8)
     out[i] = met
+    return out
+
+
+def left_the_mesh(before: ParticleState, after: ParticleState, mesh, *, neighbors, closed
+                  ) -> np.ndarray:
+    """The particles whose step failed on its way over an open edge of the mesh, bool ``(P,)``:
+    the straight line from the start to where the step tried to go (``after.tried``: its end, or
+    the stage that found no water) meets an open edge before any coast.
+
+    Parameters
+    ----------
+    before, after : ParticleState
+        The state before and after the step function.
+    neighbors, closed
+        As for :func:`stopped_on_the_way`.
+    """
+    out = np.zeros(before.n_particles, dtype=bool)
+    i = np.flatnonzero(in_set(before.status, MOBILE_STATUSES)
+                       & (after.status == ParticleStatus.OUTSIDE))
+    if i.size:
+        lon, lat = before.lon[i], before.lat[i]
+        elem, _nodes = _locate(mesh, lon, lat)
+        out[i] = _met(lon, lat, after.tried[0][i], after.tried[1][i], elem, mesh.elem_nodes,
+                      mesh.nodes_lon, mesh.nodes_lat, neighbors, closed) == OPEN
     return out
 
 

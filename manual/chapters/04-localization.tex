@@ -257,11 +257,13 @@ point are
 \begin{equation}\label{eq:loc-walk}
   w_k=\frac{\operatorname{sgn}S}{|S|}\,\bigl[(x_{k+1}-x_k)(p_y-y_k)-(p_x-x_k)(y_{k+1}-y_k)\bigr].
 \end{equation}
-The point is accepted as inside when $\min_k w_k\ge 10^{-5}$ (re-checked with the exact containment
+The point is accepted as inside when $\min_k w_k\ge\tau_e$ (re-checked with the exact containment
 predicate of \cref{sec:loc-contain} when $\min_k w_k < 10^{-2}$). When $\min_k w_k < -10^{-6}$, the
 walk crosses the edge with the most negative $w_k$ into the neighbouring element. When $-10^{-6}\le
-\min_k w_k < 10^{-5}$ (closer than $10^{-5}$ of the element's size to an edge), the walk does not
-decide. Every outcome that the walk does not decide --- a point in that edge band, a boundary edge, a
+\min_k w_k < \tau_e$, the walk does not decide. The band $\tau_e$ of element $e$ is $10^{-5}$ on a mesh of
+evenly sized elements and wider beside much larger ones, whose containment tolerance reaches further
+into $e$: $\tau_e=\max\bigl(10^{-5},\,5\times10^{-6}\,D_e\max_f D_f/S_e\bigr)$ with the longest sides $D$,
+twice the area $S_e$, and $f$ over the elements that share a node with $e$ (\fn{build\_walk\_tie}). Every outcome that the walk does not decide --- a point in that edge band, a boundary edge, a
 two-element cycle, a degenerate element, an invalid start, or 256 steps --- goes through the same
 functions as \conf{local} (\fn{find\_nearest\_nodes} and \fn{find\_containing\_elements}), with no
 separate in-loop grid-hash fallback. Elements and verdicts therefore match \conf{local} everywhere,

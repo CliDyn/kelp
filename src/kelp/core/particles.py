@@ -361,6 +361,11 @@ class ParticleState:
         ``replace`` (the same arrays), ``subset`` (sliced copies) and
         ``snapshot`` (copies, under ``"extras"``, only when not empty);
         updated only through :meth:`with_extras`, which returns a new state.
+    tried : (np.ndarray, np.ndarray) or None
+        Scratch of one step, set and taken off again by the step loop on a mesh with open
+        edges: the step functions put the longitude and latitude in it that a failed step
+        tried to reach, which the state itself does not keep.  Not in ``snapshot`` and
+        ``subset``, never written.
     """
     lon: np.ndarray
     lat: np.ndarray
@@ -377,6 +382,7 @@ class ParticleState:
     release_lat: Optional[np.ndarray] = None
     release_z: Optional[np.ndarray] = None
     extras: Mapping[str, np.ndarray] = field(default_factory=Extras)
+    tried: Optional[Tuple[np.ndarray, np.ndarray]] = None
 
     #: every optional per-particle array (``replace``/``snapshot``/``subset``)
     _OPTIONAL_ARRAYS = ("u", "v", "w", "failure_reason", "release_step",
@@ -588,6 +594,7 @@ class ParticleState:
             "release_lat": self.release_lat,
             "release_z": self.release_z,
             "extras": self.extras,
+            "tried": self.tried,
         }
         fields.update(kwargs)
         return ParticleState(**fields)

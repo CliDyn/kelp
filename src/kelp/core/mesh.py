@@ -149,6 +149,8 @@ class Mesh:
     # Internal: populated by build_elem_neighbors() — element adjacency
     # across shared edges, (E, max_verts) int32, -1 = boundary/unused slot.
     _elem_neighbors: Optional[np.ndarray] = field(default=None, repr=False)
+    # Internal: populated by build_walk_tie() — the tie band of the edge walk, (E,) float64.
+    _walk_tie: Optional[np.ndarray] = field(default=None, repr=False)
     # Internal: populated by engine.coast.water_neighbors() with ``sides`` — the same with the
     # closed sides (-1) and the open edges of a regional grid (-2)
     _water_neighbors: Optional[np.ndarray] = field(default=None, repr=False)
@@ -2500,19 +2502,20 @@ WALK_MAX_STEPS = 256
 #: area-normalized), keeping walk accept semantics aligned with the fan
 #: containment test.
 _WALK_EPS = 1e-6
-#: normalized distance to the nearest edge below which the walk does not
-#: decide.  There the neighbour may contain the point too (each accepts up to
-#: 1e-6 of its own area beyond its edge), the walk would keep the element it
+#: the least normalized distance to the nearest edge below which the walk does
+#: not decide.  There a neighbour may contain the point too (each accepts up to
+#: 1e-6 of its own size beyond its edge), the walk would keep the element it
 #: comes from and ``local`` takes the first in the ring of the nearest node; on
-#: cell sides the two can have different depths.  Ten times the tolerance also
-#: covers a neighbour ten times larger.
+#: cell sides the two can have different depths.  Beside a larger element, and
+#: in a sliver, the band is wider (:func:`build_walk_tie`).
 _WALK_TIE = 1e-5
 #: normalized margin above which a walk accept skips the exact-predicate
 #: verification: at >= 1e-2 the point sits >= ~5e-3*L from every edge
 #: (metric), while the walk's and the local test's projections disagree by
 #: only O((L/R)^2 * L) — ~25 m for 100-km elements, safe up to ~800-km
-#: cells.  Only the thin band [_WALK_TIE, _WALK_VERIFY_BAND) pays the
-#: verification, so the accept fast path stays one ring test.
+#: cells.  Only the thin band from the tie band to _WALK_VERIFY_BAND pays the
+#: verification, so the accept fast path stays one ring test.  A tie band
+#: above it is asked first, so no verification is skipped there.
 _WALK_VERIFY_BAND = 1e-2
 
 
@@ -2525,6 +2528,7 @@ def _walk_containing_element(
     nodes_lon: np.ndarray,
     nodes_lat: np.ndarray,
     elem_neighbors: np.ndarray,
+    tie: np.ndarray,
     max_steps: int = WALK_MAX_STEPS,
 ) -> tuple[int, bool]:
     """Find the containing element by walking across edges from a start guess.
@@ -2533,8 +2537,8 @@ def _walk_containing_element(
     a local metric plane (``_project_to_local_xy`` — dateline-safe), form
     the signed area ``A_k`` of triangle ``(v_k, v_{k+1}, p)`` per edge
     (winding-corrected by the polygon's own signed area) and normalize by
-    the polygon area.  All normalized coordinates ``>= _WALK_TIE`` means
-    the point is inside; below ``-_WALK_EPS`` it left through the MOST
+    the polygon area.  All normalized coordinates ``>= tie[e]``
+    (:func:`build_walk_tie`) means the point is inside; below ``-_WALK_EPS`` it left through the MOST
     NEGATIVE edge — cross to ``elem_neighbors[e, k]`` and repeat; in between
     it lies on an edge, where the walk does not decide.
 
@@ -2598,17 +2602,19 @@ def _walk_containing_element(
                 worst = w
                 worst_k = k
         if worst >= -_WALK_EPS:
+            # On an edge the global path decides always: the element there is
+            # a matter of the search order, and just outside a boundary edge
+            # the bbox prefilter rejects what the signed areas accept.
+            if worst < tie[e]:
+                return -1, False
             if worst >= _WALK_VERIFY_BAND:
                 # Comfortably interior: the two predicates provably agree
                 # (margin >> projection disagreement) — skip the verify.
                 return e, True
             # Near-edge accept: verify with the EXACT local predicate
             # (strict bbox prefilter + fan test); any disagreement goes to
-            # the global path.  On an edge (worst < _WALK_TIE) the global
-            # path decides always: the element there is a matter of the
-            # search order, and just outside a boundary edge the bbox
-            # prefilter rejects what the signed areas accept.
-            if worst >= _WALK_TIE and _element_contains(
+            # the global path.
+            if _element_contains(
                     e, lon_p, lat_p, elem_nodes, nodes_lon, nodes_lat):
                 return e, True
             return -1, False
@@ -2625,13 +2631,13 @@ def _walk_containing_element(
 @njit(parallel=True, cache=True)
 def _loop_walk_containing(
     P, lons, lats, starts,
-    elem_nodes, nodes_lon, nodes_lat, elem_neighbors,
+    elem_nodes, nodes_lon, nodes_lat, elem_neighbors, tie,
     elem_ids, in_domain,
 ):
     for i in prange(P):
         e, ok = _walk_containing_element(
             lons[i], lats[i], int(starts[i]),
-            elem_nodes, nodes_lon, nodes_lat, elem_neighbors,
+            elem_nodes, nodes_lon, nodes_lat, elem_neighbors, tie,
             WALK_MAX_STEPS)
         if ok:
             elem_ids[i] = e
@@ -2659,7 +2665,7 @@ def find_containing_elements_walk(
     ----------
     mesh : Mesh
         Mesh with search structures built (``build_search``); the
-        edge-adjacency table is built lazily on first call.
+        edge-adjacency table and the tie band are built lazily on first call.
     lons, lats : np.ndarray, shape (P,)
         Query positions (degrees).
     start_elems : np.ndarray, shape (P,)
@@ -2685,7 +2691,7 @@ def find_containing_elements_walk(
     _loop_walk_containing(
         P, lons, lats, starts,
         mesh.elem_nodes, mesh.nodes_lon, mesh.nodes_lat,
-        build_elem_neighbors(mesh),
+        build_elem_neighbors(mesh), build_walk_tie(mesh),
         elem_ids, in_domain,
     )
     # Everything the walk did not decide: the very code of ``local``, so the
@@ -2928,6 +2934,65 @@ def build_elem_neighbors(mesh: Mesh) -> np.ndarray:
     return out
 
 
+@njit(cache=True)
+def _walk_tie_band(elem_nodes, nodes_lon, nodes_lat):
+    """:func:`build_walk_tie`."""
+    n_elems, max_v = elem_nodes.shape
+    across, area = np.zeros(n_elems), np.zeros(n_elems)
+    largest = np.zeros(nodes_lon.shape[0])
+    x, y = np.empty(max_v), np.empty(max_v)
+    for e in range(n_elems):
+        nv, first = 0, 0
+        for nd in elem_nodes[e]:
+            if nd >= 0:
+                first = nd if nv == 0 else first
+                x[nv] = ((nodes_lon[nd] - nodes_lon[first] + 180.0) % 360.0) - 180.0
+                y[nv] = nodes_lat[nd]
+                nv += 1
+        d2 = twice = 0.0
+        for k in range(nv):
+            j = (k + 1) % nv
+            twice += (x[k] - x[0]) * (y[j] - y[0]) - (x[j] - x[0]) * (y[k] - y[0])
+            for i in range(k):
+                d2 = max(d2, (x[k] - x[i]) ** 2 + (y[k] - y[i]) ** 2)
+        across[e], area[e] = np.sqrt(d2), abs(twice)
+        for nd in elem_nodes[e]:
+            if nd >= 0:
+                largest[nd] = max(largest[nd], across[e])
+    out = np.full(n_elems, np.inf)
+    for e in range(n_elems):
+        around = 0.0
+        for nd in elem_nodes[e]:
+            if nd >= 0:
+                around = max(around, largest[nd])
+        if area[e] > 0.0:
+            out[e] = max(_WALK_TIE, 0.5 * _WALK_TIE * across[e] * around / area[e])
+    return out
+
+
+def build_walk_tie(mesh: Mesh) -> np.ndarray:
+    """The tie band of the edge walk, float64 ``(E,)``: a point whose normalized distance to
+    every edge of an element is at least this lies in no other element, tolerances included.
+
+    An element accepts a point whose barycentric coordinates in one of its triangles are
+    ``-1e-6`` or more.  At most two of them are negative, so the point lies within
+    ``2e-6 D`` of the element, ``D`` its longest side or diagonal.  When it also lies in
+    another element ``e``, the way to the first one leads over an edge of ``e``, which is
+    therefore as near.  That edge is not longer than ``D_e``, so with twice the area ``S_e``
+    the normalized distance to it is at most ``2e-6 D_e D / S_e``, whether the two share an
+    edge or a node only, and however narrow they are.  The band is 2.5 times that with the
+    largest ``D`` of the elements that share a node with ``e``, and at least
+    :data:`_WALK_TIE`; an element that shares no node with ``e`` is taken to be farther away
+    than that.  Normalized distances are the same in every plane that is linear in longitude and
+    latitude, so the bound may be formed in any of them; here it is that of degrees.
+
+    Cached as ``mesh._walk_tie``, as :func:`build_elem_neighbors`.
+    """
+    if mesh._walk_tie is None:
+        mesh._walk_tie = _walk_tie_band(mesh.elem_nodes, mesh.nodes_lon, mesh.nodes_lat)
+    return mesh._walk_tie
+
+
 #: relative corner-quality floor for the load-time convexity check: a corner
 #: cross-product below this fraction of the element scale is "flat" —
 #: indistinguishable from degenerate for the product-form Wachspress weights
@@ -3139,6 +3204,7 @@ __all__ = [
     "build_boundary_info",
     "build_elem_areas",
     "build_elem_neighbors",
+    "build_walk_tie",
     "find_nonconvex_quads",
     "validate_quad_convexity",
     "_walk_containing_element",

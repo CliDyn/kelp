@@ -173,7 +173,8 @@ def coast_cells(sides: SideGrid, elem_nodes: np.ndarray) -> Tuple[np.ndarray, np
     near : np.ndarray, (E,) bool
         The wet cells that touch a closed side with a side or a corner and have no open edge
         of the mesh among their own sides: a step from one of them that leaves the mesh went
-        over land.
+        over land, unless its line meets an open edge first
+        (:func:`kelp.engine.coast.left_the_mesh`).
     """
     n, ids = sides.n_wet, sides.cell_sides[:sides.n_wet]
     closed = sides.closed_sides[ids]

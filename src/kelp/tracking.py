@@ -244,7 +244,7 @@ _IGNORE_PROPOSALS = np.array(sorted(IGNORE_PROPOSALS), dtype=np.int32)
 
 
 def _apply_beaching_hook(state, prev_status, mesh, vel, run_cfg, wet_streak,
-                         real_id, step_i, dt, prev_reason=None):
+                         real_id, step_i, dt, prev_reason=None, left=None):
     """Apply the beaching criteria + resuspension to a post-step state.
 
     Per-run constants ride ``run_cfg`` (a ``BeachRunConfig``, built once in
@@ -263,7 +263,8 @@ def _apply_beaching_hook(state, prev_status, mesh, vel, run_cfg, wet_streak,
          inside stays OUTSIDE.  So does a particle that was an iceberg
          (SURFACED with the reason ICEBERG) before the step, by
          ``prev_reason``, the reasons at the step start (None: every
-         particle is treated alike).
+         particle is treated alike), and one that left the mesh over an
+         open edge (``left``, bool ``(P,)``; None: no such edge is known).
       2. ``evaluate_beaching`` on the (possibly remapped) state: depth /
          coastal_element / stochastic criteria for the coastal set
          (``numerics.beaching.coastal_set``: ALIVE and SURFACED, but not a
@@ -312,6 +313,8 @@ def _apply_beaching_hook(state, prev_status, mesh, vel, run_cfg, wet_streak,
     if prev_reason is not None:
         newly_failed_mask &= ~((prev_status == ParticleStatus.SURFACED)
                                & (prev_reason == StatusReason.ICEBERG))
+    if left is not None:
+        newly_failed_mask &= ~left
 
     # Defensive anchor refresh: a particle that fails on its FIRST step (or
     # on the unfused 3D-RK / sigma and diffusion combined/split-kick failure
@@ -3291,7 +3294,7 @@ def _run_single_realization(
         # criterion is active (the stochastic zone-OR keys on topology
         # data availability — Task-3 contract).
         need_topo = bool({"coastal_element", "stochastic"} & beach_crit)
-        elem_coastal = elem_touches = None
+        elem_coastal = elem_touches = open_edges = None
         # on_failure looks the element of a failed step up in the same flags
         if need_topo or "on_failure" in beach_crit:
             from .core.mesh import build_boundary_info
@@ -3300,6 +3303,13 @@ def _run_single_realization(
                 elem_coastal = mesh._elem_is_coastal
             if "on_failure" in beach_crit:
                 elem_touches = mesh._elem_touches_coast
+                if mesh.sides is not None:
+                    # a step over an open edge of the mesh ends at no coast
+                    from .engine import coast
+                    _neighbors = coast.water_neighbors(mesh)
+                    if (_neighbors == coast._OPEN).any():
+                        open_edges = {"neighbors": _neighbors,
+                                      "closed": coast.shelf_elements(mesh)}
         # seed falls back to the diffusion seed when unset (spec).
         beach_seed = (beach_cfg.seed if beach_cfg.seed is not None
                       else numerics.diffusion.seed)
@@ -3311,6 +3321,7 @@ def _run_single_realization(
             cfg=beach_cfg, crit=beach_crit, need_topo=need_topo,
             elem_coastal=elem_coastal, seed=beach_seed, zone=beach_zone,
             pid_offset=int(particle_offset), elem_touches=elem_touches,
+            open_edges=open_edges,
         )
     # the maximum particle age also retires stranded particles when they can
     # be resuspended (BEACHED is final under resuspension: never)
@@ -4366,6 +4377,9 @@ def _run_single_realization(
         state_pre = (state if column_step is not None or coast_rule or coast_line is not None
                      else None)
         state_before = state if hold else None      # what an iceberg at a coast goes back to
+        open_edges = beach_run_cfg.open_edges if beach_enabled else None
+        if open_edges is not None:
+            state = state.replace(tried=(state.lon.copy(), state.lat.copy()))
         _sig_kw = {}
         if sigma_eta_start is not None:
             _sig_kw["sigma_eta_start"] = sigma_eta_start
@@ -4452,6 +4466,12 @@ def _run_single_realization(
         # the current, the push and the kick are all in the line from the start of the step
         crossed = (None if coast_line is None
                    else coast.crossed_land(state_pre, state, mesh, **coast_line))
+        left = None                     # with beaching: who left the mesh over an open edge
+        if open_edges is not None:
+            left = coast.left_the_mesh(state_pre, state, mesh, **open_edges)
+            if crossed is not None:
+                left |= crossed == coast.OPEN
+            state = state.replace(tried=None)
         held = slid = None
         if hold:
             # an iceberg that ran into a coast or an ice shelf slides along it, or stays where
@@ -4502,6 +4522,7 @@ def _run_single_realization(
             state, wet_streak = _apply_beaching_hook(
                 state, prev_status, mesh, vel, beach_run_cfg,
                 state.extras["wet_streak"], realization_id, global_step_i, dt,
+                **({} if left is None else {"left": left}),
                 **({"prev_reason": reason_after_activation} if hold else {}),
             )
             state = state.with_extras(wet_streak=wet_streak)
@@ -7059,9 +7080,10 @@ def _run_tracking(config, verbose, output_path, checkpoint_freq, temporal_interp
     if config.numerics.elem_search != "local":
         print(f"  elem_search:       {config.numerics.elem_search}")
         # Pre-warm the edge-adjacency table the walk crosses on (lazy,
-        # idempotent — a no-op when edge_leastsq already built it).
-        from .core.mesh import build_elem_neighbors
+        # idempotent — a no-op when edge_leastsq already built it) and its tie band.
+        from .core.mesh import build_elem_neighbors, build_walk_tie
         build_elem_neighbors(mesh)
+        build_walk_tie(mesh)
         # Honest scope note: the walk lives in the unfused paths; the
         # fused leastsq kernels (2D euler/rk2/rk4, 3D euler) keep their
         # grid-hash search and neither consume nor update the carried

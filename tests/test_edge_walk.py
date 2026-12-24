@@ -11,8 +11,8 @@ import pytest
 
 from kelp.core.mesh import (
     Mesh, build_node_to_elems, build_search, find_nearest_nodes,
-    find_containing_elements, build_elem_neighbors,
-    _walk_containing_element, find_containing_elements_walk,
+    find_containing_elements, build_elem_neighbors, build_walk_tie,
+    _element_contains, _walk_containing_element, find_containing_elements_walk,
 )
 
 
@@ -66,7 +66,7 @@ def _walk(mesh, lon_p, lat_p, start, max_steps=256):
     nb = build_elem_neighbors(mesh)
     return _walk_containing_element(
         float(lon_p), float(lat_p), int(start),
-        mesh.elem_nodes, mesh.nodes_lon, mesh.nodes_lat, nb, max_steps)
+        mesh.elem_nodes, mesh.nodes_lon, mesh.nodes_lat, nb, build_walk_tie(mesh), max_steps)
 
 
 def _global_elem(mesh, lon_p, lat_p):
@@ -257,10 +257,46 @@ def _near_edges(m, rng, n):
             e.astype(np.int32), nb[e, k].astype(np.int32))
 
 
+def _graded(kind, rng, ng=14):
+    """As :func:`_uneven` with rows and columns 0.5 to 5e-5 degrees wide, sheared."""
+    wide = 0.5 * 1e4 ** -rng.uniform(0.0, 1.0, (2, ng - 1))
+    x, y = np.concatenate([np.zeros((2, 1)), np.cumsum(wide, axis=1)], axis=1)
+    lon, lat = np.meshgrid(x, y)
+    least = np.minimum(np.insert(wide, 0, 9.0, axis=1), np.insert(wide, ng - 1, 9.0, axis=1))
+    lon = lon + 0.2 * rng.uniform(-1.0, 1.0, lon.shape) * least[0]
+    lat = lat + 0.2 * rng.uniform(-1.0, 1.0, lat.shape) * least[1][:, None]
+    en = []
+    for a in (np.arange(ng - 1)[:, None] * ng + np.arange(ng - 1)).ravel():
+        q = [a, a + 1, a + ng + 1, a + ng]
+        if kind == "quads" or (kind == "both" and rng.random() < 0.5):
+            en.append(q)
+        elif rng.random() < 0.5:
+            en += [[q[0], q[1], q[2], -1], [q[0], q[2], q[3], -1]]
+        else:
+            en += [[q[0], q[1], q[3], -1], [q[1], q[2], q[3], -1]]
+    return _mesh_from((lon + 0.3 * lat).ravel(), (40.0 + lat).ravel(), en)
+
+
+def _around_edges(m, rng, n):
+    """``n`` points along edges and at their ends, off them by 0 or 1e-15 to 1e-1 degrees, and the
+    elements of the edges."""
+    e = rng.integers(0, m.n_elements, n)
+    ring = m.elem_nodes[e]
+    nv = (ring >= 0).sum(axis=1)
+    k = rng.integers(0, nv)
+    a, b = ring[np.arange(n), k], ring[np.arange(n), (k + 1) % nv]
+    dx, dy = m.nodes_lon[b] - m.nodes_lon[a], m.nodes_lat[b] - m.nodes_lat[a]
+    near = rng.integers(0, 2, n) + rng.choice([-1.0, 1.0], n) * 10.0 ** rng.uniform(-9.0, -3.0, n)
+    t = np.where(rng.random(n) < 0.4, near, rng.uniform(0.0, 1.0, n))
+    off = (rng.choice([-1.0, 0.0, 1.0], n, p=[0.45, 0.1, 0.45]) * 10.0 ** rng.uniform(-15, -1, n)
+           / np.hypot(dx, dy))
+    return m.nodes_lon[a] + t * dx - off * dy, m.nodes_lat[a] + t * dy + off * dx, e
+
+
 class TestOnAnEdge:
     @pytest.mark.parametrize("kind", ["triangles", "quads", "both"])
     def test_the_element_of_local_from_both_sides(self, kind):
-        """Without the tie band (``_WALK_TIE = 0``) the walk keeps the element it comes from."""
+        """Without the tie band (zero in every element) the walk keeps the element it comes from."""
         m = _uneven(kind)
         lon, lat, one, other = _near_edges(m, np.random.default_rng(3), 20_000)
         want, inside = find_containing_elements(m, lon, lat, find_nearest_nodes(m, lon, lat))
@@ -269,6 +305,50 @@ class TestOnAnEdge:
             e, ok = find_containing_elements_walk(m, lon, lat, hint)
             np.testing.assert_array_equal(ok, inside)
             np.testing.assert_array_equal(e, want)
+
+    @pytest.mark.parametrize("kind", ["triangles", "quads", "both"])
+    def test_beside_elements_of_another_size(self, kind):
+        """Sheared and displaced rows and columns whose widths differ by up to 1e4, so that there are
+        slivers and elements that share only a node with a much larger one: 20 meshes with 6000
+        points each, on edges, at corners, 1e-15 to 1e-1 degrees off them and away from them,
+        asked from the element at the edge, from one at the same node and from the right one.
+        Where ``local`` finds nothing in its two rings and the walk an element, it holds the point.
+
+        Mutant: the band 1e-5 in every element -> red."""
+        for seed in range(20):
+            rng = np.random.default_rng(seed)
+            m = _graded(kind, rng)
+            lon, lat, e = _around_edges(m, rng, 6000)
+            want, inside = find_containing_elements(m, lon, lat, find_nearest_nodes(m, lon, lat))
+            node = m.elem_nodes[e, 0]
+            same_node = m.node_to_elems[node, rng.integers(0, m.node_to_elems_count[node])]
+            for hint in (e, same_node, np.maximum(want, 0)):
+                got, ok = find_containing_elements_walk(m, lon, lat, hint)
+                assert ok[inside].all()
+                np.testing.assert_array_equal(got[inside], want[inside])
+                for i in np.flatnonzero(ok & ~inside)[:50]:
+                    assert _element_contains(got[i], lon[i], lat[i], m.elem_nodes, m.nodes_lon,
+                                             m.nodes_lat)
+
+    def test_an_element_that_shares_only_a_node(self):
+        """Round one node: a triangle with sides of 1 and 1e-4 degrees, a sliver at its short side
+        and a triangle with two sides of 0.01 degrees, about as large as the first.  A point of the
+        third 8e-7 degrees off the node lies within the tolerance of the first.
+
+        Mutant: areas in place of the lengths in the band -> red."""
+        side = np.array([0.0, 1.0, 1e-4, 1e-2, 1e-2])
+        turn = np.deg2rad([0.0, 80.0, 200.0, 215.0, 305.0])
+        m = _mesh_from(side * np.cos(turn), side * np.sin(turn), [[0, 1, 2], [0, 2, 3], [0, 3, 4]])
+        lon, lat = (np.array([8e-7 * f(np.deg2rad(260.0))]) for f in (np.cos, np.sin))
+        assert _global_elem(m, lon[0], lat[0]) == (0, True)
+        assert _element_contains(2, lon[0], lat[0], m.elem_nodes, m.nodes_lon, m.nodes_lat)
+        for hint in range(3):
+            assert find_containing_elements_walk(m, lon, lat, np.array([hint]))[0][0] == 0
+
+    def test_the_band_of_a_regular_mesh(self):
+        """Quadrilaterals of one size have the least band, and in triangles it is hardly wider."""
+        assert (build_walk_tie(_quad_grid(ng=6)) == 1e-5).all()
+        assert (build_walk_tie(_tri_grid(ng=6)) < 1.5e-5).all()
 
     def test_one_cell_at_a_step_of_the_bed(self, tmp_path, monkeypatch):
         """West of 0 the water has three levels, east of it one: a point on the side between them
@@ -710,3 +790,36 @@ class TestWalkTracking:
         ds.close()
         np.testing.assert_array_equal(rec_full.lons[-1], rec2.lons[-1])
         np.testing.assert_array_equal(rec_full.lats[-1], rec2.lats[-1])
+
+
+class TestAKickMovesTheElement:
+    @pytest.mark.parametrize("scheme, composition", [("em", "split_rk"), ("m1", "split_rk"),
+                                                     ("uniform", "split")])
+    def test_the_state_carries_the_element_after_the_kick(self, scheme, composition):
+        """300 particles, kicks of a third of an element: the state (and so the checkpoint) holds
+        the element at the end of the step, and that of its start where the kick left the mesh.
+
+        Mutant: ``elem`` of the flow kept -> red."""
+        from kelp.core.particles import ParticleStatus
+        from kelp.numerics.diffusion import DiffusionStepArgs
+        from kelp.numerics.integrators import rk4_step
+        m = _tri_grid(ng=8)
+        kh = np.full(m.n_nodes, (0.3 * 111120.0) ** 2 / (2.0 * 3600.0))
+        vf = VelocityField(u=np.full(m.n_elements, 0.5), v=np.zeros(m.n_elements),
+                           eta=np.zeros(m.n_nodes), w=None, kh_zonal=kh, kh_meridional=kh,
+                           kh_layout="node")
+        rng = np.random.default_rng(2)
+        lons, lats = rng.uniform(0.1, 6.9, 300), rng.uniform(40.1, 46.9, 300)
+        start = _seed_elems(m, lons, lats)
+        st = make_state(lons, lats).replace(nearest_node=find_nearest_nodes(m, lons, lats),
+                                            elem=start.copy())
+        out = rk4_step(st, vf, m, 3600.0, 1.0, uv_interp="barycentric", diffusion=DiffusionStepArgs(
+            scheme=scheme, composition=composition, kh_x=kh[0], kh_y=kh[0], dres_m=2000.0, seed=3,
+            real_id=0, step_i=0))
+        lost = out.status == ParticleStatus.OUTSIDE
+        assert 5 < lost.sum() < 150
+        np.testing.assert_array_equal(out.elem[lost], start[lost])
+        want = _seed_elems(m, out.lon[~lost], out.lat[~lost])
+        assert (want != start[~lost]).sum() > 50
+        np.testing.assert_array_equal(out.elem[~lost], want)
+        assert out.elem.dtype == np.int32

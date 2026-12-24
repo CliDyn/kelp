@@ -333,6 +333,88 @@ def test_one_run_made_in_five_ways(tmp_path):
 # an open edge
 # ---------------------------------------------------------------------------
 
+#: what pushes, whether in 3-D, and the wind (m/s) to the east and to the north: 35 takes the end of
+#: the step over the edge, 70 its middle too
+EXITS = [("euler", False, 0, 35), ("rk2", False, 0, 35), ("rk2", False, 0, 70),
+         ("rk4", False, 0, 35), ("rk4", False, 0, 70), ("euler", True, 0, 35),
+         ("rk4", True, 0, 70), ("euler", False, 35, 35), ("rk4", False, 70, 70),
+         ("euler", True, 35, 35), ("current", False, 0, 0), ("current", True, 0, 0),
+         ("ice", False, 0, 0), ("kick", False, 0, 0), ("kick", True, 0, 0)]
+
+
+@pytest.mark.parametrize("what, three_d, east, north", EXITS)
+def test_an_exit_beside_a_coast(tmp_path, monkeypatch, what, three_d, east, north):
+    """The grid ends at 60.5 S in open water; land lies from 50 to 49.5 W and north of 61.5 S.
+    With ``on_failure``, steps from a cell west of the land that end outside the mesh: where the
+    straight line comes to 60.5 S before it comes to the land the particle has left the mesh and
+    stays ``OUTSIDE``, else it is stranded.
+
+    Mutants, each red: ``left`` not used in the beaching hook; ``tried`` not noted at the end or
+    at a stage of the Euler, RK2, RK4 or 3-D step, or at a kick (each in its own case)."""
+    dt = 20 * HOUR
+    days, at, z = _records(dt), (-50.25, -61.1), 0.0 if north or not three_d else 5.0
+    tried = []
+    real = coast.left_the_mesh
+
+    def look(before, after, mesh, **kw):
+        tried.append(np.column_stack(after.tried))
+        return real(before, after, mesh, **kw)
+    monkeypatch.setattr(coast, "left_the_mesh", look)
+    sea, streams = side.nemo(
+        tmp_path, days=days, three_d=three_d, border="open", v=1.05 if what == "current" else 0.0,
+        land=lambda x, y: (x > -50.0) & (x < -49.5) & (y > -61.5),
+        ice={"conc": 0.9, "u": 0.0, "v": 1.05, "volume": 1.0} if what == "ice" else None)
+    modules = change = None
+    numerics = {**STRAND, **(_kick(6e4 ** 2 / (2.0 * dt)) if what == "kick" else {})}
+    if what == "ice":
+        names, path = streams["ice"]["variables"], str(tmp_path / "ice.nc")
+        streams, modules = {}, {"sea_ice": {"mode": "pure", "conc_var": names["conc"]["name"]}}
+
+        def change(doc):
+            del doc["data"]["aux_streams"]
+            doc["data"].update(ncinput=path, ncinput_u=path, ncinput_v=path)
+            doc["mode"].update(var_u=names["u"], var_v=names["v"])
+            for key in ("var_eta", "var_w"):
+                doc["mode"].pop(key, None)
+            doc["numerics"].pop("sample_interp", None)
+    elif north:
+        streams = {"atmos": ic.wind(tmp_path, days, east, north, half=12.0)}
+        modules = {"windage": {"stream": "atmos", "wind_factor": 0.03,
+                               "max_forcing_interval_h": 24}}
+    t = _track(_config(tmp_path, sea, [(*at, z)] * (300 if what == "kick" else 1), streams, modules,
+                       dt=dt, integrator=what if north else "euler", numerics=numerics,
+                       change=change))
+    status, reason = t["status"][:, 0], t["failure_reason"][:, 0]
+    (end,) = tried
+    dx, dy = end[:, 0] - at[0], end[:, 1] - at[1]
+    failed = (dx != 0.0) | (dy != 0.0)                 # the start where no step failed
+    with np.errstate(divide="ignore", invalid="ignore"):
+        out = (dy > 0.6) & (at[0] + dx * 0.6 / dy < -50.0)
+    assert (status[out] == OUTSIDE).all() and (reason[out] != 0).all()
+    land = (dy > 0.6) & (dx > 0) & ~out
+    assert (status[land] == BEACHED).all() and (reason[land] == 0).all()
+    if what == "kick":
+        assert out.sum() > 5
+    else:
+        assert failed.all() and out.all() == (not east) and land.all() == bool(east)
+
+
+@pytest.mark.parametrize("met, want", [(coast.OPEN, OUTSIDE), (coast.COAST, BEACHED)])
+def test_a_line_that_comes_back(tmp_path, monkeypatch, met, want):
+    """A step beside land that ends in the water, with a line that is said to meet an open edge
+    first (no grid with straight borders has one): with ``on_failure`` too the particle has left.
+
+    Mutant: ``crossed == OPEN`` left out of ``left`` -> red (stranded)."""
+    monkeypatch.setattr(coast, "crossed_land", lambda *a, **kw: np.array([met], np.int8))
+    days = _records(HOUR)
+    sea = _sea(tmp_path, "sides", days, border="open")
+    t = _track(_config(tmp_path, sea, [(-50.25, -65.1, 0.0)], {"atmos": ic.wind(
+        tmp_path, days, 0.0, 5.0, half=12.0)}, {"windage": {
+            "stream": "atmos", "wind_factor": 0.03, "max_forcing_interval_h": 24}}, dt=HOUR,
+        integrator="euler", numerics=STRAND))
+    assert t["status"][0, 0] == want and t["lat"][0, 0] == -65.1
+
+
 def test_over_an_open_edge(tmp_path):
     """A line that comes to an open edge of the grid first has left the mesh: a particle is
     ``OUTSIDE`` also with beaching, an iceberg leaves with its velocity and does not slide, and

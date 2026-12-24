@@ -115,6 +115,13 @@ def _check_in_domain(mesh, lon_new, lat_new, nn):
     return in_domain
 
 
+def _note_tried(state, failed, lon, lat):
+    """Put the positions ``lon, lat`` that the ``failed`` particles could not take into
+    ``state.tried`` (None, as on every mesh without open edges: nothing)."""
+    if state.tried is not None:
+        state.tried[0][failed], state.tried[1][failed] = lon[failed], lat[failed]
+
+
 def _walk_update_elems(mesh, lons, lats, prev_elems, mask):
     """Edge-walk containment at ``(lons, lats)`` for the masked subset.
 
@@ -675,17 +682,20 @@ def _apply_split_rk_em_kick(pre_state: ParticleState,
 
     # Re-validate the kicked positions.
     nn_new = post_det.nearest_node.copy()
+    elem_new = None if post_det.elem is None else post_det.elem.copy()
     in_domain_full = np.ones(P, dtype=bool)
     survivors_idx = np.where(ok_out)[0]
     if survivors_idx.size > 0:
         m_nn = find_nearest_nodes(
             mesh, lon_out[survivors_idx], lat_out[survivors_idx]
         )
-        m_in = _check_in_domain(
+        m_elem, m_in = find_containing_elements(
             mesh, lon_out[survivors_idx], lat_out[survivors_idx], m_nn
         )
         nn_new[survivors_idx] = m_nn
         in_domain_full[survivors_idx] = m_in
+        if elem_new is not None:
+            elem_new[survivors_idx] = m_elem
 
     # Failure modes:
     #   * Kh interp failed at eval position (~ok_out) → INTERPOLATION_FAILED
@@ -701,6 +711,8 @@ def _apply_split_rk_em_kick(pre_state: ParticleState,
     lon_final = np.where(failed, pre_state.lon, lon_out)
     lat_final = np.where(failed, pre_state.lat, lat_out)
     nn_final = np.where(failed, pre_state.nearest_node, nn_new)
+    if elem_new is not None:
+        elem_new = np.where(failed, pre_state.elem, elem_new)
 
     new_failure_reason = _update_failure_reason(
         post_det.failure_reason,
@@ -711,7 +723,7 @@ def _apply_split_rk_em_kick(pre_state: ParticleState,
     return post_det.replace(
         lon=lon_final, lat=lat_final,
         z=post_det.z,
-        status=new_status, nearest_node=nn_final,
+        status=new_status, nearest_node=nn_final, elem=elem_new,
         failure_reason=new_failure_reason,
     )
 
@@ -809,15 +821,20 @@ def _apply_split_diffusion_kick(pre_state: ParticleState,
 
     # Re-validate only the kicked particles.
     nn_new = post_det.nearest_node.copy()
+    elem_new = None if post_det.elem is None else post_det.elem.copy()
     in_domain_full = np.ones(P, dtype=bool)  # untouched slots stay valid
     moved_idx = np.where(alive_post)[0]
     if moved_idx.size > 0:
         m_nn = find_nearest_nodes(mesh, lon_kicked[moved_idx], lat_kicked[moved_idx])
-        m_in = _check_in_domain(mesh, lon_kicked[moved_idx], lat_kicked[moved_idx], m_nn)
+        m_elem, m_in = find_containing_elements(mesh, lon_kicked[moved_idx],
+                                                lat_kicked[moved_idx], m_nn)
         nn_new[moved_idx] = m_nn
         in_domain_full[moved_idx] = m_in
+        if elem_new is not None:
+            elem_new[moved_idx] = m_elem
 
     kick_failed = alive_post & ~in_domain_full
+    _note_tried(post_det, kick_failed, lon_kicked, lat_kicked)
     new_status = post_det.status.copy()
     new_status[kick_failed] = ParticleStatus.OUTSIDE
 
@@ -825,6 +842,8 @@ def _apply_split_diffusion_kick(pre_state: ParticleState,
     lat_final = np.where(kick_failed, pre_state.lat, lat_kicked)
     z_final = np.where(kick_failed, pre_state.z, post_det.z)
     nn_final = np.where(kick_failed, pre_state.nearest_node, nn_new)
+    if elem_new is not None:
+        elem_new = np.where(kick_failed, pre_state.elem, elem_new)
 
     # 3D: reclamp z in the column at the kicked position (z-level: the
     # nearest node's bottom; sigma with the step's column: keep s = z/H_p
@@ -857,7 +876,7 @@ def _apply_split_diffusion_kick(pre_state: ParticleState,
 
     return post_det.replace(
         lon=lon_final, lat=lat_final, z=z_final,
-        status=new_status, nearest_node=nn_final,
+        status=new_status, nearest_node=nn_final, elem=elem_new,
         failure_reason=new_failure_reason,
     )
 
@@ -5342,6 +5361,7 @@ def _euler_step_unfused(state, vel, mesh, dt, time_dir, layer, is3d,
         interp_failed = interp_failed & ~hold
     domain_failed = alive & ok & moves & ~in_domain_full
     failed = interp_failed | domain_failed
+    _note_tried(state, domain_failed, lon_new, lat_new)
     new_status = state.status.copy()
     new_status[failed] = ParticleStatus.OUTSIDE
     lon_new = np.where(failed, old_lon, lon_new)
@@ -6004,6 +6024,8 @@ def _rk2_step_unfused(state, vel, mesh, dt, time_dir, layer, is3d,
         interp_failed = interp_failed & ~hold
     domain_failed = alive & ok & moves & ~in_domain_full
     failed = interp_failed | domain_failed
+    _note_tried(state, moves1 & ~ok2, lon_mid, lat_mid)
+    _note_tried(state, domain_failed, lon_new, lat_new)
     new_status = state.status.copy()
     new_status[failed] = ParticleStatus.OUTSIDE
     lon_new = np.where(failed, old_lon, lon_new)
@@ -6484,6 +6506,9 @@ def _rk4_step_unfused(state, vel, mesh, dt, time_dir, layer, is3d,
         interp_failed = interp_failed & ~hold
     domain_failed = alive & ok & moves & ~in_domain_full
     failed = interp_failed | domain_failed
+    for missed, lon_k, lat_k in ((mask2 & ~ok2, lon2, lat2), (mask3 & ~ok3, lon3, lat3),
+                                 (mask4 & ~ok4, lon4, lat4), (domain_failed, lon_new, lat_new)):
+        _note_tried(state, missed, lon_k, lat_k)
     new_status = state.status.copy()
     new_status[failed] = ParticleStatus.OUTSIDE
     lon_new = np.where(failed, old_lon, lon_new)

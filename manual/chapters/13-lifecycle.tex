@@ -220,11 +220,12 @@ particle under \conf{on\_failure} (only under \conf{stochastic}). \fn{coast\_cel
 (\srcfile{core/side\_grid.py}) builds the coast flags from \code{SideGrid.closed\_sides}: \code{at\_side}
 flags wet cells with a closed side (\conf{coastal\_element} and \conf{stochastic}, at any depth), and
 \code{near} flags wet cells that touch a closed side by a side or corner and have no open edge of their own
-(\conf{on\_failure} for steps leaving the arrays over a closed raster border). Whether a step leaving the
-arrays ended on land or over an open edge is decided by the cell where the step began: in a corner cell where
-a coast and an open crop edge meet, a step starting there stays \code{OUTSIDE}, whereas if advection carries a
-particle from a coastal cell into such a corner cell and a three-dimensional mixing kick then leaves over the
-open edge, reverting to the step-start cell can count it as stranded. With \conf{resuspension: auto} and
+(\conf{on\_failure} for steps leaving the arrays). Whether a step that left the arrays ended on land or left over
+an open edge is decided by the straight line from its start to where it tried to go, with wind, waves, ice, and
+kick (\fn{left\_the\_mesh} in \srcfile{engine/coast.py}): where the line meets an open edge before any coast, the
+particle stays \code{OUTSIDE}, also when the step began in a coastal cell; otherwise a step that began in a
+\code{near} cell is stranded. A step that leaves from a corner cell where a coast and an open crop edge meet stays
+\code{OUTSIDE}. With \conf{resuspension: auto} and
 \conf{min\_wet\_steps: 1}, the coast acts as a waiting wall; a particle waiting there can lie a few centimetres
 over the side of its cell because containment accepts points up to $10^{-6}$ of the cell size outside a side.
 
@@ -234,10 +235,12 @@ horizontal diffusion kick (on every mesh: FESOM2, HEALPix, C-grid, and others; e
 run with diffusion alone, without physics modules and without beaching), KELP follows the straight line in
 longitude and latitude from the start to the end of the step from element to element
 (\fn{stopped\_on\_the\_way}, \fn{crossed\_land} in \srcfile{engine/coast.py}, after pre-screening with
-\fn{coast\_distance}). When the line meets a coast (or an ice shelf for icebergs) and no path through water of
-at most $1.5$ times the step length (\code{WAY\_ROUND = 1.5}) leads to the end element, the step is stopped; a
-short way round through water (a cape cut by a curved path, or an island narrower than about $1.1$ times the
-step length) lets the step pass. A line that meets an open edge of a regional C-grid mesh first counts as
+\fn{coast\_distance}). When the line meets a coast (or an ice shelf for icebergs) and the water does not lead
+to the end element close by, the step is stopped. Close by means over edges that each have a point inside the
+ellipse with the two ends of the step as foci and a long axis of $1.5$ times the straight line
+(\code{WAY\_ROUND = 1.5}); the way itself may be somewhat longer. A step through the middle of a square island is
+stopped when the island is wider than $0.90$ of the step, and a step over a thin cape when the cape reaches more
+than about $0.56$ of the step beyond the line. A line that meets an open edge of a regional C-grid mesh first counts as
 leaving the mesh (\code{OUTSIDE}, reason \code{OUT\_OF\_BOUNDS}), never \code{BEACHED}. A stopped iceberg
 slides along the coast or is held; a three-dimensional C-grid horizontal diffusion kick over land is rejected
 (keeping the end of the flow); every other particle reverts to the step start and ends as at the coast

@@ -298,10 +298,12 @@ the tracker was developed privately from 2026-06.
   kick could jump across a strip of land into water behind it. KELP now follows
   the straight line from the start to the end of each step from element to
   element on every mesh (FESOM2, HEALPix, C-grid, and others) and stops the
-  step when it meets a coast (or an ice shelf for icebergs) and no path through
-  water of at most 1.5 times the step length reaches the end (`WAY_ROUND = 1.5`).
+  step when it meets a coast (or an ice shelf for icebergs) and the water
+  does not lead to the end close by, over edges inside an ellipse 1.5 times as
+  long as the step (`WAY_ROUND = 1.5`; a step through the middle of a square
+  island passes when the island is narrower than 0.90 of the step).
   A line that meets an open edge of a regional C-grid mesh first leaves as
-  `OUTSIDE` (`OUT_OF_BOUNDS`), never `BEACHED`. Stopped icebergs slide along
+  `OUTSIDE` (`OUT_OF_BOUNDS`), never `BEACHED`, also from a cell beside a coast. Stopped icebergs slide along
   the coast or are held; 3-D horizontal diffusion kicks on C-grid meshes over
   land are rejected (keeping the end of the flow); every other stopped particle
   reverts to the step start and ends as `BEACHED` with beaching enabled or
@@ -320,13 +322,18 @@ the tracker was developed privately from 2026-06.
   write the output attribute `elem_search = "walk"` and the restart variable
   `restart_elem` by default.
 - **Edge-walk element tracking (`numerics.elem_search: walk`) on element edges**
-  (`docs/localization.md` section 7). Whenever a query lies closer than 1e-5 of
-  the element's size to an edge, the walk no longer decides and delegates to
+  (`docs/localization.md` section 7). Whenever a query lies within a narrow band
+  at an edge (1e-5 of the element's size, wider in an element beside much larger
+  ones), the walk no longer decides and delegates to
   the same search functions as `local` (`find_nearest_nodes` and
   `find_containing_elements`, with no separate in-loop grid-hash fallback).
   Both elements and verdicts now match `local` everywhere, including on edges.
   In an existing `walk` run with particles landing exactly on an edge, the last
   digits of trajectories can change to match `local`.
+- **The element after a horizontal kick:** with `uniform` diffusion or
+  `split_rk`, a run with element tracking kept the element from before the kick
+  in the state and wrote it to `restart_elem`; it is now the element of the
+  position. Trajectories do not change.
 - **Sampled scalars on C-grid meshes:** a wet cell without a number in the file
   is sampled as missing (`NaN`), no longer as `0.0` (for example an ice
   thickness that is not written where there is no ice).

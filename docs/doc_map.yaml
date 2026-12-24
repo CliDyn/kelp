@@ -52,6 +52,7 @@ beaching:
   - src/kelp/engine/coast.py:stopped_on_the_way
   - src/kelp/engine/coast.py:coast_distance
   - src/kelp/engine/coast.py:crossed_land
+  - src/kelp/engine/coast.py:left_the_mesh
   doc: docs/beaching.md
   verified_at: fe1d793
 bgc_traits:

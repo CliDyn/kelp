@@ -79,8 +79,9 @@ def ask(mesh, a, b, *, elem0=None, neighbors=None):
 def test_strip_and_island(kind):
     """A strip of land one cell wide that ends at 36 N, and a line of 0.7 degrees across it.  The
     way over its tip is 2.1 and 1.55 times as long for lines 0.5 and 0.3 degrees south of the
-    tip, 1.1 times for one 0.1 degrees south.  An island of one cell: 1.57 times for a line of
-    0.6 degrees through its middle, 1.26 times and less for longer ones.
+    tip, 1.1 times for one 0.1 degrees south.  An island of one cell: from end to end over one of
+    its corners 1.57 times the line for one of 0.6 degrees through its middle, 1.26 times and less
+    for longer ones.
 
     Mutants, each red: no way round; ``WAY_ROUND`` 3."""
     wet = np.ones((20, 20), bool)
@@ -95,6 +96,26 @@ def test_strip_and_island(kind):
     ends = [np.column_stack([4.75 + s * half, np.full(4, 35.25)]) for s in (-1, 1)]
     mesh = water(wet, kind)
     assert ask(mesh, *ends).tolist() == ask(mesh, *ends[::-1]).tolist() == [COAST] + [FREE] * 3
+
+
+@pytest.mark.parametrize("kind", KINDS)
+@pytest.mark.parametrize("cells", [1, 4])
+def test_the_widest_island_that_is_passed(kind, cells):
+    """The numbers of the documentation, on the equator: a line over the middle of a square island
+    is stopped up to 1.115 times its width (the island is 0.90 times as wide), however many cells
+    it has.  There every edge round it has a point within 1.5 times the line, but the way round it
+    is 1.8 times as long: the ellipse is the rule, not the length of the way.
+
+    Mutant: ``WAY_ROUND`` 1.4 or 1.6 -> red."""
+    wet = np.ones((24, 24), bool)
+    wet[10:10 + cells, 10:10 + cells] = False
+    side, mid = cells * H, (10 + cells / 2) * H
+    mesh = water(wet, kind, south=-mid)
+    half = np.array([1.02, 1.11, 1.12, 1.5]) * side / 2
+    ends = [np.column_stack([mid + s * half, np.zeros(4)]) for s in (-1, 1)]
+    assert ask(mesh, *ends).tolist() == [COAST, COAST, FREE, FREE]
+    way = side + 2.0 * np.hypot(half[2] - side / 2, side / 2)
+    assert 1.78 < way / (2 * half[2]) < 1.81
 
 
 @pytest.mark.parametrize("kind", KINDS)
@@ -131,21 +152,31 @@ def test_vertices_and_edges(kind):
 
 @pytest.mark.parametrize("kind", KINDS)
 def test_not_followed_to_the_end(kind):
-    """Behind a wall through the whole mesh a line of 10 cells is stopped.  One that comes to it
-    after 256 elements, and one with more than 4096 elements to look at for a way round, are let
-    go, and so is a line without a start element.
+    """Behind a wall through the whole mesh a line of 10 cells is stopped, and so is one that comes
+    to it after 256 elements, from either end; without the wall that line is free.  A line with
+    more than 4096 elements to look at for a way round on both sides is let go, and so is one
+    without a start element.  With a small basin on one side of the wall the search ends there,
+    whichever end lies in it.
 
-    Mutant: a full list of elements read as "no way" -> red."""
+    Mutants, each red: a line not followed to its end is free; the search from the start alone; a
+    full list of elements read as "no way"."""
     wall = np.ones((3, 340), bool)
-    wall[:, 320] = False
-    mesh = water(wall, kind)
-    assert ask(mesh, [[157.6, 30.7], [5.1, 30.7]], [[162.6, 30.8]] * 2).tolist() == [COAST, FREE]
+    for wet, want in ((True, FREE), (False, COAST)):
+        wall[:, 320] = wet
+        mesh = water(wall, kind)
+        ends = [[157.6, 30.7], [5.1, 30.7]], [[162.6, 30.8]] * 2
+        assert ask(mesh, *ends).tolist() == ask(mesh, *ends[::-1]).tolist() == [want] * 2
     assert ask(mesh, [157.6, 30.7], [162.6, 30.8], elem0=np.array([-1])).tolist() == [FREE]
     wall = np.ones((120, 120), bool)
     wall[:, 60] = False
     mesh = water(wall, kind, south=-30.0)
     ends = [[27.6, 0.2], [2.6, 0.2]], [[32.6, 0.3], [57.6, 0.3]]
-    assert ask(mesh, *ends).tolist() == [COAST, FREE]
+    assert ask(mesh, *ends).tolist() == ask(mesh, *ends[::-1]).tolist() == [COAST, FREE]
+    wall[:, 65:] = False
+    wall[55:65, 61:65] = True
+    mesh = water(wall, kind, south=-30.0)
+    ends = [2.6, 0.2], [32.1, 0.3]
+    assert ask(mesh, *ends).tolist() == ask(mesh, *ends[::-1]).tolist() == [COAST]
 
 
 def test_healpix_pixel(tmp_path):

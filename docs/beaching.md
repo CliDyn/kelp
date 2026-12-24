@@ -2,7 +2,7 @@
 
 > **Covers:** the beaching model -- how a particle near the shore can strand (become BEACHED) and later re-float, the four stranding criteria, the stochastic stranding and release timescales, how the post-step hook turns those decisions into status changes, side-velocity C-grid beaching, and how steps that cross land are stopped on every mesh.
 > **Does not cover:** the YAML keys that switch beaching on and tune it (see `configuration/diffusion_and_beaching.md` §3.2); the deterministic advection step that moves particles before the hook runs (see `time_integration.md`); how a particle's containing element and the coastal-element flags are computed (see `localization.md` and the mesh notes, [dev/mesh.md](dev/mesh.md)).
-> **Code:** `src/kelp/numerics/beaching.py:evaluate_beaching`, `src/kelp/numerics/beaching.py:_bernoulli_draws`, `src/kelp/tracking.py:_apply_beaching_hook`, `src/kelp/engine/coast.py:stopped_on_the_way`, `src/kelp/engine/coast.py:crossed_land`, `src/kelp/engine/coast.py:coast_distance` (authoritative implementation).
+> **Code:** `src/kelp/numerics/beaching.py:evaluate_beaching`, `src/kelp/numerics/beaching.py:_bernoulli_draws`, `src/kelp/tracking.py:_apply_beaching_hook`, `src/kelp/engine/coast.py:stopped_on_the_way`, `src/kelp/engine/coast.py:crossed_land`, `src/kelp/engine/coast.py:left_the_mesh`, `src/kelp/engine/coast.py:coast_distance` (authoritative implementation).
 > **Verified at:** see `docs/doc_map.yaml` (stamped via check_doc_sync --bless).
 
 A real floating tracer — a piece of plastic, an oil droplet, a larva — does not
@@ -468,20 +468,16 @@ numerics:
 - **Land at the border of the arrays versus open edges.** Land in the outermost
   row or column of a model raster has no dry cell in the mesh, so a step over it
   leaves the mesh just as a step over an open edge of a regional crop does.
-  Whether a step that left the mesh ended on land or left over an open edge is
-  decided by the cell where the step began (`core/side_grid.py:coast_cells`):
-  wet cells that touch a closed side (by a side or a corner) and have no open
-  edge of their own are flagged as coastal for `on_failure`
-  (`mesh._elem_touches_coast`), whereas cells on an open edge are not. A step
-  that starts in a corner cell where a closed coast and an open edge of a crop
-  meet and leaves the mesh stays `OUTSIDE`. Conversely, if a step begins in a
-  coastal cell adjacent to such a corner cell, advection carries the particle
-  into that corner cell, and a 3-D mixing kick then leaves the mesh over the
-  open edge, the kick reverts the particle to its step-start coastal cell and
-  `on_failure` can count it as stranded (a step that ends outside the mesh
-  after starting in a coastal cell and leaving over an open edge is likewise
-  counted as stranded; a step whose line crosses an open edge first and ends
-  inside the mesh stays `OUTSIDE` under section 7).
+  Which of the two it was is decided by the straight line from the start of the
+  step to where it tried to go (the end of the step, wind, waves, ice and kick
+  included, or the Runge-Kutta stage that found no water): where it meets an
+  open edge before any coast, the particle left the mesh and stays `OUTSIDE`,
+  also when the step began in a cell that touches a coast. Otherwise it is
+  stranded when the step began in a cell that touches a closed side by a side or
+  a corner (`core/side_grid.py:coast_cells`, `mesh._elem_touches_coast`). A cell
+  with an open edge of its own is not such a cell: a step from a corner cell
+  where a coast and an open edge meet that leaves the mesh stays `OUTSIDE`,
+  whichever of the two it left over.
 - **Stage failures without beaching.** Without beaching enabled, a Runge-Kutta
   stage that leaves the model arrays over a closed border reverts the particle
   to its step-start position as `OUTSIDE` and keeps the reason
@@ -504,21 +500,33 @@ could end in water on the far side. KELP therefore checks the coast along the
 whole step on every mesh (FESOM2, HEALPix, C-grid, and others;
 `src/kelp/engine/coast.py`).
 
-**What is followed and the 1.5 way-round rule.** For each mobile particle that
+**What is followed, and the way round.** For each mobile particle that
 may reach land (screened against a per-node lower bound on distance to the
 coast, `coast_distance`, so particles far from shore are skipped without
 changing any result), KELP follows the straight line in longitude and latitude
 from the step start to the step end from element to element
-(`stopped_on_the_way`, `crossed_land`). When that straight line meets a coastal
-edge (an edge with no water element behind it, a closed cell side on a C-grid
-mesh, or an ice-shelf element for icebergs), KELP searches through the water
-from the start element to the end element. If a path through the water of
-length at most 1.5 times the straight-line step length (`WAY_ROUND = 1.5`)
-reaches the end element, the step is allowed to go: this permits a curved path
-to cut a cape (reaching less than about 0.56 times the step length beyond the
-chord) or pass around a small island (narrower than about 1.1 times the step
-length). Otherwise the step is stopped. The test is symmetric between start and
-end, so rejecting a diffusion kick keeps a well-mixed cloud uniform.
+(`stopped_on_the_way`, `crossed_land`). The line may meet a coastal edge: an
+edge with no water element behind it, a closed cell side on a C-grid mesh, or an
+ice-shelf element for icebergs. The step is then let go only where the water
+leads from the start element to the end element over edges that each have a
+point inside an ellipse. The two ends of the step are the foci of the ellipse,
+and its long axis is 1.5 times the straight line (`WAY_ROUND = 1.5`). Otherwise
+the step is stopped.
+
+Each single point of the way may thus be a detour of 1.5 times the line; the
+length of the way as a whole is not measured and may be somewhat longer. In
+numbers, for steps near the equator:
+
+| Land in the way | The step is stopped when |
+|---|---|
+| square island, line through its middle | the island is wider than 0.90 of the step (the step is shorter than 1.115 times its width); the way round it is then 1.8 times the line |
+| the same island, line a quarter of its width off the middle, or along its diagonal | never |
+| long thin island across the line, through its middle | the island is longer than 1.12 of the step |
+| thin cape across the line | it reaches more than 0.56 of the step beyond the line (0.47 for a step only slightly longer than the cape is wide) |
+
+These numbers do not depend on how many elements the island has. The answer is
+the same with start and end exchanged, so rejecting a diffusion kick keeps a
+well-mixed cloud uniform.
 
 **Open edges versus coasts.** On meshes that separate closed coasts from open
 boundaries (C-grid meshes via `SideGrid.closed_sides`), a line that meets an
@@ -549,7 +557,9 @@ have `modules.iceberg`, `modules.windage`, `modules.stokes`, `modules.oil`,
 `modules.sea_ice`, or a horizontal diffusion kick. Exception: a 2-D C-grid run
 with horizontal diffusion alone, without physics modules and without beaching,
 behaves as before (the first dry cell remains open to kicks). Runs with ocean
-currents only do not run this check and produce byte-for-byte identical output.
+currents only do not run this check and produce byte-for-byte identical output;
+with `on_failure` on a C-grid mesh that has open edges, only the lines of the
+steps that left the mesh are followed (section 6).
 On a FESOM2-type mesh with 1e5 nodes and 1e6 particles on 4 threads, the check
 adds 1 to 3 % to a step.
 
@@ -559,8 +569,9 @@ adds 1 to 3 % to a step.
   flow and of the coast. A step spanning several cells can no longer jump over
   land, but when stopped it ends at the start of that step, placing the
   stranding or exit position that far from the coast.
-- It leaves steps free when the trace cannot be completed: no start element, a
-  straight line passing through more than 256 elements, or a way-round search
-  visiting more than 4096 elements.
-- It does not stop a step that can bypass a small island or cape through the
-  water within the factor of 1.5.
+- A line through more than 256 elements is not followed to its end. It counts as
+  one that met a coast, so the way round decides. That search looks at up to
+  4096 elements from the start and, when these are not enough, at up to 4096
+  from the end. Where neither search comes to an answer, the step is let go, as
+  is a step without a start element.
+- It does not stop a step past a small island or cape as in the table above.

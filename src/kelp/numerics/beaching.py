@@ -161,6 +161,9 @@ class BeachRunConfig(NamedTuple):
     # mesh._elem_touches_coast with the on_failure criterion: the elements a
     # failed step ends in at a coast (None: the elem_coastal flags, if any)
     elem_touches: Optional[np.ndarray] = None
+    # with the on_failure criterion on a mesh with open edges: ``neighbors`` and ``closed`` of
+    # engine.coast.left_the_mesh (None: every edge of the mesh counts as coast)
+    open_edges: Optional[dict] = None
 
 
 def coastal_set(status: np.ndarray, reason: Optional[np.ndarray]) -> np.ndarray:

@@ -698,25 +698,32 @@ def test_interp_restart_without_sim_time_refused(tmp_path, cuts):
 def test_step_time_excludes_checkpoint(tmp_path, monkeypatch):
     """The step durations the budget is given leave out the time of a
     periodic checkpoint made in that step; every checkpoint's duration is
-    given to the budget on its own."""
-    import time
+    given to the budget on its own.  The step loop reads a clock on which a
+    step takes 0.25 s and a restart file 0.5 s, so compiling or a busy node
+    change nothing."""
+    from types import SimpleNamespace
 
     import kelp.resume
     import kelp.tracking
+    import kelp.writers
     steps, ckpts = [], []
     monkeypatch.setattr(kelp.resume.WallBudget, "note_step",
                         lambda self, s: steps.append(s))
     monkeypatch.setattr(kelp.resume.WallBudget, "note_checkpoint",
                         lambda self, s: ckpts.append(s))
-    real = kelp.tracking._resume_checkpoint
+    now = [0.0]
+    monkeypatch.setattr(kelp.tracking, "_time", SimpleNamespace(perf_counter=lambda: now[0]))
 
-    def _slow(**kw):
-        time.sleep(0.3)
-        return real(**kw) + 0.3
+    def takes(module, name, seconds):
+        real = getattr(module, name)
 
-    monkeypatch.setattr(kelp.tracking, "_resume_checkpoint", _slow)
+        def timed(*a, **kw):
+            now[0] += seconds
+            return real(*a, **kw)
+        monkeypatch.setattr(module, name, timed)
+    takes(kelp.tracking, "_step_direct", 0.25)
+    takes(kelp.writers, "write_restart_file", 0.5)
     cfg = _cfg(tmp_path, n_steps=6, checkpoint_freq=2)
     _run(cfg)
-    assert len(steps) == 6
-    assert max(steps) < 0.3, steps
-    assert len(ckpts) == 3 and min(ckpts) >= 0.3
+    assert steps == [0.25] * 6
+    assert ckpts == [0.5] * 3
