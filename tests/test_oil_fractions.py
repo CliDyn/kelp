@@ -61,6 +61,9 @@ BINS = {
     # the line through the first cuts starts at 300 K
     "start by the line": (((0.1, 320.0), (0.3, 360.0), (0.3, 650.0)), 325.0, 50.0,
                           (0.25, 0.05, 0, 0, 0, 0, 0)),
+    # the first cut, 400 K, lies above the first bins: they are filled along the line from 300 K
+    "the first cut above two bins": (((0.3, 400.0), (0.6, 500.0), (0.6, 650.0)), 325.0, 50.0,
+                                     (0.15, 0.15, 0.15, 0.15, 0, 0, 0)),
     # it starts at 260 K, below the first edge: the oil that boils below 266 K is in the first bin
     "start below the first edge": (((0.2, 280.0), (0.4, 300.0), (0.9, 616.0)), 291.0, 50.0,
                                    (0.4 + 0.5 * 16 / 316,) + (0.5 * 50 / 316,) * 6),
@@ -80,7 +83,7 @@ def test_bins_by_hand(name):
     the fractions add up to 1.
 
     Mutants: the edges from the first cut instead of the start of the line -> red; the oil below the
-    first edge left out -> red; the last edge at the last cut without a limit -> red; the residue
+    first edge left out -> red; the curve without the start of the line -> red; the last edge at the last cut without a limit -> red; the residue
     without what boils above the last edge -> red."""
     rows, tb_0, tb_step, w = BINS[name]
     got = record_fractions(curve(*rows))
@@ -622,7 +625,7 @@ def test_constants_notes_and_attributes(record_file, tmp_path):
     that ends below 250 degC and short of 100 % gets a line of its own.
 
     Mutants: ``oil_f_max`` recorded -> red; the residue of the note as a fraction -> red; the note
-    on a short curve for a complete one -> red."""
+    on a short curve for a complete one -> red, or for one that ends at 260 degC -> red."""
     from kelp.engine.preflight import _check_attributes
     module = by_fractions(record_file, slick_diam_m=250.0, windage=0.02)
     pf = check(module)
@@ -648,10 +651,11 @@ def test_constants_notes_and_attributes(record_file, tmp_path):
 
     short = ("the last distillation cut of the record is at 200 degC and below 100 %: the rest of "
              "the oil is counted as not evaporating")
-    for last, notes in ((0.4, 1), (1.0, 0)):
-        path = rec.write(tmp_path / str(notes), rec.changed(
-            distillation_data=curve((0.0, 40.0), (last, 200.0), t_unit="C")))
-        assert list(check(by_fractions(path)).notes).count(short) == notes
+    for last, end, notes in ((0.4, 200.0, 1), (1.0, 200.0, 0), (0.6, 260.0, 0)):
+        path = rec.write(tmp_path / f"{last:g}", rec.changed(
+            distillation_data=curve((0.0, 40.0), (last, end), t_unit="C")))
+        found = [n for n in check(by_fractions(path)).notes if "distillation cut" in n]
+        assert found == [short] * notes
 
 
 def test_other_laws_have_no_new_constants(record_file):
