@@ -913,7 +913,7 @@ class StreamPlan:
     Attributes
     ----------
     axis : PlacedAxis
-    grid : MeshGrid or LatLonGrid
+    grid : MeshGrid, LatLonGrid or HealpixGrid
     fields : tuple of StreamField
         The run's requirements on the stream, in module order.
     resident_records : int
@@ -938,8 +938,9 @@ class StreamPlan:
         The concentration's units decision of a stream holding a
         ``masked_uv`` requirement; None otherwise.
     area : str or None
-        The area of a latitude-longitude stream that does not cover the run's mesh,
-        and what happens outside it; None where it covers the mesh.
+        The area of a stream on a grid of its own (latitude-longitude, a HEALPix
+        extract) that does not cover the run's mesh, and what happens outside it; None
+        where it covers the mesh.
     """
     axis: PlacedAxis
     grid: Any
@@ -975,12 +976,28 @@ def _vertical_size(ds, n: str) -> Optional[int]:
 
 def _check_grid(name, spec, grid, ds, fields, mode_cfg) -> None:
     """The refusals that need the opened grid, before any record is read."""
-    from ..readers.streams import LatLonGrid
+    from ..readers.streams import HealpixGrid, LatLonGrid
     where = _prefix(name)
+    if isinstance(grid, HealpixGrid):
+        for f in fields:
+            if f.evaluator is not None:
+                raise ValueError(
+                    f"{where}: the ice velocity that modules.{f.module} reads must be on the "
+                    f"run's own mesh, and the stream is on HEALPix pixels (nside {grid.nside}, "
+                    f"{grid.order} ordering) that are not its nodes; valid: an aux stream with "
+                    "the reader of the run's mesh (healpix: at the nside and ordering of the "
+                    "run's own store, with mesh.healpix_geometry: dual)")
     is_3d = bool(getattr(mode_cfg, "Fdrift3D", False))
     names_of = {v.role: v.names for v in spec.variables}
     for role, f in _roles(fields):
         members = names_of[role]
+        if isinstance(grid, HealpixGrid):
+            for n in members:
+                if n in grid.verticals and f.level != "top":
+                    raise ValueError(f"{where}: {n}: full 3-D sampling on a HEALPix stream is "
+                                     "refused in this version; ask for its top level "
+                                     "(level: top)")
+            continue
         if isinstance(grid, LatLonGrid):
             for n in members:
                 if n not in grid.verticals:
@@ -1016,11 +1033,14 @@ def _check_grid(name, spec, grid, ds, fields, mode_cfg) -> None:
 
 def _record_values(grid, name: str, f, mode_cfg) -> int:
     """The values of one record of a role as the run holds it: the
-    latitude-longitude grid after the dropped cyclic column (a lat-lon stream
-    is read at its top level), or the run's mesh nodes times the levels in
-    use (the ``mode.max_levels`` cut) for a full-depth 3-D role."""
+    latitude-longitude grid after the dropped cyclic column or the pixels of a
+    HEALPix grid (such a stream is read at its top level), or the run's mesh
+    nodes times the levels in use (the ``mode.max_levels`` cut) for a
+    full-depth 3-D role."""
     if hasattr(grid, "nlat"):
         return int(grid.nlat) * int(grid.nlon)
+    if hasattr(grid, "nside"):
+        return int(grid.ncells)
     n = int(grid.n_nodes)
     layout = grid.layouts.get(name, "2d")
     if (f.level == "top" or not bool(getattr(mode_cfg, "Fdrift3D", False))
@@ -1064,7 +1084,11 @@ def _ahead_depth(numerics) -> int:
 
 
 def area_text(grid) -> str:
-    """The area of a latitude-longitude grid, e.g. ``longitude -9 .. -7.5, latitude 49 .. 53``."""
+    """The area of a stream's own grid, e.g. ``longitude -9 .. -7.5, latitude 49 .. 53``, or
+    ``a HEALPix extract of 5000 cells (0.64 % of the sphere)``."""
+    if hasattr(grid, "nside"):
+        share = 100.0 * grid.ncells / (12 * grid.nside ** 2)
+        return f"a HEALPix extract of {grid.ncells} cells ({share:.3g} % of the sphere)"
     lon = "all longitudes" if grid.periodic else (f"longitude {float(grid.lon[0]):g} .. "
                                                   f"{float(grid.lon[-1]):g}")
     return f"{lon}, latitude {float(grid.lat[0]):g} .. {float(grid.lat[-1]):g}"
@@ -1119,7 +1143,8 @@ def resolve_streams(config, mesh, resolved, ds_primary, *, starts,
     module preflight sees :func:`stream_field_infos` of the result).  Per
     stream: the stream opened by its reader with only the roles the run reads
     (``vector_roles``: the roles of every vector requirement); the grid refusals (full 3-D or an unknown top
-    level on a latitude-longitude stream, members of a list role on different
+    level on a latitude-longitude or HEALPix stream, sea ice on a HEALPix stream off the
+    run's mesh, members of a list role on different
     layouts in a 3-D run, ``mode.sigma_layer`` outside a variable's levels in
     a 2-D run); placement; units per role; then per realization coverage,
     regular stamps under ``mean`` and the cadence limits; under
@@ -1212,8 +1237,9 @@ def resolve_streams(config, mesh, resolved, ds_primary, *, starts,
             text = str(w.message)
             if text not in notes:
                 notes.append(text)
-        from ..readers.streams import LatLonGrid
-        if isinstance(grid, LatLonGrid):
+        from ..readers.streams import HealpixGrid, LatLonGrid
+        own_grid = isinstance(grid, (LatLonGrid, HealpixGrid))
+        if own_grid:
             depth = {r: any(n in grid.verticals for n in names_of[r].names) for r in units}
         else:
             depth = {r: any(grid.layouts.get(n, "2d") != "2d" for n in names_of[r].names)
@@ -1333,7 +1359,7 @@ def resolve_streams(config, mesh, resolved, ds_primary, *, starts,
                     except ValueError as exc:
                         raise ValueError(f"{where}: {exc}") from None
         area = None
-        if isinstance(grid, LatLonGrid):
+        if own_grid:
             area, text = _area(grid, mesh, particles, _stopping_modules(resolved, name))
             if text is not None:
                 notes.append(f"{where}: {text}")
@@ -1464,6 +1490,9 @@ def _grid_text(plan: StreamPlan, mode_cfg) -> str:
         if g.flip_lon:
             text += "; longitudes flipped (descending in the files)"
         return text
+    if hasattr(g, "nside"):
+        return (f"HEALPix nside {g.nside}, {g.order} ordering, {g.ncells} cells"
+                + ("" if g.index is None else " (a regional extract)"))
     text = f"the run mesh ({g.n_nodes} {'cells' if g.kind == 'side' else 'nodes'})"
     sizes = sorted({_vertical_size(plan.ds, n) for n, k in g.layouts.items() if k != "2d"}
                    - {None})

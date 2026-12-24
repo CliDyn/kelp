@@ -88,7 +88,7 @@ data:
 | Key | Default | Valid values and refusals |
 |---|---|---|
 | *(stream name)* | — | `[a-z][a-z0-9_]{0,31}`, never `primary` (reserved for the run's own velocity data); never both `x` and `x_time` (their trajectory attributes `aux_stream_x_time` would collide; refused naming both). |
-| `reader` | *(required)* | `cf_latlon` (CF rectilinear latitude-longitude files), `fesom2`, `healpix` (both on the run's own mesh), `nemo`, or `mitgcm` (sea ice on the run's own C-grid mesh only; any other registered reader with `open_stream` is also accepted). Another registered reader is refused as `"not a stream reader in this version"`; an unknown name raises the reader registry's error. |
+| `reader` | *(required)* | `cf_latlon` (CF rectilinear latitude-longitude files), `healpix` (HEALPix pixels of any resolution, on any mesh), `fesom2` (on the run's own mesh), `nemo`, or `mitgcm` (sea ice on the run's own C-grid mesh only; any other registered reader with `open_stream` is also accepted). Another registered reader is refused as `"not a stream reader in this version"`; an unknown name raises the reader registry's error. |
 | `path` | *(required)* | A file, a directory, a glob pattern, a Zarr store, a kerchunk reference (`.json`, `.parq`, `.parquet`), or a list of these. Relative paths resolve against the configuration file's directory and a leading tilde expands. GRIB files (`.grib`, `.grb`, `.grib2`, `.grb2`, or regular files starting with the four bytes `GRIB`) are refused: convert to NetCDF or Zarr first. |
 | `variables` | *(required)* | A non-empty mapping from a role name (`[a-z][a-z0-9_]*`) to: a variable name string, a non-empty list of variable name strings (summed elementwise at load, `NaN` where any member is `NaN`), or `{name: <str or list>, units: <str>}`. |
 | `time_averaging` | — | `mean` (end-stamped means shifted to window midpoints) or `instant`. Refused next to `time_stamp`, `time_window`, or `time_offset`, and `none` is refused. |
@@ -271,29 +271,14 @@ share one file-combining path (`readers/streams.py:combine_source_variables`):
 - Vector roles pass `check_fesom_frame` on every source file before bare
   variables are extracted.
 
-### `healpix` — streams on the run's HEALPix dual mesh
+### `healpix` — HEALPix pixels of any resolution, on any mesh
 
-- Allowed only in a `mesh.type: healpix` run with `mesh.healpix_geometry:
-  dual`. The stream store's `nside` and ordering (from `crs`, else
-  `healpix_zoom`) must match the run's mesh and primary store ordering, and
-  every pixel of the run's mesh nodes must be present in the stream store (full
-  sphere or a regional extract containing all mesh node pixels).
-- A stream may list several stores so long as each variable comes from **one**
-  store (HEALPix stores are not concatenated in time) and all stores share one
-  grid and one time axis.
-- **Vertical layout and values:** in a 3-D run, each 3-D variable's level axis
-  is checked against the **full** interface table (`K - 1` layers, or `K` with
-  an empty last plane — the first needed record is read at preflight so an
-  occupied last plane is refused before any output), trimmed to
-  `mode.max_levels`, and forward-filled down each column (surface `NaN` stays
-  `NaN`). Non-finite values are kept as read (no zeroing, and an all-`NaN`
-  record is accepted); at sampling time the run's scalar sampler skips
-  non-finite neighbour nodes and yields `NaN` (`ok = 0`) only when no valid
-  neighbour exists or the point coincides with a `NaN` node. In a 2-D run index
-  `mode.sigma_layer` (default `0`) is read, and `level="top"` reads source
-  index `0`.
-- Vector roles pass `check_fesom_frame` on stores that carry `FESOM_*`
-  attributes.
+A run on any mesh reads plain fields (wind, waves, light) from a HEALPix store of any
+`nside` and ordering, the whole sphere or a regional extract. The value comes from
+the four pixel centres around the particle, on the two rings to the north and south
+of it. On the dual mesh of a HEALPix run at the same `nside` and ordering the values
+are node fields of that mesh. Interpolation, vectors near the poles, extracts, levels
+and refusals: [aux_streams/healpix.md](aux_streams/healpix.md).
 
 ### `nemo` and `mitgcm` — sea-ice streams on the run's own C-grid mesh
 
@@ -458,17 +443,17 @@ Every module receives vector components in the **tracking frame** — modules
 never rotate vectors themselves:
 
 - **Without `mesh.rotation`:** arrays are used as read.
-- **Mesh streams (`fesom2`, `healpix`) under `mesh.rotation`:** each record's
+- **Mesh streams (`fesom2`, `healpix` on the nodes of the run) under `mesh.rotation`:** each record's
   vector pair is rotated once into the tracking frame when loaded into the
   stream cache (`numerics/stream_sampling.py:rotate_record_vectors`), using the
   mesh nodes' geographic coordinates and the same rotation as the primary
   readers. On C-grid sea-ice streams (`nemo`, `mitgcm`, `grid.mesh.sides` set),
   side speeds are normal to the cell sides and are not rotated.
-- **Latitude-longitude streams (`cf_latlon`) under `mesh.rotation`:** the
-  sampler (`sample_latlon_vector`) un-rotates each sample position to
+- **Streams on a grid of their own (`cf_latlon`, `healpix` on other pixels) under
+  `mesh.rotation`:** the sampler un-rotates each sample position to
   geographic coordinates, samples both components there, and rotates the vector
   into the tracking frame at that sample position.
-- **Scalars:** sampled at geographic coordinates on `cf_latlon` streams and at
+- **Scalars:** sampled at geographic coordinates on a grid of its own and at
   tracking-frame coordinates on mesh streams (whose nodes live in the tracking
   frame).
 - **FESOM2 vector-frame rule:** vector roles in FESOM2 files and in HEALPix
@@ -518,10 +503,10 @@ exit `1`), as `kelp run` refuses it. Without `numerics.dt` or a step count, `kel
 still validates files, grids, calendars, and units, and notes that coverage and
 cadence need `dt` and the step count.
 
-### A latitude-longitude file smaller than the ocean mesh
+### A file smaller than the ocean mesh
 
-Where the grid of a `cf_latlon` stream does not hold every node of the ocean
-mesh, the block has one more line:
+Where the grid of a `cf_latlon` stream or a HEALPix extract does not hold every node
+of the ocean mesh, the block has one more line:
 
 ```text
     area:      longitude -9 .. -7.5, latitude 50.5 .. 51.5: smaller than the ocean mesh (79.6 % of the mesh nodes lie outside, 12 of 50 particles start outside); a particle that leaves the area is stopped by windage and gets the status 'outside'
@@ -589,20 +574,17 @@ of the run counts the particles stopped (`surface_drift/missing_data.md` §4.1).
   `latitude_longitude` is refused).
 - **No grid-relative vectors:** `vector_frame: grid` is refused; supply
   geographic (`east`/`north`) components.
-- **No HEALPix stream at another `nside` or on pixel geometry:** a `healpix`
-  stream must match the run's dual mesh `nside` and store ordering and contain
-  every mesh node pixel.
+- **Sea ice only on the run's own mesh:** the ice of `sea_ice` (`mode: two_state`),
+  `iceberg` and `oil` is refused on HEALPix pixels that are not the nodes of the run.
 - **No FESOM2 element-layout streams:** `fesom2` streams read node fields
   (`nod2`) only.
-- **No full 3-D sampling on `cf_latlon`:** 3-D variables on latitude-longitude
-  streams are read only at their top level (`level="top"`, smallest `|coord|`).
+- **No full 3-D sampling on a grid of its own:** 3-D variables on `cf_latlon` streams
+  and on HEALPix pixels that are not the nodes of the run are read only at their top
+  level (`level="top"`: the smallest `|coord|`; HEALPix: index `0`).
 - **Gaussian polar cap:** on a `cf_latlon` grid whose outermost latitude rows
   stop short of `±90°` (such as a Gaussian grid), points poleward of the
   outermost row are outside the grid (`ok = 0`) and are not extrapolated or
   filled.
-- **HEALPix stream `NaN` handling:** non-finite values are kept as read (no
-  zeroing), 3-D columns are forward-filled down from finite levels (surface
-  `NaN` stays `NaN`), and all-`NaN` records are accepted.
 - **No trajectory output of stream fields:** `mode.sample_vars` samples primary
   fields only; stream fields are not written to trajectory stores.
 - **No period of its own:** under `time.on_exhausted: cycle` a stream repeats with

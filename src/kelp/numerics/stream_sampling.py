@@ -776,9 +776,10 @@ def rotate_record_vectors(record: Mapping[str, np.ndarray], grid,
     grid
         The stream's grid.  A mesh grid (``grid.mesh``: the run's mesh) on a
         rotated mesh rotates the pairs node by node
-        (:func:`rotate_node_vectors`); a latitude-longitude grid (no
-        ``mesh``) keeps geographic components, which
-        :func:`sample_latlon_vector` rotates at the sample position; a speed
+        (:func:`rotate_node_vectors`); a latitude-longitude or HEALPix grid (no
+        ``mesh``) keeps geographic components, which are rotated at the sample
+        position (:func:`sample_latlon_vector`,
+        :func:`kelp.numerics.healpix_sampling.sample_healpix_vector_stage`); a speed
         through a cell side (``mesh.sides``) is the same in every frame.
     pairs : sequence of (east key, north key)
         The vector roles of the stream (``StreamField.role``,

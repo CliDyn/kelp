@@ -100,7 +100,7 @@ modules:
     wind_fraction: 0.015              # u_s0 = 0.015 * U10, at the surface
 ```
 
-### 2.4 Wind on the run's own mesh (`fesom2`, `healpix`) and foreign-`nside` HEALPix stores
+### 2.4 Wind on the run's own mesh (`fesom2`) and on HEALPix pixels (`healpix`)
 
 A forced FESOM2 run that wrote its forcing wind as daily node files
 (`uwind.fesom.<year>.nc`, `vwind.fesom.<year>.nc`) reads it as a `fesom2`
@@ -127,18 +127,21 @@ modules:
     max_forcing_interval_h: 24        # no warning for daily records (default 6 h)
 ```
 
-A HEALPix run (`mesh.healpix_geometry: dual`) reads wind stored at the run's
-own `nside` and pixel ordering directly as a `healpix` auxiliary stream.
+Wind or waves on HEALPix pixels are read directly, at any `nside` and pixel ordering and
+on any ocean mesh. A remap to a latitude-longitude grid is not needed
+([aux_streams/healpix.md](../aux_streams/healpix.md)):
 
-**Foreign-`nside` HEALPix atmosphere streams.** A `healpix` auxiliary stream
-must match the run's dual mesh `nside` and ordering ([aux_streams.md](../aux_streams.md) §3, §9).
-When an atmosphere product lives on a different HEALPix `nside` (for example
-an hourly atmosphere store at another resolution than the ocean store), remap
-`u10` and `v10` offline to a regular latitude-longitude NetCDF or Zarr file
-first — preserving geographic east/north components, `units = "m s-1"`, and
-exact timestamps (e.g. `cdo remapbil,r720x361` or `healpy` / `easygems` onto a
-regular lon-lat grid) — and read the resulting file through a `cf_latlon`
-auxiliary stream.
+```yaml
+data:
+  aux_streams:
+    atmos:
+      reader: healpix
+      path: path/to/wind_hourly.zarr
+      variables:
+        u10: {name: 10u, units: m s-1}
+        v10: {name: 10v, units: m s-1}
+      time_averaging: instant         # snapshots
+```
 
 ## 3. Configuration keys and exact refusal messages
 

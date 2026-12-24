@@ -9,6 +9,13 @@ the tracker was developed privately from 2026-06.
 
 ### Added
 
+- **Wind, waves and light on HEALPix pixels of any resolution, for any ocean mesh**
+  (`docs/aux_streams/healpix.md`): a stream with `reader: healpix` no longer has to match the `nside`
+  and ordering of a HEALPix run. FESOM2, NEMO, MITgcm and HEALPix runs read it directly, without a
+  remap to a latitude-longitude grid. The value comes from the four pixel centres around the particle,
+  and vectors keep their direction across the poles. Regional extracts are accepted; `kelp info` and
+  the run name the area they leave uncovered. Sea ice must still be on the run's own mesh. There is no new
+  key, and a stream at the run's own `nside` and ordering gives the same results as before.
 - **Auxiliary streams repeat with the ocean** (`docs/aux_streams/repeating.md`): a run with
   `time.on_exhausted: cycle` may have wind, waves, sea ice, light and biogeochemical streams. Each
   repeats with the period of the run's own records, so it stays in phase with the ocean, for

@@ -1,5 +1,6 @@
 """Auxiliary streams on the run's own mesh: the ``fesom2`` and ``healpix``
-stream readers.
+stream readers (HEALPix pixels that are not the nodes of the run's mesh:
+``tests/test_aux_streams_healpix_grid.py``).
 
 A FESOM2 stream holds node fields of the run's FESOM2 mesh: the yearly files
 ``<var>.fesom.<YYYY>.nc`` of a folder (or the files named), each file's time
@@ -436,8 +437,7 @@ def _sphere(seed, shape):
 def test_healpix_stream_same_nside(tmp_path):
     """At the run's nside 16: a full-sphere store and a regional extract (the
     node pixels and 40 more, with ``healpix_index``) give the store's values
-    at the node pixels; a store at nside 8 is refused naming both nsides; an
-    extract without one node pixel is refused; two stores of different time
+    at the node pixels; an extract without one node pixel is refused; two stores of different time
     axes (3 and 4 records) are refused; one variable in two stores is
     refused.  Vertical, against ``K = 47``: a 46-level variable under
     ``max_levels: 20`` gives the first 19 levels at the node pixels, equal to
@@ -446,8 +446,7 @@ def test_healpix_stream_same_nside(tmp_path):
     in that 3-D run and in a 2-D run with ``sigma_layer: 3``, where the same
     variable without it reads level 3.
 
-    Mutants: the node pixels missing from an extract not checked -> red; the
-    nside not compared -> red; the run mesh's own store index used for the
+    Mutants: the node pixels missing from an extract not checked -> red; the run mesh's own store index used for the
     extract -> red (values of other pixels); the level axis not checked at
     the open -> red (accepted until the first read)."""
     from kelp.readers.healpix import HealpixReader, _open_healpix_store
@@ -468,12 +467,6 @@ def test_healpix_stream_same_nside(tmp_path):
     for k in range(3):
         assert np.array_equal(_read_hp(ds, k, grid, ["chl"], None, _mode2d())["chl"],
                               field[k, pix])
-
-    n8 = _hp_store(tmp_path / "n8.nc", {"chl": _sphere(8, (3, 12 * 8 * 8))}, nside=8)
-    with pytest.raises(ValueError) as exc:
-        _open_hp(_spec("bgc", "healpix", n8, {"chl": "chl"}), mesh, _mode2d())
-    msg = str(exc.value)
-    assert str(n8) in msg and "nside 8" in msg and "nside 16" in msg
 
     holed = _hp_store(tmp_path / "holed.nc", {"chl": field},
                       cells=np.setdiff1d(cells, [OCEAN_PIX[3]]))
@@ -566,14 +559,9 @@ def test_healpix_stream_nonfinite_kept(tmp_path, fresh_warnings):
     assert np.array_equal(rec[:, other], deep[0, :KEEP - 1][:, pix[other]])
 
 
-def test_healpix_stream_needs_the_dual_mesh(tmp_path):
-    """A HEALPix stream on a FESOM2 run's mesh is refused (a HEALPix run's
-    mesh only), and a FESOM2 stream on a HEALPix mesh likewise."""
-    fmesh = _fesom2_mesh(tmp_path / "f")
+def test_fesom2_stream_needs_the_fesom2_mesh(tmp_path):
+    """A FESOM2 stream on a HEALPix mesh is refused (a FESOM2 run's mesh only)."""
     hmesh = _hp_mesh(tmp_path / "h")
-    st = _hp_store(tmp_path / "chl.nc", {"chl": _sphere(13, (3, NPIX))})
-    with pytest.raises(ValueError, match="HEALPix run"):
-        _open_hp(_spec("bgc", "healpix", st, {"chl": "chl"}), fmesh, _mode2d())
     nodes = _node_file(tmp_path / "n.nc", {"PhyChl": (("time", "nod2"),
                                                       np.ones((3, hmesh.n_nodes), np.float32))})
     with pytest.raises(ValueError, match="FESOM2 run"):
@@ -617,11 +605,10 @@ def test_healpix_stream_ring_ordering(tmp_path):
     """A RING primary store gives a mesh whose own store ordering is RING;
     a RING stream on it reads the stream's values at the node pixels
     (``nest2ring``), equal to the NEST stream of the same values on the NEST
-    run.  A NEST stream on the RING run and a RING stream on the NEST run
-    are refused naming both orderings.
+    run.
 
     Mutants: the run's ordering taken from ``metadata["healpix_order"]``
-    (always ``nest``) -> red (the RING stream refused on the RING run); the
+    (always ``nest``) -> red (the RING stream left on its pixels); the
     RING branch using the NEST pixels as the store index -> red (values of
     other cells)."""
     from kelp.readers import _apply_max_levels
@@ -652,16 +639,6 @@ def test_healpix_stream_ring_ordering(tmp_path):
                           _mode2d())
     assert np.array_equal(_read_hp(nds, 1, ngrid, ["chl"], None, _mode2d())["chl"],
                           _read_hp(ds, 1, grid, ["chl"], None, _mode2d())["chl"])
-
-    with pytest.raises(ValueError) as exc:
-        _open_hp(_spec("bgc", "healpix", nest_st, {"chl": "chl"}), ring_mesh, _mode2d())
-    msg = str(exc.value)
-    assert str(nest_st) in msg and "nest ordering" in msg and "ring ordering" in msg
-    with pytest.raises(ValueError) as exc:
-        _open_hp(_spec("bgc", "healpix", ring_st, {"chl": "chl"}), nest_mesh, _mode2d())
-    msg = str(exc.value)
-    assert str(ring_st) in msg and "is at nside 16, ring ordering" in msg
-    assert "nside 16, nest ordering" in msg
 
 
 def test_healpix_stream_frame_rule_on_vector_roles(tmp_path):
@@ -695,27 +672,6 @@ def test_healpix_stream_frame_rule_on_vector_roles(tmp_path):
                  {"u": "uice", "v": "vice", "concentration": "aice"})
     ds, grid = _open_hp(both, mesh, _mode2d(), vector_roles=("u", "v"))
     assert set(grid.layouts) == {"uice", "vice", "aice"}
-
-
-@pytest.mark.filterwarnings("ignore:healpix pixel mesh:RuntimeWarning")
-def test_healpix_stream_refused_on_pixel_geometry(tmp_path):
-    """A HEALPix run in the pixel geometry has no node fields: a stream on
-    its mesh is refused naming ``mesh.healpix_geometry: dual``.
-
-    Mutant: the pixel-geometry check removed -> red (another message)."""
-    from kelp.readers.healpix import HealpixReader
-    ocean = write_healpix_store(tmp_path / "ocean.nc",
-                                {"uo": pixel_field({"ocean": 0.1}),
-                                 "vo": pixel_field({"ocean": 0.0})})
-    mesh = HealpixReader.load_mesh(MeshConfig(type="healpix", meshpath=str(ocean),
-                                              healpix_geometry="pixel"),
-                                   mode_cfg=_mode2d())
-    assert mesh.metadata["healpix_geometry"] == "pixel"
-    st = _hp_store(tmp_path / "chl.nc", {"chl": _sphere(41, (3, NPIX))})
-    with pytest.raises(ValueError) as exc:
-        _open_hp(_spec("bgc", "healpix", st, {"chl": "chl"}), mesh, _mode2d())
-    msg = str(exc.value)
-    assert msg.startswith("data.aux_streams.bgc: ") and "mesh.healpix_geometry: dual" in msg
 
 
 def test_healpix_stream_k_entries_last_level(tmp_path):

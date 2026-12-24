@@ -182,7 +182,7 @@ opened.
 \toprule
 \normalfont Key & Type & Default & Description \\
 \midrule \endhead
-reader & str & required & Stream reader: \code{cf\_latlon} (CF rectilinear latitude--longitude files, stream-only), \code{fesom2} (node fields on the run's FESOM2 mesh), \code{healpix} (dual-mesh fields at the run's \code{nside} and pixel ordering), or \code{nemo} / \code{mitgcm} (sea-ice streams on the run's own C-grid mesh alone). \\
+reader & str & required & Stream reader: \code{cf\_latlon} (CF rectilinear latitude--longitude files, stream-only), \code{fesom2} (node fields on the run's FESOM2 mesh), \code{healpix} (HEALPix pixels of any \code{nside} and ordering, on any mesh), or \code{nemo} / \code{mitgcm} (sea-ice streams on the run's own C-grid mesh alone). \\
 path & str or list & required & File, directory, glob pattern, Zarr store, kerchunk reference (\code{.json}, \code{.parq}, \code{.parquet}), or list of these. Relative paths resolve against the configuration directory; leading home-directory shorthand expands. GRIB files (by suffix or leading bytes \code{GRIB}) are refused. \\
 variables & map & required & Non-empty mapping from role name (\code{[a-z][a-z0-9\_]*}) to a variable name string, a non-empty list of variable name strings (summed elementwise at load, NaN where any member is NaN), or \code{\{name: <str or list>, units: <str>\}}. \\
 time\_averaging & str & --- & Stream clock: \code{mean} (end-stamped means shifted to consecutive-stamp midpoints) or \code{instant}. Exactly one clock form is required; refused next to \conf{time\_stamp}, \conf{time\_window}, or \conf{time\_offset}, and as \code{none}. \\
