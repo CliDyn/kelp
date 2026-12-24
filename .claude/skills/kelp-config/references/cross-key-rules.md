@@ -11,8 +11,9 @@ The rules come from `docs/configuration.md`; [SKILL.md](../SKILL.md) step 4 name
 - 3-D horizontal diffusion: only `scheme: uniform` works; `em`/`m1` raise (on
   side-velocity meshes such as NEMO `cgrid` and MITgcm, `kh_zonal` and
   `kh_meridional` must be equal in 3-D, `nemo_partial_cells` must be
-  `shrunk`, and kicks into land or below the bed are rejected; vertical `A_z`
-  mixing, next bullet, is separate and supported).
+  `shrunk`, and kicks into dry cells, over closed raster borders, or below the
+  bed are rejected; vertical `A_z` mixing, next bullet, is separate and
+  supported).
 - Vertical mixing = `diffusion.az_enabled: true` + `az_const` (m^2/s; or
   `var_az` on FESOM2 z-levels and NEMO `cgrid` 3-D W points, naming the
   `grid_W` file in `data.ncinput_scalars` for NEMO): 3-D only, requires
@@ -43,7 +44,11 @@ The rules come from `docs/configuration.md`; [SKILL.md](../SKILL.md) step 4 name
   first-sorted prefix glob silently.
 - **A continuation, or a restart moved to another mesh** (crop ↔ full): anchors, frames,
   provenance and the input cost — [continuation.md](continuation.md).
-- `beaching.use_eta: true` requires an ssh/eta/zos variable in the data.
+- `beaching.use_eta: true` requires an ssh/eta/zos variable in the data. On
+  side-velocity C-grid meshes (`mesh.nemo_grid: cgrid`, `mesh.type: mitgcm`),
+  `beaching.criteria` must include `on_failure` (alone or with `coastal_element`
+  or `stochastic`), and `depth`, `use_eta`, `dry_mask_var`, and `zone_depth` are
+  refused (`docs/beaching.md` §6).
 
 - `start_date` must hit a file timestamp exactly unless
   `temporal_interp: true`; with `time_averaging: mean` give the raw

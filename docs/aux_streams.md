@@ -571,14 +571,15 @@ of the run counts the particles stopped (`surface_drift/missing_data.md` §4.1).
   fields only; stream fields are not written to trajectory stores.
 - **No forcing cycling:** `time.on_exhausted: cycle` is refused when any
   auxiliary stream is configured.
-- **Scope with `velocity_add` kernels:** supported on `fesom2` and `healpix`
-  (`dual`) meshes in 2-D or 3-D z-level with `mode.uv_vertical: layer`, and on
-  side-velocity C-grid meshes (`mesh.nemo_grid: cgrid` or `mesh.type: mitgcm`, `nemo.md` §5b) in 2-D
-  only (with diffusion off or `uniform` horizontal diffusion), with integrators
-  `euler`/`rk2`/`rk4`, `temporal_reconstruction: linear`, and diffusion off or
-  `split`/`split_rk` (not `combined`, not `rk45`, not `pchip`, not
-  `uv_vertical: linear`, not 3-D C-grid, not NEMO T-point, not FESOM-C or
-  FESOM 1.4, and not combined with a masked primary sea-ice velocity). In runs
+- **Scope with `velocity_add` kernels:** supported on `fesom2`, `healpix`
+  (`dual`), and side-velocity C-grid meshes (`mesh.nemo_grid: cgrid` or
+  `mesh.type: mitgcm`, `nemo.md` §5b) in 2-D and 3-D z-level with
+  `mode.uv_vertical: layer`, with integrators `euler`/`rk2`/`rk4`,
+  `temporal_reconstruction: linear`, and diffusion off or `split`/`split_rk`
+  (`uniform` only on side-velocity meshes, isotropic `kh_zonal == kh_meridional`
+  and optional `A_z` in 3-D; not `combined`, not `rk45`, not `pchip`, not
+  `uv_vertical: linear`, not NEMO T-point, not FESOM-C or FESOM 1.4, and not
+  combined with a masked primary sea-ice velocity). In runs
   with a `velocity_add` kernel, every in-run statistics consumer of the primary
   horizontal velocity (`u`, `v`, `u_eddy`, `v_eddy`, `delta_u`/`delta_v`,
   `change_u`/`change_v`, `statistics.references`, `age_moments`

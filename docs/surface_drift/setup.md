@@ -249,21 +249,29 @@ Because both modules declare `velocity_add` kernels, they inherit the
 
 - **Supported:** `mesh.type: fesom2` or `healpix` (`dual`) in 2-D or 3-D
   z-level with `mode.uv_vertical: layer`, and side-velocity C-grid meshes
-  (`mesh.nemo_grid: cgrid` or `mesh.type: mitgcm`, [nemo.md](../nemo.md) §5b) in 2-D only (with diffusion off or
-  `uniform` horizontal diffusion); integrators `euler`, `rk2`, or `rk4`,
-  `temporal_reconstruction: linear`, diffusion off or `split`/`split_rk`
-  (`fesom2` and `healpix`), vertical `A_z` kick (3-D `fesom2` and `healpix`),
-  and any `mesh.rotation`.
+  (`mesh.nemo_grid: cgrid` or `mesh.type: mitgcm`, [nemo.md](../nemo.md) §5b)
+  in 2-D and 3-D z-level (with diffusion off or `uniform` horizontal diffusion
+  -- isotropic `kh_zonal == kh_meridional` in 3-D -- and vertical `A_z` mixing
+  in 3-D); integrators `euler`, `rk2`, or `rk4`, `temporal_reconstruction: linear`,
+  diffusion off or `split`/`split_rk` (`fesom2` and `healpix`), vertical `A_z`
+  kick (3-D), and any `mesh.rotation`.
 - **Refused:** `fesomc`, `fesom14`, `nemo` with `nemo_grid: tpoint`,
-  side-velocity C-grid meshes in 3-D (`mode.Fdrift3D: true`), HEALPix `pixel`,
-  `rk45`, `pchip`, `uv_vertical: linear`, `combined` diffusion,
-  `time.on_exhausted: cycle`, and in-run statistics consumers of horizontal
-  velocity (`sums` `u`/`v`/`u_eddy`/`v_eddy`, `statistics.references`,
-  `age_moments` `velocity`/`davis`, `log_properties` or `along_path.extrema`
-  naming `u`/`v`, and `FlowSampler`/`sample_velocity`). Position-based
-  statistics items (`counts`, `crossings`, `regions`, `snapshots`,
-  `face_transports`, `budget`, `failures`, etc.) work unchanged on the drifted
-  positions.
+  HEALPix `pixel`, `rk45`, `pchip`, `uv_vertical: linear`, `combined`
+  diffusion, `time.on_exhausted: cycle`, `stokes` with `source: wind_fraction`
+  in 3-D, and in-run statistics consumers of horizontal velocity (`sums`
+  `u`/`v`/`u_eddy`/`v_eddy`, `statistics.references`, `age_moments`
+  `velocity`/`davis`, `log_properties` or `along_path.extrema` naming `u`/`v`,
+  and `FlowSampler`/`sample_velocity`). Position-based statistics items
+  (`counts`, `crossings`, `regions`, `snapshots`, `face_transports`, `budget`,
+  `failures`, etc.) work unchanged on the drifted positions.
+
+In a 3-D run, a passive particle follows the water and does not stay at the
+surface; a few centimetres of sinking already weaken a wind drift with the
+default taper of `0.1 m` (and with `depth: surface_only` the wind is lost in
+the first steps). For floating objects use a 2-D run, or add `modules.buoyancy`
+with a negative `w_sink` (`surface_outcome: to_surfaced`, or `clamp_alive`
+without vertical mixing, which gives practically the 2-D tracks;
+[physics.md](physics.md) §1.1).
 
 ### 4.3 Sea ice
 

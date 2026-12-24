@@ -2,7 +2,7 @@
 
 > **Covers:** how a reader turns a structured C-grid ocean model (normal velocities on cell sides) into an unstructured quadrilateral `Mesh` with `Mesh.sides`, supplies velocity and scalar records, declares its options and hooks, and verifies its topology and sign conventions.
 > **Does not cover:** the interpolation equations (see `velocity_interpolation.md` §8), the NEMO and MITgcm user guides (see `nemo.md` and `mitgcm.md`), or the general configuration schema (see `configuration.md`).
-> **Code:** `src/kelp/core/side_grid.py:SideGrid`, `src/kelp/core/side_grid.py:ZLevelSides`, `src/kelp/core/side_grid.py:check_side_grid`, `src/kelp/readers/_sides.py:compact_sides`, `src/kelp/readers/_sides.py:gather`, `src/kelp/readers/_sides.py:w_from_side_fluxes`, `src/kelp/readers/_sides.py:az_at_interfaces`, `src/kelp/readers/_sides.py:refuse_other_times`, `src/kelp/readers/_declare.py:ReaderDeclaration`, `src/kelp/side_checks.py:refuse_run`, `src/kelp/side_checks.py:kick_length_warning`, `src/kelp/numerics/side_velocity.py:interp_side_velocity_3d`, `src/kelp/numerics/side_velocity.py:apply_side_kicks`, `tests/_side_reader.py:SideReader`.
+> **Code:** `src/kelp/core/side_grid.py:SideGrid`, `src/kelp/core/side_grid.py:ZLevelSides`, `src/kelp/core/side_grid.py:coast_cells`, `src/kelp/core/side_grid.py:check_side_grid`, `src/kelp/readers/_sides.py:compact_sides`, `src/kelp/readers/_sides.py:gather`, `src/kelp/readers/_sides.py:w_from_side_fluxes`, `src/kelp/readers/_sides.py:az_at_interfaces`, `src/kelp/readers/_sides.py:refuse_other_times`, `src/kelp/readers/_declare.py:ReaderDeclaration`, `src/kelp/side_checks.py:refuse_run`, `src/kelp/side_checks.py:kick_length_warning`, `src/kelp/numerics/side_velocity.py:interp_side_velocity_3d`, `src/kelp/numerics/side_velocity.py:apply_side_kicks`, `tests/_side_reader.py:SideReader`.
 > **Verified at:** see `docs/doc_map.yaml` (stamped via check_doc_sync --bless).
 
 A structured C-grid ocean model becomes an ordinary unstructured quadrilateral mesh in KELP. Each cell is a quadrilateral element defined by its four corner nodes, and each normal velocity sits on one of its four sides. Nothing outside `src/kelp/readers/` knows rows, columns, halos, seams, folds, tiles, or model index order; those exist only while the reader builds the mesh and gathers each record.
@@ -25,8 +25,8 @@ Build the `Mesh` and its `SideGrid` in this order inside `load_mesh(mesh_cfg)`:
    - `cell_metres`: `"shrunk"` (the partial bottom cell spans its own thickness `cell_bottom_e3` in metres) or `"porous"` (it spans the full reference layer in metres).
 6. **Element centres.** Compute `elem_center_lon` and `elem_center_lat` `(E,)` `float64` in degrees. Unwrap longitudes around the first corner before averaging so cells crossing the antimeridian do not average to the opposite side of the globe.
 7. **Node-to-element adjacency.** Call `kelp.core.mesh.build_node_to_elems(n_nodes, elem_nodes)` (note that `n_nodes` is the first argument).
-8. **Create `Mesh` and attach `SideGrid`.** Construct `Mesh(...)` and assign `mesh.sides = SideGrid(...)`. In 3-D, set `mesh.sigma = sides.vertical.zw` so `mesh.sigma` and `sides.vertical.zw` hold the exact same interface table; `kelp.side_checks.check_layout` refuses a 3-D mesh where they differ.
-9. **Validate the side grid.** Call `kelp.core.side_grid.check_side_grid(mesh.sides, elem_nodes, dry_sides)` where `dry_sides` is a `(S,)` `bool` mask marking sides that carry zero flow at every level (closed shore sides).
+8. **Create `Mesh` and attach `SideGrid`.** Construct `Mesh(...)` and assign `mesh.sides = SideGrid(..., closed_sides=...)`, where `closed_sides` is a required `(S,)` `bool` array marking every side that carries no flow at any level (land behind the side, with or without a dry cell in the mesh). In 3-D, set `mesh.sigma = sides.vertical.zw` so `mesh.sigma` and `sides.vertical.zw` hold the exact same interface table; `kelp.side_checks.check_layout` refuses a 3-D mesh where they differ.
+9. **Validate the side grid.** Call `kelp.core.side_grid.check_side_grid(mesh.sides, elem_nodes)`.
 10. **Save reader state and build spatial search.** Store the reader's private index maps (such as `used` and cell indices) in `mesh.reader_data`, and call `kelp.core.mesh.build_search(mesh)` before returning `mesh`.
 
 ---
@@ -45,6 +45,7 @@ Both dataclasses live in `kelp.core.side_grid` and are frozen. Their arrays are 
 | `cell_area` | `(E,)` or `(0,)` | `float64` | m^2 | Model cell areas; required when `vertical` is set. Positive and finite on every wet cell. |
 | `cell_levels` | `(E,)` | `int32` | — | Number of wet layers in each cell (`>= 1` for `e < n_wet`, `0` for `e >= n_wet`). |
 | `n_wet` | scalar | `int` | — | Count of wet cells (`1 <= n_wet <= E`); wet cells occupy indices `0 .. n_wet - 1`. |
+| `closed_sides` | `(S,)` | `bool` | — | `True` where a side carries no flow at any level (land behind it, with or without a dry cell in the mesh). A single-cell side with `closed_sides == False` is an open edge of a regional mesh. |
 | `vertical` | `ZLevelSides` or `None` | — | — | Vertical level geometry; `None` for a 2-D mesh. |
 
 `SideGrid.n_sides` is a cached property giving `S`, the length of the side axis of every velocity record.
@@ -141,9 +142,9 @@ side_e3 = np.where(side_kb >= 0, side_e3, 0.0)
 
 vertical = ZLevelSides(zw, cell_bottom_e3, side_kb, side_e3, "shrunk")
 sides = SideGrid(cell_sides, cell_side_sign, np.full(used.size, L),
-                 np.full(4, L * L), cell_levels, n_wet, vertical)
+                 np.full(4, L * L), cell_levels, n_wet, side_levels == 0, vertical)
 validate_quad_convexity(elem_nodes, nodes_lon, nodes_lat)
-check_side_grid(sides, elem_nodes, dry_sides=(side_levels == 0))
+check_side_grid(sides, elem_nodes)
 
 n2e, n2e_count = build_node_to_elems(nodes_lon.size, elem_nodes)
 mesh = Mesh(
@@ -198,18 +199,22 @@ A seam (periodic wrap), a bipolar fold, or a joint between rotated tiles require
 - **Shared corner nodes.** Both cells across the joint must reference the same two corner node ids in `elem_nodes` (no coincident duplicate nodes).
 - **One side id.** In `point_ids`, both cells must pass the same canonical point id for the shared side. Where a model stores a side twice (in a halo column, on a fold row, or on two tile edges), map every copy to the canonical point before calling `compact_sides`.
 - **Sign where axes turn round.** Whenever the local axis of the neighbouring cell points opposite to the canonical stored velocity on that side (for example, north-to-north across a bipolar fold, or west-to-west between rotated tiles), set `cell_side_sign` to `-1` in the cell whose axis is reversed. Because all sides live in one flat array `u (S,)`, a side that is an east (`+xi`) side of one tile and a south (`+eta`) side of another works naturally with one id and the matching sign (`+1` or `-1` so their outward signs are opposite).
-- **Side identity is by point id, not by corner nodes.** Beside a dry pivot of a T-fold, two distinct dry faces can share the same two corner nodes and keep two separate side ids. `check_side_grid` allows two single-cell sides on one geometric edge only when `dry_sides` marks both of them as dry; everywhere else two ids on one edge raise `ValueError`.
+- **Side identity is by point id, not by corner nodes.** Beside a dry pivot of a T-fold, two distinct dry faces can share the same two corner nodes and keep two separate side ids. `check_side_grid` allows two single-cell sides on one geometric edge only when `closed_sides` marks both of them as closed; everywhere else two ids on one edge raise `ValueError`.
 
 ---
 
 ## 6. Shore, open edges, and the optional dry ring
 
-A side that belongs to only one wet cell is either a **closed shore** (adjacent to land) or an **open boundary** (adjacent to the edge of a regional domain or crop). The topology alone cannot distinguish them, so the reader decides:
+A side that belongs to only one wet cell is either a **closed shore** (adjacent to land) or an **open boundary** (adjacent to the edge of a regional domain or crop). The topology alone cannot distinguish them, so the reader decides via `SideGrid.closed_sides`:
 
-- Pass `dry_sides` to `check_side_grid` with `True` on every side closed at all levels.
+- Set `closed_sides` (`(S,)` `bool`) to `True` on every side closed at all levels, and `False` on every open side (both interior sides and open-boundary edges).
 - Set `u` to `0.0` on every closed side (and at every closed level in 3-D) in `read_velocities`.
 - Many models store as many U and V points as cells, so the last row or column of sides is in no array. Add these sides yourself: as closed sides with speed 0 where the model has a wall, or leave the outermost cells out so that every cell has its four sides.
 - Leave open-boundary sides with their model velocity. A particle that crosses an open edge leaves the mesh and becomes `OUTSIDE` (`OUT_OF_BOUNDS` or `INTERPOLATION_FAILED` if an RK stage leaves first).
+
+**What depends on `closed_sides`.** `kelp.core.side_grid.coast_cells(sides, elem_nodes)` (called by `core/mesh.py:build_boundary_info`) derives two per-cell boolean flags from `closed_sides`: `at_side` (`mesh._elem_is_coastal`: wet cells with a closed side, used by `coastal_element` and `stochastic` beaching) and `near` (`mesh._elem_touches_coast`: wet cells that touch a closed side by a side or corner and have no open edge of their own, used by `on_failure` beaching and 3-D horizontal diffusion kick rejection at closed raster borders). A wrong `closed_sides` mask therefore produces wrong boundary behaviour without failing `check_side_grid`:
+- marking an open boundary edge as closed causes `on_failure` beaching to strand particles that exit through that open boundary and causes 3-D horizontal diffusion kicks across that edge to be rejected instead of exiting;
+- leaving a closed coast at the raster border (where there is no dry cell) marked `False` causes 3-D horizontal diffusion kicks across that wall to lose particles as `OUTSIDE` instead of rejecting them, and prevents `on_failure` beaching from stranding particles pushed over that wall.
 
 **Dry cells (optional ring).** Dry cells (`cell_levels[e] == 0`, placed at `n_wet .. E - 1`, `cell_sides = -1`, `cell_side_sign = 0`) are optional. The kernel returns `(0, 0, 0, True)` inside any dry cell, so a particle or RK stage that enters one reads zero velocity instead of failing immediately. A reader may append one ring of dry cells around the wet ocean (as `NemoReader` and `MitgcmReader` do), include all land cells of its grid as dry cells (as `tests/_side_reader.py` does), or omit dry cells altogether (`n_wet == E`). Never place dry cells outside an open boundary edge, or particles that should exit as `OUTSIDE` will stall there with zero velocity.
 
@@ -317,7 +322,7 @@ Besides `load_mesh`, `open_dataset`, and `read_velocities`, a reader may define 
 
 ## 12. What the checks find and what they cannot find
 
-`check_side_grid(sides, elem_nodes, dry_sides)` catches structural bugs at mesh load:
+`check_side_grid(sides, elem_nodes)` catches structural bugs at mesh load:
 
 - wrong array shapes or dtypes, or `n_wet` out of range;
 - dry cells placed before wet cells, non-zero levels in dry cells, or dry cells with side ids other than `-1` or signs other than `0`;
@@ -326,7 +331,7 @@ Besides `load_mesh`, `open_dataset`, and `read_velocities`, a reader may define 
 - a side belonging to zero or more than two wet cells;
 - two wet cells sharing a side id whose corner nodes for that side do not match (catches swapped W/E, S/N, x/y sides, or wrong corner winding);
 - two wet cells sharing a side id with the same outward sign (catches a missing `-1` across a fold or joint, or a single flipped sign);
-- two distinct side ids lying on the same two corner nodes when at least one is not marked in `dry_sides`;
+- two distinct side ids lying on the same two corner nodes when at least one is not marked in `sides.closed_sides`;
 - invalid `zw`, `cell_bottom_e3`, `side_kb`, or zero `side_e3` on a side open between two wet cells at that level.
 
 `check_side_grid` **cannot** see a mistake that leaves the topology consistent. The run then ends normally with wrong tracks. Examples:
@@ -347,17 +352,17 @@ Only integration tests against flows with known analytic solutions (such as soli
 - **Integrators:** only `euler`, `rk2`, and `rk4` are allowed (`rk45` is refused).
 - **Temporal reconstruction:** only `linear` is allowed (`pchip` is refused).
 - **Diffusion:** `uniform` horizontal diffusion is allowed in both 2-D and 3-D, and vertical mixing `A_z` (`az_enabled: true`) is allowed in 3-D (`az_const` works on every 3-D side-velocity mesh; `var_az` depends on `ReaderDeclaration.var_az`). In 3-D, `kh_zonal == kh_meridional` and `cell_metres != "porous"` are required; `em`, `m1`, unequal `kh_zonal` and `kh_meridional` in 3-D, and 3-D diffusion with `cell_metres == "porous"` are refused. When a 3-D run uses a positive `Kh`, `side_checks.kick_length_warning` warns if `3 sqrt(2 Kh |dt|)` exceeds the shortest geometric side of the wet cells (`nemo.md` Section 4b).
-- **Beaching:** refused (`numerics.beaching.enabled: true`).
+- **Beaching:** supported in both 2-D and 3-D when `beaching.criteria` includes `on_failure` (alone or with `coastal_element` or `stochastic`); `depth` in `criteria`, missing `on_failure`, and `use_eta`, `dry_mask_var`, or `zone_depth` are refused (`beaching.md` §6). `SideGrid.closed_sides` supplies the coastal flags via `coast_cells`.
 - **Element search:** `elem_search: walk` is refused in 3-D (allowed in 2-D).
 - **Vertical u/v interpolation:** only `mode.uv_vertical: layer` is allowed (`linear` is refused).
 - **`mode.max_levels` in 3-D:** any value smaller than `sides.vertical.zw.size` is refused (the 3-D step uses all interfaces of the mesh).
 - **Vertical grid:** `sides.vertical` must be `None` or `ZLevelSides`; a 3-D run (`mode.Fdrift3D: true`) on a mesh with `sides.vertical is None` is refused.
 - **`numerics.uv_interp`:** automatically set to `"side"` from `velocity_layout`; an explicit other value in YAML is refused at load, and `side` with a reader that has no velocities on cell sides is refused by the run and by `kelp info`.
 - **Physics modules:** any C-grid reader gets the side-velocity module support automatically with no reader-specific code (`nemo.md` §5b):
-  - in 3-D (`mode.Fdrift3D: true`), `buoyancy` (prescribed speeds and settling laws), `dvm`, `biofouling`, `regulated_sinking`, and `bgc_traits` are allowed (`engine/capabilities.py` rows `side_3d_*`), using each containing cell's floor minus `BED_GAP` (`1e-3 m`), its layer thickness (`cell_thickness`), `dz_min` across all wet cells, and cell scalar values from `read_scalar_fields` (with the lowest wet layer holding at the bed); every other module is refused in 3-D by row `side_3d`;
+  - in 3-D (`mode.Fdrift3D: true`), `buoyancy` (prescribed speeds and settling laws), `dvm`, `biofouling`, `regulated_sinking`, `bgc_traits`, `windage`, and `stokes` (`source: waves`) are allowed (`engine/capabilities.py` rows `side_3d_*`), using each containing cell's floor minus `BED_GAP` (`1e-3 m`), its layer thickness (`cell_thickness`), `dz_min` across all wet cells, and cell scalar values from `read_scalar_fields` (with the lowest wet layer holding at the bed); every other module is refused in 3-D by row `side_3d`;
   - in 2-D (`mode.Fdrift2D: true`), `windage`, `stokes` (including with uniform horizontal diffusion), and `bgc_traits` are allowed;
-  - in both, any step ending in a dry cell marks the particle `OUTSIDE` (`OUT_OF_BOUNDS`) at its step-start position, and a particle released in a dry cell ends before the modules run (`tracking._end_on_land`);
-  - still refused on any side-velocity mesh: `windage` and `stokes` in 3-D, `oil`, `iceberg`, `sea_ice`, and using the C-grid reader itself in `data.aux_streams` (stream readers are `cf_latlon`, `fesom2`, and `healpix`).
+  - in both, any step ending in a dry cell marks the particle `OUTSIDE` (`OUT_OF_BOUNDS`) at its step-start position when beaching is off, or strands it as `BEACHED` (reason `NONE`) when beaching is enabled (`tracking._end_on_land`), and a particle released in a dry cell ends `OUTSIDE` before modules or beaching act;
+  - still refused on any side-velocity mesh: `oil`, `iceberg`, `sea_ice`, and using the C-grid reader itself in `data.aux_streams` (stream readers are `cf_latlon`, `fesom2`, and `healpix`).
 
 ---
 

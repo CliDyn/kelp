@@ -21,19 +21,22 @@ onto T-points and no vector rotation is needed:
 - **Land.** Land has zero velocity. The mesh carries **one ring of dry cells**
   around the wet region; a particle that enters the ring or a column below its
   floor stays there, ALIVE, with zero velocity. Beyond the ring a stage
-  fails. Without a physics module (§5b), **particles on land are not
-  handled in the code**: filter them post
+  fails. Without a physics module and without beaching (§5b, `beaching.md` §6),
+  **particles on land are not handled in the code**: filter them post
   hoc (e.g. by the mesh's wet mask at the final position, or by a zero
   displacement over a record). Horizontal diffusion (`diffusion.scheme:
-  uniform`, 2-D) does not see the closed faces: without a physics module,
-  a kick into the dry ring leaves
+  uniform`, 2-D) does not see the closed faces: without a physics module and
+  without beaching, a kick into the dry ring leaves
   the particle there, ALIVE, and later kicks move it on; a kick past the ring
   is undone and the particle ends OUTSIDE (`OUT_OF_BOUNDS`). On FESOM meshes
   the coast is the mesh edge, so a kick across it ends the particle at once;
   here the first land cell is open to the kick. With a physics module, any
   step (including a 2-D diffusion kick) that ends on land ends the particle
-  OUTSIDE at its step-start position (Section 5b). In 3-D, horizontal diffusion kicks
-  into a dry cell or below the end cell's bed are rejected instead (Section 4b).
+  OUTSIDE at its step-start position (§5b); with `numerics.beaching` enabled
+  (`criteria: [on_failure]`), it strands as `BEACHED` at its step-start position
+  instead (`beaching.md` §6). In 3-D, horizontal diffusion kicks into a dry
+  cell, over a closed border of the raster, or below the end cell's bed are
+  rejected instead (§4b).
 - **Frames.** The Jacobian is taken in whatever frame the mesh nodes are in, so
   `mesh.rotation` (e.g. `fesom2`) works for the Arctic without any vector
   rotation. Above about 88 N the lon/lat cell geometry degenerates and the
@@ -196,11 +199,13 @@ NEMO `cgrid` and constant `az_const` on both):
 - **Horizontal kick and rejection.** The horizontal kick displaces each wet
   particle along a great circle using isotropic `Kh = kh_zonal = kh_meridional`
   while keeping its depth `z` in metres, then searches the mesh at the end
-  point. If the end point lies outside the mesh, the particle reverts to its
-  step-start position and ends `OUTSIDE` (`OUT_OF_BOUNDS`). If the end point
-  lies in a dry cell, or its depth exceeds the end cell's bed (`z > end.bed`),
-  the horizontal kick is rejected: the particle keeps its projected end-of-flow
-  position and cell, and any vertical kick acts in that column. Because only
+  point. If the end point lies in a dry cell, leaves the mesh from a cell beside
+  a closed side at the border of the raster (`core/side_grid.py:coast_cells`),
+  or has depth exceeding the end cell's bed (`z > end.bed`), the horizontal kick
+  is rejected: the particle keeps its projected end-of-flow position and cell,
+  and any vertical kick acts in that column. If the end point leaves the mesh
+  over an open edge, the particle reverts to its step-start position and ends
+  `OUTSIDE` (`OUT_OF_BOUNDS`). Because only
   the end point is tested, a single kick longer than one cell width can cross a
   wall one cell wide. When three standard deviations of one kick exceed the
   shortest geometric side of the wet cells (`3 sqrt(2 Kh |dt|) > shortest`,
@@ -277,11 +282,10 @@ Physics modules (`modules:`) run on the C-grid path in both 2-D and 3-D:
 
 - **3-D (`mode.Fdrift3D: true`):** `buoyancy` (both prescribed `w_sink` and
   water-dependent settling `law`), `dvm`, `biofouling`, `regulated_sinking`,
-  and `bgc_traits`. Every other module is refused in 3-D (capability row
-  `side_3d`).
+  `bgc_traits`, `windage`, and `stokes` (`source: waves`). Every other module is
+  refused in 3-D (capability row `side_3d`).
 - **2-D (`mode.Fdrift2D: true`):** `windage`, `stokes` (alone or together, and
-  with uniform horizontal diffusion), and `bgc_traits`. `windage` and `stokes`
-  are refused in 3-D.
+  with uniform horizontal diffusion), and `bgc_traits`.
 
 **Fields of the run's own output.** When a module reads a scalar of the run's
 own output once per step (temperature, salinity, nitrate, or plankton), the
@@ -304,41 +308,50 @@ held at the bed stops in front of it, at any sinking speed, and stays there whil
 the current points at the step; below a step down it starts in the slow water
 beside the closed side, and its way depends on `numerics.dt`. The path along the
 bed is good on a flat floor; the run gives no transport of bed particles up a
-slope, or across a shelf break (the log says so). Bed contact,
-`to_settled`, and `to_retired` use this same depth. The layer thickness
-(`layer_dz`) passed to modules is the containing cell's own thickness in that
-layer, including partial bottom cells. Preflight `dz_min` (which sets `dvm`
-sub-steps and layer-crossing guard bounds) is the smallest layer thickness over
-all wet cells, so a single thin partial bottom cell sets `dz_min` for the whole
-run.
+slope, or across a shelf break (the log says so). In 3-D runs with `windage` or
+`stokes`, a step that ends in a wet cell whose floor is shallower than the
+particle places the particle on that cell's bed (`floor - 1 mm`, before any
+diffusion kick and before the column step); waves and wind can lift a particle
+at the bed over a bottom step, which the current alone cannot do
+(`surface_drift/physics.md` §1.5). Bed contact, `to_settled`, and `to_retired`
+use this same depth. The layer thickness (`layer_dz`) passed to modules is the
+containing cell's own thickness in that layer, including partial bottom cells.
+Preflight `dz_min` (which sets `dvm` sub-steps and layer-crossing guard bounds)
+is the smallest layer thickness over all wet cells, so a single thin partial
+bottom cell sets `dz_min` for the whole run.
 
 **The coast and particles on land.** No ocean current crosses a
 closed cell side, but wind, waves, and the horizontal diffusion kick know of
-none. In a run with any physics module, a particle whose step ends in a
-dry cell (including after a horizontal diffusion kick) is marked `OUTSIDE` with
-reason `OUT_OF_BOUNDS` at the position where that step began, as on a FESOM2
-mesh; a particle released on land ends before the modules act on it, so it keeps
-its release weight and never counts as settled. At the end of the run, the log
-prints how many particles were pushed onto land and how many started in a land
-cell. Seeds further inland than the ring of dry cells lie outside the mesh: the
-`Seeds:` line at the start counts them, and they are `OUTSIDE` too. To tell a
-particle that reached the coast from one that left through the open edge of a
-regional mesh, look at its last position: within a cell of the edge of the domain
-it left, elsewhere it is ashore (a global grid has no open edge). A
-step that jumps over a strip of land and ends in water is not caught: choose
-`numerics.dt` so a particle moves by less than one cell per step. Without a
-physics module this coast rule is off: in 2-D a horizontal diffusion kick may
-place a particle in the first land cell, where it stays `ALIVE` (Section 1), while in
-3-D a horizontal kick into a dry cell or below the end cell's bed is rejected
-(Section 4b).
+none. In a run with any physics module (and beaching off), a particle whose step
+ends in a dry cell (including after a horizontal diffusion kick) is marked
+`OUTSIDE` with reason `OUT_OF_BOUNDS` at the position where that step began, as
+on a FESOM2 mesh; a particle released on land ends before the modules act on it,
+so it keeps its release weight and never counts as settled. With
+`numerics.beaching` enabled (`criteria: [on_failure]`, `beaching.md` §6), the
+same coast rule strands the particle as `BEACHED` (reason `NONE`) at its
+step-start position instead, in both 2-D and 3-D, with or without physics
+modules (seeds placed on land stay `OUTSIDE` / `OUT_OF_BOUNDS`), and
+`SideGrid.closed_sides` separates coasts at the raster border from open edges of
+a regional crop. At the end of the run, the log prints how many particles were
+pushed onto land (when beaching is off; with beaching on they are counted under
+`beached`) and how many started in a land cell. Seeds further inland than the
+ring of dry cells lie outside the mesh: the `Seeds:` line at the start counts
+them, and they are `OUTSIDE` too. A step that jumps over a strip of land and
+ends in water is not caught: choose `numerics.dt` so a particle moves by less
+than one cell per step. Without a physics module and without beaching, this
+coast rule is off: in 2-D a horizontal diffusion kick may place a particle in
+the first land cell, where it stays `ALIVE` (§1), while in 3-D a horizontal kick
+into a dry cell, over a closed raster border, or below the end cell's bed is
+rejected (§4b).
 
-**Limits.** `oil`, `iceberg`, `sea_ice` (both `pure` and `two_state`), `windage` and
-`stokes` in 3-D, beaching, unequal `kh_zonal` and `kh_meridional` in 3-D, 3-D
-diffusion with `nemo_partial_cells: porous`, `em`/`m1` diffusion, `rk45`, and
-`pchip` temporal reconstruction are refused (§6). Auxiliary streams
-(`data.aux_streams`) on a NEMO run use `reader: cf_latlon` (for example 10-m
-wind, wave fields, or shortwave radiation); NEMO itself is not a stream reader
-(stream readers are `cf_latlon`, `fesom2`, and `healpix`).
+**Limits.** `oil`, `iceberg`, `sea_ice` (both `pure` and `two_state`), beaching
+criteria without `on_failure` or with `depth`/`use_eta`/`dry_mask_var`/`zone_depth`,
+unequal `kh_zonal` and `kh_meridional` in 3-D, 3-D diffusion with
+`nemo_partial_cells: porous`, `em`/`m1` diffusion, `rk45`, and `pchip` temporal
+reconstruction are refused (§6). Auxiliary streams (`data.aux_streams`) on a
+NEMO run use `reader: cf_latlon` (for example 10-m wind, wave fields, or
+shortwave radiation); NEMO itself is not a stream reader (stream readers are
+`cf_latlon`, `fesom2`, and `healpix`).
 
 **Example: a sinking grain in 3-D** (settling law reading cell temperature and
 salinity from `grid_T`):
@@ -419,6 +432,67 @@ modules:
     wind_factor: 0.03
 ```
 
+**Example: 3-D wind, waves, buoyancy, and beaching** (floating objects kept at
+the surface, 10-m wind and wave product on `cf_latlon` streams, stranding on
+land):
+
+```yaml
+mode:
+  Fdrift2D: false
+  Fdrift3D: true
+  time_dir: 1.0
+numerics:
+  dt: 1800.0
+  integrator: rk4
+  temporal_interp: true
+  beaching:
+    enabled: true
+    criteria: [on_failure]
+    resuspension: never
+mesh:
+  type: nemo
+  nemo_grid: cgrid
+  meshpath: path/to/mesh_mask.nc
+data:
+  ncinput: path/to/ORCA05_5d_grid_T.nc
+  inicloud: path/to/drifters_3d.dat
+  output_path: surface_drift_3d.zarr
+  time_stamp: centre
+  time_window: 5 d
+  aux_streams:
+    atmos:
+      reader: cf_latlon
+      path: path/to/wind_10m_*.nc
+      variables:
+        u10: u10
+        v10: v10
+      time_averaging: instant
+    waves:
+      reader: cf_latlon
+      path: path/to/waves_*.nc
+      variables:
+        ust0: ust
+        vst0: vst
+        hs: swh
+        tm01: mp1
+      time_averaging: instant
+time:
+  start_time_idx: 0
+  n_steps: 480
+modules:
+  buoyancy:
+    w_sink: {source: constant, value: -0.004}
+    surface_outcome: to_surfaced
+    bed_outcome: clamp_alive
+  windage:
+    stream: atmos
+    wind_factor: 0.03
+    stokes_attribution: fitted_without_stokes
+  stokes:
+    stream: waves
+    profile: phillips
+```
+
 ## 6. Refusals
 
 | what | message source |
@@ -428,11 +502,11 @@ modules:
 | `sample_vars` (and `statistics.variables`) on non-T points | reader |
 | `Fdrift3D` with `nemo_grid: tpoint` | reader (`NemoReader.check_run`, via `side_checks.refuse_run`, also in `kelp info`) |
 | `rk45`, `temporal_reconstruction` other than linear, `em`/`m1` diffusion | `side_checks.refuse_run` (also in `kelp info`) |
-| `kh_zonal != kh_meridional` in 3-D (`"kh_zonal != kh_meridional in 3-D (...; give both the same value)"`), 3-D diffusion with `nemo_partial_cells: porous` (`"diffusion in 3-D with the depth of partial cells on the full layer (cell_metres 'porous')"`), beaching | same |
+| `kh_zonal != kh_meridional` in 3-D (`"kh_zonal != kh_meridional in 3-D (...; give both the same value)"`), 3-D diffusion with `nemo_partial_cells: porous` (`"diffusion in 3-D with the depth of partial cells on the full layer (cell_metres 'porous')"`), `beaching.criteria` without `on_failure` or with `depth` (`"beaching.criteria ... (give on_failure, which strands a step that ends on land, alone or with coastal_element or stochastic; depth has no meaning on fixed levels)"`), `beaching.use_eta` / `dry_mask_var` / `zone_depth` (`"beaching.use_eta, dry_mask_var and zone_depth (nothing falls dry on fixed levels)"`) | same |
 | `diffusion.var_az` with `nemo_grid: tpoint` (`"diffusion.var_az: mesh.type 'nemo' reads A_z with nemo_grid: cgrid only; use the constant az_const"`), `diffusion.az_enabled` in 2-D, `var_az` absent from dataset, `var_az` not on W points (`"diffusion.var_az='...' ...; A_z must be given at the layer interfaces (the W points: votkeavt, avt, difvho)"`), or missing values at wet interfaces above the sea floor (`"diffusion.var_az='...': <n> wet cells have no value at an interface above their sea floor in ..."`) | `readers.check_az_source` / `NemoReader.check_var_az` (also in `kelp info` and `FlowSampler`) |
 | `data.ncinput_scalars` with `nemo_grid: tpoint` (`"data.ncinput_scalars: the reader of mesh.type 'nemo' with nemo_grid 'tpoint' takes no separate files for scalars"`), or scalar files whose horizontal size or timestamps differ from grid_U | `readers._open_run_dataset` / `NemoReader.open_dataset` |
 | `elem_search: walk` in 3-D, `mode.uv_vertical: linear`, cutting `mode.max_levels` in 3-D | same |
-| `oil`, `iceberg`, `sea_ice` (`pure` and `two_state`), and `windage` / `stokes` in 3-D (2-D allowed) | `engine/capabilities.py`, `engine/registry.py` (`load_config`, also in `kelp info`) |
+| `oil`, `iceberg`, `sea_ice` (`pure` and `two_state`) | `engine/capabilities.py`, `engine/registry.py` (`load_config`, also in `kelp info`) |
 | `data.aux_streams` with `reader: nemo` (use `cf_latlon`; stream readers are `cf_latlon`, `fesom2`, `healpix`) | `load_config` (also in `kelp info`) |
 | `uv_interp` other than `side` with `nemo_grid: cgrid` (legacy YAML spelling `nemo_cgrid` accepted) | `load_config` |
 
@@ -503,11 +577,12 @@ library with DAP support (ORCA2). See `utils/README.md`.
   search); the fixed-geometry warning above is the current behaviour.
 - Eddy-induced (bolus) velocity as an option: only the file's resolved
   velocity is advected.
-- Beaching on the C-grid.
-- `windage` and `stokes` in 3-D, `oil`, `iceberg`, `sea_ice`, and auxiliary forcing streams
-  on the C-grid mesh itself.
-- Mirror horizontal diffusion kicks at land faces in 2-D (in 3-D, horizontal
-  kicks into land or below the bed are rejected, Section 4b).
+- `oil`, `iceberg`, `sea_ice`, and auxiliary forcing streams on the C-grid mesh
+  itself.
+- Mirror horizontal diffusion kicks at land faces in 2-D (with `beaching`,
+  `criteria: [on_failure]` and `resuspension: auto` hold particles at the shore
+  in 2-D, `beaching.md` §6; in 3-D, horizontal kicks into land or below the bed
+  are rejected, §4b).
 - In-kernel time blend for time-aware runs (the blend is a whole-field blend
   per stage) and region crops of the rasters in the loop.
 - AGRIF nests, s-coordinates, ice-shelf cavities, ORCA grids whose land

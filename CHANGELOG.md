@@ -9,6 +9,47 @@ the tracker was developed privately from 2026-06.
 
 ### Added
 
+- **Beaching and resuspension on C-grid (side-velocity) meshes**
+  (`docs/beaching.md` §6, `docs/nemo.md` §5b, `docs/mitgcm.md` §6,
+  `docs/writing_a_cgrid_reader.md`). `numerics.beaching` runs in 2-D and 3-D on
+  `mesh.nemo_grid: cgrid` and `mesh.type: mitgcm`:
+  - `SideGrid.closed_sides` (`(S,)` bool, required; replaces the `dry_sides`
+    argument of `check_side_grid`) records which cell sides are closed (land
+    behind the side, including closed walls at the border of a model raster
+    without dry cells) and distinguishes coasts from open edges of regional
+    crops (`core/side_grid.py:coast_cells`, called by `build_boundary_info`).
+  - `beaching.criteria` must include `on_failure` (alone or with
+    `coastal_element` or `stochastic`); `depth`, `use_eta`, `dry_mask_var`, and
+    `zone_depth` are refused on fixed levels (`depth_min` and
+    `rewet_hysteresis` have no effect). Every wet cell counts as under water
+    for resuspension (`never`, `auto`, `stochastic`, `auto_or_stochastic`), so
+    `auto` with `min_wet_steps: 1` turns the coast into a wall where particles
+    wait.
+  - A step ending in a dry cell or leaving the mesh over a closed raster border
+    strands as `BEACHED` (reason `NONE`) at the step-start position and depth,
+    with or without physics modules; seeds placed on land stay `OUTSIDE` /
+    `OUT_OF_BOUNDS`. In 3-D horizontal mixing, kicks over a closed raster
+    border are rejected like kicks into dry cells instead of losing particles
+    as `OUTSIDE`.
+- **3-D windage and Stokes drift on C-grid (side-velocity) meshes**
+  (`docs/surface_drift/physics.md` §1.5, `docs/nemo.md` §5b, `docs/mitgcm.md`
+  §6). `modules.windage` and `modules.stokes` (`source: waves`) run in 3-D
+  z-level runs on `mesh.nemo_grid: cgrid` and `mesh.type: mitgcm` through
+  `side_step_3d` (`rk_driver.generic_step` family `"side_3d"`, refusing
+  velocity locks):
+  - At every Runge-Kutta stage, the depth in metres below the resting sea
+    surface (`z = 0`) is measured in the cell containing the stage position
+    (including partial bottom cells; on the full reference layer under
+    `mesh.nemo_partial_cells: porous`).
+  - At the end of a step with velocity terms, every wet alive particle below
+    its cell's bed is placed on that bed (`floor - 1 mm`, before any diffusion
+    kick and before the column step), so waves and wind can lift a particle at
+    the bed over a bottom step.
+  - `modules.windage` adds a third preflight warning in 3-D runs without a
+    lifting module and without vertical diffusion when seeds lie within the
+    wind's reach (including `z = 0`), noting that downward ocean motion carries
+    passive particles out of the wind's reach and advising `modules.buoyancy`
+    with negative `w_sink` and `surface_outcome: to_surfaced`, or a 2-D run.
 - **3-D horizontal and vertical mixing on C-grid (side-velocity) meshes**
   (`docs/nemo.md` Section 4b, `docs/mitgcm.md` Section 4, `docs/diffusion.md`
   Sections 3, 5, 6, 7). Three-dimensional runs on `mesh.nemo_grid: cgrid` and

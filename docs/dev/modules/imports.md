@@ -33,7 +33,7 @@ backends/numba/ops_numba.py ← api.ops, numerics.diffusion (numpy, numba, llvml
 backends/numba/fingerprint.py ← backends.numba.ops_numba (numpy, numba, llvmlite)
 backends/numba/driver_gen.py ← api, backends.numba.{ops_numba,fingerprint} (numpy)
 backends/numba/hook_drivers.py ← api, backends.numba.{driver_gen,fingerprint}, numerics.diffusion (numpy)
-backends/numba/rk_driver.py ← numerics.{integrators,interpolate,vertical} (numpy, numba; named exceptions of the backends boundary; imported only by numerics.integrators._run_generic)
+backends/numba/rk_driver.py ← numerics.{integrators,interpolate,vertical} (lazy: numerics.side_velocity inside generic_step; numpy, numba; named exceptions of the backends boundary; imported only by numerics.integrators._run_generic)
 engine/status.py          ← particles
 engine/coast.py           ← core.geometry, core.mesh, core.particles
 engine/resources.py       ← standalone

@@ -481,10 +481,12 @@ the validation campaign and the `-m slow` cross-checks against Parcels.
 - **NEMO reader and C-grid meshes** — NEMO output on its own Arakawa C-grid
   (`mesh.nemo_grid: cgrid`), with the side fluxes interpolated exactly
   (`uv_interp: side`); 2D and 3D (z-levels with partial cells), regional boxes
-  and global ORCA layouts (seam, north fold), and physics modules in 3D
-  (`buoyancy`, `dvm`, `biofouling`, `regulated_sinking`, `bgc_traits`) and 2D
-  (`windage`, `stokes`, `bgc_traits`); transport and topology validated on
-  ORCA05 and eORCA025 output ([`docs/nemo.md`](docs/nemo.md)). Structured
+  and global ORCA layouts (seam, north fold), beaching and resuspension
+  ([`docs/beaching.md`](docs/beaching.md) §6), and physics modules in 3D
+  (`buoyancy`, `dvm`, `biofouling`, `regulated_sinking`, `bgc_traits`,
+  `windage`, `stokes`) and 2D (`windage`, `stokes`, `bgc_traits`); transport
+  and topology validated on ORCA05 and eORCA025 output
+  ([`docs/nemo.md`](docs/nemo.md)). Structured
   C-grid models map onto an unstructured quadrilateral mesh with `Mesh.sides`
   ([`docs/writing_a_cgrid_reader.md`](docs/writing_a_cgrid_reader.md)). The
   default NEMO T-point path (`nemo_grid: tpoint`) is early 2D work.
@@ -520,7 +522,8 @@ the validation campaign and the `-m slow` cross-checks against Parcels.
   surface/bottom boundaries, from a constant or a model field (FESOM2 `Av` or
   NEMO `cgrid` W-point `votkeavt`/`avt`/`difvho`); counter-based RNG, so results
   are reproducible regardless of thread count.
-- **Beaching and resuspension** by several combinable criteria.
+- **Beaching and resuspension** by several combinable criteria, in 2D and 3D on
+  node, element, and C-grid side-velocity meshes ([`docs/beaching.md`](docs/beaching.md)).
 - **Pole-safe tracking** — an optional rotated frame moves the lon/lat
   singularity off the ocean for Arctic / transpolar runs; output is geographic.
 - **Scalar sampling along trajectories** — temperature, salinity, or any

@@ -50,9 +50,14 @@ windage factor (a fraction: `0.03` is 3 %):
 
 #### What a floating object needs in 3-D
 
-An object that floats needs two modules in a 3-D run: `windage` pushes only what
-is in its top `D` metres and does not lift anything. `modules.buoyancy` brings the
-object up and keeps it there:
+A passive particle in a 3-D run follows the water and does not stay at the
+surface; a few centimetres of downward motion already weaken a wind drift with
+the default taper of `0.1 m`, and with `depth: surface_only` the wind is lost in
+the first steps on every mesh. Placing seeds at `z = 0` without a lifting
+module is therefore not enough in a 3-D run.
+
+For floating objects, use a 2-D run, or pair `windage` with a rising speed in
+`modules.buoyancy` (`w_sink` below 0):
 
 ```yaml
 modules:
@@ -65,14 +70,26 @@ modules:
     wind_factor: 0.03
 ```
 
-Without it, seeds at 1 m depth drift with the current alone, and vertical
-diffusion mixes the objects down: with `A_z` = 0.01 m2 s-1, 3 % of a 10 m/s wind
-over a current of 0.1 m/s moved them 14 km in two days in place of 69 km (68 km
-with the block above). `surface_outcome: clamp_alive` lets the mixing take them
-down again and gives the full wind only from about `|w_sink|` = 0.05 m/s on. The
-run and `kelp info` warn when seeds lie below the reach of the wind (`N of N
-seeds`) or vertical diffusion is on, and no module lifts the particles. A 2-D run
-needs none of this: every particle is at the surface.
+Without vertical diffusion, a negative `w_sink` with `surface_outcome: clamp_alive`
+(or `to_surfaced`) keeps the particles at the surface and gives practically the
+2-D tracks. With vertical diffusion enabled, `surface_outcome: clamp_alive` lets
+mixing take particles down again (giving the full wind only from about `|w_sink| = 0.05 m/s`
+on), whereas `to_surfaced` holds them at `z = 0`: with `A_z = 0.01 m^2/s`, 3 %
+of a 10 m/s wind over a 0.1 m/s current moved passive particles 14 km in two
+days instead of 69 km (68 km with the `to_surfaced` block above).
+
+When no module lifts the particles in a 3-D run, the run and `kelp info` emit
+up to three warnings from `modules.windage` (`src/kelp/modules/windage.py:_warn_below`):
+1. seeds placed below the reach of the wind (`<below> of <n> seeds lie below the reach of the wind, ...`);
+2. vertical diffusion enabled (`the vertical diffusion mixes the particles down and the wind acts only <reach>, ...`);
+3. seeds within the reach of the wind (including `z = 0`) with vertical
+   diffusion off:
+   ```text
+   modules.windage: nothing keeps the particles at the surface: where the water moves down it takes them along, and the wind acts only <reach>; valid: modules.buoyancy with a w_sink below 0 and surface_outcome: to_surfaced, or a 2-D run
+   ```
+   where `<reach>` is `at the surface (z = 0)` for `depth: surface_only` or
+   `in the top <depth> m` for a taper. A 2-D run needs no buoyancy module
+   because every particle stays at the surface.
 
 An object at the surface has the status `surfaced`, not `alive`. **In-run statistics count
 `alive` particles by default, so the presence map of such a run stays empty** unless its
@@ -216,6 +233,35 @@ attribute `stokes_velocity_caveat` ([§6.2](output.md)):
 - If the ocean model was **not** coupled to a wave model, that opposing
   Eulerian response is missing, and adding Stokes drift on top of the
   uncoupled currents overstates the net wave-induced transport.
+
+### 1.5 Side-velocity (C-grid) meshes in 3-D
+
+On a 3-D side-velocity mesh (`mesh.nemo_grid: cgrid`, `mesh.type: mitgcm`;
+[nemo.md](../nemo.md) §5b), `windage` and `stokes` (`source: waves`) enter
+every Runge-Kutta stage right after the ocean velocity is interpolated:
+
+- **Depth below the resting sea surface.** The depth `d` passed to the windage
+  taper and the Stokes profile is measured below the resting sea surface
+  `z = 0 = zw[0]` (fixed z-levels; sea-surface height is not in the mesh
+  geometry). At every stage, `d` is converted from the stage's fractional level
+  `s` in the cell containing the stage position, so a partial bottom cell uses
+  its own thickness. With `mesh.nemo_partial_cells: porous`, the depth inside a
+  partial bottom cell is measured on the full reference layer.
+- **Vertical coordinate and bottom steps.** As for the ocean current alone, the
+  fractional level `s` is kept across cell sides and the added horizontal drift
+  receives no vertical velocity of its own (the same approximation as on node
+  meshes). At the end of a step with velocity terms, every alive particle in a
+  wet cell whose depth exceeds that cell's bed (`floor - 1 mm`) is placed on
+  that bed (`numerics/side_velocity.py:into_column`, before any diffusion kick
+  and before the column step). As a consequence, waves and wind can lift a
+  particle at the bed over a bottom step, which the ocean current alone cannot
+  do.
+- **Coasts and trial points.** A trial point of an intermediate Runge-Kutta
+  stage on land or below the floor does not end the particle (it sees zero ocean
+  velocity plus the added drift). At the end of the step, a particle in a dry
+  cell ends `OUTSIDE` (`OUT_OF_BOUNDS`) at its step-start position without
+  beaching, or strands as `BEACHED` with `numerics.beaching` enabled
+  ([missing_data.md](missing_data.md) §4.2, [beaching.md](../beaching.md) §6).
 
 ## 5. Backward runs and particle densities
 

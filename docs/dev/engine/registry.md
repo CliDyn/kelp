@@ -64,31 +64,33 @@ Imports only the standard library and `kelp.core.config.resolve_composition`.
   5. `side_3d_biofouling` — `numba`, `side`, `z_level`, `module="biofouling"` → allowed (`_SIDE_3D`);
   6. `side_3d_regulated_sinking` — `numba`, `side`, `z_level`, `module="regulated_sinking"` → allowed (`_SIDE_3D`);
   7. `side_3d_bgc_traits` — `numba`, `side`, `z_level`, `module="bgc_traits"` → allowed (`_SIDE_3D`);
-  8. `side_3d` — `numba`, `side`, `z_level`, `module="*"` → disallowed (`"with velocities on the cell sides a 3-D run takes buoyancy, dvm, biofouling, regulated_sinking and bgc_traits; windage and stokes run in 2-D"`);
-  9. `buoyancy_2d` — `*`, `2d`, `module="buoyancy"` → disallowed (`"buoyancy needs a 3-D run (mode.Fdrift3D: true)"`);
-  10. `buoyancy_sigma` — `numba`, `fesomc`, `sigma`, `module="buoyancy"` → allowed (`"the vertical column step on the end-of-step sigma column"`);
-  11. `dvm_2d` — `*`, `2d`, `module="dvm"` → disallowed (`"diel migration needs a 3-D run (mode.Fdrift3D: true)"`);
-  12. `dvm_sigma` — `numba`, `fesomc`, `sigma`, `module="dvm"` → allowed (`"the vertical column step on the end-of-step sigma column"`);
-  13. `buoyancy_v3_2d` — `*`, `2d`, `module="buoyancy/v3"` → disallowed (`"buoyancy with a settling law needs a 3-D run (mode.Fdrift3D: true)"`);
-  14. `oil_fesom2_2d` — `numba`, `fesom2`, `2d`, `module="oil"` → allowed (`"oil on the FESOM2 mesh"`);
-  15. `oil_fesom2_z` — `numba`, `fesom2`, `z_level`, `module="oil"` → allowed (`"oil on the FESOM2 mesh"`);
-  16. `oil_healpix_2d` — `numba`, `healpix`, `2d`, `module="oil"` → allowed (`"oil on the HEALPix dual mesh"`);
-  17. `oil_healpix_z` — `numba`, `healpix`, `z_level`, `module="oil"` → allowed (`"oil on the HEALPix dual mesh"`);
-  18. `oil_other` — any, `module="oil"` → disallowed (`"oil runs on fesom2 or healpix meshes (z-levels in 3-D) in this version"`);
-  19. `iceberg_fesom2` — `numba`, `fesom2`, any vertical, diffusion `off`, `module="iceberg"` → allowed;
-  20. `iceberg_healpix` — `numba`, `healpix`, any vertical, diffusion `off`, `module="iceberg"` → allowed;
-  21. `iceberg_other` — any, diffusion `off`, `module="iceberg"` → disallowed (`"icebergs run on fesom2 or healpix meshes (z-levels in 3-D) in this version"`);
-  22. `iceberg_diffusion` — any, `module="iceberg"` → disallowed (refusing diffusion on bergs);
-  23. `biofouling_2d` — `*`, `2d`, `module="biofouling"` → disallowed (`"the module moves particles in the vertical and needs a 3-D run; valid: mode.Fdrift3D true"`);
-  24. `regulated_sinking_2d` — `*`, `2d`, `module="regulated_sinking"` → disallowed (`"the module moves particles in the vertical and needs a 3-D run; valid: mode.Fdrift3D true"`);
-  25. `fesomc_sigma` — `numba`, `fesomc`, `sigma`, `module="*"` → disallowed (`"no other module supports sigma coordinates in this version"`);
-  26. `sea_ice_two_state_fesom2` — `numba`, `fesom2`, any vertical, `module="sea_ice/two_state"` → allowed (`"two-state ice on the FESOM2 node mesh"`);
-  27. `sea_ice_two_state_healpix` — `numba`, `healpix`, any vertical, `module="sea_ice/two_state"` → allowed (`"two-state ice on the HEALPix dual mesh"`);
-  28. `sea_ice_two_state_other` — any, `module="sea_ice/two_state"` → disallowed (`"two-state ice runs on fesom2 or healpix (z-levels in 3-D) in this version"`);
-  29. `sea_ice_fesom2` — `numba`, `fesom2`, `2d`, diffusion `off`, `module="sea_ice/pure"` → allowed (`"pure-ice mode on the FESOM2 node mesh"`);
-  30. `sea_ice_healpix` — `numba`, `healpix`, `2d`, diffusion `off`, `module="sea_ice/pure"` → allowed (`"pure-ice mode on the HEALPix dual mesh"`);
-  31. `sea_ice_other` — any, `module="sea_ice/pure"` → disallowed (`"pure-ice mode runs 2-D on fesom2 or healpix with horizontal diffusion off in this version"`);
-  32. `default` — any → allowed.
+  8. `side_3d_windage` — `numba`, `side`, `z_level`, `module="windage"` → allowed (`_SIDE_3D`);
+  9. `side_3d_stokes` — `numba`, `side`, `z_level`, `module="stokes"` → allowed (`_SIDE_3D`);
+  10. `side_3d` — `numba`, `side`, `z_level`, `module="*"` → disallowed (`"with velocities on the cell sides a 3-D run takes buoyancy, dvm, biofouling, regulated_sinking, bgc_traits, windage and stokes"`);
+  11. `buoyancy_2d` — `*`, `2d`, `module="buoyancy"` → disallowed (`"buoyancy needs a 3-D run (mode.Fdrift3D: true)"`);
+  12. `buoyancy_sigma` — `numba`, `fesomc`, `sigma`, `module="buoyancy"` → allowed (`"the vertical column step on the end-of-step sigma column"`);
+  13. `dvm_2d` — `*`, `2d`, `module="dvm"` → disallowed (`"diel migration needs a 3-D run (mode.Fdrift3D: true)"`);
+  14. `dvm_sigma` — `numba`, `fesomc`, `sigma`, `module="dvm"` → allowed (`"the vertical column step on the end-of-step sigma column"`);
+  15. `buoyancy_v3_2d` — `*`, `2d`, `module="buoyancy/v3"` → disallowed (`"buoyancy with a settling law needs a 3-D run (mode.Fdrift3D: true)"`);
+  16. `oil_fesom2_2d` — `numba`, `fesom2`, `2d`, `module="oil"` → allowed (`"oil on the FESOM2 mesh"`);
+  17. `oil_fesom2_z` — `numba`, `fesom2`, `z_level`, `module="oil"` → allowed (`"oil on the FESOM2 mesh"`);
+  18. `oil_healpix_2d` — `numba`, `healpix`, `2d`, `module="oil"` → allowed (`"oil on the HEALPix dual mesh"`);
+  19. `oil_healpix_z` — `numba`, `healpix`, `z_level`, `module="oil"` → allowed (`"oil on the HEALPix dual mesh"`);
+  20. `oil_other` — any, `module="oil"` → disallowed (`"oil runs on fesom2 or healpix meshes (z-levels in 3-D) in this version"`);
+  21. `iceberg_fesom2` — `numba`, `fesom2`, any vertical, diffusion `off`, `module="iceberg"` → allowed;
+  22. `iceberg_healpix` — `numba`, `healpix`, any vertical, diffusion `off`, `module="iceberg"` → allowed;
+  23. `iceberg_other` — any, diffusion `off`, `module="iceberg"` → disallowed (`"icebergs run on fesom2 or healpix meshes (z-levels in 3-D) in this version"`);
+  24. `iceberg_diffusion` — any, `module="iceberg"` → disallowed (refusing diffusion on bergs);
+  25. `biofouling_2d` — `*`, `2d`, `module="biofouling"` → disallowed (`"the module moves particles in the vertical and needs a 3-D run; valid: mode.Fdrift3D true"`);
+  26. `regulated_sinking_2d` — `*`, `2d`, `module="regulated_sinking"` → disallowed (`"the module moves particles in the vertical and needs a 3-D run; valid: mode.Fdrift3D true"`);
+  27. `fesomc_sigma` — `numba`, `fesomc`, `sigma`, `module="*"` → disallowed (`"no other module supports sigma coordinates in this version"`);
+  28. `sea_ice_two_state_fesom2` — `numba`, `fesom2`, any vertical, `module="sea_ice/two_state"` → allowed (`"two-state ice on the FESOM2 node mesh"`);
+  29. `sea_ice_two_state_healpix` — `numba`, `healpix`, any vertical, `module="sea_ice/two_state"` → allowed (`"two-state ice on the HEALPix dual mesh"`);
+  30. `sea_ice_two_state_other` — any, `module="sea_ice/two_state"` → disallowed (`"two-state ice runs on fesom2 or healpix (z-levels in 3-D) in this version"`);
+  31. `sea_ice_fesom2` — `numba`, `fesom2`, `2d`, diffusion `off`, `module="sea_ice/pure"` → allowed (`"pure-ice mode on the FESOM2 node mesh"`);
+  32. `sea_ice_healpix` — `numba`, `healpix`, `2d`, diffusion `off`, `module="sea_ice/pure"` → allowed (`"pure-ice mode on the HEALPix dual mesh"`);
+  33. `sea_ice_other` — any, `module="sea_ice/pure"` → disallowed (`"pure-ice mode runs 2-D on fesom2 or healpix with horizontal diffusion off in this version"`);
+  34. `default` — any → allowed.
   `buoyancy_sigma` and `dvm_sigma` must precede `fesomc_sigma` so prescribed-speed buoyancy and dvm are accepted on FESOM-C 3-D sigma runs while `buoyancy/v3` (settling-law mode), `biofouling`, `regulated_sinking`, and other modules fall through to `fesomc_sigma`; `buoyancy_v3_2d`, `biofouling_2d`, and `regulated_sinking_2d` precede `fesomc_sigma` to refuse 2-D runs. **Refusal order in 2-D and on sigma:** `buoyancy_v3_2d` / `biofouling_2d` / `regulated_sinking_2d` refuse 2-D and `fesomc_sigma` refuses sigma, also where an `update_state` kernel reads `layer_dz` (sampled-water settling-law buoyancy, `biofouling`, `regulated_sinking`): before `_check_kernels` (step 4 of `resolve_modules`) raises its refusal of `layer`, `layer_dz` and `on_bed` (`reads layer_dz; layer, layer_dz and on_bed need a 3-D z-level run`) it calls `check_capabilities`, so that text is raised only for a module whose run the matrix allows. The six `sea_ice_*` rows come after `fesomc_sigma` (a FESOM-C 3-D run answers with `fesomc_sigma`, an RK45 run with `rk45`) and before `default`. No row refuses HEALPix by mesh. `check_capabilities(facts, module_names, rows=None, *, capability_names=None)` evaluates modules in sorted name order, matching `CapabilityRow.module` against `capability_names[name]` when given (while keeping the module name in the returned dict and error messages).
 - **Generated documentation table (`render_markdown`):** renders `ROWS` as the Markdown table embedded between markers in [../architecture.md](../../architecture.md), pinned against the code by `tests/test_engine_capabilities.py::test_docs_table_is_rendered`.
 

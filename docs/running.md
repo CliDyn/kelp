@@ -196,9 +196,9 @@ pulse is refused, shard 0 included (`configuration/data.md` §5).
   true depth of a slope can lie some metres under it. On a sigma mesh (FESOM-C) the line
   says "deeper than the still-water depth" and gives no warning, because the sea surface
   may stand higher; on a C-grid path (NEMO `nemo_grid: cgrid`, MITgcm) it says "on land or below the floor", where
-  the velocity is zero and a particle never moves; in a run with physics modules,
-  one on land ends as `outside` and one below the floor is brought back to it or above it
-  (`nemo.md` §5b).
+  the velocity is zero and a particle never moves; in a run with physics modules
+  or beaching, one on land ends as `outside` and a module brings one below the
+  floor back to it or above it (`nemo.md` §5b, `beaching.md` §6).
 - **A line that is no numbers** (a header line, commas between the columns) is refused with
   the file, the line and the way out: `remove the header line or start it with #`.
 - **A negative depth** is refused (`configuration/data.md` §5, `inicloud`), except when a
@@ -249,14 +249,17 @@ leaves the mesh like one that drifts out through an open boundary, and both are
 true`) tells them apart by its `criteria`: `coastal_element` and `on_failure` strand a
 particle at every edge of the mesh, at any depth, so the open boundary of a regional mesh
 counts as coast too, `depth` in water shallower than `depth_min` (`beaching.md`). On a
-C-grid path (NEMO `nemo_grid: cgrid`, MITgcm) no flow crosses a coast, so without physics modules `outside` is the open edge
-and the note is absent. In a run with physics modules,
+C-grid path (NEMO `nemo_grid: cgrid`, MITgcm) no flow crosses a coast, so without physics modules and without beaching `outside` is the open edge
+and the note is absent. In a run with physics modules and beaching off,
 wind, waves, or a horizontal diffusion kick can carry a particle onto land, where it ends
 `outside` (`OUT_OF_BOUNDS`) at its step-start position; the end of the run prints how many
-particles were pushed onto land and how many started in a land cell. How to tell the coast from the
-open edge in the output: `nemo.md` §5b.
+particles were pushed onto land and how many started in a land cell. With `numerics.beaching`
+enabled (`criteria: [on_failure]`, `beaching.md` §6), steps that end on land (in a dry cell or
+over a closed border of the raster) strand as `beached` instead and are counted on the `beached`
+line of the end report rather than under `outside`, while seeds that started in a land cell
+stay `outside`; open edges of a regional crop stay `outside`.
 
-On such a mesh a run without physics modules also counts, in a line of its own, the alive
+On such a mesh a run without physics modules and without beaching also counts, in a line of its own, the alive
 particles that `are on land or below the floor of their cell, where the velocity is zero`: seeds placed there,
 and the few whose step cut a corner of the coast (`mitgcm.md` §1).
 

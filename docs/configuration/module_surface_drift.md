@@ -59,13 +59,13 @@ modules:
     alongside two-state sea ice (`mode: two_state`), where water particles
     receive windage and frozen-in particles discard it.
   - Inherits the `velocity_add` run scope (`docs/aux_streams.md` §9):
-    `fesom2` and `healpix` (`dual`) in 2-D or 3-D z-level with
-    `mode.uv_vertical: layer`, and side-velocity C-grid meshes
-    (`mesh.nemo_grid: cgrid`, [nemo.md](../nemo.md) §5b) in 2-D only (with diffusion off or
-    `uniform` horizontal diffusion; refused in 3-D), `euler`/`rk2`/`rk4`, linear
-    time reconstruction, diffusion off or `uniform` with `split` (in 2-D RK2/RK4
-    runs on `fesom2`/`healpix` also `em`/`m1` with `split_rk`), any
-    `mesh.rotation`, `time.on_exhausted: stop`, and no horizontal-velocity
+    `fesom2`, `healpix` (`dual`), and side-velocity C-grid meshes
+    (`mesh.nemo_grid: cgrid`, `mesh.type: mitgcm`; [nemo.md](../nemo.md) §5b) in
+    2-D and 3-D z-level with `mode.uv_vertical: layer`, `euler`/`rk2`/`rk4`,
+    linear time reconstruction, diffusion off or `uniform` with `split`
+    (isotropic `kh_zonal == kh_meridional` in 3-D on side-velocity meshes;
+    in 2-D RK2/RK4 runs on `fesom2`/`healpix` also `em`/`m1` with `split_rk`),
+    any `mesh.rotation`, `time.on_exhausted: stop`, and no horizontal-velocity
     statistics consumers. Backward runs are allowed (`BackwardPolicy.ALLOW`).
   - A missing wind sample fails the particle (`OUTSIDE` /
     `INTERPOLATION_FAILED`, subject to `beaching.on_failure`) only where
@@ -137,8 +137,9 @@ modules:
     (`not in [0, 100] m`), invalid period (`< 0.1 s`), or `V_s = 0` fails the
     particle under both `on_missing` settings.
   - Inherits the `velocity_add` run scope (`docs/aux_streams.md` §9; on
-    side-velocity C-grid meshes such as `mesh.nemo_grid: cgrid`, runs in 2-D
-    only and is refused in 3-D, [nemo.md](../nemo.md) §5b) and is
+    side-velocity C-grid meshes such as `mesh.nemo_grid: cgrid` and
+    `mesh.type: mitgcm`, runs in both 2-D and 3-D z-level with `source: waves`,
+    [nemo.md](../nemo.md) §5b) and is
     refused with pure sea-ice mode (`modules.sea_ice` with `mode: pure`,
     `masked_primary_add`); allowed alongside two-state sea ice
     (`mode: two_state`), where frozen-in particles discard the Stokes term.

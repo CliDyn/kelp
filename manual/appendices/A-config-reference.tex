@@ -92,7 +92,7 @@ beaching & map & off & Beaching sub-configuration (below). \\
 \midrule \endhead
 enabled & bool & \code{false} & Master switch; when off, byte-identical to no diffusion. \\
 scheme & str & \code{uniform} & \code{uniform} / \code{em} (Euler--Maruyama) / \code{m1} (Milstein). Only \code{uniform} for the horizontal kick in 3-D. \\
-kh\_zonal, kh\_meridional & float & \code{0.0} & Constant diffusivities (\code{uniform} only), m$^2$/s. Every coast absorbs the random walk on node and element meshes unless beaching closes it (\cref{sec:diff-sphere}); in 3-D on side-velocity meshes the two values must be equal, and kicks into dry cells or below the bed are rejected. \\
+kh\_zonal, kh\_meridional & float & \code{0.0} & Constant diffusivities (\code{uniform} only), m$^2$/s. Every coast absorbs the random walk on node and element meshes (and in 2-D on side-velocity meshes) unless beaching closes it (\cref{sec:diff-sphere,sec:life-beach}); in 3-D on side-velocity meshes the two values must be equal, and kicks into dry cells, over closed raster borders, or below the bed are rejected. \\
 var\_kh\_zonal, var\_kh\_meridional & str & auto & Dataset diffusivity variable names (\code{em}/\code{m1}). \\
 dres\_m & float (m) & auto & Central-difference offset for the diffusivity gradient. \\
 seed & int & \code{0} & Counter-based RNG seed (\cref{sec:diff-rng}); restart-safe. \\
@@ -112,14 +112,14 @@ az\_guard\_f & float & \code{null} (\code{0.01}) & Factor $f$ of the bound $f\,\
 \normalfont Key & Type & Default & Description \\
 \midrule \endhead
 enabled & bool & \code{false} & Master switch (\cref{sec:life-beach}). \\
-criteria & list & \code{[depth]} & Any of \code{depth}, \code{coastal\_element}, \code{on\_failure}, \code{stochastic}; combined inclusively. \\
-depth\_min & float (m) & \code{0.3} & Strand when the column height falls below this. \\
-use\_eta & bool & \code{false} & Include sea level in the column height (needs an ssh field). \\
-dry\_mask\_var & str & none & Node variable marking dry cells ($>0.5$); strands (with the \code{depth} criterion) and blocks resuspension. \\
-zone\_depth & float (m) & auto & Near-shore zone for stochastic stranding; defaults to twice \conf{depth\_min}. \\
+criteria & list & \code{[depth]} & Any of \code{depth}, \code{coastal\_element}, \code{on\_failure}, \code{stochastic}; combined inclusively. On side-velocity C-grid meshes, \code{on\_failure} is required and \code{depth} is refused (\cref{sec:life-beach}). \\
+depth\_min & float (m) & \code{0.3} & Strand when the column height falls below this (no effect on side-velocity C-grid meshes). \\
+use\_eta & bool & \code{false} & Include sea level in the column height (needs an ssh field; refused on side-velocity C-grid meshes). \\
+dry\_mask\_var & str & none & Node variable marking dry cells ($>0.5$); strands (with the \code{depth} criterion) and blocks resuspension (refused on side-velocity C-grid meshes). \\
+zone\_depth & float (m) & auto & Near-shore zone for stochastic stranding; defaults to twice \conf{depth\_min} (refused on side-velocity C-grid meshes). \\
 t\_beach & float (s) & \code{86400} & Stochastic stranding timescale: $P=1-\exp(-|\dt|/t_{\text{beach}})$ per step. \\
 resuspension & str & \code{never} & One of \code{never}, \code{auto}, \code{stochastic}, or \code{auto\_or\_stochastic}. \\
-rewet\_hysteresis & float (m) & \code{0.1} & Margin above \conf{depth\_min} to count as re-wetted. \\
+rewet\_hysteresis & float (m) & \code{0.1} & Margin above \conf{depth\_min} to count as re-wetted (no effect on side-velocity C-grid meshes). \\
 min\_wet\_steps & int & \code{1} & Consecutive wet steps before automatic release. \\
 t\_resuspend & float (s) & none & Stochastic-release timescale (required for stochastic resuspension). \\
 seed & int & none & Beaching RNG seed; defaults to the diffusion seed. \\

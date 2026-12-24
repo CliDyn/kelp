@@ -48,10 +48,12 @@ averaged onto cell centres and no vector rotation is needed:
   finite length can still cut the corner of a coast: in runs of 44 days with 5000
   particles this happened to none at the surface and to 1-3 in 3-D; it is more
   frequent for seeds placed exactly on a coastal side (12 % in 10 days). Without a
-  physics module such a particle stays `ALIVE` with zero velocity; with a physics
-  module, any step ending on land ends the particle `OUTSIDE` at its step-start
-  position. The dry-ring and coast rules are the same as on every C-grid mesh
-  (`nemo.md` §1 and §5b).
+  physics module and without beaching such a particle stays `ALIVE` with zero
+  velocity; with a physics module (and beaching off), any step ending on land
+  ends the particle `OUTSIDE` at its step-start position; with `numerics.beaching`
+  enabled (`criteria: [on_failure]`), it strands as `BEACHED` at its step-start
+  position instead (`beaching.md` §6). The dry-ring, closed-side, and coast rules
+  are the same as on every C-grid mesh (`nemo.md` §1 and §5b).
 - **Geometry check and poles.** Corner distances (on a sphere of radius
   6 370 km) are checked against `dxG` and `dyG` at mesh load (median relative
   difference below 2 %), which catches Cartesian grids, index coordinates, and
@@ -379,12 +381,14 @@ on land, below the column floor, and outside the mesh (`nemo.md` §5,
 ## 6. Physics modules
 
 Physics modules (`modules:`) follow the exact same rules and allow-list as on
-every other Arakawa C-grid (side-velocity) mesh — see `nemo.md` §5b for the
+every other Arakawa C-grid (side-velocity) mesh -- see `nemo.md` §5b for the
 supported 3-D and 2-D modules (`buoyancy`, `dvm`, `biofouling`,
-`regulated_sinking`, `bgc_traits` in 3-D; `windage`, `stokes`, `bgc_traits` in
-2-D), cell-scalar sampling at the bed, the 1 mm bed clearance and staircase
-floor behaviour, and the coast rule that ends particles pushed onto land as
-`OUTSIDE`.
+`regulated_sinking`, `bgc_traits`, `windage`, and `stokes` (`source: waves`) in
+3-D; `windage`, `stokes`, `bgc_traits` in 2-D), cell-scalar sampling at the bed,
+the 1 mm bed clearance and staircase floor behaviour (including how waves and
+wind can lift a particle at the bed over a bottom step), and the coast rule
+(ending particles pushed onto land as `OUTSIDE`, or stranding them as `BEACHED`
+with `numerics.beaching`, `beaching.md` §6).
 
 Auxiliary forcing streams (`data.aux_streams`) on a MITgcm run use
 `reader: cf_latlon`; `mitgcm` is not an auxiliary stream reader (stream readers
@@ -413,14 +417,18 @@ Refused by the MITgcm reader:
 - a subset of levels in 3-D, or a single non-surface level in 2-D;
 - raw `.data`/`.meta` files (convert with `xmitgcm` first).
 
-Also refused on every C-grid (side-velocity) mesh: `oil`, `iceberg`, `sea_ice` (`pure` and
-`two_state`), `windage` and `stokes` in 3-D, beaching, unequal `kh_zonal` and
-`kh_meridional` in 3-D, `em`/`m1` horizontal diffusion, `rk45`, `pchip` temporal
-reconstruction, `elem_search: walk` in 3-D, `mode.uv_vertical: linear`, cutting
-`mode.max_levels` in 3-D, and `data.aux_streams` with `reader: mitgcm` (see
-`nemo.md` Sections 4b, 5b, and 6 and `writing_a_cgrid_reader.md` Section 13). Uniform isotropic
-horizontal mixing (`kh_zonal == kh_meridional`) and constant vertical mixing
-(`diffusion.az_const`) are supported in 3-D (`nemo.md` Section 4b).
+Also refused on every C-grid (side-velocity) mesh: `oil`, `iceberg`, `sea_ice`
+(`pure` and `two_state`), beaching without `on_failure` in `criteria` or with
+`depth` / `use_eta` / `dry_mask_var` / `zone_depth` (`beaching.md` §6), unequal
+`kh_zonal` and `kh_meridional` in 3-D, `em`/`m1` horizontal diffusion, `rk45`,
+`pchip` temporal reconstruction, `elem_search: walk` in 3-D,
+`mode.uv_vertical: linear`, cutting `mode.max_levels` in 3-D, and
+`data.aux_streams` with `reader: mitgcm` (see `nemo.md` §4b, §5b, and §6 and
+`writing_a_cgrid_reader.md` §13). Uniform isotropic horizontal mixing
+(`kh_zonal == kh_meridional`), constant vertical mixing (`diffusion.az_const`),
+beaching (`criteria: [on_failure]`, optionally with `coastal_element` or
+`stochastic`), and `windage` / `stokes` (`source: waves`) in 3-D are supported
+(`nemo.md` §4b, §5b, `beaching.md` §6).
 
 Accepted with caveats:
 

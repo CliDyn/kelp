@@ -4,20 +4,20 @@
 
 ## Setup
 
-`modules.windage` and/or `modules.stokes` in 2-D or 3-D z-level (`mode.uv_vertical: layer`) on `fesom2` or `healpix` (`dual`), or 2-D only on side-velocity meshes (e.g. NEMO `cgrid`, with `uniform` diffusion only and the coast rule ending particles pushed onto land as `OUTSIDE`; keep a step smaller than one cell width), forward or backward, with `euler`/`rk2`/`rk4`, linear time reconstruction, diffusion off or `split`/`split_rk`, and `time.on_exhausted: stop` (refused with `modules.sea_ice` in `mode: pure` — allowed with `mode: two_state`, where locked particles discard them — on `fesomc`/`fesom14`/`nemo` `tpoint` or 3-D side-velocity meshes (`nemo` `cgrid`, `mitgcm`)/`rk45`/`pchip`, with horizontal-velocity statistics items, and in 2-D with `sigma_layer` not null/0 or `sigma_mean: true`): declare the wind (`u10`/`v10` in `m s-1`) and/or wave (`ust0`/`vst0` in `m s-1`, plus `hs` in `m` and `tm01`/`tm02`/`tp` in `s` in 3-D) archives under `data.aux_streams` (`cf_latlon`, `fesom2`, or `healpix` at the run's `nside`; remap foreign-`nside` HEALPix winds to `cf_latlon` first; raise `max_forcing_interval_h` above the 6-h default for coarser forcing, e.g. `24` for daily); set `windage.wind_factor` as a fraction in `[0, 0.1]` (or `{source: seed_column, column: 7}`), plus `windage.stokes_attribution` (`fitted_with_stokes` / `fitted_without_stokes` / `unknown`) whenever `windage` runs beside `stokes` (`source: waves`); for `stokes` without a wave archive in 2-D only, set `source: wind_fraction` with `wind_fraction` in `(0, 0.03]` (refused with `windage`); prefer `on_missing: zero` (default, writing 1-D `stokes_missing_steps`) for coastal wave products and land-filled reanalysis wind for `windage`. Template: `examples/config_surface_drift.yaml`; verify `Modules:`, `Auxiliary streams`, and `Velocity terms:` with `kelp info` (`docs/surface_drift.md`, `docs/configuration/module_surface_drift.md` §8.4, `docs/configuration/module_surface_drift.md` §8.5)
+`modules.windage` and/or `modules.stokes` in 2-D or 3-D z-level (`mode.uv_vertical: layer`) on `fesom2`, `healpix` (`dual`), or side-velocity C-grid meshes (NEMO `cgrid`, `mitgcm`, with `uniform` diffusion only -- isotropic in 3-D -- optional vertical `A_z` mixing in 3-D, and the coast rule ending particles pushed onto land as `OUTSIDE` or stranding them as `BEACHED` with `numerics.beaching` `criteria: [on_failure]`; keep a step smaller than one cell width), forward or backward, with `euler`/`rk2`/`rk4`, linear time reconstruction, diffusion off or `split`/`split_rk`, and `time.on_exhausted: stop` (refused with `modules.sea_ice` in `mode: pure` -- allowed with `mode: two_state`, where locked particles discard them -- on `fesomc`/`fesom14`/`nemo` `tpoint`/`rk45`/`pchip`, with horizontal-velocity statistics items, and in 2-D with `sigma_layer` not null/0 or `sigma_mean: true`): declare the wind (`u10`/`v10` in `m s-1`) and/or wave (`ust0`/`vst0` in `m s-1`, plus `hs` in `m` and `tm01`/`tm02`/`tp` in `s` in 3-D) archives under `data.aux_streams` (`cf_latlon`, `fesom2`, or `healpix` at the run's `nside`; remap foreign-`nside` HEALPix winds to `cf_latlon` first; raise `max_forcing_interval_h` above the 6-h default for coarser forcing, e.g. `24` for daily); set `windage.wind_factor` as a fraction in `[0, 0.1]` (or `{source: seed_column, column: 7}`), plus `windage.stokes_attribution` (`fitted_with_stokes` / `fitted_without_stokes` / `unknown`) whenever `windage` runs beside `stokes` (`source: waves`); for `stokes` without a wave archive in 2-D only, set `source: wind_fraction` with `wind_fraction` in `(0, 0.03]` (refused with `windage`); prefer `on_missing: zero` (default, writing 1-D `stokes_missing_steps`) for coastal wave products and land-filled reanalysis wind for `windage`. Template: `examples/config_surface_drift.yaml`; verify `Modules:`, `Auxiliary streams`, and `Velocity terms:` with `kelp info` (`docs/surface_drift.md`, `docs/configuration/module_surface_drift.md` §8.4, `docs/configuration/module_surface_drift.md` §8.5)
 
 ## Keys
 
 ```yaml
 modules:
-  windage:                      # 2-D or 3-D z-level (fesom2 or healpix dual), or 2-D on C-grid (needs data.aux_streams)
+  windage:                      # 2-D or 3-D z-level (fesom2, healpix dual, or C-grid; needs data.aux_streams)
     stream: atmos               # required: data.aux_streams entry with roles u10, v10 (m s-1)
     wind_factor: 0.03           # required: fraction in [0, 0.1] (0.03 = 3 %), or {source: seed_column, column: 7}
     depth: 0.1                  # 3-D taper depth in (0, 10] m, or surface_only (2-D always w = 1)
     relative_wind: false        # true subtracts stage physical ocean velocity
     stokes_attribution: fitted_without_stokes   # required with stokes (source: waves); refused without stokes
     max_forcing_interval_h: 6.0 # longest accepted wind record interval, hours
-  stokes:                       # 2-D or 3-D z-level (fesom2 or healpix dual), or 2-D on C-grid (needs data.aux_streams)
+  stokes:                       # 2-D or 3-D z-level (fesom2, healpix dual, or C-grid; needs data.aux_streams)
     source: waves               # waves (default) | wind_fraction (2-D only, refused with windage)
     stream: waves               # required: roles ust0, vst0 (+ hs, tm01/tm02/tp in 3-D) or u10, v10 (wind_fraction)
     profile: phillips           # phillips | exponential | monochromatic (waves)
@@ -30,17 +30,18 @@ modules:
 
 ## Rules
 
-2-D or 3-D z-level (`mode.uv_vertical:
-layer`) on `fesom2` or `healpix` (`dual`), or 2-D only on side-velocity meshes
-(such as NEMO `cgrid`, with `uniform` diffusion only and the coast rule ending
-particles pushed onto land as `OUTSIDE`; keep `dt` below one cell width per
+2-D or 3-D z-level (`mode.uv_vertical: layer`) on `fesom2`, `healpix`
+(`dual`), or side-velocity C-grid meshes (`nemo` `cgrid`, `mitgcm`; with
+`uniform` diffusion only -- isotropic in 3-D -- and the coast rule ending
+particles pushed onto land as `OUTSIDE`, or stranding them as `BEACHED` with
+`numerics.beaching` `criteria: [on_failure]`; keep `dt` below one cell width per
 step), `euler`/`rk2`/`rk4`, linear time reconstruction, diffusion off or
 `uniform` with `split` (2-D RK2/RK4 on `fesom2`/`healpix`: also `em`/`m1`
 with `split_rk`), any `mesh.rotation`, forward or backward
 (`time.on_exhausted: stop`; refused on `fesomc`, `fesom14`, `nemo` `tpoint`,
-3-D side-velocity meshes (`nemo` `cgrid`, `mitgcm`), HEALPix `pixel`, `rk45`, `pchip`, `combined`, with
-`modules.sea_ice` in `mode: pure` — allowed with `mode: two_state`, where
-locked particles discard the terms — with horizontal-velocity statistics
+HEALPix `pixel`, `rk45`, `pchip`, `combined`, with
+`modules.sea_ice` in `mode: pure` -- allowed with `mode: two_state`, where
+locked particles discard the terms -- with horizontal-velocity statistics
 items, and in 2-D with `mode.sigma_layer` not null/0 or `mode.sigma_mean:
 true`). Both read
 `data.aux_streams` (`cf_latlon`, `fesom2`, or `healpix` on the run's own
@@ -51,10 +52,15 @@ in `[0, 0.1]` (not percent) or `{source: seed_column, column: k}` (`k >= 7`,
 not written to trajectory output); pairing `windage` with `stokes` (`waves`)
 requires `windage.stokes_attribution` (`fitted_with_stokes`,
 `fitted_without_stokes`, or `unknown`), and pairing `windage` with
-`stokes` (`source: wind_fraction`) is refused. In 3-D the wind acts only in the
-top `depth` metres and lifts nothing: a floating object with seeds deeper, or
-with vertical diffusion, also needs `buoyancy` (`w_sink` below 0, e.g. -0.004,
-`surface_outcome: to_surfaced`), else the run warns. In 2-D, `stokes` (`waves`)
+`stokes` (`source: wind_fraction`) is refused. A passive particle in a 3-D run
+follows the water and does not stay at the surface; a few centimetres of
+sinking already weaken a wind drift with the default taper of `0.1 m` (and with
+`depth: surface_only` the wind is lost in the first steps, on every mesh), so
+even seeds placed at `z = 0` without vertical mixing draw a warning from
+`modules.windage`. For floating objects use a 2-D run, or pair `windage` with
+a rising speed in `modules.buoyancy` (`w_sink` below 0, e.g. `-0.004`, with
+`surface_outcome: to_surfaced` -- or `clamp_alive` without vertical mixing --
+which gives practically the 2-D tracks). In 2-D, `stokes` (`waves`)
 requests only `ust0`/`vst0` (no `hs` or period needed); in 3-D, `hs` and
 `<period_kind>` (`tm01` default; `tm02`/`tp` recorded without conversion)
 are required. Default `on_missing: zero` sets missing `ust0`/`vst0` (coastal
