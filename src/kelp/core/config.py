@@ -206,6 +206,9 @@ class DiffusionConfig:
                 "vertical-only run set enabled: true and leave "
                 "kh_zonal/kh_meridional at 0"
             )
+        if self.enabled and self.az_const > 0 and not self.az_enabled:
+            warnings.warn(f"numerics.diffusion.az_const = {self.az_const} is not used: "
+                          "az_enabled is false, so the run has no vertical mixing", stacklevel=2)
         if self.az_enabled and self.scheme in ("em", "m1"):
             raise ValueError(
                 "DiffusionConfig.az_enabled is not supported with "

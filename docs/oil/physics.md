@@ -180,7 +180,9 @@ power 1.8 and with the wind above 5 m/s. With `ice_ramp: true` it is the time
 scale under the ice, `1 / (Q (1 - A))` with the concentration `A` where the slick
 lies; a slick that never leaves full ice has none, and the run prints neither the
 line nor the warning. The line belongs to one job (a resumed run prints one for
-each of its jobs). The global attribute `oil_entrainment_caveat` states the rule in the store.
+each of its jobs). The damping `1 - A` has no lower limit of its own: under 99 % ice a storm
+that mixes oil in within a minute in open water still does so within hours, and only a
+concentration of exactly 1 stops it. The global attribute `oil_entrainment_caveat` states the rule in the store.
 
 ### 2.4 Droplet diameter (`post_resolve`)
 

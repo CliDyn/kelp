@@ -953,8 +953,8 @@ def _area(grid, mesh, particles, stopping: List[str]) -> Tuple[Optional[str], Op
     if not (n and stopping):
         return text, None
     return text, (f"{n} of {total} particles start outside the area of the stream "
-                  f"({area_text(grid)}); {who} stops them in their first step (status 'outside'): "
-                  "take a forcing file that covers the seeds")
+                  f"({area_text(grid)}); {who} stops such a particle in the first step that "
+                  "needs a value there (status 'outside'): take a forcing file that covers the seeds")
 
 
 def resolve_streams(config, mesh, resolved, ds_primary, *, starts,

@@ -125,3 +125,16 @@ def test_helper_refuses_exactly_3d_spatial_kh():
     uniform = DiffusionConfig(enabled=True, scheme="uniform", kh_zonal=1.0, kh_meridional=1.0)
     for integrator in ("euler", "rk2", "rk4"):
         assert diffusion_3d_refusal(uniform, integrator, three) is None
+
+
+def test_a_vertical_diffusivity_that_is_not_used_warns():
+    """``az_const`` without ``az_enabled`` gives no mixing; one warning says so."""
+    import warnings
+
+    with pytest.warns(UserWarning, match=r"az_const = 0\.01 is not used: az_enabled is false"):
+        DiffusionConfig(enabled=True, az_const=0.01)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        DiffusionConfig(enabled=True, az_enabled=True, az_const=0.01)
+        DiffusionConfig(enabled=True, kh_zonal=10.0, kh_meridional=10.0)
+        DiffusionConfig(az_const=0.01)                # the whole block is off

@@ -215,8 +215,9 @@ def test_stream_smaller_than_the_mesh(rotation, tmp_path):
                     rotation=rotation, streams={"atmos": sd.stream(small, sd.WIND_ROLES)})
     texts, log = _told(cfg, "data.aux_streams.atmos: ")
     assert texts == ["data.aux_streams.atmos: 1 of 4 particles start outside the area of the "
-                     "stream (longitude -2 .. 0.5, latitude -2 .. 2); windage stops them in their "
-                     "first step (status 'outside'): take a forcing file that covers the seeds"]
+                     "stream (longitude -2 .. 0.5, latitude -2 .. 2); windage stops such a particle "
+                     "in the first step that needs a value there (status 'outside'): take a forcing "
+                     "file that covers the seeds"]
     area = ("    area:      longitude -2 .. 0.5, latitude -2 .. 2: smaller than the ocean mesh "
             "(46.2 % of the mesh nodes lie outside, 1 of 4 particles start outside); a particle "
             "that leaves the area is stopped by windage and gets the status 'outside'")

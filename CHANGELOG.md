@@ -366,6 +366,9 @@ the tracker was developed privately from 2026-06.
 
 ### Fixed
 
+- A configuration with `numerics.diffusion.az_const` above 0 and `az_enabled: false` gives a
+  warning: the value was ignored without a word.
+
 - **Global NEMO files that write every point once are read.** Several published global
   CMIP6 files leave the repeated halo columns, the halo row and the mirrored half of the
   fold row empty; with `mesh.nemo_grid: cgrid` such a run stopped with "halo / fold copies
