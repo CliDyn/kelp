@@ -167,7 +167,7 @@ def test_one_fragment_row(tmp_path):
 
 def test_rows_and_the_rest(tmp_path):
     """Portions of 5 quanta: one row per berg and record that completes one; the rest joins the row
-    of the last loss, or makes one of its own (ruling R2).
+    of the last loss, or makes one of its own.
 
     Mutant: the rest as a row beside that of the last record -> red."""
     a = store(tmp_path / "a.nc", berg_calved=[[0, 3, 3, 10, 12], [2, 12, 12, 12, 12],
@@ -380,7 +380,7 @@ def test_meltwater_by_hand(tmp_path, capsys):
 
 
 def test_depth_at_most_the_water(tmp_path):
-    """Half of what is under water for the sides (ruling R7).
+    """Half of what is under water for the sides.
 
     Mutant: the factor taken before the depth of the water -> red (130 m)."""
     a = store(tmp_path / "a.nc", berg_draft=[[260, 260]] * 2, berg_water_depth=[[250, 250], [0, 0]],
