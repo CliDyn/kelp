@@ -208,7 +208,7 @@ def test_state_default_empty():
     # positional construction (the 14 fields before ``extras``) still works
     st4 = ParticleState(st.lon, st.lat, st.z, st.status, st.nearest_node)
     assert st4.extras == {}
-    assert [f.name for f in dataclasses.fields(ParticleState)][-1] == "extras"
+    assert [f.name for f in dataclasses.fields(ParticleState)][-2:] == ["extras", "tried"]
 
 
 def test_state_carries_extras():
