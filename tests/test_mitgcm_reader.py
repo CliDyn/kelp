@@ -23,6 +23,7 @@ from kelp.readers.mitgcm.reader import MitgcmReader
 from kelp.statistics import FlowSampler, open_statistics
 from kelp.writers import load_trajectories
 from tests import _surface_drift_synth as sd
+from tests._interval_warning import interval_warnings
 from tests._mitgcm_files import DZ, FORMS, M, ZW, around, box, cell_mark, make, save, uniform, write
 from tests.test_side_modules import LAW, _grain_speed
 
@@ -921,7 +922,7 @@ def test_wind_on_a_2d_run(tmp_path, turning):
 @pytest.mark.parametrize("how", ["glob", "list"])
 def test_the_record_interval_of_a_module_scalar(tmp_path, flat, capsys, how):
     """The stamps come from the files that hold the scalar, in the order of their times:
-    accepted at 5 days, refused at 4."""
+    silent with a key of 5 days, a warning with 4."""
     grid, data = make("xmitgcm", uniform(0.0, 0.0), flat, amp=(1.0,) * 4, dt_file=5 * DAY)
     data["DIN"] = data.THETA.dims, np.full(data.THETA.shape, 2.0), {"units": "mmol m-3"}
     save(tmp_path, grid, data[["UVEL", "VVEL"]])
@@ -934,10 +935,11 @@ def test_the_record_interval_of_a_module_scalar(tmp_path, flat, capsys, how):
     path = _yaml(tmp_path, [5.03, 0.03, 1.0], modules={"regulated_sinking": module}, **more)
     assert kelp(["info", str(path)]) == 0
     assert "regulated_sinking" in capsys.readouterr().out
-    assert kelp(["run", str(path)]) == 0
+    assert interval_warnings(path) == []
     path = _yaml(tmp_path, [5.03, 0.03, 1.0], tag="short", modules={
         "regulated_sinking": {**module, "max_bgc_interval_s": 4.0 * DAY}}, **more)
-    _refused(path, capsys, "records 0 and 1 (2020-01-01T00:00:00 .. 2020-01-06T00:00:00) is 5 days")
+    (text,) = interval_warnings(path)
+    assert "records 0 and 1 (2020-01-01T00:00:00 .. 2020-01-06T00:00:00) is 5 days" in text
 
 
 # ---------------------------------------------------------------------------
