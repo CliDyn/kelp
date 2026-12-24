@@ -431,7 +431,8 @@ def test_evaluator_forms_expand_then_refuse(sandbox):
     assert str(exc.value) == (
         "modules.ice_mod: the ice velocity (roles 'u', 'v', 'a_ice') of data.aux_streams.ice "
         "must be on the run's own mesh, and the stream has the reader cf_latlon; valid: an aux "
-        "stream with reader fesom2 or healpix")
+        "stream with the reader of the run's mesh (fesom2, healpix, or one with velocities on the "
+        "cell sides)")
     foo = dataclasses.replace(_ICE_MASKED, evaluator="foo")
     registry.register_module(make_module("other", 51, fields=(foo,)))
     with pytest.raises(ValueError) as exc:

@@ -43,11 +43,12 @@ from ...core.config import az_kick_runs
 from ...core.io import VelocityField
 from ...core.mesh import Mesh
 from .. import register, _detect_engine, files_text, set_meshpath
-from .._sides import az_at_interfaces, gather, refuse_other_times, w_from_side_fluxes
+from .._sides import (SideStreams, az_at_interfaces, gather, refuse_other_times,
+                      refuse_speeds_on_land, velocity_names, w_from_side_fluxes)
 from ..structured import build_structured_mesh, c_grid_to_t, field_to_nodes
 from ._declare import is_cgrid
 from ._layout import _read_layout_flags, detect_nemo_cgrid_layout, nemo_cgrid_to_canonical
-from ._mesh import build_nemo_cgrid_mesh
+from ._mesh import NemoReaderData, build_nemo_cgrid_mesh
 from ._vertical import _check_zps_rule, _refuse_unsupported_vertical
 
 
@@ -66,6 +67,17 @@ def _engine(path):
 
 
 _CALENDAR_ALIASES = {"360d": "360_day", "365d": "noleap", "366d": "all_leap"}
+
+
+def _fix_calendars(raw) -> bool:
+    """Give the undecoded times of ``raw`` the CF names of their calendars; whether one
+    had another spelling."""
+    fix = {n: _CALENDAR_ALIASES[str(v.attrs["calendar"]).lower()]
+           for n, v in raw.variables.items()
+           if str(v.attrs.get("calendar", "")).lower() in _CALENDAR_ALIASES}
+    for n, cal in fix.items():
+        raw[n].attrs["calendar"] = cal
+    return bool(fix)
 
 
 def _expand(spec) -> list:
@@ -96,12 +108,8 @@ def _open_nemo(spec, names=None) -> xr.Dataset:
     eng = _engine(files[0])
 
     def decode(raw):
-        fix = {n: _CALENDAR_ALIASES[str(v.attrs["calendar"]).lower()]
-               for n, v in raw.variables.items()
-               if str(v.attrs.get("calendar", "")).lower() in _CALENDAR_ALIASES}
-        for n, cal in fix.items():
-            raw[n].attrs["calendar"] = cal
-        return xr.decode_cf(raw), bool(fix)
+        fixed = _fix_calendars(raw)
+        return xr.decode_cf(raw), fixed
 
     if len(files) == 1:
         raw = xr.open_dataset(files[0], engine=eng, decode_times=False)
@@ -210,26 +218,38 @@ def _read_raster(da, layout, kind, name, *, vector=False, check=False, surface=F
                                    keep_gaps=keep_gaps)
 
 
-def _read_sides(ds, timestep, mesh, vd, *, surface) -> np.ndarray:
+def _read_sides(ds, timestep, mesh, vd, *, surface, ice_names=None) -> np.ndarray:
     """u and v of one record on the sides of the mesh, ``(S,)`` (``surface``) or
     ``(K, S)``, dtype ``vd``.  Zero wherever the face mask (derived from tmask,
-    not from what the file holds on land faces) says land."""
-    rd = mesh.reader_data
+    not from what the file holds on land faces) says land.
+
+    ``ice_names``: the record holds ice speeds, under these names in the file.  A side
+    without a number stays NaN, and speeds that are not on the U and V points are refused."""
+    rd, ice = mesh.reader_data, ice_names is not None
     if surface:
         closed = rd.face_levels == 0
     else:
         K = mesh.sides.vertical.zw.size - 1
         closed = np.arange(K)[:, None] >= rd.face_levels
     out = np.empty(closed.shape, vd)
-    n_u = rd.u_faces.size
+    n_u, recs = rd.u_faces.size, []
     for nm, kind, faces, part in (("u", "U", rd.u_faces, np.s_[..., :n_u]),
                                   ("v", "V", rd.v_faces, np.s_[..., n_u:])):
-        a = _read_raster(ds[nm].isel(time=timestep), rd.layout, kind, nm, vector=True,
-                         check=True, surface=surface)
+        rec = ds[nm].isel(time=timestep)
+        if ice:
+            rec = rec.load()
+            recs.append((rec, kind, nm))
+        a = _read_raster(rec, rd.layout, kind, nm, vector=True, check=not ice, surface=surface,
+                         keep_gaps=ice)
         if not surface and a.shape != (K,) + rd.layout.shape:
             raise ValueError(f"NEMO {nm} shape {a.shape} != (K, ny, nx) "
                              f"{(K,) + rd.layout.shape}")
         out[part] = gather(a.reshape(a.shape[:-2] + (-1,)), faces)
+    if ice:
+        refuse_speeds_on_land(out[closed], ice_names)
+        for rec, kind, nm in recs:      # after it: at other points the copies across the fold differ too
+            _read_raster(rec, rd.layout, kind, nm, vector=True, check=True, surface=surface,
+                         keep_gaps=True)
     out[closed] = 0.0
     return out
 
@@ -401,7 +421,7 @@ def _refuse_mesh_without_3d(mesh) -> None:
 
 
 @register("nemo")
-class NemoReader:
+class NemoReader(SideStreams):
     """Reader for NEMO output: the exact C-grid path and the T-point path."""
 
     @staticmethod
@@ -755,6 +775,18 @@ class NemoReader:
             _refuse_mesh_without_3d(mesh)
 
     @staticmethod
+    def _open_stream_file(path) -> xr.Dataset:
+        raw = xr.open_dataset(path, engine=_engine(path), decode_times=False)
+        _fix_calendars(raw)
+        name = next((d for d in raw.dims if str(d).lower().startswith("time")), "time")
+        return raw if name == "time" else raw.rename({name: "time"})
+
+    @staticmethod
+    def _stream_shapes(mesh, role) -> list:
+        rd = mesh.reader_data
+        return [tuple(rd.layout.raw_shape)] if isinstance(rd, NemoReaderData) else []
+
+    @staticmethod
     def mesh_layout(mesh) -> Optional[str]:
         """How a C-grid was read, the open edges included."""
         return None if mesh.sides is None else mesh.reader_data.layout.label()
@@ -785,7 +817,10 @@ class NemoReader:
 
     @staticmethod
     def read_velocities(ds, timestep, mesh, mode_cfg=None, diffusion=None,
-                        sample_vars=None, velocity_float32=False) -> VelocityField:
+                        sample_vars=None, velocity_float32=False,
+                        keep_gaps=False) -> VelocityField:
+        """One record.  ``keep_gaps`` (C-grid path): u and v are ice speeds
+        (:func:`_read_sides`, ``ice_names``)."""
         _refuse_unsupported_mode(mode_cfg, "read_velocities")
         # em/m1 spatial diffusion would need Kh fields read onto T-points (node
         # layout); not wired yet -> fail fast (uniform diffusion works: its Kh is
@@ -806,8 +841,9 @@ class NemoReader:
                     vel.az = NemoReader._az_field(ds, timestep, mesh, diffusion.var_az)
                 return vel
             return VelocityField(
-                u=_read_sides(ds, timestep, mesh, vd, surface=True), v=np.empty(0, vd),
-                eta=np.zeros(mesh.n_nodes), w=None, uv_layout="side", scalars=scal)
+                u=_read_sides(ds, timestep, mesh, vd, surface=True,
+                              ice_names=velocity_names(mode_cfg) if keep_gaps else None),
+                v=np.empty(0, vd), eta=np.zeros(mesh.n_nodes), w=None, uv_layout="side", scalars=scal)
         if getattr(mode_cfg, "Fdrift3D", False):
             raise NotImplementedError(
                 "NEMO reader: mode.Fdrift3D needs mesh.nemo_grid: cgrid; the T-point "

@@ -877,7 +877,9 @@ def ts_convention_refusal(value: object) -> str:
 # data.aux_streams: the auxiliary streams of a run
 # ---------------------------------------------------------------------------
 
-#: The readers a stream may name (``data.aux_streams.<name>.reader``).
+#: The readers of plain fields and of nodes that a stream may name
+#: (``data.aux_streams.<name>.reader``); the others, which read the sea ice on the cells and
+#: sides of the run's own mesh, are those of the registry with ``open_stream``.
 STREAM_READERS: Tuple[str, ...] = ("cf_latlon", "fesom2", "healpix")
 #: The keys of one stream, in the order the refusals list them.
 AUX_STREAM_KEYS: Tuple[str, ...] = (
@@ -1030,9 +1032,9 @@ def _parse_aux_variable(prefix: str, role: Any, value: Any) -> AuxVariable:
 
 
 def _parse_aux_stream(name: Any, raw: Any, config_dir: Optional[Path],
-                      get_reader: Any) -> AuxStreamConfig:
-    """One stream of :func:`parse_aux_streams`; ``get_reader`` is the reader
-    registry's lookup (only called for a name that is not a stream reader)."""
+                      registry: Any) -> AuxStreamConfig:
+    """One stream of :func:`parse_aux_streams`; ``registry`` is ``kelp.readers``
+    (only used for a name that is not in :data:`STREAM_READERS`)."""
     prefix = f"data.aux_streams.{name}: "
     if not isinstance(name, str) or _STREAM_NAME_RE.fullmatch(name) is None:
         raise ValueError(f"{prefix}a stream name is a lower-case letter followed by at most 31 "
@@ -1059,11 +1061,12 @@ def _parse_aux_stream(name: Any, raw: Any, config_dir: Optional[Path],
                          f"valid: {valid_readers}")
     if reader not in STREAM_READERS:
         try:
-            get_reader(reader)
+            found = registry.get_reader(reader)
         except KeyError as exc:
             raise ValueError(f"{prefix}{exc.args[0]}") from None
-        raise ValueError(f"{prefix}reader {reader!r} is not a stream reader in this version; "
-                         f"valid: {valid_readers}")
+        if not hasattr(found, "open_stream"):
+            raise ValueError(f"{prefix}reader {reader!r} is not a stream reader in this version; "
+                             f"valid: {', '.join(registry.stream_reader_names())}")
     # path
     raw_path = opts.get("path")
     if raw_path is None:
@@ -1168,12 +1171,12 @@ def parse_aux_streams(raw: Any, config_dir: Optional[Path]
                          f"(or empty), got {type(raw).__name__} {raw!r}")
     if not raw:
         return None
-    get_reader = None
+    registry = None
     if any(isinstance(settings, Mapping) and settings.get("reader") is not None
            and settings.get("reader") not in STREAM_READERS for settings in raw.values()):
-        # the registry, imported only for a reader name that is not a stream reader
-        from ..readers import get_reader
-    parsed = {name: _parse_aux_stream(name, settings, config_dir, get_reader)
+        # imported only for a reader name that is not in STREAM_READERS
+        from .. import readers as registry
+    parsed = {name: _parse_aux_stream(name, settings, config_dir, registry)
               for name, settings in raw.items()}
     for name in parsed:
         # aux_stream_<x>_time is the clock attribute of x and the settings
