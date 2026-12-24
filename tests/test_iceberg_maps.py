@@ -18,6 +18,7 @@ from tests import _oil_case as oc
 from tests import _resume_helpers as rh
 from tests import _side_iceberg_case as side
 from tests import _surface_drift_synth as sd
+from tests import test_coast_line_runs as line
 from tests._bitwise import assert_bitwise
 from tests._iceberg_case import HOUR, LAT0, LON0, RATIO, SETTLED, SURFACED, row
 from tests._map_file import centres, write
@@ -120,6 +121,30 @@ def test_surface_run(tmp_path):
                               **_with_map(path)))
     assert t["status"][0, -1] == SETTLED and t["berg_water_depth"][0, -1] == 150.0
     assert t["berg_n_no_map"].tolist() == [0, 24] and t["status"][1, -1] == SURFACED
+
+
+@pytest.mark.parametrize("layout", ["node", "sides"])
+def test_the_bed_where_a_slide_ends(tmp_path, layout):
+    """In one step of 18 h a wind to the east takes two bergs to a wall and a third one past
+    nothing: the depth of the water is that of the map where the slide along the wall ends, neither
+    where the step began nor behind the wall.  The bed of the map is a plane, so its bilinear value
+    is exact.
+
+    Mutant: the map read at the position before the coast check -> red."""
+    dt = 18 * HOUR
+    recs = line._records(dt)
+    sea = line._sea(tmp_path, layout, recs)
+    plane = lambda lon, lat: 2000.0 + 3000.0 * (lat + 65.0) + 500.0 * (lon + 50.0)
+    path = write(tmp_path / "bed.nc", centres(-54, -47, 0.05), centres(-66, -64, 0.05), plane)
+    seeds = [row(-50.05, -65.1, 60, 40, 30), row(-50.05, -64.8, 300, 200, 30),
+             row(-52.4, -64.8, 300, 200, 30)]
+    t = ic.run(line._config(tmp_path, sea, seeds, {"atmos": ic.wind(tmp_path, recs, 35.0, 0.0)},
+                            {"iceberg": {"max_forcing_interval_h": 48}}, dt=dt,
+                            integrator="euler", **_with_map(path, "centre")))
+    assert t["berg_n_slid"].tolist() == [1, 1, 0]
+    lon, lat = t["lon"][:, 0], t["lat"][:, 0]
+    assert (np.abs(lat[:2] - [-65.1, -64.8]) > 1e-3).all()      # 3 m of depth and more
+    np.testing.assert_allclose(t["berg_water_depth"][:, 0], plane(lon, lat), rtol=0, atol=0.05)
 
 
 # ---------------------------------------------------------------------------
