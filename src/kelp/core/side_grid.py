@@ -86,6 +86,10 @@ class SideGrid:
         Wet levels of each cell (1 for a wet cell of a 2-D mesh); 0 = dry.
     n_wet : int
         The wet cells are ``0 .. n_wet - 1``; dry cells (velocity zero) follow.
+    closed_sides : np.ndarray, (S,) bool
+        True where a side carries no flow at any level: land lies behind it, with or without
+        a dry cell in the mesh.  A side of one wet cell that is not closed is the open edge
+        of a regional mesh.
     vertical : ZLevelSides or None
         The levels; None = a 2-D mesh.
     """
@@ -95,6 +99,7 @@ class SideGrid:
     cell_area: np.ndarray
     cell_levels: np.ndarray
     n_wet: int
+    closed_sides: np.ndarray
     vertical: Optional[ZLevelSides] = None
 
     @cached_property
@@ -152,15 +157,43 @@ def _check_array(name: str, a: np.ndarray, shape: tuple, dtype: type) -> None:
                          f"got {a.dtype} of shape {a.shape}")
 
 
-def check_side_grid(sides: SideGrid, elem_nodes: np.ndarray,
-                    dry_sides: Optional[np.ndarray] = None) -> None:
+def coast_cells(sides: SideGrid, elem_nodes: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
+    """The cells at the coast.
+
+    Parameters
+    ----------
+    sides : SideGrid
+    elem_nodes : np.ndarray, (E, 4) int
+        Corner nodes of the cells in the order SW, SE, NE, NW.
+
+    Returns
+    -------
+    at_side : np.ndarray, (E,) bool
+        The wet cells with a closed side.
+    near : np.ndarray, (E,) bool
+        The wet cells that touch a closed side with a side or a corner and have no open edge
+        of the mesh among their own sides: a step from one of them that leaves the mesh went
+        over land.
+    """
+    n, ids = sides.n_wet, sides.cell_sides[:sides.n_wet]
+    closed = sides.closed_sides[ids]
+    one_cell = np.bincount(ids.ravel(), minlength=sides.n_sides)[ids] == 1
+    on_coast = np.zeros(int(elem_nodes.max()) + 1, dtype=bool)
+    on_coast[elem_nodes[:n][:, _CORNERS][closed]] = True
+    at_side, near = np.zeros((2, elem_nodes.shape[0]), dtype=bool)
+    at_side[:n] = closed.any(axis=1)
+    near[:n] = on_coast[elem_nodes[:n]].any(axis=1) & ~(one_cell & ~closed).any(axis=1)
+    return at_side, near
+
+
+def check_side_grid(sides: SideGrid, elem_nodes: np.ndarray) -> None:
     """Check a :class:`SideGrid` against the cells it belongs to.
 
     Finds a cell that is no quadrilateral and a wrong side or sign of single cells:
     every side belongs to one or two
     wet cells, two cells of one side name the same two corner nodes for it, and
     what flows out of one flows into the other.  Two sides with one wet cell each
-    may lie on the same two nodes only when both are dry: else they are one open
+    may lie on the same two nodes only when both are closed: else they are one open
     side under two names.  A reader that turns the sign of every side round
     passes: only a flow with a known answer shows that.
 
@@ -170,9 +203,6 @@ def check_side_grid(sides: SideGrid, elem_nodes: np.ndarray,
         The sides to check.
     elem_nodes : np.ndarray, (E, 4) int
         Corner nodes of the cells in the order SW, SE, NE, NW.
-    dry_sides : np.ndarray, (S,) bool, optional
-        True where the reader knows that the side carries no flow at any level;
-        None = no side is known to be dry.
 
     Raises
     ------
@@ -191,8 +221,7 @@ def check_side_grid(sides: SideGrid, elem_nodes: np.ndarray,
         _check_array("side_width", sides.side_width, (S_,), np.float64)
     if sides.cell_area.size or zl is not None:
         _check_array("cell_area", sides.cell_area, (n_elem,), np.float64)
-    if dry_sides is not None:
-        _check_array("dry_sides", dry_sides, (S_,), np.bool_)
+    _check_array("closed_sides", sides.closed_sides, (S_,), np.bool_)
     if not 1 <= n <= n_elem:
         raise ValueError(f"SideGrid: n_wet = {n} of {n_elem} cells; at least one cell must be wet")
 
@@ -274,15 +303,14 @@ def check_side_grid(sides: SideGrid, elem_nodes: np.ndarray,
     order = np.lexsort((k, b, a))
     k, a, b = k[order], a[order], b[order]
     twin = (a[1:] == a[:-1]) & (b[1:] == b[:-1])
-    if dry_sides is not None:
-        dry = dry_sides[ids[k]]
-        twin &= ~(dry[1:] & dry[:-1])
+    closed = sides.closed_sides[ids[k]]
+    twin &= ~(closed[1:] & closed[:-1])
     if twin.any():
         i = int(np.argmin(np.where(twin, k[:-1], ids.size)))
         c, d = k[i], k[i + 1]
         raise ValueError(f"SideGrid: {_slot(c)} (side {ids[c]}) and {_slot(d)} (side {ids[d]}) lie on "
                          "the same edge but are two sides; an open side has one id in both cells, "
-                         "two sides on one edge must both be dry (dry_sides)")
+                         "two sides on one edge must both be closed (closed_sides)")
     if zl is not None:
         _check_levels(sides, zl, shared, p, q)
 

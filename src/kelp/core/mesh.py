@@ -2794,6 +2794,8 @@ def build_boundary_info(mesh: Mesh) -> None:
     Also flags the elements that touch the boundary with a node
     (``_elem_touches_coast``: the coastal elements and the ones between them
     that have only a corner on it).
+    On a mesh with velocities on the cell sides (``mesh.sides``) the closed sides are
+    the coast, not the edge of the mesh (:func:`kelp.core.side_grid.coast_cells`).
     Cached on the mesh; idempotent.  Deliberately NOT @njit: the
     tuple-append loop + np.unique(return_inverse) aren't numba-friendly
     and this runs once at startup (~3.7 s for 1M elements).
@@ -2805,6 +2807,10 @@ def build_boundary_info(mesh: Mesh) -> None:
         arrays are populated in place.  No-op if they are already set.
     """
     if mesh._elem_is_coastal is not None and mesh._elem_touches_coast is not None:
+        return
+    if mesh.sides is not None:
+        from .side_grid import coast_cells
+        mesh._elem_is_coastal, mesh._elem_touches_coast = coast_cells(mesh.sides, mesh.elem_nodes)
         return
     E = mesh.n_elements
     if E == 0:

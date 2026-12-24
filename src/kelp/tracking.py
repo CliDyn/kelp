@@ -359,7 +359,7 @@ def _apply_beaching_hook(state, prev_status, mesh, vel, run_cfg, wet_streak,
             # kept in sync with beaching.evaluate_beaching's h_raw (raw,
             # unclamped): mesh.depth[nn] (+ vel.eta[nn] when use_eta).
             h_f = np.full(P, np.inf)
-            valid = nn >= 0
+            valid = (nn >= 0) & (mesh.sides is None)
             h_f[valid] = mesh.depth[nn[valid]]
             if use_eta:
                 h_f[valid] = h_f[valid] + vel.eta[nn[valid]]
@@ -2258,15 +2258,16 @@ def _on_land(mesh, lon, lat, nearest_node):
     return inside & (mesh.sides.cell_levels[np.where(inside, elem, 0)] == 0)
 
 
-def _end_on_land(before, after, mesh):
-    """End the particles on land in a run with physics modules, on a mesh with
-    velocities on the cell sides (``mesh.sides``).
+def _end_on_land(before, after, mesh, *, strand=False):
+    """End the particles on land in a run with physics modules or beaching, on a
+    mesh with velocities on the cell sides (``mesh.sides``).
 
     No current crosses a closed side, but wind, waves and the diffusion kick
     know of none; a sinking particle on land would settle at the surface, and
     there is no water to sample.  An ended particle is ``OUTSIDE`` /
     ``OUT_OF_BOUNDS`` at its step-start position, with the anchor of that
-    position and its step-start element, as where a step leaves the mesh.  A
+    position and its step-start element, as where a step leaves the mesh; with
+    ``strand`` it is ``BEACHED`` there, without a reason, and may return.  A
     trial point of the integrator on land is no end: it has zero current and
     the terms.
 
@@ -2279,6 +2280,8 @@ def _end_on_land(before, after, mesh):
         already (a seed).
     mesh : Mesh
         A mesh with ``sides``.
+    strand : bool
+        Beaching is on: a step onto land strands the particle.
 
     Returns
     -------
@@ -2302,13 +2305,13 @@ def _end_on_land(before, after, mesh):
     for name in ("lon", "lat", "z"):
         out[name][gone] = getattr(before, name)[gone]
     out["nearest_node"][gone] = find_nearest_nodes(mesh, before.lon[gone], before.lat[gone])
-    out["status"][gone] = ParticleStatus.OUTSIDE
+    out["status"][gone] = ParticleStatus.BEACHED if strand else ParticleStatus.OUTSIDE
     if after.elem is not None:
         out["elem"] = after.elem.copy()
         out["elem"][gone] = before.elem[gone]
     if after.failure_reason is not None:
         out["failure_reason"] = after.failure_reason.copy()
-        out["failure_reason"][gone] = FailureReason.OUT_OF_BOUNDS
+        out["failure_reason"][gone] = FailureReason.NONE if strand else FailureReason.OUT_OF_BOUNDS
     return after.replace(**out), gone.size
 
 
@@ -3615,10 +3618,12 @@ def _run_single_realization(
     if add_drivers or lock_step is not None or field_lock is not None:
         terms_setup = _velocity_terms_setup(add_drivers, stream_caches, numerics.integrator,
                                             init_state.n_particles, active_columns)
-    # velocities on cell sides with physics modules: a particle that starts on land ends
+    # velocities on cell sides with physics modules or beaching: a particle that starts on land ends
     # before the modules run, one carried there before the column step, which knows no bed
-    # there (_end_on_land); how many were pushed and how many started on land in this call
-    coast_rule = mesh.sides is not None and bool(getattr(modules, "modules", ()))
+    # there (_end_on_land; with beaching it strands); how many of those that count as outside
+    # were pushed and how many started on land in this call
+    coast_rule = mesh.sides is not None and (beach_enabled
+                                             or bool(getattr(modules, "modules", ())))
     on_land = [0, 0]
 
     # Copy initial state
@@ -4424,8 +4429,8 @@ def _run_single_realization(
                 shelf=shelf, first=_release_g(state) == global_step_i, seconds=step_len)
             state_before = None
         if coast_rule:      # the drift and the diffusion kick are both in the end point
-            state, _n = _end_on_land(state_pre, state, mesh)
-            on_land[0] += _n
+            state, _n = _end_on_land(state_pre, state, mesh, strand=beach_enabled)
+            on_land[0] += 0 if beach_enabled else _n
 
         # The vertical column step of the physics modules: after the step
         # function, before the periodic fold; its outcomes are the

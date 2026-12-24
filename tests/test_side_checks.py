@@ -26,6 +26,18 @@ SRC = Path(kelp.__file__).resolve().parents[1]
 UNIFORM = {"enabled": True, "scheme": "uniform", "kh_zonal": 1.0, "kh_meridional": 1.0}
 EM = {"enabled": True, "scheme": "em", "var_kh_zonal": "kh", "var_kh_meridional": "kh"}
 HEAD = "velocities on the cell sides (a C-grid) do not support: "
+DRY = "beaching.use_eta, dry_mask_var and zone_depth (nothing falls dry on fixed levels)"
+
+
+def _beach(*criteria, **more):
+    return {"beaching": {"enabled": True, **({"criteria": list(criteria)} if criteria else {}),
+                         **more}}
+
+
+def _criteria(*criteria):
+    return (f"beaching.criteria {list(criteria)} (give on_failure, which strands a step that ends "
+            "on land, alone or with coastal_element or stochastic; depth has no meaning on fixed "
+            "levels)")
 
 
 def _yaml(tmp_path, *, three_d=True, mode=None, data=None, case=None, partial_cells="shrunk",
@@ -66,7 +78,12 @@ def _refusals(path, capsys):
 @pytest.mark.parametrize("three_d,change,text", [
     (False, {"integrator": "rk45"}, HEAD + "integrator rk45"),
     (False, {"temporal_reconstruction": "pchip"}, HEAD + "numerics.temporal_reconstruction"),
-    (False, {"beaching": {"enabled": True}}, HEAD + "beaching"),
+    (False, _beach(), HEAD + _criteria("depth")),
+    (False, _beach("stochastic"), HEAD + _criteria("stochastic")),
+    (True, _beach("on_failure", "depth"), HEAD + _criteria("on_failure", "depth")),
+    (True, _beach("on_failure", use_eta=True), HEAD + DRY),
+    (False, _beach("on_failure", dry_mask_var="mask"), HEAD + DRY),
+    (False, _beach("on_failure", "stochastic", zone_depth=20.0), HEAD + DRY),
     (False, {"integrator": "euler", "diffusion": EM}, HEAD + "diffusion scheme 'em'"),
     (False, {"diffusion": EM}, HEAD + "diffusion scheme 'em'"),
     (True, {"diffusion": EM}, HEAD + "diffusion scheme 'em'"),
@@ -79,13 +96,14 @@ def _refusals(path, capsys):
     (True, {"mode": {"uv_vertical": "linear"}}, HEAD + "mode.uv_vertical 'linear'"),
     (True, {"mode": {"max_levels": K}}, HEAD + f"mode.max_levels {K} in 3-D (the step uses all "
                                                f"{K + 1} interfaces of the mesh; remove the key)"),
-    (True, {"mode": {"max_levels": 2}, "beaching": {"enabled": True}},
-     HEAD + f"beaching, mode.max_levels 2 in 3-D (the step uses all {K + 1} interfaces of the "
-            "mesh; remove the key)"),
+    (True, {"mode": {"max_levels": 2}, **_beach("on_failure", "depth", zone_depth=20.0)},
+     HEAD + _criteria("on_failure", "depth") + ", " + DRY + ", mode.max_levels 2 in 3-D (the step "
+            f"uses all {K + 1} interfaces of the mesh; remove the key)"),
     (False, {"diffusion": {**UNIFORM, "composition": "combined"}},
      "diffusion.composition='combined' on scheme='uniform' is not supported; uniform always "
      "uses 'split'."),
-], ids=["rk45", "pchip", "beaching", "em-euler", "em-rk4", "em-3d", "unequal-3d",
+], ids=["rk45", "pchip", "beaching", "beaching-stochastic", "beaching-depth", "beaching-eta",
+        "beaching-dry-mask", "beaching-zone", "em-euler", "em-rk4", "em-3d", "unequal-3d",
         "porous-3d", "walk-3d", "uv_vertical", "max_levels", "two", "combined"])
 def test_run_info_and_sampler_refuse_alike(tmp_path, capsys, three_d, change, text):
     assert _refusals(_yaml(tmp_path, three_d=three_d, **change), capsys) == [text] * 3
@@ -97,9 +115,11 @@ def test_run_info_and_sampler_refuse_alike(tmp_path, capsys, three_d, change, te
     (False, {"diffusion": UNIFORM}), (True, {"integrator": "euler"}), (True, {"integrator": "rk2"}),
     (True, {"diffusion": UNIFORM}),
     (True, {"diffusion": {**UNIFORM, "az_enabled": True, "az_const": 1e-3}}),
-    (True, {"partial_cells": "porous"}), (False, {"diffusion": {**UNIFORM, "kh_zonal": 2.0}})],
+    (True, {"partial_cells": "porous"}), (False, {"diffusion": {**UNIFORM, "kh_zonal": 2.0}}),
+    (False, _beach("on_failure", resuspension="auto")),
+    (True, _beach("on_failure", "coastal_element", "stochastic"))],
     ids=["max_levels-all", "max_levels-more", "max_levels-2d", "walk-2d", "uniform-2d", "euler",
-         "rk2", "uniform-3d", "az-3d", "porous", "unequal-2d"])
+         "rk2", "uniform-3d", "az-3d", "porous", "unequal-2d", "beaching-2d", "beaching-3d"])
 def test_what_a_side_run_may_use(tmp_path, three_d, change):
     path = _yaml(tmp_path, three_d=three_d, **change)
     assert main(["info", str(path)]) == 0

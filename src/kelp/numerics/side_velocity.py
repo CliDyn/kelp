@@ -74,8 +74,8 @@ except ImportError:
         return range(*args)
 
 from ..core.geometry import DEG2RAD, METERS_PER_DEG_LAT, clamp_lat, wrap_lon
-from ..core.mesh import (_find_containing_element_local, find_containing_elements,
-                         find_nearest_nodes)
+from ..core.mesh import (_find_containing_element_local, build_boundary_info,
+                         find_containing_elements, find_nearest_nodes)
 from ..core.particles import FailureReason, ParticleState, ParticleStatus
 from ..core.side_grid import E, N, S, W, ZLevelSides
 
@@ -653,8 +653,10 @@ def apply_side_kicks(start: ParticleState, post_det: ParticleState, mesh, vel, d
     the bed (:class:`SideColumn`).  First the depth is put into that column, the particles
     of ``diffusion.surfaced`` at the surface.  The horizontal kick (great circle, the draws
     of every other mesh) keeps the depth in metres.  Where it would end on land or below
-    the bed of its end cell it is not done: the particle keeps the end of the flow.  A
-    kick out of the mesh ends the particle at the start of the step, as the flow does.  The
+    the bed of its end cell it is not done: the particle keeps the end of the flow.  Land
+    at the border of the raster has no cells: a kick out of the mesh from a cell at the coast
+    (``near`` of :func:`kelp.core.side_grid.coast_cells`) is one onto land.  Any other kick
+    out of the mesh ends the particle at the start of the step, as the flow does.  The
     vertical ``A_z`` kick then folds at the surface and the bed of the cell the particle is
     in now; SURFACED particles get none.  On land nothing moves.
 
@@ -709,7 +711,8 @@ def _horizontal_side_kick(start, state, mesh, dt, diffusion, column, z_top):
     e, inside = np.zeros(nn.size, dtype=np.int32), np.zeros(nn.size, dtype=bool)
     e[idx], inside[idx] = find_containing_elements(mesh, lon[idx], lat[idx], nn[idx])
     end = side_column(mesh, e, inside, z_top)
-    lost = column.wet & ~inside
+    build_boundary_info(mesh)       # out of the mesh from beside a closed side: onto land
+    lost = column.wet & ~inside & ~mesh._elem_touches_coast[column.cell]
     done = end.wet & (state.z <= end.bed)
 
     def pick(kicked, name):
