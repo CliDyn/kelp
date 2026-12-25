@@ -83,6 +83,7 @@ _KNOWN_READERS = {"fesomc": ".fesomc", "fesom2": (".fesom2", "._fesom2_declare")
                   "nemo": (".nemo.reader", ".nemo._declare"),
                   "mitgcm": (".mitgcm.reader", ".mitgcm._declare"),
                   "oceananigans": (".oceananigans.reader", ".oceananigans._declare"),
+                  "lonlat_centre": (".lonlat_centre.reader", ".lonlat_centre._declare"),
                   "healpix": (".healpix", "._healpix_declare"), "fesom14": ".fesom14",
                   "cf_latlon": ".cf_latlon"}
 
