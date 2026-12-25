@@ -1518,7 +1518,12 @@ lifts no grain, so the value of a flat bed is the better choice there too. The p
 \citep{dalyander2012documentation}: the run warns when $z_b$ is above \SI{5}{\metre} at the median depth of the mesh. FESOM-C
 takes its own lowest layer to be at least its smallest water depth thick when it computes the friction, so in very shallow
 water its stress is smaller than this one. Where the water is no deeper than $D_{\min}$ the bed counts as dry and no
-grain is lifted, with either key. A \conf{mode.max\_levels} that cuts off the lowest layer is refused.
+grain is lifted, with either key, so \conf{numerics.Dmin} and \conf{numerics.z0b\_min} should have the values of the ocean
+model's namelist. A \conf{mode.max\_levels} that cuts off the lowest layer is refused. With \conf{numerics.w\_interp} set to
+\conf{barycentric} the depth of the water at a grain is that of the mesh; the default \conf{leastsq} lays a plane through the
+nodes around it, and on a rough bed grains rest above or below the bed of the mesh. The speed near the bed is an average
+over the cells around the grain, and cells that have fallen dry enter it with the speed zero. On tidal flats grains are
+therefore lifted far too seldom.
 
 \paragraph{Probability and new depth.} The excess stress of \citet{partheniades1965erosion} is read as the chance
 that one grain leaves the bed:

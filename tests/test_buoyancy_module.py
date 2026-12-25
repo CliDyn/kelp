@@ -700,20 +700,20 @@ def test_preflight_seed_column_and_sources(tmp_path, capsys):
                     "|dt| <= 250 s") in out
 
 
-def test_preflight_var_az_on_sigma_refused(tmp_path):
-    """An ``A_z`` field on a sigma mesh with the kick is refused by the core's preflight (now
-    reachable: buoyancy is allowed on FESOM-C in 3-D); the constant ``az_const`` is accepted.
+def test_preflight_kick_on_sigma(tmp_path):
+    """On a sigma mesh the column step kicks with an ``A_z`` field, whose driver takes the
+    height of the water, and with the constant ``az_const``, whose driver does not.
 
-    Mutant: the core's sigma refusal dropped -> red."""
+    Mutant: the stretch of the kick planned on moving layers only -> red."""
     from tests.test_module_preflight import _mesh
     sigma_mesh = _mesh(20.0, sigma=np.linspace(0.0, 1.0, 11))
-    with pytest.raises(ValueError, match="numerics.diffusion.var_az: 'Av': an A_z field is not "
-                                         "supported on sigma meshes"):
-        _preflight(tmp_path, _section(), mesh=sigma_mesh, mesh_type="fesomc",
-                   diffusion={"enabled": True, "az_enabled": True, "var_az": "Av"})
+    got, _ = _preflight(tmp_path, _section(), mesh=sigma_mesh, mesh_type="fesomc",
+                        diffusion={"enabled": True, "az_enabled": True, "var_az": "Kv"})
+    assert got.plan.kick and got.plan.kick_stretch
     got, _ = _preflight(tmp_path, _section(), mesh=sigma_mesh, mesh_type="fesomc",
                         diffusion=KICK)
-    assert got.plan.kick and got.modules[0].capability.row_id == "buoyancy_sigma"
+    assert got.plan.kick and not got.plan.kick_stretch
+    assert got.modules[0].capability.row_id == "buoyancy_sigma"
     # Δz_min on sigma: the smallest Δσ times the median wet depth
     assert got.plan.attributes["buoyancy_dz_min_m"] == pytest.approx(0.1 * 20.0)
 

@@ -512,7 +512,8 @@ Two sources are selected per run:
     vertical velocity `w`, in the files of `data.ncinput` or `data.ncinput_w`. It is the
     eddy viscosity `snu` or the diffusivity of the model's tracers `Kv`, whichever the
     output holds. In the model's code `Kv` is `snu` times the constant `PR_num`, which
-    was 0.5 in one copy of the code and 1e-4 in another. Look it up in the source of
+    was 0.5 in one copy of the code and 1e-4 in another; some of its mixing schemes
+    multiply by a further 0.01. Look it up in the source of
     your run (`fv_var.F90`): with the small value `Kv` hardly mixes the particles, and
     `snu` or a field of your own is the better choice. The viscosity `Av` is on the
     elements. A variable on the layers or on the

@@ -96,6 +96,13 @@ def _still(w=0.0):
                          "surface_outcome": "clamp_alive", "bed_outcome": "clamp_alive"}}
 
 
+#: grains that settle, rest and are lifted off the bed again
+_LIFTING = {"buoyancy": {"w_sink": {"source": "constant", "value": 5e-3},
+                         "surface_outcome": "clamp_alive", "bed_outcome": "to_settled",
+                         "resuspend": {"critical_stress": 0.05, "rate": 1e-3, "height": 1.0,
+                                       "roughness": 4e-4}}}
+
+
 def _memory(path):
     """The mesh of a file and the velocities of its first record, with the field."""
     reader = get_reader("fesomc")
@@ -280,7 +287,8 @@ def test_with_and_without_a_module(tmp_path):
     assert alone["attrs"]["diffusion_var_az"] == "Kv"
 
 
-@pytest.mark.parametrize("modules", [None, _still(1e-3)], ids=["alone", "sinking"])
+@pytest.mark.parametrize("modules", [None, _still(1e-3), _LIFTING],
+                         ids=["alone", "sinking", "lifting"])
 def test_cut_run_shard_and_threads(tmp_path, modules):
     """A run cut after four steps, the second half of the particles on their own, and one thread in
     place of two give the numbers of the whole run.
@@ -293,6 +301,8 @@ def test_cut_run_shard_and_threads(tmp_path, modules):
         return _config(tmp_path / name, data, rows, modules=modules, **kw)
     whole = cr.run(config("whole"))
     want, end = cr.traj_arrays(whole["traj"]), cr.restart_arrays(whole["restart"])
+    if modules is _LIFTING:
+        assert end["extra_buoyancy_n_lifts"].sum() > 50 and (want["status"] == 7).any()
 
     cut = config("cut")
     codes = [kelp(["run", str(cut), "--resume", "--stop-every", "4"]) for _ in range(2)]

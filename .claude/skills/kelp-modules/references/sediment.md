@@ -6,7 +6,7 @@ Guide with the numbers and their sources: `docs/sediment.md`. Start from `exampl
 ## Setup
 
 3-D and forward, on `fesom2`, `healpix` (`dual`), `nemo` with `nemo_grid: cgrid`, `mitgcm`, or `fesomc`. Refused on
-`fesom14`, in 2-D, backward, with `rk45`, with `temporal_reconstruction: pchip`, and on `fesom2` and `healpix` with another
+`fesom14`, in 2-D, backward, with `rk45`, with `temporal_reconstruction: pchip`, and on `fesom2`, `healpix` and `fesomc` with another
 `uv_interp` than `barycentric` or `leastsq`. Switch vertical mixing on (`numerics.diffusion.az_enabled: true`):
 without it a lifted grain sinks straight back (KELP warns).
 
@@ -45,14 +45,16 @@ modules:
 ## Checks before the run
 
 1. Records of the current: hourly where there are tides. Daily means lose the peaks of the stress; tell the owner.
-2. On `fesomc` set `numerics.w_interp: barycentric` (the bed of the mesh, not a plane through its nodes) and keep
+2. On `fesomc` set `numerics.w_interp: barycentric` (the bed of the mesh, not a plane through its nodes) and
+   `numerics.Dmin`, `numerics.z0b_min` to the values of the model's namelist (shallower water counts as dry), and keep
    `mode.max_levels: null`: the lowest layer is needed. A warning says when that layer is so thick that
    the logarithmic profile behind `roughness` no longer holds; report it.
 3. `kelp info` prints `grains leave the bed where the current of the lowest layer exceeds ... cm/s`. Compare it with the
    speed near the bed in the data. If the data never reach it, nothing will be lifted.
 4. `dt`: at most `height / (3 · w_sink)` of the fastest class, so 20 s for sand of 0.2 mm and 180 s for silt of 63 um with
    `height: 1.0`. Longer steps make the time in the water too short. A warning names a step that is short enough; do not
-   raise `height` to silence it.
+   raise `height` to silence it. In shallow water with thin layers set also `numerics.diffusion.az_dt_sub_max` so that
+   a grain falls at most a fifth of the thinnest layer in a sub-step (`docs/sediment.md` §6).
 5. With waves: check with `ncdump -h` whether the period is the peak period (`VTPK`, `pp1d`, a `standard_name` ending in
    `variance_spectral_density_maximum`): then `tp`, not `tm02`. The file covers the whole run (the run starts at the time of the first velocity record, which for
    hourly means is half an hour before the first stamp), and `kelp info` prints the depth down to which a wave lifts.

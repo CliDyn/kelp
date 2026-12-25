@@ -1566,7 +1566,8 @@ class Buoyancy:
     def _lift_notes(self, context) -> Tuple[str, ...]:
         """Checks the seed columns of ``resuspend``; the line with the threshold as a speed of the
         current in the lowest layer, ``sqrt(critical_stress / (rho C_d))``, with ``roughness`` in
-        a column of the median depth, and with ``waves`` that of :meth:`_wave_note`."""
+        a column of the median depth, on a sigma mesh with the depth up to which the bed counts as
+        dry, and with ``waves`` that of :meth:`_wave_note`."""
         lift = self.resuspend
         if lift is None:
             return ()
@@ -1582,7 +1583,9 @@ class Buoyancy:
         else:
             above = f"the speed that seed column {lift.column} gives"
         note = (f"resuspend: grains leave the bed where the current of the lowest layer exceeds "
-                f"{above} ({drag})",)
+                f"{above} ({drag})"
+                + (f"; water no deeper than numerics.Dmin = {float(context.Dmin):g} m counts as dry"
+                   if self._sigma else ""),)
         return note if lift.waves is None else note + (self._wave_note(context, stress),)
 
     def _rough_drag(self, context) -> Tuple[float, str]:

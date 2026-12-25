@@ -363,7 +363,8 @@ def test_the_threshold_in_the_log(depth, warned, tmp_path, capfd):
     line = [x for x in text.splitlines() if "resuspend: grains leave" in x]
     assert len(line) == 1
     for part in (f"exceeds {100.0 * math.sqrt(0.12 / (1025.0 * cd)):.3g} cm/s",
-                 f"drag coefficient {cd:.3g}", f"median depth {depth:.3g} m", f"{z_b:.3g} m above"):
+                 f"drag coefficient {cd:.3g}", f"median depth {depth:.3g} m", f"{z_b:.3g} m above",
+                 "m counts as dry"):
         assert part in line[0], (part, line[0])
     said = f"the middle of the lowest layer is {z_b:.3g} m above the bed at the median depth"
     assert (said in text) == warned
