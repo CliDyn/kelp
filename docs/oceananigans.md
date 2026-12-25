@@ -1,0 +1,206 @@
+# Oceananigans output
+
+> **Covers:** `mesh.type: oceananigans`: what to write from the model, how the files are read, layers that move with the sea surface, the clock and means, all messages, limits, why single tracks differ from the model's own particles.
+> **Does not cover:** every key of the configuration ([configuration.md](configuration.md)), physics modules on such a mesh ([cgrid_modules.md](cgrid_modules.md)), the interpolation formulas ([velocity_interpolation.md](velocity_interpolation.md) §8).
+> **Code:** `src/kelp/readers/oceananigans/reader.py:OceananigansReader`, `src/kelp/readers/oceananigans/_grid.py:load_grid`, `src/kelp/readers/oceananigans/_grid.py:build_mesh`, `src/kelp/readers/oceananigans/_declare.py`.
+> **Verified at:** see `docs/doc_map.yaml` (stamped via check_doc_sync --bless).
+
+**To set up a run:** write the output as in §2, copy `examples/config_oceananigans.yaml`, set `data.time_averaging` (`instant` for
+snapshots, `mean` for averages), and read the lines `mesh layout:` and `moving layers:` of `kelp info config.yaml`.
+
+| Question | Section |
+|---|---|
+| What does the reader do? | §1 |
+| What must the model write? | §2 |
+| Which keys do I set? | §3 |
+| Do the layers move with the sea surface? | §4 |
+| How do I give the run dates? What about means? | §5 |
+| A run is refused or warns | §6 |
+| Why do single tracks differ from the model's own particles? | §7 |
+| What is not supported, what was tested | §8 |
+
+## 1. What the reader does
+
+[Oceananigans](https://github.com/CliMA/Oceananigans.jl) is an ocean model in Julia. The reader takes its NetCDF output on a
+`LatitudeLongitudeGrid` with a sea floor (`ImmersedBoundaryGrid`), from version 0.96 on.
+
+- **Cells.** The cells of the run are the cells of the model. The velocities stay on the sides of the cells, where the model has
+  them (`numerics.uv_interp: side` is set by itself). Nothing is averaged to the cell centres. The file holds all faces of the
+  grid, so no row or column is lost.
+- **Vertical.** Depth is positive down. The file has the deepest layer first; the reader turns the layers over. The lowest cell is
+  partial where the floor cuts it. A side is as thick as the thinner one of its two cells.
+- **Vertical velocity.** It is computed from the fluxes through the sides, as the model computes its own. The `w` of the
+  files is not read.
+- **2-D runs** use the top level. A file with one level is enough for them.
+- **Outer edge.** The model writes a wall and an open boundary alike. The reader takes an outer side as **open** when water crosses
+  it in the first, the middle or the last record of the file `mesh.meshpath`, else as a **wall**. A particle that leaves through
+  an open side ends as `OUTSIDE`.
+- **Around the Earth.** Columns that close around the Earth are recognised by themselves.
+
+`kelp info` and the run print how the grid was read, for example:
+
+```
+15 x 20 cells (rows x columns), 4 levels, walls: south, north; open: east; layers move with eta (r axes); origin 2024-01-01T00:00:00 (start_date of the file)
+```
+
+The output holds the same line in its attribute `mesh_layout`.
+
+## 2. What the model must write
+
+```julia
+outputs = merge(model.velocities, model.tracers, (; eta = model.free_surface.displacement))
+simulation.output_writers[:kelp] = NetCDFWriter(model, outputs;
+    filename = "ocean3d.nc",
+    schedule = AveragedTimeInterval(1day),          # or TimeInterval(1hour) for snapshots
+    global_attributes = Dict("start_date" => "2024-01-01T00:00:00"))
+```
+
+| In the file | Why | How |
+|---|---|---|
+| `u`, `v` of all layers, on the cell sides | the flow | `model.velocities`; no averages to other places, no part of the grid (`indices`) |
+| the grid with side lengths and `bottom_height` | cells, floor | the defaults of the writer: `include_grid_metrics = true`, `with_halos = false` |
+| `eta` | the layers move with the sea surface (§4) | `eta = model.free_surface.displacement` in the outputs; the files belong to `data.ncinput` |
+| `start_date` | dates in the output, seasons, light, forcing from other files | `global_attributes`, or later `mesh.time_origin` (§5) |
+| tracers | only when they are sampled or a physics module reads them | `model.tracers` |
+
+The writer splits long output into parts (`_part1.nc`, `_part2.nc`). Give all of them as a glob or a list. The format JLD2 is not
+read.
+
+## 3. Keys
+
+| Key | Value |
+|---|---|
+| `mesh.meshpath` | one output file with the grid; usually the first data file. For a run with open boundaries take a file in which water crosses them |
+| `mesh.moving_layers` | `auto` (default) or `off` (§4) |
+| `mesh.time_origin` | the date of second 0 of the model clock, for files without one (§5) |
+| `mesh.rotation` | `fesom2` for particles north of about 60 degrees ([coordinate_frame.md](coordinate_frame.md)) |
+| `data.ncinput` | a file, a glob or a list. It holds `u`, `eta`, and normally `v` and the tracers |
+| `data.ncinput_v` | only when `v` has files of its own |
+| `data.ncinput_scalars` | tracers in other files, at the same times and levels |
+| `data.time_averaging` | `instant` for snapshots, `mean` for averages (§5) |
+| `data.ts_convention` | `teos10` when the model runs with the TEOS-10 equation of state: its temperature and salinity are then Conservative Temperature and Absolute Salinity |
+| `mode.var_u`, `mode.var_v`, `mode.var_eta` | only for names other than `u`, `v`, `eta` (or the Greek letter that the model uses for the sea surface) |
+| `mode.sample_vars` | tracers at the cell centres, for example `[T, S]` |
+
+An example to copy is `examples/config_oceananigans.yaml`.
+
+## 4. Layers that move with the sea surface
+
+With a `MutableVerticalDiscretization` the layers of the model become thicker when the sea surface rises (z-star). The
+vertical axes in the file are then called `r_aac` and `r_aaf`, otherwise `z_aac` and `z_aaf`. In a 3-D run KELP moves its layers too:
+
+- The stretch of a column is `J = 1 + eta / H`, with the depth `H` of the floor. All layers of the column are stretched by it.
+- A side is stretched by the plain mean of `eta` in its two cells over the depth of the side. That is the rule of the model.
+- The vertical velocity is the flow *through* the moving layers. It is 0 at the surface and at the floor.
+- **Every depth in metres is the depth below the moving surface**, in the seeds and in the output. What this means for seeds, for the
+  floor and for statistics is the same as for NEMO: [nemo/moving_layers.md](nemo/moving_layers.md) §4a, "What depth means" and
+  "What changes elsewhere".
+
+The run prints `moving layers: J from ... to ... (3 of ... records), side thickness: column rule, plain mean of eta`.
+
+| Vertical axis | `eta` in `data.ncinput` | `mesh.moving_layers` | Layers |
+|---|---|---|---|
+| `r_...` | yes | `auto` | move |
+| `r_...` | no | `auto` | at rest, with a warning: the transports are off by about `eta / H` |
+| `r_...` | any | `off` | at rest |
+| `z_...` | any | any | at rest, as in the model |
+
+`eta` is searched in the files of `data.ncinput` only, not in `data.ncinput_scalars`. A 2-D run never moves its layers.
+
+## 5. Clock and means
+
+**Dates.** The model counts seconds. The reader makes dates of them when the file has the global attribute `start_date` or the
+configuration has `mesh.time_origin: "2024-01-01T00:00:00"`. Without either the run works with seconds: use
+`time.start_time_idx`, not `time.start_date`. A model with a clock of dates writes dates itself; then both are not needed.
+
+**Snapshots** (`TimeInterval`, `IterationInterval`) are stamped with their own time: `data.time_averaging: instant`.
+
+**Means** (`AveragedTimeInterval`) are stamped at the **end** of their window: `data.time_averaging: mean`. KELP then moves each
+record to the middle of its window. Two things are special:
+
+- **The first record is no mean.** The writer puts a snapshot of the start there. The reader leaves it out and prints
+  `means over 1 day, stamped at the end; the first record (...) is left out`. The index 0 of `time.start_time_idx` is then the first
+  mean. When you give only a later part of split output, its first record is a good mean but is left out all the same: give all
+  parts.
+- **A window shorter than the interval**, for example means over one day written every five days. `mean` would take the whole interval as
+  the window. The run warns and prints the three keys that place such means correctly (`data.time_stamp`, `data.time_window`, `data.time_offset`).
+
+## 6. Messages
+
+All messages begin with `Oceananigans reader:` unless the table shows another beginning. Dots stand for names and numbers.
+
+### Refusals about the grid
+
+| Message | Meaning | What to do |
+|---|---|---|
+| `the names xC, yC, zC are those of Oceananigans before 0.96` | old output without the grid | write it again with a newer version |
+| `the grid is a box in metres (x_caa, y_aca): it has no place on the Earth` | a `RectilinearGrid` | not supported |
+| `only LatitudeLongitudeGrid is supported; this file has a curvilinear grid (i_caa, j_aca)` | a tripolar, rotated or cubed-sphere grid | interpolate the output to a `LatitudeLongitudeGrid`, or not supported |
+| `... is the file of one rank; join the ranks first` | output of a distributed run | join the files |
+| `the file holds halo cells; write it with with_halos = false` | halo cells in the file | write it again |
+| `... is not in the file: write it with include_grid_metrics = true` | no side lengths | write it again |
+| `bottom_height is not in the file: ...` | as before, or a model without an immersed boundary | a flat floor without `ImmersedBoundaryGrid` is not supported |
+| `a part of the grid (indices of the writer) is not supported` | the writer cut the grid | write the whole horizontal grid |
+| `a box periodic in longitude or a part of the grid (indices of the writer) is not supported` | a periodic box that does not go around the Earth | not supported |
+| `... columns have land above water (an ice shelf): not supported` | an ice shelf | not supported |
+| `mode.Fdrift3D: the grid of mesh.meshpath holds ... without both interfaces of each; a 3-D run needs a file with all levels` | a file of one or some levels | give a file with all levels as `mesh.meshpath`, or run in 2-D |
+
+### Refusals about the data and the keys
+
+| Message | Meaning | What to do |
+|---|---|---|
+| `... lies at ...; the reader needs the speeds of the model on the cell sides, ...: write model.velocities` | velocities averaged to the centres | write `model.velocities` |
+| `... is not in the files, which hold ...; set mode.var_u` | another name | name the variable |
+| `data.ncinput_w is not used by mesh.type oceananigans: W comes from the fluxes of u and v; remove it` | a file of w was given | remove the key |
+| `mesh.type oceananigans does not support mode.var_w ...` (also `w_positive`, `sigma_layer`, `sigma_mean`) | keys without a meaning here | remove them |
+| `mode.w_source: file: mesh.type 'oceananigans' reads no vertical velocity, ...` | w is computed | remove the key; `zero` is allowed |
+| `mesh.crop_bbox is not supported by mesh.type oceananigans; cut the files` | the reader does not crop | remove the key; the run may use the whole grid |
+| `the files hold dates (...); remove mesh.time_origin` | two origins | remove the key |
+| `mesh.time_origin ... differs from start_date ... of the file; remove the key` | two origins | remove the key |
+| `the file holds only the snapshot of the start, no mean` | a file of means after a very short run | give a longer run |
+| `... lies on the sides or corners of the cells; only variables at the cell centres can be sampled` | a sampled variable such as a vorticity or a flux | average it to the centres in the model |
+| `the levels of the velocities begin at ... m, those of mesh.meshpath at ... m: files of another grid, or not the top level, which a 2-D run uses` | a cut at some depth, or another run | give the top level, or the right file |
+| `... files of another grid` | `mesh.meshpath` and `data.ncinput` are not of one run | give files of one run |
+| `the sea surface is no number above the floor in ... cells of the record of ...` | `eta` reaches the floor, or the model blew up | look at the record; `moving_layers: off` hides the problem |
+| `mesh.type 'oceananigans' runs support the constant az_const only` | `diffusion.var_az` is set | use `az_const` |
+
+### Warnings
+
+| Message | Meaning | What to do |
+|---|---|---|
+| `the layers of the model move with the sea surface (r axes), but the files hold no eta: ...` | §4 | write `eta`; in the deep ocean the error is small |
+| `the speeds are 0 at the edge of the grid in mesh.meshpath, a wall, but not in data.ncinput: ... They stay walls` | the grid file is from a time without flow at the open boundary | give as `mesh.meshpath` a file in which water crosses it |
+| `the means are over ..., one every ...` | §5 | set the three keys that the message names |
+
+## 7. Why single tracks differ from the model's own particles
+
+Oceananigans can carry particles itself (`LagrangianParticles`). Do not expect the same tracks from KELP, even with snapshots of every
+step:
+
+- **Between the points.** The model interpolates each velocity component linearly in all three directions. KELP uses the fluxes through the
+  sides: in a cell each component changes along its own direction only, and `u` and `v` are constant within a layer. The flow of KELP
+  crosses no closed side and conserves volume in every cell.
+- **At the floor.** The particles of the model do not know that a partial cell is thinner. KELP follows the partial floor.
+- **With moving layers** the model carries its particles in the coordinate at rest and does not divide the vertical velocity by the stretch
+  of the column. KELP does.
+- **Time.** The model uses each of its own steps. KELP reads the records of the file.
+
+Small differences grow with time wherever the flow is turbulent. Compare clouds and statistics, not single tracks. If single tracks are
+to be compared, take the open ocean away from the floor and the first day.
+
+## 8. Limits and tests
+
+**Not supported:** grids other than `LatitudeLongitudeGrid`; JLD2 files; a flat floor without an immersed boundary; ice shelves; a box that is
+periodic in longitude; `mode.uv_vertical: linear`, `rk45`, `pchip`, and the other options that no C-grid run has
+([cgrid_modules.md](cgrid_modules.md) §1).
+
+**Sea ice.** The reader gives no stream of sea ice, and an ice drift must lie on the mesh of the run. So `modules.sea_ice`, the ice options of
+`modules.oil` and `modules.iceberg` with `ice_stream` do not run on this mesh. Wind, waves and light come from
+`reader: cf_latlon` streams as on every mesh ([aux_streams.md](aux_streams.md)); they need dates (§5).
+
+**The other modules** run as on every C-grid mesh ([capabilities.md](capabilities.md)).
+
+**Tested so far:** on synthetic files with the names, dimensions and attributes that version 0.120 of the model writes
+(`tests/test_oceananigans_reader.py`). Open boundaries, a grid around the Earth, split output, a clock of dates and files of other
+versions were tested only in this form. What was compared with real output stands in
+[validation_and_performance.md](validation_and_performance.md).

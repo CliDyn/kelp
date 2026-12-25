@@ -180,11 +180,11 @@ a driver that adds its own steps between chunks). It is forward-only and refuses
 WITHOUT `--resume` starts again at step 0 in every job and never advances:
 ```python
 # leg_driver.py  <config> <segment_dir> <restart_dir> <restart_every_steps> <leg_budget_s>
-import glob, inspect, os, re, sys, time, warnings
+import glob, os, re, sys, time, warnings
 import numpy as np
 from kelp.core.config import load_config
 from kelp.core.mesh import set_grid_hash_cell, set_exact_nearest, apply_grid_hash_cell_rule
-from kelp.readers import get_reader, extract_time_info, time_axis_epoch, default_time_averaging, _time_option_kwargs, _open_run_dataset, _prepare_dataset, _record_time_mode, _time_metadata
+from kelp.readers import get_reader, load_run_mesh, extract_time_info, time_axis_epoch, default_time_averaging, _time_option_kwargs, _open_run_dataset, _prepare_dataset, _record_time_mode, _time_metadata
 from kelp.tracking import run_single_realization, _shift_to_midpoints, _validate_restart_frame, _validate_restart_uv_vertical, _validate_restart_max_age, _shared_fields_tag, _resolve_particle_offset, _resolve_start_date
 from kelp.core.release import resolve_max_age_steps, release_clock_origin, release_date_offsets
 from kelp.writers import TrajectoryWriter, load_restart, write_restart_file
@@ -195,7 +195,7 @@ os.makedirs(SEG, exist_ok=True); os.makedirs(RDIR, exist_ok=True)   # a missing 
 reader = get_reader(cfg.mesh.type)
 _time_option_kwargs(cfg)   # the stamp options, checked before anything is read
 poff = _resolve_particle_offset(cfg)   # the shard's place in the release: keys its random draws (header or data.particle_offset)
-mesh = reader.load_mesh(cfg.mesh, mode_cfg=cfg.mode) if "mode_cfg" in inspect.signature(reader.load_mesh).parameters else reader.load_mesh(cfg.mesh)   # healpix, fesom14
+mesh = load_run_mesh(reader, cfg)   # hands the reader the sections it asks for
 # --- what run_tracking does after load_mesh; the CLI would do it for you, a driver must not skip it ---
 set_exact_nearest(mesh, bool(cfg.mesh.exact_nearest))                 # before the cell rule, whose mode depends on it
 if cfg.mesh.grid_hash_cell_size is not None: set_grid_hash_cell(mesh, cfg.mesh.grid_hash_cell_size); CELL_RULE = "explicit"

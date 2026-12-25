@@ -6714,6 +6714,7 @@ def _run_tracking(config, verbose, output_path, checkpoint_freq, temporal_interp
         print(f"Loading mesh ({config.mesh.type}) from {config.mesh.meshpath}")
     mesh = load_run_mesh(reader, config)
     refuse_run(config, reader, mesh)
+    from .readers._declare import declaration
     from .readers._w_source import w_source_line
     if (w_line := w_source_line(config.mode)) is not None:
         print(f"  {w_line}")
@@ -7413,6 +7414,9 @@ def _run_tracking(config, verbose, output_path, checkpoint_freq, temporal_interp
                 # written by an engine that used FESOM/HEALPix W unconverted
                 meta["w_positive"] = str(config.mode.w_positive)
                 meta["w_contract"] = "reader-converted-2026-09-23"
+            elif (config.mode.Fdrift3D and config.mode.w_source != "zero"
+                  and not declaration(config.mesh.type).computes_w(config.mesh.options)):
+                meta["w_positive"] = str(config.mode.w_positive)    # speeds on the sides, w of the files
             if config.mode.w_source is not None:
                 meta["w_source"] = config.mode.w_source
             if config.time.n_pulses > 1:

@@ -20,6 +20,21 @@ the tracker was developed privately from 2026-06.
     grounding of icebergs uses the elevation of the surface.
   - Output: `moving_layers = "yes"`, `side_thickness`, and a `comment` of `z`. `vel_w` is the flow through the moving layers.
   - Refused: the statistic `w` in such a run, and a wet cell without a thickness in `e3t`.
+- **`mesh.type: lonlat_centre`**: currents given at the cell centres of a longitude-latitude grid, such as the products of
+  Copernicus Marine (`docs/lonlat_centre.md`, skill `kelp-lonlat`, `examples/config_lonlat_centre.yaml`). 2-D and 3-D, regional
+  or around the Earth. The cells are those of the grid, the coast is a wall, the sea floor comes from the static file, w from
+  the files. `data.time_stamp` and `data.time_window` are required, because the same daily mean is stamped 00:00 in a cut-out
+  and may be stamped 12:00 in the original file. Tested on synthetic files.
+- **`mesh.type: oceananigans`**: NetCDF output of Oceananigans (0.96 or later) on a `LatitudeLongitudeGrid`
+  (`docs/oceananigans.md`, skill `kelp-oceananigans`, `examples/config_oceananigans.yaml`). 2-D and 3-D on the C-grid of the
+  model, w from the flow through the sides, layers at rest or moving with `eta` (`mesh.moving_layers`), dates from the
+  attribute `start_date` or from `mesh.time_origin`, averages without the snapshot of the start. Tested on synthetic files.
+- **`mode.w_source: zero`**: a 3-D run in water without vertical motion, for every reader; no w is needed in the files
+  (`docs/vertical.md` §3.1). `file` says that w comes from the files. The output has the attribute `w_source` when the key is set. The
+  refusals of a missing w (FESOM2, FESOM-C, HEALPix, `lonlat_centre`) name the key.
+- For readers: a `load_mesh` with the parameters `mode_cfg` or `data_cfg` gets these sections, `ReaderDeclaration.computes_w`,
+  and the mesh of a raster in one call, `kelp.readers._raster.build_raster_mesh`
+  (`docs/writing_a_cgrid_reader/mesh.md` §1).
 - `MeshOption(record_default=False)` and an optional `mesh=` of `open_dataset` for readers
   (`docs/writing_a_cgrid_reader/records.md` §8).
 

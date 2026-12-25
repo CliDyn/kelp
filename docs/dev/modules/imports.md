@@ -104,6 +104,13 @@ readers/nemo/             ← _declare.py: readers._declare; reader.py: io, mesh
 readers/mitgcm/           ← _declare.py: readers._declare; _grid.py: mesh, readers helpers, _raster, _records, _sides
                             (numpy, xarray); reader.py: io, mesh, readers helpers, _records, _sides, _grid (numpy,
                             xarray; lazy: fesom2 rotation helpers, rotation)
+readers/oceananigans/     ← _declare.py: readers._declare; _grid.py: mesh, _raster, _records (numpy);
+                            reader.py: io, mesh, side_grid, readers helpers, _records, _sides, _w_source, _grid
+                            (numpy, xarray; lazy: fesom2 rotation helpers, rotation)
+readers/lonlat_centre/    ← _declare.py: readers._declare; _grid.py: geometry, mesh, readers helpers, _lonlat, _raster,
+                            _records, _sides (numpy, xarray; lazy: fesom2 rotation helpers, rotation); reader.py: io,
+                            mesh, readers helpers, _records, _sides, _w_source, _grid (numpy, xarray)
+readers/_w_source.py      ← nothing (used by the readers, side_checks, tracking and cli)
 tracking.py               ← config, geometry, io, mesh, particles, properties, release, engine.status,
                             diffusion, integrators, vertical_uv, readers, side_checks (lazy: writers, shared_fields,
                             beaching, sampling, temporal_reconstruct, rotation, readers.{_declare,fesom2},

@@ -172,11 +172,14 @@ configuration_mesh:
   - src/kelp/core/config.py:MeshConfig
   - src/kelp/readers/nemo/reader.py:NemoReader
   - src/kelp/readers/mitgcm/reader.py:MitgcmReader
+  - src/kelp/readers/oceananigans/_declare.py
+  - src/kelp/readers/lonlat_centre/_declare.py
   doc: docs/configuration/mesh.md
   verified_at: a85431d
 configuration_mode:
   code:
   - src/kelp/core/config.py:ModeConfig
+  - src/kelp/readers/_w_source.py
   doc: docs/configuration/mode.md
   verified_at: a85431d
 configuration_module_bgc_traits:
@@ -842,6 +845,13 @@ dev_readers_cgrid:
   - src/kelp/readers/_sides.py:refuse_other_times
   - src/kelp/readers/_sides.py:SideStreams
   - src/kelp/readers/_sides.py:refuse_speeds_on_land
+  - src/kelp/readers/oceananigans/reader.py:OceananigansReader
+  - src/kelp/readers/oceananigans/_grid.py:load_grid
+  - src/kelp/readers/oceananigans/_grid.py:build_mesh
+  - src/kelp/readers/oceananigans/_declare.py
+  - src/kelp/readers/lonlat_centre/reader.py:LonLatCentreReader
+  - src/kelp/readers/lonlat_centre/_grid.py:load
+  - src/kelp/readers/lonlat_centre/_declare.py
   doc: docs/dev/readers/cgrid.md
   verified_at: 6f5f142
 dev_readers_fesom:
@@ -880,6 +890,8 @@ dev_readers_interface:
   - src/kelp/readers/__init__.py:check_az_source
   - src/kelp/readers/__init__.py:start_records
   - src/kelp/readers/__init__.py:scalar_sources
+  - src/kelp/readers/_w_source.py
+  - src/kelp/readers/__init__.py:load_run_mesh
   doc: docs/dev/readers/interface.md
   verified_at: a85431d
 dev_readers_streams:
@@ -1268,6 +1280,22 @@ mitgcm:
   - src/kelp/readers/mitgcm/_declare.py
   doc: docs/mitgcm.md
   verified_at: a85431d
+oceananigans:
+  code:
+  - src/kelp/readers/oceananigans/reader.py:OceananigansReader
+  - src/kelp/readers/oceananigans/_grid.py:load_grid
+  - src/kelp/readers/oceananigans/_grid.py:build_mesh
+  - src/kelp/readers/oceananigans/_declare.py
+  doc: docs/oceananigans.md
+  verified_at: b8d292a
+lonlat_centre:
+  code:
+  - src/kelp/readers/lonlat_centre/reader.py:LonLatCentreReader
+  - src/kelp/readers/lonlat_centre/_grid.py:load
+  - src/kelp/readers/_w_source.py
+  - src/kelp/readers/lonlat_centre/_declare.py
+  doc: docs/lonlat_centre.md
+  verified_at: b8d292a
 mitgcm_inputs:
   code:
   - src/kelp/readers/mitgcm/reader.py:MitgcmReader
@@ -1769,6 +1797,7 @@ vertical:
   - src/kelp/numerics/vertical_sigma.py:clamp_depth_sigma
   - src/kelp/numerics/vertical_uv.py:depth_points
   - src/kelp/numerics/vertical_uv.py:uv_bracket
+  - src/kelp/readers/_w_source.py
   doc: docs/vertical.md
   verified_at: f1238c6
 w_reconstruction:

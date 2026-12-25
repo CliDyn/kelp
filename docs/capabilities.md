@@ -7,6 +7,9 @@
 > **Code:** `src/kelp/engine/capabilities.py:render_markdown`.
 > **Verified at:** see `docs/doc_map.yaml` (stamped via check_doc_sync --bless).
 
+The mesh kind `side` in the table stands for every reader with velocities on the cell sides: `nemo` with
+`nemo_grid: cgrid`, `mitgcm`, `oceananigans` and `lonlat_centre`.
+
 A physics module written against `kelp.api.Module` and configured under the
 optional `modules:` section (`configuration/modules.md` §8) declares its per-particle
 properties (record-scope or 1-D trajectory-scope), the resources it writes and

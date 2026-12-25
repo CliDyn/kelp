@@ -501,6 +501,29 @@ unusable (too few neighbours, a singular fit matrix, or no containing element),
 it falls back to the nearest-node bottom-aware profile value, so the result is
 always a finite `W` and never NaN.
 
+### 3.1 No vertical motion of the water: `mode.w_source: zero`
+
+Many archives hold `u` and `v` but no vertical velocity. `mode.w_source: zero` runs them in 3-D: the reader looks for no w and
+computes none, and the water has **no vertical motion relative to the layers**. It works with every reader. The run and `kelp info`
+say `vertical velocity of the water: none (mode.w_source: zero)`, and the output has the attribute `w_source`.
+
+What a particle without own motion then does depends on the mesh:
+
+- On z-levels with velocities at nodes or elements (FESOM2, FESOM 1.4, HEALPix) its depth stays the same, and it is held above a floor that rises.
+- With velocities on the cell sides (C-grids, `lonlat_centre`) it keeps its fractional level. In a cell whose lowest layer is thinner
+  or thicker, its depth changes a little inside that layer. With layers that move, it rises and falls with the sea surface.
+- On sigma levels (FESOM-C) it keeps its share of the water column, so it follows the bottom.
+
+Everything else still acts: the speeds of the physics modules (settling, swimming), vertical mixing (`diffusion.az_const`) and the rules at
+the surface and the floor. The statistic `w` is then 0.
+
+**When it fits:** particles that sink, rise or swim much faster than the water moves up and down; short runs near the surface; a
+test of how much w matters. **When it does not fit:** upwelling, fronts, convection, the deep circulation. There, use output with w, or compute it
+where KELP can ([w_reconstruction.md](w_reconstruction.md)). In a report say that w was set to zero.
+
+`file` is the opposite statement: w comes from the files. Readers that compute w from the flow (NEMO `cgrid`, MITgcm, Oceananigans) refuse
+it. A resumed run must have the same `w_source` as the first one.
+
 
 ## 4. Depth clamping
 

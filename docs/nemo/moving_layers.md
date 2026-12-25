@@ -117,7 +117,8 @@ with `side thickness: files`. With one record, or without a readable time, the r
 - **`J` and the fluxes are not made consistent.** `J` comes from `e3t`, W from the fluxes. A wrong side rule shows as the
   surface residual, not as a flow through the surface.
 - **Rain and evaporation** count as motion of the surface. No particle leaves or enters through it.
-- **Only NEMO.** The MITgcm reader keeps its layers at rest ([mitgcm.md](../mitgcm.md)).
+- **Other models.** The Oceananigans reader moves its layers in the same way, from `eta` ([oceananigans.md](../oceananigans.md) §4). The
+  MITgcm reader ([mitgcm.md](../mitgcm.md)) and `lonlat_centre` keep their layers at rest.
 
 ### Cost
 

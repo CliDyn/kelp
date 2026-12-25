@@ -37,6 +37,11 @@ slower, shorten its set; do not add jobs.
 and demands the same bits. `test_parcels_diffusion_parity.py` repeats the two diffusion benchmarks of Parcels in KELP
 alone and is in the default suite.
 
+**Synthetic files of a model.** A reader is tested on files that a helper of `tests/` writes with the names, dimensions, attributes
+and packing of the real ones, and with its own arithmetic, never that of the reader: `tests/_mitgcm_files.py`,
+`tests/_oceananigans_files.py` (`Box`, `make`), `tests/_centre_files.py` (`fields`, `static`, `save`). To try a
+configuration of the examples, write such a file and point the paths at it.
+
 ## Tests on real model output
 
 They are skipped unless an environment variable names the data:

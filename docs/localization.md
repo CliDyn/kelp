@@ -540,7 +540,7 @@ The table below follows `src/kelp/numerics/integrators.py:_fused_choice` (plus
 | Node layout | 3-D z-level | `rk2` | `barycentric` with `w_interp` `nearest` or `barycentric` (steady, linear, or PCHIP) | yes | `local` (`walk` switches the kernel off) |
 | Node layout | 3-D z-level | `rk4` (any `w_interp`); `euler`; `rk2` with `w_interp` `leastsq`/`idw` | `barycentric` | no (RK4 in 3-D has none) | `walk` |
 | Sigma (`fesomc`, element or node layout) | 3-D sigma | `euler`, `rk2`, `rk4` | any | no | `walk` (`leastsq` warns once and uses `walk` for the domain check only) |
-| Cell sides (NEMO `nemo_grid: cgrid`, `mitgcm`, any `velocity_layout == "side"`) | 2-D and 3-D | `euler`, `rk2`, `rk4` | `side` (including diffusion, sea ice, icebergs) | no | `walk` (automatic default when unset or `null`) |
+| Cell sides (NEMO `nemo_grid: cgrid`, `mitgcm`, `oceananigans`, `lonlat_centre`, any `velocity_layout == "side"`) | 2-D and 3-D | `euler`, `rk2`, `rk4` | `side` (including diffusion, sea ice, icebergs) | no | `walk` (automatic default when unset or `null`) |
 
 **Measured speed** (1e6 particles, 4 threads, nanoseconds per particle and step):
 

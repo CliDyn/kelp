@@ -155,6 +155,9 @@ Entries: [modules/readers_statistics.md](modules/readers_statistics.md).
 | `readers/structured.py` | rectangular index grid to a mesh of quadrilaterals | [readers/cgrid](readers/cgrid.md) |
 | `readers/nemo/` | NEMO | [readers/cgrid](readers/cgrid.md) |
 | `readers/mitgcm/` | MITgcm | [readers/cgrid](readers/cgrid.md) |
+| `readers/oceananigans/` | Oceananigans | [readers/cgrid](readers/cgrid.md) |
+| `readers/lonlat_centre/` | currents at the cell centres of a lon-lat grid | [readers/cgrid](readers/cgrid.md) |
+| `readers/_w_source.py` | `mode.w_source`: water without vertical motion | [readers/interface](readers/interface.md) |
 | `statistics/` | statistics counted during the run (its own index) | [statistics](statistics.md) |
 
 ### Orchestration, output, command line, figures (top level, `visualization/`)

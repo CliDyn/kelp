@@ -145,7 +145,7 @@ later is this block, copied literally (values are the gates, not examples):
   the coast keeps ALIVE with a frozen position and moves again when the flow
   turns; the hook's cost was negligible (re-measure on your run).
 
-## Side-velocity C-grid meshes (`mesh.nemo_grid: cgrid`, `mesh.type: mitgcm`)
+## Side-velocity C-grid meshes (`mesh.nemo_grid: cgrid`, `mesh.type: mitgcm` / `oceananigans` / `lonlat_centre`)
 
 On side-velocity meshes (`docs/beaching.md` §6), the rim does **not** include
 open edges: `SideGrid.closed_sides` tells closed coasts (including closed walls

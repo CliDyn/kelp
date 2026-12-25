@@ -1,7 +1,7 @@
 # Writing a reader for an Arakawa C-grid model: start here
 
 > **Covers:** how a structured C-grid ocean model maps onto an unstructured quadrilateral `Mesh` with `Mesh.sides`, the shortest path to a working reader, and the index of the pages of this guide.
-> **Does not cover:** the interpolation equations ([velocity_interpolation.md](velocity_interpolation.md) §8), the NEMO and MITgcm user guides ([nemo.md](nemo.md), [mitgcm.md](mitgcm.md)), the shared C-grid physics-module rules ([cgrid_modules.md](cgrid_modules.md)), or the general configuration schema ([configuration.md](configuration.md)).
+> **Does not cover:** the interpolation equations ([velocity_interpolation.md](velocity_interpolation.md) §8), the user guides of the shipped readers ([nemo.md](nemo.md), [mitgcm.md](mitgcm.md), [oceananigans.md](oceananigans.md), [lonlat_centre.md](lonlat_centre.md)), the shared C-grid physics-module rules ([cgrid_modules.md](cgrid_modules.md)), or the general configuration schema ([configuration.md](configuration.md)).
 > **Code:** `src/kelp/core/side_grid.py:SideGrid`, `src/kelp/readers/_sides.py:compact_sides`, `src/kelp/readers/_declare.py:ReaderDeclaration`, `src/kelp/side_checks.py:refuse_run`, `tests/_side_reader.py:SideReader`.
 > **Verified at:** see `docs/doc_map.yaml` (stamped via check_doc_sync --bless).
 

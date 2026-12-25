@@ -7,7 +7,7 @@
 ## readers/
 
 - **`readers/__init__.py`** — the registry (`get_reader("fesomc" | "fesom2" | "fesom14" |
-  "nemo" | "mitgcm" | "healpix")`) and shared helpers: engine detection, the time axis and its
+  "nemo" | "mitgcm" | "oceananigans" | "lonlat_centre" | "healpix")`) and shared helpers: engine detection, the time axis and its
   epoch, the sign rule for W in the file; the reader hook `prepare` (`_prepare_dataset`,
   which passes the run's mode to a hook that takes `mode_cfg`)
   and the stamp options with their rules (`_time_option_kwargs`; passed to a reader
@@ -109,12 +109,13 @@
   [../writing_a_cgrid_reader.md](../../writing_a_cgrid_reader.md).
 - **`readers/_raster.py`** — `RasterGrid`, `RasterIds`, `build_raster_mesh`: the
   quadrilateral mesh with its `SideGrid` from a raster of cell corners (wet cells,
-  one ring of land cells). Used by `readers/mitgcm/`. Notes:
+  one ring of land cells). Used by `readers/mitgcm/`, `readers/oceananigans/` and
+  `readers/lonlat_centre/`. Notes:
   [readers/cgrid.md](../readers/cgrid.md).
 - **`readers/_records.py`** — files and records of readers with speeds on the cell
   sides: `files`, `open_raw_file`, `is_time`, `decode`, `join`, `held`, `holders`,
-  `with_dims`, `open_scalars`, `side_speeds`, `cell_scalars`. Used by
-  `readers/mitgcm/`. Notes: [readers/cgrid.md](../readers/cgrid.md).
+  `with_dims`, `open_scalars`, `side_speeds`, `cell_scalars`. Used by the same
+  three. Notes: [readers/cgrid.md](../readers/cgrid.md).
 - **`readers/structured.py`** — maps a logically rectangular grid onto a quad
   `Mesh` (a quad of four neighbouring cell centres is kept only when all four are
   wet; the nodes are the wet cell centres that belong to at least one such quad).
@@ -139,6 +140,17 @@
   periodic grids detected from `XG`/`YG`/`dxG`, optional `maskInC`, and
   `mesh.rotation`. Notes: [readers.md](../readers.md); user page
   [../mitgcm.md](../../mitgcm.md).
+- **`readers/oceananigans/`** — Oceananigans (a package: `_declare.py` with `DECLARATION`, options
+  `moving_layers` and `time_origin`; `_grid.py` with `Grid`, `ReaderData`, `load_grid`, `build_mesh`,
+  `outer_flow`; `reader.py` with `OceananigansReader`): `LatitudeLongitudeGrid` with a floor, W from
+  continuity, layers at rest or moving with eta. Notes: [readers/cgrid.md](../readers/cgrid.md); user page
+  [../oceananigans.md](../../oceananigans.md).
+- **`readers/lonlat_centre/`** — currents at the cell centres of a lon-lat grid (a package: `_declare.py`
+  with `DECLARATION`; `_grid.py` with `ReaderData`, `Currents`, `find_velocity`, `open_currents`, `load`;
+  `reader.py` with `LonLatCentreReader`): side speeds as means of two centres, w from the files. Notes:
+  [readers/cgrid.md](../readers/cgrid.md); user page [../lonlat_centre.md](../../lonlat_centre.md).
+- **`readers/_w_source.py`** — `no_water_w`, `refuse_w_source`, `w_source_line`, `ZERO_HINT` for
+  `mode.w_source`. Notes: [readers/interface.md](../readers/interface.md).
 
 ## statistics/
 

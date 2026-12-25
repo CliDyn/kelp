@@ -4,6 +4,7 @@ import warnings
 
 import numpy as np
 import pytest
+import xarray as xr
 
 from kelp.cli.main import main as kelp
 from kelp.core.config import load_config
@@ -348,3 +349,14 @@ def test_records_of_another_grid_or_of_ice_are_refused(tmp_path):
         _prepare_dataset(READER, mesh, _open(_run(tmp_path / "two"))[1], mode)
     with pytest.raises(ValueError, match="the speeds of the sea ice cannot be the velocity of the run"):
         _prepare_dataset(READER, mesh, ds, mode, ice=True)
+
+
+@pytest.mark.parametrize("mode, sign", [({}, "auto"), ({"w_source": "zero"}, None)])
+def test_the_output_names_the_sign_of_w(tmp_path, mode, sign):
+    """w comes from the files here, unlike on the other meshes with speeds on the sides.
+    Mutant: the attribute left out for all of them."""
+    _box(tmp_path, u=0.1)
+    path = _run(tmp_path, seeds=[10.5, 0.0, 25.0], mode=mode)
+    assert kelp(["run", str(path)]) == 0
+    with xr.open_zarr(load_config(str(path)).data.output_path, consolidated=False) as out:
+        assert out.attrs.get("w_positive") == sign and "w_interp" not in out.attrs

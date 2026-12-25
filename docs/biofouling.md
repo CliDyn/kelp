@@ -311,7 +311,7 @@ Total per-particle state is `44` bytes (all carried in restarts; the module make
 
 ## 8. Supported setups, module combinations, and backward runs
 
-- **3-D z-level only:** requires `mode.Fdrift3D: true` on `fesom2`, `fesom14`, `healpix` (`mesh.healpix_geometry: dual`), or a side-velocity C-grid mesh (`mesh.nemo_grid: cgrid` or `mesh.type: mitgcm`, capability row `side_3d_biofouling`, `docs/cgrid_modules.md`) with `euler`, `rk2`, or `rk4` and `numerics.temporal_reconstruction: linear`.
+- **3-D z-level only:** requires `mode.Fdrift3D: true` on `fesom2`, `fesom14`, `healpix` (`mesh.healpix_geometry: dual`), or a side-velocity C-grid mesh (`mesh.nemo_grid: cgrid`, `mesh.type: mitgcm`, `oceananigans` or `lonlat_centre`, capability row `side_3d_biofouling`, `docs/cgrid_modules.md`) with `euler`, `rk2`, or `rk4` and `numerics.temporal_reconstruction: linear`.
   - Refused in 2-D, on FESOM-C sigma meshes (capability rows `biofouling_2d` and `fesomc_sigma`; the `update_state` kernel reads `layer_dz`, which requires a 3-D z-level run), and on HEALPix `pixel` geometry: it is 2-D only, so a 2-D run is refused for that reason, and a 3-D configuration asking for it is refused because a once-per-step sample of the run's own output, or a `healpix` stream, needs the dual geometry.
   - Refused with `numerics.integrator: rk45` (row `rk45`) and `numerics.temporal_reconstruction: pchip` (because primary passive `temp`/`salt` sampling is not defined with PCHIP).
   - `time.on_exhausted: cycle` is allowed when BGC fields come from the primary dataset (the seam then counts as an interval between records) and refused when `bgc_stream` is used (auxiliary streams never cycle).

@@ -42,8 +42,8 @@ strictly by `kelp.statistics.config.parse_statistics`, and the optional
    from ASCII files or from the data's cell polygons; the reader resolves each
    record's time), `"fesomc"` (sigma coordinates), `"healpix"` (HEALPix products,
    the mesh built from the data store; 2-D and 3-D — `healpix.md`), `"nemo"`
-   (NEMO: exact C-grid, or a 2-D T-point path — `nemo.md`), or `"mitgcm"`
-   (MITgcm: single-face exact C-grid, 2-D and 3-D fixed z-levels — `mitgcm.md`). The reader is a small set of
+   (NEMO: exact C-grid, or a 2-D T-point path — `nemo.md`), `"mitgcm"`
+   (`mitgcm.md`), `"oceananigans"`, or `"lonlat_centre"` (each `<name>.md`). The reader is a small set of
    static functions that know how to turn that model's files into the generic
    structures the rest of the code consumes, so no domain-specific knowledge
    leaks past this boundary.

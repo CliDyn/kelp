@@ -159,6 +159,13 @@ node fallback (least squares within 10 % of it on the coarse mesh; barycentric
 strictly better than nearest and idw on the fine one), turning a physical
 conservation law into a numerical ranking.
 
+### Readers for Oceananigans and for currents at cell centres
+
+`mesh.type: oceananigans` and `mesh.type: lonlat_centre` were tested on synthetic files with a known answer
+(`tests/test_oceananigans_reader.py`, `tests/test_lonlat_centre_mesh.py`, `tests/test_lonlat_centre_records.py`).
+
+VALIDATION: to be filled after the real-data runs
+
 
 ## 4. Determinism and regression
 

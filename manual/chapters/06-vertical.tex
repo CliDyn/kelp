@@ -39,6 +39,14 @@ stores do, into a store that a three-dimensional run reads through \conf{data.nc
 width of \SI{13}{km} was calibrated for ICON on the DestinE nside-1024 stores only; the method, its
 calibration and its limits are described in \srcfile{docs/w\_reconstruction.md}, section~6.
 
+\paragraph{Water without vertical motion.} Many archives hold no vertical velocity. \conf{mode.w\_source: zero} runs them in three
+dimensions with every reader: no vertical velocity is looked for or computed, and the water does not move relative to the layers. On
+z-levels with velocities at nodes or elements a particle without own motion keeps its depth, on a side-velocity mesh its fractional
+level, and on sigma levels its share of the water column. Settling, swimming and vertical mixing act as before. The setting fits particles that
+sink or rise much faster than the water, and short runs near the surface; it does not fit upwelling, fronts or the deep circulation.
+\conf{file} states the opposite, that the velocity comes from the files, and is refused where the reader computes it. Unset, every
+reader works as described above. The output carries the attribute \code{w\_source} when the key is set.
+
 \begin{table}[t]
 \centering\footnotesize\setlength{\tabcolsep}{4pt}
 \begin{tabular}{@{}p{30mm}p{20mm}p{62mm}p{16mm}@{}}
@@ -659,6 +667,10 @@ factor per column is used: coordinates that stretch the layers of a column diffe
 product of a mean speed and a mean thickness is not the mean transport, which leaves a small error with hourly means and
 tides. The statistic \code{w} is refused, and particles cross fixed depth edges with the tide. Messages, limits and a comparison with
 model output: \srcfile{docs/nemo/moving\_layers.md}, \srcfile{docs/nemo/validation.md}.}
+
+\paragraph{Oceananigans.} The same step serves Oceananigans output whose vertical axes are \code{r\_aac} and \code{r\_aaf} and whose files
+hold \code{eta}: $J=1+\eta/H_0$, and a side is stretched by the plain mean of $\eta$ in its two cells over its own depth, the rule of
+that model. Without \code{eta} the layers stay at rest, with a warning (\srcfile{docs/oceananigans.md}, section~4).
 
 \codeanchor{The decision is \fn{\_decide\_moving\_layers} (\srcfile{readers/nemo/reader.py}); \fn{cell\_stretch},
 \fn{side\_stretch} and \fn{close\_surface} are in \srcfile{readers/\_sides.py}; the step is \fn{side\_step\_3d}

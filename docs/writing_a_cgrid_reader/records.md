@@ -33,6 +33,8 @@ w = w_from_side_fluxes(u, mesh.sides).astype(u.dtype, copy=False)
 
 It integrates the outward volume fluxes `u * side_width * thickness` upward from `w = 0` at each wet column's floor and divides by `cell_area`, leaving `0.0` at and below the floor and in dry cells. Call it on the rounded speeds (after casting `u` to `float32` when `velocity_float32=True`) so the vertical velocity matches the discrete horizontal divergence of the stored record. It requires `sides.vertical`, `sides.side_width`, and `sides.cell_area` to be present.
 
+Do this only for velocities that conserve volume in every cell, as those of the model itself do. Velocities that were averaged to the cell centres do not; `lonlat_centre` reads w from the files and puts it onto the interfaces, 0 at the surface and at the floor. With `mode.w_source: zero` return zeros instead (`kelp.readers._w_source.no_water_w(mode_cfg)`).
+
 ### Vertical diffusivity `az` at layer interfaces
 
 When a 3-D reader supports `diffusion.var_az`, `kelp.readers._sides.az_at_interfaces(a, sides, name, record)` turns the model's interface diffusivity `a` of shape `(K, n_wet)` (layer tops) or `(K + 1, n_wet)` (all interfaces) into `VelocityField.az` of shape `(M, E)` `float64` on `sides.az_columns`:
