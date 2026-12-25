@@ -377,6 +377,8 @@ def column_uv(mesh, table: ColumnTable, layout: str, arrays, alpha0: float, alph
         _loop_column_uv_node(lon, lat, depth, at_depth, sel, *search, float(mesh.r_earth), *table,
                              *arrays, float(alpha0), float(alpha), *out)
     elif layout == "side":
+        # the values of the model's layers, also with mode.uv_vertical: linear: they are the
+        # means over the layers, which a mean over a depth adds up
         _loop_column_uv_side(lon, lat, depth, at_depth, sel, *search,
                              _side_mesh_args(mesh, arrays[0].ndim == 2), *table,
                              *(np.ascontiguousarray(u).reshape(-1) for u in arrays[::2]),

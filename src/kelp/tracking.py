@@ -65,7 +65,7 @@ from .readers import _index_to_sim_time, _realization_starts, refuse_realization
 from .readers import (_check_discrete_dt, _check_step_grid, _cycle_period,  # noqa: F401
                       _refuse_discrete_exact_cycle, _snapshot_band, fitting_dt, forcing_end_text,
                       off_the_records, refuse_step_grid_starts, run_lines)
-from .side_checks import check_layout, refuse_run, unread_sampling_text
+from .side_checks import check_layout, refuse_run, sample_rule, unread_sampling_text
 
 
 # ---------------------------------------------------------------------------
@@ -450,9 +450,11 @@ _UV_VERTICAL_OPTIONS = ("layer", "linear")
 
 #: ``mode.uv_vertical: linear`` on a z-level or sigma mesh: the u/v
 #: interpolators that evaluate a depth-linear field, per u/v layout (the
-#: integrators' entry table, ``integrators._check_depth_linear_entry``)
+#: integrators' entry table, ``integrators._check_depth_linear_entry``;
+#: speeds on the cell sides: ``numerics.side_velocity._side_speed``)
 _LINEAR_UV_INTERP = {"node": ("barycentric",),
-                     "element": _DL_ELEMENT_UV_INTERP}
+                     "element": _DL_ELEMENT_UV_INTERP,
+                     "side": ("side",)}
 
 
 def _linear_uv_interp_table() -> str:
@@ -467,7 +469,7 @@ def _linear_option_layout_error(uv_layout, uv_interp=None) -> ValueError:
     layout's row."""
     if uv_layout not in _LINEAR_UV_INTERP:
         return ValueError(
-            "mode.uv_vertical: 'linear' needs node or element layout u/v, "
+            "mode.uv_vertical: 'linear' needs node, element or side layout u/v, "
             f"got uv_layout={uv_layout!r} (drop the option)")
     return ValueError(
         f"mode.uv_vertical: 'linear' on {uv_layout} layout u/v (uv_layout="
@@ -515,8 +517,8 @@ def _check_uv_vertical_option(option: str, *, fdrift3d: bool, mesh, uv_interp,
     tracking, a z-level or sigma mesh (FESOM-C: the integrators evaluate
     u/v at the sigma fraction ``s = z / H_p``), a ``numerics.uv_interp`` of
     the layout table (node layout: ``barycentric``; element layout:
-    ``leastsq``, ``edge_leastsq``, ``barycentric`` — the interpolators that
-    evaluate depth-linear u/v) and a reader whose u/v are layer-centred (a
+    ``leastsq``, ``edge_leastsq``, ``barycentric``; cell sides: ``side`` —
+    the interpolators that evaluate depth-linear u/v) and a reader whose u/v are layer-centred (a
     reader that stores them on levels, ``native_uv_vertical = "level"``, is
     depth-linear without the option).  The layout itself, its row of the
     table and a z-level mesh's element bottoms are checked where the layout
@@ -581,8 +583,8 @@ def _mark_depth_linear(vel, option: str, mesh, *, record: str = ""):
       no check — the default path stays bit-identical);
     - option ``"linear"``, field ``"layer"``: a shallow copy carrying
       ``uv_vertical="layer_linear"`` (the same arrays), refused for a 2-D
-      field (no w or 1-D u), for a layout other than ``"node"`` or
-      ``"element"``, and for element layout on a z-level mesh without the
+      field (no w or 1-D u), for a layout other than ``"node"``,
+      ``"element"`` or ``"side"``, and for element layout on a z-level mesh without the
       element bottoms or with ice-shelf cavities
       (:func:`_check_linear_element_mesh`; a sigma mesh needs neither);
     - a field already ``"layer_linear"`` with option ``"linear"``: returned
@@ -592,9 +594,9 @@ def _mark_depth_linear(vel, option: str, mesh, *, record: str = ""):
     - a ``"layer_linear"`` field with option ``"layer"``: refused (a field
       marked by another run's option).
 
-    A depth-linear result passes
+    A depth-linear result on nodes or elements passes
     :func:`~kelp.numerics.vertical_uv.check_depth_linear_record` (named by
-    ``record``).
+    ``record``); on cell sides a closed side holds 0 and is not read.
 
     Parameters
     ----------
@@ -650,7 +652,8 @@ def _mark_depth_linear(vel, option: str, mesh, *, record: str = ""):
         raise ValueError(
             f"mode.uv_vertical must be one of {_UV_VERTICAL_OPTIONS}, got "
             f"{option!r}")
-    check_depth_linear_record(vel, mesh, record=record)
+    if getattr(vel, "uv_layout", "element") != "side":
+        check_depth_linear_record(vel, mesh, record=record)
     return vel
 
 
@@ -2089,8 +2092,8 @@ def _validate_uv_compat(uv_layout: str, uv_interp: str,
     node-based velocities — fail with the actionable fix.  With
     ``mode.uv_vertical: linear`` the layout and the interpolator must be
     in the layout table (node layout: ``barycentric``; element layout:
-    ``leastsq``, ``edge_leastsq``, ``barycentric``), and element-layout
-    u/v on a z-level ``mesh`` (when given) need the element bottoms and no
+    ``leastsq``, ``edge_leastsq``, ``barycentric``; cell sides: ``side``),
+    and element-layout u/v on a z-level ``mesh`` (when given) need the element bottoms and no
     ice-shelf cavities (:func:`_check_linear_element_mesh`; a sigma mesh
     needs neither)."""
     if (uv_layout == "side") != (uv_interp == "side"):
@@ -7186,7 +7189,7 @@ def _run_tracking(config, verbose, output_path, checkpoint_freq, temporal_interp
             if attrs:
                 sample_var_attrs[name] = attrs
         print(f"  Sampling:          {', '.join(user_sample_vars)} "
-              f"(method={'cell value' if config.numerics.uv_interp == 'side' else sample_interp})")
+              f"(method={sample_rule(config)})")
 
     # the option, layout, periodic-window and rk45 refusals, before any
     # output exists (one function with kelp.statistics.sample_velocity)
@@ -7536,8 +7539,8 @@ def _run_tracking(config, verbose, output_path, checkpoint_freq, temporal_interp
                 _pw = getattr(config.numerics, _pn, None)
                 if _pw is not None:
                     meta[_pn] = [float(_pw[0]), float(_pw[1])]
-            if user_sample_vars and config.numerics.uv_interp != "side":   # side: cell values
-                meta["sample_interp"] = sample_interp
+            if user_sample_vars and (rule := sample_rule(config)) != "cell value":
+                meta["sample_interp"] = rule
             if config.numerics.uv_interp != "leastsq":
                 meta["uv_interp"] = config.numerics.uv_interp
             # depth-linear layer u/v ONLY when on (option-off files carry no

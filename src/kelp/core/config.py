@@ -60,8 +60,10 @@ class ModeConfig:
     # edge_leastsq or barycentric (FESOM2 u/v; the mesh diagnostic must
     # hold nlevels or zbar_e_bottom, no ice-shelf cavities).  On a sigma
     # mesh (FESOM-C, node or element u/v, the same interpolators): linear
-    # in the sigma fraction s = z / H between the layer centres.  The output
-    # attribute ``uv_vertical = "linear"`` records that it was on.
+    # in the sigma fraction s = z / H between the layer centres.  Speeds on
+    # the cell sides (C-grids): per side, between the centres of its own
+    # layers; w stays as it is, so the volume of a layer is no longer kept
+    # exactly.  The output attribute ``uv_vertical = "linear"`` records that it was on.
     uv_vertical: str = "layer"
     # Where the vertical velocity of the water comes from (3-D only): None =
     # the reader's own way (the files, or the continuity of the flow), "file"
@@ -453,7 +455,9 @@ class NumericsConfig:
     # cross edges; unfused paths only); None: AppConfig sets walk with velocities on the cell sides, else local
     elem_search: Optional[str] = None
     w_interp: str = "leastsq"     # W interpolation: nearest / leastsq / barycentric / idw
-    sample_interp: str = "leastsq"  # scalar sampling: nearest / leastsq / barycentric / idw
+    # scalar sampling: nearest / leastsq / barycentric / idw.  With velocities on the cell sides the
+    # value in the containing cell: nearest = that of the layer, every other = linear in depth
+    sample_interp: str = "leastsq"
     temporal_interp: bool = False  # interpolate velocity between file time steps
     temporal_reconstruction: str = "linear"  # time blend between snapshots: linear (default, byte-identical) / pchip (4-snapshot monotone cubic)
     velocity_float32: bool = False  # keep u/v/w in float32 (native FESOM2 dtype) to halve snapshot memory/IO; default float64 (byte-identical). TODO 5.3

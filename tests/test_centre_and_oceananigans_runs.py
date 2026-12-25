@@ -290,7 +290,7 @@ SAMPLE = {"lonlat_centre": "thetao", "oceananigans": "T"}
 def _run(kind, folder, tag, *, data=None, **numerics):
     interval = {"time_window": "3 h"} if kind == "lonlat_centre" else {}
     out, *_ = _track(_cfg(kind, folder, SEEDS, tag=tag, data={**interval, **(data or {})}, dt=DT,
-                          n_steps=N_RUN, numerics=numerics, modules=MODULES, time=DATED,
+                          n_steps=N_RUN, numerics={"sample_interp": "nearest", **numerics}, modules=MODULES, time=DATED,
                           mode={"sample_vars": [SAMPLE[kind]]}))
     return out
 

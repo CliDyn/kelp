@@ -492,6 +492,7 @@ STATISTICS = {
 def _run_uneven(folder, tag, three_d=True, statistics=True, **more):
     more = {"mode": {"Fdrift2D": not three_d, "Fdrift3D": three_d, "sample_vars": ["SALT", "ETAN"]},
             **({"statistics": STATISTICS} if statistics else {}), **more}
+    more["numerics"] = {"sample_interp": "nearest", **more.get("numerics", {})}     # SALT names one layer
     out, *_ = _track(_yaml(folder, SEEDS, tag=tag, n_steps=N_RUN, three_d=three_d, **more))
     if statistics:
         res = open_statistics(str(folder / f"{tag}_stats.zarr"))
@@ -887,7 +888,8 @@ def test_seeds_by_transport(tmp_path, flat, monkeypatch):
 
 
 def test_a_grain_sinks_by_the_water_of_its_cell(tmp_path, flat):
-    """``buoyancy`` with Stokes' law in water at rest: temperature by layer, to the bed."""
+    """``buoyancy`` with Stokes' law in water at rest: temperature between the centres of the layers,
+    to the bed (the lowest layer ends at 48 m).  Red with the temperature of the layer (1.5.0)."""
     grid, data = make("gluemnc", uniform(0.0, 0.0), flat, dt_file=40 * 3600)
     temp = np.array([20.0, 12.0, 6.0, 2.0])
     for name, a in (("Temp", temp), ("S", np.full(4, 35.0))):
@@ -900,8 +902,8 @@ def test_a_grain_sinks_by_the_water_of_its_cell(tmp_path, flat):
                            modules={"buoyancy": law}))
     z = [1.0]
     for _ in range(n):
-        k = np.searchsorted(ZW, z[-1], side="right") - 1
-        z.append(min(z[-1] + float(_grain_speed(temp[k], 35.0, z[-1])) * dt, 48.0 - 1e-3))
+        here = np.interp(z[-1], [5.0, 20.0, 39.0], temp[:3])
+        z.append(min(z[-1] + float(_grain_speed(here, 35.0, z[-1])) * dt, 48.0 - 1e-3))
     np.testing.assert_allclose(out["z"][0], z[1:], rtol=1e-9)
     assert z[-1] == 48.0 - 1e-3 and z[5] < 30.0
 

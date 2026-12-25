@@ -11,8 +11,9 @@ speed per side (``uv_layout="side"``).
 - **3-D step** ``side_step_3d`` (``mode.Fdrift3D``), called by the Euler /
   RK2 / RK4 steps of :mod:`.integrators`.
 - **Sampling** ``sample_side_cells``: the value of a scalar in the containing
-  cell (3-D: NaN at or below the cell's floor, where the velocity is zero;
-  for the scalars a module reads the lowest wet layer holds there).
+  cell, in 3-D linear in depth between the centres of its layers (NaN at or
+  below the cell's floor, where the velocity is zero; for the scalars a module
+  reads the lowest wet layer holds there).
 - **The column of a particle** ``side_column`` / ``side_column_at``: the cell that
   contains it and the bed of that cell; ``module_bed`` / ``module_layer`` give the
   physics modules the bed, the layer and its thickness.
@@ -39,6 +40,12 @@ the thicknesses), plus the partial bottom cell's own thickness; depth in metres
 therefore jumps at a side between cells of different bottom thickness (bottom
 level only).  ``cell_metres = "porous"`` measures the bottom cell on the full
 reference layer instead: only metres change, never ``s``, lon or lat.
+
+**In depth** the speed of a side is constant in a layer, or (``mode.uv_vertical: linear``, a
+field with ``uv_vertical = "layer_linear"``) on the straight lines between the centres of the
+layers of this side (:func:`_side_speed`).  ``w`` is the same in both.  With the lines the flow
+into a layer no longer balances ``w`` at every depth: the tracks follow the shear, the layer
+form keeps the volumes.
 
 Each stage reads ``(U, V, ds/dt)`` from ONE containment search.  No stage
 clamping, no pull-back: a stage or end point in a dry cell reads zero
@@ -106,23 +113,38 @@ def _side_thickness(zw, side_kb, side_e3, i, k):
 
 
 @njit(cache=True)
+def _side_speed(u_f, n_sides, zw, side_kb, side_e3, side_levels, i, k, zeta):
+    """Speed of side ``i`` at the fraction ``zeta`` of its level ``k``, on the straight lines
+    between the centres of its own layers: ``u_k`` at the centre, and at the interface to the next
+    layer ``j`` the value ``(u_j h_k + u_k h_j) / (h_j + h_k)``, ``h`` the thickness of the side.
+    Constant above the first centre and below the last (``side_levels``: the open levels)."""
+    u = float(u_f[k * n_sides + i])
+    j = k - 1 if zeta < 0.5 else k + 1
+    if j < 0 or max(j, k) >= side_levels[i]:
+        return u
+    h, hj = _side_thickness(zw, side_kb, side_e3, i, k), _side_thickness(zw, side_kb, side_e3, i, j)
+    return u + (u_f[j * n_sides + i] - u) * (abs(1.0 - 2.0 * zeta) * h / (h + hj))
+
+
+@njit(cache=True)
 def _interp_side_core(xp, yp, zp, nn_node, elem_hint, time_dir,
                       node_to_elems, node_to_elems_count, elem_nodes,
                       nodes_lon, nodes_lat, cell_sides, cell_side_sign, cell_levels,
                       n_sides, side_width, cell_area, zw, cell_bottom_e3, side_kb, side_e3,
-                      u_f, w_f):
+                      side_levels, u_f, w_f):
     """u/v(/w) at one point; ``u_f`` is ``(S,)``, one speed per side, or
     ``(K*S,)`` layer-wise with ``zw`` (K+1 interfaces) given.
 
     3-D (``zw`` non-empty): ``zp`` is the FRACTIONAL LEVEL ``s = k + zeta``
     (level ``k = floor(s)``, ``zeta`` the fraction within the containing
     cell's own thickness; see :func:`side_step_3d`).  u/v are the 2-D formula
-    on the sides at level ``k`` (constant within the level); ``w_f``
+    on the sides at level ``k``: constant within the level (``side_levels`` empty), or
+    :func:`_side_speed` with the open levels ``side_levels`` of the sides; ``w_f``
     ``((K+1)*E,)`` is linear in ``zeta``, and the third return value is
     ``ds/dt = ((1-zeta) w_k + zeta w_k+1) * area / (|detJ| e3cell)`` in levels
     per second: inside the cell ``dxi/dt = Uflux/Vol`` and ``dzeta/dt =
-    Wflux/Vol`` with ``Vol = |detJ| e3cell``, so the field is non-divergent
-    (up to float32 rounding of the stored record).  Partial bottom cells: the
+    Wflux/Vol`` with ``Vol = |detJ| e3cell``, so the field with constant speeds in a
+    level is non-divergent (up to float32 rounding of the stored record).  Partial bottom cells: the
     lowest wet cell has the thickness ``cell_bottom_e3``; a side's thickness at
     level ``k`` is the reference layer except at its one partial level
     (``side_kb`` / ``side_e3``), and the fluxes are weighted by
@@ -165,11 +187,18 @@ def _interp_side_core(xp, yp, zp, nn_node, elem_hint, time_dir,
         fS = _side_thickness(zw, side_kb, side_e3, iS, kz) / e3c
         fN = _side_thickness(zw, side_kb, side_e3, iN, kz) / e3c
     # speeds along the cell's own axes
-    ko = kz * n_sides
-    uW = cell_side_sign[e, W] * u_f[ko + iW]
-    uE = cell_side_sign[e, E] * u_f[ko + iE]
-    vS = cell_side_sign[e, S] * u_f[ko + iS]
-    vN = cell_side_sign[e, N] * u_f[ko + iN]
+    if side_levels.shape[0] > 0:
+        line = (u_f, n_sides, zw, side_kb, side_e3, side_levels)
+        uW = cell_side_sign[e, W] * _side_speed(*line, iW, kz, zp - kz)
+        uE = cell_side_sign[e, E] * _side_speed(*line, iE, kz, zp - kz)
+        vS = cell_side_sign[e, S] * _side_speed(*line, iS, kz, zp - kz)
+        vN = cell_side_sign[e, N] * _side_speed(*line, iN, kz, zp - kz)
+    else:
+        ko = kz * n_sides
+        uW = cell_side_sign[e, W] * u_f[ko + iW]
+        uE = cell_side_sign[e, E] * u_f[ko + iE]
+        vS = cell_side_sign[e, S] * u_f[ko + iS]
+        vN = cell_side_sign[e, N] * u_f[ko + iN]
     M = METERS_PER_DEG_LAT
     cosl = np.cos(yp * DEG2RAD)
     px = np.empty(4); py = np.empty(4)
@@ -249,7 +278,7 @@ def _loop_interp_side(P, alive_mask, lons, lats, zs, nn_nodes, elems, time_dir,
                       node_to_elems, node_to_elems_count, elem_nodes,
                       nodes_lon, nodes_lat, cell_sides, cell_side_sign, cell_levels,
                       n_sides, side_width, cell_area, zw, cell_bottom_e3, side_kb, side_e3,
-                      u_f, w_f, out_u, out_v, out_w, ok):
+                      side_levels, u_f, w_f, out_u, out_v, out_w, ok):
     for i in prange(P):
         if not alive_mask[i]:
             continue
@@ -257,7 +286,7 @@ def _loop_interp_side(P, alive_mask, lons, lats, zs, nn_nodes, elems, time_dir,
             lons[i], lats[i], zs[i], int(nn_nodes[i]), int(elems[i]), time_dir,
             node_to_elems, node_to_elems_count, elem_nodes, nodes_lon, nodes_lat,
             cell_sides, cell_side_sign, cell_levels, n_sides, side_width, cell_area,
-            zw, cell_bottom_e3, side_kb, side_e3, u_f, w_f)
+            zw, cell_bottom_e3, side_kb, side_e3, side_levels, u_f, w_f)
         out_u[i] = u
         out_v[i] = v
         out_w[i] = w
@@ -269,17 +298,19 @@ _ABSENT = np.empty(0)     # stands in for an absent w field (and, in 2-D, for zw
 _FLAT = ZLevelSides(_ABSENT, _ABSENT, np.empty(0, np.int32), _ABSENT, "shrunk")
 
 
-def _side_mesh_args(mesh, three_d):
+def _side_mesh_args(mesh, three_d, linear=False):
     """The mesh arguments of :func:`_interp_side_core`.  A 2-D evaluation
     (``three_d`` false: the record has no layers) gets an empty ``zw``, so it never
     takes the kernel's 3-D thickness branch, also on a 3-D mesh (whose partial cells
-    would weight the surface fluxes by ``e3side / e3cell``)."""
+    would weight the surface fluxes by ``e3side / e3cell``).  ``linear``: the speeds are
+    linear in depth between the centres of the layers."""
     sides = mesh.sides
     zl = _FLAT if sides.vertical is None else sides.vertical
     return (mesh.node_to_elems, mesh.node_to_elems_count, mesh.elem_nodes,
             mesh.nodes_lon, mesh.nodes_lat, sides.cell_sides, sides.cell_side_sign,
             sides.cell_levels, sides.n_sides, sides.side_width, sides.cell_area,
-            zl.zw if three_d else _ABSENT, zl.cell_bottom_e3, zl.side_kb, zl.side_e3)
+            zl.zw if three_d else _ABSENT, zl.cell_bottom_e3, zl.side_kb, zl.side_e3,
+            sides.side_levels if linear else _FLAT.side_kb)
 
 
 def _side_args(mesh, vel, three_d):
@@ -300,7 +331,8 @@ def _side_args(mesh, vel, three_d):
             f"the record does not fit the mesh: u {vel.u.shape}"
             + (f", w {vel.w.shape}" if three_d else "")
             + f" for {n_sides} sides, {n_elem} cells and {n_if} interfaces")
-    return _side_mesh_args(mesh, three_d)
+    return _side_mesh_args(mesh, three_d,
+                           three_d and getattr(vel, "uv_vertical", "layer") == "layer_linear")
 
 
 def interp_side_single(xp: float, yp: float, layer: int, mesh, vel, node_idx: int,
@@ -356,7 +388,8 @@ def interp_side_velocity_3d(lon, lat, z, mask, mesh, vel, nn_nodes, time_dir=1.0
         A mesh with ``sides``.
     vel : VelocityField
         ``u`` on the sides, ``(S,)`` or ``(K, S)``, and in 3-D ``w`` ``(K+1, E)``
-        on the level interfaces of the cells.  Checked against the mesh.
+        on the level interfaces of the cells.  Checked against the mesh.  In 3-D its
+        ``uv_vertical`` says how ``u`` runs in depth: ``"layer"`` or ``"layer_linear"``.
     nn_nodes : ndarray of int (P,) or None
         Nearest-node hints for the containment search; None where ``elems`` names the
         element of every ``mask`` particle.
@@ -891,8 +924,14 @@ def module_layer(mesh, lon, lat, z, nearest, mask, stretch=None) -> Tuple[np.nda
 # Sampling
 # ---------------------------------------------------------------------------
 def sample_side_cells(values, mesh, lons, lats, zs=None, *, alive=None,
-                      nearest=None, hold_bed=False, stretch=None):
-    """Value of a cell scalar at particle positions (no interpolation).
+                      nearest=None, hold_bed=False, stretch=None, method="linear"):
+    """Value of a cell scalar at particle positions: that of the containing cell, never
+    interpolated from cell to cell.
+
+    A field on the layers (``K`` rows) is linear in depth between the centres of the layers of
+    this cell, constant above the first and below the last centre; the lowest layer counts with
+    its own thickness (:func:`cell_thickness`).  Where the next layer has no number the value of
+    the layer holds.  Any other field gives the value of the cell, or of its row.
 
     Parameters
     ----------
@@ -919,11 +958,14 @@ def sample_side_cells(values, mesh, lons, lats, zs=None, *, alive=None,
         statistics): NaN there.
     stretch : ndarray (E,) or None
         Moving layers: ``VelocityField.stretch`` at the instant of ``values``; None = layers at rest.
+    method : str
+        ``numerics.sample_interp``: ``"nearest"`` gives the value of the layer; every other name
+        the lines in depth.
 
     Returns
     -------
     ndarray (P,), or a list of them for a sequence of fields
-        The value of the wet cell (and layer) containing the particle; NaN
+        The value in the wet cell containing the particle; NaN
         outside every cell, for a dry cell, at or below the column's
         floor (layer-wise ``values`` without ``hold_bed``), or for a dead particle.
     """
@@ -956,10 +998,22 @@ def sample_side_cells(values, mesh, lons, lats, zs=None, *, alive=None,
             layer, below = np.minimum(layer, levels - 1), land
         else:
             below = land | (s >= levels)
+        # the next layer towards the particle and its share: at the centre 0, half way 1/2
+        # between layers of one thickness
+        near = layer + np.where(s - layer < 0.5, -1, 1)
+        h, h_near = (cell_thickness(mesh, e, ok, k)[1] for k in (layer, near))
+        share = np.where((method != "nearest") & (near >= 0) & (near < levels),
+                         np.abs(1.0 - 2.0 * (s - layer)) * h / (h + h_near), 0.0)
     for v, out in zip(fields, outs):
         if v.ndim == 2:
             k = np.clip(layer, 0, v.shape[0] - 1)
-            out[idx] = np.where(below, np.nan, v[k, e])
+            x = v[k, e].astype(np.float64)
+            if v.shape[0] == mesh.sides.vertical.zw.size - 1:
+                rows = np.flatnonzero(share > 0)
+                other = v[near[rows], e[rows]].astype(np.float64)
+                rows, other = rows[np.isfinite(other)], other[np.isfinite(other)]
+                x[rows] += share[rows] * (other - x[rows])
+            out[idx] = np.where(below, np.nan, x)
         else:
             out[idx] = np.where(land, np.nan, v[e])
     return outs if many else outs[0]

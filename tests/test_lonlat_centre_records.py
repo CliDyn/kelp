@@ -303,7 +303,8 @@ def _mark(records=2):
 
 
 def test_scalars_and_w_from_their_files(tmp_path):
-    """Two files of T in any order, one of S and w; along the track the value of the cell."""
+    """Two files of T in any order, one of S and w; along the track the value of the cell:
+    at 25 m on the line between the centres of its layers at 16.25 and 31.25 m."""
     _box(tmp_path, w=5e-4)
     mark = _mark()
     for name, k in (("t_b.nc", 0), ("t_a.nc", 1)):
@@ -316,7 +317,8 @@ def test_scalars_and_w_from_their_files(tmp_path):
     assert [p.rsplit("/")[-1] for p in scalar_sources(ds)["thetao"]] == ["t_b.nc", "t_a.nc"]
     assert not READER.read_velocities(ds, 0, mesh, mode).w.any()    # that of data.ncinput_w wins
     out, *_ = _track(path)
-    assert out["thetao"][0, 0] == 1000.0 + 200.0 * 2 + 15.0 * 7 + 3 and out["so"][0, 0] == out["thetao"][0, 0] + 0.5
+    here = 1000.0 + 200.0 * (2 - 6.25 / 15.0) + 15.0 * 7 + 3
+    np.testing.assert_allclose([out["thetao"][0, 0], out["so"][0, 0]], [here, here + 0.5], rtol=1e-12)
     config = load_config(str(path))
     for var, want in (("u", ["cur.nc"]), ("thetao", ["t_b.nc", "t_a.nc"])):
         found = READER.variable_files(config, var)

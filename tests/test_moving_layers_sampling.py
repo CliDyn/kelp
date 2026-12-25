@@ -324,9 +324,10 @@ def _near_interfaces(tide):
 
 @pytest.mark.parametrize("temporal", [True, False], ids=["between", "discrete"])
 def test_sampled_value_rides_with_the_layer(tmp_path, temporal):
-    """The tide lifts the layers evenly: a particle stays in its layer, so the number of the layer it
-    samples, for its records and for the statistics, never changes.  Mutant: the axis at rest; J of
-    the start of the step."""
+    """The tide lifts the layers evenly: a particle stays at its place among the layers, so what it
+    samples of the number of the layer, for its records and for the statistics, never changes: the
+    line between the centres of the stretched layers.  Red with the value of the layer (1.5.0); with
+    the axis at rest; with J of the start of the step."""
     tide, dt, n = (TIDE, 1200.0, 12) if temporal else ((0.9, 1.0, 0.93), HOUR, 2)
     files = _files(tmp_path, stretch=tide, **({} if temporal else {"seconds": HOUR}))
     path = _yaml(files, "ride", _near_interfaces(tide), dt=dt, n_steps=n,
@@ -334,30 +335,32 @@ def test_sampled_value_rides_with_the_layer(tmp_path, temporal):
                  numerics={"dt": dt, "integrator": "rk4" if temporal else "euler",
                            "temporal_interp": temporal},
                  statistics={"variables": ["thetao"],
-                             "quantities": {"thetao": {"quantum": 1.0, "max": 10.0}},
+                             "quantities": {"thetao": {"quantum": 0.01, "max": 10.0}},
                              "items": [{"name": "layer", "type": "sums", "by": [],
                                         "quantities": ["thetao"], "products": [["thetao", "thetao"]]}]})
     out = _run(path)
-    level = np.floor(LEVELS)
+    level = np.clip(LEVELS - 0.5, 0.0, K - 1.0)
     assert (out["status"] == int(ParticleStatus.ALIVE)).all()
     np.testing.assert_allclose(out["z"][:, -1], LEVELS * DZ * (_west(dt * n) if temporal else tide[2]),
                                rtol=1e-9)
-    np.testing.assert_array_equal(out["thetao"], np.repeat(level[:, None], n, axis=1))
+    np.testing.assert_allclose(out["thetao"], np.repeat(level[:, None], n, axis=1), rtol=0, atol=1e-12)
     sums = open_statistics(str(path.with_suffix("")) + "_stats.zarr").items["layer"]
     assert int(sums["n"].values.sum()) == 6 * n
-    assert sums["sum_thetao"].values.sum() == n * level.sum()
-    assert sums["sum_thetao__thetao"].values.sum() == n * (level ** 2).sum()
+    np.testing.assert_allclose(0.01 * sums["sum_thetao"].values.sum(), n * level.sum(), rtol=1e-12)
+    np.testing.assert_allclose(1e-4 * sums["sum_thetao__thetao"].values.sum(), n * (level ** 2).sum(), rtol=1e-12)
 
 
 def test_module_input_at_the_start(tmp_path):
-    """A module reads the temperature of the layer the particle is in at the START of the step.
-    Mutants: the axis at rest; J of the end of the step."""
+    """A module reads the temperature at the place among the layers at the START of the step, on the
+    line between their centres.  Red with the value of the layer (1.5.0); with the axis at rest; with
+    J of the end of the step."""
     files = _files(tmp_path)
     path = _yaml(files, "read", _near_interfaces(TIDE), dt=1200.0, n_steps=12,
                  modules={"primary_probe": {"source_var": "temp"}})
     out = _run(path)
     np.testing.assert_array_equal(out["pp_ok"], 1.0)
-    np.testing.assert_array_equal(out["pp_value"], np.repeat(np.floor(LEVELS)[:, None], 12, axis=1))
+    np.testing.assert_allclose(out["pp_value"], np.repeat(np.clip(LEVELS - 0.5, 0.0, 4.0)[:, None], 12, axis=1),
+                               rtol=0, atol=1e-12)
 
 
 # ---------------------------------------------------------------------------
@@ -407,3 +410,89 @@ def test_at_rest_at_the_end(tmp_path, capsys):
     files = _files(tmp_path)
     _run(_yaml(files, "deep", [[0.25, 0.25, 0.94 * ZW[-1] * TIDE[0]]], dt=1200.0, n_steps=9))
     assert "below the floor of their cell, where" not in capsys.readouterr().out
+
+
+# ---------------------------------------------------------------------------
+# mode.uv_vertical: linear
+# ---------------------------------------------------------------------------
+def _by_numpy(files, shear, seeds, dt, n_steps):
+    """Places after each step: RK4 in plain numpy on the flat box of ``K`` equal layers, from the
+    rasters of the files alone.  ``shear``: the factor of every layer, 1 in the mean."""
+    m, lat_n = 111120.0, np.arange(NY) * D                       # lat of the north side of T(j, i)
+    e2u, e1v = D * m, D * m * np.cos(np.deg2rad(lat_n))
+    area, deep = e2u * e1v[:, None], K * DZ
+    u, v = (np.pad(a * shear[:, None, None], ((0, 0), (0, 0), (1, 0), (1, 0))) for a in (files.u, files.v))
+    # index (j + 1, i + 1) is the east / north side of T(j, i): out of the cell E - W + N - S
+    out = ((u[:, :, 1:, 1:] - u[:, :, 1:, :-1]) * e2u
+           + v[:, :, 1:, 1:] * e1v[:, None] - v[:, :, :-1, 1:] * np.r_[e1v[0], e1v[:-1]][:, None]) * DZ / area
+    w = np.concatenate([np.cumsum(out[:, ::-1], axis=1)[:, ::-1], 0 * out[:, :1]], axis=1)
+    w -= (1 - ZW / deep)[:, None, None] * w[:, :1]                # the motion of the surface taken out
+
+    def line(q, r, k, z, j, i):
+        c = [q[r, np.clip(k + n, 0, K - 1), j, i] for n in (-1, 0, 1)]
+        top, low = 0.5 * (c[0] + c[1]), 0.5 * (c[1] + c[2])        # layers of one thickness
+        return np.where(z < 0.5, top + (c[1] - top) * 2 * z, c[1] + (low - c[1]) * (2 * z - 1))
+
+    def rates(t, x):
+        lon, lat, s = x
+        r, i, j, k = int(t // SPAN), *(np.floor(q).astype(int) for q in (lon / D + 1, lat / D + 1, s))
+        by, a, b, z = t / SPAN - r, lon / D + 1 - i, lat / D + 1 - j, s - k
+        det = (D * m) ** 2 * np.cos(np.deg2rad(lat))
+
+        def one(r):
+            along = (1 - a) * line(u, r, k, z, j + 1, i) + a * line(u, r, k, z, j + 1, i + 1)
+            across = ((1 - b) * line(v, r, k, z, j, i + 1) * e1v[j - 1]
+                      + b * line(v, r, k, z, j + 1, i + 1) * e1v[j])
+            up = ((1 - z) * w[r, k, j, i] + z * w[r, k + 1, j, i]) * area[j, 0] / DZ
+            return np.stack([D * along * e2u, D * across, up]) / det
+        J = (1 - by) * files.stretch[r, j, i] + by * files.stretch[min(r + 1, 2), j, i]
+        return ((1 - by) * one(r) + by * one(min(r + 1, 2))) / J, J
+    x = np.array(seeds, float)[:, :3].T
+    x[2] /= DZ * rates(0.0, [x[0], x[1], 0 * x[2]])[1]
+    places = []
+    for n in range(n_steps):
+        t = n * dt
+        k1 = rates(t, x)[0]
+        k2 = rates(t + dt / 2, x + dt / 2 * k1)[0]
+        k3 = rates(t + dt / 2, x + dt / 2 * k2)[0]
+        k4 = rates(t + dt, x + dt * k3)[0]
+        x = x + dt / 6 * (k1 + 2 * k2 + 2 * k3 + k4)
+        J = rates(t + dt, [x[0], x[1], 0 * x[2]])[1]
+        places.append(np.stack([x[0], x[1], x[2] * DZ * J]))
+    return np.stack(places, axis=-1)
+
+
+def test_a_run_with_lines_in_depth(tmp_path):
+    """RK4 between records of a tide, with a flow that differs from layer to layer, against plain
+    numpy; the output names the rule, and the velocity sampler of the statistics reads the same
+    lines.  Red without the option (1.5.0 refuses it), with J of one record, and with a blend of
+    two records that loses the mark of the lines."""
+    files = _files(tmp_path)
+    shear = np.array([2.0, 1.4, 0.9, 0.5, 0.2])
+    for g, name in (("U", "uo"), ("V", "vo")):
+        path = tmp_path / f"E_grid_{g}.nc"
+        with xr.open_dataset(path) as ds:
+            ds = ds.load()
+        ds[name] = ds[name] * shear[:, None, None]
+        ds.to_netcdf(path)
+    x, y = np.meshgrid([1.3 * D, 2.6 * D, 5.4 * D], [1.4 * D, 2.7 * D])
+    seeds = np.column_stack([x.ravel(), y.ravel(), [1.0, 9.0, 14.0, 22.0, 26.0, 36.0]])
+    dt, n = 1200.0, 15
+    want = _by_numpy(files, shear, seeds, dt, n)
+    ways = {}
+    for rule in ("linear", "layer"):
+        path = _yaml(files, rule, seeds, dt=dt, n_steps=n,
+                     mode={"Fdrift2D": False, "Fdrift3D": True, "uv_vertical": rule})
+        assert kelp(["info", str(path)]) == 0
+        ways[rule] = out = _run(path)
+        attrs = xr.open_zarr(path.with_suffix(".zarr"), consolidated=False).attrs
+        assert attrs.get("uv_vertical") == (None if rule == "layer" else "linear")
+    got = np.stack([ways["linear"][q] for q in ("lon", "lat", "z")])
+    assert np.abs(got[:2, :, -1] - seeds[:, :2].T).max() > D       # more than one cell
+    np.testing.assert_allclose(got[:2], want[:2], rtol=0, atol=1e-11)
+    np.testing.assert_allclose(got[2], want[2], rtol=0, atol=1e-6)
+    sampler = FlowSampler(str(tmp_path / "linear.yaml"))
+    np.testing.assert_array_equal(sampler.velocity(*seeds.T, release_sec=0)[0], ways["linear"]["vel_u"][:, 0])
+    sampler.close()
+    apart = np.hypot(*(ways["layer"][q][:, -1] - w for q, w in zip(("lon", "lat"), want[:2, :, -1])))
+    assert np.median(apart) * 111120.0 > 100.0

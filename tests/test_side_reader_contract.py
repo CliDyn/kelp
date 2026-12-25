@@ -381,10 +381,9 @@ def _run_all(uneven, name, tag, **numerics):
     path = _yaml(d, name, tag, seeds, n_steps=N_RUN, three_d=True,
                  mode={"Fdrift2D": False, "Fdrift3D": True, "sample_vars": ["mark"]},
                  statistics=STATISTICS)
-    if numerics:
-        raw = yaml.safe_load(path.read_text())
-        raw["numerics"].update(numerics)
-        path.write_text(yaml.safe_dump(raw))
+    raw = yaml.safe_load(path.read_text())
+    raw["numerics"].update({"sample_interp": "nearest", **numerics})     # ``mark`` names one layer
+    path.write_text(yaml.safe_dump(raw))
     codes = [kelp(["run", str(path)])]
     while codes[-1] == 75 and len(codes) < 9:
         codes.append(kelp(["run", str(path)]))

@@ -49,8 +49,8 @@ class ZLevelSides:
     cell_bottom_e3 : np.ndarray, (E,) float64
         Thickness (m) of each cell's lowest wet level; 0 in dry cells.
     side_kb : np.ndarray, (S,) int32
-        The one level at which a side is not as thick as the reference layer;
-        -1 = none.
+        The one level at which a side is not as thick as the reference layer, its lowest
+        open one; -1 = none.
     side_e3 : np.ndarray, (S,) float64
         Thickness (m) of the side at that level; not read where ``side_kb`` is -1.
     cell_metres : str
@@ -142,6 +142,18 @@ class SideGrid:
         first[ids[::-1]] = places[::-1]
         last[ids] = places
         return np.stack([first // 4, np.where(last > first, last // 4, -1)], axis=1).astype(np.int32)
+
+    @cached_property
+    def side_levels(self) -> np.ndarray:
+        """The open levels of every side, ``(S,)`` int32, 0 where it is closed: those above the
+        higher floor of its two cells and not below its partial level.  Of the cell behind the
+        edge of a cut-out nothing is known, the one cell counts there."""
+        a, b = self.side_cells.T
+        n = np.minimum(self.cell_levels[a], self.cell_levels[np.where(b < 0, a, b)])
+        if self.vertical is not None:
+            kb = self.vertical.side_kb
+            n = np.where(kb >= 0, np.minimum(n, kb + (self.vertical.side_e3 > 0)), n)
+        return np.where(self.closed_sides, 0, n).astype(np.int32)
 
     @cached_property
     def az_columns(self) -> Tuple[np.ndarray, np.ndarray]:

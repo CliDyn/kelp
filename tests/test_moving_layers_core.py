@@ -173,10 +173,11 @@ def test_layer_and_scalar_of_a_stretched_cell():
     np.testing.assert_array_equal(dz, j * h0)
     number = np.broadcast_to(np.arange(float(K))[:, None], (K, mesh.n_elements))
     np.testing.assert_array_equal(
-        sample_side_cells(number, mesh, lon, lat, j * d0, nearest=nn, stretch=J),
+        sample_side_cells(number, mesh, lon, lat, j * d0, nearest=nn, stretch=J, method="nearest"),
         np.where(share < 1, k, np.nan))
     np.testing.assert_array_equal(
-        sample_side_cells(number, mesh, lon, lat, j * d0, nearest=nn, hold_bed=True, stretch=J), k)
+        sample_side_cells(number, mesh, lon, lat, j * d0, nearest=nn, hold_bed=True, stretch=J,
+                          method="nearest"), k)
 
 
 # ---------------------------------------------------------------------------
