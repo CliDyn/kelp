@@ -1466,6 +1466,13 @@ def averaging_warnings(config, ds) -> List[Tuple[str, type]]:
     the means lie at the centre of their windows (:func:`centred_mean_text`), or a mean is missing
     (:func:`missing_mean_text`).  Empty when the reader or the stamp options resolved the record
     times.
+
+    Raises
+    ------
+    ValueError
+        The key is not set, the reader declares ``time_averaging_default="mean"`` (its model
+        stamps means at the END of their windows), and the time bounds of the files put the stamps
+        at the centre: the files were not stamped by the model, and the assumption is wrong.
     """
     averaging, assumed = resolved_time_averaging(config)
     if averaging not in ("mean", "instant"):
@@ -1512,7 +1519,17 @@ def averaging_warnings(config, ds) -> List[Tuple[str, type]]:
         out.append((head + "snapshots, taken here as means, half an interval before their stamps. "
                     "Set data.time_averaging: instant", RuntimeWarning))
     elif averaging == "mean" and ds.sizes.get("time", 1) > 1:
-        for text in (centred_mean_text("data.", config.mesh.type, _stamps_centred(config, ds)),
+        centred = _stamps_centred(config, ds)
+        if assumed and centred:
+            from ._declare import declaration
+            if declaration(config.mesh.type).time_averaging_default == "mean":
+                raise ValueError(
+                    f"data.time_averaging is not set, and mesh.type {config.mesh.type} then takes each "
+                    "stamp as the END of its averaging window, but the time bounds of the files put it "
+                    "at the CENTRE: the records would be placed half a window early. Set "
+                    "data.time_stamp: centre and data.time_window (calendar_month, calendar_day or a "
+                    "length such as '5 d')")
+        for text in (centred_mean_text("data.", config.mesh.type, centred),
                      missing_mean_text(ds)):
             if text is not None:
                 out.append((text, RuntimeWarning))

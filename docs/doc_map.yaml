@@ -835,7 +835,9 @@ dev_readers_cgrid:
   - src/kelp/readers/mitgcm/_grid.py:load_grid
   - src/kelp/readers/mitgcm/_grid.py:build_mesh
   - src/kelp/readers/mitgcm/_declare.py
+  - src/kelp/readers/_raster.py:build_quad_mesh
   - src/kelp/readers/_raster.py:build_raster_mesh
+  - src/kelp/readers/_tiles.py
   - src/kelp/readers/_records.py
   - src/kelp/readers/_sides.py:compact_sides
   - src/kelp/readers/_sides.py:gather

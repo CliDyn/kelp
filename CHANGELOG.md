@@ -36,6 +36,16 @@ the tracker was developed privately from 2026-06.
   MITgcm, Oceananigans, currents at cell centres). The speed of every cell side follows straight lines between the centres of its
   layers, with the thickness of its own partial lowest layer. `docs/vertical.md` §2.1 has a comparison with the particles of a model
   and says when to take which. The default `layer` gives the same tracks as before.
+- **MITgcm grids of several tiles** (`mesh.type: mitgcm`, a dimension `tile` or `face`): the llc grids, ECCO v4 among them, and the
+  cubed sphere, as ECCO and xmitgcm write them, whole or some of the tiles. The joints follow from the positions of the corners. A
+  grid that holds a pole needs `mesh.rotation: fesom2`. Cells at the rim of the set whose east or north side is in no file are left
+  out, and the `mesh layout` line counts them.
+- **MITgcm layers that stretch with the sea surface (r\*)** in 3-D runs: `mesh.moving_layers: rstar`, with `ETAN` in the files on the
+  times of the velocity (`mode.var_eta` for another name). The files do not tell which free surface a run of the model had: without the key the
+  layers stay at rest as before, and a line says so where the files hold `ETAN`. With `ETAN` from `data.ncinput_scalars` the statistics
+  take two runs with other such files for two experiments.
+- **`UVELMASS` and `VVELMASS` as velocities of MITgcm runs**, divided by `hFacW` and `hFacS` of the grid file. They need
+  `mesh.moving_layers: rstar` or `off`.
 - For readers: a `load_mesh` with the parameters `mode_cfg` or `data_cfg` gets these sections, `ReaderDeclaration.computes_w`,
   and the mesh of a raster in one call, `kelp.readers._raster.build_raster_mesh`
   (`docs/writing_a_cgrid_reader/mesh.md` §1).
@@ -53,6 +63,8 @@ the tracker was developed privately from 2026-06.
   and other variables that physics modules read. Until now the value of the layer was used, which changed in jumps from layer to
   layer. Speeds of particles that sink or rise by the density of the water change accordingly. The output has the new attribute `sample_interp`.
   The numbers therefore differ from version 1.5.0; `numerics.sample_interp: nearest` gives the earlier ones.
+- A MITgcm run without `data.time_averaging` is refused when the time bounds of the files put the stamps at the centre of their
+  windows (ECCO does; the model itself stamps the end). The message gives the two keys to set. With `time_averaging: mean` set by hand it warns.
 - Clearer messages: particles beyond an open edge are no longer printed as `interpolation_failed` (the flag in the output stays), and the
   refusals of a wrong `data.time_window`, `mesh.type`, `data.ncinput_w` or `data.ncinput_scalars` name the key.
 - A 3-D NEMO run on output with a changing `e3t` gives other results than version 1.5.0, which kept the layers at rest.

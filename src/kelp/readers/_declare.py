@@ -63,7 +63,8 @@ class ReaderDeclaration:
         model's transport.  Asked by the tool that weights seeds by transport.
     time_averaging_default : {"mean", "instant"}, optional
         What a run without ``data.time_averaging`` assumes; None: the rule of
-        :func:`kelp.readers.default_time_averaging`.
+        :func:`kelp.readers.default_time_averaging`.  With ``"mean"`` such a run is refused
+        where the time bounds of the files put the stamps at the centre of the windows.
     time_stamp_hint : (str, str), optional
         For the warning of such a run: how the model stamps its records, and a
         closing sentence (with its leading space) on the options that say so.

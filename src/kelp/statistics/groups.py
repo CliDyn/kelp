@@ -338,7 +338,8 @@ def trajectory_key(compat: Mapping[str, Any]) -> str:
       particles), ``sample_interp`` (both) and ``data.ncinput_scalars``
       (both) are kept; ``data.ncinput_scalars`` (both) also where the
       vertical kick reads a field (``numerics.diffusion.var_az``), which
-      these files may hold;
+      these files may hold, and where ``resolved`` holds
+      ``moving_layers_from`` (the motion of the layers is read from them);
     - ``modules`` as it is, only when the record holds it (a run with a
       non-empty ``modules:`` section), so the key of a run without modules
       is the one of earlier versions.
@@ -371,6 +372,7 @@ def trajectory_key(compat: Mapping[str, Any]) -> str:
         mode_d.pop("sample_vars", None)
 
     samples_primary = bool(isinstance(resolved, dict) and resolved.get("primary_scalars"))
+    moves_layers = bool(isinstance(resolved, dict) and resolved.get("moving_layers_from"))
     num_d = run.get("numerics")
     uses_dry_mask = kicks_by_field = False
     if isinstance(num_d, dict):
@@ -384,7 +386,7 @@ def trajectory_key(compat: Mapping[str, Any]) -> str:
         kicks_by_field = bool(isinstance(diff, dict) and diff.get("enabled")
                               and diff.get("az_enabled") and diff.get("var_az"))
 
-    if not (uses_dry_mask or samples_primary or kicks_by_field):
+    if not (uses_dry_mask or samples_primary or kicks_by_field or moves_layers):
         data_d = run.get("data")
         if isinstance(data_d, dict):
             data_d.pop("ncinput_scalars", None)

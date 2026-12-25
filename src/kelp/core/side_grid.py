@@ -254,10 +254,13 @@ class MovingLayers:
         that makes it from the thickness of the cells.
     least, most : float
         The smallest and the largest ``J`` in the records that were looked at.
+    in_scalar_files : bool
+        ``J`` comes from the files of ``data.ncinput_scalars``, so these move the particles.
     """
     side_thickness: str
     least: float
     most: float
+    in_scalar_files: bool = False
 
 
 @dataclass(frozen=True)
