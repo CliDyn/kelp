@@ -677,9 +677,10 @@ def _zero_in_the_ground(a: np.ndarray, name: str, mesh, layout: str, layers,
     """``a`` with zero for the missing values (NaN) outside the water.
 
     Many stores mark the ground below the last wet layer (and the ice above
-    a cavity) with a fill value, which arrives here as NaN; FESOM2 itself
-    writes zeros there.  Both give the same field.  A missing value inside
-    the water is refused.
+    a cavity) with a fill value, which arrives here as NaN, and so does
+    FESOM2 since 2026 (``io_meandata.F90``: every number below 1e-30);
+    before, it wrote zeros there.  Both give the same field.  A missing
+    value inside the water is refused.
 
     Parameters
     ----------
@@ -692,9 +693,9 @@ def _zero_in_the_ground(a: np.ndarray, name: str, mesh, layout: str, layers,
         ``"node"`` or ``"element"``: the carrier of ``a``.
     layers : sequence of int
         The layer of the full table each row of ``a`` holds; interfaces
-        (``interfaces=True``): the interface.  The bed itself, the lower
-        interface of the last wet layer, counts as ground: no flow crosses
-        it.
+        (``interfaces=True``): the interface.  The two ends of the column
+        count as outside: no flow crosses the bed, and the flow through the
+        sea surface is exactly zero at some nodes of an ordinary record.
     """
     if not _has_nan(a):
         return a
@@ -709,8 +710,10 @@ def _zero_in_the_ground(a: np.ndarray, name: str, mesh, layout: str, layers,
         np.copyto(row, 0.0, where=gap)
         if last is not None:
             gap &= k <= last
-            if first is not None:
-                gap &= ((k > first) | (first == 0)) if interfaces else (k >= first)
+            if interfaces:
+                gap &= k > (0 if first is None else first)
+            elif first is not None:
+                gap &= k >= first
         if gap.any():
             hole[gap & (hole < 0)] = k
     where = np.flatnonzero(hole >= 0)

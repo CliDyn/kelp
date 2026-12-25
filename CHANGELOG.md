@@ -101,6 +101,13 @@ the tracker was developed privately from 2026-06.
 - A 3-D NEMO run on output with a changing `e3t` gives other results than version 1.5.0, which kept the layers at rest.
   `mesh.moving_layers: off` gives the earlier ones.
 
+### Fixed
+
+- FESOM2 output of 2026 and later: the model writes a fill value in place of every number below 1e-30, also for a
+  vertical velocity that is exactly zero at the sea surface. A 3-D run stopped at the first such node with
+  "velocity 'w' has no value inside the water"; it now reads zero there. A value missing deeper in the water still
+  stops the run.
+
 ## [1.5.0] - 2026-12-24
 
 ### Added
