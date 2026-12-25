@@ -722,6 +722,11 @@ $[\,0,\ \max(H_p-z_{0b},\,0)\,]$, with $H_p$ the end-of-step column at the parti
 step, so in a passive run a particle that reaches the floor is not removed but tracks along it, in contrast to
 a particle that leaves the horizontal domain, which is flagged and removed (\cref{ch:lifecycle}).
 
+\paragraph{Ice shelves.} On a FESOM2 mesh with ice-shelf cavities the upper limit remains the sea surface: particles are
+not kept below the ice. They can enter it and stop there, still \code{ALIVE}, and a rising particle goes through it to
+the surface. A three-dimensional run and \code{kelp info} warn on such a mesh; particles that do not come under the ice
+are not affected.
+
 \paragraph{Vertical motion from physics modules.} When a three-dimensional run configures physics modules that
 write a vertical velocity or a vertical boundary outcome (\code{velocity.vertical}, \code{boundary.surface} or
 \code{boundary.bottom}, such as the built-in \code{buoyancy} and \code{dvm} modules), an additional

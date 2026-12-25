@@ -47,7 +47,7 @@ from .core.properties import (INT64_EXACT, NC_FILL, WET_STREAK, Extras, Property
 from .core.release import (activate_released, expire_aged, expired_hidden,
                            mask_dormant_for_record, mask_inactive_velocity)
 from .engine.status import IGNORE_PROPOSALS, declared_codes, resolve_state
-from .numerics.vertical_uv import (check_depth_linear_record,
+from .numerics.vertical_uv import (cavity_text, check_depth_linear_record,
                                    refuse_elem_cavities)
 from .readers import (get_reader, extract_time_info, time_axis_epoch,
                       NO_EPOCH_NOTE, _added_read_vars, _apply_max_levels, _open_mode,
@@ -6737,8 +6737,9 @@ def _run_tracking(config, verbose, output_path, checkpoint_freq, temporal_interp
     layout = reader.mesh_layout(mesh) if hasattr(reader, "mesh_layout") else None
     if layout is not None:
         print(f"  mesh layout: {layout}")
-    if (text := unread_sampling_text(config)) is not None:
-        warnings.warn(text, RuntimeWarning, stacklevel=2)
+    for text in (unread_sampling_text(config), cavity_text(config, mesh)):
+        if text is not None:
+            warnings.warn(text, RuntimeWarning, stacklevel=2)
 
     # mode.uv_vertical: refuse what the mesh and the reader rule out before
     # anything is opened (the layout is checked at the pre-writer probe)

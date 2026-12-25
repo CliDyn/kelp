@@ -94,6 +94,8 @@ the tracker was developed privately from 2026-06.
   and other variables that physics modules read. Until now the value of the layer was used, which changed in jumps from layer to
   layer. Speeds of particles that sink or rise by the density of the water change accordingly. The output has the new attribute `sample_interp`.
   The numbers therefore differ from version 1.5.0; `numerics.sample_interp: nearest` gives the earlier ones.
+- **A 3-D run on a FESOM2 mesh with ice-shelf cavities warns**, and so does `kelp info`: particles are not kept below the ice
+  (`docs/vertical.md` §4). Tracks elsewhere on such a mesh are not affected.
 - Clearer messages: particles beyond an open edge are no longer printed as `interpolation_failed` (the flag in the output stays), and the
   refusals of a wrong `data.time_window`, `mesh.type`, `data.ncinput_w` or `data.ncinput_scalars` name the key.
 - A 3-D NEMO run on output with a changing `e3t` gives other results than version 1.5.0, which kept the layers at rest.

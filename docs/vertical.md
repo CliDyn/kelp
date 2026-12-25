@@ -563,6 +563,9 @@ the same column the sigma step placed it in (§3).
 
 Dead particles pass through both clamps unchanged.
 
+**Ice shelves.** On a FESOM2 mesh with ice-shelf cavities particles are not kept below the ice: they can enter it and
+stop there, still `ALIVE`, and rising ones go through it to the sea surface. A 3-D run and `kelp info` warn. Tracks
+elsewhere are not affected.
 
 ## 5. What is called when
 

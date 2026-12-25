@@ -959,8 +959,10 @@ def _cmd_info(args: argparse.Namespace) -> int:
     from ..readers._w_source import w_source_line
     if (w_line := w_source_line(config.mode)) is not None:
         print(f"  {w_line}")
-    if (text := unread_sampling_text(config)) is not None:
-        print(f"warning: {text}", file=sys.stderr)
+    from ..numerics.vertical_uv import cavity_text
+    for text in (unread_sampling_text(config), cavity_text(config, mesh)):
+        if text is not None:
+            print(f"warning: {text}", file=sys.stderr)
     # the grid-hash cell the run would use (explicit pin, or the rule under
     # the exact-nearest flag), with its window statistics
     try:
