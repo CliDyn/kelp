@@ -44,6 +44,8 @@ from tests import _stats_synth as synth
 from tests._bitwise import assert_bitwise
 from tests._stats_tracks import REGIONS_SECTION, antimeridian_case
 
+pytestmark = pytest.mark.chain
+
 REPO = Path(__file__).resolve().parents[1]
 if str(REPO / "utils") not in sys.path:
     sys.path.insert(0, str(REPO / "utils"))

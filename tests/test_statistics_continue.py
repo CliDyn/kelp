@@ -191,6 +191,7 @@ def test_continued_equals_uncut(tmp_path):
     assert _gen_dirs(cont) == _gen_dirs(uncut)   # generation 6 in both
 
 
+@pytest.mark.chain
 def test_continued_pairs_and_holds(tmp_path, monkeypatch):
     """``pair_separation`` with open intervals across the cut, and
     ``field_events`` with pending holds across the cut: the chain of jobs of
@@ -233,6 +234,7 @@ _KILLS = {
 }
 
 
+@pytest.mark.chain
 @pytest.mark.parametrize("point", sorted(_KILLS))
 def test_reopen_after_kill_points(point, tmp_path, monkeypatch):
     """The second job (steps 4 to 11, commits at 5, 7, 9, 11 as generations
@@ -465,6 +467,7 @@ def test_summary_lines_lists_base_generation(tmp_path):
     assert "base generation" not in leg_shared
 
 
+@pytest.mark.chain
 def test_retire_base_kill_and_zero_commit(tmp_path):
     """Kills before and mid ``retire_base`` leave the base generation on disk
     beside the new one; the next job's ``reopen`` cleans it up and finishes
@@ -514,6 +517,7 @@ def test_retire_base_kill_and_zero_commit(tmp_path):
     _assert_equal_stores(cont0, uncut, "after zero-commit retire_base")
 
 
+@pytest.mark.chain
 def test_mid_job_row_flush_kill_cleaned_by_reopen(tmp_path, monkeypatch):
     """A job killed mid-step after ``EventStream.append`` flushed a row part
     (before any commit) leaves an unlisted part on disk; the next job's
@@ -547,6 +551,7 @@ def test_mid_job_row_flush_kill_cleaned_by_reopen(tmp_path, monkeypatch):
     _assert_equal_stores(cont, uncut, "mid-job row flush kill")
 
 
+@pytest.mark.chain
 def test_continued_shards_and_legs_merge_equals_uncut(tmp_path):
     """Shards continued with unequal cut schedules (different per-job starts
     and final generation numbers) merge via ``concat_statistics(kind="shards")``
