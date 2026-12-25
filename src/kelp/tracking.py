@@ -3520,6 +3520,15 @@ def _run_single_realization(
                                                   thick_var=_primary_thick(modules))}
         elif mesh.sides is not None:
             ice_read_kwargs = {"keep_gaps": True}
+        elif hasattr(reader, "ice_read_kwargs"):
+            ice_read_kwargs = reader.ice_read_kwargs(
+                conc_var=ice_decision.conc_var, floor=ice_decision.floor,
+                scale=ice_decision.scale, thick_var=_thick, thick_is_volume=ice_args.thick_is_volume)
+    # a value missing in a scalar a module reads stays missing (the module counts it)
+    _module_scalars = tuple(getattr(modules, "primary_scalars", ()))
+    if _module_scalars and hasattr(reader, "module_read_kwargs"):
+        ice_read_kwargs = {**(ice_read_kwargs or {}),
+                           **reader.module_read_kwargs(_module_scalars)}
     # auxiliary streams (data.aux_streams): their reads share the primary's
     # single background reader (one queue), so reader calls never overlap
     _stream_queue = _ReadQueue() if aux_streams else None

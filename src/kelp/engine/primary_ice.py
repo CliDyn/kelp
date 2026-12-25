@@ -1394,6 +1394,10 @@ def _decide(config, mesh, reader, ds, conc_var: str, floor: float, module: str, 
                                      thick_var=thick_var)
     elif on_sides:
         read_kw["keep_gaps"] = True
+    elif hasattr(reader, "ice_read_kwargs"):
+        read_kw.update(reader.ice_read_kwargs(
+            conc_var=conc_var, floor=float(floor), scale=float(scale), thick_var=thick_var,
+            thick_is_volume=thick_is_volume))
     try:
         rec = reader.read_velocities(ds, k0, mesh, config.mode, **read_kw)
     except ValueError as exc:

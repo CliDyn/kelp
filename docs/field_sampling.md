@@ -251,7 +251,10 @@ dimension so that it lines up with the mesh's vertical grid (`mesh.sigma`):
 
 - FESOM2 trims an `nz1`-dimensioned variable to `K-1` layers and an
   `nz`-dimensioned variable to `K` interfaces; in 2D mode it picks a single
-  level just as the velocities do.
+  level just as the velocities do. A field without a vertical dimension (`a_ice`, `ssh`)
+  that is missing at a node of the open sea is zero there: since June 2026 the model writes a
+  fill value in place of every number below 1e-30. Under an ice shelf it stays missing, and so
+  does a field that a physics module reads (a rate, a temperature): the module counts it.
 - FESOM-C trims its sigma layer / interface dimensions the same way, and in 2D
   mode collapses the vertical axis to a single value per node with a
   node-aware reduction (layer pick, thickness-weighted mean, or surface).
