@@ -208,7 +208,7 @@ cells, first layer 5 m thick, 2000 particles, 30 days, layers that move). Median
 
 | Start | `layer` | `linear` |
 |---|---|---|
-| 5 m (between the first two layers) | 1.6 km / 25 km | 25 m / 0.70 km |
+| 5 m (between the first two layers) | 1.6 km / 25 km | 25 m / 0.7 km |
 | 30 m | 16 m / 2.6 km | 5 m / 1.6 km |
 | on the shelf | 260 m / 8.7 km | 144 m / 5.7 km |
 | 300 m | 3 m / 1.8 km | 3 m / 1.7 km |
