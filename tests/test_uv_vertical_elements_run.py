@@ -166,7 +166,8 @@ def _write_mesh(path, *, elem_bed=None, bottoms="nlevels", ulevels=None):
     synth.write_meshdiag(
         path, "ugrid", geometry=(lon, lat, tri), zbar=-np.asarray(LEVELS),
         zbar_n_bottom=-_node_beds(tri, bed, lon.size),
-        elem_area=np.full(n_el, AREA), ulevels=ulevels, **kw)
+        elem_area=np.full(n_el, AREA), ulevels=ulevels,
+        ulevels_nod2D=None if ulevels is None else synth.node_ulevels(tri, ulevels), **kw)
     return path
 
 
@@ -344,8 +345,8 @@ def test_temporal_interp_linear_elements(tmp_path, uv_interp, mode):
 _NO_BOTTOMS = "the mesh diagnostic has neither nlevels nor zbar_e_bottom"
 _FIX = ("use the run's full fesom.mesh.diag.nc, or re-extract the region "
         "with utils/extract_fesom_region.py, which keeps them")
-_CAVITIES = ("ice-shelf cavities are not supported by mode.uv_vertical: "
-             "linear on element data yet")
+_CAVITIES = ("currents on elements are not supported in 3-D on a mesh with "
+             "ice-shelf cavities")
 
 
 class _CountingReader:
@@ -430,12 +431,13 @@ def test_ascii_mesh_refused(tmp_path):
 
 
 def test_cavities_refused(tmp_path):
-    """``ulevels > 1`` anywhere (an ice-shelf cavity): refused before the
+    """``ulevels > 1`` around a node (an ice-shelf cavity): refused before the
     writer, naming the mesh file; ``ulevels`` all 1 runs, bit for bit the
     run without the variable."""
     n_el = 2 * (NX - 1) * (NY - 1)
     ul = np.ones(n_el, dtype=np.int32)
-    ul[37] = 2
+    _lon, _lat, tri = synth.grid_geometry(NX, NY, GRID0, GRID0, STEP)
+    ul[(tri == tri[37, 0]).any(axis=1)] = 2        # every element around one node
     env = _env(tmp_path / "cav", ulevels=ul)
     cfg = _cfg(env)
     with pytest.raises(ValueError) as err:

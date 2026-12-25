@@ -1,5 +1,6 @@
 """What a run may use, asked with the mesh just loaded: what its reader does not
-run and, with velocities on the cell sides (``mesh.sides``), a list of the core.
+run and, with velocities on the cell sides (``mesh.sides``), a list of the core;
+what a 3-D run cannot do on a mesh with ice-shelf cavities.
 
 ``run_tracking``, ``kelp info`` and ``kelp.statistics.FlowSampler`` ask here,
 before any output.  Nothing of the tracking loop or the integrators is
@@ -13,6 +14,7 @@ import numpy as np
 
 from .core.config import NumericsConfig
 from .core.side_grid import ZLevelSides
+from .numerics.ceiling import Ceiling, ceiling_of
 
 
 def sample_rule(config) -> str:
@@ -29,8 +31,9 @@ def sample_rule(config) -> str:
 
 def refuse_run(config, reader, mesh) -> None:
     """Refuse a ``mode.w_source`` the files or the reader contradict, the options
-    the step of velocities on the cell sides does not support, then what the reader
-    itself does not run (its optional ``check_run(mesh, config)``).
+    the step of velocities on the cell sides does not support, what the reader
+    itself does not run (its optional ``check_run(mesh, config)``), then what does
+    not work under an ice shelf (:func:`refuse_under_ice`).
 
     Parameters
     ----------
@@ -46,7 +49,7 @@ def refuse_run(config, reader, mesh) -> None:
         Naming every option that is not supported; also by the reader.
     ValueError
         :func:`~kelp.readers._w_source.refuse_w_source`; a 3-D run on a mesh whose ``sides``
-        have no ``vertical``; also by the reader.
+        have no ``vertical``; :func:`refuse_under_ice`; also by the reader.
     """
     from .readers._declare import declaration
     from .readers._w_source import refuse_w_source
@@ -61,6 +64,74 @@ def refuse_run(config, reader, mesh) -> None:
             f"mode.Fdrift3D: the mesh that the reader of mesh.type {config.mesh.type!r} built has "
             "no vertical grid (sides.vertical); set mode.Fdrift3D: false or give a mesh file with "
             "the layers")
+    refuse_under_ice(config, mesh)
+
+
+def refuse_under_ice(config, mesh, probed: Optional[str] = None) -> None:
+    """Refuse what a 3-D run cannot do on a mesh with ice-shelf cavities.
+
+    Least squares and the inverse distance take values of neighbours that may lie
+    in the ice; so does every interpolation of currents on elements.
+
+    Parameters
+    ----------
+    config : AppConfig
+    mesh : Mesh
+    probed : str, optional
+        The layout of the currents that the reader's ``probe_uv_layout`` found.
+
+    Raises
+    ------
+    ValueError
+        ``numerics.w_interp`` ``leastsq`` or ``idw`` in a run that reads a vertical
+        velocity; currents on elements; cavities in the levels of the nodes or of
+        the elements only.
+    """
+    from .readers._w_source import no_water_w
+    if not config.mode.Fdrift3D:
+        return
+    md = getattr(mesh, "metadata", None) or {}
+    of_nodes, of_elements = md.get("node_first_layer") is not None, ceiling_of(mesh) is not None
+    if not (of_nodes or of_elements):
+        return
+    meshpath = md.get("meshpath")
+    where = f"mesh {meshpath!r}" if meshpath else "this mesh"
+    if of_nodes != of_elements:
+        has, lacks = ("nodes", "elements") if of_nodes else ("elements", "nodes")
+        raise ValueError(
+            f"{where} has ice-shelf cavities by the first wet layer of its {has}, but not by that "
+            f"of its {lacks}: a 3-D run needs a mesh file that gives the first wet layer of both "
+            "nodes and elements (ulevels_nod2D and ulevels, with nlevels or zbar_e_bottom)")
+    w_interp = config.numerics.w_interp
+    if w_interp in ("leastsq", "idw") and not no_water_w(config.mode):
+        raise ValueError(
+            f"numerics.w_interp {w_interp!r} is not supported in 3-D on a mesh with ice-shelf "
+            f"cavities ({where}): it takes values of neighbours that may lie in the ice; set "
+            "numerics.w_interp: barycentric (or nearest)")
+    if probed == "element":
+        raise ValueError(
+            "currents on elements are not supported in 3-D on a mesh with ice-shelf cavities "
+            f"({where}): their interpolation takes values of neighbours that may lie in the ice; "
+            "use the currents on nodes (mode.var_u, mode.var_v) with numerics.uv_interp: "
+            "barycentric")
+
+
+def particle_ceiling(config, mesh) -> Optional[Ceiling]:
+    """The base of the ice that a run keeps its particles below: None in 2-D, on a
+    mesh without cavities, and for icebergs alone, which stop at the front."""
+    if not config.mode.Fdrift3D or set(config.modules or {}) == {"iceberg"}:
+        return None
+    return ceiling_of(mesh)
+
+
+def ice_shelf_line(config, mesh) -> Optional[str]:
+    """What a run and ``kelp info`` say about :func:`particle_ceiling`; None without one."""
+    ceiling = particle_ceiling(config, mesh)
+    if ceiling is None:
+        return None
+    top = ceiling.top[ceiling.top > 0.0]
+    return (f"  {'Ice shelves:':<19}{ceiling.n_under} of {ceiling.top.size} elements; particles stay "
+            f"below the ice (tops {top.min():g} to {top.max():g} m)")
 
 
 def _refuse_side_options(config, mesh) -> None:

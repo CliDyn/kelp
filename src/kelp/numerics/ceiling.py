@@ -1,0 +1,113 @@
+"""The upper limit of the water under an ice shelf.
+
+On a mesh with ice-shelf cavities the water of an element starts at the base
+of the ice, the upper interface of its first wet layer
+(``mesh.metadata["elem_ulevels"]``, counted from 1): :class:`Ceiling` holds it
+in metres.  A node starts with the shallowest element around it
+(``mesh.metadata["node_first_layer"]``, counted from 0); :func:`fill_above`
+gives the layers above it the value of its first wet layer, so that whatever
+reads a node at or above the base reads water.  Ask :func:`ceiling_of`, never
+the keys: a mesh without cavities may have them too.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Optional, Tuple
+
+import numpy as np
+
+from ..core.mesh import Mesh, find_containing_elements
+
+
+@dataclass(frozen=True)
+class Ceiling:
+    """The base of the ice over every element of a mesh with cavities."""
+    top: np.ndarray        #: (E,) float64, metres, positive down; 0.0 in the open sea
+    layer: np.ndarray      #: (E,) float64, thickness of the first wet layer of the element (m);
+                           #: 0.0 where ``mode.max_levels`` keeps no wet layer
+
+    @property
+    def n_under(self) -> int:
+        """The number of elements under ice."""
+        return int(np.count_nonzero(self.top > 0.0))
+
+
+def ceiling_of(mesh: Mesh) -> Optional[Ceiling]:
+    """The ceiling of ``mesh``; None without cavities (no key, or every element
+    starts at the first level).
+
+    Read from the full table of levels, the one before ``mode.max_levels``
+    (``mesh.metadata["sigma_full"]``).
+    """
+    md = getattr(mesh, "metadata", None) or {}
+    ulevels = md.get("elem_ulevels")
+    if ulevels is None or not (np.asarray(ulevels) > 1).any():
+        return None
+    first = np.asarray(ulevels) - 1
+    full = md.get("sigma_full")
+    z = np.abs(np.asarray(mesh.sigma if full is None else full, dtype=np.float64))
+    top = z[first]
+    layer = z[np.minimum(first + 1, z.size - 1)] - top
+    layer[top >= abs(float(mesh.sigma[-1]))] = 0.0
+    return Ceiling(top=top, layer=layer)
+
+
+def tops_at(mesh: Mesh, ceiling: Ceiling, lon: np.ndarray, lat: np.ndarray, nearest: np.ndarray,
+            mask: np.ndarray, elem: Optional[np.ndarray] = None) -> Tuple[np.ndarray, np.ndarray]:
+    """The top of the water at points, and the elements that contain them.
+
+    Parameters
+    ----------
+    mesh : Mesh
+    ceiling : Ceiling
+        Of ``mesh``.
+    lon, lat : ndarray, shape (P,)
+        Positions in the frame of the mesh.
+    nearest : ndarray of int, shape (P,)
+        Nearest nodes; read where ``mask`` is True and ``elem`` is not given.
+    mask : ndarray of bool, shape (P,)
+        The points asked for.
+    elem : ndarray of int, shape (P,), optional
+        The containing elements where they are known (-1: none); not searched then.
+
+    Returns
+    -------
+    (tops, elem) : ndarray float64 and int32, shape (P,)
+        Metres, positive down.  Outside ``mask`` or in no element: 0.0 and -1.
+    """
+    tops = np.zeros(mask.shape[0], dtype=np.float64)
+    found = np.full(mask.shape[0], -1, dtype=np.int32)
+    i = np.flatnonzero(mask)
+    if i.size:
+        found[i] = (find_containing_elements(mesh, lon[i], lat[i], nearest[i])[0]
+                    if elem is None else elem[i])
+        i = i[found[i] >= 0]
+        tops[i] = ceiling.top[found[i]]
+    return tops, found
+
+
+def fill_above(a: np.ndarray, first_layer: np.ndarray) -> np.ndarray:
+    """A layer field with the value of the first wet layer in the ice above it.
+
+    Parameters
+    ----------
+    a : ndarray, shape (K-1, N)
+        One record on the nodes, never written to.
+    first_layer : ndarray of int, shape (N,)
+        The first wet layer of every node, counted from 0.
+
+    Returns
+    -------
+    ndarray
+        The same dtype: rows above ``first_layer[n]`` hold ``a[first_layer[n], n]``.
+        A node whose first wet layer is not among the rows (``mode.max_levels``)
+        stays as it is; ``a`` itself when there is nothing to fill.
+    """
+    first = np.asarray(first_layer)
+    n = np.flatnonzero((first > 0) & (first < a.shape[0]))
+    if n.size == 0:
+        return a
+    k = first[n]
+    out = np.array(a, copy=True)
+    out[:, n] = np.where(np.arange(a.shape[0])[:, None] < k, a[k, n], a[:, n])
+    return out

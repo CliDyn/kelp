@@ -145,11 +145,13 @@ def test_release_under_a_shelf(tmp_path, release):
     """Under an ice shelf (the elements east of 6 degrees) an iceberg goes out in the step of its
     release, whenever that is; one that drifts to the shelf front stays before it.
     Mutant: the step of the release taken as step 0 -> red for the later release."""
+    from tests._fesom2_synth import node_ulevels
     lon, _lat, tri = _grid()
     ulevels = np.where(lon[tri - 1].min(axis=1) >= 6.0, 3, 1)
     t = P.run(P.case(tmp_path, seeds=[(7.4, 4.6, 70.0, release), (5.9, 4.6, 70.0, release)],
-                     dt=6 * HOUR, n_steps=8, u=0.3, grid={"ulevels": ulevels,
-                                                          "nlevels": np.full(ulevels.size, 7)}))
+                     dt=6 * HOUR, n_steps=8, u=0.3, grid={
+                         "ulevels": ulevels, "ulevels_nod2D": node_ulevels(tri, ulevels),
+                         "nlevels": np.full(ulevels.size, 7)}))
     first = int(release // (6 * HOUR))
     assert np.all(t["status"][0, first:] == OUTSIDE)
     assert np.all(t["status"][1, first:] == SURFACED) and np.all(t["lon"][1, first:] < 6.0)

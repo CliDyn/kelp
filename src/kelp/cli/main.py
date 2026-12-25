@@ -247,6 +247,7 @@ def _print_seeds(config, mesh, seeds, goes_on: bool) -> None:
     """The ``Seeds:`` line of the run (or why the seeds are not compared with the mesh)
     and, on stderr, the run's warnings about them."""
     from .. import seedcheck
+    from ..side_checks import particle_ceiling
 
     lon, lat, z = seeds[:3]
     n_pulses = int(config.time.n_pulses)
@@ -261,7 +262,8 @@ def _print_seeds(config, mesh, seeds, goes_on: bool) -> None:
     num = config.numerics
     check = seedcheck.check_seeds(
         mesh, lon, lat, z, three_d=bool(config.mode.Fdrift3D), dmin=num.Dmin,
-        periodic_lon=num.periodic_lon, periodic_lat=num.periodic_lat)
+        periodic_lon=num.periodic_lon, periodic_lat=num.periodic_lat,
+        ceiling=particle_ceiling(config, mesh))
     print(seedcheck.seeds_line(check, n_pulses))
     for text in seedcheck.seed_warnings(check, lon, lat, z):
         print(f"warning: {text}", file=sys.stderr)
@@ -943,7 +945,9 @@ def _cmd_info(args: argparse.Namespace) -> int:
     if layout is not None:
         print(f"    mesh layout: {layout}")
     from ..core.config import diffusion_3d_refusal, resolve_composition
-    from ..side_checks import check_layout, refuse_run, unread_sampling_text
+    from ..numerics.ceiling import ceiling_of
+    from ..side_checks import (check_layout, ice_shelf_line, refuse_run, refuse_under_ice,
+                               unread_sampling_text)
     try:
         refuse_run(config, reader, mesh)
         # the diffusion: spatially varying Kh in 3-D, then the scheme, integrator
@@ -959,10 +963,10 @@ def _cmd_info(args: argparse.Namespace) -> int:
     from ..readers._w_source import w_source_line
     if (w_line := w_source_line(config.mode)) is not None:
         print(f"  {w_line}")
-    from ..numerics.vertical_uv import cavity_text
-    for text in (unread_sampling_text(config), cavity_text(config, mesh)):
-        if text is not None:
-            print(f"warning: {text}", file=sys.stderr)
+    if (ice_line := ice_shelf_line(config, mesh)) is not None:
+        print(ice_line)
+    if (text := unread_sampling_text(config)) is not None:
+        print(f"warning: {text}", file=sys.stderr)
     # the grid-hash cell the run would use (explicit pin, or the rule under
     # the exact-nearest flag), with its window statistics
     try:
@@ -1005,10 +1009,13 @@ def _cmd_info(args: argparse.Namespace) -> int:
             print(v_line)
         if (text := exchanged_uv_text(reader, ds, config)) is not None:
             print(f"warning: {text}", file=sys.stderr)
-        if mesh.sides is not None or config.numerics.uv_interp == "side":
+        if (mesh.sides is not None or config.numerics.uv_interp == "side"
+                or ceiling_of(mesh) is not None):
             probe = getattr(reader, "probe_uv_layout", None)
             try:
-                check_layout(config, mesh, probe and probe(ds, config.mode, mesh))
+                probed = probe and probe(ds, config.mode, mesh)
+                check_layout(config, mesh, probed)
+                refuse_under_ice(config, mesh, probed)
             except ValueError as exc:
                 print(f"error: {exc}", file=sys.stderr)
                 return 1

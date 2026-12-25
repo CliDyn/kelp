@@ -17,6 +17,7 @@ import xarray as xr
 from ..core.config import MeshConfig, ModeConfig
 from ..core.io import VelocityField
 from ..core.mesh import Mesh, build_node_to_elems, build_search
+from ..numerics.ceiling import fill_above
 from . import (
     register,
     _detect_engine,
@@ -1863,7 +1864,9 @@ class Fesom2Reader:
         Returns {name: (N,) | (K-1, N) | (K, N) float64}; the vertical dim
         is trimmed consistently with mesh.sigma (already max_levels-trimmed
         by run_tracking).  Raises ValueError for missing or non-node-based
-        variables.
+        variables.  In 3-D the rows of a layer field in the ice above a cavity
+        hold the value of the node's first wet layer
+        (:func:`kelp.numerics.ceiling.fill_above`); an interface field stays.
 
         ``layer_names`` (auxiliary streams): decides the kind of a field on a
         ``depth`` / ``level`` dimension — a name in it is a layer field (the
@@ -1883,6 +1886,7 @@ class Fesom2Reader:
         ml = getattr(mode_cfg, "max_levels", None) if mode_cfg is not None else None
         if is_3d and ml is not None and K_t > 0:
             K_t = min(K_t, int(ml))
+        ice_above = (getattr(mesh, "metadata", None) or {}).get("node_first_layer")
         out = {}
         vdims = ("nz1", "nz", "depth", "level")
         for name in varnames:
@@ -1900,13 +1904,10 @@ class Fesom2Reader:
                     depth_idx = mode_cfg.sigma_layer
                 da = da.isel({vdim: depth_idx})
                 vdim = None
+            layer = vdim == "nz1"
             if vdim is not None and K_t > 0:
                 n_src = da.sizes[vdim]
-                if vdim == "nz":
-                    keep = min(K_t, n_src)              # interface field
-                elif vdim == "nz1":
-                    keep = min(K_t - 1, n_src)          # layer field
-                else:
+                if vdim not in ("nz", "nz1"):
                     # depth/level: a layer field by its PRE-trim size against
                     # nz (a max_levels cut would let K-1 layers pass the
                     # trimmed count as interfaces), else by the trimmed size
@@ -1914,7 +1915,7 @@ class Fesom2Reader:
                         layer = n_src < K_t or _az_var_is_mid_layer(ds, name)
                     else:
                         layer = name in layer_names
-                    keep = min(K_t - 1 if layer else K_t, n_src)
+                keep = min(K_t - 1 if layer else K_t, n_src)
                 da = da.isel({vdim: slice(0, keep)})
             # Orient by dim NAME (known before .values), not by shape: a square
             # field (N == n_layers) stored (nod2, nz1) would defeat a
@@ -1928,6 +1929,8 @@ class Fesom2Reader:
                     f"sample variable '{name}' is not node-based: shape "
                     f"{arr.shape}, expected last axis {N} "
                     "(element-based fields are not supported)")
+            if layer and ice_above is not None:
+                arr = fill_above(arr, ice_above)
             out[name] = arr
         return out
 
@@ -1984,7 +1987,9 @@ class Fesom2Reader:
         -------
         VelocityField
             Missing values of ``u``, ``v`` and ``w`` below the last wet layer
-            are zero (:func:`_zero_in_the_ground`).
+            are zero (:func:`_zero_in_the_ground`).  In 3-D the layers of
+            node currents and scalars in the ice above a cavity hold the value of the
+            first wet layer (:func:`kelp.numerics.ceiling.fill_above`).
 
         Raises
         ------
@@ -2071,6 +2076,15 @@ class Fesom2Reader:
             u = _zero_in_the_ground(u, u_name, mesh, uv_layout, layers_u, ds, timestep)
         if layers_v is not None:
             v = _zero_in_the_ground(v, v_name, mesh, uv_layout, layers_v, ds, timestep)
+        # Under an ice shelf the layers above the first wet one of a node hold
+        # its value: a stage or a member that reads at or above the base of
+        # the ice reads water.  w stays: 0 at the base and above it.
+        ice_above = (getattr(mesh, "metadata", None) or {}).get("node_first_layer")
+        if is_3d and uv_layout == "node" and ice_above is not None:
+            if layers_u is not None:
+                u = fill_above(u, ice_above)
+            if layers_v is not None:
+                v = fill_above(v, ice_above)
 
         # Rotate u/v into the mesh frame when the mesh carries a rotation.
         # The tangent-plane image of a proper rotation is a pure 2D rotation:

@@ -14,6 +14,7 @@ import numpy as np
 
 from .core.mesh import Mesh, find_containing_elements, find_nearest_nodes
 from .core.particles import ParticleState, ParticleStatus
+from .numerics.ceiling import Ceiling, tops_at
 
 __all__ = ["DEPTH_ROUNDING_M", "INFO_MAX_SEEDS", "SeedCheck", "check_seeds",
            "count_at_rest", "negative_depth_text", "seed_warnings", "seeds_line", "unchecked_seeds_line"]
@@ -40,6 +41,7 @@ class SeedCheck(NamedTuple):
     depths: Optional[Tuple[float, float]]    #: shallowest and deepest of the others (m)
     nearest: np.ndarray               #: nearest node of every seed (int32)
     moving: bool = False              #: a 3-D run whose layers move: ``below`` in still water
+    in_ice: int = 0                   #: a 3-D run: seeds in the mesh, above the base of the ice there
 
 
 def negative_depth_text(z: np.ndarray) -> Optional[str]:
@@ -104,8 +106,8 @@ def count_at_rest(mesh: Mesh, state: ParticleState, *, three_d: bool, stretch=No
 
 def check_seeds(mesh: Mesh, lon: np.ndarray, lat: np.ndarray, z: np.ndarray, *,
                 three_d: bool, dmin: float = 0.5, periodic_lon=None,
-                periodic_lat=None) -> SeedCheck:
-    """Count the seeds outside the mesh, below the bed, at the surface and deeper.
+                periodic_lat=None, ceiling: Optional[Ceiling] = None) -> SeedCheck:
+    """Count the seeds outside the mesh, below the bed, in the ice, at the surface and deeper.
 
     Parameters
     ----------
@@ -119,6 +121,9 @@ def check_seeds(mesh: Mesh, lon: np.ndarray, lat: np.ndarray, z: np.ndarray, *,
         ``numerics.Dmin``, the smallest water depth of a sigma mesh.
     periodic_lon, periodic_lat : (lo, hi) or None
         The periodic windows of the run.
+    ceiling : Ceiling, optional
+        The base of the ice that a 3-D run keeps its particles below
+        (:func:`kelp.side_checks.particle_ceiling`).
 
     Returns
     -------
@@ -143,6 +148,10 @@ def check_seeds(mesh: Mesh, lon: np.ndarray, lat: np.ndarray, z: np.ndarray, *,
         over = z - (np.maximum(bed, float(dmin)) if sigma else bed)
         hit = inside & (over > BED_TOLERANCE_M) if three_d else np.zeros(z.size, dtype=bool)
     below = np.flatnonzero(hit)
+    in_ice = 0
+    if three_d and ceiling is not None:
+        tops, _ = tops_at(mesh, ceiling, lon, lat, nearest, inside, elem=elem)
+        in_ice = int(np.count_nonzero(z < tops))
     # a 2-D run takes a depth column of either sign (it does not use it)
     deeper = z[(z if three_d else np.abs(z)) > DEPTH_ROUNDING_M]
     return SeedCheck(
@@ -153,7 +162,8 @@ def check_seeds(mesh: Mesh, lon: np.ndarray, lat: np.ndarray, z: np.ndarray, *,
         surface=int(z.size - deeper.size),
         depths=(float(deeper.min()), float(deeper.max())) if deeper.size else None,
         nearest=nearest,
-        moving=bool(three_d) and getattr(mesh.sides, "moving", None) is not None)
+        moving=bool(three_d) and getattr(mesh.sides, "moving", None) is not None,
+        in_ice=in_ice)
 
 
 def _count(n: int, n_pulses: int) -> str:
@@ -170,6 +180,8 @@ def seeds_line(check: SeedCheck, n_pulses: int = 1) -> str:
             f"{check.outside} outside the mesh")
     if check.three_d or check.bed == "cell floor":
         text += f", {check.below} " + (_BELOW[check.bed] if check.three_d else "on land")
+    if check.in_ice:
+        text += f", {check.in_ice} inside the ice, put on its base"
     if check.three_d:
         text += f", {check.surface} at the surface"
         n = check.n - check.surface

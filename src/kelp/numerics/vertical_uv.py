@@ -90,7 +90,6 @@ the interpolators and the step functions trust their input.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Optional
 
 import numpy as np
 
@@ -294,26 +293,6 @@ def _missing_elem_bottoms(mesh: Mesh, no_decl: bool,
         "declares from the mesh diagnostic's nlevels or zbar_e_bottom "
         f"(the run's full fesom.mesh.diag.nc); {where} has no "
         + " and no ".join(missing))
-
-
-def cavity_text(config, mesh: Mesh) -> Optional[str]:
-    """The warning of a 3-D run on a mesh with ice-shelf cavities, else None.
-
-    The upper limit of every column is the sea surface: the base of the ice
-    (``mesh.metadata["node_first_layer"]``, ``["elem_ulevels"]``) holds no
-    particle.  Icebergs stop at the front of the shelf
-    (:mod:`kelp.engine.coast`): a run of them alone gets no text.
-    """
-    if not getattr(config.mode, "Fdrift3D", False) or set(config.modules or {}) == {"iceberg"}:
-        return None
-    md = getattr(mesh, "metadata", None) or {}
-    for key, first, what in (("node_first_layer", 0, "nodes"), ("elem_ulevels", 1, "elements")):
-        top = md.get(key)
-        if top is not None and (under := int(np.count_nonzero(np.asarray(top) > first))):
-            return (f"{under} of {np.size(top)} {what} of the mesh lie under an ice shelf, and particles are not "
-                    "kept below the ice: they can enter it and stop there, and rising ones go through it to the "
-                    "sea surface. Do not use the tracks of particles that come under the ice")
-    return None
 
 
 def refuse_elem_cavities(mesh: Mesh) -> None:

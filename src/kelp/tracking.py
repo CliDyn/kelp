@@ -47,7 +47,7 @@ from .core.properties import (INT64_EXACT, NC_FILL, WET_STREAK, Extras, Property
 from .core.release import (activate_released, expire_aged, expired_hidden,
                            mask_dormant_for_record, mask_inactive_velocity)
 from .engine.status import IGNORE_PROPOSALS, declared_codes, resolve_state
-from .numerics.vertical_uv import (cavity_text, check_depth_linear_record,
+from .numerics.vertical_uv import (check_depth_linear_record,
                                    refuse_elem_cavities)
 from .readers import (get_reader, extract_time_info, time_axis_epoch,
                       NO_EPOCH_NOTE, _added_read_vars, _apply_max_levels, _open_mode,
@@ -65,7 +65,8 @@ from .readers import _index_to_sim_time, _realization_starts, refuse_realization
 from .readers import (_check_discrete_dt, _check_step_grid, _cycle_period,  # noqa: F401
                       _refuse_discrete_exact_cycle, _snapshot_band, fitting_dt, forcing_end_text,
                       off_the_records, refuse_step_grid_starts, run_lines)
-from .side_checks import check_layout, refuse_run, sample_rule, unread_sampling_text
+from .side_checks import (check_layout, ice_shelf_line, particle_ceiling, refuse_run,
+                          refuse_under_ice, sample_rule, unread_sampling_text)
 
 
 # ---------------------------------------------------------------------------
@@ -1896,6 +1897,7 @@ def _refuse_run_options(config, reader, mesh, ds) -> None:
     probe_fn = getattr(reader, "probe_uv_layout", None)
     probed = None if probe_fn is None else probe_fn(ds, config.mode, mesh)
     check_layout(config, mesh, probed)
+    refuse_under_ice(config, mesh, probed)
     if probed is not None:
         # mode.uv_vertical: linear also refuses element u/v on a mesh
         # without the element bottoms or with ice-shelf cavities here
@@ -6737,9 +6739,10 @@ def _run_tracking(config, verbose, output_path, checkpoint_freq, temporal_interp
     layout = reader.mesh_layout(mesh) if hasattr(reader, "mesh_layout") else None
     if layout is not None:
         print(f"  mesh layout: {layout}")
-    for text in (unread_sampling_text(config), cavity_text(config, mesh)):
-        if text is not None:
-            warnings.warn(text, RuntimeWarning, stacklevel=2)
+    if (ice_line := ice_shelf_line(config, mesh)) is not None:
+        print(ice_line)
+    if (text := unread_sampling_text(config)) is not None:
+        warnings.warn(text, RuntimeWarning, stacklevel=2)
 
     # mode.uv_vertical: refuse what the mesh and the reader rule out before
     # anything is opened (the layout is checked at the pre-writer probe)
@@ -7084,7 +7087,8 @@ def _run_tracking(config, verbose, output_path, checkpoint_freq, temporal_interp
         windows = (config.numerics.periodic_lon, config.numerics.periodic_lat)
         seeds = seedcheck.check_seeds(
             mesh, _seed_lon, _seed_lat, _seed_z, three_d=three_d, dmin=config.numerics.Dmin,
-            periodic_lon=windows[0], periodic_lat=windows[1])
+            periodic_lon=windows[0], periodic_lat=windows[1],
+            ceiling=particle_ceiling(config, mesh))
         print(seedcheck.seeds_line(seeds, n_pulses))
         for text in seedcheck.seed_warnings(seeds, _seed_lon, _seed_lat, _seed_z):
             warnings.warn(text, UserWarning, stacklevel=2)

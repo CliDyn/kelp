@@ -11,7 +11,8 @@ the step's order), sampled by the in-run statistics' endpoint sampler
 layer or depth rule and, with velocities on the cell sides, its side fluxes — in
 geographic east and north components (m/s, the sense of the flow, also in a
 backward run), NaN where the run has no velocity (outside the mesh; on the
-C-grid path outside every cell).
+C-grid path outside every cell; in a 3-D run inside an ice shelf, above the
+top of the element).
 
 **The time axis** is the run's own, opened with the helpers a run and
 ``kelp info`` share: the record times from the reader or the stamp options
@@ -99,6 +100,7 @@ from ..readers import (_open_run_dataset, _prepare_dataset, _record_time_mode,
 # check of the first step); the snapshot cache.
 from ..core.config import resolve_n_steps
 from ..core.release import resolve_max_age_steps
+from ..numerics.ceiling import ceiling_of, tops_at
 from ..numerics.integrators import _sigma_col_H, _sigma_stage_field
 from ..numerics.side_velocity import cell_floor
 from ..side_checks import refuse_run
@@ -318,6 +320,7 @@ class FlowSampler:
                        and getattr(num, "temporal_reconstruction", "linear") == "pchip")
         self._sigma = (self.three_d
                        and getattr(mesh, "vertical_coord", "zlevel") == "sigma")
+        self._ceiling = ceiling_of(mesh) if self.three_d else None
         self._layout_checked = False
         self._walk = getattr(num, "elem_search", "local") == "walk"
         self._periodic = periodic
@@ -493,7 +496,9 @@ class FlowSampler:
         -------
         (numpy.ndarray, numpy.ndarray)
             Eastward and northward velocity (m/s, float64, geographic, the
-            sense of the flow), NaN where the run has no velocity.  Empty
+            sense of the flow), NaN where the run has no velocity: outside
+            the mesh, and in 3-D above the base of an ice shelf (the top of
+            the element that contains the point).  Empty
             input gives two empty arrays without reading the data.
 
         Raises
@@ -545,6 +550,12 @@ class FlowSampler:
             u, v = sampler.sample_uv("start", np.ones(n, dtype=bool))
         finally:
             sampler.unbind()
+        if self._ceiling is not None:
+            nearest = find_nearest_nodes(self._mesh, state.lon, state.lat)
+            tops, _ = tops_at(self._mesh, self._ceiling, state.lon, state.lat, nearest,
+                              np.ones(n, dtype=bool))
+            ice = state.z < tops
+            u, v = np.where(ice, np.nan, u), np.where(ice, np.nan, v)
         return u, v
 
     def bed_depth(self, lon: Any, lat: Any, *, release_sec: float = 0.0) -> np.ndarray:

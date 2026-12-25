@@ -305,7 +305,7 @@ def test_a_mesh_without_any_depth(tmp_path):
 
 def test_the_ice_above_a_cavity(tmp_path):
     """Under an ice shelf the layers above the first wet one are ice: a missing value there is
-    zero, below it refused.
+    that of the first wet layer on nodes and zero on elements and in ``w``, below it refused.
 
     Mutant: ``first`` left out -> red."""
     ul_n, ul_e = np.ones(N, int), np.ones(E, int)
@@ -321,7 +321,8 @@ def test_the_ice_above_a_cavity(tmp_path):
             ds[name].values[:, :k_ice, :4] = np.nan
         ds["w"].values[:, :k_ice + 1, :4] = np.nan
         vel = _read(tmp_path / "cavity.nc", ds)
-        assert (vel.u[:2, :4] == 0).all() and (vel.w[:3, :4] == 0).all()
+        assert (vel.u[:2, :4] == (vel.u[2, :4] if layout == "node" else 0)).all()
+        assert (vel.w[:3, :4] == 0).all()
         with pytest.raises(ValueError, match="layer 2 "):
             _read(tmp_path / "cavity.nc", _hole(ds, "unod", 2, [1]), 2)
     with pytest.raises(ValueError, match="interface 3 "):
