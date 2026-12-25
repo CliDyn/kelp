@@ -353,6 +353,8 @@ def _open_run_dataset(reader, mesh, config, verbose: bool = False, *,
         ``data.ncinput_scalars`` for a reader that takes no such files;
         ``data.ncinput_u`` for a reader whose ``open_dataset`` has no ``u_path``.
     """
+    if config.data.eddy_velocity is not None:       # goes when the reader adds it
+        raise ValueError(f"{config.data.eddy_velocity.prefix}not available yet")
     scalar_paths = getattr(config.data, "ncinput_scalars", "")
     if scalar_paths:
         from ._declare import declaration

@@ -28,8 +28,8 @@ import numpy as np
 
 from .core.config import (
     AppConfig, ModeConfig, NumericsConfig, DiffusionConfig, TimeConfig,
-    az_kick_runs, check_az_dt_sub_max, diffusion_3d_refusal, refuse_unread_streams,
-    resolve_composition, resolve_n_steps, resolve_time_params,
+    az_kick_runs, check_az_dt_sub_max, diffusion_3d_refusal, eddy_velocity_paths,
+    refuse_unread_streams, resolve_composition, resolve_n_steps, resolve_time_params,
 )
 from . import seedcheck
 from .numerics.diffusion import DiffusionStepArgs
@@ -1780,6 +1780,12 @@ def _shared_fields_tag(config, primary_mask=None, ice_thick=None,
               for k in ("ncinput", "ncinput_u", "ncinput_v", "ncinput_w",
                         "ncinput_eta", "ncinput_scalars")))
         if v}
+    # the eddy-induced velocity is part of the velocity a snapshot holds: its
+    # settings and files, only when set
+    if (eddy := getattr(config.data, "eddy_velocity", None)) is not None:
+        ident["data"]["eddy_velocity"] = eddy.canonical()
+        ident["data_stat"]["eddy_velocity"] = _path_fingerprint(
+            list(eddy_velocity_paths(config.data)))
     ident["engine"] = _kelp_version()
     # The run GENERATION: stats cannot see an in-place rewrite of a nested
     # Zarr chunk (review 2026-09-23), so a namespace is also private to one
@@ -6790,6 +6796,10 @@ def _run_tracking(config, verbose, output_path, checkpoint_freq, temporal_interp
         print(ice_line)
     if (text := unread_sampling_text(config)) is not None:
         warnings.warn(text, RuntimeWarning, stacklevel=2)
+    if config.data.eddy_velocity is not None:
+        from .readers._eddy import eddy_velocity_warnings
+        for text in eddy_velocity_warnings(config):
+            warnings.warn(text, RuntimeWarning, stacklevel=2)
 
     # mode.uv_vertical: refuse what the mesh and the reader rule out before
     # anything is opened (the layout is checked at the pre-writer probe)

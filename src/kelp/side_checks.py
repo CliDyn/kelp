@@ -33,7 +33,8 @@ def refuse_run(config, reader, mesh) -> None:
     """Refuse a ``mode.w_source`` the files or the reader contradict, the options
     the step of velocities on the cell sides does not support, what the reader
     itself does not run (its optional ``check_run(mesh, config)``), then what does
-    not work under an ice shelf (:func:`refuse_under_ice`).
+    not work under an ice shelf (:func:`refuse_under_ice`); with
+    ``data.eddy_velocity`` also what does not go with it.
 
     Parameters
     ----------
@@ -49,11 +50,15 @@ def refuse_run(config, reader, mesh) -> None:
         Naming every option that is not supported; also by the reader.
     ValueError
         :func:`~kelp.readers._w_source.refuse_w_source`; a 3-D run on a mesh whose ``sides``
-        have no ``vertical``; :func:`refuse_under_ice`; also by the reader.
+        have no ``vertical``; :func:`refuse_under_ice`; also by the reader;
+        :func:`~kelp.readers._eddy.refuse_eddy_velocity`.
     """
     from .readers._declare import declaration
     from .readers._w_source import refuse_w_source
     refuse_w_source(config, declaration(config.mesh.type).computes_w(config.mesh.options))
+    if config.data.eddy_velocity is not None:
+        from .readers._eddy import refuse_eddy_velocity
+        refuse_eddy_velocity(config)
     if config.numerics.uv_interp == "side":
         _refuse_side_options(config, mesh)
     check_run = getattr(reader, "check_run", None)

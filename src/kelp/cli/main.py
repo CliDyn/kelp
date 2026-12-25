@@ -828,8 +828,10 @@ def _info_resume(config, ds) -> list:
 
 
 def _names_data(exc: Exception) -> bool:
-    """A file is missing, and the message says which key of ``data:`` names it."""
-    return isinstance(exc, FileNotFoundError) and "data.ncinput" in str(exc)
+    """The message says itself which key of ``data:`` is meant: a missing file, or a refusal of
+    the eddy-induced velocity."""
+    return (isinstance(exc, FileNotFoundError) and "data.ncinput" in str(exc)
+            or str(exc).startswith("data.eddy_velocity"))
 
 
 def _cmd_info(args: argparse.Namespace) -> int:
@@ -967,6 +969,10 @@ def _cmd_info(args: argparse.Namespace) -> int:
         print(ice_line)
     if (text := unread_sampling_text(config)) is not None:
         print(f"warning: {text}", file=sys.stderr)
+    if config.data.eddy_velocity is not None:
+        from ..readers._eddy import eddy_velocity_warnings
+        for text in eddy_velocity_warnings(config):
+            print(f"warning: {text}", file=sys.stderr)
     # the grid-hash cell the run would use (explicit pin, or the rule under
     # the exact-nearest flag), with its window statistics
     try:

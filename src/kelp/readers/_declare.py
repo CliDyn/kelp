@@ -42,6 +42,23 @@ class MeshOption:
 
 
 @dataclass(frozen=True)
+class EddyVelocityNames:
+    """How the files of a model hold its eddy-induced velocity (``data.eddy_velocity``).
+
+    Attributes
+    ----------
+    var_u, var_v, var_w : str
+        The names of the variables, unless the configuration gives others.
+    axes : mapping
+        Name of a frame the model may write u and v in -> its Euler angles (degrees).
+    """
+    var_u: str
+    var_v: str
+    var_w: str
+    axes: Mapping[str, Tuple[float, float, float]]
+
+
+@dataclass(frozen=True)
 class ReaderDeclaration:
     """The facts of a reader the core needs before any file is opened.
 
@@ -77,6 +94,9 @@ class ReaderDeclaration:
     computes_w : callable
         The mesh options -> True when the reader takes the vertical velocity of a 3-D
         run from the continuity of the flow and reads none from the files.
+    eddy_velocity : EddyVelocityNames, optional
+        The reader adds the eddy-induced velocity of the model to the current
+        (``data.eddy_velocity``) and finds it under these names; None: it adds none.
     """
     mesh_options: Tuple[MeshOption, ...] = ()
     velocity_layout: Callable[[Mapping[str, Any]], Optional[str]] = lambda options: None
@@ -88,6 +108,7 @@ class ReaderDeclaration:
     var_az: Optional[Callable[[Mapping[str, Any]], Optional[str]]] = None
     scalar_files: Callable[[Mapping[str, Any]], bool] = lambda options: False
     computes_w: Callable[[Mapping[str, Any]], bool] = lambda options: False
+    eddy_velocity: Optional[EddyVelocityNames] = None
 
 
 def declaration(mesh_type: str) -> ReaderDeclaration:
@@ -108,6 +129,13 @@ def declared_options() -> Dict[str, Tuple[str, MeshOption]]:
     from . import _DECLARATIONS, _KNOWN_READERS
     return {opt.name: (name, opt) for name in dict.fromkeys([*_KNOWN_READERS, *_DECLARATIONS])
             for opt in declaration(name).mesh_options}
+
+
+def eddy_velocity_types() -> Tuple[str, ...]:
+    """The mesh types whose reader adds an eddy-induced velocity."""
+    from . import _DECLARATIONS, _KNOWN_READERS
+    return tuple(name for name in dict.fromkeys([*_KNOWN_READERS, *_DECLARATIONS])
+                 if declaration(name).eddy_velocity is not None)
 
 
 def _owners(option: str) -> str:
