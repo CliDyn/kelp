@@ -86,7 +86,7 @@ numerics/ice_drift.py     ← geometry, mesh, particles, integrators
 readers/__init__.py       ← standalone (registry + shared helpers; lazy: _declare)
 readers/_declare.py       ← standalone (stdlib only; lazy: readers registry)
 readers/_sides.py         ← core.side_grid (numpy)
-readers/_raster.py        ← mesh, side_grid, readers._sides (numpy, scipy)
+readers/_raster.py        ← mesh, side_grid, readers._sides (numpy)
 readers/_records.py       ← readers helpers, readers._sides (numpy, xarray)
 readers/_lonlat.py        ← readers helpers (numpy, xarray; lazy: fsspec for kerchunk)
 readers/maps.py           ← core.config, engine.units, readers._lonlat (numpy, xarray)

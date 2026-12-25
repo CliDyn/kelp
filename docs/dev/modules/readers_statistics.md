@@ -107,9 +107,10 @@
   auxiliary streams on C-grid meshes). Notes:
   [readers.md](../readers.md); reader guide
   [../writing_a_cgrid_reader.md](../../writing_a_cgrid_reader.md).
-- **`readers/_raster.py`** — `RasterGrid`, `RasterIds`, `build_raster_mesh`: the
-  quadrilateral mesh with its `SideGrid` from a raster of cell corners (wet cells,
-  one ring of land cells). Used by `readers/mitgcm/`, `readers/oceananigans/` and
+- **`readers/_raster.py`** — `QuadGrid`, `QuadIds`, `build_quad_mesh`: the
+  quadrilateral mesh with its `SideGrid` from single cells (wet cells, one ring of
+  land cells); `RasterGrid`, `RasterIds`, `build_raster_mesh`: the same from a raster
+  of cell corners. Used by `readers/mitgcm/`, `readers/oceananigans/` and
   `readers/lonlat_centre/`. Notes:
   [readers/cgrid.md](../readers/cgrid.md).
 - **`readers/_records.py`** — files and records of readers with speeds on the cell
