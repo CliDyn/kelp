@@ -19,11 +19,14 @@ The rules come from `docs/configuration.md`; [SKILL.md](../SKILL.md) step 4 name
   `mesh.nemo_side_thickness` by the NEMO version (skill `kelp-nemo`, point 6).
   `w` in `statistics` items is then refused.
 - Vertical mixing = `diffusion.az_enabled: true` + `az_const` (m^2/s; or
-  `var_az` on FESOM2 z-levels and NEMO `cgrid` 3-D W points, naming the
-  `grid_W` file in `data.ncinput_scalars` for NEMO): 3-D only, requires
-  `enabled: true`, rejected with `em`/`m1`; `az_const: 0` with no `var_az` is
-  silently dormant; MITgcm supports `az_const` only (`var_az` is refused). With
-  `var_az`, `az_dt_sub_max` defaults to `300.0` s (`null` with `az_const`).
+  `var_az` on FESOM2 z-levels, on FESOM-C sigma (a variable on nodes and
+  interfaces such as `snu`, the eddy viscosity; the tracer diffusivity `Kv`
+  is 1e-4 of it by default; `Av` is on elements and refused) and on NEMO
+  `cgrid` 3-D W points, naming the `grid_W` file in `data.ncinput_scalars`
+  for NEMO): 3-D only, requires `enabled: true`, rejected with `em`/`m1`;
+  `az_const: 0` with no `var_az` is silently dormant; MITgcm, HEALPix and
+  FESOM 1.4 support `az_const` only (`var_az` is refused). With `var_az`,
+  `az_dt_sub_max` defaults to `300.0` s (`null` with `az_const`).
 - `em`/`m1` + `rk2`/`rk4` requires explicit `composition: split_rk`.
 - `em`/`m1` + `euler` (auto-`combined`) requires `uv_interp: leastsq` —
   `barycentric`/`edge_leastsq` fail at startup, before the writer.

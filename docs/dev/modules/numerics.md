@@ -72,7 +72,7 @@
   [core.md](../core.md) (`VelocityField`); the `--seed` override in
   [tracking.md](../tracking.md) (`cli/main.py`).
 - **`numerics/az_substeps.py`** — the step of the vertical Az kick: `az_columns`
-  (interface depths and floors on node and C-grid meshes), `az_dt_sub_max`
+  (interface depths and floors on node and C-grid meshes; `1 - sigma` and 1 on sigma meshes), `az_dt_sub_max`
   (effective cap: configured value, else `300.0` s with `var_az`, else `None`),
   `az_sub_steps`, and `sub_steps_text`, shared by the column step of the physics
   modules and the core kick. Imports nothing of Numba at import. Notes:

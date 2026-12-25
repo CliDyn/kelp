@@ -112,7 +112,7 @@ constant as an ``int64`` under the name ``const_int.<name>`` (one layout key; a
 loop bound of ``ops.fori_loop``).  A column
 term that reads ``n_j2000`` reads ``n_j[k]`` in sub-step ``k``: the driver
 then takes the array ``n_j`` (one value per sub-step) after ``consts``.  The
-column driver of a run with moving layers and an ``A_z`` field takes the array
+column driver of a run with an ``A_z`` field on moving layers or on a sigma mesh takes the array
 ``stretch`` (one value per particle) after these.  A
 post_step kernel that reads ``cal_md0``, ``cal_md`` or ``cal_dyear`` (scalars
 of the step) makes the post driver take the three scalars after ``consts``.  A
@@ -839,7 +839,7 @@ def render_column_driver(terms: Sequence[BoundKernel], layout: HookLayout, *,
 
     ``drive(<the column arguments>, [n_j,] [stretch,] <particle arrays>, z_out,
     out_status, out_reason)``; see the module docstring for one sub-step.
-    ``stretch`` True: a run with moving layers and an ``A_z`` field, whose kick
+    ``stretch`` True: a run with an ``A_z`` field on moving layers or on a sigma mesh, whose kick
     is made on the axis at rest; only then the argument ``stretch`` exists.
     Term inputs: ``t`` (``t_n + (k·dt_sub)·time_dir``), ``age`` (``(g -
     release_g[i])·dt + k·dt_sub``), ``dt``, ``time_dir``, ``z_refl``,
@@ -1610,7 +1610,7 @@ class ColumnDriver(_HookDriver):
     terms and :data:`TEMPLATE_ROOTS` ``["column"]`` once and builds the file
     in ``folder`` (as :class:`InitDriver`).  The mesh kind, the kick and the
     ``A_z`` field are call-time flags of one compiled function.  ``stretch``
-    True is the driver of a run with moving layers and an ``A_z`` field.
+    True is the driver of a run with an ``A_z`` field on moving layers or on a sigma mesh.
 
     Attributes: ``source``, ``closure``, ``fingerprint``, ``path``,
     ``created``, ``drive`` (as :class:`~kelp.backends.numba.driver_gen.SumDriver`),
@@ -1662,7 +1662,7 @@ class ColumnDriver(_HookDriver):
         n_sub : int (>= 1)
         kick, zlevel, has_field : bool
             The ``A_z`` kick runs; the mesh has z-levels (else sigma); the
-            ``A_z`` field is given (z-levels only).
+            ``A_z`` field is given (on a sigma mesh only with :attr:`takes_stretch`).
         az_field : float64 array ``(K, N)`` or None (needed with ``has_field``)
         az_const : float
         z_levels : float64 array or None (needed with ``has_field``)
@@ -1677,7 +1677,8 @@ class ColumnDriver(_HookDriver):
             12:00 UT); required exactly when a term reads ``n_j2000``
             (:attr:`reads_n_j2000`), refused otherwise.
         stretch : float64 array of length ``P``, or None
-            Moving layers: the stretch of each particle's column at the end of the step;
+            The stretch of each particle's column at the end of the step: of moving layers, or
+            the height of the water (m) on a sigma mesh, whose ``z_levels`` are ``1 - sigma``;
             required exactly with :attr:`takes_stretch`, refused otherwise.
 
         Returns
@@ -1708,9 +1709,10 @@ class ColumnDriver(_HookDriver):
         zlevel = _as_bool("zlevel", zlevel)
         has_field = _as_bool("has_field", has_field)
         if has_field:
-            if not zlevel:
-                raise ValueError("kelp: has_field: an A_z field needs a z-level mesh "
-                                 "(sigma meshes take az_const only)")
+            if not (zlevel or self.takes_stretch):
+                raise ValueError("kelp: has_field: an A_z field on a sigma mesh needs a driver "
+                                 "made with stretch=True")
+            zlevel = True       # the sigma layers are levels at rest on the axis z_levels
             if not (isinstance(az_field, np.ndarray) and az_field.dtype == np.float64
                     and az_field.ndim == 2 and az_field.flags.c_contiguous):
                 raise ValueError("kelp: az_field must be a C-contiguous 2-D float64 array "

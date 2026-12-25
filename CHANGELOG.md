@@ -18,6 +18,11 @@ the tracker was developed privately from 2026-06.
 - **Waves in the lift off the bed (`modules.buoyancy.resuspend.waves`)** (`docs/configuration/module_buoyancy.md`
   §8.1): the stress on the bed is that of waves and current together (Soulsby 1995, 1997, 2006), with the wave height
   and period from a stream of `data.aux_streams`.
+- **The vertical diffusivity of the model on FESOM-C sigma meshes (`numerics.diffusion.var_az`)**
+  (`docs/diffusion.md` §7): a 3-D FESOM-C run mixes its particles with a field on the nodes and the interfaces, such
+  as `snu`, with and without physics modules. Before, only one number (`az_const`) was possible. An evenly
+  filled column stays even while the tide moves the surface and the current carries the particles over a sloping
+  bed. A variable on the layers or on the elements is refused before any output. Runs with `az_const` are unchanged.
 - **Wind, waves and light on HEALPix pixels of any resolution, for any ocean mesh**
   (`docs/aux_streams/healpix.md`): a stream with `reader: healpix` no longer has to match the `nside`
   and ordering of a HEALPix run. FESOM2, NEMO, MITgcm and HEALPix runs read it directly, without a

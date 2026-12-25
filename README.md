@@ -311,7 +311,7 @@ annotated template: [`config.yaml`](config.yaml).
 | `kh_eval_position` | `end` | `split_rk` only: sample Kh at `start` or `end` of the step |
 | `az_enabled` | `false` | vertical Az diffusion (3D only): Itô-drift kick with reflective surface/bottom boundaries |
 | `az_const` | `0.0` | constant vertical diffusivity (m²/s), used when `var_az` unset |
-| `var_az` | `null` | dataset Az variable, e.g. FESOM2 `Av` or NEMO `cgrid` W-point `votkeavt`/`avt`/`difvho` (FESOM2 z-level and NEMO `cgrid` 3-D runs) |
+| `var_az` | `null` | dataset Az variable, e.g. FESOM2 `Av`, FESOM-C `snu` or NEMO `cgrid` W-point `votkeavt`/`avt`/`difvho` (FESOM2 z-level, FESOM-C sigma and NEMO `cgrid` 3-D runs) |
 
 `numerics.beaching` (`enabled: false` → byte-identical to no beaching):
 

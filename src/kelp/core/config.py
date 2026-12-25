@@ -166,7 +166,7 @@ class DiffusionConfig:
     # deterministic step, 3-D runs only.  Default off = byte-identical.
     az_enabled: bool = False                # vertical Az kick on/off
     az_const: float = 0.0                   # m²/s, used when var_az unset
-    var_az: Optional[str] = None            # dataset Az variable (FESOM2 z-level, v1)
+    var_az: Optional[str] = None            # dataset Az variable (readers that declare it)
     # The longest sub-step (s) of the Az kick; None: 300 s with var_az
     # (numerics.az_substeps.AZ_FIELD_DT_SUB_MAX), one kick per step with
     # az_const.  Its range is checked in a run that reads it
@@ -267,8 +267,8 @@ def var_az_refusal(mesh_type: str,
     if reads is not None:
         why_not = reads(options or {})
         return None if why_not is None else f"diffusion.var_az: {why_not}"
-    return ("diffusion.var_az is supported on the fesom2 reader only (v1); "
-            f"mesh.type={mesh_type!r} runs must use the constant az_const source")
+    return (f"diffusion.var_az: the reader of mesh.type {mesh_type!r} reads no field of the "
+            "vertical diffusivity; valid: the constant az_const")
 
 
 def diffusion_3d_refusal(diff_cfg, integrator_name: str, mode_cfg) -> Optional[str]:

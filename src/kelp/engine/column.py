@@ -454,18 +454,26 @@ class InitStep:
 # ---------------------------------------------------------------------------
 
 
-def _sigma_bed(mesh, numerics, multistage: bool, state_pre, state, mask, *, vel, vel_next,
-               dt_to_next, recon, step_len, sigma_eta_start, sigma_eta_end) -> np.ndarray:
-    """The bed ``max(max(H, Dmin) - z0b_min, 0)`` of every particle's end-of-step column
-    on a sigma mesh: ``H`` at the position and nearest node of ``state`` (``mask``; 1.0
-    elsewhere) with the step's end surface (``recon`` only for a multi-stage integrator)."""
+def _sigma_column(mesh, numerics, multistage: bool, state_pre, state, mask, *, vel, vel_next,
+                  dt_to_next, recon, step_len, sigma_eta_start, sigma_eta_end
+                  ) -> Tuple[np.ndarray, np.ndarray]:
+    """The bed ``max(H - z0b_min, 0)`` and the height ``H``, at least ``Dmin``, of every
+    particle's end-of-step column on a sigma mesh: ``H`` at the position and nearest node of
+    ``state`` (``mask``; 1.0 elsewhere) with the step's end surface (``recon`` only for a
+    multi-stage integrator)."""
     from ..numerics.integrators import _sigma_col_H, _sigma_kick_col
     eta_end, w_interp = _sigma_kick_col(
         state_pre, vel, mesh, step_len, True, numerics.w_interp, vel_next, dt_to_next,
         recon if multistage else None, sigma_eta_end, sigma_eta_start)
     H = _sigma_col_H(mesh, state.lon, state.lat, state.nearest_node, eta_end, mask,
                      w_interp, numerics.Dmin)
-    return np.maximum(np.maximum(H, float(numerics.Dmin)) - float(numerics.z0b_min), 0.0)
+    H = np.maximum(H, float(numerics.Dmin))
+    return np.maximum(H - float(numerics.z0b_min), 0.0), H
+
+
+def _sigma_bed(*args, **kw) -> np.ndarray:
+    """The bed of :func:`_sigma_column`."""
+    return _sigma_column(*args, **kw)[0]
 
 
 def _zlevel_bed(mesh, state: ParticleState, nn: np.ndarray, mask: np.ndarray,
@@ -569,8 +577,9 @@ class ColumnStep:
         self._numerics = numerics
         self._sigma = getattr(mesh, "vertical_coord", "zlevel") == "sigma"
         if self._sigma:
-            self._z_levels = None
             self._z_top = 0.0
+            #: a field is read on the axis ``1 - sigma``; without one the levels are not used
+            self._z_levels = az_columns(mesh)[0] if plan.kick_stretch else None
         else:
             self._z_levels = np.ascontiguousarray(az_columns(mesh)[0], dtype=np.float64)
             self._z_top = float(self._z_levels[0])
@@ -592,19 +601,7 @@ class ColumnStep:
                 "az_const (check the reader / temporal-interp payload)")
         if az_field is None and az_const == 0.0:
             return False, None, 0.0
-        if self._sigma and az_field is not None:
-            raise ValueError(
-                "diffusion.var_az is not supported on sigma meshes (v1) "
-                "— use the constant az_const source instead")
         return True, az_field, az_const
-
-    def _sigma_bed(self, state_pre, state, mask, *, vel, vel_next, dt_to_next, recon, step_len,
-                   sigma_eta_start, sigma_eta_end) -> np.ndarray:
-        """The bed ``max(max(H, Dmin) - z0b_min, 0)`` of every particle's end-of-step column."""
-        return _sigma_bed(self._mesh, self._numerics, self._multistage, state_pre, state, mask,
-                          vel=vel, vel_next=vel_next, dt_to_next=dt_to_next, recon=recon,
-                          step_len=step_len, sigma_eta_start=sigma_eta_start,
-                          sigma_eta_end=sigma_eta_end)
 
     def step(self, state_pre: ParticleState, state: ParticleState, *, vel, vel_next, dt_to_next,
              recon, step_len: float, sigma_eta_start, sigma_eta_end, diff_args, t_n: float,
@@ -631,9 +628,13 @@ class ColumnStep:
         settled = stretch = None
         if self._sigma:
             settled = state.status == ParticleStatus.SETTLED
-            z_bot = self._sigma_bed(state_pre, state, alive | settled, vel=vel, vel_next=vel_next,
-                                    dt_to_next=dt_to_next, recon=recon, step_len=step_len,
-                                    sigma_eta_start=sigma_eta_start, sigma_eta_end=sigma_eta_end)
+            z_bot, height = _sigma_column(
+                self._mesh, self._numerics, self._multistage, state_pre, state, alive | settled,
+                vel=vel, vel_next=vel_next, dt_to_next=dt_to_next, recon=recon, step_len=step_len,
+                sigma_eta_start=sigma_eta_start, sigma_eta_end=sigma_eta_end)
+            if self.driver.takes_stretch:
+                # a field A_z lives on layers at rest on 1 - sigma, stretched by this height
+                stretch = np.ascontiguousarray(height, dtype=np.float64)
         elif self._mesh.sides is not None:
             # the column is the cell that holds the particle at the end of the step; its
             # bed is that of _zlevel_bed.  A kick starts inside the column: without Kh the
