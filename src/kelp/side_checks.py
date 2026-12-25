@@ -11,8 +11,8 @@ from typing import Optional
 
 import numpy as np
 
-from .core.config import NumericsConfig
-from .core.side_grid import ZLevelSides
+from .core.config import NumericsConfig, az_kick_runs
+from .core.side_grid import SideLayers
 
 
 def sample_rule(config) -> str:
@@ -69,7 +69,9 @@ def _refuse_side_options(config, mesh) -> None:
     three_d, beach = bool(mode.Fdrift3D), n.beaching
     vertical = None if mesh.sides is None else mesh.sides.vertical
     # the step reads this whole table, whatever mode.max_levels keeps of mesh.sigma
-    n_levels = vertical.zw.size if three_d and isinstance(vertical, ZLevelSides) else 0
+    known = isinstance(vertical, (type(None), SideLayers))
+    n_levels = vertical.n_layers + 1 if three_d and known and vertical is not None else 0
+    on_terrain = getattr(mesh, "vertical_coord", "zlevel") == "terrain"
     allowed = {
         f"integrator {n.integrator}": n.integrator in ("euler", "rk2", "rk4"),
         "numerics.temporal_reconstruction": n.temporal_reconstruction == "linear",
@@ -89,7 +91,11 @@ def _refuse_side_options(config, mesh) -> None:
                                       or beach.zone_depth is not None),
         f"mode.max_levels {mode.max_levels} in 3-D (the step uses all {n_levels} interfaces of the "
         "mesh; remove the key)": mode.max_levels is None or mode.max_levels >= n_levels,
-        f"vertical grid {type(vertical).__name__}": isinstance(vertical, (type(None), ZLevelSides)),
+        f"vertical grid {type(vertical).__name__}": known,
+        f"numerics.diffusion.var_az {diff.var_az!r} on layers that follow the bottom (give a "
+        "constant A_z, az_const, without var_az)": not (on_terrain and az_kick_runs(diff) and diff.var_az),
+        "mode.sigma_layer and mode.sigma_mean on layers that follow the bottom (a 2-D run takes the "
+        "top layer)": not on_terrain or (mode.sigma_layer in (None, 0) and not mode.sigma_mean),
     }
     bad = [name for name, ok in allowed.items() if not ok]
     if bad:
@@ -120,7 +126,7 @@ def check_layout(config, mesh, probed: Optional[str]) -> None:
     ValueError
         They do not.
     """
-    from .readers._declare import velocity_layout
+    from .readers._declare import velocity_layout, vertical_form
     declared, built = velocity_layout(config.mesh) == "side", mesh.sides is not None
     records = declared if probed is None else probed == "side"
     if config.numerics.uv_interp == "side" and not (declared or built or records):
@@ -133,6 +139,12 @@ def check_layout(config, mesh, probed: Optional[str]) -> None:
             f"mesh.type {config.mesh.type!r}: velocities on the cell sides: {yes[declared]} by "
             f"the reader's declaration, {yes[built]} in the loaded mesh, {yes[records]} in the "
             "records; the three must agree")
-    if built and config.mode.Fdrift3D and not np.array_equal(mesh.sigma, mesh.sides.vertical.zw):
+    if not (built and config.mode.Fdrift3D):
+        return
+    form, said = "terrain" if mesh.vertical_coord == "terrain" else "z_level", vertical_form(config.mesh)
+    if said != form:
+        raise ValueError(f"mesh.type {config.mesh.type!r}: the layers of the loaded mesh have the form "
+                         f"{form!r}, the reader's declaration says {said!r}")
+    if not np.array_equal(mesh.sigma, mesh.sides.vertical.nominal):
         raise ValueError(f"mesh.type {config.mesh.type!r}: mesh.sigma differs from "
                          "sides.vertical.zw; both hold the depths of the layer interfaces")

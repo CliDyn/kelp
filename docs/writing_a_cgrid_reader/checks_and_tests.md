@@ -17,7 +17,8 @@
 - two wet cells sharing a side id whose corner nodes for that side do not match (catches swapped W/E, S/N, x/y sides, or wrong corner winding);
 - two wet cells sharing a side id with the same outward sign (catches a missing `-1` across a fold or joint, or a single flipped sign);
 - two distinct side ids lying on the same two corner nodes when at least one is not marked in `sides.closed_sides`;
-- invalid `zw`, `cell_bottom_e3`, `side_kb`, or zero `side_e3` on a side open between two wet cells at that level.
+- invalid `zw`, `cell_bottom_e3`, `side_kb`, or zero `side_e3` on a side open between two wet cells at that level;
+- with `TerrainSides`: a wet cell without all layers, a thickness of a cell that is not above 0, an open side with a layer of no thickness.
 
 `check_side_grid` **cannot** see a mistake that leaves the topology consistent. The run then ends normally with wrong tracks. Examples:
 
@@ -37,7 +38,7 @@ Only integration tests against flows with known analytic solutions (such as soli
 - **Integrators & time:** only `euler`, `rk2`, `rk4`, and `temporal_reconstruction: linear` (`rk45` and `pchip` are refused).
 - **Diffusion:** `uniform` horizontal diffusion (isotropic in 3-D with `cell_metres != "porous"`, rejecting kicks onto or across land or below the bed via `stopped_on_the_way`) and 3-D `A_z` (`az_const` always; `var_az` per `ReaderDeclaration.var_az`). Refused: `em`, `m1`, unequal 3-D `Kh`, 3-D diffusion with `porous` ([nemo/vertical_and_mixing.md](../nemo/vertical_and_mixing.md) section 4b, [beaching.md](../beaching.md) section 7).
 - **Beaching:** requires `on_failure` in `criteria` (with optional `coastal_element`/`stochastic`); refuses `depth`, `use_eta`, `dry_mask_var`, and `zone_depth` ([beaching.md](../beaching.md) §6; coastal flags come from `SideGrid.closed_sides`).
-- **Search, vertical, levels:** refuses 3-D `mode.max_levels < sides.vertical.zw.size`, and 3-D runs without `ZLevelSides`. `uv_interp` is set to `"side"` automatically; any other value is refused. `elem_search: walk` runs in both 2-D and 3-D ([localization.md](../localization.md) section 7). `mode.uv_vertical: linear` runs in 3-D for every reader, from `ZLevelSides` alone ([vertical.md](../vertical.md) §2.1, *Cell sides*).
+- **Search, vertical, levels:** refuses 3-D `mode.max_levels` below the number of interfaces, and 3-D runs without `sides.vertical`. `uv_interp` is set to `"side"` automatically; any other value is refused. `elem_search: walk` runs in both 2-D and 3-D ([localization.md](../localization.md) section 7). `mode.uv_vertical: linear` runs in 3-D for every reader, from `sides.vertical` alone ([vertical.md](../vertical.md) §2.1, *Cell sides*).
 - **Physics modules:** inherited automatically via the capability table and `tracking._end_on_land` / `engine/coast.py` (with non-ice fields refused on `SideStreams`, [aux_streams.md](../aux_streams.md) §3). For the full 2-D and 3-D module table, bed/coast behaviour, and module-specific refusals, see [cgrid_modules.md](../cgrid_modules.md).
 
 ---

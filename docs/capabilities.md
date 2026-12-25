@@ -83,6 +83,7 @@ C-grids as on every mesh. The other modules run with it in 3-D wherever the opti
 | Row | Backend | Mesh | Vertical | Integrator | Diffusion | Module | Allowed | Reason |
 |---|---|---|---|---|---|---|---|---|
 | rk45 | numba | any | any | rk45 | any | any | no | the adaptive RK45 step has no module hooks |
+| side_terrain | numba | side | terrain | any | any | any | no | no physics module runs on layers that follow the bottom in this version |
 | side_3d_buoyancy | numba | side | z_level | any | any | buoyancy | yes | the bed, the layer and the fields of the containing cell |
 | side_3d_buoyancy_v3 | numba | side | z_level | any | any | buoyancy/v3 | yes | the bed, the layer and the fields of the containing cell |
 | side_3d_dvm | numba | side | z_level | any | any | dvm | yes | the bed, the layer and the fields of the containing cell |

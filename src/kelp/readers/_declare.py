@@ -51,6 +51,10 @@ class ReaderDeclaration:
     velocity_layout : callable
         The mesh options -> ``"side"`` when the reader delivers velocities on
         the cell sides (``mesh.sides``), else None.
+    vertical : callable
+        The mesh options -> the form of the layers of a 3-D run, as in the capability table:
+        ``"z_level"``, or ``"terrain"`` where they follow the bottom
+        (:func:`kelp.readers._sides.follow_the_bottom`).
     normalise_yaml : callable, optional
         The mapping of a configuration file -> the same mapping with older
         spellings replaced.
@@ -80,6 +84,7 @@ class ReaderDeclaration:
     """
     mesh_options: Tuple[MeshOption, ...] = ()
     velocity_layout: Callable[[Mapping[str, Any]], Optional[str]] = lambda options: None
+    vertical: Callable[[Mapping[str, Any]], str] = lambda options: "z_level"
     normalise_yaml: Optional[Callable[[dict], dict]] = None
     needs: Optional[Callable[[Any], None]] = None
     time_averaging_default: Optional[str] = None
@@ -121,6 +126,11 @@ def velocity_layout(mesh_cfg) -> Optional[str]:
     """``"side"`` when the run of ``mesh_cfg`` (a ``MeshConfig``) has its
     velocities on the cell sides, else None."""
     return declaration(mesh_cfg.type).velocity_layout(getattr(mesh_cfg, "options", {}))
+
+
+def vertical_form(mesh_cfg) -> str:
+    """The form of the layers of a 3-D run of ``mesh_cfg`` (a ``MeshConfig``)."""
+    return declaration(mesh_cfg.type).vertical(getattr(mesh_cfg, "options", {}))
 
 
 def resolve_mesh_options(mesh_type: str, options: Mapping[str, Any]) -> Dict[str, Any]:

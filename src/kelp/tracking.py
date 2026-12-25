@@ -537,7 +537,7 @@ def _check_uv_vertical_option(option: str, *, fdrift3d: bool, mesh, uv_interp,
             "mode.uv_vertical: 'linear' needs 3-D tracking (mode.Fdrift3D: "
             "true)")
     coord = getattr(mesh, "vertical_coord", "zlevel")
-    if coord not in ("zlevel", "sigma"):
+    if coord not in ("zlevel", "sigma", "terrain"):
         raise ValueError(
             "mode.uv_vertical: 'linear' needs a z-level or sigma mesh, this "
             f"mesh has vertical_coord {coord!r}")
@@ -7415,9 +7415,10 @@ def _run_tracking(config, verbose, output_path, checkpoint_freq, temporal_interp
             }
             if layout is not None:
                 meta["mesh_layout"] = layout
-            if mesh.sides is not None and config.mode.Fdrift3D:
+            metres = getattr(getattr(mesh.sides, "vertical", None), "cell_metres", None)
+            if config.mode.Fdrift3D and metres is not None:
                 # what a metre means in a partial bottom cell
-                meta["partial_cells"] = mesh.sides.vertical.cell_metres
+                meta["partial_cells"] = metres
             if getattr(config.mode, "Fdrift3D", False) and config.numerics.uv_interp != "side":
                 meta["w_interp"] = str(config.numerics.w_interp)
                 # the file-side W convention and the 2026-09-23 reader

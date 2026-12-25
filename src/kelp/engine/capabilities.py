@@ -32,7 +32,8 @@ class RunFacts:
         ``"side"`` for velocities on the cell sides, whatever the model (the
         reader's declaration), else ``mesh.type``.
     vertical : str
-        ``"2d"``, ``"z_level"`` or ``"sigma"`` (FESOM-C in 3-D).
+        ``"2d"``, ``"z_level"``, ``"sigma"`` (FESOM-C in 3-D) or ``"terrain"`` (layers that
+        follow the bottom, on cell sides).
     integrator : str
         ``numerics.integrator``.
     diffusion : str
@@ -129,13 +130,13 @@ def run_facts(config) -> RunFacts:
     gives ``composition = None`` here; the run refuses it itself, before any
     output.
     """
-    from ..readers._declare import velocity_layout
+    from ..readers._declare import velocity_layout, vertical_form
     if not config.mode.Fdrift3D:
         vertical = "2d"
     elif config.mesh.type == "fesomc":
         vertical = "sigma"
     else:
-        vertical = "z_level"
+        vertical = vertical_form(config.mesh)
     integrator = config.numerics.integrator
     diff_cfg = config.numerics.diffusion
     if getattr(diff_cfg, "enabled", False):
@@ -213,6 +214,8 @@ _ICEBERG_DIFFUSION = (
 ROWS: Tuple[CapabilityRow, ...] = (
     CapabilityRow("rk45", "numba", "*", "*", "rk45", "*", "*", False,
                   "the adaptive RK45 step has no module hooks"),
+    CapabilityRow("side_terrain", "numba", "side", "terrain", "*", "*", "*", False,
+                  "no physics module runs on layers that follow the bottom in this version"),
     CapabilityRow("side_3d_buoyancy", "numba", "side", "z_level", "*", "*",
                   "buoyancy", True, _SIDE_3D),
     CapabilityRow("side_3d_buoyancy_v3", "numba", "side", "z_level", "*", "*",

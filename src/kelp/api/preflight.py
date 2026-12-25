@@ -281,8 +281,8 @@ class PreflightContext:
     mesh_type : str
         ``mesh.type``.
     backend, vertical, integrator : str
-        As in the engine's run facts (``vertical``: ``"2d"``, ``"z_level"``
-        or ``"sigma"``).
+        As in the engine's run facts (``vertical``: ``"2d"``, ``"z_level"``,
+        ``"sigma"`` or ``"terrain"``).
     z_levels : ndarray or None
         The interface depths on z-level and HEALPix meshes; None on sigma
         meshes.

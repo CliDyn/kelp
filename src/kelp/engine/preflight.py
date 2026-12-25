@@ -285,20 +285,12 @@ _BED_STEPS_TEXT = ("the floor is a staircase of cells: a particle held at the be
 
 def _dz_min_sides(mesh, z_lo: float, z_hi: float) -> float:
     """:func:`dz_min` with velocities on the cell sides: the smallest thickness of the layers
-    of the wet cells that overlap ``[z_lo, z_hi]``, the lowest layer of each cell with its own
-    thickness (:func:`kelp.numerics.side_velocity.cell_thickness`).  Moving layers: every layer as
+    of the wet cells that overlap ``[z_lo, z_hi]``, each with its own thickness
+    (:class:`kelp.core.side_grid.SideLayers`, ``thinnest``).  Moving layers: every layer as
     thick, and as deep, as with the least stretch of the records that were looked at."""
-    from ..numerics.side_velocity import cell_thickness
-    n, zw = mesh.sides.n_wet, mesh.sides.vertical.zw
-    lowest, own = cell_thickness(mesh, np.arange(n), np.ones(n, dtype=bool),
-                                 mesh.sides.cell_levels[:n] - 1)
-    above = int(lowest.max())           # reference layers with a wet layer below them
-    top = np.concatenate([zw[lowest], zw[:above]])
-    thick = np.concatenate([own, np.diff(zw)[:above]])
-    if mesh.sides.moving is not None:
-        top, thick = top * mesh.sides.moving.least, thick * mesh.sides.moving.least
-    keep = (top < z_hi) & (top + thick > z_lo)
-    return float(thick[keep].min()) if keep.any() else math.inf
+    sides = mesh.sides
+    return sides.vertical.thinnest(z_lo, z_hi, sides.cell_levels[:sides.n_wet],
+                                   1.0 if sides.moving is None else sides.moving.least)
 
 
 # ---------------------------------------------------------------------------
@@ -356,7 +348,8 @@ def build_context(config, mesh, *, dt, time_dir, integrator, time_units, calenda
     config : AppConfig
     mesh : Mesh
         ``z_levels`` is ``mesh.z_levels`` on z-level and HEALPix meshes and
-        None on sigma meshes, where ``dz_min`` reads ``mesh.sigma``.
+        None on sigma meshes, where ``dz_min`` reads ``mesh.sigma``, and where the layers
+        follow the bottom.
         ``mesh.metadata`` gives ``mesh_cut`` and ``bed_stepped`` (set by the
         reader) and the level table before ``mode.max_levels``
         (``sigma_full``); the element areas are formed on the first
@@ -416,13 +409,14 @@ def build_context(config, mesh, *, dt, time_dir, integrator, time_units, calenda
         stat_weights = MappingProxyType({key: getattr(stat_weights, key, None)
                                          for key in ("property", "quantum", "max", "units")})
     sigma_mesh = getattr(mesh, "vertical_coord", "zlevel") == "sigma"
-    z_levels = None if sigma_mesh else np.asarray(mesh.z_levels, dtype=np.float64)
+    z_levels = (np.asarray(mesh.z_levels, dtype=np.float64)
+                if getattr(mesh, "vertical_coord", "zlevel") == "zlevel" else None)
     depth = np.asarray(mesh.depth, dtype=np.float64)
     sigma = np.asarray(mesh.sigma, dtype=np.float64) if sigma_mesh else None
     kind = "sigma" if sigma_mesh else "z_level"
     mesh_facts = getattr(mesh, "metadata", None) or {}
     full = mesh_facts.get("sigma_full")
-    z_levels_full = (z_levels if sigma_mesh or full is None
+    z_levels_full = (z_levels if z_levels is None or full is None
                      else np.abs(np.asarray(full, dtype=np.float64)))
 
     share: List[float] = []
@@ -1080,7 +1074,8 @@ def preflight_modules(resolved: Optional[ResolvedModules], context: PreflightCon
         label = f"{label:<19}" if len(label) < 19 else f"{label} "
         for note in pf.notes:
             lines.append(f"  {label}{note}")
-        if m.capability.mesh == "side" and m.config.get("bed_outcome") == "clamp_alive":
+        if (m.capability.mesh == "side" and context.vertical == "z_level"
+                and m.config.get("bed_outcome") == "clamp_alive"):
             lines.append(f"  {label}{_BED_STEPS_TEXT}")
     # the per-particle bounds served the lines only: the stored results keep none
     results = {name: _without_particle_bounds(pf) for name, pf in results.items()}

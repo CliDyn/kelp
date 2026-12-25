@@ -1270,7 +1270,7 @@ def _check_kernels(names, parts, properties: Tuple[PropertySpec, ...],
                     why = _ice_input_refusal(x, ice_source)
                     if why is not None:
                         raise ValueError(f"{where}: {why}")
-                if hook == "update_state" and x in _LAYER_INPUTS and vertical != "z_level":
+                if hook == "update_state" and x in _LAYER_INPUTS and vertical not in ("z_level", "terrain"):
                     if facts is not None:
                         # a run the capability matrix refuses is told so first
                         capabilities.check_capabilities(facts, names, capability_names={

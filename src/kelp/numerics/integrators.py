@@ -1064,9 +1064,9 @@ def _apply_split_az_kick(pre_state: ParticleState,
         moving = alive & column.wet
         if diffusion.surfaced is not None:
             moving &= ~diffusion.surfaced
-        z_levels = mesh.sides.az_columns[0]
+        z_levels = None if az_field is None else mesh.sides.az_columns[0]
         return post_det.replace(z=_az_sub_steps(
-            post_det.z, moving, column.bed, z_levels[0], column.cell, az_field, az_const,
+            post_det.z, moving, column.bed, mesh.sides.vertical.nominal[0], column.cell, az_field, az_const,
             z_levels, abs(sdt), n_sub, diffusion, z_out, column.stretch))
     if mesh.vertical_coord == "sigma":
         if az_field is not None:

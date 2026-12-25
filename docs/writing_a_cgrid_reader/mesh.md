@@ -1,6 +1,6 @@
 # Writing a C-grid reader: the mesh and `SideGrid`
 
-> **Covers:** building `Mesh`, `SideGrid`, and `ZLevelSides` in `load_mesh`, sign conventions, seams, folds, tile joints, `closed_sides`, open edges, and the optional dry ring.
+> **Covers:** building `Mesh`, `SideGrid`, `ZLevelSides` and `TerrainSides` in `load_mesh`, sign conventions, seams, folds, tile joints, `closed_sides`, open edges, and the optional dry ring.
 > **Index of the guide:** [writing_a_cgrid_reader.md](../writing_a_cgrid_reader.md); the sections keep their numbers over all its pages.
 > **Code:** `src/kelp/core/side_grid.py:SideGrid`, `src/kelp/core/side_grid.py:ZLevelSides`, `src/kelp/core/side_grid.py:coast_cells`, `src/kelp/core/side_grid.py:check_side_grid`, `src/kelp/readers/_sides.py:compact_sides`.
 > **Verified at:** see `docs/doc_map.yaml` (stamped via check_doc_sync --bless).
@@ -44,7 +44,7 @@ Both dataclasses live in `kelp.core.side_grid` and are frozen. Their arrays are 
 | `cell_levels` | `(E,)` | `int32` | — | Number of wet layers in each cell (`>= 1` for `e < n_wet`, `0` for `e >= n_wet`). |
 | `n_wet` | scalar | `int` | — | Count of wet cells (`1 <= n_wet <= E`); wet cells occupy indices `0 .. n_wet - 1`. |
 | `closed_sides` | `(S,)` | `bool` | — | `True` where a side carries no flow at any level (land behind it, with or without a dry cell in the mesh). A single-cell side with `closed_sides == False` is an open edge of a regional mesh. |
-| `vertical` | `ZLevelSides` or `None` | — | — | Vertical level geometry; `None` for a 2-D mesh. |
+| `vertical` | `ZLevelSides`, `TerrainSides` or `None` | — | — | Vertical level geometry; `None` for a 2-D mesh. |
 | `moving` | `MovingLayers` or `None` | — | — | Set when the data are opened, not here: the layers move with the sea surface, and `vertical` is their state at rest ([records.md](records.md) §8). |
 
 `SideGrid.n_sides` is a cached property giving `S`, the length of the side axis of every velocity record. `SideGrid.side_cells` is a cached `(S, 2)` `int32` array with the wet cells of every side, `-1` in the second place where a side has one cell only.
@@ -63,6 +63,19 @@ Both dataclasses live in `kelp.core.side_grid` and are frozen. Their arrays are 
 | `side_kb` | `(S,)` | `int32` | — | The single level index (`0 .. K - 1`) where a side has thickness `side_e3` instead of `zw[k + 1] - zw[k]`; `-1` means reference thickness at all levels. |
 | `side_e3` | `(S,)` | `float64` | m | Thickness of side `i` at level `side_kb[i]` (finite and `>= 0`; positive where two adjacent cells are open to each other at that level). |
 | `cell_metres` | scalar | `str` | — | Depth-in-metres convention in a partial bottom cell: `"shrunk"` or `"porous"`. Written to 3-D trajectory outputs as `partial_cells`. |
+
+### `TerrainSides`: layers that follow the bottom
+
+For a model with terrain-following layers every wet cell has all `K` layers, each with a thickness of its own; a side is open in all layers or closed.
+
+| Field | Shape | Dtype | Unit | Meaning |
+|---|---|---|---|---|
+| `cell_h` | `(K, E)` | `float64` | m | Thickness at rest of the layers of every cell, layer 0 at the top. Above `0` in dry cells too: in them the depth of a particle is measured that ended on land. |
+| `side_h` | `(K, S)` | `float64` | m | Thickness at rest of the layers of every side, as the model makes its transports (often the mean of the two cells); above `0` on open sides. |
+
+Build the mesh without levels (`zw=None` in `kelp.readers._raster.build_raster_mesh`), then call `kelp.readers._sides.follow_the_bottom(mesh, cell_h, side_h)`: it sets `cell_levels`, `sides.vertical`, `mesh.sigma` (a nominal axis), `mesh.vertical_coord = "terrain"` and `mesh.depth`, and checks the result. Declare `vertical=lambda options: "terrain"` ([declaration.md](declaration.md) §10). W, the stretch of moving layers and the closed surface come from the functions of [records.md](records.md) unchanged.
+
+A particle that crosses a side stays in its layer, so its depth in metres steps where the bottom slopes. Refused in this version, before any output: `diffusion.var_az` (a constant `az_const` runs), every physics module, `mode.sigma_layer` other than 0, `mode.sigma_mean`, and means over the water column.
 
 ---
 

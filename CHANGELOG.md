@@ -41,6 +41,9 @@ the tracker was developed privately from 2026-06.
   (`docs/writing_a_cgrid_reader/mesh.md` §1).
 - `MeshOption(record_default=False)` and an optional `mesh=` of `open_dataset` for readers
   (`docs/writing_a_cgrid_reader/records.md` §8).
+- For readers: C-grids whose layers follow the bottom, `kelp.core.side_grid.TerrainSides` with
+  `kelp.readers._sides.follow_the_bottom` and `ReaderDeclaration.vertical` (`docs/writing_a_cgrid_reader/mesh.md` §2). Water
+  particles, constant A_z and the horizontal random walk run on them; no reader of the package makes them yet.
 
 ### Changed
 
