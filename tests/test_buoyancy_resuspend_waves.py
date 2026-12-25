@@ -171,7 +171,7 @@ def test_depth_and_waves_on_a_c_grid(tmp_path):
         "data": {"ncinput": data, "inicloud": str(tmp_path / "seeds.dat"), "aux_streams": streams,
                  "time_averaging": "instant", "output_path": str(tmp_path / "out.nc")},
         "time": {"start_time_idx": 0, "n_steps": 2},
-        "modules": {"buoyancy": base._section(1.0e-3, _block(
+        "modules": {"buoyancy": base._section(1.0e-6, _block(
             {"source": "seed_column", "column": 7}, 1.0e4))}}))
     base._run(path)
     base._assert_bracketed(tmp_path / "out.nc")
@@ -424,18 +424,21 @@ def test_the_depth_in_the_log(columns, tmp_path, capfd):
 
 
 def test_the_steps_without_waves_in_the_log():
-    """The run log gives their sum, also beside the counters of a settling law.
+    """The run log gives their sum after the lifts, also beside the counters of a settling law.
     Mutant: the line of the settling law in place of both -> red."""
     text = "5 particle-steps at rest on the bed without a valid wave so far (the current alone)"
     module = bu.Buoyancy.parse_config(base._section(1.0e-3, _block()))
-    assert module.leg_summary({"buoyancy_n_no_waves": np.array([2, 3], np.int32)}) == (
-        f"buoyancy: {text}")
-    assert bu.Buoyancy.parse_config(base._section(1.0e-3, base._resuspend())).leg_summary({}) is None
+    lifts = {"buoyancy_n_lifts": np.array([0, 4], np.int32)}
+    said = "buoyancy: 4 lifts off the bed so far, 1 of 2 particles never lifted"
+    assert module.leg_summary({"buoyancy_n_no_waves": np.array([2, 3], np.int32), **lifts}) == (
+        f"{said}; {text}")
+    assert bu.Buoyancy.parse_config(base._section(1.0e-3, base._resuspend())).leg_summary(lifts) == said
+    assert bu.Buoyancy.parse_config(base._section(1.0e-3)).leg_summary({}) is None
     section = base._section(resuspend=_block())
     del section["w_sink"]
     section.update(law="stokes", temp_var="temp", salt_var="salt",
                    particle={key: {"source": "constant", "value": value} for key, value in
                              (("a", 6.3e-5), ("b", 6.3e-5), ("c", 6.3e-5), ("rho_p", 2650.0))})
     counts = {"buoyancy_invalid_ts_steps": [1], "buoyancy_layer_cross_steps": [7]}
-    line = bu.Buoyancy.parse_config(section).leg_summary({"buoyancy_n_no_waves": [5], **counts})
-    assert line.startswith(f"buoyancy: {text}; 1 particle-steps with an invalid temperature")
+    line = bu.Buoyancy.parse_config(section).leg_summary({"buoyancy_n_no_waves": [5], **lifts, **counts})
+    assert line.startswith(f"{said}; {text}; 1 particle-steps with an invalid temperature")

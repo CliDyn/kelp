@@ -136,14 +136,16 @@ def test_lift_off_is_exponential(dt, tmp_path):
 def test_below_the_threshold_nothing_changes(tmp_path):
     """With the threshold 0.1 % above the stress and an enormous rate grains drift, settle and
     stay: every record equals the run without the block; no lift is counted.  0.1 % below the
-    stress every one is lifted in the step after it has settled.
+    stress slow grains on the bed are all lifted in the step after they have settled.
     Mutant: ``abs(tau / tau_c - 1)`` in place of the maximum with 0 -> red."""
     case = _channel(tmp_path, [0.2, 0.25, 0.3])
     seeds = cm.seed_rows([20.0, 35.0, 48.0, 50.0])
     got = {}
-    for name, block in (("off", None), ("above", _resuspend(1.001 * _tau(0.3), rate=1.0e3)),
-                        ("below", _resuspend(0.999 * _tau(0.3), rate=1.0e3))):
-        _run(_config(tmp_path / name, case, seeds, _section(5.0e-3, block), steps=12))
+    for name, block, w, rows in (
+            ("off", None, 5.0e-3, seeds),
+            ("above", _resuspend(1.001 * _tau(0.3), rate=1.0e3), 5.0e-3, seeds),
+            ("below", _resuspend(0.999 * _tau(0.3), rate=1.0e3), TINY, cm.seed_rows([50.0] * 4))):
+        _run(_config(tmp_path / name, case, rows, _section(w, block), steps=12))
         got[name] = _records(tmp_path / name / "out.nc")
     assert (got["off"]["status"] == SETTLED).any(axis=1).all()
     for k, want in got["off"].items():
@@ -160,7 +162,7 @@ def test_a_threshold_per_grain(tmp_path):
     column = [0.5 * _tau(0.3), 2.0 * _tau(0.3)] * 10
     cfg = _config(tmp_path / "run", _channel(tmp_path, [0.3] * 3),
                   cm.seed_rows([50.0] * 20, columns=[column]),
-                  _section(2.0e-3, _resuspend({"source": "seed_column", "column": 7})), steps=20)
+                  _section(5.0e-4, _resuspend({"source": "seed_column", "column": 7})), steps=20)
     _run(cfg)
     st = _records(tmp_path / "run" / "out.nc")["status"]
     lifts = _lifts(tmp_path / "run" / "out.nc")
@@ -241,7 +243,7 @@ def test_bottom_velocity_on_a_c_grid(tmp_path):
                  "time_averaging": "instant", "output_path": str(tmp_path / "out.nc")},
         "time": {"start_time_idx": 0, "n_steps": 2},
         "modules": {"buoyancy": _section(
-            1.0e-3, _resuspend({"source": "seed_column", "column": 7}, 1.0e4))}}))
+            1.0e-6, _resuspend({"source": "seed_column", "column": 7}, 1.0e4))}}))
     _run(path)
     _assert_bracketed(tmp_path / "out.nc")
 
@@ -252,18 +254,20 @@ def test_bottom_velocity_on_a_c_grid(tmp_path):
 
 def _replay(t: dict, *, bed: float, top: float, height: float, seed: int = 11, offset: int = 0
             ) -> np.ndarray:
-    """Every lift-off of a run with ``P = 1`` against the draws of ``kelp.api.ops``; the depths."""
-    back = _back(t["status"])
+    """Every lift-off of a run with ``rate`` 1e3 s-1 and ``w_sink`` :data:`TINY` against the draws
+    of ``kelp.api.ops``: the start height and the fall until the end of the step; the depths."""
+    back, r = _back(t["status"]), 1.0e3 * (_tau(0.3) / 0.12 - 1.0)
     assert back.any()
     for i, n in np.argwhere(back):
-        _u1, u2 = ops.rng_uniform_pair(seed, 0, offset + int(i), int(n), ops.comp_code(0, 2, 32))
-        assert t["z"][i, n] == max(bed - height * u2, top), (i, n)
+        u1, u2 = ops.rng_uniform_pair(seed, 0, offset + int(i), int(n), ops.comp_code(0, 2, 32))
+        fallen = TINY * (600.0 + math.log(1.0 - u1) / r)
+        assert t["z"][i, n] == pytest.approx(max(bed - height * u2, top) + fallen, rel=0, abs=1e-12)
     return t["z"][back]
 
 
 def test_height_and_record_of_a_lift_off(tmp_path):
     """Lifted grains start evenly spread over ``[bed - height, bed]``, at the depth of the second
-    uniform of the stream ``resuspend`` (2) bit for bit; the record is ALIVE with reason 0 and no
+    uniform of the stream ``resuspend`` (2), less the fall in the rest of the step; the record is ALIVE with reason 0 and no
     velocity (the grain did not move in this step); a grain at rest keeps ``BOTTOM_HIT`` and the
     depth of the bed.
     Mutants: the stream 1 -> red; ``z_bot + height u2`` -> red."""
@@ -290,7 +294,7 @@ def test_a_shallow_column_keeps_the_grain_in_the_water(tmp_path):
     _run(_config(tmp_path / "run", case, cm.seed_rows([8.0] * 40),
                  _section(resuspend=_resuspend(rate=1.0e3, height=20.0), seed=11), steps=2))
     z = _replay(_records(tmp_path / "run" / "out.nc"), bed=8.0, top=2.0, height=20.0)
-    assert (z == 2.0).any() and ((z > 2.0) & (z < 8.0)).any()
+    assert (z < 2.000001).any() and ((z > 2.1) & (z < 8.0)).any()
 
 
 # ---------------------------------------------------------------------------
@@ -320,6 +324,22 @@ def test_balance_of_lift_off_and_settling(tmp_path):
                  _section(1.0e-3, _resuspend(rate=rate, height=1.2)), dt=dt, steps=steps))
     st = _records(tmp_path / "run" / "out.nc")["status"][:, 100:]
     assert abs(float((st == SETTLED).mean()) - 0.5) < 0.02
+
+
+def test_flights_shorter_than_a_step(tmp_path):
+    """Sand that falls in 33 s on average, with steps of 60 s: the share of the time in the water
+    and the way it drifts are those of the hand calculation, ``t_f / (1/r + dt/2 + t_f)`` with
+    ``t_f = h / (2 w_s)`` and a mean rest ``1/r`` of 600 s, though a flight fills whole steps.
+    Mutant: the fall between the lift and the end of the step left out -> red (twice as long)."""
+    dt, steps, u, fall = 60.0, 300, 0.3, 1.0 / (2.0 * 0.015)
+    rate = 1.0 / 600.0 / (_tau(u) / 0.12 - 1.0)
+    _run(_config(tmp_path / "run", _channel(tmp_path, [u] * 3), cm.seed_rows([50.0] * 400),
+                 _section(0.015, _resuspend(rate=rate)), dt=dt, steps=steps))
+    t = _records(tmp_path / "run" / "out.nc")
+    share = fall / (600.0 + 0.5 * dt + fall)
+    assert abs(float((t["status"][:, 1:] == ALIVE).mean()) / share - 1.0) < 0.06
+    way = (t["lon"][:, -1] - t["lon"][:, 0]) * 111120.0 * np.cos(np.radians(t["lat"][:, 0]))
+    assert abs(float(way.mean()) / (share * u * dt * (steps - 1)) - 1.0) < 0.06
 
 
 # ---------------------------------------------------------------------------
@@ -567,7 +587,7 @@ def test_declaration(tmp_path):
         "post_step", bu.resuspend,
         ("status0", "reason0", "z_top", "z_bot", "dt", "field.u_bed", "field.v_bed",
          "field_ok.u_bed", "field_ok.v_bed", "const.tau_c", "const.lift_rate",
-         "const.lift_height", "const.cd_rho", "buoyancy_n_lifts", "seed", "real_id", "pid", "g",
+         "const.lift_height", "const.cd_rho", "w_sink", "buoyancy_n_lifts", "seed", "real_id", "pid", "g",
          "module_id"), ("status", "reason", "z", "buoyancy_n_lifts"))
     assert dict(m.rng_streams) == {"resuspend": 2} and dict(off.rng_streams) == {}
     assert m.optional["proposals"] == ((ALIVE, 0),) and off.optional["proposals"] == ()
@@ -673,15 +693,37 @@ def test_refused_seed_column(tmp_path):
     assert sorted(p.name for p in (tmp_path / "run").iterdir()) == ["config.yaml", "seeds.dat"]
 
 
-def test_height_below_a_step_of_settling_warns(tmp_path):
-    """``height`` below ``w_sink dt`` for some grains: one warning with their number, and the run
-    goes on.  Mutant: ``>=`` in place of ``>`` -> red (the grain that falls exactly 1 m)."""
-    seeds = cm.seed_rows([49.0] * 3, columns=[[1.0e-3, 1.0 / 512.0, 5.0e-3]])
+def test_height_against_a_step_of_settling_warns(tmp_path):
+    """Grains that fall further in a step than half of ``height``: one warning with their number and
+    a step that is short enough, and the run goes on.  Mutant: ``>=`` in place of ``>`` -> red (the
+    grain that falls exactly 0.5 m)."""
+    seeds = cm.seed_rows([49.0] * 3, columns=[[5.0e-4, 0.5 / 512.0, 5.0e-3]])
     cfg = _config(tmp_path / "run", _channel(tmp_path, [0.3] * 3), seeds,
                   _section({"source": "seed_column", "column": 7}, _resuspend()), dt=512.0,
                   steps=1, time_={"on_exhausted": "stop"})
     texts = [t for t in _run(cfg) if "resuspend.height" in t]
-    assert len(texts) == 1 and "for 1 of 3 particles" in texts[0], texts
+    assert len(texts) == 1 and "1 of 3 particles" in texts[0] and "dt of 60 s" in texts[0], texts
+
+
+def test_lift_off_without_mixing_warns(tmp_path):
+    """``resuspend`` without ``az_enabled``: one warning; with mixing none.
+    Mutant: the check of ``az_enabled`` turned round -> red."""
+    case = _channel(tmp_path, [0.3] * 3)
+    for name, mixing, warned in (("off", None, 1), ("on", {"enabled": True, "scheme": "uniform",
+            "kh_zonal": 0.0, "kh_meridional": 0.0, "az_enabled": True, "az_const": 1.0e-3}, 0)):
+        cfg = _config(tmp_path / name, case, cm.seed_rows([50.0] * 2), _section(resuspend=_resuspend()),
+                      steps=1, numerics={} if mixing is None else {"diffusion": mixing})
+        assert sum("without vertical mixing" in t for t in _run(cfg)) == warned, name
+
+
+@pytest.mark.parametrize("stress, said", [(0.12, "0 of 4 particles never lifted"),
+                                          (1.2, "buoyancy: 0 lifts off the bed so far, 4 of 4 ")])
+def test_the_log_says_how_many_were_lifted(stress, said, tmp_path, capfd):
+    """The end of a run gives the lifts and the grains that never left the bed.
+    Mutant: the line only with waves -> red."""
+    _run(_config(tmp_path / "run", _channel(tmp_path, [0.3] * 3), cm.seed_rows([50.0] * 4),
+                 _section(resuspend=_resuspend(stress, rate=1.0)), steps=3))
+    assert said in capfd.readouterr().out
 
 
 @pytest.mark.parametrize("hours, warned", [(4, True), (3, False)])

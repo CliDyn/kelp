@@ -1487,7 +1487,7 @@ With \conf{resuspend} a grain of sand, silt or mud that settled can return to th
 and on side-velocity meshes, and is refused on sigma meshes, with PCHIP and with \conf{rk45}
 (\cref{tab:mod-capabilities}, capability key \code{buoyancy/resuspend}). It is a \code{post\_step} kernel
 (\fn{resuspend}, or \fn{resuspend\_waves} with waves) that proposes \code{ALIVE} for a grain which was
-\code{SETTLED} with reason \code{BOTTOM\_HIT} at the start of the step. A grain therefore rests for at least one step end.
+\code{SETTLED} with reason \code{BOTTOM\_HIT} at the start of the step. 
 
 \paragraph{Stress of the current.} With the velocity $(u_b, v_b)$ of the lowest wet layer at the position of the
 grain and at the start of the step,
@@ -1505,7 +1505,11 @@ that one grain leaves the bed:
 \end{align}
 where $\tau_{\text{cr}}$ = \conf{critical\_stress} (\si{\newton\per\square\metre}, one number or a seed column),
 $r$ = \conf{rate} (\si{\per\second}, the chance per second at twice the critical stress),
-$h_{\text{lift}}$ = \conf{height} (\si{\metre}), and the grain leaves when $u_1 < P$. The pair $(u_1, u_2)$
+$h_{\text{lift}}$ = \conf{height} (\si{\metre}), and the grain leaves when $u_1 < P$. It leaves at the time
+$t_1 = -\ln(1-u_1)/\bigl(r\max(\tau/\tau_{\text{cr}}-1,0)\bigr)$ of the step and falls until its end, so that the new depth is
+$z_{\text{new}} + w_{\text{sink}}(\lvert\dt\rvert - t_1)$; a grain that is back on the bed by then stays at rest and is not
+counted. A grain drifts in whole steps, and this fall keeps the mean time in the water right where a flight is shorter than
+a step. With mixing an error of first order in $\dt$ remains: choose $w_{\text{sink}}\lvert\dt\rvert \le h_{\text{lift}}/3$. The pair $(u_1, u_2)$
 is uniform in $[0, 1)$ and comes from stream \code{"resuspend": 2}, keyed as that of \conf{reentrain}, so that
 shards, resumed runs and any number of threads give the same bytes. Under a steady stress the share of grains that has
 not left does not depend on $\dt$. In the record of a lift the three velocity components are NaN; the

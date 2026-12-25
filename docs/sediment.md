@@ -13,7 +13,7 @@ It answers questions about the paths of grains: where the sand, silt or mud of a
 
 It does not answer how much the sea bed grows or is worn away. A particle stands for a grain, not for a layer of the bed, and the bed itself never changes (§8).
 
-The run must be 3-D and forward, with `bed_outcome: to_settled`. It needs the ocean velocity down to the bed and, in nearly every case, vertical mixing (`numerics.diffusion.az_enabled: true`). Without mixing a lifted grain sinks straight back. The mixing coefficient of the ocean model (`var_az`) can be read on FESOM2 and NEMO; on HEALPix and MITgcm set a constant (`az_const`).
+The run must be 3-D and forward, with `bed_outcome: to_settled`. It needs the ocean velocity down to the bed and, in nearly every case, vertical mixing (`numerics.diffusion.az_enabled: true`). Without mixing a lifted grain sinks straight back, and KELP warns. The mixing coefficient of the ocean model (`var_az`) can be read on FESOM2 and NEMO; on HEALPix and MITgcm set a constant (`az_const`).
 
 ## 2. Settling speed
 
@@ -64,7 +64,8 @@ Start with `rate: 1.0e-3` and `height: 1.0`. Then repeat the run with a `rate` t
 In shallow water waves often lift more than the current. The block `resuspend.waves` takes them from an entry of `data.aux_streams` ([aux_streams.md](aux_streams.md)):
 
 - `hs`, the significant wave height in m, and the period in s are read. `period_kind` names the period: `tm02` (zero-crossing period, the default) or `tp` (peak period, which is divided by 1.28).
-- `grain_diameter` (m) is the size of the grains that make the bed rough. It is needed, and it can be a seed column.
+- `grain_diameter` (m) is the size of the grains that make the bed rough. It is needed, and it can be a seed column. On a bed of mud any value up to 63 µm gives the same stress, because such a bed is smooth to the waves; coarser grains make it larger.
+- Look at the name of the period in the file (`ncdump -h`). `sea_surface_wave_period_at_variance_spectral_density_maximum` (often `VTPK`, `pp1d`) is the peak period: `tp`. Read as `tm02` it makes the stress too large, by a sixth at 5 m and nearly twice at 30 m for waves of 1.5 m and 6 s. KELP cannot see this mistake.
 - The file must cover the whole run. For a long run on a short record set `time.on_exhausted: cycle`: the waves then repeat together with the currents ([aux_streams/repeating.md](aux_streams/repeating.md)). Take whole tidal periods, two weeks for example, so that the tide goes on smoothly.
 
 Where the height or the period is missing, or the period is 0, the current acts alone. `buoyancy_n_no_waves` counts these steps for each particle, and the log gives the sum. A wave height of 0 with a valid period is a calm sea and is not counted. When many steps are counted, the wave file does not cover the coast: say so in the result.
@@ -74,13 +75,21 @@ The effect falls fast with depth. Over sand of 0.2 mm (critical stress 0.18 N m�
 ## 6. Records and time step
 
 - **Currents:** use hourly records in tidal seas. The stress grows with the square of the speed, and a daily mean loses the peaks of the tide, so that far too few grains are lifted. KELP warns when the records of the current or the waves are more than 3 h apart, and the run goes on.
-- **`height` against the step:** a grain falls `w_sink · dt` in one step. When this is more than `height`, the lifted grain can be back on the bed after one step. KELP warns and gives the number of such grains (not with `law`). Sand of 0.2 mm falls 9 m in 600 s and 0.9 m in 60 s; silt of 63 µm falls 1.1 m in 600 s.
+- **Time step against `height`:** choose `dt` so that a grain falls at most a third of `height` in one step (`w_sink · dt ≤ height / 3`). For a `height` of 1 m this is 20 s for sand of 0.2 mm (15 mm/s) and 180 s for silt of 63 µm (1.8 mm/s). With longer steps the time in the water comes out too short. KELP warns from half of `height` on and names a step that is short enough (not with `law`). The numbers for sand of 0.2 mm, a current of 0.6 m/s and a `height` of 1 m, as the mean speed at which all grains move, with the hand calculation in the last row:
+
+  | `dt` | fall in a step | `az_const` 0.01 m²/s | without mixing |
+  |---|---|---|---|
+  | 60 s | 0.9 m | 0.116 m/s | 0.065 m/s |
+  | 20 s | 0.3 m | 0.142 m/s | 0.072 m/s |
+  | 5 s | 0.075 m | 0.147 m/s | 0.074 m/s |
+  | by hand | | 0.149 m/s | 0.074 m/s |
 - **Layers:** a second warning says that a grain crosses a large part of a layer in one step. It is often stricter than needed. Test with half the step ([running.md](running.md), "Time step").
 
 ## 7. Reading the result
 
 - `status` is 7 (`SETTLED`) for a grain at rest and 1 (`ALIVE`) for one in the water. A lifted grain has status 1 again.
-- `buoyancy_n_lifts` holds how often each grain was lifted. When it is 0 everywhere, compare the printed threshold with the currents.
+- `buoyancy_n_lifts` holds how often each grain was lifted. The log gives the sum and the number of grains that were never lifted. When nothing was lifted, compare the printed threshold with the currents, and check the unit of the critical stress (N m⁻²).
+- A grain that falls back within the step in which it left the bed stays at rest and is not counted.
 - In the record of a lift `vel_u`, `vel_v` and `vel_w` are missing values. The grain moves from the next step on.
 - With `time.max_age_days` a grain at rest expires at its age, as one in the water does.
 
@@ -88,7 +97,7 @@ In the statistics of a run (`statistics:`, [statistics.md](statistics.md)):
 
 | Question | Item |
 |---|---|
-| How many are in the water and at rest, over time | `budget` by window |
+| How many are in the water and at rest, over days or months | `budget` by window; for the changes within a tide use the trajectories |
 | Where grains came to rest and where they were lifted | `failures` by cell: the transitions `alive_to_settled` and `settled_to_alive` |
 | Where grains lie at the end | `end_record: true`: `end_status` `settled` with `end_lon`, `end_lat`; `resuspensions` counts the lifts |
 

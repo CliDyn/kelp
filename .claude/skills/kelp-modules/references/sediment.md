@@ -8,7 +8,7 @@ Guide with the numbers and their sources: `docs/sediment.md`. Start from `exampl
 3-D and forward, on `fesom2`, `healpix` (`dual`), `nemo` with `nemo_grid: cgrid`, or `mitgcm`. Refused on `fesomc` and
 `fesom14`, in 2-D, backward, with `rk45`, with `temporal_reconstruction: pchip`, and on `fesom2` and `healpix` with another
 `uv_interp` than `barycentric` or `leastsq`. Switch vertical mixing on (`numerics.diffusion.az_enabled: true`):
-without it a lifted grain sinks straight back.
+without it a lifted grain sinks straight back (KELP warns).
 
 ## Keys
 
@@ -45,14 +45,18 @@ modules:
 1. Records of the current: hourly where there are tides. Daily means lose the peaks of the stress; tell the owner.
 2. `kelp info` prints `grains leave the bed where the current of the lowest layer exceeds ... cm/s`. Compare it with the
    speed near the bed in the data. If the data never reach it, nothing will be lifted.
-3. A warning on `height` means that a grain can fall back in one step: use a shorter `dt` or a larger `height`.
-4. With waves: the file covers the whole run (the run starts at the time of the first velocity record, which for
+3. `dt`: at most `height / (3 · w_sink)` of the fastest class, so 20 s for sand of 0.2 mm and 180 s for silt of 63 um with
+   `height: 1.0`. Longer steps make the time in the water too short. A warning names a step that is short enough; do not
+   raise `height` to silence it.
+4. With waves: check with `ncdump -h` whether the period is the peak period (`VTPK`, `pp1d`, a `standard_name` ending in
+   `variance_spectral_density_maximum`): then `tp`, not `tm02`. The file covers the whole run (the run starts at the time of the first velocity record, which for
    hourly means is half an hour before the first stamp), and `kelp info` prints the depth down to which a wave lifts.
 
 ## Checks after the run
 
 1. The last line `Particles at end:` gives how many are `alive` and `settled`.
-2. `buoyancy_n_lifts` (one value per grain): 0 everywhere means that the threshold was never exceeded.
+2. The line `buoyancy: ... lifts off the bed so far, ... never lifted` (per grain: `buoyancy_n_lifts`). No lift at all means
+   that the threshold was never exceeded: compare it with the current near the bed and check the unit, N m-2.
 3. `buoyancy_n_no_waves` and its line in the log: steps at rest without a valid wave. Many of them mean that the wave
    file has gaps near the coast.
 4. A grain can settle many times. Take the final deposit from `end_record: true` of the statistics, not from the

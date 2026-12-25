@@ -390,10 +390,11 @@ def test_iceberg_draught_counts_eta_once(tmp_path, plain_drivers):
 # ---------------------------------------------------------------------------
 
 def _lifted(folder, files, x, y, stresses, streams=None, **settings):
-    """Two steps of grains with these critical stresses on the bed at ``(x, y)``, a high rate."""
-    bed = float(_now(files, np.array([[x]]), np.array([[y]]))[0, 0]) * H0
-    seeds = [(x, y, bed - 1.0, 0.0, 1.0, 0.0, tau) for tau in stresses]
-    section = lift._section(0.02, lift._resuspend({"source": "seed_column", "column": 7}, 1.0e3,
+    """Two steps of grains with these critical stresses on the bed at ``(x, y)``, a high rate;
+    they sink so slowly that a lifted one is still in the water at the end of the step."""
+    bed = float(_now(files, np.array([[x]]), np.array([[y]]), dt=0.0)[0, 0]) * H0
+    seeds = [(x, y, bed - BED_GAP, 0.0, 1.0, 0.0, tau) for tau in stresses]
+    section = lift._section(1.0e-7, lift._resuspend({"source": "seed_column", "column": 7}, 1.0e3,
                                                   **settings))
     out, *_ = _track(_yaml(folder, files, seeds, tag="lift", steps=2, modules={"buoyancy": section},
                            streams=streams))

@@ -157,11 +157,17 @@ modules:
   - *Probability:* `P = 1 - exp(-|dt| · r)` with `r = rate · max(tau / critical_stress - 1, 0)`, the excess stress of
     Partheniades (1965, J. Hydraul. Div. ASCE 91, 105–139), read as the chance that one grain leaves the bed. Below
     the critical stress nothing moves; the share that still rests does not depend on `dt`.
-  - *Return:* the grain becomes `ALIVE` (`1`) with reason `NONE` (`0`) at `z = max(z_bot - height · u, z_top)`, `u`
-    uniform in `[0, 1)`. In this record `vel_u`, `vel_v` and `vel_w` are NaN: the grain moves from the next step on.
+  - *Return:* the grain leaves the bed at the time `t = -ln(1 - u1)/r` after the start of the step (`u1 < P`), at
+    `max(z_bot - height · u2, z_top)`, `u1` and `u2` uniform in `[0, 1)`, and falls with `w_sink` until the end of the
+    step. If it is still above the bed then, it becomes `ALIVE` (`1`) with reason `NONE` (`0`) at this depth; else it
+    stays at rest and is not counted. A grain drifts in whole steps, and this keeps the mean time in the water right
+    where a flight is shorter than a step. In this record `vel_u`, `vel_v` and `vel_w` are NaN: the grain moves from the next step on.
   - *Draws:* two uniforms from one call on the stream `resuspend` (stream `2`), keyed as those of `reentrain`: shards,
     resumed runs and any number of threads give the same bytes.
-  - *Output:* `buoyancy_n_lifts` (`int32`, one value per particle: how often it was lifted, kept in the restart).
+  - *Output:* `buoyancy_n_lifts` (`int32`, one value per particle: how often it was lifted, kept in the restart); the log gives
+    the sum and the number of particles never lifted.
+  - *Warnings:* no vertical mixing (`az_enabled: false`); grains that fall further in one step than half of `height`
+    (not with `law`), with a step that is short enough.
   - *Age:* with `time.max_age_days` a grain at rest expires at its age as one in the water does (`failure_reason`
     then 0). Without `resuspend` a settled particle stays `SETTLED`.
   - *Statistics:* `failures` has the transition `settled_to_alive` and, with a maximum age, `settled_to_expired`;

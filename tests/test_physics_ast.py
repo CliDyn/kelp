@@ -892,8 +892,8 @@ def _reentrain_rows() -> List[Tuple[Any, ...]]:
 
 def _resuspend_rows() -> List[Tuple[Any, ...]]:
     """(status0, reason0, z_top, z_bot, dt, u_bed, v_bed, u_bed_ok, v_bed_ok, tau_c, lift_rate,
-    lift_height, cd_rho, n_lifts, seed, real_id, pid, g, module_id): the step-start codes at the
-    edges; a column with ``z_top == z_bot``, one shallower than the height and deeper ones; no
+    lift_height, cd_rho, w_sink, n_lifts, seed, real_id, pid, g, module_id): the step-start codes at
+    the edges; a column with ``z_top == z_bot``, one shallower than the height and deeper ones; no
     current, a stress equal to the critical one, just above it and far above; each component
     without a value; ``P = 1`` and a rate of 1e-300; the keys at both ends of 64 bits."""
     rows = []
@@ -907,9 +907,9 @@ def _resuspend_rows() -> List[Tuple[Any, ...]]:
                 for tau_c in (0.12, even):
                     for rate in (1.0e-3, 1.0e3, 1e-300):
                         for seed, real_id, pid, g in keys:
-                            rows.append((status0, reason0, z_top, z_bot, 600.0) + speed
-                                        + (tau_c, rate, 1.0, 2.5625, 3, seed, real_id, pid, g,
-                                           32))
+                            rows += [(status0, reason0, z_top, z_bot, 600.0) + speed
+                                     + (tau_c, rate, 1.0, 2.5625, w, 3, seed, real_id, pid, g, 32)
+                                     for w in (0.0, 1.0e-3, -1.0e-3)]
     return rows
 
 
@@ -922,8 +922,8 @@ def _resuspend_waves_rows() -> List[Tuple[Any, ...]]:
              (0.0, 0.0, 4.0, 1.0, 1.0, 10.0), (1.0, 1.0, 0.0, 0.0, 1.28, 10.0),
              (1.0, 1.0, 0.0, 1.0, 1.28, 10.0), (1.0, 1.0, 4.0, 1.0, 1.0, 0.0),
              (12.0, 1.0, 15.0, 1.0, 1.28, 0.05), (12.0, 1.0, 2.0, 1.0, 1.0, 6000.0))
-    rows = {row[:2] + (0.0, depth) + row[4:14] + wave + (grain, 3) + row[14:] for row in _resuspend_rows()
-            if row[10] == 1.0e-3 and row[17] == 40
+    rows = {row[:2] + (0.0, depth) + row[4:15] + wave + (grain, 3) + row[15:] for row in _resuspend_rows()
+            if row[10] == 1.0e-3 and row[18] == 40
             for *wave, depth in waves for wave in (tuple(wave),) for grain in (1.0e-6, 2.0e-4, 0.1)}
     return sorted(rows)
 

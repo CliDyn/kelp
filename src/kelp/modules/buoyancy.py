@@ -78,10 +78,14 @@ the probability ``1 - exp(-|dt|·r)``, ``r = rate·max(tau/critical_stress -
 the current on the bed is ``tau = rho·drag_coefficient·(u² + v²)`` with
 ``rho`` = :data:`RHO_WATER` and the velocity of the lowest wet layer at the
 start of the step.  The grain starts at a height drawn uniformly in ``[0,
-height]`` above the bed, never above the top of the column.  Both uniforms
-come from one draw keyed as that of ``reentrain``, in the stream
-``resuspend`` (2).  A grain rests for at least one step end; how often it was
-lifted is written as ``buoyancy_n_lifts``.  In such a run a grain at rest
+height]`` above the bed, never above the top of the column, at the moment of
+the step that the same draw gives (``-ln(1 - u1)/r``), and falls with
+``w_sink`` until the end of the step; one that is back on the bed by then
+stays ``SETTLED``.  The way of a grain counts in whole steps, and this makes
+the mean time in the water right also where a flight is shorter than a step.
+Both uniforms come from one draw keyed as that of ``reentrain``, in the stream
+``resuspend`` (2).  How often a grain was lifted and still in the water at the
+end of the step is written as ``buoyancy_n_lifts``.  In such a run a grain at rest
 reaches ``time.max_age_days`` as one in the water does.
 :func:`critical_stress_soulsby_whitehouse1997` gives the critical stress of
 clean silt and sand.
@@ -246,25 +250,43 @@ def reentrain(status0, reason0, z_top, z_bot, dt, tau, d1, d2, seed, real_id, pi
     return (ops.select(fire, 1, 0), 0, a + (b - a) * u2)
 
 
+def _lift_off(at_rest, tau, tau_c, lift_rate, lift_height, w_sink, z_top, z_bot, dt, u1, u2):
+    """``(lifted, z)`` of a grain under the stress ``tau``, from two uniforms.
+
+    The grain leaves the bed at the time ``-ln(1 - u1) / rate`` of the step, when this is before
+    its end, at the height ``lift_height * u2``.  Until the end of the step it falls with
+    ``w_sink``; one that reaches the bed again stays at rest and is not lifted.  So the time in
+    the water, which counts in whole steps, is right on average, also where a flight is shorter
+    than a step.
+    """
+    rate = lift_rate * ops.maximum(tau / tau_c - 1.0, 0.0)
+    leaves = at_rest & (u1 < 1.0 - ops.exp(-dt * rate))
+    rested = ops.minimum(-ops.log(1.0 - u1) / ops.select(rate > 0.0, rate, 1.0), dt)
+    z = (ops.maximum(z_bot - lift_height * u2, z_top)
+         + ops.maximum(w_sink, 0.0) * (dt - rested))
+    return leaves & (z < z_bot), ops.minimum(z, z_bot)
+
+
 def resuspend(status0, reason0, z_top, z_bot, dt, u_bed, v_bed, u_bed_ok, v_bed_ok, tau_c,
-              lift_rate, lift_height, cd_rho, n_lifts, seed, real_id, pid, g, module_id):
+              lift_rate, lift_height, cd_rho, w_sink, n_lifts, seed, real_id, pid, g, module_id):
     """The ``post_step`` proposal ``(status, reason, z)`` of a lift off the bed, and the count.
 
     A grain ``SETTLED`` (7) with ``BOTTOM_HIT`` (4) at the step start proposes
     ``ALIVE`` (1) with the reason ``NONE`` (0) where ``u1 < 1 - exp(-dt *
-    lift_rate * max(tau/tau_c - 1, 0))``, else ``NO_CHANGE`` (0);  ``tau =
-    cd_rho * (u_bed^2 + v_bed^2)`` is the stress on the bed.  The depth is
-    ``z_bot - lift_height * u2``, not above ``z_top``.  ``u1``, ``u2`` are the
+    lift_rate * max(tau/tau_c - 1, 0))`` and it has not fallen back by the end
+    of the step, else ``NO_CHANGE`` (0);  ``tau = cd_rho * (u_bed^2 +
+    v_bed^2)`` is the stress on the bed.  It starts at ``z_bot - lift_height *
+    u2``, not above ``z_top``, and falls for the rest of the step
+    (:func:`_lift_off`).  ``u1``, ``u2`` are the
     two uniforms of one draw of the stream ``resuspend`` (2), keyed by the
     global step ``g``.
     """
     u1, u2 = ops.rng_uniform_pair(seed, real_id, pid, g, ops.comp_code(0, 2, module_id))
     tau = cd_rho * (u_bed * u_bed + v_bed * v_bed)
     owned = (status0 == 7) & (reason0 == 4) & (u_bed_ok != 0) & (v_bed_ok != 0)
-    chance = 1.0 - ops.exp(-dt * lift_rate * ops.maximum(tau / tau_c - 1.0, 0.0))
-    fire = owned & (u1 < chance)
-    return (ops.select(fire, 1, 0), 0, ops.maximum(z_bot - lift_height * u2, z_top),
-            n_lifts + ops.select(fire, 1, 0))
+    lifted, z = _lift_off(owned, tau, tau_c, lift_rate, lift_height, w_sink, z_top, z_bot, dt,
+                          u1, u2)
+    return ops.select(lifted, 1, 0), 0, z, n_lifts + ops.select(lifted, 1, 0)
 
 
 def _wave_stress(hs, t_z, depth, grain):
@@ -284,8 +306,8 @@ def _wave_stress(hs, t_z, depth, grain):
 
 
 def resuspend_waves(status0, reason0, z_top, z_bot, dt, u_bed, v_bed, u_bed_ok, v_bed_ok, tau_c,
-                    lift_rate, lift_height, cd_rho, n_lifts, hs, hs_ok, period, period_ok,
-                    period_ratio, grain, n_no_waves, seed, real_id, pid, g, module_id):
+                    lift_rate, lift_height, cd_rho, w_sink, n_lifts, hs, hs_ok, period,
+                    period_ok, period_ratio, grain, n_no_waves, seed, real_id, pid, g, module_id):
     """:func:`resuspend` with the stress of waves and current together, and the count of the steps
     that began at rest without a valid wave.
 
@@ -306,10 +328,9 @@ def resuspend_waves(status0, reason0, z_top, z_bot, dt, u_bed, v_bed, u_bed_ok, 
     both = current + tau_w
     share = ops.select(both > 0.0, tau_w / ops.select(both > 0.0, both, 1.0), 0.0)
     tau = current * (1.0 + 1.2 * ops.pow(share, 3.2)) + tau_w
-    chance = 1.0 - ops.exp(-dt * lift_rate * ops.maximum(tau / tau_c - 1.0, 0.0))
-    fire = at_rest & (u_bed_ok != 0) & (v_bed_ok != 0) & (u1 < chance)
-    return (ops.select(fire, 1, 0), 0, ops.maximum(z_bot - lift_height * u2, z_top),
-            n_lifts + ops.select(fire, 1, 0),
+    lifted, z = _lift_off(at_rest & (u_bed_ok != 0) & (v_bed_ok != 0), tau, tau_c, lift_rate,
+                          lift_height, w_sink, z_top, z_bot, dt, u1, u2)
+    return (ops.select(lifted, 1, 0), 0, z, n_lifts + ops.select(lifted, 1, 0),
             n_no_waves + ops.select(at_rest & (known == 0), 1, 0))
 
 
@@ -1232,7 +1253,7 @@ class Buoyancy:
                               (f"seed_column_{self.resuspend.column}",), (tau_c,)),)
         inputs = ("status0", "reason0", "z_top", "z_bot", "dt", "field.u_bed", "field.v_bed",
                   "field_ok.u_bed", "field_ok.v_bed", tau_c, "const.lift_rate",
-                  "const.lift_height", "const.cd_rho", _N_LIFTS)
+                  "const.lift_height", "const.cd_rho", "w_sink", _N_LIFTS)
         keys = ("seed", "real_id", "pid", "g", "module_id")
         outputs = ("status", "reason", "z", _N_LIFTS)
         waves = self.resuspend.waves
@@ -1417,14 +1438,22 @@ class Buoyancy:
         return note + f"a wave of 1 m and 5 s alone lifts no grain below {below}"
 
     def _warn_low_height(self, w: np.ndarray, dt: float) -> None:
-        """Warns where a grain can fall further in one step than ``height`` lifts it."""
+        """Warns where a grain falls further in one step than half of ``height``."""
         height = self.resuspend.height
-        low = int(np.count_nonzero(w * abs(dt) > height))
+        low = int(np.count_nonzero(w * abs(dt) > 0.5 * height))
         if low:
-            warnings.warn(f"modules.buoyancy: resuspend.height {height:g} m is below the fall of "
-                          f"one step, w_sink*dt, for {low} of {w.size} particles: they settle "
-                          "again in the next step; a larger height or a shorter dt keeps them in "
-                          "the water", UserWarning, stacklevel=3)
+            warnings.warn(f"modules.buoyancy: {low} of {w.size} particles fall further in one step "
+                          f"(w_sink*dt) than half of resuspend.height ({height:g} m): their time in "
+                          "the water comes out too short, by about a fifth where they fall the "
+                          f"whole height; dt of {0.3 * height / float(w.max()):.2g} s keeps the "
+                          "error near 5 %", UserWarning, stacklevel=3)
+
+    def _warn_no_mixing(self, context) -> None:
+        """Warns when grains are lifted into water without vertical mixing."""
+        if self.resuspend is not None and not context.az_enabled:
+            warnings.warn("modules.buoyancy: resuspend without vertical mixing: a lifted grain sinks "
+                          "straight back; set numerics.diffusion.az_enabled: true with az_const or "
+                          "var_az, unless this is meant", UserWarning, stacklevel=3)
 
     @staticmethod
     def _mesh_dz_min(context) -> float:
@@ -1517,6 +1546,10 @@ class Buoyancy:
     def leg_summary(self, arrays: Mapping[str, np.ndarray]) -> Optional[str]:
         """The totals of the counters for the run log; None without them."""
         lines = []
+        if self.resuspend is not None:
+            lifts = np.asarray(arrays[_N_LIFTS])
+            lines.append(f"{int(lifts.sum(dtype=np.int64))} lifts off the bed so far, "
+                         f"{int(np.count_nonzero(lifts == 0))} of {lifts.size} particles never lifted")
         if self.resuspend is not None and self.resuspend.waves is not None:
             n_no = int(np.sum(arrays[_N_NO_WAVES], dtype=np.int64))
             lines.append(f"{n_no} particle-steps at rest on the bed without a valid wave so far "
@@ -1533,6 +1566,7 @@ class Buoyancy:
         """The checks before any output, the guards and the run constants of the source; with a
         settling law :meth:`_settling_preflight`."""
         self._check_surface(context)
+        self._warn_no_mixing(context)
         if self.settling is not None:
             return self._settling_preflight(context)
         w = self.w_sink_values(context)

@@ -25,15 +25,15 @@ mode:
   var_eta: ssh
 
 numerics:
-  dt: 60.0                      # sand falls 0.9 m in a step, less than `height`
+  dt: 20.0                      # sand falls 0.3 m in a step: at most a third of `height` (docs/sediment.md §6)
   integrator: rk2
   uv_interp: barycentric        # required for node-layout unod/vnod; leastsq for u/v on elements
   w_interp: barycentric
   temporal_interp: true
   prefetch_background: 1        # the next record is read while the steps run; one record more in memory, same results
   temporal_reconstruction: linear
-  output_freq: 60               # hourly
-  checkpoint_freq: 1440         # daily
+  output_freq: 180              # hourly
+  checkpoint_freq: 4320         # daily
   diffusion:
     enabled: true
     scheme: uniform
@@ -64,7 +64,7 @@ data:
 
 time:
   start_time_idx: 0
-  n_steps: 20160                          # 14 days: one spring-neap cycle of the tide
+  n_steps: 60480                          # 14 days: one spring-neap cycle of the tide
   on_exhausted: stop                      # cycle: currents and waves repeat together (docs/aux_streams/repeating.md)
 
 modules:
