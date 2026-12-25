@@ -263,7 +263,7 @@ def _print_seeds(config, mesh, seeds, goes_on: bool) -> None:
     check = seedcheck.check_seeds(
         mesh, lon, lat, z, three_d=bool(config.mode.Fdrift3D), dmin=num.Dmin,
         periodic_lon=num.periodic_lon, periodic_lat=num.periodic_lat,
-        ceiling=particle_ceiling(config, mesh))
+        ceiling=particle_ceiling(config.mode, config.modules, mesh))
     print(seedcheck.seeds_line(check, n_pulses))
     for text in seedcheck.seed_warnings(check, lon, lat, z):
         print(f"warning: {text}", file=sys.stderr)

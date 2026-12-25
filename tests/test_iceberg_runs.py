@@ -651,13 +651,20 @@ def test_along_a_coast_of_a_turned_mesh(tmp_path):
 
 
 @pytest.mark.parametrize("along", [0.0, 0.05])
-def test_released_on_land_or_under_a_shelf(tmp_path, along):
+def test_released_on_land_or_under_a_shelf(tmp_path, along, monkeypatch):
     """A seed outside the mesh and one under an ice shelf leave the run in their first step with
     ``on_failure`` on, and never melt; a berg that drifts to the shelf front stays before it, and
-    with a current of 0.05 m/s along the front it goes that far along it.
+    with a current of 0.05 m/s along the front it goes that far along it.  The rule that keeps
+    particles below the ice (``kelp.engine.ceiling``) is not asked in a run of icebergs alone.
 
     Mutants: ``on_failure`` strands an iceberg -> red; no test of the shelf at the release ->
-    red."""
+    red; the modules of the run not looked at for the rule -> red."""
+    from kelp.engine import ceiling
+
+    def asked(*_args, **_kw):
+        raise AssertionError("asked")
+
+    monkeypatch.setattr(ceiling, "place_released", asked)
     recs = np.arange(0.0, 5.1, 0.5)
     front = LON0 + 2.0
     sea = ic.ocean(tmp_path, days=recs, u=0.3, v=along,

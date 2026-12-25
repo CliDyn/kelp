@@ -116,17 +116,18 @@ def refuse_under_ice(config, mesh, probed: Optional[str] = None) -> None:
             "barycentric")
 
 
-def particle_ceiling(config, mesh) -> Optional[Ceiling]:
+def particle_ceiling(mode, modules, mesh) -> Optional[Ceiling]:
     """The base of the ice that a run keeps its particles below: None in 2-D, on a
-    mesh without cavities, and for icebergs alone, which stop at the front."""
-    if not config.mode.Fdrift3D or set(config.modules or {}) == {"iceberg"}:
+    mesh without cavities, and for icebergs alone, which stop at the front.
+    ``modules``: the names of the run's physics modules, or None."""
+    if not mode.Fdrift3D or set(modules or ()) == {"iceberg"}:
         return None
     return ceiling_of(mesh)
 
 
 def ice_shelf_line(config, mesh) -> Optional[str]:
     """What a run and ``kelp info`` say about :func:`particle_ceiling`; None without one."""
-    ceiling = particle_ceiling(config, mesh)
+    ceiling = particle_ceiling(config.mode, config.modules, mesh)
     if ceiling is None:
         return None
     top = ceiling.top[ceiling.top > 0.0]

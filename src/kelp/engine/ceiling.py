@@ -1,0 +1,149 @@
+"""The base of an ice shelf as the upper limit of the particles of a 3-D run.
+
+The limit of a particle is the top of the element it is in
+(:class:`kelp.numerics.ceiling.Ceiling`).  The step functions know nothing of
+it.  The step loop asks :func:`keep_below` directly after them, on a mesh with
+ice-shelf cavities only:
+
+- **The face of the ice is a wall.**  A particle that came into another element
+  and lies above the top there by more than the first wet layer of that element
+  goes back to where the step began.  So does every floating (``SURFACED``)
+  particle that came under ice.
+- **A step of one layer or less is followed**: the particle is put on the base.
+  So is one that rose into the base within its element.  It stays ``ALIVE``.
+
+Only the two ends of the step are compared, and both elements are found from the
+positions: nothing is carried from step to step.  Icebergs are held before that
+(:func:`kelp.engine.coast.hold_at_coast`).
+"""
+from __future__ import annotations
+
+from typing import Tuple
+
+import numpy as np
+
+from ..core.mesh import find_nearest_nodes
+from ..core.particles import (IMMOBILE_STATUSES, MOBILE_STATUSES, ParticleState, ParticleStatus,
+                              StatusReason, in_set)
+from ..numerics.ceiling import Ceiling, tops_at
+
+#: what :func:`keep_below` did with a particle: held at the face of the ice, put on its base
+WALL, BASE = 1, 2
+
+#: the particles in the water, also those at rest
+_IN_WATER = MOBILE_STATUSES + IMMOBILE_STATUSES
+
+
+def place_released(state: ParticleState, mask: np.ndarray, mesh, ceiling: Ceiling
+                   ) -> Tuple[ParticleState, int]:
+    """Put the particles of ``mask`` that lie above the top of their element on it.
+
+    Where ``mode.max_levels`` keeps no wet layer below the ice there is no water in the run:
+    a particle there becomes ``OUTSIDE`` (``OUT_OF_BOUNDS``).
+
+    Parameters
+    ----------
+    state : ParticleState
+        At the start of a step, before the modules set the released particles up.
+    mask : bool (P,)
+        The particles released now.
+    mesh : Mesh
+    ceiling : Ceiling
+        Of ``mesh``.
+
+    Returns
+    -------
+    state : ParticleState
+        ``state`` itself when nothing changes.
+    n : int
+        How many were put on the base.
+    """
+    nearest = np.full(state.n_particles, -1, dtype=np.int32)    # a released one has none yet
+    nearest[mask] = find_nearest_nodes(mesh, state.lon[mask], state.lat[mask])
+    tops, elem = tops_at(mesh, ceiling, state.lon, state.lat, nearest, mask)
+    dry = (elem >= 0) & (ceiling.layer[elem] == 0.0)
+    low = (state.z < tops) & ~dry
+    if dry.any():
+        status = np.where(dry, ParticleStatus.OUTSIDE, state.status).astype(state.status.dtype)
+        reason = state.failure_reason
+        if reason is not None:
+            reason = np.where(dry, StatusReason.OUT_OF_BOUNDS, reason).astype(reason.dtype)
+        state = state.replace(status=status, failure_reason=reason)
+    if low.any():
+        state = state.replace(z=np.where(low, tops, state.z))
+    return state, int(np.count_nonzero(low))
+
+
+def keep_below(before: ParticleState, state: ParticleState, mesh, ceiling: Ceiling
+               ) -> Tuple[ParticleState, np.ndarray, np.ndarray]:
+    """The rule of the module text for one step.
+
+    A particle at the wall gets the longitude, latitude, nearest node and element of the start
+    of the step; an ``ALIVE`` one keeps its new depth as far as the water column there goes.
+
+    Parameters
+    ----------
+    before, state : ParticleState
+        The state before the step function and after it (and after the rules of the coast).
+        ``state.elem``, when carried, is the element of the position in ``state``.
+    mesh : Mesh
+    ceiling : Ceiling
+        Of ``mesh``.
+
+    Returns
+    -------
+    state : ParticleState
+        ``state`` itself when no particle is changed; otherwise with new arrays.
+    tops : float64 (P,)
+        The top of the water (m) where each ``ALIVE``, ``SURFACED``, ``SETTLED`` and
+        ``BEACHED`` particle now is; 0.0 in the open sea and for every other particle.
+    what : int8 (P,)
+        :data:`WALL`, :data:`BASE` or 0.
+    """
+    tops, elem = tops_at(mesh, ceiling, state.lon, state.lat, state.nearest_node,
+                         in_set(state.status, _IN_WATER), elem=state.elem)
+    what = np.zeros(state.n_particles, dtype=np.int8)
+    i = np.flatnonzero(tops > 0.0)
+    status, above = state.status[i], tops[i] - state.z[i]
+    floats = status == ParticleStatus.SURFACED
+    if state.failure_reason is not None:
+        floats &= state.failure_reason[i] != StatusReason.ICEBERG
+    in_ice = (status == ParticleStatus.ALIVE) & (above > 0.0)
+    if not (floats.any() or in_ice.any()):
+        return state, tops, what
+    what[i[in_ice]] = BASE
+
+    # the element before the step: only where it decides
+    k = i[floats | (in_ice & (above > ceiling.layer[elem[i]]))]
+    lon0, lat0 = before.lon[k], before.lat[k]
+    node0 = find_nearest_nodes(mesh, lon0, lat0)
+    top0, elem0 = tops_at(mesh, ceiling, lon0, lat0, node0, np.ones(k.size, dtype=bool))
+    back = (state.status[k] == ParticleStatus.SURFACED) | (elem0 != elem[k])
+    k, node0, top0, elem0 = k[back], node0[back], top0[back], elem0[back]
+    what[k] = WALL
+    tops[k] = top0
+
+    out = {name: getattr(state, name).copy() for name in ("lon", "lat", "z", "nearest_node")}
+    out["lon"][k], out["lat"][k] = before.lon[k], before.lat[k]
+    out["nearest_node"][k] = node0
+    if state.elem is not None:
+        out["elem"] = state.elem.copy()
+        out["elem"][k] = elem0
+    base = what == BASE
+    out["z"][base] = tops[base]
+    alive = state.status[k] == ParticleStatus.ALIVE
+    bed = np.asarray(mesh.depth, dtype=np.float64)[node0]
+    # the top last: the bed of the nearest node may lie above it
+    out["z"][k[alive]] = np.maximum(np.minimum(state.z[k], bed), top0)[alive]
+    return state.replace(**out), tops, what
+
+
+def under_ice(state: ParticleState, mesh, ceiling: Ceiling) -> np.ndarray:
+    """Which particles in the water lie under ice, bool ``(P,)``, at any point of the step loop:
+    a particle released in this step has no nearest node yet."""
+    mask = in_set(state.status, _IN_WATER)
+    nearest, new = state.nearest_node, mask & (state.nearest_node < 0)
+    if new.any():
+        nearest = nearest.copy()
+        nearest[new] = find_nearest_nodes(mesh, state.lon[new], state.lat[new])
+    return tops_at(mesh, ceiling, state.lon, state.lat, nearest, mask)[0] > 0.0

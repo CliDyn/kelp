@@ -3722,6 +3722,19 @@ def _run_single_realization(
     coast_rule = mesh.sides is not None and (beach_enabled
                                              or bool(getattr(modules, "modules", ())))
     on_land = [0, 0]
+    # an ice shelf: the particles stay below its base (engine.ceiling), the seeds inside it are
+    # put on it.  A run on a mesh without cavities does not come there
+    ceiling = particle_ceiling(mode, [m.name for m in getattr(modules, "modules", ())], mesh)
+    place_released = None
+    if ceiling is not None:
+        from .engine import ceiling as ice_base
+        in_ice = [0, 0, 0]                              # seeds, steps at the face, onto the base
+        ever = np.zeros((2, init_state.n_particles), dtype=bool)
+
+        def place_released(state, mask):
+            state, n = ice_base.place_released(state, mask, mesh, ceiling)
+            in_ice[0] += n
+            return state
     # moving layers: the stretch at the end of the last step made
     stretch_end = None
     # what moves the particles without regard to the coast: icebergs, velocity terms and locks,
@@ -3892,6 +3905,8 @@ def _run_single_realization(
         # a resumed call: the exact origin the restart stores, not the one
         # recomputed from the call's start (bit for bit for any dt)
         t_g0 = float(record_t_g0)
+    if place_released is not None and start_step_i == 0:
+        state = place_released(state, state.status != ParticleStatus.NOT_RELEASED)
     if init_step is not None and start_step_i == 0:
         # the start pass of a fresh call: every particle already released
         # (a resumed call has the values of its restart)
@@ -4099,7 +4114,8 @@ def _run_single_realization(
         #    cut right before that step would end with another state.
         if run_record is None:
             state = _activate_and_init(state, global_step_i, init_step, _step_start(),
-                                       dt, direction, realization_id, particle_offset)
+                                       dt, direction, realization_id, particle_offset,
+                                       place_released)
 
         # Defaults: time-aware extras passed to integrator kwargs.  None
         # means steady mode (integrator ignores).
@@ -4221,7 +4237,8 @@ def _run_single_realization(
 
         if run_record is not None:
             state = _activate_and_init(state, global_step_i, init_step, _step_start(),
-                                       dt, direction, realization_id, particle_offset)
+                                       dt, direction, realization_id, particle_offset,
+                                       place_released)
 
         # In-run statistics: the forcing at the step start (the step's own
         # bracket; discrete mode: the step's record)
@@ -4481,10 +4498,10 @@ def _run_single_realization(
             state = _zero_velocity_diagnostics(state, vel)
 
         # Step particles (the step-start state is kept only for a running
-        # column step or the coast rules, and dropped after them: a dormant run
-        # holds no extra reference to it)
+        # column step or the rules of the coast and the ice, and dropped after
+        # them: a dormant run holds no extra reference to it)
         state_pre = (state if column_step is not None or coast_rule or coast_line is not None
-                     else None)
+                     or ceiling is not None else None)
         state_before = state if hold else None      # what an iceberg at a coast goes back to
         open_edges = beach_run_cfg.open_edges if beach_enabled else None
         if open_edges is not None:
@@ -4605,6 +4622,12 @@ def _run_single_realization(
             if ice_args is not None:
                 # the step left the water, as one that leaves the mesh does
                 ice_args.outside[state.status != _stepped] = 1
+        if ceiling is not None:
+            state, _tops, _what = ice_base.keep_below(state_pre, state, mesh, ceiling)
+            for _k, _code in enumerate((ice_base.WALL, ice_base.BASE)):
+                _hit = _what == _code
+                in_ice[1 + _k] += int(np.count_nonzero(_hit))
+                ever[_k] |= _hit
 
         # The vertical column step of the physics modules: after the step
         # function, before the periodic fold; its outcomes are the
@@ -5113,6 +5136,8 @@ def _run_single_realization(
                                              stretch=stretch_end)
                      if mesh.sides is not None and modules is None else 0)):
         print(_line)
+    if ceiling is not None and any(in_ice):
+        print(_ice_shelf_end_line(*in_ice, *ever.sum(axis=1), part=start_step_i > 0))
     if not no_records and _done < _rec_every:
         _due = f"the first record is due after step {_rec_every} (numerics.output_freq)"
         if forcing_used_up:
@@ -5337,6 +5362,24 @@ def _end_lines(state, done: int, planned: int, *, coast: bool,
         lines.append(f"  {'Ended early:':<19}{forcing_end}; {done} of {planned} steps made "
                      "(time.on_exhausted: stop; cycle repeats the records)")
     return lines
+
+
+def _ice_shelf_end_line(seeds: int, held: int, based: int, n_held: int, n_based: int, *,
+                        part: bool) -> str:
+    """What :mod:`kelp.engine.ceiling` did in a call, of which at least one count is not 0: the
+    seeds put on the base of the ice, the steps (and the particles) that ended at its face and
+    on its base; ``part``: the call goes on from a restart."""
+    said = []
+    if seeds:
+        said.append(f"{seeds} seeds inside the ice were put on its base")
+    came = []
+    if held:
+        came.append(f"{n_held} particles stopped at its face ({held} steps)")
+    if based:
+        came.append(f"{n_based} {'' if held else 'particles '}came onto its base ({based} steps)")
+    if came:
+        said.append(", ".join(came))
+    return f"    ice shelf: {'; '.join(said)}" + (" in this call" if part else "")
 
 
 def _write_summaries(writer, state, specs, traj_sel) -> None:
@@ -5904,18 +5947,22 @@ def _interp_velocity_at_time(
 # ---------------------------------------------------------------------------
 
 def _activate_and_init(state, global_step_i, init_step, t, dt, direction, real_id,
-                       particle_offset):
+                       particle_offset, place_released=None):
     """``activate_released`` of the step, then the init pass of the physics
     modules on the particles it released (``NOT_RELEASED`` before, ``ALIVE``
-    after); the same object when nothing is released."""
+    after); the same object when nothing is released.  ``place_released(state,
+    mask)``: on a mesh with ice-shelf cavities, before the init pass."""
     before = state.status
     state = activate_released(state, global_step_i)
-    if init_step is not None and state.status is not before:
+    if (init_step is not None or place_released is not None) and state.status is not before:
         newly = (before == ParticleStatus.NOT_RELEASED) & (state.status == ParticleStatus.ALIVE)
         if newly.any():
-            state = init_step.run(state, newly, g=global_step_i, t=t, dt=dt,
-                                  time_dir=direction, real_id=real_id,
-                                  particle_offset=particle_offset)
+            if place_released is not None:
+                state = place_released(state, newly)
+            if init_step is not None:
+                state = init_step.run(state, newly, g=global_step_i, t=t, dt=dt,
+                                      time_dir=direction, real_id=real_id,
+                                      particle_offset=particle_offset)
     return state
 
 
@@ -7088,7 +7135,7 @@ def _run_tracking(config, verbose, output_path, checkpoint_freq, temporal_interp
         seeds = seedcheck.check_seeds(
             mesh, _seed_lon, _seed_lat, _seed_z, three_d=three_d, dmin=config.numerics.Dmin,
             periodic_lon=windows[0], periodic_lat=windows[1],
-            ceiling=particle_ceiling(config, mesh))
+            ceiling=particle_ceiling(config.mode, config.modules, mesh))
         print(seedcheck.seeds_line(seeds, n_pulses))
         for text in seedcheck.seed_warnings(seeds, _seed_lon, _seed_lat, _seed_z):
             warnings.warn(text, UserWarning, stacklevel=2)
