@@ -488,13 +488,15 @@ def cell_elevation(mesh, state: ParticleState, mask: np.ndarray, stretch) -> np.
     depth at rest, it adds up to the depth of the water now.  0 outside ``mask``, on land and
     outside every cell."""
     from ..core.mesh import find_containing_elements
-    from ..numerics.side_velocity import cell_floor
     eta = np.zeros(state.n_particles, dtype=np.float64)
     nn = np.asarray(state.nearest_node)
     on = np.flatnonzero(mask & (nn >= 0))
     e, ok = find_containing_elements(mesh, state.lon[on], state.lat[on], nn[on])
-    J = np.where(ok, stretch[np.where(ok, e, 0)], 1.0)
-    eta[on] = np.nan_to_num((J - 1.0) * cell_floor(mesh, e, ok))
+    e, v = np.where(ok, e, 0), mesh.sides.vertical
+    levels = mesh.sides.cell_levels[e]
+    # the true depth: the floor of a porous cell is counted lower
+    rest = np.where(ok & (levels > 0), v.zw[levels - 1] + v.cell_bottom_e3[e], 0.0)
+    eta[on] = (stretch[e] - 1.0) * rest
     return eta
 
 
