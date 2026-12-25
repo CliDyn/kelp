@@ -107,7 +107,7 @@ def test_a_stray_mesh_key_changes_nothing(tmp_path, stray):
     ("fesom2", "nemo_grid", "x", "mesh.nemo_grid must be 'tpoint' or 'cgrid', got 'x'"),
     ("fesom2", "moving_layers", "off",
      "mesh.moving_layers applies to mesh.type 'nemo' or 'mitgcm' or 'oceananigans' only"),
-    ("nemo", "time_origin", "2024-01-01", "mesh.time_origin applies to mesh.type 'oceananigans' only"),
+    ("nemo", "time_origin", "2024-01-01", "mesh.time_origin applies to mesh.type 'oceananigans' or 'roms' only"),
 ])
 def test_option_refusals(tmp_path, mesh_type, key, value, text):
     for call in (lambda: _load(tmp_path, {"type": mesh_type, key: value}),
@@ -170,6 +170,27 @@ def test_what_the_oceananigans_reader_declares():
     assert default_time_averaging("oceananigans") == "instant"
     assert declaration("oceananigans").scalar_files(cfg.mesh.options)
     assert "constant az_const only" in var_az_refusal("oceananigans", cfg.mesh.options)
+
+
+def test_what_the_roms_reader_declares():
+    """Layers that follow the bottom; its options are recorded only where they are set."""
+    from datetime import date
+
+    from kelp.core.config import var_az_refusal
+    from kelp.readers import default_time_averaging
+    from kelp.readers._declare import declaration, record_mesh_section, vertical_form
+    cfg = AppConfig(mesh=MeshConfig(type="roms"))
+    assert cfg.numerics.uv_interp == "side" and vertical_form(cfg.mesh) == "terrain"
+    assert cfg.mesh.options == {"vertical_transform": None, "time_origin": None}
+    assert record_mesh_section(cfg.mesh) == {"type": "roms", **_SECTION}
+    set_ = MeshConfig(type="roms", options={"vertical_transform": 1})
+    assert record_mesh_section(set_) == {"type": "roms", **_SECTION, "vertical_transform": 1}
+    with pytest.raises(ValueError, match="mesh.vertical_transform must be None or 1 or 2, got 3"):
+        MeshConfig(type="roms", options={"vertical_transform": 3})
+    assert default_time_averaging("roms") == "instant" and declaration("roms").stamps_centred
+    assert "constant az_const only" in var_az_refusal("roms", cfg.mesh.options)
+    raw = {"mesh": {"type": "roms", "time_origin": date(2020, 1, 2)}}
+    assert declaration("roms").normalise_yaml(raw)["mesh"]["time_origin"] == "2020-01-02"
 
 
 def test_an_option_of_one_reader_stays_in_its_records(monkeypatch):

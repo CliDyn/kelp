@@ -864,6 +864,14 @@ dev_readers_fesom:
   - src/kelp/readers/fesom2.py:_elem_level_metadata
   doc: docs/dev/readers/fesom.md
   verified_at: a85431d
+dev_readers_roms:
+  code:
+  - src/kelp/readers/roms/reader.py:RomsReader
+  - src/kelp/readers/roms/_grid.py:load_grid
+  - src/kelp/readers/roms/_grid.py:build_mesh
+  - src/kelp/readers/roms/_declare.py
+  doc: docs/dev/readers/roms.md
+  verified_at: 4624658e
 dev_readers_fesom14:
   code:
   - src/kelp/readers/fesom14/

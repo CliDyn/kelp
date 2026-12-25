@@ -96,6 +96,16 @@ class ReaderDeclaration:
     computes_w: Callable[[Mapping[str, Any]], bool] = lambda options: False
 
 
+def origin_as_text(raw: dict) -> dict:
+    """``ReaderDeclaration.normalise_yaml`` of a reader with the option ``time_origin``: YAML reads an
+    unquoted date as a date, the option is kept as text."""
+    mesh = raw.get("mesh")
+    origin = mesh.get("time_origin") if isinstance(mesh, dict) else None
+    if hasattr(origin, "isoformat"):
+        return {**raw, "mesh": {**mesh, "time_origin": origin.isoformat()}}
+    return raw
+
+
 def declaration(mesh_type: str) -> ReaderDeclaration:
     """The declaration of the reader ``mesh_type``; an empty one for a reader
     without, or an unknown name (refused where the reader is looked up)."""

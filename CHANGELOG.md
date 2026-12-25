@@ -29,6 +29,10 @@ the tracker was developed privately from 2026-06.
   (`docs/oceananigans.md`, skill `kelp-oceananigans`, `examples/config_oceananigans.yaml`). 2-D and 3-D on the C-grid of the
   model, w from the flow through the sides, layers at rest or moving with `eta` (`mesh.moving_layers`), dates from the
   attribute `start_date` or from `mesh.time_origin`, averages without the snapshot of the start. Tested on synthetic files.
+- **`mesh.type: roms`**: NetCDF output of ROMS (Rutgers, UCLA) and CROCO, history or averages (`docs/dev/readers/roms.md`). 2-D and
+  3-D on the C-grid of the model, with its layers that follow the bottom and move with `zeta`; w from the flow through the sides; river
+  sides open. `mesh.vertical_transform` for files without `Vtransform`, `mesh.time_origin` for a clock without a date. Refused in 3-D:
+  cells that fall dry, ice shelves, a moving bed, physics modules and `var_az`.
 - **`mode.w_source: zero`**: a 3-D run in water without vertical motion, for every reader; no w is needed in the files
   (`docs/vertical.md` §3.1). `file` says that w comes from the files. The output has the attribute `w_source` when the key is set. The
   refusals of a missing w (FESOM2, FESOM-C, HEALPix, `lonlat_centre`) name the key.

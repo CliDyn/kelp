@@ -7,7 +7,7 @@
 ## readers/
 
 - **`readers/__init__.py`** — the registry (`get_reader("fesomc" | "fesom2" | "fesom14" |
-  "nemo" | "mitgcm" | "oceananigans" | "lonlat_centre" | "healpix")`) and shared helpers: engine detection, the time axis and its
+  "nemo" | "mitgcm" | "oceananigans" | "lonlat_centre" | "roms" | "healpix")`) and shared helpers: engine detection, the time axis and its
   epoch, the sign rule for W in the file; the reader hook `prepare` (`_prepare_dataset`,
   which passes the run's mode to a hook that takes `mode_cfg`)
   and the stamp options with their rules (`_time_option_kwargs`; passed to a reader
@@ -110,8 +110,8 @@
 - **`readers/_raster.py`** — `QuadGrid`, `QuadIds`, `build_quad_mesh`: the
   quadrilateral mesh with its `SideGrid` from single cells (wet cells, one ring of
   land cells); `RasterGrid`, `RasterIds`, `build_raster_mesh`: the same from a raster
-  of cell corners. Used by `readers/mitgcm/`, `readers/oceananigans/` and
-  `readers/lonlat_centre/`. Notes:
+  of cell corners. Used by `readers/mitgcm/`, `readers/oceananigans/`,
+  `readers/lonlat_centre/` and `readers/roms/`. Notes:
   [readers/cgrid.md](../readers/cgrid.md).
 - **`readers/_tiles.py`** — grids stored as several tiles: `corners_from_sw`,
   `join_corners`, `sides_across`, `without_corner`, `tile_dim`, `tiles_first`. Used by
@@ -154,6 +154,10 @@
   with `DECLARATION`; `_grid.py` with `ReaderData`, `Currents`, `find_velocity`, `open_currents`, `load`;
   `reader.py` with `LonLatCentreReader`): side speeds as means of two centres, w from the files. Notes:
   [readers/cgrid.md](../readers/cgrid.md); user page [../lonlat_centre.md](../../lonlat_centre.md).
+- **`readers/roms/`** — ROMS and CROCO (a package: `_declare.py` with `DECLARATION`, options `vertical_transform` and
+  `time_origin`; `_grid.py` with `Layers`, `Grid`, `Rim`, `ReaderData`, `load_grid`, `build_mesh`; `reader.py` with
+  `RomsReader`): layers that follow the bottom, W from continuity, river sides. Notes:
+  [readers/roms.md](../readers/roms.md).
 - **`readers/_w_source.py`** — `no_water_w`, `refuse_w_source`, `w_source_line`, `ZERO_HINT` for
   `mode.w_source`. Notes: [readers/interface.md](../readers/interface.md).
 

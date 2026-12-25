@@ -21,7 +21,7 @@ from . import SCALARS_HINT, _detect_engine, files_text
 from ._sides import gather, refuse_other_times, refuse_speeds_on_land
 from ._tiles import tile_dim, tiles_first
 
-__all__ = ["cell_scalars", "decode", "files", "held", "holders", "is_time", "join", "open_raw_file",
+__all__ = ["cell_scalars", "decode", "files", "held", "holders", "is_time", "iso_date", "join", "open_raw_file",
            "open_scalars", "side_speeds", "with_dims"]
 
 
@@ -50,6 +50,16 @@ def files(spec, key: str, head: str) -> List[str]:
 def open_raw_file(path) -> xr.Dataset:
     """One file as it is: only the variables of the run are decoded (:func:`decode`)."""
     return xr.open_dataset(path, engine=_detect_engine(path), decode_cf=False)
+
+
+def iso_date(text, what: str, head: str) -> Optional[str]:
+    """The date ``text`` of the key or attribute ``what`` as ISO text, None for none."""
+    if text is None:
+        return None
+    try:
+        return np.datetime64(str(text), "us").item().isoformat()
+    except (ValueError, AttributeError):
+        raise ValueError(f"{head}: {what} {text!r} is no date; write it as 2024-01-01T00:00:00") from None
 
 
 def is_time(dim, time_dims: Sequence[str]) -> bool:

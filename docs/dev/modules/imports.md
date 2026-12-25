@@ -111,6 +111,9 @@ readers/oceananigans/     ← _declare.py: readers._declare; _grid.py: mesh, _ra
 readers/lonlat_centre/    ← _declare.py: readers._declare; _grid.py: geometry, mesh, readers helpers, _lonlat, _raster,
                             _records, _sides (numpy, xarray; lazy: fesom2 rotation helpers, rotation); reader.py: io,
                             mesh, readers helpers, _records, _sides, _w_source, _grid (numpy, xarray)
+readers/roms/             ← _declare.py: readers._declare; _grid.py: mesh, _raster, _records, _sides (numpy, xarray);
+                            reader.py: io, mesh, readers helpers, _records, _sides, _grid (numpy, xarray; lazy: fesom2
+                            rotation helpers, rotation)
 readers/_w_source.py      ← nothing (used by the readers, side_checks, tracking and cli)
 tracking.py               ← config, geometry, io, mesh, particles, properties, release, engine.status,
                             diffusion, integrators, vertical_uv, readers, side_checks (lazy: writers, shared_fields,
