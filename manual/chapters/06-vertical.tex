@@ -450,8 +450,9 @@ first two layers, from \SI{16}{\metre} to \SI{5}{\metre} at \SI{30}{\metre}, and
 \SI{25}{\kilo\metre} and \SI{0.7}{\kilo\metre} at \SI{5}{\metre}, \SI{2.6}{\kilo\metre} and \SI{1.6}{\kilo\metre} at
 \SI{30}{\metre}, \SI{8.7}{\kilo\metre} and \SI{5.7}{\kilo\metre} on the shelf, and \SI{1.8}{\kilo\metre} and
 \SI{1.7}{\kilo\metre} at \SI{300}{\metre}. The particles of the model are one more interpolation, not the truth. The
-price of \conf{linear} in this test was water made or lost inside a layer: up to \SI{3}{\percent} a day in single records, below
-\SI{1}{\percent} a day in the mean of the month. We advise \conf{linear} for tracks near the surface and in strong shear,
+price of \conf{linear} is that the flow inside a layer is not exactly free of divergence: next to an interface it is off by up
+to half the difference between the two layers, with opposite signs above and below a centre, so that it nearly cancels over a
+layer. We advise \conf{linear} for tracks near the surface and in strong shear,
 and \conf{layer} for transports and volumes.
 
 \codeanchor{\fn{\_side\_speed} in \srcfile{numerics/side\_velocity.py}, called by the kernel of the step

@@ -190,11 +190,12 @@ it exactly in either mode.
 
 **Cell sides** (C-grids: NEMO `cgrid`, MITgcm, Oceananigans, currents at cell centres). No table is built;
 `mode.uv_vertical: linear` works on every side of a cell by itself. The speed follows straight lines between the centres of
-the layers of this side, with the thickness the side has in each layer (a partial lowest layer counts with its own
-thickness). At the interface between the layers `k-1` and `k`, of the thicknesses `h`, the speed is
+the layers of this side, with the thickness the side has in each layer (a partial lowest layer with its own). The place inside a
+layer is the fraction of the layer of the particle's cell: a thinner side is stretched over it, as with `layer`. At the interface between the layers `k-1` and `k`, of the thicknesses `h`, the speed is
 `(u[k-1] h[k] + u[k] h[k-1]) / (h[k-1] + h[k])`. Above the centre of the first layer and below the centre of the last
 open layer of the side the speed is that of the layer. A side that is closed in the layer of the particle lets nothing
-through, and a layer in which the side is closed is not used for the layers above it. Between two opposite sides of a cell the
+through, and a layer in which the side is closed is not used for the layers above it (except at the open edge of a cut-out: the floor
+beyond it is not known). Between two opposite sides of a cell the
 speed is interpolated as before (`velocity_interpolation.md` §8). `numerics.uv_interp` stays unset (`side`); `euler`, `rk2` and
 `rk4` run, forward and backward, also with layers that move with the sea surface. There the rule is exact where all layers of
 a side are stretched by one factor. With the side thickness `layer` the lowest, partial layer can have another factor than the
@@ -202,8 +203,8 @@ layer above it; the speed near this one interface is then off by a part of the d
 
 **`layer` or `linear` on a C-grid?** The vertical velocity is the same with both: it balances the flow of whole layers. `layer`
 (the default) keeps the volume of every cell. With `linear` the flow inside a layer is not exactly free of
-divergence: in the test below, water made or lost inside a layer was up to 3 % a day in single records and below 1 % a day in the mean of the
-month. The test compares with the particles that Oceananigans moved itself (own test case, 60 x 60 x 15
+divergence: next to an interface it is off by up to half the difference between the two layers, with opposite signs above and below a
+centre, so that it nearly cancels over a layer. The test compares with the particles that Oceananigans moved itself (own test case, 60 x 60 x 15
 cells, first layer 5 m thick, 2000 particles, 30 days, layers that move). Median distance after 1 day / 30 days:
 
 | Start | `layer` | `linear` |
