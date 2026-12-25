@@ -20,8 +20,9 @@ The rules come from `docs/configuration.md`; [SKILL.md](../SKILL.md) step 4 name
   `w` in `statistics` items is then refused.
 - Vertical mixing = `diffusion.az_enabled: true` + `az_const` (m^2/s; or
   `var_az` on FESOM2 z-levels, on FESOM-C sigma (a variable on nodes and
-  interfaces such as `snu`, the eddy viscosity; the tracer diffusivity `Kv`
-  is 1e-4 of it by default; `Av` is on elements and refused) and on NEMO
+  interfaces: the eddy viscosity `snu` or the tracer diffusivity `Kv`, which
+  is `snu` times `PR_num` of the model's code, `docs/diffusion.md` §7; `Av` is on
+  elements and refused) and on NEMO
   `cgrid` 3-D W points, naming the `grid_W` file in `data.ncinput_scalars`
   for NEMO): 3-D only, requires `enabled: true`, rejected with `em`/`m1`;
   `az_const: 0` with no `var_az` is silently dormant; MITgcm, HEALPix and

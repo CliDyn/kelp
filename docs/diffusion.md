@@ -509,12 +509,12 @@ Two sources are selected per run:
     horizontal interpolation).
   - On **FESOM-C**, the variable stands on the nodes and on the interfaces between
     the sigma layers, `(time, sigma, node)` or `(time, node, sigma)`, as the
-    vertical velocity `w`, in the files of `data.ncinput` or `data.ncinput_w`. The
-    output list of the model offers the eddy viscosity `snu` there. The diffusivity
-    of the model's tracers, `Kv`, is `snu` times a constant of the model's code
-    (`PR_num`, 1e-4 unless it was changed) and is not in that list. With `snu` the
-    particles mix as the momentum does, with `Kv` ten thousand times more slowly,
-    so choose which one your question needs. The viscosity `Av` is on the
+    vertical velocity `w`, in the files of `data.ncinput` or `data.ncinput_w`. It is the
+    eddy viscosity `snu` or the diffusivity of the model's tracers `Kv`, whichever the
+    output holds. In the model's code `Kv` is `snu` times the constant `PR_num`, which
+    was 0.5 in one copy of the code and 1e-4 in another. Look it up in the source of
+    your run (`fv_var.F90`): with the small value `Kv` hardly mixes the particles, and
+    `snu` or a field of your own is the better choice. The viscosity `Av` is on the
     elements. A variable on the layers or on the
     elements is refused with a text that says where it stands. A missing value
     counts as no mixing. `mode.max_levels` cuts it like `w`: the last kept
