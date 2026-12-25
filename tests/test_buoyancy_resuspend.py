@@ -391,6 +391,7 @@ def test_a_resumed_run_with_another_rate_is_refused(tmp_path):
         main(["run", str(cfg), "--resume", "--stop-every", "2"])
 
 
+@pytest.mark.chain
 def test_shards_equal_the_whole(tmp_path):
     """Two shards of the seeds merged equal the whole run byte for byte.
     Mutant: the ``post_step`` kernels called without the particle offset -> red."""

@@ -262,6 +262,7 @@ def test_a_diameter_per_grain(tmp_path):
     base._assert_bracketed(tmp_path / "run" / "out.nc")
 
 
+@pytest.mark.chain
 def test_a_cut_run_with_a_settling_law_equals_the_whole(tmp_path):
     """Sand of 63 um with Stokes' law under waves with a gap: the run cut in the middle equals the
     whole, both counts included.  Mutant: no lift-off kernels for a settling law -> red."""
