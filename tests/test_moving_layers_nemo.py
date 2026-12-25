@@ -295,7 +295,7 @@ def _told(capsys):
 
 
 def test_what_switches_it_on(tmp_path, capsys):
-    """One look at the first, middle and last record decides for all of them."""
+    """One look at a few records decides for all of them."""
     folder = {n: tmp_path / n for n in ("middle", "rest", "none")}
     for f in folder.values():
         f.mkdir()
@@ -313,7 +313,8 @@ def test_what_switches_it_on(tmp_path, capsys):
         assert not {"e3t", "e3u", "e3v"} & set(ds.variables)
         vel = plain[name] = NemoReader.read_velocities(ds, 1, mesh, config.mode)
         assert vel.stretch is None
-        assert _told(capsys) == {"rest": [], "none": [
+        assert _told(capsys) == {"rest": [
+            "moving layers: at rest (e3t of 3 of 3 records is that of the mesh file)"], "none": [
             "moving layers: no thickness (e3t) in the grid_T files; the layers are taken at rest"]}[name]
     for field in ("u", "w"):
         np.testing.assert_array_equal(getattr(plain["rest"], field), getattr(plain["none"], field))
@@ -385,7 +386,7 @@ def test_the_better_side_rule_is_named(tmp_path, capsys):
     mesh, _, _ = _quiet(f.data, f.mesh)
     (line,) = _told(capsys)
     assert mesh.sides.moving.side_thickness == "layer"
-    assert "(4 of 6 records)" in line and "side thickness: layer rule (surface residual " in line
+    assert "(6 of 6 records)" in line and "side thickness: layer rule (surface residual " in line
     assert float(line.split("residual ")[1].split()[0]) < 1e-15
     column = float(line.split("column rule ")[1].split(")")[0])
     assert column > 1e-5
@@ -464,3 +465,19 @@ def test_a_bare_off_is_off(tmp_path):
     path.write_text("mesh: {type: nemo, meshpath: m.nc, nemo_grid: cgrid, moving_layers: off}\n"
                     "data: {ncinput: a.nc, inicloud: s.dat}\nmode: {}\nnumerics: {}\ntime: {}\n")
     assert load_config(str(path)).mesh.options["moving_layers"] == "off"
+
+
+def test_a_tide_that_is_at_rest_in_the_records_looked_at_first(tmp_path, capsys):
+    """Half periods of a tide between the first, the middle and the last record: all three are at
+    mean water.  Mutant: only these three looked at -> layers at rest, and nothing said."""
+    k = np.arange(13)
+    f = nemo_files(tmp_path, stretch=1.0 + 0.1 * np.sin(np.pi * k / 6), records=k.size)
+    mesh = _open(f.data, f.mesh)[0]
+    assert mesh.sides.moving is not None and _told(capsys)[0].startswith("moving layers: J from 0.9")
+
+
+def test_layers_at_rest_are_told(tmp_path, capsys):
+    """Files with an ``e3t`` that stands still."""
+    f = nemo_files(tmp_path, stretch=1.0, records=5)
+    assert _open(f.data, f.mesh)[0].sides.moving is None
+    assert _told(capsys) == ["moving layers: at rest (e3t of 5 of 5 records is that of the mesh file)"]

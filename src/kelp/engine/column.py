@@ -694,9 +694,9 @@ class ColumnStep:
         return state.replace(z=z_out), StatusProposal(status=status, reason=reason)
 
     def _tell_thinner(self, stretch: np.ndarray) -> None:
-        """One warning in a run, at the first particles whose layers are thinner than those the
-        sub-steps were chosen for."""
-        if stretch.size and stretch.min() < self._least * (1.0 - 1e-6):
+        """One warning in a run, at the first particles whose layers are more than 5 % thinner than
+        those the sub-steps were chosen for."""
+        if stretch.size and stretch.min() < 0.95 * self._least:
             warnings.warn(
                 f"moving layers: particles are where the layers are {stretch.min():.3g} times as "
                 f"thick as at rest, thinner than in the records looked at before the run "
