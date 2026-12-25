@@ -701,7 +701,7 @@ dev_modules_imports:
   code:
   - src/kelp/tracking.py:run_tracking
   doc: docs/dev/modules/imports.md
-  verified_at: a85431d
+  verified_at: adb4958
 dev_modules_numerics:
   code:
   - src/kelp/numerics/integrators.py:euler_step
@@ -1279,7 +1279,7 @@ lonlat_centre:
   - src/kelp/readers/_w_source.py
   - src/kelp/readers/lonlat_centre/_declare.py
   doc: docs/lonlat_centre.md
-  verified_at: 4a4bb97
+  verified_at: adb4958
 mitgcm:
   code:
   - src/kelp/readers/mitgcm/reader.py:MitgcmReader
@@ -1385,7 +1385,7 @@ oceananigans:
   - src/kelp/readers/oceananigans/_grid.py:build_mesh
   - src/kelp/readers/oceananigans/_declare.py
   doc: docs/oceananigans.md
-  verified_at: 4a4bb97
+  verified_at: adb4958
 oil:
   code:
   - src/kelp/modules/oil.py:Oil
@@ -1764,7 +1764,7 @@ validation_and_performance:
   - tests/test_diffusion.py
   - tests/test_integrators_time_aware.py
   doc: docs/validation_and_performance.md
-  verified_at: f1238c6
+  verified_at: adb4958
 velocity_interpolation:
   code:
   - src/kelp/numerics/interpolate.py:_interp_leastsq_core
@@ -1799,7 +1799,7 @@ vertical:
   - src/kelp/numerics/vertical_uv.py:uv_bracket
   - src/kelp/readers/_w_source.py
   doc: docs/vertical.md
-  verified_at: 4a4bb97
+  verified_at: adb4958
 w_reconstruction:
   code:
   - src/kelp/w_reconstruct.py:reconstruct_w
