@@ -84,7 +84,7 @@ The effect falls fast with depth. Over sand of 0.2 mm (critical stress 0.18 N mâ
   | 5 s | 0.075 m | 0.147 m/s | 0.074 m/s |
   | by hand | | 0.149 m/s | 0.074 m/s |
 
-- **Time step against the rest on the bed:** a grain is never lifted in the step in which it settles. Where the stress is several times the critical stress, a grain rests for only a few steps, and its time in the water comes out too short, also with the step chosen above: by about a tenth when a grain has a chance of 0.2 to be lifted in a step at rest, by up to 40 % when it is lifted almost at once. The end of the run counts the lifts that came in the first step at rest and warns above 30 %, with the largest error this can make. Then take a smaller `dt` and compare with half the step.
+- **Time step against the rest on the bed:** a grain is never lifted in the step in which it settles. Where the stress is several times the critical stress, a grain rests for only a few steps, and its time in the water comes out too short, also with the step chosen above: by about a tenth when a grain has a chance of 0.2 to be lifted in a step at rest, by up to a half when it is lifted almost at once. The end of the run counts the lifts that came in the first step at rest and warns above 30 %, with the largest error this can make. Then take a smaller `dt` and compare with half the step.
 - **Layers:** a second warning says that a grain crosses a large part of a layer in one step. It is often stricter than needed. Test with half the step ([running.md](running.md), "Time step").
 
 ## 7. Reading the result

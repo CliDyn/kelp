@@ -398,14 +398,16 @@ def test_crossing_eligibility_mobile(tmp_path, sandbox):
     its row stream or faces.  Step 0: p0 and p5 become SURFACED and p1 and
     p2 SETTLED where they stand.  Step 1, each particle from 4.1 E to 4.9 E
     (p1 stays): p0 SURFACED -> SURFACED (counted), p1 SETTLED -> SETTLED not
-    moved, p2 SETTLED -> SETTLED moved by hand (not counted), p3 ALIVE ->
+    moved, p2 SETTLED -> ALIVE lifted from 25 m to 15 m where it stands
+    (counted upward through the horizon), p3 ALIVE ->
     RETIRED (counted), p4 ALIVE -> OUTSIDE (not counted), p5 SURFACED ->
     SETTLED (counted), p6 ALIVE -> ALIVE (counted), p7 ALIVE -> SURFACED up
     from 25 m to 0 m (counted on the line and upward through the horizon).
     The ``face_transports`` divergence equals the step starts minus the step
     ends per cell of the eligible steps.
 
-    Red on the pre-step rule ``== ALIVE`` (p0 and p5 not counted) and on the
+    Red on the pre-step rule ``== ALIVE`` (p0 and p5 not counted), on a
+    rule without SETTLED (p2 not counted) and on the
     post-hook set of earlier versions (p3, p5, p7 not counted)."""
     lat = [3.3 + 0.5 * i for i in range(8)]                # one grid row each
     section = {"grids": {"f": _FGRID}, "items": [
@@ -415,28 +417,28 @@ def test_crossing_eligibility_mobile(tmp_path, sandbox):
          "log": True},
         {"name": "ft", "type": "face_transports", "grid": "f"}]}
     store = tmp_path / "x.zarr"
-    z0 = [10.0] * 7 + [25.0]
+    z0 = [10.0, 10.0, 25.0] + [10.0] * 4 + [25.0]
     stats, init = hand(tmp_path, section, [4.1] * 8, lat, [0] * 8, modules=ALL_THREE,
                        three_d=True, z=z0, output_path=str(store))
-    lon1 = [4.9, 4.1, 4.9, 4.9, 4.9, 4.9, 4.9, 4.9]
-    z_s0 = [0.0, 10.0, 10.0, 10.0, 10.0, 0.0, 10.0, 25.0]
-    z_s1 = [0.0, 10.0, 10.0, 10.0, 10.0, 0.0, 10.0, 0.0]
+    lon1 = [4.9, 4.1, 4.1, 4.9, 4.9, 4.9, 4.9, 4.9]
+    z_s0 = [0.0, 10.0, 25.0, 10.0, 10.0, 0.0, 10.0, 25.0]
+    z_s1 = [0.0, 10.0, 15.0, 10.0, 10.0, 0.0, 10.0, 0.0]
     drive_steps(stats, init, [
         {"lon": [4.1] * 8, "lat": lat, "z": z_s0,
          "status": [SURFACED, SETTLED, SETTLED, ALIVE, ALIVE, SURFACED, ALIVE, ALIVE]},
         {"lon": lon1, "lat": lat, "z": z_s1,
-         "status": [SURFACED, SETTLED, SETTLED, RETIRED, OUTSIDE, SETTLED, ALIVE, SURFACED]},
+         "status": [SURFACED, SETTLED, ALIVE, RETIRED, OUTSIDE, SETTLED, ALIVE, SURFACED]},
     ])
     eligible = [0, 3, 5, 6, 7]
     assert int(_dense(stats, "x")["count"].sum()) == len(eligible)
-    assert _dense(stats, "h")["count"].tolist() == [0, 1]
+    assert _dense(stats, "h")["count"].tolist() == [0, 2]
     stats.commit(1)
     res = open_statistics(str(store))
 
     def rows(name, col):
         return np.concatenate([b[col] for b in res.rows(name)] or [np.zeros(0)]).tolist()
     assert sorted(rows("x", "particle")) == eligible
-    assert rows("h", "particle") == [7] and rows("h", "direction") == [1]
+    assert rows("h", "particle") == [2, 7] and rows("h", "direction") == [1, 1]
     ds = res.items["ft"]
     assert int(ds["east"].sum()) == len(eligible) and int(np.abs(ds["north"]).sum()) == 0
     div = analysis.face_divergence(res, "ft")["divergence"].values

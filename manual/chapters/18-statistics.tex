@@ -289,7 +289,8 @@ after \code{expired} when \conf{time.max\_age\_days} is set):
   \item \code{crossings}, \code{horizon\_crossings} and \code{face\_transports} count moved steps whose
     pre-step status is \code{ALIVE}, \code{SURFACED} or \code{SETTLED} and whose post-hook status is neither
     \code{OUTSIDE} nor \code{NOT\_RELEASED}. A \code{SETTLED} particle moves only up and down: when it is lifted
-    off the bed, and with a bed whose depth changes with the sea level (moving layers).
+    off the bed, and with a bed whose depth changes with the sea level (moving
+    layers, FESOM-C).
   \item \code{sums} stays restricted to \code{ALIVE} (both ends \code{ALIVE} for \code{delta\_<name>}):
     \code{SURFACED}, \code{SETTLED} and \code{RETIRED} particles are not summed.
   \item The six item types \code{field\_events}, \code{field\_excursions}, \code{regions}, \code{age\_moments},

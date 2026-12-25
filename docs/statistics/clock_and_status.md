@@ -219,7 +219,7 @@ corresponding labels in code order (6, 7, 8) after the base entries (and after
   status is not `OUTSIDE` or `NOT_RELEASED` (`ALIVE`, `BEACHED`, `EXPIRED`,
   `SURFACED`, `SETTLED` or `RETIRED`, [§6.15](transports.md)). A `SETTLED` particle moves only
   up and down: when it is lifted off the bed (`modules.buoyancy.resuspend`), and with a bed whose depth changes
-  with the sea level (moving layers). On a crossing row of a `SURFACED`
+  with the sea level (moving layers, FESOM-C). On a crossing row of a `SURFACED`
   particle, `log_properties: [w]` carries the flow's vertical velocity `w`,
   blended to the crossing from the two step-end samples like every logged
   property, each taken at the particle's depth (`z = 0` at an end where it is
