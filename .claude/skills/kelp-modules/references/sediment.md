@@ -45,7 +45,8 @@ modules:
 ## Checks before the run
 
 1. Records of the current: hourly where there are tides. Daily means lose the peaks of the stress; tell the owner.
-2. On `fesomc` keep `mode.max_levels: null`: the lowest layer is needed. A warning says when that layer is so thick that
+2. On `fesomc` set `numerics.w_interp: barycentric` (the bed of the mesh, not a plane through its nodes) and keep
+   `mode.max_levels: null`: the lowest layer is needed. A warning says when that layer is so thick that
    the logarithmic profile behind `roughness` no longer holds; report it.
 3. `kelp info` prints `grains leave the bed where the current of the lowest layer exceeds ... cm/s`. Compare it with the
    speed near the bed in the data. If the data never reach it, nothing will be lifted.
@@ -66,4 +67,5 @@ modules:
 4. A grain can settle many times. Take the final deposit from `end_record: true` of the statistics, not from the
    transition `alive_to_settled`, which counts every arrival.
 5. In the handback name the source of every value, the spread over `rate` and `height`, and the limits: no more mixing by
-   waves, no clumping, no sand rolling along the bed, no limited stock, no change of the bed (`docs/sediment.md` §8).
+   waves, no clumping, no sand rolling along the bed, no limited stock, no change of the bed, too little lift on
+   tidal flats next to dry cells (`docs/sediment.md` §8).

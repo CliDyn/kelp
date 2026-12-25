@@ -63,6 +63,8 @@ One number holds for all grains. For one value per grain write `critical_stress:
 - `kelp info` prints the threshold as a current, the drag coefficient and `z_b` at the median depth.
 - FESOM-C takes its own lowest layer to be at least its smallest water depth thick when it computes the friction at the bed. In very shallow water its stress is therefore smaller than the one here. To follow the ocean model with one number, give `drag_coefficient`.
 - Where the water is no deeper than `numerics.Dmin`, the bed counts as dry and no grain is lifted, with either key.
+- Set `numerics.w_interp: barycentric`. It gives the depth of the water at the grain exactly as the mesh has it. The default `leastsq` lays a plane through the nodes around the grain: grains then rest up to half a metre above or below the bed of the mesh where it is 6 m deep, and about a metre on a tidal flat.
+- The stress on a tidal flat comes out too small. The speed near the bed is an average over the cells around the grain (`uv_interp: leastsq`), and dry cells enter it with the speed zero that the ocean model writes there. In a run over one day on a flat with narrow channels silt was lifted 0.1 times per grain; with the speed of the cell itself it would have been 6 times. Away from dry cells the number of lifts agreed with the formula within 4 %. So do not draw conclusions on flats that fall dry.
 
 ## 4. `rate` and `height`
 
@@ -128,6 +130,7 @@ A grain can settle many times, so `alive_to_settled` counts arrivals, not grains
 - Sand that rolls or hops along the bed is not described. A resting grain does not move.
 - The stock of the bed has no limit, and grains neither bury each other nor protect each other.
 - The sea bed does not change, neither its height nor its roughness. The depth of the water above it changes with the tide only on NEMO output with moving layers ([nemo/moving_layers.md](nemo/moving_layers.md)) and on FESOM-C; elsewhere the waves act on the depth at rest, which matters where the tide is a large part of the depth.
+- Next to cells that fall dry the stress is too small, because their zero speed enters the average (§3).
 - Meshes with z-levels (FESOM2, HEALPix with `healpix_geometry: dual`), C-grids (NEMO with `nemo_grid: cgrid`, MITgcm) and sigma layers (FESOM-C) only. FESOM 1.4, 2-D and backward runs are refused, and so are `integrator: rk45`, `temporal_reconstruction: pchip` and, on sigma layers, a `mode.max_levels` that leaves out the lowest layer.
 
 ## 9. References
