@@ -1007,7 +1007,8 @@ def _apply_split_az_kick(pre_state: ParticleState,
                          Dmin: float = 0.5,
                          z0b_min: float = 0.1,
                          sigma_col=None,
-                         column: Optional["SideColumn"] = None) -> ParticleState:
+                         column: Optional["SideColumn"] = None,
+                         tops: Optional[np.ndarray] = None) -> ParticleState:
     """Apply the vertical Az kick after the deterministic step (+ the
     horizontal split kick), TODO 2.2b.  On sigma meshes the reflective
     bounds are the particle's END-of-step column (``sigma_col = (eta_end,
@@ -1017,7 +1018,9 @@ def _apply_split_az_kick(pre_state: ParticleState,
     :class:`.side_velocity.SideColumn`): the kick reads Az in that cell
     (``mesh.sides.az_columns``) and folds at that bed; particles on land and
     SURFACED ones (``diffusion.surfaced``) get none.  With moving layers the
-    field is read on the axis at rest (``column.stretch``).
+    field is read on the axis at rest (``column.stretch``).  On a z-level mesh with ice-shelf
+    cavities ``tops`` ``(P,)`` is the top of each particle's column (m; 0 in the open sea): the
+    kick folds there and at the bed of the nearest node, or at the top where that bed lies above it.
 
     A constant source: ``Δz = sqrt(2·Az·|dt|)·ξ``; a field:
     :func:`.diffusion.az_field_kick`, which keeps an even column even.
@@ -1099,15 +1102,18 @@ def _apply_split_az_kick(pre_state: ParticleState,
     else:
         has_field = az_field is not None
         field = az_field if has_field else _AZ_DUMMY_FIELD
-        if n_sub > 1:
+        if n_sub > 1 or tops is not None:
+            # with tops also for one kick: the loop takes the top of each particle
             z_levels = _get_z_levels(mesh)
             top = float(z_levels[0])
-            bed = np.full(post_det.n_particles, top)
+            bed = (np.full(post_det.n_particles, top) if tops is None
+                   else np.array(tops, dtype=np.float64))
             bed[alive] = np.maximum(
-                np.asarray(mesh.depth, dtype=np.float64)[post_det.nearest_node[alive]], top)
+                np.asarray(mesh.depth, dtype=np.float64)[post_det.nearest_node[alive]],
+                bed[alive])
             return post_det.replace(z=_az_sub_steps(
                 post_det.z, alive, bed, top, post_det.nearest_node, az_field, az_const, z_levels,
-                abs(sdt), n_sub, diffusion, z_out))
+                abs(sdt), n_sub, diffusion, z_out, tops=tops))
         _loop_az_kick_zlevel(
             post_det.z, alive, post_det.nearest_node, has_field,
             np.ascontiguousarray(field), az_const,
@@ -1120,15 +1126,17 @@ def _apply_split_az_kick(pre_state: ParticleState,
 
 
 def _az_sub_steps(z, alive, bed, top, index, az_field, az_const, z_levels, dt, n_sub, diffusion,
-                  z_out, stretch=None):
+                  z_out, stretch=None, tops=None):
     """The kick of :func:`_apply_split_az_kick` in ``n_sub`` equal parts of ``dt`` seconds
     (:func:`.az_substeps.az_sub_steps`): the new depths, written into ``z_out``.
 
     ``index`` is each particle's column (a node or a cell) of ``az_field``, whose interfaces
     are ``z_levels``; ``bed`` is the lower end of each particle's fold; ``stretch`` (moving
-    layers, and a field on a sigma mesh) the stretch of its column."""
+    layers, and a field on a sigma mesh) the stretch of its column; ``tops`` (ice shelves) the
+    upper end of each particle's fold in place of ``top``."""
     has_field = az_field is not None
-    moving = () if stretch is None else (np.ascontiguousarray(stretch, dtype=np.float64),)
+    given = {name: np.ascontiguousarray(a, dtype=np.float64)
+             for name, a in (("stretch", stretch), ("tops", tops)) if a is not None}
     _loop_az_kick_sub_steps(
         np.ascontiguousarray(z, dtype=np.float64), alive,
         np.ascontiguousarray(bed, dtype=np.float64), float(top),
@@ -1138,7 +1146,7 @@ def _az_sub_steps(z, alive, bed, top, index, az_field, az_const, z_levels, dt, n
         np.ascontiguousarray(z_levels if has_field else _AZ_DUMMY_FIELD[0], dtype=np.float64),
         dt / n_sub, int(n_sub),
         np.uint64(diffusion.seed), np.uint64(diffusion.real_id), np.uint64(diffusion.step_i),
-        z_out, np.uint64(diffusion.pid_offset), *moving)
+        z_out, np.uint64(diffusion.pid_offset), **given)
     return z_out
 
 

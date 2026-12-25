@@ -436,7 +436,9 @@ def _az_drift(slope, r, h):
 def az_field_kick(z, top, bot, az_field, z_levels, node, h,
                   seed, real_id, particle_i, step_i, sub_step):
     """The depth after one vertical kick of ``h`` seconds (> 0) in a field Az(z), linear between
-    the interfaces ``z_levels``, in the column ``[top, bot]``, ``top = z_levels[0]``.
+    the interfaces ``z_levels``, in the column ``[top, bot]``, ``top`` an interface: the first
+    one, or the base of an ice shelf (nothing is read above it).  A ``top`` at or below the last
+    interface leaves no layer: the depth is ``top``.
 
     A Metropolis-adjusted Langevin step (Roberts and Tweedie 1996,
     https://doi.org/10.2307/3318418) in the coordinate ``s = ∫dz / sqrt(2 Az)``, in which the
@@ -456,17 +458,19 @@ def az_field_kick(z, top, bot, az_field, z_levels, node, h,
 
     Diffusion does not cross an interface with Az <= 0 (``∫dz / Az`` diverges there): the
     column is the part between two of them that holds the particle, on such an interface the
-    part above it.  In a layer without mixing nothing moves.
+    part above it (on ``top`` the part below).  In a layer without mixing nothing moves.
 
     The normal is drawn under the component ``(sub_step << 32) | COMP_VERTICAL``, as the kick of
     a constant Az, the uniform number of the acceptance under ``(sub_step << 32) |
     COMP_VERTICAL_ACCEPT``.
     """
-    if bot <= top:
+    if bot <= top or z_levels[-1] <= top:
         return top
     if not top <= z <= bot:           # a step may end outside its new column
         z = reflect_depth(z, top, bot)
     z, own = _az_segment(z_levels, z, bot)
+    if z <= top and z_levels[own + 1] <= top:      # on the base: the water below, not the ice
+        own += 1
     t, slope, r1, ds = _az_layer(az_field, z_levels, node, own, bot)
     if ds == math.inf:
         return z
@@ -475,7 +479,7 @@ def az_field_kick(z, top, bot, az_field, z_levels, node, h,
     # the ways in s to the two ends of the column, or as far as a kick can come
     reach = AZ_REACH * math.sqrt(h)
     up, first = x, own
-    while up < reach and first > 0 and az_field[first, node] > 0.0:
+    while up < reach and z_levels[first] > top and az_field[first, node] > 0.0:
         first -= 1
         up += _az_layer(az_field, z_levels, node, first, bot)[3]
     down, last = ds - x, own
@@ -542,7 +546,8 @@ def _loop_az_kick_zlevel(z, alive, nn, has_field, az_field, az_const,
 @njit(parallel=True, cache=True)
 def _loop_az_kick_sub_steps(z, alive, z_bot, z_top, nn, has_field, az_field,
                             az_const, z_levels, dt_sub, n_sub,
-                            seed, real_id, step_i, z_out, pid_offset, stretch=None):
+                            seed, real_id, step_i, z_out, pid_offset, stretch=None,
+                            tops=None):
     """``n_sub`` vertical Az kicks of ``dt_sub`` seconds (> 0) per alive particle.
 
     A field is read again at the depth each kick reaches
@@ -557,10 +562,15 @@ def _loop_az_kick_sub_steps(z, alive, z_bot, z_top, nn, has_field, az_field,
     with the layers at ``J z_levels``.  A constant Az is in metres and does not see it.  The
     layers of a sigma mesh are such layers: at rest on ``1 - sigma``, stretched by the height
     of the water.
+
+    ``tops`` (None: ``z_top`` for all) is the top of each particle's column under an ice shelf,
+    in place of ``z_top``: 0 in the open sea, else an interface.  Layers at rest only, never
+    together with ``stretch``.
     """
     for i in prange(z.shape[0]):
         zi = z[i]
         if alive[i]:
+            top = z_top if tops is None else tops[i]
             pid = np.uint64(pid_offset) + np.uint64(i)
             for k in range(n_sub):
                 if has_field and stretch is not None:
@@ -570,14 +580,14 @@ def _loop_az_kick_sub_steps(z, alive, z_bot, z_top, nn, has_field, az_field,
                                             step_i, k)
                     zi = min(max(zi, z_top), z_bot[i])
                 elif has_field:
-                    zi = az_field_kick(zi, z_top, z_bot[i], az_field, z_levels, nn[i],
+                    zi = az_field_kick(zi, top, z_bot[i], az_field, z_levels, nn[i],
                                        dt_sub, seed, real_id, pid, step_i, k)
                 else:
                     xi = _standard_normal(
                         seed, real_id, pid, step_i,
                         (np.uint64(k) << np.uint64(32)) | np.uint64(COMP_VERTICAL))
                     zi = reflect_depth(zi + math.sqrt(2.0 * az_const * dt_sub) * xi,
-                                       z_top, z_bot[i])
+                                       top, z_bot[i])
         z_out[i] = zi
 
 
