@@ -1346,7 +1346,7 @@ nemo_moving_layers:
   - src/kelp/readers/_sides.py:close_surface
   - src/kelp/numerics/side_velocity.py:side_step_3d
   doc: docs/nemo/moving_layers.md
-  verified_at: 4a4bb97
+  verified_at: c42fc747
 nemo_preparing_files:
   code:
   - src/kelp/readers/nemo/reader.py:NemoReader

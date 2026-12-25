@@ -352,3 +352,18 @@ def test_nemo_files_at_rest(tmp_path):
         vel = NemoReader.read_velocities(ds, 1, mesh, mode)
         assert 0.19 < np.abs(vel.u).max() < 0.2 + 1e-12
         assert np.abs(vel.w).max() < 1e-15 and (f.stretch == 1).all()
+
+
+@pytest.mark.parametrize("partial", ["shrunk", "porous"])
+def test_the_elevation_of_the_surface_is_a_share_of_the_true_depth(partial):
+    """Two full layers and 4 m of the third, 24 m, stretched by 1.1: 2.4 m, however the metres of
+    the lowest cell are counted.  Mutant: the floor of ``cell_floor``, 30 m when porous."""
+    from kelp.core.particles import make_state
+    from kelp.engine.column import cell_elevation
+    nlev, e3b = _uneven()
+    mesh = _box(nlev, e3b, partial)[0]
+    J = np.ones(mesh.n_elements)
+    J[:mesh.sides.n_wet] = 1.1
+    lon, lat = np.array([0.25, 0.25]), np.array([0.15, 0.15])
+    state = make_state(lon, lat, [0.0, 0.0]).replace(nearest_node=find_nearest_nodes(mesh, lon, lat))
+    np.testing.assert_allclose(cell_elevation(mesh, state, np.array([True, False]), J), [2.4, 0.0], rtol=1e-12)
