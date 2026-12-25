@@ -180,6 +180,7 @@ configuration_mode:
   code:
   - src/kelp/core/config.py:ModeConfig
   - src/kelp/readers/_w_source.py
+  - src/kelp/readers/_velocities.py
   doc: docs/configuration/mode.md
   verified_at: 4a4bb97
 configuration_module_bgc_traits:
@@ -891,6 +892,7 @@ dev_readers_interface:
   - src/kelp/readers/__init__.py:start_records
   - src/kelp/readers/__init__.py:scalar_sources
   - src/kelp/readers/_w_source.py
+  - src/kelp/readers/_velocities.py
   - src/kelp/readers/__init__.py:load_run_mesh
   doc: docs/dev/readers/interface.md
   verified_at: 4a4bb97
