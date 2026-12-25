@@ -151,6 +151,7 @@ All messages begin with `Oceananigans reader:` unless the table shows another be
 
 | Message | Meaning | What to do |
 |---|---|---|
+| `the speeds of the sea ice cannot be the velocity of the run` | `modules.sea_ice` with `mode: pure` | not supported (§8) |
 | `... lies at ...; the reader needs the speeds of the model on the cell sides, ...: write model.velocities` | velocities averaged to the centres | write `model.velocities` |
 | `... is not in the files, which hold ...; set mode.var_u` | another name | name the variable |
 | `data.ncinput_w is not used by mesh.type oceananigans: W comes from the fluxes of u and v; remove it` | a file of w was given | remove the key |

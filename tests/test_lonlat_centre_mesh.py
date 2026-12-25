@@ -142,6 +142,18 @@ def test_a_run_in_2d_needs_no_static_file(tmp_path):
                                               "layers at rest; 11 wet cells; ")
 
 
+def test_a_level_above_the_floor_without_a_number_is_told(tmp_path):
+    """Numbers down to 15 m.  With the floor at 28 m the level at 30 m has none, as it should; with
+    the floor at 35 m one is missing.  Both layers reach the floor.  Mutant: not counted."""
+    levels, depth = np.full((3, 4), 4), np.full((3, 4), 55.0)
+    levels[0, :2], depth[0, :2] = 2, (28.0, 35.0)
+    _write(tmp_path, LON, LAT, levels, depth)
+    mesh = _mesh(_run(tmp_path))
+    np.testing.assert_allclose(mesh.sides.vertical.cell_bottom_e3[:2], [18.0, 25.0])
+    assert ("0 cut at the last level, 1 without a number at a level above the floor (the last "
+            "number holds down to it)") in mesh.reader_data.layout
+
+
 def test_a_cut_in_depth(tmp_path):
     """The files end at 60 m in 300 m of water: the last layer stays one layer."""
     depth = np.full((3, 4), 300.0)

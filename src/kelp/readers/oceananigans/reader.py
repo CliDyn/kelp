@@ -369,9 +369,12 @@ class OceananigansReader:
         return "side"
 
     @staticmethod
-    def prepare(mesh, ds, *, mode_cfg=None) -> None:
+    def prepare(mesh, ds, *, mode_cfg=None, keep_gaps=False) -> None:
         """Refuse records of another grid or of the wrong levels, warn of flow through an outer side
         that was taken as a wall, read the first record."""
+        if keep_gaps:
+            raise ValueError(f"{HEAD}: the speeds of the sea ice cannot be the velocity of the run: "
+                             "this reader takes the currents of the model")
         rd, three_d = mesh.reader_data, bool(getattr(mode_cfg, "Fdrift3D", False))
         for name, want in rd.axes.items():
             got = ds[name].values

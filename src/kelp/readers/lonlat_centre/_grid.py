@@ -280,7 +280,7 @@ def load(mesh_cfg, data_cfg, mode_cfg) -> Mesh:
     if static:
         depth, name = _floor(static, cur.lon, cur.lat)
         floor = np.nan_to_num(depth.reshape(-1)[in_file])
-    cut = np.zeros((ny, nx), bool)
+    cut = gap = np.zeros((ny, nx), bool)
     zw = None
     n = count
     if three_d:
@@ -288,6 +288,7 @@ def load(mesh_cfg, data_cfg, mode_cfg) -> Mesh:
         n = np.minimum(count, np.searchsorted(zw[:-1], floor - THIN, side="right"))
         cut = (n == cur.z.size) & (floor > zw[-1])
         floor = np.where(cut, zw[-1], floor)
+        gap = (n > 0) & (n < cur.z.size) & (floor > np.append(cur.z, np.inf)[n])
     elif static:
         n = np.where(floor >= THIN, count, 0)
     if cut.any():
@@ -346,6 +347,9 @@ def load(mesh_cfg, data_cfg, mode_cfg) -> Mesh:
         layout += f", {int(((count > 0) & (n == 0)).sum())} made land (less than {THIN:g} m of water)"
     if three_d:
         layout += f", {int(cut.sum())} cut at the last level"
+    if gap.any():
+        layout += (f", {int(gap.sum())} without a number at a level above the floor (the last "
+                   "number holds down to it)")
     if n_pole:
         layout += f"; {n_pole} row{'s' * (n_pole > 1)} left out, whose cells reach a pole"
     mesh.reader_data = ReaderData(

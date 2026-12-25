@@ -151,8 +151,10 @@ of the floor.
 - The layers lie around the levels of the file. The first one begins at the surface. The boundaries lie half way between
   two levels. The last layer reaches half a step below the last level.
 - A cell has as many layers as it has levels with numbers, but none that begins less than 0.1 m above the floor.
-- The lowest layer is partial: it ends at the floor. It can also be thicker than its layer elsewhere, when the
-  numbers end earlier than the floor.
+- The lowest layer is partial: it ends at the floor. The levels of the file with numbers
+  usually end at the last level above the floor, so this layer can be thicker than its layer elsewhere (in the deep part of GLORYS12 by
+  up to half a level). Where even a level above the floor has no number, the last number holds down to the floor all the same; the printed
+  line counts these cells.
 - A cell without any layer becomes land. The printed line counts these cells.
 - When all levels of a cell have numbers and the floor lies still deeper, the floor is put at the lower edge of the last level, and
   KELP warns. That is right for a run that stays far above it. It is wrong for particles that sink so deep.
