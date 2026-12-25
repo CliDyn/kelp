@@ -44,7 +44,7 @@ The rules come from `docs/configuration.md`; [SKILL.md](../SKILL.md) step 4 name
   `mode.w_positive` explicitly, with the regional-mean number that decided it in a
   comment (equatorial upwelling; see `kelp-run` step 4).
 - `mode.uv_vertical: linear` (u/v linear in depth instead of constant per layer): 3-D with `euler`/`rk2`/`rk4`;
-  node u/v need `uv_interp: barycentric`, element u/v `leastsq`/`edge_leastsq`/`barycentric`; FESOM2 element u/v
+  C-grids with levels: no `uv_interp` to set; node u/v need `uv_interp: barycentric`, element u/v `leastsq`/`edge_leastsq`/`barycentric`; FESOM2 element u/v
   need `meshpath` = the `fesom.mesh.diag.nc` FILE (its `nlevels`/`zbar_e_bottom`; a mesh directory loads the
   ASCII mesh and is refused); `fesom14` refuses `linear` — leave the key unset there (its u/v are always linear on the levels). Assert it in
   `validate.py`; after a run the output attribute `uv_vertical = "linear"` proves it. Rules:

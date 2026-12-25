@@ -601,7 +601,7 @@ methods** as §3, selected by `numerics.sample_interp` (default `leastsq`). The
 horizontal combine reuses the identical maths (nearest / centred-LSQ plane /
 containing-element Wachspress-or-barycentric / inverse-distance-squared).
 
-**C-grids** take the value of the particle's cell and layer, `sample_interp` is not read.
+**C-grids:** linear in depth in the cell of the particle, or `nearest`: `field_sampling.md` §2.
 
 The vertical handling differs by field shape:
 

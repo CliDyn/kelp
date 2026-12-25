@@ -26,6 +26,8 @@
   `eta / drF[0]` (surface-level nonlinear free surface) or `eta / H` (`r*`),
   and W near the surface carries a small error. Every run's `mesh layout` line
   records `layer thicknesses at rest`.
+- **u and v inside a layer.** They are constant in a layer by default; `mode.uv_vertical: linear` draws straight
+  lines between the centres of the layers ([vertical.md](../vertical.md) §2.1, with the choice between the two).
 - **Levels required.** A 3-D run requires all `K` levels of the grid file; a
   subset of levels is refused. A 2-D run uses the top level only
   (`mode.sigma_layer` other than `null`/`0` and `mode.sigma_mean: true` are
@@ -49,9 +51,10 @@ after the release; the release position is in `release_lon`, `release_lat` and
 `release_z` ([io_and_time/output.md](../io_and_time/output.md) §5.3).
 
 `mode.sample_vars` (as well as `statistics.variables` and primary scalars read
-by physics modules) returns the containing cell's value in the particle's layer
-(2-D: the top layer), with no horizontal interpolation between cells, and `NaN`
-on land, below the column floor, and outside the mesh ([nemo/vertical_and_mixing.md](../nemo/vertical_and_mixing.md) §5,
+by physics modules) returns the value of the containing cell at the depth of the
+particle, linear between the centres of its layers
+(`numerics.sample_interp: nearest`: the value of the layer; 2-D: the top layer),
+with no horizontal interpolation between cells, and `NaN` on land, below the column floor, and outside the mesh ([nemo/vertical_and_mixing.md](../nemo/vertical_and_mixing.md) §5,
 [field_sampling.md](../field_sampling.md)).
 
 - Sampled variables must sit at **cell centres** (not sharing the x dimension

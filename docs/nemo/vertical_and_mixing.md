@@ -43,6 +43,8 @@
   fractional level inside a cell. The output `vel_w` is the level rate times the
   start cell's thickness, in m/s: dz/dt where the layers are at rest, the flow
   through the layers where they move.
+- **u and v inside a layer.** They are constant in a layer by default; `mode.uv_vertical: linear` draws straight lines
+  between the centres of the layers ([vertical.md](../vertical.md) §2.1, with the choice between the two).
 - **Surface.** `s` is clamped at 0; never at the bottom. With layers at rest the
   continuity W leaves the motion of the free surface as a small flow through the
   surface; with moving layers it is exactly 0 there.
@@ -123,10 +125,13 @@ NEMO `cgrid` and constant `az_const` on both):
 
 ## 5. Sampling
 
-`mode.sample_vars` returns the **T-cell value** of the containing cell and
-layer (2-D: the surface layer), NaN outside, on land and for dead particles.
-In 3-D the layer is that of the fractional level `s` in the containing cell
-(§4; with moving layers, of the layers at that instant), and a particle at or below its column's floor is on land and samples NaN,
+`mode.sample_vars` returns the value of the **T-cell** that contains the
+particle: in 3-D linear in depth between the centres of the layers of this cell
+(`numerics.sample_interp: nearest`: the value of the layer), in 2-D the surface
+layer; NaN outside, on land and for dead particles
+([field_sampling.md](../field_sampling.md) §2). In 3-D the depth is measured by
+the fractional level `s` in the containing cell
+(§4; with moving layers, in the layers at that instant), and a particle at or below its column's floor is on land and samples NaN,
 like its zero velocity: below the partial bottom cell's own thickness
 (`shrunk`; the reference layer with `porous`) or below the last interface.
 There is no interpolation between cells. U/V/W/F-point variables are refused.

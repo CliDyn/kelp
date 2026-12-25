@@ -89,6 +89,8 @@ averaged onto cell centres and no vector rotation is needed:
   `numerics.elem_search` unset selects `walk` automatically in 2-D and 3-D with
   bit-identical results to `local` (writing `elem_search = "walk"` and
   `restart_elem`; see [localization.md](localization.md) section 7).
+- **In depth.** 3-D: `mode.uv_vertical: layer` (default, u and v constant in a layer) or
+  `linear` ([vertical.md](vertical.md) §2.1).
 
 ### Limits in short
 

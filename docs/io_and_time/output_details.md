@@ -156,6 +156,7 @@ module's random streams count only when one of its kernels runs) and
 that used FESOM2/HEALPix W unconverted; a run with velocities on the cell sides has only
 `w_positive`, and that only when its w comes from the files); option-dependent attributes (diffusion,
 beaching, rotation, `uv_vertical = "linear"` for `mode.uv_vertical: linear`,
+`sample_interp` (`linear in depth` or `cell and layer value`) in 3-D runs on C-grids with `mode.sample_vars`,
 `w_source` (`zero` or `file`) when `mode.w_source` is set,
 and `ice_*` data-decision attributes for pure sea-ice runs — `sea_ice/output.md` §8)
 only when the option is on. A 3-D NEMO or Oceananigans run whose layers move with the sea surface

@@ -72,7 +72,7 @@ modules:
   - A primary `temp_var` or `rate_var` is sampled once per step at the
     step-start position, depth (3-D), and time (same records and linear blend
     as the step-start velocity; single snapshot in discrete mode; on C-grid
-    meshes, cell value without spatial interpolation, [cgrid_modules.md](../cgrid_modules.md) §2), and is
+    meshes the containing cell, linear in depth, [cgrid_modules.md](../cgrid_modules.md) §2), and is
     refused with `temporal_reconstruction: pchip` and on HEALPix pixel
     geometry (`docs/bgc_traits.md` §3).
   - Runs in 2-D and 3-D on `fesom2`, `fesom14`, `healpix` dual, and C-grid

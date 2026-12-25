@@ -58,7 +58,9 @@ instant alone (returning `NaN` outside the mask):
   evaluate surface side fluxes, 3-D runs evaluate the fractional level coordinate,
   the 3-D side fluxes and `w = (ds/dt)·Δz` (m s⁻¹ positive down, only on the
   masked particles; points outside wet cells return NaN), and scalars use
-  `sample_side_cells` (dispatched by `sample_field`). Other
+  `sample_side_cells` (dispatched by `sample_field`): the containing cell, in 3-D linear in
+  depth between the centres of its layers, or the value of the layer with
+  `numerics.sample_interp: nearest`. Other
   meshes sample scalars via `sample_field` with `numerics.sample_interp` (using
   each snapshot's `eta` on sigma meshes). `z` and `age` come directly from the
   particle state and clock (no snapshot interpolation).

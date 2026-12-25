@@ -36,8 +36,8 @@ al., 2015) with pressure `p [dbar] = z [m]` and dynamic viscosity `mu_w`
 - A droplet near the bed keeps a usable sample: on node meshes, below the
   mid-depth of a node's last wet layer the temperature and salinity of that
   layer hold, whatever the store has below the bed ([field_sampling.md](../field_sampling.md)
-  §2, "The scalars a module reads"); on C-grid meshes, the value of the
-  containing cell and layer is read and the lowest wet layer holds at the bed
+  §2, "The scalars a module reads"); on C-grid meshes, the
+  containing cell is read, linear in depth between the centres of its layers, and the lowest wet layer holds at the bed
   ([oil/setup.md](setup.md) §6.5).
 
 ### 2.2 Evaporation (`SURFACED` slicks only)

@@ -1,6 +1,6 @@
 # KELP vertical motion (3-D tracking)
 
-> **Covers:** how a particle moves up and down in three-dimensional tracking — the two vertical coordinate systems (fixed z-levels and terrain-following sigma), finding which vertical layer a particle sits in, how the horizontal velocity is read in depth (per layer, or linearly in depth with `mode.uv_vertical: linear`), interpolating the vertical velocity `W`, and clamping the depth to the water column.
+> **Covers:** how a particle moves up and down in three-dimensional tracking — the two vertical coordinate systems (fixed z-levels and terrain-following sigma), finding which vertical layer a particle sits in, how the horizontal velocity is read in depth (per layer, or linearly in depth with `mode.uv_vertical: linear`; which of the two to choose), interpolating the vertical velocity `W`, and clamping the depth to the water column.
 > **Does not cover:** the horizontal combination of the `u`/`v` vertex or element values (see `velocity_interpolation.md`); how the vertical displacement `z += W·dt` is applied within a step (see `time_integration.md`); the algebraic formulas for the vertical profile and the four horizontal-combine methods (see `interpolation.md` §2–§3).
 > **Code:** `src/kelp/numerics/vertical.py:interp_w_spatial`, `src/kelp/numerics/vertical_sigma.py:interp_w_sigma_spatial`, `src/kelp/numerics/vertical.py:clamp_depth`, `src/kelp/numerics/vertical_uv.py:depth_points`, `src/kelp/numerics/vertical_uv.py:uv_bracket`.
 > **Verified at:** see `docs/doc_map.yaml` (stamped via check_doc_sync --bless).
@@ -14,10 +14,7 @@ motion: how the model's vertical layers are laid out, which layer a given
 particle depth falls in, how `W` is interpolated to the particle, and how the
 depth is held inside the valid water column.
 
-The companion overview is `architecture.md`. The horizontal half of the same
-step — turning position into `(u, v)` — is `velocity_interpolation.md`, and the
-integrator that ties horizontal and vertical motion together into one time step
-is `time_integration.md`.
+The overview of the whole step is `architecture.md`.
 
 
 ## 1. Two vertical coordinate systems
@@ -106,20 +103,21 @@ nearest node's; direct callers without it get the nearest node's column.
 
 The horizontal velocity of a 3-D run sits at the **layer centres** (FESOM2
 `unod`/`vnod` on the nodes and `u`/`v` on the elements, the HEALPix `uo`/`vo`,
-FESOM-C `u`/`v` on the sigma layers: `K-1` rows). By default it is
+FESOM-C `u`/`v` on the sigma layers: `K-1` rows; on C-grids the speeds on the cell sides). By default it is
 **piecewise constant in depth**: every member of the interpolation stencil — a
 vertex, or an element — reads the row of the particle's layer (the layer of
 §2, found in the nearest node's column; on a sigma mesh in the particle's own
 column), so a particle crossing a level sees the velocity jump. With
 `mode.uv_vertical: linear` the same data are read **linearly in depth** between
 the layer centres instead (on a sigma mesh linearly in the sigma fraction, see
-*Sigma columns* below). Inside the engine the choice is a property of the
+*Sigma columns* below; on C-grids with levels for every side of a cell, see
+*Cell sides*). Inside the engine the choice is a property of the
 field, `VelocityField.uv_vertical`:
 
 | `uv_vertical` | rows of `u`/`v` | data points `p` (positive down) | how it gets there |
 |---|---|---|---|
 | `"layer"` (default) | `K-1` | — (one value per layer) | every reader; the option off |
-| `"layer_linear"` | `K-1` (node or element layout) | the layer centres `(z_k + z_{k+1}) / 2` (sigma mesh: `1 − (σ_k + σ_{k+1}) / 2`, in the sigma fraction) | `mode.uv_vertical: linear`: the tracking layer marks the fields it reads |
+| `"layer_linear"` | `K-1` (node, element or side layout) | the layer centres `(z_k + z_{k+1}) / 2` (sigma mesh: `1 − (σ_k + σ_{k+1}) / 2`, in the sigma fraction) | `mode.uv_vertical: linear`: the tracking layer marks the fields it reads |
 | `"level"` | `K` (node layout) | the levels `\|mesh.sigma\|` | a reader whose u/v sit on the levels (`native_uv_vertical = "level"`: the FESOM 1.4 reader, `mesh.type: fesom14`); always linear in depth, the option is refused there |
 
 `depth_points(mesh, placement, layout)` (`src/kelp/numerics/vertical_uv.py`)
@@ -190,7 +188,36 @@ a field linear in `s`**; on a flat bed that is also linear in `z`, but **on a
 sloping bed a field linear in `z` is not claimed**: sigma data cannot represent
 it exactly in either mode.
 
-The tables are cached on the mesh per `(placement, layout)`; a table is
+**Cell sides** (C-grids: NEMO `cgrid`, MITgcm, Oceananigans, currents at cell centres). No table is built;
+`mode.uv_vertical: linear` works on every side of a cell by itself. The speed follows straight lines between the centres of
+the layers of this side, with the thickness the side has in each layer (a partial lowest layer counts with its own
+thickness). At the interface between the layers `k-1` and `k`, of the thicknesses `h`, the speed is
+`(u[k-1] h[k] + u[k] h[k-1]) / (h[k-1] + h[k])`. Above the centre of the first layer and below the centre of the last
+open layer of the side the speed is that of the layer. A side that is closed in the layer of the particle lets nothing
+through, and a layer in which the side is closed is not used for the layers above it. Between two opposite sides of a cell the
+speed is interpolated as before (`velocity_interpolation.md` §8). `numerics.uv_interp` stays unset (`side`); `euler`, `rk2` and
+`rk4` run, forward and backward, also with layers that move with the sea surface. There the rule is exact where all layers of
+a side are stretched by one factor. With the side thickness `layer` the lowest, partial layer can have another factor than the
+layer above it; the speed near this one interface is then off by a part of the difference.
+
+**`layer` or `linear` on a C-grid?** The vertical velocity is the same with both: it balances the flow of whole layers. `layer`
+(the default) keeps the volume of every cell. With `linear` the flow inside a layer is not exactly free of
+divergence: in the test below, water made or lost inside a layer was up to 3 % a day in single records and below 1 % a day in the mean of the
+month. The test compares with the particles that Oceananigans moved itself (own test case, 60 x 60 x 15
+cells, first layer 5 m thick, 2000 particles, 30 days, layers that move). Median distance after 1 day / 30 days:
+
+| Start | `layer` | `linear` |
+|---|---|---|
+| 5 m (between the first two layers) | 1.6 km / 25 km | 25 m / 0.70 km |
+| 30 m | 16 m / 2.6 km | 5 m / 1.6 km |
+| on the shelf | 260 m / 8.7 km | 144 m / 5.7 km |
+| 300 m | 3 m / 1.8 km | 3 m / 1.7 km |
+
+The particles of the model are one more interpolation, not the truth, and they too are read linearly in depth, which
+explains part of the agreement. Take `linear` for tracks near the surface and in strong shear, and to compare with particles that a
+model moved with interpolation in depth. Take `layer` for transports and volumes.
+
+The tables of the node and element layouts are cached on the mesh per `(placement, layout)`; a table is
 rebuilt whenever `mesh.sigma`, its bed array (`mesh.depth` for nodes,
 `mesh.metadata["elem_bed"]` for elements) or its declaration
 (`mesh.metadata["uv_data_last"]` / `["uv_data_last_elem"]`) is replaced (a
@@ -327,7 +354,9 @@ with `numerics.uv_interp: barycentric`, and on FESOM2 element-layout u/v
 `barycentric`; the other element-layout geometry, the HEALPix pixel geometry,
 is 2-D only. On FESOM-C sigma meshes the same table of layouts and
 interpolators: element u/v (`u`/`v`) with `leastsq`, `edge_leastsq` or
-`barycentric`, node u/v with `barycentric` (no element bottoms needed). The
+`barycentric`, node u/v with `barycentric` (no element bottoms needed). On C-grids
+with levels `uv_interp` is `side`. No mesh takes `linear` together with a module that adds a
+velocity (`windage`, `stokes`, `oil`, `iceberg`, `sea_ice` with `mode: two_state`). The
 configuration keys and refusals are in `configuration/mode.md` §2.
 
 **FESOM 1.4 is approximated prism-wise.** FESOM 1.4 is a P1 finite-element
@@ -367,9 +396,7 @@ the variable's CF `positive` attribute > its CF `standard_name`
 file written by `utils/reconstruct_w.py` before 2026-09-23 carries no
 attribute; read it with `mode.w_positive: down`. Until 2026-09-23 no reader
 converted: every FESOM2/HEALPix 3-D run moved particles vertically in the
-wrong direction (the synthetic tests used KELP's own convention and could
-not see it; `tests/test_w_sign_contract.py` now checks the sign against the
-equatorial upwelling in the real CORE2 output and its HEALPix twin).
+wrong direction (`tests/test_w_sign_contract.py` now checks the sign on real output).
 
 *Coastal FESOM (sigma).* FESOM-C writes the sigma-coordinate vertical
 velocity `w` (`Wvel`): the flux through the sigma interfaces per unit area,
@@ -423,14 +450,6 @@ backward runs, like `vel_u`/`vel_v`). As for every recorded velocity (output for
 ends at the record, NaN wherever the particle was not alive through that step,
 and a 2-D run writes no `vel_w` variable at all.
 
-History (2026-09-23): the reader used `w_cart` as a positive-down interface
-field (a manufactured moving column drifted 1.1 m in 1000 s); the first fix
-baked a centred time difference of `η` into W (4–6 % off the sigma level
-between snapshots on a coarsely sampled tide, 20 % at the cycle seam); the
-second applied the surface motion as a start-of-step depth scaling (first
-order in `dt` with a dia-sigma flux, lost on steady-fallback steps, kicks in
-the start-of-step column); integrating `s` removes all three.
-
 *zstar.* FESOM2's `w` is not the Cartesian vertical velocity: interfaces
 sit at fixed zstar coordinate `s` and move with the sea surface, and `w` is
 the flow through them. The particle's zstar coordinate obeys
@@ -459,15 +478,6 @@ particle `_interp_w_linear_single`); the sigma kernel is `interp_w_sigma_linear`
 reconstructs the interface depths from `H` exactly as in §1 before bracketing.
 The formula for this linear blend is in `interpolation.md` §2 and is not repeated
 here.
-
-On z-level meshes the `leastsq` and `idw` kernels do NOT repeat the
-bracket search per neighbour (TODO 6.4, 2026-08-15): the particle's own
-bracket `(k, alpha)` is computed once (`_w_bracket`) and reused for every
-neighbour deep enough to be unclamped; only neighbours whose bottom is
-above the particle re-bracket at their own bottom depth. Bit-identical to
-the per-neighbour evaluation (pinned against frozen reference copies in
-`tests/test_w_spatial_interp.py`); measured ~×1.2–1.4 on the K=100
-column regime the search cost scales with, ~×1.1 at K=48.
 
 **Stage 2 — horizontal combine.** The per-node `W` values from the 1-ring
 stencil around the nearest node — the centre node plus the unique nodes of the
@@ -574,23 +584,8 @@ stage hands its depth (on a sigma mesh its sigma fraction) to the interpolator
 instead, and no stage looks a layer up for `u`/`v` (W brackets the depth itself
 either way).
 
-There is one performance fork worth knowing. For z-level meshes, two
-combinations run **fused** 3-D kernels that do the whole horizontal-plus-
-vertical update in one compiled pass: the Euler integrator with
-element-layout `leastsq` u/v and `w_interp` `nearest`/`leastsq` (a
-depth-linear field runs its twin `_fused_euler_step_3d_dl`); and —
-since 2026-08 — the **RK2 integrator with NODE-layout `barycentric` u/v**
-and `w_interp` `nearest`/`barycentric`, in steady, linear
-temporal-interpolation and 4-snapshot PCHIP modes alike (the vertical
-module provides time-blended scalar twins of the W singles for it:
-`_interp_w_{linear,bary}_single_{tinterp,pchip4}`, bit-for-bit the
-arithmetic of interpolating the materialized stage field; a depth-linear
-field runs the `_dl` twins of the RK2 kernels, `time_integration.md`).  Everything
-else takes the **unfused** path: sigma meshes always (their column
-geometry is rebuilt per column from `\eta`), `idw` (and `leastsq` for
-the RK2-barycentric kernel) horizontal-`W`, and RK4 in 3-D.  The fork is
-purely about speed — the paths are BIT-IDENTICAL (pinned by
-`tests/test_fused_3d_bary.py`), with a hybrid guarantee: the rare
-particle whose stage anchor falls into an empty grid-hash window is
-re-run through the exact unfused machinery automatically.  The
-integrator side of this split is covered in `time_integration.md`.
+On z-level meshes some combinations run **fused** 3-D kernels, which do the whole step in one compiled pass: Euler with
+element-layout `leastsq` u/v and `w_interp` `nearest`/`leastsq`, and RK2 with node-layout `barycentric` u/v and `w_interp`
+`nearest`/`barycentric`. Everything else, sigma meshes and velocities on the cell sides included, takes the unfused path. The
+difference is speed only, the results are the same bit for bit (`tests/test_fused_3d_bary.py`); which run takes which path
+stands in `time_integration.md` §6.

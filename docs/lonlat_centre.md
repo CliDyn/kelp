@@ -67,10 +67,11 @@ The output holds the same line in its attribute `mesh_layout`. A second line nam
 depth are found by their attributes. Depth is in metres, positive down.
 
 **One grid.** All variables of a run lie on the same points and times as the eastward velocity. Sampled variables also need its
-levels, or no levels at all. A sampled value is that of the cell and layer the particle is in; it is **not interpolated** to the
-position or the depth of the particle. Where layers are thick this matters: at 300 m in GLORYS12, between the levels at 266 m and 318 m,
-the temperature written for a particle was 0.35 degC off the profile, and always to the same side while the particle kept its depth. If your
-question needs better, interpolate the profile after the run. Only the vertical velocity may have levels of its own. The static file may be larger than the
+levels, or no levels at all. A sampled value belongs to the cell the particle is in. In 3-D it is linear in depth between the centres of the
+layers of this cell (`numerics.sample_interp: nearest`: the value of the layer); it is **not interpolated** from cell to cell
+([field_sampling.md](field_sampling.md) §2). The centre of a layer is the middle between its faces, which lie half way between the depths of the
+file (§4); on uneven levels it is not exactly the depth in the file. At 300 m in GLORYS12 the value given for 318.1 m stands at 320.6 m, and the
+temperature is 0.05 degC off the profile through the depths of the file. Only the vertical velocity may have levels of its own. The static file may be larger than the
 cut-out: its points are matched by their coordinates, within 1 % of the spacing.
 
 **Several files** of one variable are joined along time. Each file may have its own time epoch.
@@ -169,6 +170,9 @@ of the floor.
 The sea level is not used. The layers are at rest, and a depth is the depth below the mean surface. In shallow water with strong
 tides the transports are therefore off by about the ratio of the tide to the depth.
 
+**u and v inside a layer.** The current is constant inside a layer by default; `mode.uv_vertical: linear` makes it linear in depth between the
+centres of the layers. Which one to take: [vertical.md](vertical.md) §2.1, *Cell sides*.
+
 ## 5. The vertical velocity
 
 In 3-D the vertical velocity `w` is read from the files: from `data.ncinput`, or from `data.ncinput_w`. Positive is up, unless the
@@ -236,9 +240,8 @@ All messages begin with `cell-centre reader:` unless the table shows another beg
 |---|---|---|
 | `the currents end above the floor in ... cells, whose floor is set to the lower edge of the last level, ... m` | a depth limit in the download, or a product that ends above the sea floor | nothing for a run that stays above; else download all levels |
 | `... is 0 everywhere in ... of the ... records looked at (first, middle, last), but the currents are not` | the file holds an empty `w` | §5 |
-
 | `... is taken as u, but its standard_name is northward_...` | `mode.var_u` and `mode.var_v` are exchanged | exchange them |
-| `numerics.sample_interp: ... is not read with velocities on the cell sides` | nothing is interpolated on this grid (§2) | remove the key |
+| `numerics.sample_interp: ... is not read with velocities on the cell sides` | `barycentric` or `idw` is set, but nothing is interpolated from cell to cell on this grid (§2) | remove the key, or set `nearest` for the value of the layer |
 
 ### At the end of the run
 
@@ -252,7 +255,7 @@ floor. The speed is 0 there and they stay, alive. In tests with 5000 particles t
 1 GB. A global file of GLORYS12 needs about 45 GB (estimated from files of 1 and 4 million cells). Download the region that the particles can reach.
 
 **Not supported:** rotated, curvilinear and polar grids (the `originalGrid` of the Arctic products); climatologies without a time axis of real
-dates; terrain-following levels; the sea level; layers that move; `mode.uv_vertical: linear`, `rk45`, `pchip`, and the other
+dates; terrain-following levels; the sea level; layers that move; `rk45`, `pchip`, and the other
 options that no C-grid run has ([cgrid_modules.md](cgrid_modules.md) §1).
 
 **Sea ice.** This reader gives no stream of sea ice, and an ice drift must lie on the mesh of the run. So `modules.sea_ice`, the

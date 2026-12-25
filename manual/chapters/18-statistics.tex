@@ -668,7 +668,8 @@ interpolation is undefined) that is a pure function of the sampled point and ins
     dispatch through \fn{sample\_field} to \fn{sample\_side\_cells}. A point outside every wet cell returns
     \code{NaN}.
   \item \emph{Scalars.} Sampled per snapshot through \fn{sample\_field} with \conf{numerics.sample\_interp}
-    (passing each snapshot's $\eta$ on sigma meshes).
+    (passing each snapshot's $\eta$ on sigma meshes). On side-velocity meshes the option chooses the rule in depth: the value of the
+    layer (\conf{nearest}) or linear between the centres of the layers of the cell (\cref{sec:samp-modules}).
   \item \emph{Temporal blend.} Each quantity is interpolated per particle in snapshot $a$ and snapshot $b$ of the
     bracket and blended as
     \begin{equation}\label{eq:stats-blend}

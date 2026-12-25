@@ -59,6 +59,8 @@ onto T-points and no vector rotation is needed:
   reader warns; use the rotation there.
 - **Integrators.** Euler, RK2, RK4, steady or time-aware (linear blend of the
   snapshots, `numerics.temporal_interp`). 2-D and 3-D.
+- **In depth.** 3-D: `mode.uv_vertical: layer` (default, u and v constant in a layer) or
+  `linear` ([vertical.md](vertical.md) §2.1).
 
 `numerics.uv_interp` becomes `side` automatically from `nemo_grid: cgrid` (see [configuration/mesh.md](configuration/mesh.md)), and leaving `numerics.elem_search` unset selects `walk` automatically in 2-D and 3-D with bit-identical results to `local` (writing `elem_search = "walk"` and `restart_elem`; see [localization.md](localization.md) section 7).
 

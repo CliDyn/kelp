@@ -24,7 +24,7 @@ dimensions with a node-aware reduction in a two-dimensional run; the HEALPix rea
 column downward from its deepest valid value, so that the bottom clamp reads bottom water, never a
 missing value (pixel geometry does not support sampling); the NEMO reader samples T-point fields
 only: on the T-point path at the surface, on the C-grid path (and any side-velocity mesh, \cref{sec:mesh-sides})
-as the value of the containing cell and layer, without interpolation between cells; a particle at or below its
+in the containing cell, without interpolation between cells and, in three dimensions, linear in depth (below); a particle at or below its
 column's floor, where the velocity is zero, reads a missing value. Values are recorded at the
 trajectory output cadence (every \conf{output\_freq} steps, \cref{ch:output}), not at
 every integration step. A record is labelled with the time at the end of its step (\cref{eq:out-time}), and
@@ -83,13 +83,19 @@ to the lower interface of the last wet layer. HEALPix and FESOM~1.4 fields need 
 readers continue every column downward from its last value, and on a sigma mesh the layers end at the bed.
 
 On a side-velocity mesh (\cref{sec:mesh-sides,sec:mod-sides}), a scalar of the run's own output read by a
-physics module is the value of the containing cell and layer, with no spatial interpolation between cells
-or layer midpoints, blended linearly in time between the two bracketing records (\fn{sample\_primary}
+physics module, like a variable of \conf{mode.sample\_vars} or \conf{statistics.variables}, belongs to the containing
+cell; there is no interpolation between cells. In three dimensions a variable on the layers is linear in depth between
+the centres of the layers of this cell, with the thickness of its own lowest layer, and constant above the first and below the
+last centre; when the next layer has no number, the value of the particle's own layer is used.
+\conf{numerics.sample\_interp: nearest} gives the value of the layer instead, as version 1.5.0 and earlier did; every other name
+means linear in depth, and \conf{barycentric} and \conf{idw} give a warning, because nothing is interpolated between
+cells. A variable on one level, and every variable of a two-dimensional run, gives the value of the cell. The output
+attribute \code{sample\_interp} of a three-dimensional run names the rule (\code{linear in depth} or \code{cell and layer
+value}). Averages over a depth, such as the draft of an iceberg, add up whole layers and do not depend on the option. For a
+module the value is blended linearly in time between the two bracketing records (\fn{sample\_primary}
 delegating to \fn{sample\_side\_cells} with \code{hold\_bed=True}). At and below the floor of a wet cell
 the value of its lowest wet layer holds, and a dry cell never yields a valid value; a missing value in a
-wet layer stays missing. Because a node mesh interpolates a profile between layer midpoints whereas a
-side-velocity mesh reads the value of the containing cell and layer, the two mesh types give slightly
-different speeds in a strong vertical gradient. For a side-velocity reader, the vertical dimension of a
+wet layer stays missing. For a side-velocity reader, the vertical dimension of a
 three-dimensional scalar read by a module must be named \code{z} or one of the reader's known depth names
 (\fn{primary\_depths} in \srcfile{engine/preflight.py}).
 

@@ -104,6 +104,21 @@ follow from the sigma levels. See
 `vertical.md` for the sigma column geometry (§1: which model uses which
 coordinate).
 
+**C-grids** (`mesh.sides`: NEMO `cgrid`, MITgcm, Oceananigans, `lonlat_centre`). The arrays are cell values, `(E,)` or
+`(K, E)`, and a sample belongs to the cell that contains the particle; there is no interpolation between cells. In 3-D a
+variable on the layers is **linear in depth** between the centres of the layers of this cell, with the thickness of its own lowest
+layer. Above the first and below the last centre the value of that layer holds. When the next layer has no number, the
+value of the particle's own layer is used. At and below the floor and on land the sample is NaN. With moving layers the
+lines move with the layers. A variable on one level (sea surface height, mixed-layer depth) gives the value of the cell.
+
+- `numerics.sample_interp: nearest` gives the value of the layer, as KELP 1.5.0 and earlier did. That value changes in jumps
+  from layer to layer, and it is off where the layers are thick: at 300 m in GLORYS12, between the levels at 266 m and 318 m, the
+  temperature of a particle was 0.35 degC off the profile, always to the same side while the particle kept its depth.
+- `leastsq` (the default), `barycentric` and `idw` all mean linear in depth here. A run warns when `barycentric` or `idw`
+  is set, because nothing is interpolated between cells.
+- The printed line `Sampling: ... (method=...)` names the rule: `linear in depth` or `cell and layer value`, in 2-D
+  `cell value`. A 3-D run writes it to the output attribute `sample_interp`.
+
 **The scalars a module reads** (`modules:`; once per step, from the run's own
 output or from a stream on the run's mesh) end at the bed (`hold_bed=True` of
 `sample_scalars_bracketed_compact`, `_bed_columns`). On a z-level mesh, below the
@@ -129,9 +144,9 @@ counted by the module.
   downward from the column's last value. On *FESOM-C sigma meshes* the layers end
   at the bed of each column; nothing lies below.
 - *Side-velocity C-grid meshes* (`mesh.sides`, such as NEMO with `mesh.nemo_grid:
-  cgrid` or MITgcm with `mesh.type: mitgcm`, `cgrid_modules.md` §2): the sample is the value of the containing wet cell and
-  layer (`sample_side_cells(..., hold_bed=True)`), with the lowest wet layer
-  holding at and below the cell's floor and dry cells returning no valid value.
+  cgrid` or MITgcm with `mesh.type: mitgcm`, `cgrid_modules.md` §2): the sample is that of the containing wet cell, linear in depth between the centres of its
+  layers (`numerics.sample_interp: nearest`: the value of the layer; `sample_side_cells(..., hold_bed=True)`), with the value of the lowest wet layer
+  at and below the cell's floor; dry cells return no valid value.
 
 So on a FESOM2 mesh a variable listed in `mode.sample_vars` can be missing in the
 output near the bed while the module beside it had a value.
@@ -227,8 +242,8 @@ change a sample (pinned in `tests/test_uv_vertical_matrix.py`).
 The raw fields come from each reader's `read_scalar_fields` method
 (`src/kelp/readers/fesom2.py`, `src/kelp/readers/fesomc.py`,
 `src/kelp/readers/fesom14/reader.py`, `src/kelp/readers/healpix.py`,
-`src/kelp/readers/nemo/reader.py` (C-grid: the T-cell value, `nemo/vertical_and_mixing.md` §5),
-`src/kelp/readers/mitgcm/reader.py` (cell-centre value, `mitgcm/vertical_and_sampling.md` §5); the HEALPix pixel geometry refuses sampling in v1;
+`src/kelp/readers/nemo/reader.py` (C-grid: the T-cell, linear in depth, `nemo/vertical_and_mixing.md` §5),
+`src/kelp/readers/mitgcm/reader.py` (cell centre, linear in depth, `mitgcm/vertical_and_sampling.md` §5); the HEALPix pixel geometry refuses sampling in v1;
 the FESOM 1.4 reader returns 3-D scalars `(K, N)` on the levels, filled below
 each bed with the column's last value). It reads
 the named node-based variables for one timestep and trims the vertical

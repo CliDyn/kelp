@@ -280,7 +280,7 @@ A **depth-linear** field (`uv_vertical` `"level"` or `"layer_linear"`, §7) is
 evaluated by the same layout rule: node layout (`"level"` or
 `"layer_linear"`) by `barycentric` only; element layout (`"layer_linear"`:
 FESOM2 or FESOM-C `u`/`v` with `mode.uv_vertical: linear`) by `leastsq`,
-`edge_leastsq` and `barycentric`. `leastsq` and `edge_leastsq` refuse a depth-linear node
+`edge_leastsq` and `barycentric`; side layout (`"layer_linear"`) by `side` (§8). `leastsq` and `edge_leastsq` refuse a depth-linear node
 field with a `ValueError` naming the layout and the interpolator; the
 nearest-element read and every single-particle entry refuse any depth-linear
 field; both before reading any data. With the option on, the tracking layer
@@ -476,8 +476,10 @@ Each record carries `VelocityField.u` of length `S` (the active cell sides;
   balance in a cell the interpolated field is non-divergent, for any `detJ`
   (the Piola identity). Uniform-flow reproduction is exact only up to the
   metric difference between the model widths and the plane.
-- **Vertical (3-D).** u and v are constant per layer (side fluxes of layer
-  `k`). The vertical coordinate is the fractional level `s = k + zeta`; W
+- **Vertical (3-D).** u and v are constant per layer by default (side fluxes of layer
+  `k`); with `mode.uv_vertical: linear` the speed of each side is linear in depth
+  between the centres of its layers, and the 3-D field is then not exactly
+  non-divergent inside a layer (`vertical.md` §2.1, *Cell sides*). The vertical coordinate is the fractional level `s = k + zeta`; W
   `(K+1, E)` is given at the cell interfaces (from continuity) and is linear in
   `zeta` inside the cell: `ds/dt = ((1-zeta) W[k] + zeta W[k+1]) * area / (|detJ| e3cell)`.
   The factor `area/|detJ|` (`cell_area` over the Jacobian of the plane map)

@@ -20,7 +20,8 @@
 | `mesh.moving_layers` or `mesh.nemo_side_thickness` other than their defaults with `nemo_grid: tpoint` | reader (`load_mesh`) |
 | a wet cell without a thickness above 0 in `e3t`, when the layers may move (`"moving layers: <n> wet cells have no thickness above 0 in e3t of the record of ..."`) | reader, when the record is read (up to six of them before any output, also in `kelp info`) |
 | the statistic `w` in `sums`, `log_properties` or `extrema` when the layers move | statistics, before any output ([statistics/limits.md](../statistics/limits.md)) |
-| `mode.uv_vertical: linear`, cutting `mode.max_levels` in 3-D | same |
+| cutting `mode.max_levels` in 3-D | `side_checks.refuse_run` (also in `kelp info`) |
+| `mode.uv_vertical: linear` in 2-D, or together with `windage`, `stokes`, `oil`, `iceberg` or `sea_ice` with `mode: two_state` | `load_config`, `engine/registry.py`, `modules/oil.py` |
 | `sea_ice` (`mode: pure` in 3-D or with diffusion), `iceberg` with diffusion or another module or `boundaries_as_coast: true` | `engine/capabilities.py`, `engine/registry.py`, `modules/iceberg.py` (`load_config`, also in `kelp info`; [iceberg.md](../iceberg.md) §12) |
 | `data.aux_streams` with `reader: nemo` for non-sea-ice fields, or on `nemo_grid: tpoint` (use `cf_latlon` for wind, waves, or radiation; `reader: nemo` carries sea ice on the run's own C-grid only) | `load_config` / `open_stream` (also in `kelp info`) |
 | `uv_interp` other than `side` with `nemo_grid: cgrid` (legacy YAML spelling `nemo_cgrid` accepted) | `load_config` |

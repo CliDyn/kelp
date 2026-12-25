@@ -80,7 +80,9 @@ read.
 | `data.time_averaging` | `instant` for snapshots, `mean` for averages (§5) |
 | `data.ts_convention` | `teos10` when the model runs with the TEOS-10 equation of state: its temperature and salinity are then Conservative Temperature and Absolute Salinity |
 | `mode.var_u`, `mode.var_v`, `mode.var_eta` | only for names other than `u`, `v`, `eta` (or the Greek letter that the model uses for the sea surface) |
-| `mode.sample_vars` | tracers at the cell centres, for example `[T, S]`; the value written is that of the cell and layer the particle is in, not interpolated to its position or depth |
+| `mode.sample_vars` | tracers at the cell centres, for example `[T, S]`; the value belongs to the cell the particle is in; in 3-D it is linear in depth between the centres of the layers of this cell, not interpolated from cell to cell |
+| `mode.uv_vertical` | `layer` (default): `u` and `v` are constant in a layer; `linear`: straight lines between the centres of the layers (§7) |
+| `numerics.sample_interp` | only `nearest` has a meaning of its own: tracers with the value of the layer. `barycentric` and `idw` give a warning |
 
 An example to copy is `examples/config_oceananigans.yaml`.
 
@@ -183,13 +185,19 @@ Oceananigans can carry particles itself (`LagrangianParticles`). Do not expect t
 step:
 
 - **Between the points.** The model interpolates each velocity component linearly in all three directions. KELP uses the fluxes through the
-  sides: in a cell each component changes along its own direction only, and `u` and `v` are constant within a layer. The flow of KELP
-  crosses no closed side and conserves volume in every cell. Near the surface this is the largest difference: in a test with strong shear, starts
+  sides: in a cell each component changes along its own direction only. By default `u` and `v` are constant within a layer, and the flow of KELP
+  crosses no closed side and conserves volume in every cell.
+- **In depth.** With the default `mode.uv_vertical: layer` this is the largest difference near the surface: in a test with strong shear, starts
   that lay exactly between two layers at 5 m were 0.5 to 1.6 km from the model's particles after a day, starts below 100 m about 3 m.
-  Near the surface the difference has a direction. The speed falls with depth, but in KELP it is constant within the top layer. In the test
+  The difference has a direction. The speed falls with depth, but it is constant within the top layer. In the test
   KELP took particles in the top 5 m about 5 % too far (52.8 km against 50.5 km in 10 days).
-- **Sampled temperature and salinity** are those of the cell and layer, not interpolated to the position or the depth. The error grows with the
-  thickness of the layer (0.35 degC at 300 m in a global product with layers of 50 m).
+  `mode.uv_vertical: linear` removes most of it: 25 m in place of 1.6 km after a day and 0.7 km in place of 25 km after 30 days at 5 m,
+  144 m in place of 260 m after a day on the shelf, and no change at 300 m (medians of the run with moving layers).
+  Its price is that water is made or lost inside a layer, below 1 % a day in the mean of the month. Take
+  `linear` for tracks near the surface and in strong shear, `layer` for transports and volumes
+  (table and numbers: [vertical.md](vertical.md) §2.1, *Cell sides*).
+  The model's particles are one more interpolation, not the truth.
+- **Sampled temperature and salinity** are linear in depth in both, but KELP does not interpolate them from cell to cell.
 - **At the floor.** The particles of the model do not know that a partial cell is thinner. KELP follows the partial floor.
 - **With moving layers** the model carries its particles in the coordinate at rest and does not divide the vertical velocity by the stretch
   of the column. KELP does. The `z` of the model's particles is then not a height: compare `-z` with the depth of KELP divided by `J = 1 + eta / H`.
@@ -205,7 +213,7 @@ to be compared, take the open ocean away from the floor and the first day.
 ## 8. Limits and tests
 
 **Not supported:** grids other than `LatitudeLongitudeGrid`; JLD2 files; a flat floor without an immersed boundary; ice shelves; a box that is
-periodic in longitude; `mode.uv_vertical: linear`, `rk45`, `pchip`, and the other options that no C-grid run has
+periodic in longitude; `rk45`, `pchip`, and the other options that no C-grid run has
 ([cgrid_modules.md](cgrid_modules.md) §1).
 
 **Sea ice.** The reader gives no stream of sea ice, and an ice drift must lie on the mesh of the run. So `modules.sea_ice`, the ice options of

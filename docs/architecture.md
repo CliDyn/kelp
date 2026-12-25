@@ -583,7 +583,7 @@ produced by `reader.read_velocities`.
 
 The constructor checks the placement against the shapes: a 2-D field (`u`
 1-D) is always `"layer"`; `"level"` needs node layout, with or without `w`,
-and `"layer_linear"` takes node or element layout; with `w` present,
+and `"layer_linear"` takes any layout; with `w` present,
 `"layer"`/`"layer_linear"` need `K-1` rows of `u` and `"level"` needs `K`
 (so FESOM2 u/v delivered on the
 levels raise instead of running on their first `K-1` rows). Every blend

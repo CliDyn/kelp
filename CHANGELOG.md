@@ -32,6 +32,10 @@ the tracker was developed privately from 2026-06.
 - **`mode.w_source: zero`**: a 3-D run in water without vertical motion, for every reader; no w is needed in the files
   (`docs/vertical.md` §3.1). `file` says that w comes from the files. The output has the attribute `w_source` when the key is set. The
   refusals of a missing w (FESOM2, FESOM-C, HEALPix, `lonlat_centre`) name the key.
+- **Horizontal velocity linear in depth on C-grids**: `mode.uv_vertical: linear` now runs in 3-D on every C-grid with levels (NEMO `cgrid`,
+  MITgcm, Oceananigans, currents at cell centres). The speed of every cell side follows straight lines between the centres of its
+  layers, with the thickness of its own partial lowest layer. `docs/vertical.md` §2.1 has a comparison with the particles of a model
+  and says when to take which. The default `layer` gives the same tracks as before.
 - For readers: a `load_mesh` with the parameters `mode_cfg` or `data_cfg` gets these sections, `ReaderDeclaration.computes_w`,
   and the mesh of a raster in one call, `kelp.readers._raster.build_raster_mesh`
   (`docs/writing_a_cgrid_reader/mesh.md` §1).
@@ -41,7 +45,11 @@ the tracker was developed privately from 2026-06.
 ### Changed
 
 - A run and `kelp info` name the variables and files taken as u, v and w with the sign of w (`Velocity:`), and the run also prints `mesh layout:`.
-  They warn when u and v look exchanged by their `standard_name`, and when `numerics.sample_interp` is set on a C-grid, which does not read it.
+  They warn when u and v look exchanged by their `standard_name`, and when `numerics.sample_interp` is `barycentric` or `idw` on a C-grid, where nothing is interpolated between cells.
+- **Sampled variables on C-grids are linear in depth** in 3-D runs: `mode.sample_vars`, `statistics.variables` and the temperature, salinity
+  and other variables that physics modules read. Until now the value of the layer was used, which changed in jumps from layer to
+  layer. Speeds of particles that sink or rise by the density of the water change accordingly. The output has the new attribute `sample_interp`.
+  The numbers therefore differ from version 1.5.0; `numerics.sample_interp: nearest` gives the earlier ones.
 - Clearer messages: particles beyond an open edge are no longer printed as `interpolation_failed` (the flag in the output stays), and the
   refusals of a wrong `data.time_window`, `mesh.type`, `data.ncinput_w` or `data.ncinput_scalars` name the key.
 - A 3-D NEMO run on output with a changing `e3t` gives other results than version 1.5.0, which kept the layers at rest.

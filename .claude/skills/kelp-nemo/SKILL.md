@@ -119,8 +119,12 @@ namelist (`nameos`), not from the variable names: `teos10` for `ln_teos10` (Cons
 Salinity, e.g. `thetao_con`, `so_abs`), the default `eos80` for `ln_eos80` (potential temperature, practical salinity).
 
 `sample_vars` and `statistics.variables` accept T-point fields only (U/V/W/F-point
-variables refuse) and return the T-cell value, NaN on land (3-D: also at or below the
-column's floor, where the velocity is zero).
+variables refuse) and return the value of the particle's T-cell, in 3-D linear in depth between
+the centres of its layers (`numerics.sample_interp: nearest`: the value of the layer), NaN on land
+(3-D: also at or below the column's floor, where the velocity is zero).
+
+`mode.uv_vertical: linear` makes u and v linear in depth too: take it for tracks near the surface and in
+strong shear, keep the default `layer` for transports and volumes (`docs/vertical.md` §2.1).
 
 ## Physics modules and beaching
 
@@ -152,7 +156,8 @@ NEMO-specific points to check before running:
   unequal `kh_zonal` and `kh_meridional` in 3-D, 3-D diffusion with
   `nemo_partial_cells: porous`, beaching without `on_failure` or with `depth` /
   `use_eta` / `dry_mask_var` / `zone_depth`,
-  `mode.uv_vertical: linear`, `mode.max_levels` below the mesh's full
+  `mode.uv_vertical: linear` with `windage`, `stokes`, `oil`, `iceberg` or
+  `sea_ice` in `mode: two_state`, `mode.max_levels` below the mesh's full
   interface count in 3-D, `Fdrift3D` / `var_az` / `ncinput_scalars` with
   `tpoint`, `var_az` not on W points or with missing values in wet cells at a
   starting record, `iceberg` with diffusion or another module or `boundaries_as_coast: true`, and plain (non-ice) auxiliary fields on a

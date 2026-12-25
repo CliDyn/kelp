@@ -71,8 +71,10 @@ A 2-D run (`Fdrift2D: true`) uses the top level and needs neither `meshpath` nor
   fits particles that sink or rise fast, not upwelling or the deep circulation. Offer a product with w first (`docs/lonlat_centre.md` §5).
 - **w is 0 in the file.** Some hourly files hold a w full of zeros. The run warns once; do not ignore it.
 - **`... cells, whose floor is set to the lower edge of the last level`**: the cut-out ends above the floor. Download all levels when particles sink.
-- **A sampled temperature is that of the cell and layer**, not interpolated to the depth of the particle: 0.35 degC off at 300 m in GLORYS12, whose layers
-  are 50 m thick there. Say so when the user asks for temperatures of drifters or animals. `numerics.sample_interp` is not read here.
+- **A sampled temperature is that of the cell of the particle**, in 3-D linear in depth between the centres of its layers, never interpolated from cell to
+  cell. Leave `numerics.sample_interp` unset; `nearest` gives the value of the layer (KELP 1.5.0 and earlier), `barycentric` and `idw` only a warning.
+- **u, v inside a layer (3-D)**: constant by default. `mode.uv_vertical: linear` (straight lines between the centres of the layers) for tracks near
+  the surface and in strong shear, `layer` for transports and volumes (`docs/vertical.md` §2.1). Refused with modules that add a velocity (`windage`, `stokes`, `oil`).
 - **`field_type: daily_mean_centered_at_time_field`** in Mediterranean files does not speak against `time_stamp: start`: look at the stamps.
 - **The edge of the box is open.** Particles that reach it end as `OUTSIDE`. Take the box larger than the expected drift.
 - **`alive: ... are on land or below the floor`** at the end: steps that cut a corner. A few in 5000 are usual; more ask for a shorter `dt` (`docs/lonlat_centre.md` §6).

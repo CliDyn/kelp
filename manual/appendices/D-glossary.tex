@@ -18,7 +18,7 @@
   interfaces, the three-dimensional horizontal velocity and scalars at mid-layers (in FESOM~1.4 every
   field on the levels).
 \item[Depth-linear horizontal velocity] The rule \conf{mode.uv\_vertical: linear}: the horizontal velocity
-  is read linearly in depth between its data points, each stencil member in its own column, instead of as
+  is read linearly in depth between its data points, each stencil member (on a C-grid each cell side) in its own column, instead of as
   a constant per layer. FESOM~1.4 velocities are always read so.
 \item[Wall at depth] A stencil member whose bed lies above the particle; under the depth-linear rule it is
   left out of the interpolation, as the coast is.

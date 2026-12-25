@@ -215,7 +215,8 @@ On meshes with velocities on the cell sides (`mesh.type: nemo` with
 to `side` automatically and `oil` reads each field as follows:
 
 - **Temperature and salinity (`temp_var`, `salt_var`):** the value of the
-  containing T-cell and layer from the run's own output, blended linearly in
+  containing T-cell from the run's own output, linear in depth between the centres of its
+  layers (`numerics.sample_interp: nearest`: the value of the layer), blended linearly in
   time between bracketing records with no horizontal interpolation between
   cells; at and below the floor of a wet cell the lowest wet layer holds
   ([cgrid_modules.md](../cgrid_modules.md) §2).
