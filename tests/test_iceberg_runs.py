@@ -311,20 +311,24 @@ def test_path_in_dense_ice(tmp_path, layout):
     assert t["berg_n_locked"][0] == 40 and "in the grip of the ice in 40 steps" in t["log"]
 
 
-@pytest.mark.parametrize("missing", ["velocity", "volume"])
+@pytest.mark.parametrize("missing", ["velocity", "thickness"])
 def test_dense_ice_without_a_velocity(tmp_path, missing):
-    """Where the closed cover has no velocity, or no volume, the berg follows the path of
-    ``lock: false`` bit for bit, melt included, and each of the ten steps is counted.
+    """Where the closed cover has no velocity, or no thickness, the berg follows the path of
+    ``lock: false`` bit for bit, melt included, and each of the ten steps is counted.  (A volume
+    missing on the native mesh is 0: tests/test_fesom2_missing_ice.py.)
 
-    Mutant: a missing volume not counted -> red."""
+    Mutant: a missing thickness not counted -> red."""
     sea, streams = _drifting(tmp_path, "node", days=10)
     recs = np.arange(12.0)
     nan = {"velocity": dict(u=np.nan, v=np.nan, volume=2.0),
-           "volume": dict(u=-0.08, v=0.03, volume=np.nan)}[missing]
+           "thickness": dict(u=-0.08, v=0.03, volume=np.nan)}[missing]
     streams["ice"] = ic.ice(tmp_path, sea, recs, 1.0, **nan)
+    roles = streams["ice"]["variables"]
+    roles["thickness"] = roles.pop("volume")
     seeds = [row(LON0, LAT0, 1500, 1000, 250)]
     out = [ic.run(ic.berg_config(tmp_path, sea, seeds, streams, dt=DAY, n_steps=10,
-                                 output=f"out_{lock}.nc", berg={"lock": lock}))
+                                 output=f"out_{lock}.nc",
+                                 berg={"lock": lock, "thickness_source": "thickness"}))
            for lock in (True, False)]
     assert out[0]["berg_n_locked"][0] == 0
     assert out[0]["berg_n_no_ice"][0] == 10 and out[1]["berg_n_no_ice"][0] == 0

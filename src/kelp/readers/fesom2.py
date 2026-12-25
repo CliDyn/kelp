@@ -9,14 +9,14 @@ from __future__ import annotations
 import time as _time
 import warnings
 from pathlib import Path
-from typing import TYPE_CHECKING, Collection, Optional, Sequence, Tuple
+from typing import TYPE_CHECKING, Collection, NamedTuple, Optional, Sequence, Tuple
 
 import numpy as np
 import xarray as xr
 
 from ..core.config import MeshConfig, ModeConfig
 from ..core.io import VelocityField
-from ..core.mesh import Mesh, build_node_to_elems, build_search
+from ..core.mesh import Mesh, _element_edges, build_node_to_elems, build_search
 from . import (
     register,
     _detect_engine,
@@ -735,6 +735,100 @@ def _zero_in_the_ground(a: np.ndarray, name: str, mesh, layout: str, layers,
                  "fesom.mesh.diag.nc, or extract the region again with "
                  "utils/extract_fesom_region.py.")
     raise ValueError(text)
+
+
+class IceReadArgs(NamedTuple):
+    """The ice fields of a pure-ice run (``read_velocities(..., ice=)``; ``u`` and ``v`` are
+    the speed of the ice)."""
+
+    conc_var: str
+    #: ice at a node: ``A * scale >= floor``, as in the masked interpolation
+    floor: float
+    scale: float
+    #: the volume per area read with the concentration, or None
+    volume_var: Optional[str] = None
+    #: the thickness of the ice itself read with it, or None
+    thickness_var: Optional[str] = None
+
+
+def _zero_on_the_sea(a: np.ndarray, mesh, everywhere: bool = False) -> np.ndarray:
+    """A surface field ``(N,)`` with zero for its missing values (NaN).
+
+    Every surface node is water, and FESOM2 since 2026 writes a fill value for
+    every number below 1e-30 (``io_meandata.F90``): what is missing is an exact
+    zero, as the concentration in open water.  Under an ice shelf the value stays
+    missing (``ssh`` has no number there), except with ``everywhere``: there is no
+    sea ice there either.  ``a`` is not written to (it may be a view of the store).
+    """
+    if not _has_nan(a):
+        return a
+    gap = np.isnan(a)
+    first = (getattr(mesh, "metadata", None) or {}).get("node_first_layer")
+    if first is not None and not everywhere:
+        gap &= first <= 0
+    out = np.array(a, copy=True)
+    out[gap] = 0.0
+    return out
+
+
+def _ice_rest_nodes(mesh) -> np.ndarray:
+    """The nodes where the model holds the ice at rest, bool ``(N,)``: both ends of
+    every edge of the mesh boundary, and the nodes of every element under an ice
+    shelf, those of its front included (``ice_EVP.F90``, ``ice_maEVP.F90``: "sea ice
+    velocity boundary condition").  Kept in ``mesh.metadata``."""
+    md = mesh.metadata
+    if "ice_rest_nodes" not in md:
+        nodes = np.asarray(mesh.elem_nodes)
+        lo, hi, _, _ = _element_edges(nodes)
+        _, at, count = np.unique(lo * np.int64(mesh.n_nodes + 1) + hi, return_index=True,
+                                 return_counts=True)
+        rest = np.zeros(mesh.n_nodes, dtype=bool)
+        rest[lo[at[count == 1]]] = True
+        rest[hi[at[count == 1]]] = True
+        shelf = np.zeros(len(nodes), dtype=bool)
+        if md.get("elem_ulevels") is not None:
+            shelf |= md["elem_ulevels"] > 1
+        if md.get("node_first_layer") is not None:
+            shelf |= ((nodes >= 0) & (md["node_first_layer"][nodes] > 0)).any(axis=1)
+        under = nodes[shelf]
+        rest[under[under >= 0]] = True
+        md["ice_rest_nodes"] = rest
+    return md["ice_rest_nodes"]
+
+
+#: Below this concentration (a fraction) the model takes the ice as absent and sets its speed to 0:
+#: ``if (a_ice(n) >= 0.01_WP) then ... else  ! Set velocities to 0 if ice is absent``
+#: (``ice_EVP.F90``; the same limit in ``ice_maEVP.F90``).  A mean of 0.01 or more holds a time step
+#: with a speed, so no exact zero is missing there.
+_ICE_WITH_SPEED = 0.01
+
+
+def _ice_speed(u, v, conc, scale: float, mesh):
+    """The speed of the ice with zero for the values missing (NaN) at the nodes of
+    :func:`_ice_rest_nodes` and where the record has less ice than the model moves (``conc *
+    scale`` below :data:`_ICE_WITH_SPEED`, whatever the floor of the run); anywhere else a missing
+    value stays missing and the masked interpolation leaves the node out.  ``u`` and ``v`` are not
+    written to."""
+    if not (_has_nan(u) or _has_nan(v)):
+        return u, v
+    rest = _ice_rest_nodes(mesh) | (conc * scale < _ICE_WITH_SPEED)
+    return tuple(np.where(rest & np.isnan(a), a.dtype.type(0.0), a) for a in (u, v))
+
+
+def _refuse_ice_without_speed(u, v, conc, ice: IceReadArgs, names, mesh, ds,
+                              timestep: int) -> None:
+    """Refuse a record of a pure-ice run with ice (``A * scale`` at least ``floor`` and
+    :data:`_ICE_WITH_SPEED`) away from the nodes of :func:`_ice_rest_nodes` and no speed at any of
+    them: the file of the speed does not hold the
+    record."""
+    with np.errstate(invalid="ignore"):
+        there = (conc * ice.scale >= max(ice.floor, _ICE_WITH_SPEED)) & ~_ice_rest_nodes(mesh)
+    if there.any() and not (there & np.isfinite(u) & np.isfinite(v)).any():
+        raise ValueError(
+            f"the speed of the ice ({names[0]!r}, {names[1]!r}) has no value in "
+            f"{_record_text(ds, timestep)} at any of the {int(there.sum())} nodes with ice "
+            f"({ice.conc_var!r}) away from the coast and from the ice shelves; check that the "
+            "files of the speed hold this record, or leave it out of the run")
 
 
 def _mesh_cut(extract: bool) -> dict:
@@ -1857,7 +1951,8 @@ class Fesom2Reader:
 
     @staticmethod
     def read_scalar_fields(ds, timestep, mesh, varnames, mode_cfg=None, *,
-                           layer_names: Optional[Collection[str]] = None):
+                           layer_names: Optional[Collection[str]] = None,
+                           ice_names: Collection[str] = (), as_read: Collection[str] = ()):
         """Read node-based scalar fields for trajectory sampling (TODO 2.4).
 
         Returns {name: (N,) | (K-1, N) | (K, N) float64}; the vertical dim
@@ -1872,6 +1967,11 @@ class Fesom2Reader:
         its size is below ``K_t`` or it has one entry fewer than the
         dataset's ``nz`` dimension, else an interface field.  ``nz1`` and
         ``nz`` fields are decided by the dimension name either way.
+
+        A missing value (NaN) of a field without a vertical dimension is zero at
+        a node of the open sea (:func:`_zero_on_the_sea`); for a name in
+        ``ice_names`` (concentration, ice volume per area) also under an ice
+        shelf.  Any other name in ``as_read`` keeps its missing values.
         """
         is_3d = mode_cfg is not None and getattr(mode_cfg, "Fdrift3D", False)
         N = mesh.n_nodes
@@ -1893,6 +1993,7 @@ class Fesom2Reader:
             if "time" in da.dims:
                 da = da.isel(time=timestep)
             vdim = next((d for d in vdims if d in da.dims), None)
+            surface = vdim is None
             if vdim is not None and not is_3d:
                 depth_idx = 0
                 if mode_cfg is not None and getattr(
@@ -1928,8 +2029,26 @@ class Fesom2Reader:
                     f"sample variable '{name}' is not node-based: shape "
                     f"{arr.shape}, expected last axis {N} "
                     "(element-based fields are not supported)")
+            if surface and (name in ice_names or name not in as_read):
+                arr = _zero_on_the_sea(arr, mesh, everywhere=name in ice_names)
             out[name] = arr
         return out
+
+    @staticmethod
+    def module_read_kwargs(names: Sequence[str]) -> dict:
+        """The keywords of :meth:`read_velocities` for the scalars the physics modules read
+        (a rate, a temperature): a missing value stays missing, the module counts it."""
+        return {"as_read": tuple(names)}
+
+    @staticmethod
+    def ice_read_kwargs(*, conc_var: str, floor: float, scale: float,
+                        thick_var: Optional[str] = None, thick_is_volume: bool = False) -> dict:
+        """The keywords of :meth:`read_velocities` in a pure-ice run: its concentration with the
+        mask's floor and units scale, and its ``conc_at`` variable, a volume per area or a
+        thickness."""
+        return {"ice": IceReadArgs(str(conc_var), float(floor), float(scale),
+                                   thick_var if thick_is_volume else None,
+                                   None if thick_is_volume else thick_var)}
 
     @staticmethod
     def prepare(mesh: Mesh, ds: xr.Dataset, *, mode_cfg=None) -> None:
@@ -1964,7 +2083,9 @@ class Fesom2Reader:
     @staticmethod
     def read_velocities(ds: xr.Dataset, timestep: int, mesh: Mesh,
                         mode_cfg=None, diffusion=None,
-                        sample_vars=None, velocity_float32=False) -> VelocityField:
+                        sample_vars=None, velocity_float32=False,
+                        ice: Optional[IceReadArgs] = None,
+                        as_read: Sequence[str] = ()) -> VelocityField:
         """Read velocity fields for one timestep.
 
         Parameters
@@ -1979,6 +2100,12 @@ class Fesom2Reader:
             Node-based scalar variable names to attach to the returned
             ``VelocityField.scalars`` for trajectory sampling.  ``None`` or
             an empty list leaves ``scalars=None`` (default behaviour).
+        ice : IceReadArgs or None
+            A pure-ice run (:meth:`ice_read_kwargs`): the rules of a missing value
+            of the ice (:func:`_ice_speed`, :func:`_zero_on_the_sea`).
+        as_read : sequence of str
+            Names of ``sample_vars`` that keep their missing values
+            (:meth:`module_read_kwargs`).
 
         Returns
         -------
@@ -2071,6 +2198,16 @@ class Fesom2Reader:
             u = _zero_in_the_ground(u, u_name, mesh, uv_layout, layers_u, ds, timestep)
         if layers_v is not None:
             v = _zero_in_the_ground(v, v_name, mesh, uv_layout, layers_v, ds, timestep)
+
+        gap_rules = {"as_read": tuple(as_read)}
+        if ice is not None:
+            gap_rules = {"ice_names": (ice.conc_var, ice.volume_var),
+                         "as_read": (*as_read, ice.thickness_var)}
+            if _has_nan(u) or _has_nan(v):
+                conc = Fesom2Reader.read_scalar_fields(ds, timestep, mesh, [ice.conc_var],
+                                                       mode_cfg, **gap_rules)[ice.conc_var]
+                _refuse_ice_without_speed(u, v, conc, ice, (u_name, v_name), mesh, ds, timestep)
+                u, v = _ice_speed(u, v, conc, ice.scale, mesh)
 
         # Rotate u/v into the mesh frame when the mesh carries a rotation.
         # The tangent-plane image of a proper rotation is a pure 2D rotation:
@@ -2237,7 +2374,7 @@ class Fesom2Reader:
         scalars = None
         if sample_vars:
             scalars = Fesom2Reader.read_scalar_fields(
-                ds, timestep, mesh, sample_vars, mode_cfg)
+                ds, timestep, mesh, sample_vars, mode_cfg, **gap_rules)
         return VelocityField(
             u=u, v=v, eta=eta, w=w,
             kh_zonal=kh_z, kh_meridional=kh_m, kh_layout=kh_layout,
@@ -2382,10 +2519,12 @@ class Fesom2Reader:
                            mode_cfg, *, open_water_ok=(), ice_guard=None):
         """One record of a FESOM2 stream as node arrays, float64.
 
-        ``open_water_ok`` and ``ice_guard`` (the ice roles of a stream holding a
-        ``masked_uv`` requirement) are accepted and change nothing: FESOM2 writes
-        its open water as values, and its read keeps the FESOM2 primary's
-        behaviour (the non-finite guard is the HEALPix reader's).
+        ``open_water_ok`` names the ice roles of a stream holding a
+        ``masked_uv`` requirement, ``ice_guard`` is ``(conc role, "u", "v",
+        scale, floor)``.  Their missing values follow the rules of a pure-ice
+        run (no record is refused): ``u``, ``v`` :func:`_ice_speed`, the role
+        ``thickness`` stays as it is, the concentration and the volume are zero
+        (:func:`_zero_on_the_sea`).  Every other role keeps its missing values.
 
         Each source variable is read by :meth:`read_scalar_fields` with the
         run's mode (``layer_names``: the variables whose source axis holds
@@ -2405,9 +2544,11 @@ class Fesom2Reader:
         out = {}
         for key, members in role_names(names).items():
             acc = None
+            no_ice = key in open_water_ok and key not in ("u", "v", "thickness")
             for n in members:
-                a = Fesom2Reader.read_scalar_fields(ds, int(index), grid.mesh, [n], mode,
-                                                    layer_names=layer_names)[n]
+                a = Fesom2Reader.read_scalar_fields(
+                    ds, int(index), grid.mesh, [n], mode, layer_names=layer_names,
+                    **{"ice_names" if no_ice else "as_read": (n,)})[n]
                 if acc is None:
                     acc = a
                 elif a.shape != acc.shape:
@@ -2418,4 +2559,7 @@ class Fesom2Reader:
                 else:
                     acc = acc + a
             out[key] = acc
+        if ice_guard is not None:
+            conc, u, v, scale, _ = ice_guard
+            out[u], out[v] = _ice_speed(out[u], out[v], out[conc], float(scale), grid.mesh)
         return out

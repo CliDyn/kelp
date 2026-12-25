@@ -628,7 +628,7 @@ def test_healpix_stream_open_water(tmp_path, fresh_warnings):
     with pytest.raises(ValueError, match="the ice guard needs 'a_ice', 'u' and 'v' in one read"):
         HealpixReader.read_stream_record(ds, 1, grid, {"u": ["u"], "v": ["v"]}, None,
                                          _mode2d(), **kw)
-    # FESOM2 accepts the keywords and ignores them
+    # FESOM2 takes the keywords too (its rules: tests/test_fesom2_missing_ice.py)
     from kelp.readers.fesom2 import Fesom2Reader
     import inspect
     sig = inspect.signature(Fesom2Reader.read_stream_record)
