@@ -74,5 +74,6 @@ testpaths = ["tests"]
 markers = [
     "slow: external comparison tests (e.g. vs Parcels). Deselected by default.",
     "heavy: long pure-Python oracle checks; run by default, in their own CI job.",
+    "chain: long chains of cut, killed, sharded and merged runs; run by default, not in the CI.",
 ]
 addopts = "-m 'not slow'"

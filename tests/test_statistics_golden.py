@@ -98,6 +98,7 @@ def _golden_sampled() -> dict:
     return json.loads((DATA / "manifest_sampled.json").read_text())
 
 
+@pytest.mark.chain
 def test_sampled_store_is_the_golden_store(tmp_path):
     got = gen.build_sampled(tmp_path)
     want = _golden_sampled()

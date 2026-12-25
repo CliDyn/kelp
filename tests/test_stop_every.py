@@ -344,6 +344,7 @@ def test_natural_end_before_multiple_exits_0_and_huge_n_no_overflow(tmp_path):
 # 6. Cut-and-resumed == uncut bit for bit (trajectories + statistics, sharded)
 # ---------------------------------------------------------------------------
 
+@pytest.mark.chain
 def test_stop_every_resumed_equals_uncut_and_sharded(tmp_path):
     """Single-process and 2-shard runs cut with ``--stop-every 4`` (including
     one shard recovering from an off-grid emergency budget stop and realigning
