@@ -5,7 +5,7 @@ Guide with the numbers and their sources: `docs/sediment.md`. Start from `exampl
 
 ## Setup
 
-3-D and forward, on `fesom2`, `healpix` (`dual`), `nemo` with `nemo_grid: cgrid`, or `mitgcm`. Refused on `fesomc` and
+3-D and forward, on `fesom2`, `healpix` (`dual`), `nemo` with `nemo_grid: cgrid`, `mitgcm`, or `fesomc`. Refused on
 `fesom14`, in 2-D, backward, with `rk45`, with `temporal_reconstruction: pchip`, and on `fesom2` and `healpix` with another
 `uv_interp` than `barycentric` or `leastsq`. Switch vertical mixing on (`numerics.diffusion.az_enabled: true`):
 without it a lifted grain sinks straight back (KELP warns).
@@ -22,7 +22,8 @@ modules:
       critical_stress: 0.12         # N m-2, required; or {source: seed_column, column: 8}
       rate: 1.0e-3                  # s-1, required: chance per second at twice the critical stress
       height: 1.0                   # m, required: a lifted grain starts between the bed and this height
-      drag_coefficient: 0.0025      # default; better that of the ocean model
+      drag_coefficient: 0.0025      # default; better that of the ocean model. On fesomc no default: see roughness
+      # roughness: 4.0e-4           # m, fesomc only, in place of drag_coefficient: the roughness length of the bed
       waves:                        # optional
         stream: waves               # required: data.aux_streams entry with the roles hs and tm02 (or tp)
         period_kind: tm02           # tm02 (default) | tp
@@ -37,18 +38,21 @@ modules:
 | Speed of mud | `w_sink` of the flocs, usually 0.5 to 5 mm/s in estuaries; never the size of a clay grain in a law | the owner |
 | Critical stress of clean sand and silt | `kelp.modules.buoyancy.critical_stress_soulsby_whitehouse1997(diameter, 2650.0)` | you |
 | Critical stress of mud | no formula; published values usually lie between 0.1 and 5 N m-2 | the owner; without a value run a low and a high one |
+| `roughness` or `drag_coefficient` on `fesomc` (one is required) | `roughness`: 2.0e-4 m for mud, 4.0e-4 m for flat sand (Whitehouse and Chesher 1994); the flat value on ripples too, because grains feel the skin friction only. A `drag_coefficient` when the owner wants one fixed number | you; name the choice in the handback |
 | `rate`, `height` | `1.0e-3` and `1.0`, then `rate` times and divided by 10, `height` times and divided by 3 | you; report the spread |
 | Waves | when grains rest in shallow water and a wave file exists | say it in the handback when they are left out |
 
 ## Checks before the run
 
 1. Records of the current: hourly where there are tides. Daily means lose the peaks of the stress; tell the owner.
-2. `kelp info` prints `grains leave the bed where the current of the lowest layer exceeds ... cm/s`. Compare it with the
+2. On `fesomc` keep `mode.max_levels: null`: the lowest layer is needed. A warning says when that layer is so thick that
+   the logarithmic profile behind `roughness` no longer holds; report it.
+3. `kelp info` prints `grains leave the bed where the current of the lowest layer exceeds ... cm/s`. Compare it with the
    speed near the bed in the data. If the data never reach it, nothing will be lifted.
-3. `dt`: at most `height / (3 · w_sink)` of the fastest class, so 20 s for sand of 0.2 mm and 180 s for silt of 63 um with
+4. `dt`: at most `height / (3 · w_sink)` of the fastest class, so 20 s for sand of 0.2 mm and 180 s for silt of 63 um with
    `height: 1.0`. Longer steps make the time in the water too short. A warning names a step that is short enough; do not
    raise `height` to silence it.
-4. With waves: check with `ncdump -h` whether the period is the peak period (`VTPK`, `pp1d`, a `standard_name` ending in
+5. With waves: check with `ncdump -h` whether the period is the peak period (`VTPK`, `pp1d`, a `standard_name` ending in
    `variance_spectral_density_maximum`): then `tp`, not `tm02`. The file covers the whole run (the run starts at the time of the first velocity record, which for
    hourly means is half an hour before the first stamp), and `kelp info` prints the depth down to which a wave lifts.
 

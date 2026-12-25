@@ -4436,7 +4436,9 @@ def _run_single_realization(
             state, update_stored = update_step.run(
                 state, t=_step_start(), g=global_step_i, dt_abs=dt,
                 time_dir=direction, samples=step_samples, real_id=realization_id,
-                pid_offset=particle_offset, stretch=getattr(vel, "stretch", None))
+                pid_offset=particle_offset, stretch=getattr(vel, "stretch", None),
+                eta=(None if not _sigma3d else sigma_eta_start
+                     if sigma_eta_start is not None else vel.eta))
         # Rotated frame: the start position, where the integrators evaluate
         # the recorded u/v — the base point for their un-rotation at record
         # time (copies: cheap, and immune to any in-place update further

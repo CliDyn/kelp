@@ -96,7 +96,8 @@ Whether the layers of a NEMO run move with the sea surface
 | dvm_sigma | numba | fesomc | sigma | any | any | dvm | yes | the vertical column step on the end-of-step sigma column |
 | buoyancy_v3_2d | any | any | 2d | any | any | buoyancy/v3 | no | buoyancy with a settling law needs a 3-D run (mode.Fdrift3D: true) |
 | buoyancy_resuspend_2d | any | any | 2d | any | any | buoyancy/resuspend | no | buoyancy with resuspend needs a 3-D run (mode.Fdrift3D: true) |
-| buoyancy_resuspend_sigma | any | any | sigma | any | any | buoyancy/resuspend | no | resuspend needs the velocity of the lowest wet layer, which is not sampled in sigma coordinates in this version; valid: leave resuspend out |
+| buoyancy_v3_sigma | numba | fesomc | sigma | any | any | buoyancy/v3 | yes | the settling law with the water and the layer of the step-start sigma column |
+| buoyancy_resuspend_sigma | numba | fesomc | sigma | any | any | buoyancy/resuspend | yes | the lowest layer and the bed of the end-of-step sigma column |
 | oil_fesom2_2d | numba | fesom2 | 2d | any | any | oil | yes | oil on the FESOM2 mesh |
 | oil_fesom2_z | numba | fesom2 | z_level | any | any | oil | yes | oil on the FESOM2 mesh |
 | oil_healpix_2d | numba | healpix | 2d | any | any | oil | yes | oil on the HEALPix dual mesh |

@@ -93,7 +93,7 @@
   with units `g/kg` either way); a wrong choice biases sigma2 by about 0.02 to
   0.17 kg m-3 (0.13 at CT 10 °C, SA 35 g/kg). `theta` must carry a `units`
   attribute `K`, `kelvin`, `Kelvin` (minus 273.15) or `degC`, `deg_C`,
-  `degree_C`, `degree_Celsius`, `degrees_Celsius`, `celsius`, `Celsius`, `C`;
+  `degree_C`, `degree_Celsius`, `degrees_Celsius`, `celsius`, `Celsius`, `C`, `grad C`;
   any other or none is refused before output and by `kelp info`. Salinity units
   are not checked.
 

@@ -497,7 +497,7 @@ def build_context(config, mesh, *, dt, time_dir, integrator, time_units, calenda
         z_levels_full=z_levels_full, bed_stepped=bool(mesh_facts.get("bed_stepped", False)),
         open_edges_known=mesh.sides is not None,
         maps=_map_texts(getattr(config.data, "maps", None)),
-        _mesh_share=mesh_share,
+        _mesh_share=mesh_share, sigma=sigma,
         _least_stretch=(float(mesh.sides.moving.least)
                         if on_sides and mesh.sides.moving is not None else None))
 

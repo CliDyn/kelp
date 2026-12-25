@@ -71,8 +71,8 @@ KNOWN_HOOKS = ("init_particles", "update_state", "velocity_add", "velocity_lock"
 #: configured step |numerics.dt|; "g" the global index of the step;
 #: "lon_geo", "lat_geo" the geographic step-start position (with needs_geo_pos); "n_j2000" the solar
 #: time argument at "t"; "layer", "layer_dz" the step-start layer index of the run's 3-D step and the
-#: full thickness of that layer, "on_bed" 1 where the step-start depth is at or below the bed at
-#: which the column step holds a particle, else 0 (the three in 3-D z-level runs only); "pid",
+#: full thickness of that layer (3-D runs only), "on_bed" 1 where the step-start depth is at or
+#: below the bed at which the column step holds a particle, else 0 (3-D z-level runs only); "pid",
 #: "release_g", "seed", "real_id", "module_id" the keys of the random draws, as in post_step.
 #: Outputs: properties of the module and write masks (KernelSpec.write_when).
 #: velocity_add (at every integrator stage k, for the particles the integrator moves): "t" the
@@ -202,14 +202,15 @@ class FieldRequirement:
         record interval names.  None: the module's one key for its forcing
         interval, where it has one.
 
-    On ``stream="primary"`` four evaluators read the run's own output over a
+    On ``stream="primary"`` five evaluators read the run's own output over a
     depth or at it; ``north`` marks the run's own velocity (no ``source_var``):
     ``column_anomaly`` (``active_stage``, velocity: the mean over ``[0,
     depth_from]`` minus the top layer), ``column_mean`` (``passive_step``,
     velocity or scalar: the mean; for a scalar with ``params`` ``{c1, c2}`` the
     mean of ``max(c1 x + c2 x**2, 0)``), ``column_at`` (``passive_step``,
     velocity: the layer that holds ``depth_from``, the last wet one where that
-    lies below the bed) and ``column_top`` (``passive_step``,
+    lies below the bed), ``column_bottom`` (``passive_step``, velocity: the last
+    wet layer, also on sigma meshes) and ``column_top`` (``passive_step``,
     velocity: the top layer).
 
     Refused at construction: ``level`` other than None or ``"top"``, a limit

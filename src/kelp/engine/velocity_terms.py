@@ -525,14 +525,15 @@ def column_table_of(tables: Dict[Tuple[str, int], Any], mesh, layout: str, n_lay
 def sample_columns(fields, vel, mesh, state, *, tables,
                    constants: Mapping[str, Mapping[str, float]], sample_interp: str
                    ) -> Dict[Tuple[str, int, str], Tuple[np.ndarray, np.ndarray]]:
-    """The Stage-2 samples of the ``column_mean``, ``column_at`` and ``column_top`` fields at
-    the step start.
+    """The Stage-2 samples of the ``column_mean``, ``column_at``, ``column_bottom`` and
+    ``column_top`` fields at the step start.
 
     They are taken for the particles of :func:`passive_mask` at the position of ``state``,
     with the records and the weight of the step-start velocity ``vel``.  The mean of the
     velocity is the top layer plus the anomaly of
-    :func:`kelp.numerics.column_mean.column_uv`, and so is the velocity at a depth; the mean of
-    a scalar is :func:`~kelp.numerics.column_mean.column_scalar_mean`.  Fields with the same
+    :func:`kelp.numerics.column_mean.column_uv`, and so is the velocity at a depth and,
+    at an infinite one, of the lowest wet layer; the mean of a scalar is
+    :func:`~kelp.numerics.column_mean.column_scalar_mean`.  Fields with the same
     depth and evaluator share one pass over the velocity.
 
     Parameters
@@ -569,18 +570,22 @@ def sample_columns(fields, vel, mesh, state, *, tables,
     arrays, alpha0, _ = column_payload(vel, None, None)
     stretch = column_stretch(vel, None)
     layout = vel.uv_layout
-    passes: Dict[Optional[Tuple[str, bool]], Tuple[np.ndarray, ...]] = {}
+    passes: Dict[Optional[Tuple[Optional[str], bool]], Tuple[np.ndarray, ...]] = {}
     out: Dict[Tuple[str, int, str], Tuple[np.ndarray, np.ndarray]] = {}
-    # the fields with a depth first: their passes give the top layer too
-    for f in sorted((f for f in fields if f.source_var is None), key=lambda f: f.depth_from is None):
-        key = None if f.depth_from is None else (f.depth_from, f.evaluator == "column_at")
+    # the passes over a depth first: they give the top layer too
+    for f in sorted((f for f in fields if f.source_var is None),
+                    key=lambda f: f.evaluator == "column_top"):
+        key = (None if f.evaluator == "column_top"
+               else (f.depth_from, f.evaluator != "column_mean"))
         if key not in passes and key is None:
             passes[None] = column_top_uv(mesh, layout, arrays, alpha0, 0.0, lon, lat, sel,
                                          stretch=stretch)
         elif key not in passes:
+            depth = (np.full(lon.shape[0], np.inf) if f.depth_from is None
+                     else _float(state.extras[f.depth_from]))
             passes[key] = u, v, _, _, ok = column_uv(
                 mesh, column_table_of(tables, mesh, layout, arrays[0].shape[0]), layout, arrays,
-                alpha0, 0.0, lon, lat, _float(state.extras[f.depth_from]), sel, at_depth=key[1],
+                alpha0, 0.0, lon, lat, depth, sel, at_depth=key[1],
                 stretch=stretch)
             passes[None] = u, v, ok
         u, v, *anomaly, ok = passes[key]

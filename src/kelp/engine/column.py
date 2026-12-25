@@ -1137,6 +1137,8 @@ class UpdateStep:
     mesh : Mesh
         The run's mesh: the levels and the bed of ``layer`` / ``layer_dz`` / ``on_bed``,
         the rotation of ``lon_geo`` / ``lat_geo``.
+    numerics : NumericsConfig
+        ``w_interp`` and ``Dmin``, which give the depth of the water on a sigma mesh.
     folder : Path or None
         The folder of the generated drivers (None: ``generated_dir()``).
     constants : float64 array
@@ -1156,7 +1158,7 @@ class UpdateStep:
         not one :func:`kelp.engine.solar_time.calendar_mapping` maps.
     """
 
-    def __init__(self, plan: ColumnPlan, mesh, folder: Optional[Path], *, constants,
+    def __init__(self, plan: ColumnPlan, mesh, numerics, folder: Optional[Path], *, constants,
                  seeds: Tuple[int, ...], epoch: Optional[Tuple[str, str]] = None,
                  module_of: Optional[Mapping[int, str]] = None) -> None:
         from kelp.backends.numba.hook_drivers import UpdateDriver
@@ -1178,6 +1180,7 @@ class UpdateStep:
         self._on_bed = _ON_BED in layout.particle
         self._reason = "reason" in layout.particle
         self._mesh = mesh
+        self._numerics = numerics
         #: the status codes some kernel runs on (the layer and the bed are found for these)
         self._codes = tuple(sorted({int(ParticleStatus[name]) for k in self.driver.kernels
                                     for name in (k.spec.statuses or ("ALIVE",))}))
@@ -1210,18 +1213,31 @@ class UpdateStep:
         bed = _zlevel_bed(self._mesh, state, nn, mask, float(self._mesh.z_levels[0]), stretch)
         return np.ascontiguousarray(mask & (np.asarray(state.z) >= bed), dtype=np.float64)
 
-    def _layer_arrays(self, state: ParticleState, mask: np.ndarray,
-                      nn: np.ndarray, stretch=None) -> Dict[str, np.ndarray]:
+    def _layer_arrays(self, state: ParticleState, mask: np.ndarray, nn: np.ndarray,
+                      stretch=None, eta=None) -> Dict[str, np.ndarray]:
         """``layer`` and ``layer_dz`` of every particle at the step start: the layer of the
         run's 3-D step (``numerics.integrators._compute_layers`` with the step-start
         nearest node) and the full thickness of that layer of the level table; with
         velocities on the cell sides the layer of the containing cell and its thickness
-        there and then (:func:`kelp.numerics.side_velocity.module_layer`)."""
-        from ..numerics.integrators import _compute_layers, _get_z_levels
+        there and then (:func:`kelp.numerics.side_velocity.module_layer`); on a sigma mesh the
+        layer in the column of the particle, whose depth the 3-D step takes from the surface
+        ``eta`` at the step start, and the share of that depth that the layer has."""
+        from ..numerics.integrators import _compute_layers, _get_z_levels, _sigma_col_H
         if self._mesh.sides is not None:
             from ..numerics.side_velocity import module_layer
             layer, dz = module_layer(self._mesh, state.lon, state.lat, state.z, nn, mask, stretch)
             return {"layer": layer, "layer_dz": dz}
+        if self._mesh.vertical_coord == "sigma":
+            from ..numerics.vertical_sigma import find_layers_sigma
+            Dmin = float(self._numerics.Dmin)
+            eta = np.asarray(eta, dtype=np.float64)
+            sigma = np.asarray(self._mesh.sigma, dtype=np.float64)
+            H = _sigma_col_H(self._mesh, state.lon, state.lat, nn, eta, mask,
+                             self._numerics.w_interp, Dmin)
+            layer = find_layers_sigma(sigma, np.ascontiguousarray(state.z, np.float64), nn,
+                                      self._mesh.depth, eta, mask, Dmin, H_particle=H)
+            return {"layer": np.ascontiguousarray(layer, dtype=np.float64),
+                    "layer_dz": np.ascontiguousarray(np.abs(np.diff(sigma))[layer] * H)}
         layer = _compute_layers(self._mesh, None, np.ascontiguousarray(state.z, np.float64),
                                 nn, mask)
         z_levels = np.asarray(_get_z_levels(self._mesh), dtype=np.float64)
@@ -1233,7 +1249,7 @@ class UpdateStep:
     def run(self, state: ParticleState, *, t: float, g: int, dt_abs: float, time_dir: float,
             samples=None, real_id: int, seed: Optional[Tuple[int, ...]] = None,
             pid_offset: int, release_g: Optional[np.ndarray] = None,
-            epoch: Optional[Tuple[str, str]] = None, stretch=None
+            epoch: Optional[Tuple[str, str]] = None, stretch=None, eta=None
             ) -> Tuple[ParticleState, Dict[str, np.ndarray]]:
         """Stage 2 of the step starting at ``t`` (global step ``g``) for the step-start
         ``state``.
@@ -1258,6 +1274,9 @@ class UpdateStep:
         stretch : float64 array (E,), optional
             Moving layers: the stretch of the cells at the start of the step, for ``layer``,
             ``layer_dz`` and ``on_bed``.
+        eta : float64 array (N,), optional
+            Sigma meshes: the elevation of the surface at the nodes at the start of the step,
+            for ``layer`` and ``layer_dz``.
 
         Returns
         -------
@@ -1275,7 +1294,7 @@ class UpdateStep:
         if self._layers or self._on_bed:
             mask, nn = self._columns(state)
             if self._layers:
-                extra = self._layer_arrays(state, mask, nn, stretch)
+                extra = self._layer_arrays(state, mask, nn, stretch, eta)
             if self._on_bed:
                 extra[_ON_BED] = self._bed_array(state, mask, nn, stretch)
         if self._reason:
@@ -1314,7 +1333,7 @@ def make_update_step(resolved, mesh, numerics, folder: Optional[Path], *,
     if plan is None or getattr(plan, "update", None) is None:
         return None
     layout, kernels = plan.update[2], plan.update[3]
-    return UpdateStep(plan, mesh, folder, constants=run_constants(resolved, layout),
+    return UpdateStep(plan, mesh, numerics, folder, constants=run_constants(resolved, layout),
                       seeds=kernel_seeds(resolved, kernels, int(numerics.diffusion.seed)),
                       epoch=epoch, module_of=_module_names(resolved))
 

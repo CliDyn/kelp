@@ -165,7 +165,8 @@ def test_mean_over_a_draught():
 
 def test_far_below_the_bed_is_the_lowest_layer():
     """The layer at a depth of 100 km is the lowest wet one of the cell, for a particle that lies on
-    the bed as well, whatever J is.  Mutant: 0 below the bed, as in the mean."""
+    the bed as well, whatever J is, and ``column_bottom`` gives the same without a depth.
+    Mutants: 0 below the bed, as in the mean; the top layer for a field without a depth."""
     nlev = np.full((NY, NX), K)
     nlev[:, 5:8] = 3
     mesh = _box(nlev)[0]
@@ -178,6 +179,9 @@ def test_far_below_the_bed_is_the_lowest_layer():
                                  constants={}, sample_interp="leastsq")[("primary", 1, "k")]
             assert (got[1] == 1.0).all()
             np.testing.assert_allclose(got[0], np.repeat(PROFILE[[4, 2]], 5), rtol=1e-5)
+            lowest = sample_columns([_ask("column_bottom", "k", north="l", depth_from=None)], vel,
+                                    mesh, state, tables={}, constants={}, sample_interp="leastsq")
+            np.testing.assert_array_equal(lowest[("primary", 1, "k")], got)
 
 
 def test_anomaly_at_a_stage():

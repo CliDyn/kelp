@@ -222,7 +222,7 @@ KELP never guesses unknown biogeochemical or temperature units. Factors convert 
 |---|---|---|
 | `algae`, `npp_denom` | `mmol/m3`, `mmol m-3` (`1`); `mol/m3`, `mol m-3` (`1e3`) | `algae_units`: `mmol_m3` (`1`), `mol_m3` (`1e3`) |
 | `npp` | `mmol/m3/s` (`1`); `mol/m3/s`, `molC/m3/s` (`1e3`) | `npp_units`: `mmol_m3_s` (`1`), `mol_m3_s` (`1e3`), `mmol_m3_d` (`1/86400`), `mol_m3_d` (`1e3/86400`), `mgC_m3_d` (`1/(12.011 * 86400)`, requires `basis: carbon`) |
-| `temp_var` | Kelvin: `K`, `kelvin`, `Kelvin` (offset `273.15`); Celsius: `degC`, `deg_C`, `degree_C`, `degree_Celsius`, `degrees_Celsius`, `celsius`, `Celsius`, `C` (offset `0.0`) | None (missing or other `units` attribute is refused) |
+| `temp_var` | Kelvin: `K`, `kelvin`, `Kelvin` (offset `273.15`); Celsius: `degC`, `deg_C`, `degree_C`, `degree_Celsius`, `degrees_Celsius`, `celsius`, `Celsius`, `C`, `grad C` (offset `0.0`) | None (missing or other `units` attribute is refused) |
 | `salt_var` | Not checked | Interpreted via `data.ts_convention` (`eos80` practical salinity vs `teos10` Absolute Salinity) |
 
 Rules on units:

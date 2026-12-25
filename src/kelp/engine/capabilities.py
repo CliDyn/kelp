@@ -255,9 +255,11 @@ ROWS: Tuple[CapabilityRow, ...] = (
                   "buoyancy with a settling law needs a 3-D run (mode.Fdrift3D: true)"),
     CapabilityRow("buoyancy_resuspend_2d", "*", "*", "2d", "*", "*", "buoyancy/resuspend", False,
                   "buoyancy with resuspend needs a 3-D run (mode.Fdrift3D: true)"),
-    CapabilityRow("buoyancy_resuspend_sigma", "*", "*", "sigma", "*", "*", "buoyancy/resuspend",
-                  False, "resuspend needs the velocity of the lowest wet layer, which is not "
-                  "sampled in sigma coordinates in this version; valid: leave resuspend out"),
+    CapabilityRow("buoyancy_v3_sigma", "numba", "fesomc", "sigma", "*", "*", "buoyancy/v3", True,
+                  "the settling law with the water and the layer of the step-start sigma column"),
+    CapabilityRow("buoyancy_resuspend_sigma", "numba", "fesomc", "sigma", "*", "*",
+                  "buoyancy/resuspend", True, "the lowest layer and the bed of the end-of-step "
+                  "sigma column"),
     CapabilityRow("oil_fesom2_2d", "numba", "fesom2", "2d", "*", "*", "oil", True,
                   "oil on the FESOM2 mesh"),
     CapabilityRow("oil_fesom2_z", "numba", "fesom2", "z_level", "*", "*", "oil", True,

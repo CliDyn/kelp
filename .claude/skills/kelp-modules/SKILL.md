@@ -31,7 +31,7 @@ vertical mixing (`numerics.diffusion.az_enabled`).
 
 | Module | Dimension | Meshes | Backward |
 |---|---|---|---|
-| `buoyancy` | 3-D | z-levels, C-grid; FESOM-C sigma without `law` and without `resuspend` | with `clamp_alive` at both boundaries |
+| `buoyancy` | 3-D | z-levels, C-grid, FESOM-C sigma | with `clamp_alive` at both boundaries |
 | `dvm` | 3-D | z-levels, C-grid, FESOM-C sigma | no |
 | `biofouling`, `regulated_sinking` | 3-D | z-levels, C-grid | no |
 | `bgc_traits` | 2-D, 3-D | z-levels, C-grid | weights frozen |

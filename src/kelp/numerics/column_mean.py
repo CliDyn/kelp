@@ -70,7 +70,7 @@ class ColumnTable(NamedTuple):
 
 
 def column_table(mesh, layout: str, n_layers: int) -> ColumnTable:
-    """The columns of the nodes, the elements or the cells of a z-level mesh.
+    """The columns of the nodes, the elements or the cells of a mesh.
 
     Parameters
     ----------
@@ -94,7 +94,10 @@ def column_table(mesh, layout: str, n_layers: int) -> ColumnTable:
     and the bed ``mesh.depth``.  Elements: ``mesh.metadata["elem_last_layer"]``
     and ``["elem_bed"]``; without one of them the smallest value of the
     element's vertices.  Cells: ``mesh.sides.cell_levels`` and the floor
-    :func:`kelp.numerics.side_velocity.cell_floor`, all layers.
+    :func:`kelp.numerics.side_velocity.cell_floor`, all layers.  Sigma
+    meshes: every column has all the layers, and the table is one of shares of the
+    water depth, 0 at the surface and 1 at the bed: only the layer at the bed
+    (``depth`` infinite with ``at_depth``) can be asked for, no depth in m.
     """
     if mesh.sides is not None:
         return ColumnTable(z=np.array(mesh.sides.vertical.zw, dtype=np.float64),
@@ -104,6 +107,11 @@ def column_table(mesh, layout: str, n_layers: int) -> ColumnTable:
         raise ValueError(f"layout must be 'node' or 'element', got {layout!r}")
     if n_layers < 1:
         raise ValueError(f"n_layers must be >= 1, got {n_layers}")
+    if mesh.vertical_coord == "sigma":
+        n_columns = mesh.n_elements if layout == "element" else mesh.n_nodes
+        return ColumnTable(z=1.0 - np.asarray(mesh.sigma, dtype=np.float64),
+                           last=np.full(n_columns, n_layers - 1, dtype=np.int32),
+                           bed=np.ones(n_columns))
     metadata = mesh.metadata or {}
     z = np.array(mesh.z_levels, dtype=np.float64)
     # counted on the uncut level table, so that a column which goes on below
@@ -334,7 +342,7 @@ def column_uv(mesh, table: ColumnTable, layout: str, arrays, alpha0: float, alph
     Parameters
     ----------
     mesh : Mesh
-        z-level mesh with its search structures built.
+        A mesh with its search structures built.
     table : ColumnTable
         :func:`column_table` of the same ``layout``.
     layout : str
@@ -355,7 +363,8 @@ def column_uv(mesh, table: ColumnTable, layout: str, arrays, alpha0: float, alph
     sel : np.ndarray
         ``(n,)`` bool: the particles to evaluate.
     at_depth : bool
-        The anomaly of the layer that holds ``depth``, not of the mean.
+        The anomaly of the layer that holds ``depth``, not of the mean.  An infinite depth
+        gives the last wet layer.
     stretch : tuple of np.ndarray, optional
         Moving layers (layout ``"side"``): ``VelocityField.stretch`` of the records ``a``,
         ``b`` and ``t``; ``depth`` is then in metres below the moving surface.  None: layers at

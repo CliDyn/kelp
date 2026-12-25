@@ -2328,7 +2328,7 @@ def _config_refusals(stats: StatisticsConfig, mode, numerics, ds, *, mesh=None,
 THETA_KELVIN: Tuple[str, ...] = ("K", "kelvin", "Kelvin")
 #: ... and in degrees Celsius (taken as is).
 THETA_CELSIUS: Tuple[str, ...] = ("degC", "deg_C", "degree_C", "degree_Celsius",
-                                  "degrees_Celsius", "celsius", "Celsius", "C")
+                                  "degrees_Celsius", "celsius", "Celsius", "C", "grad C")
 #: The offset subtracted from a theta of each accepted ``units`` spelling.
 _THETA_OFFSETS: Dict[str, float] = {**{u: 273.15 for u in THETA_KELVIN},
                                     **{u: 0.0 for u in THETA_CELSIUS}}

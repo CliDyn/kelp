@@ -928,6 +928,15 @@ def _resuspend_waves_rows() -> List[Tuple[Any, ...]]:
     return sorted(rows)
 
 
+def _on_sigma(rows) -> List[Tuple[Any, ...]]:
+    """Rows of a lift-off kernel with (roughness, bed_share, z0b_min, z_dry) after ``cd_rho``, as
+    its twin for sigma meshes takes them: a drag coefficient, silt and ripples, a thin and a thick
+    lowest layer; a bed above, at and below that of a dry column; no water at all."""
+    columns = ((0.0, 0.05, 0.1, 0.4), (2.0e-4, 0.05, 0.1, 0.4), (6.0e-3, 0.5, 0.1, 0.4),
+               (4.0e-4, 0.001, 0.0, 0.0), (4.0e-4, 0.05, 0.1, 0.5))
+    return [row[:13] + column + row[13:] for row in rows for column in columns]
+
+
 def _sea_ice_rows() -> List[Tuple[Any, ...]]:
     """The 29 inputs of ``sea_ice_post``: every (step-start, post-hook status, reason) pair the
     kernel meets (ALIVE, stranded in the step, LANDFAST, a remapped exit, SURFACED, the int8
@@ -1638,6 +1647,9 @@ RULE3_INPUTS: Dict[str, List[Tuple[Any, ...]]] = {
     "kelp.modules.buoyancy.reentrain": _reentrain_rows(),
     "kelp.modules.buoyancy.resuspend": _resuspend_rows(),
     "kelp.modules.buoyancy.resuspend_waves": _resuspend_waves_rows(),
+    "kelp.modules.buoyancy.resuspend_sigma": _on_sigma(
+        row for row in _resuspend_rows() if row[13] == 1.0e-3 and row[18] == 40),
+    "kelp.modules.buoyancy.resuspend_waves_sigma": _on_sigma(_resuspend_waves_rows()),
     "kelp.modules.dvm.w_solar_switch": _dvm_solar_switch_rows(),
     "kelp.modules.dvm.w_isolume": _dvm_isolume_rows(),
     "kelp.modules.sea_ice.sea_ice_post": _sea_ice_rows(),
@@ -2169,7 +2181,8 @@ def _configured_modules():
     """``(kernel module, configured module)`` of every module class whose kernels an enrolled
     physics module holds: the buoyancy module in each source and outcome pair, with
     re-entrainment, with the lift off the bed (one critical stress and one per particle,
-    the current alone and with waves) and with each settling law (sampled and fixed water, a
+    the current alone and with waves, on z-levels and on a sigma mesh) and with each settling law
+    (sampled and fixed water, a
     fibre without its roundness for the laws that take one), the test modules
     in each kernel choice, the sea-ice module with LANDFAST off and on (each gate), with the
     year class and with the diagnostics (with and without a thickness), and in two-state mode in
@@ -2182,6 +2195,7 @@ def _configured_modules():
     properties and with a record (past its parser), in 3-D and in 2-D, with wind drag and ice,
     the biofouling module with each law and form of the growth, and the regulated-sinking module
     with both laws, the iceberg module with every option set of ``tests/test_iceberg_config.py``."""
+    from kelp.api import RunShape
     from kelp.modules import buoyancy
     from tests import _module_column, _physics_column
     out = []
@@ -2198,10 +2212,12 @@ def _configured_modules():
          "reentrain": {"tau": 3600.0, "depth": [2.0, 3.2]}})))
     for value in (0.12, {"source": "seed_column", "column": 8}):
         for waves in (None, {"stream": "waves", "grain_diameter": value}):
-            out.append((buoyancy, buoyancy.Buoyancy.parse_config(
-                {"w_sink": sources[0], "surface_outcome": "clamp_alive",
-                 "bed_outcome": "to_settled", "resuspend": {
-                     "critical_stress": value, "rate": 1.0e-3, "height": 1.0, "waves": waves}})))
+            for vertical, way in (("z_level", {}), ("sigma", {"roughness": 4.0e-4})):
+                out.append((buoyancy, buoyancy.Buoyancy.parse_config(
+                    {"w_sink": sources[0], "surface_outcome": "clamp_alive",
+                     "bed_outcome": "to_settled", "resuspend": {
+                         "critical_stress": value, "rate": 1.0e-3, "height": 1.0,
+                         "waves": waves, **way}}).for_run(RunShape(vertical))))
     values = {"rho_p": 1380.0, "powers": 6.0, "l_p": 1e-6, "delta_f": 2.4, "gamma_f": -0.01,
               "is_fibre": 1.0}
     for law, names in _LAW_PARAMETERS.items():
@@ -2223,7 +2239,6 @@ def _configured_modules():
                 {"diagnostics": True}, {"diagnostics": True, "thickness_var": "h_ice"},
                 {"diagnostics": True, "volume_var": "m_ice", "landfast": True}):
         out.append((sea_ice, sea_ice.SeaIce.parse_config(dict({"conc_var": "a_ice"}, **raw))))
-    from kelp.api import RunShape
     for vertical in ("2d", "z_level"):
         for counts in (False, True):
             for diagnostics in ({}, {"diagnostics": True},

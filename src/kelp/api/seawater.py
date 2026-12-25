@@ -184,7 +184,7 @@ SQRT_PI = 1.7724538509055159         # sqrt(pi)
 TEMP_KELVIN = ("K", "kelvin", "Kelvin")
 #: ... and in degrees Celsius: the table of the statistics' derived densities
 TEMP_CELSIUS = ("degC", "deg_C", "degree_C", "degree_Celsius", "degrees_Celsius", "celsius",
-                "Celsius", "C")
+                "Celsius", "C", "grad C")
 
 
 def temp_offset(units) -> float:

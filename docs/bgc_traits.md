@@ -161,7 +161,7 @@ subtracted to obtain degrees Celsius:
 | Accepted `units` spellings | Offset subtracted |
 |---|---|
 | `K`, `kelvin`, `Kelvin` | `273.15` |
-| `degC`, `deg_C`, `degree_C`, `degree_Celsius`, `degrees_Celsius`, `celsius`, `Celsius`, `C` | `0.0` |
+| `degC`, `deg_C`, `degree_C`, `degree_Celsius`, `degrees_Celsius`, `celsius`, `Celsius`, `C`, `grad C` | `0.0` |
 
 Any other `units` spelling, or a temperature variable with no `units` attribute,
 is refused before any output and in `kelp info`.

@@ -18,6 +18,13 @@ the tracker was developed privately from 2026-06.
 - **Waves in the lift off the bed (`modules.buoyancy.resuspend.waves`)** (`docs/configuration/module_buoyancy.md`
   §8.1): the stress on the bed is that of waves and current together (Soulsby 1995, 1997, 2006), with the wave height
   and period from a stream of `data.aux_streams`.
+- **Lift off the bed and settling laws on FESOM-C** (`docs/sediment.md` §3, `docs/buoyancy.md` §7): `resuspend`,
+  with and without waves, and `law` now run on sigma layers with their moving surface. The new key
+  `modules.buoyancy.resuspend.roughness` gives the roughness length of the bed: the stress then follows from the
+  logarithmic profile of the current (Soulsby 1997) and the thickness of the lowest layer, which a fixed drag
+  coefficient cannot do where the layers get thin with the water. On FESOM-C one of the two keys has to be given. No
+  grain is lifted from a dry bed. The temperature unit `grad C`, which FESOM-C writes, is accepted wherever a
+  module or a derived density reads a temperature.
 - **Wind, waves and light on HEALPix pixels of any resolution, for any ocean mesh**
   (`docs/aux_streams/healpix.md`): a stream with `reader: healpix` no longer has to match the `nside`
   and ordering of a HEALPix run. FESOM2, NEMO, MITgcm and HEALPix runs read it directly, without a
