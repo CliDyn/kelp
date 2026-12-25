@@ -81,6 +81,8 @@ is the deepest layer whose mid-depth lies above the bed, which also holds for th
 FESOM2, whose bed may reach down to the mid-depth of the next, dry layer. An interface field is read down
 to the lower interface of the last wet layer. HEALPix and FESOM~1.4 fields need no such rule, since their
 readers continue every column downward from its last value, and on a sigma mesh the layers end at the bed.
+There the two bracketing records have different surfaces: each record is read at the depth of the particle in
+the column of its own surface, and the two values are then blended in time.
 
 On a side-velocity mesh (\cref{sec:mesh-sides,sec:mod-sides}), a scalar of the run's own output read by a
 physics module is the value of the containing cell and layer, with no spatial interpolation between cells

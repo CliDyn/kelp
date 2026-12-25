@@ -153,9 +153,11 @@ Five immutable data containers in \srcfile{api/specs.py} carry the static declar
     \fn{warn\_\allowbreak interval\_s}, optional core evaluator (\code{"masked\_uv"} or \code{"conc\_at"}) with
     read-only float \fn{params}, or a primary-dataset scalar variable \fn{source\_var} when
     \code{stream} is \code{"primary"} and \code{role} is \code{"passive\_step"}. On the primary stream,
-    \fn{depth\_from} names a property that gives a depth, and the evaluators \code{"column\_mean"},
-    \code{"column\_anomaly"}, and \code{"column\_top"} read the run's own output from the surface down to it
-    (\cref{sec:berg-column}).
+    \fn{depth\_from} names a property that gives a depth. The evaluators \code{"column\_mean"} and
+    \code{"column\_anomaly"} read the run's own output from the surface down to it (\cref{sec:berg-column}), and
+    \code{"column\_at"} reads the velocity of the layer that holds it. \code{"column\_top"} and
+    \code{"column\_bottom"} take no depth: they read the velocity of the top layer and of the lowest wet layer.
+    \code{"column\_bottom"} is the only one of the five that also runs on sigma meshes.
   \item \fn{Resources(writes, reads)} stores frozen sets of resource names (refusing bare strings or bytes).
   \item \fn{BackwardPolicy} is an enumeration with members \code{ALLOW}, \code{FREEZE\_STATE}, and
     \code{REFUSE}.
@@ -276,7 +278,7 @@ One own \code{float64}/\code{int64} property; or with \code{status.initial}, \co
 \addlinespace
 \code{update\_state} &
 \code{t}, \code{age}, \code{dt}, \code{time\_dir}, \code{g}, \code{z}, \code{lon}, \code{lat},
-\code{lon\_geo}, \code{lat\_geo}, \code{n\_j2000}, \code{status}, \code{reason}, \code{layer}, \code{layer\_dz}, \code{on\_bed} (3-D z-level),
+\code{lon\_geo}, \code{lat\_geo}, \code{n\_j2000}, \code{status}, \code{reason}, \code{layer}, \code{layer\_dz} (3-D), \code{on\_bed} (3-D z-level),
 \code{pid}, \code{release\_g}, \code{seed}, \code{real\_id}, \code{module\_id}; plus passive \code{field.<v>}/\code{field\_ok.<v>}. &
 Own properties and \code{mask.<name>} outputs (\fn{write\_when}). \\
 \addlinespace
@@ -507,7 +509,7 @@ configuration (backend, mesh with \code{side} for any side-velocity reader and \
 integrator, diffusion scheme and resolved composition, time direction, \conf{max\_age}, \conf{sample\_vars},
 interpolation and search options, PCHIP, sigma-layer/mean flags, HEALPix geometry, \conf{on\_exhausted},
 explicit velocity names, declared clock, wet-mask variables, \conf{uv\_vertical}, auxiliary stream summary, and \conf{sample\_interp}).
-For each active module, \fn{check\_capabilities} matches its \fn{capability\_name()} against the 44 rows of
+For each active module, \fn{check\_capabilities} matches its \fn{capability\_name()} against the 45 rows of
 \fn{ROWS} (\cref{tab:mod-capabilities}) from top to bottom; the first matching row decides.
 
 {\setlength{\tabcolsep}{3pt}%
@@ -541,7 +543,8 @@ dvm\_2d & * & 2d & * & * & dvm & no & Needs \conf{mode.Fdrift3D: true}. \\
 dvm\_sigma & fesomc & sigma & * & * & dvm & yes & Column step on end-of-step sigma column. \\
 buoyancy\_v3\_2d & * & 2d & * & * & buoyancy/v3 & no & Settling laws need a 3-D run. \\
 buoyancy\_\allowbreak resuspend\_2d & * & 2d & * & * & buoyancy/\allowbreak resuspend & no & Needs \conf{mode.Fdrift3D: true}. \\
-buoyancy\_\allowbreak resuspend\_sigma & * & sigma & * & * & buoyancy/\allowbreak resuspend & no & The velocity of the lowest wet layer is not sampled in sigma coordinates. \\
+buoyancy\_v3\_\allowbreak sigma & fesomc & sigma & * & * & buoyancy/v3 & yes & Water and layer of step-start sigma column. \\
+buoyancy\_\allowbreak resuspend\_sigma & fesomc & sigma & * & * & buoyancy/\allowbreak resuspend & yes & Lowest layer and bed of end-of-step sigma column. \\
 oil\_fesom2\_2d & fesom2 & 2d & * & * & oil & yes & Oil on the FESOM2 mesh. \\
 oil\_fesom2\_z & fesom2 & z\_level & * & * & oil & yes & Oil on the FESOM2 mesh. \\
 oil\_healpix\_2d & healpix & 2d & * & * & oil & yes & Oil on the HEALPix dual mesh. \\
@@ -993,7 +996,8 @@ Inside the compiled parallel loop (\srcfile{backends/numba/hook\_drivers.py:\_re
 \code{ALIVE} particle starts at $z^{(0)} = z_{\text{in},i}$ and executes $k = 0, \dots, N_{\text{sub}} - 1$
 (\cref{fig:mod-column-substep}):
 \begin{enumerate}[leftmargin=1.5em]
-  \item \emph{Vertical diffusive kick (if \code{kick}).} On a z-level mesh with \conf{var\_az},
+  \item \emph{Vertical diffusive kick (if \code{kick}).} With a field \conf{var\_az} (on z-levels, and on sigma layers
+    on the axis $1-\sigma$ with the stretch $H_{p,i}$),
     \fn{az\_field\_kick} (\cref{sec:diff-vertical}) advances $z^{(k)}$ across $\Delta t_{\text{sub}}$ in
     $[z_{\text{top}}, z_{\text{bot},i}]$ using a Metropolis-adjusted Langevin step with proposal key
     $(\text{seed}, \text{real\_id}, \text{pid}, g, (k \ll 32)\mathbin{|}1)$ and acceptance key
@@ -1094,7 +1098,7 @@ strictly against $z_{\text{top}}$ and $z_{\text{bot}}$.}
 
 \codeanchor{\fn{ColumnPlan}, \fn{dz\_min}, \fn{preflight\_clock},
 \fn{build\_context}, \fn{preflight\_modules}, \fn{preflight\_realizations} (\srcfile{engine/preflight.py});
-\fn{hand\_over\_kick}, \fn{run\_outcomes}, \fn{\_sigma\_bed}, \fn{ColumnStep} (\srcfile{engine/column.py});
+\fn{hand\_over\_kick}, \fn{run\_outcomes}, \fn{\_sigma\_column}, \fn{\_sigma\_bed}, \fn{ColumnStep} (\srcfile{engine/column.py});
 \fn{\_render\_column} (\srcfile{backends/numba/hook\_drivers.py}).}
 
 % =====================================================================
@@ -1329,8 +1333,8 @@ optionally re-entrains \code{SURFACED} particles or lifts \code{SETTLED} ones of
 (\cref{sec:mod-buoy-resuspend}). In \emph{settling-law mode} (configured with \conf{law},
 capability key \code{buoyancy/v3}, \fn{reads\_ts\_convention() = True}), it recomputes $w_{\text{sink}}$ once
 per step for \code{ALIVE} particles via \code{update\_state} from nine published drag laws and in-situ seawater
-density and viscosity (\srcfile{api/seawater.py}) on 3-D z-level meshes; that mode is developed in full in
-\cref{sec:col-buoyancy}. Prescribed-speed \conf{buoyancy} runs on 3-D z-level meshes (FESOM2, FESOM~1.4,
+density and viscosity (\srcfile{api/seawater.py}); that mode is developed in full in
+\cref{sec:col-buoyancy}. Both modes run on 3-D z-level meshes (FESOM2, FESOM~1.4,
 HEALPix, and side-velocity meshes such as NEMO with \conf{mesh.nemo\_grid: cgrid}; \cref{sec:mod-sides}) and
 3-D FESOM-C sigma meshes; 2-D runs and \conf{rk45} are refused
 (\cref{tab:mod-capabilities}).
@@ -1483,10 +1487,11 @@ state enforces one-step minimum residence in \code{SURFACED} (geometric mean res
 \subsection{Lift off the bed (\texorpdfstring{\texttt{resuspend}}{resuspend})}\label{sec:mod-buoy-resuspend}
 
 With \conf{resuspend} a grain of sand, silt or mud that settled can return to the water. The block needs
-\conf{bed\_outcome: to\_settled}, runs forward in 3-D with \conf{w\_sink} and with \conf{law}, on z-level meshes
-and on side-velocity meshes, and is refused on sigma meshes, with PCHIP and with \conf{rk45}
+\conf{bed\_outcome: to\_settled}, runs forward in 3-D with \conf{w\_sink} and with \conf{law}, on z-level meshes,
+on side-velocity meshes and on FESOM-C sigma meshes, and is refused with PCHIP and with \conf{rk45}
 (\cref{tab:mod-capabilities}, capability key \code{buoyancy/resuspend}). It is a \code{post\_step} kernel
-(\fn{resuspend}, or \fn{resuspend\_waves} with waves) that proposes \code{ALIVE} for a grain which was
+(\fn{resuspend}, or \fn{resuspend\_waves} with waves; \fn{resuspend\_sigma} and \fn{resuspend\_waves\_sigma} on sigma
+layers) that proposes \code{ALIVE} for a grain which was
 \code{SETTLED} with reason \code{BOTTOM\_HIT} at the start of the step. 
 
 \paragraph{Stress of the current.} With the velocity $(u_b, v_b)$ of the lowest wet layer at the position of the
@@ -1494,7 +1499,26 @@ grain and at the start of the step,
 \begin{equation}\label{eq:mod-buoy-tauc}
   \tau_c = \rho_0\,C_d\,(u_b^2 + v_b^2), \qquad \rho_0 = \SI{1025}{\kilogram\per\cubic\metre},
 \end{equation}
-with $C_d$ = \conf{drag\_coefficient} (default $0.0025$). Without waves the stress on the grain is $\tau = \tau_c$.
+with $C_d$ = \conf{drag\_coefficient} (default $0.0025$; on sigma layers there is no default). Without waves the stress
+on the grain is $\tau = \tau_c$.
+
+\paragraph{Roughness of the bed on sigma layers.} On a FESOM-C mesh the lowest layer is a fixed share of the depth: its
+middle lies centimetres above the bed in one place and metres above it in another, so one drag coefficient cannot fit the
+whole mesh. The key \conf{roughness} gives the roughness length $z_r$ of the bed (\si{\metre}) instead. The drag then follows
+from the logarithmic profile of the current above the bed \citep{soulsby1997dynamics}:
+\begin{equation}\label{eq:mod-buoy-rough}
+  C_d = \left(\frac{0.4}{\ln(1 + z_b/z_r)}\right)^{2}, \qquad
+  z_b = \tfrac{1}{2}\,\lvert\Delta\sigma\rvert\,H_p, \qquad H_p = \max(d+\eta,\, D_{\min}),
+\end{equation}
+where $\lvert\Delta\sigma\rvert$ is the share of the lowest layer and $H_p$ the depth of the water at the grain at the end of
+the step. On sigma layers one of the two keys has to be given; both together are refused, and \conf{roughness} is refused
+on all other meshes. Table~1 of \citet{whitehouse1994seabed} gives \SI{2.0e-4}{\metre} for mud, \SI{4.0e-4}{\metre} for flat sand and
+\SI{6.0e-3}{\metre} for rippled sand. The value of a rippled bed contains the resistance of the ripples as a whole, which
+lifts no grain, so the value of a flat bed is the better choice there too. The profile holds for a few metres above the bed
+\citep{dalyander2012documentation}: the run warns when $z_b$ is above \SI{5}{\metre} at the median depth of the mesh. FESOM-C
+takes its own lowest layer to be at least its smallest water depth thick when it computes the friction, so in very shallow
+water its stress is smaller than this one. Where the water is no deeper than $D_{\min}$ the bed counts as dry and no
+grain is lifted, with either key. A \conf{mode.max\_levels} that cuts off the lowest layer is refused.
 
 \paragraph{Probability and new depth.} The excess stress of \citet{partheniades1965erosion} is read as the chance
 that one grain leaves the bed:
@@ -1533,7 +1557,8 @@ formula for it here: published values usually lie between 0.1 and \SI{5}{\newton
 
 \paragraph{Waves.} The optional block \conf{resuspend.waves} reads the significant wave height $H_s$ and a period
 from an auxiliary stream (\cref{sec:surf-streams}). The zero-crossing period is $T_z = T_{m02}$, or $T_p/1.28$ with \conf{period\_kind:
-tp}. With the water depth $h$ at the end of the step (of the moment, where the layers move) and $H = \min(H_s, 0.6\,h)$ (breaking waves), the orbital speed at the bed follows
+tp}. With the water depth $h$ at the end of the step (of the moment, where the layers move; on sigma layers the whole
+depth $H_p$) and $H = \min(H_s, 0.6\,h)$ (breaking waves), the orbital speed at the bed follows
 \citet{soulsby2006simplified}:
 \begin{equation}\label{eq:mod-buoy-urms}
   U_{\text{rms}} = \frac{H}{4}\sqrt{\frac{g}{h}}\,
@@ -1557,17 +1582,20 @@ period is 0, the current acts alone, and \code{buoyancy\_n\_no\_waves} counts th
 
 \paragraph{Output, warnings and limits.} \code{buoyancy\_n\_lifts} (\code{int32}, one value per particle, kept in
 restarts) counts the lifts. \fn{kelp info} prints the threshold as a current,
-$\sqrt{\tau_{\text{cr}}/(\rho_0 C_d)}$, and with waves the depth below which a wave of \SI{1}{\metre} and
+$\sqrt{\tau_{\text{cr}}/(\rho_0 C_d)}$ (with \conf{roughness} at the median depth of the mesh, together with $C_d$ and
+$z_b$ there), and with waves the depth below which a wave of \SI{1}{\metre} and
 \SI{5}{\second} alone lifts nothing. The run warns when records of the current or the waves are more than \SI{3}{\hour}
-apart, since daily means lose the peaks of the stress, and when a grain falls further than $h_{\text{lift}}$ in one
+apart, since daily means lose the peaks of the stress, and when a grain falls further than half of $h_{\text{lift}}$ in one
 step (not with \conf{law}). With \conf{time.max\_age\_days} a grain at rest expires at its age. Waves change only the
 stress on the bed, not the mixing of the water. Grains do not clump, sand that rolls along the bed is not
 described, the stock of the bed is not limited, and the bed does not change. The user guide is
 \srcfile{docs/sediment.md}; \srcfile{examples/config\_sediment.yaml} is a complete configuration.
 
-\codeanchor{\fn{resuspend}, \fn{resuspend\_waves}, \fn{Resuspension}, \fn{BedWaves},
+\codeanchor{\fn{resuspend}, \fn{resuspend\_waves}, \fn{resuspend\_sigma}, \fn{resuspend\_waves\_sigma},
+\fn{\_sigma\_drag}, \fn{Resuspension}, \fn{BedWaves},
 \fn{critical\_stress\_soulsby\_whitehouse1997} (\srcfile{modules/buoyancy.py}); validation suites
-\srcfile{tests/test\_buoyancy\_resuspend.py} and \srcfile{tests/test\_buoyancy\_resuspend\_waves.py}.}
+\srcfile{tests/test\_buoyancy\_resuspend.py}, \srcfile{tests/test\_buoyancy\_resuspend\_waves.py} and
+\srcfile{tests/test\_buoyancy\_resuspend\_sigma.py}.}
 
 \subsection{Preflight guards, attributes, and validation}\label{sec:mod-buoy-val}
 
@@ -1933,8 +1961,8 @@ silent fallbacks:
     \conf{biofouling}, \conf{regulated\_sinking}, \conf{bgc\_traits}, \conf{windage}, \conf{stokes}
     (\code{source: waves}), \conf{oil}, and \conf{sea\_ice} (\code{mode: two\_state}) are supported
     (\cref{tab:mod-capabilities,sec:mod-sides}). On 3-D FESOM-C sigma
-    meshes, only prescribed-speed \conf{buoyancy} and \conf{dvm} are supported, and \conf{var\_az} remains
-    restricted to FESOM2 z-level and NEMO \conf{cgrid} meshes. Runs with \code{velocity\_add} or
+    meshes, only \conf{buoyancy} (constant speeds, settling laws and \conf{resuspend}) and \conf{dvm} are supported.
+    The field \conf{var\_az} is restricted to FESOM2 z-level, FESOM-C sigma and NEMO \conf{cgrid} meshes. Runs with \code{velocity\_add} or
     \code{velocity\_lock} (the generic RK driver) are restricted to \code{fesom2}, \code{healpix} dual meshes,
     and side-velocity meshes (2-D via the unfused path, 3-D via \fn{side\_step\_3d}) on Euler, RK2, and RK4
     with linear time reconstruction, \conf{mode.uv\_vertical: layer}, no \code{combined} diffusion, and no

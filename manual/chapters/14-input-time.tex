@@ -57,7 +57,8 @@ without loading the field arrays, and a snapshot is materialized only when a ste
     diffusivity fields, and \conf{beaching.use\_eta} without a sea-surface height; the offline
     reconstruction of $\Wvel$ refuses FESOM~1.4 meshes, whose output holds \code{wo} itself.
   \item[FESOM-C] One NetCDF file carries the mesh and the forcing; separate files for $v$ and $w$ may be
-    merged in.
+    merged in. A vertical diffusivity named by \conf{diffusion.var\_az} is read on the nodes and the sigma interfaces,
+    from the main file or from that of $w$ (\cref{sec:diff-vertical}).
   \item[HEALPix] The mesh is derived from the data store itself: its nodes are the wet pixel centres
     (\conf{mesh.healpix\_geometry: dual}, the default) or, with \conf{pixel}, the pixels are the elements
     and their corners the nodes (two-dimensional only); wet means finite velocity at the first record on

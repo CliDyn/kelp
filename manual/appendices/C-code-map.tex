@@ -12,7 +12,7 @@ relative to the package source root, \code{src/kelp/}, unless they begin with th
 Run orchestration & tracking.py & \cref{ch:arch} \\
 Command line & cli/main.py & \cref{app:config} \\
 Mesh structure, contract \& derived tables & core/mesh.py & \cref{ch:mesh} \\
-FESOM2 and FESOM-C meshes & readers/fesom2.py, readers/fesomc.py & \cref{ch:mesh} \\
+FESOM2 and FESOM-C meshes & readers/fesom2.py, readers/fesomc.py, readers/\_fesomc\_declare.py & \cref{ch:mesh} \\
 FESOM2 element bottoms & readers/fesom2.py, utils/extract\_fesom\_region.py & \cref{sec:mesh-elem-bottoms} \\
 FESOM~1.4 mesh and reader & readers/fesom14/ (reader.py, \_ascii\_mesh.py, \_polygons.py, \_layout.py, \_timeaxis.py) & \cref{sec:mesh-fesom14,sec:input-reader} \\
 HEALPix meshes and reader & readers/healpix.py & \cref{ch:mesh,ch:input} \\
@@ -201,7 +201,7 @@ bind\_kernel, render\_sum\_driver, resolve\_generated\_dir, generated\_dir, buil
 HookLayout, layout\_of, InitDriver, UpdateDriver, AddDriver, LockDriver, FieldLockDriver, ColumnDriver, PostDriver, ResolveDriver, INT64\_GUARD, int64\_refused, check\_int64\_flags & backends/numba/\allowbreak hook\_drivers.py & \cref{sec:mod-drivers,sec:mod-output} \\
 DEFAULT\_BLOCK, FAMILIES, generic\_step, \_ocean\_2d, \_ocean\_euler\_3d, \_ocean\_rk2\_3d, \_combine, \_final, \_run\_twin & backends/numba/\allowbreak rk\_driver.py & \cref{sec:surf-rkdriver} \\
 DynamicWeights, check\_start\_values, quantise\_dynamic, check\_velocity\_terms, check\_weights\_property & statistics/ (weights.py, weights\_kernel.py, config.py) & \cref{sec:col-bgc-weights,sec:oil-stats-weights,sec:surf-limits} \\
-Buoyancy, SettlingLaw, w\_term, reentrain, resuspend, resuspend\_waves, Resuspension, BedWaves, critical\_stress\_\allowbreak soulsby\_whitehouse1997, init\_w\_constant, init\_w\_column, init\_w\_uniform, init\_w\_normal, init\_w\_lognormal, settle\_* & modules/buoyancy.py & \cref{sec:mod-buoyancy,sec:col-buoyancy} \\
+Buoyancy, SettlingLaw, w\_term, reentrain, resuspend, resuspend\_waves, resuspend\_sigma, resuspend\_waves\_sigma, Resuspension, BedWaves, critical\_stress\_\allowbreak soulsby\_whitehouse1997, init\_w\_constant, init\_w\_column, init\_w\_uniform, init\_w\_normal, init\_w\_lognormal, settle\_* & modules/buoyancy.py & \cref{sec:mod-buoyancy,sec:col-buoyancy} \\
 DielMigration, sin\_solar\_elevation, band\_velocity, richards\_tau, isolume\_band, chl\_attenuation, w\_solar\_switch, w\_isolume, w\_isolume\_field, w\_isolume\_field\_chl, w\_isolume\_solar\_chl, w\_fixed\_band, dvm\_phase\_of & modules/dvm.py & \cref{sec:mod-dvm} \\
 SeaIce, sea\_ice\_post, sea\_ice\_lock, sea\_ice\_init\_state, sea\_ice\_pure\_book, \_two\_state\_rules & modules/sea\_ice.py & \cref{ch:seaice} \\
 Windage, init\_wind\_factor, windage\_2d\_absolute, windage\_2d\_relative, windage\_taper\_absolute, windage\_taper\_relative, windage\_surface\_only\_absolute, windage\_surface\_only\_relative & modules/windage.py & \cref{sec:surf-windage} \\
