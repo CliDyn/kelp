@@ -83,7 +83,7 @@ own code: the namelist and the keys of the run decide.
 ### What KELP prints and warns
 
 ```
-  moving layers: J from 0.52115 to 1.38272 (4 of 72 records), side thickness: layer rule (surface residual 4.0e-06 m/s; column rule 3.5e-05)
+  moving layers: J from 0.52115 to 1.38272 (4 of 72 records), side thickness: layer rule (surface residual 4.0e-06 m/s; column rule 3.5e-05); J = thickness of the layers over that at rest
 ```
 
 The **surface residual** compares the flow through the surface, computed from the sides, with the change of `J` between two

@@ -286,7 +286,7 @@ def layers_that_move(stretches: Sequence[np.ndarray], n_records: int, source: st
     (``MovingLayers.side_thickness``); ``said``: the same for the line."""
     least, most = min(float(J.min()) for J in stretches), max(float(J.max()) for J in stretches)
     print(f"  moving layers: J from {least:.5f} to {most:.5f} ({len(stretches)} of {n_records} "
-          f"records), side thickness: {said}")
+          f"records), side thickness: {said}; J = thickness of the layers over that at rest")
     return MovingLayers(source, least, most)
 
 

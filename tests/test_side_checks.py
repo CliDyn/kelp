@@ -26,7 +26,7 @@ SRC = Path(kelp.__file__).resolve().parents[1]
 UNIFORM = {"enabled": True, "scheme": "uniform", "kh_zonal": 1.0, "kh_meridional": 1.0}
 EM = {"enabled": True, "scheme": "em", "var_kh_zonal": "kh", "var_kh_meridional": "kh"}
 HEAD = "velocities on the cell sides (a C-grid) do not support: "
-DRY = "beaching.use_eta, dry_mask_var and zone_depth (nothing falls dry on fixed levels)"
+DRY = "beaching.use_eta, dry_mask_var and zone_depth (no cell falls dry in these runs)"
 
 
 def _beach(*criteria, **more):

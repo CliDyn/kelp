@@ -457,7 +457,7 @@ def test_a_transform_against_the_files_is_refused(tmp_path, capsys):
 
 def test_the_wrong_transform_of_shallow_water(tmp_path, capsys):
     """Form 1 needs hc below the least depth."""
-    _refused(tmp_path, capsys, "have layers without a thickness above 0", family="ucla", more={"hc": 200.0},
+    _refused(tmp_path, capsys, " of them in the water) have layers without a thickness above 0", family="ucla", more={"hc": 200.0},
              mesh={"vertical_transform": 1})
 
 

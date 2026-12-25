@@ -410,9 +410,10 @@ def build_mesh(grid: Grid, name: str, *, rotate=None, r_earth: Optional[float] =
     if grid.layers is not None:
         of = grid.layers.thickness
         cell_h, side_h = of(h[cells]), 0.5 * (of(h[low]) + of(h[high]))
-        thin = np.count_nonzero(~(cell_h > 0).all(axis=0))
-        if thin or not (side_h > 0).all():
-            raise ValueError(f"{HEAD}: {thin} cells have layers without a thickness above 0, with the transform "
+        thin = ~(cell_h > 0).all(axis=0)
+        if thin.any() or not (side_h > 0).all():
+            raise ValueError(f"{HEAD}: {np.count_nonzero(thin)} cells ({np.count_nonzero(thin & wet[cells])} of them "
+                             "in the water) have layers without a thickness above 0, with the transform "
                              f"{grid.layers.form} and hc = {grid.layers.hc:g} m: is it the one of the run?")
         follow_the_bottom(mesh, cell_h, side_h)
         rim = Rim(at, inside, outside, np.where(wet[outside], h[outside], np.inf),

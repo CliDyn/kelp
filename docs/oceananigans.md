@@ -98,7 +98,7 @@ vertical axes in the file are then called `r_aac` and `r_aaf`, otherwise `z_aac`
   floor and for statistics is the same as for NEMO: [nemo/moving_layers.md](nemo/moving_layers.md) §4a, "What depth means" and
   "What changes elsewhere".
 
-The run prints `moving layers: J from ... to ... (6 of ... records), side thickness: column rule, plain mean of eta`.
+The run prints `moving layers: J from ... to ... (6 of ... records), side thickness: column rule, plain mean of eta; J = thickness of the layers over that at rest`.
 
 | Vertical axis | `eta` in `data.ncinput` | `mesh.moving_layers` | Layers |
 |---|---|---|---|

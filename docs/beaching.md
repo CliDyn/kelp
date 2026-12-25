@@ -409,8 +409,8 @@ default `criteria: [depth]` is refused). The four criteria mean:
 (and in `kelp info` and `FlowSampler`) with the messages:
 
 ```text
-velocities on the cell sides (a C-grid) do not support: beaching.criteria <list> (give on_failure, which strands a step that ends on land, alone or with coastal_element or stochastic; depth has no meaning on fixed levels)
-velocities on the cell sides (a C-grid) do not support: beaching.use_eta, dry_mask_var and zone_depth (nothing falls dry on fixed levels)
+velocities on the cell sides (a C-grid) do not support: beaching.criteria <list> (give on_failure, which strands a step that ends on land, alone or with coastal_element or stochastic; the criterion depth is for cells that fall dry, which these runs do not have)
+velocities on the cell sides (a C-grid) do not support: beaching.use_eta, dry_mask_var and zone_depth (no cell falls dry in these runs)
 ```
 
 `depth_min` and `rewet_hysteresis` have default values and have no effect on a
