@@ -14,6 +14,7 @@ import yaml
 
 from kelp.cli.main import main as kelp
 from kelp.core.particles import ParticleStatus
+from kelp.modules.buoyancy import RHO_WATER
 from kelp.statistics import FlowSampler
 from tests._centre_files import fields, layers, save, static
 from tests._mitgcm_files import R, Box as SideBox, around, make as mitgcm_files, save as mitgcm_save
@@ -414,3 +415,32 @@ def test_flow_sampler_and_seeds_by_transport(tmp_path, kind, monkeypatch):
     assert tool.main([str(job)]) == 0
     rows = np.loadtxt(tmp_path / "seeds.dat")
     np.testing.assert_allclose(np.abs(rows[:, 4].sum()), 0.3 * 60.0 * 0.4 * M, rtol=2e-3)
+
+
+@pytest.mark.parametrize("uv_vertical", ("layer", "linear"))
+@pytest.mark.parametrize("kind", READERS)
+def test_the_bed_feels_the_lowest_layer(tmp_path, kind, uv_vertical):
+    """Grains on the bed under a flow of 0.9, 0.7, 0.5 and 0.3 m/s from the top layer down: the
+    stress is that of 0.3 m/s, with u and v linear in depth too.  They rise under a critical stress
+    1 % below it and stay under one 1 % above.
+    Mutant: the speed of the layer above (another depth of the bed probe, ``buoyancy``)."""
+    lon_f, lat_f = _faces(5.0, -0.5, 10, 10, 0.1)
+    _files(kind, tmp_path, lon_f, lat_f, np.full((10, 10), 60.0), _even(1.0), _even(0.0), amp=(1.0, 1.0))
+    name, var, shear = (("cur.nc", "uo", [0.9, 0.7, 0.5, 0.3]) if kind == "lonlat_centre"
+                        else ("a.nc", "u", [0.3, 0.5, 0.7, 0.9]))           # the deepest layer first
+    with xr.open_dataset(tmp_path / name, decode_times=False) as ds:
+        ds = ds.load()
+    ds[var] = ds[var] * np.reshape(shear, (1, 4, 1, 1)).astype(ds[var].dtype)
+    ds.to_netcdf(tmp_path / name)
+    tau = RHO_WATER * 0.0025 * 0.3 ** 2
+    lifts = []
+    for tag, critical in (("below", 0.99 * tau), ("above", 1.01 * tau)):
+        module = {"w_sink": {"source": "constant", "value": 0.01},
+                  "surface_outcome": "clamp_alive", "bed_outcome": "to_settled",
+                  "resuspend": {"critical_stress": float(critical), "rate": 10.0, "height": 1.0,
+                                "drag_coefficient": 0.0025}}
+        _track(_cfg(kind, tmp_path, [[5.3, 0.0, 59.9], [5.4, 0.1, 59.9]], tag=tag, dt=600,
+                              n_steps=12, mode={"uv_vertical": uv_vertical}, modules={"buoyancy": module}))
+        with xr.open_zarr(tmp_path / f"{tag}.zarr", decode_times=False) as ds:
+            lifts.append(np.asarray(ds["buoyancy_n_lifts"]))
+    assert (lifts[0] > 0).all() and (lifts[1] == 0).all()
