@@ -26,6 +26,13 @@ the tracker was developed privately from 2026-06.
   as `snu`, with and without physics modules. Before, only one number (`az_const`) was possible. An evenly
   filled column stays even while the tide moves the surface and the current carries the particles over a sloping
   bed. A variable on the layers or on the elements is refused before any output. Runs with `az_const` are unchanged.
+- **Lift off the bed and settling laws on FESOM-C** (`docs/sediment.md` §3, `docs/buoyancy.md` §7): `resuspend`,
+  with and without waves, and `law` now run on sigma layers with their moving surface. The new key
+  `modules.buoyancy.resuspend.roughness` gives the roughness length of the bed: the stress then follows from the
+  logarithmic profile of the current (Soulsby 1997) and the thickness of the lowest layer, which a fixed drag
+  coefficient cannot do where the layers get thin with the water. On FESOM-C one of the two keys has to be given. No
+  grain is lifted from a dry bed. The temperature unit `grad C`, which FESOM-C writes, is accepted wherever a
+  module or a derived density reads a temperature.
 - **Wind, waves and light on HEALPix pixels of any resolution, for any ocean mesh**
   (`docs/aux_streams/healpix.md`): a stream with `reader: healpix` no longer has to match the `nside`
   and ordering of a HEALPix run. FESOM2, NEMO, MITgcm and HEALPix runs read it directly, without a

@@ -208,7 +208,7 @@ the integrator, so an expired particle does not move in that step), reset any
 `PropertySpec(reset=True)` properties back to their initial value
 (`reset_values`, e.g. `berg_dmelt`), run Stage 2
 for passive sampling (auxiliary streams, primary passive scalars, and
-`column_mean`/`column_at`/`column_top` column evaluators) and
+`column_*` evaluators) and
 `update_state` kernels (only when a run has passive fields or active
 `update_state` kernels, see below), run Stage 3's state velocity lock (`LockStep.run`, when a
 state-kind `velocity_lock` kernel exists, setting per-particle `alpha` and
@@ -270,7 +270,7 @@ Details of the time bracketing and lazy blending live in `io_and_time.md`.
 **Stage 2: passive sampling and `update_state` kernels.**
 When a run has a `passive_step` auxiliary-stream requirement (`aux_streams.md`),
 a primary passive scalar (`primary_fields`), a passive column evaluator
-(`column_fields`, `column_mean`, `column_at` or `column_top`), or an `update_state` kernel
+(`column_fields`, `column_*`), or an `update_state` kernel
 (not frozen backward under `FREEZE_STATE`), Stage 2
 runs right after activation, expiry, `init_particles`, and `reset_values`, and
 before the integrator (`kelp.engine.velocity_terms.sample_passive`,

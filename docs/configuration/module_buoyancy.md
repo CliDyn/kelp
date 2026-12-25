@@ -53,11 +53,12 @@ behaviour, capabilities, drivers, attributes, and records.
 | `reentrain` | `null` | Optional mapping with `tau` and `depth` (`reentrain: null` means off, equal to omitting the key). Requires `surface_outcome: to_surfaced`; refused in backward runs. |
 | `reentrain.tau` | *(for `reentrain`)* | Finite real number `> 0` (s; booleans refused). Mean re-entrainment timescale `τ`. |
 | `reentrain.depth` | *(for `reentrain`)* | Two-element list or tuple `[d1, d2]` of finite real numbers (m below the surface, positive down; booleans refused) with `0 <= d1 < d2`. |
-| `resuspend` | `null` | Optional mapping with `critical_stress`, `rate`, `height` and `drag_coefficient` (`resuspend: null` means off, equal to omitting the key). Requires `bed_outcome: to_settled`; runs with `w_sink` and with `law`; refused backward, in 2-D and on sigma meshes. |
+| `resuspend` | `null` | Optional mapping with `critical_stress`, `rate`, `height` and `drag_coefficient` or `roughness` (`resuspend: null` means off, equal to omitting the key). Requires `bed_outcome: to_settled`; runs with `w_sink` and with `law`; refused backward and in 2-D. |
 | `resuspend.critical_stress` | *(for `resuspend`)* | Finite real number `> 0` (N m⁻²), or `{source: seed_column, column: <int >= 7>}` for one value per particle. No grain leaves the bed below this stress. |
 | `resuspend.rate` | *(for `resuspend`)* | Finite real number `> 0` (s⁻¹): the chance per second that a grain leaves the bed at twice the critical stress. |
 | `resuspend.height` | *(for `resuspend`)* | Finite real number `> 0` (m): a lifted grain starts at a height drawn evenly in `[0, height]` above the bed. |
-| `resuspend.drag_coefficient` | `0.0025` | Finite real number `> 0`: `C_d` of the stress `rho · C_d · (u² + v²)` with `rho` = 1025 kg m⁻³. |
+| `resuspend.drag_coefficient` | `0.0025`; no default on sigma meshes | Finite real number `> 0`: `C_d` of the stress `rho · C_d · (u² + v²)` with `rho` = 1025 kg m⁻³. |
+| `resuspend.roughness` | *(sigma meshes only)* | Finite real number `> 0` (m), in place of `drag_coefficient`: the roughness length `z0` of the bed. The stress is `rho · (0.4 · U / ln(1 + z_b/z0))²` with `z_b` half the thickness of the lowest layer at the particle. One of the two keys has to be given on a sigma mesh. |
 | `guard.layer_fraction` | `0.5` | Finite real number `c_w` in `(0, 1]` used in the layer-crossing guards `c_w · Δz_min / max|w_sink|`. |
 | `seed` | `null` | Optional integer in `[0, 2⁶⁴)` (`bool` refused). When unset, omitted from the canonical configuration and falls back to `numerics.diffusion.seed` (default `0`). |
 
@@ -154,6 +155,12 @@ modules:
     is therefore never lifted in the step in which it settles.
   - *Stress:* `tau = 1025 · drag_coefficient · (u² + v²)` with the velocity of the lowest wet layer (also where the
     bed cuts that layer) at the place of the grain and at the start of the step.
+  - *Stress on a sigma mesh (FESOM-C):* with `roughness` the stress is `tau = 1025 · (0.4 · U / ln(1 + z_b/roughness))²`,
+    the logarithmic profile above the bed (Soulsby 1997). `U` is the speed in the lowest layer at the start of the step,
+    `z_b = 0.5 · |Δσ| · H` with the share `|Δσ|` of the lowest layer and the depth `H = max(depth + eta, Dmin)` of the water
+    at the grain at the end of the step. The grain rests at `H - z0b_min`. Where `H` is `Dmin` the column is dry and no
+    grain is lifted, with `drag_coefficient` too. `kelp info` gives the threshold for a column of the median depth of the wet
+    nodes. When `z_b` there is above 5 m the run warns, because the profile holds for a few metres only.
   - *Probability:* `P = 1 - exp(-|dt| · r)` with `r = rate · max(tau / critical_stress - 1, 0)`, the excess stress of
     Partheniades (1965, J. Hydraul. Div. ASCE 91, 105–139), read as the chance that one grain leaves the bed. Below
     the critical stress nothing moves; the share that still rests does not depend on `dt`.
@@ -218,7 +225,8 @@ modules:
 
   - *Stress of the waves:* with the depth `h` of the water at the grain, the depth of the bed at the end of the step (on a
     mesh with velocities on the nodes or the elements that of the nearest node, on a C-grid that of its cell; it goes
-    up and down with the tide only where the layers move, [../nemo/moving_layers.md](../nemo/moving_layers.md)), `H = min(hs, 0.6 h)` (breaking waves) and the zero-crossing period `T_z`:
+    up and down with the tide only where the layers move, [../nemo/moving_layers.md](../nemo/moving_layers.md); on a sigma
+    mesh the whole depth of the water, `max(depth + eta, Dmin)`), `H = min(hs, 0.6 h)` (breaking waves) and the zero-crossing period `T_z`:
     `U_rms = H/4 · sqrt(g/h) · exp(-((3.65/T_z) · sqrt(h/g))^2.1)` (Soulsby 2006), `U_w = sqrt(2) · U_rms`,
     `A = U_w · 1.28 T_z / (2π)`, `Re = U_w A/nu`, `nu = 1.36e-6` m² s⁻¹,
     `f_w = min(max(1.39 (A/z0)^-0.52, 0.0521 Re^-0.187, 2 Re^-0.5), 0.3)` with `z0 = grain_diameter/12`: a rough bed, a
@@ -248,11 +256,11 @@ modules:
 | Key | Default | Valid values and meaning |
 |---|---|---|
 | `law` | `null` | One of `stokes`, `cheng1997`, `cheng2009`, `zhiyao2008`, `dietrich1982`, `francalanci2021`, `maggi2013`, `waldschlager2019_symmetric`, `waldschlager2019_original`. Mutually exclusive with `w_sink` and `reentrain`. |
-| `temp_var`, `salt_var` | *(required with `law` unless `fixed_water`)* | Non-empty names of temperature and salinity variables in the run's primary dataset, sampled once per step at the step start for `ALIVE` particles. `temp_var` must carry a kelvin (`K`, `kelvin`, `Kelvin`, offset `273.15`) or Celsius (`degC`, `deg_C`, `degree_C`, `degree_Celsius`, `degrees_Celsius`, `celsius`, `Celsius`, `C`, offset `0.0`) `units` attribute; salinity units are not checked. Interpreted by `data.ts_convention` (`eos80` or `teos10`). Mutually exclusive with `fixed_water`. |
+| `temp_var`, `salt_var` | *(required with `law` unless `fixed_water`)* | Non-empty names of temperature and salinity variables in the run's primary dataset, sampled once per step at the step start for `ALIVE` particles. `temp_var` must carry a kelvin (`K`, `kelvin`, `Kelvin`, offset `273.15`) or Celsius (`degC`, `deg_C`, `degree_C`, `degree_Celsius`, `degrees_Celsius`, `celsius`, `Celsius`, `C`, `grad C`, offset `0.0`) `units` attribute; salinity units are not checked. Interpreted by `data.ts_convention` (`eos80` or `teos10`). Mutually exclusive with `fixed_water`. |
 | `fixed_water` | `null` | `{temp: <°C>, salt: <number>}` with finite real `temp` and finite `salt >= 0`, evaluated with `data.ts_convention` and depth `p [dbar] = z [m]` instead of sampling primary fields. Mutually exclusive with `temp_var`/`salt_var`. |
 | `particle.<p>` | *(per law, required with `law`)* | `{source: constant, value: <float>}` or `{source: seed_column, column: <int >= 7>}`. Every law requires `a`, `b`, `c` (m, `a >= b >= c > 0`; a sphere is `a = b = c`) and `rho_p` (`kg m-3`, `> 0`); `dietrich1982` adds `powers` (`0 <= powers <= 6`, with `CSF = c/sqrt(a*b) > 0.2`); `maggi2013` adds `l_p` (`0 < l_p <= (a*b*c)^(1/3)`), `delta_f` (`1 <= delta_f <= 3`), `gamma_f` (`-0.2 <= gamma_f <= 0`), and checks `1 <= delta_f * ((a*b*c)^(1/3)/l_p)^gamma_f <= 3` (with `1e-12` relative round-off allowance on the `l_p` upper bound and fractal dimension bounds); `waldschlager2019_*` adds `is_fibre` (`0` or `1`) and `powers` (`0 < powers <= 6` where `is_fibre = 0`; optional when `is_fibre` is constant `1`). `francalanci2021` warns at preflight when `CSF < 0.068`. |
 
-  With `law` and sampled water (`temp_var`/`salt_var`), two 1-D `(trajectory,)` `int32` counters are declared (`buoyancy_invalid_ts_steps` and `buoyancy_layer_cross_steps`, persisted in restarts, continuing across resumed legs, concatenated by `utils/concat_trajectories.py`, and totalled per leg in the run log as the running total so far); neither counter is declared with `fixed_water`. No static preflight guard limits the step in settling-law mode: `buoyancy_layer_cross_steps` reports the steps where `|w_sink| * |dt| > guard.layer_fraction * layer_dz`. Seed-column parameters are stored as `float64` `buoyancy_<p>` properties (`to_write=False`, `restart=True`); on `--resume`, already-released particles take their values from the restart while seed columns are still read and checked on every leg and used for delayed particles released in that leg. Settling laws require a 3-D z-level run (refused in 2-D and on FESOM-C sigma — via the kernel-input `layer_dz` check with sampled water, or via capability rows `buoyancy_v3_2d` / `fesomc_sigma` with `fixed_water`; sampled water also refuses `temporal_reconstruction: pchip` and HEALPix pixel geometry; supported on C-grid 3-D meshes via row `side_3d_buoyancy_v3`, [cgrid_modules.md](../cgrid_modules.md)). Changing `data.ts_convention` is refused on resume and in both trajectory and statistics merges with a settling law, whereas in prescribed-speed (`w_sink`) runs without `statistics.derived` it changes nothing. Global attributes replace `buoyancy_w_sink_source`/`_params` with `buoyancy_law`, optional `buoyancy_variant`, `buoyancy_particle_sources`, `buoyancy_temp_offset`, `buoyancy_pressure`, optional `buoyancy_fixed_water`, and optional `buoyancy_ts_convention` (`teos10` only); see [buoyancy.md](../buoyancy.md) §8.
+  With `law` and sampled water (`temp_var`/`salt_var`), two 1-D `(trajectory,)` `int32` counters are declared (`buoyancy_invalid_ts_steps` and `buoyancy_layer_cross_steps`, persisted in restarts, continuing across resumed legs, concatenated by `utils/concat_trajectories.py`, and totalled per leg in the run log as the running total so far); neither counter is declared with `fixed_water`. No static preflight guard limits the step in settling-law mode: `buoyancy_layer_cross_steps` reports the steps where `|w_sink| * |dt| > guard.layer_fraction * layer_dz`. Seed-column parameters are stored as `float64` `buoyancy_<p>` properties (`to_write=False`, `restart=True`); on `--resume`, already-released particles take their values from the restart while seed columns are still read and checked on every leg and used for delayed particles released in that leg. Settling laws require a 3-D run (refused in 2-D, capability row `buoyancy_v3_2d`; on FESOM-C sigma meshes row `buoyancy_v3_sigma`, with `layer_dz` the thickness of the layer in the column at the start of the step; sampled water refuses `temporal_reconstruction: pchip` and HEALPix pixel geometry; supported on C-grid 3-D meshes via row `side_3d_buoyancy_v3`, [cgrid_modules.md](../cgrid_modules.md)). Changing `data.ts_convention` is refused on resume and in both trajectory and statistics merges with a settling law, whereas in prescribed-speed (`w_sink`) runs without `statistics.derived` it changes nothing. Global attributes replace `buoyancy_w_sink_source`/`_params` with `buoyancy_law`, optional `buoyancy_variant`, `buoyancy_particle_sources`, `buoyancy_temp_offset`, `buoyancy_pressure`, optional `buoyancy_fixed_water`, and optional `buoyancy_ts_convention` (`teos10` only); see [buoyancy.md](../buoyancy.md) §8.
 
 - **Parse-time refusals** (all raised as `ValueError` prefixed with
   `modules.buoyancy: ` before any output and in `kelp info`):
@@ -266,7 +274,7 @@ modules:
     - invalid `tau` (boolean, non-real, non-finite, or `<= 0`: `"reentrain.tau: <v>; valid: a finite number of seconds > 0"`);
     - invalid `depth` (not a 2-element list or tuple: `"reentrain.depth: <v>; valid: [d1, d2] in m with 0 <= d1 < d2"`; element boolean, non-real, or non-finite: `"reentrain.depth[<i>]: <v>; valid: a finite number"`; negative or `d1 >= d2`: `"reentrain.depth: [<d1>, <d2>]; valid: [d1, d2] in m with 0 <= d1 < d2"`);
     - `reentrain` with `surface_outcome` other than `to_surfaced` (`"reentrain: needs surface_outcome: to_surfaced; valid: surface_outcome: to_surfaced, or leave reentrain out"`);
-  - `resuspend` without `bed_outcome: to_settled` (`"resuspend: needs bed_outcome: to_settled; valid: bed_outcome: to_settled, or leave resuspend out"`), without `critical_stress`, `rate` or `height`, with an unknown key, or with a value that is not a finite number `> 0`; a value of the seed column that is not finite and positive is refused before any output, with the count and the first particle id;
+  - `resuspend` without `bed_outcome: to_settled` (`"resuspend: needs bed_outcome: to_settled; valid: bed_outcome: to_settled, or leave resuspend out"`), without `critical_stress`, `rate` or `height`, with an unknown key, or with a value that is not a finite number `> 0`; with both `drag_coefficient` and `roughness` (`"valid: one of the two"`), with neither on a sigma mesh, with `roughness` on any other mesh; on a sigma mesh with a `mode.max_levels` that cuts off the lowest layer; a value of the seed column that is not finite and positive is refused before any output, with the count and the first particle id;
   - `resuspend.waves` without `stream` or `grain_diameter`, with an unknown key, with another `period_kind` than `tm02` or `tp`, with a diameter (or a value of its seed column) that is not finite and positive, or with a stream that is not in `data.aux_streams` or lacks one of the two roles;
   - `w_sink.source: per_group` (`"KELP has no release groups; valid: seed_column (one value per seed row), or constant, seed_column, uniform, normal, lognormal"`) or any unknown `w_sink.source`;
   - invalid parameter values or types: booleans, non-real or non-finite numbers, `column` not an integer or `< 7` (`"columns 1-6 are the seed file's own"`), `high < low`, `sd < 0`, `sigma_ln < 0`, `guard.layer_fraction` outside `(0, 1]`, `seed` not an integer or outside `[0, 2**64)`, or an invalid outcome name (such as `to_settled` at the surface or `to_surfaced` at the bed).
@@ -293,9 +301,9 @@ modules:
     supported on FESOM2 z-level and NEMO `cgrid` 3-D runs; on other readers
     (including MITgcm) it is refused before output by `readers.check_az_source`,
     so use `az_const` there. Refused with `numerics.integrator: rk45`.
-  - With `resuspend`: z-level meshes and 3-D side-velocity meshes (rows `default` and
-    `side_3d_buoyancy_resuspend`); refused in 2-D (`buoyancy_resuspend_2d`), on sigma meshes
-    (`buoyancy_resuspend_sigma`), with `temporal_reconstruction: pchip`, with
+  - With `resuspend`: z-level meshes, 3-D side-velocity meshes and FESOM-C sigma meshes (rows
+    `default`, `side_3d_buoyancy_resuspend` and `buoyancy_resuspend_sigma`); refused in 2-D
+    (`buoyancy_resuspend_2d`), with `temporal_reconstruction: pchip`, with
     `uv_interp` other than `barycentric` or `leastsq`, and with the HEALPix pixel geometry.
   - **Backward 3-D runs (`mode.time_dir < 0`)** are allowed only when both
     `surface_outcome` and `bed_outcome` are `clamp_alive` (and therefore without
@@ -351,7 +359,7 @@ modules:
     (tuple of two floats, m), when `resuspend` is set
     `buoyancy_resuspend_critical_stress_n_m2` (or `buoyancy_resuspend_critical_stress_column`),
     `buoyancy_resuspend_rate_s1`, `buoyancy_resuspend_height_m`,
-    `buoyancy_resuspend_drag_coefficient` and `buoyancy_resuspend_rho_water_kgm3` (also with
+    `buoyancy_resuspend_drag_coefficient` (with `roughness`: `buoyancy_resuspend_roughness_m`) and `buoyancy_resuspend_rho_water_kgm3` (also with
     `law`), `buoyancy_n_sub` (the run's `N_sub`),
     `buoyancy_dt_sub_s` (the run's nominal `dt_sub`),
     `buoyancy_guard_layer_fraction`, and `buoyancy_dz_min_m` (mesh-wide

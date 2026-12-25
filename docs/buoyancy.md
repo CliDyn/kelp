@@ -142,7 +142,7 @@ File metadata cannot reliably distinguish potential temperature / practical sali
 With `temp_var` and `salt_var`, preflight reads the `units` attribute of `temp_var` from the dataset and never guesses:
 
 - **Kelvin spellings** (`K`, `kelvin`, `Kelvin`): `273.15` is subtracted from every sampled temperature before evaluating density and viscosity (`buoyancy_temp_offset = 273.15`).
-- **Celsius spellings** (`degC`, `deg_C`, `degree_C`, `degree_Celsius`, `degrees_Celsius`, `celsius`, `Celsius`, `C`): used as is (`buoyancy_temp_offset = 0.0`).
+- **Celsius spellings** (`degC`, `deg_C`, `degree_C`, `degree_Celsius`, `degrees_Celsius`, `celsius`, `Celsius`, `C`, `grad C`): used as is (`buoyancy_temp_offset = 0.0`).
 - **Missing or other `units` attribute:** refused before any output and in `kelp info` (`the temperature variable <temp_var> has no units attribute` or `has units '<u>'`).
 
 Salinity `units` attributes are not read. With `fixed_water`, `temp` is always in °C (`buoyancy_temp_offset = 0.0`).
@@ -192,7 +192,7 @@ Only near-neutral particles several millimetres across in a sharp pycnocline app
 
 ### 6.3 The layer-crossing counter
 
-Because `w_sink` varies with the water column, static preflight layer-crossing guards are not emitted in settling-law mode. Instead, whenever a particle starts a step `ALIVE` with a valid water sample, KELP checks whether `|w_sink| * |dt| > guard.layer_fraction * layer_dz` (strict inequality; `guard.layer_fraction` defaults to `0.5`, and `layer_dz` is the thickness of the model z-level layer holding the particle at step start). Each exceeding particle-step increments `buoyancy_layer_cross_steps`.
+Because `w_sink` varies with the water column, static preflight layer-crossing guards are not emitted in settling-law mode. Instead, whenever a particle starts a step `ALIVE` with a valid water sample, KELP checks whether `|w_sink| * |dt| > guard.layer_fraction * layer_dz` (strict inequality; `guard.layer_fraction` defaults to `0.5`, and `layer_dz` is the thickness of the model layer holding the particle at step start; on sigma layers that of the moment). Each exceeding particle-step increments `buoyancy_layer_cross_steps`.
 
 If `buoyancy_layer_cross_steps` is large in the trajectory store or leg summary, particles are crossing a large fraction of a model layer (or multiple layers) on a single step-start sample of temperature and salinity. **Shorten `numerics.dt`** so `|w_sink| * |dt| <= guard.layer_fraction * layer_dz` — increasing vertical sub-steps (`numerics.diffusion.az_dt_sub_max`) does not re-sample temperature and salinity within a step and therefore does not reduce this count. What a step over several layers does to the result, and how to test it: [running.md](running.md), "Time step".
 
@@ -228,9 +228,10 @@ If `buoyancy_layer_cross_steps` is large in the trajectory store or leg summary,
 
   `open_statistics("trap_backward_stats.zarr").rows("left_surface")` reads the rows; with vertical diffusion a particle may cross more than once, and the row with the smallest `g` is the one nearest to the trap.
 - **Supported meshes and integrators:**
-  - Settling laws require a **3-D z-level run** (`mode.Fdrift3D: true` on FESOM2, FESOM 1.4, HEALPix, NEMO C-grid with `mesh.nemo_grid: cgrid`, or MITgcm with `mesh.type: mitgcm`, `cgrid_modules.md`) with Euler, RK2, or RK4 (`rk45` is refused). On a C-grid mesh, prescribed-speed `w_sink` runs use capability row `side_3d_buoyancy` and settling-law runs use `side_3d_buoyancy_v3`.
+  - Settling laws require a **3-D run** (`mode.Fdrift3D: true` on FESOM2, FESOM 1.4, FESOM-C, HEALPix, NEMO C-grid with `mesh.nemo_grid: cgrid`, or MITgcm with `mesh.type: mitgcm`, `cgrid_modules.md`) with Euler, RK2, or RK4 (`rk45` is refused). On a C-grid mesh, prescribed-speed `w_sink` runs use capability row `side_3d_buoyancy` and settling-law runs use `side_3d_buoyancy_v3`.
   - With sampled `temp_var`/`salt_var`, `numerics.temporal_reconstruction: pchip` and `mesh.healpix_geometry: pixel` are also refused (primary passive-scalar rules); with `fixed_water`, no primary scalar is sampled, so PCHIP and HEALPix pixel geometry are accepted.
-  - Refusals in 2-D and on FESOM-C sigma meshes, with sampled water or `fixed_water` alike: capability row `buoyancy_v3_2d` refuses 2-D runs and row `fesomc_sigma` refuses FESOM-C sigma runs (matched via `capability_name = "buoyancy/v3"`, leaving prescribed-speed `w_sink` runs on FESOM-C sigma unchanged). The capability rows come before the check of the `layer_dz` that the sampled-water settling kernel reads.
+  - On FESOM-C sigma meshes (capability row `buoyancy_v3_sigma`) the water is taken at the depth of the particle below the moving surface. Between two records each record is read at this depth in the column of its own surface, and the two values are blended in time. FESOM-C writes the unit `grad C`, which is accepted.
+  - 2-D runs are refused, with sampled water or `fixed_water` alike (capability row `buoyancy_v3_2d`). The capability rows come before the check of the `layer_dz` that the sampled-water settling kernel reads.
 
 ---
 

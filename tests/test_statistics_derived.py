@@ -33,7 +33,7 @@ KELVIN = 273.15
 DERIVED = {"sigma2": {"formula": "sigma2_teos10", "theta": "thetao", "salinity": "so"}}
 QUANTA = {"sigma2": {"quantum": 1e-5, "max": 50.0}}
 VALID_THETA = ("K", "kelvin", "Kelvin", "degC", "deg_C", "degree_C", "degree_Celsius",
-               "degrees_Celsius", "celsius", "Celsius", "C")
+               "degrees_Celsius", "celsius", "Celsius", "C", "grad C")
 
 
 def _numerics(dt=3600.0):

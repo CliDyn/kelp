@@ -924,7 +924,7 @@ def test_salinity_with_layers():
 def test_temperature_units(units, has):
     assert refused(check, module(), units=units) == (
         f"the temperature variable temp has {has}; valid: K, kelvin, Kelvin, degC, deg_C, "
-        "degree_C, degree_Celsius, degrees_Celsius, celsius, Celsius, C")
+        "degree_C, degree_Celsius, degrees_Celsius, celsius, Celsius, C, grad C")
     check(module(decay=False), units=units)
 
 

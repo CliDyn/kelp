@@ -17,7 +17,7 @@ from kelp import api
 from kelp.api import FieldRequirement, KernelSpec, PropertySpec
 from kelp.core import properties
 from kelp.core.properties import check_property_specs, fill_value
-from kelp.engine import registry
+from kelp.engine import capabilities, registry
 from kelp.engine.capabilities import RunFacts
 from kelp.engine.registry import StreamField
 from tests._module_probe import Probe, make_module
@@ -162,7 +162,7 @@ _REFUSALS = {
     "layer_in_2d": (
         dict(fields=(_CHL,), props=(_P,),
              kernels=(_update(inputs=("field.chl", "field_ok.chl", "layer")),)), (OCEAN,),
-        "modules.f: kernel kern: reads layer; layer, layer_dz and on_bed need a "
+        "modules.f: kernel kern: reads layer; layer and layer_dz need a 3-D run, on_bed a "
         "3-D z-level run"),
     "statuses_on_post_step": (
         dict(writes=("status.proposal",), kernels=(_post(statuses=("BEACHED",)),)), (),
@@ -308,18 +308,24 @@ def test_update_probe_resolves_with_its_records(sandbox):
     assert kernels[0].statuses == ("ALIVE", "BEACHED")
 
 
-def test_layer_inputs_in_3d_z_level(sandbox):
-    """``layer`` and ``layer_dz`` are inputs of a 3-D z-level run, refused in 2-D; on sigma the
-    capability row of the run is told first.  Mutants: the z-level condition dropped -> red (2-D
-    accepted); the layer input refused before the capability matrix -> red."""
+def test_layer_inputs_in_3d(sandbox, monkeypatch):
+    """``layer`` and ``layer_dz`` are inputs of a 3-D run, refused in 2-D; ``on_bed`` is refused on
+    sigma too, where the capability row of the run is told first.  Mutants: the condition dropped
+    -> red (2-D accepted); the input refused before the capability matrix -> red; ``on_bed``
+    accepted on sigma -> red."""
     registry.register_module(UpdateProbe)
     raw = {"update_probe": {"phase_dtype": "float64", "layers": True, "post": False}}
     got = _resolve(raw, _facts(streams=(OCEAN,), vertical="z_level"))
     assert "layer_dz" in got.modules[0].kernels[0].inputs
     with pytest.raises(ValueError, match="row 'fesomc_sigma'"):
         _resolve(raw, _facts(streams=(OCEAN,), vertical="sigma", mesh="fesomc"))
-    with pytest.raises(ValueError, match="layer, layer_dz and on_bed need a 3-D z-level run"):
+    with pytest.raises(ValueError, match="layer and layer_dz need a 3-D run"):
         _resolve(raw, _facts(streams=(OCEAN,), vertical="2d"))
+    monkeypatch.setattr(capabilities, "check_capabilities", lambda *a, **k: {})
+    registry.register_module(_module("f", 50, fields=(_CHL,), props=(_P,), kernels=(
+        _update(inputs=("field.chl", "field_ok.chl", "on_bed")),)))
+    with pytest.raises(ValueError, match="reads on_bed; .* on_bed a 3-D z-level run"):
+        _resolve({"f": {}}, _facts(streams=(OCEAN,), vertical="sigma", mesh="fesomc"))
 
 
 def test_passive_field_read_by_velocity_add_and_post_step(sandbox):

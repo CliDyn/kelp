@@ -25,8 +25,8 @@
   `w_sink` is positive down in m/s (negative values rise), `to_surfaced` is
   refused when `z_levels[0] != 0`, absorbing outcomes and `reentrain` cannot
   run backward, `reentrain` requires `to_surfaced` (and `|dt| ≪ tau` to limit
-  residence bias), settling laws require a 3-D z-level run (refused on FESOM-C
-  sigma and with `reentrain`, and sampled water refuses PCHIP / HEALPix pixel),
+  residence bias), settling laws require a 3-D run (refused with
+  `reentrain`, and sampled water refuses PCHIP / HEALPix pixel),
   and the `|w_sink| > 0.1 m/s` notice is a Python `UserWarning` on stderr
   rather than a line of `plan.lines`. Notes: [engine.md](../engine.md); user
   reference [../buoyancy.md](../../buoyancy.md), [../configuration/module_buoyancy.md](../../configuration/module_buoyancy.md) §8.1.

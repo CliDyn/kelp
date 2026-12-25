@@ -51,7 +51,7 @@ FIELDS = {"temp_var": "thetao", "salt_var": "so"}
 FIXED = {"fixed_water": {"temp": 10.0, "salt": 35.0}}
 CLAMP = {"surface_outcome": "clamp_alive", "bed_outcome": "clamp_alive"}
 UNITS_VALID = ("valid: K, kelvin, Kelvin, degC, deg_C, degree_C, degree_Celsius, degrees_Celsius, "
-               "celsius, Celsius, C")
+               "celsius, Celsius, C, grad C")
 
 
 @pytest.fixture(autouse=True)
@@ -683,27 +683,18 @@ def test_to_surfaced_needs_the_sea_surface(tmp_path, monkeypatch):
 # ---------------------------------------------------------------------------
 
 def test_capability(tmp_path):
-    """A settling law needs a 3-D z-level run.  The rows of the matrix refuse 2-D and sigma, with
-    sampled water (before the layer thickness the kernel reads) as with ``fixed_water``; PCHIP is
-    refused where a field is sampled; ``w_sink`` on sigma keeps its row.
+    """A settling law needs a 3-D run.  The rows of the matrix refuse 2-D, with sampled water
+    (before the layer thickness the kernel reads) as with ``fixed_water``, and accept sigma; PCHIP
+    is refused where a field is sampled; ``w_sink`` on sigma keeps its row.
 
-    Mutant: a settling law under the capability name ``buoyancy`` -> red (``fixed_water`` passes on
-    FESOM-C sigma)."""
-    for kw, row in (({"three_d": False}, "row 'buoyancy_v3_2d': buoyancy with a settling law "
-                                         "needs a 3-D run (mode.Fdrift3D: true)"),
-                    ({"mesh_type": "fesomc"}, "row 'fesomc_sigma': no other module supports "
-                                              "sigma coordinates in this version")):
+    Mutant: a settling law under the capability name ``buoyancy`` -> red (the row on sigma)."""
+    for water in ({}, {"water": FIXED}):
         with pytest.raises(ValueError) as exc:
-            _load(tmp_path, _section(), **kw)
-        assert str(exc.value).endswith(row), str(exc.value)
-    with pytest.raises(ValueError) as exc:
-        _load(tmp_path, _section(water=FIXED), three_d=False)
-    assert str(exc.value).endswith("row 'buoyancy_v3_2d': buoyancy with a settling law needs a "
-                                   "3-D run (mode.Fdrift3D: true)"), str(exc.value)
-    with pytest.raises(ValueError) as exc:
-        _load(tmp_path, _section(water=FIXED), mesh_type="fesomc")
-    assert str(exc.value).endswith("row 'fesomc_sigma': no other module supports sigma "
-                                   "coordinates in this version"), str(exc.value)
+            _load(tmp_path, _section(**water), three_d=False)
+        assert str(exc.value).endswith("row 'buoyancy_v3_2d': buoyancy with a settling law needs a "
+                                       "3-D run (mode.Fdrift3D: true)"), str(exc.value)
+        cfg = _load(tmp_path, _section(**water), mesh_type="fesomc")
+        assert (registry.resolve_config(cfg).modules[0].capability.row_id == "buoyancy_v3_sigma")
     pchip = {"temporal_reconstruction": "pchip"}
     with pytest.raises(ValueError) as exc:
         _load(tmp_path, _section(), numerics=pchip)

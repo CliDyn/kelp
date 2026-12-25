@@ -1,8 +1,8 @@
 # Sediment: sand, silt and mud (`modules.buoyancy` with `resuspend`)
 
-> **Covers:** grains that settle, rest on the bed and are lifted off it again by the current and the waves: what such a run answers, how to choose the settling speed, the critical stress, `rate` and `height`, waves, the records and the time step, how to read the result, limits, references.
+> **Covers:** grains that settle, rest on the bed and are lifted off it again by the current and the waves: what such a run answers, how to choose the settling speed, the critical stress, the drag or the roughness of the bed, `rate` and `height`, waves, the records and the time step, how to read the result, limits, references.
 > **Does not cover:** every key with its refusals and the formulas (see `configuration/module_buoyancy.md` §8.1), the settling laws (see `buoyancy.md`), plastic on which algae grow (see `biofouling.md`).
-> **Code:** `src/kelp/modules/buoyancy.py:resuspend`, `src/kelp/modules/buoyancy.py:resuspend_waves`, `src/kelp/modules/buoyancy.py:Resuspension`, `src/kelp/modules/buoyancy.py:BedWaves`, `src/kelp/modules/buoyancy.py:critical_stress_soulsby_whitehouse1997` (authoritative implementation).
+> **Code:** `src/kelp/modules/buoyancy.py:resuspend`, `src/kelp/modules/buoyancy.py:resuspend_waves`, `src/kelp/modules/buoyancy.py:resuspend_sigma`, `src/kelp/modules/buoyancy.py:Resuspension`, `src/kelp/modules/buoyancy.py:BedWaves`, `src/kelp/modules/buoyancy.py:critical_stress_soulsby_whitehouse1997` (authoritative implementation).
 > **Verified at:** see `docs/doc_map.yaml` (stamped via check_doc_sync --bless).
 
 A grain sinks with its own speed, comes to rest on the bed, and returns to the water when the water pulls hard enough on the bed. This pull is the **bed stress**, in N m⁻². The stress at which grains begin to leave is the **critical stress**. A complete configuration to copy is `examples/config_sediment.yaml`.
@@ -49,6 +49,20 @@ critical_stress_soulsby_whitehouse1997(2.0e-4, 2650.0)     # diameter m, density
 One number holds for all grains. For one value per grain write `critical_stress: {source: seed_column, column: 8}`.
 
 **Drag coefficient.** The stress of the current is `1025 · drag_coefficient · speed²`, with the speed in the lowest wet layer of the ocean model. Take the coefficient of the ocean model when it is known; 0.0025 is a common value and the default. `kelp info` prints the threshold as a current. Compare this number with the currents near the bed in your data before you start a long run: when they never reach it, no grain is ever lifted.
+
+**Roughness, on sigma layers (FESOM-C).** There the lowest layer is a fixed share of the depth: its middle lies 5 cm above the bed in one place and metres above it in another. The same current means a much larger stress close to the bed than high above it, so one drag coefficient cannot fit the whole mesh. Give the roughness length of the bed instead (`resuspend.roughness`, m). KELP then assumes the logarithmic profile of the current above the bed (Soulsby 1997), `stress = 1025 · (0.4 · speed / ln(1 + z_b / roughness))²`, where `z_b` is half the thickness of the lowest layer at the grain, with the water level of the moment. On sigma layers one of the two keys must be given; there is no default. On all other meshes only `drag_coefficient` runs in this version.
+
+| Bed (Whitehouse and Chesher 1994, table 1, after Soulsby 1990) | `roughness` | The drag coefficient at `z_b` = 5 cm | at 50 cm | at 2 m |
+|---|---|---|---|---|
+| mud | 2.0e-4 m | 0.0052 | 0.0026 | 0.0019 |
+| flat sand | 4.0e-4 m | 0.0068 | 0.0031 | 0.0022 |
+| rippled sand | 6.0e-3 m | 0.032 | 0.0081 | 0.0047 |
+
+- A grain feels only the friction on the grains of the bed, the skin friction, and the curve of the critical stress above holds for this part (Soulsby 1997). The value of a rippled bed contains the resistance of the ripples as a whole, which lifts no grain. So take the value of a flat bed also where there are ripples, unless you have a reason not to.
+- The profile holds for a few metres above the bed (Dalyander et al. 2012). KELP warns when `z_b` is above 5 m at the median depth of the mesh: the stress is then uncertain, too large or too small.
+- `kelp info` prints the threshold as a current, the drag coefficient and `z_b` at the median depth.
+- FESOM-C takes its own lowest layer to be at least its smallest water depth thick when it computes the friction at the bed. In very shallow water its stress is therefore smaller than the one here. To follow the ocean model with one number, give `drag_coefficient`.
+- Where the water is no deeper than `numerics.Dmin`, the bed counts as dry and no grain is lifted, with either key.
 
 ## 4. `rate` and `height`
 
@@ -113,16 +127,19 @@ A grain can settle many times, so `alive_to_settled` counts arrivals, not grains
 - Grains do not clump or break up: with `w_sink` the speed stays the same for the whole run.
 - Sand that rolls or hops along the bed is not described. A resting grain does not move.
 - The stock of the bed has no limit, and grains neither bury each other nor protect each other.
-- The sea bed does not change, neither its height nor its roughness. The depth of the water above it changes with the tide only on NEMO output with moving layers ([nemo/moving_layers.md](nemo/moving_layers.md)); elsewhere the waves act on the depth at rest, which matters where the tide is a large part of the depth.
-- Meshes with z-levels (FESOM2, HEALPix with `healpix_geometry: dual`) and C-grids (NEMO with `nemo_grid: cgrid`, MITgcm) only. FESOM-C (sigma layers), FESOM 1.4, 2-D and backward runs are refused, and so are `integrator: rk45` and `temporal_reconstruction: pchip`.
+- The sea bed does not change, neither its height nor its roughness. The depth of the water above it changes with the tide only on NEMO output with moving layers ([nemo/moving_layers.md](nemo/moving_layers.md)) and on FESOM-C; elsewhere the waves act on the depth at rest, which matters where the tide is a large part of the depth.
+- Meshes with z-levels (FESOM2, HEALPix with `healpix_geometry: dual`), C-grids (NEMO with `nemo_grid: cgrid`, MITgcm) and sigma layers (FESOM-C) only. FESOM 1.4, 2-D and backward runs are refused, and so are `integrator: rk45`, `temporal_reconstruction: pchip` and, on sigma layers, a `mode.max_levels` that leaves out the lowest layer.
 
 ## 9. References
 
 - Björkqvist, J.-V., Savela, M., Pettersson, H., Alari, V., & Norkko, A. (2026). Wave-induced sediment resuspension potential in the Finnish Archipelago, Baltic Sea: integrating field measurements with large-scale numerical model simulations. *Ocean Science*, 22, 2123-2141. https://doi.org/10.5194/os-22-2123-2026
 - Cheng (1997), Zhiyao et al. (2008), Maggi (2013): [buoyancy.md](buoyancy.md) §9.
+- Dalyander, P. S., Butman, B., Sherwood, C. R., & Signell, R. P. (2012). *Documentation of the U.S. Geological Survey sea floor stress and sediment mobility database*. U.S. Geological Survey Open-File Report 2012-1137. https://doi.org/10.3133/ofr20121137
 - Markussen, T. N., Elberling, B., Winter, C., & Andersen, T. J. (2016). Flocculated meltwater particles control Arctic land-sea fluxes of labile iron. *Scientific Reports*, 6, 24033. https://doi.org/10.1038/srep24033
 - Partheniades, E. (1965). Erosion and deposition of cohesive soils. *Journal of the Hydraulics Division, ASCE*, 91(1), 105-139.
+- Soulsby, R. L. (1997). *Dynamics of Marine Sands*. Thomas Telford, London.
 - Soulsby (1995, 1997, 2006) for the stress of waves: [configuration/module_buoyancy.md](configuration/module_buoyancy.md) §8.1.
 - Soulsby, R. L., & Whitehouse, R. J. S. (1997). Threshold of sediment motion in coastal environments. *Proceedings of Pacific Coasts and Ports '97*, Christchurch, 149-154.
 - Soulsby, R. L., Manning, A. J., Spearman, J., & Whitehouse, R. J. S. (2013). Settling velocity and mass settling flux of flocculated estuarine sediments. *Marine Geology*, 339, 1-12. https://doi.org/10.1016/j.margeo.2013.04.006
+- Whitehouse, R. J. S., & Chesher, T. J. (1994). *Seabed roughness in tidal flows. A review of existing measurements*. Report SR 360, HR Wallingford.
 - Winterwerp, J. C., van Kesteren, W. G. M., van Prooijen, B., & Jacobs, W. (2012). A conceptual framework for shear flow-induced erosion of soft cohesive sediment beds. *Journal of Geophysical Research: Oceans*, 117, C10020. https://doi.org/10.1029/2012JC008072

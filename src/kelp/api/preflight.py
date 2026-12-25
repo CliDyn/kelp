@@ -286,6 +286,9 @@ class PreflightContext:
     z_levels : ndarray or None
         The interface depths on z-level and HEALPix meshes; None on sigma
         meshes.
+    sigma : ndarray or None
+        The sigma interfaces the run reads, 1 at the surface and 0 at the bed (above 0 at the
+        last one where ``mode.max_levels`` cuts the lowest layers off); None on other meshes.
     depth : ndarray
         The bed depth per node; with velocities on the cell sides, where the mesh has levels,
         the floors of the wet cells.
@@ -405,9 +408,11 @@ class PreflightContext:
     _mesh_share: Callable[[], float] = field(default=_unbound_mesh_share, repr=False)
     maps: Mapping[str, str] = field(default_factory=lambda: MappingProxyType({}))
     _least_stretch: Optional[float] = field(default=None, repr=False)
+    sigma: Optional[np.ndarray] = None
 
     def __post_init__(self) -> None:
-        for name in ("z_levels", "depth", "release_step", "release_z", "z_levels_full"):
+        for name in ("z_levels", "depth", "release_step", "release_z", "z_levels_full",
+                     "sigma"):
             object.__setattr__(self, name, _read_only(getattr(self, name)))
         object.__setattr__(self, "modules", MappingProxyType(dict(self.modules)))
         object.__setattr__(self, "stream_fields", MappingProxyType(dict(self.stream_fields)))

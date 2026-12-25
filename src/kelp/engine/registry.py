@@ -135,7 +135,7 @@ _FIELD_HOOKS: FrozenSet[str] = frozenset({"update_state", "velocity_add", "verti
 #: the kernel inputs of a field sample and of its validity
 _FIELD_PREFIX = "field."
 _FIELD_OK_PREFIX = "field_ok."
-#: the inputs of update_state that exist only in a 3-D z-level run
+#: the inputs of update_state that exist only in a 3-D run, "on_bed" only on z-levels
 _LAYER_INPUTS: Tuple[str, ...] = ("layer", "layer_dz", "on_bed")
 #: the stream evaluators of this version: requirements on a stream of the run's own mesh,
 #: expanded at resolution, exempt from the reader rule, evaluated by the core (the ice lock
@@ -235,7 +235,7 @@ _THICK_PRIMARY = ("primary", "passive_step", "conc_at")
 _PASSIVE_PRIMARY = ("primary", "passive_step", None)
 #: the evaluators of the run's own output over a depth (stream="primary")
 _COLUMN_EVALUATORS: Tuple[str, ...] = ("column_anomaly", "column_mean", "column_at",
-                                      "column_top")
+                                      "column_bottom", "column_top")
 #: the refusal of a conc_at requirement whose params are not {"volume": 0 or 1}
 _VOLUME_REFUSAL = 'conc_at needs params {"volume": 0 or 1}'
 #: the refusal of a conc_at requirement without a masked_uv one on its source
@@ -456,7 +456,8 @@ class PrimaryField:
 @dataclass(frozen=True)
 class ColumnField:
     """One field of the run's own output a module reads as an average over a depth, as the
-    velocity at that depth, or as the top layer beside one (the evaluators ``column_*`` of
+    velocity at that depth or in the lowest wet layer, or as the top layer beside one (the
+    evaluators ``column_*`` of
     ``FieldRequirement``).
 
     Attributes
@@ -466,7 +467,8 @@ class ColumnField:
     kind : str
         ``"active_stage"`` or ``"passive_step"``.
     evaluator : str
-        ``"column_anomaly"``, ``"column_mean"``, ``"column_at"`` or ``"column_top"``.
+        ``"column_anomaly"``, ``"column_mean"``, ``"column_at"``, ``"column_bottom"`` or
+        ``"column_top"``.
     role : str
         The name its kernels read; of a velocity the east component.
     north : str or None
@@ -474,7 +476,8 @@ class ColumnField:
     source_var : str or None
         The variable of a scalar in the run's dataset; None: the run's own velocity.
     depth_from : str or None
-        The property of the module that gives the depth, m; None for ``column_top``.
+        The property of the module that gives the depth, m; None for ``column_top`` and
+        ``column_bottom``.
     params : (float, float) or None
         ``(c1, c2)`` of the mean of ``max(c1 x + c2 x**2, 0)``; None: the plain mean.
     offset_const : str or None
@@ -1271,13 +1274,14 @@ def _check_kernels(names, parts, properties: Tuple[PropertySpec, ...],
                     why = _ice_input_refusal(x, ice_source)
                     if why is not None:
                         raise ValueError(f"{where}: {why}")
-                if hook == "update_state" and x in _LAYER_INPUTS and vertical != "z_level":
+                if hook == "update_state" and x in _LAYER_INPUTS and (
+                        vertical == "2d" or (vertical == "sigma" and x == "on_bed")):
                     if facts is not None:
                         # a run the capability matrix refuses is told so first
                         capabilities.check_capabilities(facts, names, capability_names={
                             n: parts[n].get("capability_name", n) for n in names})
-                    raise ValueError(f"{where}: reads {x}; layer, layer_dz and on_bed need a "
-                                     "3-D z-level run")
+                    raise ValueError(f"{where}: reads {x}; layer and layer_dz need a 3-D run, "
+                                     "on_bed a 3-D z-level run")
             for x in kernel.inputs:
                 field = _field_input(x) if hook in _FIELD_HOOKS else None
                 if field is not None and field[0] == "field":
@@ -1490,7 +1494,8 @@ def _check_column(name: str, module_id: int, req: FieldRequirement) -> ColumnFie
     """A requirement with an evaluator of :data:`_COLUMN_EVALUATORS` on the primary stream.
     Accepted: ``column_anomaly`` (``active_stage``) and ``column_mean`` (``passive_step``) of the
     run's velocity (``north``, no ``source_var``) with ``depth_from``; ``column_at``
-    (``passive_step``) of the velocity with it, ``column_top`` without it; ``column_mean`` of a
+    (``passive_step``) of the velocity with it, ``column_top`` and
+    ``column_bottom`` without it; ``column_mean`` of a
     scalar (``source_var``, no ``north``) with ``depth_from``, ``params`` None or exactly
     ``{c1, c2}``, and optionally ``offset_const`` and ``units``.  Refuses (ValueError) another shape ("arrives in a later
     version") and an unknown units class."""
@@ -1501,7 +1506,7 @@ def _check_column(name: str, module_id: int, req: FieldRequirement) -> ColumnFie
     deep = req.depth_from is not None
     if req.evaluator == "column_anomaly":
         shaped = req.role == "active_stage" and velocity and deep
-    elif req.evaluator in ("column_at", "column_top"):
+    elif req.evaluator in ("column_at", "column_bottom", "column_top"):
         shaped = (req.role == "passive_step" and velocity
                   and deep == (req.evaluator == "column_at"))
     else:
@@ -1534,15 +1539,17 @@ def _check_column_facts(primary_fields: Sequence[PrimaryField],
                         column_fields: Sequence[ColumnField], facts: RunFacts) -> None:
     """The run facts the averages over a depth and the samples at a property's depth need;
     refuses (ValueError) the first that does not hold: a 3-D run (not for ``column_top``), a
-    FESOM2 or HEALPix dual mesh, for a velocity ``numerics.uv_interp`` barycentric or leastsq,
+    FESOM2 or HEALPix dual mesh (``column_bottom`` also on sigma), for a velocity
+    ``numerics.uv_interp`` barycentric or leastsq,
     for the mean of a scalar ``numerics.sample_interp`` barycentric or nearest.  With velocities
     on the cell sides only the first: there every field is taken from the containing cell."""
     at_depth = [f for f in primary_fields if f.depth_from is not None]
     if facts.vertical == "2d":
         for f in column_fields:
-            if f.depth_from is not None:
-                does = ("reads the layer at a depth" if f.evaluator == "column_at"
-                        else "averages over layers")
+            if f.evaluator != "column_top":
+                does = {"column_at": "reads the layer at a depth",
+                        "column_bottom": "reads the lowest layer",
+                        }.get(f.evaluator, "averages over layers")
                 raise ValueError(f"modules.{f.module}: {f.evaluator} {does} and "
                                  "needs a 3-D run; valid: mode.Fdrift3D: true")
         for f in at_depth:
@@ -1551,6 +1558,8 @@ def _check_column_facts(primary_fields: Sequence[PrimaryField],
     if facts.mesh == "side":
         return
     for f in (*column_fields, *at_depth):
+        if facts.vertical == "sigma" and getattr(f, "evaluator", None) == "column_bottom":
+            continue
         if (facts.mesh not in ("fesom2", "healpix")
                 or (facts.mesh == "healpix" and facts.healpix_geometry != "dual")):
             shown = facts.mesh + (f" {facts.healpix_geometry}" if facts.mesh == "healpix" else "")
@@ -1563,6 +1572,7 @@ def _check_column_facts(primary_fields: Sequence[PrimaryField],
         if f.source_var is None and facts.uv_interp not in ("barycentric", "leastsq"):
             what = {"column_top": "the current of the top layer",
                     "column_at": "the current at a depth",
+                    "column_bottom": "the current of the lowest layer",
                     }.get(f.evaluator, "the mean of the current over a depth")
             raise ValueError(f"modules.{f.module}: {what} is taken with numerics.uv_interp "
                              f"barycentric or leastsq (got {facts.uv_interp})")
@@ -2058,7 +2068,8 @@ def resolve_modules(raw: Mapping[str, Any], facts: RunFacts) -> Optional[Resolve
        bool (``numpy.bool_`` accepted), true only on a ``vertical_velocity``
        or ``post_step`` kernel, and true exactly when the kernel reads
        ``lon_geo`` or ``lat_geo`` (``n_j2000`` needs no flag); an ``update_state`` kernel
-       reads ``layer``, ``layer_dz`` or ``on_bed`` only in a 3-D z-level run, and where the
+       reads ``layer`` or ``layer_dz`` only in a 3-D run and ``on_bed`` only on z-levels, and
+       where the
        capability matrix refuses such a run too, its text is the one raised;
     5. the capability matrix of the run, then, with a masked primary field
        (``ResolvedModules.primary_mask``), the run facts it needs
@@ -2447,6 +2458,7 @@ def _own_field_text(f) -> str:
     :class:`PrimaryField` with ``depth_from``)."""
     north = getattr(f, "north", None)
     what = {None: f"at the depth {f.depth_from}", "column_top": "top layer",
+            "column_bottom": "lowest wet layer",
             "column_mean": f"mean over {f.depth_from}", "column_at": f"layer at {f.depth_from}",
             "column_anomaly": f"mean over {f.depth_from} minus top layer",
             }[getattr(f, "evaluator", None)]

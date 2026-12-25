@@ -655,7 +655,7 @@ _REFUSALS = {
     "drag_text": ({}, _changed(drag_coefficient="x"),
                   f"resuspend.drag_coefficient: 'x'; {_POSITIVE}"),
     "unknown": ({}, _changed(tau=1.0), "resuspend: unknown key tau; valid: critical_stress, rate, "
-                "height, drag_coefficient"),
+                "height, drag_coefficient, roughness, waves"),
     "source": ({}, _changed(critical_stress={"source": "uniform", "low": 1, "high": 2}),
                "resuspend.critical_stress.source: 'uniform'; valid: seed_column"),
     "column": ({}, _changed(critical_stress={"source": "seed_column", "column": 6}),
@@ -685,9 +685,9 @@ def test_refused_values(name, tmp_path):
 
 
 @pytest.mark.parametrize("law", [False, True])
-def test_refused_on_sigma(law, tmp_path):
-    """FESOM-C in 3-D: the refusal says that ``resuspend`` is the cause; the same section without
-    the block runs with a prescribed speed.  Mutant: no row of its own -> red."""
+def test_no_default_drag_on_sigma(law, tmp_path):
+    """FESOM-C in 3-D: the refusal asks for the roughness or the drag; the same section without
+    the block runs with a prescribed speed.  Mutant: the default drag taken there -> red."""
     section = _section(resuspend=_resuspend())
     if law:
         d = {"source": "constant", "value": 1.0e-4}
@@ -695,7 +695,7 @@ def test_refused_on_sigma(law, tmp_path):
         section.update(law="stokes", fixed_water={"temp": 10.0, "salt": 30.0},
                        particle={"a": d, "b": d, "c": d,
                                  "rho_p": {"source": "constant", "value": 2650.0}})
-    with pytest.raises(ValueError, match="buoyancy_resuspend_sigma.*resuspend.*sigma"):
+    with pytest.raises(ValueError, match="resuspend: on a sigma mesh.*valid: .*roughness"):
         _load(tmp_path, section, mesh="fesomc")
     _load(tmp_path, _section(), mesh="fesomc")
 
