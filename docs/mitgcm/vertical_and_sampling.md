@@ -27,7 +27,7 @@
   and W near the surface carries a small error. Every run's `mesh layout` line
   records `layer thicknesses at rest`.
 - **u and v inside a layer.** They are constant in a layer by default; `mode.uv_vertical: linear` draws straight
-  lines between the centres of the layers ([vertical.md](../vertical.md) §2.1, with the choice between the two).
+  lines between the centres of the layers ([vertical/uv_in_depth.md](../vertical/uv_in_depth.md) §2.1, with the choice between the two).
 - **Levels required.** A 3-D run requires all `K` levels of the grid file; a
   subset of levels is refused. A 2-D run uses the top level only
   (`mode.sigma_layer` other than `null`/`0` and `mode.sigma_mean: true` are

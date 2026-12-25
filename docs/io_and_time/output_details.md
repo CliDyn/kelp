@@ -15,7 +15,7 @@ have no `coordinates` attribute. `vel_u` and
 `vel_v` are east and north components in m/s, un-rotated to geographic on a
 rotated mesh. `vel_w` is the depth rate in m/s, positive down; on a sigma mesh
 it is the dia-sigma flux, positive down, not the rate of `z`
-([vertical.md](../vertical.md) §3). Where the layers of NEMO or Oceananigans move with the sea surface
+([vertical/w.md](../vertical/w.md) §3). Where the layers of NEMO or Oceananigans move with the sea surface
 it is likewise the flow through the moving layers: 0 for water that only rises
 and falls with the tide, although its `z` changes. The `long_name` names only the
 sigma case; the attribute `moving_layers = "yes"` tells the other one

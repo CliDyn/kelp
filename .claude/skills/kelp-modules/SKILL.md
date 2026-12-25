@@ -29,7 +29,7 @@ vertical mixing (`numerics.diffusion.az_enabled`).
 
 A data set **without a vertical velocity of the water** still carries a 3-D module run with `mode.w_source: zero`: the particle then
 moves up and down only by the speed of its module and by mixing. Compare that speed with the w of the region first, and say it in the
-result (`docs/vertical.md` §3.1).
+result (`docs/vertical/w.md` §3.1).
 
 ## Where each module runs
 

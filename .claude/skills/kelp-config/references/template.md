@@ -9,7 +9,7 @@ mode:
   # var_u: u              # set when the dataset uses non-default names
   # var_v: v
   # var_w: w              # 3D: FESOM2 (w/wo/wvel) and FESOM-C (w) refuse missing W before any output and in kelp info
-  # w_source: zero        # 3-D without a vertical velocity: the water does not move up or down; only when the owner agrees (docs/vertical.md §3.1)
+  # w_source: zero        # 3-D without a vertical velocity: the water does not move up or down; only when the owner agrees (docs/vertical/w.md §3.1)
   w_positive: auto        # 3-D, file without a `positive` attribute: replace auto by up/down from the kelp-run step-4 sign check (w_sign.py); command.sh refuses auto
   # var_eta: ssh          # ONLY if the store has it: declaring it makes it required
   # max_levels: null      # 3D: null = full column; N inserts an artificial bottom at interface N

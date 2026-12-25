@@ -28,7 +28,7 @@ guard and the node coordinate table; the log is not kept in this repository). Pe
 rk2 ≈ **6.6 µs**, rk4 ≈ **22 µs**; `pchip` temporal reconstruction is **≈ free at scale** (a fixed
 ≈ 40 ms/step, swamped by N).
 
-**Depth-linear u/v** (`mode.uv_vertical: linear`, `vertical.md` §2.1): each stencil member (a
+**Depth-linear u/v** (`mode.uv_vertical: linear`, `vertical/uv_in_depth.md` §2.1): each stencil member (a
 vertex, or an element) reads two data points instead of one, plus a bracket search over its
 column and a wet test against its bed, and every record is checked once for finite values down
 to each column's last usable point (one parallel pass over the u/v arrays per record read). The

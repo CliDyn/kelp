@@ -136,7 +136,7 @@ Rules enforced by `load_config` (verified against the code):
    `barycentric`, on FESOM2 with a mesh diagnostic that has `nlevels` or
    `zbar_e_bottom`; on FESOM-C linear in the sigma fraction; C-grids with levels: no
    `uv_interp` to set); check the output's `uv_vertical` attribute. Which one
-   to take: [vertical.md](vertical.md) §2.1, *Cell sides*.
+   to take: [vertical/uv_in_depth.md](vertical/uv_in_depth.md) §2.1, *Cell sides*.
    (`fesom14`: its u/v are on the levels and always linear in depth — leave the
    key unset.)
 6. Decide discrete vs temporal-interp: `dt == file_dt` with

@@ -747,7 +747,7 @@ class FesomCReader:
                 # positive UP (fv_3D_vel.F90:vert_vel_sigma).  The tracker's W
                 # on a sigma mesh is that flux positive DOWN; the integrators
                 # advance the particle's sigma fraction s = z / H with
-                # ds/dt = W / H and place it at z = s H (docs/vertical.md §3),
+                # ds/dt = W / H and place it at z = s H (docs/vertical/w.md §3),
                 # which carries the moving surface and the sloping bottom.
                 w = resolve_w_sign(w_da, mode_cfg, "up") * np.asarray(
                     w, dtype=np.float64)

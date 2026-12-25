@@ -1,6 +1,6 @@
 # depth_linear_cost — what `mode.uv_vertical: linear` costs per step
 
-The depth-linear horizontal velocity (`docs/vertical.md` §2.1) reads two data
+The depth-linear horizontal velocity (`docs/vertical/uv_in_depth.md` §2.1) reads two data
 points per stencil member (a vertex, or an element) instead of one, searches
 the member's column for the bracket and tests the member against its bed (a
 member dry at the particle depth is a wall). `depth_linear_cost.py` measures

@@ -42,7 +42,7 @@
   bullet); the entry gate and the fused twins in [integrators.md](../integrators.md);
   the option and the cache marking in [tracking.md](../tracking.md); the HEALPix
   declaration and the FESOM2 element bottoms in [readers.md](../readers.md); `VelocityField.uv_vertical`
-  in [core.md](../core.md); topic doc [../vertical.md](../../vertical.md) §2.1.
+  in [core.md](../core.md); topic doc [../vertical/uv_in_depth.md](../../vertical/uv_in_depth.md) §2.1.
 - **`numerics/vertical.py`** — z-level layers, depth clamping and W interpolation
   (vertical first, then `nearest`, `leastsq`, `barycentric` or `idw` across the
   neighbours, bottom-aware). Notes: [numerics.md](../numerics.md); the `w_interp`

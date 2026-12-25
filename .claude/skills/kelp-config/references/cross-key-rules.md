@@ -54,7 +54,7 @@ The rules come from `docs/configuration.md`; [SKILL.md](../SKILL.md) step 4 name
   `validate.py`; after a run the output attribute `uv_vertical = "linear"` proves it. Rules:
   `docs/configuration.md` (`uv_vertical` row, §10 item 5).
 - The warning `... lie under an ice shelf` (FESOM2 mesh with cavities, 3-D): nothing holds particles below the ice.
-  Leave out the tracks that come under it, and tell the owner (`docs/vertical.md` §4).
+  Leave out the tracks that come under it, and tell the owner (`docs/vertical/bounds.md` §4).
 - `max_levels` is a RAM lever that inserts an artificial bottom; a depth
   study keeps it `null` (full column).
 - Multi-year exact layout works for `.zarr` stores too (the tail must be

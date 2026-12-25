@@ -195,7 +195,7 @@ step:
   144 m in place of 260 m after a day on the shelf, and no change at 300 m (medians of the run with moving layers).
   Its price is that water is made or lost inside a layer, below 1 % a day in the mean of the month. Take
   `linear` for tracks near the surface and in strong shear, `layer` for transports and volumes
-  (table and numbers: [vertical.md](vertical.md) §2.1, *Cell sides*).
+  (table and numbers: [vertical/uv_in_depth.md](vertical/uv_in_depth.md) §2.1, *Cell sides*).
   The model's particles are one more interpolation, not the truth.
 - **Sampled temperature and salinity** are linear in depth in both, but KELP does not interpolate them from cell to cell.
 - **At the floor.** The particles of the model do not know that a partial cell is thinner. KELP follows the partial floor.

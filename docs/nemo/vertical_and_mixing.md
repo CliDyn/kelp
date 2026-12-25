@@ -44,7 +44,7 @@
   start cell's thickness, in m/s: dz/dt where the layers are at rest, the flow
   through the layers where they move.
 - **u and v inside a layer.** They are constant in a layer by default; `mode.uv_vertical: linear` draws straight lines
-  between the centres of the layers ([vertical.md](../vertical.md) §2.1, with the choice between the two).
+  between the centres of the layers ([vertical/uv_in_depth.md](../vertical/uv_in_depth.md) §2.1, with the choice between the two).
 - **Surface.** `s` is clamped at 0; never at the bottom. With layers at rest the
   continuity W leaves the motion of the free surface as a small flow through the
   surface; with moving layers it is exactly 0 there.

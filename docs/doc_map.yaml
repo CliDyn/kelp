@@ -1822,17 +1822,44 @@ velocity_interpolation:
   verified_at: b0a5cdd
 vertical:
   code:
-  - src/kelp/numerics/vertical.py:find_layer
   - src/kelp/numerics/vertical.py:interp_w_spatial
-  - src/kelp/numerics/vertical.py:clamp_depth
-  - src/kelp/numerics/vertical_sigma.py:column_depth
-  - src/kelp/numerics/vertical_sigma.py:sigma_interfaces_to_z
   - src/kelp/numerics/vertical_sigma.py:interp_w_sigma_spatial
-  - src/kelp/numerics/vertical_sigma.py:clamp_depth_sigma
+  - src/kelp/numerics/vertical.py:clamp_depth
   - src/kelp/numerics/vertical_uv.py:depth_points
   - src/kelp/numerics/vertical_uv.py:uv_bracket
-  - src/kelp/readers/_w_source.py
   doc: docs/vertical.md
+  verified_at: 74182bbf
+vertical_layers:
+  code:
+  - src/kelp/numerics/vertical.py:find_layer
+  - src/kelp/numerics/vertical.py:find_layers
+  - src/kelp/numerics/vertical_sigma.py:column_depth
+  - src/kelp/numerics/vertical_sigma.py:sigma_interfaces_to_z
+  - src/kelp/numerics/vertical_sigma.py:find_layer_sigma
+  - src/kelp/numerics/vertical_sigma.py:find_layers_sigma
+  doc: docs/vertical/layers.md
+  verified_at: 74182bbf
+vertical_uv_in_depth:
+  code:
+  - src/kelp/numerics/vertical_uv.py:depth_points
+  - src/kelp/numerics/vertical_uv.py:uv_bracket
+  - src/kelp/numerics/vertical_uv.py:check_depth_linear_record
+  doc: docs/vertical/uv_in_depth.md
+  verified_at: 74182bbf
+vertical_w:
+  code:
+  - src/kelp/numerics/vertical.py:interp_w_spatial
+  - src/kelp/numerics/vertical_sigma.py:interp_w_sigma_spatial
+  - src/kelp/numerics/vertical_sigma.py:sigma_column_height
+  - src/kelp/readers/__init__.py:resolve_w_sign
+  - src/kelp/readers/_w_source.py
+  doc: docs/vertical/w.md
+  verified_at: 74182bbf
+vertical_bounds:
+  code:
+  - src/kelp/numerics/vertical.py:clamp_depth
+  - src/kelp/numerics/vertical_sigma.py:clamp_depth_sigma
+  doc: docs/vertical/bounds.md
   verified_at: 74182bbf
 w_reconstruction:
   code:

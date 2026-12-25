@@ -124,7 +124,7 @@ the centres of its layers (`numerics.sample_interp: nearest`: the value of the l
 (3-D: also at or below the column's floor, where the velocity is zero).
 
 `mode.uv_vertical: linear` makes u and v linear in depth too: take it for tracks near the surface and in
-strong shear, keep the default `layer` for transports and volumes (`docs/vertical.md` §2.1).
+strong shear, keep the default `layer` for transports and volumes (`docs/vertical/uv_in_depth.md` §2.1).
 
 ## Physics modules and beaching
 

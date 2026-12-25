@@ -19,7 +19,7 @@ This is a *heuristic* — real z-star distributes the SSH change
 non-linearly across layers, not via (1 - D/H).
 
 Sign convention (positive-down, KELP's internal one; FESOM2's own w output is
-positive UP and the readers negate it — docs/vertical.md §3):
+positive UP and the readers negate it — docs/vertical/w.md §3):
 - z increases downward (``mesh.sigma`` stores positive depths)
 - w > 0 means downwelling (particle moves deeper)
 - ssh rising → w_surf < 0 (particle moves up at surface)

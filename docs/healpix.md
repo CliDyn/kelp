@@ -297,7 +297,7 @@ K-th GRIB level is all-NaN padding), `avg_wo` sits **ON the K
 interfaces** (K data levels, surface interface w ≈ 0, finite-prefix
 columns), positive **up** like the FESOM2 `w` it derives from (ng5
 `avg_wo` is "Time-mean upward sea water velocity"), negated by the reader
-into the tracker's positive-down depth rate (`docs/vertical.md` §3). GRIB level axes carry only indices ⇒ 3-D **requires
+into the tracker's positive-down depth rate (`docs/vertical/w.md` §3). GRIB level axes carry only indices ⇒ 3-D **requires
 `mesh.levels`** (aux3d path or inline metres) unless the store carries
 its own `level_interfaces_m` table (an extract written with a table
 does); a store's own table wins, and a `mesh.levels` that differs from it
@@ -398,7 +398,7 @@ see the fail-fasts). Eta land masks differ from the u/v family on ~2% of
 coastal cells (ng5) — eta NaNs at wet nodes are zeroed silently.
 
 **Depth-linear u/v** (`mode.uv_vertical: linear`, 2026-10; the rule in
-`vertical.md` §2.1). The zeroing above is the layer path's no-flow-at-ground
+`vertical/uv_in_depth.md` §2.1). The zeroing above is the layer path's no-flow-at-ground
 treatment; a depth-linear read instead reads every wet vertex in its own
 column, down to the column's last usable point (a vertex whose bed lies above
 the particle is a wall, left out of the sum), so it must know where each

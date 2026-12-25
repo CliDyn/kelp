@@ -68,11 +68,11 @@ the tracker was developed privately from 2026-06.
   model, w from the flow through the sides, layers at rest or moving with `eta` (`mesh.moving_layers`), dates from the
   attribute `start_date` or from `mesh.time_origin`, averages without the snapshot of the start. Tested on synthetic files.
 - **`mode.w_source: zero`**: a 3-D run in water without vertical motion, for every reader; no w is needed in the files
-  (`docs/vertical.md` §3.1). `file` says that w comes from the files. The output has the attribute `w_source` when the key is set. The
+  (`docs/vertical/w.md` §3.1). `file` says that w comes from the files. The output has the attribute `w_source` when the key is set. The
   refusals of a missing w (FESOM2, FESOM-C, HEALPix, `lonlat_centre`) name the key.
 - **Horizontal velocity linear in depth on C-grids**: `mode.uv_vertical: linear` now runs in 3-D on every C-grid with levels (NEMO `cgrid`,
   MITgcm, Oceananigans, currents at cell centres). The speed of every cell side follows straight lines between the centres of its
-  layers, with the thickness of its own partial lowest layer. `docs/vertical.md` §2.1 has a comparison with the particles of a model
+  layers, with the thickness of its own partial lowest layer. `docs/vertical/uv_in_depth.md` §2.1 has a comparison with the particles of a model
   and says when to take which. The default `layer` gives the same tracks as before.
 - For readers: a `load_mesh` with the parameters `mode_cfg` or `data_cfg` gets these sections, `ReaderDeclaration.computes_w`,
   and the mesh of a raster in one call, `kelp.readers._raster.build_raster_mesh`
@@ -95,7 +95,7 @@ the tracker was developed privately from 2026-06.
   layer. Speeds of particles that sink or rise by the density of the water change accordingly. The output has the new attribute `sample_interp`.
   The numbers therefore differ from version 1.5.0; `numerics.sample_interp: nearest` gives the earlier ones.
 - **A 3-D run on a FESOM2 mesh with ice-shelf cavities warns**, and so does `kelp info`: particles are not kept below the ice
-  (`docs/vertical.md` §4). Tracks elsewhere on such a mesh are not affected.
+  (`docs/vertical/bounds.md` §4). Tracks elsewhere on such a mesh are not affected.
 - Clearer messages: particles beyond an open edge are no longer printed as `interpolation_failed` (the flag in the output stays), and the
   refusals of a wrong `data.time_window`, `mesh.type`, `data.ncinput_w` or `data.ncinput_scalars` name the key.
 - A 3-D NEMO run on output with a changing `e3t` gives other results than version 1.5.0, which kept the layers at rest.
@@ -2229,7 +2229,7 @@ the tracker was developed privately from 2026-06.
   the layer centres, the value of the first centre above it and of each column's
   last wet centre below it, never extrapolated; a partial bottom layer is never
   read, and every vertex of the interpolation stencil is read in its own column
-  (`docs/vertical.md` §2.1; a vertex whose bed lies above the particle is a
+  (`docs/vertical/uv_in_depth.md` §2.1; a vertex whose bed lies above the particle is a
   wall: next section). For 3-D z-level runs with node-layout u/v (FESOM2
   `unod`/`vnod`, the HEALPix dual geometry), `numerics.uv_interp: barycentric`
   and `euler`, `rk2` or `rk4`, steady, linearly interpolated or PCHIP in time
@@ -2285,7 +2285,7 @@ the tracker was developed privately from 2026-06.
   `elem_search: walk`, the split uniform and Az kicks, prefetch windows, the
   shared snapshot cache, checkpoints and restarts, multi-realization runs and
   `max_levels`. Each element is read linearly in depth between its own layer
-  centres, down to its own last wet layer (`docs/vertical.md` §2.1). The fused
+  centres, down to its own last wet layer (`docs/vertical/uv_in_depth.md` §2.1). The fused
   3-D Euler kernel has a depth-linear twin (bit for bit the unfused step);
   RK2 and RK4 on element data run unfused, as in layer mode.
 - **Walls at depth, for nodes too** — a change of the node-layout rule of the
@@ -2347,7 +2347,7 @@ the tracker was developed privately from 2026-06.
   column between the sigma layer centres `1 − (σ_k + σ_{k+1}) / 2`, each RK
   stage at the `s` of its own depth and column height; every column is wet to
   the bed (no walls at depth, no element bottoms needed), and every layer of
-  every record read must be finite (`docs/vertical.md` §2.1). Exact for a field
+  every record read must be finite (`docs/vertical/uv_in_depth.md` §2.1). Exact for a field
   linear in `s`; on a sloping bed a field linear in `z` is not claimed. The
   sigma path stays unfused, as in layer mode; runs without the option are bit
   for bit unchanged. Analytic tests through `run_tracking` (the layer answer

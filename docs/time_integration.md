@@ -366,7 +366,7 @@ fraction `s = z/H_p` (`ds/dt = W/H_p`) and place it at `z = s·H_p` with the
 stage's own surface elevation, so the time interpolation of `eta` (linear,
 PCHIP, cycle seam) and the vertical motion it implies agree exactly; Euler
 takes its end-of-step `eta` from `vel_next`, and a step that fell back to
-steady velocity from the tracking layer (docs/vertical.md §3).
+steady velocity from the tracking layer (docs/vertical/w.md §3).
 
 "Unfused" means **multi-pass, not single-threaded**: each stage's u/v
 interpolation still runs through the registry's vectorised
@@ -382,7 +382,7 @@ clamp passes rather than one fused kernel. (Earlier this stage interpolation
 was a serial per-particle Python loop, which capped 3-D RK throughput on
 million-particle runs; the result is bit-identical, only parallel.) The stage
 state also carries the stage DEPTH (`_interp_uv_at(..., zs=)`): a depth-linear
-`u`/`v` (`mode.uv_vertical: linear`, `vertical.md` §2.1) is read at each
+`u`/`v` (`mode.uv_vertical: linear`, `vertical/uv_in_depth.md` §2.1) is read at each
 stage's own depth — Euler at the entry depth, RK2 at `z` and `z_mid`, RK4 at
 `z`, `z_2`, `z_3`, `z_4`; on a sigma mesh at the stage's sigma fraction
 `clip(z / H_p, 0, 1)` in its own column (`_sigma_frac_for_uv`) — and such a
@@ -443,7 +443,7 @@ the integrator, whether the run is 3-D, the vertical coordinate, and
   `w_interp` is `nearest`/`leastsq` and `uv_interp == "leastsq"` (a
   depth-linear element field runs its twin `_fused_euler_step_3d_dl`, which
   reads u/v at the particle's depth with the walls at depth of
-  `vertical.md` §2.1; bit for bit the unfused step); the fused 2-D
+  `vertical/uv_in_depth.md` §2.1; bit for bit the unfused step); the fused 2-D
   kernel otherwise (the pair-aware tinterp kernel when the payload is a
   `LazyLerpField`, the steady kernel for a plain field); and the unfused path
   for barycentric/edge_leastsq/node-layout velocity or sigma 3-D. Its single

@@ -50,7 +50,7 @@ downstream of it — including this module — is positive-down.
 Everything below is **positive-down**, as in the tracker: `w > 0` is
 downwelling, a rising sea surface gives a negative surface velocity. FESOM2's own
 `w` output is positive **up** (`oce_ale.F90:vert_vel_ale`); the readers negate it
-(`docs/vertical.md` §3). The reconstructed field is written positive-down and the
+(`docs/vertical/w.md` §3). The reconstructed field is written positive-down and the
 output variable carries `positive = "down"`, so the readers pass it through
 unchanged; a file written before 2026-09-23 lacks that attribute and needs
 `mode.w_positive: down`.

@@ -357,7 +357,7 @@ between the layer centres (a reader with level data, `uv_vertical =
 "level"` — the FESOM 1.4 reader — between the levels); the rule — the data
 points, each column's last usable point, constant ends, never a point below
 the bed, a stencil member dry at the particle depth as a wall — is in
-`vertical.md` §2.1, with the note that for FESOM 1.4 this
+`vertical/uv_in_depth.md` §2.1, with the note that for FESOM 1.4 this
 barycentric-times-linear-in-depth reading is a prism-wise approximation of the
 model's own interpolation on tetrahedra. Every route below reads each particle
 at its own depth `state.z` (the `layer` argument is ignored) and trusts the
@@ -367,7 +367,7 @@ the routes are the same
 and `state.z` holds the stage's sigma fraction `s = clip(z / H_p, 0, 1)`,
 which the integrators put there; the table's points are the sigma layer
 centres in `s` and every column is wet to the bed (`bed = +inf`), so no member
-is ever a wall and no fallback runs (`vertical.md` §2.1, *Sigma columns*).
+is ever a wall and no fallback runs (`vertical/uv_in_depth.md` §2.1, *Sigma columns*).
 
 **Node layout.** `interp_barycentric` hands such a field to
 `_interp_barycentric_dl` → `_loop_interp_bary_dl` →
@@ -384,7 +384,7 @@ edge, which containment accepts down to `-1e-6`) counted as zero so that the
 result stays a convex blend of the wet vertex values: their equal-weight mean
 when those weights sum below 1e-12; with no vertex wet, the vertex with the
 largest bed (the first on ties) at its last usable point; with every vertex
-wet, the plain sum — the arithmetic of the layer kernel (`vertical.md` §2.1).
+wet, the plain sum — the arithmetic of the layer kernel (`vertical/uv_in_depth.md` §2.1).
 
 **Element layout** (`"layer_linear"`, FESOM2 or FESOM-C `u`/`v`). Each
 interpolator has its own route, on the element table `depth_points(mesh,
@@ -403,7 +403,7 @@ the nearest node with its metric, antimeridian gate, summation order, Sarrus
 determinant and singular guard; the `edge_leastsq` containment, compacted
 ring, ghosts and guard; the element `barycentric` containment, projection,
 `_polygon_weights` and area-weighted vertex mean — and leaves dry members out
-as `vertical.md` §2.1 describes: out of the `leastsq` fit, a boundary edge
+as `vertical/uv_in_depth.md` §2.1 describes: out of the `leastsq` fit, a boundary edge
 with the `edge_leastsq_bc` ghost for `edge_leastsq`, out of each vertex mean
 (and a vertex without a wet element out of the sum, the weights of the others
 renormalised as for nodes, a negative one counted as zero) for `barycentric`.
@@ -479,7 +479,7 @@ Each record carries `VelocityField.u` of length `S` (the active cell sides;
 - **Vertical (3-D).** u and v are constant per layer by default (side fluxes of layer
   `k`); with `mode.uv_vertical: linear` the speed of each side is linear in depth
   between the centres of its layers, and the 3-D field is then not exactly
-  non-divergent inside a layer (`vertical.md` §2.1, *Cell sides*). The vertical coordinate is the fractional level `s = k + zeta`; W
+  non-divergent inside a layer (`vertical/uv_in_depth.md` §2.1, *Cell sides*). The vertical coordinate is the fractional level `s = k + zeta`; W
   `(K+1, E)` is given at the cell interfaces (from continuity) and is linear in
   `zeta` inside the cell: `ds/dt = ((1-zeta) W[k] + zeta W[k+1]) * area / (|detJ| e3cell)`.
   The factor `area/|detJ|` (`cell_area` over the Jacobian of the plane map)

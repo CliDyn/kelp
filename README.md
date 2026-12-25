@@ -261,7 +261,7 @@ annotated template: [`config.yaml`](config.yaml).
 | `sigma_mean` | `false` | FESOM-C: thickness-weighted vertical mean instead |
 | `max_levels` | `null` (all) | 3D: keep only the first N vertical interfaces from the surface |
 | `w_positive` | `auto` | sign of the vertical velocity in the FILE: `up` / `down` / `auto` (CF attributes, else the reader default: FESOM2, FESOM-C, HEALPix and `lonlat_centre` `up`) |
-| `w_source` | `null` | 3-D: `null` = the usual way of the reader (files, or computed from the flow) / `file` / `zero` = the water has no vertical motion, no w needed (`docs/vertical.md` §3.1) |
+| `w_source` | `null` | 3-D: `null` = the usual way of the reader (files, or computed from the flow) / `file` / `zero` = the water has no vertical motion, no w needed (`docs/vertical/w.md` §3.1) |
 | `sample_vars` | `[]` | node scalars sampled along trajectories (e.g. `[temp, salt]`) |
 | `track_failure_reason` | `false` | record WHY each particle died (`failure_reason` output variable) |
 
@@ -466,7 +466,7 @@ the validation campaign and the `-m slow` cross-checks against Parcels.
   HEALPix stores, NEMO, MITgcm and Oceananigans C-grid output, and currents at
   the cell centres of a longitude-latitude grid (next bullets). An archive
   without a vertical velocity runs in 3-D with `mode.w_source: zero`
-  ([`docs/vertical.md`](docs/vertical.md) §3.1).
+  ([`docs/vertical/w.md`](docs/vertical/w.md) §3.1).
 - **FESOM 1.4 reader** — level-wise files (such as the published CMIP6 output,
   whose mesh is recovered exactly from the cell polygons in the files) or the
   raw writer's output next to an ASCII mesh; u, v and w lie on the levels and are

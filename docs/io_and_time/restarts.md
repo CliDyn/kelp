@@ -153,7 +153,7 @@ particle_offset=)`), so a driver can refuse a mismatch.
 The frame check refuses to resume a checkpoint on a mesh in a different
 coordinate frame — see [coordinate_frame.md](../coordinate_frame.md) for why that matters. The
 `uv_vertical` check refuses to resume under another `mode.uv_vertical`
-([vertical.md](../vertical.md) §2.1): a trajectory would mix the piecewise-constant and the
+([vertical/uv_in_depth.md](../vertical/uv_in_depth.md) §2.1): a trajectory would mix the piecewise-constant and the
 depth-linear horizontal velocity. `load_restart` returns the rule a checkpoint
 was written with (`r["uv_vertical"]`: the trajectory file's `uv_vertical`
 attribute, or `write_restart_file(..., uv_vertical=)`'s

@@ -492,7 +492,7 @@ $$ \ell_i = \max\Big(0,\ \min\big(M-1,\ \max(\{k : \mathrm{lower}_k \le d_i\} \c
 `lower_k = p_k` for levels, `z_{k+1}` (the layer's lower level) for layers, `d_i`
 the node's bed depth and `D_i` an optional reader declaration; per element
 `ℓ_e = max(0, min(M-1, D_e))`, `D_e` the element's last wet layer that the
-FESOM2 reader declares from the mesh diagnostic (`vertical.md` §2.1).
+FESOM2 reader declares from the mesh diagnostic (`vertical/uv_in_depth.md` §2.1).
 Points below `ℓ_c` are never read. On a sigma mesh (FESOM-C) `z` is the
 sigma fraction `s = z/H_p ∈ [0, 1]` of the particle's column, the points are
 the sigma layer centres `p_k = 1 − (σ_k + σ_{k+1})/2`, and `ℓ_c = M − 1`,
@@ -508,8 +508,8 @@ vertex is wet (`Σ_i λ_i = 1`: the plain blend of §1.1); element layout the
 plane fit of §1 over the wet ring elements, the fit of §1.2 with a dry edge
 neighbour replaced by a boundary ghost, or the vertex blend of §1.1 over vertex
 means of the wet elements (a vertex without one left out, the same `λ⁺`). A
-dry member is left out as the coast is; the fallbacks when the wet members
-cannot support the fit, or none is wet, are in `vertical.md` §2.1. In
+dry member is left out as the coast is; the fallbacks for a failed fit, or
+no wet member, are in `vertical/uv_in_depth.md` §2.1. In
 time-interpolated runs each stored value `f_{k,c}` is first blended in time
 (linear or PCHIP, §6), then this rule applies.
 
@@ -588,10 +588,10 @@ with `H_j = max(depth + eta, D_min)` and `H_p` the column height interpolated
 at the particle by the same method (`_H_leastsq_single`, `_H_bary_single`,
 `_H_idw_single`; exact for a linear bottom with `leastsq` and `barycentric`),
 because a sigma model's fields are smooth along its sigma surfaces, not along
-levels of constant depth (docs/vertical.md §3). `nearest` and every fallback
+levels of constant depth (docs/vertical/w.md §3). `nearest` and every fallback
 use the nearest column at `min(z, H)` as before; the same `H_p`
 (`sigma_column_height`) is the particle's column in the sigma integrators
-(`s = z/H_p`, docs/vertical.md §3).
+(`s = z/H_p`, docs/vertical/w.md §3).
 
 ## 4. Scalar sampling along trajectories (`numerics.sample_interp`)
 

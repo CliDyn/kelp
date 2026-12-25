@@ -62,7 +62,7 @@ strictly by `kelp.statistics.config.parse_statistics`, and the optional
    the surface down (`tracking._apply_max_levels`: the uncut table is kept in
    `mesh.metadata["sigma_full"]` and every cut is taken from it).
    `mode.uv_vertical` is checked against the mesh and the reader here, before
-   the dataset is opened (`vertical.md` §2.1).
+   the dataset is opened (`vertical/uv_in_depth.md` §2.1).
 
 3. **Open the dataset.** `reader.open_dataset(config.data.ncinput, ...)` opens
    the velocity file (or directory of files) as an xarray dataset, without yet
@@ -572,7 +572,7 @@ produced by `reader.read_velocities`.
 | field | shape | meaning |
 |---|---|---|
 | `u`, `v` | `(E,)` 2D / `(K-1, E)` 3D | horizontal velocity; mesh location given by `uv_layout` (`"element"` or `"node"`); `(K, N)` for level data (below) |
-| `uv_vertical` | `"layer"` / `"layer_linear"` / `"level"` | vertical placement of `u`/`v`: layer centres read per layer (default), layer centres read linearly in depth, or levels read linearly in depth (`vertical.md` §2.1) |
+| `uv_vertical` | `"layer"` / `"layer_linear"` / `"level"` | vertical placement of `u`/`v`: layer centres read per layer (default), layer centres read linearly in depth, or levels read linearly in depth (`vertical/uv_in_depth.md` §2.1) |
 | `eta` | `(N,)` | sea-surface height at nodes |
 | `w` | `(K, N)` or `None` | vertical velocity at interfaces; `None` for 2D |
 | `t` | `float` or `None` | the snapshot's time, when the reader sets it |

@@ -13,7 +13,7 @@
 # cell polygons (lon_bnds/lat_bnds), from which the reader recovers the
 # triangles exactly; deptho is checked against the wet mask of the first uo
 # record.  FESOM 1.4 keeps u, v and w ON the levels (a P1 model): the run
-# reads them linearly in depth (docs/vertical.md section 2.1).
+# reads them linearly in depth (docs/vertical/uv_in_depth.md section 2.1).
 #
 # Time: no data.time_averaging -- the reader resolves what time each record
 # represents from the files' time_bnds (the centre of each month) and

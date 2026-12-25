@@ -171,7 +171,7 @@ The sea level is not used. The layers are at rest, and a depth is the depth belo
 tides the transports are therefore off by about the ratio of the tide to the depth.
 
 **u and v inside a layer.** The current is constant inside a layer by default; `mode.uv_vertical: linear` makes it linear in depth between the
-centres of the layers. Which one to take: [vertical.md](vertical.md) §2.1, *Cell sides*.
+centres of the layers. Which one to take: [vertical/uv_in_depth.md](vertical/uv_in_depth.md) §2.1, *Cell sides*.
 
 ## 5. The vertical velocity
 
@@ -189,7 +189,7 @@ file or `mode.w_positive` says otherwise.
    vertical mixing is on. In the lowest layer, which is thinner or thicker from cell to cell, the depth then changes with it: by up to 45 m in
    a test in the Gulf of Lions and 147 m in GLORYS12. This fits particles that sink or rise much faster than the water moves up and down, and short runs near
    the surface. It does not fit the deep circulation, upwelling or fronts. Meaning and rules:
-   [vertical.md](vertical.md) §3.1.
+   [vertical/w.md](vertical/w.md) §3.1.
 
 **A `w` that is 0 everywhere.** Some files hold a `w` full of zeros. In the hourly 3-D files of the North-West Shelf forecast (004_013)
 that were looked at in December 2026, `w` was 0 in all records but one per day. KELP looks at the first, the middle and the last record

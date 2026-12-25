@@ -330,7 +330,7 @@ README reference and [`configuration.md`](configuration.md); the mechanics are i
   element-layout u/v with `leastsq`, `edge_leastsq` or `barycentric` — FESOM2
   on a mesh diagnostic with `nlevels` or `zbar_e_bottom`, FESOM-C as it is;
   the output then has the global attribute `uv_vertical = "linear"`) —
-  [`vertical.md`](vertical.md) §2.1.
+  [`vertical/uv_in_depth.md`](vertical/uv_in_depth.md) §2.1.
 
 ## Output and restart
 

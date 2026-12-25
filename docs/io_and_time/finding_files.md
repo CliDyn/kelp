@@ -90,7 +90,7 @@ Two newer capabilities extend the directory case:
   (or a subset mesh written by `utils/extract_fesom_region.py`) holds the element
   levels `nlevels` or `zbar_e_bottom` (and `ulevels`), both loaders declare
   each element's bed and last wet layer in `mesh.metadata` — what
-  `mode.uv_vertical: linear` needs on element u/v ([vertical.md](../vertical.md) §2.1).
+  `mode.uv_vertical: linear` needs on element u/v ([vertical/uv_in_depth.md](../vertical/uv_in_depth.md) §2.1).
 - **Missing values below the bed are fine.** FESOM2 writes zeros below the last
   wet layer, since 2026 a fill value (in place of every number below 1e-30), and so
   do many stores made from its output; a fill value is read as NaN. KELP reads both the same way: below the last wet layer of a node

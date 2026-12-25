@@ -81,7 +81,7 @@ Every field the cache stores — a single read, each record of a prefetch window
 a snapshot of the shared cache — first passes `mode.uv_vertical`
 (`tracking._mark_depth_linear`): with the default `layer` it is stored as read;
 with `linear` it is stored as a shallow copy marked depth-linear and checked
-(u/v finite down to each column's last usable point, `vertical.md` §2.1), so a
+(u/v finite down to each column's last usable point, `vertical/uv_in_depth.md` §2.1), so a
 bad record is refused when it is first read, named by its global time index.
 
 ## §7 What is called when

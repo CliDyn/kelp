@@ -101,7 +101,7 @@ then computed per neighbour node as `H = max(depth + eta, Dmin)` — `Dmin` is a
 `sample_field` keyword, passed the run's `numerics.Dmin` by the record sampler
 (until 2026-09-24 it was a hard-coded 0.5 m) — and the interface/midpoint depths
 follow from the sigma levels. See
-`vertical.md` for the sigma column geometry (§1: which model uses which
+`vertical/layers.md` for the sigma column geometry (§1: which model uses which
 coordinate).
 
 **C-grids** (`mesh.sides`: NEMO `cgrid`, MITgcm, Oceananigans, `lonlat_centre`). The arrays are cell values, `(E,)` or
@@ -234,7 +234,7 @@ In both modes the eta used for sigma column geometry comes from the *same*
 field snapshot the scalars themselves came from, never from the mesh, keeping
 the column geometry self-consistent with the sampled values. The sampler reads
 only the scalars and `eta` of that field — never `u`/`v` — so the vertical rule
-of the horizontal velocity (`mode.uv_vertical`, `vertical.md` §2.1) does not
+of the horizontal velocity (`mode.uv_vertical`, `vertical/uv_in_depth.md` §2.1) does not
 change a sample (pinned in `tests/test_uv_vertical_matrix.py`).
 
 ## §5 Reading the fields
