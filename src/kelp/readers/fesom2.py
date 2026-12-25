@@ -134,6 +134,12 @@ def _resolve_uv_names(ds, mode_cfg):
     return (cfg_var_u or "u"), (cfg_var_v or "v")
 
 
+def _joined_as(da, name: str):
+    """``da``, to be joined under ``name``, with the name it has in its file
+    in the attribute ``name_in_files`` when that is another one."""
+    return da if da.name == name else da.assign_attrs(name_in_files=str(da.name))
+
+
 _VERT_DIMS = ("nz1", "nz", "depth", "level")
 
 
@@ -1673,6 +1679,8 @@ class Fesom2Reader:
                     renames[alias] = std
             if renames:
                 ds_u = ds_u.rename(renames)
+                for alias, std in renames.items():
+                    ds_u[std].attrs["name_in_files"] = alias
 
             # pure ice: the separate v file holds mode.var_v (e.g. vice),
             # attached under its own name — the u file may hold an ocean v
@@ -1713,7 +1721,7 @@ class Fesom2Reader:
                 v_key = "v" if "v" in ds_v else list(ds_v.data_vars)[0]
                 try:
                     ds_u["v"] = _align_onto_time_axis(
-                        ds_u, ds_v[v_key], f"v file {vp}", f"the u file {src}",
+                        ds_u, _joined_as(ds_v[v_key], "v"), f"v file {vp}", f"the u file {src}",
                         require_time=True)
                 except ValueError:
                     ds_v.close()
@@ -1730,7 +1738,7 @@ class Fesom2Reader:
                 # read_velocities refuses such a record when it is needed.
                 try:
                     ds_u["w"] = _align_onto_time_axis(
-                        ds_u, ds_w[w_key], f"w file {wp}", f"the u file {src}",
+                        ds_u, _joined_as(ds_w[w_key], "w"), f"w file {wp}", f"the u file {src}",
                         allow_missing=True, require_time=True,
                         hint=_W_FILE_HINT)
                 except ValueError as exc:
@@ -1772,7 +1780,7 @@ class Fesom2Reader:
             u_key = "u" if "u" in ds_u else list(ds_u.data_vars)[0]
             v_key = "v" if "v" in ds_v else list(ds_v.data_vars)[0]
 
-            u_da = ds_u[u_key]
+            u_da = _joined_as(ds_u[u_key], "u")
             # Every member is attached by its time LABELS when the dataset is
             # assembled (an outer join): a file on another record axis would
             # stretch the axis and pad the velocities with NaN.  Each member is
@@ -1782,7 +1790,7 @@ class Fesom2Reader:
             # optional extras are skipped with a warning when they do not fit.
             u_name = u_files[0].name
             datasets = {"u": u_da, "v": _align_onto_time_axis(
-                u_da, ds_v[v_key], f"v file {v_files[0].name}",
+                u_da, _joined_as(ds_v[v_key], "v"), f"v file {v_files[0].name}",
                 f"the u file {u_name}", require_time=True)}
 
             def _optional(name, da, fname, **kw):
@@ -1800,7 +1808,7 @@ class Fesom2Reader:
             if w_files:
                 ds_w = _open(w_files[0])
                 w_key = "w" if "w" in ds_w else list(ds_w.data_vars)[0]
-                _optional("w", ds_w[w_key], w_files[0].name,
+                _optional("w", _joined_as(ds_w[w_key], "w"), w_files[0].name,
                           allow_missing=True, require_time=True, hint=_W_FILE_HINT)
 
             # Check for SSH
@@ -2234,6 +2242,12 @@ class Fesom2Reader:
             scalars=scalars,
             az=az,
         )
+
+    @staticmethod
+    def velocity_variables(ds, mode_cfg) -> tuple:
+        """The names of u, v and w in ``ds`` (:mod:`kelp.readers._velocities`)."""
+        return (*_resolve_uv_names(ds, mode_cfg),
+                next((n for n in _w_candidates(mode_cfg) if n in ds), None))
 
     @staticmethod
     def probe_uv_layout(ds, mode_cfg, mesh) -> str:

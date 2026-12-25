@@ -329,6 +329,8 @@ class OceananigansReader:
         if depth is not None:
             coords["z"] = depth if z else depth[0]
         out = xr.Dataset(data, coords=coords)
+        for role, name in (("u", u_name), ("v", v_name)):
+            out[role].attrs["name_in_files"] = name
         if sources:
             out.attrs["scalar_sources"] = json.dumps(sources)
         out.set_close(lambda: [r.close() for r in opened + v_opened + s_opened])

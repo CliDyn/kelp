@@ -812,6 +812,18 @@ def test_options_gap_refused():
                  "1948-02-01T00:00:00", "1948-03-01T00:00:00")
 
 
+@pytest.mark.parametrize("stamp", ["start", "instant"])
+def test_a_regular_gap_names_the_window(stamp):
+    """Daily records and a window of one hour: the key is wrong.  With one record missing among
+    daily ones the key is not named."""
+    days = plain("a.nc", "days since 1950-01-01", [0, 1, 2, 3])
+    msg = refusal([days], TimeOptions(stamp=stamp, window="1 h"))
+    first = "check data.time_window first: it is 1 h, but all 4 records are 1 d apart"
+    assert first in msg and msg.index(first) < msg.index("1950-01-01T01:00:00"), msg
+    one = plain("a.nc", "days since 1950-01-01", [0, 1, 3, 4])
+    assert "check data.time_window" not in refusal([one], TimeOptions(stamp=stamp, window="1 d"))
+
+
 def test_options_irregular_fixed_refused():
     f = plain("a.nc", "days since 1950-01-01", [5, 8])
     msg = refusal([f], TimeOptions(stamp="end", window="5 d"))

@@ -380,7 +380,7 @@ def test_info_says_what_the_run_says(whole, capsys):
     _run(kind, folder, "said")
     said = capsys.readouterr().out
     assert "mesh layout: 10 x 10 cells" in info
-    words = ["Seeds:", "Run:", "Column step:"] + (["moving layers: J from"] if kind == "oceananigans" else [])
+    words = ["Seeds:", "Run:", "Column step:", "mesh layout:", "Velocity:"] + (["moving layers: J from"] if kind == "oceananigans" else [])
     for word in words:
         line = next(x for x in said.splitlines() if word in x)
         assert line in info

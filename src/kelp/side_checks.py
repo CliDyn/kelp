@@ -11,6 +11,7 @@ from typing import Optional
 
 import numpy as np
 
+from .core.config import NumericsConfig
 from .core.side_grid import ZLevelSides
 
 
@@ -83,6 +84,17 @@ def _refuse_side_options(config, mesh) -> None:
     if bad:
         raise NotImplementedError(
             "velocities on the cell sides (a C-grid) do not support: " + ", ".join(bad))
+
+
+def unread_sampling_text(config) -> Optional[str]:
+    """The warning when ``numerics.sample_interp`` is set and the velocities lie on the cell
+    sides, where no sampled value is interpolated; None otherwise."""
+    method = config.numerics.sample_interp
+    if config.numerics.uv_interp != "side" or method == NumericsConfig.sample_interp:
+        return None
+    return (f"numerics.sample_interp: {method} is not read with velocities on the cell sides (a "
+            "C-grid): a sampled value is that of the cell and layer the particle is in, not "
+            "interpolated to its position or depth; remove the key")
 
 
 def check_layout(config, mesh, probed: Optional[str]) -> None:

@@ -17,7 +17,7 @@ from typing import Callable, List, Optional, Sequence, Tuple
 import numpy as np
 import xarray as xr
 
-from . import _detect_engine, files_text
+from . import SCALARS_HINT, _detect_engine, files_text
 from ._sides import gather, refuse_other_times, refuse_speeds_on_land
 
 __all__ = ["cell_scalars", "decode", "files", "held", "holders", "is_time", "join", "open_raw_file",
@@ -36,9 +36,11 @@ def files(spec, key: str, head: str) -> List[str]:
     for p in spec if isinstance(spec, (list, tuple)) else [spec]:
         found = sorted(glob.glob(str(p))) if any(c in str(p) for c in "*?[") else [str(p)]
         if not found:
-            raise FileNotFoundError(f"{head}: no file matches {p!r}")
+            raise FileNotFoundError(f"{head}: data.{key}: no file matches {p!r}")
         out += found
     for p in out:
+        if "://" not in p and not Path(p).exists():
+            raise FileNotFoundError(f"{head}: data.{key}: there is no file {p}")
         if Path(p).is_dir() and _detect_engine(p) != "zarr":
             raise ValueError(f"{head}: data.{key}: {p} is a folder; give its files, {p}/*.nc")
     return out
@@ -152,7 +154,7 @@ def open_scalars(names: Optional[Sequence[str]], main: tuple, own: tuple, u: xr.
                              "statistics.variables or a module) is not in the files of "
                              f"data.ncinput, which hold {held(raws)}"
                              + (f", nor in those of data.ncinput_scalars, which hold {held(own_raws)}"
-                                if own_paths else ""))
+                                if own_paths else SCALARS_HINT))
         refuse_other_times(head, what, da["time"].values, u_what, u["time"].values)
         variables[name] = take(da, found)
     return variables, sources

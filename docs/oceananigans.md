@@ -43,7 +43,7 @@ snapshots, `mean` for averages), and read the lines `mesh layout:` and `moving l
 15 x 20 cells (rows x columns), 4 levels, walls: south, north; open: east; layers move with eta (r axes); origin 2024-01-01T00:00:00 (start_date of the file)
 ```
 
-The output holds the same line in its attribute `mesh_layout`.
+The output holds the same line in its attribute `mesh_layout`. A second line, `Velocity:`, names the variables taken as u and v and their file.
 
 ## 2. What the model must write
 
@@ -80,7 +80,7 @@ read.
 | `data.time_averaging` | `instant` for snapshots, `mean` for averages (§5) |
 | `data.ts_convention` | `teos10` when the model runs with the TEOS-10 equation of state: its temperature and salinity are then Conservative Temperature and Absolute Salinity |
 | `mode.var_u`, `mode.var_v`, `mode.var_eta` | only for names other than `u`, `v`, `eta` (or the Greek letter that the model uses for the sea surface) |
-| `mode.sample_vars` | tracers at the cell centres, for example `[T, S]` |
+| `mode.sample_vars` | tracers at the cell centres, for example `[T, S]`; the value written is that of the cell and layer the particle is in, not interpolated to its position or depth |
 
 An example to copy is `examples/config_oceananigans.yaml`.
 
@@ -160,6 +160,7 @@ All messages begin with `Oceananigans reader:` unless the table shows another be
 | `mesh.crop_bbox is not supported by mesh.type oceananigans; cut the files` | the reader does not crop | remove the key; the run may use the whole grid |
 | `the files hold dates (...); remove mesh.time_origin` | two origins | remove the key |
 | `mesh.time_origin ... differs from start_date ... of the file; remove the key` | two origins | remove the key |
+| `data.time_stamp ... are set, but the time axis carries no calendar dates ...: Give the date of second 0 in mesh.time_origin, or remove the stamp options` | the clock of the model counts seconds | set `mesh.time_origin` (§5) |
 | `the file holds only the snapshot of the start, no mean` | a file of means after a very short run | give a longer run |
 | `... lies on the sides or corners of the cells; only variables at the cell centres can be sampled` | a sampled variable such as a vorticity or a flux | average it to the centres in the model |
 | `the levels of the velocities begin at ... m, those of mesh.meshpath at ... m: files of another grid, or not the top level, which a 2-D run uses` | a cut at some depth, or another run | give the top level, or the right file |
@@ -185,6 +186,10 @@ step:
   sides: in a cell each component changes along its own direction only, and `u` and `v` are constant within a layer. The flow of KELP
   crosses no closed side and conserves volume in every cell. Near the surface this is the largest difference: in a test with strong shear, starts
   that lay exactly between two layers at 5 m were 0.5 to 1.6 km from the model's particles after a day, starts below 100 m about 3 m.
+  Near the surface the difference has a direction. The speed falls with depth, but in KELP it is constant within the top layer. In the test
+  KELP took particles in the top 5 m about 5 % too far (52.8 km against 50.5 km in 10 days).
+- **Sampled temperature and salinity** are those of the cell and layer, not interpolated to the position or the depth. The error grows with the
+  thickness of the layer (0.35 degC at 300 m in a global product with layers of 50 m).
 - **At the floor.** The particles of the model do not know that a partial cell is thinner. KELP follows the partial floor.
 - **With moving layers** the model carries its particles in the coordinate at rest and does not divide the vertical velocity by the stretch
   of the column. KELP does. The `z` of the model's particles is then not a height: compare `-z` with the depth of KELP divided by `J = 1 + eta / H`.

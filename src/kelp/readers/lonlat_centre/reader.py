@@ -27,6 +27,8 @@ from .._w_source import ZERO_HINT, no_water_w
 from ._grid import HEAD, TIME_DIMS, find_velocity, load, open_currents
 
 _NO_W = f"give data.ncinput_w, {ZERO_HINT}"
+_NO_W_THERE = ("these are the files of data.ncinput_w: give those that hold it, name the variable in "
+               f"mode.var_w, {ZERO_HINT}")
 
 
 def _reads_w(mode_cfg) -> bool:
@@ -184,7 +186,8 @@ class LonLatCentreReader:
             w_paths = files(w_path, "ncinput_w", HEAD) if w_path else cur.paths
             w_raws = [open_raw_file(p) for p in w_paths] if w_path else cur.raws
             opened = opened + w_raws
-            name = names["w"] = find_velocity(w_raws, "w", getattr(mode_cfg, "var_w", None), _NO_W)
+            name = names["w"] = find_velocity(w_raws, "w", getattr(mode_cfg, "var_w", None),
+                                              _NO_W_THERE if w_path else _NO_W)
             w = join(w_raws, name, HEAD, TIME_DIMS)
             what = f"{name} ({files_text(w_paths)})"
             coords["z_w"] = cur.check(w, w_raws, what)

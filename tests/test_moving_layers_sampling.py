@@ -371,10 +371,14 @@ def test_seed_line(tmp_path, capsys):
     for how in ("auto", "off"):
         path = _yaml(files, how, [[0.25, 0.25, 12.0], [0.25, 0.25, 52.0]], mesh={"moving_layers": how})
         for command in ("info", "run"):
-            with pytest.warns(UserWarning) if command == "run" else _nothing():
+            with pytest.warns(UserWarning) if command == "run" else _nothing() as told:
                 assert kelp([command, str(path)]) == 0
-            line, = (x for x in capsys.readouterr().out.splitlines() if "Seeds:" in x)
+            out = capsys.readouterr()
+            line, = (x for x in out.out.splitlines() if "Seeds:" in x)
             said[how, command] = line
+            text = out.err if command == "info" else " ".join(str(w.message) for w in told)
+            assert ("moves, while the surface stands higher" in text) == (how == "auto")
+            assert ("never move" in text) == (how == "off")
     assert said["auto", "info"] == said["auto", "run"] == said["off", "run"] + " (floor of the layers at rest)"
     assert said["off", "info"] == said["off", "run"]
     assert "1 on land or below the floor" in said["off", "run"]

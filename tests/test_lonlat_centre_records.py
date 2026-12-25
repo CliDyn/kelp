@@ -236,6 +236,45 @@ def test_a_3d_run_without_w_is_refused(tmp_path, capsys):
              "data.ncinput_w, or set mode.w_source: zero")
 
 
+def test_a_w_file_without_w_is_named(tmp_path, capsys):
+    _box(tmp_path)
+    xr.open_dataset(tmp_path / "cur.nc").drop_vars("wo").to_netcdf(tmp_path / "uv.nc")
+    _refused(_run(tmp_path, data={"ncinput": "uv.nc", "ncinput_w": "uv.nc"}), capsys,
+             "no upward velocity in the files, which hold uo, vo; these are the files of data.ncinput_w")
+
+
+@pytest.mark.parametrize("data,text", [
+    ({}, "which hold uo, vo, wo; if other files hold it, name them in data.ncinput_scalars"),
+    ({"ncinput": "cru.nc"}, "error: cell-centre reader: data.ncinput: there is no file ")])
+def test_what_is_missing_is_named_with_its_key(tmp_path, capsys, data, text):
+    """A sampled variable, and the file of the currents, from which the mesh is taken too."""
+    _box(tmp_path)
+    _refused(_run(tmp_path, data=data, mode={"sample_vars": ["thetao"]}), capsys, text)
+
+
+def test_exchanged_u_and_v_warn(tmp_path, capsys):
+    """The label of a variable against ``mode.var_u``; the same in the run and in ``kelp info``."""
+    _box(tmp_path)
+    path = _run(tmp_path, seeds=[10.5, 0.0, 25.0], n_steps=2, mode={"var_u": "vo", "var_v": "uo"})
+    text = ("vo is taken as u, but its standard_name is northward_sea_water_velocity; uo is taken as v, but "
+            "its standard_name is eastward_sea_water_velocity")
+    assert kelp(["info", str(path)]) == 0
+    said = capsys.readouterr()
+    assert f"warning: {text}" in said.err and "u = vo, v = uo (cur.nc), w = wo (cur.nc, positive up)" in said.out
+    with pytest.warns(RuntimeWarning, match=text):
+        assert kelp(["run", str(path)]) == 0
+
+
+def test_an_interpolation_that_is_not_read_warns(tmp_path, capsys):
+    _box(tmp_path)
+    path = _run(tmp_path, seeds=[10.5, 0.0, 25.0], n_steps=2, numerics={"sample_interp": "barycentric"})
+    text = "numerics.sample_interp: barycentric is not read with velocities on the cell sides"
+    assert kelp(["info", str(path)]) == 0
+    assert f"warning: {text}" in capsys.readouterr().err
+    with pytest.warns(RuntimeWarning, match=text):
+        assert kelp(["run", str(path)]) == 0
+
+
 def test_w_source_zero(tmp_path, capsys):
     """The speeds on the sides keep their bits; no w is looked for, and nothing is said of a file
     whose w is 0.  Mutant: ``_reads_w`` without the key."""

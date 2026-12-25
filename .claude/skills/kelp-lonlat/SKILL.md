@@ -71,6 +71,9 @@ A 2-D run (`Fdrift2D: true`) uses the top level and needs neither `meshpath` nor
   fits particles that sink or rise fast, not upwelling or the deep circulation. Offer a product with w first (`docs/lonlat_centre.md` §5).
 - **w is 0 in the file.** Some hourly files hold a w full of zeros. The run warns once; do not ignore it.
 - **`... cells, whose floor is set to the lower edge of the last level`**: the cut-out ends above the floor. Download all levels when particles sink.
+- **A sampled temperature is that of the cell and layer**, not interpolated to the depth of the particle: 0.35 degC off at 300 m in GLORYS12, whose layers
+  are 50 m thick there. Say so when the user asks for temperatures of drifters or animals. `numerics.sample_interp` is not read here.
+- **`field_type: daily_mean_centered_at_time_field`** in Mediterranean files does not speak against `time_stamp: start`: look at the stamps.
 - **The edge of the box is open.** Particles that reach it end as `OUTSIDE`. Take the box larger than the expected drift.
 - **`alive: ... are on land or below the floor`** at the end: steps that cut a corner. A few in 5000 are usual; more ask for a shorter `dt` (`docs/lonlat_centre.md` §6).
 - **Global files** need tens of GB of memory: download the region that the particles can reach.
@@ -80,7 +83,7 @@ A 2-D run (`Fdrift2D: true`) uses the top level and needs neither `meshpath` nor
 
 ## Before the run
 
-`kelp info config.yaml`: read the `mesh layout:` line (levels, wet cells, cells made land, cells cut at the last level), the resolved first and last
-record time, and the line `Seeds:`. Then follow the launch gate of `kelp-run`. Its two
+`kelp info config.yaml`: read the `mesh layout:` line (levels, wet cells, cells made land, cells cut at the last level), the line `Velocity:` (which
+variable of which file is u, v and w, and the sign of w), the resolved first and last record time, and the line `Seeds:`. Then follow the launch gate of `kelp-run`. Its two
 scripts `w_sign.py` and `record0.py` are not for this mesh: the `standard_name` upward gives the sign of `wo` (read it in `ncdump -h`,
 then write `mode.w_positive: up`), and the sea level is not read.

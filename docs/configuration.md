@@ -56,9 +56,8 @@ Rules enforced by `load_config` (verified against the code):
 1. **All five sections must be present.** A missing section raises
    `ValueError: Config missing sections: [...]`. The `statistics` ([§7](configuration/statistics_section.md)) and
    `modules` ([§8](configuration/modules.md)) sections are optional.
-2. **A present-but-empty section must be written `{}`.** Writing a bare
-   `mode:` with nothing under it parses to `None` and crashes with
-   `AttributeError` — write `mode: {}` instead.
+2. **An empty section loads with its defaults**, written `mode:` with nothing under
+   it or `mode: {}`. A section that is not a mapping (`mode: false`) is refused.
 3. **Unknown keys have no effect, and one warning lists them all** — misspelled,
    wrong-case or misplaced keys, each with its section and the likely name:
    `run.yaml: 3 unknown keys have no effect: module (did you mean modules?);
@@ -98,8 +97,6 @@ Rules enforced by `load_config` (verified against the code):
    The form of `time.max_age_days` (a number of days > 0) and of
    `time.release_dates` (a list of ISO dates, without `n_pulses > 1`,
    `pulse_interval` or `num_runs > 1` beside it) is checked at load.
-   An empty section (`mode:` with nothing under it) loads with its defaults;
-   a section that is not a mapping (`mode: false`) is refused.
 
 ## 9. Command-line overrides
 
@@ -116,7 +113,8 @@ Rules enforced by `load_config` (verified against the code):
 
 ## 10. Quick checklist for writing a config
 
-1. Pick `mesh.type` (`fesom2`, `fesom14`, `fesomc`, `healpix` or `nemo`) — this fixes the
+1. Pick `mesh.type` (`fesom2`, `fesom14`, `fesomc`, `healpix`, `nemo`, `mitgcm`,
+   `oceananigans` or `lonlat_centre`) — this fixes the
    vertical coordinate, the default variable names, and the file-discovery rules.
 2. Point `mesh.meshpath` at the mesh; prefer NetCDF mesh-diag or Zarr for
    large FESOM2 meshes.

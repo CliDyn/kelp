@@ -63,7 +63,7 @@ MITgcm diagnostics averages (`frequency > 0`) are stamped at the **END** of the 
 
 - **Free-surface motion**: the reader uses `hFac` at rest (the layout line prints `layer thicknesses at rest`), so W near the surface carries a small error on runs with a moving free surface; `UVELMASS`/`VVELMASS` are refused as velocities.
 - **Misleading metadata**: `mnc` writes `degree_east`/`degree_north` on Cartesian grids too (caught by checking corner distances against `dxG`/`dyG`), `xmitgcm` writes `positive: down` on negative depths, and `mnc` salinity `S` carries no `units`. Land values (`0`, `NaN`, or `missing_value`) are masked from `hFac`; open sides with `NaN` are refused.
-- **Periodic channels**: a domain that is periodic in the model but does not go round the globe is read as open in x (`kelp info` says `open in x`); particles that reach its edge end `OUTSIDE`.
+- **Periodic channels**: a domain that is periodic in the model but does not go round the globe is read as open in x (`kelp info` says `all four edges open where wet`); particles that reach its edge end `OUTSIDE`.
 - **Recipes on the page**: cutting a box (the way to a fast 3-D run on a large grid), `UVELMASS`/`VVELMASS` into velocities, an idealised grid in metres into degrees: `docs/mitgcm/inputs.md` §2 "Preparing files".
 - **Steady flow or one record**: set `time.on_exhausted: cycle` with `numerics.dt`; under `stop` a run ends with the last record. A backward run starts from a late `start_time_idx`.
 - **Longitudes**: `lon` comes back in -180 .. 180, `release_lon` as in the seed file; wrap the difference. Do not place seeds exactly on cell sides at a coast.

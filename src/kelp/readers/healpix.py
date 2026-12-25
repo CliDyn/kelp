@@ -98,7 +98,7 @@ _BLOSC_LOCK = threading.Lock()
 from ..core.geometry import DEG2RAD, wrap_lon
 from ..core.mesh import (Mesh, build_node_to_elems, build_search,
                          find_nonconvex_quads, validate_quad_convexity)
-from . import register, _detect_engine, resolve_w_sign, check_fesom_frame, set_meshpath
+from . import SCALARS_HINT, register, _detect_engine, resolve_w_sign, check_fesom_frame, set_meshpath
 from ._w_source import ZERO_HINT, no_water_w
 
 if TYPE_CHECKING:
@@ -2735,6 +2735,12 @@ class HealpixReader:
                 (eta_name, str(eta_p)))
 
     @staticmethod
+    def velocity_variables(ds, mode_cfg) -> tuple:
+        """The names of u, v and w in ``ds`` (:mod:`kelp.readers._velocities`)."""
+        return tuple(_first_soft(ds, names, getattr(mode_cfg, key, None)) for names, key in (
+            (_U_ALIASES, "var_u"), (_V_ALIASES, "var_v"), (_W_ALIASES, "var_w")))
+
+    @staticmethod
     def probe_uv_layout(ds, mode_cfg=None, mesh=None) -> str:
         # Layout follows the mesh mapping: dual geometry carries pixel
         # centres as NODES (run needs uv_interp: barycentric); pixel
@@ -3243,7 +3249,7 @@ class HealpixReader:
             if nm not in ds.variables:
                 raise ValueError(
                     f"healpix reader: sampled variable {nm!r} not in the "
-                    f"store (present: {sorted(ds.data_vars)[:12]}…).")
+                    f"store (present: {sorted(ds.data_vars)[:12]}…){SCALARS_HINT}")
             da = ds[nm].isel(time=timestep)
             has_lev = _vertical_dim(da, nm) is not None
             if is_3d and has_lev:

@@ -65,7 +65,7 @@ from .readers import _index_to_sim_time, _realization_starts, refuse_realization
 from .readers import (_check_discrete_dt, _check_step_grid, _cycle_period,  # noqa: F401
                       _refuse_discrete_exact_cycle, _snapshot_band, fitting_dt, forcing_end_text,
                       off_the_records, refuse_step_grid_starts, run_lines)
-from .side_checks import check_layout, refuse_run
+from .side_checks import check_layout, refuse_run, unread_sampling_text
 
 
 # ---------------------------------------------------------------------------
@@ -6715,9 +6715,15 @@ def _run_tracking(config, verbose, output_path, checkpoint_freq, temporal_interp
     mesh = load_run_mesh(reader, config)
     refuse_run(config, reader, mesh)
     from .readers._declare import declaration
+    from .readers._velocities import exchanged_uv_text, velocity_line
     from .readers._w_source import w_source_line
     if (w_line := w_source_line(config.mode)) is not None:
         print(f"  {w_line}")
+    layout = reader.mesh_layout(mesh) if hasattr(reader, "mesh_layout") else None
+    if layout is not None:
+        print(f"  mesh layout: {layout}")
+    if (text := unread_sampling_text(config)) is not None:
+        warnings.warn(text, RuntimeWarning, stacklevel=2)
 
     # mode.uv_vertical: refuse what the mesh and the reader rule out before
     # anything is opened (the layout is checked at the pre-writer probe)
@@ -6777,6 +6783,10 @@ def _run_tracking(config, verbose, output_path, checkpoint_freq, temporal_interp
     # and before the writer exists, so its refusals leave no output file;
     # run_single_realization runs it again at each realization's entry
     _prepare_dataset(reader, mesh, ds, config.mode, ice=primary_mask is not None)
+    if (v_line := velocity_line(reader, ds, config)) is not None:
+        print(v_line)
+    if (text := exchanged_uv_text(reader, ds, config)) is not None:
+        warnings.warn(text, RuntimeWarning, stacklevel=2)
     # the source of the vertical kick, before any preflight (one function with
     # `kelp info`); the start of a run depends on how it reads the time axis
     az_config = config
@@ -7400,7 +7410,6 @@ def _run_tracking(config, verbose, output_path, checkpoint_freq, temporal_interp
                 **_time_metadata(config, str(time_avg)),
                 "kelp_version": _kelp_version(),
             }
-            layout = reader.mesh_layout(mesh) if hasattr(reader, "mesh_layout") else None
             if layout is not None:
                 meta["mesh_layout"] = layout
             if mesh.sides is not None and config.mode.Fdrift3D:

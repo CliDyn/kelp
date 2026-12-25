@@ -775,6 +775,11 @@ class FesomCReader:
         )
 
     @staticmethod
+    def velocity_variables(ds, mode_cfg) -> tuple:
+        """The names of u, v and w in ``ds`` (:mod:`kelp.readers._velocities`)."""
+        return (*_resolve_uv_names(ds, mode_cfg), _fesomc_w_name(mode_cfg))
+
+    @staticmethod
     def probe_uv_layout(ds, mode_cfg, mesh) -> str:
         """Classify the u/v layout the run will actually read — node or
         element — from variable METADATA only (dims/sizes, no data load).

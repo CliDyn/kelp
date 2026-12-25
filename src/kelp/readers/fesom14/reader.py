@@ -78,7 +78,7 @@ from ...core.io import VelocityField
 from ...core.mesh import Mesh, build_node_to_elems, build_search
 from ...core.rotation import euler_matrix, unrotate_lonlat
 from .. import TIME_WINDOW_EDGE, TIME_WINDOWS, register, resolve_w_sign
-from .._w_source import no_water_w
+from .._w_source import ZERO_HINT, no_water_w
 from ..fesom2 import (
     _apply_mesh_rotation,
     _compute_elem_centres,
@@ -703,6 +703,11 @@ class Fesom14Reader:
             else:
                 out[name] = _reduce_2d(filled, st, mesh, mode_cfg)
         return out
+
+    @staticmethod
+    def velocity_variables(ds: xr.Dataset, mode_cfg: Optional["ModeConfig"]) -> tuple:
+        """The names of u, v and w in ``ds`` (:mod:`kelp.readers._velocities`)."""
+        return _uvw_names(mode_cfg)
 
     @staticmethod
     def probe_uv_layout(ds: xr.Dataset, mode_cfg: Optional["ModeConfig"] = None,
@@ -1383,7 +1388,8 @@ def _holders(roles: List[_Role], heads: List[_Head],
             f"fesom14: no file under {', '.join(sources)} holds the variable "
             f"{r.name!r}, {what} ({r.key}); the files hold "
             f"{shown or 'no variable'}. Add its files to data.ncinput, or set "
-            f"{r.key} to the name the files use.{note}")
+            f"{r.key} to the name the files use"
+            f"{f', {ZERO_HINT}' if r.kind == 'w' else ''}.{note}")
     return holders
 
 

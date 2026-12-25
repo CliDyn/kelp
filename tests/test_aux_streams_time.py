@@ -1009,7 +1009,7 @@ INFO_WITHOUT_STREAMS = (
     '      backward:      allow\n'
     '      capability:    allowed (row default)\n'
     '  Column step:       N_sub 1, dt_sub 86400 s, 1 vertical velocity term\n'
-    "  warning: modules.buoyancy: the outer-step guard 'layer crossing' (c_w·Δz_min / max|w_sink| = 0.5·10 m / 0.001 m/s; the depth stays right in a longer step, but the current of the whole step is taken near the depth where it starts, so a particle that crosses several layers misses the change of the current over them) needs |dt| <= 5000 s; the run's dt is 86400 s; dt = 4800 s with numerics.temporal_interp: true satisfies it and fits the records (more sub-steps do not help)\n"
+    "  warning: modules.buoyancy: the outer-step guard 'layer crossing' (c_w·Δz_min / max|w_sink| = 0.5·10 m / 0.001 m/s; the depth stays right in a longer step, but the current of the whole step is taken near the depth where it starts, so a particle that crosses several layers misses the change of the current over them) needs |dt| <= 5000 s; the run's dt is 86400 s; dt = 4800 s with numerics.temporal_interp: true satisfies it and fits the records (more sub-steps do not help); a second run with half the present step shows whether the result needs it\n"
     "  Attributes:        column_n_sub = 1, column_dt_sub_s = 86400, buoyancy_surface_outcome = 'clamp_alive', buoyancy_bed_outcome = 'clamp_alive', buoyancy_w_sink_source = 'constant', buoyancy_w_sink_params = (0.001), buoyancy_n_sub = 1, buoyancy_dt_sub_s = 86400, buoyancy_guard_layer_fraction = 0.5, buoyancy_dz_min_m = 10\n"
     '  Driver folder:     <gen>\n'
 )
@@ -1026,8 +1026,8 @@ def _norm(text, tmp_path):
 
 def test_info_without_streams_unchanged(tmp_path, capsys, monkeypatch):
     """``kelp info`` of a run with a module and no stream prints, byte for byte, what the
-    version before the auxiliary streams printed (a stored literal), but for the ``Seeds:``
-    and ``Run:`` lines, which it did not have, and the text of the guard.  Mutant: the
+    version before the auxiliary streams printed (a stored literal), but for the ``Velocity:``,
+    ``Seeds:`` and ``Run:`` lines, which it did not have, and the text of the guard.  Mutant: the
     stream block printed without streams (its header always) -> red."""
     import yaml
     from tests import test_uv_vertical_elements_run as elem_run
@@ -1052,12 +1052,13 @@ def test_info_without_streams_unchanged(tmp_path, capsys, monkeypatch):
     cfg.write_text(yaml.safe_dump(doc, sort_keys=False))
     rc, out, _err = _info(cfg, capsys)
     assert rc == 0
-    seed_lines = [ln for ln in out.splitlines(True) if ln.startswith("  Seeds:")]
-    assert len(seed_lines) == 1
+    new_lines = [ln for ln in out.splitlines(True) if ln.startswith(("  Velocity:", "  Seeds:"))]
+    assert len(new_lines) == 2
     run_line = ("  Run:               1958-01-01 23:15:00 -> 1958-01-04 23:15:00, 3 steps; "
                 "records at their stamps (instant)\n")
     assert out.count(run_line) == 1
-    out = out.replace(seed_lines[0], "").replace(run_line, "")
+    for line in (*new_lines, run_line):
+        out = out.replace(line, "")
     got = _norm(out.replace(str(gen), "<gen>"), tmp_path)
     assert got == "".join(INFO_WITHOUT_STREAMS)
 

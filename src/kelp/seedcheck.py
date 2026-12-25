@@ -211,11 +211,19 @@ def seed_warnings(check: SeedCheck, lon: np.ndarray, lat: np.ndarray, z: np.ndar
                 f"{check.excess_m:.4g} m, the first in row {i + 1} ({float(z[i]):g} m); they "
                 "are moved up to the bed: check the depth column (metres, positive downward)")
         else:
-            out.append(
-                f"{check.below} of {check.n} seeds lie on land or below the floor of their "
-                f"cell{' in still water' if check.moving else ''}, the first in row {i + 1} (lon {float(lon[i]):g}, lat {float(lat[i]):g}, "
-                f"{float(z[i]):g} m); the velocity is zero there and without a physics module "
-                "and without diffusion they never move (with a module or beaching, those on "
-                "land end as outside; a module brings those below the floor back to it or above "
-                "it when it moves them): take them out of the seed file, or correct their depth")
+            where = (f"{check.below} of {check.n} seeds lie on land or below the floor of their "
+                     f"cell{' in still water' if check.moving else ''}, the first in row {i + 1} "
+                     f"(lon {float(lon[i]):g}, lat {float(lat[i]):g}, {float(z[i]):g} m); the "
+                     "velocity is zero there and without a physics module and without diffusion "
+                     "they ")
+            ends = ("(with a module or beaching, those on land end as outside; a module brings "
+                    "those below the floor back to it or above it when it moves them)")
+            if check.moving:
+                out.append(f"{where}do not move {ends}. The layers move with the sea surface: a "
+                           "seed just below the floor in still water is in the water, and moves, "
+                           "while the surface stands higher. Take out or correct only those on "
+                           "land or far below the floor")
+            else:
+                out.append(f"{where}never move {ends}: take them out of the seed file, or correct "
+                           "their depth")
     return out

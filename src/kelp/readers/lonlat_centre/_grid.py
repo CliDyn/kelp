@@ -19,7 +19,7 @@ from ...core.geometry import METERS_PER_DEG_LAT
 from ...core.mesh import Mesh
 from .. import files_text, set_meshpath
 from .._lonlat import TIME_DIMS, AxisNames, find_coord, lonlat_axes
-from .._raster import RasterGrid, build_raster_mesh
+from .._raster import EDGES, RasterGrid, build_raster_mesh
 from .._records import files, held, holders, join, open_raw_file
 from .._sides import refuse_other_times
 
@@ -339,7 +339,7 @@ def load(mesh_cfg, data_cfg, mode_cfg) -> Mesh:
     mesh.rotation_angles = angles
 
     layout = (f"{ny} x {nx} cells (rows x columns), {f'{cur.z.size} levels' if three_d else 'the top level'}, "
-              f"{'periodic' if wrap else 'open'} in x, layers at rest; ")
+              f"{EDGES[wrap]}, layers at rest; ")
     if static:
         layout += f"floor from {Path(static).name} ({name}): "
     layout += f"{mesh.sides.n_wet} wet cells"

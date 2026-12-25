@@ -20,7 +20,7 @@ import xarray as xr
 
 from ...core.mesh import Mesh
 from .. import _detect_engine
-from .._raster import RasterGrid, build_raster_mesh
+from .._raster import EDGES, RasterGrid, build_raster_mesh
 from .._records import is_time
 from .._sides import gather
 
@@ -265,7 +265,7 @@ def build_mesh(grid: Grid, name: str, r_earth: Optional[float] = None) -> Mesh:
                    zw=np.r_[0.0, np.cumsum(grid.drf)] if grid.has_levels else None),
         name, "MITgcm grid", columns, r_earth)
     layout = (f"{ny} x {nx} cells (rows x columns), {len(grid.hc)} levels, "
-              f"{'periodic' if grid.wrap else 'open'} in x, layer thicknesses at rest; "
+              f"{EDGES[grid.wrap]}, layer thicknesses at rest; "
               f"{int((water & ~beyond & ~has_cell).sum())} wet cells left out, whose east or north "
               "side is not in the file")
     if not grid.has_mask and beyond.any():

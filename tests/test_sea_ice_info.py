@@ -266,6 +266,7 @@ Config: {tmp}/config.yaml
 (legacy 16 / 20), empty 0.0 %, widening 0.0 % (legacy 0.0 %), scan cost 44 vs 44 nodes/query, \
 far_rows 4, 32 centres \u2014 keep the legacy cell: the cheapest eligible candidate 0.5657 deg \
 predicts only 1.17x (< 2.75x) on the scan cost (38.0 vs 44.5 nodes/query)
+  Velocity:          u = unod (unod.fesom.2005.nc in data/), v = vnod (vnod.fesom.2005.nc in data/)
   Time range: 12 steps
     2005-01-01T23:15:00.000000000  \u2192  2005-01-12T23:15:00.000000000
   Seeds:             1, of them 0 outside the mesh
@@ -277,7 +278,8 @@ of their windows, half an interval before the stamps (mean)
 def test_kelp_info_without_ice_unchanged(tmp_path):
     """A FESOM2 ocean configuration (node ``unod``, ``vnod`` of 2005 with the
     geographic frame attributes, no ``modules:`` section) prints exactly the
-    text of the code before pure ice, with the ``Seeds:`` and ``Run:`` lines of every run:
+    text of the code before pure ice, with the lines ``Velocity:``, ``Seeds:`` and
+    ``Run:`` of every run:
     no block, no ``ice`` line, nothing on stderr.
 
     Mutant: the block printed for every run with a modules section or the

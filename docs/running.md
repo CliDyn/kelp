@@ -233,7 +233,7 @@ pulse is refused, shard 0 included (`configuration/data.md` §5).
   says "deeper than the still-water depth" and gives no warning, because the sea surface
   may stand higher; on a C-grid path (NEMO `nemo_grid: cgrid`, MITgcm, Oceananigans, `lonlat_centre`) it says "on land or below the floor", where
   the velocity is zero and a particle never moves (where the layers move with the sea surface
-  the line ends with "(floor of the layers at rest)", not the one of the moment: [nemo/moving_layers.md](nemo/moving_layers.md)); in a run with physics modules
+  the line ends with "(floor of the layers at rest)", not the one of the moment, and a seed just below that floor moves while the surface stands higher: [nemo/moving_layers.md](nemo/moving_layers.md)); in a run with physics modules
   or beaching, one on land ends as `outside` and a module brings one below the
   floor back to it or above it (`cgrid_modules.md`, `beaching.md` §6).
 - **A line that is no numbers** (a header line, commas between the columns) is refused with
@@ -287,7 +287,7 @@ true`) tells them apart by its `criteria`: `coastal_element` and `on_failure` st
 particle at every edge of the mesh, at any depth, so the open boundary of a regional mesh
 counts as coast too, `depth` in water shallower than `depth_min` (`beaching.md`). On a
 C-grid path (NEMO `nemo_grid: cgrid`, MITgcm, Oceananigans, `lonlat_centre`) no flow crosses a coast, so without physics modules and without beaching `outside` is the open edge
-and the note is absent. `outside (interpolation_failed)` is then no error: it counts the particles that left
+and the note is absent. `outside (beyond the grid or no data there)` (the flag `interpolation_failed` in the output) is then no error: it counts the particles that left
 over an open edge of a crop when a trial point of the Runge-Kutta step crossed the edge first
 (`out_of_bounds` when only the end of the step did, so add the two), and the seeds outside the mesh.
 In a run with physics modules and beaching off,

@@ -164,7 +164,7 @@ def test_a_grid_made_by_hand(tmp_path):
     np.testing.assert_array_equal(mesh.nodes_lat[mesh.elem_nodes], [[0, 0, 1, 1]] * 2)
     np.testing.assert_array_equal(mesh.depth, [30, 30, 20, 30, 30, 20])
     np.testing.assert_array_equal(mesh.elem_center_lon, [10.5, 11.5])
-    assert "4 wet cells left out" in mesh.reader_data.layout and "open in x" in mesh.reader_data.layout
+    assert "4 wet cells left out" in mesh.reader_data.layout and "all four edges open where wet" in mesh.reader_data.layout
 
 
 @pytest.mark.parametrize("west", [0.0, -180.0, 100.0])
@@ -1043,7 +1043,8 @@ def test_what_info_and_the_output_say(tmp_path, regional, capsys):
     said = capsys.readouterr().out
     layout = _mesh(tmp_path).reader_data.layout
     assert f"mesh layout: {layout}" in said and "5 interfaces" in said
-    assert "10 x 12 cells (rows x columns), 4 levels, open in x, layer thicknesses at rest" in layout
+    assert ("10 x 12 cells (rows x columns), 4 levels, all four edges open where wet, "
+            "layer thicknesses at rest") in layout
     _track(path)
     attrs = xr.open_zarr(tmp_path / "run.zarr", decode_times=False).attrs
     assert (attrs["uv_interp"], attrs["mesh_type"], attrs["mesh_layout"]) == ("side", "mitgcm", layout)

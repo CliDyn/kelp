@@ -109,8 +109,8 @@ def test_cells_by_hand(tmp_path):
                                0.1 * M * np.array([1, 1, *np.cos(np.deg2rad([0.05, 0.15]))]))
     np.testing.assert_allclose(s.cell_area[e], (0.1 * M) ** 2 * np.cos(np.deg2rad(0.1)), rtol=1e-6)
     assert mesh.reader_data.layout == (
-        "3 x 4 cells (rows x columns), 4 levels, open in x, layers at rest; floor from static.nc "
-        "(deptho): 11 wet cells, 0 made land (less than 0.1 m of water), 0 cut at the last level, "
+        "3 x 4 cells (rows x columns), 4 levels, all four edges open where wet, layers at rest; floor from "
+        "static.nc (deptho): 11 wet cells, 0 made land (less than 0.1 m of water), 0 cut at the last level, "
         "1 without a number at a level above the floor (the last number holds down to it); "
         "speeds averaged from the centres to the sides")
 
@@ -139,8 +139,8 @@ def test_a_run_in_2d_needs_no_static_file(tmp_path):
     _write(tmp_path, LON, LAT, LEVELS)
     mesh = _mesh(_run(tmp_path, three_d=False))
     assert mesh.sides.vertical is None and mesh.sides.n_wet == 11
-    assert mesh.reader_data.layout.startswith("3 x 4 cells (rows x columns), the top level, open in x, "
-                                              "layers at rest; 11 wet cells; ")
+    assert mesh.reader_data.layout.startswith("3 x 4 cells (rows x columns), the top level, all four "
+                                              "edges open where wet, layers at rest; 11 wet cells; ")
 
 
 def test_a_level_above_the_floor_without_a_number_is_told(tmp_path):

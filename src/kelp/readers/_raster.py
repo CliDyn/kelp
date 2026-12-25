@@ -20,7 +20,11 @@ from ..core.mesh import (Mesh, build_node_to_elems, build_search, find_nonconvex
 from ..core.side_grid import SideGrid, ZLevelSides, check_side_grid
 from ._sides import compact_sides
 
-__all__ = ["RasterGrid", "RasterIds", "build_raster_mesh"]
+__all__ = ["EDGES", "RasterGrid", "RasterIds", "build_raster_mesh"]
+
+#: what ``mesh_layout`` says of the edges of a grid, by whether its columns close around the Earth
+EDGES = {False: "all four edges open where wet",
+         True: "periodic in x, the south and north edges open where wet"}
 
 
 @dataclass(frozen=True)

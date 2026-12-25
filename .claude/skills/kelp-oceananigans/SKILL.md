@@ -70,6 +70,8 @@ A complete file: `examples/config_oceananigans.yaml`.
   file as `mesh.meshpath`.
 - **No dates**: `time.start_date`, `data.time_stamp` and forcing from other files need `start_date` or `mesh.time_origin`.
 - **Depth** is counted from the moving surface when the layers move.
+- **Sampled `T` and `S` are those of the cell and layer**, not interpolated to the depth of the particle (0.35 degC off at 300 m in layers of 50 m).
+  `numerics.sample_interp` is not read here.
 - **TEOS-10** in the model: `data.ts_convention: teos10` for modules and statistics that need the density.
 - **Comparison with `LagrangianParticles`**: single tracks differ, because the model interpolates in another way (`docs/oceananigans.md` §7). Compare
   clouds and statistics.
@@ -79,6 +81,6 @@ A complete file: `examples/config_oceananigans.yaml`.
 
 ## Before the run
 
-`kelp info config.yaml`: read `mesh layout:`, `moving layers:`, the time range and `Seeds:`. Then follow the launch gate of `kelp-run`.
+`kelp info config.yaml`: read `mesh layout:`, `Velocity:`, `moving layers:`, the time range and `Seeds:`. Then follow the launch gate of `kelp-run`.
 Its two scripts `w_sign.py` and `record0.py` are not for this mesh: w is computed, `mode.w_positive` stays unset, and `eta` is not in the
 place where `record0.py` looks. Whether the model starts from rest, the user knows: then start the particles after the spin-up.

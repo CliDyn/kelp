@@ -205,6 +205,8 @@ class MitgcmReader(SideStreams):
                           "with delta_t (xmitgcm) and write the files again", RuntimeWarning,
                           stacklevel=2)
         out = xr.Dataset(data, coords=coords)
+        for role, name in (("u", u_name), ("v", v_name)):
+            out[role].attrs["name_in_files"] = name
         if sources:
             out.attrs["scalar_sources"] = json.dumps(sources)
         out.set_close(lambda: [r.close() for r in

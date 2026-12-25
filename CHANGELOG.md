@@ -40,6 +40,10 @@ the tracker was developed privately from 2026-06.
 
 ### Changed
 
+- A run and `kelp info` name the variables and files taken as u, v and w with the sign of w (`Velocity:`), and the run also prints `mesh layout:`.
+  They warn when u and v look exchanged by their `standard_name`, and when `numerics.sample_interp` is set on a C-grid, which does not read it.
+- Clearer messages: particles beyond an open edge are no longer printed as `interpolation_failed` (the flag in the output stays), and the
+  refusals of a wrong `data.time_window`, `mesh.type`, `data.ncinput_w` or `data.ncinput_scalars` name the key.
 - A 3-D NEMO run on output with a changing `e3t` gives other results than version 1.5.0, which kept the layers at rest.
   `mesh.moving_layers: off` gives the earlier ones.
 

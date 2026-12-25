@@ -33,6 +33,10 @@ More optional staticmethods; a reader without them needs no change:
     mesh_layout(mesh) -> str or None
         one line on how the grid was read, for ``kelp info`` and the global
         attribute ``mesh_layout`` of the trajectory file;
+    velocity_variables(ds, mode_cfg) -> (u, v, w)
+        the names of the velocities in the opened dataset, for the line ``Velocity:`` of
+        a run and ``kelp info``; a reader that opens them as ``u``, ``v`` and ``w`` sets
+        their attribute ``name_in_files`` instead (:mod:`kelp.readers._velocities`);
     variable_files(config, var) -> [(path, opener)]
         the files whose time axis is the record axis of ``var``, in time order,
         where that is not simply ``data.ncinput``; each opener gives a dataset
@@ -414,6 +418,10 @@ def scalar_sources(ds) -> Dict[str, List[str]]:
     """
     import json
     return json.loads(getattr(ds, "attrs", {}).get("scalar_sources", "{}"))
+
+
+#: how the refusal of a missing sampled variable ends where a reader takes such files
+SCALARS_HINT = "; if other files hold it, name them in data.ncinput_scalars"
 
 
 def files_text(files: Sequence[str]) -> str:
@@ -1163,11 +1171,15 @@ def apply_time_options(ds, data_cfg, mesh_type: str) -> xr.Dataset:
                                       for v in vals[:1]):
         stamps = list(vals)
     else:
+        from ._declare import declaration
+        origin = any(o.name == "time_origin" for o in declaration(mesh_type).mesh_options)
         raise ValueError(
             f"{label}: {keys} are set, but the time axis carries no calendar "
             f"dates (dtype {vals.dtype}): the stamp options need a decoded "
             "axis (datetime64 or cftime), i.e. time units of the form "
-            "'<unit> since <date>' in the files. Remove the stamp options")
+            "'<unit> since <date>' in the files. "
+            + ("Give the date of second 0 in mesh.time_origin, or remove the stamp options"
+               if origin else "Remove the stamp options"))
     ax = resolve_stamps(stamps, opts, label=label)
     windows = (ax.windows if ax.windows is not None and len(ax.windows) > 0
                else None)

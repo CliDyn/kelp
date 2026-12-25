@@ -572,14 +572,32 @@ class _Rec:
     instant: object
 
 
+def _regular_gap(recs: List[_Rec], window: Optional[str], gap) -> str:
+    """The likely cause of a gap when the records are equally far apart and there is one after
+    each of them: ``data.time_window`` (``window``; None: the windows are from the files), not
+    a missing record.  ``gap(r, n)``: the time no record covers between two of them.  Empty
+    otherwise, and for fewer than three records, which do not tell."""
+    pairs = list(zip(recs[:-1], recs[1:]))
+    if window is None or len(pairs) < 2 or min(gap(r, n) for r, n in pairs) <= timedelta(0):
+        return ""
+    apart = {n.instant - r.instant for r, n in pairs}
+    if len(apart) > 1:
+        return ""
+    return (f"check data.time_window first: it is {window}, but all {len(recs)} records are "
+            f"{_describe_duration(apart.pop())[1:]} apart, so none of them looks missing. In "
+            "detail: ")
+
+
 def _check_tiling(recs: List[_Rec], variable: Optional[str],
-                  hint: str = "", short_gap_note: str = "") -> None:
+                  hint: str = "", short_gap_note: str = "",
+                  window: Optional[str] = None) -> None:
     """Consecutive windows must touch: no gap, no overlap.
 
     ``hint`` follows every gap's interval; ``short_gap_note`` is added to a
-    gap shorter than one day.  ``variable=None`` (one already-decoded
-    dataset axis, :func:`resolve_stamps`): the messages name only the
-    records' path, the dataset's label.
+    gap shorter than one day; ``window``: as for :func:`_regular_gap`.
+    ``variable=None`` (one already-decoded dataset axis,
+    :func:`resolve_stamps`): the messages name only the records' path, the
+    dataset's label.
     """
     for r, n in zip(recs[:-1], recs[1:]):
         if _same(r.end, n.start):
@@ -597,7 +615,8 @@ def _check_tiling(recs: List[_Rec], variable: Optional[str],
                 head = f"variable {variable!r}: gap {files}"
                 way_out = f"leave out {n.path} and the files after it"
             raise ValueError(
-                f"{head} — no record covers "
+                f"{head} — {_regular_gap(recs, window, lambda a, b: b.start - a.end)}"
+                "no record covers "
                 f"{_iso(r.end)} to {_iso(n.start)} (between the record at "
                 f"{_iso(r.instant)}, window {_iso(r.start)} – {_iso(r.end)}, "
                 f"and the record at {_iso(n.instant)}, window "
@@ -621,10 +640,12 @@ def _check_tiling(recs: List[_Rec], variable: Optional[str],
             f"(window {_iso(n.start)} – {_iso(n.end)}, {n.path}); {fix}")
 
 
-def _check_cadence(recs: List[_Rec], step, variable: Optional[str]) -> None:
+def _check_cadence(recs: List[_Rec], step, variable: Optional[str],
+                   window: Optional[str] = None) -> None:
     """Consecutive snapshots must be exactly one cadence step apart.
 
-    ``variable=None``: the single-axis wording of :func:`_check_tiling`.
+    ``variable=None``: the single-axis wording of :func:`_check_tiling`;
+    ``window``: as for :func:`_regular_gap`.
     """
     for r, n in zip(recs[:-1], recs[1:]):
         expected = step(r.instant)
@@ -641,7 +662,8 @@ def _check_cadence(recs: List[_Rec], step, variable: Optional[str]) -> None:
                 head = f"variable {variable!r}: gap {files}"
                 way_out = f"leave out {n.path} and the files after it"
             raise ValueError(
-                f"{head} — the snapshot at "
+                f"{head} — "
+                f"{_regular_gap(recs, window, lambda a, b: b.instant - step(a.instant))}the snapshot at "
                 f"{_iso(expected)} is missing (between the records at "
                 f"{_iso(r.instant)} and {_iso(n.instant)}). Gaps are not "
                 f"allowed: add the missing record or file, or {way_out}")
@@ -863,9 +885,9 @@ def _options_records(decoded: List[_Decoded], opts: TimeOptions,
             step = lambda t: _next(t, val)  # noqa: E731
         else:
             step = lambda t: t + val  # noqa: E731
-        _check_cadence(recs, step, variable)
+        _check_cadence(recs, step, variable, opts.window)
         return recs, False
-    _check_tiling(recs, variable)
+    _check_tiling(recs, variable, window=opts.window)
     return recs, True
 
 

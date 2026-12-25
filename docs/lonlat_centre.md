@@ -45,10 +45,11 @@ transport exactly and has a reader of its own (`nemo`, `mitgcm`, `oceananigans`)
 `kelp info` and the run print one line about the grid, for example:
 
 ```
-24 x 30 cells (rows x columns), 7 levels, open in x, layers at rest; floor from static.nc (deptho): 641 wet cells, 1 made land (less than 0.1 m of water), 0 cut at the last level; speeds averaged from the centres to the sides
+24 x 30 cells (rows x columns), 7 levels, all four edges open where wet, layers at rest; floor from static.nc (deptho): 641 wet cells, 1 made land (less than 0.1 m of water), 0 cut at the last level; speeds averaged from the centres to the sides
 ```
 
-The output holds the same line in its attribute `mesh_layout`.
+The output holds the same line in its attribute `mesh_layout`. A second line names what was taken as velocity, for example
+`Velocity: u = uo, v = vo (currents.nc), w = wo (vertical.nc, positive up)`. Compare it with your files.
 
 ## 2. Files and download
 
@@ -66,7 +67,10 @@ The output holds the same line in its attribute `mesh_layout`.
 depth are found by their attributes. Depth is in metres, positive down.
 
 **One grid.** All variables of a run lie on the same points and times as the eastward velocity. Sampled variables also need its
-levels, or no levels at all. Only the vertical velocity may have levels of its own. The static file may be larger than the
+levels, or no levels at all. A sampled value is that of the cell and layer the particle is in; it is **not interpolated** to the
+position or the depth of the particle. Where layers are thick this matters: at 300 m in GLORYS12, between the levels at 266 m and 318 m,
+the temperature written for a particle was 0.35 degC off the profile, and always to the same side while the particle kept its depth. If your
+question needs better, interpolate the profile after the run. Only the vertical velocity may have levels of its own. The static file may be larger than the
 cut-out: its points are matched by their coordinates, within 1 % of the spacing.
 
 **Several files** of one variable are joined along time. Each file may have its own time epoch.
@@ -132,6 +136,8 @@ The id of a dataset ends in `-m` for means and in `-i` for instantaneous values.
 
 - **Check it.** Print the first stamps with `ncdump -t -v time FILE`. A daily mean at 00:00 is `start`, at 12:00 it is `centre`.
   Exceptions exist: the catalogue stamps the 6-hourly means of the Arctic at the centre. The manual of the product decides.
+- The attribute `field_type: daily_mean_centered_at_time_field` in files of the Mediterranean Sea does not speak against `start`: a
+  cut-out keeps it although its stamps stand at 00:00. The stamps decide.
 - With `instant`, `time_window` is the step between the records.
 - Write `1 d`, not `1 day`. All values stand in [configuration/data.md](configuration/data.md).
 - `data.time_averaging` is refused next to these keys. Do not set it.
@@ -196,6 +202,10 @@ All messages begin with `cell-centre reader:` unless the table shows another beg
 | `data.time_stamp and data.time_window are required: ...` | one of the two keys is missing | §3 |
 | `mode.Fdrift3D needs the depth of the sea floor: set mesh.meshpath to the static file of the product (deptho)` | a 3-D run without the static file | download it (§2) |
 | `no upward velocity in the files, which hold ...; give data.ncinput_w, or set mode.w_source: zero` | the files have no `w` | §5 |
+| `no upward velocity in the files, which hold ...; these are the files of data.ncinput_w: ...` | `data.ncinput_w` names files without `w` | give the right file, or `mode.var_w` |
+| `data.ncinput: there is no file ...` (also `no file matches ...`) | a path is wrong; the message names its key | correct the path |
+| `the sampled variable ... is not in the files of data.ncinput, ...; if other files hold it, name them in data.ncinput_scalars` | temperature or salinity is in another dataset | give its files |
+| `...: gap ... check data.time_window first: it is ..., but all ... records are ... apart` | the key does not fit the files | §3 |
 | `no eastward velocity in the files, which hold ...; set mode.var_u` | neither the `standard_name` nor the usual name was found | name the variable |
 | `... are both eastward velocities; set mode.var_u` | several variables fit, for example with and without the tide | choose one |
 | `... is labelled eastward_sea_water_velocity; set mode.var_u and mode.var_v to say which is which` | name and label of a variable contradict each other, as in some files without tides | compare with another product, then set both keys |
@@ -226,6 +236,9 @@ All messages begin with `cell-centre reader:` unless the table shows another beg
 |---|---|---|
 | `the currents end above the floor in ... cells, whose floor is set to the lower edge of the last level, ... m` | a depth limit in the download, or a product that ends above the sea floor | nothing for a run that stays above; else download all levels |
 | `... is 0 everywhere in ... of the ... records looked at (first, middle, last), but the currents are not` | the file holds an empty `w` | §5 |
+
+| `... is taken as u, but its standard_name is northward_...` | `mode.var_u` and `mode.var_v` are exchanged | exchange them |
+| `numerics.sample_interp: ... is not read with velocities on the cell sides` | nothing is interpolated on this grid (§2) | remove the key |
 
 ### At the end of the run
 

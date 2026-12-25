@@ -192,7 +192,7 @@ def test_end_line_and_what_outside_holds(sloping, tmp_path):
     cfg = shelf.config(sloping, tmp_path, rows, n_steps=6, modules=law)
     out = kelp("run", cfg).out
     assert line(out, "Particles at end:") == (
-        "Particles at end: alive 1, outside (interpolation_failed) 1, settled 2")
+        "Particles at end: alive 1, outside (beyond the grid or no data there) 1, settled 2")
     assert "outside also holds the particles that reached the coast" in out
     beach = shelf.config(sloping, tmp_path / "b", rows, n_steps=6, modules=law,
                          numerics={"beaching": {"enabled": True, "criteria": ["coastal_element",
@@ -602,6 +602,16 @@ def test_the_stores_a_run_replaces_are_named(flat, tmp_path, case):
     assert [x.code for x in first + again] == [0] * 4
 
 
+def test_the_variables_taken_as_velocities_are_named(flat, tmp_path):
+    """In the run and in ``kelp info``, with their files.  Mutant: the sign of w not turned."""
+    cfg = shelf.config(flat, tmp_path, [[*IN, 5.0]], n_steps=2)
+    text = ("Velocity: u = unod (unod.fesom.2010.nc in ocean/), v = vnod (vnod.fesom.2010.nc in ocean/), "
+            "w = w (w.fesom.2010.nc in ocean/, positive up)")
+    assert [line(kelp(command, cfg).out, "Velocity:") for command in ("info", "run")] == [text] * 2
+    cfg = shelf.config(flat, tmp_path, [[*IN, 5.0]], n_steps=2, mode={"w_source": "zero", "var_w": None})
+    assert line(kelp("info", cfg).out, "Velocity:") == text[:text.index(", w = ")]
+
+
 def test_a_run_that_goes_on_replaces_nothing(flat, tmp_path):
     cfg = shelf.config(flat, tmp_path, [[*IN, 0.0]], n_steps=4, statistics=STATS)
     assert kelp("run", cfg, "--resume", "--stop-every", "2").code == 75
@@ -621,6 +631,7 @@ def test_the_step_a_guard_asks_for_is_one_the_run_takes(flat, tmp_path):
     assert "needs |dt| <= 500 s; the run's dt is 3600 s; dt = 480 s satisfies it and fits the " \
            "records (more sub-steps do not help)" in text
     assert "the depth stays right in a longer step" in text
+    assert "a second run with half the present step shows whether the result needs it" in text
     assert f"  warning: {text}" in run("info", 3600.0).out.splitlines()
     ran = run("run", 480.0)
     assert ran.code == 0 and not _about(ran.warned, "outer-step guard")

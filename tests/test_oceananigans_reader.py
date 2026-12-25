@@ -632,6 +632,11 @@ def test_two_dates_are_refused(tmp_path, capsys):
              "the file; remove the key", mesh={"time_origin": "2023-01-01"})
 
 
+def test_stamp_options_without_dates_name_the_origin(tmp_path, capsys):
+    _refused(tmp_path, capsys, "Give the date of second 0 in mesh.time_origin, or remove the stamp options",
+             change=lambda d: d.drop_attrs(deep=False), data={"time_averaging": "unset", "time_stamp": "instant", "time_window": "1 h"})
+
+
 def test_an_origin_that_is_no_date_is_refused(tmp_path, capsys):
     _refused(tmp_path, capsys, "mesh.time_origin 'spring' is no date", mesh={"time_origin": "spring"})
 

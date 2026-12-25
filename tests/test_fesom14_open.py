@@ -756,7 +756,7 @@ def test_missing_variable_not_blamed_on_a_restart(tmp_path):
     _restart(tmp_path / "run.1948.oce.nc")
     msg = _refusal(tmp_path, MODE_3D)
     assert msg.startswith("fesom14: no file under "), msg
-    _assert_names(msg, "holds the variable 'wo'", "mode.var_w", "Not read:",
+    _assert_names(msg, "holds the variable 'wo'", "mode.var_w", "mode.w_source: zero", "Not read:",
                   "run.1948.oce.nc", "restart")
     assert msg.index("holds the variable 'wo'") < msg.index("restart"), msg
     assert "no other file" not in msg, msg

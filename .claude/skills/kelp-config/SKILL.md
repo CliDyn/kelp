@@ -91,8 +91,7 @@ This skill is the way to a correct configuration. What a key means, its default 
    is on disk, look at it (`ncdump -h`, `ds.data_vars`) instead of guessing
    variable names and time cadence.
 2. **Draft the config** from the template below. All five sections must be
-   present; an intentionally empty one must be written `section: {}` (a bare
-   `section:` crashes). Relative paths resolve relative to the *config file's
+   present; an empty one (`section:` or `section: {}`) loads with its defaults. Relative paths resolve relative to the *config file's
    directory*, not the working directory.
 3. **Choose the time regime deliberately.**
    - Discrete mode (`temporal_interp: false`): one file snapshot per step;
