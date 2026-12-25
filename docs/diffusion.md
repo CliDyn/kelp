@@ -404,10 +404,10 @@ controlled by `az_dt_sub_max`. Both forward (`dt > 0`) and backward (`dt < 0`)
 runs use `|dt|`, so mixing and the uniform column equilibrium hold in both
 directions.
 
-### Constant `A_z` (`az_const`) and sigma meshes
+### Constant `A_z` (`az_const`)
 
-With a constant diffusivity `az_const` (m^2/s, the only source on sigma meshes
-and MITgcm, and available on every reader), each sub-step adds a plain Brownian
+With a constant diffusivity `az_const` (m^2/s, available on every reader and the
+only source on HEALPix, FESOM 1.4 and MITgcm), each sub-step adds a plain Brownian
 kick and folds the depth back into the local column by specular reflection
 (`diffusion_az_step_meters`, `reflect_depth`):
 
@@ -474,7 +474,6 @@ steep pycnoclines and thin partial bottom cells.
   inside the vertical column step, vertical advection is split from the random
   kick; that operator splitting carries an error of first order in the sub-step,
   which also exists with a constant `A_z`.
-- Constant `A_z` and sigma meshes are unchanged.
 
 **Layers that move with the sea surface** ([nemo/moving_layers.md](nemo/moving_layers.md)). The
 field `A_z` is given on the layers at rest. For a column stretched by `J` the
@@ -484,15 +483,23 @@ spread as fast as `A_z` says, and an even column stays even. The profile is
 that at the start of the step, the column that at its end. A constant `A_z`
 needs no scaling: its kick is in metres.
 
+**Sigma layers (FESOM-C)** are such layers too. On the axis `1 - sigma`, from 0
+at the surface to 1 at the bed, they are at rest in every column, and the
+stretch is the height of the water `H_p` at the particle at the end of the step,
+the one from which the bed `H_p - z0b_min` is made. The kick is made at
+`z / H_p` with the time `h / H_p^2`. An even column therefore stays even while
+the tide moves the surface and the current carries the particles over a sloping
+bed, and a cloud spreads by `sqrt(2 A_z t)` metres in shallow and in deep water.
+
 ### `A_z` sources and column bounds
 
 Two sources are selected per run:
 
 - `az_const` (m^2/s): a constant, works with every reader and both vertical
   coordinate systems;
-- `var_az` (dataset variable name, e.g. FESOM2 `Av`, or NEMO `votkeavt`, `avt`,
-  `difvho`): a full 3-D field, supported on **FESOM2 z-level** runs and **NEMO
-  `cgrid` 3-D** runs:
+- `var_az` (dataset variable name, e.g. FESOM2 `Av`, FESOM-C `snu`, or NEMO `votkeavt`,
+  `avt`, `difvho`): a full 3-D field, supported on **FESOM2 z-level** runs, **FESOM-C
+  sigma** runs and **NEMO `cgrid` 3-D** runs:
   - On **FESOM2**, the reader loads it as a node-based `(K, N)` array on the
     `nz` interfaces (the same layout and `max_levels` trimming as `w`),
     zero-fills non-finite (below-bottom) entries, and refuses mid-layer (`nz1`)
@@ -500,6 +507,20 @@ Two sources are selected per run:
     interface the bottom of the kick: a particle below it is moved up to it, and
     the run and `kelp info` warn. Each particle reads the column of its nearest node (no
     horizontal interpolation).
+  - On **FESOM-C**, the variable stands on the nodes and on the interfaces between
+    the sigma layers, `(time, sigma, node)` or `(time, node, sigma)`, as the
+    vertical velocity `w`, in the files of `data.ncinput` or `data.ncinput_w`. It is the
+    eddy viscosity `snu` or the diffusivity of the model's tracers `Kv`, whichever the
+    output holds. In the model's code `Kv` is `snu` times the constant `PR_num`, which
+    was 0.5 in one copy of the code and 1e-4 in another. Look it up in the source of
+    your run (`fv_var.F90`): with the small value `Kv` hardly mixes the particles, and
+    `snu` or a field of your own is the better choice. The viscosity `Av` is on the
+    elements. A variable on the layers or on the
+    elements is refused with a text that says where it stands. A missing value
+    counts as no mixing. `mode.max_levels` cuts it like `w`: the last kept
+    interface, a fraction of the depth of the water, is then the bottom of the
+    kick, and the run and `kelp info` warn. Each particle reads the column of its
+    nearest node.
   - On **NEMO `cgrid`**, the reader loads a W-point variable (from
     `data.ncinput` or a `grid_W` file named in `data.ncinput_scalars`) onto
     cell columns as an `(M, E)` `float64` array on `SideGrid.az_columns`
@@ -511,12 +532,13 @@ Two sources are selected per run:
     Variables not on the W axis or with missing values at wet interfaces above
     the sea floor in any starting record are refused before output.
   - The field is time-blended linearly like the other fields
-    (`VelocityField.az`, lazily in temporal-interp runs). Any other reader,
-    NEMO `tpoint` (`"diffusion.var_az: mesh.type 'nemo' reads A_z with
+    (`VelocityField.az`, lazily in temporal-interp runs). Any other reader
+    (`"diffusion.var_az: the reader of mesh.type 'healpix' reads no field of the
+    vertical diffusivity; valid: the constant az_const"`), NEMO `tpoint` (`"diffusion.var_az: mesh.type 'nemo' reads A_z with
     nemo_grid: cgrid only; use the constant az_const"`), MITgcm
     (`"diffusion.var_az: mesh.type 'mitgcm' runs support the constant az_const
-    only (the value of its diagnostics at the sea floor is not established)"`),
-    or a sigma mesh with `var_az` set fails before any output through
+    only (the value of its diagnostics at the sea floor is not established)"`)
+    with `var_az` set fails before any output through
     `readers.check_az_source` (in `kelp run`, `kelp info`, and `FlowSampler`).
 
 **Reflective column bounds** mirror the deterministic bounds:
@@ -577,7 +599,7 @@ refuses a changed value. With an active column step and the kick off, setting
 |---|---|---|
 | `az_enabled` | `false` | master switch for the vertical kick |
 | `az_const` | `0.0` | constant `A_z` (m^2/s >= 0), used when `var_az` is unset |
-| `var_az` | `null` | dataset `A_z` variable (FESOM2 z-level and NEMO `cgrid` 3-D runs) |
+| `var_az` | `null` | dataset `A_z` variable (FESOM2 z-level, FESOM-C sigma and NEMO `cgrid` 3-D runs) |
 | `az_dt_sub_max` | `null` (`300.0` s with `var_az`, one kick with `az_const`) | longest sub-step (s, finite `> 0`) of the `A_z` kick: `N_sub = ceil(|dt| / longest)` kicks per step, with and without physics modules |
 
 `az_enabled: false` (default) is byte-identical to runs without vertical
@@ -586,14 +608,14 @@ dormant (no kick, no startup guards, no extra output attributes). At config
 load, `az_enabled: true` with `enabled: false` or with `scheme: em|m1` is
 refused. With an active source, startup refuses `az_enabled` in 2-D, invalid
 `az_dt_sub_max`, an unsupported reader for `var_az`, a missing `var_az`, a
-layout mismatch (FESOM2 `nz1` mid-layers; NEMO non-W axis), or missing wet
+layout mismatch (FESOM2 `nz1` mid-layers; FESOM-C layers or elements; NEMO non-W axis), or missing wet
 values in a starting record (NEMO) through `readers.check_az_source` before any
 output file is created, in `kelp run`, `kelp info`, and `FlowSampler`. A run
 with `var_az` also refuses to fall back to `az_const` if a velocity payload
 lacks the field. Multi-year FESOM2 datasets assemble `<var_az>.fesom.<year>.nc`
 into the family alongside u/v/w/ssh; on NEMO `cgrid`, a `grid_W` file can be
 named in `data.ncinput_scalars` (`nemo/inputs_and_layouts.md` §3). Limitations: no
-horizontal interpolation of `A_z`, no `A_z` field on sigma meshes or MITgcm,
+horizontal interpolation of `A_z`, no `A_z` field on HEALPix, FESOM 1.4 or MITgcm,
 and `A_z` is blended linearly in time (not PCHIP-reconstructed).
 
 ## 8. References

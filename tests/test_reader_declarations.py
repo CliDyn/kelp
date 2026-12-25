@@ -212,11 +212,11 @@ def test_the_reader_is_found_after_its_declaration():
 def test_the_reader_answers_for_var_az():
     """Whether a run may name an ``A_z`` field is the reader's answer, asked without the reader."""
     from kelp.core.config import var_az_refusal
-    assert var_az_refusal("fesom2") is None
-    for name in ("healpix", "fesomc", "fesom14", "no_such_model"):
+    assert var_az_refusal("fesom2") is None and var_az_refusal("fesomc") is None
+    for name in ("healpix", "fesom14", "no_such_model"):
         assert var_az_refusal(name, MeshConfig(type=name).options) == (
-            "diffusion.var_az is supported on the fesom2 reader only (v1); "
-            f"mesh.type={name!r} runs must use the constant az_const source")
+            f"diffusion.var_az: the reader of mesh.type {name!r} reads no field of the vertical "
+            "diffusivity; valid: the constant az_const")
     assert var_az_refusal("mitgcm") == (
         "diffusion.var_az: mesh.type 'mitgcm' runs support the constant az_const only "
         "(the value of its diagnostics at the sea floor is not established)")

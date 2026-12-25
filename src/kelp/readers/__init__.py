@@ -78,7 +78,8 @@ def register(name: str, declaration: Optional[ReaderDeclaration] = None):
 
 #: reader modules imported on first use by ``get_reader``; a pair: the reader
 #: module and the light module of its declaration
-_KNOWN_READERS = {"fesomc": ".fesomc", "fesom2": (".fesom2", "._fesom2_declare"),
+_KNOWN_READERS = {"fesomc": (".fesomc", "._fesomc_declare"),
+                  "fesom2": (".fesom2", "._fesom2_declare"),
                   "nemo": (".nemo.reader", ".nemo._declare"),
                   "mitgcm": (".mitgcm.reader", ".mitgcm._declare"),
                   "healpix": (".healpix", "._healpix_declare"), "fesom14": ".fesom14",
@@ -1809,10 +1810,16 @@ def check_az_source(config, reader, mesh, ds) -> None:
     if check is not None:
         check(mesh, ds, var_az, start_records(config, ds))
     full = mesh.metadata.get("sigma_full")
-    if full is not None and mesh.sigma[-1] < min(float(np.max(mesh.depth)), full[-1]):
+    end = None
+    if full is not None and mesh.vertical_coord == "sigma":
+        if mesh.sigma[-1] > full[-1]:
+            end = f"{1.0 - mesh.sigma[-1]:g} of the depth of the water"
+    elif full is not None and mesh.sigma[-1] < min(float(np.max(mesh.depth)), full[-1]):
+        end = f"{mesh.sigma[-1]:g} m"
+    if end is not None:
         warnings.warn(
             f"mode.max_levels: {config.mode.max_levels} with diffusion.var_az: the field ends at "
-            f"{mesh.sigma[-1]:g} m, which is the bottom of the vertical kick; a particle below it "
+            f"{end}, which is the bottom of the vertical kick; a particle below it "
             "is moved up to it. Keep the levels down to the depths the particles reach",
             RuntimeWarning, stacklevel=2)
 

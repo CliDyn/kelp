@@ -896,6 +896,7 @@ dev_readers_interface:
   - src/kelp/readers/__init__.py:_open_mode
   - src/kelp/readers/__init__.py:open_water_kwargs
   - src/kelp/readers/_fesom2_declare.py
+  - src/kelp/readers/_fesomc_declare.py
   - src/kelp/readers/_healpix_declare.py
   - src/kelp/readers/__init__.py:check_az_source
   - src/kelp/readers/__init__.py:start_records

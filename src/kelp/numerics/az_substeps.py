@@ -20,9 +20,13 @@ AZ_FIELD_DT_SUB_MAX = 300.0
 def az_columns(mesh) -> Tuple[np.ndarray, np.ndarray]:
     """The columns ``VelocityField.az`` lives on: the depths of the interfaces ``(K,)`` and the
     floor of each column ``(N,)`` (m, positive down); of the cells on a 3-D mesh with
-    velocities on the cell sides (``sides.az_columns``), else of the nodes."""
+    velocities on the cell sides (``sides.az_columns``), else of the nodes.  On a sigma mesh the
+    axis of all columns is ``1 - sigma``, from 0 at the surface to 1 at the bed: the layers rest
+    on it, and the height of the water at a particle is their stretch."""
     if mesh.sides is not None and mesh.sides.vertical is not None:
         return mesh.sides.az_columns
+    if mesh.vertical_coord == "sigma":
+        return 1.0 - np.asarray(mesh.sigma, dtype=np.float64), np.ones(mesh.n_nodes)
     return mesh.z_levels, mesh.depth
 
 

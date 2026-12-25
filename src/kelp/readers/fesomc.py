@@ -102,6 +102,51 @@ def _check_fesomc_w(ds, mode_cfg, *, where: str) -> None:
         "(mode.Fdrift3D: false).")
 
 
+def _check_az_layout(ds, var_az, n_sigma, mesh) -> None:
+    """Refuse an ``A_z`` field that is not on the nodes and the ``n_sigma`` interfaces of the
+    uncut column, from its dimensions (nothing is read).
+
+    Raises
+    ------
+    ValueError
+        Naming where the variable lives instead, and the valid layout.
+    """
+    da = ds[var_az]
+    dims = [d for d in da.dims if d != "time"]
+    sizes = sorted(da.sizes[d] for d in dims)
+    on_layers = any(d in ("sigmam1", "sigma_lay", "nz1") for d in dims)
+    if sizes == sorted((n_sigma, mesh.n_nodes)) and not on_layers:
+        return
+    if on_layers or sizes == sorted((n_sigma - 1, mesh.n_nodes)):
+        where = "is on the layers"
+    elif sizes == sorted((n_sigma, mesh.n_elements)):
+        where = "is on the elements"
+    else:
+        where = "has the dimensions " + ", ".join(f"{d}: {da.sizes[d]}" for d in da.dims)
+    raise ValueError(
+        f"diffusion.var_az={var_az!r} {where}; valid: a variable on the nodes ({mesh.n_nodes}) and "
+        f"on the interfaces between the layers ({n_sigma}, dimension sigma), as the vertical "
+        "velocity w")
+
+
+def _read_az(ds, timestep, mesh, diffusion, n_sigma, n_keep):
+    """The vertical diffusivity ``(n_keep, N)`` (m2/s) of ``diffusion.var_az`` at the upper
+    ``n_keep`` of the ``n_sigma`` interfaces; None, and nothing read, unless the vertical kick
+    runs with a field.  A missing value is 0: no mixing there."""
+    if not (getattr(diffusion, "enabled", False) and getattr(diffusion, "az_enabled", False)):
+        return None
+    name = getattr(diffusion, "var_az", None)
+    if not name:
+        return None
+    if name not in ds:
+        raise ValueError(f"diffusion.var_az={name!r} not found in the dataset "
+                         f"(variables: {sorted(ds.data_vars)})")
+    _check_az_layout(ds, name, n_sigma, mesh)
+    da = ds[name].isel(time=timestep)
+    az = _normalize_interface_field(da.values, n_sigma, mesh.n_nodes, name, dims=da.dims)
+    return np.nan_to_num(az[:n_keep], nan=0.0, posinf=0.0, neginf=0.0)
+
+
 def _sanitize_connectivity(nv):
     """Convert 1-based padded connectivity to 0-based with -1 fill."""
     conn = np.asarray(nv, dtype=np.int64)
@@ -579,6 +624,13 @@ class FesomCReader:
         _check_fesomc_w(ds, mode_cfg, where="the dataset")
 
     @staticmethod
+    def check_var_az(mesh: Mesh, ds: xr.Dataset, var_az: str, records) -> None:
+        """Refuse an ``A_z`` field that is not on the nodes and the interfaces, from its
+        dimensions (:func:`_check_az_layout`); ``records`` are not read."""
+        full = mesh.metadata.get("sigma_full")
+        _check_az_layout(ds, var_az, (mesh.sigma if full is None else full).size, mesh)
+
+    @staticmethod
     def read_velocities(ds, timestep, mesh, mode_cfg, diffusion=None,
                         sample_vars=None, velocity_float32=False):
         # u/v/w dtype: float32 (native) halves snapshot memory (TODO 5.3);
@@ -694,12 +746,14 @@ class FesomCReader:
                 w, dtype=np.float64)
 
             # Slice to max_levels after normalization
+            n_sigma_keep = n_sigma_full
             if cfg_max_levels is not None:
                 n_sigma_keep = min(int(cfg_max_levels), n_sigma_full)
                 n_layers_keep = max(n_sigma_keep - 1, 0)
                 u = u[:n_layers_keep]
                 v = v[:n_layers_keep]
                 w = w[:n_sigma_keep]
+            az = _read_az(ds, timestep, mesh, diffusion, n_sigma_full, n_sigma_keep)
 
             kh = _read_kh_fields(ds, timestep, mesh, diffusion)
             kh_z, kh_m, kh_layout = kh if kh is not None else (None, None, None)
@@ -714,6 +768,7 @@ class FesomCReader:
                 kh_zonal=kh_z, kh_meridional=kh_m, kh_layout=kh_layout,
                 uv_layout=uv_layout,
                 scalars=scalars,
+                az=az,
             )
 
         # -- 2D mode: resolve variable names --

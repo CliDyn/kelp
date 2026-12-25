@@ -165,8 +165,8 @@ class ColumnPlan:
         ``field``, each with its own template); None without a
         ``velocity_lock`` kernel.
     kick_stretch : bool
-        Moving layers and a kick in a field ``A_z``: the column driver takes the stretch of the
-        particles' columns.
+        A kick in a field ``A_z`` with moving layers or on a sigma mesh, where the height of the
+        water is the stretch: the column driver takes the stretch of the particles' columns.
     dz_min_stretch : float or None
         Moving layers: the least stretch the answers of ``PreflightContext.dz_min`` hold for;
         None when no module asked, and for layers at rest.
@@ -864,10 +864,9 @@ def preflight_modules(resolved: Optional[ResolvedModules], context: PreflightCon
     ------
     ValueError
         Before any output, naming the key and the valid values: when the
-        column step is active, ``az_dt_sub_max`` not a finite number > 0; an ``A_z`` field
-        on a sigma mesh when the column step kicks (a reader without such a
-        field is refused before, :func:`kelp.readers.check_az_source`); a
-        module's refusal
+        column step is active, ``az_dt_sub_max`` not a finite number > 0 (a reader
+        without an ``A_z`` field is refused before,
+        :func:`kelp.readers.check_az_source`); a module's refusal
         (``modules.<name>: ...``), a guard bound that is not a finite number
         > 0, a constant that is not a finite real number, a ``const.<name>``
         or ``const_int.<name>`` a kernel reads that its module's
@@ -899,9 +898,6 @@ def preflight_modules(resolved: Optional[ResolvedModules], context: PreflightCon
     sub_key = getattr(diffusion, "az_dt_sub_max", None)
     if active:
         check_az_dt_sub_max(diffusion)
-    if kick and context.vertical == "sigma" and context.var_az:
-        raise ValueError(f"numerics.diffusion.var_az: {context.var_az!r}: an A_z field is not "
-                         "supported on sigma meshes; valid: the constant az_const")
     context = dataclasses.replace(
         context, modules={m.name: m.config for m in resolved.modules},
         statuses=frozenset(ParticleStatus(c).name for c in resolved.declared.statuses))
@@ -1110,7 +1106,8 @@ def preflight_modules(resolved: Optional[ResolvedModules], context: PreflightCon
 
     # the drivers (rendered and walked, never written here)
     init = column = None
-    kick_stretch = kick and context._least_stretch is not None and bool(context.var_az)
+    kick_stretch = (kick and bool(context.var_az)
+                    and (context._least_stretch is not None or context.vertical == "sigma"))
     if any(spec.hook == _INIT for m in resolved.modules for spec in m.kernels):
         init = _render(_bound(resolved, _INIT), _INIT, "init")
     if runs:

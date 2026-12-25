@@ -554,7 +554,9 @@ def _loop_az_kick_sub_steps(z, alive, z_bot, z_top, nn, has_field, az_field,
     ``stretch`` (None: layers at rest) is the stretch ``J`` of each particle's column, whose
     field is given on the axis at rest: the kick is made there, at ``z / J``, with the time
     ``dt_sub / J^2``, which spreads and drifts in metres of now as ``dt_sub`` does in a column
-    with the layers at ``J z_levels``.  A constant Az is in metres and does not see it.
+    with the layers at ``J z_levels``.  A constant Az is in metres and does not see it.  The
+    layers of a sigma mesh are such layers: at rest on ``1 - sigma``, stretched by the height
+    of the water.
     """
     for i in prange(z.shape[0]):
         zi = z[i]
@@ -583,7 +585,8 @@ def _loop_az_kick_sub_steps(z, alive, z_bot, z_top, nn, has_field, az_field,
 def _loop_az_kick_sigma(z, alive, H_col, az_const,
                         Dmin, z0b_min, dt, seed, real_id, step_i, z_out,
                         pid_offset=0):
-    """Vertical Az kick on a sigma mesh (constant Az only in v1).
+    """One vertical kick of a constant Az on a sigma mesh (a field goes through
+    :func:`_loop_az_kick_sub_steps`).
 
     Reflective fold into ``[0, max(H_col, Dmin) − z0b_min]`` with ``H_col``
     the particle's column at the END of the step (the column the step just

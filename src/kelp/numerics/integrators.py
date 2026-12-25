@@ -78,6 +78,7 @@ from .vertical import (
     _interp_w_linear_single_tinterp, _interp_w_linear_single_pchip4,
     _interp_w_bary_single_tinterp, _interp_w_bary_single_pchip4,
 )
+from .az_substeps import az_columns
 from .diffusion import (
     _fill_uniform_kicks, DiffusionStepArgs,
     _loop_em_combined_2d, _loop_em_split_rk_2d,
@@ -1029,8 +1030,9 @@ def _apply_split_az_kick(pre_state: ParticleState,
 
     Az source: ``vel.az`` (``(K, N)`` at interfaces per node, or per cell
     with ``column``; set by the reader for ``var_az`` runs) when present, else the scalar
-    ``diffusion.az_const``.  Sigma meshes support the constant source
-    only (v1); a sigma mesh with a field raises.
+    ``diffusion.az_const``.  A field on a sigma mesh is read in the column of the nearest node
+    on the axis ``1 - sigma`` (:func:`.az_substeps.az_columns`), whose stretch is the height of
+    the water at the particle, the one the bed is made of.
 
     Byte-identity short-circuits: ``diffusion is None``, ``az_enabled``
     false, or a zero source (no field and ``az_const == 0``) return
@@ -1069,11 +1071,6 @@ def _apply_split_az_kick(pre_state: ParticleState,
             post_det.z, moving, column.bed, z_levels[0], column.cell, az_field, az_const,
             z_levels, abs(sdt), n_sub, diffusion, z_out, column.stretch))
     if mesh.vertical_coord == "sigma":
-        if az_field is not None:
-            raise ValueError(
-                "diffusion.var_az is not supported on sigma meshes (v1) "
-                "— use the constant az_const source instead"
-            )
         if sigma_col is not None:
             eta_end, w_interp = sigma_col
             H_col = _sigma_col_H(mesh, post_det.lon, post_det.lat,
@@ -1083,11 +1080,15 @@ def _apply_split_az_kick(pre_state: ParticleState,
             nn_c = np.clip(post_det.nearest_node, 0, mesh.n_nodes - 1)
             H_col = np.asarray(mesh.depth, dtype=np.float64)[nn_c] + \
                 np.asarray(vel.eta, dtype=np.float64)[nn_c]
-        if n_sub > 1:
-            bed = np.maximum(np.maximum(H_col, float(Dmin)) - float(z0b_min), 0.0)
+        if n_sub > 1 or az_field is not None:
+            height = np.maximum(H_col, float(Dmin))
+            bed = np.maximum(height - float(z0b_min), 0.0)
+            axis = stretch = None
+            if az_field is not None:
+                axis, stretch = az_columns(mesh)[0], height
             return post_det.replace(z=_az_sub_steps(
-                post_det.z, alive, bed, 0.0, post_det.nearest_node, None, az_const, None,
-                abs(sdt), n_sub, diffusion, z_out))
+                post_det.z, alive, bed, 0.0, post_det.nearest_node, az_field, az_const, axis,
+                abs(sdt), n_sub, diffusion, z_out, stretch))
         _loop_az_kick_sigma(
             post_det.z, alive, np.ascontiguousarray(H_col, dtype=np.float64),
             az_const, float(Dmin), float(z0b_min), sdt,
@@ -1125,7 +1126,7 @@ def _az_sub_steps(z, alive, bed, top, index, az_field, az_const, z_levels, dt, n
 
     ``index`` is each particle's column (a node or a cell) of ``az_field``, whose interfaces
     are ``z_levels``; ``bed`` is the lower end of each particle's fold; ``stretch`` (moving
-    layers) the stretch of its column."""
+    layers, and a field on a sigma mesh) the stretch of its column."""
     has_field = az_field is not None
     moving = () if stretch is None else (np.ascontiguousarray(stretch, dtype=np.float64),)
     _loop_az_kick_sub_steps(

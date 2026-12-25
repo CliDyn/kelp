@@ -359,17 +359,23 @@ class TestApplySplitAzKick:
                                    _az_args(az_const=-1.0), vel)
         assert out is post
 
-    def test_sigma_field_az_raises(self):
+    def test_sigma_field_without_the_column_of_the_step(self):
+        """A field on a sigma mesh, called without the column of the step: that of the nearest
+        node, 50.5 m of water.  An even field spreads as the constant does."""
         from kelp.numerics.integrators import _apply_split_az_kick
         mesh = _make_mesh(5.0, 5.0, bottom_depth=50.0)
         mesh.sigma = np.linspace(1.0, 0.0, 6)
         mesh.vertical_coord = "sigma"
         vel = _make_vel_3d(mesh)
+        vel.eta[:] = 0.5
         vel.az = np.ones((6, mesh.n_nodes)) * 1e-3
-        post = _state_at(mesh, 4, 25.0)
-        with pytest.raises(ValueError, match="sigma"):
-            _apply_split_az_kick(post, post, mesh, 600.0,
-                                 _az_args(az_const=0.0), vel)
+        P, dt = 5000, 600.0
+        for z, inside in ((25.0, True), (50.39, False)):
+            out = _apply_split_az_kick(_state_at(mesh, P, z), _state_at(mesh, P, z), mesh, dt,
+                                       _az_args(az_const=0.0), vel, Dmin=0.5, z0b_min=0.1)
+            assert np.all(out.z >= 0.0) and np.all(out.z <= 50.5 - 0.1)
+            if inside:
+                assert abs((out.z - z).var() / (2.0 * 1e-3 * dt) - 1.0) < 0.10
 
 
 # ---------------------------------------------------------------------------
@@ -852,11 +858,12 @@ class TestTrackingGuardsAndE2E:
         with pytest.raises(ValueError, match="3-D|Fdrift3D"):
             run_tracking(cfg)
 
-    def test_var_az_non_fesom2_raises(self, tmp_path):
+    def test_var_az_2d_run_raises(self, tmp_path):
+        """The reader has such a field, the run is 2-D: refused for the second reason."""
         from kelp.tracking import run_tracking
         cfg = self._fesomc_2d_config(tmp_path, az_enabled=True,
                                      var_az="Av")
-        with pytest.raises(ValueError, match="fesom2"):
+        with pytest.raises(ValueError, match="requires 3-D tracking"):
             run_tracking(cfg)
 
     def test_zero_source_az_dormant_everywhere(self, tmp_path):
