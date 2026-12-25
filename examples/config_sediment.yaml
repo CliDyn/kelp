@@ -44,7 +44,7 @@ numerics:
     seed: 1
 
 mesh:
-  type: fesom2                  # also healpix (dual), nemo with nemo_grid: cgrid, mitgcm
+  type: fesom2                  # also healpix (dual), nemo with nemo_grid: cgrid, mitgcm, oceananigans, lonlat_centre
   meshpath: path/to/fesom2_mesh/fesom.mesh.diag.nc
   rotation: fesom2
 

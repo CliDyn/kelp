@@ -1661,17 +1661,17 @@ class Buoyancy:
                           "var_az, unless this is meant", UserWarning, stacklevel=3)
 
     def _warn_bed_plane(self, context) -> None:
-        """Warns where grains rest on a plane through the nodes and not on the bed of the mesh."""
-        if self.resuspend is not None and self._sigma and context.w_interp == "leastsq":
-            warnings.warn("modules.buoyancy: with numerics.w_interp: leastsq the depth of the water "
-                          "at a grain comes from a plane through the nodes around it, so grains rest "
+        """Warns where grains do not rest on the bed of the mesh, linear between its nodes."""
+        if self.resuspend is not None and self._sigma and context.w_interp != "barycentric":
+            warnings.warn(f"modules.buoyancy: with numerics.w_interp: {context.w_interp} the depth of "
+                          "the water at a grain is not that of the mesh at its place, so grains rest "
                           "above or below the bed of the mesh; valid: numerics.w_interp: barycentric",
                           UserWarning, stacklevel=3)
 
     def _mixing_note(self, context, w: Optional[np.ndarray] = None) -> Tuple[str, ...]:
         """With ``resuspend`` the line with the size of ``var_az`` in the first record; warns where
-        it cannot hold a grain in the water: ``largest A_z / slowest settling speed`` is the height
-        (m) up to which it carries one."""
+        it cannot hold a grain in the water: ``largest A_z / settling speed`` is the height (m) up
+        to which it carries one."""
         if self.resuspend is None or not context.az_enabled or not context.var_az:
             return ()
         az = getattr(context.first_record(), "az", None)
@@ -1681,10 +1681,11 @@ class Buoyancy:
         az = az[np.isfinite(az)]
         top = float(az.max()) if az.size else 0.0
         middle = float(np.median(az[az > 0.0])) if top > 0.0 else 0.0
-        sinks = w[w > 0.0] if w is not None else np.zeros(0)
-        if sinks.size and top < _MIXED_HEIGHT * float(sinks.min()):
+        falls = int(np.count_nonzero(top < _MIXED_HEIGHT * w)) if w is not None else 0
+        if falls:
             warnings.warn(f"modules.buoyancy: {context.var_az} is at most {top:.2g} m2/s in the first "
-                          "record, as good as no vertical mixing: a lifted grain sinks straight back; "
+                          f"record, as good as no vertical mixing for {falls} of {w.size} particles: "
+                          "when lifted they sink straight back; "
                           "check the variable (the viscosity of the ocean model times a small factor?) "
                           "and the record", UserWarning, stacklevel=3)
         return (f"vertical mixing: {context.var_az} in the first record: median {middle:.2g}, largest "

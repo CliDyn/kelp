@@ -116,7 +116,7 @@ with `side thickness: files`. With one record, or without a readable time, the r
   leaves a small error with tides. Shorter means make it smaller.
 - **A line between two records.** Fluxes and `J` are blended linearly, but a flux that changes linearly moves the surface along a curve. Within an
   interval an even cloud is therefore not exactly even: up to 4 % in a test with a jagged hourly tide, nothing measurable with a smooth one, and it
-  does not add up over the tides.
+  does not add up over the tides. The speed of a layer between two records, and with it the stress on the bed, has the same error.
 - **`J` and the fluxes are not made consistent.** `J` comes from `e3t`, W from the fluxes. A wrong side rule shows as the
   surface residual, not as a flow through the surface.
 - **Rain and evaporation** count as motion of the surface. No particle leaves or enters through it.

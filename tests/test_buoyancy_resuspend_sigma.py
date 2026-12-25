@@ -378,8 +378,9 @@ def test_the_threshold_in_the_log(depth, warned, tmp_path, capfd):
 # what a user is told before the run
 # ---------------------------------------------------------------------------
 
-def _told(folder, capfd, block, *, kv=None, w_sink=2.0e-3, **numerics):
-    """What ``kelp info`` prints and warns of a run in 10 m of water; ``kv``: its field, m2/s."""
+def _told(folder, capfd, block, *, kv=None, w_sink=2.0e-3, columns=((0.0,),), **numerics):
+    """What ``kelp info`` prints and warns of a run in 10 m of water; ``kv``: its field, m2/s;
+    ``columns``: the seed columns from 7 on, one value per grain."""
     from kelp.cli.main import main
     folder.mkdir()
     data = sc.sigma_file(folder / "c.nc", 10.0, [0.0] * 3, u=[0.3] * 10)
@@ -389,7 +390,8 @@ def _told(folder, capfd, block, *, kv=None, w_sink=2.0e-3, **numerics):
         data.unlink()
         ds.to_netcdf(data)
         numerics["diffusion"] = {"enabled": True, "az_enabled": True, "var_az": "Kv"}
-    cfg = sc.sigma_config(folder / "run", data, sc.seed_rows([10.0]),
+    seeds = sc.seed_rows([10.0] * len(columns[0]), columns=columns)
+    cfg = sc.sigma_config(folder / "run", data, seeds,
                           base._section(w_sink, resuspend=block), numerics=numerics)
     assert main(["info", str(cfg)]) == 0
     return " ".join("".join(capfd.readouterr()).split())
@@ -405,10 +407,15 @@ def test_a_roughness_in_millimetres_is_named(tmp_path, capfd):
 
 
 def test_the_plane_under_the_grains_is_named(tmp_path, capfd):
-    """The default way to the depth of the water at a grain gives a warning, ``barycentric`` none.
-    Mutant: the context without the option of the run."""
+    """Every way to the depth of the water at a grain but ``barycentric`` gives a warning that
+    names it, the default among them.
+    Mutants: the context without the option of the run; the warning for ``leastsq`` only."""
     said = "grains rest above or below the bed of the mesh"
-    assert said in _told(tmp_path / "plane", capfd, _block(0.12))
+    text = _told(tmp_path / "plane", capfd, _block(0.12))
+    assert said in text and "w_interp: leastsq" in text
+    for way in ("nearest", "idw"):
+        text = _told(tmp_path / way, capfd, _block(0.12), w_interp=way)
+        assert said in text and f"w_interp: {way}" in text
     assert said not in _told(tmp_path / "bed", capfd, _block(0.12), w_interp="barycentric")
 
 
@@ -423,3 +430,11 @@ def test_the_size_of_the_mixing_is_told(tmp_path, capfd):
     assert said not in text
     assert said in _told(tmp_path / "still", capfd, _block(0.12), kv=1.9e-4 * shape)
     assert said not in _told(tmp_path / "slow", capfd, _block(0.12), kv=1.9e-4 * shape, w_sink=1.0e-3)
+
+
+def test_the_grains_that_the_mixing_cannot_hold_are_counted(tmp_path, capfd):
+    """Sand (15 mm/s), silt and mud in one seed file: the field holds all but the sand.
+    Mutant: only the slowest grain looked at."""
+    text = _told(tmp_path / "classes", capfd, _block(0.12), kv=np.full(11, 1.9e-4), w_sink=COLUMN,
+                 columns=[[0.015, 1.8e-3, 5.0e-4]])
+    assert "as good as no vertical mixing for 1 of 3 particles" in text

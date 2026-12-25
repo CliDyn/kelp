@@ -13,7 +13,7 @@ It answers questions about the paths of grains: where the sand, silt or mud of a
 
 It does not answer how much the sea bed grows or is worn away. A particle stands for a grain, not for a layer of the bed, and the bed itself never changes (§8).
 
-The run must be 3-D and forward, with `bed_outcome: to_settled`. It needs the ocean velocity down to the bed and, in nearly every case, vertical mixing (`numerics.diffusion.az_enabled: true`). Without mixing a lifted grain sinks straight back, and KELP warns. The mixing coefficient of the ocean model (`var_az`) can be read on FESOM2, FESOM-C and NEMO; on HEALPix and MITgcm set a constant (`az_const`).
+The run must be 3-D and forward, with `bed_outcome: to_settled`. It needs the ocean velocity down to the bed and, in nearly every case, vertical mixing (`numerics.diffusion.az_enabled: true`). Without mixing a lifted grain sinks straight back, and KELP warns. The mixing coefficient of the ocean model (`var_az`) can be read on FESOM2, FESOM-C and NEMO; on HEALPix, MITgcm, Oceananigans and `lonlat_centre` set a constant (`az_const`).
 
 ## 2. Settling speed
 
@@ -63,7 +63,7 @@ One number holds for all grains. For one value per grain write `critical_stress:
 - `kelp info` prints the threshold as a current, the drag coefficient and `z_b` at the median depth. It warns when `roughness` is above 0.03 m: the value is then most likely in millimetres.
 - FESOM-C takes its own lowest layer to be at least its smallest water depth thick when it computes the friction at the bed. In very shallow water its stress is therefore smaller than the one here. To follow the ocean model with one number, give `drag_coefficient`.
 - Where the water is no deeper than `numerics.Dmin`, the bed counts as dry and no grain is lifted, with either key. Set `numerics.Dmin` and `numerics.z0b_min` to the values of the ocean model's own namelist (`Dmin`, `z0b_min`). KELP's defaults are 0.5 m and 0.1 m: in 0.4 m of water with a strong current nothing is lifted with them. `kelp info` names the depth; the log does not say during the run that the bed fell dry. A grain on a dry bed is written at `z = Dmin - z0b_min`, also where the file has less water than that.
-- Set `numerics.w_interp: barycentric`. It gives the depth of the water at the grain exactly as the mesh has it. The default `leastsq` lays a plane through the nodes around the grain: grains then rest up to half a metre above or below the bed of the mesh where it is 6 m deep, and about a metre on a tidal flat. KELP warns.
+- Set `numerics.w_interp: barycentric`. It gives the depth of the water at the grain exactly as the mesh has it. The default `leastsq` lays a plane through the nodes around the grain: grains then rest up to half a metre above or below the bed of the mesh where it is 6 m deep, and about a metre on a tidal flat. `nearest` and `idw` miss the bed by similar amounts. KELP warns with all three.
 - The stress on a tidal flat comes out too small. The speed near the bed is an average over the cells around the grain (always the least-squares plane, also with `uv_interp: barycentric`), and dry cells enter it with the speed zero that the ocean model writes there. In a run over one day on a flat with narrow channels silt was lifted 0.1 times per grain; with the speed of the cell itself it would have been 6 times. Away from dry cells the number of lifts agreed with the formula within 4 %. So do not draw conclusions on flats that fall dry.
 
 ## 4. `rate` and `height`
@@ -110,7 +110,7 @@ The effect falls fast with depth. Over sand of 0.2 mm (critical stress 0.18 N m�
 
 ## 7. Reading the result
 
-- `z` is the depth below the surface of the water. On FESOM-C and on NEMO output with moving layers this is the surface of the moment, so the `z` of a grain at rest goes up and down with the tide although the grain does not move. For a fixed height add the water level to `mode.sample_vars` (`[eta]`) and take `z - eta`, the depth below the mean level.
+- `z` is the depth below the surface of the water. On FESOM-C and on output with moving layers (NEMO, Oceananigans) this is the surface of the moment, so the `z` of a grain at rest goes up and down with the tide although the grain does not move. Sampled variables (`mode.sample_vars`) have no value while a grain rests, the water level included: for a fixed height take the water level from the output of the ocean model at the place of the grain and subtract it from `z`.
 - With `var_az`, `kelp info` prints the median and the largest value of the field in the first record, and warns when it is too small to hold a grain in the water.
 - `status` is 7 (`SETTLED`) for a grain at rest and 1 (`ALIVE`) for one in the water. A lifted grain has status 1 again.
 - `buoyancy_n_lifts` holds how often each grain was lifted. The log gives the sum and the number of grains that were never lifted. When nothing was lifted, compare the printed threshold with the currents, and check the unit of the critical stress (N m⁻²).
@@ -136,7 +136,7 @@ A grain can settle many times, so `alive_to_settled` counts arrivals, not grains
 - Grains do not clump or break up: with `w_sink` the speed stays the same for the whole run.
 - Sand that rolls or hops along the bed is not described. A resting grain does not move.
 - The stock of the bed has no limit, and grains neither bury each other nor protect each other.
-- The sea bed does not change, neither its height nor its roughness. The depth of the water above it changes with the tide only on NEMO output with moving layers ([nemo/moving_layers.md](nemo/moving_layers.md)) and on FESOM-C; elsewhere the waves act on the depth at rest, which matters where the tide is a large part of the depth.
+- The sea bed does not change, neither its height nor its roughness. The depth of the water above it changes with the tide only on output with moving layers (NEMO, [nemo/moving_layers.md](nemo/moving_layers.md), and Oceananigans, [oceananigans.md](oceananigans.md)) and on FESOM-C; elsewhere the waves act on the depth at rest, which matters where the tide is a large part of the depth.
 - Next to cells that fall dry the stress is too small, because their zero speed enters the average (§3).
 - Meshes with z-levels (FESOM2, HEALPix with `healpix_geometry: dual`), meshes with the velocity on the cell sides (NEMO with `nemo_grid: cgrid`, MITgcm, Oceananigans, `lonlat_centre`) and sigma layers (FESOM-C) only. FESOM 1.4, 2-D and backward runs are refused, and so are `integrator: rk45`, `temporal_reconstruction: pchip` and, on sigma layers, a `mode.max_levels` that leaves out the lowest layer.
 
