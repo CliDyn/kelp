@@ -49,9 +49,10 @@ or `periodic_lat` (the periodic fold moves a particle without a path between its
 two positions), and the usual errors of the section ([§7.5](../configuration/statistics_checks.md) of the configuration
 reference).
 
-**Who is counted.** The steps of a line crossing ([§4](clock_and_status.md)): mobile before the step
-(`ALIVE` or `SURFACED`), not `OUTSIDE` or `NOT_RELEASED` after the beaching hook
+**Who is counted.** The steps of a line crossing ([§4](clock_and_status.md)): `ALIVE`, `SURFACED`
+or `SETTLED` before the step, not `OUTSIDE` or `NOT_RELEASED` after the beaching hook
 (`ALIVE`, `BEACHED`, `EXPIRED`, `SURFACED`, `SETTLED` or `RETIRED`), and moved.
+A grain that is lifted off the bed (`modules.buoyancy.resuspend`) so counts on `down` with its way up.
 A step from the
 position before the step to the position after the hook is the straight segment
 of [§5.4](places.md) in the chart of degrees, lifted continuously across the antimeridian;

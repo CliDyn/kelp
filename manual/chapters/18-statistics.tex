@@ -194,7 +194,7 @@ Item & Particles that count in a step & Position and time of the contribution \\
 \midrule
 \code{counts} & post-hook status in the item's status set (default \code{ALIVE}; \conf{alive\_and\_beached}; or a configured list of declared status names) &
 the post-step position, at the step end \\
-\code{crossings}, \code{horizon\_}\allowbreak\code{crossings} & mobile before the step (\code{ALIVE} or \code{SURFACED}), not \code{OUTSIDE} or \code{NOT\_RELEASED} after it, and moved & the crossing point, at the crossing instant \\
+\code{crossings}, \code{horizon\_}\allowbreak\code{crossings} & \code{ALIVE}, \code{SURFACED} or \code{SETTLED} before the step, not \code{OUTSIDE} or \code{NOT\_RELEASED} after it, and moved & the crossing point, at the crossing instant \\
 \code{failures} & status change from before to after: \code{ALIVE}$\to$\code{BEACHED}/\code{OUTSIDE},
 \code{BEACHED}$\to$\code{ALIVE}, plus expiry and declared module-status transitions & the post-step position (for a
 reverted step the position the particle was kept at), at the step end \\
@@ -287,8 +287,9 @@ after \code{expired} when \conf{time.max\_age\_days} is set):
     \code{IMMOBILE\_STATUSES} to \code{MOBILE\_STATUSES} clears the record and increments \code{resuspensions},
     and \code{ALIVE}$\leftrightarrow$\code{SURFACED} leaves the record alone (\cref{sec:stats-end-record}).
   \item \code{crossings}, \code{horizon\_crossings} and \code{face\_transports} count moved steps whose
-    pre-step status is mobile (\code{ALIVE} or \code{SURFACED}) and whose post-hook status is neither
-    \code{OUTSIDE} nor \code{NOT\_RELEASED}.
+    pre-step status is \code{ALIVE}, \code{SURFACED} or \code{SETTLED} and whose post-hook status is neither
+    \code{OUTSIDE} nor \code{NOT\_RELEASED}. A \code{SETTLED} particle moves only up and down: when it is lifted
+    off the bed, and with a bed whose depth changes with the sea level (moving layers).
   \item \code{sums} stays restricted to \code{ALIVE} (both ends \code{ALIVE} for \code{delta\_<name>}):
     \code{SURFACED}, \code{SETTLED} and \code{RETIRED} particles are not summed.
   \item The six item types \code{field\_events}, \code{field\_excursions}, \code{regions}, \code{age\_moments},
@@ -2727,8 +2728,8 @@ is \code{[east, north]}, and the families are stored in this order whatever the 
 \code{vertical: \{depth\_bins\}} in a two-dimensional run (a scalar axis is accepted there), and the item together
 with \conf{numerics.periodic\_lon} or \conf{periodic\_lat}. The item makes the store format~2.
 
-\paragraph{The steps.} A step counts as for a section line: the particle is mobile (\code{ALIVE} or
-\code{SURFACED}) before it and neither \code{OUTSIDE} nor \code{NOT\_RELEASED} after the beaching hook and
+\paragraph{The steps.} A step counts as for a section line: the particle is \code{ALIVE},
+\code{SURFACED} or \code{SETTLED} before it and neither \code{OUTSIDE} nor \code{NOT\_RELEASED} after the beaching hook and
 status resolution, and it moved. The step runs from the
 pre-step to the post-hook geographic position (also on a rotated mesh), in the run's order of steps.
 

@@ -4,7 +4,7 @@
 # waves), on a FESOM2 mesh with hourly currents.
 #
 # One seed row per grain; columns 7 and 8 carry its class:
-#   lon lat depth release_s 0 0 settling_speed_m_s critical_stress_N_m2
+#   lon lat depth release_s 1 0 settling_speed_m_s critical_stress_N_m2
 #   fine sand, 0.2 mm:  1.5e-2  0.176     (settling: Cheng 1997;
 #   coarse silt, 63 um: 1.8e-3  0.12       stress: Soulsby and Whitehouse 1997)
 #   mud flocs:          0.5e-3  0.5       (assumed: ask the owner)

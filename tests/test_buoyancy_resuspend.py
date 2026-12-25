@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import copy
 import math
+import re
 import sys
 import warnings
 from pathlib import Path
@@ -482,6 +483,33 @@ def test_statistics_count_the_way_back(tmp_path):
                            "alive_to_settled"]
 
 
+def test_vertical_crossings_count_the_lifts(tmp_path):
+    """Grains that fall and are lifted through a depth 1.5 m above the bed: ``face_transports`` and
+    ``horizon_crossings`` give the ways down and up of the records, and the net number is the
+    change of the number of grains below that depth.  Mutant: a step that begins at rest left
+    out -> red (hundreds of ways down, no way up of a lift)."""
+    from kelp.statistics.read import open_statistics
+    n, edge = 100, 48.5
+    items = {"grids": {"g": {"lonlat": {"lon": [-180.0, 180.0, 90.0], "lat": [-80.0, 90.0, 85.0]}}},
+             "depth_bins": {"layers": [0.0, edge, 60.0]},
+             "items": [{"name": "faces", "type": "face_transports", "grid": "g", "by": [],
+                        "faces": ["down"], "vertical": {"depth_bins": "layers"}},
+                       {"name": "horizon", "type": "horizon_crossings", "depth": edge,
+                        "by": ["direction"]}]}
+    _run(_config(tmp_path / "run", _channel(tmp_path, [0.3] * 3), cm.seed_rows([49.0] * n),
+                 _section(2.0e-3, _resuspend(height=3.0), seed=5), dt=300.0, steps=40,
+                 output="out.zarr", statistics=items))
+    z = _records(tmp_path / "run" / "out.zarr")["z"]
+    below = np.concatenate([np.ones((n, 1), dtype=bool), z > edge], axis=1)
+    down = int((~below[:, :-1] & below[:, 1:]).sum())
+    up = int((below[:, :-1] & ~below[:, 1:]).sum())
+    assert up > 100
+    store = open_statistics(str(tmp_path / "run" / "out_stats.zarr"))
+    assert store.items["horizon"]["count"].values.tolist() == [down, up]
+    net = store.items["faces"]["down"].sum(["lat", "lon"]).values.tolist()
+    assert net == [0, down - up, 0] and down - up == int(below[:, -1].sum()) - n
+
+
 def test_a_resting_grain_expires_at_its_age(tmp_path):
     """With ``time.max_age_days`` a grain at rest expires at its age as one in the water does, its
     reason cleared, and ``failures`` counts it: the ends close over the particles.  Without the
@@ -728,6 +756,25 @@ def test_the_log_says_how_many_were_lifted(stress, said, tmp_path, capfd):
     _run(_config(tmp_path / "run", _channel(tmp_path, [0.3] * 3), cm.seed_rows([50.0] * 4),
                  _section(resuspend=_resuspend(stress, rate=1.0)), steps=3))
     assert said in capfd.readouterr().out
+
+
+@pytest.mark.parametrize("rest, warned", [(3000.0, False), (11.1, True)])
+def test_short_rests_warn_at_the_end(rest, warned, tmp_path, capfd):
+    """Grains lifted again after less than a step at rest: the end of the run says which share of
+    the lifts came in the first step at rest and by how much the time in the water is too short
+    at most, which holds for the hand calculation; with long rests no warning.
+    Mutant: the status of the same step in place of the one before -> red (no such lift)."""
+    u, fall = 0.3, 1.0 / (2.0 * 0.015)
+    rate = 1.0 / rest / (_tau(u) / 0.12 - 1.0)
+    texts = [t for t in _run(_config(
+        tmp_path / "run", _channel(tmp_path, [u] * 3), cm.seed_rows([50.0] * 300),
+        _section(0.015, _resuspend(rate=rate)), dt=60.0, steps=100)) if "first step at rest" in t]
+    assert len(texts) == int(warned) and "first step at rest (this job)" in capfd.readouterr().out
+    if warned:
+        most = float(re.search(r"up to about (\d+)%", texts[0]).group(1)) / 100.0
+        status = _records(tmp_path / "run" / "out.nc")["status"][:, 20:]
+        short = 1.0 - float((status == ALIVE).mean()) / (fall / (rest + fall))
+        assert 0.3 < short < most + 0.03
 
 
 @pytest.mark.parametrize("hours, warned", [(4, True), (3, False)])

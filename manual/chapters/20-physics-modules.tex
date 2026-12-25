@@ -1509,7 +1509,10 @@ $h_{\text{lift}}$ = \conf{height} (\si{\metre}), and the grain leaves when $u_1 
 time $t_1 = -\ln(1-u_1)/\bigl(r\max(\tau/\tau_{\text{cr}}-1,0)\bigr)$ before its end, and the grain has fallen since then, so
 that the new depth is $z_{\text{new}} + w_{\text{sink}}\,t_1$; a grain that is back on the bed by then stays at rest and is not
 counted. A grain drifts in whole steps, and this fall keeps the mean time in the water right where a flight is shorter than
-a step. With mixing an error of first order in $\dt$ remains: choose $w_{\text{sink}}\lvert\dt\rvert \le h_{\text{lift}}/3$. The pair $(u_1, u_2)$
+a step and a rest is many steps long. A grain is never lifted in the step in which it settles, so where rests are short
+the time in the water comes out too short: with a chance $q$ to be lifted in a step at rest by up to about $q/2$ of it.
+The share $q$ of the lifts then comes in the first step at rest; the end of a run gives this share and warns above
+\SI{30}{\percent}. With mixing an error of first order in $\dt$ remains: choose $w_{\text{sink}}\lvert\dt\rvert \le h_{\text{lift}}/3$. The pair $(u_1, u_2)$
 is uniform in $[0, 1)$ and comes from stream \code{"resuspend": 2}, keyed as that of \conf{reentrain}, so that
 shards, resumed runs and any number of threads give the same bytes. Under a steady stress the share of grains that has
 not left does not depend on $\dt$. In the record of a lift the three velocity components are NaN; the

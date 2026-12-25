@@ -162,13 +162,15 @@ modules:
     step. If it is still above the bed then, it becomes `ALIVE` (`1`) with reason `NONE` (`0`) at this depth; else it
     stays at rest and is not counted. In a strong current a grain leaves the bed several times in one step: the time is
     that of the last lift. A grain drifts in whole steps, and this keeps the mean time in the water right
-    where a flight is shorter than a step. In this record `vel_u`, `vel_v` and `vel_w` are NaN: the grain moves from the next step on.
+    where a flight is shorter than a step and a rest is many steps long. Where rests are short the time in the water
+    comes out too short, because a grain is never lifted in the step in which it settles ([sediment.md](../sediment.md) §6). In this record `vel_u`, `vel_v` and `vel_w` are NaN: the grain moves from the next step on.
   - *Draws:* two uniforms from one call on the stream `resuspend` (stream `2`), keyed as those of `reentrain`: shards,
     resumed runs and any number of threads give the same bytes.
   - *Output:* `buoyancy_n_lifts` (`int32`, one value per particle: how often it was lifted, kept in the restart); the log gives
     the sum and the number of particles never lifted.
   - *Warnings:* no vertical mixing (`az_enabled: false`); grains that fall further in one step than half of `height`
-    (not with `law`), with a step that is short enough.
+    (not with `law`), with a step that is short enough; at the end of the run, with `law` too, when more than 30 % of the
+    lifts came in the first step at rest, with the largest error this makes in the time in the water.
   - *Age:* with `time.max_age_days` a grain at rest expires at its age as one in the water does (`failure_reason`
     then 0). Without `resuspend` a settled particle stays `SETTLED`.
   - *Statistics:* `failures` has the transition `settled_to_alive` and, with a maximum age, `settled_to_expired`;
@@ -176,9 +178,7 @@ modules:
     and counts it in `resuspensions`.
   - *Threshold as a speed:* `kelp info` and the start of a run print `sqrt(critical_stress / (1025 ·
     drag_coefficient))` in cm/s, a range for a seed column.
-  - *Warnings (the run goes on):* records of the velocity more than 3 h apart (peaks of the stress are lost); `height`
-    below the fall of one step, `w_sink · |dt|`, with the number of such particles (not with `law`, whose speed is
-    known only during the run).
+  - *Warnings (the run goes on):* records of the velocity more than 3 h apart (peaks of the stress are lost).
   - *Waves (`waves`, optional; `null` or left out: the current alone, as above):* see the next point.
   - *Critical stress of clean silt and sand:* `kelp.modules.buoyancy.critical_stress_soulsby_whitehouse1997(diameter,
     density)` (Soulsby and Whitehouse 1997, Proc. Pacific Coasts and Ports '97, 149–154). For quartz (2650 kg m⁻³)

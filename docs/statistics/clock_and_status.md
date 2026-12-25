@@ -102,8 +102,8 @@ this step is ALIVE before it, at its release position.
 |---|---|---|
 | `counts` | after the step in the item's status set (default `ALIVE`; `ALIVE` and `BEACHED` with `status: alive_and_beached`; or any configured list of status names, below) | at the post-step position, at the step end |
 | `sums` | after the step ALIVE (both ends ALIVE for `delta_<name>`), on sampled steps (`every_steps`, `min_follow_up_days`) | at the post-step position, with step-end samples |
-| `crossings`, `horizon_crossings` | mobile before the step (`ALIVE` or `SURFACED`), not `OUTSIDE` or `NOT_RELEASED` after it (`ALIVE`, `BEACHED`, `EXPIRED`, `SURFACED`, `SETTLED` or `RETIRED`), and moved | at the crossing point, at the crossing instant `(g, frac)` |
-| `face_transports` | mobile before the step (`ALIVE` or `SURFACED`), not `OUTSIDE` or `NOT_RELEASED` after it, and moved (the steps of `crossings`) | at each face the step crosses, at the crossing instant `(g, frac)` ([§6.15](transports.md)) |
+| `crossings`, `horizon_crossings` | `ALIVE`, `SURFACED` or `SETTLED` before the step, not `OUTSIDE` or `NOT_RELEASED` after it (`ALIVE`, `BEACHED`, `EXPIRED`, `SURFACED`, `SETTLED` or `RETIRED`), and moved | at the crossing point, at the crossing instant `(g, frac)` |
+| `face_transports` | `ALIVE`, `SURFACED` or `SETTLED` before the step, not `OUTSIDE` or `NOT_RELEASED` after it, and moved (the steps of `crossings`) | at each face the step crosses, at the crossing instant `(g, frac)` ([§6.15](transports.md)) |
 | `field_events` | crossings: ALIVE before the step, ALIVE or BEACHED after it, and moved; status events also catch releases, gaps, beaching, exits and resuspensions ([§6.5](field_events.md); refused next to declared module statuses) | at the crossing point and instant `(g, frac)`; hold events are binned at the pass |
 | `field_excursions` | the steps and status events of `field_events` ([§6.20](field_excursions.md); refused next to declared module statuses) | an interval is binned at its end instant, its label at its begin |
 | `failures` | a status change from before to after the step: ALIVE→BEACHED, ALIVE→OUTSIDE, BEACHED→ALIVE (resuspension); with `time.max_age_days` also ALIVE→EXPIRED and BEACHED→EXPIRED; with declared module statuses also the transitions listed below | at the post-step position — for a reverted step the position the particle was kept at — at the step end |
@@ -215,9 +215,11 @@ corresponding labels in code order (6, 7, 8) after the base entries (and after
   record and increments `resuspensions`; changes between `ALIVE` and `SURFACED`
   leave the record alone ([§6.12](per_particle.md)).
 - `crossings`, `horizon_crossings` and `face_transports` count any moved step
-  whose pre-step status is mobile (`ALIVE` or `SURFACED`) and whose post-hook
+  whose pre-step status is `ALIVE`, `SURFACED` or `SETTLED` and whose post-hook
   status is not `OUTSIDE` or `NOT_RELEASED` (`ALIVE`, `BEACHED`, `EXPIRED`,
-  `SURFACED`, `SETTLED` or `RETIRED`, [§6.15](transports.md)). On a crossing row of a `SURFACED`
+  `SURFACED`, `SETTLED` or `RETIRED`, [§6.15](transports.md)). A `SETTLED` particle moves only
+  up and down: when it is lifted off the bed (`modules.buoyancy.resuspend`), and with a bed whose depth changes
+  with the sea level (moving layers). On a crossing row of a `SURFACED`
   particle, `log_properties: [w]` carries the flow's vertical velocity `w`,
   blended to the crossing from the two step-end samples like every logged
   property, each taken at the particle's depth (`z = 0` at an end where it is

@@ -1331,15 +1331,21 @@ def _log_property_attrs(properties: Sequence[str],
     return out
 
 
+#: The pre-step statuses of an eligible crossing step.
+_CROSSING_PRE: Tuple[int, ...] = MOBILE_STATUSES + (_SETTLED,)
 #: The post-hook statuses of an eligible crossing step: every status but
 #: OUTSIDE (a failed step reverts the position) and NOT_RELEASED.
 _CROSSING_POST: Tuple[int, ...] = (_ALIVE, _BEACHED, _EXPIRED, _SURFACED, _SETTLED, _RETIRED)
 
 
 def _crossing_eligible(view: StepView) -> np.ndarray:
-    """bool ``(P,)``: pre-step status mobile (ALIVE or SURFACED,
-    ``MOBILE_STATUSES``), post-hook status ALIVE, BEACHED, EXPIRED, SURFACED,
-    SETTLED or RETIRED (not OUTSIDE), and moved.
+    """bool ``(P,)``: pre-step status ALIVE, SURFACED or SETTLED, post-hook
+    status ALIVE, BEACHED, EXPIRED, SURFACED, SETTLED or RETIRED (not
+    OUTSIDE), and moved.
+
+    A SETTLED particle moves only where it is lifted off the bed or where the
+    bed under it changes its depth (moving layers); both are vertical, and
+    without them the way up of a grain would be missing beside its fall.
 
     A particle released in the step is ALIVE in the pre-step state, at its
     release position.  A particle that expires keeps its position in that
@@ -1347,7 +1353,7 @@ def _crossing_eligible(view: StepView) -> np.ndarray:
     filter: an unmoved particle cannot change a side.  The statuses 6-8
     exist only in a run whose modules declare them.
     """
-    ok = in_set(view.status0, MOBILE_STATUSES) & in_set(view.status1, _CROSSING_POST)
+    ok = in_set(view.status0, _CROSSING_PRE) & in_set(view.status1, _CROSSING_POST)
     if ok.any():
         ok &= view.moved
     return ok

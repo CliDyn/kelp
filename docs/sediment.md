@@ -65,7 +65,7 @@ In shallow water waves often lift more than the current. The block `resuspend.wa
 
 - `hs`, the significant wave height in m, and the period in s are read. `period_kind` names the period: `tm02` (zero-crossing period, the default) or `tp` (peak period, which is divided by 1.28).
 - `grain_diameter` (m) is the size of the grains that make the bed rough. It is needed, and it can be a seed column. On a bed of mud any value up to 63 Âµm gives the same stress, because such a bed is smooth to the waves; coarser grains make it larger.
-- Look at the name of the period in the file (`ncdump -h`). `sea_surface_wave_period_at_variance_spectral_density_maximum` (often `VTPK`, `pp1d`) is the peak period: `tp`. Read as `tm02` it makes the stress too large, by a sixth at 5 m and nearly twice at 30 m for waves of 1.5 m and 6 s. KELP cannot see this mistake.
+- Look at the name of the period in the file (`ncdump -h`). `sea_surface_wave_period_at_variance_spectral_density_maximum` (often `VTPK`, `pp1d`) is the peak period: `tp`. Read as `tm02` it makes the stress too large, for waves of 1.5 m and 6 s by 5 to 15 % at 5 m (more over mud than over sand) and nearly twice at 30 m. KELP cannot see this mistake.
 - The file must cover the whole run. For a long run on a short record set `time.on_exhausted: cycle`: the waves then repeat together with the currents ([aux_streams/repeating.md](aux_streams/repeating.md)). Take whole tidal periods, two weeks for example, so that the tide goes on smoothly.
 
 Where the height or the period is missing, or the period is 0, the current acts alone. `buoyancy_n_no_waves` counts these steps for each particle, and the log gives the sum. A wave height of 0 with a valid period is a calm sea and is not counted. When many steps are counted, the wave file does not cover the coast: say so in the result.
@@ -84,7 +84,7 @@ The effect falls fast with depth. Over sand of 0.2 mm (critical stress 0.18 N mâ
   | 5 s | 0.075 m | 0.147 m/s | 0.074 m/s |
   | by hand | | 0.149 m/s | 0.074 m/s |
 
-  Where the stress is many times the critical stress and a grain rests for less than one step, the time in the water can come out a third too short. Test with half the step.
+- **Time step against the rest on the bed:** a grain is never lifted in the step in which it settles. Where the stress is several times the critical stress, a grain rests for only a few steps, and its time in the water comes out too short, also with the step chosen above: by about a tenth when a grain has a chance of 0.2 to be lifted in a step at rest, by up to 40 % when it is lifted almost at once. The end of the run counts the lifts that came in the first step at rest and warns above 30 %, with the largest error this can make. Then take a smaller `dt` and compare with half the step.
 - **Layers:** a second warning says that a grain crosses a large part of a layer in one step. It is often stricter than needed. Test with half the step ([running.md](running.md), "Time step").
 
 ## 7. Reading the result
@@ -101,6 +101,7 @@ In the statistics of a run (`statistics:`, [statistics.md](statistics.md)):
 |---|---|
 | How many are in the water and at rest, over days or months | `budget` by window; for the changes within a tide use the trajectories |
 | Where grains came to rest and where they were lifted | `failures` by cell: the transitions `alive_to_settled` and `settled_to_alive` |
+| How many grains pass a depth, up and down | `face_transports` with `faces: [down]` (net), `horizon_crossings` by `direction`: a lift counts as a way up |
 | Where grains lie at the end | `end_record: true`: `end_status` `settled` with `end_lon`, `end_lat`; `resuspensions` counts the lifts |
 
 A grain can settle many times, so `alive_to_settled` counts arrivals, not grains. For the final deposit use `end_record`. The items `regions`, `age_moments`, `along_path`, `pair_separation`, `field_events` and `field_excursions` are refused in a run with settling grains.

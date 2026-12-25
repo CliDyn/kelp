@@ -82,7 +82,10 @@ height]`` above the bed, never above the top of the column, at the time that
 the same draw gives (``-ln(1 - u1)/r`` before the end of the step: the last
 of the lifts in the step), and falls with ``w_sink`` until that end; one that
 is back on the bed by then stays ``SETTLED``.  The way of a grain counts in whole steps, and this makes
-the mean time in the water right also where a flight is shorter than a step.
+the mean time in the water right also where a flight is shorter than a step,
+as long as a grain rests for many steps.  A grain is never lifted in the step
+in which it settles, so where rests are short the time in the water comes out
+too short; the end of a run says by how much (:class:`_RestWatch`).
 Both uniforms come from one draw keyed as that of ``reentrain``, in the stream
 ``resuspend`` (2).  How often a grain was lifted and still in the water at the
 end of the step is written as ``buoyancy_n_lifts``.  In such a run a grain at rest
@@ -191,6 +194,8 @@ NU_WATER = 1.36e-6
 #: the peak period of a sea over its zero-crossing period (Soulsby 2006)
 PEAK_TO_ZERO_CROSSING = 1.28
 PI = 3.141592653589793
+#: the share of lifts in the first step at rest above which the end of a run warns
+EARLY_LIFTS_MAX = 0.3
 
 
 # ---------------------------------------------------------------------------
@@ -258,7 +263,7 @@ def _lift_off(at_rest, tau, tau_c, lift_rate, lift_height, w_sink, z_top, z_bot,
     than the step).  From the height ``lift_height * u2`` the grain falls since then with
     ``w_sink``; one that is back on the bed stays at rest and is not lifted.  So the time in the
     water, which counts in whole steps, is right on average, also where a flight is shorter than
-    a step.
+    a step, when the rests are many steps long.
     """
     rate = lift_rate * ops.maximum(tau / tau_c - 1.0, 0.0)
     leaves = at_rest & (u1 < 1.0 - ops.exp(-dt * rate))
@@ -1024,6 +1029,44 @@ def _parse_law(raw: Mapping[str, Any]) -> Optional[SettlingLaw]:
 # The module
 # ---------------------------------------------------------------------------
 
+class _RestWatch:
+    """How many of the lifts of one leg took a grain that had settled in the step before.
+
+    A grain is not lifted in the step in which it settles.  With a chance ``q`` to be lifted in a
+    step at rest, that step at rest too many takes the share ``q / 2`` of its time in the water
+    when a flight is shorter than a step, and less when it is longer.  The first step at rest is
+    where the share ``q`` of the lifts happens, so this share is counted.  In memory only.
+    """
+
+    def __init__(self, dt: float) -> None:
+        self.dt = abs(float(dt))
+        self.lifts = self.early = 0
+        self._status = self._count = None
+
+    def update(self, arrays: Mapping[str, np.ndarray]) -> None:
+        status, count = np.array(arrays["status0"]), np.array(arrays[_N_LIFTS])
+        if self._status is not None:             # a grain at rest at the first step came earlier
+            lifted = count != self._count
+            self.lifts += int(np.count_nonzero(lifted))
+            self.early += int(np.count_nonzero(lifted & (self._status != 7)))
+        self._status, self._count = status, count
+
+    def summary(self) -> Optional[str]:
+        """The line with the share; warns above :data:`EARLY_LIFTS_MAX`.  None without lifts."""
+        if not self.lifts:
+            return None
+        share = self.early / self.lifts
+        if share > EARLY_LIFTS_MAX:
+            warnings.warn(
+                f"modules.buoyancy: grains rest on the bed for only a few steps before they are "
+                f"lifted again ({share:.0%} of the lifts came in the first step at rest): their time "
+                f"in the water comes out too short, by up to about {0.5 * share:.0%}; valid: a "
+                f"smaller numerics.dt (now {self.dt:g} s), and compare with half the step",
+                UserWarning, stacklevel=2)
+        return (f"buoyancy: {share:.0%} of the lifts took a grain in its first step at rest "
+                "(this job)")
+
+
 class Buoyancy:
     """Settling or rising particles: a per-particle ``w_sink`` (m/s, positive down), set at release
     or computed every step by a settling law, and the outcomes at the sea surface and the bed (the
@@ -1445,9 +1488,9 @@ class Buoyancy:
         if low:
             warnings.warn(f"modules.buoyancy: {low} of {w.size} particles fall further in one step "
                           f"(w_sink*dt) than half of resuspend.height ({height:g} m): their time in "
-                          "the water comes out too short, by about a fifth where they fall the "
-                          f"whole height; dt of {0.3 * height / float(w.max()):.2g} s keeps the "
-                          "error near 5 %", UserWarning, stacklevel=3)
+                          "the water comes out too short where they are lifted often (the end of the "
+                          f"run says by how much); valid: dt of {0.3 * height / float(w.max()):.2g} s "
+                          "or less", UserWarning, stacklevel=3)
 
     def _warn_no_mixing(self, context) -> None:
         """Warns when grains are lifted into water without vertical mixing."""
@@ -1543,6 +1586,10 @@ class Buoyancy:
                 f"{law.described(' ', units=True)}")
         return Preflight(constants=constants, notes=(note,) + self._absorbed_note(context)
                          + self._lift_notes(context))
+
+    def leg_monitor(self, dt: float) -> Optional[_RestWatch]:
+        """With ``resuspend`` the watch on rests shorter than a few steps (:class:`_RestWatch`)."""
+        return None if self.resuspend is None else _RestWatch(dt)
 
     def leg_summary(self, arrays: Mapping[str, np.ndarray]) -> Optional[str]:
         """The totals of the counters for the run log; None without them."""
