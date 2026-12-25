@@ -248,7 +248,7 @@ def _pressure(g):
 
 
 REFUSED = {
-    "faces": (lambda g: g.expand_dims(face=2), ["'face'", "several faces"]),
+    "faces": (lambda g: g.expand_dims(face=2), ["XG ('XG',) does not have the dimension 'face'"]),
     "one tile": (lambda g: g.assign_attrs(Nx=24, Ny=10), ["12 x 10 of the 24 x 10", "gluemncbig"]),
     "pascal": (lambda g: g.assign_coords(Z=("Z", g.Z.values, {"units": "Pa"})),
                ["Z is in Pa", "pressure"]),

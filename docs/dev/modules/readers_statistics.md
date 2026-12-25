@@ -113,6 +113,10 @@
   of cell corners. Used by `readers/mitgcm/`, `readers/oceananigans/` and
   `readers/lonlat_centre/`. Notes:
   [readers/cgrid.md](../readers/cgrid.md).
+- **`readers/_tiles.py`** — grids stored as several tiles: `corners_from_sw`,
+  `join_corners`, `sides_across`, `without_corner`, `tile_dim`, `tiles_first`. Used by
+  `readers/_records.py` and `readers/mitgcm/`. Notes:
+  [readers/cgrid.md](../readers/cgrid.md).
 - **`readers/_records.py`** — files and records of readers with speeds on the cell
   sides: `files`, `open_raw_file`, `is_time`, `decode`, `join`, `held`, `holders`,
   `with_dims`, `open_scalars`, `side_speeds`, `cell_scalars`. Used by the same
@@ -133,8 +137,8 @@
   user page [../nemo.md](../../nemo.md).
 - **`readers/mitgcm/`** — MITgcm (a package: `_declare.py` with `DECLARATION`;
   `_grid.py` with `Grid`, `ReaderData`, `load_grid`, `build_mesh`; `reader.py`
-  with `MitgcmReader`; lazy `__init__.py`): single-face longitude-latitude or
-  curvilinear grids with fixed z-levels and partial bottom cells at rest
+  with `MitgcmReader`; lazy `__init__.py`): longitude-latitude or curvilinear
+  grids of one face or several tiles (`readers/_tiles.py`) with fixed z-levels and partial bottom cells at rest
   (mesh via `readers/_raster.py`, files and records via `readers/_records.py`, W
   via `readers/_sides.py`), joined
   `pkg/mnc` NetCDF and `xmitgcm` NetCDF/Zarr, regional boxes and global

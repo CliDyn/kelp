@@ -1,5 +1,5 @@
 """MITgcm reader (``mesh.type: mitgcm``): one face of a longitude-latitude or
-curvilinear grid with fixed z-levels, 2-D and 3-D.
+curvilinear grid, or several tiles (cubed sphere, llc), with fixed z-levels, 2-D and 3-D.
 
 The files are those of the model's NetCDF package (mnc), joined over the tiles,
 or what xmitgcm writes (NetCDF or Zarr).  Velocities stay on the west and south
@@ -23,6 +23,7 @@ from .. import _detect_engine, register, set_meshpath
 from .._records import (cell_scalars, decode, files, held, is_time, join, open_raw_file, open_scalars,
                         side_speeds, with_dims)
 from .._sides import SideStreams, refuse_other_times, velocity_names, w_from_side_fluxes
+from .._tiles import tile_dim, tiles_first
 from .._w_source import no_water_w
 from ._grid import GRID_NAMES, TIME_DIMS, ReaderData, build_mesh, find, load_grid
 
@@ -52,11 +53,33 @@ def _velocity_name(raws: list, names: tuple, key: str, given: Optional[str], hin
     return found[0]
 
 
+def _level_dim(da: xr.DataArray) -> Optional[str]:
+    """The dimension of the levels of ``(time[, z][, tile], y, x)``."""
+    return da.dims[1] if da.ndim - (tile_dim(da.dims) is not None) == 4 else None
+
+
+def _refuse_other_tiles(da: xr.DataArray, what: str, tile: Optional[str], want, of: str,
+                        head: str = _HEAD) -> None:
+    """Refuse a variable without the tiles of ``of``, or with other ones, told by their numbers."""
+    own = tile_dim(da.dims)
+    if (own is None) != (tile is None):
+        raise ValueError(f"{head}: {what} has the dimensions {da.dims}, "
+                         + (f"{of} has {tile!r}, which counts the tiles" if own is None else
+                            f"but {of} has no tiles")
+                         + ": all files of a run must have the same tiles")
+    if own is None or want is None or own not in da.coords:
+        return
+    have = da[own].values
+    if not np.array_equal(have, want):
+        raise ValueError(f"{head}: {what} has the tiles {have}, {of} {want}: the tiles must be the "
+                         "same ones in the same order")
+
+
 def _scalar(da: xr.DataArray, u: xr.DataArray, v: xr.DataArray, levels: dict) -> xr.Variable:
-    """A sampled variable with the dimensions ``(time[, z], y, x)``; refused unless
+    """A sampled variable with the dimensions ``(time[, z][, tile], y, x)``; refused unless
     it lies at the cell centres, in U's layers or without levels."""
-    layers = u.dims[1] if u.ndim == 4 else None
-    if da.ndim == 4 and da.dims[1] != layers and da.shape[1] == 1:
+    layers, own = _level_dim(u), _level_dim(da)
+    if own is not None and own != layers and da.shape[1] == 1:
         if "level" in levels and levels["level"][1][0] != 1:
             raise ValueError(f"MITgcm reader: {da.name} holds level {levels['level'][1][0]:g} alone; a "
                              "sampled variable has all layers, or is one of the surface")
@@ -64,18 +87,25 @@ def _scalar(da: xr.DataArray, u: xr.DataArray, v: xr.DataArray, levels: dict) ->
     if da.dims[-1] == u.dims[-1] or da.dims[-2] == v.dims[-2]:
         raise ValueError(f"MITgcm reader: {da.name} {da.dims} lies on the sides or corners of the "
                          "cells; only variables at the cell centres can be sampled")
-    if da.ndim == 4 and da.dims[1] != layers:
-        raise ValueError(f"MITgcm reader: {da.name} has the levels {da.dims[1]}, U has "
+    own = _level_dim(da)
+    if own is not None and own != layers:
+        raise ValueError(f"MITgcm reader: {da.name} has the levels {own}, U has "
                          f"{layers or 'none'}; only variables in the layers of U, or without levels, "
                          "can be sampled")
-    return with_dims(da, ("time", "z", "y", "x")[:da.ndim - 2] + ("y", "x"))
+    return with_dims(da, _names(da, "y", "x"))
+
+
+def _names(da: xr.DataArray, row: str, column: str) -> tuple:
+    """The dimensions of ``da`` under the names of the reader."""
+    return (("time",) + ("z",) * (_level_dim(da) is not None)
+            + ("tile",) * (tile_dim(da.dims) is not None) + (row, column))
 
 
 def _levels(raws: list, da: xr.DataArray) -> dict:
     """What the file of a variable says about its levels: the depths ``z`` and the
     level numbers ``level`` (from 1) of a diagnostics stream."""
     raw = next(r for r in raws if da.name in r.variables)
-    dims = da.dims[1:2] if da.ndim == 4 else ()
+    dims = tuple(filter(None, [_level_dim(da)]))
     names = {"z": find(raw, "Z", "RC"), "level": find(raw, "diag_levels")}
     return {k: (("z",)[:len(dims)], raw[n].values) for k, n in names.items()
             if n is not None and raw[n].dims == dims}
@@ -153,7 +183,8 @@ class MitgcmReader(SideStreams):
         -------
         xr.Dataset
             ``u (time[, z], y, xg)``, ``v (time[, z], yg, x)`` and the scalars
-            ``(time[, z], y, x)`` under their own names; the attribute
+            ``(time[, z], y, x)`` under their own names, with several tiles all with the dimension
+            ``tile`` before the rows; the attribute
             ``scalar_sources`` names the files of those from ``scalar_paths``
             (:func:`kelp.readers.scalar_sources`).
         """
@@ -168,7 +199,10 @@ class MitgcmReader(SideStreams):
         v_name = _velocity_name(v_raws, _V, "var_v", getattr(mode_cfg, "var_v", None),
                                 "" if v_path else "; where V has files of its own, set data.ncinput_v")
         u, v = (join(r, n, _HEAD, TIME_DIMS, three_d) for r, n in ((raws, u_name), (v_raws, v_name)))
-        if u.ndim not in (3, 4) or u.dims[1:-2] != v.dims[1:-2]:
+        tile = tile_dim(u.dims)
+        tiles = u[tile].values if tile is not None and tile in u.coords else None
+        _refuse_other_tiles(v, v_name, tile, tiles, u_name)
+        if u.ndim - (tile is not None) not in (3, 4) or u.dims[1:-2] != v.dims[1:-2]:
             raise ValueError(f"MITgcm reader: {u_name} {u.dims} and {v_name} {v.dims} must both be "
                              "(time, level, y, x) or (time, y, x) with the same levels")
         refuse_other_times(_HEAD, v_name, v["time"].values, u_name, u["time"].values)
@@ -176,6 +210,7 @@ class MitgcmReader(SideStreams):
         _refuse_other_levels(v, _levels(v_raws, v), u, levels)
 
         def take(da, found):
+            _refuse_other_tiles(da, da.name, tile, tiles, u_name)
             own = _levels(found, da)
             out = _scalar(da, u, v, own)
             if "z" in out.dims:
@@ -187,14 +222,16 @@ class MitgcmReader(SideStreams):
         scalars, sources = open_scalars(
             scalar_names if scalar_names is not None else getattr(mode_cfg, "sample_vars", None),
             (paths, raws), (s_paths, s_raws), u,
-            (u.shape[-2], v.shape[-1]),             # U and V may have one column or row more
+            # U and V may have one column or row more
+            (() if tile is None else u.shape[-3:-2]) + (u.shape[-2], v.shape[-1]),
             take, head=_HEAD, time_dims=TIME_DIMS, three_d=three_d)
-        z = ("z",)[:u.ndim - 3]
-        data = {"u": with_dims(u, ("time", *z, "y", "xg")), "v": with_dims(v, ("time", *z, "yg", "x")),
+        data = {"u": with_dims(u, _names(u, "y", "xg")), "v": with_dims(v, _names(v, "yg", "x")),
                 **scalars}
 
         holders = [r for r in raws if u_name in r.variables]
         coords = {"time": u["time"].variable, **levels}
+        if tiles is not None:
+            coords["tile"] = "tile", tiles
         coords.update({new: (new, da[old].values) for new, da, old in (
             ("xg", u, u.dims[-1]), ("yg", v, v.dims[-2])) if old in da.coords})
         t, step = u["time"].values, find(holders[0], "iter")
@@ -241,16 +278,29 @@ class MitgcmReader(SideStreams):
                 break
         return [(path, partial(opener, path)) for _, path in sorted(found, key=lambda f: f[0])]
 
+    @classmethod
+    def open_stream(cls, spec, mesh, mode_cfg, *, vector_roles=()) -> xr.Dataset:
+        ds = super().open_stream(spec, mesh, mode_cfg, vector_roles=vector_roles)
+        rd = mesh.reader_data
+        for n in ds.data_vars:
+            _refuse_other_tiles(ds[n], str(n), rd.tile, rd.tiles, "the grid",
+                                f"data.aux_streams.{spec.name}")
+        return ds
+
     @staticmethod
     def _open_stream_file(path) -> xr.Dataset:
         raw = xr.open_dataset(path, engine=_detect_engine(path), decode_times=False)
         dim = next((d for d in raw.dims if is_time(d, TIME_DIMS)), "time")
+        for n in [n for n in raw.data_vars if raw[n].dims[:1] == (dim,) and tile_dim(raw[n].dims)]:
+            raw[n] = tiles_first(raw[n], single=(dim,))
         return raw if dim == "time" else raw.rename({dim: "time"})
 
     @staticmethod
     def _stream_shapes(mesh, role) -> list:
         if not isinstance(mesh.reader_data, ReaderData):
             return []
+        if mesh.reader_data.tile is not None:
+            return [mesh.reader_data.shape]
         ny, nx = mesh.reader_data.shape
         more = (0, 1) if role in ("u", "v") else (0,)       # a joined file has one more corner
         return [(ny + a, nx + b) for a in more for b in more]
@@ -264,7 +314,13 @@ class MitgcmReader(SideStreams):
         """Refuse records of another grid or of the wrong levels; read the first one
         (``keep_gaps`` as for :meth:`read_velocities`)."""
         rd = mesh.reader_data
-        ny, nx = rd.shape
+        ny, nx = rd.shape[-2:]
+        _refuse_other_tiles(ds["u"], "U", rd.tile, rd.tiles, "the grid")
+        for name in ("u", "v") if rd.tile is not None else ():
+            if ds[name].shape[-3:] != rd.shape:
+                has, want = (" x ".join(map(str, n)) for n in (ds[name].shape[-3:], rd.shape))
+                raise ValueError(f"MITgcm reader: {name.upper()} has {has} points, the grid {want} cells: "
+                                 "files of another grid, or with the sides at the joints twice")
         for name in ("u", "v"):
             got = ds[name].shape[-2:]
             if got[0] - ny not in (0, 1) or got[1] - nx not in (0, 1):
@@ -305,11 +361,10 @@ class MitgcmReader(SideStreams):
         """One record.  ``keep_gaps``: U and V are ice speeds; an open side without a number
         stays NaN, and speeds that are not on the U and V points are refused."""
         rd, three_d = mesh.reader_data, bool(getattr(mode_cfg, "Fdrift3D", False))
-        ny, nx = rd.shape
         closed = (np.arange(ds.sizes["z"])[:, None] >= rd.side_levels if three_d
                   else rd.side_levels == 0)
-        out = side_speeds(ds, timestep, rd.used[:rd.n_u], rd.used[rd.n_u:] - ny * nx, (ny, nx), closed,
-                          head=_HEAD, three_d=three_d,
+        out = side_speeds(ds, timestep, rd.used[:rd.n_u], rd.used[rd.n_u:] - int(np.prod(rd.shape)),
+                          rd.shape[-2:], closed, head=_HEAD, three_d=three_d,
                           dtype=np.float32 if velocity_float32 else np.float64,
                           names=velocity_names(mode_cfg), keep_gaps=keep_gaps)
         w = None

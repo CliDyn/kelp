@@ -151,6 +151,7 @@ Entries: [modules/readers_statistics.md](modules/readers_statistics.md).
 | `readers/_declare.py` | options and layout a reader declares | [readers/interface](readers/interface.md), [config](config.md) |
 | `readers/_sides.py` | array helpers for C-grid readers | [readers/cgrid](readers/cgrid.md) |
 | `readers/_raster.py` | the mesh from quadrilateral cells or a raster of cell corners | [readers/cgrid](readers/cgrid.md) |
+| `readers/_tiles.py` | corners and joints of grids stored as several tiles | [readers/cgrid](readers/cgrid.md) |
 | `readers/_records.py` | files, joined variables and records of readers with speeds on the cell sides | [readers/cgrid](readers/cgrid.md) |
 | `readers/structured.py` | rectangular index grid to a mesh of quadrilaterals | [readers/cgrid](readers/cgrid.md) |
 | `readers/nemo/` | NEMO | [readers/cgrid](readers/cgrid.md) |

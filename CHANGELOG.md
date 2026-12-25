@@ -36,6 +36,10 @@ the tracker was developed privately from 2026-06.
   MITgcm, Oceananigans, currents at cell centres). The speed of every cell side follows straight lines between the centres of its
   layers, with the thickness of its own partial lowest layer. `docs/vertical.md` §2.1 has a comparison with the particles of a model
   and says when to take which. The default `layer` gives the same tracks as before.
+- **MITgcm grids of several tiles** (`mesh.type: mitgcm`, a dimension `tile` or `face`): the llc grids, ECCO v4 among them, and the
+  cubed sphere, as ECCO and xmitgcm write them, whole or some of the tiles. The joints follow from the positions of the corners. A
+  grid that holds a pole needs `mesh.rotation: fesom2`. Cells at the rim of the set whose east or north side is in no file are left
+  out, and the `mesh layout` line counts them.
 - For readers: a `load_mesh` with the parameters `mode_cfg` or `data_cfg` gets these sections, `ReaderDeclaration.computes_w`,
   and the mesh of a raster in one call, `kelp.readers._raster.build_raster_mesh`
   (`docs/writing_a_cgrid_reader/mesh.md` §1).
