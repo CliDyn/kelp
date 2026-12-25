@@ -132,7 +132,7 @@ cgrid_modules:
   - src/kelp/engine/coast.py:water_neighbors
   - src/kelp/engine/coast.py:crossed_land
   doc: docs/cgrid_modules.md
-  verified_at: '5728126'
+  verified_at: 4a4bb97
 configuration:
   code:
   - src/kelp/core/config.py:load_config
@@ -153,7 +153,7 @@ configuration_data:
   - src/kelp/readers/maps.py:load_bed
   - src/kelp/engine/maps.py:info_lines
   doc: docs/configuration/data.md
-  verified_at: a85431d
+  verified_at: 4a4bb97
 configuration_diffusion_and_beaching:
   code:
   - src/kelp/core/config.py:DiffusionConfig
@@ -175,13 +175,13 @@ configuration_mesh:
   - src/kelp/readers/oceananigans/_declare.py
   - src/kelp/readers/lonlat_centre/_declare.py
   doc: docs/configuration/mesh.md
-  verified_at: a85431d
+  verified_at: 4a4bb97
 configuration_mode:
   code:
   - src/kelp/core/config.py:ModeConfig
   - src/kelp/readers/_w_source.py
   doc: docs/configuration/mode.md
-  verified_at: a85431d
+  verified_at: 4a4bb97
 configuration_module_bgc_traits:
   code:
   - src/kelp/modules/bgc_traits.py:BgcTraits
@@ -853,7 +853,7 @@ dev_readers_cgrid:
   - src/kelp/readers/lonlat_centre/_grid.py:load
   - src/kelp/readers/lonlat_centre/_declare.py
   doc: docs/dev/readers/cgrid.md
-  verified_at: 6f5f142
+  verified_at: 4a4bb97
 dev_readers_fesom:
   code:
   - src/kelp/readers/fesom2.py:Fesom2Reader
@@ -893,7 +893,7 @@ dev_readers_interface:
   - src/kelp/readers/_w_source.py
   - src/kelp/readers/__init__.py:load_run_mesh
   doc: docs/dev/readers/interface.md
-  verified_at: a85431d
+  verified_at: 4a4bb97
 dev_readers_streams:
   code:
   - src/kelp/readers/streams.py:combine_source_variables
@@ -1006,7 +1006,7 @@ dev_testing:
   code:
   - tests/conftest.py
   doc: docs/dev/testing.md
-  verified_at: 10e7923
+  verified_at: 4a4bb97
 dev_tracking:
   code:
   - src/kelp/tracking.py:run_tracking
@@ -1272,6 +1272,14 @@ localization:
   - src/kelp/core/mesh.py:_gh_sample_stats
   doc: docs/localization.md
   verified_at: a85431d
+lonlat_centre:
+  code:
+  - src/kelp/readers/lonlat_centre/reader.py:LonLatCentreReader
+  - src/kelp/readers/lonlat_centre/_grid.py:load
+  - src/kelp/readers/_w_source.py
+  - src/kelp/readers/lonlat_centre/_declare.py
+  doc: docs/lonlat_centre.md
+  verified_at: 4a4bb97
 mitgcm:
   code:
   - src/kelp/readers/mitgcm/reader.py:MitgcmReader
@@ -1280,22 +1288,6 @@ mitgcm:
   - src/kelp/readers/mitgcm/_declare.py
   doc: docs/mitgcm.md
   verified_at: a85431d
-oceananigans:
-  code:
-  - src/kelp/readers/oceananigans/reader.py:OceananigansReader
-  - src/kelp/readers/oceananigans/_grid.py:load_grid
-  - src/kelp/readers/oceananigans/_grid.py:build_mesh
-  - src/kelp/readers/oceananigans/_declare.py
-  doc: docs/oceananigans.md
-  verified_at: b8d292a
-lonlat_centre:
-  code:
-  - src/kelp/readers/lonlat_centre/reader.py:LonLatCentreReader
-  - src/kelp/readers/lonlat_centre/_grid.py:load
-  - src/kelp/readers/_w_source.py
-  - src/kelp/readers/lonlat_centre/_declare.py
-  doc: docs/lonlat_centre.md
-  verified_at: b8d292a
 mitgcm_inputs:
   code:
   - src/kelp/readers/mitgcm/reader.py:MitgcmReader
@@ -1354,7 +1346,7 @@ nemo_moving_layers:
   - src/kelp/readers/_sides.py:close_surface
   - src/kelp/numerics/side_velocity.py:side_step_3d
   doc: docs/nemo/moving_layers.md
-  verified_at: 6f5f142
+  verified_at: 4a4bb97
 nemo_preparing_files:
   code:
   - src/kelp/readers/nemo/reader.py:NemoReader
@@ -1386,6 +1378,14 @@ nemo_vertical_and_mixing:
   - src/kelp/engine/coast.py:stopped_on_the_way
   doc: docs/nemo/vertical_and_mixing.md
   verified_at: 23ec6ed
+oceananigans:
+  code:
+  - src/kelp/readers/oceananigans/reader.py:OceananigansReader
+  - src/kelp/readers/oceananigans/_grid.py:load_grid
+  - src/kelp/readers/oceananigans/_grid.py:build_mesh
+  - src/kelp/readers/oceananigans/_declare.py
+  doc: docs/oceananigans.md
+  verified_at: 4a4bb97
 oil:
   code:
   - src/kelp/modules/oil.py:Oil
@@ -1799,7 +1799,7 @@ vertical:
   - src/kelp/numerics/vertical_uv.py:uv_bracket
   - src/kelp/readers/_w_source.py
   doc: docs/vertical.md
-  verified_at: f1238c6
+  verified_at: 4a4bb97
 w_reconstruction:
   code:
   - src/kelp/w_reconstruct.py:reconstruct_w
@@ -1816,7 +1816,7 @@ writing_a_cgrid_reader:
   - src/kelp/side_checks.py:refuse_run
   - tests/_side_reader.py:SideReader
   doc: docs/writing_a_cgrid_reader.md
-  verified_at: 23ec6ed
+  verified_at: 4a4bb97
 writing_a_cgrid_reader_checks_and_tests:
   code:
   - src/kelp/core/side_grid.py:check_side_grid
@@ -1834,7 +1834,7 @@ writing_a_cgrid_reader_declaration:
   - src/kelp/readers/_sides.py:SideStreams
   - src/kelp/readers/_sides.py:refuse_speeds_on_land
   doc: docs/writing_a_cgrid_reader/declaration.md
-  verified_at: 23ec6ed
+  verified_at: 4a4bb97
 writing_a_cgrid_reader_example:
   code:
   - src/kelp/core/side_grid.py:SideGrid
@@ -1853,7 +1853,7 @@ writing_a_cgrid_reader_mesh:
   - src/kelp/core/side_grid.py:check_side_grid
   - src/kelp/readers/_sides.py:compact_sides
   doc: docs/writing_a_cgrid_reader/mesh.md
-  verified_at: 23ec6ed
+  verified_at: 4a4bb97
 writing_a_cgrid_reader_records:
   code:
   - src/kelp/readers/_sides.py:gather
@@ -1861,4 +1861,4 @@ writing_a_cgrid_reader_records:
   - src/kelp/readers/_sides.py:az_at_interfaces
   - src/kelp/readers/_sides.py:refuse_other_times
   doc: docs/writing_a_cgrid_reader/records.md
-  verified_at: 23ec6ed
+  verified_at: 4a4bb97
