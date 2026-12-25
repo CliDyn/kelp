@@ -1,7 +1,11 @@
 """What the MITgcm reader declares."""
-from .._declare import ReaderDeclaration
+from .._declare import MeshOption, ReaderDeclaration
 
 DECLARATION = ReaderDeclaration(
+    # no file tells how the layers of a run moved.  "rstar": all layers stretch with the sea
+    # surface (select_rStar > 0); "off": layers at rest; None: at rest too, but the transport form
+    # UVELMASS, VVELMASS is refused
+    mesh_options=(MeshOption("moving_layers", None, (None, "off", "rstar"), record_default=False),),
     velocity_layout=lambda options: "side",
     scalar_files=lambda options: True,
     computes_w=lambda options: True,

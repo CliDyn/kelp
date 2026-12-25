@@ -20,13 +20,11 @@ import xarray as xr
 
 from ...core.io import VelocityField
 from ...core.mesh import Mesh
-from ...core.side_grid import MovingLayers
 from .. import _render_datetime64, register, set_meshpath
 from .._records import (cell_scalars, decode, files, join, open_raw_file, open_scalars, side_speeds,
                         uneven_records, with_dims)
-from .._sides import (close_surface, refuse_other_times, side_stretch, velocity_names,
-                      w_from_side_fluxes)
-from .._w_source import no_water_w
+from .._sides import (layers_that_move, refuse_other_times, side_stretch, stretch_of_height,
+                      velocity_names, vertical_velocity)
 from ._grid import (CENTRE, ETA, HEAD, MEANS, ON_U, ON_V, build_mesh, load_grid, means, outer_flow,
                     span, velocity_name)
 
@@ -164,37 +162,17 @@ def _surface_height(raws: list, given: Optional[str], u: xr.DataArray) -> Option
 
 def _stretch(ds: xr.Dataset, timestep: int, mesh: Mesh) -> np.ndarray:
     """``J = 1 + eta / H`` of every cell in one record, 1 on land."""
-    n, J = mesh.sides.n_wet, np.ones(mesh.n_elements)
-    eta = ds["eta"].isel(time=timestep).values.reshape(-1)[mesh.reader_data.cells[:n]]
-    J[:n] += eta.astype(np.float64) / mesh.sides.az_columns[1][:n]
-    bad = ~(np.isfinite(J) & (J > 0))
-    if bad.any():
-        e = int(np.argmax(bad))
-        raise ValueError(f"{HEAD}: the sea surface is no number above the floor in "
-                         f"{np.count_nonzero(bad)} cells of the record of {ds['time'].values[timestep]}, "
-                         f"the first one at {mesh.elem_center_lon[e]:.4f}, {mesh.elem_center_lat[e]:.4f}")
-    return J
+    eta = ds["eta"].isel(time=timestep).values.reshape(-1)[mesh.reader_data.cells[:mesh.sides.n_wet]]
+    return stretch_of_height(eta, mesh.sides, HEAD, ds["time"].values[timestep], mesh)
 
 
 def _decide_moving_layers(ds: xr.Dataset, mesh: Mesh) -> None:
     """Set ``mesh.sides.moving`` for the dataset; up to six uneven records tell how far the
     layers are stretched."""
     n = ds.sizes["time"]
-    J = [_stretch(ds, k, mesh) for k in uneven_records(n)]
-    least, most = min(float(a.min()) for a in J), max(float(a.max()) for a in J)
-    print(f"  moving layers: J from {least:.5f} to {most:.5f} ({len(J)} of {n} records), side "
-          "thickness: column rule, plain mean of eta")
-    mesh.sides = replace(mesh.sides, moving=MovingLayers("column", least, most))
-
-
-def _vertical_velocity(u: np.ndarray, mesh: Mesh, mode_cfg) -> np.ndarray:
-    """w (m/s, positive down) from the fluxes of the speeds ``u`` on the sides; through the moving
-    interfaces where the layers move; 0 under ``mode.w_source: zero``."""
-    if no_water_w(mode_cfg):
-        return np.zeros((u.shape[0] + 1, mesh.n_elements), u.dtype)
-    w = w_from_side_fluxes(u, mesh.sides)
-    return (close_surface(w, mesh.sides) if mesh.sides.moving is not None else w).astype(u.dtype,
-                                                                                         copy=False)
+    mesh.sides = replace(mesh.sides, moving=layers_that_move(
+        [_stretch(ds, k, mesh) for k in uneven_records(n)], n, "column",
+        "column rule, plain mean of eta"))
 
 
 @register("oceananigans")
@@ -419,7 +397,7 @@ class OceananigansReader:
             u *= side_stretch(stretch, mesh.sides, "column", weights=np.ones(mesh.n_elements))
         return VelocityField(
             u=u, v=np.empty(0, u.dtype), eta=np.zeros(mesh.n_nodes), uv_layout="side",
-            w=_vertical_velocity(u, mesh, mode_cfg) if three_d else None, stretch=stretch,
+            w=vertical_velocity(u, mesh.sides, mode_cfg) if three_d else None, stretch=stretch,
             scalars=(OceananigansReader.read_scalar_fields(ds, timestep, mesh, sample_vars, mode_cfg)
                      if sample_vars else None))
 

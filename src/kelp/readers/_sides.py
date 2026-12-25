@@ -7,8 +7,10 @@ the arrays of :class:`~kelp.core.side_grid.SideGrid` from them, :func:`gather`
 brings a record into the same compact form, :func:`w_from_side_fluxes` gives the
 vertical velocity, :func:`az_at_interfaces` the vertical diffusivity down to the
 floor of every cell.  For layers that move with the sea surface :func:`cell_stretch`
-gives the stretch of the cells, :func:`side_stretch` that of the sides, and
-:func:`close_surface` the flow through the moving interfaces.
+gives the stretch of the cells from the thickness of their layers, :func:`stretch_of_height`
+from the sea surface height, :func:`side_stretch` that of the sides, and
+:func:`close_surface` the flow through the moving interfaces; :func:`vertical_velocity`
+and :func:`layers_that_move` do what is the same in every reader of such layers.
 :func:`refuse_other_times` compares the records of a variable from files of its own
 with those of U.  :class:`SideStreams` gives a reader the auxiliary
 stream on the run's own cells and sides: the sea ice of the model.
@@ -21,12 +23,13 @@ sides.
 from __future__ import annotations
 
 import dataclasses
-from typing import Optional, Tuple
+from typing import Optional, Sequence, Tuple
 
 import numpy as np
 import xarray as xr
 
-from ..core.side_grid import E, N, S, W, SideGrid
+from ..core.side_grid import E, MovingLayers, N, S, W, SideGrid
+from ._w_source import no_water_w
 
 
 def compact_sides(point_ids: np.ndarray, signs: np.ndarray, n_ring: int
@@ -214,6 +217,50 @@ def cell_stretch(e3: np.ndarray, sides: SideGrid, record: str) -> Tuple[np.ndarr
     return stretch, uneven
 
 
+def stretch_of_height(eta: np.ndarray, sides: SideGrid, head: str, record, mesh) -> np.ndarray:
+    """The stretch ``J = 1 + eta / H`` of every column, ``H`` its depth at rest.
+
+    Parameters
+    ----------
+    eta : np.ndarray, (n_wet,)
+        Sea surface height (m) of the wet cells at one instant, 0 at rest.
+    sides : SideGrid
+        The cells, with ``vertical``.
+    head, record, mesh
+        For the message: what it begins with, the time of the record, the positions.
+
+    Returns
+    -------
+    np.ndarray, (E,) float64
+        ``VelocityField.stretch``; 1 in dry cells.
+
+    Raises
+    ------
+    ValueError
+        A wet cell whose surface is no number above its floor.
+    """
+    n, J = sides.n_wet, np.ones(sides.cell_levels.size)
+    J[:n] += eta.astype(np.float64) / sides.az_columns[1][:n]
+    bad = ~(np.isfinite(J) & (J > 0))
+    if bad.any():
+        e = int(np.argmax(bad))
+        raise ValueError(f"{head}: the sea surface is no number above the floor in "
+                         f"{np.count_nonzero(bad)} cells of the record of {record}, "
+                         f"the first one at {mesh.elem_center_lon[e]:.4f}, {mesh.elem_center_lat[e]:.4f}")
+    return J
+
+
+def layers_that_move(stretches: Sequence[np.ndarray], n_records: int, source: str, said: str
+                     ) -> MovingLayers:
+    """``SideGrid.moving`` of a run from the stretch of the cells in some of its ``n_records``
+    records, with the line of the log.  ``source``: where the thickness of the sides comes from
+    (``MovingLayers.side_thickness``); ``said``: the same for the line."""
+    least, most = min(float(J.min()) for J in stretches), max(float(J.max()) for J in stretches)
+    print(f"  moving layers: J from {least:.5f} to {most:.5f} ({len(stretches)} of {n_records} "
+          f"records), side thickness: {said}")
+    return MovingLayers(source, least, most)
+
+
 #: the rules of :func:`side_stretch`
 SIDE_RULES = ("layer", "column")
 
@@ -303,6 +350,16 @@ def close_surface(w: np.ndarray, sides: SideGrid) -> np.ndarray:
     for k in range(zw.size - 1):
         np.subtract(w[k, :n], (1.0 - zw[k] / depth) * top, out=out[k, :n], where=k < levels)
     return out
+
+
+def vertical_velocity(u: np.ndarray, sides: SideGrid, mode_cfg) -> np.ndarray:
+    """w (m/s, positive down, ``(K+1, E)`` of the dtype of ``u``) from the fluxes of the speeds
+    ``u`` on the sides; through the moving interfaces where the layers move; 0 under
+    ``mode.w_source: zero``."""
+    if no_water_w(mode_cfg):
+        return np.zeros((u.shape[0] + 1, sides.cell_levels.size), u.dtype)
+    w = w_from_side_fluxes(u, sides)
+    return (close_surface(w, sides) if sides.moving is not None else w).astype(u.dtype, copy=False)
 
 
 def surface_residual(top: Tuple[np.ndarray, np.ndarray], stretch: Tuple[np.ndarray, np.ndarray],

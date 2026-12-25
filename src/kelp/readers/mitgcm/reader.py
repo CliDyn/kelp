@@ -1,10 +1,17 @@
 """MITgcm reader (``mesh.type: mitgcm``): one face of a longitude-latitude or
-curvilinear grid, or several tiles (cubed sphere, llc), with fixed z-levels, 2-D and 3-D.
+curvilinear grid, or several tiles (cubed sphere, llc), with z-levels at rest or stretched with
+the sea surface (r*), 2-D and 3-D.
 
 The files are those of the model's NetCDF package (mnc), joined over the tiles,
 or what xmitgcm writes (NetCDF or Zarr).  Velocities stay on the west and south
 sides of the cells (``uv_layout="side"``); the vertical velocity comes from
-their fluxes through the open sides, with the layer thicknesses at rest.
+their fluxes through the open sides.
+
+``mesh.moving_layers: rstar`` (Adcroft and Campin 2004): a cell is ``J = 1 + ETAN / H`` times as
+thick as at rest, a side by the mean of the change of its two cells, weighted by their areas.
+``UVELMASS``, ``VVELMASS``, the speeds times the open part of the side at that moment, are divided
+by the part at rest: with moving layers that is the speed the core asks for, with no rule for the
+side, and it holds for means too.
 """
 from __future__ import annotations
 
@@ -21,15 +28,25 @@ from ...core.io import VelocityField
 from ...core.mesh import Mesh
 from .. import _detect_engine, register, set_meshpath
 from .._records import (cell_scalars, decode, files, held, is_time, join, open_raw_file, open_scalars,
-                        side_speeds, with_dims)
-from .._sides import SideStreams, refuse_other_times, velocity_names, w_from_side_fluxes
+                        side_speeds, uneven_records, with_dims)
+from .._sides import (SideStreams, layers_that_move, refuse_other_times, side_stretch,
+                      stretch_of_height, velocity_names, vertical_velocity)
 from .._tiles import tile_dim, tiles_first
-from .._w_source import no_water_w
 from ._grid import GRID_NAMES, TIME_DIMS, ReaderData, build_mesh, find, load_grid
 
 _HEAD = "MITgcm reader"
 _U = ("UVEL", "U", "uVeltave")
 _V = ("VVEL", "V", "vVeltave")
+_ETA = ("ETAN", "Eta")
+#: sea level corrected for steric change, ice load or air pressure: not the surface of the layers
+_NOT_ETA = ("SSH", "SSHIBC", "SSHNOIBC")
+_WHICH = ("rstar if the model ran with r* (select_rStar above 0: all layers stretch with the sea "
+          "surface), off for any other run")
+
+
+def _times_hfac(name: str) -> bool:
+    """The variable is a velocity times the open part ``hFac`` of its side (transport form)."""
+    return name.upper().endswith("MASS")
 
 
 def _velocity_name(raws: list, names: tuple, key: str, given: Optional[str], hint: str = "") -> str:
@@ -39,12 +56,7 @@ def _velocity_name(raws: list, names: tuple, key: str, given: Optional[str], hin
         raise KeyError(f"mode.{key}: {given!r} is not in the files, which hold {held(raws)}{hint}")
     found = [given] if given else list(dict.fromkeys(
         v for n in names for r in raws for v in [find(r, n)] if v is not None))
-    mass = found or [v for r in raws for v in [find(r, names[0] + "MASS")] if v is not None]
-    if mass and mass[0].upper().endswith("MASS"):
-        raise ValueError(f"MITgcm reader: {mass[0]} is the velocity times hFac, no velocity; give "
-                         f"{names[0]}. Without it: divide UVELMASS by hFacW and VVELMASS by hFacS of the "
-                         "grid file where these are above zero, and write the results as UVEL and VVEL "
-                         "(docs/mitgcm/inputs.md section 2)")
+    found = found or [v for r in raws for v in [find(r, names[0] + "MASS")] if v is not None][:1]
     if not found:
         raise ValueError(f"MITgcm reader: none of {', '.join(names)} is in the files, which hold "
                          f"{held(raws)}; set mode.{key}{hint}")
@@ -73,6 +85,44 @@ def _refuse_other_tiles(da: xr.DataArray, what: str, tile: Optional[str], want, 
     if not np.array_equal(have, want):
         raise ValueError(f"{head}: {what} has the tiles {have}, {of} {want}: the tiles must be the "
                          "same ones in the same order")
+
+
+def _refuse_transport_form(u_name: str, v_name: str, moving_layers: Optional[str]) -> None:
+    """Refuse the transport form without ``mesh.moving_layers``, and beside a velocity."""
+    mass = [n for n in (u_name, v_name) if _times_hfac(n)]
+    if mass and moving_layers is None:
+        raise ValueError(f"MITgcm reader: {mass[0]} is the velocity times hFac of that moment, and no "
+                         "file tells how the layers of the run moved: set mesh.moving_layers, then the "
+                         "reader will divide UVELMASS by hFacW and VVELMASS by hFacS of the grid file "
+                         f"where these are above zero; valid: {_WHICH}. Or give {_U[0]} and {_V[0]}")
+    if len(mass) == 1:
+        raise ValueError(f"MITgcm reader: {mass[0]} is the velocity times hFac, "
+                         f"{v_name if mass[0] == u_name else u_name} the velocity; name two variables "
+                         "of one kind in mode.var_u and mode.var_v")
+
+
+def _height_name(raws: list, given: Optional[str]) -> str:
+    """The name of the model's sea surface height in the files."""
+    if given and given.upper() in _NOT_ETA:
+        raise ValueError(f"MITgcm reader: mode.var_eta: {given} is the sea level corrected for steric "
+                         "change, ice load or air pressure, not the surface that stretches the layers; "
+                         "valid: ETAN")
+    have = list(dict.fromkeys(v for n in ((given,) if given else _ETA) for r in raws
+                              for v in [n if n in r.variables else None if given else find(r, n)] if v))
+    if len(have) > 1:
+        raise ValueError(f"MITgcm reader: the files hold {' and '.join(have)}; set mode.var_eta")
+    if not have:
+        raise ValueError(f"MITgcm reader: mesh.moving_layers: rstar needs the sea surface height of the "
+                         f"model, {given or 'ETAN'}, on the times of U, in the files of data.ncinput or "
+                         f"data.ncinput_scalars, which hold {held(raws)}; {', '.join(_NOT_ETA)} cannot "
+                         "take its place")
+    return have[0]
+
+
+def _stretch(ds: xr.Dataset, timestep: int, mesh: Mesh) -> np.ndarray:
+    """``J = 1 + ETAN / H`` of every cell in one record, 1 on land."""
+    eta = cell_scalars(ds, timestep, mesh.reader_data.cells, mesh.sides.cell_levels, ["eta"], False)["eta"]
+    return stretch_of_height(eta[:mesh.sides.n_wet], mesh.sides, _HEAD, ds["time"].values[timestep], mesh)
 
 
 def _scalar(da: xr.DataArray, u: xr.DataArray, v: xr.DataArray, levels: dict) -> xr.Variable:
@@ -136,31 +186,36 @@ class MitgcmReader(SideStreams):
             lon, lat = rotate_lonlat(grid.lon, grid.lat, euler_matrix(*angles))
             grid = replace(grid, lon=lon, lat=lat)
         mesh = build_mesh(grid, "mitgcm", r_earth=mesh_cfg.r_earth)
+        mesh.reader_data = replace(mesh.reader_data,
+                                   moving_layers=mesh_cfg.options.get("moving_layers"))
         mesh.rotation_angles = angles
         return mesh
 
     @staticmethod
     def mesh_layout(mesh) -> str:
-        return mesh.reader_data.layout
+        rd = mesh.reader_data
+        return rd.layout + (f"; mesh.moving_layers: {rd.moving_layers}" if rd.moving_layers else "")
 
     @staticmethod
     def check_run(mesh, config) -> None:
         """Refuse the keys of ``mode`` this reader does not act on."""
-        mode = config.mode
+        mode, rstar = config.mode, mesh.reader_data.moving_layers == "rstar"
         bad = [f"mode.{key}" for key, wrong in (
             ("sigma_layer", mode.sigma_layer not in (None, 0)), ("sigma_mean", mode.sigma_mean),
-            ("var_w", mode.var_w), ("var_eta", mode.var_eta),
+            ("var_w", mode.var_w), ("var_eta", mode.var_eta and not rstar),
             ("w_positive", mode.w_positive != "auto")) if wrong]
         if bad:
             raise ValueError(f"mesh.type mitgcm does not support {', '.join(bad)}: a 2-D run uses the "
-                             "top level, and W comes from the fluxes of U and V; remove the keys")
+                             "top level, and W comes from the fluxes of U and V; remove the keys"
+                             + (" (mode.var_eta is read with mesh.moving_layers: rstar)"
+                                if "mode.var_eta" in bad else ""))
         if mode.Fdrift3D and not mesh.reader_data.has_levels:
             raise ValueError("mode.Fdrift3D: hFacC of the grid file has no levels; set "
                              "mode.Fdrift3D: false or give the grid with all levels")
 
     @staticmethod
     def open_dataset(path, v_path=None, w_path=None, mode_cfg=None, scalar_paths=None,
-                     scalar_names=None) -> xr.Dataset:
+                     scalar_names=None, mesh=None) -> xr.Dataset:
         """U, V and the sampled scalars of one run, lazily, on U's times.
 
         Parameters
@@ -171,20 +226,25 @@ class MitgcmReader(SideStreams):
         w_path : None
             Refused: W comes from continuity.
         mode_cfg : ModeConfig, optional
-            ``var_u``, ``var_v`` and ``sample_vars`` are read.
+            ``var_u``, ``var_v``, ``var_eta`` and ``sample_vars`` are read.
         scalar_paths : str or list of str, optional
             Files, stores or globs with scalars that ``path`` does not hold
             (``data.ncinput_scalars``), on U's times and the same cells; the files of
             each variable are joined on their own.
         scalar_names : list of str, optional
             With ``scalar_paths``: the scalars to open, in place of ``sample_vars``.
+        mesh : Mesh, optional
+            The mesh of the run, with ``mesh.moving_layers``.  ``mesh.sides.moving`` is set for this
+            dataset, to None unless this is a 3-D run with ``rstar``.  Without it the layers are at
+            rest and the transport form is refused.
 
         Returns
         -------
         xr.Dataset
             ``u (time[, z], y, xg)``, ``v (time[, z], yg, x)`` and the scalars
-            ``(time[, z], y, x)`` under their own names, with several tiles all with the dimension
-            ``tile`` before the rows; the attribute
+            ``(time[, z], y, x)`` under their own names, where the layers move
+            ``eta (time, y, x)``, with several tiles all with the dimension ``tile`` before the
+            rows; the attribute
             ``scalar_sources`` names the files of those from ``scalar_paths``
             (:func:`kelp.readers.scalar_sources`).
         """
@@ -198,6 +258,8 @@ class MitgcmReader(SideStreams):
         u_name = _velocity_name(raws, _U, "var_u", getattr(mode_cfg, "var_u", None))
         v_name = _velocity_name(v_raws, _V, "var_v", getattr(mode_cfg, "var_v", None),
                                 "" if v_path else "; where V has files of its own, set data.ncinput_v")
+        moving = None if mesh is None else mesh.reader_data.moving_layers
+        _refuse_transport_form(u_name, v_name, moving)
         u, v = (join(r, n, _HEAD, TIME_DIMS, three_d) for r, n in ((raws, u_name), (v_raws, v_name)))
         tile = tile_dim(u.dims)
         tiles = u[tile].values if tile is not None and tile in u.coords else None
@@ -219,12 +281,25 @@ class MitgcmReader(SideStreams):
 
         s_paths = files(scalar_paths, "ncinput_scalars", _HEAD) if scalar_paths else []
         s_raws = [open_raw_file(p) for p in s_paths]
-        scalars, sources = open_scalars(
-            scalar_names if scalar_names is not None else getattr(mode_cfg, "sample_vars", None),
-            (paths, raws), (s_paths, s_raws), u,
-            # U and V may have one column or row more
-            (() if tile is None else u.shape[-3:-2]) + (u.shape[-2], v.shape[-1]),
-            take, head=_HEAD, time_dims=TIME_DIMS, three_d=three_d)
+        open_all = partial(open_scalars, main=(paths, raws), own=(s_paths, s_raws), u=u,
+                           # U and V may have one column or row more
+                           cells=(() if tile is None else u.shape[-3:-2]) + (u.shape[-2], v.shape[-1]),
+                           take=take, head=_HEAD, time_dims=TIME_DIMS, three_d=three_d)
+        scalars, sources = open_all(
+            scalar_names if scalar_names is not None else getattr(mode_cfg, "sample_vars", None))
+        moves = three_d and moving == "rstar"
+        if moves:
+            name = _height_name(raws + s_raws, getattr(mode_cfg, "var_eta", None))
+            found, source = open_all([name])
+            eta = found[name]
+            if "z" in eta.dims:
+                raise ValueError(f"MITgcm reader: {name} has {eta.shape[1]} levels, it is no sea surface "
+                                 "height; set mode.var_eta")
+            scalars, sources = {**scalars, "eta": eta}, {**sources, **source}
+        elif three_d and moving is None:
+            if name := next((v for n in _ETA for r in raws for v in [find(r, n)] if v), None):
+                print("  moving layers: mesh.moving_layers is not set, the layers are taken at rest; the "
+                      f"files hold {name}: set {_WHICH}")
         data = {"u": with_dims(u, _names(u, "y", "xg")), "v": with_dims(v, _names(v, "yg", "x")),
                 **scalars}
 
@@ -248,35 +323,49 @@ class MitgcmReader(SideStreams):
             out.attrs["scalar_sources"] = json.dumps(sources)
         out.set_close(lambda: [r.close() for r in
                                {id(r): r for r in raws + v_raws + s_raws}.values()])
+        if mesh is not None:
+            mesh.sides = replace(mesh.sides, moving=None)       # of a dataset opened before
+            if moves:
+                n = out.sizes["time"]
+                of_sides = (("files", f"of the files ({u_name}, {v_name})") if _times_hfac(u_name)
+                            else ("column", "column rule, area mean of eta"))
+                layers = layers_that_move([_stretch(out, k, mesh) for k in uneven_records(n)], n, *of_sides)
+                mesh.sides = replace(mesh.sides, moving=replace(layers, in_scalar_files=bool(source)))
         return out
 
     @staticmethod
     def variable_files(config, var) -> list:
         """The files of ``data.ncinput`` that hold ``var``, else those of
         ``data.ncinput_scalars``, in the order of their times, with openers that name
-        the time dimension ``time``.  ``"u"``, the run's velocity without ``mode.var_u``,
-        goes by the names that U has in the files."""
-        def name_in(raw):
-            if var == "u":
-                return find(raw, *_U)
-            return var if var in raw.variables else None
-
-        def opener(path):
+        the time dimension ``time`` and keep the bounds of the time.  ``"u"``, the run's
+        velocity, goes by ``mode.var_u``, else by the names that U has in the files."""
+        def opener(path, name):
             raw = open_raw_file(path)
-            ds = decode(raw, name_in(raw), _HEAD, TIME_DIMS)
+            ds = decode(raw, name, _HEAD, TIME_DIMS)
+            time = ds["time"]
+            bounds = time.attrs.get("bounds") or time.encoding.get("bounds")
+            if bounds in raw.variables:
+                ds[bounds] = decode(raw, bounds, _HEAD, TIME_DIMS)[bounds]
             ds.set_close(raw.close)
             return ds
 
-        found = []
+        if var != "u" or config.mode.var_u:
+            var = config.mode.var_u if var == "u" else var
+            groups = [lambda raw: var if var in raw.variables else None]
+        else:
+            groups = [lambda raw: find(raw, *_U), lambda raw: find(raw, _U[0] + "MASS")]
         for key in ("ncinput", "ncinput_scalars"):
             spec = getattr(config.data, key, "")
-            for path in files(spec, key, _HEAD) if spec else []:
-                with open_raw_file(path) as raw:
-                    if (name := name_in(raw)) is not None:
-                        found.append((decode(raw, name, _HEAD, TIME_DIMS)["time"].values[0], path))
-            if found:
-                break
-        return [(path, partial(opener, path)) for _, path in sorted(found, key=lambda f: f[0])]
+            for name_in in groups if spec else ():
+                found = []
+                for path in files(spec, key, _HEAD):
+                    with open_raw_file(path) as raw:
+                        if (name := name_in(raw)) is not None:
+                            found.append((decode(raw, name, _HEAD, TIME_DIMS)["time"].values[0], path, name))
+                if found:
+                    return [(path, partial(opener, path, name))
+                            for _, path, name in sorted(found, key=lambda f: f[0])]
+        return []
 
     @classmethod
     def open_stream(cls, spec, mesh, mode_cfg, *, vector_roles=()) -> xr.Dataset:
@@ -359,7 +448,9 @@ class MitgcmReader(SideStreams):
     def read_velocities(ds, timestep, mesh, mode_cfg=None, diffusion=None, sample_vars=None,
                         velocity_float32=False, keep_gaps=False) -> VelocityField:
         """One record.  ``keep_gaps``: U and V are ice speeds; an open side without a number
-        stays NaN, and speeds that are not on the U and V points are refused."""
+        stays NaN, and speeds that are not on the U and V points are refused.  Where the layers
+        move, the speeds are times the thickness of the side now over that at rest, so that they
+        carry the transport of the model through the sides at rest."""
         rd, three_d = mesh.reader_data, bool(getattr(mode_cfg, "Fdrift3D", False))
         closed = (np.arange(ds.sizes["z"])[:, None] >= rd.side_levels if three_d
                   else rd.side_levels == 0)
@@ -367,13 +458,18 @@ class MitgcmReader(SideStreams):
                           rd.shape[-2:], closed, head=_HEAD, three_d=three_d,
                           dtype=np.float32 if velocity_float32 else np.float64,
                           names=velocity_names(mode_cfg), keep_gaps=keep_gaps)
-        w = None
-        if three_d:
-            w = (np.zeros((out.shape[0] + 1, mesh.n_elements)) if no_water_w(mode_cfg)
-                 else w_from_side_fluxes(out, mesh.sides)).astype(out.dtype, copy=False)
+        in_transport_form, stretch = _times_hfac(ds["u"].attrs.get("name_in_files", "")), None
+        if in_transport_form:
+            low = rd.side_levels - 1                # only the lowest open level is partly open
+            s = np.flatnonzero(low >= 0 if three_d else low == 0)
+            out[(low[s], s) if three_d else s] /= rd.side_open[s]
+        if three_d and mesh.sides.moving is not None:
+            stretch = _stretch(ds, timestep, mesh)
+            if not in_transport_form:
+                out *= side_stretch(stretch, mesh.sides, "column")
         return VelocityField(
             u=out, v=np.empty(0, out.dtype), eta=np.zeros(mesh.n_nodes), uv_layout="side",
-            w=w,
+            w=vertical_velocity(out, mesh.sides, mode_cfg) if three_d else None, stretch=stretch,
             scalars=(MitgcmReader.read_scalar_fields(ds, timestep, mesh, sample_vars, mode_cfg)
                      if sample_vars else None))
 

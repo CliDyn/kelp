@@ -106,7 +106,7 @@ def test_a_stray_mesh_key_changes_nothing(tmp_path, stray):
      "mesh.nemo_partial_cells must be 'shrunk' or 'porous', got None"),
     ("fesom2", "nemo_grid", "x", "mesh.nemo_grid must be 'tpoint' or 'cgrid', got 'x'"),
     ("fesom2", "moving_layers", "off",
-     "mesh.moving_layers applies to mesh.type 'nemo' or 'oceananigans' only"),
+     "mesh.moving_layers applies to mesh.type 'nemo' or 'mitgcm' or 'oceananigans' only"),
     ("nemo", "time_origin", "2024-01-01", "mesh.time_origin applies to mesh.type 'oceananigans' only"),
 ])
 def test_option_refusals(tmp_path, mesh_type, key, value, text):

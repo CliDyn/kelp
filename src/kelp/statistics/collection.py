@@ -2000,7 +2000,8 @@ def compat_record(config, mesh, *, temporal_interp: bool, composition: Optional[
       ``temporal_reconstruction``, the rotation angles, the grid-hash cell,
       ``exact_nearest``, ``track_failure_reason`` and the kelp version,
       ``moving_layers`` (where the thickness of the cell sides comes from) only
-      when the layers move, and ``primary_scalars`` (the variables of the
+      when the layers move, ``moving_layers_from`` only when their motion is read from
+      ``data.ncinput_scalars``, and ``primary_scalars`` (the variables of the
       run's own output the modules read once per step) only when there are any;
     - ``data_stat``: ``(name, size, mtime)`` of the mesh path, of every
       set ``data.ncinput*`` path and of every path of each auxiliary stream
@@ -2052,6 +2053,8 @@ def compat_record(config, mesh, *, temporal_interp: bool, composition: Optional[
     primary = primary_scalars_of(config)
     if primary:
         resolved["primary_scalars"] = list(primary)
+    if getattr(getattr(getattr(mesh, "sides", None), "moving", None), "in_scalar_files", False):
+        resolved["moving_layers_from"] = "data.ncinput_scalars"
     provenance = {name: v.get("sha256") for name, v in inputs.provenance.items()}
     record = {"run": _section(run), "resolved": _section(resolved),
               "data_stat": _section(data_stat),

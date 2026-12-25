@@ -77,8 +77,10 @@ class ReaderData:
     x1d: Optional[np.ndarray]
     y1d: Optional[np.ndarray]
     has_levels: bool
+    side_open: np.ndarray       #: (S,) open part (hFac at rest) of the lowest open level, 0 on land
     tile: Optional[str] = None              #: the dimension that counts tiles, None without one
     tiles: Optional[np.ndarray] = None      #: its coordinate, where the grid file has one
+    moving_layers: Optional[str] = None     #: ``mesh.moving_layers``
 
 
 def find(ds, *names) -> Optional[str]:
@@ -297,6 +299,13 @@ def _columns(h: np.ndarray, drf: np.ndarray, ids: np.ndarray, name: str):
     return levels.astype(np.int32), np.where(levels > 0, h[low, np.arange(ids.size)] * drf[low], 0.0)
 
 
+def _side_open(grid: Grid, used: np.ndarray, n_u: int) -> np.ndarray:
+    """``ReaderData.side_open`` of the places ``used``, the first ``n_u`` of them on west sides:
+    with layers of 1 m the lowest one is as thick as its open part."""
+    return np.concatenate([_columns(h, np.ones_like(grid.drf), ids, n)[1] for h, ids, n in (
+        (grid.hw, used[:n_u], "hFacW"), (grid.hs, used[n_u:] - grid.area.size, "hFacS"))])
+
+
 def _check_lengths(grid: Grid, wet: np.ndarray) -> None:
     """Refuse corners whose distances are not the lengths of the file, over the cells ``wet``."""
     lon, lat, nx = grid.lon.reshape(-1), grid.lat.reshape(-1), grid.area.shape[-1]
@@ -366,7 +375,8 @@ def build_mesh(grid: Grid, name: str, r_earth: Optional[float] = None) -> Mesh:
         layout += (f"; no maskInC: {int(beyond.sum())} wet cells of the first row or column left out, "
                    "which may be an open boundary of the model")
     mesh.reader_data = ReaderData(ids.cells, ids.used, ids.n_u, ids.side_levels, (ny, nx), layout,
-                                  grid.x1d, grid.y1d, grid.has_levels)
+                                  grid.x1d, grid.y1d, grid.has_levels,
+                                  _side_open(grid, ids.used, ids.n_u))
     return mesh
 
 
@@ -430,8 +440,9 @@ def _build_tiles(grid: Grid, name: str, r_earth: Optional[float]) -> Mesh:
     if not grid.has_mask and (water & ~wet).any():
         layout += (f"; no maskInC: {int((water & ~wet).sum())} wet cells without a cell across their west or south "
                    "side left out, which may be an open boundary of the model")
-    mesh.reader_data = ReaderData(ids.cells, ids.used, int(np.searchsorted(ids.used, C)), ids.side_levels,
-                                  (nt, ny, nx), layout, grid.x1d, grid.y1d, grid.has_levels,
+    n_u = int(np.searchsorted(ids.used, C))
+    mesh.reader_data = ReaderData(ids.cells, ids.used, n_u, ids.side_levels, (nt, ny, nx), layout,
+                                  grid.x1d, grid.y1d, grid.has_levels, _side_open(grid, ids.used, n_u),
                                   tile=grid.tile, tiles=grid.tiles)
     return mesh
 
