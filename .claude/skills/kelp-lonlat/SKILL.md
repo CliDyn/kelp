@@ -72,6 +72,8 @@ A 2-D run (`Fdrift2D: true`) uses the top level and needs neither `meshpath` nor
 - **w is 0 in the file.** Some hourly files hold a w full of zeros. The run warns once; do not ignore it.
 - **`... cells, whose floor is set to the lower edge of the last level`**: the cut-out ends above the floor. Download all levels when particles sink.
 - **The edge of the box is open.** Particles that reach it end as `OUTSIDE`. Take the box larger than the expected drift.
+- **`alive: ... are on land or below the floor`** at the end: steps that cut a corner. A few in 5000 are usual; more ask for a shorter `dt` (`docs/lonlat_centre.md` §6).
+- **Global files** need tens of GB of memory: download the region that the particles can reach.
 - **Shallow water with tides**: the layers are at rest and the sea level is not used, so transports are off by about tide over depth.
 - **Sea ice**: `modules.sea_ice` and the ice options of `oil` and `iceberg` do not run on this mesh.
 - **Credit**: "E.U. Copernicus Marine Service Information" and the DOI of the product go into every figure caption and text.

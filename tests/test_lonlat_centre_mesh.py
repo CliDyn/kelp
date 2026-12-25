@@ -110,7 +110,8 @@ def test_cells_by_hand(tmp_path):
     np.testing.assert_allclose(s.cell_area[e], (0.1 * M) ** 2 * np.cos(np.deg2rad(0.1)), rtol=1e-6)
     assert mesh.reader_data.layout == (
         "3 x 4 cells (rows x columns), 4 levels, open in x, layers at rest; floor from static.nc "
-        "(deptho): 11 wet cells, 0 made land (less than 0.1 m of water), 0 cut at the last level; "
+        "(deptho): 11 wet cells, 0 made land (less than 0.1 m of water), 0 cut at the last level, "
+        "1 without a number at a level above the floor (the last number holds down to it); "
         "speeds averaged from the centres to the sides")
 
 

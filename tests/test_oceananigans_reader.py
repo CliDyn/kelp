@@ -299,7 +299,8 @@ def test_moving_run(tmp_path, capsys):
 def test_the_speeds_of_the_ice_are_refused(tmp_path, capsys):
     """Mutant: ``keep_gaps`` unknown to the reader, a crash with a traceback."""
     b = _box(FLOOR)
-    make(tmp_path / "a.nc", b, *(np.repeat(a, 3, 0) for a in _speeds(b)))
+    ice = np.full((3, b.zw.size - 1, *b.shape), 0.5)
+    make(tmp_path / "a.nc", b, *(np.repeat(a, 3, 0) for a in _speeds(b)), scalars={"T": ice, "S": ice})
     path = _yaml(tmp_path, three_d=False, mode={"var_u": "u", "var_v": "v"},
                  modules={"sea_ice": {"conc_var": "T", "conc_units": "1"}})
     why = "the speeds of the sea ice cannot be the velocity of the run"

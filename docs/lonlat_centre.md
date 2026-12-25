@@ -32,7 +32,7 @@ transport exactly and has a reader of its own (`nemo`, `mitgcm`, `oceananigans`)
 - **Flow.** The velocity through a side is the mean of the two cells it separates. It is 0 where one of them is land, and 0
   below the floor of the shallower one. A particle moves with these velocities as on any C-grid
   ([velocity_interpolation.md](velocity_interpolation.md) §8; `numerics.uv_interp: side` is set by itself).
-  What leaves one cell enters the next one, so the flow does not push particles onto land.
+  What leaves one cell enters the next one, so the flow does not push particles onto land. A long step can still cut a corner (§6).
 - **What is lost.** The mean of two averages is smoother than the velocity of the model. The horizontal flow also no longer
   balances the vertical velocity of the file exactly. KELP therefore takes the vertical velocity from the files and does not
   compute it (§5).
@@ -156,6 +156,7 @@ of the floor.
   up to half a level). Where even a level above the floor has no number, the last number holds down to the floor all the same; the printed
   line counts these cells.
 - A cell without any layer becomes land. The printed line counts these cells.
+- In a pit of the floor, a cell deeper than its four neighbours, all sides of the deepest layer are closed and the water there stands still.
 - When all levels of a cell have numbers and the floor lies still deeper, the floor is put at the lower edge of the last level, and
   KELP warns. That is right for a run that stays far above it. It is wrong for particles that sink so deep.
 
@@ -175,7 +176,8 @@ file or `mode.w_positive` says otherwise.
 
 1. Another product or dataset that has `w`, given in `data.ncinput_w`. It must have the same points and times.
 2. `mode.w_source: zero`: the water has no vertical motion. Particles stay in their layer unless a physics module moves them or
-   vertical mixing is on. This fits particles that sink or rise much faster than the water moves up and down, and short runs near
+   vertical mixing is on. In the lowest layer, which is thinner or thicker from cell to cell, the depth then changes with it: by up to 45 m in
+   a test in the Gulf of Lions and 147 m in GLORYS12. This fits particles that sink or rise much faster than the water moves up and down, and short runs near
    the surface. It does not fit the deep circulation, upwelling or fronts. Meaning and rules:
    [vertical.md](vertical.md) §3.1.
 
@@ -225,7 +227,16 @@ All messages begin with `cell-centre reader:` unless the table shows another beg
 | `the currents end above the floor in ... cells, whose floor is set to the lower edge of the last level, ... m` | a depth limit in the download, or a product that ends above the sea floor | nothing for a run that stays above; else download all levels |
 | `... is 0 everywhere in ... of the ... records looked at (first, middle, last), but the currents are not` | the file holds an empty `w` | §5 |
 
+### At the end of the run
+
+`alive: ... are on land or below the floor of their cell` counts particles that a step carried across a corner of the coast or of a step in the
+floor. The speed is 0 there and they stay, alive. In tests with 5000 particles these were 10 in 3 days in the German Bight with a step of 600 s, 2 with
+150 s, and 0 to 2 in 20 days in the other regions. Take a shorter `numerics.dt`, or use `numerics.beaching` ([beaching.md](beaching.md)).
+
 ## 7. Limits and tests
+
+**Memory and time** grow with the number of cells in the files, not with the number of particles. A box of 121 x 121 cells and 50 levels needs less than
+1 GB. A global file of GLORYS12 needs about 45 GB (estimated from files of 1 and 4 million cells). Download the region that the particles can reach.
 
 **Not supported:** rotated, curvilinear and polar grids (the `originalGrid` of the Arctic products); climatologies without a time axis of real
 dates; terrain-following levels; the sea level; layers that move; `mode.uv_vertical: linear`, `rk45`, `pchip`, and the other
@@ -239,6 +250,5 @@ from `reader: cf_latlon` streams as on every mesh ([aux_streams.md](aux_streams.
 
 **Near the poles** set `mesh.rotation: fesom2` for particles north of about 60 degrees ([coordinate_frame.md](coordinate_frame.md)).
 
-**Tested so far:** on synthetic files with the names, labels, packing and axes of such cut-outs (`tests/test_lonlat_centre_mesh.py`,
-`tests/test_lonlat_centre_records.py`). What was compared with real files stands in
-[validation_and_performance.md](validation_and_performance.md).
+**Tested** on synthetic files (`tests/test_lonlat_centre_mesh.py`, `tests/test_lonlat_centre_records.py`) and on cut-outs of four products
+([validation_and_performance.md](validation_and_performance.md) §3). Not tested on real files: a global file, original files got with `get`, Zarr stores.

@@ -209,7 +209,7 @@ periodic in longitude; `mode.uv_vertical: linear`, `rk45`, `pchip`, and the othe
 
 **The other modules** run as on every C-grid mesh ([capabilities.md](capabilities.md)).
 
-**Tested so far:** on synthetic files with the names, dimensions and attributes that version 0.120 of the model writes
+**Tested** on the output of a regional case of 30 days with version 0.120, with layers at rest and with moving layers, and on synthetic files with the names, dimensions and attributes that version 0.120 of the model writes
 (`tests/test_oceananigans_reader.py`). Open boundaries, a grid around the Earth, split output, a clock of dates and files of other
-versions were tested only in this form. What was compared with real output stands in
-[validation_and_performance.md](validation_and_performance.md).
+versions were tested only in this form. The numbers stand in
+[validation_and_performance.md](validation_and_performance.md) §3.

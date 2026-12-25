@@ -164,7 +164,21 @@ conservation law into a numerical ranking.
 `mesh.type: oceananigans` and `mesh.type: lonlat_centre` were tested on synthetic files with a known answer
 (`tests/test_oceananigans_reader.py`, `tests/test_lonlat_centre_mesh.py`, `tests/test_lonlat_centre_records.py`).
 
-VALIDATION: to be filled after the real-data runs
+Both were then run on real files and compared with programs written in numpy from the user pages, which do not use KELP. These programs follow the same
+method, so they check the code; the last column shows what another method gives.
+
+| Files | Particles, time | Largest distance to the numpy program after a day | Another method after a day, 2-D for the products (median) |
+|---|---|---|---|
+| Copernicus Marine, Danish straits ([10.48670/moi-00010](https://doi.org/10.48670/moi-00010)), daily means | 5000, 20 days | below 1 mm | linear between the points: 0.12 km |
+| Gulf of Lions ([10.48670/mds-00359](https://doi.org/10.48670/mds-00359)), w from its own dataset | 5000, 20 days | below 1 mm | 0.14 km |
+| German Bight ([10.48670/moi-00054](https://doi.org/10.48670/moi-00054)), hourly | 5000, 3 days | below 1 mm | 0.13 km |
+| Atlantic, GLORYS12 ([10.48670/moi-00021](https://doi.org/10.48670/moi-00021)), no w | 5000, 9 days | below 1 mm | 0.21 km |
+| Oceananigans 0.120, a regional case of 60 x 60 x 15 cells with tide and shelf, layers at rest and moving | 2000, 30 days | below 1 mm | the model's own particles: 3 m at 100 to 600 m, 0.26 km on the shelf, 0.5 to 1.6 km at 5 m |
+
+- Wet cells, layers and side lengths equal those of the files. Temperature and salinity along the tracks equal the values of the files.
+- The vertical velocity from the fluxes equals that of Oceananigans to 4e-11 m/s (rms) for snapshots and to 9e-8 m/s for daily means with moving layers.
+- After 30 days the centre of the cloud of particles is at most 2.8 km from that of the model's own particles.
+- 800 grains that sink 20 m a day settle in the same step as in the numpy program and lie on the floor of the moment, which the tide moves by up to 5.6 m.
 
 
 ## 4. Determinism and regression

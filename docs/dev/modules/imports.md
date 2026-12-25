@@ -98,7 +98,7 @@ readers/fesom14/          ← reader.py: io, mesh, rotation, readers helpers, fe
 readers/healpix.py        ← geometry, mesh, readers helpers (lazy: io, rotation, Kh name helpers,
                             vertical_uv)
 readers/structured.py     ← mesh
-readers/nemo/             ← _declare.py: readers._declare; reader.py: io, mesh, readers helpers, _sides, structured,
+readers/nemo/             ← _declare.py: readers._declare; reader.py: io, mesh, readers helpers, _records, _sides, structured,
                             _declare, _layout, _mesh, _vertical (lazy: fesom2 rotation helpers, rotation);
                             _mesh: mesh, side_grid, _sides, _layout, _vertical (scipy)
 readers/mitgcm/           ← _declare.py: readers._declare; _grid.py: mesh, readers helpers, _raster, _records, _sides

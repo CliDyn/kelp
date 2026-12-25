@@ -511,7 +511,7 @@ What a particle without own motion then does depends on the mesh:
 
 - On z-levels with velocities at nodes or elements (FESOM2, FESOM 1.4, HEALPix) its depth stays the same, and it is held above a floor that rises.
 - With velocities on the cell sides (C-grids, `lonlat_centre`) it keeps its fractional level. In a cell whose lowest layer is thinner
-  or thicker, its depth changes a little inside that layer. With layers that move, it rises and falls with the sea surface.
+  or thicker, its depth changes with it: metres on a shelf, 100 m and more in thick deep layers. With layers that move, it rises and falls with the sea surface.
 - On sigma levels (FESOM-C) it keeps its share of the water column, so it follows the bottom.
 
 Everything else still acts: the speeds of the physics modules (settling, swimming), vertical mixing (`diffusion.az_const`) and the rules at
