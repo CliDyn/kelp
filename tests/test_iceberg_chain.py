@@ -19,6 +19,8 @@ from tests._bitwise import assert_bitwise
 from tests._iceberg_case import DAY, NOT_RELEASED, OUTSIDE
 from tests.test_iceberg_restart import _drivers  # noqa: F401  (a fixture)
 
+pytestmark = pytest.mark.chain
+
 tool = oc.utils("iceberg_seeds")
 EPOCH = "2005-01-01"
 Q = 1000.0

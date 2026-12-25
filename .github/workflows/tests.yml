@@ -26,8 +26,8 @@ jobs:
           pip install -e '.[all]'
       - name: Fast suite with a skip budget
         env:
-          # The short set: every test function, at most KELP_TEST_CASES cases
-          # of each parametrized one.  The full suite runs before a push, in
+          # The short set: every test function but the long chains of runs
+          # (marked chain), at most KELP_TEST_CASES cases of each parametrized one.  The full suite runs before a push, in
           # fresh environments (docs/dev/testing.md).  Do not add jobs or
           # raise the time limit when the suite grows: shorten the set.
           # Four jobs side by side (KELP_TEST_SHARD, see tests/conftest.py),
@@ -51,7 +51,7 @@ jobs:
             # once, and the part runs in two passes, i and i+4 of 8.
             i=${SHARD%/*}
             for part in "$i/8" "$((i + 4))/8"; do
-              KELP_TEST_SHARD="$part" python -m pytest tests -m "not slow and not heavy" \
+              KELP_TEST_SHARD="$part" python -m pytest tests -m "not slow and not heavy and not chain" \
                 $opts -n 4 --dist loadfile 2>&1 | tee -a pytest.log
             done
           fi
