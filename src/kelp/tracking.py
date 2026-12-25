@@ -3735,6 +3735,12 @@ def _run_single_realization(
             state, n = ice_base.place_released(state, mask, mesh, ceiling)
             in_ice[0] += n
             return state
+    # there the A_z kick of a run without an active column step is taken out of the step function
+    # too and made after the rule of the ice, which knows the column the particle ends in
+    kick_below_ice = None
+    if ceiling is not None and column_hand_over is None and az_kick_runs(numerics.diffusion):
+        from .engine.column import hand_over_kick as column_hand_over
+        from .numerics.integrators import _apply_split_az_kick as kick_below_ice
     # moving layers: the stretch at the end of the last step made
     stretch_end = None
     # what moves the particles without regard to the coast: icebergs, velocity terms and locks,
@@ -4628,6 +4634,9 @@ def _run_single_realization(
                 _hit = _what == _code
                 in_ice[1 + _k] += int(np.count_nonzero(_hit))
                 ever[_k] |= _hit
+            if kick_below_ice is not None:
+                state = kick_below_ice(state_pre, state, mesh, step_len, diff_args, vel,
+                                       time_dir=time_dir, tops=_tops)
 
         # The vertical column step of the physics modules: after the step
         # function, before the periodic fold; its outcomes are the
