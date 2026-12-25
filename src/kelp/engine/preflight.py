@@ -106,7 +106,7 @@ CORE_ATTRIBUTES = frozenset({
     "side_thickness", "start_time_idx", "statistics_trajectories", "temporal_interp", "temporal_reconstruction",
     "time_averaging", "time_dir", "time_offset", "time_stamp", "time_window", "uv_interp",
     "uv_vertical", "velocity_add_modules", "velocity_float32", "w_contract", "w_interp",
-    "w_positive",
+    "w_positive", "w_source",
 })
 #: the prefixes of the global attributes the core writes under a variable name
 RESERVED_ATTRIBUTE_PREFIXES = ("restart_", "aux_stream_")

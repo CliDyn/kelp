@@ -63,6 +63,11 @@ class ModeConfig:
     # in the sigma fraction s = z / H between the layer centres.  The output
     # attribute ``uv_vertical = "linear"`` records that it was on.
     uv_vertical: str = "layer"
+    # Where the vertical velocity of the water comes from (3-D only): None =
+    # the reader's own way (the files, or the continuity of the flow), "file"
+    # = the files, "zero" = none: no w is looked for, and particles move
+    # relative to the layers only by their own speed and by mixing.
+    w_source: Optional[str] = None
 
     def __post_init__(self) -> None:
         if self.sample_vars is None:
@@ -103,9 +108,23 @@ class ModeConfig:
                 "velocity in depth and needs 3-D tracking (mode.Fdrift3D: "
                 "true); a 2-D run reads one level")
         self.uv_vertical = uvv
+        if self.w_source is not None:
+            self.w_source = str(self.w_source).strip().lower()
+            if self.w_source not in _VALID_W_SOURCE:
+                raise ValueError("mode.w_source must be 'file' or 'zero' (or null), got "
+                                 f"{self.w_source!r}")
+            if not self.Fdrift3D:
+                raise ValueError(f"mode.w_source: {self.w_source} needs 3-D tracking "
+                                 "(mode.Fdrift3D: true); a 2-D run uses no vertical velocity")
+            unread = [f"mode.{key}" for key, given in (
+                ("var_w", self.var_w), ("w_positive", self.w_positive != "auto")) if given]
+            if self.w_source == "zero" and unread:
+                raise ValueError("mode.w_source: zero reads no vertical velocity; remove "
+                                 + " and ".join(unread))
 
 
 _VALID_W_POSITIVE = ("auto", "up", "down")
+_VALID_W_SOURCE = ("file", "zero")
 #: mode.uv_vertical: the vertical rule for layer-centred u/v
 _VALID_UV_VERTICAL_OPTION = ("layer", "linear")
 #: == numerics.integrators.INTEGRATORS (pinned by test)

@@ -1709,9 +1709,12 @@ def _shared_fields_tag(config, primary_mask=None, ice_thick=None,
     mesh_ident = record_mesh_section(config.mesh)
     if mesh_ident.get("wet_mask_vars") is None:
         mesh_ident.pop("wet_mask_vars", None)
+    mode_ident = asdict(config.mode)
+    if mode_ident["w_source"] is None:
+        del mode_ident["w_source"]
     ident = {
         "mesh": mesh_ident,
-        "mode": asdict(config.mode),
+        "mode": mode_ident,
         "data": {k: getattr(config.data, k, None)
                  for k in ("ncinput", "ncinput_u", "ncinput_v",
                            "ncinput_w", "ncinput_eta")},
@@ -3836,6 +3839,8 @@ def _run_single_realization(
             writer.set_global_attr("w_positive", str(
                 getattr(mode, "w_positive", "auto")))
             writer.set_global_attr("w_contract", "reader-converted-2026-09-23")
+        if getattr(mode, "w_source", None) is not None:
+            writer.set_global_attr("w_source", mode.w_source)
         if uv_vertical_option == "linear":
             # recorded only when on: option-off outputs carry no new attr
             writer.set_global_attr("uv_vertical", "linear")
@@ -6709,6 +6714,9 @@ def _run_tracking(config, verbose, output_path, checkpoint_freq, temporal_interp
         print(f"Loading mesh ({config.mesh.type}) from {config.mesh.meshpath}")
     mesh = load_run_mesh(reader, config)
     refuse_run(config, reader, mesh)
+    from .readers._w_source import w_source_line
+    if (w_line := w_source_line(config.mode)) is not None:
+        print(f"  {w_line}")
 
     # mode.uv_vertical: refuse what the mesh and the reader rule out before
     # anything is opened (the layout is checked at the pre-writer probe)
@@ -7405,6 +7413,8 @@ def _run_tracking(config, verbose, output_path, checkpoint_freq, temporal_interp
                 # written by an engine that used FESOM/HEALPix W unconverted
                 meta["w_positive"] = str(config.mode.w_positive)
                 meta["w_contract"] = "reader-converted-2026-09-23"
+            if config.mode.w_source is not None:
+                meta["w_source"] = config.mode.w_source
             if config.time.n_pulses > 1:
                 # pulsed release replicates the SEED SET — stamped so the
                 # sharding concat tool can refuse such stores (per-shard

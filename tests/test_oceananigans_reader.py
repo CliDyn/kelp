@@ -671,3 +671,21 @@ def test_own_names_of_the_user(tmp_path):
     a, _, _ = _open(tmp_path / "a.nc", mode={"var_u": "uo", "var_v": "vo", "var_eta": "zos"})
     c, _, _ = _open(tmp_path / "b.nc")
     assert a.sides.moving == c.sides.moving and a.sides.moving.most > 1.0
+
+
+def test_w_source(tmp_path, capsys):
+    """``zero``: the speeds of the sides and the thickness of the layers stay, w is 0.  ``file``: the
+    reader computes w.  Mutants: the key not read; ``computes_w`` missing in the declaration."""
+    b = _box(FLOOR)
+    eta = 0.5 * np.ones((2, *b.shape))
+    make(tmp_path / "a.nc", b, *_speeds(b, 2), eta=eta, moving=True)
+    vel = []
+    for key in (None, "zero"):
+        mesh, ds, mode = _open(tmp_path / "a.nc", mode={"w_source": key})
+        vel.append(Reader.read_velocities(ds, 1, mesh, mode))
+        ds.close()
+    np.testing.assert_array_equal(vel[0].u, vel[1].u)
+    np.testing.assert_array_equal(vel[0].stretch, vel[1].stretch)
+    assert vel[0].w.any() and not vel[1].w.any() and vel[0].w.shape == vel[1].w.shape
+    _refused(tmp_path, capsys, "mesh.type 'oceananigans' reads no vertical velocity, it computes it",
+             mode={"w_source": "file"})

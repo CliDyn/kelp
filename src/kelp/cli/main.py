@@ -950,6 +950,9 @@ def _cmd_info(args: argparse.Namespace) -> int:
     except (NotImplementedError, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
+    from ..readers._w_source import w_source_line
+    if (w_line := w_source_line(config.mode)) is not None:
+        print(f"  {w_line}")
     # the grid-hash cell the run would use (explicit pin, or the rule under
     # the exact-nearest flag), with its window statistics
     try:

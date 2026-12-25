@@ -99,6 +99,7 @@ from ..core.geometry import DEG2RAD, wrap_lon
 from ..core.mesh import (Mesh, build_node_to_elems, build_search,
                          find_nonconvex_quads, validate_quad_convexity)
 from . import register, _detect_engine, resolve_w_sign, check_fesom_frame, set_meshpath
+from ._w_source import ZERO_HINT, no_water_w
 
 if TYPE_CHECKING:
     from .streams import MeshGrid
@@ -788,7 +789,7 @@ def _w_name(ds, cfg):
             f"(looked for {_W_ALIASES}, or set mode.var_w); "
             "point data.ncinput at the 3-D store, or point data.ncinput_w "
             "at a store with w (utils/reconstruct_w_healpix.py writes one "
-            "from u, v and the sea-surface height).")
+            f"from u, v and the sea-surface height), {ZERO_HINT}.")
     return w_name
 
 
@@ -1288,7 +1289,8 @@ def describe_stores(ds, mesh, mode_cfg, main_path, read_names=()) -> list:
         names = []
         try:
             names.extend(_uv_names(ds, mode_cfg))
-            if mode_cfg is not None and getattr(mode_cfg, "Fdrift3D", False):
+            if (mode_cfg is not None and getattr(mode_cfg, "Fdrift3D", False)
+                    and not no_water_w(mode_cfg)):
                 names.append(_w_name(ds, mode_cfg))
         except KeyError:
             pass                        # refused by prepare before this
@@ -2759,7 +2761,8 @@ class HealpixReader:
         no store of the run (``mesh.meshpath`` without v, no
         ``data.ncinput_v``) is refused before any output; then it returns
         in a 2-D run and on the pixel geometry (2-D only).
-        Else, in this order: a mesh with fewer than 2 interfaces; u, v and
+        Else, in this order (w left out under ``mode.w_source: zero``): a
+        mesh with fewer than 2 interfaces; u, v and
         w resolved as ``read_velocities`` resolves them (the same
         ``KeyError``); record 0 of each with one vertical dim and the
         mesh's cell count (:func:`_level_structure`); the length of the
@@ -2801,17 +2804,17 @@ class HealpixReader:
         if int(mesh.sigma.size) < 2:
             raise ValueError(_FEW_INTERFACES)
         u_name, v_name = _uv_names(ds, mode_cfg)
-        w_name = _w_name(ds, mode_cfg)
+        w_names = () if no_water_w(mode_cfg) else (_w_name(ds, mode_cfg),)
         first = {}                            # name -> (record 0, level dim)
-        for nm in (u_name, v_name, w_name):
+        for nm in (u_name, v_name, *w_names):
             da = ds[nm]
             if "time" in da.dims:
                 da = da.isel(time=0)
             first[nm] = (da, _level_structure(da, mesh, nm, ds=ds)[0])
         table = _table_label(ds)
         # w first: a table one interface short is reported as M-W
-        _level_rule(*first[w_name], mesh, w_name, "interfaces", table=table,
-                    ds=ds)
+        for nm in w_names:
+            _level_rule(*first[nm], mesh, nm, "interfaces", table=table, ds=ds)
         on_k = [nm for nm in (u_name, v_name)
                 if _level_rule(*first[nm], mesh, nm, "layers", table=table,
                                ds=ds)]
@@ -2973,7 +2976,6 @@ class HealpixReader:
             k_ifc = int(mesh.sigma.size)
             if k_ifc < 2:
                 raise ValueError(_FEW_INTERFACES)
-            w_name = _w_name(ds, cfg)
             # every level axis is checked against the FULL interface table
             # (mesh.metadata["sigma_full"] under a max_levels cut); w
             # FIRST, so a table one interface short is reported as such
@@ -2986,14 +2988,18 @@ class HealpixReader:
             # sea water velocity", +2e-5 m/s at 50 m in the equatorial
             # Pacific; the CORE2 twins are remapped FESOM2 w) -> negated
             # into the tracker's positive-down depth rate.
-            w = _compact_3d(ds[w_name].isel(time=timestep), mesh, w_name,
-                            k_ifc, check_prefix=True, family="interfaces",
-                            table=table, record=record, ds=ds)
-            # a w store written for part of the period has empty records,
-            # which the zeroing below would turn into w = 0
-            _refuse_empty_joined(ds, w_name, w, record)
-            if resolve_w_sign(ds[w_name], cfg, "up") < 0.0:
-                np.negative(w, out=w)
+            if no_water_w(cfg):
+                w = np.zeros((k_ifc, mesh.n_nodes))
+            else:
+                w_name = _w_name(ds, cfg)
+                w = _compact_3d(ds[w_name].isel(time=timestep), mesh, w_name,
+                                k_ifc, check_prefix=True, family="interfaces",
+                                table=table, record=record, ds=ds)
+                # a w store written for part of the period has empty records,
+                # which the zeroing below would turn into w = 0
+                _refuse_empty_joined(ds, w_name, w, record)
+                if resolve_w_sign(ds[w_name], cfg, "up") < 0.0:
+                    np.negative(w, out=w)
             # an old extract's K-th layer plane holds the real layer below
             # its deepest interface: not read (the W-OLD warning comes
             # from prepare); on every other store it must be empty

@@ -235,6 +235,23 @@ def test_a_3d_run_without_w_is_refused(tmp_path, capsys):
              "data.ncinput_w, or set mode.w_source: zero")
 
 
+def test_w_source_zero(tmp_path, capsys):
+    """The speeds on the sides keep their bits; no w is looked for, and nothing is said of a file
+    whose w is 0.  Mutant: ``_reads_w`` without the key."""
+    a = _numbers(LEVELS)[None]
+    save(tmp_path / "static.nc", static(LON, LAT, DEPTH))
+    vel = {}
+    for key, w in ((None, a), ("zero", None), ("zero", 0.0 * a)):
+        save(tmp_path / "cur.nc", fields(LON, LAT, Z, uo=a, vo=2 * a, **({} if w is None else {"wo": w})))
+        path = _run(tmp_path, mode={"w_source": key})
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            vel[key] = _record(path)[1]
+        if key == "zero":
+            np.testing.assert_array_equal(vel["zero"].u, vel[None].u)
+            assert vel[None].w.any() and not vel["zero"].w.any() and vel["zero"].w.shape == vel[None].w.shape
+
+
 # ---------------------------------------------------------------------------
 # files, scalars, time
 # ---------------------------------------------------------------------------

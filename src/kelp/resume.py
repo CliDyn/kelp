@@ -66,6 +66,7 @@ RUN_RECORD_SKIP: Dict[str, Tuple[str, ...]] = {
 #: run without them keeps the record it had before they existed (the same
 #: keys the statistics compatibility record drops).
 RUN_RECORD_DROP_IF_NONE: Dict[str, Tuple[str, ...]] = {
+    "mode": ("w_source",),
     "time": ("max_age_days", "release_dates"),
     "mesh": ("wet_mask_vars",),
     "data": ("aux_streams", "maps"),

@@ -24,6 +24,7 @@ DECLARATION = ReaderDeclaration(
     velocity_layout=lambda options: "side",
     normalise_yaml=_normalise_yaml,
     scalar_files=lambda options: True,
+    computes_w=lambda options: True,
     time_averaging_default="instant",
     time_stamp_hint=("Oceananigans stamps an average at the END of its window, a snapshot with its "
                      "own time",

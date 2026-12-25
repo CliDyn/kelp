@@ -23,6 +23,7 @@ from .. import _detect_engine, register, set_meshpath
 from .._records import (cell_scalars, decode, files, held, is_time, join, open_raw_file, open_scalars,
                         side_speeds, with_dims)
 from .._sides import SideStreams, refuse_other_times, velocity_names, w_from_side_fluxes
+from .._w_source import no_water_w
 from ._grid import GRID_NAMES, TIME_DIMS, ReaderData, build_mesh, find, load_grid
 
 _HEAD = "MITgcm reader"
@@ -309,9 +310,13 @@ class MitgcmReader(SideStreams):
                           head=_HEAD, three_d=three_d,
                           dtype=np.float32 if velocity_float32 else np.float64,
                           names=velocity_names(mode_cfg), keep_gaps=keep_gaps)
+        w = None
+        if three_d:
+            w = (np.zeros((out.shape[0] + 1, mesh.n_elements)) if no_water_w(mode_cfg)
+                 else w_from_side_fluxes(out, mesh.sides)).astype(out.dtype, copy=False)
         return VelocityField(
             u=out, v=np.empty(0, out.dtype), eta=np.zeros(mesh.n_nodes), uv_layout="side",
-            w=w_from_side_fluxes(out, mesh.sides).astype(out.dtype, copy=False) if three_d else None,
+            w=w,
             scalars=(MitgcmReader.read_scalar_fields(ds, timestep, mesh, sample_vars, mode_cfg)
                      if sample_vars else None))
 

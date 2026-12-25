@@ -26,6 +26,7 @@ from .._records import (cell_scalars, decode, files, join, open_raw_file, open_s
                         with_dims)
 from .._sides import (close_surface, refuse_other_times, side_stretch, velocity_names,
                       w_from_side_fluxes)
+from .._w_source import no_water_w
 from ._grid import (CENTRE, ETA, HEAD, MEANS, ON_U, ON_V, build_mesh, load_grid, means, outer_flow,
                     span, velocity_name)
 
@@ -186,9 +187,11 @@ def _decide_moving_layers(ds: xr.Dataset, mesh: Mesh) -> None:
     mesh.sides = replace(mesh.sides, moving=MovingLayers("column", least, most))
 
 
-def _vertical_velocity(u: np.ndarray, mesh: Mesh) -> np.ndarray:
+def _vertical_velocity(u: np.ndarray, mesh: Mesh, mode_cfg) -> np.ndarray:
     """w (m/s, positive down) from the fluxes of the speeds ``u`` on the sides; through the moving
-    interfaces where the layers move."""
+    interfaces where the layers move; 0 under ``mode.w_source: zero``."""
+    if no_water_w(mode_cfg):
+        return np.zeros((u.shape[0] + 1, mesh.n_elements), u.dtype)
     w = w_from_side_fluxes(u, mesh.sides)
     return (close_surface(w, mesh.sides) if mesh.sides.moving is not None else w).astype(u.dtype,
                                                                                          copy=False)
@@ -411,7 +414,7 @@ class OceananigansReader:
             u *= side_stretch(stretch, mesh.sides, "column", weights=np.ones(mesh.n_elements))
         return VelocityField(
             u=u, v=np.empty(0, u.dtype), eta=np.zeros(mesh.n_nodes), uv_layout="side",
-            w=_vertical_velocity(u, mesh) if three_d else None, stretch=stretch,
+            w=_vertical_velocity(u, mesh, mode_cfg) if three_d else None, stretch=stretch,
             scalars=(OceananigansReader.read_scalar_fields(ds, timestep, mesh, sample_vars, mode_cfg)
                      if sample_vars else None))
 

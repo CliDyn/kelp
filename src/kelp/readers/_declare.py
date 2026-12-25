@@ -74,6 +74,9 @@ class ReaderDeclaration:
     scalar_files : callable
         The mesh options -> True when the reader takes its scalars from files of
         their own (``data.ncinput_scalars``).
+    computes_w : callable
+        The mesh options -> True when the reader takes the vertical velocity of a 3-D
+        run from the continuity of the flow and reads none from the files.
     """
     mesh_options: Tuple[MeshOption, ...] = ()
     velocity_layout: Callable[[Mapping[str, Any]], Optional[str]] = lambda options: None
@@ -84,6 +87,7 @@ class ReaderDeclaration:
     stamps_centred: bool = False
     var_az: Optional[Callable[[Mapping[str, Any]], Optional[str]]] = None
     scalar_files: Callable[[Mapping[str, Any]], bool] = lambda options: False
+    computes_w: Callable[[Mapping[str, Any]], bool] = lambda options: False
 
 
 def declaration(mesh_type: str) -> ReaderDeclaration:

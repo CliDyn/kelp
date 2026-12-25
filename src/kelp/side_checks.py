@@ -15,9 +15,9 @@ from .core.side_grid import ZLevelSides
 
 
 def refuse_run(config, reader, mesh) -> None:
-    """Refuse the options the step of velocities on the cell sides does not
-    support, then what the reader itself does not run (its optional
-    ``check_run(mesh, config)``).
+    """Refuse a ``mode.w_source`` the files or the reader contradict, the options
+    the step of velocities on the cell sides does not support, then what the reader
+    itself does not run (its optional ``check_run(mesh, config)``).
 
     Parameters
     ----------
@@ -32,8 +32,12 @@ def refuse_run(config, reader, mesh) -> None:
     NotImplementedError
         Naming every option that is not supported; also by the reader.
     ValueError
-        A 3-D run on a mesh whose ``sides`` have no ``vertical``; also by the reader.
+        :func:`~kelp.readers._w_source.refuse_w_source`; a 3-D run on a mesh whose ``sides``
+        have no ``vertical``; also by the reader.
     """
+    from .readers._declare import declaration
+    from .readers._w_source import refuse_w_source
+    refuse_w_source(config, declaration(config.mesh.type).computes_w(config.mesh.options))
     if config.numerics.uv_interp == "side":
         _refuse_side_options(config, mesh)
     check_run = getattr(reader, "check_run", None)

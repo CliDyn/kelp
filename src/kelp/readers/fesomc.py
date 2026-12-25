@@ -24,6 +24,7 @@ from . import (
     set_meshpath,
     _align_onto_time_axis,
 )
+from ._w_source import ZERO_HINT, no_water_w
 
 #: Mesh latitudes beyond this (degrees) trigger the near-pole warning (the
 #: lon/lat step metric degenerates near the pole; FESOM-C offers no rotation).
@@ -66,12 +67,15 @@ def _check_fesomc_w(ds, mode_cfg, *, where: str) -> None:
     select ``w`` when the dataset has it).
     Used by the ``prepare`` hook (``where`` = the dataset) and by
     ``read_velocities`` (the last guard, ``where`` names the record).
+    Nothing is refused under ``mode.w_source: zero``, which reads no W.
 
     Raises
     ------
     ValueError
         With the message of the refusal.
     """
+    if no_water_w(mode_cfg):
+        return
     w_name = _fesomc_w_name(mode_cfg)
     if w_name == "w_cart" or (w_name not in ds and "w" not in ds and "w_cart" in ds):
         raise ValueError(
@@ -99,7 +103,7 @@ def _check_fesomc_w(ds, mode_cfg, *, where: str) -> None:
         "sigma-coordinate vertical velocity in the data (the model's Wvel, "
         "on the sigma interfaces), or attach a file that holds it with "
         "data.ncinput_w; a run without vertical motion is a 2-D run "
-        "(mode.Fdrift3D: false).")
+        f"(mode.Fdrift3D: false), {ZERO_HINT}.")
 
 
 def _sanitize_connectivity(nv):
@@ -629,7 +633,7 @@ class FesomCReader:
 
             u_da = ds[u_name].isel(time=timestep)
             v_da = ds[v_name].isel(time=timestep)
-            w_da = ds[w_name].isel(time=timestep)
+            w_da = None if no_water_w(mode_cfg) else ds[w_name].isel(time=timestep)
 
             # Classify u/v mesh location (element centres vs nodes) so the
             # layer-field normalization validates against the right item
@@ -654,7 +658,7 @@ class FesomCReader:
                 # Fallback: locate the W variable's vertical axis by name
                 # (don't use max(shape) — n_nodes >> n_sigma typically,
                 # so max would return the node count).
-                for d in w_da.dims:
+                for d in (w_da.dims if w_da is not None else ()):
                     if d == "sigma":
                         n_sigma_full = w_da.sizes[d]
                         break
@@ -681,17 +685,20 @@ class FesomCReader:
             v = _normalize_layer_field(
                 v_da.values, n_layers_full, uv_n_items, v_name, dims=v_da.dims
             )
-            w = _normalize_interface_field(
-                w_da.values, n_sigma_full, mesh.n_nodes, w_name, dims=w_da.dims
-            )
-            # FESOM-C's w = Wvel: the flux through the sigma interfaces,
-            # positive UP (fv_3D_vel.F90:vert_vel_sigma).  The tracker's W
-            # on a sigma mesh is that flux positive DOWN; the integrators
-            # advance the particle's sigma fraction s = z / H with
-            # ds/dt = W / H and place it at z = s H (docs/vertical.md §3),
-            # which carries the moving surface and the sloping bottom.
-            w = resolve_w_sign(w_da, mode_cfg, "up") * np.asarray(
-                w, dtype=np.float64)
+            if w_da is None:
+                w = np.zeros((n_sigma_full, mesh.n_nodes))
+            else:
+                w = _normalize_interface_field(
+                    w_da.values, n_sigma_full, mesh.n_nodes, w_name, dims=w_da.dims
+                )
+                # FESOM-C's w = Wvel: the flux through the sigma interfaces,
+                # positive UP (fv_3D_vel.F90:vert_vel_sigma).  The tracker's W
+                # on a sigma mesh is that flux positive DOWN; the integrators
+                # advance the particle's sigma fraction s = z / H with
+                # ds/dt = W / H and place it at z = s H (docs/vertical.md §3),
+                # which carries the moving surface and the sloping bottom.
+                w = resolve_w_sign(w_da, mode_cfg, "up") * np.asarray(
+                    w, dtype=np.float64)
 
             # Slice to max_levels after normalization
             if cfg_max_levels is not None:

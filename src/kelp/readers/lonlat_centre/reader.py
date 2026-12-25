@@ -23,16 +23,16 @@ from .. import files_text, register, resolve_w_sign
 from .._records import (cell_scalars, decode, files, holders, join, open_raw_file, open_scalars,
                         with_dims)
 from .._sides import gather
+from .._w_source import ZERO_HINT, no_water_w
 from ._grid import HEAD, TIME_DIMS, find_velocity, load, open_currents
 
-_NO_W = ("give data.ncinput_w, or set mode.w_source: zero (the water has no vertical motion; "
-         "particles keep their layer)")
+_NO_W = f"give data.ncinput_w, {ZERO_HINT}"
 
 
 def _reads_w(mode_cfg) -> bool:
     """Whether the run takes the vertical velocity of the water from the files: the one place
     that decides it."""
-    return bool(getattr(mode_cfg, "Fdrift3D", False))
+    return bool(getattr(mode_cfg, "Fdrift3D", False)) and not no_water_w(mode_cfg)
 
 
 def _name(ds: xr.Dataset, role: str) -> str:

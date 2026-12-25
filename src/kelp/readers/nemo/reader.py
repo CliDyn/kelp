@@ -50,6 +50,7 @@ from .. import register, _detect_engine, extract_time_info, files_text, set_mesh
 from .._sides import (SIDE_RULES, SideStreams, az_at_interfaces, cell_stretch, close_surface,
                       gather, refuse_other_times, refuse_speeds_on_land, side_stretch,
                       surface_residual, velocity_names, w_from_side_fluxes)
+from .._w_source import no_water_w
 from ..structured import build_structured_mesh, c_grid_to_t, field_to_nodes
 from ._declare import is_cgrid
 from ._layout import _read_layout_flags, detect_nemo_cgrid_layout, nemo_cgrid_to_canonical
@@ -1000,7 +1001,8 @@ class NemoReader(SideStreams):
             scal = (NemoReader.read_scalar_fields(ds, timestep, mesh, sample_vars,
                                                   mode_cfg) if sample_vars else None)
             if getattr(mode_cfg, "Fdrift3D", False):
-                vel = NemoReader._read_nemo_cgrid_3d(ds, timestep, mesh, vd, scal)
+                vel = NemoReader._read_nemo_cgrid_3d(ds, timestep, mesh, vd, scal,
+                                                     no_w=no_water_w(mode_cfg))
                 if az_kick_runs(diffusion) and diffusion.var_az:
                     vel.az = NemoReader._az_field(ds, timestep, mesh, diffusion.var_az)
                 return vel
@@ -1070,14 +1072,16 @@ class NemoReader(SideStreams):
                 "moves them.", RuntimeWarning, stacklevel=2)
 
     @staticmethod
-    def _read_nemo_cgrid_3d(ds, timestep, mesh, vd, scalars):
+    def _read_nemo_cgrid_3d(ds, timestep, mesh, vd, scalars, no_w=False):
         """3-D side speeds of one record on the partial-step cells, plus the W
         that makes them non-divergent up to float32 rounding
         (:func:`~kelp.readers._sides.w_from_side_fluxes`, on the stored speeds).
 
         Moving layers (``mesh.sides.moving``): the speeds are times the thickness of the side
         now over that at rest, so that they carry the model's transport through the sides at
-        rest; W is the flow through the moving interfaces; ``stretch`` is that of the cells."""
+        rest; W is the flow through the moving interfaces; ``stretch`` is that of the cells.
+
+        ``no_w`` (``mode.w_source: zero``): W is 0, everything else as it is."""
         _refuse_mesh_without_3d(mesh)
         sides, stretch = mesh.sides, None
         u = _read_sides(ds, timestep, mesh, vd, surface=False)
@@ -1086,9 +1090,12 @@ class NemoReader(SideStreams):
             rule = sides.moving.side_thickness
             u *= (_read_side_stretch(ds, timestep, mesh) if rule == "files"
                   else side_stretch(stretch, sides, rule))
-        w = w_from_side_fluxes(u, sides)
-        if stretch is not None:
-            w = close_surface(w, sides)
+        if no_w:
+            w = np.zeros((u.shape[0] + 1, mesh.n_elements))
+        else:
+            w = w_from_side_fluxes(u, sides)
+            if stretch is not None:
+                w = close_surface(w, sides)
         return VelocityField(
             u=u, v=np.empty(0, vd), w=w.astype(vd, copy=False),
             eta=np.zeros(mesh.n_nodes), uv_layout="side", scalars=scalars, stretch=stretch)
