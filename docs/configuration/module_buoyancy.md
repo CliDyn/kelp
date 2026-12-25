@@ -296,9 +296,9 @@ modules:
     `side_3d_buoyancy_v3`, [nemo/vertical_and_mixing.md](../nemo/vertical_and_mixing.md) §4b, [cgrid_modules.md](../cgrid_modules.md);
     with isotropic `uniform` horizontal diffusion and vertical `A_z` mixing),
     and on FESOM-C 3-D sigma meshes (capability row `buoyancy_sigma`: `"the
-    vertical column step on the end-of-step sigma column"`, with constant
-    `az_const` or no `A_z`). An `A_z` field (`numerics.diffusion.var_az`) is
-    supported on FESOM2 z-level and NEMO `cgrid` 3-D runs; on other readers
+    vertical column step on the end-of-step sigma column"`, with or
+    without `A_z`). An `A_z` field (`numerics.diffusion.var_az`) is
+    supported on FESOM2 z-level, FESOM-C sigma and NEMO `cgrid` 3-D runs; on other readers
     (including MITgcm) it is refused before output by `readers.check_az_source`,
     so use `az_const` there. Refused with `numerics.integrator: rk45`.
   - With `resuspend`: z-level meshes, 3-D side-velocity meshes and FESOM-C sigma meshes (rows
