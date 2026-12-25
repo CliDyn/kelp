@@ -15,7 +15,7 @@ import numpy as np
 
 from ...core.mesh import Mesh
 from .._raster import RasterGrid, build_raster_mesh
-from .._records import held, open_raw_file
+from .._records import held, open_raw_file, uneven_records
 
 HEAD = "Oceananigans reader"
 
@@ -149,7 +149,7 @@ def _refuse_open_ends(lon_f, lon_c, lat_f, lat_c) -> None:
 
 def outer_flow(u, v, wrap: bool) -> dict:
     """Edge -> bool per row or column: whether water passes the outermost side of the grid, at any
-    level in the first, the middle or the last record of ``u`` and ``v`` ``(time[, z], y, x)``."""
+    level in one of up to six uneven records of ``u`` and ``v`` ``(time[, z], y, x)``."""
     out = {}
     for da, axis, edges in ((u, -1, EDGES[:2]), (v, -2, EDGES[2:])):
         if axis == -1 and wrap:
@@ -158,7 +158,7 @@ def outer_flow(u, v, wrap: bool) -> dict:
         for edge, end in zip(edges, (0, -1)):
             line = da.isel({da.dims[axis]: end})
             out[edge] = np.any([(np.nan_to_num(line[k].values) != 0).reshape(-1, line.shape[-1]).any(0)
-                                for k in sorted({0, n // 2, n - 1})], axis=0)
+                                for k in uneven_records(n)], axis=0)
     return out
 
 

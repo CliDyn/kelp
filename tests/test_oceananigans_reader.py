@@ -155,13 +155,12 @@ def test_columns_around_the_earth_close(tmp_path):
 
 
 def test_walls_and_open_edges(tmp_path):
-    """A side of the edge with a speed in the first, the middle or the last record is open, the
-    others are walls; the edge is as thick as its cell.  Mutants: all open; the last record not
-    looked at."""
+    """A side of the edge with a speed in one of six uneven records is open, the others are walls;
+    the edge is as thick as its cell.  Mutants: all open; only the first, middle and last record."""
     b = _box(np.where(np.arange(12).reshape(3, 4) == 0, 45.0, 60.0))
-    u, v = np.zeros((5, 3, 3, 5)), np.zeros((5, 3, 4, 4))
-    u[4, 1, :2, 0] = 0.1                                # west: the rows 0 and 1, in the last record
-    v[2, 0, 3, :] = -0.1                                # north: in the middle one
+    u, v = np.zeros((13, 3, 3, 5)), np.zeros((13, 3, 4, 4))
+    u[4, 1, :2, 0] = 0.1                                # west: the rows 0 and 1, at a third of the records
+    v[6, 0, 3, :] = -0.1                                # north: in the middle one
     u[1, :, :, 4] = 0.1                                 # east: in a record that is not looked at
     make(tmp_path / "a.nc", b, u, v)
     with warnings.catch_warnings():
@@ -279,16 +278,17 @@ def _swell(b, eta, rate):
 
 def test_moving_run(tmp_path, capsys):
     """A flat basin that fills and empties through one edge: a particle keeps its place in the
-    column, and its depth follows the surface.  Mutant: ``eta`` not handed on (J = 1)."""
+    column, and its depth follows the surface.  The first, the middle and the last record are at
+    mean water.  Mutants: ``eta`` not handed on (J = 1); only those three looked at."""
     b = _box(np.full((2, 4), 60.0))
-    t = np.arange(7) * HOUR
+    t = np.arange(13) * HOUR
     eta = 6.0 * np.sin(2 * np.pi * t / (12 * HOUR))
     rate = 6.0 * 2 * np.pi / (12 * HOUR) * np.cos(2 * np.pi * t / (12 * HOUR))
     make(tmp_path / "a.nc", b, *_swell(b, eta, rate), eta=eta[:, None, None] * np.ones((1, 2, 4)), moving=True)
     seeds = [[5.05, 50.5, z] for z in (3.0, 25.0, 50.0)]
     out = _track(_yaml(tmp_path, seeds, n_steps=36))
     said = capsys.readouterr().out
-    assert "moving layers: J from 1.00000 to 1.10000 (3 of 7 records), side thickness: column rule" in said
+    assert "moving layers: J from 0.95000 to 1.08660 (6 of 13 records), side thickness: column rule" in said
     J = 1.0 + np.interp(600.0 * np.arange(1, 37), t, eta) / 60.0
     np.testing.assert_allclose(out["z"], np.array([[3.0], [25.0], [50.0]]) * J, rtol=2e-5)
     attrs = xr.open_zarr(tmp_path / "run.zarr", decode_times=False).attrs

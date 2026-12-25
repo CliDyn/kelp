@@ -47,6 +47,7 @@ from ...core.io import VelocityField
 from ...core.mesh import Mesh
 from ...core.side_grid import MovingLayers
 from .. import register, _detect_engine, extract_time_info, files_text, set_meshpath
+from .._records import uneven_records
 from .._sides import (SIDE_RULES, SideStreams, az_at_interfaces, cell_stretch, close_surface,
                       gather, refuse_other_times, refuse_speeds_on_land, side_stretch,
                       surface_residual, velocity_names, w_from_side_fluxes)
@@ -331,8 +332,7 @@ def _side_rule_residuals(ds, mesh, stretch, records, seconds) -> tuple:
 
 def _decide_moving_layers(ds, thickness, mesh) -> xr.Dataset:
     """Whether the layers of a 3-D C-grid run move: once per opened dataset, from up to six records
-    of ``e3t``, never record by record.  They are not evenly spaced: at the first, the middle and
-    the last record alone a tide can be at mean water.
+    of ``e3t``, never record by record.
 
     ``thickness`` holds those of ``e3t``, ``e3u``, ``e3v`` that the files have with a time axis.
     Sets ``mesh.sides.moving`` when the layers move and returns ``ds`` with ``e3t``, and with
@@ -355,7 +355,7 @@ def _decide_moving_layers(ds, thickness, mesh) -> xr.Dataset:
     def limits():
         return min(float(J.min()) for J in stretch.values()), max(float(J.max()) for J in stretch.values())
 
-    for record in (0, n // 2, n - 1, min(n // 2 + 1, n - 1), n // 3, n // 5):
+    for record in uneven_records(n):
         look(record)
     moves = max(abs(j - 1.0) for j in limits()) > _AT_REST
     if moves:

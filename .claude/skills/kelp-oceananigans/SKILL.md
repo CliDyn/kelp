@@ -65,7 +65,7 @@ A complete file: `examples/config_oceananigans.yaml`.
 - **Averages are stamped at the end of their window**: `data.time_averaging: mean`. The first record of such a file is a snapshot of the start, not a mean;
   the reader leaves it out and says so. Give all parts of split output, else the first good mean of the later part is left out.
 - **Averages shorter than the interval between them** (one day every five days): do not use `mean`; set the three keys that the warning names.
-- **Wall or open boundary?** The file does not say. A side is open when water crosses it in the first, middle or last record of `mesh.meshpath`.
+- **Wall or open boundary?** The file does not say. A side is open when water crosses it in one of up to six records of `mesh.meshpath`.
   Read `walls:` and `open:` in the `mesh layout:` line and compare them with the model setup. A file from a time without flow makes walls: give another
   file as `mesh.meshpath`.
 - **No dates**: `time.start_date`, `data.time_stamp` and forcing from other files need `start_date` or `mesh.time_origin`.

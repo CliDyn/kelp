@@ -375,7 +375,7 @@ def test_seed_line(tmp_path, capsys):
                 assert kelp([command, str(path)]) == 0
             line, = (x for x in capsys.readouterr().out.splitlines() if "Seeds:" in x)
             said[how, command] = line
-    assert said["auto", "info"] == said["auto", "run"] == said["off", "run"] + " (still water)"
+    assert said["auto", "info"] == said["auto", "run"] == said["off", "run"] + " (floor of the layers at rest)"
     assert said["off", "info"] == said["off", "run"]
     assert "1 on land or below the floor" in said["off", "run"]
 

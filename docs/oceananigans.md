@@ -33,7 +33,7 @@ snapshots, `mean` for averages), and read the lines `mesh layout:` and `moving l
   files is not read.
 - **2-D runs** use the top level. A file with one level is enough for them.
 - **Outer edge.** The model writes a wall and an open boundary alike. The reader takes an outer side as **open** when water crosses
-  it in the first, the middle or the last record of the file `mesh.meshpath`, else as a **wall**. A particle that leaves through
+  it in one of up to six records of the file `mesh.meshpath` (the first, the last and some between), else as a **wall**. A particle that leaves through
   an open side ends as `OUTSIDE`.
 - **Around the Earth.** Columns that close around the Earth are recognised by themselves.
 
@@ -96,7 +96,7 @@ vertical axes in the file are then called `r_aac` and `r_aaf`, otherwise `z_aac`
   floor and for statistics is the same as for NEMO: [nemo/moving_layers.md](nemo/moving_layers.md) §4a, "What depth means" and
   "What changes elsewhere".
 
-The run prints `moving layers: J from ... to ... (3 of ... records), side thickness: column rule, plain mean of eta`.
+The run prints `moving layers: J from ... to ... (6 of ... records), side thickness: column rule, plain mean of eta`.
 
 | Vertical axis | `eta` in `data.ncinput` | `mesh.moving_layers` | Layers |
 |---|---|---|---|
@@ -124,6 +124,8 @@ record to the middle of its window. Two things are special:
   parts.
 - **A window shorter than the interval**, for example means over one day written every five days. `mean` would take the whole interval as
   the window. The run warns and prints the three keys that place such means correctly (`data.time_stamp`, `data.time_window`, `data.time_offset`).
+
+`time_averaging: instant` on a file of means only warns. The tracks are then half a window late, 12 hours for daily means.
 
 ## 6. Messages
 
@@ -171,6 +173,7 @@ All messages begin with `Oceananigans reader:` unless the table shows another be
 | `the layers of the model move with the sea surface (r axes), but the files hold no eta: ...` | §4 | write `eta`; in the deep ocean the error is small |
 | `the speeds are 0 at the edge of the grid in mesh.meshpath, a wall, but not in data.ncinput: ... They stay walls` | the grid file is from a time without flow at the open boundary | give as `mesh.meshpath` a file in which water crosses it |
 | `the means are over ..., one every ...` | §5 | set the three keys that the message names |
+| `cell_methods of ... are 'time: mean' ...` | `data.time_averaging: instant` on a file of means | `mean` (§5) |
 
 ## 7. Why single tracks differ from the model's own particles
 
@@ -179,11 +182,16 @@ step:
 
 - **Between the points.** The model interpolates each velocity component linearly in all three directions. KELP uses the fluxes through the
   sides: in a cell each component changes along its own direction only, and `u` and `v` are constant within a layer. The flow of KELP
-  crosses no closed side and conserves volume in every cell.
+  crosses no closed side and conserves volume in every cell. Near the surface this is the largest difference: in a test with strong shear, starts
+  that lay exactly between two layers at 5 m were 0.5 to 1.6 km from the model's particles after a day, starts below 100 m about 3 m.
 - **At the floor.** The particles of the model do not know that a partial cell is thinner. KELP follows the partial floor.
 - **With moving layers** the model carries its particles in the coordinate at rest and does not divide the vertical velocity by the stretch
-  of the column. KELP does.
+  of the column. KELP does. The `z` of the model's particles is then not a height: compare `-z` with the depth of KELP divided by `J = 1 + eta / H`.
+- **Length of a degree.** KELP takes 111 120 m, the model 111 195 m: the tracks of KELP are 0.1 % faster, metres in a day.
 - **Time.** The model uses each of its own steps. KELP reads the records of the file.
+
+A long step can cut a corner of land. Such a particle stays there, alive, with speed 0, and the end of the run counts it (`... are on land or
+below the floor of their cell`). Take a shorter `numerics.dt` or `rk4`.
 
 Small differences grow with time wherever the flow is turbulent. Compare clouds and statistics, not single tracks. If single tracks are
 to be compared, take the open ocean away from the floor and the first day.

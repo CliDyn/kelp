@@ -24,6 +24,12 @@ __all__ = ["cell_scalars", "decode", "files", "held", "holders", "is_time", "joi
            "open_scalars", "side_speeds", "with_dims"]
 
 
+def uneven_records(n: int) -> Tuple[int, ...]:
+    """Up to six of ``n`` records that tell something about all of them.  Not evenly spaced: at the
+    first, the middle and the last record alone a tide can be at mean water."""
+    return tuple(dict.fromkeys((0, n // 2, n - 1, min(n // 2 + 1, n - 1), n // 3, n // 5)))
+
+
 def files(spec, key: str, head: str) -> List[str]:
     """The paths of ``data.<key>``: a path, a glob, or a list of both."""
     out = []

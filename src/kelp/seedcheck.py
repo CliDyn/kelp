@@ -180,7 +180,7 @@ def seeds_line(check: SeedCheck, n_pulses: int = 1) -> str:
     elif check.surface < check.n:
         text += " (a 2-D run: the depth column does not choose the layer)"
     if check.moving:
-        text += " (still water)"
+        text += " (floor of the layers at rest)"
     return text
 
 

@@ -23,7 +23,7 @@ from ...core.mesh import Mesh
 from ...core.side_grid import MovingLayers
 from .. import _render_datetime64, register, set_meshpath
 from .._records import (cell_scalars, decode, files, join, open_raw_file, open_scalars, side_speeds,
-                        with_dims)
+                        uneven_records, with_dims)
 from .._sides import (close_surface, refuse_other_times, side_stretch, velocity_names,
                       w_from_side_fluxes)
 from .._w_source import no_water_w
@@ -177,10 +177,10 @@ def _stretch(ds: xr.Dataset, timestep: int, mesh: Mesh) -> np.ndarray:
 
 
 def _decide_moving_layers(ds: xr.Dataset, mesh: Mesh) -> None:
-    """Set ``mesh.sides.moving`` for the dataset; the first, the middle and the last record tell how
-    far the layers are stretched."""
+    """Set ``mesh.sides.moving`` for the dataset; up to six uneven records tell how far the
+    layers are stretched."""
     n = ds.sizes["time"]
-    J = [_stretch(ds, k, mesh) for k in sorted({0, n // 2, n - 1})]
+    J = [_stretch(ds, k, mesh) for k in uneven_records(n)]
     least, most = min(float(a.min()) for a in J), max(float(a.max()) for a in J)
     print(f"  moving layers: J from {least:.5f} to {most:.5f} ({len(J)} of {n} records), side "
           "thickness: column rule, plain mean of eta")
