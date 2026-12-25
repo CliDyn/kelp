@@ -79,17 +79,19 @@ The effect falls fast with depth. Over sand of 0.2 mm (critical stress 0.18 N m�
 
   | `dt` | fall in a step | `az_const` 0.01 m²/s | without mixing |
   |---|---|---|---|
-  | 60 s | 0.9 m | 0.116 m/s | 0.065 m/s |
-  | 20 s | 0.3 m | 0.142 m/s | 0.072 m/s |
+  | 60 s | 0.9 m | 0.121 m/s | 0.068 m/s |
+  | 20 s | 0.3 m | 0.141 m/s | 0.073 m/s |
   | 5 s | 0.075 m | 0.147 m/s | 0.074 m/s |
   | by hand | | 0.149 m/s | 0.074 m/s |
+
+  Where the stress is many times the critical stress and a grain rests for less than one step, the time in the water can come out a third too short. Test with half the step.
 - **Layers:** a second warning says that a grain crosses a large part of a layer in one step. It is often stricter than needed. Test with half the step ([running.md](running.md), "Time step").
 
 ## 7. Reading the result
 
 - `status` is 7 (`SETTLED`) for a grain at rest and 1 (`ALIVE`) for one in the water. A lifted grain has status 1 again.
 - `buoyancy_n_lifts` holds how often each grain was lifted. The log gives the sum and the number of grains that were never lifted. When nothing was lifted, compare the printed threshold with the currents, and check the unit of the critical stress (N m⁻²).
-- A grain that falls back within the step in which it left the bed stays at rest and is not counted.
+- A grain that falls back within the step in which it left the bed stays at rest and is not counted, so the number of lifts grows when `dt` gets shorter. Compare it only between runs with the same `dt`.
 - In the record of a lift `vel_u`, `vel_v` and `vel_w` are missing values. The grain moves from the next step on.
 - With `time.max_age_days` a grain at rest expires at its age, as one in the water does.
 

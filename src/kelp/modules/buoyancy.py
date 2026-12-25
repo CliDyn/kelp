@@ -78,10 +78,10 @@ the probability ``1 - exp(-|dt|·r)``, ``r = rate·max(tau/critical_stress -
 the current on the bed is ``tau = rho·drag_coefficient·(u² + v²)`` with
 ``rho`` = :data:`RHO_WATER` and the velocity of the lowest wet layer at the
 start of the step.  The grain starts at a height drawn uniformly in ``[0,
-height]`` above the bed, never above the top of the column, at the moment of
-the step that the same draw gives (``-ln(1 - u1)/r``), and falls with
-``w_sink`` until the end of the step; one that is back on the bed by then
-stays ``SETTLED``.  The way of a grain counts in whole steps, and this makes
+height]`` above the bed, never above the top of the column, at the time that
+the same draw gives (``-ln(1 - u1)/r`` before the end of the step: the last
+of the lifts in the step), and falls with ``w_sink`` until that end; one that
+is back on the bed by then stays ``SETTLED``.  The way of a grain counts in whole steps, and this makes
 the mean time in the water right also where a flight is shorter than a step.
 Both uniforms come from one draw keyed as that of ``reentrain``, in the stream
 ``resuspend`` (2).  How often a grain was lifted and still in the water at the
@@ -253,17 +253,18 @@ def reentrain(status0, reason0, z_top, z_bot, dt, tau, d1, d2, seed, real_id, pi
 def _lift_off(at_rest, tau, tau_c, lift_rate, lift_height, w_sink, z_top, z_bot, dt, u1, u2):
     """``(lifted, z)`` of a grain under the stress ``tau``, from two uniforms.
 
-    The grain leaves the bed at the time ``-ln(1 - u1) / rate`` of the step, when this is before
-    its end, at the height ``lift_height * u2``.  Until the end of the step it falls with
-    ``w_sink``; one that reaches the bed again stays at rest and is not lifted.  So the time in
-    the water, which counts in whole steps, is right on average, also where a flight is shorter
-    than a step.
+    A grain can leave the bed and fall back several times in one step; what counts is the last
+    time before the end of the step, ``-ln(1 - u1) / rate`` before it (none when this is longer
+    than the step).  From the height ``lift_height * u2`` the grain falls since then with
+    ``w_sink``; one that is back on the bed stays at rest and is not lifted.  So the time in the
+    water, which counts in whole steps, is right on average, also where a flight is shorter than
+    a step.
     """
     rate = lift_rate * ops.maximum(tau / tau_c - 1.0, 0.0)
     leaves = at_rest & (u1 < 1.0 - ops.exp(-dt * rate))
-    rested = ops.minimum(-ops.log(1.0 - u1) / ops.select(rate > 0.0, rate, 1.0), dt)
+    since = ops.minimum(-ops.log(1.0 - u1) / ops.select(rate > 0.0, rate, 1.0), dt)
     z = (ops.maximum(z_bot - lift_height * u2, z_top)
-         + ops.maximum(w_sink, 0.0) * (dt - rested))
+         + ops.maximum(w_sink, 0.0) * since)
     return leaves & (z < z_bot), ops.minimum(z, z_bot)
 
 

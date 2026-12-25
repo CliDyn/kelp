@@ -1505,9 +1505,9 @@ that one grain leaves the bed:
 \end{align}
 where $\tau_{\text{cr}}$ = \conf{critical\_stress} (\si{\newton\per\square\metre}, one number or a seed column),
 $r$ = \conf{rate} (\si{\per\second}, the chance per second at twice the critical stress),
-$h_{\text{lift}}$ = \conf{height} (\si{\metre}), and the grain leaves when $u_1 < P$. It leaves at the time
-$t_1 = -\ln(1-u_1)/\bigl(r\max(\tau/\tau_{\text{cr}}-1,0)\bigr)$ of the step and falls until its end, so that the new depth is
-$z_{\text{new}} + w_{\text{sink}}(\lvert\dt\rvert - t_1)$; a grain that is back on the bed by then stays at rest and is not
+$h_{\text{lift}}$ = \conf{height} (\si{\metre}), and the grain leaves when $u_1 < P$. The last lift of the step was the
+time $t_1 = -\ln(1-u_1)/\bigl(r\max(\tau/\tau_{\text{cr}}-1,0)\bigr)$ before its end, and the grain has fallen since then, so
+that the new depth is $z_{\text{new}} + w_{\text{sink}}\,t_1$; a grain that is back on the bed by then stays at rest and is not
 counted. A grain drifts in whole steps, and this fall keeps the mean time in the water right where a flight is shorter than
 a step. With mixing an error of first order in $\dt$ remains: choose $w_{\text{sink}}\lvert\dt\rvert \le h_{\text{lift}}/3$. The pair $(u_1, u_2)$
 is uniform in $[0, 1)$ and comes from stream \code{"resuspend": 2}, keyed as that of \conf{reentrain}, so that

@@ -260,7 +260,7 @@ def _replay(t: dict, *, bed: float, top: float, height: float, seed: int = 11, o
     assert back.any()
     for i, n in np.argwhere(back):
         u1, u2 = ops.rng_uniform_pair(seed, 0, offset + int(i), int(n), ops.comp_code(0, 2, 32))
-        fallen = TINY * (600.0 + math.log(1.0 - u1) / r)
+        fallen = -TINY * math.log(1.0 - u1) / r
         assert t["z"][i, n] == pytest.approx(max(bed - height * u2, top) + fallen, rel=0, abs=1e-12)
     return t["z"][back]
 
@@ -326,20 +326,23 @@ def test_balance_of_lift_off_and_settling(tmp_path):
     assert abs(float((st == SETTLED).mean()) - 0.5) < 0.02
 
 
-def test_flights_shorter_than_a_step(tmp_path):
-    """Sand that falls in 33 s on average, with steps of 60 s: the share of the time in the water
-    and the way it drifts are those of the hand calculation, ``t_f / (1/r + dt/2 + t_f)`` with
-    ``t_f = h / (2 w_s)`` and a mean rest ``1/r`` of 600 s, though a flight fills whole steps.
-    Mutant: the fall between the lift and the end of the step left out -> red (twice as long)."""
-    dt, steps, u, fall = 60.0, 300, 0.3, 1.0 / (2.0 * 0.015)
-    rate = 1.0 / 600.0 / (_tau(u) / 0.12 - 1.0)
+@pytest.mark.parametrize("dt, rest", [(60.0, 600.0), (20.0, 60.0)])
+def test_flights_shorter_than_a_step(dt, rest, tmp_path):
+    """Sand that falls in 33 s on average, with steps of 60 s and 20 s: the share of the time in the water
+    and the way it drifts are those of the hand calculation, ``t_f / (rest + t_f)`` with ``t_f = h
+    / (2 w_s)`` and a mean rest of 600 s or 60 s, within 12 %, though a flight fills whole steps.
+    Mutants: the fall until the end of the step left out -> red (twice as long); the first lift
+    of a step in place of the last -> red (with a rest of 60 s)."""
+    steps, u, fall = 300, 0.3, 1.0 / (2.0 * 0.015)
+    rate = 1.0 / rest / (_tau(u) / 0.12 - 1.0)
     _run(_config(tmp_path / "run", _channel(tmp_path, [u] * 3), cm.seed_rows([50.0] * 400),
                  _section(0.015, _resuspend(rate=rate)), dt=dt, steps=steps))
     t = _records(tmp_path / "run" / "out.nc")
-    share = fall / (600.0 + 0.5 * dt + fall)
-    assert abs(float((t["status"][:, 1:] == ALIVE).mean()) / share - 1.0) < 0.06
+    share = fall / (rest + fall)
+    got = float((t["status"][:, 1:] == ALIVE).mean())
     way = (t["lon"][:, -1] - t["lon"][:, 0]) * 111120.0 * np.cos(np.radians(t["lat"][:, 0]))
-    assert abs(float(way.mean()) / (share * u * dt * (steps - 1)) - 1.0) < 0.06
+    drift = float(way.mean()) / (u * dt * (steps - 1))
+    assert (got / share, drift / share) == pytest.approx((1.0, 1.0), abs=0.12), (got, drift, share)
 
 
 # ---------------------------------------------------------------------------

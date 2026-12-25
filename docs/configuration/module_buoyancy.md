@@ -157,10 +157,11 @@ modules:
   - *Probability:* `P = 1 - exp(-|dt| · r)` with `r = rate · max(tau / critical_stress - 1, 0)`, the excess stress of
     Partheniades (1965, J. Hydraul. Div. ASCE 91, 105–139), read as the chance that one grain leaves the bed. Below
     the critical stress nothing moves; the share that still rests does not depend on `dt`.
-  - *Return:* the grain leaves the bed at the time `t = -ln(1 - u1)/r` after the start of the step (`u1 < P`), at
+  - *Return:* the grain leaves the bed at the time `-ln(1 - u1)/r` before the end of the step (`u1 < P`), at
     `max(z_bot - height · u2, z_top)`, `u1` and `u2` uniform in `[0, 1)`, and falls with `w_sink` until the end of the
     step. If it is still above the bed then, it becomes `ALIVE` (`1`) with reason `NONE` (`0`) at this depth; else it
-    stays at rest and is not counted. A grain drifts in whole steps, and this keeps the mean time in the water right
+    stays at rest and is not counted. In a strong current a grain leaves the bed several times in one step: the time is
+    that of the last lift. A grain drifts in whole steps, and this keeps the mean time in the water right
     where a flight is shorter than a step. In this record `vel_u`, `vel_v` and `vel_w` are NaN: the grain moves from the next step on.
   - *Draws:* two uniforms from one call on the stream `resuspend` (stream `2`), keyed as those of `reentrain`: shards,
     resumed runs and any number of threads give the same bytes.
