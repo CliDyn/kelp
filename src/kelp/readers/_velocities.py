@@ -9,6 +9,7 @@ the method ``velocity_variables(ds, mode_cfg)``.  What neither says is left out.
 from __future__ import annotations
 
 import inspect
+import re
 from glob import glob
 from pathlib import Path
 from typing import Dict, Optional, Tuple
@@ -45,7 +46,11 @@ def _file(reader, da, role: str, data_cfg) -> Optional[str]:
         if several:
             n = sum(len(glob(str(s))) for s in ([spec] if isinstance(spec, str) else spec))
             return source.name + (", the first of its files" if n > 1 else "")
-        return source.name + (f" in {folder.name}/" if source.parent == folder else "")
+        if source.parent != folder:
+            return source.name
+        years = re.sub(r"\d{4}(?=\.(nc|zarr)$)", "[0-9]" * 4, source.name)      # one file a year
+        first = ", the first of its files" if len(list(folder.glob(years))) > 1 else ""
+        return f"{source.name}{first} in {folder.name}/"
     if several or (not own and role != "w" and "u_path" in inspect.signature(reader.open_dataset).parameters):
         return None             # one of several files, or beside those of data.ncinput
     return Path(str(spec)).name

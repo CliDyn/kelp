@@ -6,6 +6,8 @@ All runs are small synthetic FESOM2 runs (``tests/_shelf_case``).
 from __future__ import annotations
 
 import dataclasses
+import shutil
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -563,7 +565,6 @@ def test_a_misspelt_section_is_named_before_it_is_missed(flat, tmp_path):
 
 
 def test_the_shipped_configurations_have_no_unknown_key():
-    from pathlib import Path
     root = Path(__file__).resolve().parents[1]
     files = [root / "config.yaml", *sorted((root / "examples").glob("*.yaml"))]
     assert len(files) > 5
@@ -610,6 +611,19 @@ def test_the_variables_taken_as_velocities_are_named(flat, tmp_path):
     assert [line(kelp(command, cfg).out, "Velocity:") for command in ("info", "run")] == [text] * 2
     cfg = shelf.config(flat, tmp_path, [[*IN, 5.0]], n_steps=2, mode={"w_source": "zero", "var_w": None})
     assert line(kelp("info", cfg).out, "Velocity:") == text[:text.index(", w = ")]
+
+
+def test_the_first_of_the_yearly_files_of_a_folder_is_called_so(flat, tmp_path):
+    folder = Path(shutil.copytree(flat.data, tmp_path / "ocean"))
+    for old in sorted(folder.glob("*.fesom.2010.nc")):
+        with xr.open_dataset(old, decode_times=False) as ds:
+            whole = ds.load()
+        half = whole.sizes["time"] // 2
+        whole.isel(time=slice(half)).to_netcdf(old)
+        whole.isel(time=slice(half, None)).to_netcdf(old.with_name(old.name.replace("2010", "2011")))
+    cfg = shelf.config(flat._replace(data=folder), tmp_path, [[*IN, 5.0]], n_steps=2)
+    assert line(kelp("info", cfg).out, "Velocity:").startswith(
+        "Velocity: u = unod (unod.fesom.2010.nc, the first of its files in ocean/), v = vnod (")
 
 
 def test_a_run_that_goes_on_replaces_nothing(flat, tmp_path):
