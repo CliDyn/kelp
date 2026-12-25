@@ -147,7 +147,7 @@ cgrid_modules:
   - src/kelp/engine/coast.py:water_neighbors
   - src/kelp/engine/coast.py:crossed_land
   doc: docs/cgrid_modules.md
-  verified_at: 23ec6ed
+  verified_at: '5728126'
 configuration:
   code:
   - src/kelp/core/config.py:load_config
@@ -863,7 +863,7 @@ dev_readers_cgrid:
   - src/kelp/readers/_sides.py:SideStreams
   - src/kelp/readers/_sides.py:refuse_speeds_on_land
   doc: docs/dev/readers/cgrid.md
-  verified_at: 23ec6ed
+  verified_at: 6f5f142
 dev_readers_fesom:
   code:
   - src/kelp/readers/fesom2.py:Fesom2Reader
@@ -1039,7 +1039,7 @@ dev_tracking_loop_and_clock:
   - src/kelp/readers/__init__.py:exact_cycle
   - src/kelp/tracking.py:run_single_realization
   doc: docs/dev/tracking/loop_and_clock.md
-  verified_at: 23ec6ed
+  verified_at: '5728126'
 dev_tracking_modules:
   code:
   - src/kelp/tracking.py:_step_mobile
@@ -1346,7 +1346,7 @@ nemo_moving_layers:
   - src/kelp/readers/_sides.py:close_surface
   - src/kelp/numerics/side_velocity.py:side_step_3d
   doc: docs/nemo/moving_layers.md
-  verified_at: 23ec6ed
+  verified_at: 6f5f142
 nemo_preparing_files:
   code:
   - src/kelp/readers/nemo/reader.py:NemoReader
@@ -1359,7 +1359,7 @@ nemo_refusals:
   - src/kelp/readers/nemo/reader.py:NemoReader
   - src/kelp/side_checks.py:refuse_run
   doc: docs/nemo/refusals.md
-  verified_at: 23ec6ed
+  verified_at: 6f5f142
 nemo_validation:
   code:
   - tests/test_nemo_cgrid_data.py

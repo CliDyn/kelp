@@ -2347,6 +2347,40 @@ def _end_on_land(before, after, mesh, *, strand=False, crossed=None):
     return after.replace(**out), int(np.count_nonzero(~left[gone]))
 
 
+def _rest_in_layer(state, prev_status, mesh, start, end):
+    """Moving layers: the depth of the particles that lie where the step began follows the column.
+
+    A ``BEACHED`` particle, and one that this step ended at its step-start position, was not moved
+    by the step.  Depths count from the moving surface: it keeps its share of the column, ``z``
+    times ``end / start``, else it could return below a floor that has come up.
+
+    Parameters
+    ----------
+    state : ParticleState
+        After the step, before the beaching hook.
+    prev_status : np.ndarray
+        The statuses at the start of the step.
+    mesh : Mesh
+    start, end : np.ndarray, (E,)
+        The stretch of the cells at the start and at the end of the step.
+
+    Returns
+    -------
+    ParticleState
+        ``state`` itself when no particle rests.
+    """
+    ended = (state.status == ParticleStatus.OUTSIDE) & in_set(prev_status, MOBILE_STATUSES)
+    idx = np.flatnonzero(ended | (state.status == ParticleStatus.BEACHED))
+    if not idx.size:
+        return state
+    cell, found = find_containing_elements(mesh, state.lon[idx], state.lat[idx],
+                                           state.nearest_node[idx])
+    idx, cell = idx[found], cell[found]
+    z = state.z.copy()
+    z[idx] *= end[cell] / start[cell]
+    return state.replace(z=z)
+
+
 def _step_direct(step_fn, state, *args, **kwargs):
     """``step_fn(state, ...)``: the step of a run that declares no SURFACED status."""
     return step_fn(state, *args, **kwargs)
@@ -4585,6 +4619,8 @@ def _run_single_realization(
         # Runs after the integrator step, BEFORE sim_time advance / record.
         # Dormant unless beaching is enabled.
         if beach_enabled:
+            if stretch_end is not None:
+                state = _rest_in_layer(state, prev_status, mesh, vel.stretch, stretch_end)
             # the streak rides in state.extras; the hook returns a new array
             # (evaluate_beaching copies its input), stored with with_extras
             state, wet_streak = _apply_beaching_hook(

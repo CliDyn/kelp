@@ -28,7 +28,7 @@ from kelp.engine import capabilities, column, registry
 from kelp.engine import preflight as pre
 from kelp.numerics.diffusion import DiffusionStepArgs
 from kelp.numerics.side_velocity import BED_GAP, find_nearest_nodes, side_step_3d
-from kelp.tracking import run_tracking
+from kelp.tracking import _rest_in_layer, run_tracking
 from tests import _iceberg_case as ic
 from tests import _side_iceberg_case as berg
 from tests import _surface_drift_synth as sd
@@ -322,6 +322,20 @@ def test_bed_of_the_moment(tmp_path, monkeypatch):
     assert after.z[3] <= 0.7 * H0 - BED_GAP
 
 
+def test_who_rests_in_the_layer():
+    """A stranded particle and one that this step ended where it began go with the column; one that
+    ended earlier and one that the step moved keep the depth they have.
+    Mutants: the particle ended in this step left out; all that are outside taken."""
+    mesh = _box()[0]
+    state = make_state([0.25] * 4, [0.15] * 4, [40.0] * 4)
+    outside, beached = ParticleStatus.OUTSIDE, ParticleStatus.BEACHED
+    state.status[:] = [beached, outside, outside, ALIVE]
+    state = state.replace(nearest_node=find_nearest_nodes(mesh, state.lon, state.lat))
+    start = np.full(mesh.n_elements, 1.25)
+    after = _rest_in_layer(state, np.array([beached, ALIVE, outside, ALIVE]), mesh, start, 0.8 * start)
+    np.testing.assert_allclose(after.z, [32.0, 32.0, 40.0, 40.0], rtol=1e-12)
+
+
 def test_the_layer_of_the_start():
     """What a module is told of its layer at the start of a step: the layer that holds ``z / J`` and
     ``J`` times its thickness, also of the lowest one, 4 m at rest; and the bed there.
@@ -520,13 +534,14 @@ def test_every_module_runs(tide, plain_drivers):
 def test_substeps_from_the_thinnest_layer(tmp_path):
     """The sub-steps of a swimmer come from the thinnest layer the records show: with ``J`` down to
     0.5 as many as for layers of 5 m at rest.  Where the water between the records that were looked
-    at is thinner still, one warning of the run says so.
-    Mutants: the thickness at rest; the warning in every step."""
+    at is thinner still by more than 5 %, one warning of the run says so.
+    Mutants: the thickness at rest; the warning in every step; no tolerance."""
     swim = {"dvm": {"rule": "fixed_band", "w_down": 0.05, "w_up": 0.05, "band": [10.0, 20.0]}}
     seeds = np.array([[0.05, 0.05, 1.0], [0.15, 0.15, 30.0]])
     n_sub, told = {}, {}
     for name, stretch in (("rest", [1.0] * 3), ("half", [1.0, 0.5, 1.0]),
-                          ("low", [1.0, 0.6, 0.9, 1.0, 1.0])):
+                          ("low", [1.0, 0.6, 0.9] + [1.0] * 9),
+                          ("near", [1.0, 0.88, 0.9] + [1.0] * 9)):
         folder = tmp_path / name
         folder.mkdir()
         files = _files(folder, stretch=stretch)
@@ -534,7 +549,7 @@ def test_substeps_from_the_thinnest_layer(tmp_path):
         n_sub[name], told[name] = int(attrs["column_n_sub"]), [t for t in texts if "thinner" in t]
     # half a layer in a sub-step: 600 s * 0.05 m/s / (0.5 * 10 m)
     assert (n_sub["rest"], n_sub["half"], n_sub["low"]) == (6, 12, 7)
-    assert [len(told[name]) for name in ("rest", "half", "low")] == [0, 0, 1]
+    assert [len(told[name]) for name in ("rest", "half", "low", "near")] == [0, 0, 1, 0]
     assert "0.9" in told["low"][0]
 
 

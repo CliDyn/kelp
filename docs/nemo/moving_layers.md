@@ -52,8 +52,9 @@ the physics modules. The sea floor lies at `J * H0`.
 
 Both are options of 3-D runs with `mesh.nemo_grid: cgrid`. A 2-D run never moves its layers.
 
-`auto` looks at the first, the middle and the last record of `e3t`. The layers move when `J` differs from 1 by more than
-0.0001 anywhere in them. The decision holds for the whole run. The variable must be named `e3t`, have a time axis and lie in the
+`auto` looks at up to six records of `e3t`: the first, the last, two in the middle, and those at a third and a fifth of the file.
+The layers move when `J` differs from 1 by more than 0.0001 anywhere in them. The decision holds for the whole run, and the run
+prints it (`moving layers: J from ... to ...`, or `moving layers: at rest`). The variable must be named `e3t`, have a time axis and lie in the
 files of `data.ncinput`; `data.ncinput_scalars` is not searched for it.
 
 ### How thick a side is
@@ -94,7 +95,7 @@ with `side thickness: files`. With one record, or without a readable time, the r
 | `no thickness (e3t) in the grid_T files; the layers are taken at rest` | the output has `ssh` but no `e3t` | fine in the open ocean; on a shelf write `e3t` from the model |
 | `... the model seems to use that one` | the other rule leaves less than half the residual | set `mesh.nemo_side_thickness` as the message says |
 | `... not stretched evenly ...` | in some columns a layer differs by more than 0.1 % from the factor of its column | see the limits below |
-| `particles are where the layers are ... thinner than in the records looked at ...` | the sub-steps of the modules were chosen for thicker layers | take a shorter `numerics.dt` |
+| `particles are where the layers are ... thinner than in the records looked at ...` | the sub-steps of the modules were chosen for layers more than 5 % thicker | take a shorter `numerics.dt` |
 | `z*/vvl output detected. The layers are taken at rest` | `moving_layers: off` on output with moving layers | intended, or remove the key |
 | error `wet cells have no thickness above 0 in e3t` | a wet cell without a thickness; the run stops | repair the file, or `moving_layers: off` |
 
