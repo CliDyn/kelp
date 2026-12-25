@@ -672,6 +672,12 @@ _STRESS_VALID = ("a finite number > 0 (N m-2), or a mapping with source: seed_co
 DEFAULT_DRAG_COEFFICIENT = 0.0025
 #: the height above the bed, m, up to which a logarithmic profile of the current is trusted
 _LOG_LAYER = 5.0
+#: a roughness length above this, m, is taken for one in mm: five times that of rippled sand
+#: (6 mm; Whitehouse and Chesher 1994, table 1)
+_ROUGH_MAX = 0.03
+#: vertical mixing that carries a grain less than this height, m, against its settling speed is as
+#: good as none
+_MIXED_HEIGHT = 0.1
 #: the properties of ``resuspend``: a depth below every bed, at which the velocity is that of the
 #: lowest wet layer; the critical stress of a seed column; the number of lifts
 _BED_PROBE, _CRITICAL_STRESS, _N_LIFTS = ("buoyancy_bed_probe", "buoyancy_critical_stress",
@@ -1593,6 +1599,10 @@ class Buoyancy:
         of the wet nodes, and its text; warns where the middle of the lowest layer there is
         higher above the bed than the logarithmic profile reaches."""
         rough, depth = self.resuspend.roughness, np.asarray(context.depth, dtype=np.float64)
+        if rough > _ROUGH_MAX:
+            warnings.warn(f"modules.buoyancy: resuspend.roughness {rough:g} m is more than that of "
+                          "any sand or mud (rippled sand 6e-3 m, flat sand 4e-4 m); it is in "
+                          "metres, not millimetres", UserWarning, stacklevel=4)
         wet = depth[depth > 0.0]
         depth = max(float(np.median(wet)) if wet.size else 0.0, float(context.Dmin))
         z_b = self._bed_share(context) * depth
@@ -1649,6 +1659,36 @@ class Buoyancy:
             warnings.warn("modules.buoyancy: resuspend without vertical mixing: a lifted grain sinks "
                           "straight back; set numerics.diffusion.az_enabled: true with az_const or "
                           "var_az, unless this is meant", UserWarning, stacklevel=3)
+
+    def _warn_bed_plane(self, context) -> None:
+        """Warns where grains rest on a plane through the nodes and not on the bed of the mesh."""
+        if self.resuspend is not None and self._sigma and context.w_interp == "leastsq":
+            warnings.warn("modules.buoyancy: with numerics.w_interp: leastsq the depth of the water "
+                          "at a grain comes from a plane through the nodes around it, so grains rest "
+                          "above or below the bed of the mesh; valid: numerics.w_interp: barycentric",
+                          UserWarning, stacklevel=3)
+
+    def _mixing_note(self, context, w: Optional[np.ndarray] = None) -> Tuple[str, ...]:
+        """With ``resuspend`` the line with the size of ``var_az`` in the first record; warns where
+        it cannot hold a grain in the water: ``largest A_z / slowest settling speed`` is the height
+        (m) up to which it carries one."""
+        if self.resuspend is None or not context.az_enabled or not context.var_az:
+            return ()
+        az = getattr(context.first_record(), "az", None)
+        if az is None or not np.size(az):
+            return ()
+        az = np.asarray(az)
+        az = az[np.isfinite(az)]
+        top = float(az.max()) if az.size else 0.0
+        middle = float(np.median(az[az > 0.0])) if top > 0.0 else 0.0
+        sinks = w[w > 0.0] if w is not None else np.zeros(0)
+        if sinks.size and top < _MIXED_HEIGHT * float(sinks.min()):
+            warnings.warn(f"modules.buoyancy: {context.var_az} is at most {top:.2g} m2/s in the first "
+                          "record, as good as no vertical mixing: a lifted grain sinks straight back; "
+                          "check the variable (the viscosity of the ocean model times a small factor?) "
+                          "and the record", UserWarning, stacklevel=3)
+        return (f"vertical mixing: {context.var_az} in the first record: median {middle:.2g}, largest "
+                f"{top:.2g} m2/s",)
 
     @staticmethod
     def _mesh_dz_min(context) -> float:
@@ -1736,7 +1776,7 @@ class Buoyancy:
         note = (f"law: {law.law}{newton}; {water} ({context.ts_convention}); particle: "
                 f"{law.described(' ', units=True)}")
         return Preflight(constants=constants, notes=(note,) + self._absorbed_note(context)
-                         + self._lift_notes(context))
+                         + self._lift_notes(context) + self._mixing_note(context))
 
     def leg_monitor(self, dt: float) -> Optional[_RestWatch]:
         """With ``resuspend`` the watch on rests shorter than a few steps (:class:`_RestWatch`)."""
@@ -1766,6 +1806,7 @@ class Buoyancy:
         settling law :meth:`_settling_preflight`."""
         self._check_surface(context)
         self._warn_no_mixing(context)
+        self._warn_bed_plane(context)
         if self.settling is not None:
             return self._settling_preflight(context)
         w = self.w_sink_values(context)
@@ -1805,7 +1846,8 @@ class Buoyancy:
                                 particle_bounds=per_particle),)
         return Preflight(n_sub=1, substep_guards=substep, outer_guards=outer,
                          constants=self._constants(context),
-                         notes=self._absorbed_note(context) + lift_notes)
+                         notes=self._absorbed_note(context) + lift_notes
+                         + self._mixing_note(context, w))
 
     def attributes(self, preflight, run) -> Dict[str, Any]:
         """The global attributes: the outcomes, the source and its parameters, with

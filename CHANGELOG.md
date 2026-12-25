@@ -17,7 +17,7 @@ the tracker was developed privately from 2026-06.
   are not, the end of the run warns and says by how much. The items `face_transports` and `horizon_crossings` count a
   lift as a way up, and also the way of a particle at rest whose bed changes its depth with the sea level: on FESOM-C,
   where a settled particle follows the bed, their counts can therefore differ from those of 1.5.0. Guide:
-  `docs/sediment.md`; example: `examples/config_sediment.yaml`.
+  `docs/sediment.md`; examples: `examples/config_sediment.yaml`, `examples/config_sediment_fesomc.yaml`.
 - **Waves in the lift off the bed (`modules.buoyancy.resuspend.waves`)** (`docs/configuration/module_buoyancy.md`
   §8.1): the stress on the bed is that of waves and current together (Soulsby 1995, 1997, 2006), with the wave height
   and period from a stream of `data.aux_streams`.

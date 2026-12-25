@@ -1,7 +1,8 @@
 # Sediment: `modules.buoyancy` with `resuspend`
 
 **For:** sand, silt or mud that sinks, rests on the bed and is lifted off it again by the current and the waves.
-Guide with the numbers and their sources: `docs/sediment.md`. Start from `examples/config_sediment.yaml`.
+Guide with the numbers and their sources: `docs/sediment.md`. Start from `examples/config_sediment.yaml`,
+on FESOM-C from `examples/config_sediment_fesomc.yaml`.
 
 ## Setup
 
@@ -54,7 +55,8 @@ modules:
 4. `dt`: at most `height / (3 · w_sink)` of the fastest class, so 20 s for sand of 0.2 mm and 180 s for silt of 63 um with
    `height: 1.0`. Longer steps make the time in the water too short. A warning names a step that is short enough; do not
    raise `height` to silence it. In shallow water with thin layers set also `numerics.diffusion.az_dt_sub_max` so that
-   a grain falls at most a fifth of the thinnest layer in a sub-step (`docs/sediment.md` §6).
+   a grain falls at most a fifth of the thinnest layer in a sub-step.
+   Where the profile near the bed or the surface is the result, take a twentieth of `height` and of the layer (`docs/sediment.md` §6).
 5. With waves: check with `ncdump -h` whether the period is the peak period (`VTPK`, `pp1d`, a `standard_name` ending in
    `variance_spectral_density_maximum`): then `tp`, not `tm02`. The file covers the whole run (the run starts at the time of the first velocity record, which for
    hourly means is half an hour before the first stamp), and `kelp info` prints the depth down to which a wave lifts.
@@ -68,6 +70,8 @@ modules:
    file has gaps near the coast.
 4. A grain can settle many times. Take the final deposit from `end_record: true` of the statistics, not from the
    transition `alive_to_settled`, which counts every arrival.
-5. In the handback name the source of every value, the spread over `rate` and `height`, and the limits: no more mixing by
+5. On `fesomc` `z` counts from the moving surface: a resting grain goes up and down with the tide; `z - eta` with
+   `mode.sample_vars: [eta]` does not.
+6. In the handback name the source of every value, the spread over `rate` and `height`, and the limits: no more mixing by
    waves, no clumping, no sand rolling along the bed, no limited stock, no change of the bed, too little lift on
    tidal flats next to dry cells (`docs/sediment.md` §8).

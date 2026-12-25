@@ -372,3 +372,54 @@ def test_the_threshold_in_the_log(depth, warned, tmp_path, capfd):
     with xr.open_dataset(tmp_path / "run" / "out.nc", decode_times=False) as ds:
         assert ds.attrs["buoyancy_resuspend_roughness_m"] == SAND
         assert "buoyancy_resuspend_drag_coefficient" not in ds.attrs
+
+
+# ---------------------------------------------------------------------------
+# what a user is told before the run
+# ---------------------------------------------------------------------------
+
+def _told(folder, capfd, block, *, kv=None, w_sink=2.0e-3, **numerics):
+    """What ``kelp info`` prints and warns of a run in 10 m of water; ``kv``: its field, m2/s."""
+    from kelp.cli.main import main
+    folder.mkdir()
+    data = sc.sigma_file(folder / "c.nc", 10.0, [0.0] * 3, u=[0.3] * 10)
+    if kv is not None:
+        ds = xr.load_dataset(data, decode_times=False)
+        ds["Kv"] = ("time", "node", "sigma"), np.broadcast_to(kv, (3, 9, 11)).copy()
+        data.unlink()
+        ds.to_netcdf(data)
+        numerics["diffusion"] = {"enabled": True, "az_enabled": True, "var_az": "Kv"}
+    cfg = sc.sigma_config(folder / "run", data, sc.seed_rows([10.0]),
+                          base._section(w_sink, resuspend=block), numerics=numerics)
+    assert main(["info", str(cfg)]) == 0
+    return " ".join("".join(capfd.readouterr()).split())
+
+
+def test_a_roughness_in_millimetres_is_named(tmp_path, capfd):
+    """0.4 is taken for millimetres, the 6 mm of rippled sand are not.
+    Mutant: the limit at 1 m."""
+    said = "it is in metres, not millimetres"
+    assert "resuspend.roughness 0.4 m is more than that of any sand" in _told(
+        tmp_path / "mm", capfd, _block(0.12, roughness=0.4))
+    assert said not in _told(tmp_path / "ripples", capfd, _block(0.12, roughness=6.0e-3))
+
+
+def test_the_plane_under_the_grains_is_named(tmp_path, capfd):
+    """The default way to the depth of the water at a grain gives a warning, ``barycentric`` none.
+    Mutant: the context without the option of the run."""
+    said = "grains rest above or below the bed of the mesh"
+    assert said in _told(tmp_path / "plane", capfd, _block(0.12))
+    assert said not in _told(tmp_path / "bed", capfd, _block(0.12), w_interp="barycentric")
+
+
+def test_the_size_of_the_mixing_is_told(tmp_path, capfd):
+    """The median and the largest value of the field; a field that lifts a grain of 2 mm/s by less
+    than 10 cm (largest value below 2e-4 m2/s) gives a warning.
+    Mutants: the median with the zeros at the surface and the bed; the speed left out."""
+    shape = np.array([0.0, 1, 2, 3, 4, 5, 4, 3, 2, 1, 0]) / 5
+    said = "as good as no vertical mixing"
+    text = _told(tmp_path / "mixed", capfd, _block(0.12), kv=0.02 * shape)
+    assert "vertical mixing: Kv in the first record: median 0.012, largest 0.02 m2/s" in text
+    assert said not in text
+    assert said in _told(tmp_path / "still", capfd, _block(0.12), kv=1.9e-4 * shape)
+    assert said not in _told(tmp_path / "slow", capfd, _block(0.12), kv=1.9e-4 * shape, w_sink=1.0e-3)

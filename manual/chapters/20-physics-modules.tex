@@ -1541,7 +1541,9 @@ counted. A grain drifts in whole steps, and this fall keeps the mean time in the
 a step and a rest is many steps long. A grain is never lifted in the step in which it settles, so where rests are short
 the time in the water comes out too short: with a chance $q$ to be lifted in a step at rest by up to about $q/2$ of it.
 The share $q$ of the lifts then comes in the first step at rest; the end of a run gives this share and warns above
-\SI{30}{\percent}. With mixing an error of first order in $\dt$ remains: choose $w_{\text{sink}}\lvert\dt\rvert \le h_{\text{lift}}/3$. The pair $(u_1, u_2)$
+\SI{30}{\percent}. With mixing an error of first order in $\dt$ remains: choose $w_{\text{sink}}\lvert\dt\rvert \le h_{\text{lift}}/3$. For the profile
+near the bed or the surface take a twentieth of $h_{\text{lift}}$, and a sub-step of the mixing in which a grain falls a
+twentieth of the thinnest layer: longer steps leave too many grains at the bed and too few in thin layers at the surface. The pair $(u_1, u_2)$
 is uniform in $[0, 1)$ and comes from stream \code{"resuspend": 2}, keyed as that of \conf{reentrain}, so that
 shards, resumed runs and any number of threads give the same bytes. Under a steady stress the share of grains that has
 not left does not depend on $\dt$. In the record of a lift the three velocity components are NaN; the
@@ -1590,7 +1592,9 @@ restarts) counts the lifts. \fn{kelp info} prints the threshold as a current,
 $\sqrt{\tau_{\text{cr}}/(\rho_0 C_d)}$ (with \conf{roughness} at the median depth of the mesh, together with $C_d$ and
 $z_b$ there), and with waves the depth below which a wave of \SI{1}{\metre} and
 \SI{5}{\second} alone lifts nothing. The run warns when records of the current or the waves are more than \SI{3}{\hour}
-apart, since daily means lose the peaks of the stress, and when a grain falls further than half of $h_{\text{lift}}$ in one
+apart, since daily means lose the peaks of the stress, when \conf{roughness} is above \SI{0.03}{\metre} (a value in millimetres),
+when the field \conf{var\_az} is too small in the first record to hold a grain in the water, on sigma meshes with
+\conf{w\_interp: leastsq}, and when a grain falls further than half of $h_{\text{lift}}$ in one
 step (not with \conf{law}). With \conf{time.max\_age\_days} a grain at rest expires at its age. Waves change only the
 stress on the bed, not the mixing of the water. Grains do not clump, sand that rolls along the bed is not
 described, the stock of the bed is not limited, and the bed does not change. The user guide is

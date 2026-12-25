@@ -17,6 +17,7 @@ in [docs/configuration.md](../docs/configuration.md).
 | `config_surface_drift.yaml` | FESOM2, wind and waves from `cf_latlon` files | wind drag and Stokes drift in 3-D |
 | `config_dvm_field_light.yaml` | FESOM2, short-wave radiation and chlorophyll | diel vertical migration along a light level |
 | `config_sediment.yaml` | FESOM2, hourly; waves from `cf_latlon` files as a commented block | sand, silt and mud that settle, rest on the bed and are lifted again by the current and the waves |
+| `config_sediment_fesomc.yaml` | FESOM-C (sigma layers), hourly | the same on FESOM-C: roughness of the bed, the ocean model's own mixing and dry limit |
 | `config_bgc_traits.yaml` | FESOM2 | larval mortality that depends on temperature, weights that change in the statistics |
 | `config_biofouling.yaml` | FESOM2 with biogeochemistry every five days | 1 mm polyethylene spheres on which algae grow |
 | `config_oil_3d.yaml` | FESOM2, wind, waves, ice | an oil slick with evaporation, entrainment by waves and a daily mass budget |

@@ -289,6 +289,9 @@ class PreflightContext:
     sigma : ndarray or None
         The sigma interfaces the run reads, 1 at the surface and 0 at the bed (above 0 at the
         last one where ``mode.max_levels`` cuts the lowest layers off); None on other meshes.
+    w_interp : str
+        ``numerics.w_interp``: on a sigma mesh also the way the depth of the water at a particle is
+        taken from the nodes.
     depth : ndarray
         The bed depth per node; with velocities on the cell sides, where the mesh has levels,
         the floors of the wet cells.
@@ -409,6 +412,7 @@ class PreflightContext:
     maps: Mapping[str, str] = field(default_factory=lambda: MappingProxyType({}))
     _least_stretch: Optional[float] = field(default=None, repr=False)
     sigma: Optional[np.ndarray] = None
+    w_interp: str = "leastsq"
 
     def __post_init__(self) -> None:
         for name in ("z_levels", "depth", "release_step", "release_z", "z_levels_full",
