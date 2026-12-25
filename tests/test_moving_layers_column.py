@@ -28,7 +28,7 @@ from kelp.engine import capabilities, column, registry
 from kelp.engine import preflight as pre
 from kelp.numerics.diffusion import DiffusionStepArgs
 from kelp.numerics.side_velocity import BED_GAP, find_nearest_nodes, side_step_3d
-from kelp.tracking import run_tracking
+from kelp.tracking import _rest_in_layer, run_tracking
 from tests import _iceberg_case as ic
 from tests import _side_iceberg_case as berg
 from tests import _surface_drift_synth as sd
@@ -318,6 +318,20 @@ def test_bed_of_the_moment(tmp_path, monkeypatch):
                       particle_offset=0, stretch_end=J)[0]
     np.testing.assert_array_equal(after.z[:3], [0.7 * H0 - BED_GAP, 0.0, 49.0])
     assert after.z[3] <= 0.7 * H0 - BED_GAP
+
+
+def test_who_rests_in_the_layer():
+    """A stranded particle and one that this step ended where it began go with the column; one that
+    ended earlier and one that the step moved keep the depth they have.
+    Mutants: the particle ended in this step left out; all that are outside taken."""
+    mesh = _box()[0]
+    state = make_state([0.25] * 4, [0.15] * 4, [40.0] * 4)
+    outside, beached = ParticleStatus.OUTSIDE, ParticleStatus.BEACHED
+    state.status[:] = [beached, outside, outside, ALIVE]
+    state = state.replace(nearest_node=find_nearest_nodes(mesh, state.lon, state.lat))
+    start = np.full(mesh.n_elements, 1.25)
+    after = _rest_in_layer(state, np.array([beached, ALIVE, outside, ALIVE]), mesh, start, 0.8 * start)
+    np.testing.assert_allclose(after.z, [32.0, 32.0, 40.0, 40.0], rtol=1e-12)
 
 
 def test_the_layer_of_the_start():

@@ -138,6 +138,8 @@ def resolve_mesh_options(mesh_type: str, options: Mapping[str, Any]) -> Dict[str
             raise ValueError(f"mesh.options: {name!r} is an option of no reader; valid: "
                              + ", ".join(known))
         opt = own[name] if name in own else known[name][1]
+        if value is False and "off" in opt.valid:
+            value = "off"       # YAML reads a bare off as False
         if opt.valid and value not in opt.valid:
             raise ValueError(f"mesh.{name} must be {' or '.join(map(repr, opt.valid))}, "
                              f"got {value!r}")

@@ -11,7 +11,7 @@ import pytest
 import xarray as xr
 
 from kelp.core.config import (AppConfig, DataConfig, MeshConfig, ModeConfig, NumericsConfig,
-                              TimeConfig)
+                              TimeConfig, load_config)
 from kelp.readers import _open_run_dataset, _prepare_dataset
 from kelp.readers._sides import cell_stretch, close_surface, side_stretch
 from kelp.readers.nemo import NemoReader
@@ -456,3 +456,11 @@ def test_no_water_through_a_moving_surface_in_any_cell():
     assert (W[0] == 0).all() and (W[at.repeat(mesh.n_elements, 1) >= levels] == 0).all()
     e = _elem(mesh, 2, 3)                               # floor at 24 m, interfaces at 10 and 20 m
     np.testing.assert_allclose(W[1:3, e], [F[1, e] - 14 / 24 * F[0, e], F[2, e] - 4 / 24 * F[0, e]], rtol=1e-14)
+
+
+def test_a_bare_off_is_off(tmp_path):
+    """YAML reads ``moving_layers: off`` without quotes as False.  Mutant: refused as False."""
+    path = tmp_path / "run.yaml"
+    path.write_text("mesh: {type: nemo, meshpath: m.nc, nemo_grid: cgrid, moving_layers: off}\n"
+                    "data: {ncinput: a.nc, inicloud: s.dat}\nmode: {}\nnumerics: {}\ntime: {}\n")
+    assert load_config(str(path)).mesh.options["moving_layers"] == "off"

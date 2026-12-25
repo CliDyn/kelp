@@ -132,7 +132,7 @@ cgrid_modules:
   - src/kelp/engine/coast.py:water_neighbors
   - src/kelp/engine/coast.py:crossed_land
   doc: docs/cgrid_modules.md
-  verified_at: 23ec6ed
+  verified_at: '5728126'
 configuration:
   code:
   - src/kelp/core/config.py:load_config
@@ -1019,7 +1019,7 @@ dev_tracking_loop_and_clock:
   - src/kelp/readers/__init__.py:exact_cycle
   - src/kelp/tracking.py:run_single_realization
   doc: docs/dev/tracking/loop_and_clock.md
-  verified_at: 23ec6ed
+  verified_at: '5728126'
 dev_tracking_modules:
   code:
   - src/kelp/tracking.py:_step_mobile
