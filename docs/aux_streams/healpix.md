@@ -67,6 +67,8 @@ A wind that blows across a pole therefore keeps its speed and direction there. B
 neighbouring pixels are less than a pixel apart in longitude and the components are averaged as they
 are, so a wind of constant components stays exactly constant. In the caps it does so only to the
 second order of the pixel size, because there constant components are a wind that turns in space.
+Within a few rings of a pole such a field is a vortex, whose mean at the pole is no wind: do not test a setup
+there with constant components.
 
 With `mesh.rotation` the position is turned back to geographic coordinates, the vector is sampled
 there, and then turned into the tracking frame, as for latitude-longitude streams.

@@ -39,12 +39,16 @@ ocean, is not possible: write it out over the years of the ocean.
 ## What `kelp info` prints
 
 Under `time.on_exhausted: cycle` the `clock:` line counts and names the records of
-the period, and both lines give the period:
+the period, and both lines give the period. Here a file of 3-hourly wind of the one year 2010 under daily means
+of the ocean at 12:00:
 
 ```text
-    clock:     time_averaging: instant; 2920 of 8760 records, 2010-01-01T00:00:00 .. 2010-12-31T21:00:00, 10800 s, repeats every 365 days (31536000 s)
+    clock:     time_averaging: instant; 2920 records, 2010-01-01T00:00:00 .. 2010-12-31T21:00:00, 10800 s, repeats every 365 days (31536000 s)
     coverage:  covered: the run samples it at 2010-01-01T12:00:00 .. 2209-11-13T12:00:00; repeats every 365 days (31536000 s), the records 2010-01-01T00:00:00 .. 2010-12-31T21:00:00
 ```
+
+From a file that is longer than the period the line says `2920 of 8760 records`; which of them are used stands in
+the section above.
 
 The attribute `aux_stream_<name>_time` of the output names the same records and the period. It does not
 depend on the length of the run, so resumed runs and shards agree.
