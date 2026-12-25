@@ -87,8 +87,9 @@ modules:
   in 3-D is refused.
 - **`numerics.sample_interp`** must be `barycentric` or `nearest` on `fesom2` and
   `healpix` with `side_melt: merino2016` (the default) or `rackow2017`; its own
-  default `leastsq` is refused there. On C-grids, scalars come from the containing
-  cell and `sample_interp` is ignored.
+  default `leastsq` is refused there. On C-grids the averages over the draft need
+  no setting; `sample_interp` only chooses how the temperature at the keel is read (linear in
+  depth, or `nearest` = the value of the layer).
 - **2-D runs** need `current: surface`, and with `decay: true` also `side_melt: neshyba_josberger1980`,
   `basal_level: surface` and `slip_ref: current`; `grounding: false` where the store has no bed;
   `mode.sigma_layer` null or `0` and `mode.sigma_mean: false`.

@@ -25,23 +25,24 @@ step that needs it names it. Two checks are shipped as runnable programs under \
 (\cref{sec:skills-scripts}). An agent therefore reads a short entry file for every task and the
 detail only for the task at hand.
 
-\codeanchor{\raggedright The ten skills are \srcfile{.claude/skills/kelp-run/}, \srcfile{kelp-config/},
+\codeanchor{\raggedright The twelve skills are \srcfile{.claude/skills/kelp-run/}, \srcfile{kelp-config/},
 \srcfile{kelp-modules/},
 \srcfile{kelp-experiment/}, \srcfile{kelp-analysis/}, \srcfile{kelp-visualize/},
-\srcfile{kelp-diagnose/}, \srcfile{kelp-bench/}, \srcfile{kelp-nemo/} and \srcfile{kelp-mitgcm/}, each with a \srcfile{SKILL.md}; reference files in
+\srcfile{kelp-diagnose/}, \srcfile{kelp-bench/}, \srcfile{kelp-nemo/}, \srcfile{kelp-mitgcm/},
+\srcfile{kelp-oceananigans/} and \srcfile{kelp-lonlat/}, each with a \srcfile{SKILL.md}; reference files in
 their \srcfile{references/} subdirectories (the statistics store in
 \srcfile{kelp-analysis/references/in-run-statistics.md}, the leg driver in
 \srcfile{kelp-experiment/references/campaign-templates.md}); the two check scripts in
 \srcfile{kelp-run/scripts/}. The figure helpers the visualisation skill relies on are in
 \srcfile{gallery/figure\_helpers.py}.}
 
-\section{The ten skills}\label{sec:skills-seven}
+\section{The twelve skills}\label{sec:skills-seven}
 
 \Cref{tab:skills} lists the skills with the request that triggers each and what it hands back.
 They divide the work along the life of a study: setting up one run, writing its configuration,
 choosing the physics of its particles,
 organising a campaign of many jobs, reading the output, drawing it, diagnosing performance,
-benchmarking a machine, and adapting NEMO and MITgcm output to a configuration.
+benchmarking a machine, and adapting the output of NEMO, MITgcm and Oceananigans and currents at cell centres to a configuration.
 
 \begin{table}[t]
 \centering\footnotesize\setlength{\tabcolsep}{4pt}
@@ -87,6 +88,12 @@ minimal configuration \\
 or raw \code{.data}/\code{.meta}), or a MITgcm run is refused, opens the wrong variable or warns on time &
 the input checklist, single grid-file merge snippet, \code{xmitgcm} conversion, variable names, time
 stamps and a minimal configuration \\
+\code{kelp-oceananigans} & Oceananigans output is to be written for or tracked by the engine, or such a run is refused or warns &
+the lines for the output writer, the input checklist, a minimal configuration and the traps (moving layers without \code{eta}, dates,
+averages, walls and open boundaries) \\
+\code{kelp-lonlat} & currents at the cell centres of a longitude--latitude grid are to be tracked, such as Copernicus Marine products, or
+such a run is refused or warns & the download commands, the input checklist, a minimal configuration and the traps (time stamps, static
+file, a missing or empty $w$) \\
 \bottomrule
 \end{tabularx}
 \end{table}
@@ -102,7 +109,8 @@ that a verbose run prints and compares them with the measured rows of \srcfile{d
 \code{kelp-nemo} adapts NEMO output (variable names, mesh files, halo, fold and crop) before
 \code{kelp-run} sets up the run (\srcfile{docs/nemo.md}); \code{kelp-mitgcm} adapts MITgcm output
 (grid file assembly, \code{xmitgcm} export, variable names and time stamps) before \code{kelp-run}
-(\srcfile{docs/mitgcm.md}).
+(\srcfile{docs/mitgcm.md}). \code{kelp-oceananigans} and \code{kelp-lonlat} do the same for Oceananigans output
+(\srcfile{docs/oceananigans.md}) and for currents at cell centres (\srcfile{docs/lonlat\_centre.md}).
 
 \paragraph{In-run statistics in the skills.} Three skills carry the statistics of \cref{ch:stats} in detail. The
 configuration skill has a section on the \conf{statistics} block: when to use it (maps, section crossings,

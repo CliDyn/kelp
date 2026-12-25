@@ -122,7 +122,7 @@ def _check_uv_vertical(u, w, uv_layout: str, uv_vertical: str) -> None:
 
     A 2-D field (``u`` 1-D) is always ``"layer"``.  ``"level"`` needs node
     layout, with or without ``w`` (level data sit on the nodes' levels);
-    ``"layer_linear"`` takes node or element layout.  The rows are checked
+    ``"layer_linear"`` takes node, element or side layout.  The rows are checked
     against ``w`` only for 3-D fields (``u`` 2-D and ``w`` present):
     ``"layer"`` and ``"layer_linear"`` need ``u.shape[0] == w.shape[0] - 1``
     (one row per layer), ``"level"`` needs ``u.shape[0] == w.shape[0]``
@@ -227,8 +227,8 @@ class VelocityField:
         default — layer centres, ``(K-1, ·)``, piecewise constant in
         depth), ``"level"`` (on the levels, ``(K, N)``, node layout,
         linear in depth) or ``"layer_linear"`` (layer centres
-        ``(K-1, ·)``, node or element layout, evaluated linearly in
-        depth).  The constructor checks a 3-D field's u rows against
+        ``(K-1, ·)``, node, element or side layout, evaluated linearly
+        in depth).  The constructor checks a 3-D field's u rows against
         ``w`` (only when ``u`` is 2-D and ``w`` is present), so a dropped
         or wrong flag raises instead of mis-placing the data; a 2-D field
         (``u`` 1-D) is always ``"layer"``.  ``lerp``, ``LazyLerpField``,

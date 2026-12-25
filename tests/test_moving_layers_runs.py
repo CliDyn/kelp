@@ -8,6 +8,7 @@ import json
 import sys
 from pathlib import Path
 
+import netCDF4
 import numpy as np
 import pytest
 import xarray as xr
@@ -307,6 +308,27 @@ def test_resume_refuses_a_change(tide, tmp_path, option, value):
         _change(path, mesh={option: None})
     ran = kelp("run", path, "--resume")
     assert ran.code == 0 and "nothing to do" in ran.out
+
+
+@pytest.mark.parametrize("interp,rule", [("leastsq", "linear in depth"), ("nearest", "cell and layer value")])
+def test_the_run_tells_how_it_samples(tide, tmp_path, interp, rule):
+    """The printed line, the attribute and the record name the rule in depth, and a checkpoint of
+    1.5.0, whose record has the bare option, is not continued.  Red on 1.5.0 (no attribute); with
+    the record as it was the checkpoint is continued under the other rule."""
+    path = _yaml(tmp_path, tide, steps=4, ext="nc", mode={"sample_vars": ["thetao"], "uv_vertical": "linear"},
+                 numerics={"sample_interp": interp})
+    ran = kelp("run", path, "--resume", "--stop-every", "2")
+    assert ran.code == 75 and f"(method={rule})" in ran.out
+    attrs = read_store(path.with_suffix(".nc"))[0]
+    assert (attrs["sample_interp"], attrs["uv_vertical"]) == (rule, "linear")
+    for file, name in (("run_restart.nc", "restart_run_record"), ("run.nc", "kelp_run_record")):
+        with netCDF4.Dataset(path.with_name(file), "a") as ds:
+            record = json.loads(ds.getncattr(name))
+            assert record["resolved"]["sample_interp"] == rule
+            record["resolved"]["sample_interp"] = interp
+            ds.setncattr(name, json.dumps(record, sort_keys=True, separators=(",", ":")))
+    with pytest.raises(ValueError, match=rf"resolved\.sample_interp: '{interp}' in the checkpoint, '{rule}' now"):
+        kelp("run", path, "--resume")
 
 
 # ---------------------------------------------------------------------------

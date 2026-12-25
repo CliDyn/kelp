@@ -28,7 +28,8 @@ The sections keep their numbers over all pages.
 Different ocean models store their meshes and velocities differently, so the
 tracker keeps a small **registry** of model-specific readers. `get_reader(name)`
 looks a reader up by model name — `"fesom2"`, `"fesom14"`
-(FESOM 1.4), `"fesomc"`, `"nemo"`, `"mitgcm"`, and `"healpix"` — and
+(FESOM 1.4), `"fesomc"`, `"nemo"`, `"mitgcm"`,
+`"oceananigans"`, `"lonlat_centre"`, and `"healpix"` — and
 auto-imports the matching module the first time it is asked for. An unknown name
 raises a clear error listing the readers that are available.
 
@@ -36,7 +37,9 @@ Every reader exposes the same four-method interface, so the tracking loop never
 needs to know which model it is reading:
 
 - `load_mesh(mesh_cfg)` builds the mesh (node coordinates, element
-  connectivity, depths, vertical grid) from the mesh source named in the config.
+  connectivity, depths, vertical grid) from the mesh source named in the config. A
+  reader may also ask for the sections `mode` and `data` (`lonlat_centre`: land is
+  what has no number in the first record).
 - `open_dataset(path)` opens the velocity data and returns it as an xarray
   dataset (see [§2](io_and_time/finding_files.md)).
 - `read_velocities(ds, timestep, mesh, mode)` reads one snapshot and returns the

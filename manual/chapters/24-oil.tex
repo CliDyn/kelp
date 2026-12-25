@@ -1427,7 +1427,7 @@ is opened by the capability matrix (\srcfile{engine/capabilities.py}), the pair-
     \code{oil\_healpix\_2d}, \code{oil\_healpix\_z}, \code{oil\_side\_2d}, and \code{side\_3d\_oil} on
     \code{fesom2}, \code{healpix} (\conf{mesh.healpix\_geometry: dual}), and C-grid side-velocity meshes
     (\code{nemo} with \conf{mesh.nemo\_grid: cgrid}, and \code{mitgcm}) in 2-D and 3-D z-level runs. On
-    C-grid meshes, temperature and salinity come from the containing cell and layer (lowest wet layer holding
+    C-grid meshes, temperature and salinity come from the containing cell, linear in depth between the centres of its layers (lowest wet layer holding
     at the bed), sea ice comes from a stream using the reader of the run's own mesh (\cref{sec:ice-cgrid}),
     wind and waves come from \code{cf\_latlon} streams, the droplet bed is the containing cell's floor minus
     \SI{1}{\milli\metre} (\fn{BED\_GAP}, \fn{module\_bed} in \srcfile{numerics/side\_velocity.py}), and steps

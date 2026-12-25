@@ -21,7 +21,7 @@ sides.
 from __future__ import annotations
 
 import dataclasses
-from typing import Tuple
+from typing import Optional, Tuple
 
 import numpy as np
 import xarray as xr
@@ -218,10 +218,11 @@ def cell_stretch(e3: np.ndarray, sides: SideGrid, record: str) -> Tuple[np.ndarr
 SIDE_RULES = ("layer", "column")
 
 
-def side_stretch(stretch: np.ndarray, sides: SideGrid, rule: str) -> np.ndarray:
+def side_stretch(stretch: np.ndarray, sides: SideGrid, rule: str,
+                 weights: Optional[np.ndarray] = None) -> np.ndarray:
     """The thickness of the sides over that at rest, made from the stretch of the cells.
 
-    The change of thickness of a side is the mean over its two cells, weighted by their areas:
+    The change of thickness of a side is the mean over its two cells, weighted by ``weights``:
     of the change of the same level (``"layer"``), or of the change of the whole column, shared
     out over the open levels of the side as they are at rest (``"column"``: one factor per side).
     A side of one cell, the edge of a cut-out, takes the change of that cell.
@@ -233,6 +234,9 @@ def side_stretch(stretch: np.ndarray, sides: SideGrid, rule: str) -> np.ndarray:
     sides : SideGrid
         The cells, with ``vertical`` and ``cell_area``.
     rule : {"layer", "column"}
+    weights : np.ndarray, (E,), optional
+        The weight of each cell, above 0 in the wet ones; by default its area.  Ones give the plain
+        mean of the two.
 
     Returns
     -------
@@ -245,7 +249,8 @@ def side_stretch(stretch: np.ndarray, sides: SideGrid, rule: str) -> np.ndarray:
     a, b = sides.side_cells.T
     alone = b < 0
     b = np.where(alone, a, b)
-    share = np.where(alone, 1.0, sides.cell_area[a] / (sides.cell_area[a] + sides.cell_area[b]))
+    weight = sides.cell_area if weights is None else weights
+    share = np.where(alone, 1.0, weight[a] / (weight[a] + weight[b]))
     # the change of a cell per metre at rest, times its weight
     by_a, by_b = share * (stretch[a] - 1.0), (1.0 - share) * (stretch[b] - 1.0)
     n_a, n_b = sides.cell_levels[a], sides.cell_levels[b]

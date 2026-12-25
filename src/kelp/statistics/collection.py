@@ -1958,7 +1958,8 @@ _COMPAT_SKIP = {
 }
 #: Keys dropped from the compatibility record while at their ``None`` default
 #: so stores written without them stay byte-identical.
-_COMPAT_DROP_IF_NONE = {"time": ("max_age_days", "release_dates"),
+_COMPAT_DROP_IF_NONE = {"mode": ("w_source",),
+                        "time": ("max_age_days", "release_dates"),
                         "mesh": ("wet_mask_vars",),
                         "data": ("aux_streams", "maps")}
 

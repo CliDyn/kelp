@@ -83,7 +83,9 @@ window — record `i` is re-timed to halfway between records `i-1` and `i`, and 
 very first record is extrapolated back by half the first interval. Setting
 `time_averaging` to `"instant"` (snapshots that already represent a single
 instant) skips the shift. If the key is left unset, the tracker warns and guesses
-a sensible default for the model family. The config keys are in
+a sensible default for the model family; `lonlat_centre` guesses nothing and requires
+`data.time_stamp` and `data.time_window`. In files of averages of Oceananigans the
+first record, a snapshot of the start, is left out ([oceananigans.md](../oceananigans.md) §5). The config keys are in
 [configuration/time.md](../configuration/time.md) §6.
 
 The shift moves the time *values*, not the origin they are measured from: the

@@ -106,7 +106,7 @@ CORE_ATTRIBUTES = frozenset({
     "side_thickness", "start_time_idx", "statistics_trajectories", "temporal_interp", "temporal_reconstruction",
     "time_averaging", "time_dir", "time_offset", "time_stamp", "time_window", "uv_interp",
     "uv_vertical", "velocity_add_modules", "velocity_float32", "w_contract", "w_interp",
-    "w_positive",
+    "w_positive", "w_source",
 })
 #: the prefixes of the global attributes the core writes under a variable name
 RESERVED_ATTRIBUTE_PREFIXES = ("restart_", "aux_stream_")
@@ -797,6 +797,13 @@ def _module_preflight(method, context: PreflightContext) -> Tuple[Preflight, Lis
     return pf, texts
 
 
+def _half_step(guard: str) -> str:
+    """How to see whether the bound of a layer crossing matters, which takes the thinnest layer
+    of the whole mesh; empty for the other guards."""
+    return ("; a second run with half the present step shows whether the result needs it"
+            if guard.startswith("layer crossing") else "")
+
+
 def _beyond(bounds, step: float, label: str) -> str:
     """The count text of a guard's per-particle bounds: the particles whose own bound the
     run's ``step`` exceeds (empty without bounds)."""
@@ -1061,7 +1068,7 @@ def preflight_modules(resolved: Optional[ResolvedModules], context: PreflightCon
                         f"{step} satisfies it and fits the records")
                 _warn(f"modules.{m.name}: the outer-step guard {g.name!r}{detail} needs "
                       f"|dt| <= {float(g.dt_max):g} s; the run's dt is {dt:g} s; "
-                      f"{cure} (more sub-steps do not help)"
+                      f"{cure} (more sub-steps do not help)" + _half_step(g.name)
                       + _beyond(g.particle_bounds, dt, "dt"), lines, told)
         for text in module_warnings[m.name]:
             _warn(text, lines, told)

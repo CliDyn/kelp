@@ -210,7 +210,7 @@ runs reproduce the uncut run bit for bit.
     capability row `dvm_2d`
     (`"diel migration needs a 3-D run (mode.Fdrift3D: true)"`).
   - Supported on FESOM2, FESOM 1.4, and HEALPix 3-D z-level meshes (capability
-    row `default`), on 3-D side-velocity C-grid meshes (`mesh.nemo_grid: cgrid`, `mesh.type: mitgcm`,
+    row `default`), on 3-D side-velocity C-grid meshes (`mesh.nemo_grid: cgrid`, `mesh.type: mitgcm` / `oceananigans` / `lonlat_centre`,
     capability row `side_3d_dvm`, [cgrid_modules.md](../cgrid_modules.md); `Δz_min` is the smallest layer
     thickness over all wet cells, including partial bottom cells), and on
     FESOM-C 3-D sigma meshes (capability row `dvm_sigma`:

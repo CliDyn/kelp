@@ -269,12 +269,12 @@ def surface_view(mode_cfg):
     """A 2-D view of ``mode_cfg`` that reads the surface row of a 3-D field.
 
     ``Fdrift3D`` off and ``sigma_layer`` None (a mesh reader then takes source
-    index 0), ``sigma_mean`` off, and ``uv_vertical`` back to ``"layer"`` (a
-    2-D mode cannot carry the depth-linear rule, which a 3-D run may set).
+    index 0), ``sigma_mean`` off, ``uv_vertical`` back to ``"layer"`` and
+    ``w_source`` to None (a 2-D mode cannot carry them, a 3-D run may set them).
     Every other setting is kept.
     """
     return dataclasses.replace(mode_cfg, Fdrift3D=False, sigma_layer=None,
-                               sigma_mean=False, uv_vertical="layer")
+                               sigma_mean=False, uv_vertical="layer", w_source=None)
 
 
 def role_names(names: Union[Mapping[str, Union[str, Sequence[str]]], Sequence[str]]

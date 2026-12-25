@@ -2,7 +2,7 @@
 
 This chapter describes the static geometry on which the engine operates: the
 unstructured mesh, the quantities a model stores on it, and the conventions under which each source ---
-FESOM2, FESOM~1.4, FESOM-C, HEALPix products and structured NEMO and MITgcm grids --- is read into the \fn{Mesh} structure of
+FESOM2, FESOM~1.4, FESOM-C, HEALPix products and the structured grids of NEMO, MITgcm, Oceananigans and cell-centre products --- is read into the \fn{Mesh} structure of
 \cref{sec:arch-data}. We use the triangular FESOM2 \emph{core2} mesh as the worked example and describe
 the other sources where they differ. The localization search of \cref{ch:localization} and every
 interpolation stencil of \crefrange{ch:hvel}{ch:sampling} are expressed in terms of
@@ -134,7 +134,7 @@ terrain-following \emph{sigma} coordinate in which the interface depths are a
 fixed fraction of the local water-column thickness and therefore vary in space and
 with the sea-surface height. The two families differ only in how an interface depth
 is computed; we defer the sigma geometry to \cref{ch:vertical}. FESOM~1.4, HEALPix products, NEMO and
-MITgcm grids use z-levels.
+MITgcm grids, like those of Oceananigans and of currents at cell centres, use z-levels.
 
 \section{Reading a mesh file}\label{sec:mesh-conventions}
 
@@ -266,6 +266,8 @@ HEALPix, pixel & pixel corners & wet pixels (quadrilaterals) & element & two-dim
 NEMO, T-point & wet T-points & quadrilaterals of four wet T-points & node & two-dim. & \num{6371000} \\
 NEMO, C-grid & F-points & wet T-cells (quadrilaterals) & side & z-level & \num{6371000} \\
 MITgcm & cell corners (\code{XG}, \code{YG}) & wet cells (quadrilaterals) & side & z-level & \num{6371000} \\
+Oceananigans & cell corners (the faces of both axes) & wet cells (quadrilaterals) & side & z-level & from the side lengths \\
+Currents at cell centres & points half way between the centres & wet cells (quadrilaterals) & side, averaged from the centres & z-level & 111\,120~m per degree \\
 \bottomrule
 \end{tabular}
 \caption{Mesh sources. The radius is the default of \conf{mesh.r\_earth}; it enters the fallback
@@ -347,6 +349,26 @@ Validated on three public datasets (a global $4^\circ$ example, an idealised cha
 degrees and read as open in $x$, and a $1/6^\circ$ tropical Pacific state estimate); \code{docs/mitgcm.md} lists the details
 and refusals.
 
+\paragraph{Oceananigans output.} With \conf{mesh.type: oceananigans} the NetCDF output of version 0.96 or later on a
+\code{LatitudeLongitudeGrid} with a sea floor becomes a side-velocity mesh in two and three dimensions. The file holds all
+faces of the grid, so no row or column is lost. It has the deepest layer first; the reader turns the layers over. The lowest cell is
+partial where \code{bottom\_height} cuts it, and a side is as thick as the thinner one of its two cells. The vertical velocity is
+computed from the fluxes through the sides. The model writes a wall and an open boundary alike: an outer side counts as open when water
+crosses it in the first, the middle or the last record of \conf{mesh.meshpath}, else as a wall. Curvilinear grids, boxes in metres,
+JLD2 files and ice shelves are refused. The page \srcfile{docs/oceananigans.md} says what the model must write.
+
+\paragraph{Currents at cell centres.} Ocean services often give the eastward and the northward velocity on the same points of a
+longitude--latitude grid, averaged from the grid of the model, as the products of Copernicus Marine do. With \conf{mesh.type:
+lonlat\_centre} each point becomes the centre of a cell whose corners lie half way to the next points. The velocity through a side is
+the mean of the two cells beside it, 0 where one of them is land and 0 below the floor of the shallower one, so the coast is a wall as on a
+C-grid. Land is what has no number in the first record of the currents. A three-dimensional run needs the depth of the sea floor from
+the static file of the product (\conf{mesh.meshpath}, \code{deptho}); it cuts the lowest layer. The averaged velocities no longer conserve
+volume with the vertical velocity of the model, so $w$ is read from the files and never computed. It is linear between its
+levels and 0 at the surface and at the floor. Polar and other curvilinear grids are refused. The page \srcfile{docs/lonlat\_centre.md}
+holds the download, the time stamps and every message.
+
+Both readers were tested on synthetic files; \srcfile{docs/validation\_and\_performance.md} says what was compared with real ones.
+
 \begin{figure}[t]
 \centering
 \begin{tikzpicture}[scale=0.9]
@@ -393,7 +415,8 @@ quadrilaterals whose four T-points are wet; one land point removes the quadrilat
 (\srcfile{reader.py}, \srcfile{\_declare.py}; the raster layouts in \srcfile{\_layout.py},
 \fn{build\_nemo\_cgrid\_mesh} in \srcfile{\_mesh.py}, vertical checks and partial levels in
 \srcfile{\_vertical.py}); the MITgcm reader in \srcfile{readers/mitgcm/} (\srcfile{reader.py},
-\srcfile{\_declare.py}, \srcfile{\_grid.py}); the side-grid data structure and numerics in \srcfile{core/side\_grid.py},
+\srcfile{\_declare.py}, \srcfile{\_grid.py}), and with the same three files the readers in \srcfile{readers/oceananigans/} and
+\srcfile{readers/lonlat\_centre/}; the mesh of one raster is built by \fn{build\_raster\_mesh} (\srcfile{readers/\_raster.py}); the side-grid data structure and numerics in \srcfile{core/side\_grid.py},
 \srcfile{readers/\_sides.py} and \srcfile{numerics/side\_velocity.py}.}
 
 \section{The FESOM~1.4 mesh}\label{sec:mesh-fesom14}
@@ -557,10 +580,10 @@ schemes other than \code{uniform} (hence \code{em} and \code{m1}), unequal \conf
 beaching without \conf{on\_failure} in \conf{beaching.criteria}, or with \conf{depth}, \conf{use\_eta},
 \conf{dry\_mask\_var} or \conf{zone\_depth} (beaching with \conf{on\_failure}, optionally combined with
 \conf{coastal\_element} or \conf{stochastic}, is supported in two and three dimensions;
-\cref{sec:life-beach}); \conf{mode.uv\_vertical: linear}; \conf{mode.max\_levels} smaller than the
+\cref{sec:life-beach}); \conf{mode.max\_levels} smaller than the
 mesh's full interface count in three dimensions; and three-dimensional runs on a mesh without
 \code{sides.vertical} or with a vertical grid other than \fn{ZLevelSides}. Uniform isotropic horizontal
-diffusion and vertical $A_z$ mixing (\conf{az\_const} on every side-velocity reader, and W-point \conf{var\_az}
+diffusion, velocities linear in depth (\conf{mode.uv\_vertical: linear}, \cref{sec:vert-uvdepth}) and vertical $A_z$ mixing (\conf{az\_const} on every side-velocity reader, and W-point \conf{var\_az}
 on NEMO \conf{cgrid}) are supported in three dimensions (\cref{ch:diffusion}); horizontal kicks onto or across
 land (or below the end cell's bed) are rejected (\fn{stopped\_on\_the\_way} in \srcfile{engine/coast.py}). Each reader may add its own
 refusals through \fn{check\_run} and its \fn{ReaderDeclaration} (\code{var\_az} and \code{scalar\_files}; for

@@ -138,7 +138,7 @@ A grain can settle many times, so `alive_to_settled` counts arrivals, not grains
 - The stock of the bed has no limit, and grains neither bury each other nor protect each other.
 - The sea bed does not change, neither its height nor its roughness. The depth of the water above it changes with the tide only on NEMO output with moving layers ([nemo/moving_layers.md](nemo/moving_layers.md)) and on FESOM-C; elsewhere the waves act on the depth at rest, which matters where the tide is a large part of the depth.
 - Next to cells that fall dry the stress is too small, because their zero speed enters the average (§3).
-- Meshes with z-levels (FESOM2, HEALPix with `healpix_geometry: dual`), C-grids (NEMO with `nemo_grid: cgrid`, MITgcm) and sigma layers (FESOM-C) only. FESOM 1.4, 2-D and backward runs are refused, and so are `integrator: rk45`, `temporal_reconstruction: pchip` and, on sigma layers, a `mode.max_levels` that leaves out the lowest layer.
+- Meshes with z-levels (FESOM2, HEALPix with `healpix_geometry: dual`), meshes with the velocity on the cell sides (NEMO with `nemo_grid: cgrid`, MITgcm, Oceananigans, `lonlat_centre`) and sigma layers (FESOM-C) only. FESOM 1.4, 2-D and backward runs are refused, and so are `integrator: rk45`, `temporal_reconstruction: pchip` and, on sigma layers, a `mode.max_levels` that leaves out the lowest layer.
 
 ## 9. References
 

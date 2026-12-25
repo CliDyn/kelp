@@ -80,7 +80,7 @@ sphere** whose poles sit far from any ocean point:
   precision (validated against `fesom.mesh.diag.nc`).
 - `[α, β, γ]` — a custom 3-list of Euler angles in degrees.
 
-It is supported on FESOM2, HEALPix, FESOM 1.4, NEMO with `nemo_grid: cgrid`, and MITgcm (fesomc and the NEMO T-point path reject it). The FESOM-C reader **rejects** `mesh.rotation` with a
+It is supported on FESOM2, HEALPix, FESOM 1.4, NEMO with `nemo_grid: cgrid`, MITgcm, Oceananigans and `lonlat_centre` (fesomc and the NEMO T-point path reject it). The FESOM-C reader **rejects** `mesh.rotation` with a
 `ValueError` (FESOM-C is a coastal model with no near-pole use case and no
 vector-rotation path). **Both** readers emit a one-time `RuntimeWarning` when the
 mesh reaches `max|lat| > 88°` while rotation is OFF; the FESOM2 message recommends
@@ -600,6 +600,8 @@ interface) are sampled at particle positions with the **same four horizontal
 methods** as §3, selected by `numerics.sample_interp` (default `leastsq`). The
 horizontal combine reuses the identical maths (nearest / centred-LSQ plane /
 containing-element Wachspress-or-barycentric / inverse-distance-squared).
+
+**C-grids:** linear in depth in the cell of the particle, or `nearest`: `field_sampling.md` §2.
 
 The vertical handling differs by field shape:
 

@@ -60,9 +60,16 @@ class ModeConfig:
     # edge_leastsq or barycentric (FESOM2 u/v; the mesh diagnostic must
     # hold nlevels or zbar_e_bottom, no ice-shelf cavities).  On a sigma
     # mesh (FESOM-C, node or element u/v, the same interpolators): linear
-    # in the sigma fraction s = z / H between the layer centres.  The output
-    # attribute ``uv_vertical = "linear"`` records that it was on.
+    # in the sigma fraction s = z / H between the layer centres.  Speeds on
+    # the cell sides (C-grids): per side, between the centres of its own
+    # layers; w stays as it is, so the volume of a layer is no longer kept
+    # exactly.  The output attribute ``uv_vertical = "linear"`` records that it was on.
     uv_vertical: str = "layer"
+    # Where the vertical velocity of the water comes from (3-D only): None =
+    # the reader's own way (the files, or the continuity of the flow), "file"
+    # = the files, "zero" = none: no w is looked for, and particles move
+    # relative to the layers only by their own speed and by mixing.
+    w_source: Optional[str] = None
 
     def __post_init__(self) -> None:
         if self.sample_vars is None:
@@ -103,9 +110,23 @@ class ModeConfig:
                 "velocity in depth and needs 3-D tracking (mode.Fdrift3D: "
                 "true); a 2-D run reads one level")
         self.uv_vertical = uvv
+        if self.w_source is not None:
+            self.w_source = str(self.w_source).strip().lower()
+            if self.w_source not in _VALID_W_SOURCE:
+                raise ValueError("mode.w_source must be 'file' or 'zero' (or null), got "
+                                 f"{self.w_source!r}")
+            if not self.Fdrift3D:
+                raise ValueError(f"mode.w_source: {self.w_source} needs 3-D tracking "
+                                 "(mode.Fdrift3D: true); a 2-D run uses no vertical velocity")
+            unread = [f"mode.{key}" for key, given in (
+                ("var_w", self.var_w), ("w_positive", self.w_positive != "auto")) if given]
+            if self.w_source == "zero" and unread:
+                raise ValueError("mode.w_source: zero reads no vertical velocity; remove "
+                                 + " and ".join(unread))
 
 
 _VALID_W_POSITIVE = ("auto", "up", "down")
+_VALID_W_SOURCE = ("file", "zero")
 #: mode.uv_vertical: the vertical rule for layer-centred u/v
 _VALID_UV_VERTICAL_OPTION = ("layer", "linear")
 #: == numerics.integrators.INTEGRATORS (pinned by test)
@@ -434,7 +455,9 @@ class NumericsConfig:
     # cross edges; unfused paths only); None: AppConfig sets walk with velocities on the cell sides, else local
     elem_search: Optional[str] = None
     w_interp: str = "leastsq"     # W interpolation: nearest / leastsq / barycentric / idw
-    sample_interp: str = "leastsq"  # scalar sampling: nearest / leastsq / barycentric / idw
+    # scalar sampling: nearest / leastsq / barycentric / idw.  With velocities on the cell sides the
+    # value in the containing cell: nearest = that of the layer, every other = linear in depth
+    sample_interp: str = "leastsq"
     temporal_interp: bool = False  # interpolate velocity between file time steps
     temporal_reconstruction: str = "linear"  # time blend between snapshots: linear (default, byte-identical) / pchip (4-snapshot monotone cubic)
     velocity_float32: bool = False  # keep u/v/w in float32 (native FESOM2 dtype) to halve snapshot memory/IO; default float64 (byte-identical). TODO 5.3

@@ -29,6 +29,7 @@ from . import (
     _ELEM_DIM_HINTS,
     check_fesom_frame,
 )
+from ._w_source import ZERO_HINT, no_water_w
 
 if TYPE_CHECKING:
     from .streams import MeshGrid
@@ -131,6 +132,12 @@ def _resolve_uv_names(ds, mode_cfg):
     cfg_var_u = getattr(mode_cfg, "var_u", None) if mode_cfg else None
     cfg_var_v = getattr(mode_cfg, "var_v", None) if mode_cfg else None
     return (cfg_var_u or "u"), (cfg_var_v or "v")
+
+
+def _joined_as(da, name: str):
+    """``da``, to be joined under ``name``, with the name it has in its file
+    in the attribute ``name_in_files`` when that is another one."""
+    return da if da.name == name else da.assign_attrs(name_in_files=str(da.name))
 
 
 _VERT_DIMS = ("nz1", "nz", "depth", "level")
@@ -1090,7 +1097,7 @@ def _missing_w_message(mode_cfg, *, where: str,
             "a w*.nc file in a directory, a <name>.fesom.<year>.nc family in "
             "a multi-year directory), or reconstruct it from u, v and ssh "
             "with utils/reconstruct_w.py; a run without vertical motion is a "
-            "2-D run (mode.Fdrift3D: false).")
+            f"2-D run (mode.Fdrift3D: false), {ZERO_HINT}.")
     return msg
 
 
@@ -1120,7 +1127,8 @@ def _wanted_var_names(mode_cfg, diffusion=None, extra=()):
 
       - ``var_u`` / ``var_v``       — always required.
       - W: explicit ``var_w``       — required in 3D; else the alias list
-        ``w``/``wo``/``wvel`` (still required in 3D — at least one must exist).
+        ``w``/``wo``/``wvel`` (still required in 3D — at least one must exist);
+        none under ``mode.w_source: zero``.
       - eta: explicit ``var_eta``   — required; else the alias list ``ssh``/
         ``eta``/``zos`` — optional (no raise if none present).
       - explicit ``sample_vars``    — each required.
@@ -1133,7 +1141,7 @@ def _wanted_var_names(mode_cfg, diffusion=None, extra=()):
     specs = [([g("var_u", "u")], True, False),
              ([g("var_v", "v")], True, False)]
     is_3d = bool(getattr(mode_cfg, "Fdrift3D", False)) if mode_cfg else False
-    if is_3d:
+    if is_3d and not no_water_w(mode_cfg):
         specs.append((list(_w_candidates(mode_cfg)), True, True))
     cfg_eta = getattr(mode_cfg, "var_eta", None) if mode_cfg else None
     if cfg_eta:
@@ -1605,7 +1613,8 @@ class Fesom2Reader:
         engine = _detect_engine(src)
         # Without mode_cfg the reader cannot know that a run is 2-D: a W
         # that does not fit is then refused rather than skipped.
-        w_needed = mode_cfg is None or bool(getattr(mode_cfg, "Fdrift3D", False))
+        w_needed = (mode_cfg is None or bool(getattr(mode_cfg, "Fdrift3D", False))
+                    ) and not no_water_w(mode_cfg)
 
         if src.is_dir() and engine != "zarr" and (v_path or w_path):
             warnings.warn(
@@ -1670,6 +1679,8 @@ class Fesom2Reader:
                     renames[alias] = std
             if renames:
                 ds_u = ds_u.rename(renames)
+                for alias, std in renames.items():
+                    ds_u[std].attrs["name_in_files"] = alias
 
             # pure ice: the separate v file holds mode.var_v (e.g. vice),
             # attached under its own name — the u file may hold an ocean v
@@ -1710,7 +1721,7 @@ class Fesom2Reader:
                 v_key = "v" if "v" in ds_v else list(ds_v.data_vars)[0]
                 try:
                     ds_u["v"] = _align_onto_time_axis(
-                        ds_u, ds_v[v_key], f"v file {vp}", f"the u file {src}",
+                        ds_u, _joined_as(ds_v[v_key], "v"), f"v file {vp}", f"the u file {src}",
                         require_time=True)
                 except ValueError:
                     ds_v.close()
@@ -1727,7 +1738,7 @@ class Fesom2Reader:
                 # read_velocities refuses such a record when it is needed.
                 try:
                     ds_u["w"] = _align_onto_time_axis(
-                        ds_u, ds_w[w_key], f"w file {wp}", f"the u file {src}",
+                        ds_u, _joined_as(ds_w[w_key], "w"), f"w file {wp}", f"the u file {src}",
                         allow_missing=True, require_time=True,
                         hint=_W_FILE_HINT)
                 except ValueError as exc:
@@ -1769,7 +1780,7 @@ class Fesom2Reader:
             u_key = "u" if "u" in ds_u else list(ds_u.data_vars)[0]
             v_key = "v" if "v" in ds_v else list(ds_v.data_vars)[0]
 
-            u_da = ds_u[u_key]
+            u_da = _joined_as(ds_u[u_key], "u")
             # Every member is attached by its time LABELS when the dataset is
             # assembled (an outer join): a file on another record axis would
             # stretch the axis and pad the velocities with NaN.  Each member is
@@ -1779,7 +1790,7 @@ class Fesom2Reader:
             # optional extras are skipped with a warning when they do not fit.
             u_name = u_files[0].name
             datasets = {"u": u_da, "v": _align_onto_time_axis(
-                u_da, ds_v[v_key], f"v file {v_files[0].name}",
+                u_da, _joined_as(ds_v[v_key], "v"), f"v file {v_files[0].name}",
                 f"the u file {u_name}", require_time=True)}
 
             def _optional(name, da, fname, **kw):
@@ -1797,7 +1808,7 @@ class Fesom2Reader:
             if w_files:
                 ds_w = _open(w_files[0])
                 w_key = "w" if "w" in ds_w else list(ds_w.data_vars)[0]
-                _optional("w", ds_w[w_key], w_files[0].name,
+                _optional("w", _joined_as(ds_w[w_key], "w"), w_files[0].name,
                           allow_missing=True, require_time=True, hint=_W_FILE_HINT)
 
             # Check for SSH
@@ -1925,11 +1936,12 @@ class Fesom2Reader:
         ``mode.var_w`` (or, unset, ``w``, ``wo``, ``wvel``) in the opened
         dataset, raise ``ValueError`` naming the names tried and the fix.  A
         W attached separately (``data.ncinput_w``, a directory's ``w*.nc``)
-        is already joined as ``w`` here, so it passes.  ``mode_cfg=None``
-        or a 2-D mode: nothing is checked.  Nothing is stored (the
+        is already joined as ``w`` here, so it passes.  ``mode_cfg=None``,
+        a 2-D mode or ``mode.w_source: zero``: nothing is checked.  Nothing is stored (the
         ``_prepare_dataset`` contract).
         """
-        if mode_cfg is None or not bool(getattr(mode_cfg, "Fdrift3D", False)):
+        if (mode_cfg is None or not bool(getattr(mode_cfg, "Fdrift3D", False))
+                or no_water_w(mode_cfg)):
             return
         if any(name in ds for name in _w_candidates(mode_cfg)):
             return
@@ -2089,7 +2101,10 @@ class Fesom2Reader:
 
         # W velocity (3D mode only)
         w = None
-        if is_3d:
+        if is_3d and no_water_w(mode_cfg):
+            k_w = sigma_keep if sigma_keep is not None else mesh.sigma.shape[0]
+            w = np.zeros((k_w, mesh.n_nodes), dtype=vd)
+        elif is_3d:
             for w_name in _w_candidates(mode_cfg):
                 if w_name in ds:
                     w_var = ds[w_name].isel(time=timestep)
@@ -2227,6 +2242,12 @@ class Fesom2Reader:
             scalars=scalars,
             az=az,
         )
+
+    @staticmethod
+    def velocity_variables(ds, mode_cfg) -> tuple:
+        """The names of u, v and w in ``ds`` (:mod:`kelp.readers._velocities`)."""
+        return (*_resolve_uv_names(ds, mode_cfg),
+                next((n for n in _w_candidates(mode_cfg) if n in ds), None))
 
     @staticmethod
     def probe_uv_layout(ds, mode_cfg, mesh) -> str:

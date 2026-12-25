@@ -46,10 +46,13 @@ from ...core.config import az_kick_runs
 from ...core.io import VelocityField
 from ...core.mesh import Mesh
 from ...core.side_grid import MovingLayers
-from .. import register, _detect_engine, extract_time_info, files_text, set_meshpath
+from .. import (SCALARS_HINT, register, _detect_engine, extract_time_info, files_text,
+                set_meshpath)
+from .._records import uneven_records
 from .._sides import (SIDE_RULES, SideStreams, az_at_interfaces, cell_stretch, close_surface,
                       gather, refuse_other_times, refuse_speeds_on_land, side_stretch,
                       surface_residual, velocity_names, w_from_side_fluxes)
+from .._w_source import no_water_w
 from ..structured import build_structured_mesh, c_grid_to_t, field_to_nodes
 from ._declare import is_cgrid
 from ._layout import _read_layout_flags, detect_nemo_cgrid_layout, nemo_cgrid_to_canonical
@@ -211,6 +214,18 @@ def _squeeze_to_2d(arr: np.ndarray) -> np.ndarray:
     return a
 
 
+def _refuse_axes(ds, path) -> None:
+    """Refuse a file with one axis of longitudes and one of latitudes: no output of the model
+    on its own grid, but currents an ocean service has put on a regular one."""
+    axes = [_first(ds, names) for names in (_LON_ALIASES, _LAT_ALIASES)]
+    if "glamf" not in ds.variables and all(n is not None and ds[n].ndim == 1 for n in axes):
+        raise ValueError(
+            f"NEMO reader: {path} has one axis of longitudes and one of latitudes "
+            f"({', '.join(axes)}, 1-D), which files on the grid of the model never have. Currents "
+            "at the points of a longitude-latitude grid, as ocean services deliver them, are read "
+            "with mesh.type: lonlat_centre (docs/lonlat_centre.md)")
+
+
 def _surface_2d(da: xr.DataArray) -> np.ndarray:
     """Select the surface level + squeeze a NEMO field to (y, x).
 
@@ -330,8 +345,7 @@ def _side_rule_residuals(ds, mesh, stretch, records, seconds) -> tuple:
 
 def _decide_moving_layers(ds, thickness, mesh) -> xr.Dataset:
     """Whether the layers of a 3-D C-grid run move: once per opened dataset, from up to six records
-    of ``e3t``, never record by record.  They are not evenly spaced: at the first, the middle and
-    the last record alone a tide can be at mean water.
+    of ``e3t``, never record by record.
 
     ``thickness`` holds those of ``e3t``, ``e3u``, ``e3v`` that the files have with a time axis.
     Sets ``mesh.sides.moving`` when the layers move and returns ``ds`` with ``e3t``, and with
@@ -354,7 +368,7 @@ def _decide_moving_layers(ds, thickness, mesh) -> xr.Dataset:
     def limits():
         return min(float(J.min()) for J in stretch.values()), max(float(J.max()) for J in stretch.values())
 
-    for record in (0, n // 2, n - 1, min(n // 2 + 1, n - 1), n // 3, n // 5):
+    for record in uneven_records(n):
         look(record)
     moves = max(abs(j - 1.0) for j in limits()) > _AT_REST
     if moves:
@@ -586,6 +600,7 @@ class NemoReader(SideStreams):
         path = set_meshpath(mesh_cfg)
         ds = _open_nemo(path)
         try:
+            _refuse_axes(ds, path)
             if is_cgrid(options):
                 return NemoReader._load_nemo_cgrid_mesh(ds, path, mesh_cfg)
             lon_n = _first(ds, _LON_ALIASES)
@@ -648,9 +663,8 @@ class NemoReader(SideStreams):
         layout, notes = detect_nemo_cgrid_layout(
             _squeeze_to_2d(ds[tl].values), _squeeze_to_2d(ds[tp].values), glamf, gphif,
             _read_layout_flags(ds))
-        print(f"  NEMO C-grid layout: {layout.label()}")
         for n in notes:
-            print(f"    note: {n}")
+            print(f"  NEMO C-grid: {n}")
 
         def rd(nm, kind, check=True):
             return _read_raster(ds[nm].squeeze(), layout, kind, nm, check=check)
@@ -805,6 +819,9 @@ class NemoReader(SideStreams):
         u_files = _expand(u_path) if u_path else _siblings(t_files, "U")
         v_files = _expand(v_path) if v_path else _siblings(t_files, "V")
         if u_files is None or v_files is None:
+            if Path(t_files[0]).exists():
+                with _open_nemo(t_files[0]) as first:
+                    _refuse_axes(first, t_files[0])
             raise FileNotFoundError(
                 "NEMO reader: could not locate the grid_U / grid_V files of "
                 f"{path!r}. They must be name-siblings of the grid_T files (the "
@@ -893,6 +910,8 @@ class NemoReader(SideStreams):
                                  f"{data[nm].sizes['z']} levels, {u_n} ({files_text(u_files)}) {levels}")
 
         merged = xr.Dataset({k: v.variable for k, v in data.items()})
+        for role, name in (("u", u_n), ("v", v_n)):
+            merged[role].attrs["name_in_files"] = name
         three_d, sides = getattr(cfg, "Fdrift3D", False), None if mesh is None else mesh.sides
         if sides is not None and sides.moving is not None:
             mesh.sides = dataclasses.replace(sides, moving=None)       # of a dataset opened before
@@ -1000,7 +1019,8 @@ class NemoReader(SideStreams):
             scal = (NemoReader.read_scalar_fields(ds, timestep, mesh, sample_vars,
                                                   mode_cfg) if sample_vars else None)
             if getattr(mode_cfg, "Fdrift3D", False):
-                vel = NemoReader._read_nemo_cgrid_3d(ds, timestep, mesh, vd, scal)
+                vel = NemoReader._read_nemo_cgrid_3d(ds, timestep, mesh, vd, scal,
+                                                     no_w=no_water_w(mode_cfg))
                 if az_kick_runs(diffusion) and diffusion.var_az:
                     vel.az = NemoReader._az_field(ds, timestep, mesh, diffusion.var_az)
                 return vel
@@ -1070,14 +1090,16 @@ class NemoReader(SideStreams):
                 "moves them.", RuntimeWarning, stacklevel=2)
 
     @staticmethod
-    def _read_nemo_cgrid_3d(ds, timestep, mesh, vd, scalars):
+    def _read_nemo_cgrid_3d(ds, timestep, mesh, vd, scalars, no_w=False):
         """3-D side speeds of one record on the partial-step cells, plus the W
         that makes them non-divergent up to float32 rounding
         (:func:`~kelp.readers._sides.w_from_side_fluxes`, on the stored speeds).
 
         Moving layers (``mesh.sides.moving``): the speeds are times the thickness of the side
         now over that at rest, so that they carry the model's transport through the sides at
-        rest; W is the flow through the moving interfaces; ``stretch`` is that of the cells."""
+        rest; W is the flow through the moving interfaces; ``stretch`` is that of the cells.
+
+        ``no_w`` (``mode.w_source: zero``): W is 0, everything else as it is."""
         _refuse_mesh_without_3d(mesh)
         sides, stretch = mesh.sides, None
         u = _read_sides(ds, timestep, mesh, vd, surface=False)
@@ -1086,9 +1108,12 @@ class NemoReader(SideStreams):
             rule = sides.moving.side_thickness
             u *= (_read_side_stretch(ds, timestep, mesh) if rule == "files"
                   else side_stretch(stretch, sides, rule))
-        w = w_from_side_fluxes(u, sides)
-        if stretch is not None:
-            w = close_surface(w, sides)
+        if no_w:
+            w = np.zeros((u.shape[0] + 1, mesh.n_elements))
+        else:
+            w = w_from_side_fluxes(u, sides)
+            if stretch is not None:
+                w = close_surface(w, sides)
         return VelocityField(
             u=u, v=np.empty(0, vd), w=w.astype(vd, copy=False),
             eta=np.zeros(mesh.n_nodes), uv_layout="side", scalars=scalars, stretch=stretch)
@@ -1147,7 +1172,7 @@ class NemoReader(SideStreams):
                 if nm not in ds.variables:
                     raise ValueError(f"NEMO reader: sampled variable {nm!r} not "
                                      "in the dataset (grid_T, mode.sample_vars or "
-                                     "statistics.variables).")
+                                     f"statistics.variables){SCALARS_HINT}")
                 a = _read_raster(ds[nm].isel(time=timestep), rd.layout, "T", nm,
                                  surface=not three, keep_gaps=True)
                 a = a.reshape(a.shape[:-2] + (-1,))

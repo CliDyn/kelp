@@ -60,7 +60,7 @@ modules:
     receive windage and frozen-in particles discard it.
   - Inherits the `velocity_add` run scope (`docs/aux_streams.md` §9):
     `fesom2`, `healpix` (`dual`), and side-velocity C-grid meshes
-    (`mesh.nemo_grid: cgrid`, `mesh.type: mitgcm`; [cgrid_modules.md](../cgrid_modules.md)) in
+    (`mesh.nemo_grid: cgrid`, `mesh.type: mitgcm` / `oceananigans` / `lonlat_centre`; [cgrid_modules.md](../cgrid_modules.md)) in
     2-D and 3-D z-level with `mode.uv_vertical: layer`, `euler`/`rk2`/`rk4`,
     linear time reconstruction, diffusion off or `uniform` with `split`
     (isotropic `kh_zonal == kh_meridional` in 3-D on side-velocity meshes;

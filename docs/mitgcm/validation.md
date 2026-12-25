@@ -26,7 +26,8 @@
   example in `mnc` form, an idealised channel store (Cartesian in the original,
   converted to degrees as in [inputs.md](inputs.md) §2, and read with open east and west sides as in
   [refusals.md](refusals.md) §7), and a 1/6-degree tropical Pacific state estimate:
-  - temperature and salinity along the path equal the file's cell values;
+  - temperature and salinity along the path equal the file's cell values (checked with the value of the layer, which is
+    `numerics.sample_interp: nearest` now);
   - the speeds at a step's start agree with the file within 1.3 mm/s (median
     below 0.1 mm/s);
   - surface paths agree with an independent RK4 integration to a median of 8 m

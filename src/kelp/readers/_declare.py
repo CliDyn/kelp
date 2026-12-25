@@ -74,6 +74,9 @@ class ReaderDeclaration:
     scalar_files : callable
         The mesh options -> True when the reader takes its scalars from files of
         their own (``data.ncinput_scalars``).
+    computes_w : callable
+        The mesh options -> True when the reader takes the vertical velocity of a 3-D
+        run from the continuity of the flow and reads none from the files.
     """
     mesh_options: Tuple[MeshOption, ...] = ()
     velocity_layout: Callable[[Mapping[str, Any]], Optional[str]] = lambda options: None
@@ -84,6 +87,7 @@ class ReaderDeclaration:
     stamps_centred: bool = False
     var_az: Optional[Callable[[Mapping[str, Any]], Optional[str]]] = None
     scalar_files: Callable[[Mapping[str, Any]], bool] = lambda options: False
+    computes_w: Callable[[Mapping[str, Any]], bool] = lambda options: False
 
 
 def declaration(mesh_type: str) -> ReaderDeclaration:
@@ -99,10 +103,18 @@ def declaration(mesh_type: str) -> ReaderDeclaration:
 
 
 def declared_options() -> Dict[str, Tuple[str, MeshOption]]:
-    """``{option name: (mesh type, option)}`` of every reader."""
+    """``{option name: (mesh type, option)}`` of every reader; of two readers with an option of one
+    name the last one stands for both."""
     from . import _DECLARATIONS, _KNOWN_READERS
     return {opt.name: (name, opt) for name in dict.fromkeys([*_KNOWN_READERS, *_DECLARATIONS])
             for opt in declaration(name).mesh_options}
+
+
+def _owners(option: str) -> str:
+    """The mesh types with an option of this name, for a message."""
+    from . import _DECLARATIONS, _KNOWN_READERS
+    return " or ".join(repr(name) for name in dict.fromkeys([*_KNOWN_READERS, *_DECLARATIONS])
+                       if any(opt.name == option for opt in declaration(name).mesh_options))
 
 
 def velocity_layout(mesh_cfg) -> Optional[str]:
@@ -129,7 +141,7 @@ def resolve_mesh_options(mesh_type: str, options: Mapping[str, Any]) -> Dict[str
         if name not in known:
             raise ValueError(f"mesh.options: {name!r} is an option of no reader; valid: "
                              + ", ".join(known))
-        owner, opt = (mesh_type, own[name]) if name in own else known[name]
+        opt = own[name] if name in own else known[name][1]
         if value is False and "off" in opt.valid:
             value = "off"       # YAML reads a bare off as False
         if opt.valid and value not in opt.valid:
@@ -138,7 +150,7 @@ def resolve_mesh_options(mesh_type: str, options: Mapping[str, Any]) -> Dict[str
         if name in own:
             resolved[name] = value
         elif value != opt.default:
-            raise ValueError(f"mesh.{name} applies to mesh.type {owner!r} only")
+            raise ValueError(f"mesh.{name} applies to mesh.type {_owners(name)} only")
     return resolved
 
 

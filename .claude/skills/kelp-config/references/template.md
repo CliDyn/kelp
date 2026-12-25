@@ -9,6 +9,7 @@ mode:
   # var_u: u              # set when the dataset uses non-default names
   # var_v: v
   # var_w: w              # 3D: FESOM2 (w/wo/wvel) and FESOM-C (w) refuse missing W before any output and in kelp info
+  # w_source: zero        # 3-D without a vertical velocity: the water does not move up or down; only when the owner agrees (docs/vertical.md §3.1)
   w_positive: auto        # 3-D, file without a `positive` attribute: replace auto by up/down from the kelp-run step-4 sign check (w_sign.py); command.sh refuses auto
   # var_eta: ssh          # ONLY if the store has it: declaring it makes it required
   # max_levels: null      # 3D: null = full column; N inserts an artificial bottom at interface N
@@ -42,7 +43,7 @@ numerics:
   #             kh_meridional: 100.0, seed: 42}
 
 mesh:
-  type: fesom2            # fesom2 / fesom14 / fesomc / healpix / nemo / mitgcm
+  type: fesom2            # fesom2 / fesom14 / fesomc / healpix / nemo / mitgcm / oceananigans / lonlat_centre
   meshpath: path/to/fesom.mesh.diag.nc
   # wet_mask_vars: [uo, vo] # healpix only: build the wet mask from record 0 of meshpath (required for pure sea-ice HEALPix runs)
   # rotation: fesom2      # default when the release or the expected drift reaches poleward of 60 °N/S (FESOM2/HEALPix): the lon/lat metric degenerates near the pole; output stays geographic
@@ -55,10 +56,10 @@ data:
   # ncinput_w: path/to/w.fesom.1958.nc    # 3D only
   # HEALPix: ncinput = u's store; ncinput_v / ncinput_w = the ONE store holding v / w (same time axis and cells; a list is refused)
   # ncinput_w: path/to/w.zarr              # HEALPix 3-D: e.g. utils/reconstruct_w_healpix.py output for a store without w
-  # ncinput_scalars: path/to/ts.zarr       # HEALPix, NEMO cgrid, and MITgcm: separate store(s)/file(s)/glob(s) for sample_vars, statistics.variables, module primary scalars, HEALPix dry_mask_var, and NEMO cgrid grid_W files for diffusion.var_az
+  # ncinput_scalars: path/to/ts.zarr       # HEALPix, NEMO cgrid, MITgcm, Oceananigans, lonlat_centre: separate store(s)/file(s)/glob(s) for sample_vars, statistics.variables, module primary scalars, HEALPix dry_mask_var, and NEMO cgrid grid_W files for diffusion.var_az
   inicloud:   particles.dat                # lon lat [depth] [release_sec] [weight] [cluster] [extra >= 7 for modules]   (weight: static statistics.weights, or optional start weight for modules.bgc_traits / modules.oil; cluster: statistics.pairs; extra: e.g. modules.buoyancy / modules.windage seed_column)
   output_path: trajectories.zarr           # .zarr or .nc; empty = in-memory; a run without --resume REPLACES an existing one
-  time_averaging: mean    # ALWAYS set: mean (averages stamped at the window END) / instant (snapshots) — stamps at the window START: time_stamp: start + time_window: calendar_day instead; NEMO means (stamps at the CENTRE): time_stamp: centre + time_window: calendar_day / calendar_month / 5 d instead; fesom14: leave unset (refused)
+  time_averaging: mean    # ALWAYS set: mean (averages stamped at the window END) / instant (snapshots) — stamps at the window START: time_stamp: start + time_window: calendar_day instead; NEMO means (stamps at the CENTRE): time_stamp: centre + time_window: calendar_day / calendar_month / 5 d instead; lonlat_centre: time_stamp + time_window required; fesom14: leave unset (refused)
   # aux_streams: ...      # optional auxiliary forcing streams (cf_latlon / fesom2 / healpix; nemo / mitgcm for sea ice on own C-grid mesh) for physics modules; docs/aux_streams.md
   # ts_convention: eos80  # eos80 (default: potential T + practical S: FESOM2, FESOM 1.4, FESOM-C, NEMO ln_eos80, MITgcm) or teos10 (CT + SA: NEMO ln_teos10, MITgcm TEOS-10); read by statistics.derived and by modules declaring reads_ts_convention() (e.g. modules.buoyancy with law, modules.biofouling); set from the model run's namelist
 

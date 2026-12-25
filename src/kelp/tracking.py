@@ -54,7 +54,7 @@ from .readers import (get_reader, extract_time_info, time_axis_epoch,
                       _describe_record_times, _open_run_dataset, check_az_source,
                       _prepare_dataset, _record_time_mode,
                       _time_metadata, _time_option_kwargs, exact_cycle,
-                      open_water_kwargs, refuse_stream_only)
+                      load_run_mesh, open_water_kwargs, refuse_stream_only)
 from .readers import (_iso_components, _shift_to_midpoints,  # noqa: F401
                       _resolve_start_date, averaging_warnings, default_time_averaging,
                       resolved_time_averaging, run_auto_dt, run_record_axis)
@@ -65,7 +65,7 @@ from .readers import _index_to_sim_time, _realization_starts, refuse_realization
 from .readers import (_check_discrete_dt, _check_step_grid, _cycle_period,  # noqa: F401
                       _refuse_discrete_exact_cycle, _snapshot_band, fitting_dt, forcing_end_text,
                       off_the_records, refuse_step_grid_starts, run_lines)
-from .side_checks import check_layout, refuse_run
+from .side_checks import check_layout, refuse_run, sample_rule, unread_sampling_text
 
 
 # ---------------------------------------------------------------------------
@@ -450,9 +450,11 @@ _UV_VERTICAL_OPTIONS = ("layer", "linear")
 
 #: ``mode.uv_vertical: linear`` on a z-level or sigma mesh: the u/v
 #: interpolators that evaluate a depth-linear field, per u/v layout (the
-#: integrators' entry table, ``integrators._check_depth_linear_entry``)
+#: integrators' entry table, ``integrators._check_depth_linear_entry``;
+#: speeds on the cell sides: ``numerics.side_velocity._side_speed``)
 _LINEAR_UV_INTERP = {"node": ("barycentric",),
-                     "element": _DL_ELEMENT_UV_INTERP}
+                     "element": _DL_ELEMENT_UV_INTERP,
+                     "side": ("side",)}
 
 
 def _linear_uv_interp_table() -> str:
@@ -467,7 +469,7 @@ def _linear_option_layout_error(uv_layout, uv_interp=None) -> ValueError:
     layout's row."""
     if uv_layout not in _LINEAR_UV_INTERP:
         return ValueError(
-            "mode.uv_vertical: 'linear' needs node or element layout u/v, "
+            "mode.uv_vertical: 'linear' needs node, element or side layout u/v, "
             f"got uv_layout={uv_layout!r} (drop the option)")
     return ValueError(
         f"mode.uv_vertical: 'linear' on {uv_layout} layout u/v (uv_layout="
@@ -515,8 +517,8 @@ def _check_uv_vertical_option(option: str, *, fdrift3d: bool, mesh, uv_interp,
     tracking, a z-level or sigma mesh (FESOM-C: the integrators evaluate
     u/v at the sigma fraction ``s = z / H_p``), a ``numerics.uv_interp`` of
     the layout table (node layout: ``barycentric``; element layout:
-    ``leastsq``, ``edge_leastsq``, ``barycentric`` — the interpolators that
-    evaluate depth-linear u/v) and a reader whose u/v are layer-centred (a
+    ``leastsq``, ``edge_leastsq``, ``barycentric``; cell sides: ``side`` —
+    the interpolators that evaluate depth-linear u/v) and a reader whose u/v are layer-centred (a
     reader that stores them on levels, ``native_uv_vertical = "level"``, is
     depth-linear without the option).  The layout itself, its row of the
     table and a z-level mesh's element bottoms are checked where the layout
@@ -581,8 +583,8 @@ def _mark_depth_linear(vel, option: str, mesh, *, record: str = ""):
       no check — the default path stays bit-identical);
     - option ``"linear"``, field ``"layer"``: a shallow copy carrying
       ``uv_vertical="layer_linear"`` (the same arrays), refused for a 2-D
-      field (no w or 1-D u), for a layout other than ``"node"`` or
-      ``"element"``, and for element layout on a z-level mesh without the
+      field (no w or 1-D u), for a layout other than ``"node"``,
+      ``"element"`` or ``"side"``, and for element layout on a z-level mesh without the
       element bottoms or with ice-shelf cavities
       (:func:`_check_linear_element_mesh`; a sigma mesh needs neither);
     - a field already ``"layer_linear"`` with option ``"linear"``: returned
@@ -592,9 +594,9 @@ def _mark_depth_linear(vel, option: str, mesh, *, record: str = ""):
     - a ``"layer_linear"`` field with option ``"layer"``: refused (a field
       marked by another run's option).
 
-    A depth-linear result passes
+    A depth-linear result on nodes or elements passes
     :func:`~kelp.numerics.vertical_uv.check_depth_linear_record` (named by
-    ``record``).
+    ``record``); on cell sides a closed side holds 0 and is not read.
 
     Parameters
     ----------
@@ -650,7 +652,8 @@ def _mark_depth_linear(vel, option: str, mesh, *, record: str = ""):
         raise ValueError(
             f"mode.uv_vertical must be one of {_UV_VERTICAL_OPTIONS}, got "
             f"{option!r}")
-    check_depth_linear_record(vel, mesh, record=record)
+    if getattr(vel, "uv_layout", "element") != "side":
+        check_depth_linear_record(vel, mesh, record=record)
     return vel
 
 
@@ -1715,9 +1718,12 @@ def _shared_fields_tag(config, primary_mask=None, ice_thick=None,
     mesh_ident = record_mesh_section(config.mesh)
     if mesh_ident.get("wet_mask_vars") is None:
         mesh_ident.pop("wet_mask_vars", None)
+    mode_ident = asdict(config.mode)
+    if mode_ident["w_source"] is None:
+        del mode_ident["w_source"]
     ident = {
         "mesh": mesh_ident,
-        "mode": asdict(config.mode),
+        "mode": mode_ident,
         "data": {k: getattr(config.data, k, None)
                  for k in ("ncinput", "ncinput_u", "ncinput_v",
                            "ncinput_w", "ncinput_eta")},
@@ -2092,8 +2098,8 @@ def _validate_uv_compat(uv_layout: str, uv_interp: str,
     node-based velocities — fail with the actionable fix.  With
     ``mode.uv_vertical: linear`` the layout and the interpolator must be
     in the layout table (node layout: ``barycentric``; element layout:
-    ``leastsq``, ``edge_leastsq``, ``barycentric``), and element-layout
-    u/v on a z-level ``mesh`` (when given) need the element bottoms and no
+    ``leastsq``, ``edge_leastsq``, ``barycentric``; cell sides: ``side``),
+    and element-layout u/v on a z-level ``mesh`` (when given) need the element bottoms and no
     ice-shelf cavities (:func:`_check_linear_element_mesh`; a sigma mesh
     needs neither)."""
     if (uv_layout == "side") != (uv_interp == "side"):
@@ -3846,6 +3852,8 @@ def _run_single_realization(
             writer.set_global_attr("w_positive", str(
                 getattr(mode, "w_positive", "auto")))
             writer.set_global_attr("w_contract", "reader-converted-2026-09-23")
+        if getattr(mode, "w_source", None) is not None:
+            writer.set_global_attr("w_source", mode.w_source)
         if uv_vertical_option == "linear":
             # recorded only when on: option-off outputs carry no new attr
             writer.set_global_attr("uv_vertical", "linear")
@@ -6719,15 +6727,18 @@ def _run_tracking(config, verbose, output_path, checkpoint_freq, temporal_interp
     # Load mesh
     if verbose:
         print(f"Loading mesh ({config.mesh.type}) from {config.mesh.meshpath}")
-    # Readers whose mesh is derived FROM the data (healpix) need the mode
-    # config at mesh build (var_u/var_v overrides + sigma_layer pick for
-    # the wet mask); the classic readers keep the plain signature.
-    import inspect as _inspect
-    if "mode_cfg" in _inspect.signature(reader.load_mesh).parameters:
-        mesh = reader.load_mesh(config.mesh, mode_cfg=config.mode)
-    else:
-        mesh = reader.load_mesh(config.mesh)
+    mesh = load_run_mesh(reader, config)
     refuse_run(config, reader, mesh)
+    from .readers._declare import declaration
+    from .readers._velocities import exchanged_uv_text, velocity_line
+    from .readers._w_source import w_source_line
+    if (w_line := w_source_line(config.mode)) is not None:
+        print(f"  {w_line}")
+    layout = reader.mesh_layout(mesh) if hasattr(reader, "mesh_layout") else None
+    if layout is not None:
+        print(f"  mesh layout: {layout}")
+    if (text := unread_sampling_text(config)) is not None:
+        warnings.warn(text, RuntimeWarning, stacklevel=2)
 
     # mode.uv_vertical: refuse what the mesh and the reader rule out before
     # anything is opened (the layout is checked at the pre-writer probe)
@@ -6787,6 +6798,10 @@ def _run_tracking(config, verbose, output_path, checkpoint_freq, temporal_interp
     # and before the writer exists, so its refusals leave no output file;
     # run_single_realization runs it again at each realization's entry
     _prepare_dataset(reader, mesh, ds, config.mode, ice=primary_mask is not None)
+    if (v_line := velocity_line(reader, ds, config)) is not None:
+        print(v_line)
+    if (text := exchanged_uv_text(reader, ds, config)) is not None:
+        warnings.warn(text, RuntimeWarning, stacklevel=2)
     # the source of the vertical kick, before any preflight (one function with
     # `kelp info`); the start of a run depends on how it reads the time axis
     az_config = config
@@ -7186,7 +7201,7 @@ def _run_tracking(config, verbose, output_path, checkpoint_freq, temporal_interp
             if attrs:
                 sample_var_attrs[name] = attrs
         print(f"  Sampling:          {', '.join(user_sample_vars)} "
-              f"(method={'cell value' if config.numerics.uv_interp == 'side' else sample_interp})")
+              f"(method={sample_rule(config)})")
 
     # the option, layout, periodic-window and rk45 refusals, before any
     # output exists (one function with kelp.statistics.sample_velocity)
@@ -7410,7 +7425,6 @@ def _run_tracking(config, verbose, output_path, checkpoint_freq, temporal_interp
                 **_time_metadata(config, str(time_avg)),
                 "kelp_version": _kelp_version(),
             }
-            layout = reader.mesh_layout(mesh) if hasattr(reader, "mesh_layout") else None
             if layout is not None:
                 meta["mesh_layout"] = layout
             if mesh.sides is not None and config.mode.Fdrift3D:
@@ -7424,6 +7438,11 @@ def _run_tracking(config, verbose, output_path, checkpoint_freq, temporal_interp
                 # written by an engine that used FESOM/HEALPix W unconverted
                 meta["w_positive"] = str(config.mode.w_positive)
                 meta["w_contract"] = "reader-converted-2026-09-23"
+            elif (config.mode.Fdrift3D and config.mode.w_source != "zero"
+                  and not declaration(config.mesh.type).computes_w(config.mesh.options)):
+                meta["w_positive"] = str(config.mode.w_positive)    # speeds on the sides, w of the files
+            if config.mode.w_source is not None:
+                meta["w_source"] = config.mode.w_source
             if config.time.n_pulses > 1:
                 # pulsed release replicates the SEED SET — stamped so the
                 # sharding concat tool can refuse such stores (per-shard
@@ -7532,8 +7551,8 @@ def _run_tracking(config, verbose, output_path, checkpoint_freq, temporal_interp
                 _pw = getattr(config.numerics, _pn, None)
                 if _pw is not None:
                     meta[_pn] = [float(_pw[0]), float(_pw[1])]
-            if user_sample_vars and config.numerics.uv_interp != "side":   # side: cell values
-                meta["sample_interp"] = sample_interp
+            if user_sample_vars and (rule := sample_rule(config)) != "cell value":
+                meta["sample_interp"] = rule
             if config.numerics.uv_interp != "leastsq":
                 meta["uv_interp"] = config.numerics.uv_interp
             # depth-linear layer u/v ONLY when on (option-off files carry no

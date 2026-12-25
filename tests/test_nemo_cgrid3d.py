@@ -395,7 +395,7 @@ def test_halo_free_fold_3d_load_flux_w_and_sampling(tmp_path, fold):
         wet = k < sd.cell_levels[:nw]
         assert np.abs(res[wet]).max() <= 1e-12 * scale                      # per-cell continuity
         got = sample_side_cells(vel.scalars["thetao"], mesh, mesh.elem_center_lon[:nw],
-                                 mesh.elem_center_lat[:nw], np.full(nw, zw[k] + 0.5))
+                                 mesh.elem_center_lat[:nw], np.full(nw, zw[k] + 0.5), method="nearest")
         np.testing.assert_array_equal(got[wet], theta[k, j, i][wet])        # incl. fold-row cells
         assert np.isnan(got[~wet]).all()
 
@@ -505,7 +505,8 @@ def test_sample_below_the_floor_is_nan(partial):
     lat = np.full(5, 2.5 * D)
     z = np.array([13.0, 16.0, 25.0, 49.0, 55.0])
     out = sample_side_cells(T, mesh, lon, lat, z)
-    want = [118.5, np.nan if partial == "shrunk" else 118.5, np.nan, 418.5, np.nan]
+    # 13 m: under the centre of the lowest cell at 12 m, or on the line between 5 and 15 m
+    want = [118.5, np.nan, np.nan, 418.5, np.nan] if partial == "shrunk" else [98.5, 118.5, np.nan, 418.5, np.nan]
     np.testing.assert_array_equal(out, want)
 
 
@@ -662,3 +663,118 @@ def test_3d_run_samples_nan_below_the_floor_and_records_partial_cells(tmp_path):
     assert np.isnan(tr["thetao"][:2]).all()
     np.testing.assert_array_equal(tr["thetao"][2], 18.5)
     assert attrs["partial_cells"] == "shrunk"
+
+
+# --- mode.uv_vertical: linear --------------------------------------------------
+def _speed(mesh, vel, z, lon=3.5 * D, lat=2.5 * D):
+    """Eastward speed at the depths ``z`` over that of a flow of 1 m/s everywhere: the speed of the
+    sides at that depth, without the lengths and thicknesses that weight both alike."""
+    from kelp.numerics.side_velocity import interp_side_velocity_3d, level_coord, locate_cells
+    z = np.asarray(z, float)
+    lon, lat = np.full(z.size, lon), np.full(z.size, lat)
+    e, found, _ = locate_cells(mesh, lon, lat)
+    s = level_coord(mesh, e, found, z=z)
+    one = dataclasses.replace(vel, u=np.ones_like(vel.u), uv_vertical="layer")
+    U, U1 = (interp_side_velocity_3d(lon, lat, s, found, mesh, f, None, elems=e)[0] for f in (vel, one))
+    return U / U1
+
+
+def _sheared(mesh, profile):
+    """A flow to the east with one speed (m/s) per layer, 0 on the closed levels, linear in depth."""
+    fl = _face_levels(_on_raster(mesh, mesh.sides.cell_levels).astype(int))["U"]
+    u = np.where(np.arange(K)[:, None, None] < fl, np.asarray(profile)[:, None, None], 0.0)
+    return dataclasses.replace(_field(mesh, u, 0 * u, np.zeros((K + 1, NY, NX))), uv_vertical="layer_linear")
+
+
+def test_a_linear_profile_is_met_exactly():
+    """Layers of 5, 10, 25, 20 and 40 m: the speed is that of the line through the centres, constant
+    above the first and below the last; between two cells it is the line of the side.  Red with the
+    speeds of the layers (1.5.0), and with the thicknesses of the two layers exchanged."""
+    mesh = _box()[0]
+    zw = np.array([0.0, 5.0, 15.0, 40.0, 60.0, 100.0])
+    sides = mesh.sides
+    mesh.sides = dataclasses.replace(sides, vertical=dataclasses.replace(
+        sides.vertical, zw=zw, cell_bottom_e3=np.where(sides.cell_levels > 0, 40.0, 0.0)))
+    centre = 0.5 * (zw[:-1] + zw[1:])
+    vel = _sheared(mesh, 0.5 - 0.004 * centre)
+    z = np.array([0.0, 2.5, 4.0, 5.0, 9.0, 14.99, 27.5, 33.0, 40.0, 59.0, 71.0, 80.0, 93.0, 99.9])
+    for lon in (3.5 * D, 3.93 * D):
+        np.testing.assert_allclose(_speed(mesh, vel, z, lon), 0.5 - 0.004 * np.clip(z, 2.5, 80.0), rtol=1e-12)
+
+
+def test_side_speeds_at_the_floor():
+    """By hand, at the east side of the cell T(3, 4), whose layers are 10 m thick: beyond the side the
+    lowest layer is 4 m thick, or the floor lies at 20 m, or a wall closes the side below 20 m.
+    Red with the thickness of the reference layer; with the line drawn on to the 0 of a closed level."""
+    p = np.array([0.5, 0.4, 0.3, 0.2, 0.1])
+    e3b = np.full((NY, NX), DZ); e3b[:, 5] = 4.0
+    at = dict(lon=(4.0 - 1e-9) * D, lat=2.5 * D)
+    mesh = _box(None, e3b)[0]
+    face = (0.2 * 4.0 + 0.1 * 10.0) / 14.0
+    np.testing.assert_allclose(_speed(mesh, _sheared(mesh, p), [35.0, 37.5, 40.0, 42.5, 45.0, 49.0], **at),
+                               [0.2, 0.5 * (0.2 + face), face, 0.5 * (face + 0.1), 0.1, 0.1], rtol=1e-7)
+    nl = np.full((NY, NX), K); nl[:, 5] = 2
+    step = _box(nl)[0]
+    wall = _box()[0]
+    kb, e = wall.sides.vertical.side_kb.copy(), _elem(wall, 3, 4)
+    kb[wall.sides.cell_sides[e, 1]] = 1                          # the lowest open level of this side
+    wall.sides = dataclasses.replace(wall.sides, vertical=dataclasses.replace(
+        wall.sides.vertical, side_kb=kb, side_e3=np.full(kb.size, DZ)))
+    for mesh in (step, wall):
+        side = mesh.sides.cell_sides[_elem(mesh, 3, 4), 1]
+        assert mesh.sides.side_levels[side] == 2
+        vel = _sheared(mesh, p)
+        vel.u[2:, side] = 0.0
+        got = _speed(mesh, vel, [7.5, 12.5, 15.0, 19.9, 20.1, 24.0, 45.0], **at)
+        np.testing.assert_allclose(got[:4], [0.475, 0.425, 0.4, 0.4], rtol=1e-7)
+        assert np.abs(got[4:]).max() < 1e-8                      # closed: nothing passes
+
+
+@pytest.mark.parametrize("scheme", ["euler", "rk4"])
+def test_steps_read_the_lines(scheme):
+    """Between two records every stage reads the line; backward the way is gone back.  Red with the
+    speeds of the layers, and where a stage loses the mark of the field."""
+    mesh = _box()[0]
+    a, b = _sheared(mesh, [0.5, 0.4, 0.3, 0.2, 0.1]), _sheared(mesh, [0.7, 0.2, 0.3, 0.2, 0.1])
+    seed = make_state(np.full(3, 3.5 * D), np.full(3, 2.5 * D), [7.5, 10.0, 12.5])
+    kw = {"vel_next": b, "dt_to_next": 1200.0}
+    out = side_step_3d(seed, a, mesh, 600.0, 1.0, scheme, kw)
+    first, half = np.array([0.475, 0.45, 0.425]), np.array([0.475, 0.45, 0.425]) + 0.25 * np.array(
+        [0.575 - 0.475, 0.0, 0.325 - 0.425])
+    np.testing.assert_allclose((out.lon - seed.lon) * METERS_PER_DEG_LAT / 600.0,
+                               first if scheme == "euler" else half, rtol=1e-5)
+    np.testing.assert_allclose(out.u, first, rtol=1e-5)
+    if scheme == "rk4":
+        back = side_step_3d(out, a.lerp(b, 0.5), mesh, 600.0, -1.0, scheme, {"vel_next": a, "dt_to_next": 600.0})
+        np.testing.assert_allclose(back.lon, seed.lon, rtol=1e-9)
+
+
+@pytest.mark.parametrize("method", ["leastsq", "nearest"])
+def test_scalars_in_depth(method):
+    """A cell with a lowest layer of 4 m, by hand: the lines between the centres, or the layers.
+    Without a number in the next layer the value of the layer holds; layers that are 1.5 times as
+    thick have the value at 1.5 times the depth.  Red with the value of the layer (1.5.0); with a
+    lowest layer of 10 m; with a missing number spread to the next layer; with the levels at rest."""
+    e3b = np.full((NY, NX), DZ); e3b[2, 3] = 4.0
+    mesh = _box(None, e3b)[0]
+    e = _elem(mesh, 2, 3)
+    T = np.full((K, mesh.n_elements), np.nan)
+    T[:, e] = [20.0, 18.0, 10.0, 8.0, 1.0]                      # centres at 5, 15, 25, 35 and 42 m
+    z = np.array([0.0, 5.0, 7.5, 10.0, 15.0, 22.0, 37.8, 41.0, 42.0, 43.9])
+    line = [20.0, 20.0, 19.5, 19.0, 18.0, 12.4, 5.2, 2.0, 1.0, 1.0]
+    layer = [20.0, 20.0, 20.0, 18.0, 18.0, 10.0, 8.0, 1.0, 1.0, 1.0]
+    lon, lat = np.full(z.size + 1, 2.5 * D), np.full(z.size + 1, 1.5 * D)
+    at = dict(method=method)
+    want = np.array(layer if method == "nearest" else line)
+    both = np.append(z, 44.5)                                    # and below the floor
+    flat = T[0]
+    got, cell = sample_side_cells([T, flat], mesh, lon, lat, both, **at)
+    np.testing.assert_allclose(got, np.append(want, np.nan), rtol=1e-12)
+    np.testing.assert_array_equal(cell, 20.0)
+    held = sample_side_cells(T, mesh, lon, lat, both, hold_bed=True, **at)
+    np.testing.assert_allclose(held, np.append(want, 1.0), rtol=1e-12)
+    moved = sample_side_cells(T, mesh, lon, lat, 1.5 * both, stretch=np.full(mesh.n_elements, 1.5), **at)
+    np.testing.assert_allclose(moved, np.append(want, np.nan), rtol=1e-12)
+    T[1, e] = np.nan
+    gap = np.where((z >= 10.0) & (z < 20.0), np.nan, np.where(z < 20.0, 20.0, np.where(z == 22.0, 10.0, want)))
+    np.testing.assert_allclose(sample_side_cells(T, mesh, lon[:-1], lat[:-1], z, **at), gap, rtol=1e-12)

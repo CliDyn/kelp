@@ -231,7 +231,7 @@ these numbers. A run that is resumed with another value is refused.
 
 | Mistake | The refusal |
 |---|---|
-| `numerics.sample_interp` left at its default `leastsq` (FESOM2 and HEALPix; ignored on C-grids) | `the mean of 'temp' over a depth is taken with numerics.sample_interp barycentric or nearest (got leastsq)` |
+| `numerics.sample_interp` left at its default `leastsq` (FESOM2 and HEALPix; on C-grids it needs no setting) | `the mean of 'temp' over a depth is taken with numerics.sample_interp barycentric or nearest (got leastsq)` |
 | No wind stream | `the configuration has no data.aux_streams.atmos, from which the module reads the roles 'u10', 'v10'; ...` |
 | `lock: true` without `ice_stream` | `lock: true needs ice_stream, the stream of the sea ice (conc, u, v) in data.aux_streams; ...` |
 | A limit of the length for a lock that is off | `lock_max_length_m: 80000.0 belongs to lock: true, and this run has lock: false; valid: no lock_max_length_m, or lock: true` |
@@ -294,7 +294,8 @@ over many years: [aux_streams/repeating.md](aux_streams/repeating.md)). On FESOM
 `numerics.uv_interp` is `barycentric` or `leastsq` and `numerics.sample_interp` must be
 `barycentric` or `nearest` when temperature or salinity is averaged over the draft. On
 C-grid meshes, `numerics.uv_interp` is set to `side` automatically and
-`numerics.sample_interp` is ignored because scalars come from the containing cell
+`numerics.sample_interp` is not needed for averages over the draft; it only chooses how the
+temperature at the keel is read: linear in depth, or `nearest` = the value of the layer
 ([§7](iceberg/inputs.md)). A `numerics.dt` above one day gives a warning:
 a step reads the wind at one or a few instants, so where the wind changes within the step
 the icebergs drift too far ([§4](iceberg/inputs.md)), and melt and grounding are worked out
@@ -307,8 +308,8 @@ every run.
 `numerics.integrator: rk45`, `numerics.temporal_reconstruction: pchip`, every other
 physics module beside `iceberg`, FESOM-C, NEMO `tpoint`, FESOM 1.4, sea ice from
 `cf_latlon`, C-grid sea-ice speeds that are not on U and V points,
-`boundaries_as_coast: true` on C-grid meshes, and in 3-D on C-grid meshes cutting
-`mode.max_levels` or setting `mode.uv_vertical: linear`.
+`boundaries_as_coast: true` on C-grid meshes, in 3-D on C-grid meshes cutting
+`mode.max_levels`, and `mode.uv_vertical: linear` on every mesh.
 
 **Limits of this version:**
 
@@ -344,7 +345,7 @@ physics module beside `iceberg`, FESOM-C, NEMO `tpoint`, FESOM 1.4, sea ice from
 5. **A 3-D run needs the vertical velocity `w` on FESOM2 and HEALPix**, although icebergs do not use it. For a HEALPix
    store without `w`, see `w_reconstruction.md` §6. On C-grid meshes, the reader computes `w` from side fluxes, so no W file is needed.
 6. **`numerics.sample_interp` must be `barycentric` or `nearest` on FESOM2 and HEALPix** when temperature or salinity is
-   averaged over the draft (`side_melt: merino2016` or `rackow2017`). On C-grid meshes, scalars come from the containing cell and `sample_interp` is not read.
+   averaged over the draft (`side_melt: merino2016` or `rackow2017`). On C-grid meshes, the averages need no setting; `sample_interp` only chooses how the temperature at the keel is read (linear in depth, or `nearest` = the value of the layer).
 7. **`berg_dmelt` in the trajectories is the melt of one step.** With `numerics.output_freq` above
    1 the steps between the records are not in it. Use the three cumulative melt variables.
 8. **The melt at the base of a giant iceberg depends on `basal_law` and `slip_background`.** The

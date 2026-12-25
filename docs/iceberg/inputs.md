@@ -271,8 +271,9 @@ switched on.
 ### 7.1 C-grid configurations (NEMO and MITgcm)
 
 On NEMO (`mesh.nemo_grid: cgrid`) and MITgcm (`mesh.type: mitgcm`), `numerics.uv_interp` is
-set to `side` automatically, `numerics.sample_interp` is ignored (scalars come from the
-containing cell), and no vertical-velocity file is needed (`w` comes from continuity of side
+set to `side` automatically, `numerics.sample_interp` is not needed for averages over the draft (they add up
+the layers of the containing cell; the option only chooses how the temperature at the keel is
+read: linear in depth, or `nearest` = the value of the layer), and no vertical-velocity file is needed (`w` comes from continuity of side
 fluxes). The 10-m wind comes from a `reader: cf_latlon` stream; sea ice comes from a
 `data.aux_streams` entry using the reader of the run's own mesh (`reader: nemo` or
 `reader: mitgcm`), with normal ice speeds at the U and V points (sea ice from `cf_latlon` and

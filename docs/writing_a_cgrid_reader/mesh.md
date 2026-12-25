@@ -7,7 +7,9 @@
 
 ## 1. What `load_mesh` delivers, step by step
 
-Build the `Mesh` and its `SideGrid` in this order inside `load_mesh(mesh_cfg)`:
+Build the `Mesh` and its `SideGrid` in this order inside `load_mesh(mesh_cfg)`. A reader that needs more than the `mesh:` section names it: with the parameters `mode_cfg` or `data_cfg` in the signature it gets the sections `mode:` and `data:` as well (`kelp.readers.load_run_mesh`, which every entry of a run calls; `lonlat_centre` finds land in the first record of `data.ncinput`).
+
+**A short way for one raster.** When the corners of all cells lie on one array of rows and columns, `kelp.readers._raster.build_raster_mesh` does the steps 1 to 10 except for the reader's own state: give it a `RasterGrid` (corners, wet and land cells, side lengths, areas, interfaces) and a function that returns the levels and lowest thicknesses of cells and sides. The readers `mitgcm`, `oceananigans` and `lonlat_centre` are built on it ([../dev/readers/cgrid.md](../dev/readers/cgrid.md)). `kelp.readers._records` has the helpers that open files and join them along time. By hand the steps are:
 
 1. **Corner nodes.** Collect the unique corner nodes referenced by the cells as 1-D `float64` arrays `nodes_lon` and `nodes_lat` in degrees, and `depth` in metres positive downward (`np.zeros(n_nodes)` if no node depth is available).
 2. **Cells and corner order.** Assemble `elem_nodes` of shape `(E, 4)` and dtype `int32` with all wet cells first (`0 .. n_wet - 1`) and any dry cells after them (`n_wet .. E - 1`). List the four corners of every cell in the order **SW, SE, NE, NW** in the cell's own `(xi, eta)` axes. Validate convexity with `kelp.core.mesh.validate_quad_convexity(elem_nodes, nodes_lon, nodes_lat)` (convex quadrilaterals are a mesh contract for containment).

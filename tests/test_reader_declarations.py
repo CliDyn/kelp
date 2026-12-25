@@ -105,6 +105,9 @@ def test_a_stray_mesh_key_changes_nothing(tmp_path, stray):
     ("nemo", "nemo_partial_cells", None,
      "mesh.nemo_partial_cells must be 'shrunk' or 'porous', got None"),
     ("fesom2", "nemo_grid", "x", "mesh.nemo_grid must be 'tpoint' or 'cgrid', got 'x'"),
+    ("fesom2", "moving_layers", "off",
+     "mesh.moving_layers applies to mesh.type 'nemo' or 'oceananigans' only"),
+    ("nemo", "time_origin", "2024-01-01", "mesh.time_origin applies to mesh.type 'oceananigans' only"),
 ])
 def test_option_refusals(tmp_path, mesh_type, key, value, text):
     for call in (lambda: _load(tmp_path, {"type": mesh_type, key: value}),
@@ -149,6 +152,24 @@ def test_mesh_section_of_a_cgrid_run():
     mesh = MeshConfig(type="nemo", options={"nemo_grid": "cgrid", "nemo_partial_cells": "porous"})
     assert record_mesh_section(mesh) == {"type": "nemo", **_SECTION, "nemo_grid": "cgrid",
                                          "nemo_partial_cells": "porous"}
+
+
+def test_what_the_oceananigans_reader_declares():
+    """One option has the name of another reader's and stays its own; both are recorded only off
+    their defaults."""
+    from kelp.core.config import var_az_refusal
+    from kelp.readers import default_time_averaging
+    from kelp.readers._declare import declaration, record_mesh_section
+    cfg = AppConfig(mesh=MeshConfig(type="oceananigans"))
+    assert cfg.numerics.uv_interp == "side"
+    assert cfg.mesh.options == {"moving_layers": "auto", "time_origin": None}
+    assert record_mesh_section(cfg.mesh) == {"type": "oceananigans", **_SECTION}
+    set_ = MeshConfig(type="oceananigans", options={"moving_layers": "off", "time_origin": "2024-01-01"})
+    assert record_mesh_section(set_) == {"type": "oceananigans", **_SECTION, "moving_layers": "off",
+                                         "time_origin": "2024-01-01"}
+    assert default_time_averaging("oceananigans") == "instant"
+    assert declaration("oceananigans").scalar_files(cfg.mesh.options)
+    assert "constant az_const only" in var_az_refusal("oceananigans", cfg.mesh.options)
 
 
 def test_an_option_of_one_reader_stays_in_its_records(monkeypatch):

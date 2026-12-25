@@ -39,6 +39,14 @@ stores do, into a store that a three-dimensional run reads through \conf{data.nc
 width of \SI{13}{km} was calibrated for ICON on the DestinE nside-1024 stores only; the method, its
 calibration and its limits are described in \srcfile{docs/w\_reconstruction.md}, section~6.
 
+\paragraph{Water without vertical motion.} Many archives hold no vertical velocity. \conf{mode.w\_source: zero} runs them in three
+dimensions with every reader: no vertical velocity is looked for or computed, and the water does not move relative to the layers. On
+z-levels with velocities at nodes or elements a particle without own motion keeps its depth, on a side-velocity mesh its fractional
+level, and on sigma levels its share of the water column. Settling, swimming and vertical mixing act as before. The setting fits particles that
+sink or rise much faster than the water, and short runs near the surface; it does not fit upwelling, fronts or the deep circulation.
+\conf{file} states the opposite, that the velocity comes from the files, and is refused where the reader computes it. Unset, every
+reader works as described above. The output carries the attribute \code{w\_source} when the key is set.
+
 \begin{table}[t]
 \centering\footnotesize\setlength{\tabcolsep}{4pt}
 \begin{tabular}{@{}p{30mm}p{20mm}p{62mm}p{16mm}@{}}
@@ -147,7 +155,8 @@ The horizontal velocity of a three-dimensional run is stored at a few discrete d
 and the engine offers two rules for reading it in between, selected by \conf{mode.uv\_vertical}.
 Most producers write $u$ and $v$ once per layer, at the layer centre: the FESOM2 node fields
 \code{unod}/\code{vnod} and element fields \code{u}/\code{v}, the HEALPix \code{uo}/\code{vo}, and the
-FESOM-C \code{u}/\code{v} on its sigma layers, $K-1$ rows each. Under the default, \conf{layer}, the
+FESOM-C \code{u}/\code{v} on its sigma layers, $K-1$ rows each; on side-velocity meshes the speeds through the cell sides are
+stored per layer too. Under the default, \conf{layer}, the
 velocity is \emph{piecewise constant in depth}: every member of the horizontal stencil of \cref{ch:hvel}
 --- a vertex or an element --- reads the row of the particle's layer, found by the rule of
 \cref{sec:vert-layer} in the nearest node's column (on a sigma mesh, in the particle's own column), so a
@@ -156,7 +165,7 @@ particle that crosses a level sees the velocity jump. Under \conf{linear} the sa
 writes $u$ and $v$ on the levels themselves, and its fields are always read linearly in depth. Inside the
 engine the rule is a property of the field, its \emph{placement} \code{VelocityField.uv\_vertical}, with the
 three values of \cref{tab:vert-uv-placement}. This section gives the rule, the treatment of a stencil
-member whose sea floor lies above the particle, its form on sigma meshes and for FESOM~1.4, and the
+member whose sea floor lies above the particle, its form on sigma meshes, for FESOM~1.4 and on cell sides, and the
 combinations the engine refuses.
 
 \begin{table}[t]
@@ -166,7 +175,7 @@ combinations the engine refuses.
 placement & rows of $u$, $v$ & data points $p_k$ (positive down) & set by \\
 \midrule
 \code{"layer"} & $K-1$ & none: one value per layer & every reader; the default \\
-\code{"layer\_linear"} & $K-1$, node or element layout & the layer centres $\tfrac12(z_k+z_{k+1})$; on a sigma mesh $1-\tfrac12(\sigma_k+\sigma_{k+1})$, in the sigma fraction & \conf{mode.uv\_vertical: linear}; the tracking layer marks every field it reads \\
+\code{"layer\_linear"} & $K-1$, node, element or side layout & the layer centres $\tfrac12(z_k+z_{k+1})$; on a sigma mesh $1-\tfrac12(\sigma_k+\sigma_{k+1})$, in the sigma fraction & \conf{mode.uv\_vertical: linear}; the tracking layer marks every field it reads \\
 \code{"level"} & $K$, node layout & the levels $z_k$ & the FESOM~1.4 reader; the option is refused there \\
 \bottomrule
 \end{tabular}
@@ -415,6 +424,39 @@ therefore call it a \emph{prism-wise approximation} of FESOM~1.4's own interpola
 velocity of FESOM~1.4 is also stored on the levels, which serve as the interfaces of
 \cref{sec:vert-wprofile}.
 
+\paragraph{Cell sides.} On side-velocity meshes with levels (\cref{sec:mesh-sides}: NEMO \conf{cgrid}, MITgcm,
+Oceananigans, currents at cell centres) no table is built; \conf{linear} works on every side of a cell by itself. The
+speed through a side follows straight lines between the centres of the layers of this side, with the thickness $h_k$ that
+the side has in layer $k$; a partial lowest layer counts with its own thickness. At the interface between the layers
+$k-1$ and $k$ the speed is
+\begin{equation}\label{eq:vert-uv-side}
+  u_{k-1/2} = \frac{u_{k-1}\,h_k + u_k\,h_{k-1}}{h_{k-1}+h_k}.
+\end{equation}
+Above the centre of the first layer and below the centre of the last open layer of the side the speed is that of the
+layer. A side that is closed in the layer of the particle lets nothing through, and a layer in which the side is closed is
+not used for the layers above it. Between two opposite sides of a cell the speed is interpolated as with \conf{layer}. The interpolator
+stays \conf{side}, set automatically, and Euler, RK2 and RK4 run, forward and backward. With moving layers
+(\cref{sec:vert-moving}) the rule is exact where all layers of a side are stretched by one factor; where the side
+thickness follows the rule \code{layer}, the lowest, partial layer can have another factor than the layer above it, and the
+speed near this one interface is off by a part of the difference.
+
+The vertical velocity is the same under both rules, since it balances the flow of whole layers. Under \conf{layer} every
+cell keeps its volume. Under \conf{linear} the flow inside a layer is not exactly free of divergence. We compared both rules
+with the particles that Oceananigans moved itself, in our own test case ($60\times60\times15$ cells, first layer
+\SI{5}{\metre} thick, moving layers, 2000 particles, 30 days). The median distance after one day fell from
+\SI{1.6}{\kilo\metre} with \conf{layer} to \SI{25}{\metre} with \conf{linear} for starts at \SI{5}{\metre}, between the
+first two layers, from \SI{16}{\metre} to \SI{5}{\metre} at \SI{30}{\metre}, and from \SI{260}{\metre} to
+\SI{144}{\metre} on the shelf; at \SI{300}{\metre} it was \SI{3}{\metre} with both. After 30 days it was
+\SI{25}{\kilo\metre} and \SI{0.7}{\kilo\metre} at \SI{5}{\metre}, \SI{2.6}{\kilo\metre} and \SI{1.6}{\kilo\metre} at
+\SI{30}{\metre}, \SI{8.7}{\kilo\metre} and \SI{5.7}{\kilo\metre} on the shelf, and \SI{1.8}{\kilo\metre} and
+\SI{1.7}{\kilo\metre} at \SI{300}{\metre}. The particles of the model are one more interpolation, not the truth. The
+price of \conf{linear} in this test was water made or lost inside a layer: up to \SI{3}{\percent} a day in single records, below
+\SI{1}{\percent} a day in the mean of the month. We advise \conf{linear} for tracks near the surface and in strong shear,
+and \conf{layer} for transports and volumes.
+
+\codeanchor{\fn{\_side\_speed} in \srcfile{numerics/side\_velocity.py}, called by the kernel of the step
+\fn{side\_step\_3d}.}
+
 \paragraph{The record check.} Every record a run reads with a depth-linear field is checked once, when the
 run stores it: a non-finite $u$ or $v$ at a point $k\le\ell_c$ of any column stops the run, and the message
 names the component, the node or element, the point and the record. The time blends of
@@ -425,7 +467,8 @@ missing values, so a surface mask that drifts between records is refused rather 
 \paragraph{Refusals.} The option \conf{linear} is refused for two-dimensional tracking
 (\conf{Fdrift3D: false}); for a mesh that is neither z-level nor sigma; for an interpolator outside the
 layout's row --- node layout takes \conf{barycentric} only, element layout \conf{leastsq},
-\conf{edge\_leastsq} or \conf{barycentric}; for the \conf{rk45} integrator, which is two-dimensional only
+\conf{edge\_leastsq} or \conf{barycentric}, side layout \conf{side}; together with a physics module that adds a velocity
+(\conf{windage}, \conf{stokes}, \conf{oil}, \conf{iceberg}, and \conf{sea\_ice} with \conf{mode: two\_state}); for the \conf{rk45} integrator, which is two-dimensional only
 (the step's entry gate refuses a depth-linear field for it as well); for a reader whose $u$ and $v$ sit
 on the levels (FESOM~1.4); for element-layout data on a z-level mesh without element bottoms (a mesh
 diagnostic with neither \code{nlevels} nor \code{zbar\_e\_bottom}, an ASCII mesh directory, or a region
@@ -659,6 +702,10 @@ factor per column is used: coordinates that stretch the layers of a column diffe
 product of a mean speed and a mean thickness is not the mean transport, which leaves a small error with hourly means and
 tides. The statistic \code{w} is refused, and particles cross fixed depth edges with the tide. Messages, limits and a comparison with
 model output: \srcfile{docs/nemo/moving\_layers.md}, \srcfile{docs/nemo/validation.md}.}
+
+\paragraph{Oceananigans.} The same step serves Oceananigans output whose vertical axes are \code{r\_aac} and \code{r\_aaf} and whose files
+hold \code{eta}: $J=1+\eta/H_0$, and a side is stretched by the plain mean of $\eta$ in its two cells over its own depth, the rule of
+that model. Without \code{eta} the layers stay at rest, with a warning (\srcfile{docs/oceananigans.md}, section~4).
 
 \codeanchor{The decision is \fn{\_decide\_moving\_layers} (\srcfile{readers/nemo/reader.py}); \fn{cell\_stretch},
 \fn{side\_stretch} and \fn{close\_surface} are in \srcfile{readers/\_sides.py}; the step is \fn{side\_step\_3d}

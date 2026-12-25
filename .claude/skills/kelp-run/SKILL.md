@@ -6,7 +6,8 @@ description: Use when the user describes a KELP tracking experiment to set up or
 # Setting up and launching a KELP run from a task
 
 From a described experiment to **seeds → config → run command**. The YAML itself is written with the skill
-**kelp-config**; NEMO and MITgcm input is prepared with **kelp-nemo** and **kelp-mitgcm**; what a key means stands in
+**kelp-config**; model input is prepared with **kelp-nemo**, **kelp-mitgcm**, **kelp-oceananigans**, and currents at the cell
+centres of a lon-lat grid (Copernicus Marine) with **kelp-lonlat**; what a key means stands in
 `docs/configuration.md`, what a run costs in `docs/performance.md`.
 
 | When | Read |
@@ -60,12 +61,12 @@ gate (ask, then wait for an explicit yes) holds for every run.
    ```python
    import numpy as np
    from kelp.core.config import load_config
-   from kelp.readers import get_reader
+   from kelp.readers import get_reader, load_run_mesh
    from kelp.core.particles_gen import generate_around_point
    from kelp.core.mesh import find_nearest_nodes, find_containing_elements
    from kelp.core.rotation import euler_matrix, rotate_lonlat, unrotate_lonlat
    cfg = load_config("config.yaml"); reader = get_reader(cfg.mesh.type)
-   mesh = reader.load_mesh(cfg.mesh, mode_cfg=cfg.mode) if cfg.mesh.type == "healpix" else reader.load_mesh(cfg.mesh)
+   mesh = load_run_mesh(reader, cfg)
    R = euler_matrix(*mesh.rotation_angles) if mesh.rotation_angles is not None else None   # mesh.rotation set → the mesh lives in a rotated frame
    lon0, lat0 = (np.atleast_1d(v)[0] for v in rotate_lonlat(np.array([LON0]), np.array([LAT0]), R)) if R is not None else (LON0, LAT0)
    st = generate_around_point(mesh, lon0, lat0, n=N_OVER, radius_km=R_KM, seed=42)  # MESH-frame coordinates; over-seed ~1.3×

@@ -825,6 +825,11 @@ def _info_resume(config, ds) -> list:
     return state("resumable")
 
 
+def _names_data(exc: Exception) -> bool:
+    """A file is missing, and the message says which key of ``data:`` names it."""
+    return isinstance(exc, FileNotFoundError) and "data.ncinput" in str(exc)
+
+
 def _cmd_info(args: argparse.Namespace) -> int:
     """Execute ``kelp info config.yaml``."""
     from ..core.config import load_config
@@ -832,7 +837,7 @@ def _cmd_info(args: argparse.Namespace) -> int:
     # tracking loop and its integrators
     from ..readers import (averaging_warnings, get_reader, _describe_record_times,
                            _open_run_dataset, _prepare_dataset, check_az_source,
-                           _scalar_names, _time_option_kwargs, files_text,
+                           _scalar_names, _time_option_kwargs, files_text, load_run_mesh,
                            refuse_stream_only, scalar_sources)
 
     config_path = Path(args.config).expanduser()
@@ -923,14 +928,11 @@ def _cmd_info(args: argparse.Namespace) -> int:
     # surface to stderr + return 1, so CI / scripts get a clean failure
     # signal regardless of which half of the config is broken.
     try:
-        import inspect as _inspect
-        if "mode_cfg" in _inspect.signature(reader.load_mesh).parameters:
-            mesh = reader.load_mesh(config.mesh, mode_cfg=config.mode)
-        else:
-            mesh = reader.load_mesh(config.mesh)
+        mesh = load_run_mesh(reader, config)
     except Exception as exc:
-        print(f"error: could not load mesh {config.mesh.meshpath!r}: {exc}",
-              file=sys.stderr)
+        # a reader may take the mesh from the files of the velocities too
+        head = "" if _names_data(exc) else f"could not load mesh {config.mesh.meshpath!r}: "
+        print(f"error: {head}{exc}", file=sys.stderr)
         return 1
     print(f"  Mesh stats:")
     print(f"    nodes:    {mesh.n_nodes}")
@@ -941,7 +943,7 @@ def _cmd_info(args: argparse.Namespace) -> int:
     if layout is not None:
         print(f"    mesh layout: {layout}")
     from ..core.config import diffusion_3d_refusal, resolve_composition
-    from ..side_checks import check_layout, refuse_run
+    from ..side_checks import check_layout, refuse_run, unread_sampling_text
     try:
         refuse_run(config, reader, mesh)
         # the diffusion: spatially varying Kh in 3-D, then the scheme, integrator
@@ -954,6 +956,11 @@ def _cmd_info(args: argparse.Namespace) -> int:
     except (NotImplementedError, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
+    from ..readers._w_source import w_source_line
+    if (w_line := w_source_line(config.mode)) is not None:
+        print(f"  {w_line}")
+    if (text := unread_sampling_text(config)) is not None:
+        print(f"warning: {text}", file=sys.stderr)
     # the grid-hash cell the run would use (explicit pin, or the rule under
     # the exact-nearest flag), with its window statistics
     try:
@@ -977,8 +984,8 @@ def _cmd_info(args: argparse.Namespace) -> int:
         ds = _open_run_dataset(reader, mesh, config, extra_vars=extra_vars,
                                **({"passive_vars": passive_vars} if passive_vars else {}))
     except Exception as exc:
-        print(f"error: could not open dataset {config.data.ncinput!r}: {exc}",
-              file=sys.stderr)
+        head = "" if _names_data(exc) else f"could not open dataset {config.data.ncinput!r}: "
+        print(f"error: {head}{exc}", file=sys.stderr)
         return 1
 
     try:
@@ -991,6 +998,11 @@ def _cmd_info(args: argparse.Namespace) -> int:
             print(f"error: the dataset {config.data.ncinput!r} does not "
                   f"fit the mesh: {exc}", file=sys.stderr)
             return 1
+        from ..readers._velocities import exchanged_uv_text, velocity_line
+        if (v_line := velocity_line(reader, ds, config)) is not None:
+            print(v_line)
+        if (text := exchanged_uv_text(reader, ds, config)) is not None:
+            print(f"warning: {text}", file=sys.stderr)
         if mesh.sides is not None or config.numerics.uv_interp == "side":
             probe = getattr(reader, "probe_uv_layout", None)
             try:

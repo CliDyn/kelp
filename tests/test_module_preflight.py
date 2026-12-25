@@ -224,7 +224,8 @@ def test_outer_guard_warning(sandbox, tmp_path):
     got, warned = _preflight(tmp_path, {"outer_sinker": {"guard_warn": 250.0, "n_sub": 3}})
     assert warned == ["modules.outer_sinker: the outer-step guard 'layer crossing' needs |dt| <= "
                       "250 s; the run's dt is 600 s; a dt of at most 250 s that fits the records "
-                      "satisfies it (more sub-steps do not help)"]
+                      "satisfies it (more sub-steps do not help); a second run with "
+                      "half the present step shows whether the result needs it"]
     assert got.plan.n_sub == 3
     _, warned = _preflight(tmp_path, {"outer_sinker": {"guard_warn": 250.0}}, dt=200.0)
     assert warned == []

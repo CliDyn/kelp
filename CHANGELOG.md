@@ -58,6 +58,25 @@ the tracker was developed privately from 2026-06.
     grounding of icebergs uses the elevation of the surface.
   - Output: `moving_layers = "yes"`, `side_thickness`, and a `comment` of `z`. `vel_w` is the flow through the moving layers.
   - Refused: the statistic `w` in such a run, and a wet cell without a thickness in `e3t`.
+- **`mesh.type: lonlat_centre`**: currents given at the cell centres of a longitude-latitude grid, such as the products of
+  Copernicus Marine (`docs/lonlat_centre.md`, skill `kelp-lonlat`, `examples/config_lonlat_centre.yaml`). 2-D and 3-D, regional
+  or around the Earth. The cells are those of the grid, the coast is a wall, the sea floor comes from the static file, w from
+  the files. `data.time_stamp` and `data.time_window` are required, because the same daily mean is stamped 00:00 in a cut-out
+  and may be stamped 12:00 in the original file. Tested on synthetic files.
+- **`mesh.type: oceananigans`**: NetCDF output of Oceananigans (0.96 or later) on a `LatitudeLongitudeGrid`
+  (`docs/oceananigans.md`, skill `kelp-oceananigans`, `examples/config_oceananigans.yaml`). 2-D and 3-D on the C-grid of the
+  model, w from the flow through the sides, layers at rest or moving with `eta` (`mesh.moving_layers`), dates from the
+  attribute `start_date` or from `mesh.time_origin`, averages without the snapshot of the start. Tested on synthetic files.
+- **`mode.w_source: zero`**: a 3-D run in water without vertical motion, for every reader; no w is needed in the files
+  (`docs/vertical.md` §3.1). `file` says that w comes from the files. The output has the attribute `w_source` when the key is set. The
+  refusals of a missing w (FESOM2, FESOM-C, HEALPix, `lonlat_centre`) name the key.
+- **Horizontal velocity linear in depth on C-grids**: `mode.uv_vertical: linear` now runs in 3-D on every C-grid with levels (NEMO `cgrid`,
+  MITgcm, Oceananigans, currents at cell centres). The speed of every cell side follows straight lines between the centres of its
+  layers, with the thickness of its own partial lowest layer. `docs/vertical.md` §2.1 has a comparison with the particles of a model
+  and says when to take which. The default `layer` gives the same tracks as before.
+- For readers: a `load_mesh` with the parameters `mode_cfg` or `data_cfg` gets these sections, `ReaderDeclaration.computes_w`,
+  and the mesh of a raster in one call, `kelp.readers._raster.build_raster_mesh`
+  (`docs/writing_a_cgrid_reader/mesh.md` §1).
 - `MeshOption(record_default=False)` and an optional `mesh=` of `open_dataset` for readers
   (`docs/writing_a_cgrid_reader/records.md` §8).
 
@@ -69,6 +88,14 @@ the tracker was developed privately from 2026-06.
   the same bit for bit; a stream holds the records of one step more in memory.
 - **The example configurations read ahead**: `numerics.prefetch_background: 1` is set in `examples/`. The key stays off
   when it is not given.
+- A run and `kelp info` name the variables and files taken as u, v and w with the sign of w (`Velocity:`), and the run also prints `mesh layout:`.
+  They warn when u and v look exchanged by their `standard_name`, and when `numerics.sample_interp` is `barycentric` or `idw` on a C-grid, where nothing is interpolated between cells.
+- **Sampled variables on C-grids are linear in depth** in 3-D runs: `mode.sample_vars`, `statistics.variables` and the temperature, salinity
+  and other variables that physics modules read. Until now the value of the layer was used, which changed in jumps from layer to
+  layer. Speeds of particles that sink or rise by the density of the water change accordingly. The output has the new attribute `sample_interp`.
+  The numbers therefore differ from version 1.5.0; `numerics.sample_interp: nearest` gives the earlier ones.
+- Clearer messages: particles beyond an open edge are no longer printed as `interpolation_failed` (the flag in the output stays), and the
+  refusals of a wrong `data.time_window`, `mesh.type`, `data.ncinput_w` or `data.ncinput_scalars` name the key.
 - A 3-D NEMO run on output with a changing `e3t` gives other results than version 1.5.0, which kept the layers at rest.
   `mesh.moving_layers: off` gives the earlier ones.
 

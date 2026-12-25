@@ -1177,7 +1177,7 @@ policies, and module-pair rules enforced by \srcfile{engine/capabilities.py},
 \srcfile{engine/resources.py}, and \srcfile{engine/registry.py}. All four modules refuse \conf{rk45}.
 Reading any primary passive scalar refuses \conf{numerics.\allowbreak temporal\_reconstruction: pchip} and
 HEALPix \code{pixel} geometry; on side-velocity meshes (such as NEMO with \code{mesh.nemo\_grid: cgrid}),
-primary scalars take the value of the containing cell and layer without interpolation, and the bed and layer
+primary scalars are read in the containing cell, linear in depth between the centres of its layers, and the bed and layer
 thickness belong to that cell (\cref{sec:samp-modules,sec:mod-sides}). Under
 \conf{time.\allowbreak on\_exhausted: cycle} an auxiliary stream repeats with the ocean. In 2-D runs \conf{biofouling},
 \conf{regulated\_\allowbreak sinking}, and \conf{buoyancy} with a settling law are refused by the capability rows. On FESOM-C

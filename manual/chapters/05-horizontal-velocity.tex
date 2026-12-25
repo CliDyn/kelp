@@ -399,7 +399,8 @@ remaining weights, the least-squares scheme leaves it out of the plane fit, and 
 scheme replaces it by the ghost of \cref{eq:edge-ghost} (\cref{sec:vert-uvdepth},
 \cref{tab:vert-uv-walls}). With every member wet the arithmetic is exactly that of the layer scheme. The
 depth-linear rule is served by \conf{barycentric} on node layout and by all three schemes on element
-layout.
+layout. On cell sides the speed of each side is evaluated in depth first (\cref{eq:vert-uv-side}), and the C-grid scheme
+then runs unchanged.
 
 \paragraph{Time.} Between two snapshots the time-aware variants blend the two fields in time for each
 element or vertex they read, before the unchanged spatial formula (\cref{ch:temporal,ch:fused}); with a

@@ -1,0 +1,247 @@
+"""Files and records of a model with speeds on the cell sides.
+
+How the files of a run are named and opened (:func:`files`, :func:`open_raw_file`), one variable
+joined over its files in the order of their times (:func:`join`), sampled variables from files of
+their own (:func:`open_scalars`), and one record brought to the sides and cells of the mesh
+(:func:`side_speeds`, :func:`cell_scalars`).
+
+``head`` is what the messages of a reader begin with, without the colon; ``time_dims`` are the
+names its time dimension may have, in any letter case.
+"""
+from __future__ import annotations
+
+import glob
+from pathlib import Path
+from typing import Callable, List, Optional, Sequence, Tuple
+
+import numpy as np
+import xarray as xr
+
+from . import SCALARS_HINT, _detect_engine, files_text
+from ._sides import gather, refuse_other_times, refuse_speeds_on_land
+
+__all__ = ["cell_scalars", "decode", "files", "held", "holders", "is_time", "join", "open_raw_file",
+           "open_scalars", "side_speeds", "with_dims"]
+
+
+def uneven_records(n: int) -> Tuple[int, ...]:
+    """Up to six of ``n`` records that tell something about all of them.  Not evenly spaced: at the
+    first, the middle and the last record alone a tide can be at mean water."""
+    return tuple(dict.fromkeys((0, n // 2, n - 1, min(n // 2 + 1, n - 1), n // 3, n // 5)))
+
+
+def files(spec, key: str, head: str) -> List[str]:
+    """The paths of ``data.<key>``: a path, a glob, or a list of both."""
+    out = []
+    for p in spec if isinstance(spec, (list, tuple)) else [spec]:
+        found = sorted(glob.glob(str(p))) if any(c in str(p) for c in "*?[") else [str(p)]
+        if not found:
+            raise FileNotFoundError(f"{head}: data.{key}: no file matches {p!r}")
+        out += found
+    for p in out:
+        if "://" not in p and not Path(p).exists():
+            raise FileNotFoundError(f"{head}: data.{key}: there is no file {p}")
+        if Path(p).is_dir() and _detect_engine(p) != "zarr":
+            raise ValueError(f"{head}: data.{key}: {p} is a folder; give its files, {p}/*.nc")
+    return out
+
+
+def open_raw_file(path) -> xr.Dataset:
+    """One file as it is: only the variables of the run are decoded (:func:`decode`)."""
+    return xr.open_dataset(path, engine=_detect_engine(path), decode_cf=False)
+
+
+def is_time(dim, time_dims: Sequence[str]) -> bool:
+    """Whether ``dim`` is one of ``time_dims``; letter case does not count."""
+    return str(dim).lower() in [t.lower() for t in time_dims]
+
+
+def decode(raw: xr.Dataset, name: str, head: str, time_dims: Sequence[str]) -> xr.Dataset:
+    """The variable ``name`` of one file with the epoch and calendar of that
+    file; numbers of seconds without a date stay numbers."""
+    dims = raw[name].dims
+    if not dims or not is_time(dims[0], time_dims):
+        raise ValueError(f"{head}: {name} has the dimensions {dims}; the first one "
+                         f"must be the time ({' or '.join(time_dims)})")
+    ds = xr.decode_cf(raw[[name]], decode_coords=False, decode_timedelta=False)
+    return ds if dims[0] == "time" else ds.rename({dims[0]: "time"})
+
+
+def join(raws: Sequence[xr.Dataset], name: str, head: str, time_dims: Sequence[str],
+         three_d: bool = True) -> xr.DataArray:
+    """The variable of all files that hold it, in the order of their times; read by
+    records, in a 2-D run by levels too."""
+    parts = sorted((decode(r, name, head, time_dims) for r in raws if name in r.variables),
+                   key=lambda d: d["time"].values[0])
+    if len(parts) == 1:
+        return parts[0][name]
+    one = parts[0][name].dims[:1 if three_d else -2]
+    out = xr.concat([p[name].chunk({d: 1 for d in one}) for p in parts], "time", coords="minimal", compat="override",
+                    join="override", combine_attrs="override")
+    out["time"].encoding = parts[0]["time"].encoding
+    t = out["time"].values
+    back = np.flatnonzero(~(t[1:] > t[:-1]))
+    if back.size:
+        raise ValueError(f"{head}: the times of {name} in {len(parts)} files do not increase: "
+                         f"{t[back[0]]} is followed by {t[back[0] + 1]}; name only the files of one "
+                         "output stream")
+    return out
+
+
+def held(raws: Sequence[xr.Dataset]) -> str:
+    """The variables of the files, for a message."""
+    return ", ".join(dict.fromkeys(str(v) for r in raws for v in r.data_vars))
+
+
+def holders(paths: Sequence[str], raws: Sequence[xr.Dataset], name: str, head: str,
+            time_dims: Sequence[str]) -> List[Tuple[str, xr.Dataset]]:
+    """``(path, dataset)`` of those that hold ``name``, in the order of their times."""
+    found = [(p, r) for p, r in zip(paths, raws) if name in r.variables]
+    return sorted(found, key=lambda h: decode(h[1], name, head, time_dims)["time"].values[0])
+
+
+def with_dims(da: xr.DataArray, dims: tuple) -> xr.Variable:
+    """The variable of ``da`` with other names of its dimensions, not copied."""
+    out = da.variable.copy(deep=False)
+    out.dims = dims
+    return out
+
+
+def open_scalars(names: Optional[Sequence[str]], main: tuple, own: tuple, u: xr.DataArray,
+                 cells: Tuple[int, int], take: Callable, *, head: str, time_dims: Sequence[str],
+                 three_d: bool) -> Tuple[dict, dict]:
+    """The sampled variables of a run, on the times of U.
+
+    Parameters
+    ----------
+    names : sequence of str, optional
+        The variables to open.
+    main, own : (list of str, list of xr.Dataset)
+        The paths of ``data.ncinput`` and of ``data.ncinput_scalars`` with their datasets
+        (:func:`open_raw_file`).  A variable of the first is taken from there.
+    u : xr.DataArray
+        U under its name in the files.
+    cells : (int, int)
+        Rows and columns of cells, the size of a variable from files of its own.
+    take : callable
+        ``take(da, raws)``: the variable with the dimensions ``(time[, z], y, x)``; refuses
+        one that the reader cannot sample.  ``raws`` are the datasets it was looked for in.
+
+    Returns
+    -------
+    variables : dict of str to xr.Variable
+    sources : dict of str to list of str
+        The files of those from ``own``, in the order of their times
+        (:func:`kelp.readers.scalar_sources`).
+    """
+    (paths, raws), (own_paths, own_raws) = main, own
+    variables, sources = {}, {}
+    for name in dict.fromkeys(names or ()):
+        what, u_what = name, u.name
+        if any(name in r.variables for r in raws):
+            found = raws
+            da = join(found, name, head, time_dims, three_d)
+        elif from_own := holders(own_paths, own_raws, name, head, time_dims):
+            sources[name], found = map(list, zip(*from_own))
+            da = join(found, name, head, time_dims, three_d)
+            what = f"{name} ({files_text(sources[name])})"
+            u_what = f"{u.name} ({files_text([p for p, _ in holders(paths, raws, u.name, head, time_dims)])})"
+            if da.shape[-2:] != tuple(cells):
+                raise ValueError(f"{head}: {what} has {da.shape[-2]} x {da.shape[-1]} points, the "
+                                 f"cells of {u_what} are {cells[0]} x {cells[1]}")
+        else:
+            raise ValueError(f"{head}: the sampled variable {name!r} (mode.sample_vars, "
+                             "statistics.variables or a module) is not in the files of "
+                             f"data.ncinput, which hold {held(raws)}"
+                             + (f", nor in those of data.ncinput_scalars, which hold {held(own_raws)}"
+                                if own_paths else SCALARS_HINT))
+        refuse_other_times(head, what, da["time"].values, u_what, u["time"].values)
+        variables[name] = take(da, found)
+    return variables, sources
+
+
+def side_speeds(ds: xr.Dataset, timestep: int, u_ids: np.ndarray, v_ids: np.ndarray,
+                crop: Optional[Tuple[int, int]], closed: np.ndarray, *, head: str, three_d: bool,
+                dtype, names: Tuple[str, str], keep_gaps: bool = False) -> np.ndarray:
+    """One record of the speeds ``u`` and ``v`` on the sides of the mesh.
+
+    Parameters
+    ----------
+    ds : xr.Dataset
+        ``u`` and ``v`` with the dimensions ``(time[, z], row, column)``.
+    timestep : int
+    u_ids, v_ids : np.ndarray of int
+        Flat indices of the sides in the raster of U and in that of V.
+    crop : (int, int), optional
+        Rows and columns of both rasters the indices count; None: all that the files hold.
+    closed : np.ndarray of bool, (K, S) in 3-D, else (S,)
+        Closed sides, U before V: their speed is 0, whatever the files hold.
+    head : str
+    three_d : bool
+        False: the top level alone is read.
+    dtype : data type of the result
+    names : (str, str)
+        U and V in the message on ice speeds (:func:`kelp.readers._sides.velocity_names`).
+    keep_gaps : bool
+        The speeds are those of the sea ice: an open side without a number stays NaN, and
+        speeds that are not on the U and V points are refused.
+
+    Returns
+    -------
+    np.ndarray, the shape of ``closed``
+
+    Raises
+    ------
+    ValueError
+        An open side without a number.
+    """
+    out, n_u = np.empty(closed.shape, dtype), u_ids.size
+    for name, part, ids in (("u", np.s_[..., :n_u], u_ids), ("v", np.s_[..., n_u:], v_ids)):
+        rec = ds[name].isel(time=timestep)
+        if not three_d and "z" in rec.dims:
+            rec = rec.isel(z=0)
+        a = rec.values
+        if crop is not None:
+            a = a[..., :crop[0], :crop[1]]
+        out[part] = gather(a.reshape(a.shape[:-2] + (-1,)), ids)
+        gaps = int(np.count_nonzero(np.isnan(out[part]) & ~closed[part]))
+        if gaps and not keep_gaps:
+            raise ValueError(f"{head}: {name.upper()} has no number at {gaps} open sides in "
+                             f"the record of {ds['time'].values[timestep]}: a grid file of "
+                             "another run?")
+    if keep_gaps:
+        refuse_speeds_on_land(out[closed], names)
+    out[closed] = 0.0
+    return out
+
+
+def cell_scalars(ds: xr.Dataset, timestep: int, cells: np.ndarray, levels: np.ndarray,
+                 names: Sequence[str], three_d: bool) -> dict:
+    """One record of variables ``(time[, z], y, x)`` in the cells of the mesh.
+
+    Parameters
+    ----------
+    ds : xr.Dataset
+    timestep : int
+    cells : np.ndarray of int, (E,)
+        Flat raster index of each cell.
+    levels : np.ndarray of int, (E,)
+        Wet levels of each cell.
+    names : sequence of str
+    three_d : bool
+        False: the top level alone is read.
+
+    Returns
+    -------
+    dict of str to np.ndarray, (E,) or (K, E) float64
+        NaN on land and below the floor.
+    """
+    out = {}
+    for name in names:
+        rec = ds[name].isel(time=timestep)
+        if "z" in rec.dims and not three_d:
+            rec = rec.isel(z=0)
+        a = gather(rec.values.reshape(rec.shape[:-2] + (-1,)), cells).astype(np.float64)
+        land = levels == 0 if a.ndim == 1 else np.arange(a.shape[0])[:, None] >= levels
+        out[name] = np.where(land, np.nan, a)
+    return out

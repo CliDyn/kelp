@@ -60,7 +60,7 @@ modules:
 
 - **Scope, incompatibilities, and output:**
   - **3-D z-level forward runs only** (`fesom2`, `fesom14`, `healpix` `dual`,
-    and C-grid meshes `mesh.nemo_grid: cgrid` / `mesh.type: mitgcm`, row
+    and C-grid meshes `mesh.nemo_grid: cgrid`, `mesh.type: mitgcm` / `oceananigans` / `lonlat_centre`, row
     `side_3d_regulated_sinking`, [cgrid_modules.md](../cgrid_modules.md); `euler`/`rk2`/`rk4`). Refused
     in 2-D, on FESOM-C sigma, on HEALPix `pixel`, with `rk45`, and in backward
     runs (`BackwardPolicy.REFUSE`). Primary `din_var` also refuses

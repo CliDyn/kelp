@@ -14,7 +14,8 @@ Two modes, chosen by the ``ENV.json`` fingerprint beside the files
 
 Attributes compare as strings.  An attribute that was given another name, or
 whose value is spelled differently, since the files were written is listed in
-:data:`RENAMED_ATTRS` / :data:`RENAMED_VALUES`.
+:data:`RENAMED_ATTRS` / :data:`RENAMED_VALUES`, one written only since then with
+its value in :data:`NEW_ATTRS`.
 
 A failure means a C-grid run changed.  If that is intended, regenerate the
 files (the generator's docstring has the command) and say why in the commit.
@@ -38,6 +39,8 @@ RENAMED_ATTRS: dict = {"nemo_cgrid_layout": "mesh_layout",
                        "nemo_partial_cells": "partial_cells"}
 #: (present name, value in the files) -> its present value
 RENAMED_VALUES: dict = {("uv_interp", "nemo_cgrid"): "side"}
+#: attribute the files do not have -> the value it must have where a run writes it
+NEW_ATTRS: dict = {"attr__sample_interp": "cell and layer value"}
 
 #: per case, the least number of particles that meet a feature
 #: (``_gen_golden_cgrid.coverage``)
@@ -74,6 +77,7 @@ def _present(stored):
 
 def _compare(got, stored, exact):
     exp = _present(stored)
+    exp.update({k: np.array(v) for k, v in NEW_ATTRS.items() if k in got})
     assert sorted(got) == sorted(exp), (
         f"keys differ: missing {sorted(set(exp) - set(got))}, "
         f"extra {sorted(set(got) - set(exp))}")

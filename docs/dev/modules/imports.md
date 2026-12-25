@@ -59,7 +59,7 @@ modules/bgc_traits.py     ← api (numpy; imported lazily by engine.registry whe
 modules/biofouling.py     ← api (ops, seawater; numpy; imported lazily by engine.registry when modules.biofouling is configured)
 modules/regulated_sinking.py ← api (ops; numpy; imported lazily by engine.registry when modules.regulated_sinking is configured)
 modules/iceberg.py        ← api (ops, seawater; numpy; imported lazily by engine.registry when modules.iceberg is configured)
-resume.py                 ← standalone (lazy: netCDF4, zarr, readers._declare, statistics.*, engine.registry via modules_section, effective_track_failure_reason, and column_active_config when modules is non-empty)
+resume.py                 ← standalone (lazy: netCDF4, zarr, readers._declare, side_checks, statistics.*, engine.registry via modules_section, effective_track_failure_reason, and column_active_config when modules is non-empty)
 side_checks.py            ← core.side_grid (lazy: readers._declare)
 writers.py                ← particles, properties (netCDF4 / zarr)
 w_reconstruct.py          ← geometry (refuses FESOM 1.4 meshes by their metadata, no import)
@@ -86,6 +86,8 @@ numerics/ice_drift.py     ← geometry, mesh, particles, integrators
 readers/__init__.py       ← standalone (registry + shared helpers; lazy: _declare)
 readers/_declare.py       ← standalone (stdlib only; lazy: readers registry)
 readers/_sides.py         ← core.side_grid (numpy)
+readers/_raster.py        ← mesh, side_grid, readers._sides (numpy, scipy)
+readers/_records.py       ← readers helpers, readers._sides (numpy, xarray)
 readers/_lonlat.py        ← readers helpers (numpy, xarray; lazy: fsspec for kerchunk)
 readers/maps.py           ← core.config, engine.units, readers._lonlat (numpy, xarray)
 readers/streams.py        ← readers.fesom14._timeaxis (numpy, xarray)
@@ -96,12 +98,19 @@ readers/fesom14/          ← reader.py: io, mesh, rotation, readers helpers, fe
 readers/healpix.py        ← geometry, mesh, readers helpers (lazy: io, rotation, Kh name helpers,
                             vertical_uv)
 readers/structured.py     ← mesh
-readers/nemo/             ← _declare.py: readers._declare; reader.py: io, mesh, readers helpers, _sides, structured,
+readers/nemo/             ← _declare.py: readers._declare; reader.py: io, mesh, readers helpers, _records, _sides, structured,
                             _declare, _layout, _mesh, _vertical (lazy: fesom2 rotation helpers, rotation);
                             _mesh: mesh, side_grid, _sides, _layout, _vertical (scipy)
-readers/mitgcm/           ← _declare.py: readers._declare; _grid.py: mesh, side_grid, readers helpers, _sides (numpy,
-                            xarray, scipy); reader.py: io, mesh, readers helpers, _sides, _grid (numpy, xarray;
-                            lazy: fesom2 rotation helpers, rotation)
+readers/mitgcm/           ← _declare.py: readers._declare; _grid.py: mesh, readers helpers, _raster, _records, _sides
+                            (numpy, xarray); reader.py: io, mesh, readers helpers, _records, _sides, _grid (numpy,
+                            xarray; lazy: fesom2 rotation helpers, rotation)
+readers/oceananigans/     ← _declare.py: readers._declare; _grid.py: mesh, _raster, _records (numpy);
+                            reader.py: io, mesh, side_grid, readers helpers, _records, _sides, _w_source, _grid
+                            (numpy, xarray; lazy: fesom2 rotation helpers, rotation)
+readers/lonlat_centre/    ← _declare.py: readers._declare; _grid.py: geometry, mesh, readers helpers, _lonlat, _raster,
+                            _records, _sides (numpy, xarray; lazy: fesom2 rotation helpers, rotation); reader.py: io,
+                            mesh, readers helpers, _records, _sides, _w_source, _grid (numpy, xarray)
+readers/_w_source.py      ← nothing (used by the readers, side_checks, tracking and cli)
 tracking.py               ← config, geometry, io, mesh, particles, properties, release, engine.status,
                             diffusion, integrators, vertical_uv, readers, side_checks (lazy: writers, shared_fields,
                             beaching, sampling, temporal_reconstruct, rotation, readers.{_declare,fesom2},

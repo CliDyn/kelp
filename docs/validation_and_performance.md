@@ -159,6 +159,30 @@ node fallback (least squares within 10 % of it on the coarse mesh; barycentric
 strictly better than nearest and idw on the fine one), turning a physical
 conservation law into a numerical ranking.
 
+### Readers for Oceananigans and for currents at cell centres
+
+`mesh.type: oceananigans` and `mesh.type: lonlat_centre` were tested on synthetic files with a known answer
+(`tests/test_oceananigans_reader.py`, `tests/test_lonlat_centre_mesh.py`, `tests/test_lonlat_centre_records.py`).
+
+Both were then run on real files and compared with programs written in numpy from the user pages, which do not use KELP. These programs follow the same
+method, so they check the code; the last column shows what another method gives.
+
+| Files | Particles, time | Largest distance to the numpy program after a day | Another method after a day, 2-D for the products (median) |
+|---|---|---|---|
+| Copernicus Marine, Danish straits ([10.48670/moi-00010](https://doi.org/10.48670/moi-00010)), daily means | 5000, 20 days | below 1 mm | linear between the points: 0.12 km |
+| Gulf of Lions ([10.48670/mds-00359](https://doi.org/10.48670/mds-00359)), w from its own dataset | 5000, 20 days | below 1 mm | 0.14 km |
+| German Bight ([10.48670/moi-00054](https://doi.org/10.48670/moi-00054)), hourly | 5000, 3 days | below 1 mm | 0.13 km |
+| Atlantic, GLORYS12 ([10.48670/moi-00021](https://doi.org/10.48670/moi-00021)), no w | 5000, 9 days | below 1 mm | 0.21 km |
+| Oceananigans 0.120, a regional case of 60 x 60 x 15 cells with tide and shelf, layers at rest and moving | 2000, 30 days | below 1 mm | the model's own particles: 3 m at 100 to 600 m, 0.26 km on the shelf, 0.5 to 1.6 km at 5 m; with `mode.uv_vertical: linear` 3 m, 0.14 km and 25 m |
+
+- Wet cells, layers and side lengths equal those of the files. Temperature and salinity along the tracks equal the values of the files, with
+  `numerics.sample_interp: nearest` those of the layer, by default the line between the centres of the layers.
+- With `mode.uv_vertical: linear` the program with the same rule and KELP differ by less than 1 mm after a day too (Oceananigans, layers at rest and moving).
+- The vertical velocity from the fluxes equals that of Oceananigans to 4e-11 m/s (rms) for snapshots and to 9e-8 m/s for daily means with moving layers.
+- After 30 days the centre of the cloud of particles is at most 2.8 km from that of the model's own particles (`mode.uv_vertical: layer`).
+  What `linear` changes in this test, up to 30 days, stands in [vertical.md](vertical.md) §2.1, *Cell sides*.
+- 800 grains that sink 20 m a day settle in the same step as in the numpy program and lie on the floor of the moment, which the tide moves by up to 5.6 m.
+
 
 ## 4. Determinism and regression
 

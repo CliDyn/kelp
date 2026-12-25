@@ -180,6 +180,10 @@ belongs to the set, not to an item, and is written as columns of the `_set` tabl
 | `end_lon`, `end_lat`, `end_z` | float64 | the geographic position (NaN for none); `end_z` is 0 in a 2-D run |
 | `resuspensions` | int32 | the number of resuspensions |
 
+**A particle that is still drifting has no outcome**, so its row holds no position: `end_n` is −1, `end_status` `none`,
+and `end_lon`, `end_lat`, `end_z` are NaN. Its last position comes from a `snapshots` item with
+`per_particle: true` whose `ages_days` holds the length of the run ([§6.11](snapshots.md)).
+
 **Read the codes by name.** `end_status` counts the ends of this run (0, 1, 2, ...),
 the trajectory file has one fixed code for every status, so the same number means
 different things: 3 is `settled` here in a run with a settling module and no maximum

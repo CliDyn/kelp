@@ -533,7 +533,7 @@ def test_orca_mesh_topology_and_flux_continuity(tmp_path, fold, halo, capsys):
     mesh = get_reader("nemo").load_mesh(cfg.mesh)
     lay = mesh.reader_data.layout
     assert (lay.fold, lay.halo_cols, lay.periodic) == (fold, halo, True)
-    assert f"NEMO C-grid layout: {lay.label()}" in capsys.readouterr().out      # the log line
+    assert get_reader("nemo").mesh_layout(mesh) == lay.label()      # the line of a run and of kelp info
     ny, nx = lay.shape
     assert lay.shape == (NY, NC + 2) and lay.J == NY - 2
     ji = _ji(mesh)

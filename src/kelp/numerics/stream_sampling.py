@@ -878,12 +878,13 @@ def sample_primary(fields, payload, mesh, state, *, sample_interp: str, Dmin: fl
     A missing value in a wet layer stays missing.
 
     **With velocities on the cell sides** (``mesh.sides``) a sample is the value
-    of the containing cell and layer, without interpolation
+    in the containing cell, linear in depth between the centres of its layers, with
+    ``sample_interp`` ``"nearest"`` that of the layer
     (:func:`kelp.numerics.side_velocity.sample_side_cells`, one containment
     search for all variables and both snapshots); the lowest wet layer holds at
     and below the cell's floor, and a dry cell gives no value.  Where the layers move, the
-    layer is that of the depth at the instant (the ``stretch`` of ``payload``), one for both
-    snapshots.
+    place among them is that of the depth at the instant (the ``stretch`` of ``payload``), one
+    for both snapshots.
 
     **In space** elsewhere the run's scalar sampler
     (:func:`kelp.numerics.sampling.sample_scalars_bracketed_compact`, one call
@@ -904,7 +905,7 @@ def sample_primary(fields, payload, mesh, state, *, sample_interp: str, Dmin: fl
     state : ParticleState
         The step-start state.
     sample_interp : str
-        ``numerics.sample_interp`` (not read with ``mesh.sides``).
+        ``numerics.sample_interp``.
     Dmin : float
         ``numerics.Dmin``.
     three_d : bool
@@ -975,7 +976,8 @@ def sample_primary(fields, payload, mesh, state, *, sample_interp: str, Dmin: fl
         both = scalars(snap_a) + ([] if snap_b is None else scalars(snap_b))
         values = sample_side_cells(both, mesh, state.lon[rows], state.lat[rows],
                                    state.z[rows] if three_d else None, nearest=nearest[rows],
-                                   hold_bed=True, stretch=getattr(payload, "stretch", None))
+                                   hold_bed=True, stretch=getattr(payload, "stretch", None),
+                                   method=sample_interp)
         if snap_b is not None:
             k = len(names)
             values = [(1.0 - alpha) * xa + alpha * xb for xa, xb in zip(values[:k], values[k:])]

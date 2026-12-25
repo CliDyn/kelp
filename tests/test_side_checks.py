@@ -95,7 +95,6 @@ EM_TEXT = "numerics.diffusion.scheme 'em' (valid: 'uniform')"
     (True, {"diffusion": UNIFORM, "partial_cells": "porous"},
      HEAD + "diffusion in 3-D with the depth of partial cells on the full layer (cell_metres "
             "'porous')"),
-    (True, {"mode": {"uv_vertical": "linear"}}, HEAD + "mode.uv_vertical 'linear'"),
     (True, {"mode": {"max_levels": K}}, HEAD + f"mode.max_levels {K} in 3-D (the step uses all "
                                                f"{K + 1} interfaces of the mesh; remove the key)"),
     (True, {"mode": {"max_levels": 2}, **_beach("on_failure", "depth", zone_depth=20.0)},
@@ -106,7 +105,7 @@ EM_TEXT = "numerics.diffusion.scheme 'em' (valid: 'uniform')"
      "uses 'split'."),
 ], ids=["rk45", "pchip", "beaching", "beaching-stochastic", "beaching-depth", "beaching-eta",
         "beaching-dry-mask", "beaching-zone", "em-euler", "em-rk4", "em-3d", "unequal-3d",
-        "porous-3d", "uv_vertical", "max_levels", "two", "combined"])
+        "porous-3d", "max_levels", "two", "combined"])
 def test_run_info_and_sampler_refuse_alike(tmp_path, capsys, three_d, change, text):
     assert _refusals(_yaml(tmp_path, three_d=three_d, **change), capsys) == [text] * 3
 
@@ -118,11 +117,12 @@ def test_run_info_and_sampler_refuse_alike(tmp_path, capsys, three_d, change, te
     (False, {"diffusion": UNIFORM}), (True, {"integrator": "euler"}), (True, {"integrator": "rk2"}),
     (True, {"diffusion": UNIFORM}),
     (True, {"diffusion": {**UNIFORM, "az_enabled": True, "az_const": 1e-3}}),
-    (True, {"partial_cells": "porous"}), (False, {"diffusion": {**UNIFORM, "kh_zonal": 2.0}}),
+    (True, {"mode": {"uv_vertical": "linear"}}), (True, {"partial_cells": "porous"}),
+    (False, {"diffusion": {**UNIFORM, "kh_zonal": 2.0}}),
     (False, _beach("on_failure", resuspension="auto")),
     (True, _beach("on_failure", "coastal_element", "stochastic"))],
     ids=["max_levels-all", "max_levels-more", "max_levels-2d", "walk-2d", "walk-3d", "uniform-2d",
-         "euler", "rk2", "uniform-3d", "az-3d", "porous", "unequal-2d", "beaching-2d",
+         "euler", "rk2", "uniform-3d", "az-3d", "uv_vertical", "porous", "unequal-2d", "beaching-2d",
          "beaching-3d"])
 def test_what_a_side_run_may_use(tmp_path, three_d, change):
     path = _yaml(tmp_path, three_d=three_d, **change)

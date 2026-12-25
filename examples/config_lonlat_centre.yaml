@@ -1,0 +1,46 @@
+# ==========================================================================
+# kelp example — currents at the cell centres of a longitude-latitude grid,
+# 3-D, for example a cut-out of a Copernicus Marine product
+# (docs/lonlat_centre.md)
+# ==========================================================================
+# Needs the currents (uo, vo, wo) and the static file with the depth of the sea
+# floor (deptho), both cut to the same box. Seeds: "lon lat depth_m", positive down.
+# Work with these data credits "E.U. Copernicus Marine Service Information" and
+# the DOI of the product.
+
+mode:
+  Fdrift2D: false
+  Fdrift3D: true
+  time_dir: 1.0
+  sample_vars: [thetao, so]    # temperature and salinity along the track
+  # w_source: zero             # only for a product without w: the water has no vertical motion
+
+numerics:
+  dt: 600.0
+  integrator: rk4
+  output_freq: 6
+  temporal_interp: true        # blend between records
+
+mesh:
+  type: lonlat_centre          # numerics.uv_interp: side is set automatically
+  meshpath: path/to/static.nc  # deptho; required in 3-D, optional in 2-D
+  # rotation: fesom2           # for particles north of about 60 N
+
+data:
+  ncinput: path/to/currents.nc         # file, Zarr store, glob, or list
+  # ncinput_v: path/to/northward.nc    # when vo has files of its own
+  # ncinput_w: path/to/vertical.nc     # when wo is in another dataset
+  # ncinput_scalars: [path/to/temperature.nc, path/to/salinity.nc]   # when they are in other datasets
+  inicloud: particles_3d.dat
+  output_path: ./.tmp/lonlat_centre_tracks_3d.zarr
+  # BOTH keys are required; the file does not say what its stamps mean:
+  #   hourly instantaneous values (dataset id ...PT1H-i):  instant, 1 h
+  #   daily means (...P1D-m) of a cut-out, stamped 00:00:  start, 1 d
+  #   daily means of an original file, stamped 12:00:      centre, 1 d
+  time_stamp: instant
+  time_window: 1 h
+
+time:
+  start_time_idx: 0
+  n_steps: 288
+  on_exhausted: stop

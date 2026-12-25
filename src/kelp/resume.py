@@ -66,6 +66,7 @@ RUN_RECORD_SKIP: Dict[str, Tuple[str, ...]] = {
 #: run without them keeps the record it had before they existed (the same
 #: keys the statistics compatibility record drops).
 RUN_RECORD_DROP_IF_NONE: Dict[str, Tuple[str, ...]] = {
+    "mode": ("w_source",),
     "time": ("max_age_days", "release_dates"),
     "mesh": ("wet_mask_vars",),
     "data": ("aux_streams", "maps"),
@@ -215,7 +216,10 @@ def run_sections(config, mesh=None, *, temporal_interp: Optional[bool] = None,
           ``data.ts_convention`` only as ``teos10`` with a module that reads it;
         - ``resolved``: ``dt``, ``integrator``, ``temporal_interp``, the
           diffusion composition, the time averaging, ``uv_interp``,
-          ``w_interp``, ``sample_interp``, ``temporal_reconstruction``, the
+          ``w_interp``, ``sample_interp`` (3-D runs with velocities on the cell
+          sides: the rule in depth, :func:`kelp.side_checks.sample_rule`, so that
+          a run of a version with another rule is not continued),
+          ``temporal_reconstruction``, the
           rotation angles, the grid-hash cell, ``exact_nearest``,
           ``track_failure_reason`` (the effective value,
           :func:`effective_track_failure_reason`), the kelp version and, only
@@ -270,6 +274,8 @@ def run_sections(config, mesh=None, *, temporal_interp: Optional[bool] = None,
         if reads_ts_convention_config(config):
             run["data"]["ts_convention"] = "teos10"
     num, mesh_cfg = config.numerics, config.mesh
+    from .side_checks import sample_rule
+    rule = sample_rule(config)
     out: Dict[str, dict] = {"run": run}
     if mesh is not None:
         angles = getattr(mesh, "rotation_angles", None)
@@ -282,7 +288,7 @@ def run_sections(config, mesh=None, *, temporal_interp: Optional[bool] = None,
             "time_averaging": None if time_averaging is None else str(time_averaging),
             "uv_interp": num.uv_interp,
             "w_interp": getattr(num, "w_interp", None),
-            "sample_interp": getattr(num, "sample_interp", None),
+            "sample_interp": num.sample_interp if rule == "cell value" else rule,
             "temporal_reconstruction": getattr(num, "temporal_reconstruction", None),
             "rotation_angles": None if angles is None else [float(a) for a in angles],
             "grid_hash_cell": None if cell is None else float(cell),

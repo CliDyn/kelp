@@ -325,7 +325,8 @@ identically across the side from both cells; where the bottom steps up at a side
 which that side is thinner than the deeper cell, the weight $e_{3,\text{side}} / e_{3,\text{cell}}$ differs across the
 side and the draft-mean current jumps there, as the 3-D step's own velocity does in that layer. Temperature and salinity
 averaged over the draft read the containing cell's own column without horizontal interpolation
-(\conf{numerics.sample\_interp} is ignored), holding the lowest wet layer below $B$ and evaluating the side-melt rate
+(\conf{numerics.sample\_interp} needs no setting for these averages; it only chooses how the temperature at the keel is read,
+linear in depth or with \code{nearest} the value of the layer), holding the lowest wet layer below $B$ and evaluating the side-melt rate
 per layer before averaging; a dry cell has no valid value.
 
 With \conf{current: surface} the iceberg moves with the current of the top layer.
@@ -1149,8 +1150,8 @@ The module runs forward in time on FESOM2 meshes (node or element velocities), H
 step above one day gives a warning: a step reads the wind at one or a few instants, so where the wind changes within the step the
 icebergs drift too far, and melt and grounding are worked out once per step. A shorter step is more accurate. With
 \conf{breakup: england2020} the limit of 8 breakups per step ends at two days for the default rate. On FESOM2 and HEALPix, \conf{numerics.uv\_interp} is \code{barycentric} or \code{leastsq}; on
-C-grid meshes, \conf{numerics.uv\_interp} is set to \code{side} automatically, \conf{numerics.sample\_interp} is
-ignored, and cutting \conf{mode.max\_levels} in 3-D is refused. C-grid configurations for NEMO and MITgcm stand in
+C-grid meshes, \conf{numerics.uv\_interp} is set to \code{side} automatically, \conf{numerics.sample\_interp}
+needs no setting, and cutting \conf{mode.max\_levels} in 3-D is refused. C-grid configurations for NEMO and MITgcm stand in
 \srcfile{docs/iceberg/inputs.md}, Section~7. Settings that do not fit are refused before any output is written, also by
 \code{kelp info}. The limits of this version are:
 \end{sloppypar}

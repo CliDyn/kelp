@@ -1,7 +1,8 @@
 """Reader registry for model-specific mesh and velocity I/O.
 
 Each reader module must provide:
-    load_mesh(config) -> Mesh
+    load_mesh(mesh_cfg[, mode_cfg][, data_cfg]) -> Mesh
+        :func:`load_run_mesh` passes the sections of the run whose names stand in the signature;
     open_dataset(path) -> xr.Dataset
     read_velocities(ds, timestep, mesh, mode) -> VelocityField
 
@@ -32,6 +33,10 @@ More optional staticmethods; a reader without them needs no change:
     mesh_layout(mesh) -> str or None
         one line on how the grid was read, for ``kelp info`` and the global
         attribute ``mesh_layout`` of the trajectory file;
+    velocity_variables(ds, mode_cfg) -> (u, v, w)
+        the names of the velocities in the opened dataset, for the line ``Velocity:`` of
+        a run and ``kelp info``; a reader that opens them as ``u``, ``v`` and ``w`` sets
+        their attribute ``name_in_files`` instead (:mod:`kelp.readers._velocities`);
     variable_files(config, var) -> [(path, opener)]
         the files whose time axis is the record axis of ``var``, in time order,
         where that is not simply ``data.ncinput``; each opener gives a dataset
@@ -82,6 +87,8 @@ _KNOWN_READERS = {"fesomc": (".fesomc", "._fesomc_declare"),
                   "fesom2": (".fesom2", "._fesom2_declare"),
                   "nemo": (".nemo.reader", ".nemo._declare"),
                   "mitgcm": (".mitgcm.reader", ".mitgcm._declare"),
+                  "oceananigans": (".oceananigans.reader", ".oceananigans._declare"),
+                  "lonlat_centre": (".lonlat_centre.reader", ".lonlat_centre._declare"),
                   "healpix": (".healpix", "._healpix_declare"), "fesom14": ".fesom14",
                   "cf_latlon": ".cf_latlon"}
 
@@ -152,6 +159,19 @@ def mesh_reader(name: str):
     reader = get_reader(name)
     refuse_stream_only(reader, name)
     return reader
+
+
+def load_run_mesh(reader, config):
+    """The mesh of a run: ``reader.load_mesh(config.mesh)``, for every entry that opens a run.
+
+    A ``load_mesh`` whose signature names ``mode_cfg`` or ``data_cfg`` gets ``config.mode`` or
+    ``config.data`` by keyword: a mesh may depend on what is read (the wet cells of a layer), or
+    be described by the files of the velocities.
+    """
+    takes = inspect.signature(reader.load_mesh).parameters
+    more = {key: getattr(config, section)
+            for key, section in (("mode_cfg", "mode"), ("data_cfg", "data")) if key in takes}
+    return reader.load_mesh(config.mesh, **more)
 
 
 def set_meshpath(mesh_cfg, holds: str = "") -> str:
@@ -399,6 +419,10 @@ def scalar_sources(ds) -> Dict[str, List[str]]:
     """
     import json
     return json.loads(getattr(ds, "attrs", {}).get("scalar_sources", "{}"))
+
+
+#: how the refusal of a missing sampled variable ends where a reader takes such files
+SCALARS_HINT = "; if other files hold it, name them in data.ncinput_scalars"
 
 
 def files_text(files: Sequence[str]) -> str:
@@ -1148,11 +1172,15 @@ def apply_time_options(ds, data_cfg, mesh_type: str) -> xr.Dataset:
                                       for v in vals[:1]):
         stamps = list(vals)
     else:
+        from ._declare import declaration
+        origin = any(o.name == "time_origin" for o in declaration(mesh_type).mesh_options)
         raise ValueError(
             f"{label}: {keys} are set, but the time axis carries no calendar "
             f"dates (dtype {vals.dtype}): the stamp options need a decoded "
             "axis (datetime64 or cftime), i.e. time units of the form "
-            "'<unit> since <date>' in the files. Remove the stamp options")
+            "'<unit> since <date>' in the files. "
+            + ("Give the date of second 0 in mesh.time_origin, or remove the stamp options"
+               if origin else "Remove the stamp options"))
     ax = resolve_stamps(stamps, opts, label=label)
     windows = (ax.windows if ax.windows is not None and len(ax.windows) > 0
                else None)

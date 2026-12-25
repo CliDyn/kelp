@@ -48,6 +48,7 @@ DECLARATION = ReaderDeclaration(
         MeshOption("nemo_side_thickness", "layer", ("layer", "column"), record_default=False)),
     velocity_layout=lambda options: "side" if is_cgrid(options) else None,
     normalise_yaml=_normalise_yaml, needs=_needs, scalar_files=is_cgrid,
+    computes_w=is_cgrid,
     var_az=lambda options: None if is_cgrid(options) else (
         "mesh.type 'nemo' reads A_z with nemo_grid: cgrid only; use the constant az_const"),
     time_averaging_default="instant",

@@ -40,8 +40,8 @@ comes from `top_level` / `bottom_level`).
 
 **MITgcm (`mesh.type: mitgcm`; user page [mitgcm.md](../mitgcm.md))** — no directory scanning.
 `ncinput` (and `ncinput_v` when V lives in separate files) accepts a NetCDF file
-or Zarr store, a glob pattern, or a list of paths and globs (`ncinput_u`,
-`ncinput_w`, `ncinput_eta`, and `ncinput_scalars` are refused). Only the
+or Zarr store, a glob pattern, or a list of paths and globs (`ncinput_scalars` the
+same, for separate scalar files; `ncinput_u`, `ncinput_w` and `ncinput_eta` are refused). Only the
 variables the run uses (U, V, and any requested cell-centre scalars) are decoded
 and joined along time per variable, ordered by each file's first timestamp (each
 file decoded with its own epoch and calendar; non-increasing timestamps are
@@ -53,6 +53,17 @@ refused). All variables of a run must share U's exact time axis and vertical
 levels. `mesh.meshpath` is one NetCDF file or Zarr store holding `XG`, `YG`,
 `hFacC`, `hFacW`, `hFacS`, `dxG`, `dyG`, `drF`, and `rA` (or `rAc`), which may
 be the velocity file itself; see [mitgcm/inputs.md](../mitgcm/inputs.md) §2 for merging split grid files.
+
+**Oceananigans (`mesh.type: oceananigans`; user page [oceananigans.md](../oceananigans.md))** — no directory scanning.
+`ncinput`, `ncinput_v` and `ncinput_scalars` take a file, a glob, or a list; the parts of split output are joined
+along time. `ncinput_u`, `ncinput_w` and `ncinput_eta` are refused; `eta` is read from `ncinput`. In files of
+averages the first record, a snapshot of the start, is left out and the run says so. `mesh.meshpath` is one output
+file with the grid.
+
+**Currents at cell centres (`mesh.type: lonlat_centre`; user page [lonlat_centre.md](../lonlat_centre.md))** — no
+directory scanning. `ncinput`, `ncinput_v`, `ncinput_w` and `ncinput_scalars` take a file, a Zarr store, a glob, or
+a list. `ncinput_u` and `ncinput_eta` are refused. All variables lie on the points and times of u; w may have levels
+of its own. `mesh.meshpath` is the static file with the depth of the sea floor.
 
 **HEALPix (`mesh.type: healpix`)** — no directory scanning; three carriers,
 detected from the path:
@@ -232,8 +243,8 @@ data:
 file — pin those too with `mode.var_u/var_v/var_w/var_eta` if non-standard.
 With explicit files on FESOM2 there is no way to attach extra `sample_vars`
 files; sampling variables must live in one of the three files, or use directory
-mode with a clean directory. HEALPix, NEMO `cgrid`, and MITgcm take separate
-scalar files from `ncinput_scalars`.)
+mode with a clean directory. HEALPix, NEMO `cgrid`, MITgcm, Oceananigans and
+`lonlat_centre` take separate scalar files from `ncinput_scalars`.)
 
 `kelp info config.yaml` prints the mesh statistics and the time range of
 whatever was actually opened -- use it to verify a config before running. It
@@ -243,7 +254,7 @@ outside the records, a `dt` unlike the records in discrete mode and one that
 misses them in an interpolated RK run. It
 opens the data as a run does, through the same helper: `ncinput` with
 `ncinput_v`/`ncinput_w`, `ncinput_eta`, `ncinput_scalars` (HEALPix, NEMO
-`cgrid`, and MITgcm, with the names the run reads as scalars plus `var_az` on
+`cgrid`, MITgcm, Oceananigans and `lonlat_centre`, with the names the run reads as scalars plus `var_az` on
 NEMO `cgrid`), the diffusion block when it reads a `var_az` field (FESOM2 and
 NEMO `cgrid`), the `data.time_*` stamp options (passed to the `fesom14` reader,
 applied to the opened dataset for every other one) and, for `fesom14` with
@@ -258,7 +269,7 @@ resolved the record times and the first and last resolved instant. For HEALPix
 with separate stores it prints a `Separate stores:` block, one line per variable
 the run reads with the store it comes from, and `wet mask: finite u` when
 `mesh.meshpath` holds no v ([healpix.md](../healpix.md) Section 2). When a reader attaches
-`scalar_sources` from `data.ncinput_scalars` (NEMO `cgrid` and MITgcm), it
+`scalar_sources` from `data.ncinput_scalars` (NEMO `cgrid`, MITgcm, Oceananigans, `lonlat_centre`), it
 prints a `Separate files:` block listing each variable and its files. The stamp-option
 rules (`time_averaging` next to the options, the offset alone, and `on_exhausted: cycle`
 with snapshots on a calendar month or year cadence, the last for `fesom14` too) are

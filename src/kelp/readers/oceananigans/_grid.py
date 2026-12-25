@@ -1,0 +1,375 @@
+"""The mesh of an Oceananigans output file: a ``LatitudeLongitudeGrid`` with a sea floor.
+
+The file holds the faces and centres of its axes, so the corners of the cells are known, and it
+has one face more than cells in a bounded direction: no row or column is lost.  u lies on the
+west, v on the south side of a cell, layer 0 is the deepest; heights are positive up.  The names
+hold Greek letters, written here as escapes.
+"""
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+from typing import Optional, Tuple
+
+import numpy as np
+
+from ...core.mesh import Mesh
+from .._raster import RasterGrid, build_raster_mesh
+from .._records import held, open_raw_file, uneven_records
+
+HEAD = "Oceananigans reader"
+
+LON_F, LON_C = "\u03bb_faa", "\u03bb_caa"
+LAT_F, LAT_C = "\u03c6_afa", "\u03c6_aca"
+WIDTH_U, WIDTH_V = "\u0394y_fca", "\u0394x_cfa"
+#: the sea surface height as users write it, and as the model calls it
+ETA = ("eta", "\u03b7")
+#: the last two dimensions of a variable at the cell centres, of u and of v
+CENTRE, ON_U, ON_V = (LAT_C, LON_C), (LAT_C, LON_F), (LAT_F, LON_C)
+#: ``schedule`` of a file of means
+MEANS = "AveragedTimeInterval"
+
+EDGES = ("west", "east", "south", "north")
+
+
+@dataclass(frozen=True)
+class Grid:
+    """What one output file says about the grid; layer 0 is the top one."""
+    lon_f: np.ndarray           #: (nx+1,), or (nx,) where the columns close around the Earth
+    lat_f: np.ndarray           #: (ny+1,)
+    lon_c: np.ndarray
+    lat_c: np.ndarray
+    depth_c: np.ndarray         #: (K,) depth (m) of the layer centres
+    zw: Optional[np.ndarray]    #: (K+1,) interfaces (m, down); None = the file holds no whole layers
+    levels: np.ndarray          #: (ny, nx) int32, wet layers
+    bottom: np.ndarray          #: (ny, nx) thickness (m) of the lowest one; without ``zw`` the depth
+    width_u: np.ndarray         #: (ny, lon_f.size)
+    width_v: np.ndarray         #: (ny+1, nx)
+    radius: float               #: of the model's sphere (m)
+    outer_open: dict            #: edge -> bool per row or column: water flows through its outer side
+    moves: bool                 #: the vertical axis is the one of layers that move
+    has_eta: bool
+    attrs: dict                 #: global attributes of the file
+    dated: bool                 #: its clock holds dates
+
+    @property
+    def wrap(self) -> bool:
+        return self.lon_f.size == self.lon_c.size
+
+
+@dataclass(frozen=True)
+class ReaderData:
+    """``mesh.reader_data``: how to read a record (flat indices into the arrays of the files)."""
+    cells: np.ndarray           #: (E,) cell of each element; any cell for land outside the file
+    u_ids: np.ndarray           #: the sides of the mesh: all of u, then all of v
+    v_ids: np.ndarray
+    side_levels: np.ndarray     #: (S,) open layers, 0 = land
+    axes: dict                  #: the coordinates ``xg, yg, x, y`` of the opened dataset
+    depth_c: np.ndarray         #: (K,) depth (m) of the layer centres
+    has_levels: bool
+    moves: bool                 #: the layers of a 3-D run are to move
+    time_origin: Optional[str]  #: ``mesh.time_origin``
+    walls: dict                 #: edge -> rows or columns of the outer sides of water taken as walls
+    window: Tuple[Optional[float], Optional[float]]     #: averaging window and interval of means (s)
+    layout: str
+
+
+def velocity_name(raws, which: str, given: Optional[str], hint: str = "") -> str:
+    """The name of u or v in the files: the configured one, else ``which`` itself."""
+    name = given or which
+    if not any(name in r.variables for r in raws):
+        raise ValueError(f"{HEAD}: {name} is not in the files, which hold {held(raws)}; "
+                         f"set mode.var_{which}{hint}")
+    return name
+
+
+def span(seconds) -> str:
+    """A length of time in words."""
+    for unit, size in (("day", 86400.0), ("hour", 3600.0), ("minute", 60.0), ("second", 1.0)):
+        if seconds >= size:
+            break
+    n = seconds / size
+    return f"{n:g} {unit}{'' if n == 1 else 's'}"
+
+
+def means(attrs) -> Tuple[Optional[float], Optional[float]]:
+    """Averaging window and output interval (s) of a file of means; None where unknown."""
+    if attrs.get("schedule") != MEANS:
+        return None, None
+
+    def number(name):
+        value = attrs.get(name)
+        return float(value) if isinstance(value, (int, float, np.number)) else None
+    return number("time_averaging_window"), number("interval")
+
+
+def _refuse_other_grids(ds, path) -> None:
+    if re.search(r"_rank\d+\.nc$", str(path)):
+        raise ValueError(f"{HEAD}: {path} is the file of one rank; join the ranks first")
+    names = set(map(str, ds.variables)) | set(map(str, ds.dims))
+    if names & {"xC", "xF", "yC", "yF", "zC", "zF"}:
+        raise ValueError(f"{HEAD}: the names xC, yC, zC are those of Oceananigans before 0.96, "
+                         "without the grid in the file; write the output again with 0.96 or later")
+    if names & {"x_caa", "x_faa", "y_aca", "y_afa"}:
+        raise ValueError(f"{HEAD}: the grid is a box in metres (x_caa, y_aca): it has no place on "
+                         "the Earth; only LatitudeLongitudeGrid is supported")
+    if names & {"i_caa", "i_faa"}:
+        raise ValueError(f"{HEAD}: only LatitudeLongitudeGrid is supported; this file has a "
+                         "curvilinear grid (i_caa, j_aca)")
+    missing = [n for n in (LON_F, LON_C, LAT_F, LAT_C) if n not in names]
+    if missing:
+        raise ValueError(f"{HEAD}: {path} has no {', '.join(missing)}, the axes of a "
+                         f"LatitudeLongitudeGrid; it holds {', '.join(sorted(names))}")
+    if "output_includes_halos" in ds.attrs:
+        raise ValueError(f"{HEAD}: the file holds halo cells; write it with with_halos = false")
+    missing = [n for n in (WIDTH_U, WIDTH_V) if n not in names]
+    if missing:
+        raise ValueError(f"{HEAD}: {', '.join(missing)} is not in the file: write it with "
+                         "include_grid_metrics = true")
+    if "bottom_height" not in names:
+        raise ValueError(f"{HEAD}: bottom_height is not in the file: write it with "
+                         "include_grid_metrics = true; a run without an immersed boundary (a flat "
+                         "floor everywhere) has none and is not supported")
+
+
+def _refuse_open_ends(lon_f, lon_c, lat_f, lat_c) -> None:
+    """As many faces as cells: only columns that close around the Earth."""
+    if lat_f.size != lat_c.size + 1:
+        raise ValueError(f"{HEAD}: {lat_c.size} rows of cells with {lat_f.size} faces, "
+                         f"{lat_c.size + 1} are needed: a part of the grid (indices of the writer) "
+                         "is not supported")
+    # the last cell reaches as far beyond its centre as it does before it
+    if lon_f.size != lon_c.size + 1 and not (
+            lon_f.size == lon_c.size
+            and abs(2.0 * lon_c[-1] - lon_f[-1] - lon_f[0] - 360.0) < 1e-3 * (lon_c[-1] - lon_f[-1])):
+        raise ValueError(f"{HEAD}: {lon_c.size} columns of cells with {lon_f.size} faces that do not "
+                         "close around the Earth: a box periodic in longitude or a part of the grid "
+                         "(indices of the writer) is not supported")
+
+
+def outer_flow(u, v, wrap: bool) -> dict:
+    """Edge -> bool per row or column: whether water passes the outermost side of the grid, at any
+    level in one of up to six uneven records of ``u`` and ``v`` ``(time[, z], y, x)``."""
+    out = {}
+    for da, axis, edges in ((u, -1, EDGES[:2]), (v, -2, EDGES[2:])):
+        if axis == -1 and wrap:
+            continue
+        n = da.shape[0]
+        for edge, end in zip(edges, (0, -1)):
+            line = da.isel({da.dims[axis]: end})
+            out[edge] = np.any([(np.nan_to_num(line[k].values) != 0).reshape(-1, line.shape[-1]).any(0)
+                                for k in uneven_records(n)], axis=0)
+    return out
+
+
+def load_grid(path, var_u: Optional[str] = None, var_v: Optional[str] = None,
+              var_eta: Optional[str] = None) -> Grid:
+    """Read the grid of one run from an output file.
+
+    Parameters
+    ----------
+    path : str
+        A file with ``bottom_height`` and the side lengths.  Its u and v tell which outer sides
+        are open: the model writes a wall and an open boundary alike.
+    var_u, var_v, var_eta : str, optional
+        The names of the ``mode`` section.
+
+    Returns
+    -------
+    Grid
+
+    Raises
+    ------
+    ValueError
+        Naming what is missing or not supported.
+    """
+    with open_raw_file(path) as ds:
+        _refuse_other_grids(ds, path)
+
+        def values(name):
+            return ds[name].values.astype(np.float64)
+
+        lon_f, lon_c, lat_f, lat_c = (values(n) for n in (LON_F, LON_C, LAT_F, LAT_C))
+        _refuse_open_ends(lon_f, lon_c, lat_f, lat_c)
+        axis = "r" if "r_aaf" in ds.variables else "z"
+        depth_c, zw = (0.0 - values(axis + end)[::-1] for end in ("_aac", "_aaf"))
+        if zw.size != depth_c.size + 1:
+            zw = None
+        elif abs(zw[0]) > 1e-3:
+            raise ValueError(f"{HEAD}: the top of the grid lies at {-zw[0]:g} m; depths are counted "
+                             "from the sea surface at 0 m")
+
+        floor = 0.0 - values("bottom_height")
+        if "peripheral_nodes_ccc" in ds.variables:
+            wet = values("peripheral_nodes_ccc")[::-1] == 0
+        elif zw is None:
+            wet = floor[None] > 0
+        else:
+            # a cell is dry when its top lies at or below the floor, kept in single precision
+            wet = zw[:-1, None, None] < floor * (1.0 - 1e-6)
+        if zw is None:
+            wet = wet[:1]
+        levels = np.count_nonzero(wet, axis=0).astype(np.int32)
+        under_land = (wet & (np.arange(len(wet))[:, None, None] >= levels)).any(axis=0)
+        if under_land.any():
+            raise ValueError(f"{HEAD}: {np.count_nonzero(under_land)} columns have land above water "
+                             "(an ice shelf): not supported")
+        if zw is None:
+            bottom = floor
+        else:
+            low = np.maximum(levels - 1, 0)
+            bottom = np.minimum(floor - zw[low], np.diff(zw)[low])
+
+        wrap = lon_f.size == lon_c.size
+        flow = {e: np.zeros(lat_c.size if e in EDGES[:2] else lon_c.size, bool)
+                for e in EDGES[2 if wrap else 0:]}
+        u, v = var_u or "u", var_v or "v"
+        if u in ds.variables and v in ds.variables and ds[u].size:
+            if ds[u].dims[-2:] == ON_U and ds[v].dims[-2:] == ON_V:     # else refused at the opening
+                flow = outer_flow(ds[u], ds[v], wrap)
+        width_u = values(WIDTH_U)
+        return Grid(
+            lon_f=lon_f, lat_f=lat_f, lon_c=lon_c, lat_c=lat_c, depth_c=depth_c, zw=zw, levels=levels,
+            bottom=np.where(levels > 0, bottom, 0.0), width_u=width_u, width_v=values(WIDTH_V),
+            radius=float(np.median(width_u / np.deg2rad(np.diff(lat_f))[:, None])), outer_open=flow,
+            moves=axis == "r", has_eta=any(n in ds.variables for n in ((var_eta,) if var_eta else ETA)),
+            attrs=dict(ds.attrs), dated=" since " in str(ds["time"].attrs.get("units", "")))
+
+
+def _layout(grid: Grid, walls: dict, moves: bool, origin: Optional[str]) -> str:
+    """One line on how the grid was read; ``walls``: edge -> (closed, all) outer sides of water."""
+    ny, nx = grid.levels.shape
+    of_layers = ("layers at rest" + ("" if not grid.moves else " (mesh.moving_layers: off)") if not moves
+                 else "layers move with eta (r axes)" if grid.has_eta
+                 else "axes of moving layers (r), but no eta in this file")
+    shut = [e for e, (closed, n) in walls.items() if closed == n > 0]
+    flow = [e + (f" ({n - closed} of {n} sides)" if closed else "")
+            for e, (closed, n) in walls.items() if closed < n]
+    edges = [f"{what}: {', '.join(names)}" for what, names in (("walls", shut), ("open", flow)) if names]
+    window, interval = means(grid.attrs)
+    kind = ("" if grid.attrs.get("schedule") != MEANS else "; means" if window is None else
+            f"; means over {span(window)}")
+    start = grid.attrs.get("start_date")
+    clock = ("dates in the files" if grid.dated else
+             f"origin {origin} (mesh.time_origin)" if origin else
+             f"origin {start} (start_date of the file)" if start else
+             "seconds without a date; mesh.time_origin gives one")
+    return (f"{ny} x {nx} cells (rows x columns), {len(grid.depth_c)} levels, "
+            f"{'periodic in x; ' if grid.wrap else ''}{'; '.join(edges) or 'land at every edge'}; "
+            f"{of_layers}{kind}; {clock}")
+
+
+def build_mesh(grid: Grid, name: str, *, rotate=None, r_earth: Optional[float] = None,
+               moving_layers: str = "auto", time_origin: Optional[str] = None) -> Mesh:
+    """The quadrilateral mesh of a grid: wet cells, then one ring of land cells.
+
+    The raster has one cell more on every side than the file, so that a wall at the edge of the
+    grid is a coast like any other.
+
+    Parameters
+    ----------
+    grid : Grid
+    name : str
+    rotate : callable, optional
+        ``rotate(lon, lat)``: the corners in the frame of the run.
+    r_earth : float, optional
+        ``mesh.r_earth``.
+    moving_layers, time_origin : str, optional
+        The options of the ``mesh:`` section.
+
+    Returns
+    -------
+    Mesh
+        With ``sides`` and ``reader_data`` (:class:`ReaderData`).
+
+    Raises
+    ------
+    ValueError
+        No wet cell; a wet cell at a pole.
+    """
+    (ny, nx), wrap, west = grid.levels.shape, grid.wrap, 0 if grid.wrap else 1
+
+    def longer(a):
+        return np.r_[2.0 * a[0] - a[1], a, 2.0 * a[-1] - a[-2]]
+
+    lon_f = grid.lon_f if wrap else longer(grid.lon_f)
+    lat_f = np.clip(longer(grid.lat_f), -90.0, 90.0)
+    lon, lat = np.meshgrid(lon_f, lat_f)
+    shape = Ny, Nx = lon.shape
+
+    def on_raster(a, fill):
+        out = np.full(shape, fill, a.dtype)
+        out[1:1 + a.shape[0], west:west + a.shape[1]] = a
+        return out
+
+    has_cell = np.ones(shape, bool)
+    has_cell[-1] = False
+    has_cell[:, -1] &= wrap
+    levels, bottom = on_raster(grid.levels, 0), on_raster(grid.bottom, 0.0)
+    wet, land = levels > 0, levels == 0
+
+    # beyond an open outer side: no land, and the side is as thick as its one cell
+    side_levels_of, side_bottom_of = levels.copy(), bottom.copy()
+    rows, cols = np.s_[1:1 + ny], np.s_[west:west + nx]
+    places = {"west": (np.s_[rows, 0], np.s_[rows, 1]), "east": (np.s_[rows, nx + 1], np.s_[rows, nx]),
+              "south": (np.s_[0, cols], np.s_[1, cols]),
+              "north": (np.s_[ny + 1, cols], np.s_[ny, cols])}
+    for edge, is_open in grid.outer_open.items():
+        outside, inside = places[edge]
+        land[outside] = ~is_open
+        side_levels_of[outside] = np.where(is_open, levels[inside], 0)
+        side_bottom_of[outside] = np.where(is_open, bottom[inside], 0.0)
+    if not wrap:
+        flow = grid.outer_open
+        for j, row, end in ((0, "south", 0), (ny + 1, "north", -1)):
+            for i, column, last in ((0, "west", 0), (nx + 1, "east", -1)):
+                land[j, i] = not (flow[row][last] or flow[column][end])
+
+    layers = np.array([np.inf]) if grid.zw is None else np.diff(grid.zw)
+
+    def of_sides(a, b):
+        """Open levels and the thickness of the lowest one between the raster cells a and b."""
+        n_a, n_b = side_levels_of.reshape(-1)[a], side_levels_of.reshape(-1)[b]
+        n = np.minimum(n_a, n_b)
+        full = layers[np.maximum(n - 1, 0)]
+        e3 = np.minimum(*(np.where(n == m, side_bottom_of.reshape(-1)[c], full)
+                          for m, c in ((n_a, a), (n_b, b))))
+        return n, np.where(n > 0, e3, 0.0)
+
+    def columns(cells, u_ids, v_ids):
+        j, i = divmod(u_ids, Nx)
+        return ((levels.reshape(-1)[cells], bottom.reshape(-1)[cells]),
+                of_sides(j * Nx + (i - 1) % Nx, u_ids), of_sides(v_ids - Nx, v_ids))
+
+    dlon = np.diff(lon_f, append=lon_f[0] + 360.0 if wrap else lon_f[-1])
+    dsin = np.diff(np.sin(np.deg2rad(lat_f)), append=np.sin(np.deg2rad(lat_f[-1])))
+    mesh, ids = build_raster_mesh(
+        RasterGrid(*((lon, lat) if rotate is None else rotate(lon, lat)), wrap=wrap, has_cell=has_cell,
+                   wet=wet, land=land, width_u=on_raster(grid.width_u, 0.0),
+                   width_v=on_raster(grid.width_v, 0.0),
+                   area=grid.radius ** 2 * dsin[:, None] * np.deg2rad(dlon), zw=grid.zw),
+        name, HEAD, columns, r_earth)
+
+    n_u = ids.n_u
+    (uj, ui), (vj, vi) = divmod(ids.used[:n_u], Nx), divmod(ids.used[n_u:] - Ny * Nx, Nx)
+    cj, ci = divmod(ids.cells, Nx)
+    outer = {}
+    if not wrap:
+        outer.update(west=(np.flatnonzero(ui == 1), uj), east=(np.flatnonzero(ui == nx + 1), uj))
+    outer.update(south=(np.flatnonzero(vj == 1), vi), north=(np.flatnonzero(vj == ny + 1), vi))
+    first = {"west": 0, "east": 0, "south": n_u, "north": n_u}
+    walls, count = {}, {}
+    for edge, (at, along) in outer.items():
+        closed = ids.side_levels[at + first[edge]] == 0
+        walls[edge] = along[at[closed]] - (1 if edge in EDGES[:2] else west)
+        count[edge] = (int(closed.sum()), at.size)
+    moves = grid.moves and moving_layers == "auto"
+    mesh.reader_data = ReaderData(
+        cells=np.clip(cj - 1, 0, ny - 1) * nx + np.clip(ci - west, 0, nx - 1),
+        u_ids=(uj - 1) * grid.lon_f.size + ui - west, v_ids=(vj - 1) * nx + vi - west,
+        side_levels=ids.side_levels,
+        axes={"xg": grid.lon_f, "yg": grid.lat_f, "x": grid.lon_c, "y": grid.lat_c},
+        depth_c=grid.depth_c, has_levels=grid.zw is not None, moves=moves, time_origin=time_origin,
+        walls=walls, window=means(grid.attrs),
+        layout=_layout(grid, count, moves, time_origin))
+    return mesh

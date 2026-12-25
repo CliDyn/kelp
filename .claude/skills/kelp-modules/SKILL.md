@@ -27,6 +27,10 @@ reference file** — not the others. The run itself follows **kelp-run**, the re
 Water without own motion needs no module, also with T and S sampled along the track or with
 vertical mixing (`numerics.diffusion.az_enabled`).
 
+A data set **without a vertical velocity of the water** still carries a 3-D module run with `mode.w_source: zero`: the particle then
+moves up and down only by the speed of its module and by mixing. Compare that speed with the w of the region first, and say it in the
+result (`docs/vertical.md` §3.1).
+
 ## Where each module runs
 
 | Module | Dimension | Meshes | Backward |
@@ -38,9 +42,9 @@ vertical mixing (`numerics.diffusion.az_enabled`).
 | `windage`, `stokes` | 2-D, 3-D | `fesom2`, `healpix` dual, C-grid (`stokes` `wind_fraction`: 2-D only) | yes |
 | `oil` | 2-D, 3-D | `fesom2`, `healpix` dual, C-grid | with `vertical: false` |
 | `sea_ice` | `pure` 2-D; `two_state` 2-D, 3-D | `fesom2`, `healpix` dual, C-grid | `pure` yes; `two_state` with `backward: symmetric` |
-| `iceberg` | 2-D, 3-D | `fesom2`, `healpix` dual, C-grid (`nemo` `cgrid`, `mitgcm`) | no |
+| `iceberg` | 2-D, 3-D | `fesom2`, `healpix` dual, C-grid | no |
 
-None runs with `integrator: rk45`. The table that decides is in `docs/capabilities.md`; `kelp info` applies it. For what is common to C-grid meshes (`mesh.nemo_grid: cgrid`, `mesh.type: mitgcm`), see `docs/cgrid_modules.md`.
+None runs with `integrator: rk45`. The table that decides is in `docs/capabilities.md`; `kelp info` applies it. For what is common to C-grid meshes (`mesh.nemo_grid: cgrid`, `mesh.type: mitgcm`, `oceananigans`, `lonlat_centre`), see `docs/cgrid_modules.md`. On `oceananigans` and `lonlat_centre` there is no stream of sea ice: no `sea_ice`, no ice options of `oil`, no `iceberg` with an `ice_stream`.
 
 ## Which modules run together
 

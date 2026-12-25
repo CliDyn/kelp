@@ -340,7 +340,7 @@ Modules request external or primary forcing through \fn{required\_fields()}:
     (\srcfile{numerics/\allowbreak stream\_\allowbreak sampling.py}) samples them once per step at $t_{\text{start}}$
     alongside passive auxiliary fields. Primary passive scalars are refused with \conf{pchip} or HEALPix
     \code{pixel} geometry; on side-velocity meshes (\code{mesh = "side"}), \fn{sample\_primary} reads the
-    containing cell and layer (\cref{sec:samp-modules,sec:mod-sides}).
+    containing cell, linear in depth between the centres of its layers (\cref{sec:samp-modules,sec:mod-sides}).
   \item \emph{Ice sources} (\fn{IceSource}): a run accepts at most one \code{masked\_uv} requirement
     (\code{params=\{"floor": f\}}, $0 < f < 1$) and at most one \code{conc\_at} thickness or volume requirement
     (\code{params=\{"volume": 0|1\}}) on the same source. When \code{stream} is \code{"primary"} (pure sea-ice
@@ -1875,8 +1875,8 @@ Richardson-extrapolated Eulerian advection--diffusion solution).
 % =====================================================================
 \section{Physics Modules on Side-Velocity (C-Grid) Meshes}\label{sec:mod-sides}
 
-On a side-velocity mesh (\code{Mesh.sides}, such as NEMO with \conf{mesh.nemo\_grid: cgrid} or MITgcm;
-\cref{sec:mesh-sides}), depths, layer thicknesses, and cell tracers belong to the containing tracer cell
+On a side-velocity mesh (\code{Mesh.sides}, such as NEMO with \conf{mesh.nemo\_grid: cgrid}, MITgcm,
+Oceananigans or \code{lonlat\_centre}; \cref{sec:mesh-sides}), depths, layer thicknesses, and cell tracers belong to the containing tracer cell
 rather than to its corner nodes. Three-dimensional runs support \conf{buoyancy} (constant speeds and settling
 laws), \conf{dvm}, \conf{biofouling}, \conf{regulated\_sinking}, \conf{bgc\_traits}, \conf{windage},
 \conf{stokes} (\code{source: waves}), \conf{oil} (\cref{ch:oil}), \conf{sea\_ice} (\code{mode: two\_state}
@@ -1894,17 +1894,18 @@ three-dimensional runs support beaching (\conf{numerics.beaching} with \conf{on\
 module or \conf{boundaries\_as\_coast: true}, \conf{sea\_ice} (\code{mode: pure}) in 3-D or with diffusion,
 beaching without \conf{on\_failure} or with \conf{depth}/\conf{use\_eta}/\conf{dry\_mask\_var}/\conf{zone\_depth},
 unequal $K_h$ or porous partial cells with 3-D diffusion, \conf{em}/\conf{m1} diffusion, \conf{rk45},
-\conf{pchip}, and plain (non-ice) auxiliary fields on C-grid stream readers (\code{nemo} and \code{mitgcm}
+\conf{pchip}, \conf{mode.uv\_vertical: linear} with a module that adds a velocity (as on every mesh; \cref{sec:vert-uvdepth}), and plain (non-ice) auxiliary fields on C-grid stream readers (\code{nemo} and \code{mitgcm}
 streams carry sea ice on the run's own mesh alone; use \code{cf\_latlon} for wind, waves, light, or other
-scalars).
+scalars). Oceananigans and \code{lonlat\_centre} give no sea-ice stream, so \conf{sea\_ice}, the ice options of \conf{oil} and
+\conf{iceberg} with an \conf{ice\_stream} do not run on their meshes.
 
 \paragraph{Fields of the cell.}
 Scalars of the run's own output read once per step by a module (temperature, salinity, nitrate, plankton)
-take the value of the containing cell and layer without spatial interpolation, blended linearly in time
+take the value of the containing cell at the depth of the particle, linear between the centres of its layers
+(\conf{numerics.sample\_interp: nearest}: the value of the layer) and without interpolation between cells, blended linearly in time
 between the two bracketing records (\fn{sample\_primary} calling \fn{sample\_side\_cells} with
 \code{hold\_bed=True}; \cref{sec:samp-modules}). At and below the floor of a wet cell the lowest wet layer
-holds, and a dry cell never yields a valid value. Because a node mesh interpolates a profile between layer
-midpoints, the two mesh types give slightly different speeds in a strong vertical gradient. For a
+holds, and a dry cell never yields a valid value. For a
 side-velocity reader, the vertical dimension of such a field must be named \code{z} or a known depth name
 (\fn{primary\_depths} in \srcfile{engine/preflight.py}).
 

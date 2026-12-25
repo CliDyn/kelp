@@ -1,14 +1,13 @@
 # w_sign.py — python w_sign.py config.yaml : the FILE's mean w, 2°S–2°N, 150–100°W, level nearest 50 m, records 1–30
-import dataclasses, inspect, sys
+import dataclasses, sys
 import numpy as np
 from kelp.core.config import load_config
 from kelp.core.rotation import euler_matrix, unrotate_lonlat
-from kelp.readers import get_reader
+from kelp.readers import get_reader, load_run_mesh
 cfg = load_config(sys.argv[1])
 mode = dataclasses.replace(cfg.mode, w_positive="up")      # read AS IF positive up: file w = −(KELP's positive-down w)
 rd = get_reader(cfg.mesh.type)
-kw = {"mode_cfg": mode} if "mode_cfg" in inspect.signature(rd.load_mesh).parameters else {}
-mesh = rd.load_mesh(cfg.mesh, **kw)
+mesh = load_run_mesh(rd, cfg)
 extra = {"eta_path": cfg.data.ncinput_eta} if cfg.data.ncinput_eta else {}
 ds = rd.open_dataset(cfg.data.ncinput, v_path=cfg.data.ncinput_v or None, w_path=cfg.data.ncinput_w or None, mode_cfg=mode, **extra)
 lon, lat = mesh.nodes_lon, mesh.nodes_lat

@@ -11,13 +11,26 @@ from typing import Optional
 
 import numpy as np
 
+from .core.config import NumericsConfig
 from .core.side_grid import ZLevelSides
 
 
+def sample_rule(config) -> str:
+    """How a run reads scalars at its particles, as it prints and records it:
+    ``numerics.sample_interp``; with velocities on the cell sides ``"linear in depth"`` or, with
+    ``nearest``, ``"cell and layer value"``, and ``"cell value"`` in 2-D."""
+    n = config.numerics
+    if n.uv_interp != "side":
+        return n.sample_interp
+    if not config.mode.Fdrift3D:
+        return "cell value"
+    return "cell and layer value" if n.sample_interp == "nearest" else "linear in depth"
+
+
 def refuse_run(config, reader, mesh) -> None:
-    """Refuse the options the step of velocities on the cell sides does not
-    support, then what the reader itself does not run (its optional
-    ``check_run(mesh, config)``).
+    """Refuse a ``mode.w_source`` the files or the reader contradict, the options
+    the step of velocities on the cell sides does not support, then what the reader
+    itself does not run (its optional ``check_run(mesh, config)``).
 
     Parameters
     ----------
@@ -32,8 +45,12 @@ def refuse_run(config, reader, mesh) -> None:
     NotImplementedError
         Naming every option that is not supported; also by the reader.
     ValueError
-        A 3-D run on a mesh whose ``sides`` have no ``vertical``; also by the reader.
+        :func:`~kelp.readers._w_source.refuse_w_source`; a 3-D run on a mesh whose ``sides``
+        have no ``vertical``; also by the reader.
     """
+    from .readers._declare import declaration
+    from .readers._w_source import refuse_w_source
+    refuse_w_source(config, declaration(config.mesh.type).computes_w(config.mesh.options))
     if config.numerics.uv_interp == "side":
         _refuse_side_options(config, mesh)
     check_run = getattr(reader, "check_run", None)
@@ -70,7 +87,6 @@ def _refuse_side_options(config, mesh) -> None:
         "beaching.use_eta, dry_mask_var and zone_depth (nothing falls dry on fixed levels)":
             not beach.enabled or not (beach.use_eta or beach.dry_mask_var
                                       or beach.zone_depth is not None),
-        f"mode.uv_vertical {mode.uv_vertical!r}": mode.uv_vertical == "layer",
         f"mode.max_levels {mode.max_levels} in 3-D (the step uses all {n_levels} interfaces of the "
         "mesh; remove the key)": mode.max_levels is None or mode.max_levels >= n_levels,
         f"vertical grid {type(vertical).__name__}": isinstance(vertical, (type(None), ZLevelSides)),
@@ -79,6 +95,18 @@ def _refuse_side_options(config, mesh) -> None:
     if bad:
         raise NotImplementedError(
             "velocities on the cell sides (a C-grid) do not support: " + ", ".join(bad))
+
+
+def unread_sampling_text(config) -> Optional[str]:
+    """The warning when ``numerics.sample_interp`` names an interpolation from cell to cell and the
+    velocities lie on the cell sides, where there is none (:func:`sample_rule`); None otherwise."""
+    method = config.numerics.sample_interp
+    if config.numerics.uv_interp != "side" or method in (NumericsConfig.sample_interp, "nearest"):
+        return None
+    return (f"numerics.sample_interp: {method} is not read with velocities on the cell sides (a "
+            "C-grid): a sampled value is that of the cell the particle is in, in 3-D linear in depth "
+            "between the centres of its layers; remove the key, or set nearest for the value of the "
+            "layer")
 
 
 def check_layout(config, mesh, probed: Optional[str]) -> None:

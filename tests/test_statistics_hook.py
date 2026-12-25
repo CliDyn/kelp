@@ -123,6 +123,7 @@ def _canon(obj):
 #: the lines a run prints about its particles since the baseline, and how often in one call
 #: of ``runs`` realizations
 _SINCE = {"  Seeds:             6, of them 0 outside the mesh\n": lambda runs: 1,
+          "  Velocity:          u = u, v = v (vel.nc)\n": lambda runs: 1,
           "  Particles at end:  alive 6\n": lambda runs: runs}
 #: the line of the run's instants: one, or one for the first and one for the last realization
 _INSTANTS = re.compile(r"  Run(:| \d+ of \d+:) .* steps; records at their stamps \(instant\)\n")

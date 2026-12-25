@@ -2137,9 +2137,9 @@ def sample_field(
     (3D mid-layer) or ``(K, N)`` (3D interface).  Four horizontal
     interpolation methods are provided (see module docstring).  On a mesh with
     ``mesh.sides`` the fields are cell values, ``(E,)`` or ``(K, E)``, and the
-    result is the value of the containing cell
-    (:func:`.side_velocity.sample_side_cells`; ``method``, ``eta`` and ``Dmin``
-    are not used).
+    result is the value in the containing cell, linear in depth between the centres of its
+    layers, or that of the layer with ``method="nearest"``
+    (:func:`.side_velocity.sample_side_cells`; ``eta`` and ``Dmin`` are not used).
 
     Direction-free: outputs are plain scalars, not multiplied by any
     integration-direction sign.  All internal delegations to W-machinery
@@ -2211,7 +2211,7 @@ def sample_field(
     """
     if mesh.sides is not None:
         return sample_side_cells(values, mesh, lons, lats, zs, alive=alive, nearest=nearest,
-                                 stretch=stretch)
+                                 stretch=stretch, method=method)
 
     # -- Validate method ----------------------------------------------------
     if method not in _METHOD_CODES:

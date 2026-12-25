@@ -573,7 +573,8 @@ def test_preflight_layer_crossing_guards(w, need, outer, tmp_path):
                        "satisfies it"]
     assert out == ([f"modules.buoyancy: the outer-step guard 'layer crossing' ({why}) needs "
                     f"|dt| <= {bound:g} s; the run's dt is 600 s; a dt of at most {bound:g} s that "
-                    "fits the records satisfies it (more sub-steps do not help)"] if outer else [])
+                    "fits the records satisfies it (more sub-steps do not help); a second run with "
+                    "half the present step shows whether the result needs it"] if outer else [])
     for text in sub + out:
         assert f"  warning: {text}" in got.plan.lines
     got, warned = _preflight(tmp_path, section)
@@ -627,7 +628,7 @@ def test_guard_line_counts_fast_particles(tmp_path):
     assert sub[0].endswith(f"N_sub = {math.ceil(600.0 / (reach / speed.max()))} satisfies it; "
                            f"the dt_sub of 200 s exceeds the own bound of {sub_n} of {n} "
                            f"particles ({sub_n / n:.3%})"), sub[0]
-    assert out[0].endswith(f"(more sub-steps do not help); the dt of 600 s exceeds the own bound of "
+    assert out[0].endswith(f"shows whether the result needs it; the dt of 600 s exceeds the own bound of "
                            f"{out_n} of {n} particles ({out_n / n:.3%})"), out[0]
     for text in sub + out:
         assert f"  warning: {text}" in got.plan.lines
@@ -651,7 +652,7 @@ def test_guard_count_excludes_a_particle_on_its_bound(tmp_path):
     got, warned = _preflight(tmp_path, _section("seed_column"), n=3, columns=[values])
     out = [t for t in warned if "outer-step guard" in t]
     assert len(out) == 1
-    assert out[0].endswith("(more sub-steps do not help); the dt of 600 s exceeds the own bound of "
+    assert out[0].endswith("shows whether the result needs it; the dt of 600 s exceeds the own bound of "
                            "1 of 3 particles (33.333%)"), out[0]
 
 

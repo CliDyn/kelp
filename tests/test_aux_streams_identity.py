@@ -313,12 +313,12 @@ _ELAPSED = re.compile(r"\(\d+(?:\.\d+)?s\)")
 
 def info_text(cfg: Path) -> str:
     """The standard output of ``kelp info <cfg>`` (exit status 0), the work folder written as
-    ``<work>`` and the elapsed times of the mesh reader as ``(<s>)``; without the ``Seeds:``
-    and ``Run:`` lines, which 63ed0ab did not print."""
+    ``<work>`` and the elapsed times of the mesh reader as ``(<s>)``; without the ``Seeds:``, ``Run:``
+    and ``Velocity:`` lines, which 63ed0ab did not print."""
     from kelp.cli.main import main
     rc, out = _quiet(main, ["info", str(cfg)])
     assert rc == 0, out
-    for label in ("Seeds:", "Run:"):
+    for label in ("Seeds:", "Run:", "Velocity:"):
         out, n = re.subn(rf"^ *{label} .*\n", "", out, flags=re.MULTILINE)
         assert n == 1, (label, out)
     return _ELAPSED.sub("(<s>)", _sub_work(out, Path(cfg).parent))

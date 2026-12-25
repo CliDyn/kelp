@@ -6,7 +6,8 @@ on FESOM-C from `examples/config_sediment_fesomc.yaml`.
 
 ## Setup
 
-3-D and forward, on `fesom2`, `healpix` (`dual`), `nemo` with `nemo_grid: cgrid`, `mitgcm`, or `fesomc`. Refused on
+3-D and forward, on `fesom2`, `healpix` (`dual`), `nemo` with `nemo_grid: cgrid`, `mitgcm`, `oceananigans`,
+`lonlat_centre`, or `fesomc`. Refused on
 `fesom14`, in 2-D, backward, with `rk45`, with `temporal_reconstruction: pchip`, and on `fesom2`, `healpix` and `fesomc` with another
 `uv_interp` than `barycentric` or `leastsq`. Switch vertical mixing on (`numerics.diffusion.az_enabled: true`):
 without it a lifted grain sinks straight back (KELP warns).

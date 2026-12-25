@@ -272,13 +272,18 @@ _PLAIN_REASON = {int(ParticleStatus.SURFACED): int(StatusReason.SURFACE_HIT),
                  int(ParticleStatus.SETTLED): int(StatusReason.BOTTOM_HIT)}
 
 
+#: A reason in words where its name reads like a fault: no velocity where the step needed one.
+_IN_WORDS = {int(StatusReason.INTERPOLATION_FAILED): "beyond the grid or no data there"}
+
+
 def describe_statuses(status: np.ndarray, failure_reason: Optional[np.ndarray] = None) -> str:
     """The particles in each status, in words: ``alive 812, settled 96, retired (ice_absent) 32``.
 
     ``alive`` always, the other statuses in code order when they occur.  With
     ``failure_reason`` every reason of a status has its own count; the reason a
     status always has (``surface_hit`` of ``surfaced``, ``bottom_hit`` of
-    ``settled``) is not named.
+    ``settled``) is not named, and ``interpolation_failed`` stands as
+    ``beyond the grid or no data there``.
     """
     status = np.asarray(status)
     n_alive = int(np.count_nonzero(status == ParticleStatus.ALIVE))
@@ -293,7 +298,7 @@ def describe_statuses(status: np.ndarray, failure_reason: Optional[np.ndarray] =
     parts = [] if n_alive else ["alive 0"]
     for code, why, n in pairs:
         parts.append(status_to_string(code)
-                     + (f" ({failure_reason_to_string(why)})" if why else "") + f" {n}")
+                     + (f" ({_IN_WORDS.get(why) or failure_reason_to_string(why)})" if why else "") + f" {n}")
     return ", ".join(parts)
 
 
