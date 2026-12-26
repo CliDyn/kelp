@@ -47,6 +47,11 @@ sink or rise much faster than the water, and short runs near the surface; it doe
 \conf{file} states the opposite, that the velocity comes from the files, and is refused where the reader computes it. Unset, every
 reader works as described above. The output carries the attribute \code{w\_source} when the key is set.
 
+\paragraph{The vertical part of the eddy-induced velocity.} With \conf{data.eddy\_velocity} (\cref{sec:hvel-eddy}) the field
+\code{bolus\_w} on the interfaces of the nodes is added to the vertical velocity of the current. Its sign is resolved from its own
+attributes, otherwise positive up; \conf{mode.w\_positive} speaks of the file of the current only. It cannot be left out: the
+eddy-induced flow closes only with its vertical part.
+
 \begin{table}[t]
 \centering\footnotesize\setlength{\tabcolsep}{4pt}
 \begin{tabular}{@{}p{30mm}p{20mm}p{62mm}p{16mm}@{}}

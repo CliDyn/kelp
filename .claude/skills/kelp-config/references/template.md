@@ -61,6 +61,7 @@ data:
   output_path: trajectories.zarr           # .zarr or .nc; empty = in-memory; a run without --resume REPLACES an existing one
   time_averaging: mean    # ALWAYS set: mean (averages stamped at the window END) / instant (snapshots) — stamps at the window START: time_stamp: start + time_window: calendar_day instead; NEMO means (stamps at the CENTRE): time_stamp: centre + time_window: calendar_day / calendar_month / 5 d instead; lonlat_centre: time_stamp + time_window required; fesom14: leave unset (refused)
   # aux_streams: ...      # optional auxiliary forcing streams (cf_latlon / fesom2 / healpix; nemo / mitgcm for sea ice on own C-grid mesh) for physics modules; docs/aux_streams.md
+  # eddy_velocity: ...    # FESOM2 3-D on a coarse mesh, questions of years: {path, axes}; axes is asked, never guessed; docs/eddy_velocity.md
   # ts_convention: eos80  # eos80 (default: potential T + practical S: FESOM2, FESOM 1.4, FESOM-C, NEMO ln_eos80, MITgcm) or teos10 (CT + SA: NEMO ln_teos10, MITgcm TEOS-10); read by statistics.derived and by modules declaring reads_ts_convention() (e.g. modules.buoyancy with law, modules.biofouling); set from the model run's namelist
 
 time:

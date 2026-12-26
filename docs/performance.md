@@ -394,6 +394,7 @@ other meshes, and real forcing archives.
   re-disables the parallel **linear** lerp by dtype (measured 0.05 s → 0.25 s per core2-size blend;
   the 4-snapshot PCHIP blend upcasts first and keeps its fast path) — on a big temporal-interp run
   weigh the halved snapshot RAM against serial per-step lerps.
+- **`data.eddy_velocity`** keeps two more velocity records per process (`eddy_velocity.md` §7).
 - **Background read-ahead (`numerics.prefetch_background`):** `false`/`0` (off), `true`/`1` (one
   record or prefetch window ahead), or `2` (two ahead). Queued helper reads are serialized (each
   queued read waits for the previous one) and read velocities plus every sampled scalar (including

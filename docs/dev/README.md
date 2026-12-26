@@ -158,6 +158,7 @@ Entries: [modules/readers_statistics.md](modules/readers_statistics.md).
 | `readers/oceananigans/` | Oceananigans | [readers/cgrid](readers/cgrid.md) |
 | `readers/lonlat_centre/` | currents at the cell centres of a lon-lat grid | [readers/cgrid](readers/cgrid.md) |
 | `readers/_w_source.py` | `mode.w_source`: water without vertical motion | [readers/interface](readers/interface.md) |
+| `readers/_eddy.py` | `data.eddy_velocity`: files, clock, refusals and the sum's records | [readers/interface](readers/interface.md) |
 | `statistics/` | statistics counted during the run (its own index) | [statistics](statistics.md) |
 
 ### Orchestration, output, command line, figures (top level, `visualization/`)

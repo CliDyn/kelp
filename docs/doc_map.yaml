@@ -167,6 +167,8 @@ configuration_data:
   - src/kelp/readers/maps.py:load_map
   - src/kelp/readers/maps.py:load_bed
   - src/kelp/engine/maps.py:info_lines
+  - src/kelp/core/config.py:EddyVelocityConfig
+  - src/kelp/core/config.py:parse_eddy_velocity
   doc: docs/configuration/data.md
   verified_at: 74182bbf
 configuration_diffusion_and_beaching:
@@ -882,6 +884,7 @@ dev_readers_fesom:
   - src/kelp/readers/fesom2.py:Fesom2Reader
   - src/kelp/readers/fesomc.py:FesomCReader
   - src/kelp/readers/fesom2.py:_elem_level_metadata
+  - src/kelp/readers/fesom2.py:read_eddy_record
   doc: docs/dev/readers/fesom.md
   verified_at: a85431d
 dev_readers_fesom14:
@@ -917,6 +920,8 @@ dev_readers_interface:
   - src/kelp/readers/_w_source.py
   - src/kelp/readers/_velocities.py
   - src/kelp/readers/__init__.py:load_run_mesh
+  - src/kelp/readers/_eddy.py:attach_eddy_velocity
+  - src/kelp/readers/_declare.py:EddyVelocityNames
   doc: docs/dev/readers/interface.md
   verified_at: 74182bbf
 dev_readers_streams:
@@ -1122,6 +1127,28 @@ doc-sync:
   - docs/check_doc_sync.py
   doc: docs/_doc_header.md
   verified_at: a85431d
+eddy_velocity:
+  code:
+  - src/kelp/readers/_eddy.py
+  - src/kelp/readers/fesom2.py:read_eddy_record
+  - src/kelp/core/config.py:EddyVelocityConfig
+  doc: docs/eddy_velocity.md
+  verified_at: 8ee2376d
+eddy_velocity_axes:
+  code:
+  - src/kelp/core/config.py:_parse_axes
+  - src/kelp/readers/fesom2.py:_turn_factors
+  - src/kelp/readers/fesom2.py:open_eddy_velocity
+  doc: docs/eddy_velocity/axes.md
+  verified_at: 8ee2376d
+eddy_velocity_time:
+  code:
+  - src/kelp/readers/_eddy.py:record_positions
+  - src/kelp/readers/_eddy.py:covered_span
+  - src/kelp/readers/_eddy.py:refuse_outside_eddy_records
+  - src/kelp/engine/streams.py:check_mean_stamps
+  doc: docs/eddy_velocity/time.md
+  verified_at: 8ee2376d
 field_sampling:
   code:
   - src/kelp/numerics/sampling.py:sample_field

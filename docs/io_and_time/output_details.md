@@ -35,6 +35,9 @@ that, and the `long_name` says so:
 | `sea_ice` in `mode: pure` (2-D) | the ice velocity | — |
 | `buoyancy`, `biofouling`, `regulated_sinking`, `dvm`, `oil` in 3-D | the current (plus the terms above) | the water **without the particle's own sinking, rising or swimming speed** |
 
+With `data.eddy_velocity` "the current" and "the water" of this table mean the current plus the eddy-induced velocity,
+in `vel_u`, `vel_v` and `vel_w`; the `long_name` does not say so, the attribute `eddy_velocity` does (§5.8).
+
 So with 3 % windage in 10 m/s of wind, `vel_u` exceeds the current by 0.3 m/s; for the
 current alone run without the module, or sample the current. The particle's own vertical
 speed is a variable of its own where the module writes one (`w_sink`, `bf_w`, `rs_w`,
@@ -158,6 +161,8 @@ that used FESOM2/HEALPix W unconverted; a run with velocities on the cell sides 
 beaching, rotation, `uv_vertical = "linear"` for `mode.uv_vertical: linear`,
 `sample_interp` (`linear in depth` or `cell and layer value`) in 3-D runs on C-grids with `mode.sample_vars`,
 `w_source` (`zero` or `file`) when `mode.w_source` is set,
+`eddy_velocity` (the settings as JSON, each path reduced to its last name) and `eddy_velocity_time` (the clock of its
+records, the first and the last of them, their interval) with `data.eddy_velocity` ([eddy_velocity.md](../eddy_velocity.md) §4),
 and `ice_*` data-decision attributes for pure sea-ice runs — `sea_ice/output.md` §8)
 only when the option is on. A 3-D NEMO or Oceananigans run whose layers move with the sea surface
 writes `moving_layers = "yes"` and `side_thickness` (`files`, `layer` or `column`:

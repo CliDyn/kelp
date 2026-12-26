@@ -111,6 +111,9 @@ readers/lonlat_centre/    ← _declare.py: readers._declare; _grid.py: geometry,
                             _records, _sides (numpy, xarray; lazy: fesom2 rotation helpers, rotation); reader.py: io,
                             mesh, readers helpers, _records, _sides, _w_source, _grid (numpy, xarray)
 readers/_w_source.py      ← nothing (used by the readers, side_checks, tracking and cli)
+readers/_eddy.py          ← core.config, readers helpers, _w_source (numpy; lazy: core.io, engine.registry, engine.streams);
+                            imported only by a run with data.eddy_velocity
+readers/_fesom2_declare.py ← core.rotation (the angles of `axes: fesom2`), readers._declare
 tracking.py               ← config, geometry, io, mesh, particles, properties, release, engine.status,
                             diffusion, integrators, vertical_uv, readers, side_checks (lazy: writers, shared_fields,
                             beaching, sampling, temporal_reconstruct, rotation, readers.{_declare,fesom2},

@@ -372,6 +372,7 @@ annotated template: [`config.yaml`](config.yaml).
 | `time_stamp`, `time_window`, `time_offset` | `null` | where each stamp sits in its averaging window, for every mesh type: `start`/`centre`/`end`/`instant` + `calendar_month`/`calendar_year`/`calendar_day`/`"<n> <s\|min\|h\|d>"`, and a fixed `"<±n> <unit>"` shift of the raw stamps; each record then sits at its window centre (e.g. means stamped at the window start: `start` + `calendar_day`). FESOM 1.4 needs them only for files that do not say what their stamps mean |
 | `ts_convention` | `eos80` | what the model's temperature and salinity are, for `statistics.derived` and the modules that need the density of seawater: `eos80` (potential temperature and practical salinity: FESOM2, FESOM 1.4, FESOM-C, MITgcm with EOS-80, NEMO with `ln_eos80`) or `teos10` (Conservative Temperature and Absolute Salinity: NEMO with `ln_teos10`, MITgcm or Oceananigans with TEOS-10); exact case-sensitive match, set from the model run's namelist |
 | `aux_streams` | `null` | auxiliary forcing streams (`cf_latlon`, `fesom2`, `healpix`, or `nemo`/`mitgcm` for sea ice on the run's C-grid mesh) read on their own clocks for physics modules (e.g. light for `modules.dvm`, 10-m wind for `modules.windage` and `modules.oil`, waves for `modules.stokes`, sea ice for `modules.sea_ice` and `modules.oil`); strict parser, unused streams refused ([`docs/aux_streams.md`](docs/aux_streams.md)) |
+| `eddy_velocity` | `null` | FESOM2, 3-D: the eddy-induced velocity of a coarse model run (`bolus_u`, `bolus_v`, `bolus_w`), added to the current; `axes` is required ([`docs/eddy_velocity.md`](docs/eddy_velocity.md)) |
 
 ### `time`
 
@@ -581,6 +582,9 @@ the validation campaign and the `-m slow` cross-checks against Parcels.
 - **Forcing from other files** (`data.aux_streams`) — wind, waves, sea ice, light
   or biogeochemistry on their own grid and time axis, from regular lon-lat files
   or stores on the run's mesh ([`docs/aux_streams.md`](docs/aux_streams.md)).
+- **Eddy-induced velocity of FESOM2** (`data.eddy_velocity`) — where a coarse
+  model writes the effect of its unresolved eddies apart from the current, the
+  particles can follow the sum of both ([`docs/eddy_velocity.md`](docs/eddy_velocity.md)).
 - **In-run statistics** — presence maps, strandings, section or depth-horizon
   crossings (with net counts and optional interpolated event properties),
   positions at given ages (endpoint maps, connectivity at a fixed age),

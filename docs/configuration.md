@@ -18,7 +18,7 @@ write. A template to copy is `config.yaml` at the root of the repository; runnab
 | `numerics`: time step, integrator, interpolation, output interval, checkpoints | [configuration/numerics.md](configuration/numerics.md): §3 |
 | `numerics.diffusion`, `numerics.beaching` | [configuration/diffusion_and_beaching.md](configuration/diffusion_and_beaching.md): §3.1, §3.2 |
 | `mesh`: which model and grid, rotation, options of the readers | [configuration/mesh.md](configuration/mesh.md): §4 |
-| `data`: input, seeds, output, averaging and time stamps; `data.aux_streams` for wind, waves, ice and light; `data.maps` for static user maps | [configuration/data.md](configuration/data.md): §5, §5.2, §5.3 |
+| `data`: input, seeds, output, averaging and time stamps; `data.aux_streams` for wind, waves, ice and light; `data.maps` for static user maps; `data.eddy_velocity` for the eddy-induced velocity | [configuration/data.md](configuration/data.md): §5, §5.2, §5.3, §5.4 |
 | `data.ncinput`: exactly which files a path or a folder opens | [configuration/input_files.md](configuration/input_files.md): §5.1 |
 | `time`: start, length, release over time, maximum age, realizations | [configuration/time.md](configuration/time.md): §6 |
 | `statistics`: keys of the section, grids, labels, cohorts | [configuration/statistics_section.md](configuration/statistics_section.md): §7 to §7.3 |
@@ -74,13 +74,13 @@ Rules enforced by `load_config` (verified against the code):
    ```
 
    The `statistics` section ([§7](configuration/statistics_section.md)) refuses every unknown key instead, and so do
-   `data.aux_streams`, `data.maps`, and the `modules` section, which refuses unknown module names
+   `data.aux_streams`, `data.maps`, `data.eddy_velocity`, and the `modules` section, which refuses unknown module names
    and lets each module refuse unknown settings ([§8](configuration/modules.md)).
 4. **Relative paths are resolved relative to the config file's directory**,
    not the current working directory. `~` is expanded. Applies to
    `mesh.meshpath`, `mesh.levels` (when it is a path), `data.ncinput`,
    `data.ncinput_v`, `data.ncinput_w`, `data.ncinput_eta`,
-   `data.ncinput_scalars`, `data.inicloud`, `data.output_path`. `numerics.shared_fields_dir` is NOT resolved: a
+   `data.ncinput_scalars`, `data.eddy_velocity.path`, `data.inicloud`, `data.output_path`. `numerics.shared_fields_dir` is NOT resolved: a
    relative value is taken from the current working directory (`~` is
    expanded, since 2026-11).
 5. Validation of values (allowed enum strings, ranges) happens at load time in

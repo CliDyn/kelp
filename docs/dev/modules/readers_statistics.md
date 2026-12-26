@@ -151,6 +151,9 @@
   [readers/cgrid.md](../readers/cgrid.md); user page [../lonlat_centre.md](../../lonlat_centre.md).
 - **`readers/_w_source.py`** — `no_water_w`, `refuse_w_source`, `w_source_line`, `ZERO_HINT` for
   `mode.w_source`. Notes: [readers/interface.md](../readers/interface.md).
+- **`readers/_eddy.py`** — `data.eddy_velocity`: `attach_eddy_velocity` (opens the files and places every record of the
+  current between their records), `EddySource.at` (the velocity at a position), the refusals, warnings, line and attributes.
+  Notes: [readers/interface.md](../readers/interface.md); user page [../eddy_velocity.md](../../eddy_velocity.md).
 
 ## statistics/
 

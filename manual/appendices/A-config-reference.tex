@@ -170,6 +170,7 @@ time\_window & str & \code{null} & Any mesh type: the averaging window (with \co
 time\_offset & str & \code{null} & Any mesh type: a shift \code{"<$\pm$number> <s|min|h|d>"} added to the stamps first, for stamps that sit early or late by a fixed amount. Other types than \code{fesom14}: only with \conf{time\_stamp} and \conf{time\_window}. \code{fesom14}: also added to the bounds and epoch of every file, for raw output of a job that started after midnight; allowed alone. \\
 ts\_convention & str & \code{eos80} & Any mesh type: what the model's temperature and salinity variables are --- \code{eos80} (potential temperature and practical salinity: FESOM2, FESOM~1.4, FESOM-C, NEMO with \code{ln\_eos80}, MITgcm default) or \code{teos10} (Conservative Temperature and Absolute Salinity: NEMO with \code{ln\_teos10}, MITgcm or Oceananigans with TEOS-10). Exact case-sensitive match; any other value is refused at load. Set from the model run's namelist or documentation (file labels cannot decide it). Read by \conf{statistics.derived} (\cref{sec:stats-derived}) and by the physics modules that declare \fn{reads\_ts\_}\allowbreak\fn{convention} (such as \conf{modules.buoyancy} with a settling \conf{law}, \conf{modules.biofouling} and \conf{modules.oil}). Only \code{teos10} is recorded: in the statistics record inside each \conf{derived} entry, and, when a module reads the key, as \code{data.ts\_convention} in the run record and the statistics compatibility record. \\
 aux\_streams & map & \code{null} & Auxiliary forcing streams read on their own grid, files, and clock by physics modules (below; \cref{sec:surf-streams}). Empty mapping treated as \code{null}. \\
+eddy\_velocity & map & \code{null} & Eddy-induced velocity of FESOM2, added to the current in 3-D runs (below; \cref{sec:hvel-eddy}). \\
 \bottomrule
 \end{longtable}
 
@@ -197,6 +198,18 @@ lon\_name, lat\_name, time\_name & str & \code{null} & Explicit coordinate varia
 healpix\_zoom & int & \code{null} & Non-negative integer zoom level ($\text{nside}=2^{\text{zoom}}$) when a HEALPix store lacks a \code{crs} variable; accepted with \code{reader: healpix} only. \\
 \bottomrule
 \end{longtable}
+
+\section*{\texttt{data.eddy\_velocity} --- eddy-induced velocity}
+
+The keys of the block (\cref{sec:hvel-eddy}); an unknown key is refused.
+
+\begin{itemize}
+\item \conf{path}: a folder with \code{<name>.fesom.<year>.nc}, a file, a pattern or a list; default the files of \conf{data.ncinput}.
+\item \conf{var\_u}, \conf{var\_v}, \conf{var\_w}: the names in the files; default \code{bolus\_u}, \code{bolus\_v}, \code{bolus\_w}.
+\item \conf{axes}: required; \code{geographic}, \code{fesom2} (50, 15, $-90$) or three Euler angles in degrees.
+\item \conf{time\_averaging} (default \code{mean}: stamps at the end of the window), or \conf{time\_stamp} with \conf{time\_window} and
+  optionally \conf{time\_offset}, as for \conf{data} (\cref{sec:input-timeavg}), for these files alone.
+\end{itemize}
 
 \section*{\texttt{time} --- window and realizations}
 \begin{longtable}{@{}>{\ttfamily\footnotesize}p{0.295\linewidth} >{\footnotesize}p{0.075\linewidth} >{\footnotesize}p{0.095\linewidth} >{\footnotesize}p{0.37\linewidth}@{}}

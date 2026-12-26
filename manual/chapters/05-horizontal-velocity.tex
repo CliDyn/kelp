@@ -385,6 +385,45 @@ file when it provides them (FESOM2 mesh diagnostics do; ASCII meshes and regiona
 spherical excess of the element's fan of triangles times the square of the mesh radius. Because they
 appear only as ratios, their absolute scale is immaterial.
 
+\section{Eddy-induced velocity}\label{sec:hvel-eddy}
+
+An ocean model on a coarse mesh has no eddies of its own. It adds their effect to the transport of heat and salt as an
+extra velocity $\mathbf{u}^{*}$, the eddy-induced or \emph{bolus} velocity \citep{gent1990isopycnal}, which FESOM2 computes
+after \citet{ferrari2010boundary} and writes apart from the current, as \code{bolus\_u}, \code{bolus\_v} and
+\code{bolus\_w}. A particle that follows the current $\mathbf{u}$ alone does not go where the model carried its own heat
+and salt. With the block \conf{data.eddy\_velocity} a three-dimensional FESOM2 run moves its particles with
+\begin{equation}\label{eq:hvel-eddy}
+  \mathbf{u}(t_n) + (1-a)\,\mathbf{u}^{*}_{k} + a\,\mathbf{u}^{*}_{k+1},
+\end{equation}
+where $t_n$ is the time of a record of the current and $a$ its place between the middles of the windows of the eddy
+records $k$ and $k+1$. The first and the last record are held constant towards the ends of the time they cover, and a run
+outside that time is refused. The sum is made when a record is read, before any interpolation, so every scheme of this
+manual works on it.
+
+\paragraph{When it matters.} The velocity is small but adds up: \SI{1}{\milli\metre\per\second} is \SI{32}{km} in a year.
+It belongs into runs of years on meshes too coarse for eddies, where the spread of a water mass is asked for;
+\citet{rousselet2021coupling} used the sum of both velocities in this way. It does not belong to runs of days, to meshes that resolve
+eddies, or to bodies at the surface.
+
+\paragraph{From triangles to nodes.} \code{bolus\_u} and \code{bolus\_v} lie on the triangles. With a current on the nodes
+the value of node $i$ in layer $k$ is the mean over the triangles $e$ around it that have the layer, weighted by their area $A_e$,
+$\sum_e A_e \mathbf{u}^{*}_{e,k} / \sum_e A_e$, as FESOM2 makes its nodal velocity. Missing values count as zero.
+
+\paragraph{The axes of the files.} FESOM2 computes on a rotated grid. It turns its currents to east and north before writing
+them, if asked to, but leaves \code{bolus\_u} and \code{bolus\_v} on the axes of the rotated grid, and the attributes of the file do not say
+so. The key \conf{axes} is therefore required: \conf{fesom2} for the default angles of the model (\ang{50}, \ang{15},
+\ang{-90}), three angles from its namelist, or \conf{geographic} for files that were turned. The mean is taken first and turned once at the
+node, because near the pole the axes differ from one triangle to the next. A wrong choice keeps the speed and changes the
+direction, mostly without a message.
+
+\paragraph{What is still missing.} The model also mixes heat and salt along density surfaces \citep{redi1982oceanic}. A
+random walk with \SI{1000}{\metre\squared\per\second} spreads by $\sqrt{2Kt} \approx \SI{250}{km}$ in a year, so this part is not small;
+KELP does not have it. Runs in two dimensions, runs with \conf{mode.w\_source: zero}, icebergs and the lift of grains off the bed
+are refused with the block. The vertical part is described in \cref{sec:vert-wsign}.
+
+\codeanchor{\srcfile{readers/\_eddy.py}: \fn{attach\_eddy\_velocity} (clock) and \fn{EddySource.at}; \srcfile{readers/fesom2.py}:
+\fn{read\_eddy\_record}; the keys: \cref{app:config}; guide: \srcfile{docs/eddy\_velocity.md}.}
+
 \section{Common properties}\label{sec:hvel-common}
 
 \paragraph{Three dimensions.} In a three-dimensional run the horizontal velocity is, by default,

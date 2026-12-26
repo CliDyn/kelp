@@ -26,6 +26,8 @@ modules:
   be the name of a known (built-in or runtime-registered) module; unknown names
   are refused immediately with a list of known modules. Each module parses its
   own settings dictionary and refuses unknown keys or invalid values.
+- **With `data.eddy_velocity`** (FESOM2) `iceberg` and `buoyancy` with `resuspend` are refused; `windage`, `stokes` and
+  `oil` run with a warning ([eddy_velocity.md](../eddy_velocity.md) §6).
 - **Checks at load and at run start.** When `modules` is non-empty, `load_config`
   resolves any file-path keys listed in a module class's `PATH_KEYS` (such as
   `modules.oil.record`, expanding a leading tilde and resolving relative paths

@@ -1,8 +1,8 @@
 # Configuration: `data`
 
-> **Covers:** input, seed and output files, averaging and time stamps, auxiliary streams (wind, waves, ice, light), static user maps (`data.maps`).
+> **Covers:** input, seed and output files, averaging and time stamps, auxiliary streams (wind, waves, ice, light), static user maps (`data.maps`), the eddy-induced velocity (`data.eddy_velocity`).
 > **Index of the guide:** [configuration.md](../configuration.md); the sections keep their numbers over all its pages.
-> **Code:** `src/kelp/core/config.py:DataConfig`, `src/kelp/readers/__init__.py:apply_time_options`, `src/kelp/core/config.py:AuxStreamConfig`, `src/kelp/core/config.py:parse_aux_streams`, `src/kelp/core/config.py:MapConfig`, `src/kelp/core/config.py:parse_maps`, `src/kelp/readers/maps.py:load_map`, `src/kelp/readers/maps.py:load_bed`.
+> **Code:** `src/kelp/core/config.py:DataConfig`, `src/kelp/readers/__init__.py:apply_time_options`, `src/kelp/core/config.py:AuxStreamConfig`, `src/kelp/core/config.py:parse_aux_streams`, `src/kelp/core/config.py:MapConfig`, `src/kelp/core/config.py:parse_maps`, `src/kelp/readers/maps.py:load_map`, `src/kelp/readers/maps.py:load_bed`, `src/kelp/core/config.py:EddyVelocityConfig`, `src/kelp/core/config.py:parse_eddy_velocity`.
 
 ## 5. `data` — input and output files
 
@@ -24,6 +24,7 @@
 | `ts_convention` | `"eos80"` | What the model's temperature and salinity variables are, accepted for every mesh type: `"eos80"` (potential temperature and practical salinity: FESOM2, FESOM 1.4, FESOM-C, MITgcm with an EOS-80 equation of state, and NEMO run with `ln_eos80`) or `"teos10"` (Conservative Temperature and Absolute Salinity: NEMO run with `ln_teos10`, or MITgcm or Oceananigans run with TEOS-10). Values are matched exactly (case-sensitive; any other value, such as `EOS80`, `TEOS10` or `null`, is refused at load with `data.ts_convention must be 'eos80' (potential temperature and practical salinity: FESOM2, FESOM 1.4, FESOM-C, every model run with EOS-80) or 'teos10' (Conservative Temperature and Absolute Salinity: a model run with TEOS-10), got <value>`). Set it from the model run's namelist or documentation rather than from file labels, because some stores call the salinity "practical salinity" with units `g/kg` either way. Read by the derived densities of `statistics.derived` ([§7.1](statistics_section.md), `statistics/quantities_and_sums.md` §6.3) and by physics modules that declare `reads_ts_convention()` (such as `modules.buoyancy` with a settling `law`, [§8.1](module_buoyancy.md) and [buoyancy.md](../buoyancy.md), and `modules.biofouling`, [§8.8](module_biofouling.md) and [biofouling.md](../biofouling.md)); sampled trajectory scalars (`mode.sample_vars`) are written raw without converting them. Omitting the key and setting `eos80` explicitly produce the same run, compatibility record, and run record; `teos10` enters the `statistics` compatibility record (and the resume run record's `outputs.statistics`) inside each `derived` entry (`derived.<name>.ts_convention`) when `statistics.derived` is configured, and enters `run.data.ts_convention` in both the resume run record and the statistics compatibility record (plus the module's attribute, e.g. `buoyancy_ts_convention`) when a configured module reads it — so resumes and `legs`/`shards`/`jobs` merges refuse mixing `eos80` and `teos10` whenever either consumer is active. |
 | `aux_streams` | `null` | Auxiliary streams: fields that are not in the ocean output (a shortwave flux, a chlorophyll field), each read from its own files on its own clock, for the physics modules that ask for them. A mapping from a stream name to its settings; see §5.2. Without the key (or with an empty mapping) nothing changes: no record carries it. |
 | `maps` | `null` | Static 2-D maps on a longitude-latitude grid that belong to no model (such as a sea-bed relief for iceberg grounding), read once per run by the physics module that asks for one. A mapping from a map name to its settings; see §5.3. Without the key (or with an empty mapping) nothing changes: no record carries it. |
+| `eddy_velocity` | `null` | FESOM2, 3-D: the eddy-induced velocity of the model (`bolus_u`, `bolus_v`, `bolus_w`), read from its own files on its own clock and added to the current. A mapping; see §5.4. Without the key nothing changes: no record carries it. |
 
 ### 5.2 `data.aux_streams` — auxiliary streams
 
@@ -120,3 +121,30 @@ The parser is strict: an unknown key is refused naming the valid keys (`path, va
 - for a bed map: missing units, units other than metres, or missing/invalid `positive`.
 
 **Run records.** Without `data.maps` (or with an empty mapping), neither the resume run record nor the statistics compatibility record carries `maps`, leaving runs byte-identical. With `data.maps`, `run.data.maps.<name>` stores the canonical settings (every key, `null` included, with the resolved `path`) and `data_stat["maps.<name>"]` stores the fingerprint (name, size, and modification time) of the file, or of every file of a Zarr store, so resuming a stopped job with changed map settings or a modified file under the same path is refused. Iceberg grounding on a bed map: [iceberg/bed_map.md](../iceberg/bed_map.md) §15.
+
+### 5.4 `data.eddy_velocity` -- the eddy-induced velocity
+
+When a run needs it, how to choose `axes`, the clock, what is refused: [eddy_velocity.md](../eddy_velocity.md). Read
+its page on [axes](../eddy_velocity/axes.md) before you write the block.
+
+```yaml
+data:
+  eddy_velocity:
+    path: eddy                    # a folder with bolus_u.fesom.<year>.nc and so on
+    axes: fesom2                  # required, never a guess
+```
+
+| Key | Default | Meaning |
+|---|---|---|
+| `path` | the files of `data.ncinput` | A folder with `<name>.fesom.<year>.nc`, a file, a pattern, or a list of these. Relative paths: from the folder of the configuration. |
+| `var_u`, `var_v`, `var_w` | `bolus_u`, `bolus_v`, `bolus_w` | The names in the files. None of the three can be left out. |
+| `axes` | required | The axes on which `var_u`, `var_v` were written: `geographic` (east and north), `fesom2` (the rotated grid of the model with its default angles 50, 15, -90), or the three angles `[alphaEuler, betaEuler, gammaEuler]` of `namelist.config` in degrees. |
+| `time_averaging` | `mean`, when no other time key is set | `mean`: means stamped at the end of their window. `instant`: values of one instant. |
+| `time_stamp`, `time_window`, `time_offset` | not set | As `data.time_stamp` and so on (§5), for these files. Refused beside `time_averaging`. |
+
+The time keys of the currents do not act on this block. An unknown key is refused with the valid ones, and every refusal
+begins with `data.eddy_velocity`. The sign of `var_w` is taken from its attributes, else positive up; `mode.w_positive`
+does not act on it.
+
+The run record, the record of a statistics store and the tag of the shared fields carry the settings, and the size and time
+of the files. A resumed job with other settings or files is refused. The attributes in the output: [io_and_time/output_details.md](../io_and_time/output_details.md) §5.8.

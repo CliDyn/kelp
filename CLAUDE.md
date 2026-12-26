@@ -42,6 +42,7 @@ prints what a run would do, without tracking.
 | Interpolation of u and v, least squares, barycentric, edge scheme | [docs/interpolation.md](docs/interpolation.md), [docs/velocity_interpolation.md](docs/velocity_interpolation.md) |
 | Finding the cell of a particle | [docs/localization.md](docs/localization.md) |
 | 3-D: z-levels, sigma, u and v linear in depth, w, runs without w (`mode.w_source`) | [docs/vertical.md](docs/vertical.md) |
+| Eddy-induced velocity of a coarse FESOM2 run added to the current (`data.eddy_velocity`) | [docs/eddy_velocity.md](docs/eddy_velocity.md) |
 | w computed offline from u, v and ssh | [docs/w_reconstruction.md](docs/w_reconstruction.md) |
 | Rotated frame for tracks near the pole | [docs/coordinate_frame.md](docs/coordinate_frame.md) |
 | Random walk, vertical mixing | [docs/diffusion.md](docs/diffusion.md) |

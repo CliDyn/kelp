@@ -67,6 +67,12 @@ the tracker was developed privately from 2026-06.
   (`docs/oceananigans.md`, skill `kelp-oceananigans`, `examples/config_oceananigans.yaml`). 2-D and 3-D on the C-grid of the
   model, w from the flow through the sides, layers at rest or moving with `eta` (`mesh.moving_layers`), dates from the
   attribute `start_date` or from `mesh.time_origin`, averages without the snapshot of the start. Tested on synthetic files.
+- **The eddy-induced velocity of FESOM2 (`data.eddy_velocity`)** (`docs/eddy_velocity.md`): a model on a coarse mesh
+  computes the effect of the eddies it cannot resolve as an extra velocity (Gent and McWilliams 1990; Ferrari et al.
+  2010) and writes it apart from the current, as `bolus_u`, `bolus_v`, `bolus_w`. A 3-D run now adds it to the current, from
+  files of their own with their own interval. It matters for the spread of water over years. The key `axes` is required,
+  because FESOM2 leaves this pair on its rotated grid when it turns the currents to east and north. Without the block
+  runs are unchanged.
 - **`mode.w_source: zero`**: a 3-D run in water without vertical motion, for every reader; no w is needed in the files
   (`docs/vertical/w.md` §3.1). `file` says that w comes from the files. The output has the attribute `w_source` when the key is set. The
   refusals of a missing w (FESOM2, FESOM-C, HEALPix, `lonlat_centre`) name the key.

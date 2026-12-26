@@ -10,7 +10,7 @@
 returns the horizontal velocity that the run of a configuration reads at given
 points, for particles released `release_sec` seconds after the start: the eastward
 and northward components in m s⁻¹, geographic, in the sense of the flow (also for a
-backward run), NaN where the run has no velocity (outside the mesh; on the NEMO
+backward run), with the eddy-induced velocity when the run adds it (`data.eddy_velocity`), NaN where the run has no velocity (outside the mesh; on the NEMO
 C-grid path outside every cell). A configuration whose modules mask the primary
 velocity with an ice concentration (pure ice), lock particles to a stream ice
 velocity (two-state sea ice), or add `velocity_add` terms (`windage`, `stokes`)

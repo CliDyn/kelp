@@ -22,6 +22,21 @@ The rules come from `docs/configuration.md`; [SKILL.md](../SKILL.md) step 4 name
   stays at `auto`; without `e3u`, `e3v` in the files set
   `mesh.nemo_side_thickness` by the NEMO version (skill `kelp-nemo`, point 6).
   `w` in `statistics` items is then refused.
+- `data.eddy_velocity` (FESOM2, 3-D only) adds the eddy-induced velocity of a coarse model run to the current:
+
+  ```yaml
+  data:
+    eddy_velocity:
+      path: path/to/folder      # with bolus_u, bolus_v, bolus_w .fesom.<year>.nc
+      axes: fesom2              # required: fesom2 / [alpha, beta, gamma] / geographic
+  ```
+
+  `axes` is never guessed: FESOM2 leaves `bolus_u`, `bolus_v` on its rotated grid although it turns the currents, and a wrong
+  value mostly gives no message, only a wrong direction. Ask for `namelist.config` (`alphaEuler`, `betaEuler`, `gammaEuler`)
+  and whether the files were turned afterwards or written through XIOS (`docs/eddy_velocity/axes.md`). It has time keys of its own;
+  the default is means stamped at the end. Stamps at the middle (newer FESOM2, variable `time_bounds`) need
+  `time_stamp: centre` + `time_window`, and nothing warns (`docs/eddy_velocity/time.md`). Refused with `w_source: zero`,
+  `modules.iceberg`, `modules.buoyancy.resuspend`.
 - Vertical mixing = `diffusion.az_enabled: true` + `az_const` (m^2/s; or
   `var_az` on FESOM2 z-levels, on FESOM-C sigma (a variable on nodes and
   interfaces: the eddy viscosity `snu` or the tracer diffusivity `Kv`, which

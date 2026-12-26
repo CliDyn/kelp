@@ -252,6 +252,8 @@ must name a velocity reference in `statistics.references` ([§5.6](places.md)).
 `I(u) − I(u_ref)` (in float64 from `rint(u / q_u)` minus the reference integer
 before testing `u_eddy`'s own bound), and likewise `v_eddy` with `q_v`. The bound
 of `u` (or `v`) is applied only when `u` (or `v`) is itself listed in `quantities`.
+These are deviations from a mean velocity you give. The eddy-induced velocity that a coarse model computes is another thing
+(`data.eddy_velocity`, [eddy_velocity.md](../eddy_velocity.md)); with it `u` and `v` are the sum of current and eddy part.
 
 **Matched validity.** Every sum and product of a `sums` item shares one valid
 count `n` per bin, so means and covariances always share one denominator by

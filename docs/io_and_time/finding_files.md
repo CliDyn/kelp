@@ -159,6 +159,9 @@ source file of `u` and `v` before they take the variables out of it:
   output with autorotate on;
 - no attribute, or only one of the two attributes: accepted, as before.
 
+The rule does not hold for `bolus_u`, `bolus_v` (`data.eddy_velocity`): FESOM2 leaves them on its rotated grid also when it
+turns the currents back ([eddy_velocity/axes.md](../eddy_velocity/axes.md)).
+
 The FESOM2 reader checks the single file or store and a separate `v` file, every
 yearly file of `u` and `v` in the multi-year layout (header only), and the `u*`
 and `v*` files of the directory case. The HEALPix reader applies the same rule to
