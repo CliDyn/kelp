@@ -28,7 +28,7 @@ from .._sides import (close_surface, refuse_other_times, side_stretch, velocity_
                       w_from_side_fluxes)
 from .._w_source import no_water_w
 from ._grid import (CENTRE, ETA, HEAD, MEANS, ON_U, ON_V, build_mesh, load_grid, means, outer_flow,
-                    span, velocity_name)
+                    refuse_flow_through_walls, span, velocity_name)
 
 TIME_DIMS = ("time",)
 #: ``schedule`` of a file of snapshots
@@ -226,7 +226,7 @@ class OceananigansReader:
     @staticmethod
     def check_run(mesh, config) -> None:
         """Refuse the keys of ``mode`` this reader does not act on, and a 3-D run on a file without
-        whole layers; warn of means whose window is not the interval between them."""
+        whole layers."""
         mode, rd = config.mode, mesh.reader_data
         bad = [f"mode.{key}" for key, wrong in (
             ("sigma_layer", mode.sigma_layer not in (None, 0)), ("sigma_mean", mode.sigma_mean),
@@ -238,15 +238,6 @@ class OceananigansReader:
             raise ValueError(f"mode.Fdrift3D: the grid of mesh.meshpath holds {rd.depth_c.size} "
                              f"level{'s'[:rd.depth_c.size != 1]} without both interfaces of each; a 3-D "
                              "run needs a file with all levels")
-        window, interval = rd.window
-        if config.data.time_averaging == "mean" and window and interval and window < interval:
-            early = 0.5 * (interval - window)
-            warnings.warn(
-                f"{HEAD}: the means are over {span(window)}, one every {span(interval)}; "
-                "data.time_averaging: mean takes the whole interval as their window and places them "
-                f"{span(early)} too early. Set instead data.time_stamp: instant, data.time_window: "
-                f"{interval / 3600.0:g} h and data.time_offset: -{window / 7200.0:g} h", RuntimeWarning,
-                stacklevel=2)
 
     @staticmethod
     def open_dataset(path, v_path=None, w_path=None, mode_cfg=None, scalar_paths=None,
@@ -320,6 +311,7 @@ class OceananigansReader:
         schedule = of_u.attrs.get("schedule")
         if schedule == MEANS or schedule in _SNAPSHOTS:
             data["u"].attrs["cell_methods"] = f"time: {'mean' if schedule == MEANS else 'point'}"
+        window, _ = means(of_u.attrs)
         for p, r in zip(files(path, "ncinput", HEAD), opened):
             if p in skipped and u_name in r.variables:
                 print(_said_of_means(r, skipped[p]))
@@ -331,6 +323,8 @@ class OceananigansReader:
         out = xr.Dataset(data, coords=coords)
         for role, name in (("u", u_name), ("v", v_name)):
             out[role].attrs["name_in_files"] = name
+        if window:
+            out.attrs["averaging_window"] = window      # places the means: readers.declared_window
         if sources:
             out.attrs["scalar_sources"] = json.dumps(sources)
         out.set_close(lambda: [r.close() for r in opened + v_opened + s_opened])
@@ -372,8 +366,8 @@ class OceananigansReader:
 
     @staticmethod
     def prepare(mesh, ds, *, mode_cfg=None, keep_gaps=False) -> None:
-        """Refuse records of another grid or of the wrong levels, warn of flow through an outer side
-        that was taken as a wall, read the first record."""
+        """Refuse records of another grid or of the wrong levels, and flow through an outer side
+        that was taken as a wall in one of up to six records; read the first record."""
         if keep_gaps:
             raise ValueError(f"{HEAD}: the speeds of the sea ice cannot be the velocity of the run: "
                              "this reader takes the currents of the model")
@@ -393,26 +387,31 @@ class OceananigansReader:
                 raise ValueError(f"{HEAD}: the levels of the velocities begin at {depth[0]:g} m, those of "
                                  f"mesh.meshpath at {rd.depth_c[0]:g} m: files of another grid, or not "
                                  "the top level, which a 2-D run uses")
-        flow = outer_flow(ds["u"], ds["v"], "west" not in rd.walls)
-        shut = {e: int(np.count_nonzero(flow[e][at])) for e, at in rd.walls.items()}
-        if any(shut.values()):
-            warnings.warn(f"{HEAD}: the speeds are 0 at the edge of the grid in mesh.meshpath, a wall, "
-                          "but not in data.ncinput: " + ", ".join(f"{e} {k} sides" for e, k in shut.items() if k)
-                          + ". They stay walls; for an open boundary give as mesh.meshpath a file in "
-                          "which water crosses it", RuntimeWarning, stacklevel=2)
+        for k in uneven_records(ds.sizes["time"]):
+            one = slice(k, k + 1)
+            flow = outer_flow(ds["u"][one], ds["v"][one], "west" not in rd.walls)
+            refuse_flow_through_walls({e: int(np.count_nonzero(flow[e][at])) for e, (_, at) in
+                                       rd.walls.items()}, ds["time"].values[k])
         OceananigansReader.read_velocities(ds, 0, mesh, mode_cfg)
 
     @staticmethod
     def read_velocities(ds, timestep, mesh, mode_cfg=None, diffusion=None, sample_vars=None,
                         velocity_float32=False) -> VelocityField:
         """One record.  Where the layers move, the speeds are times the thickness of the side now over
-        that at rest, so that they carry the transport of the model through the sides at rest."""
+        that at rest, so that they carry the transport of the model through the sides at rest.
+        Refused where water crosses a side that was taken as a wall."""
         rd, three_d = mesh.reader_data, bool(getattr(mode_cfg, "Fdrift3D", False))
         closed = (np.arange(ds.sizes["z"])[:, None] >= rd.side_levels if three_d
                   else rd.side_levels == 0)
+
+        def no_flow_through_walls(speeds):
+            refuse_flow_through_walls(
+                {e: int(np.count_nonzero(np.nan_to_num(np.atleast_2d(speeds)[:, at]).any(axis=0)))
+                 for e, (at, _) in rd.walls.items()}, ds["time"].values[timestep])
+
         u = side_speeds(ds, timestep, rd.u_ids, rd.v_ids, None, closed, head=HEAD, three_d=three_d,
                         dtype=np.float32 if velocity_float32 else np.float64,
-                        names=velocity_names(mode_cfg))
+                        names=velocity_names(mode_cfg), look=no_flow_through_walls)
         stretch = None
         if three_d and mesh.sides.moving is not None:
             stretch = _stretch(ds, timestep, mesh)

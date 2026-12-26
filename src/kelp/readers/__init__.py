@@ -1337,7 +1337,7 @@ def default_time_averaging(mesh_type: str) -> str:
     return "instant"
 
 
-def _shift_to_midpoints(file_times: np.ndarray) -> np.ndarray:
+def _shift_to_midpoints(file_times: np.ndarray, window: Optional[float] = None) -> np.ndarray:
     """Shift end-of-window timestamps to midpoints of averaging windows.
 
     For time-averaged output (e.g. monthly means), file timestamps mark
@@ -1348,6 +1348,9 @@ def _shift_to_midpoints(file_times: np.ndarray) -> np.ndarray:
     ----------
     file_times : np.ndarray
         Seconds-since-first-record, shape ``(N,)``.
+    window : float, optional
+        Length (s) of the windows where the files declare it (:func:`declared_window`): every
+        record then lies half of it before its stamp, whatever lies between the records.
 
     Returns
     -------
@@ -1356,6 +1359,8 @@ def _shift_to_midpoints(file_times: np.ndarray) -> np.ndarray:
         file_times[i]) / 2`` for ``i > 0``; ``shifted[0]`` is
         extrapolated using the first interval.
     """
+    if window is not None:
+        return file_times - 0.5 * window
     shifted = np.empty_like(file_times)
     if len(file_times) < 2:
         return file_times.copy()
@@ -1364,6 +1369,12 @@ def _shift_to_midpoints(file_times: np.ndarray) -> np.ndarray:
     # i == 0: extrapolate back by half the first interval
     shifted[0] = file_times[0] - 0.5 * (file_times[1] - file_times[0])
     return shifted
+
+
+def declared_window(ds) -> Optional[float]:
+    """The length (s) of the averaging windows that the files of a dataset declare: its attribute
+    ``averaging_window``, set by a reader whose files hold it; None without one."""
+    return ds.attrs.get("averaging_window")
 
 
 def resolved_time_averaging(config) -> Tuple[str, bool]:
@@ -1454,7 +1465,10 @@ def _stamps_centred(config, ds) -> Optional[bool]:
 def missing_mean_text(ds) -> Optional[str]:
     """The warning of the run's clock with ``time_averaging: mean``, which takes the interval to
     the record before as the averaging window, on an interval more than 1.5 times the usual one (a
-    missing record; months and years differ by less); None without one."""
+    missing record; months and years differ by less); None without one, or where the files declare
+    the window."""
+    if declared_window(ds) is not None:
+        return None
     times = extract_time_info(ds)[0]
     if times is None or len(times) < 3:
         return None
@@ -1533,18 +1547,19 @@ def averaging_warnings(config, ds) -> List[Tuple[str, type]]:
 
 def run_record_axis(file_times: Optional[np.ndarray], file_dt_detected: Optional[float],
                     n_time_total: int, *, time_averaging: str,
-                    file_dt: Optional[float] = None
+                    file_dt: Optional[float] = None, window: Optional[float] = None
                     ) -> Tuple[Optional[np.ndarray], Optional[float]]:
     """``(file_times, file_dt)`` of a run from the decoded time axis
     (:func:`extract_time_info`).
 
-    Under ``time_averaging: mean`` with more than one record the times move
-    to the window midpoints (:func:`_shift_to_midpoints`); a configured
+    Under ``time_averaging: mean`` the times move to the window midpoints
+    (:func:`_shift_to_midpoints`; ``window``: :func:`declared_window`), a
+    single record only with a declared window; a configured
     ``numerics.file_dt`` takes the place of the detected interval and, when
     the axis could not be decoded, spaces the records by it.
     """
-    if time_averaging == "mean" and file_times is not None and len(file_times) > 1:
-        file_times = _shift_to_midpoints(file_times)
+    if time_averaging == "mean" and file_times is not None:
+        file_times = _shift_to_midpoints(file_times, window)
     if file_dt is not None:
         if file_times is None:
             file_times = np.arange(n_time_total, dtype=np.float64) * file_dt
@@ -1764,8 +1779,8 @@ def run_clock_start(config, ds, *, dt: float
             raise ValueError(
                 f"data.time_averaging must be 'mean' or 'instant', got '{time_avg}'"
             )
-    if time_avg == "mean" and file_times is not None and len(file_times) > 1:
-        file_times = _shift_to_midpoints(file_times)
+    if time_avg == "mean" and file_times is not None:
+        file_times = _shift_to_midpoints(file_times, declared_window(ds))
     if config.numerics.file_dt is not None and file_times is None:
         file_times = (np.arange(n_time_total, dtype=np.float64)
                       * config.numerics.file_dt)
@@ -2084,9 +2099,11 @@ def run_lines(config, ds, *, file_times, n_time_total: int, start_idx: int,
     elif extract_time_info(ds)[0] is None:
         how = f"records {'numerics.file_dt' if file_times is not None else 'one step'} apart"
     elif n_time_total == 1:
-        how = f"one record, at its stamp ({averaging})"
+        windowed = averaging == "mean" and declared_window(ds) is not None
+        how = f"one record, at {'the centre of its window' if windowed else 'its stamp'} ({averaging})"
     elif averaging == "mean":
-        how = "records at the centres of their windows, half an interval before the stamps (mean)"
+        how = ("records at the centres of their windows, half "
+               f"{'an interval' if declared_window(ds) is None else 'a window'} before the stamps (mean)")
     else:
         how = f"records at their stamps ({averaging})"
     if epoch is None:
@@ -3097,7 +3114,7 @@ __all__ = [
     "exact_cycle",
     "default_time_averaging",
     "resolved_time_averaging",
-    "run_record_axis",
+    "declared_window", "run_record_axis",
     "run_auto_dt",
     "refuse_realization_starts",
     "refuse_step_grid_starts",

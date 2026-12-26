@@ -176,14 +176,33 @@ def test_walls_and_open_edges(tmp_path):
     assert ("walls: east, south; open: west (2 of 3 sides), north;") in Reader.mesh_layout(mesh)
 
 
-def test_flow_through_a_wall_of_the_grid_file_warns(tmp_path):
+def test_flow_through_a_wall_of_the_grid_file_is_refused(tmp_path):
     """The grid from a file of the start at rest, the speeds of another one cross its edge."""
     b = _box(np.full((3, 4), 60.0))
     u, v = np.zeros((1, 3, 3, 5)), np.zeros((1, 3, 4, 4))
     make(tmp_path / "grid.nc", b, u, v)
     make(tmp_path / "a.nc", b, u + 0.1, v)
-    with pytest.warns(RuntimeWarning, match="a wall, but not in data.ncinput: west 3 sides, east 3 sides"):
+    with pytest.raises(ValueError, match="west 3 sides, east 3 sides in the record of 2024-01-01.*, but the "
+                                         "speeds there are 0 in mesh.meshpath, a wall.*one record is enough"):
         _open(tmp_path / "grid.nc", data=str(tmp_path / "a.nc"))
+
+
+@pytest.mark.parametrize("three_d", [True, False])
+def test_flow_through_a_wall_in_a_later_record_is_refused(tmp_path, three_d):
+    """Water crosses the east edge in two of twelve records, none of them among the six that are
+    looked at: the run stops at the first of them, and does not close the edge.  The record given
+    as the grid file opens it.  Mutant: closed sides set to 0 without a look."""
+    b = _box(np.full((3, 4), 60.0))
+    u, v = np.zeros((12, 3, 3, 5)), np.zeros((12, 3, 4, 4))
+    u[8:10, :, :, 4] = 2.0
+    made = make(tmp_path / "a.nc", b, u, v)
+    mesh, ds, mode = _open(tmp_path / "a.nc", three_d=three_d)
+    assert not Reader.read_velocities(ds, 7, mesh, mode).u.any()
+    with pytest.raises(ValueError, match="east 3 sides in the record of 2024-01-01T08"):
+        Reader.read_velocities(ds, 8, mesh, mode)
+    made.isel(time=slice(8, 9)).to_netcdf(tmp_path / "grid.nc")
+    mesh, ds, mode = _open(tmp_path / "grid.nc", data=str(tmp_path / "a.nc"), three_d=three_d)
+    assert Reader.read_velocities(ds, 8, mesh, mode).u.max() == pytest.approx(2.0)
 
 
 def test_land_is_not_taken_from_zeros(tmp_path):
@@ -429,7 +448,8 @@ def test_means(tmp_path, capsys):
     np.testing.assert_array_equal(ds["time"], np.array(["2024-01-02", "2024-01-03", "2024-01-04"], "M8[ns]"))
     np.testing.assert_allclose(Reader.read_velocities(ds, 0, mesh, mode).u.max(), 1.0)
     from kelp.readers import extract_time_info, run_record_axis
-    times = run_record_axis(*extract_time_info(ds), 3, time_averaging="mean")[0]
+    times = run_record_axis(*extract_time_info(ds), 3, time_averaging="mean",
+                            window=ds.attrs["averaging_window"])[0]
     np.testing.assert_allclose(times, np.array([-0.5, 0.5, 1.5]) * DAY)         # from 2024-01-02
 
 
@@ -461,19 +481,33 @@ def test_means_taken_as_snapshots_warn(tmp_path, capsys):
     assert "are means, taken here as snapshots" in text
 
 
-def test_a_window_shorter_than_the_interval_warns(tmp_path):
-    """Means over 2 hours, once a day, lie 1 hour before their stamps, not 12; the options named in
-    the text put them there."""
-    _mean_file(tmp_path, window=2 * HOUR)
-    config = load_config(str(_yaml(tmp_path, data={"time_averaging": "mean"})))
-    mesh = load_run_mesh(Reader, config)
-    with pytest.warns(RuntimeWarning, match="over 2 hours, one every 1 day.*11 hours too early") as told:
-        Reader.check_run(mesh, config)
-    text = str(told[0].message)
-    keys = dict(re.findall(r"data\.(time_stamp|time_window|time_offset): ([^,]+?)(?:,| and|$)", text))
-    config = load_config(str(_yaml(tmp_path, data={"time_averaging": "unset", **keys})))
-    time = _open_run_dataset(Reader, mesh, config)["time"]
-    assert time.values[0] == np.datetime64("2024-01-01T23:00")
+@pytest.mark.parametrize("days, window, first", [
+    ((0, 1), DAY, "2024-01-01T12"), ((0, 1, 3), DAY, "2024-01-01T12"),
+    (range(4), 2 * HOUR, "2024-01-01T23")], ids=["one mean", "a missing mean", "a short window"])
+def test_the_window_of_the_file_places_the_means(tmp_path, capsys, days, window, first):
+    """Half the window that the file declares before the stamp, whatever lies between the records;
+    so do ``kelp info``, a start by date and the statistics' reference velocity.
+    Mutant: half the interval to the record before."""
+    from kelp.readers import run_clock_start
+    _mean_file(tmp_path, window=window, days=days)
+    path = _yaml(tmp_path, data={"time_averaging": "mean", "output_path": "run.nc"},
+                 time={"on_exhausted": "cycle", "n_steps": 1})
+    with warnings.catch_warnings(record=True) as told:
+        warnings.simplefilter("always")
+        assert kelp(["info", str(path)]) == 0
+        said = capsys.readouterr()
+        assert kelp(["run", str(path)]) == 0
+    assert "too early" not in said.err + "".join(str(w.message) for w in told)
+    run, = (x for x in said.out.splitlines() if x.startswith("  Run:"))
+    assert f"{first[:10]} {first[11:]}:00:00 -> " in run
+    assert run.endswith("one record, at the centre of its window (mean)" if len(days) == 2 else
+                        "records at the centres of their windows, half a window before the stamps (mean)")
+    with xr.open_dataset(tmp_path / "run.nc") as ds:
+        assert ds["time"].values[0] == np.datetime64(first) + np.timedelta64(600, "s")
+    config = load_config(str(path))
+    opened = _open_run_dataset(Reader, load_run_mesh(Reader, config), config)
+    raw = (opened["time"].values - opened["time"].values[0]) / np.timedelta64(1, "s")
+    np.testing.assert_allclose(run_clock_start(config, opened, dt=600.0)[0], raw - window / 2)
 
 
 # ---------------------------------------------------------------------------

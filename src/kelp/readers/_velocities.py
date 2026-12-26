@@ -9,6 +9,7 @@ the method ``velocity_variables(ds, mode_cfg)``.  What neither says is left out.
 from __future__ import annotations
 
 import inspect
+import os
 import re
 from glob import glob
 from pathlib import Path
@@ -34,9 +35,25 @@ def _variables(reader, ds, mode_cfg) -> Dict[str, Tuple[str, str]]:
             if role in ds.variables and "name_in_files" in ds[role].attrs}
 
 
-def _file(reader, da, role: str, data_cfg) -> Optional[str]:
-    """The base name of the file a variable comes from, with its folder when the configuration
-    names that one; None when it is not known."""
+def _path(da, role: str, data_cfg) -> Path:
+    """The file a variable comes from, else what the configuration gives for it."""
+    return Path(os.path.abspath(str(da.encoding.get("source") or getattr(data_cfg, f"ncinput_{role}", "")
+                                    or data_cfg.ncinput)))
+
+
+def _called(path: Path, others) -> str:
+    """The end of ``path`` that no other one of ``others`` has: its name, with folders where
+    needed."""
+    for n in range(1, len(path.parts)):
+        end = path.parts[-n:]
+        if all(o == path or o.parts[-n:] != end for o in others):
+            break
+    return "/".join(end)
+
+
+def _file(reader, da, role: str, data_cfg, called: str) -> Optional[str]:
+    """The name of the file a variable comes from (``called``, :func:`_called`), with its folder
+    when the configuration names that one; None when it is not known."""
     own = getattr(data_cfg, f"ncinput_{role}", "")
     spec = own or data_cfg.ncinput
     several = isinstance(spec, (list, tuple)) or any(c in str(spec) for c in "*?[")
@@ -45,15 +62,15 @@ def _file(reader, da, role: str, data_cfg) -> Optional[str]:
         source, folder = Path(str(source)), Path(str(spec))
         if several:
             n = sum(len(glob(str(s))) for s in ([spec] if isinstance(spec, str) else spec))
-            return source.name + (", the first of its files" if n > 1 else "")
+            return called + (", the first of its files" if n > 1 else "")
         if source.parent != folder:
-            return source.name
+            return called
         years = re.sub(r"\d{4}(?=\.(nc|zarr)$)", "[0-9]" * 4, source.name)      # one file a year
         first = ", the first of its files" if len(list(folder.glob(years))) > 1 else ""
         return f"{source.name}{first} in {folder.name}/"
     if several or (not own and role != "w" and "u_path" in inspect.signature(reader.open_dataset).parameters):
         return None             # one of several files, or beside those of data.ncinput
-    return Path(str(spec)).name
+    return called
 
 
 def velocity_line(reader, ds, config) -> Optional[str]:
@@ -72,7 +89,9 @@ def velocity_line(reader, ds, config) -> Optional[str]:
         None when the reader names no velocity.
     """
     mode, found, parts = config.mode, _variables(reader, ds, config.mode), []
-    files = {role: _file(reader, ds[name], role, config.data) for role, (name, _) in found.items()}
+    paths = {role: _path(ds[name], role, config.data) for role, (name, _) in found.items()}
+    files = {role: _file(reader, ds[name], role, config.data, _called(paths[role], paths.values()))
+             for role, (name, _) in found.items()}
     for role in "uv":
         if role in found:
             alone = role == "v" or files.get("v") != files["u"]

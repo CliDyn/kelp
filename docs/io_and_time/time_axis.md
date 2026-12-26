@@ -80,7 +80,8 @@ at the *end* of the window. But the velocity that average best represents is the
 one at the *middle* of the window. So when `data.time_averaging` is set to
 `"mean"`, `_shift_to_midpoints` moves every timestamp back to the midpoint of its
 window — record `i` is re-timed to halfway between records `i-1` and `i`, and the
-very first record is extrapolated back by half the first interval. Setting
+very first record is extrapolated back by half the first interval. Where the files declare the length of
+the window (Oceananigans), every record moves back by half of it instead, a single one too. Setting
 `time_averaging` to `"instant"` (snapshots that already represent a single
 instant) skips the shift. If the key is left unset, the tracker warns and guesses
 a sensible default for the model family; `lonlat_centre` guesses nothing and requires
