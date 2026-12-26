@@ -1503,6 +1503,75 @@ resume:
   - src/kelp/resume.py
   doc: docs/running.md
   verified_at: a85431d
+roms:
+  code:
+  - src/kelp/readers/roms/reader.py:RomsReader
+  - src/kelp/readers/roms/_grid.py:load_grid
+  - src/kelp/readers/roms/_grid.py:build_mesh
+  - src/kelp/readers/roms/_declare.py
+  doc: docs/roms.md
+  verified_at: 0b2bfeb6
+roms_edges:
+  code:
+  - src/kelp/readers/roms/_grid.py:load_grid
+  - src/kelp/readers/roms/_grid.py:build_mesh
+  doc: docs/roms/edges.md
+  verified_at: 0b2bfeb6
+roms_files:
+  code:
+  - src/kelp/readers/roms/_grid.py:load_grid
+  - src/kelp/readers/roms/reader.py:RomsReader
+  doc: docs/roms/files.md
+  verified_at: 0b2bfeb6
+roms_hood_canal:
+  code:
+  - examples/config_roms.yaml
+  - src/kelp/readers/roms/reader.py:RomsReader
+  doc: docs/roms/hood_canal.md
+  verified_at: 0b2bfeb6
+roms_layers:
+  code:
+  - src/kelp/readers/roms/_grid.py:Layers
+  - src/kelp/readers/roms/reader.py:RomsReader
+  - src/kelp/core/side_grid.py:TerrainSides
+  - src/kelp/readers/_sides.py:vertical_velocity
+  doc: docs/roms/layers.md
+  verified_at: 0b2bfeb6
+roms_mixing:
+  code:
+  - src/kelp/readers/roms/reader.py:RomsReader
+  - src/kelp/readers/_sides.py:az_at_interfaces
+  - src/kelp/numerics/diffusion.py:az_field_kick
+  doc: docs/roms/mixing.md
+  verified_at: 0b2bfeb6
+roms_modules:
+  code:
+  - src/kelp/engine/capabilities.py
+  - src/kelp/core/side_grid.py:TerrainSides
+  doc: docs/roms/modules.md
+  verified_at: 0b2bfeb6
+roms_refusals:
+  code:
+  - src/kelp/readers/roms/_grid.py:load_grid
+  - src/kelp/readers/roms/_grid.py:build_mesh
+  - src/kelp/readers/roms/reader.py:RomsReader
+  - src/kelp/side_checks.py:refuse_run
+  doc: docs/roms/refusals.md
+  verified_at: 0b2bfeb6
+roms_time_step:
+  code:
+  - src/kelp/numerics/side_velocity.py:side_step_3d
+  - examples/config_roms.yaml
+  doc: docs/roms/time_step.md
+  verified_at: 0b2bfeb6
+roms_validation:
+  code:
+  - tests/test_roms_reader.py
+  - tests/_roms_files.py
+  - tests/test_terrain_layers.py
+  - tests/test_terrain_modules.py
+  doc: docs/roms/validation.md
+  verified_at: 0b2bfeb6
 running:
   code:
   - src/kelp/tracking.py:run_tracking

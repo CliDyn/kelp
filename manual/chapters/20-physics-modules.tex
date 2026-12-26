@@ -1743,7 +1743,7 @@ Richardson-extrapolated Eulerian advection--diffusion solution).
 \section{Physics Modules on Side-Velocity (C-Grid) Meshes}\label{sec:mod-sides}
 
 On a side-velocity mesh (\code{Mesh.sides}, such as NEMO with \conf{mesh.nemo\_grid: cgrid}, MITgcm,
-Oceananigans or \code{lonlat\_centre}; \cref{sec:mesh-sides}), depths, layer thicknesses, and cell tracers belong to the containing tracer cell
+Oceananigans, ROMS or \code{lonlat\_centre}; \cref{sec:mesh-sides}), depths, layer thicknesses, and cell tracers belong to the containing tracer cell
 rather than to its corner nodes. Three-dimensional runs support \conf{buoyancy} (constant speeds and settling
 laws), \conf{dvm}, \conf{biofouling}, \conf{regulated\_sinking}, \conf{bgc\_traits}, \conf{windage},
 \conf{stokes} (\code{source: waves}), \conf{oil} (\cref{ch:oil}), \conf{sea\_ice} (\code{mode: two\_state}
@@ -1756,15 +1756,16 @@ with a \code{nemo} or \code{mitgcm} sea-ice stream), and \conf{iceberg} (alone, 
 three-dimensional runs support beaching (\conf{numerics.beaching} with \conf{on\_failure} in \conf{criteria};
 \cref{sec:life-beach}). Three-dimensional runs also support uniform isotropic horizontal diffusion
 (\conf{kh\_zonal} $= \conf{kh\_meridional}$ with shrunk partial cells) and vertical mixing $A_z$
-(\conf{az\_const} on every side-velocity reader, and W-point \conf{var\_az} on NEMO \conf{cgrid};
+(\conf{az\_const} on every side-velocity reader, W-point \conf{var\_az} on NEMO \conf{cgrid}, and \code{AKs} or \code{AKt} on ROMS;
 \cref{ch:diffusion}). Still refused on a side-velocity mesh are \conf{iceberg} with diffusion or another
 module or \conf{boundaries\_as\_coast: true}, \conf{sea\_ice} (\code{mode: pure}) in 3-D or with diffusion,
 beaching without \conf{on\_failure} or with \conf{depth}/\conf{use\_eta}/\conf{dry\_mask\_var}/\conf{zone\_depth},
 unequal $K_h$ or porous partial cells with 3-D diffusion, \conf{em}/\conf{m1} diffusion, \conf{rk45},
 \conf{pchip}, \conf{mode.uv\_vertical: linear} with a module that adds a velocity (as on every mesh; \cref{sec:vert-uvdepth}), and plain (non-ice) auxiliary fields on C-grid stream readers (\code{nemo} and \code{mitgcm}
 streams carry sea ice on the run's own mesh alone; use \code{cf\_latlon} for wind, waves, light, or other
-scalars). Oceananigans and \code{lonlat\_centre} give no sea-ice stream, so \conf{sea\_ice}, the ice options of \conf{oil} and
-\conf{iceberg} with an \conf{ice\_stream} do not run on their meshes.
+scalars). Oceananigans, ROMS and \code{lonlat\_centre} give no sea-ice stream, so \conf{sea\_ice}, the ice options of \conf{oil} and
+\conf{iceberg} with an \conf{ice\_stream} do not run on their meshes. On the layers of ROMS, which follow the bottom, one capability row, \code{side\_terrain}, admits the modules of a
+three-dimensional run; an iceberg is refused there (\srcfile{docs/roms/modules.md}).
 
 \paragraph{Fields of the cell.}
 Scalars of the run's own output read once per step by a module (temperature, salinity, nitrate, plankton)

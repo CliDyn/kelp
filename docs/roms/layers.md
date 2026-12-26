@@ -1,0 +1,69 @@
+# ROMS and CROCO: layers that follow the bottom and the tide
+
+> **Covers:** how the layers move, what a depth in metres means, seeds in shallow water, how the vertical velocity is made and why `w` of the files is not used, 2-D runs.
+> **Does not cover:** what changes in the statistics and the output with moving layers ([nemo/moving_layers.md](../nemo/moving_layers.md) §4a).
+> **Index of the guide:** [roms.md](../roms.md); the sections keep their numbers over all its pages.
+> **Code:** `src/kelp/readers/roms/_grid.py:Layers`, `src/kelp/readers/roms/reader.py:RomsReader`, `src/kelp/core/side_grid.py:TerrainSides`, `src/kelp/readers/_sides.py:vertical_velocity`.
+> **Verified at:** see `docs/doc_map.yaml` (stamped via check_doc_sync --bless).
+
+## 4. Layers, depth and vertical velocity
+
+### The layers move, always
+
+In a 3-D run all layers of a column are stretched by one factor when the sea surface moves:
+
+`J = 1 + zeta / h`
+
+`h` is the depth at rest. This is what the model does itself, with both values of `Vtransform` (Shchepetkin and McWilliams, 2005). There is no key for it and it cannot be switched
+off, so `zeta` must be in the files. `kelp info` prints the smallest and largest `J` in up to six records:
+
+```
+moving layers: J from 0.50905 to 1.36389 (6 of 24 records), ...
+```
+
+A value far below 1 belongs to shallow water at low tide. Here it is a cell of 4 m.
+
+### What depth means
+
+**Every depth in metres counts from the sea surface of that moment, positive down**: in the seeds, in the output variable `z`, in the statistics and in the physics modules.
+The bed lies at `h + zeta`, not at `h`.
+
+- A particle that only drifts keeps its place among the layers. Its `z` rises and falls with the tide.
+- When it drifts over a slope, its `z` changes too, because the layers follow the bottom. The change comes in small steps from cell to cell.
+- To get the height above the zero of the model, take `zeta - z` with `zeta` of the cell at that time. `zeta` can be sampled along the track (`mode.sample_vars`).
+- To know the layer of a particle, divide `z` by `J` and compare with the depths at rest.
+
+### Seeds
+
+- **A seed at a depth between `h + zeta` and `h` lies below the bed at low water.** It does not move, and it does not come back into the water by itself when the tide rises. Take
+  `h + zeta` of the record at the release as the largest depth, as the script in [hood_canal.md](hood_canal.md) §3 does.
+- `kelp info` and `kelp run` count the seeds below the bed with the sea surface of the first record of the run. The warning says how many of them would be in the water
+  with the surface at rest. Later pulses start at another water level and are not looked at.
+- With a physics module that moves particles up or down, or with diffusion, such a particle is put onto the bed and goes on from there.
+
+### Vertical velocity
+
+KELP computes the flow through the layers from the flow through the sides of each cell, as the model does for its own tracers. It is zero at the sea surface and at the bed.
+
+**`w` of the files is another quantity.** It is the full vertical speed in metres per second. It holds the motion along the sloping layers and the rise and fall of the surface. KELP has both already,
+because the layers of the particle do them. With `w` of the files they would count twice. In four records of Hood Canal that error is 44 to 81 % of `w` (rms, all cells). So `data.ncinput_w`, `mode.var_w`
+and `mode.w_source: file` are refused. `mode.w_source: zero` is allowed: then the water does not flow through the layers.
+
+The way back was checked too: the computed flow plus the motion of the layers gives `w` of the files to 1 to 3 % ([validation.md](validation.md) §10).
+
+The output variable `vel_w` is the flow through the layers, positive down. It is not `dz/dt` of the particle.
+
+### Speeds between the centres of the layers
+
+By default `u` and `v` are constant within a layer. `mode.uv_vertical: linear` draws straight lines between the centres of the layers ([vertical.md](../vertical.md) §2.1 says when to
+take which). It is refused together with `windage`, `stokes` and `oil`. It was not compared on real ROMS files.
+
+### 2-D runs
+
+With `mode.Fdrift2D: true` a run takes the top layer and stays in it. Nothing about the layers is read, so `zeta`, `Vtransform` and `Cs_w` may be missing, and
+output with cells that fall dry is accepted. The reader does not check then whether a cell is dry. `mode.sigma_layer` and `mode.sigma_mean` are refused.
+
+**Reference**
+
+- Shchepetkin, A. F., & McWilliams, J. C. (2005). The regional oceanic modeling system (ROMS): a split-explicit, free-surface, topography-following-coordinate
+  oceanic model. *Ocean Modelling*, 9(4), 347-404. https://doi.org/10.1016/j.ocemod.2004.08.002

@@ -159,6 +159,24 @@ node fallback (least squares within 10 % of it on the coarse mesh; barycentric
 strictly better than nearest and idw on the fine one), turning a physical
 conservation law into a numerical ranking.
 
+### ROMS: output of a tidal fjord
+
+`mesh.type: roms` was run on hourly output of Hood Canal (cells of 200 m, 30 layers, tides of 3.5 m; data: https://doi.org/10.5281/zenodo.10810102,
+CC BY 4.0) and compared with an independent program that follows volume fluxes in the moving layers (after Blanke and Raynaud, 1997). 2000 particles at all depths, 23 hours,
+step 60 s, positions every hour. A particle moved 1.5 km (median).
+
+| Positions | Distance, km: median | 90 % | 99 % | Depth, m: median |
+|---|---|---|---|---|
+| before a particle met the coast or thin layers | 0.002 | 0.15 | 2.1 | 0.04 |
+| after a cell at the coast or at the edge | 0.011 | 0.73 | 4.3 | 0.06 |
+| after a cell with layers below 0.5 m | 0.010 | 0.66 | 3.7 | 0.03 |
+
+- The computed flow through the layers plus the motion of the layers gives `w` of the files to 1 to 3 % (rms).
+- Vertical mixing with `AKs` of the files keeps an evenly mixed water column even within chance (5000 particles, 23 hours).
+- Files of CROCO, of the UCLA version and of ROMS-AGRIF were tried as synthetic files only.
+
+The other checks, the errors against the time step and what was not tried: [roms/validation.md](roms/validation.md) §10, [roms/time_step.md](roms/time_step.md) §5.
+
 ### Readers for Oceananigans and for currents at cell centres
 
 `mesh.type: oceananigans` and `mesh.type: lonlat_centre` were tested on synthetic files with a known answer

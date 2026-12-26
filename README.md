@@ -20,7 +20,7 @@ to a common grid such as the equal-area HEALPix grid.
 KELP is a particle tracker for such output, written in Python with compiled
 kernels. It reads triangular meshes, mixed meshes of triangles and
 quadrilaterals, among them those of the FESOM family, HEALPix stores, the C-grid
-output of NEMO, MITgcm and Oceananigans (ORCA family, global periodic grids, and
+output of NEMO, MITgcm, Oceananigans and ROMS (ORCA family, global periodic grids, and
 regional configurations), and currents given at the cell centres of a
 longitude-latitude grid, such as Copernicus Marine products. One
 set of compiled time-stepping kernels serves all of them, with fixed depth levels or
@@ -71,6 +71,7 @@ traps we have already walked into.
 | `kelp-nemo` | adapt NEMO output (mesh_mask / domain_cfg, file names, halos, folds, crops, partial cells) to a config |
 | `kelp-mitgcm` | adapt MITgcm output (joined mnc or xmitgcm files, split grid merging, time stamps, partial cells) to a config |
 | `kelp-oceananigans` | say what an Oceananigans run must write, and adapt its output (moving layers, dates, averages, open boundaries) to a config |
+| `kelp-roms` | adapt ROMS or CROCO output (layers that follow the bottom and the tide, transform of the vertical, rivers, vertical mixing) to a config |
 | `kelp-lonlat` | download and use currents at the cell centres of a lon-lat grid, such as Copernicus Marine products (time stamps, sea floor, products without w) |
 
 The skills are written for [Claude Code](https://claude.com/claude-code), which
@@ -315,7 +316,7 @@ annotated template: [`config.yaml`](config.yaml).
 | `kh_eval_position` | `end` | `split_rk` only: sample Kh at `start` or `end` of the step |
 | `az_enabled` | `false` | vertical Az diffusion (3D only): Itô-drift kick with reflective surface/bottom boundaries |
 | `az_const` | `0.0` | constant vertical diffusivity (m²/s), used when `var_az` unset |
-| `var_az` | `null` | dataset Az variable, e.g. FESOM2 `Av` or NEMO `cgrid` W-point `votkeavt`/`avt`/`difvho` (FESOM2 z-level and NEMO `cgrid` 3-D runs) |
+| `var_az` | `null` | dataset Az variable, e.g. FESOM2 `Av` or NEMO `cgrid` W-point `votkeavt`/`avt`/`difvho`, or ROMS `AKs`/`AKt` (FESOM2 z-level, NEMO `cgrid` 3-D and ROMS 3-D runs) |
 
 `numerics.beaching` (`enabled: false` → byte-identical to no beaching):
 
@@ -338,14 +339,15 @@ annotated template: [`config.yaml`](config.yaml).
 
 | Key | Default | Meaning |
 |-----|---------|---------|
-| `type` | `fesomc` | **required**: `fesomc` / `fesom2` / `fesom14` / `nemo` / `mitgcm` / `oceananigans` / `lonlat_centre` / `healpix` |
-| `meshpath` | `""` | **required**: mesh-diag `.nc` / `.zarr` / ASCII dir (FESOM2); single NetCDF (FESOM-C); ASCII mesh dir, or level-wise data with cell polygons (FESOM 1.4 — the triangles are recovered from the polygons); `mesh_mask.nc`/`domain_cfg.nc` (NEMO); single NetCDF/Zarr grid file with `XG`/`YG`/`hFac*`/`dxG`/`dyG`/`drF`/`rA` (MITgcm — may be the data file itself); an output file with the grid (Oceananigans); the static file with `deptho` (`lonlat_centre`, required in 3-D only); the u/v data store itself (HEALPix — the mesh is derived from the data) |
+| `type` | `fesomc` | **required**: `fesomc` / `fesom2` / `fesom14` / `nemo` / `mitgcm` / `oceananigans` / `roms` / `lonlat_centre` / `healpix` |
+| `meshpath` | `""` | **required**: mesh-diag `.nc` / `.zarr` / ASCII dir (FESOM2); single NetCDF (FESOM-C); ASCII mesh dir, or level-wise data with cell polygons (FESOM 1.4 — the triangles are recovered from the polygons); `mesh_mask.nc`/`domain_cfg.nc` (NEMO); single NetCDF/Zarr grid file with `XG`/`YG`/`hFac*`/`dxG`/`dyG`/`drF`/`rA` (MITgcm — may be the data file itself); an output file with the grid (Oceananigans); a history file or the grid file (ROMS); the static file with `deptho` (`lonlat_centre`, required in 3-D only); the u/v data store itself (HEALPix — the mesh is derived from the data) |
 | `r_earth` | `null` (family default) | Earth radius (m); set only to match a non-default model build |
-| `rotation` | `null` | FESOM2 + HEALPix + FESOM 1.4 + NEMO (`nemo_grid: cgrid`) + MITgcm + Oceananigans + `lonlat_centre`: pole-safe rotated frame — `null` / `fesom2` / `[α, β, γ]` (deg) |
+| `rotation` | `null` | FESOM2 + HEALPix + FESOM 1.4 + NEMO (`nemo_grid: cgrid`) + MITgcm + Oceananigans + ROMS + `lonlat_centre`: pole-safe rotated frame — `null` / `fesom2` / `[α, β, γ]` (deg) |
 | `nemo_grid` | `tpoint` | NEMO only: `tpoint` (2-D, E/N-aligned grids) / `cgrid` (exact C-grid, 2-D and 3-D, global ORCA; `docs/nemo.md`) |
 | `nemo_partial_cells` | `shrunk` | NEMO C-grid 3-D (`nemo_grid: cgrid`): metres of a partial bottom cell, `shrunk` (NEMO <= 4.2) / `porous` (NEMO 5) |
 | `moving_layers` | `auto` | NEMO `cgrid` and Oceananigans, 3-D: `auto` (the layers move with the sea surface when the files show it) / `off` |
-| `time_origin` | `null` | Oceananigans only: the date of second 0 of the model clock, for files without `start_date` |
+| `time_origin` | `null` | Oceananigans and ROMS: the date of second 0 of the model clock, for files without `start_date` (Oceananigans) or with a clock without a date (ROMS, CROCO) |
+| `vertical_transform` | `null` | ROMS only, 3-D: `1` or `2`, the `Vtransform` of the model run, for files that do not say it |
 | `input_rotation` | `null` | FESOM 1.4 only: `[α, β, γ]` (deg) of the rotated frame an ASCII mesh is stored in (rotated back to geographic on load) |
 | `grid_hash_cell_size` | `null` (rule) | nearest-node hash cell (deg); `null` = chosen by `grid_hash_cell_rule` |
 | `grid_hash_cell_rule` | `occupancy` | `occupancy` (measured choice) / `legacy` (the reader's mean-spacing cell) |
@@ -359,12 +361,12 @@ annotated template: [`config.yaml`](config.yaml).
 
 | Key | Default | Meaning |
 |-----|---------|---------|
-| `ncinput` | `""` | **required**: velocity file or directory (u-file if split); NEMO: a file, glob or list of grid_T files; MITgcm: a file, glob or list of joined `mnc` or `xmitgcm` files; Oceananigans, `lonlat_centre`: a file, glob or list |
+| `ncinput` | `""` | **required**: velocity file or directory (u-file if split); NEMO: a file, glob or list of grid_T files; MITgcm: a file, glob or list of joined `mnc` or `xmitgcm` files; Oceananigans, ROMS, `lonlat_centre`: a file, glob or list |
 | `ncinput_u` | `""` | separate u file(s) for readers whose `open_dataset` accepts `u_path` (NEMO: grid_U file(s) when their names lack the `grid_T` token) |
-| `ncinput_v` | `""` | separate v file (NEMO, MITgcm, Oceananigans, `lonlat_centre`: a file, glob or list; HEALPix: v's own store) |
-| `ncinput_w` | `""` | separate w file (3D); refused for `nemo`, `mitgcm` and `oceananigans` (W from continuity) and with `mode.w_source: zero`; HEALPix: a w-only store, e.g. from `utils/reconstruct_w_healpix.py` |
+| `ncinput_v` | `""` | separate v file (NEMO, MITgcm, Oceananigans, ROMS, `lonlat_centre`: a file, glob or list; HEALPix: v's own store) |
+| `ncinput_w` | `""` | separate w file (3D); refused for `nemo`, `mitgcm`, `oceananigans` and `roms` (W from continuity) and with `mode.w_source: zero`; HEALPix: a w-only store, e.g. from `utils/reconstruct_w_healpix.py` |
 | `ncinput_eta` | `""` | separate SSH store (HEALPix two-store recipes) |
-| `ncinput_scalars` | `""` | HEALPix, NEMO `cgrid`, MITgcm, Oceananigans, `lonlat_centre`: separate file(s), glob(s), or store(s) for sampled scalars, module primary scalars, HEALPix beaching dry masks, and NEMO `cgrid` `grid_W` files for `diffusion.var_az` |
+| `ncinput_scalars` | `""` | HEALPix, NEMO `cgrid`, MITgcm, Oceananigans, ROMS, `lonlat_centre`: separate file(s), glob(s), or store(s) for sampled scalars, module primary scalars, HEALPix beaching dry masks, and files for `diffusion.var_az` (NEMO `cgrid` `grid_W`, ROMS) |
 | `inicloud` | `""` | **required**: seeds, one `lon lat [depth] [release_sec] [weight] [cluster]` per line (the weight only for `statistics.weights`, the cluster id only for `statistics.pairs`) |
 | `particle_offset` | `null` | global index of the file's first particle in a sharded release (default: the shard file's header, else 0) |
 | `output_path` | `""` | `.nc` → NetCDF, `.zarr` → Zarr; empty = in-memory only |
@@ -463,7 +465,7 @@ the validation campaign and the `-m slow` cross-checks against Parcels.
 
 - **2D and 3D tracking**, forward or backward, on FESOM2 meshes (fixed depth
   levels), FESOM-C meshes (terrain-following sigma layers), FESOM 1.4 output,
-  HEALPix stores, NEMO, MITgcm and Oceananigans C-grid output, and currents at
+  HEALPix stores, NEMO, MITgcm, Oceananigans and ROMS C-grid output, and currents at
   the cell centres of a longitude-latitude grid (next bullets). An archive
   without a vertical velocity runs in 3-D with `mode.w_source: zero`
   ([`docs/vertical.md`](docs/vertical.md) §3.1).
@@ -512,6 +514,12 @@ the validation campaign and the `-m slow` cross-checks against Parcels.
   layers at rest or moving with the sea surface, open boundaries, averages and
   snapshots. Tested on synthetic files so far
   ([`docs/oceananigans.md`](docs/oceananigans.md)).
+- **ROMS reader** (`mesh.type: roms`) — history and average files of ROMS, 2D and
+  3D, on layers that follow the bottom and move with the sea surface, W from
+  continuity, rivers and open edges, vertical mixing from `AKs` or `AKt`.
+  Compared with independent tracks on output of a tidal fjord; files of CROCO and
+  of the UCLA version were tried as synthetic files only
+  ([`docs/roms.md`](docs/roms.md)).
 - **Currents at cell centres** (`mesh.type: lonlat_centre`) — eastward and
   northward velocity on the same points of a longitude-latitude grid, such as
   the products of Copernicus Marine: 2D and 3D, sea floor from the static file,
@@ -555,7 +563,7 @@ the validation campaign and the `-m slow` cross-checks against Parcels.
 - **Physics modules** (`modules:`) — processes that act on the particles beside the
   current. A run without this section is unchanged; several modules can run
   together, and `kelp info` names every combination that is refused (for the
-  modules running on NEMO, MITgcm, Oceananigans and `lonlat_centre` meshes in 2-D and 3-D, see
+  modules running on NEMO, MITgcm, Oceananigans, ROMS and `lonlat_centre` meshes in 2-D and 3-D, see
   [`docs/cgrid_modules.md`](docs/cgrid_modules.md)).
   - `sea_ice` — drift with the sea ice until it melts, or two states with
     freezing in and release; landfast ice ([`docs/sea_ice.md`](docs/sea_ice.md)).

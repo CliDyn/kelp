@@ -6,7 +6,7 @@ description: Use when the user describes a KELP tracking experiment to set up or
 # Setting up and launching a KELP run from a task
 
 From a described experiment to **seeds → config → run command**. The YAML itself is written with the skill
-**kelp-config**; model input is prepared with **kelp-nemo**, **kelp-mitgcm**, **kelp-oceananigans**, and currents at the cell
+**kelp-config**; model input is prepared with **kelp-nemo**, **kelp-mitgcm**, **kelp-oceananigans**, **kelp-roms**, and currents at the cell
 centres of a lon-lat grid (Copernicus Marine) with **kelp-lonlat**; what a key means stands in
 `docs/configuration.md`, what a run costs in `docs/performance.md`.
 
@@ -50,7 +50,7 @@ gate (ask, then wait for an explicit yes) holds for every run.
 | a duration + cadence | `dt` (how to choose: [references/knobs.md](references/knobs.md)), `n_steps`, `temporal_interp`, `on_exhausted` |
 | a run longer than one job's wall clock | the same command in repeated jobs: `kelp run config.yaml --resume --max-wall <budget>` (exit 75 = stopped with a checkpoint, run again; 0 = done); several shards in one job add `--stop-every N` (step 3, "Run longer than one job's wall clock") |
 | "how deep do they get" / subduction / any depth statistic | `mode.max_levels: null` (full column) — `max_levels` is a RAM lever that inserts an artificial bottom and CLAMPS exactly the quantity measured; never trim it "to save time" (it saves none) |
-| "vertical mixing" / "how deep" with turbulence | `diffusion.az_enabled: true` + `az_const` (3-D only, composes with `uniform`/split; `var_az` field on FESOM2 z-levels and NEMO `cgrid` W points via `data.ncinput_scalars`, constant `az_const` on MITgcm and others) -- a second experiment after the deterministic one, never in a dt comparison |
+| "vertical mixing" / "how deep" with turbulence | `diffusion.az_enabled: true` + `az_const` (3-D only, composes with `uniform`/split; `var_az` field on FESOM2 z-levels, NEMO `cgrid` W points via `data.ncinput_scalars` and ROMS `AKs`, constant `az_const` on MITgcm and others) -- a second experiment after the deterministic one, never in a dt comparison |
 | sinking, rising, swimming, fouled, oily, frozen-in, melting or dying particles, wind and waves | `modules:` — skill **kelp-modules** |
 | iceberg grounding on a finer sea-bed relief than the ocean mesh | `data.maps` + `modules.iceberg.bed_map` — skill **kelp-modules** (`references/iceberg.md`) and `docs/iceberg/bed_map.md` §15 |
 | a number, map or transport that the task fixes before the run | `statistics:` — [references/which-statistic.md](references/which-statistic.md); a question decided after the run needs the trajectories |

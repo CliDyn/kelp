@@ -108,7 +108,7 @@ forcing.
 Models like FESOM2 write time-averaged output (e.g. monthly means) timestamped at
 the **end** of the averaging window. Set `time_averaging: mean` to shift each
 timestamp to the window midpoint; `instant` for snapshots. If unset, KELP
-warns and suggests a default by mesh type (FESOM2, HEALPix, and MITgcm → `mean`, FESOM-C, NEMO and Oceananigans → `instant`; for MITgcm state files and snapshots set `instant`, for averages of Oceananigans `mean`). `lonlat_centre` requires `time_stamp` and `time_window` instead.
+warns and suggests a default by mesh type (FESOM2, HEALPix, and MITgcm → `mean`, FESOM-C, NEMO, Oceananigans and ROMS → `instant`; for MITgcm state files and snapshots set `instant`, for averages of Oceananigans `mean`, for averages of ROMS `instant`). `lonlat_centre` requires `time_stamp` and `time_window` instead.
 Output whose stamps are not the end of the window — a mean stamped at the START of its day or
 month, as stores written from GRIB with the reference time are (`healpix.md` §2), or at the CENTRE
 of its window, as NEMO (XIOS), CMIP6 and ECCO v4r4 means are (`nemo/inputs_and_layouts.md` §3, `mitgcm/time_stamps.md` §3) — needs
@@ -231,9 +231,9 @@ pulse is refused, shard 0 included (`configuration/data.md` §5).
   excess and the first row. The bed of a z-level mesh is a staircase, so a seed at the
   true depth of a slope can lie some metres under it. On a sigma mesh (FESOM-C) the line
   says "deeper than the still-water depth" and gives no warning, because the sea surface
-  may stand higher; on a C-grid path (NEMO `nemo_grid: cgrid`, MITgcm, Oceananigans, `lonlat_centre`) it says "on land or below the floor", where
+  may stand higher; on a C-grid path (NEMO `nemo_grid: cgrid`, MITgcm, Oceananigans, ROMS, `lonlat_centre`) it says "on land or below the floor", where
   the velocity is zero and a particle never moves (where the layers move with the sea surface
-  the line ends with "(floor of the layers in the first record)": the floor counts from the sea surface in the first record of the run, and the warning says how many seeds lie below it only because the surface stands low then: [nemo/moving_layers.md](nemo/moving_layers.md)); in a run with physics modules
+  the line ends with "(floor of the layers in the first record)": the floor counts from the sea surface in the first record of the run, and the warning says how many seeds lie below it only because the surface stands low then: [nemo/moving_layers.md](nemo/moving_layers.md), [roms/layers.md](roms/layers.md) §4); in a run with physics modules
   or beaching, one on land ends as `outside` and a module brings one below the
   floor back to it or above it (`cgrid_modules.md`, `beaching.md` §6).
 - **A line that is no numbers** (a header line, commas between the columns) is refused with
@@ -287,7 +287,7 @@ leaves the mesh like one that drifts out through an open boundary, and both are
 true`) tells them apart by its `criteria`: `coastal_element` and `on_failure` strand a
 particle at every edge of the mesh, at any depth, so the open boundary of a regional mesh
 counts as coast too, `depth` in water shallower than `depth_min` (`beaching.md`). On a
-C-grid path (NEMO `nemo_grid: cgrid`, MITgcm, Oceananigans, `lonlat_centre`) no flow crosses a coast, so without physics modules and without beaching `outside` is the open edge
+C-grid path (NEMO `nemo_grid: cgrid`, MITgcm, Oceananigans, ROMS, `lonlat_centre`) no flow crosses a coast, so without physics modules and without beaching `outside` is the open edge
 and the note is absent. `outside (beyond the grid or no data there)` (the flag `interpolation_failed` in the output) is then no error: it counts the particles that left
 over an open edge of a crop when a trial point of the Runge-Kutta step crossed the edge first
 (`out_of_bounds` when only the end of the step did, so add the two), and the seeds outside the mesh.
@@ -314,7 +314,7 @@ README reference and [`configuration.md`](configuration.md); the mechanics are i
 - **Scalar sampling** (`mode.sample_vars`, `numerics.sample_interp`) —
   [`field_sampling.md`](field_sampling.md).
 - **Pole-safe rotated frame** (`mesh.rotation`, FESOM2, HEALPix, FESOM 1.4,
-  NEMO C-grid, MITgcm, Oceananigans, `lonlat_centre`) — [`coordinate_frame.md`](coordinate_frame.md). Output
+  NEMO C-grid, MITgcm, Oceananigans, ROMS, `lonlat_centre`) — [`coordinate_frame.md`](coordinate_frame.md). Output
   is always geographic.
 - **u/v interpolation method** (`numerics.uv_interp`: `leastsq` /
   `barycentric` / `edge_leastsq`, plus `edge_leastsq_bc` coastal ghosts) —

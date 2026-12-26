@@ -59,8 +59,8 @@ modules:
 | `max_bgc_interval_s` | s | `432000.0` | Finite `> 0`. The run warns where DIN records are further apart (plus `60 s`, on the unshifted source stamps; [regulated_sinking.md](../regulated_sinking.md) §4). |
 
 - **Scope, incompatibilities, and output:**
-  - **3-D z-level forward runs only** (`fesom2`, `fesom14`, `healpix` `dual`,
-    and C-grid meshes `mesh.nemo_grid: cgrid`, `mesh.type: mitgcm` / `oceananigans` / `lonlat_centre`, row
+  - **3-D forward runs on z-levels or the layers of `roms` only** (`fesom2`, `fesom14`, `healpix` `dual`,
+    and C-grid meshes `mesh.nemo_grid: cgrid`, `mesh.type: mitgcm` / `oceananigans` / `roms` / `lonlat_centre`, row
     `side_3d_regulated_sinking`, [cgrid_modules.md](../cgrid_modules.md); `euler`/`rk2`/`rk4`). Refused
     in 2-D, on FESOM-C sigma, on HEALPix `pixel`, with `rk45`, and in backward
     runs (`BackwardPolicy.REFUSE`). Primary `din_var` also refuses

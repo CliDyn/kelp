@@ -157,7 +157,7 @@
 - **`readers/roms/`** — ROMS and CROCO (a package: `_declare.py` with `DECLARATION`, options `vertical_transform` and
   `time_origin`; `_grid.py` with `Layers`, `Grid`, `Rim`, `ReaderData`, `load_grid`, `build_mesh`; `reader.py` with
   `RomsReader`): layers that follow the bottom, W from continuity, river sides. Notes:
-  [readers/roms.md](../readers/roms.md).
+  [readers/roms.md](../readers/roms.md); user guide [../roms.md](../../roms.md).
 - **`readers/_w_source.py`** — `no_water_w`, `refuse_w_source`, `w_source_line`, `ZERO_HINT` for
   `mode.w_source`. Notes: [readers/interface.md](../readers/interface.md).
 

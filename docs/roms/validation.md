@@ -1,0 +1,67 @@
+# ROMS and CROCO: what was checked
+
+> **Covers:** the comparison with independent tracks and with the vertical velocity of the model on real files, the checks of mixing and settling, the length of a degree, what was not tried.
+> **Index of the guide:** [roms.md](../roms.md); the sections keep their numbers over all its pages.
+> **Code:** `tests/test_roms_reader.py`, `tests/_roms_files.py`, `tests/test_terrain_layers.py`, `tests/test_terrain_modules.py`.
+> **Verified at:** see `docs/doc_map.yaml` (stamped via check_doc_sync --bless).
+
+## 10. What was checked
+
+### Tracks against an independent program
+
+The files are those of Hood Canal ([hood_canal.md](hood_canal.md) §3; data: https://doi.org/10.5281/zenodo.10810102, CC BY 4.0). A second program, which does not use KELP, computes the volume fluxes through the sides and the moving
+interfaces of each cell from the files and follows the particles in them (after Blanke and Raynaud, 1997). 2000 particles start anywhere between the surface and the bed; positions are compared every hour over 23 hours. KELP ran with RK4
+and a step of 60 s. The range of the tide is about 3.7 m, the median way of a particle 1.5 km.
+
+| Positions | Number | Distance, km: median | 90 % | 99 % | Depth, m: median | 90 % |
+|---|---|---|---|---|---|---|
+| before a particle met the coast or thin layers | 26576 | 0.002 | 0.15 | 2.1 | 0.04 | 2.1 |
+| after a cell at the coast or at the edge | 16757 | 0.011 | 0.73 | 4.3 | 0.06 | 4.9 |
+| after a cell with layers below 0.5 m (mostly water shallower than 15 m) | 10045 | 0.010 | 0.66 | 3.7 | 0.03 | 3.3 |
+| for scale: the same seeds moved by 1 m, second program alone | 26578 | 0.003 | 0.08 | 1.1 | 0.05 | 1.2 |
+
+The last two groups of particles overlap. The difference comes from the time step and falls with it ([time_step.md](time_step.md) §5). Single tracks of neighbours part by kilometres within a day; use clouds and statistics.
+
+### Vertical velocity against the model
+
+The files hold `w`, which KELP does not read. The flow through the layers from the fluxes, plus the motion of the layers, must give it. In four records, all cells at least three away from the coast:
+
+| 01:00 | `w` of the files, rms | difference, rms | correlation |
+|---|---|---|---|
+| all | 2.59 mm/s | 0.034 mm/s | 0.9999 |
+| flattest quarter of the cells | 1.34 mm/s | 0.004 mm/s | 1.0000 |
+| steepest quarter of the cells | 3.36 mm/s | 0.060 mm/s | 0.9999 |
+
+The other three records gave the same: 1 to 3 % of `w`.
+
+### Mixing, settling, backward
+
+- Vertical mixing with `AKs` of these files keeps an even cloud even and spreads clouds as the diffusion equation says ([mixing.md](mixing.md) §6).
+- 400 grains that sink with 1 to 5 mm/s in water 5 to 60 m deep, for 10 hours, were compared with a calculation by hand from `h`, `zeta` and the layers, in water without vertical flow. 393 reached the bed, 391 of them in the same step and two one step
+  earlier. At rest they followed the bed of the moment through the tide.
+- 4908 particles were followed for 23 hours and then back to the start. Half of the 4900 that did not leave the grid on the way back came within 2 m of their seed, 90 % within 0.56 km, 99 % within 4.5 km.
+
+### The length of a degree
+
+KELP counts 111 120 m per degree everywhere. `pm` and `pn` of the files belong to the radius with which the grid was made. In Hood Canal the two agree to 0.01 %. A grid made for a sphere of 6371.3 km has degrees of 111 200 m, and
+KELP's tracks are 0.14 % too fast on it: 14 m on a way of 10 km. (The difference counts twice, because KELP divides the flow through the sides, taken
+from the files, by the area of the cell in its own degrees.) In general expect 0.1 to 0.2 %. `mesh.r_earth` does not change it.
+
+### Synthetic files
+
+`tests/test_roms_reader.py` writes files in the form of four families (Rutgers, UCLA, CROCO of today, ROMS-AGRIF) and compares the thickness of the layers, the fluxes, the vertical flow and whole runs with a calculation from the
+source of the model. The four forms give the same tracks. The physics modules on layers over a slope with a tide are in `tests/test_terrain_modules.py`.
+
+### Not tried
+
+- Real files of CROCO, of the UCLA version and of ROMS-AGRIF.
+- Average files with a tide in the tracks of KELP itself; the cost of means was measured with the second program.
+- On real files: physics modules other than `buoyancy`, `mode.uv_vertical: linear`, beaching, the statistics during a run, horizontal mixing.
+- Runs longer than a day in Hood Canal, and three days in the second model.
+
+**References**
+
+- Blanke, B., & Raynaud, S. (1997). Kinematics of the Pacific Equatorial Undercurrent: an Eulerian and Lagrangian approach from GCM results. *Journal of Physical Oceanography*, 27(6), 1038-1053.
+  https://doi.org/10.1175/1520-0485(1997)027<1038:KOTPEU>2.0.CO;2
+- Xiong, J., & MacCready, P. (2024). Intercomparisons of Tracker v1.1 and four other ocean particle-tracking software packages in the Regional Ocean Modeling System. *Geoscientific Model Development*, 17, 3341-3356.
+  https://doi.org/10.5194/gmd-17-3341-2024

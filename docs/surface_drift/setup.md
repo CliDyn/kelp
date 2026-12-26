@@ -260,7 +260,7 @@ Because both modules declare `velocity_add` kernels, they inherit the
 
 - **Supported:** `mesh.type: fesom2` or `healpix` (`dual`) in 2-D or 3-D
   z-level with `mode.uv_vertical: layer`, and side-velocity C-grid meshes
-  (`mesh.nemo_grid: cgrid`, `mesh.type: mitgcm`, `oceananigans` or `lonlat_centre`, [cgrid_modules.md](../cgrid_modules.md))
+  (`mesh.nemo_grid: cgrid`, `mesh.type: mitgcm`, `oceananigans`, `roms` or `lonlat_centre`, [cgrid_modules.md](../cgrid_modules.md))
   in 2-D and 3-D z-level (with diffusion off or `uniform` horizontal diffusion
   -- isotropic `kh_zonal == kh_meridional` in 3-D -- and vertical `A_z` mixing
   in 3-D); integrators `euler`, `rk2`, or `rk4`, `temporal_reconstruction: linear`,

@@ -336,7 +336,7 @@ The kicks never read `u`/`v`, so a horizontal velocity linear in depth
 uniform kick and the Az kick unchanged: the deterministic part of the step is
 the depth-linear step, the kicks follow as above; `em`/`m1` stay 2-D only.
 
-On side-velocity meshes (`uv_interp: side`, such as NEMO with `mesh.nemo_grid: cgrid` or MITgcm with `mesh.type: mitgcm`), `uniform` horizontal diffusion runs in both 2-D and 3-D (with `kh_zonal == kh_meridional` and `nemo_partial_cells: shrunk` in 3-D), together with vertical `A_z` mixing in 3-D (`az_const` on every side-velocity reader, and `var_az` on NEMO `cgrid`). `em`/`m1`, unequal `kh_zonal` and `kh_meridional` in 3-D, and 3-D diffusion with `nemo_partial_cells: porous` are refused (`side_checks.py`, `nemo/vertical_and_mixing.md` §4b and `nemo/refusals.md` §6).
+On side-velocity meshes (`uv_interp: side`, such as NEMO with `mesh.nemo_grid: cgrid` or MITgcm with `mesh.type: mitgcm`), `uniform` horizontal diffusion runs in both 2-D and 3-D (with `kh_zonal == kh_meridional` and `nemo_partial_cells: shrunk` in 3-D), together with vertical `A_z` mixing in 3-D (`az_const` on every side-velocity reader, and `var_az` on NEMO `cgrid` and ROMS). `em`/`m1`, unequal `kh_zonal` and `kh_meridional` in 3-D, and 3-D diffusion with `nemo_partial_cells: porous` are refused (`side_checks.py`, `nemo/vertical_and_mixing.md` §4b and `nemo/refusals.md` §6).
 
 
 ## 6. What is called when
@@ -490,9 +490,9 @@ Two sources are selected per run:
 
 - `az_const` (m^2/s): a constant, works with every reader and both vertical
   coordinate systems;
-- `var_az` (dataset variable name, e.g. FESOM2 `Av`, or NEMO `votkeavt`, `avt`,
-  `difvho`): a full 3-D field, supported on **FESOM2 z-level** runs and **NEMO
-  `cgrid` 3-D** runs:
+- `var_az` (dataset variable name, e.g. FESOM2 `Av`, NEMO `votkeavt`, `avt`,
+  `difvho`, or ROMS `AKs`, `AKt`): a full 3-D field, supported on **FESOM2 z-level** runs, **NEMO
+  `cgrid` 3-D** runs and **ROMS 3-D** runs:
   - On **FESOM2**, the reader loads it as a node-based `(K, N)` array on the
     `nz` interfaces (the same layout and `max_levels` trimming as `w`),
     zero-fills non-finite (below-bottom) entries, and refuses mid-layer (`nz1`)
@@ -510,6 +510,9 @@ Two sources are selected per run:
     reference layer reach zero at their exact floor (`nemo/vertical_and_mixing.md` §4b).
     Variables not on the W axis or with missing values at wet interfaces above
     the sea floor in any starting record are refused before output.
+  - On **ROMS and CROCO**, the reader loads `AKs` or `AKt` from `data.ncinput` or `data.ncinput_scalars` on the interfaces of
+    the layers of each cell. A particle reads the column of its cell. The value at the bed is taken as 0. What was checked on
+    real files: [roms/mixing.md](roms/mixing.md) §6.
   - The field is time-blended linearly like the other fields
     (`VelocityField.az`, lazily in temporal-interp runs). Any other reader,
     NEMO `tpoint` (`"diffusion.var_az: mesh.type 'nemo' reads A_z with
@@ -577,7 +580,7 @@ refuses a changed value. With an active column step and the kick off, setting
 |---|---|---|
 | `az_enabled` | `false` | master switch for the vertical kick |
 | `az_const` | `0.0` | constant `A_z` (m^2/s >= 0), used when `var_az` is unset |
-| `var_az` | `null` | dataset `A_z` variable (FESOM2 z-level and NEMO `cgrid` 3-D runs) |
+| `var_az` | `null` | dataset `A_z` variable (FESOM2 z-level, NEMO `cgrid` 3-D and ROMS 3-D runs) |
 | `az_dt_sub_max` | `null` (`300.0` s with `var_az`, one kick with `az_const`) | longest sub-step (s, finite `> 0`) of the `A_z` kick: `N_sub = ceil(|dt| / longest)` kicks per step, with and without physics modules |
 
 `az_enabled: false` (default) is byte-identical to runs without vertical
@@ -586,7 +589,7 @@ dormant (no kick, no startup guards, no extra output attributes). At config
 load, `az_enabled: true` with `enabled: false` or with `scheme: em|m1` is
 refused. With an active source, startup refuses `az_enabled` in 2-D, invalid
 `az_dt_sub_max`, an unsupported reader for `var_az`, a missing `var_az`, a
-layout mismatch (FESOM2 `nz1` mid-layers; NEMO non-W axis), or missing wet
+layout mismatch (FESOM2 `nz1` mid-layers; NEMO non-W axis; ROMS not on the interfaces), or missing wet
 values in a starting record (NEMO) through `readers.check_az_source` before any
 output file is created, in `kelp run`, `kelp info`, and `FlowSampler`. A run
 with `var_az` also refuses to fall back to `az_const` if a velocity payload

@@ -43,7 +43,7 @@ Fields of `ReaderDeclaration`:
 - `scalar_files` (`Callable[[Mapping[str, Any]], bool]`, default returns `False`): returns `True` when the reader accepts `data.ncinput_scalars` for those mesh options (and its `open_dataset` accepts `scalar_paths` and `scalar_names`). Returning `False` causes `kelp.readers._open_run_dataset` to refuse `data.ncinput_scalars` before calling `open_dataset`.
 - `computes_w` (`Callable[[Mapping[str, Any]], bool]`, default returns `False`): returns `True` when the reader computes the vertical velocity from the flow through the sides and reads none. `mode.w_source: file` is then refused. Every 3-D reader obeys `mode.w_source: zero`: where `kelp.readers._w_source.no_water_w(mode_cfg)` is true, it looks for no w and returns zeros of the usual shape and type.
 
-Two readers may declare an option of the same name (`moving_layers` belongs to `nemo` and `oceananigans`): each brings its own default and valid values, and the message for another mesh type names both.
+Two readers may declare an option of the same name (`time_origin` belongs to `oceananigans` and `roms`): each brings its own default and valid values, and the message for another mesh type names both.
 
 ---
 

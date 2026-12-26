@@ -76,8 +76,8 @@ modules:
 | `max_bgc_interval_s` | s | `432000.0` | Finite `> 0`. The run warns where BGC records are further apart (plus `60 s`, on the unshifted source stamps; [biofouling.md](../biofouling.md) §5.3). |
 
 - **Scope, incompatibilities, and output:**
-  - **3-D z-level forward runs only** (`fesom2`, `fesom14`, `healpix` `dual`,
-    and C-grid meshes `mesh.nemo_grid: cgrid`, `mesh.type: mitgcm` / `oceananigans` / `lonlat_centre`, row `side_3d_biofouling`,
+  - **3-D forward runs on z-levels or the layers of `roms` only** (`fesom2`, `fesom14`, `healpix` `dual`,
+    and C-grid meshes `mesh.nemo_grid: cgrid`, `mesh.type: mitgcm` / `oceananigans` / `roms` / `lonlat_centre`, row `side_3d_biofouling`,
     [cgrid_modules.md](../cgrid_modules.md); `euler`/`rk2`/`rk4`; `temporal_reconstruction: linear`).
     Refused in 2-D, on FESOM-C sigma, on HEALPix `pixel`, with `rk45`, with
     `pchip`, and in backward runs (`BackwardPolicy.REFUSE`). Every field

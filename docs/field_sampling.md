@@ -104,7 +104,7 @@ follow from the sigma levels. See
 `vertical.md` for the sigma column geometry (§1: which model uses which
 coordinate).
 
-**C-grids** (`mesh.sides`: NEMO `cgrid`, MITgcm, Oceananigans, `lonlat_centre`). The arrays are cell values, `(E,)` or
+**C-grids** (`mesh.sides`: NEMO `cgrid`, MITgcm, Oceananigans, ROMS, `lonlat_centre`). The arrays are cell values, `(E,)` or
 `(K, E)`, and a sample belongs to the cell that contains the particle; there is no interpolation between cells. In 3-D a
 variable on the layers is **linear in depth** between the centres of the layers of this cell, with the thickness of its own lowest
 layer. Above the first and below the last centre the value of that layer holds. When the next layer has no number, the

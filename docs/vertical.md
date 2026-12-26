@@ -33,7 +33,7 @@ of the shared levels but the level depths themselves never move. This is the
 arrangement used by the FESOM2 z-level model. One exception: in 3-D NEMO,
 Oceananigans and MITgcm runs whose layers move with the sea surface, every column stretches its levels by a
 factor of its own, and the depth counts from the moving surface
-([nemo/moving_layers.md](nemo/moving_layers.md)).
+([nemo/moving_layers.md](nemo/moving_layers.md)). ROMS: [roms.md](roms.md).
 
 **sigma (`vertical_coord == "sigma"`).** Here the layers are
 **terrain-following**: each water column is split into the same number of layers,
@@ -188,7 +188,7 @@ a field linear in `s`**; on a flat bed that is also linear in `z`, but **on a
 sloping bed a field linear in `z` is not claimed**: sigma data cannot represent
 it exactly in either mode.
 
-**Cell sides** (C-grids: NEMO `cgrid`, MITgcm, Oceananigans, currents at cell centres). No table is built;
+**Cell sides** (C-grids: NEMO `cgrid`, MITgcm, Oceananigans, ROMS, currents at cell centres). No table is built;
 `mode.uv_vertical: linear` works on every side of a cell by itself. The speed follows straight lines between the centres of
 the layers of this side, with the thickness the side has in each layer (a partial lowest layer with its own). The place inside a
 layer is the fraction of the layer of the particle's cell: a thinner side is stretched over it, as with `layer`. At the interface between the layers `k-1` and `k`, of the thicknesses `h`, the speed is
@@ -532,7 +532,7 @@ the surface and the floor. The statistic `w` is then 0.
 test of how much w matters. **When it does not fit:** upwelling, fronts, convection, the deep circulation. There, use output with w, or compute it
 where KELP can ([w_reconstruction.md](w_reconstruction.md)). In a report say that w was set to zero.
 
-`file` is the opposite statement: w comes from the files. Readers that compute w from the flow (NEMO `cgrid`, MITgcm, Oceananigans) refuse
+`file` is the opposite statement: w comes from the files. Readers that compute w from the flow (NEMO `cgrid`, MITgcm, Oceananigans, ROMS) refuse
 it. A resumed run must have the same `w_source` as the first one.
 
 

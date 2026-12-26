@@ -76,7 +76,7 @@ modules:
     refused with `temporal_reconstruction: pchip` and on HEALPix pixel
     geometry (`docs/bgc_traits.md` §3).
   - Runs in 2-D and 3-D on `fesom2`, `fesom14`, `healpix` dual, and C-grid
-    meshes (`mesh.nemo_grid: cgrid`, `mesh.type: mitgcm` / `oceananigans` / `lonlat_centre`; capability row `side_3d_bgc_traits` in
+    meshes (`mesh.nemo_grid: cgrid`, `mesh.type: mitgcm` / `oceananigans` / `roms` / `lonlat_centre`; capability row `side_3d_bgc_traits`, with `roms` `side_terrain`, in
     3-D, [cgrid_modules.md](../cgrid_modules.md)), and in 2-D on `nemo` T-point and `fesomc`; refused on
     FESOM-C sigma and with `rk45`. Backward runs freeze `bgc_n` at start values
     (`BackwardPolicy.FREEZE_STATE`, `backward_frozen_modules`) when

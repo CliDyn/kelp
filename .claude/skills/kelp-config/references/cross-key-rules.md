@@ -5,8 +5,8 @@ The rules come from `docs/configuration.md`; [SKILL.md](../SKILL.md) step 4 name
 - `var_u: unod`/`vnod` (node-layout velocities), HEALPix and the NEMO T-point
   path require `numerics.uv_interp: barycentric` — `leastsq`/`edge_leastsq` fail at
   startup (element-centre math); NEMO `nemo_grid: cgrid` (skill `kelp-nemo`) and
-  `mesh.type: mitgcm`, `oceananigans`, `lonlat_centre` (skills `kelp-mitgcm`, `kelp-oceananigans`,
-  `kelp-lonlat`) set `uv_interp: side` themselves. FESOM-C `u2d`/`v2d` and FESOM2 `u`/`v` are
+  `mesh.type: mitgcm`, `oceananigans`, `roms`, `lonlat_centre` (skills `kelp-mitgcm`, `kelp-oceananigans`,
+  `kelp-roms`, `kelp-lonlat`) set `uv_interp: side` themselves. FESOM-C `u2d`/`v2d` and FESOM2 `u`/`v` are
   ELEMENT layout: keep `leastsq` (default, fused); decide from the variable's
   dimension (`elem` vs `nod2`), never from the name.
 - 3-D horizontal diffusion: only `scheme: uniform` works; `em`/`m1` raise (on
@@ -17,16 +17,18 @@ The rules come from `docs/configuration.md`; [SKILL.md](../SKILL.md) step 4 name
   mixing, next bullet, is separate and supported).
 - `mode.w_source: zero` (3-D only): not together with `mode.var_w`, `mode.w_positive` or
   `data.ncinput_w`; `file` is refused where the reader computes w (NEMO `cgrid`, MITgcm,
-  Oceananigans).
+  Oceananigans, ROMS).
 - NEMO `cgrid` 3-D on output whose `e3t` changes in time: `mesh.moving_layers`
   stays at `auto`; without `e3u`, `e3v` in the files set
   `mesh.nemo_side_thickness` by the NEMO version (skill `kelp-nemo`, point 6).
   `w` in `statistics` items is then refused.
 - MITgcm 3-D: `mesh.moving_layers` has no `auto`. Set `rstar` or `off` by the namelist of the model run (skill
   `kelp-mitgcm`, checklist 4); `rstar` needs `ETAN`, and `UVELMASS`/`VVELMASS` are refused without the key.
+- ROMS 3-D: no `mesh.moving_layers`, the layers always move with `zeta`, which must be in `data.ncinput`. `mesh.vertical_transform` only for
+  files without `Vtransform` (skill `kelp-roms`, checklist 4).
 - Vertical mixing = `diffusion.az_enabled: true` + `az_const` (m^2/s; or
   `var_az` on FESOM2 z-levels and NEMO `cgrid` 3-D W points, naming the
-  `grid_W` file in `data.ncinput_scalars` for NEMO): 3-D only, requires
+  `grid_W` file in `data.ncinput_scalars` for NEMO, or on ROMS 3-D `AKs` / `AKt`): 3-D only, requires
   `enabled: true`, rejected with `em`/`m1`; `az_const: 0` with no `var_az` is
   silently dormant; MITgcm, Oceananigans and `lonlat_centre` support `az_const` only (`var_az` is refused). With
   `var_az`, `az_dt_sub_max` defaults to `300.0` s (`null` with `az_const`).
@@ -59,7 +61,7 @@ The rules come from `docs/configuration.md`; [SKILL.md](../SKILL.md) step 4 name
 - **A continuation, or a restart moved to another mesh** (crop ↔ full): anchors, frames,
   provenance and the input cost — [continuation.md](continuation.md).
 - `beaching.use_eta: true` requires an ssh/eta/zos variable in the data. On
-  side-velocity C-grid meshes (`mesh.nemo_grid: cgrid`, `mesh.type: mitgcm` / `oceananigans` / `lonlat_centre`),
+  side-velocity C-grid meshes (`mesh.nemo_grid: cgrid`, `mesh.type: mitgcm` / `oceananigans` / `roms` / `lonlat_centre`),
   `beaching.criteria` must include `on_failure` (alone or with `coastal_element`
   or `stochastic`), and `depth`, `use_eta`, `dry_mask_var`, and `zone_depth` are
   refused (`docs/beaching.md` §6).

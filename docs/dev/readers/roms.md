@@ -2,6 +2,7 @@
 
 > **Covers:** the package `readers/roms/`: the mesh from rho points, the transform of the vertical, rivers, the thickness of
 > the sides, W, the clock, what is refused.
+> **Does not cover:** how to set up a run: user guide [roms.md](../../roms.md).
 > **Index:** [readers.md](../readers.md); shared helpers: [cgrid.md](cgrid.md).
 > **Code:** `src/kelp/readers/roms/reader.py:RomsReader`, `src/kelp/readers/roms/_grid.py:load_grid`, `src/kelp/readers/roms/_grid.py:build_mesh`, `src/kelp/readers/roms/_declare.py`.
 

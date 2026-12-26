@@ -18,7 +18,7 @@
   runs whose layers move with the sea surface (where it is the flux through
   the moving layers) and in 2-D runs.
 - **Fixed depths and the tide.** Where the layers move with the sea surface
-  ([nemo/moving_layers.md](../nemo/moving_layers.md)), `z` counts from the moving
+  ([nemo/moving_layers.md](../nemo/moving_layers.md), and always with ROMS, [roms/layers.md](../roms/layers.md) §4), `z` counts from the moving
   surface, and a particle that stays in its water rises and falls in `z` with the
   tide. It therefore crosses fixed depths (`depth_bins`, `depth_edges`,
   `depth_range`, horizons) back and forth: counts of such crossings contain the

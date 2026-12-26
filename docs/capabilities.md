@@ -8,7 +8,7 @@
 > **Verified at:** see `docs/doc_map.yaml` (stamped via check_doc_sync --bless).
 
 The mesh kind `side` in the table stands for every reader with velocities on the cell sides: `nemo` with
-`nemo_grid: cgrid`, `mitgcm`, `oceananigans` and `lonlat_centre`.
+`nemo_grid: cgrid`, `mitgcm`, `oceananigans`, `roms` and `lonlat_centre`.
 
 A physics module written against `kelp.api.Module` and configured under the
 optional `modules:` section (`configuration/modules.md` §8) declares its per-particle
@@ -87,7 +87,7 @@ Layers that follow the bottom (`vertical: terrain`, the 3-D runs of `mesh.type: 
 that ask only for the bed, the layer and the fields of the cell a particle is in. `sea_ice` with `mode: two_state` needs
 there a depth for `z_entrain`, since the top layer has another thickness in every cell, and a reader with a stream of the
 sea ice on the cells of the run, which `roms` has not yet. An iceberg takes means over its draft from one table of depths
-for all cells (`numerics/column_mean.py`), which such layers do not have.
+for all cells (`numerics/column_mean.py`), which such layers do not have. What was run on real files, and an example: [roms/modules.md](roms/modules.md) §7.
 
 One option of the run has a rule of its own, which the table does not show: `mode.uv_vertical: linear` is refused
 together with every module that adds a velocity (`windage`, `stokes`, `oil`, `iceberg`, `sea_ice` with `mode: two_state`), on

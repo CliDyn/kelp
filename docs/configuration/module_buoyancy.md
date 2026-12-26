@@ -168,13 +168,13 @@ behaviour, capabilities, drivers, attributes, and records.
     refused before any output.
   - Supported on FESOM2, FESOM 1.4, and HEALPix 3-D z-level meshes (capability
     row `default`), on 3-D side-velocity meshes (`mesh.nemo_grid: cgrid` and
-    `mesh.type: mitgcm`, capability rows `side_3d_buoyancy` and
-    `side_3d_buoyancy_v3`, [nemo/vertical_and_mixing.md](../nemo/vertical_and_mixing.md) §4b, [cgrid_modules.md](../cgrid_modules.md);
+    `mesh.type: mitgcm`, `oceananigans`, `lonlat_centre`, capability rows `side_3d_buoyancy` and
+    `side_3d_buoyancy_v3`; `roms`, row `side_terrain`; [nemo/vertical_and_mixing.md](../nemo/vertical_and_mixing.md) §4b, [cgrid_modules.md](../cgrid_modules.md);
     with isotropic `uniform` horizontal diffusion and vertical `A_z` mixing),
     and on FESOM-C 3-D sigma meshes (capability row `buoyancy_sigma`: `"the
     vertical column step on the end-of-step sigma column"`, with constant
     `az_const` or no `A_z`). An `A_z` field (`numerics.diffusion.var_az`) is
-    supported on FESOM2 z-level and NEMO `cgrid` 3-D runs; on other readers
+    supported on FESOM2 z-level, NEMO `cgrid` 3-D and ROMS 3-D runs; on other readers
     (including MITgcm) it is refused before output by `readers.check_az_source`,
     so use `az_const` there. Refused with `numerics.integrator: rk45`.
   - **Backward 3-D runs (`mode.time_dir < 0`)** are allowed only when both

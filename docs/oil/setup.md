@@ -148,8 +148,8 @@ output records the value for wind and waves.
 - `mesh.type: healpix` with `mesh.healpix_geometry: dual` (`oil_healpix_2d`,
   `oil_healpix_z`), and
 - meshes with velocities on the cell sides: `mesh.type: nemo` with
-  `mesh.nemo_grid: cgrid` and `mesh.type: mitgcm` (`oil_side_2d` in 2-D,
-  `side_3d_oil` in 3-D),
+  `mesh.nemo_grid: cgrid`, `mesh.type: mitgcm`, `oceananigans`, `roms` and `lonlat_centre` (`oil_side_2d` in 2-D,
+  `side_3d_oil` in 3-D, with `roms` `side_terrain`),
 
 with `euler`, `rk2`, or `rk4`, `numerics.temporal_reconstruction: linear`, and
 horizontal diffusion off or `split`/`split_rk` (on C-grid meshes, `scheme:

@@ -114,7 +114,7 @@ Rules enforced by `load_config` (verified against the code):
 ## 10. Quick checklist for writing a config
 
 1. Pick `mesh.type` (`fesom2`, `fesom14`, `fesomc`, `healpix`, `nemo`, `mitgcm`,
-   `oceananigans` or `lonlat_centre`) — this fixes the
+   `oceananigans`, `roms` or `lonlat_centre`) — this fixes the
    vertical coordinate, the default variable names, and the file-discovery rules.
 2. Point `mesh.meshpath` at the mesh; prefer NetCDF mesh-diag or Zarr for
    large FESOM2 meshes.
