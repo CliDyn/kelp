@@ -175,7 +175,7 @@ never by their names:
   regenerated (the tool now writes its source's own time coordinate).
 
 **FESOM2, missing values** — zeros and fill values (NaN) below the bed are both
-fine and give the same run, and so is a `w` missing at the sea surface; a value of `u`, `v` or `w` missing inside the water
+fine and give the same run, and so is a `w` missing at the sea surface and an ice concentration missing in open water; a value of `u`, `v` or `w` missing inside the water
 stops the run at that record, with the variable, the time and the first node or
 element in the message (`io_and_time/finding_files.md` §2).
 

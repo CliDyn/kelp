@@ -1,16 +1,21 @@
 """The vertical kick under an ice shelf: ``numerics/diffusion.py:az_field_kick`` with a top that is
 an interface below the first one, ``_loop_az_kick_sub_steps`` and ``_apply_split_az_kick`` with a
-top per particle (``tops``).  Synthetic columns only.
+top per particle (``tops``); then whole runs, in which the kick comes after the rule of the ice
+(``kelp.engine.ceiling``).  Synthetic columns and meshes only.
 """
 from pathlib import Path
 
 import numpy as np
 import pytest
+import xarray as xr
 
 from kelp.core.particles import ParticleStatus
 from kelp.numerics import diffusion as dif
 from kelp.numerics.integrators import _apply_split_az_kick
+from tests import _cavity_case as cavity
+from tests import _shelf_case as shelf
 from tests._bitwise import golden_env_matches
+from tests._cavity_case import FRONT, RAMP
 from tests.test_3d_analytical import _make_mesh, _make_vel_3d
 from tests.test_az_diffusion import _az_args, _state_at
 
@@ -234,3 +239,152 @@ def test_a_bed_above_the_top_and_particles_at_rest(field):
     status = np.array([ParticleStatus.ALIVE, ParticleStatus.BEACHED, ParticleStatus.ALIVE], np.int32)
     end = _step([150.0, 150.0, 150.0], [100.0, 0.0, 100.0], field, status=status)
     assert end.z[1] == 150.0 and (end.z[[0, 2]] != 150.0).all()
+
+
+# ---------------------------------------------------------------------------
+# runs: the kick after the rule of the ice
+# ---------------------------------------------------------------------------
+
+LAT = 60.23                 # beside a grid line of the mesh
+AZ = np.tile(LARGE_ON_THE_BASE, (8, 1))
+DAY = 48                    # steps of 1800 s
+
+
+def _run(c, folder, seeds, n_steps, *, keys, modules=None, **numerics):
+    """``(lon, z)``, ``(particles, records)``, of a run in steps of 1800 s with every step
+    recorded; ``keys``: those of ``numerics.diffusion``.  No record lies above the base."""
+    diffusion = {"enabled": True, "scheme": "uniform", "seed": 5, "az_enabled": True, **keys}
+    cfg = shelf.config(getattr(c, "shelf", c), folder, seeds, dt=1800.0, n_steps=n_steps,
+                       numerics={"diffusion": diffusion, **numerics},
+                       **({"modules": modules} if modules else {}))
+    ran = shelf.kelp("run", cfg)
+    assert ran.code == 0, ran.err
+    with xr.open_dataset(folder / "tracks.nc", decode_times=False) as ds:
+        lon, lat, z = (ds[k].values for k in ("lon", "lat", "z"))
+        assert (ds["status"].values == ParticleStatus.ALIVE).all()
+    if hasattr(c, "top_at"):
+        assert (z >= c.top_at(lon, lat) - 1e-9).all()
+    return lon, z
+
+
+def _seeds(lon, depths):
+    return [[lon, LAT, z] for z in depths]
+
+
+def _stays_even(z, top, bed):
+    """Even at the end over six bins, in the mean over the records also in the 5 m below the
+    top, and nobody is on the top itself: that is where the rule of the ice puts a particle that a
+    kick before it took into the ice."""
+    assert z.shape == (4000, 2 * DAY)
+    count, even = np.histogram(z[:, -1], BINS)[0], 4000 * np.diff(BINS) / (bed - top)
+    assert (abs(count - even) < 4.0 * np.sqrt(even)).all(), count / even
+    near = (z < top + 5.0).mean() / (5.0 / (bed - top))
+    assert abs(near - 1.0) < 0.12, near
+    assert not (z == top).any()
+
+
+@pytest.fixture(scope="module")
+def front(tmp_path_factory):
+    """Still water, a base at 100 m from 1 E on, ``A_z`` as above."""
+    return cavity.build(tmp_path_factory.mktemp("front"), FRONT, az=AZ)
+
+
+@pytest.mark.parametrize("sub", [None, 300.0], ids=["one kick", "sub-steps"])
+def test_even_column_run_constant(front, tmp_path, sub):
+    """Two days below a base at 100 m with 0.1 m2/s.
+    Red before: the kick was folded at the sea surface inside the step and the particle then put
+    on the base."""
+    _lon, z = _run(front, tmp_path, _seeds(1.7, _even(4000, 100.0, 400.0)), 2 * DAY,
+                   keys={"az_const": 0.1, "az_dt_sub_max": sub})
+    _stays_even(z, 100.0, 400.0)
+
+
+@pytest.mark.parametrize("sub", [1800.0, None], ids=["one kick", "sub-steps"])
+def test_even_column_run_field(front, tmp_path, sub):
+    """The same in the field, with one kick and with the six of the default.  Red before."""
+    _lon, z = _run(front, tmp_path, _seeds(1.7, _even(4000, 100.0, 400.0)), 2 * DAY,
+                   keys={"var_az": "Av", "az_dt_sub_max": sub})
+    _stays_even(z, 100.0, 400.0)
+
+
+def test_mixing_near_a_base(tmp_path):
+    """A week of 0.01 m2/s from 205 to 208 m below a base at 200 m.  Red before, as above: a
+    good part of the records lay exactly on the base."""
+    c = cavity.build(tmp_path, RAMP)
+    _lon, z = _run(c, tmp_path / "run", _seeds(1.7, np.linspace(205.0, 208.0, 50)), 336,
+                   keys={"az_const": 1e-2})
+    assert not (z == 200.0).any()
+    assert (z < 205.0).any()
+
+
+def test_wall_then_kick(tmp_path):
+    """A current against a face from a base at 5 m to one at 100 m: a particle that is held is
+    kicked in the column where it is held.  As long as it is held it has the depths, bit for
+    bit, of the same particle in still water, none on the base at 5 m.  One that comes within a
+    layer (50 m) of the base behind the face goes on.
+    Red before: folded at 0 and put on 5 m.
+    Mutant: the tops of the end of the step for the kick -> held ones at 100 m, red."""
+    got = {}
+    for name, u in (("current", 0.1), ("still", 0.0)):
+        c = cavity.build(tmp_path / name, lambda x: np.where(x > 1.0, 100.0, 5.0), u=u)
+        got[name] = _run(c, tmp_path / name / "run", _seeds(0.9985, np.full(300, 15.0)), 60,
+                         keys={"az_const": 1e-2})
+    (lon, z), (_lon, still) = got["current"], got["still"]
+    held = np.logical_and.accumulate(lon == lon[:, :1], axis=1)
+    np.testing.assert_array_equal(z[held], still[held])
+    assert held[:, 40].mean() > 0.5 and 0 < (~held[:, -1]).sum()
+    assert not (still == 5.0).any() and (still < 10.0).any()
+
+
+@pytest.mark.parametrize("keys", [{"az_const": 0.05}, {"var_az": "Av"}], ids=["constant", "field"])
+def test_open_sea_beside_the_ice_has_the_same_numbers(tmp_path, keys):
+    """Particles that stay in the open sea of a mesh with cavities, with a current and a
+    horizontal kick: position and depth are those of the mesh without the ice, bit for bit
+    (the same draws, whether the kick is made inside the step or after the rule).
+    Mutant: another component or step in the draws of the later kick -> red."""
+    seeds = _seeds(0.4, _even(200, 0.0, 400.0))
+    ice = cavity.build(tmp_path / "ice", FRONT, u=0.02, az=AZ)
+    sea = shelf.build(tmp_path / "sea", u=0.02, az=AZ)
+    for sub in (None, 1800.0, 600.0):
+        more = {**keys, "kh_zonal": 5.0, "kh_meridional": 5.0, "az_dt_sub_max": sub}
+        a, b = (_run(c, tmp_path / f"{name}{sub}", seeds, 20, keys=more)
+                for name, c in (("a", ice), ("b", sea)))
+        np.testing.assert_array_equal(a[0], b[0])
+        np.testing.assert_array_equal(a[1], b[1])
+        assert (a[1][:, -1] != a[1][:, 0]).all()
+
+
+def test_one_kick_with_a_column_step(front, tmp_path):
+    """A module with a column step makes the kick there, and only there: in the open sea the run
+    with ``buoyancy`` at speed 0 has the depths of the run without modules.
+    Mutant: the later kick also with an active column step -> two kicks, red."""
+    still = {"buoyancy": {"w_sink": {"source": "constant", "value": 0.0},
+                          "surface_outcome": "clamp_alive", "bed_outcome": "clamp_alive"}}
+    a, b = (_run(front, tmp_path / name, _seeds(0.4, _even(200, 0.0, 400.0)), 10,
+                 keys={"az_const": 0.05}, modules=modules)[1]
+            for name, modules in (("none", None), ("still", still)))
+    np.testing.assert_array_equal(a, b)
+
+
+def test_a_module_that_leaves_the_vertical_alone(front, tmp_path):
+    """Particles that only lose weight (``bgc_traits``) under the ice: no column step runs, the
+    kick is that of the run without modules.
+    Mutant: the later kick only in a run without modules -> red."""
+    seeds = _seeds(1.7, _even(200, 100.0, 200.0))
+    a, b = (_run(front, tmp_path / name, seeds, 20, keys={"az_const": 0.05}, modules=modules)[1]
+            for name, modules in (("none", None), ("loss", {"bgc_traits": {"m0": 1e-7}})))
+    np.testing.assert_array_equal(a, b)
+    assert not (a == 100.0).any()
+
+
+def test_no_cavities_keeps_the_kick_in_the_step(tmp_path, monkeypatch):
+    """On a mesh without ice the step function makes the kick as before.
+    Mutant: the ceiling not asked -> red."""
+    from kelp.engine import column
+
+    def never(*args, **kw):
+        raise AssertionError("the kick was taken out of the step")
+    monkeypatch.setattr(column, "hand_over_kick", never)
+    c = shelf.build(tmp_path, u=0.0)
+    _lon, z = _run(c, tmp_path / "run", _seeds(1.7, [100.0, 200.0]), 5, keys={"az_const": 0.05})
+    assert (z[:, -1] != z[:, 0]).all()

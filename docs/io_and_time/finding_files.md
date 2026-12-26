@@ -113,7 +113,10 @@ Two newer capabilities extend the directory case:
     not enough to place a missing value, the run is refused in the same way and
     the message says which variable the mesh file lacks; use the run's full
     `fesom.mesh.diag.nc`, or extract the region again.
-  - A velocity without a vertical dimension (one level, sea ice) is taken as it
+  - Missing values of the **sea ice** are the exact zeros of the model too
+    ([sea_ice/data_checks.md](../sea_ice/data_checks.md) §7), and so are those of a sampled
+    field without a vertical dimension in the open sea ([field_sampling.md](../field_sampling.md) §5).
+  - A velocity without a vertical dimension (one level) is taken as it
     is stored: nothing in the file tells its depth. If one level is cut out for a
     2-D run, keep the vertical dimension and its depth coordinate.
 

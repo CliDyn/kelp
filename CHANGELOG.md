@@ -107,6 +107,15 @@ the tracker was developed privately from 2026-06.
   vertical velocity that is exactly zero at the sea surface. A 3-D run stopped at the first such node with
   "velocity 'w' has no value inside the water"; it now reads zero there. A value missing deeper in the water still
   stops the run.
+- **Sea ice of FESOM2 output written since June 2026** (`docs/sea_ice/data_checks.md` §7): the same fill value stands for
+  the exact zeros of the ice, and runs with `sea_ice`, `iceberg` or `oil` in ice left those nodes out. The concentration
+  was too high in the elements of the ice edge (that of the ice nodes instead of a fall to 0), and the ice did not slow
+  down towards the coast and the front of an ice shelf, nor at a node on the way from a record with ice to one with less
+  than 1 %, where the model sets the speed to 0. In an element with all its nodes on the coast a particle counted as out
+  of the ice. A concentration sampled with `mode.sample_vars` or `statistics.variables` was missing in open water instead
+  of 0. Older output holds the zeros and gives the same results as before. A record with ice but without any ice speed
+  away from the coast now stops a pure-ice run. Shared fields on disk (`numerics.shared_fields_dir`) that an older version
+  wrote from such output still hold the missing values: delete them.
 
 ## [1.5.0] - 2026-12-24
 

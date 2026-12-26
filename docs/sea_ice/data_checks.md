@@ -68,6 +68,31 @@ For pure ice on FESOM2:
   `data.ncinput_v` file, from which `mode.var_v` is attached under its own
   name (refused if absent).
 
+### Missing values in FESOM2 ice files
+
+Since June 2026 FESOM2 writes a fill value in place of every number below 1e-30, so an exact
+zero of the ice arrives as a missing value; older output holds the zeros. On the
+native mesh (`mesh.type: fesom2`), for pure ice and for an ice stream (`two_state`, `iceberg`,
+`oil`), a missing value is read as follows:
+
+| Field | Missing value |
+|---|---|
+| concentration, ice volume per area (`a_ice`, `m_ice`; `conc_var`, `volume_var`, roles `conc`, `volume`) | 0 at every node: no ice in the averaging window |
+| ice speed (`uice`, `vice`) at a node of the coast (an edge of the mesh) or of an element under an ice shelf, those of its front included | 0: the model holds the ice at rest there |
+| ice speed where the concentration of the same record is below 1 % | 0: the model sets it so, whatever `conc_floor` is |
+| ice speed at any other node | stays missing; the masked interpolation leaves the node out |
+| ice thickness (`thickness_var`, role `thickness`) | stays missing: without ice there is no thickness |
+
+So the concentration falls to 0 across the elements of the ice edge, and the ice slows down
+towards the coast, as with the zeros. A record without any ice is missing everywhere
+and is an ordinary record. A pure-ice run refuses, with its time, a record that holds ice
+(at least `conc_floor` and 1 %) but no speed at any of its nodes away from the coast and the ice
+shelves. An ice stream goes on: a particle there has no usable ice, and an iceberg
+counts the step in `berg_n_no_ice`.
+
+The mesh file tells the ice shelves by `ulevels` or `ulevels_nod2D`. Remapped output (HEALPix)
+and other models keep their own rules: there a missing value means that there is no value.
+
 ### HEALPix wet mask, non-finite guard, and open-water reads
 
 On HEALPix ([healpix.md](../healpix.md) §2):
@@ -142,7 +167,8 @@ opened, except the HEALPix 5 % guard, which runs when each record is read:
   `A * scale >= conc_floor` at each record read. A record that fails it stops
   the run at that read, so `kelp info` does not see it and the output written
   so far stays on disk. On FESOM2 ice streams, `check_fesom_frame` checks the
-  `u`/`v` files as for primary velocities. On C-grid ice streams (`nemo`,
+  `u`/`v` files as for primary velocities, and missing values are read as in
+  "Missing values in FESOM2 ice files" (§7). On C-grid ice streams (`nemo`,
   `mitgcm`), closed sides are checked for non-zero speeds at open (first record
   with any non-zero speed) and on every record read, while missing speeds on
   open sides stay `NaN` ([§14](cgrid.md)).
