@@ -145,6 +145,7 @@ def _latlon_file(path, times, fields: Mapping[str, Value], units: Mapping[str, s
                                                        "standard_name": "longitude"})})
     p = Path(path)
     p.parent.mkdir(parents=True, exist_ok=True)
+    p.unlink(missing_ok=True)       # a run before may still hold the old file open: HDF5 refuses to write over it
     ds.to_netcdf(p)
     return p
 
