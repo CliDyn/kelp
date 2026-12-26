@@ -149,6 +149,24 @@ def test_the_water_under_a_moving_surface(tmp_path):
     np.testing.assert_allclose(t["w_sink"], want, rtol=1e-12, atol=0)
 
 
+def test_the_water_of_a_grain_at_rest(tmp_path):
+    """A grain on the bed takes the water of the lowest layer at every step, also between two
+    records whose surfaces stand 2 m apart: the depth of the bed at that moment lies above the
+    lowest layer of the record with the higher surface.
+    Mutant: both records read at the depth of the grain -> red."""
+    temp, salt = np.where(np.arange(10) == 9, 0.0, 30.0), np.full(10, 34.0)
+    eta = np.array([0.0, 2.0, 0.0, 2.0, 0.0])
+    data = sc.sigma_file(tmp_path / "c.nc", 6.0, eta, scalars=_scalars(temp, salt))
+    lift = base._resuspend(50.0, 1.0e-3, roughness=4.0e-4)              # never lifted
+    t = _run(sc.sigma_config(tmp_path / "run", data, sc.seed_rows([5.999] * 3),
+                             _section(bed_outcome="to_settled", resuspend=lift), dt=150.0, steps=16))
+    rest = t["status"][:, 3:-1] == 7
+    assert rest.all()
+    z = t["z"][:, 3:-1]
+    want = _speed(np.zeros_like(z), np.full_like(z, 34.0), z)
+    np.testing.assert_allclose(t["w_sink"][:, 4:], want, rtol=2e-4, atol=0)
+
+
 def test_a_law_with_a_lift_in_a_cut_run(tmp_path):
     """Sand whose speed follows the water settles, is lifted and settles again under a tide; a run
     cut in the middle equals the run in one piece byte for byte, the counts and the restart too.

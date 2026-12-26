@@ -860,6 +860,10 @@ def _to_slots(values, rows, n):
     return field, ok
 
 
+#: a depth (m) at which a column holds the value of its lowest layer
+_BELOW_EVERY_BED = 1.0e5
+
+
 def sample_primary(fields, payload, mesh, state, *, sample_interp: str, Dmin: float,
                    three_d: bool, depths: Optional[Mapping[str, np.ndarray]] = None
                    ) -> Dict[Tuple[str, int, str], Tuple[np.ndarray, np.ndarray]]:
@@ -894,6 +898,9 @@ def sample_primary(fields, payload, mesh, state, *, sample_interp: str, Dmin: fl
     none yet (−1: the first step of a call, the step a particle is released
     at — the integrator fills it later in the step) gets the nearest node of
     its position in a local copy.  ``state`` is not changed.
+
+    On a sigma mesh a ``SETTLED`` particle is read in the lowest layer of each record: the bed it
+    rests on lies at another depth below the surface in each of them.
 
     Parameters
     ----------
@@ -982,9 +989,14 @@ def sample_primary(fields, payload, mesh, state, *, sample_interp: str, Dmin: fl
             k = len(names)
             values = [(1.0 - alpha) * xa + alpha * xb for xa, xb in zip(values[:k], values[k:])]
     else:
+        z = state.z if three_d else None
+        at_rest = np.asarray(state.status) == int(S.SETTLED)
+        if three_d and mesh.vertical_coord == "sigma" and at_rest.any():
+            # the bed of either record: its depth below the surface of that record is not state.z
+            z = np.where(at_rest, _BELOW_EVERY_BED, z)
         values = sample_scalars_bracketed_compact(
             scalars(snap_a), None if snap_b is None else scalars(snap_b), alpha, mesh, state.lon,
-            state.lat, rows, state.z if three_d else None, nearest=nearest, eta_a=snap_a.eta,
+            state.lat, rows, z, nearest=nearest, eta_a=snap_a.eta,
             eta_b=None if snap_b is None else snap_b.eta, method=sample_interp, Dmin=float(Dmin),
             alpha_snap=0.0, hold_bed=True)
     got = {name: _to_slots(v, rows, n) for name, v in zip(names, values)}
